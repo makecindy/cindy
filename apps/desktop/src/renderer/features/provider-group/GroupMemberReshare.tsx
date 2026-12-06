@@ -1,5 +1,5 @@
 /**
- * 组里分享来的电脑：它的主人是否同意本机分享出去的人经组使用它(docs/product-rules/provider-sharing.md §4.3)。
+ * 组里分享来的电脑：其拥有者是否同意本机分享出去的人经组使用它(docs/product-rules/provider-sharing.md §4.3)。
  * 状态行带一句摘要；展开这一行时逐人列出。只在本机的组、组所在的供应商分享给了别人时出现。
  */
 import { useTranslation } from 'react-i18next';

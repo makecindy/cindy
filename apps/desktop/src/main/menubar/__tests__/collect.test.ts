@@ -19,19 +19,22 @@ import {
   pluginEngineSource,
   type MenubarCollectDeps,
   modelDisplayNames,
+  mimoTokenPlanSource,
   opencodeGoSource,
+  stepFunPlanSource,
   subscriptionPoolSources,
   usageScope,
 } from '../collect';
 import { readRemoteSubscriptions, retainRemoteSubscriptions, REMOTE_RETAIN_MS, type RemoteSeen, type RemoteSubscriptionDeps } from '../remoteSubscriptions';
 import { buildMenubarView, topModels, type MenubarSubscriptionInput } from '../snapshot';
-import { ANTIGRAVITY_LOGO, MENUBAR_HARNESS_LOGOS, monogramLogo } from '../logos';
+import { ANTIGRAVITY_LOGO, logoForKind, MENUBAR_HARNESS_LOGOS, monogramLogo, providerLogo } from '../logos';
 import { buildMenubarUiStrings, createMenubarTranslate } from '../strings';
 import { mainStringKeysUnder, rawMainString } from '../../i18n.desktop';
 import { DEFAULT_MENUBAR_SETTINGS } from '../../../shared/menubarQuota';
 import type { ProviderAccountUsageResult, ZhipuCodingPlanQuotaSnapshot } from '../../../shared/providerAccountUsage';
 import type { UsageHistoryPayload, UsageHistoryTask } from '../../usage/usageHistory';
 import type { SubscriptionPoolView } from '../../../shared/subscriptionAccounts';
+import type { ModelGroupsConfig } from '../../../shared/modelGroups';
 
 const NOW = Date.UTC(2026, 9, 11, 3, 0, 0);
 const nowSec = NOW / 1000;
@@ -50,6 +53,38 @@ function provider(overrides: Partial<ProviderView> & { id: string }): ProviderVi
 }
 
 describe('source mapping', () => {
+  it('projects only current Step Plan allowance to the overview and widget without a fabricated reset', () => {
+    const source = stepFunPlanSource(provider({ id: 'stepfun-plan-cn' }), {
+      status: 'ready', stale: false, snapshot: {
+        kind: 'stepfun-plan-quota', fetchedAt: NOW, buckets: [
+          { total: '100', remaining: '83', usedPercent: 17, resetsAt: null, expiresAt: NOW + 60_000 },
+          { total: '100', remaining: '0', usedPercent: 100, resetsAt: null, expiresAt: NOW },
+        ],
+      },
+    }, NOW);
+    expect(source.windows).toEqual([{ kind: 'custom', label: 'Step Plan', usedPercent: 17, resetsAtMs: null, expiresAtMs: NOW + 60_000, windowMinutes: 0 }]);
+    const raw = (key: string) => rawMainString(key, 'en');
+    const input: Parameters<typeof buildMenubarView>[0] = {
+      sources: [source], tasks: [], updatedAtMs: NOW, usage: { days: [], scopes: { all: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] }, local: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] } } }, nowMs: NOW, locale: 'en', moneySymbol: '$', settings: DEFAULT_MENUBAR_SETTINGS,
+      harnessLogos: MENUBAR_HARNESS_LOGOS, uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+      t: createMenubarTranslate('en', raw),
+    };
+    const view = buildMenubarView(input);
+    expect(view.sources[0]?.when).toMatch(/^Expires /);
+    expect(view.details['stepfun-plan-cn']?.facts).toContainEqual(expect.objectContaining({
+      label: 'Step Plan', value: view.sources[0]?.when,
+    }));
+    expect(buildUsageWidgetSnapshot(view, NOW, raw, undefined, 'desktop')?.sources).toEqual([
+      expect.objectContaining({ id: 'stepfun-plan-cn', value: '83', resetsAtMs: null, when: view.sources[0]?.when }),
+    ]);
+    expect(buildUsageWidgetSnapshot(view, NOW, raw)?.sources).toEqual([
+      expect.objectContaining({ id: 'stepfun-plan-cn', value: '83', resetsAtMs: null, when: '' }),
+    ]);
+    const expiredAt = NOW + 60_000;
+    const cachedView = buildMenubarView({ ...input, nowMs: expiredAt });
+    expect(buildUsageWidgetSnapshot(cachedView, expiredAt, raw, undefined, 'desktop')?.sources).toEqual([]);
+  });
+
   it('reads the generic Codex bucket and its credits', () => {
     const source = codexSource(
       provider({ id: 'codex-a', openAiAccount: { identity: 'a@example.com' } } as never),
@@ -187,7 +222,7 @@ describe('collectMenubarInputs', () => {
     });
   }
 
-  it('shows recorded spend and subscription value independently on the 30-day card', async () => {
+  it('leads the 30-day card with tokens and shows recorded spend only when actual spend exists', async () => {
     const input = usage([]);
     const money = input.modelDaily[0].money;
     input.days = [
@@ -199,8 +234,107 @@ describe('collectMenubarInputs', () => {
       apiMoney: { ...money, amount: 0 }, subscriptionEstimateMoney: estimate }];
     const view = await panel(deps({ readUsage: async scope =>
       scope === 'local' ? { ...input, days: [] } : input }));
-    expect(view.usage.scopes.all.monthSummary).toEqual(['Recorded spend $4.25', 'Subscription estimate $1.40']);
-    expect(view.usage.scopes.local.monthSummary).toEqual(['Recorded spend $0.00', 'Subscription estimate $1.40']);
+    expect(view.usage.scopes.all.monthSummary).toEqual(['1.0K tokens', 'Recorded spend $4.25']);
+    expect(view.usage.scopes.local.monthSummary).toEqual(['1.0K tokens', 'Daily avg 33 tokens']);
+  });
+
+  // Owner request 2026-12-05, unit: the usage page charts models first and its engine tab names
+  // each plugin engine. Real entries: collectMenubarInputs -> buildMenubarView. Rows written
+  // before Cindy recorded the engine carry only the model; they read as the generic plugin engine
+  // and stayed apart from the same engine's newer rows. Minimal failing input: one such row whose
+  // model only the installed Antigravity offers, beside a recorded Antigravity row. Every day of
+  // every range must add up to the day's total in both tabs, or the chart and the total disagree.
+  it('charts models per range and names plugin engines, including rows recorded before engines were', async () => {
+    const engine = {
+      key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+      availability: { state: 'available' as const }, models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+      permissionModes: [], defaultPermissionMode: 'ask' as const,
+    };
+    const input = usage([]);
+    const codex = input.modelDaily[0];
+    const row = (overrides: Partial<UsageHistoryPayload['modelDaily'][number]>) => ({ ...codex, ...overrides });
+    input.modelDaily = [
+      codex,
+      row({ agentKind: 'acp', model: 'gemini-4-neon', tokens: 3000 }),
+      row({ agentKind: 'acp', model: 'gemini-4-neon', tokens: 500, providerId: engine.providerId, engineName: 'Antigravity' }),
+      row({ agentKind: 'acp', model: 'mystery', tokens: 150 }),
+      row({ agentKind: 'acp', model: 'mystery', tokens: 50, providerId: 'acp-plugin:gone:engine' }),
+      ...['m1', 'm2', 'm3', 'm4'].map((model, i) => row({ agentKind: 'claude-code', model, tokens: 100 - i * 10 })),
+      row({ agentKind: 'auxiliary', model: codex.model, tokens: 50 }),
+      row({ day: '2026-08-20', model: 'old-heavy', tokens: 99_999 }),
+      row({ day: '2026-10-08', agentKind: 'claude-code', model: 'm1', tokens: 7 }),
+    ];
+    const view = await panel(deps({ listPluginEngines: () => [engine], readUsage: async () => input }));
+    const scope = view.usage.scopes.all;
+    const { models, engines } = scope.breakdowns!;
+    const today = (breakdown: { tokens: number[][] }) => breakdown.tokens.at(-1);
+    const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
+    // Auxiliary requests stack apart in both tabs instead of adding to the model they used.
+    const auxiliary = rawMainString('usageHistory.auxiliary.label', 'en');
+    expect(models['30'].slices.map(slice => slice.color)).toEqual(['model1', 'model2', 'model3', 'model4', 'model5', 'ink2', 'ink3']);
+    expect(models['30'].slices[0].id).toBe('model:gemini-4-neon');
+    expect(models['30'].slices.slice(-2).map(slice => slice.name)).toEqual([rawMainString('menubar.ui.other', 'en'), auxiliary]);
+    expect(today(models['30'])).toEqual([3500, 1000, 200, 100, 90, 150, 50]);
+    expect(models['90'].slices[0].id).toBe('model:old-heavy');
+    expect(models['30'].slices.map(slice => slice.id)).not.toContain('model:old-heavy');
+    // An engine known only by its id (uninstalled, recorded without a name) joins the generic one.
+    expect(engines['30'].slices.map(slice => [slice.name, slice.color])).toEqual([
+      ['Codex', 'codex'], ['Claude Code', 'claude'], ['Pi', 'pi'], ['Antigravity', 'acp'],
+      [rawMainString('menubar.harness.acp', 'en'), 'model5'], [auxiliary, 'ink3'],
+    ]);
+    expect(today(engines['30'])).toEqual([1000, 340, 0, 3500, 200, 50]);
+    for (const range of ['7', '30', '90'] as const) {
+      const days = scope.daily.slice(-Number(range)).map(day => sum(day.tokens));
+      expect(models[range].tokens.map(sum)).toEqual(days);
+      expect(engines[range].tokens.map(sum)).toEqual(days);
+    }
+    // A past day lands on its own row: 2026-10-08 is the fourth of the last seven days.
+    const m1 = models['7'].slices.findIndex(slice => slice.id === 'model:m1');
+    expect(models['7'].tokens.map(day => day[m1])).toEqual([0, 0, 0, 7, 0, 0, 100]);
+  });
+
+  // Owner request 2026-12-05, unit, review follow-up: one plugin engine reads as one slice however
+  // its rows were recorded. Real entries: collectMenubarInputs -> buildMenubarView. The history
+  // stores a model the catalog does not know without its effort suffix, runs through another
+  // computer's model as `…@<provider>`, accounts taken out of the engine as `…~<suffix>`, and
+  // older rows without the engine name. Minimal failing inputs: each row below on its own; any of
+  // them appearing as an extra "plugin engine" or a second Antigravity.
+  it('credits every kind of plugin engine row to the engine that ran it', async () => {
+    const view = (key: string, name: string, models: string[], extra: object = {}) => ({
+      key, providerId: 'acp-plugin:' + key, ghostId: key.split(':')[0], harnessId: key.split(':')[1], name,
+      availability: { state: 'available' as const }, models: models.map(id => ({ id, displayName: id })),
+      permissionModes: [], defaultPermissionMode: 'ask' as const, ...extra,
+    });
+    const agy = view('agy:agy', 'Antigravity', ['zeta-9-pro-high', 'shared-model'], { disabledModels: [{ id: 'zeta-old', displayName: 'Zeta Old' }] });
+    const dsh = view('dsh:dsh', 'DSH', ['shared-model']);
+    const account = view('agy:agy~aaaaaaaa', 'Antigravity · alpha', ['zeta-account'], { accountProviderOf: 'agy:agy' });
+    const input = usage([]);
+    const acp = (tokens: number, model: string, providerId?: string, engineName?: string) =>
+      ({ ...input.modelDaily[0], agentKind: 'acp' as const, model, tokens, ...(providerId ? { providerId } : {}), ...(engineName ? { engineName } : {}) });
+    input.modelDaily = [
+      acp(1, 'zeta-9-pro'),
+      acp(2, 'shared-model'),
+      acp(4, 'zeta-old'),
+      acp(8, 'zeta-account'),
+      acp(16, 'gpt-x', 'acp-plugin:agy:agy@openai'),
+      acp(32, 'zeta-9-pro', 'acp-plugin:agy:agy~bbbbbbbb'),
+      acp(64, 'gone-model', 'acp-plugin:gone:x', 'Gone'),
+      acp(128, 'old-model', 'acp-plugin:old:z', 'Old Engine'),
+      acp(256, 'old-model', 'acp-plugin:old:z'),
+      acp(512, 'lost-model', 'acp-plugin:lost:y'),
+      acp(1024, 'shared-model', undefined, 'Antigravity'),
+      acp(2048, 'gpt-x', 'acp-plugin:agy:agy~aaaaaaaa@openai'),
+      acp(4096, 'gpt-x', 'acp-plugin:agy:agy~bbbbbbbb@openai'),
+      acp(8192, 'zeta-old', undefined, 'DSH'),
+    ];
+    const result = await panel(deps({ listPluginEngines: () => [agy, dsh, account], readUsage: async () => input }));
+    const engines = result.usage.scopes.all.breakdowns!.engines['30'];
+    const today = engines.tokens.at(-1)!;
+    const plugin = String(rawMainString('menubar.harness.acp', 'en'));
+    // Plugin engines rank by tokens, one slice each.
+    expect(engines.slices.slice(3).map((slice, i) => [slice.name, today[i + 3]])).toEqual([
+      ['DSH', 8192], ['Antigravity', 7229], [plugin, 514], ['Old Engine', 384], ['Gone', 64],
+    ]);
   });
 
   // Unit (#13768): the overview and widget consume the same account slots before
@@ -291,7 +425,7 @@ describe('collectMenubarInputs', () => {
       ],
     });
     const view = await panel({ ...collectDeps, readZhipu });
-    expect(readZhipu.mock.calls).toEqual([['glm']]);
+    expect(readZhipu.mock.calls).toEqual([['glm', 'pi']]);
     expect(view.sources.map(source => [source.id, source.value ?? source.valueLabel])).toEqual([['glm', value]]);
     const detail = view.details.glm;
     expect(detail.bigValue).toBe(value);
@@ -314,6 +448,70 @@ describe('collectMenubarInputs', () => {
     }));
     expect(view.sources[0]).toMatchObject({ id: 'glm', value: '80', resetsAtMs: null });
     expect(view.details.glm.facts.map(fact => fact.label)).not.toContain('Weekly resets');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：mimoTokenPlanSource + collectMenubarInputs → buildMenubarView / buildUsageWidgetSnapshot
+  //   输出 MiMo Token Plan 当前周期余量与恢复时间，丢弃过期与 stale 快照，且不归入按量付费。
+  // - 需求依据：小米 MiMo Token Plan 菜单栏、托盘与桌面小组件接入。
+  // - 现有覆盖缺口：此前 menubar/collect 与 widget snapshot 无 mimo-token-plan 家族覆盖。
+  // - 最小失败输入与 tier：有效快照、过期快照与 stale 快照；unit。
+  it('projects active MiMo Token Plan cycle to menubar/widget and drops expired or stale readings', async () => {
+    const resetsAt = NOW + 10 * 86_400_000;
+    const mimoProvider = provider({
+      id: 'xiaomi-mimo-token-plan-cn',
+      name: '小米 MiMo Token Plan',
+      source: 'user',
+      auth: { method: 'apiKey' },
+      access: { kind: 'api' },
+      routing: { codex: { upstream: 'https://token-plan-cn.xiaomimimo.com/v1', authStrategy: 'api-key-header' } },
+    });
+    const snapshot = {
+      kind: 'mimo-token-plan-quota' as const,
+      planCode: 'pro',
+      periodStartAt: NOW - 20 * 86_400_000,
+      resetsAt,
+      totalCredits: 10_000_000,
+      usedCredits: 1_500_000,
+      remainingCredits: 8_500_000,
+      usedPercent: 15,
+      autoRenew: true,
+      fetchedAt: NOW,
+    };
+    const collected = await collectMenubarInputs(deps({
+      listProviders: async () => [mimoProvider],
+      readPlanUsage: async () => ({ status: 'ready', stale: false, agent: 'codex', snapshot }),
+    }));
+    expect(collected.sources).toHaveLength(1);
+    expect(collected.sources[0]).toMatchObject({
+      kind: 'subscription',
+      family: 'mimo-token-plan',
+      plan: 'PRO',
+      windows: [{ kind: 'period', label: 'plan_cycle', usedPercent: 15, resetsAtMs: resetsAt }],
+    });
+    const raw = (key: string) => rawMainString(key, 'en');
+    const view = buildMenubarView({
+      ...collected,
+      nowMs: NOW,
+      locale: 'en',
+      moneySymbol: '$',
+      settings: DEFAULT_MENUBAR_SETTINGS,
+      harnessLogos: MENUBAR_HARNESS_LOGOS,
+      uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+      t: createMenubarTranslate('en', raw),
+    });
+    expect(view.details['xiaomi-mimo-token-plan-cn']?.bigCaption).toContain('Current cycle');
+    expect(view.details['xiaomi-mimo-token-plan-cn']?.facts[0]?.label).toContain('Current cycle');
+    expect(buildUsageWidgetSnapshot(view, NOW, raw)?.sources).toEqual([
+      expect.objectContaining({ id: 'xiaomi-mimo-token-plan-cn', value: '85', resetsAtMs: resetsAt }),
+    ]);
+
+    expect(mimoTokenPlanSource(mimoProvider, { status: 'ready', stale: true, snapshot }, NOW).windows).toEqual([]);
+    expect(mimoTokenPlanSource(mimoProvider, {
+      status: 'ready',
+      stale: false,
+      snapshot: { ...snapshot, resetsAt: NOW },
+    }, NOW).windows).toEqual([]);
   });
 
   // Tier 2: the same cached peer result is reused across a window reset.
@@ -370,6 +568,85 @@ describe('collectMenubarInputs', () => {
     }
   });
 
+  // Unit regression: the routing snapshot used to classify a Command Code API-key connection as PAYG.
+  it('collects separate engine quotas from the same connection, including mixed plan families', async () => {
+    const command = provider({ id: 'custom-command', auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: {
+        'claude-code': { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' },
+        codex: { upstream: 'https://api.kimi.com/coding/v1', authStrategy: 'api-key-header' },
+        pi: { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' },
+      } });
+    const readPlanUsage = vi.fn(async (_providerId: string, agent: string): Promise<ProviderAccountUsageResult> => ({
+      status: 'ready', stale: false, snapshot: {
+        kind: 'command-code-quota', planId: null, monthlyCredits: 20, monthlyCreditsGranted: null, fetchedAt: NOW, windows: [
+          { id: 'fiveHour', usedPercent: 100, resetsAt: NOW },
+          { id: 'weekly', usedPercent: agent === 'pi' ? 23 : 100, resetsAt: NOW + 60000 },
+          { id: 'monthly', usedPercent: 52, resetsAt: null },
+        ],
+      },
+    }));
+    const result = await collectMenubarInputs(deps({ listProviders: async () => [command], readPlanUsage }));
+    expect(readPlanUsage.mock.calls).toEqual([[command.id, 'claude-code'], [command.id, 'pi']]);
+    expect(result.routing?.subscriptions).toContainEqual(expect.objectContaining({
+      providerId: command.id, family: 'kimi', routingAgent: 'codex',
+    }));
+    expect(result.routing?.subscriptions).toContainEqual(expect.objectContaining({
+      routingAgent: 'claude-code', windows: expect.arrayContaining([expect.objectContaining({ kind: 'week', usedPercent: 100 })]),
+    }));
+    expect(result.routing?.subscriptions).toContainEqual(expect.objectContaining({
+      providerId: command.id, kind: 'subscription', routingAgent: 'pi', windows: [
+        expect.objectContaining({ kind: 'week', usedPercent: 23, resetsAtMs: NOW + 60000 }),
+        expect.objectContaining({ kind: 'period', usedPercent: 52, resetsAtMs: null }),
+      ],
+    }));
+  });
+
+  // #13056: the widget and desktop panel share the projected personal account.
+  it('projects a single Bailian monthly quota to the panel and widget', async () => {
+    const route = { upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', authStrategy: 'api-key-header' as const };
+    const personal = (id: string, catalogPresetId = 'aliyun-bailian-token-plan-cn') =>
+      provider({ id, source: 'user', auth: { method: 'apiKey' }, routing: { pi: { ...route, catalogPresetId } } });
+    const resetsAt = NOW + 10_000;
+    const read = vi.fn(async (): Promise<ProviderAccountUsageResult> => ({
+      status: 'ready', stale: false, snapshot: { kind: 'bailian-personal-quota', usedPercent: 20, resetsAt, fetchedAt: NOW },
+    }));
+    const view = await panel(deps({
+      listProviders: async () => [personal('personal'), personal('alias'), personal('team', 'aliyun-bailian-token-plan-team-cn')],
+      readBailianPersonal: read,
+      activities: () => [{ sessionId: 'bailian-task', phase: 'running', startedAtMs: NOW - 1000 } as never],
+      sessionRow: async () => ({ title: 'Bailian task', model: 'qwen3', agentKind: 'pi', providerId: 'personal' }),
+    }));
+    expect(read.mock.calls).toEqual([['personal']]);
+    expect(view.sources.find(s => s.id === 'personal')).toMatchObject({ value: '80', resetsAtMs: resetsAt, active: false });
+    expect(view.sources.some(s => s.id === 'alias')).toBe(false);
+    expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources).toEqual([
+      expect.objectContaining({ id: 'personal', value: '80', resetsAtMs: resetsAt }),
+    ]);
+  });
+
+  it('shows bound Coding Plan in the panel and widget without putting it in routing or marking it active', async () => {
+    const coding = provider({ id: 'bailian-coding', source: 'user', auth: { method: 'apiKey' }, routing: { pi: {
+      upstream: 'https://coding.dashscope.aliyuncs.com/v1', authStrategy: 'api-key-header', catalogPresetId: 'aliyun-bailian-coding',
+    } } });
+    const readBailianCoding = vi.fn(async (): Promise<ProviderAccountUsageResult> => ({
+      status: 'ready', stale: false, snapshot: {
+        kind: 'bailian-coding-quota', level: 'pro', fetchedAt: NOW,
+        windows: [{ id: 'perWeek', remaining: 500, total: 1000, resetsAt: NOW + 60_000 }],
+      },
+    }));
+    const input = deps({
+      listProviders: async () => [coding],
+      readBailianCoding,
+      activities: () => [{ sessionId: 'coding-task', phase: 'running', startedAtMs: NOW - 1000 } as never],
+      sessionRow: async () => ({ title: 'Coding task', model: 'qwen3', agentKind: 'pi', providerId: coding.id }),
+    });
+    const view = await panel(input);
+    expect(view.sources.find(source => source.id === coding.id)).toMatchObject({ value: '50', active: false });
+    expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources).toContainEqual(expect.objectContaining({ id: coding.id, value: '50' }));
+    const collected = await collectMenubarInputs(input);
+    expect(collected.routing?.subscriptions.some(source => source.providerId === coding.id)).not.toBe(true);
+  });
+
   it('includes auxiliary task tokens without charging them at the conversation model rate', async () => {
     const input = usage([task('mixed')]);
     input.taskDaily![0].tokens = 10100;
@@ -403,6 +680,41 @@ describe('collectMenubarInputs', () => {
     })),
   };
 
+  it.each(['disabled members', 'removed model', 'removed merged provider'] as const)(
+    'keeps an unreadable route row without counting its saved account when it has %s',
+    async (state) => {
+      const fallback = { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-5.5', accountId: 'default' };
+      const config: ModelGroupsConfig = {
+        sourceRoutes: state === 'removed merged provider' ? [] : [
+          { id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', sources: [{ providerId: 'openai' }] },
+        ],
+        routes: [{
+          id: 'daily', name: 'Daily', strategy: 'expiring', candidates: [
+            { ...fallback, merged: { id: 'auto:openai', model: 'gpt-5.5' } },
+            { ...fallback, model: 'gpt-5.5-mini', accountId: 'extra' },
+          ],
+        }],
+      };
+      if (state !== 'removed model') config.routes.push({
+        id: 'auto:openai:gpt-5.5', name: 'OpenAI', strategy: 'expiring',
+        parent: { id: 'auto:openai', name: 'OpenAI', model: 'gpt-5.5' },
+        candidates: [{ ...fallback, off: state === 'disabled members' }],
+      });
+      const routing = (await panel(deps({
+        listProviders: async () => [provider({ id: 'openai', name: 'OpenAI' })],
+        readSubscriptionPool: async () => pool,
+        readRoutes: () => config,
+      }))).routing!;
+      const route = routing.nodes['r:daily'];
+      expect(route.cell.value).toBe('65');
+      expect(route.childIds).toHaveLength(2);
+      expect(JSON.parse(JSON.stringify(routing.nodes[route.childIds[0]]))).toMatchObject({
+        cell: { logoSvg: expect.stringMatching(/<svg/), value: null, fill: null },
+        childIds: [],
+      });
+    },
+  );
+
   it('shows each pooled account with its own plan, quota and running marker', async () => {
     const collected = await collectMenubarInputs(deps({
       listProviders: async () => [provider({ id: 'openai', openAiAccount: { identity: 'wrong@example.com' } } as never)],
@@ -414,6 +726,79 @@ describe('collectMenubarInputs', () => {
         windows: [{ usedPercent: 90 }], resetCredits: { count: 2 } },
       { id: 'openai:account:extra', providerId: 'openai', account: 'extra@example.com', plan: 'Pro', consuming: true,
         windows: [{ usedPercent: 35 }], resetCredits: null },
+    ]);
+  });
+
+  // Routing tree (owner request 2026-12-03; docs/design-rules/macos-menu-bar-quota.md「Routing tree」).
+  // 测试价值
+  // - 生产入口与可观察结果：collectMenubarInputs 读到的智能路由配置，经 buildMenubarView 成为面板的两个范围。
+  // - 规则依据：面板只画新任务真能用到的来源——隐藏的路由、路由里关掉的成员不出现；
+  //   自定义路由里引用合并的供应商的那一行，按该供应商在这个模型上的真实成员读余量。
+  // - 现有覆盖缺口：snapshot.test 从已整理好的路由输入开始，不经过配置和账号池到来源的对应。
+  // - 最小失败输入：一个两账号的池、一条自动合并路由（含一个关掉的成员）、一条引用它的自定义路由、各一条隐藏的。
+  // - tier：unit（依赖全部注入，无 I/O）。
+  it('turns the smart-routing config into the merged and custom scopes, without hidden routes or members switched off', async () => {
+    const strategy: ModelGroupsConfig['routes'][number]['strategy'] = 'expiring';
+    const account = (accountId: string) => ({ agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-5.5', accountId });
+    const config: ModelGroupsConfig = {
+      sourceRoutes: [
+        { id: 'auto:openai', name: 'OpenAI', strategy, auto: true, sources: [
+          { providerId: 'openai', accountId: 'default' }, { providerId: 'openai', accountId: 'extra' },
+          { providerId: 'openai', accountId: 'benched', off: true },
+        ] },
+        { id: 'auto:hidden', name: 'Hidden provider', strategy, auto: true, hidden: true, sources: [{ providerId: 'openai' }] },
+      ],
+      routes: [
+        { id: 'daily', name: 'Daily', strategy, candidates: [
+          { ...account('default'), merged: { id: 'auto:openai', model: 'gpt-5.5' } },
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.5-mini', off: true },
+        ] },
+        { id: 'tucked', name: 'Tucked away', strategy, hidden: true, candidates: [account('default')] },
+        // What the runtime adds on read: the merged provider expanded on one model.
+        { id: 'auto:openai:gpt-5.5', name: 'OpenAI', strategy, parent: { id: 'auto:openai', name: 'OpenAI', model: 'gpt-5.5' },
+          candidates: [account('default'), account('extra'), { ...account('benched'), off: true }] },
+      ],
+    };
+    const collectDeps = deps({
+      listProviders: async () => [provider({ id: 'openai', name: 'OpenAI' })],
+      readSubscriptionPool: async () => pool,
+      readRoutes: () => config,
+    });
+    const collected = await collectMenubarInputs(collectDeps);
+    expect(collected.routes).toMatchObject([
+      { kind: 'merged', id: 'auto:openai', name: 'OpenAI', members: [{ providerId: 'openai', accountId: 'default', name: 'OpenAI' }, { accountId: 'extra' }] },
+      { kind: 'custom', id: 'daily', name: 'Daily', sources: [{ name: 'OpenAI', model: { id: 'gpt-5.5' }, members: [{ accountId: 'default' }, { accountId: 'extra' }] }] },
+    ]);
+    expect(collected.routes).toHaveLength(2);
+    const routing = (await panel(collectDeps)).routing!;
+    expect(routing.scopes.map((scope) => [scope.id, scope.nodeIds])).toEqual([['merged', ['m:auto:openai']], ['routes', ['r:daily']]]);
+    // default (Plus, weight 1) has 10% left, extra (Pro, weight 10) has 65%: capacity-weighted
+    // pool total is (1*10 + 10*65)/11 = 60% for both the merged provider and the route's row.
+    const openai = routing.nodes['m:auto:openai'];
+    expect(openai.cell.value).toBe('60');
+    expect(openai.childIds.map((id) => routing.nodes[id].cell.value)).toEqual(['10', '65']);
+    const row = routing.nodes[routing.nodes['r:daily'].childIds[0]];
+    expect(row.cell.value).toBe('60');
+    expect(row.childIds.map((id) => routing.nodes[id].cell.value)).toEqual(['10', '65']);
+    expect(row.childIds.map((id) => routing.nodes[id].detailId)).toEqual(['openai', 'openai:account:extra']);
+    // No routes at all: the view carries no routing and the panel stays the flat list.
+    expect((await panel(deps({ readRoutes: () => ({ routes: [] }) }))).routing).toBeUndefined();
+    // Plugin engine model display names resolve on custom routes instead of raw wire ids.
+    const agyRoute: ModelGroupsConfig = {
+      routes: [{ id: 'expert', name: 'Expert', strategy, candidates: [
+        { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon' },
+      ] }],
+    };
+    const agyCollected = await collectMenubarInputs(deps({
+      listPluginEngines: () => [{
+        key: 'antigravity:agy', providerId: 'acp-plugin:antigravity:agy', ghostId: 'cindy-antigravity-acp',
+        name: 'Antigravity', reportsUsage: true, availability: { state: 'ready' },
+        models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+      } as never],
+      readRoutes: () => agyRoute,
+    }));
+    expect(agyCollected.routes).toMatchObject([
+      { kind: 'custom', id: 'expert', sources: [{ model: { id: 'gemini-4-neon', name: 'Gemini 4 Neon' } }] },
     ]);
   });
 
@@ -620,10 +1005,55 @@ describe('collectMenubarInputs', () => {
     };
   }
 
+  // Unit, production peer collector and menu projection. A two-engine connection previously
+  // queried only Claude Code and silently dropped Pi's exhaustion from smart routing.
+  it.each(['kimi', 'opencode-go'] as const)('projects both %s engine quotas for routing and retains only one menu card', async plan => {
+    const kimi = plan === 'kimi';
+    const offered = provider({
+      id: 'peer-plan', remoteInvocationEnabled: true, auth: { method: 'apiKey' },
+      agents: ['claude-code', 'pi'], models: { 'claude-code': [], pi: [] },
+      [kimi ? 'kimiCodingUsageAgents' : 'opencodeGoUsageAgents']: ['claude-code', 'pi'],
+    } as never);
+    const reset = NOW + 60000;
+    let piFailure: 'TIMEOUT' | 'PERMISSION_DENIED' | undefined;
+    const invoke = vi.fn<RemoteSubscriptionDeps['invoke']>(async (_device, _channel, args) => {
+      const pi = (args[0] as { agent: string }).agent === 'pi';
+      if (pi && piFailure) return { ok: false, error: { code: piFailure, message: 'fixture' } };
+      const usedPercent = pi ? 100 : 42;
+      return { ok: true, result: { status: 'ready', stale: false, snapshot: kimi ? {
+        kind: 'kimi-coding-quota', fetchedAt: NOW, windows: [{ id: 'limit_7d', usedPercent, resetsAt: reset }],
+      } : {
+        kind: 'opencode-go-quota', fetchedAt: NOW, windows: [{ id: 'weekly', usedPercent, limited: pi, resetsAt: reset }],
+      } } };
+    });
+    const collect = (sources: MenubarSubscriptionInput[]) => collectMenubarInputs(deps({
+      listProviders: async () => [], readRemoteSubscriptions: async () => sources,
+    }));
+    const peer = remoteDeps(invoke, [offered], 'unrelated');
+    const first = retainRemoteSubscriptions(new Map(), await readRemoteSubscriptions(peer), NOW);
+    expect(invoke.mock.calls.map(([, channel, args]) => [channel, args[0]])).toEqual(
+      ['claude-code', 'pi'].map(agent => [kimi ? 'maker:usage:kimi-coding' : 'maker:usage:opencode-go', { providerId: offered.id, agent }]),
+    );
+    const collected = await collect(first.sources);
+    expect(collected.sources).toMatchObject([{ id: 'remote:peer:peer-plan' }]);
+    expect(collected.routing?.subscriptions).toMatchObject([
+      { providerId: offered.id, device: { id: 'peer' }, routingAgent: 'claude-code', windows: [{ usedPercent: 42 }] },
+      { providerId: offered.id, device: { id: 'peer' }, routingAgent: 'pi', windows: [{ usedPercent: 100 }] },
+    ]);
+
+    piFailure = 'TIMEOUT';
+    const retained = retainRemoteSubscriptions(first.seen, await readRemoteSubscriptions(peer), NOW + 1000);
+    expect(retained.sources).toContainEqual(expect.objectContaining({ routingAgent: 'pi', lastSeenAtMs: NOW }));
+    expect((await collect(retained.sources)).routing?.subscriptions).toMatchObject([{ routingAgent: 'claude-code' }]);
+    piFailure = 'PERMISSION_DENIED';
+    const denied = retainRemoteSubscriptions(retained.seen, await readRemoteSubscriptions(peer), NOW + 2000);
+    expect(denied.sources).toMatchObject([{ routingAgent: 'claude-code' }]);
+  });
+
   // Tier 2: a redacted catalog offers GLM via its host hint only. Old and
   // disabled connections must not trigger a quota query or inherit a local account.
   it('reads GLM windows only for an offered same-account connection', async () => {
-    const glm = { agents: ['pi'], models: { pi: [] }, remoteInvocationEnabled: true, zhipuCodingPlanUsage: true };
+    const glm = { agents: ['pi'], models: { pi: [] }, auth: { method: 'apiKey' }, remoteInvocationEnabled: true, zhipuCodingPlanUsage: true, zhipuCodingPlanUsageAgents: ['pi'] };
     const read = vi.fn<RemoteSubscriptionDeps['invoke']>(async () => ({ ok: true, result: { status: 'ready', stale: false, snapshot: {
       kind: 'zhipu-coding-plan-quota', level: 'pro', fetchedAt: NOW, noPlan: false,
       fiveHour: { usedPercent: 42, resetsAt: null }, weekly: { usedPercent: 33, resetsAt: NOW + 1000 },
@@ -635,7 +1065,7 @@ describe('collectMenubarInputs', () => {
     ], 'unrelated');
     const result = await readRemoteSubscriptions(deps);
     expect(read.mock.calls).toEqual([['peer', 'maker:usage:zhipu-coding-plan', [{ providerId: 'offered' }]]]);
-    expect(result.sources).toMatchObject([{ id: 'remote:peer:offered', family: 'zhipu', plan: 'PRO',
+    expect(result.sources).toMatchObject([{ id: 'remote:peer:offered', family: 'zhipu', plan: 'PRO', routingAgent: 'pi',
       windows: [{ kind: 'session', usedPercent: 42 }, { kind: 'week', usedPercent: 33 }],
     }]);
     read.mockResolvedValue({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'unsupported' } });
@@ -1017,6 +1447,69 @@ describe('collectMenubarInputs', () => {
     expect(collected.routing?.subscriptions.some(source => source.device?.id === 'peer' && source.providerId === 'anthropic')).toBe(true);
     expect(collected.routing?.pools.find(pool => pool.deviceId === 'peer' && pool.providerId === 'anthropic')?.accounts).toHaveLength(3);
   });
+
+  // 单测：今日任务折算金额时兼容带 provider 前缀 / [1m] 后缀的 sessions.model，
+  // 并在 ACP 自带参考价时仅按同插件引擎折算，绝不拿其他 harness 或其他插件引擎的同名模型价去套未报价 ACP 任务（含缺失 sessionRow 兜底）。
+  it('prices today tasks via normalized model keys and same-engine priced ACP rates without cross-pricing unpriced ACP', async () => {
+    const today = '2026-04-17';
+    const money = (amount: number, kind: 'actual-cost' | 'value-estimate' = 'value-estimate') =>
+      ({ amount, currency: 'CNY', approximate: kind === 'value-estimate', kind }) as const;
+    const collected = await collectMenubarInputs(deps({
+      readUsage: async () => ({
+        todayKey: today,
+        totals: { today: money(0, 'actual-cost') },
+        modelDaily: [
+          {
+            day: today, agentKind: 'claude-code', model: 'claude-opus-5-5',
+            tokens: 1_000_000, money: money(100), apiMoney: money(0, 'actual-cost'), subscriptionEstimateMoney: money(100),
+          },
+          {
+            day: today, agentKind: 'acp', model: 'gemini-4-hydrogen', providerId: 'acp-plugin:gem-a:cli',
+            acpHasEstimate: true, acpMissingPrice: false,
+            tokens: 500_000, money: money(25), apiMoney: money(0, 'actual-cost'), subscriptionEstimateMoney: money(25),
+          },
+          {
+            day: today, agentKind: 'acp', model: 'gemini-4-hydrogen', providerId: 'acp-plugin:gem-b:cli',
+            acpHasEstimate: false, acpMissingPrice: true,
+            tokens: 500_000, money: money(0), apiMoney: money(0, 'actual-cost'), subscriptionEstimateMoney: money(0),
+          },
+          {
+            day: today, agentKind: 'acp', model: 'claude-opus-5-5', providerId: 'acp-plugin:other:cli',
+            acpHasEstimate: false, acpMissingPrice: true,
+            tokens: 200_000, money: money(0), apiMoney: money(0, 'actual-cost'), subscriptionEstimateMoney: money(0),
+          },
+        ],
+        taskDaily: [
+          { day: today, taskKey: 'local:claude-prefixed', tokens: 500_000 },
+          { day: today, taskKey: 'local:acp-priced', tokens: 200_000 },
+          { day: today, taskKey: 'local:acp-other-engine', tokens: 200_000 },
+          { day: today, taskKey: 'local:acp-unpriced', tokens: 200_000 },
+          { day: today, taskKey: 'local:acp-missing-row', tokens: 200_000 },
+        ],
+        tasks: [
+          { taskKey: 'local:claude-prefixed', deviceId: 'local', sessionId: 'claude-prefixed', title: 'Claude Prefixed', model: 'anthropic/claude-opus-5-5[1m]', providerId: null, contextTokens: 0, contextWindow: 0, lastActiveAt: NOW },
+          { taskKey: 'local:acp-priced', deviceId: 'local', sessionId: 'acp-priced', title: 'ACP Priced', model: 'gemini-4-hydrogen', providerId: 'acp-plugin:gem-a:cli', contextTokens: 0, contextWindow: 0, lastActiveAt: NOW },
+          { taskKey: 'local:acp-other-engine', deviceId: 'local', sessionId: 'acp-other-engine', title: 'ACP Other Engine', model: 'gemini-4-hydrogen', providerId: 'acp-plugin:gem-b:cli', contextTokens: 0, contextWindow: 0, lastActiveAt: NOW },
+          { taskKey: 'local:acp-unpriced', deviceId: 'local', sessionId: 'acp-unpriced', title: 'ACP Unpriced', model: 'claude-opus-5-5', providerId: 'acp-plugin:other:cli', contextTokens: 0, contextWindow: 0, lastActiveAt: NOW },
+          { taskKey: 'local:acp-missing-row', deviceId: 'local', sessionId: 'acp-missing-row', title: 'ACP Missing Row', model: 'claude-opus-5-5', providerId: 'acp-plugin:other:cli', contextTokens: 0, contextWindow: 0, lastActiveAt: NOW },
+        ],
+      }) as never,
+      sessionRow: async (sessionId) => {
+        if (sessionId === 'acp-missing-row') return null;
+        if (sessionId === 'claude-prefixed') return { title: sessionId, model: 'anthropic/claude-opus-5-5[1m]', agentKind: 'claude-code', providerId: null };
+        if (sessionId === 'acp-priced') return { title: sessionId, model: 'gemini-4-hydrogen', agentKind: 'acp', providerId: 'acp-plugin:gem-a:cli' };
+        if (sessionId === 'acp-other-engine') return { title: sessionId, model: 'gemini-4-hydrogen', agentKind: 'acp', providerId: 'acp-plugin:gem-b:cli' };
+        return { title: sessionId, model: 'claude-opus-5-5', agentKind: 'acp', providerId: 'acp-plugin:other:cli' };
+      },
+    }));
+
+    const byId = new Map(collected.tasks.map((entry) => [entry.sessionId, entry]));
+    expect(byId.get('claude-prefixed')?.valueToday).toBeCloseTo(50);
+    expect(byId.get('acp-priced')?.valueToday).toBeCloseTo(10);
+    expect(byId.get('acp-other-engine')?.valueToday).toBe(0);
+    expect(byId.get('acp-unpriced')?.valueToday).toBe(0);
+    expect(byId.get('acp-missing-row')).toMatchObject({ harness: 'acp', valueToday: 0 });
+  });
 });
 
 describe('distinctRemoteSubscriptions', () => {
@@ -1095,12 +1588,13 @@ describe('distinctRemoteSubscriptions', () => {
 });
 
 describe('topModels', () => {
-  it('keeps the token leaders even when they cost little', () => {
+  it('ranks token leaders first while still retaining money-only items', () => {
     const rows = Array.from({ length: 10 }, (_, i) => ({ name: `paid-${i}`, harness: 'codex' as const, money: 100 - i, tokens: 10 }));
     rows.push({ name: 'free-heavy', harness: 'codex' as const, money: 0, tokens: 1_000_000 });
     const top = topModels(rows);
-    expect(top.slice(0, 8).map((row) => row.name)).toEqual(rows.slice(0, 8).map((row) => row.name));
-    expect(top.map((row) => row.name)).toContain('free-heavy');
+    expect(top[0].name).toBe('free-heavy');
+    expect(top.slice(1, 8).map((row) => row.name)).toEqual(rows.slice(0, 7).map((row) => row.name));
+    expect(top.map((row) => row.name)).toContain('paid-7');
   });
 });
 
@@ -1404,16 +1898,22 @@ describe('plugin engine quota collection', () => {
     });
   });
 
-  // Unit: quota cards must keep the Antigravity silhouette across installed,
-  // scoped and older catalog identities, and preserve other engines' monograms.
+  // Unit: quota cards are provider surfaces (Google Gemini logo across installed,
+  // scoped and older catalog identities), while task rows keep the Antigravity harness logo.
   it.each([
-    ['agy', 'acp-plugin:agy:agy', 'My renamed engine', ANTIGRAVITY_LOGO],
-    [undefined, 'acp-plugin:_root__agy-plugin:agy', 'My renamed engine', ANTIGRAVITY_LOGO],
-    [undefined, 'acp-plugin:_ns__local__agy-acp:agy~second', 'My renamed engine', ANTIGRAVITY_LOGO],
-    [undefined, 'acp-plugin:legacy:cli', 'Antigravity', ANTIGRAVITY_LOGO],
+    ['agy', 'acp-plugin:agy:agy', 'My renamed engine', logoForKind('google', 'Google Gemini')],
+    [undefined, 'acp-plugin:_root__agy-plugin:agy', 'My renamed engine', logoForKind('google', 'Google Gemini')],
+    [undefined, 'acp-plugin:_ns__local__agy-acp:agy~second', 'My renamed engine', logoForKind('google', 'Google Gemini')],
+    [undefined, 'acp-plugin:legacy:cli', 'Antigravity', logoForKind('google', 'Google Gemini')],
     ['other', 'acp-plugin:other:cli', 'Another engine', monogramLogo('Another engine')],
   ])('uses the correct quota card logo for %s / %s', (ghostId, providerId, name, logoSvg) => {
     expect(pluginEngineSource({ key: providerId, providerId, ghostId, name }, null, NOW).logoSvg).toBe(logoSvg);
+  });
+
+  it('uses the Google Gemini mark for shared Antigravity plugin subscriptions via providerLogo', () => {
+    expect(providerLogo('acp-plugin:_root__cindy-antigravity-acp:antigravity', 'Google Gemini')).toBe(
+      logoForKind('google', 'Google Gemini'),
+    );
   });
 
   // #14509:插件窗口必须按周期分类(周/会话),主数字才能读周窗口;时长要保留供节奏计算。

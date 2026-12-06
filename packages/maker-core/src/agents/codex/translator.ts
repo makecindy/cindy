@@ -173,15 +173,8 @@ export interface CodexRuntimeState {
    * 让下一个 turn 重新 emit 第一条 auth error。
    */
   lastAuthErrorKey: string | null;
-  /**
-   * 网络类 retry-loop 透出状态 (`<threadId>|<turnId>` → 已见次数)。daemon 撞
-   * 502/连接失败等网络错误时 willRetry=true 默认被吞(瞬时抖动不该打扰用户),
-   * 但网络长时间不通时 daemon 卡在 retry-loop、turn 无限转圈,用户毫无感知。
-   * 同 turn 第 2 次网络类 willRetry 错误时透出**一条**非终止提示(之后同 turn
-   * 不再发,防风暴;恢复后 renderer recoverableError 机制随正常事件自动清)。
-   * turnStarted 时与 lastAuthErrorKey 一起清。
-   */
-  networkRetryNotice: { key: string; count: number; emitted: boolean } | null;
+  /** Dedupe uncounted retry notices until the root turn makes progress. */
+  networkRetryNotice: { key: string; capacityNoticePending: boolean } | null;
 }
 
 export function newCodexRuntimeState(): CodexRuntimeState {
@@ -1090,9 +1083,10 @@ export function classifyCodexError(
           : rawMessage === 'stream disconnected before completion' && errorInfoTag === 'responseTooManyFailedAttempts' && gatewayStatus === 529
             && errorStatus === undefined && !usageLimit && !hasMissingBearer && !hasAuthErrorMarker
             ? 'UPSTREAM_OVERLOADED'
-          // Codex Responses 客户端在收到 response.completed 等终态事件前遭遇提前闭流、
-          // 耗尽内部重试后报出的精确终态文案。沿用展示专用 reason，不触发宿主自动续跑，
-          // 且仍保留可重试与可读历史恢复入口；带 HTTP 状态码或限流/鉴权信号时留给原路径。
+          // Codex Responses 客户端在收到 response.completed 等终态事件前遭遇提前闭流，
+          // 或上游流内返回 `The request failed during streaming.` 终态失败事件。
+          // 沿用展示专用 reason，不触发宿主自动续跑，且保留重试与智能路由瞬态切换语义；
+          // 带 HTTP 状态码或限流/鉴权信号时留给原路径。
           : isStreamInterruptedErrorMessage(message)
             && errorStatus === undefined && !usageLimit && !hasMissingBearer && !hasAuthErrorMarker
             ? UPSTREAM_STREAM_INTERRUPTED_REASON
@@ -1133,14 +1127,7 @@ export function translateErrorNotification(
     Object.assign(safeErrorData, { assistantAttemptFailure });
     ctx.onSamplingAttemptFailed?.();
   }
-  // willRetry=true 的暂时错误 (transient API blip / 5xx blip), server 自己会重试 — 默认
-  // 不 emit error event 给 UI,否则会把瞬时错误暴露成用户可见失败。**但** auth 缺失
-  // (401/Unauthorized/Missing bearer) 是 daemon 怎么 retry 也不可能自愈的 —— 必须
-  // 用户介入 (同步 auth 把 auth.json 推到远端 + 重启 daemon) 才能恢复。这种情况下
-  // 不 emit 用户就看不到任何错误,turn 在 daemon retry-loop 里永远 hang。让 error
-  // 透出来并标记 isTerminal=false → renderer 端 ErrorBanner 的 401 识别会触发 →
-  // 显示「同步登录态」button；main 端 active-turn keepalive 继续保持,等待 daemon
-  // retry 或用户修复登录态后的后续事件。
+  // A missing login needs an actionable banner even while the daemon keeps retrying.
   const isAuthMissing = isAuthMissingErrorMessage(safeMessage, errorStatus);
   if (params.willRetry && !isAuthMissing) {
     ctx.log.warn('codex error (will retry)', {
@@ -1167,25 +1154,16 @@ export function translateErrorNotification(
       });
       return;
     }
-    // 持续重试的错误 = daemon 卡在 retry-loop 里 turn 无限转圈。同 turn 第 2 次时
-    // 透出**一条**非终止提示 (isTerminal:false, renderer 走 recoverableError →
-    // "正在自动重试…" banner, 恢复后随正常事件自动清; 不结束 turn、不落 error 行)。
-    // 第 1 次不透出: 单次抖动 daemon 一次重试就过, 提示只会闪一下徒增噪音。
-    //
-    // 不限定 networkish pattern (issue #677): 远端后端不可达的典型文案
-    // ("unexpected status 403 Forbidden" / "failed to connect to websocket:
-    // Network unreachable") 不命中 networkish, 但同样是「daemon 在空转」的信号,
-    // 用户必须看得到。终局收口由 codex/index.ts 的 TurnRetryTracker 升级负责。
-    const key = `${params.threadId ?? ''}|${params.turnId ?? ''}`;
-    const notice = ctx.rt.networkRetryNotice;
-    const count = notice?.key === key ? notice.count + 1 : 1;
-    const emitted = notice?.key === key ? notice.emitted : false;
-    ctx.rt.networkRetryNotice = { key, count, emitted };
-    if (count >= 2 && !emitted) {
-      ctx.rt.networkRetryNotice = { key, count, emitted: true };
+    // The first uncounted retry is visible immediately. Give channel recovery the same
+    // sustained-capacity signal it previously received on the second notification.
+    const key = `${params.threadId ?? ''}|${params.turnId ?? ''}|${isCapacityError ? 'capacity' : 'retry'}`;
+    const first = ctx.rt.networkRetryNotice?.key !== key;
+    if (first || ctx.rt.networkRetryNotice?.capacityNoticePending) {
+      const earlyCapacity = first && isCapacityError;
+      ctx.rt.networkRetryNotice = { key, capacityNoticePending: earlyCapacity };
       queue.push({
         type: 'error',
-        data: { ...safeErrorData, isTerminal: false, willRetry: true },
+        data: { ...safeErrorData, isTerminal: false, willRetry: true, ...(earlyCapacity ? { retryProgressOnly: true } : {}) },
         source: 'codex',
       });
     }
@@ -2194,7 +2172,8 @@ function handleMcpToolCall(
 
   // completed
   ctx.rt.emittedToolUse.delete(item.id);
-  const isError = !!item.error;
+  // MCP application failures retain result.content; only transport failures carry item.error.
+  const isError = item.status === 'failed' || !!item.error;
   let fullText = '';
   if (item.error?.message) {
     fullText = item.error.message;

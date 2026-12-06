@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { GitExecError, gitExec } from './gitExec';
 import { ensureManagedWorktreeExcluded } from './managedWorktreeExclude';
 import {
+  buildMultiboxGitEnv,
   buildMultiboxRestoreArgs,
   isCarriedMultiboxConfig,
   logMultiboxAddResult,
@@ -102,15 +103,30 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
     if ((await fs.readdir(worktreePath)).length !== 0 || !guardHeld()) return false;
     await gitExec(['worktree', 'prune'], record.meta.baseRepo);
     const { stdout } = await withMultiboxHeavyOpQueue(
-      () => gitExec(buildMultiboxRestoreArgs(worktreePath, snapshot.commit, { detach: true }), record.meta.baseRepo),
+      () => gitExec(buildMultiboxRestoreArgs(worktreePath, snapshot.commit, { detach: true }), record.meta.baseRepo, { extraEnv: buildMultiboxGitEnv() }),
       { baseRepo: record.meta.baseRepo },
     );
     const parsed = parseMultiboxAddResult(stdout);
     logMultiboxAddResult(worktreePath, stdout, parsed);
+    // An empty, successfully parsed summary means the previous warning is resolved.
+    // If parsing failed, retain the previous value rather than silently erasing recovery
+    // evidence while still allowing a later retry to repair the metadata.
+    const multiboxWarnings = parsed
+      ? (parsed.warnings.length ? parsed.warnings : undefined)
+      : record.meta.multiboxWarnings;
     if (parsed && Object.keys(parsed.environment).length > 0) {
-      record.meta = { ...record.meta, multibox: true, multiboxEnv: parsed.environment };
+      record.meta = {
+        ...record.meta,
+        multibox: true,
+        multiboxEnv: parsed.environment,
+        multiboxWarnings,
+      };
     } else {
-      record.meta = { ...record.meta, multibox: true };
+      record.meta = {
+        ...record.meta,
+        multibox: true,
+        multiboxWarnings,
+      };
     }
     await writeRecycleRecord(record);
   }

@@ -15,6 +15,7 @@ import {
 import { spacing, typeScale, lineHeight, useThemedStyles, type ThemeColors } from '@/theme';
 import { CompanionPresenceRing } from './CompanionPresenceRing';
 import { ThinkingDots } from './ThinkingDots';
+import { remoteRetryLabelKey } from './autoResumePresentation';
 import { remoteSessionStore, type RemoteSessionRunStatus } from './remoteSessionStore';
 import { companionWorkingPhase } from './companionWorkingPhase';
 import { WorkingStatusText } from './WorkingStatusText';
@@ -54,20 +55,22 @@ export function useCompanionDisplayResource(deviceId: string, sessionId: string,
 }
 
 /** One live reply position; optional host copy enriches the same factual phase. */
-export function useCompanionWorkingLabel({ sessionId, deviceId, botId, active, messages, reconnectAttempt }: {
+export function useCompanionWorkingLabel({ sessionId, deviceId, botId, active, messages, reconnectAttempt, recoveryLabel }: {
   sessionId: string; deviceId: string; botId: string; active: boolean;
-  messages: readonly RemoteMessage[]; reconnectAttempt: RemoteSessionRunStatus['reconnectAttempt'];
+  messages: readonly RemoteMessage[]; reconnectAttempt: RemoteSessionRunStatus['reconnectAttempt']; recoveryLabel?: string;
 }) {
   const { t } = useTranslation();
   const activity = useSyncExternalStore(remoteSessionStore.subscribe, () => remoteSessionStore.getSessionLiveActivity(sessionId));
   const { phase: fallbackPhase, turnId } = useMemo(() => companionWorkingPhase(messages), [messages]);
   const phase = readWorkingPhase(activity?.workingPhase) ?? (isCompactingWorkingStatus(activity?.compactDetail) ? 'compacting' : fallbackPhase);
-  const shown = active && activity?.phase !== 'needs-interaction' && activity?.phase !== 'error' && activity?.phase !== 'completed' && (!!reconnectAttempt || phase !== null);
+  const shown = active && activity?.phase !== 'needs-interaction' && activity?.phase !== 'error' && activity?.phase !== 'completed' && (!!recoveryLabel || !!reconnectAttempt || phase !== null);
   const companionBotId = useCompanionBotId(deviceId, sessionId, botId);
-  const copy = useCompanionGenerationCopy({ deviceId, botId: companionBotId, phase, active: shown && !reconnectAttempt, turnId });
+  const copy = useCompanionGenerationCopy({ deviceId, botId: companionBotId, phase, active: shown && !recoveryLabel && !reconnectAttempt, turnId });
   if (!shown) return null;
-  return reconnectAttempt ? t(reconnectAttempt.kind === 'overload' ? 'session.screen.modelBusyRetrying'
-    : reconnectAttempt.kind === 'rate-limit' ? 'session.screen.rateLimitRetrying' : 'session.screen.networkReconnecting') : copy;
+  if (recoveryLabel) return recoveryLabel;
+  if (!reconnectAttempt) return copy;
+  const label = t(remoteRetryLabelKey(reconnectAttempt));
+  return reconnectAttempt.attempt === undefined ? label : `${label} · ${reconnectAttempt.attempt}/${reconnectAttempt.maxAttempts}`;
 }
 
 /** Desktop BotAvatar `xs`: the composer status line stays compact on a phone. */

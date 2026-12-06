@@ -2,11 +2,11 @@
  * Worktree 池化复用：为 scheduler 场景缓存已创建的 ephemeral worktree，
  * 避免每次 session 都走完整的 createWorktree 10 步 pipeline。
  *
- * 池按 baseRepo 索引，容量 1（scheduler 串行，不需要更多）。
+ * 每个账号的每个 baseRepo 保留一个池条目。
  * store（electron-store JSON）持久化 meta，app 重启时 recoverPool() 恢复池状态。
  *
  * 核心原则：pool 只持有 clean worktree，dirty worktree 永远不自动删除。
- * 淘汰策略：不使用 idle timeout，改为全局数量上限（MAX_WORKTREES）按 createdAt 淘汰 clean 条目。
+ * 淘汰策略：按账号的数量上限（MAX_WORKTREES）和 createdAt 淘汰 clean 条目。
  */
 
 import { randomUUID } from 'node:crypto';
@@ -33,6 +33,7 @@ import { getBranchName } from './nameGenerator';
 import { hasKeepSentinel } from './safety';
 import * as store from './worktreeStore';
 import { createLogger } from '../logger';
+import { getActiveDataOwnerPushStamp } from '../appSessionState';
 
 import type { CreateWorktreeReq, CreateWorktreeResp, WorktreeMeta } from './types';
 
@@ -44,13 +45,16 @@ interface PoolEntry {
   meta: WorktreeMeta;
 }
 
-// 按 baseRepo 绝对路径索引，容量 1
 const pool = new Map<string, PoolEntry>();
 // 防 acquire/release 跨 await 竞态：正在 acquire 的 key 不允许 release 入池
 const inflight = new Set<string>();
 
-function repoKey(baseRepo: string): string {
-  return path.resolve(baseRepo);
+function repoKey(baseRepo: string, ownerId: string): string {
+  return JSON.stringify([ownerId, path.resolve(baseRepo)]);
+}
+
+function matchesPoolOwner(meta: WorktreeMeta, ownerId: string | null): boolean {
+  return Boolean(ownerId && meta.ownerStamp?.dataOwnerId === ownerId);
 }
 
 // ── acquire ──────────────────────────────────────────────────────────────────
@@ -69,12 +73,14 @@ export async function acquireWorktree(
     sourceFetchAlreadyAttempted?: boolean;
   },
 ): Promise<CreateWorktreeResp> {
-  const key = repoKey(req.baseRepo);
+  const ownerId = getActiveDataOwnerPushStamp().dataOwnerId;
+  if (!ownerId) return WorktreeManager.createWorktree(req);
+  const key = repoKey(req.baseRepo, ownerId);
   inflight.add(key);
   try {
     const entry = pool.get(key);
 
-    if (entry) {
+    if (entry && matchesPoolOwner(entry.meta, ownerId)) {
       pool.delete(key);
 
       let checkpointed = false;
@@ -97,6 +103,7 @@ export async function acquireWorktree(
             branchName,
             opts,
             async () => {
+              if (getActiveDataOwnerPushStamp().dataOwnerId !== ownerId) throw new Error('Worktree ownership changed during reuse');
               await checkpointWorktreeForReuse(entry.meta);
               checkpointed = true;
               if (!legacyGuardHeld()) throw new Error('runtime evidence unavailable');
@@ -113,7 +120,7 @@ export async function acquireWorktree(
             createdAt: new Date().toISOString(),
             generation: randomUUID(),
           };
-          await store.replace(entry.meta.sessionId, req.sessionId, meta);
+          await store.replace(entry.meta.sessionId, req.sessionId, meta, entry.meta);
 
           log.info(
             `[WorktreePool] reusing pooled worktree at ${meta.path} for session ${req.sessionId}`,
@@ -150,6 +157,9 @@ export async function acquireWorktree(
       }
     }
 
+    if (getActiveDataOwnerPushStamp().dataOwnerId !== ownerId) {
+      return { ok: false, error: { kind: 'permission-denied', message: '账号已切换，请重新创建工作树' } };
+    }
     return WorktreeManager.createWorktree(req);
   } finally {
     inflight.delete(key);
@@ -257,8 +267,10 @@ async function resetWorktree(
  * - false       — 前置条件不满足（非 ephemeral / meta 不存在 / 路径无效）
  */
 export async function releaseWorktree(sessionId: string): Promise<'pooled' | 'preserved' | false> {
+  const ownerId = getActiveDataOwnerPushStamp().dataOwnerId;
   const meta = store.get(sessionId);
-  if (!meta?.ephemeral) return false;
+  if (!ownerId || !meta?.ephemeral) return false;
+  if (!matchesPoolOwner(meta, ownerId)) return 'preserved';
 
   try {
     await fs.access(meta.path);
@@ -266,7 +278,7 @@ export async function releaseWorktree(sessionId: string): Promise<'pooled' | 'pr
     return false;
   }
 
-  const key = repoKey(meta.baseRepo);
+  const key = repoKey(meta.baseRepo, ownerId);
 
   // 正在 acquire 中（跨 await），不入池，保留在 store 中等下次恢复
   if (inflight.has(key)) return 'preserved';
@@ -289,9 +301,13 @@ export async function releaseWorktree(sessionId: string): Promise<'pooled' | 'pr
     return 'preserved';
   }
 
-  // 池中已有同 repo 条目（理论上不会发生，防御性处理）
-  const existing = pool.get(key);
-  if (existing) {
+  // 池中已有同 repo 条目：可能正是本条（close 会因 /clear、重连、CLI 崩溃重复触发，
+  // 重启后 recoverPool 也会先把它放回池里），此时释放是幂等的无操作——绝不能把自己
+  // 当成别人的条目回收掉，再把已删除的路径放回池里。别的条目则回收；回收要 await，
+  // 期间并发 release 可能又放进一条，所以循环到池里没有别人为止，不覆盖未回收的条目。
+  for (let existing = pool.get(key); existing; existing = pool.get(key)) {
+    if (getActiveDataOwnerPushStamp().dataOwnerId !== ownerId) return 'preserved';
+    if (existing.meta.sessionId === meta.sessionId) return 'pooled';
     pool.delete(key);
     if (hasLiveSessionReference(existing.meta, liveSessionPathKeys)) {
       logPreservedLiveSessionWorktree(existing.meta);
@@ -308,11 +324,13 @@ export async function releaseWorktree(sessionId: string): Promise<'pooled' | 'pr
   // 保留 store 条目（不调 store.del）——app 崩溃后重启时 store 中仍可追踪这条 worktree，
   // removeWorktreeForSession 可正常清理。acquire 时会用新 sessionId 覆盖 store.set。
 
+  // 上面的 await 期间可能有 acquire 开始：与入口处同一条守卫，不入池。
+  if (inflight.has(key) || getActiveDataOwnerPushStamp().dataOwnerId !== ownerId) return 'preserved';
   pool.set(key, { meta });
   log.info(`[WorktreePool] pooled worktree at ${meta.path}`);
 
   // 入池后检查数量上限
-  await evictIfOverLimit(liveSessionPathKeys);
+  await evictIfOverLimit(ownerId, liveSessionPathKeys);
 
   return 'pooled';
 }
@@ -324,15 +342,18 @@ export async function releaseWorktree(sessionId: string): Promise<'pooled' | 'pr
  * 按 createdAt 从旧到新淘汰 clean 条目，dirty 条目永远不淘汰。
  * 允许因全部 dirty 而超限（不能因历史残留拒绝新工作）。
  */
-async function evictIfOverLimit(liveSessionPathKeys?: LiveSessionPathKeys): Promise<void> {
-  if (store.getAll().length <= MAX_WORKTREES) return;
+async function evictIfOverLimit(ownerId: string, liveSessionPathKeys?: LiveSessionPathKeys): Promise<void> {
+  const ownedEntries = () => store.getAll().filter(meta => matchesPoolOwner(meta, ownerId));
+  if (ownedEntries().length <= MAX_WORKTREES) return;
 
   const liveRefs =
     liveSessionPathKeys === undefined ? await loadLiveSessionPathKeys() : liveSessionPathKeys;
 
   // 每轮重新读 store 取最旧的 clean 候选，避免 stale snapshot 问题
-  while (store.getAll().length > MAX_WORKTREES) {
-    const candidate = await findOldestCleanCandidate(liveRefs);
+  while (getActiveDataOwnerPushStamp().dataOwnerId === ownerId) {
+    const entries = ownedEntries();
+    if (entries.length <= MAX_WORKTREES) break;
+    const candidate = await findOldestCleanCandidate(entries, ownerId, liveRefs);
     if (!candidate) break; // 剩余全是 dirty / 池中在用，允许超限
 
     const drained = await drainEntry(candidate)
@@ -345,9 +366,11 @@ async function evictIfOverLimit(liveSessionPathKeys?: LiveSessionPathKeys): Prom
 
 /** 从 store 中找到最旧的、可淘汰的 clean 条目。 */
 async function findOldestCleanCandidate(
+  entries: WorktreeMeta[],
+  ownerId: string,
   liveSessionPathKeys: LiveSessionPathKeys,
 ): Promise<WorktreeMeta | null> {
-  const sorted = store.getAll().sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const sorted = entries.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 
   for (const meta of sorted) {
     // 非 ephemeral 条目是用户自己的 session，归正常 session 生命周期管理，
@@ -355,7 +378,7 @@ async function findOldestCleanCandidate(
     if (!meta.ephemeral) continue;
 
     // 跳过当前池中正在使用的条目
-    const key = repoKey(meta.baseRepo);
+    const key = repoKey(meta.baseRepo, ownerId);
     if (pool.has(key) && pool.get(key)!.meta.sessionId === meta.sessionId) continue;
 
     // 仍被未删除 session 引用的 worktree 不是池资源，不能淘汰。
@@ -386,6 +409,7 @@ async function findOldestCleanCandidate(
 async function drainEntry(meta: WorktreeMeta): Promise<void> {
   const removed = await recycleManagedWorktree(meta, {
     canRemove: async () => {
+      if (!matchesPoolOwner(meta, getActiveDataOwnerPushStamp().dataOwnerId)) return false;
       if (!meta.ephemeral || hasLiveSessionReference(meta, await loadLiveSessionPathKeys({ contextPath: meta.path }))) return false;
       try { await fs.lstat(meta.path); } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
@@ -410,7 +434,9 @@ function logPreservedLiveSessionWorktree(meta: WorktreeMeta): void {
 
 /** 清空指定 repo 的池条目。 */
 export async function drainOne(baseRepo: string): Promise<void> {
-  const key = repoKey(baseRepo);
+  const ownerId = getActiveDataOwnerPushStamp().dataOwnerId;
+  if (!ownerId) return;
+  const key = repoKey(baseRepo, ownerId);
   const entry = pool.get(key);
   if (!entry) return;
   pool.delete(key);
@@ -433,6 +459,8 @@ export function parkAll(): void {
  * 最后执行数量上限淘汰。
  */
 export async function recoverPool(): Promise<void> {
+  const ownerId = getActiveDataOwnerPushStamp().dataOwnerId;
+  if (!ownerId) return;
   const all = store.getAll();
   const liveSessionPathKeys = await loadLiveSessionPathKeys();
 
@@ -440,7 +468,8 @@ export async function recoverPool(): Promise<void> {
   const sorted = all.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   for (const meta of sorted) {
-    if (!meta.ephemeral || hasLiveSessionReference(meta, liveSessionPathKeys)) continue;
+    if (getActiveDataOwnerPushStamp().dataOwnerId !== ownerId) return;
+    if (!meta.ephemeral || !matchesPoolOwner(meta, ownerId) || hasLiveSessionReference(meta, liveSessionPathKeys)) continue;
     // 1. 路径是否还存在
     try {
       await fs.access(meta.path);
@@ -470,7 +499,8 @@ export async function recoverPool(): Promise<void> {
 
     // 4. clean + ephemeral → 入池（最新的先入池，后续同 repo 的被 drain）
     if (meta.ephemeral) {
-      const key = repoKey(meta.baseRepo);
+      if (getActiveDataOwnerPushStamp().dataOwnerId !== ownerId) return;
+      const key = repoKey(meta.baseRepo, ownerId);
       if (!pool.has(key)) {
         if (hasLiveSessionReference(meta, liveSessionPathKeys)) {
           logPreservedLiveSessionWorktree(meta);
@@ -493,5 +523,5 @@ export async function recoverPool(): Promise<void> {
     // （可能属于仍有效的用户 session，由正常 session 生命周期管理）
   }
 
-  await evictIfOverLimit(liveSessionPathKeys);
+  await evictIfOverLimit(ownerId, liveSessionPathKeys);
 }

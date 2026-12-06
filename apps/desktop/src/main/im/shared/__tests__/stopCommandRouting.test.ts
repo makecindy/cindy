@@ -249,7 +249,7 @@ describe('messageHandler !stop routing', () => {
   });
 
   // 回归(PR #6289 review): 企业微信 / 钉钉 / Discord 没有 channelToolScopeFor, 伙伴专线轮次之前不登记
-  // 作用域, 伙伴技能连主人也判只读。现在登记不带 transport 的 LaneTurnScope(触发者判定与本轮同一个)。
+  // 作用域, 伙伴技能连用户也判只读。现在登记不带 transport 的 LaneTurnScope(触发者判定与本轮同一个)。
   it.each([
     ['the owner', { speaker: { id: 'owner', name: 'Owner', isOwner: true } }, true],
     ['a group member', { speaker: { id: 'guest', name: 'Guest', isOwner: false } }, false],
@@ -461,9 +461,9 @@ describe('messageHandler !stop routing', () => {
     });
   });
 
-  // ── 控制命令的主人门 ──────────────────────────────────────────────────────
+  // ── 控制命令的本人校验门 ──────────────────────────────────────────────────────
   // 群消息的 senderId 是群 lane, 所以任何群成员的 !stop 都会解析到同一个群会话,
-  // 等于掐掉主人正在跑的那一轮; slash 则会去动主人的目录/会话。speaker 存在即
+  // 等于掐掉用户正在跑的那一轮; slash 则会去动用户的目录/会话。speaker 存在即
   // 代表这是群里的一次发言, 必须 isOwner 才放行(fail-closed)。
   const groupSpeaker = (isOwner: boolean): IMMessageEvent['speaker'] => ({
     id: 'member-9001',
@@ -471,7 +471,7 @@ describe('messageHandler !stop routing', () => {
     isOwner,
   });
 
-  it('群成员的 !stop 静默丢弃: 不掐主人的 turn、不回提示、不落 agent', async () => {
+  it('群成员的 !stop 静默丢弃: 不掐用户的 turn、不回提示、不落 agent', async () => {
     deliver(makeEvent({ text: '!stop', speaker: groupSpeaker(false) }));
     await flushMicrotasks();
 
@@ -481,7 +481,7 @@ describe('messageHandler !stop routing', () => {
     expect(runAgentTurn).not.toHaveBeenCalled();
   });
 
-  it('群成员的 slash 命令同样静默丢弃(不动主人的目录/会话)', async () => {
+  it('群成员的 slash 命令同样静默丢弃(不动用户的目录/会话)', async () => {
     deliver(makeEvent({ text: '/project', speaker: groupSpeaker(false) }));
     await flushMicrotasks();
 
@@ -490,7 +490,7 @@ describe('messageHandler !stop routing', () => {
     expect(sendMarkdownText).not.toHaveBeenCalled();
   });
 
-  it('群主人的 !stop 照常执行', async () => {
+  it('绑定用户的 !stop 照常执行', async () => {
     deliver(makeEvent({ text: '!stop', speaker: groupSpeaker(true) }));
     await flushMicrotasks();
 
@@ -500,7 +500,7 @@ describe('messageHandler !stop routing', () => {
     });
   });
 
-  it('群主人的 slash 命令照常执行', async () => {
+  it('绑定用户的 slash 命令照常执行', async () => {
     deliver(makeEvent({ text: '/project', speaker: groupSpeaker(true) }));
     await flushMicrotasks();
 
@@ -533,7 +533,7 @@ describe('messageHandler !stop routing', () => {
     await flushMicrotasks();
 
     expect(stopActiveTurn).not.toHaveBeenCalled();
-    // 关键: 没有被主人门静默丢掉 —— 反馈与 agent 路径都还在。
+    // 关键: 没有被本人校验门静默丢掉 —— 反馈与 agent 路径都还在。
     expect(sendText).toHaveBeenCalledTimes(1);
     expect(runAgentTurn).toHaveBeenCalledTimes(1);
   });
@@ -549,7 +549,7 @@ describe('messageHandler !stop routing', () => {
     expect(runAgentTurn).toHaveBeenCalledTimes(1);
   });
 
-  it('主人发 !stop 但带 unsupported 内容: 同样不当命令(判据与门逐字一致)', async () => {
+  it('用户发 !stop 但带 unsupported 内容: 同样不当命令(判据与门逐字一致)', async () => {
     deliver(
       makeEvent({ text: '!stop', speaker: groupSpeaker(true), unsupported: unsupportedEntry }),
     );

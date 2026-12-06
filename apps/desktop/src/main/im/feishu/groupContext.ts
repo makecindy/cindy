@@ -203,7 +203,7 @@ export async function buildFeishuGroupContext(args: {
   lane: FeishuLane;
   triggerMessageId: string;
   question: string;
-  /** 主人 open_id（兼容调用方；不再按身份过滤历史）。 */
+  /** 绑定用户 open_id（兼容调用方；不再按身份过滤历史）。 */
   ownerOpenId?: string | null;
   excludeMessageId?: string;
   reservedChars?: number;

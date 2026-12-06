@@ -6,6 +6,7 @@ import path from 'node:path';
 import type { WorktreeMeta } from '../worktree/types';
 
 const setWorktreePathInDbMock = vi.fn();
+const lockGate = vi.hoisted(() => ({ beforeAcquire: null as (() => Promise<void>) | null }));
 
 vi.mock('../localDb/ipc/sessions', () => ({
   setWorktreePathInDb: (...args: unknown[]) => setWorktreePathInDbMock(...args),
@@ -17,7 +18,11 @@ vi.mock('../device-link/crossProcessLock', () => ({
     _lockPath: string,
     _opts: unknown,
     task: (status: unknown) => Promise<unknown>,
-  ) => task({ held: true }),
+  ) => {
+    const beforeAcquire = lockGate.beforeAcquire;
+    lockGate.beforeAcquire = null;
+    return beforeAcquire ? beforeAcquire().then(() => task({ held: true })) : task({ held: true });
+  },
 }));
 
 describe('worktreeStore', () => {
@@ -25,6 +30,7 @@ describe('worktreeStore', () => {
 
   beforeEach(async () => {
     setWorktreePathInDbMock.mockReset();
+    lockGate.beforeAcquire = null;
     vi.resetModules();
     profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-worktree-store-'));
     const { configureUserDataDir } = await import('../userDataPath');
@@ -131,10 +137,13 @@ describe('worktreeStore', () => {
 
   it('replaces pooled generations atomically in the registry', async () => {
     const store = await import('../worktree/worktreeStore');
+    const { commitVolatileAppSession } = await import('../appSessionState');
+    commitVolatileAppSession('cloud', 'pool-owner', true);
     const previous: WorktreeMeta = {
       sessionId: 'previous', name: 'old', path: '/repo/.xdt-worktrees/old',
       baseRepo: '/repo', branch: 'xdt/old', sourceBranch: 'main',
       createdAt: '2026-05-26T00:00:00.000Z', ephemeral: true,
+      ownerStamp: { dataOwnerId: 'pool-owner' },
     };
     const next: WorktreeMeta = {
       ...previous, sessionId: 'next', name: 'new', path: '/repo/.xdt-worktrees/new',
@@ -148,5 +157,54 @@ describe('worktreeStore', () => {
     expect(store.get(previous.sessionId)).toBeNull();
     expect(store.get(next.sessionId)).toEqual(next);
     expect(setWorktreePathInDbMock).toHaveBeenCalledWith(next.sessionId, next.path);
+  });
+
+  it.each(['switch', 'return'] as const)('does not publish when an account transition occurs under the write lock (%s)', async (transition) => {
+    const store = await import('../worktree/worktreeStore');
+    const { commitVolatileAppSession } = await import('../appSessionState');
+    commitVolatileAppSession('cloud', 'owner-a', true);
+    const meta: WorktreeMeta = {
+      sessionId: 'stale-owner', name: 'stale-owner', path: path.join(profile, 'checkout'),
+      baseRepo: profile, branch: 'cindy/stale-owner', sourceBranch: 'main',
+      createdAt: '2026-05-26T00:00:00.000Z',
+    };
+    await expect(store.set(meta.sessionId, meta, async () => {
+      commitVolatileAppSession('cloud', 'owner-b', true);
+      if (transition === 'return') commitVolatileAppSession('cloud', 'owner-a', true);
+    })).rejects.toThrow('Worktree ownership changed');
+    expect(store.get(meta.sessionId)).toBeNull();
+    expect(setWorktreePathInDbMock).not.toHaveBeenCalled();
+  });
+
+  // #15530: cleanup captures an alias before Git removes its directory. Compare
+  // that captured identity under the registry lock, not before waiting for it.
+  // Unit tier: production conditional del + profile JSON, controlled lock admission.
+  it.each(['path', 'generation', 'unchanged'] as const)('rechecks %s after waiting for the deletion lock', async (change) => {
+    const store = await import('../worktree/worktreeStore');
+    const previous: WorktreeMeta = {
+      sessionId: 'cleanup', name: 'cleanup', path: path.join(profile, 'old'),
+      baseRepo: profile, branch: 'cindy/cleanup', sourceBranch: 'main',
+      generation: 'old', createdAt: '2026-12-01T00:00:00.000Z',
+    };
+    await store.set(previous.sessionId, previous, undefined, { syncDb: false });
+    let entered!: () => void;
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => { entered = resolve; });
+    const resume = new Promise<void>((resolve) => { release = resolve; });
+    lockGate.beforeAcquire = async () => { entered(); await resume; };
+    const deletion = store.del(previous.sessionId, previous);
+    await waiting;
+    const current = {
+      ...previous,
+      ...(change === 'path' ? { path: path.join(profile, 'new') } : {}),
+      ...(change === 'generation' ? { generation: 'new' } : {}),
+    };
+    try {
+      await store.set(current.sessionId, current, undefined, { syncDb: false });
+    } finally {
+      release();
+      await deletion;
+    }
+    expect(store.get(previous.sessionId)).toEqual(change === 'unchanged' ? null : current);
   });
 });

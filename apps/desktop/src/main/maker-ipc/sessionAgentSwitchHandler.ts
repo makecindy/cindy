@@ -55,6 +55,7 @@ import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
 import {
   buildHandoff,
   buildUserReplayHandoff,
+  resolvePluginHandoffMaxUtf8Bytes,
   type BuildHandoffOptions,
   type UserReplayHandoff,
   type HandoffCoverage,
@@ -623,8 +624,13 @@ export interface PublicAgentSwitchIntent {
 }
 
 /** Pending switch choices, consumed only at the send boundary. */
+type SelectionWriteGuard = {
+  beforeMutation?: () => Promise<void>;
+  assertSelectionCurrent?: () => void;
+};
+
 export interface PendingAgentSwitchRegistry {
-  set(sessionId: string, intent: PendingAgentSwitchIntent): void | Promise<void>;
+  set(sessionId: string, intent: PendingAgentSwitchIntent, guard?: SelectionWriteGuard): void | Promise<void>;
   get(sessionId: string): PendingAgentSwitchIntent | undefined;
   clear(sessionId: string): void | Promise<void>;
   /** Clears a persisted deferred smart-route choice (`kind: 'route'`) when the user picks a concrete model directly. */
@@ -711,7 +717,7 @@ export function createPendingAgentSwitchRegistry(
       forget(sessionId);
     }
   };
-  function change(sessionId: string, intent?: PendingAgentSwitchIntent, expectedRevision?: number) {
+  function change(sessionId: string, intent?: PendingAgentSwitchIntent, expectedRevision?: number, guard?: SelectionWriteGuard) {
     const snapshot = state();
     const apply = () => {
       const revision = snapshot.revisions.get(sessionId) ?? 0;
@@ -740,12 +746,21 @@ export function createPendingAgentSwitchRegistry(
       } else if (current?.persistedModelChoice) {
         const cleared = await persistence.clear(sessionId, current.persistedModelChoice);
         if (!cleared && expectedRevision !== undefined) return null;
-      } else if (isUserPendingAgentSwitchIntent(intent) && !intent.preserveModelGroupBinding) {
+      } else if (intent && !intent.preserveModelGroupBinding && !intent.configStaged &&
+          (intent.runtimeSource !== 'agent' || (intent.routeChangeAttribution?.by === 'agent' && intent.routeChangeAttribution.reason === 'explicit'))) {
         const saved = await persistence.read(sessionId);
+        if (intent.runtimeSource === 'agent') {
+          if (guard?.beforeMutation) await guard.beforeMutation();
+          guard?.assertSelectionCurrent?.();
+        }
         assertCurrent();
-        if (saved) {
+        // A concrete set_session_runtime selection supersedes a deferred group
+        // route just like the picker. Other durable receipts retain their owner.
+        if (saved && (saved.choice.kind === 'route' || isUserPendingAgentSwitchIntent(intent))) {
+          if (!await persistence.clear(sessionId, saved.raw)) {
+            throwIpcError('PRECONDITION_FAILED', 'Model selection changed while staging the next send');
+          }
           clearedDeferredRoute = saved.choice.kind === 'route';
-          await persistence.clear(sessionId, saved.raw);
         }
       }
       assertCurrent();
@@ -780,7 +795,7 @@ export function createPendingAgentSwitchRegistry(
   return {
     restore: persistence ? restore : undefined,
     canRememberRemoteSelection: persistence ? () => !!state().scope : undefined,
-    set: (sessionId, intent) => { const result = change(sessionId, intent); if (result instanceof Promise) return result.then(() => undefined); },
+    set: (sessionId, intent, guard) => { const result = change(sessionId, intent, undefined, guard); if (result instanceof Promise) return result.then(() => undefined); },
     get: (sessionId) => state().pending.get(sessionId),
     forget,
     markModelGroupPick: (sessionId, pickedKey) => {
@@ -872,6 +887,12 @@ export async function relocateForFreshStart(
       : await deps.resolveHandoffWindow?.({
           sessionId, agent: dbToMakerAgentKind(dbKind), model, providerId, agentDeviceId,
         }),
+    ...(dbKind === 'acp'
+      ? (() => {
+          const maxUtf8Bytes = resolvePluginHandoffMaxUtf8Bytes(providerId ?? row.providerId);
+          return maxUtf8Bytes !== undefined ? { maxUtf8Bytes } : {};
+        })()
+      : {}),
     ...(await switchCompanionRecall(deps, sessionId)),
   };
   const full = buildHandoff(source, handoffOptions);
@@ -1146,6 +1167,7 @@ export async function performSessionAgentSwitch(
     scheduledModelSwitch?: boolean;
     /** 仅限 main 内部：由智能路由选路或持续托管发起的切换，保留/更新智能路由绑定而不解绑。 */
     preserveModelGroupBinding?: boolean;
+    modelGroupPickedKey?: string;
     /** 仅限 main 内部：记录此次路由切换的发起方与原因码。 */
     routeChangeAttribution?: SessionRuntimeRouteChangeAttribution;
     /**
@@ -1341,11 +1363,16 @@ export async function performSessionAgentSwitch(
       });
     }
   }
+  // 同机换来源时的组选只服务于用户亲手选择的来源。系统配置对齐、定时模型覆盖、智能路由等内部调用方
+  // 已经定好来源与位置，并在切换后按原路线继续应用，组选改写会让两边不一致(PR #11873 review)。
+  const userChoseSource = params.configStaged !== true && params.scheduledModelSwitch !== true &&
+    params.preserveModelGroupBinding !== true && !params.localSubscriptionAccount;
   if (
     builtinTarget &&
     params.applyNow === true &&
     params.providerGroupRelocation !== true &&
-    targetAgentDeviceId !== currentAgentDeviceId &&
+    (targetAgentDeviceId !== currentAgentDeviceId ||
+      (userChoseSource && typeof normalizedProviderId === 'string' && normalizedProviderId !== row.providerId)) &&
     deps.resolveProviderGroupTarget
   ) {
     const chosen = await readBeforeAgentSwitch(deps.resolveProviderGroupTarget(sessionId, {
@@ -1476,6 +1503,7 @@ export async function performSessionAgentSwitch(
         ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
         ...(params.configStaged === true ? { configStaged: true } : {}),
         ...(params.preserveModelGroupBinding === true ? { preserveModelGroupBinding: true } : {}),
+        ...(params.modelGroupPickedKey ? { modelGroupPickedKey: params.modelGroupPickedKey } : {}),
         ...(params.routeChangeAttribution ? { routeChangeAttribution: params.routeChangeAttribution } : {}),
         ...(modelChoiceCommit ? { modelChoiceCommit } : {}),
       }, params.applyNow === true, params.assertSelectionCurrent, params.beforeMutation);
@@ -1554,6 +1582,7 @@ export async function performSessionAgentSwitch(
       ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
       ...(params.configStaged === true ? { configStaged: true } : {}),
       ...(params.preserveModelGroupBinding === true ? { preserveModelGroupBinding: true } : {}),
+      ...(params.modelGroupPickedKey ? { modelGroupPickedKey: params.modelGroupPickedKey } : {}),
       ...(params.routeChangeAttribution ? { routeChangeAttribution: params.routeChangeAttribution } : {}),
       targetAgentKind,
       model,
@@ -1573,7 +1602,7 @@ export async function performSessionAgentSwitch(
       intent.targetAgentDeviceId = targetAgentDeviceId;
       intent.rememberRemoteSelection = true;
     }
-    await deps.pendingSwitches.set(sessionId, intent);
+    await deps.pendingSwitches.set(sessionId, intent, params);
     if (!intent.rememberRemoteSelection && !params.configStaged && !params.providerGroupRelocation && !params.scheduledModelSwitch && !params.preserveModelGroupBinding) {
       unbindModelGroupSession(sessionId);
     }
@@ -1636,7 +1665,15 @@ export async function performSessionAgentSwitch(
             providerId: normalizedProviderId === undefined ? row.providerId : normalizedProviderId,
             agentDeviceId: null,
           }), signal),
-    ...(!builtinTarget ? { nextInputChars: params.nextInputChars } : {}),
+    ...(!builtinTarget
+      ? (() => {
+          const maxUtf8Bytes = resolvePluginHandoffMaxUtf8Bytes(normalizedProviderId ?? row.providerId);
+          return {
+            nextInputChars: params.nextInputChars,
+            ...(maxUtf8Bytes !== undefined ? { maxUtf8Bytes } : {}),
+          };
+        })()
+      : {}),
     ...(await readBeforeAgentSwitch(switchCompanionRecall(deps, sessionId), signal)),
   };
   let full: ReturnType<typeof buildHandoff> | undefined;
@@ -2442,8 +2479,9 @@ export function applyPendingAgentSwitchIfIdle(
         targetAgentKind: intent.targetAgentKind,
         err: err instanceof Error ? err.message : String(err),
       });
-      // Preserve the original fail-continue policy for ordinary same-device
-      // cross-engine picks. The final dispatch snapshot explains every fallback.
+      // A companion task's explicit choice must not dispatch its queued input
+      // through the old engine when the chosen target fails. Keep ordinary
+      // same-device tasks' existing fail-continue policy.
       if (
         opts?.signal?.aborted ||
         err instanceof UserRouteSelectionMarkerError ||
@@ -2451,7 +2489,8 @@ export function applyPendingAgentSwitchIfIdle(
         intent.runtimeSource === 'agent' ||
         intent.targetAgentDeviceId !== undefined ||
         intent.localAutomationSwitch ||
-        intent.targetAgentKind === 'acp'
+        intent.targetAgentKind === 'acp' ||
+        (isUserPendingAgentSwitchIntent(intent) && (await deps.getSessionRow(sessionId))?.source === 'bot')
       ) {
         throw err;
       }
@@ -2508,7 +2547,7 @@ export function registerMakerSessionAgentSwitchHandler(
         throwIpcError('PRECONDITION_FAILED', 'remote model-window confirmation is unsupported');
       }
       const agentDeviceId = readSwitchOptionsAgentDeviceId(options);
-      // 共享任务的访客只能在主人给的范围内改设置，不能把 Agent 挪到主人的其他电脑上。
+      // 共享任务的访客只能在用户给的范围内改设置，不能把 Agent 挪到用户的其他电脑上。
       if (agentDeviceId !== undefined && context?.sharedTask) {
         throwIpcError('UNSUPPORTED_CAPABILITY', 'shared task guests cannot move the agent to another computer');
       }
@@ -2537,9 +2576,17 @@ export function registerMakerSessionAgentSwitchHandler(
       }
       const localWindowRequest = !!onUserSwitchRequested && !isDeviceLinkInvoke();
       const run = () => performSessionAgentSwitch(deps, { ...request, localWindowRequest });
-      return typeof sessionId === 'string' && sessionId && deps.withSessionLock
+      const switched = typeof sessionId === 'string' && sessionId && deps.withSessionLock
         ? deps.withSessionLock(sessionId, run)
         : run();
+      // Electron's own handler error line names no task; this one ties the refusal to it.
+      return switched.catch((err: unknown) => {
+        deps.log.warn('agent-switch: switch request failed', {
+          sessionId: typeof sessionId === 'string' ? sessionId : undefined,
+          code: isIpcError(err) ? err.code : undefined,
+        });
+        throw err;
+      });
     },
   );
   registry.handle(

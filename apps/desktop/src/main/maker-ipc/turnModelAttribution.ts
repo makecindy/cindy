@@ -1,6 +1,7 @@
 import { and, desc, eq, isNull, or, sql } from 'drizzle-orm';
 import { parseImDefaultRouteRecord } from '../im/shared/channelDefaultRoute.js';
 import { getDbClient } from '../localDb/client/current.js';
+import { OTHER_PLUGIN } from '../product-token-usage/dimensions.js';
 import { messages, sessions } from '../localDb/schema.js';
 import { makerToDbEngineKind } from '../../shared/agentKindConversion.js';
 import { isAutoResumeUserMessage } from './interruptedTurnAutoResume.js';
@@ -10,7 +11,8 @@ import type { EngineKind } from '@cindy/maker-core';
 /** What the turn-model attribution reads and writes through (the desktop: register.ts send transaction). */
 export interface TurnModelAttributionPorts<Owner> {
   maker: { getSession(sessionId: string): { agentKind: EngineKind; model: string; remoteHostId?: string | null; agentDeviceId?: string | null } | undefined | null };
-  captureModelChoice?(model: string, harness?: string, providerId?: string | null): ((automatic?: boolean) => Promise<void>) | undefined;
+  captureModelChoice?(model: string, harness?: string, providerId?: string | null, group?: string): ((automatic?: boolean) => Promise<void>) | undefined;
+  pluginTokenAttribution?(providerId: string | null, model: string): { harness: string; provider: string; modelFamily?: string };
   getSessionProvider(sessionId: string): string | null;
   captureDataOwnerBroadcastScope(): Owner;
   isDataOwnerBroadcastScopeCurrent(owner: Owner): boolean;
@@ -43,7 +45,7 @@ function channelChoseModel(raw: string | null, current: TurnModelIdentity) {
  * it and, when it differs from the previous turn's, a model-change card (turnModelChange.ts).
  */
 export function createTurnModelAttribution<Owner>({
-  maker, captureModelChoice, getSessionProvider, captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent,
+  maker, captureModelChoice, pluginTokenAttribution, getSessionProvider, captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent,
   enqueueDurableWrite, patchMessageAgentMeta, createDbMessage, log,
 }: TurnModelAttributionPorts<Owner>): (sessionId: string, clientId: string) => void {
   return (sessionId, clientId) => {
@@ -52,7 +54,13 @@ export function createTurnModelAttribution<Owner>({
     const current: TurnModelIdentity = {
       agentKind: live.agentKind, model: live.model, providerId: getSessionProvider(sessionId),
     };
-    const recordChoice = live.agentKind !== 'acp' && !live.remoteHostId && !live.agentDeviceId ? captureModelChoice?.(live.model, live.agentKind, current.providerId) : undefined;
+    const choiceProvider = live.remoteHostId ? null : current.providerId;
+    const plugin = live.agentKind === 'acp' && !live.agentDeviceId
+      ? pluginTokenAttribution?.(choiceProvider, live.model) : undefined;
+    const recordChoice = live.agentDeviceId ? undefined : captureModelChoice?.(
+      live.model, plugin?.harness ?? (live.agentKind === 'acp' ? OTHER_PLUGIN : live.agentKind),
+      plugin?.provider ?? choiceProvider, plugin?.modelFamily,
+    );
     const owner = captureDataOwnerBroadcastScope();
     const db = getDbClient().drizzle;
     const createdAt = Date.now();

@@ -1,5 +1,5 @@
 /**
- * UnderlineTabs —— 页面级导航的下划线标签条（DESIGN.md §4 Tabs，主人裁决 #9，2026-11-23）。
+ * UnderlineTabs —— 页面级导航的下划线标签条（DESIGN.md §4 Tabs，产品裁决 #9，2026-11-23）。
  *
  * 只给「切换整页内容」的导航用（插件详情、设置里的共享任务）；设置项、筛选和面板内的
  * 胶囊式切换仍用 SegmentedControl。标签面板由调用方渲染：每个 item 的 `id` /
@@ -109,7 +109,7 @@ export function UnderlineTabs<T extends string>({
             onClick={() => onValueChange(item.value)}
             onKeyDown={(event) => onKeyDown(event, item.value)}
             className={cn(
-              '-mb-px inline-flex min-w-0 select-none items-baseline border-b-2 px-0.5 pb-2.5 pt-1 text-13 font-medium transition-colors',
+              '-mb-px inline-flex min-w-0 select-none items-baseline whitespace-nowrap border-b-2 px-0.5 pb-2.5 pt-1 text-13 font-medium transition-colors',
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
               'disabled:cursor-not-allowed disabled:opacity-50',
               selected

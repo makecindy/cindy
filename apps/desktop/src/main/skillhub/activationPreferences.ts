@@ -107,11 +107,14 @@ export function isCindyLearnSkillEnabledForListing(descriptors: readonly { name:
 }
 
 export function isCindyLearnSkillEnabled(): boolean {
-  const descriptor = builtInSkillDescriptors(
+  const descriptors = builtInSkillDescriptors(
     getUserDataDir(),
     getAppDataDir(),
-  ).find((skill) => skill.name === BUILT_IN_LEARN_SKILL_NAME);
-  return descriptor ? isCindySkillEnabled(descriptor.absolutePath) : false;
+  );
+  const descriptor = descriptors.find((skill) => skill.name === BUILT_IN_LEARN_SKILL_NAME);
+  return descriptor
+    ? !readDisabledSkillPaths(descriptors).includes(skillActivationKey(descriptor.absolutePath))
+    : false;
 }
 
 /** Listing reads user intent; execution checks the current Skill's integrity. */
@@ -124,6 +127,12 @@ export function isCindyLearnSkillEnabledForCommandListing(): boolean {
 
 export interface SkillActivationSnapshot { key: string; revision?: string; aliases: string[] }
 
+function skillMutationWriteOptions(canMutate: () => boolean) {
+  return { assertWritable: () => {
+    if (!canMutate()) throw new Error('Skill mutation context changed');
+  } };
+}
+
 export function snapshotSkillActivation(source: string): SkillActivationSnapshot | null {
   store.invalidateIfChanged();
   const value = store.read();
@@ -135,7 +144,6 @@ export function snapshotSkillActivation(source: string): SkillActivationSnapshot
 /** Compare the captured intent inside the settings lock; later toggles always win. */
 export async function clearSkillActivationSnapshot(snapshot: SkillActivationSnapshot, canMutate: () => boolean): Promise<void> {
   await store.updateAtomic(({ value }) => {
-    if (!canMutate()) throw new Error('Skill mutation context changed');
     const { key } = snapshot;
     if (value.revisions?.[key] !== snapshot.revision
       || JSON.stringify(value.discoveryPaths?.[key] ?? []) !== JSON.stringify(snapshot.aliases)) return value;
@@ -144,13 +152,12 @@ export async function clearSkillActivationSnapshot(snapshot: SkillActivationSnap
     delete discoveryPaths[key];
     delete revisions[key];
     return { disabledPaths: value.disabledPaths.filter((item) => item !== key), discoveryPaths, revisions };
-  });
+  }, skillMutationWriteOptions(canMutate));
 }
 
 export async function setCindySkillEnabled(source: string, enabled: boolean, canMutate: () => boolean = () => true, discoveryPaths: readonly string[] = []): Promise<void> {
   const key = skillActivationKey(source);
   await store.updateAtomic(({ value }) => {
-    if (!canMutate()) throw new Error('Skill mutation context changed');
     const aliases = { ...value.discoveryPaths };
     const revisions = { ...value.revisions };
     delete revisions[key];
@@ -162,7 +169,7 @@ export async function setCindySkillEnabled(source: string, enabled: boolean, can
       ? value.disabledPaths.filter((item) => item !== key)
       : [...new Set([...value.disabledPaths, key])].sort(),
     };
-  });
+  }, skillMutationWriteOptions(canMutate));
 }
 
 /** Run the filesystem rename and preference migration under the same settings lock. */
@@ -170,6 +177,7 @@ export async function renameSkillWithActivation(
   source: string,
   destination: string,
   renameFiles: () => void,
+  canMutate: () => boolean,
 ): Promise<void> {
   await store.updateAtomic(({ value }) => {
     const oldKey = skillActivationKey(source);
@@ -186,5 +194,5 @@ export async function renameSkillWithActivation(
     delete discoveryPaths[newKey];
     if (value.disabledPaths.includes(oldKey)) discoveryPaths[newKey] = [destination];
     return { disabledPaths: [...new Set(disabledPaths)].sort(), discoveryPaths, revisions };
-  });
+  }, skillMutationWriteOptions(canMutate));
 }

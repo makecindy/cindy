@@ -1,9 +1,20 @@
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import { app, powerMonitor } from 'electron';
+import path from 'node:path';
+import { createComputerIdleReader, isKdeWaylandSession } from '../host-platform/kdeWaylandIdle.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { resolveDesktopOutboundProxy } from '../maker-host/outbound-proxy-resolver.js';
 import { createComputerRuntime } from './computer.js';
-export type { ComputerDriverInstallResult, ComputerDriverUpdateCheck, ComputerDriverPermissionGrantResult, ComputerMcpDepsOptions, ActivityTimeoutOptions, CuaDriverReleaseAsset, ComputerDriverUpdateProgress } from './computer.js';
+export type { ComputerDriverInstallResult, ComputerDriverUpdateCheck, ComputerDriverAutoUpdateOutcome, ComputerDriverAutoUpdateRecord, ComputerDriverPermissionGrantResult, ComputerMcpDepsOptions, ActivityTimeoutOptions, CuaDriverReleaseAsset, ComputerDriverUpdateProgress } from './computer.js';
+const idleReader = createComputerIdleReader(
+  () => powerMonitor.getSystemIdleTime(),
+  (): boolean => isDesktopScreenLocked(),
+  () => app.isPackaged
+    ? path.join(process.resourcesPath, 'tools', 'remote-desktop', 'wayland-idle.cjs')
+    : path.join(app.getAppPath(), 'native', 'wayland-idle', 'monitor.cjs'),
+);
+if (isKdeWaylandSession()) void app.whenReady().then(idleReader.start);
+
 export const {
   getComputerDriverAppBundlePath,
   resetComputerDriverPermissionProbeCacheForTests,
@@ -29,10 +40,13 @@ export const {
   extractCurlOutputPath,
   matchAssetSizeByFilename,
   updateComputerDriver,
+  autoUpdateComputerDriver,
+  isComputerDriverBackgroundUpdateInstalling,
   getComputerDriverAppIcon,
   resetComputerDriverAppIconCacheForTests,
   cancelComputerDriverPermissionGrant,
   grantComputerDriverPermissions,
+  hasActiveComputerDriverOperations,
   USER_INPUT_ACTIVE_WINDOW_MS,
   resetDesktopInputGuardStateForTests,
   seedDesktopScreenLocked,
@@ -58,7 +72,7 @@ export const {
     removeListener: (event, listener) => event === 'lock-screen'
       ? powerMonitor.removeListener('lock-screen', listener)
       : powerMonitor.removeListener('unlock-screen', listener),
-    getSystemIdleTime: () => powerMonitor.getSystemIdleTime(),
+    getSystemIdleTime: idleReader.sample,
     getSystemIdleState: threshold => powerMonitor.getSystemIdleState(threshold),
   },
   outboundFetch,

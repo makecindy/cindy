@@ -1,5 +1,6 @@
 import type { ImageVisibleBounds } from '../../shared/imageVisibleBounds';
 import type { AppearanceDefinition } from '../../shared/appearanceDefinition';
+import type { ThemeDecorations } from '../../shared/themeDecorations';
 
 export type ColorIdentifier = string;
 export type ColorValue = string;
@@ -43,4 +44,6 @@ export interface Theme {
   /** Optional package metadata; built-in and loose themes retain their original shape. */
   packageSha256?: string;
   appearance?: AppearanceDefinition;
+  /** Package-only decorations; the renderer projects them through theme-service. */
+  decorations?: ThemeDecorations;
 }

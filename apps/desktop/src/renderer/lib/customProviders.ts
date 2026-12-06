@@ -140,6 +140,7 @@ export function providerViewToCustomProviderConfig(p: ProviderView): CustomProvi
       ...(catalogPresetId ? { catalogPresetId } : {}),
       ...(routing?.requestPath ? { requestPath: routing.requestPath } : {}),
       ...(routing?.wireProtocol ? { wireProtocol: routing.wireProtocol } : {}),
+      ...(agent === 'claude-code' && routing?.supportsDeferredTools === true ? { supportsDeferredTools: true } : {}),
       ...(agent === 'codex' && routing?.supportsImageGeneration === true
         ? { supportsImageGeneration: true }
         : {}),

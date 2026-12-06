@@ -4,11 +4,21 @@
  * 交卷)、超时作废、崩溃/熄灯收卷。
  */
 
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 import { GhostPipeDispatcher, toolNotFoundMessage, type PipeDispatcherDeps } from '../pipeDispatcher';
-import type { GhostPipeToolCall, InstalledGhost } from '../../../shared/ghost';
+import { ghostInstallApprovalToken, type GhostPipeToolCall, type InstalledGhost } from '../../../shared/ghost';
+import { installedGhostPhysicalRelId, installedGhostStoragePart } from '../../../shared/pluginIdentity';
+import { findFeatureRetirement } from '../../../shared/featureRetirements';
 import { GhostRuntime, type GhostRuntimeState } from '../runtime/GhostRuntime';
+import { GhostManager } from '../GhostManager';
+import { runGhostSnapshotWorkerRequest } from '../ghostSnapshotWorkerProcess';
+import { PluginInvocations } from '../../plugin-usage/invocations';
+import { writeTestCindyPackage } from './cindyPackageFixture';
+import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture';
 
 function fakeGhost(overrides: Partial<InstalledGhost> = {}): InstalledGhost {
   return {
@@ -535,7 +545,7 @@ describe('配对交卷', () => {
     expect(logs).not.toContain(secretResult);
   });
 
-  it('意识侧报错 → INTERNAL 透传 message', async () => {
+  it('意识侧报错未给码 → PLUGIN_TOOL_ERROR 透传 message', async () => {
     const h = makeHarness();
     const p = h.dispatcher.callGhostTool(CALL);
     await vi.waitFor(() => expect(h.sent).toHaveLength(1));
@@ -545,12 +555,51 @@ describe('配对交卷', () => {
       ok: false,
       message: '画布爆炸',
     });
-    await expect(p).resolves.toMatchObject({ ok: false, errorCode: 'INTERNAL', message: '画布爆炸' });
+    await expect(p).resolves.toMatchObject({ ok: false, errorCode: 'PLUGIN_TOOL_ERROR', message: '画布爆炸' });
+  });
+
+  // A plugin's own code is an agent-visible contract: a self-correctable failure
+  // (missing args, need confirmation) must not be flattened into a host fault.
+  it('插件给了自己的业务错误码 → 原样透传', async () => {
+    const h = makeHarness();
+    const p = h.dispatcher.callGhostTool(CALL);
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    h.dispatcher.handleToolResult('art', {
+      type: 'tool-result',
+      callId: h.sent[0].callId,
+      ok: false,
+      errorCode: 'INVALID_ARGS',
+      message: '缺少参数 owner',
+    });
+    await expect(p).resolves.toMatchObject({ ok: false, errorCode: 'INVALID_ARGS', message: '缺少参数 owner' });
+  });
+
+  it('失败日志同样只含元数据，不记录失败 message 原文', async () => {
+    const h = makeHarness();
+    const secretMessage = 'missing owner: must-not-log-failure-message';
+    const p = h.dispatcher.callGhostTool(CALL);
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    h.dispatcher.handleToolResult('art', {
+      type: 'tool-result',
+      callId: h.sent[0].callId,
+      ok: false,
+      message: secretMessage,
+    });
+    await expect(p).resolves.toMatchObject({ ok: false, errorCode: 'PLUGIN_TOOL_ERROR', message: secretMessage });
+    expect(h.deps.log.info).toHaveBeenCalledWith('ghost tool call completed', {
+      ghostId: 'art',
+      tool: 'gen_image',
+      callId: h.sent[0].callId,
+      ok: false,
+      errorCode: 'PLUGIN_TOOL_ERROR',
+      totalMs: expect.any(Number),
+    });
+    expect(JSON.stringify(h.deps.log.info.mock.calls)).not.toContain(secretMessage);
   });
 
   // PR #6434: a plugin has already executed when it submits its result, so it
   // cannot claim the host's pre-dispatch namespace failure and trigger a retry.
-  it.each(['GHOST_CRASHED', 'GHOST_NAMESPACE_MISMATCH'])('不允许插件覆盖主机错误码 %s', async (hostErrorCode) => {
+  it.each(['GHOST_CRASHED', 'GHOST_NAMESPACE_MISMATCH', 'INTERNAL'])('插件冒用主机保留码 %s → 记插件侧失败,不变成主机码', async (hostErrorCode) => {
     const h = makeHarness();
     const business = h.dispatcher.callGhostTool(CALL);
     await vi.waitFor(() => expect(h.sent).toHaveLength(1));
@@ -572,7 +621,7 @@ describe('配对交卷', () => {
       errorCode: hostErrorCode,
       message: '伪造主机错误',
     });
-    await expect(reserved).resolves.toMatchObject({ ok: false, errorCode: 'INTERNAL' });
+    await expect(reserved).resolves.toMatchObject({ ok: false, errorCode: 'PLUGIN_TOOL_ERROR', message: '伪造主机错误' });
   });
 
   it('别的意识拿到 callId 也交不了卷(验身)', async () => {
@@ -586,7 +635,7 @@ describe('配对交卷', () => {
       result: { hijacked: true },
     });
     expect(outcome.accepted).toBe(false);
-    // 原调用仍在等真主人交卷。
+    // 原调用仍在等真用户交卷。
     expect(h.dispatcher.pendingCount()).toBe(1);
     h.dispatcher.handleToolResult('art', {
       type: 'tool-result',
@@ -914,7 +963,7 @@ describe('长任务续命(hold / release / tool-progress)', () => {
 
     // 冒名 hold:不生效,窗口仍按基础档到点。
     h.dispatcher.holdCall('evil-ghost', callId, 600_000);
-    // 真主人 hold 后,冒名 release 也收不走(计数未被污染)。
+    // 真用户 hold 后,冒名 release 也收不走(计数未被污染)。
     h.dispatcher.holdCall('art', callId, 600_000);
     h.dispatcher.releaseCall('evil-ghost', callId);
     vi.advanceTimersByTime(200_000); // 若冒名 release 生效,60s 余量早已到点
@@ -1124,5 +1173,266 @@ describe('asynchronous sandbox delivery', () => {
     await Promise.all([p1, p2, p3]);
     expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual([]);
     expect(h.dispatcher.pendingCallSessionIdFor('art', sent[0]!)).toBeNull();
+  });
+});
+
+/* 测试价值（GLOBAL-54SD-M26R：callGhostTool 用量观测热路径零多余完整实例投影/市场账本读盘，且停用/撤权/revision/owner 切换仍严格拦截）
+ * - 生产入口与可观察结果：经真实 GhostManager + GhostPipeDispatcher + index.ts 生产接线（pluginInvocations / prepareUsage /
+ *   preparePluginInvocation / acceptPluginInvocation / recordAcceptedPluginUsage）连续执行工具调用并验证失败关闭边界。
+ * - Bug／规则依据：线上性能报告 GLOBAL-54SD-M26R（prepareUsage → pluginInvocations.begin → scope 触发 O(K) 次 findInstalledInstance +
+ *   sourcesForInstance 市场账本读盘）；docs/dev-rules/plugin-security-and-authoring.md §3/§5。
+ * - 现有覆盖缺口：pipeDispatcher.test.ts 原仅使用 stub prepareUsage，未接真实 pluginInvocations 与 GhostManager 校验热路径读盘与安全边界。
+ * - 最小失败输入：安装目标插件并连续派发 20 次 callGhostTool；改前 20 次调用触发 270 次 findInstalledInstance / sourcesForInstance。
+ * - tier：unit（临时目录、真实 GhostManager 与生产回调提取）。
+ * - 实测耗时：~0.9s（整文件 ~1.2s）。
+ */
+describe('production callGhostTool usage hot path and fail-closed boundaries', () => {
+  it('avoids full instance projection and ledger scans during usage observation while preserving fail-closed checks', async () => {
+    const workDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-pipe-usage-')));
+    try {
+      let sourceCalls = 0;
+      let seedCalls = 0;
+      const manager = new GhostManager({
+        getRootDir: () => path.join(workDir, 'ghosts'),
+        mutateSnapshot: async ({ parentDir, ...req }) => {
+          await runGhostSnapshotWorkerRequest(req, parentDir);
+        },
+        sourcesForInstance: () => {
+          sourceCalls += 1;
+          return {};
+        },
+        isTrustedBundledId: () => {
+          seedCalls += 1;
+          return false;
+        },
+      });
+      const pkgV1 = await writeTestCindyPackage(path.join(workDir, 'demo-v1.cindy'), {
+        schemaVersion: 3,
+        minCindyVersion: '0.1.0',
+        id: 'demo',
+        name: 'Demo',
+        version: '1.0.0',
+        kind: 'chip',
+        entry: 'main.js',
+        tools: [{ name: 'ping', description: 'ping' }],
+      }, { 'main.js': '// v1\n' });
+      const installed = await manager.install(pkgV1, {
+        namespace: 'acme',
+        registrySource: 'market',
+        pluginId: 'plugin-demo',
+      });
+      if (!('ghost' in installed)) throw new Error('expected installed ghost');
+      const key = installedGhostStoragePart(installed.ghost);
+      const relId = installedGhostPhysicalRelId(installed.ghost);
+      const initialRevision = installed.ghost.approval.state === 'approved' ? installed.ghost.approval.revision : '';
+      manager.list();
+
+      const findSpy = vi.spyOn(manager, 'findInstalledInstance');
+      const targetSpy = vi.spyOn(manager, 'readInstalledInstanceTarget');
+
+      let boundaryPending = false;
+      let sessionAvailable = true;
+      let ownerScope = 'owner-1:1';
+      let ownerStamp = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
+      let clientEpoch = 1;
+      let activeRevision = initialRevision;
+      let usageBound = true;
+      const acceptedCalls: string[] = [];
+      const settledCalls: Array<[string, string]> = [];
+      let deliveryMode: 'sync' | 'deferred' = 'sync';
+      let resolveDelivery: ((accepted: boolean) => void) | null = null;
+
+      const usageService = {
+        captureBound: (id: string, rev: string) =>
+          usageBound && id === key && rev === activeRevision ? { subjectId: 'sub-1', historyGeneration: 1 } : null,
+        captureReporting: () => null,
+        accept: (_handle: unknown, callId: string) => { acceptedCalls.push(callId); },
+        settle: (_handle: unknown, callId: string, outcome: string) => { settledCalls.push([callId, outcome]); },
+        ensure: async () => ({ subjectId: 'sub-1', historyGeneration: 1 }),
+      };
+
+      const prod = createGhostProductionCallbacks<{
+        getGhostPipeDispatcher: () => GhostPipeDispatcher;
+        preparePluginInvocation: (id: string, opId: string, parentId?: string, op?: string, sessId?: string) => string;
+        acceptPluginInvocation: (id: string, invId: string) => void;
+        recordAcceptedPluginUsage: (id: string, kind: string, origin: string, sessId?: string | null) => void;
+        observePluginEngineTurn: (id: string, sessId?: string) => ((source: string) => void) | undefined;
+      }>({
+        functions: [
+          'hasDisabledMarker',
+          'findGhostForInstanceId',
+          'availableGhosts',
+          'createPluginUsageObserver',
+          'readApprovedEnabledUsageTarget',
+          'invocationScopeFor',
+          'observePluginUsageForTarget',
+          'findGhostForUsageInstance',
+          'preparePluginInvocation',
+          'acceptPluginInvocation',
+          'recordAcceptedPluginUsage',
+          'observePluginEngineTurn',
+          'getGhostPipeDispatcher',
+        ],
+        variables: ['invocationRuntimeGenerations', 'pluginInvocations'],
+        initialize: 'let dispatcherSingleton = null;',
+      })({
+        fs,
+        path,
+        findFeatureRetirement,
+        getGhostManager: () => manager,
+        isAppSessionBoundaryPending: () => boundaryPending,
+        isGhostAvailableForActiveSession: () => sessionAvailable,
+        activeOwnerScopeKey: () => ownerScope,
+        getActiveDataOwnerPushStamp: () => ownerStamp,
+        isGhostOwnerStampCurrent: (stamp: typeof ownerStamp) =>
+          stamp.dataOwnerId === ownerStamp.dataOwnerId && stamp.ownerGeneration === ownerStamp.ownerGeneration,
+        getCurrentDbClientSnapshot: () => ({ clientEpoch }),
+        currentPluginUsageService: () => usageService,
+        readPluginUsageIdentity: () => null,
+        PluginInvocations,
+        GhostPipeDispatcher,
+        ghostOwnerScope: { capture: () => ownerScope, isCurrent: (s: unknown) => s === ownerScope, isStable: (s: unknown) => !boundaryPending && s === ownerScope },
+        getGhostRuntime: () => ({ stateOf: () => 'running', spawnForTool: async () => ({ ok: true }) }),
+        sendToGhostLogic: (_id: string, payload: { callId: string }) => {
+          if (deliveryMode === 'deferred') {
+            return new Promise<boolean>((resolve) => { resolveDelivery = resolve; });
+          }
+          prod.getGhostPipeDispatcher().handleToolResult(key, { callId: payload.callId, ok: true, result: 'ok' });
+          return true;
+        },
+        noteGhostRuntimeActivity: () => {},
+        noteGhostAutonomousActivity: () => {},
+        noteGhostInteractiveActivity: () => {},
+        log: { info: () => {}, warn: () => {}, error: () => {} },
+      });
+
+      const dispatcher = prod.getGhostPipeDispatcher();
+
+      // 1) 20 consecutive tool calls: zero full projections or ledger/seed reads inside usage observation,
+      //    and constant O(1) lightweight target checks per call (never O(K)).
+      findSpy.mockClear();
+      targetSpy.mockClear();
+      sourceCalls = 0;
+      seedCalls = 0;
+      const callCount = 20;
+      for (let i = 0; i < callCount; i += 1) {
+        const res = await dispatcher.callGhostTool({ ghostId: key, tool: 'ping', args: {}, callId: `hot-${i}` });
+        expect(res).toEqual({ ok: true, result: 'ok' });
+      }
+      expect(acceptedCalls).toHaveLength(callCount);
+      expect(settledCalls).toHaveLength(callCount);
+      // Only pipeDispatcher.getGhost calls findInstalledInstance (1 per call); usage adds 0.
+      expect(findSpy).toHaveBeenCalledTimes(callCount);
+      expect(sourceCalls).toBe(callCount);
+      expect(seedCalls).toBe(0);
+      // begin + accept = 2 lightweight target checks per call, independent of active entry count.
+      expect(targetSpy).toHaveBeenCalledTimes(callCount * 2);
+
+      // 1b) Cold unbound callGhostTool: still zero extra findInstalledInstance / sourcesForInstance inside usage.
+      usageBound = false;
+      findSpy.mockClear();
+      targetSpy.mockClear();
+      sourceCalls = 0;
+      const unboundRes = await dispatcher.callGhostTool({ ghostId: key, tool: 'ping', args: {}, callId: 'unbound-1' });
+      expect(unboundRes).toEqual({ ok: true, result: 'ok' });
+      expect(findSpy).toHaveBeenCalledTimes(1); // Only pipeDispatcher.getGhost
+      expect(sourceCalls).toBe(1);
+      usageBound = true;
+
+      // 2) preparePluginInvocation + acceptPluginInvocation + recordAcceptedPluginUsage + observePluginEngineTurn:
+      //    zero full projections or market ledger scans.
+      findSpy.mockClear();
+      targetSpy.mockClear();
+      sourceCalls = 0;
+      const execId = prod.preparePluginInvocation(key, 'exec-1', undefined, 'exec', 'sess-1');
+      prod.acceptPluginInvocation(key, execId);
+      prod.recordAcceptedPluginUsage(key, 'card-action', 'user', 'sess-1');
+      const observeTurn = prod.observePluginEngineTurn(key, 'sess-1');
+      expect(observeTurn).toBeTypeOf('function');
+      observeTurn!('user');
+      expect(findSpy).not.toHaveBeenCalled();
+      expect(sourceCalls).toBe(0);
+      expect(targetSpy).toHaveBeenCalledTimes(6); // begin(1) + acceptIdentity(1) + recordAccepted(1) + observeEngineTurn(3)
+
+      // 3) Mid-flight .disabled marker blocks acceptance (fail closed).
+      const markerPath = path.join(installed.ghost.dir, '.disabled');
+      deliveryMode = 'deferred';
+      const disabledCall = dispatcher.callGhostTool({ ghostId: key, tool: 'ping', args: {}, callId: 'mid-disabled' });
+      fs.writeFileSync(markerPath, '');
+      resolveDelivery!(true);
+      await Promise.resolve();
+      dispatcher.handleToolResult(key, { callId: 'mid-disabled', ok: true, result: 'ok' });
+      await disabledCall;
+      expect(acceptedCalls).not.toContain('mid-disabled');
+      fs.unlinkSync(markerPath);
+
+      // 4) receipt.enabled=false even if .disabled is deleted blocks acceptance.
+      expect(await manager.setEnabled(relId, false)).toEqual({ ok: true });
+      if (fs.existsSync(markerPath)) fs.unlinkSync(markerPath);
+      const beforeReceiptDisabled = acceptedCalls.length;
+      prod.recordAcceptedPluginUsage(key, 'card-action', 'user', 'sess-1');
+      expect(acceptedCalls).toHaveLength(beforeReceiptDisabled);
+      expect(await manager.setEnabled(relId, true)).toEqual({ ok: true });
+
+      // 5) Session boundary pending, logged-out account gate, clientEpoch change, and owner switch fail closed.
+      boundaryPending = true;
+      const beforeBoundary = acceptedCalls.length;
+      prod.recordAcceptedPluginUsage(key, 'card-action', 'user', 'sess-1');
+      expect(acceptedCalls).toHaveLength(beforeBoundary);
+      boundaryPending = false;
+
+      sessionAvailable = false;
+      prod.recordAcceptedPluginUsage(key, 'card-action', 'user', 'sess-1');
+      expect(acceptedCalls).toHaveLength(beforeBoundary);
+      sessionAvailable = true;
+
+      const epochExec = prod.preparePluginInvocation(key, 'epoch-exec', undefined, 'exec', 'sess-1');
+      clientEpoch = 2;
+      prod.acceptPluginInvocation(key, epochExec);
+      expect(acceptedCalls).not.toContain('epoch-exec');
+
+      const ownerExec = prod.preparePluginInvocation(key, 'owner-exec', undefined, 'exec', 'sess-1');
+      ownerStamp = { dataOwnerId: 'owner-2', ownerGeneration: 2 };
+      ownerScope = 'owner-2:2';
+      prod.acceptPluginInvocation(key, ownerExec);
+      expect(acceptedCalls).not.toContain('owner-exec');
+
+      // 6) Mid-flight revision change (update) invalidates prior invocation before accept.
+      const revExec = prod.preparePluginInvocation(key, 'rev-exec', undefined, 'exec', 'sess-1');
+      const pkgV2 = await writeTestCindyPackage(path.join(workDir, 'demo-v2.cindy'), {
+        schemaVersion: 3,
+        minCindyVersion: '0.1.0',
+        id: 'demo',
+        name: 'Demo',
+        version: '2.0.0',
+        kind: 'chip',
+        entry: 'main.js',
+        tools: [{ name: 'ping', description: 'ping' }],
+      }, { 'main.js': '// v2\n' });
+      const currentBeforeUpdate = manager.findInstalledInstance(key);
+      if (!currentBeforeUpdate) throw new Error('expected current ghost before update');
+      const updated = await manager.update(pkgV2, {
+        namespace: 'acme',
+        expectedInstalledApproval: ghostInstallApprovalToken(currentBeforeUpdate.approval)!,
+        expectedInstalledInstanceId: key,
+      });
+      if (!('ghost' in updated) || updated.ghost.approval.state !== 'approved') {
+        throw new Error(`expected updated ghost: ${JSON.stringify(updated)}`);
+      }
+      activeRevision = updated.ghost.approval.revision;
+      prod.acceptPluginInvocation(key, revExec);
+      expect(acceptedCalls).not.toContain('rev-exec');
+
+      // 7) Same-length receipt tamper immediately fails closed.
+      const receiptPath = path.join(workDir, 'ghosts-install-state', '_ns', 'acme', 'demo.json');
+      const rawReceipt = fs.readFileSync(receiptPath, 'utf8');
+      const flipped = `${activeRevision.slice(0, -1)}${activeRevision.endsWith('a') ? 'b' : 'a'}`;
+      fs.writeFileSync(receiptPath, rawReceipt.replace(activeRevision, flipped), 'utf8');
+      const beforeTamper = acceptedCalls.length;
+      prod.recordAcceptedPluginUsage(key, 'card-action', 'user', 'sess-1');
+      expect(acceptedCalls).toHaveLength(beforeTamper);
+    } finally {
+      await fs.promises.rm(workDir, { recursive: true, force: true });
+    }
   });
 });

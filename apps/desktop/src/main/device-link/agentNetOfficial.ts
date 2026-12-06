@@ -15,7 +15,7 @@ import { activeSelfHostedRelay } from './selfHostedRelayRouting.js';
 import { withCrossProcessLock } from './crossProcessLock.js';
 import { isTemporaryProviderMetadataFailure } from './providerMetadataContinuity.js';
 
-const renewalMargin = 24 * 60 * 60_000;
+export const OFFICIAL_AGENT_NET_RENEWAL_MARGIN_MS = 24 * 60 * 60_000;
 const inflight = new Map<string, Promise<AgentNetClient>>();
 export function officialAgentNetBase(): string { return getClientEndpoint('agentNetApiBaseUrl').replace(/\/+$/, ''); }
 /** A stable namespace inside the existing account-scoped encrypted credential store. */
@@ -121,7 +121,7 @@ export function ensureOfficialAgentNetClient(name: string, options: { rejoin?: b
       identity(slot, value); return value;
     });
     const ready = rejoin ? null : client(base, secrets);
-    if (ready && ready.certificate.expiresAt - Date.now() > renewalMargin) return ready;
+    if (ready && ready.certificate.expiresAt - Date.now() > OFFICIAL_AGENT_NET_RENEWAL_MARGIN_MS) return ready;
     const keys = identity(slot, secrets);
     const request = createEnrollmentRequest(keys, name.trim().slice(0, 64) || 'Cindy');
     let response: unknown;

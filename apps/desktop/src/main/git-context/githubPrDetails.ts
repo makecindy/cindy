@@ -1,4 +1,4 @@
-import type { GithubDetailKind } from '@cindy/maker-shared';
+import { PR_DETAIL_MAX_ROWS, PR_DETAIL_PAGE, type GithubDetailKind } from '@cindy/maker-shared';
 import type { PrStatusQuery } from './prStatusService';
 import type { GithubReadTransport } from './githubReadTransport';
 
@@ -17,6 +17,9 @@ const PAGE = 'pageInfo { hasNextPage endCursor }';
 const COMMENT = 'id databaseId body createdAt updatedAt url author { login }';
 const CHECK =
   '__typename ... on CheckRun { id databaseId name status conclusion startedAt completedAt detailsUrl checkSuite { id workflowRun { workflow { name } } } } ... on StatusContext { id context state targetUrl createdAt }';
+const PANEL_CHECK = CHECK.replace('checkSuite { id workflowRun { workflow { name } } }',
+  'checkSuite { id databaseId app { slug } workflowRun { workflow { databaseId name } } }');
+const PANEL_REVIEW = 'state submittedAt createdAt author { login }';
 const FIELDS = {
   comments: COMMENT,
   reviews: `${COMMENT} state submittedAt commit { oid }`,
@@ -79,10 +82,11 @@ export async function readGithubDetails(params: {
   head: string;
   base: string;
   refresh?: boolean;
+  view?: 'panel';
   seed?: Connection;
   seedObservedAt?: number;
 }): Promise<GithubDetails> {
-  const { transport, scope, token, pr, kind, head, base, refresh } = params;
+  const { transport, scope, token, pr, kind, head, base, refresh, view } = params;
   let observed_at = params.seedObservedAt ?? Number.POSITIVE_INFINITY;
   const items: GithubFact[] = [];
   const errors: string[] = [];
@@ -96,7 +100,7 @@ export async function readGithubDetails(params: {
     if (response.errors?.length || !response.data) throw new Error('GITHUB_GRAPHQL_UNAVAILABLE');
     return response.data;
   };
-  let budget = 100;
+  let budget = view === 'panel' ? Math.ceil(PR_DETAIL_MAX_ROWS / PR_DETAIL_PAGE) : 100;
   const collect = async (
     load: (after: string | null) => Promise<Connection>,
     output: GithubFact[],
@@ -137,7 +141,7 @@ export async function readGithubDetails(params: {
         const data = await graphql(
           `query($owner:String!,$repo:String!,$head:String!,$after:String) {
           repository(owner:$owner,name:$repo) { object(expression:$head) { ... on Commit {
-            statusCheckRollup { contexts(first:100,after:$after) { nodes { ${CHECK} } ${PAGE} } }
+            statusCheckRollup { contexts(first:100,after:$after) { nodes { ${view === 'panel' ? PANEL_CHECK : CHECK} } ${PAGE} } }
           } } }
         }`,
           { owner: pr.owner, repo: pr.repo, head, after },
@@ -160,7 +164,7 @@ export async function readGithubDetails(params: {
         const data = await graphql(
           `query($owner:String!,$repo:String!,$number:Int!,$after:String) {
           repository(owner:$owner,name:$repo) { pullRequest(number:$number) {
-            ${field}(first:100,after:$after) { nodes { ${FIELDS[kind]} } ${PAGE} }
+            ${field}(first:100,after:$after) { nodes { ${view === 'panel' && kind === 'reviews' ? PANEL_REVIEW : FIELDS[kind]} } ${PAGE} }
           } }
         }`,
           { ...variables, after },

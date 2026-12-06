@@ -22,6 +22,8 @@ import type {
   BillingPurchasedGiftCardStatus,
   BillingSubscription,
   BillingSubscriptionStatus,
+  BillingTaxInvoice,
+  BillingTaxInvoiceStatus,
 } from '../../shared/billing.js';
 import type {
   ModelAccessBalance,
@@ -795,10 +797,56 @@ export function projectBillingOrderList(value: unknown): BillingOrderList {
   return { orders, nextCursor };
 }
 
+const TAX_INVOICE_STATUSES = new Set<BillingTaxInvoiceStatus>([
+  'REQUESTED',
+  'SENT',
+  'ISSUED',
+  'VOID_REQUESTED',
+  'VOIDED',
+  'REJECTED',
+  'CANCELED',
+]);
+
+function projectTaxInvoiceObject(raw: unknown): BillingTaxInvoice {
+  if (!isRecord(raw)) invalidResponse();
+  const id = boundedString(raw.id, 191);
+  const sourceType = raw.sourceType === 'CREDIT_TOPUP' || raw.sourceType === 'SUBSCRIPTION_INVOICE'
+    || raw.sourceType === 'GIFT_CARD'
+    ? raw.sourceType : null;
+  const sourceId = boundedString(raw.sourceId, 191);
+  const status = typeof raw.status === 'string' && TAX_INVOICE_STATUSES.has(raw.status as BillingTaxInvoiceStatus)
+    ? (raw.status as BillingTaxInvoiceStatus)
+    : null;
+  const titleType = raw.titleType === 'personal' || raw.titleType === 'company' ? raw.titleType : null;
+  const title = boundedString(raw.title, 200);
+  const deliveryEmail = nullable(raw.deliveryEmail, (input) => boundedString(input, 254));
+  const amount = decimal(raw.amount);
+  const invoiceCurrency = currency(raw.currency);
+  const invoiceNumber = nullable(raw.invoiceNumber, (input) => boundedString(input, 64));
+  const issuedAt = nullable(raw.issuedAt, isoTime);
+  const createdAt = isoTime(raw.createdAt);
+  const updatedAt = isoTime(raw.updatedAt);
+  if (!id || !sourceType || !sourceId || !status || !titleType || !title
+    || deliveryEmail === undefined || !amount || !invoiceCurrency
+    || invoiceNumber === undefined || issuedAt === undefined || !createdAt || !updatedAt) {
+    invalidResponse();
+  }
+  return {
+    id, sourceType, sourceId, status, titleType, title, deliveryEmail,
+    amount, currency: invoiceCurrency, invoiceNumber, issuedAt, createdAt, updatedAt,
+  };
+}
+
+export function projectBillingTaxInvoiceResponse(value: unknown): BillingTaxInvoice {
+  if (!isRecord(value)) invalidResponse();
+  return projectTaxInvoiceObject(value.invoice);
+}
+
 export function projectBillingPaymentHistory(value: unknown): BillingPaymentHistory {
   if (!isRecord(value) || !Array.isArray(value.records) || value.records.length > 100) invalidResponse();
   const nextCursor = value.nextCursor === null ? null : boundedString(value.nextCursor, 1024);
   if (value.nextCursor !== null && (!nextCursor || !/^[A-Za-z0-9_-]+$/.test(nextCursor))) invalidResponse();
+  let hasTaxInvoiceField = false;
   const records = value.records.map((raw): BillingPaymentHistoryRecord => {
     if (!isRecord(raw) || !isRecord(raw.refundSummary)) invalidResponse();
     const sourceType = raw.sourceType === 'CREDIT_TOPUP' || raw.sourceType === 'SUBSCRIPTION_INVOICE'
@@ -832,16 +880,22 @@ export function projectBillingPaymentHistory(value: unknown): BillingPaymentHist
       || (raw.amountPaidMinor !== null && (typeof raw.amountPaidMinor !== 'number'
         || !Number.isSafeInteger(raw.amountPaidMinor) || raw.amountPaidMinor < 0))
       || (amount === null) !== (raw.amountPaidMinor === null)) invalidResponse();
+    let taxInvoice: BillingTaxInvoice | null | undefined;
+    if (Object.prototype.hasOwnProperty.call(raw, 'taxInvoice')) {
+      hasTaxInvoiceField = true;
+      taxInvoice = raw.taxInvoice === null ? null : projectTaxInvoiceObject(raw.taxInvoice);
+    }
     return {
       recordId: raw.recordId, sourceType, quantity, sourceId, subscriptionId, productName, billingReason, provider,
       providerTransactionId,
       amount, amountPaidMinor: raw.amountPaidMinor, currency: recordCurrency,
       paidAt, createdAt, periodStartAt, periodEndAt,
       refundSummary: { status: refundStatus, refundedMinor: refund.refundedMinor, refundedAmount },
+      ...(taxInvoice !== undefined ? { taxInvoice } : {}),
     };
   });
   // A malformed paid record is a failed page, never a silently incomplete history.
-  return { records, nextCursor };
+  return { records, nextCursor, ...(hasTaxInvoiceField ? { taxInvoiceSupported: true } : {}) };
 }
 
 const FACE_CODE_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;

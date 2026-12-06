@@ -91,16 +91,18 @@ describe('settings discoverability regressions', () => {
   });
   it.each([undefined, { supported: false, enrolled: false }, { supported: true, enrolled: false }, { supported: true, enrolled: true }])(
     'indexes only rendered speaker-filter text for %j', (speakerFilter) => {
-      const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, speakerFilter });
-      for (const lng of ['zh-CN', 'en']) {
-        for (const [key, visible] of [
-          ['hint', speakerFilter?.supported !== false],
-          ['unsupported', speakerFilter?.supported === false],
-          ...['strictness.label', 'strictness.hint', 'strictness.options.relaxed', 'strictness.options.standard', 'strictness.options.strict']
-            .map((key) => [key, speakerFilter?.supported === true && speakerFilter.enrolled] as const),
-        ] as const) {
-          const query = searchI18n.t(`settings.voiceInput.speakerFilter.${key}`, { lng });
-          expect(searchSettings(documents, query).some(({ entry }) => entry.id === 'settings.voiceInput.speakerFilter.label'), query).toBe(visible);
+      for (const platform of ['darwin', 'win32', 'linux'] as const) {
+        const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, platform, speakerFilter });
+        for (const lng of ['zh-CN', 'en']) {
+          for (const [key, visible] of [
+            ['hint', speakerFilter?.supported !== false],
+            ['unsupported', speakerFilter?.supported === false],
+            ...['strictness.label', 'strictness.hint', 'strictness.options.relaxed', 'strictness.options.standard', 'strictness.options.strict']
+              .map((key) => [key, speakerFilter?.supported === true && speakerFilter.enrolled] as const),
+          ] as const) {
+            const query = searchI18n.t(`settings.voiceInput.speakerFilter.${key}`, { lng });
+            expect(searchSettings(documents, query).some(({ entry }) => entry.id === 'settings.voiceInput.speakerFilter.label'), `${platform}:${query}`).toBe(visible);
+          }
         }
       }
     },
@@ -210,16 +212,19 @@ describe('settings discoverability regressions', () => {
       }
     },
   );
-  // Unit regression (#8481): disabled refinement leaves both child controls
-  // unmounted. Query real translated labels instead of inspecting declarations.
+  // Unit regression (#8481): disabled refinement leaves dictation-only refinement
+  // instructions unmounted, while Personal Voice Dictionary stays visible for shared
+  // voice conversation and dictation use.
   it.each([false, true])('filters refinement children with refinementEnabled=%s', (voiceRefinementEnabled) => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, voiceRefinementEnabled });
     for (const lng of ['zh-CN', 'en']) {
-      for (const field of ['instructions', 'dictionary']) {
-        const id = `settings.voiceInput.refinement.${field}.label`;
-        const matches = searchSettings(documents, searchI18n.t(id, { lng }));
-        expect(matches.some(({ entry }) => entry.id === id)).toBe(voiceRefinementEnabled);
-      }
+      const instructionsId = 'settings.voiceInput.refinement.instructions.label';
+      const instructionsMatches = searchSettings(documents, searchI18n.t(instructionsId, { lng }));
+      expect(instructionsMatches.some(({ entry }) => entry.id === instructionsId)).toBe(voiceRefinementEnabled);
+
+      const dictionaryId = 'settings.voiceInput.refinement.dictionary.label';
+      const dictionaryMatches = searchSettings(documents, searchI18n.t(dictionaryId, { lng }));
+      expect(dictionaryMatches.some(({ entry }) => entry.id === dictionaryId)).toBe(true);
     }
     expect(documents.some(({ entry }) => entry.id === 'settings.voiceInput.refinement.enabled.label')).toBe(true);
   });
@@ -267,7 +272,7 @@ describe('settings discoverability regressions', () => {
     ['Qwen 实时 ASR', 'voiceInput.customAsrProtocol'],
     // Option descriptions must be searchable in the current locale and English.
     ['无需配置任何密钥', 'voiceInput.serviceSource'],
-    ['ASR-capable service', 'voiceInput.serviceSource'],
+    ['realtime ASR service', 'voiceInput.serviceSource'],
     ['系统默认浏览器', 'settings.linkOpen.web.label'],
   ])('finds %s without opening the page first', (query, id) => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);

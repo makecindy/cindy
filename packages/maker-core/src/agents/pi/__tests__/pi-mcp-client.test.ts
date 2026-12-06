@@ -16,7 +16,7 @@ const compiled = ts.transpileModule(
   { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
 ).outputText;
 
-function gatewayWithFetch(fetchImpl: typeof fetch, permissionMode = 'ask') {
+function gatewayWithFetch(fetchImpl: typeof fetch, permissionMode = 'ask', serverName = 'cindy') {
   const context: Record<string, any> = {
     fetch: fetchImpl, URL, Headers, AbortController, TextDecoder, process: { env: {} },
     // 沙箱没有模块系统：bridge 顶部的 node:crypto import 在切片后丢失，
@@ -33,7 +33,7 @@ function gatewayWithFetch(fetchImpl: typeof fetch, permissionMode = 'ask') {
   runInNewContext(compiled, context);
   // These unit cases inject fetch to verify response and cancellation semantics
   // on the HTTPS path. Loopback uses a direct socket and is covered by real Pi integration.
-  const client = new context.Client({ name: 'cindy', url: 'https://example.test/mcp' }, 'fake-token');
+  const client = new context.Client({ name: serverName, url: 'https://example.test/mcp' }, 'fake-token');
   client.finishStartup();
   const gateway = new context.Gateway();
   gateway.add('cindy', client, [{ name: 'ghost_call', inputSchema: {
@@ -129,6 +129,96 @@ it('keeps transformed Pi input as own JSON data without invoking prototype sette
 });
 
 describe('Pi MCP request lifecycle', () => {
+  // #6393, unit: exercise the generated gateway, not a copied classifier.
+  // Existing discovery tests miss Ghost recovery and connected zero-tool servers.
+  // Minimal failure: list {server: 'example-ghost'} with the real Ghost entry registered.
+  it.each([undefined, 'ghost_info'])('guides a mistaken Ghost server through inspect and approval (%s)', async tool => {
+    const fetchImpl = vi.fn(async (_url: unknown, _options?: RequestInit) =>
+      Response.json({ result: { content: [{ type: 'text', text: 'plugin details' }] } }));
+    const h = gatewayWithFetch(fetchImpl);
+    h.gateway.add('cindy', h.client, ['ghost_info', 'ghost_call'].map(name => ({ name, inputSchema: {
+      type: 'object', properties: { ghost_id: { type: 'string' } }, required: ['ghost_id'],
+    } })), 'Plugin gateway');
+    const failure = await h.list({ server: 'example-ghost', ...(tool ? { tool } : {}) });
+    expect(JSON.parse(failure.content[0].text)).toEqual(failure.details);
+    expect(failure.details).toMatchObject({
+      ok: false, errorCode: 'UNKNOWN_SERVER', requested: 'example-ghost',
+      hint: expect.stringContaining('If'),
+      suggested: { server: 'cindy', tool: 'ghost_info', args: { ghost_id: 'example-ghost' } },
+    });
+    expect(failure.details.hint).toContain('cindy_mcp_list_tools');
+    expect(failure.details.hint).toContain('ghost_call');
+    const discovery = (await h.list()).details;
+    expect(discovery.hint).toContain('Ghost plugin IDs are not MCP server names');
+    expect(discovery.hint).toContain('ghost_info');
+    // A recovery suggestion is not schema disclosure and must not request approval or HTTP.
+    await h.approveInput(failure.details.suggested, 'uninspected');
+    expect(h.approvals).toEqual([]);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    await h.list({ server: 'cindy', tool: 'ghost_info' });
+    await h.approveInput(failure.details.suggested, 'recovered');
+    await h.invoke(failure.details.suggested, 'recovered');
+    expect(h.approvals).toMatchObject([{
+      toolName: 'mcp__cindy__ghost_info', input: { ghost_id: 'example-ghost' },
+    }]);
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(fetchImpl.mock.calls[0][1]!.body))).toMatchObject({
+      method: 'tools/call', params: { name: 'ghost_info', arguments: { ghost_id: 'example-ghost' } },
+    });
+  });
+
+  it('distinguishes an empty connected MCP without suggesting an unavailable Ghost entry', async () => {
+    const fetchImpl = vi.fn();
+    const h = gatewayWithFetch(fetchImpl);
+    // Only ghost_call is registered; do not invent a ghost_info endpoint.
+    const unknown = (await h.list({ server: 'example-ghost' })).details;
+    expect(unknown.errorCode).toBe('UNKNOWN_SERVER');
+    expect(unknown.suggested).toBeUndefined();
+    expect((await h.list()).details.hint).not.toContain('ghost_info');
+    h.gateway.add('cindy', h.client, [{ name: 'ghost_info' }, { name: 'ghost_call' }]);
+    h.gateway.add('empty', h.client, [], 'Empty MCP');
+    for (const server of ['empty', 'Empty MCP']) {
+      const empty = (await h.list({ server })).details;
+      expect(empty).toMatchObject({
+        errorCode: 'UNKNOWN_SERVER', hint: expect.stringContaining('registered'),
+      });
+      expect(empty.hint).toContain('no tools');
+      expect(empty.suggested).toBeUndefined();
+      expect((await h.list({ server, tool: 'missing' })).details.errorCode).toBe('UNKNOWN_TOOL');
+    }
+    h.gateway.markUnavailable('cindy', 'Connection closed');
+    expect((await h.list({ server: 'example-ghost' })).details.suggested).toBeUndefined();
+    expect((await h.list()).details.hint).not.toContain('ghost_info');
+    expect((await h.list({ server: 'cindy' })).details).toMatchObject({
+      errorCode: 'SERVER_UNAVAILABLE', reason: 'Connection closed',
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  // #6393 review: a hidden canonical Bot MCP is not a Ghost ID. Unit tier;
+  // previous recovery tests never enabled the production memory facade.
+  it('keeps hidden canonical Bot memory out of Ghost recovery suggestions', async () => {
+    const fetchImpl = vi.fn();
+    const h = gatewayWithFetch(fetchImpl);
+    h.gateway.add('cindy', h.client, [{ name: 'ghost_info' }, { name: 'ghost_call' }]);
+    h.gateway.add('cindy_memory', h.client, [{ name: 'call_tool' }], 'Bot memory MCP');
+    const registered: any[] = [];
+    h.gateway.register({ registerTool: (tool: unknown) => registered.push(tool) }, { botMemoryFacade: true });
+    expect(registered.some(tool => tool.name === 'bot_memory')).toBe(true);
+    for (const server of ['cindy_memory', 'Bot memory MCP']) {
+      const result = (await h.list({ server })).details;
+      expect(result.errorCode).toBe('UNKNOWN_SERVER');
+      expect(result.suggested).toBeUndefined();
+      expect(result.hint).toBeUndefined();
+      expect(result.availableServers).not.toContain('Bot memory MCP');
+      expect((await h.list({ server, tool: 'call_tool' })).details.errorCode).toBe('UNKNOWN_TOOL');
+    }
+    expect((await h.list({ server: 'example-ghost' })).details.suggested).toEqual({
+      server: 'cindy', tool: 'ghost_info', args: { ghost_id: 'example-ghost' },
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   // #8053, unit: connectServer used to discard the handshake phase on abort.
   // A shorter request limit distinguishes measured elapsed time from the startup budget.
   it.each(['initialize', 'tools/list'])('diagnoses a stalled custom HTTP %s at startup', async phase => {
@@ -689,6 +779,25 @@ describe('Pi MCP request lifecycle', () => {
     await expect(result).resolves.toMatchObject({ content: [{ text: 'clicked' }] });
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  // #15184: exercise the generated Pi client's actual request timer. Only
+  // the local repository import needs to outlive the normal ten-minute wait.
+  it.each([['https://example.test/repo.git', 62], [undefined, 10]] as const)(
+    'bounds create_project with repository URL %s at %i minutes', async (repository_url, minutes) => {
+      vi.useFakeTimers();
+      const fetchImpl = vi.fn(async (_url, options) => {
+        if (JSON.parse(options.body).method === 'notifications/cancelled') return new Response(null, { status: 202 });
+        return new Promise<Response>((_, reject) => options.signal.addEventListener('abort', () => reject(new Error('aborted'))));
+      });
+      const { client } = gatewayWithFetch(fetchImpl, 'ask', 'cindy_helper');
+      const result = client.request('tools/call', { name: 'call_tool', arguments: { name: 'create_project', args: { repository_url } } });
+      const expected = expect(result).rejects.toThrow('request timed out');
+      await vi.advanceTimersByTimeAsync(minutes * 60_000 - 1);
+      expect(fetchImpl.mock.calls[0][1].signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expected;
+    },
+  );
 
   it.each(['cancel', 'timeout'] as const)('aborts an in-flight response on %s without blaming its arguments', async (action) => {
     vi.useFakeTimers();

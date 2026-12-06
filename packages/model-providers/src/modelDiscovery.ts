@@ -3,7 +3,33 @@ import { discoveredMagpieSource } from './modelSource.js';
 import {
   pickModelMetadata,
   type DiscoveredModel,
+  type ModelMetadata,
 } from "./modelMetadataLayers.js";
+
+/** Public OpenAI's ID-only catalog omits the endpoint required by these models. */
+export function openAiSpecializedModelDefaults(id: string, baseUrl: string | undefined): ModelMetadata | undefined {
+  if (!baseUrl || !id.startsWith('gpt-')) return undefined;
+  try {
+    const url = new URL(baseUrl);
+    if (url.origin !== 'https://api.openai.com' || url.pathname.replace(/\/+$/, '') !== '/v1'
+        || url.username || url.password || url.search || url.hash) return undefined;
+  } catch {
+    return undefined;
+  }
+  switch (id) {
+    case 'gpt-5-search-api':
+      return { mode: 'web_search', nativeApi: 'openai-completions' };
+    case 'gpt-transcribe':
+      return { mode: 'audio_transcription', nativeApi: 'openai-audio-transcriptions' };
+    case 'gpt-live-transcribe':
+      return { mode: 'realtime', nativeApi: null, modalities: { input: ['audio'], output: ['text'] } };
+    case 'gpt-realtime-translate':
+      // The translation session has its own endpoint and cannot run a voice-agent session.
+      return { mode: 'realtime', nativeApi: null, modalities: { input: ['audio'], output: ['audio', 'text'] } };
+    default:
+      return undefined;
+  }
+}
 
 /** The official Copilot account endpoints share one models discovery contract. */
 export function copilotModelsUrl(value: string): URL | undefined {
@@ -31,6 +57,54 @@ export function isOpenRouterModelsUrl(value: string): boolean {
   } catch { return false; }
 }
 
+/** Nous Research Inference publishes OpenRouter-compatible USD/token pricing on its official models endpoint. */
+function isNousModelsUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.origin === 'https://inference-api.nousresearch.com'
+      && url.pathname.replace(/\/+$/, '') === '/v1/models'
+      && !url.username && !url.password;
+  } catch { return false; }
+}
+
+function parseNonNegativeCost(raw: unknown, scale = 1): number | undefined {
+  if ((typeof raw !== 'string' || raw.trim() === '') && typeof raw !== 'number') return undefined;
+  const amount = Number(raw) * scale;
+  return Number.isFinite(amount) && amount >= 0 ? (amount === 0 ? 0 : amount) : undefined;
+}
+
+/** OpenCode Zen/Go publish text token rates directly in USD per 1M tokens under `cost.text`. */
+function parseOpenCodeTextCost(record: Record<string, unknown>): Record<string, number> {
+  if (record.type !== undefined && record.type !== 'chat' && record.type !== 'decision') return {};
+  const cost = record.cost && typeof record.cost === 'object' && !Array.isArray(record.cost)
+    ? (record.cost as Record<string, unknown>) : undefined;
+  const text = cost?.text && typeof cost.text === 'object' && !Array.isArray(cost.text)
+    ? (cost.text as Record<string, unknown>) : undefined;
+  if (!text) return {};
+  const inputObj = text.input && typeof text.input === 'object' && !Array.isArray(text.input)
+    ? (text.input as Record<string, unknown>) : undefined;
+  const outputObj = text.output && typeof text.output === 'object' && !Array.isArray(text.output)
+    ? (text.output as Record<string, unknown>) : undefined;
+  const out: Record<string, number> = {};
+  if (inputObj && (inputObj.unit === undefined || inputObj.unit === 'mtok')) {
+    const input = parseNonNegativeCost(inputObj.price);
+    if (input !== undefined) out.input = input;
+    const cache = inputObj.cache && typeof inputObj.cache === 'object' && !Array.isArray(inputObj.cache)
+      ? (inputObj.cache as Record<string, unknown>) : undefined;
+    if (cache) {
+      const cacheRead = parseNonNegativeCost(cache.read);
+      if (cacheRead !== undefined) out.cacheRead = cacheRead;
+      const cacheWrite = parseNonNegativeCost(cache.write);
+      if (cacheWrite !== undefined) out.cacheWrite = cacheWrite;
+    }
+  }
+  if (outputObj && (outputObj.unit === undefined || outputObj.unit === 'mtok')) {
+    const output = parseNonNegativeCost(outputObj.price);
+    if (output !== undefined) out.output = output;
+  }
+  return out;
+}
+
 /** Only the official, unfiltered OpenHubs endpoint is a complete account inventory. */
 export function isOpenHubsModelsUrl(value: string): boolean {
   try {
@@ -48,7 +122,7 @@ function openCodeModelsChannel(value: string | undefined): "zen" | "go" | undefi
   if (!value) return;
   try {
     const url = new URL(value);
-    if (url.origin !== 'https://opencode.ai') return;
+    if (url.origin !== 'https://opencode.ai' || url.username || url.password) return;
     const path = url.pathname.replace(/\/+$/, '');
     if (path === '/zen/go/v1/models' || path === '/inference/go/v1/models') return 'go';
     if (path === '/zen/v1/models' || path === '/inference/v1/models') return 'zen';
@@ -146,11 +220,20 @@ export function parseModelsListResponse(
     const generationMethods = item && typeof item === 'object'
       ? (item as { supportedGenerationMethods?: unknown }).supportedGenerationMethods
       : undefined;
-    const google = item && typeof item === 'object'
+    const isGoogleResource = item && typeof item === 'object'
       && typeof (item as { name?: unknown }).name === 'string'
       && (item as { name: string }).name.startsWith('models/')
-      && Array.isArray(generationMethods)
-      && generationMethods.includes('generateContent')
+      && Array.isArray(generationMethods);
+    const googleModelId = isGoogleResource ? (item as { name: string }).name.slice('models/'.length) : '';
+    const googleGenerate = isGoogleResource && generationMethods.includes('generateContent');
+    // Conversational Gemini Live models expose `bidiGenerateContent` instead of `generateContent`.
+    // Exclude dedicated translation streams (`*-translate*`) from conversational voice discovery.
+    const googleLive = isGoogleResource
+      && !googleGenerate
+      && generationMethods.includes('bidiGenerateContent')
+      && /^gemini-[a-z0-9.-]*(?:-live(?:$|-)|-native-audio(?:$|-))/i.test(googleModelId)
+      && !/(?:^|-)(?:translate|transcribe|whisper|asr)(?:$|-)/i.test(googleModelId);
+    const google = (googleGenerate || googleLive)
       ? item as { name: string; displayName?: string; inputTokenLimit?: number; outputTokenLimit?: number }
       : undefined;
     const id =
@@ -273,6 +356,7 @@ export function parseModelsListResponse(
       && architecture.output_modalities.includes('speech');
     const copilotApi = copilot ? copilotEndpointApi(record.supported_endpoints) : undefined;
     const glmRealtime = glmModels && id === 'glm-realtime-flash';
+    const liveRealtime = glmRealtime || googleLive;
     const discoveredMetadata = { ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
       nativeApi: record.nativeApi !== undefined ? record.nativeApi
         : record.native_api !== undefined ? record.native_api : copilotApi,
@@ -281,9 +365,9 @@ export function parseModelsListResponse(
       )
         ? { name }
         : {}),
-      mode: record.mode ?? info.mode ?? (glmRealtime ? 'realtime' : undefined) ?? elevenLabsMode ?? (openRouterSpeech ? 'audio_speech' : undefined) ??
+      mode: record.mode ?? info.mode ?? (liveRealtime ? 'realtime' : undefined) ?? elevenLabsMode ?? (openRouterSpeech ? 'audio_speech' : undefined) ??
         (isVercel && record.type === 'language' ? 'chat' : isVercel ? record.type : undefined),
-      modalities: modalities ?? (glmRealtime && (record.mode ?? info.mode ?? 'realtime') === 'realtime'
+      modalities: modalities ?? (liveRealtime && (record.mode ?? info.mode ?? 'realtime') === 'realtime'
         ? { input: ['audio', 'text'], output: ['audio', 'text'] } : undefined),
       officialDocs: record.officialDocs,
       description: record.description,
@@ -319,7 +403,7 @@ export function parseModelsListResponse(
           ? [] : undefined),
       supportsToolCalls: Array.isArray(record.supported_parameters)
         ? record.supported_parameters.includes("tools")
-        : info.supports_function_calling ?? capabilities.trained_for_tool_use,
+        : info.supports_function_calling ?? capabilities.trained_for_tool_use ?? (googleLive ? true : undefined),
       reasoningRequired: reasoning?.required ?? reasoning?.mandatory,
       defaultEffort: rawDefault === "none" ? null : rawDefault,
       supportsFastMode: record.supports_fast_mode ?? record.supportsServiceTier ??
@@ -342,39 +426,44 @@ export function parseModelsListResponse(
       delete discoveredMetadata.contextWindowMax;
     }
     // OpenRouter speech pricing is per character or generated second, not per token.
-    // Do not project it into the chat cost fields. Other OpenRouter/Vercel/Magpie entries
-    // document USD per token; never apply those units to arbitrary proxies.
+    // Do not project it into the chat cost fields. Other OpenRouter/Nous/Vercel/Magpie entries
+    // document USD per token and OpenCode documents USD per 1M tokens under `cost.text`;
+    // never apply those units to arbitrary proxies.
+    const isOpenRouter = sourceUrl !== undefined && isOpenRouterModelsUrl(sourceUrl);
+    const isNous = sourceUrl !== undefined && isNousModelsUrl(sourceUrl);
+    const speechPricing =
+      openRouterSpeech ||
+      (isNous &&
+        Array.isArray(architecture?.output_modalities) &&
+        architecture.output_modalities.includes('speech'));
     const rawPricing =
       record.pricing && typeof record.pricing === "object" && !Array.isArray(record.pricing)
         ? (record.pricing as Record<string, unknown>)
         : undefined;
     const prices =
-      !openRouterSpeech &&
+      !speechPricing &&
       (magpieCatalog ||
-        (sourceUrl &&
-          (isOpenRouterModelsUrl(sourceUrl) || (isVercel && record.type === 'language'))))
+        isOpenRouter ||
+        isNous ||
+        (isVercel && record.type === 'language'))
         ? rawPricing
         : undefined;
-    const discoveredCost = Object.fromEntries(
-      (isVercel ? [
-        ['input', 'input'], ['output', 'output'],
-        ['input_cache_read', 'cacheRead'], ['input_cache_write', 'cacheWrite'],
-      ] : [
-        ["prompt", "input"],
-        ["completion", "output"],
-        ["input_cache_read", "cacheRead"],
-        ["input_cache_write", "cacheWrite"],
-      ]).flatMap(([source, target]) => {
-        const raw = prices?.[source!];
-        if (
-          (typeof raw !== "string" || raw.trim() === "") &&
-          typeof raw !== "number"
-        )
-          return [];
-        const amount = Number(raw) * 1_000_000;
-        return Number.isFinite(amount) && amount >= 0 ? [[target, amount]] : [];
-      }),
-    );
+    const discoveredCost = openCode
+      ? parseOpenCodeTextCost(record)
+      : Object.fromEntries(
+          (isVercel ? [
+            ['input', 'input'], ['output', 'output'],
+            ['input_cache_read', 'cacheRead'], ['input_cache_write', 'cacheWrite'],
+          ] : [
+            ["prompt", "input"],
+            ["completion", "output"],
+            ["input_cache_read", "cacheRead"],
+            ["input_cache_write", "cacheWrite"],
+          ]).flatMap(([source, target]) => {
+            const amount = parseNonNegativeCost(prices?.[source!], 1_000_000);
+            return amount !== undefined ? [[target, amount]] : [];
+          }),
+        );
     const discoveredSource = discoveredMagpieSource(record);
     out.push({
       id,

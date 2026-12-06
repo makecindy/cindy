@@ -59,13 +59,16 @@ it('keeps any explicit initial screen and subsequent home visits in place', asyn
   expect(resume.claimLastSession(false)).toBeNull();
   expect(iconLaunch(resume)).toBeNull();
 });
-it('skips another realm or relay and discards the record at the two-hour boundary', async () => {
+it('skips another realm or relay, retains across 2 hours, and discards the record at the 24-hour boundary', async () => {
   expect(iconLaunch((await boot(accountVaultKey('cn', 'example'))).resume)).toBeNull();
   expect(iconLaunch((await boot(owner, 'another-relay')).resume)).toBeNull();
-  vi.setSystemTime(Date.now() + 2 * 60 * 60_000);
-  const { cache, resume } = await boot();
+  const baseTime = Date.now();
+  vi.setSystemTime(baseTime + 2 * 60 * 60_000);
+  expect(iconLaunch((await boot()).resume)).toEqual(route);
+  vi.setSystemTime(baseTime + cache.LAST_SESSION_WINDOW_MS);
+  const { cache: expiredCache, resume } = await boot();
   expect(iconLaunch(resume)).toBeNull();
-  await cache.flushColdStartCache();
+  await expiredCache.flushColdStartCache();
   expect(entries.size).toBe(0);
 });
 it('a confirmed missing target silently returns once and cannot reopen after a second launch', async () => {
