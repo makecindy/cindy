@@ -46,9 +46,15 @@ vi.mock("react-native", async () => {
           "data-testid": testID,
           onClick: onPress,
           disabled,
-          "data-color": flatten(
-            typeof style === "function" ? style({ pressed: false }) : style,
-          ).color,
+          ...(() => {
+            const resolved = flatten(
+              typeof style === "function" ? style({ pressed: false }) : style,
+            );
+            return {
+              "data-color": resolved.color,
+              "data-style": JSON.stringify(resolved),
+            };
+          })(),
         },
         children,
       );
@@ -375,6 +381,17 @@ describe("composer attachment tray overlay foreground", () => {
       ),
     );
     expect(host.textContent).toContain("quarterly-report.pdf");
+    const previewButton = host.querySelector<HTMLButtonElement>(
+      "[data-testid=\"t.attachmentChip\"] button",
+    )!;
+    const previewStyle = JSON.parse(
+      previewButton.getAttribute("data-style") ?? "{}",
+    ) as Record<string, unknown>;
+    // Keep this assertion on the style passed to the real preview Pressable:
+    // restoring the old flex: 1 in the unconstrained wrap row must fail this test.
+    expect(previewStyle.flex).toBeUndefined();
+    expect(previewStyle.flexShrink).toBe(1);
+    expect(previewStyle.minHeight).toBeGreaterThanOrEqual(44);
     const buttons = host.querySelectorAll<HTMLButtonElement>("button");
     expect(buttons).toHaveLength(2);
     act(() => buttons[0]!.click());
