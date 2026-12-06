@@ -90,6 +90,9 @@ export interface HostSchedulerPorts extends TaskPorts {
   prepareBoundTaskForSend?(sessionId: string, options: {
     signal?: AbortSignal; modelOverride: boolean; assertCurrent(): void;
   }): Promise<void>;
+  recoverBoundModelGroup?(sessionId: string, modelGroupId: string, options: {
+    signal?: AbortSignal; assertCurrent(): void;
+  }): Promise<boolean>;
   scriptBroker: ScriptCapabilityBroker;
   restoreArchivedSessionForSend: Parameters<typeof createScheduledTargetRestorer>[0]['restoreArchivedSessionForSend'];
   /** Project scheduling is available only with the companion owner and model ports. */
@@ -300,6 +303,12 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           ...deps,
           hookEnv: buildHostScheduleHookEnv,
           modelGroupStart: ports.modelGroupStart,
+          ...(ports.recoverBoundModelGroup ? {
+            recoverBoundModelGroup: (sessionId: string, modelGroupId: string, signal?: AbortSignal) => {
+              assertFireWritable();
+              return ports.recoverBoundModelGroup!(sessionId, modelGroupId, { signal, assertCurrent: assertFireWritable });
+            },
+          } : {}),
           async applyPiModelSelectionUnderLock(...args) {
             assertFireWritable();
             const result = await ports.applyPiModelSelectionUnderLock(assertFireWritable, ...args);
