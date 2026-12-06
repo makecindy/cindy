@@ -188,6 +188,21 @@ function legacySchedule(result: unknown): unknown {
   return schedule;
 }
 
+/**
+ * Resident lifecycle and resident config are engine and storage foundation: no
+ * registered window contract declares them yet, and adding them to one would
+ * change its fingerprint and lock out every window built before this feature.
+ * A row that carries them is projected back out before it leaves the Host, so
+ * the Automations page keeps receiving exactly the shape it receives from a
+ * Host that predates it and the contract checker never sees an unknown key.
+ */
+function withoutResidentFields(result: unknown): unknown {
+  if (Array.isArray(result)) return result.map(withoutResidentFields);
+  if (!result || typeof result !== 'object') return result;
+  const { lifecycle: _lifecycle, residentConfig: _residentConfig, ...schedule } = result as Record<string, unknown>;
+  return schedule;
+}
+
 function projectLegacyScheduleResult(channel: string, result: unknown): unknown {
   switch (channel) {
     case 'maker:schedule:create':
@@ -226,7 +241,7 @@ function bindChannel(deps: MakerScheduleDeps, channel: string, access: 'read' | 
     if (deps.isOwnerBoundaryPending() || !deps.isOwnerCurrent(ctx.owner)) {
       throwIpcError('PRECONDITION_FAILED', 'The Host account changed');
     }
-    return projectLegacyScheduleResult(channel, result);
+    return withoutResidentFields(projectLegacyScheduleResult(channel, result));
   };
 }
 
