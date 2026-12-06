@@ -17,7 +17,7 @@ export function ChatInviteSheet(props: ChatInviteSheetProps) {
     date: new Date(expiredAt).toLocaleString(i18n.language),
   }) : undefined;
   const busy = invite.phase === 'reading' || invite.phase === 'joining';
-  const input = presentedManual.current && (invite.phase === 'input' || invite.error === 'format');
+  const input = presentedManual.current && (invite.phase === 'input' || invite.error === 'format' || invite.error === 'region');
   const canRetry = !!invite.error && ['network', 'uncertain', 'forbidden', 'auth'].includes(invite.error);
   const label = input ? t('groupChat.invitation.previewInvite')
     : invite.phase === 'joining' ? t('groupChat.invitation.joining')
@@ -26,8 +26,8 @@ export function ChatInviteSheet(props: ChatInviteSheetProps) {
   return <ChatInviteView visible={props.visible} model={{ ...invite, manual: presentedManual.current }} input={input} validity={validity}
     otherInvitationMessage={props.hasOtherInvitation ? t('groupChat.invitation.otherInvitation') : undefined}
     title={input ? t('groupChat.invitation.join') : invite.phase === 'reading' ? t('groupChat.invitation.loadingInvite')
-      : invite.error ? t(`groupChat.invitation.titles.${invite.error}`) : ''}
-    message={invite.error ? t(invite.error === 'format' && !input ? 'groupChat.invitation.externalFormatError' : `groupChat.invitation.errors.${invite.error}`) : input ? t('groupChat.invitation.joinDescription') : alreadyMember ? t('groupChat.invitation.alreadyMember') : undefined}
+      : invite.error ? t(invite.error === 'region' ? 'groupChat.invitation.titles.invalid' : `groupChat.invitation.titles.${invite.error}`) : ''}
+    message={invite.error ? t(invite.error === 'region' ? 'sharedTask.invitationDifferentServer' : invite.error === 'format' && !input ? 'groupChat.invitation.externalFormatError' : `groupChat.invitation.errors.${invite.error}`) : input ? t('groupChat.invitation.joinDescription') : alreadyMember ? t('groupChat.invitation.alreadyMember') : undefined}
     primary={invite.phase !== 'reading' ? {
       label, busy, disabled: input && !invite.input.trim(),
       onPress: input ? invite.read : canRetry ? invite.retry : invite.error ? invite.close : invite.accept,

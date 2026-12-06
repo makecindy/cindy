@@ -2,6 +2,7 @@ const key = (name: string) => `bots.groupChat.server.${name}`;
 
 export function chatErrorKey(code: string) {
   if (code === 'INVITE_REVOKE_UNSUPPORTED') return key('revokeUnsupported');
+  if (code === 'INVITATION_REGION_MISMATCH') return 'sharedTask.invitationDifferentServer';
   if (['INVITATION_NOT_FOUND', 'INVITATION_UNAVAILABLE', 'ADDRESS_NOT_FOUND', 'ADDRESS_UNAVAILABLE', 'INVALID_INPUT'].includes(code)) return key('invalidInvite');
   if (code === 'ALL_BOTS_MENTION_DISABLED') return 'bots.groupChat.errors.allBotsMentionDisabled';
   if (code === 'ALL_HUMANS_MENTION_FORBIDDEN') return 'bots.groupChat.errors.allHumansMentionForbidden';

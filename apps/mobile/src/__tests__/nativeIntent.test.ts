@@ -125,6 +125,12 @@ describe('mobile native deep-link redirects', () => {
     expect(getChatInviteIntent()).toMatchObject({ link: 'cindy://chat-invite/' });
     clearChatInvite();
   });
+  it('keeps an official-host public address link so the sheet can compare regions', () => {
+    const link = 'https://share.cindy.app/g/cindy';
+    expect(redirectSystemPath({ path: link, initial: true })).toBe('/');
+    expect(getChatInviteIntent()).toMatchObject({ link, hasOtherInvitation: false });
+    clearChatInvite();
+  });
 
   // Unit regression: two ingress hosts for one share ID must keep one intent;
   // the prior same-URL case did not distinguish invitation identity from its host.

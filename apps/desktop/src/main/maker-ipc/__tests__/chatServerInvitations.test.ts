@@ -105,6 +105,23 @@ describe('Chat Server invitation contract', () => {
     expect(fixture.handle).toHaveBeenCalledWith('/public-addresses/join', 'POST', { address: 'cindy', operationId: clientId }, expect.anything());
     expect(await service.chatServer!.revokeInvite({ groupId, link: 'https://relay.example.test/g/cindy', clientId })).toMatchObject({ ok: false, errorCode: 'INVALID_INPUT' });
   });
+  it('previews and joins a native public address without a share endpoint', async () => {
+    fixture.inviteBase = '';
+    fixture.handle.mockImplementation(route => {
+      if (route === '/public-addresses/preview') return { body: { groupId, name: 'Group', joined: false } };
+      if (route === '/public-addresses/join') return { body: { groupId } };
+      return { body: [] };
+    });
+    expect((await service.chatServer!.previewInvite({ link: 'cindy://public-group/cindy' })).ok).toBe(true);
+    expect(await service.chatServer!.acceptInvite({ link: 'cindy://public-group/cindy', clientId })).toEqual({ ok: true, groupId });
+  });
+  it('refuses a public address from the other official region without previewing it', async () => {
+    fixture.region = 'cn';
+    const foreign = 'https://share.cindy.app/g/cindy';
+    expect(await service.chatServer!.previewInvite({ link: foreign })).toEqual({ ok: false, errorCode: 'INVITATION_REGION_MISMATCH' });
+    expect(await service.chatServer!.acceptInvite({ link: foreign, clientId })).toEqual({ ok: false, errorCode: 'INVITATION_REGION_MISMATCH' });
+    expect(fixture.handle.mock.calls.some(([route]) => String(route).startsWith('/public-addresses/'))).toBe(false);
+  });
   it.each([[null, true], ['2026-10-10T12:00:00.000Z', false], ['2026-10-10T12:00:00.000Z', undefined]] as const)('preserves expiry %s / reusable %s across creation and preview', async (value, reuse) => {
     expiresAt = value; reusable = reuse;
     expect(await service.chatServer!.createInvite({ groupId, clientId })).toEqual({ ok: true, link: shareLink, expiresAt, ...(reusable !== undefined ? { reusable } : {}) });
@@ -188,6 +205,19 @@ describe('Chat Server invitation contract', () => {
     expect(fixture.urls.every(url => url.startsWith('https://chat.cindy.app/'))).toBe(true);
     expect(fixture.share.mock.calls.every(([url]) => url.startsWith('https://relay.example.test/'))).toBe(true);
     expect(fixture.urls.some(url => url.includes(token))).toBe(false);
+  });
+  it('refuses a link from the other official region before resolving or previewing it', async () => {
+    fixture.region = 'cn';
+    const foreignLink = `https://share.cindy.app/chat-invite/${shareId}`;
+    expect(await service.chatServer!.previewInvite({ link: foreignLink })).toEqual({ ok: false, errorCode: 'INVITATION_REGION_MISMATCH' });
+    expect(await service.chatServer!.acceptInvite({ link: foreignLink, clientId })).toEqual({ ok: false, errorCode: 'INVITATION_REGION_MISMATCH' });
+    expect(fixture.share).not.toHaveBeenCalled();
+    expect(fixture.handle.mock.calls.some(([route]) => String(route).startsWith('/invite-links/'))).toBe(false);
+  });
+  it('keeps a same-region official host on the configured Share Server', async () => {
+    fixture.region = 'global';
+    expect((await service.chatServer!.previewInvite({ link: `https://share.cindy.app/chat-invite/${shareId}` })).ok).toBe(true);
+    expect(fixture.share).toHaveBeenCalledWith(`https://relay.example.test/api/chat-invites/${shareId}/token`, expect.anything());
   });
   it.each([
     `https://relay.example.test/chat-invite/join?t=1#${token}`,

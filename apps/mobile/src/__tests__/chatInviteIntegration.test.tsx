@@ -11,7 +11,8 @@ const h = vi.hoisted(() => ({ auth: { user: null as { id: string } | null }, pus
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push }),
   useNavigationContainerRef: () => ({ getRootState: () => ({ index: 0, routes: [{ name: 'devices/index', key: 'home' }] }) }),
 }));
-vi.mock('@/chat/chatInviteShare', () => ({ resolveChatInviteShare: async () => 'A'.repeat(43) }));
+vi.mock('@/chat/chatInviteShare', () => ({ resolveChatInviteShare: async () => 'A'.repeat(43),
+  foreignChatInviteRegion: (link: string) => link.includes('share.cindy.com.cn') ? 'cn' : null }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => `operation-${++h.sequence}` }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 vi.mock('expo-clipboard', () => ({ hasStringAsync: async () => true, getStringAsync: h.clipboard }));
@@ -105,6 +106,30 @@ it('recognizes the same external link during a manual preview without changing i
   await act(async () => receiveChatInviteLink(`cindy://chat-invite/${'B'.repeat(43)}`));
   expect(getChatInviteIntent()?.hasOtherInvitation).toBe(true);
   expect(h.accept).not.toHaveBeenCalled();
+});
+it('does not revive a rejected cross-region manual link from the clipboard after closing', async () => {
+  const foreign = 'https://share.cindy.com.cn/g/cindy-feedback';
+  h.clipboard.mockResolvedValue(foreign);
+  await account('owner'); ready = true; openManualChatInvite(); await render();
+  await act(async () => h.view.model.setInput(foreign));
+  await act(async () => h.view.model.read());
+  expect(h.view.model.error).toBe('region');
+  await act(async () => h.view.model.close());
+  await act(async () => h.view.model.closed());
+  await appState('background'); await appState('active');
+  expect(getChatInviteIntent()).toBeNull();
+});
+it('does not revive a manually previewed public address from the clipboard after closing', async () => {
+  const publicLink = 'https://share.cindy.app/g/cindy-feedback';
+  h.clipboard.mockResolvedValue(publicLink);
+  await account('owner'); ready = true; openManualChatInvite(); await render();
+  await act(async () => h.view.model.setInput(publicLink));
+  await act(async () => h.view.model.read());
+  expect(h.view.model.phase).toBe('preview');
+  await act(async () => h.view.model.close());
+  await act(async () => h.view.model.closed());
+  await appState('background'); await appState('active');
+  expect(getChatInviteIntent()).toBeNull();
 });
 it('does not reopen a manually previewed clipboard invitation after cancellation and another link', async () => {
   await account('owner'); ready = true; openManualChatInvite(); await render();
