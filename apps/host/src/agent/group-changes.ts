@@ -7,6 +7,8 @@ const CHANGE_COALESCE_MS = 150;
 const VIEW_IDLE_MS = 2 * 60_000;
 const SCOPE_SPACING_MS = 250;
 export const MAX_ROOM_SCOPES = 4;
+// Chat Server admits 16 scopes per socket, including the private actor scope.
+const MAX_CONNECTION_ROOM_SCOPES = 15;
 const MAX_TARGETED_CHANGES = 32;
 
 interface RoomInterest { until: number; cursor: string; reset: boolean; execution?: symbol }
@@ -24,6 +26,7 @@ export function createHostGroupChanges(ports: {
   openSocket(url: URL): Promise<WebSocket>;
   current(): boolean;
   hasViewer?(groupId?: string): boolean;
+  hasDesktopViewer?(): boolean;
   changed(groupId: string): void;
   identityDenied?(): void;
 }) {
@@ -41,6 +44,7 @@ export function createHostGroupChanges(ports: {
   let listUntil = 0;
   let executor: { listener: HostGroupExecutionFeed } | undefined;
   let listRooms = new Set<string>();
+  let desktopView: { until: number; cursors: Map<string, string | null> } | undefined;
   const rooms = new Map<string, RoomInterest>();
   const subscribedRooms = new Set<string>();
   let nextScopeAt = 0;
@@ -53,7 +57,8 @@ export function createHostGroupChanges(ports: {
   const current = () => !disposed && ports.current();
   const live = (until: number, groupId?: string) =>
     until > Date.now() || (until > 0 && ports.hasViewer?.(groupId) === true);
-  const viewing = () => live(listUntil) || [...rooms].some(([id, room]) => live(room.until, id));
+  const desktopViewing = () => !!desktopView && (desktopView.until > Date.now() || ports.hasDesktopViewer?.() === true);
+  const viewing = () => desktopViewing() || live(listUntil) || [...rooms].some(([id, room]) => live(room.until, id));
   const interested = () => !!executor || viewing();
   const roomLive = (id: string, room: RoomInterest) => !!room.execution || live(room.until, id);
 
@@ -89,25 +94,39 @@ export function createHostGroupChanges(ports: {
     if (socket === ws && ws.readyState === ws.OPEN && current()) ws.send(JSON.stringify(value));
   }
 
+  function desiredRoomScopes(): Map<string, string> {
+    // Execution and opened details keep their existing independent leases.
+    const wanted = new Map([...rooms].filter(([id, room]) => roomLive(id, room)).map(([id, room]) => [id, room.cursor]));
+    if (desktopView && desktopViewing()) {
+      for (const [id, cursor] of desktopView.cursors) {
+        if (wanted.size >= MAX_CONNECTION_ROOM_SCOPES) break;
+        if (cursor !== null && !wanted.has(id)) wanted.set(id, cursor);
+      }
+    }
+    return wanted;
+  }
+
   // Reconcile only the latest interests. A rapid sequence of detail opens never queues a command per view.
   // Use the existing unsubscribe frame so reaching the room cap never reconnects the account feed.
   function scheduleScopes() {
     if (reconcile || !ready || !socket || !interested()) return;
-    const drop = [...subscribedRooms].find(id => !rooms.has(id));
-    const add = [...rooms.keys()].find(id => !subscribedRooms.has(id));
+    const wanted = desiredRoomScopes();
+    const drop = [...subscribedRooms].find(id => !wanted.has(id));
+    const add = [...wanted.keys()].find(id => !subscribedRooms.has(id));
     if (!drop && !add) return;
     reconcile = after(() => {
       reconcile = undefined;
       if (!socket || !ready || !current() || !interested()) return;
-      const drop = [...subscribedRooms].find(id => !rooms.has(id));
-      const add = [...rooms].find(([id, room]) => roomLive(id, room) && !subscribedRooms.has(id));
+      const wanted = desiredRoomScopes();
+      const drop = [...subscribedRooms].find(id => !wanted.has(id));
+      const add = [...wanted].find(([id]) => !subscribedRooms.has(id));
       if (drop) {
         subscribedRooms.delete(drop);
         send(socket, { type: 'unsubscribe', scope: `conversation:${drop}` });
       } else if (add) {
-        const [id, room] = add;
+        const [id, cursor] = add;
         subscribedRooms.add(id);
-        send(socket, { type: 'subscribe', scope: `conversation:${id}`, after: room.cursor });
+        send(socket, { type: 'subscribe', scope: `conversation:${id}`, after: cursor });
       } else return;
       nextScopeAt = Date.now() + SCOPE_SPACING_MS;
       scheduleScopes();
@@ -134,6 +153,10 @@ export function createHostGroupChanges(ports: {
       if (ports.hasViewer?.()) listUntil = now + VIEW_IDLE_MS;
       else { listUntil = 0; listRooms.clear(); }
     }
+    if (desktopView && desktopView.until <= now) {
+      if (ports.hasDesktopViewer?.()) desktopView.until = now + VIEW_IDLE_MS;
+      else desktopView = undefined;
+    }
     for (const [id, room] of rooms) {
       if (!room.until && room.execution) continue;
       if (room.until > now) continue;
@@ -141,7 +164,8 @@ export function createHostGroupChanges(ports: {
       else if (room.execution) room.until = 0;
       else rooms.delete(id);
     }
-    const until = Math.min(listUntil || Infinity, ...[...rooms.values()].map(room => room.until || Infinity));
+    const until = Math.min(listUntil || Infinity, desktopView?.until ?? Infinity,
+      ...[...rooms.values()].map(room => room.until || Infinity));
     if (!Number.isFinite(until) && !executor) {
       if (socket || retry || connecting) resetConnection();
       return;
@@ -152,7 +176,7 @@ export function createHostGroupChanges(ports: {
   function resetInterests() {
     clearTimeout(expire); expire = undefined;
     executor = undefined;
-    listUntil = 0; listRooms.clear(); rooms.clear();
+    listUntil = 0; listRooms.clear(); desktopView = undefined; rooms.clear();
     cursor = '0'; retryNotBefore = 0;
     resetConnection();
   }
@@ -255,8 +279,10 @@ export function createHostGroupChanges(ports: {
                 interest.cursor = next;
                 interest.reset = true;
               } else rooms.delete(roomId);
+              const desktop = desktopView?.cursors.get(roomId) != null;
+              if (desktop) desktopView?.cursors.set(roomId, null);
               queueChange(roomId);
-              executor?.listener.reconcile(roomId);
+              if (interest) executor?.listener.reconcile(roomId);
               expireInterests();
             } else if (next !== undefined && !actorReset) {
               actorReset = true;
@@ -270,22 +296,31 @@ export function createHostGroupChanges(ports: {
           if (event.type !== 'changes') return;
           if (typeof event.cursor !== 'string' || !/^\d+$/.test(event.cursor) || !Array.isArray(event.changes)
             || event.changes.some((row: { type?: unknown } | null) => typeof row?.type !== 'string')) { ws.terminate(); return; }
-          executor?.listener.changes(roomId, event.changes);
+          // List subscriptions invalidate a window read. They cannot add
+          // rooms to the executor's own execution and reconciliation scopes.
+          if (!roomId || rooms.has(roomId)) executor?.listener.changes(roomId, event.changes);
           retryDelay = RECONNECT_MIN_MS;
           if (roomId) {
             const interest = rooms.get(roomId);
+            const desktop = desktopViewing() && desktopView?.cursors.get(roomId) != null;
             if (interest && roomLive(roomId, interest)) {
               interest.cursor = event.cursor;
               interest.reset = false;
-              if (event.changes.length) queueChange(roomId);
             }
+            if (desktop) desktopView?.cursors.set(roomId, event.cursor);
+            if (event.changes.length && (desktop || (interest && roomLive(roomId, interest)))) queueChange(roomId);
           } else {
             actorReset = false;
             cursor = event.cursor;
-            for (const row of event.changes as { type: string; entityId?: unknown }[]) {
-              if (row.type === 'conversation.list.changed' || row.type === 'membership.changed') queueChange();
+            for (const row of event.changes as ChatChange[]) {
+              if (row.type === 'conversation.list.changed' || row.type === 'membership.changed'
+                || (row.type === 'actor.changed' && desktopViewing())) queueChange();
               else if (row.type === 'conversation.updated' || row.type === 'read.changed') {
-                if (typeof row.entityId === 'string' && (rooms.has(row.entityId) || listRooms.has(row.entityId))) queueChange(row.entityId);
+                if (typeof row.entityId === 'string' && (rooms.has(row.entityId) || listRooms.has(row.entityId)
+                  || desktopView?.cursors.has(row.entityId))) queueChange(row.entityId);
+              } else if (row.type === 'notice.created' && desktopViewing()) {
+                const id = (row.data as { conversationId?: unknown } | null)?.conversationId;
+                if (typeof id === 'string' && desktopView?.cursors.get(id) != null && !subscribedRooms.has(id)) queueChange(id);
               }
             }
           }
@@ -345,6 +380,17 @@ export function createHostGroupChanges(ports: {
       expireInterests();
       void connect();
     },
+    watchDesktopList(id: string, cursors: ReadonlyMap<string, string | null>) {
+      if (!watchActor(id)) return;
+      const next = new Map(cursors);
+      for (const [roomId, cursor] of next) {
+        const prior = desktopView?.cursors.get(roomId);
+        if (prior != null && cursor !== null && BigInt(prior) > BigInt(cursor)) next.set(roomId, prior);
+      }
+      desktopView = { until: Date.now() + VIEW_IDLE_MS, cursors: next };
+      expireInterests();
+      void connect();
+    },
     watchRoom(actor: string, id: string, afterCursor: string) {
       if (!watchActor(actor)) return;
       const old = rooms.get(id);
@@ -357,7 +403,8 @@ export function createHostGroupChanges(ports: {
       void connect();
     },
     ownerChanged(refreshViews = false) {
-      const refresh = refreshViews && ((listUntil > 0 && ports.hasViewer?.()) || [...rooms.keys()].some(id => ports.hasViewer?.(id)));
+      const refresh = refreshViews && ((listUntil > 0 && ports.hasViewer?.())
+        || (desktopView && ports.hasDesktopViewer?.()) || [...rooms.keys()].some(id => ports.hasViewer?.(id)));
       resetInterests(); actorId = null; identityBlocked = false;
       if (refresh && current()) ports.changed('');
     },

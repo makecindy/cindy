@@ -28,6 +28,7 @@
  * automatically replayed by the desktop proxy after a lost connection.
  */
 
+import { BOT_DIRECTORY_IPC } from './hostIpcEntries/botDirectory.js';
 import { BOT_IM_SETTINGS_IPC } from './hostIpcEntries/botImSettings.js';
 import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
 import { GIT_WORKTREE_IPC } from './hostIpcEntries/gitWorktree.js';
@@ -198,6 +199,7 @@ export interface HostIpcManifest {
 export { MAKER_SCHEDULE_PATCH_CLEAR_KEYS } from './hostIpcEntries/makerSchedule.js';
 
 export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>> = {
+  'bot-directory': BOT_DIRECTORY_IPC,
   'bot-im-settings': BOT_IM_SETTINGS_IPC,
   'database-size-warning': DATABASE_SIZE_WARNING_IPC,
   'git-worktree': GIT_WORKTREE_IPC,
