@@ -22,7 +22,7 @@ import type {
   InstalledGhost,
 } from '../../../desktop/src/shared/ghost.js';
 import { isGhostControlPointId } from '../../../desktop/src/shared/ghost.js';
-import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
+import { modernLocaleOf, type SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import {
   projectGhostComposerEntries,
   type GhostComposerEntry,
@@ -614,10 +614,11 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
 
     listPickerModels(locale?: SupportedLocale): GhostPickerModel[] {
       const runtime = requireRuntime();
+      const resourceLocale = locale ? modernLocaleOf(locale) : undefined;
       return listGhostPickerModels(
-        runtime.availableGhostsReadOnly({ locale }),
+        runtime.availableGhostsReadOnly({ locale: resourceLocale }),
         runtime.readPublishedModels,
-        locale ?? uiLocaleOf(runtime),
+        resourceLocale ?? uiLocaleOf(runtime),
       );
     },
 

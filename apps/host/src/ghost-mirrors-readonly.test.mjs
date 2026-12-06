@@ -91,7 +91,7 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
   zip.file('ghost.json', JSON.stringify({
     schemaVersion: 3, minCindyVersion: '0.1.61', id: 'mirror-fixture',
     name: 'Mirror fixture', kind: 'chip', version: '1.0.0', entry: 'main.js',
-    locales: { en: 'locales/en.json', 'zh-CN': 'locales/zh-CN.json' },
+    locales: { en: 'locales/en.json', 'zh-CN': 'locales/zh-CN.json', 'zh-TW': 'locales/zh-TW.json' },
     subscribe: { hooks: ['will-start-task'] },
     models: { types: ['route'] },
     routineEvents: { events: [{ type: 'issue.created', name: 'Issue Created', fields: ['id'] }] },
@@ -105,6 +105,7 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
   zip.file('ui.html', '<!doctype html><title>Fixture</title>');
   zip.file('locales/en.json', JSON.stringify({ name: 'Mirror fixture' }));
   zip.file('locales/zh-CN.json', JSON.stringify({ name: '插件名称' }));
+  zip.file('locales/zh-TW.json', JSON.stringify({ name: '外掛名稱' }));
   const archive = path.join(profile, 'mirror.cindy');
   await fs.writeFile(archive, await zip.generateAsync({ type: 'nodebuffer' }));
   const installed = await manager.install(archive, { namespace: null, approvedControlPoints: ['will-start-task'] });
@@ -131,7 +132,10 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
       id: 'fixture-model',
       name: 'Fixture model',
       description: 'Fixture description',
-      locales: { 'zh-CN': { name: '合成模型', description: '合成模型描述' } },
+      locales: {
+        'zh-CN': { name: '合成模型', description: '合成模型描述' },
+        'zh-TW': { name: '合成模型（繁體）', description: '合成模型說明' },
+      },
       target: { type: 'route' },
     }],
   });
@@ -186,10 +190,11 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
       body: JSON.stringify({ args, owner: getActiveDataOwnerPushStamp() }),
     },
   );
+  let uiLocale = 'zh-CN';
   const proxy = createHostIpcProxy({
     baseUrl, token: 'test-local', instanceId: 'held-ghosts',
     readOwner: () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true }),
-    readUiLocale: () => 'zh-CN',
+    readUiLocale: () => uiLocale,
     applyAuthState: () => assert.fail('unexpected auth refresh'),
   });
   const validRegistry = await fs.readFile(registryFile);
@@ -208,6 +213,7 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
     ['ghosts:file-opener:get', ['unknown-plugin'], 200],
   ];
   for (const [state, contents] of [['valid', validRegistry], ['missing', null], ['corrupt', '{ not json']]) {
+    uiLocale = 'zh-CN';
     if (contents === null) await fs.rm(registryFile);
     else await fs.writeFile(registryFile, contents);
     const bytes = await tree(profile);
@@ -240,12 +246,20 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
       }
       assert.deepEqual(await tree(profile), bytes, `${state} ${channel} localization changed held profile`);
     }
-    scan.mock.resetCalls();
     const modelEntry = findHostIpcEntry('ghosts:models:list');
-    assert.deepEqual(await proxy.invoke(modelEntry, []), [{
-      pluginId: instanceKey, pluginName: '插件名称', id: 'fixture-model', name: '合成模型', description: '合成模型描述',
-    }]);
-    assert.equal(scan.mock.callCount(), 1);
+    for (const [preference, pluginName, name, description] of [
+      ['zh-CN', '插件名称', '合成模型', '合成模型描述'],
+      ['zh-TW', '外掛名稱', '合成模型（繁體）', '合成模型說明'],
+      ['zh-Hans-x-lzh', '插件名称', '合成模型', '合成模型描述'],
+      ['zh-Hant-x-lzh', '外掛名稱', '合成模型（繁體）', '合成模型說明'],
+    ]) {
+      uiLocale = preference;
+      scan.mock.resetCalls();
+      assert.deepEqual(await proxy.invoke(modelEntry, []), [{
+        pluginId: instanceKey, pluginName, id: 'fixture-model', name, description,
+      }], preference);
+      assert.equal(scan.mock.callCount(), 1);
+    }
     for (const headers of [{}, { 'accept-language': 'zh-CN', origin: baseUrl }]) {
       const response = await call(modelEntry.channel, [], headers);
       assert.equal(response.status, 200);
