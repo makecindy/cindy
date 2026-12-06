@@ -455,6 +455,7 @@ import {
   plainTextToTiptapDoc,
   restoreRemoteOptimisticDraft,
   type BuiltInSkillDraftIntent,
+  clearComposerVoiceDictation,
 } from '@/lib/composerDraftStore';
 import { setLastWorkingDir } from '@/state/lastWorkingDir';
 import { consumeComposerMentionDrop, isComposerAttachmentDrag } from '@/lib/composerDrop';
@@ -5623,6 +5624,7 @@ function CCAgentSessionContent({
       const payload = takeRecoverableHandoffPayload(sessionId, kind);
       if (payload === null) return;
       handoffRestoredRef.current = restoreKey;
+      clearComposerVoiceDictation(sessionId);
       saveComposerDraft(sessionId, {
         text: plainTextToTiptapDoc(payload.text),
         attachments: [],

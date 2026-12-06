@@ -7033,10 +7033,11 @@ describe('voice dictation input note', () => {
     expect(sent.endsWith(`${VOICE_DICTATION_INPUT_NOTE}\n\n打开报告`)).toBe(true);
   });
 
-  it('keeps native commands at the start of the input', async () => {
-    const { session, transaction } = setup('claude-code');
+  it('keeps native commands at the start of the input and does not store a replay marker for them', async () => {
+    const { session, deps, transaction } = setup('claude-code');
     await transaction.sendToAgentAccepted('session-1', '/compact', undefined, row('v-1', '/compact', true));
     expect(sentAt(session, 0)).toBe('/compact');
+    expect(vi.mocked(deps.createDbMessage).mock.calls[0]?.[1].agentMeta).not.toHaveProperty('voiceDictation');
   });
 
   it('adds a text block before attachments in block-shaped messages', async () => {

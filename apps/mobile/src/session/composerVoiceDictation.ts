@@ -8,6 +8,9 @@ export function createComposerVoiceDictationMarks() {
   const marked = new Set<string>();
   return {
     has: (scope: string) => marked.has(scope),
+    clear: (scope: string) => {
+      marked.delete(scope);
+    },
     mark: (scope: string) => {
       marked.add(scope);
     },

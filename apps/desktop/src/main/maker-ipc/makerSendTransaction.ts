@@ -1987,7 +1987,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         ...(persistUserMessage.botTaskCoordination ? { botTaskCoordinationInput: persistUserMessage.botTaskCoordination } : {}),
                         ...(persistUserMessage.sharedTaskAuthor ? { sharedTaskAuthor: persistUserMessage.sharedTaskAuthor } : {}),
                         ...(persistUserMessage.silentInput ? { silentInput: true } : {}),
-                        ...(persistUserMessage.voiceDictation === true ? { voiceDictation: true } : {}),
+                        ...(allowsEnvironmentNotes && persistUserMessage.voiceDictation === true
+                          ? { voiceDictation: true }
+                          : {}),
                         ...(sourceDevice ? { sourceDevice } : {}),
                         ...(persistUserMessage.sourcePlugin ? { sourcePlugin: persistUserMessage.sourcePlugin } : {}),
                         ...(additionalPersistRows.includes(row) ? {} : { uuid: so.messageUuid }),

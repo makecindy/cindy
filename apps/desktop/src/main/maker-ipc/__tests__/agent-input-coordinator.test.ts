@@ -2036,7 +2036,11 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     expect(typed?.persistUserMessage).not.toHaveProperty('voiceDictation');
 
     h.setRunning(true);
+    h.steerToAgent.mockImplementation(async (sid, _message, sendOpts) => {
+      if (sid !== 'voice-slash') sendOpts.onVoiceDictationNoteApplied?.();
+    });
     await h.coordinator.steer('voice-steer', makeItem('voice-steer-input', '改成周五', { voiceDictation: true }));
+    await h.coordinator.steer('voice-slash', makeItem('voice-slash-input', '/compact', { voiceDictation: true }));
     const queued = h.coordinator.enqueue('voice-queued', makeItem('voice-queued-input', '再加一项', { voiceDictation: true }));
     const { voiceDictation: _projectionCopy, ...projected } = queued.pendingQueue[0]!;
     await expect(h.coordinator.steer('voice-queued', projected, { removeFromQueue: true })).resolves.toBe(true);
@@ -2047,6 +2051,10 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     const steerRow = mocks.createMessage.mock.calls.find((call) => (call[1] as { clientId?: string }).clientId === 'voice-steer-input')?.[1] as
       { agentMeta: Record<string, unknown> } | undefined;
     expect(steerRow?.agentMeta).toMatchObject({ voiceDictation: true });
+    const slashRow = mocks.createMessage.mock.calls.find((call) => (call[1] as { clientId?: string }).clientId === 'voice-slash-input')?.[1] as
+      { agentMeta: Record<string, unknown> } | undefined;
+    expect(slashRow?.agentMeta).toBeDefined();
+    expect(slashRow?.agentMeta).not.toHaveProperty('voiceDictation');
   });
 
   it('tells the host the owner wrote, but not when a shared-task guest did or the input is automatic', async () => {

@@ -75,6 +75,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       uiLanguage?: string;
       classicalStyle?: string;
       voiceDictation?: unknown;
+      onVoiceDictationNoteApplied?: unknown;
       sourceDevice?: unknown;
       sourceOrigin?: unknown;
       [FORWARDED_REQUEST_RECEIPT]?: AgentRequestReceipt;
@@ -208,6 +209,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     const withSteerVoiceDictationNote = steerVoiceDictationNote
       ? prependNoteToWireUserMessage(withSteerSourceNote as HandoffWireMessage, steerVoiceDictationNote)
       : withSteerSourceNote;
+    if (steerVoiceDictationNote && typeof so.onVoiceDictationNoteApplied === 'function') so.onVoiceDictationNoteApplied();
     const withSteerNote = steerPlannedNotes['client-environment']
       ? prependNoteToWireUserMessage(withSteerVoiceDictationNote as HandoffWireMessage, steerPlannedNotes['client-environment'])
       : withSteerVoiceDictationNote;

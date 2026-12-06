@@ -26,6 +26,15 @@ describe('composer voice dictation marks', () => {
     expect(marks.has('task-a')).toBe(false);
   });
 
+  it('keeps the marker through appends and drops it on a whole replacement', () => {
+    const marks = createComposerVoiceDictationMarks();
+    marks.mark('task-a');
+    marks.noteDraft('task-a', 'spoken words\n\nshared text');
+    expect(marks.has('task-a')).toBe(true);
+    marks.clear('task-a');
+    expect(marks.has('task-a')).toBe(false);
+  });
+
   it('keeps draft scopes apart', () => {
     const marks = createComposerVoiceDictationMarks();
     marks.noteVoiceDraft(marks.beginVoiceRun('task-a\u0000queue:q1', ''), 'spoken');

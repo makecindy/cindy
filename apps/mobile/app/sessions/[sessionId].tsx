@@ -11482,6 +11482,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         remoteSessionStore.invalidateSessionMessageWindow(sessionId, deviceId);
         return;
       }
+      voiceDictationMarks.clear(voiceDictationScope());
       applyComposerDocument(state.draftDocument ?? migrateLegacyComposerDraft(
         state.draftText,
         state.draftQuotes,
@@ -11505,7 +11506,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     } finally {
       if (rewindRequestSeqRef.current === seq) setMessageActionBusy(null);
     }
-  }, [applyComposerDocument, deviceId, maker, messageActionBusy, requestSync, rewindState, sessionId]);
+  }, [
+    applyComposerDocument, deviceId, maker, messageActionBusy, requestSync, rewindState, sessionId,
+    voiceDictationMarks, voiceDictationScope,
+  ]);
 
   const pinPermissionActions = activePendingKind === 'permission' && !activePendingCollapsed;
   const expandedPendingSurface = pendingInteractionFullHeight && activePendingKind !== 'issue_confirm';

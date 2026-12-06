@@ -68,4 +68,15 @@ describe('voice dictation note on steered input', () => {
     await steer('session-1', '/compact', { voiceDictation: true });
     expect(steeredAt(session, 0)).toBe('/compact');
   });
+
+  it('reports back only when the note was really prepended', async () => {
+    const { steer } = setup('claude-code');
+    const applied = vi.fn();
+    await steer('session-1', '/compact', { voiceDictation: true, onVoiceDictationNoteApplied: applied });
+    expect(applied).not.toHaveBeenCalled();
+    await steer('session-1', '手打的', { onVoiceDictationNoteApplied: applied });
+    expect(applied).not.toHaveBeenCalled();
+    await steer('session-1', '换成周五', { voiceDictation: true, onVoiceDictationNoteApplied: applied });
+    expect(applied).toHaveBeenCalledTimes(1);
+  });
 });
