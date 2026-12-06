@@ -323,6 +323,8 @@
     "newFolder": "建立新資料夾，不覆寫現有檔案。",
     "dialogue": "對話",
     "newProject": "新建專案",
+    "sameRepository": "同一儲存庫（沒有就複製）",
+    "sameRepositoryHint": "那台電腦上有這個儲存庫，就在裡面新建 worktree；沒有就先複製一份。",
     "noDevices": "目前沒有可用電腦。請連接另一台電腦，並在兩台電腦上開啟遠端控制。",
     "cancel": "取消",
     "failed": "移動未完成。（{{code}}）",
@@ -368,6 +370,7 @@
     "selectedComputer": "所選電腦",
     "estimating": "正在統計檔案數量和大小…",
     "fileSummary": "專案檔案：{{count}} 個，共 {{size}}",
+    "changesSummary": "只傳程式碼變更：{{count}} 個檔案，共 {{size}}。相依套件、建置產物等被 Git 忽略的檔案不帶，.worktreeinclude 裡列出的除外。",
     "estimateTimeout": "統計逾時：專案檔案過多，任務所在電腦未能在時限內完成統計。",
     "estimateTooManyFiles": "專案檔案超過 {{limit, number}} 個，無法移動。"
   },

@@ -28,6 +28,30 @@ describe("task copy protocol", () => {
       }),
     ).toThrow();
   });
+  it("asks for a changes-only estimate only with an exact true flag", () => {
+    expect(
+      parseTaskMigrationRequest({
+        action: "estimate",
+        sessionId: "source",
+        changesOnly: true,
+      }),
+    ).toEqual({ action: "estimate", sessionId: "source", changesOnly: true });
+    expect(
+      parseTaskMigrationRequest({
+        action: "estimate",
+        sessionId: "source",
+        changesOnly: "yes",
+      }),
+    ).toEqual({ action: "estimate", sessionId: "source" });
+    // Other session actions never carry it.
+    expect(
+      parseTaskMigrationRequest({
+        action: "status",
+        sessionId: "source",
+        changesOnly: true,
+      }),
+    ).toEqual({ action: "status", sessionId: "source" });
+  });
   it("carries move options on start and drops nothing a move needs", () => {
     const start = {
       action: "start",

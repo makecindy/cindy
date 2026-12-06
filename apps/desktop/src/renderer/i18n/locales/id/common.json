@@ -323,6 +323,8 @@
     "newFolder": "Membuat folder baru tanpa menimpa berkas yang sudah ada.",
     "dialogue": "Obrolan",
     "newProject": "Proyek baru",
+    "sameRepository": "Repositori yang sama (dikloning jika belum ada)",
+    "sameRepositoryHint": "Jika komputer itu punya repositori ini, tugas mendapat worktree baru di dalamnya; jika tidak, repositori dikloning ke sana dulu.",
     "noDevices": "Belum ada komputer yang tersedia. Hubungkan komputer lain dan aktifkan kontrol jarak jauh di kedua komputer.",
     "cancel": "Batal",
     "failed": "Pemindahan tidak selesai. ({{code}})",
@@ -368,6 +370,7 @@
     "selectedComputer": "Komputer terpilih",
     "estimating": "Menghitung jumlah dan ukuran berkas…",
     "fileSummary": "Berkas proyek: {{count}}, total {{size}}",
+    "changesSummary": "Hanya perubahan kode yang dikirim: {{count}} berkas, total {{size}}. Dependensi, hasil build, dan berkas lain yang diabaikan Git tetap di sini, kecuali yang tercantum di .worktreeinclude.",
     "estimateTimeout": "Penghitungan habis waktu: proyek punya terlalu banyak file untuk dihitung tepat waktu oleh komputer tugas.",
     "estimateTooManyFiles": "Proyek punya lebih dari {{limit, number}} file dan tidak bisa dipindahkan."
   },

@@ -328,6 +328,8 @@
     "newFolder": "Cria uma nova pasta sem sobrescrever arquivos existentes.",
     "dialogue": "Conversa",
     "newProject": "Novo projeto",
+    "sameRepository": "Mesmo repositório (clonado se faltar)",
+    "sameRepositoryHint": "Se esse computador tiver este repositório, a tarefa ganha um novo worktree nele; senão, o repositório é clonado lá primeiro.",
     "noDevices": "Nenhum computador disponível. Conecte outro computador e ative o controle remoto nos dois computadores.",
     "cancel": "Cancelar",
     "failed": "A mudança não terminou. ({{code}})",
@@ -373,6 +375,7 @@
     "selectedComputer": "computador selecionado",
     "estimating": "Contando arquivos e calculando o tamanho…",
     "fileSummary": "Arquivos do projeto: {{count}}, totalizando {{size}}",
+    "changesSummary": "Só as alterações de código são enviadas: {{count}} arquivos, totalizando {{size}}. Dependências, saídas de build e outros arquivos que o Git ignora ficam aqui, exceto os listados em .worktreeinclude.",
     "estimateTimeout": "A contagem expirou: o projeto tem arquivos demais para o computador da tarefa contar a tempo.",
     "estimateTooManyFiles": "O projeto tem mais de {{limit, number}} arquivos e não pode ser movido.",
     "skippedMore_many": "Mais {{count}} não listados."

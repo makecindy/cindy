@@ -76,6 +76,18 @@ const state = vi.hoisted(() => ({
   importedTranscripts: [] as Array<{ path: string; content: string }>,
   recentProjects: [] as string[],
   archiveDownloadFails: false,
+  /** The source folder is a repository whose changes alone can move (gitMove.ts). */
+  gitMove: false,
+  gitMoveSnapshot: vi.fn(),
+  /** The target's own copy of that repository; null means it has to clone one. */
+  gitMoveRepository: null as null | { root: string; remote: string },
+  cloneUnavailable: false,
+  overlayFails: false,
+  /** Target without the `gitMove` capability. */
+  noGitMoveTarget: false,
+  worktrees: new Map<string, string>(),
+  createdWorktree: vi.fn(),
+  removedWorktree: vi.fn(),
 }));
 vi.mock('../../logger', async (original) => {
   const actual = await original<typeof import('../../logger')>();
@@ -164,6 +176,7 @@ vi.mock('../../device-link', () => ({
     );
     if (state.oldTarget && args[0].action === 'caps') delete result.externalTranscripts;
     if (state.copyOnlyTarget && args[0].action === 'caps') delete result.taskMove;
+    if (state.noGitMoveTarget && args[0].action === 'caps') delete result.gitMove;
     if (state.oldTargetNoAcp && args[0].action === 'caps' && Array.isArray(result.agents)) {
       result.agents = result.agents.filter((a) => a !== 'acp');
       delete result.acpProviders;
@@ -331,6 +344,7 @@ vi.mock('../../session-share/sessionShareImport', () => ({
         workingDir: string;
         workers?: Array<{ sessionId: string; sourceSessionId: string; workingDir: string }>;
         externalTranscripts?: ReadonlyMap<string, string>;
+        worktreePath?: string;
       };
     },
   ) => {
@@ -359,6 +373,7 @@ vi.mock('../../session-share/sessionShareImport', () => ({
     state.rows.get(device())!.set(sessionId, {
       id: sessionId,
       workingDir,
+      worktreePath: scope.migration.worktreePath ?? null,
       remoteHostId: null,
       status: 'active',
       source: 'shared',
@@ -409,6 +424,67 @@ vi.mock('../workspace', async (original) => ({
   restoreWorkspace: async (_manifest: unknown, directory: string, target: string) => {
     await fs.copyFile(path.join(directory, 'a.tar.gz.enc'), path.join(target, 'draft'));
     if (state.restoresFail) throw new Error('restore interrupted');
+  },
+}));
+vi.mock('../gitMove', () => ({
+  assertGitMove() {},
+  estimateGitMove: async () => (state.gitMove ? { fileCount: 2, bytes: 5, commits: 1 } : null),
+  snapshotGitMove: async (source: string, directory: string) => {
+    state.gitMoveSnapshot();
+    if (!state.gitMove) return null;
+    await fs.mkdir(directory, { recursive: true });
+    await fs.copyFile(path.join(source, 'draft'), path.join(directory, 'a.tar.gz.enc'));
+    await fs.writeFile(path.join(directory, 'repository.bundle'), 'local commits');
+    return {
+      unpackedBytes: 8,
+      archive: { file: 'a.tar.gz.enc', files: {} },
+      git: { head: 'head', headRef: 'refs/heads/cindy/fix-login', indexTree: 'index', ref: 'ref' },
+      gitMove: {
+        url: 'https://git.example.test/app.git',
+        prerequisites: [],
+        tree: 'tree',
+        upstream: 'cindy/fix-login',
+      },
+      skipped: [],
+    };
+  },
+  findMoveRepository: async () => state.gitMoveRepository,
+  restoreIntoRepository: async (
+    _snapshot: unknown,
+    directory: string,
+    repository: { root: string },
+    create: (base: string, name: string, head: string) => Promise<{ path: string; branch: string }>,
+  ) => {
+    // The worktree name is taken by another task there, so the branch is renamed.
+    const worktree = await create(repository.root, 'fix-login-2', 'head');
+    await fs.copyFile(path.join(directory, 'a.tar.gz.enc'), path.join(worktree.path, 'draft'));
+    if (state.overlayFails) {
+      state.overlayFails = false;
+      throw new Error('overlay interrupted');
+    }
+    return worktree;
+  },
+  restoreByCloning: async (_snapshot: unknown, directory: string, target: string) => {
+    if (state.cloneUnavailable) throw new Error('MIGRATION_REPOSITORY_UNAVAILABLE');
+    await fs.copyFile(path.join(directory, 'a.tar.gz.enc'), path.join(target, 'draft'));
+  },
+}));
+vi.mock('../../worktree/WorktreeManager', () => ({
+  createWorktree: async (request: { sessionId: string; baseRepo: string; name: string }) => {
+    state.createdWorktree(request);
+    const dir = path.join(request.baseRepo, '.cindy-worktrees', request.name);
+    await fs.mkdir(dir, { recursive: true });
+    state.worktrees.set(request.sessionId, dir);
+    return { ok: true, meta: { path: dir, branch: `cindy/${request.name}` } };
+  },
+  getForSession: (id: string) => (state.worktrees.has(id) ? { path: state.worktrees.get(id) } : null),
+  removeWorktreeForSession: async (id: string, options: { canRemove(): Promise<boolean> }) => {
+    const allowed = await options.canRemove();
+    state.removedWorktree(id, allowed);
+    if (allowed) {
+      await fs.rm(state.worktrees.get(id)!, { recursive: true, force: true });
+      state.worktrees.delete(id);
+    }
   },
 }));
 import {
@@ -479,6 +555,15 @@ describe('resumable cross-computer copy', () => {
     state.importedTranscripts = [];
     state.recentProjects = [];
     state.archiveDownloadFails = false;
+    state.gitMove = false;
+    state.gitMoveSnapshot.mockClear();
+    state.gitMoveRepository = null;
+    state.cloneUnavailable = false;
+    state.overlayFails = false;
+    state.noGitMoveTarget = false;
+    state.worktrees.clear();
+    state.createdWorktree.mockClear();
+    state.removedWorktree.mockClear();
     state.migrationWarn.mockClear();
     const cwd = path.join(state.root, 'shared');
     await fs.mkdir(cwd);
@@ -734,6 +819,27 @@ describe('resumable cross-computer copy', () => {
     expect(state.estimateLimits).toEqual([TASK_MIGRATION_MAX_FILES, TASK_MIGRATION_MAX_FILES - 1]);
     expect(state.exported).not.toHaveBeenCalled();
     expect(state.files.size).toBe(0);
+  });
+  it('estimates only the changes a move would send, and the whole folder otherwise', async () => {
+    const estimate = async (changesOnly?: true) =>
+      (
+        await requestTaskMigration({
+          action: 'estimate',
+          sessionId: 'fork',
+          ...(changesOnly ? { changesOnly } : {}),
+        })
+      ).estimate;
+    state.gitMove = true;
+    expect(await estimate(true)).toEqual({ fileCount: 2, bytes: 5, changesOnly: { commits: 1 } });
+    expect(state.estimateLimits).toEqual([]);
+    expect(await estimate()).toEqual({ fileCount: 1, bytes: 8 });
+    // A chat keeps its own folder, so it always moves whole.
+    state.rows.get('A')!.get('fork')!.workspaceKind = 'dialogue';
+    expect(await estimate(true)).toEqual({ fileCount: 1, bytes: 8 });
+    // So does a team working in several folders.
+    state.rows.get('A')!.get('fork')!.workspaceKind = 'project';
+    await team();
+    expect(await estimate(true)).toEqual({ fileCount: 2, bytes: 16 });
   });
   it('stops a local estimate at the same budget the remote wait uses', async () => {
     const start = Date.now();
@@ -1040,6 +1146,13 @@ describe('resumable cross-computer copy', () => {
     expect(receipt.workingDir).toBe(path.join(state.root, 'shared 2'));
     expect(state.recentProjects).toEqual([receipt.workingDir]);
     expect(await fs.readFile(path.join(state.root, 'shared', 'draft'), 'utf8')).toBe('original');
+  });
+  it('copies the whole folder even when the repository could move as its changes', async () => {
+    state.gitMove = true;
+    await start();
+    expect((await settled()).stage).toBe('complete');
+    expect(state.gitMoveSnapshot).not.toHaveBeenCalled();
+    expect(state.snapshot).toHaveBeenCalledTimes(1);
   });
   it('reuses its own empty folder on retry instead of leaving a numbered copy behind', async () => {
     state.archiveDownloadFails = true;
@@ -1796,6 +1909,115 @@ describe('resumable cross-computer copy', () => {
       expect(host.bindings.restore.mock.calls[0][1].size).toBe(1 + state.workers.length);
       // A Worker points at its own counterpart on the target.
       expect(readTaskMoveState('shared-worker')?.sessionId).not.toBe(done.targetSessionId);
+    });
+
+    describe('sending only the changes of a repository', () => {
+      const repo = () => path.join(state.root, 'target-repo');
+      const prompt = async (target: string) => {
+        await vi.waitFor(() => expect(host.continueTask).toHaveBeenCalled());
+        expect(host.continueTask.mock.calls[0][0]).toBe(target);
+        return host.continueTask.mock.calls[0][2] as string;
+      };
+      beforeEach(async () => {
+        state.gitMove = true;
+        state.gitMoveRepository = { root: repo(), remote: 'origin' };
+        await fs.mkdir(repo());
+      });
+
+      it('lands in a new worktree of the repository already on the target', async () => {
+        await startMove({ autoContinue: true });
+        const target = (await moved()).targetSessionId!;
+        const dir = path.join(repo(), '.cindy-worktrees', 'fix-login-2');
+        expect(state.createdWorktree).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ sessionId: target, baseRepo: repo(), sourceBranch: 'head' }),
+        );
+        // The task row knows its worktree, so it is cleaned up and labelled like any other.
+        expect(state.rows.get('B')!.get(target)).toMatchObject({
+          workingDir: dir,
+          worktreePath: dir,
+        });
+        expect(await fs.readFile(path.join(dir, 'draft'), 'utf8')).toBe('original');
+        expect(state.snapshot).not.toHaveBeenCalled();
+        // No new project folder: the repository's project already exists there.
+        expect(state.recentProjects).toEqual([]);
+        const text = await prompt(target);
+        expect(text).toContain('on branch cindy/fix-login-2');
+        expect(text).toContain('Ignored files did not come along');
+        expect(text).toContain('git push origin HEAD:cindy/fix-login');
+      });
+
+      it('clones into a new project when the target has no copy of the repository', async () => {
+        state.gitMoveRepository = null;
+        await startMove({ autoContinue: true });
+        const target = (await moved()).targetSessionId!;
+        const row = state.rows.get('B')!.get(target)!;
+        expect(row).toMatchObject({ workingDir: path.join(state.root, 'shared 2'), worktreePath: null });
+        expect(state.recentProjects).toEqual([row.workingDir]);
+        expect(state.createdWorktree).not.toHaveBeenCalled();
+        // Same branch name as on the other computer: nothing to say about pushing.
+        const text = await prompt(target);
+        expect(text).toContain('on branch cindy/fix-login.');
+        expect(text).not.toContain('git push');
+      });
+
+      it('sends the whole folder instead when the target cannot get the repository', async () => {
+        state.gitMoveRepository = null;
+        state.cloneUnavailable = true;
+        await startMove({ autoContinue: true });
+        const target = (await moved()).targetSessionId!;
+        expect(state.gitMoveSnapshot).toHaveBeenCalledTimes(1);
+        expect(state.snapshot).toHaveBeenCalledTimes(1);
+        expect(state.imports).toHaveBeenCalledTimes(1);
+        // Recorded, so resuming after a restart packs the whole folder again.
+        expect(migrationScope().read('fork')).toMatchObject({ wholeFolder: true });
+        // In the folder the failed clone left empty, not a numbered second one.
+        expect(state.rows.get('B')!.get(target)!.workingDir).toBe(path.join(state.root, 'shared 2'));
+        await expect(fs.stat(path.join(state.root, 'shared 3'))).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
+        expect(await prompt(target)).toContain('the project folder came along');
+      });
+
+      it('removes a worktree no task has taken when restoring into it fails', async () => {
+        state.overlayFails = true;
+        await startMove({ autoContinue: true });
+        const failed = await settled();
+        expect(failed).toMatchObject({ confirming: true });
+        const target = failed.targetSessionId!;
+        expect(state.removedWorktree).toHaveBeenCalledExactlyOnceWith(target, true);
+        expect(state.worktrees.size).toBe(0);
+        expect(state.imports).not.toHaveBeenCalled();
+        // Trying again builds it afresh.
+        await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
+        await moved();
+        expect(state.rows.get('B')!.get(target)).toMatchObject({
+          worktreePath: path.join(repo(), '.cindy-worktrees', 'fix-login-2'),
+        });
+      });
+
+      it('keeps a worktree the import may already have used', async () => {
+        state.importsFail = true;
+        await startMove({ autoContinue: true });
+        expect(await settled()).toMatchObject({ confirming: true });
+        expect(state.removedWorktree).not.toHaveBeenCalled();
+        expect(state.worktrees.size).toBe(1);
+      });
+
+      it('moves a chat task whole, so it stays a chat there', async () => {
+        state.rows.get('A')!.get('fork')!.workspaceKind = 'dialogue';
+        await startMove({ autoContinue: false });
+        await moved();
+        expect(state.gitMoveSnapshot).not.toHaveBeenCalled();
+        expect(state.snapshot).toHaveBeenCalledTimes(1);
+      });
+
+      it('packs the whole folder for a target without the capability', async () => {
+        state.noGitMoveTarget = true;
+        await startMove({ autoContinue: false });
+        await moved();
+        expect(state.gitMoveSnapshot).not.toHaveBeenCalled();
+        expect(state.snapshot).toHaveBeenCalledTimes(1);
+      });
     });
   });
 });

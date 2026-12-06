@@ -323,6 +323,8 @@
     "newFolder": "Erstellt einen neuen Ordner, ohne vorhandene Dateien zu überschreiben.",
     "dialogue": "Chat",
     "newProject": "Neues Projekt",
+    "sameRepository": "Dasselbe Repository (sonst klonen)",
+    "sameRepositoryHint": "Hat dieser Computer das Repository, bekommt die Aufgabe dort einen neuen Worktree; sonst wird es zuerst dorthin geklont.",
     "noDevices": "Keine Computer verfügbar. Verbinde einen weiteren Computer und aktiviere die Fernsteuerung auf beiden Computern.",
     "cancel": "Abbrechen",
     "failed": "Das Verschieben wurde nicht abgeschlossen. ({{code}})",
@@ -368,6 +370,7 @@
     "selectedComputer": "ausgewählter Computer",
     "estimating": "Dateien werden gezählt und Größe berechnet…",
     "fileSummary": "Projektdateien: {{count}}, insgesamt {{size}}",
+    "changesSummary": "Nur Codeänderungen werden übertragen: {{count}} Dateien, insgesamt {{size}}. Abhängigkeiten, Build-Ausgaben und andere von Git ignorierte Dateien bleiben hier, außer denen in .worktreeinclude.",
     "estimateTimeout": "Zählung abgelaufen: Das Projekt hat zu viele Dateien, um sie auf dem Computer der Aufgabe rechtzeitig zu zählen.",
     "estimateTooManyFiles": "Das Projekt hat mehr als {{limit, number}} Dateien und lässt sich nicht verschieben."
   },

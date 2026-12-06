@@ -323,6 +323,8 @@
     "newFolder": "立新卷匣，不覆既有之卷。",
     "dialogue": "言谈",
     "newProject": "立新案",
+    "sameRepository": "同一仓库（无则克隆）",
+    "sameRepositoryHint": "彼机若有此仓库，则于其中新立 worktree；无则先克隆之。",
     "noDevices": "今无可用之机。请连另一机，并于两机皆启远程控制。",
     "cancel": "罢",
     "failed": "移未毕。（{{code}}）",
@@ -368,6 +370,7 @@
     "selectedComputer": "所择之机",
     "estimating": "方计文件之数与大小…",
     "fileSummary": "案中文件：{{count}} 个，共 {{size}}",
+    "changesSummary": "唯传代码之更易：文件 {{count}} 个，共 {{size}}。依赖、构建所出等 Git 所略之文件不携，.worktreeinclude 所列者除外。",
     "estimateTimeout": "计数逾时：案中文件过多，差事所在之机未能于时限内计毕。",
     "estimateTooManyFiles": "案中文件逾 {{limit, number}} 件，不可移。"
   },

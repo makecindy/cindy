@@ -328,6 +328,8 @@
     "newFolder": "Crée un nouveau dossier sans écraser les fichiers existants.",
     "dialogue": "Conversation",
     "newProject": "Nouveau projet",
+    "sameRepository": "Même dépôt (cloné s’il manque)",
+    "sameRepositoryHint": "Si cet ordinateur possède ce dépôt, la tâche y reçoit un nouveau worktree ; sinon, le dépôt y est d’abord cloné.",
     "noDevices": "Aucun ordinateur disponible. Connectez un autre ordinateur et activez le contrôle à distance sur les deux ordinateurs.",
     "cancel": "Annuler",
     "failed": "Le déplacement n’a pas abouti. ({{code}})",
@@ -373,6 +375,7 @@
     "selectedComputer": "ordinateur sélectionné",
     "estimating": "Comptage des fichiers et calcul de la taille…",
     "fileSummary": "Fichiers du projet : {{count}}, pour un total de {{size}}",
+    "changesSummary": "Seules les modifications du code sont envoyées : {{count}} fichiers, pour un total de {{size}}. Les dépendances, les résultats de compilation et les autres fichiers ignorés par Git restent ici, sauf ceux listés dans .worktreeinclude.",
     "estimateTimeout": "Le comptage a expiré : le projet contient trop de fichiers pour que l’ordinateur de la tâche les compte à temps.",
     "estimateTooManyFiles": "Le projet contient plus de {{limit, number}} fichiers et ne peut pas être déplacé.",
     "skippedMore_many": "{{count}} autres éléments non listés."

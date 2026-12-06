@@ -323,6 +323,8 @@
     "newFolder": "新しいフォルダーを作成し、既存ファイルは上書きしません。",
     "dialogue": "会話",
     "newProject": "新規プロジェクト",
+    "sameRepository": "同じリポジトリ（なければクローン）",
+    "sameRepositoryHint": "そのコンピューターにこのリポジトリがあれば新しい worktree を作り、なければ先にクローンします。",
     "noDevices": "利用可能なコンピューターがありません。別のコンピューターに接続し、両方でリモート操作を有効にしてください。",
     "cancel": "キャンセル",
     "failed": "移動が完了しませんでした。（{{code}}）",
@@ -368,6 +370,7 @@
     "selectedComputer": "選択したコンピューター",
     "estimating": "ファイル数とサイズを計算中…",
     "fileSummary": "プロジェクトファイル：{{count}} 個、合計 {{size}}",
+    "changesSummary": "コードの変更だけを送ります：{{count}} 個のファイル、合計 {{size}}。依存関係やビルド成果物など Git が無視するファイルは送りません（.worktreeinclude に書いたものは除く）。",
     "estimateTimeout": "集計がタイムアウトしました：プロジェクトのファイルが多すぎて、タスクのあるコンピューターが時間内に集計できませんでした。",
     "estimateTooManyFiles": "プロジェクトのファイルが {{limit, number}} 個を超えているため移動できません。"
   },

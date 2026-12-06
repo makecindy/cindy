@@ -323,6 +323,8 @@
     "newFolder": "新建文件夹，不覆盖已有文件。",
     "dialogue": "对话",
     "newProject": "新建项目",
+    "sameRepository": "同一仓库（没有就克隆）",
+    "sameRepositoryHint": "那台电脑上有这个仓库，就在里面新建 worktree；没有就先克隆一份。",
     "noDevices": "暂无可用电脑。请连接另一台电脑，并在两台电脑上开启远程控制。",
     "cancel": "取消",
     "failed": "移动未完成。（{{code}}）",
@@ -368,6 +370,7 @@
     "selectedComputer": "所选电脑",
     "estimating": "正在统计文件数量和大小…",
     "fileSummary": "项目文件：{{count}} 个，共 {{size}}",
+    "changesSummary": "只传代码改动：{{count}} 个文件，共 {{size}}。依赖、构建产物等被 Git 忽略的文件不带，.worktreeinclude 里列出的除外。",
     "estimateTimeout": "统计超时：项目文件过多，任务所在电脑未能在时限内完成统计。",
     "estimateTooManyFiles": "项目文件超过 {{limit, number}} 个，无法移动。"
   },

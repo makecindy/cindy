@@ -86,6 +86,19 @@ import {
   MigrationPathError,
   type PortableWorkspace,
 } from './workspace';
+import {
+  assertGitMove,
+  findMoveRepository,
+  restoreByCloning,
+  restoreIntoRepository,
+  estimateGitMove,
+  snapshotGitMove,
+} from './gitMove';
+import {
+  createWorktree,
+  getForSession as getWorktreeForSession,
+  removeWorktreeForSession,
+} from '../worktree/WorktreeManager';
 
 import {
   memoryBudget,
@@ -716,9 +729,16 @@ async function prepare(scope: Scope, record: MigrationHandoff) {
       if (members.some((member) => sourceBoundary!.isBusy(member.id)))
         throw new Error('MIGRATION_TASK_RUNNING');
       // Decided per preparation (not at start), so retrying after updating the target uses it.
-      const external =
-        (await invoke(record.targetDeviceId, { action: 'caps' }, scope)).externalTranscripts ===
-        true;
+      const caps = await invoke(record.targetDeviceId, { action: 'caps' }, scope);
+      const external = caps.externalTranscripts === true;
+      // A project moving from one repository sends only its changes when the target can rebuild
+      // the rest. A chat stays a chat there, so it keeps its own folder.
+      const changesOnly =
+        !!record.move &&
+        !record.wholeFolder &&
+        caps.gitMove === true &&
+        sourceKeys.length === 1 &&
+        members[0].workspaceKind !== 'dialogue';
       const result = await exportSessionShare({
         sessionId: record.sessionId,
         targetPath: path.join(directory, 'session.cshare'),
@@ -768,11 +788,10 @@ async function prepare(scope: Scope, record: MigrationHandoff) {
       const snapshots: PortableWorkspace[] = [];
       const skipped: SkippedEntry[] = [];
       for (const [index, dir] of sourceKeys.entries()) {
-        const { skipped: left, ...snapshot } = await snapshotWorkspace(
-          dir,
-          workspaceDirectory(directory, index),
-          record.id,
-        );
+        const target = workspaceDirectory(directory, index);
+        const { skipped: left, ...snapshot } =
+          (changesOnly ? await snapshotGitMove(dir, target, record.id) : null) ??
+          (await snapshotWorkspace(dir, target, record.id));
         snapshots.push(snapshot);
         // Other members' worktrees are named by folder; the task's own paths stay project-relative.
         for (const entry of left)
@@ -1148,7 +1167,26 @@ function launch(scope: Scope, record: MigrationHandoff & { kind: 'outgoing' }) {
           assertCurrent: copyScope.assertCurrent,
           save: async (next) => saveOutgoing(scope, { ...next, kind: 'outgoing' }),
           prepare: (r) => prepare(copyScope, r),
-          import: (r) => transfer(copyScope, r),
+          import: async (r) => {
+            try {
+              await transfer(copyScope, r);
+            } catch (error) {
+              if (r.wholeFolder || errorCode(error) !== 'MIGRATION_REPOSITORY_UNAVAILABLE')
+                throw error;
+              // The target could not get the repository and imported nothing: pack the whole
+              // folder instead. Saved first, so a restart packs it again rather than resending.
+              log.info('task move sends the whole folder', { moveId: r.id });
+              live.committing = false;
+              live.progress = undefined;
+              await cleanupOutgoing(copyScope, r);
+              Object.assign(r, { stage: 'preparing', wholeFolder: true });
+              saveOutgoing(scope, { ...r, kind: 'outgoing' });
+              await prepare(copyScope, r);
+              Object.assign(r, { stage: 'transferring' });
+              saveOutgoing(scope, { ...r, kind: 'outgoing' });
+              await transfer(copyScope, r);
+            }
+          },
           cleanup: (r) => cleanupOutgoing(copyScope, r),
         });
         // The target has the task; never let a later step undo that.
@@ -1413,6 +1451,9 @@ async function receive(
         throw new Error('MIGRATION_TARGET_UNKNOWN');
       scope.assertCurrent();
       const previous = record;
+      // A cell: the worktree is recorded inside a callback, outside TypeScript's narrowing.
+      const placed = { worktree: null as { path: string; branch: string } | null };
+      let importing = false;
       try {
         await fs.mkdir(directory, { recursive: true, mode: 0o700 });
         assertMemoryCapacity(request.files.manifest.size);
@@ -1486,53 +1527,12 @@ async function receive(
         // still-empty folder rather than leaving `name 2` behind. (A process exit between creating
         // and recording leaves at most one empty folder.)
         const move = readMoveBundle(workspace.move, sourceIds);
-        const places = placements(scope, request, workspace.destination);
-        const own = previous
-          ? places.find((place) => place.parent === path.dirname(previous.workingDir))
-          : undefined;
-        const reused =
-          own &&
-          previous &&
-          (await fs.readdir(previous.workingDir).then(
-            (entries) => entries.length === 0,
-            () => false,
-          ))
-            ? { dir: previous.workingDir, place: own }
-            : null;
-        const { dir: workingDir, place } = reused ?? (await createWorkingDir(places));
-        scope.assertCurrent();
-        const retainedWorkingDirs = previous
-          ? [
-              ...new Set([
-                ...(previous.retainedWorkingDirs ?? []),
-                previous.workingDir,
-                ...(previous.workers ?? []).map((worker) => worker.workingDir),
-              ]),
-            ].filter((dir) => dir !== workingDir)
-          : [];
-        record = {
-          kind: 'incoming',
-          id: request.id,
-          sessionId: request.id,
-          sourceDeviceId: peer,
-          sourceSessionId: request.sourceSessionId,
-          stage: 'receiving',
-          workingDir,
-          ...(place.project ? { newProject: true } : {}),
-          ...(retainedWorkingDirs.length ? { retainedWorkingDirs } : {}),
-          ...(move
-            ? {
-                move: {
-                  autoContinue: move.autoContinue,
-                  ...(move.sourceDeviceName ? { sourceDeviceName: move.sourceDeviceName } : {}),
-                  sourceWorkingDir: move.sourceWorkingDir,
-                  ...(move.bindings ? { bindings: move.bindings } : {}),
-                },
-              }
-            : {}),
-        };
-        scope.save(record);
-        await checkTargetResources(scope, request.targetProject, path.dirname(workingDir), {
+        if (workspace.gitMove !== undefined) {
+          assertGitMove(workspace);
+          if (snapshots.length !== 1 || !move || !request.files.repository)
+            throw new Error('MIGRATION_INVALID_MANIFEST');
+        }
+        const resources: MigrationResources = {
           ...(transcriptFiles.length
             ? { transcriptBytes: transcriptFiles.reduce((sum, file) => sum + file.size, 0) }
             : {}),
@@ -1551,7 +1551,117 @@ async function receive(
             (sum, entry) => sum + Object.keys(entry.archive.files ?? {}).length,
             0,
           ),
-        });
+        };
+        // Changes only: a new worktree of this computer's copy of the repository, when it has one.
+        const repository = workspace.gitMove
+          ? await findMoveRepository(
+              request.targetProject
+                ? [request.targetProject]
+                : [
+                    ...(workspace.destination?.kind === 'project' &&
+                    Array.isArray(workspace.destination.path) &&
+                    workspace.destination.path.every(folderName)
+                      ? [path.join(app.getPath('home'), ...workspace.destination.path)]
+                      : []),
+                    ...knownProjects.map((dir) => collapseWorktreeDirForGrouping(dir)),
+                  ],
+              workspace.gitMove.url,
+              scope.assertCurrent,
+            )
+          : null;
+        if (repository && workspace.gitMove) {
+          await checkTargetResources(scope, request.targetProject, repository.root, resources);
+          const dir = workspaceDirectory(directory, 0);
+          await fs.mkdir(dir, { recursive: true });
+          await receiveFile(scope, request.files.workspace, path.join(dir, workspace.archive.file));
+          await receiveFile(scope, request.files.repository!, path.join(dir, 'repository.bundle'));
+          // An earlier attempt that never became a task may have left its worktree.
+          if (getWorktreeForSession(request.id))
+            await removeWorktreeForSession(request.id, { canRemove: noTaskRow(scope, request.id) });
+          scope.assertCurrent();
+          await restoreIntoRepository(
+            workspace,
+            dir,
+            repository,
+            async (baseRepo, name, head) => {
+              const created = await createWorktree(
+                { sessionId: request.id, baseRepo, name, sourceBranch: head },
+                { awaitFullCheckout: true, assertCurrent: scope.assertCurrent },
+              );
+              if (!created.ok) {
+                log.warn('task move could not create a worktree', {
+                  moveId: request.id,
+                  kind: created.error.kind,
+                  error: created.error.message,
+                });
+                throw new Error('MIGRATION_WORKTREE_FAILED');
+              }
+              // Known before the files land, so a failure from here on removes it again.
+              placed.worktree = { path: created.meta.path, branch: created.meta.branch };
+              return placed.worktree;
+            },
+          );
+          scope.assertCurrent();
+        }
+        const worktree = placed.worktree;
+        const places = placements(scope, request, workspace.destination);
+        const own = previous
+          ? places.find((place) => place.parent === path.dirname(previous.workingDir))
+          : undefined;
+        const reused =
+          own &&
+          previous &&
+          (await fs.readdir(previous.workingDir).then(
+            (entries) => entries.length === 0,
+            () => false,
+          ))
+            ? { dir: previous.workingDir, place: own }
+            : null;
+        const { dir: workingDir, place } = worktree
+          ? { dir: worktree.path, place: null }
+          : (reused ?? (await createWorkingDir(places)));
+        scope.assertCurrent();
+        const retainedWorkingDirs = previous
+          ? [
+              ...new Set([
+                ...(previous.retainedWorkingDirs ?? []),
+                previous.workingDir,
+                ...(previous.workers ?? []).map((worker) => worker.workingDir),
+              ]),
+            ].filter((dir) => dir !== workingDir)
+          : [];
+        record = {
+          kind: 'incoming',
+          id: request.id,
+          sessionId: request.id,
+          sourceDeviceId: peer,
+          sourceSessionId: request.sourceSessionId,
+          stage: 'receiving',
+          workingDir,
+          ...(place?.project ? { newProject: true } : {}),
+          ...(retainedWorkingDirs.length ? { retainedWorkingDirs } : {}),
+          ...(move
+            ? {
+                move: {
+                  autoContinue: move.autoContinue,
+                  ...(move.sourceDeviceName ? { sourceDeviceName: move.sourceDeviceName } : {}),
+                  sourceWorkingDir: move.sourceWorkingDir,
+                  ...(move.bindings ? { bindings: move.bindings } : {}),
+                  ...(workspace.gitMove
+                    ? { changesOnly: changesOnlyNote(workspace, worktree, repository) }
+                    : {}),
+                },
+              }
+            : {}),
+        };
+        scope.save(record);
+        if (!worktree)
+          await checkTargetResources(
+            scope,
+            request.targetProject,
+            path.dirname(workingDir),
+            resources,
+          );
         const targetDirs = [workingDir];
         // Worker folders stay app-managed unless the user chose a project for the copy.
         const workerParent = request.targetProject ?? path.join(scope.root, 'projects');
@@ -1582,13 +1692,15 @@ async function receive(
         for (const [index, entry] of snapshots.entries()) {
           const dir = workspaceDirectory(directory, index);
           await fs.mkdir(dir, { recursive: true });
+          if (worktree) continue;
           const files = index ? request.files.additionalWorkspaces![index - 1] : request.files;
           await receiveFile(scope, files.workspace, path.join(dir, entry.archive.file));
           if (entry.git) {
             if (!files.repository) throw new Error('MIGRATION_INVALID_MANIFEST');
             await receiveFile(scope, files.repository, path.join(dir, 'repository.bundle'));
           }
-          await restoreWorkspace(entry, dir, targetDirs[index]);
+          if (workspace.gitMove) await restoreByCloning(entry, dir, targetDirs[index]);
+          else await restoreWorkspace(entry, dir, targetDirs[index]);
         }
         await receiveFile(scope, request.files.session, path.join(directory, 'session.cshare'));
         // Names come from the index, never from the source-supplied ref paths.
@@ -1709,6 +1821,7 @@ async function receive(
               if (resolved) memberPrefs.set(worker.sessionId, resolved.prefs);
             }
           }
+          importing = true;
           const result = await commitShareImport(
             {
               draftId: inspected.draftId,
@@ -1722,6 +1835,7 @@ async function receive(
               migration: {
                 sessionId: request.id,
                 workingDir,
+                ...(worktree ? { worktreePath: worktree.path } : {}),
                 workers: record.workers,
                 agentPrefs,
                 ...(memberPrefs ? { memberPrefs } : {}),
@@ -1738,6 +1852,18 @@ async function receive(
         } finally {
           cancelShareDraft(inspected.draftId);
         }
+      } catch (error) {
+        // Nothing has used the new worktree yet; a later import may have, so it stays then.
+        if (placed.worktree && !importing)
+          await removeWorktreeForSession(request.id, {
+            canRemove: noTaskRow(scope, request.id),
+          }).catch((cleanup: unknown) =>
+            log.warn('task move left an unused worktree', {
+              moveId: request.id,
+              error: cleanup instanceof Error ? cleanup.message : String(cleanup),
+            }),
+          );
+        throw error;
       } finally {
         // These are transfer artifacts only. Keep project files on all outcomes, including an unknown DB commit.
         // Confirm the active copy only after cleanup: the source can query the receipt after a lost reply.
@@ -1748,6 +1874,26 @@ async function receive(
     },
   );
 }
+/** Lets a failed receive remove only a worktree that no task has taken. */
+const noTaskRow = (scope: Scope, sessionId: string) => async () =>
+  !(await scope.db.queryOne('SELECT id FROM sessions WHERE id = ?', [sessionId]));
+
+/** The branch a changes-only move landed on, and where to push when its name differs. */
+function changesOnlyNote(
+  workspace: PortableWorkspace,
+  worktree: { branch: string } | null,
+  repository: { remote: string } | null,
+): NonNullable<IncomingMove['changesOnly']> {
+  const branch = worktree?.branch ?? workspace.git?.headRef?.slice('refs/heads/'.length) ?? null;
+  const upstream = workspace.gitMove?.upstream;
+  return {
+    branch,
+    ...(upstream && upstream !== branch
+      ? { push: { remote: repository?.remote ?? 'origin', branch: upstream } }
+      : {}),
+  };
+}
+
 /** Publishes an imported copy, including one adopted after its acknowledgement was lost. */
 async function activate(scope: Scope, record: IncomingMigration) {
   // A new project joins the recent projects, like a task started in a chosen folder.
@@ -1868,9 +2014,24 @@ function continuationPrompt(move: IncomingMove, to: string, workingDir: string):
     move.sourceWorkingDir && move.sourceWorkingDir !== workingDir
       ? ` The working directory is now ${workingDir} (it was ${move.sourceWorkingDir}).`
       : ` The working directory is ${workingDir}.`;
+  const outside =
+    'other folders, running processes or servers, installed tools, environment variables and credentials';
+  const changes = move.changesOnly;
+  const project = changes
+    ? [
+        `The conversation came along, and the project came as its Git changes: commits, staged and unstaged edits and new files are all here${changes.branch ? `, on branch ${changes.branch}` : ''}. Ignored files did not come along (dependencies, build output, caches), except those listed in .worktreeinclude; install or rebuild what the work needs. Nothing outside the project folder came either: ${outside}.`,
+        ...(changes.push
+          ? [
+              `On the other computer this branch was pushed to ${changes.push.branch} on ${changes.push.remote}; push there with \`git push ${changes.push.remote} HEAD:${changes.push.branch}\`.`,
+            ]
+          : []),
+      ]
+    : [
+        `The conversation and the project folder came along. Anything outside the project folder did not: ${outside}.`,
+      ];
   return [
     `This task was just moved from ${from} to this computer ("${to}"), and continues here.${moved}`,
-    'The conversation and the project folder came along. Anything outside the project folder did not: other folders, running processes or servers, installed tools, environment variables and credentials.',
+    ...project,
     'Continue where the task left off. If the previous work was already done, check that the project is in place here, say so in a sentence or two, and wait for the next message.',
   ].join('\n\n');
 }
@@ -1989,6 +2150,20 @@ export async function requestTaskMigration(raw: unknown): Promise<TaskMigrationV
       scope.assertCurrent();
       if (Date.now() > deadline) throw new Error('MIGRATION_TIMEOUT');
     };
+    // What prepare would pack for a move: one repository's changes when they can go alone.
+    if (request.changesOnly && roots.size === 1 && members[0].workspaceKind !== 'dialogue') {
+      const changes = await estimateGitMove([...roots][0], check);
+      scope.assertCurrent();
+      if (changes)
+        return {
+          ...view(scope, null),
+          estimate: {
+            fileCount: changes.fileCount,
+            bytes: changes.bytes,
+            changesOnly: { commits: changes.commits },
+          },
+        };
+    }
     for (const root of roots) {
       // The cap covers every copied directory together.
       const next = await estimateWorkspace(
@@ -2021,6 +2196,7 @@ export async function requestTaskMigration(raw: unknown): Promise<TaskMigrationV
       projects: await projects(scope),
       teamMigration: true,
       externalTranscripts: true,
+      gitMove: true,
       copyEstimate: true,
       ...(moveHost ? { taskMove: true as const } : {}),
       agents: [

@@ -29,6 +29,11 @@ export interface MigrationHandoff {
   /** The target starts the first turn by itself. */
   autoContinue?: boolean;
   /**
+   * The target could not get the repository from its remote, so this move sends the whole
+   * folder rather than only the changes (gitMove.ts).
+   */
+  wholeFolder?: true;
+  /**
    * Accepted while a turn ran: when (ms) it was accepted. The move packs once that turn ends,
    * unless the user wrote or queued something since, which keeps the task here.
    */

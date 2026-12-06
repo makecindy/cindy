@@ -328,6 +328,8 @@
     "newFolder": "Crea una nueva carpeta sin sobrescribir los archivos existentes.",
     "dialogue": "Conversación",
     "newProject": "Nuevo proyecto",
+    "sameRepository": "El mismo repositorio (se clona si falta)",
+    "sameRepositoryHint": "Si esa computadora tiene este repositorio, la tarea usa un worktree nuevo en él; si no, primero se clona allí.",
     "noDevices": "No hay computadoras disponibles. Conecta otra computadora y habilita el control remoto en ambas.",
     "cancel": "Cancelar",
     "failed": "El traslado no terminó. ({{code}})",
@@ -373,6 +375,7 @@
     "selectedComputer": "computadora seleccionada",
     "estimating": "Contando archivos y calculando el tamaño…",
     "fileSummary": "Archivos del proyecto: {{count}}, con un total de {{size}}",
+    "changesSummary": "Solo se envían los cambios de código: {{count}} archivos, con un total de {{size}}. Las dependencias, la salida de compilación y otros archivos que Git ignora se quedan aquí, salvo los indicados en .worktreeinclude.",
     "estimateTimeout": "El conteo agotó el tiempo: el proyecto tiene demasiados archivos para que la computadora de la tarea los cuente a tiempo.",
     "estimateTooManyFiles": "El proyecto tiene más de {{limit, number}} archivos y no se puede mover.",
     "skippedMore_many": "{{count}} más sin mostrar."

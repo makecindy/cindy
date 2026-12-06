@@ -312,6 +312,8 @@ export interface CommitShareImportRuntimeScope {
   migration?: {
     sessionId: string;
     workingDir: string;
+    /** `workingDir` is a Cindy worktree the move created for this task; recorded on its row. */
+    worktreePath?: string;
     workers?: Array<{ sourceSessionId: string; sessionId: string; workingDir: string }>;
     agentPrefs?: Partial<Record<XdtshareAgentKind, ShareImportDraftPrefs>>;
     /**
@@ -711,8 +713,8 @@ export async function commitShareImport(
   // 存活会话行已由上方 DB 预检兜住;落位层 INSERT OR IGNORE + wx 复用。
 
   // ── 写入阶段:journal 逆序回滚 ──
-  /** 非 null = 本次导入建了 worktree,session 行的 worktree_path 同步落它。 */
-  let worktreePath: string | null = null;
+  /** 非 null = 本次导入(或搬过来的任务)用的是 worktree,session 行的 worktree_path 同步落它。 */
+  let worktreePath: string | null = runtimeScope.migration?.worktreePath ?? null;
   const journal: Array<() => Promise<void>> = [];
   const notes: string[] = [];
   const rollback = async (): Promise<void> => {

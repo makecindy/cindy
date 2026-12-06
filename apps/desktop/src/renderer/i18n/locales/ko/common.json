@@ -323,6 +323,8 @@
     "newFolder": "새 폴더를 만들며 기존 파일은 덮어쓰지 않습니다.",
     "dialogue": "대화",
     "newProject": "새 프로젝트",
+    "sameRepository": "같은 저장소(없으면 클론)",
+    "sameRepositoryHint": "그 컴퓨터에 이 저장소가 있으면 새 worktree를 만들고, 없으면 먼저 클론합니다.",
     "noDevices": "사용 가능한 컴퓨터가 없습니다. 다른 컴퓨터를 연결하고 두 컴퓨터 모두 원격 제어를 켜세요.",
     "cancel": "취소",
     "failed": "옮기기를 완료하지 못했습니다. ({{code}})",
@@ -368,6 +370,7 @@
     "selectedComputer": "선택한 컴퓨터",
     "estimating": "파일 수와 크기 계산 중…",
     "fileSummary": "프로젝트 파일: {{count}}개, 총 {{size}}",
+    "changesSummary": "코드 변경만 보냅니다: 파일 {{count}}개, 총 {{size}}. 의존성, 빌드 결과물 등 Git이 무시하는 파일은 보내지 않습니다(.worktreeinclude에 적힌 파일은 제외).",
     "estimateTimeout": "집계 시간 초과: 프로젝트 파일이 너무 많아 작업이 있는 컴퓨터가 제시간에 집계하지 못했습니다.",
     "estimateTooManyFiles": "프로젝트 파일이 {{limit, number}}개를 넘어 옮길 수 없습니다."
   },

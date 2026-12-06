@@ -41,7 +41,22 @@ interface Candidate {
   device: DeviceLinkDeviceView;
   unavailable: Unavailable | null;
   projects: string[];
+  /** Takes a repository's changes alone and rebuilds the rest from its remote. */
+  gitMove: boolean;
 }
+
+/** A well-formed estimate from the source, else throws so the dialog shows no numbers. */
+const checkedEstimate = (value: TaskMigrationView['estimate']) => {
+  if (
+    !value ||
+    !Number.isSafeInteger(value.fileCount) ||
+    !Number.isSafeInteger(value.bytes) ||
+    value.fileCount < 0 ||
+    value.bytes < 0
+  )
+    throw new Error('MIGRATION_FAILED');
+  return value;
+};
 
 /** Without a chosen project, a chat stays a chat and a project task gets a new project folder. */
 export const moveDefaultLabelKey = (session: Pick<Session, 'workspaceKind'>) =>
@@ -74,6 +89,10 @@ export function TaskMoveDialog({
   const [whenRunning, setWhenRunning] = useState<'wait' | 'stop'>('wait');
   const [estimate, setEstimate] = useState<TaskMigrationView['estimate']>();
   const [estimateError, setEstimateError] = useState('');
+  /** The whole folder, counted only for a computer that would receive it all. */
+  const [wholeEstimate, setWholeEstimate] = useState<TaskMigrationView['estimate']>();
+  const [wholeEstimateError, setWholeEstimateError] = useState('');
+  const wholeRequested = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -101,6 +120,7 @@ export function TaskMoveDialog({
                 ? 'remoteControl'
                 : 'checking',
             projects: [],
+            gitMove: false,
           }),
         );
         setCandidates(base);
@@ -120,12 +140,14 @@ export function TaskMoveDialog({
                       ? 'model'
                       : null,
                 projects: caps.projects ?? [],
+                gitMove: caps.gitMove === true,
               }),
               (e: unknown): Candidate => ({
                 device,
                 unavailable:
                   taskMoveErrorCode(e) === 'MIGRATION_UNSUPPORTED' ? 'upgrade' : 'unreachable',
                 projects: [],
+                gitMove: false,
               }),
             )
             .then((next) => {
@@ -144,17 +166,10 @@ export function TaskMoveDialog({
       .catch((e: unknown) => {
         if (alive()) setSourceError((prev) => prev || taskMoveErrorCode(e));
       });
-    void requestTaskMove(session, { action: 'estimate', sessionId: session.id })
+    // A repository whose changes can go alone is counted that way; see `wholeEstimate`.
+    void requestTaskMove(session, { action: 'estimate', sessionId: session.id, changesOnly: true })
       .then((view) => {
-        const value = view.estimate;
-        if (
-          !value ||
-          !Number.isSafeInteger(value.fileCount) ||
-          !Number.isSafeInteger(value.bytes) ||
-          value.fileCount < 0 ||
-          value.bytes < 0
-        )
-          throw new Error('MIGRATION_FAILED');
+        const value = checkedEstimate(view.estimate);
         if (alive()) setEstimate(value);
       })
       .catch((e: unknown) => {
@@ -222,6 +237,21 @@ export function TaskMoveDialog({
   }, [candidates, target]);
   useEffect(() => setProject(''), [target]);
   const selected = candidates?.find((c) => c.device.deviceId === target && c.unavailable === null);
+  // Only the changes go when the source can send them alone and the chosen computer takes them.
+  const changesOnly = !!estimate?.changesOnly && selected?.gitMove !== false;
+  const needsWholeEstimate = !!estimate?.changesOnly && selected?.gitMove === false;
+  useEffect(() => {
+    if (!needsWholeEstimate || wholeRequested.current) return;
+    wholeRequested.current = true;
+    void requestTaskMove(session, { action: 'estimate', sessionId: session.id })
+      .then((view) => {
+        const value = checkedEstimate(view.estimate);
+        if (current()) setWholeEstimate(value);
+      })
+      .catch((e: unknown) => {
+        if (current()) setWholeEstimateError(taskMoveErrorCode(e));
+      });
+  }, [needsWholeEstimate]);
   const blocked = sourceError || info?.blocked || '';
   const start = async () => {
     if (!selected || busy || !current()) return;
@@ -245,16 +275,23 @@ export function TaskMoveDialog({
   };
   const errorText = (code: string) =>
     t(`taskMigration.errors.${code}`, { defaultValue: t('taskMigration.failed', { code }) });
+  const shownEstimate = needsWholeEstimate ? wholeEstimate : estimate;
+  const shownEstimateError = needsWholeEstimate ? wholeEstimateError : estimateError;
   const estimateText =
-    estimateError === 'MIGRATION_TOO_MANY_FILES'
+    shownEstimateError === 'MIGRATION_TOO_MANY_FILES'
       ? t('taskMigration.estimateTooManyFiles', { limit: TASK_MIGRATION_MAX_FILES })
-      : estimateError === 'MIGRATION_TIMEOUT'
+      : shownEstimateError === 'MIGRATION_TIMEOUT'
         ? t('taskMigration.estimateTimeout')
-        : estimateError
+        : shownEstimateError
           ? null
-          : estimate
-            ? t('taskMigration.fileSummary', { count: estimate.fileCount, size: formatTaskMoveBytes(estimate.bytes) })
+          : shownEstimate
+            ? t(changesOnly ? 'taskMigration.changesSummary' : 'taskMigration.fileSummary', {
+                count: shownEstimate.fileCount,
+                size: formatTaskMoveBytes(shownEstimate.bytes),
+              })
             : t('taskMigration.estimating');
+  // Lands in the same repository there when only the changes go and no project is chosen.
+  const sameRepository = changesOnly && session.workspaceKind !== 'dialogue';
   const name = selected
     ? selected.device.name
     : t('taskMigration.selectedComputer');
@@ -389,7 +426,14 @@ export function TaskMoveDialog({
                 )}
                 {selected && (
                   <div className="mt-3">
-                    <FormField label={t('taskMigration.project')} hint={t('taskMigration.newFolder')}>
+                    <FormField
+                      label={t('taskMigration.project')}
+                      hint={t(
+                        sameRepository && !project
+                          ? 'taskMigration.sameRepositoryHint'
+                          : 'taskMigration.newFolder',
+                      )}
+                    >
                       {(control) => (
                         <Select
                           {...control}
@@ -397,7 +441,14 @@ export function TaskMoveDialog({
                           value={project || '__default__'}
                           disabled={busy}
                           options={[
-                            { value: '__default__', label: t(moveDefaultLabelKey(session)) },
+                            {
+                              value: '__default__',
+                              label: t(
+                                sameRepository
+                                  ? 'taskMigration.sameRepository'
+                                  : moveDefaultLabelKey(session),
+                              ),
+                            },
                             ...selected.projects.map((p) => ({ value: p, label: p })),
                           ]}
                           onValueChange={(value) => setProject(value === '__default__' ? '' : value)}

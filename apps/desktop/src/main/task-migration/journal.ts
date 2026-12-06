@@ -36,6 +36,11 @@ export interface IncomingMove {
   divided?: true;
   /** The first turn here was accepted. */
   continued?: true;
+  /**
+   * Only the project's Git changes came along (gitMove.ts): the branch the task is on here and,
+   * when its name differs from the remote branch the source tracked, where to push.
+   */
+  changesOnly?: { branch: string | null; push?: { remote: string; branch: string } };
   /** Automations and goals that came along, to set up here on arrival. */
   bindings?: TaskMoveBindingsBundle;
   /** What arrival set up here (source ids), reported back to the source. */

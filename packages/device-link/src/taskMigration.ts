@@ -87,9 +87,14 @@ export type TaskMigrationRequest =
       move?: TaskMoveOptions;
     }
   | {
-      action: "status" | "retry" | "cancel" | "estimate" | "move-info";
+      action: "status" | "retry" | "cancel" | "move-info";
       sessionId: string;
     }
+  /**
+   * `changesOnly` asks what a move would send when only the repository's changes go; the source
+   * answers for the whole folder when they cannot (and older sources always do).
+   */
+  | { action: "estimate"; sessionId: string; changesOnly?: true }
   | {
       action: "receive";
       id: string;
@@ -114,7 +119,8 @@ export interface TaskMigrationView {
     | "cancelled"
     | "receiving"
     | "active";
-  estimate?: { fileCount: number; bytes: number };
+  /** `changesOnly`: counts only the changes a changes-only move sends, and the local commits. */
+  estimate?: { fileCount: number; bytes: number; changesOnly?: { commits: number } };
   copyEstimate?: true;
   running?: boolean;
   /** A running copy accepts `cancel` (source staging only). Absent on older hosts. */
@@ -149,6 +155,11 @@ export interface TaskMigrationView {
   teamMigration?: true;
   /** Accepts `files.transcripts` (large native transcripts streamed outside the package). */
   externalTranscripts?: true;
+  /**
+   * Accepts a move that carries only a repository's changes and rebuilds the rest from its
+   * remote, answering MIGRATION_REPOSITORY_UNAVAILABLE when it cannot. Absent on older hosts.
+   */
+  gitMove?: true;
   /** Bytes needed vs the limit, when `error` is a size failure. Absent on older hosts. */
   errorSize?: { needed: number; limit: number };
   /** Moves tasks (as source and target), not only copies. Absent on older hosts. */
@@ -258,19 +269,18 @@ export function parseTaskMigrationRequest(
     };
   }
 
+  if (r.action === "estimate" && id(r.sessionId))
+    return {
+      action: "estimate",
+      sessionId: r.sessionId,
+      ...(r.changesOnly === true ? { changesOnly: true as const } : {}),
+    };
   if (
-    ["status", "retry", "cancel", "estimate", "move-info"].includes(
-      String(r.action),
-    ) &&
+    ["status", "retry", "cancel", "move-info"].includes(String(r.action)) &&
     id(r.sessionId)
   )
     return {
-      action: r.action as
-        | "status"
-        | "retry"
-        | "cancel"
-        | "estimate"
-        | "move-info",
+      action: r.action as "status" | "retry" | "cancel" | "move-info",
       sessionId: r.sessionId,
     };
   if (

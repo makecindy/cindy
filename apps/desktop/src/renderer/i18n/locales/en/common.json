@@ -323,6 +323,8 @@
     "newFolder": "Creates a new folder without overwriting existing files.",
     "dialogue": "Chat",
     "newProject": "New Project",
+    "sameRepository": "Same repository (cloned if missing)",
+    "sameRepositoryHint": "If that computer has this repository, the task gets a new worktree in it; otherwise the repository is cloned there first.",
     "noDevices": "No available computers. Connect another computer and enable remote control on both computers.",
     "cancel": "Cancel",
     "failed": "The move didn’t finish. ({{code}})",
@@ -368,6 +370,7 @@
     "selectedComputer": "selected computer",
     "estimating": "Counting files and calculating size…",
     "fileSummary": "Project files: {{count}}, totaling {{size}}",
+    "changesSummary": "Only code changes go: {{count}} files, totaling {{size}}. Dependencies, build output and other files Git ignores stay here, except those listed in .worktreeinclude.",
     "estimateTimeout": "Counting timed out: the project has too many files for the task’s computer to count in time.",
     "estimateTooManyFiles": "The project has more than {{limit, number}} files and can’t move."
   },

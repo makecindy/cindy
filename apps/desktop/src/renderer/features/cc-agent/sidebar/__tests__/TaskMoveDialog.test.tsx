@@ -268,6 +268,47 @@ it('stops asking while the window is hidden and asks again as soon as it shows',
   }
 });
 
+it('counts only the code changes for a computer that rebuilds the rest from the repository', async () => {
+  caps.B = { ...(caps.B as Record<string, unknown>), gitMove: true };
+  const answer = h.request.getMockImplementation()!;
+  h.request.mockImplementation(async (deviceId: string | null, command: Record<string, unknown>) =>
+    command.action === 'estimate' && command.changesOnly
+      ? {
+          supported: true,
+          deviceId,
+          estimate: { fileCount: 12, bytes: 4096, changesOnly: { commits: 2 } },
+        }
+      : answer(deviceId, command),
+  );
+  mount();
+  const location = () =>
+    screen
+      .getByRole('combobox', { name: 'taskMigration.project' })
+      .querySelector('option[value="__default__"]')?.textContent;
+  await waitFor(() => expect(screen.getByText(/taskMigration\.changesSummary/)).toBeTruthy());
+  expect(h.request).toHaveBeenCalledWith('A', {
+    action: 'estimate',
+    sessionId: 'task',
+    changesOnly: true,
+  });
+  await waitFor(() => expect(location()).toBe('taskMigration.sameRepository'));
+  expect(screen.getByText('taskMigration.sameRepositoryHint')).toBeTruthy();
+  // This computer would receive the whole folder: counted and labelled that way, asked once.
+  fireEvent.click(radio('local'));
+  await waitFor(() => expect(screen.getByText(/taskMigration\.fileSummary/)).toBeTruthy());
+  expect(location()).toBe('taskMigration.newProject');
+  expect(screen.getByText('taskMigration.newFolder')).toBeTruthy();
+  fireEvent.click(radio('B'));
+  fireEvent.click(radio('local'));
+  await waitFor(() => expect(screen.getByText(/taskMigration\.fileSummary/)).toBeTruthy());
+  expect(
+    h.request.mock.calls.filter(([, command]) => command.action === 'estimate'),
+  ).toEqual([
+    ['A', { action: 'estimate', sessionId: 'task', changesOnly: true }],
+    ['A', { action: 'estimate', sessionId: 'task' }],
+  ]);
+});
+
 it('keeps the dialog open with the reason when the source refuses the move', async () => {
   h.request.mockImplementation(async (deviceId: string | null, command: { action: string }) => {
     if (command.action === 'start') throw new Error('[PRECONDITION_FAILED] MIGRATION_TASK_QUEUED');
