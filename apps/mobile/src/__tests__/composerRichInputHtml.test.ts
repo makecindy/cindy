@@ -9,6 +9,7 @@ import { composerSlashInvocationName, detectComposerTrigger } from '@/session/co
 import { composerDocumentProjectedText, mentionComposerNode, replaceComposerTextRange, slashCommandTextNode, textComposerDocument } from '@/session/composerDocument';
 import { buildComposerRichInputHtml } from '@/session/composerRichInputHtml';
 import { parseComposerWebMessage } from '@/session/composerRichInputProtocol';
+import { createVoiceDraftTapTracker } from '@/session/voiceDraftTapToStop';
 
 const pageTree = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 function pageCallback(name: string, bindings: Record<string, unknown>) {
@@ -57,16 +58,38 @@ it.each([
   expect(document.nodes.at(-1)).toEqual(quote);
 });
 
-it.each([false, true])('routes touch and accessibility activation through the actual dictation overlay (native=%s)', (nativeComposerAvailable) => {
+it.each([false, true])('stops dictation only on a tap of the overlay, not when a swipe starts there (native=%s)', (nativeComposerAvailable) => {
   const finish = vi.fn();
   const press = pageCallback('handleComposerInputPressIn', { voiceRecordingActiveRef: { current: true }, voiceState: 'listening', finishVoiceRecordingRef: { current: finish } });
+  const tracker = createVoiceDraftTapTracker(press);
+  const at = (pageX: number, pageY: number) => ({ nativeEvent: { pageX, pageY } });
+  const voiceDraftTap = {
+    onPressIn: (event: ReturnType<typeof at>) => tracker.pressIn(event.nativeEvent.pageX, event.nativeEvent.pageY),
+    onPressMove: (event: ReturnType<typeof at>) => tracker.move(event.nativeEvent.pageX, event.nativeEvent.pageY),
+    onPress: () => tracker.press(),
+  };
   const bindings = { React, voiceIsListening: true, nativeComposerAvailable, Pressable: 'Pressable', ScrollView: 'ScrollView', View: 'View', Text: 'Text', VoiceMicWaveCaret: 'Caret',
-    t: (key: string) => key, styles: {}, handleComposerInputPressIn: press, voiceDraftScrollRef: {}, voiceDraftCaretFrame: { top: 0 },
+    t: (key: string) => key, styles: {}, voiceDraftTap, voiceDraftScrollRef: {}, voiceDraftCaretFrame: { top: 0 },
     composerCardActive: true, composerInputScrollEnabled: false, voiceDraftShowsListeningPrompt: true, colors: { textPrimary: '#000' }, composerLayout: { input: { placeholder: 'Listening' } } };
   const overlay = pageCallback('renderComposerInputOverlay', bindings)();
   expect(overlay.props.accessibilityRole).toBe('button');
-  overlay.props.onPress(); overlay.props.onPressIn();
+
+  // Touch-down alone never stops dictation: the user may be starting a swipe to read the chat.
+  overlay.props.onPressIn(at(100, 400));
+  expect(finish).not.toHaveBeenCalled();
+  // Swiping up across the composer keeps dictating even if the finger lifts inside it.
+  overlay.props.onPressMove(at(100, 360));
+  overlay.props.onPress();
+  expect(finish).not.toHaveBeenCalled();
+
+  // A real tap (small jitter only) stops dictation so the user can type.
+  overlay.props.onPressIn(at(100, 400));
+  overlay.props.onPressMove(at(103, 402));
+  overlay.props.onPress();
   expect(finish).toHaveBeenNthCalledWith(1, { focusInput: true });
+
+  // VoiceOver / TalkBack activation only dispatches onPress.
+  overlay.props.onPress();
   expect(finish).toHaveBeenNthCalledWith(2, { focusInput: true });
   expect(pageCallback('renderComposerInputOverlay', { ...bindings, voiceIsListening: false })()).toBeNull();
 });
