@@ -316,6 +316,12 @@ describe('mobile native deep-link redirects', () => {
         );
       }
     });
+    it('preserves explicit target parameters and fragments when normalizing aliases', () => {
+      expect(redirectSystemPath({
+        path: 'cindy://session/s-123?device=legacy-host&deviceId=explicit-host&message=legacy-msg&focusClientId=explicit-msg&source=history#message-anchor',
+        initial: false,
+      })).toBe('/sessions/s-123?device=legacy-host&deviceId=explicit-host&message=legacy-msg&focusClientId=explicit-msg&source=history#message-anchor');
+    });
 
     it.each([true, false])('keeps invalid singular session links out of an unmatched route (initial=%s)', initial => {
       for (const path of ['/session/', '/session/%E0%A4%A', '/session/%2F']) {
