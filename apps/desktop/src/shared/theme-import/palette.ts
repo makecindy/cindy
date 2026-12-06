@@ -248,7 +248,7 @@ export function deriveUncheckedSwitchTrack(preferred: Rgb, against: readonly Rgb
   );
 }
 
-// 「允许」按钮键帽（Kbd onSolid）：主人 2026-11-27 裁决，与内置主题同一规则。
+// 「允许」按钮键帽（Kbd onSolid）：产品 2026-11-27 裁决，与内置主题同一规则。
 const ALLOW_KBD_TARGET = 4;
 /** Kbd onSolid 整体 70% 不透明（components/ui/kbd.tsx），对比度按实际绘制计算。 */
 const ALLOW_KBD_OPACITY = 0.7;

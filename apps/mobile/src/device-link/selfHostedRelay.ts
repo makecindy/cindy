@@ -12,7 +12,7 @@
  *
  * 账号切换时(authOwnerGeneration 同步发布)先清空内存路由,再读新账号的设置;读完之前
  * device-link 不建连(selfHostedRelayRouting.waitForSelfHostedRelayRoute)。退出登录只清内存路由,
- * 本机设置留给同一账号下次登录:中转成员资格属于「这台手机 + 这个账号」,重新加入要主人再同意一次。
+ * 本机设置留给同一账号下次登录:中转成员资格属于「这台手机 + 这个账号」,重新加入要用户再同意一次。
  */
 import { useSyncExternalStore } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -53,11 +53,11 @@ interface StoredRelayConfig {
   relayId: string;
   name: string;
   baseUrl: string;
-  /** 手机只能作为成员加入;主人设备只在电脑上。 */
+  /** 手机只能作为成员加入;所有者设备只在电脑上。 */
   role: 'member';
   /** 加入时上报、证书里的设备 ID(= 官方登录的设备 ID),签名与退出中转时用。 */
   deviceId: string;
-  /** 加入链接里的主人公钥。 */
+  /** 加入链接里的所有者公钥。 */
   ownerPublicKey: string;
   /** 别人分享给本账号的中转(§5.5);`ownerName` 是分享者的名字。 */
   shared?: { ownerName: string | null };
@@ -352,7 +352,7 @@ async function leaveRelayBestEffort(config: StoredRelayConfig, credential: strin
       signal: controller.signal,
     });
   } catch {
-    // 中转已停用或连不上:主人在电脑上仍能移除这台手机。
+    // 中转已停用或连不上:用户在电脑上仍能移除这台手机。
   } finally {
     clearTimeout(timer);
   }

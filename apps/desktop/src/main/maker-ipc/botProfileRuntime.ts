@@ -140,8 +140,8 @@ export interface BotProfileRuntimeDeps {
   /**
    * 这个伙伴绑定了哪些平台的机器人(Telegram / 飞书), 来自 bot-im-connections 记录(不含凭证)。
    *
-   * 主人私聊进的是伙伴主任务, 它与桌面共用、不带专线的 `telegramChatId` / `feishuChatId`;
-   * 没有这份清单, 主任务上就挂不上 `cindy_telegram_bot` / `cindy_feishu_bot`, 主人在私聊里
+   * 本人私聊进的是伙伴主任务, 它与桌面共用、不带专线的 `telegramChatId` / `feishuChatId`;
+   * 没有这份清单, 主任务上就挂不上 `cindy_telegram_bot` / `cindy_feishu_bot`, 用户在私聊里
    * 让伙伴发投票 / 发文件时它只能说「没有这组工具」。远端会话同样适用: 出站走的是本机连接。
    */
   listBotImChannels?: (input: { botId: string }) => readonly BotImChannel[];
@@ -698,9 +698,15 @@ export async function hydrateBotProfileRuntime(
     mcpMode = 'inherit';
     toolsetMode = 'inherit';
   }
-  const memoryEngineEnabled = !restrictedGuest && !projectMode && config.memory !== false;
-  opts.makerMemoryEnabled = restrictedGuest ? false : (projectMode ? config.memory !== false : memoryEngineEnabled);
-  if (restrictedGuest) {
+  // A regular member's lane with tools (auto / same-as-owner tier) still answers someone other than
+  // the owner: the teammate's memory reaches it only when the owner allowed group members to read it.
+  // An explicit member mask is the owner's own per-member grant and keeps its memory as before.
+  const guestMemoryDenied = (guestPolicy === 'auto' || guestPolicy === 'full')
+    && groupSettings?.allowGuestMemory !== true;
+  const memoryLocked = restrictedGuest || guestMemoryDenied;
+  const memoryEngineEnabled = !memoryLocked && !projectMode && config.memory !== false;
+  opts.makerMemoryEnabled = memoryLocked ? false : (projectMode ? config.memory !== false : memoryEngineEnabled);
+  if (memoryLocked) {
     opts.makerMemoryIndexSnapshot = '';
     delete opts.makerMemoryScopeKey;
   }
@@ -977,12 +983,12 @@ export async function hydrateBotProfileRuntime(
       runtimeConfiguredMcpServers.push(serverName);
     }
   }
-  // 主任务(主人私聊落点)与桌面共用, 不带专线的 chat 字段; 它靠「伙伴绑了哪些渠道」的标记
+  // 主任务(本人私聊落点)与桌面共用, 不带专线的 chat 字段; 它靠「伙伴绑了哪些渠道」的标记
   // 挂渠道工具 —— 写进 vendorOptions, 让各 harness 的 MCP 门禁(mcp-providers isEnabled /
   // codexEnvironment buildSessionMcpConfig / piEnvironment capabilityGated)按同一份标记放行。
   // 轮次内原生 API 的目标仍由逐轮租约决定, 无租约时 fail closed。飞书 send_*_to_user
   // 可在桌面/后台轮次由 feishuTransportRouting.ts 查询 canonical 归属, 经伙伴可用连接
-  // 通知已绑定主人; 伙伴连接不可用则拒绝发送, 不回落个人 bot, 也不授予轮次内 API 权限。
+  // 通知已绑定用户; 伙伴连接不可用则拒绝发送, 不回落个人 bot, 也不授予轮次内 API 权限。
   const boundImChannels: readonly BotImChannel[] =
     fullLane ? (deps.listBotImChannels?.({ botId: row.botId }) ?? [])
       // A scheduler may open this persisted lane before the chat provides vendor options.
@@ -994,7 +1000,7 @@ export async function hydrateBotProfileRuntime(
   // IM 专线(飞书连接交给伙伴后的群 / 话题)的渠道出站工具是这条专线回消息、回文件的
   // 载体, 不是伙伴的可选能力: 会话带飞书渠道 vendorOptions 时始终挂上, 伙伴显式收窄的
   // 工具集也不收掉它。只放行这一项, 不扩其它能力; 继承模式本来就包含它。
-  // 主任务同理: 伙伴绑了飞书机器人, 主人私聊里就该能直接发消息 / 发文件 / 调 Open API。
+  // 主任务同理: 伙伴绑了飞书机器人, 本人私聊里就该能直接发消息 / 发文件 / 调 Open API。
   if (
     (row.role === 'channel' && typeof opts.vendorOptions?.feishuChatId === 'string')
     || boundImChannels.includes('feishu')
@@ -1018,7 +1024,7 @@ export async function hydrateBotProfileRuntime(
   // Telegram 专线同理: cindy_telegram_bot 是这条专线在 Telegram 里发媒体 / 投票 / 表情、下载
   // 对方文件的载体, 不是伙伴可选能力; 会话带 Telegram 渠道 vendorOptions 时始终进 allowlist。
   // 它不映射到工具集(无插件 id), 所以只动 MCP allowlist。能不能动哪个 chat 由逐轮作用域判定。
-  // 主任务同理: 伙伴绑了 Telegram 机器人, 主人私聊里就该能直接发投票 / 媒体 / 调 Bot API。
+  // 主任务同理: 伙伴绑了 Telegram 机器人, 本人私聊里就该能直接发投票 / 媒体 / 调 Bot API。
   if (
     (row.role === 'channel' && typeof opts.vendorOptions?.telegramChatId === 'string')
     || boundImChannels.includes('telegram')
@@ -1064,8 +1070,8 @@ export async function hydrateBotProfileRuntime(
     botCreationEnabled: fullLane && helperAvailable,
     // Skill management is available before the first Skill exists. An empty
     // index must not hide the instructions for learning the first reusable method.
-    // IM 专线与主任务是同一个伙伴: 群 / 话题里学到的做法同样该沉淀成它自己的技能, 否则主人在
-    // 群里让它「记成技能」只能听到「当前任务只读」。写入仍只认主人触发的轮次(botSkillService
+    // IM 专线与主任务是同一个伙伴: 群 / 话题里学到的做法同样该沉淀成它自己的技能, 否则用户在
+    // 群里让它「记成技能」只能听到「当前任务只读」。写入仍只认绑定用户触发的轮次(botSkillService
     // 按逐轮渠道作用域判定), 其他成员触发时工具会说明原因。
     ownSkillsEnabled: (fullLane || row.role === 'channel') && helperAvailable && !opts.remoteHostId,
     botModeEnabled: fullLane,
@@ -1158,7 +1164,7 @@ export async function hydrateBotProfileRuntime(
       ...(groupProjectLane && projectContext && opts.makerMemoryEnabled ? [
         `Use the current project's memory tools for group project decisions. For this teammate's own preferences and reusable experience, read or update the Markdown records in ${JSON.stringify(unlinkedTeammateProjectMemoryDir(workspaceDir))} with file tools. Read its README.md before maintaining it.`,
       ] : []),
-      ...(projectMode && config.memory === false ? [
+      ...(projectMode && (config.memory === false || guestMemoryDenied) ? [
         `Memory is disabled for this Cindy task. Do not read, search, save or maintain memories in ${JSON.stringify(path.join(workspaceDir, '.cindy', 'memory'))}, even when project instructions describe a memory route. This runtime setting overrides the project's memory instructions.`,
       ] : []),
       buildBotProfileContextPrompt(profile.displayName),

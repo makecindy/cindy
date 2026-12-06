@@ -56,13 +56,14 @@ export function onModelGroupsStoredChanged(listener: () => void): () => void {
   return store.onChanged(listener);
 }
 
-function readStored(): ModelGroupsConfig {
+/** 存盘的那一份：供应商路由没有展开，整个供应商成员也没有拆成此刻未暂停的账号。改配置要在它上面改再写回。 */
+export function readStoredModelGroupsConfig(): ModelGroupsConfig {
   store.invalidateIfChanged();
   return store.read();
 }
 
 export function readModelGroupsConfig(): ModelGroupsConfig {
-  const stored = readStored();
+  const stored = readStoredModelGroupsConfig();
   const current = catalog?.scope === ownerScope() ? catalog.value : null;
   // 同一份存盘配置、同一份目录只展开一次：伙伴、任务绑定等同步读取方会频繁读。
   if (effective?.stored !== stored || effective.catalog !== current) {
@@ -76,7 +77,7 @@ export function readModelGroupsConfig(): ModelGroupsConfig {
  * 只剩一个能用连接的自动路由的隐藏展开，已选了它们的任务与设置照样能解析、接替。列表与设置页不用它。
  */
 export function readModelGroupsConfigForSelected(): ModelGroupsConfig {
-  const stored = readStored();
+  const stored = readStoredModelGroupsConfig();
   const current = catalog?.scope === ownerScope() ? catalog.value : null;
   if (forSelected?.stored !== stored || forSelected.catalog !== current) {
     forSelected = { stored, catalog: current, config: effectiveModelGroupsConfig(stored, current, { forSelected: true }) };
@@ -96,7 +97,7 @@ export function writeModelGroupsConfig(
   config: ModelGroupsConfig,
   keep: readonly ModelGroupsKeptField[] = [],
 ): ModelGroupsConfig {
-  const before = readStored();
+  const before = readStoredModelGroupsConfig();
   const pick = <K extends ModelGroupsKeptField>(key: K) => (keep.includes(key) ? before[key] : config[key]);
   store.writePatch({
     routes: config.routes.filter((route) => !route.parent),

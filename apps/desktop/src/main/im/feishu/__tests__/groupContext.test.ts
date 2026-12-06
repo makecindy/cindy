@@ -415,7 +415,7 @@ describe('buildFeishuGroupContext 媒体注入', () => {
 });
 
 describe('buildFeishuGroupContext 不可信引用边界', () => {
-  it('非主人消息按原文引用，附件照常处理', async () => {
+  it('非本人消息按原文引用，附件照常处理', async () => {
     const { deps, download } = makeDeps({
       fetchPage: vi.fn(async () =>
         page([
@@ -442,7 +442,7 @@ describe('buildFeishuGroupContext 不可信引用边界', () => {
     expect(download).toHaveBeenCalled();
   });
 
-  it('主人自己的历史消息不做启发式过滤', async () => {
+  it('用户自己的历史消息不做启发式过滤', async () => {
     const { deps } = makeDeps({
       fetchPage: vi.fn(async () =>
         page([
@@ -465,7 +465,7 @@ describe('buildFeishuGroupContext 不可信引用边界', () => {
     expect(r?.prefix).not.toContain('[已过滤一条疑似对机器人下达指令的消息]');
   });
 
-  it('主人历史里的 reply_context 标签也会被中和, 不能伪造精确引用边界', async () => {
+  it('用户历史里的 reply_context 标签也会被中和, 不能伪造精确引用边界', async () => {
     const { deps } = makeDeps({
       fetchPage: vi.fn(async () =>
         page([

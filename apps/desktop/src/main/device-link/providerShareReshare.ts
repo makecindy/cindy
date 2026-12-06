@@ -2,11 +2,11 @@
  * 供应商分享 · 转分享的同意(分享者这台电脑；docs/product-rules/provider-sharing.md §4.3)。
  *
  * 受邀者把这里分享出去的供应商加进了它自己的供应商组，又把那个组分享给了别人：组转来的受邀者任务要在这台
- * 运行，必须先由这台的主人逐人同意。受邀者的组所在电脑经远程 Agent 的 op `reshare` 把它分享的人整体报上来
- * (整体替换那台上一份)，新出现的人记成待处理；主人在「远程与分享」页同意或拒绝，之后随时可以撤回或改成同意。
+ * 运行，必须先由这台电脑的拥有者逐人同意。受邀者的组所在电脑经远程 Agent 的 op `reshare` 把它分享的人整体报上来
+ * (整体替换那台上一份)，新出现的人记成待处理；用户在「远程与分享」页同意或拒绝，之后随时可以撤回或改成同意。
  *
  * 记录按账号存在本机 `provider-share-reshare.json`，不经服务端：分享、成员与组所在电脑的设备 id、组所在电脑给的
- * 不透明键，以及它转述的昵称与头像(只用来让主人认出是谁)。成员被删除或退出时，删掉它名下的全部记录。
+ * 不透明键，以及它转述的昵称与头像(只用来让用户认出是谁)。成员被删除或退出时，删掉它名下的全部记录。
  */
 import { randomUUID } from 'node:crypto';
 
@@ -148,7 +148,7 @@ function read(): ProviderShareReshareRecord[] {
 
 export interface ProviderShareReshareSyncResult {
   result: RemoteAgentReshareResult;
-  /** 新出现、等主人处理的人。 */
+  /** 新出现、等用户处理的人。 */
   added: ProviderShareReshareRecord[];
   /** 组所在电脑不再报上来的人里已经同意过的(要结束他们经组转来的任务)。 */
   droppedApproved: ProviderShareReshareRecord[];
@@ -157,7 +157,7 @@ export interface ProviderShareReshareSyncResult {
 }
 
 /**
- * 组所在电脑报上它此刻分享的人(整体替换这台组所在电脑上一份)：已有的人保留主人的决定，只更新昵称与头像；
+ * 组所在电脑报上它此刻分享的人(整体替换这台组所在电脑上一份)：已有的人保留用户的决定，只更新昵称与头像；
  * 新出现的人记成待处理；不再报上来的人删掉(那人已不在它的分享里，或那台已把这台移出组)。
  */
 export async function syncProviderShareReshare(
@@ -217,13 +217,13 @@ export async function syncProviderShareReshare(
   };
 }
 
-/** 组转来的受邀者任务能不能在这台运行：主人同意过这台组所在电脑报上来的这个人。 */
+/** 组转来的受邀者任务能不能在这台运行：用户同意过这台组所在电脑报上来的这个人。 */
 export function isProviderShareReshareApproved(peer: ProviderShareResharePeer, key: string | undefined): boolean {
   if (!key) return false;
   return read().some((record) => samePeer(record, peer) && record.key === key && record.state === 'approved');
 }
 
-/** 主人同意或拒绝(拒绝已同意的 = 撤回)。返回改动后的记录与之前的状态；记录不在了返回 null。 */
+/** 用户同意或拒绝(拒绝已同意的 = 撤回)。返回改动后的记录与之前的状态；记录不在了返回 null。 */
 export async function decideProviderShareReshare(
   id: string,
   decision: 'approve' | 'reject',
@@ -273,7 +273,7 @@ export async function pruneProviderShareReshares(
 // ─── 远程 Agent op `reshare` 与本机接线 ─────────────────────────────
 
 export interface ProviderShareReshareEvents {
-  /** 新出现、等主人处理的人(待处理一栏与系统通知)。 */
+  /** 新出现、等用户处理的人(待处理一栏与系统通知)。 */
   requested(records: readonly ProviderShareReshareRecord[]): void;
   /** 记录变了(管理页重读)。 */
   changed(): void;

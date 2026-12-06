@@ -3,7 +3,7 @@
  * ---------------------------------------------------------------------------
  * 伙伴「消息平台」页的隐藏任务小节: 列出一条连接下有任务的落点, 并能让某一条重新开始。
  *
- *   - 主人私聊落在伙伴主任务(bot_session_links role=canonical);
+ *   - 本人私聊落在伙伴主任务(bot_session_links role=canonical);
  *   - 群 / 话题 / 其他人的私聊各一条隐藏专线(role=channel, route_key 以这条连接的
  *     `im:<channel>:<botContextId>:` 开头, 见 imBotBindingRoute.ts)。
  *
@@ -273,7 +273,7 @@ export async function listBotImConnectionLanes(
     }),
   );
   const lanes = rows.filter((lane): lane is BotImConnectionLane => lane !== null);
-  // 主人私聊在最前, 其余按最近活动倒序。
+  // 本人私聊在最前, 其余按最近活动倒序。
   lanes.sort((a, b) => {
     if (a.kind === 'owner-dm' || b.kind === 'owner-dm') return a.kind === 'owner-dm' ? -1 : 1;
     return (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0);

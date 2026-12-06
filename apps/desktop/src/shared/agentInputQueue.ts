@@ -472,7 +472,7 @@ export interface AgentInputQueuedMessage {
          */
         groupThread?: MessageSourceGroupThread;
         /**
-         * 本机主人在群里交给「群里的 Cindy」的请求，送进这台电脑上这个群的普通任务（bot-group-chat.md
+         * 本机用户在群里交给「群里的 Cindy」的请求，送进这台电脑上这个群的普通任务（bot-group-chat.md
          * 「群里的 Cindy」）。标签与 `[消息来源]` 写出是谁、在哪个群；没有来源任务（senderSessionId 为空）。
          */
         groupRequest?: MessageSourceGroupRequest;

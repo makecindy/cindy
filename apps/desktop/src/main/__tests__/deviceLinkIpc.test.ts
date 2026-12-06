@@ -2372,6 +2372,23 @@ describe('device-link settings normalize', () => {
   // (`isPeerControlAvailable === false`) from authoritative explicit online disable
   // when invoking `onDevicesListed`, so transient transport unavailability never purges
   // cached WOL profiles while explicit online disable does.
+  // #15747 异构审查 P2：部分目录会并入上次完整目录记住的旧行，旧行上的版本号不能作为新版本证据，让 WOL 旧版结论提前作废。
+  it('handleListDevices gives WOL the directory version only from complete fresh lists', async () => {
+    const row = { deviceId: 'legacy-pc', name: 'Legacy', platform: 'win32', appVersion: '0.1.157', online: true, remoteControlEnabled: true, isSelf: false };
+    __resetDeviceListCoalescingForTests();
+    const complete = await handleListDevices(makeDeps({
+      apiFetch: vi.fn(async () => ({ devices: [row] })) as unknown as DeviceLinkIpcDeps['apiFetch'],
+    }));
+    expect(readWolDirectorySnapshotForListResult(complete).devices.find((d) => d.deviceId === 'legacy-pc')?.appVersion).toBe('0.1.157');
+    __resetDeviceListCoalescingForTests();
+    const partial = await handleListDevices(makeDeps({
+      apiFetch: vi.fn(async () => ({ partial: true, devices: [row] })) as unknown as DeviceLinkIpcDeps['apiFetch'],
+    }));
+    const partialRow = readWolDirectorySnapshotForListResult(partial).devices.find((d) => d.deviceId === 'legacy-pc');
+    expect(partialRow?.online).toBe(true);
+    expect(partialRow).not.toHaveProperty('appVersion');
+  });
+
   it('handleListDevices preserves WOL profile on transient control-path unavailability and marks explicit online disable', async () => {
     const listedBatches: Array<readonly import('../device-link/wolServiceCore.js').WolAccountDevice[]> = [];
     const depsTransient = makeDeps({
@@ -2430,6 +2447,7 @@ describe('device-link settings normalize', () => {
       import('node:os'),
     ]);
     const targetWol = createWolService({
+      readPeerLinkIdentity: () => null,
       getUserDataDir: () => osMod.tmpdir(),
       getAccountScope: () => 'global:user-1',
       getSelfDeviceId: () => 'self-mac',
@@ -2472,6 +2490,7 @@ describe('device-link settings normalize', () => {
     const supersededSnapshot = readWolDirectorySnapshotForListResult(supersededResult);
     expect(supersededSnapshot.authoritative).toBe(false);
     const targetWolSuperseded = createWolService({
+      readPeerLinkIdentity: () => null,
       getUserDataDir: () => osMod.tmpdir(),
       getAccountScope: () => 'global:user-1',
       getSelfDeviceId: () => 'self-mac',
@@ -2500,6 +2519,7 @@ describe('device-link settings normalize', () => {
     try {
       let releaseFirstInFlight!: (value: unknown) => void;
       const bgWol = createWolService({
+        readPeerLinkIdentity: () => null,
         getUserDataDir: () => wolTempDir,
         getAccountScope: () => 'global:user-1',
         getSelfDeviceId: () => 'self-mac',
@@ -2753,6 +2773,7 @@ describe('device-link settings normalize', () => {
 
       let latestListResult: Awaited<ReturnType<typeof handleListDevices>> | null = null;
       const wolService = createWolService({
+        readPeerLinkIdentity: () => null,
         getUserDataDir: () => wolTempDir,
         getAccountScope: () => 'global:user-1',
         getSelfDeviceId: () => 'self-mac',
@@ -2883,6 +2904,7 @@ describe('device-link settings normalize', () => {
       let latestListResult: Awaited<ReturnType<typeof handleListDevices>> | null = null;
       const sentPackets: Array<{ broadcast: string; port: number; bytes: number }> = [];
       const wolService = createWolService({
+        readPeerLinkIdentity: () => null,
         getUserDataDir: () => wolTempDir,
         getAccountScope: () => 'global:user-1',
         getSelfDeviceId: () => 'self-mac',
@@ -3038,6 +3060,7 @@ describe('device-link settings normalize', () => {
       };
 
       const wolService = createWolService({
+        readPeerLinkIdentity: () => null,
         getUserDataDir: () => wolTempDir,
         getAccountScope: () => 'global:user-1',
         getSelfDeviceId: () => 'self-mac',

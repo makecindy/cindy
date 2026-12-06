@@ -48,7 +48,7 @@ describe('TelegramGroupAdmission.setApproval', () => {
 
     expect(admission.setApproval('-100', false)).toBe(true);
     expect(admission.allows(-100)).toBe(false);
-    // 没绑主人或不是群 id 时不保存。
+    // 没绑用户或不是群 id 时不保存。
     expect(new TelegramGroupAdmission(secrets(), 'k', 'bot:', '').setApproval('-100', true)).toBe(false);
     expect(admission.setApproval('42', true)).toBe(false);
   });

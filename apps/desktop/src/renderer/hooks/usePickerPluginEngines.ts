@@ -25,6 +25,7 @@ import {
   requestPluginEnginesRefresh,
   useDevicesPluginEngines,
   usePluginEngines,
+  usePluginEnginesSettled,
   useRemotePluginEngines,
 } from '@/hooks/usePluginEngines';
 import { deviceDisplayName } from '@/lib/deviceName';
@@ -60,6 +61,8 @@ export interface PickerPluginEnginesResult {
   readCatalogue: () => void;
   /** Find a matching plugin engine choice by providerId and optional execution deviceId. */
   findEngine: (providerId: string | null | undefined, deviceId?: string | null) => PluginEngineChoice | null;
+  /** Whether the engine list for a target device (null = host computer) has settled. */
+  isDeviceSettled?: (deviceId?: string | null) => boolean;
 }
 
 export function usePickerPluginEngines(
@@ -73,7 +76,7 @@ export function usePickerPluginEngines(
     () => allDevices?.find((device) => device.isSelf)?.deviceId ?? null,
     [allDevices],
   );
-  const { devices: selectableDevices } = useSelectableDevices();
+  const { devices: selectableDevices, loaded: selectableDevicesLoaded } = useSelectableDevices();
 
   const rememberedKey = JSON.stringify(
     Array.from(
@@ -100,9 +103,11 @@ export function usePickerPluginEngines(
 
   const localNeeded = enabled && !hostDeviceId;
   const localEngines = usePluginEngines(localNeeded);
+  const localSettled = usePluginEnginesSettled(localNeeded);
 
   const {
     engines: remoteHostEngines,
+    settled: remoteHostSettled,
     refresh: refreshRemoteHostEngines,
   } = useRemotePluginEngines(
     activeHostDeviceId,
@@ -184,8 +189,11 @@ export function usePickerPluginEngines(
     () => remoteSources.map((source) => source.catalogueKey ?? source.deviceId),
     [remoteSources],
   );
-  const { catalogues: remoteCatalogues, read: readRemoteCatalogues } =
-    useDevicesPluginEngines(remoteSourceCatalogueKeys);
+  const {
+    catalogues: remoteCatalogues,
+    settled: remoteSettled,
+    read: readRemoteCatalogues,
+  } = useDevicesPluginEngines(remoteSourceCatalogueKeys);
 
   const rememberedRemoteCatalogueKey = useMemo(
     () =>
@@ -253,10 +261,29 @@ export function usePickerPluginEngines(
     [engines],
   );
 
+  const isDeviceSettled = useCallback(
+    (deviceId?: string | null): boolean => {
+      if (!enabled) return false;
+      const target = deviceId?.trim() || null;
+      if (!target) {
+        return hostDeviceId ? (remoteHostSettled ?? remoteHostEngines !== null) : localSettled;
+      }
+      const source = remoteSources.find((item) => item.deviceId === target);
+      if (!source) return !!hostDeviceId || selectableDevicesLoaded || isSharedTaskPeer(target);
+      const key = source.catalogueKey ?? source.deviceId;
+      if (remoteSettled?.get(key) === true) return true;
+      if (remoteCatalogues.get(key) !== null && remoteCatalogues.get(key) !== undefined) return true;
+      const peer = selectableDevices.find((device) => device.deviceId === target);
+      return peer !== undefined && !peer.online;
+    },
+    [enabled, hostDeviceId, localSettled, remoteCatalogues, remoteHostEngines, remoteHostSettled, remoteSettled, remoteSources, selectableDevices, selectableDevicesLoaded],
+  );
+
   return {
     engines,
     hasSources: enabled && (engines.length > 0 || remoteSources.length > 0),
     readCatalogue,
     findEngine,
+    isDeviceSettled,
   };
 }

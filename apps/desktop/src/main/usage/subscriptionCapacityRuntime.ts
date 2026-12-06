@@ -16,26 +16,21 @@ import {
 import { getModelPriceQuote } from '../../shared/modelPriceQuote.js';
 import { type ModelPriceQuote, type RegionalMoney } from '../../shared/regionalMoney.js';
 import { usdToCnyRate } from '../../shared/usdCnyRate.js';
-import { CHATGPT_MODEL_PREFIX, isExclusiveXaiModelId, XAI_MODEL_PREFIX } from '../../shared/subscriptionModels.js';
+import { CHATGPT_MODEL_PREFIX } from '../../shared/subscriptionModels.js';
 import { isAppSessionBoundaryPending } from '../appSessionState.js';
-import { isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
 import { parsePluginEngineProviderId } from '../plugin-engine-accounts/ids.js';
-import { resolveSubscriptionPoolProvider } from '../subscription-accounts/placement.js';
+import { accountProviderId } from '../subscription-accounts/placement.js';
 import { readCachedSubscriptionPoolUsage } from '../subscription-accounts/runtime.js';
-import { readAccountBinding } from '../subscription-accounts/store.js';
 import { peekCodexAccountUsageSnapshot } from '../usageBroadcaster.js';
 import { getReferenceModelPricing, getSubscriptionDirectValuePrice } from './referenceModelPricingCore.js';
 import {
-  claudeCapacityAccountKey,
   codexCapacityAccountKey,
   getSubscriptionCapacityStore,
-  pluginCapacityAccountKey,
-  xaiCapacityAccountKey,
+  resolveCapacityTurnAccount,
   resolveObservedPluginCapacityPool,
-  resolveLocalPluginAccountId,
-  resolveLocalSubscriptionAccountId,
   selectCodexGenericCapacityBucket,
   extractCodexCapacityWindows,
+  type CapacityTurnAccount,
 } from './subscriptionCapacityQuota.js';
 import type { SubscriptionCapacityStore } from './subscriptionCapacityStore.js';
 import {
@@ -187,8 +182,17 @@ function activePoolKeysOrWeekly(
   return [{ poolKey: CAPACITY_WEEKLY_POOL_KEY }];
 }
 
-function resolveCodexTurnTarget(providerId: string, accountId: string, ownAccount: string, model: string, agentKind: SubscriptionCapacityTurnSignal['agentKind'], nowMs: number) {
-  const native = readCachedSubscriptionPoolUsage(providerId, accountId)?.codex;
+function resolveCodexTurnTarget(
+  account: Extract<CapacityTurnAccount, { family: 'codex' }>,
+  model: string,
+  agentKind: SubscriptionCapacityTurnSignal['agentKind'],
+  nowMs: number,
+) {
+  const { accountId, providerId, ownAccount } = account;
+  // An account's quota is cached under the provider it is placed in. A task on another provider's
+  // account runs on the built-in route ('openai'), which may itself be disconnected; reading
+  // through that route found nothing and dropped the turn.
+  const native = readCachedSubscriptionPoolUsage(accountProviderId('openai', accountId), accountId)?.codex;
   const legacy = native || accountId !== ownAccount ? null : peekCodexAccountUsageSnapshot(providerId);
   const usage = native ?? legacy;
   const modelId = model.startsWith(CHATGPT_MODEL_PREFIX) ? model.slice(CHATGPT_MODEL_PREFIX.length) : model;
@@ -204,17 +208,13 @@ function resolveTurnTarget(
   nowMs: number,
   store: SubscriptionCapacityStore,
 ): { accountScopeKey: string; poolKeys: Array<{ poolKey: string; poolLabel?: string }> } | null {
-  const providerId = signal.providerId;
   const model = signal.model?.trim() || '';
-  const isProviderApi = signal.billingRoute === 'provider-api';
+  const account = resolveCapacityTurnAccount(signal);
+  if (!account) return null;
 
-  const pluginRef = parsePluginEngineProviderId(providerId);
-  if (pluginRef) {
-    if (isProviderApi) return null;
-    const accountId = resolveLocalPluginAccountId(pluginRef, signal.sessionId);
-    if (!accountId) return null;
-    const scopeKey = pluginCapacityAccountKey(pluginRef.engineKey, accountId);
-    const pool = resolvePluginPoolKey(scopeKey, pluginRef.providerId, model, nowMs, store);
+  if (account.family === 'plugin') {
+    const scopeKey = account.accountScopeKey;
+    const pool = resolvePluginPoolKey(scopeKey, account.pluginProviderId, model, nowMs, store);
     if (!pool) return null;
     const poolKeys: Array<{ poolKey: string; poolLabel?: string }> = [pool];
     const shortKey = capacityShortPoolKey(pool.poolKey);
@@ -223,49 +223,11 @@ function resolveTurnTarget(
     }
     return { accountScopeKey: scopeKey, poolKeys };
   }
-
-  const poolRef = resolveSubscriptionPoolProvider(providerId);
-  if (poolRef) {
-    // Paid BYOK Anthropic/OpenAI API-key turns must never pollute subscription pools.
-    if (isProviderApi) return null;
-    const accountId = resolveLocalSubscriptionAccountId(poolRef, signal.sessionId);
-    if (!accountId) return null;
-    if (poolRef.kind === 'openai') return resolveCodexTurnTarget(poolRef.providerId, accountId, poolRef.ownAccount ?? 'default', model, signal.agentKind, nowMs);
-    const scopeKey = claudeCapacityAccountKey(accountId);
-    return {
-      accountScopeKey: scopeKey,
-      poolKeys: activePoolKeysOrWeekly(scopeKey, store),
-    };
-  }
-
-  const implicitSubscription = !providerId || providerId === 'xd';
-  if ((implicitSubscription && model.startsWith(CHATGPT_MODEL_PREFIX)) || (signal.agentKind === 'codex' && !providerId)) {
-    if (isProviderApi) return null;
-    const binding = readAccountBinding(`task:${signal.sessionId}`, 'openai');
-    return resolveCodexTurnTarget('openai', binding?.accountId ?? 'default', 'default', model, signal.agentKind, nowMs);
-  }
-  const xaiProviderId = providerId && isXaiSubscriptionProviderId(providerId) ? providerId : null;
-  if (xaiProviderId || (
-    implicitSubscription && signal.billingRoute === 'subscription' &&
-    (model.startsWith(XAI_MODEL_PREFIX) || isExclusiveXaiModelId(model))
-  )) {
-    const scopeKey = xaiCapacityAccountKey(xaiProviderId ?? 'xai');
-    return {
-      accountScopeKey: scopeKey,
-      poolKeys: activePoolKeysOrWeekly(scopeKey, store),
-    };
-  }
-  if (isClaudeSubscriptionProviderId(providerId)) {
-    if (isProviderApi) return null;
-    const binding = readAccountBinding(`task:${signal.sessionId}`, 'anthropic');
-    const scopeKey = claudeCapacityAccountKey(binding?.accountId ?? 'default');
-    return {
-      accountScopeKey: scopeKey,
-      poolKeys: activePoolKeysOrWeekly(scopeKey, store),
-    };
-  }
-
-  return null;
+  if (account.family === 'codex') return resolveCodexTurnTarget(account, model, signal.agentKind, nowMs);
+  return {
+    accountScopeKey: account.accountScopeKey,
+    poolKeys: activePoolKeysOrWeekly(account.accountScopeKey, store),
+  };
 }
 
 export function recordSubscriptionCapacityTurn(

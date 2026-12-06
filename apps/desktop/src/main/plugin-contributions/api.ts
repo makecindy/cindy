@@ -69,6 +69,7 @@ export class ContributionApi {
     method = 'GET',
     body?: unknown,
     headers?: Record<string, string>,
+    expectedErrors?: Array<{ status: number; code?: string }>,
   ): Promise<z.infer<S>> {
     const run = async () => {
       const token = await this.token();
@@ -87,6 +88,7 @@ export class ContributionApi {
         skipSessionInvalidation: true,
         redactErrorDetails: true,
         logLabel: '/api/plugin-contributions',
+        ...(expectedErrors ? { expectedErrors } : {}),
         allowedRedactedErrorCodes: [
           ...wire.CONTRIBUTION_ERROR_CODES,
           'UNAUTHORIZED',
@@ -161,6 +163,12 @@ export class ContributionApi {
   }
   changes() {
     return this.request('/changes', wire.contributionChanges);
+  }
+  reviewReads() {
+    return this.request('/review-reads', wire.contributionReviewReads, 'GET', undefined, undefined, [{ status: 404 }, { status: 405 }]);
+  }
+  markReviewReads(reads: wire.ContributionReviewReadInput[]) {
+    return this.request('/review-reads', wire.contributionReviewReads, 'PUT', { reads }, undefined, [{ status: 404 }, { status: 405 }]);
   }
   list(input: { query: string; filter: string; cursor?: string }) {
     const params = new URLSearchParams({

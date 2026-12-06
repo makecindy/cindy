@@ -2547,7 +2547,7 @@ export function registerMakerSessionAgentSwitchHandler(
         throwIpcError('PRECONDITION_FAILED', 'remote model-window confirmation is unsupported');
       }
       const agentDeviceId = readSwitchOptionsAgentDeviceId(options);
-      // 共享任务的访客只能在主人给的范围内改设置，不能把 Agent 挪到主人的其他电脑上。
+      // 共享任务的访客只能在用户给的范围内改设置，不能把 Agent 挪到用户的其他电脑上。
       if (agentDeviceId !== undefined && context?.sharedTask) {
         throwIpcError('UNSUPPORTED_CAPABILITY', 'shared task guests cannot move the agent to another computer');
       }
@@ -2576,9 +2576,17 @@ export function registerMakerSessionAgentSwitchHandler(
       }
       const localWindowRequest = !!onUserSwitchRequested && !isDeviceLinkInvoke();
       const run = () => performSessionAgentSwitch(deps, { ...request, localWindowRequest });
-      return typeof sessionId === 'string' && sessionId && deps.withSessionLock
+      const switched = typeof sessionId === 'string' && sessionId && deps.withSessionLock
         ? deps.withSessionLock(sessionId, run)
         : run();
+      // Electron's own handler error line names no task; this one ties the refusal to it.
+      return switched.catch((err: unknown) => {
+        deps.log.warn('agent-switch: switch request failed', {
+          sessionId: typeof sessionId === 'string' ? sessionId : undefined,
+          code: isIpcError(err) ? err.code : undefined,
+        });
+        throw err;
+      });
     },
   );
   registry.handle(
