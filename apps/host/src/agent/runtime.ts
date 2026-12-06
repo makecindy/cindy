@@ -841,6 +841,12 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     getRemoteAgentFileOps: undefined,
     remoteCcQueryFactory: undefined,
     resolveRemoteClaudeRoute: undefined,
+    // Pi-only model-catalog reconciliation ports: the desktop binds them from its active catalog
+    // (pi-host.ts); the Host has no desktop catalog, so old-session switches keep the startup
+    // snapshot (the ports' undefined contract: keep the current state, never guess).
+    readModelImageInput: undefined,
+    readModelCatalogImageCapability: undefined,
+    readModelCatalogThinkingTiers: undefined,
     // Teammate tasks are refused here too; their session environment comes with them (section 4, M3).
     resolveSessionEnvironment: undefined,
     // SkillHub discovery isolation is M2 (section 4); without it the agent scans the native locations.
@@ -930,6 +936,10 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         resolveSessionEnvironment: undefined,
         // SkillHub discovery isolation is M2 (section 4).
         scanLocalCustomizations: undefined,
+        // Pi-only model-catalog reconciliation ports (see the Claude bag above): not bound on the Host.
+        readModelImageInput: undefined,
+        readModelCatalogImageCapability: undefined,
+        readModelCatalogThinkingTiers: undefined,
       }))
     : null;
   // The desktop's learned Pi cache compatibility (pi-native-compat-overrides-store.ts), on this
@@ -1072,6 +1082,12 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         // Not bound on the desktop either (pi-host.ts takes it as an option, maker-host/index.ts passes none):
         // approved project resources stay unavailable to Pi on both.
         resolvePiProjectTrustInput: undefined,
+        // Pi-only model-catalog reconciliation ports: the desktop binds them from its active catalog
+        // (pi-host.ts); the Host has no desktop catalog, so old-session switches keep the startup
+        // snapshot (the ports' undefined contract: keep the current state, never guess).
+        readModelImageInput: undefined,
+        readModelCatalogImageCapability: undefined,
+        readModelCatalogThinkingTiers: undefined,
         // Teammate tasks are refused here too (section 4, M3).
         resolveSessionEnvironment: undefined,
         // SkillHub discovery isolation is M2 (section 4).
