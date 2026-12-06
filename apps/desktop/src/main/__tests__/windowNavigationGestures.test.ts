@@ -207,4 +207,91 @@ describe('windowNavigationGestures', () => {
       command: 'go-back',
     });
   });
+
+  it('ignores input-event, app-command, swipe, and native scroll phases when win.webContents is null during teardown', () => {
+    const win = createFakeWindow(7);
+    const detachedContents = win.webContents;
+    installWindowNavigationGestures(win as unknown as BrowserWindow, {
+      role: 'main',
+      platform: 'win32',
+      getFocusedWebContents: () => detachedContents as unknown as WebContents,
+    });
+
+    // Simulate Electron's BrowserWindow.destroy() window on Windows where webContents
+    // is detached (null) while win.isDestroyed() and wc.isDestroyed() are still false.
+    (win as unknown as { webContents: WebContents | null }).webContents = null;
+
+    expect(() => {
+      detachedContents.emit('input-event', {}, { type: 'gestureScrollBegin' });
+      win.emit('app-command', { preventDefault: vi.fn() }, 'browser-backward');
+      win.emit('swipe', {}, 'right');
+    }).not.toThrow();
+    expect(detachedContents.send).not.toHaveBeenCalled();
+
+    // Same teardown window on macOS native scroll phase callback.
+    const macWin = Object.assign(createFakeWindow(8), {
+      getNativeWindowHandle: () => Buffer.alloc(8),
+    });
+    const macDetachedContents = macWin.webContents;
+    const watcher: { emit: ((phase: string) => void) | null } = { emit: null };
+    const unwatchScrollPhase = vi.fn();
+    installWindowNavigationGestures(macWin as unknown as BrowserWindow, {
+      role: 'main',
+      platform: 'darwin',
+      loadNativeAddon: () => ({
+        watchScrollPhase: (_handle, cb) => {
+          watcher.emit = cb;
+          return 99;
+        },
+        unwatchScrollPhase,
+      }),
+      getFocusedWebContents: () => macDetachedContents as unknown as WebContents,
+    });
+
+    (macWin as unknown as { webContents: WebContents | null }).webContents = null;
+    expect(() => watcher.emit?.('begin')).not.toThrow();
+    expect(macDetachedContents.send).not.toHaveBeenCalled();
+
+    // Closing should not re-read win.id after destruction.
+    Object.defineProperty(macWin, 'id', {
+      configurable: true,
+      get() {
+        throw new Error('Object has been destroyed');
+      },
+    });
+    expect(() => macWin.emit('closed')).not.toThrow();
+    expect(unwatchScrollPhase).toHaveBeenCalledExactlyOnceWith(99);
+  });
+
+  it('ignores teardown events when reading win.webContents throws Object has been destroyed', () => {
+    const win = createFakeWindow(9);
+    const detachedContents = win.webContents;
+    installWindowNavigationGestures(win as unknown as BrowserWindow, {
+      role: 'main',
+      platform: 'win32',
+      getFocusedWebContents: () => detachedContents as unknown as WebContents,
+    });
+
+    Object.defineProperty(win, 'webContents', {
+      configurable: true,
+      get() {
+        throw new Error('Object has been destroyed');
+      },
+    });
+
+    expect(() => {
+      detachedContents.emit('input-event', {}, { type: 'gestureScrollEnd' });
+      win.emit('app-command', { preventDefault: vi.fn() }, 'browser-forward');
+      win.emit('swipe', {}, 'left');
+    }).not.toThrow();
+    expect(detachedContents.send).not.toHaveBeenCalled();
+
+    // Installing onto an already tearing-down window must also not throw.
+    expect(() => {
+      installWindowNavigationGestures(win as unknown as BrowserWindow, {
+        role: 'main',
+        platform: 'win32',
+      });
+    }).not.toThrow();
+  });
 });
