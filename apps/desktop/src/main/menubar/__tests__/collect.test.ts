@@ -636,6 +636,7 @@ describe('collectMenubarInputs', () => {
     }));
     const inputs = deps({ listProviders: async () => [personal], readQianfanPersonal: read });
     const view = await panel(inputs);
+    expect((await collectMenubarInputs(inputs)).routing?.subscriptions.some(source => source.id === personal.id)).toBe(false);
     expect(read).toHaveBeenCalledWith(personal.id);
     expect(view.sources.find(source => source.id === personal.id)).toMatchObject({ value: '75', resetsAtMs: null });
     expect(view.details[personal.id]?.facts).toContainEqual(expect.objectContaining({ value: '75 / 100 credits' }));
@@ -644,7 +645,8 @@ describe('collectMenubarInputs', () => {
     );
     expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources.some(source => source.id === personal.id)).toBe(false);
     expiresAt = NOW;
-    expect((await panel(inputs)).sources.some(source => source.id === personal.id)).toBe(false);
+    const expired = await panel(inputs);
+    expect(buildUsageWidgetSnapshot(expired, NOW, () => null, undefined, 'desktop')?.sources.some(source => source.id === personal.id)).toBe(false);
   });
 
   it('shows bound Coding Plan in the panel and widget without putting it in routing or marking it active', async () => {

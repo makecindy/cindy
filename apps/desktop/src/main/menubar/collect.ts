@@ -236,7 +236,8 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     if (deps.readQianfanPersonal && provider.source === 'user' && provider.auth.method === 'apiKey'
       && Object.values(provider.routing).some(isQianfanPersonalUsageRoute)) {
       const result = await safe(`qianfan-personal:${provider.id}`, () => deps.readQianfanPersonal!(provider.id), null);
-      return qianfanPersonalSource(provider, result, deps.nowMs);
+      const source = qianfanPersonalSource(provider, result, deps.nowMs);
+      if (source) return source;
     }
     if (displayedPlan) return displayedPlan;
     const kind = providerUsageReaderSource(provider);
@@ -313,7 +314,7 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
   }
   const routingSubscriptions: MenubarSubscriptionInput[] = [
     ...sources.filter((source): source is MenubarSubscriptionInput =>
-      source.kind === 'subscription' && !source.routingAgent && source.family !== 'bailian-coding'),
+      source.kind === 'subscription' && !source.routingAgent && !isDisplayOnlyQuota(source.family)),
     ...localPlanReadings.map(source => (source.family === 'zhipu' || source.family === 'mimo-token-plan') ? currentZhipuQuota(source, collectedAt) : source),
     ...currentRemote.filter((source) => source.lastSeenAtMs == null),
   ];

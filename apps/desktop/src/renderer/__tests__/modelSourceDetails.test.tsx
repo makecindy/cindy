@@ -517,7 +517,10 @@ describe('model source second line', () => {
   it('shows Qianfan personal credits and expiry only for the local, current snapshot', async () => {
     const qianfan: ProviderView = {
       ...provider('qianfan-personal'), auth: { method: 'apiKey' }, access: { kind: 'api' },
-      agents: ['codex'], routing: { codex: { upstream: 'https://qianfan.baidubce.com/v2/tokenplan/personal', authStrategy: 'api-key-header' } },
+      agents: ['codex', 'pi'], routing: {
+        codex: { upstream: 'https://qianfan.baidubce.com/v2/tokenplan/personal', authStrategy: 'api-key-header' },
+        pi: { upstream: 'https://example.test/v1', authStrategy: 'api-key-header' },
+      },
     };
     const fetchProviderAccountUsage = vi.fn(async () => ({
       status: 'ready', stale: false,
@@ -525,11 +528,14 @@ describe('model source second line', () => {
     }));
     vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} } });
     try {
-      const view = render(<ModelSourceUsageProvider providers={[qianfan]} scope={local}>{details(qianfan.id, 'ernie')}</ModelSourceUsageProvider>);
+      const view = render(<ModelSourceUsageProvider providers={[qianfan]} scope={local}><ModelSourceDetails providerId={qianfan.id} label="Qianfan" modelId="ernie" agent="codex" />
+        <ModelSourceDetails providerId={qianfan.id} label="Other endpoint" modelId="other" agent="pi" />
+      </ModelSourceUsageProvider>);
       await act(async () => {});
       expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
       expect(view.container.textContent).toContain('75 / 100 credits');
       expect(view.container.textContent).toContain('75%');
+      expect(screen.getByText('Other endpoint').closest('[data-model-source-details]')?.textContent).not.toContain('75%');
       await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
       expect(view.container.textContent).not.toContain('75 / 100 credits');
       view.unmount();
