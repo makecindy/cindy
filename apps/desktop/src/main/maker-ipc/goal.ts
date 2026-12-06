@@ -24,6 +24,7 @@ import {
   GoalControllerDisposedError,
 } from '../goal-host/controller.js';
 import { getGoalController, waitForGoalController } from '../goal-host/index.js';
+import { assertTaskAcceptsInput } from '../task-migration/moveFence.js';
 import { tapWindowBroadcast } from '../device-link/broadcast-tap.js';
 import type { GoalUpdatePatch, GoalStatusUpdate } from '../goal-host/types.js';
 import { MAKER_INVOKE, MAKER_PUSH } from './channels.js';
@@ -122,6 +123,8 @@ export function registerGoalHandlers(): void {
         noProgressLimit: readLimitValue(lim.noProgressLimit, 'noProgressLimit'),
       };
     }
+    // A goal drives turns: a task that moved to another computer takes none here.
+    assertTaskAcceptsInput(sessionId);
     const controller = await requireGoalController();
     try {
       await controller.setGoal({ sessionId, objective, ...(limits ? { limits } : {}) });
@@ -177,6 +180,7 @@ export function registerGoalHandlers(): void {
   // 保留计数继续;终态/active 是 no-op。
   ipcMain.handle(MAKER_INVOKE.GOAL_RESUME, async (_e, sessionId: unknown) => {
     const id = requireString(sessionId, 'sessionId');
+    assertTaskAcceptsInput(id);
     try {
       await (await requireGoalController()).resumeGoal(id);
     } catch (error) {
@@ -196,6 +200,7 @@ export function registerGoalHandlers(): void {
     readOptionalLimit(rawPatch.maxTurns, 'maxTurns', patch);
     readOptionalLimit(rawPatch.budgetTokens, 'budgetTokens', patch);
     readOptionalLimit(rawPatch.noProgressLimit, 'noProgressLimit', patch);
+    assertTaskAcceptsInput(sessionId);
     const controller = await requireGoalController();
     try {
       const updated = await controller.updateGoal(sessionId, patch);

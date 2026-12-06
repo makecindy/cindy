@@ -1167,6 +1167,28 @@ export class GoalController {
   }
 
   /** 清除目标(用户主动)。删行 + 停止一切续跑 + 取消 usage 自动续 + 通知 renderer 隐藏指示器。 */
+  /**
+   * A task moved here from another computer with its goal: keep the objective, limits and
+   * progress, paused until the task continues here (`resumeGoal`). Never replaces a goal the
+   * task already has here. Returns whether it was added.
+   */
+  async importMovedGoal(state: GoalState): Promise<boolean> {
+    this.assertActive();
+    if (await this.deps.storage.get(state.sessionId)) return false;
+    const now = this.now();
+    const imported: GoalState = {
+      ...state,
+      status: 'paused',
+      usageResetAt: null,
+      networkFirstFailedAt: null,
+      networkOnlineAttempts: 0,
+      updatedAt: now,
+    };
+    await this.deps.storage.upsert(imported);
+    this.emit(imported);
+    return true;
+  }
+
   async clearGoal(sessionId: string): Promise<void> {
     if (this.disposed || this.disposing) return;
     this.clarificationApplied.delete(sessionId);

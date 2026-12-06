@@ -451,7 +451,9 @@
       "preparing": "Wird vorbereitet…",
       "failed": "Wechsel fehlgeschlagen",
       "usingPrevious": "Diese Nachricht verwendet {{actual}}; {{target}} ist noch nicht bereit."
-    }
+    },
+    "taskMoved": "Diese Aufgabe läuft jetzt auf {{name}} weiter. Diese Kopie ist schreibgeschützt.",
+    "taskMoving": "Wird nach {{name}} verschoben… Bis zum Ende des Verschiebens nimmt sie keine neuen Nachrichten an."
   },
   "shareImage": {
     "title": "Unterhaltung teilen",

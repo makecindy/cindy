@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { ControlResult, LiziMcpSessionContext } from '../types.js';
 import { errorPayload, okPayload } from './_payload.js';
+import { failedDelivery, movedFields, type TaskMovedReceipt } from './_taskMoved.js';
 import { LOCAL_AGENT_DEVICE, resolveProviderDevicePatch } from './create_worker.js';
 
 export type RemoteSessionControlErrorCode =
@@ -43,6 +44,8 @@ export type SessionSteerErrorCode =
   | 'INPUT_LOCKED'
   | 'DELIVERY_FAILED'
   | 'INVALID_ARGS'
+  | 'TASK_MOVED'
+  | 'TASK_MOVING'
   | RemoteSessionControlErrorCode;
 
 export type SessionStopErrorCode = 'NOT_FOUND' | 'UNSUPPORTED_CAPABILITY' | 'INVALID_ARGS' | RemoteSessionControlErrorCode;
@@ -194,7 +197,13 @@ export interface SessionControlDeps {
     callerSessionId?: string;
     targetSessionId: string;
     message: string;
-  }): Promise<ControlResult<{ queuedMessageId: string }, SessionSteerErrorCode>>;
+  }): Promise<
+    ControlResult<{ queuedMessageId: string }, SessionSteerErrorCode> & {
+      /** The target had moved to another computer; the steer followed it there. */
+      movedTo?: TaskMovedReceipt;
+      data?: Record<string, unknown>;
+    }
+  >;
   stopSessionTurn(params: {
     callerSessionId?: string;
     targetSessionId: string;
@@ -564,11 +573,15 @@ export function registerSteerSessionTool(
         targetSessionId: normalized.sessionId,
         message,
       });
-      if (!result.ok) return mapControlFailure(result);
+      if (!result.ok)
+        return mapControlFailure(
+          result.movedTo ? { ...result, data: { ...result.data, ...movedFields(result.movedTo, failedDelivery(result.errorCode)) } } : result,
+        );
       return okPayload({
-        session_id: normalized.sessionId,
+        session_id: result.movedTo?.targetSessionId ?? normalized.sessionId,
         queued_message_id: result.queuedMessageId,
         steered: true,
+        ...movedFields(result.movedTo, 'delivered'),
       });
     },
   });

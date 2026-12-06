@@ -189,8 +189,16 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'skillhub:validate-frontmatter': '235ac056b3d8e509',
   'skillhub:write-file': 'bfb3922aae6bfb9e',
   'worktree:branch-sync-status': '79d9ae541aff9460',
+  'worktree:cleanup-candidates': 'bc4f06b973701cd1',
+  'worktree:detect-cwd': '6ff1f227a7c47ac5',
   'worktree:get-for-session': '8077e4ba7b0c00fc',
   'worktree:list-all': '8efaeb1566d27657',
+  'worktree:list-branches': 'f41e381617158713',
+  'worktree:provisioning:list': '597de952ca8913bd',
+  'worktree:removal-preview': '2c95f09037da777c',
+  'worktree:storage-overview': 'f0e75df7575604b9',
+  'worktree:suggest-name': '83b05349920f86ac',
+  'worktree:workspace-clutter-summary': '0a95abdb424716a9',
 };
 
 const sorted = (values: readonly string[]) => [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));

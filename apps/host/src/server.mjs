@@ -160,9 +160,13 @@ export function createHostServer(input) {
       if (request.method === 'POST' && url.pathname === '/control/attachment') {
         if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
         const health = await deps.probe();
+        // Optional routes this build offers beyond the attachment contract. A desktop
+        // that sees none keeps its own handlers instead of proxying a route the Host
+        // does not have (older Hosts answer 404 to the mirror and composer routes).
         send(response, 200, { protocol: 1, instanceId: deps.instanceId, pid: health.pid,
           ready: health.runtime?.state === 'ready', remoteReady: health.remote?.status === 'online',
-          clientHandoffReady: health.clientHandoffReady === true });
+          clientHandoffReady: health.clientHandoffReady === true,
+          capabilities: ['ghosts-mirrors', 'ghosts-composer-list'] });
         return;
       }
       if (request.method === 'POST' && url.pathname === HOST_IPC_MANIFEST_PATH) {

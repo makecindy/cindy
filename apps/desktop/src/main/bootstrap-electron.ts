@@ -4,6 +4,7 @@ import { createCompanyTokenReporting } from './usage/companyTokenReporting.deskt
 import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { findHostIpcEntry, isHostGhostMirrorPush, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrorsHandle } from './host-ghost-mirrors.js';
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
 import { setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
@@ -23,7 +24,8 @@ import { randomUUID } from 'node:crypto';
 import { mcpAppSchemePrivilege, registerMcpAppProtocol } from './mcp-apps/sandboxProtocol.js';
 import { listWorktreeRecycleStatus, controlWorktreeRecycle } from './worktree/recycleControls';
 import { registerFilePeerIpc } from './device-link/filePeer';
-import { registerTaskMigrationIpc } from './task-migration/service';
+import { recoverTaskMoveArrivals, registerTaskMigrationIpc } from './task-migration/service';
+import { installTaskMoveHost } from './task-migration/moveHost.desktop';
 import { registerSetupMigration } from './setup-migration/register';
 import { registerLoginItemIpc } from './login-item-ipc.js';
 import { registerMenubarIpc } from './menubar/ipc.js';
@@ -535,14 +537,18 @@ import './localDb/orcaTeamStore.desktop.js';
 import {
   claimProxiedChannels,
   createHostClient,
+  createHostGhostComposerRead,
   installUnsupportedMakerFallbacks,
+  HOST_CLIENT_CAPABILITIES,
   createHostRelaunchActivityClientDelegate,
+  readHostCapabilities,
   registerHostDelegatedIpc,
   registerHostDelegatedSync,
   forwardScheduleEvent,
   resolveHostDelegation,
   startHostEventBridge,
   type HostDelegationConfig,
+  type HostDelegatedIpcDeps,
   type HostDelegatedSyncHandle,
 } from './host-delegation';
 import { deliverHostPluginPush, deliverHostSkillhubRefresh } from './hostPluginPushDelivery.js';
@@ -1594,6 +1600,9 @@ function hostDelegation(): HostDelegationConfig | null {
 }
 
 const hostClientMode = hostDelegation() !== null;
+/** Client mode: re-align the mirror cache with an auth state accepted outside applyHostAuthStateImpl (auth:initialize). */
+let syncHostMirrorOwner: ((auth: authManager.AuthState) => void) | null = null;
+let hostGhostComposerRead: ReturnType<typeof createHostGhostComposerRead> | undefined;
 function projectWindowOwnerStamp() {
   if (!hostClientMode) return getActiveDataOwnerPushStamp();
   const { dataOwnerId, ownerGeneration } = authManager.getAuthState();
@@ -1644,6 +1653,7 @@ function installHostClientMode(): boolean {
     pluginConfirmations.clear();
   };
   let ghostsSync: HostDelegatedSyncHandle | null = null;
+  let ghostMirrors: HostGhostMirrorsHandle | null = null;
   let modelVisibilitySync: HostDelegatedSyncHandle | null = null;
   let lastHostAuthOwner: string | null = null;
   let applyHostAuthStateImpl: (auth: authManager.AuthState) => Promise<void> = async (auth) => {
@@ -1675,11 +1685,14 @@ function installHostClientMode(): boolean {
       || relaunchActivityPolicy.isLocalBusy(),
     readScheduleBusy: async () => (await readRelaunchBlockingActivity()).busy,
   }));
-  const installed = registerHostDelegatedIpc({ client: hostClient, ipcMain,
+  const negotiatedChannels = ['ghosts:composer-list'];
+  const delegatedIpcDeps: HostDelegatedIpcDeps = { client: hostClient, ipcMain,
+    readOwner: () => { const state = authManager.getAuthState(); return { dataOwnerId: state.dataOwnerId, ownerGeneration: state.ownerGeneration }; },
     forwardProjectWrite: (client, event, input) => forwardProjectWrite(client, event, input, projectWindowOwnerStamp),
     assertTrusted: assertTrustedAppRendererEvent,
     readOwnerStamp: () => isAppSessionBoundaryPending() ? null : projectWindowOwnerStamp(),
     relaunchActivity: relaunchActivityPolicy,
+    deferChannels: negotiatedChannels,
     authorizePluginApproval: (event, channel, args) => {
       if (!isTrustedAppRendererEvent(event)) return false;
       if (channel === 'ghosts:request-task-approval') return true;
@@ -1688,7 +1701,8 @@ function installHostClientMode(): boolean {
       return !!pending && !pending.window.isDestroyed() && pending.window.webContents === event.sender
         && pending.channel === (channel === 'ghosts:confirm:resolve' ? 'ghosts:confirm-request' : 'ghosts:install-consent:request');
     },
-  });
+  };
+  const installed = registerHostDelegatedIpc(delegatedIpcDeps);
   // Registered channels (host-ipc-registry) use the Host's generic route, pinned
   // to the Host instance and to the account the windows show.
   const hostIpcLog = createLogger('host-ipc');
@@ -1781,7 +1795,7 @@ function installHostClientMode(): boolean {
   // host stays authoritative instead of throwing on a duplicate handler.
   claimProxiedChannels(ipcMain, (channel) => {
     console.log(`[bootstrap-electron] client mode keeps the host handler for ${channel}`);
-  }, routed);
+  }, routed, negotiatedChannels);
   const channelUsage = createIpcChannelUsage({
     mode: 'client',
     file: ipcUsageReportFile,
@@ -1808,6 +1822,66 @@ function installHostClientMode(): boolean {
     fallback: { ghosts: [] },
     ipcMain,
   });
+  const deliverPluginPush = (channel: string, payload: unknown, ownerStamp: unknown,
+    applyMirrorPush?: HostGhostMirrorsHandle['applyPush']) =>
+    deliverHostPluginPush({
+      channel, payload, ownerStamp, applyMirrorPush,
+      windows: BrowserWindow.getAllWindows(),
+      isTrusted: isTrustedAppRendererWindow,
+      activeOwner: projectWindowOwnerStamp(),
+      boundaryPending: isAppSessionBoundaryPending(),
+    });
+  // Both optional families are negotiated once: an older Host (or a failed
+  // handshake) keeps the desktop's own synchronous reads and local composer list.
+  const hostCapabilities = readHostCapabilities(hostClient);
+  void hostCapabilities.then((capabilities) => {
+    if (capabilities.has(HOST_CLIENT_CAPABILITIES.ghostComposerList)) {
+      hostGhostComposerRead = createHostGhostComposerRead(delegatedIpcDeps);
+    }
+  });
+  void hostCapabilities.then((capabilities) => {
+    if (!capabilities.has(HOST_CLIENT_CAPABILITIES.ghostMirrors)) return;
+    const mirrors = selectHostGhostMirrors([...installed, ...routed]);
+    if (!mirrors.length) return;
+    ghostMirrors = registerHostGhostMirrors({
+      client: hostClient,
+      readOwner: projectWindowOwnerStamp,
+      isTrusted: isTrustedAppRendererEvent,
+      onBroadcast: ({ unreadEntries, recentIds }, ownerStamp) => {
+        if (unreadEntries) deliverPluginPush('ghosts:unread-snapshot', { entries: unreadEntries }, ownerStamp);
+        if (recentIds) deliverPluginPush('ghosts:recent-usage-changed', { ids: recentIds }, ownerStamp);
+      },
+      mirrors,
+      isBoundaryPending: isAppSessionBoundaryPending,
+      onErrandPrefsChanged: (ghostId, ownerStamp) => {
+        deliverPluginPush('ghosts:errand-prefs-changed', { ghostId }, ownerStamp);
+      },
+      ipcMain,
+    });
+  });
+  const refreshHostOwnerCaches = (auth: authManager.AuthState) => {
+    if (auth.dataOwnerId === null) return;
+    void ghostsSync?.refresh().catch(() => undefined);
+    void ghostMirrors?.refresh({ broadcast: true }).catch(() => undefined);
+    void modelVisibilitySync?.refresh().catch(() => undefined);
+  };
+  const acceptHostOwnerChange = (auth: authManager.AuthState) => {
+    lastHostAuthOwner = auth.isAuthenticated && auth.user?.id ? auth.user.id : null;
+    dismissAllPluginConfirmations();
+    ghostsSync?.clear();
+    modelVisibilitySync?.clear();
+    ipcProxy.invalidate();
+  };
+  syncHostMirrorOwner = (auth) => {
+    if (!matchesHostIpcOwnerStamp(auth, projectWindowOwnerStamp())) return;
+    if (!(ghostMirrors?.updateOwner(auth) ?? false)) {
+      // Same owner, but a boundary may have skipped the prefetch it guarded.
+      ghostMirrors?.resumeAfterBoundary();
+      return;
+    }
+    acceptHostOwnerChange(auth);
+    refreshHostOwnerCaches(auth);
+  };
   modelVisibilitySync = registerHostDelegatedSync({
     channel: 'maker:model-visibility:legacy-owner-claim-sync',
     path: '/api/model-visibility/claim',
@@ -1842,20 +1916,12 @@ function installHostClientMode(): boolean {
   };
   applyHostAuthStateImpl = (auth: authManager.AuthState): Promise<void> => {
     const nextOwner = auth.isAuthenticated && auth.user?.id ? auth.user.id : null;
-    const ownerChanged = nextOwner !== lastHostAuthOwner;
-    if (ownerChanged) {
-      lastHostAuthOwner = nextOwner;
-      dismissAllPluginConfirmations();
-      ghostsSync?.clear();
-      modelVisibilitySync?.clear();
-      ipcProxy.invalidate();
-    }
     authManager.receiveHostAuthState(auth);
     eventBridge.refreshOwner();
-    if (ownerChanged && nextOwner !== null) {
-      void ghostsSync?.refresh().catch(() => undefined);
-      void modelVisibilitySync?.refresh().catch(() => undefined);
-    }
+    const ownerChanged = ghostMirrors?.updateOwner(auth) ?? (nextOwner !== lastHostAuthOwner);
+    if (ownerChanged) acceptHostOwnerChange(auth);
+    if (ownerChanged) refreshHostOwnerCaches(auth);
+    else if (!isAppSessionBoundaryPending()) ghostMirrors?.resumeAfterBoundary();
     return reconcilePlatformClient();
   };
   const eventBridge = startHostEventBridge({
@@ -1868,7 +1934,12 @@ function installHostClientMode(): boolean {
       ipcProxy.invalidate();
       const auth = await hostClient.request('/api/auth/state', null, signal) as authManager.AuthState;
       if (!signal.aborted) {
+        const ownerWillChange = !matchesHostIpcOwnerStamp(auth, projectWindowOwnerStamp());
         await applyHostAuthStateImpl(auth);
+        if (!ownerWillChange && auth.dataOwnerId !== null) {
+          void ghostsSync?.refresh().catch(() => undefined);
+          void ghostMirrors?.refresh({ broadcast: true }).catch(() => undefined);
+        }
       }
     },
     onConnectionState: (state) => {
@@ -1919,6 +1990,11 @@ function installHostClientMode(): boolean {
         forwardSkillhubRefresh(channel, ownerStamp);
         return;
       }
+      if ((isHostGhostMirrorPush(channel) || (channel.startsWith('ghosts:') && ownerStamp !== undefined))
+        && !matchesHostIpcOwnerStamp(ownerStamp, projectWindowOwnerStamp())) return;
+      if (channel === 'ghosts:changed') {
+        void ghostsSync?.refresh().catch(() => undefined);
+      }
       // Pushes the windows take as they come from the local main process; the recent projects push is the
       // one updateSessionInDb sends after a move (sessions.ts broadcastRecentWorkdirsChanged).
       if (isHostGhostMirrorPush(channel) || ['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify',
@@ -1940,13 +2016,7 @@ function installHostClientMode(): boolean {
         'usage:session-spend-changed', 'usage:session-tokens-changed',
         'usage:message-turn-cost',
         'usage:message-model-mismatch'].includes(channel)) {
-        deliverHostPluginPush({
-          channel, payload, ownerStamp,
-          windows: BrowserWindow.getAllWindows(),
-          isTrusted: isTrustedAppRendererWindow,
-          activeOwner: projectWindowOwnerStamp(),
-          boundaryPending: isAppSessionBoundaryPending(),
-        });
+        deliverPluginPush(channel, payload, ownerStamp, ghostMirrors?.applyPush);
         return;
       }
       const requestId = (payload as { requestId?: unknown } | null)?.requestId;
@@ -3690,7 +3760,7 @@ setRemotePluginManagementServices({
     installedOperations: (items, controller, live) => getPluginMarketService().withInstalledOperationIds(items, controller, live),
   },
 });
-registerGhostIpc();
+registerGhostIpc(() => hostGhostComposerRead);
 registerPluginMarketIpc({ hostAttached: hostClientMode });
 configurePluginIdleUpgradeGate({
   // Single-plugin updates only restart that plugin, never the whole Cindy app.
@@ -7991,8 +8061,9 @@ const registerIpcHandlers = () => {
         if (s.isAuthenticated) markStartupMilestone('auth-initialized');
         if (s.canEnterApp || !pendingCompletion) companyReporting?.refresh();
       };
+      syncHostMirrorOwner?.(state);
       markAuthMilestone(state);
-      void (pendingCompletion as Promise<authManager.AuthState> | null)?.then(markAuthMilestone, () => undefined);
+      void (pendingCompletion as Promise<authManager.AuthState> | null)?.then((completed) => { syncHostMirrorOwner?.(completed); markAuthMilestone(completed); }, () => undefined);
       // Plugin downloads/reconciliation retain their owner-scoped retries, but
       // must not delay AuthContext starting the owner DB or showing the app.
       authManager.requestStableOwnerPostCommit('auth-initialize');
@@ -12065,6 +12136,7 @@ app.on('ready', async () => {
           });
           attemptStartScheduler();
           attemptStartEmbeddingHost();
+          void recoverTaskMoveArrivals();
         });
       };
       // localDb 与 splash 可以任意先后完成。协调器已配置就立即开后台任务；
@@ -12079,6 +12151,7 @@ app.on('ready', async () => {
         });
         attemptStartScheduler();
         attemptStartEmbeddingHost();
+        void recoverTaskMoveArrivals();
       });
       accountProviderReadinessArm.publish(
         userId,
@@ -12346,6 +12419,7 @@ app.on('ready', async () => {
       drain: drainPersistQueue,
     },
   );
+  installTaskMoveHost();
   registerSharedTaskIpc(isSharedTaskAvailable, isSharedTaskRelayOnline, waitForSharedTaskRelay);
   registerProviderShareIpc();
   configureSharedImageAccess({

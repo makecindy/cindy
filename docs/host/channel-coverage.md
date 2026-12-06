@@ -457,7 +457,7 @@
 | `ghosts:card:remote-mail-attachment` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:card:report-height` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:clear-unread` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:composer-list` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:composer-list` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:confirm:resolve` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:control-points:candidates` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:control-points:get` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
@@ -1788,27 +1788,27 @@
 | `worktree:branch-sync-status` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `worktree:cancel-precreated` | invoke | A（git 与工作树） | — | 0 | `maker-ipc/precreatedWorktreeDiscardHandler.ts` |
 | `worktree:checkout` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
-| `worktree:cleanup-candidates` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
+| `worktree:cleanup-candidates` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `worktree:cleanup-idle` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
 | `worktree:create` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
-| `worktree:detect-cwd` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
+| `worktree:detect-cwd` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `worktree:discard-precreated` | invoke | A（git 与工作树） | — | 0 | `maker-ipc/precreatedWorktreeDiscardHandler.ts` |
 | `worktree:generate-name` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
 | `worktree:get-auto-cleanup-policy` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
 | `worktree:get-for-session` | invoke | contract | — | 2 | `worktree/index.ts` |
 | `worktree:list-all` | invoke | contract | — | 1 | `worktree/index.ts` |
-| `worktree:list-branches` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
-| `worktree:provisioning:list` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
+| `worktree:list-branches` | invoke | contract | — | 0 | `worktree/index.ts` |
+| `worktree:provisioning:list` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `worktree:provisioning:retry` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
-| `worktree:removal-preview` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
+| `worktree:removal-preview` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `worktree:restore-for-session` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
 | `worktree:restore-status` | invoke | A（git 与工作树） | — | 15 | `worktree/index.ts` |
 | `worktree:reveal` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `worktree/index.ts` |
 | `worktree:set-auto-cleanup-policy` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
-| `worktree:storage-overview` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
-| `worktree:suggest-name` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
+| `worktree:storage-overview` | invoke | contract | — | 0 | `worktree/index.ts` |
+| `worktree:suggest-name` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `worktree:sync-branch` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
-| `worktree:workspace-clutter-summary` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
+| `worktree:workspace-clutter-summary` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `xbox-gamepad:get-state` | invoke | B（本机输入设备与语音） | 窗口本地照常处理 | 4 | `xbox-gamepad/index.ts` |
 | `xbox-gamepad:probe` | invoke | B（本机输入设备与语音） | 窗口本地照常处理 | 4 | `xbox-gamepad/index.ts` |
 | `xbox-gamepad:reset-settings` | invoke | B（本机输入设备与语音） | 窗口本地照常处理 | 0 | `xbox-gamepad/index.ts` |

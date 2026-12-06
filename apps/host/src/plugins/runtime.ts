@@ -1316,7 +1316,15 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     browserExtensions, taskPlugins, kv,
     readPublishedModels: (id: string) => (current() ? models.read(id) : {}),
     availableGhosts: () => (current() ? identityLookup.availableGhosts().map(withSuspension) : []),
+    /**
+     * The two hold-readable mirror routes use these: the same roster rules, with
+     * the instance registry projected in memory so a read cannot rebuild it.
+     */
+    availableGhostsReadOnly: () => (current()
+      ? availableGhostsIn(() => options.manager, { readOnly: true }).map(withSuspension) : []),
     isAvailableForSession: (id: string) => current() && identityLookup.isGhostAvailableForActiveSession(id),
+    isAvailableForSessionReadOnly: (id: string) => current()
+      && isGhostAvailableForSessionIn(options.manager, id, { readOnly: true }),
     ownerId: options.ownerId,
     profileDir: options.profileDir,
     root,

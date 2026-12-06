@@ -72,6 +72,17 @@ describe('deliverHostPluginPush', () => {
     expect(windows[0].webContents.send).not.toHaveBeenCalled();
   });
 
+  it('forwards preference and recommendation invalidations without a mirror or cached payloads', () => {
+    const windows = [windowFixture(true), windowFixture(false)];
+    expect(deliver(windows, { channel: 'ghosts:errand-prefs-changed', payload: { ghostId: 'demo', config: {} } })).toBe(1);
+    expect(deliver(windows, { channel: 'ghosts:errand-prefs-changed', payload: {} })).toBe(1);
+    expect(deliver(windows, { channel: 'ghosts:recommendations-changed', payload: { sources: [] } })).toBe(1);
+    expect(windows[0].webContents.send).toHaveBeenNthCalledWith(1, 'ghosts:errand-prefs-changed', { ghostId: 'demo' }, activeOwner);
+    expect(windows[0].webContents.send).toHaveBeenNthCalledWith(2, 'ghosts:errand-prefs-changed', { ghostId: null }, activeOwner);
+    expect(windows[0].webContents.send).toHaveBeenNthCalledWith(3, 'ghosts:recommendations-changed', {}, activeOwner);
+    expect(windows[1].webContents.send).not.toHaveBeenCalled();
+  });
+
   it('keeps group roster changes in the matching trusted window owner scope', () => {
     const trusted = windowFixture(true);
     const untrusted = windowFixture(false);

@@ -453,6 +453,50 @@ describe('Cindy Core media invocation state and security boundary', () => {
     return { model, connection, value };
   }
 
+  // Exercise prepare, paid submission, source approval and receipt recovery together.
+  it.each([
+    ['image.generate', '/media/gen/example.png'],
+    ['image.generate', 'media/gen/example.png'],
+    ['image.edit', './media/gen/example.png'],
+  ] as const)('delivers a relative %s result %s from the bound origin', async (capability, path) => {
+    const op = operation({ mode: 'sync', media: [{ path: ['data', '0', 'url'], encoding: 'url', kind: 'image' }] });
+    const { model, connection } = setupGuideDriven({ ...op, capability });
+    const prepared = await callCindyMedia({ action: 'prepare', providerId: model.providerId, modelId: model.id, capability });
+    expect(prepared.ok).toBe(true);
+    const body = capability === 'image.edit' ? { prompt: 'edit', image: PNG.toString('base64') } : { prompt: 'generate' };
+    const request = { action: 'request' as const, invocationId: String(prepared.invocation_id), body };
+    const url = path + '?signature=opaque';
+    mocks.outboundFetch.mockResolvedValueOnce(Response.json({ data: [{ url }] })).mockResolvedValueOnce(new Response(PNG));
+    if (capability === 'image.edit') {
+      mocks.confirm.mockResolvedValueOnce(false);
+      expect(await callCindyMedia(request)).toMatchObject({ errorCode: 'MEDIA_DOWNLOAD_DENIED' });
+      mocks.httpConnection.mockReturnValueOnce({ ...connection, revision: 'replacement' });
+      expect(await callCindyMedia(request)).toMatchObject({ errorCode: 'CONNECTION_CHANGED' });
+      expect(mocks.outboundFetch).toHaveBeenCalledTimes(1);
+    }
+    mocks.confirm.mockResolvedValue(true);
+    expect(await callCindyMedia(request)).toMatchObject({ ok: true, status: 'complete' });
+    expect(mocks.outboundFetch).toHaveBeenCalledTimes(2);
+    const [downloadUrl, init] = mocks.outboundFetch.mock.calls[1]!;
+    expect(downloadUrl).toBe('https://relay.example/media/gen/example.png?signature=opaque');
+    expect(init.method).toBe('GET');
+    expect(init.headers).toBeUndefined();
+    expect(mocks.ingestMedia).toHaveBeenCalledOnce();
+  });
+
+  it.each(['//other.example/image.png', '/\\other.example/image.png', '/\t/other.example/image.png'])(
+    'preserves the receipt for an ambiguous image address %j', async url => {
+      const { model } = setupGuideDriven(operation({ mode: 'sync', media: [{ path: ['url'], encoding: 'url', kind: 'image' }] }));
+      const prepared = await callCindyMedia({ action: 'prepare', providerId: model.providerId, modelId: model.id, capability: 'image.generate' });
+      const invocationId = String(prepared.invocation_id);
+      mocks.outboundFetch.mockResolvedValueOnce(Response.json({ url }));
+      expect(await callCindyMedia({ action: 'request', invocationId, body: { prompt: 'cat' } }))
+        .toMatchObject({ errorCode: 'MEDIA_RESULT_INVALID' });
+      expect(mocks.rows.get(invocationId)?.state).toBe('pending');
+      expect(mocks.guardedOutboundFetch).not.toHaveBeenCalled();
+    },
+  );
+
   function recoveryVideoOperation(taskIdPath = ['job'], statusPath = ['phase'], mediaPath = ['movie']) {
     const response = { mode: 'async', taskIdPath, poll: { method: 'GET', path: '/jobs/{taskId}',
       statusPath, successValues: ['ready'], failureValues: ['error'], recommendedIntervalMs: 1000,
