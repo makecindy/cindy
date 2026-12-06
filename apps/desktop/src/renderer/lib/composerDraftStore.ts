@@ -355,7 +355,7 @@ function applyOtherWindowDraftChange(event: StorageEvent): void {
   if (!event.key || !activeDataOwnerId) return;
   const prefix = ownerPrefix();
   if (!hydratedOwnerPrefixes.has(prefix)) return;
-  const change = readPersistedComposerDraftChange(event.key, event.newValue, prefix);
+  const change = readPersistedComposerDraftChange(event.key, event.newValue, event.oldValue, prefix);
   if (!change) return;
   const key = `${prefix}${change.sessionId}`;
   flushDraft(change.sessionId);
