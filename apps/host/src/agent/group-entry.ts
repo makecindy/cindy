@@ -113,7 +113,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
   const identityCache = createChatIdentityCache<Awaited<ReturnType<typeof readIdentity>>>(now);
   let listRead: GroupRead<BotGroupDetail[]> | undefined;
   let desktopListRead: GroupRead<DesktopGroupList> | undefined;
-  let desktopRosterRead: GroupRead<{ person: Identity; rooms: Room[] }> | undefined;
+  let desktopRosterRead: GroupRead<Awaited<ReturnType<typeof readDesktopRoster>>> | undefined;
   let desktopInactiveRooms: Set<string> | undefined;
   let desktopRateLimit: { current(): boolean; retryAt: number } | undefined;
   let roomsRead: GroupRead<Room[]> | undefined;
@@ -524,9 +524,10 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
 
   async function readDesktopRoster(read: ChatRequest) {
     const person = await readIdentity(read, false);
+    const desktopCapabilities = chatGroupCapabilities(person.me);
     const visibility = createConversationListState();
-    if (chatGroupCapabilities(person.me).supportsListRemoval) await visibility.sync(read);
-    return { person, rooms: await listRooms(read, room => !visibility.hidden(room.id), true) };
+    if (desktopCapabilities.supportsListRemoval) await visibility.sync(read);
+    return { person, desktopCapabilities, rooms: await listRooms(read, room => !visibility.hidden(room.id), true) };
   }
 
   async function readDesktopList(): Promise<DesktopGroupList> {
@@ -551,7 +552,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       desktopSummaryReads.clear();
       return readDesktopRoster(read);
     }, failed => { if (desktopRosterRead === failed) desktopRosterRead = undefined; })).promise;
-    const { person, rooms } = await roster;
+    const { person, desktopCapabilities, rooms } = await roster;
     const projected = await settleBounded(rooms, SUMMARY_CONCURRENCY, room =>
       readSummary(desktopSummaryReads, room.id, async () => {
         // Historical groups remain searchable without opening history or
@@ -568,7 +569,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
         if (!Array.isArray(mainChat)) throw new Error('INVALID_CHAT_RESPONSE');
         const cursor = inactiveRoom(snapshot.room) ? null : snapshot.cursor;
         if (cursor !== null && !/^\d+$/.test(cursor)) throw new Error('INVALID_CHAT_RESPONSE');
-        return { summary: desktopGroupSummary(projection, person.capabilities, snapshot, mainChat), cursor };
+        return { summary: desktopGroupSummary(projection, desktopCapabilities, snapshot, mainChat), cursor };
       }));
     const deferred = desktopRateLimit;
     if (deferred?.current() && now() < deferred.retryAt) throw new ChatResponseError('RATE_LIMITED', 429, deferred.retryAt);

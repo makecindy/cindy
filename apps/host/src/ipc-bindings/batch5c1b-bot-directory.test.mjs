@@ -74,7 +74,7 @@ async function listen(t, server) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-async function fixture(t, chat, feed) {
+async function fixture(t, chat, { socket, changed, me } = {}) {
   t = lifoCleanup(t);
   const profile = mkdtempSync(path.join(tmpdir(), 'cindy-bot-directory-'));
   t.after(() => rmSync(profile, { recursive: true, force: true }));
@@ -93,6 +93,7 @@ async function fixture(t, chat, feed) {
     if (request.method !== 'GET' || !pathname.startsWith('/v1/')) return respond(response, 405, {});
     if (route === '/me') return respond(response, 200, {
       actor: { id: OWNER_ACTOR }, capabilities: { conversationListStateVersion: 1, groupNotificationSettings: 1 },
+      ...me,
     });
     if (route === '/actors') return respond(response, 200, [{
       id: COMPANION, kind: 'bot', externalId: 'companion-profile', homeDeviceId: 'companion-device',
@@ -125,11 +126,11 @@ async function fixture(t, chat, feed) {
     profileHoldGeneration: () => Number(held),
     now: () => now,
     request: (...args) => chatRequest(chatUrl, ...args),
-    ...(feed ? {
+    ...(socket ? {
       endpoint: () => chatUrl,
       token: () => TOKEN,
-      openSocket: async () => feed.socket,
-      changed: feed.changed,
+      openSocket: async () => socket,
+      changed,
     } : {}),
   });
   t.after(() => entry.dispose());
@@ -208,6 +209,8 @@ test('the Host roster paginates joined groups and serves the same read-only summ
   assert.equal(result.groups[0].lastMessage.preview, 'fixture preview');
   assert.equal(result.groups[0].members[0].botId, 'companion-profile');
   assert.equal(result.groups[0].notificationMode, 'mentions');
+  assert.equal(result.groups[0].supportsMemberAvatar, false);
+  assert.equal(result.groups[0].supportsGroupAssistant, undefined);
   assert.deepEqual(result.groups[0].serverUnread, { count: 1, mentioned: false });
   assert.equal(result.groups[1].archived, true);
   assert.equal(result.groups[1].topic, '');
@@ -224,6 +227,35 @@ test('the Host roster paginates joined groups and serves the same read-only summ
     [`/conversations/${active.id}/snapshot`]);
   assert.ok(h.calls.every(call => call.method === 'GET'));
   assert.deepEqual(h.files(), before);
+  h.assertValidResult();
+});
+
+test('desktop rows preserve advertised settings and an explicitly disabled assistant', async t => {
+  const room = makeRoom(1, { assistant: false });
+  const h = await fixture(t, route => {
+    if (route === '/conversation-list-state') return [];
+    if (route === '/conversations') return [room];
+    if (route.endsWith('/snapshot')) return snapshot(room);
+    throw new Error('Unexpected Chat read');
+  }, { me: {
+    groupAssistantActorId: id(9_003),
+    capabilities: {
+      groupAssistant: 1, conversationListStateVersion: 1, groupMemberAvatar: 1,
+      messageReaders: 1, personalMentionHistory: 1,
+    },
+  } });
+  const result = await h.invoke();
+  assert.equal(result.ok, true);
+  assert.equal(result.groups.length, 1);
+  const [group] = result.groups;
+  assert.equal(group.supportsGroupAssistant, true);
+  assert.equal(group.assistantEnabled, false);
+  assert.equal(group.supportsListRemoval, true);
+  assert.equal(group.supportsMemberAvatar, true);
+  assert.equal(group.supportsMessageReaders, true);
+  assert.equal(group.supportsPersonalMentionHistory, true);
+  assert.ok(h.calls.every(call => call.method === 'GET'));
+  assert.deepEqual(h.authEffects, []);
   h.assertValidResult();
 });
 
