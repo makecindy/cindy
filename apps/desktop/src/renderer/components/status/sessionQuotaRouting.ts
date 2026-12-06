@@ -548,37 +548,36 @@ function singleCurrencyTotal(bucket: RawBucket, currency: 'USD' | 'CNY'): number
   return bucket.amountsByCurrency.get(currency)?.amount ?? 0;
 }
 
-function hasModelPriceCoverage(facts: readonly UsageFact[]): boolean {
-  // A price for one model cannot cover a different model on the same connection.
-  const identity = (fact: UsageFact) => JSON.stringify([fact.source.key, fact.model?.key]);
-  const pricedModels = new Set(facts
-    .filter((fact) => fact.category === 'conversation' && fact.model && (fact.money?.amount ?? 0) > 1e-9)
-    .map(identity));
-  return facts.every((fact) => fact.tokens === 0 || (fact.model !== null && pricedModels.has(identity(fact))));
+function usageShareCoverage(facts: readonly UsageFact[]) {
+  const tokenModels = new Set<string | null>();
+  const pricedModels = new Set<string | null>();
+  for (const fact of facts) {
+    // Additional charges and unassigned facts cannot be paired with a conversation receipt.
+    const key = fact.category === 'conversation' && fact.model
+      ? JSON.stringify([fact.source.key, fact.model.key])
+      : null;
+    if (fact.tokens > 0) tokenModels.add(key);
+    if ((fact.money?.amount ?? 0) > 1e-9) pricedModels.add(key);
+  }
+  return {
+    pricesCoverTokens: [...tokenModels].every((key) => key !== null && pricedModels.has(key)),
+    tokensCoverPrices: [...pricedModels].every((key) => key !== null && tokenModels.has(key)),
+  };
 }
 
 function selectShareBasis(
   facts: readonly UsageFact[],
-  sourceBuckets: Iterable<RawBucket>,
   totals: RawBucket,
   tokensComplete: boolean,
 ): ((bucket: RawBucket) => number) | null {
-  const currencies = new Set<'USD' | 'CNY'>();
-  let allChargedBucketsHaveTokens = true;
-  for (const bucket of sourceBuckets) {
-    const prices = [...bucket.amountsByCurrency.entries()].filter(([, value]) => value.amount > 1e-9);
-    for (const [currency] of prices) currencies.add(currency);
-    if (bucket.tokens === 0 && bucket.amountsByCurrency.size > 0) allChargedBucketsHaveTokens = false;
-  }
+  const currencies = [...totals.amountsByCurrency.entries()].filter(([, value]) => value.amount > 1e-9);
+  const { pricesCoverTokens, tokensCoverPrices } = usageShareCoverage(facts);
 
-  // Choose the basis from the original sources, then apply it to each displayed group.
-  if (currencies.size === 1 && hasModelPriceCoverage(facts)) {
-    const [currency] = currencies;
-    const total = singleCurrencyTotal(totals, currency);
-    return (bucket) => Math.round((singleCurrencyTotal(bucket, currency) / total) * 100);
+  if (currencies.length === 1 && pricesCoverTokens) {
+    const [[currency, price]] = currencies;
+    return (bucket) => Math.round((singleCurrencyTotal(bucket, currency) / price.amount) * 100);
   }
-  // A token-based bar cannot represent charges with no attributable tokens, such as media.
-  if (tokensComplete && allChargedBucketsHaveTokens && totals.tokens > 0) {
+  if (tokensComplete && tokensCoverPrices && totals.tokens > 0) {
     return (bucket) => Math.round((bucket.tokens / totals.tokens) * 100);
   }
   return null;
@@ -586,7 +585,7 @@ function selectShareBasis(
 
 function modelBucketKey(identity: string): string | null {
   // The usage buckets refer to serving models. Delegated selections remain valid route identities.
-  return identity && identity !== PLUGIN_ENGINE_DEFAULT_MODEL && !isCindyAutoModelId(identity)
+  return identity && identity !== 'unknown' && identity !== PLUGIN_ENGINE_DEFAULT_MODEL && !isCindyAutoModelId(identity)
     ? `m:${identity}`
     : null;
 }
@@ -807,7 +806,7 @@ export function projectSessionQuotaUsage(input: {
   const { scope, groups: sourceMap, current: { key: currentKey, label: currentLabel }, previousKey, modelLabel } = selection;
 
   const recordedCurrent = sourceMap.get(currentKey);
-  // A combined receipt can contain the selected model without providing a model count.
+  // An unassigned receipt may contain usage from the selected model.
   const modelUsageUnassigned = scope === 'model' && sourceMap.has('unrecorded-model');
   if (!recordedCurrent && (!tokensComplete || sourceMap.size === 0 || modelUsageUnassigned)) return overview;
   const currentIsPending = !recordedCurrent;
@@ -842,7 +841,7 @@ export function projectSessionQuotaUsage(input: {
 
   const totals = mergeBuckets(createBucket('total', ''), displayBuckets.map(({ bucket }) => bucket));
   const shareForBucket = historyComplete
-    ? selectShareBasis(facts, sourceMap.values(), totals, tokensComplete)
+    ? selectShareBasis(facts, totals, tokensComplete)
     : null;
 
   const segments: QuotaHoverCardProviderUsageSegment[] = displayBuckets.map(({ bucket, role, foldedCount }) => {

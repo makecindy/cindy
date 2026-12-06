@@ -920,6 +920,25 @@ describe('sessionQuotaRouting projections', () => {
       ]);
   });
 
+  it('retains a native unknown-model receipt without treating it as a model switch or unused current model', () => {
+    const providerId = 'deepseek';
+    const currentModelId = 'deepseek-r1';
+    const prior = receiptMessage({ providerId, model: 'deepseek-v3' }, 0);
+    const unresolved = receiptMessage({ providerId, model: 'unknown' }, 1);
+    const unresolvedUsage = { ...unresolved.turnUsageDetails!, inputTokens: 9_000, totalTokens: 9_000 };
+    unresolved.turnUsageDetails = unresolvedUsage;
+    const input = {
+      currentProviderId: providerId, currentModelId, sessionUsage: null, t: mockT,
+      messages: [prior, unresolved],
+    };
+    expect(projectSessionQuotaUsage(input)).toEqual({ totalTokens: 10_000, consumptionSummary: null });
+    const resolved = { ...unresolved, turnUsageDetails: { ...unresolvedUsage, model: currentModelId } };
+    expect(buildProviderConsumptionSummary({ ...input, messages: [prior, resolved] })?.segments).toMatchObject([
+      { role: 'current', tokensText: '9.0k', pending: false },
+      { role: 'previous', tokensText: '1.0k' },
+    ]);
+  });
+
   it.each([true, false])('keeps unattributed ledger costs separate with historyComplete=%s', (historyComplete) => {
     const costDetails: UsageCostRow[] = [
       { category: 'conversation', model: 'claude-opus-4-6', money: usd(10, 'actual-cost') },
@@ -983,6 +1002,32 @@ describe('sessionQuotaRouting projections', () => {
     });
     expect(legacyMedia).toEqual(result);
   });
+
+  it.each(['additional', 'conversation'] as const)(
+    'omits token shares if a provider also has an unmatched %s charge',
+    (category) => {
+      const conversation: UsageCostRow[] = [
+        { category: 'conversation', providerId: 'openai', model: 'gpt-5', money: usd(1, 'actual-cost') },
+        { category: 'conversation', providerId: 'xd', model: 'gpt-6', money: cny(1) },
+      ];
+      const charge = { category, providerId: 'xd', model: 'other-model', money: cny(100) };
+      const input = {
+        currentProviderId: 'xd', messages: conversation.map(receiptMessage), t: mockT,
+        costDetails: conversation, sessionUsage: taskOverview(conversation[0].money, conversation[1].money),
+      };
+      expect(buildProviderConsumptionSummary(input)?.segments).toMatchObject([
+        { role: 'current', sharePercent: 50 },
+        { role: 'previous', sharePercent: 50 },
+      ]);
+      const result = buildProviderConsumptionSummary({
+        ...input, costDetails: [...conversation, charge], sessionUsage: taskOverview(conversation[0].money, cny(101)),
+      });
+      expect(result?.segments).toMatchObject([
+        { role: 'current', costText: '¥101.00', tokensText: '1.0k', sharePercent: null },
+        { role: 'previous', costText: '$1.00', tokensText: '1.0k', sharePercent: null },
+      ]);
+    },
+  );
 
   it('includes the unitemized remainder in model scope and suppresses a split when known costs are missing', () => {
     const costDetails: UsageCostRow[] = [
