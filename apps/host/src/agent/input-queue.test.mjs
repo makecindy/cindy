@@ -4846,6 +4846,23 @@ test('route admission: a plugin page restore is refused on a disabled copy, or s
   assert.equal(r.row('restore-reroute').provider_id, 'prov-a');
 });
 
+// Rule (restoreSession: the caller's async guard, a plugin page grant or a remote compact's
+// beforeMutation, settles before the start's provider reaches the task row): a restore revoked while
+// its runtime starts rejects and leaves the task row's provider unchanged.
+test('route admission: a restore revoked while its runtime starts saves no provider', { timeout: 30_000 }, async t => {
+  const r = await modelChangeRuntime(t);
+  r.views.current = nativeDefaultDisabledViews('claude-code');
+  await createTaskOn('restore-revoked', null);
+  let revoked = false;
+  const create = r.h.maker.createSession;
+  r.h.maker.createSession = async (...args) => { const session = await create(...args); revoked = true; return session; };
+  await assert.rejects(r.h.queue.restoreSession('restore-revoked', async () => {
+    await Promise.resolve();
+    if (revoked) throw new Error('page grant revoked');
+  }), /page grant revoked/);
+  assert.equal(r.row('restore-revoked').provider_id, null);
+});
+
 // Rule (the desktop's maker:create-session starts the runtime through bootstrapSession, whose admission
 // runs before the task row is inserted): a Device Link create on a disabled copy writes no task row and
 // starts nothing; a create on a disabled native default writes the row with the enabled copy.
