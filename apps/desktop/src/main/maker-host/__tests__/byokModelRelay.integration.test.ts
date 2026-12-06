@@ -436,6 +436,29 @@ describe('BYOK Messages relay over loopback', () => {
     } finally { await proxy.close(); }
   });
 
+  // Real listener must reject ambiguity before dispatch, even if one token is valid.
+  it('refuses duplicate or conflicting BYOK credentials before any upstream call', async () => {
+    const send = vi.fn<Ports['outboundFetch']>().mockImplementation(async () => new Response('{}'));
+    const proxy = await fixture(send).open();
+    try {
+      const bearer = 'Bearer ' + proxy.token;
+      const cases: FixtureHeaders[] = [
+        { authorization: [bearer, 'Bearer invalid-fixture-token'] },
+        { 'x-api-key': [proxy.token, proxy.token] },
+        { 'x-api-key': 'invalid-fixture-token' },
+        { authorization: 'Bearer invalid-fixture-token', 'x-api-key': proxy.token },
+      ];
+      for (const headers of cases) {
+        const response = await rawRequest(proxy, headers);
+        expect.soft(response.status).toBe(401);
+      }
+      expect(send).not.toHaveBeenCalled();
+      const both = await rawRequest(proxy, { 'x-api-key': proxy.token });
+      expect(both.status).toBe(200);
+      expect(send).toHaveBeenCalledOnce();
+    } finally { await proxy.close(); }
+  });
+
   it('forwards the original Messages query without allowing any other target path', async () => {
     const send = vi.fn<Ports['outboundFetch']>().mockImplementation(async () => new Response('{}'));
     const proxy = await fixture(send).open();

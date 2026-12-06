@@ -361,8 +361,12 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
     host: '127.0.0.1',
     transformRequest: [],
     anthropicRequestErrors: true,
-    authorizeInbound: ({ method, url, authority, connection, headers }) => {
-      if (!apiKeyHeaderMatches(headers, token)) {
+    authorizeInbound: ({ method, url, authority, connection, headers, authorizationCount = 0, apiKeyCount = 0 }) => {
+      const matches = authorizationCount > 0 && apiKeyCount > 0
+        ? apiKeyHeaderMatches({ authorization: headers.authorization }, token)
+          && apiKeyHeaderMatches({ 'x-api-key': headers['x-api-key'] }, token)
+        : apiKeyHeaderMatches(headers, token);
+      if (authorizationCount > 1 || apiKeyCount > 1 || !matches) {
         return { status: 401, code: 'byok_relay_auth_required', message: 'Enterprise BYOK model relay authentication failed.' };
       }
       if (!current()) {

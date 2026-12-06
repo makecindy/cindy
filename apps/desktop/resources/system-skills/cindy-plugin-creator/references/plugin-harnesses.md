@@ -57,7 +57,7 @@ Cindy **只启动你包里声明过的 JS 入口**,不执行你提供的命令;�
 ```
 
 - `protocols`（必填，非空数组）：该 Harness 能说哪些上游模型协议，取值为 `openai-responses`、`openai-chat`、`anthropic-messages`。
-- `providers`（可选）：只允许配对特定宿主供应商前缀（例如 `["xai"]`）；省略时按协议自动匹配 Cindy 宿主代理支持的供应商（xAI 订阅账号池及用户自定义供应商）。
+- `providers`（可选）：只允许配对特定宿主供应商前缀（例如 `["xai"]`）；省略或空数组表示不限制；有值时也约束企业 BYOK，后者只匹配精确供应商 ID。普通路由仍按既有规则匹配（如 xAI 订阅账号池）。
 - **UI 呈现**：不单独上报 `models`（且无自有 `accounts`）的纯宿主路由 Harness 不会出现在「设置 → 模型供应商」、「添加供应商 → 官方模型插件」或模型选择器左栏，只在「设置 → 插件」中管理，并在匹配模型行的「执行引擎（Harness）」选择器里作为可选项呈现。在 `ghost.json` 的 `harnesses[]` 中静态声明 `hostModelRouting` 后，即使外部 CLI 尚未安装（`available: false`），宿主也会将其识别为纯 Harness 而不列入模型供应商。
 - **单会话环回代理与注入环境变量**：当任务选择 `acp-plugin:<ghostId>:<harnessId>@<hostProviderId>` 时，Cindy 在主进程按会话启动一个仅监听 `127.0.0.1:0`、带本会话可重复使用的随机口令的模型代理，并把以下环境变量注入入口进程：
   - `CINDY_HOST_MODEL_PROXY_URL`：代理 base URL（带 `/v1` 前缀，如 `http://127.0.0.1:54321/v1`）
@@ -79,7 +79,7 @@ Cindy **只启动你包里声明过的 JS 入口**,不执行你提供的命令;�
 
 BYOK 任务使用上面的同一套环境变量。Anthropic Messages 发送到 `POST <CINDY_HOST_MODEL_PROXY_URL>/messages`（即 `/v1/messages`），换模型关闭旧代理和引擎，下次发送时用新路由续接。不要记录或落盘代理口令；如果包装进程自己做 CLI 回环代理，不要再把宿主口令和地址继承给 CLI 子进程。包装进程退出、会话关闭、插件停用/卸载/换版/换源、切换账号或组织、模型不可用或 BYOK 凭证撤销后，口令失效；最长保留 24 小时。
 
-BYOK 只接受 `POST /v1/messages`，保留查询参数，按本次授权直接改写 `model` 并重新编码 JSON，其它请求内容不变。回环口令可用上述任一鉴权头；仍拒绝 `Origin` 或 `Upgrade`。出站替换凭证，移除 Cookie、逐跳请求头（含 `Connection` 点名字段）和转发来源标记，强制 `Accept-Encoding: identity`，重算 `Host` 和 `Content-Length`；其它请求头照常转发。
+BYOK 只接受 `POST /v1/messages`，保留查询参数，按本次授权直接改写 `model` 并重新编码 JSON，其它请求内容不变。回环口令可用上述任一鉴权头；同名鉴权头不得重复，同时发送两种时都必须是当前口令。仍拒绝 `Origin` 或 `Upgrade`。出站替换凭证，移除 Cookie、逐跳请求头（含 `Connection` 点名字段）和转发来源标记，强制 `Accept-Encoding: identity`，重算 `Host` 和 `Content-Length`；其它请求头照常转发。
 
 上游响应保留状态码和响应头（包括 `request-id`、限流头和 `Retry-After`），但移除逐跳头和 `Set-Cookie`，并修正与实际回包不一致的长度和编码。上游 HTTP 错误体和 SSE 错误事件原样转发，仅将回显的本次上游密钥替换为 `[REDACTED]`。HTTP 错误体和 SSE 只接受未压缩（包括 `identity`）或宿主可确认解压的单层 `gzip`、`x-gzip`、`deflate`、`br`。媒体类型冲突或无法解析时，不转发上游正文。HTTP 错误体在未声明字符集或使用 UTF-8 / US-ASCII 时才整段检查；超过 64 KiB 或无法确认密钥已抹掉时，保留上游状态码并返回通用错误。无法检查的 SSE 流不转发；可以检查的流只扫描完整错误事件，不扫描正常模型输出。Cindy 自己生成的错误仍以 Anthropic 格式返回。下列是企业 BYOK 专有的附加错误码与文案：
 

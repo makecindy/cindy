@@ -224,6 +224,7 @@ export interface GhostNodeRuntimeBrokerDeps {
     inheritEnv?: boolean,
     harnessProxy?: string,
     resolveExtraEnv?: ResolvePluginChildExtraEnv,
+    /** Defined for task harnesses, including those without a host model route. */
     overrideEnv?: Readonly<Record<string, string>>,
   ) => NodeWorkerProcess;
   /** Desktop local ACP only. Resolve the loopback listener before the synchronous checked fork. */
@@ -1741,7 +1742,7 @@ export class GhostNodeRuntimeBroker {
         throw revokedStartup();
       }
       const hostModelProxy = options?.hostModelProxy;
-      const hostModelEnv: Record<string, string> | undefined = hostModelProxy ? {
+      const hostModelEnv: Record<string, string> = hostModelProxy ? {
         [GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV]: hostModelProxy.url,
         [GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV]: hostModelProxy.token,
         [GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV]: hostModelProxy.protocol,
@@ -1750,12 +1751,9 @@ export class GhostNodeRuntimeBroker {
           ? { [GHOST_HARNESS_HOST_MODEL_CONTEXT_WINDOW_ENV]: String(hostModelProxy.contextWindow) } : {}),
         ...(hostModelProxy.maxOutputTokens !== undefined
           ? { [GHOST_HARNESS_HOST_MODEL_MAX_OUTPUT_TOKENS_ENV]: String(hostModelProxy.maxOutputTokens) } : {}),
-      } : undefined;
-      proc = hostModelEnv
-        ? this.deps.spawnChildProcess(resolved.entryPath, resolved.root, ghostId, entryArgs,
-            ghost.manifest.node?.inheritEnv === true, harnessProxy, resolveExtraEnv, hostModelEnv)
-        : this.deps.spawnChildProcess(resolved.entryPath, resolved.root, ghostId, entryArgs,
-            ghost.manifest.node?.inheritEnv === true, harnessProxy, resolveExtraEnv);
+      } : {};
+      proc = this.deps.spawnChildProcess(resolved.entryPath, resolved.root, ghostId, entryArgs,
+        ghost.manifest.node?.inheritEnv === true, harnessProxy, resolveExtraEnv, hostModelEnv);
     } catch (error) {
       if (openingGeneration.reason === 'plugin-update') {
         logRejection(error instanceof Error ? error.message : 'Task engine failed to start', ghost);

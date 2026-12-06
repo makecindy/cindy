@@ -162,6 +162,10 @@ describe('opening a task on a plugin engine', () => {
       .toThrow('不支持绑定');
     expect(() => admitPluginEngineSession(input, [{ ...approved, hostModelRouting: { protocols: ['openai-responses'] } }]))
       .toThrow('不支持绑定');
+    expect(() => admitPluginEngineSession(input, [{ ...local, hostModelRouting: { ...routing, providers: ['xai'] } }]))
+      .toThrow('不支持绑定');
+    expect(admitPluginEngineSession(input, [{ ...local, hostModelRouting: { ...routing, providers: ['byok-claude-code'] } }]))
+      .toMatchObject({ providerId: input.providerId, model: input.model });
     expect(admitPluginEngineSession(input, [local])).toMatchObject({
       providerId: input.providerId, model: input.model,
     });
