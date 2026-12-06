@@ -19536,6 +19536,12 @@
         "collapse": "收此裝置",
         "expand": "展此裝置"
       },
+      "deviceView": {
+        "label": "陳列之式",
+        "list": "合為一列",
+        "devices": "分機而觀",
+        "moreDevices": "餘機"
+      },
       "foldAll": {
         "collapseGroups": "盡收諸組",
         "collapseProjects": "收案之分組",

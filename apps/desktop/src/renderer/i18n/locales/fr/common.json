@@ -19843,6 +19843,12 @@
         "collapse": "Réduire cet appareil",
         "expand": "Développer cet appareil"
       },
+      "deviceView": {
+        "label": "Affichage de la liste",
+        "list": "Une seule liste",
+        "devices": "Par appareil",
+        "moreDevices": "Autres appareils"
+      },
       "foldAll": {
         "collapseGroups": "Réduire tous les groupes",
         "collapseProjects": "Réduire les groupes de projets",

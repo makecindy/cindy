@@ -19622,6 +19622,12 @@
         "collapse": "Ciutkan perangkat ini",
         "expand": "Bentangkan perangkat ini"
       },
+      "deviceView": {
+        "label": "Tampilan daftar",
+        "list": "Satu daftar",
+        "devices": "Per perangkat",
+        "moreDevices": "Perangkat lainnya"
+      },
       "foldAll": {
         "collapseGroups": "Ciutkan semua grup",
         "collapseProjects": "Ciutkan grup proyek",

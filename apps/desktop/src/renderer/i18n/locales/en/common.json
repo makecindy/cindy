@@ -19637,6 +19637,12 @@
         "collapse": "Collapse this device",
         "expand": "Expand this device"
       },
+      "deviceView": {
+        "label": "List layout",
+        "list": "Single list",
+        "devices": "By device",
+        "moreDevices": "More devices"
+      },
       "foldAll": {
         "collapseGroups": "Collapse all groups",
         "collapseProjects": "Collapse project groups",

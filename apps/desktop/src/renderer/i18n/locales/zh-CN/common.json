@@ -19536,6 +19536,12 @@
         "collapse": "收起该设备",
         "expand": "展开该设备"
       },
+      "deviceView": {
+        "label": "列表展示方式",
+        "list": "一个列表",
+        "devices": "按设备查看",
+        "moreDevices": "更多设备"
+      },
       "foldAll": {
         "collapseGroups": "收起所有分组",
         "collapseProjects": "收起项目分组",
