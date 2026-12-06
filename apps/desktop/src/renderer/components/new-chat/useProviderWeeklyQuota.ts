@@ -153,9 +153,9 @@ export interface ProviderUsageSnapshots {
 export function useProviderUsageSnapshots(
   provider: ProviderView,
   scope: ProviderUsageScope,
-  { web = false }: { web?: boolean } = {},
+  { web = false, enabled = true }: { web?: boolean; enabled?: boolean } = {},
 ): ProviderUsageSnapshots {
-  const source = providerWeeklyQuotaSource(provider);
+  const source = enabled ? providerWeeklyQuotaSource(provider) : null;
   // A can be an explicit source in B's catalog. Reading A's own quota is local,
   // even though its catalog remains routed through B for visibility checks.
   // Normalize here so rail rows, model details and group members agree.

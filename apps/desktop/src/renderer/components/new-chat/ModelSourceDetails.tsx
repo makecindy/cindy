@@ -40,16 +40,18 @@ function SourceUsageProvider({
   usageKey,
   provider,
   scope,
+  enabled = true,
   children,
 }: {
   /** 目录里这一行的供应商 id;供应商组读实际运行那台的账号时与 provider.id 不同。 */
   usageKey: string;
   provider: ProviderView;
   scope: ProviderUsageScope;
+  enabled?: boolean;
   children: ReactNode;
 }) {
   const parent = useContext(UsageContext);
-  const { source, codex, claude, xai, kimi, opencodeGo } = useProviderUsageSnapshots(provider, scope, { web: true });
+  const { source, codex, claude, xai, kimi, opencodeGo } = useProviderUsageSnapshots(provider, scope, { web: true, enabled });
   const value = useMemo(() => {
     if (!source) return parent;
     const next = new Map(parent);
@@ -109,6 +111,7 @@ export function ModelSourceUsageProvider({
             usageKey={row.id}
             provider={provider}
             scope={{ deviceId: readerDeviceId }}
+            enabled={!suppressed}
           >
             {content}
           </SourceUsageProvider>
