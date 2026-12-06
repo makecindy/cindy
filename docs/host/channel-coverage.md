@@ -1,7 +1,7 @@
 # Host 通道覆盖清单（脚本生成）
 
 > 由 `node scripts/host-channel-coverage.mjs` 生成，不要手工修改；行号只在 `--json` 输出里。
-> 生成时的源码提交：`a1d4697397`。归属规则见下方「归属规则」，正本在脚本的 `OWNERSHIP_RULES`。
+> 生成时的源码提交：`64d736b463`。归属规则见下方「归属规则」，正本在脚本的 `OWNERSHIP_RULES`。
 
 统计对象是桌面主进程（`apps/desktop/src/main`，不含测试）里所有 `ipcMain.handle/on`
 及其包装函数注册的通道；注册、调用次数和排行均按 `(kind, channel)` 区分。
@@ -10,14 +10,14 @@
 
 ## 总口径
 
-**真正要 Host 做的 = A + C-后台 + C-两段式 = 880 + 33 + 55 = 968**；巡检实际调用到 **80** 个（299 次，其中 A 77）。
+**真正要 Host 做的 = A + C-后台 + C-两段式 = 864 + 33 + 55 = 952**；巡检实际调用到 **79** 个（297 次，其中 A 76）。
 同步通道（S）与回执通道（R）已单列，不在 A 里；C-窗口本地与 C-专项设计不计入。
 
 | 分类 | 含义 | 通道数 |
 |---|---|---:|
-| contract | 已在 Host 通道合同或通用路由登记表里，窗口做客户端时转发给 Host | 273（巡检调用 85） |
+| contract | 已在 Host 通道合同或通用路由登记表里，窗口做客户端时转发给 Host | 289（巡检调用 86） |
 | client | 客户端模式自己的通道（连接状态、重连） | 2（巡检调用 1） |
-| **A** | 必须由后台处理：读写后台持有的数据或运行状态 | 880（巡检调用 75） |
+| **A** | 必须由后台处理：读写后台持有的数据或运行状态 | 864（巡检调用 74） |
 | **B** | 由 Desktop 承担：窗口能力及明确保留的过渡期通道 | 435（巡检调用 71） |
 | **W** | 窗口本地设置：窗口直接读写同一份 profile，不经 Host | 7（巡检调用 2） |
 | **S** | 同步通道（给 `event.returnValue` 赋值）：不能转发给 Host | 14（巡检调用 10） |
@@ -34,7 +34,7 @@
 **窗口类**（B + W + S·本地 + C-窗口本地）在客户端模式下：
 已注册 **400**（其中 12 个只有源码判定，客户端快照里还没有）、未注册 **0**（今天被拒或无人监听，见下文）、快照无法判断 61。
 
-判定依据：A:default 183、A:rule 697、B:rule 435、C:dependency 31、C:rule 71、R:rule 6、S:dependency 14、W:rule 7（rule = 规则表，dependency = 窗口 API 或同步返回值判定，default = 未登记前缀且没用窗口 API）。
+判定依据：A:default 171、A:rule 693、B:rule 435、C:dependency 31、C:rule 71、R:rule 6、S:dependency 14、W:rule 7（rule = 规则表，dependency = 窗口 API 或同步返回值判定，default = 未登记前缀且没用窗口 API）。
 
 合同一侧（`hostChannelContract.ts`、`host-delegation.ts`、客户端模式预取、Host 通用路由的登记表 `hostIpcEntries/`）的通道名全部静态解析：解析不出任何一个时脚本直接失败，不会生成本清单。
 
@@ -100,14 +100,14 @@
 |---:|---|---:|---:|---:|---|
 | 1 | 伙伴与 IM | 143 | 17 | 96 | im 73、maker-ipc 33、localDb 26 |
 | 2 | 插件、技能与 MCP | 119 | 8 | 64 | cindy-brain 62、plugin-market 25、plugin-contributions 13 |
-| 3 | 未登记前缀 | 189 | 16 | 25 | maker-ipc 55、cloud-settings-client 29、billing 28 |
+| 3 | 未登记前缀 | 177 | 16 | 25 | maker-ipc 55、cloud-settings-client 29、billing 28 |
 | 4 | 供应商与模型 | 57 | 6 | 24 | maker-ipc 30、local-model-runtime 19、device-link 5 |
 | 5 | 记忆、学习与钩子 | 45 | 3 | 21 | hook-control 28、maker-ipc 8、learn-host 6 |
 | 6 | git 与工作树 | 65 | 2 | 16 | git-review 21、git-context 19、worktree 18 |
 | 7 | 设备互联与远程执行 | 53 | 5 | 13 | remote-ssh 29、device-link 19、bootstrap-electron 4 |
-| 8 | 账号与凭据 | 39 | 3 | 9 | bootstrap-electron 31、device-link 7、subscription-accounts 1 |
-| 9 | 设置与偏好 | 35 | 6 | 9 | maker-ipc 10、appearance-settings-ipc 9、analyticsSettingsService 5 |
-| 10 | 任务、消息与输入队列 | 83 | 6 | 7 | maker-ipc 48、localDb 25、bootstrap-electron 5 |
+| 8 | 账号与凭据 | 38 | 3 | 9 | bootstrap-electron 31、device-link 7 |
+| 9 | 任务、消息与输入队列 | 83 | 6 | 7 | maker-ipc 48、localDb 25、bootstrap-electron 5 |
+| 10 | 设置与偏好 | 32 | 5 | 7 | appearance-settings-ipc 9、maker-ipc 7、analyticsSettingsService 5 |
 | 11 | Orca | 28 | 1 | 5 | maker-ipc 23、localDb 5 |
 | 12 | 终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次） | 8 | 2 | 2 | maker-ipc 8 |
 | 13 | Cindy Make | 21 | 1 | 1 | bootstrap-electron 21 |
@@ -149,61 +149,60 @@
 | 23 | `auth:initialize` | invoke | 2 | A | 账号与凭据 | bootstrap-electron |
 | 24 | `feishuBot:get-state` | invoke | 2 | A | 伙伴与 IM | im |
 | 25 | `local-db:maintenance:last-result` | invoke | 2 | A | 任务、消息与输入队列 | bootstrap-electron |
-| 26 | `maker:agent-resource-settings:get` | invoke | 2 | A | 设置与偏好 | maker-ipc |
-| 27 | `maker:agent:pi-kernel-state` | invoke | 2 | A | 未登记前缀，处理函数没有用到窗口 API | maker-ipc |
-| 28 | `maker:chat-embedding:get` | invoke | 2 | A | 未登记前缀，处理函数没有用到窗口 API | bootstrap-electron |
-| 29 | `maker:chat:display-cache` | invoke | 2 | A | 未登记前缀，处理函数没有用到窗口 API | maker-ipc |
-| 30 | `maker:collaboration-settings:get` | invoke | 2 | A | 设置与偏好 | maker-ipc |
-| 31 | `maker:memory:get-settings` | invoke | 2 | A | 记忆、学习与钩子 | bootstrap-electron |
-| 32 | `plugin-market:recommendations` | invoke | 2 | A | 插件、技能与 MCP | plugin-market |
-| 33 | `setup-migration:state` | invoke | 2 | A | 未登记前缀，处理函数没有用到窗口 API | setup-migration |
-| 34 | `wecomGroupNotification:get-state` | invoke | 2 | A | 伙伴与 IM | wecomGroupNotification |
-| 35 | `app:get-cindy-make-state` | invoke | 1 | A | Cindy Make | bootstrap-electron |
-| 36 | `app:ready-for-bot` | invoke | 1 | A | 未登记前缀，处理函数没有用到窗口 API | bootstrap-electron |
-| 37 | `appearance-settings:get` | invoke | 1 | A | 设置与偏好 | appearance-settings-ipc |
-| 38 | `check-environment` | invoke | 1 | A | 未登记前缀，处理函数没有用到窗口 API | bootstrap-electron |
-| 39 | `cindy-media:storage-stats` | invoke | 1 | A | 附件与媒体库 | bootstrap-electron |
-| 40 | `companion-import` | invoke | 1 | C-两段式（窗口做界面动作，数据调 Host） | 伙伴与 IM，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog、shell；窗口做界面动作，数据那一半调 Host | bot-import |
-| 41 | `dialogue-workspace:get` | invoke | 1 | A | 未登记前缀，处理函数没有用到窗口 API | bootstrap-electron |
-| 42 | `dingtalkBot:get-state` | invoke | 1 | A | 伙伴与 IM | im |
-| 43 | `discordBot:get-status` | invoke | 1 | A | 伙伴与 IM | im |
-| 44 | `ghosts:take-pending-install` | invoke | 1 | A | 插件、技能与 MCP | cindy-brain |
-| 45 | `legacy-migration:get-state` | invoke | 1 | A | 未登记前缀，处理函数没有用到窗口 API | legacyUserDataMigration |
-| 46 | `local-agent:connections` | invoke | 1 | A | 设备互联与远程执行 | bootstrap-electron |
-| 47 | `local-agent:developer-connection` | invoke | 1 | A | 设备互联与远程执行 | bootstrap-electron |
-| 48 | `local-db:bots:workbench:follow-scopes` | invoke | 1 | A | 伙伴与 IM | localDb |
-| 49 | `local-db:ensure-ready` | invoke | 1 | A | 任务、消息与输入队列 | localDb |
-| 50 | `local-db:maintenance:startup-progress` | invoke | 1 | A | 任务、消息与输入队列 | bootstrap-electron |
-| 51 | `local-db:session-import:scan` | invoke | 1 | A | 任务、消息与输入队列 | session-import |
-| 52 | `local-db:session-import:status` | invoke | 1 | A | 任务、消息与输入队列 | session-import |
-| 53 | `local-db:sessions:set-pinned-card-summaries` | invoke | 1 | A | 任务、消息与输入队列 | localDb |
-| 54 | `local-themes:list` | invoke | 1 | A | 设置与偏好 | local-themes |
-| 55 | `maker:android:get-config` | invoke | 1 | A | 未登记前缀，处理函数没有用到窗口 API | maker-ipc |
-| 56 | `maker:auxiliary-model-settings:get` | invoke | 1 | A | 供应商与模型 | maker-ipc |
-| 57 | `maker:companion-cloud:state` | invoke | 1 | A | 伙伴与 IM | maker-ipc |
-| 58 | `maker:issues:list-mine` | invoke | 1 | A | 未登记前缀，处理函数没有用到窗口 API | maker-ipc |
-| 59 | `maker:issues:snapshot-mine` | invoke | 1 | A | 未登记前缀，处理函数没有用到窗口 API | maker-ipc |
-| 60 | `maker:lsp-mode:get` | invoke | 1 | A | 未登记前缀，处理函数没有用到窗口 API | bootstrap-electron |
-| 61 | `maker:memory:get-settings-state` | invoke | 1 | A | 记忆、学习与钩子 | bootstrap-electron |
-| 62 | `maker:project-automation:pending-imports` | invoke | 1 | A | 未登记前缀，处理函数没有用到窗口 API | maker-ipc |
-| 63 | `maker:provider:local-cli-scan` | invoke | 1 | A | 供应商与模型 | maker-ipc |
-| 64 | `maker:provider:models-auto-refresh` | invoke | 1 | A | 供应商与模型 | maker-ipc |
-| 65 | `maker:remote-ssh:cc-mgr-list-pending-upgrades` | invoke | 1 | A | 设备互联与远程执行 | remote-ssh |
-| 66 | `maker:schedule:webhook-receiver` | invoke | 1 | A | 自动化 | maker-ipc |
-| 67 | `maker:sync-provider-model-memory` | event | 1 | A | 供应商与模型 | maker-ipc |
-| 68 | `maker:vision-bridge-settings:get` | invoke | 1 | unregistered | 不在静态清单里 | - |
-| 69 | `plugin-market:consume-removal-notice` | invoke | 1 | A | 插件、技能与 MCP | plugin-market |
-| 70 | `plugin-market:lookup` | invoke | 1 | A | 插件、技能与 MCP | plugin-market |
-| 71 | `process-monitor:unsubscribe` | invoke | 1 | A | 未登记前缀，处理函数没有用到窗口 API | process-monitor |
-| 72 | `projects-root:get` | invoke | 1 | A | 设置与偏好 | bootstrap-electron |
-| 73 | `safe-storage-read` | invoke | 1 | A | 账号与凭据 | bootstrap-electron |
-| 74 | `telegramBot:get-status` | invoke | 1 | A | 伙伴与 IM | im |
-| 75 | `terminal:get-default-shell-pref` | invoke | 1 | C-后台 | 终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次） | maker-ipc |
-| 76 | `terminal:list-available-shells` | invoke | 1 | C-后台 | 终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次） | maker-ipc |
-| 77 | `wechatBot:get-channel-settings` | invoke | 1 | A | 伙伴与 IM | im |
-| 78 | `wechatBot:get-state` | invoke | 1 | A | 伙伴与 IM | im |
-| 79 | `wecomBot:get-status` | invoke | 1 | A | 伙伴与 IM | im |
-| 80 | `worktree-recycle:list` | invoke | 1 | A | git 与工作树 | bootstrap-electron |
+| 26 | `maker:agent:pi-kernel-state` | invoke | 2 | A | 未登记前缀，处理函数没有用到窗口 API | maker-ipc |
+| 27 | `maker:chat-embedding:get` | invoke | 2 | A | 未登记前缀，处理函数没有用到窗口 API | bootstrap-electron |
+| 28 | `maker:chat:display-cache` | invoke | 2 | A | 未登记前缀，处理函数没有用到窗口 API | maker-ipc |
+| 29 | `maker:collaboration-settings:get` | invoke | 2 | A | 设置与偏好 | maker-ipc |
+| 30 | `maker:memory:get-settings` | invoke | 2 | A | 记忆、学习与钩子 | bootstrap-electron |
+| 31 | `plugin-market:recommendations` | invoke | 2 | A | 插件、技能与 MCP | plugin-market |
+| 32 | `setup-migration:state` | invoke | 2 | A | 未登记前缀，处理函数没有用到窗口 API | setup-migration |
+| 33 | `wecomGroupNotification:get-state` | invoke | 2 | A | 伙伴与 IM | wecomGroupNotification |
+| 34 | `app:get-cindy-make-state` | invoke | 1 | A | Cindy Make | bootstrap-electron |
+| 35 | `app:ready-for-bot` | invoke | 1 | A | 未登记前缀，处理函数没有用到窗口 API | bootstrap-electron |
+| 36 | `appearance-settings:get` | invoke | 1 | A | 设置与偏好 | appearance-settings-ipc |
+| 37 | `check-environment` | invoke | 1 | A | 未登记前缀，处理函数没有用到窗口 API | bootstrap-electron |
+| 38 | `cindy-media:storage-stats` | invoke | 1 | A | 附件与媒体库 | bootstrap-electron |
+| 39 | `companion-import` | invoke | 1 | C-两段式（窗口做界面动作，数据调 Host） | 伙伴与 IM，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog、shell；窗口做界面动作，数据那一半调 Host | bot-import |
+| 40 | `dialogue-workspace:get` | invoke | 1 | A | 未登记前缀，处理函数没有用到窗口 API | bootstrap-electron |
+| 41 | `dingtalkBot:get-state` | invoke | 1 | A | 伙伴与 IM | im |
+| 42 | `discordBot:get-status` | invoke | 1 | A | 伙伴与 IM | im |
+| 43 | `ghosts:take-pending-install` | invoke | 1 | A | 插件、技能与 MCP | cindy-brain |
+| 44 | `legacy-migration:get-state` | invoke | 1 | A | 未登记前缀，处理函数没有用到窗口 API | legacyUserDataMigration |
+| 45 | `local-agent:connections` | invoke | 1 | A | 设备互联与远程执行 | bootstrap-electron |
+| 46 | `local-agent:developer-connection` | invoke | 1 | A | 设备互联与远程执行 | bootstrap-electron |
+| 47 | `local-db:bots:workbench:follow-scopes` | invoke | 1 | A | 伙伴与 IM | localDb |
+| 48 | `local-db:ensure-ready` | invoke | 1 | A | 任务、消息与输入队列 | localDb |
+| 49 | `local-db:maintenance:startup-progress` | invoke | 1 | A | 任务、消息与输入队列 | bootstrap-electron |
+| 50 | `local-db:session-import:scan` | invoke | 1 | A | 任务、消息与输入队列 | session-import |
+| 51 | `local-db:session-import:status` | invoke | 1 | A | 任务、消息与输入队列 | session-import |
+| 52 | `local-db:sessions:set-pinned-card-summaries` | invoke | 1 | A | 任务、消息与输入队列 | localDb |
+| 53 | `local-themes:list` | invoke | 1 | A | 设置与偏好 | local-themes |
+| 54 | `maker:android:get-config` | invoke | 1 | A | 未登记前缀，处理函数没有用到窗口 API | maker-ipc |
+| 55 | `maker:auxiliary-model-settings:get` | invoke | 1 | A | 供应商与模型 | maker-ipc |
+| 56 | `maker:companion-cloud:state` | invoke | 1 | A | 伙伴与 IM | maker-ipc |
+| 57 | `maker:issues:list-mine` | invoke | 1 | A | 未登记前缀，处理函数没有用到窗口 API | maker-ipc |
+| 58 | `maker:issues:snapshot-mine` | invoke | 1 | A | 未登记前缀，处理函数没有用到窗口 API | maker-ipc |
+| 59 | `maker:lsp-mode:get` | invoke | 1 | A | 未登记前缀，处理函数没有用到窗口 API | bootstrap-electron |
+| 60 | `maker:memory:get-settings-state` | invoke | 1 | A | 记忆、学习与钩子 | bootstrap-electron |
+| 61 | `maker:project-automation:pending-imports` | invoke | 1 | A | 未登记前缀，处理函数没有用到窗口 API | maker-ipc |
+| 62 | `maker:provider:local-cli-scan` | invoke | 1 | A | 供应商与模型 | maker-ipc |
+| 63 | `maker:provider:models-auto-refresh` | invoke | 1 | A | 供应商与模型 | maker-ipc |
+| 64 | `maker:remote-ssh:cc-mgr-list-pending-upgrades` | invoke | 1 | A | 设备互联与远程执行 | remote-ssh |
+| 65 | `maker:schedule:webhook-receiver` | invoke | 1 | A | 自动化 | maker-ipc |
+| 66 | `maker:sync-provider-model-memory` | event | 1 | A | 供应商与模型 | maker-ipc |
+| 67 | `maker:vision-bridge-settings:get` | invoke | 1 | unregistered | 不在静态清单里 | - |
+| 68 | `plugin-market:consume-removal-notice` | invoke | 1 | A | 插件、技能与 MCP | plugin-market |
+| 69 | `plugin-market:lookup` | invoke | 1 | A | 插件、技能与 MCP | plugin-market |
+| 70 | `process-monitor:unsubscribe` | invoke | 1 | A | 未登记前缀，处理函数没有用到窗口 API | process-monitor |
+| 71 | `projects-root:get` | invoke | 1 | A | 设置与偏好 | bootstrap-electron |
+| 72 | `safe-storage-read` | invoke | 1 | A | 账号与凭据 | bootstrap-electron |
+| 73 | `telegramBot:get-status` | invoke | 1 | A | 伙伴与 IM | im |
+| 74 | `terminal:get-default-shell-pref` | invoke | 1 | C-后台 | 终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次） | maker-ipc |
+| 75 | `terminal:list-available-shells` | invoke | 1 | C-后台 | 终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次） | maker-ipc |
+| 76 | `wechatBot:get-channel-settings` | invoke | 1 | A | 伙伴与 IM | im |
+| 77 | `wechatBot:get-state` | invoke | 1 | A | 伙伴与 IM | im |
+| 78 | `wecomBot:get-status` | invoke | 1 | A | 伙伴与 IM | im |
+| 79 | `worktree-recycle:list` | invoke | 1 | A | git 与工作树 | bootstrap-electron |
 
 ## 同步通道 S（14）
 
@@ -368,7 +367,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 
 | 模块 | 已代理 | A | B | W | S | R | C | 合计 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| maker-ipc | 121 | 221 | 10 | 0 | 0 | 3 | 15 | 370 |
+| maker-ipc | 124 | 218 | 10 | 0 | 0 | 3 | 15 | 370 |
 | bootstrap-electron | 44 | 110 | 59 | 0 | 0 | 0 | 24 | 237 |
 | im | 0 | 73 | 0 | 0 | 0 | 0 | 1 | 74 |
 | cindy-brain | 7 | 55 | 2 | 0 | 6 | 0 | 8 | 78 |
@@ -383,7 +382,6 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | git-context | 5 | 19 | 0 | 0 | 0 | 0 | 0 | 24 |
 | local-model-runtime | 0 | 19 | 0 | 0 | 0 | 0 | 0 | 19 |
 | worktree | 3 | 18 | 0 | 0 | 0 | 0 | 1 | 22 |
-| plugin-author | 0 | 13 | 0 | 0 | 0 | 0 | 0 | 13 |
 | plugin-contributions | 0 | 13 | 0 | 0 | 0 | 0 | 0 | 13 |
 | skillhub | 28 | 12 | 0 | 0 | 0 | 0 | 2 | 42 |
 | appearance-settings-ipc | 2 | 9 | 0 | 0 | 2 | 0 | 6 | 19 |
@@ -408,10 +406,10 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | commands | 0 | 1 | 0 | 2 | 0 | 0 | 0 | 3 |
 | local-agent | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
 | model-access | 2 | 1 | 0 | 0 | 0 | 0 | 0 | 3 |
+| plugin-author | 12 | 1 | 0 | 0 | 0 | 0 | 0 | 13 |
 | provider-group | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
 | quota-overview | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
 | settingsNavigationIpc | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
-| subscription-accounts | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 2 |
 | task-management | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
 | task-migration | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
 | utility-model | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
@@ -446,6 +444,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | sidebar-tab-window | 0 | 0 | 12 | 0 | 0 | 0 | 0 | 12 |
 | sidebarSettingsStore.desktop | 0 | 0 | 0 | 3 | 2 | 0 | 0 | 5 |
 | sidebarWindowExpansionIpc | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 1 |
+| subscription-accounts | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 2 |
 | updateService | 0 | 0 | 17 | 0 | 0 | 0 | 0 | 17 |
 | voice-conversation | 0 | 0 | 37 | 0 | 0 | 0 | 0 | 37 |
 | voice-input | 0 | 0 | 70 | 0 | 0 | 0 | 0 | 70 |
@@ -1498,9 +1497,9 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `local-db:bots:read-state:get` | invoke | contract | 1 | `maker-ipc/botReadStateIpc.ts` |
 | `local-db:bots:read-state:update` | invoke | contract | 6 | `maker-ipc/botReadStateIpc.ts` |
 | `maker:abort-session` | invoke | A（任务、消息与输入队列） | 0 | `maker-ipc/register.ts` |
-| `maker:agent-resource-settings:get` | invoke | A（设置与偏好） | 2 | `maker-ipc/register.ts` |
-| `maker:agent-resource-settings:reset` | invoke | A（设置与偏好） | 0 | `maker-ipc/register.ts` |
-| `maker:agent-resource-settings:set` | invoke | A（设置与偏好） | 0 | `maker-ipc/register.ts` |
+| `maker:agent-resource-settings:get` | invoke | contract | 2 | `maker-ipc/register.ts` |
+| `maker:agent-resource-settings:reset` | invoke | contract | 0 | `maker-ipc/register.ts` |
+| `maker:agent-resource-settings:set` | invoke | contract | 0 | `maker-ipc/register.ts` |
 | `maker:agent-task:stop` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `maker-ipc/stopAgentTaskHandler.ts` |
 | `maker:agent:binary-version` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 3 | `maker-ipc/binary-version.ts` |
 | `maker:agent:pi-kernel-install` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `maker-ipc/pi-kernel.ts` |
@@ -1933,19 +1932,19 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 
 | 通道 | 类型 | 归属 | 调用次数 | 注册文件 |
 |---|---|---|---:|---|
-| `plugin-author:add-maintainer` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `plugin-author/registerIpc.ts` |
-| `plugin-author:cancel-review` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `plugin-author/registerIpc.ts` |
-| `plugin-author:department-members` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `plugin-author/registerIpc.ts` |
-| `plugin-author:departments` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `plugin-author/registerIpc.ts` |
-| `plugin-author:list-plugins` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `plugin-author/registerIpc.ts` |
-| `plugin-author:lookup-colleagues` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `plugin-author/registerIpc.ts` |
-| `plugin-author:maintainers` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `plugin-author/registerIpc.ts` |
-| `plugin-author:plugin` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `plugin-author/registerIpc.ts` |
-| `plugin-author:releases` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `plugin-author/registerIpc.ts` |
-| `plugin-author:remove-maintainer` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `plugin-author/registerIpc.ts` |
+| `plugin-author:add-maintainer` | invoke | contract | 0 | `plugin-author/registerIpc.ts` |
+| `plugin-author:cancel-review` | invoke | contract | 0 | `plugin-author/registerIpc.ts` |
+| `plugin-author:department-members` | invoke | contract | 0 | `plugin-author/registerIpc.ts` |
+| `plugin-author:departments` | invoke | contract | 0 | `plugin-author/registerIpc.ts` |
+| `plugin-author:list-plugins` | invoke | contract | 0 | `plugin-author/registerIpc.ts` |
+| `plugin-author:lookup-colleagues` | invoke | contract | 0 | `plugin-author/registerIpc.ts` |
+| `plugin-author:maintainers` | invoke | contract | 0 | `plugin-author/registerIpc.ts` |
+| `plugin-author:plugin` | invoke | contract | 0 | `plugin-author/registerIpc.ts` |
+| `plugin-author:releases` | invoke | contract | 0 | `plugin-author/registerIpc.ts` |
+| `plugin-author:remove-maintainer` | invoke | contract | 0 | `plugin-author/registerIpc.ts` |
 | `plugin-author:review-updates` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `plugin-author/registerIpc.ts` |
-| `plugin-author:search-colleagues` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `plugin-author/registerIpc.ts` |
-| `plugin-author:update-plugin` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `plugin-author/registerIpc.ts` |
+| `plugin-author:search-colleagues` | invoke | contract | 0 | `plugin-author/registerIpc.ts` |
+| `plugin-author:update-plugin` | invoke | contract | 0 | `plugin-author/registerIpc.ts` |
 
 ### plugin-contributions
 
@@ -2366,7 +2365,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | 通道 | 类型 | 归属 | 调用次数 | 注册文件 |
 |---|---|---|---:|---|
 | `maker:subscription-accounts` | invoke | contract | 8 | `subscription-accounts/ipc.ts` |
-| `maker:subscription-pool:quota` | invoke | A（账号与凭据） | 0 | `subscription-accounts/ipc.ts` |
+| `maker:subscription-pool:quota` | invoke | contract | 0 | `subscription-accounts/ipc.ts` |
 
 ### task-management
 

@@ -43,6 +43,9 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'local-db:bots:model-chain-settings-set': 'a29019f7370c553e',
   'local-db:bots:read-state:get': '08320264acce472f',
   'local-db:bots:read-state:update': 'ac5f0de5275860d1',
+  'maker:agent-resource-settings:get': '011f76a065a9992e',
+  'maker:agent-resource-settings:reset': 'e57f23c4f3761241',
+  'maker:agent-resource-settings:set': 'ea0799a30c25603d',
   'maker:api-key:present': 'ef683af9a825bba6',
   'maker:auto-title': '5d5c53c639441fda',
   'maker:bot-group:list': 'fb06394f1460885c',
@@ -138,6 +141,7 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:subagent-model-settings:reset': 'ca1fcc8c4d70535b',
   'maker:subagent-model-settings:set': 'dd19495c4ef34a13',
   'maker:subscription-accounts': '7958ead89bca6f31',
+  'maker:subscription-pool:quota': '0b286ad9b101d0c6',
   'maker:usage:account': 'c0ca3acf0faf705d',
   'maker:usage:claude-subscription': '8817d098961dfe77',
   'maker:usage:codex-rate-limit-reset': '4839da201ee3e621',
@@ -148,6 +152,18 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:usage:subscription-capacity': '238f88262720be64',
   'maker:usage:today': 'e23a90332558ed8c',
   'maker:usage:xai-subscription': '1a15a9912fc4159c',
+  'plugin-author:add-maintainer': '3ba09e1fc78d11ea',
+  'plugin-author:cancel-review': 'fd70fe4d0a11c454',
+  'plugin-author:department-members': '019c0f72a5cd888f',
+  'plugin-author:departments': '33492cdf2dbad93c',
+  'plugin-author:list-plugins': '3624ccc9b84f9011',
+  'plugin-author:lookup-colleagues': '6451d5e940fb3d51',
+  'plugin-author:maintainers': '9a4deb6aee4c23c9',
+  'plugin-author:plugin': '5459bcca944e14ad',
+  'plugin-author:releases': '9c19d85289cf67cd',
+  'plugin-author:remove-maintainer': '79611685eb5f65a6',
+  'plugin-author:search-colleagues': '44003cdae8915d47',
+  'plugin-author:update-plugin': '6af2f73474a66ab5',
   'plugin-market:author-usage': '3f86b60f29787b93',
   'plugin-market:git-preflight': 'c4c81c4f8dc6106e',
   'skillhub:compare-published': '3cfe0733cb3dc4f3',
@@ -248,6 +264,18 @@ describe('host IPC registry', () => {
     // An extra field is a shape change the fingerprint does not know about.
     expect(checkHostIpcValue(entry.result, [{ id: 'child-1', title: 'x' }])).toBe('value[0].title is not part of the contract');
     expect(checkHostIpcValue(entry.result, [{}])).toBe('value[0].id must be a string');
+  });
+
+  it('names an unexpected result key but never an unexpected argument key, which is caller data', () => {
+    const entry = findHostIpcEntry('plugin-author:department-members')!;
+    const identity = 'synthetic-person@example.invalid';
+    expect(checkHostIpcArgs(entry, [{ departmentId: 'd1', page: 1 }])).toBeNull();
+    expect(checkHostIpcArgs(entry, [{ departmentId: 'd1', page: 1, [identity]: true }]))
+      .toBe('argument 1 has a field that is not part of the contract');
+    // Known keys are contract names and stay in the position of a nested problem.
+    expect(checkHostIpcArgs(entry, [{ departmentId: 'd1', page: '1' }])).toBe('argument 1.page must be a finite number');
+    expect(checkHostIpcValue({ type: 'object', properties: {} }, { [identity]: 1 }, 'result'))
+      .toBe(`result.${identity} is not part of the contract`);
   });
 
   it('requires the author usage fields and keeps hidden counts distinct from exact counts', () => {

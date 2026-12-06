@@ -2821,6 +2821,41 @@ const ipcRoute = createHostIpcRoute({
     getLiveSession: id => agentGraph?.maker.getSession(id),
     getContextLiveSession: id => agentGraph?.maker.getSession(id),
     getUserDataDir: () => profileDir,
+    agentResourceSettings: {
+      isOwnerCurrent: ingress => {
+        if (isAppSessionBoundaryPending()) return false;
+        const now = getActiveDataOwnerPushStamp();
+        return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
+      },
+      isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    },
+    subscriptionPoolQuota: {
+      readUsage: readDefaultSubscriptionPoolUsage,
+      isOwnerCurrent: ingress => {
+        if (isAppSessionBoundaryPending()) return false;
+        const now = getActiveDataOwnerPushStamp();
+        return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
+      },
+      isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    },
+    pluginAuthor: {
+      fetch: serverApi,
+      pluginBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').pluginApiBaseUrl ?? '',
+      authBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').authApiBaseUrl,
+      clientVersion: () => layout.version,
+      ownerKey: () => {
+        if (isAppSessionBoundaryPending()) return null;
+        const user = account.authenticated ? accountUser : null;
+        if (!user || user.membershipKind !== 'org' || !user.orgId) return null;
+        return JSON.stringify([activeOwnerScopeKey(), account.realm ?? resolveHostRegion(), user.id, user.orgId]);
+      },
+      isOwnerCurrent: ingress => {
+        if (isAppSessionBoundaryPending()) return false;
+        const now = getActiveDataOwnerPushStamp();
+        return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
+      },
+      isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    },
     getCurrentDbPath: () => (runtime.owner ? ownerDatabasePath(profileDir, runtime.owner) : null),
     getCurrentUserId: () => runtime.owner ?? null,
     resolveDbPathForUser: userId => ownerDatabasePath(profileDir, userId),

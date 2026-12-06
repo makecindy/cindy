@@ -73,6 +73,11 @@ const DEFAULTS: AgentResourceSettings = {
   capToolchainThreads: false,
 };
 
+/** 默认值副本；只读调用方（如 Host 的 hold 期读取）据此拼装与 readState 相同的形状。 */
+export function agentResourceSettingsDefaults(): AgentResourceSettings {
+  return { ...DEFAULTS };
+}
+
 /** 上限的上限:超过这个值的并发治理已无意义,防手滑写进天文数字。IPC 写路径复用同一常量。 */
 export const MAX_CONCURRENT_COMMANDS_CAP = 64;
 
