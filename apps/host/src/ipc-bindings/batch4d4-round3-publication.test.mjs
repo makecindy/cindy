@@ -70,9 +70,9 @@ async function fixture(context, controls = {}) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const profile = path.join(root, 'profile');
   const project = path.join(root, 'project');
-  let absolutePath = path.join(project, '.claude', 'skills', 'fixture');
-  let name = 'fixture';
-  const original = '---\nname: fixture\ndescription: publish fixture\n---\nhello';
+  let name = controls.userSkill ? 'renamed' : 'fixture';
+  let absolutePath = path.join(controls.userSkill ? root : project, '.claude', 'skills', name);
+  const original = '---\nname: ' + name + '\ndescription: publish fixture\n---\nhello';
   fs.mkdirSync(absolutePath, { recursive: true });
   fs.mkdirSync(profile);
   fs.writeFileSync(path.join(absolutePath, 'SKILL.md'), original);
@@ -164,10 +164,11 @@ async function fixture(context, controls = {}) {
   const logs = [];
   const bindings = () => skillhubIpcBindings({ skillhub: {
     getMaker: () => ({ listCustomizations: async () => ({ errors: [], items: [
-      { kind: 'skill', engine: 'claude-code', scope: 'project', name, absolutePath,
-        mdPath: path.join(absolutePath, 'SKILL.md'), workingDir: project },
+      { kind: 'skill', engine: 'claude-code', scope: controls.userSkill ? 'user' : 'project', name, absolutePath,
+        mdPath: path.join(absolutePath, 'SKILL.md'), ...(controls.userSkill ? {} : { workingDir: project }) },
     ] }) }),
-    getProjectRoots: async () => [project], getProjectRootsSync: () => [project],
+    getProjectRoots: async () => controls.userSkill ? [] : [project],
+    getProjectRootsSync: () => controls.userSkill ? [] : [project],
     getManagedSkillRoots: () => [], getBuiltInSkills: () => [],
     isOwnerBoundaryPending: () => false, isOwnerCurrent: stamp =>
       stamp.dataOwnerId === owner.dataOwnerId && stamp.ownerGeneration === owner.ownerGeneration,
@@ -217,7 +218,7 @@ async function fixture(context, controls = {}) {
     applyAuthState: state => { windowOwner = state; } });
   const document = { id: 'original-document', signal: new AbortController().signal };
   const invoke = (channel, args = [], caller = document) => proxy.invoke(findHostIpcEntry('skillhub:' + channel), args, caller);
-  const scan = () => invoke('scan', [{ projects: [{ projectRoot: project, hash: 'fixture' }] }]);
+  const scan = () => invoke('scan', [{ projects: controls.userSkill ? [] : [{ projectRoot: project, hash: 'fixture' }] }]);
   const publish = (version = '1.1.0', caller = document) => invoke('publish', [{
     name, absolutePath, version, isFirstPublish: true, visibility: 'PUBLIC',
   }], caller);
@@ -226,13 +227,31 @@ async function fixture(context, controls = {}) {
   const stages = () => fs.existsSync(work) ? fs.readdirSync(work).sort() : [];
   async function resetRoute(runScan=true) { held=false; holdGeneration++; route=newRoute(); if (runScan) return scan(); }
   await scan();
-  const renamed = await invoke('rename-local',[{absolutePath,newName:'renamed'}]);
-  assert.equal(renamed.success,true);
-  name='renamed'; absolutePath=renamed.newAbsolutePath;
+  if (!controls.userSkill) {
+    const renamed = await invoke('rename-local',[{absolutePath,newName:'renamed'}]);
+    assert.equal(renamed.success,true);
+    name='renamed'; absolutePath=renamed.newAbsolutePath;
+  }
   return {profile, name, absolutePath, owner, work, stages, scan, publish, invoke, resetRoute, commits, requests, requestsOf, held:()=>held, ossBytes,
     queueHeld: () => coexistence?.queue.isHeldForDesktop() ?? false};
 }
 const capture = promise => promise.catch(error => ({code:error.code,message:error.message}));
+test('a user Skill publishes and reconciles after a hold without a project', { timeout: 5000 }, async t => {
+  const fixtureState = await fixture(t, { userSkill: true, holdCommit: true });
+  assert.equal((await fixtureState.publish()).success, true);
+  assert.equal(fixtureState.held(), true);
+  assert.equal(fixtureState.stages().length, 1);
+  assert.equal(await registry.getInstall(fixtureState.name, fixtureState.absolutePath), null);
+
+  assert.equal((await fixtureState.resetRoute()).success, true);
+  for (let attempt = 0; attempt < 10000 && fixtureState.stages().length; attempt++) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal(fixtureState.stages().length, 0);
+  assert.equal((await registry.getInstall(fixtureState.name, fixtureState.absolutePath))?.version, '1.1.0');
+  assert.match(fs.readFileSync(path.join(fixtureState.absolutePath, 'SKILL.md'), 'utf8'), /^version: 1.1.0$/m);
+  assert.equal(fixtureState.commits.length, 1);
+});
 for (const [operation,token] of [['commit',2],['DELETE',1]]) {
   test('P1-1 '+operation+' at actual dispatch', async t=>{
     const f=await fixture(t,{holdOnToken:token});

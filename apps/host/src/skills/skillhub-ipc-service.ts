@@ -393,7 +393,7 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     const check = () => {
       checkScope();
       assertLatest(ctx, match.revision);
-      assertProject(getProjectRootsSync(), project);
+      if (skill.scope === 'project') assertProject(getProjectRootsSync(), project);
       assertEditable(ctx, match.record);
     };
     check();
@@ -403,7 +403,7 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
 
   function checkPublicationSource(ctx: HostIpcHandlerContext, source: string, identity: string, project: string | null) {
     assertCurrent(ctx);
-    assertProject(getProjectRootsSync(), project);
+    if (project !== null) assertProject(getProjectRootsSync(), project);
     if (ownerPathPolicy(ctx.owner.dataOwnerId).foreign(source)
       || isPluginManagedSkillPath(source, ports.getManagedSkillRoots())
       || physicalIdentity(source) !== identity) {
