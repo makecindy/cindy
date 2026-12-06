@@ -63,6 +63,8 @@ import { goBackGuarded } from '@/utils/backGuard';
 import { useAuth } from '@/auth/AuthContext';
 import { deviceLinkMediaApiBaseUrl } from '@/device-link/selfHostedRelayRouting';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
+import { shouldShowCachedHistoryNotice } from '@/session/sessionEmptyState';
 import { onFileBrowserWatchEvent } from '@/device-link/fileBrowserWatch';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
@@ -161,7 +163,8 @@ function RemoteFileBrowserContent() {
   const fileWindow = useAdaptiveWindow();
   const screenWidth = fileWindow.width - fileWindow.insets.left - fileWindow.insets.right;
   const auth = useAuth();
-  const { connectionIssue, openLink, status, subscribe, unsubscribe } = useDeviceLink(deviceId);
+  const { connectionIssue, getPresenceAvailability, openLink, status, subscribe, unsubscribe } = useDeviceLink(deviceId);
+  const localNetworkStatus = useLocalNetworkStatus();
   const maker = useMobileMakerTransport(deviceId);
   const sessions = useRemoteSessions();
   const knownSession = useMemo(
@@ -178,6 +181,8 @@ function RemoteFileBrowserContent() {
   const unresponsiveDevices = useUnresponsiveDevices();
   const deviceUnresponsive = !!deviceId && unresponsiveDevices.has(deviceId);
   const showConnectionBanner = useShowConnectionBanner(status, error, connectionIssue, deviceUnresponsive);
+  const showCachedHistoryNotice = localNetworkStatus !== 'unavailable'
+    && shouldShowCachedHistoryNotice(status, getPresenceAvailability(deviceId));
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -821,7 +826,7 @@ function RemoteFileBrowserContent() {
     />
   ), [cellWidth, maker, openItem, workdir]);
 
-  const syncing = !showConnectionBanner && (loading || status === 'connecting');
+  const syncing = localNetworkStatus !== 'unavailable' && !showConnectionBanner && !showCachedHistoryNotice && (loading || status === 'connecting');
   const { width: windowWidth } = useWindowDimensions();
   const titleButton = (
     <Pressable
@@ -929,11 +934,11 @@ function RemoteFileBrowserContent() {
         </View>
       ) : null}
 
-      {/* 连接正常时不渲染(fs-watch 已保证实时刷新,常驻状态条没有信息量);
-          请求失败、可分类连接问题(鉴权/顶号/版本),以及持续超过防闪窗口的
-          普通弱网断线,以内联卡片给出提示与重新同步入口(与会话页同款降级形态)。 */}
-      {showConnectionBanner ? (
+      {/* 仅在确认对方电脑离线、不可自动恢复的连接问题或确定性远端错误时展示内联卡片；
+          手机自身网络波动与瞬时重连保持乐观静默。 */}
+      {showConnectionBanner || showCachedHistoryNotice ? (
         <ConnectionBanner
+          cachedOnly={showCachedHistoryNotice}
           density="compact"
           deviceUnresponsive={deviceUnresponsive}
           error={error}

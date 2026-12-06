@@ -2749,10 +2749,13 @@ describe('Provider Agent-Net peer redial window', () => {
 
   it('waits for the redial and sends the request once the computer is back', async () => {
     const { client, result } = await startDropped();
+    // During redial while Agent-Net directory still reports online, availability stays null (optimistic).
+    expect(context.getPresenceAvailability('host')).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(300); });
     expect(result().done).toBe(false);
     expect(sends(client)).toHaveLength(0);
     await act(async () => { client.presenceChanged(hostOnline); await vi.advanceTimersByTimeAsync(0); });
+    expect(context.getPresenceAvailability('host')).toBe(true);
     expect(result()).toEqual({ done: true, settled: 'history page' });
     expect(sends(client)).toHaveLength(1);
   });
@@ -2811,9 +2814,48 @@ describe('Provider Agent-Net peer redial window', () => {
     }],
   ] as const)('stops waiting at once when %s', async (_name, code, change) => {
     const { client, result } = await startDropped();
+    expect(context.getPresenceAvailability('host')).toBeNull();
+    const versionBefore = context.availabilityVersion ?? 0;
     await act(async () => { change(client); await vi.advanceTimersByTimeAsync(0); });
+    expect(context.getPresenceAvailability('host')).toBe(false);
+    expect(context.availabilityVersion ?? 0).toBeGreaterThan(versionBefore);
     expect(result()).toMatchObject({ done: true, settled: { code } });
     expect(sends(client)).toHaveLength(0);
+  });
+
+  it('keeps shared task peers optimistic before handshake settles and marks offline only on DEVICE_OFFLINE', async () => {
+    const client = transport.clients[0];
+    const sharedPeer = sharedTaskHostPeer('optimistic-shared', 'host');
+    expect(context.getPresenceAvailability(sharedPeer)).toBeNull();
+    client.openLink.mockRejectedValueOnce(new DeviceLinkError('DEVICE_OFFLINE', 'host offline'));
+    const beforeOffline = context.availabilityVersion ?? 0;
+    await act(async () => {
+      await expect(context.openLink(sharedPeer)).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+    });
+    expect(context.getPresenceAvailability(sharedPeer)).toBe(false);
+    expect(context.availabilityVersion ?? 0).toBeGreaterThan(beforeOffline);
+
+    const beforeRecovered = context.availabilityVersion ?? 0;
+    client.openLink.mockImplementationOnce(async () => {
+      client.readyPeers.add(sharedPeer);
+      return accepted(supported);
+    });
+    await act(async () => { await context.openLink(sharedPeer); });
+    expect(context.getPresenceAvailability(sharedPeer)).toBe(true);
+    expect(context.availabilityVersion ?? 0).toBeGreaterThan(beforeRecovered);
+
+    // Transient transport-timeout closes the link without confirming the host offline (returns null, not false).
+    client.readyPeers.delete(sharedPeer);
+    await act(async () => {
+      client.frame({ v: 1, kind: 'link-close', src: sharedPeer, dst: 'mobile', payload: { reason: 'transport-timeout' } } as never);
+    });
+    expect(context.getPresenceAvailability(sharedPeer)).toBeNull();
+
+    // Confirmed host shutdown marks the shared task peer offline.
+    await act(async () => {
+      client.frame({ v: 1, kind: 'link-close', src: sharedPeer, dst: 'mobile', payload: { reason: 'shutdown' } } as never);
+    });
+    expect(context.getPresenceAvailability(sharedPeer)).toBe(false);
   });
 
   it('fails as before after the bounded wait', async () => {

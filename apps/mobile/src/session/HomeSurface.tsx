@@ -233,7 +233,7 @@ import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { ConnectionRecoveryProgress, ConnectionRejoinButton } from '@/components/ConnectionBanner';
 import { useMobileDeviceRejoin } from '@/device-link/deviceRejoin';
 import { ConnectionNoticeOverlay, useDelayedConnectionNotice } from '@/components/ConnectionNoticeOverlay';
-import { resolveConnectionBannerVisibility, resolveConnectionBannerSyncActionVisibility, resolveHomeConnectionFeedback, resolveHomeDeviceDisconnected, type HomeConnectionError, type HomeDeviceFailure } from '@/components/connectionBannerVisibility';
+import { isBlockingConnectionIssue, resolveConnectionBannerVisibility, resolveConnectionBannerSyncActionVisibility, resolveHomeConnectionFeedback, resolveHomeDeviceDisconnected, type HomeConnectionError, type HomeDeviceFailure } from '@/components/connectionBannerVisibility';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
 import { runIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingleFlight';
 import { revokedDevicesStore, useRevokedDevices } from '@/device-link/revokedDevicesStore';
@@ -3030,18 +3030,24 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     const ids = new Set<string>();
     for (const device of visibleDevices) {
       const id = device.deviceId;
+      if (revokedDevices.has(id)) {
+        ids.add(id);
+        continue;
+      }
+      // 手机自身未连上中转服务时，缓存快照里的 device.online=false 不是对方电脑离线的证据；
+      // 保持乐观，不把所有电脑标成「离线」或显示断连图标。
+      if (status !== 'online') continue;
       const available = getPresenceAvailability(id);
       if (
         available === false
         || (!device.online && available !== true)
         || unresponsiveDevices.has(id)
-        || revokedDevices.has(id)
       ) {
         ids.add(id);
       }
     }
     return ids;
-  }, [visibleDevices, getPresenceAvailability, availabilityPresenceVersion, connectionEpoch, unresponsiveDevices, revokedDevices]);
+  }, [visibleDevices, status, getPresenceAvailability, availabilityPresenceVersion, connectionEpoch, unresponsiveDevices, revokedDevices]);
   const runningSessionIdsRaw = useMemo(() => {
     const ids = new Set<string>();
     for (const session of homeSessions) {
@@ -3324,8 +3330,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     setRestoredDeviceName(null);
     void saveHomeViewPreferences({ selectedDevice: null });
   }, [home.deviceFilters, home.selectedDeviceId, initialHomeSettled, selectedDeviceId]);
-  // 连接层失败原因比请求级 error 更根因:unstable 在 online 时也需保持可见。
-  const activeConnectionIssue = status !== 'online' || connectionIssue?.kind === 'unstable' ? connectionIssue : null;
+  // 只有阻塞类连接 issue(登录失效/设备移出/版本不匹配/连接上限)展示浮窗；
+  // 手机自身断网、connecting/stopped 普通断线与 unstable/replaced 保持乐观静默。
+  const activeConnectionIssue = status !== 'online' && isBlockingConnectionIssue(connectionIssue)
+    ? connectionIssue
+    : null;
   const network = useLocalNetworkStatus();
   const networkUnavailable = network === 'unavailable';
   const avatarConnection = useMemo(() => resolveHomeAvatarConnection(
@@ -3343,8 +3352,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   // This phone was removed on the official network: the row offers 「重新加入」 instead of a resync.
   const homeRejoin = useMobileDeviceRejoin(networkUnavailable ? null : activeConnectionIssue);
   // Cached rows and failed hydration are not proof that a computer is offline.
-  // Use this relay generation's authoritative presence; unknown stays neutral.
-  const selectedDeviceDisconnected = status === 'online'
+  // Use this relay generation's authoritative presence; unknown or phone-side outage stays neutral.
+  const selectedDeviceDisconnected = !networkUnavailable && status === 'online'
     && resolveHomeDeviceDisconnected(home.deviceFilters.map((device) => ({
       deviceId: device.deviceId,
       sessionCount: device.sessionCount,
@@ -3355,18 +3364,19 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     deviceDisconnected: selectedDeviceDisconnected,
     deviceUnresponsive: homeDeviceRecovery && homeDeviceUnresponsive,
   });
-  const showConnectionRow = networkUnavailable || selectedDeviceDisconnected || resolveConnectionBannerVisibility({
+  const showConnectionRow = !networkUnavailable && (selectedDeviceDisconnected || resolveConnectionBannerVisibility({
     offline: status !== 'online',
     connecting: status === 'connecting',
     offlineLongEnough: true,
     hasError: !!connectionError,
     hasIssue: activeConnectionIssue !== null,
-    hasUnstableIssue: activeConnectionIssue?.kind === 'unstable',
+    hasUnstableIssue: false,
     deviceUnresponsive: homeDeviceUnresponsive,
-  });
+  }));
   const showConnectionNotice = useDelayedConnectionNotice(showConnectionRow);
-  const quietSyncing = !showConnectionRow && (refreshing || homeRecoveringDeviceIds.size > 0 || status === 'connecting');
-  const showHomeSyncAction = !networkUnavailable && resolveConnectionBannerSyncActionVisibility({
+  const quietSyncing = !networkUnavailable && !showConnectionRow
+    && (refreshing || homeRecoveringDeviceIds.size > 0 || status === 'connecting');
+  const showHomeSyncAction = !networkUnavailable && !selectedDeviceDisconnected && resolveConnectionBannerSyncActionVisibility({
     online: status === 'online',
     hasActiveIssue: activeConnectionIssue !== null,
     deviceUnresponsive: homeDeviceRecovery,
@@ -3374,12 +3384,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     // loadHome has no outer retry after its bounded REST retries are exhausted.
     requestErrorAutoRecovering: false,
   });
-  const showHomeRecoveryProgress = !networkUnavailable && (!activeConnectionIssue
-    || activeConnectionIssue.kind === 'unstable' || activeConnectionIssue.kind === 'replaced')
+  const showHomeRecoveryProgress = !networkUnavailable && !selectedDeviceDisconnected && !activeConnectionIssue
     && (status === 'connecting' || homeDeviceRecovery);
   const connectionTone = networkUnavailable || activeConnectionIssue
     ? 'off'
-    : homeDeviceRecovery ? 'busy' : selectedDeviceDisconnected ? 'off' : connectionError ? 'muted' : status === 'online' ? 'ready' : status === 'connecting' ? 'busy' : 'off';
+    : selectedDeviceDisconnected ? 'off' : homeDeviceRecovery ? 'busy' : connectionError ? 'muted' : status === 'online' ? 'ready' : status === 'connecting' ? 'busy' : 'off';
   const connectionTitle = healthCopy?.title ?? (homeDeviceRecovery ? t('deviceLink.recovery.syncing')
     : connectionError ? t('devices.list.syncFailed') : homeConnectionTitle(status, t));
   const connectionCopy = healthCopy?.hint ?? (homeDeviceRecovery ? t('deviceLink.recovery.syncingHint') : connectionError);
@@ -5078,6 +5087,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         collections={scopeCollections}
         disconnectedDeviceIds={disconnectedDeviceIds}
         filters={home.deviceFilters}
+        linkOnline={status === 'online'}
         onClose={() => setDeviceMenuOpen(false)}
         onClosed={handleDeviceMenuClosed}
         onManageDevices={() => {
@@ -5407,6 +5417,7 @@ function DeviceMenuModal({
   collections,
   disconnectedDeviceIds,
   filters,
+  linkOnline,
   onClose,
   onClosed,
   onManageDevices,
@@ -5418,6 +5429,7 @@ function DeviceMenuModal({
   collections: readonly RemoteHomeCollection[];
   disconnectedDeviceIds: ReadonlySet<string>;
   filters: readonly MobileHomeDeviceFilterItem[];
+  linkOnline: boolean;
   onClose(): void;
   /** 淡出动画完成、Modal 真正卸载后触发;父级用它把「打开第二个 Modal」延后到菜单卸载之后。 */
   onClosed?(): void;
@@ -5482,7 +5494,10 @@ function DeviceMenuModal({
               />
             ))}
             {deviceFilters.map((item) => {
-              const offline = Boolean(item.deviceId && (!item.available || disconnectedDeviceIds.has(item.deviceId)));
+              const offline = Boolean(item.deviceId && (
+                disconnectedDeviceIds.has(item.deviceId)
+                || (linkOnline && !item.available)
+              ));
               return (
                 <DeviceMenuItem
                   dimmed={!canBrowseMobileHomeDevice(item)}

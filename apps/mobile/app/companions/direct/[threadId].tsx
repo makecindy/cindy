@@ -61,7 +61,7 @@ export default function CompanionDirectMessages() {
   const { user } = useAuth();
   const userId = user?.id ?? '';
   const { subscribe, unsubscribe } = useDeviceLink();
-  const { value, error, online, refresh } = useRemoteCompanionQuery<BotDirectMessageThreadResult>(
+  const { value, error, online, hostOffline, refresh } = useRemoteCompanionQuery<BotDirectMessageThreadResult>(
     deviceId,
     'maker:bot-direct-message-thread:get',
     [threadId, botId],
@@ -104,11 +104,11 @@ export default function CompanionDirectMessages() {
       onBack={() => goBackGuarded(router)} />
     <ScrollView {...simpleScrollInsetProps} contentContainerStyle={styles.content} testID="companion.directThread"
       refreshControl={<RefreshControl refreshing={pulling} onRefresh={pullRefresh} tintColor={colors.textSecondary} />}>
-      {!online ? <Text style={styles.note}>{t('devices.resources.hostOffline')}</Text> : null}
+      {hostOffline ? <Text style={styles.note}>{t('devices.resources.hostOffline')}</Text> : null}
       {messages.map((message) => {
         const ownSide = message.senderBotId === botId;
         const sender = participant(message.senderBotId, message.senderBotName);
-        const avatar = <RemoteCompanionAvatar avatar={sender.avatar} deviceId={deviceId} name={sender.name} online={online} size={AVATAR_SIZE} framed />;
+        const avatar = <RemoteCompanionAvatar avatar={sender.avatar} deviceId={deviceId} name={sender.name} online={!hostOffline} size={AVATAR_SIZE} framed />;
         return <View key={message.id} style={[styles.row, ownSide ? styles.rowOwn : styles.rowPeer]} testID={`companion.directMessage.${ownSide ? 'own' : 'peer'}`}>
           {!ownSide ? avatar : null}
           <View style={[styles.column, ownSide ? styles.columnOwn : styles.columnPeer]}>
@@ -124,7 +124,7 @@ export default function CompanionDirectMessages() {
         <Text style={styles.limitText}>{t('devices.companions.directLimitReached')}</Text>
         <View style={styles.limitLine} />
       </View> : null}
-      {!thread && online && !failed ? <ActivityIndicator color={colors.textTertiary} /> : null}
+      {!thread && !hostOffline && !failed ? <ActivityIndicator color={colors.textTertiary} /> : null}
       {!thread && failed ? <Text style={[styles.note, styles.empty]}>{t(value?.ok === false ? 'devices.companions.directUnavailable' : 'devices.companions.actionFailed')}</Text> : null}
       {failed ? <MainWindowActionButton action={{ label: t('devices.resources.retry'), onPress: refresh }} /> : null}
     </ScrollView>

@@ -1125,7 +1125,11 @@ describe('group timeline', () => {
     h.insets = { top: 0, right: 59, bottom: 0, left: 0 };
     const geometry = { width: 1000, height: 800, insets: h.insets,
       regularWidth: true, regularHeight: true, barEdge: 'right' as const, regions: [], reservedRegionsSupported: false };
-    h.chat = { pending: [], ...h.chat, state: { kind: 'ready', group: group() }, online: content !== 'offline notice' };
+    h.chat = {
+      pending: [], ...h.chat, state: { kind: 'ready', group: group() },
+      online: content !== 'offline notice',
+      hostOffline: content === 'offline notice',
+    };
     const screen = () => act(async () => root.render(el(GeometryContext.Provider, { value: geometry },
       el(BotGroupChatScreen, { deviceId: 'mac', deviceName: 'Mac', groupId: 'g1' }))));
     await screen();
@@ -1138,7 +1142,7 @@ describe('group timeline', () => {
     await act(async () => header.nativeLayout!({ nativeEvent: { layout: { height } } }));
     expect(Number(byId('headerBlur')!.dataset.height)).toBe(height);
     expect(h.scroll.scrollIndicatorInsets.top).toBe(height);
-    if (content === 'offline notice') { h.chat.online = true; await screen(); }
+    if (content === 'offline notice') { h.chat.online = true; h.chat.hostOffline = false; await screen(); }
     else await act(async () => shareSelectionStore.exit());
     await act(async () => header.nativeLayout!({ nativeEvent: { layout: { height: CHAT_HEADER_MIN_HEIGHT } } }));
     expect(Number(byId('headerBlur')!.dataset.height)).toBe(CHAT_HEADER_MIN_HEIGHT);
@@ -3305,9 +3309,19 @@ describe('group settings', () => {
 });
 
 describe('offline computer', () => {
-  it('says the computer is offline instead of spinning, and disables actions on a loaded group', async () => {
+  it('says the computer is offline when confirmed offline, and stays optimistic for phone-side outages', async () => {
     vi.useFakeTimers();
-    h.chat = { pending: [], ...h.chat, online: false };
+    // Own-network outage / reconnecting: online=false but hostOffline=false stays optimistic.
+    h.chat = { pending: [], ...h.chat, online: false, hostOffline: false };
+    await render(null, 'loading');
+    expect(byId('botGroup.offline')).toBeNull();
+    expect(byId('spinner')).not.toBeNull();
+    await render();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(byId('botGroup.offlineNote')).toBeNull();
+
+    // Confirmed remote computer offline: shows offline state instead of spinning and surfaces the delayed banner.
+    h.chat = { pending: [], ...h.chat, online: false, hostOffline: true };
     await render(null, 'loading');
     expect(byId('botGroup.offline')?.textContent).toContain('devices.resources.hostOffline');
     expect(byId('spinner')).toBeNull();
@@ -3352,11 +3366,9 @@ describe('direct server group presentation', () => {
     expect(byId('botGroup.settings.delete')?.disabled).toBe(true);
     expect(byId('botGroup.settings.replyMode.mentioned')?.disabled).toBe(true);
   });
-  // Regression: server-backed groups keep canQueue=true even while merely viewing, so the top
-  // offline banner previously reused message.queue.waitingForNetwork ("Sends when you're back
-  // online") with no pending send. Unit via real BotGroupChatScreen; existing offline test only
-  // checked non-null banner presence for a computer-bridged group.
-  it('shows server connection copy in the top offline banner while keeping queue copy on pending rows', async () => {
+  // Direct server groups have no remote computer: phone/service drops stay optimistic
+  // without popping a top offline banner or labeling queued messages as waiting for network.
+  it('stays optimistic on direct server groups while keeping queued copy on pending rows', async () => {
     vi.useFakeTimers();
     const pendingRow = {
       accountId: 'acc',
@@ -3365,15 +3377,15 @@ describe('direct server group presentation', () => {
       state: 'queued' as const,
       chat: { roomId: 'g1', after: 2, input: { text: 'queued hi', mentions: [] } },
     };
-    h.chat = { pending: [], ...h.chat, server: true, online: false, canQueue: true };
+    h.chat = { pending: [], ...h.chat, server: true, online: false, hostOffline: false, canQueue: true };
     await render();
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
-    expect(byId('botGroup.offlineNote')?.textContent).toBe('groupChat.server.offline');
+    expect(byId('botGroup.offlineNote')).toBeNull();
     expect(h.row.editable).toBe(true);
     h.chat = { ...h.chat, pending: [pendingRow] };
     await render();
-    expect(byId('botGroup.offlineNote')?.textContent).toBe('groupChat.server.offline');
-    expect(byId('botGroup.pending.c1')?.textContent).toContain('message.queue.waitingForNetwork');
+    expect(byId('botGroup.offlineNote')).toBeNull();
+    expect(byId('botGroup.pending.c1')?.textContent).toContain('message.queue.queued');
     vi.useRealTimers();
   });
   // PR #7145 r4371434691: a pushed task leaves the group mounted. Unit,
