@@ -275,10 +275,10 @@ function readQuotaRouteChange(message: ChatMessage): QuotaRouteChange | null {
 
 function dispatchRepeatsRoute(dispatch: QuotaRouteChange, route: QuotaRouteChange): boolean {
   if (!dispatch.dispatchModelBoundary || route.modelOnly) return false;
-  const from = usageModelSelection(dispatch.from.model).id;
-  const to = usageModelSelection(dispatch.to.model).id;
+  const from = usageModelSelection(dispatch.from.model).routeId;
+  const to = usageModelSelection(dispatch.to.model).routeId;
   return Boolean(from && to && from !== to &&
-    from === usageModelSelection(route.from.model).id && to === usageModelSelection(route.to.model).id);
+    from === usageModelSelection(route.from.model).routeId && to === usageModelSelection(route.to.model).routeId);
 }
 
 function latestQuotaRouteChange(
@@ -306,7 +306,7 @@ function latestQuotaRouteChange(
   if (dispatchRepeatsRoute(saved, live) && !interveningSwitch) return live;
 
   const continuesRuntimeModel = saved.modelOnly && saved.from.model && runtime.to.model &&
-    usageModelSelection(saved.from.model).id === usageModelSelection(runtime.to.model).id;
+    usageModelSelection(saved.from.model).routeId === usageModelSelection(runtime.to.model).routeId;
   return saved.atMs > runtimeTime || (saved.atMs === runtimeTime && continuesRuntimeModel) ? saved : live;
 }
 
@@ -346,9 +346,8 @@ function savedDeviceName(deviceId: string, messages: readonly ChatMessage[]): st
   return undefined;
 }
 
-function quotaModelLabel(model: ReturnType<typeof usageModelSelection>, t: TFunction, name?: string | null): string {
-  const label = name?.trim() || model.label;
-  return model.discounted ? `${label} · ${t('settings.auxiliaryModels.budget')}` : label;
+function quotaModelLabel(label: string, discounted: boolean, t: TFunction): string {
+  return discounted ? `${label} · ${t('settings.auxiliaryModels.budget')}` : label;
 }
 
 export function buildQuotaSwitchNotice(input: QuotaProviderDirectory & {
@@ -369,11 +368,11 @@ export function buildQuotaSwitchNotice(input: QuotaProviderDirectory & {
   const toName = toProvider?.label;
   const fromSelection = usageModelSelection(from.model);
   const toSelection = usageModelSelection(to.model);
-  const fromModel = fromSelection.id ? quotaModelLabel(fromSelection, t) : null;
-  const toModel = toSelection.id ? quotaModelLabel(toSelection, t) : currentModelName;
+  const fromModel = fromSelection.routeId ? quotaModelLabel(fromSelection.routeLabel, fromSelection.discounted, t) : null;
+  const toModel = toSelection.routeId ? quotaModelLabel(toSelection.routeLabel, toSelection.discounted, t) : currentModelName;
   const providerChanged = fromProvider?.key !== toProvider?.key;
   const modelChanged = Boolean(fromModel && toModel &&
-    (toSelection.id ? fromSelection.id !== toSelection.id : fromModel !== toModel));
+    (toSelection.routeId ? fromSelection.routeId !== toSelection.routeId : fromModel !== toModel));
   const deviceChanged = (from.agentDeviceId ?? null) !== (to.agentDeviceId ?? null);
   if (!providerChanged && !modelChanged && !deviceChanged) return null;
 
@@ -457,8 +456,8 @@ function projectUsageBuckets(facts: readonly UsageFact[], scope: 'provider' | 'm
   // Every fact contributes exactly once, including additional costs and missing model IDs.
   for (const fact of facts) {
     const model = usageModelSelection(fact.model);
-    const modelKey = modelBucketKey(model.id);
-    const modelLabel = modelKey ? quotaModelLabel(model, t) : null;
+    const modelKey = modelBucketKey(model.usageId);
+    const modelLabel = modelKey ? quotaModelLabel(model.usageLabel, model.discounted, t) : null;
     const additional = fact.category === 'additional';
     const [key, label] = scope === 'provider'
       ? [fact.source.key, fact.source.label]
@@ -602,8 +601,9 @@ function selectUsageGroups(
     : undefined;
   const modelProviderMatches = !transitionProviderKey || providerDestinationMatches;
   const model = usageModelSelection(selected.modelId ?? selected.modelName ?? (modelProviderMatches ? transition?.to.model : null));
-  const modelKey = modelBucketKey(model.id);
-  const modelLabel = modelKey ? quotaModelLabel(model, t, selected.modelName) : null;
+  const modelKey = modelBucketKey(model.usageId);
+  const selectedLabel = model.routeId === model.usageId ? selected.modelName?.trim() : null;
+  const modelLabel = modelKey ? quotaModelLabel(selectedLabel || model.usageLabel, model.discounted, t) : null;
   const providerGroups = projectUsageBuckets(facts, 'provider', t);
   const comparedProviderKey = previousProviderKey ?? transitionProviderKey;
   const differentRecordedConnection = providerKey?.startsWith('p:id:') && [...providerGroups.keys()].some(
@@ -622,9 +622,9 @@ function selectUsageGroups(
   }
 
   if (!modelKey) return null;
-  const transitionModelKey = modelBucketKey(usageModelSelection(transition?.to.model).id);
+  const transitionModelKey = modelBucketKey(usageModelSelection(transition?.to.model).usageId);
   const previousModelKey = modelProviderMatches && modelKey === transitionModelKey
-    ? modelBucketKey(usageModelSelection(transition?.from.model).id)
+    ? modelBucketKey(usageModelSelection(transition?.from.model).usageId)
     : null;
   const comparedModelKey = previousModelKey ?? transitionModelKey;
   const modelChanged = modelProviderMatches && comparedModelKey && comparedModelKey !== modelKey;

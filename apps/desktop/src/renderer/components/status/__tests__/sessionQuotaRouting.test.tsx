@@ -772,12 +772,11 @@ describe('sessionQuotaRouting projections', () => {
     ]);
   });
 
-  it.each([
-    { selection: 'openai-codex/gpt-5.5', receipt: 'codex/gpt-5.5', base: 'gpt-5.5', label: 'GPT-5.5 · 折扣' },
-    { selection: 'anthropic/claude-opus-4-6[1m]', receipt: 'claude-opus-4-6[1m]', base: 'claude-opus-4-6', label: 'Opus 4.6[1m]' },
-  ])('preserves the selected model edition $selection through accounting and switch recovery', ({
-    selection, receipt, base, label,
-  }) => {
+  it('keeps the discount route separate while accepting both discount wire IDs', () => {
+    const selection = 'openai-codex/gpt-5.5';
+    const receipt = 'codex/gpt-5.5';
+    const base = 'gpt-5.5';
+    const label = 'GPT-5.5 · 折扣';
     const costDetails: UsageCostRow[] = [
       { category: 'conversation', providerId: 'xd', model: base, money: usd(5, 'actual-cost') },
       { category: 'conversation', providerId: 'xd', model: receipt, money: usd(0.25, 'actual-cost') },
@@ -811,6 +810,47 @@ describe('sessionQuotaRouting projections', () => {
       lastRouteChange: { ...lastRouteChange, from: { ...lastRouteChange.from, model: selection } },
       t: mockT,
     })).toBeNull();
+  });
+
+  it('matches a windowed selection to the base model on native receipts and keeps the window in the notice', () => {
+    const base = 'claude-opus-4-6';
+    const windowed = `${base}[1m]`;
+    const priorModel = 'claude-sonnet-4-6';
+    const providerId = 'anthropic';
+    const costDetails: UsageCostRow[] = [
+      { category: 'conversation', providerId, model: priorModel, money: usd(1) },
+      { category: 'conversation', providerId, model: base, money: usd(2) },
+    ];
+    const lastRouteChange = {
+      at: '2026-12-06T03:00:00Z', by: 'user' as const, reason: 'explicit',
+      from: { agentKind: 'claude-code', providerId, model: priorModel, agentDeviceId: null },
+      to: { agentKind: 'claude-code', providerId, model: windowed, agentDeviceId: null },
+    };
+    const input = {
+      costDetails, messages: costDetails.map(receiptMessage), lastRouteChange, currentProviderId: providerId,
+      currentModelId: windowed, currentModelName: 'Opus 4.6 (1M)', sessionUsage: taskOverview(usd(3)), t: mockT,
+    };
+    expect(buildProviderConsumptionSummary(input)?.segments).toMatchObject([
+      { role: 'current', scope: 'model', label: 'Opus 4.6', costText: '$2.00', tokensText: '1.0k', pending: false },
+      { role: 'previous', scope: 'model', label: 'Sonnet 4.6', costText: '$1.00' },
+    ]);
+    expect(buildQuotaSwitchNotice({ lastRouteChange, t: mockT })?.summary).toContain('Opus 4.6[1m]');
+
+    const mixedReceiptIds = [...costDetails, { ...costDetails[1], model: windowed }];
+    expect(buildProviderConsumptionSummary({
+      ...input, costDetails: mixedReceiptIds, messages: mixedReceiptIds.map(receiptMessage),
+      sessionUsage: taskOverview(usd(5)),
+    })?.segments).toMatchObject([
+      { role: 'current', label: 'Opus 4.6', costText: '$4.00', tokensText: '2.0k', pending: false },
+      { role: 'previous', label: 'Sonnet 4.6', costText: '$1.00' },
+    ]);
+    const windowOnly = mixedReceiptIds.slice(1);
+    const switchedWindow = { ...lastRouteChange, from: { ...lastRouteChange.from, model: base } };
+    expect(buildProviderConsumptionSummary({
+      ...input, lastRouteChange: switchedWindow, costDetails: windowOnly,
+      messages: windowOnly.map(receiptMessage), sessionUsage: taskOverview(usd(4)),
+    })).toBeNull();
+    expect(buildQuotaSwitchNotice({ lastRouteChange: switchedWindow, t: mockT })?.summary).toContain('Opus 4.6[1m]');
   });
 
   it('requires complete evidence before saying an unitemized current source has no usage', () => {

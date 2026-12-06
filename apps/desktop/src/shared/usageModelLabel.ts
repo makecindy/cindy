@@ -21,16 +21,19 @@ export function usageModelIdentity(raw: string): string {
   return canonicalModelId(localModelId(raw), 'aliases');
 }
 
-/** Identifies a billable model selection while accepting provider and wire aliases. */
+/** Routes retain the selected window, while native usage receipts use the base pricing model. */
 export function usageModelSelection(raw: string | null | undefined) {
   const id = localModelId(raw ?? '');
   const discounted = isCodexGatewayWireModel(id);
   const window = id.match(MODEL_CONTEXT_WINDOW_SUFFIX)?.[0] ?? '';
   const baseId = stripCodexGatewayWirePrefix(id).replace(MODEL_CONTEXT_WINDOW_SUFFIX, '');
-  const model = canonicalModelId(baseId, 'aliases') + window;
+  const model = canonicalModelId(baseId, 'aliases');
+  const usageId = discounted ? `codex/${model}` : model;
   return {
-    id: discounted ? `codex/${model}` : model,
-    label: formatCanonicalModel(model),
+    routeId: usageId + window,
+    routeLabel: formatCanonicalModel(model + window),
+    usageId,
+    usageLabel: formatCanonicalModel(model),
     discounted,
   };
 }
