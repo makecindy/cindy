@@ -6562,6 +6562,32 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
     expect(footer()!.textContent).not.toContain('newChat.modelSelector.source.connect');
   });
 
+  // 2026-12-06 用户反馈：远程控制时改那台电脑的供应商只能开远程桌面；底栏给直达那台远程设置的入口。
+  it.each([true, false])('远程控制:「管理供应商」打开那台电脑的远程设置,离线置灰(在线=%s)', (online) => {
+    remoteProvidersRef.providers = providersRef.providers;
+    linkedDevices.list = [{ deviceId: 'device-b', name: 'Studio Mac', online }];
+    onTestFinished(() => { remoteProvidersRef.providers = []; linkedDevices.list = null; });
+    const onManageDeviceProviders = vi.fn();
+    renderPanel({
+      deviceId: 'device-b',
+      onNavigateToProviders: vi.fn(),
+      quickConfig: { device: { deviceId: 'device-b', name: null }, onManageDeviceProviders },
+    });
+    const manage = footer()!.querySelector('[data-quick-config-manage-providers]') as HTMLButtonElement;
+    expect(manage.textContent).toContain('newChat.modelSelector.unified.manageDeviceProviders');
+    expect(manage.disabled).toBe(!online);
+    fireEvent.click(manage);
+    expect(onManageDeviceProviders.mock.calls).toEqual(online ? [['device-b']] : []);
+  });
+
+  it('不传 onManageDeviceProviders 时不显示「管理供应商」', () => {
+    remoteProvidersRef.providers = providersRef.providers;
+    linkedDevices.list = [{ deviceId: 'device-b', name: 'Studio Mac', online: true }];
+    onTestFinished(() => { remoteProvidersRef.providers = []; linkedDevices.list = null; });
+    renderPanel({ deviceId: 'device-b', quickConfig: { device: { deviceId: 'device-b', name: null } } });
+    expect(footer()!.querySelector('[data-quick-config-manage-providers]')).toBeNull();
+  });
+
   // 2026-11-30 实机核对：Agent 在自己另一台电脑上(不是远程控制)时，底栏左侧原来留空；和远程控制一样写那台的名字。
   it('names the other computer when the draft runs its agent there', async () => {
     remoteProvidersRef.providers = providersRef.providers.map((provider) => ({ ...provider as object, remoteInvocationEnabled: true }));

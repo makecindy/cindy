@@ -16725,6 +16725,8 @@
         "favoriteConfig": "Penyiapan tersimpan",
         "recommended": "Disarankan",
         "deviceCatalog": "Model di {{device}}",
+        "manageDeviceProviders": "Kelola penyedia",
+        "manageDeviceProvidersAria": "Kelola penyedia model di {{device}}",
         "recommendedConfig": "Penyiapan yang disarankan",
         "customized": "Disesuaikan",
         "reset": "Kembalikan ke yang disarankan",

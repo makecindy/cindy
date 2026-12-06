@@ -16663,6 +16663,8 @@
         "favoriteConfig": "收藏設定",
         "recommended": "推薦",
         "deviceCatalog": "這裡列的是「{{device}}」上的模型",
+        "manageDeviceProviders": "管理供應商",
+        "manageDeviceProvidersAria": "管理「{{device}}」的模型供應商",
         "recommendedConfig": "推薦設定",
         "customized": "已自訂",
         "reset": "恢復推薦",

@@ -16664,6 +16664,8 @@
         "favoriteConfig": "收藏配置",
         "recommended": "推荐",
         "deviceCatalog": "这里列的是「{{device}}」上的模型",
+        "manageDeviceProviders": "管理供应商",
+        "manageDeviceProvidersAria": "管理「{{device}}」的模型供应商",
         "recommendedConfig": "推荐配置",
         "customized": "已自定义",
         "reset": "恢复推荐",

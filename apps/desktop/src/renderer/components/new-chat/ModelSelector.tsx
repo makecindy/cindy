@@ -178,7 +178,7 @@ import {
 } from '@/lib/remoteProviderGroups';
 import { providerGroupDeviceCount, type ProviderGroupConfig } from '../../../shared/providerGroup';
 import { useLocalProviderGroups } from '@/features/provider-group/useLocalProviderGroups';
-import { isProviderAccessDeniedError, providerSharePickerState, readProviderShareGroupSize } from '@cindy/device-link';
+import { isProviderAccessDeniedError, isScopedPeer, providerSharePickerState, readProviderShareGroupSize } from '@cindy/device-link';
 import { SharedProviderGroupStatus } from '@/features/provider-share/SharedProviderGroupStatus';
 import { useProviderShareReceived } from '@/features/provider-share/providerShareStore';
 import { providerShareAgentDeviceId } from '@/features/provider-share/providerShareFormat';
@@ -1241,6 +1241,8 @@ export interface ModelSelectorContentBaseProps {
    */
   quickConfig?: {
     device?: { deviceId: string; name: string | null } | null;
+    /** 底栏写着另一台电脑时的「管理供应商」:经 Device Link 打开那台电脑的远程设置 → 模型供应商。 */
+    onManageDeviceProviders?: (deviceId: string) => void;
   };
   /**
    * 统一面板里被选中的**收藏锚点** uid(规格 §1.5:选中的是那一条收藏副本,不是模型本体)。
@@ -1590,12 +1592,19 @@ function ModelSelectorContentView({
         ? remoteAgent.deviceModelMemory?.(remoteBrowse.deviceId)
         : remoteAgent.localModelMemory;
   // 列表底部「配置模型」:本机目录照旧;分享来的供应商在本机设置里有详情页(provider-sharing.md §5.2),
-  // 带上分享直达那一条。被控电脑与自己其他电脑上的目录要到那台电脑上改,不显示。
+  // 带上分享直达那一条。被控电脑与自己其他电脑上的目录不给「配置模型」,改由底栏电脑名旁的
+  // 「管理供应商」经 Device Link 打开那台电脑的远程设置(不走远程桌面)。
   const browsingShareId =
     remoteAgent && !homeDeviceId ? providerShareIdOfAgentDeviceId(deviceId) : null;
   const showProvidersEntry = !!onNavigateToProviders && (!deviceId || browsingShareId !== null);
   const navigateToProviders = () =>
     onNavigateToProviders?.(browsingShareId ? { shareId: browsingShareId } : undefined);
+  const manageDeviceProviders = quickConfig?.onManageDeviceProviders;
+  // 远程设置只对同账号电脑开放:别的账号分享来的电脑、共享任务的电脑不给入口。
+  const remoteProvidersManage = (targetDeviceId: string) =>
+    manageDeviceProviders && !isScopedPeer(targetDeviceId) && !isProviderShareAgentDeviceId(targetDeviceId)
+      ? { manage: { disabled: interactionDisabled, onClick: () => manageDeviceProviders(targetDeviceId) } }
+      : {};
   // 列表样式试用开关(本机偏好):footer 的切换按钮 + 面板行样式共用。
   const [paneElement, setPaneElement] = useState<HTMLDivElement | null>(null);
   const [paneWidth, setPaneWidth] = useState<number | null>(null);
@@ -4561,8 +4570,14 @@ function ModelSelectorContentView({
               quickConfig: {
                 // 远程控制另一台电脑:左侧写那台的名字(那台的供应商要到那台上改,「配置模型」本来也不显示)。
                 // 正在看自己另一台电脑上的目录(Agent 在那台运行)时同样写那台的名字，不留空；分享来的供应商照旧给「配置模型」。
+                // 「管理供应商」经 Device Link 打开那台的远程设置(只给同账号电脑;分享与共享任务的电脑不给)。
                 leading: quickConfig.device && deviceId
-                  ? { kind: 'device' as const, deviceId: quickConfig.device.deviceId, name: quickConfig.device.name }
+                  ? {
+                      kind: 'device' as const,
+                      deviceId: quickConfig.device.deviceId,
+                      name: quickConfig.device.name,
+                      ...remoteProvidersManage(quickConfig.device.deviceId),
+                    }
                   : showProvidersEntry
                     ? { kind: 'connect' as const, disabled: interactionDisabled, onClick: navigateToProviders }
                     : remoteBrowse && !isProviderShareAgentDeviceId(remoteBrowse.deviceId)
@@ -4570,6 +4585,7 @@ function ModelSelectorContentView({
                           kind: 'device' as const,
                           deviceId: remoteBrowse.deviceId,
                           name: remoteAgentDevices?.find((device) => device.deviceId === remoteBrowse.deviceId)?.name ?? null,
+                          ...remoteProvidersManage(remoteBrowse.deviceId),
                         }
                       : null,
               },

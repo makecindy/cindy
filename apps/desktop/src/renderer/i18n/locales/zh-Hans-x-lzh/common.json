@@ -16663,6 +16663,8 @@
         "favoriteConfig": "珍藏之设",
         "recommended": "荐",
         "deviceCatalog": "此列「{{device}}」之模型",
+        "manageDeviceProviders": "理供方",
+        "manageDeviceProvidersAria": "理「{{device}}」之模型供方",
         "recommendedConfig": "所荐之设",
         "customized": "已自择",
         "reset": "复所荐",

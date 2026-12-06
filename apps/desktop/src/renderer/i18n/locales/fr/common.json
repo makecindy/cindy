@@ -16891,6 +16891,8 @@
         "favoriteConfig": "Configuration enregistrée",
         "recommended": "Recommandé",
         "deviceCatalog": "Modèles sur {{device}}",
+        "manageDeviceProviders": "Gérer les fournisseurs",
+        "manageDeviceProvidersAria": "Gérer les fournisseurs de modèles sur {{device}}",
         "recommendedConfig": "Configuration recommandée",
         "customized": "Personnalisé",
         "reset": "Réinitialiser",

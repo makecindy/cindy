@@ -16742,6 +16742,8 @@
         "favoriteConfig": "Gespeicherte Konfiguration",
         "recommended": "Empfohlen",
         "deviceCatalog": "Modelle auf {{device}}",
+        "manageDeviceProviders": "Anbieter verwalten",
+        "manageDeviceProvidersAria": "Modellanbieter auf {{device}} verwalten",
         "recommendedConfig": "Empfohlene Konfiguration",
         "customized": "Angepasst",
         "reset": "Auf Empfehlung zurücksetzen",

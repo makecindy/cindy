@@ -1,14 +1,22 @@
-import { Laptop, Plus } from 'lucide-react';
+import { Laptop, Plus, Settings2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { cn } from '@/lib/utils';
 
-/** 底栏左侧:本机目录 =「配置模型」入口;远程控制另一台电脑 = 那台电脑的名字(只读)。 */
+/**
+ * 底栏左侧:本机目录 =「配置模型」入口;远程控制另一台电脑 = 那台电脑的名字。
+ * `manage` 存在时右侧给「管理供应商」,经 Device Link 打开那台电脑的远程设置 → 模型供应商。
+ */
 export type UnifiedQuickConfigLeading =
   | { kind: 'connect'; disabled?: boolean; onClick: () => void }
-  | { kind: 'device'; deviceId: string; name: string | null };
+  | {
+      kind: 'device';
+      deviceId: string;
+      name: string | null;
+      manage?: { disabled?: boolean; onClick: () => void };
+    };
 
 /**
  * UnifiedQuickConfigFooter —— 对话入口的统一模型面板底栏。
@@ -48,17 +56,28 @@ export function UnifiedQuickConfigFooter({ leading }: { leading: UnifiedQuickCon
           <span className="truncate">{t('newChat.modelSelector.source.connect')}</span>
         </button>
       )}
-      {leading?.kind === 'device' && <DeviceLabel deviceId={leading.deviceId} name={leading.name} />}
+      {leading?.kind === 'device' && (
+        <DeviceLabel deviceId={leading.deviceId} name={leading.name} manage={leading.manage} />
+      )}
     </div>
   );
 }
 
 /**
  * 远程控制另一台电脑时,列表里是**那台电脑**的模型:底栏左侧写明是哪台,用户才不会把
- * 「那台没有这个供应商」误会成「我的供应商没了」。只读、不可点(那台的设置要到那台上改)。
+ * 「那台没有这个供应商」误会成「我的供应商没了」。电脑名本身只读;右侧「管理供应商」打开那台
+ * 电脑的远程设置(离线时置灰,远程设置连不上)。
  * 在线状态读共享的设备目录单例(机器切换器同一份,不额外发请求)。
  */
-function DeviceLabel({ deviceId, name: knownName }: { deviceId: string; name: string | null }) {
+function DeviceLabel({
+  deviceId,
+  name: knownName,
+  manage,
+}: {
+  deviceId: string;
+  name: string | null;
+  manage?: { disabled?: boolean; onClick: () => void };
+}) {
   const { t } = useTranslation();
   const devices = useDeviceLinkDeviceList();
   const device = devices?.find((candidate) => candidate.deviceId === deviceId);
@@ -67,6 +86,43 @@ function DeviceLabel({ deviceId, name: knownName }: { deviceId: string; name: st
   const offline = device ? !device.online : false;
   const hint = t('newChat.modelSelector.unified.deviceCatalog', { device: name });
   const offlineLabel = t('taskMove.offline');
+  return (
+    <>
+      <DeviceName hint={hint} name={name} offline={offline} offlineLabel={offlineLabel} />
+      {manage && (
+        <button
+          type="button"
+          data-quick-config-manage-providers
+          disabled={manage.disabled || offline}
+          onClick={manage.onClick}
+          aria-label={t('newChat.modelSelector.unified.manageDeviceProvidersAria', { device: name })}
+          className={cn(
+            '-mr-1.5 ml-auto flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2 text-13 font-medium text-[var(--text-secondary)]',
+            'transition-colors duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',
+            'hover:bg-[var(--model-item-hover)] hover:text-[var(--text-primary)]',
+            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+            'disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent',
+          )}
+        >
+          <Settings2 size={14} aria-hidden className="shrink-0" />
+          {t('newChat.modelSelector.unified.manageDeviceProviders')}
+        </button>
+      )}
+    </>
+  );
+}
+
+function DeviceName({
+  hint,
+  name,
+  offline,
+  offlineLabel,
+}: {
+  hint: string;
+  name: string;
+  offline: boolean;
+  offlineLabel: string;
+}) {
   return (
     <span
       data-quick-config-device

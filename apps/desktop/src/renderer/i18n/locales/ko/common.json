@@ -16664,6 +16664,8 @@
         "favoriteConfig": "저장된 설정",
         "recommended": "추천",
         "deviceCatalog": "{{device}}의 모델 목록입니다",
+        "manageDeviceProviders": "제공자 관리",
+        "manageDeviceProvidersAria": "{{device}}의 모델 제공자 관리",
         "recommendedConfig": "추천 설정",
         "customized": "사용자 지정됨",
         "reset": "추천으로 되돌리기",
