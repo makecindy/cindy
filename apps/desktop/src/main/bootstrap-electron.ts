@@ -531,6 +531,7 @@ import {
   createHostRelaunchActivityClientDelegate,
   registerHostDelegatedIpc,
   registerHostDelegatedSync,
+  forwardScheduleEvent,
   resolveHostDelegation,
   startHostEventBridge,
   type HostDelegationConfig,
@@ -1376,6 +1377,8 @@ import {
   type WindowsCloseBehavior,
 } from '../shared/windowBehavior.js';
 import { getDesktopCommandRegistry, registerBuiltinDesktopCommands } from './commands/index.js';
+import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands.js';
+import { registerClientDesktopCommands } from './commands/clientIpc.js';
 import { registerRemoteCmdIpc } from './commands/remoteCmdIpc.js';
 import { readDisplayLanguagePreference, registerDisplayLanguagePreference } from './display-language-preference.js';
 import { resolvePreferredSystemLocale, resolveSystemLocale } from '../shared/locale.js';
@@ -1655,6 +1658,7 @@ function installHostClientMode(): boolean {
   const installed = registerHostDelegatedIpc({ client: hostClient, ipcMain,
     forwardProjectWrite: (client, event, input) => forwardProjectWrite(client, event, input, projectWindowOwnerStamp),
     assertTrusted: assertTrustedAppRendererEvent,
+    readOwnerStamp: () => isAppSessionBoundaryPending() ? null : projectWindowOwnerStamp(),
     relaunchActivity: relaunchActivityPolicy,
     authorizePluginApproval: (event, channel, args) => {
       if (!isTrustedAppRendererEvent(event)) return false;
@@ -1887,6 +1891,19 @@ function installHostClientMode(): boolean {
       }
     },
     onInputProjection: (payload) => sendToAllWindows('maker:input:projection', payload),
+    onScheduleEvent: (event, ownerStamp) => {
+      // Compare against the Host's authoritative stamp (projectWindowOwnerStamp in
+      // client mode reads the delegated auth state), not this process's local
+      // generation: authManager bumps its own generation when the Host state
+      // arrives, so the two only agree by luck. A switch in progress drops first.
+      forwardScheduleEvent({
+        event,
+        ownerStamp,
+        boundaryPending: isAppSessionBoundaryPending(),
+        currentOwner: projectWindowOwnerStamp(),
+        send: payload => sendToAllWindows(MAKER_PUSH.SCHEDULE_EVENT, payload),
+      });
+    },
     onInteractionRequest: (payload) => sendToAllWindows('maker:interaction-request', payload),
     onInteractionDismissed: (payload) => sendToAllWindows('maker:interaction-dismissed', payload),
     onAuthChanged: (payload) => {
@@ -5394,6 +5411,7 @@ const createWindow = () => {
         ),
         ...(gpuFallback ? [createGpuFallbackArgument()] : []),
         ...cloudWindowArguments(),
+        ...(hostClientMode ? [HOST_CLIENT_MODE_ARGUMENT] : []),
       ],
       spellcheck: false,
       // 默认保留 Chromium 后台节流；只有 active turn 或 terminal grace 期间才由
@@ -6779,6 +6797,19 @@ const registerIpcHandlers = () => {
     }
     writeCodexServerCompaction(enabled as boolean | null);
     return codexCompactionWire();
+  });
+  // 个性化 → 上下文压缩「Codex 服务器压缩」开关的 AI 入口：同一 store、同一写法；账号归属由设置服务的 assertCurrent 把关。
+  registerRuntimeSettingsSection({
+    id: 'codex-compaction', title: 'Codex 服务器压缩',
+    description: 'Codex 引擎是否使用服务器端上下文压缩（默认开启）；关闭后改由本机压缩。全局设置，影响以后所有 Codex 任务。按型号的自动压缩阈值用 set_model_configuration。',
+    effective: 'next-turn',
+    schema: settingsSchema.strictObject({ enabled: settingsSchema.boolean().optional() }),
+    read: () => {
+      const state = readCodexCompactionState();
+      return { value: { enabled: state.value.serverEnabled !== false }, defaults: { enabled: true }, isCustomized: state.isCustomized };
+    },
+    update: (patch, guard) => { guard?.assertUnchanged(); writeCodexServerCompaction(patch.enabled as boolean); },
+    reset: guard => { guard?.assertUnchanged(); writeCodexServerCompaction(null); },
   });
 
   ipcMain.handle(MAKER_IPC_INVOKE.COMPACTION_GET_PCT, async (event) => {
@@ -8181,6 +8212,8 @@ const registerIpcHandlers = () => {
     // never register competing handlers.
     if (hostClientMode) {
       makerIpcsRegistered = true;
+      registerClientDesktopCommands(ipcMain, () =>
+        isAppSessionBoundaryPending() ? null : projectWindowOwnerStamp());
       // Computer Use settings manage this machine's CuaDriver, which keeps serving
       // Host-run agents through the window, so they stay window-local.
       try {

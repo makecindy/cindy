@@ -14,7 +14,7 @@
 | 规则 | 读取时机 | 判定 |
 | --- | --- | --- |
 | [Cindy Design System（不可约简视觉裁决）](../design-rules/DESIGN.md) | 新增或修改任何 Desktop/Mobile UI 组件、样式、布局、动效或文案之前 | 路径 |
-| [菜单栏与托盘的设备页及用量页](../design-rules/macos-menu-bar-quota.md) | 修改 macOS 菜单栏或 Windows 托盘额度面板的设备入口、设备列表、远程控制状态或用量页之前 | 路径 |
+| [菜单栏与托盘的设备页及用量页](../design-rules/macos-menu-bar-quota.md) | 修改 macOS 菜单栏或 Windows 托盘额度面板的额度页签、设备入口、设备列表、远程控制状态或用量页之前 | 路径 |
 | [ACP 插件执行引擎与插件模型不可约简契约](acp-plugin-harness.md) | 修改 `EngineKind` 分发、ACP 引擎、插件引擎准入/切换/收藏/账号池或插件路由模型之前 | 路径 |
 | [架构原则与不变量](architecture-invariants.md) | 修改主界面布局树、双启动器端口装配、Orca 注意力状态或回报派发、跨端 Inbox 分组或自定义 `React.memo` 比较器之前 | 路径 |
 | [cindy-updater 高风险模块（红线）](cindy-updater.md) | 修改自动更新服务或统一下载器传输/重试/超时逻辑之前 | 路径 |
@@ -53,7 +53,7 @@
 | [cindy-updater 高风险模块（红线）](cindy-updater.md) | `apps/desktop/cindy-updater/**`<br>`apps/desktop/src/main/downloader/**`<br>`apps/desktop/src/main/update*.ts` |
 | [凭证与本地存储安全（红线）](credentials-and-local-storage.md) | `apps/desktop/src/main/secrets/**`<br>`apps/desktop/src/main/**/*{C,c}redential*.ts`<br>`apps/desktop/src/main/{devKeychain,safeStorage,authManager}.ts`<br>`apps/mobile/src/auth/secureStorage.ts` |
 | [Desktop 数据库与 Migration 安全](database-and-migrations.md) | `apps/desktop/src/main/localDb/**`<br>`apps/desktop/drizzle/**`<br>`apps/desktop/drizzle.config.ts` |
-| [Desktop 开发与验证](desktop-development.md) | `scripts/restart-desktop-remote.mjs`<br>`scripts/desktop-dev-runner.mjs`<br>`apps/desktop/scripts/ui-page/**` |
+| [Desktop 开发与验证](desktop-development.md) | `scripts/restart-desktop-remote.mjs`<br>`scripts/desktop-dev-runner.mjs`<br>`scripts/dev-terminal.mjs`<br>`apps/desktop/scripts/ui-page/**` |
 | [开发工作流与文档治理](development-workflow.md) | `AGENTS.md`<br>`{apps,packages}/**/AGENTS.md`<br>`REVIEW.md`<br>`docs/dev-rules/**`<br>`scripts/rule-index.mjs` |
 | [Electron 进程边界与 Renderer 安全](electron-security-and-process-boundaries.md) | `apps/desktop/src/preload/**`<br>`apps/desktop/src/main/security/**`<br>`apps/desktop/src/main/webview-security.ts`<br>`apps/desktop/src/main/bootstrap-electron.ts`<br>`apps/desktop/src/main/secondary-windows.ts`<br>`apps/desktop/src/main/*-window/**`<br>`apps/desktop/src/main/**/window.ts`<br>`apps/desktop/src/main/**/*Ipc.ts`<br>`apps/desktop/src/main/maker-ipc/{register,channels}.ts` |
 | [开发环境与依赖准备](environment-setup.md) | `pnpm-workspace.yaml`<br>`.npmrc`<br>`.nvmrc`<br>`scripts/ensure-deps.mjs` |

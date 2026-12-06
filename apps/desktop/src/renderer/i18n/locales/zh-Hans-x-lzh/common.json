@@ -47,7 +47,10 @@
   },
   "providerAccountUsage": {
     "stepFunPlan": {
-      "allowance": "套额"
+      "allowance": "套额",
+      "resetsAt": "复期 {{at}}",
+      "expiresAt": "届期 {{at}}",
+      "expiresIn": "{{time}} 后逾期"
     },
     "bailian": {
       "dashboard": "启百炼用量页",
@@ -107,6 +110,9 @@
       "invalid-response": "供方回报之余资数据不可辨，请稍后再试。",
       "throttled": "余资方才已重察，请稍后再试。",
       "unknown": "Cindy 不能载供方余资，请稍后再试。"
+    },
+    "commandCode": {
+      "creditsLine": "余筹 {{remaining}} / {{total}}"
     },
     "mimo": {
       "usage": "察 MiMo Token Plan 耗用",
@@ -848,6 +854,10 @@
         "clear": "览全部",
         "only": "唯览 {{name}}"
       },
+      "col": {
+        "unitPrice": "综合单价/MTok",
+        "unitPriceTooltip": "唯计有估额之用量：估额 ÷ token（含缓存读写），以百万 token 计。缓存命中愈高，价常愈低。"
+      },
       "byParty": {
         "title": "以人",
         "col": {
@@ -1424,7 +1434,7 @@
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "此 SSH 差事暂不支持易 Harness。请择今 Harness 下之模型，或以所需 Harness 新立 SSH 差事。",
     "MODEL_SELECTION_UNAVAILABLE": "所择模型于此供方下已不可用。请于规制中察连接，或另择可用之模型。",
     "MODEL_CATALOG_UNCONFIRMED": "模型清单暂未能核实。已保留所选模型，可刷新清单后重试。",
-    "HARNESS_SWITCH_NOT_READY": "Harness 尚未易毕。请察错误详情，俟 Harness 就绪而后再试。",
+    "HARNESS_SWITCH_NOT_READY": "Harness 尚未易毕，请少顷再试。",
     "DEVICE_LINK_BUSY": "远程方忙，请稍后再试。",
     "INVALID_PARAMS": "参数无效，请察之而后再试。",
     "PRECONDITION_FAILED": "今之状态下不能行此操作，请稍后再试。",
@@ -1654,6 +1664,7 @@
     "routing": {
       "scopeMerged": "供方",
       "scopeRoutes": "智能路由",
+      "scopeAll": "諸模型",
       "left": "{{name}} 尚余 {{n}}%。",
       "unread": "{{name}} 余量未读。",
       "expiring_other": "{{count}} 份配额将复盈，可恣用之",
@@ -1665,6 +1676,25 @@
       "modelSource": "{{model}} · {{name}}",
       "unreadable": "未读",
       "a11y": "{{name}}，余 {{n}}%，{{detail}}"
+    },
+    "verdict": {
+      "none": "余量尽矣",
+      "unread": "余量未得读",
+      "empty": "尚无带余量之名籍",
+      "low": "{{n}} 名籍将见底",
+      "usedOne": "{{name}} 已尽",
+      "usedMany": "{{n}} 名籍已尽",
+      "fineOne": "{{name}} 余量尚裕",
+      "fineBoth": "两名籍余量皆裕",
+      "fineAll": "{{n}} 名籍余量皆裕",
+      "count": "名籍凡 {{n}}"
+    },
+    "pool": {
+      "lowAll": "皆将见底",
+      "low": "{{n}} 将见底",
+      "usedAll": "皆已尽",
+      "used": "{{n}} 已尽",
+      "nextReset": "最早重置"
     },
     "alert": {
       "none": "余量尽矣",
@@ -1680,6 +1710,7 @@
       "lastsDays": "约{{n}}日",
       "lastsDaysShort": "{{n}}日",
       "resetsIn": "{{duration}}后重置",
+      "expiresAt": "{{date}}期满",
       "credits": "credits"
     },
     "a11y": {
@@ -20260,6 +20291,16 @@
         "unresolvedLabel": "未决之 review 评论",
         "checks": "查验",
         "following": "正随之",
+        "comments": "评议",
+        "unresolvedCount": "{{count}} 未决",
+        "approvals": "审议",
+        "running": "行中",
+        "queued": "待行",
+        "review": {
+          "approved": "已允",
+          "changesRequested": "请改",
+          "reviewRequired": "待审"
+        },
         "checksTotal": "凡 {{count}} 项",
         "failed": "未成",
         "passed": "已过",
@@ -21336,6 +21377,7 @@
       "runDeleted": "行录已删",
       "restarted": "已再启",
       "runFailed": "行之未成：{{error}}",
+      "runOutcomeUnknown": "未知其果，请以行录为准",
       "actionFailed": "操作未成：{{error}}",
       "renameFailed": "易名未成：{{error}}",
       "deleteFailed": "删之未成：{{error}}",
@@ -25949,6 +25991,10 @@
       "deviceTitle": "智能路由 · {{device}}",
       "switched": "「{{name}}」已将此差事易为 {{model}}",
       "switchUnavailable": "「{{name}}」今无可供此差事之源，模型未易。",
+      "switchUnavailableWhy": "「{{name}}」今无可供此差事之源，模型未易。{{reasons}}。",
+      "skippedSource": "{{source}}：{{reason}}",
+      "switchFailedWhy": "未能改用「{{name}}」：{{reason}}",
+      "taskGone": "此任务不可寻，或已删，或已封存。",
       "selectedRouteUnavailable": "所择路由暂无可用之源，消息未发。",
       "chooseUnavailable": "「{{name}}」今无可用之源，未取之。",
       "mergedLabel_other": "{{name}} · 路（{{count}} 源）",

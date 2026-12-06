@@ -2,10 +2,12 @@
 
 import path from 'node:path';
 
+import { getActiveDataOwnerPushStamp } from '../appSessionState.js';
 import { getUserDataDir } from '../userDataPath.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import {
   configureWorktreeStorePorts,
+  normalizeWorktreeRegistry,
   type SafeDirectoryCleanupStoreBackend,
   type WorktreesStoreBackend,
 } from './worktreeStoreCore.js';
@@ -17,11 +19,16 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 /** Synchronous atomic JSON, matching the store API used by the registry locks. */
 class ProfileJsonStore {
-  constructor(private readonly file: string, private readonly clearInvalidConfig: boolean) {}
+  constructor(
+    private readonly file: string,
+    private readonly clearInvalidConfig: boolean,
+    private readonly options: { repairReads?: boolean } = {},
+  ) {}
 
   private read(): Record<string, unknown> {
-    // Also restores a .bak left by an interrupted Windows replacement.
-    const text = readAtomicFileSync(this.file);
+    // Writes repair a .bak left by an interrupted Windows replacement; read-only bindings
+    // read the backup in place and leave the profile exactly as they found it.
+    const text = readAtomicFileSync(this.file, { repair: this.options.repairReads !== false });
     if (text === null) return {};
     try {
       const value: unknown = JSON.parse(text);
@@ -91,7 +98,23 @@ function getCleanupStore(): SafeDirectoryCleanupStoreBackend {
   return cleanup;
 }
 
-configureWorktreeStorePorts({ getStore, getCleanupStore });
+configureWorktreeStorePorts({
+  getStore,
+  getCleanupStore,
+  getOwnerStamp: () => getActiveDataOwnerPushStamp(),
+});
+
+/**
+ * Read-only registry snapshot for the Host's browse channels.
+ *
+ * It never restores a \`.bak\`, never rewrites the registry and never creates a directory: a
+ * profile held by the Desktop (or one that crashed mid-replacement) is reported as it stands.
+ * Contents still come from the backup when the main file is missing, so the value is complete.
+ */
+export function readWorktreesForRead(profileDir: string): WorktreeMeta[] {
+  const reader = new JsonWorktreesStore(path.join(profileDir, 'worktrees.json'), false, { repairReads: false });
+  return Object.values(normalizeWorktreeRegistry(reader.get('worktrees', {})));
+}
 
 /** Existing Desktop test hook; production uses the profile-root JSON file. */
 export function _setStoreForTests(store: WorktreesStoreBackend | null): void {
@@ -100,6 +123,7 @@ export function _setStoreForTests(store: WorktreesStoreBackend | null): void {
 
 export {
   addPendingSafeDirectoryCleanups,
+  captureOwnerStamp,
   del,
   get,
   getAll,
