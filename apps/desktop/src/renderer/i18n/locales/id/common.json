@@ -17306,6 +17306,7 @@
         "dirty": "Ada perubahan baru yang belum di-commit. Tangani dulu sebelum memulihkan",
         "diverged": "Branch lokal dan remote punya pembaruan berbeda. Selesaikan perbedaannya dulu sebelum memindah",
         "missing": "Branch yang dipilih sudah tidak ada. Segarkan daftar",
+        "unsupportedGit": "Versi Git ini tidak mendukung penampilan daftar worktree. Perbarui Git ke versi 2.36 atau yang lebih baru.",
         "git": "Operasi tidak selesai. Periksa branch saat ini dan perubahan tersimpan, lalu coba lagi",
         "timeout": "Pemeriksaan status Git habis waktu. Repositori besar atau banyak perubahan belum di-commit bisa memakan waktu; bersihkan perubahan atau pakai worktree.",
         "savedMissing": "Perubahan tersimpan ini sudah tidak ada",

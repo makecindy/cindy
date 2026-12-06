@@ -15,9 +15,10 @@ import type {
   CheckoutReceipt,
 } from '../../shared/worktreeCheckout';
 
-function resolveCheckoutErrorCode(error: unknown): 'timeout' | 'changed' | 'git' {
+function resolveCheckoutErrorCode(error: unknown): 'timeout' | 'changed' | 'git' | 'unsupportedGit' {
   const ipc = extractIpcError(error);
   if (ipc?.code === 'DEVICE_LINK_TIMEOUT' || ipc?.message === 'checkout:timeout') return 'timeout';
+  if (ipc?.message === 'checkout:unsupportedGit') return 'unsupportedGit';
   if (ipc?.message === 'checkout:changed') return 'changed';
   return 'git';
 }

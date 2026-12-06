@@ -3,7 +3,7 @@ import { isIpcError } from '../../shared/ipc-errors';
 import { createLogger } from '../logger';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate';
 import { createCheckoutService, type CheckoutActivity } from './checkout';
-import { GitExecError } from './gitExec';
+import { GitExecError, isUnsupportedWorktreeListOption } from './gitExec';
 import type { CheckoutReply, CheckoutRequest, CheckoutResult } from '../../shared/worktreeCheckout';
 
 const log = createLogger('WorktreeCheckout');
@@ -107,6 +107,9 @@ export function createCheckoutHandler<Event>(deps: {
             command: error.args[0],
           });
           throwIpcError('INTERNAL', 'checkout:timeout');
+        }
+        if (error instanceof GitExecError && isUnsupportedWorktreeListOption(error)) {
+          throwIpcError('INTERNAL', 'checkout:unsupportedGit');
         }
         log.warn('[checkout] operation failed', {
           action: req.action,

@@ -17482,6 +17482,7 @@
         "dirty": "Hay nuevos cambios sin confirmar. Resuélvelos antes de restaurar.",
         "diverged": "Las ramas local y remota tienen cambios diferentes. Resuelve las diferencias antes de cambiar de rama.",
         "missing": "La rama seleccionada ya no existe. Actualiza la lista.",
+        "unsupportedGit": "Esta versión de Git no permite listar los worktrees. Actualiza Git a la versión 2.36 o posterior.",
         "git": "No se pudo completar la operación. Revisa la rama actual y los cambios guardados antes de reintentar",
         "timeout": "Se agotó el tiempo al comprobar el estado de Git. Los repositorios grandes o con muchos cambios sin confirmar pueden tardar demasiado; organiza los cambios o usa worktree.",
         "savedMissing": "Estos cambios guardados ya no están disponibles",

@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { readBranchSyncStatus, syncBranch } from './branchSync';
-import { GitExecError } from './gitExec';
+import { GitExecError, isUnsupportedWorktreeListOption } from './gitExec';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate';
 import {
   BRANCH_SYNC_ERROR_PREFIX,
@@ -39,12 +39,13 @@ export function branchSyncFailureMessage(error: unknown): string {
   let reason: BranchSyncFailureReason = 'git';
   if (error instanceof GitExecError) {
     if (error.timedOut) reason = 'timeout';
+    else if (isUnsupportedWorktreeListOption(error)) reason = 'unsupportedGit';
     else if (/auth|credential|permission denied|could not read Username/i.test(error.stderr))
       reason = 'auth';
     else if (/could not resolve|unable to access|connect|network/i.test(error.stderr))
       reason = 'network';
     else if (/couldn.t find remote ref/i.test(error.stderr)) reason = 'missing';
-    else if (/lock|expected/i.test(error.stderr)) reason = 'busy';
+    else if (/(?:cannot|unable to) lock\b|\.lock[\s'"]*:[ \t]*File exists/i.test(error.stderr)) reason = 'busy';
   }
   if (error instanceof Error && error.message === 'A branch update is already running')
     reason = 'busy';

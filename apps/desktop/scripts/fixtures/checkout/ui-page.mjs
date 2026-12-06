@@ -19,6 +19,7 @@ export default {
     ...Object.fromEntries(
       [
         'git',
+        'unsupportedGit',
         'changed',
         'missing',
         'dirty',

@@ -17321,6 +17321,7 @@
         "dirty": "There are new uncommitted changes. Handle them before restoring.",
         "diverged": "The local and remote branches have different updates. Resolve the differences before switching.",
         "missing": "The selected branch no longer exists. Refresh the list.",
+        "unsupportedGit": "This Git version does not support listing worktrees. Update Git to 2.36 or later.",
         "git": "Could not finish the operation. Check the current branch and saved changes before trying again",
         "timeout": "Checking Git status timed out. Large repositories or many uncommitted changes can take too long; clean up changes or use worktree.",
         "savedMissing": "These saved changes are no longer available",

@@ -17323,6 +17323,7 @@
         "dirty": "Es gibt neue, nicht committete Änderungen. Bearbeite sie vor der Wiederherstellung.",
         "diverged": "Der lokale und der entfernte Branch haben unterschiedliche Änderungen. Kläre diese Unterschiede vor dem Wechsel.",
         "missing": "Der ausgewählte Branch existiert nicht mehr. Aktualisiere die Liste.",
+        "unsupportedGit": "Diese Git-Version kann keine Worktrees auflisten. Aktualisiere Git auf Version 2.36 oder neuer.",
         "git": "Der Vorgang konnte nicht abgeschlossen werden. Prüfe den aktuellen Branch und gespeicherte Änderungen und versuche es erneut",
         "timeout": "Zeitüberschreitung beim Prüfen des Git-Status. Große Repositories oder viele nicht übernommene Änderungen können zu lange dauern. Bereinige die Änderungen oder verwende worktree.",
         "savedMissing": "Diese gespeicherten Änderungen sind nicht mehr verfügbar",

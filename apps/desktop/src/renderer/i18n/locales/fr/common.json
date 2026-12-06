@@ -17482,6 +17482,7 @@
         "dirty": "De nouvelles modifications non validées sont présentes. Traitez-les avant de restaurer.",
         "diverged": "Les branches locale et distante ont des modifications différentes. Résolvez ces différences avant de changer de branche.",
         "missing": "La branche choisie n’existe plus. Actualisez la liste.",
+        "unsupportedGit": "Cette version de Git ne permet pas de lister les worktrees. Mettez Git à jour vers la version 2.36 ou ultérieure.",
         "git": "Impossible de terminer. Vérifiez la branche actuelle et les modifications enregistrées avant de réessayer",
         "timeout": "Délai dépassé lors de la vérification de l’état Git. Les dépôts volumineux ou les nombreuses modifications non validées peuvent prendre trop de temps ; organisez-les ou utilisez worktree.",
         "savedMissing": "Ces modifications enregistrées ne sont plus disponibles",

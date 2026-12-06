@@ -17482,6 +17482,7 @@
         "dirty": "Há novas alterações por submeter. Trate-as antes de restaurar.",
         "diverged": "Os ramos local e remoto têm alterações diferentes. Resolva as diferenças antes de mudar de ramo.",
         "missing": "O ramo selecionado já não existe. Atualize a lista.",
+        "unsupportedGit": "Esta versão do Git não permite listar os worktrees. Atualize o Git para a versão 2.36 ou posterior.",
         "git": "Não foi possível concluir. Verifique o ramo atual e as alterações guardadas antes de tentar novamente",
         "timeout": "Tempo esgotado ao verificar o estado do Git. Repositórios grandes ou muitas alterações por confirmar podem demorar demasiado; organize as alterações ou use worktree.",
         "savedMissing": "Estas alterações guardadas já não estão disponíveis",
