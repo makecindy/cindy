@@ -13,6 +13,7 @@ import { REMOTE_SSH_RESULT_FIELDS, remoteSshIpcBindings, type RemoteSshDeps } fr
  */
 
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import { agentBinariesIpcBindings, type AgentBinariesIpcDeps } from './agent-binaries.js';
 import { MAKER_BINARY_VERSION_RESULT_FIELDS, makerBinaryVersionIpcBindings, type MakerBinaryVersionDeps } from './maker-binary-version.js';
 import { AGENT_RESOURCE_SETTINGS_RESULT_FIELDS, agentResourceSettingsIpcBindings, type AgentResourceSettingsIpcDeps } from './agent-resource-settings.js';
 import { CINDY_MEDIA_RESULT_FIELDS, cindyMediaIpcBindings, type CindyMediaDeps } from './cindy-media.js';
@@ -207,6 +208,7 @@ export function hostIpcResultFields(manifest: readonly HostFamilyAssembly[]): Ho
 export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = hostIpcResultFields(HOST_FAMILY_ASSEMBLY);
 
 export type HostIpcBindingsDeps =
+  & AgentBinariesIpcDeps
   & AgentResourceSettingsIpcDeps
   & BotDirectoryDeps
   & BotImSettingsDeps
@@ -256,6 +258,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'cloud-computer': cloudComputerIpcBindings(deps),
     'database-size-warning': databaseSizeWarningIpcBindings(deps),
     'git-worktree': gitWorktreeIpcBindings(deps),
+    'maker-agent-binaries': agentBinariesIpcBindings(deps),
     'maker-agent-resource-settings': agentResourceSettingsIpcBindings(deps),
     'maker-binary-version': makerBinaryVersionIpcBindings(deps),
     'maker-bot-group-outbox': makerBotGroupOutboxIpcBindings(deps),

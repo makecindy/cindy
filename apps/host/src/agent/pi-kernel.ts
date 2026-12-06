@@ -1,14 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import fsSync, { promises as fs } from 'node:fs';
 import path from 'node:path';
+import timers from 'node:timers/promises';
 import { extractToolArchive, MAX_ARCHIVE_BYTES } from '../../../desktop/src/main/managed-tools/archive.js';
 import { download, createDownloadProgressReporter } from '../../../desktop/src/main/downloader/service.js';
 import { atomicWriteFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.js';
 import { withSecurityBoundaryLock } from '../../../desktop/src/main/device-link/crossProcessLock.js';
 import { probeBinaryVersion } from '../../../desktop/src/main/agent-binaries/binary-version-probe.js';
-import { renameWithTransientRetry } from '../../../desktop/src/main/agent-binaries/pi-publish-rename.js';
+import { publishRenameRetryDelay } from '../../../desktop/src/main/agent-binaries/pi-publish-rename.js';
 import { PiKernelError, VERSION } from '../../../desktop/src/main/agent-binaries/pi-kernel-selection.js';
-import { PiKernelManagerCore, type PiKernelManagerDeps, type PiKernelRelease } from '../../../desktop/src/main/agent-binaries/pi-kernel-manager-core.js';
+import { PiKernelManagerCore, type PiKernelManagerDeps, type PiKernelRelease, type PiKernelStagedInstall } from '../../../desktop/src/main/agent-binaries/pi-kernel-manager-core.js';
 import type { PiKernelSource, PiKernelState } from '../../../desktop/src/shared/piKernel.js';
 import { readAuthEndpoints } from '../auth/endpoints.mjs';
 import { resolveHostRegion } from '../profile-path.mjs';
@@ -53,6 +54,13 @@ function parseOfficialRelease(value: unknown, base: string): HostRelease {
 
 async function fetchJson(url: string, signal: AbortSignal): Promise<unknown> { const response = await hostOutbound.outboundFetch(url, { signal, redirect: 'error', headers: { Accept: 'application/json' } }); if (!response.ok) throw new Error(`Pi release lookup failed (${response.status})`); return response.json(); }
 
+/**
+ * Download, unpack, probe and mark a release inside a staging directory beside the install root
+ * (outside every scan of `<root>/<version>-*`), then hand back a synchronous `publish`. Nothing
+ * here is visible to a selector: the manager runs its final admission, `publish` (one rename that
+ * makes the verified directory appear whole) and the selection write in one synchronous step, and
+ * `discard` removes whatever was not published.
+ */
 async function installHostPiBinaryRelease(
   root: string, release: HostRelease,
   { platform, probe }: { platform: NodeJS.Platform; probe: typeof probeBinaryVersion },
@@ -64,6 +72,9 @@ async function installHostPiBinaryRelease(
   const stage = await fs.mkdtemp(path.join(path.dirname(root), '.pi-update-'));
   const destination = path.join(root, `${release.version}-${randomUUID()}`);
   let published = false;
+  const discard = async () => {
+    await fs.rm(stage, { recursive: true, force: true });
+  };
   try {
     const archive = path.join(stage, `release.${release.format}`);
     const unpacked = path.join(stage, 'unpacked');
@@ -99,16 +110,40 @@ async function installHostPiBinaryRelease(
       ? path.join(unpacked, 'pi') : unpacked;
     const binary = path.join(distribution, release.executable);
     if (platform !== 'win32') await fs.chmod(binary, 0o755);
-    await renameWithTransientRetry(distribution, destination, { platform, signal });
-    const finalBinary = path.join(destination, release.executable);
-    if (await probe(finalBinary, signal) !== release.version) throw new Error('Installed Pi version verification failed');
-    await fs.writeFile(path.join(destination, '.verified'), release.sha256, { mode: 0o600 });
-    published = true;
-    onPhase?.('activate');
-    return { binaryPath: finalBinary, version: release.version };
-  } finally {
-    await fs.rm(stage, { recursive: true, force: true });
-    if (!published) await fs.rm(destination, { recursive: true, force: true });
+    // Probe where it was unpacked: the version authority is the executable itself.
+    if (await probe(binary, signal) !== release.version) throw new Error('Installed Pi version verification failed');
+    // The marker travels with the directory, so the publish rename shows it verified or not at all.
+    await fs.writeFile(path.join(distribution, '.verified'), release.sha256, { mode: 0o600 });
+    signal.throwIfAborted();
+    return {
+      binaryPath: path.join(destination, release.executable),
+      version: release.version,
+      publish: async step => {
+        for (let attempt = 0; ; attempt += 1) {
+          try {
+            // `step` is synchronous: the manager's admission, this rename and its selection write.
+            step(() => { fsSync.renameSync(distribution, destination); published = true; });
+            return;
+          } catch (error) {
+            if (published) {
+              // The selection write failed after the rename: hide the directory again at once.
+              fsSync.rmSync(path.join(destination, '.verified'), { force: true });
+              fsSync.rmSync(destination, { recursive: true, force: true });
+              published = false;
+              throw error;
+            }
+            const delay = publishRenameRetryDelay(platform, attempt, error);
+            if (delay === null) throw error;
+            // The next attempt runs the whole step again, admission included.
+            await timers.setTimeout(delay, undefined, { signal });
+          }
+        }
+      },
+      discard,
+    } satisfies PiKernelStagedInstall;
+  } catch (error) {
+    await discard();
+    throw error;
   }
 }
 

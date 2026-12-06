@@ -467,6 +467,13 @@ const STUB_BINDINGS_DEPS = {
     isOwnerCurrent: () => true,
     isOwnerBoundaryPending: () => false,
   },
+  agentBinaries: {
+    piKernel: () => ({ state: async () => ({}), check: async () => ({}), install: async () => ({}) }),
+    isOwnerCurrent: () => true,
+    isOwnerBoundaryPending: () => false,
+    assertWritable: () => {},
+    profileHoldGeneration: () => 0,
+  },
 };
 
 // The registry families are served from two places while main.ts wiring moves into

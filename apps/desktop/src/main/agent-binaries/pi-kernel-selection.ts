@@ -13,7 +13,11 @@ import { readAtomicFileSync } from '../utils/atomicWriteFile.js';
 export const VERSION = /^\d+\.\d+\.\d+$/;
 export interface Selection { schema: 1; source: PiKernelSource; version: string; directory: string }
 export class PiKernelError extends Error {
-  constructor(readonly reason: 'busy' | 'version-changed' | 'install-failed' | 'selection-invalid') {
+  /**
+   * `not-newer`: an upstream update older than the version the next start runs (a native update got there first).
+   * `version-unknown`: an upstream update while the version the next start runs cannot be read; refused.
+   */
+  constructor(readonly reason: 'busy' | 'version-changed' | 'not-newer' | 'version-unknown' | 'install-failed' | 'selection-invalid') {
     super(reason);
   }
 }
@@ -21,8 +25,9 @@ export class PiKernelError extends Error {
 function selectionFile(root: string): string { return path.join(root, 'selected.json'); }
 
 /** The saved selection, null when there is none; a malformed one is `selection-invalid`. */
-export function readPiKernelSelection(root: string): Selection | null {
-  const raw = readAtomicFileSync(selectionFile(root));
+export function readPiKernelSelection(root: string, { repair = true }: { repair?: boolean } = {}): Selection | null {
+  // `repair: false` reads a `.bak` left by an interrupted Windows swap without renaming it.
+  const raw = readAtomicFileSync(selectionFile(root), { repair });
   if (raw === null) return null;
   try {
     const s = JSON.parse(raw) as Selection;
@@ -38,8 +43,10 @@ export async function resolveSelectedPiBinary(
   root: string,
   probe: (binary: string, signal?: AbortSignal) => Promise<string | null>,
   signal?: AbortSignal,
+  options?: { repair?: boolean; selection?: Selection | null },
 ): Promise<string | null> {
-  const selection = readPiKernelSelection(root);
+  // `selection`: one read the caller already made, so a single state read sees a single selection.
+  const selection = options && 'selection' in options ? options.selection ?? null : readPiKernelSelection(root, options);
   if (!selection) return null;
   const directory = path.join(root, selection.directory);
   const executable = process.platform === 'win32' ? 'pi.exe' : 'pi';

@@ -3383,7 +3383,13 @@
         "busy": "別の Pi 更新が進行中です。",
         "installFailed": "Pi のインストールに失敗しました。以前のバージョンを引き続き使用します。ネットワークとディスクの空き容量を確認し、再試行してください。",
         "openFailed": "リリースノートを開けませんでした。",
-        "restartRequired": "Pi {{version}} をインストールしました。Cindy を再起動すると使用できます。"
+        "restartRequired": "Pi {{version}} をインストールしました。Cindy を再起動すると使用できます。",
+        "verifying": "結果を確認中…",
+        "selectedRestart": "{{version}} を選択済み。Cindy の再起動後に有効",
+        "notApplied": "Pi {{version}} はインストールされませんでした。以前のバージョンを引き続き使用します。再試行できます。",
+        "notNewer": "この Pi バージョン以降をすでに使用しています。",
+        "versionUnknown": "現在の Pi のバージョンを確認できませんでした。しばらくしてからもう一度お試しください。",
+        "selectionInvalid": "選択したバージョンを利用できません。復旧するにはバージョンをインストールしてください。"
       },
       "autoUpdateWindowLabel": "自動更新の時間帯",
       "autoUpdateWindowDescription": "指定時間帯内で、コンピュータがアイドルかつ実行中のタスクがない場合のみ自動で再起動して更新します。",
