@@ -1,4 +1,4 @@
-import { app } from 'electron';
+import { app, type Display } from 'electron';
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -48,6 +48,32 @@ export function isLinuxX11SnapshotSupported(
   if (platform !== 'linux') return false;
   if (isWaylandDesktop(platform, env)) return false;
   return LOCAL_X11_DISPLAY_RE.test(env.DISPLAY ?? '');
+}
+
+/** Linux X11 根窗口像素与 Electron DIP 的映射 (单一缩放 + 全部显示器的左上角)。 */
+export interface X11CoordinateMapping {
+  scale: number;
+  x: number;
+  y: number;
+}
+
+/**
+ * Electron 的 screenToDipPoint / dipToScreenPoint 只在 Windows 上存在。X11 上 Electron 把
+ * 根窗口像素按统一缩放折算成 DIP: 根像素 = (DIP − 全部显示器左上角) × scaleFactor
+ * (与 remote-desktop/linuxInput.ts 的 x11InputGeometry 一致)。各显示器缩放不一致时无法
+ * 无歧义换算, 返回 null, 退回各自安全的降级路径, 而不是用错坐标。
+ */
+export function x11CoordinateMapping(
+  displays: readonly Pick<Display, 'scaleFactor' | 'bounds'>[],
+): X11CoordinateMapping | null {
+  const scale = displays[0]?.scaleFactor;
+  if (scale === undefined || !Number.isFinite(scale) || scale <= 0) return null;
+  if (displays.some((display) => display.scaleFactor !== scale)) return null;
+  return {
+    scale,
+    x: Math.min(...displays.map(({ bounds }) => bounds.x)),
+    y: Math.min(...displays.map(({ bounds }) => bounds.y)),
+  };
 }
 
 function snapshotBinaryName(platform: string = process.platform): string {

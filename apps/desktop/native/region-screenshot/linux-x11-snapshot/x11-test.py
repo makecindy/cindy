@@ -125,7 +125,26 @@ def load_x11():
     lib.XChangeWindowAttributes.argtypes = [
         ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.POINTER(XSetWindowAttributes),
     ]
+    lib.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    lib.XKeysymToKeycode.restype = ctypes.c_ubyte
     return lib
+
+
+def load_xtst():
+    lib = ctypes.CDLL("libXtst.so.6")
+    lib.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+    lib.XTestFakeKeyEvent.restype = ctypes.c_int
+    return lib
+
+
+def read_exact(stream, n):
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = stream.read(n - len(buf))
+        if not chunk:
+            raise AssertionError(f"EOF after {len(buf)}/{n} bytes")
+        buf.extend(chunk)
+    return bytes(buf)
 
 
 def set_ulong_prop(lib, dpy, win, prop, ptype, values):
@@ -189,6 +208,10 @@ def main():
     assert dpy, f"could not open DISPLAY={os.environ.get('DISPLAY')}"
     screen = lib.XDefaultScreen(dpy)
     root = lib.XRootWindow(dpy, screen)
+    lib.XDisplayWidth.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    lib.XDisplayWidth.restype = ctypes.c_int
+    # Out-of-bounds checks must hold for any Xvfb screen size.
+    root_width = lib.XDisplayWidth(dpy, screen)
 
     a_stacking = lib.XInternAtom(dpy, b"_NET_CLIENT_LIST_STACKING", 0)
     a_wm_pid = lib.XInternAtom(dpy, b"_NET_WM_PID", 0)
@@ -205,8 +228,8 @@ def main():
     # - hidden_win: [700, 10, 990, 300], _NET_WM_STATE_HIDDEN (must be excluded; placed
     #   outside back_win because bare Xvfb has no WM to unmap hidden windows)
     # - dock_win: [0, 0, 1280, 32], _NET_WM_WINDOW_TYPE_DOCK (must be excluded)
-    back_win = lib.XCreateSimpleWindow(dpy, root, 50, 50, 500, 400, 0, 0, 0)
-    front_win = lib.XCreateSimpleWindow(dpy, root, 200, 150, 300, 200, 0, 0, 0)
+    back_win = lib.XCreateSimpleWindow(dpy, root, 50, 50, 500, 400, 0, 0, 0x112233)
+    front_win = lib.XCreateSimpleWindow(dpy, root, 200, 150, 300, 200, 0, 0, 0x336699)
     overlay_win = lib.XCreateSimpleWindow(dpy, root, 0, 0, 1280, 800, 0, 0, 0)
     hidden_win = lib.XCreateSimpleWindow(dpy, root, 700, 10, 290, 290, 0, 0, 0)
     dock_win = lib.XCreateSimpleWindow(dpy, root, 0, 0, 1280, 32, 0, 0, 0)
@@ -392,6 +415,7 @@ def main():
         finally:
             for w in (ssd_client2, ssd_frame2, ssd_client, ssd_frame, behind_ssd):
                 lib.XDestroyWindow(dpy, w)
+            set_ulong_prop(lib, dpy, root, a_stacking, XA_WINDOW, [back_win, hidden_win, dock_win, front_win])
             lib.XSync(dpy, 0)
 
         # 10. Review (#14401): an excluded overlay is skipped at its own level. Its
@@ -421,6 +445,7 @@ def main():
         finally:
             for w in (framed_overlay, overlay_frame, framed_under, shared_overlay, shared_client, shared):
                 lib.XDestroyWindow(dpy, w)
+            set_ulong_prop(lib, dpy, root, a_stacking, XA_WINDOW, [back_win, hidden_win, dock_win, front_win])
             lib.XSync(dpy, 0)
 
         # 11. Review (#14401): two SSD clients inside one virtual root keep their own
@@ -451,9 +476,64 @@ def main():
         finally:
             for w in (vclient_b, vframe_b, vclient_a, vframe_a, vroot):
                 lib.XDestroyWindow(dpy, w)
+            set_ulong_prop(lib, dpy, root, a_stacking, XA_WINDOW, [back_win, hidden_win, dock_win, front_win])
             lib.XSync(dpy, 0)
 
-        print("x11-test: ok (windows, window-at, scroll-target, XTest scroll + dock/popup occlusion + SSD frame + overlay exclusion + virtual root frames)")
+        # 12. Test `keys` op live with XTest key hold/release (allowlist + modifier-first + no non-allowlisted leak).
+        xtst = load_xtst()
+        r30 = send_req(proc, {"id": 30, "op": "keys"})
+        assert r30 == {"id": 30, "keys": []}, r30
+
+        kc_ctrl = lib.XKeysymToKeycode(dpy, 0xffe3)   # XK_Control_L
+        kc_a = lib.XKeysymToKeycode(dpy, 0x0061)      # XK_a
+        kc_slash = lib.XKeysymToKeycode(dpy, 0x002f)  # XK_slash (non-allowlisted)
+        assert kc_ctrl and kc_a, f"missing keycodes ctrl={kc_ctrl} a={kc_a}"
+        try:
+            xtst.XTestFakeKeyEvent(dpy, kc_ctrl, 1, 0)
+            xtst.XTestFakeKeyEvent(dpy, kc_a, 1, 0)
+            if kc_slash:
+                xtst.XTestFakeKeyEvent(dpy, kc_slash, 1, 0)
+            lib.XSync(dpy, 0)
+            r31 = send_req(proc, {"id": 31, "op": "keys"})
+            assert r31 == {"id": 31, "keys": ["Ctrl", "A"]}, f"unexpected keys while held: {r31}"
+        finally:
+            if kc_slash:
+                xtst.XTestFakeKeyEvent(dpy, kc_slash, 0, 0)
+            xtst.XTestFakeKeyEvent(dpy, kc_a, 0, 0)
+            xtst.XTestFakeKeyEvent(dpy, kc_ctrl, 0, 0)
+            lib.XSync(dpy, 0)
+        r32 = send_req(proc, {"id": 32, "op": "keys"})
+        assert r32 == {"id": 32, "keys": []}, f"expected empty keys after release: {r32}"
+
+        # 13. Test `frame` op live: exact BGRA pixels from front_win (0x336699 -> BGRA 99,66,33,ff),
+        #     proportional downscaling, out-of-bounds fail-closed, and post-binary JSON framing sync.
+        r33 = send_req(proc, {
+            "id": 33, "op": "frame", "x": 220, "y": 170, "width": 20, "height": 10,
+            "edge": 1920, "encoding": "bgra",
+        })
+        assert r33 == {"id": 33, "width": 20, "height": 10, "encoding": "bgra", "byteLength": 800}, r33
+        pixels33 = read_exact(proc.stdout, 800)
+        assert pixels33[:4] == b"\x99\x66\x33\xff", f"unexpected first pixel: {pixels33[:4].hex()}"
+        assert pixels33[-4:] == b"\x99\x66\x33\xff", f"unexpected last pixel: {pixels33[-4:].hex()}"
+
+        r34 = send_req(proc, {
+            "id": 34, "op": "frame", "x": 220, "y": 170, "width": 64, "height": 32,
+            "edge": 32, "encoding": "bgra",
+        })
+        assert r34 == {"id": 34, "width": 32, "height": 16, "encoding": "bgra", "byteLength": 2048}, r34
+        pixels34 = read_exact(proc.stdout, 2048)
+        assert pixels34[:4] == b"\x99\x66\x33\xff", f"unexpected scaled pixel: {pixels34[:4].hex()}"
+
+        r35 = send_req(proc, {
+            "id": 35, "op": "frame", "x": root_width - 10, "y": 0, "width": 50, "height": 50,
+            "edge": 1920, "encoding": "bgra",
+        })
+        assert r35 == {"id": 35, "error": "capture-unavailable"}, r35
+
+        r36 = send_req(proc, {"id": 36, "op": "windows"})
+        assert r36["id"] == 36 and isinstance(r36.get("windows"), list), r36
+
+        print("x11-test: ok (windows, window-at, scroll-target, XTest scroll + dock/popup occlusion + SSD frame + overlay exclusion + virtual root frames + keys + BGRA frame)")
         return 0
     finally:
         proc.stdin.close()

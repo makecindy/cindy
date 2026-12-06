@@ -1,5 +1,5 @@
 import { desktopCapturer, nativeImage, screen, type Display } from 'electron';
-import type { SnapshotHelper } from './snapshotHost';
+import { isLinuxX11SnapshotSupported, x11CoordinateMapping, type SnapshotHelper } from './snapshotHost';
 import { NativeDesktopCapture } from '../remote-desktop/nativeCapture';
 import { regionSelectionToImageCrop, type RegionRect, type RegionScreenshotBitmap } from '../../shared/regionScreenshot';
 import type { RegionCaptureMode } from '../../shared/regionCapture';
@@ -98,13 +98,53 @@ export async function captureScreenshotDisplays(
   return { captures, backend, fallbackReason: reason };
 }
 
+function toPhysicalRegionRect(display: Display, selection: RegionRect): RegionRect | null {
+  const globalRect = {
+    ...selection,
+    x: selection.x + display.bounds.x,
+    y: selection.y + display.bounds.y,
+  };
+  if (process.platform === 'win32') {
+    return screen.dipToScreenRect(null, globalRect);
+  }
+  if (process.platform === 'linux') {
+    if (selection.width <= 0 || selection.height <= 0) return null;
+    const x11 = x11CoordinateMapping(screen.getAllDisplays());
+    if (!x11 || display.scaleFactor !== x11.scale) return null;
+    const x = Math.round((globalRect.x - x11.x) * x11.scale);
+    const y = Math.round((globalRect.y - x11.y) * x11.scale);
+    const right = Math.round((globalRect.x + globalRect.width - x11.x) * x11.scale);
+    const bottom = Math.round((globalRect.y + globalRect.height - x11.y) * x11.scale);
+    if (
+      !Number.isFinite(x) ||
+      !Number.isFinite(y) ||
+      !Number.isFinite(right) ||
+      !Number.isFinite(bottom) ||
+      x < 0 ||
+      y < 0
+    ) {
+      return null;
+    }
+    return {
+      x,
+      y,
+      width: Math.max(1, right - x),
+      height: Math.max(1, bottom - y),
+    };
+  }
+  return null;
+}
+
 /** Main crops before crossing IPC. No whole-display pixels reach the live panel. */
 export async function captureLiveRegion(display: Display, selection: RegionRect, mode: RegionCaptureMode, helper?: SnapshotHelper): Promise<RegionScreenshotBitmap> {
-  if (process.platform === 'win32' && helper) {
-    const rect = screen.dipToScreenRect(null, { ...selection, x: selection.x + display.bounds.x, y: selection.y + display.bounds.y });
-    const image = await helper.capture(rect, mode === 'scroll' ? 32768 : mode === 'gif' ? 960 : 1920);
+  if ((process.platform === 'win32' || isLinuxX11SnapshotSupported()) && helper) {
+    const rect = toPhysicalRegionRect(display, selection);
+    const image = rect
+      ? await helper.capture(rect, mode === 'scroll' ? 32768 : mode === 'gif' ? 960 : 1920)
+      : null;
     if (image) return image;
-    // The optional helper may have exited after an accessibility query timed out.
+    // The optional helper may have exited after an accessibility query timed out,
+    // or mixed X11 display scaling could not map root pixels unambiguously.
     // Keep capture usable through the bounded, user-session Electron path below.
   }
   const sources = await enumerateDesktopSources(() => desktopCapturer.getSources({
@@ -139,6 +179,14 @@ export class RegionVideoCapture {
       const result = await captureLiveRegion(display, selection, mode, this.helper);
       if (generation !== this.generation) throw new Error('Region capture unavailable');
       return result;
+    }
+    if (isLinuxX11SnapshotSupported()) {
+      const rect = toPhysicalRegionRect(display, selection);
+      if (rect) {
+        const nativeFrame = await this.helper.capture(rect, edge);
+        if (generation !== this.generation) throw new Error('Region capture unavailable');
+        if (nativeFrame) return nativeFrame;
+      }
     }
     if (!this.native) {
       this.native = new NativeDesktopCapture({ encodeOnRequest: true });

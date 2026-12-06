@@ -267,6 +267,30 @@ describe('snapshot helper failure isolation', () => {
       });
       linuxChild.stdout.write(JSON.stringify({ id: 3, ok: true }) + '\n');
       await expect(scrollPromise).resolves.toBe(true);
+
+      const keysPromise = linuxHelper.keys();
+      expect(JSON.parse(linuxChild.stdin.read().toString())).toMatchObject({ op: 'keys' });
+      linuxChild.stdout.write(JSON.stringify({ id: 4, keys: ['Ctrl', 'Shift', 'A'] }) + '\n');
+      await expect(keysPromise).resolves.toEqual(['Ctrl', 'Shift', 'A']);
+
+      const framePromise = linuxHelper.capture({ x: 20, y: 40, width: 2, height: 2 }, 960);
+      expect(JSON.parse(linuxChild.stdin.read().toString())).toMatchObject({
+        op: 'frame',
+        x: 20,
+        y: 40,
+        width: 2,
+        height: 2,
+        edge: 960,
+        encoding: 'bgra',
+      });
+      const pixels = Buffer.from([0x99, 0x66, 0x33, 0xff, 0x99, 0x66, 0x33, 0xff, 0x99, 0x66, 0x33, 0xff, 0x99, 0x66, 0x33, 0xff]);
+      linuxChild.stdout.write(
+        Buffer.concat([
+          Buffer.from(JSON.stringify({ id: 5, width: 2, height: 2, encoding: 'bgra', byteLength: 16 }) + '\n'),
+          pixels,
+        ]),
+      );
+      await expect(framePromise).resolves.toEqual({ width: 2, height: 2, data: new Uint8Array(pixels) });
     } finally {
       linuxHelper.dispose();
     }
