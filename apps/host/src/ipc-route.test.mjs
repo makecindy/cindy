@@ -387,6 +387,7 @@ const STUB_BINDINGS_DEPS = {
   getBuiltinApiKeyPresence: () => undefined,
   builtinApiKeyWrites: {},
   taskProjections: {},
+  ownerLocations: { profileDir: os.tmpdir(), homeDir: os.tmpdir(), appDataDir: os.tmpdir(), getAccountUser: () => null },
   getBotModelChain: () => { throw new Error('bot model chain store is not available in this stub'); },
   getImProjectionPorts: async () => ({ providers: [] }),
   prepareImDefaultSettingsChange: async () => {},

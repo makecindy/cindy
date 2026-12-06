@@ -130,6 +130,7 @@ import {
   type MakerUsageDeps,
 } from './maker-usage.js';
 
+import { OWNER_LOCATION_RESULT_FIELDS, ownerLocationIpcBindings, type OwnerLocationReadsDeps } from './owner-location-reads.js';
 import { SKILLHUB_RESULT_FIELDS, skillhubIpcBindings, type SkillhubIpcDeps } from './skillhub.js';
 import { SUBSCRIPTION_POOL_QUOTA_RESULT_FIELDS, subscriptionPoolQuotaIpcBindings, type SubscriptionPoolQuotaIpcDeps } from './subscription-pool-quota.js';
 
@@ -182,6 +183,7 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...MAKER_TASK_PROJECTIONS_RESULT_FIELDS,
   ...MAKER_SUBSCRIPTION_ACCOUNTS_RESULT_FIELDS,
   ...MAKER_USAGE_RESULT_FIELDS,
+  ...OWNER_LOCATION_RESULT_FIELDS,
   ...PLUGIN_AUTHOR_RESULT_FIELDS,
   ...PLUGIN_MARKET_RESULT_FIELDS,
   ...PROVIDER_CATALOG_RESULT_FIELDS,
@@ -220,6 +222,7 @@ export type HostIpcBindingsDeps =
   & MakerTaskProjectionsDeps
   & MakerSubscriptionAccountsDeps
   & MakerUsageDeps
+  & OwnerLocationReadsDeps
   & PluginAuthorIpcDeps
   & PluginMarketIpcDeps
   & ProviderCatalogIpcDeps
@@ -261,6 +264,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'maker-subscription-pool': subscriptionPoolQuotaIpcBindings(deps),
     'maker-task-projections': makerTaskProjectionsIpcBindings(deps),
     'maker-usage': makerUsageIpcBindings(deps),
+    'owner-location-reads': ownerLocationIpcBindings(deps),
     'plugin-author': pluginAuthorIpcBindings(deps),
     'plugin-market': pluginMarketIpcBindings(deps),
     'provider-catalog': providerCatalogIpcBindings(deps),

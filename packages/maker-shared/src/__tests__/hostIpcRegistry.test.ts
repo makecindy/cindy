@@ -28,9 +28,11 @@ import {
  * editing this table. Keys stay sorted (checked below).
  */
 const LOCKED_FINGERPRINTS: Record<string, string> = {
+  'buddy-workspace:get': '2d656cd76d9e5263',
   'builtin-api-key-has': '41e8bf32d9992e99',
   'builtin-api-key-remove': '223cf9082558a0b3',
   'builtin-api-key-store': '8557de7372c6ba68',
+  'create-project-from-task:prepare': 'cac2af7b7d92f9dc',
   'database-size-warning:get-settings': 'd8cd1e0bdb6fb8f4',
   'database-size-warning:get-status': 'e0c6c82236a92e97',
   'database-size-warning:measure': 'c9bd9ed1d781ef24',
@@ -40,6 +42,7 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'device-link:cloud-computer-list': 'be604065cd19ee93',
   'device-link:cloud-computer-power': 'd5d8355bd2498ef2',
   'device-link:cloud-computer-reconnect': 'f84d762562fdcf2d',
+  'dialogue-workspace:get': 'ddf62b6cb56a1dd3',
   'git-context:find-linked-worktree': 'eb2fe855a52a63ae',
   'git-context:get': '7201582040c55a24',
   'git-context:get-for-session': '6defe11d04770846',
@@ -197,6 +200,8 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'plugin-author:update-plugin': '7cb7254ae4289f13',
   'plugin-market:author-usage': '3f86b60f29787b93',
   'plugin-market:git-preflight': 'c4c81c4f8dc6106e',
+  'profile:get-state': 'fd41b87b871e1277',
+  'projects-root:get': '5f883946962d2788',
   'skillhub:cancel-install': '65f66f1507878b01',
   'skillhub:cancel-publish': 'cb66850c46ba510c',
   'skillhub:compare-published': '3cfe0733cb3dc4f3',
@@ -240,6 +245,7 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'skillhub:update-published': 'd2ae7acc511d4285',
   'skillhub:validate-frontmatter': '235ac056b3d8e509',
   'skillhub:write-file': 'bfb3922aae6bfb9e',
+  'task-export-directory:get': 'c5e49ef3ec2e7292',
   'worktree:branch-sync-status': '79d9ae541aff9460',
   'worktree:cleanup-candidates': 'bc4f06b973701cd1',
   'worktree:detect-cwd': '6ff1f227a7c47ac5',
