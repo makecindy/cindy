@@ -166,7 +166,7 @@ export function readOnlyGitExec(
 /** Names of configured filter drivers that define one of `kinds` (e.g. `clean|process`). */
 async function configuredFilterDrivers(cwd: string, budget: ReadOnlyGitBudget, kinds: string): Promise<Set<string>> {
   const names = await configOrAbsent(
-    ['config', '--name-only', '-z', '--get-regexp', `^filter\\..+\\.(${kinds})$`],
+    ['config', '--name-only', '-z', '--get-regexp', `^filter\\..*\\.(${kinds})$`],
     cwd,
     readOnlyGitOptions(budget),
   );
@@ -226,7 +226,7 @@ export async function readOnlyStatusArgs(cwd: string, budget: ReadOnlyGitBudget)
  */
 export async function assertMergeTreeRunsNoProgram(cwd: string, budget: ReadOnlyGitBudget): Promise<void> {
   const drivers = await configOrAbsent(
-    ['config', '--name-only', '-z', '--get-regexp', '^merge\\..+\\.driver$'],
+    ['config', '--name-only', '-z', '--get-regexp', '^merge\\..*\\.driver$'],
     cwd,
     readOnlyGitOptions(budget),
   );

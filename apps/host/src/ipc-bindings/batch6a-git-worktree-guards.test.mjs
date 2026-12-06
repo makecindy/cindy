@@ -299,7 +299,8 @@ test('host Git reads never modify the repository or the profile', { timeout: 30_
   assert.deepEqual(harness.logs.filter(event => event.outcome === 'result_mismatch'), []);
 });
 
-test('the dirty-state read never runs a clean filter that writes into the repository', { timeout: 30_000 }, async context => {
+// An empty driver name (`[filter ""]` selected by `filter=`) is valid Git config and runs too.
+for (const driver of ['probe', '']) test(`the dirty-state read never runs a clean filter that writes into the repository (driver ${JSON.stringify(driver)})`, { timeout: 30_000 }, async context => {
   const harness = await hostHarness(context, 'cindy-git-filter-');
   const repo = path.join(harness.root, 'repo');
   fs.mkdirSync(repo);
@@ -308,9 +309,9 @@ test('the dirty-state read never runs a clean filter that writes into the reposi
   git('config', 'user.email', 'fixture@example.invalid');
   git('config', 'user.name', 'Fixture');
   // Like Git LFS, the clean filter stores the content in the repository and outputs a pointer.
-  git('config', 'filter.probe.clean', 'git hash-object -w --stdin');
-  git('config', 'filter.probe.required', 'true');
-  fs.writeFileSync(path.join(repo, '.gitattributes'), '*.bin filter=probe\n');
+  git('config', `filter.${driver}.clean`, 'git hash-object -w --stdin');
+  git('config', `filter.${driver}.required`, 'true');
+  fs.writeFileSync(path.join(repo, '.gitattributes'), `*.bin filter=${driver}\n`);
   const tracked = path.join(repo, 'data.bin');
   fs.writeFileSync(tracked, 'one\n');
   git('add', '.gitattributes', 'data.bin');
