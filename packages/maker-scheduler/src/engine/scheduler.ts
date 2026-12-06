@@ -3789,7 +3789,7 @@ export class Scheduler extends EventEmitter {
     if ((patch as Partial<Schedule>).source === 'bot') throw new Error('invalid schedule source');
     // 生命周期代次必须在**发起**这次编辑时取，且必须早于本函数里的任何 await
     // （含拆除阶段的 abortInflightAndWait / releaseResidentExecutorQuiet）：等待期间
-    // 宿主可能 stop() 换代（切账号 / 重启），那时取到的已经是新主人的代次，这一段
+    // 宿主可能 stop() 换代（切账号 / 重启），那时取到的已经是换代后的代次，这一段
     // 续体会通过代次校验，回表并拉起一个没人再扫的执行体。（codex r20 P1；与过期
     // 写入「Codex P1 on #11577」、resume「r17 P1」同一把尺子。）
     // 递归重试轮继承外层发起时的代次（originGeneration），否则重试轮自己「发起」于
