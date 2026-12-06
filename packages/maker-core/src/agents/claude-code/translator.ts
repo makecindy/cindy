@@ -2579,9 +2579,23 @@ function handleResult(
   // ingestApiCallUsage 累进 currentTurn。若此时当成全 0, "消耗了 token 但 result 没带 usage"
   // 的正常轮会被误判成空响应 terminal error(Codex P2)。tracker.getTurnUsage() 在 endTurn
   // 之前读到的正是本轮 streamed 累计;真正的空网关响应该累计也为 0, 不影响判定。
+  // 本轮是否以安全拒答收尾的唯一判定，下方正文兜底、空响应、静默停止、泄漏标记、拒答收口和
+  // done 正文都复用它：
+  // - result 带拒答停止原因，或主链报告了拒答停止 → 拒答；
+  // - API 错误信封里的拒答只是暂存证据（其后正常 assistant 消息会清掉它）。失败 result 由下方
+  //   is_error 分支解释；非失败 result 只有带回新正文（非空、不是信封原文、本身也不是供应商
+  //   拦截文案）才算 SDK 重试已恢复，否则仍按拒答停止。
+  const rawResultText = typeof msg.result === 'string' ? msg.result.trim() : '';
+  const provisionalRefusal =
+    ctx.turn.pendingApiError?.safetyRefusal === true ? ctx.turn.pendingApiError : null;
+  const recoveredFromProvisionalRefusal =
+    rawResultText.length > 0 &&
+    redactSensitiveText(rawResultText) !== provisionalRefusal?.message.trim() &&
+    !isProviderSafetyRefusalError(rawResultText);
   const isRefusalStop =
     isSafetyRefusalStopReason(msg.stop_reason) ||
-    ctx.turn.pendingRefusal != null;
+    ctx.turn.pendingRefusal != null ||
+    (!msg.is_error && provisionalRefusal != null && !recoveredFromProvisionalRefusal);
   const emitted = ctx.turn.uiEmittedText;
   const full = !msg.is_error && !isRefusalStop && typeof msg.result === 'string'
     ? stripInternalWebCitations(msg.result)

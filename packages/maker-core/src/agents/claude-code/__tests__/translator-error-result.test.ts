@@ -1030,6 +1030,9 @@ describe('Claude Code translator is_error result guard', () => {
     { outcome: 'fails', isError: true, stopReason: 'end_turn', result: 'API request failed', refusal: true },
     { outcome: 'succeeds', isError: false, stopReason: 'end_turn', result: 'Recovered after retry.', refusal: false },
     { outcome: 'explicitly refuses', isError: false, stopReason: 'refusal', result: 'Blocked response text', refusal: true },
+    { outcome: 'returns no output', isError: false, stopReason: 'end_turn', result: '', refusal: true },
+    { outcome: 'repeats the error envelope', isError: false, stopReason: 'end_turn', result: 'Blocked', refusal: true },
+    { outcome: 'returns a provider refusal', isError: false, stopReason: 'end_turn', result: 'This request was flagged for possible cybersecurity risk.', refusal: true },
   ])('settles a provisional refusal when the SDK reports that the turn $outcome', async ({ isError, stopReason, result, refusal }) => {
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = createCtx(new UsageTracker(), 'anthropic');
