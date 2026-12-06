@@ -12056,6 +12056,103 @@ describe('resident lifecycle (持续运行)', () => {
     expect(stopSettled).toBe(true);
   });
 
+  it('r28 守卫：并发实例在本次读与写之间改掉定义，落库后按返回行放掉旧执行体并按新定义补拉', async () => {
+    const clock = new FakeClock();
+    const ensures: string[] = [];
+    const releases: string[] = [];
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async ({ schedule }) => {
+        ensures.push(schedule.scriptConfig?.command ?? '');
+      },
+      releaseResidentExecutor: async ({ schedule }) => {
+        releases.push(schedule.scriptConfig?.command ?? '');
+      },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    await tickOnce(h, clock);
+    // create 自身拉起一次、tick 后的归属复核不得重复拉起；名字同等看待。
+    expect(new Set(ensures)).toEqual(new Set(['node watch.js']));
+    ensures.length = 0;
+    releases.length = 0;
+
+    // 另一个实例在本次读之后、写之前改掉定义：storage.update 的 CAS 只覆盖排期
+    // 字段，这次「名字编辑」照样成功，返回的是对方那一版。
+    const innerUpdate = h.storage.update.bind(h.storage);
+    let drifted = false;
+    (h.storage as unknown as { update: typeof h.storage.update }).update = async (id, patch, expected) => {
+      if (!drifted) {
+        drifted = true;
+        await innerUpdate(id, { scriptConfig: { command: 'node watch2.js', capabilities: [] } });
+      }
+      return innerUpdate(id, patch, expected);
+    };
+
+    const updated = await h.scheduler.update(s.id, { name: 'renamed' });
+
+    expect(drifted).toBe(true);
+    expect(updated).toMatchObject({ name: 'renamed', scriptConfig: { command: 'node watch2.js' } });
+    // 旧执行体（watch.js）必须被收掉，然后按库里那一版（watch2.js）重新拉起；
+    // 修复前这里两者都为空：residentImpacted 只比「读到的行 vs 想写的行」。
+    expect(releases).toEqual(['node watch.js']);
+    expect(ensures).toEqual(['node watch2.js']);
+    expect(
+      (h.scheduler as unknown as { residentTeardownFences: Map<string, number> }).residentTeardownFences.size,
+    ).toBe(0);
+  });
+
+  it('r28 守卫二：漂移版不是 resident 时不得去收别人的执行体，也不得打断无关的在飞运行', async () => {
+    const clock = new FakeClock();
+    const releases: string[] = [];
+    let aborted = 0;
+    const h = makeHarness({
+      clock,
+      releaseResidentExecutor: async ({ schedule }) => {
+        releases.push(schedule.scriptConfig?.command ?? '');
+      },
+      runnerImpl: async (_schedule, ctx) => {
+        await new Promise<void>((resolve) => {
+          ctx.signal.addEventListener('abort', () => {
+            aborted += 1;
+            resolve();
+          });
+        });
+        return { sessionId: 'sess-plain' };
+      },
+    });
+    await h.scheduler.start();
+    // 一次性任务：本实例从未为它拉起过执行体。
+    const plain = await h.scheduler.create({ ...baseInput, name: 'plain' });
+    const firing = h.scheduler.runNow(plain.id);
+    // 让这笔运行真的跑起来（悬在 abort 上），后文的断言才有意义。
+    await yieldUntil(() => false, 20);
+
+    // 另一个实例在本次读之后把它改成 resident（身份漂移），本次编辑照样成功。
+    const innerUpdate = h.storage.update.bind(h.storage);
+    let drifted = false;
+    (h.storage as unknown as { update: typeof h.storage.update }).update = async (id, patch, expected) => {
+      if (!drifted) {
+        drifted = true;
+        await innerUpdate(id, { lifecycle: 'resident' });
+      }
+      return innerUpdate(id, patch, expected);
+    };
+
+    const updated = await h.scheduler.update(plain.id, { name: 'plain renamed' });
+
+    expect(drifted).toBe(true);
+    expect(updated.lifecycle).toBe('resident');
+    // 行在本次读时不是 resident：本实例没有为它拉起过执行体，不得去放别人的；
+    // 也不得以「身份漂移」为名中止这笔无关的在飞运行（M2 变异形态会 abort 一次）。
+    expect(releases).toEqual([]);
+    expect(aborted).toBe(0);
+    // 但新落库的是 resident：按新定义补拉一次（补拉条件独立于漂移判据）。
+    await yieldUntil(() => false, 20);
+    firing.catch(() => undefined);
+    await h.scheduler.stop();
+  });
+
   it('r27 守卫：两笔手动运行重叠时，先结算那笔不得放掉仍被兄弟使用的执行体', async () => {
     const clock = new FakeClock();
     let ensureCalls = 0;

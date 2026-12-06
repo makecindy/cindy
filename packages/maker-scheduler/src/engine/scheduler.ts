@@ -4136,6 +4136,11 @@ export class Scheduler extends EventEmitter {
       await this.releaseResidentExecutorQuiet(existing);
     }
     let updated: Schedule | null | undefined;
+    // 落库后复核出的「并发定义漂移」（review r28 Codex P2）：写入成功但返回行的
+    // 执行体身份已经不等于本次读到的行——这只能来自别的实例在本次读与写之间改掉
+    // 了定义（我们的 patch 若有意改定义，residentImpacted 已为 true）。漂移同样要
+    // 走拆除收口，所以它和 residentImpacted 一起并入下面两处判断。
+    let residentDrifted = false;
     try {
       try {
         updated = await this.storage.update(id, updates, existing);
@@ -4175,6 +4180,27 @@ export class Scheduler extends EventEmitter {
       // 落库成功但已换代：行留在库里，由下一段生命周期启动时的读恢复；本段不得
       // 回表、不得拉起（codex r18 P1）。
       if (this.outlivedSchedulerGeneration(generation, 'update', id)) return updated;
+      // 落库后按**返回行**复核执行体身份（review r28 Codex P2）：storage.update 的
+      // CAS 只覆盖排期字段，lifecycle / residentConfig / scriptConfig 不在其中——另一个
+      // 实例可能在本次读与写之间改掉持续运行定义，本次元数据编辑照样成功并返回对方
+      // 那一版。只比「读到的行 vs 想写的行」看不见这种漂移：residentImpacted 保持
+      // false，于是既不放掉也不按新定义补拉，执行体留在旧配置上，而库里已是新定义。
+      // 行在本次读之前就是 resident 才有本实例的执行体要收，所以判据挂在
+      // existing.lifecycle 上；「本次才变成 resident」由下方补拉条件
+      // (existing.lifecycle !== 'resident') 覆盖，不重复收一次不存在的执行体。
+      residentDrifted =
+        !residentImpacted &&
+        existing.lifecycle === 'resident' &&
+        !residentExecutorIdentityEquals(existing, updated);
+      if (residentDrifted) {
+        // 与落库前拆除同一把尺子，只是顺序相反：行已按新定义落库，此刻要收的是
+        // 旧执行体。摘表与栅栏同上——收回期间不得被 tick 用旧快照认领。
+        this.activeSchedules.delete(id);
+        this.enterResidentTeardownFence(id);
+        this.abortResidentEnsure(id);
+        await this.abortInflightAndWait(id, new Set());
+        await this.releaseResidentExecutorQuiet(existing);
+      }
       this.refreshAutomaticDispatchSchedules(updated);
       if (updated.status === 'active') {
         this.activeSchedules.set(id, this.keepInvalidScheduleQuarantined(updated, now));
@@ -4195,7 +4221,8 @@ export class Scheduler extends EventEmitter {
     if (
       updated.status === 'active' && updated.lifecycle === 'resident' &&
       this.canManageAutomaticSchedule?.(updated) !== false &&
-      (residentImpacted || internal?.residentReleased || existing.lifecycle !== 'resident' || existing.status !== 'active')
+      (residentImpacted || residentDrifted || internal?.residentReleased ||
+        existing.lifecycle !== 'resident' || existing.status !== 'active')
     ) {
       // 启用/恢复/配置变更后按新配置拉起（spec「修改与配置变更」「生命周期」）；
       // 未触及这些的普通编辑不重新拉起，避免重启抖动；非归属实例不拉起
