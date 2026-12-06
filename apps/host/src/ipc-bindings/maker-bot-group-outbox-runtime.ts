@@ -45,6 +45,7 @@ export function createHostBotGroupOutboxRuntime(deps: HostBotGroupOutboxRuntimeD
   dispose(): void;
 } {
   const senders = new Map<string, HostOutboxSender>();
+  const delivery = new AbortController();
   const passive = new HostOutboxSender();
   const revoke = (id: string, sender: HostOutboxSender) => {
     senders.delete(id);
@@ -118,7 +119,7 @@ export function createHostBotGroupOutboxRuntime(deps: HostBotGroupOutboxRuntimeD
         return storage.send(senderFor(ctx, 'send'), input, execution, {
           send: (saved, authority) => deps.groupEntry()?.sendOutboxMessage(saved, authority)
             ?? Promise.resolve({ ok: false, errorCode: 'HOST_NOT_READY', message: 'Host group service unavailable' }),
-        }, ctx.signal);
+        }, ctx.signal, delivery.signal);
       },
     },
     async recoverReceipts() {
@@ -126,6 +127,7 @@ export function createHostBotGroupOutboxRuntime(deps: HostBotGroupOutboxRuntimeD
       try { await storage.recoverReceipts(); } catch { /* Retry on release or the next writable command. */ }
     },
     dispose() {
+      delivery.abort();
       offOwner();
       for (const sender of senders.values()) sender.dispose();
       senders.clear();

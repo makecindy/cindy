@@ -83,7 +83,8 @@ async function until(predicate, label) {
   throw new Error(`Did not observe ${label}`);
 }
 
-async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, startupLosses, extraRooms = 0, loopback = false } = {}) {
+async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, startupLosses, extraRooms = 0,
+  loopback = false, roomKind = 'group', upload } = {}) {
   const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-g2-host-'));
   const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
   delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
@@ -96,7 +97,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   const database = createDbClientForHandle({ db: db.db, drizzle: db.drizzle, dispose: async () => db.db.close() });
   setCurrentDbClient(database, ownerId);
   setSessionOpeningModelAdmission(async body => ({ model: 'stored-model', agentKind: 'cc', providerId: 'xd', ...body }));
-  const scope = { id: randomUUID(), kind: 'group', name: 'Design review', state: 'joined', response_mode: 'mentioned',
+  const scope = { id: randomUUID(), kind: roomKind, name: 'Design review', state: 'joined', response_mode: 'mentioned',
     revision: 1, created_at: new Date(t0).toISOString(), updated_at: new Date(t0).toISOString() };
   const rooms = [scope, ...Array.from({ length: extraRooms }, (_, index) => ({ ...scope, id: randomUUID(), name: `Review ${index + 1}` }))];
   const [humanId, botActor, assistantId, guestId, peerActor] = Array.from({ length: 5 }, () => randomUUID());
@@ -312,7 +313,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
         const route = req.url.slice(3);
         const result = await request(route, undefined, req.method, body, req.headers['x-chat-actor']);
         if (messagePost(route, req.method)) {
-          afterMessagePost?.(result.id);
+          await afterMessagePost?.(result.id);
           if (dropReceipt) {
             dropReceipt();
             req.socket.destroy();
@@ -444,6 +445,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
               ...(crossDevicePlan ? [{ botId: botActor, task: 'Apply the review' }] : []),
             ] }), log: { warn: (message, fields) => failures.push({ message, fields }) },
           });
+          if (upload) bindings.local.media.upload = upload;
           if (failCardRegistration) {
             failCardRegistration = false;
             lostReceipts.set('profile-generation', 1);
@@ -549,8 +551,8 @@ for (const legacy of [false, true]) {
   });
 }
 
-async function outboxFixture(t, afterService) {
-  const f = await fixture(t, { loopback: true });
+async function outboxFixture(t, afterService, options = {}) {
+  const f = await fixture(t, { ...options, loopback: true });
   const owner = () => {
     const stamp = getActiveDataOwnerPushStamp();
     return { dataOwnerId: stamp.dataOwnerId, generation: stamp.ownerGeneration };
@@ -594,19 +596,23 @@ async function outboxFixture(t, afterService) {
   });
   const proxy = createHostIpcProxy({ baseUrl: `http://127.0.0.1:${server.address().port}`, token: 'fixture',
     instanceId: 'outbox-live', readOwner: getAuthState, applyAuthState() {} });
-  const document = { id: 'window-1', signal: new AbortController().signal };
-  const cmd = (action, fields) => proxy.invoke(command, [{ owner: owner(), action, ...fields }], document);
-  const input = { groupId: f.scope.id, clientId: 'outbox-live-message', text: 'Fixture', mentions: { all: false, botIds: [] } };
-  async function submit(input, enqueueOperationId, createdAt) {
+  const windowAbort = new AbortController();
+  let document = { id: 'window-1', signal: windowAbort.signal };
+  const cmd = (action, fields, caller = document) => proxy.invoke(command, [{ owner: owner(), action, ...fields }], caller);
+  const input = { groupId: f.scope.id, clientId: 'outbox-live-message', text: 'Fixture', mentions: { all: false, botIds: [] },
+    ...(options.conversationKind ? { conversationKind: options.conversationKind } : {}) };
+  async function submit(input, enqueueOperationId, createdAt, files = []) {
     const { entry } = await cmd('enqueue', { enqueueOperationId, entry: {
       input, status: 'sending', createdAt, after: 0, draft: input.text, tracked: [], attachments: [],
-      files: [], attachmentScope: input.groupId, signature: 'fixture',
+      files, attachmentScope: input.groupId, signature: 'fixture',
     } });
     const claim = () => cmd('claim', { groupId: input.groupId, clientId: input.clientId, entryRevision: entry.entryRevision });
     const { execution } = await claim();
+    const attachments = files.map(file => ({ ...file, originalName: file.name }));
+    if (files.length) await cmd('prepared', { execution, prepared: files, attachments });
     return {
       claim,
-      send: () => proxy.invoke(send, [input, execution], document),
+      send: () => proxy.invoke(send, [files.length ? { ...input, attachments } : input, execution], document),
       posts: () => f.requests.filter(req => req.method === 'POST' && req.body?.operationId === input.clientId).length,
     };
   }
@@ -621,6 +627,13 @@ async function outboxFixture(t, afterService) {
   return {
     f, claim, root, cmd,
     send: sendFirst, posts,
+    async closeDocument() {
+      const closing = document;
+      windowAbort.abort();
+      document = { id: 'window-2', signal: new AbortController().signal };
+      await cmd('release', {}, { ...closing, signal: document.signal });
+    },
+    submitWithFiles: files => submit({ ...input, clientId: 'outbox-with-files' }, 'submitted-with-files', 2, files),
     submitSuccessor: () => submit({ ...input, clientId: 'outbox-successor-message', text: 'Next message' }, 'submitted-successor', 2),
     restart() { runtime.dispose(); runtime = createRuntime(); },
     recover: () => runtime.recoverReceipts(),
@@ -669,6 +682,53 @@ test('outbox dispatch uses the real group service and fences the last hop', asyn
       }
     });
   }
+});
+
+test('outbox sends to a direct room only with the direct conversation kind', async t => {
+  for (const conversationKind of ['direct', 'group']) await t.test(conversationKind, async t => {
+    const h = await outboxFixture(t, undefined, { roomKind: 'direct',
+      conversationKind: conversationKind === 'direct' ? 'direct' : undefined });
+    const result = await h.send();
+    assert.equal(result.ok, conversationKind === 'direct');
+    assert.equal(h.posts(), conversationKind === 'direct' ? 1 : 0);
+  });
+});
+
+test('outbox commits its receipt after the submitting window closes', { timeout: 10_000 }, async t => {
+  const receipt = Promise.withResolvers();
+  const posted = Promise.withResolvers();
+  const settled = Promise.withResolvers();
+  const h = await outboxFixture(t, settled.resolve);
+  h.f.afterMessagePost(async messageId => { posted.resolve(messageId); await receipt.promise; });
+  const delivery = assert.rejects(h.send());
+  try {
+    const messageId = await posted.promise;
+    await h.closeDocument();
+    await delivery;
+    receipt.resolve();
+    assert.deepEqual(await settled.promise, { ok: true, messageId });
+    const { entries: [sent] } = await h.cmd('snapshot');
+    assert.equal(sent.status, 'sent');
+    assert.equal(sent.messageId, messageId);
+    assert.equal(h.posts(), 1);
+  } finally { receipt.resolve(); }
+});
+
+test('outbox prepares a local file before passing it to the media uploader', async t => {
+  const uploads = [];
+  const h = await outboxFixture(t, undefined, { upload: async (roomId, source, attachments) => {
+    if (!attachments.length) return [];
+    uploads.push({ roomId, source, attachment: attachments[0], text: readFileSync(attachments[0].path, 'utf8') });
+    return [{ type: 'media', mediaId: 'fixture-media', caption: attachments[0].name }];
+  } });
+  assert.equal((await h.send()).ok, true);
+  const file = path.join(h.root, 'picked.txt');
+  writeFileSync(file, 'picked file');
+  const send = await h.submitWithFiles([{ id: 'file-id', name: 'picked.txt', path: file, category: 'text', mimeType: 'text/plain' }]);
+  assert.equal((await send.send()).ok, true);
+  assert.equal(send.posts(), 1);
+  assert.deepEqual(uploads, [{ roomId: h.f.scope.id, source: 'outbox-with-files', text: 'picked file',
+    attachment: { id: 'file-id', name: 'picked.txt', path: file, category: 'text', mimeType: 'text/plain', size: 11, url: null } }]);
 });
 
 // Regression: an accepted POST returning while held used to fail the window, and a

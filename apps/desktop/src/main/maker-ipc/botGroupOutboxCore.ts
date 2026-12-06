@@ -689,16 +689,18 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
   async function send(sender: Sender, input: unknown, executionInput: unknown,
     service: ((input: BotGroupSendInput) => Promise<BotGroupSendResult>)
       | { send(input: BotGroupSendInput, authority: BotGroupOutboxSendAuthority): Promise<BotGroupSendResult> },
-    signal = new AbortController().signal): Promise<BotGroupSendResult> {
+    signal = new AbortController().signal, deliverySignal = signal): Promise<BotGroupSendResult> {
     const owner = { ...deps.currentOwner() };
-    const assertWritable = captureWrite(owner, signal);
-    const assertCurrent = () => {
-      assertWritable();
+    const assertAdmissionWrite = captureWrite(owner, signal);
+    const assertDeliveryWrite = captureWrite(owner, deliverySignal);
+    const assertAdmission = () => {
+      assertAdmissionWrite();
       if (preserveLegacy && sender.isDestroyed()) fail('WINDOW_GONE');
     };
+    const assertCurrent = deliverySignal === signal ? assertAdmission : assertDeliveryWrite;
     // Legacy callers that do not use this outbox keep their original path, but cannot touch a coordinated identity.
     const admitted = await serial(async () => {
-      const state = await account(owner, assertCurrent);
+      const state = await account(owner, assertAdmission);
       if (executionInput === undefined || executionInput === null) {
         const id = z.object(identitySchema).safeParse(input);
         if (enabled.has(sender) || id.success && state.protected.has(keyOf(id.data.groupId, id.data.clientId))) fail('EXECUTION_REQUIRED');
@@ -706,7 +708,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       }
       const execution = parse(executionSchema, executionInput) as BotGroupOutboxExecution;
       if (execution.owner.generation !== owner.generation) fail('OWNER_CHANGED');
-      await flush(state, assertCurrent);
+      await flush(state, assertAdmission);
       const row = validate(state, sender, execution); const key = rowKey(row); const queue = queueKey(row);
       if (state.blocked.has(queue) || state.migrationFailed.has(queue)) fail('QUEUE_INVALID');
       if (state.inFlight.has(key) || !waitsForSend(row) || row.retryable === false || retryBlocked(row)) fail('BUSY');
@@ -729,20 +731,20 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       if (canonical(input) !== canonical(savedInput)) fail('INPUT_CONFLICT');
       // A restart cannot recover a live receipt if the profile was held during settlement.
       const pending = { ...row, status: 'sending' as const, deliveryPending: preserveLegacy ? true as const : undefined };
-      await save(state, pending, assertCurrent);
+      await save(state, pending, assertAdmission);
       state.inFlight.set(key, row.entryRevision!);
       return { legacy: false as const, state, key, revision: row.entryRevision!, savedInput, execution, pending };
     }).catch(storageFailure);
     let acknowledged: { messageId: string; confirm: CommitChatSendReceipt } | undefined;
     const authority: BotGroupOutboxSendAuthority = {
-      assertCurrent, signal,
+      assertCurrent, signal: deliverySignal,
       acknowledge(messageId, confirm) {
         acknowledged = { messageId, confirm };
         try { confirm(messageId, assertCurrent); } catch { /* Settle the acknowledged send when writable. */ }
       },
     };
     const deliver = (saved: BotGroupSendInput) => typeof service === 'function' ? service(saved) : service.send(saved, authority);
-    if (admitted.legacy) { assertCurrent(); return deliver(input as BotGroupSendInput); }
+    if (admitted.legacy) { assertAdmission(); return deliver(input as BotGroupSendInput); }
     let outcome: BotGroupSendResult;
     let failure: { error: unknown } | undefined;
     let resultUnknown = false;
@@ -751,7 +753,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       outcome = await deliver(admitted.savedInput);
     }
     catch (error) {
-      if (preserveLegacy && (isIpcError(error) || signal.aborted)) failure = { error };
+      if (preserveLegacy && (isIpcError(error) || deliverySignal.aborted)) failure = { error };
       resultUnknown = isIpcError(error) && error.code === 'RESULT_UNKNOWN';
       outcome = { ok: false, errorCode: 'INTERNAL', message: 'Send result unavailable' };
     }

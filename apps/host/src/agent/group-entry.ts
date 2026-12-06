@@ -388,6 +388,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       const bound = createHostGroupExecutionEntry(scope, {
         ...install.bind(scope), me: person.me, assistant: person.assistant, projection: liveProjection,
         snapshot: id => validatedSnapshot(executionRequest, id), controllerSnapshot: snapshot,
+        controllerDirectSnapshot: id => validatedSnapshot(request, id, 'direct'),
         controllerRequest: request, feed: changes, changed: emitChanged, directory: person.executionDirectory,
         outboxReceipt: () => writeAuthority.getStore()?.acknowledge,
         rethrowOutboxError(error) {
@@ -436,9 +437,9 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       return chatGroupFailure(error instanceof ZodError ? new Error('INVALID_PARAMS') : error);
     }
   };
-  const validatedSnapshot = async (api: ChatRequest, id: string) => {
+  const validatedSnapshot = async (api: ChatRequest, id: string, kind: 'group' | 'direct' = 'group') => {
     const value = await readChatSnapshot(api, id);
-    if (!value?.room || value.room.id !== id || !isGroupRoom(value.room) || !Array.isArray(value.members)
+    if (!value?.room || value.room.id !== id || (kind === 'direct' ? value.room.kind !== 'direct' : !isGroupRoom(value.room)) || !Array.isArray(value.members)
       || !Array.isArray(value.messages)) throw new Error('CONVERSATION_NOT_FOUND');
     return value;
   };

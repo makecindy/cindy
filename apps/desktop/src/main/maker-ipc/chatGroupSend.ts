@@ -51,7 +51,7 @@ export function createChatGroupSend(ports: {
   api: ChatRequest;
   changed(roomId: string): void;
   resolveGroup(groupId: string): Promise<string>;
-  resumeSend(roomId: string): Promise<void>;
+  resumeSend(roomId: string, direct: boolean): Promise<void>;
   groupSnapshot(roomId: string): Promise<Snapshot>;
   directSnapshot(roomId: string): Promise<Snapshot>;
   snapshotNeedsConfirmation(roomId: string): boolean;
@@ -284,8 +284,8 @@ export function createChatGroupSend(ports: {
     if (journal?.receipt) return { ok: true as const, messageId: journal.receipt };
     const recovered = journal?.intent;
     i.groupId = recovered?.snapshot.room.id ?? await resolveGroup(i.groupId);
-    if (recovered) await ports.resumeSend(i.groupId);
     const direct = i.conversationKind === 'direct';
+    if (recovered) await ports.resumeSend(i.groupId, direct);
     if (direct && i.division) throw new Error('INVALID_INPUT');
     if (!i.text.trim() && !i.attachments?.length) throw new Error('INVALID_INPUT');
     // A single-speaker server cannot release a held request (no cancel-planning): a newer message

@@ -55,6 +55,7 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
   rethrowOutboxError(error: unknown): void;
   snapshot(roomId: string): Promise<Snapshot>;
   controllerSnapshot(roomId: string): Promise<Snapshot>;
+  controllerDirectSnapshot(roomId: string): Promise<Snapshot>;
   feed: ReturnType<typeof createHostGroupChanges>;
   changed(roomId: string): void;
   directory: Directory;
@@ -74,8 +75,10 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
   const send = createChatGroupSend({
     endpoint, current, self: () => selfId, api: controllerRequest, changed, localBot,
     isCompanion: projection.isCompanion, memberName: projection.memberName, publicMemberName: projection.publicMemberName,
-    resolveGroup: async id => chatId.parse(id), resumeSend: async id => { await controllerRoom(id); },
-    groupSnapshot: controllerSnapshot, directSnapshot: async () => { throw new Error('NOT_A_GROUP'); },
+    resolveGroup: async id => chatId.parse(id), resumeSend: async (id, direct) => {
+      await (direct ? ports.controllerDirectSnapshot(id) : controllerRoom(id));
+    },
+    groupSnapshot: controllerSnapshot, directSnapshot: ports.controllerDirectSnapshot,
     snapshotNeedsConfirmation: () => true, quoteSnapshot: createChatGroupQuote(controllerRequest, projection), media: local.media,
     markStartedHere: (...args) => executor.core.markStartedHere(...args),
     outboxReceipt: ports.outboxReceipt,
