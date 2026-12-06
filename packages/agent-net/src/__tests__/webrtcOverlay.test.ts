@@ -231,8 +231,13 @@ it('keeps the first negotiation retry short after the runtime was unavailable', 
     await vi.advanceTimersByTimeAsync(135_000);
     expect(offers('phone')).toHaveLength(0);
 
+    // Calling resumeRuntimeRetries() while create() still throws synchronously must terminate cleanly.
+    overlay.resumeRuntimeRetries();
+    expect(offers('phone')).toHaveLength(0);
+
     runtimeAvailable = true;
-    await vi.advanceTimersToNextTimerAsync();
+    overlay.resumeRuntimeRetries();
+    await vi.advanceTimersByTimeAsync(0);
     expect(offers('phone')).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(4_999);
     expect(offers('phone')).toHaveLength(1);
@@ -283,6 +288,167 @@ it('keeps a device cooldown through control replacement and wakes on real change
     await vi.advanceTimersByTimeAsync(5_000);
     expect(offers('first')).toHaveLength(4);
     expect(offers('second')).toHaveLength(3);
+  } finally {
+    overlay.close();
+    vi.useRealTimers();
+  }
+});
+
+/** Regression (PR #15732): consecutive slower-than-relay rejections (e.g. CN-CN
+ * TURN slower than official Relay) used to reset failureBackoffs and retry every
+ * 60 s indefinitely, and control replacement bypassed even that 60 s wait.
+ * Minimum reproduction: two consecutive slower TURN offers + control replacement.
+ * Tier: unit, fake timers and in-memory control stream.
+ */
+it('backs off repeated slower-than-relay rejections and keeps cooldown across control replacement', async () => {
+  vi.useFakeTimers();
+  const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  const pair = createLinkedRtcRuntimes({ oneWayDelayMs: 100 });
+  const initiator = new AgentNetWebRtcOverlay({
+    runtime: pair.initiatorRuntime,
+    role: 'initiator',
+    rttHysteresisMs: 15,
+    slowerRetryMs: 60_000,
+    now: () => Date.now(),
+  });
+  const responder = new AgentNetWebRtcOverlay({
+    runtime: pair.responderRuntime,
+    role: 'responder',
+    now: () => Date.now(),
+  });
+  const offerTimes: number[] = [];
+  const attachBoth = () => {
+    const initPort: AgentNetRtcPeerPort = {
+      sendControl(msg) {
+        const sig = parseAgentNetRtcSignal(msg.rtcSignal);
+        if (sig?.action === 'offer') offerTimes.push(Date.now());
+        responder.onControl('slower-peer', msg);
+      },
+      deliverDatagram() {},
+      relayRttMs: () => 30,
+    };
+    const respPort: AgentNetRtcPeerPort = {
+      sendControl: (msg) => initiator.onControl('slower-peer', msg, initPort),
+      deliverDatagram() {},
+      relayRttMs: () => 30,
+    };
+    initiator.attachPeer('slower-peer', initPort);
+    responder.attachPeer('slower-peer', respPort);
+  };
+  try {
+    attachBoth();
+    // 1st offer -> opens + 200 ms RTT > 30 + 15 ms -> rejected -> waits 60_000 ms.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(offerTimes).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(58_999);
+    expect(offerTimes).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(offerTimes).toHaveLength(2);
+
+    // 2nd rejection -> backs off to 120_000 ms * [0.9, 1.0), not fixed 60_000 ms.
+    await vi.advanceTimersByTimeAsync(1_000);
+    // Control replacement mid-cooldown must not bypass the remaining slower backoff.
+    attachBoth();
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(offerTimes).toHaveLength(2);
+    // Advance past 120_000 ms ceiling -> 3rd offer fires.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(offerTimes).toHaveLength(3);
+
+    // 3rd -> 4th -> 5th -> 6th: 240s, 480s, 900s cap.
+    for (const ceiling of [240_000, 480_000, 900_000]) {
+      const prevCount = offerTimes.length;
+      const prevAt = offerTimes.at(-1)!;
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(prevAt + ceiling * 0.9 - 1 - Date.now());
+      expect(offerTimes).toHaveLength(prevCount);
+      await vi.advanceTimersByTimeAsync(ceiling * 0.1 + 1_000);
+      expect(offerTimes).toHaveLength(prevCount + 1);
+    }
+
+    // Real network change wakes immediately.
+    await vi.advanceTimersByTimeAsync(1_000);
+    const beforeWake = offerTimes.length;
+    initiator.networkChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(offerTimes).toHaveLength(beforeWake + 1);
+  } finally {
+    initiator.close();
+    responder.close();
+    random.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+/** Regression (PR #15732): an async RTC_UNAVAILABLE rejection (e.g. mobile entering
+ * background during offer()) must stay on runtime backoff instead of escalating
+ * negotiationFailures into 15-minute cooldowns.
+ * Minimum reproduction: 6 async RTC_UNAVAILABLE offer rejections, then 1 real rejection.
+ * Tier: unit, fake timers and injected RTC runtime.
+ */
+it('treats async RTC_UNAVAILABLE offer failures as runtime backoff rather than negotiation failures', async () => {
+  vi.useFakeTimers();
+  let backgrounded = true;
+  const offerCalls: number[] = [];
+  const overlay = new AgentNetWebRtcOverlay({
+    role: 'initiator',
+    now: () => Date.now(),
+    runtime: {
+      create() {
+        return {
+          async offer() {
+            if (backgrounded) throw new Error('RTC_UNAVAILABLE');
+            return 'v=0';
+          },
+          async accept() { throw new Error('unexpected'); },
+          async answer() { throw new Error('unexpected'); },
+          send: () => false,
+          close() {},
+        };
+      },
+    },
+  });
+  const port: AgentNetRtcPeerPort = {
+    sendControl(message) {
+      const signal = parseAgentNetRtcSignal(message.rtcSignal);
+      if (signal?.action !== 'offer') return;
+      offerCalls.push(Date.now());
+      queueMicrotask(() => overlay.onControl('phone', {
+        rtcSignal: { v: 1, id: signal.id, action: 'close' },
+      }, port));
+    },
+    deliverDatagram() {},
+    relayRttMs: () => 50,
+  };
+  try {
+    overlay.attachPeer('phone', port);
+    overlay.onControl('phone', {
+      rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY],
+    }, port);
+    // 6 async RTC_UNAVAILABLE failures over ~200s must stay on short runtime backoff.
+    await vi.advanceTimersByTimeAsync(200_000);
+    expect(offerCalls).toHaveLength(0);
+
+    // Calling resumeRuntimeRetries() while still unavailable must not loop or send offers.
+    overlay.resumeRuntimeRetries();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(offerCalls).toHaveLength(0);
+
+    // Returning to foreground on the same network: resumeRuntimeRetries() wakes
+    // the runtime-unavailable peer immediately (without waiting for the 60 s timer),
+    // and its first real negotiation rejection must wait 5 s, not 2–15 min.
+    backgrounded = false;
+    overlay.resumeRuntimeRetries();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(offerCalls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(offerCalls).toHaveLength(1);
+    // Calling resumeRuntimeRetries() again must NOT bypass negotiation backoff.
+    overlay.resumeRuntimeRetries();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(offerCalls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(offerCalls).toHaveLength(2);
   } finally {
     overlay.close();
     vi.useRealTimers();

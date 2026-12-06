@@ -316,7 +316,7 @@ export class NativeTransport implements Transport {
     this.relayUdpName = options.relayUdpServer;
     this.stunServers = (options.stunServers ?? []).slice(0, MAX_STUN_SERVERS);
     this.localAddresses = addresses;
-    this.lastNonemptyLocalAddresses = addresses;
+    this.lastNonemptyLocalAddresses = [...new Set(addresses)];
     if (enhanced && identity.udpPort && !options.publicCandidatesOnly && options.createPortMap) {
       this.portMapper = options.createPortMap((mapping) => {
         if (this.closed) return;
@@ -659,6 +659,7 @@ export class NativeTransport implements Transport {
     if (this.closed || !this.enhanced) return;
     const resetWebRtcBackoff = options?.resetWebRtcBackoff !== false;
     if (resetWebRtcBackoff) this.webrtcOverlay?.networkChanged();
+    else this.webrtcOverlay?.resumeRuntimeRetries();
     const genBeforeMigrate = this.lastRebindGen;
     const migrate = this.call<{ udpPort?: unknown; udpPortV6?: unknown; rebound?: unknown }>({ op: 'migrate' });
     if (this.supports('udp-rebind')) {
@@ -693,9 +694,10 @@ export class NativeTransport implements Transport {
       // continuing to advertise candidates from the old interface.
       if (addresses.length > 0) {
         const previous = this.lastNonemptyLocalAddresses;
-        this.lastNonemptyLocalAddresses = addresses;
+        const unique = [...new Set(addresses)];
+        this.lastNonemptyLocalAddresses = unique;
         if (!resetWebRtcBackoff && previous.length > 0
-          && (addresses.length !== previous.length || addresses.some(address => !previous.includes(address)))) {
+          && (unique.length !== previous.length || unique.some(address => !previous.includes(address)))) {
           this.webrtcOverlay?.networkChanged();
         }
       }

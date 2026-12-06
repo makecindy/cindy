@@ -231,6 +231,9 @@ it('keeps WebRTC backoff on native recovery hints until the local addresses chan
     expect(commands).toContain('migrate');
     expect(wakeWebRtc).not.toHaveBeenCalled();
 
+    await refresh(['192.168.1.2', '192.168.1.2', '2001:db8::2']);
+    expect(wakeWebRtc).not.toHaveBeenCalled();
+
     await refresh([]);
     expect(transport.candidates()).toEqual([]);
     await refresh(['192.168.1.2', '2001:db8::2']);
