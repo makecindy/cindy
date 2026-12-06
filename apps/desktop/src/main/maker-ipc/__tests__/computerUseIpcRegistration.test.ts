@@ -259,22 +259,27 @@ describe('computer-use IPC registration', () => {
     ]);
   });
 
-  it('client mode registers only the Computer Use channels after splash and never throws out of startup', () => {
+  it('client mode registers window commands and Computer Use after splash without assembling Maker', () => {
     const branch = slice(
       bootstrapSource,
       '    if (hostClientMode) {\n      makerIpcsRegistered = true;',
       '      return;\n    }\n',
     );
     // The branch ends in `return;`, so reaching the code after it means the desktop runtime would be assembled.
+    const registerClientDesktopCommands = vi.fn();
     const run = (registerComputerUseIpc: () => void, consoleError = vi.fn()) =>
       compile<() => { runtimeAssembled: boolean; registered: boolean }>(
         `return () => {\n  let makerIpcsRegistered = false;\n  const runtimeAssembled = (() => {\n${branch}\n    return true;\n  })() === true;\n  return { runtimeAssembled, registered: makerIpcsRegistered };\n};`,
-        { hostClientMode: true, registerComputerUseIpc, console: { error: consoleError } },
+        {
+          hostClientMode: true, registerComputerUseIpc, registerClientDesktopCommands,
+          ipcMain: {}, console: { error: consoleError },
+        },
       )();
 
     const register = vi.fn();
     expect(run(register)).toEqual({ runtimeAssembled: false, registered: true });
     expect(register).toHaveBeenCalledTimes(1);
+    expect(registerClientDesktopCommands).toHaveBeenCalledTimes(1);
 
     const consoleError = vi.fn();
     const failing = vi.fn(() => { throw new Error('Attempted to register a second handler'); });

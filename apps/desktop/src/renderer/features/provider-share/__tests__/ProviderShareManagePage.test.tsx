@@ -620,22 +620,28 @@ describe('ProviderShareManagePage', () => {
     expect(usageRowText(1)).toContain('1.0k');
     expect(usageRowText(1)).toContain('76.9%');
     // cache-only 成员仍算用过一台组内电脑。
-    expect(within(screen.getAllByTestId('provider-usage-row')[1]!).getAllByRole('cell')[5]!.textContent).toBe('1');
+    const memberCells = within(screen.getAllByTestId('provider-usage-row')[1]!).getAllByRole('cell').map((cell) => cell.textContent);
+    expect(memberCells[7]).toBe('1');
+    // 缓存命中率 = 1000 ÷ (0 + 1000 + 0)；综合单价 = $31.20 ÷ 1000 token × 100 万。
+    expect(memberCells[4]).toBe('100%');
+    expect(memberCells[6]).toBe('$31200.00');
     expect(usageRowText(2)).toContain('$0.50');
+    // 只有金额、没有 token：算不出单价，显示 —。
+    expect(within(screen.getAllByTestId('provider-usage-row')[2]!).getAllByRole('cell')[6]!.textContent).toBe('—');
 
     pickUsageBreakdown('computer');
     const computers = screen.getAllByTestId('provider-usage-computer');
     expect(computers[0]!.textContent).toContain('100');
     expect(computers[1]!.textContent).toContain('1.2k');
     // Studio 上只有 cache 的两条记录仍算两个使用方。
-    expect(within(computers[1]!).getAllByRole('cell')[5]!.textContent).toBe('2');
+    expect(within(computers[1]!).getAllByRole('cell')[7]!.textContent).toBe('2');
     expect(computers[2]!.textContent).toContain('$0.50');
 
     pickUsageBreakdown('model');
     const models = screen.getAllByTestId('provider-usage-model');
     expect(models.map((row) => within(row).getAllByRole('cell')[1]!.textContent)).toEqual(['1.0k', '200', '100']);
     expect(within(models[0]!).getAllByRole('cell').map((cell) => cell.textContent))
-      .toEqual(expect.arrayContaining(['1.0k', '76.9%', '0', '0', '1.0k', '0', '100%', '$31.20']));
+      .toEqual(expect.arrayContaining(['1.0k', '76.9%', '0', '0', '1.0k', '0', '100%', '$31.20', '$31200.00']));
     const dailyBar = document.querySelector<HTMLElement>(`[data-day="${TODAY}"]`);
     expect(dailyBar?.getAttribute('aria-label')).toContain('"tokens":"1.1k"');
   });

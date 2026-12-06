@@ -2517,6 +2517,67 @@ it('discovers and calls manage_custom_routes locally and hides it from remote ta
   }
 });
 
+// manage_custom_routes 的增删改动作按设置页同一组上限在工具层先校验，再原样转给本机宿主；宿主的结构化错误带回给 AI。
+it('forwards custom route create, update, delete and merged route edits with the settings limits', async () => {
+  const manageAppModels = vi.fn(async (req: { change: { action: string } }) => (req.change.action === 'delete'
+    ? { ok: false as const, errorCode: 'ROUTE_NOT_FOUND', message: '找不到路由' }
+    : { ok: true as const, received: req }));
+  const server = createXdtHelperMcpServer(
+    { modelSettings: { call: manageAppModels as never }, resolveSurface: async () => 'default' },
+    { agentKind: 'codex', workingDir: '/repo', sessionId: 'local-task' },
+  );
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'custom-routes-edit-test', version: '0.0.0' });
+  await Promise.all([server.connect(st), client.connect(ct)]);
+  const call = async (change: Record<string, unknown>) => parsePayload(await client.callTool({
+    name: 'call_tool', arguments: { name: 'manage_custom_routes', args: { change } },
+  }));
+  try {
+    const create = {
+      action: 'create', name: '专家', note: '架构设计', strategy: 'weighted', effort: 'high', autoSwitch: false,
+      candidates: [
+        { agent: 'claude-code', providerId: 'anthropic', model: 'claude-opus-4', weight: 3, tier: 'secondary', effort: 'max' },
+        { agent: 'codex', providerId: 'openai', model: 'gpt-5.5', agentDeviceId: 'mac-2', off: true },
+        { mergedRouteId: 'src:abc' },
+        { mergedSource: { routeId: 'auto:openai', model: 'gpt-5.5' } },
+      ],
+      exceptions: [{ type: 'image' }, { type: 'hours', from: 23, to: 8, days: [1, 2], routeId: 'night' }],
+    };
+    expect(await call(create)).toMatchObject({ ok: true, received: { operation: 'customRoutes', change: create } });
+    expect(await call({ action: 'get', routeId: 'expert' })).toMatchObject({ ok: true });
+    expect(await call({ action: 'update', routeId: 'expert', note: null, candidates: [] })).toMatchObject({ ok: true });
+    expect(await call({ action: 'updateMerged', routeId: 'auto:openai', hidden: true,
+      sources: [{ providerId: 'openai', weight: 2 }, { providerId: 'relay', agentDeviceId: 'mac-2', off: true }] })).toMatchObject({ ok: true });
+    expect(await call({ action: 'createMerged', name: '我的合并', sources: [{ providerId: 'openai' }] })).toMatchObject({ ok: true });
+    expect(await call({ action: 'deleteMerged', routeId: 'mine' })).toMatchObject({ ok: true });
+    expect(await call({ action: 'delete', routeId: 'gone' })).toMatchObject({ ok: false, errorCode: 'ROUTE_NOT_FOUND', data: { message: '找不到路由' } });
+    const callsBeforeInvalid = manageAppModels.mock.calls.length;
+
+    const invalid = [
+      { action: 'create', name: 'x'.repeat(41) },
+      { action: 'create', name: '  ' },
+      { action: 'create', name: 'x', strategy: 'fastest' },
+      { action: 'create', name: 'x', effort: 'ultra' },
+      { action: 'create', name: 'x', candidates: Array.from({ length: 17 }, (_, i) => ({ agent: 'codex', providerId: 'openai', model: `m${i}` })) },
+      { action: 'create', name: 'x', candidates: [{ agent: 'codex', providerId: 'openai', model: 'm', weight: 0 }] },
+      { action: 'create', name: 'x', candidates: [{ agent: 'codex', providerId: 'openai', model: 'm', tier: 'backup' }] },
+      { action: 'create', name: 'x', candidates: [{ agent: 'codex', providerId: 'openai', model: 'm', mergedRouteId: 'src:abc' }] },
+      { action: 'create', name: 'x', exceptions: [{ type: 'hours', from: 24, to: 8, routeId: 'night' }] },
+      { action: 'create', name: 'x', exceptions: Array.from({ length: 9 }, () => ({ type: 'image' })) },
+      { action: 'update', name: 'x' },
+      { action: 'update', routeId: 'expert', note: 'x'.repeat(301) },
+      { action: 'updateMerged', routeId: 'auto:openai', sources: [{ providerId: 'openai', weight: 1001 }] },
+      { action: 'delete' },
+      { action: 'rename', routeId: 'expert' },
+    ];
+    for (const change of invalid) expect(await call(change)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(manageAppModels).toHaveBeenCalledTimes(callsBeforeInvalid);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
 /*
 测试价值
 - 生产入口与可观察结果：createXdtHelperMcpServer + MCP Client (list_tools / call_tool)；验证群消息工具集按需惰性发现（类目列表不内联全量 schema、单工具 list_tools({name}) 按需取 schema）、老对话/历史查询优先命中 tasks.history 而非 groups.messages、8 个工具参数转发与校验、SSH 远程伙伴可用性及 restricted surface 拦截。

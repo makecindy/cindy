@@ -617,7 +617,7 @@ export interface ProviderGroupIpcReshare {
 }
 
 export function createProviderGroupCommandDeps(
-  options: { reshare?: ProviderGroupIpcReshare; onGroupChanged?: (providerId: string) => void } = {},
+  options: { reshare?: ProviderGroupIpcReshare; onGroupChanged?: (providerId: string) => void; assertCaller?: () => void } = {},
 ): ProviderGroupCommandDeps {
   const reshare = options.reshare;
   return {
@@ -632,7 +632,7 @@ export function createProviderGroupCommandDeps(
     router: getProviderGroupRouter(),
     directory: getProviderGroupDirectory(),
     readGroup: readProviderGroup,
-    writeGroup: writeProviderGroup,
+    writeGroup: (providerId, config, expected) => writeProviderGroup(providerId, config, expected, options.assertCaller),
     pruneBindings: pruneProviderGroupBindings,
     ownerKey: activeOwnerScopeKey,
     remoteView: (deviceId, providerId, display) => getProviderGroupRemoteClient().view(deviceId, providerId, { includeGuestSupport: true, display }),

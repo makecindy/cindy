@@ -378,6 +378,11 @@ interface TurnState {
    * 而不是给出缺授权提示(PR #5155 review P2)。
    */
   followAuthRoute: ImDefaultRoute | null;
+  /**
+   * 入口授权预检失败但会话绑定了开启自动换源的智能路由：延后到发送锁内完成
+   * `runModelGroupBeforeSend` 切源后再按落定路由复核授权，避免旧源断连直接拒发。
+   */
+  deferAuthToModelGroup?: boolean;
   terminalPromise: Promise<ImTurnTerminal>;
   resolveTerminal: ((terminal: ImTurnTerminal) => void) | null;
 }
@@ -1458,6 +1463,7 @@ export function createTurnRunner(
       && !wiringInFlight.has(row.id) && !getMaker().getSession(row.id)));
     const allowedFileRoots = resolveTurnFileRoots(row.workingDir, row.remoteHostId);
     let followTarget: ImDefaultRoute | null | undefined = null;
+    let deferAuthToModelGroup = false;
     // 伙伴任务(主任务 / channel 专线)用伙伴自己的模型链, 不跟随渠道默认。
     const sharedSession =
       target.attached || target.notificationReply === true || target.botOwned?.lane === 'canonical';
@@ -1483,18 +1489,29 @@ export function createTurnRunner(
         : routeRow;
       const auth = await checkImRouteAuthDetailed(authRow, undefined, authCheckDeps());
       if (!auth.ok) {
-        if (args.queueMode === 'internal') {
-          const authStatus = { ...auth, agentKind: authRow.agentKind as AgentKind, model: authRow.model };
-          const text =
-            ui.agent.authMissing?.({ ...authStatus, attached: authNoticeAttached }) ??
-            ui.agent.apiKeyMissing;
-          const consumed = (await args.onEarlyReject?.('missing_auth', text)) ?? false;
-          if (!consumed) {
-            await replyMissingAuth(userId, authStatus, scopeKey, authNoticeAttached);
+        // 冷会话持有租约时，发前切源已经跑过；落定来源仍缺授权就直接拒绝。
+        // 其余智能路由任务可等发送锁内尝试切源后，再按实际来源复核授权。
+        const canDeferToModelGroup =
+          !cold &&
+          !followTarget &&
+          Boolean(deps.acquirePendingAgentSwitch) &&
+          (await deps.canUseModelGroupOverloadFallback?.(row.id).catch(() => false)) === true;
+        if (canDeferToModelGroup) {
+          deferAuthToModelGroup = true;
+        } else {
+          if (args.queueMode === 'internal') {
+            const authStatus = { ...auth, agentKind: authRow.agentKind as AgentKind, model: authRow.model };
+            const text =
+              ui.agent.authMissing?.({ ...authStatus, attached: authNoticeAttached }) ??
+              ui.agent.apiKeyMissing;
+            const consumed = (await args.onEarlyReject?.('missing_auth', text)) ?? false;
+            if (!consumed) {
+              await replyMissingAuth(userId, authStatus, scopeKey, authNoticeAttached);
+            }
           }
+          await discardHandedOverAck(userMessageId, args.ackReactionIdPromise);
+          return { kind: 'rejected', reason: 'missing_auth' };
         }
-        await discardHandedOverAck(userMessageId, args.ackReactionIdPromise);
-        return { kind: 'rejected', reason: 'missing_auth' };
       }
     }
     // ── thread 名片卡(threadScoped 新 thread 会话)─────────────────────────
@@ -1593,45 +1610,58 @@ export function createTurnRunner(
         : undefined,
       queueMode: args.queueMode,
       followAuthRoute: followTarget ?? null,
+      ...(deferAuthToModelGroup ? { deferAuthToModelGroup: true } : {}),
       terminalPromise,
       resolveTerminal,
     };
-    // 未接线的任务(如重启后)要跟随新默认: 接线前先对齐, 不先用可能已坏的旧路由
-    // 起一次进程。只换接线用的路由; `row` 保持入口读到的值(标题等逻辑按它判断,
-    // 跨引擎切换清掉的原生会话 id 不应被当成「新对话」)。
+    // 未接线的任务(如重启后)要跟随新默认或经智能路由从断开来源切走: 接线前先对齐,
+    // 不先用可能已坏的旧路由起一次进程。只换接线用的路由; `row` 保持入口读到的值
+    // (标题等逻辑按它判断, 跨引擎切换清掉的原生会话 id 不应被当成「新对话」)。
     let wireTarget = cold ? { ...target, row: cold.row } : target;
+    const needsPreWireSync =
+      (Boolean(followTarget) && Boolean(deps.channelDefaultRoute)) ||
+      (deferAuthToModelGroup && Boolean(deps.acquirePendingAgentSwitch));
     if (
-      !cold && followTarget &&
-      deps.channelDefaultRoute &&
+      !cold &&
+      needsPreWireSync &&
       !sessionStates.has(row.id) &&
       !wiringInFlight.has(row.id) &&
       !getMaker().getSession(row.id)
     ) {
       coldWiringVendorOptions.set(row.id, adapter.buildVendorOptions(userId, target.scopeKey));
       try {
-        await deps.channelDefaultRoute.syncBeforeWiring(row.id);
+        if (followTarget && deps.channelDefaultRoute) {
+          await deps.channelDefaultRoute.syncBeforeWiring(row.id);
+        } else if (deferAuthToModelGroup && deps.acquirePendingAgentSwitch) {
+          const releasePreWire = await deps.acquirePendingAgentSwitch(row.id, {
+            channelOwned: !sharedSession,
+            ...(attachments.some((att) => att.kind === 'image') ? { hasImages: true } : {}),
+            skipPrepareUnhealthySession: true,
+          });
+          releasePreWire();
+        }
       } finally {
         coldWiringVendorOptions.delete(row.id);
       }
       const refreshed = await repo.peekSessionById(row.id);
       if (refreshed) {
-        // 跟随切换没生效(失败被吞、保持原路由)时这条消息会按旧路由发送, 而此前的
-        // 授权检查只验过新默认路由 —— 按实际路由补一次, 旧供应商断开时在这里给出
-        // 缺授权提示, 而不是进旧路由的发送流程运行时失败(PR #5155 review P2)。
-        if (!sameImDefaultRoute(routeOfRow(refreshed), followTarget)) {
+        // 跟随切换或智能路由发前切源没生效时这条消息会按旧路由发送 —— 按实际路由补一次
+        // 授权检查, 旧供应商断开时在这里给出缺授权提示, 而不是进旧路由的发送流程运行时失败。
+        if (deferAuthToModelGroup || (followTarget && !sameImDefaultRoute(routeOfRow(refreshed), followTarget))) {
           const auth = await checkImRouteAuthDetailed(effectiveRuntimeAuthRow(refreshed), undefined, authCheckDeps());
           if (!auth.ok) {
             const authStatus = { ...auth, agentKind: refreshed.agentKind as AgentKind, model: refreshed.model };
             if (args.queueMode === 'internal') {
               const text =
-                ui.agent.authMissing?.({ ...authStatus, attached: target.attached }) ??
+                ui.agent.authMissing?.({ ...authStatus, attached: authNoticeAttached }) ??
                 ui.agent.apiKeyMissing;
               const consumed = (await args.onEarlyReject?.('missing_auth', text)) ?? false;
-              if (!consumed) await replyMissingAuth(userId, authStatus, scopeKey, target.attached);
+              if (!consumed) await replyMissingAuth(userId, authStatus, scopeKey, authNoticeAttached);
             }
             await discardHandedOverAck(userMessageId, args.ackReactionIdPromise);
             return { kind: 'rejected', reason: 'missing_auth' };
           }
+          if (deferAuthToModelGroup) turn.deferAuthToModelGroup = false;
         }
         wireTarget = {
           ...target,
@@ -2181,12 +2211,17 @@ export function createTurnRunner(
       // 冷路径在接线前已查过一次, 这里兜的是接线后切换才失败 / 热任务的切换失败。
       // 伙伴任务始终在守卫与锁内切换完成后检查实际路由, 不复用入队时的旧选择。
       const followAuthRoute = item.turn.followAuthRoute;
-      if (followAuthRoute || state.botLane) {
+      if (followAuthRoute || state.botLane || item.turn.deferAuthToModelGroup) {
         const landed = await repo.peekSessionById(rowId);
         if (state.botLane && !landed) {
           throw new Error(`companion session ${rowId} missing before route authentication`);
         }
-        if (landed && (state.botLane || (followAuthRoute && !sameImDefaultRoute(routeOfRow(landed), followAuthRoute)))) {
+        if (
+          landed &&
+          (state.botLane ||
+            item.turn.deferAuthToModelGroup ||
+            (followAuthRoute && !sameImDefaultRoute(routeOfRow(landed), followAuthRoute)))
+        ) {
           const auth = await checkImRouteAuthDetailed(effectiveRuntimeAuthRow(landed), undefined, authCheckDeps());
           if (!auth.ok) {
             const attached = state.attached || !!state.botLane;

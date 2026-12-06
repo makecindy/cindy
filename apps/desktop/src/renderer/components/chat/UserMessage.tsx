@@ -22,7 +22,8 @@ import { hasEmbeddedImPrompt } from './userMessageDisplayText';
  * - Max width 520px, right-aligned
  * - Inline chips for `@file`, `@dir/`, `@.claude/agents/x.md`, `/command`
  *
- * F-MSG-IMG: image attachments rendered above text bubble (rounded-12, max-w 280px)
+ * F-MSG-IMG: image attachments rendered above text bubble as one row of equal-height tiles
+ *   (UserImageStrip: 176/132/104px by count, ratio clamped 0.7–2.4, never wraps)
  * F-MSG-DOC: document paths rendered inline as @path chips in text content
  */
 
@@ -90,6 +91,8 @@ import {
 } from '@/lib/chatQuotes';
 import { quoteSegmentsToComposerDocument } from '@/lib/composerQuoteDocument';
 import { ChatImageView } from './ChatImageView';
+import { UserImageStrip } from './UserImageStrip';
+import { userImageTileHeight } from '@cindy/maker-shared/user-image-strip';
 import { repeatIndexes, structuredImageOccurrence } from './ImageGalleryContext';
 import { TextLightbox } from './lazyPreviewLightboxes';
 import { ToolPayloadLightbox } from './ToolPayloadLightbox';
@@ -846,8 +849,8 @@ export function renderContent(
   });
 }
 
-// 用户上传图统一走 ChatImageView('user-attached' variant),把样式规则、
-// click→ImageLightbox、error→ImageMissingPlaceholder 都收敛到一处。
+// 用户上传图统一走 ChatImageView('user-attached' variant + tileHeight),由 UserImageStrip
+// 排成一行等高磁贴;样式规则、click→ImageLightbox、error→ImageMissingPlaceholder 都收敛到一处。
 // 老 UserImageItemView 已迁出,见 ChatImageView.tsx。
 
 export function UserMessage({
@@ -1384,25 +1387,35 @@ export function UserMessage({
   // Same count the task gallery uses for this message's uploads, so a repeated
   // upload opens the gallery at the copy that was clicked.
   const imageRepeats = repeatIndexes(imageSrcs);
+  // 同一条消息的附图排成一行等高磁贴(UserImageStrip),行高只看张数,加载前后不变。
+  const imageTileHeight = userImageTileHeight(imageSrcs.length);
   const imageAttachmentNodes =
     !orcaCommunication && hasImages
-      ? images.map((img, idx) => {
-          const isUrlMode = 'url' in img;
-          const src = imageSrcs[idx]!;
-          const filename = isUrlMode ? img.originalName : (img.originalName ?? `image-${idx + 1}`);
-          return (
-            <ChatImageView
-              key={`img-${idx}`}
-              src={src}
-              filename={filename ?? `image-${idx + 1}`}
-              variant="user-attached"
-              sessionId={sessionId}
-              annotationSourceUrl={isUrlMode ? img.annotationSourceUrl : undefined}
-              annotationStrokes={isUrlMode ? img.annotationStrokes : undefined}
-              galleryOccurrence={structuredImageOccurrence(imageRepeats[idx]!)}
-            />
-          );
-        })
+      ? (
+          <UserImageStrip
+            tileHeight={imageTileHeight}
+            align={hookSource || botLetter || attachmentsInBubble ? 'start' : 'end'}
+          >
+            {images.map((img, idx) => {
+              const isUrlMode = 'url' in img;
+              const src = imageSrcs[idx]!;
+              const filename = isUrlMode ? img.originalName : (img.originalName ?? `image-${idx + 1}`);
+              return (
+                <ChatImageView
+                  key={`img-${idx}`}
+                  src={src}
+                  filename={filename ?? `image-${idx + 1}`}
+                  variant="user-attached"
+                  tileHeight={imageTileHeight}
+                  sessionId={sessionId}
+                  annotationSourceUrl={isUrlMode ? img.annotationSourceUrl : undefined}
+                  annotationStrokes={isUrlMode ? img.annotationStrokes : undefined}
+                  galleryOccurrence={structuredImageOccurrence(imageRepeats[idx]!)}
+                />
+              );
+            })}
+          </UserImageStrip>
+        )
       : null;
 
   const fileAttachmentNodes =
@@ -1432,7 +1445,7 @@ export function UserMessage({
     </p>
   ) : null;
 
-  // If there are images, use vertical layout: images on top, text bubble below, right-aligned
+  // If there are images, use vertical layout: one image row on top, text bubble below, right-aligned
   // If no images, render the text bubble alone, right-aligned (existing behavior)
   return (
     <div
@@ -1456,7 +1469,7 @@ export function UserMessage({
       {pendingIndicator && <span className="mr-2 flex h-12 shrink-0 items-center text-[var(--text-secondary)]">{pendingIndicator}</span>}
       <div
         className={cn(
-          'flex flex-col gap-2',
+          'flex min-w-0 flex-col gap-2',
           botLetter || (simplifiedBotConversation && hookSource)
             ? cn(CHAT_BUBBLE_COLUMN_CLASS, 'w-full items-start')
             : orcaSender

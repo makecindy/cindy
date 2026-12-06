@@ -6,6 +6,21 @@
       "merged": "已合併",
       "closed": "已關閉"
     },
+    "details": {
+      "comments": "留言",
+      "unresolvedCount": "{{count}} 未解決",
+      "approvals": "審核",
+      "approved": "已核准",
+      "changesRequested": "要求修改",
+      "reviewRequired": "等待審核",
+      "running": "執行中",
+      "queued": "排隊中",
+      "openProvider": "在 {{provider}} 開啟",
+      "checks": "檢查",
+      "passed": "通過",
+      "failed": "失敗",
+      "skipped": "略過或中立"
+    },
     "statusUnavailable": "尚未取得狀態",
     "title": "管理 PR 連結",
     "hint": "頂列最多顯示 3 個，固定的 PR 優先顯示",

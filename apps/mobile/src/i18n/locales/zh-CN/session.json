@@ -6,6 +6,21 @@
       "merged": "已合并",
       "closed": "已关闭"
     },
+    "details": {
+      "comments": "评论",
+      "unresolvedCount": "{{count}} 未解决",
+      "approvals": "审批",
+      "approved": "已批准",
+      "changesRequested": "要求修改",
+      "reviewRequired": "等待审核",
+      "running": "运行中",
+      "queued": "排队中",
+      "openProvider": "在 {{provider}} 打开",
+      "checks": "检查",
+      "passed": "通过",
+      "failed": "失败",
+      "skipped": "跳过或中立"
+    },
     "statusUnavailable": "暂未获取到状态",
     "title": "管理 PR 链接",
     "hint": "顶栏最多显示 3 个，固定的 PR 优先显示",
