@@ -612,6 +612,70 @@ for (const state of ['current', 'superseded', 'newer baseline']) {
   });
 }
 
+for (const unreadable of ['baseline root', 'newer baseline subdirectory']) {
+  test('superseded recovery retains the receipt when it cannot read the ' + unreadable, { timeout: 5000 }, async t => {
+    const controls = {};
+    const f = await fixture(t, controls);
+    const snapshot = getSnapshotPath(f.name, f.owner.dataOwnerId);
+    const snapshotMd = path.join(snapshot, 'SKILL.md');
+    const original = fs.readFileSync(path.join(f.absolutePath, 'SKILL.md'), 'utf8');
+    await registry.addInstall(f.name, f.absolutePath, {
+      ...row('fixture-author', '1.0.0'), folderHash: digest('SKILL.md:' + digest(original)),
+    });
+    fs.mkdirSync(snapshot, { recursive: true });
+    fs.writeFileSync(snapshotMd, original);
+
+    const rename = fs.renameSync;
+    const stub = t.mock.method(fs, 'renameSync', (from, to) => {
+      if (to === snapshot && path.basename(from) === 'next-snapshot') throw Object.assign(new Error('Fixture snapshot I/O failure'), { code: 'EIO' });
+      return rename(from, to);
+    });
+    try {
+      assert.equal((await f.publish()).success, true);
+    } finally {
+      stub.mock.restore();
+    }
+    const applied = await registry.getInstall(f.name, f.absolutePath);
+    assert.equal(applied?.version, '1.1.0');
+    const stages = f.stages();
+    assert.equal(stages.length, 1);
+    const newer = unreadable === 'newer baseline subdirectory';
+    const unreadableDir = newer ? path.join(snapshot, 'reference') : snapshot;
+    const newerFile = path.join(unreadableDir, 'notes.md');
+    if (newer) {
+      fs.mkdirSync(unreadableDir);
+      fs.writeFileSync(newerFile, 'newer baseline');
+    }
+    controls.hubVersion = '1.2.0';
+
+    const readdir = fs.promises.readdir;
+    const readFailure = t.mock.method(fs.promises, 'readdir', async (dir, options) => {
+      if (dir === unreadableDir) throw Object.assign(new Error('Fixture directory read failure'), { code: 'EIO' });
+      return readdir(dir, options);
+    });
+    const requestsBefore = f.requests.length;
+    try {
+      assert.equal((await f.resetRoute()).success, true);
+      assert.deepEqual(f.stages(), stages);
+      assert.equal(fs.readFileSync(snapshotMd, 'utf8'), original);
+    } finally {
+      readFailure.mock.restore();
+    }
+
+    assert.equal((await f.resetRoute()).success, true);
+    assert.deepEqual(f.stages(), []);
+    assert.deepEqual(await registry.getInstall(f.name, f.absolutePath), applied);
+    if (newer) {
+      assert.equal(fs.readFileSync(newerFile, 'utf8'), 'newer baseline');
+      assert.equal(fs.readFileSync(snapshotMd, 'utf8'), original);
+    } else {
+      assert.match(fs.readFileSync(snapshotMd, 'utf8'), /^version: 1\.1\.0$/m);
+    }
+    assert.ok(f.requests.slice(requestsBefore).every(([method]) => method === 'GET'));
+    assert.equal(f.commits.length, 1);
+  });
+}
+
 test('an exact historical match releases the slug without creating an old local baseline', { timeout: 5000 }, async t => {
   const controls = { holdCommit: true };
   const f = await fixture(t, controls);

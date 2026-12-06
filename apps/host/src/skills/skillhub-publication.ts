@@ -13,8 +13,7 @@ import { renameSyncWithRetry, stageExclusiveFileSync } from '../../../desktop/sr
 import { RequestNotSentError, ServerApiError } from '../../../desktop/src/main/serverApiClient.js';
 import { getSnapshotPath, readPublishFile, stagePublishSnapshot } from '../../../desktop/src/main/skillhub/snapshot.js';
 import { SkillhubMarketService, type SkillhubMarketFetcher, type SetPublishedVisibilityParams, type UpdatePublishedFields } from '../../../desktop/src/main/skillhub/marketService.js';
-import { publishedManifest } from '../../../desktop/src/main/skillhub/publishedComparison.js';
-import { computeFolderHash } from '../../../desktop/src/main/skillhub/folderHash.js';
+import { localComparisonFiles, publishedManifest } from '../../../desktop/src/main/skillhub/publishedComparison.js';
 import { registryService } from '../../../desktop/src/main/skillhub/registry/index.js';
 import type { StoredInstall } from '../../../desktop/src/main/skillhub/registry/types.js';
 import {
@@ -30,6 +29,8 @@ const stageName = /^publish-[A-Za-z0-9]+$/;
 const noSignal = new AbortController().signal;
 export const PUBLICATION_RECOVERY_FOREGROUND_WAIT_MS = 100;
 const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
+const manifestDigest = (files: readonly { path: string; sha256: string }[]) =>
+  digest(files.map(file => `${file.path}:${file.sha256}`).sort().join('\n'));
 const missing = (err: unknown) => (err as NodeJS.ErrnoException).code === 'ENOENT';
 type Context = HostIpcHandlerContext;
 
@@ -260,7 +261,7 @@ export function createSkillhubPublication(
         ? physicalIdentity(actual) : null;
       const snapshotIdentity = repairOnly ? existingSnapshot() : null;
       if (snapshotIdentity !== null) {
-        const currentHash = await computeFolderHash(actual);
+        const currentHash = manifestDigest(await localComparisonFiles(actual, false));
         checkScope();
         if (existingSnapshot() !== snapshotIdentity) throw new Error('Publication baseline changed');
         const previousHash = (receipt.previousInstall as StoredInstall | null | undefined)?.folderHash;
@@ -271,7 +272,7 @@ export function createSkillhubPublication(
       const backup = path.join(dir, 'previous-snapshot');
       fs.rmSync(temporary, { recursive: true, force: true });
       stagePublishSnapshot(source, temporary, checkScope);
-      if (await computeFolderHash(temporary) !== receipt.folderHash) throw new Error('Publication snapshot changed');
+      if (manifestDigest(await localComparisonFiles(temporary, false)) !== receipt.folderHash) throw new Error('Publication snapshot changed');
       return () => {
         if (repairOnly && existingSnapshot() !== snapshotIdentity) throw new Error('Publication baseline changed');
         directory(path.dirname(actual), true, checkScope);
@@ -331,7 +332,7 @@ export function createSkillhubPublication(
     if (!state) return null;
     const response = await market.getPublishedFiles({ ...input, version: receipt.version, includeHashes: true });
     return response.version === receipt.version
-      && digest(publishedManifest(response.files).map(file => `${file.path}:${file.sha256}`).sort().join('\n')) === receipt.folderHash
+      && manifestDigest(publishedManifest(response.files)) === receipt.folderHash
       ? { state, authorId: info.info.authorId } : null;
   }
 
