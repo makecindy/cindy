@@ -26,7 +26,10 @@ export function updateTeammateOrganization(
   catch { return false; }
   if (!previous) return false;
   const migrated = migrateTeammateOrganizationKeys(previous, aliases);
-  const mapped = action && 'key' in action ? { ...action, key: aliases.get(action.key) ?? action.key } : action;
+  const resolve = (key: string) => aliases.get(key) ?? key;
+  const mapped = action?.type === 'reorder' ? { ...action, key: resolve(action.key), adjacent: resolve(action.adjacent), legacy: action.legacy.map(resolve) }
+    : action?.type === 'pin' ? { ...action, key: resolve(action.key), legacy: action.legacy.map(resolve) }
+      : action?.type === 'move-buddy' ? { ...action, key: resolve(action.key) } : action;
   let next = mapped ? reduceTeammateOrganization(migrated, mapped) : migrated;
   if (mapped && next === migrated) return false;
   if (rememberAliases && !sameVerifiedAliases(previous.verifiedAliases, aliases)) {

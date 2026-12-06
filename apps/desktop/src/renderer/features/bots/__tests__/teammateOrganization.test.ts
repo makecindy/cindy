@@ -212,6 +212,29 @@ describe('teammate sidebar organization', () => {
     expect(load('owner-a')).toMatchObject({ membership: { [cloud]: 'old' }, pins: [], legacyUnpinned: [cloud] });
   });
 
+  it.each(['reorder', 'unpin', 'newer-order'] as const)('reconciles canonical pin slots after device reorder (%s)', outcome => {
+    const owner = getDataOwnerGeneration();
+    const a = '[null,"a"]';
+    const b = '[null,"b"]';
+    const cloudA = '["cloud","actor-a",null]';
+    const cloudB = '["cloud","actor-b",null]';
+    const cloudC = '["cloud","actor-c",null]';
+    localStorage.setItem('sidebar.teammateOrganization.v1.owner.owner-a', JSON.stringify({
+      folders: [], membership: {}, pins: [cloudA, cloudB, cloudC], legacyUnpinned: [],
+    }));
+    const aliases = new Map([[a, cloudA], [b, cloudB]]);
+    expect(updateTeammateOrganization(owner, { type: 'reorder', key: b, adjacent: a, legacy: [a, b] })).toBe(true);
+    if (outcome === 'unpin') {
+      expect(updateTeammateOrganization(owner, { type: 'pin', key: cloudA, pinned: false, legacy: [] })).toBe(true);
+    } else if (outcome === 'newer-order') {
+      expect(updateTeammateOrganization(owner, { type: 'reorder', key: cloudB, adjacent: cloudC, legacy: [] })).toBe(true);
+    }
+    expect(updateTeammateOrganization(owner, null, aliases)).toBe(true);
+    expect(load('owner-a').pins).toEqual(outcome === 'unpin' ? [cloudB, cloudC]
+      : outcome === 'newer-order' ? [cloudA, cloudC, cloudB] : [cloudB, cloudA, cloudC]);
+    expect(updateTeammateOrganization(owner, null, aliases)).toBe(false);
+  });
+
   it('migrates only verified device keys, keeping canonical overrides and explicit unpins', () => {
     const owner = getDataOwnerGeneration();
     const local = '[null,"same"]';

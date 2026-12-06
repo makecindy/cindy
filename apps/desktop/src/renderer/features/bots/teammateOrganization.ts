@@ -20,6 +20,7 @@ export interface TeammateOrganization {
   legacyUnpinned: string[];
   folderEdits?: Record<string, number>;
   pinEdits?: Record<string, number>;
+  pinOrderEdits?: Record<string, number>;
   verifiedAliases?: Record<string, string>;
 }
 
@@ -119,11 +120,43 @@ export function migrateTeammateOrganizationKeys(
   }))];
   const nextPins = remapPins(pins);
   const nextPinned = new Set(nextPins);
+  const pinOrderEdits = reconcileTeammatePinOrder(state, aliases, pinSources, nextPins);
   return { ...state, membership: nextMembership, pins: nextPins,
     legacyUnpinned: remapPins(legacyUnpinned).filter(key => !nextPinned.has(key)),
     ...(Object.keys(nextFolderEdits).length ? { folderEdits: nextFolderEdits } : {}),
     ...(Object.keys(nextPinEdits).length ? { pinEdits: nextPinEdits } : {}),
+    ...(pinOrderEdits ? { pinOrderEdits } : {}),
   };
+}
+
+function reconcileTeammatePinOrder(
+  state: TeammateOrganization,
+  aliases: ReadonlyMap<string, string>,
+  pinSources: ReadonlyMap<string, string>,
+  pins: string[],
+): Record<string, number> | undefined {
+  if (!state.pinOrderEdits) return undefined;
+  const pinned = new Set(pins);
+  const edits = new Map<string, { source: string; revision: number; index: number }>();
+  state.pins.forEach((source, index) => {
+    const revision = state.pinOrderEdits?.[source];
+    const target = aliases.get(source) ?? source;
+    if (!revision || !pinned.has(target) || revision <= (state.pinEdits?.[pinSources.get(target) ?? target] ?? 0)) return;
+    const previous = edits.get(target);
+    if (!previous || revision > previous.revision || (revision === previous.revision && source === target)) {
+      edits.set(target, { source, revision, index });
+    }
+  });
+
+  // Replay the newer relative order in the canonical slots, keeping other pins in place.
+  const deviceRevisions = new Set([...edits].flatMap(([target, edit]) => edit.source === target ? [] : [edit.revision]));
+  const moved = new Map([...edits].filter(([, edit]) => deviceRevisions.has(edit.revision)));
+  const ordered = [...moved].sort(([, a], [, b]) => a.index - b.index).map(([key]) => key);
+  let slot = 0;
+  pins.forEach((key, index) => {
+    if (moved.has(key)) pins[index] = ordered[slot++]!;
+  });
+  return Object.fromEntries([...edits].map(([key, edit]) => [key, edit.revision]));
 }
 
 export function teammateFolderPath(folders: readonly TeammateFolder[], id: string | null | undefined): TeammateFolder[] {
@@ -199,7 +232,7 @@ function promoteTeammateFolders(
 }
 
 function nextOrganizationEdit(state: TeammateOrganization): number {
-  return [...Object.values(state.folderEdits ?? {}), ...Object.values(state.pinEdits ?? {})]
+  return [...Object.values(state.folderEdits ?? {}), ...Object.values(state.pinEdits ?? {}), ...Object.values(state.pinOrderEdits ?? {})]
     .reduce((latest, edit) => Math.max(latest, edit), 0) + 1;
 }
 
@@ -231,7 +264,8 @@ export function reduceTeammateOrganization(state: TeammateOrganization, action: 
     if (from < 0 || to < 0 || from === to) return state;
     pins[from] = action.adjacent;
     pins[to] = action.key;
-    return { ...state, pins };
+    const edit = nextOrganizationEdit(state);
+    return { ...state, pins, pinOrderEdits: { ...state.pinOrderEdits, [action.key]: edit, [action.adjacent]: edit } };
   }
   if (action.type === 'create') {
     const { folder } = action;
@@ -282,8 +316,8 @@ function validOrganizationEdits(edits: unknown): edits is Record<string, number>
 export function parseTeammateOrganization(raw: string | null): TeammateOrganization | null {
   if (raw === null) return emptyTeammateOrganization;
   try {
-    const { folders, membership, pins, legacyUnpinned, folderEdits, pinEdits, verifiedAliases }: TeammateOrganization = JSON.parse(raw);
-    if (!validOrganizationEdits(folderEdits) || !validOrganizationEdits(pinEdits) ||
+    const { folders, membership, pins, legacyUnpinned, folderEdits, pinEdits, pinOrderEdits, verifiedAliases }: TeammateOrganization = JSON.parse(raw);
+    if (!validOrganizationEdits(folderEdits) || !validOrganizationEdits(pinEdits) || !validOrganizationEdits(pinOrderEdits) ||
         !Array.isArray(folders) || !Array.isArray(pins) || !Array.isArray(legacyUnpinned) ||
         !membership || typeof membership !== 'object' || Array.isArray(membership)) return null;
     if (!folders.every(folder => folder && typeof folder.id === 'string' && folder.id &&
@@ -305,6 +339,7 @@ export function parseTeammateOrganization(raw: string | null): TeammateOrganizat
       Object.values(verifiedAliases).every(value => typeof value === 'string' && value.startsWith('["cloud",')) ? verifiedAliases : undefined;
     return { folders: normalizedFolders, membership, pins, legacyUnpinned,
       ...(savedAliases ? { verifiedAliases: savedAliases } : {}),
+      ...(pinOrderEdits ? { pinOrderEdits } : {}),
       ...(folderEdits ? { folderEdits } : {}), ...(pinEdits ? { pinEdits } : {}) };
   } catch { return null; }
 }
