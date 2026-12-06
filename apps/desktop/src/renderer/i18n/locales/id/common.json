@@ -12824,7 +12824,50 @@
       "tokens": "{{value}} token",
       "noProgress": "Belum ada detail kemajuan"
     },
+    "hostDaemons": {
+      "scanning": "Memindai item latar belakang…",
+      "refresh": "Segarkan",
+      "loadFailed": "Item latar belakang tidak dapat dibaca",
+      "refreshFailed": "Penyegaran gagal; daftar ini mungkin sudah usang",
+      "incomplete": "Sebagian sumber tidak dapat dibaca; daftar ini mungkin belum lengkap",
+      "unsupported": "Item latar belakang tidak tersedia di sistem ini",
+      "empty": "Belum ada item latar belakang yang dibuat oleh tugas",
+      "owner": "Dibuat oleh: {{title}}",
+      "ownerUnknown": "Tidak diketahui",
+      "state": {
+        "running": "Berjalan",
+        "ready": "Menganggur",
+        "disabled": "Dinonaktifkan",
+        "unknown": "Tidak diketahui"
+      },
+      "trigger": {
+        "logon": "Saat masuk",
+        "startup": "Saat komputer dinyalakan",
+        "schedule": "Sesuai jadwal",
+        "other": "Pemicu lain"
+      },
+      "stop": "Hentikan",
+      "delete": "Hapus",
+      "run": "Mulai",
+      "started": "{{name}} dimulai",
+      "stopTitle": "Hentikan “{{name}}”?",
+      "stopBody": "Hanya menghentikan proses yang sedang berjalan. Item itu sendiri tetap disimpan.",
+      "deleteTitle": "Hapus “{{name}}”?",
+      "deleteBody": "Menghapus item latar belakang ini secara permanen dari komputer ini, sehingga tidak lagi berjalan otomatis. Catatan tugas di Cindy tidak terpengaruh.",
+      "stopped": "{{name}} dihentikan",
+      "deleted": "{{name}} dihapus",
+      "actionFailed": "Tindakan gagal. Coba lagi.",
+      "unrelated_one": "{{count}} item latar belakang lain disembunyikan",
+      "unrelated_other": "{{count}} item latar belakang lain disembunyikan",
+      "checking_one": "{{count}} item latar belakang masih diperiksa; daftar ini diperbarui otomatis",
+      "checking_other": "{{count}} item latar belakang masih diperiksa; daftar ini diperbarui otomatis"
+    },
     "resourceUsage": {
+      "tabs": {
+        "label": "Tampilan sumber daya",
+        "processes": "Proses",
+        "hostDaemons": "Item latar belakang"
+      },
       "sections": {
         "agents": "Proses Agent",
         "app": "Proses aplikasi"
