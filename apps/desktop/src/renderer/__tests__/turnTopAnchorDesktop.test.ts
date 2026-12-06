@@ -1,0 +1,258 @@
+import { describe, it, expect } from 'vitest';
+import {
+  computePinnedScrollTop,
+  shouldResetTurnTopOverride,
+  DEFAULT_TURN_TOP_PADDING_PX,
+} from '@cindy/maker-shared/turn-top-anchor';
+import { selectLatestTurnReplyKeyFromRenderItems } from '../components/chat/turnTopAnchorDesktop';
+import type { RenderItem } from '../components/chat/messageWorkGroups';
+import type { ChatMessage } from '@/lib/makerChatStore';
+
+function createMessageItem(
+  key: string,
+  message: Partial<ChatMessage> & { role: 'user' | 'assistant'; content: string },
+): RenderItem {
+  return {
+    type: 'message',
+    key,
+    message: {
+      id: `id-${key}`,
+      clientId: `cid-${key}`,
+      createdAt: '2026-03-30T00:00:00Z',
+      ...message,
+    },
+  };
+}
+
+function createToolSegmentItem(key: string): RenderItem {
+  return {
+    type: 'tool_segment',
+    key,
+    toolCalls: [
+      {
+        id: `tool-${key}`,
+        clientId: `tcid-${key}`,
+        toolName: 'read_file',
+        toolInput: { path: 'test.ts' },
+        createdAt: '2026-03-30T00:00:00Z',
+        role: 'tool_use',
+        content: '',
+      },
+    ],
+    resultMap: new Map(),
+    settledIds: new Set(),
+    resultTsMap: new Map(),
+  };
+}
+
+describe('turnTopAnchorDesktop', () => {
+  describe('selectLatestTurnReplyKeyFromRenderItems', () => {
+    it('picks the first assistant reply in a turn with user + work_group / tool_segment + assistant', () => {
+      const items: RenderItem[] = [
+        createMessageItem('user-msg-1', { role: 'user', content: 'Can you fix this bug?' }),
+        createToolSegmentItem('tool-seg-1'),
+        createMessageItem('assistant-msg-1', {
+          role: 'assistant',
+          content: 'I examined the file and found the issue.',
+        }),
+      ];
+
+      const key = selectLatestTurnReplyKeyFromRenderItems(items);
+      expect(key).toBe('assistant-msg-1');
+    });
+
+    it('skips progress assistant before tool_segment and picks final assistant', () => {
+      const items: RenderItem[] = [
+        createMessageItem('user-msg-1', { role: 'user', content: 'Can you fix this bug?' }),
+        createMessageItem('assistant-progress', {
+          role: 'assistant',
+          content: 'Let me inspect the files first...',
+        }),
+        createToolSegmentItem('tool-seg-1'),
+        createMessageItem('assistant-final', {
+          role: 'assistant',
+          content: 'I fixed the bug in turnTopAnchor.ts.',
+        }),
+      ];
+
+      const key = selectLatestTurnReplyKeyFromRenderItems(items);
+      expect(key).toBe('assistant-final');
+    });
+
+    it('returns null when tool_segment is still running after progress assistant', () => {
+      const items: RenderItem[] = [
+        createMessageItem('user-msg-1', { role: 'user', content: 'Can you fix this bug?' }),
+        createMessageItem('assistant-progress', {
+          role: 'assistant',
+          content: 'Let me inspect the files first...',
+        }),
+        createToolSegmentItem('tool-seg-1'),
+      ];
+
+      const key = selectLatestTurnReplyKeyFromRenderItems(items);
+      expect(key).toBeNull();
+    });
+
+    it('picks final assistant and ignores trailing metadata items', () => {
+      const items: RenderItem[] = [
+        createMessageItem('user-msg-1', { role: 'user', content: 'Can you fix this bug?' }),
+        createToolSegmentItem('tool-seg-1'),
+        createMessageItem('assistant-final', {
+          role: 'assistant',
+          content: 'Here is the fix.',
+        }),
+        {
+          type: 'turn_changes',
+          key: 'turn-changes-1',
+          changeSet: { fileCount: 1, additions: 10, deletions: 2 } as any,
+        },
+      ];
+
+      const key = selectLatestTurnReplyKeyFromRenderItems(items);
+      expect(key).toBe('assistant-final');
+    });
+
+    it('returns null for tool-only turns without an assistant reply', () => {
+      const items: RenderItem[] = [
+        createMessageItem('user-msg-1', { role: 'user', content: 'Run test suite' }),
+        createToolSegmentItem('tool-seg-1'),
+      ];
+
+      const key = selectLatestTurnReplyKeyFromRenderItems(items);
+      expect(key).toBeNull();
+    });
+
+    it('picks only the latest turn\'s first assistant answer in multi-turn history', () => {
+      const items: RenderItem[] = [
+        // Turn 1
+        createMessageItem('user-1', { role: 'user', content: 'Turn 1 prompt' }),
+        createMessageItem('assistant-1', { role: 'assistant', content: 'Turn 1 answer' }),
+        // Turn 2
+        createMessageItem('user-2', { role: 'user', content: 'Turn 2 prompt' }),
+        createToolSegmentItem('tool-seg-2'),
+        createMessageItem('assistant-2a', { role: 'assistant', content: 'Turn 2 answer first paragraph' }),
+        createMessageItem('assistant-2b', { role: 'assistant', content: 'Turn 2 answer second paragraph' }),
+      ];
+
+      const key = selectLatestTurnReplyKeyFromRenderItems(items);
+      expect(key).toBe('assistant-2a');
+    });
+
+    it('ignores empty, whitespace-only, and systemCard assistant messages', () => {
+      const items: RenderItem[] = [
+        createMessageItem('user-1', { role: 'user', content: 'Do something' }),
+        createMessageItem('empty-assistant', { role: 'assistant', content: '   ' }),
+        createMessageItem('system-card-assistant', {
+          role: 'assistant',
+          content: 'Context rebuild',
+          systemCardType: 'context-rebuild',
+        }),
+        createMessageItem('failed-attempt', {
+          role: 'assistant',
+          content: 'Failed attempt text',
+          failedSamplingAttempt: true,
+        }),
+        createMessageItem('valid-assistant', { role: 'assistant', content: 'Here is the real response.' }),
+      ];
+
+      const key = selectLatestTurnReplyKeyFromRenderItems(items);
+      expect(key).toBe('valid-assistant');
+    });
+
+    it('returns null when turn only contains empty or systemCard assistant messages', () => {
+      const items: RenderItem[] = [
+        createMessageItem('user-1', { role: 'user', content: 'Start compact' }),
+        createMessageItem('compact-card', {
+          role: 'assistant',
+          content: 'Compacted',
+          systemCardType: 'compact',
+        }),
+      ];
+
+      const key = selectLatestTurnReplyKeyFromRenderItems(items);
+      expect(key).toBeNull();
+    });
+  });
+
+  describe('clamping math integration with computePinnedScrollTop', () => {
+    it('short reply stays at bottom', () => {
+      // scrollHeight = 600, clientHeight = 500, maxScrollTop = 100.
+      // Reply top is near bottom at 450px: anchorScrollTop = 450 - 16 = 434px.
+      // Since maxScrollTop (100) < anchorScrollTop (434), clamped at bottom.
+      const result = computePinnedScrollTop({
+        scrollHeight: 600,
+        clientHeight: 500,
+        anchorTopInContent: 450,
+        allowTopAnchor: true,
+      });
+
+      expect(result.anchoredAtTop).toBe(false);
+      expect(result.scrollTop).toBe(100);
+    });
+
+    it('long reply exceeding viewport clamps at line 1 with 16px top padding', () => {
+      // scrollHeight = 2500, clientHeight = 600, maxScrollTop = 1900.
+      // Reply starts at 400px and extends to 2500px (> viewport).
+      // anchorScrollTop = 400 - 16 = 384px.
+      // maxScrollTop (1900) > anchorScrollTop (384) -> pins to line 1 (384px).
+      const result = computePinnedScrollTop({
+        scrollHeight: 2500,
+        clientHeight: 600,
+        anchorTopInContent: 400,
+        allowTopAnchor: true,
+      });
+
+      expect(result.anchoredAtTop).toBe(true);
+      expect(result.scrollTop).toBe(400 - DEFAULT_TURN_TOP_PADDING_PX);
+    });
+
+    it('explicit override allows reaching bottom for the same reply', () => {
+      const replyKey = 'assistant-long-reply';
+      let explicitBottomOverrideKey: string | null = null;
+
+      // Initially, no override: long reply is clamped to top.
+      const initialPin = computePinnedScrollTop({
+        scrollHeight: 2500,
+        clientHeight: 600,
+        anchorTopInContent: 400,
+        allowTopAnchor: explicitBottomOverrideKey !== replyKey,
+      });
+      expect(initialPin.anchoredAtTop).toBe(true);
+      expect(initialPin.scrollTop).toBe(384);
+
+      // User clicks JumpToBottom or scrolls to bottom -> sets override
+      explicitBottomOverrideKey = replyKey;
+      const overridenPin = computePinnedScrollTop({
+        scrollHeight: 2500,
+        clientHeight: 600,
+        anchorTopInContent: 400,
+        allowTopAnchor: explicitBottomOverrideKey !== replyKey,
+      });
+      expect(overridenPin.anchoredAtTop).toBe(false);
+      expect(overridenPin.scrollTop).toBe(1900); // 2500 - 600 = 1900
+    });
+
+    it('new user send / turn transition resets override', () => {
+      const prevReplyKey = 'assistant-turn-1';
+      let explicitBottomOverrideKey: string | null = prevReplyKey;
+
+      // When next reply arrives for a new turn:
+      const nextReplyKey = 'assistant-turn-2';
+      if (shouldResetTurnTopOverride(prevReplyKey, nextReplyKey)) {
+        explicitBottomOverrideKey = null;
+      }
+
+      expect(explicitBottomOverrideKey).toBeNull();
+
+      // Now top anchoring is re-enabled for the new turn
+      const nextPin = computePinnedScrollTop({
+        scrollHeight: 3000,
+        clientHeight: 600,
+        anchorTopInContent: 1200,
+        allowTopAnchor: explicitBottomOverrideKey !== nextReplyKey,
+      });
+      expect(nextPin.anchoredAtTop).toBe(true);
+      expect(nextPin.scrollTop).toBe(1200 - DEFAULT_TURN_TOP_PADDING_PX);
+    });
+  });
+});

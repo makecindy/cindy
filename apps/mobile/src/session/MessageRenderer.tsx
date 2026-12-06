@@ -444,7 +444,11 @@ import type { OrcaCollabCard as OrcaCollabCardModel } from '@/session/orcaCollab
 import {
   buildMessageLoadEarlierAction,
   DEFAULT_NEAR_BOTTOM_THRESHOLD,
+  DEFAULT_TURN_TOP_PADDING_PX,
+  doesMobileReplyOverflowViewport,
   evaluateMessageWindowUpdate,
+  evaluateMobileTurnTopAnchor,
+  findMobileLatestTurnReply,
   isNearMessageListBottom,
   MOBILE_ANCHOR_VERIFY_TOLERANCE,
   mobileLoadEarlierPrefetchThreshold,
@@ -459,6 +463,7 @@ import {
   shouldAutoLoadEarlier,
   shouldPreserveMobileHistoryBrowseIntent,
   shouldRepinMobileFollowOnViewportExpand,
+  shouldResetTurnTopOverride,
   shouldUnpinMobileFollowOnDrag,
   mobileMessageListNearBottomThreshold,
 } from '@/session/messageScroll';
@@ -1000,6 +1005,9 @@ export function MessageRenderer({
     ? Math.max(0, (windowDimensions.width - viewportLayout.contentMaxWidth) / 2)
     : 0;
   const nearBottomRef = useRef(!shouldRestoreSavedPosition);
+  const anchoredTurnTopKeyRef = useRef<string | null>(null);
+  const explicitBottomOverrideKeyRef = useRef<string | null>(null);
+  const replyBaselineContentHeightRef = useRef<{ key: string; height: number } | null>(null);
   // ── 拖动手势追踪(贴底跟随的意图解除用)──
   // 拖动期间(onScrollBeginDrag ~ onScrollEndDrag)相对起点累计上移超过死区
   // → 立即解除跟随(shouldUnpinMobileFollowOnDrag),不看近底距离阈值——
@@ -1137,6 +1145,9 @@ export function MessageRenderer({
     visibleCompanionReplyKeysRef.current.clear();
     listMetricsRef.current = { footerSize: 0, headerSize: 0 };
     nearBottomRef.current = !shouldRestoreSavedPosition;
+    anchoredTurnTopKeyRef.current = null;
+    explicitBottomOverrideKeyRef.current = null;
+    replyBaselineContentHeightRef.current = null;
     isDraggingRef.current = false;
     isMomentumScrollingRef.current = false;
     dragStartOffsetYRef.current = null;
@@ -1421,10 +1432,24 @@ export function MessageRenderer({
     void listRef.current?.scrollToOffset({ animated, offset });
   }, [markProgrammaticScroll]);
 
-  const scrollToIndexProgrammatically = useCallback((index: number, viewPosition: number, animated = true) => {
+  const scrollToIndexProgrammatically = useCallback((
+    index: number,
+    viewPosition: number,
+    animatedOrOffset: boolean | number = true,
+    viewOffset?: number,
+  ) => {
+    const animated = typeof animatedOrOffset === 'boolean' ? animatedOrOffset : false;
+    const resolvedOffset = typeof animatedOrOffset === 'number'
+      ? animatedOrOffset
+      : viewOffset;
     dragStartOffsetYRef.current = null;
     markProgrammaticScroll(animated);
-    return listRef.current?.scrollToIndex({ animated, index, viewPosition });
+    return listRef.current?.scrollToIndex({
+      animated,
+      index,
+      viewPosition,
+      ...(typeof resolvedOffset === 'number' ? { viewOffset: resolvedOffset } : {}),
+    });
   }, [markProgrammaticScroll]);
 
   const getCurrentHistoryTopOffsetAdjustment = useCallback(() => {
@@ -2286,6 +2311,81 @@ export function MessageRenderer({
     scrollToEndProgrammatically(animated, 'explicit');
   }, [cancelHistoryPrependTransaction, scrollToEndProgrammatically]);
 
+  const handleJumpToBottom = useCallback(() => {
+    const currentItems = typeof listDataRef !== 'undefined'
+      ? listDataRef.current
+      : (typeof listData !== 'undefined' ? listData : []);
+    const currentReply = findMobileLatestTurnReply(currentItems);
+    explicitBottomOverrideKeyRef.current = currentReply?.key ?? null;
+    anchoredTurnTopKeyRef.current = null;
+    scrollToBottom();
+  }, [listData, scrollToBottom]);
+
+  const checkTurnTopAnchor = useCallback((contentHeight: number): 'anchor-reply-top' | 'hold-reply-top' | 'follow-bottom' => {
+    if (!nearBottomRef.current && !anchoredTurnTopKeyRef.current) return 'follow-bottom';
+    const currentItems = typeof listDataRef !== 'undefined'
+      ? listDataRef.current
+      : (typeof listData !== 'undefined' ? listData : []);
+    const reply = findMobileLatestTurnReply(currentItems);
+    if (!reply) return 'follow-bottom';
+
+    if (shouldResetTurnTopOverride(explicitBottomOverrideKeyRef.current, reply.key)) {
+      explicitBottomOverrideKeyRef.current = null;
+    }
+
+    if (!replyBaselineContentHeightRef.current || replyBaselineContentHeightRef.current.key !== reply.key) {
+      replyBaselineContentHeightRef.current = { key: reply.key, height: contentHeight };
+    }
+    const replyGrowthDeltaPx = Math.max(0, contentHeight - replyBaselineContentHeightRef.current.height);
+    const topOverlayInset = typeof topOverlayHeightRef !== 'undefined' && typeof topOverlayHeightRef.current === 'number' && Number.isFinite(topOverlayHeightRef.current)
+      ? Math.max(0, topOverlayHeightRef.current)
+      : (typeof topOverlayHeight === 'number' && Number.isFinite(topOverlayHeight) ? Math.max(0, topOverlayHeight) : 0);
+    const bottomOverlayInset = typeof listBottomPaddingRef !== 'undefined' && typeof listBottomPaddingRef.current === 'number' && Number.isFinite(listBottomPaddingRef.current) && listBottomPaddingRef.current > 0
+      ? listBottomPaddingRef.current
+      : (typeof bottomOverlayHeightRef !== 'undefined' && typeof bottomOverlayHeightRef.current === 'number' && Number.isFinite(bottomOverlayHeightRef.current)
+        ? Math.max(0, bottomOverlayHeightRef.current)
+        : (typeof bottomOverlayHeight === 'number' && Number.isFinite(bottomOverlayHeight) ? Math.max(0, bottomOverlayHeight) : 0));
+    const isOverflowingViewport = doesMobileReplyOverflowViewport({
+      textLength: reply.textLength,
+      lineCount: reply.lineCount,
+      viewportHeight: scrollMetricsRef.current.viewportHeight,
+      contentHeight,
+      replyGrowthDeltaPx,
+      topInsetPx: topOverlayInset,
+      bottomInsetPx: bottomOverlayInset,
+    });
+    const decision = evaluateMobileTurnTopAnchor({
+      replyKey: reply.key,
+      replyIndex: reply.index,
+      contentHeight,
+      viewportHeight: scrollMetricsRef.current.viewportHeight,
+      anchoredReplyKey: anchoredTurnTopKeyRef.current,
+      explicitBottomOverrideKey: explicitBottomOverrideKeyRef.current,
+      isOverflowingViewport,
+    });
+
+    if (decision.action === 'anchor-reply-top') {
+      anchoredTurnTopKeyRef.current = decision.nextAnchoredReplyKey;
+      nearBottomRef.current = false;
+      setIsAwayFromBottom(true);
+      tailFollowerRef.current?.reset();
+      if (decision.targetIndex !== null) {
+        scrollToIndexProgrammatically(
+          decision.targetIndex,
+          0,
+          topOverlayInset + DEFAULT_TURN_TOP_PADDING_PX,
+        );
+      }
+      return 'anchor-reply-top';
+    }
+    if (decision.action === 'hold-reply-top') {
+      return 'hold-reply-top';
+    }
+    return 'follow-bottom';
+  }, [listData, scrollToIndexProgrammatically, setIsAwayFromBottom]);
+  const checkTurnTopAnchorRef = useRef(checkTurnTopAnchor);
+  checkTurnTopAnchorRef.current = checkTurnTopAnchor;
+
   // The send-time follow runs before the local bubble exists, so the bubble would then land through
   // the instant tail correction. Follow once more, animated, the moment it is in the list: the list
   // carries the bubble up while it eases in.
@@ -2300,6 +2400,9 @@ export function MessageRenderer({
       if (sentAt === null || now - sentAt >= LOCAL_SEND_FRESH_MS) continue;
       if (followedLocalSendKeysRef.current.has(item.key)) return;
       followedLocalSendKeysRef.current.add(item.key);
+      explicitBottomOverrideKeyRef.current = null;
+      anchoredTurnTopKeyRef.current = null;
+      replyBaselineContentHeightRef.current = null;
       scrollToBottom();
       return;
     }
@@ -2318,6 +2421,9 @@ export function MessageRenderer({
     if (previousFollowLatestRequestKeyRef.current === followLatestRequestKey) return;
     previousFollowLatestRequestKeyRef.current = followLatestRequestKey;
     if (followLatestRequestKey === null || followLatestRequestKey === undefined) return;
+    explicitBottomOverrideKeyRef.current = null;
+    anchoredTurnTopKeyRef.current = null;
+    replyBaselineContentHeightRef.current = null;
     scrollToBottom();
   }, [historyActive, followLatestRequestKey, scrollToBottom]);
 
@@ -2702,14 +2808,17 @@ export function MessageRenderer({
     }
     const wasNearBottom = nearBottomRef.current;
     const scrollDelta = metrics.offsetY - previousOffsetY;
-    if (
-      nearBottomRef.current
-      && shouldUnpinMobileFollowOnDrag({
-        dragging: isDragSample,
-        dragStartOffsetY: dragStartOffsetYRef.current,
-        metrics,
-      })
-    ) {
+    const userDraggedUp = shouldUnpinMobileFollowOnDrag({
+      dragging: isDragSample,
+      dragStartOffsetY: dragStartOffsetYRef.current,
+      metrics,
+    });
+    if (userDraggedUp) {
+      if (typeof anchoredTurnTopKeyRef !== 'undefined') {
+        anchoredTurnTopKeyRef.current = null;
+      }
+    }
+    if (nearBottomRef.current && userDraggedUp) {
       nearBottomRef.current = false;
       setIsAwayFromBottom(true);
     } else {
@@ -2752,6 +2861,14 @@ export function MessageRenderer({
       // list back to its end, e.g. dismissing the keyboard) returns to the latest edge.
       if (!wasNearBottom && nearBottom && (scrollDelta > 0 || repinnedByViewportExpand)) {
         userScrollForOlderRef.current = false;
+        if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof anchoredTurnTopKeyRef !== 'undefined') {
+          const currentItems = typeof listDataRef !== 'undefined'
+            ? listDataRef.current
+            : (typeof listData !== 'undefined' ? listData : []);
+          const currentReply = findMobileLatestTurnReply(currentItems);
+          explicitBottomOverrideKeyRef.current = currentReply?.key ?? null;
+          anchoredTurnTopKeyRef.current = null;
+        }
       }
       setIsAwayFromBottom(!nearBottom);
       if (nearBottom) setHasNewMessages(false);
@@ -2998,6 +3115,14 @@ export function MessageRenderer({
     ) {
       nearBottomRef.current = true;
       userScrollForOlderRef.current = false;
+      if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof anchoredTurnTopKeyRef !== 'undefined') {
+        const currentItems = typeof listDataRef !== 'undefined'
+          ? listDataRef.current
+          : (typeof listData !== 'undefined' ? listData : []);
+        const currentReply = findMobileLatestTurnReply(currentItems);
+        explicitBottomOverrideKeyRef.current = currentReply?.key ?? null;
+        anchoredTurnTopKeyRef.current = null;
+      }
       setIsAwayFromBottom(false);
       setHasNewMessages(false);
     }
@@ -3063,6 +3188,16 @@ export function MessageRenderer({
       return;
     }
     refreshReadingPositionAfterResize(previous);
+    const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
+      ? checkTurnTopAnchorRef.current
+      : (typeof checkTurnTopAnchor !== 'undefined' ? checkTurnTopAnchor : null);
+    if (typeof anchorChecker === 'function') {
+      const turnTopAction = anchorChecker(height);
+      if (turnTopAction === 'anchor-reply-top' || turnTopAction === 'hold-reply-top') {
+        acknowledgeCompanionReadRef.current();
+        return;
+      }
+    }
     getTailFollower().contentChanged();
     acknowledgeCompanionReadRef.current();
   }, [
@@ -3224,6 +3359,9 @@ export function MessageRenderer({
   // 但不留悬挂句柄)。
   useEffect(() => () => {
     reopeningAnchorRef.current = null;
+    anchoredTurnTopKeyRef.current = null;
+    explicitBottomOverrideKeyRef.current = null;
+    replyBaselineContentHeightRef.current = null;
     if (reopeningFrameRef.current !== null) cancelAnimationFrame(reopeningFrameRef.current);
     initialRevealGenerationRef.current += 1;
     readingOlderRequestGenerationRef.current += 1;
@@ -3314,6 +3452,14 @@ export function MessageRenderer({
       setIsAwayFromBottom(true);
     }
     if (!focusedItemKey && decision.shouldAutoFollow && decision.autoFollowTarget === 'content-end') {
+      if (typeof checkTurnTopAnchor === 'function') {
+        const turnTopAction = checkTurnTopAnchor(scrollMetricsRef.current.contentHeight);
+        if (turnTopAction === 'anchor-reply-top' || turnTopAction === 'hold-reply-top') {
+          setHasNewMessages(false);
+          previousItemKeysRef.current = itemKeys;
+          return;
+        }
+      }
       setHasNewMessages(false);
       setIsAwayFromBottom(false);
       if (initialAnchorDoneRef.current && historyPositioningRef.current && nearBottomRef.current) {
@@ -3323,7 +3469,14 @@ export function MessageRenderer({
       setHasNewMessages(true);
     }
     previousItemKeysRef.current = itemKeys;
-  }, [focusedItemKey, itemKeys, runStickToLatestVerify]);
+  }, [
+    checkTurnTopAnchor,
+    focusedItemKey,
+    itemKeys,
+    runStickToLatestVerify,
+    setHasNewMessages,
+    setIsAwayFromBottom,
+  ]);
 
   const handleLoadEarlierPress = useCallback(() => {
     userScrollForOlderRef.current = true;
@@ -3519,7 +3672,7 @@ export function MessageRenderer({
         </View>
       ) : null}
       {inlineEditorCount === 0 && (hasNewMessages || showJumpToLatest) ? (
-        <MessageScrollToBottomButton hasNewMessages={hasNewMessages} onPress={() => scrollToBottom()}
+        <MessageScrollToBottomButton hasNewMessages={hasNewMessages} onPress={handleJumpToBottom}
           style={{ position: 'absolute', bottom: floatingBottomOffset, right: scrollToBottomFabRight }}
           testID={hasNewMessages ? 'message.newMessageButton' : 'message.jumpToLatestButton'}
           dotTestID="message.newMessageDot" />
