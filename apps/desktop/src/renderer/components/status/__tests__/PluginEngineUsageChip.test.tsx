@@ -601,6 +601,43 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(rowClasses).not.toContain('shrink-0');
   });
 
+  // #14774 Codex follow-up / unit: same contract as the task chip — a synchronized
+  // collapse from another window unmounts the focused collapse control and focus
+  // silently drops to body; the keyboard user must find focus on the surviving
+  // trigger, not on body.
+  it('同步收起后焦点落在触发器而不是 body', async () => {
+    localStorage.setItem('usageChip.collapsed', 'false');
+    vi.useFakeTimers();
+    const now = new Date('2026-11-27T00:00:00.000Z').getTime();
+    vi.setSystemTime(now);
+    setDataOwnerGeneration('parity-chip-synced-collapse-focus');
+    const snapshot = {
+      updatedAt: now,
+      windows: [
+        { label: '5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 3_600_000 },
+      ],
+    };
+    vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage: vi.fn(async () => snapshot) } });
+    const i18n = await makeI18n('zh-CN');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip engineKey="agy-synced-collapse-focus:agy" name="Antigravity"
+          deviceId={null} modelId="gemini-4-neon" running={false} />
+      </I18nextProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    const collapseButton = screen.getByTestId('task-usage-collapse');
+    collapseButton.focus();
+    expect(document.activeElement).toBe(collapseButton);
+
+    act(() => {
+      localStorage.setItem('usageChip.collapsed', 'true');
+      fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: 'true' }));
+    });
+    expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId('task-usage-trigger'));
+  });
+
   // #14774 复审 / unit: 展开态 trigger 必须接受同一 flex 行的剩余宽度并让额度分段换行，
   // 否则多窗口 + 窄输入框（或长语言）时行溢出到上下文指示器或视口外。
   // 最小失败输入：展开偏好 + 两个额度窗口 + 同行带折叠按钮的窄容器。

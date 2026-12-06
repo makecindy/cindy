@@ -499,6 +499,28 @@ it('recovered same-value write still reaches the other window', () => {
   expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
 });
 
+// #14774 Codex follow-up / unit: a synchronized collapse from another window unmounts
+// the focused collapse button — focus silently drops to body. The direct-click path
+// restores focus in handleUsageCollapse, but the storage-driven path bypasses it.
+// Smallest failing sequence: expanded chip with the collapse control focused, an
+// external write + storage event flips collapsed; the keyboard user must find focus
+// on the surviving trigger, not on body.
+it('同步收起后焦点落在触发器而不是 body', () => {
+  localStorage.setItem('usageChip.collapsed', 'false');
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const collapseButton = screen.getByTestId('task-usage-collapse');
+  collapseButton.focus();
+  expect(document.activeElement).toBe(collapseButton);
+
+  act(() => {
+    localStorage.setItem('usageChip.collapsed', 'true');
+    fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: 'true' }));
+  });
+  expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+  expect(document.activeElement).toBe(screen.getByTestId('task-usage-trigger'));
+});
+
 // Unit regression #14774: keyboard collapse must leave focus on the surviving trigger.
 it('restores keyboard focus to the trigger when collapsing', async () => {
   localStorage.setItem('usageChip.collapsed', 'false');

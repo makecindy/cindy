@@ -90,6 +90,10 @@ export function useUsageChipCollapsed() {
     };
     window.addEventListener('storage', onStorage);
     window.addEventListener(CHANGE_EVENT, onChange);
+    // 初始化器读数与监听器挂上之间，其它窗口的写入事件没人接（模块级监听只清
+    // fallback 全局量，不动本实例 state）。挂完立即对账一次；多数时候读到同一
+    // 个值，是幂等的。
+    sync();
     return () => {
       window.removeEventListener('storage', onStorage);
       window.removeEventListener(CHANGE_EVENT, onChange);

@@ -1655,6 +1655,18 @@ export function TodaySpendChip({
   })();
 
   const chipRef = React.useRef<HTMLDivElement | null>(null);
+  // 跨窗口同步收起会直接卸载持有焦点的收起按钮，浏览器把焦点静默丢到 body——
+  // 直点路径有 handleUsageCollapse 的显式归还，同步路径绕过它。只在「真从展开
+  // 转收起」且焦点悬空在 body 时把焦点还给触发器；排除首次挂载（默认就是收起）
+  // 与直点路径（触发器已持有焦点）。
+  const prevCollapsedRef = React.useRef(collapsed);
+  React.useEffect(() => {
+    const wasCollapsed = prevCollapsedRef.current;
+    prevCollapsedRef.current = collapsed;
+    if (!collapsed || wasCollapsed) return;
+    if (document.activeElement !== document.body) return;
+    quotaPopoverTriggerRef.current?.focus({ preventScroll: true });
+  }, [collapsed]);
   const celebrationProvider = JSON.stringify([
     isDeviceLinkRemote ? accountDeviceId : 'local',
     providerId ?? (usesCodexQuotaForm ? 'openai' : usesXaiQuotaForm ? 'xai' : 'anthropic'),

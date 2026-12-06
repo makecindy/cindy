@@ -457,6 +457,17 @@ export function PluginEngineUsageChip({
   }, [taskSessionId, sessionUsage, sessionTokenTotal]);
 
   const chipRef = useRef<HTMLDivElement | null>(null);
+  // 跨窗口同步收起会直接卸载持有焦点的收起按钮，焦点被静默丢到 body。只在「真
+  // 从展开转收起」且焦点悬空在 body 时把焦点还给触发器；排除首次挂载与直点路径
+  // （handleUsageCollapse 已显式归还触发器）。与 TodaySpendChip 同一把尺子。
+  const prevCollapsedRef = useRef(collapsed);
+  useEffect(() => {
+    const wasCollapsed = prevCollapsedRef.current;
+    prevCollapsedRef.current = collapsed;
+    if (!collapsed || wasCollapsed) return;
+    if (document.activeElement !== document.body) return;
+    triggerRef.current?.focus({ preventScroll: true });
+  }, [collapsed]);
   const segmentElsRef = useRef<Record<string, HTMLSpanElement | null>>({});
   const celebrationProvider = JSON.stringify([deviceId ?? 'local', engineKey]);
   const [confettiBurst, setConfettiBurst] = useState<{ nonce: number; anchor: HTMLElement } | null>(
