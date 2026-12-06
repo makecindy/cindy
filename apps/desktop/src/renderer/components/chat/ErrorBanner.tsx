@@ -108,6 +108,8 @@ interface ErrorBannerProps {
   /** Captures the live recovery item clientId synchronously at click time, before any switch await. */
   getRecoveryClientId?: () => string | null;
   queuedSendRecovery?: boolean;
+  /** Authoritative queue-head recovery, independent of input origin or engine. */
+  inputNotDispatched?: boolean;
   /** 已停止且有任务上下文，但无原始恢复记录：发送现有隐藏续跑指令。 */
   onContinueAfterError?: () => Promise<void>;
   onCancel?: () => void;
@@ -213,6 +215,7 @@ export function ErrorBanner({
   onRetry,
   getRecoveryClientId,
   queuedSendRecovery,
+  inputNotDispatched = false,
   onContinueAfterError,
   onCancel,
   dismissOnEscape = false,
@@ -920,7 +923,9 @@ export function ErrorBanner({
         displayError = t('newChat.pendingQueue.queued');
         showQueuedSendRecovery = true;
       } else {
-        displayError = localizedReasonError ?? t(preconditionMessage === undefined
+        displayError = inputNotDispatched && !isRecoverable
+          ? t('chat.errorBanner.messageNotSent')
+          : localizedReasonError ?? t(preconditionMessage === undefined
           ? 'chat.errorBanner.replyFailed' : 'ipcError.PRECONDITION_FAILED');
       }
     }
