@@ -2714,6 +2714,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       method, url, headers,
       authority: req.headers.host,
       authorizationCount: req.headersDistinct.authorization?.length ?? 0,
+      connection: req.headers.connection,
     });
     if (inboundRejection) {
       logger.warn?.('inbound request rejected', { reqId, method, path: url.split('?')[0], code: inboundRejection.code });
@@ -3648,6 +3649,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       method: req.method ?? 'GET', url, headers,
       authority: req.headers.host,
       authorizationCount: req.headersDistinct.authorization?.length ?? 0,
+      connection: req.headers.connection,
     });
     if (inboundRejection) {
       finishUpgrade('failed', 'inbound upgrade rejected', inboundRejection.status, 'warn');

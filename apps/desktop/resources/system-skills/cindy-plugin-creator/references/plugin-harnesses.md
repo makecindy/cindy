@@ -411,7 +411,9 @@ Cindy 在 ACP 握手中声明可选的 `clientCapabilities.subagents: {}`。引�
 
 包装进程启动外部 CLI 前，必须从传给 CLI 的 argv 和环境里剥除上述参数和两个变量。不要把它们记日志、写盘或发到外部。CLI 仅访问包装进程自己的本机代理；包装进程用宿主的目的地、凭证和模型发送请求，不接受用户正文指定的目的地。包装进程仍活着时，重启其 CLI 子进程不改变凭证。包装进程退出、会话关闭、插件停用/卸载/换版/换源、切换账号或组织、模型不可用或 BYOK 凭证撤销后，此凭证作废；最长保留 24 小时。
 
-转发错误以 Anthropic 格式返回，限流保留 `Retry-After`。下列响应的 `error.code` 和 `error.message` 是包装进程的接口约定：
+Cindy 只接受 `POST /v1/messages`，保留查询参数，检查 `model` 与本次授权一致后重新编码 JSON，不改其它请求内容。包装进程必须使用 Cindy 发放的唯一一个 `Authorization: Bearer …`，不得带 `x-api-key`、`Origin` 或 `Upgrade`。出站时 Cindy 替换凭证，移除 Cookie、逐跳请求头（含 `Connection` 点名的字段）和转发来源标记，将 `Accept-Encoding` 设为 `identity`，并重算 `Host` 和 `Content-Length`；其它请求头照常转发。
+
+上游响应保留状态码和响应头（包括 `request-id`、限流头和 `Retry-After`），但移除逐跳头和 `Set-Cookie`，并修正与实际回包不一致的长度和编码。上游 HTTP 错误体和 SSE 错误事件原样转发，仅将回显的本次上游密钥替换为 `[REDACTED]`。HTTP 错误体超过 64 KiB 或编码无法检查时，改用通用错误提示；正常模型输出不做这样的扫描。Cindy 自己生成的错误仍以 Anthropic 格式返回。下列响应的 `error.code` 和 `error.message` 是包装进程的接口约定：
 
 | HTTP 状态 | `error.code` | `error.message` |
 | --- | --- | --- |

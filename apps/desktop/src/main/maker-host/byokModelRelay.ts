@@ -15,6 +15,7 @@ const FALLBACK_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const RETRY_DELAYS_MS = [250, 750];
 const TRANSIENT_STATUS = new Set([502, 503, 504, 529]);
 const MAX_USAGE_CHARS = 16 * 1024;
+const MAX_HTTP_ERROR_BYTES = 64 * 1024;
 const MAX_PARTIAL_SSE_CHARS = 4 * 1024 * 1024;
 const MAX_PENDING = 8;
 
@@ -25,14 +26,105 @@ const ERROR_TYPES = [
 ] as const;
 type ErrorType = typeof ERROR_TYPES[number];
 
+type HeaderEntries = Iterable<readonly [string, string]>;
+
+// These content codings are decoded by both the Node and Undici Fetch paths.
+const FETCH_DECODED_CODINGS = new Set(['gzip', 'x-gzip', 'deflate', 'br', 'zstd']);
+const HOP_BY_HOP = [
+  'connection', 'keep-alive', 'proxy-connection', 'proxy-authenticate', 'proxy-authorization',
+  'te', 'trailer', 'transfer-encoding', 'upgrade',
+];
+const REQUEST_ONLY_EXCLUSIONS = new Set([
+  'authorization', 'x-api-key', 'cookie', 'host', 'content-length', 'forwarded', 'x-real-ip',
+]);
+
+/** Keep end-to-end headers, including ones the engine or gateway adds in the future. */
+function relayHeaders(entries: HeaderEntries, direction: 'request' | 'response'): Record<string, string> {
+  const headers = [...entries];
+  const excluded = new Set(HOP_BY_HOP);
+  for (const [name, value] of headers) {
+    if (name.toLowerCase() !== 'connection') continue;
+    for (const option of value.split(',')) excluded.add(option.trim().toLowerCase());
+  }
+  return Object.fromEntries(headers.filter(([name]) => {
+    const lower = name.toLowerCase();
+    return !excluded.has(lower) && (direction === 'request'
+      ? !REQUEST_ONLY_EXCLUSIONS.has(lower) && !lower.startsWith('x-forwarded-')
+      : lower !== 'set-cookie');
+  }));
+}
+
+function escapePattern(value: string): string {
+  return value.replace(/[.*+?^{}()|[\]\\$]/g, '\\$&');
+}
+
+function hexPattern(hex: string): string {
+  return hex.replace(/[a-f]/gi, letter => '[' + letter.toLowerCase() + letter.toUpperCase() + ']');
+}
+
+function upstreamCredentialRedactor(key: string) {
+  function pattern(encode: (value: string) => string) {
+    const alternatives = new Set<string>();
+    for (const secret of key ? ['Bearer ' + key, key] : []) {
+      alternatives.add(escapePattern(encode(secret)));
+      // JSON may escape even ordinary ASCII and may spell solidus as \/.
+      // Match only encodings of the exact key, never other key-shaped strings.
+      alternatives.add(Array.from(secret, char => {
+        const native = escapePattern(encode(JSON.stringify(char).slice(1, -1)));
+        const unicode = char.split('').map(unit =>
+          '\\\\u' + hexPattern(unit.charCodeAt(0).toString(16).padStart(4, '0')),
+        ).join('');
+        return '(?:' + native + (char === '/' ? '|\\\\/' : '') + '|' + unicode + ')';
+      }).join(''));
+      const form = new URLSearchParams({ key: secret }).toString().slice('key='.length);
+      for (const encoded of [encodeURIComponent(secret), form]) {
+        alternatives.add(encoded.split(/(%[0-9A-F]{2})/).map(part =>
+          /^%[0-9A-F]{2}$/.test(part) ? hexPattern(part) : escapePattern(part),
+        ).join(''));
+      }
+    }
+    return alternatives.size ? new RegExp([...alternatives].join('|'), 'g') : null;
+  }
+  const textPattern = pattern(value => value);
+  const bytesPattern = pattern(value => Buffer.from(value, 'utf8').toString('latin1'));
+  return {
+    text: (value: string) => textPattern ? value.replace(textPattern, '[REDACTED]') : value,
+    // A one-byte view lets us redact exact UTF-8 sequences without re-encoding
+    // other bytes, changing a BOM, or replacing an invalid UTF-8 byte.
+    bytes: (value: Buffer) => bytesPattern
+      ? Buffer.from(value.toString('latin1').replace(bytesPattern, '[REDACTED]'), 'latin1')
+      : value,
+  };
+}
+
+async function readBoundedErrorBody(body: Response['body']): Promise<Buffer | undefined> {
+  if (!body) return Buffer.alloc(0);
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return Buffer.concat(chunks, total);
+      total += value.byteLength;
+      if (total > MAX_HTTP_ERROR_BYTES) return undefined;
+      chunks.push(value);
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
 function errorBody(type: ErrorType, message: string, code?: string) {
   return { type: 'error', error: { type, message, ...(code ? { code } : {}) } };
 }
 
-function fail(res: ServerResponse, status: number, type: ErrorType, message: string, retryAfter?: string | null, code?: string) {
+function fail(res: ServerResponse, status: number, type: ErrorType, message: string, retryAfter?: string | null, code?: string,
+  headers?: Record<string, string>) {
   if (res.destroyed) return;
   res.writeHead(status, {
-    'content-type': 'application/json', 'cache-control': 'no-store',
+    'cache-control': 'no-store', ...headers, 'content-type': 'application/json',
     ...(retryAfter ? { 'retry-after': retryAfter } : {}),
   });
   res.end(JSON.stringify(errorBody(type, message, code)));
@@ -212,7 +304,7 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
     host: '127.0.0.1',
     transformRequest: [],
     anthropicRequestErrors: true,
-    authorizeInbound: ({ method, url, authority, authorizationCount, headers }) => {
+    authorizeInbound: ({ method, url, authority, authorizationCount, connection, headers }) => {
       const supplied = Buffer.from(headers.authorization ?? '');
       if (authorizationCount !== 1 || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
         return { status: 401, code: 'byok_relay_auth_required', message: 'Enterprise BYOK model relay authentication failed.' };
@@ -221,11 +313,14 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
         queueMicrotask(recheck);
         return { status: 403, code: REVOKED_CODE, message: 'Enterprise BYOK model permission has changed. Restart the task engine.' };
       }
-      if (method !== 'POST' || url !== PATH || headers.origin !== undefined || headers.upgrade !== undefined
+      if (method !== 'POST' || url.split('?', 1)[0] !== PATH || url.includes('#') || headers.origin !== undefined || headers.upgrade !== undefined
         || headers['x-api-key'] !== undefined || !proxy || authority !== new URL(proxy.url).host) {
         return { status: 403, code: 'byok_relay_invalid_target', message: 'The enterprise BYOK model relay accepts only local Anthropic Messages requests.' };
       }
       delete headers.authorization;
+      // The shared listener normally drops Connection; this route still needs
+      // its original value to remove the fields it names after local checks.
+      if (connection !== undefined) headers.connection = connection;
       return null;
     },
     routeOpaqueRequestBody: () => true,
@@ -248,6 +343,9 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
         // Re-encode the validated object so upstream cannot interpret duplicate JSON
         // keys (including model) differently from the admission check.
         const payload = JSON.stringify(request);
+        const queryStart = ctx.url.indexOf('?');
+        const rawQuery = queryStart === -1 ? '' : ctx.url.slice(queryStart);
+        const requestHeaders = relayHeaders(Object.entries(ctx.headers), 'request');
         const caller = new AbortController();
         const disconnect = () => caller.abort();
         res.once('close', disconnect);
@@ -265,14 +363,12 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
             }
             let response: Response;
             try {
-              response = await ports.outboundFetch(upstream.url, {
-                method: 'POST', signal, redirect: 'error',
-                headers: {
-                  'content-type': 'application/json', 'accept-encoding': 'identity',
-                  'anthropic-version': ctx.headers['anthropic-version'] ?? '2023-06-01',
-                  ...(ctx.headers['anthropic-beta'] ? { 'anthropic-beta': ctx.headers['anthropic-beta'] } : {}),
-                  'x-api-key': upstream.key, authorization: `Bearer ${upstream.key}`,
-                },
+              response = await ports.outboundFetch(upstream.url + rawQuery, {
+                method: 'POST', signal, redirect: 'manual',
+                // Match the built-in Claude Code api-key-header route for
+                // standard Anthropic and Bearer-authenticated gateways.
+                headers: { ...requestHeaders, 'accept-encoding': 'identity',
+                  'x-api-key': upstream.key, authorization: `Bearer ${upstream.key}` },
                 body: payload,
               }, () => authorizeForward(signal));
             } catch (error) {
@@ -289,18 +385,48 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
               continue;
             }
             authorizeForward(signal);
+            const redact = upstreamCredentialRedactor(upstream.key);
+            const responseHeaders = relayHeaders(response.headers, 'response');
+            for (const [name, value] of Object.entries(responseHeaders)) {
+              // An upstream might reflect authorization even in a header.
+              if (redact.text(name) !== name) delete responseHeaders[name];
+              else responseHeaders[name] = redact.text(value);
+            }
+            const codings = response.headers.get('content-encoding')?.toLowerCase().split(',')
+              .map(coding => coding.trim()).filter(Boolean) ?? [];
+            const decoded = codings.length > 0 && codings.every(coding => FETCH_DECODED_CODINGS.has(coding));
+            if (decoded) {
+              delete responseHeaders['content-encoding'];
+              delete responseHeaders['content-length'];
+            }
             if (!response.ok) {
-              await response.body?.cancel();
               const { status } = response;
+              // Do not expose an opaque encoded error we cannot inspect for the key.
+              const readable = !response.body || decoded || codings.every(coding => coding === 'identity');
+              const body = readable ? await readBoundedErrorBody(response.body) : undefined;
+              if (!readable) await response.body?.cancel();
+              authorizeForward(signal);
+              if (body !== undefined) {
+                const outgoing = redact.bytes(body);
+                if (!response.body) delete responseHeaders['content-length'];
+                else if (responseHeaders['content-length'] !== undefined) {
+                  responseHeaders['content-length'] = String(outgoing.byteLength);
+                }
+                res.writeHead(status, responseHeaders);
+                res.end(outgoing);
+                return;
+              }
+              delete responseHeaders['content-length'];
+              delete responseHeaders['content-encoding'];
               const type = status === 401 ? 'authentication_error' : status === 403 ? 'permission_error'
                 : status === 429 ? 'rate_limit_error' : status === 529 || status === 503 ? 'overloaded_error'
                 : status >= 400 && status < 500 ? 'invalid_request_error' : 'api_error';
-              const safeStatus = status >= 400 ? status : 502;
               if (type === 'rate_limit_error') {
-                res.writeHead(safeStatus, { 'content-type': 'application/json', ...(retryAfter ? { 'retry-after': retryAfter } : {}) });
-                res.end(JSON.stringify({ type: 'error', error: { type, message: 'The enterprise BYOK model supplier is rate limiting requests.' } }));
+                res.writeHead(status, { ...responseHeaders, 'content-type': 'application/json' });
+                res.end(JSON.stringify(errorBody(type, 'The enterprise BYOK model supplier is rate limiting requests.')));
               } else {
-                fail(res, safeStatus, type, 'The enterprise BYOK model supplier rejected the request.', retryAfter);
+                fail(res, status, type, 'The enterprise BYOK model supplier rejected the request.',
+                  undefined, undefined, responseHeaders);
               }
               return;
             }
@@ -310,6 +436,7 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
             }
             const contentType = response.headers.get('content-type') ?? 'application/json';
             const sse = /^text\/event-stream\b/i.test(contentType);
+            if (sse) delete responseHeaders['content-length'];
             const reader = response.body.getReader();
             // SSE ignores one BOM at the start only, even when it arrives in chunks.
             const decoder = new TextDecoder('utf8', { ignoreBOM: !sse });
@@ -320,7 +447,7 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
             let terminalEvent = false;
             const write = async (chunk: Uint8Array | string) => {
               if (!committed) {
-                res.writeHead(response.status, { 'content-type': contentType, 'cache-control': 'no-store' });
+                res.writeHead(response.status, responseHeaders);
                 committed = true;
               }
               if (!res.write(chunk)) await once(res, 'drain', { signal });
@@ -348,10 +475,8 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
                 }
                 if (parsed?.type === 'error' || /^event: ?error$/m.test(frame)) {
                   terminalEvent = true;
-                  const type = object(parsed?.error)?.type;
                   if (pendingStart < frameStart) await write(observation.slice(pendingStart, frameStart));
-                  await write(sseErrorFrame(ERROR_TYPES.find(known => known === type) ?? 'api_error',
-                    'The enterprise BYOK model supplier reported an error.'));
+                  await write(redact.text(observation.slice(frameStart, frameEnd)));
                   pendingStart = frameEnd;
                 } else {
                   if (parsed?.type === 'message_stop' || /^event: ?message_stop$/m.test(frame)) terminalEvent = true;

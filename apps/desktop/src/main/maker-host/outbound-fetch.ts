@@ -827,7 +827,8 @@ const outboundFetch = (async (
   const dispatcher = await resolveOutboundDispatcher(target, { signal });
   // Guarded callers pin the destination for this authorization. Fetch may otherwise
   // follow a redirect internally, without another opportunity to recheck access.
-  if (beforeDispatch) init = { ...init, redirect: 'error' };
+  // Manual is equally safe: it returns the response without doing a second dispatch.
+  if (beforeDispatch && init?.redirect !== 'manual') init = { ...init, redirect: 'error' };
   if (!dispatcher) {
     beforeDispatch?.();
     return globalThis.fetch(input, init);
