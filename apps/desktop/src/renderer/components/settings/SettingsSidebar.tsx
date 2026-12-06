@@ -9,12 +9,15 @@ export function SettingsSidebar({
   width = 260,
   onBack,
   disabled = false,
+  context,
   children,
 }: {
   title: string;
   width?: number;
   onBack(): void;
   disabled?: boolean;
+  /** Under the title, above search: what the page is set for (e.g. the remote computer being managed). */
+  context?: ReactNode;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -40,6 +43,7 @@ export function SettingsSidebar({
           {title}
         </h1>
       </div>
+      {context}
       {children}
     </aside>
   );

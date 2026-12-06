@@ -6563,7 +6563,8 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
   });
 
   // 2026-12-06 用户反馈：远程控制时改那台电脑的供应商只能开远程桌面；底栏给直达那台远程设置的入口。
-  it.each([true, false])('远程控制:「管理供应商」打开那台电脑的远程设置,离线置灰(在线=%s)', (online) => {
+  // 同日用户裁决：入口与本机同一个「＋ 配置模型」按钮，紧跟电脑名成一组，悬停/读屏说清是哪台。
+  it.each([true, false])('远程控制:电脑名旁的「配置模型」打开那台电脑的远程设置,离线置灰(在线=%s)', (online) => {
     remoteProvidersRef.providers = providersRef.providers;
     linkedDevices.list = [{ deviceId: 'device-b', name: 'Studio Mac', online }];
     onTestFinished(() => { remoteProvidersRef.providers = []; linkedDevices.list = null; });
@@ -6574,13 +6575,15 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
       quickConfig: { device: { deviceId: 'device-b', name: null }, onManageDeviceProviders },
     });
     const manage = footer()!.querySelector('[data-quick-config-manage-providers]') as HTMLButtonElement;
-    expect(manage.textContent).toContain('newChat.modelSelector.unified.manageDeviceProviders');
+    expect(manage.textContent).toBe('newChat.modelSelector.source.connect');
+    expect(manage.getAttribute('aria-label')).toBe('newChat.modelSelector.unified.manageDeviceProvidersAria');
+    expect(manage.closest('[data-quick-config-device-group]')?.querySelector('[data-quick-config-device]')).toBeTruthy();
     expect(manage.disabled).toBe(!online);
     fireEvent.click(manage);
     expect(onManageDeviceProviders.mock.calls).toEqual(online ? [['device-b']] : []);
   });
 
-  it('不传 onManageDeviceProviders 时不显示「管理供应商」', () => {
+  it('不传 onManageDeviceProviders 时电脑名旁不显示「配置模型」', () => {
     remoteProvidersRef.providers = providersRef.providers;
     linkedDevices.list = [{ deviceId: 'device-b', name: 'Studio Mac', online: true }];
     onTestFinished(() => { remoteProvidersRef.providers = []; linkedDevices.list = null; });

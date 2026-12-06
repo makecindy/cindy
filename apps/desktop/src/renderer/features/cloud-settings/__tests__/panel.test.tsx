@@ -624,6 +624,28 @@ describe('cloud settings page chrome', () => {
     expect(screen.getByText('settings.ghosts.remote.offlineNotice')).toBeTruthy();
     expect(screen.queryByText('settings.ghosts.remote.configurationLoading')).toBeNull();
   });
+  // 2026-12-06 user ruling: the managed computer stays named whatever the tab or scroll position,
+  // and the remote-only Schedules category sits before Storage/About as on this computer's order.
+  it('names the managed computer above the categories and lists Schedules before Storage and About', () => {
+    render(
+      <CloudSettingsPanel
+        name="Studio Mac"
+        client={bare()}
+        online
+        onBack={vi.fn()}
+        schedules={() => null}
+      />,
+    );
+    const target = document.querySelector('[data-settings-managed-target]')!;
+    expect(target.textContent).toBe('Studio Mac');
+    expect(target.getAttribute('aria-label')).toBe('settings.ghosts.remote.managingTarget');
+    expect(target.closest('aside')).toBeTruthy();
+    const names = screen.getAllByRole('tab').map((tab) => tab.textContent);
+    const at = (name: string) => names.indexOf(name);
+    expect(at('remoteDevice.schedules.title')).toBeGreaterThan(at('settings.tabs.computerUse'));
+    expect(at('remoteDevice.schedules.title')).toBeLessThan(at('settings.tabs.storage'));
+    expect(at('settings.tabs.about')).toBeGreaterThan(at('remoteDevice.schedules.title'));
+  });
   it('keeps the provider and IM categories in place before the instance answers', () => {
     panel({ online: false, connecting: true });
     expect(screen.getByRole('tab', { name: 'settings.tabs.providers' })).toBeTruthy();
