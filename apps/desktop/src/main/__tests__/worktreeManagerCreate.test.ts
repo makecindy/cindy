@@ -915,11 +915,11 @@ describe('createWorktree naming authority', () => {
       expect(storeSetMock).not.toHaveBeenCalled();
     });
 
-    // Compensation after a later setup failure must keep the dirty check (no -f) and wait
-    // for the deletion (--wait). The carried engine caches came from the base checkout in
-    // this same create, so they must not block it (the native rollback would preserve a
-    // worktree whose ignored file differs from base) nor be compared byte by byte.
-    it('rolls back a failed setup with multibox remove --wait, without force, despite carried caches', async () => {
+    // Compensation after a later setup failure must keep the dirty check (no -f) and use
+    // Multibox's atomic-detach removal (no --wait so background __purge stays throttled).
+    // The carried engine caches came from the base checkout in this same create, so they
+    // must not block it nor be compared byte by byte.
+    it('rolls back a failed setup with multibox remove without force or --wait, despite carried caches', async () => {
       useMultiboxRepo();
       storeSetMock.mockRejectedValueOnce(new Error('metadata failed'));
       const previousGit = gitExecMock.getMockImplementation()!;
@@ -935,7 +935,7 @@ describe('createWorktree naming authority', () => {
         ([args, cwd]) =>
           Array.isArray(args) &&
           args.join(' ') ===
-            `-c core.longpaths=true multibox remove --wait ${path.join(baseRepo, '.cindy-worktrees', 'mb-rollback')}` &&
+            `-c core.longpaths=true multibox remove ${path.join(baseRepo, '.cindy-worktrees', 'mb-rollback')}` &&
           cwd === baseRepo,
       );
       expect(removeCall).toBeDefined();
@@ -945,7 +945,7 @@ describe('createWorktree naming authority', () => {
       expect(removeEnv?.[`GIT_CONFIG_VALUE_${removeCount - 1}`]).toBe('false');
     });
 
-    it('persists multibox metadata/env and streams stderr progress via onProgress', async () => {
+    it('persists multibox metadata/env/warnings and streams stderr progress via onProgress', async () => {
       useMultiboxRepo();
       const previousGit = gitExecMock.getMockImplementation()!;
       gitExecMock.mockImplementation(async (args: string[], cwd?: string, opts?: { onStderrLine?: (line: string) => void }) => {
@@ -953,7 +953,7 @@ describe('createWorktree naming authority', () => {
           opts?.onStderrLine?.('multibox: cloning 100000 files ...');
           opts?.onStderrLine?.('multibox: 42.4%  42400/100000 files  12.3/30.0 GiB  8s');
           return {
-            stdout: '{"method":"reflink","seconds":1.5,"environment":{"UNITY_PROJECT_PATH":"/wt/Client"},"warnings":[]}\n',
+            stdout: '{"method":"reflink","seconds":1.5,"environment":{"UNITY_PROJECT_PATH":"/wt/Client"},"warnings":["Unity Client/Library/ left behind: source 2022.3 vs target 2020.3"]}\n',
             stderr: '',
           };
         }
@@ -971,6 +971,7 @@ describe('createWorktree naming authority', () => {
         meta: {
           multibox: true,
           multiboxEnv: { UNITY_PROJECT_PATH: '/wt/Client' },
+          multiboxWarnings: ['Unity Client/Library/ left behind: source 2022.3 vs target 2020.3'],
         },
       });
       expect(progress).toEqual([

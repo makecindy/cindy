@@ -4206,6 +4206,8 @@ type SendToSessionInternalResult =
       worktreeBaseStaleReason?: string;
       /** create + useWorktree:仓库位于会被系统自行清空的临时目录(本机创建时回报)。 */
       worktreeTemporaryLocation?: true;
+      /** create + useWorktree:Multibox 创建 worktree 时返回的告警(例如跨 Unity 主版本跳过缓存)。 */
+      worktreeMultiboxWarnings?: string[];
       /** create:新任务的模型由哪台电脑提供；null = 本机。SSH 任务没有这个概念,省略。 */
       providerDeviceId?: string | null;
       /** create:供应电脑继承自来源任务,而不是调用方点名的。 */
@@ -8916,7 +8918,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     isQueueBusy: async (baseRepo) =>
       isWorktreeCreationQueueBusy(baseRepo, await shouldUseMultibox(baseRepo, { purpose: 'create' })),
     onWorktreeBound: (sessionId, meta) => {
-      broadcastSessionPatched(sessionId, { workingDir: meta.path, worktreePath: meta.path });
+      broadcastSessionPatched(sessionId, {
+        workingDir: meta.path,
+        worktreePath: meta.path,
+        ...(meta.multiboxWarnings?.length ? { worktreeMultiboxWarnings: meta.multiboxWarnings } : {}),
+      });
     },
     onChanged: broadcastWorktreeProvisioningChanged,
   });
@@ -15731,6 +15737,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 worktreeBaseRef: provOutcome.meta.sourceBranch,
                 ...(provOutcome.staleBaseReason ? { worktreeBaseStaleReason: provOutcome.staleBaseReason } : {}),
                 ...(await isInSystemTemporaryDirectory(provOutcome.meta.baseRepo) ? { worktreeTemporaryLocation: true as const } : {}),
+                ...(provOutcome.meta.multiboxWarnings?.length ? { worktreeMultiboxWarnings: provOutcome.meta.multiboxWarnings } : {}),
                 providerDeviceId: openedRow.agentDeviceId ?? null,
                   ...(openedRow.agentDeviceId && requestedAgentDeviceId === undefined ? { providerDeviceInherited: true as const } : {}),
                   projectDir: inherited.projectDir ?? null,
@@ -15959,6 +15966,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             worktreeBaseRef: handoffWorktree.meta.sourceBranch,
             ...(handoffWorktree.staleBaseReason ? { worktreeBaseStaleReason: handoffWorktree.staleBaseReason } : {}),
             ...(await isInSystemTemporaryDirectory(handoffWorktree.meta.baseRepo) ? { worktreeTemporaryLocation: true as const } : {}),
+            ...(handoffWorktree.meta.multiboxWarnings?.length ? { worktreeMultiboxWarnings: handoffWorktree.meta.multiboxWarnings } : {}),
           } : {}),
           // 回报模型实际由哪台电脑提供:省略 provider_device_id 时它继承自来源任务,
           // 调用方不看回执就分不清新任务用的是本机供应商还是另一台电脑的账号。

@@ -80,6 +80,7 @@ export function createTaskWorktreeHost(): CreateTaskWorktree {
           created: result.created,
           ...(result.staleBaseReason ? { staleBaseReason: result.staleBaseReason } : {}),
           ...(await isInSystemTemporaryDirectory(result.meta.baseRepo) ? { temporaryLocation: true as const } : {}),
+          ...(result.meta.multiboxWarnings?.length ? { multiboxWarnings: result.meta.multiboxWarnings } : {}),
         };
       },
     ).finally(() => inFlight.delete(callerSessionId));
