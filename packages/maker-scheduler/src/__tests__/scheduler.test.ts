@@ -760,6 +760,7 @@ function makeHarness(opts?: {
   preGateStorageTimeoutMs?: number;
   logger?: Logger;
   canTick?: () => boolean;
+  beforeAutomaticTimers?: () => Promise<void>;
   canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
   assertScheduleAvailable?: (schedule: Schedule) => void;
   resolvePreRunPlugin?: (pluginId: string) => string;
@@ -800,6 +801,7 @@ function makeHarness(opts?: {
     preGateStorageTimeoutMs: opts?.preGateStorageTimeoutMs,
     logger: opts?.logger,
     canTick: opts?.canTick,
+    beforeAutomaticTimers: opts?.beforeAutomaticTimers,
     canManageAutomaticSchedule: opts?.canManageAutomaticSchedule,
     assertScheduleAvailable: opts?.assertScheduleAvailable,
     resolvePreRunPlugin: opts?.resolvePreRunPlugin,
@@ -12948,5 +12950,41 @@ describe('resident lifecycle (持续运行)', () => {
       (h.scheduler as unknown as { activeSchedules: Map<string, unknown> }).activeSchedules.has(s.id),
     ).toBe(false);
     expect(ensureCalls).toBe(ensureBeforeEdit);
+  });
+
+  it('r24 守卫：启动停在通知等待时被 stop 抢先，不拉起执行体也不装 tick', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let noticeEntered!: () => void;
+    const noticeEnteredPromise = new Promise<void>((resolve) => { noticeEntered = resolve; });
+    let finishNotice!: () => void;
+    const noticeGate = new Promise<void>((resolve) => { finishNotice = resolve; });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => { ensureCalls += 1; },
+      runnerImpl: async () => ({ sessionId: 'sess-r24-start' }),
+      beforeAutomaticTimers: async () => {
+        noticeEntered();
+        await noticeGate;
+      },
+    });
+    const s = await h.scheduler.create(residentInput);
+    const ensureBeforeStart = ensureCalls;
+    const starting = h.scheduler.start();
+    await noticeEnteredPromise;
+    // stop 在启动的等待点抢先：它清表、放掉执行体并换代。
+    const stopping = h.scheduler.stop();
+    finishNotice();
+    await Promise.all([starting, stopping]);
+    const internals = h.scheduler as unknown as {
+      started: boolean;
+      tickHandle: unknown;
+      activeSchedules: Map<string, unknown>;
+    };
+    // 启动的续体不得再拉起执行体、装回 tick,也不能把已停止的调度器标成已启动。
+    expect(ensureCalls).toBe(ensureBeforeStart);
+    expect(internals.tickHandle).toBeNull();
+    expect(internals.started).toBe(false);
+    expect(internals.activeSchedules.has(s.id)).toBe(false);
   });
 });

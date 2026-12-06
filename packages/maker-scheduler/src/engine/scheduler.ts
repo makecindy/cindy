@@ -1421,6 +1421,24 @@ export class Scheduler extends EventEmitter {
   async start(): Promise<void> {
     if (this.started) return;
     this.stopRequested = false;
+    // 启动同样受生命周期代次约束（review r24 Codex P2）：装载、过期清理、启动
+    // 通知都要等 storage，期间宿主可能已经 stop()（退出 / 切账号）。stop 的续体
+    // 会清表并发起放掉，启动的续体若接着补装 tick、拉起执行体，就把已经关掉的
+    // 调度器又复活了。代次在第一条 await 之前采样，返回后变了即放弃本轮启动；
+    // 同代内只是 stop 先到（换代发生在 stop 末尾），用 stopRequested 识别。
+    const startupGeneration = this.lifecycleGeneration;
+    const loadedDuringStartup = new Map<string, Schedule>();
+    const startupSuperseded = (): boolean => {
+      if (this.lifecycleGeneration === startupGeneration && !this.stopRequested) {
+        return false;
+      }
+      // 只撤本轮自己装入的条目（按引用比对）：换代之后新周期可能已经接管内存表，
+      // 删它的副本会把新启动的装载结果也抹掉。
+      for (const [id, schedule] of loadedDuringStartup) {
+        if (this.activeSchedules.get(id) === schedule) this.activeSchedules.delete(id);
+      }
+      return true;
+    };
     // 隔离名单只描述本次运行周期里看到的存量坏记录。stop() 后再 start()
     // 必须从持久化事实重新判定，不能把已删除或已修正任务的 id 带进新周期。
     this.invalidScheduleIds.clear();
@@ -1454,10 +1472,16 @@ export class Scheduler extends EventEmitter {
     // 运行期清扫也从"启动 + 完整过期窗口"后才开始:启动时未过期的行要么是活
     // 实例的(会持续续期),要么是刚死的僵尸(过窗口后自然过期),都不必抢着判。
     this.sweepBlockedUntil = startNow + RUN_HEARTBEAT_STALE_MS;
+    const loadIntoActive = (schedule: Schedule): void => {
+      this.activeSchedules.set(schedule.id, schedule);
+      loadedDuringStartup.set(schedule.id, schedule);
+    };
     const actives = await this.storage.listActive();
+    if (startupSuperseded()) return;
     const now = this.clock.now();
     this.lastTickAt = now;
     for (const sch of actives) {
+      if (startupSuperseded()) return;
       if (this.canManageAutomaticSchedule?.(sch) === false) continue;
       if (await this.expireSchedule(sch, this.clock.now())) continue;
       // 注意：这里**不做** intervalMs 回填。曾有一段"老数据迁移"逻辑会把 interval
@@ -1475,7 +1499,7 @@ export class Scheduler extends EventEmitter {
       // fresh periodic slot merely because claimDueFire cleared nextFireAt.
       if (current.recurring && current.nextFireAt === undefined &&
         await this.storage.hasFreshRunningRuns(current.id, now - RUN_HEARTBEAT_STALE_MS)) {
-        this.activeSchedules.set(current.id, current);
+        loadIntoActive(current);
         continue;
       }
       try {
@@ -1500,7 +1524,7 @@ export class Scheduler extends EventEmitter {
             error: String(clearErr),
           });
         }
-        this.activeSchedules.set(current.id, current);
+        loadIntoActive(current);
         continue;
       }
       if (next !== current.nextFireAt) {
@@ -1508,13 +1532,17 @@ export class Scheduler extends EventEmitter {
         if (updated) current = updated;
         else current = { ...current, nextFireAt: next };
       }
-      this.activeSchedules.set(current.id, current);
+      loadIntoActive(current);
     }
+    if (startupSuperseded()) return;
     try {
       await this.beforeAutomaticTimers?.(this.activeSchedules.values());
     } catch (error) {
       this.logger?.warn?.('scheduler: startup notice failed', error);
     }
+    // 通知也是等待点：等待期间 stop() 可能在清理之后回来，这里再核一次代次，
+    // 避免停止之后又拉起执行体、装回 tick（review r24 Codex P2）。
+    if (startupSuperseded()) return;
     // 启动装载完成后拉起全部活跃持续运行执行体（spec「生命周期」）；失败只记
     // 日志。被动实例（passive）不走这里 —— start() 已提前返回。
     for (const schedule of this.activeSchedules.values()) {
@@ -1528,6 +1556,7 @@ export class Scheduler extends EventEmitter {
     }
     // 刚做完全量加载,视作一次已完成的 DB 同步。
     this.lastDbSyncAt = now;
+    if (startupSuperseded()) return;
     const tickHandle = this.createBackgroundInterval(() => {
       if (this.tickHandle !== tickHandle) return;
       this.tick().catch((err) => this.logger?.error?.('scheduler tick error', err));
