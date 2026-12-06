@@ -111,7 +111,6 @@ export async function setProviderPresentation(
     throw new Error('Invalid provider name');
   const normalized = normalizePresentation(patch);
   await store.updateAtomic(({ value }) => {
-    options?.assertWritable?.();
     if (providerId === 'openai') {
       return {
         ...(patch.name === null ? { name: undefined } : {}),
@@ -124,7 +123,7 @@ export async function setProviderPresentation(
     if (Object.keys(nextEntry).length > 0) providers[providerId] = nextEntry;
     else delete providers[providerId];
     return { providers };
-  });
+  }, options);
 }
 export const onProviderPresentationChanged = (listener: () => void): (() => void) =>
   store.onChanged(listener);

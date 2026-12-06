@@ -29,6 +29,9 @@ import {
  */
 const LOCKED_FINGERPRINTS: Record<string, string> = {
   'buddy-workspace:get': '2d656cd76d9e5263',
+  'builtin-api-key-has': '41e8bf32d9992e99',
+  'builtin-api-key-remove': '223cf9082558a0b3',
+  'builtin-api-key-store': '8557de7372c6ba68',
   'cindy-media:storage-reconcile': '73d6143d7930d9ed',
   'cindy-media:storage-stats': '7c95d9f5491e37bc',
   'create-project-from-task:prepare': 'cac2af7b7d92f9dc',

@@ -53,6 +53,18 @@
       "disconnect": "Déconnecter le quota Qianfan",
       "tokensLine": "{{remaining}} jetons restants sur {{total}}"
     },
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "requêtes premium",
+      "chatRequests": "requêtes de chat",
+      "completions": "complétions",
+      "used": "Utilisé : {{value}} {{unit}}",
+      "remaining": "Restant : {{value}} {{unit}}",
+      "shared": "Quota partagé de l’organisation",
+      "sharedExhausted": "Quota partagé indisponible",
+      "unlimited": "Illimité"
+    },
     "bailianCodingConfirm": "Confirmer le compte associé",
     "bailianCodingNote": "Confirmez que cette connexion utilise le Coding Plan du compte Bailian connecté. Le quota provient du compte associé pendant cette session.",
     "stepFunPlan": {
@@ -19598,7 +19610,7 @@
       "unknown": "Pas encore de données",
       "continueHint": "Continuez. Aucun ajustement nécessaire pour l'instant.",
       "unknownHint": "L'utilisation actuelle s'affiche lorsque le modèle la communique.",
-      "tokens": "{{used}} / {{total}} jetons",
+      "tokens": "{{used}} / {{total}} jetons · {{remaining}} restants",
       "compact": "Compacter le contexte",
       "compactHelp": "Résumer le contenu précédent pour libérer de l'espace. Certains détails peuvent être omis.",
       "adjust": "Ajuster la fenêtre",
@@ -26591,7 +26603,7 @@
     "title": "Routage intelligent",
     "description": "Regroupez des sources déjà présentes dans Fournisseurs de modèles en un seul choix. Sélectionnez-le sous « Routage intelligent » dans le sélecteur de modèles et Cindy décide quelle source utiliser.",
     "routes": "Routes",
-    "routesDescription": "Regroupez plusieurs sources en un seul choix. Une route personnalisée réunit plusieurs modèles précis et en choisit un. Un fournisseur regroupé réunit plusieurs comptes ou ordinateurs d’un même fournisseur : choisissez un modèle comme d’habitude et la route décide lequel l’exécute. Les fournisseurs d’une même marque sont regroupés automatiquement.",
+    "routesDescription": "Regroupez plusieurs sources en un seul choix. Un modèle intelligent réunit plusieurs modèles précis et en choisit un. Un fournisseur intelligent réunit plusieurs comptes ou ordinateurs d’un même fournisseur : choisissez un modèle comme d’habitude et la route décide lequel l’exécute. Les fournisseurs d’une même marque sont regroupés automatiquement.",
     "sourceCount_one": "{{count}} source",
     "sourceCount_many": "{{count}} sources",
     "sourceCount_other": "{{count}} sources",
@@ -26645,7 +26657,7 @@
       "managedBy": "Géré par « {{name}} »",
       "detach": "Détacher",
       "detached": "Détaché du routage intelligent. Le modèle actuel est conservé.",
-      "autoTab": "Auto",
+      "autoTab": "Modèles intelligents",
       "routeDefault": "Défaut de route",
       "taskEffortHint": "Cette tâche uniquement",
       "draftEffortHint": "Cette tâche uniquement",
@@ -26709,8 +26721,8 @@
       "noteHint": "Précisez quand utiliser cette route afin que l’IA puisse la choisir à bon escient.",
       "notePlaceholder": "ex. architecture complexe, débogage avancé ou tâches courantes rapides",
       "routeType": "Type d'itinéraire",
-      "routeTypeModel": "Route personnalisée",
-      "routeTypeProvider": "Fournisseur regroupé",
+      "routeTypeModel": "Modèle intelligent",
+      "routeTypeProvider": "Fournisseur intelligent",
       "switchTypeConfirmTitle": "Changer de type d'itinéraire ?",
       "switchTypeConfirmDescription": "Les sources déjà ajoutées seront retirées. Le nom, la règle de choix et les exceptions sont conservés.",
       "switchTypeConfirmTargetWarning": "Les exceptions horaires des autres routes qui pointent vers cette route seront également supprimées.",
@@ -26735,8 +26747,8 @@
       "chooseModel": "Choisir un modèle",
       "editSource": "Modifier la source",
       "duplicateSource": "Cette combinaison de source, de modèle et de moteur existe déjà dans cet itinéraire.",
-      "mergedUnavailable": "Fournisseur regroupé indisponible",
-      "coveredByMerged": "Fait déjà partie de {{name}} regroupé ; compté une seule fois",
+      "mergedUnavailable": "Fournisseur intelligent indisponible",
+      "coveredByMerged": "Fait déjà partie du fournisseur intelligent {{name}} ; compté une seule fois",
       "notConnected": "Non connectée",
       "remove": "Retirer de cette route",
       "useSource": "Autoriser cette route à utiliser {{name}}",
@@ -26861,8 +26873,8 @@
       "sameModelsCount_other": "Seulement {{count}} modèles identiques"
     },
     "kinds": {
-      "byModel": "Routes personnalisées",
-      "byProvider": "Fournisseurs regroupés"
+      "byModel": "Modèles intelligents",
+      "byProvider": "Fournisseurs intelligents"
     },
     "buddies": {
       "title": "Modèles des compagnons",

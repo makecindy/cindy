@@ -1,5 +1,6 @@
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { getSharedMcpJsonSchemaValidator } from 'cindy-tools/json-schema-validator';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import {
@@ -44,6 +45,7 @@ export class AppConnection {
             [MCP_APPS_EXTENSION]: { mimeTypes: [RESOURCE_MIME_TYPE] },
           },
         },
+        jsonSchemaValidator: getSharedMcpJsonSchemaValidator(),
       },
     );
     if (this.peer && !this.config.plugin) {

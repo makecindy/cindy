@@ -1,6 +1,7 @@
 import { isCommandCodeProviderView, type CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
 import { COMMAND_CODE_WINDOW_LABELS } from '../status/usageCardModel';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
+import { currentCopilotUsage, isCopilotUsageProvider, type CopilotUsageSnapshot } from '../../../shared/copilotUsage';
 import { currentMimoTokenPlanSnapshot, isMimoTokenPlanUsageProviderView, type MimoTokenPlanUsageSnapshot } from '../../../shared/mimoTokenPlanUsage';
 import type { BailianPersonalUsageSnapshot } from '../../../shared/bailianPersonalUsage';
 import { limitingBailianCodingWindow, type BailianCodingUsageSnapshot } from '../../../shared/bailianCodingUsage';
@@ -242,11 +243,12 @@ export function pickerAccountWeeklyQuota(providerId: string, account: ModelPicke
 }
 
 export interface ProviderUsageSnapshots {
-  source: 'codex' | 'claude' | 'xai' | 'kimi' | 'opencode-go' | 'stepfun-plan' | 'mimo-token-plan' | 'bailian-coding' | 'bailian-personal' | 'zhipu-coding-plan' | 'command-code' | null;
+  source: 'codex' | 'claude' | 'xai' | 'kimi' | 'opencode-go' | 'stepfun-plan' | 'mimo-token-plan' | 'copilot' | 'bailian-coding' | 'bailian-personal' | 'zhipu-coding-plan' | 'command-code' | null;
   bailianCoding?: BailianCodingUsageSnapshot | null;
   kimi?: KimiCodingUsageSnapshot | null;
   opencodeGo?: OpenCodeGoUsageSnapshot | null;
   stepFunPlan?: StepFunPlanUsageSnapshot | null;
+  copilot?: CopilotUsageSnapshot | null;
   mimoTokenPlan?: MimoTokenPlanUsageSnapshot | null;
   bailianPersonal?: BailianPersonalUsageSnapshot | null;
   zhipuCodingPlan?: ZhipuCodingPlanQuotaSnapshot | null;
@@ -307,6 +309,7 @@ export function useProviderUsageSnapshots(
     ? 'stepfun-plan'
     : ownsPlanQuota && isMimoTokenPlanUsageProviderView(provider)
       ? 'mimo-token-plan'
+      : ownsPlanQuota && isCopilotUsageProvider(provider) ? 'copilot'
       : providerWeeklyQuotaSource(provider) ??
         (ownsPlanQuota && isBailianCodingProviderView(provider) ? 'bailian-coding' : null) ??
         (ownsPlanQuota && allowBailianPersonal && isBailianPersonalProviderView(provider) ? 'bailian-personal' : null) ??
@@ -351,7 +354,7 @@ export function useProviderUsageSnapshots(
     return route && !route.disabled && !commandCodeAgents.includes(agent);
   });
   const accountUsage = useProviderAccountUsage(
-    source === 'kimi' || source === 'opencode-go' || source === 'stepfun-plan' || source === 'mimo-token-plan' ||
+    source === 'copilot' || source === 'kimi' || source === 'opencode-go' || source === 'stepfun-plan' || source === 'mimo-token-plan' ||
       source === 'bailian-personal' || source === 'bailian-coding' || source === 'command-code' || readZhipuQuota ? provider : undefined,
     mimoAgent ?? (pinCommandCode ? commandCodeAgents[0] : undefined),
     remoteDeviceId,
@@ -396,6 +399,8 @@ export function useProviderUsageSnapshots(
       && accountUsage.result.snapshot.kind === 'kimi-coding-quota' ? accountUsage.result.snapshot : null,
     stepFunPlan: source === 'stepfun-plan' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'stepfun-plan-quota' ? accountUsage.result.snapshot : null,
+    copilot: source === 'copilot' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
+      && accountUsage.result.snapshot.kind === 'copilot-quota' ? accountUsage.result.snapshot : null,
     mimoTokenPlan: source === 'mimo-token-plan' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'mimo-token-plan-quota' ? accountUsage.result.snapshot : null,
     bailianPersonal: source === 'bailian-personal' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
@@ -420,7 +425,7 @@ export function useProviderWeeklyQuota(
 }
 
 /** Reuse one account reader for the rail's bar and short-window warning. */
-export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, bailianCoding, zhipuCodingPlan, commandCode }: ProviderUsageSnapshots): ProviderWeeklyQuota | null {
+export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, copilot, bailianPersonal, bailianCoding, zhipuCodingPlan, commandCode }: ProviderUsageSnapshots): ProviderWeeklyQuota | null {
   const [nowMs, setNowMs] = useState(Date.now);
   // Local display clock only; fetching and cached-first updates remain in the
   // existing hooks. Hide expired windows even when the panel is left open.
@@ -444,6 +449,14 @@ export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, 
     const buckets = currentStepFunPlanBuckets(stepFunPlan, nowMs);
     const bucket = buckets.length === 1 ? buckets[0] : undefined;
     return bucket ? { usedPercent: bucket.usedPercent, resetsAt: bucket.resetsAt === null ? null : bucket.resetsAt / 1000, planAllowance: true } : null;
+  }
+  if (source === 'copilot') {
+    const active = currentCopilotUsage(copilot, nowMs);
+    return active?.percentRemaining == null ? null : {
+      usedPercent: 100 - active.percentRemaining,
+      resetsAt: active.resetsAt === null ? null : active.resetsAt / 1000,
+      planAllowance: true,
+    };
   }
   if (source === 'bailian-coding') {
     const window = limitingBailianCodingWindow(bailianCoding, nowMs);

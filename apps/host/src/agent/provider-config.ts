@@ -7,7 +7,8 @@ import path from 'node:path';
 import { createCustomProviderHeaderService, CustomProviderMigrationHeldError } from '../../../desktop/src/main/maker-host/customProviderHeaderService.js';
 import { listCustomProviders, listCustomProvidersWithRowIdentity, updateCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.js';
 import { UNRECOVERABLE_PROVIDER_CREDENTIAL, parseCustomProviderHeaders } from '../../../desktop/src/main/secrets/providerCredentialState.js';
-import { customProviderHeaderStorageKey, customProviderSecretStorageKey, providerOAuthStorageKey, providerSecretStorageKey, isBuiltinApiKeyProviderId, REMOTE_MCP_BRIDGE_TOKEN_STORAGE_KEY } from '../../../desktop/src/shared/providerSecrets.js';
+import { customProviderHeaderStorageKey, customProviderSecretStorageKey, providerOAuthStorageKey, providerSecretStorageKey, isBuiltinApiKeyProviderId, type ProviderSecretId, REMOTE_MCP_BRIDGE_TOKEN_STORAGE_KEY } from '../../../desktop/src/shared/providerSecrets.js';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
@@ -77,6 +78,12 @@ export function createHostCodexAccounts(
   });
 }
 
+export interface BuiltinApiKeyWriter {
+  assertCurrent(): void;
+  store(id: ProviderSecretId, value: string, assertCommit: () => void): void;
+  remove(id: ProviderSecretId, assertCommit: () => void): void;
+}
+
 /** Owner-bound configuration and the existing encrypted header migration. */
 export function createHostProviderConfig(options: { profileDir: string; ownerId: string; openExternal(url: string): Promise<void>;
   gatewayConnected?(): boolean; getCodexBinary?(): string | null; getClaudeBinary?(): string | null; publish?(channel: string, payload: unknown): void;
@@ -92,15 +99,18 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   profileHoldGeneration?(): number;
   credentials: {
   decrypt(value: string): string; read(key: string): string | null;
-  write(key: string, value: string): void; remove(key: string): void;
+  write(key: string, value: string, assertCommit?: () => void): void; remove(key: string, assertCommit?: () => void): void;
 } }) {
   const owner = activeOwnerScopeKey();
   const database = getCurrentDbClientSnapshot();
   const prefix = `owner_${dataOwnerStorageKey(options.ownerId)}_`;
   let closed = false;
+  const isCurrent = () => !closed && database !== null
+    && database === getCurrentDbClientSnapshot()
+    && activeOwnerScopeKey() === owner
+    && !isAppSessionBoundaryPending();
   const check = () => {
-    if (closed || !database || database !== getCurrentDbClientSnapshot() || activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending())
-      throw new ProviderConfigOwnerChangedError();
+    if (!isCurrent()) throw new ProviderConfigOwnerChangedError();
   };
   const key = (logical: string) => { check(); return prefix + logical; };
   const readStrict = (logical: string): string | null => {
@@ -235,6 +245,30 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   };
   const api = {
     list, readKey, readHeaders, oauth, grok, builtinStore,
+    hasBuiltinApiKey(id: ProviderSecretId) {
+      try {
+        return builtinStore.get(id) !== null;
+      } catch {
+        return false;
+      } finally {
+        if (!isCurrent()) throwIpcError('OWNER_CHANGED', 'The active provider owner changed');
+      }
+    },
+    builtinApiKeyWriter(expectedOwner: string): BuiltinApiKeyWriter {
+      return {
+        assertCurrent() {
+          if (!isCurrent() || database?.userId !== expectedOwner || options.ownerId !== expectedOwner) {
+            throwIpcError('OWNER_CHANGED', 'Active provider owner changed');
+          }
+        },
+        store(id, value, assertCommit) {
+          options.credentials.write(key(providerSecretStorageKey(id)), value, assertCommit);
+        },
+        remove(id, assertCommit) {
+          options.credentials.remove(key(providerSecretStorageKey(id)), assertCommit);
+        },
+      };
+    },
     // Browser recipes whose renewal rotates the refresh token are not read while held (held-credentials.ts).
     recipeSecretIo: holdRecipeSecrets(oauthStorage, () => options.isProfileHeld?.() === true), codexAccounts, claudeNative, cancelLogins,
     async publicViewsReadOnly(gatewayConnected = false) {
