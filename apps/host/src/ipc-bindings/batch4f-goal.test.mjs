@@ -617,6 +617,55 @@ test('an unsettled Goal keeps its turn marker when IM attempts a direct turn und
   assert.equal(f.live.sent.length, 2);
 });
 
+for (const boundary of ['fast terminal and objective write failure', 'user Stop']) {
+  test('the Goal end marker stays protected after ' + boundary, { timeout: 10_000 }, async t => {
+    const f = await fixture(t);
+    const marker = f.a.sqlite.prepare('SELECT active_turn_started_at, last_turn_ended_at FROM sessions WHERE id = ?');
+    f.a.sqlite.exec(`
+      CREATE TEMP TRIGGER fail_goal_end BEFORE UPDATE OF last_turn_ended_at ON sessions
+      BEGIN SELECT RAISE(FAIL, 'fixture EIO writing the turn end marker'); END
+    `);
+    const settled = deferred();
+    f.gateSettlement(outcome => { settled.resolve(); return outcome; });
+    if (boundary === 'user Stop') {
+      assert.equal((await f.set()).status, 200);
+      f.onAbort(() => terminal(f.live));
+      assert.equal((await f.stop()).status, 200);
+      assert.equal((await f.read()).body.result?.status, 'paused');
+    } else {
+      const received = deferred();
+      const receipt = deferred();
+      f.gateReceipt(result => { received.resolve(); return receipt.promise.then(() => result); });
+      f.a.sqlite.exec(`
+        CREATE TEMP TRIGGER fail_goal_objective BEFORE INSERT ON messages WHEN NEW.role = 'user'
+        BEGIN SELECT RAISE(FAIL, 'fixture EIO writing Goal objective'); END
+      `);
+      const setting = f.set();
+      await Promise.race([received.promise, setting.then(reply => assert.fail(JSON.stringify(reply)))]);
+      terminal(f.live);
+      await settled.promise;
+      receipt.resolve();
+      assert.equal((await setting).status, 500);
+      assert.equal((await f.read()).body.result?.status, 'blocked');
+    }
+    await settled.promise;
+    const before = marker.get(TASK);
+    assert.equal(before.last_turn_ended_at, null);
+    const sendIm = () => withSendToSessionLock(TASK, async () => {
+      await f.queue.beginImTurnUnderSendLock(TASK);
+      return f.live.send('ordinary IM input', { origin: { kind: 'user', surface: 'im' } });
+    });
+    await assert.rejects(sendIm, /PRECONDITION_FAILED.*Goal/);
+    assert.deepEqual(marker.get(TASK), before);
+    assert.equal(f.live.sent.length, 1);
+    f.a.sqlite.exec('DROP TRIGGER fail_goal_end');
+    assert.equal((await f.resume()).status, 200);
+    assert.ok(marker.get(TASK).last_turn_ended_at >= before.active_turn_started_at);
+    assert.equal((await sendIm()).accepted, true);
+    assert.equal(f.live.sent.length, 2);
+  });
+}
+
 for (const boundary of ['while the ended writer waits', 'inside the ended UPDATE builder']) {
   test('owner drain revokes a Goal end marker ' + boundary, { timeout: 10_000 }, async t => {
     const f = await fixture(t);

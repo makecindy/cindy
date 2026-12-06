@@ -716,7 +716,6 @@ export function createInputQueue(deps) {
       // Detach synchronously above, but let provider cancellation start even
       // while the Goal's paused row is waiting on its persistence barrier.
       if (goalPause) {
-        executor.discardGoalSettlement(id);
         goalPause.catch(() => {});
       }
       await coordinator.ensureQueueRestored(id);
@@ -830,7 +829,6 @@ export function createInputQueue(deps) {
             );
           } catch (error) {
             if (accepted && reservation) {
-              executor.discardGoalSettlement(id);
               try { await executor.abort(id, reservation); }
               catch (abortError) {
                 log.warn('Failed to stop Goal turn after persistence error', { sessionId: id, error: errorText(abortError) });
@@ -839,7 +837,7 @@ export function createInputQueue(deps) {
             throw error;
           } finally {
             if (!accepted) {
-              executor.discardGoalSettlement(id);
+              if (reservation) executor.discardUndispatchedGoalSettlement(id, reservation);
               await abandon?.();
             }
           }

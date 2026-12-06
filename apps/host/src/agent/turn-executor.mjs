@@ -1550,8 +1550,9 @@ export function createTurnExecutor(deps) {
       pendingGoalTurns.delete(id);
       turn.confirmGoalSettlement();
     },
-    discardGoalSettlement(id) {
-      pendingGoalTurns.delete(id);
+    discardUndispatchedGoalSettlement(id, reservation) {
+      const turn = pendingGoalTurns.get(id);
+      if (turn?.goalReservation === reservation && !turn.terminal) pendingGoalTurns.delete(id);
     },
     async beginHostTurn(id, assertAdmission, assertMarkerCurrent) {
       deps.assertCurrent();
