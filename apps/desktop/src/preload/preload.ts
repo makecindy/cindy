@@ -58,6 +58,10 @@ import {
   type WindowNavigationGestureEvent,
 } from '../shared/navigationGestures';
 import {
+  RESUMABLE_FILE_TRANSFER_IPC,
+  type ResumableFileTransferBridge,
+} from '../shared/resumableFileTransfer';
+import {
   LOGIN_ITEM_GET_CHANNEL,
   LOGIN_ITEM_SET_CHANNEL,
   type LoginItemState,
@@ -5833,6 +5837,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
     request: (options) => ipcRenderer.invoke(LOCAL_NETWORK_LOCAL.REQUEST, options),
     onChanged: (callback) => fanOutLocalNetworkChanged((data) => callback(data as LocalNetworkState)),
   } satisfies LocalNetworkApi,
+  resumableFileTransfer: {
+    list: (peerDeviceId) => ipcRenderer.invoke(RESUMABLE_FILE_TRANSFER_IPC.LIST, peerDeviceId),
+    pickAndSend: (req) => ipcRenderer.invoke(RESUMABLE_FILE_TRANSFER_IPC.PICK_AND_SEND, req),
+    pause: (id) => ipcRenderer.invoke(RESUMABLE_FILE_TRANSFER_IPC.PAUSE, id),
+    resume: (id) => ipcRenderer.invoke(RESUMABLE_FILE_TRANSFER_IPC.RESUME, id),
+    cancel: (id) => ipcRenderer.invoke(RESUMABLE_FILE_TRANSFER_IPC.CANCEL, id),
+    clearFinished: () => ipcRenderer.invoke(RESUMABLE_FILE_TRANSFER_IPC.CLEAR_FINISHED),
+    onChanged: (callback) => {
+      const listener = (_event: Electron.IpcRendererEvent, records: unknown) =>
+        callback(records as import('../shared/resumableFileTransfer').DesktopFileTransferRecord[]);
+      ipcRenderer.on(RESUMABLE_FILE_TRANSFER_IPC.CHANGED, listener);
+      return () => ipcRenderer.removeListener(RESUMABLE_FILE_TRANSFER_IPC.CHANGED, listener);
+    },
+  } satisfies ResumableFileTransferBridge,
   // 自建中转服务:本机中转与加入别的中转(只接受本机应用窗口)。
   selfHostedRelay: {
     command: (command) => ipcRenderer.invoke(SELF_HOSTED_RELAY_IPC.COMMAND, command),

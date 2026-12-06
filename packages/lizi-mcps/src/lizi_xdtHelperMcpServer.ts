@@ -4,6 +4,10 @@ import { registerPiRuntimeTools, type PiRuntimeCallbacks } from './xdt-helper/pi
 import { registerSessionToolCatalogTools, type SessionToolCatalogCallbacks } from './xdt-helper/session_tool_catalog.js';
 import { registerTerminalTools, type TerminalToolCallbacks } from './xdt-helper/terminal.js';
 import { registerFileTools, type FileToolCallbacks } from './xdt-helper/files.js';
+import {
+  registerCrossDeviceFileTransferTool,
+  type CrossDeviceFileTransferCallbacks,
+} from './xdt-helper/file_transfer.js';
 import { registerStorageTools, type StorageToolCallbacks } from './xdt-helper/storage.js';
 import { registerHostServiceTools, type HostServicesToolCallbacks } from './xdt-helper/host_services.js';
 import { registerHostDiagnosticsTools, type HostDiagnosticsToolCallbacks } from './xdt-helper/host_diagnostics.js';
@@ -525,6 +529,7 @@ export type ControlDispatchOutcome =
 export interface XdtHelperMcpDeps {
   terminal?: TerminalToolCallbacks;
   files?: FileToolCallbacks;
+  fileTransfer?: CrossDeviceFileTransferCallbacks;
   storage?: StorageToolCallbacks;
   hostServices?: HostServicesToolCallbacks;
   hostDiagnostics?: HostDiagnosticsToolCallbacks;
@@ -729,6 +734,13 @@ function createXdtHelperCore(
 
   if (deps.terminal) registerTerminalTools(registry, deps.terminal, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.files) registerFileTools(registry, deps.files, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.fileTransfer) {
+    registerCrossDeviceFileTransferTool(
+      registry,
+      deps.fileTransfer,
+      () => resolveLiziMcpSessionContext(sessionCtx),
+    );
+  }
   if (deps.storage) registerStorageTools(registry, deps.storage, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.hostServices) registerHostServiceTools(registry, deps.hostServices, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.hostDiagnostics) registerHostDiagnosticsTools(registry, deps.hostDiagnostics, () => resolveLiziMcpSessionContext(sessionCtx));

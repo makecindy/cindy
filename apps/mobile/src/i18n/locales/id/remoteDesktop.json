@@ -219,5 +219,23 @@
   "keySpace": "Spasi",
   "lockOnExitHintPrivacy": "Menutup layar setelah keluar dari desktop jarak jauh, jadi AI bisa tetap bekerja; begitu ada yang menyentuh komputer, layar terkunci.",
   "lockedEnablePrivacyHint": "Agar AI tetap bisa memakai komputer ini saat kamu pergi, aktifkan penutup layar di “Pengaturan → Umum → Saat kamu pergi” miliknya.",
-  "protectingOnExit": "Menampilkan layar privasi…"
+  "protectingOnExit": "Menampilkan layar privasi…",
+  "fileTransferTitle": "Transfer file",
+  "fileTransferSend": "Kirim file",
+  "fileTransferClear": "Hapus yang selesai",
+  "fileTransferEmpty": "Kirim file ke komputer ini atau salin file di komputer untuk mentransfernya ke sini.",
+  "fileTransferUnnamed": "File tanpa nama",
+  "fileTransferPause": "Jeda",
+  "fileTransferResume": "Lanjutkan",
+  "fileTransferCancel": "Batal",
+  "fileTransferShare": "Bagikan file",
+  "fileTransferState": {
+    "pending": "Menyiapkan…",
+    "active": "Mentransfer…",
+    "paused": "Dijeda",
+    "verifying": "Memverifikasi…",
+    "completed": "Selesai",
+    "failed": "Gagal",
+    "cancelled": "Dibatalkan"
+  }
 }

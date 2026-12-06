@@ -1497,7 +1497,22 @@
     "lockOnExitHintPrivacy": "Mostra o ecrã de privacidade ao sair, para a IA continuar a trabalhar; tocar no computador bloqueia-o.",
     "lockedEnablePrivacyHint": "Para a IA continuar a utilizar este computador enquanto se ausenta, ative o ecrã de privacidade nas respetivas Definições → Geral → Quando se ausenta.",
     "revealCurrentApp": "Mostrar {{app}} no Finder",
-    "openPermissionInNewWindow": "Abrir noutra janela"
+    "openPermissionInNewWindow": "Abrir noutra janela",
+    "fileTransfer": {
+      "panelTitle": "Transferência de ficheiros",
+      "sendFile": "Enviar ficheiro",
+      "clearFinished": "Limpar concluídos",
+      "emptyHint": "Envie ficheiros para este computador ou copie ficheiros em qualquer lado para iniciar uma transferência retomável.",
+      "sending": "A enviar",
+      "receiving": "A receber",
+      "pause": "Pausar",
+      "resume": "Retomar",
+      "cancel": "Cancelar",
+      "unnamedFile": "Ficheiro sem nome",
+      "errorIntegrity": "Falha na verificação de integridade",
+      "errorDenied": "Transferência não permitida",
+      "errorFailed": "Falha na transferência"
+    }
   },
   "ipcError": {
     "taskActionSourceControlOff": "O controlo remoto está desativado no computador que iniciou esta ação. Abra a tarefa de destino e execute a ação diretamente nessa tarefa.",

@@ -333,6 +333,10 @@ vi.mock("expo-clipboard", () => ({
   getStringAsync: vi.fn(),
   setStringAsync: vi.fn(),
 }));
+const documentPickerMock = vi.hoisted(() => ({
+  getDocumentAsync: vi.fn(async () => ({ canceled: true as boolean, assets: [] as Array<{ uri: string; name: string; mimeType?: string }> })),
+}));
+vi.mock("expo-document-picker", () => documentPickerMock);
 vi.mock("@expo/ui/community/segmented-control", () => ({
   default: (props: any) =>
     createElement(
@@ -422,6 +426,12 @@ vi.mock("lucide-react-native", () => ({
   Keyboard: () => null,
   SlidersHorizontal: () => null,
   X: () => null,
+  ArrowDownToLine: () => null,
+  ArrowUpFromLine: () => null,
+  Pause: () => null,
+  Share2: () => null,
+  Trash2: () => null,
+  Upload: () => null,
   // Live screen device buttons.
   Camera: () => null,
   Copy: () => null,
@@ -5348,6 +5358,88 @@ describe("remote desktop controls", () => {
       { kind: "release" },
       { kind: "key", code: "ShiftLeft", down: true },
     ]);
+  });
+
+  it("ignores a late file-picker result after leaving RemoteDesktopScreen with zero remote transfer invokes", async () => {
+    fixture.nativeMenus = true;
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const result = await original(...args);
+      return args[2]?.[0]?.op === "capabilities"
+        ? { ...result, clipboardText: true }
+        : result;
+    });
+
+    let resolvePicker!: (value: {
+      canceled: boolean;
+      assets: Array<{ uri: string; name: string; mimeType?: string }>;
+    }) => void;
+    documentPickerMock.getDocumentAsync.mockReset();
+    documentPickerMock.getDocumentAsync.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePicker = resolve;
+        }),
+    );
+
+    try {
+      await act(async () => root.render(<RemoteDesktopScreen />));
+      await connect();
+      act(() => button("keyboard").click());
+
+      // Open the file transfer sheet via the clipboard/files native menu.
+      await act(async () => {
+        host
+          .querySelector<HTMLButtonElement>('[data-testid="native-menu.files"]')!
+          .click();
+      });
+
+      // Trigger the native file picker and keep it pending.
+      const sendBtn = host.querySelector<HTMLButtonElement>(
+        '[aria-label="remoteDesktop.fileTransferSend"]',
+      );
+      expect(sendBtn).not.toBeNull();
+      await act(async () => {
+        sendBtn!.click();
+      });
+      await vi.waitFor(() => {
+        expect(documentPickerMock.getDocumentAsync).toHaveBeenCalledTimes(1);
+      });
+
+      fixture.invoke.mockClear();
+
+      // Exit the viewer before the picker returns.
+      await act(async () => {
+        root.unmount();
+      });
+
+      // Now the picker resolves late with a selected file; zero remote file-transfer calls may fire.
+      await act(async () => {
+        resolvePicker({
+          canceled: false,
+          assets: [
+            {
+              uri: "file:///mobile/late-picked.bin",
+              name: "late-picked.bin",
+              mimeType: "application/octet-stream",
+            },
+          ],
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const fileTransferCalls = fixture.invoke.mock.calls.filter(
+        (call) => call[1] === "device-link:file-transfer:v1",
+      );
+      expect(fileTransferCalls).toEqual([]);
+    } finally {
+      documentPickerMock.getDocumentAsync.mockReset();
+      documentPickerMock.getDocumentAsync.mockImplementation(async () => ({
+        canceled: true,
+        assets: [],
+      }));
+    }
   });
 
   it("falls back to the bar when no system keyboard rises, as with a hardware keyboard", async () => {

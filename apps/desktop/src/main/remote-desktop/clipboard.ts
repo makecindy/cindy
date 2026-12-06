@@ -1,9 +1,11 @@
 import { clipboard, nativeImage } from 'electron';
 import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import {
   REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS,
   type DesktopInput,
   type RemoteClipboardContent,
+  type RemoteClipboardFileEntry,
   parseClipboardContent,
   CLIPBOARD_MAX_CHARS,
 } from '@cindy/device-link';
@@ -106,13 +108,92 @@ export async function transferDesktopClipboard(
   input(clipboardPasteShortcut());
 }
 
+/**
+ * Reads local file paths currently copied on the OS clipboard (macOS / Windows / Linux).
+ * Only used inside local host or viewer code when both peers negotiated `clipboardFiles: true`;
+ * raw paths NEVER leave the host — callers register opaque tokens via the resumable transfer store.
+ */
+export function readLocalClipboardFilePaths(formats = clipboard.availableFormats()): string[] {
+  const paths: string[] = [];
+  const addPath = (candidate: string) => {
+    const trimmed = candidate.trim();
+    if (!trimmed || paths.includes(trimmed)) return;
+    paths.push(trimmed);
+  };
+  const addFileUri = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith('#')) return;
+    if (/^file:\/\//i.test(trimmed)) {
+      try {
+        addPath(fileURLToPath(trimmed));
+      } catch {
+        /* ignore malformed file URI */
+      }
+    }
+  };
+
+  if (process.platform === 'darwin') {
+    if (formats.includes('NSFilenamesPboardType')) {
+      try {
+        const xml = clipboard.readBuffer('NSFilenamesPboardType').toString('utf8');
+        for (const match of xml.matchAll(/<string>([^<]+)<\/string>/g)) {
+          const decoded = match[1]!
+            .replace(/&amp;/g, '&')
+            .replace(/&lt;/g, '<')
+            .replace(/&gt;/g, '>')
+            .replace(/&quot;/g, '"')
+            .replace(/&apos;/g, "'");
+          addPath(decoded);
+        }
+      } catch {
+        /* fallback to public.file-url */
+      }
+    }
+    if (paths.length === 0 && formats.includes('public.file-url')) {
+      try {
+        addFileUri(clipboard.read('public.file-url'));
+      } catch {
+        /* ignore */
+      }
+    }
+  } else if (process.platform === 'win32') {
+    for (const fmt of ['FileNameW', 'FileName']) {
+      if (!formats.includes(fmt)) continue;
+      try {
+        const buf = clipboard.readBuffer(fmt);
+        const raw = fmt === 'FileNameW' ? buf.toString('utf16le') : buf.toString('utf8');
+        const cleaned = raw.replace(/\0+$/, '');
+        if (cleaned) addPath(cleaned);
+      } catch {
+        /* ignore */
+      }
+    }
+  } else {
+    const uriFormat = formats.find((f) => /uri-list/i.test(f));
+    if (uriFormat) {
+      try {
+        const raw = clipboard.readBuffer(uriFormat).toString('utf8');
+        for (const line of raw.split(/\r?\n/)) addFileUri(line);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  return paths;
+}
+
 /** Portable formats are written together so HTML/image alternatives survive. */
 export async function transferDesktopClipboardContent(
   action: 'copy' | 'paste',
   content: RemoteClipboardContent | undefined,
   isCurrent: () => boolean,
   input: (events: DesktopInput[]) => void,
-  options?: { sync?: boolean; version?: string },
+  options?: {
+    sync?: boolean;
+    version?: string;
+    acceptFiles?: boolean;
+    registerClipboardFiles?: (paths: readonly string[]) => Promise<RemoteClipboardFileEntry[]>;
+  },
 ): Promise<RemoteClipboardContent | { version: string } | void> {
   const check = () => {
     if (!isCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
@@ -130,11 +211,28 @@ export async function transferDesktopClipboardContent(
     const linux = supportsLinuxClipboard() ? await readLinuxClipboardSnapshot() : null;
     check();
     const formats = linux?.formats ?? clipboard.availableFormats();
-    // A file-backed image may also expose a portable bitmap. Never read the
-    // file flavor or dereference its path; a file alone remains unsupported.
+    // A file-backed image may also expose a portable bitmap. When both peers negotiated
+    // `clipboardFiles` (`acceptFiles: true`), register opaque transfer tokens instead of
+    // rejecting with CLIPBOARD_UNSUPPORTED. Old peers never send `acceptFiles` and keep
+    // their exact legacy behavior.
     const fileBacked = formats.some((format) =>
       /file-url|filenames|hdrop|filecontents|filegroupdescriptor|uri-list/i.test(format),
     );
+    if (fileBacked && options?.acceptFiles === true && options.registerClipboardFiles) {
+      const localPaths = readLocalClipboardFilePaths(formats);
+      if (localPaths.length > 0) {
+        const files = await options.registerClipboardFiles(localPaths);
+        check();
+        const after = await readDesktopClipboardVersion(true);
+        check();
+        if (before !== after) throw new Error('DESKTOP_CLIPBOARD_CHANGED');
+        if (files.length > 0) {
+          const json = JSON.stringify({ files });
+          if (json.length > CLIPBOARD_MAX_CHARS) throw new Error('CLIPBOARD_TOO_LONG');
+          return parseClipboardContent(json, { allowFiles: true });
+        }
+      }
+    }
     const image = linux ? nativeImage.createEmpty() : clipboard.readImage();
     if (fileBacked && image.isEmpty() && !linux?.content.png)
       throw new Error('CLIPBOARD_UNSUPPORTED');

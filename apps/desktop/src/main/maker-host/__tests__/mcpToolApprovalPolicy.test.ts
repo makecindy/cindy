@@ -94,6 +94,16 @@ describe('desktop Claude read-only allowlist', () => {
     }
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_helper', toolName: 'file_request', toolParams: { op: 'read' } })).toBe('auto-approve');
   });
+  it('routes mutating cross-device file transfers through per-call approval while keeping status/list read-only', () => {
+    for (const action of ['send', 'receive', 'resume', 'cancel', undefined]) {
+      const args = { action, device_id: 'peer-1' };
+      expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_helper', toolName: 'transfer_file_between_devices', toolParams: args })).toBe('prompt-each-time');
+      expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_helper', toolName: 'call_tool', toolParams: { name: 'transfer_file_between_devices', args } })).toBe('prompt-each-time');
+    }
+    for (const action of ['status', 'list']) {
+      expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_helper', toolName: 'transfer_file_between_devices', toolParams: { action } })).toBe('auto-approve');
+    }
+  });
   // Unit: profile changes remain risk actions even when they are the only runtime field.
   it.each(['acceptEdits', 'auto', 'bypassPermissions'])('reviews explicit permission profile %s', permission_mode => {
     const args = { session_id: 'target', expected_generation: 0, permission_mode };

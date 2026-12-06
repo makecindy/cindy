@@ -1497,7 +1497,22 @@
     "lockOnExitHintPrivacy": "Affiche l'écran de confidentialité à la sortie pour que l'IA continue de travailler ; toucher l'ordinateur le verrouille.",
     "lockedEnablePrivacyHint": "Pour que l'IA continue d'utiliser cet ordinateur en votre absence, activez l'écran de confidentialité dans ses Paramètres → Général → En votre absence.",
     "revealCurrentApp": "Afficher {{app}} dans le Finder",
-    "openPermissionInNewWindow": "Ouvrir dans une autre fenêtre"
+    "openPermissionInNewWindow": "Ouvrir dans une autre fenêtre",
+    "fileTransfer": {
+      "panelTitle": "Transfert de fichiers",
+      "sendFile": "Envoyer un fichier",
+      "clearFinished": "Effacer les terminés",
+      "emptyHint": "Envoyez des fichiers vers cet ordinateur ou copiez-en un des deux côtés pour lancer un transfert reprenable.",
+      "sending": "Envoi",
+      "receiving": "Réception",
+      "pause": "Mettre en pause",
+      "resume": "Reprendre",
+      "cancel": "Annuler",
+      "unnamedFile": "Fichier sans nom",
+      "errorIntegrity": "Échec de la vérification d'intégrité",
+      "errorDenied": "Transfert non autorisé",
+      "errorFailed": "Échec du transfert"
+    }
   },
   "ipcError": {
     "taskActionSourceControlOff": "Le contrôle à distance est désactivé sur l’ordinateur qui a lancé cette action. Ouvrez la tâche cible et effectuez l’action directement dans celle-ci.",

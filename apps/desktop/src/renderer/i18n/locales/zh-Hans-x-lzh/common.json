@@ -1465,7 +1465,22 @@
     "lockOnExitHintPrivacy": "退出远程桌面后覆以隐私画面，AI 可续作；有人触机即锁屏。",
     "lockedEnablePrivacyHint": "欲令 AI 于君离座时续用此机，可于其「规制 → 通则 → 离座之时」中启隐私画面。",
     "revealCurrentApp": "于访达中显示 {{app}}",
-    "openPermissionInNewWindow": "另启一窗"
+    "openPermissionInNewWindow": "另启一窗",
+    "fileTransfer": {
+      "panelTitle": "文卷传驿",
+      "sendFile": "遣送文卷",
+      "clearFinished": "涤去已毕",
+      "emptyHint": "可遣文卷至此机，或于两端录卷以启续传。",
+      "sending": "遣送中",
+      "receiving": "受纳中",
+      "pause": "暂止",
+      "resume": "续行",
+      "cancel": "罢止",
+      "unnamedFile": "无名文卷",
+      "errorIntegrity": "验核弗合",
+      "errorDenied": "无权传驿",
+      "errorFailed": "传驿未成"
+    }
   },
   "ipcError": {
     "taskActionSourceControlOff": "发起操作之电脑已关闭远程控制。请开目标差事，于其中直接操作。",

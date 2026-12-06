@@ -10,6 +10,7 @@ import {
   type RemoteDesktopRequest,
   type RemoteDesktopLease,
   type RemoteDesktopCapabilities,
+  type RemoteClipboardFileEntry,
   transferClipboardContent,
 } from '@cindy/device-link';
 import type {
@@ -65,6 +66,12 @@ export class RemoteViewerConnection {
       readClipboard(): string;
       writeClipboard(value: string): void;
       clipboard?: ViewerClipboard;
+      /** Optional file-clipboard handoff when both ends advertise `clipboardFiles: true`. */
+      clipboardFiles?: {
+        readLocalFiles(): string[];
+        receiveRemoteFiles(deviceId: string, files: RemoteClipboardFileEntry[]): Promise<void>;
+        sendLocalFiles(deviceId: string, paths: string[]): Promise<void>;
+      };
       credentials?: Pick<ViewerCredentials, 'run' | 'dispose'>;
       focused?(): boolean;
       preferences?(device: string): RemoteViewerPreferences;
@@ -355,6 +362,19 @@ export class RemoteViewerConnection {
           throw new Error('DESKTOP_VIEW_ONLY');
       };
       if (action !== 'copy' && action !== 'paste') throw new Error('INVALID_REQUEST');
+      const supportsClipboardFiles = Boolean(
+        this.caps?.clipboardFiles && this.deps.clipboardFiles,
+      );
+      if (action === 'paste' && supportsClipboardFiles) {
+        const localFiles = this.deps.clipboardFiles!.readLocalFiles();
+        if (localFiles.length > 0) {
+          await this.safetyState.pause();
+          check();
+          await this.deps.clipboardFiles!.sendLocalFiles(this.target!.deviceId, localFiles);
+          check();
+          return { ok: true, result: { handedOffFiles: localFiles.length } };
+        }
+      }
       if (this.caps?.clipboardContent && this.deps.clipboard) {
         const current = () => {
           try {
@@ -367,6 +387,7 @@ export class RemoteViewerConnection {
         await this.safetyState.pause();
         check();
         this.clipboardProgress = 0;
+        let handedOffFiles = 0;
         await transferClipboardContent(
           action,
           lease,
@@ -385,8 +406,21 @@ export class RemoteViewerConnection {
             progress: (done, total) => {
               if (current()) this.clipboardProgress = done / total;
             },
+            ...(supportsClipboardFiles
+              ? {
+                  acceptFiles: true,
+                  onFiles: async (files) => {
+                    handedOffFiles = files.length;
+                    await this.deps.clipboardFiles!.receiveRemoteFiles(
+                      this.target!.deviceId,
+                      files,
+                    );
+                  },
+                }
+              : {}),
           },
         );
+        if (handedOffFiles > 0) return { ok: true, result: { handedOffFiles } };
       } else if (action === 'copy') {
         const result = (await this.deps.request(
           this.target!.deviceId,

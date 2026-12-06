@@ -73,6 +73,7 @@ import {
 } from './waylandCapture';
 import { encodeDesktopFrame, encodeNativeRelayFrame } from './frame';
 import { transferDesktopClipboard, transferDesktopClipboardContent } from './clipboard';
+import type { RemoteClipboardFileEntry } from '@cindy/device-link';
 import {
   NativeDesktopCapture,
   clearX11CaptureDisplayCache,
@@ -1270,6 +1271,23 @@ async function setPrivacyScreen(enabled: boolean, current: () => boolean): Promi
   }
 }
 
+export interface RemoteDesktopClipboardFileTransferPort {
+  registerFiles: (
+    peer: string,
+    lease: string,
+    paths: readonly string[],
+  ) => Promise<RemoteClipboardFileEntry[]>;
+  revokeLease: (lease: string) => void;
+}
+
+let clipboardFileTransferPort: RemoteDesktopClipboardFileTransferPort | null = null;
+
+export function setRemoteDesktopClipboardFileTransferPort(
+  port: RemoteDesktopClipboardFileTransferPort | null,
+): void {
+  clipboardFileTransferPort = port;
+}
+
 export const remoteDesktop: RemoteDesktopController = new RemoteDesktopController({
   prepare: async (current) => {
     if (nativeWayland() && (await supportsLinuxPrivacy())) {
@@ -1361,6 +1379,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       clipboardContent: desktopClipboard,
       clipboardSync: desktopClipboard,
       clipboardInline: desktopClipboard,
+      clipboardFiles: desktopClipboard && clipboardFileTransferPort !== null,
       privacyScreen:
         supportsNativePrivacyScreen() ||
         (enabled && nativeWayland() && (await supportsLinuxPrivacy())) ||
@@ -1505,8 +1524,17 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       content,
       isCurrent,
       (events) => input.input(events),
-      options,
+      {
+        ...options,
+        ...(options?.acceptFiles && options.peer && options.lease && clipboardFileTransferPort
+          ? {
+              registerClipboardFiles: (paths) =>
+                clipboardFileTransferPort!.registerFiles(options.peer!, options.lease!, paths),
+            }
+          : {}),
+      },
     ),
+  revokeClipboardLease: (lease) => clipboardFileTransferPort?.revokeLease(lease),
   // Poll counters even for nonportable items; the content read owns format validation.
   clipboardVersion: () => clipboardCounter.read(),
   stopClipboardVersion: () => clipboardCounter.stop(),

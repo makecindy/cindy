@@ -219,5 +219,23 @@
   "keySpace": "空格",
   "lockOnExitHintPrivacy": "退出远程桌面后覆以隐私画面，AI 可续作；有人触机即锁屏。",
   "lockedEnablePrivacyHint": "欲令 AI 于君离座时续用此机，可于其「规制 → 通则 → 离座之时」中启隐私画面。",
-  "protectingOnExit": "方覆隐私画面…"
+  "protectingOnExit": "方覆隐私画面…",
+  "fileTransferTitle": "文卷传驿",
+  "fileTransferSend": "遣送文卷",
+  "fileTransferClear": "涤去已毕",
+  "fileTransferEmpty": "可遣文卷至此机，或于电脑录卷而传于掌中。",
+  "fileTransferUnnamed": "无名文卷",
+  "fileTransferPause": "暂止",
+  "fileTransferResume": "续行",
+  "fileTransferCancel": "罢止",
+  "fileTransferShare": "分赠文卷",
+  "fileTransferState": {
+    "pending": "备办中…",
+    "active": "传驿中…",
+    "paused": "已暂止",
+    "verifying": "验核中…",
+    "completed": "已成",
+    "failed": "未成",
+    "cancelled": "已罢"
+  }
 }

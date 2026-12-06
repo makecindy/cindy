@@ -1478,7 +1478,22 @@
     "lockOnExitHintPrivacy": "Zeigt beim Beenden den Sichtschutz, damit die KI weiterarbeiten kann; eine Berührung am Computer sperrt ihn.",
     "lockedEnablePrivacyHint": "Damit die KI diesen Computer weiter nutzen kann, während du weg bist, aktiviere auf ihm den Sichtschutz unter Einstellungen → Allgemein → Wenn du weg bist.",
     "revealCurrentApp": "{{app}} im Finder zeigen",
-    "openPermissionInNewWindow": "In neuem Fenster öffnen"
+    "openPermissionInNewWindow": "In neuem Fenster öffnen",
+    "fileTransfer": {
+      "panelTitle": "Dateiübertragung",
+      "sendFile": "Datei senden",
+      "clearFinished": "Abgeschlossene leeren",
+      "emptyHint": "Senden Sie Dateien an diesen Computer oder kopieren Sie Dateien auf einer Seite für eine fortsetzbare Übertragung.",
+      "sending": "Wird gesendet",
+      "receiving": "Wird empfangen",
+      "pause": "Pausieren",
+      "resume": "Fortsetzen",
+      "cancel": "Abbrechen",
+      "unnamedFile": "Unbenannte Datei",
+      "errorIntegrity": "Integritätsprüfung fehlgeschlagen",
+      "errorDenied": "Übertragung nicht zulässig",
+      "errorFailed": "Übertragung fehlgeschlagen"
+    }
   },
   "ipcError": {
     "taskActionSourceControlOff": "Die Fernsteuerung ist auf dem Computer deaktiviert, auf dem diese Aktion gestartet wurde. Öffne die Zielaufgabe und führe die Aktion dort aus.",

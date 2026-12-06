@@ -50,7 +50,9 @@ import { executeProviderShareManagementCommand, readReceivedProviderShareQuota }
 import { findReceivedShare, providerShareAccessEpoch } from '../device-link/providerShareGuest.js';
 import { createProviderGroupCommandDeps, executeProviderGroupCommand } from '../provider-group/ipc.js';
 import { invokeProviderManagement } from '../provider-group/managementClient.js';
-import { remoteInvoke } from '../device-link/index.js';
+import { getSelfDeviceId, remoteInvoke } from '../device-link/index.js';
+import { createMcpFileTransferExecutor } from '../device-link/mcpFileTransferExecutor.js';
+import { desktopResumableFileTransferManager } from '../device-link/resumableFileTransfer.desktop.js';
 import { desktopWolService } from '../device-link/wolService.desktop.js';
 import { classifyOrigin } from '../input-handoff/originPolicy.js';
 import { inspectAppDefaultModel, changeAppDefaultModel } from '../maker-ipc/appDefaultModelControl.js';
@@ -217,7 +219,7 @@ import { BUILTIN_LIZI_MCP_IDS } from '../maker-host/plugins/builtin-plugins.js';
 import {
   type ChatHistoryReaderDeps,
 } from './remoteChatHistory.js';
-import { botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
+import { botProfiles, botSessionLinks, orcaWorkers, sessions } from '../localDb/schema.js';
 import { createSchedulerRemoteDeps } from './schedulerDevices.js';
 import { withRemotePluginTaskCreation } from '../maker-ipc/remotePluginTaskReturn.js';
 import { createRemoteSessionHandoff, type TaskMovedTo } from './sessionHandoffRemote.js';
@@ -2098,6 +2100,35 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           const svc = tryGetBotDirectMessageService();
           if (!svc) return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Buddy service is not ready' };
           return svc.listAgents(callerSessionId);
+        },
+      },
+      fileTransfer: {
+        execute: async (context, params) => {
+          const run = createMcpFileTransferExecutor({
+            isSessionSharedTaskActive,
+            isAppSessionBoundaryPending,
+            getSelfDeviceId,
+            getSessionSnapshot: async (sessionId) => {
+              const row = await getSessionRowSnapshot(sessionId);
+              if (!row) return null;
+              let executionDeviceId: string | null = null;
+              try {
+                const db = getDbClient().drizzle;
+                const [workerRow] = await db
+                  .select({ executionDeviceId: orcaWorkers.executionDeviceId })
+                  .from(orcaWorkers)
+                  .where(eq(orcaWorkers.sessionId, sessionId))
+                  .limit(1);
+                executionDeviceId = workerRow?.executionDeviceId ?? null;
+              } catch {
+                // Fail closed: if execution-device lookup fails, never assume the session is local.
+                return null;
+              }
+              return { ...row, executionDeviceId };
+            },
+            getTransferManager: async () => desktopResumableFileTransferManager,
+          });
+          return run(context, params);
         },
       },
       ...(deps.machineDirectory ? { machines: {

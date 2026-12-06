@@ -44,6 +44,8 @@ import { HOST_CONTRACT_CHANNELS } from '@cindy/maker-shared/host-channel-contrac
 import type { TaskTagRequest } from '@cindy/maker-shared';
 import { BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND, BOT_GROUP_READ_ONLY_PRIMITIVE } from '@cindy/maker-shared/botGroupChat';
 import { createInboundDispatch, type InboundDispatchPorts } from '../../desktop/src/main/device-link/dispatch.js';
+import { createResumableFileTransferHost } from '../../desktop/src/main/device-link/resumableFileTransferCore.js';
+import { createLocalAuthorizedTransferWorkdirValidator } from '../../desktop/src/main/device-link/resumableFileTransferRoots.js';
 import type { createScheduleOperations } from '../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.js';
 import { RemoteResourceRegistry, RemoteResourceRegistryError, type RemoteResourceProvider } from '../../desktop/src/main/device-link/remoteResourceRegistry.js';
@@ -1628,6 +1630,45 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return { ok: false, code: 'UNSUPPORTED_CAPABILITY' };
     },
   });
+  let delegatedToDaemon = false;
+  let daemonInboundBridgeAttached = false;
+  let daemonEdgeStatus: { connected: boolean; issue: string | null; selfDeviceId: string | null } | null = null;
+  const getEffectiveSelfDeviceId = (): string | null => {
+    if (!current() || !deps.canRegister()) return null;
+    if (delegatedToDaemon) {
+      if (!daemonInboundBridgeAttached || !daemonEdgeStatus?.connected) return null;
+      const daemonSelfId = daemonEdgeStatus.selfDeviceId;
+      return typeof daemonSelfId === 'string' && daemonSelfId.trim()
+        ? daemonSelfId.trim()
+        : null;
+    }
+    return client.getSelfDeviceId() ?? null;
+  };
+  const isHostTransferAccessCurrent = () => current() && deps.canRegister();
+  const hostResumableTransfer = createResumableFileTransferHost({
+    captureOwner: () => ({
+      ownerKey: activeOwnerScopeKey(),
+      stagingRoot: ownerScopedUserDataPath('resumable-transfers'),
+      receiveRoot: path.join(deps.profileDir, 'received-files'),
+      current: isHostTransferAccessCurrent,
+    }),
+    validateWorkdir: createLocalAuthorizedTransferWorkdirValidator({
+      getSelfDeviceId: getEffectiveSelfDeviceId,
+    }),
+  });
+  dispatch.setResumableFileTransferRemoteHandler({
+    handle: (raw, controllerDeviceId, assertAccessCurrent) => {
+      const assertHostAccessCurrent = () => {
+        if (!isHostTransferAccessCurrent()) {
+          throw new Error('FILE_TRANSFER_DENIED');
+        }
+        assertAccessCurrent();
+      };
+      assertHostAccessCurrent();
+      return hostResumableTransfer.handle(controllerDeviceId, raw, assertHostAccessCurrent);
+    },
+    revokePeer: (controllerDeviceId) => hostResumableTransfer.revokePeer(controllerDeviceId),
+  });
   dispatch.setPeerAppUpdateRemoteHandler({
     async handle(raw) {
       assertCurrent();
@@ -2197,9 +2238,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     await settings.updateDeviceLinkSetting('revokedControllers', ids => [...new Set([...ids, deviceId])]);
     access.noteControllerAccessDenied(deviceId); dispatch.purgeRevokedController(deviceId);
   }
-  let delegatedToDaemon = false;
-  let daemonInboundBridgeAttached = false;
-  let daemonEdgeStatus: { connected: boolean; issue: string | null } | null = null;
   const decodeJwtExpMs = (token: string): number | undefined => {
     const parts = token.split('.');
     if (parts.length < 2) return undefined;
@@ -2382,9 +2420,13 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         daemonInboundBridgeAttached = true;
       }
     },
-    setDaemonEdgeStatus(edge: { connected: boolean; issue: string | null }) {
+    setDaemonEdgeStatus(edge: { connected: boolean; issue: string | null; selfDeviceId?: string | null }) {
       const wasConnected = daemonEdgeStatus?.connected === true;
-      daemonEdgeStatus = edge;
+      daemonEdgeStatus = {
+        connected: edge.connected,
+        issue: edge.issue,
+        selfDeviceId: edge.selfDeviceId ?? null,
+      };
       if (delegatedToDaemon && daemonInboundBridgeAttached && wasConnected && !edge.connected) {
         dispatch.noteDaemonEdgeOffline();
       }
@@ -2538,6 +2580,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       })();
       dispatch.setRemoteAgentHandler(null);
       dispatch.setDeviceRemoteSettingsRemoteHandler(null);
+      dispatch.setResumableFileTransferRemoteHandler(null);
+      await hostResumableTransfer.dispose().catch(() => {});
       offWolAccess();
       dispatch.setWolRemoteHandler(null);
       hostWolService.dispose();
