@@ -15,6 +15,8 @@ import type {
 } from './types.js';
 import type { HostToolRuntime } from './host-tool-runtime.js';
 import { createFeishuBotMcpServer, createFeishuCardOnlyMcpServer } from './cindy_feishuBotMcpServer.js';
+import { createFeishuLocalMcpServer } from './cindy_feishuLocalMcpServer.js';
+import type { FeishuLocalHostPort } from './feishu-local/types.js';
 import { createWechatMcpServer } from './cindy_wechatMcpServer.js';
 import { createSlackMcpGatewayServer } from './cindy_slackMcpServer.js';
 import { createSchedulerHostTools, createSchedulerMcpServer } from './cindy_schedulerMcpServer.js';
@@ -43,6 +45,10 @@ export interface CreateLiziMcpProvidersOptions {
   feishuBot?: FeishuBotMcpHostDeps;
   feishuInteractiveCard?: NonNullable<FeishuBotMcpHostDeps['interactiveCard']>;
   feishuInteractiveCardEnabled?: () => boolean;
+  /** First-party Host-owned Feishu local CLI toolset; injected by Desktop Main and Node Host. */
+  feishuLocal?: FeishuLocalHostPort;
+  /** Resolve a session that actually has an interactive setup surface. Omitted hosts fail closed. */
+  feishuLocalSetupSessionId?: (context: LiziMcpSessionContext | undefined) => string | null;
   wechatBot?: WechatBotMcpHostDeps;
   /**
    * cindy_slack: Slack 网关工具(经 hook 通道由 slack-hook-server 以托管
@@ -311,6 +317,25 @@ export function createLiziMcpProviders(
       type: 'sdk', name: 'cindy_feishu_bot', instance: createFeishuCardOnlyMcpServer(
         input => run(input, resolveLiziMcpSessionContext(ctx))),
     }) });
+  }
+
+  if (opts.feishuLocal && selected(enabled, 'cindy_feishu_local')) {
+    providers.push({
+      name: 'cindy_feishu_local',
+      capability: {
+        title: 'Feishu Local CLI',
+        description: 'First-party local Feishu CLI status, cell reads, embedded cell images, true cell clears and native setup, with fixed command schemas and per-device availability.',
+        source: 'builtin',
+      },
+      toClaudeSdkConfig: (ctx) => ({
+        type: 'sdk',
+        name: 'cindy_feishu_local',
+        instance: createFeishuLocalMcpServer({
+          port: opts.feishuLocal!,
+          getSessionId: () => opts.feishuLocalSetupSessionId?.(resolveLiziMcpSessionContext(ctx)) ?? undefined,
+        }),
+      }),
+    });
   }
 
   if (opts.wechatBot && selected(enabled, 'cindy_wechat')) {
