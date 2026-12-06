@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
@@ -8,7 +8,8 @@ import type { RemoteTerminalConnection, RemoteTerminalDescription } from '../../
 import type { TabKindBodyProps } from '../../types';
 import type { TerminalState } from './index';
 import { TerminalSessionBody } from './TerminalTabBody';
-import { getOrCreateXterm, getXterm, type XtermEntry } from './lib/xtermPool';
+import { getOrCreateXterm, getXterm, releaseXtermConnection, type XtermEntry } from './lib/xtermPool';
+import { markPtyDetached, onTerminalDraftHandoff } from './lib/xtermEntries';
 
 const prefix = 'rightSidebar.terminal.remote.';
 
@@ -34,20 +35,28 @@ export function RemoteTerminalSetup(props: TabKindBodyProps<TerminalState>) {
   const [setup, setSetup] = useState<
     | { phase: 'terminal'; ticket?: string; userInitiated?: boolean }
     | { phase: 'prepare'; connection?: RemoteTerminalConnection; editing?: boolean; userInitiated?: boolean }
+    | { phase: 'handoff' }
     | { phase: 'form'; description: RemoteTerminalDescription }
-    | { phase: 'error'; connection?: RemoteTerminalConnection; editing?: boolean; userInitiated?: boolean }
+    | { phase: 'error'; connection?: RemoteTerminalConnection; editing?: boolean; userInitiated?: boolean; handoff?: boolean }
   >(() => {
     const preparation = prepareState();
     return preparation.editing ? preparation : { phase: 'terminal' };
   });
 
+  useLayoutEffect(() => onTerminalDraftHandoff(ctx.tabId, draft => {
+    if (draft.contextKey !== draftKey || draft.submitted || getXterm(ctx.tabId)?.closing) return;
+    markPtyDetached(ctx.tabId);
+    setSetup(current => current.phase === 'handoff' ? current : { phase: 'handoff' });
+  }), [ctx.tabId, draftKey]);
+
   const visible = props.active !== false && props.shellVisible !== false;
-  const canPrepare = visible || (setup.phase === 'prepare' && setup.userInitiated === true);
+  const canPrepare = setup.phase === 'handoff' || visible || (setup.phase === 'prepare' && setup.userInitiated === true);
   useEffect(() => {
-    if (setup.phase !== 'prepare' || !canPrepare || !getXterm(ctx.tabId)) return;
+    if (!canPrepare || (setup.phase !== 'prepare' && setup.phase !== 'handoff') || !getXterm(ctx.tabId)) return;
     // Child cleanup precedes this effect: restore an already serialized entry
     // or cancel its pending suspension before registering close cancellation.
     const preparingEntry = getOrCreateXterm(ctx.tabId);
+    const revision = preparingEntry.ptyAttachmentRevision;
     let cancelled = false;
     const retryAfterClose = () => {
       // Invalidate the old request synchronously, before React runs cleanup.
@@ -56,15 +65,26 @@ export function RemoteTerminalSetup(props: TabKindBodyProps<TerminalState>) {
       setSetup(current => current === setup ? { ...current } : current);
     };
     preparingEntry.closeCancelledListeners.add(retryAfterClose);
-    if (!preparingEntry.closing) void window.electronAPI.terminal.describeRemote({ id: ctx.tabId, ...context, ...(setup.connection ? { connection: setup.connection } : {}) }).then((result) => {
-      if (cancelled || preparingEntry.closing || getXterm(ctx.tabId) !== preparingEntry) return;
+    const isCurrent = () => !cancelled && !preparingEntry.closing && getXterm(ctx.tabId) === preparingEntry
+      && (setup.phase === 'handoff' || preparingEntry.ptyAttachmentRevision === revision);
+    const prepare = async () => {
+      if (setup.phase === 'handoff') {
+        await releaseXtermConnection(ctx.tabId, () => undefined);
+        if (isCurrent()) setSetup(prepareState());
+        return;
+      }
+      const result = await window.electronAPI.terminal.describeRemote({ id: ctx.tabId, ...context, ...(setup.connection ? { connection: setup.connection } : {}) });
+      if (!isCurrent()) return;
       // Release may confirm editing while this description is in flight.
       if (result.ticket && !setup.editing && !prepareState().editing) {
         setSetup({ phase: 'terminal', ticket: result.ticket, userInitiated: setup.userInitiated });
       } else {
         setSetup({ phase: 'form', description: result });
       }
-    }).catch(() => { if (!cancelled && !preparingEntry.closing && getXterm(ctx.tabId) === preparingEntry) setSetup({ ...setup, phase: 'error' }); });
+    };
+    if (!preparingEntry.closing) void prepare().catch(() => {
+      if (isCurrent()) setSetup({ ...setup, phase: 'error', handoff: setup.phase === 'handoff' });
+    });
     return () => {
       cancelled = true;
       preparingEntry.closeCancelledListeners.delete(retryAfterClose);
@@ -89,7 +109,7 @@ export function RemoteTerminalSetup(props: TabKindBodyProps<TerminalState>) {
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col overflow-y-auto bg-[var(--panel-bg)] p-4 text-13 text-[var(--text-primary)]">
-      {setup.phase === 'prepare' && <p role="status" className="text-[var(--text-secondary)]">{t('rightSidebar.tabWindow.loading')}</p>}
+      {(setup.phase === 'prepare' || setup.phase === 'handoff') && <p role="status" className="text-[var(--text-secondary)]">{t('rightSidebar.tabWindow.loading')}</p>}
       {setup.phase === 'error' && <div role="alert" className="mb-3 flex flex-wrap items-center gap-2">
         <span>{t(`${prefix}targetUnavailable`)}</span>
         <Button size="sm" variant="secondary" onClick={() => {
@@ -97,7 +117,9 @@ export function RemoteTerminalSetup(props: TabKindBodyProps<TerminalState>) {
           // fresh description without resubmitting it, then let the user reselect a
           // candidate. Keep the draft (including its reference) so credentials are
           // never silently dropped in favour of a host-only launch.
-          if (setup.connection?.hostRef) {
+          if (setup.handoff) {
+            setSetup({ phase: 'handoff' });
+          } else if (setup.connection?.hostRef) {
             if (entry.remoteDraft?.contextKey === draftKey) {
               entry.remoteDraft = { ...entry.remoteDraft, submitted: false };
             }

@@ -276,6 +276,10 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
     return this.sessions.get(id)?.owner === owner;
   }
 
+  ownerOf(id: string): Owner | undefined {
+    return this.sessions.get(id)?.owner;
+  }
+
   /** The same registry serves UI, Agent and plugin callers; authorization stays at their boundaries. */
   list(owner?: Owner): PtySnapshot[] {
     return [...this.sessions.values()].filter(session => owner === undefined || session.owner === owner).map(session => ({

@@ -1312,6 +1312,34 @@ describe('TerminalTabBody remote ownership', () => {
     }
   });
 
+  it.each([false, true])('installs a late editing draft after terminal mount (attach pending=%s)', async (pending) => {
+    const api = window.electronAPI.terminal;
+    const ctx = makeContext({ deviceLinkDeviceId: 'device-1' });
+    const state = { created: true, exited: null, title: '', shellId: '', shellDisplayName: '' };
+    const attached = { shellId: 'sh' as const, shellDisplayName: 'old SSH', pid: 42 };
+    let finishAttach!: (result: typeof attached) => void;
+    vi.mocked(api.create).mockReturnValueOnce(pending
+      ? new Promise(resolve => { finishAttach = resolve; }) : Promise.resolve(attached));
+    const { rerender } = render(<TerminalTabBody state={state} ctx={ctx} active />);
+    await act(async () => {});
+    expect(api.create).toHaveBeenCalledOnce();
+
+    act(() => importTabSnapshot({
+      sessionId: ctx.sessionId, activeTabId: null, persistable: true,
+      tabs: [{ id: ctx.tabId, kind: 'terminal', state: null, terminalDraft: {
+        contextKey: JSON.stringify([ctx.sessionId, ctx.deviceLinkDeviceId, ctx.remoteHostId]),
+        connection: { host: 'edited-host' }, submitted: false,
+      } }],
+    }));
+    expect(await screen.findByDisplayValue('edited-host')).toBeTruthy();
+    expect(api.dispose).toHaveBeenCalledExactlyOnceWith(ctx.tabId);
+    if (pending) await act(async () => finishAttach(attached));
+    rerender(<TerminalTabBody state={state} ctx={ctx} active />);
+    expect(api.create).toHaveBeenCalledOnce();
+    expect(screen.getByDisplayValue('edited-host')).toBeTruthy();
+    expect(entry.ptyAttached).toBe(false);
+  });
+
   it.each([80, 120])('syncs a hidden attached terminal on visibility even when the width is %i', async (cols) => {
     entry.ptyAttached = false;
     vi.mocked(window.electronAPI.terminal.create).mockResolvedValueOnce({

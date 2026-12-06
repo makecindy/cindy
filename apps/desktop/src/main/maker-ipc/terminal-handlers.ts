@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto';
 import { ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { isIpcErrorCode } from '../../shared/ipc-errors.js';
+import type { RemoteTerminalContext } from '../../shared/terminal-bridge.js';
 import { parseRemoteContext, parseRemoteConnection, remoteContextKey, type RemoteTerminalRuntime } from '../terminal/remoteTerminal.js';
 
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -54,6 +55,7 @@ const VALID_SHELL_PREFS: ReadonlySet<ShellId> = new Set<ShellId>([
 
 export interface TerminalHandlersOptions {
   remote?: RemoteTerminalRuntime;
+  getPoppedOutOwner?: (tabId: string, context: RemoteTerminalContext) => WebContents | null;
   /**
    * owner webContents destroyed 时的 PTY 接管者(典型:主窗 webContents)。
    * RSB 独立子窗口销毁时把它名下的 PTY 转移回主窗保活,而不是杀掉;
@@ -95,16 +97,31 @@ export function registerTerminalHandlers(options?: TerminalHandlersOptions): Pty
   const manager = service.manager;
 
   const tickets = new Map<string, RemoteTicket>();
+  let closedInOtherWindow = new WeakMap<PtyOwner, Set<string>>();
   let accountEpoch = 0;
   const remoteScope = () => options?.remote?.scope() ?? '';
   const remoteOwnerKey = () => options?.remote?.ownerKey() ?? throwIpcError('PERMISSION_DENIED', 'Remote terminal owner is unavailable');
+  const closeKey = (id: string, context: string) => JSON.stringify([id, context]);
+  const assertCanPrepare = (owner: PtyOwner, key: string) => {
+    if (closedInOtherWindow.get(owner)?.has(key)) {
+      throwIpcError('PERMISSION_DENIED', 'Terminal was closed in another window');
+    }
+  };
+  const fenceOtherWindow = (owner: PtyOwner, key: string) => {
+    let keys = closedInOtherWindow.get(owner);
+    if (!keys) closedInOtherWindow.set(owner, keys = new Set());
+    keys.add(key);
+  };
   options?.remote?.onInvalidated((disposeSessions) => {
     accountEpoch++;
     tickets.clear();
     // A temporary boundary or known same-owner projection repair invalidates
     // requests, not the independent SSH process. Real identity changes still
     // dispose before the new owner is published, including same-id realm moves.
-    if (disposeSessions) manager.disposeRemote();
+    if (disposeSessions) {
+      closedInOtherWindow = new WeakMap();
+      manager.disposeRemote();
+    }
   });
 
   ipcMain.handle(TERMINAL_INVOKE.DESCRIBE_REMOTE, async (event, raw) => {
@@ -114,6 +131,7 @@ export function registerTerminalHandlers(options?: TerminalHandlersOptions): Pty
     const context = parseRemoteContext(raw);
     const params = raw as Record<string, unknown>;
     const id = requireRemoteId(params.id);
+    assertCanPrepare(event.sender, closeKey(id, remoteContextKey(context)));
     const connection = params.connection === undefined ? undefined : parseRemoteConnection(params.connection);
     const account = remoteScope();
     const epoch = accountEpoch;
@@ -175,14 +193,18 @@ export function registerTerminalHandlers(options?: TerminalHandlersOptions): Pty
     requireRemoteId(opts.id);
     if (event.sender.isDestroyed()) return throwIpcError('PERMISSION_DENIED', 'Terminal owner is unavailable');
     const account = remoteScope();
+    const key = closeKey(opts.id, remoteContextKey(context));
     // A tab can move between trusted windows, but cannot change its task or account.
     if (manager.has(opts.id)) {
       const identity = manager.remoteIdentity(opts.id);
       if (!identity || identity.context !== remoteContextKey(context) || identity.ownerKey !== remoteOwnerKey()) {
         return throwIpcError('PERMISSION_DENIED', 'Terminal context mismatch');
       }
-      return spawn(resolvedOpts);
+      const result = spawn(resolvedOpts);
+      closedInOtherWindow.get(event.sender)?.delete(key);
+      return result;
     }
+    assertCanPrepare(event.sender, key);
     const ticket = (rawRemote as Record<string, unknown>).ticket;
     if (ticket === undefined) return throwIpcError('PRECONDITION_FAILED', 'Remote terminal preparation is required');
     if (typeof ticket !== 'string' || !ticket.length) return throwIpcError('INVALID_PARAMS', 'Invalid terminal ticket');
@@ -253,14 +275,24 @@ export function registerTerminalHandlers(options?: TerminalHandlersOptions): Pty
   ipcMain.handle(TERMINAL_INVOKE.DISPOSE, (event, idArg: unknown, contextArg?: unknown) => {
     const id = requireString(idArg, 'id');
     assertRemoteOwner(event, id, contextArg);
+    const identity = manager.remoteIdentity(id);
+    const owner = identity ? manager.ownerOf(id) : undefined;
+    const closingContext = contextArg === undefined || (manager.has(id) && !identity)
+      ? undefined : parseRemoteContext(contextArg);
+    const contextKey = closingContext && remoteContextKey(closingContext);
+    const popup = closingContext && options?.getPoppedOutOwner?.(id, closingContext);
+    if (popup && popup !== event.sender) {
+      assertTrustedAppRendererEvent(event);
+      remoteOwnerKey();
+      if (event.sender.isDestroyed()) throwIpcError('PERMISSION_DENIED', 'Terminal owner is unavailable');
+    }
     const preparations = [...tickets.entries()].filter(([, entry]) => entry.id === id);
     // A colliding local PTY retains the existing local close semantics; it does
     // not grant authority over another window's remote preparation.
     if (preparations.length && (!manager.has(id) || manager.isRemote(id))) {
       assertTrustedAppRendererEvent(event);
       const account = remoteScope();
-      const identity = manager.remoteIdentity(id);
-      const context = identity?.context ?? (contextArg === undefined ? undefined : remoteContextKey(parseRemoteContext(contextArg)));
+      const context = identity?.context ?? contextKey;
       const authorized = preparations.filter(([, entry]) => entry.scope === account && entry.epoch === accountEpoch
         && (entry.owner === event.sender || entry.context === context));
       if (event.sender.isDestroyed() || (!identity && !authorized.length)) {
@@ -270,8 +302,19 @@ export function registerTerminalHandlers(options?: TerminalHandlersOptions): Pty
       // in other windows. Do not widen that authority to unrelated contexts.
       const contexts = new Set(authorized.map(([, entry]) => entry.context));
       for (const [ticket, entry] of preparations) {
-        if (entry.scope === account && entry.epoch === accountEpoch && contexts.has(entry.context)) tickets.delete(ticket);
+        if (entry.scope === account && entry.epoch === accountEpoch && contexts.has(entry.context)) {
+          if (contextArg !== undefined && entry.owner !== event.sender) {
+            fenceOtherWindow(entry.owner, closeKey(id, entry.context));
+          }
+          tickets.delete(ticket);
+        }
       }
+    }
+    if (owner && owner !== event.sender && identity) {
+      fenceOtherWindow(owner, closeKey(id, identity.context));
+    }
+    if (popup && popup !== event.sender && contextKey) {
+      fenceOtherWindow(popup, closeKey(id, contextKey));
     }
     manager.dispose(id);
   });

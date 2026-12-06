@@ -6,7 +6,7 @@
  * 终端页签的懒加载就失效了。实例的创建与销毁仍在 xtermPool。
  */
 
-import { copyRemoteTerminalDraft } from '../../../../../../shared/rightSidebarWindow';
+import { copyRemoteTerminalDraft, type RemoteTerminalDraft } from '../../../../../../shared/rightSidebarWindow';
 import type { Terminal } from '@xterm/xterm';
 import type { FitAddon } from '@xterm/addon-fit';
 import type { RemoteTerminalConnection, RemoteTerminalContext } from '../../../../../../shared/terminal-bridge';
@@ -43,6 +43,18 @@ export interface XtermEntry {
 /** tabId → xterm 实例。只由 xtermPool 增删。 */
 export const xtermEntries = new Map<string, XtermEntry>();
 
+const draftHandoffListeners = new Map<string, Set<(draft: RemoteTerminalDraft) => void>>();
+
+export function onTerminalDraftHandoff(tabId: string, listener: (draft: RemoteTerminalDraft) => void): () => void {
+  let listeners = draftHandoffListeners.get(tabId);
+  if (!listeners) draftHandoffListeners.set(tabId, listeners = new Set());
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) draftHandoffListeners.delete(tabId);
+  };
+}
+
 /** Compact output for an exited hidden tab; no xterm runtime import here. */
 export const xtermSnapshots = new Map<string, Pick<XtermEntry, 'remoteContext' | 'remoteDraft' | 'closing' | 'closeCancelledListeners'> & {
   data: Uint8Array;
@@ -70,6 +82,7 @@ export function importTerminalDraft(tabId: string, raw: unknown): void {
       ptyAttached: false, viewportY: 0, closing: false, closeCancelledListeners: new Set(),
     });
   }
+  if (remoteDraft) draftHandoffListeners.get(tabId)?.forEach(listener => listener(remoteDraft));
 }
 
 /**

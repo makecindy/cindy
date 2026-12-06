@@ -11988,6 +11988,7 @@ app.on('ready', async () => {
   //     无需在这里手动 wire shutdown 钩子。
   registerTerminalHandlers({
     remote: createRemoteTerminalRuntime(),
+    getPoppedOutOwner: (tabId, context) => sidebarTabWindowsController.getWebContentsForTab(tabId, context),
     getFallbackOwner: () =>
       mainWindowRef && !mainWindowRef.isDestroyed() ? mainWindowRef.webContents : null,
   });

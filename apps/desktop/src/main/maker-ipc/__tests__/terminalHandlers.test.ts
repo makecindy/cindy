@@ -91,6 +91,7 @@ let invalidate: (disposeSessions?: boolean) => void;
 let remote: RemoteTerminalRuntime;
 let source: IpcMainInvokeEvent;
 let manager: ReturnType<typeof registerTerminalHandlers>;
+let popupOwner: IpcMainInvokeEvent['sender'] | null;
 let pty: IPty;
 let exit: (info: { exitCode: number }) => void;
 let output: (chunk: string) => void;
@@ -100,6 +101,7 @@ beforeEach(() => {
   vi.useRealTimers();
   account = 'account:1';
   source = event();
+  popupOwner = null;
   mocks.spawn.mockImplementation(() => {
     pty = { pid: 123, write: vi.fn(), resize: vi.fn(), kill: vi.fn(),
       onData: (callback: typeof output) => { output = callback; return { dispose() {} }; },
@@ -115,7 +117,7 @@ beforeEach(() => {
     save: vi.fn(async (_key, _connection, _scope, assertCurrent) => { assertCurrent(); }),
     onInvalidated: callback => { invalidate = (disposeSessions = true) => callback(disposeSessions); },
   };
-  manager = registerTerminalHandlers({ remote });
+  manager = registerTerminalHandlers({ remote, getPoppedOutOwner: () => popupOwner });
 });
 // The production service is process-wide; release sessions between cases without
 // replacing its manager or reloading app-session subscriptions.
@@ -290,10 +292,26 @@ describe('remote ticket IPC', () => {
     invoke(TERMINAL_INVOKE.DISPOSE, source, params.id, context);
     expect(pty.kill).toHaveBeenCalledOnce();
     expect(manager.has(params.id)).toBe(false);
+    expect(() => create(popup)).toThrow(/PERMISSION_DENIED/);
+    await expect(prepare(popup)).rejects.toThrow(/PERMISSION_DENIED/);
+    expect(mocks.spawn).toHaveBeenCalledOnce();
+    create(source, (await prepare(source)).ticket);
+    expect(mocks.spawn).toHaveBeenCalledTimes(2);
   });
 
   // DeepSeek regression: a same-owner repair invalidates pending launches, not
   // an authenticated SSH process. The old blanket invalidation killed it silently.
+  it('blocks a popup registered before its first terminal attach', async () => {
+    const popup = event();
+    popupOwner = popup.sender;
+    expect(() => invoke(TERMINAL_INVOKE.DISPOSE, event(source.sender, false), params.id, context)).toThrow(/PERMISSION_DENIED/);
+    expect(() => create(popup)).toThrow(/PRECONDITION_FAILED/);
+    invoke(TERMINAL_INVOKE.DISPOSE, source, params.id, context);
+    expect(() => create(popup)).toThrow(/PERMISSION_DENIED/);
+    await expect(prepare(popup)).rejects.toThrow(/PERMISSION_DENIED/);
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+
   it('preserves SSH across same-owner repair while expiring tickets and rejecting boundary operations', async () => {
     create(source, (await prepare()).ticket);
     const pending = (await prepare(source, { id: 'pending' })).ticket;
@@ -538,7 +556,8 @@ describe('remote ticket IPC', () => {
     release.resolve();
     await expect(result).rejects.toThrow(/PERMISSION_DENIED/);
     expect(mocks.spawn).not.toHaveBeenCalled();
-    create(popup, (await prepare(popup)).ticket);
+    await expect(prepare(popup)).rejects.toThrow(/PERMISSION_DENIED/);
+    create(source, (await prepare(source)).ticket);
     expect(mocks.spawn).toHaveBeenCalledOnce();
   });
 
@@ -563,8 +582,9 @@ describe('remote ticket IPC', () => {
     expect(manager.has(params.id)).toBe(false);
     expect(() => create(popup, unused)).toThrow(/PERMISSION_DENIED/);
     expect(mocks.spawn).toHaveBeenCalledTimes(live ? 1 : 0);
-    // Explicit recovery obtains new authority; the revoked ticket never triggers it.
-    create(popup, (await prepare(popup)).ticket);
+    await expect(prepare(popup)).rejects.toThrow(/PERMISSION_DENIED/);
+    // A rolled-back close can still recover in the window that initiated it.
+    create(source, (await prepare(source)).ticket);
     expect(manager.has(params.id)).toBe(true);
     expect(mocks.spawn).toHaveBeenCalledTimes(live ? 2 : 1);
   });

@@ -221,6 +221,7 @@ describe('session invalidation reasons', () => {
     const off = onAppSessionInvalidated(change => observed.push(change));
     const dependencies = {
       getActiveAppSession, beginAppSessionBoundary, commitActiveAppSession, commitVolatileAppSession,
+      assertNotClientModeLocalAuthWrite: vi.fn(),
       LOCAL_DATA_OWNER_ID: getActiveAppSession().dataOwnerId,
       isPassiveSharedUserDataInstance: () => false,
       withGhostSkillProjectionOwnerCommit: async (options: {
