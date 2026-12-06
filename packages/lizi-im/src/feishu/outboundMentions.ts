@@ -117,40 +117,12 @@ function plainDestinationEnds(text: string): Map<number, number> {
   return ends;
 }
 
-// A quoted mailbox local part may contain spaces, commas, @ and escaped quotes.
-// Track consecutive unescaped quotes once, so ordinary quoted prose stays eligible.
-function quotedMailboxSpans(text: string, domain: RegExp) {
-  const spans: Array<{ start: number; end: number }> = [];
-  if (!text.includes('"@')) return spans;
-  let open = -1;
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] === '\r' || text[i] === '\n') open = -1;
-    else if (open >= 0 && text[i] === '\\' && text[i + 1] !== '\r' && text[i + 1] !== '\n') i++;
-    else if (text[i] === '"') {
-      if (open >= 0 && text[i + 1] === '@') {
-        domain.lastIndex = i + 2;
-        if (domain.test(text)) {
-          spans.push({ start: open, end: domain.lastIndex });
-          i = domain.lastIndex - 1;
-          open = -1;
-          continue;
-        }
-      }
-      open = i;
-    }
-  }
-  return spans;
-}
-
-// Comments can surround either side of a mailbox and may nest or quote a
-// parenthesis with a backslash. Only protect them after finding a local part,
-// an address separator and a domain, so parenthesized prose stays eligible.
-function commentedMailboxSpans(text: string, domain: RegExp) {
-  const spans: Array<{ start: number; end: number }> = [];
-  if (!text.includes('(') || !text.includes(')')) return spans;
+// Index complete comments on both sides of a mailbox, including nested comments.
+function mailboxComments(text: string) {
   const stack: number[] = [];
   const after = new Map<number, number>();
   const before = new Map<number, number>();
+  if (!text.includes('(') || !text.includes(')')) return { after, before };
   for (const marker of text.matchAll(/\\[^\r\n]|[()]/g)) {
     if (marker[0] === '(') stack.push(marker.index);
     else if (marker[0] === ')') {
@@ -161,32 +133,41 @@ function commentedMailboxSpans(text: string, domain: RegExp) {
       before.set(end, before.get(start) ?? start);
     }
   }
-  const localParts = /"(?:\\[^\r\n]|[^"\\\r\n])*"|[a-z\d!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z\d!#$%&'*+/=?^_`{|}~-]+)*/gi;
-  for (const local of text.matchAll(localParts)) {
-    const localEnd = local.index + local[0].length;
-    const at = skipAdjacentRanges(localEnd, after);
-    if (text[at] !== '@') continue;
-    const domainStart = skipAdjacentRanges(at + 1, after);
-    domain.lastIndex = domainStart;
-    if (!domain.test(text)) continue;
-    const start = before.get(local.index) ?? local.index;
-    const end = skipAdjacentRanges(domain.lastIndex, after);
-    if (start < local.index || localEnd < at || at + 1 < domainStart || domain.lastIndex < end) spans.push({ start, end });
+  return { after, before };
+}
+
+function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
+  const spans: Array<{ start: number; end: number }> = [];
+  const { after, before } = mailboxComments(text);
+  function recordLocal(start: number, end: number, quoted: boolean): boolean {
+    const at = skipAdjacentRanges(end, after);
+    if (text[at] !== '@') return false;
+    domain.lastIndex = skipAdjacentRanges(at + 1, after);
+    if (!domain.test(text)) return false;
+    const first = before.get(start) ?? start;
+    const last = skipAdjacentRanges(domain.lastIndex, after);
+    if (quoted || first < start || at > end || after.has(at + 1) || last > domain.lastIndex) {
+      spans.push({ start: first, end: last });
+    } else if (includeBare) spans.push({ start: at, end: last });
+    return true;
+  }
+
+  // A single forward cursor handles quoted local parts, with or without comments.
+  let open = -1;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\r' || text[i] === '\n') open = -1;
+    else if (open >= 0 && text[i] === '\\' && text[i + 1] !== '\r' && text[i + 1] !== '\n') i++;
+    else if (text[i] === '"') open = open >= 0 && recordLocal(open, i + 1, true) ? -1 : i;
+  }
+  for (const atom of text.matchAll(/[a-z\d!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z\d!#$%&'*+/=?^_`{|}~-]+)*/gi)) {
+    recordLocal(atom.index, atom.index + atom[0].length, false);
   }
   return spans;
 }
 
 // A URI protects its whole non-whitespace target, including any apparent names.
 function addressSpans(text: string, domain: RegExp) {
-  const spans = quotedMailboxSpans(text, domain);
-  for (const span of commentedMailboxSpans(text, domain)) spans.push(span);
-  // A dot-atom ends in an atext character. Check the domain in the same
-  // representation as that character, before mapping ranges back to source.
-  for (const at of text.matchAll(/@/g)) {
-    if (!/[a-z\d!#$%&'*+/=?^_`{|}~-]/i.test(text[at.index - 1] ?? '')) continue;
-    domain.lastIndex = at.index + 1;
-    if (domain.test(text)) spans.push({ start: at.index, end: domain.lastIndex });
-  }
+  const spans = mailboxSpans(text, domain, true);
   const uri = /(?:(?<![a-z\d+.\-])[a-z][a-z\d+.\-]*:|\/\/(?=[^\s/<>])|www\.)[^\s<>]+/giu;
   for (const match of text.matchAll(uri)) spans.push({ start: match.index, end: match.index + match[0].length });
   return spans;
@@ -267,8 +248,7 @@ function mentionCandidates(text: string, format: 'text' | 'markdown', escapes?: 
     : addressSpans(text, domain);
   // Preserve literal mailbox escapes even when Markdown consumes a backslash.
   if (syntax && escapes?.size) {
-    for (const span of quotedMailboxSpans(text, domain)) addresses.push(span);
-    for (const span of commentedMailboxSpans(text, domain)) addresses.push(span);
+    for (const span of mailboxSpans(text, domain, false)) addresses.push(span);
   }
   addresses.sort((a, b) => a.start - b.start);
   let addressIndex = 0;
