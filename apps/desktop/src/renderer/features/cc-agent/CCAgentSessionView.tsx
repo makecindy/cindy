@@ -258,6 +258,7 @@ import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { useSilentEncryptedRetry } from '@/hooks/useSilentEncryptedRetry';
 import { PluginEngineUsageChip } from '@/components/status/PluginEngineUsageChip';
 import { TodaySpendChip } from '@/components/status/TodaySpendChip';
+import type { SessionQuotaRoutingContext } from '@/components/status/useSessionQuotaInsights';
 import { ContextCapacityRing, formatTokenCount, getModelContextWindow } from '@/components/status/ContextCapacityRing';
 import { TopRightChipStack, TopRightChipStackProvider } from '@/components/chat/TopRightChipStack';
 import { DiffPanelContainer } from '@/components/diff-panel/DiffPanelShell';
@@ -3345,6 +3346,13 @@ function CCAgentSessionContent({
       }
     : null), [viewVisible, sessionId, remoteDeviceId, session?.remoteHostId, usageAccount.kind, modelGroupsTaskDeviceId, modelGroupsConfig,
     taskMixedRouteId, usageChipProviderId, taskMixedModelId, taskMixedModelName, agentStatus.isRunning]);
+  const sessionQuotaRoutingContext = useMemo<SessionQuotaRoutingContext>(() => ({
+    binding: usageSwitchPending ? null : effectiveManagedBinding,
+    modelGroupsConfig,
+    lastRouteChange: session?.runtimeLastRouteChange ?? null,
+    providers,
+    pluginEngines: usageCatalogue ?? pluginEngines,
+  }), [usageSwitchPending, effectiveManagedBinding, modelGroupsConfig, session?.runtimeLastRouteChange, providers, usageCatalogue, pluginEngines]);
   const taskModelGroupSwitchBusy = useSyncExternalStore(
     subscribeAgentSwitchPending,
     () => !!sessionId && hasPendingAgentSwitchOperation(sessionId),
@@ -8222,12 +8230,19 @@ function CCAgentSessionContent({
                         modelId={pluginEngineSwitchIntent?.model ?? session?.model ?? null}
                         modelName={pluginEngineModelName(usageEngine, pluginEngineSwitchIntent?.model ?? session?.model ?? '') ?? null}
                         running={agentStatus.isRunning} hosted={borrowedPluginEngine} sessionId={pluginUsageSessionId ?? undefined}
+                        taskSessionId={sessionId}
+                        sessionInitialMoney={session?.totalMoney ?? null}
+                        sessionInitialCostUsd={session?.totalCostUsd ?? null}
+                        sessionInitialUsdApproximate={session?.totalCostUsdIsApproximate}
+                        sessionInitialTokens={session?.totalTokenUsage ?? null}
+                        routingContext={sessionQuotaRoutingContext}
                         mixedBalance={mixedBalance} />
                     )}
                     {!pluginUsageKey && (!pluginEngineTask || agentSwitchIntent) && (
                       <TodaySpendChip
                         vendorKey={normalizeDbAgentKind(displayAgentKind)}
                         modelId={agentSwitchIntent?.model ?? session?.model ?? null}
+                        modelName={taskMixedModelName}
                         providerId={usageChipProviderId}
                         sessionId={sessionId}
                         sessionInitialMoney={session?.totalMoney ?? null}
@@ -8238,6 +8253,7 @@ function CCAgentSessionContent({
                         deviceLinkDeviceId={remoteDeviceId ?? null}
                         usageAccount={usageAccount}
                         mixedBalance={mixedBalance}
+                        routingContext={sessionQuotaRoutingContext}
                       />
                     )}
                     </>)}</TaskMixedBalanceScope>

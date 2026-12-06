@@ -57,6 +57,11 @@ import { useUsageCostDetails } from '@/hooks/useUsageCostDetails';
 import { attachCapacityNotesToCard, useSubscriptionCapacity } from '@/hooks/useSubscriptionCapacity';
 import { codexLimitBucketKey, codexScopedQuotaGroupKey } from '@cindy/maker-shared/codex-usage-buckets';
 import { UsageCostDetails } from './UsageCostDetails';
+import {
+  CollapsibleUsageCostDetails,
+  useSessionQuotaInsights,
+  type SessionQuotaRoutingContext,
+} from './useSessionQuotaInsights';
 import { useChatDisplaySnapshot } from '@/components/chat/ChatDisplaySnapshotContext';
 import {
   requestCodexAccountRefresh,
@@ -932,11 +937,16 @@ interface TodaySpendChipProps {
    * features/model-groups/TaskMixedBalance.tsx)：给了就写平均余额，不写任务此刻落在的那一个账号。
    */
   mixedBalance?: RouteBalance | null;
+  /** 当前模型的显示名，用于智能路由归属头与模型切换消耗分组。 */
+  modelName?: string | null;
+  /** 智能路由托管与最近切换上下文，供悬浮卡片呈现选路归属、回退提示与跨供应商消耗。 */
+  routingContext?: SessionQuotaRoutingContext | null;
 }
 
 export function TodaySpendChip({
   vendorKey = 'cc',
   modelId,
+  modelName = null,
   providerId,
   sessionId,
   sessionInitialMoney,
@@ -947,6 +957,7 @@ export function TodaySpendChip({
   deviceLinkDeviceId,
   usageAccount = TASK_USAGE_ACCOUNT,
   mixedBalance = null,
+  routingContext = null,
 }: TodaySpendChipProps) {
   const { t, i18n } = useTranslation();
   const mixed = mixedBalance && mixedBalance.left != null ? mixedBalance : null;
@@ -1354,6 +1365,46 @@ export function TodaySpendChip({
     if (quotaPopoverOpen) refreshRemoteCodex();
   }, [quotaPopoverOpen, refreshRemoteCodex]);
   const costDetails = useUsageCostDetails(sessionId, quotaPopoverOpen);
+  const resolvedCurrentProviderId =
+    providerId ??
+    (usesCodexQuotaForm
+      ? 'openai'
+      : usesXaiQuotaForm
+        ? 'xai'
+        : isClaudeSubscription
+          ? 'anthropic'
+          : isDefaultRouteClaudeSession && observedClaudeRoute === 'gateway'
+            ? 'xd'
+            : null);
+  const effectiveRoutingContext = React.useMemo<SessionQuotaRoutingContext | null>(() => {
+    if (!routingContext && quotaProviders.length === 0) return null;
+    if (routingContext?.providers?.length && !isDeviceLinkRemote) return routingContext;
+    return {
+      ...routingContext,
+      providers: quotaProviders.length > 0 ? quotaProviders : routingContext?.providers,
+    };
+  }, [routingContext, quotaProviders, isDeviceLinkRemote]);
+  const currentProviderLabel =
+    (resolvedCurrentProviderId ? providerDisplayNameById(resolvedCurrentProviderId, quotaProviders, t) : null) ??
+    (usesCodexQuotaForm
+      ? 'OpenAI'
+      : usesXaiQuotaForm
+        ? 'xAI'
+        : isClaudeSubscription
+          ? 'Anthropic'
+          : null);
+  const { routingInfo, switchNotice, consumptionSummary } = useSessionQuotaInsights({
+    sessionId,
+    enabled: quotaPopoverOpen,
+    routingContext: effectiveRoutingContext,
+    currentProviderId: resolvedCurrentProviderId,
+    currentProviderName: currentProviderLabel,
+    currentModelId: modelId,
+    currentModelName: modelName,
+    costDetails,
+    sessionUsage,
+    sessionTokens,
+  });
   const capacityProviderId =
     providerId ??
     (usesCodexQuotaForm
@@ -2377,9 +2428,22 @@ export function TodaySpendChip({
           className="w-auto max-w-[calc(100vw-16px)] border-0 bg-transparent p-0 shadow-none"
         >
           <QuotaHoverCard
-            header={mixed ? <MixedBalanceHeader balance={mixed} t={t} nowMs={windowLabelNowMs} /> : undefined}
+            header={
+              mixed ? (
+                <MixedBalanceHeader
+                  balance={mixed}
+                  t={t}
+                  nowMs={windowLabelNowMs}
+                  isSmartRoute={Boolean(routingInfo)}
+                  strategyLabel={routingInfo?.strategyLabel ?? null}
+                />
+              ) : undefined
+            }
             sections={mixed ? mixedBalanceSections(mixed, t) : undefined}
             pool={singleAccountPool}
+            routingInfo={routingInfo}
+            switchNotice={switchNotice}
+            consumptionSummary={consumptionSummary}
             account={codexQuotaReadFailed || remoteCodexRefresh.failed ? {
               ...account,
               refreshFailure: liveRemoteCodex
@@ -2403,7 +2467,13 @@ export function TodaySpendChip({
               </Button>
             ) : null}
           >
-            {sessionId ? <div className="px-4 py-3"><UsageCostDetails rows={costDetails} /></div> : null}
+            {sessionId ? (
+              consumptionSummary ? (
+                <CollapsibleUsageCostDetails rows={costDetails} />
+              ) : (
+                <div className="px-4 py-3"><UsageCostDetails rows={costDetails} /></div>
+              )
+            ) : null}
           </QuotaHoverCard>
         </PopoverContent>
       </Popover>

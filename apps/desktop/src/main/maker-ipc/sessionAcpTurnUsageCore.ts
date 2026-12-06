@@ -144,7 +144,12 @@ export function recordSessionAcpTurnUsage(
 
   if (!isPromptEnd || !turnAssistantPersistId) return;
   const models = deltas.map(delta => delta.model).filter(model => model !== 'unknown');
+  const acpProviderId = pluginEngine?.providerId ?? getSessionProvider(session.id) ?? undefined;
+  const acpProviderName = pluginEngine?.engineName?.trim() || undefined;
   const turnUsageDetails = buildTurnUsageDetails({
+    ...(acpProviderId ? { providerId: acpProviderId } : {}),
+    ...(acpProviderName ? { providerName: acpProviderName } : {}),
+    billingSource: 'subscription',
     inputTokens: total.inputTokensDelta,
     outputTokens: total.outputTokensDelta,
     cacheReadTokens: total.cacheReadTokensDelta,

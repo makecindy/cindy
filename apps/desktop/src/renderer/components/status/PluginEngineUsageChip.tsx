@@ -14,7 +14,12 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
 import { formatCompactTimeUntilReset } from '@/lib/compactQuotaCountdown';
 import { attachCapacityNotesToCard, useSubscriptionCapacity } from '@/hooks/useSubscriptionCapacity';
+import { useSessionUsageMoney } from '@/hooks/useSessionUsageMoney';
+import { useSessionTokens } from '@/hooks/useSessionTokens';
+import { useUsageCostDetails } from '@/hooks/useUsageCostDetails';
+import { formatCompactTokens, formatTurnCostMoney } from '@/lib/usageFormat';
 import { handOffTabFromCard } from '@/lib/focusTraversal';
+import type { RegionalMoney } from '../../../shared/regionalMoney';
 import {
   registerStatusBarCard,
   STATUS_CARD_HOVER_CLOSE_GRACE_MS,
@@ -26,7 +31,12 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { QUOTA_TEXT_COLOR_CLASSES } from './QuotaBar';
 import { MixedBalanceHeader, mixedBalanceSections, mixedBalanceSegments } from './MixedBalanceCard';
 import type { RouteBalance } from '@/features/model-groups/relationGraph';
-import { QuotaHoverCard } from './QuotaHoverCard';
+import { QuotaHoverCard, type QuotaHoverCardSessionUsage } from './QuotaHoverCard';
+import {
+  CollapsibleUsageCostDetails,
+  useSessionQuotaInsights,
+  type SessionQuotaRoutingContext,
+} from './useSessionQuotaInsights';
 import { QuotaResetConfetti } from './QuotaResetConfetti';
 import { quotaFullCelebrations } from './quotaFullCelebrations';
 import {
@@ -94,10 +104,16 @@ export function PluginEngineUsageChip({
   deviceId,
   running,
   sessionId,
+  taskSessionId,
   hosted = false,
   modelId,
   modelName,
   mixedBalance = null,
+  sessionInitialMoney = null,
+  sessionInitialCostUsd = null,
+  sessionInitialUsdApproximate = false,
+  sessionInitialTokens = null,
+  routingContext = null,
 }: {
   /** 任务绑着路由、或这个引擎在本机有几个账号时，它成员的混合余额(任务视图读好交进来)：给了就写平均余额。 */
   mixedBalance?: RouteBalance | null;
@@ -107,11 +123,18 @@ export function PluginEngineUsageChip({
   running: boolean;
   /** Original task id. A borrowed engine namespaces it by the calling computer. */
   sessionId?: string;
+  /** Local task session id used to read session consumption & switch attribution for the hover card. */
+  taskSessionId?: string;
   hosted?: boolean;
   /** Active (or next-message) model id, used to pick the matching quota window group. */
   modelId?: string | null;
   /** Display name of `modelId`, used when the plugin did not attach `models[]` to windows. */
   modelName?: string | null;
+  sessionInitialMoney?: RegionalMoney | null;
+  sessionInitialCostUsd?: number | null;
+  sessionInitialUsdApproximate?: boolean;
+  sessionInitialTokens?: number | null;
+  routingContext?: SessionQuotaRoutingContext | null;
 }) {
   const { t, i18n } = useTranslation();
   const mixed = mixedBalance && mixedBalance.left != null ? mixedBalance : null;
@@ -369,6 +392,51 @@ export function PluginEngineUsageChip({
     enabled: popoverOpen && !deviceId && !hosted && !mixed,
   });
 
+  const sessionUsage = useSessionUsageMoney(
+    taskSessionId,
+    sessionInitialMoney,
+    sessionInitialCostUsd,
+    sessionInitialUsdApproximate,
+  );
+  const sessionTokens = useSessionTokens(taskSessionId, sessionInitialTokens);
+  const costDetails = useUsageCostDetails(taskSessionId, popoverOpen);
+  const { routingInfo, switchNotice, consumptionSummary, latestTurnUsage } = useSessionQuotaInsights({
+    sessionId: taskSessionId,
+    enabled: popoverOpen,
+    routingContext,
+    currentProviderId: `acp-plugin:${engineKey}`,
+    currentProviderName: name || null,
+    currentModelId: modelId,
+    currentModelName: modelName,
+    costDetails,
+    sessionUsage: taskSessionId ? sessionUsage : null,
+    sessionTokens: taskSessionId ? sessionTokens : null,
+  });
+  const quotaCardSessionUsage = useMemo<QuotaHoverCardSessionUsage | null>(() => {
+    if (!taskSessionId) return null;
+    const { actualMoney, estimatedValueMoney, totalMoney, actualAmounts, estimatedAmounts } = sessionUsage;
+    const positiveTokens =
+      typeof sessionTokens === 'number' && Number.isFinite(sessionTokens) && sessionTokens > 0
+        ? Math.floor(sessionTokens)
+        : null;
+    if (!actualMoney?.amount && !estimatedValueMoney?.amount && positiveTokens === null) {
+      return null;
+    }
+    const formatAmounts = (amounts: RegionalMoney[] | undefined, fallback: RegionalMoney) =>
+      (amounts?.length ? amounts : [fallback]).map((money) => formatTurnCostMoney(money)).join(' + ');
+    return {
+      costText: totalMoney?.amount ? formatTurnCostMoney(totalMoney) : null,
+      tokensText: positiveTokens !== null ? formatCompactTokens(positiveTokens) : null,
+      costIsEstimate:
+        totalMoney?.kind === 'value-estimate' ||
+        Boolean(!actualMoney?.amount && estimatedValueMoney?.amount),
+      ...(actualMoney?.amount ? { actualCostText: formatAmounts(actualAmounts, actualMoney) } : {}),
+      ...(estimatedValueMoney?.amount
+        ? { estimatedValueText: formatAmounts(estimatedAmounts, estimatedValueMoney) }
+        : {}),
+    };
+  }, [taskSessionId, sessionUsage, sessionTokens]);
+
   // Confetti burst on full recovery, matching TodaySpendChip.
   const chipRef = useRef<HTMLDivElement | null>(null);
   const segmentElsRef = useRef<Record<string, HTMLSpanElement | null>>({});
@@ -601,9 +669,32 @@ export function PluginEngineUsageChip({
           }}
           className="w-auto max-w-[calc(100vw-16px)] border-0 bg-transparent p-0 shadow-none"
         >
-          <QuotaHoverCard account={account} pool={singleAccountPool} nowMs={now}
-            header={mixed ? <MixedBalanceHeader balance={mixed} t={t} nowMs={now} /> : undefined}
-            sections={mixed ? mixedBalanceSections(mixed, t) : undefined} />
+          <QuotaHoverCard
+            account={account}
+            pool={singleAccountPool}
+            nowMs={now}
+            routingInfo={routingInfo}
+            switchNotice={switchNotice}
+            consumptionSummary={consumptionSummary}
+            sessionUsage={quotaCardSessionUsage}
+            turnUsage={taskSessionId ? latestTurnUsage : null}
+            header={
+              mixed ? (
+                <MixedBalanceHeader
+                  balance={mixed}
+                  t={t}
+                  nowMs={now}
+                  isSmartRoute={Boolean(routingInfo)}
+                  strategyLabel={routingInfo?.strategyLabel ?? null}
+                />
+              ) : undefined
+            }
+            sections={mixed ? mixedBalanceSections(mixed, t) : undefined}
+          >
+            {taskSessionId && consumptionSummary && costDetails?.length ? (
+              <CollapsibleUsageCostDetails rows={costDetails} />
+            ) : null}
+          </QuotaHoverCard>
         </PopoverContent>
       </Popover>
       {confettiBurst && (

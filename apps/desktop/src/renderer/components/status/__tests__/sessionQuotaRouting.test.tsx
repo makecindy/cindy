@@ -1,0 +1,654 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { describe, expect, it, vi } from 'vitest';
+import { render, screen, within } from '@testing-library/react';
+import type { TFunction } from 'i18next';
+import type { UsageCostRow } from '@cindy/maker-shared/usage-cost-details';
+import zhCN from '@/i18n/locales/zh-CN/common.json';
+import type { ChatMessage } from '@/lib/makerChatStore';
+import { QuotaHoverCard } from '../QuotaHoverCard';
+import { MixedBalanceHeader } from '../MixedBalanceCard';
+import {
+  buildProviderConsumptionSummary,
+  buildQuotaRoutingInfo,
+  buildQuotaSwitchNotice,
+} from '../sessionQuotaRouting';
+
+function lookupKey(obj: Record<string, unknown>, key: string): string {
+  const value = key.split('.').reduce<unknown>((acc, part) => {
+    if (acc && typeof acc === 'object' && part in (acc as Record<string, unknown>)) {
+      return (acc as Record<string, unknown>)[part];
+    }
+    return undefined;
+  }, obj);
+  return typeof value === 'string' ? value : key;
+}
+
+const mockT = ((key: string, params?: Record<string, unknown>) => {
+  const template = lookupKey(zhCN as unknown as Record<string, unknown>, key);
+  if (!params) return template;
+  return template.replace(/\{\{(\w+)\}\}/g, (_, k: string) =>
+    params[k] !== undefined ? String(params[k]) : `{{${k}}}`,
+  );
+}) as unknown as TFunction;
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: mockT,
+    i18n: { resolvedLanguage: 'zh-CN', language: 'zh-CN' },
+  }),
+}));
+
+const usd = (amount: number, kind: 'actual-cost' | 'value-estimate' = 'value-estimate') => ({
+  amount,
+  currency: 'USD' as const,
+  approximate: kind === 'value-estimate',
+  kind,
+});
+
+const cny = (amount: number, kind: 'actual-cost' | 'value-estimate' = 'actual-cost') => ({
+  amount,
+  currency: 'CNY' as const,
+  approximate: false,
+  kind,
+});
+
+describe('sessionQuotaRouting projections', () => {
+  it('builds smart routing info with route name, strategy label, and chosen provider', () => {
+    const info = buildQuotaRoutingInfo({
+      binding: {
+        selection: { type: 'route', id: 'coding-main' },
+        routeName: '编程主力',
+        autoSwitch: true,
+      },
+      config: {
+        version: 1,
+        routes: [
+          {
+            id: 'coding-main',
+            name: '编程主力',
+            strategy: 'headroom',
+            candidates: [],
+          },
+        ],
+      } as never,
+      providerName: 'Google Gemini',
+      modelName: 'Gemini 3.1 Pro',
+      t: mockT,
+    });
+
+    expect(info).toEqual({
+      routeName: '编程主力',
+      strategyLabel: '剩得最多的先用',
+      autoSwitch: true,
+      providerName: 'Google Gemini',
+      modelName: 'Gemini 3.1 Pro',
+      isSourceRoute: false,
+    });
+  });
+
+  it('builds a fallback notice with readable provider names and model transition detail', () => {
+    const notice = buildQuotaSwitchNotice({
+      lastRouteChange: {
+        at: '2026-12-06T03:00:00.000Z',
+        by: 'fallback',
+        reason: 'quota-exhausted',
+        from: {
+          agentKind: 'claude-code',
+          providerId: 'anthropic',
+          model: 'claude-opus-4-6',
+          agentDeviceId: null,
+        },
+        to: {
+          agentKind: 'acp',
+          providerId: 'acp-plugin:antigravity',
+          model: 'gemini-3.1-pro',
+          agentDeviceId: null,
+        },
+      },
+      pluginEngines: [{ key: 'antigravity', name: 'Google Gemini' }],
+      t: mockT,
+    });
+
+    expect(notice).toEqual({
+      kind: 'fallback',
+      summary: '配额受限，已从 Anthropic 回退至 Google Gemini',
+      detail: '模型：Opus 4.6 → Gemini 3.1 Pro',
+    });
+  });
+
+  it('builds a manual model-switch notice when only model changes within the same provider', () => {
+    const notice = buildQuotaSwitchNotice({
+      lastRouteChange: {
+        at: '2026-12-06T03:05:00.000Z',
+        by: 'user',
+        reason: 'explicit',
+        from: {
+          agentKind: 'claude-code',
+          providerId: 'anthropic',
+          model: 'claude-sonnet-4-6',
+          agentDeviceId: null,
+        },
+        to: {
+          agentKind: 'claude-code',
+          providerId: 'anthropic',
+          model: 'claude-opus-4-6',
+          agentDeviceId: null,
+        },
+      },
+      t: mockT,
+    });
+
+    expect(notice).toEqual({
+      kind: 'manual',
+      summary: '已从 Sonnet 4.6 切换至 Opus 4.6',
+      detail: null,
+    });
+  });
+
+  it('computes current, previous, and total consumption with shares after a provider fallback', () => {
+    const costDetails: UsageCostRow[] = [
+      {
+        category: 'conversation',
+        providerId: 'anthropic',
+        providerName: 'Anthropic',
+        billingSource: 'subscription',
+        model: 'claude-opus-4-6',
+        money: usd(2.18),
+      },
+      {
+        category: 'conversation',
+        providerId: 'acp-plugin:antigravity',
+        providerName: 'Google Gemini',
+        billingSource: 'subscription',
+        model: 'gemini-3.1-pro',
+        money: usd(0.42),
+      },
+    ];
+    const messages = [
+      {
+        role: 'assistant',
+        turnUsageDetails: {
+          providerId: 'anthropic',
+          providerName: 'Anthropic',
+          model: 'claude-opus-4-6',
+          inputTokens: 200_000,
+          outputTokens: 12_000,
+          cacheReadTokens: 100_000,
+          cacheCreateTokens: 0,
+          totalTokens: 312_000,
+          cacheHitRate: 0.33,
+        },
+      },
+      {
+        role: 'assistant',
+        turnUsageDetails: {
+          providerId: 'acp-plugin:antigravity',
+          providerName: 'Google Gemini',
+          model: 'gemini-3.1-pro',
+          inputTokens: 100_000,
+          outputTokens: 8_000,
+          cacheReadTokens: 20_000,
+          cacheCreateTokens: 0,
+          totalTokens: 128_000,
+          cacheHitRate: 0.16,
+        },
+      },
+    ] as unknown as ChatMessage[];
+
+    const summary = buildProviderConsumptionSummary({
+      messages,
+      costDetails,
+      lastRouteChange: {
+        at: '2026-12-06T03:00:00.000Z',
+        by: 'fallback',
+        reason: 'quota',
+        from: { agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-opus-4-6', agentDeviceId: null },
+        to: { agentKind: 'acp', providerId: 'acp-plugin:antigravity', model: 'gemini-3.1-pro', agentDeviceId: null },
+      },
+      currentProviderId: 'acp-plugin:antigravity',
+      currentProviderName: 'Google Gemini',
+      currentModelId: 'gemini-3.1-pro',
+      currentModelName: 'Gemini 3.1 Pro',
+      sessionTokens: 440_000,
+      t: mockT,
+    });
+
+    expect(summary).not.toBeNull();
+    expect(summary!.totalCostText).toBe('$2.60');
+    expect(summary!.totalTokensText).toBe('440.0k');
+    expect(summary!.segments).toHaveLength(2);
+    expect(summary!.segments[0]).toMatchObject({
+      role: 'current',
+      label: 'Google Gemini',
+      costText: '$0.42',
+      tokensText: '128.0k',
+      sharePercent: 16,
+      pending: false,
+    });
+    expect(summary!.segments[1]).toMatchObject({
+      role: 'previous',
+      label: 'Anthropic',
+      costText: '$2.18',
+      tokensText: '312.0k',
+      sharePercent: 84,
+      pending: false,
+    });
+  });
+
+  it('shows pending current segment right after fallback before first turn completes', () => {
+    const costDetails: UsageCostRow[] = [
+      {
+        category: 'conversation',
+        providerId: 'anthropic',
+        providerName: 'Anthropic',
+        billingSource: 'subscription',
+        model: 'claude-opus-4-6',
+        money: usd(1.85),
+      },
+    ];
+    const summary = buildProviderConsumptionSummary({
+      costDetails,
+      lastRouteChange: {
+        at: '2026-12-06T03:00:00.000Z',
+        by: 'fallback',
+        reason: 'quota',
+        from: { agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-opus-4-6', agentDeviceId: null },
+        to: { agentKind: 'acp', providerId: 'acp-plugin:antigravity', model: 'gemini-3.1-pro', agentDeviceId: null },
+      },
+      currentProviderId: 'acp-plugin:antigravity',
+      currentProviderName: 'Google Gemini',
+      currentModelName: 'Gemini 3.1 Pro',
+      sessionTokens: 210_000,
+      t: mockT,
+    });
+
+    expect(summary).not.toBeNull();
+    expect(summary!.segments[0]).toMatchObject({
+      role: 'current',
+      label: 'Google Gemini',
+      pending: true,
+      sharePercent: 0,
+    });
+    expect(summary!.segments[1]).toMatchObject({
+      role: 'previous',
+      label: 'Anthropic',
+      costText: '$1.85',
+      sharePercent: 100,
+    });
+  });
+
+  it('uses token shares without summing incompatible currencies across providers', () => {
+    const costDetails: UsageCostRow[] = [
+      {
+        category: 'conversation',
+        providerId: 'deepseek',
+        providerName: 'DeepSeek',
+        billingSource: 'provider',
+        model: 'deepseek-reasoner',
+        money: cny(1.5),
+      },
+      {
+        category: 'conversation',
+        providerId: 'anthropic',
+        providerName: 'Anthropic',
+        billingSource: 'subscription',
+        model: 'claude-opus-4-6',
+        money: usd(0.8),
+      },
+    ];
+    const messages = [
+      {
+        role: 'assistant',
+        turnUsageDetails: {
+          providerId: 'deepseek',
+          providerName: 'DeepSeek',
+          model: 'deepseek-reasoner',
+          inputTokens: 70_000,
+          outputTokens: 5_000,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 75_000,
+          cacheHitRate: 0,
+        },
+      },
+      {
+        role: 'assistant',
+        turnUsageDetails: {
+          providerId: 'anthropic',
+          providerName: 'Anthropic',
+          model: 'claude-opus-4-6',
+          inputTokens: 20_000,
+          outputTokens: 5_000,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 25_000,
+          cacheHitRate: 0,
+        },
+      },
+    ] as unknown as ChatMessage[];
+
+    const summary = buildProviderConsumptionSummary({
+      messages,
+      costDetails,
+      currentProviderId: 'anthropic',
+      currentProviderName: 'Anthropic',
+      t: mockT,
+    });
+
+    expect(summary).not.toBeNull();
+    expect(summary!.totalCostText).toBe('$0.80 + ¥1.50');
+    expect(summary!.segments[0].sharePercent).toBe(25);
+    expect(summary!.segments[1].sharePercent).toBe(75);
+  });
+
+  it('folds 4+ providers into current, previous, and earlier folded count', () => {
+    const costDetails: UsageCostRow[] = [
+      { category: 'conversation', providerName: 'OpenAI', model: 'gpt-5', money: usd(0.5) },
+      { category: 'conversation', providerName: 'DeepSeek', model: 'deepseek-r1', money: usd(0.5) },
+      { category: 'conversation', providerName: 'Anthropic', model: 'claude-4', money: usd(1.0) },
+      { category: 'conversation', providerName: 'Google Gemini', model: 'gemini-3.1-pro', money: usd(2.0) },
+    ];
+    const summary = buildProviderConsumptionSummary({
+      costDetails,
+      currentProviderName: 'Google Gemini',
+      t: mockT,
+    });
+
+    expect(summary).not.toBeNull();
+    expect(summary!.segments.map((s) => [s.role, s.label, s.costText])).toEqual([
+      ['current', 'Google Gemini', '$2.00'],
+      ['previous', 'Anthropic', '$1.00'],
+      ['earlier', '更早 2 个来源', '$1.00'],
+    ]);
+  });
+
+  it('returns null when only a single provider and single model were used without switches', () => {
+    const costDetails: UsageCostRow[] = [
+      { category: 'conversation', providerName: 'Anthropic', model: 'claude-opus-4-6', money: usd(1.2) },
+    ];
+    const summary = buildProviderConsumptionSummary({
+      costDetails,
+      currentProviderName: 'Anthropic',
+      currentModelName: 'claude-opus-4-6',
+      t: mockT,
+    });
+
+    expect(summary).toBeNull();
+  });
+
+  it('reconstructs fallback notice and per-harness consumption from persisted agent_switch boundaries across CC -> ACP -> Pi', () => {
+    // Simulates an app restart where runtimeLastRouteChange is null and legacy ACP turns lack providerId.
+    const messages = [
+      {
+        role: 'assistant',
+        turnUsageDetails: {
+          model: 'claude-opus-4-6',
+          inputTokens: 100_000,
+          outputTokens: 10_000,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 110_000,
+          cacheHitRate: 0,
+        },
+        turnMoney: usd(1.4),
+      },
+      {
+        role: 'assistant',
+        systemCardType: 'agent-switch',
+        systemCardData: {
+          fromAgentKind: 'cc',
+          toAgentKind: 'acp',
+          fromProviderId: 'anthropic',
+          toProviderId: 'acp-plugin:antigravity',
+          toEngineName: 'Google Gemini',
+          fromModel: 'claude-opus-4-6',
+          toModel: 'gemini-3.1-pro',
+          attribution: { by: 'fallback', reason: 'quota' },
+        },
+      },
+      {
+        role: 'assistant',
+        turnUsageDetails: {
+          // Legacy pre-upgrade ACP message with no providerId/providerName
+          model: 'gemini-3.1-pro',
+          inputTokens: 80_000,
+          outputTokens: 5_000,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 85_000,
+          cacheHitRate: 0,
+        },
+      },
+      {
+        role: 'assistant',
+        systemCardType: 'agent-switch',
+        systemCardData: {
+          fromAgentKind: 'acp',
+          toAgentKind: 'pi',
+          fromProviderId: 'acp-plugin:antigravity',
+          toProviderId: 'deepseek',
+          fromEngineName: 'Google Gemini',
+          fromModel: 'gemini-3.1-pro',
+          toModel: 'deepseek-reasoner',
+          attribution: { by: 'model-group', reason: 'unavailable' },
+        },
+      },
+      {
+        role: 'assistant',
+        turnUsageDetails: {
+          providerId: 'deepseek',
+          providerName: 'DeepSeek',
+          model: 'deepseek-reasoner',
+          inputTokens: 50_000,
+          outputTokens: 5_000,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 55_000,
+          cacheHitRate: 0,
+        },
+        turnMoney: cny(0.6),
+      },
+    ] as unknown as ChatMessage[];
+
+    const notice = buildQuotaSwitchNotice({
+      messages,
+      pluginEngines: [{ key: 'antigravity', name: 'Google Gemini' }],
+      currentProviderName: 'DeepSeek',
+      currentModelName: 'deepseek-reasoner',
+      t: mockT,
+    });
+
+    expect(notice).toEqual({
+      kind: 'fallback',
+      summary: '来源不可用，已从 Google Gemini 回退至 DeepSeek',
+      detail: '模型：Gemini 3.1 Pro → DeepSeek Reasoner',
+    });
+
+    const summary = buildProviderConsumptionSummary({
+      messages,
+      currentProviderId: 'deepseek',
+      currentProviderName: 'DeepSeek',
+      currentModelId: 'deepseek-reasoner',
+      pluginEngines: [{ key: 'antigravity', name: 'Google Gemini' }],
+      t: mockT,
+    });
+
+    expect(summary).not.toBeNull();
+    expect(summary!.segments.map((s) => [s.role, s.label, s.tokensText])).toEqual([
+      ['current', 'DeepSeek', '55.0k'],
+      ['previous', 'Google Gemini', '85.0k'],
+      ['earlier', 'Anthropic', '110.0k'],
+    ]);
+  });
+
+  it('handles Codex -> Pi coding plan switches with readable provider labels', () => {
+    const notice = buildQuotaSwitchNotice({
+      lastRouteChange: {
+        at: '2026-12-06T03:10:00.000Z',
+        by: 'fallback',
+        reason: 'rate-limit',
+        from: {
+          agentKind: 'codex',
+          providerId: 'openai',
+          model: 'gpt-5.3-codex',
+          agentDeviceId: null,
+        },
+        to: {
+          agentKind: 'pi',
+          providerId: 'kimi-coding',
+          model: 'kimi-k2.5',
+          agentDeviceId: null,
+        },
+      },
+      t: mockT,
+    });
+
+    expect(notice).toEqual({
+      kind: 'fallback',
+      summary: '配额受限，已从 OpenAI 回退至 Kimi Coding',
+      detail: '模型：GPT-5.3-CODEX → Kimi K2.5',
+    });
+  });
+});
+
+describe('QuotaHoverCard smart routing, switch notice & consumption rendering', () => {
+  const nowMs = Date.UTC(2026, 11, 6, 3, 0, 0);
+
+  it('renders standalone smart routing header, fallback notice, and provider breakdown', () => {
+    render(
+      <QuotaHoverCard
+        nowMs={nowMs}
+        account={{
+          title: 'Google Gemini',
+          windows: [
+            {
+              key: '5h',
+              title: 'Gemini Models · 5 小时',
+              showRemaining: true,
+              window: { utilization: 14, resetsAt: nowMs / 1000 + 5280 },
+            },
+          ],
+        }}
+        routingInfo={{
+          routeName: '编程主力',
+          strategyLabel: '自动',
+          autoSwitch: true,
+          providerName: 'Google Gemini',
+          modelName: 'Gemini 3.1 Pro',
+        }}
+        switchNotice={{
+          kind: 'fallback',
+          summary: '配额受限，已从 Anthropic 回退至 Google Gemini',
+          detail: '模型：Claude Opus 4.6 → Gemini 3.1 Pro',
+        }}
+        consumptionSummary={{
+          totalCostText: '$2.60',
+          totalTokensText: '440K',
+          segments: [
+            {
+              key: 'cur',
+              role: 'current',
+              scope: 'provider',
+              label: 'Google Gemini',
+              sublabel: 'Gemini 3.1 Pro',
+              costText: '$0.42',
+              tokensText: '128K',
+              sharePercent: 16,
+            },
+            {
+              key: 'prev',
+              role: 'previous',
+              scope: 'provider',
+              label: 'Anthropic',
+              sublabel: 'Claude Opus 4.6',
+              costText: '$2.18',
+              tokensText: '312K',
+              sharePercent: 84,
+            },
+          ],
+        }}
+      />,
+    );
+
+    const routingHeader = screen.getByTestId('quota-routing-header');
+    expect(routingHeader.textContent).toContain('智能路由 · 编程主力');
+    expect(routingHeader.textContent).toContain('Google Gemini');
+    expect(routingHeader.textContent).toContain('自动');
+
+    const switchNotice = screen.getByTestId('quota-switch-notice');
+    expect(switchNotice.getAttribute('data-switch-kind')).toBe('fallback');
+    expect(switchNotice.textContent).toContain('配额受限，已从 Anthropic 回退至 Google Gemini');
+
+    const consumption = screen.getByTestId('quota-session-usage');
+    expect(within(consumption).getByTestId('quota-consumption-bar')).toBeTruthy();
+    expect(consumption.textContent).toContain('本任务总消耗');
+    expect(consumption.textContent).toContain('$2.60');
+    expect(consumption.textContent).toContain('Google Gemini');
+    expect(consumption.textContent).toContain('Anthropic');
+    expect(consumption.textContent).toContain('$0.42');
+    expect(consumption.textContent).toContain('$2.18');
+  });
+
+  it('renders smart route eyebrow in MixedBalanceHeader and shows chosen provider below', () => {
+    render(
+      <QuotaHoverCard
+        nowMs={nowMs}
+        header={
+          <MixedBalanceHeader
+            balance={{
+              name: '编程主力',
+              left: 74,
+              resetSoon: [],
+              usageCard: { windows: [] },
+            }}
+            t={mockT}
+            nowMs={nowMs}
+            isSmartRoute
+            strategyLabel="剩得最多的先用"
+          />
+        }
+        routingInfo={{
+          routeName: '编程主力',
+          strategyLabel: '剩得最多的先用',
+          providerName: 'Google Gemini',
+        }}
+        account={{
+          title: '正在用',
+          identity: 'chris@gmail.com',
+          windows: [],
+        }}
+      />,
+    );
+
+    expect(screen.getByTestId('mixed-balance-smart-route').textContent).toContain('智能路由');
+    expect(screen.getByTestId('mixed-balance-smart-route').textContent).toContain('剩得最多的先用');
+    expect(screen.getByTestId('quota-hover-card').textContent).toContain('当前选择');
+    expect(screen.getByTestId('quota-hover-card').textContent).toContain('Google Gemini');
+    expect(screen.getByTestId('quota-hover-card').textContent).toContain('chris@gmail.com');
+  });
+
+  it('omits popover-only routing header and switch notice in embedded variant', () => {
+    render(
+      <QuotaHoverCard
+        variant="embedded"
+        nowMs={nowMs}
+        account={{
+          title: 'Google Gemini',
+          windows: [],
+        }}
+        routingInfo={{
+          routeName: '编程主力',
+          providerName: 'Google Gemini',
+        }}
+        switchNotice={{
+          kind: 'fallback',
+          summary: '配额受限，已从 Anthropic 回退至 Google Gemini',
+        }}
+      />,
+    );
+
+    expect(screen.queryByTestId('quota-routing-header')).toBeNull();
+    expect(screen.queryByTestId('quota-switch-notice')).toBeNull();
+  });
+});
