@@ -5,6 +5,9 @@ import { render, renderHook, screen, within } from '@testing-library/react';
 import type { TFunction } from 'i18next';
 import type { UsageCostRow } from '@cindy/maker-shared/usage-cost-details';
 import zhCN from '@/i18n/locales/zh-CN/common.json';
+import type { SessionUsageMoney } from '@/hooks/useSessionUsageMoney';
+import { turnEstimateAmounts } from '../../../../shared/turnEstimateAmounts';
+import type { RegionalMoney } from '../../../../shared/regionalMoney';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { QuotaHoverCard } from '../QuotaHoverCard';
 import { MixedBalanceHeader } from '../MixedBalanceCard';
@@ -64,6 +67,18 @@ const cny = (amount: number, kind: 'actual-cost' | 'value-estimate' = 'actual-co
   approximate: false,
   kind,
 });
+
+function taskOverview(...amounts: RegionalMoney[]): SessionUsageMoney {
+  const actualAmounts = amounts.filter((money) => money.kind === 'actual-cost');
+  const estimatedAmounts = amounts.filter((money) => money.kind === 'value-estimate');
+  return {
+    actualAmounts,
+    estimatedAmounts,
+    actualMoney: actualAmounts[0] ?? null,
+    estimatedValueMoney: estimatedAmounts[0] ?? null,
+    totalMoney: null,
+  };
+}
 
 describe('sessionQuotaRouting projections', () => {
   it('builds smart routing info with route name, strategy label, and chosen provider', () => {
@@ -211,6 +226,7 @@ describe('sessionQuotaRouting projections', () => {
     const summary = buildProviderConsumptionSummary({
       messages,
       costDetails,
+      sessionUsage: taskOverview(...costDetails.map((row) => row.money)),
       lastRouteChange: {
         at: '2026-12-06T03:00:00.000Z',
         by: 'fallback',
@@ -261,6 +277,7 @@ describe('sessionQuotaRouting projections', () => {
     ];
     const summary = buildProviderConsumptionSummary({
       costDetails,
+      sessionUsage: taskOverview(...costDetails.map((row) => row.money)),
       lastRouteChange: {
         at: '2026-12-06T03:00:00.000Z',
         by: 'fallback',
@@ -343,6 +360,7 @@ describe('sessionQuotaRouting projections', () => {
     const summary = buildProviderConsumptionSummary({
       messages,
       costDetails,
+      sessionUsage: taskOverview(...costDetails.map((row) => row.money)),
       currentProviderId: 'anthropic',
       currentProviderName: 'Anthropic',
       t: mockT,
@@ -356,6 +374,7 @@ describe('sessionQuotaRouting projections', () => {
 
   it('matches the current catalog name to ledger rows by model identity', () => {
     const result = buildProviderConsumptionSummary({
+      sessionUsage: taskOverview(usd(2)),
       currentProviderId: 'openai',
       currentModelId: 'gpt-5.3-codex',
       currentModelName: 'GPT-5.3 Codex',
@@ -393,7 +412,7 @@ describe('sessionQuotaRouting projections', () => {
         ],
       },
     }] as ChatMessage[];
-    const input = { costDetails, messages, sessionTokens: 10_000, currentProviderId: 'openai', t: mockT };
+    const input = { costDetails, messages, sessionUsage: taskOverview(usd(1), cny(1)), sessionTokens: 10_000, currentProviderId: 'openai', t: mockT };
 
     expect(buildProviderConsumptionSummary(input)?.segments).toMatchObject([
       { role: 'current', costText: '$1.00', tokensText: '1.0k', sharePercent: 10 },
@@ -416,6 +435,7 @@ describe('sessionQuotaRouting projections', () => {
     ] as ChatMessage[];
     const input = {
       messages,
+      sessionUsage: null,
       currentProviderId: 'acp-plugin:gemini',
       currentProviderName: 'Google Gemini',
       t: mockT,
@@ -438,6 +458,7 @@ describe('sessionQuotaRouting projections', () => {
     ];
     const result = buildProviderConsumptionSummary({
       costDetails,
+      sessionUsage: taskOverview(...costDetails.map((row) => row.money)),
       historyComplete,
       currentProviderId: 'openai',
       t: mockT,
@@ -457,6 +478,7 @@ describe('sessionQuotaRouting projections', () => {
     ];
     const result = buildProviderConsumptionSummary({
       costDetails,
+      sessionUsage: taskOverview(...costDetails.map((row) => row.money)),
       currentProviderId: 'account-a',
       currentProviderName: 'Shared name',
       t: mockT,
@@ -475,7 +497,7 @@ describe('sessionQuotaRouting projections', () => {
       { category: 'conversation', providerId: 'deepseek', model: 'deepseek-reasoner', money: usd(1, 'actual-cost') },
       { category: 'additional', providerId: 'xd', model: 'image-model', money: usd(4, 'actual-cost') },
     ];
-    const result = buildProviderConsumptionSummary({ costDetails, currentProviderId: 'deepseek', t: mockT });
+    const result = buildProviderConsumptionSummary({ costDetails, sessionUsage: taskOverview(usd(6, 'actual-cost')), currentProviderId: 'deepseek', t: mockT });
     expect(result?.totalCostText).toBe('$6.00');
     expect(result?.segments).toMatchObject([
       { role: 'current', label: 'DeepSeek', costText: '$1.00', sharePercent: 17 },
@@ -487,6 +509,7 @@ describe('sessionQuotaRouting projections', () => {
         ? { ...row, providerId: undefined, model: '', billingSource: 'cindy-ai' }
         : row),
       currentProviderId: 'deepseek',
+      sessionUsage: taskOverview(usd(6, 'actual-cost')),
       t: mockT,
     });
     expect(legacyMedia).toEqual(result);
@@ -503,7 +526,7 @@ describe('sessionQuotaRouting projections', () => {
       costDetails,
       currentProviderId: 'openai',
       currentModelId: 'gpt-6',
-      sessionUsage: { actualMoney, estimatedValueMoney: null, totalMoney: actualMoney },
+      sessionUsage: taskOverview(actualMoney),
       t: mockT,
     };
     const result = buildProviderConsumptionSummary(input);
@@ -516,6 +539,7 @@ describe('sessionQuotaRouting projections', () => {
     expect(buildProviderConsumptionSummary({ ...input, costDetails: costDetails.slice(0, 2) })).toBeNull();
     const withMedia = buildProviderConsumptionSummary({
       ...input,
+      sessionUsage: taskOverview(usd(16, 'actual-cost')),
       costDetails: [
         ...costDetails,
         { category: 'additional', providerId: 'openai', model: 'image-model', money: usd(4, 'actual-cost') },
@@ -529,6 +553,72 @@ describe('sessionQuotaRouting projections', () => {
     ]);
   });
 
+  it('publishes money only when the ledger and normalized task overview agree', () => {
+    const oldEstimate = usd(5);
+    const turnUsageDetails = {
+      model: 'gpt-5.4',
+      inputTokens: 1_000_000,
+      outputTokens: 0,
+      cacheReadTokens: 1_000_000,
+      cacheCreateTokens: 0,
+      totalTokens: 2_000_000,
+      cacheHitRate: 0.5,
+    };
+    const [correctedEstimate] = turnEstimateAmounts({ turnCost: oldEstimate, turnUsageDetails });
+    expect(correctedEstimate?.amount).toBe(2.75);
+    const secondEstimate = usd(1);
+    const rawRows: UsageCostRow[] = [
+      { category: 'conversation', providerId: 'openai', model: 'gpt-5.4', money: oldEstimate },
+      { category: 'conversation', providerId: 'openai', model: 'gpt-5.4-mini', money: secondEstimate },
+    ];
+    const correctedRows = [{ ...rawRows[0], money: correctedEstimate }, rawRows[1]];
+    const sessionUsage = taskOverview(correctedEstimate, secondEstimate);
+    const context = {
+      sessionId: 'reopened-codex-task',
+      currentProviderId: 'openai',
+      currentModelId: 'gpt-5.4-mini',
+    };
+    const initialProps: { costDetails: UsageCostRow[] | null; sessionUsage: SessionUsageMoney | null } = {
+      costDetails: null, sessionUsage: null,
+    };
+    const { result, rerender } = renderHook(
+      (input: typeof initialProps) => useSessionQuotaInsights({ ...context, ...input, enabled: true }),
+      { initialProps },
+    );
+
+    // Either side can arrive first. Raw historical values must not replace the corrected overview.
+    rerender({ costDetails: rawRows, sessionUsage: null });
+    expect(result.current.consumptionSummary).toBeNull();
+    rerender({ costDetails: null, sessionUsage });
+    expect(result.current.consumptionSummary).toBeNull();
+    rerender({ costDetails: rawRows, sessionUsage });
+    expect(result.current.consumptionSummary).toBeNull();
+
+    for (const different of [usd(3.75, 'actual-cost'), cny(3.75, 'value-estimate')]) {
+      rerender({ costDetails: correctedRows, sessionUsage: taskOverview(different) });
+      expect(result.current.consumptionSummary).toBeNull();
+    }
+
+    rerender({ costDetails: correctedRows, sessionUsage });
+    expect(result.current.consumptionSummary).toMatchObject({
+      totalCostText: '$3.75',
+      totalCostIsEstimate: true,
+      segments: [
+        { role: 'current', costText: '$1.00', sharePercent: 27 },
+        { role: 'previous', costText: '$2.75', sharePercent: 73 },
+      ],
+    });
+
+    const messages: ChatMessage[] = rawRows.map((row, index) => ({
+      clientId: `legacy-receipt-${index}`,
+      role: 'assistant',
+      content: '',
+      turnMoney: row.money,
+      turnUsageDetails: { ...turnUsageDetails, model: row.model, providerId: row.providerId },
+    }));
+    expect(buildProviderConsumptionSummary({ ...context, messages, sessionUsage, t: mockT })).toBeNull();
+  });
+
   it('folds 4+ providers into current, previous, and earlier folded count', () => {
     const costDetails: UsageCostRow[] = [
       { category: 'conversation', providerName: 'OpenAI', model: 'gpt-5', money: usd(0.5) },
@@ -538,6 +628,7 @@ describe('sessionQuotaRouting projections', () => {
     ];
     const summary = buildProviderConsumptionSummary({
       costDetails,
+      sessionUsage: taskOverview(...costDetails.map((row) => row.money)),
       currentProviderName: 'Google Gemini',
       t: mockT,
     });
@@ -556,6 +647,7 @@ describe('sessionQuotaRouting projections', () => {
     ];
     const summary = buildProviderConsumptionSummary({
       costDetails,
+      sessionUsage: taskOverview(...costDetails.map((row) => row.money)),
       currentProviderName: 'Anthropic',
       currentModelName: 'claude-opus-4-6',
       t: mockT,
@@ -653,6 +745,7 @@ describe('sessionQuotaRouting projections', () => {
 
     const summary = buildProviderConsumptionSummary({
       messages,
+      sessionUsage: taskOverview(usd(1.4), cny(0.6)),
       currentProviderId: 'deepseek',
       currentProviderName: 'DeepSeek',
       currentModelId: 'deepseek-reasoner',
@@ -711,6 +804,7 @@ describe('sessionQuotaRouting projections', () => {
         },
         ...messages,
       ],
+      sessionUsage: taskOverview(usd(3)),
       currentProviderId: to.providerId,
       currentModelId: to.model,
       t: mockT,

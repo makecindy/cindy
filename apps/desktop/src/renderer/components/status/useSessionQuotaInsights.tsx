@@ -153,7 +153,7 @@ export function useSessionQuotaInsights(input: {
             currentModelName,
             providers: routingContext?.providers,
             pluginEngines: routingContext?.pluginEngines,
-            sessionUsage,
+            sessionUsage: sessionUsage ?? null,
             sessionTokens,
             t,
           })

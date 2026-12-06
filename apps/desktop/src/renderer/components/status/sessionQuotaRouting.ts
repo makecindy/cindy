@@ -409,7 +409,7 @@ function projectUsageBuckets(facts: readonly UsageFact[], scope: 'provider' | 'm
   return buckets;
 }
 
-function knownSessionCosts(sessionUsage: SessionUsageMoney | null | undefined) {
+function knownSessionCosts(sessionUsage: SessionUsageMoney | null) {
   if (!sessionUsage) return [];
   const actual = sessionUsage.actualAmounts?.length
     ? sessionUsage.actualAmounts
@@ -417,9 +417,22 @@ function knownSessionCosts(sessionUsage: SessionUsageMoney | null | undefined) {
   const estimates = sessionUsage.estimatedAmounts?.length
     ? sessionUsage.estimatedAmounts
     : sessionUsage.estimatedValueMoney ? [sessionUsage.estimatedValueMoney] : [];
-  return sumUsageAmounts(actual.length || estimates.length
+  return actual.length || estimates.length
     ? [...actual, ...estimates]
-    : sessionUsage.totalMoney ? [sessionUsage.totalMoney] : []);
+    : sessionUsage.totalMoney ? [sessionUsage.totalMoney] : [];
+}
+
+function costsByKind(amounts: readonly RegionalMoney[]) {
+  return {
+    actual: sumUsageAmounts(amounts.filter((money) => money.kind === 'actual-cost' && money.amount > 0)),
+    estimated: sumUsageAmounts(amounts.filter((money) => money.kind === 'value-estimate' && money.amount > 0)),
+  };
+}
+
+function equalAmountsByCurrency(left: readonly RegionalMoney[], right: readonly RegionalMoney[]): boolean {
+  return left.length === right.length && left.every((money) => right.some(
+    (candidate) => money.currency === candidate.currency && Math.abs(money.amount - candidate.amount) <= 1e-8,
+  ));
 }
 
 function addMoneyToBucket(
@@ -528,7 +541,7 @@ export function buildProviderConsumptionSummary(input: {
   currentModelName?: string | null;
   providers?: readonly Pick<ProviderView, 'id' | 'name'>[];
   pluginEngines?: readonly NamedPluginEngineRef[];
-  sessionUsage?: SessionUsageMoney | null;
+  sessionUsage: SessionUsageMoney | null;
   sessionTokens?: number | null;
   t: TFunction;
 }): QuotaHoverCardConsumptionSummary | null {
@@ -644,6 +657,13 @@ export function buildProviderConsumptionSummary(input: {
     }
   }
 
+  // The task overview owns normalized money; the raw ledger can supply attribution
+  // only after both agree on amounts, currencies and kinds, including while loading.
+  const projectedCosts = costsByKind(facts.flatMap((fact) => fact.money ? [fact.money] : []));
+  const overviewCosts = costsByKind(knownSessionCosts(sessionUsage));
+  if (!equalAmountsByCurrency(projectedCosts.actual, overviewCosts.actual) ||
+      !equalAmountsByCurrency(projectedCosts.estimated, overviewCosts.estimated)) return null;
+
   const effectivePrevProvider = prevFromChangeProvider ?? lastSwitchFromProvider;
   const effectivePrevModelKey = prevFromChangeModelKey ?? lastSwitchFromModelKey;
 
@@ -705,11 +725,6 @@ export function buildProviderConsumptionSummary(input: {
   }
 
   const totals = mergeBuckets(createBucket('total', ''), displayBuckets.map(({ bucket }) => bucket));
-  // The task overview stands on its own when the available rows omit known costs.
-  if (knownSessionCosts(sessionUsage).some(
-    (money) => money.amount - singleCurrencyTotal(totals, money.currency) > 1e-8,
-  )) return null;
-
   const recordedSessionTokens = typeof sessionTokens === 'number' && Number.isFinite(sessionTokens)
     ? sessionTokens
     : 0;
@@ -744,10 +759,8 @@ export function buildProviderConsumptionSummary(input: {
   });
 
   const { text: totalCostText, isEstimate: totalCostIsEstimate } = formatBucketCost(totals);
-  const projectedAmounts = facts.flatMap((fact) => fact.money ? [fact.money] : []);
-  const formatCostsOfKind = (kind: RegionalMoney['kind']) =>
-    sumUsageAmounts(projectedAmounts.filter((money) => money.kind === kind))
-      .map((money) => formatTurnCostMoney(money)).join(' + ') || null;
+  const formatCosts = (amounts: readonly RegionalMoney[]) =>
+    amounts.map((money) => formatTurnCostMoney(money)).join(' + ') || null;
   // Some harnesses persist receipts without contributing to the lifetime session counter.
   const effectiveTokens = Math.max(recordedSessionTokens, historyComplete ? totals.tokens : 0);
 
@@ -755,8 +768,8 @@ export function buildProviderConsumptionSummary(input: {
     totalCostText,
     totalCostIsEstimate,
     totalTokensText: effectiveTokens > 0 ? formatCompactTokens(Math.floor(effectiveTokens)) : null,
-    actualCostText: formatCostsOfKind('actual-cost'),
-    estimatedValueText: formatCostsOfKind('value-estimate'),
+    actualCostText: formatCosts(projectedCosts.actual),
+    estimatedValueText: formatCosts(projectedCosts.estimated),
     segments,
   };
 }
