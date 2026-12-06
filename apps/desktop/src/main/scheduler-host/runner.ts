@@ -736,35 +736,40 @@ export class MakerScheduleRunner implements ScheduleRunner {
    * 读最新启动提示词并捕获代数（先代数后值）。读取失败返回空 patch（保持
    * 原启动选项，由保存即退役与发布点栅栏收敛）。仅本机普通任务调用。
    */
-  /** 上一次成功读到的启动提示词（跨 fire 对照，用于区分用户清空与读取失败）。 */
-  private lastStartupPromptRead: string | undefined;
-
   private async readStartupPromptPatch(): Promise<{
     userPrompt?: string;
     startupUserPromptGeneration?: number;
   }> {
     const reader = this.deps.readCurrentUserPrompt;
     if (!reader) return {};
-    let latest = await this.deps.maker.readLatestStartupUserPrompt(reader);
-    if (typeof latest.userPrompt !== 'string') {
-      // 首读为空：区分「用户清空（稳定态，继续）」与「读取失败（瞬时）」——
-      // 先重试一次再判定（评审 PRRT_kwDOTgdRUs6__59P）。
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      latest = await this.deps.maker.readLatestStartupUserPrompt(reader);
-    }
-    if (typeof latest.userPrompt === 'string') {
-      this.lastStartupPromptRead = latest.userPrompt;
-      return { userPrompt: latest.userPrompt, startupUserPromptGeneration: latest.generation };
-    }
-    if (this.lastStartupPromptRead) {
-      // 曾读到过非空值而本轮两读皆空：读取失败而非用户清空。此时必须放弃
-      // 本轮 fire——若继续，Maker 自读同样失败并把新代数记在「无提示词」
-      // 会话上，发布栅栏按代数一致放行，自定义提示词就此静默丢失。
+    // 三态语义（评审 PRRT_kwDOTgdRUs7AUGBf）：reader resolve(string 含 '')才是
+    // 真实值，resolve(undefined) 是「从未设置」，reject 才是读失败。Maker 的
+    // readLatestStartupUserPrompt 会把 reject 吞成 undefined，所以先直读一次
+    // 判定失败面：读失败时放弃本轮 fire——若继续，Maker 自读同样失败，会把
+    // 新代数记在「无提示词」会话上，发布栅栏按代数一致放行，自定义提示词
+    // 就此静默丢失。
+    let first: string | undefined;
+    try {
+      first = await reader();
+    } catch (err) {
       throw new Error(
-        'SCHEDULE_STARTUP_PROMPT_READ_EMPTY: prior fire read a prompt, this fire read empty twice; deferring fire',
+        `SCHEDULE_STARTUP_PROMPT_READ_FAILED: preference read rejected (${err instanceof Error ? err.message : String(err)}); deferring fire`,
+        { cause: err },
       );
     }
-    return {};
+    if (first === undefined) {
+      // 从未设置：无提示词是真实态，交给既有创建路径（Maker 自读同一 reader）。
+      return {};
+    }
+    const latest = await this.deps.maker.readLatestStartupUserPrompt(reader);
+    if (typeof latest.userPrompt !== 'string') {
+      // 直读有值而包装读丢失：第二次读失败被 Maker 吞掉（保存流只写不删键，
+      // 不存在「两读之间值被移除」的合法路径）。与首读同口径 fail closed。
+      throw new Error(
+        'SCHEDULE_STARTUP_PROMPT_READ_FAILED: wrapped read lost a prior non-empty prompt; deferring fire',
+      );
+    }
+    return { userPrompt: latest.userPrompt, startupUserPromptGeneration: latest.generation };
   }
 
   private createSession(options: Parameters<Maker['createSession']>[0], signal?: AbortSignal, assertOwner?: () => void): ReturnType<Maker['createSession']> {
