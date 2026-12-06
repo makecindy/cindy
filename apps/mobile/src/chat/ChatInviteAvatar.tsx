@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { Image, View } from 'react-native';
 import { Users } from 'lucide-react-native';
 import { RemoteCompanionAvatar, useCachedRemoteAvatarUri } from '@/components/RemoteCompanionAvatar';
@@ -13,7 +12,6 @@ const RING = 2;
 /** Preview summary only: never fetch the members roster before joining or borrow the inviter's avatar. */
 export function ChatInviteAvatar({ avatar, members }: { avatar?: string | null; members?: readonly MobileChatInviteMemberAvatar[] }) {
   const { colors } = useTheme();
-  const [failed, setFailed] = useState<string | null>(null);
   const visible = members?.slice(0, 5) ?? [];
   let uri: string | undefined;
   try { if (avatar) uri = chatHttpsUrl(avatar); } catch { /* Legacy group image is optional. */ }
@@ -22,7 +20,6 @@ export function ChatInviteAvatar({ avatar, members }: { avatar?: string | null; 
     deviceId: '',
     online: true,
   });
-  const legacyUri = cachedLegacy.uri ?? uri;
   const box = { width: SIZE, height: SIZE };
   const marker = <View style={[box, { backgroundColor: colors.surfaceChip, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' }]}>
     <Users size={iconSize.hero} color={colors.textTertiary} />
@@ -34,7 +31,7 @@ export function ChatInviteAvatar({ avatar, members }: { avatar?: string | null; 
       deviceId="" name={member.initial} online size={size} framed />;
   };
   if (!visible.length) return <View style={box} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-    {legacyUri && failed !== legacyUri ? <Image source={{ uri: legacyUri }} onError={() => { cachedLegacy.invalidateMemory(); setFailed(legacyUri); }} style={[box, { borderRadius: radius.pill }]} /> : marker}
+    {cachedLegacy.uri ? <Image source={{ uri: cachedLegacy.uri }} onError={cachedLegacy.onImageError} style={[box, { borderRadius: radius.pill }]} /> : marker}
   </View>;
   if (visible.length === 1) return <View style={box} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">{person(visible[0], SIZE)}</View>;
   // Same two-person overlap / 3–5 orbit as BotGroupAvatars, recentered on the visible contour for the 88pt identity.

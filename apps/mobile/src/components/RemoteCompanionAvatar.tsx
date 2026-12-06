@@ -23,13 +23,17 @@ const presets: Record<string, number> = {
 };
 
 const MAX_MEMORY_AVATARS = 256;
+interface AvatarRead {
+  failedFile: string | null;
+  task: Promise<string | null>;
+  subscribers: Set<(uri: string) => void>;
+  latestUri: string | null;
+}
+
 /** Synchronous memory mirror of disk-cached `file://` URIs to prevent remount/scroll flicker. */
 const resolvedAvatarUriCache = new Map<string, string>();
 /** In-flight deduplication so sibling rows with the same avatar trigger one disk/network read. */
-const inflightAvatarReads = new Map<
-  string,
-  { task: Promise<string | null>; subscribers: Set<(uri: string) => void>; latestUri: string | null }
->();
+const inflightAvatarReads = new Map<string, AvatarRead>();
 
 subscribeMobileAuthOwner(() => {
   resolvedAvatarUriCache.clear();
@@ -64,8 +68,7 @@ export function useCachedRemoteAvatarUri({
   online: boolean;
 }): {
   uri: string | null;
-  binding: string;
-  invalidateMemory: () => void;
+  onImageError: () => void;
 } {
   const auth = useAuth();
   const { invoke } = useDeviceLinkActions();
@@ -74,50 +77,54 @@ export function useCachedRemoteAvatarUri({
   const owner = JSON.stringify([realm, auth.user?.id ?? '']);
   const identity = JSON.stringify([imageUrl ? '' : deviceId, imageUrl || value]);
   const binding = JSON.stringify([owner, auth.accountGeneration, identity]);
-  const current = useRef(binding);
-  current.current = binding;
-  const [image, setImage] = useState<{ binding: string; uri: string } | null>(() => {
-    const hit = resolvedAvatarUriCache.get(binding);
-    return hit ? { binding, uri: hit } : null;
-  });
+  const request = JSON.stringify([binding, online]);
+  const [failure, setFailure] = useState<{ request: string; file: string | null; terminalUri: string | null } | null>(null);
+  if (failure && failure.request !== request) setFailure(null);
+  const currentFailure = failure?.request === request ? failure : null;
+  const failedFile = currentFailure?.file ?? null;
+  const [image, setImage] = useState<{ request: string; failedFile: string | null; uri: string } | null>(null);
+  const resolvedUri = image?.request === request && image.failedFile === failedFile ? image.uri
+    : !failedFile ? resolvedAvatarUriCache.get(binding) ?? null : null;
+  const uri = resolvedUri === currentFailure?.terminalUri ? null : resolvedUri;
+  const rendered = { request, failedFile, uri };
+  const current = useRef(rendered);
+  current.current = rendered;
 
   useEffect(() => {
     let cancelled = false;
     if (!imageUrl && avatar?.kind !== 'media') return;
-    const memHit = resolvedAvatarUriCache.get(binding);
+    const memHit = !failedFile && resolvedAvatarUriCache.get(binding);
     if (memHit) {
-      setImage({ binding, uri: memHit });
+      setImage({ request, failedFile, uri: memHit });
       return;
     }
     const active = () =>
-      !cancelled && current.current === binding && getActiveMobileSessionRealm() === realm;
-    const inflightKey = JSON.stringify([binding, online]);
-    let entry = inflightAvatarReads.get(inflightKey);
-    if (!entry) {
+      !cancelled && current.current.request === request && current.current.failedFile === failedFile
+      && getActiveMobileSessionRealm() === realm;
+    let entry = inflightAvatarReads.get(request);
+    if (!entry || (failedFile && entry.failedFile !== failedFile)) {
       const ownerSnapshot = getMobileAuthOwner();
-      const stillOwned = () =>
-        isMobileAuthOwnerCurrent(ownerSnapshot) && getActiveMobileSessionRealm() === realm;
       const subscribers = new Set<(uri: string) => void>();
-      const newEntry: {
-        task: Promise<string | null>;
-        subscribers: Set<(uri: string) => void>;
-        latestUri: string | null;
-      } = {
+      const newEntry: AvatarRead = {
+        failedFile,
         task: Promise.resolve(null),
         subscribers,
         latestUri: null,
       };
+      const stillOwned = () =>
+        inflightAvatarReads.get(request) === newEntry
+        && isMobileAuthOwnerCurrent(ownerSnapshot) && getActiveMobileSessionRealm() === realm;
       const emitUri = (uri: string) => {
         if (!stillOwned()) return;
         newEntry.latestUri = uri;
         for (const fn of subscribers) fn(uri);
       };
-      const task = (async (): Promise<string | null> => {
+      const task = Promise.resolve().then(async (): Promise<string | null> => {
         const cache = auth.user?.id ? await createPeerFileCache(owner).catch(() => null) : null;
         if (!stillOwned()) return null;
         const hit = await cache?.lookupAvatar(identity).catch(() => null);
         if (!stillOwned()) return null;
-        if (hit) {
+        if (hit && hit.uri !== failedFile) {
           rememberResolvedAvatar(binding, hit.uri);
           emitUri(hit.uri);
           return hit.uri;
@@ -158,41 +165,40 @@ export function useCachedRemoteAvatarUri({
           }
         }
         return stillOwned() ? result.url : null;
-      })()
+      })
         .catch(() => null)
         .finally(() => {
-          if (inflightAvatarReads.get(inflightKey)?.task === task) {
-            inflightAvatarReads.delete(inflightKey);
+          if (inflightAvatarReads.get(request)?.task === task) {
+            inflightAvatarReads.delete(request);
           }
         });
       newEntry.task = task;
       entry = newEntry;
-      inflightAvatarReads.set(inflightKey, entry);
+      inflightAvatarReads.set(request, entry);
     } else if (entry.latestUri) {
-      setImage({ binding, uri: entry.latestUri });
+      setImage({ request, failedFile, uri: entry.latestUri });
     }
     const onUri = (resolvedUri: string) => {
-      if (active()) setImage({ binding, uri: resolvedUri });
+      if (active()) setImage({ request, failedFile, uri: resolvedUri });
     };
     entry.subscribers.add(onUri);
     void entry.task.then((resolvedUri) => {
-      if (active() && resolvedUri) {
-        setImage({ binding, uri: resolvedUri });
-      }
+      if (resolvedUri) onUri(resolvedUri);
     });
     return () => {
       cancelled = true;
       entry?.subscribers.delete(onUri);
     };
-  }, [auth.apiFetch, auth.user?.id, avatar?.kind, binding, deviceId, identity, imageUrl, invoke, online, owner, realm, value]);
+  }, [auth.apiFetch, auth.user?.id, avatar?.kind, binding, deviceId, failedFile, identity, imageUrl, invoke, online, owner, realm, request, value]);
 
-  const resolvedUri =
-    image?.binding === binding ? image.uri : (resolvedAvatarUriCache.get(binding) ?? null);
   return {
-    uri: resolvedUri,
-    binding,
-    invalidateMemory: () => {
-      resolvedAvatarUriCache.delete(binding);
+    uri,
+    onImageError: () => {
+      if (!uri || current.current.request !== request || current.current.failedFile !== failedFile || current.current.uri !== uri) return;
+      if (resolvedAvatarUriCache.get(binding) === uri) resolvedAvatarUriCache.delete(binding);
+      setFailure(uri.startsWith('file://') && !failedFile
+        ? { request, file: uri, terminalUri: null }
+        : { request, file: failedFile, terminalUri: uri });
     },
   };
 }
@@ -201,19 +207,16 @@ export function useCachedRemoteAvatarUri({
 export function RemoteCompanionAvatar({ avatar, imageUrl, deviceId, name, online, size = 40, framed = false }: { avatar?: RemoteResourceAvatar; imageUrl?: string | null; deviceId: string; name: string; online: boolean; size?: number; framed?: boolean }) {
   const { colors } = useTheme();
   const value = avatar?.value || '';
-  const { uri, binding, invalidateMemory } = useCachedRemoteAvatarUri({ avatar, imageUrl, deviceId, online });
-  const [failedBinding, setFailedBinding] = useState<string | null>(null);
-  useEffect(() => { setFailedBinding(null); }, [binding, online, uri]);
-  const failed = failedBinding === binding;
-  const source = (!imageUrl && presets[value]) || (uri ? { uri } : null);
-  if (source && !failed) {
+  const { uri, onImageError } = useCachedRemoteAvatarUri({ avatar, imageUrl, deviceId, online });
+  const [failedPreset, setFailedPreset] = useState<string | null>(null);
+  useEffect(() => { setFailedPreset(null); }, [value, online]);
+  const preset = !imageUrl && presets[value];
+  const source = preset ? (failedPreset !== value ? preset : null) : uri ? { uri } : null;
+  if (source) {
     return (
       <Image
         source={source}
-        onError={() => {
-          invalidateMemory();
-          setFailedBinding(binding);
-        }}
+        onError={preset ? () => setFailedPreset(value) : onImageError}
         style={[styles.image, { width: size, height: size }]}
       />
     );
