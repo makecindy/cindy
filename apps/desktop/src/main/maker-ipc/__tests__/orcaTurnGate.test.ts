@@ -149,6 +149,7 @@ describe('evaluateTurnGate: 免检与触发', () => {
       workerLabel: 'developer2',
       dispatchId: 'c-1',
       turnSeq: 1,
+      turnGeneration: 0,
       delivery: 'direct',
       at: Date.now(),
     });
@@ -169,6 +170,7 @@ describe('evaluateTurnGate: 免检与触发', () => {
       workerLabel: 'developer2',
       dispatchId: 'c-1',
       turnSeq: 1,
+      turnGeneration: 0,
       delivery: 'direct',
       at: Date.now(),
     });
@@ -293,6 +295,7 @@ describe('judgeDispatchClaim', () => {
       workerLabel: 'research',
       dispatchId: 'q-1',
       turnSeq: 1,
+      turnGeneration: 0,
       delivery: 'queued',
       queuedMessageId: 'q-1',
       at: Date.now(),
