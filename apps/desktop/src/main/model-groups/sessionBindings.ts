@@ -253,7 +253,7 @@ function writeTo(file: string, state: BindingsState): boolean {
   }
 }
 
-function sameModelGroupSelection(a: ModelGroupSelection, b: ModelGroupSelection): boolean {
+export function sameModelGroupSelection(a: ModelGroupSelection, b: ModelGroupSelection): boolean {
   return a.type === b.type && a.id === b.id && (a.deviceId ?? null) === (b.deviceId ?? null);
 }
 

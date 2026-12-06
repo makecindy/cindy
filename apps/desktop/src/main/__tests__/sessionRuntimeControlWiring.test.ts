@@ -178,7 +178,7 @@ const isUserPendingAgentSwitchIntent = new Function(ts.transpileModule(
 function collectAxisHandlers(node: ts.Node, ast: ts.SourceFile = registerAst): void {
   if (ts.isVariableDeclaration(node) && node.initializer &&
       ['applyEffort', 'applyFastMode', 'persistEffort', 'persistFastMode', 'stagePendingUserRuntimeAxis',
-        'updateDeferredRouteAxes', 'updateDeferredRouteFastMode'].includes(node.name.getText(ast))) {
+        'updateDeferredRouteAxes', 'updateDeferredRouteFastMode', 'resetSettledRouteEffort', 'updateRouteEffort'].includes(node.name.getText(ast))) {
     axisHandlers.set(node.name.getText(ast), ts.transpileModule(
       `return ${node.initializer.getText(ast)};`,
       { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
@@ -191,6 +191,59 @@ collectAxisHandlers(registerAst);
 // calls their factories); walking it after register.ts takes those declarations, with the same names.
 const runtimeAxisSettingsAst = ts.createSourceFile('sessionRuntimeAxisSettings.ts', runtimeAxisSettingsSource, ts.ScriptTarget.Latest, true);
 collectAxisHandlers(runtimeAxisSettingsAst, runtimeAxisSettingsAst);
+
+it.each([
+  { state: 'pending', handled: true, writes: true },
+  { state: 'settled', handled: true, writes: true },
+  { state: 'receipt', handled: true, writes: true },
+  { state: 'legacy-receipt', handled: true, writes: true },
+  { state: 'default', handled: true, writes: false },
+  { state: 'manual', handled: false, writes: false },
+  { state: 'detached', handled: false, writes: false },
+  { state: 'mismatch', handled: false, writes: false },
+  { state: 'removed', handled: false, writes: false },
+  { state: 'scheduled', handled: false, writes: false },
+] as const)('routes an effort reset in the $state state without changing speed or location', async ({ state, handled, writes }) => {
+  const selection = { type: 'route', id: 'chosen-route' };
+  const axes = { location: { agentDeviceId: 'agent-device' }, fastMode: 'ultrafast' };
+  const binding = { selection, pickedKey: 'chosen-model', taskEffort: state !== 'default', taskEffortLevel: 'high' };
+  const receipt = { selection, pickedKey: binding.pickedKey,
+    ...(state === 'legacy-receipt' ? {} : { options: { taskEffort: true, taskEffortLevel: 'high' } }) };
+  const choice = state === 'pending' ? { kind: 'route', selection, options: { ...axes, effort: 'high', taskEffort: true } }
+    : state === 'receipt' || state === 'legacy-receipt' ? { kind: 'applied', binding: receipt }
+    : state === 'manual' ? { kind: 'manual' }
+    : state === 'detached' ? { kind: 'applied', binding: null }
+    : null;
+  const row = { agentDeviceId: axes.location.agentDeviceId, fastMode: axes.fastMode,
+    scheduledModelBaseline: state === 'scheduled' ? 'baseline' : null };
+  const store = { read: vi.fn(async () => choice && { choice, raw: 'revision' }), write: vi.fn(async () => {}) };
+  const assertCurrent = vi.fn();
+  const persistBinding = vi.fn();
+  const updateAxes = new Function('modelChoiceStore', axisHandlers.get('updateDeferredRouteAxes')!)(store);
+  const ports = {
+    pendingCredentialSwitchHolder: null, getSessionRowSnapshotStrict: async () => row,
+    peekModelGroupSessionBinding: () => binding, targetMatchesPickedKey: () => state !== 'mismatch',
+    sameModelGroupSelection: () => true,
+    findModelGroupRoute: () => state === 'removed' ? undefined : {}, readModelGroupsConfigForSelected: () => ({}),
+    persistAppliedModelGroupBinding: persistBinding, modelChoiceStore: store,
+  };
+  const resetSettled = new Function(...Object.keys(ports), axisHandlers.get('resetSettledRouteEffort')!)(...Object.values(ports));
+  const updateEffort = new Function('updateDeferredRouteAxes', 'resetSettledRouteEffort',
+    axisHandlers.get('updateRouteEffort')!)(updateAxes, resetSettled);
+  await expect(updateEffort('session', '', assertCurrent)).resolves.toBe(handled);
+  if (writes) {
+    expect(assertCurrent).toHaveBeenCalledBefore(store.write);
+    expect(store.write).toHaveBeenCalledExactlyOnceWith('session', { kind: 'route', selection, options: axes }, choice ? 'revision' : null);
+  } else {
+    expect(store.write).not.toHaveBeenCalled();
+  }
+  if (state === 'receipt' || state === 'legacy-receipt') {
+    expect(persistBinding).toHaveBeenCalledWith('session', receipt);
+    expect(persistBinding).toHaveBeenCalledBefore(store.write);
+  } else {
+    expect(persistBinding).not.toHaveBeenCalled();
+  }
+});
 
 it.each([
   { requested: 'ultrafast', supported: 'ultrafast', allowed: true, expected: 'ultrafast' },
@@ -249,7 +302,7 @@ describe.each([
   ['applyEffort', 'persistEffort', 'effort', 'high'],
   ['applyFastMode', 'persistFastMode', 'fastMode', true],
 ] as const)('archived settings: %s', (handler, persistName, field, value) => {
-  function setup(status: 'archived' | 'deleted', remote = true, deferredRoute = false) {
+  function setup(status: 'archived' | 'deleted', remote = true, deferredRoute = false, effort = 'high', taskChoice = deferredRoute) {
     const row = { status, effort: 'low', fastMode: false } as Record<string, unknown>;
     const pending = new Map();
     const persist = vi.fn(async () => { row[field] = value; });
@@ -257,8 +310,8 @@ describe.each([
     const query = { from: () => query, where: () => query, limit: async () => [row] };
     const getSession = vi.fn(() => { throw new Error('archived runtime must remain untouched'); });
     const bindings = {
-      sessionId: 'archived-task', effort: 'high', enabled: true, taskChoice: deferredRoute,
-      updateDeferredRouteEffort: vi.fn(async () => deferredRoute), rememberTaskEffort: vi.fn(),
+      sessionId: 'archived-task', effort, enabled: true, taskChoice,
+      updateRouteEffort: vi.fn(async () => deferredRoute), rememberTaskEffort: vi.fn(),
       updateDeferredRouteFastMode: vi.fn(async () => deferredRoute),
       sessions: {}, eq: vi.fn(), getDbClient: () => ({ drizzle: { select: () => query } }),
       remoteResponse: response, persistSessionFields: persist, agentSwitchPending: pending,
@@ -288,7 +341,7 @@ describe.each([
     const runBindings = { ...bindings, [persistName]: persistAxis, stagePendingUserRuntimeAxis };
     const run = new Function(...Object.keys(runBindings), axisHandlers.get(handler)!)(...Object.values(runBindings));
     return { run, row, persist, response, getSession, pending, changed: bindings.agentSwitchDeps.onPendingSwitchChanged,
-      updateDeferredRouteEffort: bindings.updateDeferredRouteEffort, rememberTaskEffort: bindings.rememberTaskEffort,
+      updateRouteEffort: bindings.updateRouteEffort, rememberTaskEffort: bindings.rememberTaskEffort,
       updateDeferredRouteFastMode: bindings.updateDeferredRouteFastMode };
   }
 
@@ -303,8 +356,18 @@ describe.each([
   it.runIf(handler === 'applyEffort')('leaves the old binding and model unchanged when the deferred route takes the user effort', async () => {
     const h = setup('archived', true, true);
     await expect(h.run()).resolves.toBe(h.response);
-    expect(h.updateDeferredRouteEffort).toHaveBeenCalledWith('archived-task', 'high', expect.any(Function));
+    expect(h.updateRouteEffort).toHaveBeenCalledWith('archived-task', 'high', expect.any(Function));
     expect(h.rememberTaskEffort).not.toHaveBeenCalled();
+    expect(h.persist).not.toHaveBeenCalled();
+    expect(h.getSession).not.toHaveBeenCalled();
+  });
+
+  it.runIf(handler === 'applyEffort').each([false, true])('does not forward a route reset to a manual model choice (pending=%s)', async (pending) => {
+    const h = setup('archived', true, false, '', true);
+    if (pending) h.pending.set('archived-task', { targetAgentKind: 'codex', model: 'next-model', providerId: 'next-provider' });
+    await expect(h.run()).rejects.toThrow('PRECONDITION_FAILED');
+    expect(h.changed).not.toHaveBeenCalled();
+    expect(h.updateRouteEffort).toHaveBeenCalledTimes(pending ? 0 : 1);
     expect(h.persist).not.toHaveBeenCalled();
     expect(h.getSession).not.toHaveBeenCalled();
   });

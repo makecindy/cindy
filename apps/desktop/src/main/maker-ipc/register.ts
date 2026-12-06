@@ -4,7 +4,7 @@ import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { getQuotaOverviewService } from '../quota-overview/service.js';
 import { createBailianPersonalUsageAdapter } from '../maker-host/bailian-personal-usage.desktop.js';
 import { invalidateBailianCodingSession, invalidateChangedBailianCodingBinding, mutateBailianPersonalUsage, setBailianCodingUsageAdapter, setBailianPersonalUsageAdapter } from '../maker-host/provider-account-usage.js';
-import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice, type SessionModelChoice, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
+import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice, type SessionModelChoice, type SessionModelChoiceCommit, type StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
 import { bindFeishuCardInput } from '../im/feishu/taskCards.js';
 import { companionMergeIds, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
 import { getPluginModelPickerAgents, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
@@ -1716,8 +1716,10 @@ import {
   projectModelGroupSessionBinding,
   readActiveModelGroupBindingForDispatch,
   readModelGroupSessionBinding,
+  sameModelGroupSelection,
   subscribeModelGroupSessionBindings,
   persistAppliedModelGroupBinding,
+  targetMatchesPickedKey,
   unbindModelGroupSession,
 } from '../model-groups/sessionBindings.js';
 import { readSessionRuntimeFallbackSettings } from '../maker-host/session-runtime-fallback-store.js';
@@ -28003,9 +28005,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     update: (choice: Extract<SessionModelChoice, { kind: 'route' }>) =>
       { effort: string } | Promise<{ fastMode: boolean | 'ultrafast' }>,
     assertCurrent: () => void,
+    ifSettled?: (saved: StoredSessionModelChoice | null) => Promise<boolean>,
   ): Promise<boolean> => {
     const saved = await modelChoiceStore.read(sessionId);
-    if (saved?.choice.kind !== 'route') return false;
+    if (saved?.choice.kind !== 'route') return ifSettled ? ifSettled(saved) : false;
     const patch = await update(saved.choice);
     assertCurrent();
     const options = { ...saved.choice.options };
@@ -28026,6 +28029,32 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     );
     return true;
   };
+  const resetSettledRouteEffort = async (
+    sessionId: string, saved: StoredSessionModelChoice | null, assertCurrent: () => void,
+  ): Promise<boolean> => {
+    if (saved?.choice.kind === 'manual' || pendingCredentialSwitchHolder?.has(sessionId)) return false;
+    const row = await getSessionRowSnapshotStrict(sessionId);
+    assertCurrent();
+    if (!row || row.scheduledModelBaseline) return false;
+    const applied = saved?.choice.kind === 'applied' ? saved.choice : null;
+    const receiptEffort = applied?.binding?.options?.taskEffort;
+    const storedBinding = receiptEffort === undefined ? peekModelGroupSessionBinding(sessionId) : null;
+    const binding = applied ? applied.binding : storedBinding;
+    if (!binding || !targetMatchesPickedKey(binding.pickedKey, row)
+        || !findModelGroupRoute(readModelGroupsConfigForSelected(), binding.selection)) return false;
+    const hasOverride = receiptEffort ?? (storedBinding?.taskEffort === true
+      && sameModelGroupSelection(storedBinding.selection, binding.selection));
+    if (!hasOverride) return true;
+    if (applied) persistAppliedModelGroupBinding(sessionId, applied.binding);
+    await modelChoiceStore.write(sessionId, {
+      kind: 'route', selection: binding.selection,
+      options: { location: { agentDeviceId: row.agentDeviceId ?? null }, fastMode: row.fastMode ?? false },
+    }, saved?.raw ?? null);
+    return true;
+  };
+  const updateRouteEffort: NonNullable<Parameters<typeof createSetSessionEffort>[0]['updateRouteEffort']> =
+    (sessionId, effort, assertCurrent) => updateDeferredRouteAxes(sessionId, () => ({ effort }), assertCurrent,
+      effort === '' ? (saved) => resetSettledRouteEffort(sessionId, saved, assertCurrent) : undefined);
   const updateDeferredRouteFastMode: NonNullable<Parameters<typeof createSetSessionFastMode>[0]['updateDeferredRouteFastMode']> =
     (sessionId, fastMode, assertCurrent, isFastAllowed, sshHostId) =>
       updateDeferredRouteAxes(sessionId, async ({ selection, options }) => {
@@ -28051,7 +28080,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertReviewSettingsUnlocked, broadcastSessionRuntimeProjection, captureSharedTaskSettingGuard,
     markRemoteSettingPersistedInsideHandler, persistSessionFields,
     getPendingCredentialSwitchHolder: () => pendingCredentialSwitchHolder,
-    updateDeferredRouteEffort: (sessionId, effort, assertCurrent) => updateDeferredRouteAxes(sessionId, () => ({ effort }), assertCurrent),
+    updateRouteEffort,
     rememberTaskEffort: markModelGroupSessionTaskEffort,
     log,
   });

@@ -913,7 +913,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     log: deps.log,
   };
   const setSessionEffort = createSetSessionEffort(explicitPorts<Parameters<typeof createSetSessionEffort>[0]>({
-    ...axisPorts, updateDeferredRouteEffort: undefined, rememberTaskEffort: undefined,
+    ...axisPorts, updateRouteEffort: undefined, rememberTaskEffort: undefined,
   }));
   const setSessionFastMode = createSetSessionFastMode(explicitPorts<Parameters<typeof createSetSessionFastMode>[0]>({
     ...axisPorts, readUsableAgentDeviceProviders, getDesktopProviderService: providerService, createSubscriptionFastPolicy,

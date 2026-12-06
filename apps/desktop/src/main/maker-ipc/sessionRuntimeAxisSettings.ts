@@ -308,8 +308,7 @@ export function createSetSessionEffort(ports: {
   persistSessionFields: PersistSessionFields;
   /** Called where the body read register.ts's holder, line for line. */
   getPendingCredentialSwitchHolder: () => PendingCredentialSwitchService | null;
-  /** 暂存的智能路由待下轮生效时，更新暂存路由的思考强度（并标 taskEffort）而非改写旧模型。 */
-  updateDeferredRouteEffort?: (sessionId: string, effort: string, assertCurrent: () => void) => Promise<boolean>;
+  updateRouteEffort: ((sessionId: string, effort: string, assertCurrent: () => void) => Promise<boolean>) | undefined;
   rememberTaskEffort?: (sessionId: string, effort: string) => void;
   log: Logger;
 }) {
@@ -318,7 +317,7 @@ export function createSetSessionEffort(ports: {
     resolvePendingRuntimeAxisPatch, readSessionRuntimeProfiles, recoverRemoteRuntimeAxisPersistence,
     assertReviewSettingsUnlocked, broadcastSessionRuntimeProjection, captureSharedTaskSettingGuard,
     markRemoteSettingPersistedInsideHandler, persistSessionFields, getPendingCredentialSwitchHolder,
-    updateDeferredRouteEffort, rememberTaskEffort, log,
+    updateRouteEffort, rememberTaskEffort, log,
   } = ports;
   return async (sessionId: unknown, effort: unknown, taskChoice = false) => {
     if (typeof sessionId !== 'string' || typeof effort !== 'string') {
@@ -363,22 +362,23 @@ export function createSetSessionEffort(ports: {
         );
       }
       const userIntent = agentSwitchPending.get(sessionId);
-      const clearingDeferredEffort = taskChoice && effort === '';
-      if (!clearingDeferredEffort && isUserPendingAgentSwitchIntent(userIntent)) {
+      const resetRouteEffort = taskChoice && effort === '';
+      if (isUserPendingAgentSwitchIntent(userIntent)) {
+        if (resetRouteEffort) throwIpcError('PRECONDITION_FAILED', 'The selected route is no longer active');
         assertOwnerCurrent();
         assertSharedTaskCurrent.admit();
         const result = await stagePendingUserRuntimeAxis(sessionId, userIntent, { effort }, assertOwnerCurrent);
         if (remoteResponse) markRemoteSettingPersistedInsideHandler(remoteResponse);
         return remoteResponse ?? result;
       }
-      if (taskChoice && updateDeferredRouteEffort && await updateDeferredRouteEffort(sessionId, effort, () => {
+      if (taskChoice && await updateRouteEffort?.(sessionId, effort, () => {
         assertOwnerCurrent();
         assertSharedTaskCurrent.admit();
       })) {
         if (remoteResponse) markRemoteSettingPersistedInsideHandler(remoteResponse);
         return remoteResponse;
       }
-      if (clearingDeferredEffort) throwIpcError('PRECONDITION_FAILED', 'No pending route to reset');
+      if (resetRouteEffort) throwIpcError('PRECONDITION_FAILED', 'The selected route is no longer active');
       if (await updateSavedScheduledAxis(sessionId, { effort: effort as ScheduledModelSelection['effort'] }, () => {
         assertOwnerCurrent();
         assertSharedTaskCurrent.admit();
