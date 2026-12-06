@@ -732,6 +732,12 @@ function makeHarness(opts?: {
   runnerOverride?: ScheduleRunner & { fire: (s: Schedule, ctx: FireContext) => Promise<FireResult> };
   ensureResidentExecutor?: (input: ResidentExecutorEnsureInput) => Promise<void>;
   releaseResidentExecutor?: (input: ResidentExecutorReleaseInput) => Promise<void>;
+  /**
+   * 表达「只装了 ensure、没装 release」的半钩子宿主形态。默认下只要传了
+   * ensure 就自动配一个 release 桩——准入要求两端齐备（r20 P2），否则
+   * 单纯挂一个钩子的用例都会被准入拒掉。
+   */
+  omitReleaseResidentExecutor?: boolean;
   captureFireContext?: () => () => void;
   isManagedWorkspaceDir?: (dir: string) => boolean;
   validateModelSelection?: (schedule: Schedule, previous?: Schedule) => Promise<void>;
@@ -770,7 +776,11 @@ function makeHarness(opts?: {
       return impl(s, ctx);
     }),
     ...(opts?.ensureResidentExecutor ? { ensureResidentExecutor: opts.ensureResidentExecutor } : {}),
-    ...(opts?.releaseResidentExecutor ? { releaseResidentExecutor: opts.releaseResidentExecutor } : {}),
+    ...(opts?.ensureResidentExecutor && !opts.omitReleaseResidentExecutor
+      ? { releaseResidentExecutor: opts.releaseResidentExecutor ?? (async () => {}) }
+      : opts?.releaseResidentExecutor
+        ? { releaseResidentExecutor: opts.releaseResidentExecutor }
+        : {}),
   };
   const scheduler = new Scheduler({
     storage,
@@ -12634,5 +12644,97 @@ describe('resident lifecycle (持续运行)', () => {
     expect((await h.storage.get('legacy-resident'))?.name).toBe('renamed');
     await h.scheduler.update('legacy-resident', { lifecycle: 'oneshot' });
     expect((await h.storage.get('legacy-resident'))?.lifecycle ?? 'oneshot').toBe('oneshot');
+  });
+
+  // ── r20 ────────────────────────────────────────────────────────────────
+  // 两族遗留落点。①代次采样必须早于本函数里任何 await（拆除阶段的两个 await
+  // 同样算）；②准入必须两端齐备（ensure + release），否则暂停/删除/停机时没有
+  // 清理目标，保活中的执行体会被丢在外面。
+  it('r20 守卫：拆除 await 期间换代时，编辑返回后不回表也不拉起', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let releaseEntered!: () => void;
+    let finishRelease!: () => void;
+    const releaseEnteredPromise = new Promise<void>((resolve) => {
+      releaseEntered = resolve;
+    });
+    const releaseGate = new Promise<void>((resolve) => {
+      finishRelease = resolve;
+    });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+      },
+      // 拆除阶段卡在放掉钩子上：这段窗口里行已摘出调度表、持有登记也已摘除，
+      // 所以 stop() 的快照看不见本次编辑。
+      releaseResidentExecutor: async () => {
+        releaseEntered();
+        await releaseGate;
+      },
+      runnerImpl: async () => ({ sessionId: 'sess-r20-teardown' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    const ensureBeforeEdit = ensureCalls;
+    // 脚本命令变化：residentImpacted 为 true，走拆除栅栏 → abort → release 这条
+    // 带 await 的前置段（代次采样必须在它之前）。
+    const editing = h.scheduler.update(s.id, {
+      scriptConfig: { command: 'node r20-next.mjs', capabilities: [] },
+    });
+    await releaseEnteredPromise;
+    await h.scheduler.stop();
+    finishRelease();
+    await editing;
+    expect(
+      (h.scheduler as unknown as { activeSchedules: Map<string, unknown> }).activeSchedules.has(s.id),
+    ).toBe(false);
+    expect(ensureCalls).toBe(ensureBeforeEdit);
+    expect(
+      (h.scheduler as unknown as { residentExecutorHolders: Map<string, unknown> }).residentExecutorHolders.size,
+    ).toBe(0);
+  });
+
+  // 准入只看 ensure 钩子是不够的：只装 release 没有等于没有清理目标。
+  it('r20 守卫：只实现 ensure 钩子时拒绝进入 resident', async () => {
+    const h = makeHarness({
+      ensureResidentExecutor: async () => {},
+      omitReleaseResidentExecutor: true,
+      runnerImpl: async () => ({ sessionId: 'sess-r20-half' }),
+    });
+    await h.scheduler.start();
+    await expect(h.scheduler.create(residentInput)).rejects.toThrow(/not available on this host/);
+    expect(await h.storage.listActive()).toHaveLength(0);
+  });
+
+  // 另半边：降级/测试替身真的走到放掉路径时，必须留下可见告警，不能静默当成
+  // 清理成功。
+  it('r20 守卫：editing to oneshot without a release hook warns instead of silently succeeding', async () => {
+    const warn = vi.fn();
+    const h = makeHarness({
+      logger: { warn } as unknown as Logger,
+      ensureResidentExecutor: async () => {},
+      omitReleaseResidentExecutor: true,
+      runnerImpl: async () => ({ sessionId: 'sess-r20-warn' }),
+    });
+    await h.scheduler.start();
+    await h.storage.insert({
+      ...residentInput,
+      id: 'half-hooked-resident',
+      lifecycle: 'resident',
+      manual: false,
+      persistentSession: false,
+      silentWhenIdle: false,
+      preRunHook: undefined,
+      preRunPlugin: undefined,
+      webhookTrigger: undefined,
+      status: 'active',
+      createdAt: 1,
+      updatedAt: 1,
+      nextFireAt: undefined,
+    });
+    await h.scheduler.update('half-hooked-resident', { lifecycle: 'oneshot' });
+    expect(warn).toHaveBeenCalled();
+    expect((await h.storage.get('half-hooked-resident'))?.lifecycle ?? 'oneshot').toBe('oneshot');
   });
 });

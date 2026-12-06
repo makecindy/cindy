@@ -209,7 +209,9 @@ const PLUGIN_ENGINE_PROVIDER_PREFIX = 'acp-plugin:';
 
 function validateScheduleExecutionShape(
   schedule: Pick<Schedule, 'primaryHostKey' | 'lifecycle' | 'agentKind' | 'executionMode' | 'scriptConfig' | 'workspaceKind' | 'workingDir' | 'useWorktree' | 'targetSessionId' | 'persistentSession' | 'prompt' | 'silentWhenIdle' | 'modelAgentKind' | 'modelAgentDeviceId' | 'agentDeviceId' | 'model' | 'providerId' | 'webhookTrigger' | 'prTrigger' | 'recurring' | 'manual' | 'preRunHook' | 'preRunPlugin'>,
-  opts: { checkAgentPrompt: boolean; residentSupported?: boolean } = { checkAgentPrompt: true },
+  opts: { checkAgentPrompt: boolean; residentSupported?: boolean; residentReleaseSupported?: boolean } = {
+    checkAgentPrompt: true,
+  },
 ): void {
   const modelDeviceId = schedule.modelAgentDeviceId ?? schedule.agentDeviceId;
   if (schedule.primaryHostKey && (modelDeviceId || (schedule.targetSessionId && !schedule.persistentSession))) {
@@ -223,6 +225,11 @@ function validateScheduleExecutionShape(
     // （codex r19 P2）。只在「进入 resident」时判：已经落库的 resident 分配仍可改名、
     // 改 cadence 或切回一次性，不会因为宿主降级就锁死编辑。
     if (opts.residentSupported === false) {
+      throw new Error('Resident schedules are not available on this host');
+    }
+    if (opts.residentReleaseSupported === false) {
+      // 只有 ensure 钩子而没有 release 钩子：暂停/删除/停止时本引擎没有清理目标，
+      // 保活中的执行体会被丢在外面跑（codex r20 P2）。准入必须两端齐备。
       throw new Error('Resident schedules are not available on this host');
     }
     if ((schedule.executionMode ?? 'agent') !== 'script') {
@@ -1327,8 +1334,16 @@ export class Scheduler extends EventEmitter {
    * （review r3 P2-D）。 */
   private releaseResidentExecutorQuiet(schedule: Schedule): Promise<void> {
     // 单点注销（review r5）：所有放掉路径都经此函数，持有登记同步摘除。
+    // 没有 release 钩子就不能当作「已清理」：准入已要求双钩子（codex r20 P2），
+    // 能走到这里的只有降级宿主或测试替身，执行体此时确实无人接走——记 warn
+    // 让现场可见，不要静默当成清理成功。
     this.residentExecutorHolders.delete(schedule.id);
-    if (!this.runner.releaseResidentExecutor) return Promise.resolve();
+    if (!this.runner.releaseResidentExecutor) {
+      this.logger?.warn?.('scheduler: resident executor release hook missing', {
+        scheduleId: schedule.id,
+      });
+      return Promise.resolve();
+    }
     const controller = new AbortController();
     const capMs = resolveResidentConfig(schedule.residentConfig).stopGraceMs;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -3630,6 +3645,7 @@ export class Scheduler extends EventEmitter {
     validateScheduleExecutionShape(schedule, {
       checkAgentPrompt: true,
       residentSupported: typeof this.runner.ensureResidentExecutor === 'function',
+      residentReleaseSupported: typeof this.runner.releaseResidentExecutor === 'function',
     });
     if (schedule.targetSessionId) {
       await this.validateTargetSession?.(schedule.targetSessionId, 'create', schedule);
@@ -3717,6 +3733,14 @@ export class Scheduler extends EventEmitter {
     internal?: { residentReleased?: boolean; originGeneration?: number },
   ): Promise<Schedule> {
     if ((patch as Partial<Schedule>).source === 'bot') throw new Error('invalid schedule source');
+    // 生命周期代次必须在**发起**这次编辑时取，且必须早于本函数里的任何 await
+    // （含拆除阶段的 abortInflightAndWait / releaseResidentExecutorQuiet）：等待期间
+    // 宿主可能 stop() 换代（切账号 / 重启），那时取到的已经是新主人的代次，这一段
+    // 续体会通过代次校验，回表并拉起一个没人再扫的执行体。（codex r20 P1；与过期
+    // 写入「Codex P1 on #11577」、resume「r17 P1」同一把尺子。）
+    // 递归重试轮继承外层发起时的代次（originGeneration），否则重试轮自己「发起」于
+    // 换代之后，门卫会判绿并照常回表拉起。
+    const generation = internal?.originGeneration ?? this.lifecycleGeneration;
     patch = this.normalizeManagedWorkingDir(patch);
     // patch 显式给了真实 workingDir 而未指明 workspaceKind 时,同步翻成 project
     // (与 create 的推断对称)—— 否则 dialogue 任务被改了目录后仍是 dialogue,
@@ -3841,6 +3865,8 @@ export class Scheduler extends EventEmitter {
         // 改名/改 cadence/切回一次性，不因宿主缺钩子而锁死编辑。
         residentSupported:
           typeof this.runner.ensureResidentExecutor === 'function' || existing.lifecycle === 'resident',
+        residentReleaseSupported:
+          typeof this.runner.releaseResidentExecutor === 'function' || existing.lifecycle === 'resident',
       },
     );
     if (candidate.targetSessionId) {
@@ -3954,12 +3980,6 @@ export class Scheduler extends EventEmitter {
       await this.releaseResidentExecutorQuiet(existing);
     }
     let updated: Schedule | null | undefined;
-    // 写库在「发起」时的生命周期里成立；返回时若 stop() 已换代，这段续体不得再
-    // 回表、不得拉起执行体（清理完成后启动的执行体没人再扫）——codex r18 P1 与
-    // resume（r17）、过期写入是同一族的落点。
-    // 递归重试轮不重新取代次：它继承外层发起时的代次（originGeneration），否则
-    // 重试轮自己「发起」于换代之后，门卫会判绿并照常回表拉起——同一族的第四个落点。
-    const generation = internal?.originGeneration ?? this.lifecycleGeneration;
     try {
       try {
         updated = await this.storage.update(id, updates, existing);
