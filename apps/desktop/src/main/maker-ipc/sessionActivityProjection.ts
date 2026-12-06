@@ -22,6 +22,18 @@ export function setSessionActivityProvisioningLookup(lookup: ProvisioningLookup 
   provisioningSnapshotLookup = lookup;
 }
 
+type TurnRunningLookup = (sessionId: string) => boolean;
+let turnRunningLookup: TurnRunningLookup | null = null;
+
+/**
+ * 当前这一轮是否真的在跑。Desktop 绑 maker-core 的实时状态（与 `maker:list-active` 的
+ * isTurnRunning 同一来源），Node Host 绑自己的输入队列。不绑就是「没在跑」，不能让共享模块
+ * 直接 import maker 宿主——那会把桌面装配拉进 Host 的 import 图。
+ */
+export function setSessionActivityTurnRunningLookup(lookup: TurnRunningLookup | null): void {
+  turnRunningLookup = lookup;
+}
+
 let hasPendingWorkerPermission: ((sessionId: string) => boolean) | null = null;
 
 /** Desktop owns this confirmation independently of the Lead's current Agent turn. */
@@ -45,6 +57,7 @@ const readDefaultSessionActivity = createSessionActivityReader({
   getProvisioningSnapshot: (sessionId) => provisioningSnapshotLookup?.(sessionId) ?? null,
   getPersistedFacts: readPersistedSessionActivityFacts,
   getLatestTerminal: readLatestSessionTerminal,
+  isTurnRunning: (sessionId) => turnRunningLookup?.(sessionId) === true,
 });
 
 /** Main-owned canonical activity read shared by UI-backed state and MCP probes. */
@@ -113,5 +126,6 @@ export function createCanonicalSessionActivityBatchReader(
     getProvisioningSnapshot: (sessionId) => provisioningSnapshotLookup?.(sessionId) ?? null,
     getPersistedFacts: async (sessionId) => persisted.get(sessionId) ?? null,
     getLatestTerminal,
+    isTurnRunning: (sessionId) => turnRunningLookup?.(sessionId) === true,
   });
 }

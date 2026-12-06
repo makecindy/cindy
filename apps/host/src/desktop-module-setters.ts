@@ -172,6 +172,7 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/maker-ipc/pluginEnginesIpc.ts#registerPluginEnginesIpc': { status: 'bound', where: 'apps/host/src/plugins/plugin-engines.ts' },
   'apps/desktop/src/main/maker-ipc/senderMessageAnchor.ts#setSessionSenderAnchorCandidateReader': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/maker-ipc/sessionActivityProjection.ts#setSessionActivityProvisioningLookup': { status: 'bound', where: 'apps/host/src/main.ts' },
+  'apps/desktop/src/main/maker-ipc/sessionActivityProjection.ts#setSessionActivityTurnRunningLookup': { status: 'bound', where: 'apps/host/src/main.ts', reason: '阅读器要的「这一轮真的在跑」：Desktop 绑 maker-core，Host 绑自己的 inputQueue.isTurnRunning；不绑读成没在跑（sessionActivityProjection.ts）' },
   'apps/desktop/src/main/maker-ipc/sessionActivityProjection.ts#setSessionActivityWorkerPermissionLookup': { status: 'not-applicable', reason: 'Desktop reads its Worker permission dialog. The Node Host supplies its own pendingConfirmations through the activity reader in apps/host/src/device-link.ts.' },
   'apps/desktop/src/main/maker-ipc/sessionContextWindowBudgetState.ts#appliedContextWindowBudgets': { status: 'bound', where: 'apps/host/src/agent/runtime-selection.ts' },
   'apps/desktop/src/main/maker-ipc/sessionContextWindowBudgetState.ts#pendingSessionContextWindowBudgetReconciles': { status: 'bound', where: 'apps/host/src/agent/runtime-selection.ts' },
