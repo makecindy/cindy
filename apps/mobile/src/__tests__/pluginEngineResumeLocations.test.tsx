@@ -129,4 +129,60 @@ describe('resuming with only a locations read in flight', () => {
     expect(locationsCalls()).toBe(2);
     view.unmount();
   });
+
+  // 回前台后才发起的那次位置读取，在途期间连接代次又前进：hook 只是搭车上一条请求，它失败
+  // 时也必须有补读，否则后台期间新加的分享仍旧读不回来。
+  it('retries a post-resume locations read that the epoch change joined and lost', async () => {
+    let rejectSecond!: (error: Error) => void;
+    let locationsStarted = 0;
+    const invoke = vi.fn((...args: unknown[]) => {
+      const [, , payload] = args as [string, string, Array<{ op?: string }>];
+      if (payload?.[0]?.op === 'locations') {
+        locationsStarted += 1;
+        if (locationsStarted === 1) {
+          return Promise.resolve({ locations: [{ agentDeviceId: 'studio', name: 'Studio Mac' }] });
+        }
+        return new Promise((_resolve, reject) => { rejectSecond = reject; });
+      }
+      return Promise.resolve([]);
+    }) as unknown as LocationsInvoke;
+
+    const props = (connectionEpoch: number) => ({
+      controlledDeviceId: HOST,
+      enabled: true,
+      pushRefreshActive: true,
+      discoverAll: true,
+      refreshOnDiscoveryOpen: true,
+      invoke,
+      connectionEpoch,
+    });
+    const view = renderHook((p: ReturnType<typeof props>) => useControlledRemotePluginEngines(p), {
+      initialProps: props(0),
+    });
+
+    await act(async () => { await Promise.resolve(); });
+    const locationsCalls = () => invoke.mock.calls.filter((args) => isLocationsCall(args)).length;
+    expect(locationsCalls()).toBe(1);
+
+    // 回前台把位置代次推进一格，前台渲染随即发起一次新的位置读取（这次留在飞）。
+    await act(async () => { setMobileAppForegroundForPluginEngines(false); });
+    await act(async () => {
+      setMobileAppForegroundForPluginEngines(true, { resumedFromBackground: true });
+      await vi.advanceTimersByTimeAsync(MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS + 10);
+    });
+    expect(locationsCalls()).toBe(2);
+
+    // 连接代次前进：hook 重跑，但只能搭上那条在途请求。
+    await act(async () => { view.rerender(props(1)); });
+    expect(locationsCalls()).toBe(2);
+
+    await act(async () => {
+      rejectSecond(Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' }));
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS + 10);
+    });
+
+    expect(locationsCalls()).toBe(3);
+    view.unmount();
+  });
 });
