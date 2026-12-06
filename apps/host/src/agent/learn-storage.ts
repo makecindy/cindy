@@ -28,9 +28,42 @@ function assertNoLinks(root: string, target: string): void {
   let current = root;
   for (const segment of segments) {
     current = path.join(current, segment);
-    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+    const stat = fs.lstatSync(current, { bigint: true, throwIfNoEntry: false });
     if (stat?.isSymbolicLink()) throwIpcError('PERMISSION_DENIED', 'Learn storage does not follow links');
     if (!stat) break;
+  }
+}
+
+const LEARN_READ_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+
+function fileIdentity(file: string): fs.BigIntStats | undefined {
+  const entry = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (entry && (!entry.isFile() || entry.nlink !== 1n || !entry.ino)) {
+    throwIpcError('PERMISSION_DENIED', 'Learn storage requires a single regular file');
+  }
+  return entry;
+}
+
+function assertSameFile(expected: fs.BigIntStats | undefined, found: fs.BigIntStats | undefined): void {
+  if (!expected && !found) return;
+  if (!expected || !found || !found.isFile() || found.nlink !== 1n
+    || found.dev !== expected.dev || found.ino !== expected.ino
+    || found.size !== expected.size || found.mtimeNs !== expected.mtimeNs || found.ctimeNs !== expected.ctimeNs) {
+    throwIpcError('PRECONDITION_FAILED', 'Learn storage file changed while in use');
+  }
+}
+
+function replaceFile(file: string, text: string, check: () => void) {
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  check();
+  const fd = fs.openSync(temporary, 'wx', 0o600);
+  try {
+    try { fs.writeFileSync(fd, text, 'utf8'); }
+    finally { fs.closeSync(fd); }
+    check();
+    fs.renameSync(temporary, file);
+  } finally {
+    fs.rmSync(temporary, { force: true });
   }
 }
 
@@ -96,32 +129,49 @@ export function captureHostLearnStorage(deps: HostLearnStorageDeps, owner: HostI
   const root = ownerScopedPath(profile, ownerId, 'learn');
   const file = path.join(root, 'runs.json');
   const stagingRoot = path.join(root, 'staging');
+  const readEntry = () => {
+    assertRead();
+    assertNoLinks(profile, file);
+    return fileIdentity(file);
+  };
   const store = new LearnRunStore({
+    assertReadable: assertRead,
     read: async () => {
-      assertRead();
-      assertNoLinks(profile, file);
-      const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
-      const handle = await fs.promises.open(file, flags);
+      const entry = readEntry();
+      if (!entry) return null;
+      const handle = await fs.promises.open(file, LEARN_READ_FLAGS);
       try {
-        if (!(await handle.stat()).isFile()) throw new Error('Learn run store is not a regular file');
-        return await handle.readFile('utf8');
+        assertSameFile(entry, await handle.stat({ bigint: true }));
+        const text = await handle.readFile('utf8');
+        assertSameFile(entry, await handle.stat({ bigint: true }));
+        assertSameFile(entry, readEntry());
+        return text;
       } finally {
         await handle.close();
       }
     },
-    warn: (...args) => deps.log.warn(...args),
-    commit: payload => {
-      const text = JSON.stringify(payload, null, 2);
-      const temporary = `${file}.${randomUUID()}.tmp`;
-      assertNoLinks(profile, file);
+    update: transform => {
       assertWrite();
-      fs.mkdirSync(root, { recursive: true });
-      try {
-        fs.writeFileSync(temporary, text, { flag: 'wx', mode: 0o600 });
-        fs.renameSync(temporary, file);
-      } finally {
-        fs.rmSync(temporary, { force: true });
+      const entry = readEntry();
+      let committed: string | null = null;
+      if (entry) {
+        const fd = fs.openSync(file, LEARN_READ_FLAGS);
+        try {
+          assertSameFile(entry, fs.fstatSync(fd, { bigint: true }));
+          committed = fs.readFileSync(fd, 'utf8');
+          assertSameFile(entry, fs.fstatSync(fd, { bigint: true }));
+        } finally {
+          fs.closeSync(fd);
+        }
       }
+      const text = JSON.stringify(transform(committed), null, 2);
+      const check = () => {
+        assertSameFile(entry, readEntry());
+        assertWrite();
+      };
+      check();
+      fs.mkdirSync(root, { recursive: true });
+      replaceFile(file, text, check);
     },
   });
   const verifyStagingPath = (target: string) => {
@@ -129,7 +179,9 @@ export function captureHostLearnStorage(deps: HostLearnStorageDeps, owner: HostI
     assertNoLinks(profile, stagingRoot);
     assertNoLinks(stagingRoot, target);
   };
-  const staging = createLearnStaging({
+  const { collectProposalFiles, scanStaging, createStagingDir, cleanupStaging, renameProposalDir,
+    freezeProposal, unfreezeProposal, stagingRoot: currentStagingRoot, stagingDirForRun,
+    writeReferenceFiles, sweepOrphans } = createLearnStaging({
     root: () => {
       assertRead();
       assertNoLinks(profile, stagingRoot);
@@ -160,15 +212,34 @@ export function captureHostLearnStorage(deps: HostLearnStorageDeps, owner: HostI
         assertWrite();
         fs.renameSync(from, to);
       },
-      writeFile: async (target, text, encoding) => {
+      writeFile: async (target, text) => {
         verifyStagingPath(target);
-        assertWrite();
-        fs.writeFileSync(target, text, encoding);
+        const entry = fileIdentity(target);
+        replaceFile(target, text, () => {
+          verifyStagingPath(target);
+          assertSameFile(entry, fileIdentity(target));
+          assertWrite();
+        });
       },
     },
     log: deps.log,
     maskPath: value => deps.maskPath(value),
   });
+  const staging = {
+    stagingRoot: currentStagingRoot, stagingDirForRun, createStagingDir, cleanupStaging,
+    renameProposalDir, freezeProposal, unfreezeProposal, writeReferenceFiles, sweepOrphans,
+    async scanStaging(runId: string) {
+      const result = await scanStaging(runId);
+      stagingDirForRun(runId);
+      return result;
+    },
+    async collectProposalFiles(directory: string) {
+      verifyStagingPath(directory);
+      const result = await collectProposalFiles(directory);
+      verifyStagingPath(directory);
+      return result;
+    },
+  };
   return {
     ownerId, owner, database, root, store, staging, assertRead, assertWrite, verifyStagingPath,
     isCurrentWriter(ingress: HostIpcOwnerStamp) {

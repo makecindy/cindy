@@ -142,7 +142,7 @@ test('Learn run files and staging must stay inside the captured owner directory'
   fs.writeFileSync(path.join(otherOwnerDirectory, 'runs.json'), JSON.stringify({ schemaVersion: 1, runs: [storedRun] }));
   fs.mkdirSync(path.dirname(scope.root), { recursive: true });
   fs.symlinkSync(otherOwnerDirectory, scope.root, 'junction');
-  assert.deepEqual(await scope.list(), []);
+  await assert.rejects(scope.list(), { code: 'PERMISSION_DENIED' });
   await assert.rejects(scope.store.put(storedRun), { code: 'PERMISSION_DENIED' });
   await assert.rejects(scope.staging.createStagingDir(storedRun.runId), { code: 'PERMISSION_DENIED' });
   assert.deepEqual(fs.readdirSync(otherOwnerDirectory), ['runs.json']);
@@ -200,4 +200,134 @@ test('the persisted Learn grant is consumed once and the guarded SQL commit refu
   assert.deepEqual(await current(request, 'instance'), { ok: true });
   assert.equal((await current(request, 'instance')).ok, false);
   assert.equal(totals.get(), Number(before) + 1);
+});
+
+test('a cold Learn writer merges the latest Desktop history before every put', async t => {
+  const f = fixture(t);
+  const runtime = createHostLearnStorage(f.deps);
+  const owner = f.deps.readOwnerStamp();
+  const original = runtime.writer(owner);
+  await original.store.put(storedRun);
+  f.hold();
+  const disk = path.join(original.root, 'runs.json');
+  const desktop = { ...storedRun, runId: 'desktop-new' };
+  fs.writeFileSync(disk, JSON.stringify({ schemaVersion: 1, runs: [storedRun, desktop] }));
+  f.release();
+  const fresh = runtime.writer(owner);
+  const host = { ...storedRun, runId: 'host-new' };
+  await fresh.store.put(host);
+  assert.deepEqual((await runtime.list(owner)).runs.map(run => run.runId).sort(),
+    [storedRun.runId, desktop.runId, host.runId].sort());
+  const intervening = { ...storedRun, runId: 'intervening' };
+  fs.writeFileSync(disk, JSON.stringify({ schemaVersion: 1, runs: [intervening, desktop, host] }));
+  await fresh.store.put({ ...host, status: 'distilling' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(disk, 'utf8')).runs.map((run: LearnRunPublic) => run.runId).sort(),
+    [intervening.runId, desktop.runId, host.runId].sort());
+});
+
+test('Learn refuses a failed history read and recovers on the next load or commit', async t => {
+  const f = fixture(t);
+  const original = f.open();
+  await original.store.put(storedRun);
+  const fresh = f.open();
+  const disk = path.join(fresh.root, 'runs.json');
+  const bytes = fs.readFileSync(disk);
+  const asyncOpen = fs.promises.open;
+  const open = fs.openSync;
+  const failure = Object.assign(new Error('fixture read failure'), { code: 'EIO' });
+  let rejectRead = true;
+  let rejectSync = false;
+  t.mock.method(fs.promises, 'open', async (...args: Parameters<typeof fs.promises.open>) => {
+    if (rejectRead && args[0] === disk) { rejectRead = false; throw failure; }
+    return asyncOpen(...args);
+  });
+  t.mock.method(fs, 'openSync', (...args: Parameters<typeof fs.openSync>) => {
+    if (rejectSync && args[0] === disk) { rejectSync = false; throw failure; }
+    return open(...args);
+  });
+  await assert.rejects(fresh.store.load());
+  assert.deepEqual(fs.readFileSync(disk), bytes);
+  await fresh.store.load();
+  assert.deepEqual(fresh.store.list(), [storedRun]);
+  const updated = { ...storedRun, runId: 'later' };
+  rejectSync = true;
+  await assert.rejects(fresh.store.put(updated));
+  assert.deepEqual(fs.readFileSync(disk), bytes);
+  await fresh.store.put(updated);
+  assert.deepEqual(fresh.store.list(), [storedRun, updated]);
+});
+
+test('Learn rejects multiple names for run history and does not truncate a reference hard link', async t => {
+  const f = fixture(t);
+  const scope = f.open();
+  await scope.store.put(storedRun);
+  const runs = path.join(scope.root, 'runs.json');
+  const alias = path.join(f.root, 'other-runs.json');
+  fs.linkSync(runs, alias);
+  const before = fs.readFileSync(alias);
+  await assert.rejects(f.open().list(), { code: 'PERMISSION_DENIED' });
+  await assert.rejects(scope.store.put({ ...storedRun, status: 'failed' }), { code: 'PERMISSION_DENIED' });
+  assert.deepEqual(fs.readFileSync(alias), before);
+  const staging = await scope.staging.createStagingDir(storedRun.runId);
+  const references = path.join(staging, '_reference', 'release');
+  fs.mkdirSync(references, { recursive: true });
+  const outside = path.join(f.root, 'decoy');
+  const target = path.join(references, 'note.md');
+  fs.writeFileSync(outside, 'original fixture');
+  fs.linkSync(outside, target);
+  await assert.rejects(scope.staging.writeReferenceFiles(storedRun.runId, 'release', [
+    { path: 'note.md', content: 'changed' },
+  ]), { code: 'PERMISSION_DENIED' });
+  assert.equal(fs.readFileSync(outside, 'utf8'), 'original fixture');
+  fs.unlinkSync(target);
+  fs.writeFileSync(target, 'previous file');
+  const inode = fs.statSync(target, { bigint: true }).ino;
+  await scope.staging.writeReferenceFiles(storedRun.runId, 'release', [{ path: 'note.md', content: 'updated' }]);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'updated');
+  assert.notEqual(fs.statSync(target, { bigint: true }).ino, inode);
+});
+
+test('Learn returns detached cache objects and checks the owner of direct store and staging reads', async t => {
+  const f = fixture(t);
+  const scope = f.open();
+  const run = { ...storedRun, proposalFiles: ['SKILL.md'] };
+  await scope.store.load();
+  await scope.store.put(run);
+  run.proposalFiles.push('mutated-input');
+  const cache = (await scope.list())[0];
+  cache.status = 'failed';
+  cache.proposalFiles?.push('mutated-read');
+  scope.store.get(run.runId)?.proposalFiles?.push('mutated-get');
+  assert.equal(scope.store.get(run.runId)?.status, 'collecting');
+  assert.deepEqual(scope.store.get(run.runId)?.proposalFiles, ['SKILL.md']);
+  await assert.rejects(scope.staging.collectProposalFiles(f.root), { code: 'INVALID_PARAMS' });
+  f.switchOwner('B');
+  assert.throws(() => scope.store.get(run.runId), { code: 'OWNER_CHANGED' });
+  assert.throws(() => scope.store.list(), { code: 'OWNER_CHANGED' });
+  await assert.rejects(Promise.resolve().then(() => scope.store.load()), { code: 'OWNER_CHANGED' });
+  await assert.rejects(scope.staging.collectProposalFiles(scope.root), { code: 'OWNER_CHANGED' });
+});
+
+test('a read paused before open refuses a different inode even at the same history name', async t => {
+  const f = fixture(t);
+  const writer = f.open();
+  await writer.store.put(storedRun);
+  const file = path.join(writer.root, 'runs.json');
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const original = fs.promises.open;
+  t.mock.method(fs.promises, 'open', async (...args: Parameters<typeof original>) => {
+    if (args[0] === file) { entered.resolve(); await release.promise; }
+    return original(...args);
+  });
+  const reader = f.open();
+  const pending = reader.list();
+  const refused = assert.rejects(pending, { code: 'PRECONDITION_FAILED' });
+  await Promise.race([entered.promise, pending]);
+  const replacement = { ...storedRun, runId: 'new-inode' };
+  fs.writeFileSync(file + '.new', JSON.stringify({ schemaVersion: 1, runs: [replacement] }));
+  fs.renameSync(file + '.new', file);
+  release.resolve();
+  await refused;
+  assert.deepEqual(await reader.list(), [replacement]);
 });
