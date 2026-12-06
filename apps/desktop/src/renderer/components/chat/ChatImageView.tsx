@@ -324,11 +324,7 @@ export function ChatImageView({
             setImageSize({ src: displaySrc, ...size });
           }}
           className={tile
-            ? cn(
-                'cursor-pointer rounded-xl hover:opacity-90 transition-opacity motion-reduce:transition-none',
-                // The tile clips outer rings; draw the focus outline inside the image edge.
-                'focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--focus-ring)]',
-              )
+            ? 'cursor-pointer rounded-xl hover:opacity-90 transition-opacity motion-reduce:transition-none'
             : cn(className, CHAT_FOCUS_CLASS, 'motion-reduce:transition-none')}
           role="button"
           tabIndex={0}

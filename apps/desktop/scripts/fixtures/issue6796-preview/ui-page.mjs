@@ -55,11 +55,17 @@ export default {
         assert(boxes.every(box => box.height === height && box.top === boxes[0].top));
       }
       const crowded = strips.last();
+      await page.keyboard.press('Tab');
+      await imgs.first().focus();
+      const focusRing = await imgs.first().evaluate(image =>
+        getComputedStyle(image.parentElement, '::after').boxShadow);
+      assert.match(focusRing, /inset/);
       const overflow = await crowded.evaluate(el => el.scrollWidth - el.clientWidth);
       assert(overflow > 0);
       await crowded.evaluate(el => { el.scrollLeft = el.scrollWidth; });
       await page.waitForFunction(() => document.querySelector('[data-user-image-strip].user-image-strip--fade-left'));
       assert(!await crowded.evaluate(el => el.classList.contains('user-image-strip--fade-right')));
+      assert.match(await crowded.evaluate(el => getComputedStyle(el).maskImage), /linear-gradient/);
       const share = page.getByRole('button', { name: 'Preview share clone' });
       await share.click();
       const exported = page.locator('[data-preview-share] [data-user-image-strip]');

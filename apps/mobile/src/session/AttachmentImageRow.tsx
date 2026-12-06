@@ -31,6 +31,8 @@ export function AttachmentImageRow({
   return (
     <ScrollView
       horizontal
+      nestedScrollEnabled
+      directionalLockEnabled
       // A row that fits must not rubber-band or show a bar; one that overflows slides sideways.
       alwaysBounceHorizontal={false}
       showsHorizontalScrollIndicator={false}

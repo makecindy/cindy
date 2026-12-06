@@ -15,8 +15,9 @@ import { partitionMessageAttachments, svgAttachmentForDisplay } from '@/session/
 import { spacing } from '@/theme/tokens';
 
 vi.mock('react-native', () => ({
-  ScrollView: ({ horizontal, children, style }: any) =>
-    <div data-horizontal={horizontal} style={Object.assign({}, ...style)}>{children}</div>,
+  ScrollView: ({ horizontal, nestedScrollEnabled, directionalLockEnabled, children, style }: any) =>
+    <div data-horizontal={horizontal} data-nested-scroll={nestedScrollEnabled} data-directional-lock={directionalLockEnabled}
+      style={Object.assign({}, ...style)}>{children}</div>,
   StyleSheet: { create: (styles: unknown) => styles },
 }));
 vi.mock('react-native-reanimated', () => ({ default: {
@@ -87,6 +88,8 @@ describe('image frame continuity', () => {
     const attachments = uris.map((uri, index) => ({ kind: 'image', name: `photo-${index}`, uri, previewable: true }));
     f.render(<f.AttachmentStrip align="right" imageRow attachments={attachments} messageKey="m1" layout={f.layout} />);
     const row = f.host.querySelector('[data-horizontal="true"]') as HTMLElement;
+    expect(row.dataset.nestedScroll).toBe('true');
+    expect(row.dataset.directionalLock).toBe('true');
     const tiles = Array.from(row.querySelectorAll<HTMLElement>('[data-tile]'));
     expect(tiles).toHaveLength(count);
     expect(row.style.alignSelf).toBe('flex-end');

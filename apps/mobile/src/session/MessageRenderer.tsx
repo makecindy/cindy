@@ -8269,7 +8269,8 @@ function PendingAttachmentImage({ layout, uri, sourceUri = uri, onError, onSize,
           setIntrinsicSize({ width, height });
           onSize?.({ width, height });
         }}
-        style={[styles.attachmentImage, displaySize, tile && styles.tileImage]}
+        squareCorners={!!tile}
+        style={displaySize}
       />
     </AttachmentImageFrame>
   );
@@ -8486,7 +8487,8 @@ function MediaPreview({
               source={media.cacheKey ? { uri: thumbUri, cacheKey: media.cacheKey } : { uri: thumbUri }}
               onLoad={handleImageLoad}
               onError={handleImageError}
-              style={[styles.attachmentImage, tile?.image ?? displaySize, tile && styles.tileImage]}
+              squareCorners={!!tile}
+              style={tile?.image ?? displaySize}
             />
           ) : (
             <MessageImagePlaceholder style={displaySize} />
@@ -10811,8 +10813,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   attachmentFileColumn: { gap: spacing.xs, maxWidth: '100%' },
   attachmentFileColumnRight: { alignItems: 'flex-end' },
   attachmentImageWrap: { borderRadius: radius.container, overflow: 'hidden' },
-  attachmentImage: { borderRadius: radius.container },
-  tileImage: { borderRadius: 0 },
   attachmentImagePending: { backgroundColor: colors.surfaceChip, borderRadius: radius.container },
   attachmentImageFallback: {
     alignItems: 'center',

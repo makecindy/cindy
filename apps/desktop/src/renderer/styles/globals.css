@@ -2876,19 +2876,26 @@ body.resizing-pane [data-ghost-webview] {
 }
 /* 还能继续滚动的一侧 24px 渐隐;遮罩只取不透明度(currentColor),双模式通用。 */
 .user-image-strip--fade-left {
-  mask-image: linear-gradient(to right, transparent, currentColor 24px);
+  --image-strip-mask-start: transparent, currentColor 24px;
 }
 .user-image-strip--fade-right {
-  mask-image: linear-gradient(to left, transparent, currentColor 24px);
+  --image-strip-mask-end: currentColor calc(100% - 24px), transparent;
 }
-.user-image-strip--fade-left.user-image-strip--fade-right {
+.user-image-strip:is(.user-image-strip--fade-left, .user-image-strip--fade-right) {
   mask-image: linear-gradient(
     to right,
-    transparent,
-    currentColor 24px,
-    currentColor calc(100% - 24px),
-    transparent
+    var(--image-strip-mask-start, currentColor 0),
+    var(--image-strip-mask-end, currentColor 100%)
   );
+}
+
+[data-user-image-tile]:has(> img:focus-visible)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 2px var(--focus-ring);
+  pointer-events: none;
 }
 
 /* F-QUEUE-DEFER · PendingQueuePanel — slim 4px scrollbar so the
