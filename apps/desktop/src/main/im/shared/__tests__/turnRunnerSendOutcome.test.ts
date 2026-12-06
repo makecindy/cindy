@@ -7868,6 +7868,58 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       }
     });
 
+    it.each([false, true])('delivers queued images on terminal error after ending the interaction stream (opener consumed: %s)', async (openerConsumed) => {
+      const h = setupSession(async () => ({ accepted: true }));
+      const stream = makeStreamHandle('dm-stream-error');
+      const generatedImage = '/media/terminal-error.png';
+      const inputMessageId = '111:10';
+      const dmIm = {
+        ...mocks.feishuIm,
+        startStreamingText: vi.fn(async () => stream),
+        sendInteractiveCard: vi.fn(async () => ({ messageId: 'dm-card-error' })),
+        getPendingOpenerTrigger: vi.fn(() => openerConsumed ? inputMessageId : undefined),
+        consumePendingOpenerCard: vi.fn(async () => openerConsumed),
+        sendText: vi.fn(async () => ({ messageId: 'error-text' })),
+        sendFile: vi.fn(async () => ({ ok: true })),
+      };
+      mocks.resolveXdtImageUrl.mockReturnValue({ absPath: generatedImage });
+      mocks.buildPermissionCard.mockReturnValue({
+        title: 'Allow Read?', body: 'Read file', buttons: [{ id: 'allow', label: '允许' }],
+      });
+      const localRunner = createTurnRunner({
+        ...fakeAdapter,
+        im: dmIm as unknown as ChannelIM,
+        output: { kind: 'rich-card', im: dmIm as unknown as ChannelIM },
+      }, fakeRepo, fakeCards);
+      try {
+        const turn = await localRunner.dispatchAgentTurn({
+          botContextId: 'fs-bot', userId: '111', userMessageId: inputMessageId, text: 'read file', attachments: [],
+          queueMode: 'external', beforeProviderStart: async () => undefined,
+        });
+        h.emit({ type: 'tool_result_full', data: { fullText: '{"xdt_image_url":"xdt-image://terminal-error.png"}' } });
+        h.emit({ type: 'text', data: { text: '先读文件。![](xdt-image://terminal-error.png)', isFinal: true } });
+        const permission = h.dispatchInteraction({ kind: 'permission', requestId: 'perm-media-error', toolName: 'Read', input: { path: 'file.ts' } });
+        await waitForAssertion(() => expect(dmIm.sendInteractiveCard).toHaveBeenCalledTimes(1));
+        expect(stream.finalize).toHaveBeenCalledExactlyOnceWith('先读文件。');
+        expect(stream.addExtraImageAbsPath).not.toHaveBeenCalled();
+
+        h.emit({ type: 'error', data: { message: 'terminal failure', isTerminal: true } });
+        expect(turn.kind).toBe('accepted');
+        if (turn.kind === 'accepted') await expect(turn.terminal).resolves.toMatchObject({ kind: 'error' });
+        await permission;
+        if (openerConsumed) {
+          expect(dmIm.consumePendingOpenerCard).toHaveBeenCalledExactlyOnceWith('111', expect.stringContaining('terminal failure'));
+          expect(dmIm.sendText).not.toHaveBeenCalled();
+        } else {
+          expect(dmIm.sendText).toHaveBeenCalledExactlyOnceWith('111', expect.stringContaining('terminal failure'), expect.anything());
+        }
+        expect(dmIm.startStreamingText).toHaveBeenCalledTimes(1);
+        expect(dmIm.sendFile).toHaveBeenCalledExactlyOnceWith('111', generatedImage, undefined, { threadTs: undefined });
+      } finally {
+        await localRunner.disposeAllSessions();
+      }
+    });
+
     // 生产入口与可观察结果：createTurnRunner -> finalizeActiveStream（DM 权限卡与飞书群 dmRoutedNotice）。
     // Bug 或规则依据：卡片落在原聊天时须先收口旧流，但此前 finalizeActiveStream 未 await 在途建卡、且把含「工作中 · N 项」的运行视图直接定稿成永久消息。
     // 现有覆盖缺口：此前无测试校验工具阶段空正文收口为 finalize('') 与带正文时剥离过程区。

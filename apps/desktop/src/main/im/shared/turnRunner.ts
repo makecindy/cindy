@@ -3248,6 +3248,13 @@ export function createTurnRunner(
     }
   }
 
+  async function sendTurnMediaFiles(turn: TurnState): Promise<void> {
+    if (output.kind !== 'rich-card') return;
+    for (const absPath of turn.mediaAbsPaths) {
+      await output.im.sendFile(turn.userId, absPath, undefined, { threadTs: turn.scopeKey });
+    }
+  }
+
   async function handleSessionWiringBusy(userId: string, turn: TurnState): Promise<void> {
     log.info(`session wiring hit credential busy for userId=...${userId.slice(-8)}`);
     await completeTurnCallbackAfterAck(turn);
@@ -5468,9 +5475,7 @@ export function createTurnRunner(
           if (fallbackText.trim()) {
             await output.im.sendText(userId, fallbackText, { threadTs: turn.scopeKey });
           }
-          for (const absPath of turn.mediaAbsPaths) {
-            await output.im.sendFile(userId, absPath, undefined, { threadTs: turn.scopeKey });
-          }
+          await sendTurnMediaFiles(turn);
         }
         log.info(`[${channel}/turn] streaming surface unavailable — final output delivered via fallback`);
       } catch (err) {
@@ -5599,6 +5604,7 @@ export function createTurnRunner(
           if (!consumed) {
             await sendTextClaimingOpener(userId, errorText, turn.scopeKey);
           }
+          await sendTurnMediaFiles(turn);
         }
       } catch {
         /* swallow */
