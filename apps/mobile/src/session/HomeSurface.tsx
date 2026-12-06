@@ -384,6 +384,7 @@ import { createScheduleIndexDeferRegistry } from '@/session/scheduleIndexDefer';
 import {
   latestMobileSessionRow,
   resolveMobileCollapsedGroupStatus,
+  resolveMobileSessionRowRightSlots,
   resolveMobileSessionRowStatus,
 } from '@/session/sessionRightStatus';
 import { SessionRightSpinner } from '@/session/SessionRightSpinner';
@@ -1064,10 +1065,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   useLayoutEffect(() => {
     if (Platform.OS !== 'ios' || filterOwner.accountId !== user?.id) return;
     publishHomeTaskFilterMetadata(filterOwner, HOME_LIST_SUBSCRIPTION_OWNER, screenFocused && active, {
-      scheduleIndex,
       ownedSharedSessions,
     });
-  }, [filterOwner, user?.id, HOME_LIST_SUBSCRIPTION_OWNER, screenFocused, active, scheduleIndex, ownedSharedSessions]);
+  }, [filterOwner, user?.id, HOME_LIST_SUBSCRIPTION_OWNER, screenFocused, active, ownedSharedSessions]);
   const scheduleMirrorInvalidations = useRemoteScheduleMirrorInvalidations();
 
   // Clear the entire account-owned Home projection before paint. The generation ref is already
@@ -6578,8 +6578,10 @@ function HomeSessionRowInner({
   const attention = item.pendingInteractionCount > 0
     || (item.scheduleInfo?.unreadCount ?? 0) > 0
     || item.liveActivity?.attention === true;
-  // 右侧状态槽(替代时间位):与桌面侧栏同一套五档优先级与色表
+  // 右侧状态槽:与桌面侧栏同一套五档优先级与色表
   // (error 红 > awaiting TapTap 蓝 > running spinner > 完成未读绿 > 时间)。
+  // 双行列表 / 置顶卡片下沉到第二行预览右下角、不遮挡标题行任务信息(对齐桌面 SessionCard);
+  // 单行模式无第二行,留在标题行尾替代任务信息(对齐桌面 SessionItem)。
   const group = onToggleAutomationGroup ? item.automationGroup : undefined;
   const groupExpanded = !!group && !!expandedAutomationGroups?.includes(group.key);
   const groupChevronVisible = !!group && !selectionMode;
@@ -6616,6 +6618,39 @@ function HomeSessionRowInner({
   // 零消息会话没有摘要。此时不要保留双行列表的空白第二行；仅开启自动化图标的定时任务
   // 仍占用右下状态槽，因此继续使用双行布局。置顶区已分组表达置顶，行内不再重复画图钉。
   const showPreviewLine = !textMode && (!!group || !!preview?.trim() || showScheduleIcon);
+  const { showTitleMeta, statusRow } = resolveMobileSessionRowRightSlots(rightStatus, showPreviewLine);
+  // 统一 18×18 定位槽(对齐桌面 size-4 槽的做法):点(10)与 spinner(15)
+  // 尺寸不同,裸放会导致两者横/纵中心不一致,先居中到同一槽再谈对齐。
+  // 槽在各自归属行常驻挂载:状态切换(开始运行、转圈 → 完成点等)时新指示轻微缩放淡入。
+  const rightStatusIndicator = (
+    <StatusSwap
+      statusKey={rightStatus === 'time' ? null : rightStatus}
+      style={[
+        styles.sessionRightStatusCell,
+        statusRow === 'preview' && pinnedView === 'card' && styles.pinnedCardTrailing,
+      ]}
+    >
+      {rightStatus === 'time' ? null : rightStatus === 'running' ? (
+        // 与桌面右槽完全同款:lucide Loader2/LoaderCircle 圆弧 + 1s 匀速旋转
+        // (对齐 Tailwind animate-spin),中性色 —— running 的橙色语义由行首
+        // vendor icon 呼吸表达。
+        <SessionRightSpinner testID={`home.sessionRightStatus.running.${item.session.id}`} />
+      ) : (
+        <View
+          accessibilityLabel={rightStatus === 'error' ? t('devices.list.a11y.taskError') : rightStatus === 'awaiting' ? t('devices.list.a11y.awaitingYou') : t('devices.list.a11y.doneUnread')}
+          accessibilityRole="image"
+          style={[styles.sessionRightDot, {
+            backgroundColor: rightStatus === 'error'
+              ? colors.statusError
+              : rightStatus === 'awaiting'
+                ? colors.statusAwaiting
+                : colors.statusDone,
+          }]}
+          testID={`home.sessionRightStatus.${rightStatus}.${item.session.id}`}
+        />
+      )}
+    </StatusSwap>
+  );
   const canOpenOptions = !selectionMode && !group && !!swipe && conversationSearchAllowsLocalWrites(item);
   const accessibilityActions = [
     ...(canMoveUp && onMoveDirection ? [{ name: 'moveUp', label: t('message.queue.moveUp') }] : []),
@@ -6854,35 +6889,13 @@ function HomeSessionRowInner({
             ) : rowIdentity.showTeammate && !group && followers[0] ? (
               <TaskFollowMark follower={followers[0]} testID={`home.sessionFollowMark.${item.session.id}`} />
             ) : null}
-            {rightStatus === 'time' ? (
-              // 任务信息(显示菜单勾选):时间 / PR / worktree / Token / 费用,按勾选顺序。
-              // 状态点 / spinner 优先占这一格,与桌面信息槽让位规则一致。
+            {showTitleMeta ? (
+              // 任务信息(显示菜单勾选):时间 / PR / Token / 费用,按勾选顺序。
+              // 双行列表 / 置顶卡片把状态指示器下沉到第二行右下角,第一行常显任务信息(对齐桌面 SessionCard);
+              // 单行模式无第二行,由状态点 / spinner 优先占这一格(对齐桌面 SessionItem)。
               <HomeSessionInfoMeta item={item} textStyle={styles.sessionTime} />
             ) : null}
-            {/* 统一 18×18 定位槽(对齐桌面 size-4 槽的做法):点(10)与 spinner(15)
-                尺寸不同,裸放会导致两者横/纵中心不一致,先居中到同一槽再谈对齐。
-                槽常驻挂载:状态切换(开始运行、转圈 → 完成点等)时新指示轻微缩放淡入。 */}
-            <StatusSwap statusKey={rightStatus === 'time' ? null : rightStatus} style={styles.sessionRightStatusCell}>
-              {rightStatus === 'time' ? null : rightStatus === 'running' ? (
-                // 与桌面右槽完全同款:lucide Loader2/LoaderCircle 圆弧 + 1s 匀速旋转
-                // (对齐 Tailwind animate-spin),中性色 —— running 的橙色语义由行首
-                // vendor icon 呼吸表达。
-                <SessionRightSpinner testID={`home.sessionRightStatus.running.${item.session.id}`} />
-              ) : (
-                <View
-                  accessibilityLabel={rightStatus === 'error' ? t('devices.list.a11y.taskError') : rightStatus === 'awaiting' ? t('devices.list.a11y.awaitingYou') : t('devices.list.a11y.doneUnread')}
-                  accessibilityRole="image"
-                  style={[styles.sessionRightDot, {
-                    backgroundColor: rightStatus === 'error'
-                      ? colors.statusError
-                      : rightStatus === 'awaiting'
-                        ? colors.statusAwaiting
-                        : colors.statusDone,
-                  }]}
-                  testID={`home.sessionRightStatus.${rightStatus}.${item.session.id}`}
-                />
-              )}
-            </StatusSwap>
+            {statusRow === 'title' ? rightStatusIndicator : null}
           </View>
           {showPreviewLine ? (
             // 组行的标题行向下撑进预览行 7pt 给箭头热区;预览行只有文字和图标,不接触摸,
@@ -6908,7 +6921,7 @@ function HomeSessionRowInner({
               {showScheduleIcon || showOrcaRemoteOrigin || showDerivedTaskIcon ? (
                 // 组行与单次自动化会话行同款标记:Timer 放右下(时间下方的尾部图标位),
                 // 行首保留正常的会话状态图标(项目微标 / 运行态)。
-                <View style={styles.sessionTrailingIcons}>
+                <View style={[styles.sessionTrailingIcons, pinnedView === 'card' && styles.pinnedCardTrailing]}>
                   {showScheduleIcon ? (
                     <AutomationTimerIcon
                       paused={scheduleStopped}
@@ -6939,6 +6952,7 @@ function HomeSessionRowInner({
                   ) : null}
                 </View>
               ) : null}
+              {statusRow === 'preview' ? rightStatusIndicator : null}
             </View>
           ) : null}
         </View>
@@ -7126,8 +7140,8 @@ function AutomationGroupPreviewText({ item, sessionCount, style, testID }: {
   );
 }
 
-// 状态提醒点已移到行右侧(替代时间位,与桌面一致),行首图标只保留 vendor 标识 +
-// running 呼吸 + 草稿铅笔,不再叠角标点。
+// 状态提醒点位于行右侧(双行在预览行右下角、单行在标题行尾替代任务信息,与桌面一致),
+// 行首图标只保留项目/引擎标识 + running 呼吸 + 草稿铅笔,不再叠角标点。
 
 function pullDownActionsEqual(a: readonly NativePullDownAction[], b: readonly NativePullDownAction[]): boolean {
   return a === b || JSON.stringify(a) === JSON.stringify(b);
@@ -7492,6 +7506,7 @@ const makeStyles = (colors: ThemeColors, listSurface: string = colors.surface) =
   },
   // 置顶区收尾线:回 XD-Maker 原版 hairline(换肤卡片化曾置 0,通栏回退一并恢复)。
   pinnedCardPreview: { height: 2 * lineHeight.subtitle },
+  pinnedCardTrailing: { alignSelf: 'flex-end', minHeight: lineHeight.bodySmall },
   pinnedCard: {
     height: 'auto',
     marginHorizontal: spacing.md,
@@ -7625,7 +7640,8 @@ const makeStyles = (colors: ThemeColors, listSurface: string = colors.surface) =
     flex: 1,
   },
 
-  // 右侧状态槽(替代时间位):18×18 定位槽把点与 spinner 居中到同一锚点;
+  // 右侧状态槽:18×18 定位槽把点与 spinner 居中到同一锚点;
+  // 双行列表 / 置顶卡片落在预览行右下角,单行模式留在标题行尾替代任务信息。
   // 点 10px(桌面 size-2=8px,手机屏幕密度高、观看距离远,放大一档保证可辨识,
   // 2026-07 产品模拟器实测拍板)。
   sessionRightStatusCell: {
