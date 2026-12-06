@@ -499,6 +499,7 @@ test('Host pool reads preserve saved API-key members, mixed order and API-only p
   const [savedStandalone] = apiKeyPoolMembers(standalone.connectionId);
   await writeAccountBindings(['task:fixture-api-task'], 'openai', saved.id);
   await writeAccountBindings(['native:fixture-api-native'], 'openai', savedStandalone.id, standalone.connectionId);
+  await writeAccountBindings(['task:fixture-api-moved'], 'openai', savedStandalone.id);
   h.holdForDesktop();
   const before = h.fingerprint();
   const mixed = await h.invokeSubscription({ action: 'read', providerId: 'openai', taskId: 'fixture-api-task' });
@@ -527,6 +528,16 @@ test('Host pool reads preserve saved API-key members, mixed order and API-only p
   });
   assert.equal(otherRoute.state, 'unavailable');
   assert.equal(otherRoute.account, undefined);
+  const movedSession = await h.invokeSubscription({
+    action: 'session', providerId: 'openai', routeProviderId: 'openai', sessionId: 'fixture-api-moved',
+  });
+  assert.deepEqual(movedSession.account, { kind: 'apiKey', isDefault: false, number: 2, paused: false, status: 'unavailable' });
+  setCustomProviders([]);
+  const withoutEvidence = await h.invokeSubscription({ action: 'session', providerId: 'openai', sessionId: 'fixture-api-task' });
+  assert.equal(withoutEvidence.state, 'bound');
+  assert.equal(withoutEvidence.account.status, 'ready');
+  const poolWithoutEvidence = await h.invokeSubscription({ action: 'read', providerId: 'openai' });
+  assert.equal(poolWithoutEvidence.accounts.find(account => account.id === saved.id).status, 'unavailable');
   const preview = await h.invokeSubscription({ action: 'preview', providerId: 'openai' });
   assert.deepEqual(preview.accounts.map(account => account.id), ['default']);
   assert.deepEqual(h.fingerprint(), before);

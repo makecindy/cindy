@@ -74,7 +74,8 @@ import {
   runPluginEngineAccountCommand,
 } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { isAccountServiceUnreachable } from '../../desktop/src/main/subscription-accounts/accountServiceError.js';
-import { apiKeyPoolMember, apiKeyPoolMembers, poolDispatchOrder } from '../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
+import { apiKeyPoolMember, apiKeyPoolMembers, apiKeySessionAccountNumber, poolDispatchOrder } from '../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
+import { isIpcError } from '../../desktop/src/shared/ipc-errors.js';
 import {
   parseSubscriptionAccountCommand,
   parseSubscriptionSessionAccountQuery,
@@ -530,7 +531,7 @@ export async function readDefaultSubscriptionPoolView(
       accounts.push({
         id: member.id, paused: member.paused, limit: member.limit, limitSet: member.limitSet,
         weight: member.weight, identity: connection?.name ?? member.connectionId,
-        directory: '', ...projectSubscriptionApiKey(member.connectionId, connection), running: 0,
+        directory: '', ...projectSubscriptionApiKey(member.connectionId, connection, 'pool'), running: 0,
       });
     }
   }
@@ -547,9 +548,10 @@ export async function readDefaultSubscriptionPoolView(
   };
 }
 
-function projectSubscriptionApiKey(connectionId: string, connection: Provider | undefined) {
+function projectSubscriptionApiKey(connectionId: string, connection: Provider | undefined, view: 'pool' | 'session') {
   const checks = connection ? readOpenAiGroupAccountSnapshot(connection) : [];
-  const status = checks.some(check => !check.blocked) ? 'ready' as const : 'unavailable' as const;
+  const ready = checks.length ? checks.some(check => !check.blocked) : view === 'session';
+  const status = ready ? 'ready' as const : 'unavailable' as const;
   return { apiKey: { connectionId, checks }, status };
 }
 
@@ -646,9 +648,9 @@ export async function readDefaultSubscriptionSessionAccount(
         return { providerId: provider, ...routeEcho, state: 'unavailable' };
       }
       const connection = getActiveCatalog().providers.find(row => row.id === api.connectionId);
-      const { status } = projectSubscriptionApiKey(api.connectionId, connection);
-      const nativeCount = providerAccounts(provider, pool?.accounts ?? [], api.providerId).length;
-      const number = nativeCount + apiKeyPoolMembers(api.providerId).findIndex(member => member.id === api.id) + 1;
+      const { status } = projectSubscriptionApiKey(api.connectionId, connection, 'session');
+      const nativeCount = providerAccounts(provider, pool?.accounts ?? [], requestedRoute).length;
+      const number = apiKeySessionAccountNumber(api.id, nativeCount, apiKeyPoolMembers(api.providerId));
       return { providerId: provider, ...routeEcho, state: 'bound',
         account: { kind: 'apiKey', isDefault: false, number, paused: api.paused, status } };
     }
@@ -907,6 +909,17 @@ async function readDefaultLegacySubscriptionPoolUsage(
  */
 export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegisterArgs): { dispose(): void } {
   const { registry, current, assertCurrent, refuseWhileHeld, isProfileHeld, emitScoped } = args;
+  const readRemoteSubscription = async <Result>(read: () => Promise<Result>): Promise<Result> => {
+    const owner = activeOwnerScopeKey();
+    const isCurrent = () => current() && owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
+    try {
+      const result = await read();
+      if (isCurrent()) return result;
+    } catch (error) {
+      if (isCurrent() && !(isIpcError(error) && error.code === 'OWNER_CHANGED')) throw error;
+    }
+    throwIpcError('PERMISSION_DENIED', 'Account owner changed');
+  };
   const usageService = args.usageService ?? createHostUsageService({
     current,
     assertCurrent,
@@ -1037,26 +1050,24 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
           throwIpcError('PERMISSION_DENIED', 'Account management requires the owner');
         }
         try {
-          const result = await readPluginEngineSessionAccount(session.providerId, session, {
+          return await readRemoteSubscription(() => readPluginEngineSessionAccount(session.providerId, session, {
             remote: true,
             ownComputer: isOwnComputerContext(context),
             isRemoteOffered: (providerId, model) =>
               subPorts?.isPluginEngineRemoteOffered?.(providerId, model ?? PLUGIN_ENGINE_DEFAULT_MODEL) ?? false,
-          });
-          assertCurrent();
-          return result;
-        } catch {
+          }));
+        } catch (error) {
+          if (isIpcError(error) && error.code === 'PERMISSION_DENIED') throw error;
           throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'Could not read the task account');
         }
       }
       try {
-        const result = await readDefaultSubscriptionSessionAccount(
+        return await readRemoteSubscription(() => readDefaultSubscriptionSessionAccount(
           session.providerId as SubscriptionProvider,
           session as SubscriptionSessionAccountQuery,
-        );
-        assertCurrent();
-        return result;
-      } catch {
+        ));
+      } catch (error) {
+        if (isIpcError(error) && error.code === 'PERMISSION_DENIED') throw error;
         throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'Could not read the task account');
       }
     }
@@ -1073,12 +1084,7 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
       ) {
         throwIpcError('INVALID_PARAMS', 'Invalid subscription usage query');
       }
-      const owner = activeOwnerScopeKey();
-      const result = await readDefaultSubscriptionUsage(providerId);
-      if (!current() || owner !== activeOwnerScopeKey()) {
-        throwIpcError('PERMISSION_DENIED', 'Account owner changed');
-      }
-      return result;
+      return readRemoteSubscription(() => readDefaultSubscriptionUsage(providerId));
     }
 
     if (
@@ -1109,17 +1115,16 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
 
     try {
       if (isPluginEngineProviderIdShape(command.providerId)) {
+        if (readOnly) return await readRemoteSubscription(() => runPluginEngineAccountCommand(command));
         const result = await runPluginEngineAccountCommand(command);
         assertCurrent();
         return result;
       }
       if (command.action === 'read' || command.action === 'preview') {
-        const result = await readDefaultSubscriptionPoolView(
+        return await readRemoteSubscription(() => readDefaultSubscriptionPoolView(
           command.providerId,
           command.action === 'read' ? { taskId: command.taskId } : undefined,
-        );
-        assertCurrent();
-        return result;
+        ));
       }
       // Node Host does not yet dispatch Claude/Codex tasks through multi-account pools;
       // reject pool-scheduling and login mutations truthfully instead of accepting paused,
@@ -1129,6 +1134,7 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
         'Subscription account pool changes are unavailable on Node Host',
       );
     } catch (error) {
+      if (readOnly && isIpcError(error) && error.code === 'PERMISSION_DENIED') throw error;
       if (error && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'UNSUPPORTED_CAPABILITY') {
         throw error;
       }
