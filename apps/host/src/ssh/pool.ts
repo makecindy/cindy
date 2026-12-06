@@ -121,7 +121,7 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
       existing.updateConfig(config);
     }
     const host = existing ?? pool.add(config);
-    if (!interactive && ['connecting', 'authenticating'].includes(host.getStatus())) {
+    if (!interactive && ['connecting', 'authenticating', 'reconnecting'].includes(host.getStatus())) {
       throw createIpcError('PRECONDITION_FAILED', 'An SSH connection is already being established; try again');
     }
     const target = { host: host.config.hostname, port: host.config.port };

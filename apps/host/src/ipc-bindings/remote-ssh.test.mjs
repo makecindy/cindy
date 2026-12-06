@@ -341,7 +341,7 @@ for (const change of ['removed', 'endpoint', 'pin', 'unchanged']) {
     const outcome = Promise.withResolvers();
     const readFile = fs.readFile;
     t.mock.method(fs, 'readFile', async (file, ...args) => {
-      if (file === f.keyPath) {
+      if (typeof file === 'string' && path.normalize(file) === path.normalize(f.keyPath)) {
         readingKey.resolve();
         await releaseKey.promise;
       }
@@ -354,7 +354,10 @@ for (const change of ['removed', 'endpoint', 'pin', 'unchanged']) {
     const before = f.connects.length;
     f.connects[0].end();
     try {
-      await readingKey.promise;
+      await Promise.race([
+        readingKey.promise,
+        outcome.promise.then(snapshot => assert.fail('reconnect finished before reading the fixture key: ' + snapshot.status)),
+      ]);
       if (change === 'removed') await fs.writeFile(f.config, '');
       if (change === 'endpoint') {
         await fs.writeFile(f.config, config.replace('User fixture', 'User different-user'));
@@ -622,7 +625,9 @@ async function codexFixture(t) {
       case 'model/list':
         await beforeModelPage?.();
         result = params.cursor
-          ? { data: [{ model: 'fixture-default', displayName: 'Default', isDefault: true }], nextCursor: null }
+          ? { data: [{ model: 'fixture-default', displayName: 'Default', isDefault: true, description: 'Fixture model',
+            supportedReasoningEfforts: [{ reasoningEffort: 'xhigh' }], defaultReasoningEffort: 'xhigh',
+            additionalSpeedTiers: ['fast', 'ultrafast'] }], nextCursor: null }
           : { data: [{ model: 'fixture-other', displayName: 'Other' }], nextCursor: 'page-2' };
         break;
       default: assert.fail('unexpected Codex RPC ' + method);
@@ -667,6 +672,10 @@ test('Host SSH Codex catalog reads a ready daemon and the embedded model project
   const [provider] = await f.listCodexModels();
   assert.equal(provider.id, 'openai');
   assert.deepEqual(provider.models.codex.map(item => item.id), ['fixture-default', 'fixture-other']);
+  assert.equal(provider.models.codex[0].defaultEffort, 'xhigh');
+  assert.equal(provider.models.codex[0].supportsFastMode, true);
+  assert.equal(provider.models.codex[0].supportsUltrafastMode, true);
+  assert.equal(provider.models.codex[1].defaultEffort, null);
   assert.ok(!JSON.stringify(provider).includes('fixture@example.invalid'));
   assert.deepEqual(remote.calls.filter(value => typeof value === 'object').map(value => value.method),
     ['initialize', 'account/read', 'model/list', 'model/list']);
@@ -674,6 +683,24 @@ test('Host SSH Codex catalog reads a ready daemon and the embedded model project
   assert.deepEqual(await profileFingerprint(f.profileDir), before);
   assert.equal(f.connects.length, 1);
   assert.ok(!f.logs.some(item => item.outcome === 'result_mismatch'));
+});
+
+test('a catalog read does not replace a scheduled SSH reconnect', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  await f.pinHost();
+  assert.equal((await f.connect()).host.status, 'ready');
+  const host = f.pool.get('fixture');
+  const reconnecting = Promise.withResolvers();
+  const recovered = Promise.withResolvers();
+  t.after(host.onStatus(snapshot => {
+    if (snapshot.status === 'reconnecting') reconnecting.resolve();
+    if (snapshot.status === 'ready' || snapshot.status === 'failed') recovered.resolve(snapshot.status);
+  }));
+  f.connects[0].end();
+  await reconnecting.promise;
+  await assert.rejects(f.listCodexModels(), { code: 'PRECONDITION_FAILED' });
+  assert.equal(await recovered.promise, 'ready');
+  assert.equal(f.connects.length, 2);
 });
 
 test('reading another SSH alias leaves an accepted exec running after its alias is removed', { timeout: 20_000 }, async t => {
