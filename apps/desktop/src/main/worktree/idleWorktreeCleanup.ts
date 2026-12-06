@@ -202,7 +202,7 @@ async function resolveMainRepoRoot(
   return physical;
 }
 
-function isDirectManagedWorktreeChild(physicalRepo: string, physicalWorktree: string): boolean {
+export function isDirectManagedWorktreeChild(physicalRepo: string, physicalWorktree: string): boolean {
   const wtKey = normalizePathKey(physicalWorktree);
   for (const dirName of MANAGED_WORKTREE_DIR_NAMES) {
     const parent = normalizePathKey(path.join(physicalRepo, dirName));
@@ -338,6 +338,7 @@ export interface IdleCleanupDeps {
   gitExec?: typeof gitExec;
   realpath?: (p: string) => Promise<string>;
   resolveCheckout?: (p: string) => Promise<string | null>;
+  resolveMissingCheckout?: (p: string) => Promise<string | null>;
   /** The Host already validated the primary repository root. */
   primaryRepoResolved?: boolean;
   /** Report a failed status or index check separately from a confirmed edit. */
@@ -532,17 +533,18 @@ async function inspectCleanupCandidates(
     ]);
 
   const parsed = parsePorcelainWorktrees(worktreesRes.stdout, repoRootKey);
-  const deduped: Array<{ physical: string; key: string; branch?: string; locked: boolean }> = [];
+  const deduped: Array<{ physical: string; key: string; branch?: string; locked: boolean; missing: boolean }> = [];
   const seenKeys = new Set<string>([repoRootKey]);
   for (const item of parsed) {
-    const physical = deps?.resolveCheckout
+    const checkout = deps?.resolveCheckout
       ? await deps.resolveCheckout(item.path) : await safeRealpath(item.path, realpathFn);
-    if (physical === null) continue;
+    const physical = checkout ?? await deps?.resolveMissingCheckout?.(item.path);
+    if (!physical) continue;
     const key = normalizePathKey(physical);
     if (targetKey !== undefined && key !== targetKey) continue;
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
-    deduped.push({ physical, key, branch: item.branch, locked: item.locked === true });
+    deduped.push({ physical, key, branch: item.branch, locked: item.locked === true, missing: checkout === null });
     if (targetKey !== undefined) break;
   }
 
@@ -559,16 +561,17 @@ async function inspectCleanupCandidates(
   const keptKeySet = new Set(await mapBounded(keptPathsRaw, 16, resolveKey));
 
   const items = await mapBounded(deduped, PROBE_CONCURRENCY, async (entry): Promise<WorktreeCleanupCandidate> => {
-    let dirExists = true;
-    let dirMissing = false;
+    let dirExists = false;
+    let dirMissing = entry.missing;
     let isSymlink = false;
-    try {
-      const st = await fs.lstat(entry.physical, { bigint: true });
-      isSymlink = st.isSymbolicLink();
-      dirExists = st.isDirectory() && !isSymlink;
-    } catch (error) {
-      dirExists = false;
-      dirMissing = (error as NodeJS.ErrnoException).code === 'ENOENT';
+    if (!dirMissing) {
+      try {
+        const st = await fs.lstat(entry.physical, { bigint: true });
+        isSymlink = st.isSymbolicLink();
+        dirExists = st.isDirectory() && !isSymlink;
+      } catch (error) {
+        dirMissing = (error as NodeJS.ErrnoException).code === 'ENOENT';
+      }
     }
 
     const managed = !isSymlink && isDirectManagedWorktreeChild(physicalRepo, entry.physical);

@@ -15,7 +15,7 @@ import { readWorktreesForRead } from '../../../desktop/src/main/worktree/worktre
 import { readWorkspaceClutterSummary } from '../../../desktop/src/main/worktree/workspaceClutter.js';
 import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
 
-import { isWithinPhysicalRoot, ownsWorktreeMeta, projectWorktreeRegistry, resolveOwnedDirectory, type OwnerStampLike, type OwnerWorktreeScope } from './worktree-read-scope.js';
+import { isWithinPhysicalRoot, ownsWorktreeMeta, projectWorktreeRegistry, resolveMissingOwnedLeaf, resolveOwnedDirectory, type OwnerStampLike, type OwnerWorktreeScope } from './worktree-read-scope.js';
 import { readOnlyWorktreeStatusArgs } from './worktree-status-read.js';
 
 export interface WorktreeBrowseRepository {
@@ -33,6 +33,7 @@ interface BrowseScope {
 interface BrowseRepositoryScope extends BrowseScope {
   budget: ReadOnlyGitBudget;
   resolveCheckout(path: string): Promise<WorktreeBrowseRepository | null>;
+  resolveMissingCheckout(path: string): Promise<string | null>;
 }
 
 function boundedGit(budget: ReadOnlyGitBudget): typeof gitExec {
@@ -86,6 +87,7 @@ export function createWorktreeBrowseReads(profileDir: string) {
         checkouts.set(checkout.physical, checkout);
         return checkout.physical;
       },
+      resolveMissingCheckout: input.resolveMissingCheckout,
       readActiveSessionPaths: async () => active,
       listFailedRecyclePaths: async () => (await readRecords()).filter(record =>
         !['removed', 'restoring', 'restored'].includes(record.phase) && !record.meta.ephemeral
@@ -115,7 +117,7 @@ export function createWorktreeBrowseReads(profileDir: string) {
           .filter(meta => !ownsWorktreeMeta(meta, scope, owner))
           .flatMap(meta => [meta?.path, meta?.quarantinePath])
           .filter((candidate): candidate is string => typeof candidate === 'string' && path.isAbsolute(candidate))
-          .map(candidate => resolveOwnedDirectory(candidate, scope)));
+          .map(async candidate => (await resolveOwnedDirectory(candidate, scope)) ?? resolveMissingOwnedLeaf(candidate, scope)));
         return !(await blockedRoots).some(root => root !== null && isWithinPhysicalRoot(physical, root));
       };
     },
@@ -136,8 +138,12 @@ export function createWorktreeBrowseReads(profileDir: string) {
     async removalPreview(sessionId: string, input: BrowseRepositoryScope) {
       const entry = registry(input).find(meta => meta.sessionId === sessionId);
       if (!entry || entry.ephemeral) return { hasWorktree: false, dirty: false };
-      const checkout = await input.resolveCheckout(entry.quarantinePath ?? entry.path);
-      if (!checkout) return { hasWorktree: false, dirty: false };
+      const candidate = entry.quarantinePath ?? entry.path;
+      const checkout = await input.resolveCheckout(candidate);
+      if (!checkout || checkout.physical !== checkout.root) {
+        if (!checkout && await input.resolveMissingCheckout(candidate)) return { hasWorktree: false, dirty: false };
+        return { hasWorktree: true, dirty: true, state: 'check-failed' as const };
+      }
       await assertReadOnlyGitReady(checkout.physical, input.budget);
       const meta: WorktreeMeta = { ...entry, path: checkout.physical, quarantinePath: undefined };
       const timeoutMs = input.budget.timeoutMs ?? READ_ONLY_GIT_TIMEOUT_MS;

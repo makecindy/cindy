@@ -6,7 +6,7 @@
  * targets against the current owner's local sessions (working directory, project root, bound
  * worktree) and refuse everything else before touching the filesystem.
  */
-import { realpath } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 
 import {
@@ -123,6 +123,22 @@ export async function resolveOwnedDirectory(
     if (resolved && isWithinPhysicalRoot(physical, resolved)) return physical;
   }
   return null;
+}
+
+export async function resolveMissingOwnedLeaf(candidate: string, scope: OwnerWorktreeScope): Promise<string | null> {
+  if (!path.isAbsolute(candidate)) return null;
+  const requested = path.resolve(candidate);
+  const parent = await resolveOwnedDirectory(path.dirname(requested), scope);
+  if (!parent) return null;
+  scope.signal?.throwIfAborted();
+  const leaf = path.join(parent, path.basename(requested));
+  try {
+    await runBoundedWorkdirOperation(leaf, 'owner-worktree-lstat:' + leaf, 5_000, () => lstat(leaf));
+    return null;
+  } catch (error) {
+    scope.signal?.throwIfAborted();
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? leaf : null;
+  }
 }
 
 /**

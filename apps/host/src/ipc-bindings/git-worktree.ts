@@ -29,6 +29,7 @@ import {
 } from '../../../desktop/src/main/git-context/sessionDirResolver.js';
 import { listAllPrRefs, listPrRefs, type SessionPrRef } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { GitExecError } from '../../../desktop/src/main/worktree/gitExec.js';
+import { isDirectManagedWorktreeChild } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
 import { assertReadOnlyGitReady, createReadOnlyGitBudget, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
 import { detectHostWorktreeForRead, type HostBranchSyncReadOptions, type HostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
@@ -42,6 +43,7 @@ import type { BranchSyncRequest, BranchSyncStatus } from '../../../desktop/src/s
 import { branchSyncFailureMessage, parseBranchSyncRequest } from '../../../desktop/src/main/worktree/branchSyncHandlers.js';
 import {
   readOwnerWorktreeScope,
+  resolveMissingOwnedLeaf,
   resolveOwnedDirectory,
   scopeAuthorizesDirectory,
   type HostWorktreeMeta,
@@ -382,7 +384,13 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
         throw error;
       }
     };
-    return { scope, budget, owner: admission.owner, readRepository, resolveCheckout };
+    const resolveMissingCheckout = async (candidate: string) => {
+      const physical = await resolveMissingOwnedLeaf(candidate, scope);
+      if (!physical || !(await mayReadCheckout(physical))) return null;
+      ctx.signal.throwIfAborted();
+      return physical;
+    };
+    return { scope, budget, owner: admission.owner, readRepository, resolveCheckout, resolveMissingCheckout };
   }
 
   async function withRepository<T>(
@@ -416,6 +424,11 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
         async resolveCheckout(candidate: string) {
           const checkout = await input.resolveCheckout(candidate);
           return checkout?.commonDir === repo.commonDir && checkout.physical === checkout.root ? checkout : null;
+        },
+        async resolveMissingCheckout(candidate: string) {
+          if (!path.isAbsolute(candidate) || !isDirectManagedWorktreeChild(primary.root, candidate)) return null;
+          const physical = await input.resolveMissingCheckout(candidate);
+          return physical && isDirectManagedWorktreeChild(primary.root, physical) ? physical : null;
         },
       },
     };

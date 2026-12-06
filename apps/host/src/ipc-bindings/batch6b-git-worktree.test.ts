@@ -226,6 +226,26 @@ test('Host Git navigation reads under hold without changing the profile, SQLite 
   assert.deepEqual(fingerprint(root), before);
 });
 
+test('Host distinguishes unverified checkouts from missing managed Git registrations', { timeout: 30_000 }, async context => {
+  const { root, repo, linked, idle, foreign, read } = await fixture(context);
+  fs.rmSync(path.join(linked, '.git'));
+  assert.deepEqual(await read('removal-preview', 'session-a'), { hasWorktree: true, dirty: true, state: 'check-failed' });
+
+  for (const checkout of [linked, idle, foreign]) fs.rmSync(checkout, { recursive: true });
+  const before = fingerprint(root);
+  assert.deepEqual(await read('removal-preview', 'session-a'), { hasWorktree: false, dirty: false });
+  assert.deepEqual(await read('removal-preview', 'session-b'), { hasWorktree: false, dirty: false });
+  const candidates = await read('cleanup-candidates', { baseRepo: repo });
+  assert.deepEqual(candidates.items.map((item: { path: string; category: string; protectedReason?: string; sizeBytes: number }) =>
+    [item.path, item.category, item.protectedReason, item.sizeBytes]), [
+    [idle, 'safe', undefined, 0], [linked, 'protected', 'running-session', 0],
+  ]);
+  const storage = await read('storage-overview');
+  assert.deepEqual(storage.repos.map((item: { baseRepo: string; safePaths: string[] }) =>
+    [item.baseRepo, item.safePaths]), [[repo, [idle]]]);
+  assert.deepEqual(fingerprint(root), before);
+});
+
 const CLEANUP_READS = ['removal-preview', 'cleanup-candidates', 'storage-overview'] as const;
 function cleanupRequest(channel: typeof CLEANUP_READS[number], repo: string) {
   if (channel === 'removal-preview') return ['session-a'];
