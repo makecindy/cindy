@@ -2162,14 +2162,24 @@ export function createTurnRunner(
     if (output.kind !== 'chunked-text') return text;
     const trimmed = text.trimStart();
     if (
-      !/^<tool_call\s*>/i.test(trimmed) ||
-      /<\/tool_call\s*>/i.test(trimmed) ||
-      !/<function(?:\s|=|>)/i.test(trimmed) ||
-      !/<parameter(?:\s|=|>)/i.test(trimmed)
+      !/^<tool_call\\s*>/i.test(trimmed) ||
+      /<\\/tool_call\\s*>/i.test(trimmed) ||
+      !/<function(?:\\s|=|>)/i.test(trimmed) ||
+      !/<parameter(?:\\s|=|>)/i.test(trimmed)
     ) {
       return text;
     }
     return ui.agent.runtimeError('模型输出了未完成的工具调用内容，工具未执行。请检查工具参数后重试。');
+  }
+
+  function composeSafeStreamingView(turn: TurnState, final = turn.done): string {
+    const rawBody = turn.outputCardPrefix
+      ? turn.outputCardPrefix + turn.presenter.wholeText()
+      : turn.presenter.wholeText();
+    const safeBody = projectMalformedChunkedToolCall(rawBody);
+    // Check the model body before composeRunning adds progress text. Otherwise
+    // a malformed opening tool tag is hidden behind the progress prefix.
+    return safeBody === rawBody ? composeStreamingView(turn, final) : safeBody;
   }
 
   async function finalizeTurnStream(turn: TurnState, finalView: string): Promise<void> {
@@ -3782,7 +3792,7 @@ export function createTurnRunner(
     if (!turn.streamingHandle && turn.mediaAbsPaths.length > 0) {
       await ensureStreamingHandle(turn);
     }
-    const finalView = projectMalformedChunkedToolCall(composeStreamingView(turn));
+    const finalView = composeSafeStreamingView(turn);
     if (turn.streamingHandle) {
       await finalizeTurnStream(turn, finalView.trim() ? finalView : '');
     } else if (!finalView.trim() && turn.mediaAbsPaths.length === 0) {
@@ -3902,7 +3912,7 @@ export function createTurnRunner(
       } : undefined,
     );
     if (turn?.streamingHandle) {
-      const view = projectMalformedChunkedToolCall(composeStreamingView(turn, true));
+      const view = composeSafeStreamingView(turn, true);
       const body = view ? `${view}\n\n❌ 错误：${msg}` : `❌ 错误：${msg}`;
       await finalizeTurnStream(turn, body);
     } else {
