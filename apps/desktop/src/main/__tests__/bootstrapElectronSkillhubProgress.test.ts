@@ -3,7 +3,7 @@ import type { InstallResult } from '../skillhub/installService';
 import { createNativeInstallProgress } from '../skillhub/nativeInstallProgress';
 
 const done = { phase: 'done', name: 'fixture', version: '1', absolutePath: '/fixture' };
-const failed = { phase: 'failed', name: 'fixture', errorCode: 'EXTRACT_FAILED', message: 'Invalid archive' };
+const failed = { phase: 'failed', name: 'fixture', errorCode: 'EXTRACT_FAILED', message: 'Invalid archive' } as const;
 const downloading = { phase: 'downloading', name: 'fixture' };
 const channel = 'skillhub:install-progress';
 
@@ -31,7 +31,7 @@ describe('Desktop SkillHub install terminal progress', () => {
     push(downloading, 'other-document');
     push(downloading, 'document', { dataOwnerId: 'owner', ownerGeneration: 2 });
     push(downloading);
-    const value = { success: true, name: done.name, version: done.version, absolutePath: done.absolutePath };
+    const value = { success: true, name: done.name, version: done.version, absolutePath: done.absolutePath } satisfies InstallResult;
     reply.resolve(value);
     await expect(result).resolves.toEqual(value);
     push(done);
@@ -43,7 +43,7 @@ describe('Desktop SkillHub install terminal progress', () => {
     const result = start();
     push(failed);
     expect(send).not.toHaveBeenCalled();
-    const value = { success: false, errorCode: failed.errorCode, message: failed.message };
+    const value = { success: false, errorCode: failed.errorCode, message: failed.message } satisfies InstallResult;
     reply.resolve(value);
     await expect(result).resolves.toEqual(value);
     expect(send.mock.calls).toEqual([[channel, failed]]);
