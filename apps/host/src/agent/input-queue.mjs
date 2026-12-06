@@ -1382,7 +1382,7 @@ export function createInputQueue(deps) {
       },
       stop,
       stopCompanion: (id, assertAuthority) => stop(id, { keepQueue: false }, undefined, assertAuthority),
-      async resume(id) {
+      async resume(id, options) {
         if (stateFor(id).closed) return api.projection(id);
         return command(id, async (state, admission) => {
           refuseWhileHeld();
@@ -1393,7 +1393,7 @@ export function createInputQueue(deps) {
           if (state.admission !== admission) throw new Error('input cancelled before acceptance');
           state.persistenceError = null;
           coordinator.resume(id);
-          unpause(id);
+          if (options?.resumeExecution !== false) unpause(id);
           return api.projection(id);
         });
       },

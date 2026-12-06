@@ -2,7 +2,7 @@ import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
 import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './githubStarPrompt';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
-import { isHiddenPendingQueueClientId, isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
+import { isExecutionPausedLocks, isHiddenPendingQueueClientId, isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { applySessionRebalancePreferencePatch } from '@/features/provider-group/sessionRebalanceCache';
 import { hasUnpausedQueuedInput } from '@/features/cc-agent/lib/queuedInputStatus';
 import { isVoiceCallTaskMessage } from '../../shared/voiceConversation';
@@ -16634,7 +16634,7 @@ function resumeQueue(sessionId: string): void {
   }
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
   runAgentDispatchProjectionOperation(sessionId, (input) =>
-    boundaryOpts ? input.resume(sessionId, boundaryOpts) : input.resume(sessionId),
+    input.resume(sessionId, { ...boundaryOpts, resumeExecution: true }),
   )
     .then(({ projection }) => {
       if (
@@ -19686,8 +19686,9 @@ async function followUpExpiredAskUser(
       ...getRemoteInputClearBoundaryOpts(sessionId),
     });
     if (!current()) return false;
-    if (projection.queuePaused && (latestState.turnStoppedByUser || latestState.queuePaused)) {
-      projection = await operation.api.input.resume(sessionId, getRemoteInputClearBoundaryOpts(sessionId));
+    if (projection.queuePaused && (latestState.turnStoppedByUser || latestState.queuePaused)
+        && !isExecutionPausedLocks(projection.queueInteractionLocks)) {
+      projection = await operation.api.input.resume(sessionId, { ...getRemoteInputClearBoundaryOpts(sessionId), resumeExecution: false });
     }
     if (!current()) return false;
     applyInputProjectionOperationResponse(sessionId, operation, projection);
@@ -19804,8 +19805,9 @@ async function sendProtectedQuestionSupplement(
       sendAtMs: Date.now(), ...getRemoteInputClearBoundaryOpts(sessionId),
     });
     if (!current()) return;
-    if (projection.queuePaused && (state.turnStoppedByUser || state.queuePaused)) {
-      projection = await operation.api.input.resume(sessionId, getRemoteInputClearBoundaryOpts(sessionId));
+    if (projection.queuePaused && (state.turnStoppedByUser || state.queuePaused)
+        && !isExecutionPausedLocks(projection.queueInteractionLocks)) {
+      projection = await operation.api.input.resume(sessionId, { ...getRemoteInputClearBoundaryOpts(sessionId), resumeExecution: false });
     }
     if (!current()) return;
     applyInputProjectionOperationResponse(sessionId, operation, projection);

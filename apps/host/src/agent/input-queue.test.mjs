@@ -232,6 +232,9 @@ test('an input written while the task is paused keeps the user pause', async t =
   session.emit({ type: 'done', data: {} });
   await settleUntil(() => !h.queue.projection(id).turnInProgress, 'the paused turn settled');
   assert.deepEqual(session.sent, ['long job'], 'the paused queue is not auto-dispatched when the turn ends');
+  await h.queue.resume(id, { resumeExecution: false });
+  assert.equal(coordinator.isExecutionPaused(id), true, 'a supplemental answer may only resume the queue');
+  assert.deepEqual(session.sent, ['long job']);
   // The explicit Resume still delivers the retained input, exactly once. Wait for
   // the send event rather than a poll budget: a send checks the working directory on disk.
   const delivered = new Promise((resolve, reject) => {

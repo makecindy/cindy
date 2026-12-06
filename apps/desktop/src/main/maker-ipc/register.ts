@@ -27065,7 +27065,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const sid = requireSessionId(sessionId);
     await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
     await inputCoordinator.ensureQueueRestored(sid);
-    if (!getDeviceLinkInvokeContext()?.sharedTask && inputCoordinator.isExecutionPaused(sid)) {
+    const resumeExecution = opts && typeof opts === 'object' && 'resumeExecution' in opts && opts.resumeExecution === true;
+    if (resumeExecution && !getDeviceLinkInvokeContext()?.sharedTask && inputCoordinator.isExecutionPaused(sid)) {
       applySessionExecutionPause(sid, false, {
         coordinator: inputCoordinator,
         interactions: sessionExecutionInteractions,

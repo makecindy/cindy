@@ -18,7 +18,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
 import { saveAgentInputQueueSnapshot, awaitAgentInputQueueSnapshotPersistence, readInputDeliveryReceipts, loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotCounts, saveCancelledInputDelivery } from '../../localDb/agentInputQueueSnapshots.js';
-import { createInputEnqueueHarness, createInputRetryHarness, createInputStopHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
+import { createInputEnqueueHarness, createInputResumeHarness, createInputRetryHarness, createInputStopHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
 import { applySessionExecutionPause, runSessionExecutionAction } from '../sessionExecutionActions.js';
 import { createSharedPermission } from '../sharedPermission.js';
 import type { AgentSessionHandle, InteractionDecision, SessionSendOptions } from '@cindy/maker-core';
@@ -1746,6 +1746,25 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
     expect(h.sendToAgent.mock.calls[0]?.[1]).toMatchObject({ content: 'first' });
+  });
+
+  it('requires explicit owner intent to clear execution-pause through queue resume IPC', async () => {
+    const h = createHarness();
+    const sid = 'queue-resume-owner-intent';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.setExecutionPaused(sid, true);
+    h.coordinator.enqueue(sid, makeItem('queued-1', 'queued'));
+    const resume = createInputResumeHarness(h.coordinator);
+
+    expect((await resume(sid, { resumeExecution: false })).queueInteractionLocks).toContain('execution-pause');
+    expect((await resume(sid)).queueInteractionLocks).toContain('execution-pause');
+    const sharedResume = createInputResumeHarness(h.coordinator, true);
+    expect((await sharedResume(sid, { resumeExecution: true })).queueInteractionLocks).toContain('execution-pause');
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+
+    expect((await resume(sid, { resumeExecution: true })).queueInteractionLocks).not.toContain('execution-pause');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
   });
 
   // Unit: getQueuePausedIfRestored must reflect execution-pause like isQueuePaused,

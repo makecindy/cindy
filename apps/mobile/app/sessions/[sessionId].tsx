@@ -567,6 +567,7 @@ import {
 } from '@/session/composerAttachmentInbox';
 import {
   isHiddenPendingQueueClientId,
+  isExecutionPausedLocks,
   isQueueEffectivelyPaused,
   mapVisibleQueueTargetIndex,
 } from '@cindy/maker-shared/queue';
@@ -8971,7 +8972,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const dismissTransientNotice = useCallback(() => setTransientNotice(null), []);
 
   const resumeQueue = () => {
-    void runQueueAction(() => maker.input.resume(sessionId));
+    void runQueueAction(() => maker.input.resume(sessionId, { resumeExecution: true }));
   };
 
   const steerQueueItem = useCallback((item: QueuedRemoteMessage) => {
@@ -9647,8 +9648,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         : false;
       if (!steered) {
         let projection = await maker.input.enqueue(sessionId, queued, { sendAtMs: Date.now() });
-        if (projection.queuePaused && inputProjection.queuePaused) {
-          projection = await maker.input.resume(sessionId);
+        if (projection.queuePaused && inputProjection.queuePaused && !isExecutionPausedLocks(projection.queueInteractionLocks)) {
+          projection = await maker.input.resume(sessionId, { resumeExecution: false });
         }
         remoteSessionStore.setInputProjection(sessionId, projection);
       }
