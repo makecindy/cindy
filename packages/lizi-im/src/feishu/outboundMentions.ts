@@ -41,12 +41,14 @@ function markdownSyntax(text: string, format: 'text' | 'markdown') {
       hiddenMarkdown.set(start, end);
     }
     if (!plain && node.type === 'inlineCode') {
-      // The card strips backticks. Consult the visible code when checking an
-      // adjacent name, but never replace a name inside the protected span.
+      // The card strips backticks, so addresses can continue across the code
+      // boundary. The full code span below still protects names inside it.
       let contentStart = start;
       while (text[contentStart] === '`') contentStart++;
+      const contentEnd = end - (contentStart - start);
+      textSpans.push({ start: contentStart, end: contentEnd });
       hiddenMarkdown.set(start, contentStart);
-      hiddenMarkdown.set(end - (contentStart - start), end);
+      hiddenMarkdown.set(contentEnd, end);
     }
     if (node.type === 'code' || node.type === 'inlineCode' || node.type === 'definition'
       || node.type === 'image' || node.type === 'imageReference') {

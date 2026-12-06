@@ -408,6 +408,19 @@ describe('feishu outbound lane routing', () => {
     expect(JSON.parse(data.content).body.elements[0].content).toBe(uris + '&#32;<at id="ou_a"></at>');
   });
 
+  // #14337: stripping code delimiters can join a URL prefix to a name in the following text.
+  it.each(['reply', 'finalize'])('protects addresses continued across inline code on %s', async route => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+    const input = '`https://example.test`/(@Alex) / ``mailto``:team@example.test?subject=(@Alex) / `@Alex` / @Alex';
+    if (route === 'reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
+    else await (await start('g/oc_here')).finalize(input);
+    const sdk = route === 'reply' ? larkMocks.reply : larkMocks.patch;
+    const data = sdk.mock.lastCall![0].data as { content: string };
+    expect(JSON.parse(data.content).body.elements[0].content).toBe(
+      'https://example.test/(@Alex) / mailto:team@example.test?subject=(@Alex) / @Alex / <at id="ou_a"></at>',
+    );
+  });
+
   // #14337: punctuation in a dot-atom can look like a mention delimiter.
   it.each(['send', 'text reply', 'markdown reply', 'finalize'])('preserves unquoted mailboxes on %s', async route => {
     larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex.dev' }], has_more: false } });
