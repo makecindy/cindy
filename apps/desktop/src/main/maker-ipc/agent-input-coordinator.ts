@@ -3227,7 +3227,7 @@ export class AgentInputCoordinator {
             sessionId,
             abortBoundaryGeneration,
           });
-          if (current.abortBoundaryToken === null) {
+          if (current.abortBoundaryToken === null && current.activeTurn !== null) {
             this.scheduleDrain(sessionId, 'superseded-abort-completion');
           }
           return;
