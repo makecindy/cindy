@@ -151,9 +151,9 @@ export function ProviderAccountUsageModule({
         {qianfan && <div className="flex flex-wrap items-center gap-2 px-4 pb-2">
           {snapshot && <p className="w-full text-xs text-muted-foreground">{t('providerAccountUsage.qianfan.note')}</p>}
           {snapshot?.kind !== 'qianfan-personal-quota' &&
-            <Button variant="secondary" tone="quiet" size="sm" disabled={qianfanBusy} onClick={() => void setQianfanConnection('connect')}>{t('providerAccountUsage.qianfan.connect')}</Button>}
+            <Button data-settings-search-action="Open the Baidu Qianfan authorization window to read personal plan quota" variant="secondary" tone="quiet" size="sm" disabled={qianfanBusy} onClick={() => void setQianfanConnection('connect')}>{t('providerAccountUsage.qianfan.connect')}</Button>}
           {(snapshot?.kind === 'qianfan-personal-quota' || (usage.result?.status === 'unavailable' && usage.result.error !== 'no-credentials')) &&
-            <Button variant="secondary" tone="quiet" size="sm" disabled={qianfanBusy} onClick={() => void setQianfanConnection('disconnect')}>{t('providerAccountUsage.qianfan.disconnect')}</Button>}
+            <Button data-settings-search-action="Disconnect the Baidu Qianfan personal plan quota session" variant="secondary" tone="quiet" size="sm" disabled={qianfanBusy} onClick={() => void setQianfanConnection('disconnect')}>{t('providerAccountUsage.qianfan.disconnect')}</Button>}
         </div>}
         {bailian && <div className="flex flex-wrap items-center gap-2 px-4 pb-2">
           <p className="w-full text-xs text-muted-foreground">{t('providerAccountUsage.bailian.note')}</p>
