@@ -61,7 +61,10 @@ export function createOfficialCardRequests() {
             log.warn('Official Feishu card request failed', {
               op: req.op, errorCode, operationSuffix: req.operationId.slice(-8),
             });
-            reject(refused ? new CardUpdateRefused(error) : new Error(error));
+            // Ordinary hook calls expose a generic rejection code. Preserve uncertainty for the tool's reply.
+            const unknown = serverCode === 'OUTCOME_UNKNOWN' || serverCode === 'CARD_SEND_UNKNOWN' ||
+              serverCode === 'CARD_DELIVERY_UNKNOWN' || serverCode === 'CARD_UNAVAILABLE';
+            reject(refused ? new CardUpdateRefused(error) : new Error(error, unknown ? { cause: 'CARD_DELIVERY_UNKNOWN' } : undefined));
           } else resolve();
         };
         const timer = setTimeout(() => finish('CARD_DELIVERY_UNKNOWN'), 15000);

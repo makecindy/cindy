@@ -42,7 +42,7 @@ function cardErrorMessage(code: string, op: FeishuCardToolInput['op']) {
       notice = '你的飞书机器人还没开通“创建与更新卡片”权限，请在飞书开发者后台开通，如有提示再发布新版本。';
       break;
     default:
-      if (code === 'CARD_DELIVERY_UNKNOWN') return op === 'create'
+      if (code === 'CARD_DELIVERY_UNKNOWN' || code === 'CARD_SEND_UNKNOWN' || code === 'OUTCOME_UNKNOWN') return op === 'create'
         ? '卡片可能已经发出，请勿重发，用文字继续回复。'
         : '卡片可能已经更新，请勿重试，用文字补充最新结果。';
       if (op !== 'create') return '请用文字补充最新结果，不要重试这次卡片操作。';
@@ -59,7 +59,8 @@ export function registerFeishuCardTool(server: McpServer, run: (v: FeishuCardToo
     try { return { content: [{ type: 'text', text: JSON.stringify({ ok: true, data: await run(args) }) }] }; }
     catch (err) {
       const code = err instanceof Error && (/^FEISHU_\d{1,12}$/.test(err.message) || /^[A-Z_]+$/.test(err.message)) ? err.message : 'CARD_DELIVERY_UNKNOWN';
-      return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: code, message: cardErrorMessage(code, args.op) }) }] };
+      const guidanceCode = err instanceof Error && err.cause === 'CARD_DELIVERY_UNKNOWN' ? 'CARD_DELIVERY_UNKNOWN' : code;
+      return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: code, message: cardErrorMessage(guidanceCode, args.op) }) }] };
     }
   });
 }

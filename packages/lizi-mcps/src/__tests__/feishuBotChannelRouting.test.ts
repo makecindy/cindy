@@ -196,8 +196,10 @@ it('returns the appropriate next step for failed card operations', async () => {
     const textUpdate = '请用文字补充最新结果，不要重试这次卡片操作。';
     for (const [op, errorCode, message] of [
       ['create', 'CARD_OPERATION_REJECTED', textReply], ['create', 'CARD_CONNECTION_UNAVAILABLE', textReply],
-      ['create', 'INVALID_CARD', textReply], ['create', 'CARD_UNSUPPORTED', textReply],
+      ['create', 'FEISHU_300301', textReply], ['create', 'INVALID_CARD', textReply], ['create', 'CARD_UNSUPPORTED', textReply],
       ['create', 'CARD_DELIVERY_UNKNOWN', '卡片可能已经发出，请勿重发，用文字继续回复。'],
+      ['create', 'OUTCOME_UNKNOWN', '卡片可能已经发出，请勿重发，用文字继续回复。'],
+      ['create', 'CARD_SEND_UNKNOWN', '卡片可能已经发出，请勿重发，用文字继续回复。'],
       ['update', 'STALE_CARD_REVISION', textUpdate], ['stream', 'CARD_DELIVERY_UNKNOWN', '卡片可能已经更新，请勿重试，用文字补充最新结果。'],
       ['close', 'CARD_SCOPE_UNAVAILABLE', textUpdate],
     ] as const) {
@@ -206,5 +208,11 @@ it('returns the appropriate next step for failed card operations', async () => {
       expect(result.isError).toBe(true);
       expect(JSON.parse((result.content as { text: string }[])[0]!.text)).toEqual({ ok: false, errorCode, message });
     }
+    // Official ordinary requests preserve the public rejection code even for an uncertain result.
+    interactiveCard.mockRejectedValueOnce(new Error('CARD_OPERATION_REJECTED', { cause: 'CARD_DELIVERY_UNKNOWN' }));
+    const uncertain = await client.callTool({ name: 'interactive_card', arguments: { op: 'create', operationId: 'operation' } });
+    expect(JSON.parse((uncertain.content as { text: string }[])[0]!.text)).toEqual({
+      ok: false, errorCode: 'CARD_OPERATION_REJECTED', message: '卡片可能已经发出，请勿重发，用文字继续回复。',
+    });
   } finally { await cleanup(); }
 });
