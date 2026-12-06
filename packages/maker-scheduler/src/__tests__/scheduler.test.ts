@@ -13680,4 +13680,114 @@ describe('resident lifecycle (持续运行)', () => {
     expect(internals.started).toBe(false);
     expect(internals.activeSchedules.has(s.id)).toBe(false);
   });
+
+  // r31 结构性收口一：停机准入否定。判据在 ensure 的唯一入口取一次——
+  // 只要 stopRequested 已置位，任何续体都拉不起新的执行体，因此 stop() 无需
+  // 在最终 await 之后再扫一遍归属表。tier: unit。
+  it('r31 守卫一：停机排空期间落库的续体不许再拉起执行体', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let releaseEntered!: () => void;
+    const releaseEnteredPromise = new Promise<void>((resolve) => {
+      releaseEntered = resolve;
+    });
+    let finishRelease!: () => void;
+    const releaseGate = new Promise<void>((resolve) => {
+      finishRelease = resolve;
+    });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+      },
+      releaseResidentExecutor: async (input) => {
+        // 只让第二个自动化的放掉卡住：停机因此停在排空阶段——代次尚未递增，
+        // 这正是「只看代次就会漏」的窗口。
+        if (input.schedule.id === blockerId) {
+          releaseEntered();
+          await releaseGate;
+        }
+      },
+      runnerImpl: async () => ({ sessionId: 'sess-r31' }),
+    });
+    let blockerId = '';
+    await h.scheduler.start();
+    const target = await h.scheduler.create(residentInput);
+    const blocker = await h.scheduler.create({
+      ...residentInput,
+      scriptConfig: { command: 'node other.js', capabilities: [] },
+    });
+    blockerId = blocker.id;
+    ensureCalls = 0;
+    const realUpdate = h.storage.update.bind(h.storage);
+    let stopping: Promise<void> | null = null;
+    let triggered = false;
+    const updateSpy = vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch) => {
+      const row = await realUpdate(id, patch);
+      if (!triggered) {
+        triggered = true;
+        stopping = h.scheduler.stop();
+        // 等停机真的进入排空（此时 lifecycleGeneration 仍是旧代）。
+        await releaseEnteredPromise;
+      }
+      return row;
+    });
+    const updating = h.scheduler.update(target.id, {
+      scriptConfig: { command: 'node watch2.js', capabilities: [] },
+    });
+    await yieldUntil(() => ensureCalls > 0, 100);
+    updateSpy.mockRestore();
+    // 停机排空期间到达的拉起必须被拒：不能有第二个执行体。
+    expect(ensureCalls).toBe(0);
+    finishRelease();
+    await Promise.all([updating, stopping ?? Promise.resolve()]);
+  });
+
+  // r31 结构性收口二：过期收口与复活串行化。收口占住该 schedule 的临界区
+  // 直到放掉钩子落定，复活（延长有效期并拉起替代者）只能排在它之后，不可能
+  // 在旧放掉还没结束时造出接任者再被旧放掉停掉。tier: unit。
+  it('r31 守卫二：到期收口占住临界区直到放掉落定，复活被排在其后', async () => {
+    const clock = new FakeClock();
+    const order: string[] = [];
+    let releaseEntered!: () => void;
+    const releaseEnteredPromise = new Promise<void>((resolve) => {
+      releaseEntered = resolve;
+    });
+    let finishRelease!: () => void;
+    const releaseGate = new Promise<void>((resolve) => {
+      finishRelease = resolve;
+    });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        order.push('ensure');
+      },
+      releaseResidentExecutor: async () => {
+        order.push('release-start');
+        releaseEntered();
+        await releaseGate;
+        order.push('release-end');
+      },
+      runnerImpl: async () => ({ sessionId: 'sess-r31' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create({
+      ...residentInput,
+      recurring: true,
+      expireAt: clock.now() + 10_000,
+    });
+    order.length = 0;
+    await tickOnce(h, clock);
+    await releaseEnteredPromise;
+    // 旧放掉还挂在钩子上：用户此时把期限接上。
+    const updating = h.scheduler.update(s.id, { expireAt: clock.now() + 3_600_000 });
+    await yieldUntil(() => order.includes('ensure'), 40);
+    expect(order).not.toContain('ensure');
+    finishRelease();
+    await updating;
+    await yieldUntil(() => order.includes('ensure'), 200);
+    expect(order).toContain('ensure');
+    // 替代者只能在旧放掉落定之后才被拉起。
+    expect(order.indexOf('ensure')).toBeGreaterThan(order.indexOf('release-end'));
+  });
 });

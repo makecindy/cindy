@@ -1162,6 +1162,14 @@ export class Scheduler extends EventEmitter {
     if (!this.runner.ensureResidentExecutor) {
       throw new Error('Resident executor is not ready: runner does not implement ensureResidentExecutor');
     }
+    // 停机准入否定（review r31 Codex P2-A）：stop() 在第一个 await 之前就置位
+    // stopRequested，而 lifecycleGeneration 要等排空完才递增——只看代次的话，
+    // 卡在 storage.update() 里的 resume/update 续体可以在停机快照之后从这里
+    // 拉起执行体，停机漏掉这个新持有者。判据挂在唯一的拉起入口上，停机一旦
+    // 开始就不可能再有新执行体诞生，停机侧不需要复扫。
+    if (this.stopRequested) {
+      throw new Error('Resident executor ensure rejected: scheduler stop has begun');
+    }
     const config = resolveResidentConfig(schedule.residentConfig);
     const capMs = budgetMs ?? config.eventHardCapMs;
     // 控制器在本函数登记，fire/quiet 两路共用：暂停/删除/停机经
@@ -1322,7 +1330,10 @@ export class Scheduler extends EventEmitter {
     // 控制器登记/清理在 ensureResidentExecutorForFire 内（fire/quiet 共用）。
     return this.ensureResidentExecutorForFire(schedule, new AbortController().signal, options?.budgetMs)
       .catch((err) => {
-        this.logger?.warn?.('scheduler: resident executor ensure failed', {
+        // 停机拒绝是预期结果，不是故障：记 info，别在退出时为每条自动化刷 warn。
+        const rejectedByStop = this.stopRequested;
+        const level = rejectedByStop ? 'info' : 'warn';
+        this.logger?.[level]?.('scheduler: resident executor ensure failed', {
           scheduleId: schedule.id,
           error: err instanceof Error ? err.message : String(err),
         });
@@ -1356,13 +1367,21 @@ export class Scheduler extends EventEmitter {
     // 豁免结算中的 run 自己：结算路径里它的 attempt 尚未由外层 finally 注销，
     // 不豁免会让每轮过期收口空等一个轮询周期（用尽放掉回归）。
     void this.abortInflightAndWait(row.id, settlingRunId ? new Set([settlingRunId]) : new Set()).then(() => {
-      // 等待上限内可能插进一次 resume（review r4 Greptile P1-B）：结算时刻
-      // 复检行身份，已按当前 active 配置回表（复活）就保住执行体不放掉。
-      // 注意只认非 expired 行：到期收口自身也会短暂带着已过期行在册，
-      // 只看成员关系会把正常过期误判成复活（用尽放掉回归）。
-      const current = this.activeSchedules.get(row.id);
-      if (current && current.status !== 'expired') return;
-      void this.releaseResidentExecutorQuiet(row);
+      // 复查与真正动钩子必须与用户态 CRUD 同序（review r31 Codex P2-B）：慢 release
+      // 与复活交错时，旧收口会关掉接任者——用户把期限接上、updateUnlocked 拉起
+      // 替代者，旧 release 随后又把替代者停掉，留下「active 却没有执行体」。
+      // 判据只在该 schedule 的临界区里取一次（单一判据点），排队的 CRUD 与本次
+      // 收口因此不可能交错。临界区不跨越 abortInflightAndWait：收口等 in-flight
+      // run 结算时空占着锁，会把 resume/runNow 挡在门外形成自锁（r29 回归形态）。
+      void this.serializeScheduleMutation(row.id, async () => {
+        // 等待上限内可能插进一次 resume（review r4 Greptile P1-B）：结算时刻复检
+        // 行身份，已按当前 active 配置回表（复活）就保住执行体不放掉。注意只认
+        // 非 expired 行：到期收口自身也会短暂带着已过期行在册，只看成员关系会把
+        // 正常过期误判成复活（用尽放掉回归）。
+        const current = this.activeSchedules.get(row.id);
+        if (current && current.status !== 'expired') return;
+        await this.releaseResidentExecutorQuiet(row);
+      });
     });
   }
 
