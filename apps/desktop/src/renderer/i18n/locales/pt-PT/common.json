@@ -3297,7 +3297,7 @@
         "taskExportDirectoryFailed": "Não foi possível atualizar a localização de exportação de sessões",
         "dialogueDirectoryOpen": "Abrir diretório",
         "dialogueDirectoryChoose": "Alterar diretório",
-        "dialogueDirectoryReset": "Restaurar localização predefinida",
+        "dialogueDirectoryReset": "Repor local predefinido",
         "dialogueDirectoryFailed": "Não foi possível atualizar o espaço de trabalho da conversa. Verifique se a pasta selecionada permite escrita e tente novamente.",
         "dialogueDirectoryDefault": "Predefinido",
         "dialogueDirectoryFullPath": "Caminho completo",
@@ -3957,7 +3957,7 @@
       }
     },
     "sessionImport": {
-      "title": "Importar sessões",
+      "title": "Importação de sessões",
       "description": "Traga sessões de outras ferramentas de programação com IA para o Cindy e continue a trabalhar. O Cindy apenas lê os originais e nunca os altera.",
       "rescan": "Procurar novamente",
       "allSources": "Todas as origens",
@@ -4785,7 +4785,7 @@
           "heading": "Modelos que já não são disponibilizados",
           "intro": "Ao atualizar {{provider}}, o serviço não devolveu estes modelos. Selecione os que pretende remover. Os motores que ainda os listam não são afetados.",
           "suspicious": "Faltam muito mais modelos do que o habitual. O serviço pode ter devolvido uma lista incompleta. Atualize novamente mais tarde para confirmar ou selecione apenas os modelos que sabe que foram retirados.",
-          "selectAll": "Selecionar todos",
+          "selectAll": "Selecionar tudo",
           "selected": "{{count}} de {{total}} selecionados",
           "consequence": "Os modelos removidos deixam de aparecer na seleção de modelos e serão apresentados como indisponíveis onde forem utilizados. Se o serviço voltar a disponibilizá-los, atualize para os adicionar novamente.",
           "confirm": "Remover modelos ({{count}})",
@@ -7568,7 +7568,7 @@
             "error": {
               "load": "Não foi possível carregar o comportamento do Telegram. Verifique a ligação e tente novamente.",
               "save": "O comportamento do Telegram não foi guardado. Foram restauradas as últimas definições confirmadas.",
-              "retry": "Tentar carregar novamente"
+              "retry": "Recarregar"
             }
           },
           "groups": {
@@ -7578,7 +7578,7 @@
             "error": {
               "load": "Não foi possível carregar os grupos do Telegram. Verifique a ligação e tente novamente.",
               "save": "O modo do grupo não foi guardado. Foi restaurado o último modo confirmado.",
-              "retry": "Tentar carregar novamente"
+              "retry": "Recarregar"
             },
             "mode": {
               "mention": "Apenas @",
@@ -7804,7 +7804,7 @@
           "legacyEncryptionHint": "O caminho via relay da ligação anterior não tem encriptação ponto a ponto.",
           "routePreference": "Escolha de rota",
           "routeAuto": "Auto",
-          "routeDirect": "Direta",
+          "routeDirect": "Direto",
           "routeRelay": "Retransmissão",
           "routeUnavailable": "Indisponível",
           "routeMeasuring": "A medir…",
@@ -9664,7 +9664,7 @@
         "filtersAria": "Filtrar plugins por origem",
         "origin": {
           "public": "Públicos",
-          "organization": "Da equipa",
+          "organization": "Partilhados pela equipa",
           "local": "Locais",
           "custom": "Personalizados"
         },
@@ -9980,7 +9980,7 @@
         "noPermissions": "Este plugin não declara permissões adicionais.",
         "addedTitle": "Permissões novas ou alteradas:",
         "removedTitle": "Deixaram de ser necessárias:",
-        "addedBadge": "Nova",
+        "addedBadge": "Novo",
         "unchangedCount": "Permissões inalteradas: {{count}}",
         "oauthClientChanged": "Esta atualização altera o cliente OAuth. As contas ligadas que utilizam a autorização integrada do plugin expirarão após a atualização e terão de ser ligadas novamente.",
         "originMarket": "Do mercado de plugins de {{appName}}",
@@ -12228,7 +12228,7 @@
         "syncedAt": "Dados de {{time}}",
         "offline": "Offline",
         "remoteDisabled": "Controlo remoto não permitido",
-        "unsupported": "Requer uma atualização do Cindy",
+        "unsupported": "Requer atualização do Cindy",
         "error": "Não foi possível ler",
         "noData": "Ainda sem dados"
       },
@@ -13234,7 +13234,7 @@
       "title": "Está a usar a versão para Intel",
       "description": "Este Mac tem Apple silicon, e a versão para Intel fica muito mais lenta por funcionar com tradução. Instale a versão para Apple silicon; os seus dados são mantidos.",
       "dismiss": "Ocultar por agora",
-      "download": "Transferir"
+      "download": "Descarregar"
     },
     "horizontalTabbarAria": "Seletor da vista principal",
     "tabs": {
@@ -14161,7 +14161,7 @@
         "untitled": "Tarefa sem título",
         "askedBy": "Pedida por {{requester}}",
         "pr": "PR #{{number}}",
-        "open": "Abrir a tarefa “{{title}}”",
+        "open": "Abrir a tarefa «{{title}}»",
         "live": {
           "running": "Em curso",
           "waiting": "À espera de resposta",
@@ -20595,7 +20595,7 @@
     "sessionHeader": {
       "untitled": "Sessão sem título",
       "moreActions": "Mais ações",
-      "agentDevice": "O Agent é executado em {{device}}",
+      "agentDevice": "Agent é executado em {{device}}",
       "agentDeviceOffline": "O Agent é executado em {{device}}, que está offline — continuará quando esse computador voltar a estar online",
       "orcaRemoteLead": "Colaboração a partir de {{device}}",
       "orcaRemoteLeadReleased": "Colaboração terminada · a partir de {{device}}",
@@ -21258,7 +21258,7 @@
       "filterStatusHeading": "Estado",
       "status": {
         "all": "Todas",
-        "active": "Ativo",
+        "active": "Ativas",
         "paused": "Em pausa"
       },
       "section": {
@@ -23037,7 +23037,7 @@
         "message": "Escolha uma categoria antes de publicar no Mercado"
       },
       "NAME_TAKEN": {
-        "title": "Nome em utilização",
+        "title": "Nome já utilizado",
         "message": "Este nome já é utilizado por outro autor. Altere o nome e volte a publicar."
       },
       "INVALID_DEPT": {
@@ -23655,7 +23655,7 @@
       "labelPlaceholder": "Etiqueta do Worker (deixar em branco para manter)",
       "labelInvalid": "A etiqueta só pode conter letras, números, hífenes e sublinhados",
       "duplicateLabel": "A etiqueta {{label}} já é usada por outro Worker nesta equipa",
-      "saveFailed": "Falha ao guardar. Tente novamente.",
+      "saveFailed": "Não foi possível guardar. Tente novamente.",
       "labelLocked": "A etiqueta deste Worker é referenciada por um plano de equipa de plugin ativo e não pode ser alterada até o plano terminar. Altere o nome da função ou liberte primeiro o Worker."
     }
   },
