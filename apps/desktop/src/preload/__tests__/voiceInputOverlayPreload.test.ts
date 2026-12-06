@@ -47,9 +47,6 @@ describe('voiceInputOverlayPreload', () => {
       return null;
     });
     mocks.invoke.mockImplementation(async (channel: string) => {
-      if (channel === 'local-themes:list') {
-        return { success: true, themes: [{ id: 'custom-local', name: 'Custom', type: 'dark', colors: {} }], diagnostics: [] };
-      }
       if (channel === 'voice-input:get-system-permissions') {
         return {
           microphone: { ok: true, status: 'granted' },
@@ -76,6 +73,11 @@ describe('voiceInputOverlayPreload', () => {
 
   it('exposes narrow voice overlay API without extra sync IPCs and replays hidden state', async () => {
     try {
+      const invoke = mocks.invoke.getMockImplementation()!;
+      const initialThemes = Promise.withResolvers();
+      mocks.invoke.mockImplementation((channel: string, ...args: unknown[]) =>
+        channel === 'local-themes:list' ? initialThemes.promise : invoke(channel, ...args),
+      );
       await import('../voiceInputOverlayPreload');
       await vi.waitFor(() => {
         expect(mocks.invoke).toHaveBeenCalledWith('local-themes:list');
@@ -88,7 +90,16 @@ describe('voiceInputOverlayPreload', () => {
       expect(api.preferredSystemLocale).toBe('zh-CN');
       expect(api.authHasPersistedSessionHintSync()).toBe(true);
       expect(api.voiceInput.supportsGlobalShortcut).toBe(true);
-      expect(api.localThemes.listSync().themes).toHaveLength(1);
+      expect(api.localThemes.listSync().themes).toHaveLength(0);
+      const theme = { id: 'custom-local', name: 'Custom', type: 'dark', colors: {} };
+      const payload = { success: true, themes: [theme], diagnostics: [] };
+      const themesChanged = vi.fn();
+      const stopThemes = api.localThemes.onChanged(themesChanged);
+      initialThemes.resolve(payload);
+      await api.localThemes.whenReady();
+      expect(api.localThemes.listSync().themes).toEqual([theme]);
+      expect(themesChanged).toHaveBeenCalledExactlyOnceWith(payload);
+      stopThemes();
       expect(api.voiceInput.getSystemPermissionsCached().accessibility).toEqual({
         ok: true,
         status: 'granted',

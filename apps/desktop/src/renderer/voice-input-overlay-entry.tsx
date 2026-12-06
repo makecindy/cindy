@@ -15,7 +15,7 @@ import './themes/colors';
 import './styles/globals.css';
 
 import { LocaleProvider } from './hooks/useLocale';
-import { getInitialThemeVariant, ThemeProvider } from './hooks/useTheme';
+import { getInitialThemeVariant, needsSavedLocalThemes, ThemeProvider } from './hooks/useTheme';
 import { applyFontSettings, getInitialFontSettings } from './hooks/useFontSettings';
 import { ConfirmDialogProvider } from './components/ui/confirm-dialog-provider';
 import { installHiddenAnimationGate } from './lib/hiddenAnimationGate';
@@ -47,10 +47,6 @@ import.meta.hot?.dispose(() => {
   disposeHiddenAnimationGate();
 });
 
-bootstrapLocalThemesSync();
-presentTheme(getInitialThemeVariant().theme, false);
-applyFontSettings(getInitialFontSettings());
-
 const rootElement = document.getElementById('root');
 if (!rootElement) {
   throw new Error('Missing #root element');
@@ -58,6 +54,11 @@ if (!rootElement) {
 const root = createRoot(rootElement);
 
 void (async () => {
+  if (needsSavedLocalThemes()) await window.electronAPI.localThemes.whenReady?.();
+  bootstrapLocalThemesSync();
+  presentTheme(getInitialThemeVariant().theme, false);
+  applyFontSettings(getInitialFontSettings());
+
   const disposeAppearancePresenter = installAppearancePresenter(applyFontSettings, true);
   import.meta.hot?.dispose(disposeAppearancePresenter);
 

@@ -85,16 +85,16 @@ const updateLocalThemesSnapshot = (payload: LocalThemesResult): void => {
     listener(payload);
   }
 };
-onPayload<LocalThemesResult>('local-themes:changed', updateLocalThemesSnapshot);
-void (ipcRenderer.invoke('local-themes:list') as Promise<LocalThemesResult>)
+let receivedLocalThemesBroadcast = false;
+onPayload<LocalThemesResult>('local-themes:changed', (payload) => {
+  if (!payload.success) return;
+  receivedLocalThemesBroadcast = true;
+  updateLocalThemesSnapshot(payload);
+});
+const localThemesReady = (ipcRenderer.invoke('local-themes:list') as Promise<LocalThemesResult>)
   .then((payload) => {
-    if (payload && typeof payload === 'object') {
-      localThemesSnapshot = payload;
-      if (payload.success && payload.themes.length > 0) {
-        for (const listener of localThemeListeners) {
-          listener(payload);
-        }
-      }
+    if (payload?.success && !receivedLocalThemesBroadcast) {
+      updateLocalThemesSnapshot(payload);
     }
   })
   .catch(() => undefined);
@@ -177,6 +177,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   localThemes: {
     list: (): Promise<LocalThemesResult> => ipcRenderer.invoke('local-themes:list'),
     listSync: (): LocalThemesResult => localThemesSnapshot,
+    whenReady: (): Promise<void> => localThemesReady,
     onChanged: (cb: (payload: LocalThemesResult) => void): (() => void) => {
       localThemeListeners.add(cb);
       return () => {

@@ -60,6 +60,17 @@ export function getStoredTheme(): Theme {
   return 'system';
 }
 
+export function needsSavedLocalThemes(): boolean {
+  try {
+    const family = localStorage.getItem(FAMILY_KEY);
+    if (family) return !tryGetFamily(family);
+    const legacy = localStorage.getItem(LEGACY_DARK_ID_KEY) || localStorage.getItem(LEGACY_LIGHT_ID_KEY);
+    return Boolean(legacy && !findFamilyByThemeId(legacy));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 从老的 theme.lightId / theme.darkId 推断 family id。优先级: dark 旧值
  * 的家族 → light 旧值的家族 → null (调用方落到 DEFAULT_FAMILY_ID)。
@@ -82,7 +93,12 @@ function migrateLegacyThemeIds(): string | null {
 export function getStoredFamilyId(): string {
   try {
     const stored = localStorage.getItem(FAMILY_KEY);
-    if (stored && tryGetFamily(stored)) return stored;
+    if (stored) {
+      if (tryGetFamily(stored)) return stored;
+      // A saved family can be temporarily unavailable. Present a fallback
+      // without migrating the stored selection to a legacy ID.
+      return migrateLegacyThemeIds() ?? DEFAULT_FAMILY_ID;
+    }
   } catch {
     // localStorage may be unavailable
   }
@@ -301,6 +317,8 @@ export function ThemeProvider({
       const fallback = DEFAULT_FAMILY_ID;
       setFamilyIdState(fallback);
       try { localStorage.setItem(FAMILY_KEY, fallback); } catch { /* ok */ }
+    } else if (rawFamily) {
+      setFamilyIdState(rawFamily);
     }
     bumpLocalThemeRev();
     applyThemeClass(getStoredTheme(), true);
