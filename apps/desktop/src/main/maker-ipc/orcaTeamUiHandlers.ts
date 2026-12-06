@@ -34,6 +34,12 @@ interface OrcaTeamUiDeps {
   linkBotToCollabSession?(botId: string, sessionId: string): Promise<boolean>;
   unlinkBotCollabSession?(sessionId: string): Promise<void>;
   recordBotCreatedTask?(sourceSessionId: string, createdSessionId: string): Promise<void>;
+  recordBotCollabLead?(leadBotId: string, leadSessionId: string): Promise<void>;
+  notifyBotStartedCollab?(params: {
+    botId: string;
+    leadSessionId: string;
+    sourceSessionId?: string;
+  }): Promise<void>;
   prepareCompanionCollabContext?(params: {
     leadSessionId: string;
     leadBotId: string;
@@ -164,8 +170,17 @@ export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: O
         }
         throw err;
       }
-      if (sourceSessionId) {
+      if (leadBotId && deps.recordBotCollabLead) {
+        void deps.recordBotCollabLead(leadBotId, leadSessionId).catch(() => undefined);
+      } else if (sourceSessionId) {
         void deps.recordBotCreatedTask?.(sourceSessionId, leadSessionId).catch(() => undefined);
+      }
+      if (leadBotId && deps.notifyBotStartedCollab) {
+        void deps.notifyBotStartedCollab({
+          botId: leadBotId,
+          leadSessionId,
+          sourceSessionId,
+        }).catch(() => undefined);
       }
       await project.remember();
       return result;

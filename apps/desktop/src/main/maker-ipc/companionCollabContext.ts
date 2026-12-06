@@ -154,3 +154,49 @@ export function buildCompanionWorkerSourceContext(params: {
     params.excerpt,
   ].join('\n');
 }
+
+/**
+ * Formats the clickable entry message posted into a participating companion's canonical chat
+ * when it starts (Lead) or is invited to (Worker) a collaboration task.
+ * Uses Cindy's native `[title](cindy://session/<id>)` deep-link chip syntax.
+ */
+export function formatCompanionCollabEntryMessage(params: {
+  role: 'lead' | 'worker';
+  title?: string | null;
+  targetSessionId: string;
+  locale?: string | null;
+}): string {
+  const locale = (params.locale ?? '').toLowerCase();
+  const isTraditionalZh =
+    locale.startsWith('zh-tw')
+    || locale.startsWith('zh-hk')
+    || locale.startsWith('zh-mo')
+    || locale.includes('hant');
+  const isZh = locale.startsWith('zh');
+  const fallbackTitle = isTraditionalZh
+    ? '協同任務'
+    : isZh
+      ? '协同任务'
+      : 'Collaboration task';
+  const cleanedTitle = (params.title ?? '')
+    .replace(/\s+/g, ' ')
+    .replace(/[[\]]/g, '')
+    .trim()
+    .slice(0, 80);
+  const safeTitle = cleanedTitle || fallbackTitle;
+  const link = `[${safeTitle}](cindy://session/${params.targetSessionId})`;
+
+  if (isTraditionalZh) {
+    return params.role === 'lead'
+      ? `我發起了一個協同任務：${link}`
+      : `我被邀請參與了一個協同任務：${link}`;
+  }
+  if (isZh) {
+    return params.role === 'lead'
+      ? `我发起了一个协同任务：${link}`
+      : `我被邀请参与了一个协同任务：${link}`;
+  }
+  return params.role === 'lead'
+    ? `I started a collaboration task: ${link}`
+    : `I was invited to a collaboration task: ${link}`;
+}

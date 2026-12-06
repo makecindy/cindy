@@ -366,6 +366,7 @@ import {
 } from '@/lib/makerChatStore';
 import { openBackgroundTasksTab } from '@/features/right-sidebar/lib/openBackgroundTasksTab';
 import { openSubagentsTab } from '@/features/right-sidebar/lib/openSubagentsTab';
+import { teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 import { BotAvatar } from '@/features/bots/BotAvatar';
 import { useBotProfiles } from '@/features/bots/botStore';
 import { BotSessionContentHeaderRegistration } from '@/features/bots/BotSessionContentHeader';
@@ -4325,7 +4326,11 @@ function CCAgentSessionContent({
             title: leadTitle,
             ...(form.workingDir ? { workingDir: form.workingDir, workspaceKind: 'project' as const } : {
               ...(session?.workingDir ? { workingDir: session.workingDir } : {}),
-              workspaceKind: session?.workspaceKind === 'project' ? 'project' as const : 'dialogue' as const,
+              workspaceKind:
+                session?.workspaceKind === 'project'
+                || Boolean(session?.workingDir && teammateFolderOfProjectPath(session.workingDir))
+                  ? 'project' as const
+                  : 'dialogue' as const,
             }),
             agentKind: session?.agentKind,
             model: session?.model,

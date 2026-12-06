@@ -476,6 +476,12 @@ export interface OrcaWorkerCreationDeps {
   linkBotToCollabSession?(botId: string, sessionId: string): Promise<boolean>;
   /** 回滚清理：移除 collab 伙伴绑定。 */
   unlinkBotCollabSession?(sessionId: string): Promise<void>;
+  /** 可选：Worker 伙伴加入协同成功后，在其主对话写入可点击的协同任务入口消息。 */
+  notifyBotJoinedCollab?(params: {
+    botId: string;
+    leadSessionId: string;
+    workerSessionId: string;
+  }): Promise<void>;
   closeWorkerSession(sessionId: string): Promise<void>;
   archiveWorkerSession(sessionId: string): Promise<void>;
   forgetWorkerSession(sessionId: string): void;
@@ -2008,6 +2014,14 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           await cleanupBootstrappedWorkerSession(workerSession.id);
           await deps.removeWorker(workerId).catch(() => undefined);
           return toInternalFailure(err);
+        }
+
+        if (params.botId && deps.notifyBotJoinedCollab) {
+          void deps.notifyBotJoinedCollab({
+            botId: params.botId,
+            leadSessionId: params.leadSessionId,
+            workerSessionId: workerSession.id,
+          }).catch(() => undefined);
         }
 
         // Carry the resolved spawn facts through lifecycle/accepted callbacks only;

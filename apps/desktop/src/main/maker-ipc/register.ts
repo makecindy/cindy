@@ -834,11 +834,15 @@ import {
   updateWorkerIdentity,
   updateWorkerStatus,
 } from '../localDb/orcaTeamStore.js';
-import { captureBotCreatedTaskResponsibility } from './botTaskCreation.js';
+import {
+  captureBotCreatedTaskResponsibility,
+  recordBotCollabLeadResponsibility,
+} from './botTaskCreation.js';
 import {
   buildCompanionLeadHandoff,
   buildCompanionWorkerSourceContext,
   forgetCollabLeadSourceSession,
+  formatCompanionCollabEntryMessage,
   formatCompanionSourceExcerpt,
   rememberCollabLeadSourceSession,
 } from './companionCollabContext.js';
@@ -14861,6 +14865,61 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     await markOrcaRoleIfNeeded(sessionId, role);
   });
 
+  async function postCompanionCollabEntryMessage(params: {
+    role: 'lead' | 'worker';
+    botId: string;
+    leadSessionId: string;
+    targetSessionId: string;
+    preferredCanonicalSessionId?: string;
+  }): Promise<void> {
+    const ownerScope = captureDataOwnerBroadcastScope();
+    const db = getDbClient().drizzle;
+    let canonicalSessionId: string | null = null;
+    if (params.preferredCanonicalSessionId) {
+      const [preferred] = await db
+        .select({ sessionId: botSessionLinks.sessionId })
+        .from(botSessionLinks)
+        .where(
+          and(
+            eq(botSessionLinks.botId, params.botId),
+            eq(botSessionLinks.sessionId, params.preferredCanonicalSessionId),
+            eq(botSessionLinks.role, 'canonical'),
+            isNull(botSessionLinks.archivedAt),
+          ),
+        )
+        .limit(1);
+      if (preferred?.sessionId) canonicalSessionId = preferred.sessionId;
+    }
+    if (!canonicalSessionId) {
+      const ensured = await ensureBotCanonicalSession(params.botId, {
+        onCreated: broadcastSessionCreated,
+      });
+      if (!ensured.ok) return;
+      canonicalSessionId = ensured.sessionId;
+    }
+    const [leadRow] = await db
+      .select({ title: sessions.title })
+      .from(sessions)
+      .where(eq(sessions.id, params.leadSessionId))
+      .limit(1);
+    const content = formatCompanionCollabEntryMessage({
+      role: params.role,
+      title: leadRow?.title ?? null,
+      targetSessionId: params.targetSessionId,
+      locale: getResolvedMainLocale(),
+    });
+    await createDbMessage(
+      canonicalSessionId,
+      {
+        clientId: `collab-entry:${params.role}:${params.targetSessionId}`,
+        role: 'assistant',
+        content,
+        agentKind: null,
+      },
+      { broadcastOwnerScope: ownerScope },
+    );
+  }
+
   /**
    * enableOrcaInternal — 在已存在的 lead session 上开协同模式。
    *   1. 校验没有活跃 team(partial unique 也会兜底)
@@ -20185,6 +20244,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const record = await captureBotCreatedTaskResponsibility(sourceSessionId);
       if (record) await record(createdSessionId);
     },
+    recordBotCollabLead: async (leadBotId, leadSessionId) => {
+      await recordBotCollabLeadResponsibility(leadBotId, leadSessionId);
+    },
+    notifyBotStartedCollab: async ({ botId, leadSessionId, sourceSessionId }) => {
+      await postCompanionCollabEntryMessage({
+        role: 'lead',
+        botId,
+        leadSessionId,
+        targetSessionId: leadSessionId,
+        preferredCanonicalSessionId: sourceSessionId,
+      });
+    },
     prepareCompanionCollabContext: async ({
       leadSessionId,
       leadBotId,
@@ -20876,6 +20947,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     linkBotToCollabSession: async (botId, sessionId) => Boolean(await linkBotToCollabSession(botId, sessionId)),
     unlinkBotCollabSession,
+    notifyBotJoinedCollab: async ({ botId, leadSessionId, workerSessionId }) => {
+      await postCompanionCollabEntryMessage({
+        role: 'worker',
+        botId,
+        leadSessionId,
+        targetSessionId: workerSessionId,
+      });
+    },
     closeWorkerSession: async (sessionId) => {
       if (!maker.getSession(sessionId)) return;
       await maker.closeSession(sessionId);

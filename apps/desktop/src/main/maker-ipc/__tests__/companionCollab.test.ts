@@ -20,6 +20,7 @@ import {
   buildCompanionLeadHandoff,
   buildCompanionWorkerSourceContext,
   forgetCollabLeadSourceSession,
+  formatCompanionCollabEntryMessage,
   formatCompanionSourceExcerpt,
   getCollabLeadSourceSession,
   rememberCollabLeadSourceSession,
@@ -301,5 +302,100 @@ describe('companion collaboration integration', () => {
       }),
     ).rejects.toThrow('boom');
     expect(clearOnRollback).toHaveBeenCalledTimes(1);
+  });
+
+  it('formats localized clickable entry links and notifies Leader companion only after enableOrca succeeds', async () => {
+    expect(
+      formatCompanionCollabEntryMessage({
+        role: 'lead',
+        title: '[首页] 改版评审',
+        targetSessionId: 'lead-9',
+        locale: 'zh-CN',
+      }),
+    ).toBe('我发起了一个协同任务：[首页 改版评审](cindy://session/lead-9)');
+
+    expect(
+      formatCompanionCollabEntryMessage({
+        role: 'worker',
+        title: '首页改版评审',
+        targetSessionId: 'worker-9',
+        locale: 'zh-TW',
+      }),
+    ).toBe('我被邀請參與了一個協同任務：[首页改版评审](cindy://session/worker-9)');
+
+    expect(
+      formatCompanionCollabEntryMessage({
+        role: 'worker',
+        title: '',
+        targetSessionId: 'worker-10',
+        locale: 'en-US',
+      }),
+    ).toBe('I was invited to a collaboration task: [Collaboration task](cindy://session/worker-10)');
+
+    const handlers = new Map<string, (...args: unknown[]) => unknown>();
+    const registry: IpcHandlerRegistry = {
+      handle(channel, handler) {
+        handlers.set(channel, handler as (...args: unknown[]) => unknown);
+      },
+    } as IpcHandlerRegistry;
+
+    const recordBotCollabLead = vi.fn(async () => {});
+    const notifyBotStartedCollab = vi.fn(async () => {});
+    const enableOrca = vi.fn(async () => ({
+      teamId: 't-entry',
+      workerSessionId: 'w-entry',
+      workerId: 'wk-entry',
+      dispatched: true,
+    }));
+
+    registerOrcaTeamUiHandlers(registry, {
+      projectOptions: async () => ({ fields: {}, remember: async () => {} }),
+      assertLead: async () => 'codex',
+      enableOrca,
+      disableOrca: async () => ({ ok: true }),
+      createWorker: vi.fn(),
+      sendToWorker: vi.fn(),
+      listWorkersByLead: async () => [],
+      setWorkerFocus: async () => {},
+      resumeFocusedWorker: () => {},
+      broadcastWorkerChanged: () => {},
+      captureAuthority: async () => ({ assertCurrent: async () => {} }),
+      waitForLeadHistory: async () => true,
+      runAssignmentOnce: async (_k, fn) => fn(),
+      linkBotToCollabSession: async () => true,
+      unlinkBotCollabSession: async () => {},
+      recordBotCollabLead,
+      notifyBotStartedCollab,
+    });
+
+    const enableHandler = handlers.get(MAKER_INVOKE.SESSION_ENABLE_ORCA)!;
+    await enableHandler({}, 'lead-entry-1', {
+      workerAgent: 'codex',
+      role: '设计搭子',
+      label: 'designer',
+      leadBotId: 'cindy-default',
+      sourceSessionId: 'cindy-main-1',
+    });
+    expect(recordBotCollabLead).toHaveBeenCalledWith('cindy-default', 'lead-entry-1');
+    expect(notifyBotStartedCollab).toHaveBeenCalledWith({
+      botId: 'cindy-default',
+      leadSessionId: 'lead-entry-1',
+      sourceSessionId: 'cindy-main-1',
+    });
+
+    recordBotCollabLead.mockClear();
+    notifyBotStartedCollab.mockClear();
+    enableOrca.mockRejectedValueOnce(new Error('enable failed'));
+    await expect(
+      enableHandler({}, 'lead-entry-2', {
+        workerAgent: 'codex',
+        role: '设计搭子',
+        label: 'designer',
+        leadBotId: 'cindy-default',
+        sourceSessionId: 'cindy-main-1',
+      }),
+    ).rejects.toThrow('enable failed');
+    expect(recordBotCollabLead).not.toHaveBeenCalled();
+    expect(notifyBotStartedCollab).not.toHaveBeenCalled();
   });
 });
