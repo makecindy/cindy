@@ -612,7 +612,7 @@
 | `local-db:bots:generate-draft` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:get` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:history` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
-| `local-db:bots:list` | invoke | A（伙伴与 IM） | — | 5 | `localDb/ipc/bots.ts` |
+| `local-db:bots:list` | invoke | contract | — | 5 | `localDb/ipc/bots.ts` |
 | `local-db:bots:memory:delete` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:memory:list` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:memory:read` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
@@ -634,7 +634,7 @@
 | `local-db:bots:skills:save` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/botSkillSettingsIpc.ts` |
 | `local-db:bots:skills:set-enabled` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/botSkillSettingsIpc.ts` |
 | `local-db:bots:update` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
-| `local-db:bots:workbench:follow-scopes` | invoke | A（伙伴与 IM） | — | 1 | `localDb/ipc/bots.ts` |
+| `local-db:bots:workbench:follow-scopes` | invoke | contract | — | 1 | `localDb/ipc/bots.ts` |
 | `local-db:bots:workspace-migration:cancel` | invoke | A（伙伴与 IM） | — | 0 | `bootstrap-electron.ts` |
 | `local-db:bots:workspace-migration:choose-target` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
 | `local-db:bots:workspace-migration:restart` | invoke | A（伙伴与 IM） | — | 0 | `bootstrap-electron.ts` |
@@ -1100,8 +1100,8 @@
 | `maker:remote-ssh:cc-mgr-force-upgrade` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:cc-mgr-list-pending-upgrades` | invoke | A（设备互联与远程执行） | — | 1 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:check-codex-auth` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
-| `maker:remote-ssh:connect` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
-| `maker:remote-ssh:disconnect` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
+| `maker:remote-ssh:connect` | invoke | contract | — | 0 | `remote-ssh/index.ts` |
+| `maker:remote-ssh:disconnect` | invoke | contract | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:generate-key` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:has-any-auto-connect-host` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:install-agent` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
@@ -1461,6 +1461,7 @@
 | `remote-desktop:channel-request` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop/index.ts` |
 | `remote-desktop:dismiss-permission-guide` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop/index.ts` |
 | `remote-desktop:enable` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop/index.ts` |
+| `remote-desktop:host-diagnostic` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 两次快照都未注册（按需注册或未走到） | 0 | `remote-desktop/index.ts` |
 | `remote-desktop:host-input` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop/index.ts` |
 | `remote-desktop:host-reply` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop/index.ts` |
 | `remote-desktop:live-screen-frames` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop/index.ts` |

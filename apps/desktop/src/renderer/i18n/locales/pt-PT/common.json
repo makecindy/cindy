@@ -46,6 +46,13 @@
     }
   },
   "providerAccountUsage": {
+    "qianfan": {
+      "title": "Baidu Qianfan Token Plan",
+      "note": "Mostra a quota da conta Baidu com sessão iniciada, sem verificar se corresponde à chave do modelo. A ligação termina ao fechar a Cindy.",
+      "connect": "Ligar quota do Qianfan",
+      "disconnect": "Desligar quota do Qianfan",
+      "tokensLine": "Restam {{remaining}} de {{total}} tokens"
+    },
     "bailianCodingConfirm": "Confirmar associação da conta",
     "bailianCodingNote": "Confirme que esta ligação usa o Coding Plan da conta Bailian em que iniciou sessão. A quota vem da conta associada nesta sessão.",
     "stepFunPlan": {
@@ -2483,6 +2490,8 @@
         "failed": "Falha ao instalar {{agent}} em {{hostId}}: {{message}}. Abra Definições → Máquinas remotas → expanda {{hostId}} para ver o registo completo."
       },
       "hostKey": {
+        "firstCheck": "Antes de ligar, confirme esta impressão digital com o administrador do servidor ou outra fonte de confiança.",
+        "trustFingerprint": "Confiar na impressão digital",
         "title": "Chave do anfitrião SSH alterada",
         "review": "Rever chave do anfitrião",
         "explanation": "A chave de identidade de {{host}} já não corresponde à chave guardada pelo Cindy. Confirme a nova impressão digital com o administrador do servidor antes de atualizar a confiança.",
