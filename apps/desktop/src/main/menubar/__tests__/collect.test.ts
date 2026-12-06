@@ -57,21 +57,32 @@ describe('source mapping', () => {
     const source = stepFunPlanSource(provider({ id: 'stepfun-plan-cn' }), {
       status: 'ready', stale: false, snapshot: {
         kind: 'stepfun-plan-quota', fetchedAt: NOW, buckets: [
-          { total: '100', remaining: '83', usedPercent: 17, resetsAt: null, expiresAt: NOW + 1000 },
+          { total: '100', remaining: '83', usedPercent: 17, resetsAt: null, expiresAt: NOW + 60_000 },
           { total: '100', remaining: '0', usedPercent: 100, resetsAt: null, expiresAt: NOW },
         ],
       },
     }, NOW);
-    expect(source.windows).toEqual([{ kind: 'custom', label: 'Step Plan', usedPercent: 17, resetsAtMs: null, windowMinutes: 0 }]);
+    expect(source.windows).toEqual([{ kind: 'custom', label: 'Step Plan', usedPercent: 17, resetsAtMs: null, expiresAtMs: NOW + 60_000, windowMinutes: 0 }]);
     const raw = (key: string) => rawMainString(key, 'en');
-    const view = buildMenubarView({
+    const input: Parameters<typeof buildMenubarView>[0] = {
       sources: [source], tasks: [], updatedAtMs: NOW, usage: { days: [], scopes: { all: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] }, local: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] } } }, nowMs: NOW, locale: 'en', moneySymbol: '$', settings: DEFAULT_MENUBAR_SETTINGS,
       harnessLogos: MENUBAR_HARNESS_LOGOS, uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
       t: createMenubarTranslate('en', raw),
-    });
-    expect(buildUsageWidgetSnapshot(view, NOW, raw)?.sources).toEqual([
-      expect.objectContaining({ id: 'stepfun-plan-cn', value: '83', resetsAtMs: null }),
+    };
+    const view = buildMenubarView(input);
+    expect(view.sources[0]?.when).toMatch(/^Expires /);
+    expect(view.details['stepfun-plan-cn']?.facts).toContainEqual(expect.objectContaining({
+      label: 'Step Plan', value: view.sources[0]?.when,
+    }));
+    expect(buildUsageWidgetSnapshot(view, NOW, raw, undefined, 'desktop')?.sources).toEqual([
+      expect.objectContaining({ id: 'stepfun-plan-cn', value: '83', resetsAtMs: null, when: view.sources[0]?.when }),
     ]);
+    expect(buildUsageWidgetSnapshot(view, NOW, raw)?.sources).toEqual([
+      expect.objectContaining({ id: 'stepfun-plan-cn', value: '83', resetsAtMs: null, when: '' }),
+    ]);
+    const expiredAt = NOW + 60_000;
+    const cachedView = buildMenubarView({ ...input, nowMs: expiredAt });
+    expect(buildUsageWidgetSnapshot(cachedView, expiredAt, raw, undefined, 'desktop')?.sources).toEqual([]);
   });
 
   it('reads the generic Codex bucket and its credits', () => {
@@ -567,7 +578,7 @@ describe('collectMenubarInputs', () => {
       } });
     const readPlanUsage = vi.fn(async (_providerId: string, agent: string): Promise<ProviderAccountUsageResult> => ({
       status: 'ready', stale: false, snapshot: {
-        kind: 'command-code-quota', planId: null, fetchedAt: NOW, windows: [
+        kind: 'command-code-quota', planId: null, monthlyCredits: 20, monthlyCreditsGranted: null, fetchedAt: NOW, windows: [
           { id: 'fiveHour', usedPercent: 100, resetsAt: NOW },
           { id: 'weekly', usedPercent: agent === 'pi' ? 23 : 100, resetsAt: NOW + 60000 },
           { id: 'monthly', usedPercent: 52, resetsAt: null },
@@ -611,6 +622,29 @@ describe('collectMenubarInputs', () => {
     expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources).toEqual([
       expect.objectContaining({ id: 'personal', value: '80', resetsAtMs: resetsAt }),
     ]);
+  });
+
+  it('shows bound Coding Plan in the panel and widget without putting it in routing or marking it active', async () => {
+    const coding = provider({ id: 'bailian-coding', source: 'user', auth: { method: 'apiKey' }, routing: { pi: {
+      upstream: 'https://coding.dashscope.aliyuncs.com/v1', authStrategy: 'api-key-header', catalogPresetId: 'aliyun-bailian-coding',
+    } } });
+    const readBailianCoding = vi.fn(async (): Promise<ProviderAccountUsageResult> => ({
+      status: 'ready', stale: false, snapshot: {
+        kind: 'bailian-coding-quota', level: 'pro', fetchedAt: NOW,
+        windows: [{ id: 'perWeek', remaining: 500, total: 1000, resetsAt: NOW + 60_000 }],
+      },
+    }));
+    const input = deps({
+      listProviders: async () => [coding],
+      readBailianCoding,
+      activities: () => [{ sessionId: 'coding-task', phase: 'running', startedAtMs: NOW - 1000 } as never],
+      sessionRow: async () => ({ title: 'Coding task', model: 'qwen3', agentKind: 'pi', providerId: coding.id }),
+    });
+    const view = await panel(input);
+    expect(view.sources.find(source => source.id === coding.id)).toMatchObject({ value: '50', active: false });
+    expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources).toContainEqual(expect.objectContaining({ id: coding.id, value: '50' }));
+    const collected = await collectMenubarInputs(input);
+    expect(collected.routing?.subscriptions.some(source => source.providerId === coding.id)).not.toBe(true);
   });
 
   it('includes auxiliary task tokens without charging them at the conversation model rate', async () => {

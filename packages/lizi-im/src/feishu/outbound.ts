@@ -1262,6 +1262,10 @@ export function resolveCardLane(messageId: string, chatId: string): string | nul
   return entry.lane;
 }
 
+export function routesOwnerDmCard(userId: string): boolean {
+  return Boolean(ownerGuard.firstAllowed() && decodeLaneUserId(userId));
+}
+
 export async function sendInteractive(
   userId: string,
   spec: InteractiveCardSpec,

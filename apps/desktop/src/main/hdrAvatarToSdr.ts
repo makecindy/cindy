@@ -16,8 +16,9 @@
  * 字节、颜色、方向、透明度与尺寸行为完全不变。
  */
 
-import sharp, { type Metadata, type Sharp } from 'sharp';
+import type { Metadata, Sharp } from 'sharp';
 import { throwIpcError } from './utils/ipcValidate';
+import { getSharp } from './utils/lazySharp.js';
 
 export interface AvatarImageBytes {
   buffer: Buffer;
@@ -309,7 +310,7 @@ async function encode(pipeline: Sharp, format: AvatarFormat): Promise<AvatarImag
  * 按旋转后的尺寸超出 HDR_MAX_PIXELS 时等比缩小。
  */
 function openHdrSource(buffer: Buffer, metadata: Metadata, ignoreIcc: boolean): Sharp {
-  const pipeline = sharp(buffer, {
+  const pipeline = getSharp()(buffer, {
     ignoreIcc,
     autoOrient: true,
     limitInputPixels: HDR_MAX_INPUT_PIXELS,
@@ -413,7 +414,7 @@ async function toneMapToSdr(
   }
   // 输出不带 ICC / cICP / EXIF，即隐式 sRGB 8-bit；方向已在解码时烘焙。
   return encode(
-    sharp(out, { raw: { width: info.width, height: info.height, channels: channels as 3 | 4 } }),
+    getSharp()(out, { raw: { width: info.width, height: info.height, channels: channels as 3 | 4 } }),
     format,
   );
 }
@@ -434,7 +435,7 @@ export async function toSdrAvatarImage(image: AvatarImageBytes): Promise<AvatarI
   let metadata: Metadata;
   try {
     // 只读头部、不解码像素：关闭默认像素上限，超大 HDR 才能被识别并在下方按尺寸拒绝。
-    metadata = await sharp(image.buffer, { limitInputPixels: false }).metadata();
+    metadata = await getSharp()(image.buffer, { limitInputPixels: false }).metadata();
   } catch {
     if (hdrTransferOf(png.cicp)) {
       throwIpcError('INVALID_PARAMS', 'HDR avatar could not be converted to SDR');

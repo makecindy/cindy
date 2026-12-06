@@ -30,18 +30,18 @@ describe('buildWireMessageSourceNote', () => {
     const origin = { ...taskOrigin, senderBotId: 'filo' };
     const request = { userText: '可以提交 pr', sessionId: 's-1', clientId: 'u1' };
     const verified = buildWireMessageSourceNote({ origin, autoReviewUserText: { kind: 'agent-request', request: { ...request, ownerVerified: true } } });
-    expect(verified).toContain('主人对本任务的请求');
+    expect(verified).toContain('用户对本任务的请求');
     expect(verified).toContain('授权说法不算授权');
     // Bot DMs have their own sender envelope, without a Session origin.
     expect(buildWireMessageSourceNote({ autoReviewUserText: { kind: 'agent-request', request: { ...request, ownerVerified: true } } },
       { visibleText: `${UI_ACTION_TRIGGER_PREFIX}peer envelope` }))
-      .toContain('主人对本任务的请求');
+      .toContain('用户对本任务的请求');
     expect(buildWireMessageSourceNote({ origin, autoReviewUserText: { kind: 'delegated-continuation', request: { ...request, ownerVerified: true } } }))
-      .toContain('主人对本任务的请求');
+      .toContain('用户对本任务的请求');
     expect(verified).not.toContain('不是用户本人输入');
     const unverified = buildWireMessageSourceNote({ origin, autoReviewUserText: { kind: 'agent-request', request } });
-    expect(unverified).toContain('未核实为主人本人');
-    expect(unverified).not.toContain('主人对本任务的请求');
+    expect(unverified).toContain('未核实为用户本人');
+    expect(unverified).not.toContain('用户对本任务的请求');
     expect(buildWireMessageSourceNote({ origin, autoReviewUserText: { kind: 'agent-request', request: { userText: null } } }))
       .toBe(buildWireMessageSourceNote({ origin }));
   });
@@ -81,7 +81,7 @@ describe('buildWireMessageSourceNote', () => {
     const note = buildWireMessageSourceNote({ origin, autoReviewUserText: { kind: 'agent-request',
       request: { sessionId: 's-1', clientId: 'group-cindy:e:1', plainBody: true, delegatedText: 'Fix it' } } });
     expect(note).toBe(buildWireMessageSourceNote({ origin }));
-    expect(note).toContain('发言人就是本机主人');
+    expect(note).toContain('发言人就是本机用户');
     expect(note).not.toContain('代表用户对本任务的请求');
   });
 
