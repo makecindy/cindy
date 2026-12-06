@@ -29,9 +29,13 @@ const log = createLogger('task-migration');
 const movedGoalPauseReason = 'paused: task moved to this computer';
 
 /** Why an automation cannot go along; null when it can. */
-function stayReason(schedule: Schedule): TaskMoveBindingReason | null {
+function stayReason(
+  schedule: Pick<Schedule, 'source'> &
+    Pick<CreateScheduleInput, 'executionMode' | 'preRunHook' | 'webhookTrigger' | 'groupDelivery'>,
+): TaskMoveBindingReason | null {
   if (schedule.source === 'bot') return 'teammate';
-  if (schedule.executionMode === 'script') return 'script';
+  if (schedule.executionMode === 'script' || schedule.preRunHook != null) return 'script';
+  if (schedule.groupDelivery != null) return 'failed';
   // A Webhook address is this computer's; GitHub App and plugin events follow the account.
   if (schedule.webhookTrigger && !isManagedWebhookSource(schedule.webhookTrigger.source))
     return 'webhook';
@@ -176,7 +180,6 @@ function portableInput(schedule: Schedule): MovedSchedule['input'] {
     ...(schedule.silentWhenIdle !== undefined ? { silentWhenIdle: schedule.silentWhenIdle } : {}),
     ...(schedule.executionMode ? { executionMode: schedule.executionMode } : {}),
     ...(schedule.prTrigger !== undefined ? { prTrigger: schedule.prTrigger } : {}),
-    ...(schedule.preRunHook ? { preRunHook: schedule.preRunHook } : {}),
     // A new address is made there; GitHub App and plugin sources have none to keep.
     ...(trigger
       ? {
@@ -232,8 +235,6 @@ export async function packTaskMoveBindings(
   return { schedules, goals };
 }
 
-const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
 /** Where the source's folder is on this computer, for paths inside the task's project. */
 export interface MovedFolders {
   from: string;
@@ -248,15 +249,6 @@ function mapPath(value: string | undefined, folders: MovedFolders): string | und
   // Another folder of the source computer means nothing here.
   return undefined;
 }
-/** A check script inside the project moves with it; plugin Skill paths are remapped on create. */
-function mapCommand(command: string, folders: MovedFolders): string {
-  if (folders.from.length < 2 || folders.from === folders.to) return command;
-  return command.replace(
-    new RegExp(`${escapeRegExp(folders.from)}(?=[/\\\\'"\\s]|$)`, 'g'),
-    () => folders.to,
-  );
-}
-
 /** The input the target creates: a fixed set of fields, bound to the moved task here. */
 function targetInput(
   raw: Record<string, unknown>,
@@ -270,7 +262,7 @@ function targetInput(
     'agentKind', 'modelAgentKind', 'modelAgentDeviceId', 'model', 'providerId', 'agentDeviceId',
     'effort', 'modelGroup', 'fastMode', 'workspaceKind', 'workingDir', 'inheritedProjectDir',
     'useWorktree', 'persistentSession', 'silentWhenIdle', 'executionMode', 'prTrigger',
-    'preRunHook', 'webhookTrigger', 'primaryHostKey', 'preRunPlugin', 'notify', 'expireAt',
+    'webhookTrigger', 'primaryHostKey', 'preRunPlugin', 'notify', 'expireAt',
   ];
   const next: Record<string, unknown> = {};
   for (const key of allowed) if (input[key as keyof typeof input] !== undefined) next[key] = input[key as keyof typeof input];
@@ -281,9 +273,6 @@ function targetInput(
   if (next.inheritedProjectDir === undefined) delete next.inheritedProjectDir;
   if (selfDeviceId && input.modelAgentDeviceId === selfDeviceId) next.modelAgentDeviceId = '';
   if (selfDeviceId && input.agentDeviceId === selfDeviceId) delete next.agentDeviceId;
-  const hook = input.preRunHook;
-  if (hook && typeof hook === 'object' && typeof hook.command === 'string')
-    next.preRunHook = { ...hook, command: mapCommand(hook.command, folders) };
   if (input.webhookTrigger && typeof input.webhookTrigger === 'object') {
     const { endpointId: _endpointId, ...trigger } = input.webhookTrigger as Record<string, unknown>;
     next.webhookTrigger = trigger;
@@ -320,7 +309,7 @@ export async function restoreTaskMoveBindings(
   })();
   for (const moved of bundle.schedules) {
     const target = members.get(moved.sessionId);
-    if (!target?.folders) continue;
+    if (!target?.folders || stayReason(moved.input)) continue;
     const { sessionId: targetSessionId, folders } = target;
     try {
       const input = targetInput(moved.input as Record<string, unknown>, targetSessionId, folders, self);

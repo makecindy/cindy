@@ -11,6 +11,7 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/TaskMoveBanner.tsx"
   - "apps/desktop/src/main/task-migration/service.ts"
+  - "apps/desktop/src/main/task-migration/moveBindings.ts"
   - "docs/faq.md"
 verified: 2026-12-05
 verifiedRevision: 75820bf157dedb0e7c233e129d507a0e0e1e6076
@@ -33,7 +34,7 @@ In the task menu (right-click the task in the sidebar, or **···** at the top 
 - By default the task continues as soon as it arrives. To have it wait for your next message instead, clear **Continue automatically when it arrives** in the dialog; Cindy remembers your choice.
 - If the task is running, choose whether to move it when the current turn ends or to stop it now and move it. Sending a new message while it waits keeps the task where it is.
 - The model, reasoning effort and permission mode stay the same. If the other computer doesn’t have the same model, the task continues with one that is available, and the divider in the conversation says so.
-- Automations and the goal attached to the task move with it and keep working on the new computer; on the original computer those automations are removed and the goal stops. Script automations and custom webhooks stay on the original computer, paused. Teammate routines also stay there and skip the moved task when they run. The dialog lists what moves along and what stays.
+- Automations and the goal attached to the task move with it and keep working on the new computer; on the original computer those automations are removed and the goal stops. Script automations and automations that run a command before starting, use a custom webhook, or send results to a configured Cindy group stay paused on the original computer. Teammate routines also stay there and skip the moved task when they run. The dialog lists what moves along and what stays.
 - Messages other tasks send to the original task are forwarded to the task on the new computer, and the sender is told the new address. Messages to the original task from an IM conversation, an official bot or a Feishu / Lark card get a reply saying which computer the task moved to. Share links are closed when the task moves.
 - When the project is a Git repository with a remote, only the code changes go: commits not yet pushed, staged and unstaged edits, new files, and the ignored files listed in `.worktreeinclude` (such as `.env`). If the other computer already has the same repository, the task gets a new worktree in it; otherwise the repository is cloned there first. Dependencies, build output and other files Git ignores stay behind, and the task reinstalls what it needs. If the other computer can’t get the repository (for example, it has no access), the whole project folder goes instead.
 - Anything outside the project folder, running processes and servers, and the original computer’s sign-ins and settings stay behind.

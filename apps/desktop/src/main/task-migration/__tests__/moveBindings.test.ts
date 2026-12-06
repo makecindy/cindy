@@ -214,14 +214,12 @@ it('sets them up again for the tasks on the new computer, mapped to its folders 
             workingDir: '/src/proj/sub',
             inheritedProjectDir: '/elsewhere',
             modelAgentDeviceId: 'target-device',
-            preRunHook: { command: "node '/src/proj/scripts/check.mjs'" },
           } as never,
         },
         { id: 's2', sessionId: 'lead', paused: true, input: schedule({ name: 'Paused' }) as never },
         { id: 's9', sessionId: 'worker', paused: false, input: schedule({ name: 'Broken' }) as never },
         { id: 's10', sessionId: 'worker', paused: false, input: schedule({ name: 'Worker check',
           workingDir: '/src/worker/sub', inheritedProjectDir: '/src/worker',
-          preRunHook: { command: "node '/src/worker/check.mjs'" },
         }) as never },
       ],
       goals: [{ sessionId: 'lead', ...goal } as never],
@@ -234,13 +232,11 @@ it('sets them up again for the tasks on the new computer, mapped to its folders 
     targetSessionId: 'lead-new',
     workingDir: '/dst/proj/sub',
     modelAgentDeviceId: '',
-    preRunHook: { command: "node '/dst/proj/scripts/check.mjs'" },
   });
   expect(first).not.toHaveProperty('inheritedProjectDir');
   expect(first).not.toHaveProperty('status');
   expect(h.restoreSchedule).toHaveBeenCalledWith(expect.objectContaining({
     targetSessionId: 'worker-new', workingDir: '/dst/worker/sub', inheritedProjectDir: '/dst/worker',
-    preRunHook: { command: "node '/dst/worker/check.mjs'" },
   }), expect.anything());
   expect(h.pauseSchedule).not.toHaveBeenCalled();
   expect(h.importGoal).toHaveBeenCalledWith(
@@ -277,6 +273,39 @@ it('restores each source automation separately even when its visible settings ma
     goals: [],
   });
   expect(h.schedules).toEqual(beforeRetry);
+});
+
+it('keeps hooks and explicit group delivery intact on the source rather than restoring a partial definition', async () => {
+  const hook = { ...schedule({ name: 'Pre-run check', targetSessionId: 'lead' }), id: 'hook',
+    preRunHook: { command: 'node /src/proj/check.mjs --quiet' },
+  };
+  const delivery = { ...schedule({ name: 'Group report', targetSessionId: 'lead' }), id: 'delivery',
+    groupDelivery: { groupId: 'group-1', sender: 'user' },
+  };
+  h.schedules = [schedule({ id: 'plain', name: 'Nightly', targetSessionId: 'lead' }), hook, delivery];
+  h.goals.clear();
+  expect(await listTaskMoveBindings(['lead'])).toEqual([
+    { kind: 'schedule', name: 'Nightly', moves: true },
+    { kind: 'schedule', name: 'Pre-run check', reason: 'script' },
+    { kind: 'schedule', name: 'Group report', reason: 'failed' },
+    { kind: 'share' },
+  ]);
+  const bundle = await packTaskMoveBindings(['lead']);
+  expect(bundle.schedules.map(({ id }) => id)).toEqual(['plain']);
+  const previousBundle = { ...bundle, schedules: [
+    ...bundle.schedules,
+    ...[hook, delivery].map((input) => ({ id: input.id, sessionId: 'lead', paused: false, input: input as never })),
+  ] };
+  const members = new Map([['lead', { sessionId: 'lead-new', folders: { from: '/src/proj', to: '/dst/proj 2' } }]]);
+  expect(await restoreTaskMoveBindings(previousBundle, members)).toEqual({ schedules: ['plain'], goals: [] });
+  expect(h.restoreSchedule).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'Nightly' }), expect.anything());
+  const settled = await settleTaskMoveBindings(['lead'], { schedules: ['plain', 'hook', 'delivery'], goals: [] });
+  expect(h.deleteSchedule).toHaveBeenCalledExactlyOnceWith('plain');
+  expect(h.pauseSchedule.mock.calls).toEqual([['hook'], ['delivery']]);
+  expect(settled.paused).toEqual(expect.arrayContaining([
+    { kind: 'schedule', name: 'Pre-run check', reason: 'script' },
+    { kind: 'schedule', name: 'Group report', reason: 'failed' },
+  ]));
 });
 
 it('keeps a moved automation paused if restoring it succeeds but the reply is lost', async () => {
