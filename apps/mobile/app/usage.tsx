@@ -144,13 +144,36 @@ export default function UsageScreen() {
   const allView = useMemo(() => buildAllComputersUsageView(store), [store]);
 
   const autoState = automaticUsageState(store, isAuthenticated ? userId ?? undefined : undefined);
-  const singleTarget = !showScopeSwitcher
-    ? computers[0]
-    : computers.find(computer => computer.id === effectiveScope);
-  const singleState = !showScopeSwitcher
-    ? ((singleTarget ? store?.states[singleTarget.id] : null) ?? autoState)
-    : (store?.states[effectiveScope] ?? null);
-  const singleName = singleTarget?.name ?? (singleState?.kind === 'snapshot' ? singleState.deviceName : undefined);
+  const singleEntry = (() => {
+    if (!showScopeSwitcher) {
+      const onlyComputer = computers[0];
+      const onlyState = onlyComputer ? (store?.states[onlyComputer.id] ?? null) : null;
+      if (onlyState) {
+        return {
+          state: onlyState,
+          name: onlyComputer?.name ?? (onlyState.kind === 'snapshot' ? onlyState.deviceName : undefined),
+        };
+      }
+      if (autoState) {
+        const autoComputer = store?.autoDeviceId
+          ? computers.find(computer => computer.id === store.autoDeviceId)
+          : undefined;
+        return {
+          state: autoState,
+          name: autoComputer?.name ?? (autoState.kind === 'snapshot' ? autoState.deviceName : undefined),
+        };
+      }
+      return { state: null, name: onlyComputer?.name };
+    }
+    const selectedComputer = computers.find(computer => computer.id === effectiveScope);
+    const selectedState = store?.states[effectiveScope] ?? null;
+    return {
+      state: selectedState,
+      name: selectedComputer?.name ?? (selectedState?.kind === 'snapshot' ? selectedState.deviceName : undefined),
+    };
+  })();
+  const singleState = singleEntry.state;
+  const singleName = singleEntry.name;
 
   const title = t('devices.usageTitle');
   const iosVersion = Platform.OS === 'ios' ? Number.parseInt(String(Platform.Version), 10) : 0;

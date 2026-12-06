@@ -487,4 +487,29 @@ describe('UsageScreen scope switching', () => {
     act(() => { appStateMock.emit('active'); });
     expect(storeMock.refreshAll).toHaveBeenCalledTimes(2);
   });
+
+  // Regression (review P2): when cached automatic device A stays on the account (e.g. remote
+  // control temporarily off) while B is the only controllable computer and has no snapshot yet,
+  // falling back to A's automatic snapshot must label it with A's own name — never B's name.
+  it('labels an automatic fallback snapshot with its own computer name rather than an unsynced controllable computer', () => {
+    const snapA = makeSnapshot({
+      sources: [makeSource({ id: 'anthropic', name: 'Claude On A', value: '77', fill: 0.77 })],
+      usage: { scope: 'local', days: ['2026-12-06'], daily: [{ money: [1, 0, 0], paid: 1, tokens: [5_000, 0, 0] }] },
+    });
+    setMockStore({
+      version: 2,
+      accountId: 'user-a',
+      autoDeviceId: 'dev-a',
+      computers: [{ id: 'dev-b', name: 'Office PC B' }],
+      states: {
+        'dev-a': { kind: 'snapshot', receivedAtMs: Date.now(), deviceName: 'Studio Mac A', snapshot: snapA },
+      },
+    });
+
+    act(() => { root.render(<UsageScreen />); });
+    expect(container.querySelector('[data-testid="usage.scopeSwitcher"]')).toBeNull();
+    expect(container.textContent).toContain('Studio Mac A');
+    expect(container.textContent).toContain('Claude On A');
+    expect(container.textContent).not.toContain('Office PC B');
+  });
 });
