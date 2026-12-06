@@ -18,6 +18,7 @@ import {
   isDurableOutboxUnsent,
   isPendingHostCreation,
   observeDurableOutboxSending,
+  shouldDeferPrecreatedWorktreeRecovery,
   type DurableHistoryAnchor,
   type DurableOutboxRecord,
   type OutboxStorage,
@@ -2435,5 +2436,204 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
       localNetworkStatus: 'available',
       isDeviceUnresponsive: (id) => id === 'mac-1',
     })).toBe(false);
+  });
+
+  it('re-enters afterHostSessionReady after a transient failure before enqueuing the first message', async () => {
+    const { store, deps } = await setup();
+    let sessionCreated = false;
+    let createCalls = 0;
+    let postCreateCalls = 0;
+    const record: DurableOutboxRecord = {
+      ...message('first', 'session-post-create'),
+      createdAt: 300,
+      creation: {
+        deviceName: 'Mac Studio',
+        needsHostCreation: true,
+        planModeArm: false,
+        restorePermissionMode: null,
+        draft: {
+          agentKind: 'codex',
+          workspaceKind: 'project',
+          workingDir: '/repo',
+          model: 'gpt-5',
+          providerId: 'openai',
+          effort: 'medium',
+          permissionMode: 'ask',
+          fastMode: false,
+          firstMessage: 'hello',
+        },
+        orcaEnable: { workerAgent: 'codex', workerRole: 'reviewer' } as never,
+      },
+    };
+    await store.add(record);
+
+    const delivery = createDurableOutboxDelivery({
+      ...deps,
+      retryable: isAutoRecoveringRemoteError,
+      session: async () => (sessionCreated ? ({ id: 'session-post-create', workingDir: '/repo', status: 'active' } as RemoteSession) : null),
+      createMissingSession: async () => {
+        createCalls += 1;
+        sessionCreated = true;
+        return true;
+      },
+      afterHostSessionReady: async (current, updateRecord) => {
+        postCreateCalls += 1;
+        if (postCreateCalls === 1) {
+          throw new DeviceLinkError('BACKPRESSURE', 'queue busy');
+        }
+        await updateRecord({
+          creation: {
+            ...current.creation!,
+            collabApplied: true,
+          },
+        });
+      },
+    });
+
+    await delivery.run();
+    const afterFirst = store.getSnapshot()[0]!;
+    expect(createCalls).toBe(1);
+    expect(postCreateCalls).toBe(1);
+    expect(afterFirst.state).toBe('queued');
+    expect(afterFirst.creation?.hostCreated).toBe(true);
+    expect(afterFirst.creation?.collabApplied).toBeUndefined();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+
+    // Second run skips createMissingSession, re-enters afterHostSessionReady, then enqueues.
+    delivery.wake(record.deviceId);
+    await delivery.run();
+    expect(createCalls).toBe(1);
+    expect(postCreateCalls).toBe(2);
+    expect(deps.enqueue).toHaveBeenCalledOnce();
+    expect(store.getSnapshot()[0]?.creation?.collabApplied).toBe(true);
+    expect(store.getSnapshot()[0]?.state).toBe('host-owned');
+  });
+
+  it('reconciles cancelled uncreated sessions via cancelUncreatedSession before local removal', async () => {
+    const { store, deps } = await setup();
+    const record: DurableOutboxRecord = {
+      ...message('cancel-first', 'session-cancel-reconcile'),
+      createdAt: 400,
+      state: 'confirming',
+      cancelRequested: true,
+      creation: {
+        deviceName: 'Mac Studio',
+        hostCreateStarted: true,
+        planModeArm: false,
+        restorePermissionMode: null,
+        draft: {
+          agentKind: 'codex',
+          workspaceKind: 'project',
+          workingDir: '/repo',
+          model: 'gpt-5',
+          providerId: 'openai',
+          effort: 'medium',
+          permissionMode: 'ask',
+          fastMode: false,
+          firstMessage: 'hello',
+        },
+      },
+    };
+    await store.add(record);
+
+    let cancelCalls = 0;
+    const delivery = createDurableOutboxDelivery({
+      ...deps,
+      retryable: isAutoRecoveringRemoteError,
+      cancelUncreatedSession: async () => {
+        cancelCalls += 1;
+        if (cancelCalls === 1) throw new DeviceLinkError('INVOKE_TIMEOUT', 'timeout');
+        return true;
+      },
+    });
+
+    await delivery.run();
+    expect(cancelCalls).toBe(1);
+    expect(store.getSnapshot()).toHaveLength(1);
+    expect(store.getSnapshot()[0]?.state).toBe('confirming');
+    expect(deps.cleanup).not.toHaveBeenCalled();
+
+    delivery.wake(record.deviceId);
+    await delivery.run();
+    expect(cancelCalls).toBe(2);
+    expect(deps.cleanup).toHaveBeenCalledWith(expect.objectContaining({ cancelRequested: true }), true);
+    expect(store.getSnapshot()).toHaveLength(0);
+  });
+
+  it('device-scoped wake(deviceId) clears backoff only for the recovered device', async () => {
+    const { store, deps } = await setup();
+    const recA = { ...message('m-a', 'sess-a'), deviceId: 'dev-a' };
+    const recB = { ...message('m-b', 'sess-b'), deviceId: 'dev-b' };
+    await store.add(recA);
+    await store.add(recB);
+
+    const calls: string[] = [];
+    const delivery = createDurableOutboxDelivery({
+      ...deps,
+      retryable: () => true,
+      projection: async (r) => {
+        calls.push(r.deviceId);
+        throw new Error('offline');
+      },
+    });
+
+    await delivery.run();
+    expect(calls).toEqual(['dev-a', 'dev-b']);
+    calls.length = 0;
+
+    // Only wake dev-a: dev-b remains in backoff.
+    delivery.wake('dev-a');
+    await delivery.run();
+    expect(calls).toEqual(['dev-a']);
+  });
+
+  it('defers precreated worktree recovery while project-folder fallback or cancel reconciliation is pending', () => {
+    const baseCreation = {
+      deviceName: 'Mac Studio',
+      needsHostCreation: true as const,
+      planModeArm: false,
+      restorePermissionMode: null,
+      draft: {
+        agentKind: 'codex' as const,
+        workspaceKind: 'project' as const,
+        workingDir: '/repo',
+        model: 'gpt-5',
+        providerId: 'openai',
+        effort: 'medium',
+        permissionMode: 'ask',
+        fastMode: false,
+        firstMessage: 'hello',
+      },
+      worktree: {
+        workingDir: '/repo',
+        recoveryKey: 'rk-fallback',
+        worktreeAccountId: 'acct-1',
+        createStarted: true,
+        fallbackToBaseDir: true,
+      },
+    };
+    const fallbackRecord: DurableOutboxRecord = {
+      ...message('m-fallback', 'sess-fallback'),
+      deviceId: 'pc-1',
+      creation: baseCreation,
+    };
+    expect(shouldDeferPrecreatedWorktreeRecovery([fallbackRecord], { deviceId: 'pc-1', sessionId: 'sess-fallback' })).toBe(true);
+    expect(shouldDeferPrecreatedWorktreeRecovery([fallbackRecord], { deviceId: 'pc-2', sessionId: 'sess-fallback' })).toBe(false);
+
+    const cancellingRecord: DurableOutboxRecord = {
+      ...message('m-cancel', 'sess-cancel'),
+      deviceId: 'pc-1',
+      state: 'confirming',
+      cancelRequested: true,
+      creation: { ...baseCreation, needsHostCreation: undefined },
+    };
+    expect(shouldDeferPrecreatedWorktreeRecovery([cancellingRecord], { deviceId: 'pc-1', sessionId: 'sess-cancel' })).toBe(true);
+
+    const settledRecord: DurableOutboxRecord = {
+      ...cancellingRecord,
+      state: 'host-owned',
+      cleanupOutcome: 'cancelled',
+    };
+    expect(shouldDeferPrecreatedWorktreeRecovery([settledRecord], { deviceId: 'pc-1', sessionId: 'sess-cancel' })).toBe(false);
   });
 });

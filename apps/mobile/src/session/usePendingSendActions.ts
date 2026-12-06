@@ -67,7 +67,10 @@ export function usePendingOutboxActions({
     if (!record || record.historyConfirmation === 'requested') return;
     const unconfirmed = record.historyConfirmation === 'unconfirmed';
     const uncreatedSession = hasUncreatedHostSession(record);
-    if (uncreatedSession && !canDiscardUncreatedSession(record)) return;
+    const canDiscardLocally = uncreatedSession && canDiscardUncreatedSession(record);
+    // In-flight creation cannot be cancelled mid-RPC; failed creations whose host
+    // or worktree creation may have started are reconciled remotely by the runner.
+    if (uncreatedSession && !canDiscardLocally && record.state !== 'failed') return;
     const owner = getMobileAuthOwner();
     // 删除发送失败的消息不可撤销:先确认(破坏性按钮),确认后才真正移除。
     const confirmRemove = () => {
@@ -79,18 +82,47 @@ export function usePendingOutboxActions({
           const sameSessionRecords = getCurrentMobileOutboxRecords().filter(
             (entry) => entry.deviceId === deviceId && entry.item.sessionId === sessionId && !entry.cleanupOutcome,
           );
-          for (const entry of [record, ...sameSessionRecords.filter((entry) => entry !== record)]) {
-            endOutboxBackgroundSend(entry);
-            await mobileDurableOutbox.update(entry, {
-              state: 'host-owned',
-              suspended: true,
-              cleanupOutcome: 'cancelled',
+          if (canDiscardLocally) {
+            for (const entry of [record, ...sameSessionRecords.filter((entry) => entry !== record)]) {
+              endOutboxBackgroundSend(entry);
+              await mobileDurableOutbox.update(entry, {
+                state: 'host-owned',
+                suspended: true,
+                cleanupOutcome: 'cancelled',
+                cancelRequested: true,
+                error: undefined,
+                ...(entry.creation
+                  ? { creation: { ...entry.creation, needsHostCreation: undefined, cancelled: true } }
+                  : {}),
+              });
+            }
+          } else {
+            endOutboxBackgroundSend(record);
+            // Update the creation record first to fence off host creation before
+            // cancelling follow-ups; keep creation.cancelled unset so canRun()
+            // reconciles any created host session or precreated worktree.
+            await mobileDurableOutbox.update(record, {
+              state: 'confirming',
+              suspended: false,
               cancelRequested: true,
               error: undefined,
-              ...(entry.creation
-                ? { creation: { ...entry.creation, needsHostCreation: undefined, cancelled: true } }
-                : {}),
+              creation: {
+                ...record.creation!,
+                needsHostCreation: undefined,
+                failureKind: undefined,
+                editReady: undefined,
+              },
             });
+            for (const entry of sameSessionRecords.filter((entry) => entry !== record)) {
+              endOutboxBackgroundSend(entry);
+              await mobileDurableOutbox.update(entry, {
+                state: 'host-owned',
+                suspended: true,
+                cleanupOutcome: 'cancelled',
+                cancelRequested: true,
+                error: undefined,
+              });
+            }
           }
           remoteSessionStore.applySessionPatch(deviceId, sessionId, { status: 'deleted' });
           remoteSessionStore.setInputProjectionOptimistically(sessionId, null);

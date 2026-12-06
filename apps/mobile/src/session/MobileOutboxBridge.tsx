@@ -16,7 +16,6 @@ import {
   describeOutboxEnqueueRefusal,
   formatRemoteError,
   isAutoRecoveringRemoteError,
-  OutboxCreationError,
 } from "@/device-link/remoteStatus";
 import { unresponsiveDevicesStore } from "@/device-link/unresponsiveDevicesStore";
 import { i18n } from "@/i18n";
@@ -37,40 +36,12 @@ import {
   initializeOutboxFiles,
 } from "./durableOutboxFiles";
 import { uploadRetainedAttachment } from "./newSessionAttachmentUploads";
-import {
-  buildRemoteCreateSessionOptions,
-  normalizeCreateSessionResult,
-  resolveNewSessionSkillDraft,
-  shouldDeferDialogueRuntimeStart,
-} from "./newSession";
-import { agentAuthGateHint, confirmNewSessionAgentAuth } from "./agentAuthGate";
-import { buildAgentCapabilitiesCacheKey, getCachedAgentCapabilities } from "./agentCapabilitiesCache";
-import { revalidateNewSessionDraftAfterAuth } from "./newSessionRuntimeReconciliation";
-import {
-  applyHostModelGroupResult,
-  applyHostModelGroupRoute,
-  buildHostModelGroupRouteNote,
-  resolveHostModelGroup,
-} from "./hostModelGroups";
-import { describeOrcaError, enableOrcaTeam, rememberOrcaStartFailure } from "./orcaTeam";
-import {
-  buildWorktreeCreateRequest,
-  formatWorktreeCreateFailure,
-  isWorktreeChannelNotAllowedError,
-  parseWorktreeCreateResult,
-  resolveWorktreeEligibility,
-  worktreeEligibilityCaptionKey,
-} from "./newSessionWorktree";
-import {
-  forgetPendingPrecreatedWorktree,
-  parseDiscardPrecreatedAck,
-  registerPendingPrecreatedWorktree,
-} from "./precreatedWorktreeRecovery";
+import { resolveNewSessionSkillDraft } from "./newSession";
+import { createMobileOutboxCreationHandlers } from "./mobileOutboxCreation";
 import { buildQueuedMessageForEngine, EMPTY_INPUT_PROJECTION } from "./inputProjection";
 import { mobileDebugLog } from "@/debug/mobileDebugLog";
 import { outboxItemAttachments } from "./sessionOutbox";
 import {
-  createNewSessionId,
   dismissRecoveredPrecreatedSession,
   getNewSessionCreationTask,
   restoreNewSessionDurableEdit,
@@ -101,7 +72,6 @@ import {
   outboxNeedsReconciliation,
   outboxSessionKey,
   peekOutboxSessionClearBoundary,
-  seedOutboxSessionHandoff,
   takeOutboxSessionHandoff,
 } from "./mobileOutboxSessionAdapter";
 
@@ -123,6 +93,15 @@ export function MobileOutboxBridge() {
   const runnerRef = useRef<ReturnType<
     typeof createDurableOutboxDelivery
   > | null>(null);
+  const prevLinkStateRef = useRef<{
+    relayOnline: boolean;
+    connectionEpoch: number;
+    peerReady: Map<string, boolean>;
+  }>({
+    relayOnline: link.status === 'online',
+    connectionEpoch: link.connectionEpoch,
+    peerReady: new Map(),
+  });
   useChatOutboxDelivery(accountId);
   useEffect(() => {
     try {
@@ -225,6 +204,16 @@ export function MobileOutboxBridge() {
       dismissCancelled: dismissRecoveredPrecreatedSession,
       store: remoteSessionStore,
     });
+    const { createMissingSession, afterHostSessionReady, cancelUncreatedSession } =
+      createMobileOutboxCreationHandlers({
+        ownerAccountKey: owner.accountKey,
+        isCurrent,
+        canRun,
+        hidden,
+        getRecords: () => mobileDurableOutbox.getSnapshot(),
+        connectionEpochFor,
+        maker,
+      });
     const delivery = createDurableOutboxDelivery({
       store: mobileDurableOutbox,
       isCurrent,
@@ -235,364 +224,9 @@ export function MobileOutboxBridge() {
         return () => statusWrite.isLatest() && !sessionPendingWrites.pendingFields(sessionId).includes('status');
       },
       classifyCreationFailure: classifyOutboxCreationFailure,
-      createMissingSession: async (record, updateRecord) => {
-        if (hidden(record)) return false;
-        let currentRecord = record;
-        let effectiveDraft = currentRecord.creation!.draft;
-        let host = maker(currentRecord);
-        const persistCreation = async (
-          patch: Partial<NonNullable<DurableOutboxRecord['creation']>>,
-        ) => {
-          currentRecord = await updateRecord({
-            creation: { ...currentRecord.creation!, ...patch },
-          });
-          host = maker(currentRecord);
-          return currentRecord;
-        };
-
-        // Stage B1: Resolve deferred model group / source route once online.
-        const modelRoute = currentRecord.creation?.modelRoute;
-        if (modelRoute && !modelRoute.resolved) {
-          const hasImages = currentRecord.item.slotMeta.some((slot) => slot.kind === 'image')
-            || currentRecord.uploads.some((u) => u.kind === 'image');
-          const draftEffort = effectiveDraft.pluginEngine?.effort || effectiveDraft.effort;
-          let resolvedResult: import('./hostModelGroups').HostModelGroupResult | null = null;
-          try {
-            resolvedResult = await resolveHostModelGroup(
-              host,
-              modelRoute.routeId,
-              {
-                hasImages,
-                ...(modelRoute.taskEffort
-                  ? { effort: modelRoute.taskEffort, taskEffort: true as const }
-                  : modelRoute.isSourceRoute && draftEffort ? { effort: draftEffort } : {}),
-                ...(modelRoute.isSourceRoute && !effectiveDraft.pluginEngine && effectiveDraft.fastMode
-                  ? { fastMode: effectiveDraft.fastMode }
-                  : {}),
-              },
-              undefined,
-              undefined,
-              { throwOnError: true },
-            );
-          } catch (error) {
-            if (isAutoRecoveringRemoteError(error)) throw error;
-            // Old host / missing route falls back to the draft's base model.
-            resolvedResult = null;
-          }
-          if (!canRun(currentRecord) || hidden(currentRecord)) return false;
-          if (resolvedResult) {
-            effectiveDraft = applyHostModelGroupRoute(effectiveDraft, resolvedResult);
-          }
-          await persistCreation({
-            draft: effectiveDraft,
-            modelRoute: {
-              ...modelRoute,
-              resolved: true,
-              ...(resolvedResult ? { resolvedResult } : {}),
-            },
-          });
-          if (resolvedResult?.outcome === 'routed') {
-            remoteSessionStore.applySessionPatch(currentRecord.deviceId, currentRecord.item.sessionId, {
-              model: effectiveDraft.pluginEngine?.model ?? effectiveDraft.model,
-              providerId: effectiveDraft.pluginEngine?.providerId ?? effectiveDraft.providerId ?? undefined,
-              ...(effectiveDraft.effort ? { effort: effectiveDraft.effort } : {}),
-            });
-          }
-        }
-
-        // Stage B2: Fresh auth & catalog revalidation for built-in local agents.
-        if (!effectiveDraft.agentDeviceId && !effectiveDraft.pluginEngine) {
-          const authVerdict = await confirmNewSessionAgentAuth(
-            currentRecord.deviceId,
-            effectiveDraft.agentKind,
-            () => host.listProviders(),
-          );
-          if (authVerdict.unauthenticated) {
-            throw new OutboxCreationError('auth', agentAuthGateHint(effectiveDraft.agentKind));
-          }
-          if (authVerdict.fresh) {
-            let routePatch: Partial<typeof effectiveDraft> | null = null;
-            try {
-              routePatch = revalidateNewSessionDraftAfterAuth(
-                effectiveDraft,
-                authVerdict.fresh,
-                () => getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(currentRecord.deviceId, effectiveDraft.agentKind))?.hasFastMode === true,
-                (key, values) => i18n.t(key, values),
-              );
-            } catch (error) {
-              throw new OutboxCreationError(
-                'model',
-                error instanceof Error ? error.message : formatRemoteError(error),
-                error,
-              );
-            }
-            if (routePatch) {
-              effectiveDraft = { ...effectiveDraft, ...routePatch };
-              await persistCreation({ draft: effectiveDraft });
-            }
-          }
-        }
-
-        if (!canRun(currentRecord) || hidden(currentRecord)) return false;
-
-        // Stage C: Deferred Worktree creation once online (idempotent on updated hosts,
-        // safe discard-before-recreate on legacy hosts).
-        let wt = currentRecord.creation?.worktree;
-        if (wt && !wt.fallbackToBaseDir) {
-          if (wt.createdPath) {
-            if (effectiveDraft.workingDir !== wt.createdPath) {
-              effectiveDraft = { ...effectiveDraft, workingDir: wt.createdPath };
-              await persistCreation({
-                draft: effectiveDraft,
-                originalWorkingDir: wt.workingDir,
-              });
-            }
-          } else {
-            let detected;
-            try {
-              detected = await host.worktree.detectCwd(wt.workingDir);
-            } catch (error) {
-              if (isWorktreeChannelNotAllowedError(error)) {
-                throw new OutboxCreationError('worktree', i18n.t('session.new.worktreeUnsupported'), error);
-              }
-              if (isAutoRecoveringRemoteError(error)) throw error;
-              throw new OutboxCreationError('worktree', i18n.t('session.new.worktreeDetectFailed'), error);
-            }
-            const eligibility = resolveWorktreeEligibility(detected, wt.workingDir);
-            if (eligibility.status !== 'eligible') {
-              const captionKey = worktreeEligibilityCaptionKey(eligibility) ?? 'session.new.worktreeDetectFailed';
-              throw new OutboxCreationError('worktree', i18n.t(captionKey));
-            }
-            const baseRepo = wt.baseRepo?.trim() || eligibility.baseRepo;
-            const sourceBranch = wt.sourceBranch?.trim() || eligibility.sourceBranch;
-            let recoveryKey = wt.recoveryKey;
-            let createdAt = wt.createdAt ?? Date.now();
-            // On old hosts lacking idempotent worktree:create replay, discard any uncertain
-            // prior create attempt before rotating recoveryKey and retrying.
-            if (wt.createStarted) {
-              let discardAck: unknown;
-              try {
-                discardAck = await host.worktree.discardPrecreated({
-                  sessionId: currentRecord.item.sessionId,
-                  recoveryKey,
-                });
-              } catch (error) {
-                if (isAutoRecoveringRemoteError(error)) throw error;
-                throw new OutboxCreationError('worktree', i18n.t('session.new.worktreeCleanupPending'), error);
-              }
-              if (!parseDiscardPrecreatedAck(discardAck)) {
-                throw new OutboxCreationError('worktree', i18n.t('session.new.worktreeCleanupPending'));
-              }
-              if (wt.worktreeAccountId) {
-                await forgetPendingPrecreatedWorktree(wt.worktreeAccountId, {
-                  sessionId: currentRecord.item.sessionId,
-                  recoveryKey,
-                  ...(wt.createdAt !== undefined ? { createdAt: wt.createdAt } : {}),
-                }).catch(() => undefined);
-              }
-              recoveryKey = createNewSessionId();
-              createdAt = Date.now();
-              wt = { ...wt, baseRepo, sourceBranch, recoveryKey, createdAt, createStarted: false };
-              await persistCreation({ worktree: wt });
-            }
-            if (!wt.worktreeAccountId) {
-              throw new OutboxCreationError('worktree', i18n.t('session.new.worktreeRecoveryStateFailed'));
-            }
-            const reservationRecorded = await registerPendingPrecreatedWorktree(wt.worktreeAccountId, {
-              sessionId: currentRecord.item.sessionId,
-              deviceId: currentRecord.deviceId,
-              recoveryKey,
-              createdAt,
-              phase: 'reserved',
-            });
-            if (!reservationRecorded) {
-              throw new OutboxCreationError('worktree', i18n.t('session.new.worktreeRecoveryStateFailed'));
-            }
-            const alreadyStarted = wt.createStarted === true;
-            if (!alreadyStarted || wt.baseRepo !== baseRepo || wt.sourceBranch !== sourceBranch) {
-              wt = { ...wt, baseRepo, sourceBranch, recoveryKey, createdAt, createStarted: true };
-              await persistCreation({ worktree: wt });
-            }
-            let suggestedName: string | null = null;
-            if (!alreadyStarted) {
-              try {
-                suggestedName = await host.worktree.suggestName(baseRepo).then((res) => res.name);
-              } catch {
-                suggestedName = null;
-              }
-            }
-            const createRequest = buildWorktreeCreateRequest({
-              sessionId: currentRecord.item.sessionId,
-              eligibility: { status: 'eligible', baseRepo, sourceBranch },
-              sourceBranch,
-              suggestedName,
-              recoveryKey,
-            });
-            let rawCreateResp: unknown;
-            try {
-              rawCreateResp = await host.worktree.create(createRequest);
-            } catch (error) {
-              if (isWorktreeChannelNotAllowedError(error)) {
-                throw new OutboxCreationError('worktree', i18n.t('session.new.worktreeUnsupported'), error);
-              }
-              if (isAutoRecoveringRemoteError(error)) throw error;
-              throw new OutboxCreationError('worktree', formatWorktreeCreateFailure({ message: formatRemoteError(error) }), error);
-            }
-            const createResp = parseWorktreeCreateResult(rawCreateResp, createRequest);
-            if (!createResp) {
-              throw new OutboxCreationError('worktree', i18n.t('session.new.worktreeCleanupPending'));
-            }
-            if (!createResp.ok) {
-              throw new OutboxCreationError('worktree', formatWorktreeCreateFailure(createResp.error));
-            }
-            await registerPendingPrecreatedWorktree(wt.worktreeAccountId, {
-              sessionId: currentRecord.item.sessionId,
-              deviceId: currentRecord.deviceId,
-              path: createResp.meta.path,
-              recoveryKey,
-              createdAt,
-              phase: 'precreated',
-            }).catch(() => undefined);
-            wt = { ...wt, createdPath: createResp.meta.path, createdAt, createStarted: true };
-            effectiveDraft = { ...effectiveDraft, workingDir: createResp.meta.path };
-            await persistCreation({
-              draft: effectiveDraft,
-              originalWorkingDir: wt.workingDir,
-              worktree: wt,
-            });
-            remoteSessionStore.applySessionPatch(currentRecord.deviceId, currentRecord.item.sessionId, {
-              workingDir: createResp.meta.path,
-              projectDir: wt.workingDir,
-            });
-          }
-        } else if (wt?.fallbackToBaseDir) {
-          if (wt.createStarted) {
-            try {
-              const ack = await host.worktree.discardPrecreated({
-                sessionId: currentRecord.item.sessionId,
-                recoveryKey: wt.recoveryKey,
-              });
-              if (!parseDiscardPrecreatedAck(ack)) {
-                throw new OutboxCreationError('worktree', i18n.t('session.new.worktreeCleanupPending'));
-              }
-            } catch (error) {
-              if (isAutoRecoveringRemoteError(error)) throw error;
-              throw new OutboxCreationError('worktree', i18n.t('session.new.worktreeCleanupPending'), error);
-            }
-          }
-          effectiveDraft = { ...effectiveDraft, workingDir: wt.workingDir };
-          await persistCreation({
-            draft: effectiveDraft,
-            originalWorkingDir: undefined,
-            worktree: { ...wt, createStarted: false, createdPath: undefined },
-          });
-        }
-
-        if (!canRun(currentRecord) || hidden(currentRecord)) return false;
-
-        // Stage D: Create the session on the host with the pre-generated id.
-        const deferRuntimeStart = shouldDeferDialogueRuntimeStart(effectiveDraft);
-        const epochBeforeCreate = connectionEpochFor(currentRecord.deviceId);
-        const projectDir = currentRecord.creation?.worktree && !currentRecord.creation.worktree.fallbackToBaseDir
-          ? currentRecord.creation.originalWorkingDir ?? currentRecord.creation.worktree.workingDir
-          : undefined;
-        if (!currentRecord.creation?.hostCreateStarted) await persistCreation({ hostCreateStarted: true });
-        if (!canRun(currentRecord) || hidden(currentRecord)) return false;
-        const result = normalizeCreateSessionResult(await host.createSession({
-          ...buildRemoteCreateSessionOptions(effectiveDraft, projectDir),
-          id: currentRecord.item.sessionId,
-          ...(deferRuntimeStart ? { deferRuntimeStart: true } : {}),
-        }));
-        if (result?.sessionId !== currentRecord.item.sessionId) throw new Error(i18n.t('session.new.sessionIdNotAdopted'));
-        const latestRecord = mobileDurableOutbox.getSnapshot().find(
-          (entry) => entry.item.clientId === currentRecord.item.clientId,
-        );
-        if (!isCurrent() || (latestRecord && hidden(latestRecord))) return false;
-        const epochAfterCreate = connectionEpochFor(currentRecord.deviceId);
-        if (result.session) {
-          remoteSessionStore.upsertDeviceSession(currentRecord.deviceId, currentRecord.creation?.deviceName ?? '', {
-            ...result.session,
-            ...(result.session.source === undefined ? { source: null } : {}),
-            pendingLocalCreation: false,
-            creationPreviewOnly: false,
-          });
-          if (epochBeforeCreate === epochAfterCreate) {
-            seedOutboxSessionHandoff({
-              accountKey: owner.accountKey,
-              deviceId: currentRecord.deviceId,
-              sessionId: currentRecord.item.sessionId,
-              clientId: currentRecord.item.clientId,
-              connectionEpoch: epochAfterCreate,
-              session: result.session,
-            });
-          }
-        } else {
-          const row = remoteSessionStore.getSessions()
-            .find((session) => session.id === currentRecord.item.sessionId && session.deviceLinkDeviceId === currentRecord.deviceId);
-          remoteSessionStore.applySessionPatch(currentRecord.deviceId, currentRecord.item.sessionId, {
-            pendingLocalCreation: false,
-            creationPreviewOnly: false,
-            ...(row && row.source === undefined ? { source: null } : {}),
-            ...(result.workDir ? { workingDir: result.workDir } : {}),
-          });
-        }
-        return true;
-      },
-      afterHostSessionReady: async (record, updateRecord) => {
-        let currentRecord = record;
-        const wt = currentRecord.creation?.worktree;
-        if (wt?.worktreeAccountId && wt.recoveryKey) {
-          await forgetPendingPrecreatedWorktree(wt.worktreeAccountId, {
-            sessionId: currentRecord.item.sessionId,
-            recoveryKey: wt.recoveryKey,
-            ...(wt.createdAt !== undefined ? { createdAt: wt.createdAt } : {}),
-          }).catch(() => undefined);
-        }
-        const modelRoute = currentRecord.creation?.modelRoute;
-        if (modelRoute?.resolvedResult && !modelRoute.applied) {
-          const note = buildHostModelGroupRouteNote(
-            modelRoute.resolvedResult,
-            modelRoute.keptModelName,
-            i18n.t,
-            i18n.resolvedLanguage ?? i18n.language,
-            (agentDeviceId) => remoteSessionStore.getDeviceIdentity().find((device) => device.deviceId === agentDeviceId)?.name
-              ?? i18n.t('models.modelGroups.anotherDevice'),
-          );
-          await applyHostModelGroupResult(
-            maker(currentRecord),
-            currentRecord.item.sessionId,
-            modelRoute.routeId,
-            modelRoute.resolvedResult,
-            note,
-            modelRoute.taskEffort
-              ? { taskEffort: true, taskEffortLevel: modelRoute.taskEffort }
-              : undefined,
-          ).catch(() => undefined);
-          currentRecord = await updateRecord({
-            creation: {
-              ...currentRecord.creation!,
-              modelRoute: { ...modelRoute, applied: true },
-            },
-          });
-        }
-        const orcaEnable = currentRecord.creation?.orcaEnable;
-        if (orcaEnable && !currentRecord.creation?.collabApplied) {
-          try {
-            await enableOrcaTeam(maker(currentRecord), currentRecord.item.sessionId, orcaEnable);
-          } catch (error) {
-            rememberOrcaStartFailure(
-              currentRecord.item.sessionId,
-              describeOrcaError(error, null),
-            );
-          }
-          await updateRecord({
-            creation: {
-              ...currentRecord.creation!,
-              collabApplied: true,
-            },
-          });
-        }
-      },
+      createMissingSession,
+      afterHostSessionReady,
+      cancelUncreatedSession,
       onHostSessionReady: (record, session) => {
         if (session.status === 'archived') {
           remoteSessionStore.applySessionPatch(record.deviceId, session.id, { status: 'archived' });
@@ -869,12 +503,23 @@ export function MobileOutboxBridge() {
       });
     const off = subscribeNewSessionCreationTasks(run, "delivery");
     const offSessions = remoteSessionStore.subscribe(run);
-    const wakeAndRun = () => {
-      delivery.wake();
+    let prevUnresponsive = new Set(unresponsiveDevicesStore.getSnapshot());
+    const offUnresponsive = unresponsiveDevicesStore.subscribe(() => {
+      const nextUnresponsive = unresponsiveDevicesStore.getSnapshot();
+      for (const deviceId of prevUnresponsive) {
+        if (!nextUnresponsive.has(deviceId)) delivery.wake(deviceId);
+      }
+      prevUnresponsive = new Set(nextUnresponsive);
       run();
-    };
-    const offUnresponsive = unresponsiveDevicesStore.subscribe(wakeAndRun);
-    const offNetwork = localNetworkStore.subscribe(wakeAndRun);
+    });
+    let prevLocalNetwork = localNetworkStore.getSnapshot().status;
+    const offNetwork = localNetworkStore.subscribe(() => {
+      const nextStatus = localNetworkStore.getSnapshot().status;
+      const recovered = prevLocalNetwork === 'unavailable' && nextStatus !== 'unavailable';
+      prevLocalNetwork = nextStatus;
+      if (recovered) delivery.wake();
+      run();
+    });
     const timer = setInterval(run, 2_000);
     const appState = AppState.addEventListener("change", (state) => {
       if (state === "active") {
@@ -909,7 +554,40 @@ export function MobileOutboxBridge() {
     };
   }, [accountId, owner]);
   useEffect(() => {
-    runnerRef.current?.wake();
+    const currentLink = latest.current.link;
+    const prev = prevLinkStateRef.current;
+    const nextRelayOnline = currentLink.status === 'online';
+    const relayRecovered = (!prev.relayOnline && nextRelayOnline)
+      || prev.connectionEpoch !== currentLink.connectionEpoch;
+    const nextPeerReady = new Map<string, boolean>();
+    const recoveredDevices: string[] = [];
+    const deviceIds = new Set(
+      getCurrentMobileOutboxRecords()
+        .filter((record) => !record.chat && record.deviceId)
+        .map((record) => record.deviceId),
+    );
+    for (const deviceId of deviceIds) {
+      const ready = canConnectOutboxPeer(currentLink, deviceId, {
+        localNetworkStatus: localNetworkStore.getSnapshot().status,
+        isDeviceUnresponsive: unresponsiveDevicesStore.has,
+      });
+      nextPeerReady.set(deviceId, ready);
+      if (ready && prev.peerReady.get(deviceId) === false) {
+        recoveredDevices.push(deviceId);
+      }
+    }
+    prevLinkStateRef.current = {
+      relayOnline: nextRelayOnline,
+      connectionEpoch: currentLink.connectionEpoch,
+      peerReady: nextPeerReady,
+    };
+    if (relayRecovered) {
+      runnerRef.current?.wake();
+    } else {
+      for (const deviceId of recoveredDevices) {
+        runnerRef.current?.wake(deviceId);
+      }
+    }
     void runnerRef.current?.run().catch(() => undefined);
   }, [link.status, link.connectionEpoch, link.presenceVersion, link.getConnectionState]);
   return null;

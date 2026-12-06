@@ -177,6 +177,7 @@ import { sameArrayIdentity } from '@/utils/valueEquality';
 import { MOBILE_VISUAL_MOCK_ENABLED } from '@/config/env';
 import { deviceLinkMediaApiBaseUrl } from '@/device-link/selfHostedRelayRouting';
 import { ConnectionBanner, useShowConnectionBanner } from '@/components/ConnectionBanner';
+import { useDelayedConnectionNotice } from '@/components/ConnectionNoticeOverlay';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
 import { hasSessionEntryPreviewMismatch } from '@/session/sessionEntrySyncIndicator';
 import { resolveEffectiveConnectionError } from '@/components/connectionBannerVisibility';
@@ -201,7 +202,9 @@ import {
   isPreconditionFailedRemoteError,
   isSessionRunningRemoteError,
 } from '@/device-link/remoteStatus';
-import { applyPluginEnginePick, type NewSessionDraft } from '@/session/newSession';
+import { applyPluginEnginePick, resolvePermissionModeForNewSessionAgent, type NewSessionDraft } from '@/session/newSession';
+import { mergeNewSessionEditFollowUps } from '@/session/mergeNewSessionEditFollowUps';
+import { forgetPendingPrecreatedWorktree, parseDiscardPrecreatedAck } from '@/session/precreatedWorktreeRecovery';
 import { agentAuthGateHint, agentAuthGateVerdict } from '@/session/agentAuthGate';
 import { isTransientRemoteError, withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import {
@@ -550,6 +553,7 @@ import {
   isSamePluginEngineChoice,
   pluginEngineExecutionDeviceId,
   pluginEngineModelName,
+  pluginEnginePermissionMode,
   pluginEngineSessionCapabilities,
   resolvePluginEngineEffort,
   useControlledRemotePluginEngines,
@@ -2669,16 +2673,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const outboxConnectionDispatchBlocked = shouldHoldOutboxDispatchForConnection(
     outboxConnectionState,
   );
-  // 待发气泡写「等…后发送」只看真正断开:只有系统确认手机没网才归因于网络(relay 连接中 /
-  // 服务重连不算);电脑不可达或无响应归因于电脑;同步中、自动恢复中几秒就过去,不提示。
+  // 待发气泡写「等…后发送」只看真正断开:系统确认手机没网立刻归因于网络;中转非 online
+  // 需经防闪延迟持续断开才归因于网络(短时重连/回前台不闪);电脑不可达或无响应归因于电脑。
   const localNetworkStatus = useLocalNetworkStatus();
+  const relayDisconnectedLongEnough = useDelayedConnectionNotice(
+    !outboxConnectionState.relayOnline && !isDeviceAccessRevoked,
+  );
   const waitingSend = outboxConnectionState.relayOnline && localNetworkStatus !== 'unavailable'
     && !isDeviceAccessRevoked && !isScopedPeer(deviceId)
     ? outboxItems.find(item => item.phase === 'uploading' && (targetAvailableForDispatch === false
       || isDeviceUnresponsive || item.enqueueError?.includes('DEVICE_OFFLINE')))
     : undefined;
   const outboxWaitingFor: MobilePendingSendWaitingFor | null = localNetworkStatus === 'unavailable'
-    || (!outboxConnectionState.relayOnline && !isDeviceAccessRevoked)
+    || relayDisconnectedLongEnough
     ? 'network'
     : outboxConnectionState.relayOnline
       && (outboxConnectionState.targetAvailable === false || outboxConnectionState.deviceUnresponsive || waitingSend !== undefined)
@@ -12409,6 +12416,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     buildPatch: (record: DurableOutboxRecord) => {
       draft: NewSessionDraft;
       modelRoute?: DurableCreationModelRouteIntent;
+      permissionModeAtSend?: string;
       sessionPatch: Partial<RemoteSession>;
     },
   ): Promise<boolean> => {
@@ -12422,11 +12430,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return false;
     }
     try {
-      const { draft: nextDraft, modelRoute, sessionPatch } = buildPatch(target);
+      const { draft: nextDraft, modelRoute, permissionModeAtSend, sessionPatch } = buildPatch(target);
       await mobileDurableOutbox.update(target, {
         state: 'queued',
         suspended: false,
         error: undefined,
+        ...(permissionModeAtSend !== undefined
+          ? { item: { ...target.item, permissionModeAtSend } }
+          : {}),
         creation: {
           ...target.creation,
           draft: nextDraft,
@@ -12527,6 +12538,106 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
     });
   }, [deviceId, sessionId]);
+  const returnFailedOutboxCreationToEdit = useCallback(async () => {
+    const owner = getMobileAuthOwner();
+    const target = getCurrentMobileOutboxRecords().find(
+      (entry) => entry.deviceId === deviceId && entry.item.sessionId === sessionId
+        && entry.state === 'failed' && hasUncreatedHostSession(entry) && entry.creation,
+    );
+    if (!target?.creation) return;
+    try {
+      if (!canDiscardUncreatedSession(target)) {
+        let existingSession: RemoteSession | null = null;
+        try {
+          existingSession = await maker.getSession(sessionId);
+        } catch (err) {
+          if (!isExplicitRemoteNotFoundError(err)) throw err;
+        }
+        if (!isMobileAuthOwnerCurrent(owner) || outboxSessionAliveRef.current !== sessionId) return;
+        if (existingSession && existingSession.id === sessionId && existingSession.status !== 'deleted') {
+          remoteSessionStore.upsertDeviceSession(deviceId, deviceName, {
+            ...existingSession,
+            pendingLocalCreation: false,
+            creationPreviewOnly: false,
+          });
+          await mobileDurableOutbox.update(target, {
+            state: 'queued',
+            suspended: false,
+            error: undefined,
+            creation: {
+              ...target.creation,
+              needsHostCreation: undefined,
+              hostCreated: true,
+              failureKind: undefined,
+              editReady: undefined,
+            },
+          });
+          return;
+        }
+        const wt = target.creation.worktree;
+        if (wt && (wt.createStarted || wt.createdPath)) {
+          const ack = await maker.worktree.discardPrecreated({
+            sessionId,
+            recoveryKey: wt.recoveryKey,
+          });
+          if (!parseDiscardPrecreatedAck(ack)) {
+            throw new Error(t('session.new.worktreeCleanupPending'));
+          }
+          if (wt.worktreeAccountId) {
+            await forgetPendingPrecreatedWorktree(wt.worktreeAccountId, {
+              sessionId,
+              recoveryKey: wt.recoveryKey,
+              ...(wt.createdAt !== undefined ? { createdAt: wt.createdAt } : {}),
+            }).catch(() => undefined);
+          }
+        }
+      }
+      if (!isMobileAuthOwnerCurrent(owner) || outboxSessionAliveRef.current !== sessionId) return;
+      const latest = getCurrentMobileOutboxRecords().find(
+        (entry) => entry.deviceId === deviceId && entry.item.sessionId === sessionId
+          && entry.item.clientId === target.item.clientId,
+      );
+      if (!latest?.creation) return;
+      const restoredWorkingDir = latest.creation.worktree?.workingDir
+        ?? latest.creation.originalWorkingDir
+        ?? latest.creation.draft.workingDir;
+      const message = humanizeOutboxFailureError(latest.error, deviceName)
+        || t('session.screen.createFailedDefault');
+      await mobileDurableOutbox.update(latest, {
+        suspended: true,
+        state: 'failed',
+        error: latest.error || t('session.screen.firstMessageNotSent'),
+        creation: {
+          ...latest.creation,
+          draft: { ...latest.creation.draft, workingDir: restoredWorkingDir },
+          originalWorkingDir: undefined,
+          worktree: undefined,
+          needsHostCreation: undefined,
+          hostCreateStarted: undefined,
+          failureKind: undefined,
+          editReady: true,
+        },
+      });
+      await mergeNewSessionEditFollowUps(sessionId, deviceId, auth.getAccessToken);
+      if (!isMobileAuthOwnerCurrent(owner) || outboxSessionAliveRef.current !== sessionId) return;
+      remoteSessionStore.applySessionPatch(deviceId, sessionId, { status: 'deleted' });
+      remoteSessionStore.setInputProjectionOptimistically(sessionId, null);
+      remoteSessionStore.clearPendingTitlePreview(sessionId);
+      router.replace({
+        pathname: '/sessions/new',
+        params: {
+          deviceId,
+          deviceName,
+          recoverySessionId: sessionId,
+          creationError: message,
+        },
+      });
+    } catch (err) {
+      if (isMobileAuthOwnerCurrent(owner) && outboxSessionAliveRef.current === sessionId) {
+        setError(formatRemoteError(err));
+      }
+    }
+  }, [auth.getAccessToken, deviceId, deviceName, maker, router, sessionId, t]);
 
   const forkAtMessage = useCallback((clientId: string, draft?: MobileMessageDraft) => {
     if (!deviceId || messageActionBusy) return;
@@ -13516,30 +13627,52 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   if (!result) throw new Error('Capabilities unavailable');
                   return result;
                 },
-                onSelect: async (config, source) => applyPendingCreationModelUpdate((record) => {
-                  const baseDraft = applyPluginEnginePick(record.creation!.draft, null);
-                  const nextDraft: NewSessionDraft = {
-                    ...baseDraft,
-                    agentKind: config.agent,
-                    model: config.modelId,
-                    providerId: config.providerId ?? null,
-                    effort: config.effort ?? '',
-                    fastMode: config.fast,
-                    agentDeviceId: source?.deviceId ?? null,
-                  };
-                  return {
-                    draft: nextDraft,
-                    modelRoute: undefined,
-                    sessionPatch: {
-                      agentKind: nextDraft.agentKind === 'claude-code' ? 'cc' : nextDraft.agentKind,
-                      model: nextDraft.model,
-                      providerId: nextDraft.providerId ?? undefined,
-                      effort: nextDraft.effort,
-                      fastMode: nextDraft.fastMode,
-                      agentDeviceId: nextDraft.agentDeviceId ?? undefined,
-                    },
-                  };
-                }),
+                onSelect: async (config, source) => {
+                  const remoteDeviceId = source?.deviceId ?? null;
+                  const capabilitiesMaker = remoteDeviceId && !isProviderShareAgentDeviceId(remoteDeviceId)
+                    ? createMobileMakerTransport({ deviceId: remoteDeviceId, invoke })
+                    : maker;
+                  const targetCapabilities = normalizeMobileAgentCapabilities(
+                    await capabilitiesMaker.getCapabilities(config.agent).catch(() => null),
+                  );
+                  return applyPendingCreationModelUpdate((record) => {
+                    const baseDraft = applyPluginEnginePick(record.creation!.draft, null);
+                    const currentPermission = record.creation!.draft.pluginEngine?.permissionMode
+                      ?? record.creation!.draft.permissionMode;
+                    const permissionMode = resolvePermissionModeForNewSessionAgent(
+                      config.agent,
+                      currentPermission,
+                      targetCapabilities?.permissionModes.map((option) => option.id),
+                    );
+                    const fastMode = targetCapabilities
+                      ? (targetCapabilities.hasFastMode === true && config.fast)
+                      : config.fast;
+                    const nextDraft: NewSessionDraft = {
+                      ...baseDraft,
+                      agentKind: config.agent,
+                      model: config.modelId,
+                      providerId: config.providerId ?? null,
+                      effort: config.effort ?? '',
+                      fastMode,
+                      permissionMode,
+                      agentDeviceId: remoteDeviceId,
+                    };
+                    return {
+                      draft: nextDraft,
+                      modelRoute: undefined,
+                      permissionModeAtSend: permissionMode,
+                      sessionPatch: {
+                        agentKind: nextDraft.agentKind === 'claude-code' ? 'cc' : nextDraft.agentKind,
+                        model: nextDraft.model,
+                        providerId: nextDraft.providerId ?? undefined,
+                        effort: nextDraft.effort,
+                        fastMode: nextDraft.fastMode,
+                        permissionMode,
+                        agentDeviceId: nextDraft.agentDeviceId ?? undefined,
+                      },
+                    };
+                  });
+                },
                 ...(pendingCreationModelGroupOptions ? { modelGroups: pendingCreationModelGroupOptions } : {}),
                 ...(allSessionPluginEngines.length > 0 ? {
                   pluginEngines: {
@@ -13552,22 +13685,36 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     } : null,
                     onOpen: refreshSessionPluginEngines,
                     onSelect: (selection) => applyPendingCreationModelUpdate((record) => {
-                      const nextDraft = applyPluginEnginePick(record.creation!.draft, {
-                        providerId: selection.providerId,
-                        model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
-                        effort: selection.effort ?? '',
-                        permissionMode: record.creation!.draft.permissionMode,
-                        agentDeviceId: selection.deviceId ?? null,
-                      });
+                      const matchedEngine = findPluginEngine(
+                        allSessionPluginEngines,
+                        selection.providerId,
+                        selection.deviceId ?? null,
+                      );
+                      const permissionMode = pluginEnginePermissionMode(
+                        record.creation!.draft.pluginEngine?.permissionMode ?? record.creation!.draft.permissionMode,
+                        matchedEngine,
+                      );
+                      const nextDraft: NewSessionDraft = {
+                        ...applyPluginEnginePick(record.creation!.draft, {
+                          providerId: selection.providerId,
+                          model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
+                          effort: selection.effort ?? '',
+                          permissionMode,
+                          agentDeviceId: selection.deviceId ?? null,
+                        }),
+                        permissionMode,
+                      };
                       return {
                         draft: nextDraft,
                         modelRoute: undefined,
+                        permissionModeAtSend: permissionMode,
                         sessionPatch: {
                           agentKind: 'acp',
                           model: nextDraft.pluginEngine!.model,
                           providerId: nextDraft.pluginEngine!.providerId,
                           effort: nextDraft.pluginEngine!.effort,
                           fastMode: false,
+                          permissionMode,
                           agentDeviceId: nextDraft.agentDeviceId ?? undefined,
                         },
                       };
@@ -14369,25 +14516,32 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                           onPress={() => setPendingCreationModelPickerOpen(true)}
                           testID="session.creationFailure.changeModel"
                         />
+                      ) : failureKind === 'workspace' ? (
+                        <ErrorNoticeAction
+                          primary
+                          label={t('session.screen.backToEdit')}
+                          onPress={() => void returnFailedOutboxCreationToEdit()}
+                          testID="session.creationFailure.backToEdit"
+                        />
                       ) : null}
                       <ErrorNoticeAction
-                        primary={!(failureKind === 'worktree' && canFallbackToProjectFolder) && failureKind !== 'auth' && failureKind !== 'model'}
+                        primary={!(failureKind === 'worktree' && canFallbackToProjectFolder) && failureKind !== 'auth' && failureKind !== 'model' && failureKind !== 'workspace'}
                         label={t('session.screen.retry')}
                         onPress={() => retryStoredOutboxItem(failedCreationRecord.item.clientId)}
                         testID="session.creationFailure.retry"
                       />
-                      {failureKind !== 'auth' && failureKind !== 'model' && !(failureKind === 'worktree' && canFallbackToProjectFolder) ? (
+                      {failureKind !== 'auth' && failureKind !== 'model' && failureKind !== 'workspace' && !(failureKind === 'worktree' && canFallbackToProjectFolder) ? (
                         <ErrorNoticeAction
                           label={t('session.screen.changeModel')}
                           onPress={() => setPendingCreationModelPickerOpen(true)}
                           testID="session.creationFailure.changeModel"
                         />
                       ) : null}
-                      {canDiscardUncreatedSession(failedCreationRecord) && <ErrorNoticeAction
+                      <ErrorNoticeAction
                         label={t('session.common.delete')}
                         onPress={() => removeOutboxItem(failedCreationRecord.item.clientId)}
                         testID="session.creationFailure.delete"
-                      />}
+                      />
                     </>}
                   />
                 );

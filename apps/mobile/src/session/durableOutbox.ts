@@ -179,6 +179,25 @@ export function canDiscardUncreatedSession(record: DurableOutboxRecord): boolean
     && !record.creation?.hostCreateStarted && !record.creation?.worktree?.createStarted;
 }
 
+/**
+ * True while the durable outbox still owns worktree lifecycle for this (deviceId, sessionId),
+ * including pending project-folder fallbacks (which run non-cancelling discard before creating)
+ * and reconciled cancellations (which probe/delete or cancel on the host).
+ */
+export function shouldDeferPrecreatedWorktreeRecovery(
+  records: readonly DurableOutboxRecord[],
+  target: { deviceId: string; sessionId: string },
+): boolean {
+  return records.some((entry) =>
+    entry.deviceId === target.deviceId
+    && entry.item.sessionId === target.sessionId
+    && hasUncreatedHostSession(entry)
+    && !entry.creation?.cancelled
+    && !isDurableOutboxSettled(entry)
+    && (entry.creation?.needsHostCreation === true || entry.cancelRequested === true),
+  );
+}
+
 function isUnconfirmedOrdinaryCreation(record: DurableOutboxRecord): boolean {
   const creation = record.creation;
   return !!creation && hasUncreatedHostSession(record) && isDurableOutboxUnsent(record)
@@ -231,6 +250,19 @@ export function needsHostCreation(record: DurableOutboxRecord): boolean {
     && !record.suspended && !creation.cancelled && !creation.editReady
     && !record.cancelRequested && !record.template && !record.prepared
     && !isDurableOutboxSettled(record) && isDurableOutboxUnsent(record);
+}
+
+/** True after host creation succeeded, while deferred model-group binding or Orca startup still needs to complete. */
+export function needsPostHostCreation(record: DurableOutboxRecord): boolean {
+  const creation = record.creation;
+  if (!creation?.hostCreated || record.chat || record.resourceRef) return false;
+  if (record.state !== 'queued' || record.suspended || creation.cancelled || creation.editReady) return false;
+  if (record.cancelRequested || record.template || record.prepared) return false;
+  if (isDurableOutboxSettled(record) || !isDurableOutboxUnsent(record)) return false;
+  return Boolean(
+    (creation.modelRoute?.resolvedResult && !creation.modelRoute.applied)
+    || (creation.orcaEnable && !creation.collabApplied),
+  );
 }
 
 function compareOutboxRecords(a: DurableOutboxRecord, b: DurableOutboxRecord): number {

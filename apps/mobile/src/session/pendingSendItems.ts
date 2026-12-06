@@ -411,8 +411,8 @@ export interface BuildPendingSendItemsInput {
   previewByOssRef?: ReadonlyMap<string, string>;
   getImagePreview?: GetSentMessageImagePreview;
   /**
-   * 本地待发条目为什么暂时发不出去:手机没网,或电脑离线 / 无响应。只在真正断开时给,
-   * 同步中、自动恢复中这类几秒内就过去的状态不算,避免一闪而过的「等待」。
+   * 本地待发条目为什么暂时发不出去:手机没网、中转持续断开(经防闪延迟确认)或电脑离线 / 无响应。
+   * 同步中、短时重连这类几秒内就过去的状态不算,避免一闪而过的「等待」。
    */
   outboxWaitingFor?: Exclude<MobilePendingSendWaitingFor, 'previous'> | null;
 }
@@ -521,19 +521,36 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
   for (const entry of input.unsent ?? []) pushQueued(entry.item, 'failed', null, entry);
   // Already host-accepted sends that have drained from pendingQueue (awaiting history echo)
   // were sent BEFORE messages still waiting in pendingQueue; emit them first so laggy history
-  // never reverses an earlier send behind a later queued message.
-  for (const item of input.outbox) {
+  // never reverses an earlier send behind a later queued message. Guard against the opposite
+  // race where a newer message's durable ACK arrives before projection includes it: never
+  // promote an outbox item that follows an already-projected outbox item, or whose sentAt
+  // is not strictly earlier than the earliest projected queue/settling item.
+  const firstProjectedOutboxIndex = input.outbox.findIndex(
+    (item) => queueClientIds.has(item.clientId) || settlingClientIds.has(item.clientId),
+  );
+  const earliestProjectedMs = [...input.settling, ...input.queue].reduce((earliest, item) => {
+    const ms = Date.parse(item.chatMessage?.createdAt ?? '');
+    return Number.isFinite(ms) && ms < earliest ? ms : earliest;
+  }, Number.POSITIVE_INFINITY);
+  input.outbox.forEach((item, index) => {
     if (
-      item.deliveryAccepted
-      && !item.failed
-      && !item.historyConfirmation
-      && !queueClientIds.has(item.clientId)
-      && !settlingClientIds.has(item.clientId)
-      && !unsentClientIds.has(item.clientId)
+      !item.deliveryAccepted
+      || item.failed
+      || item.historyConfirmation
+      || queueClientIds.has(item.clientId)
+      || settlingClientIds.has(item.clientId)
+      || unsentClientIds.has(item.clientId)
     ) {
-      pushOutbox(item);
+      return;
     }
-  }
+    const confirmedEarlier = firstProjectedOutboxIndex !== -1
+      ? index < firstProjectedOutboxIndex
+      : (input.settling.length === 0 && input.queue.length === 0)
+        || (item.sentAt !== undefined
+          && Number.isFinite(earliestProjectedMs)
+          && item.sentAt < earliestProjectedMs);
+    if (confirmedEarlier) pushOutbox(item);
+  });
   // 落定中在前:它们已经离开队列、最先被派发。
   for (const item of input.settling) {
     if (input.queue.some((queued) => queued.clientId === item.clientId)) continue;

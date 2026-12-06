@@ -1209,8 +1209,9 @@ describe('createWorktree naming authority', () => {
   // failed background checkout when awaitFullCheckout is set, and refuse mismatched keys
   // or cross-owner records. Unit tier, fake Git I/O.
   it('reuses an existing worktree idempotently on matching (sessionId, recoveryKey) and rejects mismatches', async () => {
+    const ownerId = owner.stamp.dataOwnerId ?? 'test-owner';
     storeSetMock.mockImplementation(async (sessionId: string, meta: WorktreeMeta) => {
-      storeMap.set(sessionId, { ...meta, ownerStamp: { dataOwnerId: owner.stamp.dataOwnerId } });
+      storeMap.set(sessionId, { ...meta, ownerStamp: { dataOwnerId: ownerId } });
     });
     const previousGit = gitExecMock.getMockImplementation()!;
     let worktreeAddCount = 0;
@@ -1245,7 +1246,7 @@ describe('createWorktree naming authority', () => {
       sourceBranch: 'main',
       recoveryKey,
     });
-    const registered = { ...first.meta, ownerStamp: { dataOwnerId: owner.stamp.dataOwnerId } };
+    const registered = { ...first.meta, ownerStamp: { dataOwnerId: ownerId } };
     expect(replay).toEqual({ ok: true, meta: registered });
     expect(worktreeAddCount).toBe(1);
 

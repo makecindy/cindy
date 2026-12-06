@@ -247,8 +247,10 @@ export function createOutboxMessageLeases(deps: OutboxMessageLeaseDeps) {
         && hasUncreatedHostSession(record)) {
         // Old caches did not distinguish a creation preview from a real task.
         deps.store.applySessionPatch(record.deviceId, existing.id, { creationPreviewOnly: true });
-      } else if (record.creation && !record.creation.hostCreated && !isInterruptedCreationDraft(record) && !existing) {
-        const projectDir = record.creation.originalWorkingDir ?? record.creation.worktree?.workingDir;
+      } else if (record.creation && !record.creation.hostCreated && !record.cancelRequested && !isInterruptedCreationDraft(record) && !existing) {
+        const projectDir = record.creation.worktree?.fallbackToBaseDir
+          ? undefined
+          : (record.creation.originalWorkingDir ?? record.creation.worktree?.workingDir);
         deps.store.upsertDeviceSession(
           record.deviceId,
           record.creation.deviceName,

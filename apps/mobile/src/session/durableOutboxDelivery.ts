@@ -2,13 +2,16 @@ import { projectionContainsInput, type InputDeliveryProjection } from "@cindy/de
 import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from "./newSessionWorktree";
 import type { remoteSessionStore } from "./remoteSessionStore";
 import {
+  canDiscardUncreatedSession,
   createDurableOutbox,
+  hasUncreatedHostSession,
   isDurableHistoryAnchor,
   isDurableOutboxHandedOff,
   isDurableOutboxSettled,
   isDurableOutboxUnsent,
   isInterruptedCreationDraft,
   needsHostCreation,
+  needsPostHostCreation,
   type DurableHistoryAnchor,
   type DurableOutboxRecord,
   type DurableUpload,
@@ -43,6 +46,11 @@ export interface DurableOutboxDeliveryDeps {
     record: DurableOutboxRecord,
     updateRecord: (patch: Partial<DurableOutboxRecord>) => Promise<DurableOutboxRecord>,
   ): Promise<void>;
+  /** Reconcile cancellation of an uncreated session whose host create or worktree create may have started. */
+  cancelUncreatedSession?(
+    record: DurableOutboxRecord,
+    updateRecord: (patch: Partial<DurableOutboxRecord>) => Promise<DurableOutboxRecord>,
+  ): Promise<boolean>;
   classifyCreationFailure?(error: unknown): OutboxCreationFailureKind;
   onHostSessionReady?(record: DurableOutboxRecord, session: { id: string; status: string }): void;
   sessionPolicy?(record: DurableOutboxRecord): Promise<OutboxSessionPolicy>;
@@ -272,6 +280,22 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       }
     };
     try {
+      if (hasUncreatedHostSession(record) && record.cancelRequested) {
+        if (canDiscardUncreatedSession(record)) {
+          return await finish(true);
+        }
+        if (deps.cancelUncreatedSession) {
+          if (!deps.canRun(record)) return;
+          const reconciled = await deps.cancelUncreatedSession(record, async (patch) => {
+            await update(patch);
+            return record;
+          });
+          if (!reconciled || !current(record)) return;
+          return await finish(true);
+        }
+        return;
+      }
+      let justCreatedHostSession = false;
       const recreateDialogue = needsHostCreation(record);
       if (recreateDialogue || isInterruptedCreationDraft(record)) {
         // Only a submitted, unclaimed first send can create a missing host task.
@@ -321,13 +345,15 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         });
         // Preserve the unsent input for explicit retry in its archived task.
         if (archived) return;
-        if (deps.afterHostSessionReady && current(record)) {
-          await deps.afterHostSessionReady(record, async (patch) => {
-            await update(patch);
-            return record;
-          }).catch(() => undefined);
-          if (!current(record)) return;
-        }
+        justCreatedHostSession = true;
+      }
+      if (deps.afterHostSessionReady && (justCreatedHostSession || needsPostHostCreation(record)) && current(record)) {
+        if (!deps.canRun(record)) return;
+        await deps.afterHostSessionReady(record, async (patch) => {
+          await update(patch);
+          return record;
+        });
+        if (!current(record)) return;
       }
       if (deps.sessionPolicy && !isDurableOutboxSettled(record)) {
         const policy = await deps.sessionPolicy(record);
@@ -738,7 +764,8 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         ...stagesMs,
       });
       const isRetryable = deps.retryable(error);
-      const nextState = isDurableOutboxSettled(record) || hasDurableOwnership(record)
+      const keepCancelReconciling = hasUncreatedHostSession(record) && record.cancelRequested === true;
+      const nextState = isDurableOutboxSettled(record) || hasDurableOwnership(record) || keepCancelReconciling
         ? record.state
         : record.state === "sending"
           ? "confirming"
@@ -845,8 +872,15 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     stop() {
       stopped = true;
     },
-    wake() {
-      due.clear();
+    wake(deviceId?: string) {
+      if (!deviceId) {
+        due.clear();
+        return;
+      }
+      const prefix = `[${JSON.stringify(deviceId)},`;
+      for (const key of due.keys()) {
+        if (key.startsWith(prefix)) due.delete(key);
+      }
     },
     run,
   };
