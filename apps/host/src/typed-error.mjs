@@ -11,6 +11,8 @@
 import { isProfileReleaseFailure } from '../../desktop/src/shared/ipc-errors.ts';
 import { releaseFailure } from './agent/profile-hold.ts';
 
+export class HostIpcOwnerScopeChangedError extends Error {}
+
 export const STATUS_BY_CODE = Object.freeze({
   INVALID_PARAMS: 400,
   PERMISSION_DENIED: 403,

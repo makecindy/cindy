@@ -35,7 +35,7 @@ import {
   hostIpcFingerprint,
   isHostIpcOwnerStamp,
 } from '@cindy/maker-shared/host-ipc-registry';
-import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
+import { HostIpcOwnerScopeChangedError, parseTypedError, typedErrorStatus } from './typed-error.mjs';
 
 const reject = (status, code, message) => ({ status, body: { ok: false, error: { code, message } } });
 
@@ -137,7 +137,7 @@ export function createHostIpcRoute(deps) {
       // business code either: the desktop proxy refreshes only on owner_scope_changed.
       if (!signal.aborted) {
         const egress = ownerStamp();
-        if (!egress || !sameOwner(ingress, egress)) {
+        if (!egress || !sameOwner(ingress, egress) || error instanceof HostIpcOwnerScopeChangedError) {
           return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
         }
       }
