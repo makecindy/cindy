@@ -754,5 +754,16 @@ describe('messagePresentation', () => {
     expect(summarizeToolRowPresentation(readTool).label).toBe('读取 app.ts');
     expect(summarizeToolRowPresentation(readTool, { wording: enWording }).label).toBe('Read app.ts');
     expect(summarizeToolRowPresentation(readTool, { wording: enWording }).label).not.toContain('读取');
+
+    const sleepTool = message('sleep-en', {
+      label: 'sleep',
+      source: {
+        clientId: 'sleep-en',
+        content: { toolName: 'sleep', input: { durationMs: 45_000 } },
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    });
+    expect(summarizeToolRowPresentation(sleepTool).label).toBe('等待 45s');
+    expect(summarizeToolRowPresentation(sleepTool, { wording: enWording }).label).toBe('verb:wait 45s');
   });
 });

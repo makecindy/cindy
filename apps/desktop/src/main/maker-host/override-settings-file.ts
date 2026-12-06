@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { renameSyncWithRetry } from '../utils/atomicWriteFile.js';
 import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
 import { createHmac, randomBytes } from 'node:crypto';
 
@@ -13,6 +14,7 @@ export interface OverrideSettingsMutation<T> {
   set?: Partial<T>;
   clear?: Array<keyof T>;
 }
+type OverrideSettingsPatchOptions = { preserveDefaults?: boolean; repairMalformedFile?: boolean };
 /** Internal locked writer context. Raw overrides never enter the public snapshot. */
 type OverrideSettingsMutationFactory<T> = (current: OverrideSettingsState<T>, overrides: Readonly<Partial<T> & Record<string, unknown>>) => OverrideSettingsMutation<T>;
 
@@ -58,13 +60,13 @@ export interface OverrideSettingsFile<T> {
     options?: OverrideSettingsCommitOptions,
   ): Promise<OverrideSettingsSnapshot<T> & { status: 'ready' }>;
   onChanged(listener: () => void): () => void;
-  writePatch(patch: Partial<T>, options?: { preserveDefaults?: boolean }): void;
+  writePatch(patch: Partial<T>, options?: OverrideSettingsPatchOptions): void;
   /** 跨进程锁内强制现读盘上 overrides，再合并 patch 并原子替换文件。 */
   writePatchAtomic(patch: Partial<T>, options?: { preserveDefaults?: boolean; assertWritable?: () => void }): Promise<void>;
   /** 在同一把跨进程锁内基于最新磁盘快照计算并写入 patch。 */
   updateAtomic(
     updater: (current: OverrideSettingsState<T>) => Partial<T> | null,
-    options?: { preserveDefaults?: boolean; assertWritable?: () => void },
+    options?: { preserveDefaults?: boolean; assertWritable?: () => void; prepareLockedWrite?: () => void },
   ): Promise<T>;
   reset(): T;
   /** 跨进程锁内删除 override 文件。 */
@@ -84,6 +86,7 @@ export interface OverrideSettingsFile<T> {
 interface CachedState<T> extends OverrideSettingsState<T> {
   overrides: Record<string, unknown>;
   readStatus: 'missing' | 'readable' | 'unreadable';
+  malformed?: boolean;
 }
 
 /**
@@ -170,6 +173,7 @@ export function createOverrideSettingsFile<T>(options: {
     cachedScopeKey = options.scopeKey?.();
     lastIdentityCheckAt = Date.now();
     let readStatus: CachedState<T>['readStatus'] = 'missing';
+    let malformed = false;
     const preserveUnreadableFile = options.preserveUnreadableFile ?? preserveUnreadableFilesByDefault;
     try {
       let stat: fs.BigIntStats | null;
@@ -185,8 +189,11 @@ export function createOverrideSettingsFile<T>(options: {
           throw new Error(`file exceeds ${options.maxBytes} byte limit`);
         }
         const text = fs.readFileSync(file, 'utf-8');
-        const parsed = JSON.parse(text);
+        let parsed: unknown;
+        try { parsed = JSON.parse(text); }
+        catch (error) { malformed = error instanceof SyntaxError; throw error; }
         if (preserveUnreadableFile && !isLoggableObject(parsed)) {
+          malformed = true;
           throw new Error('settings file root must be an object');
         }
         const overrides = isLoggableObject(parsed) ? parsed : {};
@@ -238,6 +245,7 @@ export function createOverrideSettingsFile<T>(options: {
       customizedKeys: [],
       overrides: {},
       readStatus,
+      malformed,
     };
     return toPublicState(cached);
   }
@@ -354,10 +362,10 @@ export function createOverrideSettingsFile<T>(options: {
     }
   }
 
-  function writePatch(patch: Partial<T>, writeOptions?: { preserveDefaults?: boolean }): void {
+  function writePatch(patch: Partial<T>, writeOptions?: OverrideSettingsPatchOptions): void {
     const repairOnWrite = options.preserveUnreadableFile === 'until-write' && !preserveUnreadableFilesByDefault;
-    if (repairOnWrite) invalidateIfChanged();
-    const current = readWritableState();
+    if (repairOnWrite || writeOptions?.repairMalformedFile) invalidateIfChanged();
+    const current = readWritableState(writeOptions?.repairMalformedFile);
     const next = options.normalize({ ...current.value, ...patch });
     const currentDefaults = defaults();
     const currentOverrides = cached?.overrides ?? {};
@@ -429,7 +437,7 @@ export function createOverrideSettingsFile<T>(options: {
 
   async function updateAtomic(
     updater: (current: OverrideSettingsState<T>) => Partial<T> | null,
-    writeOptions?: { preserveDefaults?: boolean; assertWritable?: () => void },
+    writeOptions?: { preserveDefaults?: boolean; assertWritable?: () => void; prepareLockedWrite?: () => void },
   ): Promise<T> {
     const checkWritable = () => {
       options.assertWritable?.();
@@ -452,6 +460,7 @@ export function createOverrideSettingsFile<T>(options: {
           );
         }
         checkWritable();
+        writeOptions?.prepareLockedWrite?.();
         refreshLockedState();
         const current = readWritableState();
         const patch = updater(current);
@@ -480,7 +489,7 @@ export function createOverrideSettingsFile<T>(options: {
       return;
     }
     const file = options.filePath();
-    const tmp = `${file}.tmp`;
+    const tmp = `${file}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
     const serialized = JSON.stringify(overrides, null, 2);
     if (
       options.maxBytes !== undefined &&
@@ -489,8 +498,21 @@ export function createOverrideSettingsFile<T>(options: {
       throw new Error(`file exceeds ${options.maxBytes} byte limit`);
     }
     fs.mkdirSync(pathDirname(file), { recursive: true });
-    fs.writeFileSync(tmp, serialized, 'utf-8');
-    fs.renameSync(tmp, file);
+    const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL
+      | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
+    let replaced = false;
+    try {
+      try {
+        fs.writeFileSync(fd, serialized, 'utf-8');
+        fs.fsyncSync(fd);
+      } finally { fs.closeSync(fd); }
+      renameSyncWithRetry(tmp, file, true);
+      replaced = true;
+    } finally {
+      if (!replaced) {
+        try { fs.rmSync(tmp, { force: true }); } catch { /* Preserve the original write error. */ }
+      }
+    }
     cachedFileIdentity = statFileIdentity();
     cachedResolvedPath = file;
     cachedScopeKey = options.scopeKey?.();
@@ -618,9 +640,10 @@ export function createOverrideSettingsFile<T>(options: {
     lastIdentityCheckAt = null;
   }
 
-  function readWritableState(): OverrideSettingsState<T> {
+  function readWritableState(repairMalformedFile = false): OverrideSettingsState<T> {
     const state = readState();
     if (cached?.readStatus === 'unreadable' &&
+        !(repairMalformedFile && cached.malformed) &&
         (options.preserveUnreadableFile !== 'until-write' || preserveUnreadableFilesByDefault)) {
       throw new Error(`${options.label} settings file is unreadable; refusing to overwrite it`);
     }

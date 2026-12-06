@@ -100,39 +100,25 @@ export function createHostAutoTitle(deps: HostAutoTitleDeps) {
     sessionId: string,
     title: string,
     expectedTitle: string = DEFAULT_DRAFT_SESSION_TITLE,
-    startGen: number = holdGeneration(),
+    owner: ReturnType<typeof getCurrentDbClientSnapshot>,
+    stillCurrent: () => boolean,
   ): Promise<boolean> {
-    const owner = getCurrentDbClientSnapshot();
-    const stillCurrent = () =>
-      owner !== null &&
-      getCurrentDbClientSnapshot() === owner &&
-      isRunCurrent(startGen);
-    if (!stillCurrent()) return false;
+    if (!owner || !stillCurrent()) return false;
     const cleanTitle = normalizeAutoTitle(title);
     if (!cleanTitle || cleanTitle === DEFAULT_DRAFT_SESSION_TITLE) return false;
-    const db = getDbClient().drizzle;
+    const db = owner.client.drizzle;
     if (cleanTitle === expectedTitle) {
-      const [current] = await db
-        .select({ title: sessionTable.title })
-        .from(sessionTable)
-        .where(eq(sessionTable.id, sessionId))
-        .limit(1);
-      return stillCurrent() && !!current && current.title === cleanTitle;
+      const current = db.select({ title: sessionTable.title }).from(sessionTable)
+        .where(eq(sessionTable.id, sessionId)).limit(1).get();
+      return stillCurrent() && current?.title === cleanTitle;
     }
-    if (!stillCurrent()) return false;
-    await db
-      .update(sessionTable)
-      .set({ title: cleanTitle })
+    const update = db.update(sessionTable).set({ title: cleanTitle })
       .where(and(eq(sessionTable.id, sessionId), eq(sessionTable.title, expectedTitle)));
-    const [after] = await db
-      .select({ title: sessionTable.title })
-      .from(sessionTable)
-      .where(eq(sessionTable.id, sessionId))
-      .limit(1);
-    if (!after || after.title !== cleanTitle) return false;
-    if (stillCurrent()) {
-      deps.publish({ type: 'session_changed', sessionId, patch: { title: cleanTitle } });
-    }
+    if (!stillCurrent()) return false;
+    // The Host's native connection executes this in the same synchronous
+    // segment as the admission check. Drizzle's thenable defers the UPDATE.
+    if (update.run().changes !== 1) return false;
+    deps.publish({ type: 'session_changed', sessionId, patch: { title: cleanTitle } });
     return true;
   }
 
@@ -154,15 +140,19 @@ export function createHostAutoTitle(deps: HostAutoTitleDeps) {
   }
 
   function scopedAutoTitleDeps(startGen: number): SessionAutoTitleDeps {
+    const owner = getCurrentDbClientSnapshot();
+    const ownerScope = activeOwnerScopeKey();
+    const stillCurrent = () => owner !== null && owner === getCurrentDbClientSnapshot()
+      && ownerScope === activeOwnerScopeKey() && isRunCurrent(startGen);
     return {
       resolveOverwritableTitle: async (sessionId, synthesizedPlaceholder) => {
-        if (!isRunCurrent(startGen)) return null;
+        if (!stillCurrent()) return null;
         return resolveOverwritableTitle(sessionId, synthesizedPlaceholder);
       },
-      generateTitle: (message, agentKind, sessionId) =>
-        generateMakerSessionTitle(message, agentKind, sessionId, startGen),
+      generateTitle: (message, agentKind, sessionId) => stillCurrent()
+        ? generateMakerSessionTitle(message, agentKind, sessionId, startGen) : Promise.resolve(null),
       persistTitle: (sessionId, title, expectedTitle) =>
-        persistTitle(sessionId, title, expectedTitle, startGen),
+        persistTitle(sessionId, title, expectedTitle, owner, stillCurrent),
     };
   }
 

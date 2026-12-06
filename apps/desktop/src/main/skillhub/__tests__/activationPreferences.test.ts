@@ -94,6 +94,27 @@ describe('Skill activation preferences', () => {
     await prefs.setCindySkillEnabled(other, true);
   });
 
+  it('preserves disabled intent if the skill is restored while cleanup waits for the settings lock', async () => {
+    const prefs = await import('../activationPreferences');
+    const { withCrossProcessLock } = await import('../../device-link/crossProcessLock');
+    const source = path.join(fs.realpathSync(root), 'restored-skill');
+    const lockPath = path.join(root, 'skillhub', 'activation-preferences.json.lock');
+    await prefs.setCindySkillEnabled(source, false);
+    const snapshot = prefs.snapshotSkillActivation(source)!;
+    let cleanup: Promise<unknown> | undefined;
+    try {
+      await withCrossProcessLock(lockPath, { label: 'fixture' }, async (lock) => {
+        expect(lock.held).toBe(true);
+        cleanup = prefs.clearSkillActivationSnapshot(snapshot, () => !fs.existsSync(source)).catch((error: unknown) => error);
+        fs.mkdirSync(source);
+      });
+      expect(await cleanup).toMatchObject({ message: 'Skill mutation context changed' });
+      expect(prefs.isCindySkillEnabled(source)).toBe(false);
+    } finally {
+      await prefs.setCindySkillEnabled(source, true);
+    }
+  });
+
   it('defaults to native behavior, persists only disabled paths, and preserves concurrent changes', async () => {
     const { isCindySkillEnabled, setCindySkillEnabled, readDisabledSkillPaths, skillActivationKey } = await import('../activationPreferences');
     const a = path.join(root, 'project-a', 'skill');

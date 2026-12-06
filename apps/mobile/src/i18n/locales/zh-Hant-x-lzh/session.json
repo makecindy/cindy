@@ -1,10 +1,39 @@
 {
+  "questions": {
+    "title": "問目導覽",
+    "current": "覽此",
+    "loadEarlier": "載前問",
+    "loading": "載入中…",
+    "count_one": "{{count}} 則",
+    "count_other": "{{count}} 則",
+    "attachments_one": "{{count}} 件附件",
+    "attachments_other": "{{count}} 件附件",
+    "all": "皆",
+    "mine": "吾",
+    "showAll": "盡顯諸問",
+    "onlyMine": "但觀吾問"
+  },
   "githubPrs": {
     "status": {
       "open": "開放",
       "draft": "草",
       "merged": "已併",
       "closed": "已闔"
+    },
+    "details": {
+      "comments": "評議",
+      "unresolvedCount": "{{count}} 未決",
+      "approvals": "審議",
+      "approved": "已允",
+      "changesRequested": "請改",
+      "reviewRequired": "待審",
+      "running": "行中",
+      "queued": "待行",
+      "openProvider": "於 {{provider}} 啟之",
+      "checks": "查驗",
+      "passed": "已過",
+      "failed": "未成",
+      "skipped": "略過或中立"
     },
     "statusUnavailable": "尚未取狀態",
     "title": "掌 PR 連結",
@@ -285,7 +314,7 @@
           "memoryRules": "記憶規約",
           "memoryIndex": "記憶索引",
           "profile": "同伴資料",
-          "user": "主人指令",
+          "user": "使用者指令",
           "directories": "附加目錄",
           "native": "Pi 原生規約",
           "skills": "技藝目錄",
@@ -316,6 +345,8 @@
     }
   },
   "screen": {
+    "taskMoved": "此差事已移至 {{name}} 續行，此處唯可閱之。",
+    "taskMoving": "方移至 {{name}}…移畢之前，不受新訊。",
     "thinking": "容吾思之…",
     "replyStreaming": "方生成…",
     "tokenCount": "{{tokens}} tok",
@@ -762,7 +793,7 @@
     "MODEL_SELECTION_UNAVAILABLE": "所選模型於該供方下已不可用。請於規制中察連線，或另擇可用之模型。",
     "MODEL_CATALOG_UNCONFIRMED": "模型清單暫未能核實。已保留所選模型，可刷新清單後重試。",
     "SNAPSHOT_DISPATCH_INTENT_TIMEOUT": "未傳送訊息，Cindy 未能及時確認安全記錄",
-    "HARNESS_SWITCH_NOT_READY": "Harness 尚未切換畢。請察謬誤詳情，待 Harness 就緒後再試。",
+    "HARNESS_SWITCH_NOT_READY": "Harness 尚未易畢，請少頃再試。",
     "REMOTE_AGENT_GROUP_USAGE_LIMIT": "此模型可用之名籍已達耗用上限。可改用他模型，或待限額重置後再續。",
     "REMOTE_AGENT_GROUP_UNAVAILABLE": "機組中諸機今皆不能行此差事：或皆離線、已暫停分配、方冷卻，或無此模型。可於機上此供方之「遠端與分享」頁察組內諸機。",
     "REMOTE_DAEMON_CLOSED": "遠端連線中斷，或方更新。此輪已畢，請重遣。",
@@ -810,8 +841,8 @@
     "REMOTE_AGENT_EXPIRED": "此差事於行 Agent 之機上已畢。請重遣。",
     "REMOTE_AGENT_NOT_FOUND": "此差事於行 Agent 之機上已畢。請重遣。",
     "REMOTE_AGENT_BUSY": "彼機同時方行之差事過多。請先結束若干差事再試。",
-    "REMOTE_AGENT_DEVICE_LIMIT": "此裝置所留遠端差事之數已達上限。可封存暫不用之差事，或請遠方之機之主人於「遠端與分享」中提高上限。",
-    "REMOTE_AGENT_TOTAL_LIMIT": "遠方之機所留差事總數已達上限。請彼機之主人釋出暫不用之差事，或於「遠端與分享」中提高上限。",
+    "REMOTE_AGENT_DEVICE_LIMIT": "此裝置所留遠端差事之數已達上限。可封存暫不用之差事，或請遠方之機擁有者於「遠端與分享」中提高上限。",
+    "REMOTE_AGENT_TOTAL_LIMIT": "遠方之機所留差事總數已達上限。請彼機擁有者釋出暫不用之差事，或於「遠端與分享」中提高上限。",
     "REMOTE_AGENT_RESUME_LOST": "先前於彼機之言談未能接續，Agent 將於無先前上下文之下續行。",
     "REMOTE_AGENT_UNSUPPORTED": "彼機上此 Agent 不可用。請於彼機安裝或登門後再試，或易一 Agent。",
     "REMOTE_AGENT_RESUME_UNAVAILABLE": "此機不能復差事舊態。請選他機或供方之模型，交接上下文以續行；舊訊皆存。",

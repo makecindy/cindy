@@ -5,7 +5,7 @@
  *   不含秘密。记录列表存在 `deployments`;同时把其中一条写进旧字段 `deployment`,装回旧版本时仍能看到它。
  * - `secrets/<中转ID>.enc`:本机在这个中转上的设备凭证与签名私钥,经 Electron safeStorage
  *   (钥匙串 / DPAPI)加密。Linux 只有明文后端(basic_text)时不保存,直接报不可用。
- *   主人(本机中转 / 部署的服务器中转)与成员(加入的中转)都按中转 ID 各存一份:切走再切回不用重新加入。
+ *   用户(本机中转 / 部署的服务器中转)与成员(加入的中转)都按中转 ID 各存一份:切走再切回不用重新加入。
  *
  * device-link 的地址、认证方案、token、签名与 REST 都从这里同步读取当前选择(内存缓存,按账号作用域
  * 失效),因此读取不能有异步 IO;写入是原子替换。
@@ -60,7 +60,7 @@ export interface RelayHostSettings {
   relayId: string | null;
 }
 
-/** 部署到服务器上的中转(本机是它的主人)。 */
+/** 部署到服务器上的中转(本机是其拥有者)。 */
 export interface RelayDeployment {
   sshHostId: string;
   /** 访问地址:域名或公网 IP(证书签给它)。 */

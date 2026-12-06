@@ -78,6 +78,7 @@ import { captureWorktreeContent, worktreeContentMatches } from '../worktree/cont
 import { getRemovalPreview } from '../worktree/WorktreeManager';
 import { GitExecError, gitExec } from '../worktree/gitExec';
 import { acquireWorktree, releaseWorktree, parkAll } from '../worktree/WorktreePool';
+import { commitVolatileAppSession } from '../appSessionState';
 import { createRecoveryArchive } from '../worktree/recoveryArchive';
 import { physicalWorktreeKey, worktreeResourceId } from '../worktree/resourceLock';
 import { releaseWorktreeRuntimeLease } from '../worktree/runtimeLeases';
@@ -919,6 +920,9 @@ process.stdin.on('end', () => process.exit(0));
       throw new Error('copy interrupted');
     });
     const req = { sessionId: 'copy-next', name: 'copy-next', baseRepo: repo, sourceBranch: 'main', ephemeral: true };
+    const ownerId = 'worktree-recovery-test';
+    meta.ownerStamp = { dataOwnerId: ownerId };
+    commitVolatileAppSession('cloud', ownerId, true);
     try {
       expect(await releaseWorktree(meta.sessionId)).toBe('pooled');
       expect(await acquireWorktree(req)).toEqual(fallback);
@@ -938,6 +942,7 @@ process.stdin.on('end', () => process.exit(0));
       expect(await fs.readFile(conflictPath, 'utf8')).toBe('partial copy\n');
       expect(await fs.readFile(path.join(meta.path, 'late-user-edit.txt'), 'utf8')).toBe('new user bytes\n');
     } finally {
+      commitVolatileAppSession('signed-out', null, true);
       parkAll();
       managerMocks.copy.mockReset();
       managerMocks.create.mockReset();

@@ -10,6 +10,12 @@ import type {
   CollabDispatchSuccessOutcome,
 } from './collabSendOutcome.js';
 import { AcceptedCallbackDispatchCancelled } from './acceptedCallbackRunner.js';
+import {
+  dropLeadDispatchFact,
+  forgetLeadDispatchLedger,
+  noteLeadDispatchFact,
+  sessionInstanceToken,
+} from './orcaDispatchClaims.js';
 import { rebuildQueuedOrcaLeadMessage } from './orcaInterAgentDispatcher.js';
 import { isOrcaCollaborationMessage } from './orcaQueueNote.js';
 import {
@@ -126,6 +132,8 @@ export interface DispatchWorkerTaskParams {
   message: string;
   /** 可选, 随首条任务发给 worker 的本机图片绝对路径; 仅本机 worker。 */
   imagePaths?: string[];
+  /** The host's own continuation after the app exited: delivered as the hidden instruction, not a Lead message. */
+  hostContinuation?: (item: AgentInputQueuedMessage) => boolean;
   dispatchMeta: {
     source: string;
     context: string;
@@ -517,6 +525,7 @@ export interface OrcaTeamServiceDeps {
     delivery?: 'queue' | 'steer';
     initialTask?: boolean;
     imagePaths?: string[];
+    hostContinuation?: DispatchWorkerTaskParams['hostContinuation'];
     dispatchMeta: {
       source: string;
       context: string;
@@ -681,6 +690,12 @@ export interface OrcaTeamService {
   }): Promise<{ ok: true; released: true } | WorkerQueuedMessageFailure>;
   captureWorkerText(sessionId: string, text: string, opts?: { isFinal?: boolean }): void;
   clearAutoBridgeState(sessionId: string): void;
+  /**
+   * 会话终结时丢掉它名下的内存账（派发凭据 + 提醒去重）。两端（Desktop/Host）的
+   * 会话关闭都从这里收口：账由本服务写下，回收就挂在本服务上，而不是某个宿主
+   * 启动器自己的关闭路径——否则换个宿主，账本就永久留在进程内存里。
+   */
+  forgetSessionMemoryState(sessionId: string): void;
   /**
    * The receipt says how an accepted report was taken: delivered to the Lead now (direct send or
    * same-turn steer) or waiting in the Lead's queue under `queuedMessageId`. It only feeds
@@ -1296,6 +1311,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       message: params.message,
       mode: 'normal',
       ...(params.imagePaths ? { imagePaths: params.imagePaths } : {}),
+      ...(params.hostContinuation ? { hostContinuation: params.hostContinuation } : {}),
       dispatchMeta: params.dispatchMeta,
       assertCurrent,
       initialTask: true,
@@ -1362,6 +1378,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     initialTask?: boolean;
     delivery?: 'queue' | 'steer';
     imagePaths?: string[];
+    hostContinuation?: DispatchWorkerTaskParams['hostContinuation'];
     dispatchMeta: DispatchWorkerTaskParams['dispatchMeta'];
     assertCurrent?: () => Promise<void>;
     /** Rechecked when the target accepts, possibly after the caller's turn is over. */
@@ -1498,6 +1515,9 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       };
 
       const wasLiveBeforeDispatch = deps.getLiveSession(target.sessionId) !== null;
+      // 轮次在**请求时**取：排队投递可能晚于本轮收口才落地，落地时才读会把它记到下一轮头上。
+      const leadRuntime = deps.getLiveSession(link.leadSessionId);
+      const dispatchTurnGeneration = leadRuntime?.getTurnGeneration?.() ?? 0;
       let result: DispatchWorkerMessageResult;
       try {
         await params.assertCurrent?.();
@@ -1505,10 +1525,10 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           // Runtime liveness is independent from the persisted worker status. After a restart a
           // running/error worker can be dormant too, and must rehydrate through the Worker-specific
           // path so its stored permission mode and Orca vendor options are preserved.
-          // A staged route choice is the exception: waking the old route first can fail on it
-          // (e.g. its subscription is at its usage limit) before the choice lands. Delivery
-          // applies the choice, then starts the Worker on the new route with the same identity.
-          if (!wasLiveBeforeDispatch && !deps.hasPendingAgentSwitch?.(target.sessionId)) {
+          // A startup continuation lets the queue own the cold start, so admission happens
+          // before any runtime state changes. A staged route choice also defers the cold start
+          // until delivery so it never wakes the old route.
+          if (!params.hostContinuation && !wasLiveBeforeDispatch && !deps.hasPendingAgentSwitch?.(target.sessionId)) {
             await deps.resumeWorkerSession(target, link);
           }
           await params.assertCurrent?.();
@@ -1519,6 +1539,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
             ...(params.initialTask ? { initialTask: true } : {}),
             ...(params.delivery ? { delivery: params.delivery } : {}),
             ...(params.imagePaths ? { imagePaths: params.imagePaths } : {}),
+            ...(params.hostContinuation ? { hostContinuation: params.hostContinuation } : {}),
             dispatchMeta: params.dispatchMeta,
             onAccepted,
             onAcceptedRollback: rollbackAccepted,
@@ -1566,6 +1587,19 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         }
         return { result, wasLiveBeforeDispatch };
       }
+      // 派发凭据只认宿主这次成功落地的投递，供 Lead 收口时的主张对账使用。
+      const workerLabel = target.label ?? target.role ?? target.id;
+      const delivery = result.mode === 'queued' ? 'queued' : 'direct';
+      noteLeadDispatchFact(link.leadSessionId, {
+        dispatchId: result.clientId,
+        turnGeneration: dispatchTurnGeneration,
+        workerId: target.id,
+        workerLabel,
+        delivery,
+        ...(delivery === 'queued' ? { queuedMessageId: result.clientId } : {}),
+        ...(leadRuntime ? { instanceToken: sessionInstanceToken(leadRuntime) } : {}),
+        at: Date.now(),
+      });
       if (result.mode === 'dispatched') {
         // The dependency result is the direct vendor-dispatch settlement. Keep this idempotent
         // fallback even though the dispatcher also reports commit through the callback.
@@ -2252,6 +2286,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
             },
     });
     if (!controlled.ok) return mapWorkerQueueControlFailure(controlled);
+    dropLeadDispatchFact(params.callerLeadSessionId, params.queuedMessageId);
     deps.log.info('orca lead cancelled queued worker message', {
       workerId: found.worker.id,
       workerSessionId: found.worker.sessionId,
@@ -2360,6 +2395,12 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           'worker queue changed before the messages could be merged; inspect the latest queue and retry',
         messages,
       };
+    }
+    // 合并没有把这几条消息投递出去：它们作为独立凭据已经不成立，留着只会让账本比
+    // 真实派发多，核对随之偏放行。合并后的那条代表全部（survivor=targets[0]），
+    // 所以只扣被并掉的其余几条。
+    for (const id of params.queuedMessageIds.slice(1)) {
+      dropLeadDispatchFact(params.callerLeadSessionId, id);
     }
     deps.log.info('orca lead merged queued worker messages', {
       workerId: found.worker.id,
@@ -2484,6 +2525,9 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     clearAutoBridgeState(sessionId) {
       clearRuntimeState(sessionId);
     },
+    forgetSessionMemoryState(sessionId) {
+      forgetLeadDispatchLedger(sessionId);
+    },
     captureLocalWorkerReport(sessionId) {
       const state = autoBridge.get(sessionId);
       // Direct user turns have no Lead obligation. In particular, a late callback must
@@ -2566,6 +2610,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     },
     captureWorkerTerminalTurn,
     noteWorkerProductTerminal,
+
     async handleWorkerTurnStarted(sessionId) {
       const link = await deps.getWorkerLinkBySessionId(sessionId);
       if (!link) return;

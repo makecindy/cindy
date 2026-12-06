@@ -76,6 +76,8 @@ export interface DispatchOrcaInterAgentMessageParams {
   queueNoticeIfCurrent?: () => boolean;
   /** 宿主盖章：仅系统兜底回报可进入 Lead 队列合批；主动回报/派单不设置。 */
   autoBridge?: true;
+  /** Host-only startup admission; non-startup messages use the normal send/queue paths. */
+  hostContinuation?: (item: AgentInputQueuedMessage) => boolean;
   /** 发送方显式选择；缺省排队。steer 只在目标正在运行时插进当前 turn。 */
   delivery?: 'queue' | 'steer';
   /** True = 静默轮次投递（不发通知、不亮未读绿点、不顶置列表、不放进待处理）。 */
@@ -186,7 +188,12 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
     accepted: () => void | Promise<void>;
     rollback: () => void | Promise<void>;
   } | undefined;
-  onDirectInputDispatched?: (sessionId: string) => void | Promise<void>;
+  /**
+   * Idle live direct sends bypass the ordinary send transaction. `interruptedAckAt`
+   * is captured just before vendor code, strictly earlier than the new turn's
+   * started marker, so the host can acknowledge the replaced interruption.
+   */
+  onDirectInputDispatched?: (sessionId: string, interruptedAckAt: number) => void | Promise<void>;
   readAutoReviewHistory?: (sessionId: string) => Promise<AutoReviewHistory>;
   createId: () => string;
   getSessionMeta: (sessionId: string) => Promise<TSessionMeta | null>;
@@ -244,6 +251,7 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
   buildCreateOptsForQueuedSession: (
     sessionId: string,
     meta: TSessionMeta,
+    inheritTargetPlanMode?: boolean,
   ) => Promise<AgentInputCreateOpts>;
   /** Queue-owned callbacks settle with the item, even if its admission receipt later fails. */
   enqueueQueuedMessage: (sessionId: string, item: AgentInputQueuedMessage, onQueueOwned?: () => void, isNoticeCurrent?: () => boolean) => void | Promise<void>;
@@ -387,9 +395,12 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
     let workerRolePromise: Promise<string | undefined> | undefined;
     const resolveRole = (): Promise<string | undefined> =>
       (workerRolePromise ??= resolveOrcaWorkerRole(deps, params));
-    const buildAgentMessageText = async (): Promise<string> =>
-      formatAgentMessage(params.source, params.rawContent, params.workerId, await resolveRole());
-    const persistedContent = formatOrcaCommunicationMessage(params.source, params.rawContent);
+    const buildAgentMessageText = async (): Promise<string> => params.hostContinuation
+      ? params.rawContent
+      : formatAgentMessage(params.source, params.rawContent, params.workerId, await resolveRole());
+    const persistedContent = params.hostContinuation
+      ? params.rawContent
+      : formatOrcaCommunicationMessage(params.source, params.rawContent);
     // 图片附件: 入口处一次校验(存在性 + 图片扩展名 + 本机限定);三条投递路径共用。
     let imageFiles: AgentInputSerializedFile[] = [];
     if (params.imagePaths?.length) {
@@ -538,7 +549,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         ? { steerFallbackReason: steerFallbackReason ?? 'INPUT_BOUNDARY_BUSY' }
         : {};
     const enqueueQueuedMessage = async (logEvent: string): Promise<DispatchOrcaInterAgentMessageResult> => {
-      const createOpts = await deps.buildCreateOptsForQueuedSession(params.targetSessionId, meta);
+      const createOpts = await deps.buildCreateOptsForQueuedSession(params.targetSessionId, meta, !!params.hostContinuation);
       const queued = buildQueuedOrcaInterAgentMessage({
         clientId,
         agentMessageText: await buildAgentMessageText(),
@@ -559,7 +570,10 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       try {
         deliveryAttempt.started = true;
         const onQueueOwned = () => { queueOwnsAccepted = true; };
-        if (params.queueNoticeIfCurrent) {
+        if (params.hostContinuation) {
+          if (!params.hostContinuation(queued)) throw new Error('Startup continuation was superseded');
+          onQueueOwned();
+        } else if (params.queueNoticeIfCurrent) {
           await deps.enqueueQueuedMessage(params.targetSessionId, queued, onQueueOwned, params.queueNoticeIfCurrent);
         } else {
           await deps.enqueueQueuedMessage(params.targetSessionId, queued, onQueueOwned);
@@ -585,6 +599,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       };
     };
 
+    if (params.hostContinuation) return enqueueQueuedMessage('orca startup continuation queued');
     if (params.queueNoticeIfCurrent) return enqueueQueuedMessage('orca blocked input notice queued');
 
     // 插话只由发送方显式选择（delivery=steer），且只对正在运行的目标尝试；空闲目标照常直发。
@@ -1077,6 +1092,8 @@ async function sendPersistedUserMessageToSession<TSessionMeta>(
   // Stop can occur during either preparation read. No await remains between
   // this guard and the actual send; a deferred report has not been handed off.
   if (params.shouldDefer?.()) return null;
+  // Strictly earlier than the new turn's started marker (see onDirectInputDispatched).
+  const interruptedAckAt = Math.max(0, Date.now() - 1);
   const result = await resolveCollabDispatchResult(
     async () => {
       params.onSendAttempt();
@@ -1103,7 +1120,7 @@ async function sendPersistedUserMessageToSession<TSessionMeta>(
       // Keep the handoff for retries until the target actually accepts it. It is
       // model-only context: dbContent and any requeued message stay unchanged.
       if (pendingHandoff && sendResult.accepted) deps.consumePendingHandoff?.(session.id);
-      if (sendResult.accepted) await deps.onDirectInputDispatched?.(session.id);
+      if (sendResult.accepted) await deps.onDirectInputDispatched?.(session.id, interruptedAckAt);
       return sendResult;
     },
     { source, context },

@@ -20,7 +20,7 @@ export interface BotGroupMentionMember {
   /** Chat Server's undecorated name, so an existing @name still resolves. */
   displayName?: string;
   nickname?: string | null;
-  /** Alternate full names (not short aliases), e.g. 「伙伴名 (主人)」 from earlier messages. */
+  /** Alternate full names (not short aliases), e.g. 「伙伴名 (所属用户)」 from earlier messages. */
   aliases?: readonly string[];
 }
 

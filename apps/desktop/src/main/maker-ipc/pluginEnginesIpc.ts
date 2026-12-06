@@ -35,6 +35,7 @@ import {
   PLUGIN_ENGINE_NAME_MAX,
   PLUGIN_ENGINES_INVOKE,
   PLUGIN_ENGINES_PUSH,
+  isPureHostRoutedPluginEngine,
   pluginEngineProviderId,
   isPluginEngineEffort,
   type PluginEnginePermissionMode,
@@ -203,6 +204,18 @@ function toView(harness: PluginHarness, key = harness.key, declared = defaultPro
       ? { ...model, defaultEffort: effort, declaredDefaultEffort: model.defaultEffort ?? null }
       : model;
   });
+  const pureHostRouted = isPureHostRoutedPluginEngine({
+    hostModelRouting: harness.hostModelRouting,
+    hostModelRoutingDeclared: harness.hostModelRoutingDeclared,
+    standaloneProvider: harness.standaloneProvider,
+    models: listed,
+    accounts: harness.accounts,
+  });
+  // Pure host-routed harnesses are no longer managed in Settings → Model providers (they are
+  // enabled/disabled via the plugin itself in Settings → Plugins). Ignore stale hidden/suspended
+  // prefs from earlier builds so previously suspended pure harnesses are never stuck disabled.
+  const suspended = pureHostRouted ? undefined : settings.suspended;
+  const hidden = pureHostRouted ? undefined : settings.hidden;
   const off = settings.disabledModels?.length ? new Set(settings.disabledModels) : null;
   const disabledModels = off ? listed.filter((model) => off.has(model.id)) : [];
   const customName = settings.name && settings.name !== declared ? settings.name : undefined;
@@ -217,8 +230,9 @@ function toView(harness: PluginHarness, key = harness.key, declared = defaultPro
     ...(iconDataUrl ? { iconDataUrl } : {}),
     // Turned off by the user: reported like an engine its plugin cannot run, which every reader
     // (older phones and computers included) already keeps out of new tasks.
-    availability: settings.suspended ? { state: 'unavailable', reason: 'suspended' } : harness.availability,
+    availability: suspended ? { state: 'unavailable', reason: 'suspended' } : harness.availability,
     ...(harness.reportsUsage ? { reportsUsage: true } : {}),
+    ...(key === harness.key && harness.hostToolsOnly === true ? { hostToolsOnly: true as const } : {}),
     models: off ? listed.filter((model) => !off.has(model.id)) : listed,
     ...enginePermissionModes(harness),
     remoteUse: remoteUseAccess?.read(harness) ?? {
@@ -227,8 +241,8 @@ function toView(harness: PluginHarness, key = harness.key, declared = defaultPro
       shareSupported: harness.remoteWorkspace === true && harness.guestWorkspace === true,
     },
     ...(off ? { defaultModelAllowed: false } : {}),
-    ...(settings.hidden ? { hidden: true as const } : {}),
-    ...(settings.suspended ? { suspended: true as const } : {}),
+    ...(hidden ? { hidden: true as const } : {}),
+    ...(suspended ? { suspended: true as const } : {}),
     ...(customName ? { declaredName: declared } : {}),
     ...(disabledModels.length > 0 ? { disabledModels } : {}),
     ...(settings.modelEfforts ? { modelEfforts: settings.modelEfforts } : {}),
@@ -239,6 +253,9 @@ function toView(harness: PluginHarness, key = harness.key, declared = defaultPro
         ...(harness.hostModelRouting.providers ? { providers: [...harness.hostModelRouting.providers] } : {}),
       },
     } : {}),
+    ...(harness.hostModelRoutingDeclared ? { hostModelRoutingDeclared: true as const } : {}),
+    ...(harness.standaloneProvider || (disabledModels.length > 0 && disabledModels.length === listed.length && harness.hostModelRoutingDeclared)
+      ? { standaloneProvider: true as const } : {}),
   };
 }
 
@@ -251,7 +268,11 @@ function separateProviderViews(harness: PluginHarness): PluginEngineView[] {
   if (!harness.accounts?.methods.length || !accountProvidersAccess) return [];
   const baseName = defaultProviderNameOf(harness);
   return accountProvidersAccess.list(harness.key).map(({ suffix, identity }, index) => {
-    const { hostModelRouting: _omitHostModelRouting, ...view } = toView(
+    const {
+      hostModelRouting: _omitHostModelRouting,
+      hostModelRoutingDeclared: _omitHostModelRoutingDeclared,
+      ...view
+    } = toView(
       harness,
       `${harness.key}~${suffix}`,
       identity ? `${baseName} · ${identity}` : `${baseName} ${index + 2}`,
@@ -364,7 +385,7 @@ export function pluginEngineDescriptors(views: readonly PluginEngineView[] = lis
   message?: string;
   models: Array<{ id: string; label: string; efforts?: string[] }>;
 }> {
-  return views.map((view) => ({
+  return views.filter((view) => !isPureHostRoutedPluginEngine(view)).map((view) => ({
     providerId: view.providerId,
     name: view.name,
     available: view.availability.state !== 'unavailable'

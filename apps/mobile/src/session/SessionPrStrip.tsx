@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useSyncExternalStore } from 'react';
-import { Alert, AppState, Linking, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Alert, Animated, AppState, Linking, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { Check, CircleX, Clock } from 'lucide-react-native';
 import {
   PR_STATUS_REFRESH_INTERVAL_MS,
   prNumberLabel,
   prStatusKey,
-  sessionPrUrl,
+  prChecksInFlight,
 } from '@cindy/maker-shared';
+import { SessionPrDetailsSheet } from './SessionPrDetailsSheet';
+import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import { Text } from '@/components/AppText';
 import { useAuth } from '@/auth/AuthContext';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
@@ -141,22 +143,28 @@ export function SessionPrStrip({
 }) {
   const rows = useSessionPrStrip(deviceId, sessionId, enabled, refreshKey);
   if (hidden) return null;
-  return <SessionPrStripView horizontalInset={horizontalInset} rows={rows} />;
+  return <SessionPrStripView key={JSON.stringify([sessionId, deviceId])} deviceId={deviceId} horizontalInset={horizontalInset} rows={rows} />;
 }
 
 export function SessionPrStripView({
   rows,
   horizontalInset,
+  deviceId,
   onOpen = openPrLink,
 }: {
   rows: HomeSessionPrInfo[];
+  deviceId?: string;
   horizontalInset: number;
   onOpen?: (url: string, failedMessage: string) => void;
 }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [visible, setVisible] = useState(false);
+  const selectedRow = rows.find(item => prStatusKey(item.ref) === selected);
   if (rows.length === 0) return null;
   return (
+    <>
     <ScrollView
       accessibilityLabel={t('session.githubPrs.strip')}
       contentContainerStyle={[styles.content, { paddingHorizontal: horizontalInset }]}
@@ -167,9 +175,15 @@ export function SessionPrStripView({
       testID="session.prStrip"
     >
       {rows.slice(0, MAX_PR_STRIP_CARDS).map((row) => (
-        <PrStripCard key={prStatusKey(row.ref)} onOpen={onOpen} row={row} />
+        <PrStripCard key={prStatusKey(row.ref)} onSelect={() => {
+          setSelected(prStatusKey(row.ref));
+          setVisible(true);
+        }} row={row} />
       ))}
     </ScrollView>
+    {selectedRow && <SessionPrDetailsSheet row={selectedRow} deviceId={deviceId} visible={visible} onOpen={onOpen}
+      onClose={() => setVisible(false)} onClosed={() => setSelected(null)} />}
+    </>
   );
 }
 
@@ -197,10 +211,10 @@ const CHECK_LABEL_KEYS: Record<PrChecksSegmentKind, string> = {
 
 function PrStripCard({
   row,
-  onOpen,
+  onSelect,
 }: {
   row: HomeSessionPrInfo;
-  onOpen: (url: string, failedMessage: string) => void;
+  onSelect(): void;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -238,12 +252,15 @@ function PrStripCard({
   return (
     <Pressable
       accessibilityLabel={accessibilityLabel}
-      accessibilityRole="link"
-      onPress={() => onOpen(sessionPrUrl(row.ref), t('devices.glance.openFailed'))}
+      accessibilityRole="button"
+      onPress={onSelect}
       style={({ pressed }) => [styles.card, pressed && styles.pressed]}
       testID={`session.prStrip.card.${row.ref.id}`}
     >
-      <Icon color={color} size={iconSize.md} strokeWidth={iconStroke.regular} />
+      <View>
+        {prChecksInFlight(status) && <PendingHalo color={color} />}
+        <Icon color={color} size={iconSize.md} strokeWidth={iconStroke.regular} />
+      </View>
       <View style={styles.body}>
         <Text numberOfLines={1} style={styles.title}>{title}</Text>
         <View style={styles.meta}>
@@ -273,6 +290,21 @@ function PrStripCard({
   );
 }
 
+function PendingHalo({ color }: { color: string }) {
+  const animate = useLoopingAnimation();
+  const [opacity] = useState(() => new Animated.Value(0.1));
+  useEffect(() => {
+    if (!animate) return;
+    const loop = Animated.loop(Animated.sequence([
+      Animated.timing(opacity, { toValue: 0.24, duration: 1200, useNativeDriver: true, isInteraction: false }),
+      Animated.timing(opacity, { toValue: 0.1, duration: 1200, useNativeDriver: true, isInteraction: false }),
+    ]));
+    loop.start();
+    return () => { loop.stop(); opacity.setValue(0.1); };
+  }, [animate, opacity]);
+  return <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { borderRadius: radius.pill, backgroundColor: color, opacity }]} />;
+}
+
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   strip: { flexGrow: 0, marginBottom: spacing.sm },
   content: { gap: spacing.sm },
@@ -299,6 +331,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   meta: { alignItems: 'center', flexDirection: 'row', gap: spacing.sm },
   metaText: {
+    fontVariant: ['tabular-nums'],
     color: colors.textTertiary,
     flexShrink: 0,
     fontSize: typeScale.caption,

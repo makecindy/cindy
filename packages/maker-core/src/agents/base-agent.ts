@@ -2368,6 +2368,12 @@ export interface StartSessionOptions {
    */
   reviewMode?: true;
   /**
+   * Host-owned read-only project mode (e.g. group companion guest read-only access):
+   * keeps the companion's profile prompt and read-only project directories while
+   * enforcing hard read-only tool/sandbox boundaries and refusing permission widening.
+   */
+  readOnlyTools?: true;
+  /**
    * Exact local files or directories that a host-owned Review may inspect in
    * addition to workingDir. Adapters must treat files as exact grants and
    * directories as subtree grants; this is narrower than extraDirs, whose
@@ -2800,6 +2806,8 @@ export interface AgentSessionHandle {
   getRuntimeCapabilities?(): PiRuntimeCapabilityManifest | undefined;
   /** ACP-only slash-command names advertised by the current plugin session. */
   getPluginEngineCommandNames?(): readonly string[];
+  /** ACP-only: whether the negotiated session accepted the given MCP server name. */
+  hasAcceptedMcpServer?(name: string): boolean;
   /** An explicit Skill send may retry exhausted discovery on the existing process. */
   retryFailedRuntimeCapabilityCapture?(): void;
   /** Subscribe to Pi runtime catalog replacement; returns an idempotent disposer. */

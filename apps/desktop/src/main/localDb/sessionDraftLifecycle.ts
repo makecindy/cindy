@@ -12,7 +12,12 @@ export interface SessionDraftPorts {
   notifyPluginSessionCreated(input: { sessionId: string; workdir?: string }): void;
 }
 
-export async function commitProvisionalSession(sessionId: string, ports: SessionDraftPorts): Promise<boolean> {
+export async function commitProvisionalSession(
+  sessionId: string,
+  ports: SessionDraftPorts,
+  assertCurrent?: () => void,
+): Promise<boolean> {
+  assertCurrent?.();
   if (claimOwnedProvisionalSession(sessionId) !== 'owned') return false;
   const db = getDbClient().drizzle;
   const [row] = await db
@@ -25,12 +30,14 @@ export async function commitProvisionalSession(sessionId: string, ports: Session
     .where(eq(sessions.id, sessionId))
     .limit(1);
   if (!row) return false;
-  await ensureOpenedProjectGit({ id: sessionId, ...row }).catch((error) => {
+  assertCurrent?.();
+  await ensureOpenedProjectGit({ id: sessionId, ...row }, assertCurrent).catch((error) => {
     log.warn('provisional session git bootstrap failed', {
       sessionId,
       error: error instanceof Error ? error.message : String(error),
     });
   });
+  assertCurrent?.();
   // The account may have changed during the awaits: then it stays an unsent leftover of the
   // old account (claim parks it) instead of becoming an ordinary task there.
   if (claimOwnedProvisionalSession(sessionId) !== 'owned') return false;

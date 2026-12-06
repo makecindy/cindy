@@ -1,6 +1,8 @@
 import { hasStepFunPlanRoute } from './stepFunPlanUsage';
 import { isCommandCodeProviderView } from './commandCodeUsage';
 import { isKimiCodingProviderView } from './kimiCodingUsage';
+import { hasMimoTokenPlanRoute } from './mimoTokenPlanUsage';
+import { isSourceRouteProviderId } from './modelGroups';
 import { isOpenCodeGoProviderView } from './opencodeGoUsage';
 import { isZhipuCodingPlanRoute } from './providerAccountUsage';
 import { isProviderShareAgentDeviceId } from './providerShare';
@@ -9,7 +11,6 @@ import {
   isByokProviderId,
   isOpenAiSubscriptionProvider,
   isOrganizationManagedProvider,
-  isMimoTokenPlanPreset,
   type AgentKind,
   type ProviderView,
 } from '@cindy/model-providers';
@@ -21,6 +22,9 @@ import {
 export function providerWeeklyQuotaSource(
   provider: ProviderView,
 ): 'codex' | 'claude' | 'xai' | 'kimi' | 'opencode-go' | null {
+  // Synthetic source-route picker entries (`sroute:*`) represent a route across members and
+  // never own a real per-provider account or quota endpoint.
+  if (isSourceRouteProviderId(provider.id)) return null;
   if (provider.connected && !provider.suspended && !provider.removed && isKimiCodingProviderView(provider)) return 'kimi';
   if (provider.connected && !provider.suspended && !provider.removed && isOpenCodeGoProviderView(provider)) return 'opencode-go';
   if (
@@ -80,6 +84,7 @@ export const routingPlanReaders = {
   'opencode-go': isOpenCodeGoProviderView,
   zhipu: isZhipuCodingPlanProviderView,
   'stepfun-plan': hasStepFunPlanRoute,
+  'mimo-token-plan': hasMimoTokenPlanRoute,
 };
 export type RoutingQuotaPlan = keyof typeof routingPlanReaders;
 
@@ -96,7 +101,7 @@ const planEndpointPresets = new Set([
 ]);
 const planEndpoints = new Map<AgentKind, Set<string>>();
 for (const preset of BUNDLED_CATALOG.presets ?? []) {
-  if (!planEndpointPresets.has(preset.id) && !isMimoTokenPlanPreset(preset)) continue;
+  if (!planEndpointPresets.has(preset.id)) continue;
   for (const agent of ['claude-code', 'codex', 'pi'] as const) {
     const endpoint = preset.runtimes[agent]?.baseUrl;
     if (!endpoint) continue;

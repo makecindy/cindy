@@ -180,6 +180,7 @@ describe('agent switch 历史投影', () => {
     const relocation = {
       ...(nativeHistory === 'fallback' ? { handoffCoverage: 'complete' } : {}),
       nativeHistory, resumed: nativeHistory === 'restored',
+      fromAgentDeviceId: 'test-mac-mini', fromAgentDeviceName: 'Test Mac mini',
       toAgentDeviceId: 'test-macbook', toAgentDeviceName: 'Test MacBook',
       switchReason: 'quota-rebalance',
     };

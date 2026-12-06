@@ -3,7 +3,7 @@
  * - 生产入口与可观察结果：createCloudComputerClient（主进程云主机 list / power / reconnect 客户端）
  *   以及 shared/cloudComputer 的解析与状态推导。
  * - Bug/规则依据：2026-12-02 云主机卡片状态、开关机/重启与登录失效一键重连。
- * - 最小失败输入：403/404 降级 supported=false、非法 UUID/action/revision、409 状态冲突映射为 PRECONDITION_FAILED。
+ * - 最小失败输入：403/404 降级 supported=false、非法 UUID/action/revision、409 状态冲突映射为 CLOUD_COMPUTER_STATE_CHANGED，与 Host 写入准入拒绝区分。
  * - tier：unit（注入 fake fetchApi，无真实网络请求）。
  */
 import { describe, expect, it, vi } from 'vitest';
@@ -91,7 +91,7 @@ describe('createCloudComputerClient', () => {
     await expect(client.list()).resolves.toEqual({ supported: false, machines: [], maxComputers: 0 });
   });
 
-  it('validates power inputs and maps 409 conflict to PRECONDITION_FAILED', async () => {
+  it('validates power inputs and preserves a distinct error for a server state conflict', async () => {
     const { spy, fetchApi } = createMockFetch(async () => ({ id: OP_UUID, status: 'pending' }));
     const client = createCloudComputerClient({ fetchApi, baseUrl: () => 'https://api.example.test' });
 
@@ -120,7 +120,10 @@ describe('createCloudComputerClient', () => {
     spy.mockRejectedValueOnce(new ServerApiError('CLOUD_POWER_CHANGED', 409, 'state changed'));
     await expect(
       client.power({ computerId: COMPUTER_UUID, action: 'start', operationId: OP_UUID, revision: 3 }),
-    ).rejects.toThrow('[PRECONDITION_FAILED]');
+    ).rejects.toMatchObject({
+      code: 'CLOUD_COMPUTER_STATE_CHANGED',
+      message: '[CLOUD_COMPUTER_STATE_CHANGED] state changed',
+    });
   });
 
   it('validates reconnect computerId and returns expiresAt window', async () => {

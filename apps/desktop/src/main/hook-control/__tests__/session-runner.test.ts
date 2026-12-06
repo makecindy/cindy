@@ -197,6 +197,7 @@ vi.mock('@cindy/maker-core', async (importOriginal) => {
     parseOverloadError: actual.parseOverloadError,
     parseOverloadRetryProgress: actual.parseOverloadRetryProgress,
     parseTerminalRateLimitRetryProgress: actual.parseTerminalRateLimitRetryProgress,
+    TERMINAL_RATE_LIMIT_RETRY_REASON: actual.TERMINAL_RATE_LIMIT_RETRY_REASON,
     parseToolLoopErrorDetails: actual.parseToolLoopErrorDetails,
     UPSTREAM_OVERLOAD_REASON: actual.UPSTREAM_OVERLOAD_REASON,
     UPSTREAM_STREAM_INTERRUPTED_REASON: actual.UPSTREAM_STREAM_INTERRUPTED_REASON,
@@ -291,6 +292,8 @@ vi.mock('../../maker-ipc/agentHandoffPendingSingleton.js', () => ({
     consume: h.consumePendingHandoff,
   },
 }));
+const taskMove = vi.hoisted(() => ({ notice: vi.fn((_sessionId: string): string | null => null) }));
+vi.mock('../../im/shared/taskMoveNotice.js', () => ({ taskMoveImNotice: taskMove.notice }));
 vi.mock('../../goal-host/inactiveNote.js', () => ({
   peekGoalInactiveNote: h.peekGoalInactiveNote,
 }));
@@ -796,6 +799,15 @@ describe('hook task model selection on next send', () => {
       return readMeta();
     });
     await createMakerHookSessionRunner({ log }).run(baseReq({ isNew: false }));
+  });
+
+  it('tells the chat where a task that moved to another computer went, without running it', async () => {
+    taskMove.notice.mockReturnValueOnce('moved to Office Mac');
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({ isNew: false }));
+    expect(result).toMatchObject({ status: 'error', errorMessage: 'moved to Office Mac' });
+    expect(taskMove.notice).toHaveBeenCalledWith('sess-new');
+    expect(h.acquirePendingAgentSwitch).not.toHaveBeenCalled();
+    expect(fakeMaker.getSessionMeta).not.toHaveBeenCalled();
   });
 
   it('uses current local workspace defaults instead of stale dispatch model hints', async () => {
@@ -4635,6 +4647,27 @@ describe('交互卡链路(interaction listener 覆盖)', () => {
       endFirst.resolve(); endAnswer.resolve(); closed.resolve();
       await session.close();
     }
+  });
+
+  // Unit: a bound automation has no incoming dispatch. Accept only the receipt for its own card.
+  it.each([true, false])('matches the bound create receipt to the original operation (matching=%s)', async matching => {
+    const sender = createCardReplySender();
+    const args = { op: 'create' as const, revision: 1, expiresAt: 1000, operationId: 'op', cardId: 'card',
+      requestId: 'bound:52da1e2f-fbf1-490e-a2f6-9d104d826faa', card: { title: 'scheduled' } };
+    const route = { channel: 'official' as const, conversation: 'feishu:topic:app:chat:root:user:g0',
+      group: true, scopeId: 'app', bindingId: 'binding', respondent: 'user', companion: null };
+    const sent = sender.createBound(route, args, frame => {
+      if (frame.type !== 'tool.request') throw new Error('Expected a gateway tool request');
+      expect(frame.payload.tool).toBe('feishu.create_bound_card');
+      expect(frame.payload.args).toMatchObject({ bindingId: 'binding', externalKey: route.conversation, requestId: args.requestId });
+      sender.result({ replyTo: frame.payload.requestId, ok: true, result: {
+        requestId: args.requestId, operationId: args.operationId, revision: 1,
+        cardId: matching ? args.cardId : 'other', ok: true,
+      } });
+      return true;
+    });
+    if (matching) await expect(sent).resolves.toBeUndefined();
+    else await expect(sent).rejects.toThrow('CARD_DELIVERY_UNKNOWN');
   });
 
   // Unit regression: native async questions must reach Telegram outside its turn-scoped card carrier.

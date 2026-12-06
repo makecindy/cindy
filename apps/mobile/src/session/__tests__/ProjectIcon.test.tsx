@@ -11,7 +11,7 @@ vi.mock("react-native", () => ({
   View: ({ children }: any) => <div>{children}</div>,
 }));
 vi.mock("lucide-react-native", () => ({ Folder: () => null }));
-vi.mock("../projectSymbolIcons", () => ({ projectSymbolIcons: {} }));
+vi.mock("../projectSymbolIcons", () => ({ projectSymbolIcon: () => () => null }));
 vi.mock("@/components/AppText", () => ({
   Text: ({ children }: any) => <span>{children}</span>,
 }));
@@ -26,7 +26,8 @@ vi.mock("@/theme", () => ({
 vi.mock("@/device-link/DeviceLinkContext", () => ({
   useDeviceLink: () => ({ invoke: h.read }),
 }));
-vi.mock("@/auth/authOwnerGeneration", () => ({
+vi.mock("@/auth/authOwnerGeneration", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/auth/authOwnerGeneration")>(),
   getMobileAuthOwner: () => h.owner,
   isMobileAuthOwnerCurrent: (owner: unknown) => owner === h.owner,
 }));

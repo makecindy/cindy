@@ -12,6 +12,8 @@ export interface HostConnectionApi {
   retry(): void;
 }
 
+export class HostEventAuthorizationError extends Error {}
+
 /** Incremental SSE decoder, including split CRLF/UTF-8 and multiline data. */
 export function createHostFrameDecoder(deliver: (frame: Record<string, unknown>) => void) {
   const decoder = new TextDecoder();
@@ -99,6 +101,7 @@ export function startHostEventStream(input: {
       let recovery: HostRecoveryReason | undefined;
       if (!versioned) notify('connected', 'legacy');
       const decode = createHostFrameDecoder(frame => {
+        if (abort.signal.aborted) return;
         if (versioned && frame.type === 'host_stream') {
           if (typeof frame.runtime !== 'string' || !Number.isSafeInteger(frame.seq) || Number(frame.seq) < 0) {
             throw new Error('Invalid Host stream cursor');
@@ -144,7 +147,7 @@ export function startHostEventStream(input: {
           seq = null;
           throw new Error('Gap in Host event stream');
         }
-        input.onEvent(frame);
+        if (frame.type !== 'host_event_hidden') input.onEvent(frame);
         seq = Number(nextSeq);
       });
       for (;;) {
@@ -163,7 +166,8 @@ export function startHostEventStream(input: {
       if (!ready) throw new Error('Host replay ended before ready');
     } catch (error) {
       if (!abort.signal.aborted) {
-        input.onError?.(error);
+        if (error instanceof HostEventAuthorizationError) authorizationRequired();
+        else input.onError?.(error);
       }
     } finally {
       clearTimeout(watchdog);

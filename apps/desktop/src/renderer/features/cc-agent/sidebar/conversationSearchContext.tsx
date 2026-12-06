@@ -26,7 +26,7 @@ import {
 } from 'react';
 import { useNavigate } from 'react-router-dom';
 
-import { useCCSessions } from '@/hooks/useCCSessions';
+import { useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
 import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
 import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import {
@@ -91,7 +91,8 @@ export function ConversationSearchProvider({
   const [openSignal, setOpenSignal] = useState(0);
 
   // allKnownProjects:本机 ∪ 远程镜像(含归档)、按机器切换栏过滤、排除 Orca worker。
-  const { sessions } = useCCSessions({ includeArchived: 'all' });
+  // 复用侧栏已拉取的 active + archived 两桶，避免冷启动额外多查一份全量 all 桶。
+  const sessions = useCCSessionsAllStatuses();
   const remoteProjectSessions = useRemoteProjectSessions();
   const selectedMachineId = useEffectiveSelectedMachineId();
   const switcherDevices = useSwitcherDevices();

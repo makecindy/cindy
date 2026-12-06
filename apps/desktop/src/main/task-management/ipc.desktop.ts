@@ -1,4 +1,5 @@
-import { app, BrowserWindow, ipcMain, powerMonitor } from 'electron';
+import { app, BrowserWindow, ipcMain } from 'electron';
+import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { z } from 'zod';
 import { activeDataOwnerId, ownerGeneration } from '../ownerContext.js';
 import { onAppSessionInvalidated } from '../appSessionState.js';
@@ -51,6 +52,8 @@ const requestSchema = z.discriminatedUnion('operation', [
   }),
 ]);
 
+let disposeResumeListener: (() => void) | null = null;
+
 export function registerTaskManagementIpc(): void {
   const reports = new Map<number, { scope: string; value: TaskArchiveProtection }>();
   const watched = new Set<number>();
@@ -97,7 +100,8 @@ export function registerTaskManagementIpc(): void {
     taskArchiveEngine.invalidate();
     refreshTaskArchiveReadiness();
   });
-  powerMonitor.on('resume', () => {
+  disposeResumeListener?.();
+  disposeResumeListener = onPowerMonitorEvent('resume', () => {
     requestTaskArchiveCheck();
   });
   ipcMain.handle(TASK_MANAGEMENT_CHANNEL, async (event, raw: unknown) => {

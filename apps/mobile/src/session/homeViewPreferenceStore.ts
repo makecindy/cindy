@@ -113,6 +113,23 @@ export async function readHomeViewPreferences(owner: string): Promise<HomeViewPr
 // save 是 read-modify-write:并发调用会拿到同一份旧快照互相覆盖(后落盘者丢掉先落盘的 patch),
 // 用单一 pending 链把「读 → 合并 → 写」串行化,保证每次写都基于上一次写完后的状态。
 let writeChain: Promise<void> = Promise.resolve();
+const viewPreferenceListeners = new Set<(record: unknown) => void>();
+
+function notifyHomeViewPreferencesChanged(record: unknown): void {
+  for (const listener of viewPreferenceListeners) listener(record);
+}
+
+/** Deliver the just-persisted snapshot filtered for the subscribing owner. */
+export function subscribeHomeViewPreferences(
+  owner: string,
+  listener: (preferences: HomeViewPreferences) => void,
+): () => void {
+  const onRecord = (record: unknown) => listener(normalizeStoredPreferences(record, owner));
+  viewPreferenceListeners.add(onRecord);
+  return () => {
+    viewPreferenceListeners.delete(onRecord);
+  };
+}
 
 export function saveHomeViewPreferences(patch: HomeViewPreferencePatch, filterMode: 'tasks' | 'inbox' = 'tasks'): Promise<void> {
   const next = writeChain.then(() => writeHomeViewPreferences(patch, filterMode));
@@ -207,6 +224,7 @@ async function writeHomeViewPreferences(patch: HomeViewPreferencePatch, filterMo
     }
   }
   await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(record));
+  notifyHomeViewPreferencesChanged(record);
 }
 
 /** 已存的稀疏记录;损坏或不是对象时从空记录重来(见上方关于损坏 JSON 的说明)。 */
@@ -219,7 +237,14 @@ function parseStoredRecord(raw: string): Record<string, unknown> {
 }
 
 export async function clearHomeViewPreferences(): Promise<void> {
-  await AsyncStorage.removeItem(STORAGE_KEY).catch(() => undefined);
+  await AsyncStorage.removeItem(STORAGE_KEY).then(
+    () => notifyHomeViewPreferencesChanged(null),
+    () => undefined,
+  );
+}
+
+export function defaultHomeViewPreferences(): HomeViewPreferences {
+  return emptyPreferences();
 }
 
 function emptyPreferences(): HomeViewPreferences {

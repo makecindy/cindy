@@ -21,18 +21,28 @@ const summary = (name: string): BotGroupSummary => ({
 });
 
 let push: (payload: BotGroupChangedPayload, stamp?: unknown) => void = () => {};
+let authChanged: ((state: { isAuthenticated: boolean; dataOwnerId?: string | null; ownerGeneration?: number }) => void) | undefined;
 const listBotGroups = vi.fn();
 const chatDisplayCache = vi.fn();
 
 beforeEach(() => {
   vi.useFakeTimers();
   dataOwner.generation = 1;
+  authChanged = undefined;
   resetBotGroupStoreForTests();
   listBotGroups.mockReset().mockResolvedValue({ ok: true, groups: [summary('周末出游')] });
   chatDisplayCache.mockReset().mockResolvedValue(null);
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
-    value: { maker: { listBotGroups, chatDisplayCache, onBotGroupChanged: (cb: typeof push) => { push = cb; return () => {}; } } },
+    value: {
+      onAuthStateChange: (cb: NonNullable<typeof authChanged>) => {
+        authChanged = cb;
+        return () => {
+          if (authChanged === cb) authChanged = undefined;
+        };
+      },
+      maker: { listBotGroups, chatDisplayCache, onBotGroupChanged: (cb: typeof push) => { push = cb; return () => {}; } },
+    },
   });
 });
 
@@ -392,5 +402,124 @@ describe('group list mirror', () => {
       value: [expect.objectContaining({ id: 'g1', members: [persistedMember] })],
     });
     stop();
+  });
+
+  // Regression (b825d1c99ec70c39): local-mode or unauthenticated/unauthorized windows previously
+  // entered an unbounded 30s backoff loop on AUTH_REQUIRED / PERMISSION_DENIED (749 IPC/WARN in 6h).
+  it.each(['AUTH_REQUIRED', 'PERMISSION_DENIED'] as const)(
+    'stops automatic timed retries on non-retryable %s responses and IPC rejections',
+    async errorCode => {
+      listBotGroups.mockResolvedValue({ ok: false, errorCode, message: errorCode });
+      const stop = startBotGroupSync();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listBotGroups).toHaveBeenCalledTimes(1);
+      expect(getBotGroupListSnapshot()).toEqual({ groups: [], loaded: true });
+
+      // Advancing 10 minutes must never trigger timed retries.
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(listBotGroups).toHaveBeenCalledTimes(1);
+      stop();
+
+      // IPC rejection carrying a non-retryable auth/permission code must also halt automatic retries.
+      listBotGroups.mockClear();
+      const rejection = errorCode === 'PERMISSION_DENIED'
+        ? new Error("Error invoking remote method 'maker:bot-group:list': Error: [PERMISSION_DENIED] denied")
+        : new Error("Error invoking remote method 'maker:bot-group:list': Error: [ACCOUNT_REAUTH_REQUIRED] reauth");
+      listBotGroups.mockRejectedValue(rejection);
+      const stop2 = startBotGroupSync();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listBotGroups).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(listBotGroups).toHaveBeenCalledTimes(1);
+      stop2();
+    },
+  );
+
+  it('keeps exponential backoff retries for transient error codes without retryAt', async () => {
+    listBotGroups
+      .mockResolvedValueOnce({ ok: false, errorCode: 'CHAT_UNAVAILABLE', message: 'CHAT_UNAVAILABLE' })
+      .mockResolvedValueOnce({ ok: false, errorCode: 'REQUEST_TIMEOUT', message: 'REQUEST_TIMEOUT' })
+      .mockResolvedValueOnce({ ok: true, groups: [summary('瞬态恢复群')] });
+    const stop = startBotGroupSync();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listBotGroups).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(listBotGroups).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(listBotGroups).toHaveBeenCalledTimes(3);
+    expect(getBotGroupListSnapshot().groups[0]?.name).toBe('瞬态恢复群');
+    stop();
+  });
+
+  // Regression: after AUTH_REQUIRED stops timed retries, recovery must trigger immediately when
+  // same-owner auth is restored (including racing an in-flight request), on owner change, push,
+  // or explicit refresh; PERMISSION_DENIED must not re-fire on routine auth state notifications.
+  it('recovers from AUTH_REQUIRED on same-owner auth restore, push, owner switch, or explicit refresh', async () => {
+    listBotGroups.mockResolvedValue({ ok: false, errorCode: 'AUTH_REQUIRED', message: 'AUTH_REQUIRED' });
+    const stop = startBotGroupSync();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listBotGroups).toHaveBeenCalledTimes(1);
+
+    // Mismatched owner or generation auth pushes must not trigger a premature read on the old owner.
+    authChanged?.({ isAuthenticated: true, dataOwnerId: 'other-owner', ownerGeneration: 1 });
+    authChanged?.({ isAuthenticated: true, dataOwnerId: 'owner', ownerGeneration: 2 });
+    authChanged?.({ isAuthenticated: false, dataOwnerId: 'owner', ownerGeneration: 1 });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(listBotGroups).toHaveBeenCalledTimes(1);
+
+    // Same-owner authentication restore immediately recovers the group list.
+    listBotGroups.mockResolvedValueOnce({ ok: true, groups: [summary('登录后群聊')] });
+    authChanged?.({ isAuthenticated: true, dataOwnerId: 'owner', ownerGeneration: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listBotGroups).toHaveBeenCalledTimes(2);
+    expect(getBotGroupListSnapshot().groups[0]?.name).toBe('登录后群聊');
+
+    // Routine auth state updates after recovery must not emit extra reads.
+    authChanged?.({ isAuthenticated: true, dataOwnerId: 'owner', ownerGeneration: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listBotGroups).toHaveBeenCalledTimes(2);
+
+    // Racing an in-flight AUTH_REQUIRED with a same-owner auth restore performs one follow-up read.
+    let settleStale!: (value: unknown) => void;
+    listBotGroups
+      .mockImplementationOnce(() => new Promise(resolve => { settleStale = resolve; }))
+      .mockResolvedValueOnce({ ok: true, groups: [summary('竞态恢复群')] });
+    refreshBotGroups();
+    expect(listBotGroups).toHaveBeenCalledTimes(3);
+    authChanged?.({ isAuthenticated: true, dataOwnerId: 'owner', ownerGeneration: 1 });
+    settleStale({ ok: false, errorCode: 'AUTH_REQUIRED', message: 'AUTH_REQUIRED' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listBotGroups).toHaveBeenCalledTimes(4);
+    expect(getBotGroupListSnapshot().groups[0]?.name).toBe('竞态恢复群');
+
+    // PERMISSION_DENIED ignores routine auth state notifications, but explicit refresh, push, or owner switch still recovers.
+    listBotGroups.mockResolvedValue({ ok: false, errorCode: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED' });
+    refreshBotGroups();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listBotGroups).toHaveBeenCalledTimes(5);
+    authChanged?.({ isAuthenticated: true, dataOwnerId: 'owner', ownerGeneration: 1 });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(listBotGroups).toHaveBeenCalledTimes(5);
+
+    listBotGroups.mockResolvedValueOnce({ ok: true, groups: [summary('推送恢复群')] });
+    push({ groupId: 'g1', change: 'updated' });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(listBotGroups).toHaveBeenCalledTimes(6);
+    expect(getBotGroupListSnapshot().groups[0]?.name).toBe('推送恢复群');
+
+    // Owner switch resets auth halt and loads the new owner's groups on sync.
+    listBotGroups.mockResolvedValueOnce({ ok: false, errorCode: 'AUTH_REQUIRED', message: 'AUTH_REQUIRED' });
+    refreshBotGroups();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listBotGroups).toHaveBeenCalledTimes(7);
+    dataOwner.generation = 2;
+    listBotGroups.mockResolvedValueOnce({ ok: true, groups: [summary('新账号群')] });
+    refreshBotGroups();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listBotGroups).toHaveBeenCalledTimes(8);
+    expect(getBotGroupListSnapshot().groups[0]?.name).toBe('新账号群');
+
+    stop();
+    expect(authChanged).toBeUndefined();
   });
 });

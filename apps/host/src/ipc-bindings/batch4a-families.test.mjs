@@ -148,6 +148,12 @@ async function createBatch4aHarness(t, overrides = {}) {
   const setupBridge = new GhostSetupInteractionBridge({ broadcast: () => {} });
 
   const baseDeps = {
+    skillhub: {
+      getMaker: () => { throw new Error('Unused SkillHub route'); },
+      getManagedSkillRoots: () => [], isOwnerCurrent: () => true,
+      isOwnerBoundaryPending: () => false, assertWritable: () => {}, profileHoldGeneration: () => 0,
+      fetch: () => async () => { throw new Error('Unused SkillHub route'); },
+    },
     getLiveSession: () => undefined,
     getContextLiveSession: () => undefined,
     getUserDataDir: () => profileDir,

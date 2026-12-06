@@ -14,6 +14,38 @@
 
 import type { InstalledGhost } from '../../shared/ghost.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
+import type { GhostUnreadEntry } from './ghostUnreadStore.js';
+
+/**
+ * 从未读账本条目与当前可用已装插件列表投影出可显示的未读集合。
+ * 停用保留记录、只停投影；已卸载残留条目被滤掉；同名多实例避免裸 id 歧义。
+ */
+export function projectVisibleGhostUnread(
+  entries: readonly GhostUnreadEntry[],
+  ghosts: readonly InstalledGhost[],
+): GhostUnreadEntry[] {
+  if (entries.length === 0) return [];
+  const availableByInstanceId = new Map(
+    ghosts.map((ghost) => [installedGhostStoragePart(ghost), ghost]),
+  );
+  const uniqueByGhostId = new Map<string, InstalledGhost>();
+  const ambiguousGhostIds = new Set<string>();
+  for (const ghost of ghosts) {
+    const ghostId = ghost.manifest.id;
+    if (ambiguousGhostIds.has(ghostId)) continue;
+    if (uniqueByGhostId.has(ghostId)) {
+      uniqueByGhostId.delete(ghostId);
+      ambiguousGhostIds.add(ghostId);
+      continue;
+    }
+    uniqueByGhostId.set(ghostId, ghost);
+  }
+  return entries.filter((entry) =>
+    isGhostUnreadProjectable(
+      availableByInstanceId.get(entry.ghostId) ?? uniqueByGhostId.get(entry.ghostId) ?? null,
+    ),
+  );
+}
 
 /**
  * 该意识当前是否还持有未读角标能力(资格,与启用与否无关)。

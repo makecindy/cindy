@@ -9,7 +9,61 @@ export interface MessageNormalizeSourceMessageLike {
   createdAt?: string;
 }
 
+/** ACP titles are display text. Keep protocol hints separate from the original name and input. */
+export interface AcpToolPresentation {
+  kind?: string;
+  /** Undefined until locations arrive; null means the agent explicitly cleared them. */
+  path?: string | null;
+  legacyCommandPreview?: true;
+}
+
+export function readAcpToolPresentation(content: unknown): AcpToolPresentation | undefined {
+  const record = readRecord(content);
+  const kind = readNonEmptyString(record?.acpKind);
+  if (readNonEmptyString(record?.mcpToolName) || (!kind && !Array.isArray(record?.acpLocations))) return undefined;
+  const input = readRecord(record?.input);
+  // Older hosts placed a possibly shortened command in an ordinary input field.
+  const legacyCommandPreview = record?.mobilePayloadProjected === true
+    && typeof input?.command === 'string' && input.acpCommandComplete !== true;
+  const hints: AcpToolPresentation = { ...(kind ? { kind } : {}), ...(legacyCommandPreview ? { legacyCommandPreview: true } : {}) };
+  if (Array.isArray(record?.acpLocations)) {
+    if (record.acpLocations.length === 0) return { ...hints, path: null };
+    for (const location of record.acpLocations) {
+      const path = readNonEmptyString(readRecord(location)?.path);
+      if (path?.trim()) return { ...hints, path };
+    }
+  }
+  return kind ? hints : undefined;
+}
+
+interface ToolPresentation {
+  acp?: AcpToolPresentation;
+  mcpToolName?: string;
+}
+
+/** A truncated sibling may supply missing metadata, but never a conflicting target. */
+export function mergeTruncatedToolPresentation(preferred: ToolPresentation, other: ToolPresentation): ToolPresentation {
+  const acp = preferred.acp;
+  const mcpToolName = preferred.mcpToolName ?? other.mcpToolName;
+  if (mcpToolName) return { mcpToolName };
+  if (!acp) return { acp: other.acp };
+  const fallback = other.acp;
+  if (!fallback || (acp.kind && fallback.kind && acp.kind !== fallback.kind)) return { acp };
+  const kind = acp.kind ?? fallback.kind;
+  const path = acp.path === undefined ? fallback.path : acp.path;
+  if (kind === acp.kind && path === acp.path) return { acp };
+  return { acp: { ...acp, ...(kind ? { kind } : {}), ...(path !== undefined ? { path } : {}) } };
+}
+
+/** Use the wire locations field for an exact target or explicit clear within the caller's budget. */
+export function projectAcpLocations(path: AcpToolPresentation['path'], fits: (path: string) => boolean) {
+  if (path === null) return { acpLocations: [] };
+  return path && fits(path) ? { acpLocations: [{ path }] } : {};
+}
+
 export interface MessageNormalizeToolUse {
+  mcpToolName?: string;
+  acp?: AcpToolPresentation;
   toolUseId?: string;
   toolName: string;
   input: unknown;
@@ -89,7 +143,11 @@ export function parseMessageToolUse(message: MessageNormalizeSourceMessageLike):
       input = args ?? {};
     }
   }
+  const acp = readAcpToolPresentation(content);
+  const mcpToolName = readNonEmptyString(content?.mcpToolName);
   return {
+    ...(mcpToolName ? { mcpToolName } : {}),
+    ...(acp ? { acp } : {}),
     toolUseId: toolUseId ?? undefined,
     toolName,
     input,

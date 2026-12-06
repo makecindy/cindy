@@ -366,13 +366,21 @@ describe('send_to_session tool', () => {
       result: {
         ok: true, targetSessionId: 'tgt-3', agentKind: 'codex', wakeKind: 'provisioning',
         worktreeStatus: 'provisioning', targetTitle: 'PR #10', targetLastUserSendAt: null,
-        worktreePath: null, worktreeTemporaryLocation: true, providerDeviceId: null,
+        worktreePath: null, worktreeTemporaryLocation: true,
+        worktreeMultiboxWarnings: ['Unity Client/Library/ left behind'],
+        providerDeviceId: null,
       },
     });
     const payload = parse(await registry.call('send_to_session', { message: '跟进 PR #10', use_worktree: true }));
-    expect(payload).toMatchObject({ ok: true, wake_kind: 'provisioning', worktree_temporary_location: true });
+    expect(payload).toMatchObject({
+      ok: true,
+      wake_kind: 'provisioning',
+      worktree_temporary_location: true,
+      worktree_multibox_warnings: ['Unity Client/Library/ left behind'],
+    });
     expect(payload).not.toHaveProperty('worktree_base_fetched');
     expect(payload.worktree_warning).toContain('system temporary folder');
+    expect(payload.worktree_warning).toContain('Multibox: Unity Client/Library/ left behind');
   });
 
   it.each([
@@ -763,6 +771,21 @@ describe('send_to_session · working_dir (#811)', () => {
 });
 
 
+it('follows a local task that moved to another computer and says where it continues', async () => {
+  const { registry } = setup({ result: {
+    ok: true, targetSessionId: 'studio::continued', targetDeviceId: 'studio', agentKind: 'codex', wakeKind: 'queued',
+    targetTitle: 'moved', targetLastUserSendAt: null, movedTo: { targetSessionId: 'studio::continued' },
+  } });
+  expect(parse(await registry.call('send_to_session', { target_session_id: UUID, message: 'hi' }))).toMatchObject({
+    ok: true, target_session_id: 'studio::continued', target_device_id: 'studio', moved_to: 'studio::continued',
+    // Queued on the other computer: check it there, not in this computer's queue.
+    note: expect.stringContaining('get_chat_history'),
+  });
+  const moving = setup({ result: { ok: false, errorCode: 'TASK_MOVING', message: 'TASK_MOVING: try again' } });
+  expect(parse(await moving.registry.call('send_to_session', { target_session_id: UUID, message: 'hi' })))
+    .toMatchObject({ ok: false, errorCode: 'TASK_MOVING' });
+});
+
 it('reports a failed responsibility write without hiding successful task creation', async () => {
   const { registry, sendToSession } = setup({ result: { ok: true, targetSessionId: 'new-task', agentKind: 'claude-code', wakeKind: 'created', responsibilityRecorded: false, targetTitle: null, targetLastUserSendAt: null } });
   expect(parse(await registry.call('send_to_session', { project_path: '/repo', message: 'Work' }))).toMatchObject({ ok: true, target_session_id: 'new-task', responsibility_recorded: false });
@@ -814,6 +837,30 @@ describe('send_to_session → 另一台电脑上的任务', () => {
       expect(result.isError).toBe(true);
       expect(parse(result)).toMatchObject({ ok: false, errorCode });
     }
+  });
+
+  it('目标任务已移到另一台电脑时, 回执给出新地址, 让 Agent 以后直接发过去', async () => {
+    const movedTo = { targetSessionId: 'studio::continued', deviceName: 'Studio' };
+    const s = remoteSetup({ result: {
+      ok: true, agentKind: 'codex', wakeKind: 'resumed', targetTitle: 'remote task', targetLastUserSendAt: null, movedTo,
+    } });
+    expect(parse(await s.registry.call('send_to_session', { target_session_id: remoteId, message: 'hi' }))).toMatchObject({
+      ok: true, target_session_id: 'studio::continued', target_device_id: 'studio', moved_to: 'studio::continued',
+      moved_note: expect.stringMatching(/已移到「Studio」继续.*已转发.*以后请直接发给 studio::continued/),
+    });
+    const offline = remoteSetup({ result: { ok: false, errorCode: 'REMOTE_DEVICE_OFFLINE', message: 'offline', movedTo } });
+    expect(parse(await offline.registry.call('send_to_session', { target_session_id: remoteId, message: 'hi' }))).toMatchObject({
+      ok: false, errorCode: 'REMOTE_DEVICE_OFFLINE',
+      data: { moved_to: 'studio::continued', moved_note: expect.stringContaining('没有送达') },
+    });
+    // No receipt from the new computer: it may have arrived, so it never says "not delivered".
+    const unknown = remoteSetup({ result: { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'no receipt', movedTo } });
+    const unconfirmed = parse(await unknown.registry.call('send_to_session', { target_session_id: remoteId, message: 'hi' }));
+    expect(unconfirmed).toMatchObject({
+      ok: false, errorCode: 'DELIVERY_UNKNOWN',
+      data: { moved_to: 'studio::continued', moved_note: expect.stringContaining('可能已经送达') },
+    });
+    expect(JSON.stringify(unconfirmed)).not.toContain('没有送达');
   });
 
   it('宿主不支持、无来源任务时明确拒绝, 不发出', async () => {
