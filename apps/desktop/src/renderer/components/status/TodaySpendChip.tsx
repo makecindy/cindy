@@ -1813,8 +1813,8 @@ export function TodaySpendChip({
   // 收起态摘要用哪一段额度: 有告警(crit 优先于 warn)就取告警的那一段, 没有就留
   // 最近的一个窗口。索引与 windowSegments 一一对应(都按 chipWindows 的顺序渲染)。
   const alertingWindowIndex = (() => {
-    const crit = chipWindows.findIndex((window) => window.level === 'crit');
-    return crit >= 0 ? crit : chipWindows.findIndex((window) => window.level === 'warn');
+    const crit = chipWindows.findIndex((window) => !window.resetPending && window.level === 'crit');
+    return crit >= 0 ? crit : chipWindows.findIndex((window) => !window.resetPending && window.level === 'warn');
   })();
 
   // 礼花按供应商共享去重，不依赖任务组件的挂载或数字滚动状态。
@@ -2347,7 +2347,7 @@ export function TodaySpendChip({
   return (
     <div
       ref={chipRef}
-      className={cn('inline-flex items-center gap-3', collapsed && !isClaudeSubscription ? 'h-5 shrink-0' : 'min-h-7 min-w-0 max-w-full')}
+      className={cn('inline-flex items-center gap-3', collapsed ? 'h-5 shrink-0' : 'min-h-7 min-w-0 max-w-full')}
       onMouseEnter={refreshCodexRateLimits}
       onFocusCapture={(event) => {
         // Focusing Retry inside the portal must not start a read and disable
