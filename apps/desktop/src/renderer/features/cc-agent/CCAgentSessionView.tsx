@@ -8076,6 +8076,7 @@ function CCAgentSessionContent({
                   // 详见 ChatInput 的 disableAutofocus prop 注释。
                   disableAutofocus={(isCompactRail && !focusComposerOnOpen) || disableAutofocus || !paneFocused}
                   focusOnStorageKeyChange={ownsRoute || focusComposerOnOpen}
+                  focusOnOpen={focusComposerOnOpen && !disableAutofocus && paneFocused}
                   // F-COLLAB:「+」菜单里的协同模式项。普通 Lead 的项目/对话会话都渲染,
                   // 项目级与用户级策略范围由 collabEntry 决定;只排除 Worker 子会话
                   // (worker 自己不能再开协同)。

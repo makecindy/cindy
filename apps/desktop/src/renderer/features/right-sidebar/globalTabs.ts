@@ -116,6 +116,13 @@ let cache: GlobalTabsSnapshot | null = null;
 let cacheOwnerKey: string | null = null;
 /** 当前窗口里被激活的全局页签;切任务时保持,选中任务页签时清空。不持久化。 */
 let activeGlobalTabId: string | null = null;
+/**
+ * 当前窗口右侧栏正在展示的会话 id。
+ * - `undefined`：尚未挂载侧栏宿主（如隔离单测）；
+ * - `string`：当前窗口激活的会话；
+ * - `null`：当前窗口不在任何聊天会话（如设置页或预热隐藏态）。
+ */
+let activeSidebarSessionId: string | null | undefined = undefined;
 const subscribers = new Set<() => void>();
 let storageListenerWired = false;
 
@@ -592,6 +599,22 @@ export function setActiveGlobalTabId(tabId: string | null): void {
   notify();
 }
 
+export function getActiveSidebarSessionId(): string | null | undefined {
+  return activeSidebarSessionId;
+}
+
+export function setActiveSidebarSessionId(sessionId: string | null | undefined): void {
+  activeSidebarSessionId = sessionId;
+}
+
+/**
+ * 当前窗口是否仍停留在指定任务（或无侧栏宿主挂载的隔离测试态）。
+ * 修改窗口级 `activeGlobalTabId` 前须核对，避免跨任务异步竞态打断其它任务的全局页签。
+ */
+export function isSidebarSessionActive(sessionId: string): boolean {
+  return activeSidebarSessionId === undefined || activeSidebarSessionId === sessionId;
+}
+
 type RevealSessionTabListener = (sessionId: string, tabId: string) => void;
 const revealListeners = new Set<RevealSessionTabListener>();
 
@@ -632,5 +655,6 @@ export function __resetGlobalTabsForTest(): void {
   cache = null;
   cacheOwnerKey = null;
   activeGlobalTabId = null;
+  activeSidebarSessionId = undefined;
   subscribers.clear();
 }
