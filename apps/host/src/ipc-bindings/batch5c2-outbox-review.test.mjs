@@ -175,6 +175,40 @@ test('profile release reloads Desktop deletions and edits and revokes the old ex
   assert.deepEqual(h.sends, []);
 });
 
+test('profile release cleans a committed deletion only if its disk marker still exists', async t => {
+  for (const useReplacement of [false, true]) await t.test(useReplacement ? 'Desktop replaced the row' : 'deletion still committed', async t => {
+    const h = await fixture(t);
+    const client = h.document();
+    const attachment = media('a');
+    await h.db.insert(mediaBlobs).values({ hash: attachment.hash, isCache: true }).run();
+    const { entry } = await enqueue(client, { ...row('delete-with-media'), files: [attachment] });
+    const file = fileFor(h.root, entry);
+    h.onPublication(() => {
+      h.onPublication(undefined);
+      h.setHold(true);
+    });
+    await assert.rejects(client.command('remove', identity(entry)), /PRECONDITION_FAILED/);
+    assert.equal(await fs.readFile(file, 'utf8'), 'null');
+    assert.deepEqual((await client.command('snapshot')).entries, []);
+    assert.deepEqual(await h.refHashes(), [attachment.hash]);
+
+    if (useReplacement) {
+      const replacement = { ...row(entry.input.clientId), status: 'failed', draft: 'Desktop replacement', files: [attachment] };
+      await h.embedded().access({ owner, action: 'put', entry: replacement });
+    }
+    h.setHold(false);
+    await enqueue(client, row('later-write'));
+    if (useReplacement) {
+      assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).draft, 'Desktop replacement');
+      assert.deepEqual(await h.refHashes(), [attachment.hash]);
+    } else {
+      await assert.rejects(fs.access(file), { code: 'ENOENT' });
+      assert.deepEqual(await h.refHashes(), []);
+    }
+    assert.deepEqual(h.sends, []);
+  });
+});
+
 test('Host refuses a claim for a row auto-adopted by embedded Desktop', async t => {
   const h = await fixture(t);
   const old = row('adopted');

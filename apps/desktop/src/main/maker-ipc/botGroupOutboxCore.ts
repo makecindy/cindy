@@ -224,10 +224,15 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
   }
   async function cleanupTombstone(state: Account, key: string, row: BotGroupOutboxStoredEntry, assertCurrent: () => void) {
     assertCurrent();
+    const file = filename(state, key);
+    if (readAtomicFileSync(file, { repair: false }) !== 'null') {
+      state.tombstones.delete(key);
+      return;
+    }
     await deps.release(row.input.groupId, row.input.clientId);
     assertCurrent();
-    rmSync(`${filename(state, key)}.bak`, { force: true });
-    rmSync(filename(state, key), { force: true });
+    rmSync(`${file}.bak`, { force: true });
+    rmSync(file, { force: true });
     state.tombstones.delete(key);
   }
   async function cleanupReplacedRefs(state: Account, row: BotGroupOutboxStoredEntry, assertCurrent: () => void) {
@@ -304,7 +309,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
     const holdChanged = state.holdGeneration !== holdGeneration;
     if (holdChanged) {
       state.loaded = false;
-      state.claims.clear(); state.intents.clear(); state.tombstones.clear();
+      state.claims.clear(); state.intents.clear();
       state.inFlight.clear(); state.settlements.clear();
     }
     if (state.loaded) return state;
