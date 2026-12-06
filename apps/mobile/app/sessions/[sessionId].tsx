@@ -7658,7 +7658,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setSending(false);
       return;
     }
-    const sessionRefsAtSend = outboxEligible && !earlyLocalCommand && !earlyDesktopCommand
+    const rawSessionRefsAtSend = outboxEligible && !earlyLocalCommand && !earlyDesktopCommand
       ? extractMobileSessionReferences(text, remoteSessionStore.getSessionDeviceId)
       : [];
     const dispatchBlockedAtSend = outboxDispatchBlockedNow();
@@ -7899,7 +7899,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           const permissionModeAtSend = permissionModeOrAsk(currentSession.permissionMode);
           const item = buildOutboxItem({
             clientId: outboxClientId!, sessionId, text, quotesEncoded: quotesEncodedAtSend,
-            sessionRefs: sessionRefsAtSend, agentReferences: agentReferencesAtSend,
+            sessionRefs: rawSessionRefsAtSend, agentReferences: agentReferencesAtSend,
             pastedTextRanges: pastedTextRangesAtSend, slashCommandRanges: slashCommandRangesAtSend ?? [],
             ...(replyQuoteAtSend ? { replyQuote: replyQuoteAtSend } : {}),
             permissionModeAtSend, planModeAtSend, readyAttachments, readyPreviews,
@@ -8060,6 +8060,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             ...(original.sessionRefs && original.sessionRefs.length > 0
               ? { sessionRefs: [...original.sessionRefs] }
               : {}),
+            sessionRefDevices: original.sessionRefDevices,
           };
           updated = await prepareMobileQueuedSessionReferences(
             updatedDraft,
@@ -8124,6 +8125,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     updated.sessionRefs,
                     updated.trustedSessionReferenceContexts,
                     updated.workingDir,
+                    updated.sessionRefDevices ?? (original.sessionRefDevices ? {} : undefined),
                   );
                   applyProjectionIfCurrent(projection, projectionEpochAtRequestStart);
                 } catch (fallbackErr) {

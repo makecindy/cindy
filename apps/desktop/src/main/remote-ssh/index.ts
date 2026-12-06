@@ -17,7 +17,8 @@
  * The pool itself is in-memory; on app restart, hydrate() rebuilds it from disk.
  */
 
-import { app, ipcMain, BrowserWindow, dialog, powerMonitor } from 'electron';
+import { app, ipcMain, BrowserWindow, dialog } from 'electron';
+import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { t } from '../i18n.desktop.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import fs from 'node:fs/promises';
@@ -1773,10 +1774,10 @@ function startNetworkRecovery(): void {
     nudgeNetworkWatch();
     retry('resume');
   };
-  powerMonitor?.on?.('resume', onResume);
+  const stopResume = onPowerMonitorEvent('resume', onResume);
   stopNetworkRecovery = () => {
     stopWatch();
-    powerMonitor?.off?.('resume', onResume);
+    stopResume();
   };
 }
 

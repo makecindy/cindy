@@ -11796,6 +11796,7 @@
       "AUTH_SERVICE_UNAVAILABLE": "Le service de connexion est temporairement indisponible.",
       "AUTH_REQUEST_FAILED": "La demande de connexion a échoué. Veuillez réessayer.",
       "CREDENTIAL_STORE_UNAVAILABLE": "Le stockage de connexion est indisponible. Voir les solutions.",
+      "SUBAGENT_BOUNDARY_BLOCKED": "Impossible de confirmer l’état d’une sous-tâche en arrière-plan. Voir les solutions.",
       "BROWSER_OPEN_FAILED": "Impossible d'ouvrir le navigateur. Veuillez réessayer.",
       "BROWSER_OPEN_TIMEOUT": "Le navigateur n'a pas démarré à temps. Veuillez réessayer.",
       "NETWORK_ERROR": "Connexion impossible. Vérifiez votre réseau et réessayez.",
@@ -11829,6 +11830,17 @@
       "intro": "Le service de connexion limite temporairement les requêtes. Ce problème est distinct d'une erreur de stockage local des identifiants.",
       "guidance": "Patientez avant de demander un autre code. Redémarrer, réinstaller ou changer de réseau ne garantit pas la levée de la limite.",
       "support": "Si le problème persiste après l'attente, envoyez en privé les journaux à feedback@cindy.app en indiquant votre système d'exploitation, votre version de Cindy, l'heure de l'erreur et le code ci-dessous. Ne publiez pas les journaux publiquement."
+    },
+    "subagentBoundary": {
+      "title": "Sous-tâche en arrière-plan à vérifier",
+      "subtitle": "Cindy a mis en pause le changement de compte car une sous-tâche est peut-être encore en cours d'exécution ou son fichier d’état est endommagé.",
+      "intro": "Pour protéger vos données et identifiants, Cindy vérifie que les sous-tâches locales en arrière-plan sont arrêtées avant toute connexion ou passage en mode local.",
+      "stepRetry": "Attendez la fin des sous-tâches actives ou redémarrez Cindy puis réessayez.",
+      "stepBackup": "Si cela fait suite à un plantage ou une coupure de courant, ouvrez le dossier des sous-tâches, sauvegardez le dossier endommagé ailleurs et déplacez-le hors du répertoire avant de réessayer.",
+      "stepSupport": "Si la connexion reste bloquée, envoyez vos journaux en privé à feedback@cindy.app avec votre OS, la version de Cindy, l’heure et le code ci-dessous.",
+      "preserveData": "Ne supprimez aucun dossier avant de l’avoir sauvegardé. Vos données locales restent préservées.",
+      "openDir": "Ouvrir le dossier des sous-tâches",
+      "openDirFailed": "Impossible d’ouvrir le dossier des sous-tâches en arrière-plan."
     },
     "signup": {
       "title": "Pas encore de compte Cindy",
@@ -17233,7 +17245,6 @@
       },
       "credentialSwitchDeferred": "Fournisseur de modèles changé : la modification prendra effet à la fin de la tâche en cours.",
       "effortRuntimeDirty": "L'effort de raisonnement est encore en cours de mise à jour. Patientez un instant, puis renvoyez.",
-      "tooManyTaskReferences": "Un message peut contenir jusqu’à {{max}} références à des tâches. Retirez les liens en trop.",
       "steerNotSent": "Message non envoyé. La réorientation est temporairement indisponible ; votre brouillon a été conservé.",
       "credentialSwitchApplied": "Le changement de fournisseur de modèles est désormais effectif.",
       "credentialSwitchFailed": "Échec du changement de fournisseur de modèles. Choisissez à nouveau le modèle.",
@@ -21365,7 +21376,10 @@
         "finishSendToFeishu": "Envoyer le résultat à FeishuBot",
         "finishSendToWecomGroup": "Envoyer le résultat au groupe WeCom",
         "configWecomGroup": "Configurer les notifications du groupe WeCom",
-        "configFeishu": "Configurer FeishuBot"
+        "configFeishu": "Configurer FeishuBot",
+        "finishSendToGroup": "Envoyer au groupe Cindy",
+        "groupPickerPlaceholder": "Choisir un groupe",
+        "groupSenderAssistant": "@Cindy"
       },
       "runSession": {
         "label": "Session d'exécution",
@@ -22003,6 +22017,26 @@
       "multiPrompt_many": "Examinez ces {{count}} automatisations bloquées, résumez les causes communes et individuelles et identifiez les solutions disponibles :\n\n{{details}}\n\nVérifiez d’abord l’état actuel et les alternatives disponibles à l’aide des outils d’automatisation, d’utilisation d’abonnement, de fournisseur et de journaux. Présentez un diagnostic clair et des options concises à confirmer en une étape avant de modifier la configuration, changer de modèle ou les relancer.",
       "multiPrompt_one": "Examinez cette automatisation bloquée, trouvez la cause racine et identifiez les solutions disponibles :\n\n{{details}}\n\nVérifiez d’abord l’état actuel et les alternatives disponibles à l’aide des outils d’automatisation, d’utilisation d’abonnement, de fournisseur et de journaux. Présentez un diagnostic clair et des options concises à confirmer en une étape avant de modifier la configuration, changer de modèle ou relancer l’automatisation.",
       "multiPrompt_other": "Examinez ces {{count}} automatisations bloquées, résumez les causes communes et individuelles et identifiez les solutions disponibles :\n\n{{details}}\n\nVérifiez d’abord l’état actuel et les alternatives disponibles à l’aide des outils d’automatisation, d’utilisation d’abonnement, de fournisseur et de journaux. Présentez un diagnostic clair et des options concises à confirmer en une étape avant de modifier la configuration, changer de modèle ou les relancer."
+    },
+    "groupConfirm": "Envoyer les prochains résultats à {{name}}",
+    "groupUnavailable": "Les résultats restent sur cet ordinateur. Vérifiez la connexion au groupe et les droits d’accès.",
+    "groupConfirmChanged": "L’automatisation ou son groupe a changé. Rouvrez les détails pour confirmer l’envoi.",
+    "groupDeliveryBadge": "Envoie à {{name}} en tant que {{sender}}",
+    "groupDelivery": {
+      "SILENT": "Exécution silencieuse, aucun envoi au groupe",
+      "boundGroup": "le groupe Cindy lié à {{name}}",
+      "sent": "Envoyé au groupe Cindy",
+      "failed": "Impossible d’envoyer au groupe Cindy. {{reason}}",
+      "unknown": "Envoi incertain. Vérifiez le groupe.",
+      "CONFIRM": "L’envoi n’est pas autorisé ou le groupe a changé. Confirmez l’envoi dans les détails.",
+      "CONNECTION": "La connexion au groupe Cindy est indisponible.",
+      "GROUP_UNAVAILABLE": "Le groupe est archivé, dissous ou indisponible.",
+      "NOT_GROUP_MEMBER": "Le ami sélectionné ne fait pas partie de ce groupe.",
+      "ASSISTANT_DISABLED": "@Cindy est désactivée dans ce groupe.",
+      "BOT_UNAVAILABLE": "Le ami sélectionné ne peut pas publier depuis cet ordinateur.",
+      "RATE_LIMITED": "Trop d’envois rapprochés.",
+      "UNKNOWN": "Impossible de confirmer l’envoi.",
+      "FAILED": "Le service de groupe a refusé le message."
     }
   },
   "issueTracker": {
