@@ -24929,7 +24929,11 @@
     "autoTitle": "启 Auto 自动审批",
     "autoMessage": "许「{{name}}」用 Auto 自动审批乎？",
     "autoDetail": "主差事与 Worker 之操作，将交 Cindy 自动审批。需人工确认或遭拒时仍会暂停；此非完全访问。此择存于法器 AI 规制，不改他差事之全域权柄。",
-    "autoTaskDetail": "主差事与 Worker 之操作，将交 Cindy 自动审批。需人工确认或遭拒时仍会暂停；此非完全访问。仅改目前差事之权柄，不改法器预设规制。"
+    "autoTaskDetail": "主差事与 Worker 之操作，将交 Cindy 自动审批。需人工确认或遭拒时仍会暂停；此非完全访问。仅改目前差事之权柄，不改法器预设规制。",
+    "fullTitle": "开 Full access",
+    "fullMessage": "许「{{name}}」以 Full access 行事乎？",
+    "fullDetail": "主差事与 Worker 行命令、读写工区外之文件、联网，皆不复审批；内置高危之操作仍需确认。唯信此法器方可开之。此择存于法器 AI 规制，不改他差事之全域权柄。",
+    "fullTaskDetail": "主差事与 Worker 行命令、读写工区外之文件、联网，皆不复审批；内置高危之操作仍需确认。唯信此法器方可开之。仅改此差事之权柄，不动法器之默认。"
   },
   "pluginCompanionAnswer": {
     "title": "确许",

@@ -10,12 +10,13 @@ vi.mock('../../maker-host/codex-credential-switch.js', () => ({ isCredentialMode
 
 const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
 const branch = source.slice(source.indexOf("      case 'startTeam': {"), source.indexOf("      case 'setTeamPlan':"));
-const authorization = source.slice(source.indexOf('  const assertPluginWorkerAutoAuthorized ='), source.indexOf('  const captureOrcaTaskAuthority ='));
+const authorization = source.slice(source.indexOf('  const assertPluginWorkerAuthorized ='), source.indexOf('  const captureOrcaTaskAuthority ='));
 const js = ts.transpileModule(`${authorization}\nreturn async function(pluginId, request) { switch(request.kind) { ${branch} } }`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
-function fixture(initial = 'active', afterConfirmation = initial, useDefaults = true, configuredPermission = 'auto') {
+function fixture(initial = 'active', afterConfirmation = initial, useDefaults = true, configuredPermission = 'auto',
+  taskPermission = 'auto', workerPermissionMode?: 'auto' | 'bypassPermissions') {
   const epoch = {};
-  const task = { taskId: 'task', status: initial, revision: 1, permissionMode: 'auto' };
+  const task = { taskId: 'task', status: initial, revision: 1, permissionMode: taskPermission };
   const service = { get: vi.fn(async () => ({ ...task })) };
   const create = vi.fn(async () => ({ ok: true, teamId: 'team' }));
   const start = vi.fn(async (_id: string, _mode: unknown, check: () => Promise<void>) => {
@@ -27,7 +28,7 @@ function fixture(initial = 'active', afterConfirmation = initial, useDefaults = 
     isPluginTaskAuthorized: () => true, isPluginTaskPermissionAllowed,
     getPluginTaskDefaults: () => useDefaults ? ({ permissionMode: configuredPermission }) : undefined };
   const run = new Function(...Object.keys(deps), js)(...Object.values(deps));
-  return { run: () => run('plugin', { kind: 'startTeam', taskId: 'task' }), start, create };
+  return { run: () => run('plugin', { kind: 'startTeam', taskId: 'task', ...(workerPermissionMode ? { workerPermissionMode } : {}) }), start, create };
 }
 
 describe('plugin team active-task admission', () => {
@@ -55,9 +56,34 @@ describe('plugin team active-task admission', () => {
   });
 });
 
+// Evaluation permission modes (2026-12-06): Full access coordinators may now start a team within the
+// plugin's Full access setting, and a team-only Worker permission never exceeds the coordinator. Before,
+// every non-Auto coordinator was rejected; minimal failing input: Full access task + Full access ceiling. Unit.
+describe('plugin team permission levels', () => {
+  it.each([
+    { taskMode: 'bypassPermissions', ceiling: 'bypassPermissions', worker: undefined, ok: true },
+    { taskMode: 'bypassPermissions', ceiling: 'bypassPermissions', worker: 'bypassPermissions', ok: true },
+    { taskMode: 'bypassPermissions', ceiling: 'bypassPermissions', worker: 'auto', ok: true },
+    { taskMode: 'auto', ceiling: 'bypassPermissions', worker: 'auto', ok: true },
+    { taskMode: 'bypassPermissions', ceiling: 'auto', worker: undefined, ok: false },
+    { taskMode: 'auto', ceiling: 'bypassPermissions', worker: 'bypassPermissions', ok: false },
+    { taskMode: 'default', ceiling: 'bypassPermissions', worker: 'auto', ok: false },
+  ] as const)('$taskMode coordinator within $ceiling asks Workers $worker', async ({ taskMode, ceiling, worker, ok }) => {
+    const f = fixture('active', 'active', true, ceiling, taskMode, worker);
+    if (ok) {
+      await expect(f.run()).resolves.toEqual({ ok: true, teamId: 'team' });
+      // The team-only choice reaches the lifecycle and never rewrites the global Worker preference.
+      expect(f.start).toHaveBeenCalledWith('task', worker, expect.any(Function), undefined, false);
+    } else {
+      await expect(f.run()).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+      expect(f.start).not.toHaveBeenCalled();
+    }
+  });
+});
+
 describe('public start_team Full access admission', () => {
   const helper = source.slice(source.indexOf('  const startOrcaTeamForCaller ='), source.indexOf('  const pluginPermissionRequests ='));
-  const authority = source.slice(source.indexOf('  const assertPluginWorkerAutoAuthorized ='), source.indexOf('  const orcaWorkerCreationService ='));
+  const authority = source.slice(source.indexOf('  const assertPluginWorkerAuthorized ='), source.indexOf('  const orcaWorkerCreationService ='));
   const wired = ts.transpileModule(`${authority}\n${helper}\nreturn { start: startOrcaTeamForCaller, capture: captureOrcaTaskAuthority };`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const states = ['plugin', 'ask', 'plan', 'disabled', 'revoked-running', 'ordinary', 'revoked-idle', 'revoked-human'] as const;
   const cases = (['auto', 'bypassPermissions'] as const).flatMap(preference => [
@@ -119,6 +145,48 @@ describe('plugin team activation uses the native lifecycle compensation', () => 
   });
   it.each((['lookup', 'role', 'vendor'] as const).flatMap(stage => changes.map(change => ({ stage, change }))))('existing team: $change during $stage', async ({ stage, change }) => {
     await exercise(true, stage, change);
+  });
+
+  // Evaluation permission modes (2026-12-06): through the real startTeam branch, helper, gate and
+  // lifecycle, a plugin's team-only Worker choice is stored on the team while the user's global
+  // Full access preference stays untouched, with no extra Worker confirmation. Gap: only the
+  // no-choice path was covered. Minimal failing input: workerPermissionMode 'auto', preference Full. Unit.
+  it.each([
+    { coordinator: 'auto', requested: 'auto' },
+    { coordinator: 'bypassPermissions', requested: 'auto' },
+    { coordinator: 'bypassPermissions', requested: 'bypassPermissions' },
+  ] as const)('$coordinator coordinator stores team-only $requested Workers', async ({ coordinator, requested }) => {
+    let preference: 'auto' | 'bypassPermissions' = requested === 'auto' ? 'bypassPermissions' : 'auto';
+    const before = preference;
+    const task = { taskId: 'task', status: 'active', revision: 1, permissionMode: coordinator, planModeEnabled: false,
+      workingDir: '/answer', resolvedConfig: { agentKind: 'codex', model: 'model', providerId: 'mine', effort: 'high', fastMode: false } };
+    const setTeamWorkerPermissionMode = vi.fn(async () => {});
+    const deps = {
+      getActiveTeamByLead: vi.fn(async () => null),
+      createActiveTeam: vi.fn(async () => ({ id: 'team', leadSessionId: 'task' })),
+      isOrphanedTeamInit: vi.fn(async () => false), getWorkerPermissionMode: () => preference,
+      getLeadPermissionMode: () => coordinator,
+      setWorkerPermissionMode: vi.fn(mode => { preference = mode; }), setTeamWorkerPermissionMode,
+      createWorkerInTeam: vi.fn(), dispatchWorkerTask: vi.fn(), markTeamEnded: vi.fn(),
+      setSessionOrcaRole: vi.fn(async () => { task.revision++; }), clearKnownNonOrcaSession: vi.fn(),
+      setLeadVendorOptions: vi.fn(), clearLeadVendorOptions: vi.fn(),
+      sendWorkerReadyPlaceholder: vi.fn(), rollbackCreatedWorker: vi.fn(), broadcastSessionCreated: vi.fn(), broadcastOrcaWorkerChanged: vi.fn(),
+    } as unknown as OrcaLifecycleDeps;
+    const confirm = vi.fn(async () => ({ confirmed: true }));
+    const epoch = {};
+    const callbacks = { service: { get: vi.fn(async () => structuredClone(task)), completeOperation: async <T>(fn: () => Promise<T>) => fn() },
+      getCurrentDbClientSnapshot: () => epoch, PluginTaskError, assertPluginTaskResult, isPluginTaskPermissionAllowed,
+      isPluginTaskAuthorized: () => true, getPluginTaskDefaults: () => ({ permissionMode: 'bypassPermissions', workingDir: '/answer' }),
+      assertLeadCollabProjectEnabled: async () => {}, getWorkerPermissionModeFromCreationPrefs: () => preference,
+      startOrcaTeamWithPermissionGate, orcaWorkerPermissionConfirmBridge: { request: confirm }, t: (key: string) => key,
+      orcaLifecycleService: createOrcaLifecycleService(deps) };
+    const run = new Function(...Object.keys(callbacks), wired)(...Object.values(callbacks));
+    await expect(run('plugin', { kind: 'startTeam', taskId: 'task', workerPermissionMode: requested }))
+      .resolves.toMatchObject({ ok: true, teamId: 'team', workerPermissionMode: requested });
+    expect(setTeamWorkerPermissionMode).toHaveBeenCalledWith('team', requested);
+    expect(deps.setWorkerPermissionMode).not.toHaveBeenCalled();
+    expect(preference).toBe(before);
+    expect(confirm).not.toHaveBeenCalled();
   });
 
   async function exercise(existing: boolean, stage: typeof stages[number], change: typeof changes[number]) {
