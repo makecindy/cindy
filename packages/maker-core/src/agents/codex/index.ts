@@ -17886,22 +17886,24 @@ assertRouteCurrent();
         const ticket = {};
         try {
           let dispatchedProcess: object | undefined;
-          const beforeDispatch = options?.beforeDispatch && ((process: object) => {
-            options.beforeDispatch?.();
-            if (this.hosts.get(key) !== host || this.hostGenerations.get(key) !== generation) {
-              throw new Error('Codex memory target changed before dispatch');
-            }
-            dispatchedProcess = process;
-            this.guardedMemoryDispatches.set(host, ticket);
-            this.memoryOverridePushedByHost.delete(key);
-          });
+          const assertDispatch = options?.beforeDispatch;
           await host.request(Method.ExperimentalFeatureEnablementSet, {
             enablement: { memories: enabled },
-          }, beforeDispatch ? { beforeDispatch } : undefined);
+          }, { beforeDispatch: process => {
+            if (assertDispatch) {
+              assertDispatch();
+              if (this.hosts.get(key) !== host || this.hostGenerations.get(key) !== generation) {
+                throw new Error('Codex memory target changed before dispatch');
+              }
+              this.guardedMemoryDispatches.set(host, ticket);
+              this.memoryOverridePushedByHost.delete(key);
+            }
+            dispatchedProcess = process;
+          } });
           const process = host.writerCandidate;
-          // Initialization may replace the writer again while the RPC acknowledgement is in flight.
-          if (process && (!beforeDispatch || (process === dispatchedProcess
-              && this.guardedMemoryDispatches.get(host) === ticket
+          // Every acknowledgement belongs to the client that received the RPC.
+          if (process && process === dispatchedProcess && (!assertDispatch || (
+              this.guardedMemoryDispatches.get(host) === ticket
               && this.hosts.get(key) === host && this.hostGenerations.get(key) === generation))) {
             this.memoryOverridePushedByHost.set(key, { enabled, process });
           }
@@ -17957,11 +17959,14 @@ assertRouteCurrent();
     if (targetValue === undefined) return; // 没设 override 不动 server, 让 server 走自带配置
     const applied = this.memoryOverridePushedByHost.get(key);
     if (applied?.enabled === targetValue && applied.process === host.writerCandidate) return;
+    let dispatchedProcess: object | undefined;
     await host.request(Method.ExperimentalFeatureEnablementSet, {
       enablement: { memories: targetValue },
-    });
+    }, { beforeDispatch: process => { dispatchedProcess = process; } });
     const process = host.writerCandidate;
-    if (process) this.memoryOverridePushedByHost.set(key, { enabled: targetValue, process });
+    if (process && process === dispatchedProcess) {
+      this.memoryOverridePushedByHost.set(key, { enabled: targetValue, process });
+    }
     this.deps.logger.info('codex: memoryOverride pushed to app-server', {
       memories: targetValue,
     });

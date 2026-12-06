@@ -362,6 +362,93 @@ test('Codex hold recovery fences dispatch after initialization and deduplicates 
   assert.equal(sent.length, 3);
 });
 
+// A persistent AppServerHost can replace its transport while a memory RPC is in flight.
+function memoryWriterReplacement(t: TestContext, graph: ReturnType<typeof memoryGraph>) {
+  const host = new AppServerHost({
+    logger: createMakerLogger('memory-writer-fixture'),
+    clientInfo: { name: 'fixture', version: '0.0.0' },
+    createTransport: () => { throw new Error('Unexpected native process'); },
+  });
+  t.mock.method(host, 'ensureStarted', async () => ({} as Awaited<ReturnType<AppServerHost['ensureStarted']>>));
+  const codex = graph.codex!;
+  const fields = codex as unknown as { hosts: Map<string, AppServerHost> };
+  fields.hosts.set('local', host);
+  const dispatched = Promise.withResolvers<void>();
+  const acknowledge = Promise.withResolvers<void>();
+  t.after(() => acknowledge.resolve());
+  const writes: Array<{ writer: string; enabled: boolean }> = [];
+  function replaceWriter(writer: 'A' | 'B') {
+    let enabled = false;
+    Object.assign(host, { client: {
+      async request(method: string, params: { enablement: { memories: boolean } }) {
+        if (method === 'config/read') return { config: { features: { memories: enabled } } };
+        assert.equal(method, 'experimentalFeature/enablement/set');
+        enabled = params.enablement.memories;
+        writes.push({ writer, enabled });
+        if (writer === 'A') {
+          dispatched.resolve();
+          await acknowledge.promise;
+        }
+        return {};
+      },
+    } });
+  }
+  replaceWriter('A');
+  return { host, dispatched, acknowledge, writes, replaceWriter };
+}
+
+test('a window memory write across a writer replacement is reapplied once on release', async t => {
+  const f = await fixture(t);
+  assert.equal((await f.invoke(MIGRATE, false, OWNER)).status, 200);
+  assert.equal((await f.invoke(SET, 'codex', false)).status, 200);
+  const graph = memoryGraph(t, f);
+  const { host, dispatched, acknowledge, writes, replaceWriter } = memoryWriterReplacement(t, graph);
+  f.runtime.maker = graph.maker;
+
+  const commit = f.invoke(SET, 'codex', true);
+  await Promise.race([dispatched.promise, commit]);
+  assert.deepEqual(writes, [{ writer: 'A', enabled: true }]);
+  replaceWriter('B');
+  assert.equal(host.writerCandidate, null);
+  await host.request('config/read', {});
+  host.subscribeThread('fixture-live', {});
+  acknowledge.resolve();
+  assert.equal((await commit).status, 200);
+  assert.equal((await f.invoke(GET)).body.result.codex, true);
+  const statusBeforeRecovery = graph.codex!.readAppliedMemoryStatus();
+
+  f.setHeld(true);
+  f.setHeld(false);
+  await graph.refreshNativeMemoryAfterHold();
+  await graph.refreshNativeMemoryAfterHold();
+  assert.deepEqual(writes, [{ writer: 'A', enabled: true }, { writer: 'B', enabled: true }]);
+  assert.equal(statusBeforeRecovery, null);
+  assert.deepEqual(graph.codex!.readAppliedMemoryStatus(), { enabled: true, source: 'host-runtime' });
+});
+
+test('Codex utility memory refresh reapplies the same value after an unconfirmed writer change', async t => {
+  const f = await fixture(t);
+  const graph = memoryGraph(t, f);
+  await graph.maker.setAgentMemory('codex', true);
+  const { host, dispatched, acknowledge, writes, replaceWriter } = memoryWriterReplacement(t, graph);
+
+  const firstRead = graph.maker.getAgentMemoryStatus('codex');
+  await Promise.race([dispatched.promise, firstRead]);
+  assert.deepEqual(writes, [{ writer: 'A', enabled: true }]);
+  replaceWriter('B');
+  await host.request('config/read', {});
+  host.subscribeThread('fixture-live', {});
+  acknowledge.resolve();
+  assert.equal((await firstRead).enabled, false);
+  const statusBeforeRetry = graph.codex!.readAppliedMemoryStatus();
+
+  assert.equal((await graph.maker.getAgentMemoryStatus('codex')).enabled, true);
+  assert.equal((await graph.maker.getAgentMemoryStatus('codex')).enabled, true);
+  assert.deepEqual(writes, [{ writer: 'A', enabled: true }, { writer: 'B', enabled: true }]);
+  assert.equal(statusBeforeRetry, null);
+  assert.deepEqual(graph.codex!.readAppliedMemoryStatus(), { enabled: true, source: 'host-runtime' });
+});
+
 test('a normal local task uses the Host setting even when its window mirror was disabled', async t => {
   const f = await fixture(t);
   assert.equal((await f.invoke(MIGRATE, true, OWNER)).status, 200);
