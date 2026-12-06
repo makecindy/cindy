@@ -21502,7 +21502,8 @@ describe('CodexAgent MCP thread context hooks', () => {
         type: 'status', data: expect.objectContaining({ contextTokens: 33375, isRunning: true }),
       })));
       const measured = { type: 'exceed_context_size_error', n_ctx: 40960, n_prompt_tokens: 41007 };
-      const message = JSON.stringify({ error: { code: 'upstream_error', message: JSON.stringify({ error: measured }) } });
+      const body = JSON.stringify({ error: { code: 'upstream_error', message: JSON.stringify({ error: measured }) } });
+      const message = `unexpected status 400 Bad Request: ${body}, url: http://localhost/v1/responses`;
       const terminalStart = events.length;
       if (channel === 'error') handlers.error!({ threadId, turnId, willRetry: false, error: { message } });
       else handlers.turnCompleted!({ threadId, turn: { id: turnId, status: 'failed', error: { message } } });

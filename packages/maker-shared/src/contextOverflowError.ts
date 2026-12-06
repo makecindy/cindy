@@ -1,3 +1,5 @@
+import { unwrapUpstreamErrorBody } from './errorRedaction.js';
+
 /**
  * Shared context-window error vocabulary for Agent termination and provider diagnostics.
  * Only explicit context/prompt limits count: generic Invalid input, output limits and
@@ -19,6 +21,19 @@ const CONTEXT_OVERFLOW_RE =
 // llama.cpp reports its hard limit as a context "size" and may only expose this text.
 const LLAMA_CONTEXT_SIZE_RE = /\brequest \((\d+) tokens\) exceeds the available context size \((\d+) tokens\)/i;
 
+// Skip JSON strings (including escaped quotes) so a metadata label inside an error
+// message cannot terminate the response. Codex adds these fields after the object.
+const CODEX_BODY_OR_TRAILER = /"(?:\\.|[^"\\])*"|, (?:url|cf-ray|request id|auth error(?: code)?): /g;
+
+function rejectionBodyJson(message: string): string {
+  const body = unwrapUpstreamErrorBody(message);
+  if (!/^\s*unexpected status 400\b/i.test(message)) return body;
+  for (const token of body.matchAll(CODEX_BODY_OR_TRAILER)) {
+    if (token[0].startsWith(',')) return body.slice(0, token.index);
+  }
+  return body;
+}
+
 /** The server's rejected prompt is a context measurement, never billable input. */
 export function llamaContextSizeRejection(message: string): { promptTokens: number; contextWindow: number } | undefined {
   // The Chat bridge may serialize the original HTTP body in error.message.
@@ -26,10 +41,8 @@ export function llamaContextSizeRejection(message: string): { promptTokens: numb
   let body = message;
   if (body.length <= 32768 && body.includes('n_prompt_tokens')) {
     for (let depth = 0; depth < 2; depth++) {
-      const start = body.indexOf('{');
-      if (start < 0) break;
       try {
-        const error = JSON.parse(body.slice(start))?.error;
+        const error = JSON.parse(rejectionBodyJson(body))?.error;
         if (error?.type === 'exceed_context_size_error'
           && Number.isSafeInteger(error.n_prompt_tokens) && Number.isSafeInteger(error.n_ctx)
           && error.n_ctx > 0 && error.n_prompt_tokens > error.n_ctx) {
