@@ -482,7 +482,7 @@ test('passive pi-compaction reads perform zero disk writes under profileHold eve
   assert.equal(fs.existsSync(piMarkerPath), false, 'passive pi-compaction read must not write pi-compaction-migrated.json under profileHold');
 });
 
-test('context-window mutations classify owner-switch during refresh as PRECONDITION_FAILED, roll back disk, and skip broadcast', { timeout: TEST_TIMEOUT_MS }, async t => {
+test('context-window mutations report an owner change during refresh, roll back disk, and skip broadcast', { timeout: TEST_TIMEOUT_MS }, async t => {
   let switchDuringRefresh = false;
   let profileDirRef = '';
   const h = await setupBatch2Harness(t, {
@@ -502,7 +502,6 @@ test('context-window mutations classify owner-switch during refresh as PRECONDIT
     modelId: h.claudeModel.id,
   };
 
-  // 1. Owner switch during maker:model-context-limit:set -> PRECONDITION_FAILED, rolled back, no broadcast.
   const ownerA = h.ownerStamp();
   switchDuringRefresh = true;
   await assert.rejects(
@@ -516,7 +515,6 @@ test('context-window mutations classify owner-switch during refresh as PRECONDIT
   h.syncProxyOwner();
   assert.equal((await h.invoke('maker:model-context-limit:get', target)).limit, null);
 
-  // 2. Owner switch during maker:model-compaction:set -> PRECONDITION_FAILED, rolled back, no broadcast.
   const ownerA2 = h.ownerStamp();
   switchDuringRefresh = true;
   await assert.rejects(

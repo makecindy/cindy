@@ -2014,6 +2014,31 @@ describe('resumable cross-computer copy', () => {
       expect(state.imports).not.toHaveBeenCalled();
     });
 
+    it('lets the user keep the task once a target that exited mid-commit restarts without the task', async () => {
+      state.archiveDownloadFails = true;
+      let interrupted: ReturnType<ReturnType<typeof migrationScope>['readIncoming']> = null;
+      state.archiveDownloadGate = async () => {
+        const incoming = state.lastReceive as { id: string };
+        interrupted = migrationScope().readIncoming(incoming.id);
+      };
+      await startMove({ autoContinue: false });
+      expect(await settled()).toMatchObject({ stage: 'transferring' });
+      // The receipt a target leaves when it stops after marking the commit, before its transaction lands.
+      const markedBy = (pid: number) => state.context.run({ device: 'B' }, () => migrationScope().save({
+        ...interrupted!, commitPending: true, commitWriter: { pid, nonce: 'another-run' },
+      }));
+      const keep = () => requestTaskMigration({ action: 'cancel', sessionId: 'fork' });
+      // Another app instance on this profile is still running and may still commit.
+      markedBy(process.ppid);
+      await expect(keep()).rejects.toThrow('MIGRATION_CANNOT_CANCEL');
+      expect(readTaskMoveState('fork')?.state).toBe('moving');
+      // A PID no process holds: that instance exited, and its transaction with it.
+      markedBy(2 ** 30);
+      await expect(keep()).resolves.toMatchObject({ stage: 'cancelled' });
+      expect(readTaskMoveState('fork')).toBeNull();
+      expect(state.imports).not.toHaveBeenCalled();
+    });
+
     it('preserves the receipt and the source fence on retry if the database outcome is unknown', async () => {
       state.importRejects = 'DB_TRANSPORT_OUTCOME_UNKNOWN';
       await startMove({ autoContinue: false });

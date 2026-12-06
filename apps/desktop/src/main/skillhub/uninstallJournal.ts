@@ -7,11 +7,25 @@ import type { SkillActivationSnapshot } from './activationPreferences';
 import { isSkillMutationToken } from './sharedMutationLease';
 
 /** A durable operation receipt, never a Renderer-provided path or authorization. */
+export interface NativeSkillTrashReceipt {
+  readonly document: string;
+  readonly ownerGeneration: number;
+  readonly holdGeneration: number;
+  readonly expiresAt: number;
+  readonly parentIdentity: string;
+  readonly hostInstance: string;
+  readonly claimed: boolean;
+  readonly lockNonce?: string;
+  readonly stageIdentity?: string;
+  readonly project?: string;
+}
+
 export interface UninstallCleanup {
   version: 1 | 2;
   token: string;
   ownerId: string;
-  phase: 'prepared' | 'removed' | 'completed';
+  phase: 'prepared' | 'pending-trash' | 'removed' | 'completed';
+  nativeTrash?: NativeSkillTrashReceipt;
   lockNames: string[];
   skillName: string;
   resolved: string;
@@ -116,12 +130,28 @@ function journalPath(token: string): string {
   return path.join(journalDir(), `${token}.json`);
 }
 
+function checkJournalStorage(file?: string): void {
+  for (const dir of [path.dirname(journalDir()), journalDir()]) {
+    const stat = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+    if (stat && !stat.isDirectory()) throw new Error('Unexpected Skill uninstall journal directory');
+  }
+  if (!file) return;
+  for (const candidate of [file, file + '.bak']) {
+    const stat = fs.lstatSync(candidate, { bigint: true, throwIfNoEntry: false });
+    if (stat && !stat.isFile()) throw new Error('Unexpected Skill uninstall journal file');
+  }
+}
+
 export function writeUninstallCleanup(cleanup: UninstallCleanup): void {
-  atomicWriteFileSync(journalPath(cleanup.token), JSON.stringify(cleanup));
+  const file = journalPath(cleanup.token);
+  if (cleanup.nativeTrash) checkJournalStorage(file);
+  atomicWriteFileSync(file, JSON.stringify(cleanup), { durable: Boolean(cleanup.nativeTrash) });
 }
 
 export function readUninstallCleanup(token: string, repair = true): UninstallCleanup | null {
-  const raw = readAtomicFileSync(journalPath(token), { repair });
+  const file = journalPath(token);
+  if (!repair) checkJournalStorage(file);
+  const raw = readAtomicFileSync(file, { repair });
   if (raw === null) return null;
   const value = JSON.parse(raw) as UninstallCleanup;
   if (
@@ -131,7 +161,21 @@ export function readUninstallCleanup(token: string, repair = true): UninstallCle
       (value.version !== 2 || value.cancelledBeforeTrash !== true)) ||
     value.token !== token ||
     typeof value.ownerId !== 'string' ||
-    !['prepared', 'removed', 'completed'].includes(value.phase) ||
+    !['prepared', 'pending-trash', 'removed', 'completed'].includes(value.phase) ||
+    (value.phase === 'pending-trash' && !value.nativeTrash) ||
+    (value.nativeTrash && (
+      value.version !== 2 || value.linkOnly || value.resolved !== value.operationPath ||
+      !/^[0-9A-Za-z_-]{1,64}$/.test(value.nativeTrash.document) ||
+      !Number.isSafeInteger(value.nativeTrash.ownerGeneration) ||
+      !Number.isSafeInteger(value.nativeTrash.holdGeneration) ||
+      !Number.isSafeInteger(value.nativeTrash.expiresAt) ||
+      typeof value.nativeTrash.parentIdentity !== 'string' ||
+      typeof value.nativeTrash.hostInstance !== 'string' ||
+      typeof value.nativeTrash.claimed !== 'boolean' ||
+      (value.nativeTrash.lockNonce !== undefined && (!value.nativeTrash.claimed || !isSkillMutationToken(value.nativeTrash.lockNonce))) ||
+      (value.nativeTrash.stageIdentity !== undefined && (typeof value.nativeTrash.stageIdentity !== 'string' || !value.nativeTrash.claimed)) ||
+      (value.nativeTrash.project !== undefined && !path.isAbsolute(value.nativeTrash.project))
+    )) ||
     !Array.isArray(value.lockNames) ||
     !value.lockNames.length ||
     value.lockNames.some((name) => typeof name !== 'string') ||
@@ -150,6 +194,7 @@ export function readUninstallCleanup(token: string, repair = true): UninstallCle
 }
 
 export function listUninstallCleanups({ repair = true } = {}): UninstallCleanup[] {
+  if (!repair) checkJournalStorage();
   let files: string[];
   try { files = fs.readdirSync(journalDir()); }
   catch (error) {
