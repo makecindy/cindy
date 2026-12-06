@@ -430,7 +430,7 @@ describe('idle reclaim by the provider', () => {
   }
 
   async function openBusy(minutes: number, busy: Busy, kind: 'claude-code' | 'codex' | 'pi' = 'claude-code',
-    isOwnerCurrent = () => true) {
+    isOwnerCurrent = () => true, firstRunId = RUN_1) {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     let handle!: ReturnType<typeof busyHandle>;
     const started = whenStarted();
@@ -441,7 +441,7 @@ describe('idle reclaim by the provider', () => {
       isControllerAuthorized: () => true, captureOwner: () => 'owner', isOwnerCurrent, runsRoot,
       now: () => clock,
     });
-    await host.handle('controller-1', { op: 'open', runId: RUN_1, agentKind: kind, payload: { json: openPayload('task-1') } });
+    await host.handle('controller-1', { op: 'open', runId: firstRunId, agentKind: kind, payload: { json: openPayload('task-1') } });
     await started.promise;
     await settle();
     let cursor = 0;
@@ -450,7 +450,7 @@ describe('idle reclaim by the provider', () => {
     const pass = async (ms: number, hold = false) => {
       clock += ms;
       const result = await host.handle('controller-1', {
-        op: 'poll', runs: [{ runId: RUN_1, cursor, ...(hold ? { hold: true } : {}) }], waitMs: 0,
+        op: 'poll', runs: [{ runId: firstRunId, cursor, ...(hold ? { hold: true } : {}) }], waitMs: 0,
       }) as { runs: Array<{ cursor: number; data?: string }> };
       const entry = result.runs[0];
       if (entry) {
@@ -492,6 +492,40 @@ describe('idle reclaim by the provider', () => {
       }
       expect(close).toHaveBeenCalledTimes(1);
     } finally { await host.dispose(); }
+  });
+
+  // #16159: exercise stream expiry and a new, successfully closed generation.
+  // Restarting with the same isolated disk also drops the entire receipt cache.
+  it.each([false, true])('retains an unconfirmed Worker after sweep and reopen (restart=%s)', async restart => {
+    const busy = { turn: false, background: 0, wake: 0 };
+    let fixture = await openBusy(0, busy);
+    const controller = 'controller-1';
+    const target = { op: 'worker-archive', sessionId: 'task-1' };
+    try {
+      vi.spyOn(fixture.handle(), 'close').mockRejectedValueOnce(new Error('process still running'));
+      await expect(fixture.host.handle(controller, { ...target, runId: RUN_1 })).rejects.toThrow(/unconfirmed/);
+      await fixture.pass(65_000);
+      await expect(fixture.host.handle(controller, { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }))
+        .resolves.toMatchObject({ runs: [{ missing: true }] });
+
+      if (restart) {
+        await fixture.host.dispose();
+        fixture = await openBusy(0, busy, 'claude-code', () => true, RUN_2);
+      } else {
+        const first = fixture.handle();
+        await fixture.host.handle(controller, { op: 'open', runId: RUN_2, agentKind: 'claude-code',
+          payload: { json: openPayload('task-1') } });
+        await vi.waitFor(() => expect(fixture.handle()).not.toBe(first));
+        await settle();
+      }
+      const close = vi.spyOn(fixture.handle(), 'close');
+      await expect(fixture.host.handle(controller, { ...target, runId: RUN_2 })).rejects.toThrow(/unconfirmed/);
+      expect(close).not.toHaveBeenCalled();
+      await fixture.host.handle(controller, { op: 'close', runId: RUN_2, mode: 'close', reason: 'navigation' });
+      expect(close).toHaveBeenCalledTimes(1);
+      await expect(fixture.host.handle(controller, target)).rejects.toThrow(/unconfirmed/);
+      await expect(fixture.host.handle(controller, { ...target, runId: RUN_2 })).rejects.toThrow(/unconfirmed/);
+    } finally { await fixture.host.dispose(); }
   });
 
   it('keeps the native Worker running when ownership changes during the idle probe', async () => {

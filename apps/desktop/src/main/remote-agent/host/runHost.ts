@@ -592,6 +592,7 @@ interface Run {
   idleReclaimed?: boolean;
   closedAt?: number;
   nativeStopConfirmed?: true;
+  archiveMarker?: string;
   closing: boolean;
   handle?: AgentSessionHandle;
   tunnel?: RunTunnel;
@@ -907,7 +908,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   const runs = new Map<string, Run>();
   // The stream is short lived. Keep the latest owner generation separately so
   // purging a newer stream can never make an earlier run current again.
-  const workerArchiveRuns = new Map<string, { owner: unknown; runId: string; stopped: boolean }>();
+  const workerArchiveRuns = new Map<string, { owner: unknown; runId: string; marker: string; stopped: boolean }>();
   // The authenticated controller negotiates reporting while the (much slower) model runtime starts.
   // Credentials only cross the control channel. Ownership and expiry are checked again at attachment.
   const reportingHandshakes = new Map<string, { nonce?: string; expires: number; owner: unknown;
@@ -3564,6 +3565,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return finishing;
   }
 
+  async function clearArchiveMarker(marker: string): Promise<void> {
+    await fsp.rmdir(marker);
+    // Non-recursive: a concurrent admission keeps its marker and scope.
+    await fsp.rmdir(path.dirname(marker)).catch(() => undefined);
+  }
+
   async function finishRunOnce(
     run: Run,
     reason: string,
@@ -3618,9 +3625,18 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     // 收尾事件绕过 closing 判断直接写入。
     if (!skipClosedEvent) run.log.append({ t: 'closed', reason, ...(run.idleReclaimed ? { idleReclaimed: true } : {}) });
     run.log.end();
+    // The stream may be purged even after a failed native close. Only remove
+    // this instance's durable marker once its actual handle has stopped.
+    if (run.nativeStopConfirmed && run.archiveMarker) {
+      try {
+        await clearArchiveMarker(run.archiveMarker);
+      } catch (error) {
+        deps.log?.warn('remote agent stop marker cleanup failed', { runId: run.id, error: String(error) });
+      }
+    }
     run.closedAt = now();
     const generation = run.sessionId && workerArchiveRuns.get(key(run.controller, run.sessionId));
-    if (generation && generation.runId === run.id && run.nativeStopConfirmed && !run.relay && !run.groupRouted) {
+    if (generation && generation.marker === run.archiveMarker && run.nativeStopConfirmed && !run.relay && !run.groupRouted) {
       generation.stopped = true;
     }
     deps.log?.info('remote agent run finished', { runId: run.id, reason, ...(run.idleReclaimed ? { idleReclaimed: true } : {}) });
@@ -4283,10 +4299,21 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         };
         assertGeneration();
         const runId = generation.runId;
-        if ([...runs.values()].some(other => other.controller === controller && other.sessionId === request.sessionId
-          && other.id !== runId && (!other.nativeStopConfirmed || other.closedAt === undefined))) {
-          fail('REMOTE_AGENT_BUSY', 'Earlier Worker provider run is unconfirmed');
-        }
+        const assertOnlyGeneration = async () => {
+          const markers = await fsp.readdir(path.dirname(generation.marker)).catch(error => {
+            if (error.code === 'ENOENT') return [];
+            fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider stop is unconfirmed');
+          });
+          const ownMarker = path.basename(generation.marker);
+          if (markers.some(marker => marker !== ownMarker)) {
+            fail('REMOTE_AGENT_UNAVAILABLE', 'Earlier Worker provider run is unconfirmed');
+          }
+          if (generation.stopped ? markers.length !== 0 : !markers.includes(ownMarker)) {
+            fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider stop is unconfirmed');
+          }
+        };
+        await assertOnlyGeneration();
+        assertGeneration();
         const registered = runs.get(key(controller, runId));
         if (registered && startingRuns.has(registered)) fail('REMOTE_AGENT_BUSY', 'Worker provider run is starting');
         if (generation.stopped) return { sessionId: request.sessionId, runId, runtimeClosed: true };
@@ -4312,6 +4339,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (run.closedAt === undefined || !run.nativeStopConfirmed) {
           fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider stop is unconfirmed');
         }
+        await assertOnlyGeneration();
+        assertGeneration();
         return { sessionId: run.sessionId, runId: run.id, runtimeClosed: true };
       }
       case 'native-history': {
@@ -5038,16 +5067,37 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             failProviderNotAllowed();
           }
         };
+        const scope = key(controller, payload.sessionId);
+        // Same-account peers may also open shared relay runs. Fence both routes
+        // before admission so cache eviction or a provider restart loses only
+        // positive receipts. The physical instance owns a unique marker.
+        const archiveMarker = controllerTrust === 'owner'
+          ? path.join(deps.runsRoot, 'worker-archive', createHash('sha256').update(scope).digest('hex'), randomUUID())
+          : undefined;
         try {
           // Authorization must succeed before retiring an old idle instance.
           assertOpenAllowed();
           await prepareRunCapacity(controller, payload, assertOpenAllowed);
           if (runs.has(key(controller, request.runId))) { reserved?.release(); return {}; }
+          if (archiveMarker) {
+            // A concurrent confirmed stop can remove the empty parent between
+            // recursive mkdir's two syscalls. Retry that case before admission.
+            await fsp.mkdir(archiveMarker, { recursive: true, mode: 0o700 }).catch(error => {
+              if (error.code !== 'ENOENT') throw error;
+              return fsp.mkdir(archiveMarker, { recursive: true, mode: 0o700 });
+            });
+            if (runs.has(key(controller, request.runId))) {
+              await clearArchiveMarker(archiveMarker);
+              reserved?.release();
+              return {};
+            }
+          }
           // Nothing owns the load until runs.set. Revalidate after close, then
           // keep the final capacity check and registration synchronous.
           assertOpenAllowed();
           assertRunCapacity(controller);
         } catch (error) {
+          if (archiveMarker) await clearArchiveMarker(archiveMarker).catch(() => undefined);
           reserved?.release();
           throw error;
         }
@@ -5055,6 +5105,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const reporting = pending && now() < pending.expires && deps.isOwnerCurrent(pending.owner) ? pending.authorization : undefined;
         if (reporting) reportingHandshakes.delete(key(controller, request.runId));
         const run: Run = {
+          archiveMarker,
           reportingReceipt: reporting?.receipt, authorizedUsage: reporting?.record,
           // Routing hints prevent group loops; they are not permission to skip
           // this executor's policy. Direct and relayed guests inherit its local
@@ -5089,10 +5140,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           ...(pluginGuestAccountRecovery && payload.acceptsGroupSwitch === true ? { pluginAccountSwitch: true } : {}),
           ...(reserved && !relayTo ? { groupLoad: reserved } : {}),
         };
-        if (run.trust === 'owner' && !run.relayKey && !groupRouted && !relayTo) {
-          const scope = key(controller, payload.sessionId);
-          workerArchiveRuns.delete(scope);
-          workerArchiveRuns.set(scope, { owner: run.owner, runId: run.id, stopped: false });
+        workerArchiveRuns.delete(scope);
+        if (archiveMarker && run.trust === 'owner' && !run.relayKey && !groupRouted && !relayTo) {
+          workerArchiveRuns.set(scope, { owner: run.owner, runId: run.id, marker: archiveMarker, stopped: false });
           if (workerArchiveRuns.size > 4096) workerArchiveRuns.delete(workerArchiveRuns.keys().next().value!);
         }
         runs.set(key(controller, request.runId), run);

@@ -314,16 +314,19 @@ describe('orca remote worker host', () => {
   });
 
   // #16159: replay the exact wire confirmation after a failed archive and a normal redispatch.
-  it('rejects an old confirmation but lets a fresh archive select the replacement run', async () => {
+  it.each([false, true])('rejects an old confirmation but lets a fresh archive select the replacement run (lost stop reply=%s)', async lostReply => {
     const { host, deps } = setup();
     await host.open(request);
     deps.liveAgentDeviceId = () => 'dev-xdpc';
     deps.closeRuntime = vi.fn(async () => undefined);
     let generation = 'first';
     let offline = false;
+    const stopped: string[] = [];
     deps.providerArchive = vi.fn(async (_device, sessionId, runId) => {
-      if (offline) throw new Error('offline');
+      if (offline && !lostReply) throw new Error('offline');
       if (runId && runId !== generation) throw new Error('stale run');
+      if (runId) stopped.push(runId);
+      if (offline) throw new Error('offline');
       return { sessionId, runId: generation, ...(runId ? { runtimeClosed: true } : {}) };
     });
     const prepare = { sessionId: request.sessionId, prepare: true };
@@ -340,6 +343,7 @@ describe('orca remote worker host', () => {
     await expect(restarted.archive(fresh)).resolves.toEqual({ runtimeClosed: true });
     await expect(restarted.archive(old)).resolves.toEqual({ runtimeClosed: true });
     expect(deps.closeRuntime).toHaveBeenCalledExactlyOnceWith(request.sessionId, 'second');
+    expect(stopped).toEqual(lostReply ? ['first', 'second'] : ['second']);
   });
 
   it('explicitly archives the selected local runtime even with an active turn, and rejects replacement instances', async () => {

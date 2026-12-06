@@ -1872,6 +1872,28 @@ describe('provider group relay for shared users', () => {
     }
   });
 
+  // #16159: the latest route may be shared even though the sending device
+  // belongs to the owner. Its open invalidates the previous native receipt.
+  it('retires the cached Worker receipt when a same-account controller opens a shared route', async () => {
+    const member = fakeAgentHost('member', [], { trust: () => 'owner' });
+    const target = { op: 'worker-archive', sessionId: 'worker' };
+    const open = async (id: string, extra = {}) => {
+      await member.handle(OWNER_DEVICE, { op: 'open', runId: id, agentKind: 'claude-code',
+        payload: { json: openPayload(target.sessionId, extra) } });
+      await waitForStarted(member, OWNER_DEVICE, id);
+    };
+    try {
+      const native = runId();
+      await open(native);
+      await expect(member.handle(OWNER_DEVICE, { ...target, runId: native })).resolves.toMatchObject({ runtimeClosed: true });
+      const shared = runId();
+      await open(shared, { relay: relayKeyFor(GUEST_A), groupAssigned: true });
+      await expect(member.handle(OWNER_DEVICE, target)).rejects.toThrow(/cannot be confirmed/);
+      await member.handle(OWNER_DEVICE, { op: 'close', runId: shared, mode: 'close', reason: 'navigation' });
+      await expect(member.handle(OWNER_DEVICE, { ...target, runId: native })).rejects.toThrow(/cannot be confirmed/);
+    } finally { await member.dispose(); }
+  });
+
   it('runs a relayed task from a same-account computer as a shared user, never with owner trust', async () => {
     const started: Started[] = [];
     const member = fakeAgentHost('member', started, { trust: () => 'owner' });
