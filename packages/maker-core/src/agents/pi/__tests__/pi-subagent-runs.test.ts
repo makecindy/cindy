@@ -112,6 +112,7 @@ const fsKnobs = vi.hoisted(() => ({
   rmAttempts: 0,
   /** Intercepts `fs.open` for targeted race/sharing-conflict regression tests. */
   onOpen: null as null | ((file: string) => Promise<void> | void),
+  runDirectoryHandle: null as null | { path: string; sync: () => Promise<void> },
   /** Receipt tests stub OS inventory; never mix it with the CI host's procfs. */
   isolateProcfs: false,
 }));
@@ -136,6 +137,10 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   };
   const open: typeof actual.open = async (...args) => {
     await fsKnobs.onOpen?.(String(args[0]));
+    const directory = fsKnobs.runDirectoryHandle;
+    if (directory && args[0] === directory.path && args[1] === 'r') {
+      return { sync: directory.sync, close: async () => {} } as Awaited<ReturnType<typeof actual.open>>;
+    }
     return actual.open(...args);
   };
   const rm: typeof actual.rm = async (...args) => {
@@ -213,6 +218,7 @@ afterEach(async () => {
   fsKnobs.rmFailures = null;
   fsKnobs.rmAttempts = 0;
   fsKnobs.onOpen = null;
+  fsKnobs.runDirectoryHandle = null;
   fsKnobs.isolateProcfs = false;
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
@@ -1913,6 +1919,11 @@ describe('PI durable subagent run store', () => {
             const { agentHome, dir } = await crashedRunHome(async (runDir) => {
               await writeFile(path.join(runDir, 'status.json'), payload);
             });
+            // Emulating Linux must also emulate its directory handle. On a
+            // Windows test host, opening the directory natively fails even
+            // though the runner inventory above is already stubbed as Linux.
+            const syncDirectory = vi.fn(async () => {});
+            fsKnobs.runDirectoryHandle = { path: dir, sync: syncDirectory };
             const recovered: Array<{ runId: string; reason: string; sizeBytes: number; backupFileName: string }> = [];
 
             await expect(
@@ -1922,6 +1933,7 @@ describe('PI durable subagent run store', () => {
                 onCorruptRunRecovered: (info) => recovered.push(info),
               }),
             ).resolves.toBe(true);
+            expect(syncDirectory).toHaveBeenCalledTimes(platform === 'linux' ? 1 : 0);
 
             // Original corrupt file preserved as a backup (never deleted)
             const entries = await readdir(dir);
