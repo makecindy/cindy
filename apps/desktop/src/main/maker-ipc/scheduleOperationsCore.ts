@@ -1,5 +1,6 @@
 import type { CreateScheduleInput, ListFilter, Schedule, Scheduler, SchedulerEvent, UpdateScheduleInput } from '@cindy/maker-scheduler';
 import { stabilizePreRunHookForCreate, stabilizePreRunHookForUpdate } from '@cindy/maker-scheduler';
+import { summarizeRun } from '@cindy/maker-shared';
 import type { DrizzleScheduleStorage } from '../scheduler-host/storage.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { MAKER_INVOKE } from './channels.js';
@@ -344,7 +345,15 @@ export function createScheduleOperations(options: ScheduleOperationEvents & {
 
     [MAKER_INVOKE.SCHEDULE_DELETE_RUN]: async (runId: unknown) => {
       const id = requireString(runId, 'runId');
-      return withScheduler(({ scheduler }) => scheduler.deleteRun(id));
+      return withScheduler(async ({ scheduler }) => {
+        const run = await scheduler.getRun(id);
+        if (!run) throw new Error(`Schedule run not found: ${id}`);
+        // 与运行记录卡片同一套可删判定,Agent 远程调用不能绕过界面禁删。
+        if (!summarizeRun(run).canDelete) {
+          throw new Error('invalid schedule run delete: running and legacy session runs cannot be deleted');
+        }
+        await scheduler.deleteRun(id);
+      });
     },
   };
 }
@@ -376,5 +385,6 @@ export function subscribeSchedulerEvents(scheduler: Scheduler, listener: (event:
       () => publish(null),
     );
   });
+  scheduler.on('read', listener);
   scheduler.on('runtime-state', listener);
 }

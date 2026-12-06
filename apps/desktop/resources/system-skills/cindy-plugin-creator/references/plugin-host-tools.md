@@ -398,7 +398,8 @@ const claude = await cindy.host.call('cindy_helper', 'get_subscription_usage', {
 ### 管理定时任务与应用设置
 
 `scheduler` 组直接复用 `cindy_scheduler` 的完整管理工具：`schedule_create`、`schedule_update`、
-`schedule_pause`、`schedule_resume`、`schedule_delete`、`schedule_run_now` 与 `schedule_list_runs`。
+`schedule_pause`、`schedule_resume`、`schedule_delete`、`schedule_run_now`、`schedule_list_runs`、
+`schedule_delete_run` 与 `schedule_mark_run_read`。
 参数和执行位置沿用原工具；插件没有当前任务，不能用 `bindToCurrentSession:true`，
 需要绑定已有任务时显式传 `targetSessionId`。需要为新自动化原子建一条独立专属任务并直接绑定时，
 传 `dedicatedSession:{sourceSessionId,title?,useWorktree?:"auto"|true|false,workingDir?,baseRef?}`
@@ -406,6 +407,7 @@ const claude = await cindy.host.call('cindy_helper', 'get_subscription_usage', {
 不耗 LLM token；需要 worktree 时，宿主等检出就绪再注册调度，检出失败不创建调度，调度创建失败则回滚新任务与 worktree；
 旧宿主不支持时返回 `UNSUPPORTED_CAPABILITY` 或 `INVALID_ARGS`）。
 运行记录由 `schedule_list_runs({scheduleId})` 读取。
+`schedule_delete_run({runId})` 只删这一条记录；`schedule_mark_run_read({runId})` 把一条已结束的记录标为已读。
 调用使用整体安装授予的 `scheduler` 声明和 Host 业务准入；回执不明时先查询，不自动重试写操作。
 在工具调用处理函数（`tool-call`）内收尾调用 `schedule_delete` / `schedule_pause` 时，可传第 4 个参数 `{ callId }` 精确绑定当前在途调用，让宿主仅豁免发起方这一轮 run 不被中断；卡片或面板的手动停止不要传 `callId`。
 

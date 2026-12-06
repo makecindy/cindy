@@ -114,6 +114,8 @@ function createServiceFixture(group: (typeof serviceGroups)[number], root: strin
         get: async () => schedule, list: async () => [schedule], create: async () => schedule,
         updateFromCurrent: async () => schedule, pause: async () => schedule, resume: async () => schedule,
         listRuns: async () => [], runNow: async () => 'fixture-run', delete: noEffect,
+        getRun: async () => ({ id: 'fixture-run', scheduleId: schedule.id, firedAt: 0, status: 'success' as const }),
+        deleteRun: noEffect, markRunRead: async () => ({ scheduleId: schedule.id, marked: true }),
         silenceRun: () => true, notifyRun: () => true,
       }) as unknown as Scheduler,
       hookScript: { install: async () => ({ command: 'fixture', filePath: 'fixture', content: 'fixture',
