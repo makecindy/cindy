@@ -341,7 +341,7 @@ export function assertSharedTaskInvoke(
   }
   if (args[0] !== sessionId) deny();
   const operation = sessionReads.has(channel) ? 'history.read'
-    : ['maker:input:enqueue', 'maker:input:steer', 'maker:input:resume', 'maker:input:set-expanded'].includes(channel) ? 'input.send'
+    : ['maker:input:enqueue', 'maker:input:steer', 'maker:input:preview-queue-steer', 'maker:input:execute-queue-steer', 'maker:input:resume', 'maker:input:set-expanded'].includes(channel) ? 'input.send'
     : channel === 'maker:input:stop' ? 'agent.stop'
     : channel === 'maker:input:remove' ? 'input.withdraw'
     : inputEdits.has(channel) ? 'input.edit' : null;

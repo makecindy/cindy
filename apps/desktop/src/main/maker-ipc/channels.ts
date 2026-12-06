@@ -76,6 +76,8 @@ export const MAKER_INVOKE = {
   INPUT_UPDATE_CONTENT: 'maker:input:update-content',
   INPUT_MOVE: 'maker:input:move',
   /** 设置/清除队列停点: clientId = 挂起那一条, null = 恢复。 */
+  INPUT_PREVIEW_QUEUE_STEER: 'maker:input:preview-queue-steer',
+  INPUT_EXECUTE_QUEUE_STEER: 'maker:input:execute-queue-steer',
   INPUT_SET_HOLD: 'maker:input:set-hold',
   INPUT_SET_EXPANDED: 'maker:input:set-expanded',
   INPUT_SET_INTERACTION_LOCK: 'maker:input:set-interaction-lock',

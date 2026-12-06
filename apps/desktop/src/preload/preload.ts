@@ -9476,6 +9476,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         opts?: { expectedClearBoundaryMs?: number | null },
       ): Promise<import('../shared/agentInputQueue').AgentInputProjection> =>
         ipcRenderer.invoke('maker:input:set-expanded', sessionId, expanded, opts),
+      previewQueueSteer: (sessionId: string, opts?: { expectedClearBoundaryMs?: number | null }): Promise<import('../shared/agentInputQueue').QueueSteerPreview> =>
+        ipcRenderer.invoke('maker:input:preview-queue-steer', sessionId, opts),
+      executeQueueSteer: (sessionId: string, token: string, ids: string[], opts?: { expectedClearBoundaryMs?: number | null }): Promise<import('../shared/agentInputQueue').QueueSteerResult> =>
+        ipcRenderer.invoke('maker:input:execute-queue-steer', sessionId, token, ids, opts),
       setHold: (
         sessionId: string,
         clientId: string | null,

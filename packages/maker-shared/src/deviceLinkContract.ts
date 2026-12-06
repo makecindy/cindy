@@ -581,6 +581,8 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'maker:input:set-interaction-lock',
   'maker:input:set-edit-lock',
   'maker:input:set-hold',
+  'maker:input:preview-queue-steer',
+  'maker:input:execute-queue-steer',
   'maker:input:clear-session',
   'fs:list-dir',
   'fs:stat-path',

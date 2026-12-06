@@ -1,3 +1,4 @@
+import { queueSteerDeferredRouteSelection } from './queueSteerDeferredSelection.js';
 import { queuedSendClientIds, retainQueuedBatchCallbacks } from './queuedTurnBatch.js';
 import { withScheduledModelDispatch } from '../remote-agent/controller/scheduledModelDispatch.js';
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
@@ -19648,6 +19649,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     sessionId: string,
     meta: SessionControlInputMeta,
     inheritTargetPlanMode = false,
+    includeQueueSteerRoute = false,
   ): Promise<AgentInputCreateOpts> {
     const db = getDbClient().drizzle;
     const [row] = await db.select().from(sessions).where(eq(sessions.id, sessionId)).limit(1);
@@ -19689,6 +19691,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // 插件引擎任务(docs/plans/acp-plugin-bridge.md，例如插件引擎 Worker)的排队项与渲染端一样记成通用 reducer
       // 的 'claude-code'：排队快照只认内置引擎，真正启动时 sessionOptionsReconciler 按任务行恢复成插件引擎及其来源。
       agentKind: builtinAgentKindOrNull(createOpts.agentKind) ?? 'claude-code',
+      ...(includeQueueSteerRoute ? { providerId: row.providerId, agentDeviceId: row.agentDeviceId ?? undefined } : {}),
       workingDir: createOpts.workingDir,
       model: createOpts.model,
       effort: createOpts.effort,
@@ -19790,7 +19793,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     silent?: boolean;
     quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
   }): Promise<AgentInputQueuedMessage> {
-    const createOpts = await buildCreateOptsForQueuedSession(params.targetSessionId, params.meta, params.inheritTargetPlanMode);
+    const createOpts = await buildCreateOptsForQueuedSession(params.targetSessionId, params.meta, params.inheritTargetPlanMode, params.origin?.kind === 'session');
     const imageAttachments: NonNullable<AgentInputQueuedMessage['chatMessage']['images']> = [];
     for (const file of params.files ?? []) {
       if (file.category !== 'image') continue;
@@ -25281,6 +25284,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return isSessionTurnDispatchBoundaryBusy(sessionTurnActivityTracker, sessionId, sess);
     },
     // Read on every queue projection: stay quiet while the account owner is being replaced.
+    supportsQueueSteerAll: true,
     supportsSameTurnSteer: (sessionId) => {
       try {
         const sess = sessionBindings.getSession(sessionId) ?? maker.getSession(sessionId);
@@ -26100,6 +26104,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     delete normalized.sharedTaskAuthor;
     delete normalized.autoReviewUserText;
     delete normalized.botTaskCoordination;
+    delete normalized.queueSteerDeferredSelection;
     delete normalized.silent;
     delete normalized.quietArchiveOnSilentComplete;
     // Only the Host's plugin dispatch may attach model-only references.
@@ -26483,6 +26488,31 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const deviceLinkInvoke = isDeviceLinkInvoke();
       if (!deviceLinkInvoke) assertTrustedAppRendererEvent(event);
       const inputOwner = getCurrentDbClientSnapshot();
+      // The host owns the deferred model picker. Freeze its selection before
+      // attachment preparation can yield to a later picker change. Same-engine
+      // renderer/mobile sends deliberately carry the current runtime settings.
+      // Smart-routing choices are persisted instead of putting an intent in the
+      // manual registry; only a known single target model can be compared.
+      const deferredPicker = agentSwitchPending.get(sid);
+      let queueSteerDeferredSelection: AgentInputQueuedMessage['queueSteerDeferredSelection'] =
+        isUserPendingAgentSwitchIntent(deferredPicker) ? {
+          agentKind: deferredPicker.targetAgentKind,
+          model: deferredPicker.model,
+          effort: deferredPicker.effort,
+          fastMode: deferredPicker.fastMode,
+          providerId: deferredPicker.providerId,
+          ...(deferredPicker.targetAgentDeviceId != null ? { agentDeviceId: deferredPicker.targetAgentDeviceId } : {}),
+        } : undefined;
+      if (!queueSteerDeferredSelection && inputCoordinator.shouldQueueNewTurn(sid)) {
+        try {
+          const saved = (await modelChoiceStore.read(sid))?.choice;
+          if (saved?.kind === 'route') {
+            queueSteerDeferredSelection = queueSteerDeferredRouteSelection(saved, readModelGroupsConfigForSelected());
+          }
+        } catch {
+          queueSteerDeferredSelection = { unavailable: true };
+        }
+      }
       await withSessionPermissionChange(sid, async () => undefined);
       if (!inputOwner || inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
       const pluginLink = deviceLinkInvoke ? getDeviceLinkInvokeContext() : null;
@@ -26671,6 +26701,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             // 读取自动投递意图，只用于收紧恢复暂停，不授予来源身份或权限；本机仍按显式输入处理。
             resumeRestorePausedQueue: !(deviceLinkInvoke && isAutomaticInputOriginKind(parsed.origin?.kind)),
             manualUiSend: !isAutomaticInputOriginKind(parsed.origin?.kind),
+            queueSteerDeferredSelection,
             onDuplicate: () => {
               duplicate = true;
             },
@@ -27464,6 +27495,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
     },
   );
+
+  ipcMain.handle(MAKER_INVOKE.INPUT_PREVIEW_QUEUE_STEER, async (event, sessionId: unknown, opts?: unknown) => {
+    const sid = requireSessionId(sessionId);
+    const remote = isDeviceLinkInvoke();
+    if (!remote) assertTrustedAppRendererEvent(event);
+    await assertRemoteInputControlBoundary(sid, remote, opts);
+    return inputCoordinator.previewQueueSteer(sid);
+  });
+
+  ipcMain.handle(MAKER_INVOKE.INPUT_EXECUTE_QUEUE_STEER, async (event, sessionId: unknown, token: unknown, ids: unknown, opts?: unknown) => {
+    const sid = requireSessionId(sessionId);
+    const remote = isDeviceLinkInvoke();
+    if (!remote) assertTrustedAppRendererEvent(event);
+    if (typeof token !== 'string' || token.length > 2048 || !Array.isArray(ids) || ids.length > 4096
+      || ids.some((id) => typeof id !== 'string' || id.length > 512)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid queue steer selection');
+    }
+    await assertRemoteInputControlBoundary(sid, remote, opts);
+    return inputCoordinator.executeQueueSteer(sid, token, ids.map(requireClientId));
+  });
 
   ipcMain.handle(
     MAKER_INVOKE.INPUT_SET_HOLD,

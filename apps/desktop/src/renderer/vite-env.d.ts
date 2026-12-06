@@ -7355,6 +7355,8 @@ interface ElectronAPI {
         locked: boolean,
         opts?: { expectedClearBoundaryMs?: number | null },
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
+      previewQueueSteer: (sessionId: string, opts?: { expectedClearBoundaryMs?: number | null }) => Promise<import('../shared/agentInputQueue').QueueSteerPreview>;
+      executeQueueSteer: (sessionId: string, token: string, ids: string[], opts?: { expectedClearBoundaryMs?: number | null }) => Promise<import('../shared/agentInputQueue').QueueSteerResult>;
       setHold: (
         sessionId: string,
         clientId: string | null,

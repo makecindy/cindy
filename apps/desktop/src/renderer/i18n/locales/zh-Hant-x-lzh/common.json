@@ -16841,6 +16841,26 @@
       "cancel": "罷"
     },
     "pendingQueue": {
+      "steerAll": "差事之訊盡數插話",
+      "steerAllHint": "合他差事所遣待發之訊插於今輪，不斷方行之工",
+      "steerAllIncluded": "插於此輪（{{count}}）",
+      "steerAllExcluded": "仍候（{{count}}）",
+      "steerAllOtherSources": "己所發及他源之訊（{{count}}）",
+      "steerAllAutoReviewNotice": "自審時，數訊並插，或阻其覆。欲穩其傳，宜逐訊插話；唯可信差事用完全存取。",
+      "steerAllConfirm": "插話 {{count}} 條",
+      "steerAllResult": "已插話 {{steered}} 條，餘 {{remaining}} 條仍候",
+      "steerAllError": "插話未成",
+      "steerAllReason": {
+        "scheduler": "自運差事，須另行",
+        "plugin": "法器之訊，須另行",
+        "coordination": "同伴委任，須另行",
+        "settings": "遣時模型或權柄已易，須另行",
+        "held": "在「暫停傳送」之後",
+        "editing": "方修",
+        "pending": "方遣",
+        "synthetic": "系統之令",
+        "unavailable": "今不可用"
+      },
       "waitingForDevice": "尚未發，俟彼機復通乃發",
       "stopping": "方止",
       "queued": "方候",

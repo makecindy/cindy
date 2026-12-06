@@ -377,6 +377,26 @@
     "annotateImageUnavailable": "标注图片（暂不可用）"
   },
   "queue": {
+    "steerAll": "任务消息全部插话",
+    "steerAllHint": "把其他任务发来的排队消息一起插到当前这一轮，不打断正在执行的工作",
+    "steerAllIncluded": "会插到这一轮（{{count}}）",
+    "steerAllExcluded": "继续排队（{{count}}）",
+    "steerAllOtherSources": "本人发送或来自其他来源的消息（{{count}}）",
+    "steerAllAutoReviewNotice": "自动审核模式下一次插话多条消息时，部分回复可能被拦截。需要更稳定地发送时，建议逐条插话；仅对信任的任务使用完全访问。",
+    "steerAllConfirm": "插话 {{count}} 条",
+    "steerAllResult": "已插话 {{steered}} 条，剩下 {{remaining}} 条继续排队",
+    "steerAllError": "插话失败",
+    "steerAllReason": {
+      "scheduler": "自动化任务，要单独运行",
+      "plugin": "插件消息，要单独运行",
+      "coordination": "伙伴委派，要单独运行",
+      "settings": "发送时换了模型或权限，要单独运行",
+      "held": "在「暂停发送」之后",
+      "editing": "正在编辑",
+      "pending": "还在提交中",
+      "synthetic": "系统指令",
+      "unavailable": "当前不可用"
+    },
     "continueSystemInstruction": "继续未完成的任务（系统指令）",
     "systemInstruction": "系统指令",
     "withSource": "{{source}}：{{message}}",

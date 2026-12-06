@@ -357,6 +357,10 @@ export interface AgentInputQueuedMessage {
   sharedTaskAuthor?: SharedTaskAuthor;
   /** Host-captured authored text before plugin/reference decoration; omitted from wire projections. */
   autoReviewUserText?: string | AgentRequestReceipt;
+  /** Frozen host picker intent when this row was accepted. Used only by batch steer,
+   * never to apply a route or grant authority. Same-engine sends otherwise carry
+   * the current runtime settings while the host owns the deferred selection. */
+  queueSteerDeferredSelection?: (Pick<AgentInputCreateOpts, 'agentKind' | 'model' | 'effort' | 'fastMode' | 'providerId' | 'agentDeviceId'> & { modelAliases?: string[] }) | { unavailable: true };
   /** Host-owned text-only input; retained by queue persistence and retry. */
   toolsDisabled?: boolean;
   /** Local receipt for sending this exact input's final back to its official Feishu card. */
@@ -603,7 +607,12 @@ export function normalizeAgentInputClearBoundaryMs(value: unknown): number | nul
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
 }
 
+export type { QueueSteerExclusion, QueueSteerPreview, QueueSteerResult } from '@cindy/maker-shared/queue';
+
 export interface AgentInputProjection extends InputDeliveryProjection {
+  /** Missing on older controlled hosts. */
+  queueSteerAll?: { eligibleCount: number };
+
   sessionId: string;
   /** Owner-only rows which cannot dispatch without an explicit retry. */
   unsentInputs?: UnsentInput<AgentInputQueuedMessage>[];

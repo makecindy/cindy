@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { equivalentPermissionModes, isSharedPermissionMode } from '@cindy/maker-shared/permission-mode';
 import type { ClaimedOversizedInput } from './contextOverflowRollover.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
@@ -103,6 +105,9 @@ import type {
   AgentInputMakerMessage,
   AgentInputNetworkRecoveryReason,
   AgentInputProjection,
+  QueueSteerPreview,
+  QueueSteerResult,
+  QueueSteerExclusion,
   AgentInputQueuedMessage,
   AgentInputRecovery,
   AgentInputSessionReferenceContext,
@@ -436,6 +441,8 @@ export interface AgentInputCoordinatorDeps {
   ) => Promise<void>;
   abortSession: (sessionId: string) => Promise<void>;
   isTurnRunning: (sessionId: string) => boolean;
+  /** Host transport exposes both batch-steer RPCs. */
+  supportsQueueSteerAll?: boolean;
   /**
    * Whether the live Session can take input into its running turn (`sameTurnSteer`).
    * null / undefined = no live Session or probe unavailable; only `false` changes steer.
@@ -1354,8 +1361,8 @@ export function isMatchingFencedStaleTerminal(
  * 允许的 enqueue 达到同样效果)。所以在每个外部入口剥掉它。
  */
 function stripHostOwnedQueueMarkers(item: AgentInputQueuedMessage): AgentInputQueuedMessage {
-  if (item.held === undefined && item.pendingBatchDispatch === undefined) return item;
-  const { held: _held, pendingBatchDispatch: _pending, ...rest } = item;
+  if (item.held === undefined && item.queueSteerDeferredSelection === undefined && item.pendingBatchDispatch === undefined) return item;
+  const { held: _held, queueSteerDeferredSelection: _selection, pendingBatchDispatch: _pending, ...rest } = item;
   return rest;
 }
 
@@ -1421,7 +1428,7 @@ interface SteerOptions {
   /** 控制面初检捕获的 maker-core turn generation。 */
   expectedTurnGeneration?: number;
   /** Agent-chosen steer: never unpause the queue, and re-check its guard before dispatch. */
-  controlInput?: { fromQueue: boolean };
+  controlInput?: { fromQueue: boolean; batch?: boolean };
 }
 
 function isNoActiveTurnError(err: unknown): boolean {
@@ -1702,6 +1709,7 @@ export type DirectInputRecoveryReceipt = (() => void) & { confirm?: () => void }
 
 export class AgentInputCoordinator {
   private readonly projectionHost = crypto.randomUUID();
+  private readonly queueSteerInFlight = new Set<string>();
   private projectionSequence = 0;
   private readonly terminalRecoveryOwners = new WeakMap<object, {
     instanceId: string; generation: number;
@@ -2809,6 +2817,7 @@ export class AgentInputCoordinator {
       sendAtMs?: number;
       resumeRestorePausedQueue?: boolean;
       manualUiSend?: boolean;
+      queueSteerDeferredSelection?: AgentInputQueuedMessage['queueSteerDeferredSelection'];
       onDuplicate?: () => void;
       [startupInterruptedContinuation]?: true;
     },
@@ -2834,6 +2843,9 @@ export class AgentInputCoordinator {
       return this.getProjection(sessionId);
     }
     item = stampHostAcceptedAt(item, state.clearBoundaryMs);
+    if (opts?.queueSteerDeferredSelection) {
+      item.queueSteerDeferredSelection = { ...opts.queueSteerDeferredSelection };
+    }
     if (opts?.manualUiSend && isManualUiOrigin(item.origin) && !item.autoResume && !item.originalSyntheticTrigger) {
       this.manualUiInputs.add(item);
     }
@@ -3244,7 +3256,7 @@ export class AgentInputCoordinator {
   async steerControlInput(
     sessionId: string,
     target: { item: AgentInputQueuedMessage } | { queuedClientId: string },
-    expectedTurn: { session: object; turnGeneration: number; beforeMutation?: () => Promise<void> },
+    expectedTurn: { session: object; turnGeneration: number; beforeMutation?: () => Promise<void>; batch?: boolean },
   ): Promise<ControlSteerOutcome> {
     await this.ensureQueueRestored(sessionId).catch(() => undefined);
     const state = this.getState(sessionId);
@@ -3263,7 +3275,7 @@ export class AgentInputCoordinator {
     const observed = await this.steerObserved(sessionId, item, {
       fallbackToTurn: false,
       removeFromQueue: fromQueue,
-      controlInput: { fromQueue },
+      controlInput: { fromQueue, batch: expectedTurn.batch },
       expectedTurnSession: expectedTurn.session,
       expectedTurnGeneration: expectedTurn.turnGeneration,
       beforeMutation: expectedTurn.beforeMutation,
@@ -3281,6 +3293,169 @@ export class AgentInputCoordinator {
         || !this.hasPendingQueueItem(sessionId, item.clientId)) throw new Error('Durable input was cancelled');
     }
     return 'queued';
+  }
+
+  private queueSteerReason(sessionId: string, state: SessionInputState, item: AgentInputQueuedMessage, ownSteer = false): QueueSteerExclusion | null {
+    const index = state.pendingQueue.indexOf(item);
+    const heldIndex = state.pendingQueue.findIndex((row) => row.held);
+    if (index < 0 || item.origin?.kind !== 'session') return 'unavailable';
+    if (item.originalSyntheticTrigger || syntheticTriggerKind(item.text) || item.autoResume || isHiddenPendingQueueClientId(item.clientId)) return 'synthetic';
+    if (heldIndex >= 0 && index >= heldIndex) return 'held';
+    if (item.sourcePlugin?.pluginId) return 'plugin';
+    if (item.botTaskCoordination) return 'coordination';
+    if (state.queueEditLocks.includes(item.clientId)) return 'editing';
+    const active = state.activeTurn?.item;
+    const runtime = this.deps.getTurnSessionIdentity?.(sessionId) as Partial<Session> | null | undefined;
+    const samePermission = (a: string | undefined, b: string | undefined) =>
+      a === b || (isSharedPermissionMode(a) && equivalentPermissionModes(a).some(mode => mode === b));
+    if (active && (item.model !== active.model || item.effort !== active.effort
+      || !samePermission(item.permissionMode, active.permissionMode)
+      || !samePermission(item.createOpts.permissionMode, active.createOpts.permissionMode) || item.workingDir !== active.workingDir
+      // send_to_session rows are built by the host from the target task, not
+      // by the composer. Compare execution settings, not optional bootstrap
+      // fields (system prompt, memory, display mode, SDK session identity).
+      || item.createOpts.agentKind !== active.createOpts.agentKind
+      || item.createOpts.model !== active.createOpts.model
+      || item.createOpts.workingDir !== active.createOpts.workingDir
+      || (item.createOpts.providerId ?? null) !== (active.createOpts.providerId ?? null)
+      || (item.createOpts.agentDeviceId ?? null) !== (active.createOpts.agentDeviceId ?? null)
+      || (item.createOpts.remoteHostId ?? null) !== (active.createOpts.remoteHostId ?? null)
+      || (item.createOpts.orcaRole ?? null) !== (active.createOpts.orcaRole ?? null)
+      || (item.createOpts.fastMode ?? false) !== (active.createOpts.fastMode ?? false)
+      || (item.createOpts.planMode ?? false) !== (active.createOpts.planMode ?? false)
+      || !isDeepStrictEqual(item.createOpts.vendorOptions, active.createOpts.vendorOptions)
+      || !isDeepStrictEqual(item.vendorOptions, active.vendorOptions))) return 'settings';
+
+    // Direct Orca/other-task sends can own a live vendor turn without a
+    // coordinator activeTurn. Compare the available live settings instead.
+    // Also check actual permission/plan state for coordinator-owned turns:
+    // the sender can change these after the dispatch snapshot was captured.
+    let hasSettings = Boolean(active);
+    if (runtime) {
+      if (!active) {
+        const effort = runtime.getEffort?.();
+        const model = runtime.model;
+        const workDir = runtime.workDir;
+        if (model) {
+          hasSettings = true;
+          if (item.model !== model) return 'settings';
+        }
+        if (workDir) {
+          hasSettings = true;
+          if (item.workingDir !== workDir) return 'settings';
+        }
+        if (effort != null) {
+          hasSettings = true;
+          if (item.effort !== effort) return 'settings';
+        }
+      }
+      if ('stablePermissionModeState' in runtime) {
+        const permission = runtime.stablePermissionModeState?.mode;
+        if (!permission || !isSharedPermissionMode(item.permissionMode)) return 'unavailable';
+        hasSettings = true;
+        if (!equivalentPermissionModes(item.permissionMode).some((mode) => mode === permission)) return 'settings';
+      }
+      if ('stablePlanModeState' in runtime) {
+        const plan = runtime.stablePlanModeState;
+        if (!plan) return 'unavailable';
+        hasSettings = true;
+        if (plan.enabled !== (item.createOpts.planMode === true)) return 'settings';
+      }
+    }
+    const selection = item.queueSteerDeferredSelection;
+    if (selection && 'unavailable' in selection) return 'unavailable';
+    if (selection) {
+      // Picker changes are host-owned deferred intents. In particular, a
+      // same-engine queue input deliberately carries the *current* model; the
+      // next-turn route must not be silently discarded by batch steering.
+      const currentModel = runtime?.model ?? active?.model;
+      const currentAgent = runtime?.agentKind ?? active?.createOpts.agentKind;
+      const currentEffort = runtime?.getEffort?.() ?? active?.effort;
+      const currentFast = runtime?.getFastMode?.() ?? active?.createOpts.fastMode;
+      const currentProvider = active?.createOpts.providerId;
+      const currentDevice = runtime?.agentDeviceId ?? active?.createOpts.agentDeviceId;
+      if (!currentModel || !currentAgent || (selection.providerId !== undefined && !active)) return 'unavailable';
+      if ((selection.model !== currentModel && !selection.modelAliases?.includes(currentModel)) || selection.agentKind !== currentAgent
+        || (selection.effort != null && currentEffort != null && selection.effort !== currentEffort)
+        || (selection.fastMode != null && currentFast != null && selection.fastMode !== currentFast)
+        || (selection.providerId !== undefined && selection.providerId !== (currentProvider ?? null))
+        || (selection.agentDeviceId !== undefined && currentDevice !== undefined && selection.agentDeviceId !== currentDevice)) return 'settings';
+    }
+    if (!hasSettings) return 'unavailable';
+    if (this.deps.supportsSameTurnSteer?.(sessionId) === false ||
+      this.isControlSteerBlocked(sessionId, state, item, { fromQueue: true, ownSteer })) return 'unavailable';
+    return null;
+  }
+
+  private queueSteerPreview(sessionId: string, state: SessionInputState): QueueSteerPreview {
+    const generation = this.deps.getTurnGeneration?.(sessionId);
+    const identity = this.deps.getTurnSessionIdentity?.(sessionId);
+    const instanceId = readSessionInstanceId(identity);
+    const token = generation != null && instanceId && this.deps.isTurnRunning(sessionId)
+      ? JSON.stringify([this.projectionHost, state.generation, instanceId, generation]) : null;
+    return {
+      token,
+      rows: state.pendingQueue.filter((row) => row.origin?.kind === 'session' && !isHiddenPendingQueueClientId(row.clientId)).map((row) => ({
+        clientId: row.clientId,
+        reason: this.queueSteerReason(sessionId, state, row) ?? (token ? null : 'unavailable'),
+      })),
+    };
+  }
+
+  async previewQueueSteer(sessionId: string): Promise<QueueSteerPreview> {
+    await this.ensureQueueRestored(sessionId);
+    assertSharedTaskQueueMutation(getDeviceLinkInvokeContext()?.sharedTask, sessionId, 'input.send');
+    const state = this.getState(sessionId);
+    const preview = this.queueSteerPreview(sessionId, state);
+    const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
+    if (sharedTask) {
+      for (const row of preview.rows) {
+        try { assertSharedTaskQueueMutation(sharedTask, sessionId, 'input.edit', state.pendingQueue.find((item) => item.clientId === row.clientId)); }
+        catch { row.reason = 'unavailable'; }
+      }
+    }
+    return preview;
+  }
+
+  async executeQueueSteer(sessionId: string, token: string, clientIds: string[]): Promise<QueueSteerResult> {
+    await this.ensureQueueRestored(sessionId);
+    const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
+    assertSharedTaskQueueMutation(sharedTask, sessionId, 'input.send');
+    const state = this.getState(sessionId);
+    const targets = new Set(clientIds);
+    const ordered = state.pendingQueue.filter((item) => targets.has(item.clientId));
+    const session = this.deps.getTurnSessionIdentity?.(sessionId);
+    const turnGeneration = this.deps.getTurnGeneration?.(sessionId);
+    let steered = 0;
+    if (!session || turnGeneration == null || token !== this.queueSteerPreview(sessionId, state).token
+      || this.queueSteerInFlight.has(sessionId) || ordered.some(item => item.origin?.kind !== 'session')) return { steered, remaining: targets.size };
+    // No mutation until every requested row passes the shared-task author check.
+    for (const item of ordered) assertSharedTaskQueueMutation(sharedTask, sessionId, 'input.edit', item);
+    this.queueSteerInFlight.add(sessionId);
+    try {
+      for (const item of ordered) {
+        const nextTarget = state.pendingQueue.find((row) => targets.has(row.clientId));
+        if (nextTarget !== item || this.getState(sessionId) !== state ||
+          this.queueSteerReason(sessionId, state, item) !== null) break;
+        try {
+          const outcome = await this.steerControlInput(sessionId, { queuedClientId: item.clientId }, {
+            session, turnGeneration, batch: true,
+            ...(sharedTask ? { beforeMutation: async () => {
+              assertSharedTaskQueueMutation(sharedTask, sessionId, 'input.send');
+              assertSharedTaskQueueMutation(sharedTask, sessionId, 'input.edit', item);
+            } } : {}),
+          });
+          if (outcome !== 'steered') break;
+          steered++;
+        } catch (error) {
+          log.warn('queue steer stopped', { sessionId, clientId: item.clientId, error: errorMessage(error) });
+          break;
+        }
+      }
+    } finally {
+      this.queueSteerInFlight.delete(sessionId);
+    }
+    return { steered, remaining: targets.size - steered };
   }
 
   /** Shared by the pre-check and the pre-provider re-check of agent-chosen steering. */
@@ -3651,6 +3826,8 @@ export class AgentInputCoordinator {
         || (opts?.controlInput !== undefined && this.isControlSteerBlocked(
           sessionId, current, item, { fromQueue: opts.controlInput.fromQueue, ownSteer: true },
         ))
+        || (opts?.controlInput?.batch === true &&
+          this.queueSteerReason(sessionId, current, current.pendingQueue.find((row) => row.clientId === item.clientId) ?? item, true) !== null)
         || (opts?.removeFromQueue === true && this.isHeldQueueRow(current, item.clientId))) {
         const latest = current;
         const clearedHere = this.clearSteeringMarker(latest, item.clientId, {
@@ -5404,6 +5581,7 @@ export class AgentInputCoordinator {
     if (requiresPersistence) replacement.orcaReportDeliveryFence = true;
     else delete replacement.orcaReportDeliveryFence;
     if (current.durableDelivery) replacement.durableDelivery = current.durableDelivery;
+    if (current.queueSteerDeferredSelection) replacement.queueSteerDeferredSelection = current.queueSteerDeferredSelection;
     const deliveryIds = [...new Set([...(current.mergedDeliveryClientIds ?? []), ...(replacement.mergedDeliveryClientIds ?? [])])];
     if (deliveryIds.length) replacement.mergedDeliveryClientIds = deliveryIds;
     if (current.clientId === replacement.clientId) {
@@ -6726,6 +6904,10 @@ export class AgentInputCoordinator {
           : null,
       continuationTurnClientId: state.activeTurn?.continuationOwnerClientId ?? null,
       ...(this.deps.supportsSameTurnSteer?.(sessionId) === false ? { steerUnsupported: true } : {}),
+      ...(this.deps.supportsQueueSteerAll ? {
+        queueSteerAll: { eligibleCount: state.pendingQueue.length >= 2 && !state.queuePaused
+          ? this.queueSteerPreview(sessionId, state).rows.filter((row) => row.reason === null).length : 0 },
+      } : {}),
       steeringQueueClientIds: [...state.steeringQueueClientIds],
       queuePaused: state.queuePaused,
       queueExpanded: state.queueExpanded,
@@ -6785,6 +6967,7 @@ export class AgentInputCoordinator {
     delete projected.feishuCardReply;
     delete projected.directSessionRecovery;
     delete projected.botTaskCoordination;
+    delete projected.queueSteerDeferredSelection;
     delete projected.silent;
     delete projected.quietArchiveOnSilentComplete;
     // Model-only reference attachments carry Host paths and are not part of the visible message.

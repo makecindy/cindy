@@ -431,3 +431,13 @@ function queueRowHint(input: {
   if (input.interactionLocked) return presentationText(localizer, 'message.queuePresentation.row.interactionHint', '队列正在被排序或其它交互锁定，暂时不能编辑。');
   return null;
 }
+
+export type QueueSteerExclusion = 'scheduler' | 'plugin' | 'coordination' | 'settings' | 'held' | 'editing' | 'pending' | 'synthetic' | 'unavailable';
+export interface QueueSteerPreview {
+  token: string | null;
+  rows: { clientId: string; reason: QueueSteerExclusion | null }[];
+}
+export interface QueueSteerResult {
+  steered: number;
+  remaining: number;
+}

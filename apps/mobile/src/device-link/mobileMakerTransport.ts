@@ -1,3 +1,4 @@
+import type { QueueSteerPreview, QueueSteerResult } from '@cindy/maker-shared/queue';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import type { ComposerSlashCommand } from '@cindy/maker-shared/composer-palette';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
@@ -936,6 +937,8 @@ export interface MobileMakerTransport {
   } | null>;
   input: {
     getProjection(sessionId: string): Promise<InputProjection>;
+    previewQueueSteer(sessionId: string): Promise<QueueSteerPreview>;
+    executeQueueSteer(sessionId: string, token: string, ids: string[]): Promise<QueueSteerResult>;
     enqueue(
       sessionId: string,
       item: QueuedRemoteMessage,
@@ -1725,6 +1728,8 @@ export function createMobileMakerTransport({
         instructions === undefined ? [sessionId] : [sessionId, instructions],
       ),
     input: {
+      previewQueueSteer: (sessionId) => call("maker:input:preview-queue-steer", [sessionId]),
+      executeQueueSteer: (sessionId, token, ids) => call("maker:input:execute-queue-steer", [sessionId, token, ids]),
       getProjection: (sessionId) =>
         call("maker:input:get-projection", [sessionId]),
       enqueue: async (sessionId, item, opts) => {

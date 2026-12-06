@@ -377,6 +377,26 @@
     "annotateImageUnavailable": "Bild kommentieren (nicht verfügbar)"
   },
   "queue": {
+    "steerAll": "Alle Aufgabennachrichten einfügen",
+    "steerAllHint": "Die wartenden Nachrichten anderer Aufgaben in den aktuellen Durchlauf einfügen, ohne die laufende Arbeit zu unterbrechen",
+    "steerAllIncluded": "Jetzt einfügen ({{count}})",
+    "steerAllExcluded": "In Warteschlange lassen ({{count}})",
+    "steerAllOtherSources": "Eigene Nachrichten und Nachrichten aus anderen Quellen ({{count}})",
+    "steerAllAutoReviewNotice": "Bei automatischer Prüfung können beim gleichzeitigen Einfügen mehrerer Nachrichten einige Antworten blockiert werden. Für eine zuverlässigere Zustellung Nachrichten einzeln einfügen oder Vollzugriff nur für vertrauenswürdige Aufgaben verwenden.",
+    "steerAllConfirm": "{{count}} Nachrichten einfügen",
+    "steerAllResult": "{{steered}} eingefügt, {{remaining}} bleiben in der Warteschlange",
+    "steerAllError": "Einfügen fehlgeschlagen",
+    "steerAllReason": {
+      "scheduler": "Automatisierung separat ausführen",
+      "plugin": "Plugin-Nachricht separat ausführen",
+      "coordination": "Delegierung separat ausführen",
+      "settings": "Modell oder Berechtigungen geändert; separat ausführen",
+      "held": "Nach der Sendepause",
+      "editing": "Wird bearbeitet",
+      "pending": "Wird übermittelt",
+      "synthetic": "Systemanweisung",
+      "unavailable": "Derzeit nicht verfügbar"
+    },
     "continueSystemInstruction": "Unvollendete Aufgabe fortsetzen (Systemanweisung)",
     "systemInstruction": "Systemanweisung",
     "withSource": "{{source}}: {{message}}",

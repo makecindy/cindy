@@ -108,6 +108,7 @@ interface UseCCAgentChatReturn {
   steeringQueueClientIds: string[];
   /** 当前引擎不能同轮插话：不提供插话入口，消息等这一轮结束再发。 */
   steerUnsupported: boolean;
+  queueSteerEligibleCount: number;
   /** Queue was paused by Stop and resumes only after the user clicks Continue. */
   queuePaused: boolean;
   queueEditLocks: string[];
@@ -955,6 +956,7 @@ export function useCCAgentChat(
     unsentInputs: lightState.unsentInputs,
     steeringQueueClientIds: lightState.steeringQueueClientIds,
     steerUnsupported: lightState.steerUnsupported,
+    queueSteerEligibleCount: lightState.queueSteerEligibleCount,
     queuePaused: lightState.queuePaused,
     queueEditLocks: lightState.queueEditLocks,
     queueInteractionLocks: lightState.queueInteractionLocks,

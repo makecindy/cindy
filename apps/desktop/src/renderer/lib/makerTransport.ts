@@ -230,6 +230,8 @@ export interface RoutableMaker {
     | 'setInteractionLock'
     | 'setEditLock'
     | 'setHold'
+    | 'previewQueueSteer'
+    | 'executeQueueSteer'
     | 'move'
     | 'remove'
     | 'updateText'
@@ -347,6 +349,8 @@ function remoteMakerApi(deviceId: string): RoutableMaker {
         'maker:input:set-interaction-lock',
       ) as FullMaker['input']['setInteractionLock'],
       setEditLock: t('maker:input:set-edit-lock') as FullMaker['input']['setEditLock'],
+      previewQueueSteer: t('maker:input:preview-queue-steer') as FullMaker['input']['previewQueueSteer'],
+      executeQueueSteer: t('maker:input:execute-queue-steer') as FullMaker['input']['executeQueueSteer'],
       setHold: t('maker:input:set-hold') as FullMaker['input']['setHold'],
       move: t('maker:input:move') as FullMaker['input']['move'],
       remove: t('maker:input:remove') as FullMaker['input']['remove'],

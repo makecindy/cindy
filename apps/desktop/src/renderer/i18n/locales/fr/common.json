@@ -17068,6 +17068,26 @@
       "cancel": "Annuler"
     },
     "pendingQueue": {
+      "steerAll": "Insérer tous les messages de tâches",
+      "steerAllHint": "Insérer les messages en attente des autres tâches dans le tour actuel sans interrompre le travail en cours",
+      "steerAllIncluded": "Insérer dans ce tour ({{count}})",
+      "steerAllExcluded": "Garder en attente ({{count}})",
+      "steerAllOtherSources": "Vos messages et les messages d’autres sources ({{count}})",
+      "steerAllAutoReviewNotice": "En mode revue auto, insérer plusieurs messages à la fois peut bloquer certaines réponses. Pour un envoi plus fiable, insérez les messages un par un ou réservez l’accès complet aux tâches de confiance.",
+      "steerAllConfirm": "Insérer {{count}} messages",
+      "steerAllResult": "{{steered}} insérés, {{remaining}} restent en attente",
+      "steerAllError": "Échec de l’insertion",
+      "steerAllReason": {
+        "scheduler": "Automatisation à exécuter séparément",
+        "plugin": "Message de plugin à exécuter séparément",
+        "coordination": "Délégation à exécuter séparément",
+        "settings": "Modèle ou autorisations modifiés : exécuter séparément",
+        "held": "Après la pause d’envoi",
+        "editing": "En cours de modification",
+        "pending": "En cours de soumission",
+        "synthetic": "Instruction système",
+        "unavailable": "Indisponible actuellement"
+      },
       "waitingForDevice": "Non envoyé · Envoi à la reconnexion de l’autre ordinateur",
       "stopping": "Arrêt en cours",
       "queued": "En file d'attente",

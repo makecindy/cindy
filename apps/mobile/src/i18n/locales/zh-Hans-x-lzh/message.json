@@ -377,6 +377,26 @@
     "annotateImageUnavailable": "标注此图（暂不可用）"
   },
   "queue": {
+    "steerAll": "差事之讯尽数插话",
+    "steerAllHint": "合他差事所遣待发之讯插于今轮，不断方行之工",
+    "steerAllIncluded": "插于此轮（{{count}}）",
+    "steerAllExcluded": "仍候（{{count}}）",
+    "steerAllOtherSources": "己所发及他源之讯（{{count}}）",
+    "steerAllAutoReviewNotice": "自审时，数讯并插，或阻其复。欲稳其传，宜逐讯插话；唯可信差事用完全访问。",
+    "steerAllConfirm": "插话 {{count}} 条",
+    "steerAllResult": "已插话 {{steered}} 条，余 {{remaining}} 条仍候",
+    "steerAllError": "插话未成",
+    "steerAllReason": {
+      "scheduler": "自运差事，须另行",
+      "plugin": "法器之讯，须另行",
+      "coordination": "同伴委任，须另行",
+      "settings": "遣时模型或权柄已易，须另行",
+      "held": "在「暂停发送」之后",
+      "editing": "方修",
+      "pending": "方遣",
+      "synthetic": "系统之令",
+      "unavailable": "今不可用"
+    },
     "continueSystemInstruction": "续未竟之差事（系统指令）",
     "systemInstruction": "系统之令",
     "withSource": "{{source}}：{{message}}",

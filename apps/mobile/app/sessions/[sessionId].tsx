@@ -13698,6 +13698,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                           providerName={errorProviderName(currentSession?.providerId)}
                           onClearError={clearQueueError}
                           onCancelUsageLimitWait={cancelUsageLimitWait}
+                          permissionMode={currentSession?.permissionMode}
+                          queueSteerActions={{
+                            preview: () => maker.input.previewQueueSteer(sessionId),
+                            execute: async (token, ids) => {
+                              const result = await maker.input.executeQueueSteer(sessionId, token, ids);
+                              const epoch = remoteSessionStore.captureInputProjectionAuthorityEpoch(sessionId);
+                              void maker.input.getProjection(sessionId).then((projection) =>
+                                remoteSessionStore.setInputProjectionIfCurrent(sessionId, projection, epoch),
+                              ).catch(() => {});
+                              return result;
+                            },
+                            notice: showTransientNotice,
+                          }}
                           onResume={resumeQueue}
                           onRetryError={retryQueueError}
                           onContinueAfterError={canContinueError ? continueQueueError : undefined}

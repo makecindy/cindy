@@ -4,7 +4,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { InlineQueueSection, type InlineQueueSectionProps } from '@/session/InlineQueueSection';
-import type { InputProjection } from '@/session/types';
+import type { InputProjection, QueuedRemoteMessage } from '@/session/types';
+import { EMPTY_INPUT_PROJECTION } from '@/session/inputProjection';
 import { i18n } from '@/i18n';
 
 vi.mock('react-native', async () => {
@@ -13,18 +14,19 @@ vi.mock('react-native', async () => {
     children?: ReactNode; onPress?: () => void; disabled?: boolean; testID?: string; accessibilityHint?: string;
     accessibilityState?: { busy?: boolean };
   }) => createElement(tag, { onClick: onPress, disabled, 'data-testid': testID, title: accessibilityHint, 'aria-busy': accessibilityState?.busy }, children);
-  return { View: view('div'), Text: view('span'), Pressable: view('button'), ActivityIndicator: () => null,
+  return { View: view('div'), ScrollView: view('div'), Text: view('span'), Pressable: view('button'), ActivityIndicator: () => null,
     StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1 } };
 });
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text }));
 vi.mock('lucide-react-native', () => ({ Pause: () => null, Play: () => null, Split: () => null, CircleAlert: () => null, X: () => null, ChevronRight: () => null, ChevronDown: () => null, Info: () => null }));
+vi.mock('@/session/SheetModal', () => ({ SheetModal: ({ visible, children }: { visible: boolean; children: ReactNode }) => visible ? children : null }));
 vi.mock('@/session/NoticeExplainSheet', () => ({
   NoticeExplainSheet: () => null,
   NoticeExplainButton: () => null,
 }));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
-  useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string, opts?: { seconds?: number }) => opts?.seconds === undefined ? key : key + ' ' + opts.seconds }),
+  useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string, opts?: { seconds?: number; count?: number }) => key === 'message.queue.steerAllExcluded' || key === 'message.queue.steerAllOtherSources' ? `${key} ${opts?.count}` : opts?.seconds === undefined ? key : key + ' ' + opts.seconds }),
 }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
@@ -209,6 +211,87 @@ it('shows the steer-unsupported notice only while running with queued items and 
 
   await show({ projection: { ...base, steerUnsupported: false }, isRunning: true });
   expect(notice()).toBeNull();
+});
+
+
+const taskMessage = (clientId: string): QueuedRemoteMessage => ({
+  clientId, text: clientId, persistedContent: clientId, model: 'model', effort: 'medium', permissionMode: 'ask', workingDir: '/repo',
+  createOpts: { agentKind: 'codex', workingDir: '/repo', model: 'model' },
+  chatMessage: { clientId, role: 'user', content: clientId, createdAt: '2026-12-04T00:00:00Z' },
+  origin: { kind: 'session', senderSessionId: 'sender', displayText: clientId },
+});
+
+// Compatibility contract (unit): an older host can report a live turn and queued rows
+// without the new capability. Rendering must not offer an unsupported RPC.
+it('does not offer batch steer on an older controlled host', async () => {
+  const actions = { preview: vi.fn(), execute: vi.fn(), notice: vi.fn() };
+  const live = { ...EMPTY_INPUT_PROJECTION, pendingQueue: [taskMessage('a'), taskMessage('b')], queuePaused: false };
+  await show({ projection: live, isRunning: true, queueSteerActions: actions });
+  expect(host.textContent).not.toContain('message.queue.steerAll');
+  // Host eligibility is authoritative even if this window's running status is delayed.
+  await show({ projection: { ...live, queueSteerAll: { eligibleCount: 2 } }, isRunning: false, queueSteerActions: actions });
+  expect(host.textContent).toContain('message.queue.steerAll');
+  // Main's execution-pause and blocking locks can arrive with a previously
+  // computed count; don't offer an action the host cannot execute.
+  for (const lock of ['execution-pause', 'profile-coexistence']) {
+    await show({ projection: { ...live, queueInteractionLocks: [lock], queueSteerAll: { eligibleCount: 2 } }, queueSteerActions: actions });
+    expect(host.textContent).not.toContain('message.queue.steerAll');
+  }
+  await show({ projection: { ...live, pendingQueue: live.pendingQueue.slice(0, 1), queueSteerAll: { eligibleCount: 2 } },
+    isRunning: true, queueSteerActions: actions });
+  expect(host.textContent).not.toContain('message.queue.steerAll');
+  await show({ projection: { ...live, pendingQueue: [live.pendingQueue[0], { ...live.pendingQueue[1], origin: { kind: 'orca' } }], queueSteerAll: { eligibleCount: 2 } },
+    isRunning: true, queueSteerActions: actions });
+  expect(host.textContent).not.toContain('message.queue.steerAll');
+});
+
+// Unit: host drops eligibility as soon as the first row starts steering; the
+// pending execute response must still produce the partial-success notice.
+it('retains the batch confirmation until execution settles even if eligibility drops', async () => {
+  const live = { ...EMPTY_INPUT_PROJECTION, pendingQueue: [taskMessage('a'), taskMessage('b')], queuePaused: false, queueSteerAll: { eligibleCount: 2 } };
+  let finish!: (value: { steered: number; remaining: number }) => void;
+  const actions = { preview: vi.fn(async () => ({ token: 'turn', rows: [{ clientId: 'a', reason: null }, { clientId: 'b', reason: null }] })), execute: vi.fn(() => new Promise<{ steered: number; remaining: number }>(resolve => { finish = resolve; })), notice: vi.fn() };
+  const click = async (label: string) => act(async () => { [...host.querySelectorAll('button')].find(b => b.textContent === label)!.click(); });
+  await show({ projection: live, queueSteerActions: actions });
+  await click('message.queue.steerAll');
+  await click('message.queue.steerAllConfirm');
+  await show({ projection: { ...live, queueSteerAll: { eligibleCount: 0 } }, queueSteerActions: actions });
+  expect(host.textContent).toContain('message.queue.steerAllConfirm');
+  await act(async () => finish({ steered: 1, remaining: 1 }));
+  expect(actions.notice).toHaveBeenCalledWith('message.queue.steerAllResult');
+  expect(host.textContent).not.toContain('message.queue.steerAllConfirm');
+});
+
+// Unit: real InlineQueueSection → preview sheet → execute. #15364 mixed-queue
+// dogfood showed 0 remaining despite a queued user row. Existing coverage only
+// checked task rows. Minimum input: task/user/task, host offers both task rows.
+it('counts the user message that stays queued without selecting it for steering', async () => {
+  const user = { ...taskMessage('user-message'), origin: undefined };
+  const live = { ...EMPTY_INPUT_PROJECTION, pendingQueue: [taskMessage('a'), user, taskMessage('b')], queuePaused: false, queueSteerAll: { eligibleCount: 2 } };
+  const actions = { preview: vi.fn(async () => ({ token: 'turn', rows: [{ clientId: 'a', reason: null }, { clientId: 'b', reason: null }] })), execute: vi.fn(async () => ({ steered: 2, remaining: 0 })), notice: vi.fn() };
+  const click = async (label: string) => act(async () => { [...host.querySelectorAll('button')].find(b => b.textContent === label)!.click(); });
+  await show({ projection: live, queueSteerActions: actions });
+  await click('message.queue.steerAll');
+  expect(host.textContent).toContain('message.queue.steerAllExcluded 1');
+  expect(host.textContent).toContain('message.queue.steerAllOtherSources 1');
+  await click('message.queue.steerAllConfirm');
+  expect(actions.execute).toHaveBeenCalledExactlyOnceWith('turn', ['a', 'b']);
+});
+
+// Unit: real InlineQueueSection and confirmation sheet, #15364 dogfood:
+// existing queue tests do not cover Auto-review's multi-message limitation.
+it.each([
+  ['auto', 2, true],
+  ['auto', 1, false],
+  ['ask', 2, false],
+  ['bypassPermissions', 2, false],
+] as const)('shows the Auto-review notice only for multiple eligible rows (%s, %s)', async (permissionMode, count, visible) => {
+  const live = { ...EMPTY_INPUT_PROJECTION, pendingQueue: [taskMessage('a'), taskMessage('b')], queuePaused: false, queueSteerAll: { eligibleCount: 2 } };
+  const actions = { preview: vi.fn(async () => ({ token: 'turn', rows: [{ clientId: 'a', reason: null }, { clientId: 'b', reason: count === 2 ? null : 'pending' as const }] })), execute: vi.fn(), notice: vi.fn() };
+  await show({ projection: live, queueSteerActions: actions, permissionMode });
+  await act(async () => { [...host.querySelectorAll('button')].find(b => b.textContent === 'message.queue.steerAll')!.click(); });
+  expect(host.textContent).toContain('message.queue.steerAllConfirm');
+  expect(host.textContent?.includes('message.queue.steerAllAutoReviewNotice')).toBe(visible);
 });
 
 // Unit: an execution-paused queue with visible pending items must surface the

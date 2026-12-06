@@ -363,6 +363,7 @@ export interface InputProjection {
   withdrawnQueueClientIds?: string[];
   /** 当前会话的实时引擎不支持同轮插话（老被控端缺省 = 按支持处理）。 */
   steerUnsupported?: boolean;
+  queueSteerAll?: { eligibleCount: number };
   steeringQueueClientIds: string[];
   queuePaused: boolean;
   queueExpanded: boolean;

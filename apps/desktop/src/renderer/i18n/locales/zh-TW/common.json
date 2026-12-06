@@ -16841,6 +16841,26 @@
       "cancel": "取消"
     },
     "pendingQueue": {
+      "steerAll": "任務訊息全部插話",
+      "steerAllHint": "把其他任務發來的排隊訊息一起插到目前這一輪，不打斷正在執行的工作",
+      "steerAllIncluded": "會插到這一輪（{{count}}）",
+      "steerAllExcluded": "繼續排隊（{{count}}）",
+      "steerAllOtherSources": "本人傳送或來自其他來源的訊息（{{count}}）",
+      "steerAllAutoReviewNotice": "自動審核模式下一次插話多則訊息時，部分回覆可能被攔截。需要更穩定地傳送時，建議逐則插話；僅對信任的任務使用完全存取。",
+      "steerAllConfirm": "插話 {{count}} 則",
+      "steerAllResult": "已插話 {{steered}} 則，剩下 {{remaining}} 則繼續排隊",
+      "steerAllError": "插話失敗",
+      "steerAllReason": {
+        "scheduler": "自動化任務，要單獨執行",
+        "plugin": "插件訊息，要單獨執行",
+        "coordination": "夥伴委派，要單獨執行",
+        "settings": "傳送時換了模型或權限，要單獨執行",
+        "held": "在「暫停傳送」之後",
+        "editing": "編輯中",
+        "pending": "仍在提交中",
+        "synthetic": "系統指令",
+        "unavailable": "目前無法使用"
+      },
       "waitingForDevice": "尚未傳送，待另一台電腦重新連線後傳送",
       "stopping": "停止處理中",
       "queued": "排隊中",

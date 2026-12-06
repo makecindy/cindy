@@ -25,6 +25,7 @@ vi.mock('react-native', async () => {
 });
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text }));
 vi.mock('lucide-react-native', () => ({ Pause: () => null, Play: () => null, CircleAlert: () => null, Split: () => null, X: () => null, ChevronRight: () => null, ChevronDown: () => null, Stethoscope: () => null, Info: () => null }));
+vi.mock('@/session/SheetModal', () => ({ SheetModal: () => null }));
 vi.mock('@/session/NoticeExplainSheet', async () => {
   const { createElement, useState } = await import('react');
   const { i18n: mobileI18n } = await import('@/i18n');

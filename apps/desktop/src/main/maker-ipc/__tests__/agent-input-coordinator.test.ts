@@ -1,3 +1,4 @@
+import { queueSteerDeferredRouteSelection } from '../queueSteerDeferredSelection.js';
 import { QUEUED_TURN_BATCH, queuedSendClientIds, retainQueuedBatchCallbacks } from '../queuedTurnBatch.js';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
 import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
@@ -2826,6 +2827,7 @@ function createHarness(opts?: {
   claimExternalAutomaticRecovery?: AgentInputCoordinatorDeps['claimExternalAutomaticRecovery'];
   sendToSessionHint?: AgentInputCoordinatorDeps['sendToSessionHint'];
   supportsSameTurnSteer?: AgentInputCoordinatorDeps['supportsSameTurnSteer'];
+  supportsQueueSteerAll?: boolean;
   remoteStartupRecovery?: AgentInputCoordinatorDeps['remoteStartupRecovery'];
 }) {
   let running = false;
@@ -2997,6 +2999,7 @@ function createHarness(opts?: {
     onUnconfirmedAutoResumeTurn,
     supersedeRetriedUserTurn,
     isTurnRunning: () => running,
+    supportsQueueSteerAll: opts?.supportsQueueSteerAll,
     ...(opts?.supportsSameTurnSteer ? { supportsSameTurnSteer: opts.supportsSameTurnSteer } : {}),
     ...(opts?.remoteStartupRecovery ? { remoteStartupRecovery: opts.remoteStartupRecovery } : {}),
     isLiveTurnRunning: () => {
@@ -11254,6 +11257,325 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(h.steerToAgent).not.toHaveBeenCalled();
     expect(h.sendToAgent).not.toHaveBeenCalled();
     expect(h.coordinator.getQueueInspection(sid)).toEqual([]);
+  });
+
+  const makeSessionItem = (id: string, text: string, patch: Partial<AgentInputQueuedMessage> = {}) => makeItem(id, text, {
+    origin: { kind: 'session', senderSessionId: 'sender', displayText: text }, ...patch,
+  });
+
+  // Contract: batch steering uses the real live queue and provider boundary (tier: unit).
+  // Product requirement: batch-steer must preserve queue order and stop on a hold,
+  // a changed turn or uncertain ACK. Existing individual steer coverage does
+  // not verify multi-selection ordering or a later attempt after a failed one.
+  // Smallest failures: two eligible rows interrupted by an excluded row, a changed
+  // generation after one success, or an uncertain first ACK. In-memory unit tier.
+  // Targeted run: 28.41s wall clock under concurrent workspace tests (14ms tests).
+  // External Orca turn has no coordinator-owned active item. A live runtime
+  // snapshot is the source of truth; missing evidence must not claim settings changed.
+  it('batch steering works for an already-running external turn with live settings', async () => {
+    const h = createHarness({ supportsQueueSteerAll: true });
+    const sid = 'batch-external-turn';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    h.setTurnSessionIdentity({
+      instanceId: 'direct-turn', model: 'claude-opus-4-7', workDir: '/repo',
+      getEffort: () => 'medium', stablePermissionModeState: { mode: 'default' },
+      stablePlanModeState: { enabled: false },
+    });
+    h.coordinator.enqueue(sid, makeSessionItem('one', 'one'));
+    h.coordinator.enqueue(sid, makeSessionItem('different', 'different', { model: 'another-model' }));
+    h.coordinator.enqueue(sid, makeSessionItem('two', 'two'));
+    await flush();
+    expect(latestProjection(h.projections).queueSteerAll?.eligibleCount).toBe(2);
+    const preview = await h.coordinator.previewQueueSteer(sid);
+    expect(preview.rows.map((row) => row.reason)).toEqual([null, 'settings', null]);
+    expect(await h.coordinator.executeQueueSteer(sid, preview.token!, ['one', 'two'])).toEqual({ steered: 2, remaining: 0 });
+  });
+
+  // Unit: shared ask/default aliases are equivalent, but other permission
+  // levels are not. A live turn and three rows exercise preview and execute.
+  it.each([['ask', 'default'], ['default', 'ask']] as const)('batch steering accepts equivalent permission modes %s / %s', async (activeMode, queuedMode) => {
+    const h = createHarness({ supportsQueueSteerAll: true });
+    const sid = 'batch-permission-alias';
+    const item = (id: string, mode: string) => {
+      const row = makeSessionItem(id, id, { permissionMode: mode });
+      row.createOpts.permissionMode = mode;
+      return row;
+    };
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, item('first', activeMode));
+    await flush();
+    h.coordinator.enqueue(sid, item('one', queuedMode));
+    h.coordinator.enqueue(sid, item('different', 'acceptEdits'));
+    h.coordinator.enqueue(sid, item('two', activeMode));
+    await flush();
+    const preview = await h.coordinator.previewQueueSteer(sid);
+    expect(preview.rows.map(row => row.reason)).toEqual([null, 'settings', null]);
+    expect(await h.coordinator.executeQueueSteer(sid, preview.token!, ['one', 'two'])).toEqual({ steered: 2, remaining: 0 });
+    expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue.map(row => row.clientId)).toEqual(['different']);
+  });
+
+  // Real picker regression: same-engine renderer sends intentionally keep
+  // the live model in the input; the host-owned deferred choice distinguishes B.
+  // Unit tier; three queued inputs are the smallest user-visible reproduction.
+  it('batch steering respects the host picker choice at acceptance, not the old wire model', async () => {
+    const h = createHarness({ supportsQueueSteerAll: true });
+    const sid = 'batch-deferred-model';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('first', 'first'));
+    await flush();
+    h.coordinator.enqueue(sid, makeSessionItem('a', 'a'));
+    h.coordinator.enqueue(sid, makeSessionItem('b', 'b'), {
+      queueSteerDeferredSelection: { agentKind: 'claude-code', model: 'different-model' },
+    });
+    h.coordinator.enqueue(sid, makeSessionItem('c', 'c'), {
+      queueSteerDeferredSelection: { agentKind: 'claude-code', model: 'claude-opus-4-7' },
+    });
+    await flush();
+    const preview = await h.coordinator.previewQueueSteer(sid);
+    expect(preview.rows.map(row => row.reason)).toEqual([null, 'settings', null]);
+    expect(latestProjection(h.projections).queueSteerAll?.eligibleCount).toBe(2);
+    expect(await h.coordinator.executeQueueSteer(sid, preview.token!, ['a', 'c'])).toEqual({ steered: 2, remaining: 0 });
+    expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue.map(row => row.clientId)).toEqual(['b']);
+  });
+
+  // Unit: a same-model picker source switch must not dispatch to the old source.
+  // Minimal reproduction: one active turn and one deferred queue row, both directions.
+  it.each([[null, 'custom'], ['custom', null]] as const)('batch steering excludes source switch %s -> %s', async (from, to) => {
+    const h = createHarness({ supportsQueueSteerAll: true });
+    const sid = 'batch-deferred-source';
+    const item = (id: string) => {
+      const row = makeSessionItem(id, id);
+      row.createOpts.providerId = from;
+      return row;
+    };
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, item('first'));
+    await flush();
+    h.coordinator.enqueue(sid, item('second'), {
+      queueSteerDeferredSelection: { agentKind: 'claude-code', model: 'claude-opus-4-7', providerId: to },
+    });
+    await flush();
+    expect((await h.coordinator.previewQueueSteer(sid)).rows.map(row => row.reason)).toEqual(['settings']);
+  });
+
+  // Unit, 7c7c36960d deferred-picker regression: exercise the real
+  // INPUT_ENQUEUE handler, not direct coordinator enqueue(opts). Three otherwise
+  // identical pending rows distinguish the host's deferred selection from no
+  // selection and a controller-supplied marker. A forged or missing marker would
+  // make the queue's insertion eligibility disagree with the actual picker choice.
+  // Targeted run: 35.43s wall clock (9ms case).
+  it('stamps only the host-owned deferred picker selection through INPUT_ENQUEUE', async () => {
+    const h = createHarness({ supportsQueueSteerAll: true });
+    const sid = 'ipc-deferred-picker';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    let pending: import('../sessionAgentSwitchHandler.js').PendingAgentSwitchIntent | undefined = {
+      targetAgentKind: 'claude-code', model: 'next-model', providerId: 'next-provider', effort: 'high',
+    };
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      remote: true, getPendingAgentSwitch: () => pending,
+    });
+    await enqueue({}, sid, makeItem('host-choice', 'first'));
+    pending = undefined;
+    await enqueue({}, sid, makeItem('no-choice', 'second'));
+    await enqueue({}, sid, makeItem('forged-choice', 'third', {
+      queueSteerDeferredSelection: { agentKind: 'claude-code', model: 'forged-model' },
+    }));
+    await flush();
+    const rows = h.coordinator.getQueueControlSnapshot(sid).pendingQueue;
+    expect(rows.map(row => row.clientId)).toEqual(['host-choice', 'no-choice', 'forged-choice']);
+    expect(rows[0]).toMatchObject({ queueSteerDeferredSelection: {
+      agentKind: 'claude-code', model: 'next-model', providerId: 'next-provider', effort: 'high',
+    } });
+    expect(rows[1]).not.toHaveProperty('queueSteerDeferredSelection');
+    expect(rows[2]).not.toHaveProperty('queueSteerDeferredSelection');
+    expect(h.coordinator.getProjection(sid).pendingQueue.every(row => !('queueSteerDeferredSelection' in row))).toBe(true);
+  });
+
+  // Real smart-routing picker regression: saved route choices do not live
+  // in the manual intent registry. Use the host's read-only route snapshot.
+  it('batch steering reads a deferred smart route without choosing an account', async () => {
+    const h = createHarness({ supportsQueueSteerAll: true });
+    const sid = 'batch-deferred-route';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('first', 'first'));
+    await flush();
+    const route = { id: 'other', name: 'Other model', strategy: 'order' as const,
+      parent: { id: 'source', name: 'Model source', model: 'other-model' },
+      candidates: [{ agentKind: 'cc' as const, providerId: 'p1', model: 'other-model' },
+        { agentKind: 'cc' as const, providerId: 'p2', model: 'byok/other-model' }] };
+    const snapshot = queueSteerDeferredRouteSelection(
+      { kind: 'route', selection: { type: 'route', id: route.id }, options: { effort: 'medium' } },
+      { routes: [route] },
+    );
+    h.coordinator.enqueue(sid, makeSessionItem('a', 'a'));
+    h.coordinator.enqueue(sid, makeSessionItem('b', 'b'), { queueSteerDeferredSelection: snapshot });
+    const currentRoute = { ...route, id: 'current', parent: { ...route.parent, model: 'claude-opus-4-7' },
+      candidates: [{ ...route.candidates[0], model: 'byok/claude-opus-4-7' },
+        { ...route.candidates[1], model: 'claude-opus-4-7' }] };
+    h.coordinator.enqueue(sid, makeSessionItem('c', 'c'), { queueSteerDeferredSelection: queueSteerDeferredRouteSelection(
+      { kind: 'route', selection: { type: 'route', id: 'current' }, options: { effort: 'medium' } },
+      { routes: [currentRoute] },
+    ) });
+    await flush();
+    expect((await h.coordinator.previewQueueSteer(sid)).rows.map(row => row.reason)).toEqual([null, 'settings', null]);
+    expect(queueSteerDeferredRouteSelection(
+      { kind: 'route', selection: { type: 'route', id: 'missing' }, options: {} }, { routes: [] },
+    )).toEqual({ unavailable: true });
+  });
+
+  // Unit: #15234 source effort overrides must not silently use the live effort.
+  // Two same-model sources with different effort choices are ambiguous without routing.
+  it('batch steering preserves custom route source effort choices', async () => {
+    const route = { id: 'custom-effort', name: 'Custom', strategy: 'order' as const,
+      candidates: [{ agentKind: 'cc' as const, providerId: 'p1', model: 'claude-opus-4-7', effort: 'high' },
+        { agentKind: 'cc' as const, providerId: 'p2', model: 'claude-opus-4-7', effort: 'low' }] };
+    const choice = { kind: 'route' as const, selection: { type: 'route' as const, id: route.id }, options: {} };
+    expect(queueSteerDeferredRouteSelection(choice, { routes: [route] })).toEqual({ unavailable: true });
+    const uniform = { ...route, candidates: route.candidates.map(c => ({ ...c, effort: 'high' })) };
+    const h = createHarness({ supportsQueueSteerAll: true });
+    const sid = 'batch-route-effort';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('first', 'first'));
+    await flush();
+    h.coordinator.enqueue(sid, makeSessionItem('next', 'next'), { queueSteerDeferredSelection: queueSteerDeferredRouteSelection(choice, { routes: [uniform] }) });
+    await flush();
+    expect((await h.coordinator.previewQueueSteer(sid)).rows.map(row => row.reason)).toEqual(['settings']);
+    expect(queueSteerDeferredRouteSelection({ ...choice, options: { taskEffort: true, effort: 'medium' } }, { routes: [route] })).toMatchObject({ effort: 'medium' });
+  });
+
+  it('batch steering does not call missing external runtime settings a mismatch', async () => {
+    const h = createHarness({ supportsQueueSteerAll: true });
+    const sid = 'batch-unknown-runtime';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    h.coordinator.enqueue(sid, makeSessionItem('one', 'one'));
+    h.coordinator.enqueue(sid, makeSessionItem('two', 'two'));
+    await flush();
+    expect((await h.coordinator.previewQueueSteer(sid)).rows.map((row) => row.reason)).toEqual(['unavailable', 'unavailable']);
+  });
+
+  // Regression: queue transition emits before dispatch and again after provider
+  // acceptance, even when no new queue row is added. Capability updates use the
+  // same projection read; the existing terminal path clears the count.
+  it('batch steering eligibility refreshes as the next queued turn is dispatched and capability changes', async () => {
+    let supported = true;
+    const h = createHarness({ supportsQueueSteerAll: true, supportsSameTurnSteer: () => supported });
+    const sid = 'batch-next-turn';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('first', 'first'));
+    await flush();
+    // A user message starts the next turn independently of #15299's task-message batching.
+    h.coordinator.enqueue(sid, makeItem('next', 'next'));
+    for (const id of ['one', 'two']) h.coordinator.enqueue(sid, makeSessionItem(id, id));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(latestProjection(h.projections).pendingQueue.map((row) => row.clientId)).toEqual(['one', 'two']);
+    expect(latestProjection(h.projections).queueSteerAll?.eligibleCount).toBe(2);
+    supported = false;
+    h.coordinator.refreshProjection(sid);
+    expect(latestProjection(h.projections).queueSteerAll?.eligibleCount).toBe(0);
+    supported = true;
+    h.coordinator.refreshProjection(sid);
+    expect(latestProjection(h.projections).queueSteerAll?.eligibleCount).toBe(2);
+    h.coordinator.setExecutionPaused(sid, true);
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    expect(latestProjection(h.projections).queueSteerAll?.eligibleCount).toBe(0);
+  });
+
+  // Unit: batch preview and execution only include send_to_session rows;
+  // the smallest mixed queue has two task rows plus user and Orca rows.
+  it('batch steering only inserts other-task messages and leaves other sources in order', async () => {
+    const h = createHarness({ supportsQueueSteerAll: true });
+    const sid = 'batch-session-only';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('first', 'first'));
+    await flush();
+    // Actual send_to_session snapshots omit composer bootstrap fields.
+    const taskRow = (id: string) => {
+      const row = makeSessionItem(id, id);
+      delete row.createOpts.userPrompt;
+      delete row.createOpts.makerMemoryEnabled;
+      delete row.createOpts.displayReasoning;
+      row.createOpts.orcaRole = null;
+      return row;
+    };
+    for (const item of [makeItem('user', 'user'), taskRow('a'),
+      makeItem('orca', 'orca', { origin: { kind: 'orca', senderLabel: 'Lead' } }),
+      taskRow('b'), makeItem('last-user', 'last-user')]) h.coordinator.enqueue(sid, item);
+    await flush();
+    const preview = await h.coordinator.previewQueueSteer(sid);
+    expect(preview.rows).toEqual([{ clientId: 'a', reason: null }, { clientId: 'b', reason: null }]);
+    expect(latestProjection(h.projections).queueSteerAll?.eligibleCount).toBe(2);
+    expect(await h.coordinator.executeQueueSteer(sid, preview.token!, ['a', 'user'])).toEqual({ steered: 0, remaining: 2 });
+    expect(await h.coordinator.executeQueueSteer(sid, preview.token!, ['user', 'orca'])).toEqual({ steered: 0, remaining: 2 });
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(await h.coordinator.executeQueueSteer(sid, preview.token!, ['b', 'a'])).toEqual({ steered: 2, remaining: 0 });
+    expect(h.steerToAgent.mock.calls.map(call => call[1])).toEqual([{ type: 'user', content: 'a' }, { type: 'user', content: 'b' }]);
+    expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue.map(row => row.clientId)).toEqual(['user', 'orca', 'last-user']);
+    expect(latestProjection(h.projections).queueSteerAll?.eligibleCount).toBe(0);
+  });
+
+  it('batch steers only selected eligible rows in host queue order, stopping before the hold', async () => {
+    const h = createHarness();
+    const sid = 'batch-steer';
+    h.coordinator.enqueue(sid, makeItem('first', 'first'));
+    await flush();
+    for (const item of [
+      makeSessionItem('a', 'a', { createOpts: { ...makeSessionItem('a', 'a').createOpts, resumeSessionId: 'new-sdk-id' } }),
+      makeSessionItem('other-model', 'other model', { model: 'different' }),
+      makeSessionItem('b', 'b'),
+      makeSessionItem('hold', 'hold'),
+      makeSessionItem('c', 'c'),
+    ]) h.coordinator.enqueue(sid, item);
+    await flush();
+    h.coordinator.hold(sid, 'hold');
+    const preview = await h.coordinator.previewQueueSteer(sid);
+    expect(preview.rows.map((row) => [row.clientId, row.reason])).toEqual([
+      ['a', null], ['other-model', 'settings'], ['b', null], ['hold', 'held'], ['c', 'held'],
+    ]);
+    expect(await h.coordinator.executeQueueSteer(sid, preview.token!, ['b', 'a'])).toEqual({ steered: 2, remaining: 0 });
+    expect(h.steerToAgent.mock.calls.map((call) => call[1])).toEqual([{ type: 'user', content: 'a' }, { type: 'user', content: 'b' }]);
+    expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue.map((row) => row.clientId)).toEqual(['other-model', 'hold', 'c']);
+  });
+
+  it('batch steering stops when the live turn generation changes after a successful steer', async () => {
+    const h = createHarness();
+    const sid = 'batch-steer-turn-ended';
+    h.coordinator.enqueue(sid, makeItem('first', 'first'));
+    await flush();
+    h.coordinator.enqueue(sid, makeSessionItem('a', 'a'));
+    h.coordinator.enqueue(sid, makeSessionItem('b', 'b'));
+    h.coordinator.enqueue(sid, makeSessionItem('c', 'c'));
+    await flush();
+    const preview = await h.coordinator.previewQueueSteer(sid);
+    h.steerToAgent.mockImplementationOnce(async () => { h.setTurnGeneration(1); });
+    const result = await h.coordinator.executeQueueSteer(sid, preview.token!, ['a', 'b', 'c']);
+    expect(result).toEqual({ steered: 1, remaining: 2 });
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+    expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue.map((row) => row.clientId)).toEqual(['b', 'c']);
+  });
+
+  it('batch steering stops after an uncertain ACK without reordering the remaining items', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    const sid = 'batch-steer-uncertain';
+    h.coordinator.enqueue(sid, makeItem('first', 'first'));
+    await flush();
+    h.coordinator.enqueue(sid, makeSessionItem('a', 'a'));
+    h.coordinator.enqueue(sid, makeSessionItem('b', 'b'));
+    await flush();
+    const preview = await h.coordinator.previewQueueSteer(sid);
+    h.steerToAgent.mockRejectedValueOnce(new Error('Codex turn/steer did not acknowledge within 10000ms'));
+    expect(await h.coordinator.executeQueueSteer(sid, preview.token!, ['a', 'b'])).toEqual({ steered: 0, remaining: 2 });
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+    expect(latestProjection(h.projections).queuePaused).toBe(true);
+    expect(latestProjection(h.projections).pendingQueue.map((row) => row.clientId)).toEqual(['a', 'b']);
   });
 
   it('injects a Claude steer into the running turn without aborting it', async () => {

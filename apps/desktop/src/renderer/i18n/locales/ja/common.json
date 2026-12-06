@@ -16841,6 +16841,26 @@
       "cancel": "キャンセル"
     },
     "pendingQueue": {
+      "steerAll": "タスクからのメッセージをすべて割り込ませる",
+      "steerAllHint": "他のタスクから届いた待機中のメッセージを、作業を中断せず現在のターンにまとめて送信します",
+      "steerAllIncluded": "このターンに追加（{{count}}）",
+      "steerAllExcluded": "待機を継続（{{count}}）",
+      "steerAllOtherSources": "自分のメッセージやその他の送信元のメッセージ（{{count}}）",
+      "steerAllAutoReviewNotice": "自動レビューでは、複数のメッセージを一度に割り込ませると、一部の返信がブロックされることがあります。より確実に送信するには、一件ずつ割り込ませるか、信頼できるタスクに限ってフルアクセスを使用してください。",
+      "steerAllConfirm": "{{count}} 件割り込む",
+      "steerAllResult": "{{steered}} 件を追加、残り {{remaining}} 件は待機中",
+      "steerAllError": "割り込みに失敗しました",
+      "steerAllReason": {
+        "scheduler": "自動化タスクは個別に実行",
+        "plugin": "プラグインメッセージは個別に実行",
+        "coordination": "委任タスクは個別に実行",
+        "settings": "モデルまたは権限が変わったため個別に実行",
+        "held": "送信の一時停止以降",
+        "editing": "編集中",
+        "pending": "送信処理中",
+        "synthetic": "システム指示",
+        "unavailable": "現在利用できません"
+      },
       "waitingForDevice": "未送信 · もう一方のコンピュータが再接続したら送信します",
       "stopping": "停止処理中",
       "queued": "順番待ち",

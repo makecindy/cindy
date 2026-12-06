@@ -377,6 +377,26 @@
     "annotateImageUnavailable": "Anotar imagem (indisponível)"
   },
   "queue": {
+    "steerAll": "Inserir todas as mensagens de tarefas",
+    "steerAllHint": "Inserir as mensagens em fila de outras tarefas no turno atual sem interromper o trabalho em andamento",
+    "steerAllIncluded": "Inserir neste turno ({{count}})",
+    "steerAllExcluded": "Manter na fila ({{count}})",
+    "steerAllOtherSources": "Suas mensagens e mensagens de outras origens ({{count}})",
+    "steerAllAutoReviewNotice": "No modo de revisão automática, inserir várias mensagens de uma vez pode bloquear algumas respostas. Para uma entrega mais confiável, insira as mensagens uma por vez ou use o acesso total apenas em tarefas de confiança.",
+    "steerAllConfirm": "Inserir {{count}} mensagens",
+    "steerAllResult": "{{steered}} inseridas, {{remaining}} continuam na fila",
+    "steerAllError": "Falha ao inserir mensagens",
+    "steerAllReason": {
+      "scheduler": "Automação deve ser executada separadamente",
+      "plugin": "Mensagem de plugin deve ser executada separadamente",
+      "coordination": "Delegação deve ser executada separadamente",
+      "settings": "Modelo ou permissões alterados; executar separadamente",
+      "held": "Após a pausa de envio",
+      "editing": "Em edição",
+      "pending": "Em envio",
+      "synthetic": "Instrução do sistema",
+      "unavailable": "Indisponível no momento"
+    },
     "continueSystemInstruction": "Continuar a tarefa inacabada (instrução do sistema)",
     "systemInstruction": "Instrução do sistema",
     "withSource": "{{source}}: {{message}}",

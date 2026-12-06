@@ -93,6 +93,7 @@ const INTERACTIVE_INVOKE_CHANNELS = new Set([
   'maker:abort-session',
   'maker:input:enqueue',
   'maker:input:steer',
+  'maker:input:execute-queue-steer',
   'maker:input:stop',
   'maker:input:resume',
   'maker:input:retry-last-error',

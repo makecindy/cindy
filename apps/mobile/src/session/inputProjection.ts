@@ -111,6 +111,8 @@ export function normalizeInputProjection(value: unknown, fallbackSessionId = '')
     ...(withdrawnQueueClientIds.length ? { withdrawnQueueClientIds } : {}),
     ...(unsentInputs?.length ? { unsentInputs } : {}),
     steerUnsupported: record?.steerUnsupported === true,
+    ...(record?.queueSteerAll && typeof (record.queueSteerAll as { eligibleCount?: unknown }).eligibleCount === 'number'
+      ? { queueSteerAll: record.queueSteerAll as { eligibleCount: number } } : {}),
     steeringQueueClientIds: readStringArray(record?.steeringQueueClientIds),
     queuePaused: record?.queuePaused === true,
     queueExpanded: record?.queueExpanded === true,
