@@ -866,6 +866,10 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
   // Assignment epoch（codex 4817149691）：排队派活被接受换槽时递增。
   // runtime turnGeneration 不因排队装载推进，迟到回执的对账需要这一层。
   const assignmentEpochBySession = new Map<string, number>();
+  // 被换出的 AutoBridgeState 在槽期间拥有的 epoch（换槽瞬间值）。回滚恢复旧
+  // state 时用它还原对账基线：greptile 4817158130 指出 rollbackPending 只恢复
+  // 槽位不还原 epoch，旧 assignment 的迟到回执会被误拒。
+  const epochByRetiredState = new WeakMap<AutoBridgeState, number>();
   // 直连轮（无派活）的账本：与派活轮共用 WorkerTurnLedger 的字段与结算规则。
   // 回报与真实终态谁后到谁补全，按 turnGeneration 归属；保证 error 终态不被 ready 预写洗掉、
   // 迟到 progress 不覆盖已落库结论。
@@ -1069,6 +1073,10 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       capturedText: '',
       retryAfterRejectedDelivery: false,
     };
+    const retired = autoBridge.get(sessionId);
+    if (retired && !epochByRetiredState.has(retired)) {
+      epochByRetiredState.set(retired, assignmentEpochBySession.get(sessionId) ?? 0);
+    }
     assignmentEpochBySession.set(sessionId, (assignmentEpochBySession.get(sessionId) ?? 0) + 1);
     autoBridge.set(sessionId, state);
     return state;
@@ -1124,6 +1132,10 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     if (autoBridge.get(sessionId) !== current) return false;
     if (previous) {
       autoBridge.set(sessionId, previous);
+      const restoredEpoch = epochByRetiredState.get(previous);
+      if (restoredEpoch !== undefined) {
+        assignmentEpochBySession.set(sessionId, restoredEpoch);
+      }
       settlePendingReport(current);
     } else {
       deletePendingReport(sessionId);

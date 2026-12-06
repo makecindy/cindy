@@ -2666,7 +2666,59 @@ describe('OrcaTeamService', () => {
     );
   });
 
-  // 晚到的 ready 不能把已经判 error 的轮次洗成 done（真实终态必须被保留）。
+  // 回滚恢复旧 assignment 槽位时必须同步还原 epoch（greptile 4817158130）：
+  // 否则旧 assignment 卡在 link 等待中的回执会被误拒。
+  it('restores the assignment epoch on dispatch rollback so the live report still lands', async () => {
+    const { deps, service } = createDeps({
+      dispatchWorkerMessage: vi.fn(async (params) => {
+        if (params.message === '第二轮') {
+          return {
+            ok: false,
+            dispatchOutcome: {
+              kind: 'session-dispatch',
+              source: params.dispatchMeta.source,
+              dispatched: false,
+              reason: 'cancelled-before-dispatch',
+              context: params.dispatchMeta.context,
+              message: 'cancelled',
+            },
+          } satisfies DispatchWorkerMessageResult;
+        }
+        return {
+          ok: true,
+          mode: 'dispatched',
+          clientId: 'client-a',
+          dispatchOutcome: {
+            kind: 'session-dispatch',
+            source: params.dispatchMeta.source,
+            dispatched: true,
+          },
+          targetTitle: 'Worker',
+          targetLastUserSendAt: null,
+        } satisfies DispatchWorkerMessageResult;
+      }),
+    });
+    await service.sendToWorker({ callerLeadSessionId: 'lead-1', targetSessionId: 'worker-session-1', message: '第一轮' });
+    let releaseLink!: () => void;
+    const linkGate = new Promise<void>((resolve) => { releaseLink = resolve; });
+    const originalLink = deps.getWorkerLinkBySessionId;
+    deps.getWorkerLinkBySessionId = async (sessionId: string) => {
+      await linkGate;
+      return originalLink(sessionId);
+    };
+    // 回执 A 挂在 link 等待中，捕获的身份带着换槽前的 epoch。
+    const pending = service.recordWorkerReport('worker-session-1', { state: 'progress', summary: '旧进度' });
+    // 第二轮派活被接受换槽（epoch+1）后投递失败：回滚恢复 A 的槽位。
+    await service.sendToWorker({ callerLeadSessionId: 'lead-1', targetSessionId: 'worker-session-1', message: '第二轮' });
+    releaseLink();
+    await pending;
+
+    // 回滚还原了 epoch：A 的迟到回执必须仍然落账，而不是被误拒。
+    expect(deps.setWorkerLatestReport).toHaveBeenCalledWith(
+      'worker-1', expect.objectContaining({ summary: '旧进度' }),
+    );
+  });
+
   it('keeps an error terminal when a late ready report arrives', async () => {
     const { getWorker, service } = createDeps();
     await service.sendToWorker({
