@@ -954,10 +954,12 @@ it('accumulates consecutive drawer saves instead of overwriting the earlier one'
 
 // 上一条的镜像：失败的保存不能把改动留在基线里。用户看到的是「保存失败」的 toast，
 // 后续无关的保存就不该再带着这次被判失败的改动一起提交。
-it('discards a failed drawer save so it cannot leak into the next save', async () => {
+it('keeps successful baseline isolated across success, failed save, and later success', async () => {
   const update = vi.fn()
+    .mockResolvedValueOnce({ ok: true })
     .mockResolvedValueOnce({ ok: false })
     .mockResolvedValueOnce({ ok: true });
+  mocks.imageSet.mockResolvedValue(true);
   const previous = window.electronAPI;
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { updateCustomProvider: update } } });
   try {
@@ -971,23 +973,30 @@ it('discards a failed drawer save so it cannot leak into the next save', async (
       byAgent: { pi: source.models.pi![0] } }} open onOpenChange={vi.fn()} pricePresentationOf={() => null}
       onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
 
-    // 第一次：改「图片能力」→ generate，但 IPC 判失败。
     const capability = screen.getByRole('button', { name: 'settings.providers.models.advanced.imageCapability.label' });
+    // First establish a successful pending baseline.
     fireEvent.keyDown(capability, { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.imageCapability.generate' }));
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
-    const failed = update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0];
-    expect(failed.runtimes.pi!.models[0]!.mode).toBe('image_generation');
+    expect((update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0]).runtimes.pi!.models[0]!.mode)
+      .toBe('image_generation');
 
-    // 第二次：改「支持图片输入」→ 不支持，这次成功。
+    // A later independent image-input save fails; it must not mutate that successful baseline.
     const trigger = screen.getByRole('button', { name: 'settings.providers.custom.fields.modelSupportsImageInput' });
     fireEvent.keyDown(trigger, { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.unsupported' }));
     await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
-    const retried = update.mock.calls[1]![0] as Parameters<typeof buildUserProvider>[0];
-    expect(retried.runtimes.pi!.models[0]!.supportsImageInput).toBe(false);
-    // 关键断言：被判失败的那次改动没有随这次保存一起落盘。
-    expect(retried.runtimes.pi!.models[0]!.mode).not.toBe('image_generation');
+    expect((update.mock.calls[1]![0] as Parameters<typeof buildUserProvider>[0]).runtimes.pi!.models[0]!.supportsImageInput)
+      .toBe(false);
+
+    // The next successful config save must retain generate and exclude the rejected declaration.
+    fireEvent.keyDown(capability, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.imageCapability.edit' }));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(3));
+    const next = update.mock.calls[2]![0] as Parameters<typeof buildUserProvider>[0];
+    expect(next.runtimes.pi!.models[0]!.mode).toBe('image_generation');
+    expect(next.runtimes.pi!.models[0]!.modalities?.input).toContain('image');
+    expect(next.runtimes.pi!.models[0]!.supportsImageInput).toBeUndefined();
   } finally { cleanup(); Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
 });
 
