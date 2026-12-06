@@ -86,7 +86,36 @@ export class FeishuScheduleStorage extends SharedScheduleStorage {
 
   override async update(...args: Parameters<SharedScheduleStorage['update']>) {
     await sweepOrphanGrants(this);
-    return super.update(...args);
+    const [id, patch] = args;
+    if (!Object.hasOwn(patch, 'groupDelivery')) return super.update(...args);
+    // Turning group delivery on or off revokes earlier consent. The fingerprint
+    // ignores revision and time, so a kept grant would approve the same route
+    // restored later without consent.
+    const owner = getCurrentDbClientSnapshot();
+    const check = () => {
+      if (!owner || owner !== getCurrentDbClientSnapshot()) throw new Error('GROUP_ACCOUNT_CHANGED');
+      assertCleanup(this);
+    };
+    const revoke = () => writeGroupScheduleGrant(id, null, check, undefined, { assertWritable: check });
+    const lookup = inspectGroupScheduleGrant(id);
+    const toggled = Boolean(lookup.grant || (!lookup.readable && patch.groupDelivery))
+      && Boolean((await this.get(id))?.groupDelivery) !== Boolean(patch.groupDelivery);
+    // Turning it on fails closed, including on an unreadable ledger.
+    if (toggled && patch.groupDelivery) {
+      check();
+      await revoke();
+    }
+    const saved = await super.update(...args);
+    // Turning it off is never blocked by the ledger; a grant left here is revoked on re-enable.
+    if (toggled && !patch.groupDelivery && saved && !saved.groupDelivery) {
+      try {
+        check();
+        await revoke();
+      } catch {
+        // Re-enabling revokes it before the route can deliver again.
+      }
+    }
+    return saved;
   }
 
   override async insertRun(...args: Parameters<SharedScheduleStorage['insertRun']>) {
