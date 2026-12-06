@@ -444,10 +444,10 @@ it.each([true, false])('keeps a searched historical transcript read-only after v
 // Mobile topics: the canonical redirect must not steal a reply; a forged root must
 // never unlock sending. Existing transcript tests did not cover writable hidden lanes (unit).
 it.each([true, false])('verifies the exact private-topic binding before enabling replies (%s)', async (matches) => {
-  h.sessionId = 'topic-1'; h.resourceThreadRootSessionId = 'task-1'; h.resourceThreadRootClientId = 'root-1';
+  h.sessionId = 'topic-1'; h.resourceThreadRootSessionId = 'old-main'; h.resourceThreadRootClientId = 'root-1';
   h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { lastReplyAt: 200 } });
   h.link.invoke.mockResolvedValue({ dmThreadsSupported: true, sessions: [{ id: 'topic-1', role: 'thread', status: 'active',
-    threadRoot: { rootSessionId: 'task-1', rootClientId: matches ? 'root-1' : 'somebody-else' } }] });
+    threadRoot: { rootSessionId: 'old-main', rootClientId: matches ? 'root-1' : 'somebody-else' } }] });
   await render(true);
   expect(result.ready).toBe(matches);
   expect(result.canCompose).toBe(matches);

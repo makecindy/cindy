@@ -13,7 +13,7 @@
  * into a group or brings the teammate into one.
  */
 import { useMemo } from 'react';
-import { Settings2 } from 'lucide-react';
+import { MessagesSquare, Settings2 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
@@ -26,6 +26,7 @@ import { BotChatContentActions } from './BotChatContentActions';
 import { BotGlanceButton } from './BotGlancePopover';
 import { preloadBotSettingsDrawer } from './botRoutePreload';
 import { useCompanionCloud } from './companionCloudStore';
+import { useBotDmThreads } from './botDmThreadsContext';
 
 export interface BotChatIdentity {
   id: string;
@@ -51,7 +52,7 @@ function useOpenBotSettings() {
   };
 }
 
-function BotSessionActions({ bot }: { bot: BotChatIdentity }) {
+function BotSessionActions({ bot, toggleIndex }: { bot: BotChatIdentity; toggleIndex?: () => void }) {
   const { t } = useTranslation();
   const openSettings = useOpenBotSettings();
   const cloud = useCompanionCloud();
@@ -62,6 +63,10 @@ function BotSessionActions({ bot }: { bot: BotChatIdentity }) {
     cloud.actors.some((actor) => actor.externalId === bot.id && !!actor.homeDeviceId);
   return (
     <div className="ml-auto flex shrink-0 items-center gap-1 text-[hsl(var(--titlebar-icon))]">
+      {toggleIndex && <ChromeIconButton tooltip={t('bots.groupChat.server.thread.openIndex')}
+        aria-label={t('bots.groupChat.server.thread.openIndex')} style={WINDOW_NO_DRAG_STYLE} onClick={toggleIndex}>
+        <MessagesSquare size={15} aria-hidden />
+      </ChromeIconButton>}
       {bot.canonicalChat && !bot.deviceId ? <BotAddToGroupMenu botId={bot.id} /> : null}
       {bot.sessionId ? <BotGlanceButton bot={bot} cloudHome={homeKnown} /> : null}
       <ChromeIconButton
@@ -79,7 +84,7 @@ function BotSessionActions({ bot }: { bot: BotChatIdentity }) {
   );
 }
 
-export function BotSessionContentHeader({ bot, showActions = true }: { bot: BotChatIdentity; showActions?: boolean }) {
+export function BotSessionContentHeader({ bot, showActions = true, toggleIndex }: { bot: BotChatIdentity; showActions?: boolean; toggleIndex?: () => void }) {
   const { t } = useTranslation();
   const openSettings = useOpenBotSettings();
   return (
@@ -99,7 +104,7 @@ export function BotSessionContentHeader({ bot, showActions = true }: { bot: BotC
         <BotAvatar bot={bot} size="xs" />
         <span className="min-w-0 truncate">{bot.name}</span>
       </button>
-      {showActions && <BotSessionActions bot={bot} />}
+      {showActions && <BotSessionActions bot={bot} toggleIndex={toggleIndex} />}
     </div>
   );
 }
@@ -111,10 +116,11 @@ export function BotSessionContentHeader({ bot, showActions = true }: { bot: BotC
  */
 export function BotSessionContentHeaderRegistration(props: { bot: BotChatIdentity }) {
   const { bot } = props;
+  const toggleIndex = useBotDmThreads()?.toggleIndex;
   const actionsInContent = window.electronAPI?.platform === 'win32';
   useRegisterContentHeader(useMemo(
-    () => <BotSessionContentHeader bot={bot} showActions={!actionsInContent} />,
-    [bot, actionsInContent],
+    () => <BotSessionContentHeader bot={bot} showActions={!actionsInContent} toggleIndex={toggleIndex} />,
+    [bot, actionsInContent, toggleIndex],
   ));
-  return actionsInContent ? <BotChatContentActions><BotSessionActions bot={bot} /></BotChatContentActions> : null;
+  return actionsInContent ? <BotChatContentActions><BotSessionActions bot={bot} toggleIndex={toggleIndex} /></BotChatContentActions> : null;
 }
