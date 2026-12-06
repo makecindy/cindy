@@ -44,7 +44,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useId, useMemo, useRef, 
 import { useTranslation } from 'react-i18next';
 import { Check, ChevronDown, Copy, FolderOpen, Ghost, Loader2 } from 'lucide-react';
 
-import { ImageLightbox } from './ImageLightbox';
+import { ImageLightbox, imageSourceSnapshotFields } from './ImageLightbox';
 import { mailCardFooterHtml, updateGhostCardDocument } from './mailCardFooter';
 import { ModelLightbox } from './ModelLightbox';
 import { GhostCardPromptPanel } from './GhostCardHostPrompts';
@@ -363,7 +363,8 @@ function GhostCardCanvas({
       setFormBusy(false);
     }
   }, [html, mail]);
-  const [lightbox, setLightbox] = useState<{ src: string; galleryId?: string } | null>(null);
+  const [lightbox, setLightbox] = useState<ReturnType<typeof imageSourceSnapshotFields> | null>(null);
+  const imageRequestIdRef = useRef(0);
   // data-ghost-model 声明的 3D 预览:点击开应用内 3D 查看器(GLB 已在媒体
   // 总仓,blob 来源直读,预览图作 poster)。
   const [modelView, setModelView] = useState<{ url: string; poster: string } | null>(null);
@@ -709,10 +710,15 @@ function GhostCardCanvas({
         // 原地更新可以保留、插入或移除图片。点击时按当前 DOM 顺序定位，
         // 和任务图库共用筛选条件，避免把相同 URL 的不同位置混为一张。
         const index = getGhostCardGalleryImages(img.ownerDocument).indexOf(img);
-        setLightbox({
-          src: img.src,
-          galleryId: index < 0 ? undefined : ghostCardGalleryId(callIdRef.current, index),
-        });
+        setLightbox(
+          imageSourceSnapshotFields({
+            src: img.src,
+            requestId: ++imageRequestIdRef.current,
+            sessionId,
+            galleryId: index < 0 ? undefined : ghostCardGalleryId(callIdRef.current, index),
+            enableGallery: true,
+          }),
+        );
       });
       // 右键 → 宿主图片菜单(复制图片 / 打开所在目录,与基座 ChatImageView 同
       // 交互;动作图也给——右键不该触发动作)。事件坐标是 iframe 文档视口系,
@@ -1209,11 +1215,15 @@ function GhostCardCanvas({
 
       {lightbox ? (
         <ImageLightbox
-          src={lightbox.src}
+          {...imageSourceSnapshotFields(lightbox)}
           galleryId={lightbox.galleryId}
-          enableGallery
+          enableGallery={lightbox.enableGallery}
           onClose={() => setLightbox(null)}
-          sessionId={sessionId}
+          onSourceChangeCancelled={(displayed) =>
+            setLightbox((current) =>
+              current ? imageSourceSnapshotFields(displayed) : current,
+            )
+          }
         />
       ) : null}
       {modelView ? (

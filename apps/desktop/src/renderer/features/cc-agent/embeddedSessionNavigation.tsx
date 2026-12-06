@@ -1,4 +1,9 @@
-import { createContext, useContext, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, type ReactNode } from 'react';
+import { useNavigate, type NavigateFunction } from 'react-router-dom';
+
+import { focusAnnotationPreviewForHost } from '@/components/chat/messageStreamAnnotationGuard';
+import { getSessionRouteOwnerId } from '@/lib/orcaSessionIdentity';
+import { getSplitPanes, splitGroupStore } from './splitGroupStore';
 
 /** 会话视图的路由所有权；sidebar-embedded 只展示内容，不拥有窗口路由。 */
 export type SessionNavigationMode = 'route-owner' | 'sidebar-embedded' | 'split-pane';
@@ -66,6 +71,59 @@ export function useSidebarTargetSessionId(contentSessionId?: string): string | u
   const sidebarTargetSessionId = useContext(SidebarTargetSessionIdContext);
   if (!contentSessionId) return undefined;
   return sidebarTargetSessionId ?? contentSessionId;
+}
+
+function pathnameOf(route: string): string {
+  return route.split(/[?#]/, 1)[0];
+}
+
+function isSameSessionMessageJump(
+  route: unknown,
+  currentPath: string,
+  options: unknown,
+): boolean {
+  if (typeof route !== 'string' || pathnameOf(route) !== pathnameOf(currentPath)) return false;
+  const state = (options as { state?: unknown } | undefined)?.state;
+  return Boolean(
+    state &&
+    typeof state === 'object' &&
+    (state as { searchJump?: unknown }).searchJump,
+  );
+}
+
+/**
+ * Chat-body session links can unmount the current MessageStream just like a
+ * left-sidebar click. Use this wrapper for route-owner and split-pane links so
+ * an unsaved image preview keeps focus instead of losing its annotation host.
+ */
+export function useGuardedSessionNavigate(): NavigateFunction {
+  const navigate = useNavigate();
+  return useCallback(
+    ((...args: Parameters<NavigateFunction>) => {
+      const route = args[0];
+      const options = (args as unknown[])[1];
+      // Desktop uses HashRouter; guard-tier fixtures may render without a Router
+      // and set only a normal pathname. Read the live URL at navigation time.
+      const currentPath = window.location.hash
+        ? window.location.hash.slice(1).split(/[?#]/, 1)[0]
+        : window.location.pathname;
+      const currentSessionId = getSessionRouteOwnerId(currentPath);
+      const targetSessionId = typeof route === 'string' ? getSessionRouteOwnerId(route) : null;
+      const retainedInSplitPane = targetSessionId
+        ? getSplitPanes(splitGroupStore.getSnapshot().root).some(
+            (pane) => pane.sessionId === targetSessionId,
+          )
+        : false;
+      const sameSessionMessageJump = isSameSessionMessageJump(route, currentPath, options);
+      if (
+        !sameSessionMessageJump &&
+        !retainedInSplitPane &&
+        focusAnnotationPreviewForHost(currentSessionId)
+      ) return;
+      return (navigate as (...args: Parameters<NavigateFunction>) => ReturnType<NavigateFunction>)(...args);
+    }) as NavigateFunction,
+    [navigate],
+  );
 }
 
 /**

@@ -57,7 +57,12 @@ import {
   type ReactNode,
 } from 'react';
 import { ChevronRight, Layers, Sparkles, Terminal } from 'lucide-react';
-import { TOOL_ROW_VERB_I18N_KEY, INTENT_ROW_VERB_KEY, UPDATED_VERB_I18N_KEY, FILE_CHANGE_FILES_I18N_KEY } from '../../../shared/agentActionVerbKeys';
+import {
+  TOOL_ROW_VERB_I18N_KEY,
+  INTENT_ROW_VERB_KEY,
+  UPDATED_VERB_I18N_KEY,
+  FILE_CHANGE_FILES_I18N_KEY,
+} from '../../../shared/agentActionVerbKeys';
 import { formatCollabRowLabel } from '@/lib/agent-actions/verbAggregator';
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
 
@@ -76,6 +81,16 @@ import {
   ACTIVITY_ROW_RADIUS_CLASS,
 } from './activityRowChrome';
 import { AgentActionRow } from './AgentActionRow';
+import {
+  PersistentWorkGroupPreviewScope,
+  PreviewHostScope,
+  WorkGroupPreviewAncestors,
+  WorkGroupPreviewScope,
+} from './AttachmentCollectionContext';
+import {
+  focusAnnotationPreviewForHost,
+  focusPersistentAnnotationPreviewForHost,
+} from './messageStreamAnnotationGuard';
 import { WorkStepSheen } from './ToolActivityRow';
 import { ThinkingCard, formatDuration } from './ThinkingCard';
 import { ThinkingSheenText, ThinkingText } from './ThinkingText';
@@ -187,16 +202,28 @@ const LOCATED_STEP_CLASS = 'bg-[var(--msg-code-inline-bg)]';
 function WorkStepFrame({ node, children }: { node?: WorkTimelineNode; children: ReactNode }) {
   if (!node) return <>{children}</>;
   return (
-    <div className="work-step" data-step-state={node.state} data-step-live={node.live || undefined}
-      data-step-last={node.last || undefined} aria-current={node.live ? 'step' : undefined}>
+    <div
+      className="work-step"
+      data-step-state={node.state}
+      data-step-live={node.live || undefined}
+      data-step-last={node.last || undefined}
+      aria-current={node.live ? 'step' : undefined}
+    >
       <span className="work-step-dot" aria-hidden="true" />
       {children}
     </div>
   );
 }
 
-function ToolActivityRow({ activity, node, pluginUi, located = false }: {
-  activity: ProjectedToolActivity; node?: WorkTimelineNode; pluginUi: WorkGroupBlockProps['pluginUi'];
+function ToolActivityRow({
+  activity,
+  node,
+  pluginUi,
+  located = false,
+}: {
+  activity: ProjectedToolActivity;
+  node?: WorkTimelineNode;
+  pluginUi: WorkGroupBlockProps['pluginUi'];
   located?: boolean;
 }) {
   return (
@@ -204,7 +231,12 @@ function ToolActivityRow({ activity, node, pluginUi, located = false }: {
       <div
         data-live-work-activity="tool"
         data-located={located || undefined}
-        className={cn('w-full min-w-0', ACTIVITY_ROW_RADIUS_CLASS, CHAT_MESSAGE_LOCATE_TRANSITION_CLASS, located && LOCATED_STEP_CLASS)}
+        className={cn(
+          'w-full min-w-0',
+          ACTIVITY_ROW_RADIUS_CLASS,
+          CHAT_MESSAGE_LOCATE_TRANSITION_CLASS,
+          located && LOCATED_STEP_CLASS,
+        )}
       >
         <AgentActionRow
           pluginUi={pluginUi}
@@ -222,8 +254,14 @@ function ToolActivityRow({ activity, node, pluginUi, located = false }: {
   );
 }
 
-function ThinkingActivityRow({ activity, node, located = false }: {
-  activity: ProjectedThinkingActivity; node?: WorkTimelineNode; located?: boolean;
+function ThinkingActivityRow({
+  activity,
+  node,
+  located = false,
+}: {
+  activity: ProjectedThinkingActivity;
+  node?: WorkTimelineNode;
+  located?: boolean;
 }) {
   const rawContent = activity.rawContent;
   const hasExplicitLineBreak = /[\r\n]/.test(rawContent);
@@ -288,10 +326,12 @@ function ThinkingActivityRow({ activity, node, located = false }: {
           </span>
           {node?.live && (
             <WorkStepSheen>
-              <span className={cn(
-                'work-step-label min-w-0 text-14 italic',
-                expanded ? 'whitespace-pre-wrap break-words' : 'truncate',
-              )}>
+              <span
+                className={cn(
+                  'work-step-label min-w-0 text-14 italic',
+                  expanded ? 'whitespace-pre-wrap break-words' : 'truncate',
+                )}
+              >
                 <ThinkingSheenText content={expanded ? rawContent : activity.content} />
               </span>
             </WorkStepSheen>
@@ -404,8 +444,14 @@ function ThinkingLineRow({
 
 /** 展开动作段里的 thinking:与 live preview 共用 ThinkingActivityRow,
  *  保证节点与展开箭头布局一致;redacted 仍走 ThinkingCard。 */
-function ExpandedThinkingRow({ message, node, located }: {
-  message: ChatMessage; node?: WorkTimelineNode; located?: boolean;
+function ExpandedThinkingRow({
+  message,
+  node,
+  located,
+}: {
+  message: ChatMessage;
+  node?: WorkTimelineNode;
+  located?: boolean;
 }) {
   const activity = thinkingActivityForMessage(message);
   if (!activity) {
@@ -445,15 +491,25 @@ function ExpandedWorkGroupChild({
     return (
       <>
         {toolActivities?.map((activity) => (
-          <ToolActivityRow key={activity.key} activity={activity} node={timeline?.get(activity.key)} pluginUi={pluginUi}
-            located={!!highlightClientId && activity.message.clientId === highlightClientId} />
+          <ToolActivityRow
+            key={activity.key}
+            activity={activity}
+            node={timeline?.get(activity.key)}
+            pluginUi={pluginUi}
+            located={!!highlightClientId && activity.message.clientId === highlightClientId}
+          />
         ))}
       </>
     );
   }
   if (child.kind === 'thinking') {
-    return <ExpandedThinkingRow message={child.message} node={timeline?.get(child.message.clientId)}
-      located={!!highlightClientId && child.message.clientId === highlightClientId} />;
+    return (
+      <ExpandedThinkingRow
+        message={child.message}
+        node={timeline?.get(child.message.clientId)}
+        located={!!highlightClientId && child.message.clientId === highlightClientId}
+      />
+    );
   }
   if (child.kind === 'group') {
     return (
@@ -476,13 +532,36 @@ function ExpandedWorkGroupChild({
 }
 
 export function WorkGroupBlock(props: WorkGroupBlockProps) {
-  return props.journal ? <TeammateProcessBlock {...props} /> : <ActivityWorkGroupBlock {...props} />;
+  const ancestors = useContext(WorkGroupPreviewAncestors);
+  const scopeIds = useMemo(() => [...ancestors, props.blockId], [ancestors, props.blockId]);
+  return (
+    <WorkGroupPreviewAncestors.Provider value={scopeIds}>
+      {props.journal ? (
+        <WorkGroupPreviewScope.Provider value={props.blockId}>
+          <TeammateProcessBlock {...props} />
+        </WorkGroupPreviewScope.Provider>
+      ) : (
+        <ActivityWorkGroupBlock {...props} />
+      )}
+    </WorkGroupPreviewAncestors.Provider>
+  );
 }
 
 const InspectTeammateProcess = createContext<(() => void) | null>(null);
 
 /** One turn contains ordered work segments separated by unchanged public prose. */
-function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journalTitle, deferred, durationMs, startedAtMs, pluginUi, autoExpand = true, expandable = true }: WorkGroupBlockProps) {
+function TeammateProcessBlock({
+  blockId,
+  childItems,
+  isStreaming = false,
+  journalTitle,
+  deferred,
+  durationMs,
+  startedAtMs,
+  pluginUi,
+  autoExpand = true,
+  expandable = true,
+}: WorkGroupBlockProps) {
   const { t } = useTranslation();
   const memory = useExpandedBlockMemory(blockId);
   const manual = useExpandedBlockMemory(`${blockId}:manual`);
@@ -491,65 +570,130 @@ function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journa
     const leaves: WorkGroupChild[] = [];
     const loaders: NonNullable<WorkGroupBlockProps['deferred']>[] = [];
     if (deferred) loaders.push(deferred);
-    const walk = (children: WorkGroupChild[]) => children.forEach(child => {
-      if (child.kind === 'group') {
-        if (child.deferred) loaders.push(child.deferred);
-        walk(child.childItems);
-      } else leaves.push(child);
-    });
+    const walk = (children: WorkGroupChild[]) =>
+      children.forEach((child) => {
+        if (child.kind === 'group') {
+          if (child.deferred) loaders.push(child.deferred);
+          walk(child.childItems);
+        } else leaves.push(child);
+      });
     walk(childItems);
     return { leaves, loaders };
   }, [childItems, deferred]);
   const loadersRef = useRef(flattened.loaders);
   loadersRef.current = flattened.loaders;
-  const loaderKey = flattened.loaders.map(loader => `${loader.owner}:${loader.key}`).join('|');
+  const loaderKey = flattened.loaders.map((loader) => `${loader.owner}:${loader.key}`).join('|');
   useLayoutEffect(() => {
     const loaders = loadersRef.current;
-    const releases = loaders.map(loader => {
+    const releases = loaders.map((loader) => {
       if (loader.setVisible) return loader.setVisible(expanded, false);
       if (expanded && !loader.expanded) loader.toggle();
       return undefined;
     });
-    return () => releases.forEach(release => release?.());
+    return () => releases.forEach((release) => release?.());
   }, [loaderKey, expanded]);
-  const segments = useMemo(() => segmentTeammateWork(flattened.leaves, child => child.kind === 'tools' || child.kind === 'thinking'), [flattened.leaves]);
+  const segments = useMemo(
+    () =>
+      segmentTeammateWork(
+        flattened.leaves,
+        (child) => child.kind === 'tools' || child.kind === 'thinking',
+      ),
+    [flattened.leaves],
+  );
   // Detail reads also refresh while work is running. Keep their feedback in the
   // existing heading slot so each read cannot add/remove a row and shift the chat.
-  const loadingDetails = flattened.loaders.some(loader => loader.loading);
-  const inspect = () => { memory.setExpanded(true); manual.setExpanded(true); };
-  const elapsed = <TeammateElapsedTitle running={isStreaming} durationMs={durationMs} startedAtMs={startedAtMs} />;
-  const title = typeof journalTitle === 'function' ? journalTitle(elapsed) : journalTitle || elapsed;
-  if (!expandable) return <div className="min-w-0" data-teammate-process="" data-expandable="false">
-    <div className="flex min-h-8 w-fit max-w-full items-center gap-2 py-1 text-left text-14 text-[var(--text-secondary)]">
-      <span className="inline-flex w-4 shrink-0 items-center justify-center" aria-hidden>{isStreaming ? <Spinner size={14} /> : <Layers size={14} />}</span>
-      <span className="min-w-0 break-words">{title}</span>
-    </div>
-  </div>;
-  return <div className="min-w-0" data-teammate-process="">
-    <button type="button" data-scroll-disclosure-header="" aria-expanded={expanded}
-      onClick={() => { memory.setExpanded(!expanded); manual.setExpanded(true); }}
-      className="flex min-h-8 w-fit max-w-full items-center gap-2 rounded-none py-1 text-left text-14 text-[var(--text-secondary)] focus-ring">
-      <span className="inline-flex w-4 shrink-0 items-center justify-center" aria-hidden>{isStreaming || loadingDetails ? <Spinner size={14} /> : <Layers size={14} />}</span>
-      <span className="min-w-0 break-words">{title}</span>
-      <ChevronRight size={14} className={cn(CHAT_CHEVRON_TRANSITION_CLASS, 'shrink-0', expanded && 'rotate-90')} />
-    </button>
-    <Collapse open={expanded}>
-      <div className="relative ml-2 mb-2 mt-1 min-w-0 pl-4 py-0.5">
-        <span aria-hidden data-process-guide="" className="pointer-events-none absolute -left-[0.5px] top-0.5 bottom-0.5 w-px bg-[var(--agent-actions-rail)]" />
-        <InspectTeammateProcess.Provider value={inspect}><div className="flex min-w-0 flex-col gap-3 text-[var(--text-primary)]">
-          {segments.map((segment, index) => segment.kind === 'content'
-            ? <Fragment key={segment.key}>{segment.item.kind === 'rendered' && segment.item.renderNode()}</Fragment>
-            : <TeammateWorkSegment key={segment.key} blockId={`${blockId}:${segment.key}`} childItems={segment.items}
-                pluginUi={pluginUi}
-                active={isStreaming && index === segments.length - 1} onInspect={inspect} />)}
-          {flattened.loaders.filter(loader => loader.failed).map(loader => <Button key={loader.key} variant="secondary" onClick={loader.retry}>{t('chat.errorBanner.retry')}</Button>)}
-        </div></InspectTeammateProcess.Provider>
+  const loadingDetails = flattened.loaders.some((loader) => loader.loading);
+  const inspect = () => {
+    memory.setExpanded(true);
+    manual.setExpanded(true);
+  };
+  const elapsed = (
+    <TeammateElapsedTitle running={isStreaming} durationMs={durationMs} startedAtMs={startedAtMs} />
+  );
+  const title =
+    typeof journalTitle === 'function' ? journalTitle(elapsed) : journalTitle || elapsed;
+  if (!expandable)
+    return (
+      <div className="min-w-0" data-teammate-process="" data-expandable="false">
+        <div className="flex min-h-8 w-fit max-w-full items-center gap-2 py-1 text-left text-14 text-[var(--text-secondary)]">
+          <span className="inline-flex w-4 shrink-0 items-center justify-center" aria-hidden>
+            {isStreaming ? <Spinner size={14} /> : <Layers size={14} />}
+          </span>
+          <span className="min-w-0 break-words">{title}</span>
+        </div>
       </div>
-    </Collapse>
-  </div>;
+    );
+  return (
+    <div className="min-w-0" data-teammate-process="">
+      <button
+        type="button"
+        data-scroll-disclosure-header=""
+        aria-expanded={expanded}
+        onClick={() => {
+          if (expanded && focusAnnotationPreviewForHost(blockId)) return;
+          memory.setExpanded(!expanded);
+          manual.setExpanded(true);
+        }}
+        className="flex min-h-8 w-fit max-w-full items-center gap-2 rounded-none py-1 text-left text-14 text-[var(--text-secondary)] focus-ring"
+      >
+        <span className="inline-flex w-4 shrink-0 items-center justify-center" aria-hidden>
+          {isStreaming || loadingDetails ? <Spinner size={14} /> : <Layers size={14} />}
+        </span>
+        <span className="min-w-0 break-words">{title}</span>
+        <ChevronRight
+          size={14}
+          className={cn(CHAT_CHEVRON_TRANSITION_CLASS, 'shrink-0', expanded && 'rotate-90')}
+        />
+      </button>
+      <Collapse open={expanded}>
+        <div className="relative ml-2 mb-2 mt-1 min-w-0 pl-4 py-0.5">
+          <span
+            aria-hidden
+            data-process-guide=""
+            className="pointer-events-none absolute -left-[0.5px] top-0.5 bottom-0.5 w-px bg-[var(--agent-actions-rail)]"
+          />
+          <InspectTeammateProcess.Provider value={inspect}>
+            <div className="flex min-w-0 flex-col gap-3 text-[var(--text-primary)]">
+              {segments.map((segment, index) =>
+                segment.kind === 'content' ? (
+                  <Fragment key={segment.key}>
+                    {segment.item.kind === 'rendered' && segment.item.renderNode()}
+                  </Fragment>
+                ) : (
+                  <TeammateWorkSegment
+                    key={segment.key}
+                    blockId={`${blockId}:${segment.key}`}
+                    childItems={segment.items}
+                    pluginUi={pluginUi}
+                    active={isStreaming && index === segments.length - 1}
+                    onInspect={inspect}
+                  />
+                ),
+              )}
+              {flattened.loaders
+                .filter((loader) => loader.failed)
+                .map((loader) => (
+                  <Button key={loader.key} variant="secondary" onClick={loader.retry}>
+                    {t('chat.errorBanner.retry')}
+                  </Button>
+                ))}
+            </div>
+          </InspectTeammateProcess.Provider>
+        </div>
+      </Collapse>
+    </div>
+  );
 }
 
-export function TeammateElapsedTitle({ running, durationMs, startedAtMs }: { running: boolean; durationMs?: number; startedAtMs?: number }) {
+export function TeammateElapsedTitle({
+  running,
+  durationMs,
+  startedAtMs,
+}: {
+  running: boolean;
+  durationMs?: number;
+  startedAtMs?: number;
+}) {
   const { t } = useTranslation();
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -558,50 +702,129 @@ export function TeammateElapsedTitle({ running, durationMs, startedAtMs }: { run
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [running, startedAtMs]);
-  const elapsed = running && startedAtMs !== undefined ? Math.max(0, now - startedAtMs) : durationMs;
-  return <>{elapsed !== undefined && Number.isFinite(elapsed)
-    ? t(running ? 'chat.teammateProcess.elapsed' : 'chat.teammateProcess.took', { duration: formatDuration(elapsed, t) })
-    : t(running ? 'chat.teammateProcess.processing' : 'chat.teammateProcess.worked')}</>;
+  const elapsed =
+    running && startedAtMs !== undefined ? Math.max(0, now - startedAtMs) : durationMs;
+  return (
+    <>
+      {elapsed !== undefined && Number.isFinite(elapsed)
+        ? t(running ? 'chat.teammateProcess.elapsed' : 'chat.teammateProcess.took', {
+            duration: formatDuration(elapsed, t),
+          })
+        : t(running ? 'chat.teammateProcess.processing' : 'chat.teammateProcess.worked')}
+    </>
+  );
 }
 
 /** Tool-row wording in the app language, the same one the expanded step rows use. */
 function toolRowWording(t: ReturnType<typeof useTranslation>['t']): ToolRowWording {
   return {
-    verb: key => t(TOOL_ROW_VERB_I18N_KEY[key]),
-    intentVerb: action => t(INTENT_ROW_VERB_KEY[action]),
-    updateFilesLabel: count => `${t(UPDATED_VERB_I18N_KEY)} ${t(FILE_CHANGE_FILES_I18N_KEY, { count })}`,
-    collabLabel: descriptor => formatCollabRowLabel(descriptor, t),
+    verb: (key) => t(TOOL_ROW_VERB_I18N_KEY[key]),
+    intentVerb: (action) => t(INTENT_ROW_VERB_KEY[action]),
+    updateFilesLabel: (count) =>
+      `${t(UPDATED_VERB_I18N_KEY)} ${t(FILE_CHANGE_FILES_I18N_KEY, { count })}`,
+    collabLabel: (descriptor) => formatCollabRowLabel(descriptor, t),
   };
 }
 
-export function TeammateWorkSegment({ blockId, childItems, active = false, onInspect, pluginUi }: {
-  blockId: string; childItems: WorkGroupChild[]; active?: boolean; onInspect?(): void;
+export function TeammateWorkSegment({
+  blockId,
+  childItems,
+  active = false,
+  onInspect,
+  pluginUi,
+}: {
+  blockId: string;
+  childItems: WorkGroupChild[];
+  active?: boolean;
+  onInspect?(): void;
   pluginUi: WorkGroupBlockProps['pluginUi'];
 }) {
   const { t } = useTranslation();
   const memory = useExpandedBlockMemory(blockId);
   const inspectParent = useContext(InspectTeammateProcess);
-  const projection = useMemo(() => projectWorkActivities(childItems, active, true), [childItems, active]);
-  const summary = useMemo(() => ({ ...summarizeTeammateWork(projection.activities),
-    thinking: childItems.some(child => child.kind === 'thinking') }), [projection, childItems]);
+  const projection = useMemo(
+    () => projectWorkActivities(childItems, active, true),
+    [childItems, active],
+  );
+  const summary = useMemo(
+    () => ({
+      ...summarizeTeammateWork(projection.activities),
+      thinking: childItems.some((child) => child.kind === 'thinking'),
+    }),
+    [projection, childItems],
+  );
   const title = teammateWorkSummaryText(summary, active, t, toolRowWording(t));
-  const tools = childItems.filter(child => child.kind === 'tools');
-  const icon = active && (summary.running || !summary.toolCount) ? <Spinner size={14} />
-    : summary.toolCount ? <Terminal size={14} /> : <Sparkles size={14} />;
+  const tools = childItems.filter((child) => child.kind === 'tools');
+  const icon =
+    active && (summary.running || !summary.toolCount) ? (
+      <Spinner size={14} />
+    ) : summary.toolCount ? (
+      <Terminal size={14} />
+    ) : (
+      <Sparkles size={14} />
+    );
   // 折叠态单行截断后原文不可见，悬停用原生 title 提示完整摘要（同文件思考行的做法）。
   const collapsed = tools.length > 0 && !memory.expanded;
-  const content = <><span aria-hidden className="inline-flex w-4 shrink-0 items-center justify-center">{icon}</span>
-    <span className={cn('min-w-0', collapsed ? 'truncate' : 'break-words')} title={collapsed ? title : undefined}>{title}</span></>;
-  return <div className="min-w-0" data-teammate-segment="">
-    {tools.length ? <button type="button" aria-expanded={memory.expanded} data-scroll-disclosure-header=""
-      onClick={() => { memory.setExpanded(value => !value); (onInspect ?? inspectParent)?.(); }}
-      className="flex min-h-7 w-fit max-w-full items-center gap-2 rounded-none text-left text-14 text-[var(--text-secondary)] focus-ring">
-      {content}<ChevronRight size={12} className={cn(CHAT_CHEVRON_TRANSITION_CLASS, 'shrink-0', memory.expanded && 'rotate-90')} />
-    </button> : <div className="flex min-h-7 items-center gap-2 text-14 text-[var(--text-secondary)]">{content}</div>}
-    {tools.length > 0 && <Collapse open={memory.expanded}><div className="mt-1 ml-6 flex min-w-0 flex-col gap-1">
-      {tools.map(child => <ExpandedWorkGroupChild key={child.key} child={child} pluginUi={pluginUi} toolActivities={projection.toolActivitiesByChildKey.get(child.key)} />)}
-    </div></Collapse>}
-  </div>;
+  const content = (
+    <>
+      <span aria-hidden className="inline-flex w-4 shrink-0 items-center justify-center">
+        {icon}
+      </span>
+      <span
+        className={cn('min-w-0', collapsed ? 'truncate' : 'break-words')}
+        title={collapsed ? title : undefined}
+      >
+        {title}
+      </span>
+    </>
+  );
+  return (
+    <div className="min-w-0" data-teammate-segment="" data-work-group-segment-host={blockId}>
+      {tools.length ? (
+        <button
+          type="button"
+          aria-expanded={memory.expanded}
+          data-scroll-disclosure-header=""
+          onClick={() => {
+            if (memory.expanded && focusAnnotationPreviewForHost(blockId)) return;
+            memory.setExpanded((value) => !value);
+            (onInspect ?? inspectParent)?.();
+          }}
+          className="flex min-h-7 w-fit max-w-full items-center gap-2 rounded-none text-left text-14 text-[var(--text-secondary)] focus-ring"
+        >
+          {content}
+          <ChevronRight
+            size={12}
+            className={cn(
+              CHAT_CHEVRON_TRANSITION_CLASS,
+              'shrink-0',
+              memory.expanded && 'rotate-90',
+            )}
+          />
+        </button>
+      ) : (
+        <div className="flex min-h-7 items-center gap-2 text-14 text-[var(--text-secondary)]">
+          {content}
+        </div>
+      )}
+      {tools.length > 0 && (
+        <Collapse open={memory.expanded}>
+          <PreviewHostScope.Provider value={blockId}>
+            <div className="mt-1 ml-6 flex min-w-0 flex-col gap-1">
+              {tools.map((child) => (
+                <ExpandedWorkGroupChild
+                  key={child.key}
+                  child={child}
+                  pluginUi={pluginUi}
+                  toolActivities={projection.toolActivitiesByChildKey.get(child.key)}
+                />
+              ))}
+            </div>
+          </PreviewHostScope.Provider>
+        </Collapse>
+      )}
+    </div>
+  );
 }
 
 /** Keep the elapsed clock independent of the tool rows, including an expanded long run. */
@@ -612,9 +835,11 @@ function WorkGroupElapsed({ startedAtMs }: { startedAtMs: number }) {
     const id = window.setInterval(() => setNow(Date.now()), 500);
     return () => window.clearInterval(id);
   }, []);
-  return <span className="shrink-0 text-12 tabular-nums text-[var(--msg-tool-card-chevron)]">
-    {formatDuration(Math.max(0, now - startedAtMs), t)}
-  </span>;
+  return (
+    <span className="shrink-0 text-12 tabular-nums text-[var(--msg-tool-card-chevron)]">
+      {formatDuration(Math.max(0, now - startedAtMs), t)}
+    </span>
+  );
 }
 
 /** One cluster of the rhythm bar: a phase of the turn, that is an activity group and the narration before it. */
@@ -637,7 +862,9 @@ const summaryBySteps = new WeakMap<readonly unknown[], WorkPhaseSummary>();
 function groupSummary(child: Extract<WorkGroupChild, { kind: 'group' }>): WorkPhaseSummary {
   // A remote running group may carry only the Host's latest lines before its details load.
   const lines = child.isStreaming ? child.deferred?.lines : undefined;
-  const steps = lines?.length ? lines : projectWorkActivities(child.childItems, child.isStreaming).activities;
+  const steps = lines?.length
+    ? lines
+    : projectWorkActivities(child.childItems, child.isStreaming).activities;
   let summary = summaryBySteps.get(steps);
   if (!summary) {
     summary = summarizeWorkPhase(steps);
@@ -670,11 +897,19 @@ function rhythmPhases(childItems: WorkGroupChild[]): RhythmPhase[] {
 }
 
 function samePhases(a: readonly RhythmPhase[], b: readonly RhythmPhase[]): boolean {
-  return a.length === b.length && a.every((phase, index) => {
-    const other = b[index];
-    return phase.key === other.key && phase.summary === other.summary && phase.title === other.title
-      && phase.running === other.running && phase.durationMs === other.durationMs;
-  });
+  return (
+    a.length === b.length &&
+    a.every((phase, index) => {
+      const other = b[index];
+      return (
+        phase.key === other.key &&
+        phase.summary === other.summary &&
+        phase.title === other.title &&
+        phase.running === other.running &&
+        phase.durationMs === other.durationMs
+      );
+    })
+  );
 }
 
 /** The fold's phases, with a stable identity until something the strip or its cards show changes:
@@ -700,12 +935,25 @@ const BEAT_KINDS: ReadonlyArray<{ level: WorkBeatLevel; label: string }> = [
 type RhythmBrush = WorkBeatLevel | 'error';
 
 /** A legend entry: the tick as the strip draws it, its name and how many steps it stands for. */
-function RhythmCount({ level, error = false, label, count }: {
-  level: WorkBeatLevel; error?: boolean; label: string; count: number;
+function RhythmCount({
+  level,
+  error = false,
+  label,
+  count,
+}: {
+  level: WorkBeatLevel;
+  error?: boolean;
+  label: string;
+  count: number;
 }) {
   return (
     <>
-      <i className="work-rhythm-beat" data-level={level} data-error={error || undefined} aria-hidden="true" />
+      <i
+        className="work-rhythm-beat"
+        data-level={level}
+        data-error={error || undefined}
+        aria-hidden="true"
+      />
       <span>{label}</span>
       <span className="tabular-nums">{count}</span>
     </>
@@ -722,7 +970,13 @@ const CARD_LINE_COLUMNS = 84;
  * the phase, its steps by kind (the same ticks as the strip, so the card doubles as a legend), the
  * files it changed, the step that failed, and what a click does.
  */
-function WorkPhaseCard({ summary, title, position, running = false, durationMs }: {
+function WorkPhaseCard({
+  summary,
+  title,
+  position,
+  running = false,
+  durationMs,
+}: {
   summary: WorkPhaseSummary;
   title?: string;
   /** “Phase 2 of 5”; absent when the strip is one run without phase boundaries. */
@@ -733,29 +987,42 @@ function WorkPhaseCard({ summary, title, position, running = false, durationMs }
   const { t } = useTranslation();
   // A phase without narration is titled by its first thought, cut to the same length.
   const heading = title || (summary.firstThought ? narrationHeadline(summary.firstThought) : '');
-  const failed = summary.firstFailure ? formatToolRowText(summary.firstFailure.descriptor, toolRowWording(t)) : null;
+  const failed = summary.firstFailure
+    ? formatToolRowText(summary.firstFailure.descriptor, toolRowWording(t))
+    : null;
   // A command is named by what it ran; a long one is cut so the card stays a card.
   const failedStep = failed
     ? clipToColumns(
-      [failed.label, summary.firstFailure?.descriptor.kind === 'command' ? failed.detail : undefined].filter(Boolean).join(' · '),
-      CARD_LINE_COLUMNS,
-    )
+        [
+          failed.label,
+          summary.firstFailure?.descriptor.kind === 'command' ? failed.detail : undefined,
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        CARD_LINE_COLUMNS,
+      )
     : '';
   const separator = t('chat.teammateProcess.separator');
   const files = summary.editedFiles;
   const nameCounts = new Map<string, number>();
   for (const { fileName } of files) nameCounts.set(fileName, (nameCounts.get(fileName) ?? 0) + 1);
-  const fileLabels = files.slice(0, CARD_FILE_NAMES).map(({ path, fileName }) =>
-    (nameCounts.get(fileName) ?? 0) > 1 ? path || fileName : fileName,
-  ).join(separator);
-  const edited = files.length > CARD_FILE_NAMES
-    ? t('chat.workGroup.rhythm.editedMore', { files: fileLabels, count: files.length })
-    : files.length > 0
-      ? t('chat.workGroup.rhythm.edited', { files: fileLabels })
-      : '';
+  const fileLabels = files
+    .slice(0, CARD_FILE_NAMES)
+    .map(({ path, fileName }) =>
+      (nameCounts.get(fileName) ?? 0) > 1 ? path || fileName : fileName,
+    )
+    .join(separator);
+  const edited =
+    files.length > CARD_FILE_NAMES
+      ? t('chat.workGroup.rhythm.editedMore', { files: fileLabels, count: files.length })
+      : files.length > 0
+        ? t('chat.workGroup.rhythm.edited', { files: fileLabels })
+        : '';
   const state = running
     ? t('chat.workGroup.rhythm.running')
-    : durationMs !== undefined ? formatDuration(durationMs, t) : '';
+    : durationMs !== undefined
+      ? formatDuration(durationMs, t)
+      : '';
   const foot = [position, position ? state : ''].filter(Boolean).join(' · ');
   const hint = failed
     ? t('chat.workGroup.rhythm.openFailure')
@@ -766,7 +1033,11 @@ function WorkPhaseCard({ summary, title, position, running = false, durationMs }
       <div className="work-rhythm-card-counts">
         {BEAT_KINDS.filter((kind) => summary.counts[kind.level] > 0).map((kind) => (
           <span key={kind.level} className="work-rhythm-count">
-            <RhythmCount level={kind.level} label={t(kind.label)} count={summary.counts[kind.level]} />
+            <RhythmCount
+              level={kind.level}
+              label={t(kind.label)}
+              count={summary.counts[kind.level]}
+            />
           </span>
         ))}
       </div>
@@ -774,7 +1045,9 @@ function WorkPhaseCard({ summary, title, position, running = false, durationMs }
       {failedStep && (
         <div className="work-rhythm-card-line work-rhythm-count">
           <i className="work-rhythm-beat" data-level="3" data-error="true" aria-hidden="true" />
-          <span className="min-w-0">{t('chat.workGroup.rhythm.failedStep', { step: failedStep })}</span>
+          <span className="min-w-0">
+            {t('chat.workGroup.rhythm.failedStep', { step: failedStep })}
+          </span>
         </div>
       )}
       {(foot || hint) && (
@@ -795,7 +1068,11 @@ const RHYTHM_CARD_DELAY_MS = 200;
  * acting, editing), failed steps in the error color. A cluster is one phase of the turn: pointing
  * at it shows its card, clicking opens the fold on it. One tab stop; arrow keys move between phases.
  */
-const WorkRhythmBar = memo(function WorkRhythmBar({ phases, brush, onOpenPhase }: {
+const WorkRhythmBar = memo(function WorkRhythmBar({
+  phases,
+  brush,
+  onOpenPhase,
+}: {
   phases: RhythmPhase[];
   brush?: RhythmBrush;
   /** `null`: the strip is one run without phase boundaries (more phases than ticks). */
@@ -806,21 +1083,36 @@ const WorkRhythmBar = memo(function WorkRhythmBar({ phases, brush, onOpenPhase }
     const clusters = buildWorkRhythm(phases.map((phase) => phase.summary.beats));
     return {
       clusters,
-      whole: clusters.length === phases.length ? null : mergeWorkPhaseSummaries(phases.map((phase) => phase.summary)),
+      whole:
+        clusters.length === phases.length
+          ? null
+          : mergeWorkPhaseSummaries(phases.map((phase) => phase.summary)),
     };
   }, [phases]);
   if (layout.clusters.reduce((sum, cluster) => sum + cluster.length, 0) < 2) return null;
   const onKeyDown = (event: KeyboardEvent<HTMLSpanElement>) => {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-    const clusters = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('.work-rhythm-cluster')];
-    const next = clusters[clusters.indexOf(event.target as HTMLButtonElement) + (event.key === 'ArrowRight' ? 1 : -1)];
+    const clusters = [
+      ...event.currentTarget.querySelectorAll<HTMLButtonElement>('.work-rhythm-cluster'),
+    ];
+    const next =
+      clusters[
+        clusters.indexOf(event.target as HTMLButtonElement) + (event.key === 'ArrowRight' ? 1 : -1)
+      ];
     if (!next) return;
     event.preventDefault();
     next.focus();
   };
   const label = t('chat.workGroup.rhythm.label');
   return (
-    <span className="work-rhythm" role="group" aria-label={label} data-work-rhythm="" data-brush={brush} onKeyDown={onKeyDown}>
+    <span
+      className="work-rhythm"
+      role="group"
+      aria-label={label}
+      data-work-rhythm=""
+      data-brush={brush}
+      onKeyDown={onKeyDown}
+    >
       {layout.clusters.map((cluster, index) => {
         const phase = layout.whole ? null : phases[index];
         const position = phase
@@ -831,7 +1123,7 @@ const WorkRhythmBar = memo(function WorkRhythmBar({ phases, brush, onOpenPhase }
             key={phase?.key ?? 'whole'}
             delay={RHYTHM_CARD_DELAY_MS}
             contentClassName="work-rhythm-card"
-            text={(
+            text={
               <WorkPhaseCard
                 summary={phase?.summary ?? layout.whole!}
                 title={phase?.title}
@@ -839,7 +1131,7 @@ const WorkRhythmBar = memo(function WorkRhythmBar({ phases, brush, onOpenPhase }
                 running={phase?.running}
                 durationMs={phase?.durationMs}
               />
-            )}
+            }
           >
             <button
               type="button"
@@ -850,7 +1142,12 @@ const WorkRhythmBar = memo(function WorkRhythmBar({ phases, brush, onOpenPhase }
               onClick={() => onOpenPhase(phase)}
             >
               {cluster.map((beat, beatIndex) => (
-                <i key={beatIndex} className="work-rhythm-beat" data-level={beat.level} data-error={beat.error || undefined} />
+                <i
+                  key={beatIndex}
+                  className="work-rhythm-beat"
+                  data-level={beat.level}
+                  data-error={beat.error || undefined}
+                />
               ))}
             </button>
           </Tip>
@@ -865,7 +1162,11 @@ const WorkRhythmBar = memo(function WorkRhythmBar({ phases, brush, onOpenPhase }
  * reads as the strip's legend. Pointing at an entry lights the matching ticks in the strip; the
  * failed entry opens the first step that failed.
  */
-function WorkOverviewLine({ total, onBrush, onOpenFailure }: {
+function WorkOverviewLine({
+  total,
+  onBrush,
+  onOpenFailure,
+}: {
   total: WorkPhaseSummary;
   onBrush: (brush: RhythmBrush | undefined) => void;
   onOpenFailure: () => void;
@@ -897,7 +1198,12 @@ function WorkOverviewLine({ total, onBrush, onOpenFailure }: {
             onBlur={() => onBrush(undefined)}
             onClick={onOpenFailure}
           >
-            <RhythmCount level={3} error label={t('chat.workGroup.rhythm.kind.failed')} count={total.failedCount} />
+            <RhythmCount
+              level={3}
+              error
+              label={t('chat.workGroup.rhythm.kind.failed')}
+              count={total.failedCount}
+            />
           </button>
         </Tip>
       )}
@@ -928,7 +1234,11 @@ function ActivityWorkGroupBlock({
   const [phaseReveal, setPhaseReveal] = useState<{ key: string; requestKey: string }>();
   // Two sources ask this block to open in the same render as their jump, each once per key:
   // the chat's locator (`expandRequestKey`) and this fold's own rhythm bar (`phaseReveal`).
-  const [appliedReveal, setAppliedReveal] = useState<{ requestKey?: string; phaseKey?: string; collapseKey?: string }>({});
+  const [appliedReveal, setAppliedReveal] = useState<{
+    requestKey?: string;
+    phaseKey?: string;
+    collapseKey?: string;
+  }>({});
   const pendingRevealKey =
     expandRequestKey !== undefined && appliedReveal.requestKey !== expandRequestKey
       ? expandRequestKey
@@ -951,9 +1261,8 @@ function ActivityWorkGroupBlock({
   const liveHeadless = onExpandSummary !== undefined && isStreaming && !compact;
   const expanded = liveHeadless
     ? false
-    : reveal || (deferred?.setVisible
-      ? rememberedExpanded
-      : (deferred?.expanded ?? rememberedExpanded));
+    : reveal ||
+      (deferred?.setVisible ? rememberedExpanded : (deferred?.expanded ?? rememberedExpanded));
   const deferredRef = useRef(deferred);
   deferredRef.current = deferred;
   // A Host that projects running lines makes the folded preview need no detail read.
@@ -972,13 +1281,13 @@ function ActivityWorkGroupBlock({
   );
   // 多取一条即可判断展开是否能露出更多活动;显示最近 3 条,更早仍在跑的慢调用占第一行。
   const liveActivityPreview = useMemo(
-    () =>
-      !compact && isStreaming && !lineMode
-        ? projectLiveWorkPreview(childItems, true)
-        : null,
+    () => (!compact && isStreaming && !lineMode ? projectLiveWorkPreview(childItems, true) : null),
     [childItems, isStreaming, compact, lineMode],
   );
-  const liveActivities = useMemo(() => liveActivityPreview?.activities ?? [], [liveActivityPreview]);
+  const liveActivities = useMemo(
+    () => liveActivityPreview?.activities ?? [],
+    [liveActivityPreview],
+  );
   // preview 只投影 tools / thinking；嵌套组、rendered 文字和 redacted thinking
   // 只在展开态可见，存在它们时展开仍有意义。
   const hasBeyondPreviewChild = useMemo(
@@ -1004,8 +1313,10 @@ function ActivityWorkGroupBlock({
   // The body opens right away (spinner only), so the handoff swaps rows inside an open Collapse.
   const holdLines = effectiveExpanded && deferred?.awaitingDetails === true && !!workLines?.length;
   const isLivePreviewVisible =
-    !compact && isStreaming && (!effectiveExpanded || holdLines)
-    && (workLines ? workLines.length > 0 : liveActivities.length > 0);
+    !compact &&
+    isStreaming &&
+    (!effectiveExpanded || holdLines) &&
+    (workLines ? workLines.length > 0 : liveActivities.length > 0);
   // 完成态只计算一次完整摘要；运行态保持折叠时走上面的反向 latest-N
   // 热路径，用户主动展开后才投影全部历史。
   const activityProjection = useMemo(
@@ -1016,25 +1327,41 @@ function ActivityWorkGroupBlock({
     [childItems, effectiveExpanded, isStreaming, compact],
   );
 
-  const visibleSteps = isLivePreviewVisible ? workLines ?? liveActivities
-    : effectiveExpanded ? activityProjection?.activities : undefined;
-  const timeline = useMemo(() => projectWorkTimeline(visibleSteps ?? [], isStreaming), [visibleSteps, isStreaming]);
+  const visibleSteps = isLivePreviewVisible
+    ? (workLines ?? liveActivities)
+    : effectiveExpanded
+      ? activityProjection?.activities
+      : undefined;
+  const timeline = useMemo(
+    () => projectWorkTimeline(visibleSteps ?? [], isStreaming),
+    [visibleSteps, isStreaming],
+  );
   // Summary rows: the rhythm of the turn's phases, and the children an unanswered turn keeps open.
   const phases = useRhythmPhases(childItems, summary && !compact);
   const [brush, setBrush] = useState<RhythmBrush>();
   const tailCount = summary ? Math.max(0, Math.min(openTail, childItems.length)) : 0;
-  const foldedChildren = tailCount > 0 ? childItems.slice(0, childItems.length - tailCount) : childItems;
+  const foldedChildren =
+    tailCount > 0 ? childItems.slice(0, childItems.length - tailCount) : childItems;
   const tailChildren = tailCount > 0 ? childItems.slice(childItems.length - tailCount) : [];
 
   // 外层完成态组展开成文字 + 内层动作组;内层动作组与运行态组复用本组件,
   // 展开后直接渲染 thinking /工具行,不再多套一层子卡摘要。
+  // Toggling a running summary swaps its tail between the provider-wrapped child
+  // and `liveHeadless`; that remount must not discard a retained tail preview.
+  const tailModeChangesOnToggle = tailChildren.length > 0 && isStreaming && !compact;
   const onToggle = useCallback(() => {
+    const willUnmountLivePreview = !effectiveExpanded && isLivePreviewVisible;
+    if (tailModeChangesOnToggle && focusPersistentAnnotationPreviewForHost(blockId)) return;
+    if (
+      (effectiveExpanded || willUnmountLivePreview) &&
+      focusAnnotationPreviewForHost(blockId)
+    ) return;
     if (deferred && !deferred.setVisible) {
       deferred.toggle();
       return;
     }
     setExpanded((v) => !v);
-  }, [deferred, setExpanded]);
+  }, [blockId, deferred, effectiveExpanded, isLivePreviewVisible, setExpanded, tailModeChangesOnToggle]);
   const onActivatePreview = useCallback(() => {
     if (!liveHeadless) {
       onToggle();
@@ -1050,17 +1377,21 @@ function ActivityWorkGroupBlock({
 
   // Rhythm bar click: open the fold and this phase's group, then land on the step that failed, or
   // on the phase's first step. The chat's own locator does the scrolling and the tint.
-  const onOpenPhase = useCallback((phase: RhythmPhase | null) => {
-    const target = phase ?? phases.find((candidate) => candidate.summary.firstFailure) ?? phases[0];
-    if (!target) return;
-    if (deferred && !deferred.setVisible && !deferred.expanded) deferred.toggle();
-    setPhaseReveal((current) => ({
-      key: target.key,
-      requestKey: `${target.key}:${Number(current?.requestKey.split(':').at(-1) ?? 0) + 1}`,
-    }));
-    const stepId = target.summary.firstFailure?.stepId ?? target.summary.firstStepId;
-    if (stepId) onJumpToMessage?.(stepId);
-  }, [deferred, onJumpToMessage, phases]);
+  const onOpenPhase = useCallback(
+    (phase: RhythmPhase | null) => {
+      const target =
+        phase ?? phases.find((candidate) => candidate.summary.firstFailure) ?? phases[0];
+      if (!target) return;
+      if (deferred && !deferred.setVisible && !deferred.expanded) deferred.toggle();
+      setPhaseReveal((current) => ({
+        key: target.key,
+        requestKey: `${target.key}:${Number(current?.requestKey.split(':').at(-1) ?? 0) + 1}`,
+      }));
+      const stepId = target.summary.firstFailure?.stepId ?? target.summary.firstStepId;
+      if (stepId) onJumpToMessage?.(stepId);
+    },
+    [deferred, onJumpToMessage, phases],
+  );
   const onOpenFailure = useCallback(() => onOpenPhase(null), [onOpenPhase]);
   // Shown with the strip it explains: a single step has no rhythm to read.
   const overview = useMemo(() => {
@@ -1079,18 +1410,38 @@ function ActivityWorkGroupBlock({
       {workLines
         ? workLines.map((line) =>
             line.kind === 'tool' ? (
-              <ToolLineRow key={line.key} line={line} node={timeline.get(line.key)} onActivate={onActivatePreview} pluginUi={pluginUi} />
+              <ToolLineRow
+                key={line.key}
+                line={line}
+                node={timeline.get(line.key)}
+                onActivate={onActivatePreview}
+                pluginUi={pluginUi}
+              />
             ) : (
-              <ThinkingLineRow key={line.key} line={line} node={timeline.get(line.key)} onActivate={onActivatePreview} />
+              <ThinkingLineRow
+                key={line.key}
+                line={line}
+                node={timeline.get(line.key)}
+                onActivate={onActivatePreview}
+              />
             ),
           )
         : liveActivities.map((activity) =>
             activity.kind === 'tool' ? (
-              <ToolActivityRow key={activity.key} activity={activity} node={timeline.get(activity.key)} pluginUi={pluginUi}
-                located={!!highlightClientId && activity.message.clientId === highlightClientId} />
+              <ToolActivityRow
+                key={activity.key}
+                activity={activity}
+                node={timeline.get(activity.key)}
+                pluginUi={pluginUi}
+                located={!!highlightClientId && activity.message.clientId === highlightClientId}
+              />
             ) : (
-              <ThinkingActivityRow key={activity.key} activity={activity} node={timeline.get(activity.key)}
-                located={!!highlightClientId && activity.key === highlightClientId} />
+              <ThinkingActivityRow
+                key={activity.key}
+                activity={activity}
+                node={timeline.get(activity.key)}
+                located={!!highlightClientId && activity.key === highlightClientId}
+              />
             ),
           )}
     </div>
@@ -1152,7 +1503,9 @@ function ActivityWorkGroupBlock({
       className={cn(
         hasRhythm
           ? 'flex min-w-0 items-center gap-1.5 py-0.5 after:absolute after:inset-0'
-          : fitHeader ? 'flex w-fit max-w-full items-center gap-1.5 py-0.5' : 'flex w-full items-center gap-1.5 py-0.5',
+          : fitHeader
+            ? 'flex w-fit max-w-full items-center gap-1.5 py-0.5'
+            : 'flex w-full items-center gap-1.5 py-0.5',
         'select-none',
         compact && 'min-h-8 rounded-full px-2 focus-ring hover:bg-[var(--surface-hover)]',
         'text-left',
@@ -1161,8 +1514,15 @@ function ActivityWorkGroupBlock({
       )}
       aria-expanded={canToggle ? effectiveExpanded || isLivePreviewVisible : undefined}
     >
-      <span key={blockId} className="work-group-glyph" data-running={isStreaming || undefined} aria-hidden="true">
-        <span className="work-group-orbit"><span className="work-group-ring" /></span>
+      <span
+        key={blockId}
+        className="work-group-glyph"
+        data-running={isStreaming || undefined}
+        aria-hidden="true"
+      >
+        <span className="work-group-orbit">
+          <span className="work-group-ring" />
+        </span>
       </span>
       <span className="work-group-title min-w-0 truncate text-14 text-[var(--msg-tool-card-chevron)]">
         {summaryText}
@@ -1184,74 +1544,97 @@ function ActivityWorkGroupBlock({
   );
 
   return (
-    <div className="work-group flex w-full min-w-0 justify-start" data-work-summary={summary || undefined}>
-      <div className="w-full min-w-0">
-        {hasRhythm ? (
-          <div className={cn('relative flex min-w-0 items-center', fitHeader ? 'w-fit max-w-full' : 'w-full')}>
-            {header}
-            <WorkRhythmBar phases={phases} brush={brush} onOpenPhase={onOpenPhase} />
-          </div>
-        ) : header}
+    <WorkGroupPreviewScope.Provider value={blockId}>
+      <div
+        className="work-group flex w-full min-w-0 justify-start"
+        data-work-summary={summary || undefined}
+      >
+        <div className="w-full min-w-0">
+          {hasRhythm ? (
+            <div
+              className={cn(
+                'relative flex min-w-0 items-center',
+                fitHeader ? 'w-fit max-w-full' : 'w-full',
+              )}
+            >
+              {header}
+              <WorkRhythmBar phases={phases} brush={brush} onOpenPhase={onOpenPhase} />
+            </div>
+          ) : (
+            header
+          )}
 
-        {livePreview}
+          {livePreview}
 
-        <Collapse key={collapseKey} open={effectiveExpanded}>
-          <div
-            className={cn(
-              'mt-1 flex min-w-0 flex-col',
-              compact && 'ml-2',
-              !timeline.size && 'gap-2 border-l border-[var(--agent-actions-rail)] py-0.5 pl-3',
-            )}
-          >
-            {overview && !holdLines && (
-              <WorkOverviewLine total={overview} onBrush={setBrush} onOpenFailure={onOpenFailure} />
-            )}
-            {effectiveExpanded && !holdLines &&
-              foldedChildren.map((child) => (
-                <Fragment key={child.key}>
-                  <ExpandedWorkGroupChild
-                    pluginUi={pluginUi}
-                    child={child}
-                    compact={compact}
-                    timeline={timeline}
-                    expandRequestKey={child.key === phaseReveal?.key ? phaseReveal.requestKey : undefined}
-                    highlightClientId={highlightClientId}
-                    toolActivities={
-                      child.kind === 'tools'
-                        ? activityProjection?.toolActivitiesByChildKey.get(child.key)
-                        : undefined
-                    }
-                  />
-                </Fragment>
-              ))}
-            {deferred?.loading && <Spinner size={14} />}
-            {deferred?.failed && (
-              <Button variant="secondary" disabled={deferred.loading} onClick={deferred.retry}>
-                {t('chat.errorBanner.retry')}
-              </Button>
-            )}
-          </div>
-        </Collapse>
-
-        {tailChildren.length > 0 && (
-          // The phase the turn is on (or stopped on) stays out of the fold, at the stream's own
-          // indentation, so a phase change never remounts it inside a collapsing container.
-          <div className="mt-2 flex min-w-0 flex-col gap-2" data-work-fold-tail="">
-            {tailChildren.map((child) => (
-              <Fragment key={child.key}>
-                <ExpandedWorkGroupChild
-                  pluginUi={pluginUi}
-                  child={child}
-                  compact={compact}
-                  onExpandSummary={isStreaming && !effectiveExpanded ? onToggle : undefined}
-                  expandRequestKey={child.key === phaseReveal?.key ? phaseReveal.requestKey : undefined}
-                  highlightClientId={highlightClientId}
+          <Collapse key={collapseKey} open={effectiveExpanded}>
+            <div
+              className={cn(
+                'mt-1 flex min-w-0 flex-col',
+                compact && 'ml-2',
+                !timeline.size && 'gap-2 border-l border-[var(--agent-actions-rail)] py-0.5 pl-3',
+              )}
+            >
+              {overview && !holdLines && (
+                <WorkOverviewLine
+                  total={overview}
+                  onBrush={setBrush}
+                  onOpenFailure={onOpenFailure}
                 />
-              </Fragment>
-            ))}
-          </div>
-        )}
+              )}
+              {effectiveExpanded &&
+                !holdLines &&
+                foldedChildren.map((child) => (
+                  <Fragment key={child.key}>
+                    <ExpandedWorkGroupChild
+                      pluginUi={pluginUi}
+                      child={child}
+                      compact={compact}
+                      timeline={timeline}
+                      expandRequestKey={
+                        child.key === phaseReveal?.key ? phaseReveal.requestKey : undefined
+                      }
+                      highlightClientId={highlightClientId}
+                      toolActivities={
+                        child.kind === 'tools'
+                          ? activityProjection?.toolActivitiesByChildKey.get(child.key)
+                          : undefined
+                      }
+                    />
+                  </Fragment>
+                ))}
+              {deferred?.loading && <Spinner size={14} />}
+              {deferred?.failed && (
+                <Button variant="secondary" disabled={deferred.loading} onClick={deferred.retry}>
+                  {t('chat.errorBanner.retry')}
+                </Button>
+              )}
+            </div>
+          </Collapse>
+
+          {tailChildren.length > 0 && (
+            // The phase the turn is on (or stopped on) stays out of the fold, at the stream's own
+            // indentation, so a phase change never remounts it inside a collapsing container.
+            <PersistentWorkGroupPreviewScope.Provider value={blockId}>
+              <div className="mt-2 flex min-w-0 flex-col gap-2" data-work-fold-tail="">
+                {tailChildren.map((child) => (
+                  <Fragment key={child.key}>
+                    <ExpandedWorkGroupChild
+                      pluginUi={pluginUi}
+                      child={child}
+                      compact={compact}
+                      onExpandSummary={isStreaming && !effectiveExpanded ? onToggle : undefined}
+                      expandRequestKey={
+                        child.key === phaseReveal?.key ? phaseReveal.requestKey : undefined
+                      }
+                      highlightClientId={highlightClientId}
+                    />
+                  </Fragment>
+                ))}
+              </div>
+            </PersistentWorkGroupPreviewScope.Provider>
+          )}
+        </div>
       </div>
-    </div>
+    </WorkGroupPreviewScope.Provider>
   );
 }

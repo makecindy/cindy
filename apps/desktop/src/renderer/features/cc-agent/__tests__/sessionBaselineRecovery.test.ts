@@ -177,6 +177,7 @@ function setup(options: {
     reconcilePiRuntimeCommandForDispatch, reconcilePiRuntimeCommandForSessionDispatch,
     rewriteAgentSkillInvocationForDispatch, dispatchCommand,
     window, matchWindowSlashCommandName, matchNavigationCommandName, tryHandleNavigationCommand, navigate,
+    guardedNavigate: navigate,
     commandsForHelpCard, findSelectedWindowCollision, insertSystemCard,
     getDataOwnerGeneration, isDataOwnerGenerationCurrent,
     sessionNavigationVersionRef: { current: 0 }, canNavigateSession: true, navigationMode: 'route',

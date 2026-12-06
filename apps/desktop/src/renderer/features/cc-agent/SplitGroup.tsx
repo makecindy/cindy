@@ -12,6 +12,7 @@ import {
   Suspense,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -27,6 +28,11 @@ import { Columns2, Rows2, X } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 
 import { cn } from '@/lib/utils';
+import {
+  PreviewHostScope,
+  WorkGroupPreviewAncestors,
+} from '@/components/chat/AttachmentCollectionContext';
+import { focusAnnotationPreviewForHosts } from '@/components/chat/messageStreamAnnotationGuard';
 import { useCCSessions } from '@/hooks/useCCSessions';
 import {
   useRemoteBootstrapFailedDeviceIds,
@@ -148,6 +154,9 @@ export function SplitGroup({ children, activeSessionId }: SplitGroupProps) {
         className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
         dataAttribute="single"
         onSessionDropped={(sessionId, side) => {
+          // Entering split mode replaces this single-pane subtree with SplitGroupActive;
+          // protect the current session's portaled annotation editor before that remount.
+          if (focusAnnotationPreviewForHosts([activeSessionId])) return;
           if (splitGroupStore.addSession(sessionId, activeSessionId, side)) {
             focusSession(sessionId);
           } else {
@@ -203,6 +212,17 @@ function SplitGroupActive({
     [sessions],
   );
   const panes = useMemo(() => getSplitPanes(root), [root]);
+  // A portaled image editor is outside the pane DOM, so each pane publishes its
+  // stable key as the host identity and teardown checks that exact scope.
+  const guardPaneTeardown = useCallback(
+    (sessionIds: readonly string[]) => {
+      const ids = new Set(sessionIds);
+      return focusAnnotationPreviewForHosts(
+        panes.filter((pane) => ids.has(pane.sessionId)).map((pane) => pane.key),
+      );
+    },
+    [panes],
+  );
   const sessionsCatalogReady =
     !localSessionsLoading &&
     !localSessionsError &&
@@ -251,6 +271,7 @@ function SplitGroupActive({
       const confirmedStaleSessionIds = staleSessionIds.filter((sessionId): sessionId is string =>
         Boolean(sessionId && !sessionsById.has(sessionId)),
       );
+      if (guardPaneTeardown(confirmedStaleSessionIds)) return;
       if (confirmedStaleSessionIds.includes(activeSessionId)) {
         confirmedStaleRouteOwnerRef.current = activeSessionId;
         const survivor = panes.find((pane) => !confirmedStaleSessionIds.includes(pane.sessionId));
@@ -279,7 +300,7 @@ function SplitGroupActive({
     return () => {
       cancelled = true;
     };
-  }, [activeSessionId, navigate, panes, sessionsById, sessionsCatalogReady]);
+  }, [activeSessionId, guardPaneTeardown, navigate, panes, sessionsById, sessionsCatalogReady]);
 
   useEffect(
     () => () => {
@@ -398,6 +419,7 @@ function SplitGroupActive({
     } else if (pendingOwnerClose?.routeOwnerSessionId === activeSessionId) {
       // Keep the route owner in the tree until its navigation request has committed.
       // Removing it earlier lets route reconciliation restore the pane just closed.
+      if (guardPaneTeardown([pendingOwnerClose.sourceSessionId])) return;
       pendingOwnerCloseRef.current = null;
       if (panes.some((pane) => pane.sessionId === pendingOwnerClose.sourceSessionId)) {
         splitGroupStore.removeSession(pendingOwnerClose.sourceSessionId);
@@ -438,10 +460,18 @@ function SplitGroupActive({
         ? previousActiveSessionIdRef.current
         : panes[0]?.sessionId);
     if (replaceTarget) {
+      // Sidebar navigation can replace this pane without an in-pane child
+      // intent; always guard the actual pane that will be unmounted.
+      if (guardPaneTeardown([replaceTarget])) {
+        if (pendingNavigationMatchesRoute && pendingNavigationSourceExists) {
+          pendingPaneNavigationRef.current = pendingPaneNavigation;
+        }
+        return;
+      }
       splitGroupStore.replaceSession(replaceTarget, activeSessionId);
       previousActiveSessionIdRef.current = activeSessionId;
     }
-  }, [activeSessionId, panes]);
+  }, [activeSessionId, guardPaneTeardown, panes]);
 
   const handlePaneSessionNavigate = useCallback(
     (sourceSessionId: string, targetSessionId: string, routeOwnerSessionId?: string) => {
@@ -463,6 +493,12 @@ function SplitGroupActive({
 
   const handleClosePane = useCallback(
     (pane: SplitPaneNode, isOwner: boolean) => {
+      // Removing the last companion pane exits split mode and remounts the
+      // survivor as `children`; guard every pane whose subtree is replaced.
+      const guardedSessionIds = panes.length <= 2
+        ? panes.map((candidate) => candidate.sessionId)
+        : [pane.sessionId];
+      if (guardPaneTeardown(guardedSessionIds)) return;
       if (pendingOwnerCloseRef.current?.targetSessionId === pane.sessionId) {
         pendingOwnerCloseRef.current = null;
       }
@@ -492,8 +528,13 @@ function SplitGroupActive({
       }
       splitGroupStore.removeSession(pane.sessionId);
     },
-    [focusSession, location, navigate, panes],
+    [focusSession, guardPaneTeardown, location, navigate, panes],
   );
+
+  const handleCloseAllPanes = useCallback(() => {
+    if (guardPaneTeardown(panes.map((pane) => pane.sessionId))) return;
+    splitGroupStore.clear();
+  }, [guardPaneTeardown, panes]);
 
   return (
     <div
@@ -501,7 +542,7 @@ function SplitGroupActive({
       data-split-root-direction={root.type === 'split' ? root.direction : undefined}
       className="flex min-h-0 flex-1 flex-col overflow-hidden bg-content-area"
     >
-      <SplitGroupToolbar root={root} />
+      <SplitGroupToolbar root={root} onCloseAll={handleCloseAllPanes} />
       <div className="min-h-0 flex-1 overflow-hidden">
         <SplitGroupCanvas
           root={root}
@@ -625,6 +666,25 @@ function resolveSplitLayout(
   resolveSplitLayout(node.second, secondRect, liveResize, paneLayouts, branchLayouts);
 }
 
+function SplitPanePreviewScope({
+  paneKey,
+  children,
+}: {
+  paneKey: string;
+  children: ReactNode;
+}) {
+  const parentAncestors = useContext(WorkGroupPreviewAncestors);
+  const ancestors = useMemo(
+    () => [...parentAncestors, paneKey],
+    [parentAncestors, paneKey],
+  );
+  return (
+    <WorkGroupPreviewAncestors.Provider value={ancestors}>
+      <PreviewHostScope.Provider value={paneKey}>{children}</PreviewHostScope.Provider>
+    </WorkGroupPreviewAncestors.Provider>
+  );
+}
+
 function SplitGroupCanvas({ root, ...paneProps }: SplitPaneSharedProps & { root: SplitNode }) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const [viewportMetrics, setViewportMetrics] = useState({
@@ -737,7 +797,9 @@ function SplitGroupCanvas({ root, ...paneProps }: SplitPaneSharedProps & { root:
       >
         {paneLayouts.map(({ pane, rect }) => (
           <div key={pane.key} className="absolute overflow-hidden bg-content-area" style={rect}>
-            <SplitPaneView {...paneProps} pane={pane} />
+            <SplitPanePreviewScope paneKey={pane.key}>
+              <SplitPaneView {...paneProps} pane={pane} />
+            </SplitPanePreviewScope>
           </div>
         ))}
         {branchLayouts.map((layout) => (
@@ -1011,7 +1073,13 @@ function SplitPaneContent({
   );
 }
 
-function SplitGroupToolbar({ root }: { root: SplitNode }) {
+function SplitGroupToolbar({
+  root,
+  onCloseAll,
+}: {
+  root: SplitNode;
+  onCloseAll: () => void;
+}) {
   const { t } = useTranslation();
   const direction = root.type === 'split' ? root.direction : 'row';
   return (
@@ -1033,7 +1101,7 @@ function SplitGroupToolbar({ root }: { root: SplitNode }) {
         type="button"
         aria-label={t('splitGroup.closeAll')}
         title={t('splitGroup.closeAll')}
-        onClick={() => splitGroupStore.clear()}
+        onClick={onCloseAll}
         className="inline-flex h-6 w-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
       >
         <X size={13} />

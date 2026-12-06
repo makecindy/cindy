@@ -229,6 +229,38 @@ describe('TextLightbox — scroll lock parity', () => {
   });
 });
 
+
+// Static guard for the third rendered-to-source entry point. The global find-in-page
+// shortcut owner cannot be isolated in jsdom; if this path bypasses leaveMarkdownView,
+// the real shortcut can unmount MarkdownRenderer and discard unsaved annotation strokes.
+describe('TextLightbox — source view host guard', () => {
+  it('routes every rendered-to-source transition through the annotation host guard', () => {
+    expect(source).toContain('const leaveMarkdownView = useCallback(');
+    expect(source).toContain('focusAnnotationPreviewForHost(filePath)');
+    expect(source.match(/setShowSource\(true\)/g)?.length).toBe(2);
+    expect(source.match(/leaveMarkdownView\(/g)?.length).toBe(3);
+    expect(source).toContain('<PreviewHostScope.Provider value={filePath}>');
+  });
+});
+
+// Standalone Mermaid previews are classified as text but own the same portaled
+// image annotation editor. Close, source search and toggles must settle it.
+describe('TextLightbox — standalone Mermaid annotation host', () => {
+  it('gives the fullscreen diagram branch the same host id and teardown guard', () => {
+    expect(detectRenderable('/x/diagram.mmd')).toEqual({ kind: 'text' });
+    expect(source).toContain('const textHostGuardActive =');
+    expect(source).toContain(
+      "renderable.kind === 'markdown' || /\\.(mmd|mermaid)$/i.test(filePath)",
+    );
+    expect(
+      source.match(/textHostGuardActive && focusAnnotationPreviewForHost\(filePath\)/g)?.length,
+    ).toBe(2);
+    expect(source).toMatch(
+      /<PreviewHostScope\.Provider value=\{filePath\}>\s*<MarkdownMermaidBlock/,
+    );
+  });
+});
+
 // ── formatBytes — pure function ─────────────────────────────────────────────
 
 describe('TextLightbox — formatBytes', () => {

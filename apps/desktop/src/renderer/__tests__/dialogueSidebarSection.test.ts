@@ -195,7 +195,7 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
       'state: consumeNewMakerDialogueTargetRequest(location.state)',
     );
     expect(newMakerDraftRouteSource).toContain('replace: true');
-    expect(handler).toContain("navigate('/cc-agent/new'");
+    expect(handler).toContain("guardedNavigate('/cc-agent/new'");
     // 混排后展开态的「新建对话」入口并入统一新建;rail 对话面板仍保留独立入口。
     expect(sidebarSource).toContain('onCreateDialogue={handleCreateDialogue}');
     expect(sidebarSource).toContain('isCreateDialogueDisabled={dialogueCreatePending}');

@@ -42,7 +42,8 @@ import { cn } from '@/lib/utils';
 import { isGlobalDropIntercepted } from '@/lib/globalDropIntercept';
 import { useFileBrowserPreference } from '@/hooks/useFileBrowserPreference';
 import { toast } from '@/lib/toast';
-import { ImageLightbox } from '@/components/chat/ImageLightbox';
+import { ImageLightbox, imageSourceSnapshotFields } from '@/components/chat/ImageLightbox';
+import { focusAnnotationPreviewForHost } from '@/components/chat/messageStreamAnnotationGuard';
 import {
   useSessionScopedTreeWidth,
   TREE_MIN_WIDTH,
@@ -154,6 +155,12 @@ function FileBrowserBodyWithWorkdir({
   const [windowHidden, setWindowHidden] = useState(isWindowHidden);
   useEffect(() => window.electronAPI?.onWindowHiddenChange?.(setWindowHidden), []);
   const visible = active !== false && shellVisible !== false && documentVisible && !windowHidden;
+  // A portaled image editor is outside this tab's DOM, so tab teardown must
+  // settle its viewer-local strokes through the same host predicate.
+  useEffect(
+    () => ctx.setCloseInterceptor(() => !focusAnnotationPreviewForHost(ctx.tabId)),
+    [ctx, ctx.tabId],
+  );
   // 设置页「显示被忽略的目录」开关(默认关)。进 useFileTree 的 store key →
   // 切换开关会换一份 store,listDir 与 watcher 都用新 matcher 重建,
   // 目录列表立即重新拉取(不需要用户手动刷新)。
@@ -171,11 +178,20 @@ function FileBrowserBodyWithWorkdir({
   const [directoryFilter, setDirectoryFilter] = useState('');
   const [grid, setGrid] = useState(false);
   const [externalFile, setExternalFile] = useState<ExternalFileSelection | null>(null);
-  const [imageLightboxSrc, setImageLightboxSrc] = useState<string | null>(null);
+  const [imageLightbox, setImageLightbox] = useState<{
+    src: string;
+    sessionId?: string;
+    galleryId?: string;
+    filename?: string;
+    enableGallery?: boolean;
+    annotationFallbackSrc?: string;
+    autoAnnotate?: boolean;
+    annotationDisabled?: boolean;
+  } | null>(null);
   const externalFileContent = useFileContent(externalFile?.workdir ?? workdir, externalFile?.relPath ?? null, null, null, visible);
   const fileDragDepthRef = useRef(0);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
-  const confirmSwitchAway = useConfirmSwitchAwayIfDirty();
+  const confirmSwitchAway = useConfirmSwitchAwayIfDirty(ctx.tabId);
   // 文件树 / 搜索 双模式 —— 跟 doc 模式 sidebar 同 ergonomics(参考 WorkdirBrowseSidebar
   // L124 的 mode state)。mode 不持久化,关 tab 重开默认 tree(合理预期:用户切到
   // 新 tab 期望"看文件",不是"接着上次的搜索状态")。
@@ -362,9 +378,9 @@ function FileBrowserBodyWithWorkdir({
         toast.warning(t('ccAgent.workdirBrowse.unrenderable.remoteNotSupported'));
         return;
       }
-      setImageLightboxSrc(src);
+      setImageLightbox({ src, sessionId: ctx.sessionId });
     },
-    [deviceId, remoteHostId, t, workdir],
+    [ctx.sessionId, deviceId, remoteHostId, t, workdir],
   );
 
   const handleRevealInFolder = useCallback(
@@ -678,6 +694,7 @@ function FileBrowserBodyWithWorkdir({
               visible={visible}
               autosaveReady={fileContent.autosaveReady}
               workdir={activeWorkdir}
+              hostId={ctx.tabId}
               remoteHostId={externalFile ? null : remoteHostId}
               deviceId={externalFile ? null : deviceId}
               // 外部文件(externalFile)不属于会话,图片"发送到对话/标注"不适用。
@@ -800,11 +817,20 @@ function FileBrowserBodyWithWorkdir({
           aria-hidden="true"
         />
       )}
-      {imageLightboxSrc ? (
+      {imageLightbox ? (
         <ImageLightbox
-          src={imageLightboxSrc}
-          sessionId={ctx.sessionId}
-          onClose={() => setImageLightboxSrc(null)}
+          src={imageLightbox.src}
+          galleryId={imageLightbox.galleryId}
+          filename={imageLightbox.filename}
+          enableGallery={imageLightbox.enableGallery}
+          annotationFallbackSrc={imageLightbox.annotationFallbackSrc}
+          autoAnnotate={imageLightbox.autoAnnotate}
+          annotationDisabled={imageLightbox.annotationDisabled}
+          sessionId={imageLightbox.sessionId}
+          onClose={() => setImageLightbox(null)}
+          onSourceChangeCancelled={(displayed) =>
+            setImageLightbox(imageSourceSnapshotFields(displayed))
+          }
         />
       ) : null}
     </div>

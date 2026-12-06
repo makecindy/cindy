@@ -35,6 +35,20 @@ describe('ghost card iframe canvas styling', () => {
     expect(source).toContain('useGhostCardThemeVars()');
   });
 
+
+  // 测试价值
+  // - 生产入口与可观察结果：GhostCardCanvas 的 iframe 图片点击事件为每次打开分配新
+  //   requestId，重复点击 A 会重新结算源并把图库复位到 A。
+  // - Bug／规则依据：#11952 round 54 review PRRT_kwDOTgdRUs7ADjYb。
+  // - 现有覆盖缺口：上一轮只验证 iframe 图片接入会话图库，没有覆盖重复打开身份。
+  // - 最小失败输入：打开 A -> 图库翻到 B -> 背景再点击 A；修复前 requestedKey 不变。
+  // - tier：guard；静态契约锁住 iframe bridge 与取消回滚共用 imageSourceSnapshotFields。
+  it('gives every iframe image open a distinct request identity', () => {
+    expect(source).toContain('imageRequestIdRef');
+    expect(source).toContain('requestId: ++imageRequestIdRef.current');
+    expect(source).toContain('imageSourceSnapshotFields(displayed)');
+  });
+
   it('bridges iframe images into the host conversation gallery without widening the sandbox', () => {
     expect(source).toContain('extractGhostCardGallerySrcs(renderedCardHtml)');
     expect(source).toContain('data-gallery-src={src}');

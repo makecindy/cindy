@@ -602,6 +602,37 @@ describe('useFileTree refresh scheduling', () => {
     } finally { view.unmount(); }
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：右侧栏本地图片预览在页签隐藏再显示时不进入 loading，
+  //   ImagePreview 与其 viewer-local 标注编辑器保持挂载。
+  // - Bug／规则依据：#11952 follow-up review PRRT_kwDOTgdRUs7AK-T8。
+  // - 现有覆盖缺口：useFileContent 只覆盖视频 resume 保留，图片重校验仍替换为 loading。
+  // - 最小失败输入：binary 图片 -> visible=false -> visible=true；修复前 content.kind 变 loading。
+  // - tier：unit；复用现有 jsdom renderHook，单独运行低于 5s。
+  it('retains a displayed image across visibility revalidation', async () => {
+    const workdir = '/image-visibility-revalidation';
+    const relPath = 'photo.png';
+    const stat = { relPath, type: 'file' as const, size: 12, mtimeMs: 7 };
+    const readFile = vi.fn(async () => ({ ok: false, code: 'BINARY_FILE', message: 'binary' }));
+    const statFn = vi.fn(async () => stat);
+    mocks.fileBrowserApiFor.mockReturnValue({ readFile, stat: statFn });
+    const view = renderHook(
+      ({ visible }) => useFileContent(workdir, relPath, null, null, visible),
+      { initialProps: { visible: true } },
+    );
+    try {
+      await waitFor(() => expect(view.result.current.content).toMatchObject({ kind: 'binary', stat }));
+      view.rerender({ visible: false });
+      view.rerender({ visible: true });
+      expect(view.result.current.content.kind).toBe('binary');
+      await waitFor(() => expect(view.result.current.content).toMatchObject({ kind: 'binary', stat }));
+      expect(readFile).toHaveBeenCalledTimes(2);
+      expect(statFn).toHaveBeenCalledTimes(2);
+    } finally {
+      view.unmount();
+    }
+  });
+
   // Same #10863 event chain: tree refresh alone cannot invalidate preview LRU.
   // Unit through both real hooks; target-path changes must refresh the current
   // alias and evict a previously opened alias while another file is selected.

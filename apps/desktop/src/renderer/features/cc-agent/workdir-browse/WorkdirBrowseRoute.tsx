@@ -213,7 +213,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
     };
   }, [activeSessionIsOrcaLead, syncAgentIslandVisibleSession]);
 
-  const confirmSwitchAway = useConfirmSwitchAwayIfDirty();
+  const confirmSwitchAway = useConfirmSwitchAwayIfDirty(sessionId ?? null);
 
   // Tab 条点击/关闭后切换 active：写 URL ?file= + 同步 selectedFile / openTabs。
   // 与 Sidebar 的 handleSelectFile 逻辑保持等价，避免单击 tab 仅刷 URL 不写存储
@@ -263,6 +263,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
     async (relPath: string): Promise<boolean> => {
       if (relPath !== selectedPath) return true;
       const handle = fileBodyRef.current;
+      if (handle?.hasUnsavedAnnotationPreview()) return false;
       if (!handle || !handle.isDirty()) return true;
       const choice = await confirmThree({
         title: t('ccAgent.workdirBrowse.confirmSwitchAway.title'),
@@ -526,6 +527,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
             <FileBodyView
               ref={fileBodyRef}
               workdir={browsableWorkdir}
+              hostId={sessionId ?? 'workdir-route'}
               remoteHostId={remoteHostId}
               deviceId={deviceId}
               sessionId={sessionId}

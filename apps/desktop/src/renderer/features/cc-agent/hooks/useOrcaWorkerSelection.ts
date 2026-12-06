@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useSearchParams } from 'react-router-dom';
 
+import { focusAnnotationPreviewForHost } from '@/components/chat/messageStreamAnnotationGuard';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 import { orcaWorkflowsFor, orcaWorkflowsForDevice } from '@/lib/makerTransport';
@@ -372,8 +373,17 @@ export function useOrcaWorkerSelection({
 
   const handleSwitchFocus = useCallback(
     (workerId: string) => {
-      clearSelectionHints();
       const worker = workersRef.current.find((item) => item.workerId === workerId);
+      // Replacing the visible worker unmounts its MessageStream subtree. Keep
+      // the portaled unsaved preview focused instead of silently dropping it.
+      if (
+        worker?.sessionId !== workerSessionId &&
+        workerSessionId &&
+        focusAnnotationPreviewForHost(workerSessionId)
+      ) {
+        return;
+      }
+      clearSelectionHints();
       const isDone = worker?.status === 'done';
       // 只有对话真的可见才算看过结果；看不到对话(如分离窗只显示占位)时选中不确认、
       // 不清提醒，等对话可见后由 visibleDoneWorkerId 的 effect 确认。
@@ -402,7 +412,7 @@ export function useOrcaWorkerSelection({
         }
       })();
     },
-    [acknowledgeDoneWorker, clearSelectionHints, leadSessionId, refresh, viewVisible],
+    [acknowledgeDoneWorker, clearSelectionHints, leadSessionId, refresh, viewVisible, workerSessionId],
   );
 
   const handleArchiveWorker = useCallback(

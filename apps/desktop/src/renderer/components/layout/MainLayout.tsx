@@ -5,6 +5,7 @@ import { openSettingsNavigation } from '@/lib/settingsNavigation';
 import { FirstRunGuide } from '@/features/first-run-guide/FirstRunGuide';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { PerformanceTrace, openPerformanceTrace } from '@/components/performance-trace/PerformanceTrace';
+import { focusAnnotationPreviewForHost } from '@/components/chat/messageStreamAnnotationGuard';
 import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
 import { usePluginUiWindowCandidates, PluginUiSlotControls } from '@/cindy-brain/PluginUiContributions';
 import { installedGhostStoragePart, resolvePluginInstanceQuery } from '../../../shared/pluginIdentity';
@@ -1538,6 +1539,9 @@ export function MainLayout() {
     position?: { x: number; y: number },
   ) => {
     if (isSecondaryWindow()) return;
+    // Detach changes tab hosting before retention can evaluate the old body.
+    // Keep an unsaved portaled preview focused instead of losing its strokes.
+    if (focusAnnotationPreviewForHost(tabId)) return;
     const api = window.electronAPI.sidebarTabWindow;
     if (!api?.open) return;
     const target = {

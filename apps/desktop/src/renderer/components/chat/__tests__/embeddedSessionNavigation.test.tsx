@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   writeText: vi.fn(async () => undefined),
   error: vi.fn(),
   navigate: vi.fn(),
+  focusAnnotationPreviewForHost: vi.fn((..._args: unknown[]) => false),
+  splitPanes: [] as Array<{ sessionId: string }>,
   remoteSessions: [] as Array<{ id: string; title: string; deviceLinkDeviceId: string; orcaRole: 'lead' | 'worker' | null }>,
   pinSessionOrigin: vi.fn(),
   readOnDevice: vi.fn(async (id: string) => ({ id })),
@@ -37,8 +39,26 @@ function deferred<T>() {
 
 vi.mock('react-router-dom', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react-router-dom')>();
-  return { ...actual, useNavigate: () => mocks.navigate };
+  return {
+    ...actual,
+    useNavigate: () => mocks.navigate,
+    useLocation: () => ({
+      pathname: '/cc-agent/current-session',
+      search: '',
+      hash: '',
+      state: null,
+      key: 'current',
+    }),
+  };
 });
+vi.mock('@/components/chat/messageStreamAnnotationGuard', () => ({
+  focusAnnotationPreviewForHost: (...args: unknown[]) =>
+    mocks.focusAnnotationPreviewForHost(...args),
+}));
+vi.mock('@/features/cc-agent/splitGroupStore', () => ({
+  getSplitPanes: () => mocks.splitPanes,
+  splitGroupStore: { getSnapshot: () => ({ root: null }) },
+}));
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({
@@ -75,7 +95,10 @@ vi.mock('@/lib/sessionMessageText', () => ({
 }));
 vi.mock('@/lib/orcaSessionIdentity', () => ({
   resolveSessionRoute: mocks.resolveSessionRoute,
-  getSessionRouteOwnerId: (route: string) => /^\/cc-agent\/([^/?#]+)/.exec(route)?.[1] ?? null,
+  getSessionRouteOwnerId: (route: string) =>
+    /^\/cc-agent\/([^/?#]+)/.exec(route)?.[1] ??
+    /^\/bots\/(?:remote\/[^/?#]+\/[^/?#]+\/|[^/?#]+\/)(?:session|history)\/([^/?#]+)/.exec(route)?.[1] ??
+    null,
 }));
 
 import {
@@ -124,6 +147,8 @@ describe('sidebar-embedded session navigation boundary', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.remoteSessions = [];
+    mocks.splitPanes = [];
+    mocks.focusAnnotationPreviewForHost.mockReturnValue(false);
     mocks.getSessionDeviceId.mockReset();
     __resetStickySessionOriginForTest();
     Object.defineProperty(window, 'electronAPI', {
@@ -740,6 +765,93 @@ describe('sidebar-embedded session navigation boundary', () => {
 
     await waitFor(() => expect(mocks.resolveSessionRoute).toHaveBeenCalledWith('session-d', null, { remote: false }));
     expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/session-d', undefined);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：正文任务链接与左侧栏共用会话离开守卫；当前会话有未保存图片标注时
+  //   普通导航被挡住，目标已在保留分屏 pane 时不挡。
+  // - Bug／规则依据：#11952 round 72 review PRRT_kwDOTgdRUs7AMixP。
+  // - 现有覆盖缺口：旧链接测试只覆盖 raw navigate 的目标解析，未覆盖 route-owner 的标注宿主守卫。
+  // - 最小失败输入：unsaved preview guard=true -> 点任务链接；修复前直接 navigate。
+  // - tier：unit；复用现有 jsdom 入口，单独运行低于 5s。
+  it('guards chat-body session links unless the target stays in a split pane', async () => {
+    window.history.pushState({}, '', '/');
+    window.location.hash = '#/cc-agent/current-session';
+    mocks.focusAnnotationPreviewForHost.mockReturnValue(true);
+    const blocked = render(
+      <SessionLinkChip href="xdt-maker://session/session-d" label="Session D" />,
+    );
+    fireEvent.click(screen.getByRole('button'));
+    await waitFor(() => expect(mocks.resolveSessionRoute).toHaveBeenCalled());
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(mocks.focusAnnotationPreviewForHost).toHaveBeenCalledWith('current-session');
+    blocked.unmount();
+
+    mocks.navigate.mockClear();
+    mocks.splitPanes = [{ sessionId: 'session-d' }];
+    render(<SessionLinkChip href="xdt-maker://session/session-d" label="Session D again" />);
+    fireEvent.click(screen.getByRole('button'));
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/session-d', undefined));
+    window.location.hash = '';
+    window.history.pushState({}, '', '/');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：伙伴会话路径中的正文任务链接仍按 owning session id 触发未保存标注守卫；
+  //   修复前 currentSessionId 为 null，跨任务导航会直接卸载当前聊天。
+  // - Bug／规则依据：#11952 round 76 review PRRT_kwDOTgdRUs7AN6q_。
+  // - 现有覆盖缺口：旧守卫测试只覆盖 /cc-agent/:id，没有 companion route identity。
+  // - 最小失败输入：hash 为 /bots/bot-a/session/companion-session + unsaved marker -> 点跨任务链接。
+  // - tier：unit；复用现有链接组件 fixture，单独运行低于 5s。
+  it('guards companion-session chat links by the owning session id', async () => {
+    window.history.pushState({}, '', '/');
+    window.location.hash = '#/bots/bot-a/session/companion-session';
+    mocks.focusAnnotationPreviewForHost.mockReturnValue(true);
+    try {
+      render(<SessionLinkChip href="xdt-maker://session/session-d" label="Session D" />);
+      fireEvent.click(screen.getByRole('button'));
+      await waitFor(() => expect(mocks.resolveSessionRoute).toHaveBeenCalled());
+      expect(mocks.navigate).not.toHaveBeenCalled();
+      expect(mocks.focusAnnotationPreviewForHost).toHaveBeenCalledWith('companion-session');
+    } finally {
+      window.location.hash = '';
+      window.history.pushState({}, '', '/');
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：当前会话未保存预览存在时，同会话 ?message 锚点跳转仍可导航；
+  //   跨会话跳转仍被会话 teardown 守卫挡住。
+  // - Bug／规则依据：#11952 round 75 review PRRT_kwDOTgdRUs7ANjMs。
+  // - 现有覆盖缺口：旧守卫只看 split pane 例外，未区分同 path searchJump。
+  // - 最小失败输入：hash 当前会话 + unsaved marker -> 点同会话消息链接；修复前 navigate 被挡。
+  // - tier：unit；复用现有 jsdom 入口，单独运行低于 5s。
+  it('allows same-session message jumps without a session teardown guard', async () => {
+    window.history.pushState({}, '', '/');
+    window.location.hash = '#/cc-agent/current-session';
+    mocks.focusAnnotationPreviewForHost.mockReturnValue(true);
+    try {
+      render(
+        <SessionLinkChip
+          href="cindy://session/current-session?message=message-1"
+          label="Current message"
+        />,
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Current message' }));
+      await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith(
+        '/cc-agent/current-session',
+        expect.objectContaining({ state: expect.objectContaining({ searchJump: expect.anything() }) }),
+      ));
+
+      mocks.navigate.mockClear();
+      render(<SessionLinkChip href="xdt-maker://session/other-session" label="Other task" />);
+      fireEvent.click(screen.getByRole('button', { name: 'Other task' }));
+      await waitFor(() => expect(mocks.resolveSessionRoute).toHaveBeenCalled());
+      expect(mocks.navigate).not.toHaveBeenCalled();
+    } finally {
+      window.location.hash = '';
+      window.history.pushState({}, '', '/');
+    }
   });
 
   it('renders anchored links from message content and preserves jump navigation', async () => {

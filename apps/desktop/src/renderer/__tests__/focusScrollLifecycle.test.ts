@@ -419,7 +419,8 @@ describe('MessageStream focus cancellation wiring', () => {
     );
     expect(pin).toContain('if (!windowCoversEndRef.current) return');
     expect(pin).toContain('setUnreadKeys(NO_UNREAD_KEYS)');
-    expect(pin).toContain('setFirstVisibleItemKey(null)');
+    expect(pin).toContain('if (!clearHistoryWindowAnchor()) return');
+    expect(pin).not.toContain('setFirstVisibleItemKey(null)');
   });
 
   it('cancels chip jumps on scrollbar mousedown as well as wheel and touch', () => {

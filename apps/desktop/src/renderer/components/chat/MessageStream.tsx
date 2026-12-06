@@ -1,5 +1,6 @@
 import { appendPendingQueueItems } from './pendingQueueItems';
 import { AttachmentCollectionContext, type AttachmentCollectionItem } from './AttachmentCollection';
+import { PreviewHostScope, WorkGroupPreviewAncestors } from './AttachmentCollectionContext';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { attachmentPreviewKind, previewSourceName } from '@cindy/maker-shared/attachment-preview';
 import { TeammateProcessStatus } from '@/features/bots/TeammateProcessStatus';
@@ -40,7 +41,9 @@ import { describeToolUse, sourcePathCandidatesFromDescriptor } from '@cindy/make
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -410,6 +413,8 @@ import { replyGalleryImages, type ReplyGalleryOptions, type ReplyImageCache } fr
 import { GhostFulfillmentContext, type GhostCallSummary } from './GhostSummonCard';
 import { ChatSessionFileProvider, useChatSessionFileValue } from './ChatSessionFileContext';
 import { FilePreviewLightboxProvider } from './FilePreviewLightboxHost';
+import { MessageStreamPreviewRowScope } from './AttachmentCollectionContext';
+import { focusBlockingAnnotationPreview } from './messageStreamAnnotationGuard';
 import { toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { rewriteToRemoteMediaOrigin, type RemoteMediaOrigin } from '@/../shared/remoteMediaUrl';
 import { isGhostCallToolName, isGhostStartupToolCallName, isTurnEndGhostCardHtml } from '@/../shared/ghost';
@@ -3112,7 +3117,31 @@ function renderItemKeyForClientId(items: readonly RenderItem[], clientId: string
  * 'tool_media' item(工具段外的产物流)与 'ghost_card' item 的回锚媒体
  * (卡正下方)。加新 kind 只需改 extractToolResultMedia + 这里加分支。
  */
-export function ToolMediaList({ items, sessionId }: { items: ToolMediaItem[]; sessionId?: string }) {
+/** Match the image-only ordinal used by collectSessionImageSrcs / messageAttachmentCollections. */
+export function toolMediaImageItemId(
+  renderItemKey: string | undefined,
+  items: readonly ToolMediaItem[],
+  mediaIndex: number,
+): string | undefined {
+  const item = items[mediaIndex];
+  if (!renderItemKey || item?.kind !== 'image' || opensModelViewer(item.modelFile)) return undefined;
+  let imageIndex = 0;
+  for (let i = 0; i < mediaIndex; i += 1) {
+    const previous = items[i];
+    if (previous?.kind === 'image' && !opensModelViewer(previous.modelFile)) imageIndex += 1;
+  }
+  return `${renderItemKey}:image:${imageIndex}`;
+}
+
+export function ToolMediaList({
+  items,
+  sessionId,
+  renderItemKey,
+}: {
+  items: ToolMediaItem[];
+  sessionId?: string;
+  renderItemKey?: string;
+}) {
   const mediaKeyCounts = new Map<string, number>();
   // Repeats are counted over the images that enter the task gallery only (as
   // collectSessionImageSrcs lists them), so 3D model posters don't shift the count.
@@ -3134,6 +3163,7 @@ export function ToolMediaList({ items, sessionId }: { items: ToolMediaItem[]; se
             <div key={mediaKey} className="flex flex-col gap-1.5">
               <ChatImageView
                 src={m.url}
+                itemId={toolMediaImageItemId(renderItemKey, items, i)}
                 filename={`tool-image-${i + 1}`}
                 variant="tool-output"
                 modelFile={m.modelFile}
@@ -3219,9 +3249,9 @@ function ShareableToolMedia({
       {shareable && selectionActive ? <ShareMessageCheckbox clientId={shareId} /> : null}
       {replyColumnSpacer ? withAssistantAvatar(replyColumnSpacer, (
         <div className="flex flex-col gap-2">
-          <ToolMediaList items={items} sessionId={sessionId} />
+          <ToolMediaList items={items} sessionId={sessionId} renderItemKey={renderItemKey} />
         </div>
-      )) : <ToolMediaList items={items} sessionId={sessionId} />}
+      )) : <ToolMediaList items={items} sessionId={sessionId} renderItemKey={renderItemKey} />}
     </div>
   );
 }
@@ -3288,6 +3318,7 @@ function renderWorkGroupChild(
       )}
     >
       <MessageItem
+        renderItemKey={item.key}
         pluginUi={props.pluginUi}
         message={item.message}
         toolResult={props.singleResultMap.get(item.message.clientId)}
@@ -3502,6 +3533,12 @@ export function MessageStream({
   ownsHardwareScrollActions = true,
   onInlinePlanVisibilityChange,
 }: MessageStreamProps) {
+  const streamInstanceId = useId();
+  const parentPreviewAncestors = useContext(WorkGroupPreviewAncestors);
+  const sessionPreviewAncestors = useMemo(
+    () => sessionId ? [...parentPreviewAncestors, sessionId] : parentPreviewAncestors,
+    [parentPreviewAncestors, sessionId],
+  );
   const { i18n, t } = useTranslation();
   const pluginUi = usePluginUiMessageCandidates(sessionId);
   const historyView = sessionId ? getRemoteHistoryView(sessionId) : undefined;
@@ -3693,6 +3730,25 @@ export function MessageStream({
   const [anchoredForwardItems, setAnchoredForwardItems] = useState(() => {
     return resolveRestoredRenderWindow(restoreSnapshotRef.current).forwardItems;
   });
+  // Mirror the anchor for navigation callbacks declared before the scroll helpers.
+  const firstVisibleItemKeyRef = useRef(firstVisibleItemKey);
+  firstVisibleItemKeyRef.current = firstVisibleItemKey;
+  // Keys retained by the target render window. The guard must distinguish an
+  // off-window trim from a default-tail slice that keeps the preview's row.
+  const defaultTailKeysRef = useRef<ReadonlySet<string>>(new Set());
+  const retainedWindowKeysRef = useRef<
+    (anchorKey: string | null, forwardItems?: number) => ReadonlySet<string>
+  >(() => new Set());
+  // One predicate for every path that can trim the current preview host. Rail
+  // and task-focus navigation pass their target window's retained keys.
+  const blockAnnotationRenderWindowTrim = useCallback(
+    (
+      hostWillBeTrimmed = firstVisibleItemKeyRef.current !== null,
+      retainedKeys = defaultTailKeysRef.current,
+    ) =>
+      focusBlockingAnnotationPreview(hostWillBeTrimmed, streamInstanceId, retainedKeys),
+    [streamInstanceId],
+  );
   const [highlightMessageClientId, setHighlightMessageClientId] = useState<string | null>(null);
   // A navigation highlight is a temporary locator. Keep its expiry independent
   // of streaming/layout updates so new content cannot leave it stuck on screen.
@@ -3959,6 +4015,26 @@ export function MessageStream({
     messages,
     botTailReplyIds,
   ]);
+  // Compute the exact rows a proposed render window would retain. A non-null
+  // history anchor alone does not prove that the preview's owning row is lost.
+  retainedWindowKeysRef.current = (anchorKey, forwardItems = RENDER_WINDOW_FIRST_PAINT_ITEMS) => {
+    if (allRenderItems.length === 0) return new Set();
+    if (anchorKey === null) {
+      const startIdx = snapRenderWindowStartIdx(
+        allRenderItems,
+        Math.max(0, allRenderItems.length - defaultWindowItems),
+      );
+      return new Set(allRenderItems.slice(startIdx).map((item) => item.key));
+    }
+    const anchorIdx = allRenderItems.findIndex((item) => item.key === anchorKey);
+    if (anchorIdx < 0) return new Set();
+    const startIdx = snapRenderWindowStartIdx(allRenderItems, anchorIdx);
+    const count = resolveAnchoredWindowItemCount(startIdx, anchorIdx, forwardItems);
+    return new Set(
+      allRenderItems.slice(startIdx, startIdx + count).map((item) => item.key),
+    );
+  };
+  defaultTailKeysRef.current = retainedWindowKeysRef.current(null, defaultWindowItems);
   const renderMetadataItems = renderMetadataProjection(allRenderItems);
   const botContinuationKeys = useMemo(
     () => simplifiedBotConversation ? botTurnContinuations(allRenderItems) : new Set<string>(),
@@ -4622,6 +4698,9 @@ export function MessageStream({
     isNearBottomRef.current = false;
     setIsNearBottom(false);
     if (!visibleRenderItems.some((item) => item.key === targetKey)) {
+      // Task-focus navigation can trim the rows that own an unsaved preview
+      // just like rail navigation. Use the same coordinator before re-anchoring.
+      if (blockAnnotationRenderWindowTrim(true, retainedWindowKeysRef.current(targetKey))) return;
       setFirstVisibleItemKey(targetKey);
       setAnchoredForwardItems(RENDER_WINDOW_FIRST_PAINT_ITEMS);
       return;
@@ -4675,6 +4754,7 @@ export function MessageStream({
     focusRequestKey,
     focusedRenderItemKey,
     visibleRenderItems,
+    blockAnnotationRenderWindowTrim,
     beginProgrammaticScroll,
     cancelFocusJump,
     settleFocusJump,
@@ -4847,8 +4927,23 @@ export function MessageStream({
   // 镜像 ref:unmount cleanup 与 ResizeObserver 回调里读最新值(闭包会 stale)。
   const windowCoversEndRef = useRef(windowCoversEnd);
   windowCoversEndRef.current = windowCoversEnd;
-  const firstVisibleItemKeyRef = useRef(firstVisibleItemKey);
-  firstVisibleItemKeyRef.current = firstVisibleItemKey;
+  // One writer for every anchor → null return to the tail window. `sync` keeps
+  // the jump-to-bottom measurement after React commits the new render window.
+  const clearHistoryWindowAnchor = useCallback(
+    (sync = false) => {
+      if (
+        blockAnnotationRenderWindowTrim(
+          firstVisibleItemKeyRef.current !== null,
+          defaultTailKeysRef.current,
+        )
+      )
+        return false;
+      if (sync) flushSync(() => setFirstVisibleItemKey(null));
+      else setFirstVisibleItemKey(null);
+      return true;
+    },
+    [blockAnnotationRenderWindowTrim],
+  );
   const anchoredForwardItemsRef = useRef(anchoredForwardItems);
   anchoredForwardItemsRef.current = anchoredForwardItems;
 
@@ -4866,10 +4961,10 @@ export function MessageStream({
       wasFollowingTail: isNearBottomRef.current,
     });
     if (coverageLossAction === 'handoff-to-tail') {
+      if (!clearHistoryWindowAnchor()) return;
       isNearBottomRef.current = true;
       setIsNearBottom(true);
       setUnreadKeys(NO_UNREAD_KEYS);
-      setFirstVisibleItemKey(null);
       return;
     }
     if (coverageLossAction === 'preserve-anchor') {
@@ -4888,13 +4983,13 @@ export function MessageStream({
       if (!el) return;
       const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
       if (distanceFromBottom <= REPIN_AT_BOTTOM_PX) {
+        if (!clearHistoryWindowAnchor()) return;
         isNearBottomRef.current = true;
         setIsNearBottom(true);
         setUnreadKeys(NO_UNREAD_KEYS);
-        setFirstVisibleItemKey(null);
       }
     }
-  }, [firstVisibleItemKey, windowCoversEnd]);
+  }, [clearHistoryWindowAnchor, firstVisibleItemKey, windowCoversEnd]);
 
   // Seed Chromium's offscreen estimates before positioning the saved anchor.
   // Remounting otherwise forgets the measured sizes and starts every row at
@@ -5397,15 +5492,15 @@ export function MessageStream({
   // 那里开始跟随(与 resolveEffectiveNearBottom 同口径)。覆盖末尾的锚定窗也要
   // 一并清掉,否则下一条 token 会 uncover 再 unpin。
   const pinAutoFollowForUserDownIntent = useCallback(() => {
-    restoringRef.current = false;
     if (!windowCoversEndRef.current) return;
     if (isNearBottomRef.current) return;
+    if (!clearHistoryWindowAnchor()) return;
+    restoringRef.current = false;
     if (contentRef.current) contentRef.current.style.minHeight = '';
     isNearBottomRef.current = true;
     setIsNearBottom(true);
     setUnreadKeys(NO_UNREAD_KEYS);
-    setFirstVisibleItemKey(null);
-  }, []);
+  }, [clearHistoryWindowAnchor]);
 
   // 滚动条拖拽:只记按下时的 scrollTop。单纯 mousedown 不解除;上移过死区才 unpin。
   // 按下期间停掉流式 pin,避免 programmatic 窗口把拖拽 scroll 吞掉后再钉回。
@@ -5901,6 +5996,9 @@ export function MessageStream({
   useLayoutEffect(() => {
     if (prevFollowLatestRequestKeyRef.current === followLatestRequestKey) return;
     prevFollowLatestRequestKeyRef.current = followLatestRequestKey;
+    // Sending a message also clears the historical window. Keep a viewer-local
+    // annotation editor mounted and focused until its leave is settled.
+    if (!clearHistoryWindowAnchor()) return;
     cancelFocusJump({ consumeDeferredDelete: true });
     const chipJumpGeneration = chipJumpGenerationRef.current;
     if (chipJumpGeneration !== null) {
@@ -5912,7 +6010,6 @@ export function MessageStream({
       : null;
     lastMissingFocusRef.current = null;
     restoreCancelledRef.current = true;
-    setFirstVisibleItemKey(null);
     restoringRef.current = false;
     isNearBottomRef.current = true;
     setIsNearBottom(true);
@@ -5920,6 +6017,7 @@ export function MessageStream({
     if (contentRef.current) contentRef.current.style.minHeight = '';
     pinToBottom(true);
   }, [
+    clearHistoryWindowAnchor,
     cancelFocusJump,
     finishChipJump,
     focusMessageClientId,
@@ -5934,6 +6032,9 @@ export function MessageStream({
   //   - 原生 smooth 由浏览器接管（~300ms），不手写 rAF
   //   - 动画期间 ResizeObserver 仍可正常 pinToBottom，auto-follow 无缝接入
   const scrollToBottomSmooth = useCallback(() => {
+    // Only a viewer-local annotation editor inside the historical window is
+    // unmounted by clearing its anchor. Parent-owned composer drafts are safe.
+    if (!clearHistoryWindowAnchor(true)) return;
     const el = scrollRef.current;
     if (!el) return;
     if (contentRef.current) contentRef.current.style.minHeight = '';
@@ -5949,7 +6050,6 @@ export function MessageStream({
     isNearBottomRef.current = true;
     const generation = beginProgrammaticScroll();
     // render-window-bidirectional: 清除锚点回到默认尾部窗口（chip/jump-down 语义）。
-    flushSync(() => setFirstVisibleItemKey(null));
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
     syncMessageViewport();
     window.setTimeout(() => {
@@ -5957,6 +6057,7 @@ export function MessageStream({
     }, CHIP_JUMP_SAFETY_MS);
   }, [
     beginProgrammaticScroll,
+    clearHistoryWindowAnchor,
     cancelFocusJump,
     finishChipJump,
     finishProgrammaticScroll,
@@ -6130,25 +6231,34 @@ export function MessageStream({
       hasWindowAnchor: firstVisibleItemKey !== null,
       windowCoversEnd,
     });
+    let windowHandoffBlocked = false;
     if (windowHandoff.clearWindowAnchor) {
-      setFirstVisibleItemKey(null);
-      isNearBottomRef.current = true;
-      setIsNearBottom(true);
-      setUnreadKeys(NO_UNREAD_KEYS);
+      if (clearHistoryWindowAnchor()) {
+        isNearBottomRef.current = true;
+        setIsNearBottom(true);
+        setUnreadKeys(NO_UNREAD_KEYS);
+      } else {
+        windowHandoffBlocked = true;
+      }
     }
 
     if (userMessageObservation.isNewUserSend && lastUserMsg) {
       lastUserMsgIdRef.current = lastUserMsg.clientId;
     }
-    if (decision.clearRestoring) {
+    if (decision.clearRestoring && !windowHandoffBlocked) {
       restoringRef.current = false;
       isNearBottomRef.current = true;
     }
-    if (decision.pinToBottom && !windowHandoff.deferPinToNextRender) pinToBottom(true);
+    if (
+      decision.pinToBottom &&
+      !windowHandoff.deferPinToNextRender &&
+      !windowHandoffBlocked
+    ) pinToBottom(true);
 
     const el = scrollRef.current;
     if (el) prevScrollTopRef.current = el.scrollTop;
   }, [
+    clearHistoryWindowAnchor,
     visibleRenderItems,
     bottomPadding,
     pinToBottom,
@@ -6758,17 +6868,18 @@ export function MessageStream({
         bumpSendFollowCancelGeneration(sessionId);
       }
       if (effectiveNearBottom !== isNearBottomRef.current) {
-        isNearBottomRef.current = effectiveNearBottom;
-        setIsNearBottom(effectiveNearBottom);
-        if (effectiveNearBottom) {
-          setUnreadKeys(NO_UNREAD_KEYS);
-          // Only shrink history when the reader resumes following the tail.
-          // Ctrl+F / Ctrl+A mount offscreen text and change scroll geometry at
-          // an already-followed tail; those scroll events must preserve the
-          // existing logical window, otherwise find/selection loses its text.
-          if (firstVisibleItemKey !== null && windowCoversEnd) {
-            setFirstVisibleItemKey(null);
-          }
+        // Only shrink history when the reader resumes following the tail.
+        // Ctrl+F / Ctrl+A mount offscreen text and change scroll geometry at
+        // an already-followed tail; those scroll events must preserve the
+        // existing logical window, otherwise find/selection loses its text.
+        const shouldReturnToTail =
+          effectiveNearBottom && firstVisibleItemKey !== null && windowCoversEnd;
+        const tailReturnAllowed =
+          !shouldReturnToTail || clearHistoryWindowAnchor();
+        if (tailReturnAllowed) {
+          isNearBottomRef.current = effectiveNearBottom;
+          setIsNearBottom(effectiveNearBottom);
+          if (effectiveNearBottom) setUnreadKeys(NO_UNREAD_KEYS);
         }
       }
       updateJumpDown(delta, effectiveNearBottom);
@@ -6855,7 +6966,7 @@ export function MessageStream({
     anchoredForwardItems,
     visibleStartIdx,
     allRenderItems.length,
-    setFirstVisibleItemKey,
+    clearHistoryWindowAnchor,
     setAnchoredForwardItems,
     sessionId,
     unpinAutoFollowForUserUpIntent,
@@ -7036,6 +7147,9 @@ export function MessageStream({
       return;
     }
     if (!visibleRenderItems.some((item) => item.key === targetKey)) {
+      // Re-anchoring outside the current window would trim its message rows and
+      // unmount any row-owned annotation editor. Settle that leave guard first.
+      if (blockAnnotationRenderWindowTrim(true, retainedWindowKeysRef.current(targetKey))) return;
       // 目标在渲染窗口外:先把窗口锚到目标。本 effect 因 visibleRenderItems
       // 变化重跑,下一轮走下面的滚动分支(focus-jump 同款两段式)。
       setFirstVisibleItemKey(targetKey);
@@ -7067,7 +7181,13 @@ export function MessageStream({
       (el.getBoundingClientRect().top - root.getBoundingClientRect().top) -
       NAV_RAIL_JUMP_TOP_OFFSET_PX;
     root.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
-  }, [railJumpRequest, allRenderItems, visibleRenderItems, beginChipJump]);
+  }, [
+    blockAnnotationRenderWindowTrim,
+    railJumpRequest,
+    allRenderItems,
+    visibleRenderItems,
+    beginChipJump,
+  ]);
 
   // 第一条 user 消息没有可 fork 的前文(fork 出来等价于复制整条任务),UI 层藏掉 fork 入口。
   // 注意:这里要用全量 messages 而不是 visibleRenderItems —— "首条 user" 的语义
@@ -7274,10 +7394,12 @@ export function MessageStream({
   const ghostCallsByUserTurn = ghostCallsCacheRef.current;
 
   return (
-    <ChatSessionFileProvider value={sessionFileValue}>
+    <WorkGroupPreviewAncestors.Provider value={sessionPreviewAncestors}>
+      <PreviewHostScope.Provider value={sessionId ?? null}>
+        <ChatSessionFileProvider value={sessionFileValue}>
       {/* 文件预览浮层的会话级宿主(issue #12851):预览属于「用户正在看这个文件」,
         不属于任何一行工具 —— 工具行被重建时浮层必须留着。 */}
-      <FilePreviewLightboxProvider key={sessionId}>
+      <FilePreviewLightboxProvider key={sessionId} messageStreamId={streamInstanceId}>
       <GhostFulfillmentContext.Provider value={ghostCallsByUserTurn}>
         <>
           <div className="relative h-full w-full">
@@ -7356,8 +7478,8 @@ export function MessageStream({
                   )}
                 >
                   {visibleRenderItems.map((item, itemIndex) => (
+                        <MessageStreamPreviewRowScope.Provider key={item.key} value={item.key}>
                         <AttachmentCollectionContext.Provider
-                          key={item.key}
                           value={messageAttachmentCollections.get(item.key) ?? null}
                         >
                           <ImageGalleryContext.Provider value={sessionImageGallery}>
@@ -7533,6 +7655,7 @@ export function MessageStream({
                           />
                           {item.media && item.media.length > 0 ? (
                             <ShareableToolMedia
+                              renderItemKey={item.key}
                               shareId={`${item.key}:media`}
                               items={item.media}
                               sessionId={sessionId}
@@ -7593,6 +7716,7 @@ export function MessageStream({
                     const shareable = !pending && Boolean(sessionId) && Boolean(msg.clientId) && isShareableMessage(msg);
                     const messageNode = pending && renderPendingMessage ? renderPendingMessage(msg, pluginUi) : (
                       <MessageItem
+                        renderItemKey={item.key}
                         pluginUi={pluginUi}
                         message={msg}
                         toolResult={singleResultMap.get(msg.clientId)}
@@ -7710,6 +7834,7 @@ export function MessageStream({
                           </ImageGalleryScopeContext.Provider>
                           </ImageGalleryContext.Provider>
                         </AttachmentCollectionContext.Provider>
+                        </MessageStreamPreviewRowScope.Provider>
                       ))}
                 </div>
                   )}</MessageViewport>
@@ -7776,7 +7901,9 @@ export function MessageStream({
         </>
       </GhostFulfillmentContext.Provider>
       </FilePreviewLightboxProvider>
-    </ChatSessionFileProvider>
+        </ChatSessionFileProvider>
+      </PreviewHostScope.Provider>
+    </WorkGroupPreviewAncestors.Provider>
   );
 }
 
@@ -7816,6 +7943,7 @@ export function withAssistantAvatar(
 }
 
 const MessageItem = memo(function MessageItem({
+  renderItemKey,
   pluginUi,
   message,
   toolResult,
@@ -7848,6 +7976,7 @@ const MessageItem = memo(function MessageItem({
   askUserSourceTarget,
   onJumpToMessage,
 }: {
+  renderItemKey?: string;
   pluginUi: PluginUiMessageCandidates;
   message: ChatMessage;
   toolResult?: string;
@@ -7943,6 +8072,7 @@ const MessageItem = memo(function MessageItem({
       return (
         <>
           <UserMessage
+            messageItemKey={renderItemKey}
             pluginUi={pluginUi}
             sharedAuthorName={message.sharedAuthorName}
             sharedAuthorMemberId={message.sharedAuthorMemberId}

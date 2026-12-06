@@ -63,6 +63,7 @@ import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { isTeammateOwnInboxTask } from '@cindy/maker-shared/live-task-priority';
 
 import { cn } from '@/lib/utils';
+import { focusAnnotationPreviewForHost } from '@/components/chat/messageStreamAnnotationGuard';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { provisionalDraftTaskId, subscribeProvisionalDraftTask } from './provisionalDraftTask';
 import { toast } from '@/lib/toast';
@@ -214,7 +215,8 @@ import {
   useLocalHostProjectOrder,
   useRemoteHostProjectOrders,
 } from './hooks/useRemoteHostProjectOrders';
-import { isOrcaWorkerSession, orcaWorkerSessionRoute, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import { getSessionRouteOwnerId, isOrcaWorkerSession, orcaWorkerSessionRoute, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import { getSplitPanes, splitGroupStore } from './splitGroupStore';
 import {
   buildProjectKeyComparisonSet,
   findProjectRepresentativeKey,
@@ -772,6 +774,17 @@ export function CCAgentSidebarUpper() {
     return next;
   }, [scheduleSessionIndex, remoteScheduleIndex]);
   const navigate = useNavigate();
+  const guardedNavigate = useStableCallback((...args: unknown[]) => {
+    const route = args[0];
+    const targetSessionId = typeof route === 'string' ? getSessionRouteOwnerId(route) : null;
+    const retainedInSplitPane = targetSessionId
+      ? getSplitPanes(splitGroupStore.getSnapshot().root).some(
+          (pane) => pane.sessionId === targetSessionId,
+        )
+      : false;
+    if (!retainedInSplitPane && focusAnnotationPreviewForHost(activeSessionId ?? null)) return;
+    (navigate as unknown as (...args: unknown[]) => void)(...args);
+  }) as ReturnType<typeof useNavigate>;
 
   // Workdir-browse mode (skillhub Market sidebar pattern). When the user
   // clicked the file-text button on a Project, we swap sidebar contents to
@@ -1025,7 +1038,7 @@ export function CCAgentSidebarUpper() {
                 allSessionsForAttention={allSessionsForAttention}
                 allSessionsForNotification={allSessionsForAttentionRaw}
                 remoteSessionsForNotification={remoteProjectSessionsRaw}
-                navigate={navigate}
+                navigate={guardedNavigate}
                 activeSessionId={activeSessionId}
                 viewedSessionId={viewedSessionId}
                 viewedSessionSource={viewedSessionSource}
@@ -1051,7 +1064,7 @@ export function CCAgentSidebarUpper() {
             )}
           >
             <CollapsedView
-              navigate={navigate}
+              navigate={guardedNavigate}
               allSearchProjects={visibleSearchProjects}
               pinnedSearchSessions={searchProjectGroups.pinned}
               searchableSessionIds={visibleSearchSessionIds}
@@ -1154,6 +1167,7 @@ function ExpandedView({
   searchResultTaskMenu,
   searchTaskMenuHandlersRef,
 }: ExpandedProps) {
+  const guardedNavigate = navigate;
   const { t, i18n } = useTranslation();
   const location = useLocation();
   const localPlatform = window.electronAPI.platform;
@@ -1208,7 +1222,7 @@ function ExpandedView({
         viewedSessionId &&
         affectedSessionIds.includes(viewedSessionId)
       ) {
-        navigate('/cc-agent');
+        guardedNavigate('/cc-agent');
       }
     },
   );
@@ -1251,7 +1265,7 @@ function ExpandedView({
       if (deviceId && (action === 'edit' || action === 'delete')) return;
 
       if (action === 'edit') {
-        navigate(`/cc-agent/scheduled?focus=${encodeURIComponent(scheduleId)}&edit=${Date.now()}`);
+        guardedNavigate(`/cc-agent/scheduled?focus=${encodeURIComponent(scheduleId)}&edit=${Date.now()}`);
         return;
       }
 
@@ -1322,7 +1336,7 @@ function ExpandedView({
           cleanup();
           void (async () => {
             const target = sessionsRef.current.find((s) => s.id === sessionId);
-            navigate(await resolveSessionRoute(sessionId, target));
+            guardedNavigate(await resolveSessionRoute(sessionId, target));
           })();
         });
         timer = setTimeout(cleanup, 15_000);
@@ -2926,7 +2940,7 @@ function ExpandedView({
         if (worker) {
           makerChatStore.setAskUserViewerState(worker.chatSessionId, 'expanded');
           const search = target.deviceLinkDeviceId ? new URLSearchParams({ device: target.deviceLinkDeviceId }).toString() : '';
-          navigate(orcaWorkerSessionRoute(id, worker.workerSessionId, search));
+          guardedNavigate(orcaWorkerSessionRoute(id, worker.workerSessionId, search));
           return;
         }
         if (makerChatStore.getRunningSnapshot().get(id)?.hasPendingAskUser) {
@@ -2935,7 +2949,7 @@ function ExpandedView({
       }
       if (id === activeSessionIdRef.current) return; // No duplicate navigate.
       if (import.meta.env.DEV) perfLog.debug(`sidebar:click sid=${id}`); // 纯诊断,生产剔除
-      navigate(await resolveSessionRoute(id, target));
+      guardedNavigate(await resolveSessionRoute(id, target));
     },
   );
 
@@ -2973,13 +2987,13 @@ function ExpandedView({
       const target = pickAdjacentSessionId(visibleIds, activeId, direction);
       if (!target) return;
       if (target.kind === 'new-task') {
-        navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState(location.pathname) });
+        guardedNavigate('/cc-agent/new', { state: makeGenericNewMakerRouteState(location.pathname) });
         return;
       }
       // 同样复用行点击唯一入口,继承清通知 / 同对话去重 / Orca 角色路由。
       void handleSessionClick(target.sessionId);
     });
-  }, [handleSessionClick, location.pathname, navigate, sessionSwitchEnabled]);
+  }, [handleSessionClick, guardedNavigate, location.pathname, sessionSwitchEnabled]);
 
   useAppShortcut('switch-session-1', () => handleSwitchSessionSlot(0), {
     enabled: sessionSwitchEnabled,
@@ -3059,7 +3073,7 @@ function ExpandedView({
 
   /* ---- Project 行内的 + 按钮：对标顶部 "+ New"——预填该 project 的 workingDir 后进 draft 路由 ----
    * patchNewMakerDraft({ workingDir }) 把目录写进 transient draft store,
-   * 然后 navigate('/cc-agent/new');NewMakerDraftRoute 渲染时 vendor 用 draft.vendor(用户上次选择)。
+   * 然后 guardedNavigate('/cc-agent/new');NewMakerDraftRoute 渲染时 vendor 用 draft.vendor(用户上次选择)。
    */
   const handleCreateInProject = useStableCallback((project: ProjectNode) => {
       if (isDeviceLinkWriteBlocked(project)) {
@@ -3095,7 +3109,7 @@ function ExpandedView({
         deviceLinkDeviceId: project.deviceLinkDeviceId ?? null,
         deviceLinkDeviceName: project.deviceLinkDeviceName ?? null,
       });
-      navigate('/cc-agent/new', { state: makeNewMakerRouteState('dialogue') });
+      guardedNavigate('/cc-agent/new', { state: makeNewMakerRouteState('dialogue') });
     });
 
   const [creatingProject, setCreatingProject] = useState<{
@@ -3124,13 +3138,13 @@ function ExpandedView({
         target = deviceTarget;
       }
       handleClearSelection();
-      navigate('/cc-agent/new', {
+      guardedNavigate('/cc-agent/new', {
         state: makeDialogueNewMakerRouteState(target),
       });
     });
 
   const handleImportFromTools = useStableCallback((project: ProjectNode) => {
-    navigate(`/settings?tab=import&project=${encodeURIComponent(project.workingDir)}`);
+    guardedNavigate(`/settings?tab=import&project=${encodeURIComponent(project.workingDir)}`);
   });
 
   /* ---- Project 行内的 Open Explorer 按钮：在系统文件管理器中打开 workingDir ----
@@ -3152,7 +3166,7 @@ function ExpandedView({
   const handleBrowseFiles = useStableCallback((project: ProjectNode) => {
       const candidates = project.deviceLinkDeviceId ? remoteProjectSessions : sessions;
       const href = projectFilesRoute(project, activeSessionId, candidates);
-      if (href) navigate(href);
+      if (href) guardedNavigate(href);
       else toast.warning(t('ccAgent.sidebar.browseEmpty'));
     });
 
@@ -3463,7 +3477,7 @@ function ExpandedView({
         const key = pickSessionIdAfterRemoval(queue, removed, anchor) ?? remaining[0];
         const next = key ? available.get(key) : undefined;
         if (next) void handleSessionClick(next.sessionId);
-        else navigate('/cc-agent/new', { state: { workspacePrompt: 'generic' } });
+        else guardedNavigate('/cc-agent/new', { state: { workspacePrompt: 'generic' } });
       };
       if (action === 'complete' && canHandleOfflineInbox && offlineDeviceId && session) {
         const rawHostSession =
@@ -3837,7 +3851,7 @@ function ExpandedView({
           viewedSessionId,
           orderedSessionIdsBeforeDelete,
         );
-        navigate(redirectRoute ?? '/cc-agent');
+        guardedNavigate(redirectRoute ?? '/cc-agent');
       }
 
       setSelectedSessionIds((prev) => {
@@ -3867,7 +3881,7 @@ function ExpandedView({
 
   const handleBulkArchive = useBulkSessionArchive({
     bulkActionPending, selectedSessions, runningSessionIds, confirmDialog,
-    patchLocal, refreshSessions, viewedSessionId, navigate, setBulkActionPending,
+    patchLocal, refreshSessions, viewedSessionId, navigate: guardedNavigate, setBulkActionPending,
     setSelectedSessionIds, setSelectionAnchorSessionId,
   });
 
@@ -3879,7 +3893,7 @@ function ExpandedView({
     refreshSessions,
     patchLocal,
     viewedSessionId,
-    navigate,
+    navigate: guardedNavigate,
   });
 
   const handleRemoveProject = useStableCallback(async (project: ProjectNode) => {
@@ -3991,7 +4005,7 @@ function ExpandedView({
               deviceLinkDeviceId: creatingProject.target?.deviceId ?? null,
               deviceLinkDeviceName: creatingProject.target?.deviceName ?? null,
             });
-            navigate('/cc-agent/new', { state: makeNewMakerRouteState('dialogue') });
+            guardedNavigate('/cc-agent/new', { state: makeNewMakerRouteState('dialogue') });
           }}
         />
       )}
@@ -4146,7 +4160,7 @@ function ExpandedView({
               onAction={handleActionClick} onRename={handleRename} onTogglePin={handleTogglePin}
               onMoveSession={handleMoveSession} projectOptions={projectPickerOptions} onSelect={(id) => {
               clearNotification(id);
-              navigate('/cc-agent/' + encodeURIComponent(id));
+              guardedNavigate('/cc-agent/' + encodeURIComponent(id));
             }} />
             {remoteSessionBootstrapFailures.length > 0 && !hasVisibleSidebarContent ? (
               <>
@@ -4506,6 +4520,7 @@ function CollapsedView({
   onReorderPinned,
   searchResultTaskMenu,
 }: CollapsedProps) {
+  const guardedNavigate = navigate;
   const location = useLocation();
   const isCollapsed = useSidebarCollapsedState();
   const projectFilterRequest = useConversationSearchRequest();
@@ -4547,7 +4562,7 @@ function CollapsedView({
         handleOpenNewInNewWindow();
         return;
       }
-      navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState(location.pathname) });
+      guardedNavigate('/cc-agent/new', { state: makeGenericNewMakerRouteState(location.pathname) });
     });
 
   // 接管中的会话(/ctr)——面板行沿用 SessionStatusIcon 的 RadioTower 表达。
@@ -4588,7 +4603,7 @@ function CollapsedView({
         forceSearch={isCollapsed && projectFilterRequest != null}
         renderSearch={({ defaultOpen, onOpenChange }) => (
           <ConversationSearchBox
-            navigate={navigate}
+            navigate={guardedNavigate}
             allKnownProjects={allSearchProjects}
             pinnedSessions={pinnedSearchSessions}
             allowedSessionIds={searchableSessionIds}
@@ -4630,7 +4645,7 @@ function CollapsedView({
 
       {/* 置顶 / 项目 / 对话 三段导航(hover 出可交互二级面板,项目段三级级联)。 */}
       <RailNav
-        navigate={navigate}
+        navigate={guardedNavigate}
         sessions={sessions}
         activeSessionId={activeSessionId}
         manualPinnedOrder={manualPinnedOrder}

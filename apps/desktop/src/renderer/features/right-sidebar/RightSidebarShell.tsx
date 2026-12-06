@@ -23,6 +23,7 @@ import {
   memo,
   Suspense,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -33,6 +34,11 @@ import {
 import { useTranslation } from 'react-i18next';
 
 import { createLogger } from '@/lib/logger';
+import { PreviewHostScope, WorkGroupPreviewAncestors } from '@/components/chat/AttachmentCollectionContext';
+import {
+  focusAnnotationPreviewForHost,
+  focusAnnotationPreviewForHosts,
+} from '@/components/chat/messageStreamAnnotationGuard';
 import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
 import { toast } from '@/lib/toast';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
@@ -560,6 +566,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
       tab.kind === ('routines' as TabKindId),
     );
     if (legacyGhostTabs.length === 0) return;
+    if (focusAnnotationPreviewForHosts(legacyGhostTabs.map((tab) => tab.id))) return;
     void (async () => {
       for (const tab of legacyGhostTabs) {
         try {
@@ -690,6 +697,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
 
   const handleClose = useCallback(
     (tabId: string) => {
+      if (focusAnnotationPreviewForHost(tabId)) return;
       // 全局页签的关闭是全局动作(所有任务里一起消失),不进任务桶。
       if (isGlobalTabId(tabId)) {
         removeGlobalTab(tabId);
@@ -844,6 +852,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
       if (!sessionId) return;
       // 「关闭其他 / 关闭所有」只作用于任务页签;全局页签要用户逐个显式关闭。
       const targets = sessionTabs.filter((t) => t.id !== keepTabId).map((t) => t.id);
+      if (focusAnnotationPreviewForHosts(targets)) return;
       for (const tabId of targets) {
         try {
           await closeTab(sessionId, tabId);
@@ -860,6 +869,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
   const handleCloseAll = useCallback(async () => {
     if (!sessionId) return;
     const targets = sessionTabs.map((t) => t.id);
+    if (focusAnnotationPreviewForHosts(targets)) return;
     for (const tabId of targets) {
       try {
         await closeTab(sessionId, tabId);
@@ -1165,27 +1175,43 @@ const PluginBodyHost = memo(function PluginBodyHost({
   // 否则 null → defaultState 兜底)。TabBar 渲染 TabPill 时也走同一 helper,保证
   // body / pill 两边看到的 state 形状一致。
   const hydratedState = useMemo(() => hydrateTabState(plugin, tab.state), [plugin, tab.state]);
+  const parentPreviewAncestors = useContext(WorkGroupPreviewAncestors);
+  const previewAncestorHosts = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          [...parentPreviewAncestors, sessionId, tab.id].filter(
+            (id): id is string => typeof id === 'string',
+          ),
+        ),
+      ),
+    [parentPreviewAncestors, sessionId, tab.id],
+  );
 
   return (
-    <div
-      className={active ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'hidden'}
-      aria-hidden={!active || undefined}
-    >
-      {plugin ? (
-        <TabBodyErrorBoundary tabId={tab.id} tabKind={tab.kind} t={t}>
-          <Suspense fallback={null}>
-            <plugin.TabBody
-              state={hydratedState}
-              ctx={ctx}
-              active={active}
-              shellVisible={shellVisible}
-            />
-          </Suspense>
-        </TabBodyErrorBoundary>
-      ) : (
-        <PlaceholderBody tab={tab} t={t} />
-      )}
-    </div>
+    <WorkGroupPreviewAncestors.Provider value={previewAncestorHosts}>
+      <PreviewHostScope.Provider value={tab.id}>
+        <div
+          className={active ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'hidden'}
+          aria-hidden={!active || undefined}
+        >
+          {plugin ? (
+            <TabBodyErrorBoundary tabId={tab.id} tabKind={tab.kind} t={t}>
+              <Suspense fallback={null}>
+                <plugin.TabBody
+                  state={hydratedState}
+                  ctx={ctx}
+                  active={active}
+                  shellVisible={shellVisible}
+                />
+              </Suspense>
+            </TabBodyErrorBoundary>
+          ) : (
+            <PlaceholderBody tab={tab} t={t} />
+          )}
+        </div>
+      </PreviewHostScope.Provider>
+    </WorkGroupPreviewAncestors.Provider>
   );
 });
 

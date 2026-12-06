@@ -556,6 +556,7 @@ import { useTaskBotMentions } from './hooks/useTaskBotMentions';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
 import {
   SessionNavigationModeProvider,
+  useGuardedSessionNavigate,
   useSessionNavigationIntent,
   useSessionNavigationMode,
   type SessionNavigationIntentReporter,
@@ -1198,6 +1199,7 @@ function CCAgentSessionContent({
     || creationFailed;
   const confirmedSessionId = awaitingCreation ? undefined : sessionId;
   const navigate = useNavigate();
+  const guardedNavigate = useGuardedSessionNavigate();
   const paneFocused = useSplitPaneFocus();
   const inCompanionSplitPane = useInCompanionSplitPane();
   const ownsWindowRoute = paneFocused && navigationMode === 'route-owner';
@@ -5547,7 +5549,7 @@ function CCAgentSessionContent({
       if (
         !opts?.literalText && !selectedAgentCommand &&
         (await tryHandleNavigationCommand(message, {
-          navigate,
+          navigate: guardedNavigate,
           t,
           allowNavigation: canNavigateSession,
           onSessionNavigate: navigationMode === 'split-pane' ? onSessionNavigate : undefined,

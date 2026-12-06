@@ -17,7 +17,6 @@
 
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { AppWindow, CornerDownRight } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
@@ -33,6 +32,7 @@ import { resolveSessionMessageText } from '@/lib/sessionMessageText';
 import * as sessionService from '@/lib/sessionService';
 import { remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
 import {
+  useGuardedSessionNavigate,
   useSessionNavigationIntent,
   useSessionNavigationMode,
 } from '@/features/cc-agent/embeddedSessionNavigation';
@@ -58,7 +58,7 @@ function compactMessageLinkLabel(text: string): string {
 
 /** Shared task navigation for chat links and inert plugin-card links. */
 export function useSessionLinkTarget(href: string) {
-  const navigate = useNavigate();
+  const navigate = useGuardedSessionNavigate();
   const localDeviceId = useOptionalAuthDeviceId();
   const navigationMode = useSessionNavigationMode();
   const reportSessionNavigation = useSessionNavigationIntent();

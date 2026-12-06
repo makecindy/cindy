@@ -41,6 +41,7 @@ import {
   shouldBoostDefaultWindow,
   clampTailWindowStartByBudget,
   estimateRenderItemMountCost,
+  toolMediaImageItemId,
   RENDER_WINDOW_INITIAL_ITEMS,
   RENDER_WINDOW_FIRST_PAINT_ITEMS,
   RENDER_WINDOW_FIRST_PAINT_BUDGET,
@@ -50,6 +51,7 @@ import {
   shouldAutoExpandRenderWindow,
   shouldAutoLoadMoreHistory,
 } from '../components/chat/viewportFillDetect';
+import type { ToolMediaItem } from '../components/chat/AgentActionRow';
 import type { ChatMessage } from '@/lib/makerChatStore';
 
 // ── 工厂 ───────────────────────────────────────────────────────────────────
@@ -669,5 +671,31 @@ describe('restored reading position', () => {
     expect(resolveSavedViewportKey([source, card], snapshot)).toBe(card.key);
     expect(resolveSavedViewportKey([source], snapshot)).toBe(source.key);
     expect(resolveSavedViewportKey([], snapshot)).toBeNull();
+  });
+});
+
+// 测试价值
+// - 生产入口与可观察结果：toolMediaImageItemId 给 ToolMediaList 的图片生成稳定集合 ID；
+//   3D 模型海报不进入任务图库时，后续图片仍从 image:0 开始。
+// - Bug／规则依据：#11952 round 27 review PRRT_kwDOTgdRUs692sMB；
+//   collectSessionImageSrcs / galleryItems 已用 opensModelViewer 排除海报。
+// - 现有覆盖缺口：相邻 render-window 用例不覆盖工具媒体集合编号。
+// - 最小失败输入：[GLB 海报, A, B]，点击 A 旧实现得到 image:1。
+// - tier：unit；纯函数，复用现有文件，单独运行低于 5s。
+describe('tool media collection ids', () => {
+  it('numbers only gallery images and skips 3D model posters', () => {
+    const items = [
+      {
+        kind: 'image',
+        url: 'cindy-media://blobs/poster.png',
+        modelFile: { provider: 'cindy', url: 'cindy-media://blobs/model.glb', format: 'GLB' },
+      },
+      { kind: 'image', url: 'cindy-media://blobs/a.png' },
+      { kind: 'image', url: 'cindy-media://blobs/b.png' },
+    ] as ToolMediaItem[];
+
+    expect(toolMediaImageItemId('row', items, 0)).toBeUndefined();
+    expect(toolMediaImageItemId('row', items, 1)).toBe('row:image:0');
+    expect(toolMediaImageItemId('row', items, 2)).toBe('row:image:1');
   });
 });

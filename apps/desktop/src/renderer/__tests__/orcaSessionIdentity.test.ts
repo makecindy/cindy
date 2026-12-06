@@ -81,6 +81,22 @@ describe('orcaSessionIdentity', () => {
     expect(getSessionRouteOwnerId('/cc-agent')).toBeNull();
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：普通任务、伙伴会话与远端伙伴会话/历史路由都解析出同一个 chat session id；
+  //   非会话的伙伴入口返回 null，正文任务链接的离开守卫不会因 companion 路径漏掉当前宿主。
+  // - Bug／规则依据：#11952 round 76 review PRRT_kwDOTgdRUs7AN6q_。
+  // - 现有覆盖缺口：旧函数只识别 /cc-agent/:id，伙伴会话点击跨任务链接时 currentSessionId 为 null。
+  // - 最小失败输入：/bots/bot-a/session/session%20one 与四个 companion 变体 -> 解析 session one。
+  // - tier：unit；纯路径函数，单独运行低于 5s。
+  it('extracts the chat session owner from companion routes', () => {
+    expect(getSessionRouteOwnerId('/bots/bot-a/session/session%20one?message=m1')).toBe('session one');
+    expect(getSessionRouteOwnerId('/bots/bot-a/history/session-1#tail')).toBe('session-1');
+    expect(getSessionRouteOwnerId('/bots/remote/mac%20studio/bot-a/session/session-2')).toBe('session-2');
+    expect(getSessionRouteOwnerId('/bots/remote/mac%20studio/bot-a/history/session-3')).toBe('session-3');
+    expect(getSessionRouteOwnerId('/bots/bot-a')).toBeNull();
+    expect(getSessionRouteOwnerId('/bots/remote/mac/bot-a')).toBeNull();
+  });
+
   // A notification may reach the Worker before its Lead's device origin is
   // cached. The redirect must carry the device into the Lead origin gate.
   it('retains the original device and query when a Worker entry redirects to its Lead', () => {
