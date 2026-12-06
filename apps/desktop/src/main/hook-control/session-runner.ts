@@ -161,6 +161,7 @@ import {
 import { collectOutboundAttachments, buildHookPromptNote, hasOutboundRefs, resolveRelativeImageRefs } from './outbound.js';
 import { compressInlineImage } from '../mcp-integrations/inlineImageCompressor.js';
 import { imText } from '../im/shared/imText.js';
+import { taskMoveImNotice } from '../im/shared/taskMoveNotice.js';
 import { modernLocaleOf, type SupportedLocale } from '../../shared/locale.js';
 
 export interface HookSessionRunnerPorts {
@@ -408,7 +409,7 @@ async function resolveNewSessionConfig(
   providerSnapshot?: ProviderView[],
   sharedProject = false,
   options?: { dryRun?: boolean },
-): Promise<ResolvedHookSessionConfig & { fingerprint: string; modelGroupStart?: string }> {
+): Promise<ResolvedHookSessionConfig & { fingerprint: string; modelGroup?: string; modelGroupStart?: string }> {
   const inputs = hookDefaultInputs(overrides, sourceIm, workspaceCtx, sharedProject);
   const fingerprint = hookDefaultsFingerprint(inputs);
   let providers: ProviderView[] | null = null;
@@ -465,6 +466,7 @@ async function resolveNewSessionConfig(
           ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
           permissionMode,
           fingerprint,
+          modelGroup: activeModelGroupId,
           ...(preparedToken ? { modelGroupStart: preparedToken } : {}),
         };
       }
@@ -508,6 +510,7 @@ async function resolveNewSessionConfig(
         ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
         permissionMode,
         fingerprint,
+        modelGroup: activeModelGroupId,
         ...(preparedToken ? { modelGroupStart: preparedToken } : {}),
       };
     }
@@ -1853,9 +1856,9 @@ export function createMakerHookSessionRunner(
       // 渲染层展示的用户消息保持来源 IM 原话。逐 turn 追加固定文本,教模型
       // 用 xdt-file 引用回传文件而非误用 cindy_feishu_bot(规则 9,实踩背景
       // 见 outbound.ts 的常量注释)。
-      // 只有 X 是公开回帖; 其它官方渠道交给伙伴时是主人与伙伴的私聊 / 群, 不加这条。
+      // 只有 X 是公开回帖; 其它官方渠道交给伙伴时是用户与伙伴的私聊 / 群, 不加这条。
       const publicCompanionNote = req.companionBotId && req.source?.im === 'x'
-        ? '\n[渠道说明] 本轮是主人通过官方 X 账号绑定发起的公开提问，最终回答将公开回帖。请勿公开伙伴记忆或工作目录中的私人信息。回复由当前 X 通道投递，不要另用 X Manager 发帖。'
+        ? '\n[渠道说明] 本轮是用户通过官方 X 账号绑定发起的公开提问，最终回答将公开回帖。请勿公开伙伴记忆或工作目录中的私人信息。回复由当前 X 通道投递，不要另用 X Manager 发帖。'
         : '';
       const promptWithNote = `${req.prompt}\n\n${buildHookPromptNote(req.source?.im)}${publicCompanionNote}`;
       let replacementHandoff: string | null = null;
@@ -2003,7 +2006,9 @@ export function createMakerHookSessionRunner(
             botId: req.origin.connectionId,
             laneUserId: req.origin.externalKey,
             chatId: req.origin.externalKey,
-            chatKind: req.laneKind === 'group' ? 'group' : 'direct',
+            // Slack channel threads share the 'dm' lane kind; only DM keys (also pre-prefix `dm:`) are private chats.
+            chatKind: req.laneKind === 'group'
+              || (ownerHookSource === 'slack' && !/^(?:(?:team-)?slack:)?dm:/.test(req.origin.externalKey)) ? 'group' : 'direct',
             requesterIsOwner: true,
             companion: Boolean(req.companionBotId),
             ...(hookUserMessagePersisted ? { inputClientId: turnChangeAnchorClientId } : {}),
@@ -2757,6 +2762,9 @@ export function createMakerHookSessionRunner(
     ...runner,
     async run(req) {
       if (req.isNew) return runner.run(req);
+      // A task that moved to another computer takes no input here; the chat learns where it went.
+      const movedNotice = taskMoveImNotice(req.sessionId);
+      if (movedNotice) return { status: 'error' as const, finalText: '', errorMessage: movedNotice, durationMs: 0 };
       if (req.companionBotId) {
         const blocked = await ports.prepareBotSessionForImSend?.(req.sessionId, req.cancelSignal);
         if (blocked) return { status: 'error' as const, finalText: '', errorMessage: blocked, durationMs: 0 };

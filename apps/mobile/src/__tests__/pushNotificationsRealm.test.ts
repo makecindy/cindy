@@ -84,6 +84,7 @@ vi.mock('@/config/devServerEnvironment', () => ({
 
 import {
   type AuthedApiFetch,
+  captureActivePushTokenRead,
   configureForegroundNotificationBehavior,
   retryPendingUnregister,
   syncPushRegistration,
@@ -320,6 +321,28 @@ describe('push notification realm routing', () => {
     expect(apiFetch).toHaveBeenCalledTimes(2);
     await recover();
     expect(apiFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not reuse the previous push scope confirmation for a newly available Agent-Net scope', async () => {
+    const { installMobileAgentNetPush } = await import('@/device-link/agentNetPushRegistry');
+    let scope: string | null = null;
+    const mutate = vi.fn(async () => {});
+    installMobileAgentNetPush({ selected: () => scope !== null, mutate, clear: () => {},
+      scope: () => scope, refreshPreferences: async () => {} });
+    const apiFetch = vi.fn().mockResolvedValue({ registered: true });
+    try {
+      await writePushEnabled(true);
+      await expect(syncPushRegistration({ enabled: true, apiFetch })).resolves.toBe('registered');
+      expect(mutate).not.toHaveBeenCalled();
+      scope = 'agent-net-scope';
+      const recover = () => syncPushRegistration({ enabled: true, apiFetch, skipConfirmed: true });
+      await expect(recover()).resolves.toBe('registered');
+      await expect(recover()).resolves.toBe('registered');
+      expect(mutate).toHaveBeenCalledOnce();
+    } finally {
+      installMobileAgentNetPush({ selected: () => false, mutate: async () => {}, clear: () => {},
+        scope: () => null, refreshPreferences: async () => {} });
+    }
   });
 
   it('retains per-service registration failure without leaking tokens or errors', async () => {
@@ -871,6 +894,13 @@ describe('push notification realm routing', () => {
       now += 15 * 60_000 + 1;
       await expect(syncPushRegistration({ enabled: true, apiFetch: vi.fn(), skipConfirmed: true })).rejects.toThrow('NOTIFICATION_PROVIDER_NOT_CONFIGURED');
       expect(mutate).toHaveBeenCalledTimes(3);
+      // Token-listener callbacks during the persistent cooldown are also deferred.
+      await expect(syncPushRegistration({
+        enabled: true,
+        apiFetch: vi.fn(),
+        deviceToken: { type: 'ios', data: 'apns-device-token' },
+      })).resolves.toBe('skipped');
+      expect(mutate).toHaveBeenCalledTimes(3);
     } finally {
       nowSpy.mockRestore();
       setMobileDebugSink(undefined);
@@ -881,6 +911,43 @@ describe('push notification realm routing', () => {
         scope: () => null,
         refreshPreferences: async () => {},
       });
+    }
+  });
+
+  // Regression: iOS synchronously emits addPushTokenListener while getDevicePushTokenAsync() runs.
+  // If that parent attempt fails, the queued echoed callback must skip instead of hammering again,
+  // and non-allowlisted errors must log a safe static failedAt stage without leaking raw messages.
+  it('skips echoed iOS token callbacks after a failed parent read and logs failedAt for uncoded errors', async () => {
+    const { setMobileDebugSink } = await import('@/debug/mobileDebugLog');
+    const logs: Array<{ level: string; scope: string; args: unknown[] }> = [];
+    setMobileDebugSink((level, scope, args) => logs.push({ level, scope, args }));
+    const failingApiFetch = vi.fn(async () => {
+      throw new Error('opaque-native-failure-detail');
+    });
+    let tokenRead: ReturnType<typeof captureActivePushTokenRead>;
+    const token = { type: 'ios' as const, data: 'echoed-apns-token' };
+    mocks.getDevicePushTokenAsync.mockImplementationOnce(async () => {
+      tokenRead = captureActivePushTokenRead();
+      return token;
+    });
+    try {
+      await writePushEnabled(true);
+      await expect(syncPushRegistration({ enabled: true, apiFetch: failingApiFetch as any })).rejects.toThrow('opaque-native-failure-detail');
+      expect(tokenRead).toBeDefined();
+      expect(captureActivePushTokenRead()).toBeUndefined();
+      await expect(syncPushRegistration({ enabled: true, apiFetch: failingApiFetch as any, deviceToken: token, tokenRead })).resolves.toBe('skipped');
+      // Parent tried both endpoints once; echoed callback did not fire another round.
+      expect(failingApiFetch).toHaveBeenCalledTimes(2);
+      const failureLogs = logs.filter((entry) => entry.level === 'warn' && entry.args[0] === 'push registration');
+      expect(failureLogs).toEqual([
+        expect.objectContaining({
+          args: ['push registration', { stage: 'failed', failedAt: 'registering' }],
+        }),
+      ]);
+      expect(JSON.stringify(failureLogs)).not.toContain('opaque-native-failure-detail');
+      expect(JSON.stringify(failureLogs)).not.toContain('echoed-apns-token');
+    } finally {
+      setMobileDebugSink(undefined);
     }
   });
 });

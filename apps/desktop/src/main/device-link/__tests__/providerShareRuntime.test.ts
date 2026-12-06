@@ -107,6 +107,11 @@ import {
 
 import { prepareShareAvailability } from '../providerShareAvailability';
 import {
+  resetAllStandbySyncBackoff,
+  standbyCatalogBackoff,
+  standbyCatalogBackoffGeneration,
+} from '../providerShareAvailabilityBackoff';
+import {
   applyLocalMemberChange,
   clearProviderShareRequestQuiet,
   ensureProviderSharePeerKnown,
@@ -135,6 +140,8 @@ import {
   isProviderShareRefusal,
   leaveProviderShare,
   noteProviderShareAccessFailure,
+  notifyReceivedShareCatalogChanged,
+  onReceivedShareCatalogChanged,
   parseProviderShareAgentDeviceId,
   providerShareAgentDeviceId,
   resolveRemoteAgentTarget,
@@ -2145,4 +2152,40 @@ it('skips standby prepare on the share owner device or when remote control is of
     providerShareGuestPeer('other-share', 'm2', 'laptop'),
     { opportunistic: true, forLinkOpen: true },
   );
+});
+
+// 依据：PR #16077 Greptile/Codex P1（同区 maker:provider:changed 经 index.ts 直接调用
+// notifyReceivedShareCatalogChanged，不经过 providerShareRuntime.catalogChanged）。
+// 覆盖缺口：此前清退避只挂在跨区 catalogChanged 回调，同区目录推送不会解除退避。
+// 最小失败输入（unit）：真实 notifyReceivedShareCatalogChanged 对 share-1 触发通知时，
+// 必须在 listener 运行前清 share-1 退避并推进重置代次，同时保留 share-2 退避。
+it('clears standby catalog backoff and bumps reset generation in shared notifyReceivedShareCatalogChanged before listeners run', () => {
+  resetAllStandbySyncBackoff();
+  const key1 = JSON.stringify(['owner-a', 'owner-a', 'https://api.example.test', 'share-1', 0]);
+  const key2 = JSON.stringify(['owner-a', 'owner-a', 'https://api.example.test', 'share-2', 0]);
+  standbyCatalogBackoff.fail(key1, 'not_found');
+  standbyCatalogBackoff.fail(key2, 'not_found');
+  const genBefore = standbyCatalogBackoffGeneration('share-1');
+  let remainingDuringListener: number | undefined;
+  let generationDuringListener: number | undefined;
+  const off = onReceivedShareCatalogChanged(() => {
+    remainingDuringListener = standbyCatalogBackoff.remaining(key1);
+    generationDuringListener = standbyCatalogBackoffGeneration('share-1');
+  });
+  try {
+    // Non-share device IDs must not disturb share backoff.
+    notifyReceivedShareCatalogChanged('plain-device');
+    expect(standbyCatalogBackoff.remaining(key1)).toBeGreaterThan(0);
+    expect(standbyCatalogBackoff.remaining(key2)).toBeGreaterThan(0);
+
+    // Same-region / cross-region shared notification clears only share-1 before listeners run.
+    notifyReceivedShareCatalogChanged('share:share-1');
+    expect(remainingDuringListener).toBe(0);
+    expect(generationDuringListener).toBeGreaterThan(genBefore);
+    expect(standbyCatalogBackoff.remaining(key1)).toBe(0);
+    expect(standbyCatalogBackoff.remaining(key2)).toBeGreaterThan(0);
+  } finally {
+    off();
+    resetAllStandbySyncBackoff();
+  }
 });

@@ -387,8 +387,8 @@ async function reconcilePrRefsForSession(
  * 列表项各发一次 IPC。返回有效关联，包含消息提取及手动管理记录;
  * cap 2000 行纯防御(单行 ~100B)。
  */
-export async function listAllPrRefs(): Promise<SessionPrRef[]> {
-  const db = getDbClient().drizzle;
+export async function listAllPrRefs(dbClient: DbClient = getDbClient()): Promise<SessionPrRef[]> {
+  const db = dbClient.drizzle;
   const rows = await db
     .select(prRefColumns())
     .from(sessionPrRefs)
@@ -443,8 +443,8 @@ export async function listGithubPrSessions(input: unknown, sourceDevice: string,
 }
 
 /** 列出任务可见的 PR 引用，固定与手动优先顺序在前。 */
-export async function listPrRefs(sessionId: string): Promise<SessionPrRef[]> {
-  const db = getDbClient().drizzle;
+export async function listPrRefs(sessionId: string, dbClient: DbClient = getDbClient()): Promise<SessionPrRef[]> {
+  const db = dbClient.drizzle;
   const rows = await db
     .select(prRefColumns())
     .from(sessionPrRefs)

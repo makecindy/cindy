@@ -36,7 +36,6 @@ import { RICH_ANSWER_CALL_CHANNEL, type RichPluginCaller, type RichPluginCallRes
 import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
 import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
 import { incomingShareDestination } from '@/session/incomingShare';
-import { ModelSpeedIcon } from '@/session/ModelSpeedIcon';
 import { useSessionHistorySearch } from '@/session/useSessionHistorySearch';
 import { useContentRecoveryDiagnostics } from '@/debug/useContentRecoveryDiagnostics';
 import { blockedSessionModelAtSend, taskModelCatalogRoutes } from '@/session/sessionModelAtSend';
@@ -367,12 +366,19 @@ import type { DeviceApiKeyStatus } from '@/device-link/deviceModelMetaCache';
 import type { MobileModelMemoryAccessors } from '@/session/draftModelMemory';
 import type { MobileModelConfiguration } from '@/session/unifiedMobileModels';
 import { clampEffortToSupported, compactModelDisplayName, nearestSupportedEffort, resolveAgentCapability } from '@cindy/model-providers';
+import type { AgentKind } from '@cindy/model-providers/types';
 import { ModelPickerSheet } from '@/session/ModelPickerSheet';
 import {
   applyHostModelGroupResult,
   formatHostModelGroupSwitchOfferModel,
+  hostModelGroupUnavailableText,
+  isHostModelGroupTaskMissing,
   parseHostModelGroupSessionBinding,
   stageHostSessionModelGroup,
+  buildModelGroupTaskQuickEffort,
+  hostModelGroupDefaultEffort,
+  hostModelGroupRowEffort,
+  pendingMergedRouteEffort,
   resolveHostModelGroup,
   useHostModelGroupPickerOptions,
   useHostModelGroupsState,
@@ -468,6 +474,7 @@ import { useComposerPressFallback } from '@/session/composerPressFallback';
 import { useComposerDock } from '@/session/composerMorph';
 import { DockKeyboardLift, DockKeyboardViewportSpacer } from '@/session/ComposerDockKeyboardFollow';
 import { useComposerPillOpen } from '@/session/useComposerPillOpen';
+import { useVoiceDraftTapToStop } from '@/session/voiceDraftTapToStop';
 import { composerBottomContentPadding, composerGeometry } from '@/session/composerGeometry';
 import {
   clearComposerDraft,
@@ -549,6 +556,7 @@ import {
   type MobilePluginEngineSelection,
 } from '@/session/pluginEngines';
 import { PluginEngineMark } from '@/session/PluginEngineMark';
+import { ComposerModelEffortPill, type ComposerEffortShortcut } from '@/session/ComposerModelEffortPill';
 import { formatProviderAccountLabel, resolveSessionUsageAccount } from '@/session/sessionUsageAccount';
 import { useRemoteAgentCatalogs, useRemoteAgentCatalogsWithStatus } from '@/session/useRemoteAgentCatalogs';
 import { isProviderShareAgentDeviceId } from '@/session/providerShareAgentDevice';
@@ -565,6 +573,8 @@ import {
 } from '@/session/composerAttachmentInbox';
 import {
   isHiddenPendingQueueClientId,
+  isExecutionPausedLocks,
+  isQueueEffectivelyPaused,
   mapVisibleQueueTargetIndex,
 } from '@cindy/maker-shared/queue';
 import {
@@ -782,6 +792,8 @@ import {
   historyWindowGapKey,
 } from '@/session/historyWindowGap';
 import type { MobileMessageRenderItem } from '@/session/messageRenderModel';
+import { deriveMyQuestions, currentMyQuestion } from '@/session/myQuestions';
+import { messageReadingPosition } from '@/session/messageReadingPosition';
 import {
   commitMobileStreamingPrefixItems,
   type MobileStreamingRenderPrefixCache,
@@ -1690,7 +1702,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const [voiceState, setVoiceStateInternal] = useState<MobileVoiceState>('idle');
   const { prompt: promptRecommendation, dismiss: dismissPromptRecommendation } = usePromptRecommendation({
     ownerId: auth.user?.id, deviceId, sessionId, maker,
-    available: remoteHistoryAvailable && !revokedDevices.has(deviceId) && !unresponsiveDevices.has(deviceId),
+    completedReply: messages.findLast(m => m.role === 'user' || m.role === 'assistant' || m.role === 'error')?.role === 'assistant'
+      && (recommendationSession?.activeTurnStartedAt ?? 0) < (recommendationSession?.lastTurnEndedAt ?? 0),
+    available: composerDraftHydrated && remoteHistoryAvailable && !revokedDevices.has(deviceId) && !unresponsiveDevices.has(deviceId),
     connectionEpoch,
     agentKind: recommendationSession
       ? (isPluginEngineSessionKind(recommendationSession.agentKind) ? 'acp' : agentKindForSession(recommendationSession))
@@ -1737,6 +1751,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const [searchOpen, setSearchOpen] = useSessionHistorySearch(
     readRouteParam(params.openSearch), readRouteParam(params.openSearchRequest));
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const pendingQuestionJump = useRef<{ deviceId: string; sessionId: string; clientId: string } | null>(null);
   const [menuInitialView, setMenuInitialView] = useState<SessionMenuView>('menu');
   const [sideChatsOpen, setSideChatsOpen] = useState(false);
   const [sideChatClosing, setSideChatClosing] = useState(false);
@@ -1899,7 +1914,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const busy = projection.pendingQueue.length > 0 || projection.steeringQueueClientIds.length > 0
       || projection.queueAbortPending || remoteSessionStore.isSessionRunning(sessionId)
       || remoteSessionStore.getPendingInteractions(sessionId).length > 0
-      || currentTurnHasStreamingAssistant(source);
+      || remoteSessionStore.isCurrentReplyStreaming(sessionId, sideChatBoundary);
     if (!busy) setOptimisticUserState((current) => current.sessionId !== sessionId ? current : {
       sessionId, items: appendOptimisticUserMessage(current.items, source, queued, sessionId, observed),
     });
@@ -1909,7 +1924,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       next.add(clientId);
       return next;
     });
-  }, [sessionId]);
+  }, [sessionId, sideChatBoundary]);
   const clearQueueItemSending = useCallback((queued: QueuedRemoteMessage, accepted: boolean, before: InputProjection) => {
     const clientId = queued.clientId;
     setSendingQueueClientIds((current) => {
@@ -2480,9 +2495,23 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     return provider?.name?.trim() || undefined;
   };
   const collabWorkerDeviceId = collab.workerForm.form.executionDeviceId ?? deviceId;
-  const collabDeviceProviders = useDeviceProviders(collabWorkerDeviceId || undefined, collab.workerForm.modelPicker.open);
-  const collabModelPricing = useDeviceModelPricing(collabWorkerDeviceId || undefined);
-  const collabApiKeyStatus = useDeviceApiKeyStatus(collabWorkerDeviceId || undefined);
+  const collabProvidersActive = collab.eligible && (
+    collab.workerForm.modelPicker.open
+    || (contextSheetOpen && (
+      contextSheetView === 'collab'
+      || contextSheetView === 'collab-create'
+      || contextSheetView === 'collab-edit'
+    ))
+  );
+  const collabDeviceProviders = useDeviceProviders(collabWorkerDeviceId || undefined, collab.workerForm.modelPicker.open, undefined, undefined, collabProvidersActive);
+  const collabModelPricing = useDeviceModelPricing(
+    collabWorkerDeviceId || undefined,
+    collab.workerForm.modelPicker.open,
+  );
+  const collabApiKeyStatus = useDeviceApiKeyStatus(
+    collabWorkerDeviceId || undefined,
+    collab.workerForm.modelPicker.open,
+  );
   // SSH 远端 Lead 的 Worker 只能用远端可路由的来源(与桌面创建 Worker 面板同口径)。
   const collabWorkerProviders = useMemo(
     () => orcaWorkerProvidersForLead(collabDeviceProviders.providers, !!currentSession?.remoteHostId?.trim()),
@@ -2858,14 +2887,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   // 用户看到的是「刚发出消息就变只读」。改为:composer 全程正常,这期间发出的消息压进
   // 本地 outbox(转圈气泡上屏),就绪后由 pumpOutbox 按 FIFO 自动派发(sendAtMs 在
   // dispatch 时才生成,顺序天然正确)。判据见 outboxDispatchBlockedNow。
+  // A task that moved to another computer continues there; this copy only reads.
+  const taskMove = currentSession?.taskMove ?? null;
+  const taskMoveReadOnlyReason = taskMove
+    ? t(taskMove.state === 'moved' ? 'session.screen.taskMoved' : 'session.screen.taskMoving', {
+      name: taskMove.deviceName || t('message.systemCard.taskMove.anotherComputer'),
+    })
+    : null;
   const sessionOperationLayout = useMemo(
     () => buildSessionOperationLayout({
       hasCurrentSession,
       hasActivePendingInteraction,
       pendingInteractionBlocksComposer: pendingInteractionBlocksComposer && !isSharedTaskPeer(deviceId),
+      readOnlyReason: taskMoveReadOnlyReason,
       remoteUnavailableReason: composerRemoteUnavailableReason,
     }),
-    [composerRemoteUnavailableReason, hasActivePendingInteraction, hasCurrentSession, pendingInteractionBlocksComposer, deviceId],
+    [composerRemoteUnavailableReason, hasActivePendingInteraction, hasCurrentSession, pendingInteractionBlocksComposer, deviceId, taskMoveReadOnlyReason],
   );
   useEffect(() => {
     if (!pendingInteractionActiveRequestId) return;
@@ -2970,11 +3007,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const composerSendUnavailableReason = canUseComposer ? null : composerDisabledReason;
   // 手机语音只保留官方托管路径,错误引导仅剩系统麦克风权限一条。
   const canStopQueue = !!stopOptionsForProjection(inputProjection)
-    && !inputProjection.queuePaused
+    && !isQueueEffectivelyPaused(inputProjection)
     && !inputProjection.queueAbortPending;
-  const currentTurnStreaming = useMemo(
-    () => currentTurnHasStreamingAssistant(latestMessagesRef.current),
-    [messageStructureToken],
+  const currentTurnStreaming = useSyncExternalStore(
+    remoteSessionStore.subscribe,
+    () => remoteSessionStore.isCurrentReplyStreaming(sessionId, sideChatBoundary),
   );
   // 任务空闲时预先问好要不要换号，点发送时不多等一次往返(provider-groups.md §6.2「任务进行中换号」)。
   useMobileSessionRebalancePrefetch({
@@ -3208,9 +3245,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       : null,
     [composerAgentCatalog.providers, composerAgentCatalog.modelVisibilityOverrides, composerDisplayAgentKind, composerDisplaySession],
   );
-  // 模型列表元信息(单价 / 折扣版 key presence)—— 与新建会话页同一套隧道缓存 hook。
-  const deviceModelPricing = useDeviceModelPricing(deviceId || undefined);
-  const deviceApiKeyStatus = useDeviceApiKeyStatus(deviceId || undefined);
+  // 模型列表元信息(单价 / 折扣版 key presence)—— 仅在模型选择器打开时拉取，避免首屏及共享访客无条件发 RPC。
+  const modelMetaEnabled = (modelSheetOpen && canConfigureSessionModel) || forkModelPickerOpen;
+  const deviceModelPricing = useDeviceModelPricing(deviceId || undefined, modelMetaEnabled);
+  const deviceApiKeyStatus = useDeviceApiKeyStatus(deviceId || undefined, modelMetaEnabled);
+  const forkPickerAgents = useMemo<readonly AgentKind[]>(() => ['claude-code', 'codex', 'pi'], []);
+  const sessionPickerAgents = useMemo<readonly AgentKind[]>(
+    () => (sessionAgentSwitchSupported ? forkPickerAgents : pluginEngineTask ? [] : [sessionAgentKind]),
+    [forkPickerAgents, pluginEngineTask, sessionAgentKind, sessionAgentSwitchSupported],
+  );
   // 会话「非选中模型」effort/fast 的镜像 accessors:乐观写本地镜像 + 双写穿被控端
   // (set-session-model-pref 写真实会话记忆 / apply-new-maker-draft-pref 同步草稿默认,
   // 对齐桌面 CCAgentSessionView 的 device-link 分支;旧被控端 CHANNEL_NOT_ALLOWED 静默降级)。
@@ -3293,7 +3336,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   // 画成真实来源，否则手机会显示「默认来源 Logo」，发送却仍按已断开的 providerId 路由。
   // provider 列表加载期间不判，避免首帧短暂闪出断开态。
   const composerSelectedSourceDisconnected = useMemo(() => {
-    if (!composerDisplaySession) return false;
+    // 已切到待生效的智能路由（pendingSwitch）时，下一条消息会改走新路由，解除旧断开来源的红标与禁发（#15216）。
+    if (!composerDisplaySession || currentSession?.modelGroupBinding?.pendingSwitch) return false;
     return isSelectedSourceDisconnected({
       providers: composerAgentCatalog.providers,
       providerId: composerDisplaySession.providerId,
@@ -3308,6 +3352,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     composerAgentCatalog.providers,
     composerDisplaySession,
     composerDisplayAgentKind,
+    currentSession?.modelGroupBinding?.pendingSwitch,
   ]);
   const composerPillSourceProvider = useMemo(() => {
     if (!composerSelectedSourceDisconnected) return composerActiveSourceProvider;
@@ -3410,6 +3455,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       engineName,
       sourceName,
       modelSummary,
+      modelOnlySummary: model,
       isDefaultModel,
       pending,
       iconDataUrl: engine?.iconDataUrl ?? null,
@@ -3440,6 +3486,26 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       nextModelSelection: (model) => t('session.screen.nextModelSelection', { model }),
     },
   });
+  const composerRuntimeSplitLabel = resolveComposerModelPillCopy({
+    preparation: composerPreparationIntent?.preparation,
+    pluginEngine: composerPluginEngineDisplay
+      ? { ...composerPluginEngineDisplay, modelSummary: composerPluginEngineDisplay.modelOnlySummary }
+      : null,
+    builtinModelSummary: composerDisplaySession
+      ? composerModelLabel(composerDisplaySession.model, catalogModelName)
+      : '',
+    builtinSwitch: agentSwitchIntent
+      ? { targetAgentKind: agentSwitchIntent.targetAgentKind, switchesAgent: composerSwitchesAgent }
+      : null,
+    nextAgentDeviceName: nextAgentDeviceName && nextAgentDeviceName !== nextAgentDeviceId
+      ? nextAgentDeviceName
+      : null,
+    labels: {
+      preparation: (state) => t(`session.screen.modelSwitchPreparation.${state}`),
+      nextAgentSwitch: (agent, model) => t('session.screen.nextAgentSwitch', { agent, model }),
+      nextModelSelection: (model) => t('session.screen.nextModelSelection', { model }),
+    },
+  }).label;
   // 选择器说明里使用被控电脑的展示名，缺名时不显示设备 ID。
   const controlledComputerName = (() => {
     const name = currentSession?.deviceLinkDeviceName?.trim();
@@ -3622,6 +3688,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [voiceState]);
   const openSessionMenu = useCallback((view: SessionMenuView = 'menu') => {
     sideChatMenuPendingRef.current.pending = false;
+    pendingQuestionJump.current = null;
     setMenuInitialView(view);
     setSettingsOpen(true);
   }, []);
@@ -4370,7 +4437,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       // Capture immediately before every request. Because this helper is invoked inside
       // withTransientRemoteRetry, each retry receives a fresh fence as well.
       const activityEpochAtFetchStart = remoteSessionStore.captureActiveSessionSnapshotEpoch();
-      const activeSessions = await maker.listActiveSessions().catch(() => []);
+      const activeSessions = await maker.listActiveSessions().catch((error) => {
+        // A lost response cannot repair a missed completion. Let the shared
+        // retry reopen the link, while keeping old hosts without this RPC usable.
+        if (isTransientRemoteError(error)) throw error;
+        return [];
+      });
       return { activeSessions, activityEpochAtFetchStart };
     };
     const fetchProjection = async () => {
@@ -5438,6 +5510,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         : attachCompanionStartedTasks(renderWindow.items),
     [companionChat, deviceId, isMessageListStreaming, renderWindow.items],
   );
+  const myQuestions = useMemo(
+    () => settingsOpen && currentSession?.orcaRole !== 'worker' ? deriveMyQuestions(renderItems) : [],
+    [settingsOpen, currentSession?.orcaRole, renderItems],
+  );
   const renderItemsStructureKey = useMemo(
     () => ({}),
     [pendingQuestionIds, optimisticUsers, historyView.snapshot, errorTailClientId, activeErrorClientId, forkOrigin, i18nInstance.language, inputProjection.autoResumePending, isMessageListStreaming, makerTurnRunning, messageStructureToken, sessionId, taskUpdates],
@@ -6098,6 +6174,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     askInSideChat,
   };
   const handleSessionMenuClosed = useCallback(() => {
+    const question = pendingQuestionJump.current;
+    pendingQuestionJump.current = null;
+    if (question && question.sessionId === sessionId && question.deviceId === deviceId) {
+      jumpToMessage(question.clientId);
+    }
     const action = consumePendingSideChatMenuAction(sideChatMenuPendingRef.current, sideChatMenuTargetRef.current);
     if (action === 'create') {
       sideChatMenuTargetRef.current.askInSideChat();
@@ -6108,7 +6189,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setSessionSearchPendingOpen(false);
       setSearchOpen(true);
     }
-  }, [sessionSearchPendingOpen]);
+  }, [sessionSearchPendingOpen, deviceId, sessionId, jumpToMessage]);
   const selectSlashCommand = useCallback((command: MobileSlashCommand) => {
     // 点选 agent-skill 时记录名字+会话 id:palette 关闭后 slashCommands 被清,发送侧
     // 凭此 ref 识别「用户明确选中的 skill」;sid 绑定防止切换会话后旧点选残留。
@@ -7592,7 +7673,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     // A known hidden model requires an explicit choice before consuming the draft or enqueueing.
     const sessionAtSend = readSessionRowNow() ?? currentSession;
-    const blockedModel = !earlyLocalCommand && !earlyDesktopCommand
+    const blockedModel = canConfigureSessionModel && !earlyLocalCommand && !earlyDesktopCommand
       && blockedSessionModelAtSend(sessionAtSend, deviceId, composerDeviceProviders.retainedCatalog, composerDeviceProviders.pendingCatalog,
         remoteRetainedCatalog, remotePendingCatalog);
     if (blockedModel) {
@@ -7627,7 +7708,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setSending(false);
       return;
     }
-    const sessionRefsAtSend = outboxEligible && !earlyLocalCommand && !earlyDesktopCommand
+    const rawSessionRefsAtSend = outboxEligible && !earlyLocalCommand && !earlyDesktopCommand
       ? extractMobileSessionReferences(text, remoteSessionStore.getSessionDeviceId)
       : [];
     const dispatchBlockedAtSend = outboxDispatchBlockedNow();
@@ -7868,7 +7949,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           const permissionModeAtSend = permissionModeOrAsk(currentSession.permissionMode);
           const item = buildOutboxItem({
             clientId: outboxClientId!, sessionId, text, quotesEncoded: quotesEncodedAtSend,
-            sessionRefs: sessionRefsAtSend, agentReferences: agentReferencesAtSend,
+            sessionRefs: rawSessionRefsAtSend, agentReferences: agentReferencesAtSend,
             pastedTextRanges: pastedTextRangesAtSend, slashCommandRanges: slashCommandRangesAtSend ?? [],
             ...(replyQuoteAtSend ? { replyQuote: replyQuoteAtSend } : {}),
             permissionModeAtSend, planModeAtSend, readyAttachments, readyPreviews,
@@ -8029,6 +8110,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             ...(original.sessionRefs && original.sessionRefs.length > 0
               ? { sessionRefs: [...original.sessionRefs] }
               : {}),
+            sessionRefDevices: original.sessionRefDevices,
           };
           updated = await prepareMobileQueuedSessionReferences(
             updatedDraft,
@@ -8093,6 +8175,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     updated.sessionRefs,
                     updated.trustedSessionReferenceContexts,
                     updated.workingDir,
+                    updated.sessionRefDevices ?? (original.sessionRefDevices ? {} : undefined),
                   );
                   applyProjectionIfCurrent(projection, projectionEpochAtRequestStart);
                 } catch (fallbackErr) {
@@ -8562,18 +8645,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           const customManagedEffortLabel = customManagedRoute
             ? (customManagedRoute.pendingSwitch
                 ? (() => {
+                    // 给任务定的档，否则路由默认档(读不到路由时按电脑的回落用中档)；不写「自定义」。
                     const pendingEfforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
                     const matched = sessionHostModelGroups?.find((item) => item.id === customManagedRoute.selection.id);
-                    const pendingUniform = matched?.effort && (pendingEfforts as readonly string[]).includes(matched.effort)
-                      ? matched.effort
-                      : null;
                     const pendingEffort = customManagedRoute.deferredEffort
                       && (pendingEfforts as readonly string[]).includes(customManagedRoute.deferredEffort)
                       ? customManagedRoute.deferredEffort
-                      : pendingUniform;
-                    return pendingEffort
-                      ? t(`models.options.effortLevels.${pendingEffort}`, { defaultValue: pendingEffort })
-                      : t('models.modelGroups.picker.customEffort');
+                      : matched ? hostModelGroupDefaultEffort(matched) : 'medium';
+                    return t(`models.options.effortLevels.${pendingEffort}`, { defaultValue: pendingEffort });
                   })()
                 : composerPluginEngine
                   ? (() => {
@@ -8590,22 +8669,58 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                       ? effortLabelFromRuntime(composerDisplayRuntimeOptions, composerDisplaySession.effort)
                       : ''))
             : '';
-          const composerRuntimeAccessibilityLabel = [customManagedRoute?.routeName, composerRuntimeAccessibilityDetails]
-            .filter(Boolean).join(' · ');
+          const composerRuntimeAccessibilityLabel = [
+            pendingMergedSourceInfo?.label ?? customManagedRoute?.routeName,
+            pendingMergedSourceInfo ? pendingMergedSourceInfo.effortLabel : composerRuntimeAccessibilityDetails,
+          ].filter(Boolean).join(' · ');
           return (
           <ComposerRuntimePill
             disabled={controlBusy || !canConfigureSessionModel}
             accessibilityLabel={composerRuntimeAccessibilityLabel}
-            fastOn={customManagedRoute || composerPluginEngineDisplay ? false : composerPillFastOn}
-            label={customManagedRoute ? customManagedRoute.routeName : composerRuntimeLabel}
+            effortTestID="session.composerEffortButton"
+            errorTone={composerSelectedSourceDisconnected}
+            fastOn={customManagedRoute || pendingMergedSourceInfo || composerPluginEngineDisplay ? false : composerPillFastOn}
+            label={customManagedRoute
+              ? customManagedRoute.routeName
+              : pendingMergedSourceInfo
+                ? pendingMergedSourceInfo.label
+                : (composerEffortShortcut ? composerRuntimeSplitLabel : composerRuntimeLabel)}
             secondaryLabel={customManagedCompactModel ? `(${customManagedCompactModel})` : undefined}
-            suffixLabel={customManagedRoute && customManagedEffortLabel ? ` · ${customManagedEffortLabel}` : undefined}
+            shortcut={composerEffortShortcut}
+            suffixLabel={
+              customManagedRoute && customManagedEffortLabel
+                ? ` · ${customManagedEffortLabel}`
+                : pendingMergedSourceInfo && pendingMergedSourceInfo.effortLabel
+                  ? ` · ${pendingMergedSourceInfo.effortLabel}`
+                  : undefined
+            }
             leading={customManagedRoute ? (
               <Sparkles color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+            ) : pendingMergedSourceInfo ? (
+              pendingMergedSourceInfo.leading.kind === 'plugin' ? (
+                <PluginEngineMark
+                  iconDataUrl={pendingMergedSourceInfo.leading.iconDataUrl}
+                  routed
+                  size={iconSize.sm}
+                />
+              ) : pendingMergedSourceInfo.leading.kind === 'provider' ? (
+                <MobileModelIconMark
+                  icon={pendingMergedSourceInfo.leading.modelIcon}
+                  name={pendingMergedSourceInfo.leading.provider.name}
+                  providerId={pendingMergedSourceInfo.leading.provider.id}
+                  routing={pendingMergedSourceInfo.leading.provider.routing}
+                  logoKind={pendingMergedSourceInfo.leading.provider.logoKind}
+                  customIcon={pendingMergedSourceInfo.leading.provider.customIcon}
+                  routed
+                />
+              ) : (
+                <Sparkles color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+              )
             ) : composerPluginEngineDisplay ? (
               <PluginEngineMark
                 iconDataUrl={composerPluginEngineDisplay.iconDataUrl}
-                remote={pluginEngineTargetIsRemote}
+                remote={pluginEngineTargetIsRemote && !activeSessionModelGroupBinding}
+                routed={Boolean(activeSessionModelGroupBinding)}
                 size={iconSize.sm}
               />
             ) : agentSwitchIntent && composerSwitchesAgent ? (
@@ -8968,7 +9083,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const dismissTransientNotice = useCallback(() => setTransientNotice(null), []);
 
   const resumeQueue = () => {
-    void runQueueAction(() => maker.input.resume(sessionId));
+    void runQueueAction(() => maker.input.resume(sessionId, { resumeExecution: true }));
   };
 
   const steerQueueItem = useCallback((item: QueuedRemoteMessage) => {
@@ -9644,8 +9759,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         : false;
       if (!steered) {
         let projection = await maker.input.enqueue(sessionId, queued, { sendAtMs: Date.now() });
-        if (projection.queuePaused && inputProjection.queuePaused) {
-          projection = await maker.input.resume(sessionId);
+        if (projection.queuePaused && inputProjection.queuePaused && !isExecutionPausedLocks(projection.queueInteractionLocks)) {
+          projection = await maker.input.resume(sessionId, { resumeExecution: false });
         }
         remoteSessionStore.setInputProjection(sessionId, projection);
       }
@@ -10317,10 +10432,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     providerId?: string;
     targetContextWindow?: number;
     selection?: { effort: string | null; fastMode: boolean | 'ultrafast' };
+    hostGuardSupported?: boolean;
   }): Promise<boolean> => {
     if (!canConfigureSessionModel) return false;
+    const hostGuardSupported = args.hostGuardSupported ?? (modelSheetCapabilities?.supportsModelWindowSwitchGuard === true);
     if (!canStageModelWindowSelection(sessionAgentKind, args.targetContextWindow,
-      modelSheetCapabilities?.supportsModelWindowSwitchGuard === true, false)) return false;
+      hostGuardSupported, false)) return false;
     try {
       await maker.setModel(sessionId, args.model, args.providerId, args.selection);
       return true;
@@ -10412,6 +10529,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ...(next.effort ? { effort: next.effort } : {}),
         fastMode: next.fastMode,
         ...(agentSwitchIntent ? { agentSwitchIntent: null } : {}),
+        ...(pluginEngineSwitchIntent ? { pluginEngineSwitchIntent: null } : {}),
         // 旧 host 的兼容 RPC 链可能部分成功；失败时回读权威会话收敛而非本地回滚。
       }, { recover: 'refetch', protectModelSelection: true });
     })();
@@ -10427,6 +10545,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     modelSelectionUsesWindowIntent,
     orcaModelSelectionUsesIntent,
     canStageModelWindowSelection,
+    pluginEngineSwitchIntent,
     runControlAction,
     sessionAgentKind,
     sessionId,
@@ -10496,21 +10615,23 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (applied) setModelSheetAgentKind(config.agent);
       return applied;
     }
-    const selection = targetCapabilities.supportsModelWindowSwitchGuard === true
+    const hostGuardSupported = targetCapabilities.supportsModelWindowSwitchGuard === true;
+    const selection = hostGuardSupported
       ? { effort:config.effort || null,fastMode:config.fast } : undefined;
     const applied = await runControlAction(async () => {
       const applied = await setComposerModel({model:config.modelId,providerId:config.providerId,
-        targetContextWindow:capability.contextWindow,selection});
+        targetContextWindow:capability.contextWindow,selection,hostGuardSupported});
       if (!applied) return false;
       if (!selection && config.effort && config.effort !== currentSession.effort) await maker.setEffort(sessionId,config.effort);
       if (!selection && config.fast !== (currentSession.fastMode ?? false)) await maker.setFastMode(sessionId,config.fast);
       return true;
     }, {model:config.modelId,providerId:config.providerId,effort:config.effort,fastMode:config.fast,
-      ...(agentSwitchIntent ? {agentSwitchIntent:null} : {})}, { recover: 'refetch', protectModelSelection: true });
+      ...(agentSwitchIntent ? {agentSwitchIntent:null} : {}),
+      ...(pluginEngineSwitchIntent ? {pluginEngineSwitchIntent:null} : {})}, { recover: 'refetch', protectModelSelection: true });
     if (applied) setModelSheetAgentKind(config.agent);
     return applied;
   }, [canUseRemoteSessionControls,currentSession,controlBusy,composerDeviceProviders.providers,maker,
-    sessionAgentKind,sessionAgentSwitchSupported,agentSwitchIntent,writeSessionAgentSwitchIntent,
+    sessionAgentKind,sessionAgentSwitchSupported,agentSwitchIntent,pluginEngineSwitchIntent,writeSessionAgentSwitchIntent,
     runControlAction,setComposerModel,sessionId,deviceId,agentLocationMovable,remoteAgentCatalogs,
     modelSelectionUsesWindowIntent,
     orcaModelSelectionUsesIntent,canStageModelWindowSelection,loadComposerAgentCapabilities,pluginEngineTask]);
@@ -10631,30 +10752,48 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     ? (currentSession?.modelGroupBinding ?? null)
     : null;
   const { payload: sessionHostModelGroupsPayload, unsupported: sessionHostModelGroupsUnsupported } =
-    useHostModelGroupsState(deviceId, maker, sessionModelGroupsEligible && (modelSheetOpen || !!activeSessionModelGroupBinding));
+    useHostModelGroupsState(deviceId, maker, (sessionModelGroupsEligible && (modelSheetOpen || !!activeSessionModelGroupBinding)) || forkModelPickerOpen);
   const sessionHostModelGroups = sessionHostModelGroupsPayload?.groups ?? null;
   const switchSessionByModelGroup = useCallback(async (
     id: string,
-    overrides?: { effort?: string; fast?: boolean | 'ultrafast' },
+    overrides?: { effort?: string; taskEffort?: true; fast?: boolean | 'ultrafast' },
   ): Promise<boolean> => {
     if (!currentSession || !canUseRemoteSessionControls || controlBusy) return false;
-    const group = sessionHostModelGroups?.find((item) => item.id === id);
     const deviceAtStart = deviceId;
+    const group = sessionHostModelGroups?.find((item) => item.id === id);
     const sshHostId = currentSession.remoteHostId || undefined;
     // SSH 任务限定在主机可用来源；支持跨位置交接的普通任务不锁死旧位置，允许路由在本机/分享/其他电脑间挑选。
     const location = sshHostId
       ? { agentDeviceId: null, sshHostId }
       : (!agentLocationMovable ? { agentDeviceId: nextAgentDeviceId ?? null } : undefined);
-    const result = await resolveHostModelGroup(
-      maker,
-      id,
-      overrides ? { effort: overrides.effort || undefined, fastMode: overrides.fast } : undefined,
-      location,
-      true,
-    );
+    const routeName = group?.name || '';
+    const sourceDeviceName = (agentDeviceId: string) =>
+      remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name ?? t('models.modelGroups.anotherDevice');
+    let result: Awaited<ReturnType<typeof resolveHostModelGroup>>;
+    try {
+      result = await resolveHostModelGroup(
+        maker,
+        id,
+        overrides
+          ? {
+              effort: overrides.effort || undefined,
+              ...(overrides.taskEffort ? { taskEffort: true as const } : {}),
+              fastMode: overrides.fast,
+            }
+          : undefined,
+        location,
+        true,
+        { throwOnError: true },
+      );
+    } catch (err) {
+      if (deviceIdRef.current === deviceAtStart) {
+        showTransientNotice(t('models.modelGroups.picker.switchFailedWhy', { name: routeName, reason: humanizeRemoteError(err) }));
+      }
+      return false;
+    }
     if (deviceIdRef.current !== deviceAtStart) return false;
     if (!result || result.outcome !== 'routed') {
-      showTransientNotice(t('models.modelGroups.picker.switchUnavailable', { name: result?.groupName || group?.name || '' }));
+      showTransientNotice(hostModelGroupUnavailableText(result, routeName, t, sourceDeviceName));
       return false;
     }
     // The route is relative to the controlled task's computer, just like
@@ -10665,13 +10804,23 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       agentDeviceId: currentPluginEngineIsRemote ? currentSession.agentDeviceId : null,
     };
     if (result.supportsDeferredSessionSelection && !isSameAcpModelRoute(currentRoute, result.route)) {
-      const saved = await stageHostSessionModelGroup(maker, sessionId, id, {
+      const stage = await stageHostSessionModelGroup(maker, sessionId, id, {
         effort: overrides?.effort,
+        ...(overrides?.taskEffort ? { taskEffort: true as const } : {}),
         fastMode: overrides?.fast,
         location,
       });
-      if (!saved) showTransientNotice(t('models.modelGroups.picker.switchUnavailable', { name: result.groupName }));
-      else {
+      if (!stage.staged) {
+        // 登记被拒绝时说出原因(如任务已删除)；没被拒绝却也没登记上，才是路由此刻用不了。
+        showTransientNotice(stage.error !== undefined
+          ? t('models.modelGroups.picker.switchFailedWhy', {
+              name: result.groupName,
+              reason: isHostModelGroupTaskMissing(stage.error)
+                ? t('models.modelGroups.picker.taskGone')
+                : humanizeRemoteError(stage.error),
+            })
+          : t('models.modelGroups.picker.switchUnavailable', { name: result.groupName }));
+      } else {
         if (typeof maker.getModelGroupSessionBinding === 'function') {
           void maker.getModelGroupSessionBinding(sessionId)
             .then((raw) => {
@@ -10683,7 +10832,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         }
         showTransientNotice(t('models.modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
       }
-      return saved;
+      return stage.staged;
     }
     const { route } = result;
     const applied = route.agentKind === 'acp'
@@ -10704,12 +10853,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           route.agentDeviceId ? { deviceId: route.agentDeviceId } : undefined,
         );
     if (!applied) return false;
-    // 记下是经哪个路由换的，有界等待绑定落盘，使下一轮发送起立即进入持续托管；显式重选路由时清空任务级思考强度覆盖。
-    await applyHostModelGroupResult(maker, sessionId, id, result, null, { taskEffort: false });
+    // 记下是经哪个路由换的，有界等待绑定落盘，使下一轮发送起立即进入持续托管；显式重选路由时清空任务级思考强度覆盖，
+    // 在合并路由行上显式调档（overrides.taskEffort）时保留这次指定的任务级覆盖。
+    const bindOptions = overrides?.taskEffort && overrides.effort
+      ? { taskEffort: true as const, taskEffortLevel: overrides.effort }
+      : { taskEffort: false as const };
+    await applyHostModelGroupResult(maker, sessionId, id, result, null, bindOptions);
     showTransientNotice(t('models.modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
     return true;
   }, [currentSession, canUseRemoteSessionControls, controlBusy, sessionHostModelGroups, deviceId, maker, nextAgentDeviceId,
-    agentLocationMovable, currentPluginEngineIsRemote, selectComposerPluginEngine, selectUnifiedComposerModel, sessionId, showTransientNotice, t]);
+    agentLocationMovable, currentPluginEngineIsRemote, selectComposerPluginEngine, selectUnifiedComposerModel, sessionId, showTransientNotice, t,
+    remoteAgentCatalogs]);
   const detachSessionModelGroup = useCallback(async (): Promise<boolean> => {
     if (!sessionId || !deviceId || !canUseRemoteSessionControls || controlBusy) return false;
     const res = await maker.unbindModelGroupSession(sessionId);
@@ -10720,6 +10874,105 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     return false;
   }, [sessionId, deviceId, canUseRemoteSessionControls, controlBusy, maker, showTransientNotice, t]);
+  const updatePendingRouteDeferredEffort = useCallback((next: string) => {
+    if (!sessionId || !deviceId || !activeSessionModelGroupBinding?.pendingSwitch) return false;
+    if (!next && (activeSessionModelGroupBinding.isSourceRoute || !activeSessionModelGroupBinding.deferredEffort)) return false;
+    const deviceAtStart = deviceId;
+    const { deferredEffort: _effort, taskEffort: _taskEffort, taskEffortLevel: _level, ...routeBinding } = activeSessionModelGroupBinding;
+    return runControlAction(
+      () => maker.setEffort(sessionId, next, { taskChoice: true }),
+      {
+        modelGroupBinding: {
+          ...routeBinding,
+          ...(next ? { deferredEffort: next, taskEffort: true, taskEffortLevel: next } : {}),
+        },
+      },
+    ).then((ok) => {
+      if (ok && deviceIdRef.current === deviceAtStart && typeof maker.getModelGroupSessionBinding === 'function') {
+        void maker.getModelGroupSessionBinding(sessionId)
+          .then((raw) => {
+            if (deviceIdRef.current !== deviceAtStart) return;
+            const binding = parseHostModelGroupSessionBinding(raw);
+            if (binding) remoteSessionStore.applySessionPatch(deviceAtStart, sessionId, { modelGroupBinding: binding });
+          })
+          .catch(() => undefined);
+      }
+      return ok;
+    });
+  }, [activeSessionModelGroupBinding, deviceId, maker, runControlAction, sessionId]);
+  const pendingMergedSourceInfo = useMemo(() => {
+    if (
+      composerPreparationIntent
+      || !activeSessionModelGroupBinding?.pendingSwitch
+      || !activeSessionModelGroupBinding.isSourceRoute
+    ) {
+      return null;
+    }
+    const expanded = sessionHostModelGroupsPayload?.expandedRoutes.find(
+      (item) => item.id === activeSessionModelGroupBinding.selection.id,
+    ) ?? null;
+    type LeadingMark =
+      | { kind: 'plugin'; iconDataUrl?: string | null }
+      | { kind: 'provider'; provider: ProviderView; modelIcon?: string }
+      | { kind: 'sparkles' };
+    let leading: LeadingMark = { kind: 'sparkles' };
+    let label = expanded?.name || activeSessionModelGroupBinding.routeName;
+    let efforts: readonly string[] = [];
+    let defaultEffort: string | null = null;
+    for (const candidate of expanded?.candidates ?? []) {
+      if (candidate.off) continue;
+      if (candidate.agentKind === 'acp') {
+        const engine = findPluginEngine(allSessionPluginEngines, candidate.providerId, candidate.agentDeviceId ?? null);
+        if (engine) {
+          leading = { kind: 'plugin', iconDataUrl: engine.iconDataUrl ?? null };
+          const model = engine.models.find((item) => item.id === candidate.model);
+          label = model?.displayName || expanded?.name || composerModelLabel(candidate.model, null);
+          if (model?.efforts?.length) {
+            efforts = model.efforts;
+            defaultEffort = model.defaultEffort ?? null;
+          }
+          break;
+        }
+      } else {
+        const providersList = candidate.agentDeviceId
+          ? (remoteAgentCatalogs.find((catalog) => catalog.deviceId === candidate.agentDeviceId)?.providers ?? [])
+          : composerDeviceProviders.providers;
+        const provider = providersList.find((item) => item.id === candidate.providerId);
+        if (provider) {
+          const candidateAgent = candidate.agentKind === 'cc' ? 'claude-code' : candidate.agentKind;
+          const catalogModel = getModel(provider, candidate.model, candidateAgent);
+          leading = { kind: 'provider', provider, modelIcon: catalogModel?.icon };
+          label = catalogModel?.name || expanded?.name || composerModelLabel(candidate.model, null);
+          if (catalogModel?.efforts?.length) {
+            efforts = catalogModel.efforts;
+            defaultEffort = catalogModel.defaultEffort ?? null;
+          }
+          break;
+        }
+      }
+    }
+    const { displayEffort, checkedEffort } = pendingMergedRouteEffort(
+      efforts, defaultEffort, activeSessionModelGroupBinding.deferredEffort,
+    );
+    const effortLabel = displayEffort
+      ? t(`models.options.effortLevels.${displayEffort}`, { defaultValue: displayEffort })
+      : '';
+    return {
+      label,
+      leading,
+      efforts,
+      effort: checkedEffort,
+      effortLabel,
+    };
+  }, [
+    activeSessionModelGroupBinding,
+    allSessionPluginEngines,
+    composerDeviceProviders.providers,
+    composerPreparationIntent,
+    remoteAgentCatalogs,
+    sessionHostModelGroupsPayload?.expandedRoutes,
+    t,
+  ]);
   const activeManagedRouteQuickEffort = useMemo(() => {
     if (
       !activeSessionModelGroupBinding
@@ -10734,7 +10987,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const uniformEffort = matchedGroup?.effort && (customEfforts as readonly string[]).includes(matchedGroup.effort)
       ? matchedGroup.effort
       : null;
-    const customLabel = t('models.modelGroups.picker.customEffort');
     const resolveSettledCandidateDefault = (running: {
       agentKind: 'cc' | 'codex' | 'pi' | 'acp';
       providerId: string | null | undefined;
@@ -10782,29 +11034,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         && (customEfforts as readonly string[]).includes(activeSessionModelGroupBinding.deferredEffort)
         ? activeSessionModelGroupBinding.deferredEffort
         : null;
-      const effort = deferredEffort ?? uniformEffort ?? '';
-      return {
-        efforts: customEfforts,
-        effort,
-        effortLabel: effort
-          ? t(`models.options.effortLevels.${effort}`, { defaultValue: effort })
-          : customLabel,
-        ...(uniformEffort ? { recommendedEffort: uniformEffort } : {}),
-        ...(uniformEffort === null
-          ? {
-              customOption: {
-                label: customLabel,
-                onSelect: () => {
-                  if (deferredEffort) void switchSessionByModelGroup(activeSessionModelGroupBinding.selection.id);
-                },
-              },
-            }
-          : {}),
-        hint: t('models.modelGroups.picker.taskEffortHint'),
-        onChange: (next: string) => {
-          void runControlAction(() => maker.setEffort(sessionId, next, { taskChoice: true }), { effort: next });
+      // 待切换(下一条消息起生效)时与新任务同一口径：写给任务定的档，否则路由默认档；不写「自定义」。
+      // 路由列表还没读到时按电脑的回落用中档。
+      return buildModelGroupTaskQuickEffort(
+        matchedGroup ?? { id: activeSessionModelGroupBinding.selection.id, name: activeSessionModelGroupBinding.routeName, sources: 0 },
+        deferredEffort,
+        t,
+        (next) => {
+          if (next) updatePendingRouteDeferredEffort(next);
+          else if (deferredEffort) void updatePendingRouteDeferredEffort('');
         },
-      };
+        t('models.modelGroups.picker.taskEffortHint'),
+      );
     }
     if (pluginEngineTask && currentSession) {
       const pluginModel = currentPluginEngine?.models.find((item) => item.id === currentSession.model);
@@ -10875,9 +11116,189 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     sessionHostModelGroups,
     sessionHostModelGroupsPayload?.expandedRoutes,
     sessionId,
-    switchSessionByModelGroup,
     t,
+    updatePendingRouteDeferredEffort,
   ]);
+  const composerEffortShortcut = useMemo<ComposerEffortShortcut | null>(() => {
+    if (!canConfigureSessionModel || composerSelectedSourceDisconnected) return null;
+    const labelOf = (level: string) => t(`models.options.effortLevels.${level}`, { defaultValue: level });
+    const speedLabelOf = (value: boolean | 'ultrafast') =>
+      value === 'ultrafast'
+        ? t('models.options.speed.ultrafast')
+        : value
+          ? t('models.options.speed.fast')
+          : t('models.options.speed.standard');
+    const canFastBuiltin = Boolean(
+      composerDisplaySession
+      && !composerPluginEngine
+      && (agentSwitchIntent
+        ? (composerCatalogModel?.supportsFastMode === true
+          && (Boolean(nextAgentDeviceId) || composerDisplayCapabilities?.hasFastMode === true))
+        : rowFastEditable({
+            provider: composerActiveSourceProvider ?? undefined,
+            modelId: composerDisplaySession.model,
+            agentKind: composerDisplayAgentKind,
+            hasFastModeCap: capabilities?.hasFastMode === true,
+          })),
+    );
+    const canUltrafastBuiltin = canFastBuiltin
+      && composerDisplayAgentKind === 'codex'
+      && composerCatalogModel?.supportsUltrafastMode === true;
+    const applyBuiltinFast = (next: boolean | 'ultrafast') => {
+      if (agentSwitchIntent) {
+        return writeSessionAgentSwitchIntent({ ...agentSwitchIntent, fastMode: next });
+      }
+      if (!pluginEngineTask) {
+        return runControlAction(() => maker.setFastMode(sessionId, next), { fastMode: next });
+      }
+      return false;
+    };
+    if (activeManagedRouteQuickEffort && activeSessionModelGroupBinding) {
+      const routeEffort = activeManagedRouteQuickEffort.effort || null;
+      return {
+        kind: 'route',
+        // 没给任务定档时写路由默认档(effortLabel)，不写「自定义」。
+        label: activeManagedRouteQuickEffort.effortLabel || (routeEffort ? labelOf(routeEffort) : ''),
+        efforts: activeManagedRouteQuickEffort.efforts,
+        effort: routeEffort,
+        recommended: activeManagedRouteQuickEffort.recommendedEffort ?? null,
+        recommendedLabel: t('models.modelGroups.picker.routeDefault'),
+        labelOf,
+        onEffortChange: activeManagedRouteQuickEffort.onChange,
+        speed: !activeSessionModelGroupBinding.pendingSwitch && !pluginEngineTask && canFastBuiltin
+          ? {
+              value: composerPillFastOn,
+              ultrafast: canUltrafastBuiltin,
+              onChange: applyBuiltinFast,
+            }
+          : null,
+        hint: activeManagedRouteQuickEffort.hint ?? null,
+        followOption: activeManagedRouteQuickEffort.customOption ?? null,
+      };
+    }
+    if (pendingMergedSourceInfo) {
+      if (pendingMergedSourceInfo.efforts.length < 2) return null;
+      const pendingEffort = pendingMergedSourceInfo.effort || null;
+      return {
+        kind: 'route',
+        label: pendingMergedSourceInfo.effortLabel,
+        efforts: pendingMergedSourceInfo.efforts,
+        effort: pendingEffort,
+        labelOf,
+        onEffortChange: updatePendingRouteDeferredEffort,
+        hint: t('models.modelGroups.picker.taskEffortHint'),
+      };
+    }
+    if (composerPluginEngine) {
+      const pluginModel = composerPluginEngine.engine?.models.find(
+        (item) => item.id === composerPluginEngine.modelId,
+      );
+      const efforts = pluginModel?.efforts ?? [];
+      if (efforts.length < 2) return null;
+      const effort = resolvePluginEngineEffort(
+        composerPluginEngine.engine,
+        composerPluginEngine.modelId,
+        composerPluginEngine.effort,
+      ) ?? efforts[0] ?? null;
+      return {
+        kind: 'engine',
+        label: effort ? labelOf(effort) : '',
+        efforts,
+        effort,
+        labelOf,
+        onEffortChange: (next) => {
+          const valid = resolvePluginEngineEffort(
+            composerPluginEngine.engine,
+            composerPluginEngine.modelId,
+            next,
+          );
+          if (!valid) return false;
+          if (pluginEngineSwitchIntent) {
+            return selectComposerPluginEngine({
+              providerId: pluginEngineSwitchIntent.providerId,
+              modelId: pluginEngineSwitchIntent.model,
+              effort: valid,
+              ...(pluginEngineTargetIsRemote && pluginEngineTargetId ? { deviceId: pluginEngineTargetId } : {}),
+            });
+          }
+          if (currentSession) {
+            const model = currentSession.model || PLUGIN_ENGINE_DEFAULT_MODEL;
+            return runControlAction(async () => {
+              await maker.setModel(sessionId, model, undefined, { effort: valid, fastMode: false, taskChoice: true });
+            }, { effort: valid });
+          }
+          return false;
+        },
+      };
+    }
+    if (!composerDisplaySession) return null;
+    const efforts = composerCatalogModel?.efforts?.length
+      ? composerCatalogModel.efforts
+      : (composerDisplayRuntimeOptions?.effortOptions.map((item) => item.id) ?? []);
+    if (efforts.length < 2 && !canFastBuiltin) return null;
+    const resolvedEffort = efforts.length >= 2 ? (composerDisplaySession.effort || efforts[0] || null) : null;
+    return {
+      kind: 'model',
+      label: resolvedEffort ? labelOf(resolvedEffort) : speedLabelOf(composerPillFastOn),
+      efforts,
+      effort: resolvedEffort,
+      labelOf,
+      onEffortChange: (next) => {
+        if (agentSwitchIntent) {
+          return writeSessionAgentSwitchIntent({ ...agentSwitchIntent, effort: next });
+        }
+        return runControlAction(() => maker.setEffort(sessionId, next, { taskChoice: true }), { effort: next });
+      },
+      speed: canFastBuiltin
+        ? {
+            value: composerPillFastOn,
+            ultrafast: canUltrafastBuiltin,
+            onChange: applyBuiltinFast,
+          }
+        : null,
+    };
+  }, [
+    activeManagedRouteQuickEffort,
+    activeSessionModelGroupBinding,
+    agentSwitchIntent,
+    canConfigureSessionModel,
+    capabilities?.hasFastMode,
+    catalogModelName,
+    composerActiveSourceProvider,
+    composerCatalogModel?.efforts,
+    composerCatalogModel?.supportsFastMode,
+    composerCatalogModel?.supportsUltrafastMode,
+    composerDisplayAgentKind,
+    composerDisplayCapabilities?.hasFastMode,
+    composerDisplayRuntimeOptions?.effortOptions,
+    composerDisplaySession,
+    composerPillFastOn,
+    composerPluginEngine,
+    composerSelectedSourceDisconnected,
+    currentSession,
+    maker,
+    nextAgentDeviceId,
+    pendingMergedSourceInfo,
+    pluginEngineSwitchIntent,
+    pluginEngineTargetId,
+    pluginEngineTargetIsRemote,
+    pluginEngineTask,
+    runControlAction,
+    selectComposerPluginEngine,
+    sessionId,
+    t,
+    updatePendingRouteDeferredEffort,
+    writeSessionAgentSwitchIntent,
+  ]);
+  // 没选中的自定义路由行尾也能调档：挑一档 = 把这个任务换到这条路由，并只给这个任务定这一档。
+  const composerModelGroupRowEffort = useMemo(
+    () => hostModelGroupRowEffort(
+      sessionHostModelGroups ?? null,
+      t('models.modelGroups.picker.taskEffortHint'),
+      (id, effort) => switchSessionByModelGroup(id, effort ? { effort, taskEffort: true } : undefined),
+    ),
+    [sessionHostModelGroups, switchSessionByModelGroup, t],
+  );
   const composerModelGroupExtra = useMemo(() => ({
     managedMeta: activeSessionModelGroupBinding
       ? {
@@ -10887,12 +11308,63 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       : null,
     onDetach: activeSessionModelGroupBinding ? detachSessionModelGroup : undefined,
     quickEffort: activeManagedRouteQuickEffort,
+    ...(canConfigureSessionModel && !composerPreparationIntent ? { rowEffort: composerModelGroupRowEffort } : {}),
     sourceRoutesPayload: sessionHostModelGroupsPayload,
     unsupported: sessionHostModelGroupsUnsupported,
     activeRouteId: activeSessionModelGroupBinding?.selection.id ?? null,
-    onPickMerged: (routeId: string, config: MobileModelConfiguration) =>
-      switchSessionByModelGroup(routeId, { effort: config.effort, fast: config.fast }),
-  }), [activeManagedRouteQuickEffort, activeSessionModelGroupBinding, detachSessionModelGroup, sessionHostModelGroupsPayload, sessionHostModelGroupsUnsupported, switchSessionByModelGroup]);
+    memberPinned: !activeSessionModelGroupBinding,
+    pendingSourceRoute:
+      activeSessionModelGroupBinding?.isSourceRoute && activeSessionModelGroupBinding.pendingSwitch
+        ? {
+            routeId: activeSessionModelGroupBinding.selection.id,
+            deferredEffort: activeSessionModelGroupBinding.deferredEffort ?? null,
+            ...(activeSessionModelGroupBinding.deferredFastMode
+              ? { deferredFastMode: activeSessionModelGroupBinding.deferredFastMode }
+              : {}),
+          }
+        : null,
+    onPickMerged: (routeId: string, config: MobileModelConfiguration, opts?: { taskEffort?: true; speedOnly?: true }) => {
+      const binding = activeSessionModelGroupBinding?.selection.id === routeId ? activeSessionModelGroupBinding : null;
+      if (binding?.pendingSwitch && opts?.taskEffort && config.effort) {
+        return updatePendingRouteDeferredEffort(config.effort);
+      }
+      if (binding && opts?.speedOnly) {
+        if (binding.pendingSwitch) {
+          const deviceAtStart = deviceId;
+          const { deferredFastMode: _fast, ...routeBinding } = binding;
+          return runControlAction(
+            () => maker.setFastMode(sessionId, config.fast),
+            {
+              modelGroupBinding: {
+                ...routeBinding,
+                ...(config.fast ? { deferredFastMode: config.fast } : {}),
+              },
+            },
+          ).then((ok) => {
+            if (ok && deviceIdRef.current === deviceAtStart && typeof maker.getModelGroupSessionBinding === 'function') {
+              void maker.getModelGroupSessionBinding(sessionId)
+                .then((raw) => {
+                  if (deviceIdRef.current !== deviceAtStart) return;
+                  const refreshed = parseHostModelGroupSessionBinding(raw);
+                  if (refreshed) remoteSessionStore.applySessionPatch(deviceAtStart, sessionId, { modelGroupBinding: refreshed });
+                })
+                .catch(() => undefined);
+            }
+            return ok;
+          });
+        }
+        return runControlAction(
+          () => maker.setFastMode(sessionId, config.fast),
+          { fastMode: config.fast },
+        );
+      }
+      return switchSessionByModelGroup(routeId, {
+        effort: config.effort,
+        ...(opts?.taskEffort ? { taskEffort: true as const } : {}),
+        fast: config.fast,
+      });
+    },
+  }), [activeManagedRouteQuickEffort, activeSessionModelGroupBinding, canConfigureSessionModel, composerModelGroupRowEffort, composerPreparationIntent, detachSessionModelGroup, deviceId, maker, runControlAction, sessionId, sessionHostModelGroupsPayload, sessionHostModelGroupsUnsupported, switchSessionByModelGroup, updatePendingRouteDeferredEffort]);
   const composerModelGroupOptions = useHostModelGroupPickerOptions(
     sessionModelGroupsEligible ? sessionHostModelGroups : null,
     activeSessionModelGroupBinding?.isSourceRoute ? null : (activeSessionModelGroupBinding?.selection.id ?? null),
@@ -11027,10 +11499,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           ...(atomicSelection?.effort ? { effort: atomicSelection.effort } : {}),
           ...(atomicSelection ? { fastMode: atomicSelection.fastMode } : {}),
           ...(agentSwitchIntent ? { agentSwitchIntent: null } : {}),
+          ...(pluginEngineSwitchIntent ? { pluginEngineSwitchIntent: null } : {}),
         },
       );
     })();
-  }, [agentLocationMovable, agentSwitchIntent, canUseRemoteSessionControls, currentSession, modelSheetAgentKind, modelSheetCapabilities, modelSheetSelection?.effort, modelSheetSelection?.fastMode, modelSelectionUsesWindowIntent, orcaModelSelectionUsesIntent, runControlAction, sessionAgentKind, setComposerModel, writeSessionAgentSwitchIntent, canStageModelWindowSelection]);
+  }, [agentLocationMovable, agentSwitchIntent, canUseRemoteSessionControls, currentSession, modelSheetAgentKind, modelSheetCapabilities, modelSheetSelection?.effort, modelSheetSelection?.fastMode, modelSelectionUsesWindowIntent, orcaModelSelectionUsesIntent, pluginEngineSwitchIntent, runControlAction, sessionAgentKind, setComposerModel, writeSessionAgentSwitchIntent, canStageModelWindowSelection]);
   const browseComposerModelAgent = useCallback((next: MobileSessionAgentKind) => {
     if (next === modelSheetAgentKind) return true;
     if (next !== sessionAgentKind && !sessionAgentSwitchSupported) return false;
@@ -11039,10 +11512,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [modelSheetAgentKind, sessionAgentKind, sessionAgentSwitchSupported]);
   const changeComposerSelectedEffort = useCallback((effort: string) => {
     if (!canConfigureSessionModel) return;
-    // 跨引擎、换位置或 Orca 同引擎 intent:改 intent 本身(保留已有位置),
+    // 跨引擎、换位置、插件引擎切回内置或 Orca 同引擎 intent:改 intent 本身(保留已有位置),
     // 否则 setEffort 的值会在发送时被 intent 里的旧值盖回。
     if (
-      (modelSelectionUsesWindowIntent || orcaModelSelectionUsesIntent || modelSheetAgentKind !== sessionAgentKind || intentChangesAgentLocation(agentSwitchIntent))
+      (pluginEngineTask || modelSelectionUsesWindowIntent || orcaModelSelectionUsesIntent || modelSheetAgentKind !== sessionAgentKind || intentChangesAgentLocation(agentSwitchIntent))
       && agentSwitchIntent?.targetAgentKind === modelSheetAgentKind
     ) {
       void writeSessionAgentSwitchIntent({ ...agentSwitchIntent, effort });
@@ -11065,10 +11538,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [agentSwitchIntent, canConfigureSessionModel, currentPluginEngine, currentSession, maker, modelSheetAgentKind,
     modelSelectionUsesWindowIntent, orcaModelSelectionUsesIntent, pluginEngineTask, runControlAction, sessionAgentKind,
     sessionId, writeSessionAgentSwitchIntent]);
-  const changeComposerSelectedFastMode = useCallback((enabled: boolean) => {
+  const changeComposerSelectedFastMode = useCallback((enabled: boolean | 'ultrafast') => {
     if (!canConfigureSessionModel) return;
     if (
-      (modelSelectionUsesWindowIntent || orcaModelSelectionUsesIntent || modelSheetAgentKind !== sessionAgentKind || intentChangesAgentLocation(agentSwitchIntent))
+      (pluginEngineTask || modelSelectionUsesWindowIntent || orcaModelSelectionUsesIntent || modelSheetAgentKind !== sessionAgentKind || intentChangesAgentLocation(agentSwitchIntent))
       && agentSwitchIntent?.targetAgentKind === modelSheetAgentKind
     ) {
       void writeSessionAgentSwitchIntent({ ...agentSwitchIntent, fastMode: enabled });
@@ -11870,6 +12343,45 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     await forkRecovery.run(clientId, draft);
   }, [deviceId, messageActionBusy, forkRecovery]);
 
+  const pickForkModelGroup = useCallback(async (
+    id: string,
+    overrides?: { effort?: string; fast?: boolean | 'ultrafast' },
+  ): Promise<boolean> => {
+    const resolved = await resolveHostModelGroup(
+      maker,
+      id,
+      overrides ? { effort: overrides.effort || undefined, fastMode: overrides.fast } : undefined,
+    );
+    if (!resolved || resolved.outcome !== 'routed') {
+      Alert.alert(t('models.modelGroups.picker.chooseUnavailable', { name: resolved?.groupName ?? '' }));
+      return false;
+    }
+    const { route } = resolved;
+    const agentKind = route.agentKind === 'cc' ? 'claude-code' : route.agentKind;
+    return forkRecovery.pick({
+      agentKind,
+      model: agentKind === 'acp' ? (route.model || PLUGIN_ENGINE_DEFAULT_MODEL) : route.model,
+      providerId: route.providerId,
+      agentDeviceId: route.agentDeviceId ?? null,
+      effort: route.effort ?? overrides?.effort ?? '',
+      fastMode: agentKind === 'acp' ? false : (route.fastMode ?? overrides?.fast ?? false),
+    });
+  }, [forkRecovery, maker, t]);
+  const forkModelGroupExtra = useMemo(() => ({
+    sourceRoutesPayload: sessionHostModelGroupsPayload,
+    unsupported: sessionHostModelGroupsUnsupported,
+    activeRouteId: null,
+    onPickMerged: (routeId: string, config: { effort?: string; fast?: boolean | 'ultrafast' }) =>
+      pickForkModelGroup(routeId, { effort: config.effort, fast: config.fast }),
+  }), [pickForkModelGroup, sessionHostModelGroupsPayload, sessionHostModelGroupsUnsupported]);
+  const forkModelGroupOptions = useHostModelGroupPickerOptions(
+    sessionHostModelGroups,
+    null,
+    (id) => pickForkModelGroup(id),
+    t,
+    forkModelGroupExtra,
+  );
+
   const forkAtMessage = useCallback((clientId: string, draft?: MobileMessageDraft) => {
     if (!deviceId || messageActionBusy) return;
     // 文案走 i18n(与本页其它 Alert 同规):mobile 支持 en / ja / ko,硬编码中文会让
@@ -12313,7 +12825,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               }}
               pendingCount={pending.length}
               queueCount={visiblePendingQueue.length}
-              queuePaused={(inputProjection?.queuePaused ?? false) && visiblePendingQueue.length > 0}
+              queuePaused={(inputProjection ? isQueueEffectivelyPaused(inputProjection) : false) && visiblePendingQueue.length > 0}
               remoteUnavailableReason={remoteUnavailableReason}
               searchOpen={searchOpen}
               title={isDeviceAccessRevoked
@@ -12472,6 +12984,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             providerName={formatProviderAccountLabel(menuAccountProvider)}
             modelLabel={sessionModelDisplayName}
             messageOnly={sessionManagedByHost}
+            myQuestions={{
+              questions: myQuestions,
+              current: questions => currentMyQuestion(questions, timelineItems,
+                messageReadingPosition(deviceId, sessionId).read()),
+              hasOlder: canLoadEarlierHistory,
+              loadingEarlier: historyView.snapshot.ready ? historyView.view.isLoadingOlder() : loadingEarlier,
+              onLoadEarlier: () => void loadEarlierMessages(),
+              onJump: clientId => {
+                if (!deviceId || pendingQuestionJump.current) return;
+                pendingQuestionJump.current = { deviceId, sessionId, clientId };
+                setSettingsOpen(false);
+              },
+            }}
             onOpenSearch={() => {
               setSessionSearchPendingOpen(true);
               setSettingsOpen(false);
@@ -12827,7 +13352,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           <ModelPickerSheet
             unified={{
               scope: JSON.stringify([auth.user?.id, deviceId, 'fork-history-handoff']),
-              agents: ['claude-code', 'codex', 'pi'],
+              catalogDeviceLabel: controlledComputerName || null,
+              agents: forkPickerAgents,
               loadCapabilities: async agent => {
                 const result = normalizeMobileAgentCapabilities(await maker.getCapabilities(agent));
                 if (!result) throw new Error('Capabilities unavailable');
@@ -12837,6 +13363,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 agentKind: config.agent, model: config.modelId, providerId: config.providerId,
                 agentDeviceId: source?.deviceId ?? null, effort: config.effort ?? '', fastMode: config.fast,
               }),
+              ...(forkModelGroupOptions ? { modelGroups: forkModelGroupOptions } : {}),
               ...(composerPluginEngineOptions ? { pluginEngines: {
                 ...composerPluginEngineOptions, active: null,
                 onSelect: selection => forkRecovery.pick({ agentKind: 'acp', providerId: selection.providerId,
@@ -12866,11 +13393,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               currentSelection: { agentKind: sessionAgentKind, activeModelId: currentSession.model, selectedProviderId: currentSession.providerId ?? null, selectedEffort: currentSession.effort ?? '', selectedFastMode: currentSession.fastMode ?? false,
                     },
               scope: JSON.stringify([auth.user?.id, deviceId, orcaRemoteAgentDeviceId]),
-              // 对话入口：打开时停在上次停的来源和厂商。
-              rememberView: true,
+              catalogDeviceLabel: controlledComputerName || null,
+              warningNotice: composerSelectedSourceDisconnected ? t('models.unified.draftSourceUnavailable') : null,
               // 插件引擎任务没有可原地换的内置引擎：被控电脑不支持换引擎时不列内置模型。
-              agents: sessionAgentSwitchSupported ? ['claude-code','codex','pi']
-                : pluginEngineTask ? [] : [sessionAgentKind],
+              agents: sessionPickerAgents,
               loadCapabilities: async (agent) => {
                 const result = normalizeMobileAgentCapabilities(await loadComposerAgentCapabilities(agent));
                 if (!result) throw new Error('Capabilities unavailable');
@@ -14885,6 +15411,8 @@ function SessionComposerInput({
 }: SessionComposerInputProps) {
   const { document: composerDocument, draft } = useSyncExternalStore(source.subscribe, source.getSnapshot);
   const { t, i18n: i18nInstance } = useTranslation();
+  // 听写覆盖层只认轻点停止:边说边划屏翻看对话时手指常落在输入区上,不能因此掐断听写。
+  const voiceDraftTap = useVoiceDraftTapToStop(handleComposerInputPressIn);
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const windowDimensions = useAdaptiveWindow();
@@ -15025,7 +15553,7 @@ function SessionComposerInput({
     setComposerDraft((current) => current ? `${current}\n${promptRecommendation}` : promptRecommendation);
     composerInputRef.current?.focus();
   }, [promptRecommendation, recommendationPresentation.hide, setComposerDraft, composerInputRef]);
-  useComposerCardTransition(composerCardActive, keyboardState);
+  useComposerCardTransition(composerCardActive, keyboardState, modelSheetOpen || permissionSheetOpen);
   const composerChromeHeight = useMemo(() => {
     const statusReserve = voiceStatusVisible
       ? COMPOSER_STATUS_ROW_RESERVED_HEIGHT + COMPOSER_STACK_GAP_HEIGHT
@@ -15141,7 +15669,7 @@ function SessionComposerInput({
 
   const voiceDraftInsertionEnd = composerInputRef.current?.getSelection(draft).end ?? draft.length;
   const renderComposerInputOverlay = () => voiceIsListening && nativeComposerAvailable ? (
-    <Pressable accessibilityLabel={t('session.common.voiceStopRecording')} accessibilityRole="button" onPress={handleComposerInputPressIn} onPressIn={handleComposerInputPressIn} style={styles.voiceDraftOverlay} testID="session.voiceDraftOverlay" />
+    <Pressable accessibilityLabel={t('session.common.voiceStopRecording')} accessibilityRole="button" onPress={voiceDraftTap.onPress} onTouchStart={voiceDraftTap.onTouchStart} onTouchMove={voiceDraftTap.onTouchMove} onTouchEnd={voiceDraftTap.onTouchEnd} onTouchCancel={voiceDraftTap.onTouchCancel} style={styles.voiceDraftOverlay} testID="session.voiceDraftOverlay" />
   ) : voiceIsListening ? (
     // 「点输入区 = 想打字 → 停止听写」由这层 RN 覆盖层承接。听写期间真正盖在输入区上的
     // 就是它;底下的富文本 WebView 此刻是 hidden(opacity 0),iOS hitTest 会跳过 alpha≈0
@@ -15150,11 +15678,13 @@ function SessionComposerInput({
     <Pressable
       accessibilityLabel={t('session.common.voiceStopRecording')}
       accessibilityRole="button"
-      // onPressIn 给手指「触摸即停」的即时手感;onPress 是无障碍激活(VoiceOver /
-      // TalkBack 的 activate 只走 onPress,不会派发 onPressIn)的唯一入口,两者都要挂。
-      // handler 幂等:finishVoiceRecording 有 voiceStopInFlight 门,重复调用是 no-op。
-      onPress={handleComposerInputPressIn}
-      onPressIn={handleComposerInputPressIn}
+      // 松手才停且只认轻点(见 useVoiceDraftTapToStop):边说边划屏看对话不能掐断听写。
+      // onPress 同时是无障碍激活(VoiceOver / TalkBack)的入口。
+      onPress={voiceDraftTap.onPress}
+      onTouchStart={voiceDraftTap.onTouchStart}
+      onTouchMove={voiceDraftTap.onTouchMove}
+      onTouchEnd={voiceDraftTap.onTouchEnd}
+      onTouchCancel={voiceDraftTap.onTouchCancel}
       style={styles.voiceDraftOverlay}
       testID="session.voiceDraftOverlay"
     >
@@ -15606,23 +16136,6 @@ function readRouteParam(value: unknown): string | null {
   return null;
 }
 
-function isRemoteMessageStreaming(message: RemoteMessage): boolean {
-  if (message.role !== 'assistant') return false;
-  if (message.agentMeta?.isStreaming === true || message.agentMeta?.streaming === true) return true;
-  const content = readRecord(message.content);
-  return content?.isStreaming === true || content?.streaming === true;
-}
-
-function currentTurnHasStreamingAssistant(messages: readonly RemoteMessage[]): boolean {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (!message) continue;
-    if (message.role === 'user') return false;
-    if (isRemoteMessageStreaming(message)) return true;
-  }
-  return false;
-}
-
 function readRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -15783,10 +16296,13 @@ const RouteActionButton = forwardRef<ViewInstance, RouteActionButtonProps>(funct
 function ComposerRuntimePill({
   accessibilityLabel,
   disabled = false,
+  effortTestID,
+  errorTone = false,
   icon: Icon,
   fastOn = false,
   label,
   secondaryLabel,
+  shortcut,
   suffixLabel,
   leading,
   onPress,
@@ -15796,12 +16312,15 @@ function ComposerRuntimePill({
   /** 读屏标签;缺省 = 可见 label(远程 Agent 任务追加 Agent 位置说明)。 */
   accessibilityLabel?: string;
   disabled?: boolean;
+  effortTestID?: string;
+  errorTone?: boolean;
   icon?: typeof Hand;
   /** Fast 已生效 → label 后缀 Zap 闪电(对齐桌面 trigger)。 */
   fastOn?: boolean | 'ultrafast';
   label: string;
   /** 次级元信息（如自定义智能路由后紧跟的半角括号模型短名），使用次级文字色与常规字重。 */
   secondaryLabel?: string;
+  shortcut?: ComposerEffortShortcut | null;
   /** 追加在次级元信息后的主文本后缀（如 ` · 超高`）。 */
   suffixLabel?: string;
   /** 前缀节点(模型药丸传来源官方 mark);与 icon 二选一。 */
@@ -15810,41 +16329,26 @@ function ComposerRuntimePill({
   testID: string;
   tone?: 'bypassPermissions';
 }) {
-  const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const color = tone === 'bypassPermissions' ? colors.statusAccent : colors.textSecondary;
+  const resolvedLeading = leading ?? (Icon
+    ? <Icon color={color} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+    : null);
   return (
-    <RouteActionButton
+    <ComposerModelEffortPill
       accessibilityLabel={accessibilityLabel ?? label}
       disabled={disabled}
-      hitSlop={COMPOSER_CONTROL_HIT_SLOP}
+      effortTestID={effortTestID}
+      errorTone={errorTone}
+      fallbackFastOn={fastOn}
+      fallbackSuffixLabel={suffixLabel}
+      label={label}
+      leading={resolvedLeading}
       onPress={onPress}
-      pressInFallback
-      style={styles.composerRuntimePill}
+      secondaryLabel={secondaryLabel}
+      shortcut={shortcut}
       testID={testID}
-    >
-      {leading ?? null}
-      {Icon ? (
-        <Icon color={color} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-      ) : null}
-      <Text
-        style={[
-          styles.composerRuntimePillText,
-          tone === 'bypassPermissions' && styles.composerRuntimePillTextRisky,
-        ]}
-        numberOfLines={1}
-      >
-        {label}
-        {secondaryLabel ? (
-          <Text style={styles.composerRuntimePillSecondary}> {secondaryLabel}</Text>
-        ) : null}
-        {suffixLabel ?? null}
-      </Text>
-      {fastOn ? (
-        <ModelSpeedIcon mode={fastOn} color={colors.textTertiary} size={iconSize.sm} />
-      ) : null}
-      <ChevronDown color={color} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-    </RouteActionButton>
+    />
   );
 }
 

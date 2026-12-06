@@ -6,6 +6,8 @@ import { createLogger } from '../logger';
 import { skillhubCatalogKey, withSkillhubCatalogScope, type SkillhubCatalogScope } from '../../shared/skillhubCatalog';
 
 const SKILLHUB_SYNC_BATCH_SIZE = 100;
+/** Upper bound on concurrent batch-detail requests so one sync cannot fan out to the hub. */
+const SKILLHUB_SYNC_CONCURRENCY = 4;
 const HUB_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,127}$/;
 const log = createLogger('skillhub:marketService');
 
@@ -117,21 +119,26 @@ export class SkillhubMarketService {
       ?? registryService.updateCatalogScopeForSkill;
   }
 
-  async sync(params: { skills?: unknown; slugs?: string[] } | undefined) {
+  async sync(
+    params: { skills?: unknown; slugs?: string[] } | undefined,
+    options?: { signal?: AbortSignal },
+  ) {
     const refs = normalizeSkillhubSyncRefs(params?.skills ?? params?.slugs);
     const grouped = new Map<SkillhubCatalogScope | undefined, string[]>();
     for (const ref of refs.filter(({ slug }) => isValidHubSlug(slug))) {
       const scope = ref.catalogScope;
-      grouped.set(scope, [...(grouped.get(scope) ?? []), ref.slug]);
+      const slugs = grouped.get(scope);
+      if (slugs) slugs.push(ref.slug);
+      else grouped.set(scope, [ref.slug]);
     }
     const batches = [...grouped.entries()].flatMap(([catalogScope, slugs]) =>
       chunkSkillhubSlugs(slugs).map((batch) => ({ catalogScope, slugs: batch }))
     );
     const requests = batches.length > 0 ? batches : [{ catalogScope: 'market' as const, slugs: [] }];
-    const detailResponses = await Promise.all(requests.map(async ({ catalogScope, slugs }) => ({
+    const detailResponses = await mapWithConcurrencyLimit(requests, async ({ catalogScope, slugs }) => ({
       catalogScope,
-      response: await this.fetchSkillhubBatchDetail(slugs, catalogScope),
-    })));
+      response: await this.fetchSkillhubBatchDetail(slugs, catalogScope, options?.signal),
+    }), SKILLHUB_SYNC_CONCURRENCY, options?.signal);
     return buildSkillhubSyncResponse(refs, detailResponses);
   }
 
@@ -346,10 +353,16 @@ export class SkillhubMarketService {
     return { success: true as const, ...result };
   }
 
-  private fetchSkillhubBatchDetail(slugs: string[], catalogScope?: SkillhubCatalogScope): Promise<SkillhubBatchDetailResponse> {
+  private fetchSkillhubBatchDetail(
+    slugs: string[],
+    catalogScope?: SkillhubCatalogScope,
+    signal?: AbortSignal,
+  ): Promise<SkillhubBatchDetailResponse> {
     return this.fetch<SkillhubBatchDetailResponse>(withSkillhubCatalogScope('/api/skills-hub/skills/batch-detail', catalogScope), {
       method: 'POST',
       body: { slugs },
+      // A cancelled window must abort the requests already on the wire, not only stop new ones.
+      ...(signal ? { signal } : {}),
     });
   }
 }
@@ -399,6 +412,30 @@ function normalizeInstalledSkillsForHub(items: unknown): SkillhubInstalledSkillF
     bySlug.set(slug, version);
   }
   return [...bySlug.entries()].map(([slug, version]) => ({ slug, version }));
+}
+
+/**
+ * Run every item with a bounded number of in-flight calls. Items keep their input order in the
+ * result, and an aborted signal stops dispatching further items before they leave the process.
+ */
+async function mapWithConcurrencyLimit<T, R>(
+  items: readonly T[],
+  run: (item: T) => Promise<R>,
+  limit: number,
+  signal?: AbortSignal,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const worker = async () => {
+    while (!signal?.aborted) {
+      const index = nextIndex++;
+      if (index >= items.length) return;
+      results[index] = await run(items[index]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  if (signal?.aborted) throw signal.reason ?? new Error('CANCELLED');
+  return results;
 }
 
 function chunkSkillhubSlugs(slugs: string[]) {

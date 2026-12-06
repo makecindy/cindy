@@ -58,7 +58,10 @@ export type {
   CloseHandler as CodexAppServerCloseHandler,
   TransportCloseInfo as CodexAppServerCloseInfo,
 } from './agents/codex/app-server/transport.js';
+export { AppServerClient as CodexAppServerClient, AppServerResponseError } from './agents/codex/app-server/client.js';
+export { listCodexModels } from './agents/codex/app-server/list-models.js';
 export type {
+  CodexModelListResponse,
   CodexModelListItem,
   DynamicToolCallResponse,
 } from './agents/codex/app-server/protocol.js';
@@ -146,12 +149,19 @@ export {
   buildRealtimeTranscriptionPrompt,
   sanitizeVoiceCallResultForSpeech,
   summarizeVoiceCallTaskProgress,
+  inlineUntrusted,
+  fenceQuotedText,
+  buildCompactActiveTasksSummary,
+  formatVoiceCallErrorResult,
   type NativeVoiceCallReference,
   type VoiceCallActiveTaskSummary,
   type VoiceCallHandoffDelivery,
+  type VoiceCallInFlightHandoff,
   type VoiceCallLiveQueueItem,
   type VoiceCallLiveSessionState,
   type VoiceCallMainChatTurn,
+  type VoiceCallPendingInteractionSummary,
+  type VoiceCallTaskErrorKind,
   type VoiceCallTaskProgress,
   type VoiceCallTaskProgressEvent,
   type VoiceCallRecord,

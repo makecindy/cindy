@@ -133,20 +133,20 @@
     "runtimeFailureReason": {
       "unclaimed_timeout": {
         "summary": "{{name}}逾候未始处理，此请已终。",
-        "advice": "请同伴之主人察其机上 Cindy 是否运行、网络是否连接。",
+        "advice": "请带入该同伴之成员察其机上 Cindy 是否运行、网络是否连接。",
         "details": "待 Cindy 与网络复常，请重遣讯。"
       }
     },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
         "summary": "{{name}}不能作覆：同伴所在之器所留远程差事已达上限。",
-        "advice": "请同伴之主人封存不用之差事。",
-        "details": "请同伴之主人封存暂不用之差事，或请远方之机之主人于「远程与分享」中提高上限。"
+        "advice": "请带入该同伴之成员封存不用之差事。",
+        "details": "请带入该同伴之成员封存暂不用之差事，或请远方之机拥有者于「远程与分享」中提高上限。"
       },
       "REMOTE_TOTAL_LIMIT": {
         "summary": "{{name}}不能作覆：远方之机所留差事总数已达上限。",
-        "advice": "请远方之机之主人释出不用之差事，或提高上限。",
-        "details": "请彼机之主人释出暂不用之差事，或于「远程与分享」中提高上限。"
+        "advice": "请远方之机拥有者释出不用之差事，或提高上限。",
+        "details": "请彼机拥有者释出暂不用之差事，或于「远程与分享」中提高上限。"
       },
       "IMAGE_INPUT_UNSUPPORTED": {
         "summary": "{{name}}不能作覆：今之模型不支持图。",
@@ -196,7 +196,7 @@
     },
     "runtimeFailureSetupHint": "如须调模型或设置，请于同伴所属之机上为之。",
     "capability": {
-      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 的工具调用未执行：群内授权已失效或不允许此操作。请由伙伴主人在当前群重新发起。",
+      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 的工具调用未执行：群内授权已失效或不允许此操作。请由该伙伴的所属成员在当前群重新发起。",
       "GROUP_AUTHORIZATION_UNAVAILABLE": "暂时无法核验 {{name}} 的群聊授权，这次工具调用未执行。请在连接恢复后重试。",
       "ATTACHMENTS_UNAVAILABLE": "部分附件未交给 {{name}}（下载失败或数量限制）。请重新发送本次需要的附件。",
       "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件下载失败，未能交给 {{name}}。请重新发送需要的附件。",
@@ -569,7 +569,7 @@
     "digestEmpty": "暂无新事待理，四下清平。",
     "access": {
       "chat": "唯群内交流",
-      "tools": "主人已授工具与资料",
+      "tools": "已授工具与资料",
       "authorizeTitle": "授此群使用 {{name}} 之工具与资料乎？",
       "toolsHint": "此群成员可用同伴现有之工具与私人数据，结果全群可见。原有操作核准仍有效；撤回将止方行之请求，已行之操作不可撤销。",
       "confirm": "善"
@@ -616,7 +616,7 @@
     "companionOf": "{{name}} 之同伴",
     "teammateTag": "同伴",
     "paused": "已暂止",
-    "accessNone": "唯主人可用",
+    "accessNone": "唯所属成员可用",
     "accessChat": "唯群内交流",
     "accessTools": "可用工具与数据",
     "memberPermissions": "群员权柄",
@@ -727,7 +727,7 @@
     },
     "externalFormatError": "请自原讯重新打开完整链接。"
   },
-  "waitingForOwner": "待主人允",
+  "waitingForOwner": "待确认",
   "externalBadge": "外部",
   "reaction": {
     "add": "增表情回应",

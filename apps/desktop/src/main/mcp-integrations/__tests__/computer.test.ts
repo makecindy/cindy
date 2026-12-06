@@ -1,4 +1,9 @@
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { Worker } from 'node:worker_threads';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
+import { linuxDesktopIdentity } from '../../linuxPasswordStore.js';
 import path from 'node:path';
 import os from 'node:os';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -64,10 +69,14 @@ function setPlatform(platform: NodeJS.Platform): void {
 
 vi.mock('../../../shared/brandRegion.js', () => ({ CURRENT_CINDY_REGION: 'cn' }));
 
+// Never subscribe to the developer's real Wayland session during these tests.
+vi.mock('../../linuxPasswordStore.js', () => ({ linuxDesktopIdentity: vi.fn(() => '') }));
+
 vi.mock('../../input-handoff/macDriver.js', () => ({ isSecureInputTarget: vi.fn(async () => false) }));
 
 vi.mock('node:child_process', () => ({
   spawn: spawnMock,
+  execFileSync: vi.fn(),
 }));
 
 vi.mock('node:fs', async () => {
@@ -112,6 +121,7 @@ const powerMonitorState = vi.hoisted(() => ({
 
 vi.mock('electron', () => ({
   app: {
+    getAppPath: () => fileURLToPath(new URL('../../../../', import.meta.url)),
     getPath: vi.fn((name: string) => (name === 'temp' ? '/tmp' : '/Users/tester')),
   },
   powerMonitor: {
@@ -5030,6 +5040,79 @@ describe('foreground input while the person is using this computer', () => {
     powerMonitorState.idleSeconds = 3600;
     powerMonitorState.idleState = 'active';
   });
+
+  // #15860: run the production KDE adapter and foreground gate against a private
+  // Wayland peer. The Electron/XWayland clock intentionally stays at zero.
+  it.skipIf(originalPlatform === 'win32')('uses compositor idle and revokes foreground input on resume, lock or loss', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'kde-input-'));
+    const peer = new Worker(new URL('../../../../native/wayland-idle/monitor.test.cjs', import.meta.url),
+      { workerData: { socketPath: path.join(dir, 'wayland-test') } });
+    const event = async (action: string) => {
+      const done = once(peer, 'message');
+      peer.postMessage(action);
+      await done;
+    };
+    const lock = vi.mocked(execFileSync);
+    try {
+      await once(peer, 'message');
+      setPlatform('linux');
+      vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+      vi.mocked(linuxDesktopIdentity).mockReturnValue('KDE');
+      vi.stubEnv('XDG_RUNTIME_DIR', dir);
+      vi.stubEnv('WAYLAND_DISPLAY', 'wayland-test');
+      vi.stubEnv('WAYLAND_SOCKET', '');
+      lock.mockImplementation((executable) => {
+        if (executable === '/run/current-system/sw/bin/gdbus') return '(false,)';
+        throw Object.assign(new Error('missing executable'), { code: 'ENOENT' });
+      });
+      powerMonitorState.idleSeconds = 0;
+      mcpListToolsMock.mockResolvedValue({ tools: COMPUTER_TOOLS.map(({ name }) => ({
+        name, inputSchema: { type: 'object', properties: { target: {}, capture_id: {} }, additionalProperties: true },
+      })) });
+      const foreground = { ...target, delivery_mode: 'foreground', x: 10, y: 10 };
+      await callComputerDriverTool('get_window_state', target, context);
+      const click = () => callComputerDriverTool('click', foreground, context);
+      await expect(click()).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
+      await event('idle');
+      await expect(click()).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
+      // real-wait: the separate production worker measures continuous idle with its own monotonic clock.
+      await delay(3050);
+      await expect(click()).resolves.toBeDefined();
+      await expect(callComputerDriverTool('hotkey', { ...target, delivery_mode: 'foreground', keys: ['CTRL', 'A'] }, context)).resolves.toBeDefined();
+      await expect(callComputerDriverTool('press_key', { ...target, delivery_mode: 'foreground', key: 'ESC' }, context)).resolves.toBeDefined();
+      await expect(callComputerDriverTool('bring_to_front', target, context)).resolves.toBeDefined();
+      const capture = async (id: string) => {
+        mcpCallToolMock.mockResolvedValueOnce({ structuredContent: { capture_id: id, screenshot_frame_valid: true } });
+        await expect(callComputerDriverTool('get_desktop_state', {}, context)).resolves.toMatchObject({ capture_id: id });
+      };
+      const desktopClick = (id: string) => callComputerDriverTool('click', {
+        target: { kind: 'desktop', display_id: 'primary' }, capture_id: id, delivery_mode: 'foreground', x: 10, y: 10,
+      }, context);
+      await capture('kde-before-input');
+      await event('resume');
+      await expect(click()).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
+      await event('idle');
+      // real-wait: the separate production worker measures continuous idle with its own monotonic clock.
+      await delay(3050);
+      await expect(desktopClick('kde-before-input')).rejects.toMatchObject({ code: 'STALE_SNAPSHOT' });
+      await capture('kde-after-input');
+      await expect(desktopClick('kde-after-input')).resolves.toBeDefined();
+      lock.mockReturnValue('(true,)');
+      await expect(click()).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
+      lock.mockReturnValue('(false,)');
+      await expect(click()).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
+      await event('disconnect');
+      await expect(click()).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
+      expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === 'click')).toHaveLength(2);
+    } finally {
+      vi.mocked(linuxDesktopIdentity).mockReturnValue('');
+      setPlatform(originalPlatform);
+      vi.unstubAllEnvs();
+      lock.mockReset();
+      await peer.terminate();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 12_000);
 
   it('refuses foreground delivery after recent system input and keeps background delivery', async () => {
     await callComputerDriverTool('get_window_state', target, context);

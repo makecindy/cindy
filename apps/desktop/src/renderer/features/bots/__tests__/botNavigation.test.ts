@@ -13,6 +13,7 @@ import {
   shouldDeferCanonicalBotSessionNavigation,
   withBotCanonicalSessionReadTimeout,
 } from '../botNavigation';
+import { createCachedModuleLoader } from '../botRoutePreload';
 
 describe('botEntryTarget', () => {
   const profile = (id: string, extra: Partial<BotProfile> = {}) => ({ id, name: id, status: 'active', createdAt: 1, ...extra }) as BotProfile;
@@ -214,5 +215,28 @@ describe('Bot task route recovery', () => {
     expect(source).not.toContain('deliverPendingBotWelcome');
     expect(source).not.toContain('messageService.create');
     expect(source).toContain("if (gate.kind !== 'ready'");
+  });
+});
+
+describe('createCachedModuleLoader', () => {
+  it('deduplicates concurrent loads and clears the cache after failure so retries succeed', async () => {
+    let attempt = 0;
+    const importer = vi.fn(async () => {
+      attempt += 1;
+      if (attempt === 1) throw new Error('transient chunk error');
+      return { loaded: attempt };
+    });
+    const loader = createCachedModuleLoader(importer);
+
+    await expect(loader.load()).rejects.toThrow('transient chunk error');
+    expect(importer).toHaveBeenCalledTimes(1);
+
+    const [first, second] = await Promise.all([loader.load(), loader.load()]);
+    expect(first).toBe(second);
+    expect(first).toEqual({ loaded: 2 });
+    expect(importer).toHaveBeenCalledTimes(2);
+
+    loader.preload();
+    expect(importer).toHaveBeenCalledTimes(2);
   });
 });

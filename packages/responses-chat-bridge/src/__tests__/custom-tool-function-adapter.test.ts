@@ -569,6 +569,114 @@ describe("Responses custom-tool function adapter", () => {
     expect(adapted.input).toEqual(namespacedHistory);
   });
 
+  // Fingerprint 5f6758cf87bdd605, unit: a function-only upstream answered the adapted
+  // `exec` call with arguments that are not a `{input:string}` envelope. The proxy used to
+  // fail the whole stream after ~150KB of output, forcing Codex to resample the turn. Hand the
+  // raw arguments to the custom tool like the bridge and upstream repair do, so the tool handles
+  // them in the same turn, and record only their shape.
+  const secret = "SECRET_PAYLOAD";
+  it.each([false, true].flatMap(sse => [
+    { label: "object input", args: `{"input":{"code":"text('${secret}')"}}`, input: null, warn: { shape: "non-string-input", fieldCount: 1, fields: ["input:object(1)"] } },
+    { label: "missing input", args: `{"patch":"*** ${secret}","n":2}`, input: null, warn: { shape: "missing-input", fieldCount: 2, fields: ["patch:string(18)", "<redacted>:number"] } },
+    { label: "model-text key", args: `{"${secret}":[1,2],"${secret} key":{}}`, input: null, warn: { shape: "missing-input", fieldCount: 2, fields: ["<redacted>:array(2)", "<redacted>:object(0)"] } },
+    { label: "JSON array", args: `["${secret}"]`, input: null, warn: { shape: "json-array" } },
+    { label: "non-JSON text", args: `text("${secret}")`, input: null, warn: { shape: "non-json" } },
+    { label: "empty arguments", args: "", input: "", warn: { shape: "empty" } },
+    { label: "string input", args: `{"input":"text(\\"${secret}\\")"}`, input: `text("${secret}")`, warn: null },
+  ].map(testCase => ({ ...testCase, sse }))))(
+    "restores $label arguments as custom tool input without failing the response (SSE=$sse)", async ({ args, input, warn, sse }) => {
+    const logger = { warn: vi.fn() };
+    const adapter = createResponsesCustomToolFunctionAdapter(["exec"], { logger });
+    const functionName = (adapter.adaptRequest(execRequest(), 11) as { tools: Array<{ name: string }> }).tools[0]!.name;
+    const item = { type: "function_call", id: "fc_bad", call_id: "call_bad", name: functionName, arguments: args };
+    const events = [
+      { type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "" } },
+      ...(args ? [{ type: "response.function_call_arguments.delta", output_index: 0, item_id: item.id, delta: args }] : []),
+      { type: "response.function_call_arguments.done", output_index: 0, item_id: item.id, arguments: args },
+      { type: "response.output_item.done", output_index: 0, item },
+      { type: "response.completed", response: { output: [item] } },
+    ];
+    const transform = adapter.createResponseTransform(11, { contentType: sse ? "text/event-stream" : "application/json", contentEncoding: "" })!;
+    const output = await collect(transform, sse
+      ? events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("")
+      : JSON.stringify({ output: [item] }));
+
+    const expectedInput = input ?? args;
+    const restored = { type: "custom_tool_call", id: "ctc_bad", call_id: "call_bad", name: "exec", input: expectedInput };
+    if (sse) {
+      const rewritten = output.split("\n").filter(line => line.startsWith("data: ")).map(line => JSON.parse(line.slice(6)));
+      expect(rewritten.map(event => event.type)).toEqual([
+        "response.output_item.added",
+        "response.custom_tool_call_input.delta",
+        "response.custom_tool_call_input.done",
+        "response.output_item.done",
+        "response.completed",
+      ]);
+      expect(rewritten[1]).toEqual({ type: "response.custom_tool_call_input.delta", output_index: 0, item_id: "ctc_bad", delta: expectedInput });
+      expect(rewritten[2]).toEqual({ type: "response.custom_tool_call_input.done", output_index: 0, item_id: "ctc_bad", input: expectedInput });
+      expect(rewritten[3].item).toEqual(restored);
+      expect(rewritten[4].response.output).toEqual([restored]);
+    } else {
+      expect(JSON.parse(output).output).toEqual([restored]);
+    }
+
+    if (!warn) {
+      expect(logger.warn).not.toHaveBeenCalled();
+      return;
+    }
+    // One diagnostic per call even though SSE restores it from three events.
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringMatching(/custom tool call arguments/),
+      { reqId: 11, tool: "exec", argumentsLength: args.length, ...warn },
+    );
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(secret);
+  });
+
+  // #15835 review, unit: output_item.done can carry calls that never became active, so neither
+  // the active-call limit nor the argument budget bounds them. Diagnostics stop at the same
+  // per-response limit with one summary, while every call is still restored. The logger is an
+  // exported option, so a method that depends on its receiver must keep working.
+  it("bounds malformed-call diagnostics per response", async () => {
+    class RecordingLogger {
+      readonly entries: Array<[string, Record<string, unknown> | undefined]> = [];
+      warn(msg: string, meta?: Record<string, unknown>): void {
+        this.entries.push([msg, meta]);
+      }
+    }
+    const logger = new RecordingLogger();
+    const adapter = createResponsesCustomToolFunctionAdapter(["exec"], { logger });
+    const functionName = (adapter.adaptRequest(execRequest(), 13) as { tools: Array<{ name: string }> }).tools[0]!.name;
+    const calls = Array.from({ length: 300 }, (_, index) => ({
+      type: "function_call", id: `fc_${index}`, call_id: `call_${index}`, name: functionName, arguments: "{}",
+    }));
+    const transform = adapter.createResponseTransform(13, { contentType: "text/event-stream", contentEncoding: "" })!;
+    const output = await collect(transform, calls.map((item, output_index) => (
+      `data: ${JSON.stringify({ type: "response.output_item.done", output_index, item })}\n\n`
+    )).join(""));
+
+    const items = output.split("\n").filter(line => line.startsWith("data: ")).map(line => JSON.parse(line.slice(6)).item);
+    expect(items).toHaveLength(300);
+    expect(items.every(item => item.type === "custom_tool_call" && item.input === "{}")).toBe(true);
+    expect(logger.entries).toHaveLength(257);
+    expect(logger.entries.at(-1)).toEqual([expect.stringMatching(/limit/), { reqId: 13, limit: 256 }]);
+  });
+
+  it("restores a JSON function call without arguments as empty custom tool input", async () => {
+    const logger = { warn: vi.fn() };
+    const adapter = createResponsesCustomToolFunctionAdapter(["exec"], { logger });
+    const functionName = (adapter.adaptRequest(execRequest(), 12) as { tools: Array<{ name: string }> }).tools[0]!.name;
+    const transform = adapter.createResponseTransform(12, { contentType: "application/json", contentEncoding: "" })!;
+    const output = await collect(transform, JSON.stringify({
+      output: [{ type: "function_call", id: "fc_none", call_id: "call_none", name: functionName }],
+    }));
+
+    expect(JSON.parse(output).output).toEqual([
+      { type: "custom_tool_call", id: "ctc_none", call_id: "call_none", name: "exec", input: "" },
+    ]);
+    expect(logger.warn).toHaveBeenCalledWith(expect.any(String), { reqId: 12, tool: "exec", shape: "missing-arguments" });
+  });
+
   it("restores adapted function calls in a JSON response", async () => {
     const adapter = createResponsesCustomToolFunctionAdapter(["exec"]);
     const adapted = adapter.adaptRequest(execRequest(), 2) as {

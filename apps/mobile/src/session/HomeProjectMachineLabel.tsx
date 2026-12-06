@@ -11,10 +11,14 @@ import type { HomeProjectMachineIdentity } from './homeProjectMachineIdentity';
  * - 远端断连时保留 MonitorOff 警示图标；
  * - 未按设备分组的多设备视图下展示对应设备的硬件/自定义图标，不再赘写整段设备名。
  */
+export function isHomeProjectMachineLabelVisible(identity?: HomeProjectMachineIdentity): boolean {
+  return Boolean(identity && (!identity.hideLabel || identity.disconnected));
+}
+
 export function HomeProjectMachineLabel({ identity }: { identity: HomeProjectMachineIdentity }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  if (identity.hideLabel && !identity.disconnected) return null;
+  if (!isHomeProjectMachineLabelVisible(identity)) return null;
   if (identity.disconnected) {
     return (
       <MonitorOff

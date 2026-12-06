@@ -1549,3 +1549,113 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
   );
   await service.end(1, 'dictation-reconnecting');
 });
+
+// 测试价值：生产入口 VoiceConversationService nativeChatSync 回执与重连补推；
+// 保护实时连接在重连窗口中返回 false 阻止 dialogue 提前推进游标，并在重连就绪后触发 requestChatSync；
+// 最小失败输入为断线重连期间触发 nativeChatSync；现有服务测试未覆盖聊天同步投递回执；tier unit。
+it('returns false from nativeChatSync while reconnecting and invokes requestChatSync after reconnect', async () => {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  const sockets: WebSocket[] = [];
+  let releaseSecondHandshake!: () => void;
+  const secondHandshakeGate = new Promise<void>((resolve) => {
+    releaseSecondHandshake = resolve;
+  });
+  let secondHandshakeArrived!: () => void;
+  const waitForSecondHandshake = new Promise<void>((resolve) => {
+    secondHandshakeArrived = resolve;
+  });
+  server.on('connection', (socket) => {
+    const connIdx = sockets.length;
+    sockets.push(socket);
+    socket.on('message', (bytes) => {
+      const e = JSON.parse(bytes.toString());
+      if (e.type === 'session.update') {
+        if (connIdx === 1) {
+          secondHandshakeArrived();
+          void secondHandshakeGate.then(() => {
+            if (socket.readyState === WebSocket.OPEN) {
+              socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
+            }
+          });
+        } else {
+          socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
+        }
+      }
+    });
+  });
+
+  let capturedChatSync: ((update: { messages: Array<{ role: 'user'; text: string }>; state: null }) => unknown) | undefined;
+  const requestChatSync = vi.fn();
+  const dialogue = {
+    start: vi.fn(async () => {}),
+    end: vi.fn(async () => {}),
+    nativeContext: () => 'Cindy',
+    nativeReconnectContext: () => 'Cindy',
+    beginNativeTurn: vi.fn(),
+    nativeTurn: vi.fn(() => true),
+    nativeHandoff: vi.fn(async () => true),
+    nativeInterrupt: vi.fn(),
+    requestChatSync,
+  };
+  const emit = vi.fn();
+  const service = new VoiceConversationService({
+    owner: () => 'owner-a',
+    hasDictation: () => false,
+    assertCompanion: async () => {},
+    models: () => [],
+    createDialogue: (_sel, _emit, _res, _prog, _loc, nativeChatSync) => {
+      capturedChatSync = nativeChatSync as typeof capturedChatSync;
+      return dialogue as unknown as CompanionCallDialogue;
+    },
+    realtimeConnection: () => ({
+      protocol: 'openai-realtime',
+      url: `ws://127.0.0.1:${port}`,
+      headers: {},
+    }),
+    realtimeReconnectDelaysMs: [20],
+    createProvider: vi.fn(async () => {
+      throw new Error('no sidecar');
+    }),
+    connection: vi.fn((): never => {
+      throw new Error('TTS must not start');
+    }),
+    fetch: vi.fn(),
+    emit,
+  });
+  cleanups.push(async () => {
+    await service.end(1);
+    for (const s of server.clients) s.terminate();
+    await new Promise<void>((r) => server.close(() => r()));
+  });
+
+  await service.start(1, {
+    mode: 'realtime',
+    providerId: 'xd',
+    modelId: 'cindy/realtime',
+    protocol: 'openai-realtime',
+    voice: 'marin',
+    botId: 'buddy',
+    sessionId: 'canonical',
+    callId: 'sync-receipt-call',
+  });
+  expect(capturedChatSync?.({ messages: [{ role: 'user', text: 'online' }], state: null })).toBe(true);
+
+  // Drop active socket -> while reconnecting (held before session.updated), nativeChatSync returns false;
+  // once reconnected, requestChatSync fires.
+  sockets[0]!.close(1001);
+  await waitForSecondHandshake;
+  expect(capturedChatSync?.({ messages: [{ role: 'user', text: 'mid-reconnect' }], state: null })).toBe(false);
+  releaseSecondHandshake();
+  await vi.waitFor(() =>
+    expect(emit).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({
+        callId: 'sync-receipt-call',
+        event: { type: 'realtime-reconnected' },
+      }),
+    ),
+  );
+  expect(requestChatSync).toHaveBeenCalledTimes(2);
+});

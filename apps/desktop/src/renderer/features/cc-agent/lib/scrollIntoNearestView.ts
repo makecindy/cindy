@@ -15,13 +15,46 @@ import { useEffect, useRef, type RefObject } from 'react';
  */
 export function scrollIntoNearestView(el: Element | null | undefined): void {
   if (!el) return;
+  el.scrollIntoView({
+    block: 'nearest',
+    behavior: scrollBehavior(),
+  });
+}
+
+function scrollBehavior(): ScrollBehavior {
   const reduceMotion =
     typeof window !== 'undefined' &&
     window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-  el.scrollIntoView({
-    block: 'nearest',
-    behavior: reduceMotion ? 'auto' : 'smooth',
-  });
+  return reduceMotion ? 'auto' : 'smooth';
+}
+
+/** 侧栏列表滚动后顶部渐隐带的高度(px):遮罩与定位留白共用。 */
+export const SIDEBAR_TOP_FADE_PX = 24;
+
+/**
+ * 定位项目(命令面板回车、项目链接)时把项目组滚进侧栏可视区。
+ * 组放得下时与 nearest 一致,只滚最少距离;组比可视区高时改为把项目标题行对齐到顶部 ——
+ * nearest 从下往上定位只对齐组的底边,项目名会停在可视区上方。
+ * 顶部留出渐隐带高度,标题不会落进遮罩里发灰。
+ */
+export function scrollProjectGroupIntoView(
+  container: HTMLElement | null | undefined,
+  group: Element | null | undefined,
+): void {
+  if (!container || !group) return;
+  const view = container.getBoundingClientRect();
+  const top = view.top + SIDEBAR_TOP_FADE_PX;
+  const groupRect = group.getBoundingClientRect();
+  const headerRect = (group.querySelector('[data-project-header]') ?? group).getBoundingClientRect();
+  let delta = 0;
+  if (groupRect.height <= view.bottom - top) {
+    if (groupRect.top < top) delta = groupRect.top - top;
+    else if (groupRect.bottom > view.bottom) delta = groupRect.bottom - view.bottom;
+  } else if (headerRect.top < top || headerRect.bottom > view.bottom) {
+    delta = headerRect.top - top;
+  }
+  if (delta === 0) return;
+  container.scrollTo({ top: container.scrollTop + delta, behavior: scrollBehavior() });
 }
 
 /**

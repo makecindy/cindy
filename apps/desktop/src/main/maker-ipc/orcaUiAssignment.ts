@@ -6,7 +6,9 @@ export function buildUiAssignmentInitialTask(params: {
   leadSessionId: string;
   initialTask: string;
   snapshotBeforeMs?: number;
+  sourceContextHandoff?: string;
 }): string {
+  const sourceContext = params.sourceContextHandoff?.trim();
   return [
     '[Orca UI Assignment]',
     '',
@@ -18,6 +20,7 @@ export function buildUiAssignmentInitialTask(params: {
     ...(params.snapshotBeforeMs !== undefined
       ? [`snapshot_before_ms: ${params.snapshotBeforeMs}`]
       : []),
+    ...(sourceContext ? ['', sourceContext, ''] : []),
     'If the task is self-contained, proceed directly. If it refers to current work or another missing detail, use orca_worker_bridge.read_lead_history with your worker_id.',
     params.snapshotBeforeMs === undefined
       ? 'For current work, start with the latest messages (order="desc", limit=8).'

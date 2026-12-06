@@ -1,6 +1,8 @@
+import { isCopilotUsageProvider } from './copilotUsage';
 import { hasStepFunPlanRoute } from './stepFunPlanUsage';
 import { isCommandCodeProviderView } from './commandCodeUsage';
 import { isKimiCodingProviderView } from './kimiCodingUsage';
+import { hasMimoTokenPlanRoute } from './mimoTokenPlanUsage';
 import { isSourceRouteProviderId } from './modelGroups';
 import { isOpenCodeGoProviderView } from './opencodeGoUsage';
 import { isZhipuCodingPlanRoute } from './providerAccountUsage';
@@ -10,7 +12,6 @@ import {
   isByokProviderId,
   isOpenAiSubscriptionProvider,
   isOrganizationManagedProvider,
-  isMimoTokenPlanPreset,
   type AgentKind,
   type ProviderView,
 } from '@cindy/model-providers';
@@ -84,6 +85,8 @@ export const routingPlanReaders = {
   'opencode-go': isOpenCodeGoProviderView,
   zhipu: isZhipuCodingPlanProviderView,
   'stepfun-plan': hasStepFunPlanRoute,
+  'mimo-token-plan': hasMimoTokenPlanRoute,
+  copilot: isCopilotUsageProvider,
 };
 export type RoutingQuotaPlan = keyof typeof routingPlanReaders;
 
@@ -100,7 +103,7 @@ const planEndpointPresets = new Set([
 ]);
 const planEndpoints = new Map<AgentKind, Set<string>>();
 for (const preset of BUNDLED_CATALOG.presets ?? []) {
-  if (!planEndpointPresets.has(preset.id) && !isMimoTokenPlanPreset(preset)) continue;
+  if (!planEndpointPresets.has(preset.id)) continue;
   for (const agent of ['claude-code', 'codex', 'pi'] as const) {
     const endpoint = preset.runtimes[agent]?.baseUrl;
     if (!endpoint) continue;

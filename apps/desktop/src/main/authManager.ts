@@ -7093,7 +7093,15 @@ async function runLoginAction(
     if (loginFlowEpoch !== actionLoginFlowEpoch) {
       return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: loginFlowState };
     }
-    const code = error instanceof AuthApiError ? error.code : 'AUTH_REQUEST_FAILED';
+    const isSubagentBoundaryBlocked =
+      error instanceof Error &&
+      (error.name === 'PiSubagentAccountBoundaryError' ||
+        (error as { code?: unknown }).code === 'SUBAGENT_BOUNDARY_BLOCKED');
+    const code = error instanceof AuthApiError
+      ? error.code
+      : isSubagentBoundaryBlocked
+        ? 'SUBAGENT_BOUNDARY_BLOCKED'
+        : 'AUTH_REQUEST_FAILED';
     const status = error instanceof AuthApiError ? error.statusCode : 0;
     // #9356: keep RATE_LIMITED as the category, and record whether the server
     // named its own code, gave a usable wait, and a correlation id. Missing
@@ -7134,7 +7142,9 @@ async function runLoginAction(
       code === 'INVALID_RESPONSE' && status >= 400 && status <= 599 ? status : undefined,
     );
     loginFlowState =
-      flowCannotRetry || code === 'CREDENTIAL_STORE_UNAVAILABLE'
+      flowCannotRetry ||
+      code === 'CREDENTIAL_STORE_UNAVAILABLE' ||
+      code === 'SUBAGENT_BOUNDARY_BLOCKED'
         ? errorState
         : (stateBeforeAction ?? errorState);
     return {

@@ -15,7 +15,7 @@
  *   client    — registered by client mode itself (connection status, retry)
  *   A         — must be served by the backend (reads or writes data or runtime
  *               state the backend owns)
- *   B         — stays in the window for good (only Electron/GUI can do it)
+ *   B         — stays in Desktop, including explicitly retained transitional channels
  *   C         — undecided, with the reason (usually it touches both sides)
  *
  * Ownership comes from OWNERSHIP_RULES (file / prefix) plus a dependency check:
@@ -25,11 +25,15 @@
  * handler uses one, then C.
  *
  * Usage:
- *   node scripts/host-channel-coverage.mjs                 # rewrite docs/host/channel-coverage.md
- *   node scripts/host-channel-coverage.mjs --json <file>   # also write the raw inventory
+ *   node scripts/host-channel-coverage.mjs                 # rewrite docs/host/channel-coverage.md, print the counts summary
+ *   node scripts/host-channel-coverage.mjs --json <file>   # also write the raw inventory with every count
  *   node scripts/host-channel-coverage.mjs --usage <file>  # rank backend gaps by another usage report
- *   node scripts/host-channel-coverage.mjs --stdout        # print instead of writing the doc
- *   node scripts/host-channel-coverage.mjs --check         # verify CI invariants (0 unresolved, 0 rejected window channels) without writing
+ *   node scripts/host-channel-coverage.mjs --stdout        # print the doc instead of writing it
+ *   node scripts/host-channel-coverage.mjs --check         # verify CI invariants (0 unresolved, 0 rejected window channels) without writing;
+ *                                                          # prints the summary on failure
+ *
+ * The committed doc holds one line per channel and no counts, so parallel PRs merge cleanly; the
+ * counts go to stdout, --json and, when GITHUB_STEP_SUMMARY is set, the CI job summary.
  *
  * The ranking defaults to the committed fixture-tour report (USAGE_REL_PATH);
  * how to record a new one is in apps/desktop/scripts/host-client-usage-tour.mjs.
@@ -37,7 +41,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -49,6 +52,8 @@ export const DOC_REL_PATH = 'docs/host/channel-coverage.md';
 export const USAGE_REL_PATH = 'docs/host/evidence/channel-usage-mock-tour.json';
 export const CLIENT_USAGE_REL_PATH = 'docs/host/evidence/channel-usage-client-login.json';
 
+const DEVICE_LINK_DESKTOP_REASON = '过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端';
+
 /**
  * Ownership rules, first match wins. A channel matches on its name or on its
  * registering module (path under apps/desktop/src/main). B and C are final; an
@@ -59,8 +64,33 @@ export const OWNERSHIP_RULES = [
   {
     owner: 'B',
     reason: '窗口外壳、窗口布局与多窗口',
-    channel: /^(window[-:]|window$|win:|titlebar|fullscreen|toggle-fullscreen|get-fullscreen-state|get-window-maximized-state|find-in-page|page-zoom|theme:|app-menu:|app-locale:|startup-gate|maker:open-session-in-new-window|maker:session-drag-preview|maker:sidebar-tab-drag-preview|maker:sidebar-tab-window|sidebar-tab-window|maker:rsb-window|rsb-window|resource-usage-window|agent-island|menubar)/,
+    channel: /^(window[-:]|window$|win:|titlebar|fullscreen|toggle-fullscreen|get-fullscreen-state|get-window-maximized-state|find-in-page|page-zoom|theme:|app-menu:|app-locale:|startup-gate|maker:secondary-window:|maker:open-session-in-new-window|maker:session-drag-preview|maker:sidebar-tab-drag-preview|maker:sidebar-tab-window|sidebar-tab-window|maker:rsb-window|rsb-window|resource-usage-window|agent-island|menubar)/,
     module: /^(sidebar-tab-window|sidebarWindowExpansionIpc|right-sidebar-window|resource-usage-window|agent-island|menubar|windowMaximizedStateIpc)\b/,
+  },
+  {
+    owner: 'B',
+    reason: '窗口快捷键的本机注册、设置与通知',
+    channel: /^app-shortcuts:(set-override|clear-override|reset-all)$/,
+  },
+  {
+    owner: 'B',
+    reason: '窗口登录前读取统计同意和协议状态',
+    channel: /^analytics:settings-get$/,
+  },
+  {
+    owner: 'A',
+    reason: '统计同意与协议交互留在窗口，Host 需承接账号库的撤销和上报基线',
+    channel: /^analytics:(settings-set-enabled|settings-reset-enabled|consent-accept|legal-terms-accept)$/,
+  },
+  {
+    owner: 'B',
+    reason: '识别本机窗口的设备，登录前后都可读',
+    channel: /^get-device-id$/,
+  },
+  {
+    owner: 'C', sub: 'two-phase',
+    reason: '远程设置导航的设备请求来自后台，实际跳转在窗口',
+    channel: /^maker:settings:navigate$/,
   },
   {
     owner: 'B',
@@ -93,9 +123,24 @@ export const OWNERSHIP_RULES = [
     module: /^(updateService|crash-diagnosis|log-upload|performance-trace)\b/,
   },
   {
+    owner: 'B',
+    reason: `${DEVICE_LINK_DESKTOP_REASON}。远控派发的安全边界待专项设计`,
+    channel: /^device-link:invoke$/,
+  },
+  {
+    owner: 'A',
+    reason: 'Desktop 入口过渡期保留；客户端模式下缺 Host 鉴权转发（委托模式下 Desktop 清空本地 accessToken，请求不带 Authorization，返回 401），待 Host 代发',
+    channel: /^device-link:cloud-computer-(entry|list|power|reconnect)$/,
+  },
+  {
+    owner: 'B',
+    reason: DEVICE_LINK_DESKTOP_REASON,
+    channel: /^device-link:/,
+  },
+  {
     owner: 'C', sub: 'special',
-    reason: '安全边界待专项设计：用户填写的值只交给宿主执行（input-handoff），远程控制派发；方案出来前不动',
-    channel: /^(input-handoff:|device-link:invoke$)/,
+    reason: '安全边界待专项设计：用户填写的值只交给宿主执行（input-handoff）；方案出来前不动',
+    channel: /^input-handoff:/,
   },
   {
     owner: 'C', sub: 'backend',
@@ -110,7 +155,7 @@ export const OWNERSHIP_RULES = [
   {
     owner: 'C', sub: 'window',
     reason: '用户在本窗口选择或拖入的本机文件、本机进程监视：窗口直接处理，客户端模式下照常注册',
-    channel: /^(fs:|read-file-bytes|read-file-for-attachment|peek-file-header|text-file:|file:thumbnail|process-monitor:subscribe$)/,
+    channel: /^(fs:|read-file-bytes|read-file-for-attachment|peek-file-header|text-file:|file:thumbnail|process-monitor:(?:subscribe|unsubscribe)$)/,
     module: /^fsBrowse\b/,
   },
   {
@@ -143,7 +188,8 @@ export const OWNERSHIP_RULES = [
     reason: 'Agent 浏览器：客户端模式下归 Host 的浏览器运行时（窗口再开一个会争用同一个 Chrome 用户目录）',
     channel: /^maker:browser:/,
   },
-  { owner: 'A', reason: '任务、消息与输入队列', channel: /^(local-db:(sessions|messages|history|session-share|session-import|right-sidebar-tabs|recent-workdirs|subagent-runs|conversations|task-tags|project-aliases|ensure-ready|maintenance)|maker:(session|input|send|steer|create-session|close-session|abort-session|fork|rewind|compact|message|get-session|navigate-session|side-chat|goal|turn-change|persist-turn|working-status|any-session|export-session|generate-title|regenerate-title|auto-title|predict-prompt|switch-session-agent|write-plan-file|images|list-desktop-commands|execute-desktop-command|get-context|set-))/ },
+  { owner: 'W', reason: '窗口斜杠命令目录与界面动作', channel: /^maker:(list-desktop-commands|execute-desktop-command|desktop-command-triggered)$/ },
+  { owner: 'A', reason: '任务、消息与输入队列', channel: /^(local-db:(sessions|messages|history|session-share|session-import|right-sidebar-tabs|recent-workdirs|subagent-runs|conversations|task-tags|project-aliases|ensure-ready|maintenance)|maker:(session|input|send|steer|create-session|close-session|abort-session|fork|rewind|compact|message|get-session|navigate-session|side-chat|goal|turn-change|persist-turn|working-status|any-session|export-session|generate-title|regenerate-title|auto-title|predict-prompt|switch-session-agent|write-plan-file|images|get-context|set-))/ },
   { owner: 'A', reason: '自动化', channel: /^maker:schedule/ },
   { owner: 'A', reason: 'Orca', channel: /^(maker:(orca|worker|team|mark-orca|sync-worker)|local-db:orca)/ },
   { owner: 'A', reason: '伙伴与 IM', channel: /^(maker:(bot|companion|im-)|local-db:bots|binding:|botImConnection|telegramBot|wechatBot|feishuBot|discordBot|dingtalkBot|wecomBot|wecomGroupNotification|desktop:cc-prefs|companion-import)/, module: /^(im|bot-import)\b/ },
@@ -1243,14 +1289,6 @@ export function summarize({ registrations, unresolved, adapters = [], contract, 
   };
 }
 
-function gitHead() {
-  try {
-    return execFileSync('git', ['rev-parse', '--short=10', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim();
-  } catch {
-    return 'unknown';
-  }
-}
-
 function code(text) {
   const value = String(text);
   // GFM splits table cells before parsing code spans: \| is special even
@@ -1262,56 +1300,49 @@ function code(text) {
   return `<code>${value.replace(/[&<>|\\`\r\n]/g, (char) => entities[char])}</code>`;
 }
 const label = (row) => (subKey(row) ? SUB_LABELS[subKey(row)] : row.category);
+// Code-unit order, not localeCompare: the committed doc must sort the same under every locale.
+const byCodeUnit = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const byChannel = (a, b) => byCodeUnit(a.channel, b.channel) || byCodeUnit(a.kind, b.kind);
 
-export function renderMarkdown(summary, { usageSource, clientSource } = {}) {
-  const { rows, totals, subs, basis, groups, unresolved, adapters, missingContract, ranking, usedTotals, hostWork, windowStatus, families = [] } = summary;
+/**
+ * The committed doc: static explanations plus one line per channel, sorted by channel name, so
+ * parallel PRs that add or reclassify channels touch separate lines and git merges them. Every
+ * count and ranking lives in renderSummary (stdout, CI job summary) and --json instead.
+ */
+export function renderMarkdown(summary) {
+  const { rows } = summary;
   const lines = [];
   const push = (...items) => lines.push(...items);
-  const used = (key) => (usedTotals ? `（巡检调用 ${usedTotals[key]}）` : '');
   push('# Host 通道覆盖清单（脚本生成）', '');
-  push('> 由 `node scripts/host-channel-coverage.mjs` 生成，不要手工修改；行号只在 `--json` 输出里。');
-  push(`> 生成时的源码提交：\`${gitHead()}\`。归属规则见下方「归属规则」，正本在脚本的 \`OWNERSHIP_RULES\`。`, '');
+  push('> 由 `node scripts/host-channel-coverage.mjs` 生成，不要手工修改。本文件只有固定说明和逐通道一行（按通道名排序），');
+  push('> 各类计数、巡检调用汇总与排行打印在脚本的标准输出和 `--json` 里，CI 的 `pnpm check:host-channels` 也写进 job summary；');
+  push('> 行号只在 `--json` 里。归属规则正本在脚本的 `OWNERSHIP_RULES`。', '');
   push('统计对象是桌面主进程（`apps/desktop/src/main`，不含测试）里所有 `ipcMain.handle/on`');
   push('及其包装函数注册的通道；注册、调用次数和排行均按 `(kind, channel)` 区分。', '');
   push('计数报告 v2 分别保存同名 invoke / event。旧报告按记录的 `kind` 归类；若旧采样已混算，无法事后拆分，需重新采样。', '');
 
-  push('## 总口径', '');
-  push(`**真正要 Host 做的 = A + C-后台 + C-两段式 = ${hostWork.A} + ${hostWork.cBackend} + ${hostWork.cTwoPhase} = ${hostWork.total}**`
-    + (ranking ? `；巡检实际调用到 **${hostWork.used}** 个（${hostWork.calls} 次，其中 A ${hostWork.usedA}）。` : '。'));
-  push('同步通道（S）与回执通道（R）已单列，不在 A 里；C-窗口本地与 C-专项设计不计入。', '');
-  push('| 分类 | 含义 | 通道数 |', '|---|---|---:|');
-  push(`| contract | 已在 Host 通道合同或通用路由登记表里，窗口做客户端时转发给 Host | ${totals.contract}${used('contract')} |`);
-  push(`| client | 客户端模式自己的通道（连接状态、重连） | ${totals.client}${used('client')} |`);
-  push(`| **A** | 必须由后台处理：读写后台持有的数据或运行状态 | ${totals.A}${used('A')} |`);
-  push(`| **B** | 永久留在窗口：只能在 Electron／图形界面里做 | ${totals.B}${used('B')} |`);
-  push(`| **W** | 窗口本地设置：窗口直接读写同一份 profile，不经 Host | ${totals.W}${used('W')} |`);
-  push(`| **S** | 同步通道（给 \`event.returnValue\` 赋值）：不能转发给 Host | ${totals.S}${used('S')} |`);
-  push(`| 　S·本地 | ${SUB_LABELS['S:local']} | ${subs['S:local']}${used('S:local')} |`);
-  push(`| 　S·镜像 | ${SUB_LABELS['S:mirror']} | ${subs['S:mirror']}${used('S:mirror')} |`);
-  push(`| **R** | 回执通道：主进程向界面要数据，界面回执；先不排期 | ${totals.R}${used('R')} |`);
-  push(`| **C** | 跨两边，按处理方式分四种 | ${totals.C}${used('C')} |`);
-  for (const key of ['C:backend', 'C:two-phase', 'C:window', 'C:special']) push(`| 　${SUB_LABELS[key]} | | ${subs[key]}${used(key)} |`);
-  push(`| 合计 | | ${rows.length} |`, '');
-  push('**窗口类**（B + W + S·本地 + C-窗口本地）在客户端模式下：');
-  push(`已注册 **${windowStatus.registered}**`
-    + (windowStatus.fromSource ? `（其中 ${windowStatus.fromSource} 个只有源码判定，客户端快照里还没有）` : '')
-    + `、未注册 **${windowStatus.unregistered}**（今天被拒或无人监听，见下文）、快照无法判断 ${windowStatus.other}。`, '');
-  push(`判定依据：${Object.entries(basis).sort().map(([key, count]) => `${key} ${count}`).join('、')}`
-    + '（rule = 规则表，dependency = 窗口 API 或同步返回值判定，default = 未登记前缀且没用窗口 API）。', '');
+  push('## 分类', '');
+  push('| 分类 | 含义 |', '|---|---|');
+  push('| contract | 已在 Host 通道合同或通用路由登记表里，窗口做客户端时转发给 Host |');
+  push('| client | 客户端模式自己的通道（连接状态、重连） |');
+  push('| **A** | 必须由后台处理：读写后台持有的数据或运行状态 |');
+  push('| **B** | 由 Desktop 承担：窗口能力及明确保留的过渡期通道 |');
+  push('| **W** | 窗口本地设置：窗口直接读写同一份 profile，不经 Host |');
+  push('| **S** | 同步通道（给 `event.returnValue` 赋值）：不能转发给 Host |');
+  push(`| 　S·本地 | ${SUB_LABELS['S:local']} |`, `| 　S·镜像 | ${SUB_LABELS['S:mirror']} |`);
+  push('| **R** | 回执通道：主进程向界面要数据，界面回执；先不排期 |');
+  push('| **C** | 跨两边，按处理方式分四种 |');
+  for (const key of ['C:backend', 'C:two-phase', 'C:window', 'C:special']) push(`| 　${SUB_LABELS[key]} | |`);
+  push('');
+  push('**真正要 Host 做的 = A + C-后台 + C-两段式。** 同步通道（S）与回执通道（R）单列，不在 A 里；C-窗口本地与 C-专项设计不计入。'
+    + '**窗口类** = B + W + S·本地 + C-窗口本地，客户端模式下应由窗口本地照常处理。', '');
+  push('- S·本地：界面设置与登录首帧提示，由窗口本地读同一份 profile 文件，客户端模式下照常注册（登录状态本身仍以 Host 为准）。S·镜像：数据归 Host（插件状态），'
+    + '需要“窗口缓存镜像”（Host 经事件流推送、窗口同步回答缓存）或把界面改成异步，单独设计，放进对应的小批（插件那批），不混进 1a。');
+  push('- R：主进程发请求、界面用本地存储里的数据回执。Host 要这些数据得经窗口往返一次，不是普通的“接一个接口”；先标出来，不排期。');
+  push('- C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做的（终端优先级低）。C-两段式：窗口保留处理者做界面动作，数据那一半调 Host，'
+    + '每个需要一个 Host 接口，计入但低频、排在后面。C-窗口本地：路径来自用户在本窗口的选择，客户端模式下照常注册，不计入。'
+    + 'C-专项设计：安全边界，先读 docs/product-rules/input-handoff.md，方案出来前不动。', '');
   push('合同一侧（`hostChannelContract.ts`、`host-delegation.ts`、客户端模式预取、Host 通用路由的登记表 `hostIpcEntries/`）的通道名全部静态解析：解析不出任何一个时脚本直接失败，不会生成本清单。', '');
-  if (unresolved.length) {
-    push(`未能静态解析通道名的注册点 ${unresolved.length} 处（不计入上表）：`, '');
-    for (const entry of unresolved) push(`- \`${fileOnly(entry.file)}\` — ${code(entry.expression)}`);
-    push('');
-  }
-  if (adapters.length) {
-    push(`转发适配器 ${adapters.length} 处（把通道原样转给另一个注册表，通道已在调用处计入）：`);
-    push([...new Set(adapters.map((entry) => `\`${fileOnly(entry.file)}\``))].join('、'), '');
-  }
-  if (missingContract.length) {
-    push(`合同里有、但桌面主进程没有注册的通道 ${missingContract.length} 个（Host 独有或桌面已改名）：`, '');
-    push(missingContract.map((channel) => `\`${channel}\``).join('、'), '');
-  }
 
   push('## 归属规则', '');
   push('按顺序匹配，先中先得；通道名或注册模块（`apps/desktop/src/main` 下的路径）命中即算。');
@@ -1331,10 +1362,59 @@ export function renderMarkdown(summary, { usageSource, clientSource } = {}) {
     + '以及 `new BrowserWindow`。不计入：发送方校验（`src/main/security/`，客户端模式下由 Host 令牌鉴权），'
     + '以及发给某个窗口的推送（`webContents.fromId`、`event.sender`，客户端模式下推送走 Host 事件流）。', '');
 
+  push('## 全部通道', '');
+  push(`“调用次数”取自调用计数报告（默认 \`${USAGE_REL_PATH}\`）。“客户端模式下”只填窗口类：对照客户端模式快照（默认 \`${CLIENT_USAGE_REL_PATH}\`，取在登录页，`
+    + '登录后才注册的处理者不在其中）与普通模式快照，客户端快照里没有、普通模式快照里有，就是该在窗口本地处理却没有注册的通道；'
+    + '快照之后客户端分支（`registerMakerIpcsAfterSplash` 的 `if (hostClientMode)` 分支）新调用的注册函数从源码读出，记为“源码判定”。', '');
+  push('| 通道 | 类型 | 归属 | 客户端模式下 | 调用次数 | 注册文件 |', '|---|---|---|---|---:|---|');
+  for (const row of [...rows].sort(byChannel)) {
+    const category = row.reason ? `${label(row)}（${row.reason}）` : row.category;
+    const behavior = isWindowClass(row) ? CLIENT_BEHAVIOR_LABELS[row.clientBehavior] : '—';
+    const files = [...new Set(row.sites.map(fileOnly))];
+    const more = files.length > 1 ? ` 等 ${files.length} 个文件` : '';
+    push(`| ${code(row.channel)} | ${row.kind} | ${category} | ${behavior} | ${row.used} | \`${files[0]}\`${more} |`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+/** Counts, rankings and per-module tables: printed to stdout and the CI job summary, never committed. */
+export function renderSummary(summary, { usageSource, clientSource } = {}) {
+  const { rows, totals, subs, basis, groups, unresolved, adapters, missingContract, ranking, usedTotals, hostWork, windowStatus, families = [] } = summary;
+  const lines = [];
+  const push = (...items) => lines.push(...items);
+  const used = (key) => (usedTotals ? `（巡检调用 ${usedTotals[key]}）` : '');
+  push('## Host 通道覆盖汇总', '');
+  push(`**真正要 Host 做的 = A + C-后台 + C-两段式 = ${hostWork.A} + ${hostWork.cBackend} + ${hostWork.cTwoPhase} = ${hostWork.total}**`
+    + (ranking ? `；巡检实际调用到 **${hostWork.used}** 个（${hostWork.calls} 次，其中 A ${hostWork.usedA}）。` : '。'), '');
+  push('| 分类 | 通道数 |', '|---|---:|');
+  for (const key of CATEGORIES) {
+    push(`| ${key} | ${totals[key]}${used(key)} |`);
+    for (const sub of SUBS.filter((s) => s.startsWith(`${key}:`))) push(`| 　${SUB_LABELS[sub]} | ${subs[sub]}${used(sub)} |`);
+  }
+  push(`| 合计 | ${rows.length} |`, '');
+  const behaviors = {};
+  for (const row of rows.filter(isWindowClass)) behaviors[row.clientBehavior] = (behaviors[row.clientBehavior] ?? 0) + 1;
+  push(`**窗口类**在客户端模式下：已注册 **${windowStatus.registered}**`
+    + (windowStatus.fromSource ? `（其中 ${windowStatus.fromSource} 个只有源码判定）` : '')
+    + `、未注册 **${windowStatus.unregistered}**、快照无法判断 ${windowStatus.other}。`, '');
+  const behaviorLines = Object.entries(CLIENT_BEHAVIOR_LABELS)
+    .filter(([key]) => behaviors[key])
+    .map(([key, label]) => `- ${label}：${behaviors[key]}`);
+  if (behaviorLines.length) push(...behaviorLines, '');
+  push(`判定依据：${Object.entries(basis).sort().map(([key, count]) => `${key} ${count}`).join('、')}。`, '');
+  push(`来源：${usageSource ?? '没有普通模式快照'}；客户端：${clientSource ?? '没有客户端模式快照'}。`, '');
+  if (unresolved.length) {
+    push(`未能静态解析通道名的注册点 ${unresolved.length} 处：`, '');
+    for (const entry of unresolved) push(`- \`${fileOnly(entry.file)}\` — ${code(entry.expression)}`);
+    push('');
+  }
+  if (adapters.length) push(`转发适配器 ${adapters.length} 处：${[...new Set(adapters.map((entry) => `\`${fileOnly(entry.file)}\``))].join('、')}`, '');
+  if (missingContract.length) push(`合同里有、但桌面主进程没有注册的通道 ${missingContract.length} 个：${missingContract.map((channel) => `\`${channel}\``).join('、')}`, '');
+  const rejected = rows.filter((row) => isWindowClass(row) && REJECTED.has(row.clientBehavior)).sort(byChannel);
+  if (rejected.length) push(`窗口类但客户端模式下未注册（${rejected.length}）：${rejected.map((row) => `${code(row.channel)}（${CLIENT_BEHAVIOR_LABELS[row.clientBehavior]}）`).join('、')}`, '');
+
   if (families.length) {
-    push('## 要 Host 做的：按领域排行', '');
-    push('领域取自归属规则的原因（A 规则与 C 规则）；同一领域的通道通常共用一个 Host 服务，各批按领域切。'
-      + '按巡检调用次数排序，次数相同按通道数。“主要模块”是该领域通道最多的三个注册模块。', '');
+    push('### 要 Host 做的：按领域排行', '');
     push('| # | 领域 | 通道数 | 巡检调用到 | 调用次数 | 主要模块 |', '|---:|---|---:|---:|---:|---|');
     families.forEach((family, index) => {
       const top = family.groups.slice(0, 3).map(([group, count]) => `${group} ${count}`).join('、');
@@ -1342,10 +1422,8 @@ export function renderMarkdown(summary, { usageSource, clientSource } = {}) {
     });
     push('');
   }
-
   if (ranking) {
-    push('## 要 Host 做的：实际调用排行', '');
-    push(`来源：${usageSource ?? '调用计数报告'}。范围是 A + C-后台 + C-两段式；这次共调用 ${usedTotals.total} 个通道（${usedTotals.calls} 次）。`, '');
+    push(`### 要 Host 做的：实际调用排行（${hostWork.used} 个通道，${hostWork.calls} 次）`, '');
     push('| # | 通道 | 类型 | 调用次数 | 归属 | 领域／原因 | 模块 |', '|---:|---|---|---:|---|---|---|');
     ranking.forEach((entry, index) => {
       const owner = entry.sub ? SUB_LABELS[`${entry.category}:${entry.sub}`] : entry.category;
@@ -1353,72 +1431,12 @@ export function renderMarkdown(summary, { usageSource, clientSource } = {}) {
     });
     push('');
   }
-
-  const listSection = (title, filter, note) => {
-    const selected = rows.filter(filter).sort((a, b) => b.used - a.used || a.channel.localeCompare(b.channel) || a.kind.localeCompare(b.kind));
-    push(`## ${title}（${selected.length}）`, '');
-    if (note) push(note, '');
-    push('| 通道 | 类型 | 归属 | 原因 | 调用次数 | 注册文件 |', '|---|---|---|---|---:|---|');
-    for (const row of selected) push(`| ${code(row.channel)} | ${row.kind} | ${label(row)} | ${row.reason} | ${row.used} | \`${fileOnly(row.sites[0])}\` |`);
-    push('');
-  };
-  listSection('同步通道 S', (row) => row.category === 'S',
-    'S·本地：界面设置与登录首帧提示，由窗口本地读同一份 profile 文件，客户端模式下照常注册（登录状态本身仍以 Host 为准）。S·镜像：数据归 Host（插件状态），'
-    + '需要“窗口缓存镜像”（Host 经事件流推送、窗口同步回答缓存）或把界面改成异步，单独设计，放进对应的小批（插件那批），不混进 1a。');
-  listSection('回执通道 R', (row) => row.category === 'R',
-    '主进程发请求、界面用本地存储里的数据回执。Host 要这些数据得经窗口往返一次，不是普通的“接一个接口”；先标出来，不排期。');
-  listSection('C 类全量', (row) => row.category === 'C',
-    'C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做的（终端优先级低）。C-两段式：窗口保留处理者做界面动作，数据那一半调 Host，'
-    + '每个需要一个 Host 接口，计入但低频、排在后面。C-窗口本地：路径来自用户在本窗口的选择，客户端模式下照常注册，不计入。'
-    + 'C-专项设计：安全边界，先读 docs/product-rules/input-handoff.md，方案出来前不动。');
-
-  const windowRows = rows.filter(isWindowClass);
-  const behaviorCounts = {};
-  for (const row of windowRows) behaviorCounts[row.clientBehavior] = (behaviorCounts[row.clientBehavior] ?? 0) + 1;
-  push('## 窗口类在客户端模式下的实际行为', '');
-  push(`来源：${clientSource ?? '没有客户端模式快照'}；对照 ${usageSource ?? '没有普通模式快照'}。`);
-  push('两份快照都是报告写入时主进程已注册的处理者；客户端快照里没有、普通模式快照里有，就是该在窗口本地处理却没有注册的通道。');
-  push('客户端快照取在登录页（Host 没有免账号模式），登录后才注册的处理者不在其中。');
-  push('快照之后客户端分支新调用的注册函数从源码读出（`registerMakerIpcsAfterSplash` 的 `if (hostClientMode)` 分支），'
-    + '其通道记为“源码判定”，下次录制客户端快照后以快照为准。', '');
-  push('| 行为 | 通道数 |', '|---|---:|');
-  for (const [key, text] of Object.entries(CLIENT_BEHAVIOR_LABELS)) if (behaviorCounts[key]) push(`| ${text} | ${behaviorCounts[key]} |`);
-  push('');
-  const rejected = windowRows.filter((row) => REJECTED.has(row.clientBehavior)).sort((a, b) => b.used - a.used || a.channel.localeCompare(b.channel) || a.kind.localeCompare(b.kind));
-  if (rejected.length) {
-    push(`### 窗口类但客户端模式下未注册（${rejected.length}，尚未实现）`, '');
-    push('| 通道 | 类型 | 归属 | 客户端模式下 | 调用次数 | 注册文件 |', '|---|---|---|---|---:|---|');
-    for (const row of rejected) {
-      push(`| ${code(row.channel)} | ${row.kind} | ${label(row)}（${row.reason}） | ${CLIENT_BEHAVIOR_LABELS[row.clientBehavior]} | ${row.used} | \`${fileOnly(row.sites[0])}\` |`);
-    }
-    push('');
-  }
-  const unclear = windowRows.filter((row) => !LOCAL.has(row.clientBehavior) && !REJECTED.has(row.clientBehavior));
-  if (unclear.length) {
-    push(`快照无法判断的窗口类通道（${unclear.length}）：${unclear.map((row) => `${code(row.channel)}（${CLIENT_BEHAVIOR_LABELS[row.clientBehavior]}）`).join('、')}`, '');
-  }
-
-  push('## 按注册模块', '');
+  push('### 按注册模块', '');
   push('| 模块 | 已代理 | A | B | W | S | R | C | 合计 |', '|---|---:|---:|---:|---:|---:|---:|---:|---:|');
   for (const group of groups) {
     push(`| ${group.group} | ${group.contract + group.client} | ${group.A} | ${group.B} | ${group.W} | ${group.S} | ${group.R} | ${group.C} | ${group.total} |`);
   }
-  push('');
-
-  push('## 全部通道', '');
-  let currentGroup = '';
-  rows.forEach((row, index) => {
-    if (row.group !== currentGroup) {
-      currentGroup = row.group;
-      push(`### ${currentGroup}`, '', '| 通道 | 类型 | 归属 | 调用次数 | 注册文件 |', '|---|---|---|---:|---|');
-    }
-    const category = row.reason ? `${label(row)}（${row.reason}）` : row.category;
-    const files = [...new Set(row.sites.map(fileOnly))];
-    const more = files.length > 1 ? ` 等 ${files.length} 个文件` : '';
-    push(`| ${code(row.channel)} | ${row.kind} | ${category} | ${row.used} | \`${files[0]}\`${more} |`);
-    if (rows[index + 1]?.group !== currentGroup) push('');
-  });
-  return `${lines.join('\n').trimEnd()}\n`;
+  return `${lines.join('\n')}\n`;
 }
 
 function readReport(explicit, fallbackRel) {
@@ -1462,19 +1480,23 @@ if (isMain) {
   const usage = readReport(option('--usage'), USAGE_REL_PATH);
   const clientUsage = readReport(option('--client-usage'), CLIENT_USAGE_REL_PATH);
   const summary = summarize(inventory, usage.report, clientUsage.report);
-  const markdown = renderMarkdown(summary, { usageSource: usage.source, clientSource: clientUsage.source });
+  const report = renderSummary(summary, { usageSource: usage.source, clientSource: clientUsage.source });
   const jsonPath = option('--json');
   if (jsonPath) fs.writeFileSync(jsonPath, `${JSON.stringify({ ...summary, contract: [...inventory.contract].sort() }, null, 2)}\n`);
   const checkOnly = flag('--check');
-  if (flag('--stdout')) process.stdout.write(markdown);
-  else if (!checkOnly) fs.writeFileSync(path.join(repoRoot, DOC_REL_PATH), markdown);
+  if (flag('--stdout')) process.stdout.write(renderMarkdown(summary));
+  else if (!checkOnly) {
+    fs.writeFileSync(path.join(repoRoot, DOC_REL_PATH), renderMarkdown(summary));
+    process.stdout.write(report);
+  }
   const { totals } = summary;
   console.error(`[host-channel-coverage] ${summary.rows.length} channels: contract=${totals.contract} client=${totals.client} A=${totals.A} B=${totals.B} W=${totals.W} S=${totals.S} R=${totals.R} C=${totals.C} hostWork=${summary.hostWork.total} unresolved=${summary.unresolved.length} (${Date.now() - started}ms)`);
-  if (checkOnly) {
-    const issues = checkCoverageInvariants(summary);
-    if (issues.length) {
-      console.error(`[host-channel-coverage] --check FAILED:\n- ${issues.join('\n- ')}`);
-      process.exitCode = 1;
-    }
+  const issues = checkOnly ? checkCoverageInvariants(summary) : [];
+  const failure = issues.length ? `\n### --check FAILED\n\n- ${issues.join('\n- ')}\n` : '';
+  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report}${failure}`);
+  if (failure) {
+    if (!flag('--stdout')) process.stdout.write(report);
+    console.error(`[host-channel-coverage] --check FAILED:\n- ${issues.join('\n- ')}`);
+    process.exitCode = 1;
   }
 }
