@@ -27,6 +27,7 @@ import { Text } from '@/components/AppText';
 import { Pause, Play } from 'lucide-react-native';
 import { describeAgentAuthError } from '@/device-link/remoteStatus';
 import type { InputProjection } from '@/session/types';
+import { buildQueueRowPresentation } from './inputProjection';
 import type { ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
 import { inputProjectionErrorI18nKey } from '@/session/inputProjectionError';
 import { describeNonRetryableAgentError, localizeAgentError, localizeUnclassifiedAgentError, requiresAgentErrorConfigurationChange } from '@/session/agentErrorI18n';
@@ -108,6 +109,19 @@ export function InlineQueueSection({
     : null;
 
   const blockedQueueHeadClientId = getBlockedQueueHeadClientId(projection);
+  const blockedQueueHead = projection.pendingQueue[0] ?? null;
+  const blockedQueueHeadPresentation = blockedQueueHead
+    ? buildQueueRowPresentation({
+      item: blockedQueueHead,
+      originalIndex: 0,
+      projection,
+      queueLength: projection.pendingQueue.length,
+      busy,
+      readOnlyReason,
+    })
+    : null;
+  const discardBlockedQueueHeadDisabledReason =
+    blockedQueueHeadPresentation?.actions.remove.disabledReason ?? errorDisabledReason;
 
   const usageLimitResumeAt = projection.error && projection.usageLimitWait
     ? formatUsageLimitResumeAt(projection.usageLimitWait.resumeAt, i18n.resolvedLanguage || i18n.language)
@@ -143,10 +157,10 @@ export function InlineQueueSection({
               onPress={projection.errorRetryText ? onRetryError : (onContinueAfterError ?? onRetryError)}
               testID="queue.inline.retryButton"
             /> : null}
-            {blockedQueueHeadClientId && onDiscardBlockedQueueHead ? <ActionPill
+            {blockedQueueHeadClientId && onDiscardBlockedQueueHead ? <ErrorNoticeAction
               busy={busy}
-              disabled={controlsDisabled}
-              disabledReason={errorDisabledReason}
+              disabled={!!discardBlockedQueueHeadDisabledReason}
+              hint={discardBlockedQueueHeadDisabledReason ?? undefined}
               label={t('message.queue.cancelSend')}
               onPress={() => onDiscardBlockedQueueHead(blockedQueueHeadClientId)}
               testID="queue.inline.discardBlockedQueueHeadButton"
