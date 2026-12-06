@@ -145,10 +145,14 @@ it('does not retry the same failed native token event', async () => {
   state.failSyncAlways = true;
   await act(async () => { root.render(createElement(PushNotificationsBridge)); });
   expect(state.syncAttempts).toEqual([undefined, 'initial-token']);
+  // A new token bypasses the echo fence and reaches the failing registration
+  // inside the token listener, which is the path that must keep its marker.
+  await act(async () => { state.listener?.({ type: 'ios', data: 'external-token' }); });
+  expect(state.syncAttempts).toEqual([undefined, 'initial-token', 'external-token']);
   for (let event = 0; event < 3; event++) {
-    await act(async () => { state.listener?.({ type: 'ios', data: 'initial-token' }); });
+    await act(async () => { state.listener?.({ type: 'ios', data: 'external-token' }); });
   }
-  expect(state.syncAttempts).toEqual([undefined, 'initial-token']);
+  expect(state.syncAttempts).toEqual([undefined, 'initial-token', 'external-token']);
   expect(state.uploads).toEqual([]);
 });
 
