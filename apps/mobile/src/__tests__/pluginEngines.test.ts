@@ -1196,6 +1196,39 @@ describe('a task running on a plugin engine', () => {
   });
 });
 
+// #14511 审查 P2：连接代次前进时那次读取仍挂在在途请求上，旧请求失败后必须还有一次补读，
+// 否则目录一直不算落定，新建页停在「读取中」。
+it('queues a trailing read when a join lands on an in-flight controlled read that then fails', async () => {
+  vi.useFakeTimers();
+  setMobileAuthOwner('acct-join-inflight');
+  try {
+    let rejectFirst!: (error: Error) => void;
+    const invoke = vi.fn()
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectFirst = reject; }))
+      .mockImplementationOnce(async () => [
+        { ...desktopView, remoteUse: { supported: true, enabled: true } },
+      ]) as unknown as RemoteInvoke;
+    const active = { force: true, isActive: () => true };
+
+    const first = loadControlledPluginEngines('host-join', 'studio-join', invoke, active);
+    expect(hasSettledControlledPluginEngineCatalogue('host-join', 'studio-join')).toBe(false);
+    // 代次前进：hook 重跑，但只搭上同一条在途请求。
+    const joined = loadControlledPluginEngines('host-join', 'studio-join', invoke, active);
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    rejectFirst(Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' }));
+    await Promise.all([first, joined]);
+    await vi.advanceTimersByTimeAsync(MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
+
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(hasSettledControlledPluginEngineCatalogue('host-join', 'studio-join')).toBe(true);
+    expect(getCachedControlledPluginEngines('host-join', 'studio-join')).toHaveLength(1);
+  } finally {
+    setMobileAuthOwner(null);
+    vi.useRealTimers();
+  }
+});
+
 // #14511: after a failed creation the draft waits for the recovered engine's
 // catalogue. A successful read that no longer lists the engine is proof it is
 // gone, while a failed read must keep the page waiting instead.
