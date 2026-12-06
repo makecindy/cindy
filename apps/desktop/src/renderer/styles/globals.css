@@ -3977,6 +3977,12 @@ html[data-plugin-ui-hidden~='windowControls'] [data-plugin-ui-element='windowCon
     transform: translate(-50%, -50%);
   }
 }
+/* Radix DismissableLayer locks outside pointer input through body.style.pointerEvents.
+   Body-portaled toasts stay visible, but their pointer-events-auto panels must not
+   override that lock (or a toast action would run and dismiss the dialog). */
+body[style*='pointer-events: none'] > [data-toast-container] * {
+  pointer-events: none;
+}
 @layer components {
   .mcp-app-fullscreen [data-exit-fullscreen] {
     /* The button has a 1px border, so a 2px inset leaves 3px on each edge. */
