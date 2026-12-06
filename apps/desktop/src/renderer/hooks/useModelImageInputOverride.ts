@@ -26,7 +26,7 @@ export function useModelImageInputOverride(target: ModelImageInputTarget | null)
   } | null>(null);
 
   const run = useCallback(
-    async (write?: { value: boolean | null }) => {
+    async (write?: { value: boolean | null }, expectedOwner?: ReturnType<typeof getDataOwnerGeneration>) => {
       // A save owns its result and recovery; provider notifications must not supersede it.
       if (
         !write &&
@@ -41,7 +41,8 @@ export function useModelImageInputOverride(target: ModelImageInputTarget | null)
         setState({ ...EMPTY, key, loading: false, error: false });
         return;
       }
-      const owner = getDataOwnerGeneration();
+      const owner = expectedOwner ?? getDataOwnerGeneration();
+      if (!isDataOwnerGenerationCurrent(owner)) return false;
       if (write) pendingWrite.current = { request, owner, refresh: false };
       const stamp = { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
       const current = () => request === generation.current && isDataOwnerGenerationCurrent(owner);
@@ -70,6 +71,7 @@ export function useModelImageInputOverride(target: ModelImageInputTarget | null)
           view = await read();
         }
         if (current()) setState({ ...view, key, loading: false, error: false });
+        if (write) return current();
       } catch (error) {
         log.warn('model image input request failed', error);
         // A failed runtime refresh is rolled back by main. Read the committed
@@ -84,6 +86,7 @@ export function useModelImageInputOverride(target: ModelImageInputTarget | null)
           }
         }
         if (current()) setState((prev) => ({ ...prev, loading: false, error: true }));
+        if (write) return false;
       } finally {
         if (pendingWrite.current?.request === request) pendingWrite.current = null;
       }
@@ -117,6 +120,6 @@ export function useModelImageInputOverride(target: ModelImageInputTarget | null)
     };
   }, [run, stableTarget, key]);
 
-  const setValue = useCallback((value: boolean | null) => run({ value }), [run]);
+  const setValue = useCallback((value: boolean | null, owner?: ReturnType<typeof getDataOwnerGeneration>) => run({ value }, owner).then(result => result === true), [run]);
   return { ...(state.key === key ? state : { ...EMPTY, loading: true, error: false }), setValue };
 }

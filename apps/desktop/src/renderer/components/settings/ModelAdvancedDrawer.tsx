@@ -29,6 +29,7 @@ import { useTranslation } from 'react-i18next';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { cn } from '@/lib/utils';
 import { providerViewToCustomProviderConfig, updateCustomProvider } from '@/lib/customProviders';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem } from '@/components/ui/dropdown-menu';
 import { MODEL_HARNESS_COLOR } from '@/lib/modelHarnessPresentation';
 import { ModelCompatibilityNotice } from '@/components/new-chat/ModelCompatibilityNotice';
@@ -67,6 +68,7 @@ import {
   EFFORT_VALUES,
   isAgentSelectableModel,
   isOrganizationManagedProvider,
+  runtimeCustomProviderId,
   modelProtocolComparison,
   pickRecommendedAgent,
 } from '@cindy/model-providers';
@@ -241,8 +243,11 @@ export function ModelAdvancedDrawer({
    * 不占用锁）。锁在请求期间保持，成功后把本次写回的 config 记成下一次的基线，
    * 这样快照还没回来时的连续修改会叠加而不是互相覆盖。
    */
-  const saveProviderConfig = async (mutate: (config: ReturnType<typeof providerViewToCustomProviderConfig>) => boolean) => {
-    if (drawerSavingRef.current) return;
+  const saveProviderConfig = async (
+    mutate: (config: ReturnType<typeof providerViewToCustomProviderConfig>) => boolean,
+    ownerAtStart = getDataOwnerGeneration(),
+  ) => {
+    if (drawerSavingRef.current || !isDataOwnerGenerationCurrent(ownerAtStart)) return false;
     const pending = pendingConfigRef.current;
     const baseline = pending && pending.base === provider ? pending.config : providerViewToCustomProviderConfig(provider);
     /**
@@ -256,12 +261,14 @@ export function ModelAdvancedDrawer({
     setDrawerSaving(true);
     try {
       const result = await updateCustomProvider(config, {}, { source: 'manual-settings' });
+      if (!isDataOwnerGenerationCurrent(ownerAtStart)) return false;
       // 失败时不动 pendingConfigRef：这次改动随副本一起丢弃。
       if (!result.ok) { toast.error(t('settings.providers.custom.toast.saveFailed')); return false; }
       // Main invalidates route-bound metadata before persisting. Use that committed
       // snapshot as the next baseline so a quick second edit cannot resurrect stale quotes.
       const snapshot = await window.electronAPI.maker.listProviders();
-      const persisted = snapshot.providers.find((item) => item.id === config.id);
+      if (!isDataOwnerGenerationCurrent(ownerAtStart)) return false;
+      const persisted = snapshot.providers.find((item) => item.id === runtimeCustomProviderId(config.id));
       if (persisted) {
         pendingConfigRef.current = {
           base: provider,
@@ -472,6 +479,7 @@ export function ModelAdvancedDrawer({
    */
   const setImageInput = async (value: string) => {
     if (drawerSavingRef.current || !['supported', 'unsupported', 'undeclared'].includes(value)) return;
+    const ownerAtStart = getDataOwnerGeneration();
     const baseline = pendingConfigRef.current?.base === provider
       ? pendingConfigRef.current.config
       : providerViewToCustomProviderConfig(provider);
@@ -486,9 +494,16 @@ export function ModelAdvancedDrawer({
       for (const runtime of Object.values(config.runtimes)) {
         const model = runtime?.models.find((item) => item.id === primaryModel.id);
         if (!model) continue;
-        if (value === 'supported') model.supportsImageInput = true;
-        else if (value === 'unsupported') model.supportsImageInput = false;
-        else delete model.supportsImageInput;
+        const inputModalities = model.modalities?.input ?? [];
+        if (value === 'supported') {
+          model.supportsImageInput = true;
+          model.modalities = { ...model.modalities, input: [...new Set([...inputModalities, 'image'])] };
+        } else if (value === 'unsupported') {
+          model.supportsImageInput = false;
+          model.modalities = { ...model.modalities, input: inputModalities.filter((modality) => modality !== 'image') };
+        } else {
+          delete model.supportsImageInput;
+        }
         touched = true;
       }
       if (value === 'undeclared') {
@@ -505,8 +520,18 @@ export function ModelAdvancedDrawer({
         }
       }
       return touched;
-    });
-    if (saved) await imageInputOverride.setValue(value === 'undeclared' ? null : value === 'supported');
+    }, ownerAtStart);
+    if (!saved) return;
+    const overrideSaved = await imageInputOverride.setValue(value === 'undeclared' ? null : value === 'supported', ownerAtStart);
+    if (!overrideSaved && isDataOwnerGenerationCurrent(ownerAtStart)) {
+      // The runtime override is authoritative; if its second-stage write failed,
+      // restore the declaration so UI and effective catalogue cannot disagree.
+      const rollback = await updateCustomProvider(baseline, {}, { source: 'manual-settings' });
+      if (rollback.ok && isDataOwnerGenerationCurrent(ownerAtStart)) {
+        pendingConfigRef.current = { base: provider, config: structuredClone(baseline) };
+      }
+      toast.error(t('settings.providers.custom.toast.saveFailed'));
+    }
   };
   const vision = imageModel?.modalities
     ? imageModel.modalities.input.includes('image') ? 'vision' : 'no-vision'
