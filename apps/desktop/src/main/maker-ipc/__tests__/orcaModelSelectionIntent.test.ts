@@ -275,7 +275,6 @@ describe('complete selection commit boundaries', () => {
       write: async (_id, next) => { baseline = next ? JSON.stringify(next) : null; return true; },
       apply: restoreBaseline,
     });
-    let consumed: PendingAgentSwitchIntent | undefined;
     let liveProfile: ScheduledModelSelection = {
       agentKind: 'pi', model: 'scheduled-model', providerId: 'scheduled-provider', effort: null, fastMode: false,
     };
