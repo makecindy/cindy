@@ -546,10 +546,15 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
         // The desktop's codexRecoveryRequiredErrorState.
         if (recovery) return { authenticated: false, errorReason: recovery.reason, credentialScope: recovery.credentialScope };
         if (opts?.credentialMode === 'oauth-bearer') {
+          // As the desktop's oauth-bearer readState: the local file's own reason — even when the
+          // file is readable but the credential cannot dispatch — then the disconnect reason and
+          // the shared-link reason, and only a credential that is actually absent counts as
+          // "never logged in" (a present one that cannot dispatch is unbound/disconnected).
           const local = native ?? await readCodexLocalAuthState(codexHome);
-          const localReason = local.authenticated ? undefined
-            : local.errorReason ?? readHostCodexDisconnectReason(codexHome, systemAuthPath);
-          return { authenticated: false, errorReason: localReason ?? sharedLinkReason ?? 'no_oauth' };
+          const localReason = local.errorReason
+            ?? (local.authenticated ? undefined : readHostCodexDisconnectReason(codexHome, systemAuthPath));
+          return { authenticated: false, errorReason: localReason ?? sharedLinkReason
+            ?? (local.authenticated ? 'oauth_not_bound' : 'no_oauth') };
         }
         return { authenticated: false, errorReason: native?.errorReason ?? sharedLinkReason ?? 'oauth_not_bound' };
       }

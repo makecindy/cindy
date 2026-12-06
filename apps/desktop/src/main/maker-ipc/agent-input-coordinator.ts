@@ -5023,6 +5023,13 @@ export class AgentInputCoordinator {
       // Each replay copy is its own delivery of the same control retry: a revoked retry sends none of them.
       if (opts?.beforeDelivery) for (const replayItem of [item, ...replayFollowers]) bindTaskActionInput(sessionId, replayItem, opts.beforeDelivery);
       if ((usageWait || networkWait) && state.queuePausedByRestore) this.restorePauseBypassItems.add(item);
+      // A retry of a failed turn follows the route the task has now: the user may have picked
+      // another source after the failure, and replaying the captured one would keep failing on
+      // the source they left (2026-11-25). Followers replay with the batch head they arrived with.
+      if (state.queuedRoute) {
+        rebaseQueuedItemRoute(item, state.queuedRoute);
+        for (const follower of replayFollowers) rebaseQueuedItemRoute(follower, state.queuedRoute);
+      }
       state.pendingQueue.unshift(item, ...replayFollowers);
       for (const queued of [item, ...replayFollowers].reverse()) this.prependPendingCompactWaitClientId(state, queued.clientId);
       // 「用户显式重试」信号 —— **只在 active-turn recovery 上发**。这一支重试的是
