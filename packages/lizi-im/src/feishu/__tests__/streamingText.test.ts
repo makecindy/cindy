@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   sendText: vi.fn(),
   uploadImage: vi.fn(),
   claimPatchableOpener: vi.fn((): string | null => null),
+  advanceRoundAnchor: vi.fn(),
   resolveMediaUrl: vi.fn((): string | null => null),
 }));
 
@@ -339,6 +340,78 @@ describe('feishu streaming text', () => {
       expect(mocks.sendCardRaw).toHaveBeenCalledTimes(1);
       expect(mocks.recallMessage).not.toHaveBeenCalled();
     } finally { vi.useRealTimers(); }
+  });
+
+  // Rule: with result-only replies a direct message shows nothing while the turn works and
+  // the answer arrives as one new message, because Feishu notifies new messages but not edits.
+  it('sends a result-only direct-message answer as one new message and no progress card', async () => {
+    vi.useFakeTimers();
+    try {
+      const handle = await start('ou_owner', undefined, undefined, { resultOnly: true });
+      expect(mocks.sendCardRaw).not.toHaveBeenCalled();
+      handle.append('draft');
+      await vi.advanceTimersByTimeAsync(1500);
+      handle.replace('still working');
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(mocks.sendCardRaw).not.toHaveBeenCalled();
+      expect(mocks.patchCardRaw).not.toHaveBeenCalled();
+      await handle.finalize('answer', { process: { title: '过程记录 · 1 项 · 3s', lines: ['✓ 查数据'] } });
+      expect(mocks.sendCardRaw).toHaveBeenCalledTimes(1);
+      expect(mocks.sendCardRaw.mock.calls[0][0]).toBe('ou_owner');
+      expect(cardMarkdown(mocks.sendCardRaw.mock.calls[0][1])).toContain('answer');
+      expect(mocks.patchCardRaw).not.toHaveBeenCalled();
+      expect(mocks.recallMessage).not.toHaveBeenCalled();
+      expect(handle.messageId).toBe('om_stream');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('sends nothing for an empty result-only final', async () => {
+    const handle = await start('ou_owner', undefined, undefined, { resultOnly: true });
+    await handle.finalize(' \n ');
+    expect(mocks.sendCardRaw).not.toHaveBeenCalled();
+    expect(mocks.recallMessage).not.toHaveBeenCalled();
+    expect(mocks.sendText).not.toHaveBeenCalled();
+  });
+
+  it('claims the round anchor up front and replies once in a result-only group turn', async () => {
+    const handle = await start('g/oc_chat', 'working', undefined, { resultOnly: true });
+    expect(mocks.advanceRoundAnchor).toHaveBeenCalledExactlyOnceWith('g/oc_chat');
+    expect(mocks.sendCardRaw).not.toHaveBeenCalled();
+    await handle.finalize('answer');
+    expect(mocks.sendCardRaw).toHaveBeenCalledTimes(1);
+    expect(mocks.sendCardRaw.mock.calls[0][0]).toBe('g/oc_chat');
+    expect(mocks.sendCardRaw.mock.calls[0][2]).toMatchObject({ advanceRound: false });
+    expect(mocks.patchCardRaw).not.toHaveBeenCalled();
+  });
+
+  it('answers a result-only topic as a new message and wraps up its opener card', async () => {
+    mocks.claimPatchableOpener.mockReturnValueOnce('om_opener');
+    const handle = await start('g/oc_chat/omt_topic', 'working', undefined, { resultOnly: true });
+    handle.append('draft');
+    await handle.finalize('answer');
+    expect(mocks.sendCardRaw).toHaveBeenCalledTimes(1);
+    expect(cardMarkdown(mocks.sendCardRaw.mock.calls[0][1])).toContain('answer');
+    expect(mocks.patchCardRaw).toHaveBeenCalledExactlyOnceWith('om_opener', expect.anything());
+    expect(markdownContent(mocks.patchCardRaw.mock.calls[0][1])).toBe(messages.streaming.answerBelow);
+    expect(mocks.recallMessage).not.toHaveBeenCalled();
+    expect(handle.messageId).toBe('om_stream');
+  });
+
+  it('puts a result-only answer on the opener card when the new message cannot be sent', async () => {
+    mocks.claimPatchableOpener.mockReturnValueOnce('om_opener');
+    mocks.sendCardRaw.mockReset().mockRejectedValue(new Error('send failed'));
+    const handle = await start('g/oc_chat/omt_topic', 'working', undefined, { resultOnly: true });
+    await handle.finalize('answer');
+    expect(mocks.patchCardRaw).toHaveBeenCalledExactlyOnceWith('om_opener', expect.anything());
+    expect(markdownContent(mocks.patchCardRaw.mock.calls[0][1])).toBe('answer');
+  });
+
+  it('still recalls an empty result-only opener', async () => {
+    mocks.claimPatchableOpener.mockReturnValueOnce('om_opener');
+    const handle = await start('g/oc_chat/omt_topic', 'working', undefined, { resultOnly: true });
+    await handle.finalize('');
+    expect(mocks.recallMessage).toHaveBeenCalledExactlyOnceWith('om_opener');
+    expect(mocks.sendCardRaw).not.toHaveBeenCalled();
   });
 
   it('updates a claimed opener without recalling it or resetting its reply anchor', async () => {

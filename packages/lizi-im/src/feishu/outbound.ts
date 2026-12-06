@@ -711,6 +711,26 @@ function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; thre
 }
 
 /**
+ * 不出站地领取本回合锚点(与流式建卡时 advanceRound 的领取规则相同)。「只发结果」的轮次
+ * 开场不建卡, 由它在开场领取, 使本轮之后的出站(终稿、中途文件)仍挂在本轮触发消息上。
+ */
+export function advanceRoundAnchor(userId: string): void {
+  if (!decodeLaneUserId(userId)) return;
+  const state = S().laneAnchors.get(userId) ?? {
+    queue: [],
+    held: null,
+    quotedHeld: false,
+    inThreadReply: false,
+  };
+  S().laneAnchors.set(userId, state);
+  if (state.queue.length === 0) return;
+  state.held = state.queue.shift() ?? null;
+  delete state.heldOpenerTrigger;
+  state.quotedHeld = false;
+  state.inThreadReply = false;
+}
+
+/**
  * 飞书 230072: 聚合消息(合并转发根)和不能开话题的单聊拒绝 reply_in_thread。
  * 业务码可能在 2xx 响应体里(SDK 不抛), 也可能在抛出的 HTTP 错误上。
  */

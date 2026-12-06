@@ -70,6 +70,11 @@ export interface FeishuIMOptions {
   shouldAnnounceLifecycle?: () => boolean;
   /** Remove credentials and platform text from REST SDK failures before they escape. */
   redactRestErrors?: boolean;
+  /**
+   * 回复是否只发结果(每轮现读, 私聊 / 群 / 话题都适用): true = 干活过程不出站, 答案作为新消息
+   * 发出, 飞书会提醒。缺省 = 过程卡原地更新成答案。
+   */
+  resultOnlyReplies?: () => boolean;
 }
 
 export class FeishuIM extends BaseIM implements ChannelIM {
@@ -100,9 +105,11 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   private retryFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private retryFlushAttempt = 0;
   private disposed = false;
+  private readonly resultOnlyReplies: () => boolean;
 
   constructor(host: IMHost, options: FeishuIMOptions = {}) {
     super('feishu', host);
+    this.resultOnlyReplies = options.resultOnlyReplies ?? (() => false);
     this.scope = createFeishuScope({
       host,
       log: this.log,
@@ -544,7 +551,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     initial?: string,
     opts?: { threadTs?: string },
   ): Promise<StreamingTextHandle> {
-    return streamingText.start(userId, initial, opts);
+    return streamingText.start(userId, initial, opts, { resultOnly: this.resultOnlyReplies() });
   }
 
   /**

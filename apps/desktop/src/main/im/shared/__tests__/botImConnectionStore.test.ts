@@ -28,6 +28,7 @@ import {
   removeBotImConnectionRecord,
   secretKeyPrefixFor,
   setBotImConnectionDiscordChannelAccess,
+  setBotImConnectionFeishuResultOnly,
   setBotImConnectionGroupActivation,
   updateBotImConnectionRecord,
 } from '../botImConnectionStore';
@@ -177,6 +178,31 @@ describe('bot im connection store', () => {
     });
     expect(await setBotImConnectionDiscordChannelAccess('444444444444', { channels: [{ guildId, channelId }] })).toBeNull();
     expect(await setBotImConnectionDiscordChannelAccess('nope', { channels: [] })).toBeNull();
+  });
+
+  // 「只发结果」只属于飞书 / Lark 连接，关闭后从记录里消失，旧文件里的非法值读成关闭。
+  it('stores result-only replies on Feishu connections only', async () => {
+    await addBotImConnectionRecord({ botId: 'bot-a', channel: 'feishu' }, { id: () => 'f1f1f1f1f1f1' });
+    await addBotImConnectionRecord({ botId: 'bot-a', channel: 'telegram' }, { id: () => 'b1b1b1b1b1b1' });
+    expect(readBotImConnection('f1f1f1f1f1f1')?.feishuResultOnly).toBeUndefined();
+
+    expect((await setBotImConnectionFeishuResultOnly('f1f1f1f1f1f1', true))?.feishuResultOnly).toBe(true);
+    expect(readBotImConnection('f1f1f1f1f1f1')?.feishuResultOnly).toBe(true);
+    expect(fs.readFileSync(file(), 'utf8')).toContain('"feishuResultOnly": true');
+
+    await setBotImConnectionFeishuResultOnly('f1f1f1f1f1f1', false);
+    expect(readBotImConnection('f1f1f1f1f1f1')).not.toHaveProperty('feishuResultOnly');
+    expect(fs.readFileSync(file(), 'utf8')).not.toContain('feishuResultOnly');
+
+    expect(await setBotImConnectionFeishuResultOnly('b1b1b1b1b1b1', true)).toBeNull();
+    expect(await setBotImConnectionFeishuResultOnly('nope', true)).toBeNull();
+
+    const raw = JSON.parse(fs.readFileSync(file(), 'utf8'));
+    raw.connections['f1f1f1f1f1f1'].feishuResultOnly = 'yes';
+    raw.connections['b1b1b1b1b1b1'].feishuResultOnly = true;
+    fs.writeFileSync(file(), JSON.stringify(raw));
+    expect(readBotImConnection('f1f1f1f1f1f1')).not.toHaveProperty('feishuResultOnly');
+    expect(readBotImConnection('b1b1b1b1b1b1')).not.toHaveProperty('feishuResultOnly');
   });
 
   // 用户明确要求只归档列表、不归档 session。既有存储测试没有行级显示偏好。

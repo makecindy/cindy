@@ -396,6 +396,28 @@ describe('feishu outbound lane routing', () => {
     );
   });
 
+  // 「只发结果」开场不建卡: 回合锚点仍须在开场领取, 每轮答案挂在自己那条触发消息上,
+  // 即使下一条消息在本轮干活期间已经排进队列。
+  it('result-only group rounds reply to their own trigger messages', async () => {
+    outbound.pushReplyAnchor('g/oc_g', 'om_q1');
+    const first = await start('g/oc_g', 'working', undefined, { resultOnly: true });
+    outbound.pushReplyAnchor('g/oc_g', 'om_q2');
+    expect(larkMocks.reply).not.toHaveBeenCalled();
+    expect(larkMocks.create).not.toHaveBeenCalled();
+    await first.finalize('first answer');
+    expect(larkMocks.reply).toHaveBeenLastCalledWith(
+      expect.objectContaining({ path: { message_id: 'om_q1' } }),
+    );
+
+    const second = await start('g/oc_g', 'working', undefined, { resultOnly: true });
+    await second.finalize('second answer');
+    expect(larkMocks.reply).toHaveBeenLastCalledWith(
+      expect.objectContaining({ path: { message_id: 'om_q2' } }),
+    );
+    expect(larkMocks.reply).toHaveBeenCalledTimes(2);
+    expect(larkMocks.patch).not.toHaveBeenCalled();
+  });
+
   it('delivers permission cards to the owner DM with the note prefixed', async () => {
     outbound.pushReplyAnchor('g/oc_g', 'om_t');
     await outbound.sendInteractive(

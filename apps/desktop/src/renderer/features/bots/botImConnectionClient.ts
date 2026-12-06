@@ -107,6 +107,20 @@ export function setBotImConnectionGroupActivation(
   return api.setGroupActivation({ id, chatId, mode });
 }
 
+/** 没有这个接口（旧 preload、远程设置）时开关不显示。 */
+export function botImConnectionFeishuResultOnlySupported(api: BotImConnectionApi | null): boolean {
+  return !!api && typeof api.setFeishuResultOnly === 'function';
+}
+
+export function setBotImConnectionFeishuResultOnly(
+  api: BotImConnectionApi | null,
+  id: string,
+  enabled: boolean,
+): Promise<BotImConnectionListPayload> {
+  if (!api?.setFeishuResultOnly) return Promise.reject(new Error('botImConnection IPC unavailable'));
+  return api.setFeishuResultOnly({ id, enabled });
+}
+
 /** 旧 preload / 旧电脑没有 Discord 频道白名单接口时整个小节不显示。 */
 export function botImConnectionDiscordChannelsSupported(api: BotImConnectionApi | null = botImConnectionApi()): boolean {
   return !!api && typeof api.listDiscordChannels === 'function' && typeof api.setDiscordChannelAccess === 'function';

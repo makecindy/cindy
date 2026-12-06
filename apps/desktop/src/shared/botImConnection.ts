@@ -123,6 +123,11 @@ export interface BotImConnectionRecord {
    * 共享记忆。与 设置 → IM 机器人 里那份个人 bot 的白名单互不相干。
    */
   discordChannelAccess?: BotImDiscordChannelAccess;
+  /**
+   * 只发结果(飞书 / Lark 连接, 私聊 / 群 / 话题都适用): true = 干活过程只在 Cindy 里看, 答案作为
+   * 一条新消息发到飞书, 飞书会提醒。缺省 = 过程卡原地更新成答案(飞书对原地更新不提醒)。
+   */
+  feishuResultOnly?: true;
   /** List-only archive cutoffs. Never changes the referenced session or its routing. */
   archivedTaskRows?: Record<string, number>;
   /** Optional anchors for the same archived rows; older clients retain numeric cutoffs. */

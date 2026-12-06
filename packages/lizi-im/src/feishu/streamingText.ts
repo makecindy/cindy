@@ -37,6 +37,7 @@ import {
   sendFile,
   sendText,
   claimPatchableOpener,
+  advanceRoundAnchor,
   recallMessage,
   getAccountEpoch,
   rearmAnchorToTrigger,
@@ -220,6 +221,11 @@ export interface FeishuStreamingDeps {
   footerNote?: string;
   /** 把内部的异步入口绑到创建时的连接作用域(个人 bot 的事件可能来自别的作用域)。 */
   bind?<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R;
+  /**
+   * 只发结果: 中间帧不出站, 终稿作为一条新消息发出(飞书对新消息会提醒, 对原地更新不提醒)。
+   * 已有的开场白卡(群 @ 开话题时)由 putFinalHead 改成一句指向答案的收尾。
+   */
+  resultOnly?: boolean;
 }
 
 /** 官方 bot 用的轮次载体: 与 StreamingTextHandle 同一个实现, 只暴露它需要的三件事。 */
@@ -349,6 +355,7 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
       }
     }
     if (this.finalized || !this.deps.isCurrent() || this.buffer === this.flushed) return;
+    if (this.deps.resultOnly) return;
     // Friendlier placeholder when buffer is xdt-only (model sent images/files
     // but no narration yet) — `classifyXdtOnly` returns the kind so we can
     // show a hint instead of stripped placeholders.
@@ -566,6 +573,7 @@ function personalDeps(
   openId: string,
   opts: { threadTs?: string } | undefined,
   claimedOpener: boolean,
+  resultOnly = false,
 ): FeishuStreamingDeps {
   const accountEpoch = getAccountEpoch();
   const scope = getScope();
@@ -577,6 +585,26 @@ function personalDeps(
     createCard: async (card) => (await sendCardRaw(openId, card, opts)).messageId,
     updateCard: (messageId, card) => patchCardRaw(messageId, card),
     async putFinalHead(messageId, card) {
+      if (resultOnly) {
+        // 答案作为新消息发出才会提醒; 开场白卡留作话题根, 改成一句收尾。
+        let sentId: string;
+        try {
+          sentId = (await sendCardRaw(openId, card, stay)).messageId;
+        } catch (err) {
+          if (messageId === null || !isCurrent()) throw err;
+          const msg = err instanceof Error ? err.message : String(err);
+          log.warn(`[feishu/streamingText] result-only send failed, answering on the opener: ${msg}`);
+          await patchCardRaw(messageId, card);
+          return messageId;
+        }
+        if (messageId !== null && isCurrent()) {
+          await patchCardRaw(messageId, buildMarkdownCardV2(transportMessages.streaming.answerBelow)).catch((err: unknown) => {
+            const msg = err instanceof Error ? err.message : String(err);
+            log.warn(`[feishu/streamingText] result-only opener wrap-up failed: ${msg}`);
+          });
+        }
+        return sentId;
+      }
       if (messageId !== null) {
         try {
           await patchCardRaw(messageId, card);
@@ -621,11 +649,19 @@ export async function start(
   openId: string,
   initial: string = transportMessages.streaming.randomThinking(),
   opts?: { threadTs?: string },
+  delivery?: { resultOnly?: boolean },
 ): Promise<StreamingTextHandle> {
   // Preserve explicit opener callers; ordinary inbound messages never create topics.
   const claimed = opts?.threadTs ? null : claimPatchableOpener(openId);
+  const resultOnly = delivery?.resultOnly === true;
   if (claimed) {
-    return new FeishuStreamingTextHandle(personalDeps(openId, opts, true), claimed, initial);
+    const openerDeps = personalDeps(openId, opts, true, resultOnly);
+    return new FeishuStreamingTextHandle(resultOnly ? { ...openerDeps, resultOnly } : openerDeps, claimed, initial);
+  }
+  if (resultOnly) {
+    // 开场不建卡, 但本回合的回复锚点照常在开场领取(群 / 话题的终稿仍挂在本轮触发消息上)。
+    advanceRoundAnchor(openId);
+    return new FeishuStreamingTextHandle({ ...personalDeps(openId, opts, false, true), resultOnly }, null, '');
   }
   const deps = personalDeps(openId, opts, false);
   const { messageId } = await sendCardRaw(openId, buildMarkdownCardV2(initial), opts);
