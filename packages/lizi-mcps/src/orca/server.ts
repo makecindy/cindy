@@ -105,6 +105,7 @@ export interface OrcaMcpDeps {
   createWorker: (params: {
     leadSessionId: string;
     role: string;
+    botId?: string;
     agent?: ControlWorkerEngine;
     model?: string;
     providerId?: string;

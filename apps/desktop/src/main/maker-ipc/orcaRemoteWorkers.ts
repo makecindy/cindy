@@ -57,6 +57,11 @@ import {
 } from './orcaRemoteWorkerRuntime.js';
 import type { OrcaTeamService, OrcaTeamServiceDeps } from './orcaTeamService.js';
 import { runAcceptedRollback } from './acceptedCallbackRunner.js';
+import {
+  readRemoteWorkerCompanion,
+  removeRemoteWorkerCompanion,
+  saveRemoteWorkerCompanion,
+} from './orcaRemoteCompanionStore.js';
 
 const CAPS_PROBE_TIMEOUT_MS = 5_000;
 const RELEASE_RETRY_MS = 5 * 60_000;
@@ -263,6 +268,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         supported: caps !== false,
         ...(caps && caps.agentDevice === true ? { supportsAgentDevice: true } : {}),
         ...(caps && caps.modelGroup === true ? { supportsModelGroup: true } : {}),
+        ...(caps && caps.companionWorker === true ? { supportsCompanionWorker: true } : {}),
       }];
     }).sort((a, b) => Number(b.supported) - Number(a.supported) || a.name.localeCompare(b.name));
     return { devices, authoritative: directory.stale !== true && directory.partial !== true };
@@ -399,11 +405,22 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     workerStatusProjection(proxySessionId: string, deviceId: string) {
       const workingDir = runtime.workingDir(proxySessionId);
       const modelIdentity = runtime.modelIdentity(proxySessionId);
+      const companion = readRemoteWorkerCompanion(proxySessionId, deviceId);
       return {
         deviceName: nameOf(deviceId),
         reachable: runtime.isReachable(proxySessionId),
         ...(workingDir ? { workingDir } : {}),
         ...(modelIdentity ? { modelIdentity } : {}),
+        ...(companion
+          ? {
+              bot: {
+                id: companion.id,
+                name: companion.name,
+                avatar: companion.avatar ?? '',
+                avatarColor: companion.avatarColor ?? '',
+              },
+            }
+          : {}),
       };
     },
 
@@ -473,6 +490,13 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
           message: 'The execution computer does not support Worker model groups' };
       }
+      if (input.botId && supported.companionWorker !== true) {
+        return {
+          ok: false,
+          errorCode: 'UNSUPPORTED_CAPABILITY',
+          message: `${name} 的 Cindy 版本过旧，需要更新后才能拉取这台电脑上的伙伴参与协同。`,
+        };
+      }
       const remoteSessionId = createId();
       let opened: DeviceOpenResult | undefined;
       let uncertainOpen = false;
@@ -485,6 +509,8 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
           {
             sessionId: remoteSessionId,
             agentKind: input.agent,
+            ...(input.botId ? { botId: input.botId } : {}),
+            ...(input.botId && input.useCompanionModelDefaults ? { useCompanionModelDefaults: true } : {}),
             ...(input.model ? { model: input.model } : {}),
             ...(input.modelGroup ? { modelGroup: input.modelGroup } : {}),
             ...(input.providerId ? { providerId: input.providerId } : {}),
@@ -544,6 +570,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
           };
         }
         if (
+          code === 'NOT_FOUND' ||
           code === 'INVALID_PARAMS' ||
           code === 'WORKDIR_NOT_FOUND' ||
           code === 'NOT_A_DIRECTORY' ||
@@ -554,7 +581,9 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
             errorCode:
               code !== null && REMOTE_DIR_ERRORS.has(code)
                 ? (code as Extract<OrcaWorkerCreationErrorCode, `REMOTE_WORKDIR_${string}`>)
-                : 'INVALID_PARAMS',
+                : code === 'NOT_FOUND'
+                  ? 'NOT_FOUND'
+                  : 'INVALID_PARAMS',
             message: `${name} 拒绝了创建请求：${err instanceof Error ? err.message : String(err)}`,
           };
         }
@@ -617,6 +646,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         workingDir: opened.workingDir,
         ...(opened.agentDeviceId !== undefined ? { agentDeviceId: opened.agentDeviceId } : {}),
         ...(opened.providerId !== undefined ? { providerId: opened.providerId } : {}),
+        ...(opened.companion ? { companion: opened.companion } : {}),
       };
     },
 
@@ -632,8 +662,14 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         assertOwner(owner);
         await addRemoteWorker(input);
         assertOwner(owner);
+        if (input.companion) {
+          saveRemoteWorkerCompanion(input.proxySessionId, {
+            ...input.companion,
+            deviceId: input.deviceId,
+          });
+        }
         opening.delete(input.remoteSessionId);
-        const { workingDir, proxySession: _proxySession, label: _label, role: _role, ...ref } = input;
+        const { workingDir, proxySession: _proxySession, label: _label, role: _role, companion: _companion, ...ref } = input;
         runtime.track({ ...ref, lastBridgedMessageId: null }, { workingDir });
         deps.broadcastOrcaWorkerChanged(input.leadSessionId);
         creationOwners.delete(input.proxySessionId);
@@ -654,6 +690,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       await withOpenLock(input.remoteSessionId, async () => {
         assertOwner(owner);
         opening.delete(input.remoteSessionId);
+        removeRemoteWorkerCompanion(input.proxySessionId);
         const row = await getRemoteWorkerByProxySession(input.proxySessionId);
         assertOwner(owner);
         if (row && row.deviceId === input.deviceId && row.remoteSessionId === input.remoteSessionId) {

@@ -489,8 +489,9 @@ export const botSessionLinks = sqliteTable(
     /** ProfileVersion pinned when this Session became canonical/delegation-linked. */
     profileVersion: integer('profile_version').notNull().default(1),
     // TS-only enum (SQLite `text`, no CHECK): `channel` = 伙伴接管的个人 IM 群 / 话题专线；
-    // `thread` = 本人私聊里的话题（route_key = dm-thread:<根消息 Session>:<根消息 clientId>）。
-    role: text('role', { enum: ['canonical', 'history', 'delegation', 'group', 'channel', 'thread', 'routine'] }).notNull(),
+    // `thread` = 本人私聊里的话题（route_key = dm-thread:<根消息 Session>:<根消息 clientId>）；
+    // `collab` = 伙伴在 Orca 协同模式中以 Lead / Worker 身份上岗的会话。
+    role: text('role', { enum: ['canonical', 'history', 'delegation', 'group', 'channel', 'thread', 'routine', 'collab'] }).notNull(),
     routeKey: text('route_key'),
     createdAt: integer('created_at').notNull(),
     archivedAt: integer('archived_at'),

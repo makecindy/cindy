@@ -265,14 +265,13 @@ describe('model catalog failure recovery', () => {
     expect(values.a.providers[0].id).toBe('current');
   });
 
-  it.each(['evict', 'clearAll'] as const)('continues recovery after %s and an identical immediate failure', async (operation) => {
+  it('continues recovery after evict and an identical immediate failure', async () => {
     const read = state.makers.get('a')!.listProviders;
     read.mockRejectedValue(new Error('[DEVICE_UNRESPONSIVE] probe pending'));
     await render();
     await advance(400);
     await act(async () => {
-      if (operation === 'evict') evictDeviceProviders('a');
-      else clearAllDeviceProviders();
+      evictDeviceProviders('a');
     });
     expect(read).toHaveBeenCalledTimes(2);
     expect(values.a.ready).toBe(false);
@@ -282,6 +281,28 @@ describe('model catalog failure recovery', () => {
     expect(values.a.ready).toBe(true);
     await advance(60_000);
     expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it('clears providers on clearAll without triggering an extra RPC on the previous account maker', async () => {
+    const read = state.makers.get('a')!.listProviders;
+    read.mockResolvedValue(catalog('old-account'));
+    await render();
+    expect(values.a.ready).toBe(true);
+    expect(values.a.providers[0].id).toBe('old-account');
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      clearAllDeviceProviders();
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(values.a.ready).toBe(false);
+    expect(values.a.providers).toEqual([]);
+    expect(values.a.error).toBeNull();
+    read.mockResolvedValue(catalog('new-account'));
+    state.context.connectionEpoch += 1;
+    await render();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(values.a.ready).toBe(true);
+    expect(values.a.providers[0].id).toBe('new-account');
   });
 
   it('keeps a second controller link and pending request intact when the first controller goes silent', async () => {
