@@ -121,7 +121,7 @@ describe('durable subscription Fast constraints', () => {
     const before = store.outgoing().group;
     const content = fs.readFileSync(config.filePath(), 'utf8');
     const readFile = vi.spyOn(fs, 'readFileSync');
-    const writeFile = vi.spyOn(fs, 'writeFileSync');
+    const rename = vi.spyOn(fs, 'renameSync');
     try {
       expect(await store.prepare('group', true, ['two', 'one', 'one'], current, true)).toEqual(
         before,
@@ -129,7 +129,7 @@ describe('durable subscription Fast constraints', () => {
       expect(await store.prepare('group', true, ['one'], current)).toEqual(before);
       expect(await store.prepare('group', true, [], current)).toEqual(before);
       expect(readFile.mock.calls.filter(([file]) => file === config.filePath())).toEqual([]);
-      expect(writeFile.mock.calls.filter(([file]) => file === `${config.filePath()}.tmp`)).toEqual(
+      expect(rename.mock.calls.filter(([, file]) => file === config.filePath())).toEqual(
         [],
       );
       expect(fs.statSync(config.filePath()).mtimeMs).toBe(timestamp.getTime());
@@ -141,7 +141,7 @@ describe('durable subscription Fast constraints', () => {
       ).rejects.toThrow('owner changed');
     } finally {
       readFile.mockRestore();
-      writeFile.mockRestore();
+      rename.mockRestore();
     }
   });
 
@@ -509,7 +509,7 @@ describe('durable subscription Fast constraints', () => {
     store.allows('task-1');
 
     const readFile = vi.spyOn(fs, 'readFileSync');
-    const writeFile = vi.spyOn(fs, 'writeFileSync');
+    const rename = vi.spyOn(fs, 'renameSync');
     try {
       // Stale/duplicate acknowledgements are no-ops.
       await store.acknowledge('group', 'one', initial.revision, current);
@@ -537,8 +537,8 @@ describe('durable subscription Fast constraints', () => {
         readFile.mock.calls.filter(([target]) => target === config.filePath() || target === shard),
       ).toEqual([]);
       expect(
-        writeFile.mock.calls.filter(
-          ([target]) => target === `${config.filePath()}.tmp` || target === `${shard}.tmp`,
+        rename.mock.calls.filter(
+          ([, target]) => target === config.filePath() || target === shard,
         ),
       ).toEqual([]);
       expect(fs.statSync(config.filePath()).mtimeMs).toBe(timestamp.getTime());
@@ -555,11 +555,11 @@ describe('durable subscription Fast constraints', () => {
         'task-1',
       );
       expect(readFile.mock.calls.filter(([target]) => target === config.filePath())).toEqual([]);
-      expect(writeFile.mock.calls.filter(([target]) => target === `${shard}.tmp`)).toEqual([]);
-      expect(writeFile.mock.calls.filter(([target]) => target === `${config.filePath()}.tmp`)).toHaveLength(1);
+      expect(rename.mock.calls.filter(([, target]) => target === shard)).toEqual([]);
+      expect(rename.mock.calls.filter(([, target]) => target === config.filePath())).toHaveLength(1);
     } finally {
       readFile.mockRestore();
-      writeFile.mockRestore();
+      rename.mockRestore();
     }
   });
 });

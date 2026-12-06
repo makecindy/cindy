@@ -24,6 +24,8 @@ export interface WorktreeMeta {
   quarantinePath?: string;
   /** Multibox 返回的引擎环境变量（如 `UNITY_PROJECT_PATH`）。 */
   multiboxEnv?: Record<string, string>;
+  /** Multibox 创建或恢复时返回的告警（例如跨 Unity 主版本跳过 `Client/Library/`）。 */
+  multiboxWarnings?: string[];
 }
 
 /**
@@ -57,7 +59,13 @@ export interface CreateWorktreeReq {
 }
 
 export type CreateWorktreeResp =
-  { ok: true; meta: WorktreeMeta } | { ok: false; error: WorktreeError };
+  | {
+    ok: true;
+    meta: WorktreeMeta;
+    /** The repository sits in a folder the system purges, so its files can disappear. */
+    temporaryLocation?: true;
+  }
+  | { ok: false; error: WorktreeError };
 
 export interface DetectCwdResp {
   isGitRepo: boolean;

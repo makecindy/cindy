@@ -397,6 +397,29 @@ html:lang(ko) {
 .ProseMirror {
   caret-color: var(--caret-accent);
 }
+.ProseMirror[data-vim-mode='normal'] {
+  caret-color: transparent;
+}
+.ProseMirror[data-vim-mode='normal'] .vim-normal-cursor {
+  background-color: var(--accent-cta-bg);
+  color: var(--accent-pure-cta-fg);
+  border-radius: 2px;
+}
+.ProseMirror[data-vim-mode='normal'] .vim-normal-cursor-node {
+  outline: 1.5px solid var(--accent-cta-bg);
+  outline-offset: 1px;
+  border-radius: 4px;
+}
+.ProseMirror[data-vim-mode='normal'] .vim-normal-cursor-eol {
+  display: inline-block;
+  width: 0.55em;
+  height: 1.15em;
+  vertical-align: text-bottom;
+  background-color: var(--accent-cta-bg);
+  border-radius: 2px;
+  opacity: 0.85;
+  pointer-events: none;
+}
 .cm-editor .cm-content {
   caret-color: var(--caret-accent) !important;
 }
@@ -1455,41 +1478,137 @@ body.resizing-pane [data-ghost-webview] {
   .work-step-sheen { display: none; }
 }
 
-/* Rhythm bar after a work summary header (P4-2): one 2px tick per step, height by kind —
-   thinking, looking, acting, editing. Static: no loop and no entry motion. Failed steps use the
-   error token; while running, the newest tick takes the primary ink to mark where the run is. */
+/* Rhythm bar after a work summary header (P4-2, redesigned 2026-12-05): one 2px tick per step.
+   Height and ink say what the step did: thinking is a dot, looking a short tick (both tertiary),
+   acting a middle tick, editing the tallest and darkest; a failed step keeps its height in the
+   error token. A cluster is one phase of the turn and a control of its own: pointing at it lifts
+   it on a pill and fades the other phases. Static otherwise: no loop and no entry motion. */
 .work-rhythm {
+  position: relative;
   display: inline-flex;
   flex: 0 1 auto;
   align-items: center;
-  gap: 4px;
   min-width: 0;
-  height: 14px;
-  margin-left: 2px;
+  height: 20px;
+  margin-left: 4px;
   overflow: hidden;
-  color: var(--msg-tool-card-chevron);
 }
+/* Clusters touch, so the pointer never falls between two phases; the 4px side padding is the
+   space that separates one phase's ticks from the next. */
 .work-rhythm-cluster {
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
   gap: 2px;
+  height: 20px;
+  padding: 0 4px;
+  border-radius: 9999px;
+  cursor: pointer;
 }
+.work-rhythm-cluster:hover,
+.work-rhythm-cluster[data-state$='open'] { background: var(--surface-hover); }
 .work-rhythm-beat {
   display: block;
   flex: 0 0 2px;
   width: 2px;
-  height: 4px;
+  height: 2px;
   background: currentColor;
+  color: var(--text-tertiary);
+  transition: opacity var(--motion-fast) var(--motion-ease-out);
 }
-.work-rhythm-beat[data-level='2'] { height: 7px; }
-.work-rhythm-beat[data-level='3'] { height: 10px; }
-.work-rhythm-beat[data-level='4'] { height: 13px; }
-.work-rhythm-beat[data-live] { color: var(--text-primary); }
+.work-rhythm-beat[data-level='2'] { height: 5px; }
+.work-rhythm-beat[data-level='3'] { height: 9px; color: var(--msg-tool-card-chevron); }
+.work-rhythm-beat[data-level='4'] { height: 13px; color: var(--text-primary); }
 .work-rhythm-beat[data-error] { color: var(--error-fg); }
+/* Emphasis by fading the rest (owner-approved, chat-surfaces.md): the phase under the pointer,
+   or the kind the overview line points at. Height and ink, which carry the data, stay as drawn. */
+.work-rhythm:hover .work-rhythm-cluster:not(:hover) .work-rhythm-beat { opacity: 0.35; }
+.work-rhythm[data-brush] .work-rhythm-beat { opacity: 0.25; }
+.work-rhythm[data-brush='1'] .work-rhythm-beat[data-level='1'],
+.work-rhythm[data-brush='2'] .work-rhythm-beat[data-level='2'],
+.work-rhythm[data-brush='3'] .work-rhythm-beat[data-level='3'],
+.work-rhythm[data-brush='4'] .work-rhythm-beat[data-level='4'],
+.work-rhythm[data-brush='error'] .work-rhythm-beat[data-error] { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .work-rhythm-beat { transition: none; }
+}
+
+/* A legend entry: the tick as the strip draws it, its name, its count. Used by the phase card
+   and by the overview line of an opened fold. */
+.work-rhythm-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.work-rhythm-overview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+  min-height: 24px;
+  font-size: var(--text-12);
+  line-height: 1.333;
+  color: var(--text-secondary);
+}
+.work-rhythm-count-action {
+  min-height: 24px;
+  margin: 0 -6px;
+  padding: 0 6px;
+  border-radius: 9999px;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--motion-ease-out);
+}
+.work-rhythm-count-action:hover { background: var(--surface-hover); }
+
+/* Phase card: read-only, on the tooltip surface (dark in both modes), so its ticks and secondary
+   text are mixed from the tooltip ink instead of the page's text tiers. */
+.work-rhythm-card {
+  max-width: 320px;
+  padding: 10px 12px;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.work-rhythm-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--text-12);
+  line-height: 1.333;
+  color: color-mix(in srgb, var(--tooltip-text) 72%, transparent);
+}
+.work-rhythm-card-title {
+  font-size: var(--text-13);
+  font-weight: 500;
+  line-height: 1.385;
+  color: var(--tooltip-text);
+}
+.work-rhythm-card-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+.work-rhythm-card-line { min-width: 0; }
+.work-rhythm-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 12px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--tooltip-text) 14%, transparent);
+  color: color-mix(in srgb, var(--tooltip-text) 56%, transparent);
+}
+.work-rhythm-card .work-rhythm-beat { color: color-mix(in srgb, var(--tooltip-text) 48%, transparent); }
+.work-rhythm-card .work-rhythm-beat[data-level='3'] { color: color-mix(in srgb, var(--tooltip-text) 72%, transparent); }
+.work-rhythm-card .work-rhythm-beat[data-level='4'] { color: var(--tooltip-text); }
+.work-rhythm-card .work-rhythm-beat[data-error] { color: var(--error-fg); }
 @media (forced-colors: active) {
   .work-rhythm-beat { forced-color-adjust: none; background: CanvasText; }
   .work-rhythm-beat[data-error] { background: Mark; }
+  .work-rhythm-cluster:hover,
+  .work-rhythm-cluster[data-state$='open'] { outline: 1px solid Highlight; outline-offset: -1px; }
 }
 
 /* 选了「光球」状态动画时的状态文字(DESIGN.md §2 Orb status palette / §14.4,2026-12-01):
@@ -1617,9 +1736,34 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
+@keyframes plan-step-breath {
+  0%, 100% { opacity: 0.25; transform: scale(0.6); }
+  50% { opacity: 1; transform: scale(1); }
+}
+
+.plan-step-light-breathing {
+  animation: plan-step-breath 2.4s ease-in-out infinite;
+}
+
 .session-status-breathing {
   animation: session-breathing 1.5s ease-in-out infinite;
   will-change: opacity;
+}
+
+/* Keep the glyph legible while its stationary halo breathes. */
+.pr-glyph-breath {
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.12;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pr-glyph-breath { animation: pr-glyph-breathe 2.4s ease-in-out infinite; }
+}
+@keyframes pr-glyph-breathe {
+  0%, 100% { opacity: 0.06; }
+  50% { opacity: 0.24; }
 }
 
 /* Sidebar project icon running ring — registered loop (exceptions/motion.md).
@@ -1764,6 +1908,7 @@ body.resizing-pane [data-ghost-webview] {
   .composer-send-beam-rotor,
   .status-bar-shimmer,
   .status-done-check,
+  .plan-step-light-breathing,
   .session-status-breathing,
   .project-icon-running-ring,
   .session-card--settle,
@@ -1827,8 +1972,10 @@ body.resizing-pane [data-ghost-webview] {
 [data-app-hidden='true'] .composer-send-beam-rotor,
 /* .status-bar-shimmer 已 cadenced 化为一次性动画(2026-08-07),按「一次性动画
    不得纳入冻结清单」原则移出 —— 冻在中途帧会让状态栏停在半暗。 */
+[data-app-hidden='true'] .plan-step-light-breathing,
 [data-app-hidden='true'] .session-status-breathing,
 [data-app-hidden='true'] .project-icon-running-ring,
+[data-app-hidden='true'] .pr-glyph-breath,
 [data-app-hidden='true'] .thinking-dot,
 [data-app-hidden='true'] .star-main,
 [data-app-hidden='true'] .star-spark-a,
@@ -2733,6 +2880,50 @@ body.resizing-pane [data-ghost-webview] {
 }
 .tree-hscroll::-webkit-scrollbar-thumb:horizontal:hover {
   background-color: var(--msg-scrollbar-hover);
+}
+
+/* 用户消息附图条(components/chat/UserImageStrip.tsx):一行等高磁贴,拥挤时横向滚动。
+   槽厚 8px 始终预留(组件把它折进下方间距,行高与是否溢出无关),thumb 靠 2px 透明
+   border 收成可见 4px;平时透明,悬停或键盘聚焦这一行时显形,方便没有横向滚轮的鼠标
+   拖动。overscroll-behavior-x 防止横滑到头触发窗口的前进 / 后退手势。 */
+.user-image-strip {
+  overscroll-behavior-x: contain;
+}
+.user-image-strip::-webkit-scrollbar:horizontal {
+  height: 8px;
+}
+.user-image-strip::-webkit-scrollbar-thumb:horizontal {
+  border-width: 2px;
+}
+.user-image-strip:hover::-webkit-scrollbar-thumb:horizontal,
+.user-image-strip:focus-within::-webkit-scrollbar-thumb:horizontal {
+  background-color: var(--msg-scrollbar);
+}
+.user-image-strip::-webkit-scrollbar-thumb:horizontal:hover {
+  background-color: var(--msg-scrollbar-hover);
+}
+/* 还能继续滚动的一侧 24px 渐隐;遮罩只取不透明度(currentColor),双模式通用。 */
+.user-image-strip--fade-left {
+  --image-strip-mask-start: transparent, currentColor 24px;
+}
+.user-image-strip--fade-right {
+  --image-strip-mask-end: currentColor calc(100% - 24px), transparent;
+}
+.user-image-strip:is(.user-image-strip--fade-left, .user-image-strip--fade-right) {
+  mask-image: linear-gradient(
+    to right,
+    var(--image-strip-mask-start, currentColor 0),
+    var(--image-strip-mask-end, currentColor 100%)
+  );
+}
+
+[data-user-image-tile]:has(> img:focus-visible)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 2px var(--focus-ring);
+  pointer-events: none;
 }
 
 /* F-QUEUE-DEFER · PendingQueuePanel — slim 4px scrollbar so the
@@ -4167,6 +4358,48 @@ html:is([data-theme='cindy-light'], [data-theme='cindy-dark']):is([data-wallpape
     max(0.9, calc(1 - var(--background-visibility, 0))));
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
+}
+
+/* 新建任务页切换工作目录自动恢复记忆模型时的一次性胶囊描边轻提示：
+   纯语义强调色实线描边（无渐变、无投影，DESIGN.md §2、§6），时长走动效 token（§14.4），
+   并在减弱动效与强制高对比度模式下正确降级。 */
+.model-selector-change-cue {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1.5px solid var(--accent-emphasis);
+  pointer-events: none;
+  opacity: 0;
+  animation: model-selector-change-cue calc(3 * var(--motion-enter)) var(--motion-ease-move) both;
+}
+
+@keyframes model-selector-change-cue {
+  0% {
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.92;
+  }
+  48% {
+    opacity: 0.92;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .model-selector-change-cue {
+    animation: none;
+    opacity: 0;
+  }
+}
+
+@media (forced-colors: active) {
+  .model-selector-change-cue {
+    border-color: Highlight;
+    forced-color-adjust: none;
+  }
 }
 
 /* 软件渲染 / GPU 回退模式：移除 CSS backdrop-filter 并回退不透明面板底色，

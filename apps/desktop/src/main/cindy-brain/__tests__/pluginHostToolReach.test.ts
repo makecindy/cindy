@@ -21,6 +21,7 @@ const TASK_ONLY_SETTINGS = new Set([
 ]);
 const CURRENT_TASK_ONLY = new Set([
   'set_current_session_title', 'create_task_worktree', 'get_shared_task_state', 'create_shared_task_invitation',
+  'request_phone_diagnostic_logs',
 ]);
 const pluginContext: Parameters<typeof createXdtHelperMcpServer>[1] = {
   agentKind: 'claude-code', workingDir: '',
@@ -59,6 +60,7 @@ function hostFixture(): Parameters<typeof createXdtHelperMcpServer>[0] {
     subscriptionUsage: { read: success, readSession: success },
     providerReads: { call: success },
     providerSharing: { call: success },
+    providerSettings: { call: success },
     github: { call: success },
     appSettings: { call: success, navigationDeviceId: () => 'fixture' },
     renameSessions: async ({ changes }) => ({

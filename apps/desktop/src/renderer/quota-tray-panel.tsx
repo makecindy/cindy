@@ -5,7 +5,7 @@ import wordmarkDark from '../../native/menubar/wordmark-dark.png';
 import type { MenubarView } from '../shared/menubarQuota';
 import { QUOTA_PANEL_DESIGN } from '../shared/quotaPanelDesign';
 import type { QuotaTrayBridge } from '../shared/quotaTray';
-import { Chart, Devices, Logo, Manage, Detail, Usage, money, relative, text, tokens } from './quota-tray-pages';
+import { Chart, Devices, Logo, Manage, Detail, Usage, money, relative, text, tokens, usageBreakdown } from './quota-tray-pages';
 import { SourceValue, Tube } from './quota-tray-tube';
 import './styles/quota-tray.css';
 
@@ -111,7 +111,6 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
     ...row, preview: row.status ? row.status + ' · ' + row.preview : row.preview,
     time: relative(view, row.lastActivityAtMs, now), pulse: row.phase === 'running',
   }));
-  const daily = view.usage.scopes[view.settings.scope].daily.slice(-30);
   const measured = view.sources.filter(source => source.fill !== null);
   const style = Object.fromEntries(Object.entries(design.colors).map(([name, pair]) => ['--' + name, `light-dark(${pair[0]}, ${pair[1]})`])) as CSSProperties;
   const tubeHeight = short ? design.metrics.tubeShort : design.metrics.tubeTall;
@@ -125,7 +124,7 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
       <section className="sources" data-dense={measured.length > 6}>{measured.map((source, index) =>
         <button key={source.id} className="source" style={{ animationDelay: (index * 60) + 'ms' }} aria-label={source.accessibilityLabel} onClick={() => go('detail:' + source.id)}>
           <SourceValue source={source} locale={view.locale} visible={!hidden} delay={index * 0.06}/>
-          <Tube fill={source.fill ?? 0} index={index} active={source.active} visible={!hidden} height={tubeHeight} emphasized={source.emphasized} level={source.level}/>
+          <Tube fill={source.fill ?? 0} cycleFill={source.cycleFill ?? null} index={index} active={source.active} visible={!hidden} height={tubeHeight} emphasized={source.emphasized} level={source.level}/>
           <Logo svg={source.logoSvg}/><span>{source.name}</span><small data-level={source.whenLevel}>{source.when}</small>
         </button>)}</section>
       {view.sources.filter(source => source.fill === null).map(source => <button className="unmeasured" key={source.id} onClick={() => go('detail:' + source.id)}>
@@ -157,12 +156,12 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
       <button className="usage tile" onClick={() => go('usage')} aria-label={s.expandUsage} title={s.expandUsage}>
         <span><small>{s[view.settings.scope === 'all' ? 'monthScopeAll' : 'monthScopeLocal']}</small>
           {view.usage.scopes[view.settings.scope].monthSummary?.map(line => <strong key={line}>{line}</strong>)}</span>
-        <Chart daily={daily}/><span className="expand">{s.expand}<ArrowUpRight size={14}/></span>
+        <Chart breakdown={usageBreakdown(view, 'models', 30)}/><span className="expand">{s.expand}<ArrowUpRight size={14}/></span>
       </button>
     </>}
   </>;
   const body = (which: string) => which === 'manage' ? <Manage view={view}/> : which === 'usage' ? <Usage view={view} onOpenDetail={sourceId => go(`detail:${sourceId}`)}/> :
-    which === 'devices' ? <Devices view={view} now={now} onOpenSettings={window.quotaTray.openRemoteControlSettings}/> :
+    which === 'devices' ? <Devices view={view} now={now} onOpenDeviceManagement={window.quotaTray.openDeviceManagement}/> :
     which.startsWith('detail:') ? <Detail view={view} id={which.slice(7)}/> : mainPage;
   // The header's device button: other devices online, and the menu-bar dot while this computer is controlled.
   const othersOnline = devices.filter(device => device.online && !device.isSelf).length;

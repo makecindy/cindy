@@ -1,0 +1,36 @@
+/**
+ * Delivers a Host plugin push to the windows that may take it.
+ *
+ * A `ghosts:` push updates plugin stores inside the window, so it may only land while
+ * the owner generation it was produced for is still the one the window shows and no
+ * account switch is pending. A push from a previous owner or generation would settle
+ * in the next account's stores. Confirmation requests carry no stamp and are addressed
+ * to one authenticated window, so they never come through here.
+ */
+import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+
+/** Structural view of a window: only the send the delegated Host bridge needs. */
+export interface HostPluginPushWindow {
+  webContents: { send(channel: string, payload: unknown, ownerStamp?: unknown): void };
+}
+
+export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
+  channel: string;
+  payload: unknown;
+  ownerStamp?: unknown;
+  windows: readonly W[];
+  isTrusted: (window: W) => boolean;
+  activeOwner: HostIpcOwnerStamp;
+  boundaryPending: boolean;
+}): number {
+  if (input.channel.startsWith('ghosts:')
+    && (input.boundaryPending || !matchesHostIpcOwnerStamp(input.ownerStamp, input.activeOwner))) return 0;
+  let delivered = 0;
+  for (const window of input.windows) {
+    if (!input.isTrusted(window)) continue;
+    if (input.ownerStamp !== undefined) window.webContents.send(input.channel, input.payload, input.ownerStamp);
+    else window.webContents.send(input.channel, input.payload);
+    delivered += 1;
+  }
+  return delivered;
+}

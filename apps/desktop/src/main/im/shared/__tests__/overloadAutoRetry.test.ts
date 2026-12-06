@@ -20,6 +20,7 @@ import {
   decideChannelOverloadRecovery,
   extractChannelTurnErrorSignals,
   formatChannelOverloadSwitchNotice,
+  formatChannelRecoveryNotice,
   isChannelFallbackCandidateError,
   isChannelOverloadError,
   isChannelOverloadRetryable,
@@ -201,7 +202,7 @@ describe('overloadAutoRetry decision matrix', () => {
     ).toMatchObject({ action: 'retry-same-source', attempt: 4, maxAttempts: 4 });
   });
 
-  it('formats Smart Routing overload switch notice with shared 12-locale key', () => {
+  it('shows same-source retries, pending switches and confirmed destinations', () => {
     setMainLocale('zh-CN');
     expect(
       formatChannelOverloadSwitchNotice({
@@ -209,6 +210,14 @@ describe('overloadAutoRetry decision matrix', () => {
         to: 'claude-opus-5-5 · Claude',
       }),
     ).toBe('gpt-6.2-astra · OpenAI-Codex 的服务繁忙，已换到 claude-opus-5-5 · Claude 继续');
+    expect(formatChannelOverloadSwitchNotice({ from: 'Model A', to: 'Model A' })).toBe('已切换到其他来源');
+    const err = { errorStatus: 503, message: 'gateway error' };
+    const input = { errorData: err, modelGroupAutoSwitch: true, hasOutput: false,
+      hadInTurnOverloadRetry: false, canSwitchAccount: false };
+    const retry = decideChannelFallbackRecovery({ ...input, sameSourceAttempt: 0 });
+    const switching = decideChannelFallbackRecovery({ ...input, sameSourceAttempt: 2 });
+    expect(retry.action !== 'stop' && formatChannelRecoveryNotice(retry, err)).toBe('正在重试当前来源 · 1/2');
+    expect(switching.action !== 'stop' && formatChannelRecoveryNotice(switching, err)).toBe('正在尝试其他来源…');
   });
 });
 

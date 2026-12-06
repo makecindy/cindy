@@ -5,13 +5,19 @@
  *   - 一个账号：没过期的窗口里最紧的那个的剩余百分比——任何地方看到的数，都不比写两段(5 小时、周限)的地方更乐观。
  *   - 几个成员合成的一格(几个账号的供应商、一台电脑、一条路由)：成员各自那个数的平均；没有订阅余额的成员
  *     (按量计费、读不到)不算。平均会盖住个别用完的成员，所以这种格子的明细要逐个列出成员。
- *   - 只提醒一件事：有超过一天的窗口(周限)快重置了、照现在的速度还用不完(「快过期」)。
+ *   - 只提示一件事：有超过一天的窗口(周限)快重置了、照现在的速度还用不完——这部分可以尽情用
+ *     (界面上叫「尽情用」，2026-12-05 用户裁决，取代「快过期」：是邀请，不是损失警告)。
  * 这里只有纯计算，不读数据、不带文案。
  */
 import { matchCodexBucketForModel, type BucketSnapshotLike } from './codexUsageBuckets';
 import { effectivePluginWindowMinutes, selectPluginWindowsForModel, type PluginQuotaModelRef, type PluginQuotaWindow } from './pluginEngineQuota';
 import {
-  QUOTA_EXPIRING_MIN_UNUSED_PERCENT, QUOTA_RESET_CRIT_MS, QUOTA_RESET_MIN_WINDOW_MS, QUOTA_RESET_WARN_MS, resetTimeLevel, type QuotaLevel,
+  QUOTA_EXPIRING_MIN_UNUSED_PERCENT,
+  QUOTA_RESET_CRIT_MS,
+  QUOTA_RESET_MIN_WINDOW_MS,
+  QUOTA_RESET_WARN_MS,
+  resetTimeLevel,
+  type QuotaLevel,
 } from './quotaLevel';
 import { claudeModelFamily, matchScopedWindowForModel, scopedWindowBelongsToFamily, type ClaudeScopedUsageWindow } from './subscriptionUsage';
 
@@ -194,7 +200,7 @@ export interface AccountResetSoon {
 }
 
 /**
- * 这个账号有没有「快过期」的额度：只看超过一天的窗口(周限)，5 小时窗口总在一天内重置，不算。24 小时内重置、
+ * 这个账号有没有可以「尽情用」的额度：只看超过一天的窗口(周限)，5 小时窗口总在一天内重置，不算。24 小时内重置、
  * 按当前速度到重置时估计还剩 QUOTA_EXPIRING_MIN_UNUSED_PERCENT 个百分点以上才算(与 willLeaveQuotaUnused 同一条，这里解成「从哪一刻起算」
  * 好预约刷新)；几个窗口都是时取最急的。没有时为 null。
  * 给了 `model` 时只看管这个模型的窗口(含 Claude 对应模型的分模型周限、Codex 对应模型的桶、插件引擎对应模型的窗口)。
@@ -247,6 +253,7 @@ export function accountResetSoon(
 /** 一份快过期、还没用完的额度：是谁的(成员或账号的名字)，连同 AccountResetSoon。`key` 让同一个账号经几条路连过来只算一次。 */
 export interface ExpiringQuota extends AccountResetSoon {
   key: string;
+  poolKey?: string;
   name: string;
 }
 

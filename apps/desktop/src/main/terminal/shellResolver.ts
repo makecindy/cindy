@@ -20,7 +20,6 @@
 
 import {
   existsSync,
-  lstatSync,
   readlinkSync,
   statSync,
 } from 'node:fs';
@@ -92,7 +91,6 @@ function isAvailableWindowsAppAlias(candidate: string): boolean {
     return false;
   }
   try {
-    if (!lstatSync(candidate).isSymbolicLink()) return false;
     const target = path.win32.resolve(path.win32.dirname(candidate), readlinkSync(candidate));
     return statSync(target).isFile();
   } catch {
@@ -122,19 +120,18 @@ function whichSync(bin: string, allowWindowsAppAliases = false): string | null {
         try {
           // 不能先用 existsSync：它会将有效 AppExecLink 的 EACCES 吞成 false。
           if (statSync(candidate).isFile()) return candidate;
-        } catch (error) {
-          const code = (error as NodeJS.ErrnoException).code;
-          if (
-            allowWindowsAppAliases &&
-            appAliasFallback === null &&
-            (code === 'EACCES' || code === 'EPERM') &&
-            isAvailableWindowsAppAlias(candidate)
-          ) {
-            // 保留普通安装的选择优先级；仅在整条 PATH 找不到普通文件时使用首个有效别名。
-            appAliasFallback = candidate;
-          }
+        } catch {
+          // A failed stat alone cannot distinguish a missing file from an AppExecLink.
+        }
+        if (allowWindowsAppAliases && appAliasFallback === null && isAvailableWindowsAppAlias(candidate)) {
+          appAliasFallback = candidate;
         }
       }
+    }
+    if (allowWindowsAppAliases && !appAliasFallback && process.env.LOCALAPPDATA) {
+      // A GUI process may inherit a PATH without the user's execution-alias directory.
+      const alias = path.win32.join(process.env.LOCALAPPDATA, 'Microsoft', 'WindowsApps', bin);
+      if (isAvailableWindowsAppAlias(alias)) return alias;
     }
     return appAliasFallback;
   }

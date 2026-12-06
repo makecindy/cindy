@@ -12,7 +12,7 @@
  *   恢复默认 = 删除 override」「停用是准入，隐藏不是」；electron-security §5 写入前校验载荷与归属。
  * - 现有覆盖缺口：此前没有测试覆盖 pluginEnginesIpc 的列表投影与写入通道(appDefaultModelControl.test 把它整个替掉)。
  * - 最小失败输入：没有任何设置时回包多出字段(旧端与已有快照比较会当成变化)；停用的引擎仍报可用；关掉的模型
- *   仍在 `models` 里；手机或另一台电脑拿到只给设置页看的字段；另一台电脑借用时被主人的「隐藏」影响；
+ *   仍在 `models` 里；手机或另一台电脑拿到只给设置页看的字段；另一台电脑借用时被用户的「隐藏」影响；
  *   device-link 能改这台电脑的设置；能给没列出的模型或已卸载的引擎写入设置；写入后窗口没收到新列表；
  *   恢复默认后文件里还留着条目；停用后其他电脑或受邀者仍能调用，或重新启用后「允许被远程调用」被悄悄关掉。
  * - 「允许被远程调用」的开关存储(remote-provider-access-store)用内存替身：它连着分享可用性的上报通道，
@@ -306,12 +306,12 @@ describe('plugin engines with the settings from Settings → Model providers', (
   });
 
   it('gives a phone or another computer the engine as offered, without this computer’s settings details', async () => {
-    const ipc = register();
+    const ipc = register([dsh({ hostToolsOnly: true })]);
     await ipc.set({ key: KEY, name: 'Work DeepSeek', hidden: true, models: { ids: ['deepseek-lite'], disabled: true } });
     const [remote] = ipc.listFromAnotherDevice();
     // The name and the model list are what that reader offers; the hidden flag lets a controller of
     // this computer keep it out of its picker.
-    expect(remote).toMatchObject({ name: 'Work DeepSeek', hidden: true });
+    expect(remote).toMatchObject({ name: 'Work DeepSeek', hidden: true, hostToolsOnly: true });
     expect(remote!.models.map((model) => model.id)).toEqual(['deepseek-v4']);
     expect(remote).not.toHaveProperty('declaredName');
     expect(remote).not.toHaveProperty('disabledModels');

@@ -20,7 +20,7 @@ export interface BotGroupMentionMember {
   /** Chat Server's undecorated name, so an existing @name still resolves. */
   displayName?: string;
   nickname?: string | null;
-  /** Alternate full names (not short aliases), e.g. 「伙伴名 (主人)」 from earlier messages. */
+  /** Alternate full names (not short aliases), e.g. 「伙伴名 (所属用户)」 from earlier messages. */
   aliases?: readonly string[];
 }
 
@@ -357,6 +357,65 @@ export function botGroupReplyMention(
     .map(pick => ({ ...pick, start: pick.start + delta }));
   if (author && label) picks.unshift({ botId: author.botId, label, start: 0, replyAuthor: true });
   return { ...next, tracked: picks };
+}
+
+/**
+ * Insert a manual `@member ` at the current selection/caret (preserving the draft and adding a
+ * leading space when needed so the mention boundary stays valid). Skips inserting a duplicate
+ * immediately after an identical mention of the same member, while still allowing sequential
+ * mentions of distinct namesakes.
+ */
+export function insertBotGroupMemberMention(
+  text: string,
+  tracked: readonly BotGroupTrackedMention[],
+  selection: { start: number; end: number },
+  member: BotGroupMentionMember | undefined,
+): { text: string; caret: number; tracked: BotGroupTrackedMention[]; duplicated: boolean } | null {
+  const label = member?.name.trim();
+  if (!member || !label) return null;
+  const start = Math.max(0, Math.min(selection.start, text.length));
+  const end = Math.max(start, Math.min(selection.end, text.length));
+  if (start === end) {
+    const probeEnd = start > 0 && text[start - 1] === ' ' ? start - 1 : start;
+    const endingPick = tracked.find(
+      pick => pick.start + 1 + pick.label.trim().length === probeEnd && validPickedLabel(text, pick),
+    );
+    if (endingPick) {
+      if (endingPick.botId === member.botId) {
+        return { text, caret: start, tracked: [...tracked], duplicated: true };
+      }
+    } else {
+      const tokenStart = probeEnd - 1 - label.length;
+      if (
+        tokenStart >= 0
+        && isMentionStart(text, tokenStart)
+        && text.slice(tokenStart, probeEnd) === `@${label}`
+        && endsAtBoundary(label, text[probeEnd])
+      ) {
+        // The text is already present, but a typed namesake still needs the selected identity.
+        return { text, caret: start, tracked: [...tracked, { botId: member.botId, label, start: tokenStart }], duplicated: false };
+      }
+    }
+  }
+  const needsLeadSpace = start > 0 && !/\s$/.test(text.slice(0, start));
+  const mentionStart = start + (needsLeadSpace ? 1 : 0);
+  const before = text.slice(0, start) + (needsLeadSpace ? ' ' : '');
+  const after = text.slice(end);
+  const hasTrailingSpace = after.startsWith(' ');
+  const inserted = hasTrailingSpace ? `@${label}` : `@${label} `;
+  const nextText = before + inserted + after;
+  const caret = mentionStart + inserted.length + (hasTrailingSpace ? 1 : 0);
+  const delta = nextText.length - text.length;
+  const nextTracked = tracked
+    .flatMap(pick => {
+      const pickEnd = pick.start + 1 + pick.label.trim().length;
+      if (pickEnd <= start) return [pick];
+      if (pick.start >= end) return [{ ...pick, start: pick.start + delta }];
+      return [];
+    })
+    .filter(pick => validPickedLabel(nextText, pick));
+  nextTracked.push({ botId: member.botId, label, start: mentionStart });
+  return { text: nextText, caret, tracked: nextTracked, duplicated: false };
 }
 
 export interface BotGroupTextSegment {

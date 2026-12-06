@@ -65,6 +65,7 @@ import {
   type GhostManifest,
   type GhostManifestLocaleResource,
   type GhostTrustInfo,
+  type GhostControlPointId,
   type InstalledGhost,
   declaredAutoApproveTools,
   declaredGhostControlPoints,
@@ -120,6 +121,7 @@ import {
 } from './pluginInstanceRegistryService.js';
 import {
   assertManagedPluginParentSync,
+  type ApprovedPluginSkillSnapshot,
   approvedCindyModelActionsField,
   approvedHarnessesField,
   runtimeDefaultOnField,
@@ -351,8 +353,10 @@ function cloneParsedGhostPackage(parsed: ParsedGhostPackage): ParsedGhostPackage
 export interface InstalledGhostTargetFacts {
   dir: string;
   instanceKey: string;
+  enabled: boolean;
   manifest: GhostManifest;
   approval: { state: 'approved'; revision: string };
+  approvedControlPoints?: GhostControlPointId[];
   namespaceState: PluginInstanceRecord['namespaceState'];
   namespace?: string | null;
 }
@@ -3166,6 +3170,47 @@ export class GhostManager {
     return (await this.scanInstalledAsync()).ghosts;
   }
 
+  /** Skill discovery cannot reconcile the plugin registry or recover mutations. */
+  async listApprovedSkillSnapshotsReadOnly(
+    allowManifest: (manifest: GhostManifest) => boolean,
+    expected?: ApprovedPluginSkillSnapshot,
+  ) {
+    const { contentRoot, stateRoot } = this.resolvePhysicalRoots(true);
+    const owner = this.ownerContextKeyForRoots(contentRoot, stateRoot);
+    const mutation = this.mutationTail;
+    const receipts = new GhostInstallReceiptStore(() => stateRoot);
+    const result: Array<ApprovedPluginSkillSnapshot & { items: NonNullable<GhostManifest['skill']>['items'] }> = [];
+    const entries = expected
+      ? [{ relId: expected.relId, dir: path.join(contentRoot, expected.relId) }]
+      : await this.listContentEntriesAsync(contentRoot);
+    for (const { relId, dir } of entries) {
+      const readActiveReceipt = () => {
+        if (!parsePluginInstallRelId(relId) || !assertManagedPluginParentSync(contentRoot, relId)
+          || classifyGhostDirEntrySync(dir) !== 'directory' || !this.effectiveEnabled(dir, true)
+          || receipts.readPendingMutationSync(relId).state !== 'missing') return undefined;
+        const approval = this.readApproval(relId, () => receipts.read(relId));
+        return approval.state === 'approved' && approval.receipt.enabled ? approval.receipt : undefined;
+      };
+      try {
+        const receipt = readActiveReceipt();
+        if (!receipt?.manifest.skill?.items.length || findFeatureRetirement(receipt.manifest)
+          || !allowManifest(receipt.manifest)) continue;
+        const { revision, skillContentSha256 } = receipt;
+        const root = receipts.skillSnapshotRoot(relId, revision);
+        if (expected && (expected.revision !== revision || expected.root !== root
+          || !isDeepStrictEqual(expected.skillContentSha256, skillContentSha256))) continue;
+        if (!await receipts.skillSnapshotMatchesReceipt(receipt, root)) continue;
+        const current = readActiveReceipt();
+        if (current?.revision === revision && isDeepStrictEqual(current.skillContentSha256, skillContentSha256)) {
+          result.push({ relId, revision, root, skillContentSha256, items: receipt.manifest.skill.items });
+        }
+      } catch { /* A missing or unsafe plugin directory cannot authorize a read. */ }
+    }
+    const current = this.resolvePhysicalRoots(true);
+    return this.ownerContextKeyForRoots(current.contentRoot, current.stateRoot) === owner
+      && this.mutationTail === mutation ? result : [];
+  }
+
   /** Topic discovery only; never use these candidates to authorize execution. */
   listNotificationCandidatesAsync(): Promise<InstalledGhost[]> {
     this.ensureCurrentOwnerContextSync();
@@ -3382,44 +3427,63 @@ export class GhostManager {
     });
   }
 
+  private readApprovedInstanceRecord(
+    instanceKey: string,
+  ): { dir: string; record: PluginInstanceRecord; receipt: GhostInstallReceipt } | null | undefined {
+    if (this.instanceRegistryService.isBlocked()) return undefined;
+    const registry = this.instanceRegistryService.current();
+    if (!registry) return undefined;
+    const record = registry.instances[instanceKey];
+    if (
+      !record?.active ||
+      record.instanceKey !== instanceKey ||
+      !isValidPluginInstallRelId(record.contentRelId) ||
+      !isPluginInstanceKey(record.instanceKey)
+    ) {
+      return null;
+    }
+    // 与实例投影（instanceProjection）同一口径：注册表里这份内容目录对应的正是这个实例键、同一个 ghostId。迁移后的
+    // 模拟器实例键沿用旧名而内容目录是新名，不能按目录名推实例键。
+    const identity = parsePluginInstallRelId(record.contentRelId);
+    if (!identity || record.ghostId !== identity.ghostId ||
+        findInstanceByContentRelId(registry, record.contentRelId)?.instanceKey !== instanceKey) return null;
+    let dir: string;
+    try {
+      dir = this.contentPath(record.contentRelId);
+      if (classifyGhostDirEntrySync(dir) !== 'directory') return null;
+    } catch {
+      return null;
+    }
+    const approval = this.readApproval(record.contentRelId);
+    if (approval.state !== 'approved') return null;
+    return { dir, record, receipt: approval.receipt };
+  }
+
   /**
-   * 单实例身份与批准复核所需的最小实时事实。只读内存注册表、实例目录类型（一次 lstat）
-   * 与该实例的实时批准记录（经 readApproval，隔离/篡改/撤销与 list() 同一口径），
+   * 单实例身份与批准复核所需的最小实时事实。只读内存注册表、实例目录类型（一次 lstat）、
+   * 该实例的实时批准记录（经 readApproval，隔离/篡改/撤销与 list() 同一口径）及有效启停态，
    * 不做安装来源、市场账本、随包种子与本地化 UI 等完整实例投影。
-   * 注册表答不了、目录不在或批准不是 approved 时返回 undefined，由调用方按需回退。
+   *
+   * 三态返回（与 readInstalledInstanceAppAuth 同一口径）：
+   * - `undefined`：实例注册表被阻塞或尚未加载，调用方可回退完整查询。
+   * - `null`：注册表已就绪且该实例未通过实时校验（缺失/非活跃/目录失效/批准失效），调用方须直接 fail-closed，不回退。
+   * - `InstalledGhostTargetFacts`：实时核验通过的最小目标事实。
    */
-  readInstalledInstanceTarget(instanceKey: string): InstalledGhostTargetFacts | undefined {
+  readInstalledInstanceTarget(instanceKey: string): InstalledGhostTargetFacts | null | undefined {
     return this.withResolvedReadRootsSync(() => {
-      if (this.instanceRegistryService.isBlocked()) return undefined;
-      const registry = this.instanceRegistryService.current();
-      const record = registry?.instances[instanceKey];
-      if (
-        !record?.active ||
-        record.instanceKey !== instanceKey ||
-        !isValidPluginInstallRelId(record.contentRelId) ||
-        !isPluginInstanceKey(record.instanceKey)
-      ) {
-        return undefined;
-      }
-      // 与实例投影（instanceProjection）同一口径：注册表里这份内容目录对应的正是这个实例键、同一个 ghostId。迁移后的
-      // 模拟器实例键沿用旧名而内容目录是新名，不能按目录名推实例键。
-      const identity = parsePluginInstallRelId(record.contentRelId);
-      if (!identity || !registry || record.ghostId !== identity.ghostId ||
-          findInstanceByContentRelId(registry, record.contentRelId)?.instanceKey !== instanceKey) return undefined;
-      let dir: string;
-      try {
-        dir = this.contentPath(record.contentRelId);
-        if (classifyGhostDirEntrySync(dir) !== 'directory') return undefined;
-      } catch {
-        return undefined;
-      }
-      const approval = this.readApproval(record.contentRelId);
-      if (approval.state !== 'approved') return undefined;
+      const approved = this.readApprovedInstanceRecord(instanceKey);
+      if (approved === undefined) return undefined;
+      if (!approved) return null;
+      const { dir, record, receipt } = approved;
+      const enabled = !findFeatureRetirement(receipt.manifest) &&
+        this.effectiveEnabled(dir, receipt.enabled);
       return {
         dir,
         instanceKey: record.instanceKey,
-        manifest: approval.receipt.manifest,
-        approval: { state: 'approved', revision: approval.receipt.revision },
+        enabled,
+        manifest: receipt.manifest,
+        approval: { state: 'approved', revision: receipt.revision },
+        ...approvedControlPointsProjection(receipt),
         namespaceState: record.namespaceState,
         ...(record.namespaceState === 'confirmed' || record.namespaceState === 'unconfirmed'
           ? { namespace: record.namespace } : {}),
@@ -3435,8 +3499,10 @@ export class GhostManager {
   readInstalledInstanceApproval(
     instanceKey: string,
   ): { revision: string; manifest: GhostManifest } | undefined {
-    const target = this.readInstalledInstanceTarget(instanceKey);
-    return target ? { revision: target.approval.revision, manifest: target.manifest } : undefined;
+    return this.withResolvedReadRootsSync(() => {
+      const approved = this.readApprovedInstanceRecord(instanceKey);
+      return approved ? { revision: approved.receipt.revision, manifest: approved.receipt.manifest } : undefined;
+    });
   }
 
   /**

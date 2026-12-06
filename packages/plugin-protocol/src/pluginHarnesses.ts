@@ -159,6 +159,8 @@ export const GHOST_HARNESS_REMOTE_WORKSPACE_ARG = '--cindy-remote-workspace';
  * fetch tools so the guest uses only the model and the MCP tools Cindy passes in `session/new`.
  */
 export const GHOST_HARNESS_GUEST_WORKSPACE_ARG = '--cindy-guest-workspace';
+/** Start an opted-in ACP engine with only the application MCP tools enabled. */
+export const GHOST_HARNESS_HOST_TOOLS_ONLY_ARG = '--cindy-host-tools-only';
 
 /**
  * Host-authored argument pair `--cindy-account-dir <absolute path>` of an engine entry started for a
@@ -247,6 +249,8 @@ export interface GhostHarnessAvailability {
    * other Cindy accounts. Valid only together with `remoteWorkspace`.
    */
   guestWorkspace?: true;
+  /** The engine supports the ACP `cindy.hostToolsOnly` session contract with remoteWorkspace. */
+  hostToolsOnly?: true;
   /**
    * The entry honours the host-injected single-session model proxy env vars
    * (`CINDY_HOST_MODEL_PROXY_*`) so Cindy can pair this harness with its own model providers and
@@ -548,6 +552,7 @@ export function parseGhostHarnessAvailability(
       ...(item.available && accounts.accounts ? { accounts: accounts.accounts } : {}),
       ...(item.available && item.remoteWorkspace === true ? { remoteWorkspace: true } : {}),
       ...(item.available && item.remoteWorkspace === true && item.guestWorkspace === true ? { guestWorkspace: true } : {}),
+      ...(item.available && item.remoteWorkspace === true && item.hostToolsOnly === true ? { hostToolsOnly: true } : {}),
       ...(item.available && hostModelRouting.routing ? { hostModelRouting: hostModelRouting.routing } : {}),
       available: item.available as boolean,
       ...(item.reason !== undefined ? { reason: item.reason as string } : {}),

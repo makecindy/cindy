@@ -3,6 +3,7 @@ import type {
   VoiceCallLiveSessionState,
 } from '@cindy/maker-core';
 import type { AgentRequestReceipt } from '../../shared/forwardedRequest.js';
+import type { SessionActivityTransition } from '@cindy/maker-shared/session-activity';
 
 export type VoiceTaskAuthorizationGuard = {
   validate(): Promise<void>;
@@ -33,7 +34,15 @@ export type VoiceTaskDispatchResult = {
 
 export type VoiceSessionStopResult = {
   ok: boolean;
-  status: 'stopped' | 'no_active_turn' | 'unsupported' | 'failed';
+  status:
+    | 'stopped'
+    | 'waiting_for_safe_point'
+    | 'unconfirmed'
+    | 'no_active_turn'
+    | 'unsupported'
+    | 'failed';
+  /** False when the stop request is pending a safe point or could not be confirmed yet. */
+  confirmed?: boolean;
   reason?: string;
 };
 
@@ -98,6 +107,7 @@ export type VoiceOpenTaskResult = {
 };
 
 export type VoiceSessionController = {
+  subscribeActivity?(listener: (transition: SessionActivityTransition) => void): (() => void) | undefined;
   getState(targetSessionId: string): Promise<VoiceCallLiveSessionState | null>;
   dispatch(input: VoiceTaskDispatchInput): Promise<VoiceTaskDispatchResult>;
   stopTurn(input: {
@@ -169,6 +179,9 @@ export async function readVoiceSessionState(
 ): Promise<VoiceCallLiveSessionState | null> {
   if (!sessionController) return null;
   return sessionController.getState(targetSessionId);
+}
+export function subscribeVoiceSessionActivity(listener: (transition: SessionActivityTransition) => void): (() => void) | undefined {
+  return sessionController?.subscribeActivity?.(listener);
 }
 export async function stopVoiceSessionTurn(input: {
   targetSessionId: string;

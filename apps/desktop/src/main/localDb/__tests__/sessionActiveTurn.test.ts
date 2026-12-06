@@ -1324,6 +1324,24 @@ describe('sessionActiveTurn', () => {
     expect(await listErrorTailPendingSessionIds()).toEqual(['s-visible']);
   });
 
+  it('applies the same visibility rule to the bulk alert query and a targeted release', async () => {
+    const { listInterruptedPendingRows } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    const now = Date.now();
+    const startedAt = now - 1000;
+    await seedSession(client, 'hidden', { startedAt, source: 'desktop' });
+    await seedSession(client, 'archived', { startedAt, source: 'desktop' });
+    await seedSession(client, 'visible', { startedAt, source: 'desktop' });
+    await client.exec('UPDATE sessions SET hidden_at = ? WHERE id = ?', [now, 'hidden']);
+    await client.exec("UPDATE sessions SET status = 'archived' WHERE id = ?", ['archived']);
+    expect(await listInterruptedPendingRows()).toEqual([{ sessionId: 'visible', startedAt }]);
+    for (const sessionId of ['hidden', 'archived']) {
+      expect(await listInterruptedPendingRows({ sessionId })).toEqual([]);
+    }
+    await client.exec("UPDATE sessions SET status = 'active' WHERE id = ?", ['archived']);
+    expect(await listInterruptedPendingRows({ sessionId: 'archived' })).toEqual([{ sessionId: 'archived', startedAt }]);
+  });
+
   it('hasAssistantProgressAfterMessage detects agent output after the user row', async () => {
     const { hasAssistantProgressAfterMessage } = await import('../sessionActiveTurn.js');
     const client = createTestDbClient();

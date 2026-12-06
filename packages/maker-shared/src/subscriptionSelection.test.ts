@@ -11,7 +11,7 @@ describe('weekly account-pool overview', () => {
       { remaining: 34, resetsAt: reset(72) },
       { remaining: 80, resetsAt: reset(6) },
     ], now)).toEqual({average:57,resetSoonCount:1,nextResetIndex:1,reset:{remaining:80,time:'6h',level:'crit'},members:[
-      {remaining:34,resetSoon:false,resetLevel:'normal'},{remaining:80,resetSoon:true,resetLevel:'crit'},
+      {remaining:34,resetSoon:false,resetLevel:'normal',reminderRemaining:34},{remaining:80,resetSoon:true,resetLevel:'crit',reminderRemaining:80},
     ]});
   });
   it.each([undefined, null, NaN, Infinity])('leaves an incomplete average unknown (%s)', remaining => {
@@ -48,6 +48,17 @@ describe('weekly account-pool overview', () => {
     expect(subscriptionQuotaOverview([{remaining:80,resetsAt:reset(24)}],now).reset?.level).toBe('warn');
     expect(subscriptionQuotaOverview([{remaining:80,resetsAt:reset(6+1/3600)}],now).reset?.level).toBe('warn');
     expect(subscriptionQuotaOverview([{remaining:80,resetsAt:reset(6)}],now).reset?.level).toBe('crit');
+  });
+  it('keeps cycle readings but only reminds once for a spendable account', () => {
+    const view = subscriptionQuotaOverview([
+      { remaining: 80, resetsAt: reset(1), usableRemaining: 0 },
+      { remaining: 80, resetsAt: reset(2), usableRemaining: null },
+      { remaining: 80, resetsAt: reset(3), usableRemaining: 25 },
+    ], now);
+    expect(view.average).toBe(80);
+    expect(view.members.map(member => member.resetSoon)).toEqual([false, false, true]);
+    expect(view.resetSoonCount).toBe(1);
+    expect(view.reset).toEqual({ remaining: 25, time: '3h', level: 'crit' });
   });
   it('allows a known percentage with no reset time but never invents a deadline', () => {
     expect(subscriptionQuotaOverview([{remaining:80}],now)).toMatchObject({average:80,resetSoonCount:0});

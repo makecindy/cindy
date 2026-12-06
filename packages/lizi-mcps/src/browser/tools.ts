@@ -159,7 +159,7 @@ function getRuntime(deps: BrowserMcpDeps, onDispatch?: () => void, scopeIsCurren
   if (!restricted && !onDispatch && !scopeIsCurrent) return runtime;
   // Every path (tool actions, extract, recipes, hints) goes through this check.
   return {
-    call: async (request) => {
+    call: async (request, options) => {
       if (restricted && readsPageState(request)
         && await restricted({
           ...(request.profile ? { profile: request.profile } : {}),
@@ -180,7 +180,7 @@ function getRuntime(deps: BrowserMcpDeps, onDispatch?: () => void, scopeIsCurren
         message: '浏览器后端已切换；请重新观察当前页面后再操作，不要重放写操作。',
       };
       onDispatch?.();
-      return runtime.call(request);
+      return runtime.call(request, options);
     },
   };
 }

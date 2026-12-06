@@ -160,10 +160,10 @@ it.skipIf(!canLinkFile).each([false, true])('preserves successful shared login a
   await setProviderPresentation('openai', { name: 'My OpenAI', removed: true });
   const nativeBefore = fs.readFileSync(systemAuth, 'utf8');
   if (failPresentation) {
-    const write = fs.writeFileSync;
-    vi.spyOn(fs, 'writeFileSync').mockImplementation((...args: Parameters<typeof fs.writeFileSync>) => {
-      if (String(args[0]).includes('local-codex-provider-prefs.json')) throw new Error('test disk full');
-      return write(...args);
+    const rename = fs.renameSync;
+    vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (path.basename(String(to)) === 'local-codex-provider-prefs.json') throw new Error('test disk full');
+      return rename(from, to);
     });
   }
   const chmod = vi.spyOn(fs.promises, 'chmod');

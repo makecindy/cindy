@@ -10,7 +10,7 @@
 import path from 'node:path';
 
 import { GhostManager, type GhostManagerOptions } from '../../desktop/src/main/cindy-brain/GhostManager.ts';
-import { dataOwnerStorageKey } from '../../desktop/src/main/dataOwnerPath.ts';
+import { dataOwnerStorageKey, ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.ts';
 import type { InstalledGhost } from '../../desktop/src/shared/ghost.ts';
 
 export interface HostGhostManagerOptions {
@@ -38,7 +38,7 @@ export function hostGhostManager(options: HostGhostManagerOptions): GhostManager
  * a previous login generation. The listing helper remains read-only. */
 export function createHostGhostManager(options: HostGhostManagerOptions): GhostManager {
   const ownerKey = dataOwnerStorageKey(options.ownerId);
-  const ownerRoot = path.join(options.userDataDir, 'owners', ownerKey);
+  const ownerRoot = ownerScopedPath(options.userDataDir, options.ownerId);
   const manager = new GhostManager({
     getRootDir: () => path.join(ownerRoot, 'cindy-brain'),
     getStateDir: () => path.join(ownerRoot, 'ghost-install-state'),

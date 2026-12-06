@@ -45,6 +45,8 @@ class WidgetSource(json: JSONObject) {
   val label: String? = json.nullableString("label")
   val level: String = json.optString("level", "normal")
   val fill: Double = json.optDouble("fill", 0.0)
+  /** Optional cycle remaining height 0...1 shown behind `fill` when 5h throttles below cycle. */
+  val cycleFill: Double? = if (json.has("cycleFill") && !json.isNull("cycleFill")) json.optDouble("cycleFill").takeIf { it.isFinite() } else null
   val reserve: Boolean = json.optBoolean("reserve", false)
   val emphasized: Boolean = json.optBoolean("emphasized", false)
   val whenText: String = json.optString("when")
@@ -397,8 +399,9 @@ class WidgetFormat(val context: Context, val snapshot: WidgetSnapshot?, val nowM
   }
 
   /**
-   * Reset-time color (`resetTimeLevel` in `@cindy/maker-shared/quota-level`): only for quota that
-   * will go unused, a day or less to go is yellow, six hours or less red.
+   * Whether the reset time is marked (`resetTimeLevel` in `@cindy/maker-shared/quota-level`): only
+   * for quota that will still be left at the reset, with a day or less to go ("warn", "error" from
+   * six hours). Both draw as the one "use freely" teal (`WidgetPalette.resetTint`).
    */
   fun resetLevel(source: WidgetSource): String {
     val resetsAtMs = source.resetsAtMs

@@ -21,6 +21,7 @@ import {
   ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, ORCA_REMOTE_WORKER_BRIDGE_CHANNEL, ORCA_REMOTE_WORKER_CAPS_CHANNEL, ORCA_WORKER_PERMISSION_PREFERENCE,
   ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
   WOL_WAKE_CHANNEL,
+  readWolPeerLinkIdentity,
   readInputDeliveryClientIds,
   type InputDeliveryProjection,
   REMOTE_AGENT_CHANNEL, REMOTE_AGENT_PLUGIN_ENGINE_KIND, SESSION_ACTIVITY_CHANNEL, SESSION_DELETE_STATUS_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
@@ -70,6 +71,7 @@ import {
   type HostSubscriptionAccountsPorts,
   type HostUsagePorts,
 } from './device-link-usage-plugins.js';
+import type { HostUsageService } from './agent/usage-service.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../desktop/src/shared/projectArchive.js';
 import { runProjectArchive } from '../../desktop/src/main/localDb/projectArchive.js';
 import { getDbClient } from '../../desktop/src/main/localDb/client/current.js';
@@ -312,6 +314,7 @@ export interface HostDeviceLinkPorts {
     releaseCaller(caller: string): Promise<void>;
   };
   usage?: HostUsagePorts;
+  usageService?: HostUsageService;
   subscriptionAccounts?: HostSubscriptionAccountsPorts;
   modelCatalog?: HostModelCatalogPorts;
   modelFavorites?: HostModelFavoritesPorts;
@@ -347,6 +350,7 @@ export interface HostDeviceLinkPorts {
   remoteAgentPluginEngines?: {
     getMaker(): Pick<Maker, 'startHostedAgentSession'> | null;
     isOffered(providerId: string, model?: string): boolean;
+    supportsHostToolsOnly(providerId: string): boolean;
     onAccessChanged?(listener: () => void): () => void;
     managedSkills?(): Promise<Array<{ command: string; dir: string }>>;
   };
@@ -383,7 +387,7 @@ function readGitSafetyWire() {
 }
 
 const SESSION_BATCH_CHANNEL = 'local-db:sessions:get-many';
-const REMOTE_EDITABLE_META = new Set(['status', 'title', 'pinnedAt', 'snoozedUntil', 'discardWorktreeChanges', 'deleteTarget', 'archiveSideChatParentId']);
+const REMOTE_EDITABLE_META = new Set(['status', 'title', 'pinnedAt', 'snoozedUntil', 'inboxHandled', 'discardWorktreeChanges', 'deleteTarget', 'archiveSideChatParentId']);
 
 export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const log = createLogger('host-device-link');
@@ -1553,6 +1557,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           deviceId: device.deviceId,
           online: device.online === true,
           platform: device.platform ?? null,
+          // A partial list keeps rows remembered from the last complete one; their version may be older.
+          ...(rowAuthoritative ? { appVersion: device.appVersion ?? null } : {}),
           remoteControlEnabled: device.remoteControlEnabled === true,
           remoteControlExplicitlyDisabled: rowAuthoritative && device.online === true && device.remoteControlEnabled === false,
           controlEnabled: !disabled.has(device.deviceId),
@@ -1582,6 +1588,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       if (res.ok) return res.result;
       throw Object.assign(new Error(res.error.message || res.error.code), { code: res.error.code });
     },
+    readPeerLinkIdentity: (peer) => readWolPeerLinkIdentity(client, peer),
   });
   const syncHostWolPeers = () => {
     if (closed || !current() || !deps.canRegister() || !deps.listAccountDeviceViews || !client.getSelfDeviceId()) return;
@@ -1712,6 +1719,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       });
     },
     usage: deps.usage,
+    usageService: deps.usageService,
     subscriptionAccounts: deps.subscriptionAccounts,
     modelCatalog: deps.modelCatalog,
     modelFavorites: deps.modelFavorites,
@@ -1937,6 +1945,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       },
       pluginEngines: {
         canUse: (controller) => !isProviderSharePeer(controller) && isControllerAuthorized(controller),
+        supportsHostToolsOnly: providerId => pluginHost.supportsHostToolsOnly(providerId),
         isOffered: (providerId, controller, model) =>
           !isProviderSharePeer(controller)
           && !deps.profileHold?.()
@@ -2142,6 +2151,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       case 'message_deleted': emit('local-db:messages:deleted', event); break;
       case 'error_persisted': emit('local-db:session:error-persisted', { sessionId: id, persistId: event.persistId }); break;
       case 'subagent_runs_changed': emit('local-db:subagent-runs:changed', event); break;
+      case 'session_background_work':
+        break;
       case 'session_created':
       case 'session_changed':
         if (event.session) emit('local-db:sessions:created', event.session);
@@ -2272,6 +2283,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return response.ok ? companionCloudReceiveVersion(response.result) : 0;
     },
     captureOrcaCatalogAuthority: orcaCatalogAuthority.capture,
+    getSelfDeviceId: () => client.getSelfDeviceId(),
     async listAccountDevices(): Promise<{ devices: DeviceLinkDeviceView[] }> {
       assertCurrent();
       if (!deps.canRegister() || !deps.listAccountDeviceViews)

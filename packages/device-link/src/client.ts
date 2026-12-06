@@ -947,6 +947,8 @@ interface PeerTransportState {
   reliable: boolean;
   /** 本机可靠 stream 是否已被对端确认可接收；只控制 local → remote 发送。 */
   sendPhase: ReliableSendPhase;
+  /** The V1 relay lost this device since its last authenticated link handshake. */
+  relayPeerWentOffline?: boolean;
   /** 本机是否已提交对端 stream 基线；只控制 remote → local 接收。 */
   receiveReady: boolean;
   /** 新版入站 accept 等待对端回显 request id；新 offer 会原子替换旧代。 */
@@ -1683,10 +1685,15 @@ export class DeviceLinkClient {
       stream.unackedNonPush = false;
     }
     this.delayedAckTimers.clear();
-    this.messageReuse.clear();
-    this.historyViewDelta.clear();
-    if (retainResultCache) this.invokeResultCache.fence();
-    else this.invokeResultCache.clear();
+    if (retainResultCache) {
+      this.messageReuse.fence();
+      this.historyViewDelta.fence();
+      this.invokeResultCache.fence();
+    } else {
+      this.messageReuse.clear();
+      this.historyViewDelta.clear();
+      this.invokeResultCache.clear();
+    }
     this.invokeDeltaBases.clear();
     this.inboundInvokeTransfer.clear();
     this.inboundInvokeChannels.clear();
@@ -1757,7 +1764,7 @@ export class DeviceLinkClient {
   /** Even unlinked reads queue behind a previously negotiated reliable link. */
   needsLinkRecovery(dst: string): boolean {
     const peer = this.peerTransport.get(dst);
-    return !!peer?.reliable && !this.isPeerSendReady(peer);
+    return !!peer?.reliable && (!this.isPeerSendReady(peer) || (peer.relayPeerWentOffline === true && !peer.outboundExplicitlyClosed));
   }
 
   /** Mirror admission uses the existing authorized path; reliable peers still need send readiness. */
@@ -4228,7 +4235,11 @@ export class DeviceLinkClient {
         if (snap.online === false) {
           if (!this.retainDirectPathOnSignalingLoss(snap.deviceId, true)) {
             this.detachDirectPath(snap.deviceId, 'peer-offline');
-            if (!isScopedPeer(snap.deviceId)) this.peerOfflineGate.markOffline(snap.deviceId);
+            if (!isScopedPeer(snap.deviceId)) {
+              this.peerOfflineGate.markOffline(snap.deviceId);
+              const peer = this.peerTransport.get(snap.deviceId);
+              if (peer?.reliable && !this.opts.reliablePeerTransport?.()) peer.relayPeerWentOffline = true;
+            }
           }
         } else {
           this.clearSameAccountDirectGrace(snap.deviceId);
@@ -8023,6 +8034,7 @@ export class DeviceLinkClient {
       clearTimeout(peer.pendingLinkConfirmation.timer);
     }
     peer.sendPhase = 'ready';
+    peer.relayPeerWentOffline = false;
     peer.pendingLinkConfirmation = null;
     this.emitPeerSendProgress(dst);
     // Defer until this handshake commits; negotiation never occupies the reliable FIFO.

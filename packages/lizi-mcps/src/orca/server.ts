@@ -364,6 +364,10 @@ export interface OrcaWorkerDiagnosticStatus {
   session_status: string;
   idle_ms: number | null;
   restored_from_storage: boolean;
+  /** Missing/null on older hosts or when execution-device activity is unavailable. */
+  activity_phase?: string | null;
+  waiting_for_user?: boolean | null;
+  interaction_kind?: string | null;
 }
 
 export interface OrcaWorkerDiagnosticOutput extends OrcaWorkerDiagnosticStatus {
@@ -496,6 +500,9 @@ function registerOrcaDiagnosticTools(
         session_status: result.session_status,
         idle_ms: result.idle_ms,
         restored_from_storage: result.restored_from_storage,
+        activity_phase: result.activity_phase ?? null,
+        waiting_for_user: result.waiting_for_user ?? null,
+        interaction_kind: result.interaction_kind ?? null,
       });
     },
   });
@@ -520,6 +527,9 @@ function registerOrcaDiagnosticTools(
         idle_ms: result.idle_ms,
         restored_from_storage: result.restored_from_storage,
         result: result.result,
+        activity_phase: result.activity_phase ?? null,
+        waiting_for_user: result.waiting_for_user ?? null,
+        interaction_kind: result.interaction_kind ?? null,
         // 诊断的意义就在这一项:本轮以 terminal error 收尾时把它交给 Lead,
         // 上一版只复制到 result,新增的 turnError 在 MCP 出口被丢掉了。
         turnError: result.turnError ?? null,

@@ -163,7 +163,14 @@ export function formatCollabRowLabel(
 }
 
 /** Pure helper — exposed for unit testing the per-row label too. */
-export function verbForTool(toolName: string): Verb {
+export function verbForTool(toolName: string, acpKind?: string): Verb {
+  switch (acpKind) {
+    case 'read': return 'read';
+    case 'edit': return 'edited';
+    case 'search': return 'searched';
+    case 'command':
+    case 'execute': return 'ran';
+  }
   return TOOL_TO_VERB[toolName] ?? 'used';
 }
 
@@ -179,7 +186,7 @@ export function verbLabelKeyForRow(verb: Verb): string {
 export function aggregateVerbs(toolCalls: ChatMessage[]): AgentActionSummary {
   const counter = new Map<Verb, number>();
   for (const msg of toolCalls) {
-    const v = verbForTool(msg.toolName ?? '');
+    const v = verbForTool(msg.toolName ?? '', msg.acp?.kind);
     counter.set(v, (counter.get(v) ?? 0) + 1);
   }
 
