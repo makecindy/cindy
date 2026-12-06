@@ -1,5 +1,5 @@
 /**
- * Discord 控制文案跟随主人界面语言：每次读取现取，切语言后下一条即生效。
+ * Discord 控制文案跟随用户界面语言：每次读取现取，切语言后下一条即生效。
  */
 import { afterEach, describe, expect, it } from 'vitest';
 

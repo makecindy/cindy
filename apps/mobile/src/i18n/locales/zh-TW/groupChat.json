@@ -133,20 +133,20 @@
     "runtimeFailureReason": {
       "unclaimed_timeout": {
         "summary": "{{name}}未能在等待期限內開始處理，本次請求已結束。",
-        "advice": "請夥伴的主人檢查所屬電腦上的 Cindy 是否正常執行、網路是否連線。",
+        "advice": "請該夥伴的所屬成員檢查對應電腦上的 Cindy 是否正常執行、網路是否連線。",
         "details": "確認 Cindy 和網路恢復正常後，請重新傳送訊息。"
       }
     },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
         "summary": "{{name}}無法回覆：夥伴所在裝置保留的遠端任務數已達上限。",
-        "advice": "請夥伴的主人封存不用的任務。",
-        "details": "請夥伴的主人封存暫時不用的任務，或請遠端電腦的主人在「遠端與分享」中提高上限。"
+        "advice": "請該夥伴的所屬成員封存不用的任務。",
+        "details": "請該夥伴的所屬成員封存暫時不用的任務，或請遠端電腦的擁有者在「遠端與分享」中提高上限。"
       },
       "REMOTE_TOTAL_LIMIT": {
         "summary": "{{name}}無法回覆：遠端電腦保留的任務總數已達上限。",
-        "advice": "請遠端電腦的主人釋放不用的任務或提高上限。",
-        "details": "請那台電腦的主人釋放暫時不用的任務，或在「遠端與分享」中提高上限。"
+        "advice": "請遠端電腦的擁有者釋放不用的任務或提高上限。",
+        "details": "請那台電腦的擁有者釋放暫時不用的任務，或在「遠端與分享」中提高上限。"
       },
       "IMAGE_INPUT_UNSUPPORTED": {
         "summary": "{{name}}無法回覆：目前模型不支援圖片。",
@@ -196,7 +196,7 @@
     },
     "runtimeFailureSetupHint": "如需調整模型或設定，請在夥伴所屬電腦上處理。",
     "capability": {
-      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 的工具呼叫未執行：群內授權已失效或不允許此操作。請由夥伴主人在目前群組重新發起。",
+      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 的工具呼叫未執行：群內授權已失效或不允許此操作。請由該夥伴的所屬成員在目前群組重新發起。",
       "GROUP_AUTHORIZATION_UNAVAILABLE": "暫時無法核驗 {{name}} 的群聊授權，這次工具呼叫未執行。請在連線恢復後重試。",
       "ATTACHMENTS_UNAVAILABLE": "部分附件未交給 {{name}}（下載失敗或數量限制）。請重新傳送這次需要的附件。",
       "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件下載失敗，未能交給 {{name}}。請重新傳送需要的附件。",
@@ -569,7 +569,7 @@
     "digestEmpty": "暫無新的待整理內容",
     "access": {
       "chat": "僅群內交流",
-      "tools": "主人已授權工具與資料",
+      "tools": "已授權工具與資料",
       "authorizeTitle": "授權本群使用 {{name}} 的工具與資料？",
       "toolsHint": "本群成員可使用夥伴現有的工具與私人資料，結果對全群可見。原有操作核准仍有效；撤回會停止進行中的請求，已執行的操作無法撤銷。",
       "confirm": "允許使用工具"
@@ -616,7 +616,7 @@
     "companionOf": "{{name}} 的夥伴",
     "teammateTag": "夥伴",
     "paused": "已暫停",
-    "accessNone": "僅主人可用",
+    "accessNone": "僅所屬成員可用",
     "accessChat": "僅群內交流",
     "accessTools": "可用工具與資料",
     "memberPermissions": "成員權限",
@@ -727,7 +727,7 @@
     },
     "externalFormatError": "請從原訊息重新開啟完整連結。"
   },
-  "waitingForOwner": "等待主人確認",
+  "waitingForOwner": "等待確認",
   "externalBadge": "外部",
   "reaction": {
     "add": "新增表情回應",

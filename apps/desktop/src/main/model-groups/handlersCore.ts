@@ -51,7 +51,7 @@ export interface ModelGroupHandlersPorts {
   withSelectionLock?<T>(sessionId: string, work: (assertCurrent: () => void) => Promise<T>): Promise<T>;
   readSessionModelChoice?(sessionId: string): Promise<StoredSessionModelChoice | null>;
   saveDeferredRouteChoice?(sessionId: string, selection: ModelGroupSelection, options: NonNullable<ReturnType<typeof sanitizeModelGroupDeferredChoice>>): Promise<void>;
-  cancelDeferredRouteChoice?(sessionId: string): Promise<boolean>;
+  cancelDeferredRouteChoice?(sessionId: string, beforeMutation?: () => Promise<void>): Promise<boolean>;
   /** 绑定本机来源时固定到选中的账号槽位，并解除同供应商的旧电脑组二次选路。 */
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
   routeNotePorts: ModelGroupRouteNotePorts;
@@ -89,8 +89,15 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
 
   const withSelectionLock = <T>(sessionId: string, work: (assertCurrent: () => void) => Promise<T>) =>
     ports.withSelectionLock ? ports.withSelectionLock(sessionId, work) : work(() => {});
-  const detachSession = (sessionId: string) => withSelectionLock(sessionId, async (assertCurrent) => {
-    const canceled = await ports.cancelDeferredRouteChoice?.(sessionId);
+  const detachSession = (sessionId: string, beforeMutation?: () => Promise<void>) => withSelectionLock(sessionId, async (assertCurrent) => {
+    const guard = async () => {
+      assertCurrent();
+      await beforeMutation?.();
+      assertCurrent();
+    };
+    const canceled = ports.cancelDeferredRouteChoice
+      ? await ports.cancelDeferredRouteChoice(sessionId, guard)
+      : await guard();
     assertCurrent();
     return { ok: true, unbound: unbindModelGroupSession(sessionId) || canceled === true };
   });
@@ -252,10 +259,10 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       });
     },
 
-    unbindSession(raw: unknown, assertLocal?: () => void) {
+    unbindSession(raw: unknown, assertLocal?: () => void, beforeMutation?: () => Promise<void>) {
       assertCaller(assertLocal);
       const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
-      return detachSession(sessionIdOf(value));
+      return detachSession(sessionIdOf(value), beforeMutation);
     },
 
     async getSessionBinding(raw: unknown, assertLocal?: () => void): Promise<ModelGroupSessionBindingView | null> {

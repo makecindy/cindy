@@ -868,6 +868,10 @@
         "clear": "Tout afficher",
         "only": "Afficher uniquement {{name}}"
       },
+      "col": {
+        "unitPrice": "Prix moyen/MTok",
+        "unitPriceTooltip": "Uniquement l'utilisation avec un montant estimé : montant estimé ÷ tokens (lectures et écritures en cache comprises), par million de tokens. Un meilleur taux de succès du cache le fait généralement baisser."
+      },
       "byParty": {
         "title": "Par personne",
         "col": {
@@ -13712,7 +13716,7 @@
       },
       "migrationPending": "Une partie de l'historique antérieur est encore en cours d'envoi. Une nouvelle tentative aura lieu automatiquement ; cette conversation reste disponible.",
       "memberSeparator": ", ",
-      "ownerOf": "Propriétaire de {{name}}",
+      "ownerOf": "Avec {{name}}",
       "elapsed": {
         "seconds": "{{count}} s",
         "minutes": "{{count}} min",
@@ -20654,6 +20658,16 @@
         "unresolvedLabel": "Fils de revue non résolus",
         "checks": "Vérifications",
         "following": "Suivi en cours",
+        "comments": "Commentaires",
+        "unresolvedCount": "{{count}} en suspens",
+        "approvals": "Approbations",
+        "running": "En cours",
+        "queued": "En attente",
+        "review": {
+          "approved": "Approuvé",
+          "changesRequested": "Modifications demandées",
+          "reviewRequired": "Revue requise"
+        },
         "checksTotal": "{{count}} au total",
         "failed": "En échec",
         "passed": "Réussies",

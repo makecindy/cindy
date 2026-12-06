@@ -984,7 +984,7 @@ describe('Scheduler', () => {
   // Codex P1 on #11577:切账号 / 重启时宿主先 stop 调度器(apps/desktop 的
   // resetScheduler),挂死的过期写入随后才回来。stop() 已经清掉 activeSchedules,
   // 过期快照检查「查无新版」会判定它是最新版本,把上一段生命周期的结果写回缓存
-  // 并广播 changed —— 新主人会收到上一账号的时间线。
+  // 并广播 changed —— 新用户会收到上一账号的时间线。
   it('drops an expiry reply that arrives after stop', async () => {
     const local = makeHarness({ preGateStorageTimeoutMs: 30 });
     const changed: string[] = [];
@@ -1065,8 +1065,8 @@ describe('Scheduler', () => {
 
   // Codex P1 on #11577:代次必须在**发起**过期写入时取,不能在超时之后才取。
   // 等待期间宿主 stop()(切账号 / 重启)会把代次推进;若超时后才取,拿到的是新
-  // 主人的代次,上一段生命周期发起的写入回来时混过校验,把上一账号的过期结果
-  // 写回缓存并广播给新主人。
+  // 用户的代次,上一段生命周期发起的写入回来时混过校验,把上一账号的过期结果
+  // 写回缓存并广播给新用户。
   it('drops an expiry reply that arrives after a stop during the expiry wait', async () => {
     const local = makeHarness({ preGateStorageTimeoutMs: 200 });
     const changed: string[] = [];
@@ -1443,7 +1443,7 @@ describe('Scheduler', () => {
   // Codex P1 on #11577:预算内回来的过期写入同样要过代次栅栏。等待期间宿主
   // stop()(切账号 / 重启)把 lifecycleGeneration 推进了,这次 UPDATE 属于上一段生命
   // 周期;不走超时分支就不会经过 armExpireLateApply 的栅栏,它的 CAS 结果会被写回
-  // 缓存并广播 changed —— 新主人于是看到上一个账号的时间线。
+  // 缓存并广播 changed —— 新用户于是看到上一个账号的时间线。
   it('drops an in-budget expiry completion that lands after a stop', async () => {
     const local = makeHarness({ preGateStorageTimeoutMs: 5_000 });
     const changed: string[] = [];
