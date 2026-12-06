@@ -122,7 +122,7 @@ import type { Logger } from '../../../desktop/src/main/logger.ts';
 import { recordHostContextSnapshot } from './context-usage.ts';
 import { rememberSessionLastLiveUsage } from '../../../desktop/src/main/maker-ipc/sessionLastLiveUsage.ts';
 import { createSessionContextWindowBudgetReconcile, type SessionContextWindowBudgetReconcilePorts } from '../../../desktop/src/main/maker-ipc/sessionContextWindowBudgetReconcile.js';
-import { appliedContextWindowBudgets, pendingSessionContextWindowBudgetReconciles } from '../../../desktop/src/main/maker-ipc/sessionContextWindowBudgetState.js';
+import { appliedContextWindowBudgets, clearPendingSessionContextWindowBudget } from '../../../desktop/src/main/maker-ipc/sessionContextWindowBudgetState.js';
 import { createSessionRuntimeFallback } from '../../../desktop/src/main/maker-ipc/sessionRuntimeFallback.ts';
 import { createChannelModelGroupOverloadFallback } from '../../../desktop/src/main/maker-ipc/channelModelGroupFallback.ts';
 import { hasExplicitSessionTaskModel } from '../../../desktop/src/main/maker-ipc/botDelegationHistory.ts';
@@ -594,6 +594,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   const contextWindowBudgetReconcile = createSessionContextWindowBudgetReconcile(explicitPorts<Parameters<typeof createSessionContextWindowBudgetReconcile>[0]>({
     getMakerIfReady: deps.getMakerIfReady,
     readStoredSessionContextWindowBudget: deps.readStoredSessionContextWindowBudget,
+    // Host 没有伙伴资料库，伙伴默认窗口按未设置处理。
+    readBotContextWindowBudget: undefined,
     contextWindowBudgetChangesEffectiveWindow: deps.contextWindowBudgetChangesEffectiveWindow,
     getPendingCredentialSwitchTarget: sessionId => getPendingCredentialSwitchTargetWith(accessPorts(), sessionId),
     registerPendingCredentialSwitchForSession: (sessionId, target) =>
@@ -973,7 +975,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     // As the desktop's cleanupClosedSessionRuntime (register.ts), after the pending switch: a closed
     // runtime's budget bookkeeping goes, so its replacement starts from the stored budget.
     appliedContextWindowBudgets.delete(sessionId);
-    pendingSessionContextWindowBudgetReconciles.delete(sessionId);
+    clearPendingSessionContextWindowBudget(sessionId);
   };
 
   // The route change an interrupted-turn auto-resume tries first (sessionRuntimeFallback.ts), as

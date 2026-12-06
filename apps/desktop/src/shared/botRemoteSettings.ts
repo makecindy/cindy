@@ -199,6 +199,9 @@ export const BOT_SETTINGS_CAPABILITY_FIELDS = [
   'effort',
   'fastMode',
   'harness',
+  // The buddy settings model page sets this teammate's default context window
+  // (capabilities.contextWindowBudget); without it a controller's save would be stripped.
+  'contextWindowBudget',
   'modelChain',
   'modelChainOverride',
   'skillMode',

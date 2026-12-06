@@ -8,6 +8,7 @@ import { botInvitationProgress } from '../../../shared/botInvitation.js';
 import { type BotModelRoute, normalizeBotModelChain } from '../../../shared/botModelChain.js';
 import { isManagedBotAvatarUrl } from '../../../shared/botAvatarValue.js';
 import { readBotProjectMode } from '../../../shared/botProjectMode.js';
+import { normalizeContextWindowBudget } from '../../../shared/sessionContextWindowBudget.js';
 import { normalizeBotToolCapabilities } from '../../../shared/botCapabilitySelection.js';
 import { inferBotTemplatePresetId } from '../../../shared/botTemplatePreset.js';
 import { botProfileDir } from '../../maker-ipc/botProfileFolder.js';
@@ -381,6 +382,9 @@ export async function readBotProfileProjection(
       ...(config.inputHandoff === false ? { inputHandoff: false } : {}),
       ...(config.allowSchedulerFollow === true ? { allowSchedulerFollow: true } : {}),
       ...(readBotProjectMode(config) ? { projectMode: true } : {}),
+      // 伙伴级默认预算：设置页从这里回读，缺了会把已保存的值显示成「跟随模型默认」，
+      // 下一次保存再按「未设置」写回、把仍在生效的上限清掉。
+      contextWindowBudget: normalizeContextWindowBudget(config.contextWindowBudget),
     },
     sessions: links.flatMap((link) => {
       const row = byId.get(link.sessionId);

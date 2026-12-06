@@ -758,7 +758,7 @@ function TierRow({
  * 比例档的值是精确百分比，这里只做显示缩写（K 段一位小数、M 段两位、去掉末尾 0），
  * 落库与生效的仍是精确整数。
  */
-function formatTokenCount(n: number): string {
+export function formatTokenCount(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return '0';
   const trim = (text: string): string =>
     text.includes('.') ? text.replace(/0+$/, '').replace(/\.$/, '') : text;

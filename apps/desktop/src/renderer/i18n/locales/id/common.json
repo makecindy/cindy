@@ -13422,7 +13422,12 @@
       "followsDefault": "Memakai model default",
       "ownModel": "Model sendiri",
       "managedInSettings": "Model buddy diatur di Penyedia → Perutean pintar.",
-      "openSettings": "Buka pengaturan"
+      "openSettings": "Buka pengaturan",
+      "contextWindow": {
+        "title": "Batas jendela konteks",
+        "followDefault": "Ikuti model default",
+        "hint": "Setiap tugas yang dimulai buddy ini memakai jendela ini secara default; satu tugas tetap bisa disesuaikan."
+      }
     },
     "modelChain": {
       "routeLabel": "Kandidat model {{index}}"
@@ -26496,7 +26501,18 @@
       "devicePageHint": "Pilih dari model dan rute pintar yang bisa dipakai komputer itu. Disimpan di komputer itu.",
       "deviceDefaultReadOnly": "Perbarui komputer itu untuk mengubah model default-nya di sini.",
       "deviceUnavailable": "Pengaturan buddy komputer itu tidak dapat dibaca saat ini. Pastikan online, lalu buka lagi.",
-      "deviceLoading": "Membaca pengaturan komputer itu…"
+      "deviceLoading": "Membaca pengaturan komputer itu…",
+      "contextWindow": {
+        "title": "Batas jendela konteks",
+        "description": "Semua buddy memakai jendela ini secara default; buddy yang punya pengaturan sendiri tetap memakainya. Satu tugas tetap bisa menimpanya.",
+        "defaultLabel": "Jendela konteks default",
+        "defaultHint": "Semua buddy memakainya secara default, termasuk buddy baru dan buddy yang dialihkan dari komputer lain. Satu tugas tetap bisa menimpanya.",
+        "ownTitle": "Buddy dengan jendela sendiri",
+        "ownTitleWithRest_one": "Buddy dengan jendela sendiri · {{count}} lainnya memakai default",
+        "ownTitleWithRest_other": "Buddy dengan jendela sendiri · {{count}} lainnya memakai default",
+        "addOwn": "Beri buddy jendela sendiri",
+        "allFollow": "Semua buddy memakai jendela konteks default."
+      }
     },
     "turnSwitch": {
       "preflightUnavailable": "Sumber saat ini tidak tersedia atau kuota habis; berganti sebelum mengirim",

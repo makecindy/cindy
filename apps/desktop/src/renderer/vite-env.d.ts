@@ -5806,6 +5806,10 @@ interface ElectronAPI {
         modelChain: import('../shared/botModelChain').BotModelRoute[];
         isCustomized: boolean;
       }>;
+      getContextWindowDefault: () => Promise<{ contextWindowBudget: number | null }>;
+      setContextWindowDefault: (body: {
+        contextWindowBudget: number | null;
+      }) => Promise<{ contextWindowBudget: number | null }>;
       list: (body?: {
         lastReadAtByBotId?: Record<string, number>;
         welcomeContext?: import('../shared/botWelcomeContext').BotWelcomeContext;

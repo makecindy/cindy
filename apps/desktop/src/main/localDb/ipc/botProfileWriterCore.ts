@@ -10,9 +10,10 @@ import { buildDefaultBotIdentity } from '../../../shared/botProfileDefaults.js';
 import { inferBotTemplatePresetId, isBotTemplatePresetId } from '../../../shared/botTemplatePreset.js';
 import { isManagedBotAvatarUrl, isSupportedBotAvatarValue, portableBotAvatarOrFallback } from '../../../shared/botAvatarValue.js';
 import { readBotProjectMode } from '../../../shared/botProjectMode.js';
+import { normalizeContextWindowBudget } from '../../../shared/sessionContextWindowBudget.js';
 import { companionHomes, inactiveCompanionCopyIds } from '../../companion-cloud/homes.js';
 import { botProfileDir, readBotProfileFolder, writeBotProfileFolder, migrateBotProfileFolder } from '../../maker-ipc/botProfileFolder.js';
-import { botProfileContentChanged, botProfileModelSelectionChanged, mergeBotProfileCapabilities, normalizeBotProfileModelChain } from './botProfileVersioning.js';
+import { botContextWindowBudgetChanged, botProfileContentChanged, botProfileModelSelectionChanged, mergeBotProfileCapabilities, normalizeBotProfileModelChain } from './botProfileVersioning.js';
 import { botSessionPermissionMode } from './botSessionCore.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import type { BotCapabilityUpdate } from '../../maker-ipc/botCapabilityService.js';
@@ -43,6 +44,12 @@ interface BotProfileWriterPorts<T> {
   withPermissionChange(id: string, sessionId: string | undefined, commit: () => Promise<void>): Promise<void>;
   coordinateBotModelSelection: typeof import('../../maker-ipc/botModelSelectionCoordinator.js').coordinateBotModelSelection;
   requestRuntimeRefresh(id: string, reason: 'model' | 'profile'): void;
+  /**
+   * 伙伴级默认预算（`capabilities.contextWindowBudget`）真的变了：持久层已提交，让该伙伴
+   * 已存在的活任务也换到新窗口（不必等任务重建）。可选端口：只有桌面装配绑定它
+   * （Node Host 的伙伴预算目前不参与运行时对账），缺席 = 不通知。
+   */
+  onContextWindowBudgetChanged?(id: string, change: { previous: number | null; next: number | null }): Promise<void>;
   onChanged(id: string, change: 'created' | 'updated'): void;
   warn(message: string, fields: Record<string, unknown>): void;
 }
@@ -109,13 +116,32 @@ export function normalizeBotModelCapabilitiesOrThrow(
   config: Record<string, unknown>,
 ): Record<string, unknown> {
   try {
-    return normalizeBotProfileModelChain(config);
+    return normalizeBotContextWindowBudgetCapability(normalizeBotProfileModelChain(config));
   } catch (error) {
     throwIpcError(
       'INVALID_PARAMS',
       error instanceof Error ? error.message : 'Bot model chain is invalid',
     );
   }
+}
+
+/**
+ * 伙伴级默认上下文预算（`capabilities.contextWindowBudget`）的写入口收敛。
+ *
+ * 非法值（非数字 / 非有限数 / <=0 / 低于下限）一律**丢弃** = 未设置、跟随模型默认，不抛错：
+ * 它只是伙伴设置里的一行，一个可疑数字不该让整份资料保存失败。量级荒谬的上界按与
+ * `session-context-budget-store.ts` 同一口径（1_000 ~ 100_000_000）夹紧；真正生效的窗口仍由
+ * 运行期按目录物理上限与模型级上限收敛（`resolveConfiguredContextWindow`）。
+ */
+export function normalizeBotContextWindowBudgetCapability(
+  config: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!Object.prototype.hasOwnProperty.call(config, 'contextWindowBudget')) return config;
+  const next = { ...config };
+  const budget = normalizeContextWindowBudget(next.contextWindowBudget);
+  if (budget === null) delete next.contextWindowBudget;
+  else next.contextWindowBudget = budget;
+  return next;
 }
 
 export function botUserContextSource(config: Record<string, unknown>): string {
@@ -584,6 +610,16 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
       // permission chip; native Session serialization alone only orders transports.
       await ports.withPermissionChange(id, canonical?.sessionId, commitProfile);
     } else await commitProfile();
+    // 伙伴级默认预算改了就通知运行时：资料已落库，活任务的下一条消息就该用新窗口，
+    // 不必等任务重建。只在该字段真的变了时通知（按落库口径归一后比较）。
+    const budgetChange = botContextWindowBudgetChanged({
+      previousCapabilities: previous, nextCapabilities: normalizedNextConfig,
+    });
+    if (budgetChange && ports.onContextWindowBudgetChanged) {
+      await ports.onContextWindowBudgetChanged(id, budgetChange).catch(error => {
+        ports.warn('bot context window budget runtime notify failed', { botId: id, error: String(error) });
+      });
+    }
     // The files are the user's editing surface: rewrite only the file whose content this
     // save changed. An automatically regenerated default SOUL is written only if the
     // authoritative file still matches the frozen snapshot at the write boundary; a

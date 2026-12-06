@@ -183,6 +183,7 @@ export interface SessionRuntimeSelectionPorts {
   markRemoteSettingPersistedInsideHandler: typeof import('../device-link/dispatch.desktop.js').markRemoteSettingPersistedInsideHandler;
   getDesktopProviderService: () => Pick<ReturnType<typeof import('../maker-host/createDesktopProviderService.js').getDesktopProviderService>, 'listProviders'>;
   resolveConfiguredContextWindow: typeof import('../maker-host/model-context-settings.js').resolveConfiguredContextWindow;
+  /** 读取本任务的工作窗口预算。桌面侧绑到有效预算（任务级 ?? 伙伴默认），Host 侧只有任务级一处来源。 */
   readStoredSessionContextWindowBudget: typeof import('../maker-host/model-context-settings.js').readStoredSessionContextWindowBudget;
   listSshCodexProviders: typeof import('../maker-host/index.js').listSshCodexProviders;
   getCodexProxyAuthInjectionState: typeof import('../maker-host/codex-proxy-host.desktop.js').getCodexProxyAuthInjectionState;

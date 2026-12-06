@@ -65,6 +65,10 @@ import {
   readEffectiveBotPrimaryRoute,
   writeBotModelChainSettings,
 } from '../../maker-host/bot-model-chain-settings-store.js';
+import {
+  readBuddyContextWindowDefault,
+  writeBuddyContextWindowDefault,
+} from '../../maker-host/bot-context-window-default-store.js';
 import { extractMessagePreview, sessionToCamel } from '../mapper.js';
 import { normalizeBotToolCapabilities } from '../../../shared/botCapabilitySelection.js';
 import {
@@ -77,6 +81,8 @@ import {
 } from '../../maker-ipc/botProfileFolder.js';
 import { reconcileBotProfileFolderCore } from './botProfileFromFolderCore.js';
 import { requestBotRuntimeEpochRefresh } from '../../maker-ipc/botRuntimeEpochRefreshSignal.js';
+import { applyBotContextWindowBudgetChange } from '../../maker-ipc/botContextWindowBudgetSignal.js';
+import { readSessionContextWindowBudget } from '../../maker-host/session-context-budget-store.js';
 import { createLogger } from '../../logger.js';
 import { ensureBotProjectAutomations, ensureWorkspaceRepository, readWorkspaceRepositoryStatus } from '../../maker-ipc/botProjectMode.js';
 import { nameBotProject, prepareBotProjectWorkspace } from '../../maker-ipc/botProjectMode.desktop.js';
@@ -978,6 +984,25 @@ const profileWriter = createBotProfileWriter({
   }),
   coordinateBotModelSelection,
   requestRuntimeRefresh: requestBotRuntimeEpochRefresh,
+  // 伙伴级默认预算改了：该伙伴每条（未归档的）会话都走一次运行时应用。活任务在那边按
+  // 「关 handle 冷重建 / 回合中登记 pending、下一条消息生效」处理；无活实例 / maker 未就绪 /
+  // 有效窗口未变都是 no-op，所以这里不需要判断 live，也不额外新增 IPC。
+  async onContextWindowBudgetChanged(id, change) {
+    try {
+      const links = await getDbClient().drizzle.select({ sessionId: botSessionLinks.sessionId })
+        .from(botSessionLinks)
+        .where(and(eq(botSessionLinks.botId, id), isNull(botSessionLinks.archivedAt)));
+      for (const link of links) {
+        // 任务级档位优先于伙伴级：这类会话的窗口完全由自己的已保存值决定，伙伴级改动
+        // 对它没有任何影响。通知反而会让对账拿「伙伴旧值 vs 任务值」比出一个假变化，
+        // 白关一次活实例。所以这里按优先级口径直接跳过。
+        if (readSessionContextWindowBudget(link.sessionId) !== null) continue;
+        await applyBotContextWindowBudgetChange(link.sessionId, change);
+      }
+    } catch (error) {
+      log.warn('buddy context window budget notify failed', { botId: id, error: String(error) });
+    }
+  },
   onChanged: (botId, change) => broadcastBotProfileChanged({ botId, change }),
   warn: (message, fields) => log.warn(message, fields),
 });
@@ -1087,6 +1112,20 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
       raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
     const state = await writeBotModelChainSettings(body.modelChain);
     return { modelChain: state.value.modelChain, isCustomized: state.isCustomized };
+  });
+
+  // 「默认上下文上限」一行管这台电脑所有没单独设置过的伙伴（桌面本地设置，同默认模型）。
+  ipcMain.handle('local-db:bots:context-window-default-get', async (event) => {
+    assertTrustedAppRendererEvent(event);
+    return { contextWindowBudget: readBuddyContextWindowDefault() };
+  });
+
+  ipcMain.handle('local-db:bots:context-window-default-set', async (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const body =
+      raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+    const contextWindowBudget = await writeBuddyContextWindowDefault(body.contextWindowBudget);
+    return { contextWindowBudget };
   });
 
   // Global model preferences are desktop-local settings, like get/set above.

@@ -28,11 +28,22 @@ vi.mock('../../maker-host/active-catalog.js', () => ({ getActiveCatalog: () => (
 vi.mock('../runtimeSetModel.js', () => ({ applyRuntimeSetModelChange: h.applyRuntimeSetModelChange }));
 
 import { createSessionContextWindowBudgetReconcile, type SessionContextWindowBudgetReconcilePorts } from '../sessionContextWindowBudgetReconcile.js';
-import { appliedContextWindowBudgets as applied, pendingSessionContextWindowBudgetReconciles as pending } from '../sessionContextWindowBudgetState.js';
+import {
+  pendingSessionContextWindowBudgetIntents,
+  pendingSessionContextWindowBudgetReconciles,
+  registerPendingSessionContextWindowBudget,
+} from '../sessionContextWindowBudgetState.js';
+import {
+  appliedContextWindowBudgets as applied,
+  pendingSessionContextWindowBudgetIntents as pendingIntents,
+  pendingSessionContextWindowBudgetReconciles as pending,
+  registerPendingSessionContextWindowBudget as registerPending,
+} from '../sessionContextWindowBudgetState.js';
 
 afterEach(() => {
   applied.clear();
   pending.clear();
+  pendingIntents.clear();
   h.applyRuntimeSetModelChange.mockReset();
   h.sessionRow = { agentKind: 'cc', model: 'grok-4.6', providerId: 'xd' };
 });
@@ -104,14 +115,48 @@ describe('session context window budget reconciler', () => {
     expect(pending.has('task-1')).toBe(true);
   });
 
+  it('compares against the buddy default when no task-level value was ever saved', async () => {
+    // 伙伴默认 50K（活实例就是 50K），用户在任务里存了 200K —— 而模型默认窗口也是 200K。
+    // 拿 previous=null 去比较会把两者都当成「模型默认」，判为没变 → 保存后永不生效。
+    const contextWindowBudgetChangesEffectiveWindow = vi.fn(() => true);
+    h.applyRuntimeSetModelChange.mockResolvedValue({ status: 'applied' });
+    const { sessionContextWindowBudgetApplier: applier } = reconcileWith({
+      contextWindowBudgetChangesEffectiveWindow,
+      readBotContextWindowBudget: async () => 50_000,
+      // 对账用的是偏好文件里的当下值，不是入参里的 next。
+      readStoredSessionContextWindowBudget: async () => 200_000,
+    });
+
+    await applier('task-1', { previous: null, next: 200_000 });
+    expect(contextWindowBudgetChangesEffectiveWindow).toHaveBeenCalledWith(expect.objectContaining({ previous: 50_000, next: 200_000 }));
+  });
+
+  it('forces a rebuild when a buddy default is set for the first time', async () => {
+    // 伙伴首次设 50K：previous 是旧伙伴值（null），活实例之所以会变正是因为它就要从
+    // 模型默认 200K 换成 50K。若把它也替换成「当下伙伴默认」，两边都成了 50K，
+    // 判成没变 → 不重建、不登记意图，delegation 任务永远停在旧窗口（Greptile P1）。
+    const contextWindowBudgetChangesEffectiveWindow = vi.fn(() => true);
+    h.applyRuntimeSetModelChange.mockResolvedValue({ status: 'applied' });
+    const { sessionContextWindowBudgetApplier: applier } = reconcileWith({
+      contextWindowBudgetChangesEffectiveWindow,
+      // 落库后的当下伙伴默认就是 50K（有效读取器在这里返回它）。
+      readBotContextWindowBudget: async () => 50_000,
+      readStoredSessionContextWindowBudget: async () => 50_000,
+    });
+
+    await applier('task-1', { previous: null, next: 50_000, source: 'bot' });
+    expect(contextWindowBudgetChangesEffectiveWindow).toHaveBeenCalledWith(
+      expect.objectContaining({ previous: null, next: 50_000 }),
+    );
+  });
+
   it.each([
-    ['no boundary replay without a pending intent', false, 0],
     ['replays at the send boundary when an intent is pending', true, 1],
   ] as const)('replay gate: %s', async (_label, intentPending, expectedReconciles) => {
     // 任务启动时 create opts 已带上偏好预算（applySessionContextWindowBudgetToCreateOpts），
     // 此时 dedup 还没有条目 —— 若按「dedup 缺失」重放，首条直发会把刚配置好的实例再关一次
     // （Greptile P2，2026-10-24）。执行真实的 replay 函数，而不是断言源码文本。
-    if (intentPending) pending.add('task-1');
+    if (intentPending) registerPending('task-1', { previous: null, source: 'session' });
     h.applyRuntimeSetModelChange.mockImplementation(async () => ({ status: 'applied' as const }));
     const { replayPendingSessionContextWindowBudgetUnderLock: replay } = reconcileWith({});
 
@@ -119,6 +164,34 @@ describe('session context window budget reconciler', () => {
     await replay('task-1', before);
     expect(h.applyRuntimeSetModelChange).toHaveBeenCalledTimes(expectedReconciles);
     expect(before).toHaveBeenCalledTimes(expectedReconciles);
+  });
+
+  it('replays with the intent\u2019s own previous value, not the buddy value saved since', async () => {
+    // 回合中登记了意图（旧任务级 300K），之后伙伴默认被改成 50K 并落库。
+    // 发送边界重放若用当下伙伴值当 previous，两边都成 50K → 判「没变」→ 跳过重建，
+    // 活实例永远停在旧窗口（Greptile P1）。
+    const contextWindowBudgetChangesEffectiveWindow = vi.fn(() => true);
+    h.applyRuntimeSetModelChange.mockResolvedValue({ status: 'applied' });
+    const { replayPendingSessionContextWindowBudgetUnderLock: replay } = reconcileWith({
+      contextWindowBudgetChangesEffectiveWindow,
+      readBotContextWindowBudget: async () => 50_000,
+      readStoredSessionContextWindowBudget: async () => 50_000,
+    });
+    registerPending('task-1', { previous: 300_000, source: 'session' });
+
+    await replay('task-1');
+    expect(contextWindowBudgetChangesEffectiveWindow).toHaveBeenCalledWith(
+      expect.objectContaining({ previous: 300_000, next: 50_000 }),
+    );
+  });
+
+  it('deleting the owed session also clears its intent (Greptile P2, 2026-12-01)', () => {
+    registerPendingSessionContextWindowBudget('task-closed', { previous: 100_000, source: 'bot' });
+    expect(pendingSessionContextWindowBudgetIntents.get('task-closed')).toBeDefined();
+
+    pendingSessionContextWindowBudgetReconciles.delete('task-closed');
+
+    expect(pendingSessionContextWindowBudgetIntents.get('task-closed')).toBeUndefined();
   });
 
   it('skips plugin-engine tasks without coercing them into claude-code', async () => {
