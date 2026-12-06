@@ -4571,12 +4571,15 @@ function ModelSelectorContentView({
                 // 远程控制另一台电脑:左侧写那台的名字(那台的供应商要到那台上改,「配置模型」本来也不显示)。
                 // 正在看自己另一台电脑上的目录(Agent 在那台运行)时同样写那台的名字，不留空；分享来的供应商照旧给「配置模型」。
                 // 「管理供应商」经 Device Link 打开那台的远程设置(只给同账号电脑;分享与共享任务的电脑不给)。
+                // 遥控时在看第三台电脑的目录:底栏仍写被控那台,入口不给,免得列表是一台、点进去改的是另一台。
                 leading: quickConfig.device && deviceId
                   ? {
                       kind: 'device' as const,
                       deviceId: quickConfig.device.deviceId,
                       name: quickConfig.device.name,
-                      ...remoteProvidersManage(quickConfig.device.deviceId),
+                      ...(deviceId === quickConfig.device.deviceId
+                        ? remoteProvidersManage(quickConfig.device.deviceId)
+                        : {}),
                     }
                   : showProvidersEntry
                     ? { kind: 'connect' as const, disabled: interactionDisabled, onClick: navigateToProviders }

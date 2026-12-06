@@ -6591,6 +6591,26 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
     expect(footer()!.querySelector('[data-quick-config-manage-providers]')).toBeNull();
   });
 
+  // PR #16085 评审:遥控 B 时浏览第三台 C 的目录,底栏仍写 B;入口若还在,点进去改的是 B 而不是眼前的 C。
+  it.each([
+    ['被控电脑自己的目录', null, true],
+    ['第三台电脑的目录', 'desk-3', false],
+  ] as const)('遥控时浏览%s:「配置模型」只在列表就是底栏那台时出现', async (_label, selectedDeviceId, shown) => {
+    remoteProvidersRef.providers = providersRef.providers.map((provider) => ({ ...provider as object, remoteInvocationEnabled: true }));
+    linkedDevices.list = [
+      { deviceId: 'device-b', name: 'Studio Mac', online: true },
+      { deviceId: 'desk-3', name: 'Mini', online: true },
+    ];
+    onTestFinished(() => { remoteProvidersRef.providers = []; linkedDevices.list = null; });
+    renderPanel({
+      remoteAgent: { homeDeviceId: 'device-b', devices: [{ deviceId: 'desk-3', name: 'Mini' }], selectedDeviceId },
+      onUnifiedSelect: vi.fn(),
+      quickConfig: { device: { deviceId: 'device-b', name: 'Studio Mac' }, onManageDeviceProviders: vi.fn() },
+    });
+    await waitFor(() => expect(footer()!.querySelector('[data-quick-config-device]')?.textContent).toContain('Studio Mac'));
+    expect(!!footer()!.querySelector('[data-quick-config-manage-providers]')).toBe(shown);
+  });
+
   // 2026-11-30 实机核对：Agent 在自己另一台电脑上(不是远程控制)时，底栏左侧原来留空；和远程控制一样写那台的名字。
   it('names the other computer when the draft runs its agent there', async () => {
     remoteProvidersRef.providers = providersRef.providers.map((provider) => ({ ...provider as object, remoteInvocationEnabled: true }));

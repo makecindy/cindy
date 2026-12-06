@@ -23,7 +23,8 @@ export function SettingsSidebar({
   const { t } = useTranslation();
   return (
     <aside
-      className="flex h-full min-h-0 shrink-0 flex-col gap-2 overflow-y-auto pl-6 pr-4 pt-7"
+      // With a context, the title and context stay put in a short window and only the list below scrolls.
+      className={`flex h-full min-h-0 shrink-0 flex-col gap-2 pl-6 pr-4 pt-7${context ? '' : ' overflow-y-auto'}`}
       style={{ width }}
       aria-label={title}
     >
@@ -44,7 +45,14 @@ export function SettingsSidebar({
         </h1>
       </div>
       {context}
-      {children}
+      {context ? (
+        // The inset padding keeps focus rings inside the scroll box.
+        <div className="-mx-2 -mt-1 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pt-1">
+          {children}
+        </div>
+      ) : (
+        children
+      )}
     </aside>
   );
 }
