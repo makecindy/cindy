@@ -20,6 +20,7 @@ import {
   setRemoteTerminalErrorProbe,
 } from '@/lib/sessionAttentionStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   applyRemoteSessionActivity,
   getRemoteSessionActivity,
@@ -483,5 +484,86 @@ describe('clearSystemSessionAttention 的远程路由', () => {
       ['rs1', 'passive'],
     );
     setRemoteReceiptDisplayReady('rs1', false);
+  });
+});
+
+// 测试价值
+// - 生产入口与可观察结果：addSessionAttention / clearSessionAttention 写入，重新加载模块后
+//   hydrateSessionAttentionForOwner 读回；用户看到的是重启后侧栏绿点仍在、看过的不再出现。
+// - 依据：2026-12-05 用户确认「完成未读」绿点跨重启保留；红点由告警推导、蓝点不恢复。
+// - 现有覆盖缺口：此前 attention 只在内存，没有任何跨重启读写路径。
+// - 最小失败输入：标记一个 done 后重新加载模块再读回。
+// - tier：unit（jsdom localStorage，不触碰真实磁盘）。
+describe('sessionAttentionStore restart persistence (done only)', () => {
+  beforeEach(() => {
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      notificationClearSessionAttention: ipcClearMock,
+      notificationMarkSessionAttention: ipcMarkMock,
+      deviceLink: { invoke: deviceLinkInvokeMock },
+    };
+    window.localStorage.clear();
+  });
+  afterEach(() => {
+    clearSessionAttentionMany(['p-done', 'p-wait', 'p-err', 'p-seen'], { intent: 'explicit' });
+    setDataOwnerGeneration(null);
+    window.localStorage.clear();
+    vi.clearAllMocks();
+  });
+
+  it('restores unread completions for the same account without replaying reminders', async () => {
+    setDataOwnerGeneration('att-alice', 1);
+    addSessionAttention('p-done', 'done');
+    addSessionAttention('p-wait', 'awaiting');
+    addSessionAttention('p-err', 'done');
+    addSessionAttention('p-err', 'error');
+    addSessionAttention('p-seen', 'done');
+    clearSessionAttention('p-seen');
+
+    // reset-modules: sessionAttentionStore 的内存角标表与已读回账号集合（模拟应用重启）
+    vi.resetModules();
+    const fresh = await import('@/lib/sessionAttentionStore');
+    ipcMarkMock.mockClear();
+    fresh.hydrateSessionAttentionForOwner('att-bob');
+    expect(fresh.getSessionAttentionKind('p-done')).toBeUndefined();
+    fresh.hydrateSessionAttentionForOwner('att-alice');
+    expect(fresh.getSessionAttentionKind('p-done')).toBe('done');
+    expect(fresh.getSessionAttentionKind('p-wait')).toBeUndefined();
+    expect(fresh.getSessionAttentionKind('p-err')).toBeUndefined();
+    expect(fresh.getSessionAttentionKind('p-seen')).toBeUndefined();
+    expect(ipcMarkMock).not.toHaveBeenCalled();
+  });
+
+  it('explicit mark-as-read drops a persisted dot this window never loaded', async () => {
+    setDataOwnerGeneration('att-alice', 1);
+    addSessionAttention('p-done', 'done');
+
+    // reset-modules: 模拟另一个窗口(内存里没有 p-done,也未读回)
+    vi.resetModules();
+    const other = await import('@/lib/sessionAttentionStore');
+    (await import('@/contexts/dataOwnerGeneration')).setDataOwnerGeneration('att-alice', 1);
+    other.clearSessionAttention('p-done', { intent: 'explicit' });
+
+    // reset-modules: 模拟应用重启后读回
+    vi.resetModules();
+    const fresh = await import('@/lib/sessionAttentionStore');
+    fresh.hydrateSessionAttentionForOwner('att-alice');
+    expect(fresh.getSessionAttentionKind('p-done')).toBeUndefined();
+  });
+
+  it('a read broadcast from main drops a persisted dot this window never loaded', async () => {
+    setDataOwnerGeneration('att-alice', 1);
+    addSessionAttention('p-done', 'done');
+
+    // reset-modules: 模拟另一个窗口(内存里没有 p-done,也未读回)
+    vi.resetModules();
+    const other = await import('@/lib/sessionAttentionStore');
+    (await import('@/contexts/dataOwnerGeneration')).setDataOwnerGeneration('att-alice', 1);
+    other.applyMainSessionAttentionCleared('p-done', 'passive');
+
+    // reset-modules: 模拟应用重启后读回
+    vi.resetModules();
+    const fresh = await import('@/lib/sessionAttentionStore');
+    fresh.hydrateSessionAttentionForOwner('att-alice');
+    expect(fresh.getSessionAttentionKind('p-done')).toBeUndefined();
   });
 });

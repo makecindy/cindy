@@ -1,6 +1,6 @@
-import { FEISHU_CARD_REPLY_FEATURE, createCardReplySender, createOfficialCardRequests, registerOfficialCardRoute } from './taskCards.js';
+import { registerOfficialBoundTasks, registerScheduledOfficial, FEISHU_CARD_REPLY_FEATURE, createCardReplySender, createOfficialCardRequests, registerOfficialCardRoute } from './taskCards.js';
 import { receiveTaskCard, type CardCaller } from '../im/feishu/taskCards.js';
-import { HOOK_FEATURE_FEISHU_CARDS, makeFeishuCardReceipt } from '@cindy/slack-hook-protocol';
+import { HOOK_FEATURE_FEISHU_BOUND_CARD, HOOK_FEATURE_FEISHU_CARDS, makeFeishuCardReceipt } from '@cindy/slack-hook-protocol';
 /**
  * hook-control/manager.ts
  * ---------------------------------------------------------------------------
@@ -912,6 +912,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       HOOK_FEATURE_FEISHU_FINAL_OPS,
       HOOK_FEATURE_FEISHU_CARDS,
       FEISHU_CARD_REPLY_FEATURE,
+      HOOK_FEATURE_FEISHU_BOUND_CARD,
       HOOK_FEATURE_IM_QUESTIONS,
     ],
 
@@ -1202,6 +1203,10 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     return `${id}:${account}:${provider}`;
   }
 
+  const registerBoundTasks = () => registerOfficialBoundTasks(id =>
+    accountActive && !disposed && !!dispatcher?.hasBoundFeishuTask?.(dispatchId('feishu'), id));
+  if (accountActive) registerBoundTasks();
+
   function activateCurrentAccount(): void {
     if (accountActive || disposed) return;
     accountActive = true;
@@ -1211,6 +1216,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     // pendingAccountOps，保证未来若恢复本地维护动作也受账号 DB 边界保护。
     trackAccountOp(sweepGroupWindowExpired());
     dispatcher?.activateAccount();
+    registerBoundTasks();
     multiBindings = store.get().bindingsCache.map((entry) => ({ ...entry, displaced: false }));
     for (const lane of lanes) {
       lane.binding = lane.config.restoreCachedBinding();
@@ -2590,12 +2596,12 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           !confirmedLaneBindings(lane).some(b => b.scopeId === route.scopeId && b.bindingId === route.bindingId &&
             b.principalId === route.respondent)) throw new Error('CARD_ROUTE_CHANGED');
     };
-    const sendReply = (text: string, key: string, checkFeature?: () => void) => cardReplies.send({ route }, text, key, frame => {
+    const sendReply = (text: string, key: string, checkFeature?: () => void, beforeChunk?: () => Promise<void>) => cardReplies.send({ route }, text, key, frame => {
       assertCurrent();
       checkFeature?.();
       if (!lane.serverFeatures.includes(FEISHU_CARD_REPLY_FEATURE)) throw new Error('CARD_UNSUPPORTED');
       return lane.transport?.send(frame) ?? false;
-    });
+    }, beforeChunk);
     return { assertCurrent, sendReply };
   }
 
@@ -2689,6 +2695,33 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       // transportReady 已保证 lane 非空(neutral 帧不会带 null lane 走到这里)
       if (lane !== null) {
         handleProviderBindStatus(lane, msg.payload, msg.type === 'provider.bind.state');
+        if (expectedProvider === 'feishu') registerScheduledOfficial((sessionId, directory, link) => {
+          const connection = dispatchId('feishu');
+          const conversation = () => dispatcher?.boundFeishuConversation?.(connection, sessionId, directory, link);
+          const bound = conversation();
+          const key = bound?.key;
+          const identity = key && feishuLaneIdentityOf(key);
+          if (!key || !identity) return;
+          const binding = confirmedLaneBindings(lane).find(row =>
+            row.scopeId === identity.appId && row.principalId === identity.openId);
+          if (!binding?.bindingId) return;
+          const route = { channel: 'official' as const, scopeId: identity.appId, respondent: identity.openId,
+            bindingId: binding.bindingId, conversation: key, group: key.startsWith('feishu:topic:'),
+            companion: store.get().companionBotIds?.feishu ?? null, companionGeneration: store.get().feishuCardGeneration };
+          const outbound = feishuOutbound(lane, route);
+          const assertCurrent = () => {
+            outbound.assertCurrent();
+            const live = conversation();
+            if (live?.key !== key || live.generation !== bound.generation) throw new Error('CARD_ROUTE_CHANGED');
+          };
+          const transmit = (frame: HookMessage) => { assertCurrent(); return lane.transport?.send(frame) ?? false; };
+          return { route, assertCurrent, botName: binding.scopeName ?? undefined, bindingGeneration: bound.generation, caller: requestId => ({ route, requestId, assertCurrent, apply: (_row, req) => {
+            assertCurrent();
+            if (!lane.serverFeatures.includes(HOOK_FEATURE_FEISHU_CARDS) ||
+                (req.op === 'create' && !lane.serverFeatures.includes(HOOK_FEATURE_FEISHU_BOUND_CARD))) throw new Error('CARD_SCHEDULE_UNSUPPORTED');
+            return req.op === 'create' ? cardReplies.createBound(route, req, transmit) : cardRequests.send(req, transmit, true);
+          } }), sendText: (text, id, check) => outbound.sendReply(text, id, undefined, check) };
+        });
         if (expectedProvider === 'feishu') registerOfficialCardRoute(row => {
           const outbound = feishuOutbound(lane, row.route);
           const checkCards = () => {

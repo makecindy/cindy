@@ -427,20 +427,26 @@ struct AccessoryQuotaTube: View {
     let wellHeight = max(0, height - 2 * inset)
     let fraction = source.fill.isFinite ? min(1, max(0, source.fill)) : 0
     let liquidHeight = fraction > 0 ? min(wellHeight, max(1, fraction * wellHeight)) : 0
+    let cycleFraction = (source.cycleFill ?? 0).isFinite ? min(1, max(0, source.cycleFill ?? 0)) : 0
+    let cycleHeight = cycleFraction > fraction + 0.01 ? min(wellHeight, max(liquidHeight + 1, cycleFraction * wellHeight)) : 0
     let percent = source.unit == "%" && source.value != nil && !source.reserve
     ZStack {
       RoundedRectangle(cornerRadius: radius, style: .circular)
         .fill(LinearGradient(colors: [.primary.opacity(0.10), .primary.opacity(0.025)],
                              startPoint: .top, endPoint: .bottom))
       if percent {
-        VStack(spacing: 0) {
-          Spacer(minLength: 0)
+        ZStack(alignment: .bottom) {
+          if cycleHeight > 0 {
+            UnevenRoundedRectangle(topLeadingRadius: 0.7, topTrailingRadius: 0.7, style: .circular)
+              .fill(.primary.opacity(0.22))
+              .frame(height: cycleHeight)
+          }
           let surface = min(0.7, liquidHeight / 2)
           UnevenRoundedRectangle(topLeadingRadius: surface, topTrailingRadius: surface, style: .circular)
             .fill(.primary.opacity(0.68))
             .frame(height: liquidHeight)
         }
-        .frame(width: wellWidth, height: wellHeight)
+        .frame(width: wellWidth, height: wellHeight, alignment: .bottom)
         .clipShape(RoundedRectangle(cornerRadius: innerRadius, style: .circular))
       } else {
         // Balances have no denominator; keep a striped well without implying percentage.

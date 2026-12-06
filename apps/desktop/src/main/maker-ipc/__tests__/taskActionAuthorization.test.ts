@@ -13,6 +13,7 @@ import { getDesktopMcpToolApprovalPolicy } from '../../maker-host/mcp-tool-appro
 import { withToolCallAuthority } from '../../../../../../packages/lizi-mcps/src/tool-call-authority.js';
 import { createOrcaMcpServer } from '../../../../../../packages/lizi-mcps/src/orca/server.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
+import type { SupportedLocale } from '../../../shared/locale.js';
 import {
   assertTaskActionCurrent,
   admitTaskAction,
@@ -268,7 +269,7 @@ const releases: Array<() => void> = [];
 afterEach(() => {
   releases.splice(0).forEach((release) => release());
 });
-function desktopFixture(kind: 'private' | 'group' | 'automatic' = 'group') {
+function desktopFixture(kind: 'private' | 'group' | 'automatic' = 'group', getUiLocale?: () => SupportedLocale) {
   const caller = {
     source: 'bot',
     role: kind === 'group' ? 'group' : 'canonical',
@@ -330,7 +331,7 @@ function desktopFixture(kind: 'private' | 'group' | 'automatic' = 'group') {
   };
   const getSession = vi.fn((): typeof runtime | undefined => runtime);
   const authorize = createDesktopTaskActionAuthorizer({
-    input: () => ({ ...activeInput }), confirm, getSession,
+    input: () => ({ ...activeInput }), confirm, getSession, getUiLocale,
   });
   return { authorize, confirm, activeInput, caller, rows, runtime, getSession };
 }
@@ -738,15 +739,15 @@ describe('Desktop owner input task actions', () => {
   // #6399, unit: the action-set loop cannot detect a missing tool. Invoke the
   // registered DirectToolSink handler: an automatic focus request must not reach
   // the Host callback that persists focus/resumes an idle Worker; owner input can.
-  it('guards switch_focus through the registered Orca entry without adding an owner confirmation', async () => {
-    const h = desktopFixture('automatic');
+  function orcaServer(h: ReturnType<typeof desktopFixture>) {
     const switchFocus = vi.fn(async () => ({ ok: true as const, workerId: 'worker' }));
     const unused = async (): Promise<never> => { throw new Error('Unexpected Orca operation'); };
+    const sendToWorker = vi.fn(unused);
     const server = createOrcaMcpServer(
       {
         authorizeCall: h.authorize, switchFocus,
         startTeam: unused, createWorker: unused, listWorkers: unused,
-        sendToWorker: unused, interruptWorker: unused, listWorkerQueuedMessages: unused,
+        sendToWorker, interruptWorker: unused, listWorkerQueuedMessages: unused,
         updateWorkerQueuedMessage: unused, cancelWorkerQueuedMessage: unused,
         mergeWorkerQueuedMessages: unused, steerWorkerQueuedMessage: unused,
         moveWorkerQueuedMessage: unused,
@@ -758,9 +759,41 @@ describe('Desktop owner input task actions', () => {
       },
       { sessionId: 'companion', agentKind: 'codex', workingDir: '/tmp/test' },
     );
-    const handler = (server as unknown as {
-      _registeredTools: Record<string, { handler(args: unknown): Promise<unknown> }>;
-    })._registeredTools.switch_focus.handler;
+    const handlers = (server as unknown as {
+      _registeredTools: Record<string, { handler(args: unknown): Promise<{ content: { text: string }[] }> }>;
+    })._registeredTools;
+    return { server, handlers, sendToWorker, switchFocus };
+  }
+
+  // #15707, unit: a failed host check before dispatch must report the outcome and
+  // recovery through the MCP payload. Checking the decision code alone misses the old owner hint.
+  it.each([
+    [undefined, /not sent.*new turn/is],
+    ['ja', /not sent.*new turn/is],
+    ['zh-CN', /未发送.*新回合/s],
+    ['zh-TW', /未送出.*新回合/s],
+    ['zh-Hans-x-lzh', /未发送.*新回合/s],
+    ['zh-Hant-x-lzh', /未送出.*新回合/s],
+  ] as const)(
+    'explains an unadmitted send_to_worker using the host locale %s', async (locale, hint) => {
+      const h = desktopFixture('private', locale && (() => locale));
+      const { server, handlers, sendToWorker } = orcaServer(h);
+      const db = hostFacts.getDb();
+      hostFacts.getDb.mockReturnValueOnce(db).mockImplementationOnce(() => { throw new Error('check unavailable'); });
+      try {
+        const result = await handlers.send_to_worker.handler({ worker_id: 'worker', message: 'hello' });
+        expect(JSON.parse(result.content[0].text)).toMatchObject({
+          ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', data: { hint: expect.stringMatching(hint) },
+        });
+        expect(sendToWorker).not.toHaveBeenCalled();
+      } finally { await server.close(); }
+    },
+  );
+
+  it('guards switch_focus through the registered Orca entry without adding an owner confirmation', async () => {
+    const h = desktopFixture('automatic');
+    const { server, handlers, switchFocus } = orcaServer(h);
+    const handler = handlers.switch_focus.handler;
     try {
       expect(await handler({ worker_id_or_label: 'worker' })).toMatchObject({ isError: true });
       expect(switchFocus).not.toHaveBeenCalled();

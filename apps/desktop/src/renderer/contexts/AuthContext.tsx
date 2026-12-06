@@ -61,6 +61,7 @@ import { setWorkdirModelMemoryOwner } from '@/state/workdirModelMemory';
 import { setNewMakerDraftOwner } from '@/state/newMakerDraft';
 import { setModelVisibilityOwner } from '@/state/modelVisibilityPrefs';
 import { setComposerDraftOwner } from '@/lib/composerDraftStore';
+import { hydrateSessionAttentionForOwner } from '@/lib/sessionAttentionStore';
 import { setBotReadStateOwner } from '@/features/bots/botReadState';
 import { setPendingHandoffOwner } from '@/state/pendingFirstMessage';
 import { rememberSsoOrgIdentifier } from '@/state/ssoOrgHistory';
@@ -387,6 +388,7 @@ export function AuthProvider({
       // 按本机工作目录记忆的模型配置与 newMakerDraft 同分区:多账号不串目录偏好。
       setWorkdirModelMemoryOwner(state.dataOwnerId);
       setComposerDraftOwner(state.dataOwnerId);
+      hydrateSessionAttentionForOwner(state.dataOwnerId);
       setBotReadStateOwner(state.dataOwnerId);
       setPendingHandoffOwner(state.dataOwnerId);
       setDeferredUiAssignmentOwner(state.dataOwnerId);

@@ -37,6 +37,7 @@ export function buildUsageWidgetSnapshot(
   nowMs: number,
   raw: (key: string) => string | null,
   series?: MenubarModelSeries,
+  target: 'mobile' | 'desktop' = 'mobile',
 ): MobileUsageWidgetSnapshot | null {
   if (view.gate) return null;
   const logoOf = new Map<string, MobileUsageWidgetSource['logo']>(
@@ -65,9 +66,12 @@ export function buildUsageWidgetSnapshot(
       label: cell.valueLabel,
       level: cell.level,
       fill: cell.fill,
+      ...(typeof cell.cycleFill === 'number' && Number.isFinite(cell.cycleFill) ? { cycleFill: cell.cycleFill } : {}),
       reserve: cell.reserve,
       emphasized: cell.emphasized,
-      when: cell.when,
+      // The iPhone lock-screen accessibility label treats nonempty timing text as a reset.
+      when: target === 'mobile' && cell.resetsAtMs == null && !cell.stale
+        && cell.logoSvg === familyLogo('stepfun-plan') ? '' : cell.when,
       resetsAtMs: cell.resetsAtMs ?? null,
       ...(cell.stale ? { stale: true } : {}),
       ...(cell.unusedAtReset ? { unusedAtReset: true } : {}),

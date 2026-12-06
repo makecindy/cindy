@@ -139,7 +139,7 @@ function DeviceManagementContent() {
     (previous, next) => previous.length === next.length && previous.every((id, index) => id === next[index]),
   );
   const connections = useDeviceConnectionReadings(focused, onlineIds, getDeviceConnections);
-  const monitoring = useMultiDeviceLiveMonitoring(rows, focused);
+  const monitoring = useMultiDeviceLiveMonitoring(rows, focused, manager.loaded);
 
   const [updateTarget, setUpdateTarget] = useState<PeerUpdateConfirmTarget | null>(null);
   const [updateSubmitting, setUpdateSubmitting] = useState(false);

@@ -94,8 +94,13 @@ export default {
       await page.mouse.up();
       assert.equal(await page.locator('[data-ui-page-subject]').getAttribute('data-jumped'), 'third');
       await page.mouse.move(300, 100);
-      assert.equal(await toggle.evaluate(el => getComputedStyle(el).opacity), '0');
-      await ui.capture('filtered-hidden');
+      await page.waitForFunction(() => {
+        const nav = document.querySelector('nav');
+        return nav !== null && getComputedStyle(nav).opacity === '0.4';
+      });
+      assert.equal(await toggle.evaluate(el => getComputedStyle(el).opacity), '1');
+      assert.equal(await toggle.evaluate(el => getComputedStyle(el.closest('nav')).opacity), '0.4');
+      await ui.capture('filtered-idle-visible');
       await ticks.first().hover();
       await toggle.click();
       assert.deepEqual(await positions(), before);
