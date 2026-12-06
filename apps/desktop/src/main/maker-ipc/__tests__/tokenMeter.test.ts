@@ -342,6 +342,45 @@ describe('token meter features', () => {
     expect(reads).toBe(2); // 零计数已入缓存，第二次不重读
   });
 
+  it('skips prewarming placeholders inside media blocks and SKIP_KEYS', async () => {
+    // Codex 第 25 轮：计量走查在媒体块容器处分流（MEDIA_BLOCK_TYPES 与
+    // Gemini inlineData/fileData 形态），里面的占位符永远不会被解析；SKIP_KEYS
+    // 下的字段同样不进计数。预热却仍去读它们的保留文件（可达数百 MB）纯屑白耗。
+    // 预热走查镜像同一组排除分支；毒化读证明媒体块/SKIP_KEYS 的 token 没被读，
+    // 普通文本 token 照常预热（unfilled=0）。
+    const seen: string[] = [];
+    const retention = {
+      meta: (t: string) => ({ token: t, ownerId: 'owner-1', sessionId: 'session-1' }) as never,
+      readFull: (t: string) => {
+        seen.push(t);
+        if (t !== 'feed111122223333') {
+          throw new Error('excluded token must not be prewarmed: ' + t);
+        }
+        return ' 普通汉字 ';
+      },
+    } as unknown as ToolResultRetention;
+    const body = {
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'input_image', image_url: { url: '__cindy_retained__:beef111122223333' } },
+            { inlineData: { mimeType: 'image/png', data: '__cindy_retained__:cafe111122223333' } },
+            {
+              type: 'text',
+              text: '__cindy_retained__:feed111122223333',
+              signature: '__cindy_retained__:dead111122223333',
+            },
+          ],
+        },
+      ],
+    };
+    const first = await measureRetained(body as Record<string, unknown>, retention, 'owner-1');
+    expect(first.unfilled).toBe(0); // 被排除的占位符走查从不询问；文本占位符已预热
+    expect(seen).toEqual(['feed111122223333']);
+    expect(first.counts.han).toBe(4); // 普通文本 token 的汉字
+  });
+
   it('meters companion-only hooks the same as payload hooks', () => {
     // Codex 第 23 轮：companionPayloadTargets 是唯一挂载来源时，runtimeControl
     // 会把 payload 域 companion 改写回写主请求，折叠真实发生，必须计量。

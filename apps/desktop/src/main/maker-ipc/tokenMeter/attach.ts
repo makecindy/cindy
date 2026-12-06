@@ -24,6 +24,8 @@ import {
   emptyFeatureCounts,
   featureCountsOfRequestBodyAsync,
   isDataUri,
+  MEDIA_BLOCK_TYPES,
+  SKIP_KEYS,
   type FeatureCounts,
 } from './features.js';
 
@@ -139,6 +141,10 @@ async function warmRetainedCount(
  * 再逐个读原文并分片让步计数。之后 featureCountsOfRequestBodyAsync 的 resolver
  * 只查缓存，主循环里不再有磁盘读，也不会被整段保留文本的同步计数阻塞。
  */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 export async function warmRetainedCounts(
   body: Record<string, unknown>,
   retention: ToolResultRetention,
@@ -150,8 +156,25 @@ export async function warmRetainedCounts(
       for (const item of value) collect(item);
       return;
     }
-    if (value !== null && typeof value === 'object') {
-      for (const item of Object.values(value)) collect(item);
+    if (isRecord(value)) {
+      const kind = typeof value.type === 'string' ? value.type : undefined;
+      // 镜像计量走查（walkContentAsync）在容器处的排除分支：媒体块与 Gemini
+      // inlineData/fileData 形态整块不计，里面的占位符永远不会被解析——预热去读
+      // 它们的保留文件只是白耗数百 MB 的磁盘 I/O 与主进程 CPU（Codex 第 25 轮）。
+      if (kind && MEDIA_BLOCK_TYPES.has(kind)) return;
+      if (
+        isRecord(value.inlineData) ||
+        isRecord(value.inline_data) ||
+        isRecord(value.fileData) ||
+        isRecord(value.file_data)
+      ) {
+        return;
+      }
+      // SKIP_KEYS 与 unknown 序列化口径一致：这些键下的占位符同样不会被解析。
+      for (const [key, item] of Object.entries(value)) {
+        if (SKIP_KEYS.has(key)) continue;
+        collect(item);
+      }
       return;
     }
     if (typeof value === 'string' && isRetainedPlaceholder(value)) {

@@ -124,7 +124,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * 不参与特征的签名载荷。注意别跳过 `data`：工具参数里常有同名键（终端输入、
  * 文件内容），那是正文的一部分；二进制载荷按块类型（image/inlineData）整块跳过。
  */
-const SKIP_KEYS = new Set(['signature', 'thinking_signature', 'cache_control']);
+export const SKIP_KEYS = new Set(['signature', 'thinking_signature', 'cache_control']);
 
 /** 整串保留占位符（`__cindy_retained__:<16hex>`），与宿主 retention 的铸造格式一致。 */
 const RETAINED_TOKEN_RE = /^__cindy_retained__:[0-9a-f]{16}$/;
@@ -374,7 +374,7 @@ const RESULT_BLOCK_TYPES = new Set([
   'function_call_output',
   'custom_tool_call_output',
 ]);
-const MEDIA_BLOCK_TYPES = new Set([
+export const MEDIA_BLOCK_TYPES = new Set([
   'image',
   'input_image',
   'image_url',
