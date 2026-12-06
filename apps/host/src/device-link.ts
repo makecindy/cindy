@@ -2577,6 +2577,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       await Promise.allSettled([
         ...pending, dispatch.drainInboundExecutions(), packagePeer?.drain(), pluginManagement?.drain(),
       ]);
+      // Drain any detached `worktree:sync-branch` background operations that returned
+      // `{ pending: true }` (or entered right before inbound drain finished) before sign-out completes.
+      await Promise.allSettled([gitOps?.drain()]);
       botBoundary.setRemoteBotSessionLookup(null);
     },
   };

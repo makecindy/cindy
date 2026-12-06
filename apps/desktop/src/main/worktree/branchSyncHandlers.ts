@@ -69,6 +69,15 @@ export function createBranchSyncHandlers<Event>(deps: {
     }
   >();
   let activeOperations = 0;
+  const activeSyncs = new Set<Promise<unknown>>();
+  function trackSync<T>(work: Promise<T>): Promise<T> {
+    activeSyncs.add(work);
+    const cleanup = () => {
+      activeSyncs.delete(work);
+    };
+    void work.then(cleanup, cleanup);
+    return work;
+  }
   const completed = new Map<string, ReturnType<typeof setTimeout>>();
   function forgetCompleted(id: string) {
     clearTimeout(completed.get(id));
@@ -123,7 +132,7 @@ export function createBranchSyncHandlers<Event>(deps: {
           !/^[a-f0-9-]{36}$/.test(body.operationId))
       )
         throwIpcError('INVALID_PARAMS', 'Invalid branch sync operation');
-      if (body.waitForResult !== true) return run(() => syncBranch(req));
+      if (body.waitForResult !== true) return trackSync(run(() => syncBranch(req)));
       const scope = deps.getCallerScope();
       if (!scope) throwIpcError('INTERNAL', BRANCH_SYNC_ERROR_PREFIX + 'changed');
       let operationId = body.operationId as string | undefined;
@@ -142,12 +151,14 @@ export function createBranchSyncHandlers<Event>(deps: {
         activeOperations += 1;
         operationId = randomUUID();
         const id = operationId;
-        const outcome: Promise<Outcome> = Promise.resolve()
-          .then(() => run(() => syncBranch(req)))
-          .then(
-            (result) => ({ result }),
-            (error: unknown) => ({ error }),
-          );
+        const outcome: Promise<Outcome> = trackSync(
+          Promise.resolve()
+            .then(() => run(() => syncBranch(req)))
+            .then(
+              (result) => ({ result }),
+              (error: unknown) => ({ error }),
+            ),
+        );
         operations.set(id, { scope, req, outcome });
         // Retain terminal outcomes briefly for a delayed continuation. Running
         // downloads are bounded by Git inactivity, not by polling wall time.
@@ -162,6 +173,15 @@ export function createBranchSyncHandlers<Event>(deps: {
         });
       }
       return wait(operationId);
+    },
+    /** Wait for all in-flight branch sync operations (including detached waitForResult tasks) to settle. */
+    async drain(): Promise<void> {
+      while (activeSyncs.size > 0) {
+        await Promise.allSettled([...activeSyncs]);
+      }
+      for (const id of [...completed.keys()]) {
+        forgetCompleted(id);
+      }
     },
   };
 }
