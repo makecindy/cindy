@@ -162,10 +162,11 @@ export type AcpContentBlock =
 export interface AcpHttpHeader { name: string; value: string }
 export interface AcpEnvVariable { name: string; value: string }
 
+/** `name` is the wire id; `displayName` is what the user sees in settings, when the two differ. */
 export type AcpMcpServer =
-  | { type: 'http'; name: string; url: string; headers: AcpHttpHeader[] }
-  | { type: 'sse'; name: string; url: string; headers: AcpHttpHeader[] }
-  | { name: string; command: string; args: string[]; env: AcpEnvVariable[] };
+  | { type: 'http'; name: string; displayName?: string; url: string; headers: AcpHttpHeader[] }
+  | { type: 'sse'; name: string; displayName?: string; url: string; headers: AcpHttpHeader[] }
+  | { name: string; displayName?: string; command: string; args: string[]; env: AcpEnvVariable[] };
 
 export interface AcpAgentCapabilities {
   loadSession: boolean;

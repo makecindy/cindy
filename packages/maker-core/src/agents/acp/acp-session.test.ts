@@ -561,6 +561,36 @@ describe('openAcpSession handshake', () => {
   });
 
   // 测试价值
+  // - 生产入口与可观察结果：自定义 MCP 的界面标签（`displayName`）与线上 id（`name`）不同时，
+  //   用户看到的错误点名标签（设置里唯一可见的那一行），日志仍记 id；`displayName` 不上 wire。
+  // - Bug／规则依据：评审（codex，2026-12-06）——非 ASCII 标签生成 `custom_mcp-2` 这类隐藏 id，
+  //   McpServerDialog 明确不展示该 id，设置行只渲染名称与 URL，只报 id 用户找不到对应条目。
+  // - 现有覆盖缺口：既有用例的下发服务都没有标签，没覆盖「标签与 id 不同」这条路径。
+  // - 最小失败输入：下发 `{ name: 'custom_mcp-2', displayName: '财务工具' }`，details 点名该 id。
+  // - tier：unit（进程内假对端，无真实等待）。
+  it('names the MCP server by its settings label without putting the label on the wire', async () => {
+    const agent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error('Internal error'), { code: -32603, data: { details: 'mcp-client(custom_mcp-2): failed' } }); } },
+    });
+    const warn = vi.fn();
+    const logger: Logger = {
+      trace: () => {}, debug: () => {}, info: () => {}, warn, error: () => {}, fatal: () => {}, child: () => logger,
+    };
+    const failure = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, logger,
+      mcpServers: [{ type: 'http', name: 'custom_mcp-2', displayName: '财务工具', url: 'http://127.0.0.1:1/mcp', headers: [] }],
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AcpSessionSetupError);
+    expect(failure).toMatchObject({ failedServer: 'custom_mcp-2', failedServerLabel: '财务工具' });
+    expect((failure as Error).message).toContain('MCP server "财务工具"');
+    expect(warn.mock.calls[0]![1]).toMatchObject({ failedServer: 'custom_mcp-2' });
+    expect(agent.sent[1]!.params).toMatchObject({ mcpServers: [{ name: 'custom_mcp-2' }] });
+    expect(JSON.stringify(agent.sent)).not.toContain('财务工具');
+    expect(agent.closedByClient).toBe(true);
+  });
+
+  // 测试价值
   // - 生产入口与可观察结果：同一失败路径下不被改写的三种 -32603——没点名任何 Cindy 下发的服务
   //   （模型/配置/目录问题）、点名了但文本是网络故障、以及已分类的账号错误；用户与发送入口看到的
   //   仍是原来的错误类型与原文，自动重试与换号照旧。
@@ -606,6 +636,8 @@ describe('openAcpSession handshake', () => {
     { name: 'a name with no MCP marker next to it', details: 'cindy_bridge: failed', server: 'cindy_bridge', peerMessage: 'cindy_bridge: failed', rewritten: false },
     { name: 'a presigned S3 URL in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://b.s3.amazonaws.com/x?X-Amz-Credential=AKIA1&X-Amz-Signature=deadbeefcafe1234 failed', rewritten: true },
     { name: 'an Azure SAS signature in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://acct.blob.core.windows.net/c/b?sv=2021&sig=SuperSecretSig123 failed', rewritten: true },
+    { name: 'URL userinfo in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://alice:p4ssw0rd@mcp.example/x failed', rewritten: true },
+    { name: 'the MCP protocol role rather than a server name', details: 'MCP client: Unknown model gpt-x', server: 'client', peerMessage: 'MCP client: Unknown model gpt-x', rewritten: false },
   ])('keeps attribution and credentials out of the failure report: $name', async ({ details, server, peerMessage, rewritten }) => {
     const agent = createFakeAgent({
       agentCapabilities: { mcpCapabilities: { http: true } },
@@ -627,6 +659,7 @@ describe('openAcpSession handshake', () => {
     const logged = JSON.stringify(warn.mock.calls);
     expect(logged).not.toContain('deadbeefcafe1234');
     expect(logged).not.toContain('SuperSecretSig123');
+    expect(logged).not.toContain('p4ssw0rd');
     expect(agent.closedByClient).toBe(true);
   });
 
@@ -2936,12 +2969,14 @@ describe('AcpAgent (the acp engine)', () => {
     expect(acpMcpServersFromBridge({
       mcpBridge: { token: 'tok', servers: [
         { name: 'cindy_tools', url: 'http://127.0.0.1:9/mcp/cindy_tools' },
+        { name: 'custom_mcp-2', displayName: '财务工具', url: 'http://127.0.0.1:9/mcp/custom' },
         { name: 'remote_ok', url: 'https://mcp.example/a', remote: { headerEnvVars: { 'X-Key': 'K1' }, startupTimeoutMs: 1, requestTimeoutMs: 1 } },
         { name: 'remote_missing', url: 'https://mcp.example/b', remote: { headerEnvVars: { 'X-Key': 'K2' }, startupTimeoutMs: 1, requestTimeoutMs: 1 } },
       ] },
       mcpEnv: { K1: 'secret' },
     })).toEqual([
       { type: 'http', name: 'cindy_tools', url: 'http://127.0.0.1:9/mcp/cindy_tools', headers: [{ name: 'Authorization', value: 'Bearer tok' }] },
+      { type: 'http', name: 'custom_mcp-2', displayName: '财务工具', url: 'http://127.0.0.1:9/mcp/custom', headers: [{ name: 'Authorization', value: 'Bearer tok' }] },
     ]);
   });
 

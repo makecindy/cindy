@@ -477,6 +477,13 @@ export function filterMcpServers(
   return { accepted, dropped };
 }
 
+/** The wire shape: ACP has no label field, so `displayName` stays on Cindy's side. */
+function toWireMcpServer(server: AcpMcpServer): AcpMcpServer {
+  if (!server.displayName) return server;
+  const { displayName: _label, ...wire } = server;
+  return wire as AcpMcpServer;
+}
+
 /**
  * An agent that cannot start one of the MCP servers Cindy hands it often refuses the whole
  * `session/new` with a bare `-32603 Internal error`, naming the server only in `error.data.details`.
@@ -485,14 +492,23 @@ export function filterMcpServers(
  * (docs/dev-rules/acp-plugin-harness.md §1: no CLI-specific handling here).
  */
 export class AcpSessionSetupError extends Error {
-  constructor(readonly code: number, readonly failedServer: string, readonly cause?: unknown) {
-    super(`MCP server "${failedServer}" could not connect or sync its tools, so the plugin engine did not start this task. Check that connection in Settings → Tools → External tools, then retry, or run this task with another engine.`);
+  constructor(
+    readonly code: number,
+    readonly failedServer: string,
+    readonly cause?: unknown,
+    /** What the settings row shows, when the hidden wire id differs from it. */
+    readonly failedServerLabel = failedServer,
+  ) {
+    super(`MCP server "${failedServerLabel}" could not connect or sync its tools, so the plugin engine did not start this task. Check that connection in Settings → Tools → External tools, then retry, or run this task with another engine.`);
     this.name = 'AcpSessionSetupError';
   }
 }
 
+/** Words that name a role in the protocol, not a server Cindy sent. */
+const MCP_ROLE_WORDS = new Set(['mcp', 'client', 'server']);
+
 /** The server Cindy sent whose name the peer's diagnostic mentions, if it mentions one. */
-function readFailedMcpServer(data: unknown, sent: readonly string[]): string | undefined {
+function readFailedMcpServer(data: unknown, sent: readonly AcpMcpServer[]): AcpMcpServer | undefined {
   const details = asRecord(data).details;
   if (typeof details !== 'string' || details.length > 2000) return undefined;
   // Attribution needs an MCP marker as well as the name: the desktop's local-application server is
@@ -501,10 +517,12 @@ function readFailedMcpServer(data: unknown, sent: readonly string[]): string | u
   // name, not a particular CLI's wording.
   if (!/\bmcp\b/i.test(details)) return undefined;
   // Longest first so `cindy_bridge` wins over `cindy`; ignore names too short to be a real mention.
-  // A name must be a token of its own, never a substring of another word.
+  // A name must be a token of its own, never a substring of another word, and a name that is just
+  // the protocol's role word (`MCP client: Unknown model`) identifies nothing.
   return [...sent]
-    .sort((a, b) => b.length - a.length)
-    .find((name) => name.length >= 3 && new RegExp(`(^|[^A-Za-z0-9_-])${escapeRegExp(name)}($|[^A-Za-z0-9_-])`).test(details));
+    .sort((a, b) => b.name.length - a.name.length)
+    .find(({ name }) => name.length >= 3 && !MCP_ROLE_WORDS.has(name.toLowerCase())
+      && new RegExp(`(^|[^A-Za-z0-9_-])${escapeRegExp(name)}($|[^A-Za-z0-9_-])`).test(details));
 }
 
 function escapeRegExp(value: string): string {
@@ -514,10 +532,12 @@ function escapeRegExp(value: string): string {
 /**
  * Credentials a peer carries in its own text. `redactSensitiveText` only knows a few query names, so
  * presigned-URL signatures (`X-Amz-Signature`, Azure SAS `sig`) would land in the log verbatim:
- * keep the query keys, drop every value, and drop the fragment.
+ * keep the query keys, drop every value, and drop the fragment. It also leaves URL userinfo
+ * (`https://alice:password@host`) intact, so drop that too.
  */
 function redactPeerDiagnostic(text: string): string {
   return redactSensitiveText(text)
+    .replace(/(\/\/)[^/@\s]+@/g, '$1[REDACTED]@')
     .replace(/([?&][^=&#\s]+=)[^\s&#]*/g, '$1[REDACTED]')
     .replace(/#[^\s]*/g, '');
 }
@@ -688,7 +708,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       ? userExtraDirsForHandshake(opts.extraDirs, opts.libraryRoot)
       : [];
     const additionalDirsField = additionalDirs.length > 0 ? { additionalDirectories: additionalDirs } : {};
-    const sessionParams: AcpRecord = { cwd: canonicalAcpCwd(opts.cwd), mcpServers: accepted, ...additionalDirsField };
+    const sessionParams: AcpRecord = { cwd: canonicalAcpCwd(opts.cwd), mcpServers: accepted.map(toWireMcpServer), ...additionalDirsField };
     if (application) {
       sessionParams._meta = { cindy: { hostToolsOnly: true, storageDirectory: application.storageDirectory } };
     }
@@ -732,19 +752,19 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
         const mapped = authAware(error, init);
         if (mapped !== error) throw mapped;
         if (!(error instanceof AcpRpcError) || error.code !== JSONRPC_INTERNAL_ERROR || accepted.length === 0) throw error;
-        const failedServer = readFailedMcpServer(error.data, accepted.map((server) => server.name));
+        const failed = readFailedMcpServer(error.data, accepted);
         // The peer's text is user data: log it redacted, and only when it attributes the refusal.
-        if (failedServer) {
+        if (failed) {
           opts.logger?.warn('acp: agent refused session/new naming an MCP server Cindy sent', {
             code: error.code,
-            failedServer,
+            failedServer: failed.name,
             detail: redactPeerDiagnostic(error.peerMessage ?? ''),
           });
         }
         // Anything else under the generic code (a model, config or directory failure, or a transient
         // network fault the send path must still recognise as retryable) keeps its own identity.
-        if (!failedServer || isNetworkishErrorMessage(error.peerMessage ?? '')) throw error;
-        throw new AcpSessionSetupError(error.code, failedServer, error);
+        if (!failed || isNetworkishErrorMessage(error.peerMessage ?? '')) throw error;
+        throw new AcpSessionSetupError(error.code, failed.name, error, failed.displayName || failed.name);
       }
       const created = asNonEmptyString(result.sessionId);
       if (!created) throw new Error('ACP session/new returned no sessionId');
