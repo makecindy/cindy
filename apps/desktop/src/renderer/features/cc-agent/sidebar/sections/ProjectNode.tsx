@@ -70,9 +70,12 @@ import { getRemoteProjectMachineIdentity } from '../../lib/remoteProjectIdentity
 import type { CollapsedProjectAttentionTone } from '../projectCollapsedAttention';
 import {
   HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED,
+  resolveProjectIcon,
   resolveProjectNotificationsMuted,
 } from '@cindy/maker-shared/project-alias-sync';
+import { useSidebarHierarchy } from '@/hooks/useSidebarHierarchy';
 import { toggleProjectNotificationsMuted, useProjectInfo } from '../../hooks/useProjectInfo';
+import { ProjectIcon, useAutomaticProjectIcon } from '../ProjectIcon';
 import { projectHostKey } from '../ProjectSettingsDialog';
 
 const log = createLogger('ProjectNode');
@@ -215,7 +218,7 @@ export const ProjectNode = memo(function ProjectNode({
           SessionItem 的 root 是 role="button" 而非 <button> 标签,默认 filter 拦不下来。 */}
       <SectionCollapse collapsed={isCollapsed} data-no-drag>
         {/* 组间留白由外层树的 4px gap 承担，组内任务保持 2px 间隔。 */}
-        <div className="flex flex-col gap-0.5 pt-0.5">
+        <div data-sidebar-project-children className="flex flex-col gap-0.5 pt-0.5">
           <SessionEntryList
             sessions={displaySessions ?? project.sessions}
             inboxMode={inboxMode}
@@ -293,8 +296,25 @@ const ProjectHeader = memo(function ProjectHeader({
   const isDeviceLink = project.deviceLinkDeviceId != null;
   const remoteIdentity = getRemoteProjectMachineIdentity(project);
   const projectWritesBlocked = isDeviceLinkWriteBlocked(project);
+  const { enabled: strongerHierarchy } = useSidebarHierarchy();
   const projectInfo = useProjectInfo(project.deviceLinkDeviceId ?? null);
-  const projectMuted = resolveProjectNotificationsMuted(projectInfo, projectHostKey(project));
+  const hostKey = projectHostKey(project);
+  const projectMuted = resolveProjectNotificationsMuted(projectInfo, hostKey);
+  const savedProjectIcon = strongerHierarchy ? resolveProjectIcon(projectInfo, hostKey) : null;
+  const automaticProjectIcon = useAutomaticProjectIcon(
+    hostKey,
+    project.deviceLinkDeviceId,
+    strongerHierarchy &&
+      savedProjectIcon === null &&
+      (projectInfo?.settingsVersion ?? 0) >= 4 &&
+      Boolean(hostKey),
+  );
+  const showResolvedProjectIcon =
+    strongerHierarchy &&
+    Boolean(
+      savedProjectIcon !== null ||
+        (!automaticProjectIcon.result?.candidate && automaticProjectIcon.result?.image),
+    );
   const Chevron = isCollapsed ? ChevronRight : ChevronDown;
   // 红绿汇总保留既有判据;收起文件夹还需承接机器展开后下放的待回复提示。
   // 免打扰项目（方案 B）不亮完成绿点，错误红点与等待回复照常保留。
@@ -396,7 +416,8 @@ const ProjectHeader = memo(function ProjectHeader({
           // 2026-07 用户定稿:项目行作分组容器退后半步,让会话行更突出)。
           // h-8 + rounded-full:hover 底与顶部导航行 / 会话行同款药丸形,三处
           // 高度、圆角、左右边界(同容器 w-full)完全一致(2026-07 用户定稿)。
-          'group flex h-8 w-full items-center gap-2.5 rounded-full pl-3',
+          'group flex h-8 w-full items-center rounded-full',
+          strongerHierarchy ? 'gap-1.5 pl-2' : 'gap-2.5 pl-3',
           sessionVariant === 'list' ? 'pr-2.5' : 'pr-2',
           'text-sm font-normal text-[var(--sidebar-list-muted)]',
           // 整行点击 = toggle 折叠，常态用 pointer。即便支持手动拖拽排序也不显示
@@ -407,20 +428,48 @@ const ProjectHeader = memo(function ProjectHeader({
           !isEditingName && 'hover:bg-sidebar-item-hover',
         )}
       >
-        {/* 仅收起时汇总运行态,避免与展开的子任务同时呼吸(动画挂 wrapper)。 */}
+        {strongerHierarchy && (
+          <Chevron
+            size={12}
+            strokeWidth={2}
+            aria-hidden="true"
+            data-sidebar-tree-chevron="true"
+            className="shrink-0 text-[var(--text-tertiary)]"
+          />
+        )}
+        {/* 仅收起时汇总运行态,避免与展开的子任务同时呼吸(动画挂 wrapper)。
+            加强层级下优先展示项目设置里配置/自动识别的项目图标，并由左侧常驻箭头承载折叠语义。 */}
         <span
+          data-sidebar-project-icon={showResolvedProjectIcon ? 'custom' : 'folder'}
+          data-size={showResolvedProjectIcon && isCollapsed && lamp?.running ? 'sm' : undefined}
           className={cn(
-            'inline-flex shrink-0',
-            isCollapsed && lamp?.running
-              ? 'text-[var(--status-bar-accent)] session-status-breathing'
-              : 'text-[var(--sidebar-list-muted)]',
+            'inline-flex shrink-0 items-center justify-center',
+            strongerHierarchy && 'w-4',
+            showResolvedProjectIcon
+              ? isCollapsed && lamp?.running
+                ? 'project-icon-running-ring rounded-[25%]'
+                : undefined
+              : isCollapsed && lamp?.running
+                ? 'text-[var(--status-bar-accent)] session-status-breathing'
+                : 'text-[var(--sidebar-list-muted)]',
           )}
         >
-          <FolderIcon size={15} strokeWidth={1.8} aria-hidden="true" />
+          {showResolvedProjectIcon ? (
+            <ProjectIcon
+              value={savedProjectIcon}
+              projectKey={hostKey}
+              projectName={project.displayName}
+              deviceId={project.deviceLinkDeviceId}
+              automaticEnabled={(projectInfo?.settingsVersion ?? 0) >= 4}
+              size={16}
+            />
+          ) : (
+            <FolderIcon size={15} strokeWidth={1.8} aria-hidden="true" />
+          )}
         </span>
         {/* 名字 + remote identity 同组占据 flex-1。远程项目常态展示机器身份,
             避免相同 workingDir 的项目只能靠 hover 才能区分。 */}
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        <div className={cn('flex min-w-0 flex-1 items-center gap-1.5', strongerHierarchy && 'ml-0.5')}>
           {isEditingName ? (
             <input
               ref={inputRef}
@@ -450,7 +499,7 @@ const ProjectHeader = memo(function ProjectHeader({
           ) : (
             // shrink 而非 flex-1:让远程图标紧跟项目名,不被推到行尾
             // (2026-08-12 用户裁决,与会话行的标题 + 远程图标同款)。
-            <span className="min-w-0 max-w-full shrink truncate">{project.displayName}</span>
+            <span data-sidebar-project-title className="min-w-0 max-w-full shrink truncate">{project.displayName}</span>
           )}
           {!isEditingName && isDeviceLink && !hideRemoteMachineLabel ? (
             <RemoteProjectIcon
@@ -486,9 +535,10 @@ const ProjectHeader = memo(function ProjectHeader({
               </span>
             </Tip>
           ) : null}
-          {/* 展开/收起指示箭头:标题右侧、hover 才渐显(参考 MivoCanvas 的
-              row-hover-arrow;仅 opacity 渐显,不做位移,守 docs/design-rules/cindy-design-system.md §14.4)。 */}
-          {!isEditingName && (
+          {/* 展开/收起指示箭头:默认在标题右侧、hover 才渐显(参考 MivoCanvas 的
+              row-hover-arrow;仅 opacity 渐显,不做位移,守 docs/design-rules/cindy-design-system.md §14.4)。
+              加强层级下已由左侧常驻树形箭头承载折叠状态，不再重复绘制。 */}
+          {!isEditingName && !strongerHierarchy && (
             <Chevron
               size={13}
               strokeWidth={2}

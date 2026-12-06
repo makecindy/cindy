@@ -4,6 +4,7 @@ description: "Choose a folder, isolate changes and continue in the same task."
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SidebarFilterPopover.tsx"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
   - "apps/desktop/src/main/goal-host/controller.ts"
   - "apps/desktop/src/renderer/components/chat/MessageSourceLabels.tsx"
@@ -18,6 +19,10 @@ verifiedRevision: 75820bf157dedb0e7c233e129d507a0e0e1e6076
 3. Review the result in the task and send follow-up instructions there. For work with several steps, give a completion condition, such as “continue until these three tests pass”.
 
 For independent pieces of work, ask Cindy to create Workers and give each a scope. Open a Worker's task to see progress or add a request. With the GitHub or GitLab plugin connected, you can also ask Cindy to follow a particular PR or MR.
+
+## Make projects and tasks easier to tell apart
+
+On desktop, open the display settings beside the sidebar task list heading and turn on **Stronger hierarchy**. Devices, projects, and tasks separate into a three-level tree, project rows display their configured icons, and tasks (including leading model icons) indent cleanly under each group. You can also adjust **Tree guide lines** (**None**, **Subtle**, or **Clear**) once Stronger hierarchy is on. The option is off by default. Tasks and Inbox remember your choice separately.
 
 ## See where a message came from
 

@@ -19906,6 +19906,13 @@
       "filterSummaryActive": "Activos: {{count}}",
       "filterReset": "Restablecer filtros",
       "displayHeading": "Visualización",
+      "strongerHierarchy": "Jerarquía más marcada",
+      "hierarchyGuideLineHeading": "Líneas guía del árbol",
+      "hierarchyGuideLine": {
+        "none": "Ninguna",
+        "subtle": "Sutil",
+        "strong": "Clara"
+      },
       "taskInfoHeading": "Información de la sesión",
       "taskInfoSummaryNone": "Ninguno",
       "taskInfoSummarySeparator": ", ",
