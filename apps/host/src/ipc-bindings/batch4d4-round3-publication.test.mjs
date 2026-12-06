@@ -168,7 +168,7 @@ async function fixture(context, controls = {}) {
       return reply({slug:name,version:'1.1.0',files});
     }
     return reply({slug:name,version:controls.hubVersion ?? '1.1.0',pendingVersion:controls.pendingVersion,
-      moderationStatus:controls.moderationStatus,visibility:controls.publishedVisibility ?? 'public',
+      moderationStatus:controls.moderationStatus,visibility:Object.hasOwn(controls, 'publishedVisibility') ? controls.publishedVisibility : 'public',
       visibilityReview:controls.visibilityReview,owner:{slug:'fixture-author',name:'Fixture'},isMine:true});
   });
   const hubUrl = await listen(t, hub);
@@ -462,7 +462,7 @@ test('an unacknowledged visibility update is not sent again after rebuilding', {
   assert.equal(fixtureState.requestsOf('POST', '/set-visibility'), 1);
   assert.equal(fixtureState.stages().length, 1);
 });
-for (const state of ['rejected', 'pending', 'unknown']) {
+for (const state of ['rejected', 'rejected after scope moved', 'rejected without current visibility', 'pending', 'unknown']) {
   test('unacknowledged public visibility settles according to review state: ' + state, { timeout: 5000 }, async t => {
     const controls = { dropVisibility: true, publishedVisibility: 'shared' };
     const f = await fixture(t, controls);
@@ -475,13 +475,15 @@ for (const state of ['rejected', 'pending', 'unknown']) {
     assert.equal(f.stages().length, 1);
     assert.equal(f.requestsOf('POST', '/set-visibility'), 1);
 
-    if (state !== 'unknown') controls.visibilityReview = { requestedVisibility: 'public', status: state };
+    if (state !== 'unknown') controls.visibilityReview = { requestedVisibility: 'public', status: state === 'pending' ? 'pending' : 'rejected' };
+    if (state === 'rejected after scope moved') controls.publishedVisibility = 'private';
+    if (state === 'rejected without current visibility') controls.publishedVisibility = undefined;
     const requestsBefore = f.requests.length;
     assert.equal((await f.resetRoute()).success, true);
     assert.ok(f.requests.slice(requestsBefore).every(([method]) => method === 'GET'));
     assert.equal(f.requestsOf('POST', '/set-visibility'), 1);
     const after = await registry.getInstall(f.name, f.absolutePath);
-    if (state === 'pending') {
+    if (state === 'pending' || state === 'rejected after scope moved') {
       assert.deepEqual(f.stages(), []);
       assert.equal(after?.catalogScope, undefined);
     } else {

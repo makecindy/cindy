@@ -72,7 +72,7 @@ type Pending = PendingPublication | PendingVisibility;
 class PublicationSourceUnavailable extends Error {}
 
 type PublicationProof = { mode: 'apply' | 'repair-only'; authorId: string };
-type VisibilityProof = { mode: 'apply'; authorId: string } | { mode: 'retire' };
+type VisibilityProof = { authorId: string; scope: PendingVisibility['previousScope'] };
 
 function isLaterRelease(current: string | null | undefined, previous: string): boolean {
   const release = /^\d+\.\d+\.\d+$/;
@@ -344,10 +344,11 @@ export function createSkillhubPublication(
       ? { mode, authorId: info.info.authorId } : null;
   }
 
-  async function finalizeVisibility(dir: string, receipt: PendingVisibility, check: () => void) {
-    await registryService.updateCatalogScopeForSkill(receipt.name,
-      receipt.visibility === 'shared' ? 'team' : undefined, receipt.previousScope,
-      { strict: true, authorId: receipt.authorId, check });
+  async function finalizeVisibility(dir: string, receipt: PendingVisibility, proof: VisibilityProof, check: () => void) {
+    if (proof.scope !== receipt.previousScope) {
+      await registryService.updateCatalogScopeForSkill(receipt.name, proof.scope, receipt.previousScope,
+        { strict: true, authorId: proof.authorId, check });
+    }
     retireReceipt(dir, check);
   }
 
@@ -357,9 +358,9 @@ export function createSkillhubPublication(
     if (!('info' in response) || !(response.info?.isMine || response.info?.canManage) || !response.info.authorId) return null;
     const review = response.info.visibilityReview;
     const effective = review?.status === 'pending' ? review.requestedVisibility : response.info.publishedVisibility;
-    if (effective === receipt.visibility) return { mode: 'apply', authorId: response.info.authorId };
-    if (review?.status === 'rejected' && review.requestedVisibility === receipt.visibility) return { mode: 'retire' };
-    return null;
+    const rejected = review?.status === 'rejected' && review.requestedVisibility === receipt.visibility;
+    if (!effective || (effective !== receipt.visibility && !rejected)) return null;
+    return { authorId: response.info.authorId, scope: effective === 'shared' ? 'team' : undefined };
   }
 
   async function recover(ctx: Context, waitMs = PUBLICATION_RECOVERY_FOREGROUND_WAIT_MS) {
@@ -400,11 +401,7 @@ export function createSkillhubPublication(
           if ('kind' in receipt) {
             const proof = await proveVisibility(ownerCtx, receipt);
             if (!proof) continue;
-            if (proof.mode === 'retire') {
-              retireReceipt(dir, checkStage);
-            } else {
-              await finalizeVisibility(dir, { ...receipt, authorId: proof.authorId }, checkStage);
-            }
+            await finalizeVisibility(dir, receipt, proof, checkStage);
           } else {
             const proof = await provePublished(ownerCtx, receipt);
             if (!proof) continue;
@@ -570,7 +567,7 @@ export function createSkillhubPublication(
       };
       const current = market(ctx, async (_, scope) => {
         const dir = operation.dir!;
-        await finalizeVisibility(dir, { ...receipt, visibility: scope === 'team' ? 'shared' : receipt.visibility }, operation.check!);
+        await finalizeVisibility(dir, receipt, { authorId, scope }, operation.check!);
       }, () => {
         const work = root(ctx, true, check)!;
         const existing = fs.readdirSync(work, { withFileTypes: true }).filter(entry => entry.isDirectory() && stageName.test(entry.name));
