@@ -18,6 +18,7 @@ mountPage({
     resetFixtureShortcuts();
     return {
       platform: 'darwin',
+      localDb: { projectAliases: { list: async () => [], onChanged: () => noop } },
       appShortcuts: {
         setOverride: setFixtureShortcutOverride,
         clearOverride: clearFixtureShortcutOverride,
