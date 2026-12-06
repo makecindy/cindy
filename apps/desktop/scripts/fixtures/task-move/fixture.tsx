@@ -3,6 +3,13 @@ import type { Session } from '../../../src/renderer/lib/ccAgent.types';
 import { SystemCard } from '../../../src/renderer/components/chat/SystemCard';
 import { TaskMoveBanner } from '../../../src/renderer/features/cc-agent/TaskMoveBanner';
 import { TaskMoveDialog } from '../../../src/renderer/features/cc-agent/sidebar/TaskMoveDialog';
+import { TaskMoveSubmenu } from '../../../src/renderer/features/cc-agent/sidebar/TaskMoveSubmenu';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '../../../src/renderer/components/ui/dropdown-menu';
 
 const device = (deviceId: string, name: string, extra: Record<string, unknown> = {}) => ({
   deviceId,
@@ -70,7 +77,28 @@ mountPage({
     },
   }),
   render: ctx =>
-    ctx.data.view === 'banners' ? (
+    ctx.data.view === 'menu' ? (
+      // The task menu's Move submenu, opened: projects here, then the other computers.
+      <main className="p-4" data-fixture-view="menu">
+        <DropdownMenu defaultOpen modal={false}>
+          <DropdownMenuTrigger>More</DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-[240px]">
+            <TaskMoveSubmenu
+              session={session('menu')}
+              disabled={false}
+              localProjects={
+                <>
+                  <DropdownMenuItem className="h-8 gap-2">cindy</DropdownMenuItem>
+                  <DropdownMenuItem className="h-8 gap-2">website</DropdownMenuItem>
+                </>
+              }
+              onBrowseRemote={() => {}}
+              onContinueElsewhere={() => {}}
+            />
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </main>
+    ) : ctx.data.view === 'banners' ? (
       <main className="flex flex-col gap-3 p-4">
         {Object.keys(statuses).map(id => (
           <TaskMoveBanner key={id} session={session(id)} className="w-full max-w-[720px]" />
@@ -79,6 +107,13 @@ mountPage({
         <SystemCard cardType="task-move" data={{ direction: 'in', from: 'MacBook Pro', to: 'Studio', model: { from: 'Opus 5.5', to: 'Sonnet 5.5' } }} />
       </main>
     ) : (
-      <TaskMoveDialog session={session('dialog')} onDismiss={() => {}} />
+      <>
+        {ctx.data.picked ? <span hidden data-fixture-view="picked" /> : null}
+        <TaskMoveDialog
+          session={session('dialog')}
+          initialDeviceId={typeof ctx.data.picked === 'string' ? ctx.data.picked : undefined}
+          onDismiss={() => {}}
+        />
+      </>
     ),
 });

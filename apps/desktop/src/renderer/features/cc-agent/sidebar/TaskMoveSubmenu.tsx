@@ -4,11 +4,13 @@ import { useTranslation } from 'react-i18next';
 import type { Session } from '@/lib/ccAgent.types';
 import {
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from '@/components/ui/dropdown-menu';
 import { loadDeviceLinkExistingProjects } from '@/components/new-chat/remoteExistingProjects';
+import { DeviceIcon } from '@/features/remote-device/DeviceIcon';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
 import {
   getDataOwnerGeneration,
@@ -54,24 +56,33 @@ export async function moveRemoteTaskProject(session: Session, workingDir: string
   );
 }
 
-/** Moves the task to another project on the computer it is on. Other computers: TaskMoveDialog. */
+/**
+ * Moves the task: to another project on the computer it is on, or (with `onContinueElsewhere`) to
+ * another computer, where picking one opens TaskMoveDialog with that computer chosen.
+ */
 export function TaskMoveSubmenu({
   session,
   disabled,
   localProjects,
   onBrowseRemote,
+  onContinueElsewhere,
 }: {
   session: Session;
   disabled: boolean;
   localProjects: ReactNode;
   onBrowseRemote(): void;
+  /** Set when the task can continue on another computer. */
+  onContinueElsewhere?(deviceId: string): void;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [projects, setProjects] = useState<FolderPickerOption[]>([]);
   const [loading, setLoading] = useState(false);
   const [projectError, setProjectError] = useState(false);
+  const [devices, setDevices] = useState<DeviceLinkDeviceView[] | null>(null);
+  const [deviceError, setDeviceError] = useState(false);
   const [retry, setRetry] = useState(0);
+  const otherComputers = !!onContinueElsewhere;
   useEffect(() => {
     if (!open) return;
     let disposed = false;
@@ -80,7 +91,28 @@ export function TaskMoveSubmenu({
     setLoading(true);
     setProjects([]);
     setProjectError(false);
+    setDevices(null);
+    setDeviceError(false);
+    // The task's own computer is not a destination; phones never run tasks.
+    const source = session.deviceLinkDeviceId;
     void Promise.allSettled([
+      otherComputers
+        ? window.electronAPI.deviceLink
+            .listDevices()
+            .then(({ devices: list }) => {
+              if (current())
+                setDevices(
+                  list.filter(
+                    (d) =>
+                      (source ? d.deviceId !== source : !d.isSelf) &&
+                      !['ios', 'android'].includes(d.platform ?? ''),
+                  ),
+                );
+            })
+            .catch(() => {
+              if (current()) setDeviceError(true);
+            })
+        : Promise.resolve(),
       session.deviceLinkDeviceId
         ? loadDeviceLinkExistingProjects(session.deviceLinkDeviceId)
             .then((rows) => {
@@ -101,7 +133,7 @@ export function TaskMoveSubmenu({
     return () => {
       disposed = true;
     };
-  }, [open, session.deviceLinkDeviceId, retry]);
+  }, [open, session.deviceLinkDeviceId, retry, otherComputers]);
   const move = (path: string | null) => {
     const owner = getDataOwnerGeneration();
     void moveRemoteTaskProject(session, path)
@@ -147,6 +179,70 @@ export function TaskMoveSubmenu({
           </>
         ) : (
           localProjects
+        )}
+        {otherComputers && (
+          <>
+            <DropdownMenuSeparator />
+            <div className="px-3 py-1.5 text-xs text-[var(--cmd-palette-item-meta)]">
+              {t('taskMove.otherComputers')}
+            </div>
+            {deviceError ? (
+              <DropdownMenuItem
+                className={MENU_ITEM_CLASS}
+                onSelect={(e) => {
+                  e.preventDefault();
+                  setRetry((n) => n + 1);
+                }}
+              >
+                {t('taskMove.retry')}
+              </DropdownMenuItem>
+            ) : devices === null ? (
+              <div className={LOADING_ROW_CLASS}>{t('taskMove.loading')}</div>
+            ) : devices.length === 0 ? (
+              <div className="px-3 py-2 text-sm text-[var(--cmd-palette-item-meta)]">
+                {t('taskMigration.noDevices')}
+              </div>
+            ) : (
+              devices.map((device) => (
+                <DropdownMenuItem
+                  key={device.deviceId}
+                  className={MENU_ITEM_CLASS}
+                  disabled={!device.online}
+                  onSelect={() => onContinueElsewhere?.(device.deviceId)}
+                >
+                  <span
+                    aria-hidden
+                    className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-[var(--text-secondary)]"
+                  >
+                    <DeviceIcon
+                      deviceId={device.deviceId}
+                      platform={device.platform}
+                      isMobile={false}
+                      modelLabel={device.deviceInfo?.modelLabel}
+                      osVersion={device.deviceInfo?.osVersion}
+                      name={device.isSelf ? device.selfName || device.name : device.name}
+                      app={device.app}
+                      size={14}
+                    />
+                  </span>
+                  {/* The dialog that follows says what moves along and how the task arrives. */}
+                  <span className="min-w-0 flex-1 truncate">
+                    {t('taskMove.toComputer', { name: device.name })}
+                  </span>
+                  {device.isSelf && (
+                    <span className="ml-2 shrink-0 text-xs text-[var(--cmd-palette-item-meta)]">
+                      {t('settings.devices.thisDevice')}
+                    </span>
+                  )}
+                  {!device.online && (
+                    <span className="ml-2 shrink-0 text-xs text-[var(--cmd-palette-item-meta)]">
+                      {t('taskMove.offline')}
+                    </span>
+                  )}
+                </DropdownMenuItem>
+              ))
+            )}
+          </>
         )}
       </DropdownMenuSubContent>
     </DropdownMenuSub>

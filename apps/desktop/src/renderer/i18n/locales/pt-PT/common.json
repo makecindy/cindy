@@ -242,6 +242,8 @@
     "moved": "Tarefa movida",
     "failed": "Não foi possível mover a tarefa. Pare-a, verifique o diretório de destino e tente novamente.",
     "menuItem": "Continuar noutro computador…",
+    "otherComputers": "Continuar noutro computador",
+    "toComputer": "{{name}}…",
     "dialog": {
       "title": "Continuar noutro computador",
       "description": "A tarefa passa para esse computador com a conversa e os ficheiros do projeto e continua lá. Neste computador, fica só de leitura.",

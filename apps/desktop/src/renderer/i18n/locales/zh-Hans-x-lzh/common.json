@@ -240,6 +240,8 @@
     "moved": "差事已移",
     "failed": "不能移差事。请止差事，察目标目录而后再试。",
     "menuItem": "于他机续之…",
+    "otherComputers": "于他机续之",
+    "toComputer": "{{name}}…",
     "dialog": {
       "title": "于他机续之",
       "description": "差事携言谈与案中文件移至彼机，于彼续行。此机所存者，唯可阅之。",

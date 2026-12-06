@@ -240,6 +240,8 @@
     "moved": "Task moved",
     "failed": "Could not move the task. Stop it, check the destination directory and retry.",
     "menuItem": "Continue on another computer…",
+    "otherComputers": "Continue on another computer",
+    "toComputer": "{{name}}…",
     "dialog": {
       "title": "Continue on another computer",
       "description": "The task moves to that computer with its conversation and project files, and continues there. The copy on this computer becomes read-only.",

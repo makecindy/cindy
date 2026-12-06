@@ -240,6 +240,8 @@
     "moved": "Tugas sudah dipindahkan",
     "failed": "Tugas tidak bisa dipindahkan. Hentikan tugasnya, periksa direktori tujuan, lalu coba lagi.",
     "menuItem": "Lanjutkan di komputer lain…",
+    "otherComputers": "Lanjutkan di komputer lain",
+    "toComputer": "{{name}}…",
     "dialog": {
       "title": "Lanjutkan di komputer lain",
       "description": "Tugas dipindahkan ke komputer itu beserta percakapan dan file proyeknya, lalu dilanjutkan di sana. Di komputer ini tugas menjadi hanya baca.",

@@ -240,6 +240,8 @@
     "moved": "Aufgabe verschoben",
     "failed": "Die Aufgabe konnte nicht verschoben werden. Stoppe sie, prüfe das Zielverzeichnis und versuche es erneut.",
     "menuItem": "Auf einem anderen Computer fortsetzen…",
+    "otherComputers": "Auf einem anderen Computer fortsetzen",
+    "toComputer": "{{name}}…",
     "dialog": {
       "title": "Auf einem anderen Computer fortsetzen",
       "description": "Die Aufgabe wird mit Unterhaltung und Projektdateien auf diesen Computer verschoben und dort fortgesetzt. Auf diesem Computer ist sie danach schreibgeschützt.",

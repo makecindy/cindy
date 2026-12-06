@@ -242,6 +242,8 @@
     "moved": "Tarea movida",
     "failed": "No se pudo mover la tarea. Detenla, verifica el directorio de destino y vuelve a intentarlo.",
     "menuItem": "Continuar en otra computadora…",
+    "otherComputers": "Continuar en otra computadora",
+    "toComputer": "{{name}}…",
     "dialog": {
       "title": "Continuar en otra computadora",
       "description": "La tarea se mueve a esa computadora con su conversación y los archivos del proyecto, y continúa allí. En esta computadora queda en solo lectura.",

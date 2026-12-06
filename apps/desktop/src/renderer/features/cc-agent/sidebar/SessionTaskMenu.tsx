@@ -91,7 +91,7 @@ interface Props {
 type TaskMenuDialog =
   | { kind: 'custom-snooze' }
   | { kind: 'manage' }
-  | { kind: 'migration' }
+  | { kind: 'migration'; deviceId?: string }
   | { kind: 'browse-project' }
   | { kind: 'runtime-plugins' }
   | SharedTaskExitTarget;
@@ -448,6 +448,11 @@ function ActiveSessionTaskMenu({
                   disabled={ownerActionsBlocked}
                   localProjects={move}
                   onBrowseRemote={() => setDialog({ kind: 'browse-project' })}
+                  onContinueElsewhere={
+                    canContinueElsewhere(session)
+                      ? (deviceId) => setDialog({ kind: 'migration', deviceId })
+                      : undefined
+                  }
                 />
               )}
               {!pluginPage && !empty && canContinueElsewhere(session) && (
@@ -495,7 +500,11 @@ function ActiveSessionTaskMenu({
       )}
       {dialog?.kind === 'runtime-plugins' && <TaskRuntimePluginsDialog session={session} onDismiss={dismissDialog} />}
       {dialog?.kind === 'migration' && (
-        <TaskMoveDialog session={session} onDismiss={dismissDialog} />
+        <TaskMoveDialog
+          session={session}
+          initialDeviceId={dialog.deviceId}
+          onDismiss={dismissDialog}
+        />
       )}
       {dialog?.kind === 'browse-project' && session.deviceLinkDeviceId && (
         <AddRemoteProjectDialog

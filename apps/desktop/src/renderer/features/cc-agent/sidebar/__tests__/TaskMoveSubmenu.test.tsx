@@ -15,8 +15,14 @@ const h = vi.hoisted(() => ({
   merge: vi.fn(),
   browse: vi.fn(),
   list: vi.fn(),
+  elsewhere: vi.fn(),
 }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, options?: { name?: string }) =>
+      key === 'taskMove.toComputer' ? `to:${options?.name}` : key,
+  }),
+}));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('@/features/device-link/remoteProjectsStore', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/features/device-link/remoteProjectsStore')>();
@@ -80,7 +86,7 @@ beforeEach(() => {
   });
 });
 afterEach(cleanup);
-async function mount(task = session) {
+async function mount(task = session, onContinueElsewhere?: (deviceId: string) => void) {
   render(
     <DropdownMenu defaultOpen>
       <DropdownMenuTrigger>More</DropdownMenuTrigger>
@@ -90,6 +96,7 @@ async function mount(task = session) {
           disabled={false}
           localProjects={null}
           onBrowseRemote={h.browse}
+          onContinueElsewhere={onContinueElsewhere}
         />
       </DropdownMenuContent>
     </DropdownMenu>,
@@ -142,6 +149,24 @@ it('opens the source folder picker and lists no other computers (they move throu
   expect(h.browse).toHaveBeenCalledOnce();
   expect(h.request).not.toHaveBeenCalled();
 });
+it('lists the other computers under Move and opens the move dialog for the one picked', async () => {
+  await mount(session, h.elsewhere);
+  // The task is on A: the other computers, this one included; offline ones say so.
+  await screen.findByRole('menuitem', { name: /to:B/ });
+  expect(screen.queryByRole('menuitem', { name: /to:A/ })).toBeNull();
+  expect(screen.getByText('taskMove.otherComputers')).toBeTruthy();
+  expect(screen.getByRole('menuitem', { name: /to:local/ }).textContent).toContain(
+    'settings.devices.thisDevice',
+  );
+  const offline = screen.getByRole('menuitem', { name: /to:offline/ });
+  expect(offline.getAttribute('aria-disabled')).toBe('true');
+  expect(offline.textContent).toContain('taskMove.offline');
+  fireEvent.click(screen.getByRole('menuitem', { name: /to:B/ }));
+  expect(h.elsewhere).toHaveBeenCalledExactlyOnceWith('B');
+  // Picking a computer only opens the dialog; nothing moves yet.
+  expect(h.request).not.toHaveBeenCalledWith('A', expect.objectContaining({ action: 'start' }));
+});
+
 it('does not merge a move response into a different account', async () => {
   h.request.mockImplementationOnce(async () => {
     setDataOwnerGeneration('different-owner');

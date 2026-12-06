@@ -53,7 +53,7 @@ export function TaskMoveDialog({
   onDismiss,
 }: {
   session: Session;
-  /** Preselected computer, e.g. when trying a failed move again. */
+  /** Preselected computer: picked in the Move menu, or when trying a failed move again. */
   initialDeviceId?: string;
   onDismiss(): void;
 }) {
@@ -161,11 +161,14 @@ export function TaskMoveDialog({
       live.current = false;
     };
   }, [session.id, session.deviceLinkDeviceId]);
-  // The first computer that can take the task, unless the user already chose one.
+  // The first computer that can take the task, unless the user already chose one. A computer
+  // picked before the dialog opened stays chosen even when it cannot take the task, so its reason
+  // shows instead of another computer quietly taking its place.
   useEffect(() => {
     if (!candidates) return;
     const chosen = candidates.find((c) => c.device.deviceId === target);
     if (chosen && (chosen.unavailable === null || chosen.unavailable === 'checking')) return;
+    if (chosen && target === initialDeviceId) return;
     setTarget(candidates.find((c) => c.unavailable === null)?.device.deviceId ?? '');
   }, [candidates, target]);
   useEffect(() => setProject(''), [target]);

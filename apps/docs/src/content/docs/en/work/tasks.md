@@ -28,12 +28,13 @@ In a task on desktop or mobile, select a message’s source label to open the ta
 
 ## Continue a task on another computer
 
-In the task menu (right-click the task in the sidebar, or **···** at the top of the task), choose **Continue on another computer…**, pick a computer and select **Move to <computer>**. The task moves there with its conversation and project files, and continues on that computer. The task on the original computer becomes read-only; a notice at the top says where it continues, and **Open on <computer>** takes you there.
+In the task menu (right-click the task in the sidebar, or **···** at the top of the task), choose **Continue on another computer…**, pick a computer and select **Move to <computer>**. You can also pick a computer under **Continue on another computer** in the **Move session** submenu; the dialog opens with it selected. The task moves there with its conversation and project files, and continues on that computer. The task on the original computer becomes read-only; a notice at the top says where it continues, and **Open on <computer>** takes you there.
 
 - By default the task continues as soon as it arrives. To have it wait for your next message instead, clear **Continue automatically when it arrives** in the dialog; Cindy remembers your choice.
 - If the task is running, choose whether to move it when the current turn ends or to stop it now and move it. Sending a new message while it waits keeps the task where it is.
 - The model, reasoning effort and permission mode stay the same. If the other computer doesn’t have the same model, the task continues with one that is available, and the divider in the conversation says so.
-- Automations, goals, share links and IM conversations don’t move with the task. They are paused on the original computer; set them up again on the new one if you need them.
+- Automations and the goal attached to the task move with it and keep working on the new computer; they are removed from the original one. Script automations, custom webhooks and teammate routines stay on the original computer, paused. The dialog lists what moves along and what stays.
+- Messages other tasks send to the original task are forwarded to the task on the new computer, and the sender is told the new address. Messages to the original task from an IM conversation, an official bot or a Feishu / Lark card get a reply saying which computer the task moved to. Share links are closed when the task moves.
 - Anything outside the project folder, running processes and servers, and the original computer’s sign-ins and settings stay behind.
 - Both computers need remote control turned on and a version of Cindy that supports moving tasks. Tasks from a Feishu / Lark chat can’t move yet.
 - If a move fails, the task stays on the original computer and works as before, so you can keep using it or try again. On your phone, a moved task’s input box says it now continues on another computer.

@@ -254,6 +254,17 @@ it('keeps the computer chosen for a retry when it can still take the task', asyn
   expect(radio('B').getAttribute('aria-checked')).toBe('false');
 });
 
+it('keeps a computer picked in the Move menu chosen when it cannot take the task, showing why', async () => {
+  mount(session, 'old');
+  await waitFor(() => expect(radio('old').textContent).toContain('taskMove.dialog.unavailable.upgrade'));
+  // B could take it, but the user picked another computer: nothing starts until they choose.
+  expect(radio('B').getAttribute('aria-checked')).toBe('false');
+  expect((startButton() as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(radio('B'));
+  await waitFor(() => expect(radio('B').getAttribute('aria-checked')).toBe('true'));
+  expect(startButton().textContent).toBe('taskMove.dialog.start:B');
+});
+
 it('renders each computer with its own device icon', async () => {
   h.list.mockResolvedValue({
     devices: [
