@@ -9,7 +9,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as schema from '../../localDb/schema';
-import { applyAgentSwitchToSessionRowWithPorts } from '../../localDb/agentSwitchRows';
+import { applyAgentSwitchToSessionRowWithPorts, persistProviderGroupRouteRow } from '../../localDb/agentSwitchRows';
 import {
   createSessionModelChoiceStore,
   finalizeAppliedSessionModelChoice,
@@ -108,13 +108,18 @@ it('persists outstanding Worker providers with the route change', async () => {
   open();
   db.prepare("UPDATE sessions SET agent_device_id='A', orca_remote_lead=? WHERE id=?")
     .run(JSON.stringify({ leadDeviceId: 'lead', leadSessionId: 'task', workerLabel: 'worker' }), sid);
-  for (const device of ['B', 'A', null]) {
+  // A may have accepted open before the acknowledgement was lost. The startup
+  // retry and its replay land B without going through a manual agent switch.
+  await persistProviderGroupRouteRow(sid, { agentDeviceId: 'B', providerId: 'b' });
+  await persistProviderGroupRouteRow(sid, { agentDeviceId: 'B', providerId: 'b2' });
+  const readPrevious = () => JSON.parse(db.prepare('SELECT orca_remote_lead FROM sessions WHERE id=?').pluck().get(sid) as string);
+  expect(readPrevious()).toMatchObject({ previousProviderDevices: ['A'] });
+  for (const device of ['A', null]) {
     await applyAgentSwitchToSessionRowWithPorts(sid, { ...target, agentDeviceId: device }, rowPorts);
   }
   db.close();
   open();
-  expect(JSON.parse(db.prepare('SELECT orca_remote_lead FROM sessions WHERE id=?').pluck().get(sid) as string))
-    .toMatchObject({ previousProviderDevices: ['A', 'B'] });
+  expect(readPrevious()).toMatchObject({ previousProviderDevices: ['A', 'B'] });
 });
 
 it.each([false, true])('preserves task effort after route commit, interruption=%s', async (interrupted) => {

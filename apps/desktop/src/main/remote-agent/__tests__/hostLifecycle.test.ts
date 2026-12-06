@@ -977,6 +977,11 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
         if (entry.data) {
           const parsed = Buffer.from(entry.data, 'base64').toString().trim().split('\n').map(line => JSON.parse(line));
           rowsByRun.get(entry.runId)?.push(...parsed);
+          // The stream ends before durable stop bookkeeping settles. Join this
+          // already-closed run before advancing the cooldown's synthetic clock.
+          if (parsed.some(row => row.t === 'closed')) {
+            await host.handle('controller-1', { op: 'close', runId: entry.runId, mode: 'close', reason: 'navigation' });
+          }
         }
       }
     };

@@ -41,6 +41,29 @@ export interface AgentSwitchFallbackPorts<OwnerScope> extends AgentSwitchRowPort
   log: { warn(message: string, meta?: Record<string, unknown>): void };
 }
 
+/** Record the outgoing Worker provider in the same UPDATE as the new route. */
+export function agentDeviceRouteFields(deviceId: string | null | undefined) {
+  if (deviceId === undefined) return {};
+  const previous = sessions.agentDeviceId;
+  const origin = sessions.orcaRemoteLead;
+  return {
+    agentDeviceId: deviceId,
+    orcaRemoteLead: sql`CASE
+      WHEN json_valid(${origin}) AND ${previous} IS NOT NULL AND ${previous} IS NOT ${deviceId}
+        AND json_extract(${origin}, '$.releasedAt') IS NULL
+        AND NOT EXISTS (SELECT 1 FROM json_each(${origin}, '$.previousProviderDevices') WHERE value = ${previous})
+      THEN json_insert(json_insert(${origin}, '$.previousProviderDevices', json('[]')),
+        '$.previousProviderDevices[#]', ${previous})
+      ELSE ${origin} END`,
+  };
+}
+
+export async function persistProviderGroupRouteRow(sessionId: string, route: { agentDeviceId: string | null; providerId: string | null }) {
+  await getDbClient().drizzle.update(sessions)
+    .set({ ...agentDeviceRouteFields(route.agentDeviceId), providerId: route.providerId, updatedAt: Date.now() })
+    .where(eq(sessions.id, sessionId));
+}
+
 /**
  * session-agent-switch:切换 agent 引擎的 DB 提交(单点,只被
  * sessionAgentSwitchHandler 调用,不暴露 IPC handler——agent_kind 不进任何
@@ -70,7 +93,6 @@ export async function applyAgentSwitchToSessionRowWithPorts<OwnerScope>(
     updatedAt: Date.now(),
   };
   if (patch.providerId !== undefined) setObj.providerId = patch.providerId;
-  if (patch.agentDeviceId !== undefined) setObj.agentDeviceId = patch.agentDeviceId;
   // effort 值域由 renderer 按目标引擎 capabilities 解析(schema 列是字面量联合,
   // 跨层传输后此处以 string 到达;非法值与直改 DB 同级,运行时由引擎侧收敛)。
   // 固定 effort 的内置模型运行时为 null；sessions.effort NOT NULL，省略该字段保留记忆。
@@ -92,21 +114,7 @@ export async function applyAgentSwitchToSessionRowWithPorts<OwnerScope>(
   // RETURNING keeps the projection tied to this committed write, including axes
   // omitted by the caller. A later SELECT could observe a newer selection.
   if (modelChoiceCommit) Object.assign(setObj, landedModelChoiceFields(modelChoiceCommit));
-  // Retain the outgoing provider in the very write that replaces it. A crash,
-  // failed native close or lost switch-boundary message cannot erase its debt.
-  const previousProvider = sessions.agentDeviceId;
-  const origin = sessions.orcaRemoteLead;
-  const [committed] = await db.update(sessions).set({
-    ...setObj,
-    ...(patch.agentDeviceId !== undefined ? { orcaRemoteLead: sql`CASE
-      WHEN json_valid(${origin}) AND ${previousProvider} IS NOT NULL
-        AND ${previousProvider} IS NOT ${patch.agentDeviceId}
-        AND json_extract(${origin}, '$.releasedAt') IS NULL
-        AND NOT EXISTS (SELECT 1 FROM json_each(${origin}, '$.previousProviderDevices') WHERE value = ${previousProvider})
-      THEN json_insert(json_insert(${origin}, '$.previousProviderDevices', json('[]')),
-        '$.previousProviderDevices[#]', ${previousProvider})
-      ELSE ${origin} END` } : {}),
-  })
+  const [committed] = await db.update(sessions).set({ ...setObj, ...agentDeviceRouteFields(patch.agentDeviceId) })
     .where(modelChoiceCommit ? sessionChoiceCommitPredicate(sessionId, modelChoiceCommit) : eq(sessions.id, sessionId))
     .returning({
       id: sessions.id, agentKind: sessions.agentKind, model: sessions.model,
