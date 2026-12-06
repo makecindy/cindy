@@ -133,19 +133,24 @@ describe('production credential recovery wiring', () => {
 
   it('requests recovery after resume, and removes screen listeners on quit', () => {
     expect(bootstrap).toMatch(
-      /powerMonitor.on\('resume', \(\) => \{\s*authCredentialRecovery.request\(\)/,
+      /onPowerMonitorEvent\('resume', \(\) => \{\s*authCredentialRecovery\.request\(\)/,
     );
-    for (const [event, handler] of [
-      ['lock-screen', 'onScreenLock'],
-      ['unlock-screen', 'onScreenUnlock'],
-    ]) {
-      expect(bootstrap).toContain(`powerMonitor.on('${event}', authCredentialRecovery.${handler})`);
-      expect(bootstrap).toContain(
-        `powerMonitor.removeListener('${event}', authCredentialRecovery.${handler})`,
-      );
-    }
     expect(bootstrap).toMatch(
-      /onQuit\(\s*'auth-credential-recovery',\s*\(\) => \{\s*authCredentialRecovery.dispose\(\)/,
+      /const stopProviderModelScreenUnlock = onPowerMonitorEvent\(\s*'unlock-screen',\s*handleProviderModelScreenUnlock,?\s*\);/,
     );
+    expect(bootstrap).toMatch(
+      /const stopAuthCredentialScreenLock = onPowerMonitorEvent\(\s*'lock-screen',\s*authCredentialRecovery\.onScreenLock,?\s*\);/,
+    );
+    expect(bootstrap).toMatch(
+      /const stopAuthCredentialScreenUnlock = onPowerMonitorEvent\(\s*'unlock-screen',\s*authCredentialRecovery\.onScreenUnlock,?\s*\);/,
+    );
+    const quitBlock = bootstrap.match(
+      /onQuit\(\s*'auth-credential-recovery',\s*\(\) => \{([\s\S]*?)\},\s*'sync',?\s*\);/,
+    )?.[1];
+    expect(quitBlock).toBeDefined();
+    expect(quitBlock).toContain('authCredentialRecovery.dispose();');
+    expect(quitBlock).toContain('stopProviderModelScreenUnlock();');
+    expect(quitBlock).toContain('stopAuthCredentialScreenLock();');
+    expect(quitBlock).toContain('stopAuthCredentialScreenUnlock();');
   });
 });

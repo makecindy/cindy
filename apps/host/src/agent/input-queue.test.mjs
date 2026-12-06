@@ -577,6 +577,27 @@ test('stopping a direct Host turn drains its pending start marker', async () => 
   await executor.close('scheduled');
 });
 
+// Unit regression: the Goal caller's request signal is part of its admission
+// check. A disconnect after the start marker commits must not withdraw the end
+// marker the Host still owns, or recovery reports an interruption.
+test('an undispatched Goal turn settles its start marker after the caller disconnects', async () => {
+  const maker = createFakeMaker();
+  await maker.createSession({ id: 'goal', agentKind: 'claude-code' });
+  const markers = [];
+  ensureUnitOwner();
+  const executor = createTurnExecutor({ getMaker: () => maker, assertCurrent() {}, isCurrent: () => true,
+    isStoppingRuntime: () => false, hub: { publish() {} }, persistMessage: async () => {},
+    onPersistenceError: error => { throw error; }, onTerminal() {},
+    markStarted: async () => { markers.push('started'); },
+    markEnded: async (_id, _endedAt, assertMarker) => { assertMarker(); markers.push('ended'); } });
+  const caller = new AbortController();
+  const abandon = await executor.beginHostTurn('goal', () => caller.signal.throwIfAborted(), () => {});
+  caller.abort();
+  await abandon();
+  assert.deepEqual(markers, ['started', 'ended']);
+  await executor.close('goal');
+});
+
 // Unit regression: main's unused direct-turn adapter has no accepted input/start hook.
 // Its terminal must not consume a user turn's baseline or leak raw event fields.
 // Existing direct-turn cases only assert persistence/queue ordering, not these boundaries.
@@ -6426,11 +6447,11 @@ test('a retried turn hides the user row and error row it replaces', { timeout: 3
 });
 
 // Unit, over a migrated profile database: session references from the composer
-// (resolveSessionReferences, sessionReferenceResolverCore.ts). Rule: a referenced task's messages
-// reach the Agent with the input; another device's task needs Device Link, which the Host lacks, so
-// it is unavailable as on a desktop with no link, and the message goes without it. Gap: the Host
-// dropped every reference.
-test('a send carries a referenced task\'s messages; another device\'s task is left out', { timeout: 30_000 }, async t => {
+// (resolveSessionReferences, sessionReferenceResolverCore.ts). Rule: plain session refs pass
+// only the session ID without pre-injecting history; a raw `?message=` anchor carries only that
+// targeted local message; another device's task needs Device Link, which the Host lacks, so it
+// is left out and the message goes without it.
+test('a send skips plain session history, carries a raw anchor message, and leaves out remote tasks', { timeout: 30_000 }, async t => {
   t = lifoCleanup(t); // close the queue before the database it is owned by
   const db = await recoveryDatabase(t);
   const h = createHarness({ persistMessage: db.persistMessage, getOwner: getCurrentDbClientSnapshot,
@@ -6444,15 +6465,32 @@ test('a send carries a referenced task\'s messages; another device\'s task is le
   await db.createTask('quoted');
   await db.persistMessage('quoted', { clientId: 'q-user', role: 'user', content: 'the quoted question' });
   await db.persistMessage('quoted', { clientId: 'q-reply', role: 'assistant', content: 'the quoted answer' });
+
+  await db.createTask('plain-quoting');
+  await enqueue(h, 'plain-quoting', { clientId: 'plain-ref', text: 'check cindy://session/quoted', sessionRefs: [{ sessionId: 'quoted' }] });
+  const plainWire = JSON.stringify(h.maker.getSession('plain-quoting').sent[0]);
+  assert.match(plainWire, /check cindy:\/\/session\/quoted/);
+  assert.match(plainWire, /\[Session links note\]/);
+  assert.match(plainWire, /get_chat_history/);
+  assert.match(plainWire, /limit=20/);
+  assert.doesNotMatch(plainWire, /get_task_digest/);
+  assert.doesNotMatch(plainWire, /send_to_session/);
+  assert.doesNotMatch(plainWire, /the quoted question|the quoted answer/);
+
   await db.createTask('quoting');
-  await enqueue(h, 'quoting', { clientId: 'with-ref', text: 'look at this', sessionRefs: [{ sessionId: 'quoted' }] });
+  await enqueue(h, 'quoting', { clientId: 'with-ref', text: 'look at this', sessionRefs: [{ sessionId: 'quoted', messageClientId: 'q-reply' }] });
   const wire = JSON.stringify(h.maker.getSession('quoting').sent[0]);
   assert.match(wire, /the quoted answer/);
+  assert.doesNotMatch(wire, /the quoted question/);
 
   // Unavailable references are an optional enrichment on the desktop: the message is still sent,
   // without quoted history (agent-input-coordinator.ts resolveReferenceContexts).
   await db.createTask('remote-quoting');
-  await enqueue(h, 'remote-quoting', { clientId: 'remote-ref', text: 'and this', sessionRefs: [{ sessionId: 'elsewhere', deviceId: 'other-device' }] });
+  await enqueue(h, 'remote-quoting', {
+    clientId: 'remote-ref',
+    text: 'and this',
+    sessionRefs: [{ sessionId: 'elsewhere', deviceId: 'other-device', messageClientId: 'm-1' }],
+  });
   assert.equal(JSON.stringify(h.maker.getSession('remote-quoting').sent[0]), JSON.stringify('and this'));
 });
 

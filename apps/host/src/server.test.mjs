@@ -12,6 +12,7 @@ import { createPlatformClientBridge } from './platform/client-bridge.ts';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 
 import { createHostServer } from './server.mjs';
+import { HOST_IM_STATUS_INVALIDATED } from '../../desktop/src/shared/imClientControl.ts';
 import { publishHostEndpoint, readHostProcessStatus } from './control.mjs';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -732,7 +733,7 @@ test('a refused owner request says why when the Host knows, and stays a bare err
 
 // Integration: pair a test Web client against the real loopback SSE endpoint.
 // A private mirror followed by a public event also exercises uninterrupted cursors.
-test('Ghost mirrors are native-only in live SSE and both replay modes', async t => {
+test('private Host pushes are native-only in live SSE and both replay modes', async t => {
   const instanceId = 'fixture-host';
   const events = createEventHub();
   const webAuth = createWebAuth();
@@ -779,7 +780,8 @@ test('Ghost mirrors are native-only in live SSE and both replay modes', async t 
   const [start] = await web.through(ready);
   await native.through(ready);
   const channels = ['ghosts:recommendations-changed', 'ghosts:unread-snapshot', 'ghosts:badge',
-    'ghosts:recent-usage-changed', 'ghosts:workdir-prefs-changed', 'ghosts:errand-prefs-changed'];
+    'ghosts:recent-usage-changed', 'ghosts:workdir-prefs-changed', 'ghosts:errand-prefs-changed',
+    HOST_IM_STATUS_INVALIDATED, 'maker:goal:status-changed'];
   const full = channels.map(channel => events.publish({ type: 'plugin_push', channel,
     payload: { privateFixture: channel }, ownerStamp: { dataOwnerId: 'fixture-owner', ownerGeneration: 1 } }));
   const fence = events.publish({ type: 'done', sessionId: 'public-task' });

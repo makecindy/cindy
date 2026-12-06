@@ -169,6 +169,8 @@ async function makeHarness(opts?: {
   provisionDedicatedSession?: SchedulerMcpDeps['provisionDedicatedSession'];
   webhookManagement?: SchedulerMcpDeps['webhookManagement'];
   listModels?: SchedulerMcpDeps['listModels'];
+  captureCindyGroupDeliveryOwner?: SchedulerMcpDeps['captureCindyGroupDeliveryOwner'];
+  resolveCallerCompanionBotId?: SchedulerMcpDeps['resolveCallerCompanionBotId'];
   context?: Parameters<typeof createSchedulerMcpServer>[1];
 }): Promise<Harness> {
   const storage = new InMemoryStorage();
@@ -188,6 +190,8 @@ async function makeHarness(opts?: {
     provisionDedicatedSession: opts?.provisionDedicatedSession,
     webhookManagement: opts?.webhookManagement,
     listModels: opts?.listModels,
+    captureCindyGroupDeliveryOwner: opts?.captureCindyGroupDeliveryOwner,
+    resolveCallerCompanionBotId: opts?.resolveCallerCompanionBotId,
     getScheduler: () => {
       if (opts?.schedulerNotReady) {
         throw new Error('scheduler not started');
@@ -2990,4 +2994,87 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
       await h.cleanup();
     }
   });
+
+  it('defaults companion schedule_create groupDelivery to caller bot, authorizes owner plan, and clears on update', async () => {
+    const grant = vi.fn(async () => undefined);
+    const captureCindyGroupDeliveryOwner = vi.fn(() => grant);
+    const groupUuid = '20000000-0000-4000-8000-000000000100';
+    const h = await makeHarness({
+      context: { sessionId: 'companion-dm-1' },
+      captureCindyGroupDeliveryOwner,
+      resolveCallerCompanionBotId: async () => 'bot-helper-1',
+    });
+    try {
+      const createdRes = await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'schedule_create',
+          args: {
+            ...baseCreate,
+            name: 'Release Announcement',
+            prompt: 'Post release notes',
+            groupDelivery: {
+              groupId: groupUuid,
+              groupName: 'Release Group',
+            },
+          },
+        },
+      });
+      const created = parseToolResult(createdRes as { content: unknown[]; isError?: boolean });
+      expect(created.isError).toBe(false);
+      expect(created.envelope).toMatchObject({
+        ok: true,
+        data: {
+          groupDelivery: {
+            groupId: groupUuid,
+            sender: 'bot',
+            botId: 'bot-helper-1',
+            groupName: 'Release Group',
+          },
+        },
+      });
+      expect(captureCindyGroupDeliveryOwner).toHaveBeenCalledWith({ sessionId: 'companion-dm-1' });
+      expect(grant).toHaveBeenCalledTimes(1);
+
+      const scheduleId = ((created.envelope as { ok: true; data: { id: string } }).data).id;
+      const clearedRes = await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'schedule_update',
+          args: {
+            id: scheduleId,
+            groupDelivery: null,
+          },
+        },
+      });
+      const cleared = parseToolResult(clearedRes as { content: unknown[]; isError?: boolean });
+      expect(cleared.isError).toBe(false);
+      expect((cleared.envelope as { ok: true; data: { groupDelivery?: unknown } }).data.groupDelivery).toBeUndefined();
+    } finally {
+      await h.cleanup();
+    }
+  });
+  it('resolves group delivery defaults and forwards clears across computers', async () => {
+    const invoke = vi.fn(async (_deviceId: string, _op: string, _args: unknown[]) =>
+      ({ ok: true as const, data: { id: 'remote-plan' } }));
+    const registry = new SchedulerToolRegistry();
+    const deps = {
+      getScheduler: () => { throw new Error('must use the remote scheduler'); },
+      resolveCallerCompanionBotId: async () => 'my-bot',
+      remote: { invoke, listDevices: async () => [] },
+    };
+    const context = () => ({ sessionId: 'companion-dm' });
+    registerScheduleCreateTool(registry, deps, context);
+    registerScheduleUpdateTool(registry, deps, context);
+    const groupId = '20000000-0000-4000-8000-000000000100';
+    const device = 'mac-b';
+    const groupDelivery = { groupId, sender: 'bot', botId: 'my-bot' };
+    await registry.call('schedule_create', { ...baseCreate, device, groupDelivery: { groupId } });
+    expect(invoke).toHaveBeenLastCalledWith(device, 'create', [expect.objectContaining({ groupDelivery })]);
+    await registry.call('schedule_update', { id: 'remote-plan', device, groupDelivery: { groupId, sender: 'bot' } });
+    expect(invoke).toHaveBeenLastCalledWith(device, 'update', ['remote-plan', { groupDelivery }]);
+    await registry.call('schedule_update', { id: 'remote-plan', device, groupDelivery: null });
+    expect(invoke).toHaveBeenLastCalledWith(device, 'update', ['remote-plan', { groupDelivery: null }]);
+  });
+
 });
