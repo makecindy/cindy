@@ -291,7 +291,7 @@ export function installRemoteAgentHost(options: {
     },
     // 组内电脑的报错用那台机器的本地时间：不带时区的钟点不按本机时区理解。
     readResetAt: (failure) => readTurnUsageResetAt(failure, Date.now(), { localTimeZoneTrusted: false }),
-    // 转分享(provider-sharing.md §4.3)：分享来的电脑只给它的主人同意过的人。
+    // 转分享(provider-sharing.md §4.3)：分享来的电脑只给其拥有者同意过的人。
     reshareAllows: providerGroupReshare.allows,
     noteReshareDenied: providerGroupReshare.noteDenied,
     reshareNeedsUpdate: providerGroupReshare.needsUpdate,
@@ -2147,7 +2147,7 @@ export function installRemoteAgentHost(options: {
       delegate(controller, request) { return applyProviderShareDelegation(controller, request); },
       forget: revokeDelegatedProviderShareGuest,
     },
-    // 转分享(本机是分享者)：受邀者的组替它分享的人转来的任务，只在本机主人同意过那个人时运行。
+    // 转分享(本机是分享者)：受邀者的组替它分享的人转来的任务，只在本机用户同意过那个人时运行。
     reshare: { canUse: (controller) => ownedProviderShareGuestAccess(controller) !== null,
       sync: handleProviderShareReshare, allows: providerShareReshareAllows },
     captureOwner: captureDataOwnerBroadcastScope,

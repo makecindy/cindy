@@ -7,7 +7,7 @@
  * 只订阅自己那一条的选中态(useIsMessageSelected):勾选是高频动作,细粒度订阅让
  * 一次点击只重渲染这一个按钮,而不是整条消息流(见 shareSelectionStore 文件头)。
  *
- * 用共享 Checkbox 的 20px 圆形样式(DESIGN.md §4,主人裁决 2026-11-25),圆形属于 pill 档。
+ * 用共享 Checkbox 的 20px 圆形样式(DESIGN.md §4,产品裁决 2026-11-25),圆形属于 pill 档。
  * 自带 `data-share-exclude`,光栅化时会被清洗掉,不会出现在产物图片里。
  */
 

@@ -532,7 +532,7 @@ export default function SettingsScreen() {
     );
   }, [relaySwitching, router, selfHostedRelay, t]);
 
-  // 自建中转下:被主人移出 / 中转停用(4410)或中转凭证被拒(401),以及本机凭证缺失,
+  // 自建中转下:被用户移出 / 中转停用(4410)或中转凭证被拒(401),以及本机凭证缺失,
   // 都要在这里给出原因,并配「切回官方中转」。
   // 只走 V2 的网络(别人分享来的中转)本来就没有旧版凭证。
   const relayIssueMessage = !selfHostedRelay

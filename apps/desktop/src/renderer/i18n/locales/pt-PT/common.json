@@ -13712,7 +13712,7 @@
       },
       "migrationPending": "Parte do histórico anterior ainda está a ser carregada. Será efetuada uma nova tentativa automaticamente; esta conversa continua disponível.",
       "memberSeparator": ", ",
-      "ownerOf": "Proprietário de {{name}}",
+      "ownerOf": "Com {{name}}",
       "elapsed": {
         "seconds": "{{count}} s",
         "minutes": "{{count}} min",

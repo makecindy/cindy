@@ -600,7 +600,7 @@ interface WechatChannelSettingsState {
   companionBotId?: string;
 }
 
-/** 服务器频道白名单：默认不开放；个人 bot 只认主人，伙伴连接可显式允许成员。 */
+/** 服务器频道白名单：默认不开放；个人 bot 只认绑定用户，伙伴连接可显式允许成员。 */
 type DiscordBotChannelAccess = import('../shared/botImConnection').BotImDiscordChannelAccess;
 type DiscordBotChannelPermissions = {
   view: boolean;
@@ -2804,7 +2804,7 @@ interface ElectronAPI {
       id: string;
       access: import('../shared/botImConnection').BotImDiscordChannelAccess;
     }) => Promise<import('../shared/botImConnection').BotImDiscordChannelsPayload>;
-    /** 这条连接下有任务的落点(主人私聊 + 群 / 话题 / 其他人私聊的隐藏任务)。 */
+    /** 这条连接下有任务的落点(本人私聊 + 群 / 话题 / 其他人私聊的隐藏任务)。 */
     listLanes: (payload: {
       id: string;
     }) => Promise<import('../shared/botImConnection').BotImConnectionLanesPayload>;

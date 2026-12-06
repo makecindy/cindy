@@ -452,7 +452,7 @@ export function ensureOwnerAgentNetBootstrap(relayId: string, name: string): Boo
   return { networkId, name, rootPublicKey, ownerCertificate: certificate };
 }
 /**
- * 别人分享的中转(self-hosted-relay-plan.md §5.5):本账号在上面建自己的网络。根密钥与主人证书只在本机安全存储,
+ * 别人分享的中转(self-hosted-relay-plan.md §5.5):本账号在上面建自己的网络。根密钥与用户证书只在本机安全存储,
  * 中转只拿到公开的 bootstrap;配对证明用分享链接里的秘密,分享者电脑据此确认申请没被中转换掉。
  */
 export function createAgentNetTenantRequest(networkUuid: string, seed: string, input: { name: string; accountName: string; inviteCode: string; pairingSecret: string }): TenantJoinRequest {

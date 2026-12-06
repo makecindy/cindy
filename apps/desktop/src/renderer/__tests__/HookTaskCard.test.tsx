@@ -45,7 +45,7 @@ afterEach(async () => {
 });
 
 describe('HookTaskCard attached context', () => {
-  // Unit regression: a direct iMessage used to label its sender “非主人” and show the raw channel ID.
+  // Unit regression: a direct iMessage used to label its sender “非本人” and show the raw channel ID.
   it('shows the sender and branded direct-message source in the rendered heading', () => {
     render(
       <HookTaskCard

@@ -126,7 +126,7 @@ function cachedChatNameForNote(feishuIm: FeishuIM, chatId: string): string | nul
 }
 
 export interface FeishuAdapterOptions {
-  /** 伙伴自有连接: 私聊按主人 / 外部用户分落点(transport 对外开放时才会有外部私聊)。 */
+  /** 伙伴自有连接: 私聊按用户 / 外部用户分落点(transport 对外开放时才会有外部私聊)。 */
   /** 交给哪位伙伴: 固定 id(伙伴自有连接), 或每次现读(设置页那份个人机器人的「谁来回复」)。 */
   companionBotId?: string | (() => string | null);
 }
@@ -157,7 +157,7 @@ export function buildFeishuAdapterCore(
     channel: 'feishu',
     messageSourceIm: () => feishuIm.getService(),
     resolveNotificationReply: (event) => resolveFeishuNotificationReply(feishuIm, event),
-    // getter: 发送时按主人当前界面语言取文案
+    // getter: 发送时按用户当前界面语言取文案
     notificationReplyText: {
       get unavailable() { return feishuText('notificationReply.unavailable'); },
       get commands() { return feishuText('notificationReply.commands'); },
@@ -268,7 +268,7 @@ export function buildFeishuAdapterCore(
     },
     queuedEmoji: 'OneSecond',
     buildVendorOptions: (userId) => ({ feishuChatId: userId, source: 'feishu' }),
-    // 伙伴自有连接: TOFU 认定的主人私聊进主任务; 群 / 话题按 lane 一条专线。
+    // 伙伴自有连接: TOFU 认定的本人私聊进主任务; 群 / 话题按 lane 一条专线。
     // guest-dm 路由保留兼容旧专线；新陌生私信由 transport 在派发前拒绝。
     companionLane: (userId) => {
       const lane = decodeFeishuLaneUserId(userId);
@@ -279,8 +279,8 @@ export function buildFeishuAdapterCore(
     // 群轮次(speaker 存在)统一挂强确认策略 — 群历史前缀携带成员可控文本,
     // 注入可借 owner 轮次的宽松档执行危险操作; 确认卡经 deliverToOwnerDm
     // 改投 owner 私聊, 点击也只认 owner。DM 不挂, owner 私聊保持全速。
-    // 伙伴自有 bot(2026-10-16 Chris 裁决): 伙伴设置里的权限档是唯一开关。主人触发的
-    // 轮次不另挂策略; 成员 / 外部用户触发的轮次只在破坏性动作上要主人确认, 口径与
+    // 伙伴自有 bot(2026-10-16 Chris 裁决): 伙伴设置里的权限档是唯一开关。用户触发的
+    // 轮次不另挂策略; 成员 / 外部用户触发的轮次只在破坏性动作上要用户确认, 口径与
     // Telegram 一致(不用飞书个人 bot 的「非只读即确认」)。
     turnPermissionPolicyFor: (event) => {
       if (!event.speaker) return undefined;
@@ -295,8 +295,8 @@ export function buildFeishuAdapterCore(
     // 不再挂强确认策略(maker 不再拒绝, 按用户选择直接执行)。群上下文的
     // 防注入过滤/包裹在 prepareAgentTurnText 里独立生效, 不随权限档关闭;
     // acceptEdits 仍保持失败路径(错误 + 私聊修复卡)。
-    // 只对主人触发的轮次放开(伙伴连接沿用伙伴权限档): 个人机器人的群成员轮次最高按自动审批,
-    // 完全访问的群里由共享 runner 临时降到 Auto(「群成员也能提问」, 2026-11-24 主人裁决)。
+    // 只对用户触发的轮次放开(伙伴连接沿用伙伴权限档): 个人机器人的群成员轮次最高按自动审批,
+    // 完全访问的群里由共享 runner 临时降到 Auto(「群成员也能提问」, 2026-11-24 产品裁决)。
     turnPolicyOptionalForMode: (mode, policy) => mode === 'bypassPermissions'
       && (isCompanion() || policy.autoReviewContext?.requesterAuthority === 'owner'),
     // 渠道说明: 群 lane 用真实群 id + 缓存的群名(拉不到或超时就只写 id), 发言人只有
@@ -305,7 +305,7 @@ export function buildFeishuAdapterCore(
       const lane = decodeFeishuLaneUserId(event.senderId);
       const toolsHint = ports.channelToolsHint?.(feishuIm.getService());
       const tools = toolsHint ? { toolsHint } : {};
-      // 私聊: 主人只写 chat_id; 对外开放后外部用户的私聊写明发言人、不是主人。
+      // 私聊: 用户只写 chat_id; 对外开放后外部用户的私聊写明发言人、不是用户。
       if (!lane) return { ...imChannelNoteDirectSourceFromEvent(event), ...tools };
       const chatName = cachedChatNameForNote(feishuIm, lane.chatId);
       return {
@@ -313,13 +313,13 @@ export function buildFeishuAdapterCore(
         chatId: lane.chatId,
         ...(chatName ? { chatName } : {}),
         ...(event.speaker?.id ? { senderId: event.speaker.id } : {}),
-        // 群里认出主人只能靠这一句: 发言人只有 open_id, 模型无从自行核对。
+        // 群里认出用户只能靠这一句: 发言人只有 open_id, 模型无从自行核对。
         ...(event.speaker?.isOwner === true ? { senderIsOwner: true } : {}),
         ...tools,
       };
     },
     // cindy_feishu_bot 轮次内工具的逐轮作用域: 目标 chat 就是触发消息所在的 chat / 话题; 触发者
-    // 是不是主人由 Main 校验过的 speaker / owner open_id 决定(不来自模型参数)。transport 就是
+    // 是不是用户由 Main 校验过的 speaker / owner open_id 决定(不来自模型参数)。transport 就是
     // 这条连接自己的 FeishuIM —— 伙伴自有连接的工具不会串到设置页那份 bot。
     channelToolScopeFor: (event): FeishuToolScope => {
       const lane = decodeFeishuLaneUserId(event.senderId);

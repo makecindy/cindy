@@ -70,7 +70,7 @@ export interface OfficialFeishuTurnCarrierDeps {
   externalKey: string;
   /** 私聊 lane（私聊绝不加共享 Bot 群聊署名）。 */
   directMessage?: boolean;
-  /** 群聊共享 Bot 的绑定主人可读显示名（私聊忽略；拿不到或为裸 ID 时安全降级不署名）。 */
+  /** 群聊共享 Bot 的绑定用户可读显示名（私聊忽略；拿不到或为裸 ID 时安全降级不署名）。 */
   ownerName?: string | null;
   /** 当前桌面界面语言（用于署名中英文文案，缺省按中文）。 */
   locale?: string;
