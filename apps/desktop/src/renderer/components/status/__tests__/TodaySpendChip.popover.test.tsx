@@ -438,6 +438,33 @@ it('storage event replaces a failed-write fallback with the shared preference', 
   expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
 });
 
+// #14774 Codex follow-up / unit: the storage adoption must not depend on a mounted
+// chip. Smallest failing sequence: a renderer-local write fails, every chip unmounts
+// (session view left), another window persists a new value while no hook effect is
+// listening, then a chip remounts — the initializer must consult the shared value,
+// not the stale failed-write fallback.
+it('remounted chip adopts a preference written while unmounted', () => {
+  localStorage.clear();
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  const view = render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  fireEvent.click(screen.getByTestId('task-usage-trigger'));
+  expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
+  const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+    throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
+  });
+  act(() => fireEvent.click(screen.getByTestId('task-usage-collapse')));
+  expect(setItem).toHaveBeenCalled();
+  expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+  view.unmount();
+
+  setItem.mockRestore();
+  localStorage.setItem('usageChip.collapsed', 'false');
+  fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: 'false' }));
+
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
+});
+
 // Unit regression #14774: keyboard collapse must leave focus on the surviving trigger.
 it('restores keyboard focus to the trigger when collapsing', async () => {
   localStorage.setItem('usageChip.collapsed', 'false');
