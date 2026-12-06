@@ -158,6 +158,12 @@ async function fixture(context, controls = {}) {
       return reply({error:{code:'NOT_AUTHOR',message:'Synthetic denial'}},403);
     }
     assert.equal(req.method,'GET');
+    const requestUrl = new URL(route, hubUrl);
+    const managedPath = '/api/skills-hub/skills/' + name;
+    if (controls.managementOnly && requestUrl.searchParams.has('scope')
+      && [managedPath, managedPath + '/files'].includes(requestUrl.pathname)) {
+      return reply({ error: { code: 'SKILL_NOT_FOUND' } }, 404);
+    }
     if (controls.slowGet) {
       controls.slowGet.resolve();
       await controls.releaseGet?.promise;
@@ -246,7 +252,7 @@ async function fixture(context, controls = {}) {
   const invoke = (channel, args = [], caller = document) => proxy.invoke(findHostIpcEntry('skillhub:' + channel), args, caller);
   const scan = (caller = document) => invoke('scan', [{ projects: controls.userSkill ? [] : [{ projectRoot: project, hash: 'fixture' }] }], caller);
   const publish = (version = '1.1.0', caller = document) => invoke('publish', [{
-    name, absolutePath, version, isFirstPublish: true, visibility: 'PUBLIC',
+    name, absolutePath, version, isFirstPublish: true, visibility: controls.publishVisibility ?? 'PUBLIC',
   }], caller);
 
   const work = path.join(profile,'owners',digest(owner.dataOwnerId).slice(0,20),'skillhub-publications');
@@ -511,8 +517,8 @@ for (const state of ['rejected', 'rejected after scope moved', 'rejected without
   });
 }
 
-test('visibility recovery recognizes Hub and receipt authors without touching other installs', { timeout: 5000 }, async t => {
-  const controls = { dropVisibility: true, publishedVisibility: 'shared', hubAuthor: 'hub-team' };
+test('shared visibility recovers from the management view without touching other installs', { timeout: 5000 }, async t => {
+  const controls = { dropVisibility: true, managementOnly: true, publishedVisibility: 'shared', hubAuthor: 'hub-team' };
   const f = await fixture(t, controls);
   const installs = [
     [f.absolutePath, 'fixture-author', undefined],
@@ -534,6 +540,26 @@ test('visibility recovery recognizes Hub and receipt authors without touching ot
     assert.equal(installed?.catalogScope, author !== 'other-author' && scope === undefined ? 'team' : scope);
   }
   assert.equal(f.requestsOf('POST', '/set-visibility'), 1);
+});
+
+test('team publication recovers a pending version from the management view and records its team catalog', { timeout: 5000 }, async t => {
+  const f = await fixture(t, { holdCommit: true, managementOnly: true, publishVisibility: 'DEPARTMENT_SCOPED',
+    hubVersion: '1.0.0', pendingVersion: { version: '1.1.0', status: 'pending' } });
+  assert.equal((await f.publish()).success, true);
+  assert.equal(f.stages().length, 1);
+
+  const before = f.requests.length;
+  assert.equal((await f.resetRoute()).success, true);
+  assert.deepEqual(f.stages(), []);
+  const installed = await registry.getInstall(f.name, f.absolutePath);
+  assert.equal(installed?.version, '1.1.0');
+  assert.equal(installed?.catalogScope, 'team');
+  const recoveryRequests = f.requests.slice(before);
+  const managedPath = '/api/skills-hub/skills/' + f.name;
+  assert.ok(recoveryRequests.every(([method]) => method === 'GET'));
+  assert.deepEqual(recoveryRequests.map(([, route]) => route.split('?')[0])
+    .filter(route => route === managedPath || route === managedPath + '/files'), [managedPath, managedPath + '/files']);
+  assert.equal(f.commits.length, 1);
 });
 
 test('pre-commit writes run before the receipt exists and the publication still succeeds',async t=>{

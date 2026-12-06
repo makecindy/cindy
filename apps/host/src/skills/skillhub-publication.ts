@@ -346,17 +346,28 @@ export function createSkillhubPublication(
     retireReceipt(dir, checkScope);
   }
 
-  async function provePublished(ctx: Context, receipt: PendingPublication): Promise<PublicationProof | null> {
+  function managementReader(ctx: Context) {
     const market = new SkillhubMarketService({ fetch: ownerFetch(ctx) });
-    const input = { name: receipt.name, catalogScope: receipt.catalogScope ?? undefined };
-    const info = await market.info(input.name, input.catalogScope);
-    if (!('info' in info) || !(info.info?.isMine || info.info?.canManage) || !info.info.authorId) return null;
-    const mode = publicationProofMode(info.info, receipt.version);
+    return {
+      async info(name: string) {
+        const response = await market.info(name);
+        const info = 'info' in response ? response.info : undefined;
+        return info && (info.isMine || info.canManage) && info.authorId ? { info, authorId: info.authorId } : null;
+      },
+      files: (name: string, version: string) => market.getPublishedFiles({ name, version, includeHashes: true }),
+    };
+  }
+
+  async function provePublished(ctx: Context, receipt: PendingPublication): Promise<PublicationProof | null> {
+    const management = managementReader(ctx);
+    const managed = await management.info(receipt.name);
+    if (!managed) return null;
+    const mode = publicationProofMode(managed.info, receipt.version);
     if (!mode) return null;
-    const response = await market.getPublishedFiles({ ...input, version: receipt.version, includeHashes: true });
+    const response = await management.files(receipt.name, receipt.version);
     return response.version === receipt.version
       && hashFolderManifest(publishedManifest(response.files, { forPublication: true })) === receipt.folderHash
-      ? { mode, authorId: info.info.authorId } : null;
+      ? { mode, authorId: managed.authorId } : null;
   }
 
   async function finalizeVisibility(dir: string, receipt: PendingVisibility, proof: VisibilityProof, check: () => void) {
@@ -368,14 +379,13 @@ export function createSkillhubPublication(
   }
 
   async function proveVisibility(ctx: Context, receipt: PendingVisibility): Promise<VisibilityProof | null> {
-    const market = new SkillhubMarketService({ fetch: ownerFetch(ctx) });
-    const response = await market.info(receipt.name, receipt.visibility === 'shared' ? 'team' : undefined);
-    if (!('info' in response) || !(response.info?.isMine || response.info?.canManage) || !response.info.authorId) return null;
-    const review = response.info.visibilityReview;
-    const effective = review?.status === 'pending' ? review.requestedVisibility : response.info.publishedVisibility;
+    const managed = await managementReader(ctx).info(receipt.name);
+    if (!managed) return null;
+    const review = managed.info.visibilityReview;
+    const effective = review?.status === 'pending' ? review.requestedVisibility : managed.info.publishedVisibility;
     const rejected = review?.status === 'rejected' && review.requestedVisibility === receipt.visibility;
     if (!effective || (effective !== receipt.visibility && !rejected)) return null;
-    return { authorId: response.info.authorId, scope: effective === 'shared' ? 'team' : undefined };
+    return { authorId: managed.authorId, scope: effective === 'shared' ? 'team' : undefined };
   }
 
   async function recover(ctx: Context, waitMs = PUBLICATION_RECOVERY_FOREGROUND_WAIT_MS) {
