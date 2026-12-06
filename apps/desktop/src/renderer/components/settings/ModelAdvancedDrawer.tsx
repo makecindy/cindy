@@ -246,9 +246,21 @@ export function ModelAdvancedDrawer({
     try {
       const result = await updateCustomProvider(config, {}, { source: 'manual-settings' });
       // 失败时不动 pendingConfigRef：这次改动随副本一起丢弃。
-      if (!result.ok) { toast.error(t('settings.providers.custom.toast.saveFailed')); return; }
-      pendingConfigRef.current = { base: provider, config };
-    } catch { toast.error(t('settings.providers.custom.toast.saveFailed')); }
+      if (!result.ok) { toast.error(t('settings.providers.custom.toast.saveFailed')); return false; }
+      // Main invalidates route-bound metadata before persisting. Use that committed
+      // snapshot as the next baseline so a quick second edit cannot resurrect stale quotes.
+      const snapshot = await window.electronAPI.maker.listProviders();
+      const persisted = snapshot.providers.find((item) => item.id === config.id);
+      if (persisted) {
+        pendingConfigRef.current = {
+          base: provider,
+          config: providerViewToCustomProviderConfig(persisted),
+        };
+      } else {
+        pendingConfigRef.current = null;
+      }
+      return Boolean(persisted);
+    } catch { toast.error(t('settings.providers.custom.toast.saveFailed')); return false; }
     finally { drawerSavingRef.current = false; setDrawerSaving(false); }
   };
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -449,7 +461,7 @@ export function ModelAdvancedDrawer({
    */
   const setImageInput = async (value: string) => {
     if (drawerSavingRef.current || !['supported', 'unsupported', 'undeclared'].includes(value)) return;
-    await saveProviderConfig((config) => {
+    const saved = await saveProviderConfig((config) => {
       let touched = false;
       for (const runtime of Object.values(config.runtimes)) {
         const model = runtime?.models.find((item) => item.id === primaryModel.id);
@@ -461,6 +473,7 @@ export function ModelAdvancedDrawer({
       }
       return touched;
     });
+    if (saved) await imageInputOverride.setValue(value === 'undeclared' ? null : value === 'supported');
   };
   const vision = imageModel?.modalities
     ? imageModel.modalities.input.includes('image') ? 'vision' : 'no-vision'
