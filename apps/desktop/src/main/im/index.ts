@@ -62,7 +62,7 @@ import { ipcMain, BrowserWindow, dialog, type IpcMainEvent } from 'electron';
 import { and, eq, ne } from 'drizzle-orm';
 
 import { isHostClientMode } from '../host-client-mode.js';
-import { routePersonalImCall } from './clientImControl.js';
+import { readClientImBindings, routePersonalImCall } from './clientImControl.js';
 import { getDbClient } from '../localDb/client/current';
 import {
   captureSessionRuntimeControlOwnerEpoch,
@@ -672,6 +672,7 @@ export function startImOrchestrators(): void {
 
 async function initializeImConnection(): Promise<void> {
   if (isHostClientMode()) {
+    await bindingStore.preload(readClientImBindings);
     activateImAccountBoundary();
     await Promise.all([clientModeIm.init(), startBotImConnections()]);
     return;

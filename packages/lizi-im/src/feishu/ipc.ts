@@ -239,24 +239,37 @@ export async function saveAndConnect(
     return reconnectSavedCredentials(options.assertWritable);
   }
 
-  options.assertWritable?.();
-  const ok = storage.writeCredentials({ appId, appSecret, service });
-  if (!ok) return { verdict: 'error' };
-  await wsClient.stop({
+  const creds = { appId, appSecret, service };
+  const stopOptions = {
     reason: 'credentials-replaced',
     clearOwnerBeforeIdle: saved?.appId !== appId || saved.service !== service,
     nextAccount: { appId, service },
-    ...(options.assertWritable && { assertWritable: options.assertWritable }),
-  });
-  options.assertWritable?.();
-  if (options.replacementOwnerOpenId) {
-    persistReplacementOwner(options.replacementOwnerOpenId);
+  };
+  const startReplacement = () => {
+    if (options.replacementOwnerOpenId) persistReplacementOwner(options.replacementOwnerOpenId);
+    return wsClient.start(creds, { reason: 'credentials-replaced' });
+  };
+  if (options.assertWritable) {
+    const writeFailed = new Error('Feishu credential write failed');
+    let start: ReturnType<typeof startReplacement> | undefined;
+    try {
+      await wsClient.stop({
+        ...stopOptions,
+        beforeTeardown() {
+          options.assertWritable?.();
+          if (!storage.writeCredentials(creds)) throw writeFailed;
+        },
+        afterTeardown() { start = startReplacement(); },
+      });
+    } catch (error) {
+      if (error === writeFailed) return { verdict: 'error' };
+      throw error;
+    }
+    return { verdict: await start! };
   }
-  const verdict = await wsClient.start(
-    { appId, appSecret, service },
-    { reason: 'credentials-replaced' },
-  );
-  return { verdict };
+  if (!storage.writeCredentials(creds)) return { verdict: 'error' };
+  await wsClient.stop(stopOptions);
+  return { verdict: await startReplacement() };
 }
 
 function persistReplacementOwner(ownerOpenId: string): void {
@@ -275,17 +288,22 @@ export async function reconnectSavedCredentials(assertWritable?: () => void): Pr
   if (!creds) {
     throw new Error('[NO_CREDENTIALS] IM bot credentials are not configured');
   }
-  await wsClient.stop({
+  const stopOptions = {
     announceOffline: false,
     reason: 'manual-reconnect',
     nextAccount: { appId: creds.appId, service: creds.service },
-  });
-  assertWritable?.();
-  const verdict = await wsClient.start(creds, {
+  };
+  const startSaved = () => wsClient.start(creds, {
     announceLifecycle: false,
     reason: 'manual-reconnect',
   });
-  return { verdict };
+  if (assertWritable) {
+    let start: ReturnType<typeof startSaved> | undefined;
+    await wsClient.stop({ ...stopOptions, beforeTeardown: assertWritable, afterTeardown() { start = startSaved(); } });
+    return { verdict: await start! };
+  }
+  await wsClient.stop(stopOptions);
+  return { verdict: await startSaved() };
 }
 
 async function pollRegistrationInBackground(
@@ -484,17 +502,26 @@ function delay(ms: number): Promise<void> {
 }
 
 export async function clearAndDisconnect(assertWritable?: () => void): Promise<void> {
-  cancelAppRegistration();
-  await wsClient.stop({
+  const stopOptions = {
     reason: 'credentials-cleared',
     clearOwnerBeforeIdle: true,
     discardPendingTopicLeases: true,
-    ...(assertWritable && { assertWritable }),
-  });
-  assertWritable?.();
+  };
   // 逻辑凭证清除(而非 transport 重连): 清掉账号态并重置 lastBoundCreds —
   // 之后重新保存相同 appId/service 不会被误判为同账号重连, 登出前的
   // opener/锚点不会被新一轮会话认领。
-  outbound.forgetBoundAccount();
-  storage.clearAll();
+  const clearBinding = () => {
+    outbound.forgetBoundAccount();
+    storage.clearAll();
+  };
+  if (assertWritable) {
+    return wsClient.stop({
+      ...stopOptions,
+      beforeTeardown() { assertWritable(); cancelAppRegistration(); },
+      afterTeardown: clearBinding,
+    });
+  }
+  cancelAppRegistration();
+  await wsClient.stop(stopOptions);
+  clearBinding();
 }

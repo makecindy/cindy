@@ -2,6 +2,7 @@ import { HOOK_CONTROL_INVOKE } from '../../shared/hookControlIpc.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import type { HostClient } from '../host-delegation.js';
 import { isHostClientMode } from '../host-client-mode.js';
+import { HOST_IM_LIST_BINDINGS, type ImBindingSnapshotRow } from '../../shared/imClientControl.js';
 
 type Provider = 'telegram' | 'feishu' | 'discord';
 type Owner = { dataOwnerId: string | null; ownerGeneration: number };
@@ -97,6 +98,25 @@ export function createClientImControl(client: HostClient, readOwner: () => Owner
   };
 }
 
+export function createClientImBindingReader(client: HostClient, readOwner: () => Owner | null) {
+  return async (): Promise<ImBindingSnapshotRow[]> => {
+    const owner = readOwner();
+    if (!owner?.dataOwnerId) throw createIpcError('PRECONDITION_FAILED', 'The Host account is not ready');
+    const rows = await client.request('/control/im-client/telegram', { action: HOST_IM_LIST_BINDINGS, owner }, AbortSignal.timeout(10_000));
+    const current = readOwner();
+    if (current?.dataOwnerId !== owner.dataOwnerId || current.ownerGeneration !== owner.ownerGeneration) {
+      throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
+    }
+    if (!Array.isArray(rows) || rows.some(row => !row || typeof row.channel !== 'string' ||
+      typeof row.botContextId !== 'string' || typeof row.userId !== 'string' || typeof row.scopeKey !== 'string' ||
+      typeof row.targetSessionId !== 'string' || !Number.isSafeInteger(row.attachedAt) ||
+      (row.attachedViaCardMessageId !== null && typeof row.attachedViaCardMessageId !== 'string'))) {
+      throw createIpcError('PRECONDITION_FAILED', 'The Host did not supply an IM binding snapshot');
+    }
+    return rows;
+  };
+}
+
 const stateChannels = {
   telegram: 'telegramBot:get-status',
   discord: 'discordBot:get-status',
@@ -146,6 +166,15 @@ export function createClientImStatusRelay(
 }
 
 let control: ReturnType<typeof createClientImControl> | undefined;
+let readBindings: ReturnType<typeof createClientImBindingReader> | undefined;
+export function configureClientImBindingReader(next: typeof readBindings): void {
+  readBindings = next;
+}
+
+export async function readClientImBindings(): Promise<ImBindingSnapshotRow[]> {
+  if (!readBindings) return rejectDesktopImChange();
+  return readBindings();
+}
 export function configureClientImControl(next: typeof control): void {
   control = next;
 }

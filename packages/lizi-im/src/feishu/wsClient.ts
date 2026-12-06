@@ -604,7 +604,8 @@ interface StopOptions {
   announceOffline?: boolean;
   /** Clear the owner after any offline notice, before broadcasting idle. */
   clearOwnerBeforeIdle?: boolean;
-  assertWritable?: () => void;
+  beforeTeardown?: () => void;
+  afterTeardown?: () => void;
   /** Publish the account that will start immediately after this stop completes. */
   nextAccount?: Pick<BotCredentials, 'appId' | 'service'>;
   /** Logical logout/shutdown: old in-flight topic leases must never survive. */
@@ -616,37 +617,38 @@ export async function stop(opts: StopOptions = {}): Promise<void> {
   const pendingAccount = opts.nextAccount
     ? { appId: opts.nextAccount.appId, service: opts.nextAccount.service }
     : null;
-  if (opts.discardPendingTopicLeases) {
-    // Explicit logout wins over any stale replacement intent.
-    S().pendingStartAccount = null;
-  } else if (pendingAccount) {
-    S().pendingStartAccount = pendingAccount;
-  }
+  const publishPendingAccount = () => {
+    if (opts.discardPendingTopicLeases) S().pendingStartAccount = null;
+    else if (pendingAccount) S().pendingStartAccount = pendingAccount;
+  };
+  if (!opts.beforeTeardown) publishPendingAccount();
   try {
-    await stopCurrentClient(opts);
+    await stopCurrentClient(opts, publishPendingAccount);
   } catch (err) {
     if (pendingAccount && S().pendingStartAccount === pendingAccount) S().pendingStartAccount = null;
     throw err;
   }
 }
 
-async function stopCurrentClient(opts: StopOptions): Promise<void> {
-  S().connectionRetry.reset();
-  S().botOpenIdRetry.reset();
-  S().retryStart = null;
+async function stopCurrentClient(opts: StopOptions, publishPendingAccount: () => void): Promise<void> {
   const log = getLog();
-  const stoppedGeneration = S().lifecycleGeneration;
-  if (opts.discardPendingTopicLeases) {
-    S().topicLeaseDiscardThroughGeneration = Math.max(
-      S().topicLeaseDiscardThroughGeneration,
-      stoppedGeneration,
-    );
-  }
+  const beginTeardown = () => {
+    S().connectionRetry.reset();
+    S().botOpenIdRetry.reset();
+    S().retryStart = null;
+    if (opts.discardPendingTopicLeases) {
+      S().topicLeaseDiscardThroughGeneration = Math.max(
+        S().topicLeaseDiscardThroughGeneration,
+        S().lifecycleGeneration,
+      );
+    }
+    S().acceptingInbound = false;
+    S().lifecycleGeneration += 1;
+  };
   // Close the logical ingress gate before awaiting the offline announcement.
   // Lark may still deliver callbacks while stop is waiting on network I/O;
   // those callbacks must never reach account-scoped host state after logout.
-  S().acceptingInbound = false;
-  S().lifecycleGeneration += 1;
+  if (!opts.beforeTeardown) beginTeardown();
   log.info(
     `[feishu/wsClient] stop requested reason=${opts.reason ?? 'unspecified'} status=${S().currentStatus} hasClient=${S().client ? 'yes' : 'no'} keepStatus=${opts.keepStatus ? 'yes' : 'no'} announceOffline=${opts.announceOffline === false ? 'no' : 'yes'} offlineTimeoutMs=${opts.offlineTimeoutMs ?? DEFAULT_OFFLINE_ANNOUNCE_TIMEOUT_MS}`,
   );
@@ -682,6 +684,11 @@ async function stopCurrentClient(opts: StopOptions): Promise<void> {
       `[feishu/wsClient] offline announcement skipped status=${S().currentStatus} hasClient=${S().client ? 'yes' : 'no'}`,
     );
   }
+  if (opts.beforeTeardown) {
+    opts.beforeTeardown();
+    publishPendingAccount();
+    beginTeardown();
+  }
   const closingClient = S().client;
   if (closingClient) {
     try {
@@ -708,7 +715,6 @@ async function stopCurrentClient(opts: StopOptions): Promise<void> {
   outbound.unbindClient();
   if (opts.clearOwnerBeforeIdle) {
     S().pendingOfflineNotice = false;
-    opts.assertWritable?.();
     ownerGuard.clear();
   }
   if (!opts.keepStatus) {
@@ -716,6 +722,7 @@ async function stopCurrentClient(opts: StopOptions): Promise<void> {
     S().currentService = null;
     setStatus('idle');
   }
+  opts.afterTeardown?.();
 }
 
 // ── lifecycle announcement ────────────────────────────────────────────────────

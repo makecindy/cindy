@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
   finishBackfill: (() => undefined) as () => void,
   runStartup: false,
   startup: undefined as Promise<void> | undefined,
+  preload: vi.fn(),
   backfill: vi.fn(),
 }));
 
@@ -64,7 +65,7 @@ vi.mock('../accountBoundary', () => ({
   activateImAccountBoundary: () => { h.events.push('account-active'); },
 }));
 vi.mock('../accountScopeBridge', () => ({ configureImAccountScope: vi.fn() }));
-vi.mock('../binding', () => ({}));
+vi.mock('../binding', () => ({ bindingStore: { preload: h.preload } }));
 vi.mock('../../authManager', () => ({}));
 vi.mock('../../updateService', () => ({
   isUpdateRelaunchImminent: () => h.relaunching,
@@ -84,6 +85,7 @@ beforeEach(() => {
   h.started = false;
   h.runStartup = false;
   h.startup = undefined;
+  h.preload.mockReset();
   h.relaunching = false;
   h.backfill.mockReset().mockImplementation(() => {
     h.events.push('backfill');
@@ -96,7 +98,12 @@ describe('IM startup legacy route backfill', () => {
     setHostClientMode(true);
     try {
       h.runStartup = true;
+      const snapshot = Promise.withResolvers<void>();
+      h.preload.mockReturnValue(snapshot.promise);
       startImConnection();
+      expect(h.preload).toHaveBeenCalledWith(expect.any(Function));
+      expect(h.events).toEqual(['connect']);
+      snapshot.resolve();
       await h.startup;
       expect(h.events).toEqual(['connect', 'account-active', 'desktop-only', 'companions']);
       expect(h.backfill).not.toHaveBeenCalled();

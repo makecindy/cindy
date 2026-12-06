@@ -14,11 +14,11 @@ import { createEventHub } from './events.mjs';
 import { dataOwnerStorageKey } from '../../desktop/src/main/appSessionState.ts';
 import { createOwnerScopedImSecretStore } from '../../desktop/src/main/im/ownerScopedSecretStore.ts';
 import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
-import { HOST_IM_STATUS_INVALIDATED } from '../../desktop/src/shared/imClientControl.ts';
+import { HOST_IM_LIST_BINDINGS, HOST_IM_STATUS_INVALIDATED } from '../../desktop/src/shared/imClientControl.ts';
 import { createHostClient, startHostEventBridge } from '../../desktop/src/main/host-delegation.ts';
 import { setHostClientMode } from '../../desktop/src/main/host-client-mode.ts';
 import {
-  configureClientImControl, createClientImControl, createClientImStatusRelay, registerUnsupportedClientHookControl, routePersonalImCall,
+  configureClientImControl, createClientImBindingReader, createClientImControl, createClientImStatusRelay, registerUnsupportedClientHookControl, routePersonalImCall,
 } from '../../desktop/src/main/im/clientImControl.ts';
 
 const token = 'fixture-host-local-bearer';
@@ -117,6 +117,32 @@ test('IM settings reject stale owners and hold before writer dispatch and cannot
 
 // Unit, real loopback HTTP. Even a read with a valid ingress owner must
 // discard the result if the owner changes while awaiting the transport.
+test('a Host binding snapshot is read-only and fenced against owner changes', async t => {
+  let owner = oldOwner;
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const row = { channel: 'wecom', botContextId: 'fixture-bot', userId: 'fixture-person',
+    scopeKey: '', targetSessionId: 'fixture-task', attachedAt: 1, attachedViaCardMessageId: null };
+  const { client } = await withIngress(t, {
+    profileHold: () => 'fixture hold',
+    async telegramControl(input, scope) {
+      assert.equal(scope.nativeClient, true);
+      assert.equal(input.action, HOST_IM_LIST_BINDINGS);
+      entered.resolve();
+      await release.promise;
+      return [row];
+    },
+  });
+  const read = createClientImBindingReader(client, () => owner);
+  const pending = assert.rejects(read(), { code: 'OWNER_CHANGED' });
+  await entered.promise;
+  owner = { ...oldOwner, ownerGeneration: oldOwner.ownerGeneration + 1 };
+  release.resolve();
+  await pending;
+  owner = oldOwner;
+  assert.deepEqual(await read(), [row]);
+});
+
 test('an IM status in flight returns owner change instead of a previous account status', async t => {
   let hostOwner = oldOwner;
   const entered = Promise.withResolvers();
@@ -201,6 +227,14 @@ test('Telegram keeps the saved pair when a replacement handshake crosses hold', 
   telegram.start();
   const run = createClientImControl(client, () => oldOwner);
   const replace = value => run('telegram', 'telegramBot:set-config', value);
+  nextProbe = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
+  const firstAttempt = assert.rejects(replace(next), { code: 'PRECONDITION_FAILED' });
+  await nextProbe.entered.promise;
+  holdGeneration++;
+  nextProbe.release.resolve();
+  await firstAttempt;
+  assert.equal((await run('telegram', 'telegramBot:get-status')).status.kind, 'idle');
+  assert.equal(secrets.read('telegram-bot-token'), null);
   assert.equal((await replace(saved)).status.kind, 'connected');
   const keys = ['telegram-bot-token', 'telegram-owner-user-id', 'telegram-bot-offline'];
   const savedRevisions = keys.map(revision);

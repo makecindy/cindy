@@ -380,6 +380,27 @@ describe('Feishu owner binding updates', () => {
     }
   });
 
+  it('keeps the active socket and owner when teardown loses its write admission', async () => {
+    mocks.firstAllowed.mockReturnValue('ou_previous_owner');
+    const notice = Promise.withResolvers<{ messageId: string }>();
+    mocks.sendText.mockReturnValueOnce(notice.promise);
+    const connecting = wsClient.start(credentials, { announceLifecycle: false });
+    latestClient().options.onReady?.();
+    await expect(connecting).resolves.toBe('connected');
+    const refused = new Error('stale owner generation');
+    const beforeTeardown = vi.fn(() => { throw refused; });
+    const afterTeardown = vi.fn();
+    const stop = wsClient.stop({ clearOwnerBeforeIdle: true, beforeTeardown, afterTeardown });
+    expect(mocks.sendText).toHaveBeenCalledOnce();
+    expect(beforeTeardown).not.toHaveBeenCalled();
+    notice.resolve({ messageId: 'om_fixture' });
+    await expect(stop).rejects.toBe(refused);
+    expect(mocks.close).not.toHaveBeenCalled();
+    expect(mocks.clearOwner).not.toHaveBeenCalled();
+    expect(afterTeardown).not.toHaveBeenCalled();
+    expect(wsClient.getCurrentStatus()).toBe('connected');
+  });
+
   it('clears the owner before broadcasting the credentials-cleared idle state', async () => {
     mocks.firstAllowed.mockReturnValue('ou_previous_owner');
     mocks.clearOwner.mockImplementationOnce(() => {

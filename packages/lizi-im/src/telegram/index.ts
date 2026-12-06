@@ -858,7 +858,20 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     };
 
     assertCommit();
+    const previousStatus = this.status;
     if (!previousToken) this.setStatus({ kind: 'connecting' });
+    try {
+      return await this.commitGuardedBinding(token, owner, previousToken, assertCommit, storageFailure);
+    } catch (error) {
+      if (!previousToken && this.status.kind === 'connecting') this.setStatus(previousStatus);
+      throw error;
+    }
+  }
+
+  private async commitGuardedBinding(
+    token: string, owner: string, previousToken: string | null, assertCommit: () => void,
+    storageFailure: () => TelegramConfigState,
+  ): Promise<TelegramConfigState> {
     const candidate = await this.probeCredentials(token, assertCommit);
     assertCommit();
     if (!candidate.ok) {

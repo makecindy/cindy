@@ -267,7 +267,8 @@ export function createHostServer(input) {
           }
         };
         try {
-          if (!['list', 'channels', 'channel-access', 'official-list'].includes(body.action)) assertWritable();
+          if (!['list', 'channels', 'channel-access', 'official-list'].includes(body.action) &&
+              !(clientCall && provider === 'telegram' && body.action === 'list-bindings')) assertWritable();
           const result = await control(body, { nativeClient: Boolean(clientCall), assertWritable });
           if (!ownerCurrent()) { send(response, 409, { error: 'owner_scope_changed' }); return; }
           send(response, 200, result);

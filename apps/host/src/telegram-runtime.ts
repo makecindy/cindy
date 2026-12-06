@@ -39,7 +39,8 @@ import '../../desktop/src/main/im/transportText.js';
 import type { CurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.js';
 import { patchMessageAgentMetaWithResultRow } from '../../desktop/src/main/localDb/messageMutations.js';
 import { messageToCamel } from '../../desktop/src/main/localDb/mapper.js';
-import { messages } from '../../desktop/src/main/localDb/schema.js';
+import { imBindings, messages } from '../../desktop/src/main/localDb/schema.js';
+import { HOST_IM_LIST_BINDINGS } from '../../desktop/src/shared/imClientControl.js';
 import { readInterruptedTurnAutoResumeSettingsFrom } from '../../desktop/src/main/maker-host/interruptedTurnAutoResumeSettingsCore.js';
 import { resolveLenientSessionRouteWithProviders } from '../../desktop/src/main/maker-host/model-route-guard-catalog.js';
 import { readHostModelVisibility } from './ipc-bindings/model-visibility.js';
@@ -422,6 +423,11 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       },
       discordRemote: () => discord,
       control(input: Record<string, unknown>, scope?: ImControlScope) {
+        if (input.action === HOST_IM_LIST_BINDINGS) {
+          if (!scope?.nativeClient) throwIpcError('PERMISSION_DENIED', 'A native client is required');
+          if (!ports.isCurrent()) throwIpcError('NOT_FOUND', 'Account changed');
+          return owner.client.drizzle.select().from(imBindings);
+        }
         if (typeof input.action === 'string' && input.action.startsWith('official-')) {
           if (!official) throwIpcError('PRECONDITION_FAILED', 'Official Telegram is unavailable');
           return official.control(input.action, input.bindingId);
