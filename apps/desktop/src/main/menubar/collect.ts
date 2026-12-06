@@ -214,10 +214,15 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
       PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => routingPlanReaders[family](provider, agent))
         .map(async agent => {
           const result = await safe([family, provider.id, agent].join(':'), async () => await read?.(provider.id, agent) ?? null, null);
-          return { ...project(provider, result, deps.nowMs), routingAgent: agent };
+          const source = { ...project(provider, result, deps.nowMs), routingAgent: agent };
+          const copilot = family === 'copilot' && result?.status === 'ready' && !result.stale && result.snapshot.kind === 'copilot-quota'
+            ? currentCopilotUsage(result.snapshot, deps.nowMs) : null;
+          localPlanReadings.push(copilot?.state === 'shared' && copilot.hasQuota === false
+            ? { ...source, windows: [{ kind: 'period', label: 'plan_cycle', usedPercent: 100, resetsAtMs: copilot.resetsAt, windowMinutes: 0 }] }
+            : source);
+          return source;
         }),
     ));
-    localPlanReadings.push(...plans);
     const displayedPlan = plans.find(source => source.windows.length > 0) ?? plans[0];
     if (displayedPlan?.family === 'stepfun-plan') return displayedPlan;
     if (deps.readBailianCoding && provider.source === 'user' && provider.auth.method === 'apiKey'

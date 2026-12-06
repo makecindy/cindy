@@ -456,8 +456,9 @@ describe('model source second line', () => {
     const copilot: ProviderView = {
       ...provider('copilot-local-test'),
       auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
-      agents: ['pi'],
-      routing: { pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'provider-oauth-header' } },
+      agents: ['pi', 'codex'],
+      routing: { pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' },
+        codex: { upstream: 'https://proxy.example.invalid', authStrategy: 'oauth-token' } },
       access: { kind: 'api' },
     };
     const fetchProviderAccountUsage = vi.fn(async () => ({
@@ -470,7 +471,8 @@ describe('model source second line', () => {
     vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} } });
     const view = (deviceId: string | null) => (
       <ModelSourceUsageProvider providers={[copilot]} scope={{ deviceId }}>
-        {details(copilot.id)}
+        <ModelSourceDetails providerId={copilot.id} label="Official" modelId="test" agent="pi" />
+        <ModelSourceDetails providerId={copilot.id} label="Proxy" modelId="test" agent="codex" />
       </ModelSourceUsageProvider>
     );
     try {
@@ -479,6 +481,10 @@ describe('model source second line', () => {
       expect(fetchProviderAccountUsage).toHaveBeenCalledOnce();
       expect(localView.container.textContent).toContain('business');
       expect(localView.container.textContent).toContain('70%');
+      const [official, proxy] = localView.container.querySelectorAll('[data-model-source-details]');
+      expect(official.textContent).toContain('70%');
+      expect(proxy.textContent).not.toContain('70%');
+      expect(proxy.textContent).not.toContain('business');
       localView.unmount();
       const remoteView = render(view('remote-peer'));
       await act(async () => {});

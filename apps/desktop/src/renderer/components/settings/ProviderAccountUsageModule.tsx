@@ -43,7 +43,7 @@ export function ProviderAccountUsageModule({
   const pageApi = useProvidersPageApi();
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? i18n.language;
-  const copilot = !reader && isCopilotUsageProvider(provider);
+  const copilot = !reader && provider?.connected === true && !provider.suspended && !provider.removed && isCopilotUsageProvider(provider);
   const stepFun = !reader && isStepFunPlanProvider(provider);
   const deepSeek = !stepFun && hasDeepSeekOfficialRouteView(provider);
   const zhipu = !stepFun && isZhipuCodingPlanProviderView(provider);

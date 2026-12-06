@@ -1696,8 +1696,8 @@ describe('Copilot local account quota', () => {
     id: 'copilot-quota-test',
     auth: { method: 'oauth', oauth },
     routing: {
-      pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-bearer' },
-      codex: { upstream: 'https://proxy.example.invalid', authStrategy: 'oauth-bearer' },
+      pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' },
+      codex: { upstream: 'https://proxy.example.invalid', authStrategy: 'oauth-token' },
     },
   });
   const req = { providerId: provider.id, agent: 'pi' as const };
