@@ -38,7 +38,7 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'git-context:get-for-session': '6defe11d04770846',
   'git-context:pr-refs:list': 'b6454c820dc514e6',
   'git-context:pr-refs:list-all': '852e88dca5f3bba3',
-  'local-db:bots:list': 'a0c989953c8d2eb6',
+  'local-db:bots:list': '0d40ebd8fe324100',
   'local-db:bots:model-chain-settings-get': '94e8033fa6152d2f',
   'local-db:bots:model-chain-settings-reset': '756e6e6432337950',
   'local-db:bots:model-chain-settings-set': 'a29019f7370c553e',

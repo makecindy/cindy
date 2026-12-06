@@ -43,7 +43,8 @@ const PROFILE: HostIpcSchema = {
     } },
     sessions: { type: 'array', items: { type: 'object', properties: {
       id: text, title: text, kind: text, updatedAt: number, status: text, role: text,
-      groupId: optionalText, threadRoot: optionalText, profileVersion: number,
+      groupId: optionalText, profileVersion: number,
+      threadRoot: { type: 'object', optional: true, properties: { rootSessionId: text, rootClientId: text } },
       runtimeSnapshot: { type: 'object', optional: true, properties: {
         profileVersion: number, agentKind: text, status: text, preparedAt: number,
         appliedAt: { ...number, optional: true }, failedAt: { ...number, optional: true },

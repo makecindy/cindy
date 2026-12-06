@@ -154,6 +154,29 @@ test('malformed modelOverride values are projected as null', async t => {
   h.assertShape();
 });
 
+test('directory IPC preserves valid private-chat topic roots and omits other roots', async t => {
+  const h = await fixture(t);
+  const root = { rootSessionId: 'private-chat', rootClientId: 'message:opening' };
+  for (const sessionId of [root.rootSessionId, 'private-topic', 'topic-without-root']) await addTask(h, sessionId);
+  await addProfile(h, 'existing', { canonicalSessionId: root.rootSessionId });
+  for (const [sessionId, role, routeKey] of [
+    [root.rootSessionId, 'canonical', null],
+    ['private-topic', 'thread', 'dm-thread:private-chat:message:opening'],
+    ['topic-without-root', 'thread', 'dm-thread:private-chat:'],
+  ]) {
+    await h.db.insert(botSessionLinks).values({
+      id: sessionId, botId: 'existing', sessionId, role, routeKey, createdAt: 1,
+    }).run();
+  }
+
+  const [profile] = await h.invoke(LIST);
+  const byId = new Map(profile.sessions.map(session => [session.id, session]));
+  assert.deepEqual(byId.get('private-topic').threadRoot, root);
+  assert.equal(Object.hasOwn(byId.get(root.rootSessionId), 'threadRoot'), false);
+  assert.equal(Object.hasOwn(byId.get('topic-without-root'), 'threadRoot'), false);
+  h.assertShape();
+});
+
 test('held directory reads keep profiles and join 5B acknowledgement without repair or writes', async t => {
   const h = await fixture(t);
   for (const id of ['canonical-task', 'legacy-mirror']) await addTask(h, id);
