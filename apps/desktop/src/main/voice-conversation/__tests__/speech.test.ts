@@ -120,6 +120,47 @@ it.each(['interrupt', 'owner-change', 'timeout'] as const)(
 );
 
 describe('speech transport', () => {
+  it.each([
+    ['audio/pcm;rate=44100;channels=1', 44_100],
+    ['audio/x-pcm; SAMPLE_RATE="48000"', 48_000],
+    ['application/octet-stream; sample-rate=8000', 8_000],
+    ['audio/pcm\u00a0;rate=44100', 24_000],
+    ['audio/pcm;rate=', 24_000],
+    ['audio/pcm;rate=44100;', 44_100],
+    ['audio/pcm;rate=96000', 96_000],
+    ['audio/pcm;rate=96001', 24_000],
+    ['audio/pcm;rate=7999', 24_000],
+    ['audio/pcm;rate=44100Hz', 24_000],
+    ['audio/pcm;note="other;rate=44100"', 24_000],
+    ['audio/pcm', 24_000],
+  ])('plays OpenAI PCM with the effective rate from %s', async (contentType, sampleRate) => {
+    const { speech, diagnostic } = make(async () => new Response(new Uint8Array([1, 2]), {
+      headers: { 'Content-Type': contentType },
+    }));
+    expect(await speech.start(input)).toEqual({ sampleRate });
+    expect(diagnostic).toHaveBeenCalledWith(expect.objectContaining({ stage: 'headers', sampleRate }));
+    expect(new Uint8Array((await speech.read('one')).pcm)).toEqual(new Uint8Array([1, 2]));
+    expect((await speech.read('one')).done).toBe(true);
+  });
+
+  it('allows ten minutes of 44.1 kHz PCM and rejects the next sample', async () => {
+    const tenSeconds = new Uint8Array(44_100 * 2 * 10);
+    let chunks = 0;
+    const { speech } = make(async () => new Response(new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (chunks++ < 60) controller.enqueue(tenSeconds);
+        else {
+          controller.enqueue(new Uint8Array(2));
+          controller.close();
+        }
+      },
+    }), { headers: { 'Content-Type': 'audio/pcm;rate=44100' } }));
+    await speech.start(input);
+    for (let i = 0; i < 60; i++)
+      expect((await speech.read('one')).pcm.byteLength).toBe(tenSeconds.byteLength);
+    await expect(speech.read('one')).rejects.toThrow('format');
+  });
+
   it('preserves the server-provided endpoint prefix, sends the selected model, and pulls binary PCM', async () => {
     const { speech, fetcher, diagnostic } = make();
     expect(await speech.start(input)).toEqual({ sampleRate: 24000 });
@@ -148,7 +189,7 @@ describe('speech transport', () => {
     expect(JSON.stringify(diagnostic.mock.calls)).not.toMatch(/hello|test-key|gateway\.test|alloy/);
   });
 
-  it.each(['audio/mpeg', 'application/json'])(
+  it.each(['audio/mpeg', 'audio/wav;rate=44100', 'application/json'])(
     'rejects an incompatible %s body instead of playing it as PCM',
     async (contentType) => {
       const { speech } = make(
