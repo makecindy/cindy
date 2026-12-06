@@ -192,6 +192,25 @@ describe('unbacked dispatch claim detection', () => {
     });
   });
 
+  it('reads a sentence-ending dot as a claim, a member access as code', () => {
+    // `.` 只有后面还跟着标识符字符才算成员访问；句末/换行前的 `dispatched.`
+    // 是一条派发主张，不能漏检（2026-12-06 评审观察）。
+    expect(findUnbackedDispatchClaim('两个任务已派给 research，wake_kind=dispatched.')).toMatchObject({
+      kind: 'wake-kind',
+      token: 'dispatched',
+    });
+    expect(findUnbackedDispatchClaim('wake_kind=dispatched. 接下来等它交回结果。')).toMatchObject({
+      kind: 'wake-kind',
+      token: 'dispatched',
+    });
+    expect(findUnbackedDispatchClaim('wake_kind=dispatched.toString() 是代码里的方法调用')).toBeNull();
+    expect(findUnbackedDispatchClaim('wake_kind=queued_v2.length 是属性访问，不是主张')).toBeNull();
+    expect(findUnbackedDispatchClaim('wake_kind=queued_v2. 而句末点号后无标识符仍是主张')).toMatchObject({
+      kind: 'wake-kind',
+      token: 'queued_v2',
+    });
+  });
+
   it('leaves TS type annotations alone', () => {
     expect(findUnbackedDispatchClaim('wake_kind: string —— 该字段是字符串。')).toBeNull();
     expect(findUnbackedDispatchClaim('返回 { wake_kind: unknown } 之类。')).toBeNull();

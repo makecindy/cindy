@@ -139,6 +139,14 @@ export function dispatchFactsForTurn(
   return [...ledger.facts];
 }
 
+/**
+ * 会话终结：销毁该 lead 的整本账（已记账凭据 + 提醒去重）。挂在共用服务生命周期上，
+ * Desktop（register.ts 的 finalizeClosedSession）与 Host（maker 的 session:closed）走同一条路。
+ */
+export function forgetLeadDispatchLedger(leadSessionId: string): void {
+  ledgers.delete(leadSessionId);
+}
+
 /** 回复里引用了一个协议里不可能出现的派发结果值。 */
 export interface UnbackedDispatchClaim {
   kind: 'wake-kind';
@@ -153,12 +161,15 @@ export interface UnbackedDispatchClaim {
  *
  * 值读到分隔符为止（字母、数字、下划线、连字符），所以 `queued_v2` 整段读完，
  * 不会被截成合法的 `queued` 而漏检。先断言值真正结束（后随非标识符字符）再查边界：贪婪捕获无法回溯，
- * 边界判定不会打在值中间（否则 `queued)` 会被截成 `queu` 而误标）。值后面紧跟代码标点（成员访问 `.`、泛型 `<`、
+ * 边界判定不会打在值中间（否则 `queued)` 会被截成 `queu` 而误标）。值后面紧跟代码标点（泛型 `<`、
  * 调用 `(`、下标 `[`、语句边界 `;={`、TS 字面量引号 `'` `"`、调用收尾 `)`）的不算——那是代码里的标识符引用，不是一条
- * 派发主张。围栏与行内代码不在剔除之列：真实的捏造回执恰恰以代码块的形态出现，
+ * 派发主张。成员访问的 `.` 单独看：只有后面还跟着标识符字符（`result.wakeKind`）才当成员访问剔除；
+ * 句末标点（`wake_kind=dispatched.`）后面是空白或行尾，仍是一条派发主张。
+ * 围栏与行内代码不在剔除之列：真实的捏造回执恰恰以代码块的形态出现，
  * 值语法本身已经足以分开「主张协议值」与「谈论代码」。
  */
-const WAKE_KIND_PATTERN = /\bwake_kind\s*[=:]\s*`?([A-Za-z][A-Za-z0-9_-]*)(?![A-Za-z0-9_-])(?![.([{<;={'")])\s*`?/g;
+const WAKE_KIND_PATTERN =
+  /\bwake_kind\s*[=:]\s*`?([A-Za-z][A-Za-z0-9_-]*)(?![A-Za-z0-9_-])(?!\.(?=[A-Za-z0-9_$]))(?![([{<;={'")])\s*`?/g;
 
 /**
  * 宿主会发出的 wake_kind 值（`send_to_worker` / `create_worker` / `send_to_session` 的返回闭集）。

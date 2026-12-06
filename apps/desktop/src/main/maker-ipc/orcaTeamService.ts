@@ -12,8 +12,8 @@ import type {
 import { AcceptedCallbackDispatchCancelled } from './acceptedCallbackRunner.js';
 import {
   dropLeadDispatchFact,
+  forgetLeadDispatchLedger,
   noteLeadDispatchFact,
-  resetDispatchClaimState,
   sessionInstanceToken,
 } from './orcaDispatchClaims.js';
 import { rebuildQueuedOrcaLeadMessage } from './orcaInterAgentDispatcher.js';
@@ -690,6 +690,12 @@ export interface OrcaTeamService {
   }): Promise<{ ok: true; released: true } | WorkerQueuedMessageFailure>;
   captureWorkerText(sessionId: string, text: string, opts?: { isFinal?: boolean }): void;
   clearAutoBridgeState(sessionId: string): void;
+  /**
+   * 会话终结时丢掉它名下的内存账（派发凭据 + 提醒去重）。两端（Desktop/Host）的
+   * 会话关闭都从这里收口：账由本服务写下，回收就挂在本服务上，而不是某个宿主
+   * 启动器自己的关闭路径——否则换个宿主，账本就永久留在进程内存里。
+   */
+  forgetSessionMemoryState(sessionId: string): void;
   /**
    * The receipt says how an accepted report was taken: delivered to the Lead now (direct send or
    * same-turn steer) or waiting in the Lead's queue under `queuedMessageId`. It only feeds
@@ -2390,6 +2396,12 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         messages,
       };
     }
+    // 合并没有把这几条消息投递出去：它们作为独立凭据已经不成立，留着只会让账本比
+    // 真实派发多，核对随之偏放行。合并后的那条代表全部（survivor=targets[0]），
+    // 所以只扣被并掉的其余几条。
+    for (const id of params.queuedMessageIds.slice(1)) {
+      dropLeadDispatchFact(params.callerLeadSessionId, id);
+    }
     deps.log.info('orca lead merged queued worker messages', {
       workerId: found.worker.id,
       workerSessionId: found.worker.sessionId,
@@ -2512,6 +2524,9 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     },
     clearAutoBridgeState(sessionId) {
       clearRuntimeState(sessionId);
+    },
+    forgetSessionMemoryState(sessionId) {
+      forgetLeadDispatchLedger(sessionId);
     },
     captureLocalWorkerReport(sessionId) {
       const state = autoBridge.get(sessionId);
