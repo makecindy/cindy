@@ -403,14 +403,16 @@ describe('AwayGuardController', () => {
     expect(state.events).toEqual([]);
     expect(state.awake).toBe(true);
 
-    // Playback stops shortly before the original deadline: must not cover on the next tick.
+    // Playback stops shortly before the next periodic probe: the first probe that sees the
+    // assertion ended resets the baseline so a full away period still elapses afterward.
     external = false;
-    await away(10_000);
+    await away(AWAY_GUARD_ASSERTION_CHECK_MS);
+    expect(probe).toHaveBeenCalledTimes(2);
     expect(state.events).toEqual([]);
     expect(guard.masked).toBe(false);
 
-    // Covers only after a full away period following the last active external assertion.
-    await away(AWAY_MS - 10_000 - 1_000);
+    // Must not cover early (e.g. counting from the previous active poll before playback ended).
+    await away(AWAY_MS - 1_000);
     expect(state.events).toEqual([]);
     await away(1_000);
     expect(state.events).toEqual(['show']);
@@ -442,15 +444,49 @@ describe('AwayGuardController', () => {
     expect(guard.masked).toBe(false);
   });
 
-  it('fails safe and still covers when external assertion probing throws', async () => {
+  it('fails safe and still covers when external assertion probing throws, even after an active assertion', async () => {
+    let mode: 'active' | 'throw' = 'active';
     const { state, guard, away } = setup({
       externalDisplaySleepPrevented: async () => {
-        throw new Error('pmset timeout');
+        if (mode === 'throw') throw new Error('pmset timeout');
+        return true;
       },
     });
+    await away(AWAY_GUARD_ASSERTION_CHECK_MS);
+    expect(state.events).toEqual([]);
+    mode = 'throw';
     await away(AWAY_MS);
     expect(state.events).toEqual(['show']);
     expect(guard.masked).toBe(true);
+  });
+
+  it('re-reads owner input after an in-flight probe so resumed input is not covered and unreadable input releases awake', async () => {
+    let resolveProbe!: (value: boolean) => void;
+    const { state, guard, away } = setup({
+      externalDisplaySleepPrevented: () =>
+        new Promise<boolean>((resolve) => {
+          resolveProbe = resolve;
+        }),
+    });
+    // User resumes input while the due-to-cover probe is still waiting on pmset.
+    const pendingResumed = away(AWAY_MS);
+    state.now += 2_000;
+    state.sinceOwner = 100;
+    resolveProbe(false);
+    await pendingResumed;
+    expect(state.events).toEqual([]);
+    expect(guard.masked).toBe(false);
+    expect(state.awake).toBe(true);
+
+    // Input state becomes unreadable while a probe is in flight: fail-safe releases awake.
+    const pendingUnknown = away(AWAY_MS);
+    state.now += 2_000;
+    state.sinceOwner = null;
+    resolveProbe(true);
+    await pendingUnknown;
+    expect(state.events).toEqual([]);
+    expect(guard.masked).toBe(false);
+    expect(state.awake).toBe(false);
   });
 
   it('keeps preview and remote-exit covers unaffected by external display-sleep assertions', async () => {

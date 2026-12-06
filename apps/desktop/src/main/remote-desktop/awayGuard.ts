@@ -402,12 +402,14 @@ export class AwayGuardController {
         (now - this.ownerInputAt >= checkInterval && now - this.assertionCheckedAt >= checkInterval);
       if (shouldProbe) {
         this.assertionCheckedAt = now;
-        const prevented = await this.readExternalDisplaySleepPrevented();
-        // State may have changed while the async probe was in flight (lock, disable, preview/remote cover).
+        const { prevented, failed } = await this.readExternalDisplaySleepPrevented();
+        // State may have changed while the async probe was in flight (lock, disable,
+        // preview/remote cover, resumed owner input, or unreadable input state).
         if (this.mask !== 'none') return;
+        const postProbeNow = deps.now();
+        this.assertionCheckedAt = postProbeNow;
         if (deps.screenLocked()) {
-          this.ownerInputAt = deps.now();
-          this.assertionCheckedAt = this.ownerInputAt;
+          this.ownerInputAt = postProbeNow;
           this.externalAssertionActive = false;
           return this.standDown('locked');
         }
@@ -416,8 +418,21 @@ export class AwayGuardController {
           this.externalAssertionActive = false;
           return this.standDown('disabled');
         }
+        const postProbeSince = deps.msSinceOwnerInput();
+        if (postProbeSince === null) {
+          this.externalAssertionActive = false;
+          deps.keepDisplayAwake(false);
+          return;
+        }
+        if (Number.isFinite(postProbeSince)) {
+          this.ownerInputAt = Math.max(this.ownerInputAt, postProbeNow - postProbeSince);
+        }
+        if (postProbeNow < this.retryAt) {
+          deps.keepDisplayAwake(false);
+          return;
+        }
         if (prevented) {
-          this.ownerInputAt = Math.max(this.ownerInputAt, deps.now());
+          this.ownerInputAt = Math.max(this.ownerInputAt, postProbeNow);
           if (!this.externalAssertionActive) {
             this.externalAssertionActive = true;
             deps.log('cover deferred by external display assertion');
@@ -426,6 +441,9 @@ export class AwayGuardController {
         }
         if (this.externalAssertionActive) {
           this.externalAssertionActive = false;
+          // Start a fresh full away countdown when a confirmed probe observes playback ended;
+          // on probe error, keep the existing baseline so fail-safe protection is never delayed.
+          if (!failed) this.ownerInputAt = Math.max(this.ownerInputAt, postProbeNow);
           deps.log('external display assertion ended');
         }
       }
@@ -447,11 +465,11 @@ export class AwayGuardController {
   }
 
   /** Fail-safe: any error probing external assertions returns false so protection is never skipped. */
-  private async readExternalDisplaySleepPrevented(): Promise<boolean> {
+  private async readExternalDisplaySleepPrevented(): Promise<{ prevented: boolean; failed: boolean }> {
     try {
-      return (await this.deps.externalDisplaySleepPrevented?.()) === true;
+      return { prevented: (await this.deps.externalDisplaySleepPrevented?.()) === true, failed: false };
     } catch {
-      return false;
+      return { prevented: false, failed: true };
     }
   }
 
