@@ -22,7 +22,7 @@ import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore'
 import { CONTENT_HEADER_HEIGHT_PX } from '@/components/layout/ContentHeader';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Button } from '@/components/ui/button';
-import { desktopMcpAppHeights, desktopSidebarMcpAppHeights } from '@/lib/mcpAppMeasuredHeights';
+import { desktopMcpAppHeights, desktopPopoverMcpAppHeights, desktopSidebarMcpAppHeights } from '@/lib/mcpAppMeasuredHeights';
 import { createLogger } from '@/lib/logger';
 import { Spinner } from '@/components/ui/spinner';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
@@ -49,6 +49,7 @@ const appFailureCodes = new Set([
 const MCP_APP_DEFAULT_HEIGHT = 320;
 const MCP_APP_SIDEBAR_LOADING_HEIGHT = 48;
 const MCP_APP_LOADING_INDICATOR_DELAY_MS = 400;
+const MCP_APP_POPOVER_LOADING_INDICATOR_DELAY_MS = 250;
 const MCP_APP_HEIGHT_FALLBACK_DELAY_MS = 500;
 const MCP_APP_RESTORED_SHRINK_GRACE_MS = 2_000;
 const MCP_APP_INITIAL_TOOL_LAYOUT_LIMIT_MS = 15_000;
@@ -198,12 +199,15 @@ interface McpAppCardProps {
   plugin?: unknown;
   customMcp?: unknown;
   composerPlacement?: string;
+  /** Optional discriminator (e.g. dynamic item / input key) to partition compact panel height caches. */
+  panelHeightDiscriminator?: string;
   chrome?: 'card' | 'panel';
-  sizing?: 'content' | 'fill' | 'sidebar-section';
+  sizing?: 'content' | 'fill' | 'sidebar-section' | 'popover';
   source?: McpAppResourceSource | 'session';
   /** Explicit origin for a Session page. null is the local provider. */
   pageSessionDeviceId?: string | null;
   onPageReady?(ready: boolean): void;
+  onRevealStateChange?(state: 'loading' | 'ready' | 'error'): void;
   onManagePlugin?(): void;
   contextSource?: { read(): Record<string, unknown>; subscribe(changed: () => void): () => void };
   onUnavailable?(): void;
@@ -246,7 +250,7 @@ export function McpAppCard(props: McpAppCardProps) {
 }
 
 /** Untrusted HTML always sits across an origin boundary, without Cindy's preload. */
-function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, plugin, source, composerPlacement, contextSource, onUnavailable, onPageReady, onManagePlugin, customMcp, initialHeight, chrome = 'card', sizing = 'content' }: McpAppCardProps & { deviceId?: string }) {
+function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, plugin, source, composerPlacement, panelHeightDiscriminator, contextSource, onUnavailable, onPageReady, onRevealStateChange, onManagePlugin, customMcp, initialHeight, chrome = 'card', sizing = 'content' }: McpAppCardProps & { deviceId?: string }) {
   const { t, i18n } = useTranslation();
   const [canFullscreen, setCanFullscreen] = useState(false);
   const appTitle = title || t('mcpApps.appName');
@@ -254,6 +258,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
   const declaredSource = isPageSession ? undefined : source;
   const composerActionId = declaredSource?.composerAction?.id;
   const pageReady = useRef(onPageReady); pageReady.current = onPageReady;
+  const revealStateChange = useRef(onRevealStateChange); revealStateChange.current = onRevealStateChange;
   const card = useRef<HTMLDialogElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<McpAppController | undefined>(undefined);
@@ -264,11 +269,18 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
   const heightKey = JSON.stringify([deviceId ?? null, sessionId, clientId]);
   const rememberLayout = !source && sizing === 'content' && chrome === 'card';
   const sidebarSection = sizing === 'sidebar-section';
-  const sidebarHeights = sidebarSection ? desktopSidebarMcpAppHeights : undefined;
-  const sidebarHeightKey = sidebarSection
-    ? JSON.stringify([deviceId ?? null, sessionId, clientId, declaredSource?.instanceId, declaredSource?.viewId, composerPlacement])
+  const popoverPanel = sizing === 'popover';
+  const compactPanel = sidebarSection || popoverPanel;
+  const panelHeights = sidebarSection
+    ? desktopSidebarMcpAppHeights
+    : popoverPanel
+      ? desktopPopoverMcpAppHeights
+      : undefined;
+  const panelHeightKey = compactPanel
+    ? JSON.stringify([deviceId ?? null, sessionId, clientId, declaredSource?.instanceId, declaredSource?.viewId, composerPlacement, panelHeightDiscriminator ?? null])
     : undefined;
-  const [height, setHeight] = useState<number>();
+  const declaredInitialHeight = mcpAppInitialHeight(initialHeight);
+  const [height, setHeight] = useState<number | undefined>(() => (panelHeightKey ? panelHeights?.get(panelHeightKey) : undefined));
   const [mode, setMode] = useState('inline');
   const fixed = sizing === 'fill' || mode === 'fullscreen';
   const fixedRef = useRef(fixed); fixedRef.current = fixed;
@@ -290,14 +302,14 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
 
   useLayoutEffect(() => {
     if (fixed) return;
-    if (sidebarHeightKey) { setHeight(sidebarHeights?.get(sidebarHeightKey)); return; }
+    if (panelHeightKey) { setHeight(panelHeights?.get(panelHeightKey)); return; }
     if (!rememberLayout) { setHeight(undefined); return; }
     // The session sets its column width in a parent layout effect, after the
     // card's effect. Read the settled width and apply the height before paint.
     return afterCardLayout(() => {
       if (root.current) setHeight(heights.get(heightKey, root.current.clientWidth));
     });
-  }, [heightKey, heights, rememberLayout, fixed, sidebarHeights, sidebarHeightKey]);
+  }, [heightKey, heights, rememberLayout, fixed, panelHeights, panelHeightKey]);
 
   useEffect(() => {
     // A failed View collapses; observe the card so its retry stays visible.
@@ -352,6 +364,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     if (!element || !enabled) return;
     if (!visibleRef.current) { setRetained(false); return; }
     setRevealed(false);
+    revealStateChange.current?.('loading');
     pageReady.current?.(false);
     setCanFullscreen(false);
     let disposed = false;
@@ -372,7 +385,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         clearTimeout(heightFallbackTimer);
         if (rememberLayout && visibleRef.current && measuredWidth > 0 && measuredWidth === element.clientWidth)
           heights.remember(heightKey, measuredWidth, height);
-        if (sidebarHeightKey && visibleRef.current) sidebarHeights?.remember(sidebarHeightKey, height);
+        if (panelHeightKey && visibleRef.current) panelHeights?.remember(panelHeightKey, height);
       }
       setHeight(height);
     };
@@ -447,6 +460,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       if (!disposed) {
         logAppFailure(error, phase, sessionId, clientId);
         setLoading(false);
+        revealStateChange.current?.('error');
         if (isPageSession && /MCP_APP_PLUGIN_DISABLED/.test(String(error))) setError('mcpApps.sessionDisabled');
         else if (isPageSession && /MCP_APP_PLUGIN_UNINSTALLED/.test(String(error))) setError('mcpApps.sessionUninstalled');
         else if (/\bMCP_APP_INVALID_CSP_DOMAIN\b/.test(String(error))) setError('mcpApps.invalidCspDomain');
@@ -511,7 +525,10 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     );
     controllerRef.current = controller;
     setLoading(false);
-    loadingTimer = setTimeout(() => { if (!disposed && !revealedFrame) setLoading(true); }, MCP_APP_LOADING_INDICATOR_DELAY_MS);
+    loadingTimer = setTimeout(
+      () => { if (!disposed && !revealedFrame) setLoading(true); },
+      popoverPanel ? MCP_APP_POPOVER_LOADING_INDICATOR_DELAY_MS : MCP_APP_LOADING_INDICATOR_DELAY_MS,
+    );
     setError(undefined);
     setMode('inline');
     const receive = (event: MessageEvent) => {
@@ -553,12 +570,13 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       else if (!fixedRef.current && initialized && !sizeDelivered && latestHeight !== undefined) {
         heightFallbackTimer = setTimeout(finishHeightFallback, MCP_APP_HEIGHT_FALLBACK_DELAY_MS);
       }
-      // A sidebar already waiting on a reported size keeps its compact footprint.
-      // Give pages with no size notification the standard viewport once visible.
-      if (sidebarSection && latestHeight === undefined) {
-        setHeight(current => current ?? MCP_APP_DEFAULT_HEIGHT);
+      // A sidebar or popover already waiting on a reported size keeps its compact footprint.
+      // Give pages with no size notification their declared height or the standard viewport once visible.
+      if (compactPanel && latestHeight === undefined) {
+        setHeight(current => current ?? (popoverPanel ? declaredInitialHeight : undefined) ?? MCP_APP_DEFAULT_HEIGHT);
       }
       setRevealed(true);
+      revealStateChange.current?.('ready');
       if (isPageSession && sessionReady) pageReady.current?.(true);
       setLoading(false);
     };
@@ -641,6 +659,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           void controller.context(latest);
         }
         setError(waiting ? 'mcpApps.viewLimit' : undefined);
+        if (waiting) revealStateChange.current?.('error');
         setLoading(!waiting);
         return waiting ? checkWaitingCard() : true;
       })
@@ -744,7 +763,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         });
     }
     return dispose;
-  }, [sessionId, clientId, attempt, appTitle, enabled, deviceId, isPageSession, declaredSource?.instanceId, declaredSource?.viewId, composerActionId, composerPlacement, sidebarSection, heights, heightKey, rememberLayout, sidebarHeights, sidebarHeightKey]);
+  }, [sessionId, clientId, attempt, appTitle, enabled, deviceId, isPageSession, declaredSource?.instanceId, declaredSource?.viewId, composerActionId, composerPlacement, compactPanel, popoverPanel, declaredInitialHeight, heights, heightKey, rememberLayout, panelHeights, panelHeightKey]);
 
   useLayoutEffect(() => {
     const controller = controllerRef.current;
@@ -791,8 +810,8 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
   const showSpinner = loading && visible && !revealed;
   const pluginUnavailable = isPageSession &&
     (error === 'mcpApps.sessionDisabled' || error === 'mcpApps.sessionUninstalled');
-  const frameHeight = height ?? (rememberLayout ? mcpAppInitialHeight(initialHeight) : undefined) ?? MCP_APP_DEFAULT_HEIGHT;
-  const sidebarHeight = height ?? MCP_APP_SIDEBAR_LOADING_HEIGHT;
+  const frameHeight = height ?? (rememberLayout || popoverPanel ? declaredInitialHeight : undefined) ?? MCP_APP_DEFAULT_HEIGHT;
+  const compactPanelHeight = height ?? (popoverPanel ? declaredInitialHeight : undefined) ?? MCP_APP_SIDEBAR_LOADING_HEIGHT;
   const frameMount = (
     <div
       ref={root}
@@ -836,7 +855,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           </Button>}
         </div>
       </div>}
-      {chrome === 'panel' && mode !== 'fullscreen' && !sidebarSection && showSpinner && <div className="flex justify-center p-3"><Spinner size={16} /></div>}
+      {chrome === 'panel' && mode !== 'fullscreen' && !compactPanel && showSpinner && <div className="flex justify-center p-3"><Spinner size={16} /></div>}
       {chrome === 'panel' && mode !== 'fullscreen' && error && error !== 'mcpApps.sessionDisabled' && error !== 'mcpApps.sessionUninstalled' && <div className="p-3"><Button variant="secondary" size="sm" onClick={() => setAttempt(value => value + 1)}>{t('mcpApps.retry')}</Button></div>}
       {!isPageSession && sessionId !== null && !composerActionId && <McpAppPermissionPrompt sessionId={sessionId} clientId={clientId} />}
       {error && (
@@ -852,11 +871,11 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           {fallbackText}
         </p>
       )}
-      {sidebarSection ? (
+      {compactPanel ? (
         // Clip the frame during the transition so the guest receives only the final viewport size.
         <div
           className={fixed ? 'flex min-h-0 flex-1' : 'relative shrink-0 overflow-hidden transition-[height] duration-[var(--motion-base)] ease-[var(--motion-ease-move)] motion-reduce:transition-none'}
-          style={{ height: error ? 0 : fixed ? undefined : sidebarHeight }}
+          style={{ height: error ? 0 : fixed ? undefined : compactPanelHeight }}
         >
           {frameMount}
           {!fixed && showSpinner && <div className="pointer-events-none absolute inset-0 grid place-items-center"><Spinner size={16} /></div>}
