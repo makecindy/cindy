@@ -331,51 +331,23 @@ export async function markReviewRead(pluginId: string, key: string): Promise<voi
       : null;
   if (!current) throwIpcError('PRECONDITION_FAILED', 'Refresh the review result before marking it read');
 
-  if (isTeam) {
-    const authorApi = createPluginAuthorApi();
-    if (organization.readUpdatedAt() !== undefined && typeof authorApi.markReviewReads === 'function') {
-      try {
-        const pushed = await authorApi.markReviewReads([{
-          pluginId: rawPluginId('team', pluginId),
-          key,
-          decidedAt: current.decidedAt,
-        }]);
-        assertContributionOwner(owner);
-        setServerReadsCache('team', {
-          owner,
-          readUpdatedAt: pushed.readUpdatedAt,
-          reads: prefixReads('team', pushed.reads),
-        });
-        organization.updateReadUpdatedAt(pushed.readUpdatedAt);
-      } catch (error) {
-        if (isAuthOrOwnerError(error)) throw error;
-        // Older servers (404/405) or brief network blips fall through to local persistence;
-        // transient failures will automatically backfill on the next foreground refresh.
-      }
-    }
-  } else if (cache?.owner === owner && cache.token.readUpdatedAt !== undefined && typeof api.markReviewReads === 'function') {
-    try {
-      const pushed = await api.markReviewReads([{
-        pluginId,
-        key,
-        decidedAt: current.decidedAt,
-      }]);
-      assertContributionOwner(owner);
-      setServerReadsCache('public', {
-        owner,
-        readUpdatedAt: pushed.readUpdatedAt,
-        reads: prefixReads('public', pushed.reads),
-      });
-      if (cache?.owner === owner) cache.token.readUpdatedAt = pushed.readUpdatedAt;
-    } catch (error) {
-      if (isAuthOrOwnerError(error)) throw error;
-    }
-  }
-
-  assertContributionOwner(owner);
-  if (isPassiveSharedUserDataInstance()) throwIpcError('PRECONDITION_FAILED', 'Use the active Cindy instance');
   const file = readFile();
   const read = readMarkers(file);
   read[pluginId] = key;
   writeMarkers(file, read);
+
+  // Acknowledge the local write immediately. Foreground refreshes reconcile remote markers
+  // and backfill failed writes, without racing to install a snapshot from this request.
+  const slice = isTeam ? 'team' : 'public';
+  const readUpdatedAt = isTeam ? organization.readUpdatedAt() : cache?.token.readUpdatedAt;
+  if (readUpdatedAt === undefined) return;
+  const reads = [{ pluginId: rawPluginId(slice, pluginId), key, decidedAt: current.decidedAt }];
+  if (isTeam) {
+    const authorApi = createPluginAuthorApi();
+    if (typeof authorApi.markReviewReads === 'function') {
+      void authorApi.markReviewReads(reads).catch(() => undefined);
+    }
+  } else if (typeof api.markReviewReads === 'function') {
+    void api.markReviewReads(reads).catch(() => undefined);
+  }
 }

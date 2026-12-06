@@ -197,6 +197,7 @@ function ownDetail() {
 }
 import * as host from '../host';
 let testGeneration = 0;
+let testRoot: string;
 beforeEach(async () => {
   vi.resetAllMocks();
   testGeneration++;
@@ -205,7 +206,8 @@ beforeEach(async () => {
   harness.packaged = false;
   harness.pluginEndpoint = 'https://plugin.test';
   harness.evidence.mockReturnValue(null);
-  harness.root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-contribution-test-'));
+  testRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-contribution-test-'));
+  harness.root = testRoot;
   const directory = await fsp.mkdtemp(path.join(harness.root, 'cindy-contribution-'));
   await fsp.writeFile(path.join(directory, 'plugin.cindy'), bytes);
   const ghost: InstalledGhost = {
@@ -273,7 +275,7 @@ beforeEach(async () => {
   });
 });
 afterEach(async () => {
-  await fsp.rm(harness.root, { recursive: true, force: true });
+  await fsp.rm(testRoot, { recursive: true, force: true });
 });
 
 describe('community submission', () => {
@@ -762,7 +764,7 @@ describe('review result reading state', () => {
     harness.changes.mockResolvedValue({ subject, queriedAt: at, changedAt: at, eventCount: 1, readUpdatedAt: null });
     harness.markReviewReads.mockResolvedValue({ subject, queriedAt: readAt, readUpdatedAt: readAt, reads: { 'plugin-1': expectedKey } });
 
-    let service = await import('../reviewUpdates');
+    const service = await import('../reviewUpdates');
     const [unread] = await service.reviewUpdates();
     expect(unread.unread).toBe(true);
     expect(harness.reviewReads).not.toHaveBeenCalled();
@@ -771,11 +773,10 @@ describe('review result reading state', () => {
     expect(harness.markReviewReads).toHaveBeenCalledWith([{ pluginId: 'plugin-1', key: unread.key, decidedAt: at }]);
 
     // Simulate a brand-new client with an empty userData directory logging into the same account.
-    harness.root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-contribution-fresh-client-'));
-    vi.resetModules();
+    harness.root = path.join(testRoot, 'fresh-client');
+    harness.owner = `A:${testGeneration}:2`;
     harness.changes.mockResolvedValue({ subject, queriedAt: readAt, changedAt: at, eventCount: 1, readUpdatedAt: readAt });
     harness.reviewReads.mockResolvedValue({ subject, queriedAt: readAt, readUpdatedAt: readAt, reads: { 'plugin-1': expectedKey } });
-    service = await import('../reviewUpdates');
     const [freshClientUpdate] = await service.reviewUpdates();
     expect(freshClientUpdate.unread).toBe(false);
     expect(harness.reviewReads).toHaveBeenCalledTimes(1);
@@ -793,7 +794,7 @@ describe('review result reading state', () => {
     harness.list.mockResolvedValue({ plugins: [plugin()], nextCursor: null });
     harness.changes.mockResolvedValueOnce({ subject, queriedAt: at, changedAt: at, eventCount: 1, readUpdatedAt: null });
 
-    let service = await import('../reviewUpdates');
+    const service = await import('../reviewUpdates');
     expect((await service.reviewUpdates())[0].unread).toBe(true);
     expect(harness.list).toHaveBeenCalledTimes(1);
 
@@ -805,10 +806,8 @@ describe('review result reading state', () => {
     expect(harness.reviewReads).toHaveBeenCalledTimes(1);
 
     // Pre-upgrade local read marker on a client when server still has readUpdatedAt: null gets backfilled once.
-    vi.resetModules();
     harness.changes.mockResolvedValue({ subject, queriedAt: at, changedAt: at, eventCount: 1, readUpdatedAt: null });
     harness.markReviewReads.mockResolvedValueOnce({ subject, queriedAt: readAt, readUpdatedAt: readAt, reads: { 'plugin-1': expectedKey } });
-    service = await import('../reviewUpdates');
     expect((await service.reviewUpdates())[0].unread).toBe(false);
     expect(harness.markReviewReads).toHaveBeenCalledWith([{ pluginId: 'plugin-1', key: expectedKey, decidedAt: at }]);
   });
@@ -825,21 +824,23 @@ describe('review result reading state', () => {
       }],
     });
     harness.orgChanges.mockResolvedValue({ changedAt: at, eventCount: 1, readUpdatedAt: null });
-    harness.orgMarkReviewReads.mockResolvedValue({ readUpdatedAt: readAt, reads: { t1: 'e-t1' } });
+    const remote = deferred<unknown>();
+    harness.orgMarkReviewReads.mockReturnValueOnce(remote.promise);
     try {
-      let service = await import('../reviewUpdates');
+      const service = await import('../reviewUpdates');
       const first = await service.organizationReviewUpdates();
       expect(first.updates).toEqual([expect.objectContaining({ pluginId: 'org:t1', key: 'e-t1', unread: true })]);
 
       await service.markReviewRead('org:t1', 'e-t1');
       expect(harness.orgMarkReviewReads).toHaveBeenCalledWith([{ pluginId: 't1', key: 'e-t1', decidedAt: at }]);
+      remote.resolve({ readUpdatedAt: readAt, reads: { t1: 'e-t1' } });
 
       // Fresh client with empty local markers reads synced org read markers from server.
-      harness.root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-org-fresh-client-'));
-      vi.resetModules();
+      harness.root = path.join(testRoot, 'fresh-client');
+      harness.owner = `A:${testGeneration}:2`;
+      harness.orgOwner = 'org-owner-fresh-client';
       harness.orgChanges.mockResolvedValue({ changedAt: at, eventCount: 1, readUpdatedAt: readAt });
       harness.orgReviewReads.mockResolvedValue({ readUpdatedAt: readAt, reads: { t1: 'e-t1' } });
-      service = await import('../reviewUpdates');
       const second = await service.organizationReviewUpdates();
       expect(second.updates).toEqual([expect.objectContaining({ pluginId: 'org:t1', key: 'e-t1', unread: false })]);
     } finally {
@@ -847,18 +848,30 @@ describe('review result reading state', () => {
     }
   });
 
-  it('does not write local markers when account ownership changes during remote markReviewRead', async () => {
+  it('persists local reads before remote writes settle and backfills after a network failure', async () => {
     harness.list.mockResolvedValue({ plugins: [plugin()], nextCursor: null });
     harness.changes.mockResolvedValue({ subject, queriedAt: at, changedAt: at, eventCount: 1, readUpdatedAt: null });
-    harness.markReviewReads.mockImplementationOnce(async () => {
-      harness.owner = `B:${testGeneration}:1`;
-      return { subject, queriedAt: at, readUpdatedAt: at, reads: { 'plugin-1': 'k' } };
-    });
+    const remote = deferred<unknown>();
+    harness.markReviewReads.mockReturnValueOnce(remote.promise);
     const service = await import('../reviewUpdates');
     const [first] = await service.reviewUpdates();
-    await expect(service.markReviewRead('plugin-1', first.key)).rejects.toThrow('OWNER_CHANGED');
-    // Account B's local marker file must remain untouched.
-    expect(fs.existsSync(path.join(harness.root, 'plugin-contributions'))).toBe(false);
+    await service.markReviewRead('plugin-1', first.key);
+    expect(harness.markReviewReads).toHaveBeenCalledTimes(1);
+    const accountFile = (account: string) => path.join(testRoot, 'plugin-contributions',
+      `review-read-${crypto.createHash('sha256').update(account).digest('hex')}.v1.json`);
+    expect(JSON.parse(await fsp.readFile(accountFile('A'), 'utf8')).read).toEqual({ 'plugin-1': first.key });
+
+    const originalOwner = harness.owner;
+    harness.owner = `B:${testGeneration}:1`;
+    remote.reject(new Error('offline'));
+    expect((await service.reviewUpdates())[0].unread).toBe(true);
+    expect(fs.existsSync(accountFile('B'))).toBe(false);
+
+    harness.owner = originalOwner;
+    harness.markReviewReads.mockResolvedValueOnce({ subject, queriedAt: at, readUpdatedAt: at, reads: { 'plugin-1': first.key } });
+    expect((await service.reviewUpdates())[0].unread).toBe(false);
+    expect(harness.markReviewReads).toHaveBeenCalledTimes(2);
+    expect(harness.markReviewReads).toHaveBeenLastCalledWith([{ pluginId: 'plugin-1', key: first.key, decidedAt: at }]);
   });
 });
 
