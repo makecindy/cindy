@@ -845,6 +845,17 @@ export function canEditQueuedMessage(
     && !isHiddenPendingQueueClientId(entry.clientId);
 }
 
+function syncEditedQueueOrigin(
+  entry: AgentInputQueuedMessage,
+  edited: AgentInputQueuedMessage,
+): AgentInputQueuedMessage['origin'] {
+  if (!entry.origin || !('displayText' in entry.origin)) return entry.origin;
+  if (edited.text === entry.text && edited.persistedContent === entry.persistedContent) return entry.origin;
+  if (entry.origin.kind === 'session') return { ...entry.origin, displayText: edited.text };
+  const { displayText: _staleDisplayText, ...originWithoutDisplay } = entry.origin;
+  return originWithoutDisplay;
+}
+
 export function updateQueuedMessageText(
   entry: AgentInputQueuedMessage,
   newText: string,
@@ -870,25 +881,39 @@ export function updateQueuedMessageText(
   const hasEncodedQuoteMarker = stripChatQuoteMarkerLines(newText) !== newText;
   const refsUnchanged = JSON.stringify(resolvedSessionRefs) === JSON.stringify(entry.sessionRefs ?? []);
   let nextPersisted = entry.persistedContent;
+  let isOrcaEnvelope = false;
   try {
     const parsed = JSON.parse(entry.persistedContent) as Record<string, unknown>;
-    if (parsed && typeof parsed === 'object') {
-      const nextParsed: Record<string, unknown> = { ...parsed, text: newText };
-      // A rewrite can only retain product-quote identity when it preserves an
-      // explicit marker. Keep unknown historical payloads untouched, but
-      // remove the real boolean flag before ordinary Markdown is reparsed as
-      // quote chips by desktop/mobile history renderers.
-      if (!hasEncodedQuoteMarker && nextParsed.quotesEncoded === true) {
-        delete nextParsed.quotesEncoded;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      if ((parsed.orcaSource === 'lead' || parsed.orcaSource === 'worker') && typeof parsed.content === 'string') {
+        isOrcaEnvelope = true;
+        const {
+          text: _staleText,
+          quotesEncoded: _staleQuotes,
+          pastedTextRanges: _stalePasted,
+          agentReferences: _staleRefs,
+          slashCommandRanges: _staleSlash,
+          ...restParsed
+        } = parsed;
+        nextPersisted = JSON.stringify({ ...restParsed, content: newText });
+      } else {
+        const nextParsed: Record<string, unknown> = { ...parsed, text: newText };
+        // A rewrite can only retain product-quote identity when it preserves an
+        // explicit marker. Keep unknown historical payloads untouched, but
+        // remove the real boolean flag before ordinary Markdown is reparsed as
+        // quote chips by desktop/mobile history renderers.
+        if (!hasEncodedQuoteMarker && nextParsed.quotesEncoded === true) {
+          delete nextParsed.quotesEncoded;
+        }
+        // Arbitrary text edits invalidate presentation offsets. A composer-based
+        // queue edit supplies freshly computed metadata through update-content.
+        delete nextParsed.pastedTextRanges;
+        delete nextParsed.agentReferences;
+        // Preserve the explicit "new renderer metadata" marker while clearing
+        // stale offsets. The empty array prevents legacy line-start guessing.
+        nextParsed.slashCommandRanges = [];
+        nextPersisted = JSON.stringify(nextParsed);
       }
-      // Arbitrary text edits invalidate presentation offsets. A composer-based
-      // queue edit supplies freshly computed metadata through update-content.
-      delete nextParsed.pastedTextRanges;
-      delete nextParsed.agentReferences;
-      // Preserve the explicit "new renderer metadata" marker while clearing
-      // stale offsets. The empty array prevents legacy line-start guessing.
-      nextParsed.slashCommandRanges = [];
-      nextPersisted = JSON.stringify(nextParsed);
     } else {
       nextPersisted = newText;
     }
@@ -897,7 +922,7 @@ export function updateQueuedMessageText(
   }
   const nextChatMessage = {
     ...entry.chatMessage,
-    content: newText,
+    content: isOrcaEnvelope ? nextPersisted : newText,
   };
   if (!hasEncodedQuoteMarker) delete nextChatMessage.quotesEncoded;
   delete nextChatMessage.pastedTextRanges;
@@ -909,6 +934,7 @@ export function updateQueuedMessageText(
     persistedContent: nextPersisted,
     chatMessage: nextChatMessage,
   };
+  updated.origin = syncEditedQueueOrigin(entry, updated);
   if (!refsUnchanged) {
     delete updated.trustedSessionReferenceContexts;
     // 引用坐标发生变化后，旧的 device-link 快照已经不再对应当前文本。
@@ -946,6 +972,7 @@ export function updateQueuedMessageContent(
         : {}),
     },
   };
+  merged.origin = syncEditedQueueOrigin(entry, merged);
   // 附件是"编辑后的完整集合"语义:清空要真的清掉键,不能靠 spread 残留旧值
   // (手机编辑器能完整表达附件,undefined / 空数组都表示清空)。
   if (next.files && next.files.length > 0) merged.files = next.files;
