@@ -38,6 +38,7 @@ import {
   detectLeakedToolCallMarkup,
   type LeakedToolMarkupHit,
 } from '../shared/leaked-tool-markup.js';
+import { modelRetryCounts } from '@cindy/maker-shared/agent-input-projection';
 import { formatOverloadRetryMessage, parseOverloadError } from '../shared/overload-error.js';
 import {
   CONTEXT_OVERFLOW_REASON,
@@ -1397,46 +1398,24 @@ function handleSystem(
       errorStatus: msg.error_status,
       sdkError: redactSensitiveText(msg.error ?? 'unknown'),
     });
-    // SDK 正在自己退避重试 → 透出**非终止**进度，别让用户对着无提示的转圈干等
-    // （PR #790 给 Codex `Reconnecting N/M` 做的是同一件事）。恢复后由后续正常
-    // 事件按现有机制自动清除，不结束 turn、不落 error 行。
-    //
-    // **绝不在这里自己重投**：SDK 已带退避重试（529 overloaded / 429 / 连接错误
-    // 都走它），客户端再叠一层会把一次上游过载放大成指数级请求，而失败请求照扣
-    // 额度。Codex 那侧要自己重投只是因为 app-server 对容量拒绝根本不重试。
-    //
-    // 第 1 次不透出：单次抖动 SDK 一次重试就过，提示只会闪一下徒增噪音（与
-    // codex translator 持续重试透出的防噪口径一致）。
-    //
-    // Reuse the existing network reconnect marker for gateway failures. Both
-    // Desktop and Mobile localize it as network retry progress; auto-retry is
-    // reserved for overload (Mobile otherwise labels a 5xx as capacity failure).
-    // Keep unclassified/statusless and rate-limit retries silent.
-    const overloadRetry = parseOverloadError(
-      `${sdkError} ${statusLabel}`,
-      msg.error_status ?? undefined,
-    ) !== null;
-    const networkRetry = [500, 502, 503, 504].includes(msg.error_status ?? 0);
-    const hasRetryProgress =
-      Number.isSafeInteger(msg.attempt) &&
-      Number.isSafeInteger(msg.max_retries) &&
-      (msg.attempt as number) >= 2 &&
-      (msg.max_retries as number) >= (msg.attempt as number);
-    if (hasRetryProgress && (overloadRetry || networkRetry)) {
-      const detail = `SDK API request failed: ${sdkError} (${statusLabel})`;
-      queue.push({
-        type: 'error',
-        data: {
-          message: overloadRetry
-            ? formatOverloadRetryMessage(detail, msg.attempt as number, msg.max_retries as number)
-            : `Reconnecting... ${msg.attempt}/${msg.max_retries} (${detail})`,
-          isTerminal: false,
-          willRetry: true,
-          ...(msg.error_status != null ? { errorStatus: msg.error_status } : {}),
-        },
-        source: 'claude-code',
-      });
-    }
+    // The SDK already owns the retry. Keep its diagnostic separate from the localized UI state.
+    const progress = modelRetryCounts(msg.attempt, msg.max_retries);
+    const detail = `SDK API request failed: ${sdkError} (${statusLabel})`;
+    const overload = parseOverloadError(detail, msg.error_status ?? undefined) !== null;
+    const network = [500, 502, 503, 504].includes(msg.error_status ?? 0);
+    let message = detail;
+    if (progress && overload) message = formatOverloadRetryMessage(detail, progress.attempt, progress.maxAttempts);
+    else if (progress && network) message = `Reconnecting... ${progress.attempt}/${progress.maxAttempts} (${detail})`;
+    queue.push({
+      type: 'error',
+      data: {
+        message, sdkError, isTerminal: false, willRetry: true,
+        ...(overload && (!progress || progress.attempt === 1) ? { retryProgressOnly: true } : {}),
+        ...(progress ? { retryAttempt: progress.attempt, maxRetries: progress.maxAttempts } : {}),
+        ...(msg.error_status != null ? { errorStatus: msg.error_status } : {}),
+      },
+      source: 'claude-code',
+    });
     return;
   }
   if (msg.subtype === 'compact_boundary') {

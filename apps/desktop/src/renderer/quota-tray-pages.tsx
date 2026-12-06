@@ -162,6 +162,8 @@ export function Detail({ view, id }: { view: MenubarView; id: string }) {
   const activeGroup = groups ? (groups.find(group => group.id === requestedId) ?? groups[0]) : null;
   const active = activeGroup ?? detail;
   const ringPadding = Math.min(54, 18 + active.rings.length * 10);
+  // Set when this account is one to use freely: the sentence leads with the same pie as the Mac panel.
+  const sparePercent = active.expiringPercent;
   const selectGroup = (groupId: string) => setSelectedBySource(prev => ({ ...prev, [detail.id]: groupId }));
   const onSegmentKeyDown = (index: number, event: KeyboardEvent<HTMLButtonElement>) => {
     if (!groups) return;
@@ -195,7 +197,12 @@ export function Detail({ view, id }: { view: MenubarView; id: string }) {
       <div style={{ padding: `${ringPadding}px` }}><b className="metric" style={{ color: active.bigColor ? `var(--${active.bigColor})` : undefined }}>{active.bigValue}<small>{active.bigUnit}</small></b><small>{active.bigCaption}</small></div>
     </div>
     <div className="legend">{active.legend.map((item, i) => <small key={i}><i style={{ background: `var(--${item.color})` }}/>{item.label}</small>)}</div>
-    <h2>{active.sayPrimary}</h2><p className="secondary">{active.saySecondary}</p>
+    <h2 data-spare={sparePercent === undefined ? undefined : true}>
+      {sparePercent !== undefined && <svg className="spare-pie" viewBox="0 0 10 10" aria-hidden="true">
+        <circle cx="5" cy="5" r="5"/>
+        <circle cx="5" cy="5" r="2.5" pathLength="1" strokeDasharray={`${Math.max(8, Math.min(100, sparePercent)) / 100} 1`} transform="rotate(-90 5 5)"/>
+      </svg>}
+      {active.sayPrimary}</h2><p className="secondary">{active.saySecondary}</p>
     <div className="facts">{active.facts.map((fact, i) => {
       const factKey = `${activeGroup?.id ?? 'default'}:${i}:${fact.label}`;
       const isExpanded = Boolean(expandedFacts[factKey]);

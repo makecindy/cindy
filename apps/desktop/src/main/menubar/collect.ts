@@ -1,5 +1,6 @@
 import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
+import { currentMimoTokenPlanSnapshot } from '../../shared/mimoTokenPlanUsage.js';
 import { currentStepFunPlanBuckets } from '../../shared/stepFunPlanUsage.js';
 import { PROVIDER_ACCOUNT_USAGE_AGENTS, type ProviderAccountUsageResult } from '../../shared/providerAccountUsage.js';
 import { formatClaudeSubscriptionPlanLabel, formatCodexPlanLabel } from '@cindy/maker-shared/subscription-usage';
@@ -24,7 +25,7 @@ import type {
 } from '@cindy/maker-shared/subscription-usage';
 import { isXaiWeeklyUsageCurrent } from '@cindy/maker-shared/subscription-usage';
 import { isSessionActivityRunning, type SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
-import type { SubscriptionCapacityEstimate } from '@cindy/maker-shared/subscription-capacity';
+import { capacityPlanLabel, type SubscriptionCapacityEstimate } from '@cindy/maker-shared/subscription-capacity';
 
 import type { MenubarColor, MenubarUsageScope, MenubarUsageScopeData } from '../../shared/menubarQuota.js';
 import { sessionProviderSource } from '../../shared/sessionProviderSource.js';
@@ -173,6 +174,7 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
   const localPlanReadings: MenubarSubscriptionInput[] = [];
   const planReaders = [
     ['stepfun-plan', deps.readPlanUsage, stepFunPlanSource],
+    ['mimo-token-plan', deps.readPlanUsage, mimoTokenPlanSource],
     ['kimi', deps.readKimi, kimiSource],
     ['opencode-go', deps.readOpenCodeGo, opencodeGoSource],
     ['zhipu', deps.readZhipu, zhipuSource],
@@ -287,15 +289,15 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
   const currentRemote = remote.map(source => source.family === 'zhipu'
     ? currentZhipuQuota(source, collectedAt) : source);
   for (const source of sources) {
-    // A GLM window may have reset while another provider or task was still loading.
-    if (source.kind === 'subscription' && source.family === 'zhipu') {
+    // A GLM or MiMo window may have reset while another provider or task was still loading.
+    if (source.kind === 'subscription' && (source.family === 'zhipu' || source.family === 'mimo-token-plan')) {
       Object.assign(source, currentZhipuQuota(source, collectedAt));
     }
     if (consuming.has(source.id) && !(source.kind === 'subscription' && (source.pooled || source.family === 'bailian-personal'))) source.consuming = true;
   }
   const routingSubscriptions: MenubarSubscriptionInput[] = [
     ...sources.filter((source): source is MenubarSubscriptionInput => source.kind === 'subscription' && !source.routingAgent),
-    ...localPlanReadings.map(source => source.family === 'zhipu' ? currentZhipuQuota(source, collectedAt) : source),
+    ...localPlanReadings.map(source => (source.family === 'zhipu' || source.family === 'mimo-token-plan') ? currentZhipuQuota(source, collectedAt) : source),
     ...currentRemote.filter((source) => source.lastSeenAtMs == null),
   ];
   const distinct = distinctLocalSubscriptions(sources);
@@ -706,6 +708,7 @@ export function subscriptionPoolSources(provider: ProviderView, pool: Subscripti
       plan: (source.family === 'claude'
         ? formatClaudeSubscriptionPlanLabel(account.plan, account.planTier, account.planDisplayName)
         : formatCodexPlanLabel(account.planType ?? account.plan)) ?? source.plan,
+      capacityPlan: capacityPlanLabel(source.family, account) ?? source.capacityPlan,
       accountKeys: [...(source.accountKeys ?? []), ...(account.accountKey ? [`${source.family}:verified:${account.accountKey}`] : []), ...(identity ? [`${source.family}:identity:${identity.toLowerCase()}`] : [])],
       pooled: true,
       consuming: account.running > 0,
@@ -757,6 +760,7 @@ export function claudeSource(
     ...(customName ? { label: customName, providerName: customName } : {}),
     account: provider.id === 'anthropic' ? null : accountIdentity(provider),
     plan: formatClaudeSubscriptionPlanLabel(snapshot?.subscriptionType, snapshot?.planTier, snapshot?.planDisplayName),
+    capacityPlan: capacityPlanLabel('claude', { plan: snapshot?.subscriptionType, planTier: snapshot?.planTier, planDisplayName: snapshot?.planDisplayName }),
     windows,
     credits: null,
     creditsUnlimited: false,
@@ -1533,7 +1537,36 @@ export function stepFunPlanSource(provider: ProviderView, result: ProviderAccoun
     windows: currentStepFunPlanBuckets(snapshot, nowMs).map(bucket => ({
       kind: 'custom', label: 'Step Plan', usedPercent: bucket.usedPercent,
       resetsAtMs: bucket.resetsAt, windowMinutes: 0,
+      ...(bucket.resetsAt === null ? { expiresAtMs: bucket.expiresAt } : {}),
     })),
     credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: snapshot?.fetchedAt ?? null,
+  };
+}
+
+export function mimoTokenPlanSource(provider: ProviderView, result: ProviderAccountUsageResult | null, nowMs: number): MenubarSubscriptionInput {
+  const raw = result?.status === 'ready' && !result.stale && result.snapshot.kind === 'mimo-token-plan-quota' ? result.snapshot : null;
+  const active = currentMimoTokenPlanSnapshot(raw, nowMs);
+  return {
+    kind: 'subscription',
+    id: provider.id,
+    providerId: provider.id,
+    family: 'mimo-token-plan',
+    logoSvg: providerLogo(provider.id, provider.name, provider.routing),
+    brand: provider.name || 'MiMo Token Plan',
+    account: null,
+    plan: active?.planCode ? active.planCode.toUpperCase() : null,
+    windows: active
+      ? [{
+          kind: 'period',
+          label: 'plan_cycle',
+          usedPercent: active.usedPercent,
+          resetsAtMs: active.resetsAt,
+          windowMinutes: 0,
+        }]
+      : [],
+    credits: null,
+    creditsUnlimited: false,
+    prepaidUsd: null,
+    updatedAtMs: active?.fetchedAt ?? null,
   };
 }

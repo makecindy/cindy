@@ -192,6 +192,8 @@ type Usage = {
   claudeUsage?: ReturnType<typeof parseClaudeSdkRateLimitInfo>;
   codexUsage?: ReturnType<typeof providerGroupCodexUsageFromReads>;
   codexCredits?: NonNullable<SubscriptionAccountUsage['codex']>['credits'];
+  /** Expiry times (ms) of this account's banked Codex reset credits; ranking only, never shared or persisted. */
+  codexResetCreditExpiries?: readonly number[];
   codexPlan?: string;
 };
 interface AccountSnapshot {
@@ -3066,8 +3068,8 @@ async function readSubscriptionPoolView(
         ...(!preview && !disconnectedFor(pool, provider, account.id) && info.auth.authenticated && info.usage
           ? (() => {
               const capacity = provider === 'anthropic'
-                ? readClaudeCapacityEstimates(account.id, info.usage.claudeUsage)
-                : readCodexCapacityEstimates(account.id, info.usage.codexUsage);
+                ? readClaudeCapacityEstimates(account.id, info.usage.claudeUsage, undefined, undefined, { includeShort: true })
+                : readCodexCapacityEstimates(account.id, info.usage.codexUsage, undefined, undefined, { includeShort: true });
               return capacity.length > 0 ? { capacity } : {};
             })()
           : {}),
