@@ -868,8 +868,10 @@ describe('AppServerClient SSH recovery', () => {
 
   async function startCase(
     snapshotStatus: 'inProgress' | 'completed',
-    { waitingOnApproval = false, withChild = false, withSecondRoot = false, missingSecondTurn = false, items = [item] }: {
+    { waitingOnApproval = false, withChild = false, withSecondRoot = false, missingSecondTurn = false,
+      idleSecondRoot = false, secondStatus = snapshotStatus, items = [item] }: {
       waitingOnApproval?: boolean | 'second-root'; withChild?: boolean; withSecondRoot?: boolean;
+      idleSecondRoot?: boolean; secondStatus?: 'inProgress' | 'completed';
       missingSecondTurn?: boolean; items?: Array<{ id: string; type: string; text?: string; server?: string; tool?: string }>;
     } = {},
   ) {
@@ -884,7 +886,7 @@ describe('AppServerClient SSH recovery', () => {
       [Method.ThreadTurnsList]: (params: { threadId: string }) => ({
         data: missingSecondTurn && params.threadId === 'second-root' ? [] : [{
           id: params.threadId === threadId ? turnId : params.threadId === 'second-root' ? 'second-turn' : 'child-turn',
-          status: snapshotStatus, items,
+          status: params.threadId === 'second-root' ? secondStatus : snapshotStatus, items,
         }],
       }),
       [Method.TurnInterrupt]: {},
@@ -911,7 +913,7 @@ describe('AppServerClient SSH recovery', () => {
     await client.initialize({ name: 'test', version: '1' });
     await client.request(Method.TurnStart, { threadId, input: [] });
     transport.emitLine({ method: 'turn/started', params: { threadId, turn: { id: turnId } } });
-    if (withSecondRoot) {
+    if (withSecondRoot && !idleSecondRoot) {
       transport.emitLine({ method: 'turn/started', params: { threadId: 'second-root', turn: { id: 'second-turn' } } });
     }
     if (withChild) {
@@ -935,6 +937,56 @@ describe('AppServerClient SSH recovery', () => {
       const requests = replacement.lines.map((line) => JSON.parse(line));
       expect(requests.map(({ method }) => method)).toEqual([Method.Initialize, Method.ThreadResume, Method.ThreadTurnsList]);
       expect(requests[1].params).toEqual({ threadId, excludeTurns: true });
+    } finally {
+      await client.close();
+    }
+  });
+
+  it.each(['idle', 'active'] as const)('ignores only an idle sibling without a rollout (%s)', async state => {
+    const { client, transport, replacement, fail, completedThreads } = await startCase('completed', {
+      withSecondRoot: true, idleSecondRoot: state === 'idle',
+    });
+    const write = replacement.writeLine.bind(replacement);
+    replacement.writeLine = async line => {
+      const { id, method, params } = JSON.parse(line);
+      if (method === Method.ThreadResume && params.threadId === 'second-root') {
+        replacement.emitLine({ id, error: { code: -32600, message: 'no rollout found for thread id second-root' } });
+      } else await write(line);
+    };
+    try {
+      transport.emitClose({ reason: 'SSH dropped', reconnectable: true });
+      const queued = client.request(Method.ThreadUnsubscribe, { threadId });
+      if (state === 'idle') {
+        await expect(queued).resolves.toEqual({ status: 'unsubscribed' });
+        expect(fail).not.toHaveBeenCalled();
+      } else {
+        await expect(queued).rejects.toThrow('transport failure');
+        expect(fail).toHaveBeenCalledTimes(1);
+      }
+      expect(completedThreads).toEqual([threadId]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('delivers a verified terminal sibling before failing a rejected Stop', async () => {
+    const { client, transport, replacement, fail, completedThreads, received } = await startCase('completed', {
+      withSecondRoot: true, secondStatus: 'inProgress',
+    });
+    const write = replacement.writeLine.bind(replacement);
+    replacement.writeLine = async line => {
+      const { id, method } = JSON.parse(line);
+      if (method === Method.TurnInterrupt) {
+        replacement.emitLine({ id, error: { code: -32600, message: 'stop rejected' } });
+      } else await write(line);
+    };
+    fail.mockImplementation(() => { received.push('failure'); });
+    try {
+      transport.emitClose({ reason: 'SSH dropped', reconnectable: true });
+      await expect(client.request(Method.TurnInterrupt, { threadId: 'second-root', turnId: 'second-turn' }))
+        .rejects.toThrow('transport failure');
+      expect(received).toEqual(['item', 'turn', 'failure']);
+      expect(completedThreads).toEqual([threadId]);
     } finally {
       await client.close();
     }

@@ -250,6 +250,23 @@ export class AppServerResponseError extends Error {
   }
 }
 
+export function isExactThreadLookupError(error: unknown, message: string): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const candidate = error as { code?: unknown; data?: unknown; message?: unknown };
+  return candidate.code === -32600 && Object.hasOwn(error, 'data') && candidate.data === undefined
+    && candidate.message === message;
+}
+
+/**
+ * Match the app-server's canonical missing-rollout response. This alone does
+ * not prove a thread was unused; indexed history also needs a metadata check.
+ * Wrapped messages, other JSON-RPC codes, or populated data are not equivalent.
+ */
+export function isExactNoRolloutThreadResumeError(error: unknown, threadId: string): boolean {
+  return isExactThreadLookupError(error,
+    `codex app-server thread/resume error -32600: no rollout found for thread id ${threadId}`);
+}
+
 export class AppServerRequestTimeoutError extends Error {
   constructor(
     public readonly method: string,
@@ -1207,42 +1224,47 @@ export class AppServerClient {
     this.attachTransport(replacement);
     await request(Method.Initialize, init);
     const snapshots: Array<{ threadId: string; turn: RecoveredTurn; observed: ObservedTurn }> = [];
+    let recoveryFailure: Error | undefined;
     let outstandingInteraction = false;
-    let unconfirmedTurn = false;
     for (const threadId of recovery.ownedThreads) {
-      const { thread } = await request<{
-        thread: { id: string; status: { type: string; activeFlags?: string[] } };
-      }>(Method.ThreadResume, { threadId, excludeTurns: true });
-      if (thread.id !== threadId || !['active', 'idle'].includes(thread.status.type)) {
-        throw new Error('SSH recovery could not prove thread identity');
-      }
-      if (thread.status.activeFlags?.length) {
-        outstandingInteraction = true;
-        if (recovery.interrupts.size === 0) continue;
-      }
+      if (signal.aborted) break;
       const observed = this.activeTurns.get(threadId);
-      if (!observed) continue;
-      const { data } = await request<{ data: RecoveredTurn[] }>(Method.ThreadTurnsList, {
-        threadId, limit: 1, sortDirection: 'desc', itemsView: 'full',
-      });
-      const [turn] = data;
-      if (!turn || turn.id !== observed.id ||
-          !['inProgress', 'completed', 'interrupted', 'failed'].includes(turn.status) ||
-          !Array.isArray(turn.items) ||
-          turn.items.some((item) => typeof item?.id !== 'string' || typeof item.type !== 'string')) {
-        unconfirmedTurn = true;
-        continue;
+      try {
+        const { thread } = await request<{
+          thread: { id: string; status: { type: string; activeFlags?: string[] } };
+        }>(Method.ThreadResume, { threadId, excludeTurns: true });
+        if (thread.id !== threadId || !['active', 'idle'].includes(thread.status.type)) {
+          throw new Error('SSH recovery could not prove thread identity');
+        }
+        if (thread.status.activeFlags?.length) {
+          outstandingInteraction = true;
+          if (!recovery.interrupts.has(threadId)) continue;
+        }
+        if (!observed) continue;
+        const { data } = await request<{ data: RecoveredTurn[] }>(Method.ThreadTurnsList, {
+          threadId, limit: 1, sortDirection: 'desc', itemsView: 'full',
+        });
+        const [turn] = data;
+        if (!turn || turn.id !== observed.id ||
+            !['inProgress', 'completed', 'interrupted', 'failed'].includes(turn.status) ||
+            !Array.isArray(turn.items) ||
+            turn.items.some((item) => typeof item?.id !== 'string' || typeof item.type !== 'string')) {
+          throw new Error('SSH recovery could not find the original Codex turn');
+        }
+        snapshots.push({ threadId, turn, observed });
+      } catch (error) {
+        if (!observed && isExactNoRolloutThreadResumeError(error, threadId)) continue;
+        recoveryFailure ??= error instanceof Error ? error : new Error(String(error));
       }
-      snapshots.push({ threadId, turn, observed });
     }
-    // Map iteration includes intents received while another interrupt is in
-    // flight; the same thread/turn shares one acknowledgement.
-    let stopFailure: string | undefined;
-    for (const { params, result } of unconfirmedTurn ? [] : recovery.interrupts.values()) {
+    // A failed lookup or Stop must leave any independently verified terminal
+    // snapshots eligible for delivery, even when the live transport cannot resume.
+    for (const { params, result } of recovery.interrupts.values()) {
+      if (recoveryFailure || signal.aborted) break;
       const snapshot = snapshots.find(({ threadId }) => threadId === params.threadId);
       if (snapshot?.turn.id !== params.turnId) {
-        stopFailure = 'SSH recovery could not confirm the turn to stop';
-        continue;
+        recoveryFailure = new Error('SSH recovery could not confirm the turn to stop');
+        break;
       }
       const alreadyCompleted = () => recovery.messages.some(({ message }) => {
         if (message.method !== 'turn/completed') return false;
@@ -1256,22 +1278,21 @@ export class AppServerClient {
       try {
         result.resolve(await request(Method.TurnInterrupt, params));
       } catch (error) {
-        // The daemon can finish between the snapshot and the interrupt. Only
-        // settle without an acknowledgement when its terminal event proves it.
-        if (!alreadyCompleted()) throw error;
-        result.resolve({});
+        if (alreadyCompleted()) result.resolve({});
+        else recoveryFailure = error instanceof Error ? error : new Error(String(error));
       }
     }
-    signal.throwIfAborted();
+    recovery.controller.signal.throwIfAborted();
+    if (signal.aborted) recoveryFailure ??= new Error('SSH turn recovery timed out', { cause: signal.reason });
     const receivedInteraction = recovery.messages.some(({ message }) => {
       if ('id' in message) return true;
       if (message.method !== 'thread/status/changed') return false;
       const params = message.params as { status?: { activeFlags?: string[] } } | undefined;
       return Boolean(params?.status?.activeFlags?.length);
     });
-    const recoveryFailure = outstandingInteraction || receivedInteraction
-      ? 'SSH recovery received an interactive server request'
-      : unconfirmedTurn ? 'SSH recovery could not find the original Codex turn' : stopFailure;
+    if (outstandingInteraction || receivedInteraction) {
+      recoveryFailure ??= new Error('SSH recovery received an interactive server request');
+    }
     const liveTurns = new Set<string>();
     for (const { message } of recoveryFailure ? [] : recovery.messages) {
       const params = message.params as { threadId?: string; turn?: { id: string } } | undefined;
@@ -1364,9 +1385,9 @@ export class AppServerClient {
         this.restoredTerminals.set(threadId, turn.id);
       }
     }
-    signal.throwIfAborted();
+    recovery.controller.signal.throwIfAborted();
     for (const { request, turn } of restoredStarts) request.resolve({ turn });
-    if (recoveryFailure) throw new Error(recoveryFailure);
+    if (recoveryFailure) throw recoveryFailure;
     this.recovery = undefined;
     recovery.ready.resolve(undefined);
     this.logger.info('Codex SSH transport recovered', { threadCount: snapshots.length });

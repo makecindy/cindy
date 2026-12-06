@@ -277,7 +277,7 @@ import {
   matchesDeterministicUsageExhaustionText,
 } from '@cindy/maker-shared/error-redaction';
 import { AppServerHost, CodexNativeInitializationStoppedError, type ThreadEventHandlers, type ThreadSubscription } from './app-server/host.js';
-import { AppServerRequestTimeoutError, type RequestProgressDeadline } from './app-server/client.js';
+import { AppServerRequestTimeoutError, isExactNoRolloutThreadResumeError, isExactThreadLookupError, type RequestProgressDeadline } from './app-server/client.js';
 import { useCodexHistoryHome, type CodexExternalAuth } from './app-server/external-auth.js';
 import {
   isTerminalRateLimitRetryExhaustion,
@@ -993,15 +993,7 @@ function isExpectedTurnIdMismatchError(error: unknown): boolean {
   return code === -32600 && /expected active turn id\b[\s\S]*\bbut found\b/i.test(message);
 }
 
-/**
- * Match the app-server's canonical missing-rollout response. This alone does
- * not prove a thread was unused; indexed history also needs a metadata check.
- * Wrapped messages, other JSON-RPC codes, or populated data are not equivalent.
- */
-export function isExactNoRolloutThreadResumeError(error: unknown, threadId: string): boolean {
-  return isExactThreadLookupError(error,
-    `codex app-server thread/resume error -32600: no rollout found for thread id ${threadId}`);
-}
+export { isExactNoRolloutThreadResumeError } from './app-server/client.js';
 
 function isExactUnloadedThreadReadError(error: unknown, threadId: string): boolean {
   return isExactThreadLookupError(error,
@@ -1027,12 +1019,7 @@ function isExactArchivedThreadResumeError(error: unknown, threadId: string): boo
     `codex app-server thread/resume error -32600: session ${threadId} is archived. Run \`codex unarchive ${threadId}\` to unarchive it first.`);
 }
 
-function isExactThreadLookupError(error: unknown, message: string): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-  const candidate = error as { code?: unknown; data?: unknown; message?: unknown };
-  return candidate.code === -32600 && Object.hasOwn(error, 'data') && candidate.data === undefined
-    && candidate.message === message;
-}
+
 
 // 插话 (steer) 时 turn/steer RPC 的 ack 有界等待上限。AppServerClient.request
 // 本身没有超时, app-server 卡死时裸 await 会永久挂起 → coordinator steering marker
