@@ -360,20 +360,20 @@ describe('feishu outbound lane routing', () => {
     else expect(body.body.elements[0].content).toBe(uris + ' <at id="ou_a"></at>');
   });
 
-  // #14337 (unit): an ASCII comma separates two recipients without a space.
+  // #14337 (unit): a comma can separate recipients or belong to a quoted mailbox.
   it.each(['send', 'reply', 'finalize'])('mentions both comma-separated members on %s', async route => {
     larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [
       { member_id: 'ou_a', name: 'Alex' }, { member_id: 'ou_s', name: 'Sam' },
     ], has_more: false } });
-    const protectedText = ' https://example.test/(@Alex,@Sam) team@example.test';
-    const input = '@Alex,@Sam' + protectedText;
+    const protectedText = String.raw` https://example.test/(@Alex,@Sam) team@example.test "a,@Alex"@example.test "b\"c @Sam"@[127.0.0.1]`;
+    const input = '@Alex,@Sam' + protectedText + ' "ping @Alex"';
     if (route === 'send') await outbound.sendText('g/oc_here', input);
     else if (route === 'reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
     else await (await start('g/oc_here')).finalize(input);
     const sdk = route === 'send' ? larkMocks.create : route === 'reply' ? larkMocks.reply : larkMocks.patch;
     const body = JSON.parse((sdk.mock.lastCall![0].data as { content: string }).content);
-    if (route === 'send') expect(body.text).toBe('<at user_id="ou_a">Alex</at>,<at user_id="ou_s">Sam</at>' + protectedText);
-    else expect(body.body.elements[0].content).toBe('<at id="ou_a"></at>,<at id="ou_s"></at>' + protectedText);
+    if (route === 'send') expect(body.text).toBe('<at user_id="ou_a">Alex</at>,<at user_id="ou_s">Sam</at>' + protectedText + ' "ping <at user_id="ou_a">Alex</at>"');
+    else expect(body.body.elements[0].content).toBe('<at id="ou_a"></at>,<at id="ou_s"></at>' + protectedText + ' "ping <at id="ou_a"></at>"');
   });
 
   // #14337 (unit): shared-prefix lookups must retain ambiguous and protected text.

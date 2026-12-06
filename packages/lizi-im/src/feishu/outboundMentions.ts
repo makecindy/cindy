@@ -103,10 +103,38 @@ function plainDestinationEnds(text: string): Map<number, number> {
   return ends;
 }
 
+// A quoted mailbox local part may contain spaces, commas, @ and escaped quotes.
+// Track consecutive unescaped quotes once, so ordinary quoted prose stays eligible.
+function quotedMailboxSpans(text: string) {
+  const spans: Array<{ start: number; end: number }> = [];
+  if (!text.includes('"@')) return spans;
+  const domain = /(?:\[[^\[\]\\\r\n]+\]|[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*)/uy;
+  let open = -1;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\r' || text[i] === '\n') open = -1;
+    else if (open >= 0 && text[i] === '\\' && text[i + 1] !== '\r' && text[i + 1] !== '\n') i++;
+    else if (text[i] === '"') {
+      if (open >= 0 && text[i + 1] === '@') {
+        domain.lastIndex = i + 2;
+        if (domain.test(text)) {
+          spans.push({ start: open, end: domain.lastIndex });
+          i = domain.lastIndex - 1;
+          open = -1;
+          continue;
+        }
+      }
+      open = i;
+    }
+  }
+  return spans;
+}
+
 // Consume code, existing tags and link destinations before looking for names.
 function mentionCandidates(text: string, format: 'text' | 'markdown') {
   const syntax = format === 'markdown' ? markdownSyntax(text) : undefined;
   const blocks = syntax?.protectedSpans ?? [];
+  const mailboxes = quotedMailboxSpans(text);
+  let mailboxIndex = 0;
   const cells = syntax?.cells ?? [];
   const textSpans = syntax?.textSpans ?? [];
   const hiddenBefore = new Map<number, number>();
@@ -119,6 +147,12 @@ function mentionCandidates(text: string, format: 'text' | 'markdown') {
   const candidates: Array<{ start: number; limit: number }> = [];
   let match: RegExpExecArray | null;
   while ((match = tokens.exec(text))) {
+    while (mailboxIndex < mailboxes.length && mailboxes[mailboxIndex].end <= match.index) mailboxIndex++;
+    const mailbox = mailboxes[mailboxIndex];
+    if (mailbox && mailbox.start <= match.index) {
+      tokens.lastIndex = mailbox.end;
+      continue;
+    }
     while (cells.length && cells[cells.length - 1].end <= match.index) cells.pop();
     const cell = cells.at(-1);
     // A bare URL in one cell ends at its delimiter, even without whitespace.
