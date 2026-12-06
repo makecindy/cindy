@@ -3,6 +3,10 @@ import {
   mergeBotLearningReceipts,
   type BotLearningReceipt,
 } from '@cindy/maker-shared/bot-learning';
+import {
+  mergeMemoryReadReceipts,
+  type MemoryReadReceipt,
+} from '@cindy/maker-shared/memory-reads';
 
 type NativeReceiptReader = (writtenPaths: readonly string[]) => Promise<BotLearningReceipt[]>;
 
@@ -28,10 +32,12 @@ interface Turn {
   identity: string;
   reply?: string;
   receipts: BotLearningReceipt[];
+  memoryReads: MemoryReadReceipt[];
   readNative?: NativeReceiptReader;
   pendingWrites: Map<string, { source: AgentEvent['source']; paths: string[] }>;
   writtenPaths: Set<string>;
   publish(reply: string, receipts: BotLearningReceipt[]): void;
+  publishReads?: (reply: string, reads: MemoryReadReceipt[]) => void;
 }
 /** Capture the write's owner before awaiting storage. Late completions retain this object. */
 export function createBotLearningTracker() {
@@ -52,10 +58,19 @@ export function createBotLearningTracker() {
       if (readNativeReceipts) nativeReceipts.set(sessionId, readNativeReceipts);
       else nativeReceipts.delete(sessionId);
     },
-    observe(sessionId: string, identity: string, publish: Turn['publish']) {
+    observe(sessionId: string, identity: string, publish: Turn['publish'], publishReads?: Turn['publishReads']) {
       latestIdentity.set(sessionId, identity);
       if (current.get(sessionId)?.identity !== identity)
-        current.set(sessionId, { identity, receipts: [], publish, readNative: nativeReceipts.get(sessionId), pendingWrites: new Map(), writtenPaths: new Set() });
+        current.set(sessionId, {
+          identity,
+          receipts: [],
+          memoryReads: [],
+          publish,
+          ...(publishReads ? { publishReads } : {}),
+          readNative: nativeReceipts.get(sessionId),
+          pendingWrites: new Map(),
+          writtenPaths: new Set(),
+        });
     },
     noteToolEvent(sessionId: string, identity: string, event: AgentEvent) {
       const turn = current.get(sessionId);
@@ -86,12 +101,21 @@ export function createBotLearningTracker() {
         if (turn.reply) turn.publish(turn.reply, turn.receipts);
       };
     },
+    captureRead(sessionId: string) {
+      const turn = current.get(sessionId);
+      return (receipt: MemoryReadReceipt) => {
+        if (!turn) return;
+        turn.memoryReads = mergeMemoryReadReceipts(turn.memoryReads, [receipt]);
+        if (turn.reply) turn.publishReads?.(turn.reply, turn.memoryReads);
+      };
+    },
     seal(sessionId: string, identity: string, reply?: string) {
       const turn = current.get(sessionId);
       if (!turn || turn.identity !== identity) return;
       current.delete(sessionId);
       turn.reply = reply;
       if (reply && turn.receipts.length) turn.publish(reply, turn.receipts);
+      if (reply && turn.memoryReads.length) turn.publishReads?.(reply, turn.memoryReads);
       const readNative = turn.readNative;
       if (readNative) void readNative([...turn.writtenPaths]).then(receipts => {
         // An overlapping next turn makes attribution ambiguous; never attach its files to

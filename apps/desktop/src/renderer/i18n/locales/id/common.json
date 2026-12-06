@@ -5896,7 +5896,6 @@
         "codex": {
           "label": "Codex",
           "description": "Semua model yang dipakai lewat entri Codex berbagi memori yang sama."
-
         }
       },
       "agent": {
@@ -14568,7 +14567,9 @@
     "learning": {
       "memory": "Diingat: {{title}}",
       "skillCreated": "Skill dibuat: {{title}}",
-      "skillUpdated": "Skill diperbarui: {{title}}"
+      "skillUpdated": "Skill diperbarui: {{title}}",
+      "memoryReads_other": "Membaca {{count}} memori",
+      "memoryScopeProject": "Proyek"
     },
     "cloud": {
       "homeLabel": "Komputer utama",

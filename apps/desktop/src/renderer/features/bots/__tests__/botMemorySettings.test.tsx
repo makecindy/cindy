@@ -359,10 +359,11 @@ describe('MemoryEntriesPanel (Cindy memory)', () => {
     update: vi.fn(),
     delete: vi.fn(async () => undefined),
   };
-  const renderPanel = (initialTask: MakerMemoryTaskLocation | null) =>
+  const renderPanel = (initialTask: MakerMemoryTaskLocation | null, initialEntry: string | null = null) =>
     render(
       <MemoryEntriesPanel
         initialTask={initialTask}
+        initialEntry={initialEntry}
         onBack={vi.fn()}
         backRef={{ current: null }}
         leaveRef={{ current: null }}
@@ -402,6 +403,19 @@ describe('MemoryEntriesPanel (Cindy memory)', () => {
     expect(await screen.findByText('bots.memory.empty')).toBeTruthy();
     expect(entries.list).toHaveBeenCalledWith('user:account', undefined);
     expect(screen.getByText('settings.memory.entries.userScopeNote')).toBeTruthy();
+  });
+
+  it('opens directly on initialEntry detail when deep-linked from a read receipt and falls back to list if missing', async () => {
+    renderPanel(TASK, 'feedback_verify.md');
+    expect(await screen.findByText('说结论前核实')).toBeTruthy();
+    expect(entries.read).toHaveBeenCalledWith('/repo', 'feedback_verify.md');
+  });
+
+  it('falls back to list when initialEntry no longer exists', async () => {
+    entries.read.mockRejectedValueOnce(createIpcError('NOT_FOUND', 'Memory not found'));
+    renderPanel(TASK, 'deleted_entry.md');
+    expect(await screen.findByText('说结论前核实')).toBeTruthy();
+    expect(entries.list).toHaveBeenCalledWith('/repo', undefined);
   });
 });
 

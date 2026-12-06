@@ -30,7 +30,14 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
     return Promise.resolve();
   },
 }));
-import { learningReceiptPublisher } from '../botLearningFeedback.js';
+vi.mock('../../device-link/sharedTaskDispatch.js', () => ({
+  isSessionSharedTaskActive: () => false,
+}));
+vi.mock('../../im/shared/channelSessionLanes.js', () => ({
+  isSharedChannelSession: () => false,
+}));
+import { learningReceiptPublisher, memoryReadReceiptPublisher } from '../botLearningFeedback.js';
+import { createBotLearningTracker } from '../botLearningTracker.js';
 const memory = {
   kind: 'memory' as const,
   key: 'preference',
@@ -112,4 +119,54 @@ it.each([
     expect(h.patch).not.toHaveBeenCalled();
     expect(h.broadcast).not.toHaveBeenCalled();
   }
+});
+
+it('persists memoryReads separately from botLearning, deduplicates reads, and strips user/cross-project titles in shared sessions', async () => {
+  h.session = { source: 'desktop', botRole: null };
+  const tracker = createBotLearningTracker();
+  const publishWrite = learningReceiptPublisher('session');
+  const publishRead = memoryReadReceiptPublisher('session', { isSharedSession: () => false });
+  tracker.observe('session', 'inst:1', publishWrite, publishRead);
+
+  // Same-turn read and write of the exact same shard stay cleanly separate in agent_meta.
+  const onRead = tracker.captureRead('session');
+  const onWrite = tracker.capture('session');
+  onRead({ key: 'feedback_style.md', title: 'Style', scope: 'user' });
+  onRead({ key: 'feedback_style.md', title: 'Style', scope: 'user' });
+  onRead({ key: 'project_rule.md', title: 'Repo Rule', scope: 'project' });
+  onWrite({ kind: 'memory', key: 'feedback_style.md', title: 'Style', action: 'updated', scope: 'user' });
+  tracker.seal('session', 'inst:1', 'reply-1');
+  await drain();
+
+  expect(h.meta.botLearning).toEqual([
+    { kind: 'memory', key: 'feedback_style.md', title: 'Style', action: 'updated', scope: 'user' },
+  ]);
+  expect(h.meta.memoryReads).toEqual([
+    { key: 'feedback_style.md', title: 'Style', scope: 'user' },
+    { key: 'project_rule.md', title: 'Repo Rule', scope: 'project' },
+  ]);
+
+  // Shared conversation strips account-level and cross-project reads at persist time.
+  h.meta = {};
+  h.patch.mockClear();
+  h.broadcast.mockClear();
+  const sharedPublish = memoryReadReceiptPublisher('shared-session', { isSharedSession: () => true });
+  sharedPublish('reply-2', [
+    { key: 'user_secret.md', title: 'Secret Account Title', scope: 'user' },
+    { key: 'other.md', title: 'Other Project Title' },
+    { key: 'project_repo.md', title: 'Repo Rule', scope: 'project' },
+  ]);
+  await drain();
+  expect(h.patch).toHaveBeenCalledWith('shared-session', 'reply-2', {
+    memoryReads: [{ key: 'project_repo.md', title: 'Repo Rule', scope: 'project' }],
+  });
+
+  // When a shared session only read user memory, nothing is persisted.
+  h.meta = {};
+  h.patch.mockClear();
+  h.broadcast.mockClear();
+  sharedPublish('reply-3', [{ key: 'user_secret.md', title: 'Secret Account Title', scope: 'user' }]);
+  await drain();
+  expect(h.patch).not.toHaveBeenCalled();
+  expect(h.broadcast).not.toHaveBeenCalled();
 });

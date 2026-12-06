@@ -7,7 +7,7 @@
 > 另受 [system prompt 改动门禁](../dev-rules/maker-core-and-agent-behavior.md)约束。
 
 Cindy 记忆让普通任务跨任务记住关于用户和项目的事。它由设置里的「Cindy」开关控制（默认开），
-Claude Code、Codex、Pi 共用。开着时各 harness 的原生记忆不生效，相应的设置也不显示，见 §6。实现在
+Claude Code、Codex、Pi 与 ACP（含 Antigravity）共用。开着时各 harness 的原生记忆不生效，相应的设置也不显示，见 §6。实现在
 `packages/maker-core/src/memory/`，工具在 `packages/lizi-mcps/src/memory/`。
 
 ## 1. 两份记忆
@@ -125,6 +125,14 @@ Cindy 记忆接入统一的宿主管控低频整理编排器（`globalMemoryTidy
   另一台电脑上（远程控制、共享任务）时记忆也在那台电脑上，回执只显示文字、不可点。伙伴 Session
   被当作普通任务打开时不显示回执。
 - **手机**：普通任务的回执显示为一行文字，不可点，也不进入伙伴设置；伙伴对话里的回执行为不变。
+
+### 读取回执（2026-12-06 新增）
+
+当一轮回复中模型通过 `cindy_memory` 成功调用了 `memory_read`（跳过内部 `digest`，不含 `memory_search`）时，宿主将读到的分片名、标题与范围（`user` / `project`，跨项目读时不带）写入独立消息字段 `agent_meta.memoryReads`，绝不与 `botLearning` 合并，避免同轮「先读后写」互相覆盖或混入「已记住」。
+
+- **默认收起的底部折叠条**：回复下方显示一行灰字「读取了 N 条记忆」（不在回答正文插特殊符号），点击展开可见具体标题和范围标签；本机任务点击某条直接跳转设置记忆页并打开该分片详情（分片已删或范围回落时自动停在列表）。
+- **手机与远程 / 共享只读端**：可点击展开查看标题列表，但条目为纯文字、不可跳转。
+- **别人也能说话的对话（群聊 / 共享任务）入库即剥离**：已登记共享的会话落盘 `memoryReads` 时直接丢弃账号级（`user`）与跨项目条目，只保留当前项目条目；历史消息在共享后投递给访客前也会由 `redactMessageRowForSharedGuest` 再做一层剥离，确保账号级记忆标题绝不外泄。
 
 ## 5. 不做的事
 

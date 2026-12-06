@@ -137,6 +137,7 @@ export function hostMemoryMcpPorts(manager: MakerMemoryManager, input: HostMemor
     // Only teammate learning records use it (botLearningTracker.ts:35-38); the Host refuses teammate
     // tasks (send-preflight.ts:19-22).
     beginWrite: undefined,
+    beginRead: undefined,
     // The provider sets it for each task (packages/lizi-mcps/src/providers.ts:470); the desktop does
     // not pass it either.
     getSessionContext: undefined,
