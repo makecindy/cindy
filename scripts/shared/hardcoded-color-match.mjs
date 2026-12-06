@@ -43,9 +43,8 @@ const MAX_DECLARATION_CONTEXT = 65536;
 /** Markdown link labels (`[label](target)`) as `[start, end)` ranges. A label
  * can be longer than CONTEXT_WINDOW (a full PR title), so links are located in
  * one pass over the whole source instead of peeking at a fixed window after
- * each candidate. Labels never span lines, matching the inline syntax. Only
- * the innermost bracket pair directly before `(` is a label, so an enclosing
- * array/statement bracket cannot swallow unrelated colours, and unmatched
+ * each candidate. Labels never span lines, matching the inline syntax. Computed
+ * property calls are excluded, nested label ranges are merged, and unmatched
  * brackets are discarded as they are seen instead of rescanning the tail. */
 function markdownLinkLabels(source) {
   const ranges = [];
@@ -62,9 +61,23 @@ function markdownLinkLabels(source) {
     }
     if (ch !== ']') continue;
     const open = opens.pop();
-    if (open !== undefined && source[i + 1] === '(') ranges.push([open + 1, i]);
+    if (open === undefined || source[i + 1] !== '(') continue;
+    // A non-empty destination is required: `palette[resolveColor('#fff')]()`
+    // is a computed property call, not a Markdown link. Also avoid treating
+    // `object[label](...)` as documentation merely because it resembles one.
+    const destinationEnd = source.indexOf(')', i + 2);
+    const previous = source[open - 1] ?? '';
+    if (destinationEnd <= i + 2 || /[\w$.)\]]/.test(previous)) continue;
+    ranges.push([open + 1, i]);
   }
-  return ranges;
+  ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const merged = [];
+  for (const range of ranges) {
+    const previous = merged[merged.length - 1];
+    if (previous && range[0] <= previous[1]) previous[1] = Math.max(previous[1], range[1]);
+    else merged.push([...range]);
+  }
+  return merged;
 }
 
 /** Source text from the start of the enclosing statement (after the last
