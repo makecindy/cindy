@@ -1480,6 +1480,7 @@
     "SSH_CONFIG_OWNERSHIP_REQUIRED": "Cindy tidak bisa mengelola konfigurasi SSH ini dengan aman. Muat ulang, lalu pastikan penanda kepemilikan Cindy ada dan alias host unik.",
     "SSH_CONFIG_AUTH_UNSUPPORTED": "Cindy tidak bisa mereproduksi sebagian aturan konfigurasi SSH untuk host ini dengan aman. SSH lewat terminal mungkin masih bisa; periksa Match, Include bersyarat, IdentityAgent, IdentitiesOnly, dan pengaturan kunci publik.",
     "SSH_AGENT_UNAVAILABLE": "Agen kunci SSH lokal (ssh-Agent) tidak tersedia. Pastikan agen sudah berjalan dan periksa dengan ssh-add -l apakah kunci yang diperlukan sudah dimuat; panduan penanganan ada di “Kelola kunci”.",
+    "SSH_EXEC_FAILED": "Tidak dapat menjalankan perintah melalui SSH. Coba lagi nanti.",
     "SSH_HOST_PREFS_WRITE_FAILED": "Host tetap tersimpan, tetapi nama tampilan atau pengaturan Agent Proxy gagal disimpan. Periksa izin penyimpanan lokal lalu coba lagi.",
     "RIGHT_SIDEBAR_TOO_MANY_TABS": "Tugas ini sudah mencapai batas jumlah tab. Tutup beberapa tab dulu",
     "RIGHT_SIDEBAR_STATE_TOO_LARGE": "Isi tab terlalu besar untuk ditambahkan",
