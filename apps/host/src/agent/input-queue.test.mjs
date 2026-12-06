@@ -3108,7 +3108,7 @@ test('a failed turn in one task leaves the next turn of another task in the same
   git('add', 'a.txt');
   git('commit', '-q', '-m', 'init');
   const snapshot = createHostGitSnapshot({ getSessionMeta: async () => ({ workDir: repo, agentKind: 'claude-code' }) },
-    { getLatestUserMessage: async () => ({ clientId: 'user-1', text: 'change a.txt' }) });
+    { getLatestUserMessage: async () => ({ clientId: 'user-1' }) });
   // Real Git baseline/snapshot IO has this test's 120s budget; the generic
   // enqueue helper's 200 short polls can expire before Windows finishes it.
   const dispatched = new Map(['repo-task-a', 'repo-task-b'].map(id => [id, Promise.withResolvers()]));
@@ -5570,7 +5570,7 @@ for (const outcome of ['accepted', 'refused', 'throws']) {
       detectRepoRoot: async () => null, getSessionContext: async () => null,
       createShadowSavepoint: async () => { throw new Error('unused'); },
       createShadowMarker: async () => { throw new Error('unused'); },
-      oneShot: async () => '', logger: { ...quiet, debug() {} } });
+      logger: { ...quiet, debug() {} } });
     const calls = [];
     const gitSnapshot = {
       onTurnStart: (id, signal) => { calls.push('start'); return coordinator.onTurnStart(id, signal); },

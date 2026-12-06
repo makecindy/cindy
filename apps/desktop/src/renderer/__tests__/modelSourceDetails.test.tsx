@@ -8,7 +8,7 @@ import ja from '../i18n/locales/ja/common.json';
 import ko from '../i18n/locales/ko/common.json';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ProviderView } from '@cindy/model-providers';
+import { providerPresetOAuth, type ProviderView } from '@cindy/model-providers';
 import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-link-contract';
 import type { ClaudeSubscriptionUsageSnapshot } from '../../shared/claudeSubscriptionUsage';
 import type { XaiSubscriptionUsageSnapshot } from '../../shared/xaiSubscriptionUsage';
@@ -446,6 +446,50 @@ describe('model source second line', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
       expect(view.container.textContent).not.toContain('61%');
       expect(view.container.textContent).not.toContain('后到期');
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('shows Copilot quota through the local model-source context without reading it remotely', async () => {
+    const copilot: ProviderView = {
+      ...provider('copilot-local-test'),
+      auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
+      agents: ['pi', 'codex'],
+      routing: { pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' },
+        codex: { upstream: 'https://proxy.example.invalid', authStrategy: 'oauth-token' } },
+      access: { kind: 'api' },
+    };
+    const fetchProviderAccountUsage = vi.fn(async () => ({
+      status: 'ready', stale: false,
+      snapshot: {
+        kind: 'copilot-quota', plan: 'business', state: 'personal', unit: 'credits', hasQuota: true,
+        used: 30, remaining: 70, percentRemaining: 70, resetsAt: now + 60_000, fetchedAt: now,
+      },
+    }));
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} } });
+    const view = (deviceId: string | null) => (
+      <ModelSourceUsageProvider providers={[copilot]} scope={{ deviceId }}>
+        <ModelSourceDetails providerId={copilot.id} label="Official" modelId="test" agent="pi" />
+        <ModelSourceDetails providerId={copilot.id} label="Proxy" modelId="test" agent="codex" />
+      </ModelSourceUsageProvider>
+    );
+    try {
+      const localView = render(view(null));
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledOnce();
+      expect(localView.container.textContent).toContain('business');
+      expect(localView.container.textContent).toContain('70%');
+      const [official, proxy] = localView.container.querySelectorAll('[data-model-source-details]');
+      expect(official.textContent).toContain('70%');
+      expect(proxy.textContent).not.toContain('70%');
+      expect(proxy.textContent).not.toContain('business');
+      localView.unmount();
+      const remoteView = render(view('remote-peer'));
+      await act(async () => {});
+      expect(remoteView.container.textContent).not.toContain('70%');
+      expect(fetchProviderAccountUsage).toHaveBeenCalledOnce();
     } finally {
       cleanup();
       vi.unstubAllGlobals();

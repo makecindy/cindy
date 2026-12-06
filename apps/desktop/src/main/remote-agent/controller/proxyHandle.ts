@@ -228,6 +228,7 @@ export function approvalActionsFor(
  * 句柄与对方电脑之间的连接。连接池让出名额后 `live()` 为 null，`ensure()` 连回同一个会话。
  */
 export interface RemoteAgentLink {
+  guardRunForArchive?(runId: string, phase: 'check' | 'seal'): boolean;
   /** 连着的连接；正在连回时等它连上；已让出名额(或正在让)时为 null。 */
   live(): Promise<RemoteAgentRunClient | null>;
   /** 要对方 Agent 干活：已让出名额就连回来。 */
@@ -805,6 +806,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       deps.onAbort?.();
       await callIfLive('abort');
     },
+    guardRemoteRunForArchive: (runId, phase) => link.guardRunForArchive?.(runId, phase) === true,
     close: (opts?: AgentSessionTeardownOptions) => teardown('close', opts),
     detach: (opts?: AgentSessionTeardownOptions) => teardown('detach', opts),
     events: () => queue,

@@ -6256,10 +6256,12 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
       getIndex: async () => '# Memory Index\n- user_pr-follow-preferences.md: never merge /pr automatically',
     }));
     const getProjectMemoryDirectory = vi.fn(() => undefined as string | undefined);
-    const fakeMemory = { getStore, getProjectMemoryDirectory } as unknown as NonNullable<ConstructorParameters<typeof AcpAgent>[0]['makerMemory']>;
+    const isEnabled = vi.fn(() => true);
+    const fakeMemory = { getStore, getProjectMemoryDirectory, isEnabled } as unknown as NonNullable<AcpAgentDeps['makerMemory']>;
 
     // 1. Local ACP task with accepted cindy_memory MCP gets both rules and defused index on first prompt only.
-    const localAgent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const memoryEndpoint = () => createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    let localAgent = memoryEndpoint();
     const localEngine = new AcpAgent({
       auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
       runtimeConfig: {},
@@ -6268,15 +6270,14 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
       clientInfo: { name: 'cindy', version: 'test' },
       makerMemory: fakeMemory,
       endpoints: { connect: async () => localAgent.transport },
-      preparePiExtraSpawnConfig: async () => ({
-        mcpBridge: { token: 't', servers: [{ name: 'cindy_memory', url: 'http://127.0.0.1:9/mcp/cindy_memory' }] },
+      preparePiExtraSpawnConfig: async (_providers, ctx) => ({
+        mcpBridge: { token: 't', servers: ctx?.memoryEnabled ? [{ name: 'cindy_memory', url: 'http://127.0.0.1:9/mcp/cindy_memory' }] : [] },
       }),
     });
     const localSession = await localEngine.startSession({
       workingDir: '/work/repo',
       model: '',
       providerId: 'acp-plugin:agy:agy',
-      makerMemoryEnabled: true,
     });
     await localSession.send({ type: 'user', content: 'check PR status' });
     await vi.waitFor(() => expect(localAgent.prompts).toHaveLength(1));
@@ -6288,6 +6289,22 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
     expect(localUserMsg).toEqual({ type: 'text', text: 'check PR status' });
     localAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await localSession.close();
+
+    // The controller omits its own setting. Read the task computer's current switch on each start.
+    expect(isEnabled).toHaveBeenCalled();
+    getStore.mockClear();
+    isEnabled.mockReturnValue(false);
+    localAgent = memoryEndpoint();
+    const switchedOff = await localEngine.startSession({ workingDir: '/work/repo', model: '', providerId: 'acp-plugin:agy:agy' });
+    expect(getStore).not.toHaveBeenCalled();
+    await switchedOff.close();
+    isEnabled.mockReturnValue(true);
+    localAgent = memoryEndpoint();
+    const optedOut = await localEngine.startSession({
+      workingDir: '/work/repo', model: '', providerId: 'acp-plugin:agy:agy', makerMemoryEnabled: false,
+    });
+    expect(getStore).not.toHaveBeenCalled();
+    await optedOut.close();
 
     // 2. When cindy_memory MCP is not accepted, rules referencing MCP tools are omitted while index still reaches the agent.
     const noMcpAgent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: false } } });

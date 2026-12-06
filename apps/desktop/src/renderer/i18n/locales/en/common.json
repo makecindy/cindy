@@ -53,6 +53,18 @@
       "disconnect": "Disconnect Qianfan quota",
       "tokensLine": "{{remaining}} / {{total}} tokens left"
     },
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "premium requests",
+      "chatRequests": "chat requests",
+      "completions": "completions",
+      "used": "Used {{value}} {{unit}}",
+      "remaining": "Remaining {{value}} {{unit}}",
+      "shared": "Organization shared quota",
+      "sharedExhausted": "Organization shared quota unavailable",
+      "unlimited": "Unlimited"
+    },
     "bailianCodingConfirm": "Confirm account binding",
     "bailianCodingNote": "Confirm that the Coding Plan under the Bailian account you signed into is the one used by this connection. Quota comes from the account you bind for this app session.",
     "stepFunPlan": {
@@ -19396,7 +19408,7 @@
       "unknown": "No data yet",
       "continueHint": "Keep going. No adjustment needed yet.",
       "unknownHint": "Current usage appears when the model reports it.",
-      "tokens": "{{used}} / {{total}} tokens",
+      "tokens": "{{used}} / {{total}} tokens · {{remaining}} left",
       "compact": "Compact context",
       "compactHelp": "Summarize earlier content to free space. Some details may be omitted.",
       "adjust": "Adjust window",
@@ -26286,7 +26298,7 @@
     "title": "Smart routing",
     "description": "Combine sources you already have under Model providers into one choice. Pick it under Smart routing in the model picker and Cindy decides which source to use.",
     "routes": "Routes",
-    "routesDescription": "Combine several sources into one choice. A custom route puts several specific models together and picks one to use. A combined provider merges several accounts or computers of the same provider into one: pick a model as usual and the route decides which one runs it. Providers of the same brand are combined automatically.",
+    "routesDescription": "Combine several sources into one choice. A smart model puts several specific models together and picks one to use. A smart provider merges several accounts or computers of the same provider into one: pick a model as usual and the route decides which one runs it. Providers of the same brand are combined automatically.",
     "sourceCount_one": "{{count}} source",
     "sourceCount_other": "{{count}} sources",
     "strategy": {
@@ -26338,7 +26350,7 @@
       "managedBy": "Managed by “{{name}}”",
       "detach": "Detach",
       "detached": "Detached from smart routing. Keeping the current model.",
-      "autoTab": "Auto",
+      "autoTab": "Smart models",
       "routeDefault": "Route default",
       "taskEffortHint": "This task only",
       "draftEffortHint": "This task only",
@@ -26402,8 +26414,8 @@
       "noteHint": "Explain when to use this route so AI can choose it automatically.",
       "notePlaceholder": "e.g. Complex architecture, deep debugging, or high-stakes reviews",
       "routeType": "Route type",
-      "routeTypeModel": "Custom route",
-      "routeTypeProvider": "Combined provider",
+      "routeTypeModel": "Smart model",
+      "routeTypeProvider": "Smart provider",
       "switchTypeConfirmTitle": "Switch route type?",
       "switchTypeConfirmDescription": "Sources already added will be removed. The name, pick rule, and exceptions stay.",
       "switchTypeConfirmTargetWarning": "Time exceptions in other routes that point to this route will also be removed.",
@@ -26428,8 +26440,8 @@
       "chooseModel": "Choose a model",
       "editSource": "Edit source",
       "duplicateSource": "This combination of source, model, and harness is already in the route.",
-      "mergedUnavailable": "Combined provider unavailable",
-      "coveredByMerged": "Already part of combined {{name}}; counted once",
+      "mergedUnavailable": "Smart provider unavailable",
+      "coveredByMerged": "Already part of smart provider {{name}}; counted once",
       "notConnected": "Not connected",
       "remove": "Remove from this route",
       "useSource": "Let this route use {{name}}",
@@ -26550,8 +26562,8 @@
       "sameModelsCount_other": "Only {{count}} matching models"
     },
     "kinds": {
-      "byModel": "Custom routes",
-      "byProvider": "Combined providers"
+      "byModel": "Smart models",
+      "byProvider": "Smart providers"
     },
     "buddies": {
       "title": "Buddy models",

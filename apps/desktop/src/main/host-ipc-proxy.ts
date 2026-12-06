@@ -74,10 +74,11 @@ export interface HostIpcProxyDeps {
   readonly log?: (message: string, meta?: Record<string, unknown>) => void;
 }
 
-interface CallerDocument { readonly id: string; readonly signal: AbortSignal }
+interface CallerScope { readonly id?: string; readonly signal: AbortSignal }
+interface CallerDocument extends CallerScope { readonly id: string }
 
 export interface HostIpcProxy {
-  invoke(entry: HostIpcEntry, args: readonly unknown[], document?: CallerDocument): Promise<unknown>;
+  invoke(entry: HostIpcEntry, args: readonly unknown[], document?: CallerScope): Promise<unknown>;
   /** Queue a one-way renderer event behind earlier events and drop it if the owner or connection moved. */
   captureEvent(entry: HostIpcEntry, args: readonly unknown[], document?: CallerDocument): () => Promise<void>;
   /** Forget the negotiated manifest; the next call negotiates again (e.g. after the event stream reconnects). */
@@ -120,7 +121,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   const waitingForAcceptedWork = new Set<AbortController>();
 
   async function post(path: string, body: unknown, options: {
-    timeoutMs: number; instance?: string | null; contract?: string; document?: CallerDocument;
+    timeoutMs: number; instance?: string | null; contract?: string; document?: CallerScope;
     uiLocale?: SupportedLocale;
     /** The handler may keep working after it accepts the request (run-now). */
     acceptedWork?: boolean;
@@ -144,7 +145,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           authorization: `Bearer ${deps.token}`,
           ...(options.uiLocale ? { 'accept-language': options.uiLocale } : {}),
           ...(options.instance ? { [HOST_INSTANCE_HEADER]: options.instance } : {}),
-          ...(document ? { [HOST_IPC_CALLER_DOCUMENT_HEADER]: document.id } : {}),
+          ...(document?.id !== undefined ? { [HOST_IPC_CALLER_DOCUMENT_HEADER]: document.id } : {}),
           ...(options.contract ? { [HOST_IPC_CONTRACT_HEADER]: options.contract } : {}),
         },
         body: payload,
@@ -376,7 +377,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     entry: HostIpcEntry,
     args: readonly unknown[],
     owner: HostIpcOwnerView,
-    document?: CallerDocument,
+    document?: CallerScope,
     explicitInstance?: string,
     isCurrent?: (instance: string) => boolean,
   ): Promise<unknown> {

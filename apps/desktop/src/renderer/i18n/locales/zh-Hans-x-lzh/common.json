@@ -53,6 +53,18 @@
       "disconnect": "断开千帆用量",
       "tokensLine": "余 {{remaining}} / {{total}} Token"
     },
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "高级请求",
+      "chatRequests": "对谈请求",
+      "completions": "代码补全",
+      "used": "已用 {{value}} {{unit}}",
+      "remaining": "余 {{value}} {{unit}}",
+      "shared": "组织共享额度",
+      "sharedExhausted": "组织共享额度不可用",
+      "unlimited": "不限额度"
+    },
     "bailianCodingConfirm": "确认系属账号",
     "bailianCodingNote": "请核所登百炼账号之 Coding Plan 为此连接所用。余量取自此次启用应用所系账号。",
     "stepFunPlan": {
@@ -19295,7 +19307,7 @@
       "unknown": "尚无所记",
       "continueHint": "但续言谈无妨，暂不必调。",
       "unknownHint": "得模型之耗用数据后，此处将示今之所占。",
-      "tokens": "{{used}} / {{total}} tokens",
+      "tokens": "{{used}} / {{total}} tokens · 余 {{remaining}}",
       "compact": "缩上下文",
       "compactHelp": "概括较早之内容，以腾余地。或略去若干细节。",
       "adjust": "调窗口",
@@ -26141,7 +26153,7 @@
     "title": "智能路由",
     "description": "合模型供方已有之数源为一项。择模型时于「智能路由」取之，此番用何源，由 Cindy 定夺。",
     "routes": "路",
-    "routesDescription": "合数源为一项。自定之路聚数指定之模型，由路择其一而用；合并之供应商合同家之数账号、数电脑为一，择模型如常，由路定用何者。同家者自合之。",
+    "routesDescription": "合数源为一项。智能模型聚数指定之模型，由路择其一而用；智能供方合同家之数账号、数电脑为一，择模型如常，由路定用何者。同家者自合之。",
     "sourceCount_one": "{{count}} 源",
     "sourceCount_other": "{{count}} 源",
     "strategy": {
@@ -26192,7 +26204,7 @@
       "managedBy": "今由「{{name}}」常管",
       "detach": "解管",
       "detached": "已解智能路由常管，仍用今之模型",
-      "autoTab": "自动",
+      "autoTab": "智能模型",
       "routeDefault": "路定",
       "taskEffortHint": "仅此务",
       "draftEffortHint": "仅此务",
@@ -26256,8 +26268,8 @@
       "noteHint": "明记此路所宜，智械择模型时以为凭。",
       "notePlaceholder": "如：繁难构架、疑难排障，或日常轻务",
       "routeType": "路径之类",
-      "routeTypeModel": "自定之路",
-      "routeTypeProvider": "合并之供应商",
+      "routeTypeModel": "智能模型",
+      "routeTypeProvider": "智能供方",
       "switchTypeConfirmTitle": "易路径之类乎？",
       "switchTypeConfirmDescription": "既添之源将尽去。名、选法与例外仍存。",
       "switchTypeConfirmTargetWarning": "他路由指此路之时段例外亦将移除。",
@@ -26282,8 +26294,8 @@
       "chooseModel": "择一模型",
       "editSource": "编辑所出",
       "duplicateSource": "此路已有此源、模型与引擎。",
-      "mergedUnavailable": "合并之供应商暂不可用",
-      "coveredByMerged": "已在合并之 {{name}} 中，仅计一次",
+      "mergedUnavailable": "智能供方暂不可用",
+      "coveredByMerged": "已在智能供方 {{name}} 中，仅计一次",
       "notConnected": "未连线",
       "remove": "逐出此路",
       "useSource": "令此路用 {{name}}",
@@ -26404,8 +26416,8 @@
       "sameModelsCount_other": "唯用其同名模型 {{count}}"
     },
     "kinds": {
-      "byModel": "自定之路",
-      "byProvider": "合并之供应商"
+      "byModel": "智能模型",
+      "byProvider": "智能供方"
     },
     "buddies": {
       "title": "伙伴之模型",

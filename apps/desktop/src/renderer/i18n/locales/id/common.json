@@ -53,6 +53,18 @@
       "disconnect": "Putuskan kuota Qianfan",
       "tokensLine": "Tersisa {{remaining}} dari {{total}} token"
     },
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "permintaan premium",
+      "chatRequests": "permintaan chat",
+      "completions": "pelengkapan",
+      "used": "Terpakai {{value}} {{unit}}",
+      "remaining": "Tersisa {{value}} {{unit}}",
+      "shared": "Kuota bersama organisasi",
+      "sharedExhausted": "Kuota bersama tidak tersedia",
+      "unlimited": "Tanpa batas"
+    },
     "bailianCodingConfirm": "Konfirmasi penautan akun",
     "bailianCodingNote": "Pastikan koneksi ini menggunakan Coding Plan dari akun Bailian yang baru saja digunakan untuk masuk. Kuota berasal dari akun yang ditautkan selama sesi ini.",
     "stepFunPlan": {
@@ -19381,7 +19393,7 @@
       "unknown": "Belum ada data",
       "continueHint": "Bisa lanjut mengobrol, belum perlu penyesuaian.",
       "unknownHint": "Penggunaan saat ini muncul setelah model mengirim data penggunaan.",
-      "tokens": "{{used}} / {{total}} token",
+      "tokens": "{{used}} / {{total}} token · tersisa {{remaining}}",
       "compact": "Padatkan konteks",
       "compactHelp": "Ringkas isi sebelumnya untuk mengosongkan ruang. Sebagian detail mungkin dihilangkan.",
       "adjust": "Sesuaikan jendela",
@@ -26251,7 +26263,7 @@
     "title": "Grup model",
     "description": "Gabungkan beberapa sumber di Penyedia model menjadi satu pilihan. Pilih di “Grup model” saat memilih model, dan Cindy menentukan sumber mana yang dipakai.",
     "routes": "Mode",
-    "routesDescription": "Satu mode berisi beberapa sumber; saat membuat tugas baru, satu sumber dipilih menurut aturan mode itu.",
+    "routesDescription": "Gabungkan beberapa sumber menjadi satu pilihan. Model cerdas mengumpulkan beberapa model tertentu dan memilih satu untuk digunakan. Penyedia cerdas menyatukan beberapa akun atau komputer dari penyedia yang sama: pilih model seperti biasa dan rute menentukan mana yang menjalankannya. Penyedia dengan merek yang sama digabungkan secara otomatis.",
     "sourceCount_one": "{{count}} sumber",
     "sourceCount_other": "{{count}} sumber",
     "strategy": {
@@ -26303,7 +26315,7 @@
       "managedBy": "Dikelola oleh “{{name}}”",
       "detach": "Lepaskan",
       "detached": "Dilepas dari perutean pintar. Model saat ini dipertahankan.",
-      "autoTab": "Otomatis",
+      "autoTab": "Model cerdas",
       "routeDefault": "Bawaan rute",
       "taskEffortHint": "Hanya Tugas ini",
       "draftEffortHint": "Hanya Tugas ini",
@@ -26367,8 +26379,8 @@
       "noteHint": "Jelaskan kapan rute ini sebaiknya dipakai agar AI dapat memilihnya dengan tepat.",
       "notePlaceholder": "mis. arsitektur kompleks, debugging mendalam, atau tugas ringan harian",
       "routeType": "Jenis rute",
-      "routeTypeModel": "Rute model",
-      "routeTypeProvider": "Rute penyedia",
+      "routeTypeModel": "Model cerdas",
+      "routeTypeProvider": "Penyedia cerdas",
       "switchTypeConfirmTitle": "Ganti jenis rute?",
       "switchTypeConfirmDescription": "Sumber yang sudah ditambahkan akan dihapus. Nama, aturan pemilihan, dan pengecualian tetap.",
       "switchTypeConfirmTargetWarning": "Pengecualian waktu di rute lain yang menunjuk ke rute ini juga akan dihapus.",
@@ -26393,8 +26405,8 @@
       "chooseModel": "Pilih model",
       "editSource": "Edit sumber",
       "duplicateSource": "Kombinasi sumber, model, dan harness ini sudah ada di rute.",
-      "mergedUnavailable": "Penyedia gabungan tidak tersedia",
-      "coveredByMerged": "Sudah menjadi bagian dari gabungan {{name}}; dihitung sekali",
+      "mergedUnavailable": "Penyedia cerdas tidak tersedia",
+      "coveredByMerged": "Sudah termasuk dalam penyedia cerdas {{name}}; dihitung sekali",
       "notConnected": "Belum tersambung",
       "remove": "Keluarkan dari mode ini",
       "useSource": "Biarkan mode ini memakai {{name}}",
@@ -26515,8 +26527,8 @@
       "sameModelsCount_other": "Hanya {{count}} model yang cocok"
     },
     "kinds": {
-      "byModel": "Berdasarkan model",
-      "byProvider": "Berdasarkan penyedia"
+      "byModel": "Model cerdas",
+      "byProvider": "Penyedia cerdas"
     },
     "buddies": {
       "title": "Model buddy",

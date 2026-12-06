@@ -2773,6 +2773,8 @@ export interface AgentMcpServerToolsReport {
 }
 
 export interface AgentSessionHandle {
+  /** Freeze a remote connection after its provider confirmed this exact run stopped. */
+  guardRemoteRunForArchive?(runId: string, phase: 'check' | 'seal'): boolean;
   /** Native startup reply for a hosted selection that requested confirmation. */
   readonly appliedHostedStartupSelection?: AppliedRemoteRuntimeSelection;
   /** Apply and confirm the complete configuration on the current native session. */

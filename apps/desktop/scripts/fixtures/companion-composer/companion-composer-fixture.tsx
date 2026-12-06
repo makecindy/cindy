@@ -1,4 +1,5 @@
 import { useEffect, useState, type ComponentProps } from 'react';
+import { useTranslation } from 'react-i18next';
 import { ctx, mountPage, subscription } from '../../ui-page/harness';
 import type { UiPageRuntime } from '../../ui-page/harness/types';
 import { ChatInput } from '../../../src/renderer/components/new-chat/ChatInput';
@@ -87,12 +88,17 @@ function CacheScenario() {
 }
 
 function Fixture() {
+  const { t } = useTranslation();
   const [attached, setAttached] = useState(false);
   const [running, setRunning] = useState(Boolean(ctx.data.headerRuntime) || typeof ctx.data.followUp === 'string');
   const [headerTarget, setHeaderTarget] = useState<HTMLDivElement | null>(null);
   const [modelReady, setModelReady] = useState(!ctx.data.modelLoading);
   const [callOpen, setCallOpen] = useState(false);
   const [sent, setSent] = useState('');
+  const draftControl = ctx.data.draftCollaboration as Pick<NonNullable<ComponentProps<typeof ChatInput>['collaboration']>,
+    'enabled' | 'worker' | 'disabled' | 'disabledReason'> | null | undefined;
+  const [draftCollabEnabled, setDraftCollabEnabled] = useState(Boolean(draftControl?.enabled));
+  const [draftWorkerConfigRequests, setDraftWorkerConfigRequests] = useState(0);
   useEffect(() => {
     if (typeof ctx.data.recommendation !== 'string') return;
     const sessionId = 'fixture-companion';
@@ -170,6 +176,22 @@ function Fixture() {
           runtimeAgentKind={ctx.data.switchPreparation ? 'pi' : 'codex'}
           vendorKey={ctx.data.switchPreparation ? 'pi' : 'codex'}
           deviceLinkDeviceId={null}
+          collaboration={draftControl ? {
+            ...draftControl,
+            disabledReason: draftControl.disabledReason ? t(draftControl.disabledReason) : undefined,
+            enabled: draftCollabEnabled,
+            onChange: next => setDraftCollabEnabled(next.enabled),
+            // The real menu requests the parent's form. This isolated port supplies a
+            // confirmed Codex choice; it never calls a team/agent/IPC creation API.
+            onOpenDetails: () => {
+              setDraftWorkerConfigRequests(value => value + 1);
+              setDraftCollabEnabled(true);
+            },
+          } : undefined}
+          pluginEngines={ctx.data.draftPicker ? {
+            ...(ctx.data.draftPicker as Omit<NonNullable<ComponentProps<typeof ChatInput>['pluginEngines']>, 'onSelect'>),
+            onSelect: () => false,
+          } : undefined}
           initialModel={modelReady ? 'fixture-chat' : undefined}
           initialProviderId={ctx.data.switchPreparation ? 'xd' : 'openai'}
           attachmentState={files}
@@ -207,6 +229,10 @@ function Fixture() {
           </button>
         )}
         <output data-testid="sent">{sent}</output>
+        {ctx.data.draftContract === true && <>
+          <output data-testid="draft-collab-enabled">{String(draftCollabEnabled)}</output>
+          <output data-testid="draft-worker-config-requests">{draftWorkerConfigRequests}</output>
+        </>}
       </div>
     </main>
   );
@@ -221,6 +247,10 @@ void mountPage({
       imageCache.finish = () => resolve({ url: fixturePhoto });
     }),
     maker: {
+      ...(ctx.data.draftContract ? {
+        scanAtResources: async () => ({ success: true, items: [], truncated: false }),
+        listAtContext: async () => ({ success: true, items: [], truncated: false }),
+      } : {}),
       getGoalStatus: async () => ctx.data.headerStack ? { sessionId: 'fixture-companion', status: 'paused', objective: '验收目标',
         turnsUsed: 1, tokensUsed: 20, maxTurns: null, noProgressLimit: null, budgetTokens: null, usageResetAt: null, startedAt: 0, lastReason: null } : null,
       onGoalStatusChanged: subscription('goal-status'),

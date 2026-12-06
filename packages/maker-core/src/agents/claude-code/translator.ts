@@ -45,6 +45,7 @@ import { formatOverloadRetryMessage, parseOverloadError } from '../shared/overlo
 import {
   CONTEXT_OVERFLOW_REASON,
   isContextOverflowErrorMessage,
+  llamaContextSizeRejection,
 } from '../shared/context-overflow-error.js';
 import type { ClaudeSubagentTaskUsage } from '../base-agent.js';
 import type { UsageSegment, UsageTracker } from '../shared/usage-tracker.js';
@@ -2642,13 +2643,13 @@ function handleResult(
   //      隐藏必败的 Retry 并给出压缩 / 新开会话入口。
   // 判定文本 = result 原文 + pendingApiError.message(信息可能只在其一; pattern 只认
   // 错误措辞形态, 与 provider 无关)。interruptRequested 排除与下方 is_error 分支一致。
-  const isContextOverflowTurn =
-    Boolean(msg.is_error) &&
-    !ctx.turn.interruptRequested &&
-    isContextOverflowErrorMessage(
-      `${typeof msg.result === 'string' ? msg.result : ''}\n${ctx.turn.pendingApiError?.message ?? ''}`,
-    );
-  if (isContextOverflowTurn) ctx.tracker.markContextOverflow();
+  const resultError = typeof msg.result === 'string' ? msg.result : '';
+  const pendingError = ctx.turn.pendingApiError?.message ?? '';
+  const isContextOverflowTurn = Boolean(msg.is_error) && !ctx.turn.interruptRequested
+    && (isContextOverflowErrorMessage(resultError) || isContextOverflowErrorMessage(pendingError));
+  if (isContextOverflowTurn) {
+    ctx.tracker.markContextOverflow(llamaContextSizeRejection(resultError) ?? llamaContextSizeRejection(pendingError));
+  }
 
   // turn 桶快照 — endTurn 会清掉 turn 桶, 必须在调用之前先取出来给后面日志用
   const preTurnEndCacheStats = ctx.tracker.getCacheStats();
