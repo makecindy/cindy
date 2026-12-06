@@ -181,7 +181,7 @@ export const QUIT_OFFLINE_ANNOUNCE_TIMEOUT_MS = 4500;
 // existing reconnect flow instead of dropping inbound messages indefinitely.
 const FEISHU_WS_PING_TIMEOUT_SECONDS = 30;
 
-function emitRendererStatus(): void {
+export function emitRendererStatus(): void {
   feishuEvents.emit('status', {
     status: S().currentStatus,
     error: S().currentError,

@@ -222,17 +222,21 @@ export async function saveAndConnect(
   const saved = storage.readCredentials();
   const credentialsUnchanged =
     saved?.appId === appId && saved.appSecret === appSecret && saved.service === service;
-  if (credentialsUnchanged && options.replacementOwnerOpenId) {
+  const ownerChanged = credentialsUnchanged && options.replacementOwnerOpenId &&
+    storage.readOwnerOpenId() !== options.replacementOwnerOpenId;
+  if (ownerChanged && options.replacementOwnerOpenId) {
     options.assertWritable?.();
     persistReplacementOwner(options.replacementOwnerOpenId);
   }
   if (credentialsUnchanged) {
     const status = wsClient.getCurrentStatus();
     if (status === 'connected') {
+      if (ownerChanged) wsClient.emitRendererStatus();
       getLog().info('[feishu/ipc] saveAndConnect skipped: same credentials already connected');
       return { verdict: 'connected' };
     }
     if (status === 'testing' || status === 'reconnecting') {
+      if (ownerChanged) wsClient.emitRendererStatus();
       getLog().info(`[feishu/ipc] saveAndConnect skipped: same credentials already ${status}`);
       return { verdict: 'pending' };
     }

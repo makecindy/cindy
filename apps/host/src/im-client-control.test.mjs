@@ -383,10 +383,11 @@ test('an IM write cannot enter after a hold during request body arrival', { time
 test('an attached settings window receives the late Feishu status and drops stale or private invalidations', { timeout: 5000 }, async t => {
   const events = createEventHub();
   const profileDir = await mkdtemp(path.join(os.tmpdir(), 'cindy-im-client-status-'));
-  const nextStatus = Promise.withResolvers();
+  let nextStatus = Promise.withResolvers();
   const sent = [];
   let windowOwner = oldOwner;
   let transportStatus = { kind: 'idle' };
+  let recipientOpenId = null;
   let readCount = 0;
   let statusListener;
   const feishu = createHostFeishu({
@@ -401,8 +402,8 @@ test('an attached settings window receives the late Feishu status and drops stal
       return {
         async init() {}, async pause() {}, async dispose() {},
         async saveCredentials() { transportStatus = { kind: 'connecting' }; return { verdict: 'pending' }; },
-        getStatus: () => transportStatus, getOwnerOpenId: () => 'ou_fixture',
-        onStatusChange(listener) { statusListener = listener; return () => { statusListener = undefined; }; },
+        getStatus: () => transportStatus, getOwnerOpenId: () => recipientOpenId,
+        onSettingsStateChange(listener) { statusListener = listener; return () => { statusListener = undefined; }; },
       };
     },
   });
@@ -436,10 +437,17 @@ test('an attached settings window receives the late Feishu status and drops stal
   relay({ provider: 'feishu' }, { ...oldOwner, ownerGeneration: 6 });
   assert.equal(readCount, 0);
   transportStatus = { kind: 'connected' };
-  statusListener?.(transportStatus);
+  statusListener?.();
   await nextStatus.promise;
-  assert.deepEqual(sent, [['feishuBot:status-change', { status: 'connected', error: null, ownerOpenId: 'ou_fixture' }]]);
+  assert.deepEqual(sent, [['feishuBot:status-change', { status: 'connected', error: null, ownerOpenId: null }]]);
   assert.equal(readCount, 2);
+
+  nextStatus = Promise.withResolvers();
+  recipientOpenId = 'ou_fixture';
+  statusListener?.();
+  await nextStatus.promise;
+  assert.deepEqual(sent.at(-1), ['feishuBot:status-change', { status: 'connected', error: null, ownerOpenId: 'ou_fixture' }]);
+  assert.equal(readCount, 3);
 
   const abort = new AbortController();
   try {

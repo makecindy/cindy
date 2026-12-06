@@ -495,6 +495,12 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     return () => feishuEvents.off('imStatus', handler);
   }
 
+  onSettingsStateChange(handler: () => void): () => void {
+    const bus = this.scope.events;
+    bus.on('status', handler);
+    return () => { bus.off('status', handler); };
+  }
+
   // ── outbound ────────────────────────────────────────────────────────────────
 
   /** Send a notification and retain the provider receipt for host-side reply routing. */

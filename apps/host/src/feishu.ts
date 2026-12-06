@@ -75,7 +75,7 @@ export function createHostFeishu(ports: HostFeishuPorts) {
     guests: chatId => imChatMembersAllowed('feishu', im.getBotAppId() ?? '', chatId, ports.ownerRoot),
   });
   const attached = ports.attach(im);
-  const unsubscribe = ports.onStatusInvalidated && im.onStatusChange(() => ports.onStatusInvalidated?.());
+  const unsubscribe = ports.onStatusInvalidated && im.onSettingsStateChange(ports.onStatusInvalidated);
   let initialized = false;
   const lifecycle = createSerializedConnectionLifecycle({
     async startConnection() {
