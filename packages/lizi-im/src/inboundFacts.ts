@@ -33,7 +33,7 @@ export const GROUP_HISTORY_NOTE =
  * 共享官方 IM Bot 群上下文尾部补充说明：避免 AI 将同群内其他成员的 Cindy 回复误认为自己说过的话。
  */
 export const SHARED_BOT_GROUP_IDENTITY_NOTE =
-  '同一群内多位成员共用同一 Cindy 机器人账号，不同主人的 Cindy 拥有各自独立的会话、权限与记忆，' +
+  '同一群内多位成员共用同一 Cindy 机器人账号，不同用户的 Cindy 拥有各自独立的会话、权限与记忆，' +
   '不要把其他成员的 Cindy 回复当成你自己说过的话。';
 
 /** Note after a quoted-message block: background only when the user wrote a request, the request itself otherwise. */

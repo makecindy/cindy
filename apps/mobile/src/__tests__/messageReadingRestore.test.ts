@@ -8,6 +8,7 @@ import { shouldRestoreMobileReadingPosition } from '@/session/messageReadingPosi
 const source = ts.createSourceFile('renderer.tsx', readFileSync(resolve(process.cwd(),
   'src/session/MessageRenderer.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let effect = '';
+let seek = '';
 let correction = '';
 let paddingEffect = '';
 function visit(node: ts.Node) {
@@ -16,8 +17,12 @@ function visit(node: ts.Node) {
     paddingEffect = node.arguments[0].getText(source);
   }
   if (ts.isCallExpression(node) && node.expression.getText(source) === 'useLayoutEffect'
-    && node.arguments[0]?.getText(source).includes('const savedKey =')) {
+    && node.arguments[0]?.getText(source).includes('if (initialAnchorDoneRef.current) return')) {
     effect = node.arguments[0].getText(source);
+  }
+  if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'seekReadingBookmark'
+    && node.initializer && ts.isCallExpression(node.initializer)) {
+    seek = node.initializer.arguments[0].getText(source);
   }
   if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'reconcileReopeningAnchor'
     && node.initializer && ts.isCallExpression(node.initializer)) {
@@ -34,10 +39,11 @@ function restore(
 ) {
   const scrollToIndex = vi.fn();
   const scrollToEndProgrammatically = vi.fn();
+  const listData = options?.listData ?? [{ key: 'message' }];
   const bindings = {
     historyPositioning: true,
     initialAnchorDoneRef: { current: false },
-    listData: options?.listData ?? [{ key: 'message' }],
+    listData, listDataRef: { current: listData },
     initialRevealProgress: { setValue: vi.fn() },
     setListRevealed: vi.fn(),
     initialRevealGenerationRef: { current: 0 },
@@ -46,11 +52,13 @@ function restore(
     MOBILE_INITIAL_REVEAL_MAX_MS: 300,
     Easing: { step1: vi.fn() },
     focusedItemKeyRef: { current: focused },
-    reopeningPosition: {
+    readingPosition: { isHydrating: () => false, read: () => ({
       atEnd: false,
       anchor: { key, viewportOffset: -37 },
       ...(options?.tailKey ? { readingTail: { clientId: options.tailKey } } : {}),
-    },
+    }) },
+    entryBookmarkRef: { current: undefined },
+    WAITING_FOR_ENTRY_BOOKMARK: Symbol(),
     shouldRestoreMobileReadingPosition, canUseReadingTail: () => true,
     readingTailRef: { current: { clientId: options?.listData?.at(-1)?.key ?? 'message' } },
     mobileMessageHistoryRowKeyByIdentity: vi.fn(),
@@ -62,8 +70,8 @@ function restore(
     listRef: { current: { scrollToIndex } },
     scrollToEndProgrammatically,
   };
-  if (!effect) throw new Error('Missing production initial-position effect');
-  const compiled = ts.transpileModule(`const run = ${effect};`, {
+  if (!effect || !seek) throw new Error('Missing production initial-position effect or bookmark seek');
+  const compiled = ts.transpileModule(`const seekReadingBookmark = ${seek}; const run = ${effect};`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText;
   new Function(...Object.keys(bindings), `${compiled}\nrun();`)(...Object.values(bindings));

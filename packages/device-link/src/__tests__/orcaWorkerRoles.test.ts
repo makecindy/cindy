@@ -112,3 +112,94 @@ it("carries the submitted choice on remember and refuses a choice it cannot read
   expect(() => parseOrcaWorkerRolesMutation({ ...remember, choice: { agent: "gemini" } })).toThrow();
   expect(() => parseOrcaWorkerRolesMutation({ ...remember, choice: { agent: "codex", agentModel: { model: "" } } })).toThrow();
 });
+
+// 回归(unit)：插件引擎、自定义智能路由与合并来源路由均通过追加字段跨端同步，坏字段被明确拒收。
+it("round-trips pluginEngine, custom modelGroup, and attached source routes across roles, defaults, and mutations", () => {
+  const pluginEngine = {
+    providerId: "acp-plugin:demo:engine",
+    model: "engine-pro",
+    effort: "high",
+    agentDeviceId: null,
+    modelGroup: "src:merged:engine-pro",
+  };
+  const mergedBuiltIn = { ...model, modelGroup: "src:merged:gpt-5.5" };
+  expect(
+    parseOrcaWorkerRoles({
+      roles: [
+        { role: "reviewer", pluginEngine },
+        { role: "developer", model: mergedBuiltIn },
+        { role: "tester", modelGroup: "route-aesthetic" },
+      ],
+      defaults: { ...defaults, model: undefined, pluginEngine },
+    }),
+  ).toEqual({
+    roles: [
+      { role: "reviewer", pluginEngine },
+      { role: "developer", model: mergedBuiltIn },
+      { role: "tester", modelGroup: "route-aesthetic" },
+    ],
+    defaults: {
+      agent: defaults.agent,
+      permission: defaults.permission,
+      agents: defaults.agents,
+      pluginEngine,
+    },
+  });
+  expect(
+    parseOrcaWorkerRolesMutation({
+      kind: "remember",
+      role: "reviewer",
+      pluginEngine,
+      choice: { agent: "codex", route: null, pluginEngine, modelGroup: null },
+    }),
+  ).toEqual({
+    kind: "remember",
+    role: "reviewer",
+    pluginEngine,
+    choice: { agent: "codex", route: null, pluginEngine, modelGroup: null },
+  });
+  expect(
+    parseOrcaWorkerRolesMutation({
+      kind: "remember",
+      role: "tester",
+      modelGroup: "route-aesthetic",
+      choice: { agent: "codex", route: null, pluginEngine: null, modelGroup: "route-aesthetic" },
+    }),
+  ).toEqual({
+    kind: "remember",
+    role: "tester",
+    modelGroup: "route-aesthetic",
+    choice: { agent: "codex", route: null, pluginEngine: null, modelGroup: "route-aesthetic" },
+  });
+  expect(() =>
+    parseOrcaWorkerRolesMutation({
+      kind: "remember",
+      role: "reviewer",
+      pluginEngine: { providerId: "", model: "engine-pro", agentDeviceId: null },
+    }),
+  ).toThrow();
+  expect(() =>
+    parseOrcaWorkerRolesMutation({
+      kind: "remember",
+      role: "tester",
+      choice: { agent: "codex", modelGroup: "   " },
+    }),
+  ).toThrow();
+  // 同一条目 / choice / defaults 不能同时携带多条非空路线。
+  expect(() =>
+    parseOrcaWorkerRoles({ roles: [{ role: "reviewer", model, pluginEngine }] }),
+  ).toThrow("Conflicting");
+  expect(() =>
+    parseOrcaWorkerRolesMutation({
+      kind: "remember",
+      role: "reviewer",
+      choice: { agent: "codex", route: model, modelGroup: "route-aesthetic" },
+    }),
+  ).toThrow("Conflicting");
+  expect(
+    parseOrcaWorkerRoles({
+      roles: [{ role: "reviewer" }],
+      defaults: { ...defaults, model, pluginEngine },
+    }),
+  ).toEqual({ roles: [{ role: "reviewer" }] });
+});

@@ -1,6 +1,12 @@
 import { acknowledgeVisibleGroupTaskResults } from './botGroupTaskResultRead';
 import { botTimelineDayStart } from '@cindy/maker-shared/botTimeline';
-import { beginBotGroupDetailRead, cachedBotGroupDetail, forgetBotGroupDetail, preloadBotGroupDetail } from './botGroupDetailCache';
+import {
+  beginBotGroupDetailRead,
+  cachedBotGroupDetail,
+  forgetBotGroupDetail,
+  preloadBotGroupDetail,
+} from './botGroupDetailCache';
+import { botOpenRoute } from './botNavigation';
 import { MessageViewport, type MessageViewportApi } from '@/components/chat/MessageViewport';
 import { BotGroupUnreadWindow, GROUP_READING_PAGE_SIZE, mergeReadingMessages } from '@cindy/maker-shared/bot-group-unread-window';
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
@@ -167,7 +173,8 @@ import {
   openBotGroupPlan,
   type BotGroupUnreadBoundary,
 } from './botGroupPresentation';
-import { botGroupApi, editBotGroupPlanStep, runBotGroupPlanAction, setBotGroupAutoContinue, syncBotGroupSummaryFromDetail, useBotGroupSummary } from './botGroupStore';
+import { botGroupApi, editBotGroupPlanStep, getBotGroupListSnapshot, runBotGroupPlanAction, setBotGroupAutoContinue, syncBotGroupSummaryFromDetail, useBotGroupSummary } from './botGroupStore';
+import { preloadBotGroupSettingsDrawer } from './botRoutePreload';
 import { botGroupReadKey, getBotLastReadAt, markBotRead } from './botReadState';
 import { useGroupMentionHistory, useReadLocatedMention, type GroupMaskMention } from './groupMaskPresentation';
 import {
@@ -413,8 +420,15 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     return localBots.some(bot => bot.id === member.botId && bot.status !== 'archived');
   }, [localBots]);
   const openMemberDirectChat = useCallback((member: BotGroupMemberView) => {
+    const localBot = localBots.find(bot => bot.id === member.botId);
+    if (localBot) {
+      const { to, state } = botOpenRoute(localBot);
+      if (state) navigate(to, { state });
+      else navigate(to);
+      return;
+    }
     navigate(`/bots/${encodeURIComponent(member.botId)}`);
-  }, [navigate]);
+  }, [localBots, navigate]);
   const quoteDraftScope = useRef(captureDraftRecoveryScope(attachmentScope)).current;
   /** 引用回复 waiting in this group's composer; the page is rebuilt per group. */
   const [quoteDraft, setQuoteDraft] = useState<BotGroupQuoteView | null>(
@@ -555,7 +569,13 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         const cacheDetail = beginBotGroupDetailRead(owner, groupId, direct);
         const displayed = stateRef.current;
         const readAttachmentSeq = attachmentSeqRef.current;
-        if (!hasTimeline && reloadVersion === 0) void preloadBotGroupDetail(groupId, direct).then(cached => {
+        // 本地群聊摘要不带 serverBacked=true，其 getBotGroup 本身就是本地 SQLite 直读且不支持 cacheOnly，
+        // 跳过重复预读；未加载列表、直聊或已升级别名仍保留磁盘缓存预读路径。
+        const listedGroup = !direct
+          ? getBotGroupListSnapshot().groups.find((item) => item.id === groupId)
+          : undefined;
+        const knownLocalGroup = listedGroup !== undefined && listedGroup.serverBacked !== true;
+        if (!hasTimeline && reloadVersion === 0 && !knownLocalGroup) void preloadBotGroupDetail(groupId, direct).then(cached => {
           if (!cached || hasTimeline || !isCurrent()) return;
           hasTimeline = true;
           const cachedGroup = applyBufferedAttachmentsToGroup(cached, readAttachmentSeq);
@@ -1419,6 +1439,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           <ChromeIconButton
             tooltip={settingsLabel}
             onClick={openSettings}
+            onMouseEnter={preloadBotGroupSettingsDrawer}
+            onFocus={preloadBotGroupSettingsDrawer}
             aria-label={settingsLabel}
             className="shrink-0 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
             style={WINDOW_NO_DRAG_STYLE}
@@ -1433,6 +1455,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         <button
           type="button"
           onClick={direct ? undefined : openSettings}
+          onMouseEnter={direct ? undefined : preloadBotGroupSettingsDrawer}
+          onFocus={direct ? undefined : preloadBotGroupSettingsDrawer}
           disabled={direct}
           title={names}
           className="flex min-w-0 items-center gap-2 rounded-xl px-2 py-1 text-left hover:bg-[var(--surface-hover)]"

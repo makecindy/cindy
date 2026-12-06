@@ -472,6 +472,8 @@ export interface MrRunObservation {
 }
 
 export interface ScheduleRun {
+  /** Desktop-projected delivery annotation; older clients read the accompanying result text. */
+  feishuNeedsConfirmation?: boolean;
   completionNotificationRequested?: boolean;
   mrObservation?: MrRunObservation;
   id: string;

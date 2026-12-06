@@ -422,7 +422,7 @@ const r = await cindy.send({
 
 在 `cindy.models` 声明 `decisions` 或 `rerank`，并在安装或更新时确认相应权限后，可通过 `cindy.send` 同步调用。
 旧版本中作为未知字段保存的声明不会随宿主升级自动获得权限，插件原有能力照常可用。
-这些接口使用主人的 Cindy AI 模型额度，不经过媒体生成 Guide，也不创建媒体任务。
+这些接口使用用户的 Cindy AI 模型额度，不经过媒体生成 Guide，也不创建媒体任务。
 请用 `minCindyVersion` 声明完成验收的最低客户端版本，并处理旧客户端不支持的响应。
 
 ```js

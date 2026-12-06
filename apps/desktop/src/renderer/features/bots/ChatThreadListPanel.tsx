@@ -21,7 +21,8 @@ import { Button } from '@/components/ui/button';
 import { SegmentedControl, type SegmentedOption } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
-import { useRelativeTime, formatAbsolute } from '@/hooks/useRelativeTime';
+import { MessageRelativeTimeText } from '@/components/chat/MessageRelativeTimeText';
+import { formatAbsolute } from '@/hooks/useRelativeTime';
 import type { PrStatusResult } from '@/lib/gitContext.types';
 import { MAX_STATUS_BATCH, MAX_TASK_STATUS_QUERIES } from '@/lib/prStatus';
 import { toast } from '@/lib/toast';
@@ -141,12 +142,10 @@ function ThreadIndexRow({
   onLocateRoot?: () => void;
 }) {
   const { t } = useTranslation();
-  const [hovered, setHovered] = useState(false);
   const rootMember = memberFor(members, thread.rootAuthorBotId);
   const actionable = isBotGroupThreadActionable(thread);
   const activityMs = botGroupThreadActivityAt(thread);
   const activityIso = activityMs > 0 ? new Date(activityMs).toISOString() : undefined;
-  const relative = useRelativeTime(activityIso, { hovered });
   const { issue, pr } = pickBotGroupThreadDisplayRefs(thread.refs);
   const prStatus = pr ? prStatuses.get(prStatusKey(toPrIdentity(pr))) : undefined;
   const rootTitle = formatBotGroupThreadRootTitle(thread, {
@@ -165,8 +164,6 @@ function ThreadIndexRow({
   return (
     <div
       data-thread-index-row={thread.rootId}
-      onPointerEnter={() => setHovered(true)}
-      onPointerLeave={() => setHovered(false)}
       className="group/row relative rounded-lg transition-colors duration-[var(--motion-fast)] hover:bg-[var(--surface-hover)]"
     >
       <button
@@ -197,12 +194,12 @@ function ThreadIndexRow({
           >
             {rootTitle}
           </span>
-          {relative ? (
+          {activityIso ? (
             <span
               title={formatAbsolute(activityIso)}
               className="shrink-0 whitespace-nowrap text-11 leading-[1.455] tabular-nums text-[var(--text-tertiary)] group-hover/row:opacity-0 group-focus-within/row:opacity-0"
             >
-              {relative}
+              <MessageRelativeTimeText createdAt={activityIso} />
             </span>
           ) : null}
         </span>

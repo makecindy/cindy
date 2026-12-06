@@ -4,7 +4,7 @@ import { imBotSettings } from './ImBotSection.settings-search';
  *
  *   - 主页: 「已连接」与「还可以连接」两组, 每个聊天软件只出现一次; 行内一句话说清状态和谁来回复。
  *     底部是声明了 IM 入口的插件。
- *   - 聊天软件子页(2026-11-30 主人定稿): 这个聊天软件的机器人列表 —— 官方机器人、你自己的机器人、
+ *   - 聊天软件子页(2026-11-30 产品定稿): 这个聊天软件的机器人列表 —— 官方机器人、你自己的机器人、
  *     伙伴专属机器人各一行, 末尾「添加机器人」; 一个都没有时直接给添加的两种方式。点进一个机器人是同一套
  *     设置(收到消息后 → 新任务默认 → 群聊和私聊 → 更多设置 → 连接, 见 ImPersonalBotLayout)。
  *   - 导航是页面内状态(主页 → 子页 → 更深一层), 返回逐级退回; 设置搜索的结果先打开对应子页,
@@ -129,7 +129,7 @@ function AppIcon({ icon: Icon }: { icon: LucideIcon }) {
 
 export function ImBotSection({ targetGroup: _targetGroup }: { targetGroup: ImBotSettingsGroup | null }) {
   const { mode, dataOwnerId } = useAuth();
-  // 换账号时整页从主页重新开始(各渠道状态都按数据主人缓存)。
+  // 换账号时整页从主页重新开始(各渠道状态都按数据所有者缓存)。
   return <ImBotPages key={`${mode}:${dataOwnerId ?? 'none'}`} cindyGroupAvailable={showCindyGroup({ mode })} />;
 }
 

@@ -34,7 +34,7 @@ export const TELEGRAM_PERSONAL_WINDOW_PROVIDER = 'telegram-personal';
 /**
  * 个人 bot 这一侧生效的保留上限 —— 数值与官方同源, 但**这份对象是个人独有的**。
  *
- * 个人 bot 的群里允许非主人使用(受限权限), 消息量只会比官方那边更大, 所以同样
+ * 个人 bot 的群里允许非本人使用(受限权限), 消息量只会比官方那边更大, 所以同样
  * 需要这道闸。额度按 provider 命名空间(`telegram-personal:<botId>`)独立计算, 与
  * 官方的 `telegram:<principalId>` 各是各的一块 —— 换绑不同 bot 也各自独立。
  *

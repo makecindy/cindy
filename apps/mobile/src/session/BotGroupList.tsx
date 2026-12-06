@@ -13,13 +13,11 @@ import { resolveRemoteText } from '@cindy/device-link';
 import { useAuth } from '@/auth/AuthContext';
 import { isRemoteResourceUnread, subscribeRemoteResourceCache, remoteResourceCacheRevision } from '@/device-link/remoteResourceCache';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
-import { useMinuteNow } from '@/utils/useMinuteNow';
 import { BotGroupDuoAvatar, useBotGroupIdentities } from './BotGroupAvatars';
 import { BotGroupExternalBadge } from './BotGroupExternalBadge';
 import { botGroupMemberLinks } from './botGroupRemote';
 import { CompanionListRow } from './CompanionListRow';
 import { parseMobileMarkdownInlines } from './messageMarkdown';
-import { formatRemoteSessionSidebarTime } from './sessionList';
 
 /** Offline rows keep the avatar readable but visibly unavailable. */
 export const OFFLINE_AVATAR_OPACITY = 0.45;
@@ -28,7 +26,6 @@ export function BotGroupListRow({ row, online, last = false, onPress }: {
   row: HostedRemoteCollectionItem; online: boolean; last?: boolean; onPress(): void;
 }) {
   const { t, i18n } = useTranslation();
-  const now = useMinuteNow();
   const identityFor = useBotGroupIdentities(row.host.deviceId);
   const { user } = useAuth();
   useSyncExternalStore(subscribeRemoteResourceCache, remoteResourceCacheRevision);
@@ -45,13 +42,12 @@ export function BotGroupListRow({ row, online, last = false, onPress }: {
   const status = resolveTeammateStatus({ online, unread, activities: [activity] });
   const members = botGroupMemberLinks(row.item, i18n.language).map((member) =>
     identityFor(member.botId, member.label, row.groupMembers?.find(identity => identity.botId === member.botId)));
-  const time = display.timestamp !== undefined && Number.isFinite(new Date(display.timestamp).getTime())
-    ? formatRemoteSessionSidebarTime(new Date(display.timestamp).toISOString(), now) : '';
+  const timestamp = display.timestamp;
   const isExternal = display.badges?.some((badge) => badge.tone === 'external') === true;
   const offline = online ? '' : t('devices.resources.hostOffline');
   return <CompanionListRow
     testID={`botGroups.item.${row.host.deviceId}.${row.item.ref.id}`}
-    accessibilityLabel={[title, isExternal ? t('groupChat.externalBadge') : '', unread ? t('devices.companions.unread') : '', status !== 'idle' ? t(`devices.companions.avatarStatus.${status}`) : '', offline, summary, time]
+    accessibilityLabel={[title, isExternal ? t('groupChat.externalBadge') : '', unread ? t('devices.companions.unread') : '', status !== 'idle' ? t(`devices.companions.avatarStatus.${status}`) : '', offline, summary]
       .filter(Boolean).join(', ')}
     avatar={<View>
       <View style={offline ? { opacity: OFFLINE_AVATAR_OPACITY } : undefined}>
@@ -61,7 +57,7 @@ export function BotGroupListRow({ row, online, last = false, onPress }: {
     </View>}
     title={title}
     titleBadge={isExternal ? <BotGroupExternalBadge /> : undefined}
-    trailing={{ kind: 'time', text: time }}
+    trailing={{ kind: 'time', timestamp }}
     preview={offline ? `${offline} · ${summary}` : summary}
     previewTone={offline ? 'tertiary' : 'secondary'}
     unread={unread && unreadCount !== undefined}

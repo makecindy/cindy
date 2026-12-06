@@ -95,6 +95,7 @@ export function recordSessionClaudeTurnUsage(
   // (今日 / session / per-message / 按模型) 同源同值。
   // 守卫: index.ts:388 stream_end fallback / codex done 不带 total_cost_usd, typeof 检查会跳过。
   if (event.type === 'done' && event.source === 'claude-code') {
+    let capacityBooking: Promise<void> | undefined;
     const turnContext = deps.turnUsageContextBySession.get(session.id) ?? captureTurnUsageContext(session.id, undefined, 'claude-code', session.model);
     deps.turnUsageContextBySession.delete(session.id);
     const modelPromise =
@@ -295,7 +296,7 @@ export function recordSessionClaudeTurnUsage(
       // 由同一份解析结果驱动。价格表走 main 端内存 + 磁盘缓存, stale 快返并后台刷新。
       const recordedAt = Date.now();
       const deltas = modelUsageDeltas ?? [];
-      void (async () => {
+      capacityBooking = (async () => {
         const {
           sessionProviderForBilling,
           observedClaudeRoute,
@@ -621,5 +622,6 @@ export function recordSessionClaudeTurnUsage(
     // 429 退避 / 未连订阅 no-op 都在 reader 内部; turn 内的实时刷新由 proxy 旁路读
     // unified headers 兜住, 这里只负责把 scoped 分模型窗口等端点独有数据拉新。
     triggerClaudeSubscriptionUsageRefresh(getSessionProvider(session.id) ?? undefined);
+    return capacityBooking;
   }
 }

@@ -3,7 +3,7 @@
  * ---------------------------------------------------------------------------
  * 连接交给伙伴后的路由契约(纯函数 + 注入接口, 不 import 数据库 / Electron)。
  *
- * turnRunner 在「找任务」这一步多做一次归属解析: 连接已交给伙伴 → 主人私聊走
+ * turnRunner 在「找任务」这一步多做一次归属解析: 连接已交给伙伴 → 本人私聊走
  * 伙伴主任务, 群 / 话题 / 获准的陌生人私聊走伙伴的 `channel` 专线; 未交出 → 原逻辑;
  * 伙伴解析失败 → 拒绝并回「伙伴暂时不可用」, 不回落渠道自己的路由。真实实现见 imBotBindingRuntime.ts(由 orchestrator 注入),
  * 单测直接注入替身。
@@ -49,7 +49,7 @@ export function companionConnectionRouteKeyPrefix(channel: string, botContextId:
  * 专线 route key:
  *   群   `im:<channel>:<botContextId>:g:<chatId>`
  *   话题 `im:<channel>:<botContextId>:g:<chatId>:t:<threadId>`
- *   私聊 `im:<channel>:<botContextId>:dm:<userId>`(获准的非主人)
+ *   私聊 `im:<channel>:<botContextId>:dm:<userId>`(获准的非本人)
  */
 export function companionLaneRouteKey(
   channel: string,
@@ -59,4 +59,24 @@ export function companionLaneRouteKey(
   const prefix = companionConnectionRouteKeyPrefix(channel, botContextId);
   if (lane.kind === 'guest-dm') return `${prefix}dm:${lane.userId}`;
   return lane.threadId ? `${prefix}g:${lane.chatId}:t:${lane.threadId}` : `${prefix}g:${lane.chatId}`;
+}
+
+type ParsedLane = { kind: 'guest-dm' | 'group' | 'topic'; chatId: string; threadId: string | null };
+
+/** 拆专线 route key 的尾段(`g:<chatId>[:t:<threadId>]` / `dm:<userId>`); 认不出返回 null。 */
+export function parseLaneRouteKey(prefix: string, routeKey: string | null): ParsedLane | null {
+  if (!routeKey || !routeKey.startsWith(prefix)) return null;
+  const rest = routeKey.slice(prefix.length);
+  if (rest.startsWith('dm:')) {
+    const userId = rest.slice(3);
+    return userId ? { kind: 'guest-dm', chatId: userId, threadId: null } : null;
+  }
+  if (!rest.startsWith('g:')) return null;
+  const group = rest.slice(2);
+  const marker = group.indexOf(':t:');
+  if (marker < 0) return group ? { kind: 'group', chatId: group, threadId: null } : null;
+  const chatId = group.slice(0, marker);
+  const threadId = group.slice(marker + 3);
+  if (!chatId) return null;
+  return threadId ? { kind: 'topic', chatId, threadId } : { kind: 'group', chatId, threadId: null };
 }

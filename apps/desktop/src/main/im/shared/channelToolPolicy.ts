@@ -218,7 +218,7 @@ export function isReadOnlyChannelToolName(toolName: string): boolean {
 /**
  * 飞书群轮次用的更严策略:破坏性 / 不透明写沿用 channelForceConfirmToolCall,
  * 此外凡不是只读叶子的工具(含包装内层)一律强制确认。
- * 读/搜目录自由通过;改文件、跑命令、发本地文件、开浏览器必须主人点卡。
+ * 读/搜目录自由通过;改文件、跑命令、发本地文件、开浏览器必须用户点卡。
  */
 export function channelForceConfirmMutatingToolCall(toolName: string, input: unknown): boolean {
   if (channelForceConfirmToolCall(toolName, input)) return true;
