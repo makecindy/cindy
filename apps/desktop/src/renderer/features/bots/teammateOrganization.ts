@@ -42,6 +42,15 @@ export type TeammateOrganizationAction =
 type OrganizationBuddy = { id: string; deviceId?: string; templateId?: string };
 export const LEGACY_CINDY_ORGANIZATION_KEY = JSON.stringify(['cindy']);
 
+/** A merged row can reuse one member's settings without copying them to its other devices. */
+export function mergedCindyOrganizationKey(state: TeammateOrganization, memberKeys: readonly string[]): string {
+  const hasOrganization = (key: string) => Object.hasOwn(state.membership, key) || Object.hasOwn(state.folderEdits ?? {}, key) ||
+    state.pins.includes(key) || state.legacyUnpinned.includes(key);
+  if (hasOrganization(LEGACY_CINDY_ORGANIZATION_KEY)) return LEGACY_CINDY_ORGANIZATION_KEY;
+  const organized = [...new Set(memberKeys)].filter(hasOrganization);
+  return organized.length === 1 ? organized[0]! : LEGACY_CINDY_ORGANIZATION_KEY;
+}
+
 export function singletonCindyKey(local: readonly OrganizationBuddy[], remote: readonly OrganizationBuddy[]): string | undefined {
   const candidates = new Set([...local, ...remote].filter(isCindyDeviceBot).map(taskBotKey));
   return candidates.size === 1 ? candidates.values().next().value : undefined;

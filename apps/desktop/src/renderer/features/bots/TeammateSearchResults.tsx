@@ -11,14 +11,16 @@ import { useTranslation } from 'react-i18next';
 
 import { BotAvatar } from './BotAvatar';
 import { useBotGroupList } from './botGroupStore';
-import { botDeviceLabel, filterBotRoster, sortBotRoster } from './botRosterDisplay';
+import { botDeviceLabel, filterBotRoster, partitionRemoteBotRoster, sortBotRoster } from './botRosterDisplay';
 import { hasLoadedBotProfiles, useBotProfiles } from './botStore';
+import { legacyCindyDeviceOptions } from './cindyDeviceRoster';
 import { useCompanionCloud } from './companionCloudStore';
 import { cloudRemoteBots, withoutShadowedBots } from './companionCloudPresentation';
 import { useRemoteBots } from './useRemoteBots';
 import { Badge } from '@/components/ui/badge';
 import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { singletonCindyKey, teammateFolderPath } from './teammateOrganization';
+import { mergedCindyOrganizationKey, singletonCindyKey, teammateFolderPath } from './teammateOrganization';
+import { readHiddenRemoteBotKeys } from './teammatesSectionPrefs';
 import { useTeammateOrganization } from './useTeammateOrganization';
 
 export interface TeammateSearchMatch {
@@ -59,8 +61,12 @@ export function useTeammateSearchMatches(
     if (!query || lockedSessionGroupName !== null) return [];
     const includes = (...values: Array<string | null | undefined>) =>
       values.some((value) => Boolean(value) && value!.toLocaleLowerCase().includes(query));
-    const folderPathFor = (bot: { id: string; deviceId?: string; templateId?: string }) =>
-      teammateFolderPath(organization.folders, organization.membership[buddyOrganizationKey(bot)])
+    const visibleRemote = partitionRemoteBotRoster(remoteBots, new Set(readHiddenRemoteBotKeys(dataOwnerId))).visible;
+    const legacyOptions = legacyCindyDeviceOptions(cloud, bots, visibleRemote);
+    const mergedKey = mergedCindyOrganizationKey(organization, legacyOptions.map(option => buddyOrganizationKey(option.bot)));
+    const mergedMembers = new Set(legacyOptions.length > 1 ? legacyOptions.map(option => option.bot) : []);
+    const folderPathFor = (bot: (typeof bots)[number] | (typeof remoteBots)[number]) =>
+      teammateFolderPath(organization.folders, organization.membership[mergedMembers.has(bot) ? mergedKey : buddyOrganizationKey(bot)])
         .map(folder => folder.name).join(' / ');
     const localBots = sortBotRoster(bots.filter(bot => bot.status !== 'archived'));
     const localMatches = new Set(filterBotRoster(localBots, query));
@@ -96,7 +102,7 @@ export function useTeammateSearchMatches(
         avatar: group.members[0] ?? null,
       }));
     return [...local, ...remote, ...groupMatches];
-  }, [bots, remoteBots, groups, rawQuery, lockedSessionGroupName, t, organization, buddyOrganizationKey]);
+  }, [bots, remoteBots, groups, rawQuery, lockedSessionGroupName, t, organization, buddyOrganizationKey, cloud, dataOwnerId]);
 }
 
 /** 与会话结果行同几何(rounded-lg、px-3 py-2.5、20px 标记、13 号标题、类型小标签)。 */

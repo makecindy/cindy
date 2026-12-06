@@ -281,6 +281,31 @@ describe('one Cindy entry across devices', () => {
     }
   });
 
+  it.each([false, true])('preserves individual preferences when legacy Cindys merge and separate (conflict: %s)', async conflict => {
+    const key = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
+    const localKey = '[null,"cindy-default"]';
+    const remoteKey = '["peer","cindy-default"]';
+    const membership = { [localKey]: 'work', ...(conflict ? { [remoteKey]: 'personal' } : {}) };
+    localStorage.setItem(key, JSON.stringify({
+      folders: [{ id: 'work', name: 'Work', parentId: null, collapsed: true },
+        { id: 'personal', name: 'Personal', parentId: null, collapsed: true }],
+      membership, pins: [localKey], legacyUnpinned: [],
+    }));
+    mocks.profiles = [bot({ id: 'cindy-default', name: 'Cindy' })];
+    const view = await renderSidebar();
+    expect(screen.getByRole('region', { name: 'bots.folders.pinned' }).textContent).toContain('Cindy');
+    mocks.remoteBots = [remote('peer', 'Peer')];
+    view.rerender(<TeammatesSection />);
+    const merged = screen.getByTestId('cindy-device-row');
+    expect.soft(Boolean(merged.closest('[aria-label="bots.folders.pinned"]'))).toBe(!conflict);
+    expect.soft(merged.closest('[data-teammate-organization-key]')?.getAttribute('data-teammate-organization-key'))
+      .toBe(conflict ? '["cindy"]' : localKey);
+    mocks.remoteBots = [];
+    view.rerender(<TeammatesSection />);
+    expect(screen.getByRole('region', { name: 'bots.folders.pinned' }).textContent).toContain('Cindy');
+    expect(JSON.parse(localStorage.getItem(key)!).membership).toEqual(membership);
+  });
+
   it.each([false, true])('claims a newly pinned default Cindy only when its device is unambiguous (%s)', async multiple => {
     const key = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
     mocks.profiles = [bot({ id: 'cindy-default', name: 'Cindy' })];

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TeammateSearchResults, useTeammateSearchMatches } from '../TeammateSearchResults';
 import { writeHiddenRemoteBotKeys } from '../teammatesSectionPrefs';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 const mocks = vi.hoisted(() => ({
   profiles: [] as unknown[],
@@ -49,6 +50,30 @@ const names = (query: string) =>
   renderHook(() => useTeammateSearchMatches(query, null)).result.current.map((match) => match.name);
 
 describe('teammates in the sidebar-wide search', () => {
+  it('finds both routes of a merged Cindy by its collapsed folder and displays the full path', () => {
+    const owner = 'cindy-search-owner';
+    const key = 'sidebar.teammateOrganization.v1.owner.' + owner;
+    setDataOwnerGeneration(owner);
+    localStorage.setItem(key, JSON.stringify({
+      folders: [{ id: 'work', name: 'Projects', parentId: null, collapsed: true },
+        { id: 'docs', name: 'Documents', parentId: 'work', collapsed: true }],
+      membership: { '["cindy"]': 'docs' }, pins: [], legacyUnpinned: [],
+    }));
+    mocks.profiles = [bot('cindy-default', 'Cindy')];
+    mocks.remoteBots = [{ id: 'cindy-default', deviceId: 'peer', deviceName: 'Peer', name: 'Cindy' }];
+    try {
+      const view = renderHook(({ query }) => useTeammateSearchMatches(query, null), { initialProps: { query: 'Documents' } });
+      expect.soft(view.result.current.map(match => match.route)).toEqual(['/bots/cindy-default', '/bots/remote/peer/cindy-default']);
+      view.rerender({ query: 'Cindy' });
+      expect(view.result.current.map(match => match.detail)).toEqual([
+        'bots.devicePicker.local · Projects / Documents', 'Peer · Projects / Documents',
+      ]);
+    } finally {
+      localStorage.removeItem(key);
+      setDataOwnerGeneration(null);
+    }
+  });
+
   // #8585, unit: search must share the real roster's same-home shadow recovery
   // route, then return to the local buddy after restoration (previously absent).
   it('finds a same-home shadow once and returns to its local route after recovery', () => {

@@ -57,14 +57,14 @@ import {
 import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
 import { useRemoteBots } from './useRemoteBots';
 import { useCompanionCloud } from './companionCloudStore';
-import { cloudRemoteBots, isCloudCompanionRemote, withoutCloudCompanions, withoutShadowedBots } from './companionCloudPresentation';
+import { cloudRemoteBots, isCloudCompanionRemote, withoutShadowedBots } from './companionCloudPresentation';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { remoteBotKey, isRemoteBotUnread, type RemoteBot } from './remoteBotRoster';
 import { BotConnectionStatus } from './BotConnectionStatus';
 import { CindyDeviceRow } from './CindyDeviceRow';
-import { cindyDeviceKey, cindyDeviceOptions } from './cindyDeviceRoster';
+import { cindyDeviceKey, legacyCindyDeviceOptions } from './cindyDeviceRoster';
 import { BotAvatar } from './BotAvatar';
 import { BotCreateMenu } from './BotCreateMenu';
 import { BotDeleteDialog } from './BotDeleteDialog';
@@ -107,7 +107,7 @@ import {
 } from './teammatesSectionPrefs';
 import { toast } from '@/lib/toast';
 import { TeammateFolderDialog, TeammateFolderList, type TeammateFolderDialogRequest } from './TeammateFolders';
-import { LEGACY_CINDY_ORGANIZATION_KEY, singletonCindyKey, teammateFolderPath, teammatePinnedKeys, type TeammateOrganizationAction } from './teammateOrganization';
+import { mergedCindyOrganizationKey, singletonCindyKey, teammateFolderPath, teammatePinnedKeys, type TeammateOrganizationAction } from './teammateOrganization';
 import { useTeammateOrganization } from './useTeammateOrganization';
 import {
   BotModelSelectionRequiredError,
@@ -445,7 +445,7 @@ export function TeammatesSection() {
     writeHiddenRemoteBotKeys(dataOwnerId, pruned);
   }, [hiddenRemoteState, remoteBots, bots, cloud, dataOwnerId]);
   // A cloud companion is one row wherever it runs; only per-computer Cindys still merge into one entry.
-  const cindyOptions = cindyDeviceOptions(withoutCloudCompanions(bots, cloud), withoutCloudCompanions(visibleRemoteBots, cloud),
+  const cindyOptions = legacyCindyDeviceOptions(cloud, bots, visibleRemoteBots,
     devices ?? [], unreadByBotId, t('bots.devicePicker.local'));
   const statusForBot = (bot: BotProfile | (typeof remoteBots)[number]) => 'deviceId' in bot
     ? remoteTeammateStatus(bot, isRemoteBotUnread(bot), isCloudCompanionRemote(cloud, bot))
@@ -456,8 +456,9 @@ export function TeammatesSection() {
   // Follow the open Cindy chat; otherwise the local-first roster is the default.
   const currentCindy = routeCindy ?? cindyOptions[0];
   const showCindy = hasMultipleCindys && Boolean(currentCindy);
+  const mergedCindyKey = mergedCindyOrganizationKey(organization, cindyOptions.map(option => buddyOrganizationKey(option.bot)));
   const rowOrganizationKey = (bot: (typeof bots)[number] | (typeof remoteBots)[number]) =>
-    showCindy && cindyOptions.some(option => option.bot === bot) ? LEGACY_CINDY_ORGANIZATION_KEY : buddyOrganizationKey(bot);
+    showCindy && cindyOptions.some(option => option.bot === bot) ? mergedCindyKey : buddyOrganizationKey(bot);
   const visibleBots = [
     ...roster.visible.filter(bot => !hasMultipleCindys || !cindyOptions.some(option => option.bot === bot)),
     ...visibleRemoteBots.filter(bot => !hasMultipleCindys || !cindyOptions.some(option => option.bot === bot)),
@@ -548,7 +549,7 @@ export function TeammatesSection() {
 
   const organizationKeys = new Map(visibleChats.map(entry => [entry, entry.kind === 'group'
     ? groupOrganizationKey(entry.group.id)
-    : entry.kind === 'cindy' ? LEGACY_CINDY_ORGANIZATION_KEY : buddyOrganizationKey(entry.bot)]));
+    : entry.kind === 'cindy' ? mergedCindyKey : buddyOrganizationKey(entry.bot)]));
   const organizationKey = (entry: (typeof visibleChats)[number]) => organizationKeys.get(entry)!;
   const legacyPinnedChats = visibleChats.filter(entry => entry.legacyPinnedAt > 0)
     .sort((a, b) => b.legacyPinnedAt - a.legacyPinnedAt || organizationKey(a).localeCompare(organizationKey(b)));
