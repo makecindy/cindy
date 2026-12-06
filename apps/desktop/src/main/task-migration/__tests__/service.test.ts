@@ -639,6 +639,13 @@ describe('resumable cross-computer copy', () => {
     expect(state.snapshot).not.toHaveBeenCalled();
   });
 
+  // #14307: the public copy operation must identify a remote agent without exporting (integration tier).
+  it('explains why a task whose agent runs on another computer cannot be copied', async () => {
+    state.rows.get('A')!.get('fork')!.agentDeviceId = 'C';
+    await expect(start()).rejects.toThrow('MIGRATION_REMOTE_AGENT');
+    expect(state.exported).not.toHaveBeenCalled();
+  });
+
   it('rejects a worker task opened here by another computer’s collaboration lead', async () => {
     state.rows.get('A')!.get('fork')!.orcaRemoteLead = JSON.stringify({
       leadDeviceId: 'C',
