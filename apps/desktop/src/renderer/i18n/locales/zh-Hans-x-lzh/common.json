@@ -11629,6 +11629,7 @@
       "AUTH_SERVICE_UNAVAILABLE": "登录之服暂不可用",
       "AUTH_REQUEST_FAILED": "登录请求未成，请再试",
       "CREDENTIAL_STORE_UNAVAILABLE": "登录保存不可用，请观解决之法",
+      "SUBAGENT_BOUNDARY_BLOCKED": "后台子役之态未明，请观解决之法",
       "BROWSER_OPEN_FAILED": "浏览器无从打开，请再试",
       "BROWSER_OPEN_TIMEOUT": "浏览器未及时启动，请再试",
       "NETWORK_ERROR": "网络连接未成，请检查网络",
@@ -11662,6 +11663,17 @@
       "intro": "登录服务暂限请求次数。此与本机凭证保存之异，乃两事也。",
       "guidance": "请稍待再取验证码。重新启动、重新安装或切换网络，皆不保解除限制。",
       "support": "稍待之后仍无法登录，请将记录私下寄予 feedback@cindy.app，并附操作系统、Cindy 版本、出错时间及下方错误码。请勿公开发布记录。"
+    },
+    "subagentBoundary": {
+      "title": "后台子役状态有异",
+      "subtitle": "恐有子役尚在奔走，或其状籍已损，Cindy 暂止易号。",
+      "intro": "为护汝之卷帙与符信，Cindy 凡登入或略过登入之先，必核本机后台子役悉已止息。",
+      "stepRetry": "少候在役者毕功，或重启 Cindy 再试。",
+      "stepBackup": "若起于骤宕断电之后，可启下方子役目录，先将损毁之子役目录另存迁出，而后复试。",
+      "stepSupport": "若犹见阻，请以日志私寄 feedback@cindy.app，并具系统、Cindy 版本、事发之时与下述误码。",
+      "preserveData": "迁出之前务必另存为备，切勿径删；旧卷仍全于本机。",
+      "openDir": "启子役目录",
+      "openDirFailed": "未能启后台子役目录。"
     },
     "signup": {
       "title": "尚无 Cindy 名籍",

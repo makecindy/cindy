@@ -25,6 +25,7 @@ import { setCurrentAuthDeviceId, useCurrentAuthDeviceId } from '@/lib/authDevice
 import { createLogger } from '@/lib/logger';
 import { getLoginEmailCaptchaGate } from '@/lib/loginCaptchaGate';
 import { toast } from '@/lib/toast';
+import { extractIpcError } from '@/utils/ipcError';
 import {
   createAuthService,
   type AuthService,
@@ -665,10 +666,21 @@ export function AuthProvider({
     } catch (error) {
       // The abandoned provider load can no longer settle preparing. Preserve any
       // usable form or newer operation, otherwise expose the existing retry screen.
+      // A blocked subagent boundary must always surface visibly so "Skip sign-in"
+      // never fails silently with no recovery path.
       if (operation === loginOperationRef.current) {
-        setLoginState((current) => current ?? {
-          step: 'error', code: 'AUTH_REQUEST_FAILED', recoverTo: 'identifier',
-        });
+        const ipcCode = extractIpcError(error)?.code;
+        if (ipcCode === 'SUBAGENT_BOUNDARY_BLOCKED') {
+          setLoginState({
+            step: 'error',
+            code: 'SUBAGENT_BOUNDARY_BLOCKED',
+            recoverTo: 'identifier',
+          });
+        } else {
+          setLoginState((current) => current ?? {
+            step: 'error', code: 'AUTH_REQUEST_FAILED', recoverTo: 'identifier',
+          });
+        }
       }
       throw error;
     }

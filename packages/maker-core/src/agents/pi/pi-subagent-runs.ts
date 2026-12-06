@@ -2197,10 +2197,25 @@ export async function readPiSubagentTranscriptPage(
   };
 }
 
+async function fsyncTempFile(file: string): Promise<void> {
+  const handle = await fs.open(file, 'r+');
+  try {
+    await handle.sync();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'EINVAL' && code !== 'ENOTSUP' && code !== 'ENOSYS' && code !== 'EROFS') throw error;
+  } finally {
+    await handle.close();
+  }
+}
+
 async function writeAtomicJson(file: string, value: unknown): Promise<void> {
   const temp = `${file}.tmp-${process.pid}-${randomUUID()}`;
   await fs.writeFile(temp, `${JSON.stringify(value)}\n`, { mode: 0o600 });
   try {
+    // Flush data blocks before rename so an OS crash/power loss cannot journal
+    // the replaced directory entry while leaving zero-filled extents on disk.
+    await fsyncTempFile(temp);
     // Windows cannot replace a file another process has open: a runner reading
     // permission.json (or an AV scanner) turns this into a transient
     // EPERM/EACCES/EBUSY rather than a durable failure, so retry briefly.
@@ -3285,6 +3300,20 @@ export function requestStopAllPiSubagentRunsSync(
  *
  * Both are optional; omitting them sweeps everything (legacy behaviour).
  */
+export type PiSubagentCorruptStatusReason =
+  | 'all-zero'
+  | 'empty'
+  | 'invalid-json'
+  | 'invalid-schema';
+
+/** Redacted summary emitted when a dead run's corrupt status.json is backed up and recovered. */
+export interface PiSubagentCorruptRunRecovered {
+  runId: string;
+  reason: PiSubagentCorruptStatusReason;
+  sizeBytes: number;
+  backupFileName: string;
+}
+
 export interface PiSubagentSweepScope {
   runtimeOwnerId?: string;
   hostPid?: number;
@@ -3304,18 +3333,36 @@ export interface PiSubagentSweepScope {
    * truth: we did not confirm it stopped.
    */
   killBudgetMs?: number;
+  /** Optional redacted audit callback when a provably dead corrupt status file is backed up and recovered. */
+  onCorruptRunRecovered?: (event: PiSubagentCorruptRunRecovered) => void;
 }
 
 /** Wide enough for a handful of runners at ~0.8s of exit confirmation each. */
 const DEFAULT_KILL_BUDGET_MS = 8_000;
 
+interface CorruptStatusInspection {
+  reason: PiSubagentCorruptStatusReason;
+  sizeBytes: number;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  bytes: Buffer;
+}
+
+interface CorruptRecoveryCandidate {
+  identities: string[];
+  config: ResumeRunnerConfig & Record<string, unknown>;
+  corruption: CorruptStatusInspection;
+}
+
 /**
  * Runs under `root` that this sweep still owns, as one universe.
  *
  * `status` is undefined when status.json is missing, corrupt, oversized or
- * unreadable. Without a matching independent terminal receipt those runs stay
- * in the set deliberately. Every sweep pass derives work from *this* function: when the stop pass and the kill
- * pass disagree about which runs exist, a record we cannot read drops out of the
+ * unreadable. Without a matching independent terminal receipt — or an
+ * OS-confirmed absent-process recovery of a damaged status.json with a valid
+ * config.json — those runs stay in the set deliberately. Every sweep pass
+ * derives work from *this* function: when the stop pass and the kill pass
+ * disagree about which runs exist, a record we cannot read drops out of the
  * escalation and the boundary reports itself clean.
  *
  * Skipping a stale run is not "assumed handled" — it is that there is nothing
@@ -3332,6 +3379,194 @@ interface SweepableRun {
   runId: string;
   status: PiSubagentRunStatus | undefined;
   terminalIdentities?: string[];
+  corruptRecovery?: CorruptRecoveryCandidate;
+}
+
+function sameCorruptSnapshot(
+  left: CorruptStatusInspection,
+  right: CorruptStatusInspection,
+): boolean {
+  return left.sizeBytes === right.sizeBytes
+    && left.mtimeNs === right.mtimeNs
+    && left.ctimeNs === right.ctimeNs
+    && left.bytes.equals(right.bytes);
+}
+
+async function inspectCorruptStatusFile(
+  statusFile: string,
+  runId: string,
+): Promise<CorruptStatusInspection | null> {
+  try {
+    const preflight = await fs.lstat(statusFile, { bigint: true });
+    if (preflight.isSymbolicLink() || !preflight.isFile() || preflight.size > BigInt(MAX_STATUS_BYTES)) {
+      return null;
+    }
+    const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+    const handle = await fs.open(statusFile, openFlags);
+    try {
+      const stat = await handle.stat({ bigint: true });
+      if (!stat.isFile() || stat.size > BigInt(MAX_STATUS_BYTES)) return null;
+      const size = Number(stat.size);
+      const buffer = Buffer.alloc(size);
+      let offset = 0;
+      while (offset < size) {
+        const { bytesRead } = await handle.read(buffer, offset, size - offset, offset);
+        if (bytesRead <= 0) break;
+        offset += bytesRead;
+      }
+      const bytes = buffer.subarray(0, offset);
+      let reason: PiSubagentCorruptStatusReason;
+      if (bytes.byteLength === 0) {
+        reason = 'empty';
+      } else if (bytes.every((byte) => byte === 0)) {
+        reason = 'all-zero';
+      } else {
+        try {
+          const parsed = JSON.parse(bytes.toString('utf8'));
+          if (parseStatus(parsed, runId) !== null) return null;
+          reason = 'invalid-schema';
+        } catch {
+          reason = 'invalid-json';
+        }
+      }
+      return { reason, sizeBytes: bytes.byteLength, mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs, bytes };
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    // Missing, transient share locks (EPERM/EACCES/EBUSY), or I/O errors are
+    // not proven on-disk corruption; fail closed.
+    return null;
+  }
+}
+
+async function inspectCorruptRunWithoutReceipt(
+  root: string,
+  runId: string,
+  scope: PiSubagentSweepScope,
+  startTimeMemo?: ProcessStartTimeMemo,
+): Promise<{ skipForeign: true } | { skipForeign: false; candidate: CorruptRecoveryCandidate } | null> {
+  const runDir = path.join(root, runId);
+  let rawConfig: unknown;
+  try {
+    rawConfig = await readSmallJson(path.join(runDir, 'config.json'));
+  } catch {
+    return null;
+  }
+  if (
+    !isResumeConfig(rawConfig, runId)
+    || rawConfig.parentSessionId !== path.basename(root)
+    || typeof rawConfig.runDir !== 'string'
+    || path.resolve(rawConfig.runDir) !== path.resolve(runDir)
+  ) {
+    return null;
+  }
+  const config = rawConfig as ResumeRunnerConfig & Record<string, unknown>;
+  const configOwnerId = typeof config.runtimeOwnerId === 'string' && config.runtimeOwnerId
+    ? config.runtimeOwnerId
+    : undefined;
+  if (scope.runtimeOwnerId !== undefined && configOwnerId !== undefined && configOwnerId !== scope.runtimeOwnerId) {
+    return { skipForeign: true };
+  }
+  if (scope.hostPid !== undefined && configOwnerId !== undefined) {
+    const owner = piSubagentOwnerIdentity(configOwnerId);
+    if (owner && owner.pid !== scope.hostPid && await isOwnerInstanceAliveAsync(owner, startTimeMemo)) {
+      return { skipForeign: true };
+    }
+  }
+  const corruption = await inspectCorruptStatusFile(path.join(runDir, 'status.json'), runId);
+  if (!corruption) return null;
+  if (Number.isSafeInteger(config.parentPid) && (config.parentPid as number) > 0) {
+    const parentIdentity: PiSubagentOwnerIdentity = {
+      pid: config.parentPid as number,
+      ...(Number.isSafeInteger(config.parentStartTimeSec) && (config.parentStartTimeSec as number) > 0
+        ? { startTimeSec: config.parentStartTimeSec as number }
+        : {}),
+    };
+    if (await isOwnerInstanceAliveAsync(parentIdentity, startTimeMemo)) return null;
+  }
+  return {
+    skipForeign: false,
+    candidate: {
+      identities: [runId, ...config.tasks.map((task) => task.sessionId)],
+      config,
+      corruption,
+    },
+  };
+}
+
+async function quarantineAndRecoverCorruptStatus(
+  root: string,
+  runId: string,
+  candidate: CorruptRecoveryCandidate,
+  scope: PiSubagentSweepScope,
+): Promise<boolean> {
+  const runDir = path.join(root, runId);
+  const statusFile = path.join(runDir, 'status.json');
+  try {
+    const current = await inspectCorruptStatusFile(statusFile, runId);
+    if (!current || !sameCorruptSnapshot(candidate.corruption, current)) return false;
+    const now = Date.now();
+    const backupFileName = `status.json.corrupt-${now}-${randomUUID().slice(0, 8)}`;
+    const backupFile = path.join(runDir, backupFileName);
+    await fs.rename(statusFile, backupFile);
+    let fallbackStartedAt = now;
+    if (finiteNonNegative(candidate.config.startedAt)) {
+      fallbackStartedAt = Math.floor(candidate.config.startedAt);
+    } else {
+      try {
+        fallbackStartedAt = Math.floor((await fs.stat(runDir)).mtimeMs);
+      } catch {
+        // best effort
+      }
+    }
+    const recoveryError =
+      'PI Subagent status file was damaged after an unexpected interruption and backed up because no matching runner or child process was running.';
+    const recoveredStatus: PiSubagentRunStatus = {
+      version: 1,
+      runId,
+      taskId: candidate.config.taskId,
+      parentSessionId: candidate.config.parentSessionId,
+      ...(typeof candidate.config.runtimeOwnerId === 'string' && candidate.config.runtimeOwnerId
+        ? { runtimeOwnerId: candidate.config.runtimeOwnerId }
+        : {}),
+      runnerInstanceId: `corrupt-status-recovered-${runId}`,
+      state: 'failed',
+      ...(typeof candidate.config.title === 'string' ? { title: candidate.config.title } : {}),
+      ...(typeof candidate.config.description === 'string' ? { description: candidate.config.description } : {}),
+      startedAt: fallbackStartedAt,
+      updatedAt: now,
+      endedAt: now,
+      tasks: candidate.config.tasks.map((task) => ({
+        childId: task.childId,
+        sessionId: task.sessionId,
+        agent: task.agent,
+        ...(typeof task.title === 'string' ? { title: task.title } : {}),
+        status: 'failed',
+        error: recoveryError,
+        endedAt: now,
+      })),
+    };
+    try {
+      await writeAtomicJson(statusFile, recoveredStatus);
+    } catch {
+      await fs.rename(backupFile, statusFile).catch(() => undefined);
+      return false;
+    }
+    try {
+      scope.onCorruptRunRecovered?.({
+        runId,
+        reason: candidate.corruption.reason,
+        sizeBytes: candidate.corruption.sizeBytes,
+        backupFileName,
+      });
+    } catch {
+      // Never let a logging callback undo a completed recovery.
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function collectSweepableRunsUnderRoot(
@@ -3361,6 +3596,16 @@ async function collectSweepableRunsUnderRoot(
     }
     if (scope.hostPid !== undefined && !isSweepableByHost(status, scope.hostPid, startTimeMemo)) continue;
     const terminalIdentities = !status ? await terminalResultProcessIdentities(root, runId) : null;
+    if (!status && !terminalIdentities) {
+      const inspected = await inspectCorruptRunWithoutReceipt(root, runId, scope, startTimeMemo);
+      if (inspected?.skipForeign) continue;
+      sweepable.push({
+        runId,
+        status,
+        ...(inspected ? { corruptRecovery: inspected.candidate } : {}),
+      });
+      continue;
+    }
     sweepable.push({ runId, status, ...(terminalIdentities ? { terminalIdentities } : {}) });
   }
   return sweepable;
@@ -3376,28 +3621,51 @@ async function sweepableRunsUnderRoots(
   for (const root of roots) {
     byRoot.set(root, await collectSweepableRunsUnderRoot(root, scope, startTimeMemo));
   }
-  if (![...byRoot.values()].some(runs => runs.some(run => run.terminalIdentities))) return byRoot;
-  // Read every root's receipts BEFORE the inventory: an earlier cached query
-  // could miss a later launch. One query per pass also keeps historical roots
-  // from each consuming another slice of the shared recovery deadline.
+  const hasRecoveryCandidates = [...byRoot.values()].some((runs) =>
+    runs.some((run) => run.terminalIdentities || run.corruptRecovery),
+  );
+  if (!hasRecoveryCandidates) return byRoot;
+  // Read every root's receipts and corrupt candidates BEFORE the inventory:
+  // an earlier cached query could miss a later launch. One query per pass also
+  // keeps historical roots from each consuming another slice of the shared
+  // recovery deadline.
   const processes = await readRecoveryProcessInventory(recoveryDeadline);
   if (!processes) return byRoot;
   const missing: string[] = [];
   for (const runs of byRoot.values()) {
-    for (const { terminalIdentities } of runs) {
-      if (!terminalIdentities) continue;
-      if (processes.some((command) => terminalIdentities.some((id) => command.includes(id)))) continue;
-      missing.push(...terminalIdentities);
+    for (const run of runs) {
+      const identities = run.terminalIdentities ?? run.corruptRecovery?.identities;
+      if (!identities) continue;
+      if (processes.some((command) => identities.some((id) => command.includes(id)))) continue;
+      missing.push(...identities);
     }
   }
   const procfs = process.platform === 'linux' && missing.length > 0
     ? await linuxProcfsLiveIdentities(missing, recoveryDeadline)
     : 'unavailable';
   if (procfs === 'unknown') return byRoot;
+  const isAnyIdentityLive = (identities: readonly string[]): boolean =>
+    processes.some((command) => identities.some((id) => command.includes(id)))
+    || (procfs !== 'unavailable' && identities.some((id) => procfs.has(id)));
   for (const [root, runs] of byRoot) {
-    byRoot.set(root, runs.filter(({ terminalIdentities }) => !terminalIdentities
-      || processes.some((command) => terminalIdentities.some((id) => command.includes(id)))
-      || (procfs !== 'unavailable' && terminalIdentities.some((id) => procfs.has(id)))));
+    const remaining: SweepableRun[] = [];
+    for (const run of runs) {
+      if (run.terminalIdentities) {
+        if (isAnyIdentityLive(run.terminalIdentities)) remaining.push(run);
+        continue;
+      }
+      if (run.corruptRecovery) {
+        if (isAnyIdentityLive(run.corruptRecovery.identities)) {
+          remaining.push(run);
+          continue;
+        }
+        const recovered = await quarantineAndRecoverCorruptStatus(root, run.runId, run.corruptRecovery, scope);
+        if (!recovered) remaining.push(run);
+        continue;
+      }
+      remaining.push(run);
+    }
+    byRoot.set(root, remaining);
   }
   return byRoot;
 }

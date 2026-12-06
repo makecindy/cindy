@@ -11629,6 +11629,7 @@
       "AUTH_SERVICE_UNAVAILABLE": "登录服务暂不可用",
       "AUTH_REQUEST_FAILED": "登录请求失败，请重试",
       "CREDENTIAL_STORE_UNAVAILABLE": "登录存储不可用，请查看解决方法",
+      "SUBAGENT_BOUNDARY_BLOCKED": "无法确认后台子任务状态，请查看解决方法",
       "BROWSER_OPEN_FAILED": "无法打开浏览器，请重试",
       "BROWSER_OPEN_TIMEOUT": "浏览器未及时启动，请重试",
       "NETWORK_ERROR": "网络连接失败，请检查网络",
@@ -11662,6 +11663,17 @@
       "intro": "登录服务暂时限制了请求次数。这与本机凭证存储异常是不同的问题。",
       "guidance": "请等待后再获取验证码。重启、重装或切换网络不保证解除限流。",
       "support": "等待后仍无法登录，请将日志私下发给 feedback@cindy.app，并提供操作系统、Cindy 版本、出错时间和下方错误码。请勿公开发布日志。"
+    },
+    "subagentBoundary": {
+      "title": "后台子任务状态异常",
+      "subtitle": "有后台子任务可能仍在运行，或其状态文件已损坏，Cindy 已暂停切换账号。",
+      "intro": "为保护你的数据与凭证安全，Cindy 在登录或跳过登录前会确认本机后台子任务均已停止。",
+      "stepRetry": "稍等正在运行的后台子任务结束，或重启 Cindy 后重试。",
+      "stepBackup": "若发生在电脑死机或断电重启后，请点击下方打开后台子任务目录，将损坏的子任务目录先备份移出后再重试。",
+      "stepSupport": "若仍无法登录，请将日志私下发给 feedback@cindy.app，并提供操作系统、Cindy 版本、出错时间和下方错误码。",
+      "preserveData": "移出前请先做好备份，不要直接删除目录；你的历史任务数据仍保留在本机。",
+      "openDir": "打开子任务目录",
+      "openDirFailed": "无法打开后台子任务目录。"
     },
     "signup": {
       "title": "还没有 Cindy 账号",

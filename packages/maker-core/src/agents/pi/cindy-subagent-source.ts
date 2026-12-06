@@ -123,7 +123,7 @@ const CINDY_SUBAGENT_EXTENSION_BODY = String.raw`/**
 import { spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, copyFileSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 const TOOL_NAME = 'cindy_subagent';
 const MARKER = '__cindySubagent';
@@ -580,7 +580,25 @@ function sleepSync(ms) {
 
 function writePrivateJson(file, value) {
   const tmp = file + '.tmp-' + process.pid + '-' + randomUUID();
-  writeFileSync(tmp, JSON.stringify(value) + '\n', { mode: 0o600 });
+  let fd = null;
+  try {
+    fd = openSync(tmp, 'w', 0o600);
+    writeFileSync(fd, JSON.stringify(value) + '\n', 'utf8');
+    try {
+      fsyncSync(fd);
+    } catch (syncErr) {
+      const code = syncErr && syncErr.code;
+      if (code !== 'EINVAL' && code !== 'ENOTSUP' && code !== 'ENOSYS' && code !== 'EROFS') throw syncErr;
+    }
+    closeSync(fd);
+    fd = null;
+  } catch (err) {
+    if (fd !== null) {
+      try { closeSync(fd); } catch (closeErr) { /* best effort */ }
+    }
+    try { rmSync(tmp, { force: true }); } catch (cleanupError) { /* best effort */ }
+    throw err;
+  }
   // Replacing status.json races the Host reading it; on Windows that surfaces as
   // a transient EPERM / EACCES / EBUSY sharing violation rather than a lost
   // write, so retry briefly before giving the failure to the caller.
