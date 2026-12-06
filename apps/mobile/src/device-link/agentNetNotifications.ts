@@ -153,12 +153,14 @@ export function updateMobileAgentNetNotificationTrust(
     assertCurrent(value);
     await persist(value);
     assertCurrent(value);
-    if (isPushRegistrationInFlight() || registeringFor === value || shouldDeferAutomaticPushRegistration()) return;
+    if (shouldDeferAutomaticPushRegistration()) return;
     if (hasMobileAgentNetPushReconciler()) {
-      if (directoryRefresh && !hasConfirmedPushRegistration()) requestMobileAgentNetPushRecovery();
+      if (directoryRefresh && (isPushRegistrationInFlight() || !hasConfirmedPushRegistration())) {
+        requestMobileAgentNetPushRecovery();
+      }
       return;
     }
-    if (value.registered) return;
+    if (isPushRegistrationInFlight() || registeringFor === value || value.registered) return;
     registeringFor = value;
     try {
       if ((await Notifications.getPermissionsAsync()).status !== 'granted') return;

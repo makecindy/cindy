@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
   tokenRead: undefined as { token: string } | undefined,
   readRotationEnabled: undefined as (() => Promise<boolean>) | undefined,
   failAfterNativeRead: false,
+  finishNativeRead: undefined as Promise<void> | undefined,
   confirmed: false,
   nativeToken: 'initial-token',
   unregisterAttempts: 0,
@@ -68,6 +69,9 @@ vi.mock('@/notifications/pushNotifications', () => ({
       state.tokenRead = { token: token.data };
       state.listener?.(token);
       state.tokenRead = undefined;
+      const finishRead = state.finishNativeRead;
+      state.finishNativeRead = undefined;
+      if (finishRead) await finishRead;
       if (state.failAfterNativeRead) throw new Error('temporarily offline');
     }
     state.confirmed = true;
@@ -82,6 +86,7 @@ afterEach(async () => {
   roots.length = 0; state.uploads = []; state.reads = 0; state.failNextSync = false; state.enabled = true; state.confirmed = false;
   state.nativeToken = 'initial-token'; state.unregisterAttempts = 0; state.pendingUnregister = false;
   state.tokenRead = undefined; state.readRotationEnabled = undefined; state.failAfterNativeRead = false;
+  state.finishNativeRead = undefined;
   vi.unstubAllGlobals();
 });
 
@@ -261,7 +266,7 @@ it('ignores early native token callbacks until the Agent-Net push scope is ready
   }
 });
 
-it('recovers push registration on a later directory refresh without replaying a burst', async () => {
+it.each(['fails', 'succeeds'] as const)('coalesces directory refreshes while the first registration %s', async outcome => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const { installMobileAgentNetPush, requestMobileAgentNetPushRecovery } = await import('@/device-link/agentNetPushRegistry');
   installMobileAgentNetPush({ selected: () => true, mutate: async () => {}, clear: () => {},
@@ -269,7 +274,10 @@ it('recovers push registration on a later directory refresh without replaying a 
   const root = createRoot(document.createElement('div'));
   roots.push(root);
   try {
-    state.failAfterNativeRead = true;
+    let settleRegistration!: () => void;
+    state.finishNativeRead = new Promise<void>((resolve, reject) => {
+      settleRegistration = outcome === 'fails' ? () => reject(new Error('temporarily offline')) : resolve;
+    });
     await act(async () => {
       root.render(createElement(PushNotificationsBridge));
     });
@@ -280,13 +288,14 @@ it('recovers push registration on a later directory refresh without replaying a 
       requestMobileAgentNetPushRecovery();
       requestMobileAgentNetPushRecovery();
     });
-    expect(state.reads).toBe(2);
-    state.failAfterNativeRead = false;
-    await act(async () => { requestMobileAgentNetPushRecovery(); });
-    expect(state.reads).toBe(3);
+    expect(state.reads).toBe(1);
+    expect(state.uploads).toEqual([]);
+    await act(async () => { settleRegistration(); });
+    const expectedReads = outcome === 'fails' ? 2 : 1;
+    expect(state.reads).toBe(expectedReads);
     expect(state.uploads).toEqual(['initial-token']);
     await act(async () => { requestMobileAgentNetPushRecovery(); });
-    expect(state.reads).toBe(3);
+    expect(state.reads).toBe(expectedReads);
   } finally {
     installMobileAgentNetPush({ selected: () => false, mutate: async () => {}, clear: () => {},
       scope: () => null, refreshPreferences: async () => {} });
