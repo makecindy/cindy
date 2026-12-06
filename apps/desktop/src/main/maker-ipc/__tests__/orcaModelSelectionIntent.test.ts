@@ -278,7 +278,9 @@ describe('complete selection commit boundaries', () => {
     let liveProfile: ScheduledModelSelection = {
       agentKind: 'pi', model: 'scheduled-model', providerId: 'scheduled-provider', effort: null, fastMode: false,
     };
-    const updateScheduledPreference = vi.fn(async () => { baseline = null; return true; });
+    const updateScheduledPreference = vi.fn()
+      .mockRejectedValueOnce(new Error('baseline cleanup failed'))
+      .mockImplementation(async () => { baseline = null; return true; });
     const onAgentRouteSelectionLanded = compile(agentRouteSelectionLandedAdapter, {
       updateScheduledPreference, markImSessionManualRouteOverride: vi.fn(),
     }) as (id: string) => Promise<void>;
@@ -303,11 +305,14 @@ describe('complete selection commit boundaries', () => {
       contextOverflowRolloverHolder: null,
     });
     const directSend = compile(directSendEntry, { pendingAgentSwitchApplyHolder: adapter });
+    await expect(directSend(sessionId)).rejects.toThrow('baseline cleanup failed');
+    expect(pending.get(sessionId)).toEqual(intent); // failed cleanup keeps the Agent route retryable
+    expect(baseline).not.toBeNull();
     const lease = await directSend(sessionId);
     try {
       expect(restoreBaseline).not.toHaveBeenCalled();
       expect(pending.get(sessionId)).toBeUndefined();
-      expect(selectSameAgentModel).toHaveBeenCalledOnce();
+      expect(selectSameAgentModel).toHaveBeenCalledTimes(2);
       expect(liveProfile).toMatchObject({ agentKind: 'pi', model: 'agent-model', providerId: 'agent-provider' });
       expect(updateScheduledPreference).toHaveBeenCalledWith(sessionId, null);
       expect(baseline).toBeNull(); // Successful Agent selection retires the stale scheduled restore record.
