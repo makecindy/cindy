@@ -11704,7 +11704,7 @@ app.on('ready', async () => {
   // Same boundary: only this process's runner continues interruptions, so only it may present
   // them as "waiting to continue" instead of red.
   setHostAutoContinuePendingRegistry(hostClientMode ? null : startupAutoContinuePending);
-  setProjectIconCacheResolver(projectIconCache);
+  setProjectIconCacheResolver(hostClientMode ? null : projectIconCache);
   registerLocalDbIpc({
     isSessionTurnPendingCompletion,
     readHistoryLiveMessages: getSessionThinkingSnapshots,

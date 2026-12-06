@@ -148,6 +148,57 @@ it('uses persistent Main cachedIconImage and cachedAutoIcon without 60-second re
   }
 });
 
+it.each([null, 'pc-remote'])('preserves Host-delegated project icon reads for device %s', async (deviceId) => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  __resetProjectIconCacheForTests();
+  const projectKey = 'local:/repo';
+  const manualImage = 'data:image/png;base64,YQ==';
+  const autoImage = 'data:image/png;base64,Yg==';
+  const automatic = { image: autoImage, source: 'local', kind: 'local', candidate: false };
+  const iconImage = vi.fn(async () => manualImage);
+  const autoIcon = vi.fn(async () => automatic);
+  const cachedIconImage = vi.fn();
+  const cachedAutoIcon = vi.fn();
+  const invoke = vi.fn(async (_device: string, channel: string) =>
+    channel === 'sidebar-settings:get-project-icon-image' ? manualImage : automatic,
+  );
+  Object.assign(window, {
+    electronAPI: {
+      hostClientMode: true,
+      deviceLink: { invoke },
+      localDb: { projectAliases: { iconImage, autoIcon, cachedIconImage, cachedAutoIcon } },
+    },
+  });
+  const element = document.createElement('div');
+  const root = createRoot(element);
+  const props = { projectKey, projectName: 'Repo', deviceId };
+  try {
+    await act(async () => root.render(
+      <>
+        <ProjectIcon {...props} value={`cindy-media://blobs/${'a'.repeat(64)}.png`} />
+        <ProjectIcon {...props} value={null} />
+      </>,
+    ));
+    expect(cachedIconImage).not.toHaveBeenCalled();
+    expect(cachedAutoIcon).not.toHaveBeenCalled();
+    if (deviceId) {
+      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(invoke).toHaveBeenCalledWith(deviceId, 'sidebar-settings:get-project-icon-image', [{ projectKey }], { background: true });
+      expect(invoke).toHaveBeenCalledWith(deviceId, 'sidebar-settings:get-project-auto-icon', [{ projectKey }], { background: true });
+      expect(iconImage).not.toHaveBeenCalled();
+      expect(autoIcon).not.toHaveBeenCalled();
+    } else {
+      expect(invoke).not.toHaveBeenCalled();
+      expect(iconImage).toHaveBeenCalledExactlyOnceWith({ projectKey });
+      expect(autoIcon).toHaveBeenCalledExactlyOnceWith({ projectKey });
+    }
+    expect(Array.from(element.querySelectorAll('img'), (image) => image.getAttribute('src'))).toEqual([manualImage, autoImage]);
+  } finally {
+    await act(async () => root.unmount());
+    __resetProjectIconCacheForTests();
+  }
+});
+
 it('shows a stale disk icon while one shared refresh publishes the new image', async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   __resetProjectIconCacheForTests();

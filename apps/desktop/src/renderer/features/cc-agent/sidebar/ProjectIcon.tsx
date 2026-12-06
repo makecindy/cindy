@@ -21,6 +21,12 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { projectSymbolIcon } from './projectSymbolIcons';
 import type { CachedAutomaticProjectIcon } from '../../../../shared/deviceLinkIpc';
+
+function cachedProjectIconApi() {
+  const api = window.electronAPI;
+  return api?.hostClientMode ? undefined : api?.localDb?.projectAliases;
+}
+
 export function ProjectIcon({
   value,
   projectKey,
@@ -57,7 +63,7 @@ export function ProjectIcon({
     if (!isProjectImage(value)) return;
     let active = true;
     const owner = getDataOwnerGeneration();
-    const cachedImageApi = window.electronAPI?.localDb?.projectAliases?.cachedIconImage;
+    const cachedImageApi = cachedProjectIconApi()?.cachedIconImage;
     const read = sharedIconRequest(
       imageIdentity,
       () =>
@@ -257,7 +263,7 @@ export function useAutomaticProjectIcon(
   useEffect(() => {
     if (!enabled) return;
     let live = true;
-    const cachedAutoApi = window.electronAPI?.localDb?.projectAliases?.cachedAutoIcon;
+    const cachedAutoApi = cachedProjectIconApi()?.cachedAutoIcon;
     const request = { deviceId: deviceId ?? null, projectKey };
     const item = sharedIconRequest(
       identity,
