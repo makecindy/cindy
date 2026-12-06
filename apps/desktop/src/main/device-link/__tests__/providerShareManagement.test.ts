@@ -205,10 +205,11 @@ import {
 import { markAppContentWindow } from '../../windowFocusClassifier';
 import { runDeviceLinkInvokeContext } from '../invoke-context';
 import { startProviderShareHost } from '../providerShareHost';
-import { startProviderShareGuest } from '../providerShareGuest';
+import { notifyReceivedShareCatalogChanged, startProviderShareGuest } from '../providerShareGuest';
 import { setBroadcastTapListener } from '../broadcast-tap';
 import { broadcast } from '../windowBroadcast';
 import { CONTROLLED_MODEL_CATALOG_CHANGED } from '../../../shared/controlledModelCatalog';
+import { DEVICE_LINK_PUSH } from '../../../shared/deviceLinkIpc';
 import { PROVIDER_SHARE_IPC } from '../../../shared/providerShare';
 import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer';
 import { throwIpcError } from '../../utils/ipcValidate';
@@ -1962,9 +1963,15 @@ it('resets standby catalog backoff only when standbyOnline turns true or catalog
     expect(standbyCatalogBackoff.remaining(keyA)).toBe(0);
     expect(standbyCatalogBackoff.remaining(keyB)).toBeGreaterThan(0);
 
-    // Explicit catalogChanged clears share-b immediately.
+    // Explicit catalogChanged notifies the shared catalog-changed entry point BEFORE emitting REMOTE_PUSH.
+    const order: string[] = [];
+    vi.mocked(notifyReceivedShareCatalogChanged).mockImplementationOnce(() => { order.push('notify'); });
+    broadcast.mockImplementation((channel: string) => {
+      if (channel === DEVICE_LINK_PUSH.REMOTE_PUSH) order.push('remote-push');
+    });
     guestEvents.catalogChanged!('share:share-b');
-    expect(standbyCatalogBackoff.remaining(keyB)).toBe(0);
+    expect(notifyReceivedShareCatalogChanged).toHaveBeenCalledWith('share:share-b');
+    expect(order).toEqual(['notify', 'remote-push']);
   } finally {
     stopProviderShareRuntime();
   }

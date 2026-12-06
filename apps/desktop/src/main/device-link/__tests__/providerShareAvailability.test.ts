@@ -1473,6 +1473,47 @@ describe('standby client production entry points (all identities/providers are l
       f.crossRegionRequest.mockResolvedValueOnce(catalogPayload);
       expect((await readShareAvailabilityCatalog('xregion-share')).providers[0].id).toBe('group');
       expect(f.crossRegionRequest).toHaveBeenCalledTimes(1);
+
+      // 5) Cross-region 409 CONFLICT (PRECONDITION_FAILED with preserved statusCode 409 from peerRequest)
+      // enters 1m backoff, short-circuits inside window, and forwards expectedErrors=[{ status: 409 }] on next probe.
+      f.crossRegionRequest.mockReset();
+      const mappedCrossRegion409 = () => Object.assign(new Error('[PRECONDITION_FAILED] Provider share request rejected'), {
+        code: 'PRECONDITION_FAILED',
+        statusCode: 409,
+      });
+      f.crossRegionRequest.mockRejectedValueOnce(mappedCrossRegion409());
+      await expect(readShareAvailabilityCatalog('xregion-share')).rejects.toMatchObject({ statusCode: 409 });
+      expect(f.crossRegionRequest).toHaveBeenCalledTimes(1);
+      await expect(readShareAvailabilityCatalog('xregion-share')).rejects.toMatchObject({ statusCode: 409, code: 'CONFLICT' });
+      expect(f.crossRegionRequest).toHaveBeenCalledTimes(1);
+      advance(60_000);
+      f.crossRegionRequest.mockRejectedValueOnce(mappedCrossRegion409());
+      await expect(readShareAvailabilityCatalog('xregion-share')).rejects.toMatchObject({ statusCode: 409 });
+      expect(f.crossRegionRequest).toHaveBeenCalledTimes(2);
+      expect(f.crossRegionRequest.mock.calls[1]?.[4]).toEqual([{ status: 409 }]);
+
+      // 6) In-flight pre-reset catalog read is fenced: after resetStandbyCatalogBackoff, a new caller does NOT reuse
+      // the stale in-flight promise, and a late pre-reset 404 does NOT reinstall backoff.
+      resetAllStandbySyncBackoff();
+      f.legacyAllowed = true;
+      f.netFetch.mockClear();
+      const staleAttempt = Promise.withResolvers<Response>();
+      f.netFetch.mockImplementationOnce(() => staleAttempt.promise);
+      const staleRead = readShareAvailabilityCatalog('share').catch((error: unknown) => error);
+      expect(catalogCalls()).toBe(1);
+
+      resetStandbyCatalogBackoff({ shareId: 'share' });
+      f.netFetch.mockResolvedValueOnce(Response.json(catalogPayload));
+      expect((await readShareAvailabilityCatalog('share')).providers[0].id).toBe('group');
+      expect(catalogCalls()).toBe(2);
+
+      staleAttempt.resolve(Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 }));
+      expect(await staleRead).toMatchObject({ statusCode: 404 });
+
+      // Stale 404 settled after reset must NOT have reinstalled backoff.
+      f.netFetch.mockResolvedValueOnce(Response.json(catalogPayload));
+      expect((await readShareAvailabilityCatalog('share')).providers[0].id).toBe('group');
+      expect(catalogCalls()).toBe(3);
     } finally {
       vi.useRealTimers();
     }

@@ -651,10 +651,8 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
   }, { readWatchedShares: readInvoke ? (hostDeviceId) => readProviderManagementShares(readInvoke, hostDeviceId) : undefined });
   startProviderShareGuest({
     catalogChanged(deviceId) {
-      const shareId = parseProviderShareAgentDeviceId(deviceId);
-      if (shareId) resetStandbyCatalogBackoff({ shareId });
-      emit(DEVICE_LINK_PUSH.REMOTE_PUSH, { deviceId, channel: 'maker:provider:changed', payload: {} });
       notifyReceivedShareCatalogChanged(deviceId);
+      emit(DEVICE_LINK_PUSH.REMOTE_PUSH, { deviceId, channel: 'maker:provider:changed', payload: {} });
       notifyControlledModelCatalogChanged();
     },
     changed(received, changed) {

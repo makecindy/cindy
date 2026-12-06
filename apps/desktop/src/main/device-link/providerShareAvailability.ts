@@ -10,6 +10,7 @@ import {
   markStandbyDisabledConverged,
   setStandbyPublishedPolicy,
   standbyCatalogBackoff,
+  standbyCatalogBackoffGeneration,
   standbyPrepareBackoff,
   standbyPublishBackoff,
   type StandbySyncFailureKind,
@@ -262,23 +263,26 @@ export async function readShareAvailabilityCatalog(
   if (isAgentNetProviderShare(shareId) || (!isCrossRegionShare(shareId) && !isLegacyProviderShareAvailabilityAllowed())) {
     throw new ServerApiError('NOT_FOUND', 404, 'Standby catalog unavailable');
   }
-  const key = JSON.stringify([scopeKey, owner, endpoint, shareId, epoch]);
-  if (standbyCatalogBackoff.remaining(key) > 0) {
-    throw catalogBackoffError(standbyCatalogBackoff.kind(key) ?? 'not_found');
+  const backoffKey = JSON.stringify([scopeKey, owner, endpoint, shareId, epoch]);
+  if (standbyCatalogBackoff.remaining(backoffKey) > 0) {
+    throw catalogBackoffError(standbyCatalogBackoff.kind(backoffKey) ?? 'not_found');
   }
+  const resetGeneration = standbyCatalogBackoffGeneration(shareId);
   const runRead = async (preSend?: () => void): Promise<AvailabilityCatalog> => {
-    const priorKind = standbyCatalogBackoff.kind(key);
+    const priorKind = standbyCatalogBackoff.kind(backoffKey);
     const expectedErrors = priorKind ? expectedErrorsForStandbyProbe(priorKind) : undefined;
     try {
       const result = await readCatalog(shareId, preSend, expectedErrors);
       verify();
-      standbyCatalogBackoff.success(key);
+      if (standbyCatalogBackoffGeneration(shareId) === resetGeneration) {
+        standbyCatalogBackoff.success(backoffKey);
+      }
       return result;
     } catch (error) {
       verify();
       const kind = classifyStandbySyncFailure(error);
-      if (kind) {
-        const state = standbyCatalogBackoff.fail(key, kind);
+      if (kind && standbyCatalogBackoffGeneration(shareId) === resetGeneration) {
+        const state = standbyCatalogBackoff.fail(backoffKey, kind);
         const details = { action: 'catalog', kind: state.kind, failures: state.failures, backoffMs: state.delayMs, error: String(error) };
         if (state.firstFailure) log.warn('shared standby catalog unavailable', details);
         else log.debug('shared standby catalog still unavailable', details);
@@ -289,12 +293,13 @@ export async function readShareAvailabilityCatalog(
   if (options?.preSend) {
     return runRead(verify);
   }
-  let pending = catalogReads.get(key);
+  const readKey = JSON.stringify([scopeKey, owner, endpoint, shareId, epoch, resetGeneration]);
+  let pending = catalogReads.get(readKey);
   if (!pending) {
     pending = runRead().finally(() => {
-      if (catalogReads.get(key) === pending) catalogReads.delete(key);
+      if (catalogReads.get(readKey) === pending) catalogReads.delete(readKey);
     });
-    catalogReads.set(key, pending);
+    catalogReads.set(readKey, pending);
   }
   try {
     const result = await pending;
