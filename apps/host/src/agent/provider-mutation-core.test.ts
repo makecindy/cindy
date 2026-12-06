@@ -38,8 +38,8 @@ test('the provider mutation core loads in plain Node without Electron or the bui
   assert.equal(core.status, 0, core.stderr);
 
   const handlers = load(t, '../../desktop/src/main/maker-ipc/providerHandlers.ts');
-  assert.notEqual(handlers.status, 0);
-  assert.match(handlers.stderr, /ELECTRON_IMPORT: .*providerHandlers\.ts -> /);
+  assert.equal(handlers.status, 1, handlers.stderr);
+  assert.match(handlers.stderr, /^Error: ELECTRON_IMPORT: .*apps\/desktop\/src\/main\/.+ -> electron$/m);
 
   const endpoints = load(t, '../../desktop/src/shared/endpoints.ts');
   assert.notEqual(endpoints.status, 0);
