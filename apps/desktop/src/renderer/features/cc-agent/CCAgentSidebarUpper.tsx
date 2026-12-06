@@ -178,7 +178,7 @@ import { useHiddenProjects, type UseHiddenProjectsReturn } from './hooks/useHidd
 import {
   deviceLinkProjectKey,
   buildPersistentLocalProjects,
-  filterPersistentLocalProjectsByLastActivity,
+  persistentProjectsForSidebar,
   normalizeProjectKey,
   normalizeWorkingDir,
   projectIdentityKey,
@@ -1796,8 +1796,9 @@ function ExpandedView({
 
   const activityFilteredPersistentLocalProjects = useMemo(
     () =>
-      filterPersistentLocalProjectsByLastActivity(
-        filter.creators === 'all' ? visiblePersistentLocalProjects : [],
+      persistentProjectsForSidebar(
+        visiblePersistentLocalProjects,
+        filter.creators,
         cutoffForLastActivity(filter.lastActivity),
       ),
     [filter.lastActivity, filter.creators, visiblePersistentLocalProjects],

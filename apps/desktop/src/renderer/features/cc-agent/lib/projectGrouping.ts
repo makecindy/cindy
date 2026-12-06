@@ -45,6 +45,7 @@ import { resolveProjectAliasForSessions, type ProjectAliasesByDevice } from '@ci
 import { isOrcaLeadSession, isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { normalizeWorkingDirForGrouping } from '../../../../shared/workingDir';
 import { sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths';
+import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import {
   deviceLinkProjectKey,
   normalizeProjectKey,
@@ -219,6 +220,20 @@ export function filterPersistentLocalProjectsByLastActivity(
   // With an activity filter, only matching tasks may introduce a project group.
   // A recently registered directory alone is not evidence of task activity.
   return [];
+}
+
+/**
+ * Registered projects the sidebar groups. The teammate filter («伙伴») only decides teammate
+ * folders: once it narrows, a teammate folder shows up only through its visible tasks, and
+ * ordinary projects stay as without the filter.
+ */
+export function persistentProjectsForSidebar(
+  projects: readonly PersistentLocalProject[],
+  creators: 'all' | 'none' | readonly string[],
+  cutoffMs: number | null,
+): readonly PersistentLocalProject[] {
+  const scoped = creators === 'all' ? projects : projects.filter((project) => !isTeammateProjectPath(project.workingDir));
+  return filterPersistentLocalProjectsByLastActivity(scoped, cutoffMs);
 }
 
 /**
