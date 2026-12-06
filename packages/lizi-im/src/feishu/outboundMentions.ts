@@ -237,11 +237,20 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
       spans.push({ start: at, end: last });
     }
     groupMembers?.set(skipMailboxPadding(first), last);
+    return last;
   }
 
-  // A single forward cursor handles quoted local parts, with or without comments.
+  // Once a mailbox is recognized, its comments cannot open quotes in the next address.
   let open = -1;
   for (let i = 0; i < text.length; i++) {
+    const atom = wordStarts.get(i);
+    if (atom !== undefined && text[atom] !== '"') {
+      const end = recordLocal(atom, i, false);
+      if (end !== undefined && open < 0) {
+        i = end - 1;
+        continue;
+      }
+    }
     if (text.startsWith('\r\n', i) && (text[i + 2] === ' ' || text[i + 2] === '\t')) i++;
     else if (text[i] === '\r' || text[i] === '\n') {
       open = -1;
@@ -250,13 +259,13 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
       if (open < 0) open = i;
       else {
         wordStarts.set(i + 1, open);
-        recordLocal(open, i + 1, true);
-        open = -1;
+        const end = recordLocal(open, i + 1, true);
+        // A quote immediately after a leading comment can start the local
+        // part even if the comment itself contained an unmatched quote.
+        open = open >= (before.get(i) ?? Infinity) ? i : -1;
+        if (end !== undefined && open < 0) i = end - 1;
       }
     }
-  }
-  for (const [end, start] of wordStarts) {
-    if (text[start] !== '"') recordLocal(start, end, false);
   }
   if (groupMembers) {
     for (const colon of text.matchAll(/:/g)) {

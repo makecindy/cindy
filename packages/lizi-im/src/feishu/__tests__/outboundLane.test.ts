@@ -466,13 +466,17 @@ describe('feishu outbound lane routing', () => {
       + ' / a(note,@Alex). b@example.test / "a,@Alex"\t.\r\n b . c@example.test'
       + ' / a@host .example.test(note,@Alex) / b@host.\r\n example\t. test(cc,@Alex)';
     const quoted = ' / "a,@Alex" @example.test / "b,@Alex"\t@\r\n example.test / "c,@Alex"\r\n\t@host.test';
+    const quotedList = ' / a(note,"x)@example.test, "a,@Alex"@example.test'
+      + ' / b(outer (inner "x))@example.test, ("c),@Alex"@mailguard.test) / "d(,@Alex)"@example.test'
+      + ' / "q"@example.test(note,"x), "b,@Alex"@example.test'
+      + ' / (note,"x) "a,@Alex"@example.test / (note,"x) "@Alex"@mailguard.test';
     const angle = ' / Alex (note,@Alex) <team@example.test> (via (ops,@Alex)) / (from @Alex)\r\n\t< "a b"@example.test >';
     const display = ' / Alex (note,@Alex) Smith <team@example.test> / (ops,@Alex) A. "Sales Team"\r\n\tSmith <sales@example.test>';
     const groups = ' / Team (note,@Alex): team@example.test; / List (cc,@Alex): "Sales" <sales@example.test>, other@example.test; (end,@Alex)';
     const international = ' / Alex (note,@Alex) 李 <team@example.test> / (cc,@Alex) Jose\u0301 李𠮷: ops@example.test;'
       + ' / 李(note,@Alex)@example.test / Cafe\u0301(note,@Alex).𠮷@例子.test'
       + ' / a@भारत.example.test(note,@Alex) / b@host.cafe\u0301(note,@Alex)';
-    const protectedMail = mail + spaced + dotted + quoted + angle + display + groups + international + ' / "a,\r\n @Alex\r\n\t@Alex"@example.test';
+    const protectedMail = mail + spaced + dotted + quoted + quotedList + angle + display + groups + international + ' / "a,\r\n @Alex\r\n\t@Alex"@example.test';
     const prose = ' / "ping @Alex" @Alex / "ping @Alex"\r\n@example.test / a(note,@Alex)..b@example.test / @Alex / "open\r\n(ping @Alex)"@example.test / "open\n (ping @Alex)"@example.test';
     const incomplete = ' / a@\u0301example.test(note,@Alex) / 李(note,@Alex) 继续，@Alex / (ping @Alex) 李 <team> / Task (ping @Alex): say hi; / (ping @Alex) <team> / (ping @Alex) <team@example.test'
       + ' / a(note,@Alex).\r\nb@example.test / a(note,@Alex). . b@example.test';
