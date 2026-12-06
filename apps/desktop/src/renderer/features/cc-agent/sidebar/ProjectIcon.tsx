@@ -51,17 +51,30 @@ export function ProjectIcon({
     if (!isProjectImage(value)) return;
     let active = true;
     const owner = getDataOwnerGeneration();
-    const read = sharedIconRequest(imageIdentity, () =>
-      Promise.resolve(
-        deviceId
-          ? window.electronAPI.deviceLink.invoke(
-              deviceId,
-              PROJECT_ICON_IMAGE_CHANNEL,
-              [{ projectKey }],
-              { background: true },
-            )
-          : window.electronAPI.localDb.projectAliases.iconImage({ projectKey }),
-      ).then((data) => (typeof data === 'string' ? data : null)),
+    const cachedImageApi = window.electronAPI?.localDb?.projectAliases?.cachedIconImage;
+    const read = sharedIconRequest(
+      imageIdentity,
+      () =>
+        Promise.resolve(
+          typeof cachedImageApi === 'function'
+            ? cachedImageApi({
+                deviceId: deviceId ?? null,
+                projectKey,
+                icon: value,
+                fetch: true,
+              })
+            : deviceId
+              ? window.electronAPI.deviceLink.invoke(
+                  deviceId,
+                  PROJECT_ICON_IMAGE_CHANNEL,
+                  [{ projectKey }],
+                  { background: true },
+                )
+              : window.electronAPI.localDb.projectAliases.iconImage({ projectKey }),
+        ).then((data) => (typeof data === 'string' ? data : null)),
+      typeof cachedImageApi === 'function'
+        ? { successTtlMs: Infinity, failureTtlMs: FAILURE_TTL_MS }
+        : undefined,
     );
     void read.promise
       .then((data) => {
@@ -173,13 +186,43 @@ export function ProjectIcon({
 }
 
 // Shared by list and settings previews: one host request per account/device/project.
+// Persistent disk cache (Main `projectIconCache`) handles cross-restart reuse; in-memory
+// TTLs match Main/Host so scrolling, remounts and popovers do not re-hit IPC or Device-Link.
+const FAILURE_TTL_MS = 60_000;
+const AUTO_ICON_HIT_TTL_MS = 24 * 60 * 60_000;
+const AUTO_ICON_MISS_TTL_MS = 60 * 60_000;
+
 type IconValue = AutomaticProjectIcon | string | null;
 interface IconEntry {
   until: number;
   value?: IconValue;
   promise: Promise<IconValue>;
 }
+interface IconCachePolicy {
+  successTtlMs: number;
+  emptyTtlMs?: number;
+  failureTtlMs: number;
+}
 const iconCache = new Map<string, IconEntry>();
+
+function parseCachedAutoIcon(value: unknown): AutomaticProjectIcon | null {
+  const draft = parseAutomaticProjectIcon(value);
+  if (draft) return draft;
+  if (!value || typeof value !== 'object') return null;
+  const v = value as AutomaticProjectIcon;
+  return (v.image === null || isProjectImage(v.image) || isProjectImageDraft(v.image)) &&
+    typeof v.source === 'string' &&
+    v.source.length <= 2048 &&
+    ['local', 'website', 'github', 'none'].includes(v.kind) &&
+    typeof v.candidate === 'boolean'
+    ? v
+    : null;
+}
+
+export function __resetProjectIconCacheForTests(): void {
+  iconCache.clear();
+}
+
 export function useAutomaticProjectIcon(
   projectKey: string,
   deviceId: string | null | undefined,
@@ -195,17 +238,29 @@ export function useAutomaticProjectIcon(
   useEffect(() => {
     if (!enabled) return;
     let live = true;
-    const item = sharedIconRequest(identity, () =>
-      Promise.resolve(
-        deviceId
-          ? window.electronAPI.deviceLink.invoke(
-              deviceId,
-              PROJECT_AUTO_ICON_CHANNEL,
-              [{ projectKey }],
-              { background: true },
-            )
-          : window.electronAPI.localDb.projectAliases.autoIcon({ projectKey }),
-      ).then(parseAutomaticProjectIcon),
+    const cachedAutoApi = window.electronAPI?.localDb?.projectAliases?.cachedAutoIcon;
+    const item = sharedIconRequest(
+      identity,
+      () =>
+        Promise.resolve(
+          typeof cachedAutoApi === 'function'
+            ? cachedAutoApi({ deviceId: deviceId ?? null, projectKey, fetch: true })
+            : deviceId
+              ? window.electronAPI.deviceLink.invoke(
+                  deviceId,
+                  PROJECT_AUTO_ICON_CHANNEL,
+                  [{ projectKey }],
+                  { background: true },
+                )
+              : window.electronAPI.localDb.projectAliases.autoIcon({ projectKey }),
+        ).then(typeof cachedAutoApi === 'function' ? parseCachedAutoIcon : parseAutomaticProjectIcon),
+      typeof cachedAutoApi === 'function'
+        ? {
+            successTtlMs: AUTO_ICON_HIT_TTL_MS,
+            emptyTtlMs: AUTO_ICON_MISS_TTL_MS,
+            failureTtlMs: FAILURE_TTL_MS,
+          }
+        : undefined,
     );
     void item.promise.then((result) => {
       if (live && isDataOwnerGenerationCurrent(owner))
@@ -223,6 +278,7 @@ export function useAutomaticProjectIcon(
 function sharedIconRequest(
   identity: string,
   read: () => Promise<AutomaticProjectIcon | string | null>,
+  policy?: IconCachePolicy,
 ) {
   let item = iconCache.get(identity);
   if (!item || item.until < Date.now()) {
@@ -231,19 +287,45 @@ function sharedIconRequest(
       const oldest = iconCache.keys().next();
       if (!oldest.done) iconCache.delete(oldest.value);
     }
+    let failed = false;
     const entry: IconEntry = {
       until: Infinity,
       value: previous,
-      promise: Promise.resolve().then(read).then(value => {
-        entry.value = value;
-        return value;
-      }).catch((error: unknown) => {
-        entry.value = isTransientRemoteError(error) || isDeviceUnresponsiveRemoteError(error)
-          ? previous : null;
-        return entry.value ?? null;
-      }).finally(() => {
-        entry.until = Date.now() + 60_000;
-      }),
+      promise: Promise.resolve()
+        .then(read)
+        .then((value) => {
+          entry.value = value;
+          return value;
+        })
+        .catch((error: unknown) => {
+          failed = true;
+          entry.value =
+            isTransientRemoteError(error) || isDeviceUnresponsiveRemoteError(error)
+              ? previous
+              : null;
+          return entry.value ?? null;
+        })
+        .finally(() => {
+          if (!policy) {
+            entry.until = Date.now() + FAILURE_TTL_MS;
+            return;
+          }
+          if (failed) {
+            entry.until = Date.now() + policy.failureTtlMs;
+            return;
+          }
+          const value = entry.value;
+          const hasImage =
+            typeof value === 'string' ? value.length > 0 : Boolean(value && value.image);
+          if (hasImage) {
+            entry.until =
+              policy.successTtlMs === Infinity ? Infinity : Date.now() + policy.successTtlMs;
+          } else if (value && typeof value === 'object' && policy.emptyTtlMs !== undefined) {
+            entry.until = Date.now() + policy.emptyTtlMs;
+          } else {
+            entry.until = Date.now() + policy.failureTtlMs;
+          }
+        }),
     };
     iconCache.set(identity, entry);
     return entry;

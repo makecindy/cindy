@@ -1,36 +1,78 @@
 // @vitest-environment jsdom
 /**
- * Unit: production ProjectIcon automatic icon cache TTL & auth-owner eviction.
- * Gap: 60s TTL caused repeated 200KB base64 PNG fetches across remounts; owner switches
- * must clear cached icons immediately. Fake timers + injected DeviceLink invoke.
+ * Unit: production ProjectIcon persistent disk + memory caching, SWR refresh,
+ * immutable manual blob reuse across restarts, and auth-owner eviction.
  */
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { PROJECT_AUTO_ICON_CHANNEL, type AutomaticProjectIcon } from '@cindy/maker-shared/project-alias-sync';
-import { clearProjectIconCache, useAutomaticProjectIcon } from '@/session/ProjectIcon';
+import {
+  PROJECT_AUTO_ICON_CHANNEL,
+  PROJECT_ICON_IMAGE_CHANNEL,
+  type AutomaticProjectIcon,
+} from '@cindy/maker-shared/project-alias-sync';
+import {
+  clearProjectIconCache,
+  ProjectIcon,
+  useAutomaticProjectIcon,
+} from '@/session/ProjectIcon';
+import {
+  createProjectIconDiskCache,
+  MOBILE_PROJECT_ICON_AUTO_HIT_TTL_MS,
+  type ProjectIconDiskCacheIO,
+} from '@/session/projectIconDiskCache';
+import { setProjectIconDiskCacheFactoryForTests } from '@/session/projectIconDiskCacheExpo';
 
 const invokeMock = vi.hoisted(() => vi.fn());
 vi.mock('@/device-link/DeviceLinkContext', () => ({
   useDeviceLink: () => ({ invoke: invokeMock }),
 }));
-vi.mock('react-native', () => ({ Image: 'img', View: 'div', Text: 'span' }));
-vi.mock('lucide-react-native', () => ({ Folder: 'span' }));
-vi.mock('@/components/AppText', () => ({ Text: 'span' }));
+vi.mock('react-native', () => ({
+  Image: ({ source }: { source: { uri: string } }) => createElement('img', { src: source.uri }),
+  View: ({ children }: { children?: unknown }) => createElement('div', null, children as any),
+  Text: ({ children }: { children?: unknown }) => createElement('span', null, children as any),
+}));
+vi.mock('lucide-react-native', () => ({ Folder: () => null }));
+vi.mock('@/components/AppText', () => ({ Text: ({ children }: { children?: unknown }) => createElement('span', null, children as any) }));
 vi.mock('@/theme', () => ({
-  useTheme: () => ({ colors: {}, mode: 'light' }),
+  useTheme: () => ({ colors: { textPrimary: '#111111' }, mode: 'light' }),
   typeScale: {},
   lineHeight: {},
   radius: {},
   fontWeight: {},
   iconStroke: {},
 }));
-vi.mock('@/session/projectSymbolIcons', () => ({ projectSymbolIcon: () => 'span' }));
+vi.mock('@/session/projectSymbolIcons', () => ({ projectSymbolIcon: () => () => null }));
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-describe('useAutomaticProjectIcon caching', () => {
+function createDiskFactory() {
+  const byOwner = new Map<string, { files: Map<string, string>; indexText: string | null }>();
+  const ioFor = (ownerKey: string): ProjectIconDiskCacheIO => {
+    let bucket = byOwner.get(ownerKey);
+    if (!bucket) {
+      bucket = { files: new Map(), indexText: null };
+      byOwner.set(ownerKey, bucket);
+    }
+    return {
+      ensureDir: () => undefined,
+      readIndexText: async () => bucket!.indexText,
+      writeIndexText: (text) => { bucket!.indexText = text; },
+      fileExists: (name) => bucket!.files.has(name),
+      fileUri: (name) => `file:///cache/${ownerKey}/${name}`,
+      deleteFile: (name) => { bucket!.files.delete(name); },
+      writeFileBase64: (name, base64) => {
+        bucket!.files.set(name, base64);
+        return Math.floor((base64.length * 3) / 4);
+      },
+      listFiles: () => [...bucket!.files.keys()],
+    };
+  };
+  return (ownerKey: string) => createProjectIconDiskCache(ioFor(ownerKey));
+}
+
+describe('ProjectIcon persistent disk & memory caching', () => {
   let roots: Root[] = [];
 
   beforeEach(() => {
@@ -38,6 +80,7 @@ describe('useAutomaticProjectIcon caching', () => {
     vi.setSystemTime(new Date('2026-12-06T00:00:00.000Z'));
     invokeMock.mockReset();
     clearProjectIconCache();
+    setProjectIconDiskCacheFactoryForTests(createDiskFactory());
     setMobileAuthOwner('account-a', 'global');
   });
 
@@ -47,6 +90,7 @@ describe('useAutomaticProjectIcon caching', () => {
     });
     roots = [];
     clearProjectIconCache();
+    setProjectIconDiskCacheFactoryForTests(null);
     setMobileAuthOwner(null);
     vi.useRealTimers();
   });
@@ -66,7 +110,7 @@ describe('useAutomaticProjectIcon caching', () => {
     };
   }
 
-  it('retains a resolved automatic project icon for 15 minutes across remounts and clears on owner change', async () => {
+  it('persists resolved automatic icons to disk across restarts for 24h, uses SWR after expiry, and isolates accounts', async () => {
     const icon: AutomaticProjectIcon = {
       image: 'data:image/png;base64,AAAA',
       source: 'local',
@@ -79,29 +123,80 @@ describe('useAutomaticProjectIcon caching', () => {
     await first.render();
     expect(invokeMock).toHaveBeenCalledTimes(1);
     expect(invokeMock).toHaveBeenCalledWith('mac-1', PROJECT_AUTO_ICON_CHANNEL, [{ projectKey: 'local:/repo/cindy' }]);
-    expect(first.latest()?.result).toEqual(icon);
+    const savedFileUri = first.latest()?.result?.image;
+    expect(savedFileUri).toMatch(/^file:\/\/\/cache\/\["global","account-a"\]\/a-[0-9a-f]{32}\.png$/);
     await first.unmount();
 
-    // After 5 minutes (> old 60s TTL, < new 15m TTL): remount reuses cached icon with zero RPCs.
-    vi.advanceTimersByTime(5 * 60_000);
+    // Simulate full app restart (wipe memory cache) 6 hours later: hits disk with ZERO RPCs.
+    vi.advanceTimersByTime(6 * 60 * 60_000);
+    clearProjectIconCache();
     const second = mountHook();
     await second.render();
     expect(invokeMock).toHaveBeenCalledTimes(1);
-    expect(second.latest()?.result).toEqual(icon);
+    expect(second.latest()?.result?.image).toBe(savedFileUri);
     await second.unmount();
 
-    // After 15 minutes: TTL expires and re-fetches once.
-    vi.advanceTimersByTime(10 * 60_000 + 1);
+    // After 24 hours: SWR returns cached local icon and triggers one background refresh.
+    vi.advanceTimersByTime(MOBILE_PROJECT_ICON_AUTO_HIT_TTL_MS);
+    clearProjectIconCache();
+    invokeMock.mockResolvedValueOnce({
+      image: 'data:image/png;base64,BBBB',
+      source: 'website',
+      kind: 'website',
+      candidate: false,
+    });
     const third = mountHook();
     await third.render();
     expect(invokeMock).toHaveBeenCalledTimes(2);
+    expect(third.latest()?.result?.source).toBe('website');
     await third.unmount();
 
-    // Switching auth owner evicts the cache immediately.
+    // Switching auth owner uses an isolated disk namespace and never reads account-a's cached icon.
     setMobileAuthOwner('account-b', 'global');
     const fourth = mountHook();
     await fourth.render();
     expect(invokeMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('persists manual blob project icons permanently across restarts with zero TTL re-fetches', async () => {
+    const blobIcon = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+    invokeMock.mockResolvedValue('data:image/png;base64,iVBORw0KGgo=');
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    roots.push(root);
+
+    await act(async () => {
+      root.render(
+        createElement(ProjectIcon, {
+          value: blobIcon,
+          projectKey: 'local:/repo/manual',
+          projectName: 'Manual',
+          deviceId: 'mac-1',
+        }),
+      );
+    });
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+    expect(invokeMock).toHaveBeenCalledWith('mac-1', PROJECT_ICON_IMAGE_CHANNEL, [{ projectKey: 'local:/repo/manual' }]);
+    const firstSrc = host.querySelector('img')?.getAttribute('src');
+    expect(firstSrc).toMatch(/^file:\/\/\/cache\/\["global","account-a"\]\/m-[0-9a-f]{32}\.png$/);
+
+    // Unmount, wipe memory (restart), advance 10 days: disk hit renders immediately with zero RPCs.
+    await act(async () => root.render(null));
+    clearProjectIconCache();
+    vi.advanceTimersByTime(10 * 24 * 60 * 60_000);
+
+    await act(async () => {
+      root.render(
+        createElement(ProjectIcon, {
+          value: blobIcon,
+          projectKey: 'local:/repo/manual',
+          projectName: 'Manual',
+          deviceId: 'mac-1',
+        }),
+      );
+    });
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('img')?.getAttribute('src')).toBe(firstSrc);
   });
 
   it.each(['rejected', 'missing'] as const)('retries %s automatic project icons after 60 seconds', async (outcome) => {
@@ -122,6 +217,6 @@ describe('useAutomaticProjectIcon caching', () => {
     const second = mountHook('local:/repo/fail');
     await second.render();
     expect(invokeMock).toHaveBeenCalledTimes(2);
-    expect(second.latest()?.result?.image).toBe('data:image/png;base64,BBBB');
+    expect(second.latest()?.result?.image).toMatch(/^file:\/\/\/cache\/\["global","account-a"\]\/a-[0-9a-f]{32}\.png$/);
   });
 });

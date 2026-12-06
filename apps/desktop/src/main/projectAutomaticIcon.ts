@@ -324,3 +324,32 @@ export async function resolveAutomaticProjectIcon(input: unknown, preSend?: () =
   pending.set(id, promise);
   return promise;
 }
+
+/**
+ * Fast local cache peek for Desktop renderer: returns the persisted cindy-media://
+ * icon entry when still within the host's freshness window (24h hit / 1h miss),
+ * avoiding SQLite lookup and base64 encoding.
+ */
+export function readCachedLocalAutomaticProjectIcon(
+  projectKey: string,
+): { icon: string | null; source: string; kind: AutomaticProjectIcon['kind']; candidate: boolean; fresh: boolean } | null {
+  const parsedKey =
+    typeof projectKey === 'string' && projectKey.length <= 4096
+      ? normalizeProjectKey(projectKey)
+      : null;
+  if (!parsedKey || (!parsedKey.startsWith('local:') && !parsedKey.startsWith('remote:'))) return null;
+  const owner = getActiveDataOwnerPushStamp();
+  if (!owner.dataOwnerId || isAppSessionBoundaryPending()) return null;
+  const key = projectKeyComparisonKey(parsedKey, process.platform) ?? parsedKey;
+  cache.invalidateIfChanged();
+  const entry = cache.read().entries[key];
+  if (!entry) return null;
+  const ttl = entry.icon ? 86400000 : 3600000;
+  return {
+    icon: entry.icon,
+    source: entry.source,
+    kind: entry.kind,
+    candidate: entry.candidate,
+    fresh: Date.now() - entry.checkedAt < ttl,
+  };
+}

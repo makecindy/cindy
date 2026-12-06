@@ -33,7 +33,242 @@ import {
   fontWeight,
   iconStroke,
 } from "@/theme";
+import {
+  MOBILE_PROJECT_ICON_AUTO_EMPTY_TTL_MS,
+  MOBILE_PROJECT_ICON_AUTO_HIT_TTL_MS,
+} from "./projectIconDiskCache";
+import {
+  evictMobileProjectIconDiskCacheForDevice,
+  openMobileProjectIconDiskCache,
+  registerProjectIconDeviceEvictor,
+} from "./projectIconDiskCacheExpo";
 import { projectSymbolIcon } from "./projectSymbolIcons";
+
+const PROJECT_IMAGE_SHA_RE = /^cindy-media:\/\/blobs\/([a-f0-9]{64})\.png$/;
+const ICON_CACHE_FAILURE_TTL_MS = 60_000;
+const ICON_CACHE_MAX_ENTRIES = 256;
+
+interface ManualMemoryEntry {
+  deviceId: string;
+  until: number;
+  uri: string | null;
+  promise?: Promise<string | null>;
+}
+
+interface AutoMemoryEntry {
+  deviceId: string;
+  until: number;
+  value?: AutomaticProjectIcon | null;
+  promise?: Promise<AutomaticProjectIcon | null>;
+}
+
+// Shared by list and settings previews: one host request per account/device/project.
+// Manual uploaded images (content-addressed by SHA-256) persist to disk with no TTL expiry;
+// automatic discovered icons persist to disk for 24 hours and revalidate via SWR while
+// keeping the cached local file visible if the computer is offline.
+const manualCache = new Map<string, ManualMemoryEntry>();
+const autoCache = new Map<string, AutoMemoryEntry>();
+const deviceEvictGenerations = new Map<string, number>();
+
+function trimMap<K, V>(map: Map<K, V>): void {
+  while (map.size >= ICON_CACHE_MAX_ENTRIES) {
+    const oldest = map.keys().next();
+    if (oldest.done) break;
+    map.delete(oldest.value);
+  }
+}
+
+subscribeMobileAuthOwner(() => {
+  clearProjectIconCache();
+});
+
+export function clearProjectIconCache(): void {
+  manualCache.clear();
+  autoCache.clear();
+  deviceEvictGenerations.clear();
+}
+
+function clearProjectIconMemoryForDevice(deviceId: string): void {
+  deviceEvictGenerations.set(deviceId, (deviceEvictGenerations.get(deviceId) ?? 0) + 1);
+  for (const [key, entry] of manualCache.entries()) {
+    if (entry.deviceId === deviceId) manualCache.delete(key);
+  }
+  for (const [key, entry] of autoCache.entries()) {
+    if (entry.deviceId === deviceId) autoCache.delete(key);
+  }
+}
+
+registerProjectIconDeviceEvictor(clearProjectIconMemoryForDevice);
+
+export function evictProjectIconsForDevice(deviceId: string): void {
+  const trimmed = deviceId.trim();
+  if (!trimmed) return;
+  clearProjectIconMemoryForDevice(trimmed);
+  void evictMobileProjectIconDiskCacheForDevice(trimmed);
+}
+
+function extractProjectImageSha(value: string | null): string | null {
+  if (!isProjectImage(value)) return null;
+  return PROJECT_IMAGE_SHA_RE.exec(value)?.[1] ?? null;
+}
+
+function resolveManualIcon(
+  identity: string,
+  owner: ReturnType<typeof getMobileAuthOwner>,
+  deviceId: string,
+  blobSha256: string,
+  readRemote: () => Promise<string | null>,
+): Promise<string | null> {
+  const now = Date.now();
+  const existing = manualCache.get(identity);
+  if (existing) {
+    if (existing.promise) return existing.promise;
+    if (existing.uri !== null || existing.until > now) {
+      return Promise.resolve(existing.uri);
+    }
+  }
+  if (!existing) trimMap(manualCache);
+  const deviceGen = deviceEvictGenerations.get(deviceId) ?? 0;
+  const isStillValid = () =>
+    isMobileAuthOwnerCurrent(owner) &&
+    (deviceEvictGenerations.get(deviceId) ?? 0) === deviceGen;
+
+  const entry: ManualMemoryEntry = {
+    deviceId,
+    until: now + ICON_CACHE_FAILURE_TTL_MS,
+    uri: existing?.uri ?? null,
+  };
+  const task = (async (): Promise<string | null> => {
+    const disk = await openMobileProjectIconDiskCache(owner).catch(() => null);
+    if (!isStillValid()) return null;
+    if (disk) {
+      const hit = await disk.lookupManual(deviceId, blobSha256).catch(() => null);
+      if (!isStillValid()) return null;
+      if (hit) {
+        entry.uri = hit;
+        entry.until = Infinity;
+        return hit;
+      }
+    }
+    const raw = await readRemote().catch(() => null);
+    if (!isStillValid()) return null;
+    if (typeof raw === "string" && raw.length > 0) {
+      const persisted = disk
+        ? await disk.storeManual(deviceId, blobSha256, raw).catch(() => null)
+        : null;
+      if (!isStillValid()) return null;
+      const finalUri = persisted ?? raw;
+      entry.uri = finalUri;
+      entry.until = Infinity;
+      return finalUri;
+    }
+    entry.until = Date.now() + ICON_CACHE_FAILURE_TTL_MS;
+    return null;
+  })().finally(() => {
+    if (manualCache.get(identity) === entry) {
+      entry.promise = undefined;
+    }
+  });
+  entry.promise = task;
+  manualCache.set(identity, entry);
+  return task;
+}
+
+function resolveAutoIcon(
+  identity: string,
+  owner: ReturnType<typeof getMobileAuthOwner>,
+  deviceId: string,
+  projectKey: string,
+  readRemote: () => Promise<AutomaticProjectIcon | null>,
+  onBackgroundUpdate?: (next: AutomaticProjectIcon) => void,
+): Promise<AutomaticProjectIcon | null> {
+  const now = Date.now();
+  const existing = autoCache.get(identity);
+  if (existing) {
+    if (existing.promise) return existing.promise;
+    if (existing.until > now && existing.value !== undefined) {
+      return Promise.resolve(existing.value);
+    }
+  }
+  if (!existing) trimMap(autoCache);
+  const deviceGen = deviceEvictGenerations.get(deviceId) ?? 0;
+  const isStillValid = () =>
+    isMobileAuthOwnerCurrent(owner) &&
+    (deviceEvictGenerations.get(deviceId) ?? 0) === deviceGen;
+
+  const previous = existing?.value;
+  const entry: AutoMemoryEntry = {
+    deviceId,
+    until: now + ICON_CACHE_FAILURE_TTL_MS,
+    value: previous,
+  };
+
+  const fetchAndStore = async (
+    disk: Awaited<ReturnType<typeof openMobileProjectIconDiskCache>>,
+    fallback: AutomaticProjectIcon | null | undefined,
+  ): Promise<AutomaticProjectIcon | null> => {
+    const remote = await readRemote().catch(() => null);
+    if (!isStillValid()) return null;
+    if (remote) {
+      const persisted = disk
+        ? await disk.storeAuto(deviceId, projectKey, remote).catch(() => remote)
+        : remote;
+      if (!isStillValid()) return null;
+      entry.value = persisted;
+      entry.until =
+        Date.now() +
+        (persisted.image
+          ? MOBILE_PROJECT_ICON_AUTO_HIT_TTL_MS
+          : MOBILE_PROJECT_ICON_AUTO_EMPTY_TTL_MS);
+      return persisted;
+    }
+    entry.value = fallback ?? null;
+    entry.until = Date.now() + ICON_CACHE_FAILURE_TTL_MS;
+    return entry.value;
+  };
+
+  const task = (async (): Promise<AutomaticProjectIcon | null> => {
+    const disk = await openMobileProjectIconDiskCache(owner).catch(() => null);
+    if (!isStillValid()) return null;
+    if (disk && previous === undefined) {
+      const hit = await disk.lookupAuto(deviceId, projectKey).catch(() => null);
+      if (!isStillValid()) return null;
+      if (hit) {
+        entry.value = hit.result;
+        if (hit.fresh) {
+          entry.until =
+            Date.now() +
+            (hit.result.image
+              ? MOBILE_PROJECT_ICON_AUTO_HIT_TTL_MS
+              : MOBILE_PROJECT_ICON_AUTO_EMPTY_TTL_MS);
+          return hit.result;
+        }
+        // Stale disk hit: return cached icon immediately and refresh quietly in background.
+        const refreshTask = fetchAndStore(disk, hit.result)
+          .then((updated) => {
+            if (updated && isStillValid()) onBackgroundUpdate?.(updated);
+            return updated;
+          })
+          .finally(() => {
+            if (autoCache.get(identity) === entry && entry.promise === refreshTask) {
+              entry.promise = undefined;
+            }
+          });
+        entry.promise = refreshTask;
+        return hit.result;
+      }
+    }
+    return fetchAndStore(disk, previous);
+  })().finally(() => {
+    if (autoCache.get(identity) === entry && entry.promise === task) {
+      entry.promise = undefined;
+    }
+  });
+  entry.promise = task;
+  autoCache.set(identity, entry);
+  return task;
+}
+
 export function ProjectIcon({
   value,
   projectKey,
@@ -56,8 +291,10 @@ export function ProjectIcon({
     deviceId,
     value === null && automaticEnabled && !!projectKey,
   );
+  const owner = getMobileAuthOwner();
+  const blobSha = extractProjectImageSha(value);
   const imageIdentity = JSON.stringify([
-    getMobileAuthOwner(),
+    owner,
     deviceId ?? null,
     projectKey,
     value,
@@ -65,30 +302,40 @@ export function ProjectIcon({
   const [loaded, setLoaded] = useState<{
     identity: string;
     data: string;
-  } | null>(null);
+  } | null>(() => {
+    const cached = blobSha ? manualCache.get(imageIdentity)?.uri : null;
+    return cached ? { identity: imageIdentity, data: cached } : null;
+  });
   useEffect(() => {
-    if (!isProjectImage(value) || !deviceId) return;
+    if (!blobSha || !deviceId) return;
     let active = true;
-    const owner = getMobileAuthOwner();
-    void sharedIconRequest(imageIdentity, () =>
-      invoke(deviceId, PROJECT_ICON_IMAGE_CHANNEL, [{ projectKey }]).then(
-        (data) => (typeof data === "string" ? data : null),
-      ),
+    const capturedOwner = getMobileAuthOwner();
+    void resolveManualIcon(
+      imageIdentity,
+      capturedOwner,
+      deviceId,
+      blobSha,
+      () =>
+        invoke(deviceId, PROJECT_ICON_IMAGE_CHANNEL, [{ projectKey }]).then(
+          (data) => (typeof data === "string" ? data : null),
+        ),
     )
-      .promise.then((data) => {
+      .then((data) => {
         if (
           active &&
           typeof data === "string" &&
-          isMobileAuthOwnerCurrent(owner)
-        )
+          isMobileAuthOwnerCurrent(capturedOwner)
+        ) {
           setLoaded({ identity: imageIdentity, data });
+        }
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [imageIdentity, invoke]);
+  }, [blobSha, deviceId, imageIdentity, invoke, projectKey]);
   const [failedSource, setFailedSource] = useState<string | null>(null);
+  const cachedManualUri = blobSha ? manualCache.get(imageIdentity)?.uri ?? null : null;
   const source =
     value === null && !automatic.result?.candidate
       ? automatic.result?.image
@@ -96,7 +343,7 @@ export function ProjectIcon({
         ? value
         : loaded?.identity === imageIdentity
           ? loaded.data
-          : null;
+          : cachedManualUri;
   if (source && source !== failedSource)
     return (
       <Image
@@ -107,7 +354,12 @@ export function ProjectIcon({
           borderRadius: size * 0.25,
           overflow: "hidden",
         }}
-        onError={() => setFailedSource(source)}
+        onError={() => {
+          if (blobSha && manualCache.get(imageIdentity)?.uri === source) {
+            manualCache.delete(imageIdentity);
+          }
+          setFailedSource(source);
+        }}
       />
     );
   const symbol = parseProjectSymbol(value);
@@ -225,23 +477,6 @@ export function projectIconColor(
   return palette[color];
 }
 
-// Shared by list and settings previews: one host request per account/device/project.
-// Successful icon images (often ~100-200 KB base64 PNGs) stay cached for 15 minutes
-// across Home remounts and scrolling; failed/empty lookups retry after 60 seconds.
-const ICON_CACHE_SUCCESS_TTL_MS = 15 * 60_000;
-const ICON_CACHE_FAILURE_TTL_MS = 60_000;
-const iconCache = new Map<
-  string,
-  { until: number; promise: Promise<AutomaticProjectIcon | string | null> }
->();
-subscribeMobileAuthOwner(() => {
-  iconCache.clear();
-});
-
-export function clearProjectIconCache(): void {
-  iconCache.clear();
-}
-
 export function useAutomaticProjectIcon(
   projectKey: string,
   deviceId: string | null | undefined,
@@ -254,58 +489,46 @@ export function useAutomaticProjectIcon(
     identity: string;
     result: AutomaticProjectIcon | null;
     loading: boolean;
-  } | null>(null);
+  } | null>(() => {
+    const cached = enabled ? autoCache.get(identity)?.value : undefined;
+    return cached !== undefined
+      ? { identity, result: cached, loading: false }
+      : null;
+  });
   useEffect(() => {
     if (!enabled || !deviceId) return;
     let live = true;
-    setState({ identity, result: null, loading: true });
-    const item = sharedIconRequest(identity, () =>
-      Promise.resolve(
-        invoke(deviceId!, PROJECT_AUTO_ICON_CHANNEL, [{ projectKey }]),
-      ).then(parseAutomaticProjectIcon),
-    );
-    void item.promise.then((result) => {
-      if (live && isMobileAuthOwnerCurrent(owner))
-        setState({
-          identity,
-          result: typeof result === "string" ? null : result,
-          loading: false,
-        });
+    const cached = autoCache.get(identity)?.value;
+    if (cached === undefined) {
+      setState({ identity, result: null, loading: true });
+    }
+    void resolveAutoIcon(
+      identity,
+      owner,
+      deviceId,
+      projectKey,
+      () =>
+        Promise.resolve(
+          invoke(deviceId, PROJECT_AUTO_ICON_CHANNEL, [{ projectKey }]),
+        ).then(parseAutomaticProjectIcon),
+      (updated) => {
+        if (live && isMobileAuthOwnerCurrent(owner)) {
+          setState({ identity, result: updated, loading: false });
+        }
+      },
+    ).then((result) => {
+      if (live && isMobileAuthOwnerCurrent(owner)) {
+        setState({ identity, result, loading: false });
+      }
     });
     return () => {
       live = false;
     };
-  }, [identity, enabled, invoke]);
-  return state?.identity === identity
-    ? state
-    : { result: null, loading: enabled && !!deviceId };
-}
-
-function sharedIconRequest(
-  identity: string,
-  read: () => Promise<AutomaticProjectIcon | string | null>,
-) {
-  const now = Date.now();
-  let item = iconCache.get(identity);
-  if (!item || item.until < now) {
-    if (iconCache.size >= 256) iconCache.clear();
-    const entry: {
-      until: number;
-      promise: Promise<AutomaticProjectIcon | string | null>;
-    } = {
-      until: now + ICON_CACHE_FAILURE_TTL_MS,
-      promise: Promise.resolve()
-        .then(read)
-        .then((result) => {
-          if (iconCache.get(identity) === entry && (typeof result === "string" ? result : result?.image)) {
-            entry.until = Date.now() + ICON_CACHE_SUCCESS_TTL_MS;
-          }
-          return result;
-        })
-        .catch(() => null),
-    };
-    item = entry;
-    iconCache.set(identity, item);
-  }
-  return item;
+  }, [deviceId, enabled, identity, invoke, projectKey]);
+  const cached = enabled ? autoCache.get(identity)?.value : undefined;
+  if (enabled && state?.identity === identity) return state;
+  return {
+    result: cached ?? null,
+    loading: enabled && !!deviceId && cached === undefined,
+  };
 }

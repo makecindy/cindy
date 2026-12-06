@@ -11,7 +11,7 @@ vi.mock('@/contexts/dataOwnerGeneration', () => ({
   getDataOwnerGeneration: () => h.owner,
   isDataOwnerGenerationCurrent: (owner: unknown) => owner === h.owner,
 }));
-import { ProjectIcon } from '../ProjectIcon';
+import { __resetProjectIconCacheForTests, ProjectIcon } from '../ProjectIcon';
 it('shares image downloads and never displays bytes belonging to the previous owner or device', async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   Object.assign(window, { electronAPI: { deviceLink: { invoke: h.read } } });
@@ -69,6 +69,80 @@ it('shares image downloads and never displays bytes belonging to the previous ow
     expect(element.querySelector('img')).toBeNull();
     expect(h.read).toHaveBeenCalledTimes(5);
   } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('uses persistent Main cachedIconImage and cachedAutoIcon without 60-second refetches', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  __resetProjectIconCacheForTests();
+  h.owner = { id: 'persistent-desktop' };
+  const cachedIconImage = vi.fn(async () => `cindy-media://blobs/${'d'.repeat(64)}.png`);
+  const cachedAutoIcon = vi.fn(async () => ({
+    image: `cindy-media://blobs/${'e'.repeat(64)}.png`,
+    source: 'local',
+    kind: 'local',
+    candidate: false,
+  }));
+  const invoke = vi.fn();
+  Object.assign(window, {
+    electronAPI: {
+      deviceLink: { invoke },
+      localDb: { projectAliases: { cachedIconImage, cachedAutoIcon } },
+    },
+  });
+  const element = document.createElement('div');
+  const root = createRoot(element);
+  const manualProps = {
+    value: `cindy-media://blobs/${'d'.repeat(64)}.png`,
+    projectKey: 'local:/repo/manual',
+    projectName: 'Manual',
+    deviceId: 'pc-remote',
+  };
+  const autoProps = {
+    value: null,
+    projectKey: 'local:/repo/auto',
+    projectName: 'Auto',
+    deviceId: 'pc-remote',
+    automaticEnabled: true,
+  };
+  const now = vi.spyOn(Date, 'now');
+  const baseTime = Date.now();
+  now.mockReturnValue(baseTime);
+  try {
+    await act(async () => {
+      root.render(
+        <>
+          <ProjectIcon {...manualProps} />
+          <ProjectIcon {...autoProps} />
+        </>,
+      );
+    });
+    expect(invoke).not.toHaveBeenCalled();
+    expect(cachedIconImage).toHaveBeenCalledTimes(1);
+    expect(cachedAutoIcon).toHaveBeenCalledTimes(1);
+    expect(Array.from(element.querySelectorAll('img')).map((img) => img.getAttribute('src'))).toEqual([
+      `cindy-media://blobs/${'d'.repeat(64)}.png`,
+      `cindy-media://blobs/${'e'.repeat(64)}.png`,
+    ]);
+
+    // 2 hours later (> old 60s TTL): remount reuses both cached icons with zero extra IPC/RPC calls.
+    await act(async () => root.render(null));
+    now.mockReturnValue(baseTime + 2 * 60 * 60_000);
+    await act(async () => {
+      root.render(
+        <>
+          <ProjectIcon {...manualProps} />
+          <ProjectIcon {...autoProps} />
+        </>,
+      );
+    });
+    expect(cachedIconImage).toHaveBeenCalledTimes(1);
+    expect(cachedAutoIcon).toHaveBeenCalledTimes(1);
+    expect(element.querySelectorAll('img')).toHaveLength(2);
+  } finally {
+    now.mockRestore();
+    __resetProjectIconCacheForTests();
     await act(async () => root.unmount());
   }
 });

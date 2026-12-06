@@ -75,6 +75,9 @@ export const DEVICE_LINK_INVOKE = {
    * teardownAuthAccountBoundary)。
    */
   MIRROR_CACHE_CLEAR: 'device-link:mirror-cache:clear',
+  /** 远程插件目录内容寻址图标缓存(iconRef -> iconDataUrl),重启后传 knownIcons 避免重传 ~1MB。 */
+  MIRROR_CACHE_GET_PLUGIN_ICONS: 'device-link:mirror-cache:plugin-icons:get',
+  MIRROR_CACHE_PUT_PLUGIN_ICONS: 'device-link:mirror-cache:plugin-icons:put',
   // —— 控制端:收件箱离线操作意图队列(见 main/device-link/offlineInboxIntentStore.ts)——
   // 纯本机持久化,不进 device-link 隧道 allowlist;目标电脑上线后由控制端校验重放。
   OFFLINE_INBOX_INTENTS_LIST: 'device-link:offline-inbox-intents:list',

@@ -1,5 +1,6 @@
 import {
   configureProjectIconRuntime,
+  readCachedLocalAutomaticProjectIcon,
   resolveAutomaticProjectIcon,
 } from './projectAutomaticIcon.js';
 import { guardedOutboundFetch } from './maker-host/outbound-fetch.desktop.js';
@@ -15,4 +16,4 @@ configureProjectIconRuntime({
         length: 1024 * 1024,
       }),
 });
-export { resolveAutomaticProjectIcon };
+export { readCachedLocalAutomaticProjectIcon, resolveAutomaticProjectIcon };
