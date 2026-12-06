@@ -8016,6 +8016,9 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
         sessionTurnActivityTracker.deleteSession(session.id);
         sessionListActivityTracker.deleteSession(session.id);
         turnNotificationRegistry.clearSession(session.id);
+        // 派发主张账本跟着会话走：会话关了，账与提醒状态一起销毁。销毁挂在共用
+        // 服务生命周期上（Host 走 maker 的 session:closed），两侧同一条路。
+        orcaTeamServiceForEvents?.forgetSessionMemoryState(session.id);
         getAgentIslandService()?.releaseSilentTurnHold(session.id);
         sessionTurnBoundaryGenerationById.delete(session.id);
         markSessionTurnEnded(session.id, undefined, {
