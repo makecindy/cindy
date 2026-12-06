@@ -1,6 +1,6 @@
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Slider } from '@/components/ui/slider';
-import { Button, type ButtonProps } from '@/components/ui/button';
+import { Button } from '@/components/ui/button';
 import {
   useEffect,
   useMemo,
@@ -715,6 +715,7 @@ export function WorkLouderCodexSettings({
               trailing={
                 <div className="flex items-center gap-2">
                   <Switch
+                    data-settings-search-action="Enable input from the selected Work Louder device"
                     checked={settings.deviceEnabled}
                     disabled={!state || saving}
                     onCheckedChange={(checked) => void setSettings({ deviceEnabled: checked })}
@@ -817,6 +818,7 @@ export function WorkLouderCodexSettings({
                 hint={t('settings.shortcuts.workLouderCodex.agentKeys.singleTap.description')}
                 trailing={
                   <Switch
+                    data-settings-search-action="Change how the selected device focuses Cindy from its task keys"
                     checked={settings.singleTapAgentKeys}
                     disabled={!state || saving}
                     onCheckedChange={(checked) => void setSettings({ singleTapAgentKeys: checked })}
@@ -1107,7 +1109,12 @@ export function WorkLouderCodexSettings({
               message={t(workLouderCopyKey(model, `errors.${error}`))}
               actions={
                 error === 'load' && (
-                  <Button size="sm" compact onClick={() => void reload()}>
+                  <Button
+                    data-settings-search-action="Retry loading settings for the selected device"
+                    size="sm"
+                    compact
+                    onClick={() => void reload()}
+                  >
                     {t('settings.shortcuts.workLouderCodex.retry')}
                   </Button>
                 )
@@ -1126,6 +1133,7 @@ export function WorkLouderCodexSettings({
                   )}
                   trailing={
                     <Button
+                      data-settings-search-action="Open macOS Input Monitoring for a device denied access"
                       variant="secondary"
                       size="md"
                       compact
@@ -1149,6 +1157,7 @@ export function WorkLouderCodexSettings({
                 trailing={
                   <div className="flex min-w-[220px] items-center gap-3">
                     <Slider
+                      data-settings-search-action="Adjust key lighting brightness on the selected device"
                       min={0}
                       max={100}
                       step={10}
@@ -1211,15 +1220,22 @@ export function WorkLouderCodexSettings({
                         </span>
                       )}
                     {guardState?.status === 'recovery-required' ? (
-                      <SettingsSecondaryButton
+                      <Button
+                        data-settings-search-action="Restore Codex Micro access when recovery is required"
+                        variant="secondary"
+                        size="md"
+                        compact
+                        type="button"
+                        className="shrink-0"
                         loading={guardSaving}
                         disabled={guardSaving}
                         onClick={() => void recoverGuard()}
                       >
                         {t('settings.shortcuts.workLouderCodex.codexGuard.recover')}
-                      </SettingsSecondaryButton>
+                      </Button>
                     ) : (
                       <Switch
+                        data-settings-search-action="Toggle conflict protection for the selected Codex Micro"
                         checked={guardState?.enabled ?? false}
                         disabled={
                           guardLoading ||
@@ -1267,6 +1283,7 @@ function KeyMergeControls({
         hint={t('settings.shortcuts.workLouderCodex.layout.merge.splitDescription')}
         trailing={
           <Button
+            data-settings-search-action="Split the selected merged key into two keys"
             variant="secondary"
             size="md"
             compact
@@ -1294,6 +1311,7 @@ function KeyMergeControls({
           hint={t(`settings.shortcuts.workLouderCodex.layout.merge.${direction}Description`)}
           trailing={
             <Button
+              data-settings-search-action="Merge the selected key with the adjacent key in this direction"
               variant="secondary"
               size="md"
               compact
@@ -1307,14 +1325,6 @@ function KeyMergeControls({
         />
       ))}
     </>
-  );
-}
-
-function SettingsSecondaryButton({ children, ...props }: Omit<ButtonProps, 'className' | 'type'>) {
-  return (
-    <Button variant="secondary" size="md" compact {...props} type="button" className="shrink-0">
-      {children}
-    </Button>
   );
 }
 
