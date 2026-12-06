@@ -255,7 +255,7 @@
 | `browser-backend:set-kind` | invoke | contract | — | 0 | `mcp-integrations/browser.desktop.ts` |
 | `browser-backend:set-use-real-profile` | invoke | contract | — | 0 | `mcp-integrations/browser.desktop.ts` |
 | `buddy-workspace:choose` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
-| `buddy-workspace:get` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
+| `buddy-workspace:get` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `buddy-workspace:open` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
 | `buddy-workspace:reset` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
 | `builtin-api-key-has` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
@@ -323,7 +323,7 @@
 | `crash-diagnosis:prepare` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 窗口本地照常处理 | 0 | `crash-diagnosis.ts` |
 | `create-project-from-task:chooseParent` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
 | `create-project-from-task:create` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
-| `create-project-from-task:prepare` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
+| `create-project-from-task:prepare` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `database-size-warning:get-settings` | invoke | contract | — | 3 | `bootstrap-electron.ts` |
 | `database-size-warning:get-status` | invoke | contract | — | 2 | `bootstrap-electron.ts` |
 | `database-size-warning:measure` | invoke | contract | — | 1 | `bootstrap-electron.ts` |
@@ -391,7 +391,7 @@
 | `dialog:show-open-file` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `dialog:show-open-resource` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `dialogue-workspace:choose` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
-| `dialogue-workspace:get` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `bootstrap-electron.ts` |
+| `dialogue-workspace:get` | invoke | contract | — | 1 | `bootstrap-electron.ts` |
 | `dialogue-workspace:open` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
 | `dialogue-workspace:reset` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
 | `dingtalkBot:clear` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/dingtalk/index.ts` |
@@ -1082,6 +1082,7 @@
 | `maker:provider:order:set` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:presentation:set` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:presets` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
+| `maker:provider:qianfan-quota-connection` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:remote-access:set` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:run-location:set` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:test-connection` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
@@ -1375,10 +1376,10 @@
 | `process-monitor:terminate-agent` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `process-monitor/ipc.ts` |
 | `process-monitor:unsubscribe` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `process-monitor/ipc.ts` |
 | `profile:choose-avatar` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
-| `profile:get-state` | invoke | A（设置与偏好） | — | 0 | `bootstrap-electron.ts` |
+| `profile:get-state` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `profile:update` | invoke | A（设置与偏好） | — | 0 | `bootstrap-electron.ts` |
 | `projects-root:choose` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
-| `projects-root:get` | invoke | A（设置与偏好） | — | 1 | `bootstrap-electron.ts` |
+| `projects-root:get` | invoke | contract | — | 1 | `bootstrap-electron.ts` |
 | `projects-root:reset` | invoke | A（设置与偏好） | — | 0 | `bootstrap-electron.ts` |
 | `provider-group:command` | invoke | A（供应商与模型） | — | 16 | `provider-group/ipc.ts` |
 | `provider-share:command` | invoke | A（供应商与模型） | — | 4 | `device-link/providerShareRuntime.ts` |
@@ -1586,7 +1587,7 @@
 | `startup:consume-resume-interrupted-tasks` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 两次快照都未注册（按需注册或未走到） | 0 | `crash-diagnosis.ts` |
 | `task-copy:request` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `task-migration/service.ts` |
 | `task-export-directory:choose` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
-| `task-export-directory:get` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
+| `task-export-directory:get` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `task-export-directory:reset` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
 | `task-management:request` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `task-management/ipc.desktop.ts` |
 | `telegramBot:check-session-auth` | invoke | A（伙伴与 IM） | — | 0 | `im/telegram/sessionAuth.ts` |
