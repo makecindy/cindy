@@ -19710,6 +19710,12 @@
         "collapse": "Collapse this device",
         "expand": "Expand this device"
       },
+      "deviceView": {
+        "label": "List layout",
+        "list": "Single list",
+        "devices": "By device",
+        "moreDevices": "More devices"
+      },
       "foldAll": {
         "collapseGroups": "Collapse all groups",
         "collapseProjects": "Collapse project groups",
@@ -26758,6 +26764,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "The result could not be confirmed. Check the cloud computer status before trying again.",
     "badge": "Cloud computer",
     "defaultNameWithPlace": "Cloud computer · {{place}}",
     "specs": {

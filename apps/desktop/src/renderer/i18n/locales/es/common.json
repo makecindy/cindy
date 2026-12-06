@@ -19917,6 +19917,12 @@
         "collapse": "Contraer este dispositivo",
         "expand": "Expandir este dispositivo"
       },
+      "deviceView": {
+        "label": "Vista de la lista",
+        "list": "Una sola lista",
+        "devices": "Por dispositivo",
+        "moreDevices": "Más dispositivos"
+      },
       "foldAll": {
         "collapseGroups": "Contraer todos los grupos",
         "collapseProjects": "Contraer grupos de proyectos",
@@ -27074,6 +27080,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "No se pudo confirmar el resultado. Comprueba el estado del ordenador en la nube antes de volver a intentarlo.",
     "badge": "Equipo en la nube",
     "defaultNameWithPlace": "Equipo en la nube · {{place}}",
     "specs": {

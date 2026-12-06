@@ -2833,6 +2833,12 @@ const commitClientProvisionalSession = createHostProvisionalSessionCommit({
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
   bindings: createHostIpcBindings({
+    cloudComputer: {
+      ...taskWriteAdmission,
+      request: serverApi,
+      token: () => currentSessionToken,
+      baseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl,
+    },
     readDesktopGroups: () => groupEntry?.listDesktopGroups(),
     readHarnessVersion: createHostHarnessVersionReader({
       binaries: harnessBinaries, isRuntimeReady: () => runtime.state === 'ready' && agentGraph !== null,

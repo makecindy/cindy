@@ -19695,6 +19695,12 @@
         "collapse": "Ciutkan perangkat ini",
         "expand": "Bentangkan perangkat ini"
       },
+      "deviceView": {
+        "label": "Tampilan daftar",
+        "list": "Satu daftar",
+        "devices": "Per perangkat",
+        "moreDevices": "Perangkat lainnya"
+      },
       "foldAll": {
         "collapseGroups": "Ciutkan semua grup",
         "collapseProjects": "Ciutkan grup proyek",
@@ -26723,6 +26729,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "Hasil belum dapat dikonfirmasi. Periksa status komputer cloud sebelum mencoba lagi.",
     "badge": "Komputer cloud",
     "defaultNameWithPlace": "Komputer cloud · {{place}}",
     "specs": {
