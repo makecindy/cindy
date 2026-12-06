@@ -1445,7 +1445,12 @@ export function buildPiNativeProvidersFromConfigs(
         const m = resolved ? {
           ...configuredModel,
           name: resolved.name,
-          contextWindow: resolved.contextWindow,
+          // Pi treats contextWindow as native output capacity and subtracts a
+          // 4K safety margin. Keep Ollama's model capacity here; its smaller
+          // num_ctx working window is enforced by resolveModelContextLimit.
+          contextWindow: resolvedProvider?.id === MANAGED_OLLAMA_PROVIDER_ID
+            ? resolved.contextWindowMax ?? resolved.contextWindow
+            : resolved.contextWindow,
           contextWindowMax: resolved.contextWindowMax ?? configuredModel.contextWindowMax,
           // A same-id built-in row is only a fallback. A user projection already
           // includes form edits and the higher-priority local catalog overrides.
