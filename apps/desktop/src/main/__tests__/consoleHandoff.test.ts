@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+import { net } from 'electron';
 import {
   extractConsoleTargetPath,
+  fetchConsolePublicOrigin,
   matchConsoleTarget,
   resolveConsoleExternalUrl,
   sharesConsoleDiscoverySite,
@@ -305,5 +307,26 @@ describe('resolveConsoleExternalUrl', () => {
       }),
     ).toBe(rawUrl);
     expect(onFallback).toHaveBeenCalledWith('invalid_handoff_url');
+  });
+});
+
+describe('fetchConsolePublicOrigin', () => {
+  it('requests client-config through Electron net.fetch without session cookies', async () => {
+    const fetchSpy = vi
+      .spyOn(net, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ consolePublicOrigin: CONSOLE_ORIGIN }), { status: 200 }),
+      );
+    try {
+      await expect(fetchConsolePublicOrigin('https://auth.cindy.com.cn/')).resolves.toBe(
+        CONSOLE_ORIGIN,
+      );
+      expect(fetchSpy).toHaveBeenCalledWith(
+        `${AUTH_BASE}/api/auth/client-config`,
+        expect.objectContaining({ method: 'GET', credentials: 'omit' }),
+      );
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });
