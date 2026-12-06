@@ -44,7 +44,7 @@ const TOKEN = 'fixture-token';
 const logger = { info() {}, warn() {}, error() {} };
 const deferred = () => Promise.withResolvers();
 
-async function fixture(context) {
+async function fixture(context, gitSnapshot) {
   const t = lifoCleanup(context);
   const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-goal-http-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -108,6 +108,7 @@ async function fixture(context) {
   const queueHooks = hostRuntimeSelectionQueueHooks(() => selection, { isSessionRestarting: () => false });
   const queue = createInputQueue({
     ...queueHooks,
+    getGitSnapshot: () => gitSnapshot,
     getMaker: () => maker, getOwner: () => queueOwner, readSession: async id => ({ ...row, id }),
     admitLocalRoute: async () => {}, readAuthorizationHistory: async () => [], sent: () => {},
     hub: events, loadQueueSnapshot: async () => [], loadClearBoundary: async () => null,
@@ -278,8 +279,49 @@ test('cold status is observation, and an accepted goal continues after the windo
   assert.equal(f.live.sent.length, 2);
 });
 
+test('Goal waits for a Git baseline before each dispatch and discards a refused continuation', { timeout: 10_000 }, async t => {
+  const events = [];
+  const gates = [Promise.withResolvers(), Promise.withResolvers()];
+  const entered = [Promise.withResolvers(), Promise.withResolvers()];
+  const cancelled = deferred();
+  let attempts = 0;
+  const f = await fixture(t, {
+    onTurnStart(id) {
+      assert.equal(id, TASK);
+      const attempt = attempts++;
+      events.push('start');
+      entered[attempt].resolve();
+      return gates[attempt].promise;
+    },
+    onTurnEnd(id) { assert.equal(id, TASK); events.push('end'); },
+    onTurnAbort(id) { assert.equal(id, TASK); events.push('abort'); cancelled.resolve(); },
+    onSessionClosed() {},
+  });
+  t.after(() => { for (const gate of gates) gate.resolve(); });
+  f.rejectSend(() => { events.push('send'); return attempts > 1; });
+  const setting = f.set();
+  await Promise.race([entered[0].promise, setting.then(reply => assert.fail(JSON.stringify(reply)))]);
+  assert.deepEqual(events, ['start']);
+  gates[0].resolve();
+  assert.equal((await setting).status, 200);
+  terminal(f.live);
+  await entered[1].promise;
+  assert.deepEqual(events, ['start', 'send', 'end', 'start']);
+  gates[1].resolve();
+  await cancelled.promise;
+  assert.deepEqual(events, ['start', 'send', 'end', 'start', 'send', 'abort']);
+  assert.equal(f.live.sent.length, 1);
+  assert.equal((await f.stop()).status, 200);
+});
+
 test('hold during the first dispatch leaves the Goal row and messages untouched', { timeout: 10_000 }, async t => {
-  const f = await fixture(t);
+  const snapshots = [];
+  const f = await fixture(t, {
+    onTurnStart() { snapshots.push('start'); },
+    onTurnEnd() { snapshots.push('end'); },
+    onTurnAbort() { snapshots.push('abort'); },
+    onSessionClosed() {},
+  });
   const entered = deferred();
   const allow = deferred();
   f.gate(() => { entered.resolve(); return allow.promise; });
@@ -295,6 +337,7 @@ test('hold during the first dispatch leaves the Goal row and messages untouched'
   assert.equal(f.live.sent.length, 0);
   assert.equal(f.a.client.drizzle.select().from(messages).all().length, 0);
   assert.deepEqual(f.pushes, []);
+  assert.deepEqual(snapshots, ['start', 'abort']);
 });
 
 test('owner switch refuses a prepared Goal with 409 and leaves both owners without the Goal', { timeout: 10_000 }, async t => {

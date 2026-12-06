@@ -296,7 +296,9 @@ export function createTurnExecutor(deps) {
     turn.terminal = true;
     // A stop the engine acknowledged without a terminal event: the engines' stop paths end in a
     // done on the desktop, which takes the after-edit savepoint there.
-    if (!event && !error && turn.abortRequested && !deps.isStoppingRuntime()) settleGitBaseline(sessionId, turn, 'stopped');
+    if (!event && !error && turn.abortRequested && !deps.isStoppingRuntime()) {
+      settleGitBaseline(sessionId, turn, turn.assertMarkerCurrent && !turn.goalReservation ? 'abort' : 'stopped');
+    }
     // A silent stop that did not continue ended at its done (silent-stop.ts), as the desktop marks it there.
     turn.endedAt = turn.silentStopDoneAt ?? Date.now();
     turn.interruptedByShutdown = deps.isStoppingRuntime();
@@ -1495,6 +1497,7 @@ export function createTurnExecutor(deps) {
     closeRuntime: id => closeRuntime(id),
     /** The runtime the Host binds for a task (the product-turn failure gate's current-owner check). */
     boundSession: id => bindings.get(id)?.session,
+    startGitBaseline,
     async beforeDispatchUserTurn(id, item, signal, prepareSnapshot) {
       const turn = turns.get(id);
       const live = deps.getMaker()?.getSession(id);
@@ -1583,9 +1586,11 @@ export function createTurnExecutor(deps) {
       // captured record instead of the Session's live generation after the send.
       return async () => {
         if (turns.get(id) !== turn || turn.session !== session
-          || (!assertAdmission && turn.generation !== generation) || !turn.running || turn.terminal) return;
+          || (!assertAdmission && turn.generation !== generation)) return;
         const live = deps.getMaker()?.getSession(id);
         if (live && live !== session) return;
+        if (assertMarkerCurrent) settleGitBaseline(id, turn, 'abort');
+        if (!turn.running || turn.terminal) return;
         try { assertAdmission?.(); }
         catch { turn.withdrawnOnBoundary = true; }
         await finish(id, turn);

@@ -820,6 +820,8 @@ export function createInputQueue(deps) {
           let reservation;
           try {
             check();
+            await executor.startGitBaseline(id, routeSignal);
+            check();
             return await dispatch(
               session, routeSignal, check, () => { accepted = true; },
               generation => {
