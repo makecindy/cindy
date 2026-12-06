@@ -4,6 +4,7 @@ import { TeammatesSection } from '../../../src/renderer/features/bots/TeammatesS
 import { sortPinnedSidebarEntries } from '../../../src/renderer/features/cc-agent/lib/pinnedSidebarOrder';
 import { loadPinnedSortBy, persistPinnedSortBy, type PinnedSortBy } from '../../../src/renderer/features/cc-agent/hooks/helpers/sidebarFilterCore';
 
+import { SessionItem } from '../../../src/renderer/features/cc-agent/sidebar/SessionItem';
 import { PinnedSection } from '../../../src/renderer/features/cc-agent/sidebar/sections/PinnedSection';
 import type { Session } from '../../../src/renderer/lib/ccAgent.types';
 const pinned = ['版本发布', '周报整理', '方案确认'].map((title, i) => ({
@@ -20,6 +21,12 @@ function Sections() {
   const [manualPins, setManualPins] = useState(pinned);
   const [reorderCount, setReorderCount] = useState(0);
   const changeSort = (next: PinnedSortBy) => { setSortBy(next); persistPinnedSortBy(next); };
+  if (ctx.data.showActivePin) {
+    return <div className="pinned-project-card p-1">
+      <SessionItem session={pinned[0]} isActive isRunning={false} hasAttentionNotification={false}
+        onClick={noop} onAction={noop} onRename={noop} onTogglePin={noop} />
+    </div>;
+  }
   return <><TeammatesSection />{ctx.data.showPinned === true && <div data-pinned-reorder-count={reorderCount}><PinnedSection
     sortBy={sortBy} onSortByChange={changeSort}
     entries={sortPinnedSidebarEntries(manualPins.map(session => ({ kind: 'session', id: session.id, session })), sortBy)}

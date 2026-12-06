@@ -4102,7 +4102,7 @@ html.dark:is([data-wallpaper-active='true'], [data-desktop-background='true']) {
 /* Cindy light/dark use a transparent active border outside pinned project cards. */
 :where(html:is([data-theme='cindy-light'], [data-theme='cindy-dark']) .pinned-project-card)
   [data-sidebar-session-row][aria-current='page'] {
-  --sidebar-item-active-border: color-mix(in srgb, var(--text-primary) 44%, transparent);
+  --sidebar-item-active-border: color-mix(in srgb, var(--text-primary) 52%, transparent);
 }
 
 /* Allow text to shrink around the worktree control without changing field order. */
