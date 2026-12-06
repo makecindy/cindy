@@ -278,6 +278,8 @@ import { createHostPluginRuntime } from './plugins/runtime.js';
 import { createHostChromiumProbe, resolveHostChromiumExecutable, type HostChromiumReadiness } from './plugins/chromium-readiness.js';
 import { createHostPluginEngines } from './plugins/plugin-engines.js';
 import { createHostPluginGateway } from './plugins/gateway.js';
+import { assertGhostComposerOwner, createHostGhostsIpcService } from './plugins/ghosts-ipc-service.js';
+import { createHostAuxiliaryModelChain } from './agent/auxiliary-model-chain.js';
 import { createHostPluginMarketFetcher, createHostPluginMarketReads } from './plugins/plugin-market-reads.js';
 import { PluginMarketApi } from '../../desktop/src/main/plugin-market/api.js';
 import { getPluginHarnessRegistry } from '../../desktop/src/main/cindy-brain/pluginHarnesses.js';
@@ -739,6 +741,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       refreshCompanionRuntime?.();
       // A Pi receipt retry held while the desktop used the profile runs now (agent/usage-recording.ts).
       usageRecording.onProfileReleased();
+      modelAccess?.resumeAfterProfileHold();
       void flushPendingDefaultClaudeInvalidation?.();
       void flushPendingDefaultXaiInvalidation?.();
       void resumeGeneratedImageRecovery();
@@ -1394,6 +1397,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       listProviders.noteCredentialStatus(status);
     },
     onKeyChanged: () => agentGraph?.gatewayRestart.schedule(),
+    isProfileHeld: () => inputQueue.isHeldForDesktop(),
+    profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   });
   await modelAccess.start();
   const ownerPluginManager: ReturnType<typeof createHostGhostManager> = createHostGhostManager({ userDataDir: dataDir, ownerId, log: hostLog,
@@ -2782,6 +2787,17 @@ const assertHostIpcWritable = () => {
   const held = inputQueue.profileHoldReason();
   if (held) throw holdError(held);
 };
+const hostAuxiliaryModelChain = createHostAuxiliaryModelChain({ userDataDir: profileDir });
+const ghostsIpcService = createHostGhostsIpcService({
+  getPlugins: () => plugins,
+  getOwnerId: () => runtime.owner ?? null,
+  getProvisionIdentity: () => (account.authenticated && accountUser
+    ? { userId: accountUser.id, email: accountUser.email }
+    : null),
+  getBuiltinGhostsDir: () => layout.builtinGhostsDir,
+  getAuxiliaryModelLabel: () => hostAuxiliaryModelChain.chain.getEffectiveAuxiliaryModelLabel(),
+});
+
 const taskWriteAdmission = {
   readOwnerStamp: getActiveDataOwnerPushStamp,
   isOwnerBoundaryPending: isAppSessionBoundaryPending,
@@ -2803,6 +2819,7 @@ const ipcRoute = createHostIpcRoute({
       manifestBaseUrl: () => process.env.XDT_CDN_BASE_URL?.trim() || readAuthEndpoints(resolveHostRegion()).cdnBaseUrl,
     }),
     getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
+    listWorktreeProvisioning: () => hostWorktreeProvisioning?.listSnapshots() ?? [],
     taskProjections: {
       ...taskWriteAdmission,
       commitProvisional: commitClientProvisionalSession,
@@ -2857,6 +2874,41 @@ const ipcRoute = createHostIpcRoute({
     getLiveSession: id => agentGraph?.maker.getSession(id),
     getContextLiveSession: id => agentGraph?.maker.getSession(id),
     getUserDataDir: () => profileDir,
+    agentResourceSettings: {
+      isOwnerCurrent: ingress => {
+        if (isAppSessionBoundaryPending()) return false;
+        const now = getActiveDataOwnerPushStamp();
+        return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
+      },
+      isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    },
+    subscriptionPoolQuota: {
+      readUsage: readDefaultSubscriptionPoolUsage,
+      isOwnerCurrent: ingress => {
+        if (isAppSessionBoundaryPending()) return false;
+        const now = getActiveDataOwnerPushStamp();
+        return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
+      },
+      isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    },
+    pluginAuthor: {
+      fetch: serverApi,
+      pluginBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').pluginApiBaseUrl ?? '',
+      authBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').authApiBaseUrl,
+      clientVersion: () => layout.version,
+      ownerKey: () => {
+        if (isAppSessionBoundaryPending()) return null;
+        const user = account.authenticated ? accountUser : null;
+        if (!user || user.membershipKind !== 'org' || !user.orgId) return null;
+        return JSON.stringify([activeOwnerScopeKey(), account.realm ?? resolveHostRegion(), user.id, user.orgId]);
+      },
+      isOwnerCurrent: ingress => {
+        if (isAppSessionBoundaryPending()) return false;
+        const now = getActiveDataOwnerPushStamp();
+        return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
+      },
+      isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    },
     getCurrentDbPath: () => (runtime.owner ? ownerDatabasePath(profileDir, runtime.owner) : null),
     getCurrentUserId: () => runtime.owner ?? null,
     resolveDbPathForUser: userId => ownerDatabasePath(profileDir, userId),
@@ -3625,7 +3677,7 @@ const serverDeps = {
   modelAccess: () => modelAccess?.sync.getStatus() ?? { state: 'idle', source: null, endpoint: null, accountTier: null },
   retryModelAccess: () => {
     if (!modelAccess) throw new Error('Model access is not initialized');
-    return modelAccess.sync.retry();
+    return modelAccess.retry();
   },
   codexRuntimeRoute: () => {
     if (!codexRuntime) throw new Error('Codex runtime is not available');
@@ -3776,6 +3828,14 @@ const serverDeps = {
     return listTurnChangeSets(sessionId);
   },
   ghosts: () => plugins?.list() ?? [],
+  ghostMirrors: () => ({ ownerStamp: getActiveDataOwnerPushStamp(), ...ghostsIpcService.readMirrorsSnapshot() }),
+  ghostComposerList: async (workingDir?: unknown, requested?: { ownerId?: unknown; ownerGeneration?: unknown }) => {
+    const at = getActiveDataOwnerPushStamp();
+    assertGhostComposerOwner(requested, at);
+    const result = ghostsIpcService.listComposerGhosts(workingDir);
+    assertGhostComposerOwner(requested, getActiveDataOwnerPushStamp());
+    return result;
+  },
   pluginRuntimeStates: () => plugins?.runtimeStates() ?? { states: {} },
   getPluginCard: async (callId: string) => ({ card: await getGhostCard(callId) }),
   listPluginCards: async (sessionId: string) => ({ cards: await listGhostCardsBySession(sessionId) }),

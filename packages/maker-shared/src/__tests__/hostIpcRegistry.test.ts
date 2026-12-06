@@ -43,6 +43,9 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'local-db:bots:model-chain-settings-set': 'a29019f7370c553e',
   'local-db:bots:read-state:get': '08320264acce472f',
   'local-db:bots:read-state:update': 'ac5f0de5275860d1',
+  'maker:agent-resource-settings:get': '011f76a065a9992e',
+  'maker:agent-resource-settings:reset': 'e57f23c4f3761241',
+  'maker:agent-resource-settings:set': 'ea0799a30c25603d',
   'maker:agent:binary-version': 'd8fdbafc936056a4',
   'maker:api-key:present': 'ef683af9a825bba6',
   'maker:auto-title': '5d5c53c639441fda',
@@ -146,6 +149,7 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:subagent-model-settings:reset': 'ca1fcc8c4d70535b',
   'maker:subagent-model-settings:set': 'dd19495c4ef34a13',
   'maker:subscription-accounts': '7958ead89bca6f31',
+  'maker:subscription-pool:quota': '0b286ad9b101d0c6',
   'maker:usage:account': 'c0ca3acf0faf705d',
   'maker:usage:claude-subscription': '8817d098961dfe77',
   'maker:usage:codex-rate-limit-reset': '4839da201ee3e621',
@@ -156,6 +160,18 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:usage:subscription-capacity': '238f88262720be64',
   'maker:usage:today': 'e23a90332558ed8c',
   'maker:usage:xai-subscription': '1a15a9912fc4159c',
+  'plugin-author:add-maintainer': '2e8e45658fafd562',
+  'plugin-author:cancel-review': 'fd70fe4d0a11c454',
+  'plugin-author:department-members': '7ecb3e2492edeac8',
+  'plugin-author:departments': '2db8c891c0b34cd9',
+  'plugin-author:list-plugins': 'e674df0635b3253d',
+  'plugin-author:lookup-colleagues': '6a5110bd55988ba4',
+  'plugin-author:maintainers': '9825abcd7d7ba526',
+  'plugin-author:plugin': 'dac57233ded21bdb',
+  'plugin-author:releases': 'b5d50720fb8f0fd5',
+  'plugin-author:remove-maintainer': '79611685eb5f65a6',
+  'plugin-author:search-colleagues': '58953e96ba8aa9c6',
+  'plugin-author:update-plugin': '7cb7254ae4289f13',
   'plugin-market:author-usage': '3f86b60f29787b93',
   'plugin-market:git-preflight': 'c4c81c4f8dc6106e',
   'skillhub:cancel-publish': 'cb66850c46ba510c',
@@ -195,8 +211,16 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'skillhub:validate-frontmatter': '235ac056b3d8e509',
   'skillhub:write-file': 'bfb3922aae6bfb9e',
   'worktree:branch-sync-status': '79d9ae541aff9460',
+  'worktree:cleanup-candidates': 'bc4f06b973701cd1',
+  'worktree:detect-cwd': '6ff1f227a7c47ac5',
   'worktree:get-for-session': '8077e4ba7b0c00fc',
   'worktree:list-all': '8efaeb1566d27657',
+  'worktree:list-branches': 'f41e381617158713',
+  'worktree:provisioning:list': '597de952ca8913bd',
+  'worktree:removal-preview': '2c95f09037da777c',
+  'worktree:storage-overview': 'f0e75df7575604b9',
+  'worktree:suggest-name': '83b05349920f86ac',
+  'worktree:workspace-clutter-summary': '0a95abdb424716a9',
 };
 
 const sorted = (values: readonly string[]) => [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -264,6 +288,44 @@ describe('host IPC registry', () => {
     // An extra field is a shape change the fingerprint does not know about.
     expect(checkHostIpcValue(entry.result, [{ id: 'child-1', title: 'x' }])).toBe('value[0].title is not part of the contract');
     expect(checkHostIpcValue(entry.result, [{}])).toBe('value[0].id must be a string');
+  });
+
+  it('names an unexpected result key but never an unexpected argument key, which is caller data', () => {
+    const entry = findHostIpcEntry('plugin-author:department-members')!;
+    const identity = 'synthetic-person@example.invalid';
+    expect(checkHostIpcArgs(entry, [{ departmentId: 'd1', page: 1 }])).toBeNull();
+    expect(checkHostIpcArgs(entry, [{ departmentId: 'd1', page: 1, [identity]: true }]))
+      .toBe('argument 1 has a field that is not part of the contract');
+    // Known keys are contract names and stay in the position of a nested problem.
+    expect(checkHostIpcArgs(entry, [{ departmentId: 'd1', page: '1' }])).toBe('argument 1.page must be a finite number');
+    expect(checkHostIpcValue({ type: 'object', properties: {} }, { [identity]: 1 }, 'result'))
+      .toBe(`result.${identity} is not part of the contract`);
+  });
+
+  it('checks the plugin author result fields without requiring optional server fields', () => {
+    const member = { membershipId: 'm1', displayName: null, email: null };
+    const colleague = { ...member, active: true };
+    const maintainer = { ...member, id: 'a1', authorizationRole: 'maintainer' };
+    const plugin = { id: 'p1', ghostId: 'fixture.ghost', myRole: 'creator', status: 'active', name: 'Fixture' };
+    const detail = { ...plugin, visibilityAudience: { type: 'all' }, lastRejection: null };
+    const results = {
+      'add-maintainer': maintainer,
+      'department-members': { members: [colleague], total: 1 },
+      departments: [{ id: 'd1', name: 'Design', parentId: null, sortOrder: 0 }],
+      'list-plugins': { plugins: [plugin], nextCursor: null },
+      'lookup-colleagues': [colleague],
+      maintainers: [maintainer],
+      plugin: detail,
+      releases: { releases: [{ id: 'r1', version: '1.0.0' }], nextCursor: null },
+      'search-colleagues': [colleague],
+      'update-plugin': detail,
+    };
+    for (const [channel, payload] of Object.entries(results)) {
+      const { result } = findHostIpcEntry(`plugin-author:${channel}`)!;
+      expect(checkHostIpcValue(result, payload)).toBeNull();
+      const drifted = Array.isArray(payload) ? [{ ...payload[0], unknownField: true }] : { ...payload, unknownField: true };
+      expect(checkHostIpcValue(result, drifted)).toContain('unknownField is not part of the contract');
+    }
   });
 
   it('requires the author usage fields and keeps hidden counts distinct from exact counts', () => {

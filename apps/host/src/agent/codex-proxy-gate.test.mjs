@@ -125,7 +125,7 @@ test('every Codex proxy of the Host runtime admits only its token and never forw
   t.after(() => config.close());
   modelAccess = createHostModelAccess({ ownerId, region: 'global', readKey: () => config.builtinStore.get('xd'),
     writeKey: value => config.builtinStore.set('xd', value), request: async () => ({ endpoint, apiKey: GATEWAY_KEY }),
-    onKeyChanged: () => {}, publish: () => {} });
+    onKeyChanged: () => {}, publish: () => {}, isProfileHeld: () => false, profileHoldGeneration: () => 0 });
   await modelAccess.start();
   t.after(() => modelAccess.close());
   const secret = (id, value) => credentials.write(`owner_${dataOwnerStorageKey(ownerId)}_${customProviderSecretStorageKey(id, 'codex')}`, value);

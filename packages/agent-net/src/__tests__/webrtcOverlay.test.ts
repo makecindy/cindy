@@ -1507,4 +1507,90 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  // Unit: failed negotiations prior to activation and slow signaling/close calls used to be silent
+  // in mobile/desktop diagnostics. Verify sanitized logs and failure-count rate-limiting.
+  it('logs sanitized diagnostics for pre-active negotiation failures and slow offer/answer/close calls', async () => {
+    vi.useFakeTimers();
+    try {
+      let clock = 10_000;
+      const logs: Array<{ level: 'info' | 'warn'; message: string }> = [];
+      let offerBehavior: 'fail' | 'slow-ok' = 'fail';
+      let closeDelayMs = 0;
+      const runtime: AgentNetRtcRuntime = {
+        create(_id, _events): AgentNetRtcSession {
+          return {
+            async offer() {
+              if (offerBehavior === 'fail') {
+                clock += 40;
+                throw new Error('RTC_OFFER_FAILED secret-token-should-not-log');
+              }
+              clock += 1_800;
+              return 'v=0\r\ns=offer-secret\r\n';
+            },
+            async accept() { throw new Error('unused'); },
+            async answer() {
+              clock += 1_650;
+            },
+            send() { return false; },
+            close() {
+              clock += closeDelayMs;
+            },
+          };
+        },
+      };
+      const overlay = new AgentNetWebRtcOverlay({
+        runtime,
+        role: 'initiator',
+        retryBaseMs: 1_000,
+        retryMaxMs: 1_000,
+        negotiationTimeoutMs: 5_000,
+        now: () => clock,
+        onLog: (level, message) => logs.push({ level, message }),
+      });
+
+      const sent: Record<string, unknown>[] = [];
+      overlay.attachPeer('peer-abcdef123456', {
+        sendControl: (msg) => sent.push(msg),
+        deliverDatagram() {},
+        relayRttMs: () => 50,
+      });
+      overlay.onControl('peer-abcdef123456', {
+        rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY],
+      });
+
+      // Trigger 5 consecutive offer failures: failures 1, 2, 3 and 5 log; failure 4 is rate-limited.
+      for (let i = 0; i < 5; i++) {
+        await vi.advanceTimersByTimeAsync(i === 0 ? 0 : 1_000);
+      }
+      const failureLogs = logs.filter(entry => entry.message.includes('agent-net webrtc negotiation failed'));
+      expect(failureLogs.map(entry => entry.message)).toEqual([
+        expect.stringContaining('peer=peer-abc role=initiator reason=offer-failed elapsedMs=40 failures=1'),
+        expect.stringContaining('peer=peer-abc role=initiator reason=offer-failed elapsedMs=40 failures=2'),
+        expect.stringContaining('peer=peer-abc role=initiator reason=offer-failed elapsedMs=40 failures=3'),
+        expect.stringContaining('peer=peer-abc role=initiator reason=offer-failed elapsedMs=40 failures=5'),
+      ]);
+      expect(logs.some(entry => entry.message.includes('secret'))).toBe(false);
+
+      // Slow offer + slow answer + slow close each emit sanitized timing warnings.
+      offerBehavior = 'slow-ok';
+      closeDelayMs = 350;
+      await vi.advanceTimersByTimeAsync(1_000);
+      const offerMsg = sent.find(msg => (msg.rtcSignal as { action?: string } | undefined)?.action === 'offer');
+      const attemptId = (offerMsg?.rtcSignal as { id: string }).id;
+      overlay.onControl('peer-abcdef123456', {
+        rtcSignal: { v: 1, id: attemptId, action: 'answer', sdp: 'v=0\r\ns=answer\r\n' },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(logs.some(entry => entry.level === 'warn' && entry.message === 'agent-net webrtc slow offer peer=peer-abc elapsedMs=1800')).toBe(true);
+      expect(logs.some(entry => entry.level === 'warn' && entry.message === 'agent-net webrtc slow answer peer=peer-abc elapsedMs=1650')).toBe(true);
+
+      // Letting negotiation time out triggers a slow close warning + negotiation-timeout log.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(logs.some(entry => entry.level === 'warn' && entry.message === 'agent-net webrtc slow close peer=peer-abc elapsedMs=350')).toBe(true);
+      overlay.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

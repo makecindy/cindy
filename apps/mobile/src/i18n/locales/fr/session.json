@@ -453,7 +453,9 @@
       "preparing": "Préparation…",
       "failed": "Échec du changement",
       "usingPrevious": "Ce message utilise {{actual}} ; {{target}} n’est pas encore prêt."
-    }
+    },
+    "taskMoved": "Cette tâche se poursuit désormais sur {{name}}. Cette copie est en lecture seule.",
+    "taskMoving": "Déplacement vers {{name}}… Elle n’accepte aucun nouveau message avant la fin du déplacement."
   },
   "shareImage": {
     "title": "Partager la conversation",

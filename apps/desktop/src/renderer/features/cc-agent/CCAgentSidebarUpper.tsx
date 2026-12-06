@@ -153,7 +153,11 @@ import {
   useSessionAttentionKindsWithOrcaLeads,
 } from './lib/orcaLeadWorkerAttention';
 import { patchDraft as patchNewMakerDraft } from '@/state/newMakerDraft';
-import { consumePendingProjectFocus, usePendingProjectFocus } from '@/state/pendingProjectFocus';
+import {
+  consumePendingProjectFocus,
+  markProjectLocated,
+  usePendingProjectFocus,
+} from '@/state/pendingProjectFocus';
 import {
   requestConversationSearch,
   useConversationSearchRequest,
@@ -1907,7 +1911,7 @@ function ExpandedView({
    *
    * 等待时序: sessions 还在 fetch (isLoading=true) 时不动作, effect 在
    * groups.projects 变化时会再跑一次。loaded 之后:
-   *   - workingDir 命中 → collapse.expand + scrollIntoView + consume
+   *   - workingDir 命中 → collapse.expand + scrollIntoView + 标题行亮一下 + consume
    *   - 不命中但被机器切换栏过滤掉了 → 先回落「所有」再判定(不消费,等 effect 重跑)
    *   - 仍不命中 → toast 提示 + consume(避免 effect 循环)
    * 命令面板打开任务时会带上 sessionId:只展开任务所在项目,任务行成为当前任务后自己滚进视野;
@@ -1936,6 +1940,7 @@ function ExpandedView({
           scrollIntoNearestView(
             document.querySelector(`[data-project-workingdir="${CSS.escape(representativeKey)}"]`),
           );
+          markProjectLocated(representativeKey);
         });
       }
     } else if (opensSession) {

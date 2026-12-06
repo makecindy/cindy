@@ -1,5 +1,4 @@
-import { createServerApiClient, type ApiFetchOptions } from '../../desktop/src/main/serverApiClient.js';
-import { RequestNotSentError } from '../../desktop/src/main/serverApiClient.js';
+import { createServerApiClient, RequestNotSentError, type ApiFetchOptions } from '../../desktop/src/main/serverApiClient.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../desktop/src/main/appSessionState.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
 import { hostOutbound } from './outbound.mjs';
@@ -22,10 +21,11 @@ export function createHostServerApi(options: {
     const client = createServerApiClient({ log, locale: options.locale,
       fetch: async (url, request) => {
         check();
-        const beforeDispatch = () => {
-          try { (request as RequestInit & { beforeDispatch?: () => void }).beforeDispatch?.() ?? check(); }
+        const admit = (request as RequestInit & { beforeDispatch?: () => void }).beforeDispatch;
+        const beforeDispatch = admit ? () => {
+          try { admit(); check(); }
           catch (error) { throw new RequestNotSentError(error); }
-        };
+        } : check;
         const response = await hostOutbound.outboundFetch(url, { ...request, redirect: 'error' }, beforeDispatch);
         check(); return response;
       },
