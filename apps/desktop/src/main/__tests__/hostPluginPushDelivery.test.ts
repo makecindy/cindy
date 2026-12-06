@@ -107,6 +107,17 @@ describe('deliverHostPluginPush', () => {
     expect(windows[0].webContents.send).toHaveBeenLastCalledWith('usage:today-spend-changed', { card: 'fixture' },
       { dataOwnerId: 'account-b', ownerGeneration: 1 });
   });
+
+  it('only refreshes companion profiles for a trusted window on the producing owner generation', () => {
+    const windows = [windowFixture(true), windowFixture(false)];
+    const event = { channel: 'maker:bot-profile:changed', payload: { botId: 'cindy-default', change: 'created' } };
+    expect(deliver(windows, { ...event, ownerStamp: undefined })).toBe(0);
+    expect(deliver(windows, { ...event, ownerStamp: { ...activeOwner, ownerGeneration: 6 } })).toBe(0);
+    expect(deliver(windows, { ...event, boundaryPending: true })).toBe(0);
+    expect(deliver(windows, event)).toBe(1);
+    expect(windows[0].webContents.send).toHaveBeenCalledExactlyOnceWith(event.channel, event.payload, activeOwner);
+    expect(windows[1].webContents.send).not.toHaveBeenCalled();
+  });
 });
 
 describe('deliverHostSkillhubRefresh', () => {
