@@ -447,8 +447,8 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   }
 
   /** Re-negotiate Feishu permissions while preserving credentials and TOFU owner. */
-  reconnect(): Promise<{ verdict: 'connected' | 'conflict' | 'error' }> {
-    return reconnectSavedCredentials();
+  reconnect(assertWritable?: () => void): Promise<{ verdict: 'connected' | 'conflict' | 'error' }> {
+    return reconnectSavedCredentials(assertWritable);
   }
 
   /**
@@ -461,18 +461,18 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     service: 'feishu' | 'lark';
     /** 已知用户(把个人 bot 移给伙伴时沿用原用户, 不再等首个私聊者认定)。 */
     ownerOpenId?: string;
-  }): Promise<{ verdict: 'connected' | 'conflict' | 'error' | 'pending' }> {
+  }, assertWritable?: () => void): Promise<{ verdict: 'connected' | 'conflict' | 'error' | 'pending' }> {
     return saveAndConnect(
       creds.appId,
       creds.appSecret,
       creds.service,
-      creds.ownerOpenId ? { replacementOwnerOpenId: creds.ownerOpenId } : {},
+      { replacementOwnerOpenId: creds.ownerOpenId, assertWritable },
     );
   }
 
   /** 断开并清除全部凭证与 TOFU 用户(与设置卡 `feishuBot:clear` 同一条路径)。 */
-  clearCredentials(): Promise<void> {
-    return clearAndDisconnect();
+  clearCredentials(assertWritable?: () => void): Promise<void> {
+    return clearAndDisconnect(assertWritable);
   }
 
   // ── inbound subscriptions ───────────────────────────────────────────────────
@@ -496,6 +496,12 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   onStatusChange(handler: (s: IMStatus) => void): () => void {
     feishuEvents.on('imStatus', handler);
     return () => feishuEvents.off('imStatus', handler);
+  }
+
+  onSettingsStateChange(handler: () => void): () => void {
+    const bus = this.scope.events;
+    bus.on('status', handler);
+    return () => { bus.off('status', handler); };
   }
 
   // ── outbound ────────────────────────────────────────────────────────────────

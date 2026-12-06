@@ -964,6 +964,10 @@ export async function sendText(userId: string, text: string, opts?: { threadTs?:
   return withSendTarget(userId, opts, (target) => createMessage(target, 'text', JSON.stringify({ text })));
 }
 
+export function sendDirectText(userId: string, text: string): Promise<{ messageId: string }> {
+  return createMessage({ kind: 'open_id', id: userId }, 'text', JSON.stringify({ text }));
+}
+
 /** 直接回复某条消息(非 owner 群 @ 的礼貌回应等 — 不走 lane 锚点)。 */
 export async function replyText(
   replyToMessageId: string,

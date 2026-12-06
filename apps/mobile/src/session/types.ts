@@ -310,6 +310,7 @@ export interface QueuedRemoteMessage {
   vendorOptions?: Record<string, unknown>;
   /** 会话深链的定位信息；真实正文由手机控制端从来源桌面读取后固化为可信快照。 */
   sessionRefs?: import('@/session/sessionReferences').MobileSessionReference[];
+  sessionRefDevices?: Record<string, string>;
   /** 仅跨 device-link 入站使用；目标桌面投影回手机前会剥离其中的历史正文。 */
   trustedSessionReferenceContexts?: import('@/session/sessionReferences').MobileSessionReferenceContext[];
   /** 与桌面队列契约镜像；目标桌面据此禁止缺失快照时按自己的设备坐标重解引用。 */
