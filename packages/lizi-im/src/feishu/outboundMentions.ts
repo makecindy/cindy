@@ -237,18 +237,22 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
       spans.push({ start: at, end: last });
     }
     groupMembers?.set(skipMailboxPadding(first), last);
-    return { start: first, end: last };
+    return last;
   }
 
-  // Once a mailbox is recognized, its comments cannot open quotes in the next address.
+  // Track the comment enclosing each opening quote, including group comments
+  // outside individual mailbox spans.
   let open = -1;
+  let commentEnd = 0;
+  let openCommentEnd = 0;
+  const quotedWord = /"(?:[^"\\\r\n]|\\[^\r\n]|\r\n(?=[ \t]))*"/y;
   for (let i = 0; i < text.length; i++) {
+    commentEnd = Math.max(commentEnd, after.get(i) ?? 0);
     const atom = wordStarts.get(i);
     if (atom !== undefined && text[atom] !== '"') {
-      const mailbox = recordLocal(atom, i, false);
-      if (mailbox && (open < 0 || open >= mailbox.start)) {
-        open = -1;
-        i = mailbox.end - 1;
+      const end = recordLocal(atom, i, false);
+      if (end !== undefined && open < 0) {
+        i = end - 1;
         continue;
       }
     }
@@ -257,15 +261,25 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
       open = -1;
     } else if (open >= 0 && text[i] === '\\' && text[i + 1] !== '\r' && text[i + 1] !== '\n') i++;
     else if (text[i] === '"') {
-      if (open < 0) open = i;
-      else {
-        wordStarts.set(i + 1, open);
-        const mailbox = recordLocal(open, i + 1, true);
-        // A quote immediately after a leading comment can start the local
-        // part even if the comment itself contained an unmatched quote.
-        open = open >= (before.get(i) ?? Infinity) ? i : -1;
-        if (mailbox && open < 0) i = mailbox.end - 1;
+      if (open >= 0) {
+        const leftComment = open < openCommentEnd && i >= openCommentEnd;
+        // A quote in a completed comment cannot consume the opening quote
+        // of the following local part. Parentheses inside a quoted word are literal.
+        quotedWord.lastIndex = i;
+        const startsLocal = leftComment && quotedWord.test(text)
+          && ['@', '.'].includes(text[skipMailboxPadding(quotedWord.lastIndex)]);
+        if (!startsLocal) {
+          const end = recordLocal(open, i + 1, true);
+          if (!leftComment || end !== undefined) {
+            wordStarts.set(i + 1, open);
+            open = -1;
+            if (end !== undefined) i = end - 1;
+            continue;
+          }
+        }
       }
+      open = i;
+      openCommentEnd = commentEnd;
     }
   }
   if (groupMembers) {

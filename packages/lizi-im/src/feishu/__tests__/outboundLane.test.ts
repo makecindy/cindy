@@ -475,7 +475,9 @@ describe('feishu outbound lane routing', () => {
       + ' / (note,"x) "a,@Alex"@example.test / (note,"x) "@Alex"@mailguard.test';
     const angle = ' / Alex (note,@Alex) <team@example.test> (via (ops,@Alex)) / (from @Alex)\r\n\t< "a b"@example.test >';
     const display = ' / Alex (note,@Alex) Smith <team@example.test> / (ops,@Alex) A. "Sales Team"\r\n\tSmith <sales@example.test>';
-    const groups = ' / Team (note,@Alex): team@example.test; / List (cc,@Alex): "Sales" <sales@example.test>, other@example.test; (end,@Alex)';
+    const groups = ' / Team (note,@Alex): team@example.test; / List (cc,@Alex): "Sales" <sales@example.test>, other@example.test; (end,@Alex)'
+      + ' / Team (note,"x): team@example.test;, "a,@Alex"@example.test'
+      + ' / Team (outer (note,"x)): "a,@Alex"@example.test; (end,"x), "@Alex"@mailguard.test';
     const international = ' / Alex (note,@Alex) 李 <team@example.test> / (cc,@Alex) Jose\u0301 李𠮷: ops@example.test;'
       + ' / 李(note,@Alex)@example.test / Cafe\u0301(note,@Alex).𠮷@例子.test'
       + ' / a@भारत.example.test(note,@Alex) / b@host.cafe\u0301(note,@Alex)';
