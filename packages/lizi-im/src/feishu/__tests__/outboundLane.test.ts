@@ -237,6 +237,22 @@ describe('feishu outbound lane routing', () => {
     );
   });
 
+  // #14337 (unit): the card strips unequal backtick runs even when CommonMark
+  // sees ordinary text. Assert the actual SDK body and both independent IDs.
+  it.each(['reply', 'finalize'])('preserves a name continued by unequal backtick runs on %s', async route => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [
+      { member_id: 'ou_short', name: 'Alex' }, { member_id: 'ou_long', name: 'Alexander' },
+    ], has_more: false } });
+    const input = '@Alex``ander``` / @Alex / @Alexander';
+    if (route === 'reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
+    else await (await start('g/oc_here')).finalize(input);
+    const sdk = route === 'reply' ? larkMocks.reply : larkMocks.patch;
+    const payload = sdk.mock.lastCall![0].data as { content: string };
+    expect(JSON.parse(payload.content).body.elements[0].content).toBe(
+      '@Alexander / <at id="ou_short"></at> / <at id="ou_long"></at>',
+    );
+  });
+
   // #14337 (unit): attachment labels are upload metadata, and font tags
   // disappear from the visible name. Check the actual SDK upload and card.
   it('preserves the managed file label in the final upload', async () => {

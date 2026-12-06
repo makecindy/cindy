@@ -312,6 +312,9 @@ export async function resolveOutboundMentions(
         break;
       }
       const after = skipHiddenMarkdown(end, delimiters);
+      // The card can strip even unequal backtick runs that CommonMark treats
+      // as text. A remaining raw backtick cannot prove this alias ends here.
+      if (format === 'markdown' && text[after] === '`') continue;
       const next = escapes?.get(after);
       const first = next?.value ?? text.slice(after, after + 1);
       const second = skipHiddenMarkdown(next?.end ?? after + 1, delimiters);
