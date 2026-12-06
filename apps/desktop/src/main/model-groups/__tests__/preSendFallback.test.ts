@@ -146,6 +146,58 @@ describe('smart routing pre-send fallback', () => {
     expect(evalCalls).toEqual([[], [modelGroupCandidateKey(flakyB)]]);
   });
 
+  it.each([{ deferred: true }, { superseded: true }])(
+    'stops trying image candidates when the first selection is %o',
+    async (routeOutcome) => {
+      const current = { agentKind: 'pi', model: 'text-only', providerId: 'local' } as const;
+      const evaluateTurnRouting = vi.fn(async () => ({
+        action: 'switch' as const,
+        cause: 'image-input' as const,
+        selection: { type: 'route' as const, id: 'vision' },
+        groupName: 'Vision route',
+        fromLabel: 'Text model',
+        toLabel: 'Vision model',
+        target: { ...current, model: 'vision-model', agentDeviceId: null },
+        crossEngine: false,
+        crossLocation: false,
+      }));
+      const applySameEngineRoute = vi.fn(async () => routeOutcome);
+
+      const result = await runModelGroupBeforeSend({
+        readSession: async () => ({ ...current, source: 'plugin' }),
+        evaluateTurnRouting,
+        applySameEngineRoute,
+        performCrossSwitch: vi.fn(async () => ({ switched: true })),
+      }, 'task-with-image', { hasImages: true });
+
+      expect(result).toEqual({ switched: false });
+      expect(evaluateTurnRouting).toHaveBeenCalledOnce();
+      expect(applySameEngineRoute).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('returns immediately for an unbound local task when the remote directory is offline', async () => {
+    const locations = vi.fn(() => new Promise<never>(() => {}));
+    const runtime = createModelGroupRuntime({
+      scope: () => 'owner-1',
+      localViews: async () => [],
+      localAgents: () => ['pi'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      runningSessions: () => [],
+      locations,
+      remoteViews: async () => ({ views: [], stale: false }),
+      readSession: async () => null,
+      isShared: () => false,
+      hasGoal: async () => false,
+    });
+
+    await expect(runtime.evaluateTurnRouting('unbound-task', {
+      source: 'user', agentKind: 'pi', model: 'local-model', providerId: 'local',
+    })).resolves.toEqual({ action: 'keep', reason: 'unbound' });
+    expect(locations).not.toHaveBeenCalled();
+  });
+
   it('waits for remote catalogs in evaluateTurnRouting when remote cache is unready or invalidated so merged share routes can fall back', async () => {
     const shareDead = 'share:dead-share';
     const shareHealthy = 'share:healthy-share';

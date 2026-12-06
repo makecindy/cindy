@@ -17989,15 +17989,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           overrides,
         );
       },
-      canSmartRouteFallback: async sessionId => {
+      readSmartRouteFallback: async sessionId => {
         const row = await getSessionRowSnapshot(sessionId);
         if (!row || row.status !== 'active' || row.scheduledModelBaseline || !isModelGroupRecoverySource(row.source)) {
-          return false;
+          return null;
         }
         const binding = await activeModelGroupBinding(sessionId, row);
-        if (!binding || binding.selection.type !== 'route') return false;
-        if (!(await isModelGroupAutoSwitchEnabledForSelection(binding.selection))) return false;
-        return modelGroupSessionStart.canRoute(binding.selection.id).catch(() => false);
+        if (!binding || binding.selection.type !== 'route') return null;
+        if (!(await isModelGroupAutoSwitchEnabledForSelection(binding.selection))) return null;
+        return await modelGroupSessionStart.canRoute(binding.selection.id).catch(() => false) ? binding : null;
       },
     }),
     readPluginName: getInstalledGhostName,
@@ -18017,7 +18017,30 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .limit(1);
       return latestAssistant;
     },
-    forkSessionAtMessage,
+    forkSessionAtMessage: async (sourceId, messageId, fallbackBinding) => {
+      if (!fallbackBinding) return forkSessionAtMessage(sourceId, messageId);
+      const assertOwner = captureSessionOwner();
+      assertOwner();
+      const forked = await forkSessionAtMessage(sourceId, messageId, {
+        assertCurrent: async () => assertOwner(),
+      });
+      assertOwner();
+      // A fork may start on a historical source. Match the binding to the child's
+      // concrete route so pre-send evaluation can use the inherited selection.
+      if (!forked.providerId || !bindModelGroupSession(
+        forked.id,
+        fallbackBinding.selection,
+        modelGroupCandidateKey({
+          agentKind: forked.agentKind,
+          model: forked.model,
+          providerId: forked.providerId,
+          agentDeviceId: forked.agentDeviceId ?? undefined,
+        }),
+        Date.now(),
+        { taskEffort: fallbackBinding.taskEffort, taskEffortLevel: fallbackBinding.taskEffortLevel },
+      )) throw new Error('无法为分叉任务绑定智能路由');
+      return forked;
+    },
     broadcastSessionCreated,
   }));
   setGhostSessionRevealer((sessionId) => openMainWindowSession(sessionId));

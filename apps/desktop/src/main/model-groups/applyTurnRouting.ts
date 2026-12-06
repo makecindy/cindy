@@ -294,11 +294,12 @@ export async function runModelGroupBeforeSend(
 
     const applySwitchDecision = async (
       switchDecision: ModelGroupTurnDecisionSwitch,
-    ): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> => {
+    ): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch; stopRetry?: true }> => {
       const targetMakerAgent = dbToMakerEngineKind(switchDecision.target.agentKind);
       let committedModel = switchDecision.target.model;
       let committedProviderId = switchDecision.target.providerId;
       let switched = false;
+      let stopRetry = false;
       const selectedFastMode = deferred?.options.fastMode === false ? false : switchDecision.target.fastMode;
       const nextFastMode = switchDecision.target.agentKind === 'acp'
         ? false
@@ -367,7 +368,9 @@ export async function runModelGroupBeforeSend(
             ...localRoute,
           });
           switched = crossRes.switched;
-        } else if (!sameRes.deferred && !sameRes.superseded) {
+        } else if (sameRes.deferred || sameRes.superseded) {
+          stopRetry = true;
+        } else {
           switched = true;
           committedModel = sameRes.effectiveModelId ?? committedModel;
           if (sameRes.effectiveProviderId) committedProviderId = sameRes.effectiveProviderId;
@@ -391,7 +394,7 @@ export async function runModelGroupBeforeSend(
 
       if (!switched) {
         if (applyingDeferredChoice) throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected route could not be applied');
-        return { switched: false };
+        return { switched: false, ...(stopRetry ? { stopRetry: true } : {}) };
       }
 
       commitRoute();
@@ -458,6 +461,7 @@ export async function runModelGroupBeforeSend(
         currentDecision.cause === 'preflight-unavailable' || currentDecision.cause === 'image-input';
       try {
         const applied = await applySwitchDecision(currentDecision);
+        if (applied.stopRetry) return { switched: false };
         if (applied.switched || !canRetryNextCandidate) return applied;
       } catch (error) {
         if (!canRetryNextCandidate) throw error;

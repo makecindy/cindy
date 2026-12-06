@@ -1,5 +1,6 @@
 import type { SessionMeta } from '@cindy/maker-core';
 import { sanitizeSourceName } from '@cindy/maker-shared/message-source';
+import type { ModelGroupSessionBinding } from '../model-groups/sessionBindings.js';
 import type { GhostAgentTurnRunner, GhostAgentTurnRunResult } from '../cindy-brain/agentSlot.js';
 
 type GhostAgentSendResult =
@@ -8,7 +9,7 @@ type GhostAgentSendResult =
 
 export interface GhostAgentTurnRunnerDeps {
   readSessionMeta(id: string): Promise<Pick<SessionMeta, 'remoteHostId' | 'agentDeviceId'> | null>;
-  admitLocalSession(id: string): Promise<unknown>;
+  admitLocalSession(id: string): Promise<ModelGroupSessionBinding | void>;
   readPluginName(id: string): string | null | undefined;
   send(params: {
     sourcePlugin: { pluginId: string; name?: string };
@@ -21,7 +22,7 @@ export interface GhostAgentTurnRunnerDeps {
     title?: string;
   }): Promise<GhostAgentSendResult>;
   readLatestAssistant(id: string): Promise<{ clientId: string | null } | undefined>;
-  forkSessionAtMessage(sessionId: string, messageId: string): Promise<{ id: string }>;
+  forkSessionAtMessage(sessionId: string, messageId: string, fallbackBinding?: ModelGroupSessionBinding): Promise<{ id: string }>;
   broadcastSessionCreated(id: string): void;
 }
 
@@ -43,8 +44,8 @@ export function createLocalGhostSessionAdmission(deps: {
   admitBuiltinSession(id: string): Promise<unknown>;
   admitPluginEngineSession(source: LocalGhostSessionMeta): unknown;
   /** When the task's current local source is unavailable, allow dispatch if its bound smart route has a healthy fallback. */
-  canSmartRouteFallback?(id: string): Promise<boolean> | boolean;
-}): (sessionId: string) => Promise<unknown> {
+  readSmartRouteFallback?(id: string): Promise<ModelGroupSessionBinding | null>;
+}): GhostAgentTurnRunnerDeps['admitLocalSession'] {
   return async (sessionId) => {
     const assertOwner = deps.captureOwner();
     assertOwner();
@@ -55,14 +56,16 @@ export function createLocalGhostSessionAdmission(deps: {
         if (deps.hasPendingAgentSwitch(sessionId)) {
           throw new Error('发起任务正在切换模型，请稍后重试');
         }
-        return deps.admitPluginEngineSession(meta);
+        deps.admitPluginEngineSession(meta);
+      } else {
+        await deps.admitBuiltinSession(sessionId);
       }
-      return await deps.admitBuiltinSession(sessionId);
     } catch (error) {
       assertOwner();
-      if (meta && !deps.hasPendingAgentSwitch(sessionId) && (await deps.canSmartRouteFallback?.(sessionId)) === true) {
+      if (meta && !deps.hasPendingAgentSwitch(sessionId)) {
+        const fallbackBinding = await deps.readSmartRouteFallback?.(sessionId);
         assertOwner();
-        return undefined;
+        if (fallbackBinding && !deps.hasPendingAgentSwitch(sessionId)) return fallbackBinding;
       }
       throw error;
     }
@@ -90,11 +93,14 @@ export function createGhostAgentTurnRunner(deps: GhostAgentTurnRunnerDeps): Ghos
 
     // This surface acts on the user's task, so keep its own route/permissions.
     // Admission is shared with plugin-owned tasks; their defaults must not replace it.
+    let fallbackBinding: ModelGroupSessionBinding | void = undefined;
     try {
       // SSH and remote Agent routes belong to their execution host's catalog.
       // Let the normal send path restore/queue the task and report remote failures.
       const source = await deps.readSessionMeta(request.sourceSessionId);
-      if (!source?.remoteHostId && !source?.agentDeviceId) await deps.admitLocalSession(request.sourceSessionId);
+      if (!source?.remoteHostId && !source?.agentDeviceId) {
+        fallbackBinding = await deps.admitLocalSession(request.sourceSessionId);
+      }
     }
     catch (error) { return { ok: false, errorCode: 'MODEL_UNAVAILABLE',
       message: error instanceof Error ? error.message : '任务模型不可用，请在任务中重新选择' }; }
@@ -153,7 +159,9 @@ export function createGhostAgentTurnRunner(deps: GhostAgentTurnRunnerDeps): Ghos
 
     let forkedSessionId: string;
     try {
-      const forked = await deps.forkSessionAtMessage(request.sourceSessionId, latestAssistant.clientId);
+      const forked = await deps.forkSessionAtMessage(
+        request.sourceSessionId, latestAssistant.clientId, fallbackBinding ?? undefined,
+      );
       forkedSessionId = forked.id;
       deps.broadcastSessionCreated(forked.id);
     } catch (err) {

@@ -98,7 +98,7 @@ export interface ModelGroupTurnRoutingDeps {
   readBinding(sessionId: string): Promise<ModelGroupSessionBinding | null> | ModelGroupSessionBinding | null;
   /** 任务在这个供应商账号池里实际绑定的账号；与选路记下的账号不一致(改绑被拒)时以它为准。 */
   readTaskAccount?(sessionId: string, providerId: string): string | undefined;
-  config(): ModelGroupsConfig;
+  config(): ModelGroupsConfig | Promise<ModelGroupsConfig>;
   candidateFacts(
     route: ModelGroupRoute,
     context?: ModelGroupResolveRequest['context'],
@@ -154,7 +154,7 @@ export async function evaluateModelGroupBeforeSend(
   }
 
   const now = deps.now();
-  const config = deps.config();
+  const config = await deps.config();
   const target = modelGroupRouteFor(config, selection, now);
   if (target.outcome === 'missing') {
     return { action: 'keep', reason: 'route-missing' };
