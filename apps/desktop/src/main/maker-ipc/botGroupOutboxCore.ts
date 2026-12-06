@@ -438,20 +438,26 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       if (state.inFlight.has(key) && !confirmed) continue;
       const receipt = confirmed?.messageId ?? journalReceipt(pending, assertCurrent);
       if (!receipt) continue;
-      assertCurrent();
-      const raw = readAtomicFileSync(filename(state, key), { repair: false });
-      if (raw === null || canonical(JSON.parse(raw)) !== canonical(pending)) {
-        finishSettlement(state, key);
-        state.loaded = false;
-        publish(state);
-        fail('STALE_ENTRY');
+      try {
+        assertCurrent();
+        const raw = readAtomicFileSync(filename(state, key), { repair: false });
+        if (raw === null || canonical(JSON.parse(raw)) !== canonical(pending)) {
+          state.settlements.delete(key);
+          state.loaded = false;
+          publish(state);
+          fail('STALE_ENTRY');
+        }
+        const next = sent(pending, receipt);
+        const contents = encode(next);
+        if (confirmed?.confirm && !confirmed.confirm(receipt, assertCurrent)) continue;
+        // The old row already owns its media. Both CAS writes run in this synchronous segment.
+        writeRow(state, next, contents, assertCurrent);
+        state.settlements.delete(key);
+      } finally {
+        // A confirmed send frees the queue even when its receipt cannot be saved yet.
+        state.inFlight.delete(key);
+        state.claims.delete(key);
       }
-      const next = sent(pending, receipt);
-      const contents = encode(next);
-      if (confirmed?.confirm && !confirmed.confirm(receipt, assertCurrent)) continue;
-      // The old row already owns its media. Both CAS writes run in this synchronous segment.
-      writeRow(state, next, contents, assertCurrent);
-      finishSettlement(state, key);
     }
   }
   async function recoverReceipts(): Promise<void> {

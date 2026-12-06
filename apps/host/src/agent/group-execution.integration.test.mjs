@@ -597,12 +597,20 @@ async function outboxFixture(t, afterService) {
   const document = { id: 'window-1', signal: new AbortController().signal };
   const cmd = (action, fields) => proxy.invoke(command, [{ owner: owner(), action, ...fields }], document);
   const input = { groupId: f.scope.id, clientId: 'outbox-live-message', text: 'Fixture', mentions: { all: false, botIds: [] } };
-  const { entry } = await cmd('enqueue', { enqueueOperationId: 'submitted', entry: {
-    input, status: 'sending', createdAt: 1, after: 0, draft: input.text, tracked: [], attachments: [],
-    files: [], attachmentScope: input.groupId, signature: 'fixture',
-  } });
-  const claim = () => cmd('claim', { groupId: input.groupId, clientId: input.clientId, entryRevision: entry.entryRevision });
-  const { execution } = await claim();
+  async function submit(input, enqueueOperationId, createdAt) {
+    const { entry } = await cmd('enqueue', { enqueueOperationId, entry: {
+      input, status: 'sending', createdAt, after: 0, draft: input.text, tracked: [], attachments: [],
+      files: [], attachmentScope: input.groupId, signature: 'fixture',
+    } });
+    const claim = () => cmd('claim', { groupId: input.groupId, clientId: input.clientId, entryRevision: entry.entryRevision });
+    const { execution } = await claim();
+    return {
+      claim,
+      send: () => proxy.invoke(send, [input, execution], document),
+      posts: () => f.requests.filter(req => req.method === 'POST' && req.body?.operationId === input.clientId).length,
+    };
+  }
+  const { claim, send: sendFirst, posts } = await submit(input, 'submitted', 1);
   const root = ownerScopedUserDataPath();
   const files = name => {
     const dir = path.join(root, name);
@@ -612,8 +620,8 @@ async function outboxFixture(t, afterService) {
   };
   return {
     f, claim, root, cmd,
-    send: () => proxy.invoke(send, [input, execution], document),
-    posts: () => f.requests.filter(req => req.method === 'POST' && req.body?.operationId === input.clientId).length,
+    send: sendFirst, posts,
+    submitSuccessor: () => submit({ ...input, clientId: 'outbox-successor-message', text: 'Next message' }, 'submitted-successor', 2),
     restart() { runtime.dispose(); runtime = createRuntime(); },
     recover: () => runtime.recoverReceipts(),
     files,
@@ -736,6 +744,16 @@ test('outbox recovers successful group receipts across hold boundaries', async t
       } else if (scenario === 'journal intent replaced') {
         assert.equal(recovered.messageId, upstreamId);
         assert.deepEqual(h.facts(), beforeResume);
+        // A failed receipt CAS must leave the replacement intact and free the group to send again.
+        const replacement = readFileSync(journal, 'utf8');
+        const pending = readFileSync(outbox, 'utf8');
+        f.afterMessagePost(undefined);
+        await f.restart();
+        const successor = await h.submitSuccessor();
+        assert.equal((await successor.send()).ok, true);
+        assert.equal(successor.posts(), 1);
+        assert.equal(readFileSync(journal, 'utf8'), replacement);
+        assert.equal(readFileSync(outbox, 'utf8'), pending);
       } else {
         assert.equal(recovered.status, 'sent');
         assert.equal(savedOutbox().messageId, upstreamId);
