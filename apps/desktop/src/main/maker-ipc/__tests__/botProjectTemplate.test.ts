@@ -15,6 +15,50 @@ describe('applyTeammateTemplate', () => {
   let dir = '';
   afterEach(async () => { if (dir) await fs.rm(dir, { recursive: true, force: true }); });
 
+  // #11965, unit: inspect the rules written by the production installer, not source text.
+  // A fresh buddy and v11 upgrades must explain reload timing without replacing personal rules.
+  it('writes agent-facing rules with explicit project-rule reload guidance', async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'buddy-rule-guidance-'));
+    await applyTeammateTemplate(dir, 'Mimi');
+    const rules = await fs.readFile(path.join(dir, 'AGENTS.md'), 'utf8');
+    expect(rules).toContain('You may edit this file');
+    expect(rules).toContain('does not guarantee');
+    expect(rules).toContain('reread');
+    expect(rules).toContain('Restart buddy');
+    expect(rules).toContain('next user message');
+    expect(rules).toContain('history, memory and files');
+    expect(rules).toContain('does not automatically replay');
+    expect(rules).toContain('reviewed and undone');
+    expect(rules).not.toContain('Changes apply to the next task');
+    expect(rules).not.toContain('Mimi may edit');
+    await expect(fs.readFile(path.join(dir, 'CLAUDE.md'), 'utf8')).resolves.toBe('@AGENTS.md\n');
+  });
+
+  it.each([false, true])('upgrades v11 rule guidance while preserving customized rules (%s)', async (customized) => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'buddy-rule-upgrade-'));
+    const files = teammateTemplateFiles('Mimi');
+    const previous = { ...files, 'AGENTS.md': '# Mimi · project rules\n\nMimi may edit this file to improve its own way of working. Changes apply to the next task.\n\n'
+      + files['AGENTS.md'].slice(files['AGENTS.md'].indexOf('For your own configuration')) };
+    await applyTeammateTemplate(dir, 'Mimi', 11, previous);
+    const agents = path.join(dir, 'AGENTS.md');
+    if (customized) await fs.appendFile(agents, '\nKeep my personal rule.\n');
+    const before = await fs.readFile(agents, 'utf8');
+    await applyTeammateTemplate(dir, 'Mimi');
+    const installed = await fs.readFile(agents, 'utf8');
+    if (customized) {
+      expect(installed).toContain('Keep my personal rule.');
+      expect(installed).toBe(before);
+      await expect(fs.readFile(path.join(dir, '.cindy/template/AGENTS.md'), 'utf8')).resolves.toBe(files['AGENTS.md']);
+      expect(JSON.parse(await fs.readFile(path.join(dir, TEAMMATE_TEMPLATE_RECORD), 'utf8')).pending).toContain('AGENTS.md');
+    } else {
+      expect(installed).toBe(files['AGENTS.md']);
+      expect(installed).toContain('You may edit this file');
+    }
+    expect(JSON.parse(await fs.readFile(path.join(dir, TEAMMATE_TEMPLATE_RECORD), 'utf8')).version).toBe(TEAMMATE_TEMPLATE_VERSION);
+    await expect(applyTeammateTemplate(dir, 'Mimi')).resolves.toBe(false);
+    await expect(fs.readFile(agents, 'utf8')).resolves.toBe(installed);
+  });
+
   it('starts a project from the template, keeps its own files, and leaves changed files for merging', async () => {
     dir = await fs.mkdtemp(path.join(os.tmpdir(), 'teammate-template-'));
     const read = (relative: string) => fs.readFile(path.join(dir, relative), 'utf8');
