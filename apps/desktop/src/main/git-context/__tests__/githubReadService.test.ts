@@ -431,6 +431,29 @@ it('follows outer and nested review pagination without modifying shared cached r
   expect(b.observed_at).toBe(a.observed_at);
 });
 
+it('bounds panel reviews to three GitHub pages and omits review bodies and threads', async () => {
+  const { readGithubDetails } = await import('../githubPrDetails');
+  let pages = 0;
+  const fetcher = vi.fn(async (_input, init) => {
+    const { query } = JSON.parse(init.body);
+    expect(query).toContain('reviews(first:100');
+    expect(query).not.toMatch(/(body|reviewThreads|comments)/);
+    pages += 1;
+    return Response.json({ data: { repository: { pullRequest: { reviews: {
+      nodes: Array.from({ length: 100 }, () => ({ state: 'APPROVED', author: { login: 'reviewer' } })),
+      pageInfo: { hasNextPage: true, endCursor: String(pages) },
+    } } } } });
+  });
+  const details = await readGithubDetails({
+    transport: new GithubReadTransport(fetcher as typeof fetch),
+    scope: 'test', token: 'fake', pr: { owner: 'o', repo: 'r', prNumber: 1 },
+    kind: 'reviews', head: 'abc', base: 'main', view: 'panel',
+  });
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  expect(details.items).toHaveLength(300);
+  expect(details).toMatchObject({ partial: true, errors: ['PAGE_LIMIT_REACHED'] });
+});
+
 it('rejects an in-flight response after authorization invalidation', async () => {
   let finish!: (response: Response) => void;
   const fetcher = vi.fn(

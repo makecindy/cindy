@@ -371,6 +371,8 @@ import { ModelPickerSheet } from '@/session/ModelPickerSheet';
 import {
   applyHostModelGroupResult,
   formatHostModelGroupSwitchOfferModel,
+  hostModelGroupUnavailableText,
+  isHostModelGroupTaskMissing,
   parseHostModelGroupSessionBinding,
   stageHostSessionModelGroup,
   resolveHostModelGroup,
@@ -10645,16 +10647,28 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const location = sshHostId
       ? { agentDeviceId: null, sshHostId }
       : (!agentLocationMovable ? { agentDeviceId: nextAgentDeviceId ?? null } : undefined);
-    const result = await resolveHostModelGroup(
-      maker,
-      id,
-      overrides ? { effort: overrides.effort || undefined, fastMode: overrides.fast } : undefined,
-      location,
-      true,
-    );
+    const routeName = group?.name || '';
+    const sourceDeviceName = (agentDeviceId: string) =>
+      remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name ?? t('models.modelGroups.anotherDevice');
+    let result: Awaited<ReturnType<typeof resolveHostModelGroup>>;
+    try {
+      result = await resolveHostModelGroup(
+        maker,
+        id,
+        overrides ? { effort: overrides.effort || undefined, fastMode: overrides.fast } : undefined,
+        location,
+        true,
+        { throwOnError: true },
+      );
+    } catch (err) {
+      if (deviceIdRef.current === deviceAtStart) {
+        showTransientNotice(t('models.modelGroups.picker.switchFailedWhy', { name: routeName, reason: humanizeRemoteError(err) }));
+      }
+      return false;
+    }
     if (deviceIdRef.current !== deviceAtStart) return false;
     if (!result || result.outcome !== 'routed') {
-      showTransientNotice(t('models.modelGroups.picker.switchUnavailable', { name: result?.groupName || group?.name || '' }));
+      showTransientNotice(hostModelGroupUnavailableText(result, routeName, t, sourceDeviceName));
       return false;
     }
     // The route is relative to the controlled task's computer, just like
@@ -10665,13 +10679,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       agentDeviceId: currentPluginEngineIsRemote ? currentSession.agentDeviceId : null,
     };
     if (result.supportsDeferredSessionSelection && !isSameAcpModelRoute(currentRoute, result.route)) {
-      const saved = await stageHostSessionModelGroup(maker, sessionId, id, {
+      const stage = await stageHostSessionModelGroup(maker, sessionId, id, {
         effort: overrides?.effort,
         fastMode: overrides?.fast,
         location,
       });
-      if (!saved) showTransientNotice(t('models.modelGroups.picker.switchUnavailable', { name: result.groupName }));
-      else {
+      if (!stage.staged) {
+        // 登记被拒绝时说出原因(如任务已删除)；没被拒绝却也没登记上，才是路由此刻用不了。
+        showTransientNotice(stage.error !== undefined
+          ? t('models.modelGroups.picker.switchFailedWhy', {
+              name: result.groupName,
+              reason: isHostModelGroupTaskMissing(stage.error)
+                ? t('models.modelGroups.picker.taskGone')
+                : humanizeRemoteError(stage.error),
+            })
+          : t('models.modelGroups.picker.switchUnavailable', { name: result.groupName }));
+      } else {
         if (typeof maker.getModelGroupSessionBinding === 'function') {
           void maker.getModelGroupSessionBinding(sessionId)
             .then((raw) => {
@@ -10683,7 +10706,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         }
         showTransientNotice(t('models.modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
       }
-      return saved;
+      return stage.staged;
     }
     const { route } = result;
     const applied = route.agentKind === 'acp'
@@ -10709,7 +10732,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     showTransientNotice(t('models.modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
     return true;
   }, [currentSession, canUseRemoteSessionControls, controlBusy, sessionHostModelGroups, deviceId, maker, nextAgentDeviceId,
-    agentLocationMovable, currentPluginEngineIsRemote, selectComposerPluginEngine, selectUnifiedComposerModel, sessionId, showTransientNotice, t]);
+    agentLocationMovable, currentPluginEngineIsRemote, selectComposerPluginEngine, selectUnifiedComposerModel, sessionId, showTransientNotice, t,
+    remoteAgentCatalogs]);
   const detachSessionModelGroup = useCallback(async (): Promise<boolean> => {
     if (!sessionId || !deviceId || !canUseRemoteSessionControls || controlBusy) return false;
     const res = await maker.unbindModelGroupSession(sessionId);

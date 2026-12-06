@@ -562,7 +562,7 @@ export function createInputQueue(deps) {
         }
       : undefined;
     // The coordinator's ports (coordinator-deps.ts, every optional port written out).
-    const coordinator = new AgentInputCoordinator(hostCoordinatorDeps({
+    const coordinatorDeps = hostCoordinatorDeps({
       deps, executor, coordinator: () => coordinator, scheduleBridge: () => scheduleBridge, assertCurrent,
       withGroupDispatch(id, clientId, autoResume, send) {
         const run = groupInput(id, autoResume ? resumeOrigins.get(id) ?? clientId : clientId);
@@ -584,7 +584,8 @@ export function createInputQueue(deps) {
       workerInputs,
       remoteStartupRecovery,
       turnNotificationRegistry,
-    }));
+    });
+    const coordinator = new AgentInputCoordinator(coordinatorDeps);
     // The desktop's idle-runtime release (idle-release.ts), one set of watchers per owner runtime.
     const idleRelease = deps.readClaudeIdleMinutes ? createHostIdleRelease({
       coordinator,
@@ -791,6 +792,7 @@ export function createInputQueue(deps) {
       }),
       isTurnRunning: executor.isRunning,
       isTurnSettling: executor.isSettling,
+      isLiveTurnRunning: coordinatorDeps.isLiveTurnRunning,
       drainHistories: () => executor.drainHistories(),
       isTurnRecovering: executor.isRecovering,
       /** Closes a task's idle runtime with the executor letting go of it first (turn-executor.mjs). */
@@ -927,7 +929,7 @@ export function createInputQueue(deps) {
           });
           check();
         }
-        await executor.preparePiSkillRuntime(id, dir, check);
+        await executor.preparePiSkillRuntime(id, dir, options.preferences ?? {}, check);
         check();
       }),
       restoreSession: (id, check) => commandWithRouteLock(id, async () => {

@@ -111,6 +111,9 @@
       "throttled": "刚刚刷新过余额，请稍后重试。",
       "unknown": "Cindy 无法加载供应商余额，请稍后重试。"
     },
+    "commandCode": {
+      "creditsLine": "剩余 {{remaining}} / {{total}} credits"
+    },
     "mimo": {
       "usage": "查看 MiMo Token Plan 用量",
       "period": "当前周期",
@@ -851,6 +854,10 @@
         "clear": "看全部",
         "only": "只看 {{name}}"
       },
+      "col": {
+        "unitPrice": "综合单价/MTok",
+        "unitPriceTooltip": "只算有估算金额的用量：估算金额 ÷ token（含缓存读取和写入），按每百万 token 计。缓存命中率越高，通常越低。"
+      },
       "byParty": {
         "title": "按人",
         "col": {
@@ -1427,7 +1434,7 @@
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "此 SSH 任务暂不支持切换 Harness。请选择当前 Harness 下的模型，或使用所需 Harness 新建 SSH 任务。",
     "MODEL_SELECTION_UNAVAILABLE": "所选模型在该供应商下已不可用。请在设置中检查连接，或重新选择可用模型。",
     "MODEL_CATALOG_UNCONFIRMED": "暂时无法确认模型列表。已保留你选择的模型，可刷新模型列表后重试。",
-    "HARNESS_SWITCH_NOT_READY": "Harness 尚未完成切换。请查看错误详情，待 Harness 就绪后重试。",
+    "HARNESS_SWITCH_NOT_READY": "Harness 尚未完成切换，请稍后重试。",
     "DEVICE_LINK_BUSY": "远端繁忙，请稍后重试。",
     "INVALID_PARAMS": "参数无效，请检查后重试。",
     "PRECONDITION_FAILED": "当前状态下无法执行此操作，请稍后重试。",
@@ -1657,6 +1664,7 @@
     "routing": {
       "scopeMerged": "供应商",
       "scopeRoutes": "智能路由",
+      "scopeAll": "所有模型",
       "left": "{{name}} 还剩 {{n}}%。",
       "unread": "{{name}} 还没读到余量。",
       "expiring_other": "{{count}} 份配额即将回满，尽情用",
@@ -1668,6 +1676,25 @@
       "modelSource": "{{model}} · {{name}}",
       "unreadable": "读不到",
       "a11y": "{{name}}，剩余 {{n}}%，{{detail}}"
+    },
+    "verdict": {
+      "none": "余量都用完了",
+      "unread": "还没读到余量",
+      "empty": "还没有带余量的账号",
+      "low": "{{n}} 个账号快见底",
+      "usedOne": "{{name}} 用完了",
+      "usedMany": "{{n}} 个账号用完了",
+      "fineOne": "{{name}} 余量充足",
+      "fineBoth": "两个账号余量都充足",
+      "fineAll": "{{n}} 个账号余量都充足",
+      "count": "{{n}} 个账号"
+    },
+    "pool": {
+      "lowAll": "都快见底",
+      "low": "{{n}} 个快见底",
+      "usedAll": "都用完了",
+      "used": "{{n}} 个已用完",
+      "nextReset": "最早重置"
     },
     "alert": {
       "none": "余量都用完了",
@@ -20264,6 +20291,16 @@
         "unresolvedLabel": "未解决的 review 评论",
         "checks": "检查",
         "following": "跟进中",
+        "comments": "评论",
+        "unresolvedCount": "{{count}} 未解决",
+        "approvals": "审批",
+        "running": "运行中",
+        "queued": "排队中",
+        "review": {
+          "approved": "已批准",
+          "changesRequested": "要求修改",
+          "reviewRequired": "等待审核"
+        },
         "checksTotal": "共 {{count}} 项",
         "failed": "失败",
         "passed": "通过",
@@ -25953,6 +25990,10 @@
       "deviceTitle": "智能路由 · {{device}}",
       "switched": "「{{name}}」把这个任务换成了 {{model}}",
       "switchUnavailable": "「{{name}}」里现在没有能给这个任务用的来源，模型没换。",
+      "switchUnavailableWhy": "「{{name}}」里现在没有能给这个任务用的来源，模型没换。{{reasons}}。",
+      "skippedSource": "{{source}}：{{reason}}",
+      "switchFailedWhy": "没能换到「{{name}}」：{{reason}}",
+      "taskGone": "找不到这个任务，它可能已被删除或归档。",
       "selectedRouteUnavailable": "所选路由暂时没有可用来源，消息未发送。",
       "chooseUnavailable": "「{{name}}」里现在没有能用的来源，没有选它。",
       "mergedLabel_other": "{{name}} · 路由（{{count}} 个来源）",

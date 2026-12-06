@@ -83,6 +83,8 @@ export interface SubscriptionCapacityPoolRecord {
   /** Optional concise display label for multi-pool accounts (e.g. `Gemini`, `Claude & GPT`). */
   poolLabel?: string;
   windowMinutes: number;
+  /** Set once the pool's quota is reported in whole percents; its samples then need the larger Δp. */
+  percentPrecision?: 'integer';
   active: SubscriptionCapacityActiveWindow | null;
   samples: SubscriptionCapacitySample[];
   updatedAtMs: number;
@@ -235,6 +237,9 @@ export const CAPACITY_MAX_SAMPLES_PER_POOL = 24;
 export const CAPACITY_SAMPLE_RETENTION_MS = 45 * 86_400_000;
 export const CAPACITY_RESET_TOLERANCE_MS = 10 * 60_000;
 export const CAPACITY_DROP_RESET_TOLERANCE_PERCENT = 0.5;
+/** A dip this small while the reported reset time stays put is a stale or differently rounded
+ * reading (Claude alternates its integer usage endpoint with decimal SDK headers), not a reset. */
+export const CAPACITY_SAME_RESET_DROP_TOLERANCE_PERCENT = 2;
 export const CAPACITY_MIN_FULL_USD = 0.5;
 export const CAPACITY_MAX_FULL_USD = 50_000;
 /** Upper bound accepted for a peer's full-cycle token figures (local estimates stay far below). */
@@ -376,25 +381,38 @@ function isSameResetWindow(
   windowMinutes: number,
   atMs: number,
 ): boolean {
-  if (usedPercent < active.baselineUsedPercent - CAPACITY_DROP_RESET_TOLERANCE_PERCENT) {
+  const sameReportedReset =
+    active.resetsAtMs !== null &&
+    resetsAtMs !== null &&
+    Math.abs(resetsAtMs - active.resetsAtMs) <= CAPACITY_RESET_TOLERANCE_MS;
+  const dropTolerance = sameReportedReset
+    ? CAPACITY_SAME_RESET_DROP_TOLERANCE_PERCENT
+    : CAPACITY_DROP_RESET_TOLERANCE_PERCENT;
+  if (usedPercent < active.baselineUsedPercent - dropTolerance) {
     return false;
   }
-  if (usedPercent < active.lastUsedPercent - CAPACITY_DROP_RESET_TOLERANCE_PERCENT) {
+  if (usedPercent < active.lastUsedPercent - dropTolerance) {
     return false;
   }
   if (active.resetsAtMs !== null && resetsAtMs !== null) {
-    return Math.abs(resetsAtMs - active.resetsAtMs) <= CAPACITY_RESET_TOLERANCE_MS;
+    return sameReportedReset;
   }
   const spanMs = Math.max(windowMinutes, active.windowMinutes, 60) * MINUTE_MS;
   return atMs - active.baselineAtMs <= spanMs;
 }
 
-function isValidSample(sample: SubscriptionCapacitySample, nowMs: number): boolean {
+function minSampleDeltaPercent(percentPrecision: SubscriptionCapacityPoolRecord['percentPrecision']): number {
+  return percentPrecision === 'integer'
+    ? CAPACITY_MIN_INTEGER_SAMPLE_DELTA_PERCENT
+    : CAPACITY_MIN_SAMPLE_DELTA_PERCENT;
+}
+
+function isValidSample(sample: SubscriptionCapacitySample, nowMs: number, minDeltaPercent: number): boolean {
   if (
     !Number.isFinite(sample.observedAtMs) ||
     nowMs - sample.observedAtMs > CAPACITY_SAMPLE_RETENTION_MS ||
     !Number.isFinite(sample.deltaPercent) ||
-    sample.deltaPercent < CAPACITY_MIN_SAMPLE_DELTA_PERCENT
+    sample.deltaPercent < minDeltaPercent
   ) {
     return false;
   }
@@ -411,12 +429,16 @@ function isValidSample(sample: SubscriptionCapacitySample, nowMs: number): boole
   return hasValidUsd || hasValidWeighted;
 }
 
+/** Integer-percent pools also drop samples kept from before their 5% threshold (Δp 3–4 carried
+ * up to ±33% rounding error and skewed the P75 for accounts that had them). */
 function pruneSamples(
   samples: readonly SubscriptionCapacitySample[],
   nowMs: number,
+  percentPrecision: SubscriptionCapacityPoolRecord['percentPrecision'],
 ): SubscriptionCapacitySample[] {
+  const minDeltaPercent = minSampleDeltaPercent(percentPrecision);
   return samples
-    .filter((sample) => isValidSample(sample, nowMs))
+    .filter((sample) => isValidSample(sample, nowMs, minDeltaPercent))
     .slice(-CAPACITY_MAX_SAMPLES_PER_POOL);
 }
 
@@ -433,6 +455,10 @@ export function observeCapacityQuota(
       ? input.windowMinutes
       : record?.windowMinutes ?? 10_080;
   const poolLabel = input.poolLabel?.trim() || record?.poolLabel;
+  const percentPrecision = input.percentPrecision
+    ? input.percentPrecision === 'integer' ? 'integer' : undefined
+    : record?.percentPrecision;
+  const precisionField = percentPrecision ? { percentPrecision } : {};
 
   // Reject non-finite percent or timestamp instead of coercing NaN to 0 and triggering a fake reset.
   if (!Number.isFinite(input.usedPercent) || !Number.isFinite(input.atMs)) {
@@ -467,7 +493,7 @@ export function observeCapacityQuota(
     record !== undefined &&
     record.windowMinutes > 0 &&
     Math.max(record.windowMinutes, windowMinutes) / Math.min(record.windowMinutes, windowMinutes) > 2;
-  const existingSamples = windowLengthChanged ? [] : pruneSamples(record?.samples ?? [], atMs);
+  const existingSamples = windowLengthChanged ? [] : pruneSamples(record?.samples ?? [], atMs, percentPrecision);
 
   const freshActive = (): SubscriptionCapacityActiveWindow => ({
     resetsAtMs,
@@ -493,6 +519,7 @@ export function observeCapacityQuota(
         poolKey: input.poolKey,
         ...(poolLabel ? { poolLabel } : {}),
         windowMinutes,
+        ...precisionField,
         active: freshActive(),
         samples: existingSamples,
         updatedAtMs: atMs,
@@ -509,6 +536,7 @@ export function observeCapacityQuota(
         poolKey: input.poolKey,
         ...(poolLabel ? { poolLabel } : {}),
         windowMinutes,
+        ...precisionField,
         active: freshActive(),
         samples: existingSamples,
         updatedAtMs: atMs,
@@ -536,10 +564,9 @@ export function observeCapacityQuota(
   const hasLocalSpend =
     active.segmentTurns > 0 &&
     (active.segmentUsd > 0 || finitePositive(active.segmentWeightedTokens) > 0);
-  const minDelta =
-    hasLocalSpend && input.percentPrecision === 'integer'
-      ? CAPACITY_MIN_INTEGER_SAMPLE_DELTA_PERCENT
-      : CAPACITY_MIN_SAMPLE_DELTA_PERCENT;
+  const minDelta = hasLocalSpend
+    ? minSampleDeltaPercent(percentPrecision)
+    : CAPACITY_MIN_SAMPLE_DELTA_PERCENT;
   if (deltaPercent >= minDelta && input.localTurnInFlight !== true) {
     const segWeighted = finitePositive(active.segmentWeightedTokens);
     const hasUnpriced = (active.segmentUnpricedTurns ?? 0) > 0;
@@ -567,7 +594,7 @@ export function observeCapacityQuota(
           turnCount: active.segmentTurns,
           observedAtMs: atMs,
         };
-        nextSamples = pruneSamples([...existingSamples, sample], atMs);
+        nextSamples = pruneSamples([...existingSamples, sample], atMs, percentPrecision);
         sampleEmitted = true;
       }
     }
@@ -593,6 +620,7 @@ export function observeCapacityQuota(
       poolKey: input.poolKey,
       ...(poolLabel ? { poolLabel } : {}),
       windowMinutes,
+      ...precisionField,
       active: nextActive,
       samples: nextSamples,
       updatedAtMs: Math.max(record.updatedAtMs, atMs),
@@ -622,7 +650,7 @@ export function computeCapacityEstimate(
   options: { remainingPercent?: number | null; nowMs?: number } = {},
 ): SubscriptionCapacityEstimate {
   const nowMs = options.nowMs ?? Date.now();
-  const valid = pruneSamples(record.samples, nowMs);
+  const valid = pruneSamples(record.samples, nowMs, record.percentPrecision);
   const sampleCount = valid.length;
   const observedDeltaPercent = valid.reduce((sum, sample) => sum + sample.deltaPercent, 0);
   const isReady =
@@ -927,6 +955,7 @@ export function parseSubscriptionCapacityFile(raw: unknown): SubscriptionCapacit
         ? { poolLabel: item.poolLabel.trim() }
         : {}),
       windowMinutes,
+      ...(item.percentPrecision === 'integer' ? { percentPrecision: 'integer' as const } : {}),
       active,
       samples: samples.slice(-CAPACITY_MAX_SAMPLES_PER_POOL),
       updatedAtMs,
@@ -1041,6 +1070,14 @@ export function normalizeCapacityPlanTier(
   }
 
   if (family === 'codex') {
+    // Since 2026-04 ChatGPT Pro comes in two sizes: the $200 tier (`promax`, 20× Plus) and the
+    // $100 tier (`prolite`, 5× Plus). A bare `pro` keeps the earlier prior.
+    if (/\bpro[\s_-]*max\b/i.test(plan)) {
+      return { family, tierKey: 'pro-max', multiplier: 20, defaultWeeklyUsd: 1200 };
+    }
+    if (/\bpro[\s_-]*lite\b/i.test(plan)) {
+      return { family, tierKey: 'pro-lite', multiplier: 5, defaultWeeklyUsd: 300 };
+    }
     if (/\bpro\b/i.test(plan)) {
       return { family, tierKey: 'pro', multiplier: 10, defaultWeeklyUsd: 600 };
     }

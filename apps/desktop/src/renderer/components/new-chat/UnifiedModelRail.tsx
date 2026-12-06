@@ -610,7 +610,7 @@ function RailButtonView({
       ? null
       : showDualLayer && isShortThrottled
         ? `${t('quotaCard.remainingPercent', { percent: remaining })} · ${t('modelGroups.balance.cycleRemaining', { percent: cycleRemaining })}`
-        : `${t(quotaLabelKey)} · ${t('quotaCard.remainingPercent', { percent: remaining })}`;
+        : `${t(mixed?.left == null ? ownQuota?.labelKey ?? quotaLabelKey : quotaLabelKey)} · ${t('quotaCard.remainingPercent', { percent: remaining })}`;
   const reset = formatQuotaResetCountdown(quota?.resetsAt, nowMs, t);
   const zhipuWindows = mixed?.left == null ? ownQuota?.zhipuPlan?.windows : undefined;
   const showZhipuPlan = mixed?.left == null && (zhipuPlanLabel || zhipuWindows?.length);

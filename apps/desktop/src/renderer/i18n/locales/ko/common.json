@@ -111,6 +111,9 @@
       "throttled": "잔액을 방금 새로고침했습니다. 잠시 후 다시 시도하세요.",
       "unknown": "제공자 잔액을 불러올 수 없습니다. 나중에 다시 시도하세요."
     },
+    "commandCode": {
+      "creditsLine": "남은 credits {{remaining}} / {{total}}"
+    },
     "mimo": {
       "usage": "MiMo Token Plan 사용량 보기",
       "period": "현재 주기",
@@ -851,6 +854,10 @@
         "clear": "전체 보기",
         "only": "{{name}}만 보기"
       },
+      "col": {
+        "unitPrice": "평균 단가/MTok",
+        "unitPriceTooltip": "예상 금액이 있는 사용량만: 예상 금액 ÷ 토큰(캐시 읽기·쓰기 포함), 100만 토큰당 기준입니다. 캐시 적중률이 높을수록 보통 낮아집니다."
+      },
       "byParty": {
         "title": "사람별",
         "col": {
@@ -1427,7 +1434,7 @@
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "이 SSH 작업에서는 Harness를 전환할 수 없습니다. 현재 Harness의 모델을 선택하거나 필요한 Harness로 새 SSH 작업을 만드세요.",
     "MODEL_SELECTION_UNAVAILABLE": "선택한 모델을 해당 제공자에서 더 이상 사용할 수 없습니다. 설정에서 연결을 확인하거나 사용 가능한 모델을 다시 선택하세요.",
     "MODEL_CATALOG_UNCONFIRMED": "모델 목록을 확인할 수 없습니다. 선택한 모델은 유지됩니다. 모델 목록을 새로 고친 후 다시 시도하세요.",
-    "HARNESS_SWITCH_NOT_READY": "Harness 전환이 완료되지 않았습니다. 오류 세부 정보를 확인하고 Harness가 준비되면 다시 시도하세요.",
+    "HARNESS_SWITCH_NOT_READY": "Harness 전환이 아직 완료되지 않았습니다. 잠시 후 다시 시도하세요.",
     "DEVICE_LINK_BUSY": "원격 컴퓨터가 사용 중입니다. 잠시 후 다시 시도해 주세요.",
     "INVALID_PARAMS": "입력값이 올바르지 않습니다. 확인 후 다시 시도하세요.",
     "PRECONDITION_FAILED": "현재 상태에서는 이 작업을 수행할 수 없습니다. 잠시 후 다시 시도하세요.",
@@ -1657,6 +1664,7 @@
     "routing": {
       "scopeMerged": "제공자",
       "scopeRoutes": "스마트 라우팅",
+      "scopeAll": "모든 모델",
       "left": "{{name}}에 {{n}}% 남았어요.",
       "unread": "{{name}}의 남은 양을 아직 읽지 못했어요.",
       "expiring_other": "할당량 {{count}}개가 곧 다시 채워집니다. 마음껏 사용하세요",
@@ -1668,6 +1676,25 @@
       "modelSource": "{{model}} · {{name}}",
       "unreadable": "읽지 못함",
       "a11y": "{{name}}, {{n}}% 남음, {{detail}}"
+    },
+    "verdict": {
+      "none": "모두 다 썼어요",
+      "unread": "남은 양을 아직 읽지 못했어요",
+      "empty": "남은 양을 보여 줄 계정이 아직 없어요",
+      "low": "계정 {{n}}개 곧 소진",
+      "usedOne": "{{name}} 다 썼어요",
+      "usedMany": "계정 {{n}}개 다 썼어요",
+      "fineOne": "{{name}} 여유 있어요",
+      "fineBoth": "두 계정 모두 여유 있어요",
+      "fineAll": "계정 {{n}}개 모두 여유 있어요",
+      "count": "계정 {{n}}개"
+    },
+    "pool": {
+      "lowAll": "모두 곧 소진",
+      "low": "{{n}}개 곧 소진",
+      "usedAll": "모두 다 씀",
+      "used": "{{n}}개 다 씀",
+      "nextReset": "가장 빠른 초기화"
     },
     "alert": {
       "none": "모두 다 썼어요",
@@ -20264,6 +20291,16 @@
         "unresolvedLabel": "미해결 리뷰 코멘트",
         "checks": "검사",
         "following": "팔로우 중",
+        "comments": "댓글",
+        "unresolvedCount": "미해결 {{count}}개",
+        "approvals": "승인",
+        "running": "실행 중",
+        "queued": "대기 중",
+        "review": {
+          "approved": "승인됨",
+          "changesRequested": "변경 요청됨",
+          "reviewRequired": "검토 필요"
+        },
         "checksTotal": "총 {{count}}개",
         "failed": "실패",
         "passed": "통과",
@@ -25954,6 +25991,10 @@
       "deviceTitle": "스마트 라우팅 · {{device}}",
       "switched": "'{{name}}'이(가) 이 작업을 {{model}}(으)로 바꿨습니다",
       "switchUnavailable": "'{{name}}'에 지금 이 작업에서 쓸 수 있는 소스가 없습니다. 모델을 바꾸지 않았습니다.",
+      "switchUnavailableWhy": "'{{name}}'에 지금 이 작업에서 쓸 수 있는 소스가 없습니다. 모델을 바꾸지 않았습니다. {{reasons}}.",
+      "skippedSource": "{{source}}: {{reason}}",
+      "switchFailedWhy": "'{{name}}'(으)로 전환하지 못했습니다: {{reason}}",
+      "taskGone": "이 작업을 찾을 수 없습니다. 삭제되었거나 보관되었을 수 있습니다.",
       "selectedRouteUnavailable": "선택한 경로에 지금 사용할 수 있는 소스가 없어 메시지를 보내지 않았습니다.",
       "chooseUnavailable": "'{{name}}'에 지금 쓸 수 있는 소스가 없어 선택하지 않았습니다.",
       "mergedLabel_other": "{{name}} · 라우트(소스 {{count}}개)",

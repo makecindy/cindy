@@ -92,8 +92,9 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
   let remoteCatalogs: { scope: string; at: number; provisional: boolean; value: Map<string, ProviderView[]>; pluginEngines: Map<string, PluginEngineView[]> } | null = null;
   let remoteReading: { scope: string; promise: Promise<void>; invalidated: boolean } | null = null;
   let lastLocal: { scope: string; views: ProviderView[]; pluginEngines: readonly PluginEngineView[] } | null = null;
-  let refreshing: Promise<void> | null = null;
+  let refreshing: Promise<boolean> | null = null;
   let refreshedAt = 0;
+  let localRefreshSucceeded = false;
   let localCatalogInvalidated = false;
 
   function publishCatalog(): void {
@@ -253,13 +254,14 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     return views;
   }
 
-  async function refreshLocalCatalog(): Promise<void> {
+  async function refreshLocalCatalog(): Promise<boolean> {
     while (true) {
       localCatalogInvalidated = false;
-      await loadLocalViews().catch(() => undefined);
+      const succeeded = await loadLocalViews().then(() => true, () => false);
       if (!localCatalogInvalidated) {
         refreshedAt = now();
-        return;
+        localRefreshSucceeded = succeeded;
+        return succeeded;
       }
     }
   }
@@ -276,16 +278,19 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
    * `remoteMaxAgeMs` applies when the caller does not wait for the remote catalogs: it is how old a
    * catalog the caller can draw from before this refresh reads the other computers again.
    */
-  function refreshAutoModelGroupRoutes(options: { waitRemote?: boolean; remoteMaxAgeMs?: number } = {}): Promise<void> {
+  function refreshAutoModelGroupRoutes(options: { waitRemote?: boolean; requireLocalCatalog?: boolean; remoteMaxAgeMs?: number } = {}): Promise<void> {
     const refresh = !refreshing && !localCatalogInvalidated && now() - refreshedAt < LOCAL_CATALOG_TTL_MS
-      ? Promise.resolve()
+      ? Promise.resolve(localRefreshSucceeded)
       : (refreshing ??= refreshLocalCatalog().finally(() => { refreshing = null; }));
     // Reuse the existing in-flight read or its TTL. A previous non-provisional
     // snapshot is not evidence that the background refresh has published yet.
-    if (options.waitRemote) return refresh.then(() => readRemoteCatalogs(true));
-    // The local refresh is shared by concurrent callers, so each caller's own bound starts the remote read.
-    void refresh.then(() => readRemoteCatalogs(false, options.remoteMaxAgeMs));
-    return refresh;
+    return refresh.then(succeeded => {
+      if (!succeeded && options.requireLocalCatalog) throw new Error('MODEL_GROUP_LOCAL_CATALOG_UNAVAILABLE');
+      if (options.waitRemote) return readRemoteCatalogs(true);
+      // The local refresh is shared by concurrent callers, so each caller's own bound starts the remote
+      // read; as before, a failed local read starts none. readRemoteCatalogs never rejects.
+      if (succeeded) void readRemoteCatalogs(false, options.remoteMaxAgeMs);
+    });
   }
 
   const { sshFilter, sshCodexViews } = createSshModelGroupSupport({
@@ -358,12 +363,20 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     current: ModelGroupTurnCurrentRoute,
     turn: ModelGroupTurnContext = {},
   ): Promise<ModelGroupTurnDecision> {
-    await refreshAutoModelGroupRoutes({ waitRemote: false });
-    return evaluateModelGroupBeforeSend(
+    let waitedForRemote = false;
+    const runEvaluate = (forceWaitRemote = false) => evaluateModelGroupBeforeSend(
       {
         readBinding: readModelGroupBindingForDispatch,
         ...(ports.taskAccount ? { readTaskAccount: ports.taskAccount } : {}),
-        config: readModelGroupsConfigForSelected,
+        config: async () => {
+          const scope = ports.scope();
+          waitedForRemote = forceWaitRemote || Boolean(
+            ports.locations && (ports.remoteViews || ports.remotePluginEngines)
+            && (!remoteCatalogs || remoteCatalogs.scope !== scope || remoteCatalogs.provisional || !Number.isFinite(remoteCatalogs.at)),
+          );
+          await refreshAutoModelGroupRoutes({ waitRemote: waitedForRemote });
+          return readModelGroupsConfigForSelected();
+        },
         candidateFacts: (route, context, options) => resolver.candidateFacts(route, context, options),
         now,
       },
@@ -371,6 +384,11 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
       current,
       turn,
     );
+    const first = await runEvaluate();
+    if (first.action === 'keep' && first.reason === 'route-missing' && !waitedForRemote) {
+      return runEvaluate(true);
+    }
+    return first;
   }
 
   async function pickModelGroupRoute(
@@ -413,6 +431,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     lastLocal = null;
     refreshing = null;
     refreshedAt = 0;
+    localRefreshSucceeded = false;
     localCatalogInvalidated = false;
     resolver.dispose();
     ports.onDispose?.();
