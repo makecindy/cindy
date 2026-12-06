@@ -1,3 +1,4 @@
+import { isCopilotUsageProvider } from './copilotUsage';
 import { hasStepFunPlanRoute } from './stepFunPlanUsage';
 import { isCommandCodeProviderView } from './commandCodeUsage';
 import { isKimiCodingProviderView } from './kimiCodingUsage';
@@ -85,6 +86,7 @@ export const routingPlanReaders = {
   zhipu: isZhipuCodingPlanProviderView,
   'stepfun-plan': hasStepFunPlanRoute,
   'mimo-token-plan': hasMimoTokenPlanRoute,
+  copilot: isCopilotUsageProvider,
 };
 export type RoutingQuotaPlan = keyof typeof routingPlanReaders;
 
