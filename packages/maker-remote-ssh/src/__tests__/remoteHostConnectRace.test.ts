@@ -403,6 +403,38 @@ describe('RemoteHost arm/disconnect race', () => {
     },
   );
 
+  it('settles all reconnect waiters when SSH ownership changes before the next dial', async () => {
+    vi.useFakeTimers();
+    const ownerChanged = Object.assign(new Error('SSH connection owner changed'), { code: 'OWNER_CHANGED' });
+    const assertAdmission = vi.fn();
+    const host = new RemoteHost(HOST_CONFIG, {
+      logger: noopLogger,
+      captureDialAdmission: () => assertAdmission,
+    });
+    try {
+      const connecting = host.connect();
+      await vi.advanceTimersByTimeAsync(0);
+      h.client!.emit('ready');
+      await connecting;
+      const readyAt = host.snapshot().statusChangedAt;
+      const connectionCount = h.createClient.mock.calls.length;
+      h.client!.emit('close');
+      assertAdmission.mockImplementation(() => { throw ownerChanged; });
+
+      const reconnect = expect(host.waitForReconnect(readyAt, new AbortController().signal))
+        .rejects.toBe(ownerChanged);
+      const joining = expect(host.connect()).rejects.toBe(ownerChanged);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(host.getStatus()).toBe('failed');
+      await Promise.all([reconnect, joining]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(h.createClient).toHaveBeenCalledTimes(connectionCount);
+    } finally {
+      await host.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
   it('a stale host verifier cannot persist trust or write errors for a replacement endpoint', async () => {
     let finishGet!: (fingerprint: string | null) => void;
     const store: HostKeyStore = {

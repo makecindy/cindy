@@ -97,6 +97,7 @@ vi.mock('../worktree/worktreeStore', () => ({
       m.quarantinePath ? [m.path, m.quarantinePath] : [m.path],
     ),
   set: (...args: unknown[]) => storeSetMock(...args),
+  captureOwnerStamp: () => ({ dataOwnerId: 'test-owner', ownerGeneration: 1 }),
   del: vi.fn((sessionId: string) => storeMap.delete(sessionId)),
   getPendingSafeDirectoryCleanups: () => [...pendingSafeDirectoryCleanups],
   addPendingSafeDirectoryCleanups: (paths: readonly string[]) => {

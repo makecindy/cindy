@@ -6,7 +6,8 @@ import * as path from 'node:path';
 import { createSessionOptionsReconciler, type SessionExecutionRow } from '../sessionOptionsReconciler.js';
 import type { MakerSessionCreateOpts } from '../sessionRequest.js';
 import { isBotGroupInTaskClientId } from '../../../shared/botGroupChat.js';
-import { isShadowedCompanionSession } from '../botSessionInputGuard.js';
+import { isShadowedCompanionSession, SHADOWED_COMPANION_INPUT_MESSAGE } from '../botSessionInputGuard.js';
+import { createRemoteSessionHandoff } from '../../mcp-integrations/sessionHandoffRemote.js';
 import { BotRouteWaitingForIdleError } from '../modelSelectionBusyError.js';
 import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
 import { createScheduledModelScope } from '../scheduledModelSelection.js';
@@ -441,6 +442,36 @@ it('settles a created handoff refused at the desktop restart fence', async () =>
     releaseRestart();
     await restarting;
   }
+});
+
+it('returns the main-computer guidance across devices before a demoted buddy can accept input', async () => {
+  const enqueue = vi.fn();
+  const persist = vi.fn();
+  const dbChain = { from: () => dbChain, where: () => dbChain,
+    limit: async () => [{ role: 'canonical', botId: 'buddy' }] };
+  const host = botTaskDispatchHarness({}, {}, {
+    getDbClient: () => ({ drizzle: { select: () => dbChain } }),
+    isShadowedCompanionSession, isCompanionShadowed: () => true, SHADOWED_COMPANION_INPUT_MESSAGE,
+    enqueueSendToSessionMessage: enqueue, persistUserTurnMessage: persist,
+  });
+  const handle = createSessionHandoffHandler({
+    send: params => host.sendToSessionInternal({ ...params }) as Promise<SessionHandoffSendResult>,
+    validate: async () => true,
+  });
+  const send = createRemoteSessionHandoff({
+    invoke: async (_device, _channel, [wire]) => ({
+      ok: true, result: (wire as { action?: string }).action === 'task-action-capability'
+        ? { taskActionVersion: 1 } : await handle('peer', wire),
+    }),
+    captureAccess: () => () => {},
+  });
+  expect(await send({ deviceId: 'other', sessionId: 'target' }, {
+    message: 'Follow up', sender: async () => ({ sessionId: 'source' }),
+  })).toEqual({ ok: false, errorCode: 'HOST_NOT_READY', message: SHADOWED_COMPANION_INPUT_MESSAGE });
+  expect(persist).not.toHaveBeenCalled();
+  expect(enqueue).not.toHaveBeenCalled();
+  expect(host.bootstrapped).toEqual([]);
+  expect(host.sentTo).toEqual([]);
 });
 
 it('releases the remote follow-up receipt when the real send path fails to read the target model before enqueue', async () => {
@@ -1404,22 +1435,32 @@ describe('idle forwarded request authorization', () => {
     expect(tagEnd).toBeGreaterThan(tagStart);
     let autoSwitch = true;
     let binding: { selection: { id: string } } | null = { selection: { id: 'auto:openai' } };
+    const readModeStart = registerSource.indexOf('  async function isModelGroupAutoSwitchEnabledForSelection(');
+    const readModeEnd = registerSource.indexOf('  async function activeModelGroupBinding(', readModeStart);
+    expect(readModeStart).toBeGreaterThanOrEqual(0);
+    expect(readModeEnd).toBeGreaterThan(readModeStart);
+    let routeLoaded = false;
+    const refresh = vi.fn(async () => { routeLoaded = true; });
     const compiledTag = ts.transpileModule(
-      `${registerSource.slice(tagStart, tagEnd)}\nreturn tagDirectSessionModelGroupInput;`,
+      `${registerSource.slice(readModeStart, readModeEnd)}
+       ${registerSource.slice(tagStart, tagEnd)}
+       return tagDirectSessionModelGroupInput;`,
       { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
     ).outputText;
     // eslint-disable-next-line @typescript-eslint/no-implied-eval
     const tagDirectSessionModelGroupInput = new Function(
       'getSessionRowSnapshot', 'isModelGroupRecoverySource', 'activeModelGroupBinding',
       'modelGroupInputs', 'modelGroupAutoSwitchFor', 'readModelGroupsConfigForSelected',
-      compiledTag,
+      'findModelGroupRoute', 'refreshAutoModelGroupRoutes', compiledTag,
     )(
       async () => row,
       (source: string | null | undefined) => source !== 'review',
       async () => binding,
       modelGroupInputs,
-      () => autoSwitch,
-      () => ({}),
+      (config: { routeLoaded: boolean }) => config.routeLoaded && autoSwitch,
+      () => ({ routeLoaded }),
+      (config: { routeLoaded: boolean }) => config.routeLoaded,
+      refresh,
     ) as (sessionId: string, createOpts: object) => Promise<void>;
 
     const captured: Array<{ createOpts: object }> = [];
@@ -1444,6 +1485,7 @@ describe('idle forwarded request authorization', () => {
     });
     expect(captured).toHaveLength(1);
     expect(modelGroupInputs.get(captured[0].createOpts)).toBe('enabled');
+    expect(refresh).toHaveBeenCalledExactlyOnceWith({ waitRemote: true });
 
     // 测试价值：验证脚本/定时能力无 dispatcherSessionId 直投新建任务（queuedOrigin=undefined + agent-request）
     // 同样注册 directSessionRecovery 并打上智能路由标记，过载时能自动切换且横幅带重试；

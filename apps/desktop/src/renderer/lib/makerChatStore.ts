@@ -2,7 +2,7 @@ import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
 import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './githubStarPrompt';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
-import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
+import { isExecutionPausedLocks, isHiddenPendingQueueClientId, isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { applySessionRebalancePreferencePatch } from '@/features/provider-group/sessionRebalanceCache';
 import { hasUnpausedQueuedInput } from '@/features/cc-agent/lib/queuedInputStatus';
 import { isVoiceCallTaskMessage } from '../../shared/voiceConversation';
@@ -64,7 +64,8 @@ import { nextHistoryCacheReceipt, isHistoryCacheReceipt, historyCacheReceiptFoll
 import { isHistoryDetailTool, hasVisibleHistoryResult, historyViewEndMs } from '@cindy/maker-shared/message-window';
 import { SESSION_SYNC_CHANNEL, projectionContainsInput, remoteInputRefusal, type UnsentInputMutation } from '@cindy/device-link';
 import { isRemoteTextDelta, readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from '@cindy/maker-shared/message-window';
-import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
+import { compactAcpToolInput } from '@cindy/maker-shared/tool-use-descriptor';
+import { mergeTruncatedToolPresentation, parseMessageToolUse, type AcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -152,7 +153,9 @@ import { readBotCollaborationMeta } from '../../shared/botCollaboration';
 import { readBotDirectMessageMeta } from '../../shared/botDirectMessage';
 import {
   deriveAutoTitleSeed,
+  extractSessionRefDevices,
   reconcileSessionRefsForText,
+  selectSessionRefsForHydration,
   type AutoTitleFallbackLabels,
   type AutoTitleSeed,
 } from '../../shared/agentInputQueue';
@@ -277,7 +280,12 @@ import { hasProviderErrorDetails } from '@/utils/streamInterruptError';
 import { parseReconnectAttemptMessage } from '@/utils/networkError';
 import { isOverloadErrorMessage, matchesOverloadRetryError, parseOverloadRetryProgress } from '@/utils/overloadError';
 import { parseTerminalRateLimitRetryProgress, TERMINAL_RATE_LIMIT_RETRY_REASON } from '@/utils/rateLimitRetry';
-import { modelRetryCounts, readModelRecoveryAction, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
+import {
+  collectInlineMessageReferenceKeys,
+  modelRetryCounts,
+  readModelRecoveryAction,
+  readModelRequestRetry,
+} from '@cindy/maker-shared/agent-input-projection';
 
 import {
   isAnnotationBurnInError,
@@ -525,6 +533,7 @@ function parseReconnectHandoff(reason: unknown, value: unknown): ReconnectHandof
 }
 
 export interface ChatMessage {
+  acp?: AcpToolPresentation;
   /** Presentation-only timestamp for placing a retained row in the message stream. */
   unsentInputReceivedAt?: number;
   /** Local durable-push order, retained by the display cache. */
@@ -739,6 +748,8 @@ export interface ChatMessage {
     | 'context-rebuild'
     /** 任务导入的时间线标记：开头的来源说明与结尾的分隔。 */
     | 'session-import'
+    /** 换电脑继续的分隔：「已从 A 移到 B」，两台电脑的对话里各一条。 */
+    | 'task-move'
     | 'mcp-app';
   mcpAppClientId?: string;
   systemCardData?: Record<string, unknown>;
@@ -4383,13 +4394,14 @@ function isLongTurnCompactExemptTool(toolName: string): boolean {
  * row keeps its verb, file chip, and summary without retaining multi-MB file/diff strings in
  * V8 heap during hours-long single turns. Full input is rehydrated from SQLite on expand/click.
  */
-function compactToolInputForMemory(input: unknown): unknown {
+function compactToolInputForMemory(input: unknown, toolName: string, acp?: AcpToolPresentation): unknown {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
   const obj = input as Record<string, unknown>;
-  const slim: Record<string, unknown> = {};
+  const slim: Record<string, unknown> = acp ? compactAcpToolInput(toolName, input, acp) : {};
+  // ACP target selection (including omission beyond the budget) belongs to compactAcpToolInput.
+  const acpTarget = acp?.kind === 'read' || acp?.kind === 'edit' || acp?.kind === 'search';
   for (const key of [
-    'file_path',
-    'path',
+    ...(acpTarget ? [] : ['file_path', 'path']),
     'filePath',
     'pattern',
     'url',
@@ -4408,7 +4420,7 @@ function compactToolInputForMemory(input: unknown): unknown {
       slim[key] = null;
     }
   }
-  if (typeof obj.command === 'string') {
+  if (!acp && typeof obj.command === 'string') {
     slim.command =
       obj.command.length > LONG_TURN_COMPACT_COMMAND_PREVIEW_CHARS
         ? obj.command.slice(0, LONG_TURN_COMPACT_COMMAND_PREVIEW_CHARS)
@@ -4498,7 +4510,7 @@ function _compactLongTurnToolPayloads(sessionId: string, maxCompactEnd?: number)
       if (_valueCharacters(row.toolInput) <= LONG_TURN_COMPACT_PAYLOAD_CHARS) continue;
       const compacted: ChatMessage = {
         ...row,
-        toolInput: compactToolInputForMemory(row.toolInput),
+        toolInput: compactToolInputForMemory(row.toolInput, toolName, row.acp),
         payloadCompacted: true,
       };
       nextMessages[i] = compacted;
@@ -4599,37 +4611,19 @@ async function hydrateCompactedMessage(
     setState(sessionId, (s) => {
       let updated = false;
       const next = s.messages.map((row) => {
-        if (row.clientId === clientId) {
-          const fresh = mappedByClientId.get(clientId);
-          if (fresh && row.payloadCompacted === true) {
-            const merged = hydratePersistedMessage(row, fresh, {
-              preserveExistingToolResultContent: false,
-              preserveExistingCodexPlanContent: true,
-            });
-            durableToolRows.add(merged);
-            hydratedToolUse = merged;
-            updated = true;
-            return merged;
-          }
-          hydratedToolUse = row;
-          return row;
+        const isRequested = row.clientId === clientId;
+        if (!isRequested && !(toolUseId && row.role === 'tool_result' && row.toolUseId === toolUseId)) return row;
+        const fresh = mappedByClientId.get(row.clientId)
+          ?? (!isRequested && toolUseId ? mappedResultByToolUseId.get(toolUseId) : undefined);
+        let merged = row;
+        if (fresh && row.payloadCompacted) {
+          merged = hydratePersistedMessage(row, fresh, { explicitDetail: true, preserveExistingCodexPlanContent: true });
+          durableToolRows.add(merged);
+          updated = true;
         }
-        if (toolUseId && row.role === 'tool_result' && row.toolUseId === toolUseId) {
-          const fresh = mappedByClientId.get(row.clientId) ?? mappedResultByToolUseId.get(toolUseId);
-          if (fresh && row.payloadCompacted === true) {
-            const merged = hydratePersistedMessage(row, fresh, {
-              preserveExistingToolResultContent: false,
-              preserveExistingCodexPlanContent: true,
-            });
-            durableToolRows.add(merged);
-            hydratedToolResult = merged;
-            updated = true;
-            return merged;
-          }
-          hydratedToolResult = row;
-          return row;
-        }
-        return row;
+        if (isRequested) hydratedToolUse = merged;
+        else hydratedToolResult = merged;
+        return merged;
       });
       return updated ? { ...s, messages: next } : s;
     });
@@ -6293,6 +6287,7 @@ function replaceMessage(
 }
 
 type HydratePersistedMessageOptions = {
+  explicitDetail?: boolean;
   preserveExistingToolResultContent?: boolean;
   preserveExistingCodexPlanContent?: boolean;
 };
@@ -6317,11 +6312,6 @@ function hydratePersistedMessage(
     'hookSource', 'sharedAuthorName', 'sharedAuthorMemberId',
   ] as const) {
     if (persisted[field] === undefined) delete hydrated[field];
-  }
-  // A full tool row supersedes the previous card identity, including absence.
-  // Truncated remote rows can omit it alongside the rest of the tool payload.
-  if (persisted.role === 'tool_use' && persisted.remoteContentTruncated !== true && persisted.mcpToolName === undefined) {
-    delete hydrated.mcpToolName;
   }
   if (
     options.preserveExistingCodexPlanContent === true &&
@@ -6368,16 +6358,22 @@ function hydratePersistedMessage(
     hydrated.planReviewFilePath = existing.planReviewFilePath;
   }
   const preservedExistingContent = shouldPreserveExistingContent(existing, persisted, options);
-  if (preservedExistingContent) {
-    hydrated.content = existing.content;
-    if (
-      existing.role === 'tool_use' &&
-      persisted.role === 'tool_use' &&
-      persisted.remoteContentTruncated === true
-    ) {
-      hydrated.toolInput = existing.toolInput;
-      hydrated.toolName = existing.toolName;
-      hydrated.toolUseId = existing.toolUseId;
+  if (preservedExistingContent) hydrated.content = existing.content;
+  if (existing.role === 'tool_use' && persisted.role === 'tool_use') {
+    if (persisted.remoteContentTruncated) {
+      const keepCachedHints = preservedExistingContent || !existing.remoteContentTruncated;
+      const presentation = keepCachedHints ? mergeTruncatedToolPresentation(existing, persisted)
+        : mergeTruncatedToolPresentation(persisted, existing);
+      hydrated.acp = presentation.acp;
+      hydrated.mcpToolName = presentation.mcpToolName;
+      if (preservedExistingContent) {
+        hydrated.toolInput = existing.toolInput;
+        hydrated.toolName = existing.toolName;
+        hydrated.toolUseId = existing.toolUseId;
+      }
+    } else {
+      hydrated.acp = persisted.acp;
+      if (persisted.mcpToolName === undefined) delete hydrated.mcpToolName;
     }
   }
   if (
@@ -6388,7 +6384,7 @@ function hydratePersistedMessage(
   }
   if (persisted.remoteRowsTrimmed !== true) delete hydrated.remoteRowsTrimmed;
   delete hydrated.isPendingPersist;
-  if (persisted.payloadCompacted !== true) delete hydrated.payloadCompacted;
+  if (persisted.payloadCompacted !== true && !preservedExistingContent) delete hydrated.payloadCompacted;
   return shallowEqualChatMessage(existing, hydrated) ? existing : hydrated;
 }
 
@@ -6397,7 +6393,13 @@ function shouldPreserveExistingContent(
   persisted: ChatMessage,
   options: HydratePersistedMessageOptions,
 ): boolean {
-  if (existing.payloadCompacted === true) return false;
+  if (existing.payloadCompacted === true) {
+    // A locally compacted ACP row still owns its location and on-demand full input.
+    return existing.role === 'tool_use' && persisted.role === 'tool_use' &&
+      !!(existing.acp || existing.mcpToolName) && existing.remoteContentTruncated !== true &&
+      persisted.remoteContentTruncated === true &&
+      !(options.explicitDetail && valueReadableSize(persisted.toolInput) > valueReadableSize(existing.toolInput));
+  }
   if (existing.content === null || existing.content === undefined) return false;
   if (existing.role !== persisted.role) return false;
   if (persisted.remoteContentTruncated === true)
@@ -7366,7 +7368,7 @@ export function handleStreamEvent(
     }
 
     case 'tool_use': {
-      const { toolUseId, toolName, input } = parseMessageToolUse({
+      const { toolUseId, toolName, input, acp } = parseMessageToolUse({
         role: 'tool_use', content: event.data,
       });
 
@@ -7379,7 +7381,7 @@ export function handleStreamEvent(
       const clientId = event.persistId ?? crypto.randomUUID();
 
       const existingUpdatableToolIdx =
-        toolName === 'update_plan' || toolName === 'web_search'
+        toolName === 'update_plan' || toolName === 'web_search' || toolName === 'sleep'
           ? finalized.messages.findIndex(
               (m) => m.role === 'tool_use' && m.toolName === toolName && m.toolUseId === toolUseId,
             )
@@ -7413,6 +7415,7 @@ export function handleStreamEvent(
             toolName,
             ...(typeof mcpToolName === 'string' ? { mcpToolName } : {}),
             toolInput: input,
+            acp,
             ...(assistantMetaFields.replyToClientId ? { replyToClientId: assistantMetaFields.replyToClientId } : {}),
             ...(toolName === 'update_plan' ? { planUpdatedAtMs: Date.now() } : {}),
             isStreaming: false,
@@ -11840,7 +11843,7 @@ function getPromptRecommendationCompletionStatus(
     hasBackgroundAgentWork: hasBackgroundAgentWork(sessionId, state),
     // 与 useCCAgentChat.isAgentBusy 对齐：暂停队列允许当前完成轮展示推荐，
     // 自动续跑队列则等最终一轮结束后再生成。
-    hasAutoDrainingQueue: state.pendingQueue.length > 0 && !state.queuePaused,
+    hasAutoDrainingQueue: state.pendingQueue.length > 0 && !isQueueEffectivelyPaused(state),
   };
 }
 
@@ -12165,7 +12168,7 @@ function hasSessionRecoveryPendingState(state: SessionChatState): boolean {
       message.clientId === AUTO_RESUME_PENDING_CLIENT_ID ||
       message.clientId === CODEX_RECONNECT_PENDING_CLIENT_ID,
     ) ||
-    (!state.queuePaused && state.pendingQueue.some((item) => item.autoResume === true)) ||
+    (!isQueueEffectivelyPaused(state) && state.pendingQueue.some((item) => item.autoResume === true)) ||
     (state.inputRecovery?.kind === 'active-turn' && state.inputRecovery.item.autoResume === true)
   );
 }
@@ -16365,7 +16368,12 @@ function buildQueuedMessage(
   const attachmentPayload = buildUserMessageAttachmentPayload(files);
   const { serializedFiles, imageAttachments, fileAttachments, persistImageRefs, persistFileRefs } =
     attachmentPayload;
-  const sessionRefs = extractSessionRefs(text);
+  const { sessionRefs, sessionRefDevices } = extractSessionReferenceState(
+    text,
+    undefined,
+    undefined,
+    opts?.agentReferences,
+  );
   const createOpts = buildCreateOptsForCurrentSession(
     sessionId,
     model,
@@ -16423,6 +16431,7 @@ function buildQueuedMessage(
     files: serializedFiles,
     mentions,
     ...(sessionRefs.length > 0 ? { sessionRefs } : {}),
+    ...(sessionRefDevices ? { sessionRefDevices } : {}),
     agentReferences: opts?.agentReferences,
     chatMessage,
     createOpts,
@@ -16484,14 +16493,33 @@ function completeRemoteOptimisticMaterialization(
   return true;
 }
 
-function extractSessionRefs(
+function extractSessionReferenceState(
   text: string,
   previous?: readonly AgentInputSessionRef[],
-): NonNullable<AgentInputQueuedMessage['sessionRefs']> {
+  previousDevices?: Readonly<Record<string, string>>,
+  agentReferences?: readonly AgentInputReference[],
+): {
+  sessionRefs: NonNullable<AgentInputQueuedMessage['sessionRefs']>;
+  sessionRefDevices?: Record<string, string>;
+} {
   // 粘滞版归属解析(与 learn/goal/makerTransport 链路对齐):relay 瞬时重连
   // 会 clear sessionId→deviceId 注册表,裸查表在这个窗口把远程会话错判成
   // 本地 → 引用解析落到控制端空本地库,内容注入失败。
-  return reconcileSessionRefsForText(text, previous, getStickySessionDeviceId);
+  // 普通会话链接只传 sessionId（由模型按需读历史），已内联的消息芯片也已在正文携带原文；
+  // 仅对未内联的原始 `?message=` 锚点保留 side-channel 引用并受 8 条协议上限约束。
+  // 已知来源电脑通过 `sessionRefDevices` 保留，供投影层补齐 `deviceId::sessionId` / `?device=`。
+  const allRefs = reconcileSessionRefsForText(
+    text,
+    previous,
+    (id) => getStickySessionDeviceId(id) ?? previousDevices?.[id],
+  );
+  return {
+    sessionRefs: selectSessionRefsForHydration(
+      allRefs,
+      collectInlineMessageReferenceKeys(agentReferences),
+    ),
+    sessionRefDevices: extractSessionRefDevices(allRefs.filter((ref) => !ref.messageClientId)),
+  };
 }
 
 export function buildCreateOptsForCurrentSession(
@@ -16632,7 +16660,7 @@ function resumeQueue(sessionId: string): void {
   // 回滚为 no-op，不会复活条目）。
   const preResumeState = sessions.get(sessionId);
   const preResumeHeadClientId =
-    preResumeState?.queuePaused === true
+    preResumeState && isQueueEffectivelyPaused(preResumeState)
       ? (preResumeState.pendingQueue[0]?.clientId ?? null)
       : null;
   if (preResumeHeadClientId) {
@@ -16640,14 +16668,14 @@ function resumeQueue(sessionId: string): void {
   }
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
   runAgentDispatchProjectionOperation(sessionId, (input) =>
-    boundaryOpts ? input.resume(sessionId, boundaryOpts) : input.resume(sessionId),
+    input.resume(sessionId, { ...boundaryOpts, resumeExecution: true }),
   )
     .then(({ projection }) => {
       if (
         preResumeHeadClientId &&
         !(
           sessions.has(sessionId) &&
-          projection.queuePaused === false &&
+          !isQueueEffectivelyPaused(projection) &&
           projection.pendingQueue.some((item) => item.clientId === preResumeHeadClientId)
         )
       ) {
@@ -16749,21 +16777,23 @@ function updateQueueItem(sessionId: string, clientId: string, newText: string): 
   if (!trimmed) return;
   const queued = getOrCreateState(sessionId).pendingQueue.find((q) => q.clientId === clientId);
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
+  const refs = extractSessionReferenceState(newText, queued?.sessionRefs, queued?.sessionRefDevices);
+  const editOpts = refs.sessionRefDevices ? { ...boundaryOpts, sessionRefDevices: refs.sessionRefDevices } : boundaryOpts;
   runInputProjectionOperation(sessionId, (input) =>
-    boundaryOpts
+    editOpts
       ? input.updateText(
           sessionId,
           clientId,
           newText,
-          extractSessionRefs(newText, queued?.sessionRefs),
+          refs.sessionRefs,
           undefined,
-          boundaryOpts,
+          editOpts,
         )
       : input.updateText(
           sessionId,
           clientId,
           newText,
-          extractSessionRefs(newText, queued?.sessionRefs),
+          refs.sessionRefs,
         ),
   ).catch((err) => log.warn('updateQueueItem failed:', err));
 }
@@ -17078,9 +17108,20 @@ async function updateQueueItemContent(
     },
   );
   if (keepsReplyModelText) replacement.text = queued.text;
-  const replacementSessionRefs = extractSessionRefs(content.text, queued.sessionRefs);
+  const effectiveAgentReferences = textUnchanged ? queuedAgentReferences : content.agentReferences;
+  const {
+    sessionRefs: replacementSessionRefs,
+    sessionRefDevices: replacementSessionRefDevices,
+  } = extractSessionReferenceState(
+    content.text,
+    queued.sessionRefs,
+    queued.sessionRefDevices,
+    effectiveAgentReferences,
+  );
   if (replacementSessionRefs.length > 0) replacement.sessionRefs = replacementSessionRefs;
   else delete replacement.sessionRefs;
+  if (replacementSessionRefDevices) replacement.sessionRefDevices = replacementSessionRefDevices;
+  else delete replacement.sessionRefDevices;
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
   let projection: AgentInputProjection;
   let usedTextFallback = false;
@@ -17097,18 +17138,30 @@ async function updateQueueItemContent(
       !keepsReplyModelText &&
       canFallbackQueueEditToText(queued, replacement, content, files)
     ) {
+      // update-text strips agentReferences, so any raw `?message=` link in the
+      // fallback text needs side-channel hydration even if it was an inline chip.
+      const fallbackRefs = extractSessionReferenceState(
+        content.text,
+        queued.sessionRefs,
+        queued.sessionRefDevices,
+      );
+      const fallbackRefsArg =
+        fallbackRefs.sessionRefs.length > 0 ? fallbackRefs.sessionRefs : undefined;
+      const fallbackOpts = fallbackRefs.sessionRefDevices
+        ? { ...boundaryOpts, sessionRefDevices: fallbackRefs.sessionRefDevices }
+        : boundaryOpts;
       try {
         ({ projection } = await runInputProjectionOperation(sessionId, (input) =>
-          boundaryOpts
+          fallbackOpts
             ? input.updateText(
                 sessionId,
                 clientId,
                 content.text,
-                replacement.sessionRefs,
+                fallbackRefsArg,
                 undefined,
-                boundaryOpts,
+                fallbackOpts,
               )
-            : input.updateText(sessionId, clientId, content.text, replacement.sessionRefs),
+            : input.updateText(sessionId, clientId, content.text, fallbackRefsArg),
         ));
         usedTextFallback = true;
       } catch (fallbackError) {
@@ -17163,7 +17216,7 @@ const autoNameSettled = new Set<string>();
  *
  * 用户在首次 `maker:auto-title` 返回前连着发两条文字时,两次都会通过 `autoNameSettled`
  * 检查、各起一次尝试。若**较早**那次失败,它的撤回不能动预览 —— 更晚的尝试仍在飞,
- * 预览还有主人,撤回会让标题白闪一次「未命名任务」(PR #1031 review P1)。
+ * 预览还有用户,撤回会让标题白闪一次「未命名任务」(PR #1031 review P1)。
  * 与 SessionMenuSheet 的 `renameSeqRef`、搜索框的 `requestSeqRef` 同款守卫。
  */
 const autoNameAttempts = new Map<string, number>();
@@ -19692,8 +19745,9 @@ async function followUpExpiredAskUser(
       ...getRemoteInputClearBoundaryOpts(sessionId),
     });
     if (!current()) return false;
-    if (projection.queuePaused && (latestState.turnStoppedByUser || latestState.queuePaused)) {
-      projection = await operation.api.input.resume(sessionId, getRemoteInputClearBoundaryOpts(sessionId));
+    if (projection.queuePaused && (latestState.turnStoppedByUser || latestState.queuePaused)
+        && !isExecutionPausedLocks(projection.queueInteractionLocks)) {
+      projection = await operation.api.input.resume(sessionId, { ...getRemoteInputClearBoundaryOpts(sessionId), resumeExecution: false });
     }
     if (!current()) return false;
     applyInputProjectionOperationResponse(sessionId, operation, projection);
@@ -19810,8 +19864,9 @@ async function sendProtectedQuestionSupplement(
       sendAtMs: Date.now(), ...getRemoteInputClearBoundaryOpts(sessionId),
     });
     if (!current()) return;
-    if (projection.queuePaused && (state.turnStoppedByUser || state.queuePaused)) {
-      projection = await operation.api.input.resume(sessionId, getRemoteInputClearBoundaryOpts(sessionId));
+    if (projection.queuePaused && (state.turnStoppedByUser || state.queuePaused)
+        && !isExecutionPausedLocks(projection.queueInteractionLocks)) {
+      projection = await operation.api.input.resume(sessionId, { ...getRemoteInputClearBoundaryOpts(sessionId), resumeExecution: false });
     }
     if (!current()) return;
     applyInputProjectionOperationResponse(sessionId, operation, projection);
@@ -21074,6 +21129,7 @@ export const makerChatStore = {
   subscribeToMessageRemovals,
   subscribeLight,
   getSnapshot,
+  hasClearedHistory: (sessionId: string) => rendererClearBoundaryBySession.has(sessionId),
   acknowledgeSharedTaskRecovery(sessionId: string, episode: string) {
     setState(sessionId, state => ({ ...state, sharedTaskRecoveryAcknowledged: episode }));
   },
@@ -22014,7 +22070,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
     }
     if (m.role === 'tool_use' && m.content && typeof m.content === 'object') {
       const c = m.content as Record<string, unknown>;
-      const { toolName, input: toolInput, toolUseId } = parseMessageToolUse(m);
+      const { toolName, input: toolInput, toolUseId, acp } = parseMessageToolUse(m);
       const agentTaskStatus = normalizeAgentTaskTerminalStatus(m.agentMeta?.agentTaskStatus);
       // toolUseId 来源:DB 列(新数据) → fallback 旧数据存在 content.toolUseId 里
       return {
@@ -22025,6 +22081,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         toolName,
         ...(typeof c.mcpToolName === 'string' ? { mcpToolName: c.mcpToolName } : {}),
         toolInput,
+        acp,
         ...replyToFields,
         ...(agentTaskStatus ? { agentTaskStatus } : {}),
         ...(toolName === 'update_plan' && c.terminalPlanSnapshot === true
@@ -22227,6 +22284,17 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         systemCardType: 'agent-switch' as const, systemCardData: { ...m.agentMeta.modelChange },
       };
     }
+    const taskMove = m.role === 'assistant' ? m.agentMeta?.taskMove : undefined;
+    if (taskMove && typeof taskMove === 'object') {
+      return {
+        clientId: m.clientId,
+        role: 'assistant' as const,
+        content: '',
+        isStreaming: false,
+        systemCardType: 'task-move' as const,
+        systemCardData: { ...taskMove },
+      };
+    }
     const sessionImport =
       m.role === 'assistant' && m.agentMeta && typeof m.agentMeta === 'object'
         ? (m.agentMeta as { sessionImport?: unknown }).sessionImport
@@ -22279,12 +22347,24 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           toAgentKind: typeof c.toAgentKind === 'string' ? c.toAgentKind : '',
           fromModel: typeof c.fromModel === 'string' ? c.fromModel : null,
           toModel: typeof c.toModel === 'string' ? c.toModel : null,
+          ...(c.fromProviderId === null || typeof c.fromProviderId === 'string'
+            ? { fromProviderId: c.fromProviderId } : {}),
+          ...(c.toProviderId === null || typeof c.toProviderId === 'string'
+            ? { toProviderId: c.toProviderId } : {}),
+          ...(typeof c.fromEngineName === 'string' ? { fromEngineName: c.fromEngineName } : {}),
+          ...(typeof c.toEngineName === 'string' ? { toEngineName: c.toEngineName } : {}),
+          ...(c.attribution && typeof c.attribution === 'object' && !Array.isArray(c.attribution)
+            ? { attribution: c.attribution } : {}),
           handoff: typeof c.handoff === 'string' ? c.handoff : '',
           ...(c.handoffCoverage === 'complete' || c.handoffCoverage === 'condensed'
             ? { handoffCoverage: c.handoffCoverage } : {}),
           resumed: c.resumed === true,
           ...(c.nativeHistory === 'restored' || c.nativeHistory === 'fallback'
             ? { nativeHistory: c.nativeHistory } : {}),
+          ...(c.fromAgentDeviceId === null || typeof c.fromAgentDeviceId === 'string'
+            ? { fromAgentDeviceId: c.fromAgentDeviceId } : {}),
+          ...(typeof c.fromAgentDeviceName === 'string'
+            ? { fromAgentDeviceName: c.fromAgentDeviceName } : {}),
           ...(c.toAgentDeviceId === null || typeof c.toAgentDeviceId === 'string'
             ? { toAgentDeviceId: c.toAgentDeviceId } : {}),
           ...(typeof c.toAgentDeviceName === 'string'

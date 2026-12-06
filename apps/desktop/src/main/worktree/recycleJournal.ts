@@ -11,6 +11,9 @@ import type { WorktreeMeta } from './types';
 import type { WorktreeRecoveryArchive } from './recoveryArchive';
 import { createLogger } from '../logger';
 import { notifyWorktreeRecycleRecordChanged } from './recycleEvents';
+import { InvalidRecycleRecordError, worktreeGeneration } from './recycleRecordCore';
+
+export { InvalidRecycleRecordError, worktreeGeneration } from './recycleRecordCore';
 
 const log = createLogger('worktreeRecycleJournal');
 
@@ -109,21 +112,6 @@ async function publishJournalLocation(root: string): Promise<void> {
   const id = createHash('sha256').update(root).digest('hex');
   await fs.mkdir(directory, { recursive: true });
   await writeRecordFile(path.join(directory, `${id}.json`), { version: 1, root });
-}
-
-export function worktreeGeneration(meta: WorktreeMeta): string {
-  return meta.generation ?? `${meta.sessionId}:${meta.createdAt}`;
-}
-
-/**
- * An existing journal could not be parsed or validated. The phase, when available,
- * is unvalidated and must not be used to authorize a journal mutation.
- */
-export class InvalidRecycleRecordError extends Error {
-  constructor(readonly phase?: string) {
-    super('invalid worktree recycle record');
-    this.name = 'InvalidRecycleRecordError';
-  }
 }
 
 function isGitObjectId(value: unknown): value is string {

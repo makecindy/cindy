@@ -1,3 +1,4 @@
+import { REMOTE_SSH_IPC } from './hostIpcEntries/remoteSsh.js';
 /**
  * Registry of desktop IPC channels that a Host serves through one generic route
  * (`POST /api/ipc/<channel>`).
@@ -28,13 +29,21 @@
  * automatically replayed by the desktop proxy after a lost connection.
  */
 
+import { BOT_DIRECTORY_IPC } from './hostIpcEntries/botDirectory.js';
 import { BOT_IM_SETTINGS_IPC } from './hostIpcEntries/botImSettings.js';
+import { BOT_PROFILES_IPC } from './hostIpcEntries/botProfiles.js';
+import { CLOUD_COMPUTER_IPC } from './hostIpcEntries/cloudComputer.js';
 import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
+import { GIT_WORKTREE_IPC } from './hostIpcEntries/gitWorktree.js';
+import { MAKER_AGENT_RESOURCE_SETTINGS_IPC } from './hostIpcEntries/makerAgentResourceSettings.js';
+import { MAKER_BINARY_VERSION_IPC } from './hostIpcEntries/makerBinaryVersion.js';
 import { MAKER_BROWSER_IPC } from './hostIpcEntries/makerBrowser.js';
 import { MAKER_COMPACTION_IPC } from './hostIpcEntries/makerCompaction.js';
 import { MAKER_CONTEXT_WINDOW_IPC } from './hostIpcEntries/makerContextWindow.js';
 import { MAKER_CORE_SETTINGS_IPC } from './hostIpcEntries/makerCoreSettings.js';
+import { MAKER_GOAL_IPC } from './hostIpcEntries/makerGoal.js';
 import { MAKER_MCP_IPC } from './hostIpcEntries/makerMcp.js';
+import { MAKER_MEMORY_IPC } from './hostIpcEntries/makerMemory.js';
 import { MAKER_MODEL_FAVORITES_IPC } from './hostIpcEntries/makerModelFavorites.js';
 import { MAKER_MODEL_SETTINGS_IPC } from './hostIpcEntries/makerModelSettings.js';
 import { MAKER_PI_PACKAGES_IPC } from './hostIpcEntries/makerPiPackages.js';
@@ -44,7 +53,11 @@ import { MAKER_SCHEDULE_IPC } from './hostIpcEntries/makerSchedule.js';
 import { MAKER_SESSION_BACKGROUND_ACTIVITY_IPC } from './hostIpcEntries/makerSessionBackgroundActivity.js';
 import { MAKER_SESSION_BACKGROUND_TASKS_IPC } from './hostIpcEntries/makerSessionBackgroundTasks.js';
 import { MAKER_SIDE_CHAT_IPC } from './hostIpcEntries/makerSideChat.js';
+import { MAKER_SUBSCRIPTION_POOL_IPC } from './hostIpcEntries/makerSubscriptionPool.js';
+import { MAKER_TASK_PROJECTIONS_IPC } from './hostIpcEntries/makerTaskProjections.js';
+import { MAKER_SUBSCRIPTION_ACCOUNTS_IPC } from './hostIpcEntries/makerSubscriptionAccounts.js';
 import { MAKER_USAGE_IPC } from './hostIpcEntries/makerUsage.js';
+import { PLUGIN_AUTHOR_IPC } from './hostIpcEntries/pluginAuthor.js';
 import { PLUGIN_MARKET_IPC } from './hostIpcEntries/pluginMarket.js';
 import { SKILLHUB_IPC } from './hostIpcEntries/skillhub.js';
 
@@ -67,6 +80,7 @@ export type HostIpcAccess = 'read' | 'write';
 export interface HostIpcHandlerContext {
   readonly caller: HostIpcAudience;
   readonly callerDocument?: string;
+  readonly nativeHostInstance?: string;
   readonly owner: HostIpcOwnerStamp;
   readonly signal: AbortSignal;
 }
@@ -196,13 +210,21 @@ export interface HostIpcManifest {
 export { MAKER_SCHEDULE_PATCH_CLEAR_KEYS } from './hostIpcEntries/makerSchedule.js';
 
 export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>> = {
+  'bot-directory': BOT_DIRECTORY_IPC,
   'bot-im-settings': BOT_IM_SETTINGS_IPC,
+  'bot-profiles': BOT_PROFILES_IPC,
+  'cloud-computer': CLOUD_COMPUTER_IPC,
   'database-size-warning': DATABASE_SIZE_WARNING_IPC,
+  'git-worktree': GIT_WORKTREE_IPC,
+  'maker-agent-resource-settings': MAKER_AGENT_RESOURCE_SETTINGS_IPC,
+  'maker-binary-version': MAKER_BINARY_VERSION_IPC,
   'maker-browser': MAKER_BROWSER_IPC,
   'maker-compaction': MAKER_COMPACTION_IPC,
   'maker-context-window': MAKER_CONTEXT_WINDOW_IPC,
   'maker-core-settings': MAKER_CORE_SETTINGS_IPC,
+  'maker-goal': MAKER_GOAL_IPC,
   'maker-mcp': MAKER_MCP_IPC,
+  'maker-memory': MAKER_MEMORY_IPC,
   'maker-model-favorites': MAKER_MODEL_FAVORITES_IPC,
   'maker-model-settings': MAKER_MODEL_SETTINGS_IPC,
   'maker-pi-packages': MAKER_PI_PACKAGES_IPC,
@@ -212,8 +234,13 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-session-background-activity': MAKER_SESSION_BACKGROUND_ACTIVITY_IPC,
   'maker-session-background-tasks': MAKER_SESSION_BACKGROUND_TASKS_IPC,
   'maker-side-chat': MAKER_SIDE_CHAT_IPC,
+  'maker-subscription-accounts': MAKER_SUBSCRIPTION_ACCOUNTS_IPC,
+  'maker-subscription-pool': MAKER_SUBSCRIPTION_POOL_IPC,
+  'maker-task-projections': MAKER_TASK_PROJECTIONS_IPC,
   'maker-usage': MAKER_USAGE_IPC,
+  'plugin-author': PLUGIN_AUTHOR_IPC,
   'plugin-market': PLUGIN_MARKET_IPC,
+  'remote-ssh': REMOTE_SSH_IPC,
   skillhub: SKILLHUB_IPC,
 };
 
@@ -282,6 +309,16 @@ function isJsonValue(value: unknown, depth = 0): boolean {
  */
 
 export function checkHostIpcValue(schema: HostIpcSchema, value: unknown, at = 'value'): string | null {
+  return checkValue(schema, value, at, true);
+}
+
+/**
+ * `nameUnknownKeys` is off for caller input: an unexpected key there is caller
+ * data (it may be an address or a name), so the reply names only its parent.
+ * Results come from Host code, where naming the key is what makes a mismatch
+ * diagnosable.
+ */
+function checkValue(schema: HostIpcSchema, value: unknown, at: string, nameUnknownKeys: boolean): string | null {
   if (schema.nullable && value === null) return null;
   switch (schema.type) {
     case 'json':
@@ -307,7 +344,7 @@ export function checkHostIpcValue(schema: HostIpcSchema, value: unknown, at = 'v
       if (schema.maxItems !== undefined && value.length > schema.maxItems) return `${at} has too many items`;
       const checked = schema.checkedItems === undefined ? value.length : Math.min(value.length, schema.checkedItems);
       for (let index = 0; index < checked; index += 1) {
-        const problem = checkHostIpcValue(schema.items, value[index], `${at}[${index}]`);
+        const problem = checkValue(schema.items, value[index], `${at}[${index}]`, nameUnknownKeys);
         if (problem) return problem;
       }
       return null;
@@ -316,11 +353,13 @@ export function checkHostIpcValue(schema: HostIpcSchema, value: unknown, at = 'v
       if (!value || typeof value !== 'object' || Array.isArray(value)) return `${at} must be an object`;
       const record = value as Record<string, unknown>;
       for (const key of Object.keys(record)) {
-        if (!Object.prototype.hasOwnProperty.call(schema.properties, key)) return `${at}.${key} is not part of the contract`;
+        if (!Object.prototype.hasOwnProperty.call(schema.properties, key)) {
+          return nameUnknownKeys ? `${at}.${key} is not part of the contract` : `${at} has a field that is not part of the contract`;
+        }
       }
       for (const [key, property] of Object.entries(schema.properties)) {
         if (property.optional && record[key] === undefined) continue;
-        const problem = checkHostIpcValue(property, record[key], `${at}.${key}`);
+        const problem = checkValue(property, record[key], `${at}.${key}`, nameUnknownKeys);
         if (problem) return problem;
       }
       return null;
@@ -332,14 +371,14 @@ export function checkHostIpcValue(schema: HostIpcSchema, value: unknown, at = 'v
       if (schema.maxEntries !== undefined && keys.length > schema.maxEntries) return `${at} has too many entries`;
       for (const key of keys) {
         if (schema.maxKeyLength !== undefined && key.length > schema.maxKeyLength) return `${at}[*] key is too long`;
-        const problem = checkHostIpcValue(schema.values, record[key], `${at}[*]`);
+        const problem = checkValue(schema.values, record[key], `${at}[*]`, nameUnknownKeys);
         if (problem) return problem;
       }
       return null;
     }
     case 'oneOf': {
       for (const variant of schema.variants) {
-        if (checkHostIpcValue(variant, value, at) === null) return null;
+        if (checkValue(variant, value, at, nameUnknownKeys) === null) return null;
       }
       return `${at} did not match any allowed shape`;
     }
@@ -359,7 +398,7 @@ export function checkHostIpcArgs(entry: HostIpcEntry, args: unknown): string | n
   for (let index = 0; index < args.length; index += 1) {
     const schema = entry.params[index]!;
     if (schema.optional && args[index] === undefined) continue;
-    const problem = checkHostIpcValue(schema, args[index], `argument ${index + 1}`);
+    const problem = checkValue(schema, args[index], `argument ${index + 1}`, false);
     if (problem) return problem;
   }
   return null;

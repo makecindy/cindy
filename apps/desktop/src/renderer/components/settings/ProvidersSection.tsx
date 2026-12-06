@@ -159,8 +159,9 @@ import {
   MANAGED_OLLAMA_PROVIDER_ID,
 } from '../../../shared/localModelRuntime';
 import { ProviderListEntry } from './ProviderListEntry';
-import { ProviderTaskPill, ProviderTaskMenuItem, ProviderTaskStatusDot, ProviderTasksDialog } from './ProviderTasksInUse';
+import { useProviderTaskHeader, type ProviderTaskUsage } from './ProviderTasksInUse';
 import { useProviderTasksInUse } from './useProviderTasksInUse';
+import { providerTaskKey, type ProviderTaskRouteIndex } from './providerTaskRows';
 import { ProviderAccountHeader, ConnectedPill, PROVIDER_PANE_HEADER_HEIGHT } from './ProviderAccountHeader';
 import { OAuthBrowserLink, OAuthDeviceCodeCard } from './OAuthDeviceCodeCard';
 import { ProviderImportDialog, ProviderImportBatchDialog, ProviderImportFileButton } from './ProviderImportDialog';
@@ -174,8 +175,14 @@ import { CustomProviderIcon } from '@/components/icons/CustomProviderIcon';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { hasProviderLogo, ProviderLogoMark } from '@/components/icons/ProviderLogoMark';
 import { usePluginEngines, usePluginEnginesSettled } from '@/hooks/usePluginEngines';
-import { PLUGIN_ENGINE_SETTINGS_PARAM, pluginEngineKeyFromProviderId, type PluginEngineView } from '../../../shared/pluginEngines';
-import { providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
+import {
+  PLUGIN_ENGINE_SETTINGS_PARAM,
+  isPureHostRoutedPluginEngine,
+  pluginEngineKeyFromProviderId,
+  type PluginEngineView,
+} from '../../../shared/pluginEngines';
+import { providerShareIdOfAgentDeviceId, PROVIDER_SHARE_AGENT_DEVICE_PREFIX } from '../../../shared/providerShare';
+import { getCachedDeviceProviders } from '@/hooks/useDeviceProviders';
 import { SortableList } from '@/components/sidebar/SortableList';
 import { ProviderShareEntryButton } from '@/features/provider-share/ProviderShareEntryButton';
 import { useLocalProviderGroupsState } from '@/features/provider-group/useLocalProviderGroups';
@@ -717,7 +724,7 @@ function ManagedProviderHeader({
   );
 }
 
-const ProviderTaskCatalogContext = createContext<readonly ProviderView[]>([]);
+const ProviderTaskCatalogContext = createContext<{ usage: ProviderTaskUsage; catalog: readonly ProviderView[] } | null>(null);
 
 function DetailHeader({
   children,
@@ -760,20 +767,8 @@ function DetailHeader({
   assetModule?: ReactNode;
 }) {
   const { t } = useTranslation();
-  const providerCatalog = useContext(ProviderTaskCatalogContext);
-  const { rows: tasksInUse, summary: taskSummary } = useProviderTasksInUse(provider?.id ?? '', providerCatalog);
-  const [tasksDialogOpen, setTasksDialogOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const taskReturnFocus = useRef<HTMLElement | null>(null);
-  const openTasksDialog = () => setTasksDialogOpen(true);
-  const closeTasksDialog = () => {
-    // The available opener may change while the dialog is visible (resize or task migration).
-    const pill = rootRef.current?.querySelector<HTMLElement>('[data-provider-tasks-pill] button');
-    taskReturnFocus.current = pill && !pill.closest('[inert]') ? pill
-      : rootRef.current?.querySelector<HTMLElement>('[data-settings-search-action="Open the provider action menu"]') ?? null;
-    setTasksDialogOpen(false);
-  };
-  useEffect(() => { setTasksDialogOpen(false); }, [provider?.id]);
+  const taskContext = useContext(ProviderTaskCatalogContext);
+  const taskHeader = useProviderTaskHeader(provider ? taskContext?.usage : undefined, { provider, providerCatalog: taskContext?.catalog });
   const management = useProviderManagement(provider);
   // Model execution can be remote while account management still belongs to this computer.
   const borrowing = useProviderBorrow(provider).borrowed !== null;
@@ -859,7 +854,7 @@ function DetailHeader({
   ) : null;
 
   return (
-    <div ref={rootRef} className="flex min-h-0 flex-1 flex-col">
+    <div ref={taskHeader.rootRef} className="flex min-h-0 flex-1 flex-col">
       <ProviderAccountHeader
         icon={provider && (isProviderConnectionIcon(provider.logoKind) || provider.customIcon) ? providerIcon(provider, 18) : icon}
         title={provider ? providerDisplayName(provider, t) : title}
@@ -911,7 +906,7 @@ function DetailHeader({
               ) : null}
               {primaryAction && <PillButton {...primaryAction} />}
         </>}
-        usageStatus={taskSummary.total > 0 ? <span data-provider-tasks-pill><ProviderTaskPill summary={taskSummary} onClick={openTasksDialog} /></span> : undefined}
+        usageStatus={taskHeader.usageStatus}
         overflowMenu={(collapsed) => <>
             {/* 供应商级低频动作(停用/启用):所有供应商详情头统一入口。停用 = 保留凭证、
               整体不可路由(model-disable-store);恢复入口在菜单与下方的已停用条带都有。 */}
@@ -919,19 +914,19 @@ function DetailHeader({
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Tip text={t('settings.providers.detail.moreActionsAria')}>
-                    <button data-settings-search-action="Open the provider action menu"
+                    <button data-provider-tasks-overflow-trigger data-settings-search-action="Open the provider action menu"
                       type="button"
                       aria-label={t('settings.providers.detail.moreActionsAria')}
                       className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-hover)]"
                       style={{ color: 'var(--text-tertiary)' }}
                     >
                       <MoreHorizontal size={18} />
-                      {collapsed && taskSummary.counts.running > 0 && <span data-testid="provider-tasks-overflow-running" className="absolute right-0.5 top-0.5 inline-flex size-1.5 rounded-full ring-2 ring-[var(--settings-theme-card-bg)]"><ProviderTaskStatusDot status="running" /></span>}
+                      {taskHeader.runningDot(collapsed)}
                     </button>
                   </Tip>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" onCloseAutoFocus={event => { if (tasksDialogOpen) event.preventDefault(); }}>
-                  {collapsed && <ProviderTaskMenuItem summary={taskSummary} onClick={openTasksDialog} />}
+                <DropdownMenuContent align="end" onCloseAutoFocus={taskHeader.onCloseAutoFocus}>
+                  {taskHeader.menuItem(collapsed)}
                   {canRename && (
                     <DropdownMenuItem
                       onClick={() => void management.rename()}
@@ -1045,7 +1040,7 @@ function DetailHeader({
           ))}
         {children}
       </div>
-      {tasksDialogOpen && provider && <ProviderTasksDialog key={provider.id} provider={provider} providerCatalog={providerCatalog} rows={tasksInUse} summary={taskSummary} onClose={closeTasksDialog} returnFocus={taskReturnFocus} />}
+      {taskHeader.dialog}
     </div>
   );
 }
@@ -2783,6 +2778,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     hiddenShareIds: groupedShareIds,
     ownedShares,
     devices: controllableDevices,
+    catalogs: remoteTaskCatalogs, groups: taskGroups,
   } = useOwnRemoteProviderList();
   // 自己其他电脑开放的插件引擎：与本机引擎共用选中态，键带前缀不会撞上；那台电脑离线或关掉开放后
   // 从列表里消失，选中的那一行同样落回普通供应商。
@@ -2793,18 +2789,25 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const selectedRemote = selectedRemoteKey
     ? ownRemoteProviders.find((entry) => entry.key === selectedRemoteKey) ?? null
     : null;
-  // 由插件提供的供应商(插件引擎)：这台电脑上已启用并批准的插件声明的引擎，各占左栏一行。插件停用或
-  // 卸载后引擎从列表里消失，选中的那一行随之落回普通供应商，不留空详情。
-  const pluginEngines = usePluginEngines();
+  // 由插件提供的供应商(插件引擎)：这台电脑上已启用并批准、且提供独立模型或账号的插件引擎，各占左栏一行。
+  // 纯宿主路由 Harness（如 Grok Harness，仅搭配 Cindy 既有模型供应商运行）不进入模型供应商列表，
+  // 只在「设置 → 插件」里管理。插件停用或卸载后引擎从列表里消失，选中的那一行随之落回普通供应商，不留空详情。
+  const allPluginEngines = usePluginEngines();
+  const pluginEngines = useMemo(
+    () => allPluginEngines.filter((engine) => !isPureHostRoutedPluginEngine(engine)),
+    [allPluginEngines],
+  );
   const [selectedEngineKey, setSelectedEngineKey] = useState<string | null>(null);
   const selectedEngine = selectedEngineKey
     ? pluginEngines.find((engine) => engine.key === selectedEngineKey) ?? null
     : null;
   const remotePluginEngines = useMemo(
-    () => offeredRemotePluginEngines.map((entry): OwnRemotePluginEngine =>
-      remoteDisable.isDisabled(entry.deviceId, entry.engine.providerId)
-        ? { ...entry, engine: { ...entry.engine, suspended: true } }
-        : entry),
+    () => offeredRemotePluginEngines
+      .filter((entry) => !isPureHostRoutedPluginEngine(entry.engine))
+      .map((entry): OwnRemotePluginEngine =>
+        remoteDisable.isDisabled(entry.deviceId, entry.engine.providerId)
+          ? { ...entry, engine: { ...entry.engine, suspended: true } }
+          : entry),
     [offeredRemotePluginEngines, remoteDisable],
   );
   const selectedRemoteEngine = selectedEngineKey
@@ -3003,23 +3006,26 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         : orderedVisibleProviders,
     [orderedVisibleProviders, pendingProviderOrderIds],
   );
-  const sharedLocalProviders = listProviders.filter(provider => ownedShares.get(null)?.has(provider.id));
-  const localBase = listProviders.filter(provider => !ownedShares.get(null)?.has(provider.id));
-  const localExempt = (providerId: string) => !providerGroups.ready || !!providerGroups.groups[providerId];
-  // Which equal account connection a folded row opens (its account list lives on the root row).
-  const localDuplicates = duplicateSubscriptionProviders(localBase.filter(provider => !localExempt(provider.id)));
-  const sharedRemoteProviders = ownRemoteProviders.filter(entry => ownedShares.get(entry.deviceId)?.has(entry.provider.id));
-  const unsharedRemoteProviders = ownRemoteProviders.filter(entry => !ownedShares.get(entry.deviceId)?.has(entry.provider.id));
-  // Same rule as both model pickers: an equal source is listed once; this computer's entry represents it.
-  const listedFolds = listedSourceFolds({
-    base: localBase,
-    baseExempt: localExempt,
-    others: [...new Set(unsharedRemoteProviders.map(entry => entry.deviceId))].map(deviceId => ({
-      deviceId, providers: unsharedRemoteProviders.filter(entry => entry.deviceId === deviceId).map(entry => entry.provider),
-    })),
-  });
-  const ordinaryLocalProviders = localBase.filter(provider => !listedFolds.hiddenBase.has(provider.id));
-  const ordinaryRemoteProviders = unsharedRemoteProviders.filter(entry => !listedFolds.hiddenOther.get(entry.deviceId)?.has(entry.provider.id));
+  const { sharedLocalProviders, ordinaryLocalProviders, sharedRemoteProviders, ordinaryRemoteProviders, localDuplicates, listedFolds } = useMemo(() => {
+    const sharedLocalProviders = listProviders.filter(provider => ownedShares.get(null)?.has(provider.id));
+    const localBase = listProviders.filter(provider => !ownedShares.get(null)?.has(provider.id));
+    const localExempt = (providerId: string) => !providerGroups.ready || !!providerGroups.groups[providerId];
+    // Which equal account connection a folded row opens (its account list lives on the root row).
+    const localDuplicates = duplicateSubscriptionProviders(localBase.filter(provider => !localExempt(provider.id)));
+    const sharedRemoteProviders = ownRemoteProviders.filter(entry => ownedShares.get(entry.deviceId)?.has(entry.provider.id));
+    const unsharedRemoteProviders = ownRemoteProviders.filter(entry => !ownedShares.get(entry.deviceId)?.has(entry.provider.id));
+    // Same rule as both model pickers: an equal source is listed once; this computer's entry represents it.
+    const listedFolds = listedSourceFolds({
+      base: localBase,
+      baseExempt: localExempt,
+      others: [...new Set(unsharedRemoteProviders.map(entry => entry.deviceId))].map(deviceId => ({
+        deviceId, providers: unsharedRemoteProviders.filter(entry => entry.deviceId === deviceId).map(entry => entry.provider),
+      })),
+    });
+    const ordinaryLocalProviders = localBase.filter(provider => !listedFolds.hiddenBase.has(provider.id));
+    const ordinaryRemoteProviders = unsharedRemoteProviders.filter(entry => !listedFolds.hiddenOther.get(entry.deviceId)?.has(entry.provider.id));
+    return { sharedLocalProviders, ordinaryLocalProviders, sharedRemoteProviders, ordinaryRemoteProviders, localDuplicates, listedFolds };
+  }, [listProviders, ownedShares, providerGroups.ready, providerGroups.groups, ownRemoteProviders]);
 
   useEffect(() => {
     if (pendingProviderOrder && pendingProviderOrder.dataOwnerId !== dataOwnerId) {
@@ -3889,6 +3895,38 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   );
   // 选中的供应商落进某个分组时(刚把它隐藏 / 停用,或从深链、搜索进来)把那一组打开一次;
   // 之后用户可以再收起,不反复弹开。
+  // Use the exact lists and folds that are rendered, including the owned-share
+  // group which deliberately does not participate in equal-login folding.
+  const railSelectedShareId = hideProviderSelection ? null : selectedShare?.shareId ?? null;
+  const taskRouteIndex = useMemo<ProviderTaskRouteIndex>(() => {
+    const visible = new Set<string>();
+    for (const provider of [...ordinaryLocalProviders, ...sharedLocalProviders]) visible.add(providerTaskKey(null, provider.id));
+    for (const entry of [...ordinaryRemoteProviders, ...sharedRemoteProviders]) visible.add(providerTaskKey(entry.deviceId, entry.provider.id));
+    const engines = [
+      ...pluginEngines.map(engine => ({ deviceId: null, engine })),
+      ...remotePluginEngines.map(entry => ({ deviceId: entry.deviceId, engine: entry.engine })),
+    ];
+    for (const entry of engines) visible.add(providerTaskKey(entry.deviceId, entry.engine.providerId));
+    const remote = new Map<string, { providers: readonly ProviderView[] }>(remoteTaskCatalogs);
+    for (const share of receivedShares) {
+      const deviceId = PROVIDER_SHARE_AGENT_DEVICE_PREFIX + share.shareId;
+      // The rail keeps the selected grouped share as its own row; count its tasks there too.
+      if (!groupedShareIds.has(share.shareId) || share.shareId === railSelectedShareId) visible.add(providerTaskKey(deviceId, share.providerId));
+      // Reuse a received share's existing directory when its task is shown
+      // under a provider group, without requesting or subscribing to a catalog.
+      const cached = getCachedDeviceProviders(deviceId);
+      if (cached) remote.set(deviceId, cached);
+    }
+    return { selfDeviceId: null, local: currentProviders, remote, shares: receivedShares,
+      engines, visible, foldedInto: listedFolds.foldedInto, groupMembers: taskGroups.memberOf };
+  }, [ordinaryLocalProviders, sharedLocalProviders, ordinaryRemoteProviders, sharedRemoteProviders, pluginEngines,
+    remotePluginEngines, receivedShares, groupedShareIds, railSelectedShareId, currentProviders, remoteTaskCatalogs, listedFolds, taskGroups]);
+  const selectedTaskKey = selectedShare ? providerTaskKey(PROVIDER_SHARE_AGENT_DEVICE_PREFIX + selectedShare.shareId, selectedShare.providerId)
+    : selectedRemote ? providerTaskKey(selectedRemote.deviceId, selectedRemote.provider.id)
+    : selectedEngine ? providerTaskKey(null, selectedEngine.providerId)
+    : selectedRemoteEngine ? providerTaskKey(selectedRemoteEngine.deviceId, selectedRemoteEngine.engine.providerId)
+    : effectiveSelected ? providerTaskKey(null, localDuplicates.get(effectiveSelected.id) ?? effectiveSelected.id) : '';
+  const selectedTaskUsage = useProviderTasksInUse(selectedTaskKey, currentProviders, taskRouteIndex);
   const selectedLocalId = !otherDeviceSelected && !cindySigninActive ? effectiveSelected?.id ?? null : null;
   const selectedEngineRailGroup = selectedEngine && !sharedEngines.some(engine => engine.key === selectedEngine.key)
     ? pluginEngineRailGroup(selectedEngine)
@@ -4145,7 +4183,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               )}
               {/* 分享给我的供应商(受邀者)：单独成组，没有分享时不显示。 */}
               <ProviderShareReceivedRailGroup
-                selectedShareId={hideProviderSelection ? null : selectedShare?.shareId ?? null}
+                selectedShareId={railSelectedShareId}
                 hiddenShareIds={groupedShareIds}
                 onSelect={(shareId) => {
                   setFocusedModel(null);
@@ -4249,12 +4287,13 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               </div>
             )}
             {selectedShare ? (
-              <ProviderShareReceivedDetail share={selectedShare} />
+              <ProviderShareReceivedDetail share={selectedShare} taskUsage={selectedTaskUsage} />
             ) : retryCatalogShareId ? (
               <ProviderShareReceivedCatalogRetry shareId={retryCatalogShareId} />
             ) : selectedRemote ? (
               <OwnRemoteProviderDetail
                 entry={selectedRemote}
+                taskUsage={selectedTaskUsage}
                 pendingShareRequests={pendingShareRequests.filter((item) =>
                   item.hostDeviceId === selectedRemote.deviceId && item.share.providerId === selectedRemote.provider.id).length}
                 onManage={() => {
@@ -4266,6 +4305,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             ) : selectedEngine ? (
               <PluginEngineProviderDetail
                 engine={selectedEngine}
+                taskUsage={selectedTaskUsage}
                 remoteControlEnabled={remoteControlEnabled}
                 pendingShareRequests={pendingShareCounts.get(selectedEngine.providerId) ?? 0}
                 onManageShare={() => {
@@ -4277,6 +4317,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             ) : selectedRemoteEngine ? (
               <OwnRemotePluginEngineDetail
                 entry={selectedRemoteEngine}
+                taskUsage={selectedTaskUsage}
                 pendingShareRequests={pendingShareRequests.filter((item) =>
                   item.hostDeviceId === selectedRemoteEngine.deviceId && item.share.providerId === selectedRemoteEngine.engine.providerId).length}
                 onManage={
@@ -4337,7 +4378,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                 />
               </div>
             ) : effectiveSelected ? (
-              <ProviderTaskCatalogContext.Provider value={currentProviders}>
+              <ProviderTaskCatalogContext.Provider value={{ usage: selectedTaskUsage, catalog: currentProviders }}>
               {renderDetailHeader(
                 effectiveSelected,
                 <>

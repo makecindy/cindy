@@ -20,7 +20,6 @@ import { averageRemainingPercent, earliestExpiringPerAccount } from '@cindy/make
 import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
 import {
   computeWeightedQuotaPool,
-  isImminentRecoveryWindow,
   projectPoolPercentAt,
   summarizePoolExpiring,
   type QuotaPoolMemberInput,
@@ -137,7 +136,10 @@ export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRo
           models.set(candidate.model, modelRef(candidate.model));
         }
       }
-      return member(source, { models: [...models.values()], ...(source.sameModelsOnly ? { partial: true } : {}) });
+      return member(source, {
+        models: [...models.values()],
+        ...(source.sameModelsOnly ? { partial: true } : {}),
+      });
     });
     if (members.length > 0) routes.push({ kind: 'merged', id: route.id, name: route.name, members });
   }
@@ -186,7 +188,7 @@ export interface MenubarRoutingHost {
     backed: boolean;
     shortWindowBlocked?: boolean;
     poolMember?: QuotaPoolMemberInput;
-    cycleExpiring?: { remaining: number; resetsAtMs: number; level: Exclude<MenubarLevel, 'normal'>; cycleFill?: number };
+    cycleExpiring?: { remaining: number; resetsAtMs: number; level: Exclude<MenubarLevel, 'normal'> };
   };
   /** Short countdown duration ("20h", "6时50分") matching the flat tubes. */
   shortDuration(ms: number): string;
@@ -354,7 +356,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     const cellShowsExpiring = !isShared && baseCell.unusedAtReset === true && baseCell.whenLevel !== 'normal'
       && value !== null && liveReset !== null;
     const expiringInfo = !isShared && !baseCell.stale
-      ? (cycleExpiring ?? (cellShowsExpiring ? { remaining: Math.round(value), resetsAtMs: liveReset, level: baseCell.whenLevel as Exclude<MenubarLevel, 'normal'>, cycleFill: baseCell.cycleFill } : null))
+      ? (cycleExpiring ?? (cellShowsExpiring ? { remaining: Math.round(value), resetsAtMs: liveReset, level: baseCell.whenLevel as Exclude<MenubarLevel, 'normal'> } : null))
       : null;
     const cell: MenubarSourceCell = {
       ...baseCell,
@@ -364,6 +366,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     };
     const meta = expiringInfo || models?.length ? host.expiringMeta?.(source, models) : undefined;
     const expiringKey = accountKeyOf(source);
+    const { cycleFill: _droppedCycleFill, ...expiringBaseCell } = cell;
     const expiring: ExpiringLeaf[] = expiringInfo
       ? [{
           key: expiringKey,
@@ -374,8 +377,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
           item: {
             id: source.id,
             cell: {
-              ...cell,
-              cycleFill: expiringInfo.cycleFill,
+              ...expiringBaseCell,
               id: `exp:${source.id}`,
               emphasized: false,
               when: host.shortDuration(expiringInfo.resetsAtMs - host.nowMs),
@@ -483,11 +485,11 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
           ? host.shortDuration(nextResetAtMs - host.nowMs)
           : countText;
     const resetsAtMs = showUnlockWhen ? nextUnlockAtMs : (showExpiringOnCell ? earliestExpiringAtMs : nextResetAtMs);
-    const showRecoveryPreview =
-      shortThrottled || isImminentRecoveryWindow(resetsAtMs, host.nowMs);
     const projectedAtT =
-      value !== null && pool && resetsAtMs !== null && resetsAtMs > host.nowMs && showRecoveryPreview
-        ? projectPoolPercentAt(pool, resetsAtMs, host.nowMs)
+      value !== null && pool && shortThrottled
+        ? (resetsAtMs !== null && resetsAtMs > host.nowMs
+            ? projectPoolPercentAt(pool, resetsAtMs, host.nowMs)
+            : pool.cycleRemainingPercent)
         : null;
     const cycleFill =
       value !== null && projectedAtT !== null && projectedAtT > value + 0.5
@@ -571,7 +573,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     members: readonly MenubarRouteMemberInput[],
     name: string,
     logoSvg: string,
-    options: { sources: readonly MenubarSourceInput[]; listUnread: boolean; parentName?: string },
+    options: { sources: readonly MenubarSourceInput[]; listUnread: boolean; parentName?: string; geminiProvider?: boolean },
   ): Built | null => {
     const seen = new Set<string>();
     const accounts: Built[] = [];
@@ -581,7 +583,12 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         if (seen.has(source.id) || !matches(source, item)) continue;
         seen.add(source.id);
         matchedSources.push(source);
-        accounts.push(leaf(`${prefix}/a:${source.id}`, source, item.models));
+        const models = item.models?.length
+          ? item.models
+          : options.geminiProvider
+            ? standaloneGeminiModels.get(source.id)
+            : item.models;
+        accounts.push(leaf(`${prefix}/a:${source.id}`, source, models));
       }
     }
     if (accounts.length === 0) return options.listUnread ? unread(prefix, name, logoSvg) : null;
@@ -607,7 +614,6 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   };
 
   const covered = new Set<string>();
-  const lending = new Set<string>();
   const mergedBuilt: Built[] = [];
   const routeBuilt: Built[] = [];
   for (const route of routes) {
@@ -624,7 +630,12 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       // A member the panel reads nothing for is left out rather than listed as unreadable: an
       // account signed in on two computers is one source here, and its second member is not missing.
       const connections = [...byConnection].flatMap(([key, members]) =>
-        memberNode(`${id}/s:${key}`, members, displayName(members[0]!.name), members[0]!.logoSvg, { sources: host.visible, listUnread: false, parentName: routeName }) ?? []);
+        memberNode(`${id}/s:${key}`, members, displayName(members[0]!.name), members[0]!.logoSvg, {
+          sources: host.visible,
+          listUnread: false,
+          parentName: routeName,
+          geminiProvider: route.id === 'auto:antigravity',
+        }) ?? []);
       if (connections.length === 0) continue;
       if (connections.length === 1 && connections[0]!.node.childIds.length === 0) {
         // One account is all there is to read: it keeps its own tube instead of a merged tube of one.
@@ -633,8 +644,8 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         continue;
       }
       for (const item of route.members) {
-        const accounts = item.partial ? lending : covered;
-        for (const source of host.visible) if (matches(source, item)) accounts.add(source.id);
+        if (item.partial) continue;
+        for (const source of host.visible) if (matches(source, item)) covered.add(source.id);
       }
       connections.sort((a, b) => a.order - b.order);
       // A single connection with several accounts: the route's next layer is those accounts.
@@ -676,8 +687,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   const pools = new Map<string, MenubarSourceInput[]>();
   const loose: Built[] = [];
   const standaloneLeaves: { built: Built; providerLabel: string }[] = [];
-  const standaloneModels = (source: MenubarSourceInput) =>
-    lending.has(source.id) ? undefined : standaloneGeminiModels.get(source.id);
+  const standaloneModels = (source: MenubarSourceInput) => standaloneGeminiModels.get(source.id);
   const pushLooseLeaf = (source: MenubarSourceInput): void => {
     const built = leaf(`a:${source.id}`, source, standaloneModels(source));
     loose.push(built);

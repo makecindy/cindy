@@ -749,6 +749,56 @@ describe('home PR cache', () => {
     expect(channels()).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
   });
 
+  // Unit: swiping back to Home from a task fires `onResume` on every visible row.
+  // Unchanged rows inside the computer's 60 s PrStatusService cache must not fire PR RPCs,
+  // while returning from another app or expired/edited rows still refresh promptly.
+  it('skips PR RPCs for unchanged rows on in-app Home resume inside the 60 s status cache window', async () => {
+    const ref = { id: '1', sessionId: 's', owner: 'a', repo: 'r', prNumber: 7, url: '', firstSeenAt: 1, lastSeenAt: 1 };
+    const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+      if (channel === 'git-context:pr-refs:list') return [ref];
+      const { queries } = args[0] as { queries: Array<{ prNumber: number }> };
+      return queries.map(q => ({ owner: 'a', repo: 'r', prNumber: q.prNumber, ok: true, status: 'open' }));
+    });
+    const key = homeSessionPrCacheKey('home-resume', 'd', 's');
+    const listener = vi.fn();
+    subscribeHomeSessionPr(key, listener);
+    const runRefresh = (now: number, refreshKey: string, extra: { eventful?: boolean; reuseRecentStatuses?: boolean } = {}) =>
+      refreshHomeSessionPr(
+        key,
+        (previous, load) => loadHomeSessionPr(invoke as never, 'd', 's', previous, false, load?.reuseStatuses),
+        { now, refreshKey, ...extra },
+      );
+
+    expect(runRefresh(0, 'v1')).toBe(0);
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(1));
+    invoke.mockClear();
+
+    // In-app Home return 15 s later on an unchanged task: no RPCs and no delayed retry storm.
+    expect(runRefresh(15_000, 'v1', { eventful: true, reuseRecentStatuses: true })).toBe(0);
+    expect(invoke).not.toHaveBeenCalled();
+
+    // Still inside 60 s, returning from another app (`reuseRecentStatuses` omitted) refreshes both.
+    expect(runRefresh(25_000, 'v1', { eventful: true })).toBe(0);
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(2));
+    expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
+    invoke.mockClear();
+
+    // After 60 s since last fetch, in-app Home return refreshes both refs and statuses.
+    expect(runRefresh(86_000, 'v1', { eventful: true, reuseRecentStatuses: true })).toBe(0);
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(3));
+    expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
+    invoke.mockClear();
+
+    expect(runRefresh(136_000, 'v2')).toBe(0);
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(4));
+    expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(['git-context:pr-refs:list']);
+    invoke.mockClear();
+
+    expect(runRefresh(151_000, 'v2', { eventful: true, reuseRecentStatuses: true })).toBe(0);
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(5));
+    expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
+  });
+
   // Unit: the interval reuses confirmed merges only, including in mixed-provider menus.
   it('keeps merged rows while polling closed, open, draft, failed and new references', async () => {
     const states = ['merged', 'merged', 'closed', 'open', 'draft', 'failure'];

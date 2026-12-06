@@ -10,6 +10,7 @@ import {
   describePermissionAction,
   isAnsweredAsyncQuestionClientId,
   normalizeAskQuestions,
+  parseMcpToolName,
   permissionInput,
   permissionToolName,
   type InteractionRequestLike,
@@ -315,7 +316,9 @@ export function summarizeInteractionRequestForVoice(
       const subject = action.subject || readRawString(input.ghost_id) || 'plugin';
       rawSummary = scrubVoiceSummaryText(`${subject} · ${innerTool}`);
     } else if (action.kind === 'mcp') {
-      const innerTool = readRawString(input.name) || toolName;
+      // Only the call_tool dispatcher names its inner tool in `input.name`; elsewhere it is an argument.
+      const mcpTool = parseMcpToolName(toolName)?.tool ?? toolName;
+      const innerTool = mcpTool === 'call_tool' ? readRawString(input.name) || mcpTool : mcpTool;
       rawSummary = scrubVoiceSummaryText(
         action.subject ? `${action.subject} · ${innerTool}` : innerTool,
       );

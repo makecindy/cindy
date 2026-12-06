@@ -614,3 +614,66 @@ test('SkillHub rename migration revokes the old root when the target cannot be a
   assert.equal((await readRaw(path.join(renamedAliased, 'SKILL.md')).catch(error => error.code)), 'PERMISSION_DENIED');
   assert.equal((await readRaw(path.join(renamedAliased, 'SKILL.md'), documentB).catch(error => error.code)), 'PERMISSION_DENIED');
 });
+
+// 生产入口：SkillHub 生产绑定 read-skill / write-file / scan(同一窗口文档)。
+// 覆盖缺口：保存后编辑器重读刚保存的文件,与保存触发的重扫(本地状态推送 + 详情页 refresh)并发;
+// 重扫一开始就替换授权快照,重读被拒,渲染层把已成功的保存显示成保存失败。
+// 最小失败输入：扫描 → 保存 → 重扫卡在发现阶段时重读该 Skill。
+test('rereading a saved Skill during the rescan it triggered is authorized by that rescan', { timeout: 10_000 }, async context => {
+  const t = lifoCleanup(context);
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-skill-reread-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const profile = path.join(root, 'profile');
+  const project = path.join(root, 'project');
+  const skillPath = path.join(project, '.claude', 'skills', 'fixture');
+  const mdPath = path.join(skillPath, 'SKILL.md');
+  fs.mkdirSync(profile);
+  fs.mkdirSync(skillPath, { recursive: true });
+  fs.writeFileSync(mdPath, '---\nname: fixture\ndescription: fixture\n---\nOriginal');
+  configureUserDataDir(profile);
+  configureAppDataDir(path.join(root, 'app-data'));
+  const db = new Database(path.join(profile, 'fixture.sqlite'));
+  t.after(() => db.close());
+  db.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT)');
+  db.exec('CREATE TABLE ' + getTableName(sessions) + ' (' + Object.values(getTableColumns(sessions))
+    .map(column => column.name + ' ' + column.getSQLType() + (column.primary ? ' PRIMARY KEY' : '')).join(',') + ')');
+  db.prepare("INSERT INTO sessions (id, source, status, workspace_kind, working_dir) VALUES ('fixture', ?, 'active', 'project', ?)")
+    .run(DESKTOP_VISIBLE_SESSION_SOURCES[0], project);
+  const client = createDbClientForHandle({ db, drizzle: drizzle(db) });
+  const owner = { dataOwnerId: 'synthetic-a', ownerGeneration: 1 };
+  setCurrentDbClient(client, owner.dataOwnerId);
+  t.after(() => clearCurrentDbClient(client));
+  let discoveryGate;
+  const bindings = skillhubIpcBindings({ skillhub: {
+    getMaker: () => ({ listCustomizations: async () => {
+      const gate = discoveryGate;
+      discoveryGate = undefined;
+      if (gate) { gate.entered.resolve(); await gate.release.promise; }
+      return { errors: [], items: [{ kind: 'skill', engine: 'claude-code', scope: 'project', name: 'fixture',
+        absolutePath: skillPath, mdPath, workingDir: project }] };
+    } }),
+    getManagedSkillRoots: () => [], getBuiltInSkills: () => [],
+    getProjectRoots: listAllowedSkillhubProjectRoots, getProjectRootsSync: listAllowedSkillhubProjectRootsSync,
+    isOwnerBoundaryPending: () => false,
+    isOwnerCurrent: stamp => stamp.dataOwnerId === owner.dataOwnerId && stamp.ownerGeneration === owner.ownerGeneration,
+    assertWritable: () => {}, profileHoldGeneration: () => 0, onUsageRefreshed: () => {}, onLocalStateChanged: () => {},
+    fetch: () => async () => ({ items: [], availableCount: 0 }),
+  } });
+  const ctx = { caller: 'local', callerDocument: 'detail-window', owner, signal: new AbortController().signal };
+  const call = (name, input) => bindings['skillhub:' + name]([input], ctx);
+  const scan = () => call('scan', { projects: [{ projectRoot: project, hash: 'fixture' }] });
+  assert.equal((await scan()).skills[0].absolutePath, skillPath);
+  const saved = '---\nname: fixture\ndescription: fixture\n---\nUpdated';
+  assert.equal((await call('write-file', { filePath: mdPath, content: saved })).success, true);
+
+  const gate = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
+  discoveryGate = gate;
+  const rescan = scan();
+  await gate.entered.promise;
+  const reread = call('read-skill', { mdPath });
+  gate.release.resolve();
+  assert.equal((await rescan).success, true);
+  const result = await reread;
+  assert.equal(result.success, true);
+  assert.match(result.content, /Updated/);
+});

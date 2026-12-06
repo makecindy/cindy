@@ -60,6 +60,7 @@ function hostFixture(): Parameters<typeof createXdtHelperMcpServer>[0] {
     subscriptionUsage: { read: success, readSession: success },
     providerReads: { call: success },
     providerSharing: { call: success },
+    providerSettings: { call: success },
     github: { call: success },
     appSettings: { call: success, navigationDeviceId: () => 'fixture' },
     renameSessions: async ({ changes }) => ({

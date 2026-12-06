@@ -178,8 +178,8 @@ describe("WecomIM routing and ownership", () => {
     expect(received.map((event) => event.text)).toEqual(["hello"]);
   });
 
-  // 2026-11-24 主人裁决「群成员也能提问」: 个人 bot 只在宿主允许的群里放行其他成员, 带真实的
-  // 非主人标记(此前一律标成主人); 私聊仍只认主人。最小失败输入: 允许的群、不允许的群、陌生私聊各一条。
+  // 2026-11-24 产品裁决「群成员也能提问」: 个人 bot 只在宿主允许的群里放行其他成员, 带真实的
+  // 非本人标记(此前一律标成用户); 私聊仍只认绑定用户。最小失败输入: 允许的群、不允许的群、陌生私聊各一条。
   it("admits other members only in host-allowed groups and marks them as non-owners", async () => {
     const { host, secrets } = createHost();
     secrets.set("wecom-owner-user-id", "owner");
@@ -1650,6 +1650,12 @@ describe("WecomIM routing and ownership", () => {
     const client = new FakeClient();
     const im = new WecomIM(host, { clientFactory: () => client as never });
     await im.init();
+    // 生产入口与可观察结果：WecomIM.routesOwnerDmCard。
+    // Bug 或规则依据：群授权卡改投宿主私聊时暴露 routesOwnerDmCard，避免 turnRunner 提前拆分群流式消息。
+    // 现有覆盖缺口：此前无 WecomIM.routesOwnerDmCard 断言。
+    // 最小失败输入与 tier：unit，有绑定 owner 时群 lane 返回 true、私聊返回 false。
+    expect(im.routesOwnerDmCard(encodeWecomGroupLane("group-1"))).toBe(true);
+    expect(im.routesOwnerDmCard("owner-1")).toBe(false);
     const body = "From group-1: review the deployment";
     const note = "A group task needs your approval";
     const { messageId } = await im.sendInteractiveCard(
