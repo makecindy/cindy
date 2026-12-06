@@ -298,6 +298,24 @@ describe('模型列表里供应商组那一项的用量', () => {
     }
   });
 
+  // Bug #9798 review: a remote catalog must not trigger quota reads from the
+  // controller's local Anthropic pool. Existing local-source checks do not cover
+  // a remote-only model list while local Anthropic is configured.
+  // Minimal failure input: local Anthropic exists, selected model source is device-c.
+  // tier: unit; production entry: ModelSelectorContent and observable IPC call count.
+  it('远程模型目录不读取控制端本机的 Anthropic 账号池', async () => {
+    catalogs.local.push(catalogs.createProvider('anthropic', 'Anthropic', 'local@example.test'));
+    const api = setAnthropicPoolConfigRead({ configured: true, accounts: [{ id: 'local', paused: false }] });
+    try {
+      renderTask({ deviceId: 'device-c', providerId: 'c-open' }, false);
+      await act(async () => {});
+      expect(api.command).not.toHaveBeenCalled();
+    } finally {
+      catalogs.local.pop();
+      api.restore();
+    }
+  });
+
   it('新任务显示多账号池状态而不冒用默认账号信息', async () => {
     catalogs.local.push(catalogs.createProvider('anthropic', 'Anthropic', 'pro@example.test'));
     const api = setAnthropicPoolConfigRead({
