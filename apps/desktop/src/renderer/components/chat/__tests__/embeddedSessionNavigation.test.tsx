@@ -95,7 +95,10 @@ vi.mock('@/lib/sessionMessageText', () => ({
 }));
 vi.mock('@/lib/orcaSessionIdentity', () => ({
   resolveSessionRoute: mocks.resolveSessionRoute,
-  getSessionRouteOwnerId: (route: string) => /^\/cc-agent\/([^/?#]+)/.exec(route)?.[1] ?? null,
+  getSessionRouteOwnerId: (route: string) =>
+    /^\/cc-agent\/([^/?#]+)/.exec(route)?.[1] ??
+    /^\/bots\/(?:remote\/[^/?#]+\/[^/?#]+\/|[^/?#]+\/)(?:session|history)\/([^/?#]+)/.exec(route)?.[1] ??
+    null,
 }));
 
 import {
@@ -791,6 +794,29 @@ describe('sidebar-embedded session navigation boundary', () => {
     await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/session-d', undefined));
     window.location.hash = '';
     window.history.pushState({}, '', '/');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：伙伴会话路径中的正文任务链接仍按 owning session id 触发未保存标注守卫；
+  //   修复前 currentSessionId 为 null，跨任务导航会直接卸载当前聊天。
+  // - Bug／规则依据：#11952 round 76 review PRRT_kwDOTgdRUs7AN6q_。
+  // - 现有覆盖缺口：旧守卫测试只覆盖 /cc-agent/:id，没有 companion route identity。
+  // - 最小失败输入：hash 为 /bots/bot-a/session/companion-session + unsaved marker -> 点跨任务链接。
+  // - tier：unit；复用现有链接组件 fixture，单独运行低于 5s。
+  it('guards companion-session chat links by the owning session id', async () => {
+    window.history.pushState({}, '', '/');
+    window.location.hash = '#/bots/bot-a/session/companion-session';
+    mocks.focusAnnotationPreviewForHost.mockReturnValue(true);
+    try {
+      render(<SessionLinkChip href="xdt-maker://session/session-d" label="Session D" />);
+      fireEvent.click(screen.getByRole('button'));
+      await waitFor(() => expect(mocks.resolveSessionRoute).toHaveBeenCalled());
+      expect(mocks.navigate).not.toHaveBeenCalled();
+      expect(mocks.focusAnnotationPreviewForHost).toHaveBeenCalledWith('companion-session');
+    } finally {
+      window.location.hash = '';
+      window.history.pushState({}, '', '/');
+    }
   });
 
   // 测试价值

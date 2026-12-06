@@ -599,6 +599,24 @@ describe('workdir browse remote safety', () => {
   });
 
   // 测试价值
+  // - 生产入口与可观察结果：运行摘要的 tail 模式切换先查 persistent narration 专属守卫；
+  //   正文导航守卫仍从当前路径解析 session owner，避免 companion 路由出现身份空洞。
+  // - Bug／规则依据：#11952 round 76 review PRRT_kwDOTgdRUs7AN6q_ / AN6rC。
+  // - 现有覆盖缺口：旧源码契约只断言通用宿主守卫，未断言 tail 专属守卫与当前路径身份解析。
+  // - 最小失败输入：collapsed/expanded 切换且 tail 有 persistent 预览，或当前路径为 /bots/.../session/...。
+  // - tier：guard；复用本文件已读取的源码，不新增 sourceReads。
+  it('keeps tail-mode and companion-route guards wired to their owners', () => {
+    expect(workGroupBlockSource).toContain('tailModeChangesOnToggle &&');
+    expect(workGroupBlockSource).toContain(
+      'focusPersistentAnnotationPreviewForHost(blockId)',
+    );
+    expect(annotationGuardSource).toContain(
+      'export function focusPersistentAnnotationPreviewForHost(',
+    );
+    expect(embeddedNavigationSource).toContain('getSessionRouteOwnerId(currentPath)');
+  });
+
+  // 测试价值
   // - 生产入口与可观察结果：文件正文 dirty/标注句柄按 hostId 注册，detach 入口先守标注，
   //   同会话 searchJump 不触发 teardown 守卫。
   // - Bug／规则依据：#11952 round 75 review PRRT_kwDOTgdRUs7ANjMj / ANjMp / ANjMs。

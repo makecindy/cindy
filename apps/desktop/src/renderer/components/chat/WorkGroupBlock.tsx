@@ -87,7 +87,10 @@ import {
   WorkGroupPreviewAncestors,
   WorkGroupPreviewScope,
 } from './AttachmentCollectionContext';
-import { focusAnnotationPreviewForHost } from './messageStreamAnnotationGuard';
+import {
+  focusAnnotationPreviewForHost,
+  focusPersistentAnnotationPreviewForHost,
+} from './messageStreamAnnotationGuard';
 import { WorkStepSheen } from './ToolActivityRow';
 import { ThinkingCard, formatDuration } from './ThinkingCard';
 import { ThinkingSheenText, ThinkingText } from './ThinkingText';
@@ -1343,8 +1346,12 @@ function ActivityWorkGroupBlock({
 
   // 外层完成态组展开成文字 + 内层动作组;内层动作组与运行态组复用本组件,
   // 展开后直接渲染 thinking /工具行,不再多套一层子卡摘要。
+  // Toggling a running summary swaps its tail between the provider-wrapped child
+  // and `liveHeadless`; that remount must not discard a retained tail preview.
+  const tailModeChangesOnToggle = tailChildren.length > 0 && isStreaming && !compact;
   const onToggle = useCallback(() => {
     const willUnmountLivePreview = !effectiveExpanded && isLivePreviewVisible;
+    if (tailModeChangesOnToggle && focusPersistentAnnotationPreviewForHost(blockId)) return;
     if (
       (effectiveExpanded || willUnmountLivePreview) &&
       focusAnnotationPreviewForHost(blockId)
@@ -1354,7 +1361,7 @@ function ActivityWorkGroupBlock({
       return;
     }
     setExpanded((v) => !v);
-  }, [blockId, deferred, effectiveExpanded, isLivePreviewVisible, setExpanded]);
+  }, [blockId, deferred, effectiveExpanded, isLivePreviewVisible, setExpanded, tailModeChangesOnToggle]);
   const onActivatePreview = useCallback(() => {
     if (!liveHeadless) {
       onToggle();

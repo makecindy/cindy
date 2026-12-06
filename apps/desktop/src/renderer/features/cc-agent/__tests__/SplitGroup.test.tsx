@@ -49,7 +49,10 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
 }));
 
 vi.mock('@/lib/orcaSessionIdentity', () => ({
-  getSessionRouteOwnerId: (route: string) => /^\/cc-agent\/([^/?#]+)/.exec(route)?.[1] ?? null,
+  getSessionRouteOwnerId: (route: string) =>
+    /^\/cc-agent\/([^/?#]+)/.exec(route)?.[1] ??
+    /^\/bots\/(?:remote\/[^/?#]+\/[^/?#]+\/|[^/?#]+\/)(?:session|history)\/([^/?#]+)/.exec(route)?.[1] ??
+    null,
   resolveSessionRoute: resolveSessionRouteMock,
 }));
 
@@ -774,6 +777,46 @@ describe('SplitGroup', () => {
       getSplitPanes(splitGroupStore.getSnapshot().root).map((pane) => pane.sessionId),
     ).toEqual(['session-a', 'session-b']);
     expect(screen.getByTestId('session-view-session-b')).toBeTruthy();
+    expect(document.activeElement).toBe(marker);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：双栏中关闭干净的非 owner pane 会退出分屏并重建存活 pane；
+  //   存活 pane 的 viewer-local 未保存标注必须阻止这次整体子树替换。
+  // - Bug／规则依据：#11952 round 76 review PRRT_kwDOTgdRUs7AN6q9。
+  // - 现有覆盖缺口：旧关闭守卫只检查被关闭 pane，未覆盖 paneCount < 2 时 children 重挂载。
+  // - 最小失败输入：A 有 ancestor-only 未保存浮窗、B 干净 -> 关闭 B；修复前 A 被重挂载丢笔迹。
+  // - tier：unit；复用现有双栏 fixture，单独运行低于 5s。
+  it('关闭双栏中的干净 pane 时保留存活 pane 的未保存标注预览', () => {
+    useCCSessionsMock.mockReturnValue({
+      sessions: [
+        { id: 'session-a', title: 'Session A', status: 'active' },
+        { id: 'session-b', title: 'Session B', status: 'active' },
+      ],
+      isLoading: false,
+      error: null,
+    });
+    act(() => {
+      splitGroupStore.addSession('session-b', 'session-a', 'right');
+    });
+    const view = renderSplitGroup('session-a');
+    const sessionAPane = view.container.querySelector('[data-split-pane-session-id="session-a"]');
+    const sessionBPane = view.container.querySelector('[data-split-pane-session-id="session-b"]');
+    if (!(sessionAPane instanceof HTMLElement) || !(sessionBPane instanceof HTMLElement)) {
+      throw new Error('two-pane fixture missing');
+    }
+    const marker = unsavedPanePreview(sessionAPane, true);
+    const closeButton = sessionBPane.querySelector('button[aria-label="splitGroup.closeAria"]');
+    if (!(closeButton instanceof HTMLElement)) throw new Error('session-b close button missing');
+
+    act(() => {
+      fireEvent.click(closeButton);
+    });
+
+    expect(
+      getSplitPanes(splitGroupStore.getSnapshot().root).map((pane) => pane.sessionId),
+    ).toEqual(['session-a', 'session-b']);
+    expect(screen.getByTestId('session-view-session-a')).toBeTruthy();
     expect(document.activeElement).toBe(marker);
   });
 

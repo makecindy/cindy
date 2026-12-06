@@ -490,7 +490,12 @@ function SplitGroupActive({
 
   const handleClosePane = useCallback(
     (pane: SplitPaneNode, isOwner: boolean) => {
-      if (guardPaneTeardown([pane.sessionId])) return;
+      // Removing the last companion pane exits split mode and remounts the
+      // survivor as `children`; guard every pane whose subtree is replaced.
+      const guardedSessionIds = panes.length <= 2
+        ? panes.map((candidate) => candidate.sessionId)
+        : [pane.sessionId];
+      if (guardPaneTeardown(guardedSessionIds)) return;
       if (pendingOwnerCloseRef.current?.targetSessionId === pane.sessionId) {
         pendingOwnerCloseRef.current = null;
       }

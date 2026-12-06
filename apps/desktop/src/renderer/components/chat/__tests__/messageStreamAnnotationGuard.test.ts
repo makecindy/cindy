@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   focusAnnotationPreviewForHosts,
+  focusPersistentAnnotationPreviewForHost,
   hasUnsavedAnnotationPreviewForHosts,
 } from '../messageStreamAnnotationGuard';
 
@@ -43,5 +44,27 @@ describe('unsaved annotation preview host guard', () => {
     document.body.append(saved, persistent);
 
     expect(hasUnsavedAnnotationPreviewForHosts(['session-a'])).toBe(false);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：persistent-tail 预览被通用宿主守卫豁免，但保留它的外层摘要
+  //   在切换 tail 模式前仍能按 persistent narration 精确聚焦同一个浮窗。
+  // - Bug／规则依据：#11952 round 76 review PRRT_kwDOTgdRUs7AN6rC。
+  // - 现有覆盖缺口：旧守卫只有「完全豁免」与「普通宿主命中」两条路径，无法保护 tail 子树替换。
+  // - 最小失败输入：outer + inner 祖先链、persistent narration=outer -> 通用守卫 false，tail 守卫 true。
+  // - tier：unit；DOM fixture，单独运行低于 5s。
+  it('focuses a persistent-tail preview only for its retaining summary', () => {
+    const preview = document.createElement('div');
+    preview.tabIndex = -1;
+    preview.dataset.previewAnnotationUnsaved = 'true';
+    preview.dataset.previewHost = 'work:tail';
+    preview.dataset.previewAncestorHosts = JSON.stringify(['work:summary', 'work:tail']);
+    preview.dataset.previewPersistentNarration = 'work:summary';
+    document.body.append(preview);
+
+    expect(hasUnsavedAnnotationPreviewForHosts(['work:summary'])).toBe(false);
+    expect(focusPersistentAnnotationPreviewForHost('work:summary')).toBe(true);
+    expect(document.activeElement).toBe(preview);
+    expect(focusPersistentAnnotationPreviewForHost('work:other')).toBe(false);
   });
 });

@@ -472,6 +472,52 @@ describe('WorkGroupBlock — running latest-three preview', () => {
   });
 
   // 测试价值
+  // - 生产入口与可观察结果：运行摘要展开后，尾部过程图里的 persistent-tail 未保存预览
+  //   会阻止折叠触发 liveHeadless 子树替换；移走预览后折叠恢复可用。
+  // - Bug／规则依据：#11952 round 76 review PRRT_kwDOTgdRUs7AN6rC。
+  // - 现有覆盖缺口：旧折叠守卫只查询普通宿主，persistent narration 预览被完全豁免；
+  //   tail 模式切换仍会卸载 provider-wrapped 子树。
+  // - 最小失败输入：summary + openTail 1，tail 预览带 persistent narration -> 点摘要头折叠。
+  // - tier：unit；复用现有 WorkGroupBlock jsdom fixture，单独运行低于 5s。
+  it('keeps a summary expanded while its tail owns an unsaved portaled preview', () => {
+    const { container } = render(createElement(WorkGroupBlock, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      blockId: 'work:summary-tail',
+      isStreaming: true,
+      summary: true,
+      openTail: 1,
+      childItems: [
+        rendered('previous', 'Previous phase'),
+        group('tail', 3000, [rendered('tail-text', 'Tail image')], true),
+      ],
+    }));
+    const summaryHeader = () => container.querySelector<HTMLButtonElement>('[data-work-summary] button');
+    fireEvent.click(summaryHeader()!);
+    expect(summaryHeader()?.getAttribute('aria-expanded')).toBe('true');
+
+    const preview = document.body.appendChild(document.createElement('div'));
+    preview.tabIndex = -1;
+    preview.dataset.previewAnnotationUnsaved = 'true';
+    preview.dataset.previewHost = 'work:tail';
+    preview.dataset.previewAncestorHosts = JSON.stringify(['work:summary-tail', 'work:tail']);
+    preview.dataset.previewPersistentNarration = 'work:summary-tail';
+    try {
+      expect(focusAnnotationPreviewForHost('work:summary-tail')).toBe(false);
+      fireEvent.click(summaryHeader()!);
+      expect(summaryHeader()?.getAttribute('aria-expanded')).toBe('true');
+      expect(document.activeElement).toBe(preview);
+      expect(container.querySelector('[data-work-fold-tail]')).not.toBeNull();
+      expect(container.querySelector('[data-work-group-headless]')).toBeNull();
+
+      preview.remove();
+      fireEvent.click(summaryHeader()!);
+      expect(summaryHeader()?.getAttribute('aria-expanded')).toBe('false');
+    } finally {
+      document.querySelectorAll('[data-preview-annotation-unsaved="true"]').forEach((node) => node.remove());
+    }
+  });
+
+  // 测试价值
   // - 生产入口与可观察结果：多宿主守卫只聚焦请求集合内的预览；保留 chip 的预览不会
   //   因为另一个 chip 将被卸载而被误拦截。
   // - Bug／规则依据：#11952 round 60 review PRRT_kwDOTgdRUs7AG_TV。

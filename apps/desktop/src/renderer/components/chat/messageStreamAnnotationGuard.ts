@@ -84,3 +84,18 @@ export function focusAnnotationPreviewForHosts(hostIds: readonly (string | null)
 export function focusAnnotationPreviewForHost(hostId: string | null): boolean {
   return focusAnnotationPreviewForHosts(hostId ? [hostId] : []);
 }
+
+/**
+ * Focus an unsaved preview retained by a summary tail. The generic host guard
+ * deliberately exempts these previews from parent-collapse checks; a summary
+ * mode switch still replaces their provider-wrapped tail subtree.
+ */
+export function focusPersistentAnnotationPreviewForHost(hostId: string | null): boolean {
+  if (!hostId || typeof document === 'undefined') return false;
+  const preview = Array.from(
+    document.querySelectorAll<HTMLElement>(UNSAVED_ANNOTATION_PREVIEW_SELECTOR),
+  ).find((candidate) => candidate.dataset.previewPersistentNarration === hostId);
+  if (!preview) return false;
+  preview.focus({ preventScroll: true });
+  return true;
+}
