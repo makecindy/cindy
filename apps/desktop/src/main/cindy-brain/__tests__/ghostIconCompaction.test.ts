@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
-import sharp from 'sharp';
+import sharp, { type SharpOptions } from 'sharp';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   GHOST_ICON_MAX_BYTES,
@@ -11,6 +11,7 @@ import {
   type InstalledGhost,
 } from '../../../shared/ghost.js';
 import { setSharpForTest } from '../../utils/lazySharp.js';
+import type { PluginMarketItem } from '../../../shared/pluginMarket.js';
 import { createPluginIdentityRemoteProvider } from '../cardRemoteResource.js';
 import {
   buildCompactIconDataUrl,
@@ -112,27 +113,7 @@ describe('ghostIconCompaction', () => {
     const oversizedUrl = `data:image/png;base64,${oversizedPng.toString('base64')}`;
     expect(oversizedUrl.length).toBeGreaterThan(GHOST_ICON_REMOTE_MAX_DATA_URL_CHARS);
 
-    const ghost: InstalledGhost = {
-      manifest: {
-        schemaVersion: 3,
-        kind: 'chip',
-        id: 'pstack',
-        name: 'pstack',
-        description: 'Rigorous engineering playbooks',
-        version: '1.0.0',
-        minCindyVersion: '1.0.0',
-        entry: 'main.js',
-        icon: 'assets/icon.png',
-      },
-      dir: path.join(workDir, 'pstack'),
-      instanceKey: 'pstack',
-      namespace: null,
-      namespaceState: 'confirmed',
-      enabled: true,
-      approval: { state: 'approved', revision: '11111111-1111-4111-8111-111111111111' },
-      trust: { level: 'reviewed', publisherSigned: false, publisherVerified: false, reviewed: true },
-      iconDataUrl: oversizedUrl,
-    };
+    const ghost = installedGhost(workDir, oversizedUrl);
 
     const projection = createPluginResourceProjection({
       list: () => [ghost],
@@ -187,6 +168,65 @@ describe('ghostIconCompaction', () => {
     expect(snapshotIcon!.length).toBeLessThanOrEqual(GHOST_ICON_REMOTE_MAX_DATA_URL_CHARS);
   });
 
+  it.each(['uninstall', 'replace'] as const)('安装在图标压缩期间 %s 时不返回旧归属', async (change) => {
+    const png = await makeOversizedPng();
+    const original = installedGhost(workDir, `data:image/png;base64,${png.toString('base64')}`);
+    const replacementIcon = 'data:image/png;base64,iVBORw0KGgo=';
+    const replacement: InstalledGhost = {
+      ...original,
+      manifest: { ...original.manifest, version: '2.0.0' },
+      approval: { state: 'approved', revision: '22222222-2222-4222-8222-222222222222' },
+      iconDataUrl: replacementIcon,
+    };
+    const item: PluginMarketItem = {
+      pluginId: 'pstack-market', ghostId: 'pstack', name: 'pstack', description: null, author: null,
+      scope: 'public', publisherKind: 'official', organizationId: null, defaultInstall: false,
+      releaseId: 'release-1', version: '1.0.0', publishedAt: '2026-12-06T00:00:00Z', icon: null,
+      installState: 'installed', sourceType: 'server', sourceMarketName: null, enabled: true,
+    };
+    let live = [original];
+    let registryReads = 0;
+    const management = new RemotePluginManagement({
+      list: () => { registryReads++; return live; },
+      capture: () => () => true,
+      captureReceipt: () => () => true,
+      setEnabled: async () => { throw new Error('unexpected write'); },
+      uninstall: async () => { throw new Error('unexpected write'); },
+      market: {
+        snapshot: async () => ({
+          items: [{ ...item, installState: live.length ? 'installed' : 'not-installed' }],
+          unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [],
+        }),
+        detail: async () => { throw new Error('unexpected detail read'); },
+        install: async () => { throw new Error('unexpected install'); },
+        installedOperations: async (items, _controller, scope) => {
+          const current = scope?.ghosts?.()[0];
+          return items.map((entry) => current === original
+            ? { ...entry, installedOperationAttribution: 'self', installedOperationId: 'op-0000000000000001' }
+            : entry);
+        },
+      },
+    });
+    setSharpForTest(((input: Buffer, options?: SharpOptions) => {
+      queueMicrotask(() => { live = change === 'uninstall' ? [] : [replacement]; });
+      return sharp(input, options);
+    }) as typeof sharp);
+
+    const snapshot = () => management.invoke('phone', {
+      collectionId: 'plugins', actionId: 'management:snapshot',
+      client: { protocolVersion: 1, primitives: ['action'] }, input: {},
+    });
+    const { result } = await snapshot();
+    expect(result).toMatchObject({
+      ghosts: change === 'uninstall' ? [] : [{ manifest: { version: '2.0.0' }, iconDataUrl: replacementIcon }],
+      market: { items: [{ installState: change === 'uninstall' ? 'not-installed' : 'installed' }] },
+    });
+    expect(result).not.toHaveProperty(['market', 'items', '0', 'installedOperationId']);
+    expect(registryReads).toBe(2);
+    await snapshot();
+    expect(registryReads).toBe(3);
+  });
+
   it('存量市场插件重打包保留图标原字节，检视时才压缩展示图标', async () => {
     const oversizedPng = await makeOversizedPng();
     const source = await writeLegacySource(path.join(workDir, 'market'), oversizedPng);
@@ -219,6 +259,24 @@ describe('ghostIconCompaction', () => {
     expect(manager.list()[0]).toMatchObject({ enabled: true, approval: { state: 'approved' } });
   });
 });
+
+function installedGhost(workDir: string, iconDataUrl: string): InstalledGhost {
+  return {
+    manifest: {
+      schemaVersion: 3, kind: 'chip', id: 'pstack', name: 'pstack',
+      description: 'Rigorous engineering playbooks', version: '1.0.0', minCindyVersion: '1.0.0',
+      entry: 'main.js', icon: 'assets/icon.png',
+    },
+    dir: path.join(workDir, 'pstack'),
+    instanceKey: 'pstack',
+    namespace: null,
+    namespaceState: 'confirmed',
+    enabled: true,
+    approval: { state: 'approved', revision: '11111111-1111-4111-8111-111111111111' },
+    trust: { level: 'reviewed', publisherSigned: false, publisherVerified: false, reviewed: true },
+    iconDataUrl,
+  };
+}
 
 async function writeLegacySource(dir: string, icon: Buffer): Promise<string> {
   await fs.promises.mkdir(path.join(dir, 'assets'), { recursive: true });
