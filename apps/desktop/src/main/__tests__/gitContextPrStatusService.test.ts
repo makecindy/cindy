@@ -40,6 +40,7 @@ import {
   summarizeChecks,
 } from '../git-context/prSummary';
 import { PrFollowWatch, prStatusSignature } from '../git-context/prFollowWatch';
+import { GithubReadTransport } from '../git-context/githubReadTransport';
 import { PR_FOLLOW_END_GRACE_MS } from '../scheduler-host/prFollowEnd';
 import { admitTaskAction, assertTaskActionCurrent } from '../maker-ipc/taskActionAuthorization';
 import { followedGithubPrs } from '../scheduler-host/webhook/github';
@@ -2670,5 +2671,122 @@ describe('PR follow watch', () => {
     expect(await observe({ status: 'draft', headSha: 'd1', mergeState: 'UNSTABLE', checks: { total: 2, failed: 1, passed: 1, pending: 0, skipped: 0 } })).toEqual([]);
     expect(await observe({ status: 'draft', headSha: 'd1', mergeState: 'UNSTABLE', unresolvedCount: 1, checks: { total: 2, failed: 1, passed: 1, pending: 0, skipped: 0 } })).toEqual(['review', 'any']);
     expect(await observe({ status: 'open', headSha: 'd1', mergeState: 'UNSTABLE', unresolvedCount: 1, checks: { total: 2, failed: 1, passed: 1, pending: 0, skipped: 0 } })).toEqual(['any']);
+  });
+
+  it('preserves a GraphQL transport SAML failure for its chunk without retrying REST or skipping later chunks', async () => {
+    const transport = new GithubReadTransport(async () => new Response(JSON.stringify({
+      data: null,
+      errors: [{ type: 'FORBIDDEN', message: 'Resource protected by organization SAML enforcement' }],
+    })));
+    const executeGraphql = vi.fn()
+      .mockImplementationOnce((query, variables) =>
+        transport.read('scope', 'synthetic-token', '/graphql', { body: { query, variables }, ttl: 0 }))
+      .mockResolvedValueOnce({ data: { r0: null } });
+    const fetchRest = vi.fn();
+    const result = await fetchPrRemoteBatchWithFallback([
+      { owner: 'acme', repo: 'ios', prNumber: 1 },
+      { owner: 'other', repo: 'web', prNumber: 2 },
+    ], { executeGraphql, fetchRest, batchSize: 1 });
+    expect(result).toMatchObject([
+      { ok: false, error: { code: 'GITHUB_SAML_SSO_REQUIRED' } },
+      { ok: false, error: { status: 404 } },
+    ]);
+    expect(fetchRest).not.toHaveBeenCalled();
+  });
+
+  // Production entry: GithubReadTransport.read, fetchPrRemoteBatchWithFallback, and PrStatusService.
+  // Bug/rule: SAML SSO 403s previously surfaced as generic fetch-failed with no refresh guidance and stayed
+  // in 30s backoff even after regaining window focus. Minimal failing input: HTTP 403 with X-GitHub-SSO header,
+  // GraphQL SAML error in both single and mixed-batch responses, and remote masking (tier: unit).
+  it('classifies GitHub SAML SSO enforcement as gh-sso-required locally, masks remotely, and clears on focus invalidation', async () => {
+    // 1) Transport throws structured GITHUB_SAML_SSO_REQUIRED on HTTP 403 with X-GitHub-SSO header.
+    const transport = new GithubReadTransport(async () =>
+      new Response('{"message":"Resource protected by organization SAML enforcement"}', {
+        status: 403,
+        headers: {
+          'content-type': 'application/json',
+          'x-github-sso': 'required; url=https://github.com/orgs/acme/sso?authorization_request=REQ1',
+        },
+      }),
+    );
+    await expect(transport.read('scope-1', 'synthetic-token', '/repos/acme/ios/pulls/1')).rejects.toMatchObject({
+      status: 403,
+      code: 'GITHUB_SAML_SSO_REQUIRED',
+      organization: 'acme',
+    });
+
+    // 2) Mixed GraphQL batch maps the SAML-blocked PR without discarding accessible sibling PRs or calling REST.
+    const fetchRest = vi.fn();
+    const batch = await fetchPrRemoteBatchWithFallback(
+      [
+        { owner: 'acme', repo: 'web', prNumber: 1 },
+        { owner: 'acme', repo: 'ios', prNumber: 2 },
+      ],
+      {
+        executeGraphql: async () => ({
+          data: {
+            r0: {
+              p0: {
+                state: 'OPEN',
+                isDraft: false,
+                merged: false,
+                mergedAt: null,
+                title: 'Accessible internal PR',
+                url: 'https://github.com/acme/web/pull/1',
+                headRefName: 'feat/web',
+                headRefOid: 'abc123',
+                baseRefName: 'main',
+                mergeStateStatus: 'CLEAN',
+                mergeable: 'MERGEABLE',
+                reviewDecision: null,
+                reviewThreads: { nodes: [], pageInfo: { hasNextPage: false } },
+                comments: { totalCount: 0 },
+                commits: { nodes: [] },
+              },
+            },
+            r1: null,
+          },
+          errors: [{
+            type: 'FORBIDDEN',
+            path: ['r1'],
+            message: "Resource protected by organization SAML enforcement. The 'acme' organization has enabled or enforced SAML SSO.",
+          }],
+        }),
+        fetchRest,
+      },
+    );
+    expect(batch[0]).toMatchObject({ ok: true, remote: { title: 'Accessible internal PR' } });
+    expect(batch[1]).toMatchObject({ ok: false, error: { status: 403, code: 'GITHUB_SAML_SSO_REQUIRED' } });
+    expect(fetchRest).not.toHaveBeenCalled();
+
+    // 3) PrStatusService exposes gh-sso-required locally, masks to no-token remotely, and resets on focus invalidation.
+    const invalidateGithubTokenCache = vi.fn();
+    let blocked = true;
+    const fetchPr = vi.fn(async () => {
+      if (blocked) {
+        throw Object.assign(new Error('GITHUB_SAML_SSO_REQUIRED'), {
+          status: 403,
+          code: 'GITHUB_SAML_SSO_REQUIRED',
+          organization: 'acme',
+        });
+      }
+      return remote({ title: 'Unlocked after SSO' });
+    });
+    const svc = new PrStatusService({
+      readToken: TOKEN_OK,
+      invalidateGithubTokenCache,
+      fetchPr,
+    });
+    const [localRes] = await svc.getStatuses([Q]);
+    expect(localRes).toMatchObject({ ok: false, reason: 'gh-sso-required' });
+    expect(invalidateGithubTokenCache).toHaveBeenCalledOnce();
+    const [remoteRes] = await svc.getStatuses([Q], { remote: true });
+    expect(remoteRes).toMatchObject({ ok: false, reason: 'no-token' });
+
+    blocked = false;
+    svc.invalidateGithubAuthFailures();
+    expect(invalidateGithubTokenCache).toHaveBeenCalledTimes(2);
+    const [recovered] = await svc.getStatuses([Q]);
+    expect(recovered).toMatchObject({ ok: true, title: 'Unlocked after SSO' });
   });
 });

@@ -20279,6 +20279,10 @@
           "install": {
             "hint": "Klicken, um GitHub zu verbinden",
             "aria": "Status von PR #{{number}} nicht verfügbar: GitHub verbinden"
+          },
+          "refresh": {
+            "hint": "Klicken, um die GitHub-Organisationsautorisierung zu aktualisieren",
+            "aria": "PR #{{number}} erfordert SAML-SSO-Autorisierung: GitHub-Autorisierung aktualisieren"
           }
         },
         "setup": {
@@ -20287,7 +20291,7 @@
           "cancel": "Abbrechen",
           "retry": "Erneut versuchen",
           "done": "Fertig",
-          "openBrowser": "GitHub zur Autorisierung öffnen",
+          "openBrowser": "Code kopieren und GitHub öffnen",
           "deviceCode": "Gerätecode",
           "copyCode": "Code kopieren",
           "copied": "Kopiert",
@@ -20336,6 +20340,11 @@
             },
             "error": {
               "title": "Verbindung nicht abgeschlossen"
+            },
+            "refresh": {
+              "title": "GitHub-Autorisierung aktualisieren",
+              "description": "GitHub CLI neu autorisieren, um SAML-SSO-Organisationszugriff oder Berechtigungen zu aktualisieren; die bestehende Git-Konfiguration bleibt erhalten.",
+              "descriptionOrg": "GitHub CLI für {{org}} (SAML SSO) neu autorisieren; die bestehende Git-Konfiguration bleibt erhalten."
             }
           },
           "errors": {
@@ -20417,7 +20426,10 @@
             "cliDescription": "Die lokale Anmeldung bleibt nutzbar. Persönliche Benachrichtigungen und andere von GitHub Apps nicht unterstützte Funktionen benötigen sie weiterhin.",
             "disconnect": "GitHub App trennen",
             "repositories": "Beobachtete Repositorys: {{count}}"
-          }
+          },
+          "refresh": "Autorisierung aktualisieren",
+          "ssoHint": "Klicke bei Organisationen mit SAML SSO auf der GitHub-Autorisierungsseite auch auf Authorize neben der Organisation.",
+          "ssoHintOrg": "Klicke auf der GitHub-Autorisierungsseite auf Authorize neben {{org}} (SAML SSO) und bestätige dann GitHub CLI."
         },
         "unresolved": "Ungelöste Review-Threads: {{count}}",
         "checksFailed": "Fehlgeschlagene Prüfungen: {{count}}",
@@ -20476,7 +20488,8 @@
           "notFound": "MR nicht gefunden oder für das aktuelle Konto nicht sichtbar"
         },
         "merge": "Zusammenführung",
-        "conflicts": "Konflikte"
+        "conflicts": "Konflikte",
+        "ghSsoRequired": "Diese Organisation erzwingt GitHub SAML SSO; der PR-Status ist erst nach der Autorisierung verfügbar"
       }
     },
     "schedule": {

@@ -20518,6 +20518,10 @@
           "install": {
             "hint": "Clique para conectar o GitHub",
             "aria": "Status do PR #{{number}} indisponível: conecte o GitHub"
+          },
+          "refresh": {
+            "hint": "Clique para atualizar a autorização da organização no GitHub",
+            "aria": "A PR #{{number}} exige autorização SAML SSO: atualizar autorização do GitHub"
           }
         },
         "setup": {
@@ -20526,7 +20530,7 @@
           "cancel": "Cancelar",
           "retry": "Tentar novamente",
           "done": "Concluído",
-          "openBrowser": "Abrir GitHub para autorizar",
+          "openBrowser": "Copiar código e abrir GitHub",
           "deviceCode": "Código de dispositivo",
           "copyCode": "Copiar código",
           "copied": "Copiado",
@@ -20575,6 +20579,11 @@
             },
             "error": {
               "title": "Conexão não concluída"
+            },
+            "refresh": {
+              "title": "Atualizar autorização do GitHub",
+              "description": "Reautorize o GitHub CLI para conceder acesso SAML SSO à organização ou atualizar permissões sem alterar sua configuração atual do Git.",
+              "descriptionOrg": "Reautorize o GitHub CLI para {{org}} (SAML SSO) sem alterar sua configuração atual do Git."
             }
           },
           "errors": {
@@ -20656,7 +20665,10 @@
             "cliDescription": "Você pode continuar usando o login local. Notificações pessoais e funções não suportadas por GitHub Apps ainda precisam dele.",
             "disconnect": "Desconectar GitHub App",
             "repositories": "Repositórios acompanhados: {{count}}"
-          }
+          },
+          "refresh": "Atualizar autorização",
+          "ssoHint": "Para organizações com SAML SSO, clique em Authorize ao lado da organização na página de autorização do GitHub.",
+          "ssoHintOrg": "Na página de autorização do GitHub, clique em Authorize ao lado de {{org}} (SAML SSO) e aprove o GitHub CLI."
         },
         "unresolved": "Discussões de revisão não resolvidas: {{count}}",
         "checksFailed": "Verificações com falha: {{count}}",
@@ -20715,7 +20727,8 @@
           "notFound": "MR não encontrado ou a conta atual não tem permissão para visualizá-lo"
         },
         "merge": "Mesclagem",
-        "conflicts": "Com conflitos"
+        "conflicts": "Com conflitos",
+        "ghSsoRequired": "Esta organização exige SAML SSO do GitHub; o status da PR fica indisponível até ser autorizado"
       }
     },
     "schedule": {

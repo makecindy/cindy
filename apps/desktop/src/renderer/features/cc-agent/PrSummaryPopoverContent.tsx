@@ -316,7 +316,13 @@ export function PrSummaryDialogs({
 
   return (
     <>
-      {setupAction && <GithubSetupDialog initialAction={setupAction} onClose={onCloseSetup} />}
+      {setupAction && (
+        <GithubSetupDialog
+          initialAction={setupAction}
+          organization={setupAction === 'refresh' ? prRef.owner : undefined}
+          onClose={onCloseSetup}
+        />
+      )}
       {settingsOpen && prCard && sessionId && (
         <Dialog.Root open onOpenChange={onSettingsOpenChange}>
           <Dialog.Portal>

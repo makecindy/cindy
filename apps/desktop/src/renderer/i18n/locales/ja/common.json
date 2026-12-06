@@ -20151,6 +20151,10 @@
           "install": {
             "hint": "クリックして GitHub に接続",
             "aria": "PR #{{number}} の状態を取得できません：GitHub に接続"
+          },
+          "refresh": {
+            "hint": "クリックして GitHub の組織認可を更新",
+            "aria": "PR #{{number}} には SAML SSO 認可が必要です: GitHub の認可を更新"
           }
         },
         "setup": {
@@ -20159,7 +20163,7 @@
           "cancel": "キャンセル",
           "retry": "再試行",
           "done": "完了",
-          "openBrowser": "GitHub を開いて認可",
+          "openBrowser": "コードをコピーして GitHub を開く",
           "deviceCode": "ワンタイムデバイスコード",
           "copyCode": "コードをコピー",
           "copied": "コピーしました",
@@ -20208,6 +20212,11 @@
             },
             "error": {
               "title": "接続が完了していません"
+            },
+            "refresh": {
+              "title": "GitHub の認可を更新",
+              "description": "既存の Git 設定を保ったまま GitHub CLI を再認可し、SAML SSO 組織アクセスや権限を更新します。",
+              "descriptionOrg": "既存の Git 設定を保ったまま、{{org}}（SAML SSO）向けに GitHub CLI を再認可します。"
             }
           },
           "errors": {
@@ -20289,7 +20298,10 @@
             "cliDescription": "既存のログインを引き続き使えます。個人通知など GitHub App 非対応の機能には、この方法が必要です。",
             "disconnect": "GitHub App の接続を解除",
             "repositories": "通知を受け取るリポジトリ：{{count}}"
-          }
+          },
+          "refresh": "認可を更新",
+          "ssoHint": "SAML SSO が必須の組織にアクセスする場合は、GitHub の認可画面でその組織の横にある Authorize もクリックしてください。",
+          "ssoHintOrg": "GitHub の認可画面で {{org}} の横にある Authorize をクリックしてから GitHub CLI を承認してください。"
         },
         "unresolved": "未解決のレビューコメント: {{count}} 件",
         "checksFailed": "失敗したチェック: {{count}} 件",
@@ -20348,7 +20360,8 @@
           "notFound": "MR が存在しないか、現在のアカウントでは閲覧できません"
         },
         "merge": "マージ",
-        "conflicts": "コンフリクトあり"
+        "conflicts": "コンフリクトあり",
+        "ghSsoRequired": "この組織は GitHub SAML SSO を必須としているため、認可されるまで PR の状態を表示できません"
       }
     },
     "schedule": {

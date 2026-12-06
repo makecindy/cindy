@@ -84,6 +84,7 @@ import {
   type GhostDirEntryKind,
 } from './ghostContentTree.js';
 import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
+import { buildCompactIconDataUrl, compactIconDataUrlForRemote } from './ghostIconCompaction.js';
 import { checkSkillMdConsistency } from './skillSlot.js';
 import {
   createPluginInstanceRegistryStore,
@@ -730,6 +731,8 @@ export async function readLegacyGhostApprovalProjection(
     localeResources: readLegacyLocaleResourcesForApproval(dir, realDir, validated.manifest),
     skillContentSha256: await hashApprovedSkillContent(validated.manifest, dir),
   };
+  // The v1 recovery checkpoint already includes the original data URL.
+  // Keep that identity stable and compact only when serving remote displays.
   const iconDataUrl = readLegacyIconDataUrlForApproval(dir, realDir, validated.manifest);
   if (iconDataUrl !== undefined) projection.iconDataUrl = iconDataUrl;
   assertStableLegacyApprovalDirectory(dir, dirStats, realDir);
@@ -4430,7 +4433,7 @@ export class GhostManager {
           },
         };
       }
-      iconDataUrl = buildIconDataUrl(v.manifest.icon, iconData) ?? undefined;
+      iconDataUrl = (await buildCompactIconDataUrl(v.manifest.icon, iconData)) ?? undefined;
     }
 
     // 5) skill 能力:声明的每个技能目录必须真有 SKILL.md,且 frontmatter 与清单
@@ -5689,7 +5692,9 @@ export class GhostManager {
     const transportError = ghostDeclaredNetworkTransportRejection(approvedManifest);
     if (transportError) throw Object.assign(new Error(transportError), { code: 'NETWORK_INSECURE_ORIGIN' });
     const localeResources = this.readApprovedLocaleResources(sourceDir, approvedManifest);
-    const iconDataUrl = this.readInstalledIconDataUrl(sourceDir, approvedManifest) ?? undefined;
+    const iconDataUrl = await compactIconDataUrlForRemote(
+      this.readInstalledIconDataUrl(sourceDir, approvedManifest) ?? undefined,
+    );
     const packageSha256 = await hashApprovedDirectory(sourceDir);
     const skillContentSha256 = await hashApprovedSkillContent(approvedManifest, sourceDir);
     const pendingPublish = this.receiptStore.readPendingMutationSync(relId);
