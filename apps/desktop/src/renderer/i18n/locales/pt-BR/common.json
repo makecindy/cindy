@@ -23529,6 +23529,7 @@
       "moreSettings": "Mais configurações",
       "executionDeviceLabel": "Executar em",
       "thisComputer": "Local",
+      "leadComputer": "Computador do Lead",
       "deviceOnline": "Online",
       "deviceNeedsUpdate": "Precisa de atualização",
       "executionDeviceHint": "São listados apenas os computadores desta conta que estão online e com controle remoto ativado.",

@@ -23529,6 +23529,7 @@
       "moreSettings": "Autres paramètres",
       "executionDeviceLabel": "Exécuter sur",
       "thisComputer": "Local",
+      "leadComputer": "Ordinateur du Lead",
       "deviceOnline": "En ligne",
       "deviceNeedsUpdate": "Mise à jour requise",
       "executionDeviceHint": "Seuls les ordinateurs de ce compte qui sont en ligne et dont le contrôle à distance est activé sont listés.",

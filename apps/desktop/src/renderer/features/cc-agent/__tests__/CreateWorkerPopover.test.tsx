@@ -4,6 +4,7 @@ import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
 import { WorkerProjectField, useWorkerProjectSelection } from '../WorkerProjectField';
 import type { WorkerProjectContext } from '../../../../shared/orca-worker-project';
 
+import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   DEFAULT_WORKER_CREATION_PREFS,
@@ -111,6 +112,8 @@ const mocks = vi.hoisted(() => ({
     >;
   }>,
   sidebarWindow: false,
+  localExecutionSources: [] as Array<{ deviceId: string; name: string }>,
+  localExecutionSourceReads: vi.fn(),
   confirm: vi.fn(async () => true),
   directoryPath: '/Users/demo/Interviews',
   // useDeviceProviders 最近一次读的电脑(Worker 的模型目录按哪台读)。
@@ -149,6 +152,13 @@ vi.mock('@/features/model-groups/modelGroupsClient', () => ({
 }));
 
 // 本机与远端插件引擎(docs/plans/acp-plugin-bridge.md)：只在弹窗要读引擎列表时给出一个可用引擎。
+vi.mock('@/hooks/useModelRouteDevices', () => ({
+  useModelRouteDevices: (input: { controlledDeviceId: string | null; leadAgentDeviceId: string | null }) => {
+    mocks.localExecutionSourceReads(input);
+    return { leadAgentDeviceId: null, devices: mocks.localExecutionSources };
+  },
+}));
+
 vi.mock('@/hooks/usePickerPluginEngines', () => ({
   usePickerPluginEngines: (opts: { enabled?: boolean; hostDeviceId?: string | null } = {}) => {
     const enabled = opts.enabled ?? true;
@@ -282,6 +292,7 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
       data-model-group={props.modelGroups?.active?.id ?? ''}
       data-remote-selected={props.remoteAgent ? String(props.remoteAgent.selectedDeviceId) : 'none'}
       data-remote-home={props.remoteAgent?.homeDeviceId ?? ''}
+      data-remote-devices={props.remoteAgent?.devices.map(device => device.deviceId).join(',') ?? ''}
       data-agent-device={props.agentDevice?.deviceId ?? ''}
       // onProviderChange 是「供应商分段模式」的开关(面板内部 sourcesEnabled 判据),
       // fastMode/onFastModeChange 是行级配置列的 Fast 开关(替代外置 FastModeToggle)。
@@ -2822,6 +2833,8 @@ describe('CreateWorkerPopover execution device', () => {
 
   beforeEach(() => {
     mocks.sidebarWindow = false;
+    mocks.localExecutionSources = [];
+    mocks.localExecutionSourceReads.mockClear();
     // Radix Select scrolls the focused option; jsdom does not implement scrolling.
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
       configurable: true,
@@ -2932,6 +2945,125 @@ describe('CreateWorkerPopover execution device', () => {
       agentDeviceId: 'agent-pc', model: 'codex/gpt-5.5', providerId: 'openai' });
   });
 
+  it('reads the controlled Lead list once and marks this computer without changing its submitted id', async () => {
+    setCurrentAuthDeviceId('mac-mini');
+    onTestFinished(() => setCurrentAuthDeviceId(null));
+    listExecutionDevices.mockResolvedValue({ devices: [
+      { deviceId: 'mac-mini', name: 'Mac mini', supported: true, supportsAgentDevice: true },
+      { deviceId: 'old-pc', name: 'Old PC', supported: false },
+    ] });
+    const invoke = vi.fn(async (_device: string, channel: string, _args: unknown[]) => {
+      if (channel === 'maker:orca:execution-devices') return listExecutionDevices();
+      return undefined;
+    });
+    const pickFolder = vi.fn(async () => ({ canceled: false, path: '/Users/demo/Work' }));
+    Object.assign(window.electronAPI, { deviceLink: { invoke }, showOpenDirectoryDialog: pickFolder });
+    const onCreate = vi.fn();
+    const props = { open: true, deviceId: 'controlled-pc', executionDevicesEnabled: true, onClose: vi.fn(), onCreate };
+    const view = render(<CreateWorkerPopover {...props} />);
+    expect(await screen.findByText('orca.createWorker.leadComputer')).toBeTruthy();
+    view.rerender(<CreateWorkerPopover {...props} />);
+    await openMoreSettings();
+    const picker = screen.getByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
+    expect(picker.textContent).toContain('orca.createWorker.leadComputer');
+    fireEvent.keyDown(picker, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: /Mac mini · settings.remoteControl.v2.node.thisComputer/ }));
+    expect(mocks.deviceProvidersFor).toBeUndefined();
+    expect(picker.textContent).toContain('Mac mini · settings.remoteControl.v2.node.thisComputer');
+    expect(screen.getByText('orca.createWorker.remoteDirChatHint')).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.remoteDirPath' }));
+    expect(screen.queryByText('orca.createWorker.remoteDirPathHint')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.remoteDirLabel' }));
+    await waitFor(() => expect(pickFolder).toHaveBeenCalledOnce());
+    await screen.findByText('/Users/demo/Work');
+    expect(screen.queryByText('orca.createWorker.remoteDirPathHint')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate.mock.calls[0]![0]).toMatchObject({
+      executionDeviceId: 'mac-mini', executionDeviceName: 'Mac mini', workingDir: '/Users/demo/Work',
+    });
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:orca:execution-devices')).toEqual([['controlled-pc', 'maker:orca:execution-devices', []]]);
+    expect(invoke.mock.calls.some(([device]) => device === 'mac-mini')).toBe(false);
+  });
+
+  it('offers only dialogue mode when the selected execution computer is this detached sidebar', async () => {
+    setCurrentAuthDeviceId('mac-mini');
+    onTestFinished(() => setCurrentAuthDeviceId(null));
+    mocks.sidebarWindow = true;
+    const invoke = vi.fn(async (_device: string, channel: string, _args: unknown[]) =>
+      channel === 'maker:orca:execution-devices' ? listExecutionDevices() : undefined);
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    expect(window.electronAPI.showOpenDirectoryDialog).toBeUndefined();
+    const onCreate = vi.fn();
+    render(<CreateWorkerPopover open deviceId="controlled-pc" executionDevicesEnabled onClose={vi.fn()} onCreate={onCreate} />);
+    await openMoreSettings();
+    const picker = await screen.findByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
+    fireEvent.keyDown(picker, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: /Mac mini/ }));
+    expect(screen.getByRole('radio', { name: 'orca.createWorker.remoteDirChat' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.queryByRole('radio', { name: 'orca.createWorker.remoteDirPath' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'orca.createWorker.remoteDirLabel' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate.mock.calls[0]![0]).toMatchObject({ executionDeviceId: 'mac-mini' });
+    expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('workingDir');
+    expect(invoke.mock.calls.some(([device]) => device === 'mac-mini')).toBe(false);
+  });
+
+  it.each([true, false])('uses this execution computer’s own Agent sources only when the Lead supports selection: %s', async (hostSupportsAgentDevice) => {
+    setCurrentAuthDeviceId('mac-mini');
+    const previousHost = mocks.capabilitiesByAgent['claude-code'];
+    onTestFinished(() => {
+      setCurrentAuthDeviceId(null);
+      mocks.capabilitiesByAgent['claude-code'] = previousHost;
+    });
+    mocks.capabilitiesByAgent['claude-code'] = {
+      availableModels: [{ id: 'claude-opus-4-7' }],
+      supportsOrcaWorkerAgentDevice: hostSupportsAgentDevice,
+    };
+    mocks.localExecutionSources = [{ deviceId: 'agent-pc', name: 'Agent PC' }];
+    listExecutionDevices.mockResolvedValue({ devices: [
+      { deviceId: 'mac-mini', name: 'Mac mini', supported: true, supportsAgentDevice: true },
+    ] });
+    const invoke = vi.fn(async (_device: string, channel: string, _args: unknown[]) =>
+      channel === 'maker:orca:execution-devices' ? listExecutionDevices() : undefined);
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    mocks.remoteProviders = [{ id: 'openai', name: 'OpenAI', connected: true,
+      remoteInvocationEnabled: true, agents: ['codex'], models: { codex: [model('codex/gpt-5.5')] } }];
+    const onCreate = vi.fn();
+    const props = {
+      deviceId: 'controlled-pc', remoteAgentDevices: [{ deviceId: 'lead-model-pc', name: 'Lead Agent PC' }],
+      executionDevicesEnabled: true, onClose: vi.fn(), onCreate,
+    };
+    const view = render(<CreateWorkerPopover open={false} {...props} />);
+    expect(mocks.localExecutionSourceReads).not.toHaveBeenCalled();
+    view.rerender(<CreateWorkerPopover open {...props} />);
+    await openMoreSettings();
+    expect(mocks.localExecutionSourceReads).not.toHaveBeenCalled();
+    const picker = await screen.findByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
+    fireEvent.keyDown(picker, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: /Mac mini/ }));
+    const selector = screen.getByTestId('model-selector');
+    if (hostSupportsAgentDevice) {
+      await waitFor(() => expect(selector.dataset.remoteDevices).toBe('agent-pc'));
+      expect(mocks.localExecutionSourceReads).toHaveBeenCalledExactlyOnceWith({ controlledDeviceId: null, leadAgentDeviceId: null });
+      expect(selector.dataset.remoteHome).toBe('');
+      fireEvent.click(screen.getByTestId('pick-remote-codex'));
+      expect(mocks.deviceProvidersFor).toBe('agent-pc');
+      fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+      await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+      expect(onCreate.mock.calls[0]![0]).toMatchObject({ executionDeviceId: 'mac-mini',
+        agentDeviceId: 'agent-pc', model: 'codex/gpt-5.5', providerId: 'openai' });
+    } else {
+      expect(selector.dataset.remoteDevices).toBe('');
+      expect(mocks.localExecutionSourceReads).not.toHaveBeenCalled();
+    }
+    expect(invoke.mock.calls.some(([device]) => device === 'mac-mini')).toBe(false);
+    const reads = mocks.localExecutionSourceReads.mock.calls.length;
+    view.rerender(<CreateWorkerPopover open={false} {...props} />);
+    expect(mocks.localExecutionSourceReads).toHaveBeenCalledTimes(reads);
+  });
+
   it('offers other computers only when enabled and the list is not empty', async () => {
     const { unmount } = render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()} />);
     expect(listExecutionDevices).not.toHaveBeenCalled();
@@ -2989,6 +3121,7 @@ describe('CreateWorkerPopover execution device', () => {
     fireEvent.click(dirPicker);
     fireEvent.click(screen.getByTestId('choose-worker-folder'));
     expect(submit.disabled).toBe(false);
+    expect(screen.getByText('orca.createWorker.remoteDirPathHint')).toBeTruthy();
     fireEvent.click(submit);
     await waitFor(() =>
       expect(onCreate).toHaveBeenCalledWith(

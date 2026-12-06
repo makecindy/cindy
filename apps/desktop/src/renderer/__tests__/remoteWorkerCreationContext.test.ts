@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { runInNewContext } from 'node:vm';
+import { isSharedTaskPeer, sharedTaskHostPeer } from '@cindy/device-link';
 
 import { describe, expect, it } from 'vitest';
 
@@ -80,6 +82,22 @@ describe('remote Orca Worker creation context', () => {
       "pluginEnginesEnabled={deviceId !== undefined && !sshRemote && !isSharedTaskPeer(deviceId ?? '')}",
     );
     expect(workersTabBody).toContain('deviceId: ctx.deviceLinkDeviceId');
+  });
+
+  it.each([
+    [undefined, {}, true],
+    ['peer', { deviceLinkDeviceId: 'peer' }, true],
+    ['peer', undefined, false],
+    [undefined, undefined, false],
+    [undefined, { deviceLinkDeviceId: 'peer' }, false],
+    ['peer', { remoteHostId: 'ssh' }, false],
+    [undefined, { remoteHostId: 'ssh' }, false],
+    [sharedTaskHostPeer('st-1', 'peer'), {}, false],
+  ] as const)('gates execution devices in existing session %s / %j: %s', (remoteDeviceId, session, expected) => {
+    const sessionView = read('features/cc-agent/CCAgentSessionView.tsx');
+    const expression = sessionView.match(/executionDevicesEnabled=\{([^}]+)\}/)?.[1];
+    expect(expression).toBeDefined();
+    expect(runInNewContext(expression!, { remoteDeviceId, session, isSharedTaskPeer })).toBe(expected);
   });
 
   it('never uses the controller API key to gate a remote model row', () => {
