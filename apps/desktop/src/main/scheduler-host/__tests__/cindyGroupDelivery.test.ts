@@ -19,6 +19,8 @@ import {
   scheduledCindyGroupTarget,
 } from '../cindyGroupDelivery';
 import { readGroupRunDeliveries, readGroupScheduleGrant } from '../cindyGroupDeliveryStore';
+import { FeishuScheduleStorage } from '../feishuScheduleStorage';
+import { DrizzleScheduleStorage as SharedScheduleStorage } from '../storage';
 
 const GROUP_ID = 'b84c8fd4-452e-4aaf-b7a0-4de23ced987b';
 const THREAD_ID = '11111111-2222-4333-8444-555555555555';
@@ -417,6 +419,61 @@ describe('scheduled Cindy group delivery', () => {
     await run.finish('每日汇总');
     expect(attempts).toBe(1);
     expect(readGroupRunDeliveries()('late-retry')).toEqual({ text: 'CONFIRM' });
+  });
+
+  // Every update path (desktop IPC, Host, MCP/remote) writes through this storage.
+  it.each(['cleared', 'cleared before upgrade', 'switched to another group'] as const)('needs fresh consent when the same route is restored (%s)', async change => {
+    const schedule = baseSchedule({ groupDelivery: { groupId: GROUP_ID, sender: 'assistant' } });
+    const service = mockService();
+    await authorizeSavedCindyGroupSchedule(schedule, 'desktop', () => service);
+    let stored = schedule;
+    const get = vi.spyOn(SharedScheduleStorage.prototype, 'get').mockImplementation(async () => stored);
+    const update = vi.spyOn(SharedScheduleStorage.prototype, 'update').mockImplementation(async (_id, patch) => {
+      stored = { ...stored, ...patch, updatedAt: stored.updatedAt + 1 };
+      return stored;
+    });
+    try {
+      const storage = new FeishuScheduleStorage(() => ({}) as never, () => {});
+      // The engine stores `groupDelivery: null` as an own undefined key.
+      if (change === 'cleared before upgrade') {
+        stored = { ...stored, groupDelivery: undefined };
+      } else {
+        await storage.update(schedule.id, {
+          groupDelivery: change === 'cleared' ? undefined : { groupId: 'c0ffee00-452e-4aaf-b7a0-4de23ced987b', sender: 'assistant' },
+        });
+        expect(readGroupScheduleGrant(schedule.id)).toBeUndefined();
+      }
+      await storage.update(schedule.id, { groupDelivery: schedule.groupDelivery });
+    } finally {
+      get.mockRestore();
+      update.mockRestore();
+    }
+    planRow = { revision: 1, updatedAt: stored.updatedAt, target: 'group-session' };
+    const deliver = async (runId: string) => (await beginScheduledCindyGroupDelivery(
+      stored, runId, new AbortController().signal, async () => stored, () => service,
+    )).finish('每日汇总');
+    await deliver('restored');
+    expect(postScheduledGroupMessage).not.toHaveBeenCalled();
+    expect(readGroupRunDeliveries()('restored')).toEqual({ text: 'CONFIRM' });
+    await authorizeSavedCindyGroupSchedule(stored, 'desktop', () => service);
+    await deliver('reconfirmed');
+    expect(readGroupRunDeliveries()('reconfirmed')).toEqual({ text: 'sent' });
+  });
+
+  it('refuses to turn delivery on while the grant ledger is unreadable', async () => {
+    const stored = baseSchedule();
+    await fs.writeFile(path.join(dir, 'scheduled-cindy-group-grants.json'), '{not json');
+    const get = vi.spyOn(SharedScheduleStorage.prototype, 'get').mockResolvedValue(stored);
+    const update = vi.spyOn(SharedScheduleStorage.prototype, 'update').mockResolvedValue(stored);
+    try {
+      const storage = new FeishuScheduleStorage(() => ({}) as never, () => {});
+      await expect(storage.update(stored.id, { groupDelivery: { groupId: GROUP_ID, sender: 'assistant' } }))
+        .rejects.toMatchObject({ code: 'UNREADABLE' });
+      expect(update).not.toHaveBeenCalled();
+    } finally {
+      get.mockRestore();
+      update.mockRestore();
+    }
   });
 
   it.each([false, true])('preserves an explicit grant only for the host-created binding (edited: %s)', async edited => {

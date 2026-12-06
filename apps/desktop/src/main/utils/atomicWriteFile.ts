@@ -154,7 +154,7 @@ export function readAtomicFileSync(filePath: string, { repair = true }: { repair
 export function atomicWriteFileSync(
   filePath: string,
   contents: string,
-  { preserveExistingBackup = false }: { preserveExistingBackup?: boolean } = {},
+  { preserveExistingBackup = false, durable = false }: { preserveExistingBackup?: boolean; durable?: boolean } = {},
 ): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tempPath = `${filePath}.${crypto.randomUUID()}.tmp`;
@@ -169,8 +169,17 @@ export function atomicWriteFileSync(
   } else if (restoreBackupIfMainMissing(filePath) === 'not-needed') {
     rmSyncQuiet(backupPath);
   }
+  let created = false;
   try {
-    fs.writeFileSync(tempPath, contents, { mode: 0o600, flag: 'wx' });
+    const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0);
+    const fd = fs.openSync(tempPath, flags, 0o600);
+    created = true;
+    try {
+      fs.writeFileSync(fd, contents);
+      if (durable) fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
     try {
       // 主路径:rename 覆盖已存在目标(Windows/POSIX 均原子替换),瞬时锁重试。
       renameSyncWithRetry(tempPath, filePath);
@@ -208,6 +217,6 @@ export function atomicWriteFileSync(
       rmSyncQuiet(backupPath);
     }
   } finally {
-    rmSyncQuiet(tempPath);
+    if (created) rmSyncQuiet(tempPath);
   }
 }

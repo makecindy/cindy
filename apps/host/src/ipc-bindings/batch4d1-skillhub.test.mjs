@@ -186,7 +186,8 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
     'skillhub:set-published-visibility', 'skillhub:start-scan-poll', 'skillhub:stop-scan-poll',
     'skillhub:unpublish-published', 'skillhub:update-published',
   ]);
-  const fixtureEntries = SKILLHUB_IPC.filter(entry => !publicationChannels.has(entry.channel));
+  const uninstallChannels = new Set(['skillhub:uninstall', 'skillhub:retry-uninstall-cleanup']);
+  const fixtureEntries = SKILLHUB_IPC.filter(entry => !publicationChannels.has(entry.channel) && !uninstallChannels.has(entry.channel));
   const route = createHostIpcRoute({ instanceId: 'fixture-host', readOwnerStamp: () => owner,
     bindings, assertWritable, entries: SKILLHUB_IPC, log: event => logs.push(event) });
   const exercised = new Set();

@@ -3922,7 +3922,7 @@ export class GhostManager {
   ): Promise<{ ok: true } | { rejection: UninstallRejection }> {
     return this.runExclusiveMutation(async () => {
       assertCurrent?.();
-      const result = await this.setEnabledUnlocked(id, enabled, expectedInstalledApproval);
+      const result = await this.setEnabledUnlocked(id, enabled, expectedInstalledApproval, assertCurrent);
       if (!enabled && 'ok' in result) await afterDisabled?.();
       return result;
     });
@@ -3932,6 +3932,7 @@ export class GhostManager {
     id: string,
     enabled: boolean,
     expectedInstalledApproval?: string,
+    assertCurrent?: () => void,
   ): Promise<{ ok: true } | { rejection: UninstallRejection }> {
     const identity = parsePluginInstallRelId(id);
     if (!identity) {
@@ -3991,6 +3992,7 @@ export class GhostManager {
     // 把它报成"已停用"是谎报:重启后按 receipt.enabled=true 原样复活,而用户
     // 以为已经关掉了。停用方向的"必须永远能成功"指的是不被环境卡死在"既不能用
     // 也不能关",不是"任何失败都谎称成功"。
+    assertCurrent?.();
     try {
       if (enabled) {
         try {
@@ -4026,7 +4028,7 @@ export class GhostManager {
         // 不等待快照子进程；由技能对账撤掉落链，下次启用再验证／重建。
         await this.receiptStore.write(
           { ...receiptResult.receipt, enabled },
-          { skillSourceDir: dir, requireSkillSnapshot: enabled, relId },
+          { skillSourceDir: dir, requireSkillSnapshot: enabled, relId, assertCurrent },
         );
       } catch (err) {
         if (!enabled) {
@@ -4057,6 +4059,9 @@ export class GhostManager {
             );
           });
         }
+        // 快照途中准入被撤(账号交接排空或桌面 hold)时,失败只是准入的结果:
+        // 镜像已放回,抛出当前具名准入错误,调用方按 hold 拒绝,不笼统报 io。
+        assertCurrent?.();
         return {
           rejection: { code: 'io', reason: err instanceof Error ? err.message : String(err) },
         };

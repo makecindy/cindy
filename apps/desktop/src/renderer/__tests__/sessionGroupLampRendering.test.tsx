@@ -16,7 +16,7 @@ import { ProjectsSection, type ProjectsSectionProps } from '../features/cc-agent
 import { useConversationSearch } from '../features/cc-agent/sidebar/ConversationSearchBox';
 import { SidebarInlineSearch } from '../features/cc-agent/sidebar/SidebarInlineSearch';
 import { ConfirmDialogProvider, useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
-import { markProjectLocated } from '@/state/pendingProjectFocus';
+import { consumePendingProjectFocus, markProjectLocated, requestProjectFocus } from '@/state/pendingProjectFocus';
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
@@ -612,6 +612,52 @@ describe('Dialogue groups across devices', () => {
     view.rerender(<ProjectsSection {...p} collapsed={new Set()} />);
     expectLamp(projectHeader(), null);
     expect(screen.getByTestId('row-lit')).toBeTruthy();
+  });
+
+  // Locating a project (command palette, cindy://project) or opening its task must reveal it even
+  // when the user folded its device section: the sidebar's next-frame scroll queries the project
+  // node, which a folded section has unmounted. Gap: existing tests only toggle sections by click.
+  // Minimal failing input: a folded remote device section plus one focus request. Unit tier, fake
+  // clock to finish the fold. Also pins: no height animation for this expand (the scroll would
+  // measure a ~0-height section), the choice persists, and the request does not reopen the section
+  // after the user folds it again.
+  it('reveals a folded device section for a locate request and its task', () => {
+    vi.useFakeTimers();
+    const p = props(true);
+    const session = remoteSessions()[2];
+    const projectKey = 'device-link:remote:/demo';
+    p.projects = [{
+      projectKey, displayName: 'Demo project', workingDir: '/demo', scope: 'local',
+      sessions: [session], remoteHostId: null, deviceLinkDeviceId: 'remote',
+      deviceLinkDeviceName: 'Remote device', deviceLinkConnectionStatus: 'connected',
+      segments: 1, latestActivityAt: session.updatedAt,
+    }];
+    render(<ProjectsSection {...p} />);
+    const projectNode = () => document.querySelector(`[data-project-workingdir="${projectKey}"]`);
+    const sectionGrid = () => deviceHeader('Remote device').nextElementSibling!;
+    const fold = () => {
+      fireEvent.click(deviceHeader('Remote device'));
+      act(() => { vi.runAllTimers(); });
+      expect(projectNode()).toBeNull();
+    };
+    try {
+      fold();
+      act(() => requestProjectFocus(projectKey));
+      expect(deviceHeader('Remote device').getAttribute('aria-expanded')).toBe('true');
+      expect(projectNode()).toBeTruthy();
+      expect(sectionGrid().classList.contains('duration-0')).toBe(true);
+      expect(localStorage.getItem('cc-agent.sidebar.deviceGroupCollapsed')).toBe('[]');
+
+      fold();
+      expect(sectionGrid().classList.contains('duration-0')).toBe(false);
+      expect(deviceHeader('Remote device').getAttribute('aria-expanded')).toBe('false');
+
+      act(() => requestProjectFocus(projectKey, { sessionId: session.id }));
+      expect(deviceHeader('Remote device').getAttribute('aria-expanded')).toBe('true');
+      expect(projectNode()).toBeTruthy();
+    } finally {
+      act(() => consumePendingProjectFocus());
+    }
   });
 
   it.each(phases)('keeps %s lamps and exempt rows on the owning device', (phase) => {

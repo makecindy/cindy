@@ -65,6 +65,7 @@ async function fixture(t, plan, { rejectNewKey = false } = {}) {
   fs.writeFileSync(keyFile, OLD_KEY);
   const keyWrites = [];
   const published = [];
+  let nextOk;
   const upstream = [];
   const answered = [];
   let served = 0;
@@ -102,7 +103,11 @@ async function fixture(t, plan, { rejectNewKey = false } = {}) {
       return true;
     },
     request: (route, method) => serverApi(route, { baseUrl: `http://127.0.0.1:${upstreamPort}`, method, redactErrorDetails: true }),
-    publish: status => { published.push(status.state); listProviders.noteCredentialStatus(status); },
+    publish: status => {
+      published.push(status.state);
+      listProviders.noteCredentialStatus(status);
+      if (status.state === 'ok') nextOk?.open();
+    },
     onKeyChanged: () => {},
     isProfileHeld: () => held !== null,
     profileHoldGeneration: () => generation,
@@ -112,6 +117,7 @@ async function fixture(t, plan, { rejectNewKey = false } = {}) {
   assert.equal(upstream.length, 1);
   upstream.length = 0; answered.length = 0; keyWrites.length = 0; published.length = 0;
   fs.writeFileSync(keyFile, OLD_KEY);
+  nextOk = gate();
 
   const server = createHostServer({ token: TOKEN, probe: () => ({ status: 'ok' }),
     profileHold: () => held,
@@ -124,6 +130,7 @@ async function fixture(t, plan, { rejectNewKey = false } = {}) {
     .then(async reply => ({ status: reply.status, body: await reply.json() }));
   return {
     profile, keyFile, keyWrites, published, upstream, answered, modelAccess, retry, setOwner,
+    nextOk: nextOk.opened,
     key: () => fs.readFileSync(keyFile, 'utf8'),
     hold: () => { if (held === null) generation++; held = 'desktop-handover'; },
     release: () => { held = null; modelAccess.resumeAfterProfileHold(); },
@@ -345,7 +352,7 @@ for (const { releaseFirst, rotationResponse } of [
   { releaseFirst: true, rotationResponse: OK },
   { releaseFirst: true, rotationResponse: { status: 500, body: { error: 'synthetic' } } },
 ]) {
-  test(`rotation response ${rotationResponse.status} ${releaseFirst ? 'after' : 'during'} a hold is dropped and the key is reread`, async t => {
+  test(`rotation response ${rotationResponse.status} ${releaseFirst ? 'after' : 'during'} a hold is dropped and the key is reread`, { timeout: 5_000 }, async t => {
     const rotation = gate();
     const reread = gate();
     const f = await fixture(t, [{ ...rotationResponse, before: () => rotation.opened }, { ...OK, before: () => reread.opened }]);
@@ -366,7 +373,7 @@ for (const { releaseFirst, rotationResponse } of [
       f.release();
     }
     reread.open();
-    for (let attempt = 0; attempt < 200 && f.keyWrites.length === 0; attempt++) await turn();
+    await f.nextOk;
     assert.deepEqual(f.upstream, [
       { method: 'POST', url: '/api/model-access/credentials/rotate' },
       { method: 'GET', url: '/api/model-access/credentials' },

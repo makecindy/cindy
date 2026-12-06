@@ -1,9 +1,12 @@
+import { createSkillhubUninstall } from './skillhub-uninstall.js';
+import { assertNativeSkillTrashTarget } from '../../../desktop/src/main/skillhub/nativeTrash.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { addAbortListener } from 'node:events';
 import { stripWindowsLongPathPrefix } from '../../../desktop/src/shared/workingDir.js';
 import type { ApprovedPluginSkillSnapshot } from '../../../desktop/src/main/cindy-brain/ghostInstallReceipt.js';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import type { Maker } from '@cindy/maker-core';
 import type { createHostServerApi } from '../server-api.js';
 import { ServerApiError } from '../../../desktop/src/main/serverApiClient.js';
 import type { SkillhubMarketFetcher, SkillhubMarketService } from '../../../desktop/src/main/skillhub/marketService.js';
@@ -26,7 +29,17 @@ import { reconcileMineRegistry, type ReconcileMineRegistryItem } from '../../../
 import { skillhubCatalogKey } from '../../../desktop/src/shared/skillhubCatalog.js';
 import { getLocalSkillUsageDiagnosisContext, getLocalSkillUsageSummary, refreshLocalSkillUsageAnalytics, requestLocalSkillUsageAnalyticsRefresh, type SkillUsageRefreshOptions } from '../../../desktop/src/main/skillhub/usageIndexer.js';
 
+import type { NativeTrashRequest } from '../../../desktop/src/main/skillhub/nativeTrash.js';
+export type NativeUninstallInput = NativeTrashRequest;
+
 interface SkillhubPorts {
+  readCloudUserId?(): string | null;
+  registerUninstallRecovery?(recovery: ReturnType<typeof createSkillhubUninstall>['recover']): void;
+  onUninstallRecoveryError?(error: unknown): void;
+  registerUninstallHandoff?(handoff: ReturnType<typeof createSkillhubUninstall>['handoff'], isDraining: ReturnType<typeof createSkillhubUninstall>['isDraining']): void;
+  uninstallSchedule?: Parameters<typeof createSkillhubUninstall>[0]['schedule'];
+  uninstallNow?: () => number;
+  getProjectSkillMaker?(): Pick<Maker, 'listAgentSkills'> | undefined;
   getMaker(): Parameters<typeof scanAllSkills>[1];
   getManagedSkillRoots(): readonly string[];
   verifySkillSnapshot?(snapshot: ApprovedPluginSkillSnapshot): Promise<boolean>;
@@ -192,6 +205,66 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     return snapshot;
   }
 
+  const pendingProjectRefresh = new Map<string, HostIpcHandlerContext['owner']>();
+  async function refreshProject(owner: HostIpcHandlerContext['owner'], project: string) {
+    const isCurrent = () => isOwnerCurrent(owner) && !isOwnerBoundaryPending();
+    if (!isCurrent()) return;
+    try { ports.assertWritable(); }
+    catch {
+      pendingProjectRefresh.set(project, owner);
+      if (pendingProjectRefresh.size > 64) pendingProjectRefresh.delete(pendingProjectRefresh.keys().next().value!);
+      return;
+    }
+    pendingProjectRefresh.delete(project);
+    if (!getProjectRootsSync().some(root => projectRootKey(root) === projectRootKey(project))) return;
+    try {
+      const maker = ports.getProjectSkillMaker?.();
+      if (isCurrent()) await maker?.listAgentSkills('codex', { workingDir: project, forceReload: true });
+    } catch (error) {
+      ports.onUninstallRecoveryError?.(error);
+    }
+  }
+
+  const removal = createSkillhubUninstall({
+    readCloudUserId: () => ports.readCloudUserId?.() ?? null,
+    isOwnerCurrent, isOwnerBoundaryPending,
+    assertWritable: ports.assertWritable, profileHoldGeneration: ports.profileHoldGeneration,
+    onError: error => ports.onUninstallRecoveryError?.(error),
+    now: ports.uninstallNow, schedule: ports.uninstallSchedule,
+    refreshProject,
+  });
+  ports.registerUninstallRecovery?.(async (owner, instance) => {
+    await removal.recover(owner, instance);
+    for (const [project, original] of pendingProjectRefresh) {
+      if (!isOwnerCurrent(original)) pendingProjectRefresh.delete(project);
+      else await refreshProject(original, project);
+    }
+  });
+  ports.registerUninstallHandoff?.(removal.handoff, removal.isDraining);
+
+  async function uninstall(ctx: HostIpcHandlerContext, input: NativeUninstallInput) {
+    removal.native(ctx);
+    if (input.phase === 'claim') return removal.claim(ctx, input.token, input.identity, input.nonce);
+    if (input.phase === 'begin') return removal.begin(ctx, input.token, input.identity, input.nonce);
+    if (input.phase === 'settle') return removal.settle(ctx, input.token);
+    const current = removal.scope(ctx.owner, ctx.signal);
+    const { record, revision } = await requireSkill(ctx, input.absolutePath, input.skillId);
+    const { skill, target } = record;
+    if (skill.builtIn || skill.kind !== 'skill' || skill.managedByPlugin || record.pluginSnapshot || !target || target.linkOnly) {
+      throwIpcError('PERMISSION_DENIED', 'This Skill cannot be moved to the system trash');
+    }
+    const check = () => {
+      assertLatest(ctx, revision);
+      if (skill.scope === 'project') assertProject(getProjectRootsSync(), projectRootKey(skill.projectRoot));
+      if (isPluginManagedSkillPath(target.operationPath, ports.getManagedSkillRoots())) {
+        throwIpcError('PERMISSION_DENIED', 'Manage this Skill in its plugin');
+      }
+      assertPhysical(ctx, record);
+      assertNativeSkillTrashTarget(target.operationPath, input.identity);
+    };
+    return removal.prepare(ctx, current, target, check, skill.scope === 'project' ? skill.projectRoot : undefined);
+  }
+
   function assertLatest(ctx: HostIpcHandlerContext, scan: Scan) {
     assertCurrent(ctx);
     if (scans.get(documentId(ctx)) !== scan) throwIpcError('PRECONDITION_FAILED', 'Refresh the Skill list and retry');
@@ -235,7 +308,10 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     const allowedSkills = scanned.skills.filter(skill => !foreignSkill(skill));
     const grants = prepareSkillScanGrants({ skills: allowedSkills, managedSkillRoots, builtInSkills, approvedPluginSnapshots });
     const pendingCleanups = listUninstallCleanups({ repair: false })
-      .filter(record => record.ownerId === ctx.owner.dataOwnerId)
+      .filter(record => record.ownerId === ctx.owner.dataOwnerId && (record.nativeTrash
+        || removal.legacyState(record) === 'cleanup' || removal.legacyState(record) === 'abandon-link'
+        || (removal.legacyState(record) === 'confirm' && grants.records.some(grant =>
+          !grant.pluginSnapshot && grant.target?.operationPath === record.operationPath && !grant.target.linkOnly))))
       .map(record => ({ token: record.token, name: record.skillName }));
     const skills = allowedSkills.map(skill => {
       if (!skill.frontmatter) return skill;
@@ -867,5 +943,12 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     return { ...result, refreshing };
   }
 
-  return { assertCurrent, authorizePublish, beginWrite, isPublicationSourceCurrent, scan, readGrant, requireSkill, requireSameSkill, reconcileRegistry, renameSkill, setEnabled, syncMarket, usage, writeFile };
+  const retryUninstall = (ctx: HostIpcHandlerContext, token: string) => removal.retry(ctx, token, async source => {
+    const { record } = await requireSkill(ctx, source);
+    if (!record.target || record.target.linkOnly || record.pluginSnapshot || record.skill.managedByPlugin
+      || record.target.operationPath !== source || record.skill.builtIn) {
+      throwIpcError('PERMISSION_DENIED', 'Skill cannot be confirmed in this window');
+    }
+  });
+  return { assertCurrent, authorizePublish, beginWrite, isPublicationSourceCurrent, scan, readGrant, requireSkill, requireSameSkill, reconcileRegistry, renameSkill, setEnabled, syncMarket, usage, writeFile, uninstall, retryUninstall };
 }

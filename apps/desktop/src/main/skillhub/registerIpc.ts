@@ -32,8 +32,8 @@ import { computeFolderHashDetailed } from './folderHash';
 import { comparePublishedSkill } from './publishedComparison';
 import type { SkillhubPublishComparisonParams, SkillhubPublishComparison } from '../../shared/skillhubPublishComparison';
 import { type MdKind, parseAndValidateFrontmatter } from './frontmatterValidation';
-import * as importLocalSkill from './importLocalSkill';
-import * as installService from './installService';
+import * as importLocalSkill from './importLocalSkill.desktop';
+import * as installService from './installService.desktop';
 import { ServerApiError } from '../serverApiClient.desktop';
 import { type SkillhubMarketService, skillhubIpcError } from './marketService';
 import { createDesktopSkillhubMarketService } from './marketService.desktop';
@@ -1089,8 +1089,8 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
   // install：异步流程，进度通过 skillhub:install-progress 推。返回值是终态。
   ipcMain.handle(
     'skillhub:install',
-    async (event, params: import('./installService').InstallParams) => {
-      const publicParams: import('./installService').InstallParams = {
+    async (event, params: import('./installService.desktop').InstallParams) => {
+      const publicParams: import('./installService.desktop').InstallParams = {
         name: params.name,
         ...(params.version !== undefined ? { version: params.version } : {}),
         ...(isSkillhubCatalogScope(params.catalogScope) ? { catalogScope: params.catalogScope } : {}),

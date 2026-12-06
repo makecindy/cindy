@@ -1,5 +1,5 @@
 import type { HostIpcBinding, HostIpcHandlerContext } from './index.js';
-import { createSkillhubIpcService } from '../skills/skillhub-ipc-service.js';
+import { createSkillhubIpcService, type NativeUninstallInput } from '../skills/skillhub-ipc-service.js';
 import { createSkillhubPublication, type SkillhubPublicationPorts } from '../skills/skillhub-publication.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { ServerApiError } from '../../../desktop/src/main/serverApiClient.js';
@@ -70,6 +70,8 @@ export function skillhubIpcBindings({ skillhub }: SkillhubIpcDeps): Record<strin
     return access;
   }
   return {
+    'skillhub:uninstall': ([input], ctx) => service.uninstall(ctx, input as NativeUninstallInput),
+    'skillhub:retry-uninstall-cleanup': ([token], ctx) => service.retryUninstall(ctx, token as string),
     'skillhub:cancel-publish': (_, ctx) => { publishing().cancel(ctx); return { success: true }; },
     'skillhub:delete-published': ([input], ctx) => {
       if (ctx.callerDocument) throwIpcError('UNSUPPORTED_CAPABILITY', 'Client mode does not support deleting published Skills yet');
@@ -299,6 +301,9 @@ export const SKILLHUB_RESULT_FIELDS: import('./index.js').HostIpcResultFields = 
   'skillhub:set-enabled': {
     'result': {'cindyEnabled': 'required'},
   },
+  'skillhub:uninstall': { result: { success: 'required', error: 'optional', token: 'optional', path: 'optional',
+    identity: 'optional', parentIdentity: 'optional', stageIdentity: 'optional', expiresAt: 'optional', cleanupToken: 'optional' } },
+  'skillhub:retry-uninstall-cleanup': { result: { complete: 'required', source: 'optional' } },
   'skillhub:validate-frontmatter': {
     'result': {'success': 'required', 'error': 'optional', 'issues': 'optional'},
     'result.issues[]': {'field': 'required', 'message': 'required'},

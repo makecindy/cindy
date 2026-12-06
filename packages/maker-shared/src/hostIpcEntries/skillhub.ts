@@ -130,6 +130,8 @@ export const SKILLHUB_IPC: readonly HostIpcEntry[] = [
   }) },
   { ...read, channel: 'skillhub:rename-local', access: 'write', params: [object({ absolutePath, newName: name })],
     result: result({ newAbsolutePath: optional(absolutePath) }) },
+  { ...read, channel: 'skillhub:retry-uninstall-cleanup', access: 'write', params: [bounded(64)],
+    result: object({ complete: boolean, source: optional(text) }) },
   { ...read, channel: 'skillhub:scan', params: [optional(object({ projects: optional(array(object({ projectRoot: absolutePath, hash: bounded(512) }), 500)) }))],
     result: result({ skills: optional(array(skill)), sources: optional(array(source)),
       pendingCleanups: optional(array(object({ token: text, name: text }))), learnSkillEnabled: optional(boolean) }) },
@@ -143,6 +145,12 @@ export const SKILLHUB_IPC: readonly HostIpcEntry[] = [
     skills: optional({ type: 'array', items: syncRef }),
     slugs: optional({ type: 'array', items: bounded(128) }),
   }))], result: result({ results: optional(array(json)), availableUninstalledCount: optional(number) }) },
+  { ...read, channel: 'skillhub:uninstall', access: 'write', params: [{ type: 'oneOf', variants: [
+    object({ phase: choice('prepare'), ...entity, identity: bounded(512) }),
+    object({ phase: choice('claim', 'begin'), token: bounded(64), identity: bounded(512), nonce: bounded(64) }),
+    object({ phase: choice('settle'), token: bounded(64) }),
+  ] }], result: result({ token: optional(text), path: optional(text), identity: optional(text),
+    parentIdentity: optional(text), stageIdentity: optional(text), expiresAt: optional(number), cleanupToken: optional(text) }) },
   { ...write, channel: 'skillhub:unpublish-published', params: [object(publishedWrite)], result: cloudWriteResult },
   { ...write, channel: 'skillhub:update-published', params: [object({ ...publishedWrite, fields: object({
     displayName: optional(shortText), summary: optional(shortText), description: optional(shortText),
