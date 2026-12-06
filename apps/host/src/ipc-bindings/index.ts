@@ -16,6 +16,7 @@ import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registr
 import { MAKER_BINARY_VERSION_RESULT_FIELDS, makerBinaryVersionIpcBindings, type MakerBinaryVersionDeps } from './maker-binary-version.js';
 import { AGENT_RESOURCE_SETTINGS_RESULT_FIELDS, agentResourceSettingsIpcBindings, type AgentResourceSettingsIpcDeps } from './agent-resource-settings.js';
 import { GIT_WORKTREE_RESULT_FIELDS, gitWorktreeIpcBindings, type GitWorktreeDeps } from './git-worktree.js';
+import { PROVIDER_CATALOG_RESULT_FIELDS, providerCatalogIpcBindings, type ProviderCatalogIpcDeps } from './provider-catalog.js';
 import { BOT_DIRECTORY_RESULT_FIELDS, botDirectoryIpcBindings, type BotDirectoryDeps } from './bot-directory.js';
 import { BOT_PROFILES_RESULT_FIELDS, botProfilesIpcBindings, type BotProfilesDeps } from './bot-profiles.js';
 import {
@@ -24,6 +25,11 @@ import {
   type BotImSettingsDeps,
 } from './bot-im-settings.js';
 import { CLOUD_COMPUTER_RESULT_FIELDS, cloudComputerIpcBindings, type CloudComputerDeps } from './cloud-computer.js';
+import {
+  MAKER_BOT_GROUP_OUTBOX_RESULT_FIELDS,
+  makerBotGroupOutboxIpcBindings,
+  type MakerBotGroupOutboxDeps,
+} from './maker-bot-group-outbox.js';
 import {
   DATABASE_SIZE_WARNING_RESULT_FIELDS,
   databaseSizeWarningIpcBindings,
@@ -60,6 +66,7 @@ import {
   makerMemoryIpcBindings,
   type MakerMemoryDeps,
 } from './maker-memory.js';
+import { MAKER_MEMORY_SETTINGS_RESULT_FIELDS, makerMemorySettingsIpcBindings, type MakerMemorySettingsDeps } from './maker-memory-settings.js';
 import {
   MAKER_MODEL_FAVORITES_RESULT_FIELDS,
   makerModelFavoritesIpcBindings,
@@ -122,6 +129,7 @@ import {
   type MakerUsageDeps,
 } from './maker-usage.js';
 
+import { OWNER_LOCATION_RESULT_FIELDS, ownerLocationIpcBindings, type OwnerLocationReadsDeps } from './owner-location-reads.js';
 import { SKILLHUB_RESULT_FIELDS, skillhubIpcBindings, type SkillhubIpcDeps } from './skillhub.js';
 import { SUBSCRIPTION_POOL_QUOTA_RESULT_FIELDS, subscriptionPoolQuotaIpcBindings, type SubscriptionPoolQuotaIpcDeps } from './subscription-pool-quota.js';
 
@@ -150,6 +158,7 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...BOT_IM_SETTINGS_RESULT_FIELDS,
   ...BOT_PROFILES_RESULT_FIELDS,
   ...CLOUD_COMPUTER_RESULT_FIELDS,
+  ...MAKER_BOT_GROUP_OUTBOX_RESULT_FIELDS,
   ...DATABASE_SIZE_WARNING_RESULT_FIELDS,
   ...GIT_WORKTREE_RESULT_FIELDS,
   ...MAKER_BINARY_VERSION_RESULT_FIELDS,
@@ -160,6 +169,7 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...MAKER_GOAL_RESULT_FIELDS,
   ...MAKER_MCP_RESULT_FIELDS,
   ...MAKER_MEMORY_RESULT_FIELDS,
+  ...MAKER_MEMORY_SETTINGS_RESULT_FIELDS,
   ...MAKER_MODEL_FAVORITES_RESULT_FIELDS,
   ...MAKER_MODEL_SETTINGS_RESULT_FIELDS,
   ...MAKER_PI_PACKAGES_RESULT_FIELDS,
@@ -172,8 +182,10 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...MAKER_TASK_PROJECTIONS_RESULT_FIELDS,
   ...MAKER_SUBSCRIPTION_ACCOUNTS_RESULT_FIELDS,
   ...MAKER_USAGE_RESULT_FIELDS,
+  ...OWNER_LOCATION_RESULT_FIELDS,
   ...PLUGIN_AUTHOR_RESULT_FIELDS,
   ...PLUGIN_MARKET_RESULT_FIELDS,
+  ...PROVIDER_CATALOG_RESULT_FIELDS,
   ...REMOTE_SSH_RESULT_FIELDS,
   ...SKILLHUB_RESULT_FIELDS,
   ...SUBSCRIPTION_POOL_QUOTA_RESULT_FIELDS,
@@ -188,6 +200,7 @@ export type HostIpcBindingsDeps =
   & DatabaseSizeWarningDeps
   & GitWorktreeDeps
   & MakerBinaryVersionDeps
+  & Partial<MakerBotGroupOutboxDeps>
   & MakerBrowserDeps
   & MakerCompactionDeps
   & MakerContextWindowDeps
@@ -195,6 +208,7 @@ export type HostIpcBindingsDeps =
   & MakerGoalDeps
   & MakerMcpDeps
   & MakerMemoryDeps
+  & MakerMemorySettingsDeps
   & MakerModelFavoritesDeps
   & MakerModelSettingsDeps
   & MakerPiPackagesDeps
@@ -205,8 +219,10 @@ export type HostIpcBindingsDeps =
   & MakerTaskProjectionsDeps
   & MakerSubscriptionAccountsDeps
   & MakerUsageDeps
+  & OwnerLocationReadsDeps
   & PluginAuthorIpcDeps
   & PluginMarketIpcDeps
+  & ProviderCatalogIpcDeps
   & RemoteSshDeps
   & SkillhubIpcDeps
   & SubscriptionPoolQuotaIpcDeps;
@@ -222,6 +238,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'git-worktree': gitWorktreeIpcBindings(deps),
     'maker-agent-resource-settings': agentResourceSettingsIpcBindings(deps),
     'maker-binary-version': makerBinaryVersionIpcBindings(deps),
+    'maker-bot-group-outbox': makerBotGroupOutboxIpcBindings(deps),
     'maker-browser': makerBrowserIpcBindings(deps),
     'maker-compaction': makerCompactionIpcBindings(deps),
     'maker-context-window': makerContextWindowIpcBindings(deps),
@@ -229,6 +246,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'maker-goal': makerGoalIpcBindings(deps),
     'maker-mcp': makerMcpIpcBindings(deps),
     'maker-memory': makerMemoryIpcBindings(deps),
+    'maker-memory-settings': makerMemorySettingsIpcBindings(deps),
     'maker-model-favorites': makerModelFavoritesIpcBindings(deps),
     'maker-model-settings': makerModelSettingsIpcBindings(deps),
     'maker-pi-packages': makerPiPackagesIpcBindings(deps),
@@ -242,8 +260,10 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'maker-subscription-pool': subscriptionPoolQuotaIpcBindings(deps),
     'maker-task-projections': makerTaskProjectionsIpcBindings(deps),
     'maker-usage': makerUsageIpcBindings(deps),
+    'owner-location-reads': ownerLocationIpcBindings(deps),
     'plugin-author': pluginAuthorIpcBindings(deps),
     'plugin-market': pluginMarketIpcBindings(deps),
+    'provider-catalog': providerCatalogIpcBindings(deps),
     'remote-ssh': remoteSshIpcBindings(deps),
     skillhub: skillhubIpcBindings(deps),
   };

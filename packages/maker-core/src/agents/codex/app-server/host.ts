@@ -1037,7 +1037,7 @@ export class AppServerHost {
   async request<R = unknown>(
     method: string,
     params?: unknown,
-    opts?: { timeoutMs?: number; beforeDispatch?: () => void; extendWhileProgress?: RequestProgressDeadline; threadOwner?: object },
+    opts?: { timeoutMs?: number; beforeDispatch?: (process: object) => void; extendWhileProgress?: RequestProgressDeadline; threadOwner?: object },
   ): Promise<R> {
     const threadId = method === Method.ThreadResume ? (params as { threadId?: unknown } | undefined)?.threadId : undefined;
     if (typeof threadId !== 'string') {
@@ -1046,8 +1046,8 @@ export class AppServerHost {
       this.beginThreadOwnerAcquisition(owner);
       let dispatched = false;
       try {
-        const result = await this.dispatchRequest<R>(method, params, { ...opts, beforeDispatch: () => {
-          opts?.beforeDispatch?.();
+        const result = await this.dispatchRequest<R>(method, params, { ...opts, beforeDispatch: process => {
+          opts?.beforeDispatch?.(process);
           this.beginThreadOwnerAcquisition(owner);
           dispatched = true;
         } });
@@ -1079,8 +1079,8 @@ export class AppServerHost {
       const remaining = opts?.timeoutMs == null ? undefined : opts.timeoutMs - (Date.now() - beganAt);
       if (remaining !== undefined && remaining <= 0) throw new Error('Codex thread cleanup consumed the resume timeout budget');
       claim.phase = 'pending';
-      const result = await this.dispatchRequest<R>(method, params, { ...opts, ...(remaining === undefined ? {} : { timeoutMs: remaining }), beforeDispatch: () => {
-        opts?.beforeDispatch?.();
+      const result = await this.dispatchRequest<R>(method, params, { ...opts, ...(remaining === undefined ? {} : { timeoutMs: remaining }), beforeDispatch: process => {
+        opts?.beforeDispatch?.(process);
         if (this.threadResumeOwners.get(threadId) !== claim) throw new Error('Codex thread resume was superseded before dispatch');
         this.beginThreadOwnerAcquisition(claim.owner);
         dispatched = true;
@@ -1114,7 +1114,7 @@ export class AppServerHost {
 
   private async dispatchRequest<R>(
     method: string, params?: unknown,
-    opts?: { timeoutMs?: number; beforeDispatch?: () => void; extendWhileProgress?: RequestProgressDeadline },
+    opts?: { timeoutMs?: number; beforeDispatch?: (process: object) => void; extendWhileProgress?: RequestProgressDeadline },
   ): Promise<R> {
     // 冷启动 / transport 重建时 ensureStarted 本身也可能永不返回 (远端 daemon
     // bootstrap 挂死 / SSH 通道无响应) — 调用方显式给 timeoutMs 时同样给它
@@ -1149,16 +1149,18 @@ export class AppServerHost {
       if (remaining <= 0) {
         throw new Error(`app-server startup (for ${method}) consumed the entire ${opts.timeoutMs}ms timeout budget`);
       }
-      if (!this.client) throw new Error('AppServerHost: client missing after ensureStarted (unreachable)');
-      opts?.beforeDispatch?.();
-      if (method !== 'thread/loaded/list') this.writerCandidates.add(this.client);
-      return this.client.request<R>(method, params, { ...opts, timeoutMs: remaining });
+      const client = this.client;
+      if (!client) throw new Error('AppServerHost: client missing after ensureStarted (unreachable)');
+      opts?.beforeDispatch?.(client);
+      if (method !== 'thread/loaded/list') this.writerCandidates.add(client);
+      return client.request<R>(method, params, { ...opts, timeoutMs: remaining });
     }
     await started;
-    if (!this.client) throw new Error('AppServerHost: client missing after ensureStarted (unreachable)');
-    opts?.beforeDispatch?.();
-    if (method !== 'thread/loaded/list') this.writerCandidates.add(this.client);
-    return this.client.request<R>(method, params, opts);
+    const client = this.client;
+    if (!client) throw new Error('AppServerHost: client missing after ensureStarted (unreachable)');
+    opts?.beforeDispatch?.(client);
+    if (method !== 'thread/loaded/list') this.writerCandidates.add(client);
+    return client.request<R>(method, params, opts);
   }
 
   /** Release one thread's live runtime without archiving or deleting its history. */

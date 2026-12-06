@@ -94,6 +94,8 @@ export interface VendorPrefs {
  */
 export interface CollabWorkerConfig {
   role: string;
+  /** 可选：首个 Worker 绑定已有本地伙伴（不跨重启持久化，与 initialTask 同口径）。 */
+  botId?: string;
   model: string;
   modelGroup?: string;
   effort?: Effort;

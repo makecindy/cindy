@@ -8,7 +8,7 @@ import ja from '../i18n/locales/ja/common.json';
 import ko from '../i18n/locales/ko/common.json';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ProviderView } from '@cindy/model-providers';
+import { providerPresetOAuth, type ProviderView } from '@cindy/model-providers';
 import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-link-contract';
 import type { ClaudeSubscriptionUsageSnapshot } from '../../shared/claudeSubscriptionUsage';
 import type { XaiSubscriptionUsageSnapshot } from '../../shared/xaiSubscriptionUsage';
@@ -27,6 +27,7 @@ vi.mock('@/contexts/AuthContext', () => ({
 const reads = vi.hoisted(() => ({
   ownerGeneration: 0,
   pendingLabel: '',
+  allowanceLocale: 'en',
   realRemoteClaude: false,
   codex: vi.fn(),
   web: vi.fn(),
@@ -60,6 +61,7 @@ vi.mock('@/hooks/useClaudeSubscriptionUsage', () => ({ useClaudeSubscriptionUsag
 vi.mock('@/hooks/useXaiSubscriptionUsage', () => ({ useXaiSubscriptionUsage: reads.xai }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
+    i18n: { resolvedLanguage: reads.allowanceLocale },
     t: (key: string, args?: { percent?: number; time?: string; remaining?: string; total?: string }) =>
       ({
         'todaySpend.unit.day': '天',
@@ -67,6 +69,8 @@ vi.mock('react-i18next', () => ({
         'todaySpend.unit.minute': '分钟',
         'todaySpend.unit.second': '秒',
         'providerAccountUsage.mimo.creditsLine': `${args?.remaining} / ${args?.total} credits`,
+        'menubar.detail.allowanceCredits': (reads.allowanceLocale === 'zh-CN' ? zhCN : en).menubar.detail.allowanceCredits
+          .replace('{{remaining}}', args?.remaining ?? '').replace('{{total}}', args?.total ?? ''),
         'quotaCard.resetPending': reads.pendingLabel,
         'quotaCard.remainingPercent': `剩余 ${args?.percent}%`,
         'providerAccountUsage.stepFunPlan.expiresIn': `${args?.time}后到期`,
@@ -119,6 +123,7 @@ beforeEach(() => {
   vi.setSystemTime(now);
   reads.realRemoteClaude = false;
   reads.pendingLabel = zhCN.quotaCard.resetPending;
+  reads.allowanceLocale = 'en';
   reads.accounts = { 'account-a': snapshot(22), 'account-b': snapshot(88) };
   reads.webSnapshot = null;
   reads.claudeSnapshot = null;
@@ -453,6 +458,50 @@ describe('model source second line', () => {
     }
   });
 
+  it('shows Copilot quota through the local model-source context without reading it remotely', async () => {
+    const copilot: ProviderView = {
+      ...provider('copilot-local-test'),
+      auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
+      agents: ['pi', 'codex'],
+      routing: { pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' },
+        codex: { upstream: 'https://proxy.example.invalid', authStrategy: 'oauth-token' } },
+      access: { kind: 'api' },
+    };
+    const fetchProviderAccountUsage = vi.fn(async () => ({
+      status: 'ready', stale: false,
+      snapshot: {
+        kind: 'copilot-quota', plan: 'business', state: 'personal', unit: 'credits', hasQuota: true,
+        used: 30, remaining: 70, percentRemaining: 70, resetsAt: now + 60_000, fetchedAt: now,
+      },
+    }));
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} } });
+    const view = (deviceId: string | null) => (
+      <ModelSourceUsageProvider providers={[copilot]} scope={{ deviceId }}>
+        <ModelSourceDetails providerId={copilot.id} label="Official" modelId="test" agent="pi" />
+        <ModelSourceDetails providerId={copilot.id} label="Proxy" modelId="test" agent="codex" />
+      </ModelSourceUsageProvider>
+    );
+    try {
+      const localView = render(view(null));
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledOnce();
+      expect(localView.container.textContent).toContain('business');
+      expect(localView.container.textContent).toContain('70%');
+      const [official, proxy] = localView.container.querySelectorAll('[data-model-source-details]');
+      expect(official.textContent).toContain('70%');
+      expect(proxy.textContent).not.toContain('70%');
+      expect(proxy.textContent).not.toContain('business');
+      localView.unmount();
+      const remoteView = render(view('remote-peer'));
+      await act(async () => {});
+      expect(remoteView.container.textContent).not.toContain('70%');
+      expect(fetchProviderAccountUsage).toHaveBeenCalledOnce();
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   // 测试价值
   // - 生产入口与可观察结果：ModelSourceUsageProvider + ModelSourceDetails 渲染 MiMo Token Plan 本机
   //   档位与剩余百分比，周期过期后自动清空，远端作用域不发起本机读取。
@@ -514,7 +563,9 @@ describe('model source second line', () => {
     }
   });
 
-  it('shows Qianfan personal credits and expiry only for the local, current snapshot', async () => {
+  it.each([['en', '75 / 100 credits'], ['zh-CN', '75 / 100 积分']])(
+    'shows localized Qianfan credits only for the local, current snapshot (%s)', async (locale, allowance) => {
+    reads.allowanceLocale = locale;
     const qianfan: ProviderView = {
       ...provider('qianfan-personal'), auth: { method: 'apiKey' }, access: { kind: 'api' },
       agents: ['codex', 'pi'], routing: {
@@ -535,13 +586,13 @@ describe('model source second line', () => {
       </ModelSourceUsageProvider>);
       await act(async () => {});
       expect(fetchProviderAccountUsage.mock.calls.map(([request]) => request.agent).sort()).toEqual(['codex', 'pi']);
-      expect(view.container.textContent).toContain('75 / 100 credits');
+      expect(view.container.textContent).toContain(allowance);
       expect(view.container.textContent).toContain('75%');
       const other = screen.getByText('Other endpoint', { exact: false }).closest('[data-model-source-details]');
       expect(other?.textContent).toContain('90%');
       expect(other?.textContent).not.toContain('75%');
       await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
-      expect(view.container.textContent).not.toContain('75 / 100 credits');
+      expect(view.container.textContent).not.toContain(allowance);
       view.unmount();
       render(<ModelSourceUsageProvider providers={[qianfan]} scope={{ deviceId: 'remote-peer' }}>{details(qianfan.id, 'ernie')}</ModelSourceUsageProvider>);
       await act(async () => {});

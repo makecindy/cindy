@@ -255,7 +255,7 @@
 | `browser-backend:set-kind` | invoke | contract | — | 0 | `mcp-integrations/browser.desktop.ts` |
 | `browser-backend:set-use-real-profile` | invoke | contract | — | 0 | `mcp-integrations/browser.desktop.ts` |
 | `buddy-workspace:choose` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
-| `buddy-workspace:get` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
+| `buddy-workspace:get` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `buddy-workspace:open` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
 | `buddy-workspace:reset` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
 | `builtin-api-key-has` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
@@ -323,7 +323,7 @@
 | `crash-diagnosis:prepare` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 窗口本地照常处理 | 0 | `crash-diagnosis.ts` |
 | `create-project-from-task:chooseParent` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
 | `create-project-from-task:create` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
-| `create-project-from-task:prepare` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
+| `create-project-from-task:prepare` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `database-size-warning:get-settings` | invoke | contract | — | 3 | `bootstrap-electron.ts` |
 | `database-size-warning:get-status` | invoke | contract | — | 2 | `bootstrap-electron.ts` |
 | `database-size-warning:measure` | invoke | contract | — | 1 | `bootstrap-electron.ts` |
@@ -391,7 +391,7 @@
 | `dialog:show-open-file` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `dialog:show-open-resource` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `dialogue-workspace:choose` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
-| `dialogue-workspace:get` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `bootstrap-electron.ts` |
+| `dialogue-workspace:get` | invoke | contract | — | 1 | `bootstrap-electron.ts` |
 | `dialogue-workspace:open` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
 | `dialogue-workspace:reset` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
 | `dingtalkBot:clear` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/dingtalk/index.ts` |
@@ -770,14 +770,14 @@
 | `maker:bot-group:delete` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-group:get` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-group:list` | invoke | contract | — | 13 | `maker-ipc/register.ts` |
-| `maker:bot-group:outbox` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
-| `maker:bot-group:outbox-command` | invoke | A（伙伴与 IM） | — | 51 | `maker-ipc/register.ts` |
+| `maker:bot-group:outbox` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
+| `maker:bot-group:outbox-command` | invoke | contract | — | 51 | `maker-ipc/register.ts` |
 | `maker:bot-group:plan-continue` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-group:plan-dismiss` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-group:plan-edit` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-group:plan-retry` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-group:plan-start` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
-| `maker:bot-group:send` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
+| `maker:bot-group:send` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-group:set-members` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-group:stop` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-group:update` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
@@ -988,7 +988,7 @@
 | `maker:lsp-mode:set` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
 | `maker:machine:status` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:maker-memory:reset` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
-| `maker:maker-memory:set-enabled` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
+| `maker:maker-memory:set-enabled` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:mark-orca-role` | invoke | A（Orca） | — | 0 | `maker-ipc/register.ts` |
 | `maker:mcp-apps:v1` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：BrowserWindow.fromWebContents、BrowserWindow.getFocusedWindow、shell；窗口做界面动作，数据那一半调 Host） | — | 0 | `mcp-apps/ipc.ts` |
 | `maker:mcp:custom:create` | invoke | contract | — | 0 | `maker-ipc/mcpHandlers.ts` |
@@ -999,12 +999,12 @@
 | `maker:mcp:duplicates:choose` | invoke | contract | — | 0 | `maker-ipc/mcpHandlers.ts` |
 | `maker:mcp:duplicates:list` | invoke | contract | — | 1 | `maker-ipc/mcpHandlers.ts` |
 | `maker:memory:get` | invoke | contract | — | 3 | `maker-ipc/register.ts` |
-| `maker:memory:get-settings` | invoke | A（记忆、学习与钩子） | — | 2 | `bootstrap-electron.ts` |
-| `maker:memory:get-settings-state` | invoke | A（记忆、学习与钩子） | — | 1 | `bootstrap-electron.ts` |
-| `maker:memory:preserve-legacy-maker-disabled` | invoke | A（记忆、学习与钩子） | — | 0 | `bootstrap-electron.ts` |
+| `maker:memory:get-settings` | invoke | contract | — | 2 | `maker-host/memory-settings-bootstrap.ts` |
+| `maker:memory:get-settings-state` | invoke | contract | — | 1 | `maker-host/memory-settings-bootstrap.ts` |
+| `maker:memory:preserve-legacy-maker-disabled` | invoke | contract | — | 0 | `maker-host/memory-settings-bootstrap.ts` |
 | `maker:memory:reset` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
-| `maker:memory:reset-settings` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
-| `maker:memory:set` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
+| `maker:memory:reset-settings` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
+| `maker:memory:set` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:memory:tidy-run` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
 | `maker:memory:tidy-set-cadence` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
 | `maker:memory:tidy-status` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
@@ -1071,7 +1071,7 @@
 | `maker:provider:import:local-scan` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:import:preview` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:list` | invoke | contract | — | 24 | `maker-ipc/providerHandlers.ts` |
-| `maker:provider:local-cli-scan` | invoke | A（供应商与模型） | — | 1 | `maker-ipc/providerHandlers.ts` |
+| `maker:provider:local-cli-scan` | invoke | contract | — | 1 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:models-auto-refresh` | invoke | A（供应商与模型） | — | 1 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:models-fetch` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:models-rediscover` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
@@ -1081,7 +1081,8 @@
 | `maker:provider:oauth:logout` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:order:set` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:presentation:set` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` |
-| `maker:provider:presets` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
+| `maker:provider:presets` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` |
+| `maker:provider:qianfan-quota-connection` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:remote-access:set` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:run-location:set` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:test-connection` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
@@ -1106,7 +1107,7 @@
 | `maker:remote-ssh:has-any-auto-connect-host` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:install-agent` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:list` | invoke | A（设备互联与远程执行） | — | 7 | `remote-ssh/index.ts` |
-| `maker:remote-ssh:list-codex-models` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
+| `maker:remote-ssh:list-codex-models` | invoke | contract | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:list-local-keys` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:list-remote-dir` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:mkdir-p-remote` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
@@ -1375,10 +1376,10 @@
 | `process-monitor:terminate-agent` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `process-monitor/ipc.ts` |
 | `process-monitor:unsubscribe` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `process-monitor/ipc.ts` |
 | `profile:choose-avatar` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
-| `profile:get-state` | invoke | A（设置与偏好） | — | 0 | `bootstrap-electron.ts` |
+| `profile:get-state` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `profile:update` | invoke | A（设置与偏好） | — | 0 | `bootstrap-electron.ts` |
 | `projects-root:choose` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
-| `projects-root:get` | invoke | A（设置与偏好） | — | 1 | `bootstrap-electron.ts` |
+| `projects-root:get` | invoke | contract | — | 1 | `bootstrap-electron.ts` |
 | `projects-root:reset` | invoke | A（设置与偏好） | — | 0 | `bootstrap-electron.ts` |
 | `provider-group:command` | invoke | A（供应商与模型） | — | 16 | `provider-group/ipc.ts` |
 | `provider-share:command` | invoke | A（供应商与模型） | — | 4 | `device-link/providerShareRuntime.ts` |
@@ -1537,10 +1538,10 @@
 | `sidebar-tab-window:presentation-ready` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `sidebar-tab-window/ipc.ts` |
 | `sidebar-tab-window:renderer-ready` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 1 | `sidebar-tab-window/ipc.ts` |
 | `sidebar-tab-window:teardown-done` | invoke | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `sidebar-tab-window/ipc.ts` |
-| `skillhub:cancel-install` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:cancel-publish` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:cancel-install` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:cancel-publish` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:compare-published` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:delete-published` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:delete-published` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:get-folder-hash` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:get-my-depts` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:get-published-files` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
@@ -1550,16 +1551,17 @@
 | `skillhub:get-usage-diagnosis-context` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:get-usage-summary` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:has-snapshot` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:import-local` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:import-local` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:info` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:install` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:install` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:list-categories` | invoke | contract | — | 1 | `skillhub/registerIpc.ts` |
 | `skillhub:list-children` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:list-market` | invoke | contract | — | 1 | `skillhub/registerIpc.ts` |
 | `skillhub:list-published-versions` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:list-user-teams` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:pick-local` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:publish` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:pick-destination` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:pick-local` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:publish` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:read-published-file` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:read-raw` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:read-sibling-file` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
@@ -1570,13 +1572,13 @@
 | `skillhub:retry-uninstall-cleanup` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:scan` | invoke | contract | — | 2 | `skillhub/registerIpc.ts` |
 | `skillhub:set-enabled` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:set-published-visibility` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:start-scan-poll` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:stop-scan-poll` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:set-published-visibility` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:start-scan-poll` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:stop-scan-poll` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:sync` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:uninstall` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:unpublish-published` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:update-published` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:unpublish-published` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:update-published` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:validate-frontmatter` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:write-file` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `ssh-access:request` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `ssh-access/ipc.desktop.ts` |
@@ -1585,7 +1587,7 @@
 | `startup:consume-resume-interrupted-tasks` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 两次快照都未注册（按需注册或未走到） | 0 | `crash-diagnosis.ts` |
 | `task-copy:request` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `task-migration/service.ts` |
 | `task-export-directory:choose` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
-| `task-export-directory:get` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
+| `task-export-directory:get` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `task-export-directory:reset` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
 | `task-management:request` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `task-management/ipc.desktop.ts` |
 | `telegramBot:check-session-auth` | invoke | A（伙伴与 IM） | — | 0 | `im/telegram/sessionAuth.ts` |
@@ -1803,7 +1805,7 @@
 | `worktree:provisioning:retry` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
 | `worktree:removal-preview` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `worktree:restore-for-session` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
-| `worktree:restore-status` | invoke | A（git 与工作树） | — | 15 | `worktree/index.ts` |
+| `worktree:restore-status` | invoke | contract | — | 15 | `worktree/index.ts` |
 | `worktree:reveal` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `worktree/index.ts` |
 | `worktree:set-auto-cleanup-policy` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
 | `worktree:storage-overview` | invoke | contract | — | 0 | `worktree/index.ts` |

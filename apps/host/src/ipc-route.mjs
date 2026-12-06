@@ -32,10 +32,11 @@ import {
   HOST_IPC_REJECTION,
   checkHostIpcArgs,
   checkHostIpcValue,
+  hostIpcAccessForArgs,
   hostIpcFingerprint,
   isHostIpcOwnerStamp,
 } from '@cindy/maker-shared/host-ipc-registry';
-import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
+import { HostIpcOwnerScopeChangedError, parseTypedError, typedErrorStatus } from './typed-error.mjs';
 
 const reject = (status, code, message) => ({ status, body: { ok: false, error: { code, message } } });
 
@@ -130,14 +131,14 @@ export function createHostIpcRoute(deps) {
     });
     let result;
     try {
-      if (entry.access !== 'read') deps.assertWritable();
+      if (hostIpcAccessForArgs(entry, body.args) !== 'read') deps.assertWritable();
       result = await deps.bindings[channel](body.args, ctx);
     } catch (error) {
       // A failure that straddled an account switch must not deliver the previous owner's
       // business code either: the desktop proxy refreshes only on owner_scope_changed.
       if (!signal.aborted) {
         const egress = ownerStamp();
-        if (!egress || !sameOwner(ingress, egress)) {
+        if (!egress || !sameOwner(ingress, egress) || error instanceof HostIpcOwnerScopeChangedError) {
           return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
         }
       }
