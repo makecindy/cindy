@@ -30,7 +30,8 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
   useDeviceLink: () => ({ invoke: invokeMock }),
 }));
 vi.mock('react-native', () => ({
-  Image: ({ source }: { source: { uri: string } }) => createElement('img', { src: source.uri }),
+  Image: ({ source, onError }: { source: { uri: string }; onError?: () => void }) =>
+    createElement('img', { src: source.uri, onError }),
   View: ({ children }: { children?: unknown }) => createElement('div', null, children as any),
   Text: ({ children }: { children?: unknown }) => createElement('span', null, children as any),
 }));
@@ -70,7 +71,9 @@ function createDiskFactory() {
       listFiles: () => [...bucket!.files.keys()],
     };
   };
-  return (ownerKey: string) => createProjectIconDiskCache(ioFor(ownerKey));
+  return Object.assign((ownerKey: string) => createProjectIconDiskCache(ioFor(ownerKey)), {
+    evictFiles: () => { for (const bucket of byOwner.values()) bucket.files.clear(); },
+  });
 }
 
 describe('ProjectIcon persistent disk & memory caching', () => {
@@ -202,6 +205,37 @@ describe('ProjectIcon persistent disk & memory caching', () => {
     });
     expect(invokeMock).toHaveBeenCalledTimes(1);
     expect(host.querySelector('img')?.getAttribute('src')).toBe(firstSrc);
+  });
+
+  it.each(['manual', 'automatic'] as const)('re-downloads an evicted %s file once for all mounted icons', async (kind) => {
+    const disk = createDiskFactory();
+    setProjectIconDiskCacheFactoryForTests(disk);
+    const base64 = 'iVBORw0KGgo=';
+    const hash = createHash('sha256').update(Buffer.from(base64, 'base64')).digest('hex');
+    const image = `data:image/png;base64,${base64}`;
+    invokeMock.mockResolvedValue(kind === 'manual' ? image : { image, source: 'local', kind: 'local', candidate: false });
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    roots.push(root);
+    const props = { value: kind === 'manual' ? `cindy-media://blobs/${hash}.png` : null, projectKey: '/repo', projectName: 'Repo', deviceId: 'mac-1' };
+    const paths = () => Array.from(host.querySelectorAll('img'), (element) => element.getAttribute('src'));
+    const failImages = () => host.querySelectorAll('img').forEach((element) => element.dispatchEvent(new Event('error')));
+    await act(async () => root.render(createElement('div', null,
+      createElement(ProjectIcon, props), createElement(ProjectIcon, props),
+    )));
+    const [url] = paths();
+    expect(url).toMatch(/^file:\/\//);
+    expect(paths()).toEqual([url, url]);
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+
+    disk.evictFiles();
+    await act(async () => failImages());
+    expect(paths()).toEqual([url, url]);
+    expect(invokeMock).toHaveBeenCalledTimes(2);
+    disk.evictFiles();
+    await act(async () => failImages());
+    expect(paths()).toEqual([]);
+    expect(invokeMock).toHaveBeenCalledTimes(2);
   });
 
   it.each(['rejected', 'missing'] as const)('retries %s automatic project icons after 60 seconds', async (outcome) => {

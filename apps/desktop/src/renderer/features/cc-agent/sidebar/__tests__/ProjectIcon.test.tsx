@@ -178,6 +178,42 @@ it('shows a stale disk icon while one shared refresh publishes the new image', a
   }
 });
 
+it.each(['manual', 'automatic'] as const)('revalidates a failed %s file URL once and reuses the restored URL', async (kind) => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  __resetProjectIconCacheForTests();
+  h.owner = { id: 'evicted-desktop' };
+  const url = `cindy-media://blobs/${'f'.repeat(64)}.png`;
+  const cachedIconImage = vi.fn(async () => url);
+  const cachedAutoIcon = vi.fn(async () => ({
+    image: url, source: 'local', kind: 'local', candidate: false, cacheExpiresAt: Date.now() + 60_000,
+  }));
+  const resolver = kind === 'manual' ? cachedIconImage : cachedAutoIcon;
+  Object.assign(window, { electronAPI: { localDb: { projectAliases: { cachedIconImage, cachedAutoIcon } } } });
+  const element = document.createElement('div');
+  const root = createRoot(element);
+  const props = { value: kind === 'manual' ? url : null, projectKey: '/repo', projectName: 'Repo', deviceId: 'pc' };
+  const render = () => root.render(<><ProjectIcon {...props} /><ProjectIcon {...props} /></>);
+  const failImages = () => Array.from(element.querySelectorAll('img')).forEach((image) => image.dispatchEvent(new Event('error')));
+  try {
+    await act(async () => render());
+    expect(element.querySelectorAll('img')).toHaveLength(2);
+    expect(resolver).toHaveBeenCalledTimes(1);
+    await act(async () => failImages());
+    expect(resolver).toHaveBeenCalledTimes(2);
+    expect(Array.from(element.querySelectorAll('img'), (image) => image.getAttribute('src'))).toEqual([url, url]);
+    await act(async () => failImages());
+    expect(element.querySelectorAll('img')).toHaveLength(0);
+    expect(resolver).toHaveBeenCalledTimes(2);
+    await act(async () => root.render(null));
+    await act(async () => render());
+    expect(resolver).toHaveBeenCalledTimes(3);
+    expect(element.querySelectorAll('img')).toHaveLength(2);
+  } finally {
+    await act(async () => root.unmount());
+    __resetProjectIconCacheForTests();
+  }
+});
+
 // Unit: an expired image remains during refresh, but authoritative empty/error must remove it.
 // Mount two real icons; no network, timers, or native image decoder required.
 it.each(['empty', 'denied'] as const)('removes cached images after a %s refresh', async (result) => {

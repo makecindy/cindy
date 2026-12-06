@@ -36,18 +36,23 @@ export function ProjectIcon({
   deviceId?: string | null;
   size?: number;
 }) {
-  const automatic = useAutomaticProjectIcon(
-    projectKey,
-    deviceId,
-    value === null && automaticEnabled && !!projectKey,
-  );
+  const owner = getDataOwnerGeneration();
   const imageIdentity = JSON.stringify([
-    getDataOwnerGeneration(),
+    owner,
     deviceId ?? null,
     projectKey,
     value,
   ]);
-  const [loaded, setLoaded] = useState<{ identity: string; data: string | null } | null>(null);
+  const [failure, setFailure] = useState<{ identity: string; source: string; retry: boolean } | null>(null);
+  const currentFailure = failure?.identity === imageIdentity ? failure : null;
+  const retry = Boolean(currentFailure && (currentFailure.retry || isProjectImage(currentFailure.source)));
+  const automatic = useAutomaticProjectIcon(
+    projectKey,
+    deviceId,
+    value === null && automaticEnabled && !!projectKey,
+    retry,
+  );
+  const [loaded, setLoaded] = useState<{ identity: string; retry: boolean; data: string | null } | null>(null);
   useEffect(() => {
     if (!isProjectImage(value)) return;
     let active = true;
@@ -80,24 +85,23 @@ export function ProjectIcon({
     void read.promise
       .then((data) => {
         if (active && isDataOwnerGenerationCurrent(owner))
-          setLoaded({ identity: imageIdentity, data: typeof data === 'string' ? data : null });
+          setLoaded({ identity: imageIdentity, retry, data: typeof data === 'string' ? data : null });
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [imageIdentity]);
+  }, [imageIdentity, retry]);
   const cachedImage = iconCache.get(imageIdentity)?.value;
-  const [failedSource, setFailedSource] = useState<string | null>(null);
   const source =
     value === null && !automatic.result?.candidate
       ? automatic.result?.image
       : isProjectImageDraft(value)
         ? value
-        : loaded?.identity === imageIdentity
+        : loaded?.identity === imageIdentity && loaded.retry === retry
           ? loaded.data
-          : typeof cachedImage === 'string' ? cachedImage : null;
-  if (source && source !== failedSource)
+          : !retry && typeof cachedImage === 'string' ? cachedImage : null;
+  if (source && !(currentFailure?.source === source && currentFailure.retry === retry))
     return (
       <img
         src={source}
@@ -105,7 +109,17 @@ export function ProjectIcon({
         width={size}
         height={size}
         className="shrink-0 rounded-[25%] object-cover"
-        onError={() => setFailedSource(source)}
+        onError={() => {
+          if (isProjectImage(source)) {
+            const key = value === null ? JSON.stringify([owner, deviceId, projectKey]) : imageIdentity;
+            const entry = iconCache.get(key);
+            const cached = entry?.value;
+            if (!entry?.pending && (typeof cached === 'string' ? cached : cached?.image) === source) {
+              iconCache.delete(key);
+            }
+          }
+          setFailure({ identity: imageIdentity, source, retry });
+        }}
       />
     );
   if (value?.startsWith('symbol:')) {
@@ -196,6 +210,7 @@ const AUTO_ICON_MISS_TTL_MS = 60 * 60_000;
 type IconValue = CachedAutomaticProjectIcon | string | null;
 interface IconEntry {
   until: number;
+  pending: boolean;
   value?: IconValue;
   promise: Promise<IconValue>;
   preview?: Promise<CachedAutomaticProjectIcon | null>;
@@ -229,11 +244,13 @@ export function useAutomaticProjectIcon(
   projectKey: string,
   deviceId: string | null | undefined,
   enabled = true,
+  retry = false,
 ) {
   const owner = getDataOwnerGeneration();
   const identity = JSON.stringify([owner, deviceId, projectKey]);
   const [state, setState] = useState<{
     identity: string;
+    retry: boolean;
     result: AutomaticProjectIcon | null;
     loading: boolean;
   } | null>(null);
@@ -268,19 +285,19 @@ export function useAutomaticProjectIcon(
         : undefined,
     );
     void item.preview?.then((result) => {
-      if (result && live && isDataOwnerGenerationCurrent(owner))
-        setState({ identity, result, loading: false });
+      if (!retry && result && live && isDataOwnerGenerationCurrent(owner))
+        setState({ identity, retry, result, loading: false });
     });
     void item.promise.then((result) => {
       if (live && isDataOwnerGenerationCurrent(owner))
-        setState({ identity, result: typeof result === 'string' ? null : result, loading: false });
+        setState({ identity, retry, result: typeof result === 'string' ? null : result, loading: false });
     });
     return () => {
       live = false;
     };
-  }, [identity, enabled]);
-  const cached = enabled ? iconCache.get(identity)?.value : undefined;
-  if (enabled && state?.identity === identity) return state;
+  }, [identity, enabled, retry]);
+  const cached = enabled && !retry ? iconCache.get(identity)?.value : undefined;
+  if (enabled && state?.identity === identity && state.retry === retry) return state;
   return { result: cached && typeof cached !== 'string' ? cached : null, loading: enabled && cached === undefined };
 }
 
@@ -301,6 +318,7 @@ function sharedIconRequest(
     const preview = probe ? Promise.resolve().then(probe).catch(() => null) : undefined;
     const entry: IconEntry = {
       until: Infinity,
+      pending: true,
       value: previous,
       preview,
       promise: Promise.resolve()
@@ -329,6 +347,7 @@ function sharedIconRequest(
           return entry.value ?? null;
         })
         .finally(() => {
+          entry.pending = false;
           entry.preview = undefined;
           if (!policy) {
             entry.until = Date.now() + FAILURE_TTL_MS;

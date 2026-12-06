@@ -278,11 +278,6 @@ export function ProjectIcon({
 }) {
   const { invoke } = useDeviceLink();
   const { colors, mode } = useTheme();
-  const automatic = useAutomaticProjectIcon(
-    projectKey,
-    deviceId,
-    value === null && automaticEnabled && !!projectKey,
-  );
   const owner = getMobileAuthOwner();
   const blobSha = extractProjectImageSha(value);
   const imageIdentity = JSON.stringify([
@@ -291,13 +286,20 @@ export function ProjectIcon({
     projectKey,
     value,
   ]);
+  const [failure, setFailure] = useState<{ identity: string; source: string; retry: boolean } | null>(null);
+  const currentFailure = failure?.identity === imageIdentity ? failure : null;
+  const retry = Boolean(currentFailure && (currentFailure.retry || currentFailure.source.startsWith("file://")));
+  const automatic = useAutomaticProjectIcon(
+    projectKey,
+    deviceId,
+    value === null && automaticEnabled && !!projectKey,
+    retry,
+  );
   const [loaded, setLoaded] = useState<{
     identity: string;
-    data: string;
-  } | null>(() => {
-    const cached = blobSha ? manualCache.get(imageIdentity)?.uri : null;
-    return cached ? { identity: imageIdentity, data: cached } : null;
-  });
+    retry: boolean;
+    data: string | null;
+  } | null>(null);
   useEffect(() => {
     if (!blobSha || !deviceId) return;
     let active = true;
@@ -315,28 +317,26 @@ export function ProjectIcon({
       .then((data) => {
         if (
           active &&
-          typeof data === "string" &&
           isMobileAuthOwnerCurrent(capturedOwner)
         ) {
-          setLoaded({ identity: imageIdentity, data });
+          setLoaded({ identity: imageIdentity, retry, data });
         }
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [blobSha, deviceId, imageIdentity, invoke, projectKey]);
-  const [failedSource, setFailedSource] = useState<string | null>(null);
-  const cachedManualUri = blobSha ? manualCache.get(imageIdentity)?.uri ?? null : null;
+  }, [blobSha, deviceId, imageIdentity, invoke, projectKey, retry]);
+  const cachedManualUri = blobSha && !retry ? manualCache.get(imageIdentity)?.uri ?? null : null;
   const source =
     value === null && !automatic.result?.candidate
       ? automatic.result?.image
       : isProjectImageDraft(value)
         ? value
-        : loaded?.identity === imageIdentity
+        : loaded?.identity === imageIdentity && loaded.retry === retry
           ? loaded.data
           : cachedManualUri;
-  if (source && source !== failedSource)
+  if (source && !(currentFailure?.source === source && currentFailure.retry === retry))
     return (
       <Image
         source={{ uri: source }}
@@ -350,7 +350,12 @@ export function ProjectIcon({
           if (blobSha && manualCache.get(imageIdentity)?.uri === source) {
             manualCache.delete(imageIdentity);
           }
-          setFailedSource(source);
+          if (value === null && source.startsWith("file://")) {
+            const key = JSON.stringify([owner, deviceId, projectKey]);
+            const entry = autoCache.get(key);
+            if (!entry?.promise && entry?.value?.image === source) autoCache.delete(key);
+          }
+          setFailure({ identity: imageIdentity, source, retry });
         }}
       />
     );
@@ -473,18 +478,20 @@ export function useAutomaticProjectIcon(
   projectKey: string,
   deviceId: string | null | undefined,
   enabled = true,
+  retry = false,
 ) {
   const { invoke } = useDeviceLink();
   const owner = getMobileAuthOwner();
   const identity = JSON.stringify([owner, deviceId, projectKey]);
   const [state, setState] = useState<{
     identity: string;
+    retry: boolean;
     result: AutomaticProjectIcon | null;
     loading: boolean;
   } | null>(() => {
     const cached = enabled ? autoCache.get(identity)?.value : undefined;
     return cached !== undefined
-      ? { identity, result: cached, loading: false }
+      ? { identity, retry, result: cached, loading: false }
       : null;
   });
   useEffect(() => {
@@ -492,11 +499,11 @@ export function useAutomaticProjectIcon(
     let live = true;
     const cached = autoCache.get(identity)?.value;
     if (cached === undefined) {
-      setState({ identity, result: null, loading: true });
+      setState({ identity, retry, result: null, loading: true });
     }
     const publish = (result: AutomaticProjectIcon | null) => {
       if (live && isMobileAuthOwnerCurrent(owner)) {
-        setState({ identity, result, loading: false });
+        setState({ identity, retry, result, loading: false });
       }
     };
     const initial = resolveAutoIcon(
@@ -519,9 +526,9 @@ export function useAutomaticProjectIcon(
     return () => {
       live = false;
     };
-  }, [deviceId, enabled, identity, invoke, projectKey]);
-  const cached = enabled ? autoCache.get(identity)?.value : undefined;
-  if (enabled && state?.identity === identity) return state;
+  }, [deviceId, enabled, identity, invoke, projectKey, retry]);
+  const cached = enabled && !retry ? autoCache.get(identity)?.value : undefined;
+  if (enabled && state?.identity === identity && state.retry === retry) return state;
   return {
     result: cached ?? null,
     loading: enabled && !!deviceId && cached === undefined,
