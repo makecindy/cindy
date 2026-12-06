@@ -277,3 +277,10 @@ it('records the done-time snapshot size when the turn consumed the wake through 
   expect(line).toContain('"kind":"snapshot"');
   expect(line).toContain('"snapshotSize":1');
 });
+
+it('does not record a snapshot sample for an ordinary direct send with no completion wake', async () => {
+  row('human', 'user', 'Hello'); row('final', 'assistant', 'Hi');
+  logInfo.mockClear();
+  await readTaskResultsForReply('chat', 'final', [], db);
+  expect(logInfo).not.toHaveBeenCalled();
+});

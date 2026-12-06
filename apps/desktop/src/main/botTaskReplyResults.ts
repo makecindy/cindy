@@ -110,7 +110,7 @@ export async function readTaskResultsForReply(
   const inputs = toResultInputs(snapshot.length
     ? snapshot
     : await recoverCompletionInputIds(sessionId, reply, reply.clearedAt, db));
-  if (!snapshot.length || inputs.length) {
+  if (inputs.length) {
     recordBotCompletionWakeSnapshot({
       sessionId,
       clientIds: inputs.map(input => input.inputClientId),
