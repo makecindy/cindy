@@ -159,3 +159,82 @@ export function buildContextWindowBudgetOptions(
 
   return [...options.values()].sort((a, b) => a.tokens - b.tokens);
 }
+
+export interface ContextWindowBudgetTiersInput {
+  /** 路由默认工作窗口（权威边界或兜底解析）。 */
+  defaultWindow: number | null;
+  /** 路由声明的物理上限；未知为 null。 */
+  maxWindow: number | null;
+  /** 同一路由的模型级「上下文上限」；未设为 null。 */
+  modelLimit: number | null;
+  /** 主进程 / 被控端是否申报了下面两个生效窗口（老被控端不申报，须退回「只允许收紧」）。 */
+  effectiveWindowsReported: boolean;
+  /** 申报的物理上限（`SessionContextWindowBounds.maxEffectiveWindow`）。 */
+  maxEffectiveWindow: number | null;
+  /** 申报的「跟随默认」窗口（`SessionContextWindowBounds.defaultEffectiveWindow`）。 */
+  defaultEffectiveWindow: number | null;
+  /** 任务已存的预算（已归一化）；null = 跟随默认。 */
+  storedBudget: number | null;
+}
+
+export interface ContextWindowBudgetTiers {
+  /** 「模型默认」档真实对应的窗口；选中它应上报 null。null = 没有可靠边界，不提供档位。 */
+  defaultTokens: number | null;
+  /** 显式预算会被夹到的上限；null = 没有已知上限。 */
+  ceiling: number | null;
+  /** 每行百分比的统一分母；null = 只显示绝对值。 */
+  percentBase: number | null;
+  /** 可选档位（升序）；已存值不在比例档里时补一条 `current`。 */
+  options: ContextWindowBudgetOption[];
+  /** 当前选中的档（tokens）。 */
+  selectedTokens: number | null;
+}
+
+/**
+ * 任务窗口档位表的唯一推导：上下文圆环浮层与 AI 任务工具共用，保证 AI 改出来的档位与界面一致。
+ * 口径说明见 `ContextWindowBudgetChip`：申报了生效窗口时按 main 的运行期口径，老被控端只允许收紧。
+ */
+export function resolveContextWindowBudgetTiers(input: ContextWindowBudgetTiersInput): ContextWindowBudgetTiers {
+  const { defaultWindow, maxWindow, modelLimit, effectiveWindowsReported } = input;
+  const conservativeWindow = defaultWindow !== null && modelLimit !== null
+    ? Math.min(defaultWindow, modelLimit)
+    : (modelLimit ?? defaultWindow);
+  const effectiveMaxWindow = effectiveWindowsReported
+    ? (input.maxEffectiveWindow ?? maxWindow)
+    : (maxWindow ?? defaultWindow);
+  // 百分比分母只看申报的上限；默认窗口不是上限，未核实路由可以真的跑在它之上。
+  const reportedMaxWindow = effectiveWindowsReported
+    ? (input.maxEffectiveWindow ?? maxWindow)
+    : maxWindow;
+  const ceiling = [effectiveMaxWindow, modelLimit]
+    .filter((value): value is number => typeof value === 'number' && value > 0)
+    .reduce<number | null>((min, value) => (min === null || value < min ? value : min), null);
+  const defaultTokens = effectiveWindowsReported
+    ? (input.defaultEffectiveWindow ?? (modelLimit ?? defaultWindow))
+    : conservativeWindow;
+
+  let percentBase: number | null = null;
+  if (reportedMaxWindow !== null || modelLimit !== null) {
+    const base = resolveContextWindowBudgetBase({ defaultWindow: defaultTokens, maxWindow: reportedMaxWindow, modelLimit });
+    // 默认档永远不该超过 100%：边界自相矛盾时取更大的一个当分母。
+    percentBase = base === null || defaultTokens === null ? base : Math.max(base, defaultTokens);
+  }
+
+  let options: ContextWindowBudgetOption[] = [];
+  if (defaultTokens !== null) {
+    // 档位上限 = main 会对显式任务预算夹的那个数；老被控端维持「只允许收紧」。
+    const base = buildContextWindowBudgetOptions(effectiveWindowsReported
+      ? { defaultWindow: defaultTokens, maxWindow: reportedMaxWindow, modelLimit }
+      : { defaultWindow: defaultTokens, maxWindow: effectiveMaxWindow, modelLimit });
+    const raw = input.storedBudget ?? defaultTokens;
+    const current = ceiling === null ? raw : Math.min(raw, ceiling);
+    options = base.some((option) => option.tokens === current)
+      ? base
+      : [...base, { tokens: current, kind: 'current' as const }].sort((a, b) => a.tokens - b.tokens);
+  }
+
+  const selectedTokens = input.storedBudget === null
+    ? defaultTokens
+    : ceiling === null ? input.storedBudget : Math.min(input.storedBudget, ceiling);
+  return { defaultTokens, ceiling, percentBase, options, selectedTokens };
+}

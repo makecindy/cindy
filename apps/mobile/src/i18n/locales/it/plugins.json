@@ -560,5 +560,12 @@
     "readAgain": "Leggi di nuovo",
     "showInstalled": "Vai a Installati",
     "unlisted": "“{{device}}” non è più tra i computer di questo account."
-  }
+  },
+  "structuredStatusRunning": "In esecuzione",
+  "structuredStatusQueued": "In coda",
+  "structuredStatusSuccess": "Riuscito",
+  "structuredStatusFailure": "Non riuscito",
+  "structuredStatusWaiting": "In attesa",
+  "structuredStatusCancelled": "Annullato",
+  "structuredStatusSkipped": "Saltato"
 }

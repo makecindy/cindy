@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { act } from 'react';
 import { expect, it, vi } from 'vitest';
+import type { RemoteSessionReconnectAttempt } from '../session/remoteSessionStore';
 import type { RemoteMessage } from '../session/types';
 const h = vi.hoisted(() => ({ activity: { phase: 'running', workingPhase: 'reading-memory' } as Record<string, string>, invoke: vi.fn(), listener: () => {},
   epoch: 1, cachedBotId: '' }));
@@ -32,9 +33,32 @@ vi.mock('@/session/CompanionPresenceRing', () => ({ CompanionPresenceRing: () =>
 vi.mock('@/session/ThinkingDots', () => ({ ThinkingDots: () => null }));
 import { useCompanionDisplayResource, useCompanionWorkingLabel } from '../session/CompanionWorkingStatus';
 const messages: RemoteMessage[] = [];
-function Probe() {
-  return useCompanionWorkingLabel({ sessionId: 'chat', deviceId: 'host', botId: 'bot', active: true, messages, reconnectAttempt: null });
+function Probe({ retry = null, recoveryLabel }: { retry?: RemoteSessionReconnectAttempt | null; recoveryLabel?: string }) {
+  return useCompanionWorkingLabel({ sessionId: 'chat', deviceId: 'host', botId: 'bot', active: true, messages, reconnectAttempt: retry, recoveryLabel });
 }
+// Unit, model-groups §4.6: render the companion's activity through native retries
+// and the host handoff. Earlier coverage only mounted the normal generation label.
+it('shows engine retry progress and replaces it with the host source switch', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  h.activity = { phase: 'running' };
+  const node = document.createElement('div');
+  const root = createRoot(node);
+  try {
+    for (const [kind, label] of [
+      ['reconnect', 'session.screen.networkReconnecting'], ['overload', 'session.screen.modelBusyRetrying'],
+      ['rate-limit', 'session.screen.rateLimitRetrying'], ['retry', 'chat.routeRecovery.retrying'],
+    ] as const) {
+      await act(async () => root.render(createElement(Probe, { retry: { kind, attempt: 1, maxAttempts: 2 } })));
+      expect(node.textContent).toBe(`${label} · 1/2`);
+    }
+    await act(async () => root.render(createElement(Probe, { retry: { kind: 'retry' }, recoveryLabel: 'Trying another source…' })));
+    expect(node.textContent).toBe('Trying another source…');
+  } finally {
+    await act(async () => root.unmount());
+    h.activity = { phase: 'running', workingPhase: 'reading-memory' };
+  }
+});
+
 it('uses the host public phase without messages and immediately drops terminal, error or interaction status', async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const node = document.createElement('div'); const root = createRoot(node);

@@ -1,8 +1,11 @@
+import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
+import { modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { isTeammateTask } from './teammateTaskSource';
+import { isMobileOverloadError } from './chatErrorExplain';
 import type { MobileLinkedTaskStatus } from './companionStartedTasks';
 import { applyMobileSessionRebalancePreferencePatch } from './sessionRebalanceCache';
 import { receiveTokenSpeedSnapshot, type TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
-import { historyTurnEnded, nextHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
+import { historyTurnEnded, isHistoryViewUnavailable, nextHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
 import {
   answeredAsyncQuestionRequestId,
   isAnsweredAsyncQuestionClientId,
@@ -63,6 +66,7 @@ import {
 import {
   cacheSessionMessagesIfCurrent,
   cacheSessionListMessage,
+  isLocalSessionMessage,
   captureSessionMessageCacheWriteAuthority,
   getCachedSessionMessages,
   isSessionMessageCacheWriteAuthorityCurrent,
@@ -80,7 +84,8 @@ import {
   type SessionMessageWorkLease,
 } from '@/session/sessionMessageLifecycle';
 import { classifySessionRetention, type SessionRetentionKind } from '@/session/sessionRetention';
-import { clearRemoteHistoryViews, resetRemoteHistoryViews } from '@/session/remoteHistoryViews';
+import { clearRemoteHistoryViews, findRemoteHistoryView, resetRemoteHistoryViews } from '@/session/remoteHistoryViews';
+import { registerBackgroundCacheFlusher } from '@/session/backgroundCacheFlushRegistry';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { contentToPreview } from '@/utils/contentPreview';
 import type { MobileSystemCardType } from '@/session/systemCard';
@@ -136,6 +141,9 @@ export const sessionPendingWrites = createPendingWriteTracker();
 // List-only previews reuse the existing counted tracker. Raw rows remain available
 // to details and metadata reconciliation until archive is actually confirmed.
 let sessionListRemovalPreviews = createPendingWriteTracker();
+const EMPTY_INBOX_COMPLETE_PREVIEWS: ReadonlySet<string> = new Set();
+let inboxCompletePreviewCounts = new Map<string, number>();
+let inboxCompletePreviewIdsSnapshot: ReadonlySet<string> = EMPTY_INBOX_COMPLETE_PREVIEWS;
 
 /**
  * 会话元数据写序守卫与出网队列(app 级单例):首页滑动操作与会话详情页菜单是同一组
@@ -188,18 +196,12 @@ export interface RemoteSessionRunStatus {
   tokenSpeed?: TokenSpeedSnapshot;
 }
 
-export interface RemoteSessionReconnectAttempt {
-  attempt: number;
-  maxAttempts: number;
-  /**
-   * 重试原因。`'overload'` = 上游模型没有可用容量；`'rate-limit'` = Codex daemon
-   * 已耗尽内部 retry budget 后的受限外层重投；缺省 / `'reconnect'` = 传输层重连。
-   *
-   * 刻意复用同一个字段而不是新加一个: 这个 attempt 有 6 处清理点(turn 边界 / 快照 /
-   * 收口 / 活动流), 拆成两个字段就得在每处各清一次, 漏一处就会残留一个假状态。
-   */
-  kind?: 'reconnect' | 'overload' | 'rate-limit';
-}
+export type RemoteSessionReconnectAttempt = {
+  attempt?: number;
+  maxAttempts?: number;
+  /** Legacy counted transport retries have no kind. */
+  kind?: 'reconnect' | 'overload' | 'rate-limit' | 'retry';
+};
 
 interface SessionMessageSyncMarker {
   messageCount: number | null;
@@ -1859,7 +1861,10 @@ const SESSION_METADATA_FIELDS = new Set([
   'modelGroupBinding',
   'snoozedUntil',
   'snoozedAt',
+  'inboxHandledAt',
   'imAttached',
+  'imChannel',
+  'lastUserTurnFromAutomation',
   'tags',
   'hasDraft',
   'hasPausedQueue',
@@ -2463,11 +2468,29 @@ function preferCompleteMessage(existing: RemoteMessage | undefined, incoming: Re
   if (!existing) return incoming;
   const incomingTruncated = incoming.agentMeta?.remoteContentTruncated === true;
   const existingTruncated = existing.agentMeta?.remoteContentTruncated === true;
-  if (!incomingTruncated || existingTruncated) return incoming;
+  if (!incomingTruncated) return incoming;
+  const winner = existingTruncated ? incoming : existing;
+  const other = existingTruncated ? existing : incoming;
+  let content = winner.content;
+  if (winner.role === 'tool_use' && other.role === 'tool_use' && isRecord(content) && isRecord(other.content)) {
+    const primary = { acp: readAcpToolPresentation(content), mcpToolName: readString(content, 'mcpToolName') ?? undefined };
+    const secondary = { acp: readAcpToolPresentation(other.content), mcpToolName: readString(other.content, 'mcpToolName') ?? undefined };
+    const merged = mergeTruncatedToolPresentation(primary, secondary);
+    if (merged.mcpToolName && !primary.mcpToolName) content = { ...content, mcpToolName: merged.mcpToolName };
+    else if (merged.acp && merged.acp !== primary.acp) {
+      content = {
+        ...content,
+        ...(merged.acp.kind ? { acpKind: merged.acp.kind } : {}),
+        ...(merged.acp.path !== primary.acp?.path ? { acpLocations: other.content.acpLocations } : {}),
+      };
+    }
+  }
+  if (existingTruncated) return content === incoming.content ? incoming : { ...incoming, content };
   // Keep the complete payload, but do not throw away newer authoritative metadata
   // (for example an Agent/Task terminal state patched after the original push).
   return {
     ...existing,
+    content,
     createdAt: incoming.createdAt,
     agentMeta: {
       ...(existing.agentMeta ?? {}),
@@ -3830,7 +3853,7 @@ function sweepDevicesOffline(deviceIds: readonly string[]): boolean {
   return changed;
 }
 
-function cleanupRemovedSession(deviceId: string, sessionId: string, deleted: boolean): void {
+function cleanupRemovedSession(deviceId: string, sessionId: string): void {
   protectedQuestions.delete(sessionId);
   visibleInteractionCache.delete(sessionId);
   void clearHistoryDisk(deviceId, sessionId);
@@ -3841,7 +3864,9 @@ function cleanupRemovedSession(deviceId: string, sessionId: string, deleted: boo
   messageStateChanged = releaseSessionDetailProjections(sessionId) || messageStateChanged;
   sessionMessageLifecycle.forget(sessionId);
   sessionsOpenedInDetail.delete(sessionId);
-  if (deleted) clearSessionMessageCache(sessionId, deviceId);
+  // Clear legacy raw cache on both archive and delete so reopening an archived
+  // task after history-views-v1 is cleared never falls back to stale raw rows.
+  clearSessionMessageCache(sessionId, deviceId);
   if (messageStateChanged) bumpMessageVersion(sessionId);
 }
 
@@ -4239,6 +4264,52 @@ export const remoteSessionStore = {
     return () => { release(); refresh(); };
   },
 
+  /**
+   * Optimistically hide a task only from the Inbox pending section while Done settles
+   * (e.g. pinned / active-automation / Orca lead rows that do not archive immediately).
+   * Pinned and other sections keep the task intact; releasing on failure restores it cleanly.
+   */
+  beginInboxCompletePreview(sessionId: string): () => void {
+    const counts = inboxCompletePreviewCounts;
+    counts.set(sessionId, (counts.get(sessionId) ?? 0) + 1);
+    inboxCompletePreviewIdsSnapshot = new Set(counts.keys());
+    bumpHomeStatusVersion();
+    emit();
+    let released = false;
+    return () => {
+      if (released || counts !== inboxCompletePreviewCounts) return;
+      released = true;
+      const remaining = (counts.get(sessionId) ?? 0) - 1;
+      if (remaining > 0) counts.set(sessionId, remaining);
+      else counts.delete(sessionId);
+      inboxCompletePreviewIdsSnapshot = counts.size > 0
+        ? new Set(counts.keys())
+        : EMPTY_INBOX_COMPLETE_PREVIEWS;
+      bumpHomeStatusVersion();
+      emit();
+    };
+  },
+
+  getInboxCompletePreviewIds(): ReadonlySet<string> {
+    return inboxCompletePreviewIdsSnapshot;
+  },
+
+  /** Clear local completed/error attention once explicit mark-read succeeds without racing newer events. */
+  clearSessionAttentionIfUnchanged(
+    sessionId: string,
+    expected: RemoteSessionLiveActivity | null | undefined,
+  ): boolean {
+    if (!expected || expected.phase === 'running' || expected.phase === 'needs-interaction') {
+      return false;
+    }
+    if (sessionLiveActivity.get(sessionId) !== expected) {
+      return false;
+    }
+    const changed = deleteSessionLiveActivity(sessionId);
+    if (changed) emit();
+    return changed;
+  },
+
   applySessionPatch(deviceId: string, sessionId: string, patch: Partial<RemoteSession>): void {
     // Local optimistic removals must fence a late startup cache just like remote pushes,
     // even when the removed row has not reached this shard yet.
@@ -4260,7 +4331,7 @@ export const remoteSessionStore = {
     const turnEnded = historyTurnEnded(shard.sessions[idx], patch);
     if (patch.status === 'deleted' || patch.status === 'archived') {
       shard.sessions = shard.sessions.filter((s) => s.id !== sessionId);
-      cleanupRemovedSession(deviceId, sessionId, patch.status === 'deleted');
+      cleanupRemovedSession(deviceId, sessionId);
     } else {
       const wasPinned = shard.sessions[idx].pinnedAt != null;
       const unpinned = Object.prototype.hasOwnProperty.call(patch, 'pinnedAt') && patch.pinnedAt == null;
@@ -4364,8 +4435,11 @@ export const remoteSessionStore = {
     const listOnly = existing.length > 0 && !!listKeys
       && existing.every((message) => listKeys.has(messageKey(message)));
     if (existing.length > 0 && !listOnly) {
-      if (textFlushed) emit();
-      return;
+      list = list.filter(isLocalSessionMessage);
+      if (list.length === 0) {
+        if (textFlushed) emit();
+        return;
+      }
     }
     const existingKeys = new Set(existing.map(messageKey));
     const next = normalizeMessages([...list.filter((message) => !existingKeys.has(messageKey(message))), ...existing]);
@@ -4942,9 +5016,10 @@ export const remoteSessionStore = {
     cardType: MobileSystemCardType,
     data: Record<string, unknown> = {},
     createdAt = new Date(),
+    deviceId = sessionDeviceIndex.get(sessionId),
   ): string {
     const clientId = `mobile-system-${cardType}-${createdAt.getTime()}-${Math.random().toString(36).slice(2, 8)}`;
-    this.appendMessage(sessionId, {
+    const message: RemoteMessage = {
       id: clientId,
       clientId,
       sessionId,
@@ -4955,7 +5030,11 @@ export const remoteSessionStore = {
       createdAt: createdAt.toISOString(),
       systemCardType: cardType,
       systemCardData: data,
-    }, { hostTimeAuthoritative: false });
+    };
+    this.appendMessage(sessionId, message, { hostTimeAuthoritative: false });
+    if (deviceId && retentionForSession(sessionId) === 'regular') {
+      void cacheSessionListMessage(deviceId, sessionId, message);
+    }
     return clientId;
   },
 
@@ -5007,7 +5086,7 @@ export const remoteSessionStore = {
     // Only a reconnect snapshot that actually restores a visible pending card may
     // finalize streaming. A snapshot containing only an already-dismissed stale
     // request must not close the current assistant row.
-    const streamingChanged = options.finalizeStreaming === true && next.length > 0
+    const streamingChanged = options.finalizeStreaming === true && next.some(item => item.request.kind !== 'phone_diagnostics')
       ? flushAndFinalizeRemoteStreamingMessages(sessionId)
       : false;
     // 权威性先落:哪怕内容一字未变(典型是重连后的 [] → []),消费方也必须知道
@@ -5245,8 +5324,9 @@ export const remoteSessionStore = {
     // push 重放 / reseed 在乐观提交窗口内不得复活这张卡(见 inFlightInteractionResolves);
     // 本端已对某 revision 做过决定时,更旧的快照也不得把它带回来(见 interactionRevisionFloors)。
     if (isInteractionResolveSuppressed(sessionId, item)) return;
-    const streamingChanged = flushAndFinalizeRemoteStreamingMessages(sessionId);
-    const reconnectCleared = clearSessionReconnectAttempt(sessionId);
+    const nonBlockingDiagnostics = item.request.kind === 'phone_diagnostics';
+    const streamingChanged = !nonBlockingDiagnostics && flushAndFinalizeRemoteStreamingMessages(sessionId);
+    const reconnectCleared = !nonBlockingDiagnostics && clearSessionReconnectAttempt(sessionId);
     const existing = pendingInteractions.get(sessionId) ?? [];
     // 早发晚到的旧 push 不得把手上更新的那份换回旧版本。
     const requestId = item.request.requestId;
@@ -5799,14 +5879,19 @@ export const remoteSessionStore = {
     fromList = false,
   ): void {
     const type = readString(event, 'type');
+    if (type === 'error' && event.turnScope === 'background' && !isTerminalMakerErrorEvent(event)) return;
     // Text has its own transport replacement/retention rules; only fence the
     // runtime signals here, so reconnecting transports keep their existing data path.
     if ((type === 'status' || type === 'done' || type === 'error')
       && !acceptSessionStateSource(sessionId, deviceId, sessionRuntimeSources)) return;
     markSessionMakerActivity(sessionId);
-    const reconnectCleared = type !== null && type !== 'error' && type !== 'done'
-      ? clearSessionReconnectAttempt(sessionId)
-      : false;
+    // Account updates, child tasks and background status heartbeats can arrive during backoff.
+    const hasRetryRecoveryOutput = readSessionRunStatus(sessionId).reconnectAttempt && event.turnScope !== 'background' && (
+      ((type === 'text' || type === 'thinking') && !!readString(event.data, 'text')?.trim())
+      || (type === 'tool_use' && !readString(event.data, 'toolName')?.startsWith('collab:'))
+      || type === 'compact_boundary'
+    );
+    const reconnectCleared = !!hasRetryRecoveryOutput && clearSessionReconnectAttempt(sessionId);
     const fullMessageWriteAllowed = fromList || messageWriteAllowed(sessionId);
     if (type === 'text') {
       if (!fullMessageWriteAllowed) {
@@ -5913,13 +5998,15 @@ export const remoteSessionStore = {
     const textFlushed = fullMessageWriteAllowed ? flushPendingTextDelta(sessionId) : false;
     if (type === 'error') {
       const data = isRecord(event.data) ? event.data : null;
-      const reconnectAttempt = data?.willRetry === true
-        ? parseReconnectAttemptMessage(
-            readString(data, 'message') ?? '',
-            readString(data, 'reason'),
-          )
-        : null;
       const current = readSessionRunStatus(sessionId);
+      // A late retry from a settled turn cannot reopen it. A new turn has its own running boundary.
+      if (!current.isRunning && (current.runtimeTurnRunning === false || current.hasTerminalError)) return;
+      const retry = readModelRequestRetry(data);
+      const counts = modelRetryCounts(retry?.attempt, retry?.maxAttempts);
+      const reconnectAttempt = data?.willRetry === true
+        ? parseReconnectAttemptMessage(readString(data, 'message') ?? '', readString(data, 'reason'), counts)
+          ?? (retry ? { kind: 'retry' as const, ...retry } : null)
+        : null;
       const changed = writeSessionRunStatus(sessionId, {
         ...current,
         isRunning: true,
@@ -6302,6 +6389,8 @@ export const remoteSessionStore = {
     sessionListRefreshSeen.clear();
     pendingTitlePreview.clear();
     sessionListRemovalPreviews = createPendingWriteTracker();
+    inboxCompletePreviewCounts = new Map();
+    inboxCompletePreviewIdsSnapshot = EMPTY_INBOX_COMPLETE_PREVIEWS;
     mergedSessions = [];
     visibleSessions = [];
     mergedSessionById.clear();
@@ -6734,18 +6823,7 @@ function markSessionTurnBoundary(sessionId: string): void {
 function parseAttemptPair(
   match: RegExpExecArray | null,
 ): { attempt: number; maxAttempts: number } | null {
-  if (!match) return null;
-  const attempt = Number(match[1]);
-  const maxAttempts = Number(match[2]);
-  if (
-    !Number.isSafeInteger(attempt)
-    || !Number.isSafeInteger(maxAttempts)
-    || attempt < 1
-    || maxAttempts < attempt
-  ) {
-    return null;
-  }
-  return { attempt, maxAttempts };
+  return match ? modelRetryCounts(Number(match[1]), Number(match[2])) : null;
 }
 
 /**
@@ -6768,11 +6846,12 @@ const TERMINAL_RATE_LIMIT_RETRY_REASON = 'terminal-rate-limit-retry';
 function parseReconnectAttemptMessage(
   message: string,
   reason?: string | null,
+  counts?: { attempt: number; maxAttempts: number } | null,
 ): RemoteSessionReconnectAttempt | null {
   if (reason === TERMINAL_RATE_LIMIT_RETRY_REASON) {
     const rateLimit = parseAttemptPair(
       /\(rate-limit-retry\s+(\d+)\s*\/\s*(\d+)\)\s*$/i.exec(message),
-    );
+    ) ?? counts;
     return rateLimit ? { ...rateLimit, kind: 'rate-limit' } : null;
   }
   const reconnect = parseAttemptPair(
@@ -6783,6 +6862,7 @@ function parseReconnectAttemptMessage(
   if (reconnect) return reconnect;
   const overload = parseAttemptPair(/\(auto-retry\s+(\d+)\s*\/\s*(\d+)\)\s*$/i.exec(message));
   if (overload) return { ...overload, kind: 'overload' };
+  if (isMobileOverloadError(message, reason)) return { kind: 'overload', ...counts };
   return null;
 }
 
@@ -7222,6 +7302,14 @@ export function useSessionMessages(sessionId: string, deviceId?: string): Remote
   return messages;
 }
 
+let sessionMessageFlusherSeq = 0;
+
+function isHistoryViewOwned(deviceId: string | undefined, sessionId: string): boolean {
+  if (!deviceId || !sessionId) return false;
+  const snapshot = findRemoteHistoryView(deviceId, sessionId)?.getSnapshot();
+  return snapshot?.ready === true && !isHistoryViewUnavailable(snapshot.error);
+}
+
 // 数据层接线:首次访问某 (deviceId, sessionId) 时从本地缓存乐观 hydrate;消息更新后去抖持久化。
 // 写在 store 层(非 render 层),屏幕只管把已有的 deviceId 传进来。
 function useSessionMessageCacheSync(
@@ -7294,6 +7382,9 @@ function useSessionMessageCacheSync(
     persistTimerRef.current = null;
     persistDeferredWhileStreamingRef.current = false;
     if (!deviceId || !sessionId || retention !== 'regular') return;
+    // Once history-views-v1 owns this task, raw messages only carry sparse live
+    // overlays and must not write stale snapshots into legacy session-messages-v1.
+    if (isHistoryViewOwned(deviceId, sessionId)) return;
     const key = `${deviceId}::${sessionId}`;
     // 空内存可能只是 regular LRU 淘汰，绝不能据此删除磁盘缓存。真正的远端
     // 删除由 removeMessages / 权威空窗显式处理。
@@ -7313,26 +7404,38 @@ function useSessionMessageCacheSync(
       if (!ctx.deviceId || !ctx.sessionId || ctx.messages.length === 0) return;
       if (`${ctx.deviceId}::${ctx.sessionId}` !== key) return;
       if (remoteSessionStore.getSessionRetention(ctx.sessionId) !== 'regular') return;
+      if (isHistoryViewOwned(ctx.deviceId, ctx.sessionId)) return;
       void cacheSessionMessagesIfCurrent(cacheAuthority, ctx.messages).catch(() => undefined);
     }, SESSION_MESSAGE_CACHE_PERSIST_DEBOUNCE_MS);
   }, [deviceId, messages, retention, sessionId]);
 
-  // 卸载时把尚未落盘的最新快照立即 flush(防止快速返回导致最后一次更新丢失)。
-  useEffect(() => () => {
-    if (!persistTimerRef.current && !persistDeferredWhileStreamingRef.current) return;
-    if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
-    persistTimerRef.current = null;
-    persistDeferredWhileStreamingRef.current = false;
-    const ctx = ctxRef.current;
-    if (!ctx.deviceId || !ctx.sessionId) return;
-    if (remoteSessionStore.getSessionRetention(ctx.sessionId) !== 'regular') return;
-    // Store ingress can precede the last React render. A fresh write authority
-    // must use fresh rows, never the render snapshot from before an outbox handoff.
-    const latestMessages = remoteSessionStore.getMessages(ctx.sessionId);
-    if (latestMessages.length === 0) return;
-    const cacheAuthority = captureSessionMessageCacheWriteAuthority(ctx.deviceId, ctx.sessionId);
-    void cacheSessionMessagesIfCurrent(cacheAuthority, latestMessages).catch(() => undefined);
-  }, []);
+  // 卸载或退后台时把尚未落盘的最新快照立即 flush(防止快速返回或锁屏杀进程导致最后一次更新丢失)。
+  useEffect(() => {
+    const flushPending = () => {
+      if (!persistTimerRef.current && !persistDeferredWhileStreamingRef.current) return;
+      if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+      persistDeferredWhileStreamingRef.current = false;
+      const ctx = ctxRef.current;
+      if (!ctx.deviceId || !ctx.sessionId) return;
+      if (remoteSessionStore.getSessionRetention(ctx.sessionId) !== 'regular') return;
+      if (isHistoryViewOwned(ctx.deviceId, ctx.sessionId)) return;
+      // Store ingress can precede the last React render. A fresh write authority
+      // must use fresh rows, never the render snapshot from before an outbox handoff.
+      const latestMessages = remoteSessionStore.getMessages(ctx.sessionId);
+      if (latestMessages.length === 0) return;
+      const cacheAuthority = captureSessionMessageCacheWriteAuthority(ctx.deviceId, ctx.sessionId);
+      return cacheSessionMessagesIfCurrent(cacheAuthority, latestMessages).catch(() => undefined);
+    };
+    const unregister = registerBackgroundCacheFlusher(
+      `session-messages:${deviceId ?? ''}:${sessionId ?? ''}:${++sessionMessageFlusherSeq}`,
+      flushPending,
+    );
+    return () => {
+      unregister();
+      void flushPending();
+    };
+  }, [deviceId, sessionId]);
 }
 
 export function useRemoteMessageVersion(enabled = true): number {

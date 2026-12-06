@@ -142,6 +142,9 @@ jobs:
       - name: Check unit test hygiene
         run: pnpm check:test-hygiene
 
+      - name: Check engineering architecture and security guards
+        run: pnpm check:engineering-guards
+
       - name: Check settings search coverage
         env:
           SETTINGS_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || 'HEAD^' }}

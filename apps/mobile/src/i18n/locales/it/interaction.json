@@ -175,6 +175,10 @@
     "input_handoff": {
       "title": "Passaggio di controllo necessario per l'inserimento",
       "label": "Passaggio di controllo per l'inserimento"
+    },
+    "phone_diagnostics": {
+      "title": "Registri diagnostici del telefono",
+      "label": "Diagnostica"
     }
   },
   "rewind": {
@@ -373,18 +377,18 @@
     "codeField": "Codice di verifica",
     "filledHint": "Contiene già del contenuto. Lascia vuoto per mantenerlo.",
     "record": {
-      "doneOn_one": "Il proprietario ha completato {{count}} passaggio di inserimento su {{device}}",
-      "doneOn_other": "Il proprietario ha completato {{count}} passaggi di inserimento su {{device}}",
-      "doneOn_many": "Il proprietario ha completato {{count}} passaggi di inserimento su {{device}}",
-      "doneHost_one": "Il proprietario ha completato {{count}} passaggio di inserimento sul computer host",
-      "doneHost_other": "Il proprietario ha completato {{count}} passaggi di inserimento sul computer host",
-      "doneHost_many": "Il proprietario ha completato {{count}} passaggi di inserimento sul computer host",
-      "donePhone_one": "Il proprietario ha completato {{count}} passaggio di inserimento su un telefono",
-      "donePhone_other": "Il proprietario ha completato {{count}} passaggi di inserimento su un telefono",
-      "donePhone_many": "Il proprietario ha completato {{count}} passaggi di inserimento su un telefono",
-      "doneElsewhere_one": "Il proprietario ha completato {{count}} passaggio di inserimento su un altro dispositivo",
-      "doneElsewhere_other": "Il proprietario ha completato {{count}} passaggi di inserimento su un altro dispositivo",
-      "doneElsewhere_many": "Il proprietario ha completato {{count}} passaggi di inserimento su un altro dispositivo",
+      "doneOn_one": "Completato {{count}} passaggio di immissione su {{device}}",
+      "doneOn_other": "Completati {{count}} passaggi di immissione su {{device}}",
+      "doneOn_many": "Completati {{count}} passaggi di immissione su {{device}}",
+      "doneHost_one": "Completato {{count}} passaggio di immissione sul computer host",
+      "doneHost_other": "Completati {{count}} passaggi di immissione sul computer host",
+      "doneHost_many": "Completati {{count}} passaggi di immissione sul computer host",
+      "donePhone_one": "Completato {{count}} passaggio di immissione sul telefono",
+      "donePhone_other": "Completati {{count}} passaggi di immissione sul telefono",
+      "donePhone_many": "Completati {{count}} passaggi di immissione sul telefono",
+      "doneElsewhere_one": "Completato {{count}} passaggio di immissione su un altro dispositivo",
+      "doneElsewhere_other": "Completati {{count}} passaggi di immissione su un altro dispositivo",
+      "doneElsewhere_many": "Completati {{count}} passaggi di immissione su un altro dispositivo",
       "done": "Passaggio del controllo per l'inserimento completato",
       "nothingToFill": "Nulla da digitare; il controllo è tornato all'Agent",
       "cancelled": "Passaggio di controllo per l'inserimento annullato",
@@ -534,5 +538,30 @@
     "attribution": "Di {{name}}",
     "environment": "Ambiente incluso",
     "identitySettings": "Nome e account"
+  },
+  "phoneDiagnostics": {
+    "metaPrefix": "Da “",
+    "metaSuffix": "” · Dati sensibili oscurati",
+    "recordingInfo": "Solo diagnostica di connessione e audio, senza chat. Fino a {{mb}} MB e {{days}} giorni.",
+    "recordingStatus": "Registrazione · {{size}}",
+    "reproduceHint": "Riproduci il problema, poi tocca “Problema riprodotto, carica” qui",
+    "estimateSize": "Circa {{size}} KB",
+    "recent": "Ultimi 30 min",
+    "all": "Tutto ({{days}} giorni)",
+    "reproducedUpload": "Problema riprodotto, carica",
+    "autoClose": "Interrompi automaticamente la registrazione dopo 24 ore",
+    "noUpload": "Non caricare",
+    "noThanks": "Non ora",
+    "enable": "Attiva registrazione",
+    "upload": "Carica",
+    "working": "Preparazione…",
+    "uploading": "Caricamento…",
+    "sending": "Invio all’attività…",
+    "failed": "Impossibile completare l’operazione. Riprova.",
+    "retry": "Riprova",
+    "messageRecent": "Registri diagnostici del telefono (ultimi 30 minuti)",
+    "messageAll": "Registri diagnostici del telefono (tutte le voci)",
+    "messageSinceEnabled": "Registri diagnostici del telefono (dall’inizio della registrazione)",
+    "fileName": "Registri diagnostici del telefono {{time}}.ndjson.gz"
   }
 }

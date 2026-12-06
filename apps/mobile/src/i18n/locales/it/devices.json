@@ -164,6 +164,61 @@
         "noLanProxy": "Al momento nessun computer online con Cindy nella stessa LAN può riattivare questo dispositivo.",
         "failed": "Impossibile riattivare “{{name}}”."
       }
+    },
+    "iconEditor": {
+      "title": "Modifica icona del dispositivo",
+      "edit": "Modifica icona",
+      "sectionLabel": "Icona",
+      "default": "Ripristina icona predefinita",
+      "defaultPlatformHint": "Predefinita (sistema operativo)",
+      "defaultCloudHint": "Predefinita (Cindy Cloud)",
+      "ownImage": "Immagine personalizzata",
+      "saveError": "Impossibile salvare l’icona del dispositivo. Riprova.",
+      "imageError": "Impossibile leggere l’immagine. Prova un file PNG, JPG o WebP.",
+      "cancel": "Annulla",
+      "save": "Salva",
+      "presets": {
+        "cindy": "Cindy Cloud",
+        "laptop": "Portatile",
+        "desktop": "Computer fisso",
+        "pc-case": "Workstation",
+        "server": "Server",
+        "cloud": "Cloud",
+        "smartphone": "Telefono",
+        "tablet": "Tablet",
+        "terminal": "Terminale",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "Casa",
+        "building": "Ufficio",
+        "briefcase": "Lavoro",
+        "globe": "Regione remota",
+        "sparkles": "Principale",
+        "rocket": "Build e rilascio",
+        "wrench": "Sviluppo e debug",
+        "shield": "Sicuro",
+        "bot": "Host AI",
+        "gamepad": "Dispositivo di test",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "Raspberry Pi",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "Mini PC",
+        "handheld": "Console portatile"
+      },
+      "defaultDetectedHint": "Predefinita · Rilevato: {{label}}"
     }
   },
   "common": {
@@ -566,12 +621,15 @@
       "taskInfoHeading": "Informazioni sulla sessione",
       "taskInfo": {
         "teammate": "Avatar dell’amico",
-        "project": "Icona e nome del progetto",
+        "project": "Icona del progetto",
         "harness": "Icona dell'ambiente di esecuzione",
         "time": "Ora",
         "pr": "Stato PR",
         "tokens": "Token",
-        "cost": "Costo"
+        "cost": "Costo",
+        "projectName": "Nome del progetto",
+        "automation": "Icona dell’automazione",
+        "remote": "Icona del dispositivo remoto"
       },
       "summaryNone": "Nessuno",
       "summarySeparator": ", ",
@@ -670,7 +728,9 @@
         "meta": "Dettagli a destra · mostrati nell’ordine di selezione"
       },
       "groupIm": "IM",
-      "imFolder": "IM"
+      "imFolder": "IM",
+      "manageDevices": "Gestisci dispositivi",
+      "automationGenerated": "Creata da un’automazione"
     },
     "search": {
       "placeholder": "Cerca titoli o contenuti…",

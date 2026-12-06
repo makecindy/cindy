@@ -60,7 +60,14 @@ export type MenubarColor =
   | 'claude3'
   | 'codex'
   | 'codex2'
-  | 'pi';
+  | 'pi'
+  | 'acp'
+  /** Usage chart categories (`--usage-model-1` … `--usage-model-5`). */
+  | 'model1'
+  | 'model2'
+  | 'model3'
+  | 'model4'
+  | 'model5';
 
 export type MenubarLevel = 'normal' | 'warn' | 'error';
 
@@ -78,8 +85,10 @@ export interface MenubarSourceCell {
   valueUnit: string | null;
   valueLabel: string | null;
   level: MenubarLevel;
-  /** Liquid height 0...1; null draws the dashed empty tube for pay-as-you-go. */
+  /** Liquid height 0...1 (immediately usable right now); null draws the dashed empty tube for pay-as-you-go. */
   fill: number | null;
+  /** Optional upper recovery waterline 0...1: projected usable level right after `when` (`resetsAtMs`) — covers both 5h unlocks and cycle refills. */
+  cycleFill?: number | null;
   /** Diagonal hatch: the window is used up but extra credits keep the account working. */
   reserve: boolean;
   /**
@@ -95,13 +104,20 @@ export interface MenubarSourceCell {
   resetsAtMs?: number | null;
   /** The reading is the last one from a computer that cannot be reached now; `when` says its age. */
   stale?: boolean;
-  /** A long window will reset with quota unused at the current pace; `whenLevel` colors the time. */
+  /**
+   * A long window will reset with quota unused at the current pace: that quota is free to use.
+   * `whenLevel` is then 'warn' or 'error' (kept for older readers); every renderer paints the time
+   * in the one "use freely" teal, never yellow or red (owner decision 2026-12-05).
+   */
   unusedAtReset?: boolean;
   /** Colored and still counted on: read from a reachable computer, not kept working by credits or a balance. */
   low?: boolean;
+  /** `MenubarSourceGroup.id` when the All models rows pool this account into its provider's row. */
+  groupId?: string;
   /**
-   * Average remaining percent (0–100) of expiring-unused quota(s) inside this node (`expiringLeft`),
-   * drawn as the small yellow pie beside the yellow countdown time (matching the model picker).
+   * Pool-total expiring-unused percent (0–100, `summarizePoolExpiring`) for merged/route nodes,
+   * or the account's own expiring remaining percent on individual leaf tubes; drawn as the small
+   * teal pie beside the teal countdown time (matching the model picker).
    */
   expiringPercent?: number;
   /**
@@ -118,12 +134,41 @@ export interface MenubarSourceCell {
  * states that ask for action exist; when every tube has room there is no alert.
  */
 export interface MenubarQuotaAlert {
-  /** `error` when something is used up or nothing is left, `warn` when tubes are only running low. */
+  /** `error` when everything on screen or every subscription is used up. */
   level: Exclude<MenubarLevel, 'normal'>;
-  /** Compact pill text ("2 个快见底", "余量都用完了", "订阅都用完了"). */
+  /** Compact pill text ("余量都用完了", "订阅都用完了"). */
   badge: string;
-  /** Full sentence for the tooltip and VoiceOver: which tubes, or when quota is back. */
+  /** Full sentence for the tooltip and VoiceOver: when quota is back, or that balance still works. */
   detail: string;
+}
+
+/**
+ * The one line above the All models rows (restored 2026-12-06 from the 2026-12-02 account-row
+ * design): whether anything needs the user, before any numbers. Only that tab shows it.
+ */
+export interface MenubarQuotaVerdict {
+  text: string;
+  /** `normal` reads as a quiet all-clear; `warn` and `error` get the colored dot. */
+  level: MenubarLevel;
+  /** What still works or when quota is back, when subscriptions are used up. */
+  detail: string | null;
+  /** "11 accounts", beside a verdict that does not already say how many there are. */
+  count: string | null;
+}
+
+/** A provider whose accounts share one row in the All models list once the list gets long. */
+export interface MenubarSourceGroup {
+  id: string;
+  logoSvg: string;
+  /** Brand: Claude, Codex. */
+  name: string;
+  /** The members' average level, for the one bar that stands in for a bar each past ten accounts. */
+  fill: number;
+  cycleFill?: number;
+  level: MenubarLevel;
+  /** Replaces the list of low accounts when too many are low to list each. */
+  summary: { text: string; when: string; level: MenubarLevel } | null;
+  accessibilityLabel: string;
 }
 
 export interface MenubarRing {
@@ -163,6 +208,11 @@ export interface MenubarDetailGroup {
   legend: { label: string; color: MenubarColor }[];
   sayPrimary: string;
   saySecondary: string | null;
+  /**
+   * Share of the long window left when it will reset with quota unused: the sentence is then the
+   * use-freely invitation and leads with the same pie as the pill. Older helpers ignore it.
+   */
+  expiringPercent?: number;
   facts: MenubarFact[];
 }
 
@@ -181,6 +231,11 @@ export interface MenubarDetail {
   legend: { label: string; color: MenubarColor }[];
   sayPrimary: string;
   saySecondary: string | null;
+  /**
+   * Share of the long window left when it will reset with quota unused: the sentence is then the
+   * use-freely invitation and leads with the same pie as the pill. Older helpers ignore it.
+   */
+  expiringPercent?: number;
   facts: MenubarFact[];
   /** Present when windows split into 2+ model pools; top-level fields mirror the default group. */
   groups?: MenubarDetailGroup[];
@@ -217,7 +272,51 @@ export interface MenubarModelUsage {
   tokens: number;
 }
 
+export type MenubarUsageWindow = '7' | '30' | '90';
+/** The usage chart's two tabs: which models used the tokens, and which engines ran them. */
+export type MenubarUsageLens = 'models' | 'engines';
+
+/** One stacked layer of the usage chart and its legend entry. */
+export interface MenubarUsageSlice {
+  /** Stable within a scope: `model:<id>`, `engine:<providerId>`, a built-in harness, `acp`, `auxiliary` or `other`. */
+  id: string;
+  name: string;
+  color: MenubarColor;
+}
+
+/** Tokens of one 7/30/90-day window, split into slices. */
+export interface MenubarUsageBreakdown {
+  /** Bottom to top in the chart; the legend lists them in the same order. */
+  slices: MenubarUsageSlice[];
+  /** One row per day of the window, oldest first; each row has one value per slice. */
+  tokens: number[][];
+}
+
 /** Live task/companion projection, independent of today's local usage ranking. */
+/** One of the account's devices, as the panel lists it. */
+export interface MenubarDevice {
+  id: string;
+  /** Display name; under Hide personal information, a generic one ("Computer", "Phone"). */
+  name: string;
+  /** Picks the generic symbol drawn when the device has no `icon`. */
+  kind: 'computer' | 'laptop' | 'phone' | 'tablet';
+  /**
+   * Key into `MenubarView.deviceIcons`: the icon Cindy shows for this device everywhere else (the
+   * user's own choice, the Cindy mark for official cloud hosts, the recognised model or distribution,
+   * else the system's mark). Absent when none is known; the panel draws the kind's symbol.
+   */
+  icon?: string;
+  /** Operating system family shown beside the state ("macOS", "Windows"); empty when unknown. */
+  system: string;
+  online: boolean;
+  busy: boolean;
+  isSelf: boolean;
+  /** Connected to this computer and controlling it now (the same set as the menu bar dot). */
+  controlling: boolean;
+  /** When the directory last saw it; the panel phrases it relative to now for offline devices. */
+  lastSeenAtMs: number | null;
+}
+
 export interface MenubarActivity {
   sessionId: string;
   title: string;
@@ -245,8 +344,13 @@ export interface MenubarUsageScopeData {
     paid: number;
     tokens: [number, number, number, ...number[]];
   }[];
-  /** Model totals for the last 7, 30 and 90 days. */
+  /**
+   * Model totals for the last 7, 30 and 90 days, by engine. The usage page stopped listing them on
+   * 2026-12-05 (the chart's Models tab shows models); kept so the helper's decoder stays compatible.
+   */
   models: { '7': MenubarModelUsage[]; '30': MenubarModelUsage[]; '90': MenubarModelUsage[] };
+  /** Chart split per tab and window. Absent from older main processes: renderers fall back to `daily` by harness. */
+  breakdowns?: Record<MenubarUsageLens, Record<MenubarUsageWindow, MenubarUsageBreakdown>>;
   /** The value note under the usage page: one line saying what the total is, never a list. */
   note: string;
   /**
@@ -304,8 +408,9 @@ export interface MenubarManageRow {
  * routes drawn as a tree the panel walks one layer at a time. Main decides every number and
  * sentence; the helper only keeps which scope and path the user is looking at.
  */
-export type MenubarRoutingScopeId = 'merged' | 'routes' | 'accounts';
-export const MENUBAR_ROUTING_SCOPES: readonly MenubarRoutingScopeId[] = ['merged', 'routes', 'accounts'];
+export type MenubarRoutingScopeId = 'merged' | 'routes' | 'accounts' | 'all';
+/** `all` is the All models tab: `MenubarView.sources` as account rows, not a scope of the tree. */
+export const MENUBAR_ROUTING_SCOPES: readonly MenubarRoutingScopeId[] = ['merged', 'routes', 'accounts', 'all'];
 
 export interface MenubarExpiringItem {
   /** Stable deduplicated key (account source id). */
@@ -338,7 +443,7 @@ export interface MenubarRouteNode {
   headlineAlert: boolean;
   /** Average remaining percent (0–100) of expiring-unused quota(s) for the headline pie mark. */
   headlineExpiringPercent?: number;
-  /** Compact inline pill label ("1 份快过期", "1 expiring") for the top bar; absent when nothing is expiring. */
+  /** Compact inline pill label ("1 份尽情用", "1 to use freely") for the top bar; absent when nothing is expiring. */
   headlineExpiringBadge?: string;
   /** Deduplicated expiring accounts inside this node, sorted soonest-expiring first. */
   expiringItems?: MenubarExpiringItem[];
@@ -348,6 +453,7 @@ export interface MenubarRouteNode {
   childIds: string[];
   /** Leaf: the account detail to open (a key of `MenubarView.details`). */
   detailId?: string;
+  detailGroupId?: string;
 }
 
 export interface MenubarRoutingScope {
@@ -358,7 +464,7 @@ export interface MenubarRoutingScope {
   headlineAlert: boolean;
   /** Average remaining percent (0–100) of expiring-unused quota(s) for the headline pie mark. */
   headlineExpiringPercent?: number;
-  /** Compact inline pill label ("1 份快过期", "1 expiring") for the top bar; absent when nothing is expiring. */
+  /** Compact inline pill label ("1 份尽情用", "1 to use freely") for the top bar; absent when nothing is expiring. */
   headlineExpiringBadge?: string;
   /** Deduplicated expiring accounts inside this scope, sorted soonest-expiring first. */
   expiringItems?: MenubarExpiringItem[];
@@ -369,11 +475,17 @@ export interface MenubarRoutingScope {
 }
 
 export interface MenubarRouting {
-  /** Scope a freshly opened panel shows: merged providers whenever there are any. */
+  /** Scope a freshly opened panel shows: the first scope, or the tab the user last picked. */
   defaultScope: MenubarRoutingScopeId;
-  /** One or two scopes; the switch appears only with two. */
+  /** One or two scopes; the switch appears only with two (or with `allModels`). */
   scopes: MenubarRoutingScope[];
   nodes: Record<string, MenubarRouteNode>;
+  /**
+   * The All models tab after the scopes (owner request, 2026-12-06): every account on its own row,
+   * as `sources` with `quotaVerdict` and `sourceGroups`. Present only when the Providers scope does
+   * not already show each account as its own tube with the same reading; otherwise one view is enough.
+   */
+  allModels?: { label: string };
 }
 
 export interface MenubarStrings {
@@ -396,8 +508,17 @@ export interface MenubarView {
   activities?: MenubarActivity[];
   /** Same active-controller predicate as the in-app connection indicator. */
   remotelyControlled?: boolean;
-  /** Live display names from the same controller set as the in-app indicator. */
-  remoteControllerNames?: string[];
+  /**
+   * The account's devices for the header chip and the devices page: this computer first, then the ones
+   * controlling it, the other online ones and the offline ones. Absent or empty hides the chip.
+   */
+  devices?: MenubarDevice[];
+  /**
+   * The devices' icons by `MenubarDevice.icon`, each sent once however many devices share it: a
+   * monochrome SVG document drawn as a template, `cindy:mark` for the built-in Cindy mark, or the
+   * user's 48×48 PNG as a data URL, drawn as is.
+   */
+  deviceIcons?: Record<string, string>;
   updatedAtMs: number | null;
   headlinePrimary: string;
   headlineSecondary: string | null;
@@ -405,11 +526,11 @@ export interface MenubarView {
   headlineAlert: boolean;
   /** Section heading for the compact flat header ("Providers" / "供应商"), matching the routing view. */
   providersLabel?: string;
-  /** Short breadcrumb title for the expiring focus layer ("Expiring" / "快过期"). */
+  /** Short breadcrumb title for the expiring focus layer ("Use freely" / "尽情用"). */
   expiringLabel?: string;
   /** Average remaining percent (0–100) of expiring-unused flat quotas for the inline expiring pill. */
   headlineExpiringPercent?: number;
-  /** Compact inline pill label ("1 份快过期", "1 expiring") for flat view; absent when nothing is expiring. */
+  /** Compact inline pill label ("1 份尽情用", "1 to use freely") for flat view; absent when nothing is expiring. */
   headlineExpiringBadge?: string;
   /** Full localized expiring-quota sentence for tooltip and accessibility on the flat expiring pill. */
   headlineExpiringDetail?: string;
@@ -418,6 +539,10 @@ export interface MenubarView {
   /** Alert for the flat row of `sources` (macOS panel); the Windows tray and the status item keep reading the headline. */
   quotaAlert?: MenubarQuotaAlert;
   sources: MenubarSourceCell[];
+  /** The All models tab's verdict line over `sources`; sent with `routing.allModels`. */
+  quotaVerdict?: MenubarQuotaVerdict;
+  /** Providers pooled into one row on the All models tab; a cell joins through `groupId`. */
+  sourceGroups?: MenubarSourceGroup[];
   /**
    * Present when the user has a merged provider or a custom route. `sources` and the headline
    * above stay the flat account view, which older helpers and the widgets keep reading.
@@ -448,8 +573,7 @@ export type MenubarHelperMessage =
   | { type: 'open-session'; sessionId: string }
   | { type: 'detail-action'; sourceId: string }
   | { type: 'open-provider-settings' }
-  | { type: 'open-routing-settings' }
-  | { type: 'open-remote-control-settings' }
+  | { type: 'open-device-management' }
   | { type: 'settings'; patch: MenubarSettingsPatch };
 
 /** Settings → Window behavior toggle; only the local app renderer may call these. */

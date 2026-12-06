@@ -940,6 +940,29 @@ describe('update_plan tool_use persistence', () => {
     expect(broadcastMessageRow).toHaveBeenCalledWith(SESSION, updated, ownerScopeState.scope);
   });
 
+  // #15870: metadata-only updates must replace the original row and reach the same
+  // shared descriptor used by a reloaded work fold. Previous coverage only patched input.
+  it('republishes late ACP locations on the original file step', async () => {
+    const { parseMessageToolUse } = await import('@cindy/maker-shared/message-normalize');
+    const { describeToolUse } = await import('@cindy/maker-shared/tool-use-descriptor');
+    const start = { toolUseId: 'read', toolName: 'File ../../fixtures/example.js', input: {}, acpKind: 'read' };
+    const id = onToolUseEvent(SESSION, start, null, 'turn', undefined, undefined, true);
+    const content = { ...start, acpLocations: [{ path: '../../fixtures/example.js', line: 2 }] };
+    const updated = { clientId: id, role: 'tool_use', content } as Message;
+    vi.mocked(updateMessageContent).mockResolvedValueOnce(updated);
+    expect(onToolUseEvent(SESSION, { ...content, acpInputPatch: true }, null,
+      'turn', undefined, undefined, true)).toBe(id);
+    await drainPersistQueue();
+    expect(createMessage).toHaveBeenCalledTimes(1);
+    expect(createMessage).toHaveBeenCalledWith(SESSION, expect.objectContaining({ clientId: id, content: start }), expect.anything());
+    expect(updateMessageContent).toHaveBeenCalledWith(SESSION, id, content);
+    expect(broadcastMessageRow).toHaveBeenCalledWith(SESSION, updated, ownerScopeState.scope);
+    const tool = parseMessageToolUse({ role: 'tool_use', content: vi.mocked(updateMessageContent).mock.calls[0][2] });
+    expect(describeToolUse(tool.toolName, tool.input, tool)).toMatchObject({
+      kind: 'file', action: 'read', fileName: 'example.js', toolName: start.toolName,
+    });
+  });
+
   it('updates the existing web_search row when completed carries authoritative input', async () => {
     const firstPersistId = onToolUseEvent(
       SESSION,

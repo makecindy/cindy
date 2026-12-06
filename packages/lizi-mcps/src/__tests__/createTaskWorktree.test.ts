@@ -58,6 +58,31 @@ describe('create_task_worktree MCP', () => {
       const stale = await call({});
       expect(stale).toMatchObject({ ok: true, base_fetched: false });
       expect(stale.warning).toContain('stale-remote-ref');
+      expect(stale).not.toHaveProperty('temporary_location');
+
+      // A repository the system purges (a clone in a /tmp scratchpad) lost its worktree files and
+      // left a recycle pause behind; the agent must hear it, alongside any stale-base warning.
+      createTaskWorktree.mockResolvedValueOnce({
+        ok: true,
+        worktreePath: '/tmp/scratchpad/engine/.cindy-worktrees/brave-ada',
+        branch: 'cindy/brave-ada',
+        baseRepo: '/tmp/scratchpad/engine',
+        sourceBranch: 'refs/remotes/origin/main',
+        created: true,
+        staleBaseReason: 'stale-remote-ref',
+        temporaryLocation: true,
+        multiboxWarnings: ['Unity Client/Library/ left behind: source 2022.3 vs target 2020.3'],
+      } as never);
+      const temporary = await call({});
+      expect(temporary).toMatchObject({
+        ok: true,
+        base_fetched: false,
+        temporary_location: true,
+        multibox_warnings: ['Unity Client/Library/ left behind: source 2022.3 vs target 2020.3'],
+      });
+      expect(temporary.warning).toContain('stale-remote-ref');
+      expect(temporary.warning).toContain('system temporary folder');
+      expect(temporary.warning).toContain('Multibox: Unity Client/Library/ left behind');
 
       // #9513:base_ref is optional; when given it reaches the host as the explicit base branch.
       expect(await call({ repo_dir: '/repo', base_ref: 'release/2.x' })).toMatchObject({ ok: true });

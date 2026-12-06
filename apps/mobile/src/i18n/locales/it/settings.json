@@ -643,6 +643,12 @@
     "configureRealtimeFallback": "Configura la voce in tempo reale di riserva",
     "restoreDefaults": "Ripristina le Impostazioni vocali predefinite",
     "sharedSectionTitle": "Riconoscimento condiviso",
-    "sharedSectionHint": "Il dizionario vocale personale e il filtro dell'impronta vocale si applicano sia alla conversazione vocale sia all'input vocale."
+    "sharedSectionHint": "Il dizionario vocale personale e il filtro dell'impronta vocale si applicano sia alla conversazione vocale sia all'input vocale.",
+    "realtimeTierStandard": "Predefinito (Standard)",
+    "realtimeTierPro": "Alta qualità (Pro)",
+    "realtimeTierCustom": "Personalizzato",
+    "realtimeTierCustomHint": "Scegli un modello vocale in tempo reale compatibile tra Cindy AI e BYOK",
+    "realtimeTierOptionWithPrice": "{{model}} · Circa {{price}} / min",
+    "realtimeCustomModelTitle": "Modello vocale in tempo reale personalizzato"
   }
 }

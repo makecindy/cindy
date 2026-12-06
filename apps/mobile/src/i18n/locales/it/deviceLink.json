@@ -106,7 +106,8 @@
     "transient": "La rete o il computer remoto è temporaneamente non disponibile. Sincronizza di nuovo più tardi.",
     "callFailed": "La chiamata remota non è stata completata. Riprova tra poco.",
     "unclassified": "Questa azione non è stata completata. Riprova tra poco.",
-    "notFound": "Questo elemento non esiste più. Torna all'elenco e aggiornalo prima di riprovare."
+    "notFound": "Questo elemento non esiste più. Torna all'elenco e aggiornalo prima di riprovare.",
+    "taskBusyArchiveBlocked": "Questa attività è ancora in esecuzione o ha lavori in background. Interrompila prima di archiviarla."
   },
   "piKernel": {
     "title": "Gestione delle versioni di Pi",

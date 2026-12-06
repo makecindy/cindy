@@ -2615,6 +2615,53 @@ describe('CodexAgent permissions', () => {
     await handle.close();
   });
 
+  it('keeps a group read-only scope when starting a turn with linked projects', async () => {
+    const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-group-workspace-'));
+    const reference = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-group-reference-'));
+    tempRoots.push(workspace, reference);
+    const referenceRoot = await fs.realpath(reference);
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(
+      agent,
+      (method) => {
+        if (method === Method.ConfigRead) return { config: {} };
+        if (method === Method.McpServerStatusList) return { data: [], nextCursor: null };
+        if (method === Method.SkillsList) return { data: [] };
+        if (method === Method.TurnStart) return { turn: { id: 'turn-group-readonly' } };
+        return undefined;
+      },
+      { userAgent: 'mock-codex/0.156.0' },
+    );
+    const handle = await agent.startSession({
+      sessionId: 'group-readonly', model: 'gpt-5.5', workingDir: workspace,
+      extraDirs: [reference], readOnlyTools: true, permissionMode: 'bypassPermissions',
+    });
+    try {
+      const thread = host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1];
+      expect(thread).toMatchObject({
+        permissions: 'cindy-review-readonly',
+        approvalPolicy: 'never',
+        runtimeWorkspaceRoots: [workspace],
+        config: {
+          'permissions.cindy-review-readonly': {
+            filesystem: {
+              ':root': 'deny',
+              ':workspace_roots': { '.': 'read' },
+              [referenceRoot]: { '.': 'read' },
+            },
+            network: { enabled: false },
+          },
+        },
+      });
+      await handle.send({ type: 'user', content: 'Summarize the linked project.' });
+      const turn = host.request.mock.calls.find(([method]) => method === Method.TurnStart)?.[1];
+      expect(turn).toMatchObject({ approvalPolicy: 'never', runtimeWorkspaceRoots: [workspace] });
+      expect(turn).not.toHaveProperty('sandboxPolicy');
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('fails closed when Review sees an unknown runtime-only MCP server', async () => {
     const reviewDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-review-runtime-mcp-'));
     tempRoots.push(reviewDir);
@@ -9311,6 +9358,75 @@ describe('CodexAgent MCP thread context hooks', () => {
       await handle.close();
     },
   );
+
+  // 依据：远程 / 独立账号任务的技能目录只在该任务自己的 app-server 上；用全局工具主机解析
+  // 斜杠会找不到技能（原样发文本）或多起一个本机 app-server。
+  // 最小失败输入：远程或 account-b 任务发送 `/release ...`，旧实现第二个 transport 出现且输入为纯文本。tier: unit。
+  it.each(['remote', 'account'] as const)('resolves slash Skills on the active %s host without starting a utility server', async (kind) => {
+    const cwd = '/isolated/project';
+    const skillPath = '/isolated/skills/release/SKILL.md';
+    const agent = new CodexAgent(createDeps({}, {
+      isCodexAccountProvider: id => id === 'account-b',
+      getRemoteCodexTransport: () => {
+        const transport = new MockCodexTransport();
+        createdTransports.push(transport);
+        return transport;
+      },
+    }));
+    try {
+      const handle = await agent.startSession({ sessionId: `slash-${kind}`, model: 'gpt-5.4', workingDir: cwd,
+        ...(kind === 'remote' ? { remoteHostId: 'remote-skills' } : { providerId: 'account-b' }) });
+      expect(createdTransports).toHaveLength(1);
+      const transport = createdTransports[0]!;
+      transport.setMockResponse(Method.SkillsList, { result: { data: [{ cwd, skills: [{
+        name: 'release', description: 'Release this project', path: skillPath, scope: 'user', enabled: true,
+      }], errors: [] }] } });
+      transport.setMockResponse(Method.TurnStart, { result: { turn: { id: 'slash-turn' } } });
+      await handle.send({ type: 'user', content: '/release Prepare release notes' });
+      const turn = transport.lines.map(line => JSON.parse(line)).find(item => item.method === Method.TurnStart);
+      expect(turn.params.input).toEqual([
+        { type: 'skill', name: 'release', path: skillPath },
+        { type: 'text', text: 'Prepare release notes' },
+      ]);
+      expect(createdTransports).toHaveLength(1);
+      await handle.close();
+    } finally { await agent.dispose(); }
+  });
+
+  it('resolves local provider OAuth slash Skills without listing on the live task host', async () => {
+    const cwd = '/repo-xai';
+    const skillPath = '/skills/release/SKILL.md';
+    const agent = new CodexAgent(createDeps({}, {
+      prepareCodexExtraSpawnConfig: async (_providers, context) => ({
+        extraArgs: [],
+        extraEnv: {},
+        codexProxyActive: context.credentialMode === 'provider-oauth',
+      }),
+    }));
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'slash-local-provider-oauth', providerId: 'xai', model: 'xai/grok-4.3', workingDir: cwd,
+      });
+      expect(createdTransports).toHaveLength(1);
+      const taskTransport = createdTransports[0]!;
+      MockCodexTransport.onCreate = (transport) => {
+        transport.setMockResponse(Method.SkillsList, { result: { data: [{ cwd, skills: [{
+          name: 'release', description: 'Release this project', path: skillPath, scope: 'user', enabled: true,
+        }], errors: [] }] } });
+      };
+
+      await handle.send({ type: 'user', content: '/release Prepare release notes' });
+
+      const taskRequests = taskTransport.lines.map(line => JSON.parse(line));
+      expect(taskRequests.some(request => request.method === Method.SkillsList)).toBe(false);
+      expect(taskRequests.find(request => request.method === Method.TurnStart)?.params.input).toEqual([
+        { type: 'skill', name: 'release', path: skillPath },
+        { type: 'text', text: 'Prepare release notes' },
+      ]);
+      expect(createdTransports).toHaveLength(2);
+      await handle.close();
+    } finally { await agent.dispose(); }
+  });
 
   it('lists remote skills through the target remote app-server host', async () => {
     const remoteWorkingDir = '/srv/project';
@@ -32270,6 +32386,10 @@ describe('CodexAgent turn lifecycle', () => {
     });
     expect(handle.isTurnRunning?.()).toBe(true);
 
+    expect(await nextEvent(iterator)).toMatchObject({
+      type: 'error', data: { isTerminal: false, willRetry: true, message: 'temporary upstream error' },
+    });
+
     handlers.turnCompleted?.({
       threadId: 'start-thread-id',
       turn: {
@@ -38009,7 +38129,8 @@ describe('CodexAgent compaction storm escalation', () => {
     expect(reason).toBe('codex_compaction_not_converging');
     expect(message).not.toContain('switched model');
     // 落到不猜原因的兜底文案。
-    expect(message).toContain('system prompt and tool definitions');
+    expect(message).toContain('The cause has not been determined');
+    expect(message).not.toMatch(/system prompt|tool definitions|[Ss]tart a new task/);
   });
 
   // A→B→C: from 保持最初的 A(codex 一直按它算窗口), to 是最新的 C。

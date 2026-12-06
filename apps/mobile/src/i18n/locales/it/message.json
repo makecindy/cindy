@@ -120,8 +120,12 @@
       "modeSpeech": "Sintesi vocale",
       "modeSpeechShort": "Usa il modello di chat dell’attività con TTS",
       "restoreFollowGlobal": "Ripristina le preferenze globali",
-      "companionOverrideFootnote": "Per questo amico vengono salvate solo le personalizzazioni della modalità e della voce. I modelli, la velocità e la riproduzione delle frasi si gestiscono nelle Impostazioni vocali globali."
-    }
+      "companionOverrideFootnote": "Per questo amico vengono salvate solo le personalizzazioni della modalità e della voce. I modelli, la velocità e la riproduzione delle frasi si gestiscono nelle Impostazioni vocali globali.",
+      "estimatedPerMinute": "Circa {{price}} / min, a consumo"
+    },
+    "readAloud": "Leggi ad alta voce",
+    "stopReadAloud": "Interrompi lettura",
+    "readAloudFailed": "Impossibile leggere ad alta voce questa risposta"
   },
   "piSubagentControl": {
     "open": "Controlla Subagent",
@@ -329,7 +333,10 @@
     "selectText": "Seleziona testo",
     "you": "Tu",
     "recentActivity": "Attività recente",
-    "editQueuedBatchFollower": "Questo messaggio è stato inviato nello stesso turno dei messaggi precedenti. Riavvolgi quel turno prima di inviare di nuovo."
+    "editQueuedBatchFollower": "Questo messaggio è stato inviato nello stesso turno dei messaggi precedenti. Riavvolgi quel turno prima di inviare di nuovo.",
+    "groupRequestSent": "Dal gruppo “{{group}}” · {{name}}",
+    "groupThreadSent": "Inviato da “{{name}}” in una discussione di “{{group}}”",
+    "groupViewChat": "Vedi chat di gruppo"
   },
   "actions": {
     "attachmentsPrefix": "Allegati: {{names}}",

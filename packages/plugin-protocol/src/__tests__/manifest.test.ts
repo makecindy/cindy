@@ -218,16 +218,16 @@ describe('Ghost manifest contract', () => {
       expect(GHOST_HARNESS_GUEST_WORKSPACE_ARG).toBe('--cindy-guest-workspace');
       const parsed = parseGhostHarnessAvailability({
         harnesses: [
-          { id: 'both', available: true, remoteWorkspace: true, guestWorkspace: true },
-          { id: 'remote-only', available: true, remoteWorkspace: true, guestWorkspace: 'yes' },
-          { id: 'guest-without-remote', available: true, guestWorkspace: true },
-          { id: 'offline', available: false, remoteWorkspace: true, guestWorkspace: true },
+          { id: 'both', available: true, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true },
+          { id: 'remote-only', available: true, remoteWorkspace: true, guestWorkspace: 'yes', hostToolsOnly: 'yes' },
+          { id: 'guest-without-remote', available: true, guestWorkspace: true, hostToolsOnly: true },
+          { id: 'offline', available: false, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true },
         ],
       }, ['both', 'remote-only', 'guest-without-remote', 'offline']);
       expect(parsed).toEqual({
         ok: true,
         harnesses: [
-          { id: 'both', available: true, remoteWorkspace: true, guestWorkspace: true },
+          { id: 'both', available: true, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true },
           { id: 'remote-only', available: true, remoteWorkspace: true },
           { id: 'guest-without-remote', available: true },
           { id: 'offline', available: false },

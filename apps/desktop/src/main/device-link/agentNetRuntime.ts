@@ -37,6 +37,7 @@ import {
 /** Relay connection lifecycle, keepalive and per-peer route changes (local log only). */
 const agentNetLog = createLogger('agent-net');
 let current: AgentNetWorkerSocket | null = null;
+let currentSocketScope: string | null = null;
 /**
  * 上一条主连接（关掉以后、新的连上之前）。只用来回答「这台设备是不是本账号的 Agent-Net 设备」：重连期间 current 为空，
  * 原来一律答「不是旧版设备」，只走 Device Link 的设备（没开 Agent-Net 的手机、旧版电脑）在中转连接好好的时候也连不上。
@@ -451,7 +452,7 @@ export function ensureOwnerAgentNetBootstrap(relayId: string, name: string): Boo
   return { networkId, name, rootPublicKey, ownerCertificate: certificate };
 }
 /**
- * 别人分享的中转(self-hosted-relay-plan.md §5.5):本账号在上面建自己的网络。根密钥与主人证书只在本机安全存储,
+ * 别人分享的中转(self-hosted-relay-plan.md §5.5):本账号在上面建自己的网络。根密钥与用户证书只在本机安全存储,
  * 中转只拿到公开的 bootstrap;配对证明用分享链接里的秘密,分享者电脑据此确认申请没被中转换掉。
  */
 export function createAgentNetTenantRequest(networkUuid: string, seed: string, input: { name: string; accountName: string; inviteCode: string; pairingSecret: string }): TenantJoinRequest {
@@ -487,8 +488,8 @@ export function isAgentNetActive(): boolean {
  * 「重新加入」 on this device lifts the revocation (`rejoinOfficialAgentNet`) and forgets the refusal.
  */
 let refusedSelection: string | null = null;
-const refusalScope = () => JSON.stringify([activeOwnerScopeKey(), agentNetSelectionKey()]);
-export function agentNetIdentityRefused(): boolean { return refusedSelection !== null && refusedSelection === refusalScope(); }
+const agentNetRouteScope = () => JSON.stringify([activeOwnerScopeKey(), agentNetSelectionKey()]);
+export function agentNetIdentityRefused(): boolean { return refusedSelection !== null && refusedSelection === agentNetRouteScope(); }
 /** The Agent-Net service refused this identity (relay 401/403, or a re-enrollment that needs approval). */
 export function isAgentNetIdentityRefusal(error: unknown): boolean {
   const message = error instanceof Error ? error.message : '';
@@ -498,7 +499,7 @@ export function isAgentNetIdentityRefusal(error: unknown): boolean {
 export function noteAgentNetIdentityRefused(reason: string): boolean {
   if (agentNetRequiresEncryption()) return false;
   if (!agentNetIdentityRefused()) agentNetLog.warn(`agent-net refused this device (${reason}); running on Device Link until the account or selection changes`);
-  refusedSelection = refusalScope();
+  refusedSelection = agentNetRouteScope();
   return true;
 }
 /**
@@ -581,11 +582,11 @@ export async function createAgentNetOrLegacySocket<T>(
   onTransport?: (encrypted: boolean) => void,
   identityConflict?: AgentNetIdentityConflictObserver,
 ): Promise<AgentNetAppSocket | T> {
-  const scope = refusalScope();
+  const scope = agentNetRouteScope();
   let encrypted: AgentNetAppSocket | null;
   try { encrypted = await createAgentNetAppSocket(identityConflict); }
   catch (error) {
-    if (scope !== refusalScope() || isAppSessionBoundaryPending()) throw error;
+    if (scope !== agentNetRouteScope() || isAppSessionBoundaryPending()) throw error;
     if (!activeSelfHostedRelay() && agentNetRequiresEncryption()
       && (error as { code?: unknown } | null)?.code === 'DEVICE_REVOKED') {
       throw new DeviceLinkRegistrationRemovedError();
@@ -643,6 +644,11 @@ export function agentNetClientForMediaSlot(slot: string, networkId: string): Age
     }
   }
   return api?.certificate.networkId === networkId ? api : null;
+}
+/** Only advertise a node once this account and relay selection have opened it.
+ * A running node can still serve direct connections while its relay reconnects. */
+export function agentNetTransportCapabilities(): readonly string[] {
+  return current && isAgentNetActive() && currentSocketScope === agentNetRouteScope() ? ['agent-net-node-v2'] : [];
 }
 /** A V1 relay cannot forge whether a certified V2 device opted out of encryption. */
 export function agentNetTransportAttestation(peer: string, requestId: string): unknown {
@@ -966,7 +972,10 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
   } catch (error) { socket.close(); throw error; }
   peerConnectedAt.set(socket, connectedAt);
   notifyCoverage.set(socket, notifyCovered);
-  const previous = current; current = socket; previous?.close();
+  const previous = current;
+  current = socket;
+  currentSocketScope = agentNetRouteScope();
+  previous?.close();
   if (allowPeerStun && peerStunLookup?.pending) {
     void peerStunLookup.pending.then((peerStun) => {
       if (current !== socket) return;

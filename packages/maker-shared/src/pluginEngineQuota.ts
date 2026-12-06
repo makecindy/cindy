@@ -329,7 +329,12 @@ export function selectPluginWindowsForModel(
   rawWindows: readonly PluginQuotaWindow[] | null | undefined,
   model: PluginQuotaModelRef | null | undefined,
   nowMs: number,
-  options?: { strictModelMatch?: boolean; includeExpired?: boolean },
+  options?: {
+    strictModelMatch?: boolean;
+    includeExpired?: boolean;
+    /** A known multi-pool engine may report just one named pool after other readings expire. */
+    knownMultiPool?: boolean;
+  },
 ): SelectedPluginQuotaWindows {
   const all = validWindows(rawWindows);
   if (all.length === 0) {
@@ -385,7 +390,7 @@ export function selectPluginWindowsForModel(
   }
 
   const groupNames = [...byGroup.keys()];
-  if (groupNames.length <= 1) {
+  if (groupNames.length === 0 || (groupNames.length === 1 && !options?.knownMultiPool)) {
     return {
       windows: sortByDurationAscending(filterExpired(all)),
       matchedModel: false,

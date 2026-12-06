@@ -100,7 +100,8 @@ export function prStatusVisuallyChanged(prev: PrStatusResult, next: PrStatusResu
     prev.status !== next.status ||
     (prev.mergeState ?? null) !== (next.mergeState ?? null) ||
     (prev.reviewDecision ?? null) !== (next.reviewDecision ?? null) ||
-    (prev.unresolvedCount ?? null) !== (next.unresolvedCount ?? null)
+    (prev.unresolvedCount ?? null) !== (next.unresolvedCount ?? null) ||
+    (prev.commentCount ?? null) !== (next.commentCount ?? null)
   ) {
     return true;
   }
@@ -136,6 +137,8 @@ export interface PrRemoteState {
   branch: string;
   /** 未解决 review thread 数;fetch 端拿不到(GraphQL 失败)时为 null。 */
   unresolved_count?: number | null;
+  /** Every comment on the request, replies included; null when it cannot be counted in full. */
+  comment_count?: number | null;
   checks?: PrChecksSummary | null;
   merge_state?: string | null;
   conflicts?: boolean | null;
@@ -529,6 +532,7 @@ export class PrStatusService {
       htmlUrl: remote.html_url,
       branch: remote.branch,
       unresolvedCount: remote.unresolved_count ?? null,
+      commentCount: remote.comment_count ?? null,
       checks: remote.checks ?? null,
       mergeState: remote.merge_state ?? null,
       conflicts:

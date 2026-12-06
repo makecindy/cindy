@@ -9,6 +9,19 @@ type LocalProfileRow = Pick<SessionMeta, 'model' | 'providerId' | 'effort' | 'pe
   agentDeviceId?: string | null;
 };
 
+export function projectAcpRuntimeProfiles(
+  row: Omit<LocalProfileRow, 'permissionMode' | 'effort'> & { effort?: unknown },
+  live?: Pick<Session, 'agentKind' | 'model'> | null,
+) {
+  const baseline = {
+    agentKind: 'acp' as const, model: row.model,
+    providerId: isPluginEngineProviderIdShape(row.providerId) ? row.providerId : null,
+    agentDeviceId: row.agentDeviceId?.trim() || null,
+    effort: isPluginEngineEffort(row.effort) ? row.effort : null, fastMode: false,
+  };
+  return { baseline, effective: live?.agentKind === 'acp' ? { ...baseline, model: live.model } : baseline };
+}
+
 /** Reads local or remote-provider ACP task runtimes alongside catalog-backed built-in profiles. */
 export function createLocalSessionRuntimeReader(deps: {
   readAcpTask(id: string): Promise<LocalProfileRow | null>;
@@ -38,16 +51,12 @@ export function createLocalSessionRuntimeReader(deps: {
     if (!current()) return missing;
     const live = deps.live(id);
     const turn = live?.getTurnControlSnapshot();
-    const baseline = {
-      agentKind: 'acp' as const, model: row.model,
-      providerId: isPluginEngineProviderIdShape(row.providerId) ? row.providerId : null,
-      agentDeviceId, effort: isPluginEngineEffort(row.effort) ? row.effort : null, fastMode: false,
-    };
+    const { baseline, effective } = projectAcpRuntimeProfiles(row, live);
     return { ok: true, runtime: {
       ...activity, ...control, permissionMode: row.permissionMode,
       turnGeneration: turn?.turnGeneration ?? null, gracefulStopState: turn?.gracefulStopState ?? 'none',
       baselineProfile: baseline,
-      effectiveProfile: live?.agentKind === 'acp' ? { ...baseline, model: live.model } : baseline,
+      effectiveProfile: effective,
     } };
   };
 }

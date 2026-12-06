@@ -50,6 +50,7 @@ import { builtinAgentKindOrNull } from './engineKind.js';
 import { readCodexThreadStorageReadOnly, prepareCodexResumeSession, resolveCodexThreadStorage, recordCodexThreadLocation } from './codex-thread-storage.js';
 import { createSessionArchiveSync, prepareArchiveSessions } from './session-archive-sync.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { readSessionSenderMessageAnchor } from '../maker-ipc/senderMessageAnchor.js';
 import { setSessionArchiveSyncRequester } from '../localDb/sessionArchiveSync.js';
 import { getActiveAppSession, activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { remoteCodexProvider } from './ssh-codex-models.js';
@@ -141,6 +142,9 @@ import {
   migrateLegacyBotProfileFolder,
   readBotProfileFolder,
 } from '../maker-ipc/botProfileFolder.js';
+import { readBotCoreMemorySummary, readBotWorkspaceRules } from '../maker-ipc/botProjectMemory.js';
+import { readGroupBotSettingsEntry } from '../maker-ipc/groupBotSettingsStore.js';
+import { readBotProjectMode } from '../../shared/botProjectMode.js';
 import { readBotLinkedProjects } from '../maker-ipc/botLinkedProjectStore.js';
 import {
   listBotTeammates,
@@ -1429,12 +1433,20 @@ export function getMaker(): Maker {
       activeTeamId: async id => (await getActiveTeamByLead(id))?.id ?? null,
       remoteInvoke,
       // Remote runtime settles only the reported inputs; queued assignments keep running.
-      invokeTool: (ctx, tool, args, reportClientId, onReportRejected) => orcaWorkerBridgeProvider.invokeTool(ctx, tool, args, {
-        manageWorkerStatus: false, ...(reportClientId ? { reportClientId } : {}), onReportRejected,
-      }),
+      invokeTool: (ctx, tool, args, reportClientId, onReportRejected, senderMessageClientId) =>
+        orcaWorkerBridgeProvider.invokeTool(ctx, tool, args, {
+          manageWorkerStatus: false,
+          ...(reportClientId ? { reportClientId } : {}),
+          ...(senderMessageClientId ? { senderMessageClientId } : {}),
+          onReportRejected,
+        }),
       deliverReport: (sessionId, ids, send) => deliverRemoteWorkerReport(sessionId, ids, send, result => !result.isError),
       getActiveInputClientIds: getSessionActiveInputClientIds,
       getAcceptedInputProvenance: sessionId => getSessionInputProvenance(sessionId).input,
+      resolveReportSenderMessageClientId: (sessionId, candidateClientIds) =>
+        readSessionSenderMessageAnchor(getCurrentDbClientSnapshot()?.client.drizzle, sessionId, {
+          candidateClientIds, capturedTurnOnly: true,
+        }),
       captureReportSettlement: captureRemoteWorkerReportSettlement,
     });
     // Cindy Make 个人版任务专属工具:只有 sessions.source='cindy-make' 的任务在
@@ -2614,12 +2626,22 @@ export function getMaker(): Maker {
         const legacyUserDataDir = app.getPath('userData');
         await migrateLegacyBotProfileFolder(ownerRoot, legacyUserDataDir, botId);
         const folder = await readBotProfileFolder(ownerRoot, botId);
+        const projectMode = readBotProjectMode(folder.config);
+        const [contentWritableDirs, workspaceRules, coreMemorySummary] = await Promise.all([
+          ensureBotContentDirs(ownerRoot, botId, legacyUserDataDir),
+          readBotWorkspaceRules(ownerRoot, botId),
+          readBotCoreMemorySummary(ownerRoot, botId, projectMode),
+        ]);
         return {
           homeDir: botProfileDir(ownerRoot, botId),
-          contentWritableDirs: await ensureBotContentDirs(ownerRoot, botId, legacyUserDataDir),
+          contentWritableDirs,
           systemPromptOverride: folder.systemPromptOverride,
+          workspaceRules,
+          coreMemorySummary,
         };
       },
+      readGroupBotSettings: ({ groupId, botId }) =>
+        readGroupBotSettingsEntry(groupId, botId, ownerScopedUserDataPath()).settings,
       // 项目模式:本机的关联项目作为只读附加目录;另一台电脑上的只是引用,不在这里挂载。
       listLinkedProjectDirs: async ({ botId }) => {
         const linked = await readBotLinkedProjects(ownerScopedUserDataPath(), botId);
@@ -2794,15 +2816,24 @@ export function getMaker(): Maker {
           }
           const localAcpDiscovery = isLocalAcpOrcaDiscoveryStartup(opts) &&
             (!opts.resumeSessionId || acpOrcaDiscoveryHandoff.hasPending(sessionId));
-          if (builtinDiscovery || localAcpDiscovery) {
+          const startupToolsEligible =
+            ['claude-code', 'codex', 'pi', 'acp'].includes(opts.agentKind) &&
+            !opts.reviewMode &&
+            !opts.vendorOptions?.orcaRole &&
+            !opts.remoteHostId &&
+            !opts.agentDeviceId &&
+            !opts.deviceHosted;
+          if (builtinDiscovery || localAcpDiscovery || startupToolsEligible) {
             const owner = activeOwnerScopeKey();
             const row = await getSessionRowSnapshotStrict(sessionId).catch(error => {
               desktopMakerLogger.warn('Session startup source lookup failed', { sessionId, error: String(error) });
               return undefined;
             });
             if (owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending()) {
-              appendOrcaDiscoveryPrompt(opts, row, (id, dir) => getPluginRegistry().isEnabled(id, dir), isManagedDialogueWorkspace, sessionId);
-              if (builtinDiscovery && !opts.remoteHostId && !opts.agentDeviceId && row?.source === 'desktop') {
+              if (builtinDiscovery || localAcpDiscovery) {
+                appendOrcaDiscoveryPrompt(opts, row, (id, dir) => getPluginRegistry().isEnabled(id, dir), isManagedDialogueWorkspace, sessionId);
+              }
+              if (startupToolsEligible && row?.source === 'desktop') {
                 opts.vendorOptions = { ...opts.vendorOptions, [STARTUP_GHOST_TOOLS_OWNER_KEY]: owner };
               }
             }

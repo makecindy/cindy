@@ -1,3 +1,4 @@
+import { captureFeishuPlanOwner } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
 import { runFeishuCard } from '../../../desktop/src/main/im/feishu/personalCards.js';
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
 import type { createHostSessionControl } from './session-control.js';
@@ -5,7 +6,8 @@ import { createLiziMcpProviders, type HostDiagnosticsToolCallbacks, type OrcaMcp
 import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
-import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds } from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
+import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolGhost } from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
+import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { createProviderHostToolRuntime, authorizePluginHostToolCall, getPluginHostToolCaller } from '../../../desktop/src/main/mcp-integrations/hostToolCaller.js';
 import { createTaskToolCallAuthorizer } from '../../../desktop/src/main/maker-ipc/taskToolCallAuthorizer.js';
 import { createDesktopTaskActionAuthorizer } from '../../../desktop/src/main/maker-ipc/taskActionHost.js';
@@ -47,6 +49,7 @@ interface Options {
   deviceId?(): string;
   onProjectsChanged?(catalogChanged: boolean): void;
   getGhost(id: string): InstalledGhost | null;
+  getHostToolGhost?(id: string): PluginHostToolGhost | null;
   getSession(id: string): Session | undefined;
   confirmations: ReturnType<typeof createHostConfirmations>;
   scheduler?: Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession'>;
@@ -122,18 +125,34 @@ export function createHostToolService(options: Options) {
   const withAccountDataAccess: ProjectToolPorts['withAccountDataAccess'] = async (sessionId, operation) => {
     const database = current() ? getCurrentDbClientSnapshot() : null;
     const plugin = sessionId ? undefined : getPluginHostToolCaller();
+    const assertScopeCurrent = () => {
+      if (!current() || !database || database !== getCurrentDbClientSnapshot()) throw new Error('OWNER_SCOPE_CHANGED');
+    };
     const assertCurrentSync = () => {
       plugin?.assertCurrent();
-      if (!current() || !database || database !== getCurrentDbClientSnapshot()) throw new Error('OWNER_SCOPE_CHANGED');
+      assertScopeCurrent();
     };
     const assertCurrent = async () => {
       assertCurrentSync();
       const db = tryGetDbClient();
-      if (!db || (!sessionId && !plugin) || (sessionId && await resolveHelperSurface(db, sessionId) === 'restricted'))
+      if (!db || (!sessionId && !plugin))
         throw new Error('Account data is unavailable for this task');
-      assertCurrentSync();
+      if (sessionId) {
+        if (await resolveHelperSurface(db, sessionId) === 'restricted')
+          throw new Error('Account data is unavailable for this task');
+        assertCurrentSync();
+      }
     };
-    await assertCurrent();
+    // For plugin calls (`!sessionId`), `getPluginHostToolCaller()` above already
+    // ran a fresh `plugin.assertCurrent()` synchronously; avoiding an `await`
+    // before `operation()` prevents any microtask yield between that check and
+    // entering the account-data operation.
+    if (sessionId) {
+      await assertCurrent();
+    } else {
+      assertScopeCurrent();
+      if (!tryGetDbClient() || !plugin) throw new Error('Account data is unavailable for this task');
+    }
     const result = await operation(assertCurrent, assertCurrentSync);
     await assertCurrent();
     return result;
@@ -201,6 +220,7 @@ export function createHostToolService(options: Options) {
       return runFeishuCard(input, session);
     },
     ...(options.scheduler ? { scheduler: {
+      captureFeishuDeliveryOwner: context => captureFeishuPlanOwner(context, () => current() && !options.profileHold?.()),
       ...options.scheduler,
       ...(options.getPluginPendingCallLookup ? {
         getPluginPendingCallSessionIds: (pluginId: string) => {
@@ -265,6 +285,9 @@ export function createHostToolService(options: Options) {
     /** Project catalog entries for Tier 0 `cindy.host.capabilities()` with this runtime's plugin-server gating. */
     catalogServicesForCapabilities: () => services.projectForCapabilities(supportsPluginServer),
     hasScheduler: Boolean(options.scheduler),
+    // Same liveness source as the model-prices dispatch below, so
+    // cindy.host.capabilities() 'models.publicPrices' matches actual calls.
+    hasModelRegistry: () => (getActiveCatalog().modelRegistry ?? null) !== null,
     /**
      * Whether a task's history reads may cover every task: the cindy_helper history decision
      * (historyToolCallbacks.ts resolveSessionScope, through the same authorizer), which the desktop's
@@ -276,7 +299,10 @@ export function createHostToolService(options: Options) {
     },
     request(id: string, payload: unknown, pageCurrent: () => boolean) {
       return handlePluginHostToolRequest(id, payload, () => current() && pageCurrent(), {
-        owner: options.owner, getGhost: options.getGhost,
+        owner: options.owner, getGhost: options.getHostToolGhost ?? options.getGhost,
+        // `model-prices` 读公开 registry 参考价层；Node Host 与桌面共用同一正本，
+        // 不接线会退化成“模型未收录”的空成功。
+        modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
         createRuntime: (server, caller) => supportsPluginServer(server) ? createProviderHostToolRuntime(providers, server, caller) : null,
         unavailableRuntimeError: { errorCode: 'UNSUPPORTED_CAPABILITY',
           message: payload && typeof payload === 'object' && 'server' in payload && payload.server === 'cindy_computer'

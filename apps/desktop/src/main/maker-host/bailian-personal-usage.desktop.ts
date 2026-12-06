@@ -7,6 +7,7 @@ import { delimiter, isAbsolute, join } from 'node:path';
 import { app } from 'electron';
 
 import type { ProviderAccountUsageResult } from '../../shared/providerAccountUsage.js';
+import { parseBailianCodingUsage } from '../../shared/bailianCodingUsage.js';
 import { onQuit } from '../lifecycle.js';
 import { readBoundBailianPersonalQuota } from './bailian-personal-usage.js';
 
@@ -49,11 +50,11 @@ async function installedCli(): Promise<string | undefined> {
   return undefined;
 }
 
-export function createBailianPersonalUsageAdapter(currentOwner: () => string) {
+export function createBailianPersonalUsageAdapter(currentOwner: () => string, plan: 'token-plan' | 'coding-plan' = 'token-plan') {
   let active: Session | undefined;
   let starting: Promise<Result> | undefined;
   const instanceTag = createHash('sha256').update(app.getPath('userData')).digest('hex').slice(0, 16);
-  const sessionPrefix = `cindy-bailian-${instanceTag}-`;
+  const sessionPrefix = plan === 'coding-plan' ? `cindy-bailian-coding-${instanceTag}-` : `cindy-bailian-${instanceTag}-`;
   let clearing: Promise<boolean> | undefined;
   async function clear(session = active): Promise<boolean> {
     if (!session) return clearing ?? true;
@@ -80,7 +81,7 @@ export function createBailianPersonalUsageAdapter(currentOwner: () => string) {
     if (clearing === cleanup) clearing = undefined;
     return removed;
   }
-  onQuit('bailian-personal-usage', async () => { await clear(); }, 'async');
+  onQuit(plan === 'coding-plan' ? 'bailian-coding-usage' : 'bailian-personal-usage', async () => { await clear(); }, 'async');
 
   async function clearAbandonedSessions(): Promise<void> {
     const entries = await readdir(tmpdir(), { withFileTypes: true });
@@ -145,17 +146,36 @@ export function createBailianPersonalUsageAdapter(currentOwner: () => string) {
     }
     session.pending = (async (): Promise<Result> => {
       let authFailed = false;
+      const bindingRevision = () => active === session && owner === currentOwner() ? session.dir : undefined;
+      const readOfficialCli = async () => {
+        try {
+          const { stdout } = await command(session, ['usage', plan, '--output', 'json', '--timeout', '10'], 12_000);
+          return JSON.parse(stdout) as unknown;
+        } catch (error) {
+          authFailed = (error as { code?: number }).code === 3;
+          throw error;
+        }
+      };
+      if (plan === 'coding-plan') {
+        const revision = bindingRevision();
+        const raw = await readOfficialCli().catch(() => undefined);
+        if (!revision || bindingRevision() !== revision) return unavailable('no-credentials');
+        if (authFailed) {
+          return await clear(session) ? unavailable('auth') : {
+            ...unavailable('unknown'), bailianCodingBinding: { state: 'disconnect-required' },
+          };
+        }
+        const fetchedAt = Date.now();
+        const snapshot = parseBailianCodingUsage(raw, fetchedAt);
+        const result: Result = snapshot ? { status: 'ready', stale: false, snapshot } : unavailable('invalid-response');
+        session.last = { result, readAt: fetchedAt, until: snapshot
+          ? Math.min(fetchedAt + TTL, ...snapshot.windows.map(window => window.resetsAt ?? Infinity))
+          : fetchedAt + MIN_RETRY };
+        return result;
+      }
       const response = await readBoundBailianPersonalQuota({
-        bindingRevision: () => active === session && owner === currentOwner() ? session.dir : undefined,
-        async readOfficialCli() {
-          try {
-            const { stdout } = await command(session, ['usage', 'token-plan', '--output', 'json', '--timeout', '10'], 12_000);
-            return JSON.parse(stdout);
-          } catch (error) {
-            authFailed = (error as { code?: number }).code === 3;
-            throw error;
-          }
-        },
+        bindingRevision,
+        readOfficialCli,
         now: Date.now,
       });
       if (response.status === 'unbound') return unavailable('no-credentials');

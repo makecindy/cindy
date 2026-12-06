@@ -28,7 +28,7 @@ export interface BotSkillSummaryWire {
 export interface BotSkillCallbacks {
   save(params: {
     callerSessionId: string;
-    /** 当前运行实例;IM 专线上 host 据此读逐轮渠道作用域判定「是不是主人触发的轮次」。 */
+    /** 当前运行实例;IM 专线上 host 据此读逐轮渠道作用域判定「是不是用户触发的轮次」。 */
     callerSessionInstanceId?: string;
     name: string;
     description: string;

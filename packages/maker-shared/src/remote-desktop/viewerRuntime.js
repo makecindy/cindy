@@ -2210,7 +2210,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     configPending = false;
     clearTimeout(deadlineTimer);
     deadlineTimer = null;
-    await startRtc(generation, message.iceServers);
+    await startRtc(generation, message.iceServers, message.iceTransportPolicy);
   }
   function isLinkLocalHostCandidate(line) {
     const parts = String(line || "")
@@ -2229,10 +2229,13 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (octets) return Number(octets[1]) <= 255 && Number(octets[2]) <= 255;
     return /^fe[89ab][0-9a-f]:/.test(address);
   }
-  async function startRtc(g, servers) {
+  async function startRtc(g, servers, transportPolicy) {
     try {
       const rtc = new RTCPeerConnection({
         iceServers: servers,
+        ...(transportPolicy === "relay" || transportPolicy === "all"
+          ? { iceTransportPolicy: transportPolicy }
+          : {}),
         bundlePolicy: "max-bundle",
       });
       pc = rtc;

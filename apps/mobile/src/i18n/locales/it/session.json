@@ -33,7 +33,22 @@
     },
     "urlPlaceholder": "URL di una PR di GitHub o di una MR di GitLab",
     "moveUp": "Sposta su",
-    "strip": "PR collegate a questa attività"
+    "strip": "PR collegate a questa attività",
+    "details": {
+      "comments": "Commenti",
+      "unresolvedCount": "{{count}} da risolvere",
+      "approvals": "Approvazioni",
+      "approved": "Approvata",
+      "changesRequested": "Modifiche richieste",
+      "reviewRequired": "Revisione necessaria",
+      "running": "In esecuzione",
+      "queued": "In coda",
+      "openProvider": "Apri in {{provider}}",
+      "checks": "Controlli",
+      "passed": "Superato",
+      "failed": "Non superato",
+      "skipped": "Saltato o neutro"
+    }
   },
   "paneResize": {
     "label": "Larghezza della colonna",
@@ -60,7 +75,19 @@
     "loadFailed": "Impossibile caricare le chat laterali. Controlla la connessione al computer; le versioni desktop meno recenti richiedono un aggiornamento.",
     "createFailed": "Impossibile creare una chat laterale. L'attività principale resta invariata.",
     "unsupported": "Questo computer non supporta ancora le chat laterali. Aggiorna l'app desktop.",
-    "waitForReply": "Attendi che la prima risposta dell'attività principale sia completata prima di creare una chat secondaria."
+    "waitForReply": "Attendi che la prima risposta dell'attività principale sia completata prima di creare una chat secondaria.",
+    "close": "Chiudi chat laterale",
+    "closeShort": "Chiudi",
+    "closeItem": "Chiudi {{item}}",
+    "closeConfirmTitle": "Chiudere questa chat laterale?",
+    "closeConfirmBody": "La chiusura rimuove questa chat laterale. L’attività principale non cambia.",
+    "closePendingBody": "La creazione di questa chat laterale è ancora in corso. Se la chiudi, la bozza verrà scartata senza modificare l’attività principale.",
+    "closeConfirmAction": "Chiudi chat laterale",
+    "closePromotedTitle": "Chiudere e archiviare questa chat laterale?",
+    "closePromotedBody": "Verrà archiviata anche l’attività corrispondente nell’elenco.",
+    "closePromotedRunningBody": "Verrà archiviata anche l’attività corrispondente nell’elenco e i suoi Worker verranno fermati.",
+    "closePromotedAction": "Chiudi e archivia",
+    "closeFailed": "Impossibile chiudere la chat laterale. Riprova."
   },
   "leaveWhileUploading": {
     "title": "Vuoi scartare questo messaggio?",
@@ -753,7 +780,7 @@
     "MODEL_SELECTION_UNAVAILABLE": "Il modello selezionato non è più disponibile presso il suo fornitore. Controlla la connessione in Impostazioni o scegli un altro modello disponibile.",
     "MODEL_CATALOG_UNCONFIRMED": "Non è stato possibile confermare l'elenco dei modelli. Il modello che hai selezionato è stato mantenuto. Aggiorna l'elenco dei modelli e riprova.",
     "SNAPSHOT_DISPATCH_INTENT_TIMEOUT": "Messaggio non inviato. Cindy non ha potuto confermare il registro di sicurezza in tempo.",
-    "HARNESS_SWITCH_NOT_READY": "Il cambio di Harness non è pronto. Controlla i dettagli dell'errore e riprova quando Harness sarà pronto.",
+    "HARNESS_SWITCH_NOT_READY": "Il passaggio a Harness non è ancora pronto. Riprova tra poco.",
     "REMOTE_AGENT_GROUP_USAGE_LIMIT": "Gli account disponibili per questo modello hanno raggiunto il limite di utilizzo. Cambia modello o continua quando la quota si reimposta.",
     "REMOTE_AGENT_GROUP_UNAVAILABLE": "Al momento nessun computer del gruppo può eseguire questa attività. I computer potrebbero essere offline, in pausa, in fase di attesa o privi di questo modello. Controlla il gruppo nella pagina Accesso remoto e condivisione di questo fornitore sul computer.",
     "REMOTE_DAEMON_CLOSED": "La connessione remota si è interrotta, forse durante un aggiornamento. Questo turno è terminato. Invia di nuovo il messaggio.",

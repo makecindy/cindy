@@ -89,8 +89,10 @@ describe('listedSourceFolds', () => {
     const others = [{ deviceId: 'rog', providers: [source('openai')] }];
     expect(hidden(listedSourceFolds({ base: [source('openai')], others, current: { deviceId: 'rog', providerId: 'openai' } })))
       .toEqual(['base:openai']);
-    expect(hidden(listedSourceFolds({ base: [source('a'), source('b')], current: { deviceId: null, providerId: 'b' } })))
-      .toEqual(['base:a']);
+    const current = listedSourceFolds({ base: [source('a'), source('b')], current: { deviceId: null, providerId: 'b' } });
+    expect(hidden(current)).toEqual(['base:a']);
+    // Task attribution must not send the unhidden current connection back to its former representative.
+    expect([...current.foldedInto]).toEqual([['\na', { deviceId: null, providerId: 'b' }]]);
   });
   it('honors the run location only where asked', () => {
     const base = [{ ...source('openai'), runLocation: 'rog' } as ProviderView];

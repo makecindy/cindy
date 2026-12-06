@@ -221,7 +221,19 @@
   "workGroup": {
     "working": "Al lavoro…",
     "worked": "Ha lavorato per {{duration}}",
-    "workDetails": "Dettagli del lavoro"
+    "workDetails": "Dettagli del lavoro",
+    "rhythm": {
+      "kind": {
+        "thinking": "Ragionamento",
+        "looking": "Ricerca",
+        "acting": "Esecuzione",
+        "editing": "Modifica",
+        "failed": "Non riuscito"
+      },
+      "steps_one": "{{count}} passaggio",
+      "steps_other": "{{count}} passaggi",
+      "steps_many": "{{count}} passaggi"
+    }
   },
   "geminiRateLimit": {
     "retried": "Nuovo tentativo automatico dopo il limite di frequenza di Gemini",
@@ -244,5 +256,14 @@
     "signingIn": "L'account in abbonamento usato da questa attività sta effettuando l'accesso. Riprova al termine dell'accesso.",
     "unavailable": "L'account in abbonamento assegnato a questa attività non è disponibile per questa richiesta. Controlla l'account nelle Impostazioni del fornitore del modello sul computer che esegue l'attività, oppure scegli un'altra origine del modello.",
     "legacy": "L'account in abbonamento assegnato a questa attività non è disponibile. Controlla lo stato dell'accesso e dell'utilizzo sul computer che esegue l'attività, oppure scegli un'altra origine del modello. Questa attività non cambia account automaticamente."
+  },
+  "routeRecovery": {
+    "retrying": "Nuovo tentativo automatico",
+    "retryCurrentSource": "Nuovo tentativo con la fonte attuale",
+    "sourceSwitched": "Passaggio a un’altra fonte completato",
+    "tryAnotherSource": "Provo un’altra fonte…",
+    "retryRecord": "Nuovo tentativo automatico",
+    "retrySucceeded": "Nuovo tentativo automatico riuscito",
+    "retryFailed": "Nuovo tentativo automatico non riuscito"
   }
 }

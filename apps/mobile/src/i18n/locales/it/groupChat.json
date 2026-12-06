@@ -64,10 +64,12 @@
     "all": "Tutti",
     "allHint": "Solo persone",
     "label": "Menziona un amico",
-    "avatarHint": "Menziona questo amico alla fine della bozza.",
+    "avatarHint": "Apre le azioni per questo membro. Tieni premuto per menzionarlo.",
     "allBots": "Tutti gli amici",
     "groupBuddyTag": "Amico del gruppo",
-    "allBotsHint": "Solo amici"
+    "allBotsHint": "Solo amici",
+    "memberAction": "@ {{name}}",
+    "copyName": "Copia nome"
   },
   "composer": {
     "label": "Messaggio della chat di gruppo",
