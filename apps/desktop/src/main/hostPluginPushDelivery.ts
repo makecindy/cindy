@@ -22,14 +22,23 @@ export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
   isTrusted: (window: W) => boolean;
   activeOwner: HostIpcOwnerStamp;
   boundaryPending: boolean;
+  applyMirrorPush?: (channel: string, payload: unknown, ownerStamp: unknown) => true | void;
 }): number {
   if ((input.channel.startsWith('ghosts:') || input.channel === 'maker:bot-group:changed')
     && (input.boundaryPending || !matchesHostIpcOwnerStamp(input.ownerStamp, input.activeOwner))) return 0;
+  if (input.applyMirrorPush?.(input.channel, input.payload, input.ownerStamp)) return 0;
+  let payload = input.payload;
+  if (input.channel === 'ghosts:errand-prefs-changed') {
+    const ghostId = (payload as { ghostId?: unknown } | null)?.ghostId;
+    payload = { ghostId: typeof ghostId === 'string' ? ghostId : null };
+  } else if (input.channel === 'ghosts:recommendations-changed') {
+    payload = {};
+  }
   let delivered = 0;
   for (const window of input.windows) {
     if (!input.isTrusted(window)) continue;
-    if (input.ownerStamp !== undefined) window.webContents.send(input.channel, input.payload, input.ownerStamp);
-    else window.webContents.send(input.channel, input.payload);
+    if (input.ownerStamp !== undefined) window.webContents.send(input.channel, payload, input.ownerStamp);
+    else window.webContents.send(input.channel, payload);
     delivered += 1;
   }
   return delivered;

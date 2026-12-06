@@ -187,6 +187,7 @@ vi.mock('../providerShareHost.js', () => ({
 }));
 const guest = vi.hoisted(() => ({ revision: 0, share: null as unknown }));
 vi.mock('../providerShareGuest.js', () => ({ startProviderShareGuest: vi.fn(), stopProviderShareGuest: vi.fn(), findReceivedShare: () => guest.share, providerShareAccessEpoch: () => guest.revision, providerShareReceivedChangeSequence: () => 7,
+  parseProviderShareAgentDeviceId: (id: string) => (id.startsWith('share:') ? id.slice(6) : null),
   getReceivedShares: () => received.shares, isReceivedSharesReady: () => received.ready, notifyReceivedShareCatalogChanged: vi.fn() }));
 vi.mock('../providerShareGuestPrefs.js', () => ({ configureProviderShareGuestPrefs: vi.fn(), invalidateProviderShareGuestPrefsCache: vi.fn() }));
 vi.mock('../providerShareGuestPrefsIpc.js', () => ({ setProviderShareCredentialConsentFromIpc: vi.fn() }));
@@ -204,16 +205,18 @@ import {
 import { markAppContentWindow } from '../../windowFocusClassifier';
 import { runDeviceLinkInvokeContext } from '../invoke-context';
 import { startProviderShareHost } from '../providerShareHost';
-import { startProviderShareGuest } from '../providerShareGuest';
+import { notifyReceivedShareCatalogChanged, startProviderShareGuest } from '../providerShareGuest';
 import { setBroadcastTapListener } from '../broadcast-tap';
 import { broadcast } from '../windowBroadcast';
 import { CONTROLLED_MODEL_CATALOG_CHANGED } from '../../../shared/controlledModelCatalog';
+import { DEVICE_LINK_PUSH } from '../../../shared/deviceLinkIpc';
 import { PROVIDER_SHARE_IPC } from '../../../shared/providerShare';
 import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer';
 import { throwIpcError } from '../../utils/ipcValidate';
 import { createProviderShareUsageStore } from '../providerShareUsageStore';
 import { providerShareActiveControllers, revalidateRemoteModelAccess, revokeProviderShareControllers } from '../dispatch.desktop';
 import {
+  standbyCatalogBackoff,
   standbyPublishBackoff,
   standbyUsageImportBackoff,
 } from '../providerShareAvailabilityBackoff';
@@ -1912,6 +1915,64 @@ it('preserves 404 backoff across reordered snapshots and transient omissions, an
     expect(standby.usage).not.toHaveBeenCalled();
   } finally {
     legacyAvailability.allowed = true;
+    stopProviderShareRuntime();
+  }
+});
+
+// 依据：sh-prod SLS `/catalog` 404 退避收敛；当 received 列表里某分享的 standbyOnline 从 false/undefined 变为 true
+// 或收到远端目录变更推送时必须立即清该分享退避（且早于 RECEIVED_CHANGED 广播），而持续为 true 的 60s 轮询与瞬时缺席不得误清。
+// 覆盖缺口：此前 providerShareRuntime.changed / catalogChanged 未对接 standbyCatalogBackoff 重置边界。
+// 最小失败输入（unit）：share-a（standbyOnline: false->true）与 share-b（standbyOnline 持续为 true + 瞬时缺席 + catalogChanged）。
+it('resets standby catalog backoff only when standbyOnline turns true or catalogChanged arrives, without resetting on steady polls', () => {
+  const makeShare = (shareId: string, standbyOnline?: boolean): ProviderShareReceived => ({
+    shareId, memberId: `m-${shareId}`, providerId: 'anthropic', providerLabel: 'Anthropic',
+    hostDeviceId: `host-${shareId}`, deviceName: `Device ${shareId}`,
+    owner: { displayName: 'Owner', avatarUrl: null, region: 'global' },
+    status: 'active', hostOnline: Boolean(standbyOnline), hostDeviceOnline: false,
+    ...(standbyOnline !== undefined ? { standbyOnline } : {}), hostCapable: true,
+  });
+  const keyA = JSON.stringify(['owner-a', 'owner-a', 'https://share.example.test', 'share-a', 0]);
+  const keyB = JSON.stringify(['owner-a', 'owner-a', 'https://share.example.test', 'share-b', 0]);
+  let observedRemainingOnEmit: number | undefined;
+  const broadcast = vi.fn((channel: string) => {
+    if (channel === PROVIDER_SHARE_IPC.RECEIVED_CHANGED) {
+      observedRemainingOnEmit = standbyCatalogBackoff.remaining(keyA);
+    }
+  });
+  try {
+    startProviderShareRuntime(broadcast);
+    const guestEvents = vi.mocked(startProviderShareGuest).mock.lastCall![0];
+
+    // Seed initial poll: share-a standby offline, share-b standby already online.
+    guestEvents.changed([makeShare('share-a', false), makeShare('share-b', true)], true);
+    standbyCatalogBackoff.fail(keyA, 'not_found');
+    standbyCatalogBackoff.fail(keyB, 'not_found');
+
+    // Steady 60s poll and transient omission + reappearance with standbyOnline: true must preserve backoff.
+    guestEvents.changed([makeShare('share-a', false), makeShare('share-b', true)], false);
+    expect(standbyCatalogBackoff.remaining(keyA)).toBeGreaterThan(0);
+    expect(standbyCatalogBackoff.remaining(keyB)).toBeGreaterThan(0);
+    guestEvents.changed([makeShare('share-a', false)], true);
+    guestEvents.changed([makeShare('share-a', false), makeShare('share-b', true)], true);
+    expect(standbyCatalogBackoff.remaining(keyB)).toBeGreaterThan(0);
+
+    // standbyOnline false -> true clears share-a backoff BEFORE emitting RECEIVED_CHANGED, leaving share-b backed off.
+    observedRemainingOnEmit = undefined;
+    guestEvents.changed([makeShare('share-a', true), makeShare('share-b', true)], true);
+    expect(observedRemainingOnEmit).toBe(0);
+    expect(standbyCatalogBackoff.remaining(keyA)).toBe(0);
+    expect(standbyCatalogBackoff.remaining(keyB)).toBeGreaterThan(0);
+
+    // Explicit catalogChanged notifies the shared catalog-changed entry point BEFORE emitting REMOTE_PUSH.
+    const order: string[] = [];
+    vi.mocked(notifyReceivedShareCatalogChanged).mockImplementationOnce(() => { order.push('notify'); });
+    broadcast.mockImplementation((channel: string) => {
+      if (channel === DEVICE_LINK_PUSH.REMOTE_PUSH) order.push('remote-push');
+    });
+    guestEvents.catalogChanged!('share:share-b');
+    expect(notifyReceivedShareCatalogChanged).toHaveBeenCalledWith('share:share-b');
+    expect(order).toEqual(['notify', 'remote-push']);
+  } finally {
     stopProviderShareRuntime();
   }
 });

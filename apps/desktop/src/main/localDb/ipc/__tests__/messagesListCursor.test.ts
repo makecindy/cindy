@@ -2202,6 +2202,23 @@ describe('media user-round costs', () => {
     select.mockRestore();
   });
 
+  it('returns the recorded task token total only for the task breakdown', async () => {
+    const { sqlite } = fixture();
+    sqlite.exec(`
+      CREATE TABLE daily_session_usage(
+        day TEXT NOT NULL, session_id TEXT NOT NULL, tokens INTEGER NOT NULL,
+        PRIMARY KEY(day, session_id)
+      );
+      INSERT INTO daily_session_usage(day, session_id, tokens) VALUES
+        ('2026-12-05', 's1', 1000), ('2026-12-06', 's1', 99000),
+        ('2026-12-06', 'other-session', 123);
+    `);
+    registerMessageIpc();
+    const read = h.handlers.get('local-db:messages:estimatedSessionValue')!;
+    expect(await read({}, 's1', { includeBreakdown: true })).toMatchObject({ recordedTaskTokens: 100_000 });
+    expect(await read({}, 's1')).not.toHaveProperty('recordedTaskTokens');
+  });
+
   // A committed media fee must survive a missing follow-up patch. The older
   // stale-total cases did not exercise unpriced assistants or absent metadata.
   // Real list/around IPC over SQLite; billing metadata must remain untouched.

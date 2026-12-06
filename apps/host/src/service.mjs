@@ -34,6 +34,7 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
   // allowed while held without opening them to Web cookies or remote Device Link callers.
   trustedRead: Object.freeze([
     '/api/relaunch/blocking-activity', '/api/relaunch/blocking-summary', '/api/relaunch/status',
+    '/api/ghosts/mirrors', '/api/ghosts/composer-list',
   ]),
   // Stopping or interrupting the running turn.
   stop: Object.freeze(['/api/input/stop']),
@@ -329,6 +330,18 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/ghosts') {
         return { status: 200, body: await deps.ghosts() };
+    }
+    if (url.pathname === '/api/ghosts/mirrors') {
+        if (!context.trustedNativeClient) {
+            throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
+        }
+        return { status: 200, body: await deps.ghostMirrors() };
+    }
+    if (url.pathname === '/api/ghosts/composer-list') {
+        if (!context.trustedNativeClient) {
+            throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
+        }
+        return { status: 200, body: await deps.ghostComposerList(body?.workingDir, { ownerId: body?.ownerId, ownerGeneration: body?.ownerGeneration }) };
     }
     if (url.pathname === '/api/ghosts/runtime-states') {
         return { status: 200, body: await deps.pluginRuntimeStates() };
