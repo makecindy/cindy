@@ -3063,7 +3063,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     if (
       !newSessionPreferencesLoaded
       || !selectedDeviceId
-      || userTouchedRuntimeRef.current
       || isSharedTaskPeer(selectedDeviceId)
     ) {
       return;
@@ -3072,16 +3071,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     const syncKey = JSON.stringify([selectedDeviceId, hostLiveModelGroup.selection?.id ?? null]);
     if (hostModelGroupSyncKeyRef.current === syncKey) return;
     hostModelGroupSyncKeyRef.current = syncKey;
-    const targetAgent = newSessionPreferences?.agentKind ?? draft.agentKind;
-    const hasLocalPluginOrRemoteOverride = Boolean(
-      newSessionPreferences?.pluginEngineByDevice?.[selectedDeviceId]
-      || newSessionPreferences?.remoteAgentByDevice?.[selectedDeviceId]?.[targetAgent]
-      || pluginEngineChoice?.controlledDeviceId === selectedDeviceId
-      || remoteAgentChoice?.controlledDeviceId === selectedDeviceId,
-    );
-    if (hasLocalPluginOrRemoteOverride) return;
+    if (userTouchedRuntimeRef.current && !hostLiveModelGroup.pushed) return;
     const liveSelection = hostLiveModelGroup.selection;
     if (liveSelection) {
+      setPluginEngineChoice((current) => current?.controlledDeviceId === selectedDeviceId ? null : current);
+      setRemoteAgentChoice((current) => current?.controlledDeviceId === selectedDeviceId ? null : current);
+      setAttachedSourceRouteChoice(null);
+      setPinnedSourceDeviceId(null);
       const matchedGroup = hostModelGroups?.find((group) => group.id === liveSelection.id);
       const savedName = newSessionPreferences?.modelGroupByDevice?.[selectedDeviceId]?.id === liveSelection.id
         ? newSessionPreferences.modelGroupByDevice[selectedDeviceId]?.name
@@ -3107,8 +3103,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         };
       });
       const stored = newSessionPreferences?.modelGroupByDevice?.[selectedDeviceId];
-      if (!stored || stored.id !== liveSelection.id || (name && stored.name !== name)) {
+      const savedPlugin = newSessionPreferences?.pluginEngineByDevice?.[selectedDeviceId];
+      const savedRemote = newSessionPreferences?.remoteAgentByDevice?.[selectedDeviceId];
+      if (!stored || stored.id !== liveSelection.id || (name && stored.name !== name) || savedPlugin || savedRemote) {
         persistModelPreferences({
+          ...(savedPlugin ? { pluginEngineForDevice: { deviceId: selectedDeviceId, selection: null } } : {}),
+          ...(savedRemote ? { remoteAgentForDevice: { deviceId: selectedDeviceId, agentKind: 'all', pick: null } } : {}),
           modelGroupForDevice: {
             deviceId: selectedDeviceId,
             selection: { id: liveSelection.id, ...(name ? { name } : {}) },
@@ -3117,7 +3117,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       }
     } else {
       setModelGroupChoice((current) => (
-        current && current.controlledDeviceId === selectedDeviceId && current.restored
+        current && current.controlledDeviceId === selectedDeviceId && (current.restored || hostLiveModelGroup.pushed)
           ? null
           : current
       ));
@@ -3128,14 +3128,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       }
     }
   }, [
-    draft.agentKind,
     hostLiveModelGroup,
     hostModelGroups,
     newSessionPreferences,
     newSessionPreferencesLoaded,
     persistModelPreferences,
-    pluginEngineChoice,
-    remoteAgentChoice,
     selectedDeviceId,
   ]);
 
@@ -3266,6 +3263,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setModelGroupChoice(null);
     const fastMode = targetCapabilities.hasFastMode === true && config.fast;
     if (remoteDeviceId) {
+      if (!isSharedTaskPeer(deviceAtStart)) writeHostModelGroupChoice(null);
       // 模型与来源属于那台电脑:单独记,草稿只跟着换 Agent 与权限(权限仍在被控电脑上生效)。
       setRemoteAgentChoice({
         controlledDeviceId: deviceAtStart,
@@ -3295,7 +3293,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       },
     });
     return true;
-  }, [creating, selectedDeviceId, maker, executionMakerForDevice, newSessionPreferences, activePluginEngine, draft.agentKind, draft.permissionMode, persistModelPreferences, requestHostChoiceWrite]);
+  }, [creating, selectedDeviceId, maker, executionMakerForDevice, newSessionPreferences, activePluginEngine, draft.agentKind, draft.permissionMode, persistModelPreferences, requestHostChoiceWrite, writeHostModelGroupChoice]);
 
   // 扁平回退(被控端 0 供应商):只落 model、清来源(默认路由),effort 跟随 capabilities reconcile。
   // 选中插件引擎的一行：任务将以该引擎运行（本机或远程/共享电脑）；权限模式沿用新建任务跨引擎统一的权限选择
@@ -3308,6 +3306,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setModelGroupChoice(null);
     setAttachedSourceRouteChoice(null);
     setPinnedSourceDeviceId(selectedDeviceId);
+    if (!isSharedTaskPeer(selectedDeviceId)) writeHostModelGroupChoice(null);
     const carriedPermission = newSessionPreferences?.lastPermissionMode ?? draft.permissionMode;
     setPluginEngineChoice((current) => ({
       controlledDeviceId: selectedDeviceId,
@@ -3322,7 +3321,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       modelGroupForDevice: { deviceId: selectedDeviceId, selection: null },
     });
     return true;
-  }, [creating, selectedDeviceId, newSessionPreferences?.lastPermissionMode, draft.agentKind, draft.permissionMode, persistModelPreferences]);
+  }, [creating, selectedDeviceId, newSessionPreferences?.lastPermissionMode, draft.agentKind, draft.permissionMode, persistModelPreferences, writeHostModelGroupChoice]);
   const refreshDraftPluginEngines = useCallback(() => {
     pluginEngines.refresh();
     remotePluginEngines.refresh();
@@ -6295,8 +6294,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       const goalSourceEffort = pluginEnginePick?.effort || remoteAgentPick?.effort || draft.effort;
       const goalSourceFastMode = pluginEnginePick ? false : (remoteAgentPick?.fastMode ?? draft.fastMode);
       const goalKeptModelName = basePillModelSummary;
-      const goalModelGroupResult = goalRouteId
-        ? await resolveHostModelGroup(maker, goalRouteId, {
+      const resolveGoalModelGroup = (routeId: string) => resolveHostModelGroup(maker, routeId, {
             hasImages: false,
             ...(goalCustomRouteTaskEffort
               ? { effort: goalCustomRouteTaskEffort, taskEffort: true as const }
@@ -6304,9 +6302,19 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 ? { effort: goalSourceEffort }
                 : {}),
             ...(goalIsSourceRoute && goalSourceFastMode ? { fastMode: goalSourceFastMode } : {}),
-          })
-        : null;
+          }, undefined, undefined, goalIsSourceRoute ? undefined : { throwOnError: true });
+      const goalModelGroupResult = !goalRouteId ? null : goalIsSourceRoute
+        ? await resolveGoalModelGroup(goalRouteId)
+        : await withTransientRemoteRetry(async () => {
+          await openLink(deviceAtCreate);
+          if (!isCurrentOwner() || !ensureDeviceAlive()) return null;
+          return resolveGoalModelGroup(goalRouteId);
+        }, { maxAttempts: 2 });
       if (goalRouteId && (!isCurrentOwner() || !ensureDeviceAlive())) return;
+      if (goalRouteId && !goalIsSourceRoute && !goalModelGroupResult) {
+        setGoalError(t('session.screen.createFailedDefault'));
+        return;
+      }
       const goalModeRouted = goalModelGroupResult?.outcome === 'routed';
       if (!goalModeRouted && !pluginEnginePick && !remoteAgentPick && !draft.model.trim()) {
         setGoalError(

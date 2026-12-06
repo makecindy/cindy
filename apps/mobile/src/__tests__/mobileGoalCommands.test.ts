@@ -17,7 +17,7 @@ import { reconcileNewSessionSubmitDraft } from '@/session/newSessionRuntimeRecon
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { deviceDisplayName, knownMobileDeviceName } from '@/device-link/deviceName';
 import {
-  applyHostModelGroupResult, applyHostModelGroupRoute, buildHostModelGroupRouteNote, resolveHostModelGroup,
+  applyHostModelGroupResult, applyHostModelGroupRoute, buildHostModelGroupRouteNote, hostModelGroupUnavailableText, resolveHostModelGroup,
 } from '@/session/hostModelGroups';
 import { implicitMobileSourceRouteSelection } from '@/session/sourceRouteProviders';
 
@@ -85,14 +85,15 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
     patchDraft: vi.fn(), router: { replace: vi.fn() }, humanizeRemoteError,
     // Model groups (model-groups.md §6.3): none selected unless a test picks one.
     modelGroupDraftEffort: null,
-    activeHostModelGroup: null as { id: string; name: string } | null,
+    effectiveModelGroupId: null as string | null,
+    effectiveModelGroupName: null as string | null,
     activeAttachedSourceRouteId: null as string | null,
     activeDraftSourceRouteId: null as string | null,
     sourcePinned: false,
     hostModelGroupsPayload: null,
     implicitMobileSourceRouteSelection,
     basePillModelSummary: 'test-model',
-    resolveHostModelGroup, applyHostModelGroupRoute, applyHostModelGroupResult, buildHostModelGroupRouteNote,
+    resolveHostModelGroup, applyHostModelGroupRoute, applyHostModelGroupResult, buildHostModelGroupRouteNote, hostModelGroupUnavailableText,
     remoteAgentCatalogs: [], i18nInstance: { language: 'en' },
     confirmAgentUnauthenticated: vi.fn(async () => ({ unauthenticated: false, fresh: null })),
   };
@@ -175,7 +176,8 @@ describe('new task /goal page callback', () => {
     const h = newHarness('/goal target', (bindings) => {
       Object.assign(bindings, {
         remoteAgentPick: null,
-        activeHostModelGroup: { id: 'daily', name: 'Daily' },
+        effectiveModelGroupId: 'daily',
+        effectiveModelGroupName: 'Daily',
         confirmAgentUnauthenticated: vi.fn(async () => ({ unauthenticated: true, fresh: null })),
       });
       Object.assign(bindings.maker as object, {
@@ -189,6 +191,25 @@ describe('new task /goal page callback', () => {
     expect(h.bindings.confirmAgentUnauthenticated).not.toHaveBeenCalled();
     expect(h.bindings.maker.createSession).toHaveBeenCalledWith(expect.objectContaining({ agentKind: 'codex', model: 'gpt-6', providerId: 'openai-work' }));
     expect((h.bindings.maker as unknown as { bindModelGroupSession: () => void }).bindModelGroupSession).toHaveBeenCalledOnce();
+  });
+  it('keeps a cold-start Goal draft retryable after a route lookup loses the link', async () => {
+    const resolveModelGroup = vi.fn()
+      .mockRejectedValueOnce(new Error('socket disconnected'))
+      .mockResolvedValueOnce({ outcome: 'missing' });
+    const harness = newHarness('/goal target', (bindings) => {
+      Object.assign(bindings.draft as object, { model: '' });
+      Object.assign(bindings, { remoteAgentPick: null, effectiveModelGroupId: 'daily', effectiveModelGroupName: 'Daily' });
+      Object.assign(bindings.maker as object, { resolveModelGroup });
+    });
+    await harness.run();
+    expect(harness.bindings.setGoalError).toHaveBeenLastCalledWith(expect.stringContaining('Try again'));
+    expect(harness.bindings.firstMessageRef.current).toBe('/goal target');
+    expect(harness.bindings.maker.createSession).not.toHaveBeenCalled();
+    expect(harness.bindings.creatingRef.current).toBe(false);
+    await harness.run();
+    expect(resolveModelGroup).toHaveBeenCalledTimes(2);
+    expect(harness.bindings.maker.createSession).not.toHaveBeenCalled();
+    expect(harness.bindings.setGoalError).not.toHaveBeenLastCalledWith(expect.stringContaining('Try again'));
   });
   it('opens the existing panel for bare /goal without creating a task', async () => {
     const h = newHarness('/goal'); await h.run();

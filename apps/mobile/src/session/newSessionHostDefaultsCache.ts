@@ -1,6 +1,6 @@
 import { subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { getColdStartValue, putColdStartValue } from './mobileColdStartCache';
-import type { NewSessionAgentKind, NewSessionRuntime } from './newSession';
+import { hostDraftModelGroupFromDefaults, type NewSessionAgentKind, type NewSessionRuntime } from './newSession';
 
 export interface NewSessionHostDefaults {
   deviceId: string;
@@ -17,6 +17,26 @@ export interface NewSessionHostDefaults {
 // Display/default-selection snapshots only. Provider availability and submission
 // still use the live catalog. Refresh on each visit without hiding cached values.
 const cache = new Map<string, NewSessionHostDefaults>();
+type ModelGroupPushListener = (deviceId: string, selection: NonNullable<NewSessionHostDefaults['selectedModelGroup']> | null) => void;
+const modelGroupPushListeners = new Set<ModelGroupPushListener>();
+
+export function subscribeNewSessionHostModelGroupPush(listener: ModelGroupPushListener): () => void {
+  modelGroupPushListeners.add(listener);
+  return () => { modelGroupPushListeners.delete(listener); };
+}
+
+export function applyNewSessionHostModelGroupPush(deviceId: string, payload: unknown): void {
+  if (!modelGroupPushListeners.size || !payload || typeof payload !== 'object') return;
+  const defaultsByVendor = payload as Record<string, unknown>;
+  for (const vendor of ['claudeCode', 'codex', 'pi']) {
+    const selection = hostDraftModelGroupFromDefaults(defaultsByVendor[vendor]);
+    if (selection !== undefined) {
+      for (const listener of modelGroupPushListeners) listener(deviceId, selection);
+      return;
+    }
+  }
+}
+
 export const clearNewSessionHostDefaults = () => cache.clear();
 subscribeMobileAuthOwner(clearNewSessionHostDefaults);
 
@@ -80,9 +100,9 @@ export function rememberNewSessionHostModelGroup(
   selection: { type: 'route'; id: string } | null,
 ): void {
   const current = getNewSessionHostDefaults(deviceId);
-  cacheNewSessionHostDefaults({
+  cache.set(deviceId, {
     deviceId,
-    byAgent: { ...current?.byAgent },
+    byAgent: current?.byAgent ?? {},
     selectedModelGroup: selection,
-  }, current);
+  });
 }

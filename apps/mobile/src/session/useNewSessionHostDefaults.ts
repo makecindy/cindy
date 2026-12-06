@@ -18,12 +18,14 @@ import {
   getNewSessionHostDefaults,
   rememberNewSessionHostModelGroup,
   rememberNewSessionHostRuntime,
+  subscribeNewSessionHostModelGroupPush,
   type NewSessionHostDefaults,
 } from './newSessionHostDefaultsCache';
 
 export interface HostLiveModelGroupState {
   deviceId: string;
   selection: { type: 'route'; id: string } | null;
+  pushed?: true;
 }
 
 export function useNewSessionHostDefaults({
@@ -44,11 +46,8 @@ export function useNewSessionHostDefaults({
   );
   const hostDraftDefaultsRef = useRef(hostDraftDefaults);
   hostDraftDefaultsRef.current = hostDraftDefaults;
-  // 仅由本页一次实时读取（或本页显式写回）给出的权威 selectedModelGroup；
-  // 旧主机不回该字段（undefined）时保持 null，避免误清空手机本地记忆。
   const [hostLiveModelGroup, setHostLiveModelGroup] = useState<HostLiveModelGroupState | null>(null);
-  // 每次在当前页写回自定义路由或显式切回内置模型时自增，防止写前发出的迟到读取覆盖新选择。
-  const modelGroupWriteSeqRef = useRef(0);
+  const modelGroupUpdateSeqRef = useRef(0);
   useEffect(() => subscribeColdStart(() => {
     const next = getNewSessionHostDefaults(selectedDeviceId);
     hostDraftDefaultsRef.current = next;
@@ -63,7 +62,7 @@ export function useNewSessionHostDefaults({
     const deviceId = selectedDeviceId;
     const owner = getMobileAuthOwner();
     const relayGeneration = getSelfHostedRelayRouteGeneration();
-    const writeSeqAtStart = modelGroupWriteSeqRef.current;
+    const modelGroupSeqAtStart = modelGroupUpdateSeqRef.current;
     const cached = getNewSessionHostDefaults(deviceId);
     hostDraftDefaultsRef.current = cached;
     setHostDraftDefaults(cached);
@@ -72,6 +71,15 @@ export function useNewSessionHostDefaults({
     let cancelled = false;
     const successfulAgents = new Set<NewSessionAgentKind>();
     const isCurrent = () => !cancelled && isMobileAuthOwnerCurrent(owner) && relayGeneration === getSelfHostedRelayRouteGeneration();
+    const unsubscribe = subscribeNewSessionHostModelGroupPush((sourceDeviceId, selection) => {
+      if (sourceDeviceId !== deviceId || !isCurrent()) return;
+      modelGroupUpdateSeqRef.current += 1;
+      rememberNewSessionHostModelGroup(deviceId, selection);
+      const next = getNewSessionHostDefaults(deviceId);
+      hostDraftDefaultsRef.current = next;
+      setHostDraftDefaults(next);
+      setHostLiveModelGroup({ deviceId, selection, pushed: true });
+    });
     const readAgent = async (agentKind: NewSessionAgentKind): Promise<{
       runtime: NewSessionRuntime | null;
       selectedModelGroup?: { type: 'route'; id: string } | null;
@@ -103,7 +111,7 @@ export function useNewSessionHostDefaults({
       if (!isCurrent() || !result) return;
       const { runtime } = result;
       const liveModelGroup =
-        modelGroupWriteSeqRef.current === writeSeqAtStart ? result.selectedModelGroup : undefined;
+        modelGroupUpdateSeqRef.current === modelGroupSeqAtStart ? result.selectedModelGroup : undefined;
       // Publish each engine as soon as it settles. Leaving this page while an
       // unrelated engine is slow must not discard a successful default.
       const snapshot: NewSessionHostDefaults = {
@@ -148,6 +156,7 @@ export function useNewSessionHostDefaults({
     hostDraftDefaultsLoadRef.current = { deviceId, byAgent };
     return () => {
       cancelled = true;
+      unsubscribe();
     };
   }, [deviceLinkStatus, maker, openLink, selectedDeviceId, outboxOwner]);
   // 只等目标 agent 的默认读完(读完、失败都算);没有在途读取(离线 / 未选设备)时不等,
@@ -170,7 +179,7 @@ export function useNewSessionHostDefaults({
   if (hostChoiceOwnerRef.current !== outboxOwner) {
     hostChoiceOwnerRef.current = outboxOwner;
     hostChoiceOverridesRef.current.clear();
-    modelGroupWriteSeqRef.current += 1;
+    modelGroupUpdateSeqRef.current += 1;
   }
   const hostRuntimeFor = useCallback(
     (agentKind: NewSessionAgentKind): NewSessionRuntime | null => {
@@ -191,7 +200,7 @@ export function useNewSessionHostDefaults({
   const [hostChoiceRequest, setHostChoiceRequest] = useState<{ seq: number; markModelChoice: boolean } | null>(null);
   const hostChoiceSentSeqRef = useRef(0);
   const requestHostChoiceWrite = useCallback((markModelChoice: boolean) => {
-    if (markModelChoice) modelGroupWriteSeqRef.current += 1;
+    if (markModelChoice) modelGroupUpdateSeqRef.current += 1;
     setHostChoiceRequest((current) => ({ seq: (current?.seq ?? 0) + 1, markModelChoice }));
   }, []);
   useEffect(() => {
@@ -228,7 +237,7 @@ export function useNewSessionHostDefaults({
   const writeHostModelGroupChoice = useCallback((id: string | null) => {
     const deviceId = selectedDeviceRef.current;
     if (!deviceId) return;
-    modelGroupWriteSeqRef.current += 1;
+    modelGroupUpdateSeqRef.current += 1;
     const selection = id ? { type: 'route' as const, id } : null;
     rememberNewSessionHostModelGroup(deviceId, selection);
     setHostDraftDefaults((current) => {

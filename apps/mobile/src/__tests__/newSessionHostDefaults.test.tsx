@@ -9,7 +9,7 @@ import { act, createElement, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { getNewSessionHostDefaults } from '@/session/newSessionHostDefaultsCache';
+import { applyNewSessionHostModelGroupPush, getNewSessionHostDefaults } from '@/session/newSessionHostDefaultsCache';
 
 // Unit regression: import the same hooks as the page. The remote transport and
 // native permission UI are boundaries; cache/selection/lifecycle code is real.
@@ -312,4 +312,22 @@ it('syncs selectedModelGroup from live host reads, preserves old-host undefined,
     type: 'route',
     id: 'route-custom',
   });
+});
+
+it('applies pushes from the selected host and does not let a late initial read restore an old route', async () => {
+  const page = mount('pushing-host', 'codex');
+  const selection = { type: 'route', id: 'route-current' };
+  act(() => applyNewSessionHostModelGroupPush('another-host', { codex: { selectedModelGroup: selection } }));
+  act(() => applyNewSessionHostModelGroupPush('pushing-host', { codex: { worktreeEnabled: false } }));
+  expect(page.state.liveModelGroup).toBeNull();
+  act(() => applyNewSessionHostModelGroupPush('pushing-host', { pi: { selectedModelGroup: selection } }));
+  expect(page.state.liveModelGroup).toEqual({ deviceId: 'pushing-host', selection, pushed: true });
+  act(() => applyNewSessionHostModelGroupPush('pushing-host', { claudeCode: { selectedModelGroup: null } }));
+  await act(async () => page.read.resolve({
+    worktreeEnabled: false,
+    model: 'gpt-5.4',
+    selectedModelGroup: { type: 'route', id: 'route-stale' },
+  }));
+  expect(page.state.liveModelGroup).toEqual({ deviceId: 'pushing-host', selection: null, pushed: true });
+  expect(getNewSessionHostDefaults('pushing-host')?.selectedModelGroup).toBeNull();
 });
