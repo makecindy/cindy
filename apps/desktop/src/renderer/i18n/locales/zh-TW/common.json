@@ -22536,6 +22536,7 @@
       "notFound": "這個 Skill 已不存在，請返回列表重新整理",
       "managementApiUnavailable": "Hub 管理 API 暫未就緒，請稍後再試",
       "invalidVisibility": "目前組織暫不支援此可見範圍，請選擇公開發布",
+      "unsupportedCapability": "連接到這台電腦時暫不支援此操作。",
       "default": "操作失敗，請稍後重試"
     },
     "installPicker": {
