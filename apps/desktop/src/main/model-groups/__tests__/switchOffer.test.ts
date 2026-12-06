@@ -661,12 +661,14 @@ describe('model group session bindings', () => {
       binding: null,
       deferredRoute: { type: 'route', id: 'r1' },
       deferredEffort: 'max',
+      deferredFastMode: true,
       config: { routes: [route('order')] },
       current: { agentKind: 'codex', providerId: 'acct-a', model: 'gpt' },
     })).toMatchObject({
       routeName: '主力编程',
       pendingSwitch: true,
       deferredEffort: 'max',
+      deferredFastMode: true,
     });
   });
 
@@ -1301,8 +1303,17 @@ describe('model group session bindings', () => {
     expect(commitDeferredSelection).toHaveBeenCalledWith('dec-1');
     expect(settleAppliedChoice).toHaveBeenCalledWith('dead-empty-model-s1');
 
-    // When the target route explicitly specifies effort and fastMode, keep explicit flags true.
     applySameEngineRoute.mockClear();
+    const resolveDeferredSelection = vi.fn(async ({ context }: { context?: { fastMode?: true | 'ultrafast' } }) => ({
+      outcome: 'routed' as const,
+      groupName: '备用路由',
+      modelName: 'GPT',
+      sourceName: 'B',
+      why: 'order' as const,
+      quota: null,
+      route: { agentKind: 'codex' as const, providerId: 'acct-b', model: 'gpt', effort: 'high', fastMode: context?.fastMode },
+      trace: [],
+    }));
     const explicit = await runModelGroupBeforeSend({
       readSession: async () => ({
         source: 'desktop',
@@ -1316,23 +1327,18 @@ describe('model group session bindings', () => {
       readDeferredChoice: async () => ({
         raw: choiceRaw,
         revision: '1',
-        choice: { kind: 'route', selection: { type: 'route', id: 'r1' }, options: { effort: 'high', fastMode: true } },
+        choice: { kind: 'route', selection: { type: 'route', id: 'r1' }, options: { fastMode: true, location: { agentDeviceId: null } } },
       }),
-      resolveDeferredSelection: async () => ({
-        outcome: 'routed',
-        groupName: '备用路由',
-        modelName: 'GPT',
-        sourceName: 'B',
-        why: 'order',
-        quota: null,
-        route: { agentKind: 'codex', providerId: 'acct-b', model: 'gpt', effort: 'high', fastMode: true },
-        trace: [],
-      }),
+      resolveDeferredSelection,
       applySameEngineRoute,
       performCrossSwitch: vi.fn(async () => ({ switched: false })),
     }, 'explicit-axes-s1');
 
     expect(explicit.switched).toBe(true);
+    expect(resolveDeferredSelection).toHaveBeenCalledWith(expect.objectContaining({
+      context: expect.objectContaining({ effort: undefined, fastMode: true }),
+      location: { agentDeviceId: null },
+    }));
     expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({
       effort: 'high',
       fastMode: true,
