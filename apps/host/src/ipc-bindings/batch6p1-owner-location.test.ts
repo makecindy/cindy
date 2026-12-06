@@ -186,6 +186,25 @@ test('missing locations are projected without creation and a malformed export se
   assert.equal(fs.readFileSync(file, 'utf8'), '{ damaged');
 });
 
+test('project inference counts an existing registered directory alias under its logical parent', async t => {
+  const f = await fixture(t);
+  const parent = f.mkdir(path.join(f.root, 'projects'));
+  const direct = f.mkdir(path.join(parent, 'direct'));
+  const alias = path.join(parent, 'alias');
+  fs.symlinkSync(f.mkdir(path.join(f.root, 'linked-project')), alias, 'junction');
+  const register = f.sqlite.prepare('INSERT INTO recent_workdirs VALUES (?, ?)');
+  register.run(direct, 2);
+  register.run(alias, 1);
+  f.sqlite.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?)').run('test-task', 'Fixture', null, 'dialogue', null);
+  const before = f.fingerprint();
+  const changes = f.changes();
+  const root = { path: parent, source: 'inferred', exists: true };
+  assert.deepEqual((await f.invoke(PROJECTS)).body.result, root);
+  assert.deepEqual((await f.invoke(PREPARE, 'test-task')).body.result, { suggestedName: 'Fixture', root, movesFiles: false });
+  assert.deepEqual(f.fingerprint(), before);
+  assert.equal(f.changes(), changes);
+});
+
 test('the default project root keeps the configured home spelling for project creation', async t => {
   const f = await fixture(t, { linkedHome: true });
   const projectRoot = path.join(f.homeDir, 'Projects');
@@ -198,6 +217,20 @@ test('the default project root keeps the configured home spelling for project cr
     assert.deepEqual((await f.invoke(PREPARE, 'test-task')).body.result, { suggestedName: 'Fixture', root, movesFiles: false });
     assert.deepEqual(f.fingerprint(), before);
   }
+});
+
+test('an unpinned redirect at the default projects destination remains unavailable', async t => {
+  const f = await fixture(t);
+  const destination = path.join(f.homeDir, 'Projects');
+  fs.symlinkSync(f.mkdir(path.join(f.root, 'other-projects')), destination, 'junction');
+  f.sqlite.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?)').run('test-task', 'Fixture', null, 'dialogue', null);
+  const before = f.fingerprint();
+  for (const [channel, args] of [[PROJECTS, []], [PREPARE, ['test-task']]] as const) {
+    const reply = await f.invoke(channel, ...args);
+    assert.equal(reply.status, 409);
+    assert.equal(reply.body.error.code, 'PRECONDITION_FAILED');
+  }
+  assert.deepEqual(f.fingerprint(), before);
 });
 
 test('preparing an unavailable managed task does not claim its files will stay put', async t => {

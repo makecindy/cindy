@@ -84,22 +84,26 @@ export function ownerLocationIpcBindings({ ownerLocations: deps }: OwnerLocation
   const invalid = () => throwIpcError('PRECONDITION_FAILED', 'Directory setting is unavailable');
   const workspaceFile = (kind: 'buddy' | 'dialogue') => kind + '-workspace-settings.json';
 
-  async function checkDirectory(candidate: unknown, scope: Scope, pinned?: string) {
+  async function locateOwnerDirectory(candidate: unknown, scope: Scope) {
     if (!isAbsoluteDirectorySetting(candidate)) return null;
     const directory = path.resolve(candidate);
     scope.assertDb();
     if (!isOwnerDirectoryPath(directory, scope.ownerRoot, scope.ownerNamespaces)) return null;
     try {
       const checked = await locateDirectory(directory);
-      // Picker-approved exports have a persisted physical path. Other settings have
-      // no pin, so a redirect cannot prove that the current destination was approved.
-      const expected = pinned === undefined ? directory : path.resolve(pinned);
-      if (!isOwnerDirectoryPath(checked.physical, scope.ownerRoot, scope.ownerNamespaces)
-          || !await matchesPhysicalDirectory(checked.physical, expected)) return null;
-      return { path: directory, exists: checked.exists };
+      if (!isOwnerDirectoryPath(checked.physical, scope.ownerRoot, scope.ownerNamespaces)) return null;
+      return { path: directory, ...checked };
     } catch {
       return null;
     }
+  }
+
+  async function checkDirectory(candidate: unknown, scope: Scope, pinned?: string) {
+    const checked = await locateOwnerDirectory(candidate, scope);
+    if (!checked) return null;
+    const expected = pinned === undefined ? checked.path : path.resolve(pinned);
+    if (!await matchesPhysicalDirectory(checked.physical, expected).catch(() => false)) return null;
+    return { path: checked.path, exists: checked.exists };
   }
 
   async function settings(scope: Scope, file: string, maxBytes?: number) {
@@ -153,8 +157,8 @@ export function ownerLocationIpcBindings({ ownerLocations: deps }: OwnerLocation
     for (let start = 0; start < rows.length; start += 16) {
       const inspected = await Promise.all(rows.slice(start, start + 16)
         .filter(row => !hidden.has(projectKeyComparisonKey('local:' + row, process.platform)))
-        .map(row => checkDirectory(row, scope)));
-      for (const entry of inspected) if (entry?.exists) known.push(entry.path);
+        .map(async row => (await locateOwnerDirectory(row, scope))?.exists ? row : null));
+      for (const row of inspected) if (row !== null) known.push(row);
     }
     const inferred = inferProjectsRoot(known);
     if (inferred) {
