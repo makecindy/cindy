@@ -1382,6 +1382,8 @@ import {
   type WindowsCloseBehavior,
 } from '../shared/windowBehavior.js';
 import { getDesktopCommandRegistry, registerBuiltinDesktopCommands } from './commands/index.js';
+import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands.js';
+import { registerClientDesktopCommands } from './commands/clientIpc.js';
 import { registerRemoteCmdIpc } from './commands/remoteCmdIpc.js';
 import { readDisplayLanguagePreference, registerDisplayLanguagePreference } from './display-language-preference.js';
 import { resolvePreferredSystemLocale, resolveSystemLocale } from '../shared/locale.js';
@@ -1667,6 +1669,7 @@ function installHostClientMode(): boolean {
     readOwner: () => { const state = authManager.getAuthState(); return { dataOwnerId: state.dataOwnerId, ownerGeneration: state.ownerGeneration }; },
     forwardProjectWrite: (client, event, input) => forwardProjectWrite(client, event, input, projectWindowOwnerStamp),
     assertTrusted: assertTrustedAppRendererEvent,
+    readOwnerStamp: () => isAppSessionBoundaryPending() ? null : projectWindowOwnerStamp(),
     relaunchActivity: relaunchActivityPolicy,
     deferChannels: negotiatedChannels,
     authorizePluginApproval: (event, channel, args) => {
@@ -5477,6 +5480,7 @@ const createWindow = () => {
         ),
         ...(gpuFallback ? [createGpuFallbackArgument()] : []),
         ...cloudWindowArguments(),
+        ...(hostClientMode ? [HOST_CLIENT_MODE_ARGUMENT] : []),
       ],
       spellcheck: false,
       // 默认保留 Chromium 后台节流；只有 active turn 或 terminal grace 期间才由
@@ -8278,6 +8282,8 @@ const registerIpcHandlers = () => {
     // never register competing handlers.
     if (hostClientMode) {
       makerIpcsRegistered = true;
+      registerClientDesktopCommands(ipcMain, () =>
+        isAppSessionBoundaryPending() ? null : projectWindowOwnerStamp());
       // Computer Use settings manage this machine's CuaDriver, which keeps serving
       // Host-run agents through the window, so they stay window-local.
       try {

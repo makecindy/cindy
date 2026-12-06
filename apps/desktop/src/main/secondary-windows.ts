@@ -26,6 +26,8 @@ import { BrowserWindow, app, ipcMain, nativeTheme, screen, shell, type Rectangle
 import path from 'node:path';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
+import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands.js';
+import { isHostClientMode } from './host-client-mode.js';
 import { createLogger } from './logger.js';
 import { installNewMakerWindowShortcut } from './app-shortcuts/new-maker-window-shortcut.js';
 import { isAppContentWindow, markAppContentWindow } from './windowFocusClassifier.js';
@@ -301,6 +303,7 @@ function createSecondaryBrowserWindow(
         createVoiceGlobalShortcutSupportedArgument(
           supportsGlobalVoiceShortcut(process.platform, process.env),
         ),
+        ...(isHostClientMode() ? [HOST_CLIENT_MODE_ARGUMENT] : []),
         ...(ctx.gpuFallback ? [createGpuFallbackArgument()] : []),
       ],
       sandbox: true,

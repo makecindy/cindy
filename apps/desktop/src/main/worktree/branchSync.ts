@@ -2,10 +2,12 @@ import path from 'node:path';
 import { access, realpath } from 'node:fs/promises';
 import { gitExec, GitExecError, type GitExecOpts, type GitExecResult } from './gitExec';
 import {
+  assertMergeTreeRunsNoProgram,
   assertReadOnlyGitReady,
   createReadOnlyGitBudget,
   isMissingObjectError,
   readOnlyGitExec,
+  readOnlyStatusArgs,
   ReadOnlyGitUnavailableError,
   withTemporaryObjectStore,
 } from './readOnlyGit';
@@ -143,7 +145,8 @@ const MERGE_TREE_ARGS = ['merge-tree', '--write-tree', '--name-only', '--no-mess
 /**
  * Zero-mutation conflict preflight between local and remote refs via `git merge-tree --write-tree`.
  * A read-only caller runs it against a disposable object store so the tree object never lands in
- * the repository; if that store cannot be prepared the result stays conservative (conflict).
+ * the repository; if that store cannot be prepared, or a merge driver or renormalization would run
+ * an external program, the result stays conservative (conflict).
  * Fail-closed: if git is too old or the command fails unexpectedly, report conflict=true.
  */
 export async function preflightDivergedMergeTree(
@@ -156,6 +159,7 @@ export async function preflightDivergedMergeTree(
   const args = [...MERGE_TREE_ARGS, localRef, remoteRef];
   try {
     if (git.readOnly) {
+      await assertMergeTreeRunsNoProgram(baseRepo, git.budget);
       await withTemporaryObjectStore(baseRepo, git.budget, (extraEnv) => git.run(args, baseRepo, extraEnv));
     } else {
       await gitExec(args, baseRepo, localOpts);
@@ -308,7 +312,10 @@ async function readBranchSyncStatusWithin(
     ? dirtyPaths(
         (
           await git.run(
-            ['status', '--porcelain', '-z', '--untracked-files=all'],
+            [
+              ...(git.readOnly ? await readOnlyStatusArgs(status.checkoutPath, git.budget) : ['status']),
+              '--porcelain', '-z', '--untracked-files=all',
+            ],
             status.checkoutPath,
           )
         ).stdout,

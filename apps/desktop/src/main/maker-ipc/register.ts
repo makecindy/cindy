@@ -4206,6 +4206,8 @@ type SendToSessionInternalResult =
       worktreeBaseStaleReason?: string;
       /** create + useWorktree:仓库位于会被系统自行清空的临时目录(本机创建时回报)。 */
       worktreeTemporaryLocation?: true;
+      /** create + useWorktree:Multibox 创建 worktree 时返回的告警(例如跨 Unity 主版本跳过缓存)。 */
+      worktreeMultiboxWarnings?: string[];
       /** create:新任务的模型由哪台电脑提供；null = 本机。SSH 任务没有这个概念,省略。 */
       providerDeviceId?: string | null;
       /** create:供应电脑继承自来源任务,而不是调用方点名的。 */
@@ -8014,6 +8016,9 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
         sessionTurnActivityTracker.deleteSession(session.id);
         sessionListActivityTracker.deleteSession(session.id);
         turnNotificationRegistry.clearSession(session.id);
+        // 派发主张账本跟着会话走：会话关了，账与提醒状态一起销毁。销毁挂在共用
+        // 服务生命周期上（Host 走 maker 的 session:closed），两侧同一条路。
+        orcaTeamServiceForEvents?.forgetSessionMemoryState(session.id);
         getAgentIslandService()?.releaseSilentTurnHold(session.id);
         sessionTurnBoundaryGenerationById.delete(session.id);
         markSessionTurnEnded(session.id, undefined, {
@@ -8916,7 +8921,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     isQueueBusy: async (baseRepo) =>
       isWorktreeCreationQueueBusy(baseRepo, await shouldUseMultibox(baseRepo, { purpose: 'create' })),
     onWorktreeBound: (sessionId, meta) => {
-      broadcastSessionPatched(sessionId, { workingDir: meta.path, worktreePath: meta.path });
+      broadcastSessionPatched(sessionId, {
+        workingDir: meta.path,
+        worktreePath: meta.path,
+        ...(meta.multiboxWarnings?.length ? { worktreeMultiboxWarnings: meta.multiboxWarnings } : {}),
+      });
     },
     onChanged: broadcastWorktreeProvisioningChanged,
   });
@@ -15731,6 +15740,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 worktreeBaseRef: provOutcome.meta.sourceBranch,
                 ...(provOutcome.staleBaseReason ? { worktreeBaseStaleReason: provOutcome.staleBaseReason } : {}),
                 ...(await isInSystemTemporaryDirectory(provOutcome.meta.baseRepo) ? { worktreeTemporaryLocation: true as const } : {}),
+                ...(provOutcome.meta.multiboxWarnings?.length ? { worktreeMultiboxWarnings: provOutcome.meta.multiboxWarnings } : {}),
                 providerDeviceId: openedRow.agentDeviceId ?? null,
                   ...(openedRow.agentDeviceId && requestedAgentDeviceId === undefined ? { providerDeviceInherited: true as const } : {}),
                   projectDir: inherited.projectDir ?? null,
@@ -15959,6 +15969,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             worktreeBaseRef: handoffWorktree.meta.sourceBranch,
             ...(handoffWorktree.staleBaseReason ? { worktreeBaseStaleReason: handoffWorktree.staleBaseReason } : {}),
             ...(await isInSystemTemporaryDirectory(handoffWorktree.meta.baseRepo) ? { worktreeTemporaryLocation: true as const } : {}),
+            ...(handoffWorktree.meta.multiboxWarnings?.length ? { worktreeMultiboxWarnings: handoffWorktree.meta.multiboxWarnings } : {}),
           } : {}),
           // 回报模型实际由哪台电脑提供:省略 provider_device_id 时它继承自来源任务,
           // 调用方不看回执就分不清新任务用的是本机供应商还是另一台电脑的账号。
@@ -18005,6 +18016,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           overrides,
         );
       },
+      readSmartRouteFallback: async sessionId => {
+        const row = await getSessionRowSnapshot(sessionId);
+        if (!row || row.status !== 'active' || row.scheduledModelBaseline || !isModelGroupRecoverySource(row.source)) {
+          return null;
+        }
+        const binding = await activeModelGroupBinding(sessionId, row);
+        if (!binding || binding.selection.type !== 'route') return null;
+        if (!(await isModelGroupAutoSwitchEnabledForSelection(binding.selection))) return null;
+        return await modelGroupSessionStart.canRoute(binding.selection.id).catch(() => false) ? binding : null;
+      },
     }),
     readPluginName: getInstalledGhostName,
     send: sendToSessionInternal,
@@ -18023,7 +18044,30 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .limit(1);
       return latestAssistant;
     },
-    forkSessionAtMessage,
+    forkSessionAtMessage: async (sourceId, messageId, fallbackBinding) => {
+      if (!fallbackBinding) return forkSessionAtMessage(sourceId, messageId);
+      const assertOwner = captureSessionOwner();
+      assertOwner();
+      const forked = await forkSessionAtMessage(sourceId, messageId, {
+        assertCurrent: async () => assertOwner(),
+      });
+      assertOwner();
+      // A fork may start on a historical source. Match the binding to the child's
+      // concrete route so pre-send evaluation can use the inherited selection.
+      if (!forked.providerId || !bindModelGroupSession(
+        forked.id,
+        fallbackBinding.selection,
+        modelGroupCandidateKey({
+          agentKind: forked.agentKind,
+          model: forked.model,
+          providerId: forked.providerId,
+          agentDeviceId: forked.agentDeviceId ?? undefined,
+        }),
+        Date.now(),
+        { taskEffort: fallbackBinding.taskEffort, taskEffortLevel: fallbackBinding.taskEffortLevel },
+      )) throw new Error('无法为分叉任务绑定智能路由');
+      return forked;
+    },
     broadcastSessionCreated,
   }));
   setGhostSessionRevealer((sessionId) => openMainWindowSession(sessionId));
@@ -18272,6 +18316,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           isRemotePluginEngineDisabled: (deviceId, providerId) =>
             isProviderDisabled(readModelDisableOverrides(), remoteProviderDisableKey(deviceId, providerId)),
         });
+        if (config.modelGroup && config.modelGroupStart) {
+          pendingPluginGroupStarts.set(pluginGroupKey(pluginId, resolved.route), {
+            groupId: config.modelGroup,
+            token: config.modelGroupStart,
+          });
+          if (pendingPluginGroupStarts.size > 64) {
+            const oldest = pendingPluginGroupStarts.keys().next().value;
+            if (oldest !== undefined) pendingPluginGroupStarts.delete(oldest);
+          }
+        }
         return { ...target, ...resolved };
       },
       assertImProjectDispatch: (pluginId, project, task, granted) => {
@@ -18309,6 +18363,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const selection = peekModelGroupSessionBinding(taskId)?.selection;
         return selection?.type === 'route' ? selection.id : undefined;
       },
+      isModelGroupAutoSwitchEnabled: groupId =>
+        isModelGroupAutoSwitchEnabledForSelection({ type: 'route', id: groupId }),
       setModel: async (taskId, route, assertUnchanged, permissionMode, options) => {
         const outcome = await applyPluginTaskModelRoute(
           {
@@ -18419,16 +18475,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         // Receipt persistence/provider lookup can yield after the first resolution.
         // For stateful Smart Routing strategies (rotate/weighted/live quota), reuse the already-prepared
         // token and validate the concrete picked route directly instead of re-running prepare() twice.
+        const { modelGroup: _routeGroup, ...concreteRoute } = route;
+        const concreteKeys = ['agentKind', 'providerId', 'model', 'effort', 'fastMode', 'agentDeviceId'] as const;
         const activeGroupId = requestedRoute ? requestedRoute.modelGroup : cfg?.modelGroup;
-        const pendingGroup = activeGroupId ? pendingPluginGroupStarts.get(pluginGroupKey(pluginId, route)) : undefined;
+        const pendingGroup = activeGroupId ? pendingPluginGroupStarts.get(pluginGroupKey(pluginId, concreteRoute)) : undefined;
         if (pendingGroup && activeGroupId === pendingGroup.groupId) {
-          pendingPluginGroupStarts.delete(pluginGroupKey(pluginId, route));
-          const verified = await resolveRoute(pluginId, route, callId);
-          if ((Object.keys(verified) as Array<keyof PluginTaskRoute>).some(key => verified[key] !== route[key]))
+          pendingPluginGroupStarts.delete(pluginGroupKey(pluginId, concreteRoute));
+          const verified = await resolveRoute(pluginId, concreteRoute, callId);
+          if (concreteKeys.some(key => verified[key] !== concreteRoute[key]))
             throw new PluginTaskError('ROUTE_UNAVAILABLE', 'Plugin task route changed');
         } else {
           const currentRoute = await resolveRoute(pluginId, requestedRoute, callId);
-          if ((Object.keys(currentRoute) as Array<keyof PluginTaskRoute>).some(key => currentRoute[key] !== route[key]))
+          if (concreteKeys.some(key => currentRoute[key] !== concreteRoute[key]))
             throw new PluginTaskError('ROUTE_UNAVAILABLE', 'Plugin task route changed');
         }
         const requestedWorkingDir = targetContext ? targetContext.workingDir : (!isolatedWorkspace ? cfg?.workingDir : undefined);
@@ -21403,6 +21461,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
   }
 
+  async function isModelGroupAutoSwitchEnabledForSelection(selection: ModelGroupSelection): Promise<boolean> {
+    let config = readModelGroupsConfigForSelected();
+    if (!findModelGroupRoute(config, selection)) {
+      await refreshAutoModelGroupRoutes({ waitRemote: true }).catch(() => undefined);
+      config = readModelGroupsConfigForSelected();
+    }
+    return modelGroupAutoSwitchFor(config, selection);
+  }
+
   async function activeModelGroupBinding(sessionId: string, row: {
     source?: string | null; agentKind?: string | null; model?: string | null; providerId?: string | null; agentDeviceId?: string | null;
   }) {
@@ -21726,7 +21793,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (await hasExplicitSessionTaskModel(sessionId)) return false;
     const binding = await activeModelGroupBinding(sessionId, row);
     if (!binding) return false;
-    return modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), binding.selection);
+    return isModelGroupAutoSwitchEnabledForSelection(binding.selection);
   };
 
   canUseBotRuntimeFallbackHolder = async (sessionId) => {
@@ -21734,7 +21801,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!row || row.status !== 'active' || row.scheduledModelBaseline) return false;
     if (await hasExplicitSessionTaskModel(sessionId)) return false;
     const binding = await activeModelGroupBinding(sessionId, row);
-    if (binding && !modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), binding.selection)) {
+    if (binding && !(await isModelGroupAutoSwitchEnabledForSelection(binding.selection))) {
       return false;
     }
     const [link] = await getDbClient()
@@ -23681,7 +23748,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const groupBinding = row && isModelGroupRecoverySource(row.source)
         ? await activeModelGroupBinding(sessionId, row) : null;
       if (groupBinding) {
-        modelGroupInputs.set(createOpts, modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), groupBinding.selection) ? 'enabled' : 'disabled');
+        modelGroupInputs.set(createOpts, (await isModelGroupAutoSwitchEnabledForSelection(groupBinding.selection)) ? 'enabled' : 'disabled');
       } else {
         modelGroupInputs.delete(createOpts);
       }
@@ -23792,7 +23859,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const groupBinding = !ownsQuotaRoute() && botInput && isModelGroupRecoverySource(botInput.source)
           ? await activeModelGroupBinding(sessionId, botInput) : null;
         if (groupBinding) {
-          modelGroupInputs.set(args[2], modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), groupBinding.selection) ? 'enabled' : 'disabled');
+          modelGroupInputs.set(args[2], (await isModelGroupAutoSwitchEnabledForSelection(groupBinding.selection)) ? 'enabled' : 'disabled');
         } else {
           modelGroupInputs.delete(args[2]);
         }

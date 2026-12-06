@@ -636,6 +636,69 @@ describe('resolveSharedImProjectPluginRoute', () => {
       resolveSharedImProjectPluginRoute({ ...builtin, permissionMode: 'unknown' }, deps),
     ).rejects.toMatchObject({ name: 'PluginTaskError', code: 'ROUTE_UNAVAILABLE' });
   });
+
+  it('preserves modelGroup for built-in, local ACP, and remote ACP shared IM project routes', async () => {
+    const remoteEngine = makePluginEngineView({
+      providerId: ACP_ENGINE_A,
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high'] }],
+    });
+    const deps = makeImProjectDeps([remoteEngine], {
+      admitLocalPluginEngine: (selection) => ({
+        agentKind: 'acp',
+        providerId: selection.providerId,
+        model: selection.model,
+        effort: selection.effort,
+        fastMode: false,
+      }),
+    });
+    await expect(
+      resolveSharedImProjectPluginRoute(
+        {
+          agentKind: 'claude-code',
+          providerId: 'anthropic',
+          model: 'claude-opus-5-5',
+          effort: 'high',
+          permissionMode: 'bypassPermissions',
+          agentDeviceId: 'share:s1',
+          modelGroup: 'src:opus',
+        },
+        deps,
+      ),
+    ).resolves.toMatchObject({
+      route: { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: 'share:s1', modelGroup: 'src:opus' },
+    });
+    await expect(
+      resolveSharedImProjectPluginRoute(
+        {
+          agentKind: 'acp',
+          providerId: ACP_ENGINE_A,
+          model: 'gemini-4-neon',
+          effort: 'high',
+          permissionMode: 'bypassPermissions',
+          modelGroup: 'route:custom',
+        },
+        deps,
+      ),
+    ).resolves.toMatchObject({
+      route: { agentKind: 'acp', providerId: ACP_ENGINE_A, model: 'gemini-4-neon', modelGroup: 'route:custom' },
+    });
+    await expect(
+      resolveSharedImProjectPluginRoute(
+        {
+          agentKind: 'acp',
+          providerId: ACP_ENGINE_A,
+          model: 'gemini-4-neon',
+          effort: 'high',
+          permissionMode: 'bypassPermissions',
+          agentDeviceId: 'mac-mini',
+          modelGroup: 'src:gemini',
+        },
+        deps,
+      ),
+    ).resolves.toMatchObject({
+      route: { agentKind: 'acp', providerId: ACP_ENGINE_A, model: 'gemini-4-neon', agentDeviceId: 'mac-mini', modelGroup: 'src:gemini' },
+    });
+  });
 });
 
 describe('normalizeImProjectPermissionMode', () => {
