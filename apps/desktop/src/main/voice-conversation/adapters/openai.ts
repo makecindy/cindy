@@ -1,8 +1,16 @@
+import { MIMEType } from 'node:util';
 import type { SpeechAdapter } from './types.js';
 import { openRouterSpeechRequiresMp3 } from '../openrouter.js';
 
 export const openaiSpeechAdapter: SpeechAdapter = {
   contentTypes: ['audio/pcm', 'audio/x-pcm', 'application/octet-stream'],
+  declaredSampleRate(contentType) {
+    const { params } = new MIMEType(contentType);
+    const rate = params.get('rate') ?? params.get('sample_rate') ?? params.get('sample-rate');
+    if (!rate || !/^\d+$/.test(rate)) return undefined;
+    const hz = Number(rate);
+    return hz >= 8_000 && hz <= 96_000 ? hz : undefined;
+  },
   request(prefix, input) {
     // OpenRouter's MiniMax adapter rejects PCM; direct MiniMax and compatible
     // gateways keep their existing contracts. Do not retry a paid PCM request.

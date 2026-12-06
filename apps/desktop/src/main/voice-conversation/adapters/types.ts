@@ -20,6 +20,7 @@ export type SpeechRequest = {
  * must cancel the provider reader for either format. */
 export type SpeechAdapter = {
   contentTypes: readonly string[];
+  declaredSampleRate?(contentType: string): number | undefined;
   request(prefix: string, input: SpeechInput): SpeechRequest;
   pcm(body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array>;
 };
