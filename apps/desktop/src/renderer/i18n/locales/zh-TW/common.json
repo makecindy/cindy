@@ -2115,7 +2115,7 @@
       "terminalShell": "預設終端 shell",
       "composer": "訊息輸入",
       "linkOpen": "開啟連結",
-      "streamFade": "回覆動效",
+      "streamFade": "回覆動畫",
       "compatMode": "小技巧",
       "voiceInput": "語音",
       "import": "任務匯入",
@@ -2177,7 +2177,7 @@
         "add": "新增",
         "reload": "重新讀取 ~/.ssh/config",
         "connect": "連線",
-        "disconnect": "斷開",
+        "disconnect": "中斷連線",
         "remove": "移除",
         "expand": "展開 agent 設定",
         "collapse": "收起 agent 設定",
@@ -2278,7 +2278,7 @@
         "displayNamePlaceholder": "選填，僅在 Cindy 中顯示",
         "hostname": "主機名",
         "user": "使用者",
-        "port": "埠",
+        "port": "連接埠",
         "authMethod": "認證方式",
         "auth": {
           "agent": "SSH agent（推薦）",
@@ -2353,6 +2353,12 @@
         "errorWorkdirEmpty": "請輸入遠端工作目錄",
         "modelCatalogLoading": "模型目錄尚未就緒，請稍後重試",
         "modelCatalogFailed": "模型目錄讀取失敗，請在模型設定中重新整理後重試",
+        "codexNotInstalled": "SSH 主機尚未安裝 Codex。請在該主機上安裝後重試。",
+        "codexIncompatible": "SSH 主機上的 Codex 版本不相容。請更新後重試。",
+        "codexNotSignedIn": "請在 SSH 主機上登入 Codex，再重試。",
+        "codexDaemonUnavailable": "SSH 主機上的 Codex 常駐程序尚未就緒。請在該主機上啟動後重試。",
+        "sshTrustRequired": "請在連線至 SSH 主機時驗證主機指紋，再重試。",
+        "sshPassphraseRequired": "請連線至 SSH 主機並輸入私鑰密碼，再重試。",
         "noCompatibleModel": "沒有可用於 SSH 遠端的模型，請先在模型設定中連接相容的供應商",
         "errorWorkdirIsFile": "{{path}} 已存在但不是目錄，換一個路徑",
         "confirmCreateTitle": "目錄不存在，建立嗎？",
@@ -6034,7 +6040,7 @@
         "unavailableBody": "輔助模型暫時無法使用。",
         "recovered": "輔助模型已恢復",
         "recoveredBody": "最近一次輔助請求已成功。",
-        "details": "詳細資料",
+        "details": "詳情",
         "settings": "輔助模型設定"
       },
       "viewSettings": "查看設定",
@@ -6579,7 +6585,7 @@
           "updatingBody": "更新完成後會自動恢復連線。",
           "selectPluginTitle": "選擇瀏覽器擴充功能",
           "selectPluginBody": "請開啟插件詳情，選擇「使用此瀏覽器擴充功能」，確認 Cindy 使用的擴充功能。",
-          "selectPlugin": "開啟插件",
+          "selectPlugin": "打開插件",
           "updatePluginTitle": "更新 Cindy Chrome 插件",
           "updatePluginBody": "已安裝的 Cindy Chrome 插件版本較舊，還不支援「我的瀏覽器」。更新到最新版後，再依提示把擴充功能裝進瀏覽器。",
           "updatePlugin": "前往更新",
@@ -7370,7 +7376,7 @@
             "checking": "正在檢查伺服器支援…",
             "unavailable": "當前伺服器尚未開放",
             "disabled": "已停用",
-            "none": "未繫結",
+            "none": "未關聯",
             "pending": "開啟 Telegram 並點選 Start 完成關聯",
             "awaiting_confirmation": "請在 Telegram 內確認切換裝置",
             "confirmed": "{{user}} 已關聯 @{{bot}}",
@@ -7426,7 +7432,7 @@
             },
             "mode": {
               "mention": "僅 @",
-              "always": "全部回應"
+              "always": "全回應"
             }
           }
         },
@@ -10275,7 +10281,7 @@
           "followAuxiliaryUnset": "跟隨系統輔助模型",
           "remoteQuickAnswerHint": "這個模型不在本機執行。快問快答只能從本機發出，會改用系統輔助模型。"
         },
-        "toolsTitle": "Tools",
+        "toolsTitle": "工具",
         "toolCount_other": "{{count}} 個",
         "permissionsTitle": "權限",
         "infoDescription": "描述",
@@ -11050,10 +11056,10 @@
         "tokenEditPlaceholder": "留空將刪除已存 token",
         "tokenSaved": "已儲存",
         "tokenHelp": "用於鑑權：Claude 會以 Authorization: Bearer 標頭傳送；Codex 僅支援 Bearer 型鑑權。",
-        "headers": "請求頭(可選)",
+        "headers": "請求標頭（選填）",
         "headerNamePlaceholder": "Header 名",
         "headerValuePlaceholder": "值",
-        "addHeader": "新增請求頭",
+        "addHeader": "新增請求標頭",
         "removeRow": "刪除此行"
       },
       "errors": {
@@ -12238,7 +12244,7 @@
   },
   "contentHeader": {
     "toggleSidebar": "切換側邊欄",
-    "exitFullscreen": "退出全螢幕",
+    "exitFullscreen": "結束全螢幕",
     "collapseSidebar": "收起側邊欄",
     "expandSidebar": "展開側邊欄",
     "collapsePanel": "收起",
@@ -13703,7 +13709,7 @@
       },
       "memberStatus": {
         "paused": "已暫停",
-        "unavailable": "無法使用"
+        "unavailable": "不可用"
       },
       "mention": {
         "all": "所有人",
@@ -14376,7 +14382,7 @@
         "dissolveNote": "解散後無法恢復。所有成員將無法傳送訊息，進行中的工作會停止，邀請會失效。成員仍可查看原本有權存取的歷史訊息。",
         "hide": "從我的列表移除",
         "hideNote": "從你所有裝置的列表中移除此群聊。不改變成員關係，不刪除歷史訊息、不停止進行中的工作，也不影響其他成員。",
-        "leave": "退出群聊",
+        "leave": "退出群組",
         "leaveNote": "你和你的夥伴將退出此群聊，不再接收新訊息，也無法查看群歷史。",
         "unavailable": "目前伺服器或電腦尚不支援此操作。",
         "dissolved": "群聊已解散，仍可查看有權存取的歷史訊息。",
@@ -14507,7 +14513,7 @@
         "deleteBody": "刪除後夥伴不再使用這個技能，內容無法復原。之後需要時，可以在對話裡請它重新記下。",
         "unsavedTitle": "尚有未儲存的修改",
         "unsavedDescription": "離開後會捨棄這次對技能的修改。",
-        "discard": "放棄修改",
+        "discard": "捨棄修改",
         "continueEditing": "繼續編輯",
         "descriptionLabel": "什麼時候用",
         "bodyLabel": "做法"
@@ -14802,7 +14808,7 @@
         "connecting": "連線中…",
         "offline": "已離線",
         "conflict": "另一台裝置正在使用這個機器人",
-        "error": "發生錯誤",
+        "error": "出錯",
         "idle": "未連線"
       },
       "remove": "移除",
@@ -16718,7 +16724,7 @@
         "viaSource": "來源：{{source}}",
         "emptyTitle": "暫無可用來源",
         "emptyDesc": "連線一個支援當前模型的來源後即可選擇",
-        "disconnected": "已斷開"
+        "disconnected": "已中斷"
       },
       "agentSwitch": {
         "hint": "選擇切換到 {{agent}} 後使用的模型"
@@ -16762,7 +16768,7 @@
         "providerGroupUnassigned": "開始後由電腦組選一台電腦，用量依那台顯示",
         "routeTaskEffort": "推理強度只對這個任務生效（路由「{{name}}」本身不變）"
       },
-      "modelListAria": "模型清單",
+      "modelListAria": "模型列表",
       "speed": {
         "label": "速度",
         "standard": "標準",
@@ -17205,7 +17211,7 @@
     },
     "deviceSwitcher": {
       "label": "裝置",
-      "localHint": "在這臺電腦上執行",
+      "localHint": "在這台電腦上執行",
       "onlineHint": "已連線，可在其上建立",
       "offlineHint": "離線 · 連上後可用",
       "attachmentsDropped": "已移除 {{count}} 個附件：它們是上一臺裝置上的檔案",
@@ -18170,7 +18176,7 @@
       "dismissTitle": "暫不恢復"
     },
     "media": {
-      "clickToZoom": "點擊放大",
+      "clickToZoom": "點選放大",
       "audioProgress": "播放進度",
       "audioPlay": "播放音訊",
       "audioPause": "暫停音訊",
@@ -18672,7 +18678,7 @@
       "openInSidebarFileBrowser": "在檔案列表中定位",
       "openInSidebarFileBrowserFailed": "在側邊欄檔案瀏覽器中開啟失敗",
       "openInSidebarFileBrowserOutsideWorkdir": "該檔案不在當前任務工作目錄內，無法在側邊欄檔案瀏覽器中定位",
-      "openInDefaultBrowser": "在瀏覽器開啟",
+      "openInDefaultBrowser": "在瀏覽器中檢視",
       "copyLink": "複製連結",
       "addPrToHeader": "加入頂欄",
       "prAlreadyInHeader": "已在頂欄",
@@ -18931,7 +18937,7 @@
       "botTitle": "本次成果",
       "relatedFiles": "相關檔案 {{count}}",
       "openWebPreview": "開啟網頁預覽",
-      "showMore": "顯示另外 {{count}} 個",
+      "showMore": "再顯示 {{count}} 個",
       "showLess": "收起",
       "artifactLabel": "成品",
       "formats": {
@@ -20236,7 +20242,7 @@
       "branchTooltip": "當前分支：{{branch}}",
       "pr": {
         "status": {
-          "open": "開放中",
+          "open": "開啟中",
           "draft": "草稿",
           "merged": "已合併",
           "closed": "已關閉"
@@ -20330,7 +20336,7 @@
             "timeout": "裝置碼已過期，請重試取得新裝置碼。"
           },
           "account": {
-            "checking": "正在檢查 GitHub 連接…",
+            "checking": "正在檢查 GitHub 連線…",
             "connected": "已連接 · @{{login}}",
             "missing": "連接 GitHub 後即可使用。",
             "auth": "授權已失效，請重新登入或更換下方備用 Token。",
@@ -20766,7 +20772,7 @@
       "status": {
         "active": "啟用",
         "paused": "已暫停",
-        "expired": "單次",
+        "expired": "一次",
         "running": "執行中"
       },
       "summary": {
@@ -21482,7 +21488,7 @@
           "gpt": "GPT",
           "gpt-budget": "GPT 折扣",
           "google": "Google",
-          "china": "China"
+          "china": "中國"
         },
         "effortHeading": "推理強度",
         "effortDefault": "預設",
@@ -21903,7 +21909,7 @@
       "alreadyDuplicate": "已標記為重複",
       "markDuplicateDisabled": "標記為重複（已停用）",
       "markDuplicate": "標記為重複…",
-      "privateNoDuplicate": "私有 Issue 不參與重複鏈路"
+      "privateNoDuplicate": "私有 Issue 無法設定重複關聯"
     },
     "duplicate": {
       "marked": "已標記為重複",
@@ -23726,7 +23732,7 @@
           "invoiceTitle": "發票抬頭",
           "contact": "聯絡人",
           "phone": "聯絡電話",
-          "email": "信箱"
+          "email": "電子郵件"
         },
         "selfService": {
           "subtitle": "填寫開票資訊，送出後自動進入開票流程。",
@@ -24773,7 +24779,7 @@
         "conflictConfirm": {
           "title": "兩台電腦改到了同一處",
           "description": "確認後會建立獨立任務，由 Agent 把兩邊的修改合在一起，兩邊的功能都會保留；無法同時保留時會先問你。取消將放棄本次合併，兩邊的個人版都不變。",
-          "confirm": "確認並處理",
+          "confirm": "確認並解決",
           "cancel": "取消合併"
         }
       }
@@ -25908,7 +25914,7 @@
     "open": "開啟預覽",
     "zoomIn": "放大",
     "zoomOut": "縮小",
-    "fit": "符合視窗",
+    "fit": "適應視窗",
     "actualSize": "原始尺寸（1:1）",
     "save": "儲存原件",
     "share": "分享",

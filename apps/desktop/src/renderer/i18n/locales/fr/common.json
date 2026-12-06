@@ -1670,7 +1670,7 @@
       "liveActivityWaiting_other": "{{count}} tâches vous attendent",
       "liveActivityWaiting_many": "{{count}} tâches vous attendent",
       "error": "Erreur",
-      "input": "Saisie",
+      "input": "Entrée",
       "done": "Terminé",
       "running": "En cours",
       "networkReconnecting": "({{attempt}}/{{maxAttempts}}) Connexion interrompue, reconnexion…",
@@ -1836,7 +1836,7 @@
       "subscription": "Abonnement",
       "noBalance": "Aucun solde disponible",
       "unknownRemaining": "Montant restant indisponible",
-      "noData": "Pas encore de données",
+      "noData": "Aucune donnée",
       "windowLeft": "{{window}} restant"
     },
     "say": {
@@ -2140,7 +2140,7 @@
     },
     "title": "Paramètres",
     "search": {
-      "ariaLabel": "Rechercher dans les paramètres",
+      "ariaLabel": "Rechercher un paramètre",
       "placeholder": "Rechercher un paramètre",
       "resultsLabel": "Résultats de recherche dans les paramètres",
       "noResults": "Aucun paramètre trouvé. Essayez un autre mot-clé."
@@ -2439,6 +2439,12 @@
         "errorWorkdirEmpty": "Saisissez un répertoire de travail distant",
         "modelCatalogLoading": "Le catalogue de modèles n'est pas encore prêt. Réessayez dans un instant.",
         "modelCatalogFailed": "Impossible de charger le catalogue de modèles. Actualisez-le dans les paramètres des modèles et réessayez.",
+        "codexNotInstalled": "Codex n’est pas installé sur l’hôte SSH. Installez-le sur cet hôte, puis réessayez.",
+        "codexIncompatible": "La version de Codex sur l’hôte SSH est incompatible. Mettez-la à jour, puis réessayez.",
+        "codexNotSignedIn": "Connectez-vous à Codex sur l’hôte SSH, puis réessayez.",
+        "codexDaemonUnavailable": "Le service Codex sur l’hôte SSH n’est pas prêt. Démarrez-le sur cet hôte, puis réessayez.",
+        "sshTrustRequired": "Vérifiez l’empreinte de l’hôte lors de la connexion SSH, puis réessayez.",
+        "sshPassphraseRequired": "Connectez-vous à l’hôte SSH, saisissez la phrase secrète de la clé privée, puis réessayez.",
         "noCompatibleModel": "Aucun modèle n'est disponible pour SSH. Connectez d'abord un fournisseur compatible dans les paramètres des modèles.",
         "errorWorkdirIsFile": "{{path}} existe mais n'est pas un répertoire ; choisissez un autre chemin",
         "confirmCreateTitle": "Le répertoire n'existe pas. Le créer ?",
@@ -3951,7 +3957,7 @@
       }
     },
     "sessionImport": {
-      "title": "Importer des sessions",
+      "title": "Import de sessions",
       "description": "Importez dans Cindy des sessions provenant d’autres outils de programmation avec IA et poursuivez votre travail. Cindy lit les originaux sans jamais les modifier.",
       "rescan": "Rechercher à nouveau",
       "allSources": "Toutes les sources",
@@ -4864,7 +4870,7 @@
           "pricingLabel": "Tarifs",
           "noPricing": "Aucune donnée tarifaire pour cette route",
           "perMtok": "/ million de jetons",
-          "discount": "Remise",
+          "discount": "Réduction",
           "defaultEffort": "Effort de raisonnement par défaut",
           "defaultEffortHint": "L'effort initial pour les nouvelles tâches. Vous pouvez toujours l'ajuster au sein d'une tâche.",
           "contextLimit": "Limite de contexte",
@@ -6883,7 +6889,7 @@
           "checkFailed": "Impossible de rechercher des mises à jour",
           "rateLimited": "Vérifications limitées par GitHub",
           "lastChecked": "Dernière vérification : {{time}}",
-          "check": "Rechercher des mises à jour",
+          "check": "Vérifier les mises à jour",
           "retry": "Réessayer",
           "notChecked": "Pas encore vérifié",
           "action": "Mettre à jour",
@@ -7540,7 +7546,7 @@
             },
             "emojiHint": {
               "off": "Aucune réaction emoji.",
-              "minimal": "👀 à la réception, 👍 en cas de succès, 👎 en cas d'échec.",
+              "minimal": "👀 à la réception, 👍 en cas de réussite, 👎 en cas d'échec.",
               "expressive": "Les tâches terminées tirent au hasard dans des réserves distinctes de réactions positives et négatives."
             },
             "groupQuoteLabel": "Citer la question dans les groupes",
@@ -7550,7 +7556,7 @@
               "all": "Chaque réponse"
             },
             "groupQuoteHint": {
-              "off": "Les réponses dans les groupes ne sont pas rattachées à la question.",
+              "off": "Les réponses de groupe ne sont pas rattachées à la question.",
               "first": "La première réponse cite la question (recommandé).",
               "all": "Chaque message de la réponse cite la question."
             },
@@ -7561,7 +7567,7 @@
             },
             "error": {
               "load": "Impossible de charger le comportement Telegram. Vérifiez la connexion et réessayez.",
-              "save": "Le comportement Telegram n'a pas été enregistré. Les derniers paramètres confirmés ont été rétablis.",
+              "save": "Le comportement Telegram n'a pas été enregistré. Les derniers paramètres confirmés ont été restaurés.",
               "retry": "Réessayer le chargement"
             }
           },
@@ -7571,7 +7577,7 @@
             "empty": "Aucun groupe pour l'instant. Ajoutez le bot à un groupe et envoyez un message depuis votre compte associé.",
             "error": {
               "load": "Impossible de charger les groupes Telegram. Vérifiez la connexion et réessayez.",
-              "save": "Le mode de groupe n'a pas été enregistré. Le dernier mode confirmé a été rétabli.",
+              "save": "Le mode du groupe n'a pas été enregistré. Le dernier mode confirmé a été restauré.",
               "retry": "Réessayer le chargement"
             },
             "mode": {
@@ -8830,7 +8836,7 @@
             "aria": "Autoriser cette instance de Cindy à utiliser le Codex Micro"
           },
           "status": {
-            "connecting": "Connexion",
+            "connecting": "Connexion…",
             "connected": "Connecté",
             "not-detected": "Non détecté",
             "present": "Connecté",
@@ -10398,7 +10404,7 @@
           "installed": "Version installée {{version}}",
           "upstream": "Version publiée {{version}}",
           "prerelease": "Préversion",
-          "check": "Rechercher des mises à jour",
+          "check": "Vérifier les mises à jour",
           "update": "Télécharger et installer",
           "connect": "Se connecter à GitHub",
           "checking": "Recherche de mises à jour…",
@@ -11222,7 +11228,7 @@
         "removeRow": "Retirer la ligne"
       },
       "errors": {
-        "nameRequired": "Le nom d'affichage est obligatoire",
+        "nameRequired": "Le nom affiché est obligatoire",
         "urlInvalid": "Saisissez une URL http(s) valide"
       },
       "toast": {
@@ -12283,7 +12289,7 @@
         "share": "Part",
         "input": "Entrée",
         "output": "Sortie",
-        "cacheRead": "Cache lu",
+        "cacheRead": "Lecture du cache",
         "cacheCreate": "Cache écrit",
         "hitRate": "Taux de succès du cache"
       }
@@ -12770,7 +12776,7 @@
       },
       "commit": {
         "placeholder": "Message de commit…",
-        "submit": "Valider",
+        "submit": "Commit",
         "submitAndPush": "Valider et pousser",
         "includeUnstaged": "Inclure les modifications non indexées",
         "disabledNoStaged": "Aucune modification indexée.",
@@ -13075,7 +13081,7 @@
       "tableLabel": "Moniteur d'activité",
       "sortBy": "Trier par {{column}}",
       "loading": "Lecture des processus…",
-      "remoteUnavailableTitle": "Indisponible pour les sessions distantes",
+      "remoteUnavailableTitle": "Indisponible pour les sessions à distance",
       "remoteUnavailableDescription": "Le moniteur d'activité n'est disponible que pour les sessions locales.",
       "selectHint": "Sélectionnez un processus",
       "readOnlyHint": "Seuls les processus d'Agent utilisés pour les tâches peuvent être arrêtés",
@@ -15113,8 +15119,8 @@
           "ownerHint": "La première personne qui envoie un message privé à ce bot en devient le propriétaire ; ses demandes sont exécutées avec les autorisations de {{name}}. Dans les groupes, il répond lorsqu'il est @mentionné."
         },
         "discord": {
-          "tokenLabel": "Jeton du bot",
-          "tokenPlaceholder": "Collez le jeton du bot Discord",
+          "tokenLabel": "Bot Token",
+          "tokenPlaceholder": "Collez le Bot Token Discord",
           "ownerLabel": "Votre ID d'utilisateur Discord",
           "ownerPlaceholder": "ID de 17 à 20 chiffres",
           "ownerHint": "Seuls les messages privés provenant de cet ID parviennent à {{name}}, avec les autorisations propres à {{name}}."
@@ -17133,7 +17139,7 @@
     },
     "folderPicker": {
       "selectFolder": "Choisir un dossier",
-      "selectProject": "Choisir un projet",
+      "selectProject": "Sélectionner un projet",
       "projects": "Projets",
       "noProjects": "Aucun projet",
       "recent": "Récents",
@@ -19100,12 +19106,12 @@
       "daemonNotReady": "{{manager}} a été mis à niveau, mais le daemon distant n'a pas encore démarré : veuillez renvoyer votre message manuellement"
     },
     "remoteError": {
-      "SSH_HARNESS_SWITCH_UNSUPPORTED": "Cette tâche SSH ne peut pas changer de Harness. Choisissez un modèle dans son Harness actuel, ou créez une nouvelle tâche SSH avec le Harness dont vous avez besoin.",
+      "SSH_HARNESS_SWITCH_UNSUPPORTED": "Cette tâche SSH ne peut pas changer de Harness. Choisissez un modèle dans son Harness actuel, ou créez une nouvelle tâche SSH avec le Harness souhaité.",
       "CONTEXT_COMPACTION_MODEL_UNAVAILABLE": "La compression du contexte a échoué lors du changement de modèle, car cette connexion ne permet pas d’utiliser le modèle précédent.",
-      "MODEL_SELECTION_UNAVAILABLE": "Le modèle sélectionné n'est plus disponible auprès de son fournisseur. Vérifiez la connexion dans les paramètres ou choisissez un autre modèle disponible.",
+      "MODEL_SELECTION_UNAVAILABLE": "Le modèle sélectionné n'est plus disponible auprès de son fournisseur. Vérifiez la connexion dans les Paramètres ou choisissez un autre modèle disponible.",
       "MODEL_CATALOG_UNCONFIRMED": "Impossible de confirmer la liste des modèles. Votre modèle sélectionné a été conservé. Actualisez la liste des modèles et réessayez.",
       "SNAPSHOT_DISPATCH_INTENT_TIMEOUT": "Message non envoyé. Cindy n’a pas pu confirmer le journal de sécurité à temps.",
-      "HARNESS_SWITCH_NOT_READY": "Le changement de Harness n'est pas prêt. Consultez les détails de l'erreur et réessayez une fois le Harness prêt.",
+      "HARNESS_SWITCH_NOT_READY": "Le changement de Harness n'est pas prêt. Consultez le détail de l'erreur et réessayez une fois le Harness prêt.",
       "DEVICE_LINK_BUSY": "L'ordinateur distant est occupé. Veuillez réessayer dans un instant.",
       "REMOTE_DAEMON_CLOSED": "La connexion distante a été coupée, peut-être pendant une mise à jour. Ce tour est terminé. Renvoyez le message.",
       "REMOTE_LOCAL_ATTACHMENT_UNSUPPORTED": "Les pièces jointes locales (fichiers/images) ne sont pas accessibles dans les sessions distantes. Collez plutôt directement le contenu.",
@@ -19172,7 +19178,7 @@
       "REMOTE_AGENT_DEVICE_LIMIT": "Cet appareil a atteint sa limite de sessions distantes. Archivez les sessions inutilisées ou demandez au propriétaire du fournisseur de relever la limite dans Accès distant et partage.",
       "REMOTE_AGENT_TOTAL_LIMIT": "L'ordinateur du fournisseur a atteint sa limite totale de sessions distantes. Demandez au propriétaire de libérer les sessions inutilisées ou de relever la limite dans Accès distant et partage.",
       "REMOTE_AGENT_RESUME_LOST": "La conversation précédente sur l'autre ordinateur n'a pas pu être reconnectée : l'Agent continue donc sans ce contexte.",
-      "DEVICE_LINK_MEDIA_ACCESS_DENIED": "Cindy ne peut pas lire la pièce jointe source ; le message n'a pas été envoyé. Enregistrez une copie dans Téléchargements ou dans un autre dossier accessible, retirez la pièce jointe d'origine et ajoutez la copie à l'aide du bouton de pièce jointe avant de renvoyer."
+      "DEVICE_LINK_MEDIA_ACCESS_DENIED": "Cindy ne peut pas lire la pièce jointe d'origine ; le message n'a pas été envoyé. Enregistrez-en une copie dans Téléchargements ou un autre dossier accessible, retirez la pièce jointe d'origine et ajoutez la copie avec le bouton de pièce jointe avant de renvoyer le message."
     },
     "generatedFiles": {
       "title": "Fichiers créés dans ce message",
@@ -19634,8 +19640,8 @@
       "spawningAgent": "Lancement d'un sous-Agent…",
       "done": "Terminé",
       "waiting": "Un instant…",
-      "working": "Traitement…",
-      "running": "Exécution…",
+      "working": "Travail en cours…",
+      "running": "En cours…",
       "waitingWorkflow": "En attente du Workflow…",
       "waitingWorkflowProgress": "En attente du Workflow · {{done}}/{{total}} Agents",
       "turnStart": "Traitement en cours, {{name}}…",
@@ -20380,7 +20386,7 @@
         "tomorrow": "Demain",
         "nextWeek": "La semaine prochaine",
         "indefinite": "Indéfiniment",
-        "custom": "Personnaliser…",
+        "custom": "Personnalisé…",
         "wakeAt": "Date et heure de rappel",
         "timeZone": "Heure locale ({{zone}})",
         "invalidTime": "Choisissez une date et une heure futures dans l’année à venir.",
@@ -21459,7 +21465,7 @@
         "schedule": "Déclenchement",
         "notify": "Notifier",
         "prompt": "Prompt",
-        "once": "Une fois",
+        "once": "Ponctuelle",
         "automatic": "Automatique",
         "manually": "Manuellement",
         "session": "Session",
@@ -22685,7 +22691,7 @@
     },
     "sidebar": {
       "loading": "chargement…",
-      "skillHub": "Skill Hub",
+      "skillHub": "SkillHub",
       "backToLocal": "Retour aux skills locaux",
       "openInExplorer": "Ouvrir dans le gestionnaire de fichiers",
       "nameTakenAria": "Nom déjà utilisé",
@@ -23031,7 +23037,7 @@
         "message": "Choisissez une catégorie avant de publier sur la marketplace"
       },
       "NAME_TAKEN": {
-        "title": "Nom déjà pris",
+        "title": "Nom déjà utilisé",
         "message": "Ce nom est déjà utilisé par un autre auteur. Renommez le skill et republiez-le."
       },
       "INVALID_DEPT": {
@@ -23649,7 +23655,7 @@
       "labelPlaceholder": "Libellé du Worker (laisser vide pour conserver)",
       "labelInvalid": "Le libellé ne peut contenir que des lettres, des chiffres, des traits d'union et des traits de soulignement",
       "duplicateLabel": "Le libellé {{label}} est déjà utilisé par un autre Worker de cette équipe",
-      "saveFailed": "Échec de l'enregistrement. Veuillez réessayer.",
+      "saveFailed": "Échec de l'enregistrement, veuillez réessayer",
       "labelLocked": "Le libellé de ce Worker est référencé par un plan d'équipe de plugin actif et ne peut pas être modifié avant la fin du plan. Modifiez le nom du rôle ou libérez d'abord le Worker."
     }
   },
@@ -24748,8 +24754,8 @@
       "cacheProgress": "Résolues {{resolved}} · Réutilisées {{reused}} · Téléchargées {{downloaded}}",
       "pending": "En attente de la préparation des sources",
       "ready": "Les sources sont prêtes",
-      "failed": "Échec de la préparation des sources",
-      "cancelled": "Préparation des sources arrêtée",
+      "failed": "Échec de la préparation de la source",
+      "cancelled": "Préparation de la source interrompue",
       "errors": {
         "unsupportedVersion": "Cette version de build n'est pas prise en charge.",
         "tagNotFound": "Le tag de version requis est introuvable.",
@@ -25029,7 +25035,7 @@
         "title": "Arrêter la génération de cette version ?",
         "description": "Cela arrête aussi sa tâche de résolution des conflits, abandonne les modifications temporaires de résolution, nettoie les fichiers temporaires et annule les fusions qui n'ont pas abouti à une version enregistrée. Les modifications des tâches d'origine, l'historique des tâches et les versions enregistrées seront conservés."
       },
-      "stopping": "Arrêt…",
+      "stopping": "Arrêt en cours…",
       "progress": {
         "waiting": "En attente du démarrage",
         "syncing": "Synchronisation des dernières sources",
@@ -25108,7 +25114,7 @@
         "resolve": "Résoudre les conflits",
         "retry": "Réessayer",
         "build": "Générer la version personnelle",
-        "end": "Terminer le build",
+        "end": "Clore le build",
         "retry-prepare": "Relancer la préparation",
         "retry-cleanup": "Relancer le nettoyage"
       },
@@ -25574,7 +25580,7 @@
       "days": "Au moins {{count}} jours",
       "unlimited": "À tout moment",
       "custom": "Personnalisé…",
-      "customDays": "Jours personnalisés",
+      "customDays": "Nombre de jours",
       "dayUnit": "jours ou plus",
       "apply": "Appliquer",
       "expiring": "Utiliser avant l'expiration d'une carte",
@@ -25582,7 +25588,7 @@
       "minutes": "{{count}} minutes avant l'expiration",
       "hours": "{{count}} heures avant l'expiration",
       "hint": "Chaque règle utilise la carte qui expire le plus tôt. Ignorée lorsque tous les quotas sont pleins. S'exécute sur cet ordinateur tant que Cindy est ouverte.",
-      "failed": "Impossible d'enregistrer. Réessayez.",
+      "failed": "Impossible d'enregistrer. Veuillez réessayer.",
       "restore": "Réinitialiser"
     }
   },

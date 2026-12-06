@@ -132,12 +132,15 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:plugins:list': '4cd3458987ae4628',
   'maker:plugins:set-enabled': 'fc41308af6c6f873',
   'maker:plugins:set-project-enabled': '059392ca166fc708',
+  'maker:provider:local-cli-scan': 'f1f7460eff7805b9',
   'maker:provider:order:set': 'aab1c56a189321ad',
   'maker:provider:presentation:set': '862ca7cebc98e276',
+  'maker:provider:presets': '0cff20d1947fba8a',
   'maker:provider:remote-access:set': '70a3381cfa421adc',
   'maker:provider:run-location:set': '52420ad15034556f',
   'maker:remote-ssh:connect': 'a4450a4ba138d3e4',
   'maker:remote-ssh:disconnect': '13b6980eaef9a2d8',
+  'maker:remote-ssh:list-codex-models': '9eb252ac436accfd',
   'maker:schedule:create': '9bf501c03524f210',
   'maker:schedule:create:v2': '085f2245eac16a6e',
   'maker:schedule:delete': '24b20d52f7849809',
@@ -332,6 +335,29 @@ describe('host IPC registry', () => {
     expect(checkHostIpcArgs(entry, [{ departmentId: 'd1', page: '1' }])).toBe('argument 1.page must be a finite number');
     expect(checkHostIpcValue({ type: 'object', properties: {} }, { [identity]: 1 }, 'result'))
       .toBe(`result.${identity} is not part of the contract`);
+  });
+
+  it('validates the SSH Codex provider and its nested model projection', () => {
+    const { result } = findHostIpcEntry('maker:remote-ssh:list-codex-models')!;
+    const model = {
+      id: 'fixture-model', name: 'Fixture', group: 'gpt', sortOrder: 0, contextWindow: 272_000,
+      efforts: [], defaultEffort: null, status: 'active', defaultEnabled: true,
+      supportsUltrafastMode: false, discoveredMetadata: { defaultEffort: 'minimal' },
+    };
+    const provider = {
+      id: 'openai', name: 'Codex', source: 'builtin', connected: true, agents: ['codex'],
+      auth: { method: 'oauth', native: 'codex' },
+      routing: { codex: { upstream: 'https://example.invalid', authStrategy: 'oauth-passthrough' } },
+      models: { codex: [model] },
+    };
+    expect(checkHostIpcValue(result, [provider])).toBeNull();
+    expect(checkHostIpcValue(result, [{ id: 'openai' }])).toBe('value[0].name must be a string');
+    expect(checkHostIpcValue(result, [{ ...provider, models: { codex: [{}] } }]))
+      .toBe('value[0].models.codex[0].id must be a string');
+    expect(checkHostIpcValue(result, [{ ...provider, models: { codex: [{ ...model, effort: 'low' }] } }]))
+      .toBe('value[0].models.codex[0].effort is not part of the contract');
+    expect(checkHostIpcValue(result, [{ ...provider, models: { codex: [{ ...model, defaultEffort: 'minimal' }] } }]))
+      .toBe('value[0].models.codex[0].defaultEffort is not an allowed value');
   });
 
   it('checks the plugin author result fields without requiring optional server fields', () => {
