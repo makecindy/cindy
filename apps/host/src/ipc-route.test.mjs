@@ -456,6 +456,14 @@ const STUB_BINDINGS_DEPS = {
     isOwnerCurrent: () => true,
     isOwnerBoundaryPending: () => false,
   },
+  providerCatalog: {
+    listPresets: () => [],
+    getModelRegistry: () => ({}),
+    scanLocalCli: async () => [],
+    getPendingClaudeStartupProbe: () => undefined,
+    isOwnerCurrent: () => true,
+    isOwnerBoundaryPending: () => false,
+  },
 };
 
 // The registry families are served from two places while main.ts wiring moves into

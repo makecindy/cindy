@@ -43,6 +43,7 @@ export interface RemoteHostDeps {
   /** Host runtime policy, checked for every new connection including retries. */
   captureDialAdmission?: () => () => void;
   requestPassphrase?: (config: HostConfig, signal: AbortSignal) => Promise<string | null>;
+  captureReconnectTarget?: (config: HostConfig) => Promise<() => void>;
   /** Localized host-key diagnostics; the standalone package defaults to English. */
   formatHostKeyError?: (details: HostKeyErrorDetails) => string;
   /** Local SSH key-agent diagnostics, shared by status rows and connect errors. */
@@ -671,6 +672,7 @@ export class RemoteHost {
 
   private readonly captureDialAdmission?: RemoteHostDeps['captureDialAdmission'];
   private readonly requestPassphrase?: RemoteHostDeps['requestPassphrase'];
+  private readonly captureReconnectTarget?: RemoteHostDeps['captureReconnectTarget'];
 
   constructor(config: HostConfig, deps: RemoteHostDeps) {
     this.id = config.id;
@@ -679,6 +681,7 @@ export class RemoteHost {
     this.hostKeys = deps.hostKeys;
     this.captureDialAdmission = deps.captureDialAdmission;
     this.requestPassphrase = deps.requestPassphrase;
+    this.captureReconnectTarget = deps.captureReconnectTarget;
     this.formatHostKeyError = deps.formatHostKeyError;
     this.formatAgentUnavailableError = deps.formatAgentUnavailableError;
   }
@@ -779,6 +782,15 @@ export class RemoteHost {
     this.readySinceConnect = false;
     this.reconnectAttempts = 0;
     await this.startConnectAttempt(options);
+  }
+
+  /** Check a borrower's trust without tearing down or reconnecting this client. */
+  async assertReadyHostKeyCurrent(): Promise<void> {
+    const epoch = this.connectionEpoch;
+    if (this.getStatus() !== 'ready') throw cancelledError();
+    const trusted = this.verifiedHostKey && await this.isVerifiedHostKeyCurrent();
+    if (this.disposed || this.connectionEpoch !== epoch || this.getStatus() !== 'ready') throw cancelledError();
+    if (!trusted) throw unverifiedHostError();
   }
 
   /**
@@ -1667,7 +1679,7 @@ export class RemoteHost {
       `Connection refused.${recovery}`;
   }
 
-  private async doConnect(options: ConnectOpts, signal: AbortSignal): Promise<void> {
+  private async doConnect(options: ConnectOpts | undefined, signal: AbortSignal): Promise<void> {
     const assertDial = this.captureDialAdmission?.();
     const assertAdmitted = () => { signal.throwIfAborted(); assertDial?.(); };
     assertAdmitted();
@@ -1702,7 +1714,13 @@ export class RemoteHost {
     this.lastAuthError = null;
 
     let auth: ResolvedAuth;
+    let assertReconnectCurrent: (() => void) | undefined;
     try {
+      if (!options && this.captureReconnectTarget) {
+        assertReconnectCurrent = await this.captureReconnectTarget(attemptConfig);
+        if (!isCurrentAttempt()) throw cancelledError();
+        assertAdmitted();
+      }
       auth = await resolveAuth(attemptConfig, assertDial ? async () => {
         assertAdmitted();
         const passphrase = await this.requestPassphrase?.(attemptConfig, signal);
@@ -1815,7 +1833,7 @@ export class RemoteHost {
         resolve();
       };
 
-      const onError = (err: Error) => {
+      const onError = (err: Error, refusedBeforeDial = false) => {
         handshake.abort();
         if (!isCurrentAttempt()) {
           if (!settled) {
@@ -1864,6 +1882,10 @@ export class RemoteHost {
         this.log.warn('ssh connect failed', { id: this.id, error: err.message, ...connectFailureHint(err) });
         // Reject with the friendly message so IPC layer's toast also gets
         // the actionable copy (it pulls from `.message`).
+        if (refusedBeforeDial) {
+          reject(err);
+          return;
+        }
         const rejectErr = agentError ?? this.hostKeyRejection() ?? new Error(this.lastError);
         // Preserve original for tests / debugging that key off message text.
         (rejectErr as Error & { cause?: unknown }).cause = err;
@@ -1910,11 +1932,15 @@ export class RemoteHost {
       signal.addEventListener('abort', onAbort, { once: true });
       detachAbort = () => signal.removeEventListener('abort', onAbort);
 
+      let refusedBeforeDial = true;
       try {
+        assertReconnectCurrent?.();
         assertAdmitted();
+        refusedBeforeDial = false;
         client.connect(connectConfig);
       } catch (err) {
-        onError(err as Error);
+        // Preserve a typed refusal so the scheduler does not retry it.
+        onError(err as Error, refusedBeforeDial);
       } finally {
         delete auth.passphrase;
         delete connectConfig.passphrase;
@@ -1930,7 +1956,7 @@ export class RemoteHost {
     const abort = new AbortController();
     this.attemptAbort = abort;
     const signal = options?.signal ? AbortSignal.any([options.signal, abort.signal]) : abort.signal;
-    const attempt = this.doConnect(options ?? {}, signal);
+    const attempt = this.doConnect(options, signal);
     this.inFlightConnect = attempt;
     const clear = () => {
       if (this.inFlightConnect === attempt) this.inFlightConnect = null;
