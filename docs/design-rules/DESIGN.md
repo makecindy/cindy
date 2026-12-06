@@ -314,6 +314,8 @@ Brand canvases (§16 login / Splash family and its self-contained pages) keep th
 
 ### 桌面 UI 字号白名单(2026-08,issue #1505)
 
+- **Desktop 文件浏览**：页签和扁平列表显示目录上下文，同名文件扩展到可区分的层级。页签保留关闭按钮和完整路径悬停提示；扁平列表与窄栏标题允许路径换行。文件正文上方始终显示原文件路径，加载、失败或读取远程缓存时也不换成缓存路径。仅根级 `AGENTS.md` / `CLAUDE.md` 有有效 `.cindy/template.json` 记录时标记「项目规则 · Cindy 模板」；标签说明来源，不证明内容未修改或已由引擎加载。
+
 <!-- BEGIN GENERATED DS-8: numeric-type -->
 - **UI 段:{10, 11, 12, 13, 14, 15, 16}px;标题 / 内容段:{18, 20, 24, 28}px。** 下限 10px —— 9px 及以下禁止(再小就不是文字是纹理)。
 <!-- END GENERATED DS-8: numeric-type -->
