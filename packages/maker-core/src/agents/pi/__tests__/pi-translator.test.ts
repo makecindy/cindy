@@ -3561,4 +3561,45 @@ describe('#10651 DSML output', () => {
       }
     },
   );
+
+  it.each(['safety', 'prohibited_content', 'guardrail_intervened'] as const)(
+    'settles mid-stream %s stopReason (after partial text) as provider-safety-refusal',
+    (stopReason) => {
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      try {
+        translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+        translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
+        translatePiEvent(
+          ev({
+            type: 'message_update',
+            assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Partial output before block' },
+          }),
+          queue,
+          ctx,
+        );
+        translatePiEvent(
+          ev({
+            type: 'message_end',
+            message: {
+              role: 'assistant',
+              stopReason,
+              content: [{ type: 'text', text: 'Partial output before block' }],
+              usage: { input: 20, output: 8 },
+            },
+          }),
+          queue,
+          ctx,
+        );
+        translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+        expect(events.find((e) => e.type === 'error')?.data).toMatchObject({
+          isTerminal: true,
+          reason: 'provider-safety-refusal',
+        });
+        expect((events.find((e) => e.type === 'done')?.data as Record<string, unknown>).status).toBe('failed');
+      } finally {
+        disposePiTranslateContext(ctx);
+      }
+    },
+  );
 });

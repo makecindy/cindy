@@ -3599,6 +3599,17 @@ describe('classifyCodexError safety refusal and 0.156 error tags', () => {
       usageLimit: true,
     });
   });
+
+  it('attaches refusalCategory when classifying a provider safety refusal envelope', () => {
+    const classified = classifyCodexError({
+      message: "API Error: Opus 5.5's safeguards flagged this message. Details: [reasoning_extraction]",
+    });
+    expect(classified.reason).toBe('provider-safety-refusal');
+    expect(classified.data).toMatchObject({
+      reason: 'provider-safety-refusal',
+      refusalCategory: 'reasoning_extraction',
+    });
+  });
 });
 describe('translateItemNotification clock.sleep', () => {
   // #11022: 长等待 / 轮询的长任务里 codex 会连续发 clock.sleep 通知(item type 为 `sleep`)。
