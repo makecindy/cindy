@@ -400,12 +400,13 @@ describe('feishu outbound lane routing', () => {
   it.each(['reply', 'finalize'])('preserves entity-encoded URIs on %s', async route => {
     larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
     const uris = 'mailto&colon;team@example.test?subject=(@Alex) / urn&#58;example:note/(@Alex) / &#47;&#47;example.test/(@Alex)';
-    const input = uris + '&#32;@Alex';
+    const joined = ' / mailto&col`on`;team@example.test?subject=(@Alex) / urn&#`58`;route/(@Alex)';
+    const input = uris + joined + '&#32;@Alex';
     if (route === 'reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
     else await (await start('g/oc_here')).finalize(input);
     const sdk = route === 'reply' ? larkMocks.reply : larkMocks.patch;
     const data = sdk.mock.lastCall![0].data as { content: string };
-    expect(JSON.parse(data.content).body.elements[0].content).toBe(uris + '&#32;<at id="ou_a"></at>');
+    expect(JSON.parse(data.content).body.elements[0].content).toBe(uris + joined.replaceAll('`', '') + '&#32;<at id="ou_a"></at>');
   });
 
   // #14337: stripping code delimiters can join a URL prefix to a name in the following text.
@@ -480,7 +481,8 @@ describe('feishu outbound lane routing', () => {
       + ' / Team (outer (note,"x)): "a,@Alex"@example.test; (end,"x), "@Alex"@mailguard.test';
     const international = ' / Alex (note,@Alex) 李 <team@example.test> / (cc,@Alex) Jose\u0301 李𠮷: ops@example.test;'
       + ' / 李(note,@Alex)@example.test / Cafe\u0301(note,@Alex).𠮷@例子.test'
-      + ' / a@भारत.example.test(note,@Alex) / b@host.cafe\u0301(note,@Alex)';
+      + ' / a@भारत.example.test(note,@Alex) / b@host.cafe\u0301(note,@Alex)'
+      + ' / Alex (note,@Alex) 阿·李 <team@example.test> / 📨(cc,@Alex)@example.test';
     const protectedMail = mail + spaced + dotted + quoted + quotedList + angle + display + groups + international + ' / "a,\r\n @Alex\r\n\t@Alex"@example.test';
     const prose = ' / "ping @Alex" @Alex / "ping @Alex"\r\n@example.test / a(note,@Alex)..b@example.test / @Alex / "open\r\n(ping @Alex)"@example.test / "open\n (ping @Alex)"@example.test';
     const incomplete = ' / a@\u0301example.test(note,@Alex) / 李(note,@Alex) 继续，@Alex / (ping @Alex) 李 <team> / Task (ping @Alex): say hi; / (ping @Alex) <team> / (ping @Alex) <team@example.test'

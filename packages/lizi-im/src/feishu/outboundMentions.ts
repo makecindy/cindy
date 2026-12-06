@@ -10,6 +10,7 @@ import type { FeishuChatMembersPage } from './outbound.js';
 
 export const MEMBER_PAGE_SIZE = 100;
 const MAX_MEMBER_PAGES = 20;
+const mentionPrefix = /^$|[\s\p{Ps}\p{Pi}",，。！？、：;；>|]/u;
 
 // Preserve source offsets: the SDK receives the caller's original Markdown,
 // with replacements only at valid mention positions.
@@ -167,7 +168,7 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
   const groupMembers = text.includes(':') && text.includes(';') ? new Map<number, number>() : undefined;
   const wordStarts = new Map<number, number>();
   // Index international atoms once for both the local part and the display name.
-  for (const atom of text.matchAll(/[\p{L}\p{M}\p{N}!#$%&'*+/=?^_`{|}~-]+(?:\.[\p{L}\p{M}\p{N}!#$%&'*+/=?^_`{|}~-]+)*/gu)) {
+  for (const atom of text.matchAll(/[A-Za-z0-9\u0080-\ud7ff\ue000-\u{10ffff}!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9\u0080-\ud7ff\ue000-\u{10ffff}!#$%&'*+/=?^_`{|}~-]+)*/gu)) {
     wordStarts.set(atom.index + atom[0].length, atom.index);
   }
   const foldingSpace = /(?:[ \t]|\r\n(?=[ \t]))*/y;
@@ -230,6 +231,9 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
       first = displayNameStart(open);
       last = after.get(close + 1) ?? close + 1;
       spans.push({ start: first, end: last });
+    } else if (at === end && text.charCodeAt(end - 1) >= 0x80 && mentionPrefix.test(text[end - 1])) {
+      // A CJK separator or opening quote before @ also starts a prose mention.
+      return;
     } else if (quoted || first < start || after.has(end) || after.has(at + 1) || last > hostEnd) {
       spans.push({ start: first, end: last });
     } else if (includeBare && at === end) {
@@ -318,24 +322,41 @@ function renderedAddressSpans(
   const offsets: number[] = [];
   let previousEnd = 0;
   const removed = new Map(cardBacktickDelimiters(text));
+  // Decode the spelling the card actually receives. An entity or a backslash
+  // escape may span a removed delimiter, so retain both source endpoints.
+  if (removed.size && /[\\&]/.test(text)) {
+    const source: number[] = [];
+    let card = '';
+    for (let i = 0; i < text.length;) {
+      const end = removed.get(i);
+      if (end !== undefined) {
+        i = end;
+      } else {
+        source.push(i);
+        card += text[i++];
+      }
+    }
+    escapes = markdownEscapes(card, source);
+  }
+  let consumed = 0;
   for (let index = syntax.textSpans.length - 1; index >= 0; index--) {
     const { start, end } = syntax.textSpans[index];
     if (skipAdjacentRanges(previousEnd, syntax.hiddenMarkdown) !== start) {
       visible += '\n';
       offsets.push(previousEnd);
     }
-    for (let i = start; i < end;) {
+    for (let i = Math.max(start, consumed); i < end;) {
       const delimiterEnd = removed.get(i);
       if (delimiterEnd !== undefined) {
         i = delimiterEnd;
         continue;
       }
-      // A backslash preceding a removed backtick survives in the card.
-      const escape = removed.has(i + 1) && text[i] === '\\' ? undefined : escapes.get(i);
+      const escape = escapes.get(i);
       const value = escape?.value ?? text[i];
       visible += value;
       for (let j = 0; j < value.length; j++) offsets.push(i);
       i = escape?.end ?? i + 1;
+      consumed = i;
     }
     previousEnd = end;
   }
@@ -398,7 +419,6 @@ function mentionCandidates(text: string, format: 'text' | 'markdown', escapes?: 
   const lastTagEnd = text.lastIndexOf('>');
   const lineEnd = /[ \t]*\r?\n/y;
   const tokens = /(`{3,}|~{3,})|<at\b|\]\(|@(?=\S)/gimu;
-  const boundary = /^$|[\s\p{Ps}\p{Pi}",，。！？、：;；>|]/u;
   const candidates: Array<{ start: number; limit: number }> = [];
   let match: RegExpExecArray | null;
   while ((match = tokens.exec(text))) {
@@ -458,7 +478,7 @@ function mentionCandidates(text: string, format: 'text' | 'markdown', escapes?: 
       while (hiddenBefore.has(left)) left = hiddenBefore.get(left)!;
       const previous = characterBefore(text, left, format);
       if (text[left - 1] === '|' && cell?.contentStart !== left) continue;
-      if (!boundary.test(previous)) continue;
+      if (!mentionPrefix.test(previous)) continue;
       // A display name can contain punctuation, but never consume a link,
       // HTML tag or inline code adjacent to the visible @.
       if (syntax && (!span || span.start > at || span.end === at + 1)) continue;
@@ -472,12 +492,14 @@ type MarkdownEscapes = Map<number, { value: string; end: number }>;
 
 // CommonMark backslash escapes and character references change display length.
 // Index only those source spans; all other offsets advance one UTF-16 unit.
-function markdownEscapes(text: string) {
+function markdownEscapes(text: string, source?: number[]) {
   const escapes: MarkdownEscapes = new Map();
   if (!/[\\&]/.test(text)) return escapes;
   for (const match of text.matchAll(/\\[!-/:-@[-`{-~]|&(?:#(?:\d{1,7}|x[\da-f]{1,6})|[\da-z]{1,31});/gi)) {
     const value = decodeString(match[0]);
-    if (value !== match[0]) escapes.set(match.index, { value, end: match.index + match[0].length });
+    if (value === match[0]) continue;
+    const last = match.index + match[0].length - 1;
+    escapes.set(source?.[match.index] ?? match.index, { value, end: (source?.[last] ?? last) + 1 });
   }
   return escapes;
 }
