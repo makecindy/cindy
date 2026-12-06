@@ -11746,6 +11746,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await updateScheduledPreference(sessionId, null);
       await markImSessionManualRouteOverride(sessionId);
     },
+    onAgentRouteSelectionLanded: async (sessionId) => {
+      const cleared = await updateScheduledPreference(sessionId, null);
+      if (!cleared) throw new Error('Scheduled model baseline changed before Agent route landed');
+    },
     log,
   };
   registerMakerSessionAgentSwitchHandler(makerSessionRegistry, agentSwitchDeps);

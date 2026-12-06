@@ -360,6 +360,8 @@ export interface MakerSessionAgentSwitchHandlerDeps {
    * 意图保留、下一条消息重试, 不把用户选择当成功消费。
    */
   onUserRouteSelectionLanded?(sessionId: string): void | Promise<void>;
+  /** Clear an automation baseline after a complete Agent-selected route lands. */
+  onAgentRouteSelectionLanded?(sessionId: string): void | Promise<void>;
   log: {
     info(message: string, fields?: Record<string, unknown>): void;
     warn(message: string, fields?: Record<string, unknown>): void;
@@ -1460,6 +1462,10 @@ async function noteLandedUserRouteSelection(
   sessionId: string,
   intent: PendingAgentSwitchIntent,
 ): Promise<void> {
+  if (intent.runtimeSource === 'agent') {
+    await deps.onAgentRouteSelectionLanded?.(sessionId);
+    return;
+  }
   if (!isUserPendingAgentSwitchIntent(intent)) return;
   try {
     await deps.onUserRouteSelectionLanded?.(sessionId);
