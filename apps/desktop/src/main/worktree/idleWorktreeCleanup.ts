@@ -469,43 +469,26 @@ export interface IdleCleanupDeps {
   isMacOs?: boolean;
 }
 
-async function defaultReadActiveSessionPaths(): Promise<Array<{ path: string; running: boolean }>> {
-  const db = getDbClient();
-  if (!db.readLocalWorktreeReferences) throw new Error('Active worktree references unavailable');
-  const refs = await db.readLocalWorktreeReferences();
-  const out: Array<{ path: string; running: boolean }> = [];
-  for (const ref of refs) {
-    if (ref.status === 'archived' || ref.status === 'deleted') continue;
-    const running = ref.status === 'running';
-    if (ref.worktreePath) out.push({ path: ref.worktreePath, running });
-    if (ref.workingDir) out.push({ path: ref.workingDir, running });
-  }
-  return out;
-}
-
-async function defaultListFailedRecyclePaths(): Promise<string[]> {
+async function readDefaultLocalWorktreeReferences(
+  contextPath?: string,
+): Promise<readonly LocalWorktreeReference[] | null> {
   try {
-    const records = await listRecycleRecords();
-    return records
-      .filter(
-        (record) =>
-          !['removed', 'restoring', 'restored'].includes(record.phase) &&
-          !record.meta.ephemeral &&
-          record.retryPolicy?.state !== 'kept' &&
-          (record.attempts > 0 || !!record.reason),
-      )
-      .map((record) => record.meta.path);
-  } catch {
-    return [];
+    const db = getDbClient();
+    if (!db.readLocalWorktreeReferences) return null;
+    return await db.readLocalWorktreeReferences();
+  } catch (err) {
+    const suffix = contextPath ? ` for ${contextPath}` : '';
+    log.warn(
+      `failed to read local worktree references${suffix}; preserving all worktrees`,
+      { error: err instanceof Error ? err.message : String(err) },
+    );
+    return null;
   }
 }
 
-async function defaultListKeptRecyclePaths(): Promise<string[]> {
+async function readDefaultRecycleRecords(): Promise<readonly WorktreeRecycleRecord[]> {
   try {
-    const records = await listRecycleRecords();
-    return records
-      .filter((record) => record.retryPolicy?.state === 'kept' || record.phase === 'restoring')
-      .map((record) => record.meta.path);
+    return await listRecycleRecords();
   } catch {
     return [];
   }
@@ -697,18 +680,17 @@ async function inspectCleanupCandidates(
   const targetKey = options?.targetKey;
   const exec = options?.gitExecOverride ?? deps?.gitExec ?? gitExec;
   const realpathFn = deps?.realpath ?? ((p: string) => fs.realpath(p));
-  const readActive = deps?.readActiveSessionPaths ?? defaultReadActiveSessionPaths;
-  const loadLiveKeys =
-    deps?.loadLiveSessionKeys ??
-    (deps?.readActiveSessionPaths
-      ? undefined
-      : (contextPath?: string) => loadLiveSessionPathKeys({ contextPath }));
-  const readFailed = deps?.listFailedRecyclePaths ?? defaultListFailedRecyclePaths;
-  const readKept = deps?.listKeptRecyclePaths ?? defaultListKeptRecyclePaths;
   const checkKeep = deps?.hasKeepSentinel ?? hasKeepSentinel;
   const checkActiveGitOp =
     deps?.hasActiveGitOperation ??
-    (deps?.gitExec ? async () => false : hasActiveGitOperation);
+    (deps?.gitExec
+      ? async () => false
+      : (wtPath: string) =>
+          hasActiveGitOperation(
+            wtPath,
+            { timeoutMs: GIT_READ_OPTS.timeoutMs, repairSafeDirectory: false },
+            exec,
+          ));
   const estimateDisk = deps?.estimateDiskBytes ?? estimateDirectoryDiskBytes;
   const nowMs = deps?.now?.() ?? Date.now();
   const probeConcurrency = options?.probeConcurrency ?? PROBE_CONCURRENCY;
@@ -725,14 +707,34 @@ async function inspectCleanupCandidates(
     worktreesRes = await exec(['worktree', 'list', '--porcelain', '-z'], physicalRepo, GIT_READ_OPTS);
     snapshot = options.sharedSnapshot;
   } else {
-    const [wtRes, activeEntriesRaw, liveSessionKeys, failedPathsRaw, keptPathsRaw] =
-      await Promise.all([
-        exec(['worktree', 'list', '--porcelain', '-z'], physicalRepo, GIT_READ_OPTS),
-        readActive().catch(() => [] as Array<{ path: string; running: boolean }>),
-        loadLiveKeys ? loadLiveKeys(physicalRepo) : Promise.resolve(undefined),
-        readFailed(),
-        readKept(),
-      ]);
+    const needsLiveKeysViaDefaultLoader = !deps?.loadLiveSessionKeys && !deps?.readActiveSessionPaths;
+    const needsDefaultRefs = !deps?.readActiveSessionPaths || needsLiveKeysViaDefaultLoader;
+    const needsDefaultRecords = !deps?.listFailedRecyclePaths || !deps?.listKeptRecyclePaths;
+    const [wtRes, defaultRefs, defaultRecords] = await Promise.all([
+      exec(['worktree', 'list', '--porcelain', '-z'], physicalRepo, GIT_READ_OPTS),
+      needsDefaultRefs
+        ? readDefaultLocalWorktreeReferences(physicalRepo)
+        : Promise.resolve([] as readonly LocalWorktreeReference[]),
+      needsDefaultRecords
+        ? readDefaultRecycleRecords()
+        : Promise.resolve([] as readonly WorktreeRecycleRecord[]),
+    ]);
+    const [activeEntriesRaw, liveSessionKeys, failedPathsRaw, keptPathsRaw] = await Promise.all([
+      deps?.readActiveSessionPaths
+        ? deps.readActiveSessionPaths().catch(() => [] as Array<{ path: string; running: boolean }>)
+        : Promise.resolve(extractActiveSessionPaths(defaultRefs ?? [])),
+      deps?.loadLiveSessionKeys
+        ? deps.loadLiveSessionKeys(physicalRepo)
+        : needsLiveKeysViaDefaultLoader
+          ? loadLiveSessionPathKeys({ contextPath: physicalRepo, preloadedReferences: defaultRefs })
+          : Promise.resolve(undefined),
+      deps?.listFailedRecyclePaths
+        ? deps.listFailedRecyclePaths()
+        : Promise.resolve(extractFailedRecyclePaths(defaultRecords)),
+      deps?.listKeptRecyclePaths
+        ? deps.listKeptRecyclePaths()
+        : Promise.resolve(extractKeptRecyclePaths(defaultRecords)),
+    ]);
     worktreesRes = wtRes;
     snapshot = await resolveSnapshotSets(
       deps,
@@ -1017,7 +1019,14 @@ async function cleanupWorktrees(
     (deps?.gitExec ? <T>(fn: (isHeld: () => boolean) => Promise<T>) => fn(() => true) : withLegacyWorktreeRuntimeGuard);
   const checkActiveGitOp =
     deps?.hasActiveGitOperation ??
-    (deps?.gitExec ? async () => false : hasActiveGitOperation);
+    (deps?.gitExec
+      ? async () => false
+      : (wtPath: string) =>
+          hasActiveGitOperation(
+            wtPath,
+            { timeoutMs: GIT_READ_OPTS.timeoutMs, repairSafeDirectory: false },
+            exec,
+          ));
   const allowUnpushed = req.allowUnpushed === true;
   const readAutoPolicy = automatic ? getWorktreeAutoCleanupPolicy : undefined;
 
@@ -1388,33 +1397,33 @@ async function scanStorageOverview(
   const limitedExec = wrapGitExecWithLimiter(rawExec, maxConcurrentGit);
 
   // Load DB/journal/live-ref evidence ONCE per overview sweep instead of once per repository.
-  const needsDefaultRefs = !deps?.listKnownBaseRepos || !deps?.readActiveSessionPaths;
+  const needsLiveKeysViaDefaultLoader = !deps?.loadLiveSessionKeys && !deps?.readActiveSessionPaths;
+  const needsDefaultRefs =
+    !deps?.listKnownBaseRepos || !deps?.readActiveSessionPaths || needsLiveKeysViaDefaultLoader;
   const needsDefaultRecords =
     !deps?.listKnownBaseRepos || !deps?.listFailedRecyclePaths || !deps?.listKeptRecyclePaths;
-  const loadLiveKeys =
-    deps?.loadLiveSessionKeys ??
-    (deps?.readActiveSessionPaths ? undefined : () => loadLiveSessionPathKeys());
 
-  const [defaultRefs, defaultRecords, liveSessionKeys] = await Promise.all([
+  const [defaultRefs, defaultRecords] = await Promise.all([
     needsDefaultRefs
-      ? Promise.resolve().then(async () => {
-          const db = getDbClient();
-          return db.readLocalWorktreeReferences ? await db.readLocalWorktreeReferences() : [];
-        }).catch(() => [] as LocalWorktreeReference[])
-      : Promise.resolve([] as LocalWorktreeReference[]),
+      ? readDefaultLocalWorktreeReferences()
+      : Promise.resolve([] as readonly LocalWorktreeReference[]),
     needsDefaultRecords
-      ? listRecycleRecords().catch(() => [] as WorktreeRecycleRecord[])
-      : Promise.resolve([] as WorktreeRecycleRecord[]),
-    loadLiveKeys ? loadLiveKeys() : Promise.resolve(undefined),
+      ? readDefaultRecycleRecords()
+      : Promise.resolve([] as readonly WorktreeRecycleRecord[]),
   ]);
 
-  const [rawRepos, activeEntriesRaw, failedPathsRaw, keptPathsRaw] = await Promise.all([
+  const [rawRepos, activeEntriesRaw, liveSessionKeys, failedPathsRaw, keptPathsRaw] = await Promise.all([
     deps?.listKnownBaseRepos
       ? deps.listKnownBaseRepos()
-      : Promise.resolve(collectKnownBaseReposFromEvidence(defaultRecords, defaultRefs)),
+      : Promise.resolve(collectKnownBaseReposFromEvidence(defaultRecords, defaultRefs ?? [])),
     deps?.readActiveSessionPaths
       ? deps.readActiveSessionPaths().catch(() => [] as Array<{ path: string; running: boolean }>)
-      : Promise.resolve(extractActiveSessionPaths(defaultRefs)),
+      : Promise.resolve(extractActiveSessionPaths(defaultRefs ?? [])),
+    deps?.loadLiveSessionKeys
+      ? deps.loadLiveSessionKeys()
+      : needsLiveKeysViaDefaultLoader
+        ? loadLiveSessionPathKeys({ preloadedReferences: defaultRefs })
+        : Promise.resolve(undefined),
     deps?.listFailedRecyclePaths
       ? deps.listFailedRecyclePaths()
       : Promise.resolve(extractFailedRecyclePaths(defaultRecords)),

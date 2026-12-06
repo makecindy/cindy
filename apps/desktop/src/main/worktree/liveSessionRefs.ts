@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 
 import { getDbClient } from '../localDb/client/current';
+import type { LocalWorktreeReference } from '../localDb/worker/worktreeReferences';
 import { physicalWorktreeKey } from './resourceLock';
 import { readWorktreeRuntimePaths } from './runtimeLeases';
 import { readPiSubagentWorktreeReferences } from './piSubagentReferences';
@@ -57,6 +58,11 @@ export interface LoadLiveSessionPathKeysOptions {
   excludeSessionId?: string;
   /** 对当前实例的额外占用证据；跨实例租约始终必须完整可读。 */
   isSessionRuntimeAlive?: (sessionId: string) => boolean | undefined;
+  /**
+   * 可选：复用调用方在同一扫描中已读取的本地 worktree 引用快照，避免重复扫描 DB。
+   * 传 `null` 表示上游 DB 读取不可用/失败，立即返回 `null`（fail-closed 保护全部 worktree）。
+   */
+  preloadedReferences?: readonly LocalWorktreeReference[] | null;
 }
 
 export function loadLiveSessionPathKeys(
@@ -76,9 +82,15 @@ async function readLiveSessionPathKeys(
   sources?: ReferenceSources,
 ): Promise<LiveSessionPathKeys> {
   try {
-    const db = getDbClient();
-    if (!db.readLocalWorktreeReferences) return null;
-    const rows = await db.readLocalWorktreeReferences();
+    if (opts.preloadedReferences === null) return null;
+    let rows: readonly LocalWorktreeReference[];
+    if (opts.preloadedReferences !== undefined) {
+      rows = opts.preloadedReferences;
+    } else {
+      const db = getDbClient();
+      if (!db.readLocalWorktreeReferences) return null;
+      rows = await db.readLocalWorktreeReferences();
+    }
     const runtimePaths = await readWorktreeRuntimePaths();
     if (!runtimePaths) return null;
     const subagentReferences = await readPiSubagentWorktreeReferences();

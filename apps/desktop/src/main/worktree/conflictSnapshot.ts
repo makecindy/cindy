@@ -102,8 +102,9 @@ function gitBlobSha(content: Buffer, oidLength: number): string {
 export async function resolveWorktreeGitDir(
   worktreePath: string,
   opts?: Pick<GitExecOpts, 'repairSafeDirectory' | 'timeoutMs' | 'deadlineAtMs' | 'signal'>,
+  exec: typeof gitExec = gitExec,
 ): Promise<string> {
-  const { stdout } = await gitExec(
+  const { stdout } = await exec(
     ['rev-parse', '--path-format=absolute', '--git-dir'],
     worktreePath,
     { ...opts, extraEnv: { GIT_OPTIONAL_LOCKS: '0' } },
@@ -209,9 +210,10 @@ export async function inspectGitOperationStateInDir(gitDir: string): Promise<Git
 export async function inspectGitOperationState(
   worktreePath: string,
   opts?: Pick<GitExecOpts, 'repairSafeDirectory' | 'timeoutMs' | 'deadlineAtMs' | 'signal'>,
+  exec: typeof gitExec = gitExec,
 ): Promise<GitOperationStateKind> {
   const gitDir = (await resolveWorktreeGitDirFast(worktreePath))
-    ?? await resolveWorktreeGitDir(worktreePath, opts);
+    ?? await resolveWorktreeGitDir(worktreePath, opts, exec);
   return inspectGitOperationStateInDir(gitDir);
 }
 
@@ -226,8 +228,12 @@ export async function hasPreservableGitDirStateInDir(gitDir: string): Promise<bo
 }
 
 /** Whether `<gitdir>` has an active merge, cherry-pick, revert, rebase, or sequencer state. */
-export async function hasActiveGitOperation(worktreePath: string): Promise<boolean> {
-  return (await inspectGitOperationState(worktreePath)) === 'active';
+export async function hasActiveGitOperation(
+  worktreePath: string,
+  opts?: Pick<GitExecOpts, 'repairSafeDirectory' | 'timeoutMs' | 'deadlineAtMs' | 'signal'>,
+  exec: typeof gitExec = gitExec,
+): Promise<boolean> {
+  return (await inspectGitOperationState(worktreePath, opts, exec)) === 'active';
 }
 
 interface GitOperationFilesResult {
