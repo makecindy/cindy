@@ -57,8 +57,11 @@ describe('voiceInputOverlayPreload', () => {
           accessibility: { ok: true, status: 'granted' },
         };
       }
-      if (channel === 'voice-input:get-readiness') {
-        return { ok: true };
+      if (channel === 'voice-input:get-overlay-start-checks') {
+        return {
+          accessibility: { ok: true, status: 'granted' },
+          readiness: { ok: true, provider: 'litellm-volcengine-sauc-asr' },
+        };
       }
       return { ok: true };
     });
@@ -77,7 +80,6 @@ describe('voiceInputOverlayPreload', () => {
       await vi.waitFor(() => {
         expect(mocks.invoke).toHaveBeenCalledWith('local-themes:list');
         expect(mocks.invoke).toHaveBeenCalledWith('voice-input:get-system-permissions');
-        expect(mocks.invoke).toHaveBeenCalledWith('voice-input:get-readiness');
       });
 
       const api = mocks.expose.mock.calls.find(([name]) => name === 'electronAPI')?.[1] as Record<string, any>;
@@ -91,7 +93,8 @@ describe('voiceInputOverlayPreload', () => {
         ok: true,
         status: 'granted',
       });
-      expect(api.voiceInput.getReadinessCached()).toEqual({ ok: true });
+      await api.voiceInput.getOverlayStartChecks();
+      expect(api.voiceInput.getReadinessCached()?.provider).toBe('litellm-volcengine-sauc-asr');
 
       // The permissions getter broadcasts microphone state even if it has not
       // changed. A later permission update also only updates the snapshot.
@@ -125,25 +128,23 @@ describe('voiceInputOverlayPreload', () => {
         text: 'new phrase',
       });
 
-      const dataChanged = (offlineAsrEnabled: boolean, offlineAsrAlwaysLocal: boolean) => {
-        for (const listener of mocks.listeners.get('voice-input:data-changed') ?? []) {
-          listener({}, {
-            settings: { offlineAsrEnabled, offlineAsrAlwaysLocal },
-            history: [{ id: newId, text: 'new phrase', createdAt: Date.now() }],
-          });
-        }
-      };
-      const readinessCalls = () => mocks.invoke.mock.calls.filter(([channel]) =>
-        channel === 'voice-input:get-readiness',
-      );
-      dataChanged(false, false);
+      for (const listener of mocks.listeners.get('voice-input:data-changed') ?? []) {
+        listener({}, { settings: {}, history: [{ id: newId, text: 'new phrase', createdAt: Date.now() }] });
+      }
       await Promise.resolve();
-      expect(readinessCalls()).toHaveLength(1);
-      dataChanged(true, false);
-      dataChanged(true, true);
-      expect(api.voiceInput.getReadinessCached()).toBeNull();
-      await vi.waitFor(() => expect(api.voiceInput.getReadinessCached()).toEqual({ ok: true }));
-      expect(readinessCalls()).toHaveLength(2);
+      expect(mocks.invoke.mock.calls.filter(([channel]) =>
+        channel === 'voice-input:get-readiness',
+      )).toHaveLength(1);
+      expect(mocks.invoke.mock.calls.filter(([channel]) =>
+        channel === 'voice-input:get-overlay-start-checks',
+      )).toHaveLength(1);
+
+      mocks.invoke.mockResolvedValueOnce({
+        accessibility: denied,
+        readiness: { ok: true, provider: 'elevenlabs-scribe-v2' },
+      });
+      expect(await api.voiceInput.getOverlayStartChecks()).toMatchObject({ accessibility: denied });
+      expect(api.voiceInput.getReadinessCached()?.provider).toBe('elevenlabs-scribe-v2');
 
       // Only the 3 shared snapshot helpers call sendSync; no extra main-preload sync IPCs run.
       const syncChannels = mocks.sendSync.mock.calls.map(([ch]) => ch);

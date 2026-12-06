@@ -38,6 +38,7 @@ const m = vi.hoisted(() => {
     settingsUpdated: null as null | ((before: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }, after: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }) => void),
     supportedContextFields: [] as string[],
     isOverlaySender: false,
+    isTrustedTopLevelSender: false,
     overlayTarget: null as { processName: string; bundleId?: string } | null,
     overlayContext: null as { selectionBefore: string; selectedText: string; selectionAfter: string } | null,
     voiceConversationLease: false,
@@ -76,7 +77,10 @@ vi.mock('../../maker-host/auth-adapters.js', () => ({ desktopCodexAuthAdapter: {
 vi.mock('../../maker-host/runtime-configs.js', () => ({ claudeUpstreamEndpoint: () => 'https://example.invalid' }));
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyAccountServices: true }) }));
 vi.mock('../../secrets/providerSecretStore.js', () => ({ getProviderSecretStore: vi.fn() }));
-vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
+vi.mock('../../security/trustedAppRenderer.js', () => ({
+  assertTrustedAppRendererEvent: vi.fn(),
+  isTrustedTopLevelCindyRendererEvent: () => m.isTrustedTopLevelSender,
+}));
 vi.mock('../../model-access/gatewayKeyRejection.js', () => ({ reportCindyGatewayKeyRejected: vi.fn() }));
 vi.mock('../FallbackAsrProvider.js', () => ({ FallbackAsrProvider: m.Provider }));
 vi.mock('../CindyVoiceSessionClient.js', () => ({ CINDY_MANAGED_REFINER_PROVIDER: 'auto',
@@ -160,6 +164,7 @@ beforeEach(() => {
   m.releaseOfflineEngine.mockClear();
   m.supportedContextFields = [];
   m.isOverlaySender = false;
+  m.isTrustedTopLevelSender = false;
   m.overlayTarget = null;
   m.overlayContext = null;
   m.voiceConversationLease = false;
@@ -180,6 +185,23 @@ afterEach(async () => {
 });
 
 describe('registered main dictation lifecycle (#6656)', () => {
+  it('serves live start checks only to the trusted top-level voice overlay and current owner', async () => {
+    const event = windowEvent();
+    m.isTrustedTopLevelSender = true;
+    expect(() => invoke('get-overlay-start-checks', event)).toThrow('PERMISSION_DENIED');
+    m.isOverlaySender = true;
+    m.isTrustedTopLevelSender = false;
+    expect(() => invoke('get-overlay-start-checks', event)).toThrow('PERMISSION_DENIED');
+    m.isTrustedTopLevelSender = true;
+    await invoke('get-readiness', event);
+    expect(invoke('get-overlay-start-checks', event)).toMatchObject({
+      accessibility: { ok: true },
+      readiness: { ok: true, provider: 'litellm-volcengine-sauc-asr' },
+    });
+    m.owner = 'owner-b';
+    expect(invoke('get-overlay-start-checks', event)).toMatchObject({ readiness: null });
+  });
+
   // PR #13807: the setting can hide the download row immediately; cancelling
   // centrally must stop the transfer even if the user leaves this page.
   it('cancels the model transfer when offline recognition is switched off', () => {

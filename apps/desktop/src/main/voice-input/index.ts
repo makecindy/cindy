@@ -395,6 +395,7 @@ let appRestoreRegistered = false;
 let cachedMicrophonePermission: VoiceInputMicrophonePermissionCache | null = null;
 let rendererVerifiedMicrophonePermission = false;
 let cachedVoiceInputReadiness: VoiceInputReadiness | null = null;
+let cachedVoiceInputReadinessOwner: ReturnType<typeof activeOwnerScopeKey> | undefined;
 let readinessRefreshPromise: Promise<VoiceInputReadiness> | null = null;
 const voiceInputReadyListeners = new Set<() => void>();
 let lastModelSelectionSignature = '';
@@ -1976,10 +1977,14 @@ async function refreshVoiceInputReadinessCache(reason: string): Promise<VoiceInp
   readActiveVoiceInputModelSelection(`readiness:${reason}`);
   if (readinessRefreshPromise) return readinessRefreshPromise;
   const generation = modelSelectionGeneration;
+  const owner = activeOwnerScopeKey();
   readinessRefreshPromise = getVoiceInputReadiness()
     .then((readiness) => {
-      if (generation === modelSelectionGeneration) {
+      const current = generation === modelSelectionGeneration && owner === activeOwnerScopeKey()
+        && !isAppSessionBoundaryPending();
+      if (current) {
         cachedVoiceInputReadiness = readiness;
+        cachedVoiceInputReadinessOwner = owner;
       }
       log.debug('voice input readiness cache refreshed', {
         reason,
@@ -1987,7 +1992,7 @@ async function refreshVoiceInputReadinessCache(reason: string): Promise<VoiceInp
         provider: readiness.provider,
         auth: readiness.auth,
       });
-      if (readiness.ok && generation === modelSelectionGeneration) {
+      if (readiness.ok && current) {
         for (const listener of voiceInputReadyListeners) {
           try {
             listener();
@@ -2001,7 +2006,7 @@ async function refreshVoiceInputReadinessCache(reason: string): Promise<VoiceInp
       return readiness;
     })
     .finally(() => {
-      readinessRefreshPromise = null;
+      if (generation === modelSelectionGeneration) readinessRefreshPromise = null;
     });
   return readinessRefreshPromise;
 }
@@ -2039,6 +2044,7 @@ function resetVoiceInputModelSelectionCaches(
 ): void {
   modelSelectionGeneration += 1;
   cachedVoiceInputReadiness = null;
+  cachedVoiceInputReadinessOwner = undefined;
   readinessRefreshPromise = null;
   inFlightPrewarm = null;
   inFlightPrewarmKey = '';
@@ -2585,6 +2591,18 @@ export function registerVoiceInputIpc(): void {
       assertTrustedAppRendererEvent(event);
     }
     return refreshVoiceInputReadinessCache('ipc');
+  });
+
+  ipcMain.handle('voice-input:get-overlay-start-checks', (event) => {
+    if (!isGlobalVoiceInputOverlaySender(event.sender) || !isTrustedTopLevelCindyRendererEvent(event)) {
+      throwIpcError('PERMISSION_DENIED', 'Global dictation checks require the trusted voice overlay');
+    }
+    return {
+      accessibility: getVoiceInputAccessibilityPermissionSnapshot(),
+      readiness: !isAppSessionBoundaryPending() && cachedVoiceInputReadinessOwner === activeOwnerScopeKey()
+        ? cachedVoiceInputReadiness
+        : null,
+    };
   });
 
   ipcMain.handle(

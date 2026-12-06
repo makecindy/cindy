@@ -21,7 +21,6 @@ import {
   readVoiceOverlayAuthPersistedHintFromArgv,
   readVoiceOverlayOsReleaseFromArgv,
   readVoiceOverlayPreferredLocaleFromArgv,
-  type VoiceInputDataSnapshot,
   type VoiceInputHistoryEntry,
 } from '../shared/voiceInputData';
 import { VOICE_INPUT_POWER_STATE_CHANNEL } from '../shared/voiceInputPowerIpc';
@@ -119,52 +118,19 @@ async function getSystemPermissions(): Promise<SystemPermissionsSnapshot> {
 void getSystemPermissions().catch(() => undefined);
 
 let cachedReadiness: VoiceInputReadinessWire | null = null;
-let readinessRevision = 0;
 async function getReadiness(): Promise<VoiceInputReadinessWire> {
-  const revision = readinessRevision;
   const readiness = await ipcRenderer.invoke('voice-input:get-readiness') as VoiceInputReadinessWire;
-  if (revision === readinessRevision) cachedReadiness = readiness;
+  cachedReadiness = readiness;
   return readiness;
 }
 
-let readinessRefreshQueued = false;
-function queueReadinessRefresh(): void {
-  readinessRevision += 1;
-  cachedReadiness = null;
-  if (readinessRefreshQueued) return;
-  readinessRefreshQueued = true;
-  queueMicrotask(() => {
-    readinessRefreshQueued = false;
-    void getReadiness().catch(() => undefined);
-  });
+function warmReadiness(): void {
+  // Prime Main after the overlay loads or the account changes. Only a check
+  // for an actual recording updates the overlay's usage snapshot.
+  void ipcRenderer.invoke('voice-input:get-readiness').catch(() => undefined);
 }
-
-function offlineAsrMode({ settings }: VoiceInputDataSnapshot): 'off' | 'fallback' | 'always' {
-  if (!settings.offlineAsrEnabled) return 'off';
-  return settings.offlineAsrAlwaysLocal ? 'always' : 'fallback';
-}
-
-function readOfflineAsrMode(): ReturnType<typeof offlineAsrMode> | undefined {
-  try {
-    return offlineAsrMode(voiceInputDataSnapshot.read());
-  } catch {
-    return undefined;
-  }
-}
-
-let lastOfflineAsrMode = readOfflineAsrMode();
-queueReadinessRefresh();
-onPayload<VoiceInputDataSnapshot>('voice-input:data-changed', (snapshot) => {
-  // Readiness only uses the offline ASR mode from the voice data snapshot.
-  const nextMode = offlineAsrMode(snapshot);
-  if (nextMode === lastOfflineAsrMode) return;
-  lastOfflineAsrMode = nextMode;
-  queueReadinessRefresh();
-});
-onPayload('auth:state-change', () => {
-  lastOfflineAsrMode = readOfflineAsrMode();
-  queueReadinessRefresh();
-});
+warmReadiness();
+onPayload('auth:state-change', warmReadiness);
 
 const initialAuthPersistedHint = readVoiceOverlayAuthPersistedHintFromArgv(process.argv);
 
@@ -281,6 +247,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ? ipcRenderer.invoke('voice-input:restore-system-audio')
         : ipcRenderer.invoke('voice-input:restore-system-audio', payload),
     getReadiness,
+    getOverlayStartChecks: async (): Promise<{
+      accessibility: SystemPermissionEntry;
+      readiness: VoiceInputReadinessWire | null;
+    }> => {
+      const checks = await ipcRenderer.invoke('voice-input:get-overlay-start-checks') as {
+        accessibility: SystemPermissionEntry;
+        readiness: VoiceInputReadinessWire | null;
+      };
+      cachedReadiness = checks.readiness;
+      return checks;
+    },
     getReadinessCached: (): VoiceInputReadinessWire | null => cachedReadiness,
     openSettings: (tab: 'voice-input' | 'providers'): Promise<{ ok: true }> =>
       ipcRenderer.invoke('voice-input:open-settings', tab),

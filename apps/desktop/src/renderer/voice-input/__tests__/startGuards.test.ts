@@ -22,6 +22,7 @@ function stubVoiceInputApis(
   const setRendererMicrophonePermissionVerified = vi.fn(async () => ({ ok: true as const }));
   const requestMicrophonePermission = vi.fn();
   const getSystemPermissions = vi.fn();
+  const getOverlayStartChecks = vi.fn();
 
   vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
   vi.stubGlobal('window', {
@@ -36,6 +37,7 @@ function stubVoiceInputApis(
         })),
         getReadinessCached: vi.fn(() => ready),
         getReadiness: vi.fn(async () => ready),
+        getOverlayStartChecks,
         getSystemPermissions,
         requestMicrophonePermission,
         setRendererMicrophonePermissionVerified,
@@ -46,6 +48,7 @@ function stubVoiceInputApis(
   return {
     getUserMedia,
     getSystemPermissions,
+    getOverlayStartChecks,
     requestMicrophonePermission,
     setRendererMicrophonePermissionVerified,
   };
@@ -92,27 +95,24 @@ describe('resolveVoiceInputStartGuards', () => {
     expect(apis.getUserMedia).not.toHaveBeenCalled();
   });
 
-  it('refreshes accessibility asynchronously when cached accessibility is not yet granted', async () => {
+  it('honors live Accessibility revocation and uses the current provider snapshot for global dictation', async () => {
     const apis = stubVoiceInputApis('darwin');
-    const pending = { ok: false as const, status: 'unknown', error: 'Not loaded' };
-    (window.electronAPI.voiceInput.getSystemPermissionsCached as ReturnType<typeof vi.fn>).mockReturnValue({
-      microphone: grantedPermission,
-      inputMonitoring: grantedPermission,
-      accessibility: pending,
-    });
-    apis.getSystemPermissions.mockResolvedValue({
-      microphone: grantedPermission,
-      inputMonitoring: grantedPermission,
-      accessibility: grantedPermission,
-    });
+    const denied = { ok: false, status: 'denied', error: 'Permission revoked' };
+    const currentProvider = { ...ready, provider: 'elevenlabs-scribe-v2' };
+    apis.getOverlayStartChecks.mockResolvedValueOnce({ accessibility: denied, readiness: currentProvider });
+    apis.getOverlayStartChecks.mockResolvedValueOnce({ accessibility: grantedPermission, readiness: currentProvider });
 
-    const result = await resolveVoiceInputStartGuards({ requireAccessibility: true });
-
-    expect(result).toMatchObject({
+    await expect(resolveVoiceInputStartGuards({ requireAccessibility: true })).resolves.toMatchObject({
+      ok: false,
+      failed: 'accessibility',
+      accessibility: denied,
+    });
+    await expect(resolveVoiceInputStartGuards({ requireAccessibility: true })).resolves.toMatchObject({
       ok: true,
       accessibility: grantedPermission,
+      readiness: currentProvider,
     });
-    expect(apis.getSystemPermissions).toHaveBeenCalledOnce();
+    expect(apis.getSystemPermissions).not.toHaveBeenCalled();
   });
 });
 
