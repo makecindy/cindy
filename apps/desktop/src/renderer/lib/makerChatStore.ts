@@ -17812,7 +17812,7 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult,
       if (!hasCurrentCard()) {
         // The card was dismissed/replaced mid-flight; still arm the dedupe
         // window so a late input for the old card cannot authorize a new one.
-        armPermissionResponseGuard(sessionId, requestId);
+        if (!isAppRequest) armPermissionResponseGuard(sessionId, requestId);
         return;
       }
       if (receipt?.accepted === true) {
@@ -17830,7 +17830,7 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult,
             };
           });
         }
-        armPermissionResponseGuard(sessionId, requestId);
+        if (!isAppRequest) armPermissionResponseGuard(sessionId, requestId);
         return;
       }
       if (receipt?.accepted === false) {
@@ -17854,7 +17854,7 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult,
           });
         }
         toast.warning(i18n.t('newChat.permissionPrompt.requestEnded'));
-        armPermissionResponseGuard(sessionId, requestId);
+        if (!isAppRequest) armPermissionResponseGuard(sessionId, requestId);
         return;
       }
       throw new Error('Missing permission receipt');
