@@ -3169,6 +3169,43 @@ describe('OrcaTeamService', () => {
     expect(vi.mocked(deps.setWorkerLatestReport).mock.calls.length).toBeGreaterThan(writesAfterDispatch);
     expect(service.hasPendingWorkerReports('lead-1')).toBe(false);
   });
+  // Assignment epoch（codex 4817149691 2026-12-07）：排队派活被接受换槽不推进
+  // runtime turnGeneration。A 的回执闭包若在等待期间被 B 的装载换掉槽位，
+  // 迟到回执不许把 A 的结论结算进 B 的槽——epoch 对账整条拒收。
+  it('rejects a late receipt whose assignment was replaced by a queued dispatch', async () => {
+    const runtime = {
+      isTurnRunning: () => false,
+      getTurnGeneration: () => 5,
+      hasLiveBackgroundWork: async () => false,
+    };
+    const { deps, getWorker, service } = createDeps({ getLiveSession: () => runtime });
+    await service.sendToWorker({ callerLeadSessionId: 'lead-1', targetSessionId: 'worker-session-1', message: 'A 干活' });
+    const identityA = service.captureWorkerTurnIdentity('worker-session-1');
+
+    // B 排队投递被接受：换槽（setPending）+ 行清屏，runtime 轮次代号不动。
+    await service.sendToWorker({ callerLeadSessionId: 'lead-1', targetSessionId: 'worker-session-1', message: 'B 排队' });
+    const identityB = service.captureWorkerTurnIdentity('worker-session-1');
+    expect(identityB?.assignment).toBe((identityA?.assignment ?? 0) + 1);
+    expect(identityB?.turnGeneration).toBe(identityA?.turnGeneration);
+
+    const writesBefore = vi.mocked(deps.setWorkerLatestReport).mock.calls.length;
+    await service.captureLocalWorkerReport('worker-session-1', identityA)(true, {
+      delivered: true,
+      report: { state: 'ready', summary: 'turn-A conclusion' },
+    });
+    // A 的迟到回执：不投影、不映射、不结算。
+    expect(vi.mocked(deps.setWorkerLatestReport).mock.calls.length).toBe(writesBefore);
+    expect(service.hasPendingWorkerReports('lead-1')).toBe(true);
+
+    // B 自己的回执照常投影（identityB 的 epoch 是当前槽位）。
+    await service.captureLocalWorkerReport('worker-session-1', identityB)(true, {
+      delivered: true,
+      report: { state: 'ready', summary: 'turn-B conclusion' },
+    });
+    const latest = getWorker().latestReport;
+    expect(latest && 'summary' in latest ? latest.summary : undefined).toBe('turn-B conclusion');
+  });
+
 
   // 类 D 守卫（codex 7ASlge + 7ASo5B 2026-12-07）：结算写回通用 done 之后，
   // 已映射的结构化结论（waiting→idle 等）必须保留，不得被洗掉。

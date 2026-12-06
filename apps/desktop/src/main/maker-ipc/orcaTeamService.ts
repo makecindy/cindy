@@ -761,12 +761,12 @@ export interface OrcaTeamService {
   recordWorkerReport(
     sessionId: string,
     report: OrcaStructuredWorkerReport,
-    expectedTurn?: { turnGeneration?: number; runtime?: unknown },
+    expectedTurn?: { turnGeneration?: number; runtime?: unknown; assignment?: number },
   ): Promise<void>;
   /** 入口即冻结的回合身份（类 A 守卫）：宿主桥在 handler 第一行捕获后传入各持久化通道。 */
   captureWorkerTurnIdentity(
     sessionId: string,
-  ): { turnGeneration?: number; runtime?: unknown };
+  ): { turnGeneration?: number; runtime?: unknown; assignment?: number };
   /** 排队回报被改写/撤回/合并后，若投影正来自其中一条，投影必须失效。 */
   workerReportQueuedContentMutated(sessionId: string, queuedMessageIds: readonly string[]): Promise<void>;
   captureWorkerTerminalTurn(sessionId: string): WorkerTerminalTurnCapture;
@@ -863,6 +863,9 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     else pendingReportSourceBySession.delete(sessionId);
   }
   const autoBridge = new Map<string, AutoBridgeState>();
+  // Assignment epoch（codex 4817149691）：排队派活被接受换槽时递增。
+  // runtime turnGeneration 不因排队装载推进，迟到回执的对账需要这一层。
+  const assignmentEpochBySession = new Map<string, number>();
   // 直连轮（无派活）的账本：与派活轮共用 WorkerTurnLedger 的字段与结算规则。
   // 回报与真实终态谁后到谁补全，按 turnGeneration 归属；保证 error 终态不被 ready 预写洗掉、
   // 迟到 progress 不覆盖已落库结论。
@@ -952,9 +955,17 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
    */
   function turnIdentityIsStale(
     sessionId: string,
-    expectedTurn: { turnGeneration?: number; runtime?: unknown } | undefined,
+    expectedTurn: { turnGeneration?: number; runtime?: unknown; assignment?: number } | undefined,
   ): boolean {
     if (!expectedTurn) return false;
+    // Assignment 先于 runtime：排队派活被接受即换槽（epoch+1），此刻 runtime
+    // 轮次代号还没动。捕获后的迟到回执不许结算到新 assignment 的槽位。
+    if (
+      expectedTurn.assignment !== undefined &&
+      (assignmentEpochBySession.get(sessionId) ?? 0) !== expectedTurn.assignment
+    ) {
+      return true;
+    }
     const live = deps.getLiveSession(sessionId);
     if (expectedTurn.runtime !== undefined && expectedTurn.runtime !== live) return true;
     if (!live) return false;
@@ -1058,6 +1069,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       capturedText: '',
       retryAfterRejectedDelivery: false,
     };
+    assignmentEpochBySession.set(sessionId, (assignmentEpochBySession.get(sessionId) ?? 0) + 1);
     autoBridge.set(sessionId, state);
     return state;
   }
@@ -2858,6 +2870,7 @@ const captureWorkerReportImpl = (
       autoBridge.delete(sessionId);
       directTurnOutcomes.delete(sessionId);
       pendingReportSourceBySession.delete(sessionId);
+      assignmentEpochBySession.delete(sessionId);
     },
     async workerReportQueuedContentMutated(sessionId, queuedMessageIds) {
       const state = autoBridge.get(sessionId);
@@ -2940,7 +2953,11 @@ const captureWorkerReportImpl = (
     },
     captureWorkerTurnIdentity(sessionId) {
       const runtime = deps.getLiveSession(sessionId);
-      return { turnGeneration: runtime?.getTurnGeneration?.(), runtime };
+      return {
+        turnGeneration: runtime?.getTurnGeneration?.(),
+        runtime,
+        assignment: assignmentEpochBySession.get(sessionId) ?? 0,
+      };
     },
     workerReportWithdrawalStanding(sessionId, queuedMessageId) {
       const state = autoBridge.get(sessionId);

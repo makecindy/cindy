@@ -254,6 +254,8 @@ export type OrcaMessageDelivery = 'queue' | 'steer';
 export interface OrcaWorkerTurnIdentity {
   turnGeneration?: number;
   runtime?: unknown;
+  /** 派活 assignment 序号：排队派活被接受换槽时递增（服务侧对账）。 */
+  assignment?: number;
 }
 
 /** 一份被接收的回报是当场送达 Lead,还是进了 Lead 的队列(可再撤回)。 */
