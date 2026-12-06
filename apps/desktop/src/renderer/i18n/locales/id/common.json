@@ -46,6 +46,8 @@
     }
   },
   "providerAccountUsage": {
+    "bailianCodingConfirm": "Konfirmasi penautan akun",
+    "bailianCodingNote": "Pastikan koneksi ini menggunakan Coding Plan dari akun Bailian yang baru saja digunakan untuk masuk. Kuota berasal dari akun yang ditautkan selama sesi ini.",
     "stepFunPlan": {
       "allowance": "Kuota paket",
       "resetsAt": "Reset pada {{at}}",
@@ -110,6 +112,9 @@
       "invalid-response": "Penyedia mengembalikan data saldo yang tidak dikenali. Coba lagi nanti.",
       "throttled": "Saldo baru saja disegarkan. Coba lagi beberapa saat lagi.",
       "unknown": "Cindy tidak dapat memuat saldo Penyedia. Coba lagi nanti."
+    },
+    "commandCode": {
+      "creditsLine": "Tersisa {{remaining}} / {{total}} kredit"
     },
     "mimo": {
       "usage": "Lihat penggunaan MiMo Token Plan",
@@ -856,6 +861,10 @@
         "clear": "Lihat semua",
         "only": "Hanya {{name}}"
       },
+      "col": {
+        "unitPrice": "Harga gabungan/MTok",
+        "unitPriceTooltip": "Hanya penggunaan yang punya perkiraan biaya: perkiraan biaya ÷ token (termasuk baca dan tulis cache), per sejuta token. Tingkat cache hit yang lebih tinggi biasanya menurunkannya."
+      },
       "byParty": {
         "title": "Per orang",
         "col": {
@@ -1440,7 +1449,7 @@
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Tugas SSH ini belum bisa mengganti Harness. Pilih model di Harness-nya saat ini, atau buat tugas SSH baru dengan Harness yang dibutuhkan.",
     "MODEL_SELECTION_UNAVAILABLE": "Model yang dipilih tidak lagi tersedia dari penyedianya. Periksa koneksi di Pengaturan atau pilih model lain yang tersedia.",
     "MODEL_CATALOG_UNCONFIRMED": "Daftar model tidak dapat dikonfirmasi. Model pilihan kamu tetap disimpan. Muat ulang daftar model lalu coba lagi.",
-    "HARNESS_SWITCH_NOT_READY": "Pergantian Harness belum selesai. Lihat detail kesalahan dan coba lagi setelah Harness siap.",
+    "HARNESS_SWITCH_NOT_READY": "Pergantian Harness belum selesai. Coba lagi sebentar lagi.",
     "DEVICE_LINK_BUSY": "Komputer jarak jauh sedang sibuk. Coba lagi sebentar lagi.",
     "INVALID_PARAMS": "Ada masukan yang tidak valid. Periksa lalu coba lagi.",
     "PRECONDITION_FAILED": "Tindakan ini tidak bisa dijalankan dalam kondisi saat ini. Coba lagi nanti.",
@@ -1676,6 +1685,7 @@
     "routing": {
       "scopeMerged": "Penyedia",
       "scopeRoutes": "Perutean pintar",
+      "scopeAll": "Semua model",
       "left": "{{name}} tersisa {{n}}%.",
       "unread": "Sisa {{name}} belum terbaca.",
       "expiring_one": "{{count}} kuota segera terisi lagi, pakai sepuasnya",
@@ -1692,6 +1702,25 @@
       "modelSource": "{{model}} · {{name}}",
       "unreadable": "Belum terbaca",
       "a11y": "{{name}}, sisa {{n}}%, {{detail}}"
+    },
+    "verdict": {
+      "none": "Semuanya sudah habis",
+      "unread": "Sisa belum terbaca",
+      "empty": "Belum ada akun dengan sisa kuota",
+      "low": "{{n}} akun hampir habis",
+      "usedOne": "{{name}} sudah habis",
+      "usedMany": "{{n}} akun sudah habis",
+      "fineOne": "{{name}} masih banyak tersisa",
+      "fineBoth": "Kedua akun masih banyak tersisa",
+      "fineAll": "Semua {{n}} akun masih banyak tersisa",
+      "count": "{{n}} akun"
+    },
+    "pool": {
+      "lowAll": "Semua hampir habis",
+      "low": "{{n}} hampir habis",
+      "usedAll": "Semua sudah habis",
+      "used": "{{n}} sudah habis",
+      "nextReset": "reset paling awal"
     },
     "alert": {
       "none": "Semuanya sudah habis",
@@ -13553,7 +13582,7 @@
       },
       "migrationPending": "Sebagian riwayat lama masih diunggah. Akan dicoba lagi secara otomatis; obrolan grup ini tetap bisa dipakai.",
       "memberSeparator": ", ",
-      "ownerOf": "Pemilik {{name}}",
+      "ownerOf": "Bersama {{name}}",
       "elapsed": {
         "seconds": "{{count}} detik",
         "minutes": "{{count}} menit",
@@ -16883,6 +16912,7 @@
       "regionAria": "Antrean pesan yang menunggu dikirim",
       "listAria": "Pesan dalam antrean",
       "pausedFooter": "Tugas dihentikan, antrean dijeda",
+      "executionPausedFooter": "Tugas dijeda, antrean dijeda",
       "steerUnsupportedNotice": "Mesin saat ini tidak mendukung sisipan pesan; pesan yang mengantre akan dikirim setelah giliran ini selesai.",
       "resumeAction": "Lanjutkan pengiriman",
       "resumeAria": "Lanjutkan pengiriman pesan dalam antrean",
@@ -18290,6 +18320,7 @@
         "searched": "Dicari",
         "fetched": "Diambil",
         "used": "Digunakan",
+        "waited": "Menunggu",
         "listed": "Didaftar",
         "inspect": "Periksa konten",
         "inspectRepository": "Periksa repositori",
@@ -20356,6 +20387,16 @@
         "unresolvedLabel": "Komentar review yang belum selesai",
         "checks": "Pemeriksaan",
         "following": "Ditindaklanjuti",
+        "comments": "Komentar",
+        "unresolvedCount": "{{count}} belum selesai",
+        "approvals": "Persetujuan",
+        "running": "Berjalan",
+        "queued": "Dalam antrean",
+        "review": {
+          "approved": "Disetujui",
+          "changesRequested": "Perubahan diminta",
+          "reviewRequired": "Perlu ditinjau"
+        },
         "checksTotal": "Total {{count}}",
         "failed": "Gagal",
         "passed": "Lulus",
@@ -24992,6 +25033,10 @@
     "autoMessage": "Izinkan “{{name}}” memakai Peninjauan otomatis Auto?",
     "autoDetail": "Cindy akan meninjau tindakan koordinator dan Worker secara otomatis. Tindakan yang butuh konfirmasi atau ditolak tetap berhenti. Ini bukan Akses penuh. Pilihan ini disimpan di pengaturan AI Plugin dan tidak mengubah izin global untuk tugas lain.",
     "autoTaskDetail": "Cindy akan meninjau tindakan koordinator dan Worker secara otomatis. Tindakan yang butuh konfirmasi atau ditolak tetap berhenti. Ini bukan Akses penuh. Hanya izin sesi ini yang berubah; default Plugin tetap.",
+    "fullTitle": "Aktifkan Akses penuh",
+    "fullMessage": "Izinkan “{{name}}” berjalan dengan Akses penuh?",
+    "fullDetail": "Perintah, perubahan file di luar ruang kerja, dan akses jaringan oleh koordinator dan Worker tidak lagi meminta persetujuan. Operasi berisiko tinggi bawaan tetap memerlukan konfirmasi. Aktifkan hanya jika Anda memercayai Plugin ini. Pilihan ini disimpan di pengaturan AI Plugin dan tidak mengubah izin global untuk tugas lain.",
+    "fullTaskDetail": "Perintah, perubahan file di luar ruang kerja, dan akses jaringan oleh koordinator dan Worker tidak lagi meminta persetujuan. Operasi berisiko tinggi bawaan tetap memerlukan konfirmasi. Aktifkan hanya jika Anda memercayai Plugin ini. Hanya izin sesi ini yang berubah; pengaturan default Plugin tetap sama.",
     "title": "Izinkan AI Plugin ini mengubah berkas?",
     "message": "Izinkan AI di “{{name}}” mengubah berkas dan melanjutkan?",
     "detail": "Ini menyetel izin AI Plugin ke Izinkan mengubah untuk tugas berikutnya juga. Direktori kerja terpisah bukan sandbox sistem; perintah tetap mengikuti pemeriksaan izin Cindy. Kamu bisa kembali ke hanya-baca di pengaturan AI Plugin.",
@@ -25840,6 +25885,7 @@
     "refresh": "Segarkan kuota"
   },
   "subscriptionAccounts": {
+    "managementUnavailable": "Akun langganan tidak dapat dikelola di jendela ini.",
     "pluginLoginTimeout": "Waktu untuk masuk habis. Coba masuk lagi.",
     "pluginLoginBusy": "Proses masuk sedang berlangsung. Tunggu sampai selesai.",
     "pluginLoginUnsupported": "Plugin tidak mendukung metode masuk ini.",
@@ -25940,6 +25986,7 @@
     "ready": "Terhubung",
     "signedOut": "Perlu login",
     "unavailable": "Status tidak tersedia",
+    "statusUnconfirmed": "Status belum dikonfirmasi",
     "limited": "Kuota habis",
     "remove": "Keluarkan akun",
     "removeTitle": "Keluarkan {{name}}?",
@@ -26064,6 +26111,10 @@
       "deviceTitle": "Grup model · {{device}}",
       "switched": "“{{name}}” mengganti tugas ini ke {{model}}",
       "switchUnavailable": "“{{name}}” sekarang tidak punya sumber yang bisa dipakai tugas ini, model tidak diganti.",
+      "switchUnavailableWhy": "“{{name}}” sekarang tidak punya sumber yang bisa dipakai tugas ini, model tidak diganti. {{reasons}}.",
+      "skippedSource": "{{source}}: {{reason}}",
+      "switchFailedWhy": "Tidak dapat beralih ke “{{name}}”: {{reason}}",
+      "taskGone": "Tugas ini tidak ditemukan. Mungkin sudah dihapus atau diarsipkan.",
       "selectedRouteUnavailable": "Rute yang dipilih tidak punya sumber yang tersedia untuk saat ini. Pesan tidak terkirim.",
       "chooseUnavailable": "“{{name}}” tidak punya sumber yang bisa dipakai saat ini, jadi tidak dipilih.",
       "mergedLabel_one": "{{name}} · rute ({{count}} sumber)",

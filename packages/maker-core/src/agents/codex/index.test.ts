@@ -8792,8 +8792,45 @@ describe('CodexAgent MCP thread context hooks', () => {
     expect(createdTransports[0].closed).toBe(true);
   });
 
+  it('keeps isolated Review hosts out of the ordinary task memory snapshot', async () => {
+    MockCodexTransport.userAgent = 'mock-codex/0.156.0';
+    MockCodexTransport.onCreate = transport => transport.setMockResponse(Method.ConfigRead, {
+      result: { config: { cli_auth_credentials_store: 'ephemeral', mcp_servers: { node_repl: { command: 'synthetic-node-repl' } } } },
+    });
+    const workingDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-review-memory-'));
+    const agent = new CodexAgent(createDeps());
+    try {
+      await expect(agent.setMemory(true)).resolves.toEqual({ effective: 'next-session' });
+      const review = await agent.startSession({
+        sessionId: 'memory-review', model: 'gpt-5.4', workingDir, reviewMode: true,
+      });
+      expect(review.codexHostKey).toBe('local-review:memory-review');
+      const reviewTransport = createdTransports[0];
+      const reviewWrites = () => reviewTransport.lines.filter(line => line.includes(Method.ExperimentalFeatureEnablementSet));
+      expect(reviewWrites().map(line => JSON.parse(line).params)).toEqual([{ enablement: { memories: false } }]);
+      expect(agent.readAppliedMemoryStatus()).toBeNull();
+
+      const task = await agent.startSession({ sessionId: 'memory-task', model: 'gpt-5.4', workingDir });
+      expect(agent.readAppliedMemoryStatus()).toEqual({ enabled: true, source: 'host-runtime' });
+      await expect(agent.setMemory(false)).resolves.toEqual({ effective: 'immediate' });
+      expect(agent.readAppliedMemoryStatus()).toEqual({ enabled: false, source: 'host-runtime' });
+      expect(reviewWrites()).toHaveLength(1);
+      await task.close();
+      expect(agent.readAppliedMemoryStatus()).toBeNull();
+      await review.close();
+    } finally {
+      await agent.dispose();
+      await fs.rm(workingDir, { recursive: true, force: true });
+    }
+  });
+
   it('keeps utility calls on the task host and account RPCs on an isolated control-plane host', async () => {
     const agent = new CodexAgent(createDeps());
+
+    // An acknowledged runtime value is a read-only snapshot, even with a saved intent.
+    await agent.setMemory(true);
+    expect(agent.readAppliedMemoryStatus()).toBeNull();
+    expect(createdTransports).toHaveLength(0);
 
     const handle = await agent.startSession({
       sessionId: 'session-utility-host',
@@ -8816,6 +8853,9 @@ describe('CodexAgent MCP thread context hooks', () => {
     };
 
     await agent.setMemory(true);
+    const requests = createdTransports[0].lines.length;
+    expect(agent.readAppliedMemoryStatus()).toEqual({ enabled: true, source: 'host-runtime' });
+    expect(createdTransports[0].lines).toHaveLength(requests);
     const pushCountAfterSet = createdTransports[0].lines
       .filter((line) => line.includes('experimentalFeature/enablement/set'))
       .length;

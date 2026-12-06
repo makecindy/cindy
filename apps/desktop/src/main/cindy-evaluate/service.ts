@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
-import sharp from 'sharp';
+import { getSharp } from '../utils/lazySharp.js';
 import type { CindyEvaluateToolRequest } from 'cindy-tools';
 import { refreshXdGatewayModels } from '../model-access/index.js';
 import { getAuthState } from '../authManager.js';
@@ -59,6 +59,7 @@ async function prepareState(state: unknown, context: EvaluationContext, model: s
     const bytes = await context.readImage(item.image_url.url);
     total += bytes.length;
     if (total > MAX_BYTES) throw new EvaluationError('INVALID_INPUT', '图片总大小超过 32 MiB');
+    const sharp = getSharp();
     const metadata = await sharp(bytes, { limitInputPixels: 100_000_000 }).metadata();
     if (!metadata.width || !metadata.height) throw new EvaluationError('INVALID_INPUT', '图片尺寸无效');
     if (requiresMinEdge && Math.min(metadata.width, metadata.height) < 256) {

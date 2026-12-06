@@ -221,7 +221,7 @@ export function BotGroupComposer({
     useComposerDragOpen(focused, () => inputRef.current?.focus());
   const cardActive = focused || pill.opening || composerDragOpen || sheetOpen
     || (waitingUploads && (tray.pendingUploads.length > 0 || tray.pastePlaceholderCount > 0));
-  useComposerCardTransition(cardActive, keyboard);
+  useComposerCardTransition(cardActive, keyboard, sheetOpen);
   const shell = buildSessionNativeShellLayout({
     screenHeight: window.height, screenWidth: window.width,
     platform: Platform.OS === 'ios' ? 'ios' : Platform.OS === 'android' ? 'android' : 'web',

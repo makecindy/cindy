@@ -145,6 +145,7 @@ export function recordSessionCodexTurnUsage(
   if (isCodexReceiptEvent || isCodexTerminalErrorWithUsage) {
     const usage = (event.data as { usage?: CodexUsagePayload } | undefined)?.usage;
     if (!usage || typeof usage !== 'object') return;
+    const isRemoteCodexSession = Boolean(session.remoteHostId || session.agentDeviceId);
     const rawSegments = normalizeTurnUsageSegments(usage.segments);
     const newSegments = rawSegments.filter((segment) =>
       segment.id ? rememberCodexReceiptId(session, segment.id) : true,
@@ -166,7 +167,6 @@ export function recordSessionCodexTurnUsage(
     if (totalTokens === 0 && reasoningTokens === 0) return;
 
     const recordedAt = Date.now();
-    const isRemoteCodexSession = Boolean(session.remoteHostId || session.agentDeviceId);
     const execution = !isRemoteCodexSession ? usage.execution : undefined;
     const capturedContext =
       deps.turnUsageContextBySession.get(session.id) ??
@@ -201,7 +201,7 @@ export function recordSessionCodexTurnUsage(
     });
     void recordSessionTurnTokens(session.id, totalTokens);
 
-    void (async () => {
+    return (async () => {
       let pricingModel = 'unknown';
       let turnModel = 'unknown';
       try {
@@ -417,13 +417,13 @@ export function recordSessionCodexTurnUsage(
         }
       }
     })();
-    return;
   }
 
   // Codex done 事件: 记 today token 累计 (替代老 registerCodexIpc 里的 recordCodexTurnUsage 接入点)。
   // codex/index.ts 在 turn.completed 时把 SDK usage 翻成 camelCase 塞进 done.data.usage, 这里直接转给 broadcaster。
   // Codex SDK 不报 cost, 所以走 token 量(codex chip 显示 "本 session N token"), 跟 Claude 的 $ chip 是两条管道。
   if (event.type === 'done' && event.source === 'codex') {
+    let capacityBooking: Promise<unknown> | undefined;
     const recordedAt = Date.now();
     const capturedContext = deps.turnUsageContextBySession.get(session.id) ?? captureTurnUsageContext(session.id, undefined, 'codex');
     deps.turnUsageContextBySession.delete(session.id);
@@ -837,6 +837,7 @@ export function recordSessionCodexTurnUsage(
           await recordCodexUsageOnly();
         }
       })();
+      if (!allSegmentsAlreadyRecorded) capacityBooking = recorded;
       if (receipt && device && messageId && typeof event.sessionTurnGeneration === 'number' && isTurnContinuationBoundaryEvent(event)) {
         sharedContinuations.set(session, { generation: event.sessionTurnGeneration, device, clientId: messageId, amounts: sharedAmounts ?? [], recorded });
       } else {
@@ -876,5 +877,6 @@ export function recordSessionCodexTurnUsage(
           void triggerClaudeAccountUsageRefresh();
         }
       });
+    return capacityBooking;
   }
 }

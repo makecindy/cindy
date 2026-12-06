@@ -1,5 +1,5 @@
 /**
- * 手机收到的「加入中转」链接(`cindy://relay/join?u=<中转地址>&c=<加入码>&o=<主人公钥>&s=<配对秘密>`,
+ * 手机收到的「加入中转」链接(`cindy://relay/join?u=<中转地址>&c=<加入码>&o=<所有者公钥>&s=<配对秘密>`,
  * 也接受 cindycn / cindydev 与 Router 去掉 scheme 后的 `/relay/join?...`;见 docs/self-hosted-relay-plan.md
  * §5.1、§16)。
  *

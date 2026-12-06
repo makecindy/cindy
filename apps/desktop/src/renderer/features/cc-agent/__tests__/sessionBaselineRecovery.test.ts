@@ -4,10 +4,11 @@ import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { afterEach, expect, it, vi } from 'vitest';
+import { __testing as ownerTesting, getDataOwnerGeneration, isDataOwnerGenerationCurrent, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { renderHook } from '@testing-library/react';
 import { useVendorAuthGate } from '../../../hooks/useVendorAuthGate';
 import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
-import { matchNavigationCommandName, tryHandleNavigationCommand } from '../../../lib/navigationCommands';
+import { matchNavigationCommandName, matchWindowSlashCommandName, tryHandleNavigationCommand } from '../../../lib/navigationCommands';
 
 const { revalidate, confirm, navigate } = vi.hoisted(() => ({
   revalidate: vi.fn(), confirm: vi.fn(async () => false), navigate: vi.fn(),
@@ -23,12 +24,14 @@ vi.mock('@/hooks/useDeviceProviders', async (importOriginal) => ({
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   remoteProjectsStore: { getDeviceName: () => 'Source Mac' },
 }));
-afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
+afterEach(() => { ownerTesting.reset(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 import { projectSessionRuntimeControl } from '../../../../main/maker-ipc/sessionRuntimeControl';
 import { dbToMakerAgentKind } from '../../../../shared/agentKindConversion';
 import { isPluginEngineKind } from '../../../../shared/pluginEngines';
 import {
   PI_RUNTIME_SKILL_RETRY_DELAYS_MS,
+  commandsForHelpCard,
+  findSelectedWindowCollision,
   leadingSlashInvocation,
   reconcilePiRuntimeCommandForDispatch,
   reconcilePiRuntimeCommandForSessionDispatch,
@@ -62,6 +65,7 @@ const catalogCode = callbackCode('getHelpCommandsSnapshot');
 function bindSend(env: Record<string, unknown>) {
   // These cases exercise baseline recovery and normal dispatch without a managed route.
   return runInNewContext(code, {
+    window,
     effectiveManagedBinding: null, usageSwitchPending: false, allowManagedSourceSwitch: false,
     ...env,
   });
@@ -122,6 +126,9 @@ function setup(options: {
   vendor?: 'codex' | 'claude-code'; pendingVendor?: 'pi'; switchAgentDeviceId?: string | null;
   currentAgentDeviceId?: string; catalogHostDeviceId?: string;
   agentKind?: 'codex' | 'claude-code' | 'pi'; slashCatalog?: Promise<UnifiedCommand[]>;
+  cachedCommands?: UnifiedCommand[];
+  allowManagedSourceSwitch?: boolean;
+  runtimeEffective?: { agentKind: 'codex' | 'claude-code' | 'pi'; model: string; providerId: string | null; agentDeviceId?: string | null };
 }) {
   const order: string[] = [];
   const auth = vi.fn(async () => {
@@ -137,6 +144,7 @@ function setup(options: {
     return storeOpts?.beforeEnqueue ? await storeOpts.beforeEnqueue() : true;
   });
   const dispatchCommand = vi.fn(async () => undefined);
+  const insertSystemCard = vi.fn();
   const agentKind = options.agentKind ?? options.vendor ?? 'claude-code';
   const environment = {
     readOnly: false, cindyMakeInputLocked: false, awaitingSessionCreation: false, creationFailed: false,
@@ -149,7 +157,11 @@ function setup(options: {
       ? { target: options.pendingVendor ?? agentKind, agentDeviceId: options.switchAgentDeviceId } : null,
     modelCatalogKey, controlledModelRoute: { catalogHostDeviceId: options.catalogHostDeviceId },
     vendorAuthGate: options.gate ?? { checkAndConfirm: auth },
+    allowManagedSourceSwitch: options.allowManagedSourceSwitch ?? false,
     session: { id: 'session-1', agentKind: agentKind === 'claude-code' ? 'cc' : agentKind,
+      model: options.runtimeEffective?.model ?? 'model',
+      providerId: options.runtimeEffective?.providerId ?? null,
+      runtimeEffective: options.runtimeEffective ?? null,
       agentDeviceId: options.currentAgentDeviceId, remoteHostId: options.remoteHostId,
       source: 'user', status: options.status ?? 'active', workingDir: '/repo' }, sessionId: 'session-1',
     folderPickerOpen: false, sessionHandoffPreparing: false, isOrcaLeadSession: () => false,
@@ -159,18 +171,21 @@ function setup(options: {
     sendMessage: storeSend, steerMessage: storeSend,
     dispatchDeferredUiAssignment: async () => undefined,
     dbToMakerAgentKind, isPluginEngineKind, CINDY_MAKE_ENABLED: true, isRemoteSession: false,
-    allCommandsRef: { current: [] as UnifiedCommand[] }, setAllCommands: vi.fn(),
+    allCommandsRef: { current: options.cachedCommands ?? [] }, setAllCommands: vi.fn(),
     loadAllCommands: vi.fn(async () => await (options.slashCatalog ?? Promise.resolve([]))),
     PI_RUNTIME_SKILL_RETRY_DELAYS_MS, leadingSlashInvocation,
     reconcilePiRuntimeCommandForDispatch, reconcilePiRuntimeCommandForSessionDispatch,
     rewriteAgentSkillInvocationForDispatch, dispatchCommand,
-    matchNavigationCommandName, tryHandleNavigationCommand, navigate,
+    window, matchWindowSlashCommandName, matchNavigationCommandName, tryHandleNavigationCommand, navigate,
+    commandsForHelpCard, findSelectedWindowCollision, insertSystemCard,
+    getDataOwnerGeneration, isDataOwnerGenerationCurrent,
     sessionNavigationVersionRef: { current: 0 }, canNavigateSession: true, navigationMode: 'route',
   };
   Object.assign(environment, { getHelpCommandsSnapshot: runInNewContext(catalogCode, environment) });
-  Object.assign(environment, { maybeDispatchDesktopSlashCommand: runInNewContext(slashCode, environment) });
+  const dispatchPendingSlash = runInNewContext(slashCode, environment);
+  Object.assign(environment, { maybeDispatchDesktopSlashCommand: dispatchPendingSlash });
   const send = bindSend(environment);
-  return { send, auth, storeSend, dispatchCommand, recordRebalance, order, getStoreOpts: () => storeOpts };
+  return { send, auth, storeSend, dispatchCommand, dispatchPendingSlash, insertSystemCard, recordRebalance, order, loadAllCommands: environment.loadAllCommands, getStoreOpts: () => storeOpts };
 }
 
 // PR #10998 P1: execute the real send callback and catalog resolver while the
@@ -196,23 +211,119 @@ it.each(['codex', 'claude-code', 'pi'] as const)(
   },
 );
 
+// Unit: steer through the real send callback with a stale command snapshot.
+it.each(['withdrawn', 'current', 'not selected'] as const)(
+  'revalidates explicitly selected /help before steer (%s)', async (scenario) => {
+    vi.stubGlobal('electronAPI', { hostClientMode: true });
+    const skill = { kind: 'agent-skill', name: 'help', source: 'skill', path: '/fixture/help/SKILL.md' } as const;
+    const help = { kind: 'desktop', name: 'help', description: '' } as const;
+    const { send, storeSend, insertSystemCard, loadAllCommands } = setup({
+      proceed: true,
+      cachedCommands: [help, skill],
+      slashCatalog: Promise.resolve(scenario === 'current' ? [help, skill] : [help]),
+    });
+
+    await send('/help', 'model', '', 'ask', [], [], {
+      deliveryMode: 'steer',
+      selectedSlashCommand: scenario === 'not selected' ? undefined : skill,
+    });
+
+    expect(storeSend).toHaveBeenCalledTimes(scenario === 'current' ? 1 : 0);
+    expect(insertSystemCard).toHaveBeenCalledTimes(scenario === 'current' ? 0 : 1);
+    if (scenario === 'not selected') {
+      expect(loadAllCommands).not.toHaveBeenCalled();
+    } else {
+      expect(loadAllCommands).toHaveBeenCalledExactlyOnceWith(
+        'claude-code', '/repo', expect.objectContaining({ forceReload: true, sessionId: 'session-1' }), null,
+      );
+    }
+  },
+);
+
+it.each([false, true])('does not dispatch Desktop /help after an explicit first-message Skill choice (available=%s)', async (available) => {
+  vi.stubGlobal('electronAPI', { hostClientMode: true });
+  const skill = { kind: 'agent-skill', name: 'help', source: 'skill', path: '/fixture/help/SKILL.md' } as const;
+  const help = { kind: 'desktop', name: 'help', description: '' } as const;
+  const { dispatchPendingSlash, dispatchCommand, loadAllCommands } = setup({
+    proceed: true, cachedCommands: [help, skill],
+    slashCatalog: Promise.resolve(available ? [help, skill] : [help]),
+  });
+
+  await expect(dispatchPendingSlash('/help', [], { selectedSlashCommand: skill })).resolves.toEqual({
+    handled: !available, accepted: false, message: '/help',
+  });
+  expect(loadAllCommands).toHaveBeenCalledExactlyOnceWith(
+    'claude-code', '/repo', expect.objectContaining({ forceReload: true, sessionId: 'session-1' }), null,
+  );
+  expect(dispatchCommand).not.toHaveBeenCalled();
+});
+
 // PR #10998 / discussion 4609117751: execute the real send callback and navigation
 // handler. The /help test only covered broadcast commands, not renderer-owned
 // navigation. Minimal unit input: a valid /jump-session with the steer default;
 // it must change the route without sending to the model or the no-op registry entry.
 it.each(['queue', 'steer'] as const)('navigates /jump-session independently of %s delivery', async (deliveryMode) => {
   const get = vi.fn(async () => ({ id: 'jump-target', status: 'active', source: 'user' }));
-  vi.stubGlobal('electronAPI', { localDb: { sessions: { get } } });
+  vi.stubGlobal('electronAPI', { hostClientMode: true, localDb: { sessions: { get } } });
   const { send, storeSend, dispatchCommand } = setup({
     proceed: true,
     slashCatalog: Promise.resolve([{ kind: 'desktop', name: 'jump-session', description: '' }]),
   });
   await expect(send('/jump-session jump-target', 'model', '', 'ask', undefined, undefined, { deliveryMode }))
     .resolves.toBeUndefined();
-  expect(get).toHaveBeenCalledExactlyOnceWith('jump-target');
+  expect(get).toHaveBeenCalledExactlyOnceWith('jump-target', {
+    dataOwnerId: null, ownerGeneration: 0,
+  });
   expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/jump-target');
   expect(storeSend).not.toHaveBeenCalled();
   expect(dispatchCommand).not.toHaveBeenCalled();
+});
+
+it('uses the parent unscoped detail call for embedded navigation', async () => {
+  const get = vi.fn(async () => ({ id: 'jump-target', status: 'active' }));
+  vi.stubGlobal('electronAPI', { hostClientMode: false, localDb: { sessions: { get } } });
+  const { send, storeSend } = setup({ proceed: true });
+  await send('/jump-session jump-target', 'model', '', 'ask');
+  expect(get).toHaveBeenCalledExactlyOnceWith('jump-target');
+  expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/jump-target');
+  expect(storeSend).not.toHaveBeenCalled();
+});
+
+// §3.2 unit: the real navigation callback must discard an admitted read if
+// the displayed account changes before its reply arrives.
+it('discards /jump-session across a change of renderer owner generation', async () => {
+  setDataOwnerGeneration('first', 1);
+  let reply!: (session: { id: string; status: string; source: string }) => void;
+  const get = vi.fn(() => new Promise((resolve) => { reply = resolve; }));
+  vi.stubGlobal('electronAPI', { hostClientMode: true, localDb: { sessions: { get } } });
+  const { send, storeSend } = setup({ proceed: true });
+  const pending = send('/jump-session jump-target', 'model', '', 'ask');
+  expect(get).toHaveBeenCalledExactlyOnceWith('jump-target', {
+    dataOwnerId: 'first', ownerGeneration: 1,
+  });
+  setDataOwnerGeneration('second', 2);
+  reply({ id: 'jump-target', status: 'active', source: 'user' });
+  await pending;
+  expect(navigate).not.toHaveBeenCalled();
+  expect(storeSend).not.toHaveBeenCalled();
+});
+
+// §3.2: window fallback and scoped reply rejection through the real send.
+it('keeps client /help local and preserves the composer without the directory', async () => {
+  vi.stubGlobal('electronAPI', { hostClientMode: true });
+  const { send, storeSend, insertSystemCard } = setup({ proceed: true });
+  await expect(send('/help', 'model', '', 'ask')).resolves.toBe(false);
+  expect(insertSystemCard).toHaveBeenCalledExactlyOnceWith('help', { commands: [] });
+  expect(storeSend).not.toHaveBeenCalled();
+});
+
+it('does not navigate a hidden row returned by an older scoped Host', async () => {
+  const get = vi.fn(async () => ({ id: 'background', status: 'active', hiddenAt: '1970-01-01T00:00:02Z' }));
+  vi.stubGlobal('electronAPI', { hostClientMode: true, localDb: { sessions: { get } } });
+  const { send, storeSend } = setup({ proceed: true });
+  await send('/jump-session background', 'model', '', 'ask');
+  expect(navigate).not.toHaveBeenCalled();
+  expect(storeSend).not.toHaveBeenCalled();
 });
 
 it.each(['queue', 'steer'] as const)(
@@ -398,4 +509,53 @@ it.each([
       taskHost ? [{ op: 'read', agentDeviceId: current, channel: 'maker:agent:status', args: ['codex'] }] : ['codex']);
   }
   expect(confirm).toHaveBeenCalledTimes(ready ? 0 : 1);
+});
+
+// 测试价值
+// - 生产入口与可观察结果：真实 CCAgentSessionView.handleSend + 真实 useVendorAuthGate；
+//   受智能路由托管的远程落点离线时，携带 managedSourceRecovery 的 queue 发送应跳过离线设备探测直达发送队列，
+//   而 steer 仍按当前离线设备拦截并弹出「模型读取失败」。
+// - Bug／规则依据：2026-12-06 任务「个人版」发前被离线远程鉴权弹窗阻断，未能进入宿主自动换源。
+// - 现有覆盖缺口：既有 offline 远程鉴权测试仅测了非托管任务，未覆盖 allowManagedSourceSwitch + managedSourceRecovery。
+// - 最小失败输入：catalogDeviceId='offline-mac'、deviceLink.invoke 抛 DEVICE_OFFLINE、allowManagedSourceSwitch=true。
+// - tier：unit。
+it('skips offline remote vendorAuthGate for managed queue recovery while keeping steer gated', async () => {
+  const invoke = vi.fn(async () => { throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] DEVICE_OFFLINE'); });
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+  const { result } = renderHook(() => useVendorAuthGate());
+  const runtimeEffective = {
+    agentKind: 'claude-code' as const,
+    model: 'claude-opus-5-5',
+    providerId: 'anthropic',
+    agentDeviceId: 'offline-mac',
+  };
+  const { send, storeSend } = setup({
+    proceed: false,
+    vendor: 'claude-code',
+    gate: result.current,
+    catalogDeviceId: 'offline-mac',
+    currentAgentDeviceId: 'offline-mac',
+    allowManagedSourceSwitch: true,
+    runtimeEffective,
+  });
+
+  await expect(send('continue via route', runtimeEffective.model, 'high', 'ask', undefined, undefined, {
+    literalText: true,
+    providerId: runtimeEffective.providerId,
+    managedSourceRecovery: true,
+    deliveryMode: 'queue',
+  })).resolves.toBe(true);
+  expect(storeSend).toHaveBeenCalledOnce();
+  expect(invoke).not.toHaveBeenCalled();
+  expect(confirm).not.toHaveBeenCalled();
+
+  storeSend.mockClear();
+  await expect(send('steer offline turn', runtimeEffective.model, 'high', 'ask', undefined, undefined, {
+    literalText: true,
+    providerId: runtimeEffective.providerId,
+    managedSourceRecovery: true,
+    deliveryMode: 'steer',
+  })).resolves.toBe(false);
+  expect(storeSend).not.toHaveBeenCalled();
+  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'newChat.modelSelector.remoteLoadFailedShort' }));
 });

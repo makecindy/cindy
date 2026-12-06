@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   captureSubagentObservationGeneration: vi.fn(),
   enqueueSubagentObservationWrite: vi.fn(),
   onAssistantTextEvent: vi.fn(),
+  promotePluginProgress: vi.fn(),
   onAgentTaskUpdateEvent: vi.fn(),
   enqueueDurableWrite: vi.fn(),
 }));
@@ -28,6 +29,7 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   getSessionTextSnapshot: vi.fn(() => null),
   flushAssistantBlock: vi.fn(),
   onAssistantTextEvent: mocks.onAssistantTextEvent,
+  promotePluginProgress: mocks.promotePluginProgress,
   onAssistantAttemptFailure: vi.fn(),
   onAssistantSamplingAccepted: vi.fn(),
   onAgentTaskUpdateEvent: mocks.onAgentTaskUpdateEvent,
@@ -105,5 +107,61 @@ describe('session event persistence dependencies', () => {
     } as unknown as PreparedSessionEvent);
 
     expect(captureWorkerText).toHaveBeenCalledWith('session-1', 'worker report', { isFinal: true });
+  });
+
+  // Unit: verify sessionEventStream wires deferred plugin progress candidate tracking and
+  // boundary promotion for live Claude Code (no stopReason) and ACP sessions without leaking
+  // background, subagent, or non-plugin events.
+  it('wires deferred plugin progress tracking and promotion for Claude Code and ACP', () => {
+    const deps = { log: { warn: vi.fn() }, orcaTeamServiceForEvents: null };
+    const input = 'plugin-task:run';
+    mocks.onAssistantTextEvent.mockReturnValue('persist-1');
+
+    // Claude Code live stream (no stopReason): registers candidate on text, promotes on tool_use
+    const ccSession = { id: 'session-cc', remoteHostId: null, agentKind: 'claude-code' } as unknown as Session;
+    persistSessionStreamEvent(deps, ccSession, {
+      event: { type: 'text', source: 'claude-code', data: { text: 'working', isFinal: true } },
+      eventAgentMeta: {},
+      groupLaneInputClientId: input,
+    } as unknown as PreparedSessionEvent);
+    expect(mocks.onAssistantTextEvent.mock.lastCall?.[4]).toBe(input);
+    expect(mocks.promotePluginProgress).not.toHaveBeenCalled();
+
+    persistSessionStreamEvent(deps, ccSession, {
+      event: { type: 'tool_use', source: 'claude-code', data: { toolUseId: 't1', toolName: 'Bash', input: {} } },
+      eventAgentMeta: {},
+      groupLaneInputClientId: input,
+    } as unknown as PreparedSessionEvent);
+    expect(mocks.promotePluginProgress).toHaveBeenCalledWith('session-cc', input);
+
+    // ACP session: promotes on thinking, ignores acpInputPatch and background tool_use
+    vi.clearAllMocks();
+    mocks.onAssistantTextEvent.mockReturnValue('persist-2');
+    const acpSession = { id: 'session-acp', remoteHostId: null, agentKind: 'acp' } as unknown as Session;
+    persistSessionStreamEvent(deps, acpSession, {
+      event: { type: 'text', data: { text: 'step 1', isFinal: true, isFullText: true } },
+      eventAgentMeta: {},
+      groupLaneInputClientId: input,
+    } as unknown as PreparedSessionEvent);
+    expect(mocks.onAssistantTextEvent.mock.lastCall?.[4]).toBe(input);
+
+    persistSessionStreamEvent(deps, acpSession, {
+      event: { type: 'tool_use', data: { toolUseId: 't2', toolName: 'read', input: {}, acpInputPatch: true } },
+      eventAgentMeta: {},
+      groupLaneInputClientId: input,
+    } as unknown as PreparedSessionEvent);
+    persistSessionStreamEvent(deps, acpSession, {
+      event: { type: 'tool_use', turnScope: 'background', data: { toolUseId: 't3', toolName: 'read', input: {} } },
+      eventAgentMeta: {},
+      groupLaneInputClientId: input,
+    } as unknown as PreparedSessionEvent);
+    expect(mocks.promotePluginProgress).not.toHaveBeenCalled();
+
+    persistSessionStreamEvent(deps, acpSession, {
+      event: { type: 'thinking', data: { stage: 'start', blockId: 'b1' } },
+      eventAgentMeta: {},
+      groupLaneInputClientId: input,
+    } as unknown as PreparedSessionEvent);
+    expect(mocks.promotePluginProgress).toHaveBeenLastCalledWith('session-acp', input);
   });
 });

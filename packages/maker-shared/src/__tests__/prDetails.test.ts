@@ -1,0 +1,385 @@
+/*
+ * 测试价值
+ * - 生产入口与可观察结果：prDetails 的纯函数，即桌面 PR 浮窗与手机 PR 详情抽屉显示的 CI 列表、
+ *   审批人与评论数，以及发往电脑端 `get_pr_details` 的参数。
+ * - 规则依据：CI 列表与卡片计数同一归类口径（电脑端 summarizeChecks）；宁可退回汇总也不展示
+ *   不完整列表（漏掉失败项或更晚的表态）；外开链接只能落在本 PR 所在仓库；评论总数缺省 /
+ *   null / 小于未解决数时不显示总数；评论数变化不让详情作废。
+ * - 现有覆盖缺口：新模块，此前没有任何代码把 GitHub 明细行变成面板行。
+ * - 最小失败输入：CANCELLED 被当成运行中；他站 detailsUrl 变成可点链接；后来的普通评论抹掉
+ *   批准；超过 300 行或 partial 的回包被当作全部；电脑端回答的是更新的 head；commentCount=1
+ *   而 unresolvedCount=2；一类明细抛错连带另一类也丢失；第二页仍带 freshness=refresh。
+ * - tier：unit（纯函数 + 内存 fake read，无 IO、无计时器）。实测耗时 < 1s。
+ */
+import { describe, expect, it, vi } from 'vitest';
+import type { PrStatusResult } from '../sessionPrRefs';
+import {
+  PR_DETAIL_MAX_ROWS,
+  PrDetailsCache,
+  normalizePrChecks,
+  normalizePrDetail,
+  normalizePrReviewers,
+  prApprovalState,
+  prCheckElapsedMs,
+  prChecksInFlight,
+  prCommentSummary,
+  prDetailKinds,
+  prDetailRequestArgs,
+  prDetailsSignature,
+  prRepoUrl,
+  readPrDetailRows,
+  readPrDetails,
+} from '../prDetails';
+
+const ref = { owner: 'Acme', repo: 'app', prNumber: 7 };
+type Ok = Extract<PrStatusResult, { ok: true }>;
+const ok = (patch: Partial<Ok> = {}): Ok => ({
+  ok: true,
+  owner: 'acme',
+  repo: 'app',
+  prNumber: 7,
+  status: 'open',
+  title: 'Fix',
+  htmlUrl: 'https://github.com/acme/app/pull/7',
+  branch: 'fix/x',
+  unresolvedCount: 0,
+  checks: { total: 3, passed: 2, failed: 0, pending: 1, skipped: 0 },
+  headSha: 'head-1',
+  ...patch,
+});
+
+const run = (
+  name: string,
+  status: string,
+  conclusion: string | null,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> => ({
+  __typename: 'CheckRun',
+  id: `run-${name}-${String(extra.databaseId ?? '')}`,
+  databaseId: 1,
+  name,
+  status,
+  conclusion,
+  startedAt: '2026-12-04T10:00:00Z',
+  completedAt: status === 'COMPLETED' ? '2026-12-04T10:01:16Z' : null,
+  detailsUrl: 'https://github.com/acme/app/actions/runs/1/job/2',
+  checkSuite: { id: 'suite-1', workflowRun: { workflow: { name: 'CI' } } },
+  ...extra,
+});
+
+describe('normalizePrChecks', () => {
+  it('只排除同一工作流中被取代的检查组，保留新组内的同名运行', () => {
+    const check = (databaseId: number, suiteId: number, workflowId: number, conclusion: string) => ({
+      ...run('shard', 'COMPLETED', conclusion, { databaseId }),
+      checkSuite: { databaseId: suiteId, app: { slug: 'github-actions' }, workflowRun: { workflow: { databaseId: workflowId, name: 'CI' } } },
+    });
+    expect(normalizePrChecks(ref, [
+      check(1, 10, 100, 'CANCELLED'),
+      check(2, 11, 100, 'SUCCESS'),
+      check(3, 11, 100, 'SKIPPED'),
+      check(4, 12, 101, 'FAILURE'),
+    ]).map(({ id, state }) => [id, state])).toEqual([
+      ['run-shard-4', 'failed'], ['run-shard-2', 'passed'], ['run-shard-3', 'skipped'],
+    ]);
+  });
+  it.each([
+    ['COMPLETED', 'SUCCESS', 'passed'],
+    ['COMPLETED', 'NEUTRAL', 'skipped'],
+    ['COMPLETED', 'SKIPPED', 'skipped'],
+    ['COMPLETED', 'FAILURE', 'failed'],
+    ['COMPLETED', 'CANCELLED', 'failed'],
+    ['COMPLETED', 'TIMED_OUT', 'failed'],
+    ['COMPLETED', 'ACTION_REQUIRED', 'failed'],
+    ['COMPLETED', 'STARTUP_FAILURE', 'failed'],
+    ['COMPLETED', 'STALE', 'failed'],
+    ['IN_PROGRESS', null, 'running'],
+    ['QUEUED', null, 'queued'],
+    ['WAITING', null, 'queued'],
+    ['PENDING', null, 'queued'],
+  ])('%s / %s 归为 %s，与卡片计数同一口径', (status, conclusion, state) => {
+    expect(normalizePrChecks(ref, [run('check', status, conclusion)])[0]!.state).toBe(state);
+  });
+
+  it('失败置顶 → 运行中 → 排队 → 通过 / 跳过，按 workflow / job 命名并计时', () => {
+    const checks = normalizePrChecks(ref, [
+      run('unit', 'COMPLETED', 'SUCCESS'),
+      run('lint', 'IN_PROGRESS', null),
+      run('docs', 'COMPLETED', 'SKIPPED'),
+      run('build', 'COMPLETED', 'FAILURE'),
+      run('CI', 'QUEUED', null, { startedAt: null }),
+      { __typename: 'StatusContext', id: 's1', context: 'ci/legacy', state: 'PENDING', createdAt: '2026-12-04T10:00:00Z' },
+      { __typename: 'StatusContext', id: 's2', context: 'ci/deploy', state: 'ERROR' },
+      null,
+      { __typename: 'CheckRun', name: '' },
+    ]);
+    expect(checks.map((check) => [check.state, check.name])).toEqual([
+      ['failed', 'CI / build'],
+      ['failed', 'ci/deploy'],
+      ['running', 'CI / lint'],
+      ['queued', 'CI'],
+      ['queued', 'ci/legacy'],
+      ['passed', 'CI / unit'],
+      ['skipped', 'CI / docs'],
+    ]);
+    const unit = checks.find((check) => check.name === 'CI / unit')!;
+    expect(unit.completedAt! - unit.startedAt!).toBe(76_000);
+    expect(checks.find((check) => check.name === 'CI')!.startedAt).toBeUndefined();
+  });
+
+  it('同名运行逐条列出，不按名字去重藏掉失败', () => {
+    const checks = normalizePrChecks(ref, [
+      run('shard', 'COMPLETED', 'SUCCESS', { databaseId: 30 }),
+      run('shard', 'COMPLETED', 'FAILURE', { databaseId: 31 }),
+    ]);
+    expect(checks.map((check) => check.state)).toEqual(['failed', 'passed']);
+  });
+
+  it('只把本仓库内的 github.com 页面作为可点链接', () => {
+    const link = (detailsUrl: unknown) =>
+      normalizePrChecks(ref, [run('unit', 'COMPLETED', 'SUCCESS', { detailsUrl })])[0]!.url;
+    expect(link('https://github.com/acme/app/actions/runs/1/job/2')).toBe(
+      'https://github.com/acme/app/actions/runs/1/job/2',
+    );
+    expect(link('https://app.greptile.com/review/1')).toBeUndefined();
+    expect(link('https://github.com/acme/other/actions/runs/1')).toBeUndefined();
+    expect(link('https://github.com.evil.example/acme/app/actions')).toBeUndefined();
+    expect(link('https://user@github.com/acme/app/actions')).toBeUndefined();
+    expect(link('http://github.com/acme/app/actions')).toBeUndefined();
+    expect(link('javascript:alert(1)')).toBeUndefined();
+    expect(link('https://github.com/acme/app')).toBeUndefined();
+    expect(link(42)).toBeUndefined();
+    expect(prRepoUrl({ ...ref, provider: 'gitlab', host: 'github.com' }, 'https://github.com/acme/app/pull/7')).toBeUndefined();
+  });
+});
+
+describe('normalizePrReviewers', () => {
+  const review = (login: string, state: string, submittedAt: string) => ({ state, submittedAt, author: { login } });
+
+  it('每人取最新表态：普通评论不改变表态，驳回收回表态，要求修改排前', () => {
+    expect(
+      normalizePrReviewers([
+        review('mia', 'APPROVED', '2026-12-04T10:00:00Z'),
+        review('mia', 'COMMENTED', '2026-12-04T11:00:00Z'),
+        review('kenji', 'APPROVED', '2026-12-04T09:00:00Z'),
+        review('kenji', 'CHANGES_REQUESTED', '2026-12-04T12:00:00Z'),
+        review('lou', 'CHANGES_REQUESTED', '2026-12-04T08:00:00Z'),
+        review('lou', 'DISMISSED', '2026-12-04T13:00:00Z'),
+        review('review-bot', 'COMMENTED', '2026-12-04T10:30:00Z'),
+        { state: 'APPROVED', submittedAt: '2026-12-04T10:00:00Z', author: null },
+      ]),
+    ).toEqual([
+      { login: 'kenji', verdict: 'changesRequested' },
+      { login: 'mia', verdict: 'approved' },
+    ]);
+    expect(normalizePrReviewers('nope')).toEqual([]);
+  });
+});
+
+describe('readPrDetailRows', () => {
+  const pages = (answers: unknown[], head?: string) => {
+    const asked: Array<string | undefined> = [];
+    const read = readPrDetailRows(async (after) => {
+      asked.push(after);
+      return answers[asked.length - 1];
+    }, head);
+    return { asked, read };
+  };
+
+  it('沿电脑端游标读到最后一页', async () => {
+    const { asked, read } = pages([
+      { ok: true, items: [1, 2], has_more: true, next_cursor: 'c1' },
+      { ok: true, items: [3], has_more: false, next_cursor: 'c2' },
+    ]);
+    expect(await read).toEqual([1, 2, 3]);
+    expect(asked).toEqual([undefined, 'c1']);
+  });
+
+  it('电脑端回答的是另一个 head 提交时不采用，防止旧提交的 CI 串台', async () => {
+    const answer = { ok: true, items: [1], has_more: false, head_sha: 'new' };
+    expect(await readPrDetailRows(async () => answer, 'old')).toBeNull();
+    expect(await readPrDetailRows(async () => answer, 'new')).toEqual([1]);
+    expect(await readPrDetailRows(async () => answer)).toEqual([1]);
+  });
+
+  it.each([
+    ['拒绝', [{ ok: false, errorCode: 'no-token' }]],
+    ['部分读取', [{ ok: true, items: [], partial: true, errors: ['PAGE_LIMIT_REACHED'] }]],
+    ['翻页中途失效', [{ ok: true, items: [1], has_more: true, next_cursor: 'c1' }, { ok: false, errorCode: 'RESYNC_REQUIRED' }]],
+    ['缺少游标', [{ ok: true, items: [1], has_more: true }]],
+    ['超过三页', Array.from({ length: 4 }, (_, n) => ({ ok: true, items: [n], has_more: true, next_cursor: `c${n}` }))],
+    ['超过 300 行', [{ ok: true, items: Array.from({ length: PR_DETAIL_MAX_ROWS + 1 }, (_, n) => n), has_more: false }]],
+  ])('%s 时返回 null 而不是半份列表', async (_name, answers) => {
+    const { asked, read } = pages(answers);
+    expect(await read).toBeNull();
+    expect(asked.length).toBeLessThanOrEqual(3);
+  });
+
+  it('恰好 300 行仍完整展示', async () => {
+    const full = Array.from({ length: 100 }, (_, n) => n);
+    const { read } = pages([
+      { ok: true, items: full, has_more: true, next_cursor: 'c1' },
+      { ok: true, items: full, has_more: true, next_cursor: 'c2' },
+      { ok: true, items: full, has_more: false },
+    ]);
+    expect(await read).toHaveLength(PR_DETAIL_MAX_ROWS);
+  });
+});
+
+describe('readPrDetails', () => {
+  it('每类一次读取，某类失败只让该类未知；只有第一页带 refresh', async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const details = await readPrDetails(
+      ref,
+      ['checks', 'reviews', 'reviews'],
+      async (args) => {
+        calls.push(args);
+        if (args.kind === 'checks') throw new Error('GITHUB_READ_UNSUPPORTED');
+        if (!args.after) {
+          return { ok: true, kind: 'reviews', head_sha: 'newer', has_more: true, next_cursor: 'p2',
+            items: [{ state: 'APPROVED', submittedAt: '2026-12-04T10:00:00Z', author: { login: 'mia' } }] };
+        }
+        return { ok: true, kind: 'reviews', head_sha: 'newer', has_more: false,
+          items: [{ state: 'CHANGES_REQUESTED', submittedAt: '2026-12-04T11:00:00Z', author: { login: 'mia' } }] };
+      },
+      { refresh: true, headSha: 'head-1' },
+    );
+    expect(details).toEqual({ checks: null, reviewers: [{ login: 'mia', verdict: 'changesRequested' }] });
+    expect(calls).toEqual([
+      { pr: { repo: 'Acme/app', number: 7 }, kind: 'checks', limit: 100, view: 'panel', freshness: 'refresh' },
+      { pr: { repo: 'Acme/app', number: 7 }, kind: 'reviews', limit: 100, view: 'panel', freshness: 'refresh' },
+      { pr: { repo: 'Acme/app', number: 7 }, kind: 'reviews', limit: 100, view: 'panel', after: 'p2' },
+    ]);
+  });
+
+  it('GitLab 与空种类不发请求', async () => {
+    let called = 0;
+    const read = async () => { called += 1; return {}; };
+    expect(await readPrDetails({ ...ref, provider: 'gitlab', host: 'gitlab.com' }, ['checks'], read)).toEqual({
+      checks: null,
+      reviewers: null,
+    });
+    expect(await readPrDetails(ref, [], read)).toEqual({ checks: null, reviewers: null });
+    expect(called).toBe(0);
+    expect(prDetailRequestArgs(ref, 'checks')).toEqual({ pr: { repo: 'Acme/app', number: 7 }, kind: 'checks', limit: 100, view: 'panel' });
+  });
+
+  it('normalizePrDetail 保持未知为 null 而不是空列表', () => {
+    expect(normalizePrDetail(ref, 'checks', [])).toEqual({ checks: [] });
+    expect(normalizePrDetail(ref, 'checks', null)).toEqual({ checks: null });
+    expect(normalizePrDetail(ref, 'reviews', null)).toEqual({ reviewers: null });
+  });
+});
+
+describe('prDetailKinds', () => {
+  it('有 Check（或旧主机未给计数）才读 checks；GitLab 与读取失败不读', () => {
+    expect(prDetailKinds(ref, ok())).toEqual(['checks', 'reviews']);
+    expect(prDetailKinds(ref, ok({ checks: null }))).toEqual(['checks', 'reviews']);
+    expect(prDetailKinds(ref, ok({ checks: { total: 0, passed: 0, failed: 0, pending: 0, skipped: 0 } }))).toEqual(['reviews']);
+    expect(prDetailKinds({ ...ref, provider: 'gitlab', host: 'gitlab.com' }, ok())).toEqual([]);
+    expect(prDetailKinds(ref, { ok: false, owner: 'acme', repo: 'app', prNumber: 7, reason: 'no-token' })).toEqual([]);
+    expect(prDetailKinds(ref, undefined)).toEqual([]);
+  });
+});
+
+describe('prCommentSummary', () => {
+  it('旧主机缺省或 null 时总数未知，界面按原样只显示未解决数', () => {
+    expect(prCommentSummary(ok({ unresolvedCount: 2 }))).toEqual({ total: null, unresolved: 2 });
+    expect(prCommentSummary(ok({ commentCount: null, unresolvedCount: 2 }))).toEqual({ total: null, unresolved: 2 });
+  });
+
+  it('给出总数（含 0）', () => {
+    expect(prCommentSummary(ok({ commentCount: 0 }))).toEqual({ total: 0, unresolved: 0 });
+    expect(prCommentSummary(ok({ commentCount: 13, unresolvedCount: 2 }))).toEqual({ total: 13, unresolved: 2 });
+    expect(prCommentSummary(ok({ commentCount: 3, unresolvedCount: null }))).toEqual({ total: 3, unresolved: null });
+  });
+
+  it('不可能成立的总数视为未知', () => {
+    expect(prCommentSummary(ok({ commentCount: -1 })).total).toBeNull();
+    expect(prCommentSummary(ok({ commentCount: 1.5 })).total).toBeNull();
+    expect(prCommentSummary(ok({ commentCount: '4' as never })).total).toBeNull();
+    expect(prCommentSummary(ok({ commentCount: 1, unresolvedCount: 2 }))).toEqual({ total: null, unresolved: 2 });
+  });
+});
+
+describe('prDetailsSignature', () => {
+  it('评论数变化不让详情作废；CI、head 或审核变化才作废', () => {
+    const base = prDetailsSignature(ok({ commentCount: 4 }));
+    expect(prDetailsSignature(ok({ commentCount: 5 }))).toBe(base);
+    expect(prDetailsSignature(ok())).toBe(base);
+    expect(prDetailsSignature(ok({ headSha: 'head-2' }))).not.toBe(base);
+    expect(prDetailsSignature(ok({ reviewDecision: 'APPROVED' }))).not.toBe(base);
+    expect(prDetailsSignature(ok({ checks: { total: 3, passed: 3, failed: 0, pending: 0, skipped: 0 } }))).not.toBe(base);
+    expect(prDetailsSignature(null)).toBe('');
+  });
+});
+
+describe('prApprovalState', () => {
+  it('优先 reviewDecision，缺失时看各人表态', () => {
+    const approved = [{ login: 'mia', verdict: 'approved' as const }];
+    const asked = [{ login: 'kenji', verdict: 'changesRequested' as const }];
+    expect(prApprovalState(ok({ reviewDecision: 'APPROVED' }), asked)).toBe('approved');
+    expect(prApprovalState(ok({ reviewDecision: 'CHANGES_REQUESTED' }), null)).toBe('changesRequested');
+    expect(prApprovalState(ok({ reviewDecision: 'REVIEW_REQUIRED' }), asked)).toBe('changesRequested');
+    expect(prApprovalState(ok({ reviewDecision: 'REVIEW_REQUIRED' }), approved)).toBe('reviewRequired');
+    expect(prApprovalState(ok(), approved)).toBe('approved');
+    expect(prApprovalState(ok(), [])).toBeNull();
+    expect(prApprovalState(ok(), null)).toBeNull();
+  });
+});
+
+describe('prCheckElapsedMs / prChecksInFlight', () => {
+  it('运行中按当前时间实时计算，排队或缺时间为 null', () => {
+    const at = Date.parse('2026-12-04T10:00:00Z');
+    expect(prCheckElapsedMs({ id: 'a', name: 'a', state: 'running', startedAt: at }, at + 65_000)).toBe(65_000);
+    expect(prCheckElapsedMs({ id: 'a', name: 'a', state: 'passed', startedAt: at, completedAt: at + 1_000 }, 0)).toBe(1_000);
+    expect(prCheckElapsedMs({ id: 'a', name: 'a', state: 'queued', startedAt: at }, at + 1)).toBeNull();
+    expect(prCheckElapsedMs({ id: 'a', name: 'a', state: 'failed', startedAt: at }, at + 1)).toBeNull();
+    expect(prCheckElapsedMs({ id: 'a', name: 'a', state: 'running', startedAt: at }, at - 1)).toBeNull();
+  });
+
+  it('只有开放或草稿且有在跑的 Check 才呼吸', () => {
+    expect(prChecksInFlight(ok())).toBe(true);
+    expect(prChecksInFlight(ok({ status: 'draft' }))).toBe(true);
+    expect(prChecksInFlight(ok({ status: 'merged' }))).toBe(false);
+    expect(prChecksInFlight(ok({ checks: { total: 1, passed: 1, failed: 0, pending: 0, skipped: 0 } }))).toBe(false);
+    expect(prChecksInFlight(undefined)).toBe(false);
+  });
+});
+
+describe('PrDetailsCache through repeated panel opens', () => {
+  it('旧宿主给出多于汇总的检查时保留汇总，避免旧运行混入', async () => {
+    const cache = new PrDetailsCache();
+    const status = ok({ checks: { total: 1, failed: 0, pending: 0, passed: 1, skipped: 0 } });
+    const details = await cache.read('device', ref, status, async args => ({
+      ok: true,
+      head_sha: status.headSha,
+      has_more: false,
+      items: args.kind === 'checks' ? [run('unit', 'COMPLETED', 'CANCELLED'), run('unit', 'COMPLETED', 'SUCCESS')] : [],
+    }));
+    expect(details).toEqual({ checks: null, reviewers: [] });
+  });
+
+  it.each([['open', 60_000], ['merged', 600_000], ['closed', 600_000]] as const)(
+    '%s 复用并发和有效期内的查询，账号和设备独立', async (state, ttl) => {
+      vi.useFakeTimers();
+      try {
+        const cache = new PrDetailsCache();
+        const read = vi.fn(async () => ({ ok: true, head_sha: 'head-1', items: [], has_more: false }));
+        const status = ok({ status: state });
+        const first = cache.read('a', ref, status, read);
+        expect(cache.read('a', ref, status, read)).toBe(first);
+        await first;
+        vi.advanceTimersByTime(ttl - 1);
+        await cache.read('a', ref, { ...status, commentCount: 13 }, read);
+        expect(read).toHaveBeenCalledTimes(2);
+        await cache.read('b', ref, status, read);
+        expect(read).toHaveBeenCalledTimes(4);
+        vi.advanceTimersByTime(1);
+        await cache.read('a', ref, status, read);
+        expect(read).toHaveBeenCalledTimes(6);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+});

@@ -4,6 +4,12 @@ export class ChatResponseError extends Error {
   constructor(code: string, readonly status: number, readonly retryAt?: number, readonly details?: unknown,
     readonly serviceRetryAt?: number) { super(code); }
 }
+
+export function rateLimitDeadline(error: unknown, fallbackMs: number, now = Date.now()): number | undefined {
+  if (!(error instanceof ChatResponseError) || error.status !== 429) return undefined;
+  return Math.max(now + 1_000, error.retryAt ?? now + fallbackMs);
+}
+
 export const CHAT_AUTH_RETRY_MS = 60_000;
 export const CHAT_REFRESHABLE_ERROR_CODES = new Set(['TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_REQUIRED']);
 export const recoverableAuth = (error: ChatResponseError) => error.status === 401

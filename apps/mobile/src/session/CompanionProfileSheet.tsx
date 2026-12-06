@@ -432,7 +432,9 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const confirm = (target: ProfilePanel | null) => { setConfirmation(target); if (target && (target.id === 'delete' || page === 'home')) { setValues({}); setEditing(false); } };
   const selectEditorPanel = (item: ProfilePanel) => { setEditorPanel(item.id); setValues(item.values); setEditing(false); };
   const retry = () => { if (page === 'editor') void retryEditor(); else void refresh(); };
-  const modelPicker = <CompanionModelPicker visible={visible && modelStage === 'picker'} deviceId={deviceId} route={readCompanionModelChain(modelValues.modelChain)[modelIndex]}
+  const modelPicker = <CompanionModelPicker visible={visible && modelStage === 'picker'} deviceId={deviceId} deviceName={deviceName} route={readCompanionModelChain(modelValues.modelChain)[modelIndex]}
+    followsDefault={modelValues.followsDefault === true}
+    onFollowDefault={() => { setModelSelection(true); changeValues({ ...modelValues, followsDefault: true }); return true; }}
     modelGroups={hostModelGroups}
     pushRefreshActive={visible && screenFocused}
     onClose={() => setModelStage('closing-picker')} onClosed={() => setModelStage('profile')}
@@ -679,7 +681,9 @@ function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, dev
     disabled={busy || !online || unconfirmed} onChange={next => { if (!unconfirmed) setModelValues(next); }}
     onPick={() => setModelStage('closing-form')} modelGroups={data?.panels[0]?.modelGroups}
     pushRefreshActive={visible && screenFocused} /> : null;
-  const modelPicker = <CompanionModelPicker visible={visible && modelStage === 'picker'} deviceId={deviceId} route={modelChain[0]}
+  const modelPicker = <CompanionModelPicker visible={visible && modelStage === 'picker'} deviceId={deviceId} deviceName={deviceName} route={modelChain[0]}
+    followsDefault={modelValues.followsDefault === true}
+    onFollowDefault={() => { setModelValues({ ...modelValues, followsDefault: true }); return true; }}
     modelGroups={data?.panels[0]?.modelGroups}
     pushRefreshActive={visible && screenFocused}
     onClose={() => setModelStage('closing-picker')} onClosed={() => setModelStage('form')}

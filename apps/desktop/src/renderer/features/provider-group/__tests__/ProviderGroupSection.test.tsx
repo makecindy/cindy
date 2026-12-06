@@ -215,7 +215,7 @@ describe('ProviderGroupSection', () => {
     expect(writes[0][0]).toMatchObject({ action: `${operation}-if-current`, expectedConfig: initial });
   });
 
-  // 转分享(provider-sharing.md §4.3)：分享来的电脑的主人是否同意本机分享出去的人经组使用它。
+  // 转分享(provider-sharing.md §4.3)：分享来的电脑的拥有者是否同意本机分享出去的人经组使用它。
   it('shows whether the owner of a shared-in computer agreed to the people this computer shares with', async () => {
     realLocale = createInstance();
     await realLocale.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } }, interpolation: { escapeValue: false } });

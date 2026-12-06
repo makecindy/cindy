@@ -194,7 +194,7 @@ export function SheetGrabber({
   );
 }
 
-const SHEET_HORIZONTAL_PADDING = 20;
+export const SHEET_HORIZONTAL_PADDING = 20;
 const HEADER_SIDE_WIDTH = 36;
 
 function makeSheetSurfaceStyles(colors: ThemeColors) {

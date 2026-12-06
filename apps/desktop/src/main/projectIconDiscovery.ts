@@ -1,6 +1,6 @@
 /** Bounded discovery only: never evaluate project configuration or render remote HTML. */
 import path from 'node:path';
-import sharp from 'sharp';
+import { getSharp } from './utils/lazySharp.js';
 export interface DiscoveredProjectIcon {
   image: string;
   source: string;
@@ -67,7 +67,7 @@ export async function projectIconThumbnail(input: Buffer): Promise<string | null
       )
         return null;
     }
-    const decoder = sharp(input, { limitInputPixels: 16_000_000, animated: false });
+    const decoder = getSharp()(input, { limitInputPixels: 16_000_000, animated: false });
     const info = await decoder.metadata();
     if (!['png', 'jpeg', 'webp', 'svg', 'gif'].includes(info.format ?? '')) return null;
     const png = await decoder

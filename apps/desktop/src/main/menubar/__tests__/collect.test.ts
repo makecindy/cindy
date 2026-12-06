@@ -578,7 +578,7 @@ describe('collectMenubarInputs', () => {
       } });
     const readPlanUsage = vi.fn(async (_providerId: string, agent: string): Promise<ProviderAccountUsageResult> => ({
       status: 'ready', stale: false, snapshot: {
-        kind: 'command-code-quota', planId: null, fetchedAt: NOW, windows: [
+        kind: 'command-code-quota', planId: null, monthlyCredits: 20, monthlyCreditsGranted: null, fetchedAt: NOW, windows: [
           { id: 'fiveHour', usedPercent: 100, resetsAt: NOW },
           { id: 'weekly', usedPercent: agent === 'pi' ? 23 : 100, resetsAt: NOW + 60000 },
           { id: 'monthly', usedPercent: 52, resetsAt: null },
@@ -622,6 +622,29 @@ describe('collectMenubarInputs', () => {
     expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources).toEqual([
       expect.objectContaining({ id: 'personal', value: '80', resetsAtMs: resetsAt }),
     ]);
+  });
+
+  it('shows bound Coding Plan in the panel and widget without putting it in routing or marking it active', async () => {
+    const coding = provider({ id: 'bailian-coding', source: 'user', auth: { method: 'apiKey' }, routing: { pi: {
+      upstream: 'https://coding.dashscope.aliyuncs.com/v1', authStrategy: 'api-key-header', catalogPresetId: 'aliyun-bailian-coding',
+    } } });
+    const readBailianCoding = vi.fn(async (): Promise<ProviderAccountUsageResult> => ({
+      status: 'ready', stale: false, snapshot: {
+        kind: 'bailian-coding-quota', level: 'pro', fetchedAt: NOW,
+        windows: [{ id: 'perWeek', remaining: 500, total: 1000, resetsAt: NOW + 60_000 }],
+      },
+    }));
+    const input = deps({
+      listProviders: async () => [coding],
+      readBailianCoding,
+      activities: () => [{ sessionId: 'coding-task', phase: 'running', startedAtMs: NOW - 1000 } as never],
+      sessionRow: async () => ({ title: 'Coding task', model: 'qwen3', agentKind: 'pi', providerId: coding.id }),
+    });
+    const view = await panel(input);
+    expect(view.sources.find(source => source.id === coding.id)).toMatchObject({ value: '50', active: false });
+    expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources).toContainEqual(expect.objectContaining({ id: coding.id, value: '50' }));
+    const collected = await collectMenubarInputs(input);
+    expect(collected.routing?.subscriptions.some(source => source.providerId === coding.id)).not.toBe(true);
   });
 
   it('includes auxiliary task tokens without charging them at the conversation model rate', async () => {

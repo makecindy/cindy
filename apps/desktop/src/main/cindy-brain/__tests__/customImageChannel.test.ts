@@ -256,6 +256,17 @@ describe('standalone custom OpenAI Images', () => {
     expect(h.readApiKey).not.toHaveBeenCalled();
   });
 
+  // #15992: a connection can change while the paid request is in flight.
+  it('anchors the generated image to the endpoint that handled the POST', async () => {
+    const h = harness();
+    h.fetchImplementation.mockImplementationOnce(async () => {
+      h.setProvider(provider('https://changed.example.invalid/v1'));
+      return Response.json({ data: [{ url: '/media/gen/example.png?sig=opaque' }] });
+    });
+    const result = await h.channel.generateImage({ model: MODEL, prompt: 'red circle' });
+    expect(result.data[0]?.url).toBe('https://relay.example.invalid/media/gen/example.png?sig=opaque');
+  });
+
   it('bounds custom response bytes before JSON parsing', async () => {
     const h = harness();
     const cancel = vi.fn();
@@ -305,13 +316,15 @@ describe('standalone custom OpenAI Images', () => {
     folders.push(folder);
     const imagePath = path.join(folder, 'reference.png');
     await fs.writeFile(imagePath, PNG);
-    await h.channel.editImage({
+    h.fetchImplementation.mockResolvedValueOnce(Response.json({ data: [{ url: '/media/gen/example.png' }] }));
+    const result = await h.channel.editImage({
       model: MODEL,
       prompt: 'blue circle',
       imagePaths: [imagePath],
       aspectRatio: '3:2',
       quality: 'max',
     });
+    expect(result.data[0]?.url).toBe('https://relay.example.invalid/media/gen/example.png');
     const [url, init] = h.fetchImplementation.mock.calls[0]!;
     expect(url).toBe('https://relay.example.invalid/proxy/v1/images/edits');
     expect(init?.headers).not.toHaveProperty('Content-Type');

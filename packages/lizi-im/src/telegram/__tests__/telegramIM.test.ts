@@ -501,8 +501,8 @@ describe('TelegramIM', () => {
 
   // 测试价值：真实 TelegramIM 入站入口；复现伙伴 guestDm=true 导致陌生私信进 Agent。
   // 原有测试只有个人 bot 默认配置，未覆盖旧伙伴选项。最小输入为陌生人普通私信；
-  // unit tier，假 Bot API，不联网；同时保留主人私聊和群成员 @ 的可观察行为。
-  it('伙伴连接的旧 guestDm 选项不能放行陌生私信，主人和群成员仍可发言', async () => {
+  // unit tier，假 Bot API，不联网；同时保留本人私聊和群成员 @ 的可观察行为。
+  it('伙伴连接的旧 guestDm 选项不能放行陌生私信，用户和群成员仍可发言', async () => {
     await im.dispose();
     const legacyCompanionOptions = {
       apiFactory: () => api,
@@ -520,7 +520,7 @@ describe('TelegramIM', () => {
       privateMessage('最近更新的有哪些项目', 222, 1),
       privateMessage('还有吗', 222, 2),
       privateMessage('/help', 222, 3),
-      privateMessage('主人私聊', 111, 4),
+      privateMessage('本人私聊', 111, 4),
       groupMessage({ text: '群成员提问', fromId: 222, messageId: 5, mentionBot: true }),
     ]);
     // 等正向消息被处理，避免以“暂时没收到事件”误判拒绝成功；不同 lane 不约定顺序。
@@ -532,7 +532,7 @@ describe('TelegramIM', () => {
     expect(events.find((event) => event.senderId === 'g/-100200')?.speaker?.isOwner).toBe(false);
     const strangerReplies = api.calls.filter((call) => call.method === 'sendMessage' && call.params.chat_id === '222');
     expect(strangerReplies).toHaveLength(1);
-    expect(strangerReplies[0].params.text).toContain('只响应主人本人的指令');
+    expect(strangerReplies[0].params.text).toContain('只响应已绑定用户的消息');
   });
 
   it('群里 owner 裸斜杠命令视为召唤(不带 @ 也进 slash); 成员裸命令仍静默', async () => {
@@ -2190,7 +2190,7 @@ describe('TelegramIM', () => {
     const handle = await im.startStreamingText(OWNER_ID, '⚙️ 工作中 · 5m');
     const callsBefore = api.calls.length;
 
-    // 只换主人: 不 stopPolling, api 对象不变 —— 唯一能识别授权易主的是世代/主人。
+    // 只更换绑定用户: 不 stopPolling, api 对象不变 —— 唯一能识别授权变更归属的是世代/用户。
     await ctx.handlers.get('telegramBot:set-config')!({ ownerUserId: '777888' });
 
     // sendFinal 是 finalize 的第一步，核验失败即抛——整个收口放弃。
@@ -2216,7 +2216,7 @@ describe('TelegramIM', () => {
 
   it('多组图片中途换 owner: 第一组之后不再向旧 chat 出站', async () => {
     await connect();
-    // 11 张 → 分两组(每组 ≤10), 第一组落地后换主人。
+    // 11 张 → 分两组(每组 ≤10), 第一组落地后更换绑定用户。
     const paths = Array.from({ length: 11 }, (_, i) => {
       const p = path.join(tmpDir, `g${i}.png`);
       fs.writeFileSync(p, 'fake-png');
@@ -2306,7 +2306,7 @@ describe('TelegramIM', () => {
         throw new TelegramApiError('sendRichMessage', 404, 'Not Found');
       }
       const result = await originalCall(method, params, signal);
-      // 首段补送刚落地就换主人 —— 此刻 assertRoundStillLive 已经放行过一次,
+      // 首段补送刚落地就更换绑定用户 —— 此刻 assertRoundStillLive 已经放行过一次,
       // 剩余分段与图片若不各自核验就会继续发给已失权的旧 userId。
       if (
         method === 'sendMessage' &&
@@ -2325,12 +2325,12 @@ describe('TelegramIM', () => {
     await handle.finalize(long).catch(() => {});
 
     expect(ownerSwitched).toBe(true);
-    // 首段已经发出(那时回合还有效), 但换主人之后的剩余分段一律不许再出站。
+    // 首段已经发出(那时回合还有效), 但更换绑定用户之后的剩余分段一律不许再出站。
     const tailSends = api.calls.filter(
       (c) => c.method === 'sendMessage' && String(c.params.text ?? '').includes('第二段尾巴'),
     );
     expect(tailSends).toEqual([]);
-    // 也不许对新主人产生任何出站。
+    // 也不许对新用户产生任何出站。
     expect(
       api.calls.filter((c) => c.method === 'sendMessage' && c.params.chat_id === '444555'),
     ).toEqual([]);
@@ -2347,7 +2347,7 @@ describe('TelegramIM', () => {
         throw new TelegramApiError('editMessageText', 429, 'Too Many Requests: retry after 26', 26);
       }
       const result = await originalCall(method, params, signal);
-      // 补送刚落地就换主人 —— 图片上传排在它后面, 若不各自核验就会照传。
+      // 补送刚落地就更换绑定用户 —— 图片上传排在它后面, 若不各自核验就会照传。
       if (method === 'sendMessage' && String(params?.text ?? '').includes('带图答案')) {
         ownerSwitched = true;
         await ctx.handlers.get('telegramBot:set-config')!({ ownerUserId: '444556' });
@@ -2393,7 +2393,7 @@ describe('TelegramIM', () => {
       await vi.advanceTimersByTimeAsync(1_000);
       // 只换 ownerUserId、不带 token: 这条分支不 stopPolling, this.api 完全不变,
       // 只有 configVersion / ownerUserId 变了 —— Rich 终稿若按当前世代重新取 api
-      // 就会把这轮答案照发给已经失去授权的旧主人。
+      // 就会把这轮答案照发给已经失去授权的旧用户。
       await ctx.handlers.get('telegramBot:set-config')!({ ownerUserId: '222333' });
       await vi.advanceTimersByTimeAsync(120_000);
       const outcome = await finalized;
@@ -2405,7 +2405,7 @@ describe('TelegramIM', () => {
           .filter((text) => text.includes('完整答案')),
       ).toEqual([]);
       // Rich 的 429 是明确拒绝 → 降级 HTML; 而 HTML 补送前的身份核验发现 owner
-      // 已换, 于是整轮收口作废。关键不变量是"一个字都没发给旧主人"(上面已断言),
+      // 已换, 于是整轮收口作废。关键不变量是"一个字都没发给旧用户"(上面已断言),
       // 错误类型只需证明它是被生命周期拦下的, 不是普通发送失败。
       expect(outcome).toBeInstanceOf(Error);
       expect(String(outcome)).toMatch(/round abandoned/);
@@ -2413,7 +2413,7 @@ describe('TelegramIM', () => {
       vi.useRealTimers();
     }
 
-    // 过程消息保留(没有补送成功就不该删), 也没有对新主人产生任何出站。
+    // 过程消息保留(没有补送成功就不该删), 也没有对新用户产生任何出站。
     expect(api.calls.filter((c) => c.method === 'deleteMessage')).toEqual([]);
     expect(progressMessageId).not.toBe('');
     expect(
@@ -3769,7 +3769,7 @@ describe('TelegramIM 宿主工具的 Bot API 直通', () => {
     expect(poll.params.allowed_updates).toEqual(['message', 'callback_query', 'my_chat_member']);
   });
 
-  it('被拉进群 / 移出群: 群窗口记一条系统行, 并私聊告知主人', async () => {
+  it('被拉进群 / 移出群: 群窗口记一条系统行, 并私聊告知用户', async () => {
     const window: TelegramGroupWindowEntry[] = [];
     im.onGroupWindowMessage((e) => window.push(e));
     await connect();
@@ -4637,5 +4637,68 @@ describe('Telegram 群转发图片合并、有界补图与流式回流去重', (
     await richHandle.finalize('Rich 最终回复');
     expect(richWindow.map((e) => e.text)).toEqual(['Rich 最终回复']);
     await im2.dispose();
+  });
+
+  // 生产入口与可观察结果：TelegramIM.routesOwnerDmCard + beginOutboundTurn + startStreamingText + sendInteractiveCard(deliverToOwnerDm) -> Telegram API sendMessage / editMessageText / deleteMessage 与群窗口记录。
+  // Bug 或规则依据：群/话题授权卡改投机器人所属用户的私聊后，群内保持同一条流式过程载体不提前定稿，最终仅发出一条完整回复并回挂原触发消息。
+  // 现有覆盖缺口：此前无测试覆盖 routesOwnerDmCard 判据及「单条群流式载体跨多次私聊授权后单条终稿收口」的完整传输链路。
+  // 最小失败输入与 tier：unit，群消息触发流式载体，期间向机器人所属用户的私聊发出 2 张授权卡并编辑原进度消息，最终定稿验证群内只有 1 条终稿且过程消息被删。
+  it('routesOwnerDmCard 识别群/话题并保持群流式载体跨连续私聊授权单条收口', async () => {
+    const events: IMMessageEvent[] = [];
+    const windowEntries: TelegramGroupWindowEntry[] = [];
+    im.onMessage((e) => events.push(e));
+    im.onGroupWindowMessage((e) => windowEntries.push(e));
+    await connect();
+    windowEntries.length = 0;
+
+    expect(im.routesOwnerDmCard('g/-100200')).toBe(true);
+    expect(im.routesOwnerDmCard('g/-100200/42')).toBe(true);
+    expect(im.routesOwnerDmCard('111')).toBe(false);
+
+    api.pushUpdates([
+      groupMessage({ text: '看一下这份 PDF', fromId: 111, messageId: 95, mentionBot: true }),
+    ]);
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+    windowEntries.length = 0;
+
+    const lane = events[0].senderId;
+    const callOffset = api.calls.length;
+    const turn = im.beginOutboundTurn(lane);
+    const handle = await im.startStreamingText(lane, '⚙️ 工作中 · 1 项 · 0s', { turn });
+
+    const groupSendBefore = api.calls.slice(callOffset).filter(
+      (c) => (c.method === 'sendMessage' || c.method === 'sendRichMessage') && String(c.params.chat_id) === '-100200',
+    );
+    expect(groupSendBefore).toHaveLength(1);
+
+    // 连续两次权限提示改投机器人所属用户的私聊，群内不发新消息。
+    for (const tool of ['WebFetch', 'Bash']) {
+      await im.sendInteractiveCard(
+        lane,
+        { title: `授权 ${tool}`, body: `运行 ${tool}？`, buttons: [{ id: 'allow', label: '允许' }] },
+        { deliverToOwnerDm: true, ownerDmNote: '群聊里的任务需要你授权。', ownerDmSourceMessageId: events[0].messageId },
+      );
+      handle.replace(`⚙️ 工作中 · 1 项 · 2s\n> ⏳ 等待授权 · 需要你确认`);
+    }
+
+    const dmCards = api.calls.slice(callOffset).filter((c) => c.method === 'sendMessage' && String(c.params.chat_id) === '111');
+    expect(dmCards).toHaveLength(2);
+    expect(String(dmCards[0]!.params.text)).toContain('https://t.me/c/200/95');
+
+    // 终稿定稿：群内仅发出 1 条终稿并回挂原消息 95，同时删除过程消息。
+    await handle.finalize('最终总结：PDF 核心结论已整理完成。');
+    im.endOutboundTurn(turn);
+
+    const groupFinalSends = api.calls.slice(callOffset).filter(
+      (c) => (c.method === 'sendMessage' || c.method === 'sendRichMessage') && String(c.params.chat_id) === '-100200',
+    );
+    // 1 条过程消息 + 1 条终稿消息（过程消息随后被删除）。
+    expect(groupFinalSends).toHaveLength(2);
+    expect(groupFinalSends[1]!.params.reply_parameters).toEqual({
+      message_id: 95,
+      allow_sending_without_reply: true,
+    });
+    expect(api.calls.slice(callOffset).filter((c) => c.method === 'deleteMessage' && String(c.params.chat_id) === '-100200')).toHaveLength(1);
+    expect(windowEntries.map((e) => e.text)).toEqual(['最终总结：PDF 核心结论已整理完成。']);
   });
 });

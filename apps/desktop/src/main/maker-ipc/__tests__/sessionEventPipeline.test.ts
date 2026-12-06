@@ -148,7 +148,8 @@ vi.mock('../schedule.js', () => ({
 vi.mock('../../usage/subscriptionCapacityQuota.js', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   markLocalCapacityTurnInFlight: effects.fn('markLocalCapacityTurnInFlight'),
-  clearLocalCapacityTurnInFlight: effects.fn('clearLocalCapacityTurnInFlight'),
+  settleLocalCapacityTurn: effects.fn('settleLocalCapacityTurn'),
+  beginLocalCapacityBooking: effects.fn('beginLocalCapacityBooking'),
 }));
 vi.mock('../../maker-host/session-provider-store.js', () => ({
   getSessionProvider: effects.fn('getSessionProvider'),
@@ -175,6 +176,8 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   enqueueDurableWrite: effects.fn('enqueueDurableWrite'),
   flushAssistantBlock: effects.fn('flushAssistantBlock'),
   onAssistantTextEvent: effects.fn('onAssistantTextEvent'),
+  getSessionTextSnapshot: effects.fn('getSessionTextSnapshot'),
+  promotePluginProgress: effects.fn('promotePluginProgress'),
   onAssistantAttemptFailure: effects.fn('onAssistantAttemptFailure'),
   onAssistantSamplingAccepted: effects.fn('onAssistantSamplingAccepted'),
   onStandaloneTextEvent: effects.fn('onStandaloneTextEvent'),
@@ -606,13 +609,41 @@ describe('production Session event pipeline', () => {
     } finally { await current.dispose(); }
   });
 
-  it('holds the capacity baseline while a foreground turn is in flight and releases it when the turn settles', async () => {
+  it('holds the capacity baseline while a foreground turn is in flight and settles it when the turn ends', async () => {
     const current = harness();
     try {
-      current.emit(event('status', { isRunning: true }));
-      expect(effects.fn('markLocalCapacityTurnInFlight')).toHaveBeenCalledWith('task', undefined, 'test-model', 'codex');
+      const sessionTurnGeneration = current.session.getTurnGeneration();
+      current.emit(event('status', { isRunning: true }, { sessionTurnGeneration }));
+      expect(effects.fn('markLocalCapacityTurnInFlight')).toHaveBeenCalledWith('task', undefined, 'test-model', 'codex', false, sessionTurnGeneration);
+      current.emit(event('done', {}, { sessionTurnGeneration }));
+      expect(effects.fn('settleLocalCapacityTurn')).toHaveBeenCalledWith('task', sessionTurnGeneration);
+    } finally { await current.dispose(); }
+  });
+
+  it.each(['terminal error', 'silent stop'] as const)('does not finalize a Codex capacity booking at a %s', async boundary => {
+    const current = harness(undefined, 'codex');
+    const begin = effects.fn('beginLocalCapacityBooking');
+    const finish = vi.fn();
+    begin.mockReturnValue(finish);
+    try {
+      const sessionTurnGeneration = current.session.getTurnGeneration();
+      const identity = { sessionTurnGeneration };
+      current.emit(event('status', { isRunning: true }, identity));
+      current.emit(event('status', { isRunning: false }, identity));
+      if (boundary === 'terminal error') {
+        current.emit(event('error', { message: 'Codex stopped', terminal: true, usage: { segments: [] } }, identity));
+      } else {
+        current.emit(event('done', { silentStop: true }, identity));
+      }
+      expect(begin).toHaveBeenCalledExactlyOnceWith('task', false, sessionTurnGeneration);
+      expect(finish).toHaveBeenCalledOnce();
+
+      current.emit(event('done', {}, { sessionTurnGeneration, sessionInstanceId: 'previous-instance' }));
       current.emit(event('done'));
-      expect(effects.fn('clearLocalCapacityTurnInFlight')).toHaveBeenCalledWith('task');
+      expect(begin).toHaveBeenCalledTimes(1);
+      current.emit(event('done', {}, identity));
+      expect(begin).toHaveBeenLastCalledWith('task', true, sessionTurnGeneration);
+      expect(finish).toHaveBeenCalledTimes(2);
     } finally { await current.dispose(); }
   });
 
@@ -1417,6 +1448,7 @@ describe('production Session event pipeline', () => {
     async (scope) => {
       const h = harness();
       Object.defineProperty(h.session, 'agentKind', { value: 'acp' });
+      effects.fn('getSessionTextSnapshot').mockReturnValue({ persistId: 'assistant-row' });
       const turnMeta = scope === 'background' ? { turnScope: 'background' as const } : {};
       try {
         if (scope === 'turn') h.emit(event('status', { isRunning: true }));

@@ -41,7 +41,10 @@ const scope = vi.hoisted(() => ({
   sessions: [], keys: new Set<string>(), devices: [], aliases: new Map(),
   owner: { dataOwnerId: 'search-fixture' },
 }));
-vi.mock('@/hooks/useCCSessions', () => ({ useCCSessions: () => ({ sessions: scope.sessions }) }));
+vi.mock('@/hooks/useCCSessions', () => ({
+  useCCSessions: () => ({ sessions: scope.sessions }),
+  useCCSessionsAllStatuses: () => scope.sessions,
+}));
 vi.mock('@/hooks/useRecentWorkdirs', () => ({ useRecentWorkdirs: () => ({ entries: scope.sessions }) }));
 vi.mock('@/features/device-link/useMachineSwitcher', () => ({
   useEffectiveSelectedMachineId: () => 'all', useSwitcherDevices: () => scope.devices,

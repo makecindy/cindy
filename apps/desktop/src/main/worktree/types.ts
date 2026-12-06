@@ -52,6 +52,8 @@ export interface WorktreeMeta {
   multibox?: boolean;
   /** Multibox 返回的引擎环境变量（如 Unity 的 `UNITY_PROJECT_PATH`），供终端等子进程注入。 */
   multiboxEnv?: Record<string, string>;
+  /** Multibox 创建或恢复时返回的告警（例如跨 Unity 主版本跳过 `Client/Library/`）。 */
+  multiboxWarnings?: string[];
 
   /**
    * Stable account that created this registration. Written at creation so a registry shared by

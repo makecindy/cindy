@@ -3,7 +3,7 @@
  * 电脑端对应 apps/desktop/src/main/device-link/relayAccountPreferences.ts)。
  *
  * 记录在 Chat Server 账号私有的 preferences 里;请求不带 `X-Chat-Actor`,只读写本人账号。
- * 只在需要时请求:打开设置页时读一次目录;加入时写申请、在等待时间内轮询主人电脑回写的链接,
+ * 只在需要时请求:打开设置页时读一次目录;加入时写申请、在等待时间内轮询所有者电脑回写的链接,
  * 用完就从账号里撤下。
  */
 import { randomUUID } from 'expo-crypto';
@@ -82,7 +82,7 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
 
 /**
  * 加入同账号电脑的中转:登记这台手机事先生成的签名公钥,等那台电脑回写一次性链接。
- * 链接里的主人公钥必须与目录里那台电脑的一致;拿到后照常经中转加入,那台电脑核对公钥后自动放行。
+ * 链接里的所有者公钥必须与目录里那台电脑的一致;拿到后照常经中转加入,那台电脑核对公钥后自动放行。
  */
 export async function requestRelayAccountInvite(input: {
   request: ChatRequest;

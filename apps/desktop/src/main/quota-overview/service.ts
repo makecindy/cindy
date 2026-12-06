@@ -138,8 +138,13 @@ const USAGE_FRESH_WHILE_CLOSED_MS = 5 * 60_000;
  */
 const REMOTE_FRESH_WHILE_OPEN_MS = 60_000;
 const REMOTE_FRESH_WHILE_CLOSED_MS = 10 * 60_000;
-/** After a failed read (a computer still connecting, a timeout) try again sooner. */
-const REMOTE_RETRY_MS = 60_000;
+/**
+ * After a failed read (a computer still connecting, a timeout) try again sooner. Reads that keep
+ * failing back off exponentially with jitter, up to the closed-panel cadence; an open panel retries
+ * at its own cadence.
+ */
+const REMOTE_RETRY_BASE_MS = 60_000;
+const REMOTE_RETRY_JITTER_RATIO = 0.2;
 /**
  * The panel's devices page stops showing a directory this old: two closed-panel reads in a row have
  * failed (this computer offline, say), and its Online and Busy states can no longer be vouched for.
@@ -222,13 +227,15 @@ export class QuotaOverviewService {
   private usageOwnerId: string | null = null;
   /** Serializes history reads so the two ranges never recompute at the same time. */
   private usageChain: Promise<unknown> = Promise.resolve();
-  private remote: (TimedCache<{ sources: MenubarSubscriptionInput[]; pools: QuotaRoutingPoolSummary[] }> & { incomplete: boolean }) | null = null;
+  /** `failures` counts incomplete reads in a row; `retryAfterMs` is how long the last one stays current. */
+  private remote: (TimedCache<{ sources: MenubarSubscriptionInput[]; pools: QuotaRoutingPoolSummary[] }>
+    & { incomplete: boolean; failures: number; retryAfterMs: number }) | null = null;
   /** Last reading of every remote account, so an offline computer keeps showing it. */
   private remoteSeen: TimedCache<Map<string, RemoteSeen>> | null = null;
   /** Device directory that read went through, kept for the panel's devices page. */
   /** Shown until `expiresAtMs`: the directory's own display budget, capped at the local maximum age. */
   private deviceDirectory: (TimedCache<readonly DeviceLinkDeviceView[]> & { expiresAtMs: number }) | null = null;
-  private readonly remoteInFlight = new OwnedInFlight<{ sources: MenubarSubscriptionInput[]; pools: QuotaRoutingPoolSummary[] }>();
+  private readonly remoteInFlight = new OwnedInFlight<{ sources: MenubarSubscriptionInput[]; pools: QuotaRoutingPoolSummary[]; incomplete: boolean }>();
   private readonly resets = new Map<string, TimedCache<MenubarResetCredits | null>>();
   private readonly pluginUsage = new Map<string, TimedCache<GhostHarnessUsage | null>>();
   private readonly pluginUsageInFlight = new Map<string, OwnedInFlight<GhostHarnessUsage | null>>();
@@ -246,6 +253,8 @@ export class QuotaOverviewService {
   private building = false;
   private rebuildQueued = false;
   private collectionSeq = 0;
+  /** Bumped when collection stops, so a read still in flight cannot bring back its cache or retry. */
+  private collectionEpoch = 0;
   private forceNext = false;
   private remoteMaxAgeOverrideMs: number | null = null;
   private staleFollowUps = 0;
@@ -537,6 +546,7 @@ export class QuotaOverviewService {
   private halt(): void {
     if (!this.started) return;
     this.started = false;
+    this.collectionEpoch += 1;
     for (const dispose of this.disposers.splice(0)) {
       try {
         dispose();
@@ -704,6 +714,7 @@ export class QuotaOverviewService {
       readSubscriptionPool: (providerId) => forceProvider(providerId) ? refreshSubscriptionPool(providerId, true) : readSubscriptionPool(providerId),
       readKimi: (providerId, agent) => readKimiCodingAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
       readBailianPersonal: (providerId) => readProviderAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }),
+      readBailianCoding: (providerId) => readProviderAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }),
       readPlanUsage: (providerId, agent) => readProviderAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
       readOpenCodeGo: (providerId, agent) => readOpenCodeGoAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
       readZhipu: (providerId, agent) => readZhipuCodingPlanAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
@@ -713,7 +724,8 @@ export class QuotaOverviewService {
       readCodexResets: (providerId) => this.readCodexResets(providerId, force, nowMs),
       readRemoteSubscriptions: () => readRemoteOnce().then((result) => result.sources),
       readRemoteRoutingPools: () => readRemoteOnce().then((result) => result.pools),
-      readRoutes: () => readMenubarRouteConfig(),
+      // Merged providers come from the other computers' catalogs; read them at the same cadence as their quotas.
+      readRoutes: () => readMenubarRouteConfig({ remoteMaxAgeMs: this.remoteMaxAgeMs(remoteMaxAgeOverrideMs, force) }),
       readBalance: () => this.readBalance(force, nowMs, resetReads?.periodQuota),
       readUsage: async (scope: MenubarUsageScope) => {
         const payload = await this.readUsage(scope, force, nowMs, currency);
@@ -874,12 +886,16 @@ export class QuotaOverviewService {
     }
     const ownerId = getActiveAppSession().dataOwnerId;
     const cached = this.remote?.ownerId === ownerId ? this.remote : null;
-    const baseMaxAge = cached?.incomplete ? REMOTE_RETRY_MS : this.interactive ? REMOTE_FRESH_WHILE_OPEN_MS : REMOTE_FRESH_WHILE_CLOSED_MS;
-    const maxAge = maxAgeOverrideMs !== null ? Math.min(baseMaxAge, maxAgeOverrideMs) : baseMaxAge;
-    if (cached && !force && (!resetDue || cached.incomplete) && nowMs - cached.readAtMs < maxAge) return cached.value;
-    let incomplete = false;
+    const maxAge = this.remoteMaxAgeMs(maxAgeOverrideMs, false, cached);
+    // A reset that just passed reads at once, even inside a backoff window: another computer's tubes roll over.
+    if (cached && !force && !resetDue && nowMs - cached.readAtMs < maxAge) {
+      // A rebuild inside the backoff window keeps the window's retry scheduled (the panel may have closed).
+      if (cached.incomplete && !this.remoteRetryTimer) this.scheduleRemoteRetry(cached.readAtMs + maxAge - Date.now());
+      return cached.value;
+    }
+    const epoch = this.collectionEpoch;
     // Joined only by callers of the same account; after a switch the new account reads its own.
-    const value = await this.remoteInFlight.run(ownerId, async () => {
+    const { incomplete, ...value } = await this.remoteInFlight.run(ownerId, async () => {
       const read = await readRemoteSubscriptions({
         nowMs,
         listDevices: async () => {
@@ -899,21 +915,48 @@ export class QuotaOverviewService {
         invoke: (deviceId, channel, args) => remoteBackgroundInvoke(deviceId, channel, args),
         onError: (scope, error) => log.info('quota remote source failed', { scope, error: errorMessage(error) }),
       });
-      incomplete = read.incomplete;
       const previous = this.remoteSeen?.ownerId === ownerId ? this.remoteSeen.value : new Map<string, RemoteSeen>();
       const retained = retainRemoteSubscriptions(previous, read, Date.now());
       if (getActiveAppSession().dataOwnerId === ownerId) this.remoteSeen = { ownerId, value: retained.seen, readAtMs: Date.now() };
-      return { sources: retained.sources, pools: retained.pools };
+      return { sources: retained.sources, pools: retained.pools, incomplete: read.incomplete };
     });
     if (getActiveAppSession().dataOwnerId !== ownerId) return { sources: [], pools: [] };
-    this.remote = { ownerId, value, readAtMs: Date.now(), incomplete };
-    if (incomplete && !this.remoteRetryTimer) {
-      this.remoteRetryTimer = setTimeout(() => {
-        this.remoteRetryTimer = null;
-        this.scheduleRebuild();
-      }, REMOTE_RETRY_MS);
+    // Collection stopped during the read: keep neither the reading nor its retry, so collecting again starts over.
+    if (epoch !== this.collectionEpoch) return value;
+    // An explicit refresh starts the backoff over; a complete read ends it. A reset read is no sign the
+    // failing computer is back, so it keeps the count.
+    const failures = incomplete ? (!force && cached?.incomplete ? cached.failures : 0) + 1 : 0;
+    const retryAfterMs = incomplete ? remoteRetryDelayMs(failures) : 0;
+    this.remote = { ownerId, value, readAtMs: Date.now(), incomplete, failures, retryAfterMs };
+    if (incomplete) this.scheduleRemoteRetry(this.remoteMaxAgeMs(null, false, this.remote));
+    else if (this.remoteRetryTimer) {
+      clearTimeout(this.remoteRetryTimer);
+      this.remoteRetryTimer = null;
     }
     return value;
+  }
+
+  /**
+   * How old a remote reading may be: the panel's cadence, sooner while the last read was incomplete
+   * (its backoff), and no older than a caller's own bound. An explicit refresh accepts the open-panel age.
+   */
+  private remoteMaxAgeMs(
+    maxAgeOverrideMs: number | null,
+    force: boolean,
+    cached: { incomplete: boolean; retryAfterMs: number } | null = null,
+  ): number {
+    const cadence = this.interactive || force ? REMOTE_FRESH_WHILE_OPEN_MS : REMOTE_FRESH_WHILE_CLOSED_MS;
+    const base = cached?.incomplete ? Math.min(cached.retryAfterMs, cadence) : cadence;
+    return maxAgeOverrideMs !== null ? Math.min(base, maxAgeOverrideMs) : base;
+  }
+
+  /** Rebuilds when an incomplete remote reading falls due, so a failed computer is retried without another trigger. */
+  private scheduleRemoteRetry(delayMs: number): void {
+    if (this.remoteRetryTimer) clearTimeout(this.remoteRetryTimer);
+    this.remoteRetryTimer = setTimeout(() => {
+      this.remoteRetryTimer = null;
+      this.scheduleRebuild();
+    }, Math.max(0, delayMs));
   }
 
   /** Codex reset credits for one account; a failed read keeps the last known count. */
@@ -1162,6 +1205,13 @@ function isSharedSource(source: MenubarSourceInput): boolean {
 function hasDataOwner(): boolean {
   const session = getActiveAppSession();
   return session.mode !== 'signed-out' && session.dataOwnerId !== null;
+}
+
+/** Backoff after `failures` incomplete remote reads in a row: 1 min, doubling with jitter, at most the closed-panel cadence. */
+function remoteRetryDelayMs(failures: number): number {
+  const base = Math.min(REMOTE_FRESH_WHILE_CLOSED_MS, REMOTE_RETRY_BASE_MS * 2 ** Math.min(failures - 1, 10));
+  const jitter = Math.round(base * REMOTE_RETRY_JITTER_RATIO * Math.min(Math.max(Math.random(), 0), 1));
+  return Math.min(REMOTE_FRESH_WHILE_CLOSED_MS, base + jitter);
 }
 
 function resetCreditsOf(result: MobileCodexRateLimitsResult | null, nowMs: number): MenubarResetCredits | null {
