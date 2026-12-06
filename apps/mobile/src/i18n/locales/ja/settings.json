@@ -649,5 +649,8 @@
     "realtimeTierCustomHint": "Cindy AI または独自設定の互換リアルタイム音声モデルを選択",
     "realtimeTierOptionWithPrice": "{{model}} · 約 {{price}} / 分",
     "realtimeCustomModelTitle": "カスタムリアルタイム音声モデル"
+  },
+  "entryWidget": {
+    "cindyTask": "Cindy タスク"
   }
 }

@@ -649,5 +649,8 @@
     "realtimeTierCustomHint": "选择 Cindy AI 或自配的兼容实时语音模型",
     "realtimeTierOptionWithPrice": "{{model}} · 约 {{price}} / 分钟",
     "realtimeCustomModelTitle": "自定义实时语音模型"
+  },
+  "entryWidget": {
+    "cindyTask": "Cindy 任务"
   }
 }

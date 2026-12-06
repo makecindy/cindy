@@ -649,5 +649,8 @@
     "realtimeTierCustomHint": "Choisir un modèle vocal temps réel Cindy AI ou BYOK compatible",
     "realtimeTierOptionWithPrice": "{{model}} · env. {{price}} / min",
     "realtimeCustomModelTitle": "Modèle vocal temps réel personnalisé"
+  },
+  "entryWidget": {
+    "cindyTask": "Tâche Cindy"
   }
 }

@@ -649,5 +649,8 @@
     "realtimeTierCustomHint": "Cindy AI 또는 직접 설정한 호환 실시간 음성 모델 선택",
     "realtimeTierOptionWithPrice": "{{model}} · 약 {{price}} / 분",
     "realtimeCustomModelTitle": "사용자 지정 실시간 음성 모델"
+  },
+  "entryWidget": {
+    "cindyTask": "Cindy 작업"
   }
 }
