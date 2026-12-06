@@ -8,6 +8,7 @@ import {
   addGlobalPluginTab,
   getActiveGlobalTabId,
   setActiveGlobalTabId,
+  setActiveSidebarSessionId,
   subscribeRevealSessionTab,
 } from '../../globalTabs';
 
@@ -757,5 +758,45 @@ describe('side chat task entry', () => {
     await vi.waitFor(() => expect(mocks.close).toHaveBeenCalledTimes(2));
     expect(getActiveGlobalTabId()).toBe(otherGlobal.id);
     expect(getGroupActiveTabId('right', 'parent')).toBe(otherGlobal.id);
+  });
+
+  // Cross-task async open: switching to another task before getState resolves must not clear its active global tab.
+  it('does not clear another task active global plugin tab when switching tasks mid-open', async () => {
+    setActiveSidebarSessionId('parent');
+    const rightGlobal = addGlobalPluginTab('plugin-right', { groupId: 'right' })!;
+    setActiveGlobalTabId(rightGlobal.id);
+
+    let resolveGetWindow!: (state: { detached: boolean }) => void;
+    mocks.getWindow.mockReturnValueOnce(new Promise(resolve => { resolveGetWindow = resolve; }));
+
+    const opening = openSideChatTab('parent');
+    setActiveSidebarSessionId('other-task');
+    resolveGetWindow({ detached: false });
+
+    expect(await opening).toBe(true);
+    expect(getActiveGlobalTabId()).toBe(rightGlobal.id);
+    expect(getGroupActiveTabId('right', 'parent')).toBe('tab-0');
+  });
+
+  // Cross-task fork failure: switching to another task showing a session tab must not restore the old task global tab onto it.
+  it('does not restore the cleared global plugin tab after switching to another task', async () => {
+    mocks.tabs = [{ id: 'tab-files', kind: 'file-browser', state: null }];
+    setActiveSidebarSessionId('parent');
+    const rightGlobal = addGlobalPluginTab('plugin-right', { groupId: 'right' })!;
+    setGroupActiveTabId('right', 'parent', rightGlobal.id);
+    setActiveGlobalTabId(rightGlobal.id);
+
+    let failFork!: (err: Error) => void;
+    mocks.create.mockReturnValueOnce(new Promise((_, reject) => { failFork = reject; }));
+
+    expect(await openSideChatTab('parent')).toBe(true);
+    expect(getActiveGlobalTabId()).toBeNull();
+    expect(getGroupActiveTabId('right', 'parent')).toBe('tab-1');
+
+    setActiveSidebarSessionId('other-task');
+    failFork(new Error('[NO_PRIOR_ASSISTANT] wait'));
+    await vi.waitFor(() => expect(mocks.close).toHaveBeenCalledWith('parent', 'tab-1', { skipBeforeClose: true }));
+    expect(getActiveGlobalTabId()).toBeNull();
+    expect(getGroupActiveTabId('right', 'parent')).toBe(rightGlobal.id);
   });
 });

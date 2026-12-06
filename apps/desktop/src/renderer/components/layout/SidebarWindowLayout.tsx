@@ -38,7 +38,7 @@ import { mergeSidebarWindowBack } from '@/features/right-sidebar/lib/mergeSideba
 import { closeTab, getBucket, getTabSnapshot, importTabSnapshot } from '@/features/right-sidebar/store';
 import { browserWebviewPool } from '@/features/right-sidebar/lib/browserWebviewPool';
 import { markPtyDetached } from '@/features/right-sidebar/plugins/terminal/lib/xtermEntries';
-import { getGlobalTabs, type PluginViewTabState } from '@/features/right-sidebar/globalTabs';
+import { getGlobalTabs, setActiveSidebarSessionId, type PluginViewTabState } from '@/features/right-sidebar/globalTabs';
 import { WindowControls } from '@/components/title-bar/WindowControls';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import { readPluginUiEntries, PluginUiSlotControls } from '@/cindy-brain/PluginUiContributions';
@@ -232,6 +232,11 @@ export function SidebarWindowLayout() {
   // 必须另行受 windowVisible 门控，不能把挂载上下文当成交互授权。
   const sessionId = ctx?.available ? ctx.sessionId : null;
   const interactiveSessionId = windowVisible ? sessionId : null;
+
+  useEffect(() => {
+    setActiveSidebarSessionId(interactiveSessionId);
+  }, [interactiveSessionId]);
+  useEffect(() => () => setActiveSidebarSessionId(undefined), []);
 
   // agent tab-op 触发的可见性请求(本窗口内 rsbBrowserBridge 派发):
   //  - 'close'(最后一个 tab 被关)且目标是当前会话 → 收起 = 关本窗口

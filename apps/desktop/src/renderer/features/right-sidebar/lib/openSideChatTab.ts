@@ -35,7 +35,7 @@ import type { NavigateFunction } from 'react-router-dom';
 import { addTab, closeTab, ensureHydrated, getBucket, patchTabState, setActiveTab, subscribe } from '../store';
 import { mergeSidebarWindowBack } from './mergeSidebarWindowBack';
 import { requestRightSidebarVisibility } from './sidebarCommands';
-import { getActiveGlobalTabId, requestRevealSessionTab, setActiveGlobalTabId } from '../globalTabs';
+import { getActiveGlobalTabId, isSidebarSessionActive, requestRevealSessionTab, setActiveGlobalTabId } from '../globalTabs';
 import { DEFAULT_TAB_GROUP, getGroupActiveTabId, getTabGroup, setGroupActiveTabId, type TabGroupId } from '../tabGroups';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import { hydrateSideChatState } from '../plugins/side-chat/state';
@@ -453,6 +453,7 @@ export async function openSideChatTab(
     setGroupActiveTabId(previousGroupActive.groupId, sessionId, previousGroupActive.tabId);
     if (
       clearedGlobalTabId &&
+      isSidebarSessionActive(sessionId) &&
       getActiveGlobalTabId() === null &&
       getTabGroup(clearedGlobalTabId) === previousGroupActive.groupId &&
       !isTabPoppedOut(clearedGlobalTabId)
@@ -507,7 +508,12 @@ export async function openSideChatTab(
       pendingReveal.previousGroupActive = { groupId, tabId: getGroupActiveTabId(groupId, sessionId) };
       setGroupActiveTabId(groupId, sessionId, tabId);
       const globalTabId = getActiveGlobalTabId();
-      if (globalTabId && getTabGroup(globalTabId) === groupId && !isTabPoppedOut(globalTabId)) {
+      if (
+        isSidebarSessionActive(sessionId) &&
+        globalTabId &&
+        getTabGroup(globalTabId) === groupId &&
+        !isTabPoppedOut(globalTabId)
+      ) {
         pendingReveal.clearedGlobalTabId = globalTabId;
         setActiveGlobalTabId(null);
       }

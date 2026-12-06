@@ -111,6 +111,7 @@ import {
   findGlobalTab,
   rememberPluginWindowPlacement,
   setActiveGlobalTabId,
+  setActiveSidebarSessionId,
   type PluginViewTabState,
 } from '@/features/right-sidebar/globalTabs';
 import { TabGroupHostProvider, type TabGroupHostValue } from '@/features/right-sidebar/tabGroupHost';
@@ -544,6 +545,7 @@ export function MainLayout() {
   const declareRightSidebarSessionId = useStableCallback(
     (sessionId: string | null, opts: RightSidebarSessionDeclarationOptions = {}) => {
       rightSidebarSessionIdRef.current = sessionId;
+      setActiveSidebarSessionId(sessionId);
       detachedHostSessionIdRef.current = nextDetachedHostAfterFocus(
         detachedHostSessionIdRef.current,
         sessionId,
@@ -555,6 +557,10 @@ export function MainLayout() {
       applyDeclaredRightSidebarState(sessionId, opts);
     },
   );
+  useLayoutEffect(() => {
+    setActiveSidebarSessionId(rightSidebarSessionIdRef.current);
+    return () => setActiveSidebarSessionId(undefined);
+  }, []);
   // 当前 cc-agent session 的 workingDir + remote 归属 —— 同 sessionId 由 CCAgentSessionView
   // 主实例推上来,给 RightSidebar plugin(file-browser)做 useFileTree / useFileContent 入参。
   // workdir 空串 = 尚未解析(刚切入会话),plugin 据此渲染"未关联 workdir"占位而不是炸。
