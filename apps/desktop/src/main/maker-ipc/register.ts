@@ -1716,7 +1716,6 @@ import {
   projectModelGroupSessionBinding,
   readActiveModelGroupBindingForDispatch,
   readModelGroupSessionBinding,
-  sameModelGroupSelection,
   subscribeModelGroupSessionBindings,
   persistAppliedModelGroupBinding,
   targetMatchesPickedKey,
@@ -13876,12 +13875,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     scopeKey: () => !isAppSessionBoundaryPending() && getActiveAppSession().dataOwnerId ? activeOwnerScopeKey() : null,
     onDeferredRouteCleared: (sessionId) => { void broadcastSessionRuntimeProjection(sessionId).catch(() => {}); },
   });
-  const settleAppliedModelChoice = async (sessionId: string) => {
+  const settleAppliedModelChoice = async (sessionId: string, knownChoice?: StoredSessionModelChoice, assertCurrent?: () => void) => {
     const owner = captureSessionRuntimeControlOwnerEpoch();
     await finalizeAppliedSessionModelChoice(modelChoiceStore, sessionId, (binding) => {
       if (!sessionRuntimeControlOwnerEpochMatches(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed while applying the route');
+      assertCurrent?.();
       persistAppliedModelGroupBinding(sessionId, binding);
-    });
+    }, knownChoice);
   };
   readPendingModelGroupTarget = (sessionId) => projectPendingModelGroupTarget(agentSwitchPending.get(sessionId));
   registerModelGroupPendingSelection({
@@ -27896,6 +27896,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const handleSetModel = createHandleSetModel(() => ({
     maker,
+    updateRouteEffort,
     agentSwitchPending,
     broadcastSessionRuntimeProjection,
     assertReviewSettingsUnlocked,
@@ -28030,31 +28031,31 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return true;
   };
   const resetSettledRouteEffort = async (
-    sessionId: string, saved: StoredSessionModelChoice | null, assertCurrent: () => void,
+    sessionId: string, assertCurrent: () => void,
   ): Promise<boolean> => {
-    if (saved?.choice.kind === 'manual' || pendingCredentialSwitchHolder?.has(sessionId)) return false;
+    if (pendingCredentialSwitchHolder?.has(sessionId)) return false;
     const row = await getSessionRowSnapshotStrict(sessionId);
     assertCurrent();
     if (!row || row.scheduledModelBaseline) return false;
-    const applied = saved?.choice.kind === 'applied' ? saved.choice : null;
-    const receiptEffort = applied?.binding?.options?.taskEffort;
-    const storedBinding = receiptEffort === undefined ? peekModelGroupSessionBinding(sessionId) : null;
-    const binding = applied ? applied.binding : storedBinding;
+    const binding = peekModelGroupSessionBinding(sessionId);
     if (!binding || !targetMatchesPickedKey(binding.pickedKey, row)
         || !findModelGroupRoute(readModelGroupsConfigForSelected(), binding.selection)) return false;
-    const hasOverride = receiptEffort ?? (storedBinding?.taskEffort === true
-      && sameModelGroupSelection(storedBinding.selection, binding.selection));
-    if (!hasOverride) return true;
-    if (applied) persistAppliedModelGroupBinding(sessionId, applied.binding);
+    if (!binding.taskEffort) return true;
     await modelChoiceStore.write(sessionId, {
       kind: 'route', selection: binding.selection,
       options: { location: { agentDeviceId: row.agentDeviceId ?? null }, fastMode: row.fastMode ?? false },
-    }, saved?.raw ?? null);
+    }, null);
     return true;
   };
   const updateRouteEffort: NonNullable<Parameters<typeof createSetSessionEffort>[0]['updateRouteEffort']> =
-    (sessionId, effort, assertCurrent) => updateDeferredRouteAxes(sessionId, () => ({ effort }), assertCurrent,
-      effort === '' ? (saved) => resetSettledRouteEffort(sessionId, saved, assertCurrent) : undefined);
+    (sessionId, effort, assertCurrent) => updateDeferredRouteAxes(sessionId, () => ({ effort }), assertCurrent, async (saved) => {
+      if (saved?.choice.kind === 'manual') return false;
+      if (saved?.choice.kind === 'applied') {
+        await settleAppliedModelChoice(sessionId, saved, assertCurrent);
+        assertCurrent();
+      }
+      return effort === '' && resetSettledRouteEffort(sessionId, assertCurrent);
+    });
   const updateDeferredRouteFastMode: NonNullable<Parameters<typeof createSetSessionFastMode>[0]['updateDeferredRouteFastMode']> =
     (sessionId, fastMode, assertCurrent, isFastAllowed, sshHostId) =>
       updateDeferredRouteAxes(sessionId, async ({ selection, options }) => {

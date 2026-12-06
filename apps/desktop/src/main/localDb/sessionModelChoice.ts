@@ -113,11 +113,12 @@ export async function finalizeAppliedSessionModelChoice(
   store: Pick<ReturnType<typeof createSessionModelChoiceStore>, 'read' | 'clear'>,
   sessionId: string,
   applyBinding: (binding: SessionModelChoiceCommit['binding']) => void,
+  knownChoice?: StoredSessionModelChoice,
 ): Promise<void> {
-  const record = await store.read(sessionId);
+  const record = knownChoice ?? await store.read(sessionId);
   if (record?.choice.kind !== 'applied') return;
   applyBinding(record.choice.binding);
-  await store.clear(sessionId, record.raw);
+  assertModelChoiceCurrent(await store.clear(sessionId, record.raw));
 }
 
 export function createSessionModelChoiceStore(db: () => Pick<DbClient, 'drizzle'>) {
