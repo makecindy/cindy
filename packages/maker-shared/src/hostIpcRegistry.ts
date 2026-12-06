@@ -61,6 +61,7 @@ import { MAKER_SUBSCRIPTION_ACCOUNTS_IPC } from './hostIpcEntries/makerSubscript
 import { MAKER_USAGE_IPC } from './hostIpcEntries/makerUsage.js';
 import { PLUGIN_AUTHOR_IPC } from './hostIpcEntries/pluginAuthor.js';
 import { PLUGIN_MARKET_IPC } from './hostIpcEntries/pluginMarket.js';
+import { PROVIDER_CATALOG_IPC } from './hostIpcEntries/providerCatalog.js';
 import { SKILLHUB_IPC } from './hostIpcEntries/skillhub.js';
 export { HOST_SKILLHUB_INSTALL_DOWNLOAD_BUDGET_MS } from './hostIpcEntries/skillhub.js';
 
@@ -245,6 +246,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'owner-location-reads': OWNER_LOCATION_READS_IPC,
   'plugin-author': PLUGIN_AUTHOR_IPC,
   'plugin-market': PLUGIN_MARKET_IPC,
+  'provider-catalog': PROVIDER_CATALOG_IPC,
   'remote-ssh': REMOTE_SSH_IPC,
   skillhub: SKILLHUB_IPC,
 };

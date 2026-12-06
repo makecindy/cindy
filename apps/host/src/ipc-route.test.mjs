@@ -455,6 +455,14 @@ const STUB_BINDINGS_DEPS = {
     isOwnerCurrent: () => true,
     isOwnerBoundaryPending: () => false,
   },
+  providerCatalog: {
+    listPresets: () => [],
+    getModelRegistry: () => ({}),
+    scanLocalCli: async () => [],
+    getPendingClaudeStartupProbe: () => undefined,
+    isOwnerCurrent: () => true,
+    isOwnerBoundaryPending: () => false,
+  },
 };
 
 test('Host bindings mirror the registry families, and the production table binds every entry once', { timeout: TEST_TIMEOUT_MS }, () => {
