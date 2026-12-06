@@ -95,11 +95,6 @@ function createFakePackagedDir() {
 describe('Windows packaged PE signing', () => {
   it('passes Cindy.exe and all resources/app.asar.unpacked .exe/.dll/.node files to the external signing command', () => {
     const { buildPath, expectedSigned } = createFakePackagedDir();
-    // Add a symlink to a PE file to ensure symlinks are ignored.
-    fs.symlinkSync(
-      path.join(buildPath, 'Cindy.exe'),
-      path.join(buildPath, 'resources', 'tools', 'linked.exe'),
-    );
 
     const recordFile = path.join(buildPath, 'signed-log.txt');
     const fakeSignerScript = path.join(buildPath, 'fake-signer.cjs');
@@ -132,6 +127,26 @@ describe('Windows packaged PE signing', () => {
     );
     expect(recorded[0]).toBe('Cindy.exe');
     expect([...recorded].sort()).toEqual([...expectedSigned].sort());
+  });
+
+  it('does not collect PE files through linked resource paths', () => {
+    const buildPath = path.join(root, `pkg-${++fixtureId}`);
+    writeFixtureFiles(buildPath, ['Cindy.exe', 'outside-resources/helper.dll', 'resources/real.node']);
+    const resources = path.join(buildPath, 'resources');
+    // Use a junction on Windows so the test also runs without symlink privileges.
+    fs.symlinkSync(
+      path.join(buildPath, 'outside-resources'),
+      path.join(resources, 'linked-tools'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+    if (process.platform !== 'win32') {
+      fs.symlinkSync(path.join(buildPath, 'Cindy.exe'), path.join(resources, 'linked.exe'), 'file');
+    }
+
+    expect(collectPackagedWindowsPeFiles(buildPath, 'Cindy')).toEqual([
+      path.join(buildPath, 'Cindy.exe'),
+      path.join(resources, 'real.node'),
+    ]);
   });
 
   it('fails closed when the external signing command returns non-zero', () => {
