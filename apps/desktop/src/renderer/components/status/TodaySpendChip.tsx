@@ -2130,7 +2130,7 @@ export function TodaySpendChip({
       ? 'inline-flex min-h-5 min-w-0 max-w-full flex-wrap items-center justify-end gap-y-1'
       : collapsed
         ? 'inline-flex h-5 min-w-0 max-w-full items-center'
-        : 'inline-flex h-5 shrink-0 items-center',
+        : 'inline-flex min-h-5 min-w-0 max-w-full flex-wrap items-center justify-end gap-y-1',
     'text-12 font-medium leading-none tabular-nums',
     chipAlertingFallback
       ? 'text-[var(--error-fg)] hover:text-[var(--error-fg-strong)]'

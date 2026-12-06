@@ -539,4 +539,51 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(trigger.textContent).toContain('剩余 20%');
     expect(trigger.textContent).not.toContain('剩余 80%');
   });
+
+  // #14774 复审 / unit: 展开态 trigger 必须接受同一 flex 行的剩余宽度并让额度分段换行，
+  // 否则多窗口 + 窄输入框（或长语言）时行溢出到上下文指示器或视口外。
+  // 最小失败输入：展开偏好 + 两个额度窗口 + 同行带折叠按钮的窄容器。
+  // jsdom 不计算 flex 布局，宽度约束以类名为可观察契约（与 TodaySpendChip 的 Claude
+  // 展开分支同一套 min-w-0 / max-w-full / flex-wrap 约定）。
+  it('展开态 trigger 接受剩余宽度并允许额度分段换行', async () => {
+    localStorage.setItem('usageChip.collapsed', 'false');
+    vi.useFakeTimers();
+    const now = new Date('2026-11-27T00:00:00.000Z').getTime();
+    vi.setSystemTime(now);
+    setDataOwnerGeneration('parity-chip-expanded-shrink');
+    const snapshot = {
+      updatedAt: now,
+      windows: [
+        { label: '5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 3_600_000 },
+        { label: 'weekly', windowMinutes: 10080, remainingPercent: 20, resetsAt: now + 86_400_000 },
+      ],
+    };
+    vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage: vi.fn(async () => snapshot) } });
+    const i18n = await makeI18n('zh-CN');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip
+          engineKey="agy-parity-expanded-shrink:agy"
+          name="Antigravity"
+          deviceId={null}
+          modelId="gemini-4-neon"
+          modelName="Gemini 4 Neon"
+          running={false}
+        />
+      </I18nextProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    const trigger = screen.getByTestId('task-usage-trigger');
+    const classes = trigger.className.split(/\s+/);
+    expect(classes).toContain('min-w-0');
+    expect(classes).toContain('max-w-full');
+    expect(classes).toContain('flex-wrap');
+    expect(classes).not.toContain('shrink-0');
+    // 外层行同样不能是固定高度，换行后的第二段要可见。
+    const row = trigger.closest('div');
+    const rowClasses = row?.className.split(/\s+/) ?? [];
+    expect(rowClasses).toContain('min-w-0');
+    expect(rowClasses).toContain('min-h-7');
+    expect(rowClasses).not.toContain('h-7');
+  });
 });

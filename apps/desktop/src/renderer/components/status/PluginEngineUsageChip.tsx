@@ -612,7 +612,7 @@ export function PluginEngineUsageChip({
   ) : null;
 
   const buttonClass = cn(
-    collapsed ? 'inline-flex h-5 min-w-0 max-w-full items-center' : 'inline-flex h-5 shrink-0 items-center',
+    collapsed ? 'inline-flex h-5 min-w-0 max-w-full items-center' : 'inline-flex min-h-5 min-w-0 max-w-full flex-wrap items-center justify-end gap-y-1',
     'text-12 font-medium leading-none tabular-nums',
     'text-[var(--msg-tool-card-chevron)] hover:text-foreground',
     'border-0 bg-transparent p-0 m-0',
@@ -621,7 +621,7 @@ export function PluginEngineUsageChip({
   );
 
   return (
-    <div ref={chipRef} className={cn('inline-flex items-center gap-3', collapsed ? 'h-5 shrink-0' : 'h-7 min-w-0 max-w-full')}>
+    <div ref={chipRef} className={cn('inline-flex items-center gap-3', collapsed ? 'h-5 shrink-0' : 'min-h-7 min-w-0 max-w-full')}>
       <Popover
         open={popoverOpen}
         onOpenChange={(open) => {
