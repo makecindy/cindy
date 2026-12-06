@@ -426,6 +426,15 @@ export function PluginTaskSettings({
               }
             : {}),
           scope: JSON.stringify([owner.accountKey, deviceId]),
+          fallbackOption: {
+            title: t("plugins.followDefault"),
+            selected: !config?.model,
+            onSelect: async () => {
+              const result = await save({ model: null });
+              if (result && current()) setPicker(false);
+              return result;
+            },
+          },
           agents: ["claude-code", "codex", "pi"],
           ...(taskModelGroupOptions ? { modelGroups: taskModelGroupOptions } : {}),
           loadCapabilities: async (kind) => {

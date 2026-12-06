@@ -97,6 +97,8 @@ export interface ModelGroupSessionBindingView {
   taskEffortLevel?: string;
   /** 延迟切换待生效时，用户暂存的目标思考强度。 */
   deferredEffort?: string;
+  /** 延迟切换待生效时，用户暂存的目标速度档位。 */
+  deferredFastMode?: boolean | 'ultrafast';
 }
 
 /** 供应商提示缓存默认有效期：未知供应商统一按 5 分钟(model-groups.md §7.1)。 */

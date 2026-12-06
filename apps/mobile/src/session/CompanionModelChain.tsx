@@ -129,8 +129,30 @@ export function CompanionModelChain({ deviceId, values, onChange, onPick, disabl
     {chain.length ? routeRow(chain[0]) : addRow}
   </View>;
 }
-export function CompanionModelPicker({ visible, deviceId, route, onClose, onClosed, onSelect, modelGroups, pushRefreshActive = true }: {
-  visible: boolean; deviceId: string; route?: CompanionModelRoute; onClose(): void; onClosed(): void; onSelect(route: CompanionModelRoute): boolean;
+export function CompanionModelPicker({
+  visible,
+  deviceId,
+  deviceName,
+  route,
+  followsDefault,
+  defaultModelLabel,
+  onFollowDefault,
+  onClose,
+  onClosed,
+  onSelect,
+  modelGroups,
+  pushRefreshActive = true,
+}: {
+  visible: boolean;
+  deviceId: string;
+  deviceName?: string;
+  route?: CompanionModelRoute;
+  followsDefault?: boolean;
+  defaultModelLabel?: string | null;
+  onFollowDefault?: () => boolean | Promise<boolean>;
+  onClose(): void;
+  onClosed(): void;
+  onSelect(route: CompanionModelRoute): boolean;
   /** The host computer's model groups; absent from older hosts. */
   modelGroups?: CompanionModelGroup[];
   pushRefreshActive?: boolean;
@@ -217,7 +239,18 @@ export function CompanionModelPicker({ visible, deviceId, route, onClose, onClos
     selectedEffort={route?.harness === 'acp' ? '' : (route?.effort ?? '')} selectedFastMode={route?.harness === 'acp' ? false : (route?.fastMode ?? false)} existingSessionRoute
     disabled={!catalog.ready && allPluginEngines.length === 0} loading={catalog.loading && allPluginEngines.length === 0} emptyHint={catalog.error ?? t('devices.companionProfile.modelsUnavailable')}
     unified={{
-      remote: { catalogs: remoteCatalogs, selectedDeviceId: route?.agentDeviceId ?? null, hostDeviceId: deviceId },
+      remote: { catalogs: remoteCatalogs, selectedDeviceId: route?.agentDeviceId ?? null, hostDeviceId: deviceId, ...(deviceName ? { hostDeviceName: deviceName } : {}) },
+      catalogDeviceLabel: deviceName || null,
+      ...(onFollowDefault
+        ? {
+            fallbackOption: {
+              title: t('models.unified.followDefault'),
+              ...(defaultModelLabel ? { subtitle: t('models.unified.currentlyUsing', { model: defaultModelLabel }) } : {}),
+              selected: Boolean(followsDefault),
+              onSelect: () => onFollowDefault(),
+            },
+          }
+        : {}),
       scope: JSON.stringify([user?.id, deviceId]),
       agents: ['claude-code', 'codex', 'pi'],
       loadCapabilities: async agent => { const value = normalizeMobileAgentCapabilities(await maker.getCapabilities(agent)); if (!value) throw new Error('Capabilities unavailable'); return value; },
