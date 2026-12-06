@@ -26,7 +26,7 @@ export interface ConnectionPoolDeps {
   hostKeys?: HostKeyStore;
   captureDialAdmission?: RemoteHostDeps['captureDialAdmission'];
   requestPassphrase?: RemoteHostDeps['requestPassphrase'];
-  assertReconnectTarget?: RemoteHostDeps['assertReconnectTarget'];
+  captureReconnectTarget?: RemoteHostDeps['captureReconnectTarget'];
   formatHostKeyError?: RemoteHostDeps['formatHostKeyError'];
   formatAgentUnavailableError?: RemoteHostDeps['formatAgentUnavailableError'];
 }
@@ -144,7 +144,7 @@ export class ConnectionPool {
       hostKeys: this.deps.hostKeys,
       captureDialAdmission: this.deps.captureDialAdmission,
       requestPassphrase: this.deps.requestPassphrase,
-      assertReconnectTarget: this.deps.assertReconnectTarget,
+      captureReconnectTarget: this.deps.captureReconnectTarget,
       formatHostKeyError: this.deps.formatHostKeyError,
       formatAgentUnavailableError: this.deps.formatAgentUnavailableError,
     });

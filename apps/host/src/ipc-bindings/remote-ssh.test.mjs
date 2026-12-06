@@ -168,7 +168,7 @@ async function fixture(t, { encrypted = false, onRemoteExec, ipcDiagnostics = fa
     readOwner: () => OWNER, applyAuthState() {},
   });
   return {
-    clients, connects, pool, logs, port, fingerprint, pin, knownHosts, profileDir, config, sshCodex,
+    clients, connects, pool, logs, port, fingerprint, pin, knownHosts, profileDir, config, keyPath, sshCodex,
     hold: () => queue.holdForDesktop('Fixture Desktop holds profile'),
     releaseHold: queue.releaseDesktopHold,
     switchOwner(id = 'other') { owner = { ...OWNER, dataOwnerId: id, ownerGeneration: owner.ownerGeneration + 1 }; },
@@ -325,6 +325,52 @@ for (const boundary of ['window-closed', 'hold', 'removed-alias']) {
       assert.equal(f.connects.length, boundary === 'window-closed' ? 2 : 1);
       assert.deepEqual(await profileFingerprint(f.profileDir), before);
     });
+}
+
+// Integration: suspend production resolveAuth at its private-key read and
+// observe new dials and the terminal state on the loopback SSH server.
+for (const change of ['removed', 'endpoint', 'pin', 'unchanged']) {
+  test(`reconnect rechecks ${change} target after resolving credentials`, { timeout: 20_000 }, async t => {
+    const f = await fixture(t);
+    await f.pinHost();
+    await f.connect();
+    const host = f.pool.get('fixture');
+    const config = await fs.readFile(f.config, 'utf8');
+    const readingKey = Promise.withResolvers();
+    const releaseKey = Promise.withResolvers();
+    const outcome = Promise.withResolvers();
+    const readFile = fs.readFile;
+    t.mock.method(fs, 'readFile', async (file, ...args) => {
+      if (file === f.keyPath) {
+        readingKey.resolve();
+        await releaseKey.promise;
+      }
+      return readFile(file, ...args);
+    });
+    const off = host.onStatus(snapshot => {
+      if (snapshot.status === 'ready' || snapshot.status === 'failed') outcome.resolve(snapshot);
+    });
+    t.after(off);
+    const before = f.connects.length;
+    f.connects[0].end();
+    try {
+      await readingKey.promise;
+      if (change === 'removed') await fs.writeFile(f.config, '');
+      if (change === 'endpoint') {
+        await fs.writeFile(f.config, config.replace('User fixture', 'User different-user'));
+      }
+      if (change === 'pin') await fs.writeFile(f.knownHosts, '{}');
+    } finally {
+      releaseKey.resolve();
+    }
+    const snapshot = await outcome.promise;
+    // Let the reconnect rejection handler decide whether to schedule again.
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.connects.length - before, change === 'unchanged' ? 1 : 0);
+    assert.equal(snapshot.status, change === 'unchanged' ? 'ready' : 'failed');
+    assert.equal(host.getStatus(), snapshot.status);
+    if (change !== 'unchanged') assert.match(snapshot.lastError, /was not dialed/);
+  });
 }
 
 test('owner teardown closes an already accepted connection and leaves no old pool entry', { timeout: 20_000 }, async t => {

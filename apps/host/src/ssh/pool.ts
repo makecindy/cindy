@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { realpathSync, statSync } from 'node:fs';
 import {
   ConnectionPool, connectionFieldsChanged, defaultManagedSshConfigPath, defaultSshConfigPath,
   readSshConfigDetailed, type HostConfig,
@@ -8,6 +9,18 @@ import { createHostSshAdmission, createHostSshTrustStore, type HostSshTrustPorts
 import type { SshWindowRequest } from '@cindy/maker-shared/host-ssh-window';
 
 type PoolDeps = ConstructorParameters<typeof ConnectionPool>[0];
+
+function pathRevision(file: string) {
+  try {
+    const target = realpathSync(file);
+    const stat = statSync(target, { bigint: true });
+    return [target, stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join('\0');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    throw error;
+  }
+}
 
 export function createHostSshPool(ports: HostSshTrustPorts & {
   logger: PoolDeps['logger'];
@@ -30,9 +43,10 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
     if (!catalogProbe.getStore()) ports.logger[level](...args);
   };
   const logger = { debug: log('debug'), info: log('info'), warn: log('warn'), error: log('error') };
-  async function readTarget(id: string) {
+  async function readTarget(id: string, observePath?: (file: string) => void) {
     const config = await readSshConfigDetailed(ports.configFiles?.user ?? defaultSshConfigPath(), {
       managedConfigPath: ports.configFiles?.managed ?? defaultManagedSshConfigPath(),
+      observePath,
     });
     if (config.diagnostic) throw createIpcError('SSH_CONFIG_IO_FAILED', 'Cannot read SSH configuration');
     const targets = config.hosts.filter(host => host.id === id);
@@ -42,13 +56,40 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
   }
 
   const targetChanged = () => createIpcError('PRECONDITION_FAILED', 'SSH connection configuration changed; disconnect and reconnect');
-  async function assertReconnectTarget(config: HostConfig) {
-    const current = await readTarget(config.id).catch(() => { throw targetChanged(); });
-    if (connectionFieldsChanged(config, current)) throw targetChanged();
+  async function captureReconnectTarget(config: HostConfig) {
+    const notDialed = () => createIpcError('PRECONDITION_FAILED', 'SSH target or fingerprint changed; the host was not dialed');
+    const revisions = new Map<string, string | null>();
+    // Compare effective fields once before credential I/O. The last guard
+    // verifies that the same config graph and pin still apply, using bounded
+    // metadata checks instead of a second async parse before dialing.
+    const observe = (file: string) => {
+      if (revisions.has(file)) return;
+      if (revisions.size >= 256) throw notDialed();
+      revisions.set(file, pathRevision(file));
+    };
+    const assertCurrent = () => {
+      try {
+        for (const [file, revision] of revisions) {
+          if (pathRevision(file) !== revision) throw notDialed();
+        }
+      } catch {
+        throw notDialed();
+      }
+    };
+    try {
+      observe(trust.filePath);
+      const current = await readTarget(config.id, observe);
+      if (connectionFieldsChanged(config, current)) throw notDialed();
+      if (current.authMethod === 'key' && current.identityFile) observe(current.identityFile);
+      assertCurrent();
+      return assertCurrent;
+    } catch {
+      throw notDialed();
+    }
   }
 
   const pool = new ConnectionPool({
-    logger, hostKeys: trust, captureDialAdmission, assertReconnectTarget,
+    logger, hostKeys: trust, captureDialAdmission, captureReconnectTarget,
     async requestPassphrase(config, signal) {
       if (catalogProbe.getStore()) {
         throw createIpcError('SSH_PASSPHRASE_REQUIRED', 'Connect to the SSH host to unlock the private key');
