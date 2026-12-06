@@ -169,6 +169,29 @@ describe('serverApiFetch', () => {
     expect(h.transport).toHaveBeenCalledTimes(2);
   });
 
+  it('awaits and preserves an async authorization refusal on a refreshed write', async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(new Response('{"error":{"code":"TOKEN_EXPIRED"}}', { status: 401 }));
+    let allowed = true;
+    const refresh = vi.fn(async () => { allowed = false; return true; });
+    const request = createServerApiClient({
+      fetch, locale: () => 'en', log: mocks.logger,
+      auth: { getAccessToken: () => 'fixture-token', refresh, invalidateSession: vi.fn() },
+    });
+    const refusal = new Error('GROUP_SCHEDULE_NEEDS_CONFIRMATION');
+    const prepareHop = vi.fn(async () => {
+      await Promise.resolve();
+      if (!allowed) throw refusal;
+    });
+    const beforeHop = vi.fn();
+    await expect(request('/v1/conversations/group/messages', {
+      method: 'POST', baseUrl: 'https://chat.example.test', body: { text: 'scheduled result' }, prepareHop, beforeHop,
+    })).rejects.toBe(refusal);
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(prepareHop).toHaveBeenCalledTimes(2);
+    expect(beforeHop).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it('does not clear a concurrent 429 when an earlier success arrives late', async () => {
     const h = creditHarness();
     let finish!: (response: Response) => void;

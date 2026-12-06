@@ -153,7 +153,9 @@ import { readBotCollaborationMeta } from '../../shared/botCollaboration';
 import { readBotDirectMessageMeta } from '../../shared/botDirectMessage';
 import {
   deriveAutoTitleSeed,
+  extractSessionRefDevices,
   reconcileSessionRefsForText,
+  selectSessionRefsForHydration,
   type AutoTitleFallbackLabels,
   type AutoTitleSeed,
 } from '../../shared/agentInputQueue';
@@ -278,7 +280,12 @@ import { hasProviderErrorDetails } from '@/utils/streamInterruptError';
 import { parseReconnectAttemptMessage } from '@/utils/networkError';
 import { isOverloadErrorMessage, matchesOverloadRetryError, parseOverloadRetryProgress } from '@/utils/overloadError';
 import { parseTerminalRateLimitRetryProgress, TERMINAL_RATE_LIMIT_RETRY_REASON } from '@/utils/rateLimitRetry';
-import { modelRetryCounts, readModelRecoveryAction, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
+import {
+  collectInlineMessageReferenceKeys,
+  modelRetryCounts,
+  readModelRecoveryAction,
+  readModelRequestRetry,
+} from '@cindy/maker-shared/agent-input-projection';
 
 import {
   isAnnotationBurnInError,
@@ -741,6 +748,8 @@ export interface ChatMessage {
     | 'context-rebuild'
     /** 任务导入的时间线标记：开头的来源说明与结尾的分隔。 */
     | 'session-import'
+    /** 换电脑继续的分隔：「已从 A 移到 B」，两台电脑的对话里各一条。 */
+    | 'task-move'
     | 'mcp-app';
   mcpAppClientId?: string;
   systemCardData?: Record<string, unknown>;
@@ -16359,7 +16368,12 @@ function buildQueuedMessage(
   const attachmentPayload = buildUserMessageAttachmentPayload(files);
   const { serializedFiles, imageAttachments, fileAttachments, persistImageRefs, persistFileRefs } =
     attachmentPayload;
-  const sessionRefs = extractSessionRefs(text);
+  const { sessionRefs, sessionRefDevices } = extractSessionReferenceState(
+    text,
+    undefined,
+    undefined,
+    opts?.agentReferences,
+  );
   const createOpts = buildCreateOptsForCurrentSession(
     sessionId,
     model,
@@ -16417,6 +16431,7 @@ function buildQueuedMessage(
     files: serializedFiles,
     mentions,
     ...(sessionRefs.length > 0 ? { sessionRefs } : {}),
+    ...(sessionRefDevices ? { sessionRefDevices } : {}),
     agentReferences: opts?.agentReferences,
     chatMessage,
     createOpts,
@@ -16478,14 +16493,33 @@ function completeRemoteOptimisticMaterialization(
   return true;
 }
 
-function extractSessionRefs(
+function extractSessionReferenceState(
   text: string,
   previous?: readonly AgentInputSessionRef[],
-): NonNullable<AgentInputQueuedMessage['sessionRefs']> {
+  previousDevices?: Readonly<Record<string, string>>,
+  agentReferences?: readonly AgentInputReference[],
+): {
+  sessionRefs: NonNullable<AgentInputQueuedMessage['sessionRefs']>;
+  sessionRefDevices?: Record<string, string>;
+} {
   // 粘滞版归属解析(与 learn/goal/makerTransport 链路对齐):relay 瞬时重连
   // 会 clear sessionId→deviceId 注册表,裸查表在这个窗口把远程会话错判成
   // 本地 → 引用解析落到控制端空本地库,内容注入失败。
-  return reconcileSessionRefsForText(text, previous, getStickySessionDeviceId);
+  // 普通会话链接只传 sessionId（由模型按需读历史），已内联的消息芯片也已在正文携带原文；
+  // 仅对未内联的原始 `?message=` 锚点保留 side-channel 引用并受 8 条协议上限约束。
+  // 已知来源电脑通过 `sessionRefDevices` 保留，供投影层补齐 `deviceId::sessionId` / `?device=`。
+  const allRefs = reconcileSessionRefsForText(
+    text,
+    previous,
+    (id) => getStickySessionDeviceId(id) ?? previousDevices?.[id],
+  );
+  return {
+    sessionRefs: selectSessionRefsForHydration(
+      allRefs,
+      collectInlineMessageReferenceKeys(agentReferences),
+    ),
+    sessionRefDevices: extractSessionRefDevices(allRefs.filter((ref) => !ref.messageClientId)),
+  };
 }
 
 export function buildCreateOptsForCurrentSession(
@@ -16743,21 +16777,23 @@ function updateQueueItem(sessionId: string, clientId: string, newText: string): 
   if (!trimmed) return;
   const queued = getOrCreateState(sessionId).pendingQueue.find((q) => q.clientId === clientId);
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
+  const refs = extractSessionReferenceState(newText, queued?.sessionRefs, queued?.sessionRefDevices);
+  const editOpts = refs.sessionRefDevices ? { ...boundaryOpts, sessionRefDevices: refs.sessionRefDevices } : boundaryOpts;
   runInputProjectionOperation(sessionId, (input) =>
-    boundaryOpts
+    editOpts
       ? input.updateText(
           sessionId,
           clientId,
           newText,
-          extractSessionRefs(newText, queued?.sessionRefs),
+          refs.sessionRefs,
           undefined,
-          boundaryOpts,
+          editOpts,
         )
       : input.updateText(
           sessionId,
           clientId,
           newText,
-          extractSessionRefs(newText, queued?.sessionRefs),
+          refs.sessionRefs,
         ),
   ).catch((err) => log.warn('updateQueueItem failed:', err));
 }
@@ -17072,9 +17108,20 @@ async function updateQueueItemContent(
     },
   );
   if (keepsReplyModelText) replacement.text = queued.text;
-  const replacementSessionRefs = extractSessionRefs(content.text, queued.sessionRefs);
+  const effectiveAgentReferences = textUnchanged ? queuedAgentReferences : content.agentReferences;
+  const {
+    sessionRefs: replacementSessionRefs,
+    sessionRefDevices: replacementSessionRefDevices,
+  } = extractSessionReferenceState(
+    content.text,
+    queued.sessionRefs,
+    queued.sessionRefDevices,
+    effectiveAgentReferences,
+  );
   if (replacementSessionRefs.length > 0) replacement.sessionRefs = replacementSessionRefs;
   else delete replacement.sessionRefs;
+  if (replacementSessionRefDevices) replacement.sessionRefDevices = replacementSessionRefDevices;
+  else delete replacement.sessionRefDevices;
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
   let projection: AgentInputProjection;
   let usedTextFallback = false;
@@ -17091,18 +17138,30 @@ async function updateQueueItemContent(
       !keepsReplyModelText &&
       canFallbackQueueEditToText(queued, replacement, content, files)
     ) {
+      // update-text strips agentReferences, so any raw `?message=` link in the
+      // fallback text needs side-channel hydration even if it was an inline chip.
+      const fallbackRefs = extractSessionReferenceState(
+        content.text,
+        queued.sessionRefs,
+        queued.sessionRefDevices,
+      );
+      const fallbackRefsArg =
+        fallbackRefs.sessionRefs.length > 0 ? fallbackRefs.sessionRefs : undefined;
+      const fallbackOpts = fallbackRefs.sessionRefDevices
+        ? { ...boundaryOpts, sessionRefDevices: fallbackRefs.sessionRefDevices }
+        : boundaryOpts;
       try {
         ({ projection } = await runInputProjectionOperation(sessionId, (input) =>
-          boundaryOpts
+          fallbackOpts
             ? input.updateText(
                 sessionId,
                 clientId,
                 content.text,
-                replacement.sessionRefs,
+                fallbackRefsArg,
                 undefined,
-                boundaryOpts,
+                fallbackOpts,
               )
-            : input.updateText(sessionId, clientId, content.text, replacement.sessionRefs),
+            : input.updateText(sessionId, clientId, content.text, fallbackRefsArg),
         ));
         usedTextFallback = true;
       } catch (fallbackError) {
@@ -22222,6 +22281,17 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       return {
         clientId: m.clientId, role: 'assistant' as const, content: '', isStreaming: false,
         systemCardType: 'agent-switch' as const, systemCardData: { ...m.agentMeta.modelChange },
+      };
+    }
+    const taskMove = m.role === 'assistant' ? m.agentMeta?.taskMove : undefined;
+    if (taskMove && typeof taskMove === 'object') {
+      return {
+        clientId: m.clientId,
+        role: 'assistant' as const,
+        content: '',
+        isStreaming: false,
+        systemCardType: 'task-move' as const,
+        systemCardData: { ...taskMove },
       };
     }
     const sessionImport =

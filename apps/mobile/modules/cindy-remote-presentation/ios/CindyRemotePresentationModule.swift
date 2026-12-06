@@ -23,13 +23,22 @@ public class CindyRemotePresentationModule: Module {
       }
     }.runOnQueue(agentNetRtc.queue)
     Function("rtcSend") { (id: String, frame: Data) -> Bool in
-      self.agentNetRtc.queue.sync { self.agentNetRtc.send(id, frame) }
+      self.agentNetRtc.send(id, frame)
     }
-    Function("rtcClose") { (id: String) in self.agentNetRtc.queue.sync { self.agentNetRtc.close(id) } }
-    Function("rtcSuspend") { (scope: String) in self.agentNetRtc.queue.sync { self.agentNetRtc.suspend(scope) } }
-    OnAppEntersBackground { self.agentNetRtc.queue.sync { self.agentNetRtc.setBackground(true) } }
-    OnAppEntersForeground { self.agentNetRtc.queue.sync { self.agentNetRtc.setBackground(false) } }
-    OnDestroy { self.agentNetRtc.queue.sync { self.agentNetRtc.suspend() } }
+    Function("rtcClose") { (id: String) in self.agentNetRtc.close(id) }
+    Function("rtcSuspend") { (scope: String) in self.agentNetRtc.suspend(scope) }
+    Function("thermalState") { () -> String in
+      switch ProcessInfo.processInfo.thermalState {
+      case .nominal: return "nominal"
+      case .fair: return "fair"
+      case .serious: return "serious"
+      case .critical: return "critical"
+      @unknown default: return "unknown"
+      }
+    }
+    OnAppEntersBackground { self.agentNetRtc.setBackground(true) }
+    OnAppEntersForeground { self.agentNetRtc.setBackground(false) }
+    OnDestroy { self.agentNetRtc.suspend() }
     AsyncFunction("keyFeedback") {
       guard UIApplication.shared.applicationState == .active else { return }
       self.keyboardFeedback.play()

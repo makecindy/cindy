@@ -284,6 +284,7 @@ describe('SearchResultTaskMenu', () => {
       'deliveryReceipt',
       'title',
       'moveToProject',
+      'menuItem',
       'exportShare',
       'openInNewWindowopenInNewWindowShortcutMac',
       'archived',

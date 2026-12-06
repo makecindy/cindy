@@ -583,8 +583,12 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         (error) => {
           // A lost relay may prevent even the first session. Only test the original
           // socket, once per probe window; an offline peer alone cannot close it.
+          // When relayed handshakes are currently routed over Relay UDP, also report
+          // the stall to the engine so a blackholed UDP path can probe/suspend and
+          // fall back to WebSocket instead of timing out every peer dial.
           if (!this.closed && uplink === this.uplink && this.roster.get(deviceId)?.online && !this.peers.has(deviceId)) {
-            uplink?.probeRelay?.();
+            if (this.transport?.relayRoute?.()?.via === 'udp') this.transport.relayStalled?.();
+            else uplink?.probeRelay?.();
           }
           throw error;
         },

@@ -59,8 +59,21 @@ function addSynced(id: string): void {
   addModelFavorite({ providerId: MODEL_GROUP_FAVORITE_PROVIDER_ID, modelId: id, agent: MODEL_GROUP_FAVORITE_WIRE_AGENT });
 }
 
+let migrating = false;
+
 /** 把本账号的旧本机收藏搬进同步通道，确认落盘后再删旧键；写不动(存储不可用)就留着下次再试。 */
 function migrateLegacy(): void {
+  // 写失败时同步通道仍会同步通知订阅者；不挡重入，迁移会在自己的通知里反复重迁直到爆栈。
+  if (migrating) return;
+  migrating = true;
+  try {
+    migrateLegacyOnce();
+  } finally {
+    migrating = false;
+  }
+}
+
+function migrateLegacyOnce(): void {
   const key = legacyStorageKey();
   let rawLegacy: string | null = null;
   try {

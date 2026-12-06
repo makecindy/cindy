@@ -154,7 +154,7 @@ it('hides runtime plugins when no installed plugin declares a runtime control', 
   openMenu();
   expect(screen.queryByRole('menuitem', { name: 'taskPlugins' })).toBeNull();
   expect(labels()).toEqual(['pin', 'rename', 'muteNotifications', 'tags', 'copy', 'deliveryReceipt', 'title',
-    'moveToProject', 'export', 'openInNewWindow', 'archived', 'delete']);
+    'moveToProject', 'menuItem', 'export', 'openInNewWindow', 'archived', 'delete']);
 });
 
 it('shows runtime plugins for a declared static fragment without runtime hooks', () => {
@@ -219,6 +219,7 @@ it('loads only on open and groups task organization, sharing, viewing and remova
     'deliveryReceipt',
     'title',
     'moveToProject',
+    'menuItem',
     'export',
     'openInNewWindow',
     'archived',
@@ -291,6 +292,7 @@ it('shows unpin without a branch entry even for a forked Pi task', () => {
     'deliveryReceipt',
     'title',
     'moveToProject',
+    'menuItem',
     'export',
     'openInNewWindow',
     'archived',
@@ -373,7 +375,7 @@ it('shows stop sharing for an active host and closes only after confirmation', a
   state.host.mockResolvedValue({ available: true, detail: { sharedTaskId: 'share', status: 'active' } });
   render(<Harness />); openMenu();
   await screen.findByRole('menuitem', { name: 'manageSharing' });
-  expect(labels()).toEqual(['pin', 'rename', 'muteNotifications', 'tags', 'taskPlugins', 'copy', 'deliveryReceipt', 'manageSharing', 'moveToProject', 'export', 'openInNewWindow', 'archived', 'delete']);
+  expect(labels()).toEqual(['pin', 'rename', 'muteNotifications', 'tags', 'taskPlugins', 'copy', 'deliveryReceipt', 'manageSharing', 'moveToProject', 'menuItem', 'export', 'openInNewWindow', 'archived', 'delete']);
   expect(screen.queryByRole('menuitem', { name: 'cancelSharing' })).toBeNull();
   await openSharingSubmenu();
   fireEvent.click(screen.getByRole('menuitem', { name: 'cancelSharing' }));

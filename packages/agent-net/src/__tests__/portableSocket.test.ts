@@ -266,6 +266,46 @@ it.each(['initial failure', 'fresh directory', 'channel close'])('redials an onl
 });
 
 /** 测试价值
+ * - 生产入口与可观察结果：`PortableSocket.dial` 拨目录里在线的同账号设备失败时，若当前中继路径正走 Relay UDP
+ *   则调用 `transport.relayStalled()` 触发 UDP 探活/挂起回退 WebSocket，而非只测 WebSocket 的 `probeRelay()`；
+ *   当前走 WebSocket 时仍调用 `uplink.probeRelay()`。
+ * - Bug／规则依据：2026-12-06 iOS Wi-Fi 切 5G 真机日志，后台回前台后全部 8 台电脑首拨在 3s 超时（`DEVICE_OFFLINE`）
+ *   持续 17 秒，首拨失败仅调 `probeRelay()` 无法让黑洞中的 Relay UDP 退回 WebSocket。
+ * - 现有覆盖缺口：上方 `redials an online device` 只覆盖未报 `relayRoute`（默认 WebSocket）路径，没有覆盖 `via: 'udp'` 分支。
+ * - 最小失败输入：目录在线对端首拨失败，分别注入 `relayRoute: () => ({ via: 'udp', rttMs: 25 })` 与 `via: 'websocket'`。
+ * - tier：unit（内存假传输，无真实等待）。
+ */
+it.each([['udp', true, false], ['websocket', false, true]] as const)(
+  'routes initial dial failure health check on %s relay path', async (via, expectRelayStalled, expectProbeRelay) => {
+    const local = generateIdentity('a-local'), remote = generateIdentity('b-remote');
+    const { root, bootstrap } = createPrivateNetwork('Relay UDP dial stall', local);
+    const certificate = issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: remote, role: 'member' });
+    const device: DeviceView = { certificate, name: 'Remote', online: true, remoteControlEnabled: true, capabilities: [] };
+    const uplink = Object.assign(new EventEmitter(), { kind: 'agent-net' as const, devices: [device], delegations: [],
+      probeRelay: vi.fn(), send() {}, presence() {}, onDatagram() {}, close() {} });
+    const relayStalled = vi.fn();
+    const connect = vi.fn(async (): Promise<PeerChannel> => { throw new Error('handshake timed out'); });
+    const socket = await AgentNetSocket.openWithBindings({
+      client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey, certificate: bootstrap.ownerCertificate, identity: local,
+        connect: async () => uplink },
+      userId: bootstrap.ownerCertificate.subject,
+      bindings: { verifyCertificate, createTransport: async () => ({
+        id: 'local', dial: {}, connect, close: async () => undefined,
+        relayRoute: () => ({ via, rttMs: via === 'udp' ? 25 : null }),
+        relayStalled,
+      }) },
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello', payload: { deviceName: 'Local', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false } }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(connect).toHaveBeenCalledOnce();
+      expect(relayStalled).toHaveBeenCalledTimes(expectRelayStalled ? 1 : 0);
+      expect(uplink.probeRelay).toHaveBeenCalledTimes(expectProbeRelay ? 1 : 0);
+    } finally { vi.useRealTimers(); socket.close(); }
+  });
+
+/** 测试价值
  * - 生产入口与可观察结果：PortableSocket.openWithBindings 到业务层第一条 hello（Desktop worker、Node Host 与手机共用）。
  *   刚打开的一方不等任何计时器就拨目录里在线的设备，不论设备号大小；打开时中转连不上的，等第一份实时目录到了再拨；
  *   这一轮拨完以后恢复「设备号小的先拨」。

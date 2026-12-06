@@ -26,7 +26,8 @@ vi.mock("@/theme", () => ({
 vi.mock("@/device-link/DeviceLinkContext", () => ({
   useDeviceLink: () => ({ invoke: h.read }),
 }));
-vi.mock("@/auth/authOwnerGeneration", () => ({
+vi.mock("@/auth/authOwnerGeneration", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/auth/authOwnerGeneration")>(),
   getMobileAuthOwner: () => h.owner,
   isMobileAuthOwnerCurrent: (owner: unknown) => owner === h.owner,
 }));
