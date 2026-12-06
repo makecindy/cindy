@@ -25,6 +25,7 @@ import {
 } from '../maker-ipc/contextRecoveryTerminal';
 import { isTerminalTurnErrorEvent } from '../maker-ipc/sessionTurnActivityTracker';
 import { resolveAgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
+import { throwIpcError } from '../utils/ipcValidate';
 
 const mainRoot = resolve(__dirname, '..');
 const bootstrapSource = readFileSync(resolve(mainRoot, 'bootstrap-electron.ts'), 'utf8').replace(
@@ -179,7 +180,7 @@ const isUserPendingAgentSwitchIntent = new Function(ts.transpileModule(
 function collectAxisHandlers(node: ts.Node, ast: ts.SourceFile = registerAst): void {
   if (ts.isVariableDeclaration(node) && node.initializer &&
       ['applyEffort', 'applyFastMode', 'persistEffort', 'persistFastMode', 'stagePendingUserRuntimeAxis',
-        'updateDeferredRouteAxes', 'updateDeferredRouteFastMode', 'resetSettledRouteEffort', 'updateRouteEffort',
+        'updateDeferredRouteAxes', 'updateDeferredRouteFastMode', 'updateRouteEffort',
         'settleAppliedModelChoice'].includes(node.name.getText(ast))) {
     axisHandlers.set(node.name.getText(ast), ts.transpileModule(
       `return ${node.initializer.getText(ast)};`,
@@ -201,6 +202,12 @@ it.each([
   { state: 'legacy-receipt', handled: true, writes: true },
   { state: 'receipt-default', handled: true, writes: false },
   { state: 'receipt-superseded', handled: false, writes: false },
+  { state: 'receipt-clear-race', handled: false, writes: false },
+  { state: 'receipt-credential', handled: false, writes: false },
+  { state: 'receipt-scheduled', handled: false, writes: false },
+  { state: 'receipt-mismatch', handled: false, writes: false },
+  { state: 'receipt-removed', handled: false, writes: false },
+  { state: 'receipt-deleted', handled: false, writes: false },
   { state: 'default', handled: true, writes: false },
   { state: 'manual', handled: false, writes: false },
   { state: 'detached', handled: false, writes: false },
@@ -211,17 +218,23 @@ it.each([
   const selection = { type: 'route', id: 'chosen-route' };
   const axes = { location: { agentDeviceId: 'agent-device' }, fastMode: 'ultrafast' };
   const binding = { selection, pickedKey: 'chosen-model', taskEffort: state !== 'default', taskEffortLevel: 'high' };
-  const receipt = { selection, pickedKey: binding.pickedKey,
+  const receipt = {
+    selection: state === 'receipt-removed' ? { ...selection, id: 'removed-route' } : selection,
+    pickedKey: state === 'receipt-mismatch' ? 'older-model' : binding.pickedKey,
     ...(state === 'legacy-receipt' ? {} : { options: { taskEffort: state !== 'receipt-default', taskEffortLevel: 'high' } }) };
   const choice = state === 'pending' ? { kind: 'route', selection, options: { ...axes, effort: 'high', taskEffort: true } }
     : state.includes('receipt') ? { kind: 'applied', binding: receipt }
     : state === 'manual' ? { kind: 'manual' }
     : state === 'detached' ? { kind: 'applied', binding: null }
     : null;
-  const row = { agentDeviceId: axes.location.agentDeviceId, fastMode: axes.fastMode,
-    scheduledModelBaseline: state === 'scheduled' ? 'baseline' : null };
+  const row = {
+    status: state === 'receipt-deleted' ? 'deleted' : 'active',
+    pendingModelChoice: state === 'receipt-superseded' ? 'newer-revision' : choice ? 'revision' : null,
+    agentDeviceId: axes.location.agentDeviceId, fastMode: axes.fastMode,
+    scheduledModelBaseline: state.endsWith('scheduled') ? 'baseline' : null,
+  };
   const store = { read: vi.fn(async () => choice && { choice, raw: 'revision' }), write: vi.fn(async () => {}),
-    clear: vi.fn(async () => state !== 'receipt-superseded') };
+    clear: vi.fn(async () => state !== 'receipt-clear-race') };
   const assertCurrent = vi.fn();
   let liveBinding: typeof binding | null = binding;
   const persistBinding = vi.fn((_id: string, applied: typeof receipt | null) => {
@@ -229,30 +242,38 @@ it.each([
   });
   const updateAxes = new Function('modelChoiceStore', axisHandlers.get('updateDeferredRouteAxes')!)(store);
   const ports = {
-    pendingCredentialSwitchHolder: null, getSessionRowSnapshotStrict: async () => row,
-    peekModelGroupSessionBinding: () => liveBinding, targetMatchesPickedKey: () => state !== 'mismatch',
-    findModelGroupRoute: () => state === 'removed' ? undefined : {}, readModelGroupsConfigForSelected: () => ({}),
-    modelChoiceStore: store,
+    pendingCredentialSwitchHolder: { has: () => state === 'receipt-credential' },
+    readSettledRouteEffortTarget: async () => row,
+    peekModelGroupSessionBinding: () => liveBinding,
+    targetMatchesPickedKey: (key: string) => key === binding.pickedKey && state !== 'mismatch',
+    findModelGroupRoute: (_config: unknown, target: typeof selection) =>
+      state === 'removed' || target.id === 'removed-route' ? undefined : {},
+    readModelGroupsConfigForSelected: () => ({}), modelChoiceStore: store, throwIpcError,
   };
   const settle = new Function('modelChoiceStore', 'persistAppliedModelGroupBinding', 'finalizeAppliedSessionModelChoice',
     'captureSessionRuntimeControlOwnerEpoch', 'sessionRuntimeControlOwnerEpochMatches',
     axisHandlers.get('settleAppliedModelChoice')!)(store, persistBinding, finalizeAppliedSessionModelChoice, () => 1, () => true);
-  const resetSettled = new Function(...Object.keys(ports), axisHandlers.get('resetSettledRouteEffort')!)(...Object.values(ports));
-  const updateEffort = new Function('updateDeferredRouteAxes', 'resetSettledRouteEffort', 'settleAppliedModelChoice',
-    axisHandlers.get('updateRouteEffort')!)(updateAxes, resetSettled, settle);
+  const updateEffort = new Function('updateDeferredRouteAxes', 'settleAppliedModelChoice', ...Object.keys(ports),
+    axisHandlers.get('updateRouteEffort')!)(updateAxes, settle, ...Object.values(ports));
   if (state === 'receipt-default') {
     await expect(updateEffort('session', 'xhigh', assertCurrent)).resolves.toBe(false);
     expect(store.clear).toHaveBeenCalledExactlyOnceWith('session', 'revision');
     expect(liveBinding?.taskEffort).toBe(false);
     liveBinding = { ...binding, taskEffort: true, taskEffortLevel: 'xhigh' };
     store.read.mockResolvedValue(null);
+    row.pendingModelChoice = null;
     await expect(updateEffort('session', '', assertCurrent)).resolves.toBe(true);
     expect(store.write).toHaveBeenCalledExactlyOnceWith('session', { kind: 'route', selection, options: axes }, null);
     expect(persistBinding).toHaveBeenCalledOnce();
     return;
   }
-  if (state === 'receipt-superseded') {
+  if (state === 'receipt-superseded' || state === 'receipt-clear-race') {
     await expect(updateEffort('session', 'xhigh', assertCurrent)).rejects.toMatchObject({ code: 'HARNESS_SWITCH_NOT_READY' });
+    if (state === 'receipt-superseded') {
+      await expect(updateEffort('session', '', assertCurrent)).rejects.toMatchObject({ code: 'HARNESS_SWITCH_NOT_READY' });
+      expect(persistBinding).not.toHaveBeenCalled();
+      expect(store.clear).not.toHaveBeenCalled();
+    }
     expect(store.write).not.toHaveBeenCalled();
     return;
   }
@@ -267,10 +288,11 @@ it.each([
     expect(persistBinding).toHaveBeenCalledWith('session', receipt);
     expect(persistBinding).toHaveBeenCalledBefore(store.clear);
     expect(store.clear).toHaveBeenCalledBefore(store.write);
-  } else if (state === 'detached') {
-    expect(persistBinding).toHaveBeenCalledExactlyOnceWith('session', null);
   } else {
+    if (!handled) await expect(updateEffort('session', 'xhigh', assertCurrent)).resolves.toBe(false);
     expect(persistBinding).not.toHaveBeenCalled();
+    expect(store.clear).not.toHaveBeenCalled();
+    if (!handled) expect(store.write).not.toHaveBeenCalled();
   }
 });
 

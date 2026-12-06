@@ -28030,31 +28030,41 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     );
     return true;
   };
-  const resetSettledRouteEffort = async (
-    sessionId: string, assertCurrent: () => void,
-  ): Promise<boolean> => {
-    if (pendingCredentialSwitchHolder?.has(sessionId)) return false;
-    const row = await getSessionRowSnapshotStrict(sessionId);
-    assertCurrent();
-    if (!row || row.scheduledModelBaseline) return false;
-    const binding = peekModelGroupSessionBinding(sessionId);
-    if (!binding || !targetMatchesPickedKey(binding.pickedKey, row)
-        || !findModelGroupRoute(readModelGroupsConfigForSelected(), binding.selection)) return false;
-    if (!binding.taskEffort) return true;
-    await modelChoiceStore.write(sessionId, {
-      kind: 'route', selection: binding.selection,
-      options: { location: { agentDeviceId: row.agentDeviceId ?? null }, fastMode: row.fastMode ?? false },
-    }, null);
-    return true;
+  const readSettledRouteEffortTarget = async (sessionId: string) => {
+    const [row] = await getDbClient().drizzle.select({
+      status: sessions.status, pendingModelChoice: sessions.pendingModelChoice,
+      scheduledModelBaseline: sessions.scheduledModelBaseline, agentKind: sessions.agentKind,
+      model: sessions.model, providerId: sessions.providerId,
+      agentDeviceId: sessions.agentDeviceId, fastMode: sessions.fastMode,
+    }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+    return row;
   };
   const updateRouteEffort: NonNullable<Parameters<typeof createSetSessionEffort>[0]['updateRouteEffort']> =
     (sessionId, effort, assertCurrent) => updateDeferredRouteAxes(sessionId, () => ({ effort }), assertCurrent, async (saved) => {
       if (saved?.choice.kind === 'manual') return false;
+      const receipt = saved?.choice.kind === 'applied' ? saved.choice : null;
+      if (!receipt && effort !== '') return false;
+      const row = await readSettledRouteEffortTarget(sessionId);
+      assertCurrent();
+      if (!row || (row.status !== 'active' && row.status !== 'archived')) return false;
+      if (row.pendingModelChoice !== (saved?.raw ?? null)) {
+        throwIpcError('HARNESS_SWITCH_NOT_READY', 'Model selection changed; retry with the latest selection');
+      }
+      if (row.scheduledModelBaseline || pendingCredentialSwitchHolder?.has(sessionId)) return false;
+      const target = receipt ? receipt.binding : peekModelGroupSessionBinding(sessionId);
+      if (!target || !targetMatchesPickedKey(target.pickedKey, row)
+          || !findModelGroupRoute(readModelGroupsConfigForSelected(), target.selection)) return false;
       if (saved?.choice.kind === 'applied') {
         await settleAppliedModelChoice(sessionId, saved, assertCurrent);
         assertCurrent();
       }
-      return effort === '' && resetSettledRouteEffort(sessionId, assertCurrent);
+      if (effort !== '') return false;
+      if (!peekModelGroupSessionBinding(sessionId)?.taskEffort) return true;
+      await modelChoiceStore.write(sessionId, {
+        kind: 'route', selection: target.selection,
+        options: { location: { agentDeviceId: row.agentDeviceId ?? null }, fastMode: row.fastMode ?? false },
+      }, null);
+      return true;
     });
   const updateDeferredRouteFastMode: NonNullable<Parameters<typeof createSetSessionFastMode>[0]['updateDeferredRouteFastMode']> =
     (sessionId, fastMode, assertCurrent, isFastAllowed, sshHostId) =>
