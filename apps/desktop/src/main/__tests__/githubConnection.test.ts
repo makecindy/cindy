@@ -137,4 +137,87 @@ describe('GitHub account verification', () => {
       }),
     ).toEqual({ status, source: 'gh-cli' });
   });
+
+  // Production entry: connectGithubSignInResult with SAML reauthorize + device flow (desktop & IM/headless).
+  // Coverage gap: prior tests only checked openSignIn without deviceAuthorization or organization propagation.
+  // Minimal failing input: connected account + reauthorize=true + organization='acme' (tier: unit).
+  it('starts refresh device flow only for IM and opens the refresh dialog for Desktop', async () => {
+    const readConnection = vi.fn(async () => ({ status: 'connected' as const, login: 'octo', source: 'gh-cli' as const }));
+    const openSignIn = vi.fn(() => true);
+    const startDeviceFlow = vi.fn(async () => ({
+      status: 'challenge' as const,
+      userCode: 'WXYZ-5678',
+    }));
+
+    // IM / headless prefers device flow without opening a hidden desktop popup.
+    const imResult = await connectGithubSignInResult('cindy-github', true, {
+      readConnection,
+      openSignIn,
+      startDeviceFlow,
+      preferDeviceFlow: true,
+      organization: 'acme',
+    });
+    expect(openSignIn).not.toHaveBeenCalled();
+    expect(startDeviceFlow).toHaveBeenCalledWith({ mode: 'refresh', organization: 'acme' });
+    expect(imResult).toMatchObject({
+      ok: false,
+      errorCode: 'GITHUB_SIGN_IN_REQUIRED',
+      signInOpened: false,
+      deviceAuthorization: {
+        verificationUrl: 'https://github.com/login/device',
+        userCode: 'WXYZ-5678',
+        mode: 'refresh',
+        organization: 'acme',
+      },
+    });
+    expect(String(imResult.message)).toContain('WXYZ-5678');
+    expect(String(imResult.message)).toContain('acme');
+
+    startDeviceFlow.mockClear();
+    const desktopResult = await connectGithubSignInResult('cindy-github', true, {
+      readConnection,
+      openSignIn,
+      startDeviceFlow,
+      organization: 'acme',
+    });
+    expect(openSignIn).toHaveBeenCalledWith({ mode: 'refresh', organization: 'acme' });
+    expect(desktopResult).toMatchObject({
+      ok: false,
+      errorCode: 'GITHUB_SIGN_IN_REQUIRED',
+      signInOpened: true,
+    });
+    expect(desktopResult).not.toHaveProperty('deviceAuthorization');
+    expect(startDeviceFlow).not.toHaveBeenCalled();
+  });
+  it('reports a fallback device timeout without reopening the Desktop dialog', async () => {
+    const openSignIn = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+    const startDeviceFlow = vi.fn(async () => ({ status: 'timeout' as const }));
+    const result = await connectGithubSignInResult('cindy-github', true, {
+      readConnection: async () => ({ status: 'missing' }),
+      startDeviceFlow,
+      openSignIn,
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'GITHUB_DEVICE_FLOW_TIMEOUT', signInOpened: false });
+    expect(openSignIn).toHaveBeenCalledOnce();
+    expect(startDeviceFlow).toHaveBeenCalledOnce();
+  });
+  it.each([
+    ['missing-cli', 'GITHUB_CLI_MISSING'],
+    ['busy', 'GITHUB_DEVICE_FLOW_BUSY'],
+    ['failed', 'GITHUB_DEVICE_FLOW_FAILED'],
+    ['timeout', 'GITHUB_DEVICE_FLOW_TIMEOUT'],
+    ['cancelled', 'SETUP_CANCELLED'],
+    ['unavailable', 'GITHUB_DEVICE_FLOW_UNAVAILABLE'],
+  ] as const)('reports a headless %s result without asking for a device code', async (status, errorCode) => {
+    const openSignIn = vi.fn(() => true);
+    const result = await connectGithubSignInResult('cindy-github', true, {
+      readConnection: async () => ({ status: 'missing' }),
+      startDeviceFlow: async () => ({ status }),
+      preferDeviceFlow: true,
+      openSignIn,
+    });
+    expect(result).toMatchObject({ ok: false, errorCode, signInOpened: false });
+    expect(result).not.toHaveProperty('deviceAuthorization');
+    expect(openSignIn).not.toHaveBeenCalled();
+  });
 });

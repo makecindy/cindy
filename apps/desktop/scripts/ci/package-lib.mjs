@@ -356,3 +356,23 @@ export function signedBuildInfo(pending, { files, teamId }) {
     signing: { mode: 'developer-id+notarized', signedAt: new Date().toISOString(), signedFrom: unsigned },
   };
 }
+
+function escapePowerShellSingleQuoted(value) {
+  return String(value).replace(/'/g, "''");
+}
+
+/**
+ * 组装 Windows 打包后校验包内 PE 签名状态的 PowerShell 命令:
+ * 覆盖 packagedDir 下全部 `.exe` 及 resourcesDir 下全部 `.dll` / `.node`
+ * (含 app.asar.unpacked 原生模块与动态库;排除 Electron 根目录自有 DLL)。
+ * 仅判定 NotSigned 与 HashMismatch 为失败,兼容不信任发布证书链的构建机。
+ */
+export function buildWindowsAuthenticodeAuditCommand(packagedDir, resourcesDir) {
+  const pkg = escapePowerShellSingleQuoted(packagedDir);
+  const res = escapePowerShellSingleQuoted(resourcesDir);
+  return [
+    `$rootExes = @(Get-ChildItem -Path '${pkg}' -Recurse -File -Filter *.exe)`,
+    `$resourceBins = @(if (Test-Path -LiteralPath '${res}') { Get-ChildItem -Path '${res}' -Recurse -File | Where-Object { $_.Extension -in '.dll','.node' } })`,
+    `@($rootExes + $resourceBins) | Get-AuthenticodeSignature | Where-Object { $_.Status -eq 'NotSigned' -or $_.Status -eq 'HashMismatch' } | ForEach-Object { $_.Status.ToString() + ' ' + $_.Path }`,
+  ].join('; ');
+}
