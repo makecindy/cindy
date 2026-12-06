@@ -161,6 +161,39 @@ it('publishes a discovered teammate host without waiting for an unrelated manife
   expect(result.authoritative).toBe(true);
 });
 
+it.each(['add', 'remove'] as const)('retains a completed capability update (%s) when leaving Home interrupts a sibling manifest', async update => {
+  const manifest = { protocolVersion: 1, collections: [
+    { id: 'teammates', resourceKind: 'bot', title: 'Buddies', placement: 'home-scope', actions: [{ id: 'open-create', label: 'Create' }] },
+    { id: 'bot-groups', resourceKind: 'bot-group', title: 'Groups' },
+  ] };
+  const empty = { protocolVersion: 1, collections: [] };
+  if (update === 'remove') {
+    h.link.invoke.mockImplementation(async device => device === 'old' ? manifest : empty);
+    await render();
+    expect(result.createTargets.map(host => host.deviceId)).toEqual(['old']);
+    expect(result.groupTargets.map(host => host.deviceId)).toEqual(['old']);
+    h.link.availabilityVersion++;
+  }
+  let finishInterrupted!: (value: unknown) => void;
+  h.link.invoke.mockImplementation(async device => device === 'old'
+    ? (update === 'add' ? manifest : empty) : new Promise(resolve => { finishInterrupted = resolve; }));
+  await render();
+  const expected = update === 'add' ? ['old'] : [];
+  expect(result.targets.map(host => host.deviceId)).toEqual(expected);
+  expect(result.authoritative).toBe(false);
+
+  await render(false);
+  h.link.invoke.mockClear();
+  h.link.invoke.mockResolvedValue(empty);
+  await render();
+  await act(async () => finishInterrupted(manifest));
+
+  expect(h.link.invoke.mock.calls.map(([device]) => device)).toEqual(['new']);
+  expect(result.createTargets.map(host => host.deviceId)).toEqual(expected);
+  expect(result.groupTargets.map(host => host.deviceId)).toEqual(expected);
+  expect(result.authoritative).toBe(true);
+});
+
 it('retries only failed manifests while preserving healthy capabilities and stable list targets', async () => {
   vi.useFakeTimers();
   h.link.invoke.mockImplementation(async device => {

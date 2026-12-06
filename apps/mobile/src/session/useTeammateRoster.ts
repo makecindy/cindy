@@ -1,7 +1,6 @@
 import { REMOTE_DISPLAY_REUSE_MS } from '@/device-link/remoteResourceAvailability';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import { REMOTE_RESOURCE_MANIFEST_CHANNEL, type RemoteResourceManifestResponse } from '@cindy/device-link';
 import { useFocusEffect } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthContext';
@@ -78,25 +77,32 @@ export function useTeammateRoster(enabled = true) {
         ? collections.map(collection => collection === previous ? { ...collection, targets: [...hosts.values()] } : collection)
         : [...collections, { id: TEAMMATE_COLLECTION_ID, resourceKind: 'bot', placement: 'home-scope', title: '', targets: [...hosts.values()] }];
     }
-    const publish = (home: RemoteHomeCollection[], loading: boolean) => {
+    const publish = (home: RemoteHomeCollection[], capabilities?: {
+      createTargets: RemoteResourceHostTarget[]; groupTargets: RemoteResourceHostTarget[];
+    }) => {
       if (!current()) return;
       const targets = home.find(collection => collection.id === TEAMMATE_COLLECTION_ID && collection.resourceKind === 'bot')?.targets ?? NO_TARGETS;
       lastCollections.current = { binding, home };
+      if (capabilities) {
+        lastCreateTargets.current = { binding, targets: capabilities.createTargets };
+        lastGroupTargets.current = { binding, targets: capabilities.groupTargets };
+      }
       const filtered = targets.filter(host => !revoked.has(host.deviceId));
-      setDiscovery(old => ({ ...old, binding, ready: true, loading, settled: old.binding === binding && old.settled,
-        createTargets: old.binding === binding ? old.createTargets : NO_TARGETS,
-        groupTargets: old.binding === binding ? old.groupTargets : NO_TARGETS,
+      setDiscovery(old => ({ ...old, binding, ready: true, loading: true, settled: old.binding === binding && old.settled,
+        createTargets: capabilities?.createTargets ?? (old.binding === binding ? old.createTargets : NO_TARGETS),
+        groupTargets: capabilities && (old.binding !== binding || JSON.stringify(old.groupTargets) !== JSON.stringify(capabilities.groupTargets))
+          ? capabilities.groupTargets : old.binding === binding ? old.groupTargets : NO_TARGETS,
         targets: old.binding === binding && JSON.stringify(old.targets) === JSON.stringify(filtered) ? old.targets : filtered }));
     };
     // Cached capabilities are navigation hints; authorization stays at the host.
-    publish(collections, true);
+    publish(collections);
     // During relay startup the cached directory remains a navigation hint, but
     // the roster must stay in its loading state until a live directory read.
     // The status dependency reruns this coordinator after the relay is online.
     if (status === 'stopped' || status === 'connecting') return;
     const failures: unknown[] = [];
     let error: string | null = null;
-    const createTargets: RemoteResourceHostTarget[] = [];
+    let createTargets = NO_TARGETS;
     const retryHosts = new Set(failedHosts.current);
     const retryOnly = run.reasons.every(reason => reason === 'retry') && retryHosts.size > 0;
     const isVisibleRefresh = run.reasons.includes('visible');
@@ -104,12 +110,6 @@ export function useTeammateRoster(enabled = true) {
       validatedHosts.current = { key: discoveryKey, at: new Map() };
     }
     const nowAtStart = Date.now();
-    const reusableHosts = new Set<string>();
-    if (!isVisibleRefresh && validatedHosts.current.key === discoveryKey) {
-      for (const [deviceId, stamp] of validatedHosts.current.at) {
-        if (nowAtStart - stamp < REMOTE_DISPLAY_REUSE_MS) reusableHosts.add(deviceId);
-      }
-    }
     if (!retryOnly) failedHosts.current.clear();
     const previousGroupTargets = lastGroupTargets.current.binding === binding ? lastGroupTargets.current.targets : NO_TARGETS;
     let groupTargets = previousGroupTargets;
@@ -126,21 +126,22 @@ export function useTeammateRoster(enabled = true) {
       collections = collections.map((collection) => ({ ...collection,
         targets: collection.targets.filter((host) => targets.some((target) => target.deviceId === host.deviceId)),
       }));
-      publish(collections, true);
+      publish(collections);
       // Healthy shards keep their last capabilities. A failed peer must not
       // repeatedly reopen other computers or make their roster read start over,
       // whether triggered by background retry or a Home focus return within the reuse window.
-      const reuseTarget = (deviceId: string) =>
-        (retryOnly && !retryHosts.has(deviceId))
-        || (!isVisibleRefresh && reusableHosts.has(deviceId) && !(retryOnly && retryHosts.has(deviceId)));
-      if (lastCreateTargets.current.binding === binding) {
-        createTargets.push(...lastCreateTargets.current.targets.filter(host => reuseTarget(host.deviceId)
-          && targets.some(target => target.deviceId === host.deviceId)));
-      }
+      const reuseTarget = (deviceId: string) => {
+        const stamp = validatedHosts.current.at.get(deviceId);
+        return !isVisibleRefresh && (retryOnly ? !retryHosts.has(deviceId)
+          : stamp !== undefined && nowAtStart - stamp < REMOTE_DISPLAY_REUSE_MS);
+      };
+      const previousCreateIds = new Set((lastCreateTargets.current.binding === binding ? lastCreateTargets.current.targets : NO_TARGETS)
+        .map(host => host.deviceId));
+      const creating = new Set([...previousCreateIds].filter(reuseTarget));
       const selected = targets.map(target => reuseTarget(target.deviceId)
         ? { ...target, offline: true } : target);
       const answered = new Set<string>();
-      const advertisingGroups = new Set<string>();
+      const advertisingGroups = new Set(previousGroupTargets.map(host => host.deviceId));
       collections = await discoverRemoteHomeCollections(async <T,>(deviceId: string, channel: string, args?: unknown[]) => {
         let response: T;
         try {
@@ -158,25 +159,28 @@ export function useTeammateRoster(enabled = true) {
           throw cause;
         }
         if (!current()) throw new Error('Remote discovery superseded');
-        if (channel === REMOTE_RESOURCE_MANIFEST_CHANNEL) {
-          const manifest = response as RemoteResourceManifestResponse | null;
-          answered.add(deviceId);
-          if (validatedHosts.current.key === discoveryKey) {
-            validatedHosts.current.at.set(deviceId, Date.now());
-          }
-          if (hasBotGroupCollection(manifest)) advertisingGroups.add(deviceId);
-          if (manifest?.collections?.some((collection) => collection.id === TEAMMATE_COLLECTION_ID
-            && collection.resourceKind === 'bot' && collection.actions?.some((action) => action.id === 'open-create'))) {
-            const host = targets.find((target) => target.deviceId === deviceId);
-            if (host) createTargets.push(host);
-          }
-        }
         return response;
-      }, selected, i18n.language, collections, home => publish(home, true));
+      }, selected, i18n.language, collections, (home, reply) => {
+        if (!current()) return;
+        if (!reply) { publish(home); return; }
+        const { target: { deviceId }, manifest } = reply;
+        answered.add(deviceId);
+        if (hasBotGroupCollection(manifest)) advertisingGroups.add(deviceId);
+        else advertisingGroups.delete(deviceId);
+        if (manifest?.collections.some(collection => collection.id === TEAMMATE_COLLECTION_ID
+          && collection.resourceKind === 'bot' && collection.actions?.some(action => action.id === 'open-create'))) {
+          creating.add(deviceId);
+        } else creating.delete(deviceId);
+        publish(home, {
+          createTargets: targets.filter(host => creating.has(host.deviceId)
+            || (!answered.has(host.deviceId) && previousCreateIds.has(host.deviceId))),
+          groupTargets: targets.filter(host => advertisingGroups.has(host.deviceId)),
+        });
+        if (manifest && validatedHosts.current.key === discoveryKey) validatedHosts.current.at.set(deviceId, Date.now());
+      });
       if (!current()) return;
-      // A host that did not answer this time keeps its groups until it answers again.
-      groupTargets = targets.filter((target) => advertisingGroups.has(target.deviceId)
-        || (!answered.has(target.deviceId) && previousGroupTargets.some((host) => host.deviceId === target.deviceId)));
+      createTargets = targets.filter(host => creating.has(host.deviceId));
+      groupTargets = targets.filter(host => advertisingGroups.has(host.deviceId));
       void cacheRemoteResourceHome(user?.id ?? '', collections);
     } catch (cause) {
       mobileDebugLog('warn', 'recovery', 'companion-roster-refresh', { source: 'computer-directory' });
@@ -189,7 +193,7 @@ export function useTeammateRoster(enabled = true) {
     const targets = collections.find((collection) => collection.id === TEAMMATE_COLLECTION_ID && collection.resourceKind === 'bot')?.targets ?? NO_TARGETS;
     groupTargets = groupTargets.filter((host) => !revoked.has(host.deviceId));
     lastGroupTargets.current = { binding, targets: groupTargets };
-    lastCreateTargets.current = { binding, targets: createTargets };
+    if (!error) lastCreateTargets.current = { binding, targets: createTargets };
     const filtered = targets.filter(host => !revoked.has(host.deviceId));
     setDiscovery(old => ({ binding, ready: true, loading: false, settled: true, createTargets,
       targets: old.binding === binding && JSON.stringify(old.targets) === JSON.stringify(filtered) ? old.targets : filtered,
