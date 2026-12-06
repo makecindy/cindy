@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   root: 'https://one/',
   token: 'test-token',
   report: vi.fn(),
+  capabilities: vi.fn(),
 }));
 vi.mock('../../authManager', () => ({
   getActiveAuthRealm: () => 'global',
@@ -27,6 +28,7 @@ vi.mock('../../clientEndpointsService', () => ({ getClientEndpoint: () => state.
 vi.mock('../../plugin-market/api', () => ({
   PluginMarketApi: class {
     reportUsageBuckets = state.report;
+    usageCapabilities = state.capabilities;
   },
 }));
 
@@ -54,6 +56,7 @@ beforeEach(() => {
     token: 'test-token',
   });
   state.report.mockReset();
+  state.capabilities.mockReset();
 });
 
 it('requires verified distribution, never labels or custom public flags', () => {
@@ -102,6 +105,22 @@ it('rejects a queued personal target before contacting the market API', async ()
   const stale = { ...reporting.target(identity)!, scope: 'personal' } as unknown as PluginUsageReportTarget;
   await expect(reporting.send(stale, [], new AbortController().signal, vi.fn())).rejects.toThrow('source changed');
   expect(state.report).not.toHaveBeenCalled();
+});
+
+it('rechecks consent before negotiation and probes after a v2 replica rejects a sealed batch', async () => {
+  const reporting = createPluginUsageReporting('owner');
+  const target = reporting.target(identity)!;
+  const signal = new AbortController().signal;
+  state.allowed = false;
+  await expect(reporting.resolveFormat?.(target, signal, vi.fn())).rejects.toThrow('source changed');
+  expect(state.capabilities).not.toHaveBeenCalled();
+  state.allowed = true;
+  state.capabilities.mockResolvedValue({ schemaVersion: 1, bucketFormat: 'usage-buckets-v2' });
+  await expect(reporting.resolveFormat?.(target, signal, vi.fn())).resolves.toBe('usage-buckets-v2');
+  state.report.mockRejectedValueOnce({ statusCode: 400 });
+  await expect(reporting.send(target, [], signal, vi.fn(), 'usage-buckets-v2')).rejects.toMatchObject({ statusCode: 400 });
+  expect(state.report).toHaveBeenCalledTimes(1);
+  expect(state.capabilities.mock.calls[1][1]).toBe(true);
 });
 
 it('keeps all sources in the local ledger and posts only verified public and organization calls', async () => {

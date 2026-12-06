@@ -55,7 +55,14 @@ mountPage({
         instanceInitialize: forbid('cloudSettings.instanceInitialize'),
       },
       openRemoteDesktop: forbid('openRemoteDesktop'),
+      openDeviceTerminal: forbid('openDeviceTerminal'),
       remoteSsh: { list: async () => ({ hosts: [] }), onStatusChanged: () => () => {} },
+      // The hosts this computer keeps for its other devices (case 'terminal').
+      sshDeviceHosts: {
+        read: async () => ctx.data.sshHosts ?? [],
+        restore: forbid('sshDeviceHosts.restore'),
+        onChanged: () => () => {},
+      },
     };
   },
   render: (ctx) => {

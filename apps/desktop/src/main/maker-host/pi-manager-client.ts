@@ -42,6 +42,7 @@ import {
   type ExecStreamHandle,
   type PiManagerInstallEventCallback,
 } from '@cindy/maker-remote-ssh';
+import { getInstallerProxySetup } from '../remote-ssh/agent-proxy.js';
 import { setPendingPiUpgrade, clearPendingUpgrade } from '../remote-ssh/cc-manager-install.js';
 
 interface Logger {
@@ -157,8 +158,9 @@ async function ensurePiManagerInstalledInner(
     });
     onEvent?.({ kind: 'install-log', line: `installing Node.js ${BUNDLED_NODE_VERSION} (bundled runtime for pi-manager)` });
     const nodeResult = await host.exec(
-      `bash -c ${shellQuote(BUNDLED_NODE_INSTALL_SH)}`,
+      'bash -s',
       {
+        input: (await getInstallerProxySetup(host)?.() ?? '') + BUNDLED_NODE_INSTALL_SH,
         timeoutMs: 300_000,
         label: 'pi-manager-node-install',
       },
@@ -327,9 +329,11 @@ export async function withPiManagerRpc<R>(
       /* tail 失败保留原错误 */
     }
     if (tailLine) {
-      const enriched = new Error(`${base.message}\ndaemon log tail: ${tailLine}`);
-      enriched.stack = base.stack;
-      throw enriched;
+      // 诊断只补 message,不改错误对象本身:pi-manager 的 RpcClientError 带结构化
+      // `code`,上层按它判定语义(pi-remote-transport 的 killRemotePiManagerSession
+      // 把 SESSION_NOT_FOUND 当「远端会话已不存在 = 幂等成功」)。另建一个普通 Error
+      // 会把 code 降级丢掉,清理失败会让远端 pi 会话重建卡在 LAZY_CREATE_FAILED。
+      base.message = `${base.message}\ndaemon log tail: ${tailLine}`;
     }
     throw base;
   } finally {

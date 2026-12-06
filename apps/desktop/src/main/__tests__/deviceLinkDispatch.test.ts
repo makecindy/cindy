@@ -32,7 +32,10 @@ vi.mock('../device-link/providerShareDelegatedAccess.js', () => ({
 }));
 // This suite exercises dispatch authorization, not authenticated ICE HTTP setup.
 vi.mock('../task-migration/service', () => ({ requestTaskMigration: vi.fn() }));
-vi.mock('../remote-desktop/iceConfig', () => ({ loadDesktopIceServers: vi.fn(async () => []) }));
+vi.mock('../remote-desktop/iceConfig', () => ({
+  loadDesktopIceServers: vi.fn(async () => []),
+  loadDesktopVideoIceConfig: vi.fn(async () => ({ kind: 'stun' })),
+}));
 // media:fetch 拦截走 mediaFetch.fetchLocalMediaToOss;mock 掉避免拉起 OSS/cache-store 真实依赖。
 const fetchLocalMediaToOssMock = vi.hoisted(() => vi.fn());
 vi.mock('../device-link/mediaFetch', () => ({ fetchLocalMediaToOss: fetchLocalMediaToOssMock }));
@@ -3666,6 +3669,95 @@ describe('远程 set-* 持久化回流', () => {
       expect(persistSessionFields).not.toHaveBeenCalled();
       expect(writeBack).not.toHaveBeenCalled();
       expect(getSessionProvider(id)).toBe(row.providerId);
+    } finally {
+      clearSessionProvider(id);
+      clearCurrentDbClient();
+    }
+  });
+
+  // 2026-12-03 regression: staging a same-engine local pick while an un-restored
+  // scheduledModelBaseline projects a remote agentDeviceId must emit targetAgentDeviceId=null
+  // so the renderer switches its effective catalog/device back to the task computer.
+  // Production entry: createSelectSameAgentModel. Tier: unit.
+  it('marks same-engine local intent with explicit targetAgentDeviceId=null under a remote scheduled baseline', async () => {
+    const { createHandleSetModel } = await import('../maker-ipc/sessionRuntimeSelectionApply.js');
+    const { createSelectSameAgentModel } = await import('../maker-ipc/sessionRuntimeSelectionLanding.js');
+    const { createSharedTaskSettingGuard } = await import('../maker-ipc/sharedTaskSetting.js');
+    const { setCurrentDbClient, clearCurrentDbClient } = await import('../localDb/client/current.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../maker-host/session-provider-store.js');
+    type SelectionPorts = import('../maker-ipc/sessionRuntimeSelectionApply.js').SessionRuntimeSelectionPorts;
+    const id = 'codex-under-remote-sched';
+    const remoteBaseline = JSON.stringify({
+      scopeId: 'sched-same',
+      agentKind: 'claude-code',
+      agentDeviceId: 'remote-mac',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: false,
+    });
+    const row = {
+      status: 'active',
+      agentKind: 'codex',
+      agentDeviceId: null,
+      model: 'auto',
+      providerId: 'openai',
+      effort: 'medium',
+      fastMode: false,
+      sdkSessionId: 'codex-1',
+      contextTokens: null,
+      scheduledModelBaseline: remoteBaseline,
+    };
+    const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } };
+    const maker = { getSession: () => null, closeSession: vi.fn(), getSessionMeta: async () => row };
+    const pending = new Map<string, Record<string, unknown>>();
+    const onPendingSwitchChanged = vi.fn();
+    const selector = createHandleSetModel(() => ({
+      maker,
+      agentSwitchPending: pending,
+      agentSwitchDeps: { onPendingSwitchChanged },
+      assertReviewSettingsUnlocked: async () => {},
+      assertModelRouteUsable: async () => undefined,
+      captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+      getSessionDbAgentKind: () => 'codex',
+      isSessionInTurn: () => false,
+      readStoredSessionContextWindowBudget: async () => null,
+      resolveConfiguredContextWindow: () => null,
+      getDesktopProviderService: () => ({
+        listProviders: async () => [
+          { id: 'openai', connected: true, models: { codex: [{ id: 'gpt-5.4', efforts: ['medium', 'high'] }] } },
+        ],
+      }),
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      wakeSessionInputAfterCredentialSwitch: vi.fn(),
+      markRemoteSettingPersistedInsideHandler,
+      persistSessionFields: vi.fn(),
+      log: diagnosticLog,
+    } as unknown as SelectionPorts));
+    const selectSameAgentModel = createSelectSameAgentModel({
+      applySessionRuntimeSelection: (sessionId, model, providerId, selection, options) =>
+        selector(sessionId, model, providerId, undefined, selection, options),
+    });
+    setCurrentDbClient(db as never, 'fixture-owner');
+    setSessionProvider(id, row.providerId);
+    try {
+      const result = await selectSameAgentModel(id, {
+        targetAgentKind: 'codex', model: 'gpt-5.4', providerId: 'openai', effort: 'high', fastMode: false,
+      }, false);
+      expect(result).toMatchObject({ deferred: true, pendingUntilSend: true });
+      expect(pending.get(id)).toMatchObject({
+        sameAgentSelection: true,
+        targetAgentKind: 'codex',
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        targetAgentDeviceId: null,
+      });
+      expect(onPendingSwitchChanged).toHaveBeenCalledWith(id, expect.objectContaining({
+        targetAgentKind: 'codex',
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        agentDeviceId: null,
+      }));
     } finally {
       clearSessionProvider(id);
       clearCurrentDbClient();

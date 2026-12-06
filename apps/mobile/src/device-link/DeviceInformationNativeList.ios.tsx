@@ -53,12 +53,15 @@ export function DeviceInformationNativeList({
   subtitle,
   statusText,
   power,
-  actions,
+  onOpenRemoteTerminal,
+  onImportSessions,
+  onOpenProviderShares,
   update,
   liveStatus,
   appVersion,
   fields,
   busy,
+  onEditIcon,
   onRename,
   onDelete,
   onRefresh,
@@ -70,13 +73,6 @@ export function DeviceInformationNativeList({
   const clearRow = [
     listRowBackground('transparent'),
     listRowInsets({ top: 0, bottom: 0, leading: 0, trailing: 0 }),
-  ];
-  const prominentButton = [
-    buttonStyle('borderedProminent'),
-    buttonBorderShape('capsule'),
-    controlSize('large'),
-    tint(colors.cta),
-    foregroundStyle(colors.ctaText),
   ];
   const updateEntry: PeerUpdateEntry | undefined = update?.submitting && update.entry?.kind === 'available'
     ? {
@@ -109,85 +105,42 @@ export function DeviceInformationNativeList({
         ]}
         testID="deviceInformation.list"
       >
-        {/* 1. 设备身份 + 主操作:无底色,直接放在页面背景上。 */}
+        {/* 1. 设备身份:无底色,直接放在页面背景上(远程桌面入口位于顶栏右侧)。 */}
         <Section>
-          <VStack
-            alignment="leading"
+          <HStack
             spacing={spacing.lg}
+            alignment="center"
             modifiers={[...clearRow, frame({ maxWidth: Infinity, alignment: 'leading' })]}
             testID="deviceInformation.hero"
           >
-            <HStack spacing={spacing.lg} alignment="center">
-              <RNHostView matchContents>{glyph}</RNHostView>
-              <VStack alignment="leading" spacing={spacing.xs}>
-                <Text modifiers={[font({ textStyle: 'title2', weight: 'semibold' }), lineLimit(2)]}>
-                  {title}
+            <RNHostView matchContents>{glyph}</RNHostView>
+            <VStack alignment="leading" spacing={spacing.xs}>
+              <Text modifiers={[font({ textStyle: 'title2', weight: 'semibold' }), lineLimit(2)]}>
+                {title}
+              </Text>
+              <Text modifiers={[font({ textStyle: 'subheadline' }), secondary, lineLimit(1)]}>
+                {subtitle}
+              </Text>
+              <HStack spacing={spacing.sm} alignment="center">
+                <Text modifiers={[font({ textStyle: 'footnote' }), tertiary, lineLimit(1)]}>
+                  {statusText}
                 </Text>
-                <Text modifiers={[font({ textStyle: 'subheadline' }), secondary, lineLimit(1)]}>
-                  {subtitle}
-                </Text>
-                <HStack spacing={spacing.sm} alignment="center">
-                  <Text modifiers={[font({ textStyle: 'footnote' }), tertiary, lineLimit(1)]}>
-                    {statusText}
-                  </Text>
-                  {power ? (
-                    <HStack spacing={spacing.xs} alignment="center">
-                      <Image
-                        systemName={power.onBattery ? 'battery.50percent' : 'powerplug'}
-                        size={iconSize.xs}
-                        color={colors.textTertiary}
-                      />
-                      <Text modifiers={[font({ textStyle: 'footnote' }), tertiary, lineLimit(1)]}>
-                        {power.label}
-                      </Text>
-                    </HStack>
-                  ) : null}
-                </HStack>
-              </VStack>
-              <Spacer />
-            </HStack>
-            {actions ? (
-              <HStack spacing={spacing.md}>
-                <Button
-                  onPress={actions.onOpenTasks}
-                  modifiers={[...prominentButton, frame({ maxWidth: Infinity })]}
-                  testID="deviceInformation.tasks"
-                >
-                  <Text
-                    modifiers={[
-                      font({ textStyle: 'subheadline', weight: 'semibold' }),
-                      foregroundStyle(colors.ctaText),
-                      frame({ maxWidth: Infinity }),
-                      lineLimit(1),
-                    ]}
-                  >
-                    {t('devices.list.menu.showDeviceTasks')}
-                  </Text>
-                </Button>
-                <Button
-                  onPress={actions.onOpenRemoteDesktop}
-                  modifiers={[
-                    buttonStyle('bordered'),
-                    buttonBorderShape('capsule'),
-                    controlSize('large'),
-                    tint(colors.textPrimary),
-                    frame({ maxWidth: Infinity }),
-                  ]}
-                  testID="deviceInformation.remoteDesktopRow"
-                >
-                  <Text
-                    modifiers={[
-                      font({ textStyle: 'subheadline', weight: 'semibold' }),
-                      frame({ maxWidth: Infinity }),
-                      lineLimit(1),
-                    ]}
-                  >
-                    {t('remoteDesktop.title')}
-                  </Text>
-                </Button>
+                {power ? (
+                  <HStack spacing={spacing.xs} alignment="center">
+                    <Image
+                      systemName={power.onBattery ? 'battery.50percent' : 'powerplug'}
+                      size={iconSize.xs}
+                      color={colors.textTertiary}
+                    />
+                    <Text modifiers={[font({ textStyle: 'footnote' }), tertiary, lineLimit(1)]}>
+                      {power.label}
+                    </Text>
+                  </HStack>
+                ) : null}
               </HStack>
-            ) : null}
-          </VStack>
+            </VStack>
+            <Spacer />
+          </HStack>
         </Section>
 
         {/* 2. 远程更新:只在可更新 / 更新中时出现;单独的反馈也放在这一组。 */}
@@ -303,8 +256,40 @@ export function DeviceInformationNativeList({
           ))}
         </Section>
 
-        {/* 5. 管理操作:重命名为普通行,删除为系统 destructive 行。 */}
+        {/* 5. 管理操作:导入、我分享的供应商与重命名为普通行,删除为系统 destructive 行。 */}
         <Section title={t('devices.management.manageSection')}>
+          {onOpenRemoteTerminal ? (
+            <Button
+              label={t('remoteTerminal.title')}
+              onPress={onOpenRemoteTerminal}
+              modifiers={[disabled(busy), tint(colors.textPrimary)]}
+              testID="deviceInformation.remoteTerminal"
+            />
+          ) : null}
+          {onImportSessions ? (
+            <Button
+              label={t('devices.sessionImport.entry')}
+              onPress={onImportSessions}
+              modifiers={[disabled(busy), tint(colors.textPrimary)]}
+              testID="deviceInformation.sessionImport"
+            />
+          ) : null}
+          {onOpenProviderShares ? (
+            <Button
+              label={t('providerShare.manage.list.title')}
+              onPress={onOpenProviderShares}
+              modifiers={[disabled(busy), tint(colors.textPrimary)]}
+              testID="deviceInformation.providerShares"
+            />
+          ) : null}
+          {onEditIcon ? (
+            <Button
+              label={t('devices.management.iconEditor.edit')}
+              onPress={onEditIcon}
+              modifiers={[disabled(busy), tint(colors.textPrimary)]}
+              testID="deviceInformation.editIcon"
+            />
+          ) : null}
           <Button
             label={t('devices.list.menu.renameDevice')}
             onPress={onRename}

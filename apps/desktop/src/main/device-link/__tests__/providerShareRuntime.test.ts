@@ -105,9 +105,11 @@ import {
   revokeDelegatedProviderShareGuest,
 } from '../providerShareDelegatedAccess';
 
+import { prepareShareAvailability } from '../providerShareAvailability';
 import {
   applyLocalMemberChange,
   clearProviderShareRequestQuiet,
+  ensureProviderSharePeerKnown,
   forgetWatchedProviderShareRequest,
   getProviderShareHostCompleteSnapshot,
   getProviderShareHostLoadedSnapshot,
@@ -704,7 +706,15 @@ describe('delegated executor access', () => {
     const check = async () => ({ active: true, ownerDeviceId: 'owner-pc', expiresAt: Date.now() + 30 * 60_000,
       generation });
     await expect(applyProviderShareDelegation('owner-pc', { ...base, generation: '22222222-2222-4222-8222-222222222222',
-      sessionId: 'task_invalid', model: 'model-one' }, check)).rejects.toThrow('REMOTE_AGENT_INVALID');
+      sessionId: 'task_invalid', model: 'model-one' }, check)).rejects.toThrow('[REMOTE_AGENT_INVALID] delegation generation mismatch');
+    await expect(applyProviderShareDelegation('owner-pc', { ...base, sessionId: 'task_inactive', model: 'model-one' },
+      async () => ({ active: false }))).rejects.toThrow('[REMOTE_AGENT_INVALID] delegation is not active');
+    await expect(applyProviderShareDelegation('owner-pc', { ...base, sessionId: 'task_wrong_owner', model: 'model-one' },
+      async () => ({ active: true, ownerDeviceId: 'other-owner', expiresAt: Date.now() + 30 * 60_000, generation })))
+      .rejects.toThrow('[REMOTE_AGENT_INVALID] delegation owner device mismatch');
+    await expect(applyProviderShareDelegation('owner-pc', { ...base, sessionId: 'task_expired', model: 'model-one' },
+      async () => ({ active: true, ownerDeviceId: 'owner-pc', expiresAt: Date.now() - 1, generation })))
+      .rejects.toThrow('[REMOTE_AGENT_INVALID] delegation has expired');
     await applyProviderShareDelegation('owner-pc', { ...base, sessionId: 'task_one', model: 'model-one' }, check);
     await applyProviderShareDelegation('owner-pc', { ...base, sessionId: 'task_two', model: 'model-two' }, check);
     expect(providerShareGuestAccess(peer)).toMatchObject({ providerId: 'anthropic', memberId: 'm1' });
@@ -918,24 +928,24 @@ describe('provider share host snapshot', () => {
     expect(ev.revoked).toHaveBeenCalledWith({ shareId: 'share-1', memberId: 'm1' }, true);
   });
 
-  it('admits only active members while remote control and remote use stay on', async () => {
+  it.each(['laptop', 'host-device'])('admits only active members while remote control and remote use stay on (%s)', async (deviceId) => {
     state.owned = [share([member('m1'), member('m2', 'paused')])];
     const ev = events();
     startProviderShareHost(ev);
     await refreshProviderShareHost('test');
-    expect(providerShareGuestAccess(guest('m1'))).toEqual({ shareId: 'share-1', memberId: 'm1', providerId: 'anthropic' });
-    expect(providerShareGuestAccess(guest('m2'))).toBeNull();
-    expect(providerShareGuestAccess(guest('m1', 'host-device'))).toBeNull();
+    const activeGuest = guest('m1', deviceId);
+    expect(providerShareGuestAccess(activeGuest)).toEqual({ shareId: 'share-1', memberId: 'm1', providerId: 'anthropic' });
+    expect(providerShareGuestAccess(guest('m2', deviceId))).toBeNull();
     expect(providerShareGuestAccess(providerShareHostPeer('share-1', 'laptop'))).toBeNull();
     expect(providerShareGuestAccess('laptop')).toBeNull();
     state.allowed.clear();
-    expect(providerShareGuestAccess(guest('m1'))).toBeNull();
+    expect(providerShareGuestAccess(activeGuest)).toBeNull();
     state.allowed.add('anthropic');
     state.remoteControl = false;
-    expect(providerShareGuestAccess(guest('m1'))).toBeNull();
+    expect(providerShareGuestAccess(activeGuest)).toBeNull();
     state.remoteControl = true;
     state.scope = 'cloud:other:2';
-    expect(providerShareGuestAccess(guest('m1'))).toBeNull();
+    expect(providerShareGuestAccess(activeGuest)).toBeNull();
   });
 
   // #10848, unit: actual authorization collapses cleanup and revocation to null.
@@ -966,7 +976,7 @@ describe('provider share host snapshot', () => {
     expect(providerShareGuestDenial(guest('m1'))).toBeNull();
     expect(providerShareGuestDenial(guest('m2'))).toBe('member-not-active');
     expect(providerShareGuestDenial(providerShareGuestPeer('share-9', 'm1', 'laptop'))).toBe('share-unknown');
-    expect(providerShareGuestDenial(guest('m1', 'host-device'))).toBe('self-device');
+    expect(providerShareGuestDenial(guest('m2', 'host-device'))).toBe('member-not-active');
     state.allowed.clear();
     expect(providerShareGuestDenial(guest('m1'))).toBe('provider-not-remote');
     state.allowed.add('anthropic');
@@ -1014,6 +1024,7 @@ describe('provider share host snapshot', () => {
     applyLocalMemberChange('m1', 'paused');
     expect(ev.revoked).toHaveBeenLastCalledWith({ shareId: 'share-1', memberId: 'm1' }, false);
     expect(providerShareGuestAccess(guest('m1'))).toBeNull();
+    expect(providerShareGuestDenial(guest('m1', 'host-device'))).toBe('member-not-active');
     applyLocalMemberChange('m2', 'removed');
     expect(ev.revoked).toHaveBeenLastCalledWith({ shareId: 'share-1', memberId: 'm2' }, true);
     state.owned = [share([member('m1', 'paused')])];
@@ -2107,4 +2118,31 @@ it.each(['remote-control', 'owner', 'provider'] as const)('reuses common access 
   else state.allowed.clear();
   withProviderShareGuestAccessSnapshot(() => expect(ownedProviderShareGuestAccess(guest('m1'))).toBeNull());
   expect(state.settingsReads).toHaveBeenCalledTimes(change === 'owner' ? 1 : 2);
+});
+
+// Unit (server-channel-review / sh-prod /prepare 404 storm): ensureProviderSharePeerKnown
+// used to call prepareShareAvailability even on the share owner device (for paused/unknown
+// guests) and when remote control was disabled, and without opportunistic backoff flags.
+it('skips standby prepare on the share owner device or when remote control is off, and flags executor probes opportunistic', async () => {
+  state.owned = [share([member('m1', 'paused')])];
+  startProviderShareHost(events());
+  await refreshProviderShareHost('test');
+  vi.mocked(prepareShareAvailability).mockClear();
+
+  // Owner device receiving link-open for a paused member of its own share must never hit /prepare.
+  await ensureProviderSharePeerKnown(guest('m1'));
+  expect(prepareShareAvailability).not.toHaveBeenCalled();
+
+  // Executor device with remoteControlEnabled=false must also skip /prepare.
+  state.remoteControl = false;
+  await ensureProviderSharePeerKnown(providerShareGuestPeer('other-share', 'm2', 'laptop'));
+  expect(prepareShareAvailability).not.toHaveBeenCalled();
+
+  // Executor device with remoteControlEnabled=true probes with opportunistic link-open options.
+  state.remoteControl = true;
+  await ensureProviderSharePeerKnown(providerShareGuestPeer('other-share', 'm2', 'laptop'));
+  expect(prepareShareAvailability).toHaveBeenCalledExactlyOnceWith(
+    providerShareGuestPeer('other-share', 'm2', 'laptop'),
+    { opportunistic: true, forLinkOpen: true },
+  );
 });

@@ -4,8 +4,9 @@
  * (Windows、托管云实例)读到 supported=false 时整块不显示。
  *
  *  - 开关只存用户的选择,「恢复默认」删除它(云主机默认开,其它电脑默认关);
- *  - 打开后列出可以 SSH 的设备与手动添加的公钥。设备行「移除」= 撤销那台设备的远程访问(确认框写明远程控制
- *    一起收回);手动公钥直接移除;「添加公钥」粘贴一行 ed25519 公钥;「断开全部 SSH 会话」确认后报告结果;
+ *  - 打开后「可以 SSH 的设备」列表默认收起,点击标题展开查看与管理设备及手动添加的公钥(新增公钥后自动展开)。
+ *    设备行「移除」= 撤销那台设备的远程访问(确认框写明远程控制一起收回);手动公钥直接移除;「添加公钥」粘贴一行
+ *    ed25519 公钥;「断开全部 SSH 会话」确认后报告结果;
  *  - 对方连不上时给出指引:macOS 去「系统设置 → 通用 → 共享 → 远程登录」(从不替用户打开),Linux 给出
  *    可复制的安装命令(从不执行 sudo)。
  *
@@ -14,19 +15,21 @@
  * 状态由主进程持有(ssh-access/sshAccessTargetCore.ts),这里只读和发操作;变化通知合并成一次重读,
  * 在途读取期间最多记一笔待读(engineering-conventions §8.6)。
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Copy, X } from 'lucide-react';
+import { ChevronRight, Copy, X } from 'lucide-react';
 import { Trans, useTranslation } from 'react-i18next';
 import appI18n from 'i18next';
 
 import { Button } from '@/components/ui/button';
+import { Collapse } from '@/components/ui/collapse';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { FormField } from '@/components/ui/form-field';
 import { Input, Textarea } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Tip } from '@/components/ui/tooltip';
 import { toast } from '@/lib/toast';
+import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
 import {
   SSH_ACCESS_MAX_MANUAL_KEYS,
@@ -285,6 +288,8 @@ export function SshAccessSetting({ selfName, selfDeviceId, deviceNames }: {
   const [removeTarget, setRemoveTarget] = useState<SshAccessDeviceRow | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [endOpen, setEndOpen] = useState(false);
+  const [listOpen, setListOpen] = useState(false);
+  const listId = useId();
   const busyRef = useRef(false);
   const mounted = useRef(true);
 
@@ -351,7 +356,10 @@ export function SshAccessSetting({ selfName, selfDeviceId, deviceNames }: {
     setBusy(true);
     try {
       const result = await api.addKey(publicKey, note.trim() || undefined);
-      if (mounted.current) setState(result.state);
+      if (mounted.current) {
+        setState(result.state);
+        setListOpen(true);
+      }
       toast.success(t('settings.remoteControl.sshAccess.addedKey'));
       return null;
     } catch (error) {
@@ -479,38 +487,60 @@ export function SshAccessSetting({ selfName, selfDeviceId, deviceNames }: {
             </div>
           )}
           <div className="flex flex-col border-t border-[var(--border-default)] pt-2">
-            <span className="text-11 text-[var(--text-tertiary)]">
-              {t('settings.remoteControl.sshAccess.listHeading', { count: rows })}
-            </span>
-            {rows === 0 ? (
-              <p className="py-1.5 text-12 text-[var(--text-tertiary)]">{t('settings.remoteControl.sshAccess.listEmpty')}</p>
-            ) : (
-              <ul className="flex flex-col">
-                {state.devices.map((row) => (
-                  <KeyRow
-                    key={`device:${row.deviceId}`}
-                    name={deviceName(row)}
-                    meta={t('settings.remoteControl.sshAccess.deviceMeta', { time: formatWhen(row.enrolledAt, t) })}
-                    inactive={!row.active}
-                    busy={busy}
-                    onRemove={() => setRemoveTarget(row)}
-                  />
-                ))}
-                {state.manualKeys.map((row) => (
-                  <KeyRow
-                    key={`key:${row.fingerprint}`}
-                    name={row.label || t('settings.remoteControl.sshAccess.unnamedKey')}
-                    meta={t('settings.remoteControl.sshAccess.manualMeta', { fingerprint: shortFingerprint(row.fingerprint) })}
-                    inactive={!row.active}
-                    busy={busy}
-                    onRemove={() => void run(() => api.removeKey(row.fingerprint), (next) => {
-                      toast.success(t('settings.remoteControl.sshAccess.removedKey'));
-                      return next;
-                    }, t('settings.remoteControl.sshAccess.removeKeyFailed'))}
-                  />
-                ))}
-              </ul>
-            )}
+            <Button
+              type="button"
+              variant="secondary"
+              tone="quiet"
+              size="xs"
+              data-settings-search-action="Expand or collapse the list of devices and public keys allowed to SSH into this computer"
+              aria-expanded={listOpen}
+              aria-controls={listId}
+              onClick={() => setListOpen((open) => !open)}
+              className="-ml-1 self-start gap-1 px-1 text-left text-11 font-normal"
+            >
+              <ChevronRight
+                size={12}
+                aria-hidden
+                className={cn(
+                  'shrink-0 transition-transform motion-reduce:transition-none',
+                  listOpen && 'rotate-90',
+                )}
+              />
+              <span>{t('settings.remoteControl.sshAccess.listHeading', { count: rows })}</span>
+            </Button>
+            <div id={listId} inert={!listOpen}>
+              <Collapse open={listOpen}>
+                {rows === 0 ? (
+                  <p className="py-1.5 text-12 text-[var(--text-tertiary)]">{t('settings.remoteControl.sshAccess.listEmpty')}</p>
+                ) : (
+                  <ul className="flex flex-col">
+                    {state.devices.map((row) => (
+                      <KeyRow
+                        key={`device:${row.deviceId}`}
+                        name={deviceName(row)}
+                        meta={t('settings.remoteControl.sshAccess.deviceMeta', { time: formatWhen(row.enrolledAt, t) })}
+                        inactive={!row.active}
+                        busy={busy}
+                        onRemove={() => setRemoveTarget(row)}
+                      />
+                    ))}
+                    {state.manualKeys.map((row) => (
+                      <KeyRow
+                        key={`key:${row.fingerprint}`}
+                        name={row.label || t('settings.remoteControl.sshAccess.unnamedKey')}
+                        meta={t('settings.remoteControl.sshAccess.manualMeta', { fingerprint: shortFingerprint(row.fingerprint) })}
+                        inactive={!row.active}
+                        busy={busy}
+                        onRemove={() => void run(() => api.removeKey(row.fingerprint), (next) => {
+                          toast.success(t('settings.remoteControl.sshAccess.removedKey'));
+                          return next;
+                        }, t('settings.remoteControl.sshAccess.removeKeyFailed'))}
+                      />
+                    ))}
+                  </ul>
+                )}
+              </Collapse>
+            </div>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button

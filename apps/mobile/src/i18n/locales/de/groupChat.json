@@ -61,7 +61,9 @@
     "all": "Alle",
     "allHint": "Nur Personen",
     "label": "Freund erwähnen",
-    "avatarHint": "Erwähnt diesen Freund am Ende des Entwurfs.",
+    "memberAction": "@ {{name}}",
+    "copyName": "Namen kopieren",
+    "avatarHint": "Öffnet das Mitgliedermenü. Gedrückt halten, um das Mitglied zu erwähnen.",
     "allBots": "Alle Freunde",
     "groupBuddyTag": "Gruppenfreund",
     "allBotsHint": "Nur Freunde"
@@ -89,6 +91,8 @@
   "timeline": {
     "newMessages_one": "{{count}} neue Nachricht",
     "newMessages_other": "{{count}} neue Nachrichten",
+    "today": "Heute",
+    "yesterday": "Gestern",
     "emptyTitle": "Noch keine Nachrichten in dieser Gruppe",
     "emptyDescription": "Sag etwas zum Einstieg, dann beteiligen sich deine Freunde. Erwähne einen Freund mit @, damit nur dieser antwortet.",
     "roundEnded": "Freunde sind fertig",
@@ -574,6 +578,7 @@
   "groupSettings": {
     "assistantComputer": "Ausführender Computer",
     "chooseComputer": "Computer auswählen",
+    "thisComputer": "Dieser Computer",
     "tabSettings": "Einstellungen",
     "youAreOwner": "Du bist Gruppeninhaber",
     "youAreAdmin": "Du bist Admin",

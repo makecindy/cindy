@@ -52,7 +52,8 @@ export function collaborationRenderer() {
     useRecyclingState: React.useState, useFoldableExpandedState,
     buildMessageHierarchyLayout, formatLocalizedDuration, iconSize, iconStroke,
     Bot: () => null, ChevronDown: () => null, ChevronRight: () => null,
-    FoldableHeaderButton: Header, logUnhandledRenderItem,
+    FoldableHeaderButton: Header, FoldBodyReveal: View, playHaptic: () => {}, logUnhandledRenderItem,
+    CompanionEntering: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
     // 这些协作卡片都不是本机刚发出的消息。
     localSendStartedAt: () => null,
     MessageBubble: ({ item }: { item: { message: { body: string } } }) => React.createElement('span', null, item.message.body),

@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createRef, isValidElement } from 'react';
 import type { PluginMarketItem, PluginMarketPage, PluginMarketQuery } from '../../../../shared/pluginMarket';
@@ -66,8 +66,9 @@ function fixture(loadPage: (query: PluginMarketQuery) => Promise<PluginMarketPag
   return { cache, view };
 }
 
-function openSourceMenu() {
-  fireEvent.keyDown(screen.getByRole('combobox', { name: /^settings\.ghosts\.page\.filtersAria/ }), { key: 'ArrowDown' });
+// Every source is a flat choice; its accessible name is the label followed by the count.
+function sourceChoice(name: RegExp) {
+  return within(screen.getByRole('radiogroup', { name: 'settings.ghosts.page.filtersAria' })).getByRole('radio', { name });
 }
 
 // Unit / reported bottom-gap regression: all-source browsing requested only
@@ -136,8 +137,7 @@ it('offers sort only after an echo and starts each sort or search at its first p
   const { view } = fixture(load);
   const mounted = render(view());
   const sortTrigger = await screen.findByRole('combobox', { name: sortLabel });
-  const sourceTrigger = screen.getByRole('combobox', { name: /^settings\.ghosts\.page\.filtersAria/ });
-  expect(sourceTrigger.textContent).toMatch(/^settings\.ghosts\.page\.filterAll\d*$/);
+  expect(sourceChoice(/^settings\.ghosts\.page\.filterAll\d*$/).getAttribute('aria-checked')).toBe('true');
   expect(sortTrigger.textContent).toBe(serverSorts[0].label);
   expect(load).toHaveBeenCalledWith(expect.objectContaining({ sort: 'default', cursor: null }));
   fireEvent.keyDown(sortTrigger, { key: 'ArrowDown' });
@@ -500,11 +500,10 @@ it('shows both server totals before visiting a second public page', async () => 
   const { view } = fixture(load);
   const mounted = render(view('', true, 'official'));
   await screen.findByText('Tool 0');
-  openSourceMenu();
-  await waitFor(() => expect(screen.getByRole('option', { name: /publisherKind.community/ }).textContent).toMatch(/39$/));
-  expect(screen.getByRole('option', { name: /publisherKind.official/ }).textContent).toMatch(/210$/);
+  await waitFor(() => expect(sourceChoice(/publisherKind.community/).textContent).toMatch(/39$/));
+  expect(sourceChoice(/publisherKind.official/).textContent).toMatch(/210$/);
   mounted.rerender(view('', true, 'community'));
-  expect(screen.getByRole('option', { name: /publisherKind.community/ }).textContent).toMatch(/39$/);
+  expect(sourceChoice(/publisherKind.community/).textContent).toMatch(/39$/);
   expect(load.mock.calls.some(([input]) => input.cursor)).toBe(false);
   expect(load.mock.calls.filter(([input]) => input.counts)).toHaveLength(1);
 });
@@ -522,12 +521,10 @@ it('counts both publishers on first entry without a scroll and shares the rows b
   const { view } = fixture(load);
   const mounted = render(view('', true, 'official'));
   await screen.findByText(official.name);
-  openSourceMenu();
-  await waitFor(() => expect(screen.getByRole('option', { name: /publisherKind.community/ }).textContent).toMatch(/1$/));
+  await waitFor(() => expect(sourceChoice(/publisherKind.community/).textContent).toMatch(/1$/));
   expect(screen.queryByText(unknown.name)).toBeNull();
-  expect(screen.getByRole('option', { name: /publisherKind.community/ }).textContent).toMatch(/1$/);
-  expect(screen.getByRole('option', { name: /publisherKind.official/ }).textContent).toMatch(/1$/);
-  fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' });
+  expect(sourceChoice(/publisherKind.community/).textContent).toMatch(/1$/);
+  expect(sourceChoice(/publisherKind.official/).textContent).toMatch(/1$/);
   const reads = load.mock.calls.length;
   mounted.rerender(view('', true, 'community'));
   expect(screen.getByText(community.name)).toBeTruthy();
@@ -553,10 +550,8 @@ it('shows the first public batch and both exact counts before the first publishe
   const { cache, view } = fixture(load);
   const mounted = render(view('', true, 'official'));
   await screen.findByText(rows[0]!.name);
-  openSourceMenu();
-  expect(screen.getByRole('option', { name: /publisherKind.official/ }).textContent).toMatch(/15$/);
-  expect(screen.getByRole('option', { name: /publisherKind.community/ }).textContent).toMatch(/8$/);
-  fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' });
+  expect(sourceChoice(/publisherKind.official/).textContent).toMatch(/15$/);
+  expect(sourceChoice(/publisherKind.community/).textContent).toMatch(/8$/);
   const grid = cache.current.grid;
   mounted.rerender(view('', true, 'community'));
   expect(screen.getByText(rows[15]!.name)).toBeTruthy();

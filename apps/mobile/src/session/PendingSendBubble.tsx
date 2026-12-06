@@ -17,6 +17,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { useTranslation } from 'react-i18next';
 import { describeOutboxEnqueueRefusal } from '@/device-link/remoteStatus';
 import { ActivityIndicator, Animated, Easing, Pressable, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native';
+import { userImageTileHeight } from '@cindy/maker-shared/user-image-strip';
+import { AttachmentImageRow } from '@/session/AttachmentImageRow';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { CompanionFadeIn } from '@/session/CompanionEntering';
 import { LOCAL_SEND_STATUS_DELAY_MS, localSendStartedAt } from '@/session/localSendMotion';
@@ -82,6 +84,7 @@ import {
   type ThemeColors,
 } from '@/theme';
 import { radius, spacing, typeScale } from '@/theme/tokens';
+import { createReadingStyles } from '@/theme/useReadingStyles';
 import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
 
 /** 与已发送消息上的来源标签同一组图标(自动化 Timer / 任务 Send / Orca Bot / 插件 Ghost)。 */
@@ -178,14 +181,16 @@ function useThumbCellUri(
 function ThumbCell({
   thumb,
   slot,
+  tileHeight,
   resolveRemoteMedia,
   renderImage,
   onOpenImage,
   onRetry,
 }: {
-  renderImage: (uri: string | null, sourceUri: string | null, onError: () => void) => ReactNode;
+  renderImage: (uri: string | null, sourceUri: string | null, onError: () => void, tileHeight: number) => ReactNode;
   thumb: MobileOutboxThumb;
   slot: number;
+  tileHeight: number;
   onRetry?: () => void;
   resolveRemoteMedia?: ResolveRemoteMediaFn;
   onOpenImage?: (payload: MessagePayload) => void;
@@ -212,7 +217,7 @@ function ThumbCell({
     >
       {renderImage(uri, thumb.uri, () => {
         if (uri) setFailedUris((failed) => failed.includes(uri) ? failed : [...failed, uri]);
-      })}
+      }, tileHeight)}
       {thumb.uploading ? (
         <View pointerEvents="none" style={styles.thumbUploadingOverlay}>
           <ActivityIndicator color={colors.ctaText} size="small" />
@@ -242,27 +247,25 @@ function AttachmentThumbStrip({
   thumbs,
   resolveRemoteMedia,
   renderImage,
-  gap,
   onOpenImage,
   onRetry,
 }: {
-  renderImage: (uri: string | null, sourceUri: string | null, onError: () => void) => ReactNode;
-  gap: number;
+  renderImage: (uri: string | null, sourceUri: string | null, onError: () => void, tileHeight: number) => ReactNode;
   onRetry?: () => void;
   thumbs: readonly MobileOutboxThumb[];
   resolveRemoteMedia?: ResolveRemoteMediaFn;
   onOpenImage?: (payload: MessagePayload) => void;
 }) {
-  const styles = useThemedStyles(makeStyles);
   useSentAttachmentThumbsVersion();
   if (thumbs.length === 0) return null;
+  const tileHeight = userImageTileHeight(thumbs.length);
   return (
-    <View style={[styles.thumbStrip, { gap }]} testID="pendingSend.thumbStrip">
+    <AttachmentImageRow align="right" tileHeight={tileHeight} testID="pendingSend.thumbStrip">
       {thumbs.map((thumb, slot) => (
         <ThumbCell renderImage={renderImage} key={thumb.key} resolveRemoteMedia={resolveRemoteMedia}
-          thumb={thumb} slot={slot} onOpenImage={onOpenImage} onRetry={onRetry} />
+          thumb={thumb} slot={slot} tileHeight={tileHeight} onOpenImage={onOpenImage} onRetry={onRetry} />
       ))}
-    </View>
+    </AttachmentImageRow>
   );
 }
 
@@ -316,7 +319,7 @@ export function PendingSendBubble({
 }: {
   /** 当前查看设备:排队消息就是本机发的时不显示设备标签(与已发送消息同一规则)。 */
   viewerDeviceId?: string | null;
-  renderImage: (uri: string | null, sourceUri: string | null, onError: () => void) => ReactNode;
+  renderImage: (uri: string | null, sourceUri: string | null, onError: () => void, tileHeight: number) => ReactNode;
   /**
    * `longMessage` 来自气泡的实测收起判定(measureBody + onTextLayout),由宿主决定
    * 长正文展开后挂哪种原生文本根:普通任务回退 RN Text,伙伴用有界文本分组,避免巨型
@@ -334,7 +337,7 @@ export function PendingSendBubble({
   resolveRemoteMedia?: ResolveRemoteMediaFn;
   onOpenImage?: (payload: MessagePayload) => void;
 }) {
-  const styles = useThemedStyles(makeStyles);
+  const styles = usePendingReadingStyles();
   const { colors } = useTheme();
   const { t } = useTranslation();
   // 待发送的一定是自己的消息;与落定后的正式气泡同色,避免发出瞬间换色。
@@ -342,6 +345,7 @@ export function PendingSendBubble({
   const spinning = pendingSendSpins(item.phase);
   const editing = item.phase === 'editing';
   const failed = item.phase === 'failed';
+  const accepted = item.phase === 'accepted';
   const mutateFailed = (action: 'retry' | 'delete') => {
     if (item.unsentGeneration) {
       actions.onMutateUnsent?.({ clientId: item.clientId, generation: item.unsentGeneration, action });
@@ -499,7 +503,7 @@ export function PendingSendBubble({
         </View>
       ) : null}
       <View style={styles.bubbleRow}>
-        {!queued ? <Pressable
+        {!queued && !accepted ? <Pressable
           accessibilityHint={item.hint ?? undefined}
           accessibilityLabel={item.source
             ? t('message.queue.withSource', { source: item.source.label, message: statusLabel })
@@ -536,7 +540,6 @@ export function PendingSendBubble({
           {hasAttachments ? (
             <View key={`attachments:${item.clientId}`} onLayout={measureBadgeAnchor} style={[styles.attachmentStrip, { gap: layout.attachmentGap }]}>
               <AttachmentThumbStrip
-                gap={layout.attachmentGap}
                 onOpenImage={onOpenImage}
                 onRetry={failed && !item.unsentGeneration ? () => actions.onRetryOutbox(item.clientId) : undefined}
                 renderImage={renderImage}
@@ -913,3 +916,5 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   statusActionTextDisabled: { color: colors.textTertiary, fontWeight: fontWeight.regular },
   pressed: { opacity: 0.72 },
 });
+
+const usePendingReadingStyles = createReadingStyles(makeStyles, ['bubbleText']);

@@ -183,7 +183,9 @@ describe('market Ghost session boundary', () => {
     expect(resolverBody).toContain(
       "return resolved.status === 'unique' ? resolved.ghost : null;",
     );
-    expect(source).toContain('availableByInstanceId.get(entry.ghostId)');
+    const projectionSource = readFileSync(resolve(process.cwd(), 'src/main/cindy-brain/ghostUnreadProjection.ts'), 'utf8');
+    expect(source).toContain('projectVisibleGhostUnread(entries, availableGhosts())');
+    expect(projectionSource).toContain('availableByInstanceId.get(entry.ghostId)');
     expect(source).toContain('hasCardSlot: (ghostId) => {');
     expect(source).toContain('const g = findGhostForPhysicalStoragePart(ghostId);');
     expect(source).toContain(
@@ -395,7 +397,7 @@ describe('market Ghost session boundary', () => {
       'runtime.stop(instanceId)',
     );
     const stopAndWaitIndex = helperBody.indexOf(
-      'await stopGhostNodeRuntimeForUpdate(previousGhost);',
+      "await stopGhostNodeRuntimeForUpdate(previousGhost, mutationOwner, 'plugin-update');",
     );
     const oauthLockIndex = helperBody.indexOf(
       'withCredentialMutation: sourceChanged ? undefined : run => withActiveOwnerGhostOauthMutationLock(',
@@ -478,13 +480,13 @@ describe('market Ghost session boundary', () => {
     expect(oauthLockIndex).toBeGreaterThan(updateIndex);
     expect(body).toContain('runtime.stop(installedGhostStoragePart(installed));');
     expect(body).toContain(
-      'await stopGhostNodeRuntimeForUpdate(installed);',
+      "await stopGhostNodeRuntimeForUpdate(installed, mutationOwner, 'plugin-update');",
     );
     // 竞态守卫：最终忙碌复核、runtime.stop 与 broker 停止之间不能有 await。
     const finalBusyCheck = body.indexOf('expected.beforeRuntimeStopInLock?.();');
     const interruptionCheck = body.indexOf('assertGhostEngineInterruptionConsent(expected.consent, installed);');
     const runtimeStop = body.indexOf('runtime.stop(installedGhostStoragePart(installed));');
-    const nodeStop = body.indexOf('await stopGhostNodeRuntimeForUpdate(installed);');
+    const nodeStop = body.indexOf("await stopGhostNodeRuntimeForUpdate(installed, mutationOwner, 'plugin-update');");
     const appStop = body.indexOf('await stopPluginAppInstance(installedGhostStoragePart(installed));');
     expect(finalBusyCheck).toBeGreaterThan(-1);
     expect(finalBusyCheck).toBeLessThan(interruptionCheck);
@@ -525,7 +527,7 @@ describe('market Ghost session boundary', () => {
     const helperBody = source.slice(helperStart, helperEnd);
 
     const waitIndex = helperBody.indexOf(
-      'await stopGhostNodeRuntimeForUpdate(previousGhost);',
+      "await stopGhostNodeRuntimeForUpdate(previousGhost, mutationOwner, 'plugin-update');",
     );
     const oauthLockIndex = helperBody.indexOf(
       'withCredentialMutation: sourceChanged ? undefined : run => withActiveOwnerGhostOauthMutationLock(',
@@ -555,13 +557,31 @@ describe('market Ghost session boundary', () => {
     // second resident), and restores the old version only after the stuck processes really exit.
     const stopHelperStart = source.indexOf('async function stopGhostNodeRuntimeForUpdate(');
     const stopHelper = source.slice(stopHelperStart, source.indexOf('\n}\n', stopHelperStart));
-    expect(stopHelper.indexOf('await broker.stopAndWait(instanceId);')).toBeGreaterThan(-1);
+    expect(stopHelper.indexOf('await broker.stopAndWait(instanceId, reason);')).toBeGreaterThan(-1);
     expect(stopHelper.indexOf('broker.whenProcessesExited(instanceId,'))
       .toBeGreaterThan(stopHelper.indexOf('} catch (error) {'));
     expect(stopHelper.indexOf('spawnIfResident(current);'))
       .toBeGreaterThan(stopHelper.indexOf('broker.whenProcessesExited(instanceId,'));
     expect(stopHelper).toContain('throw error;');
     expect(helperBody).toContain("throwIpcError('INTERNAL', 'Unable to detach the installed Plugin source');");
+  });
+
+  // #14989 · unit: library reattach also uses this production stop helper. Only actual update
+  // transactions may supply update context; a successful drain alone does not prove an update.
+  it.each([undefined, 'plugin-update'] as const)('forwards only explicit update context (%s)', async (reason) => {
+    const { createGhostProductionCallbacks } = await import('./ghostProductionCallbacksFixture.js');
+    const stopAndWait = vi.fn(async () => {});
+    const owner = { mode: 'local', dataOwnerId: 'fixture', generation: 1 };
+    const { stopGhostNodeRuntimeForUpdate } = createGhostProductionCallbacks<{
+      stopGhostNodeRuntimeForUpdate(ghost: unknown, owner: unknown, reason?: 'plugin-update'): Promise<void>;
+    }>({ functions: ['stopGhostNodeRuntimeForUpdate'] })({
+      getActiveAppSession: () => owner,
+      getGhostNodeRuntimeBroker: () => ({ stopAndWait }),
+    });
+    await stopGhostNodeRuntimeForUpdate({
+      manifest: { id: 'fixture', version: '1.0.0' }, namespace: null, dir: '/plugins/fixture',
+    }, owner, reason);
+    expect(stopAndWait).toHaveBeenCalledWith('fixture', reason);
   });
 
   it('Ghost 媒体在途守卫只依赖当前进程的 AppSession owner 边界', () => {

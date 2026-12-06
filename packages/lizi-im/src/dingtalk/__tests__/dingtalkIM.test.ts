@@ -7,6 +7,7 @@ import type { DWClientDownStream } from "dingtalk-stream";
 
 import type { IMHost, IMMessageEvent } from "../../types.js";
 import { DingTalkIM, type DingTalkStreamClient } from "../index.js";
+import * as cardSplit from "../../feishu/cardSplit.js";
 
 class FakeClient implements DingTalkStreamClient {
   connected = false;
@@ -225,6 +226,176 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
+  // #14742, user-approved Feishu parity: real commitFinal payloads match the
+  // existing shared splitter, without custom link/emphasis continuation.
+  // Unit fixtures also cover residual-image and unsplittable-part safety.
+  it.each(["prose", "inline", "fence"])("uses existing Feishu splitting for %s", async (kind) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const payload = "x".repeat(7200);
+    const content = kind === "fence" ? `\`\`\`js\n${payload}\n\`\`\``
+      : kind === "inline" ? `**${payload}**` : payload;
+    const text = `# Result\n${content}`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const bodies = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(bodies.every((body) => body.msgKey === "sampleMarkdown")).toBe(true);
+      const chunks = bodies.map((body) => JSON.parse(body.msgParam).text as string);
+      expect(chunks).toEqual(cardSplit.splitMarkdownForCards(text, (chunk) => chunk.length <= 3500));
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+      expect(chunks.join("").match(/x/g)).toHaveLength(payload.length);
+    } finally { await im.dispose(); }
+  });
+
+  it.each([
+    "![alt](https://example.com/image.png)",
+    "![[secret](https://target)](https://example.com/image.png)",
+    "![alt][ref]\n[ref]: https://example.com/image.png",
+    "[docs](https://outer/\\ ![alt](https://tracker.example/x))",
+    "![[secret][ref]](https://image.example/x)\n\n[ref]: https://target",
+    "![alt](https://example.com/`secret) later`",
+    '<img src="https://example.com/image.png">',
+    "```\n![example](https://example.com/image.png)\n```",
+  ])("keeps residual image syntax on the literal text path: %s", async (content) => {
+    for (const fails of [false, true]) {
+      const { host } = makeHost();
+      if (fails) host.media = {
+        cacheImage: vi.fn(async () => { throw new Error("unexpected cache write"); }),
+        getCachedImage: vi.fn(async () => null),
+        resolveMediaUrl: vi.fn(() => null),
+        fetchRemoteImage: vi.fn(async () => { throw new Error("unavailable"); }),
+      };
+      const fetcher = outboundImageFetcher();
+      const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+      const text = `# Result\n${content}`;
+      try {
+        await im.init();
+        await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+        const sent = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"));
+        expect(sent).toHaveLength(1);
+        expect(JSON.parse(String(sent[0][1]?.body))).toMatchObject({
+          msgKey: "sampleText", msgParam: JSON.stringify({ content: text }),
+        });
+        expect(fetcher.mock.calls.some(([url]) => String(url).includes("/media/upload"))).toBe(false);
+      } finally { await im.dispose(); }
+    }
+  });
+
+  it("falls back before sending when shared splitting exceeds the request budget", async () => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    // A small row reproduces the amplification without materializing the
+    // review's 50,000-character stress case. Observe the real fits callback.
+    const text = `# Result\n\n|${"h".repeat(3488)}|\n|---|\n|${"x".repeat(240)}|`;
+    const maxChunks = Math.max(2, Math.ceil(text.length / 3500) * 2);
+    const original = cardSplit.splitMarkdownForCards;
+    let largestIndex = 0;
+    let split: { mockRestore(): void } | undefined;
+    try {
+      expect(cardSplit.splitMarkdownForCards(text, (chunk) => chunk.length <= 3500).length)
+        .toBeGreaterThan(maxChunks);
+      split = vi.spyOn(cardSplit, "splitMarkdownForCards").mockImplementation((source, fits) =>
+        original(source, (chunk, index) => {
+          largestIndex = Math.max(largestIndex, index);
+          return fits(chunk, index);
+        }));
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const bodies = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(bodies.every((body) => body.msgKey === "sampleText")).toBe(true);
+      const chunks = bodies.map((body) => JSON.parse(body.msgParam).content as string);
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+      expect(chunks.join("").replace(/\n/g, "")).toBe(text.replace(/\n/g, ""));
+      expect(largestIndex).toBeLessThanOrEqual(maxChunks);
+    } finally { await im.dispose(); split?.mockRestore(); }
+  });
+
+  it.each([
+    { text: "ordinary final", terminal: "done" },
+    { text: "# Failed", terminal: "error" },
+    { text: "# Stopped", terminal: "aborted" },
+  ] as const)("keeps $terminal final on the text path when appropriate", async (output) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", ...output });
+      const body = fetcher.mock.calls.find(([url]) => String(url).endsWith("/oToMessages/batchSend"));
+      expect(JSON.parse(String(body?.[1]?.body))).toMatchObject({
+        msgKey: "sampleText", msgParam: JSON.stringify({ content: output.text }),
+      });
+    } finally { await im.dispose(); }
+  });
+
+  it.each(["webhook", "direct", "group"] as const)(
+    "sends formatted final replies through the %s route",
+    async (route) => {
+      const { host, secrets } = makeHost();
+      secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+      const client = new FakeClient();
+      const webhook = "https://oapi.dingtalk.com/robot/sendBySession";
+      const direct = "https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend";
+      const group = "https://api.dingtalk.com/v1.0/robot/groupMessages/send";
+      const fetcher = validCredentialFetcher();
+      const im = new DingTalkIM(host, { clientFactory: () => client, fetcher });
+      const received = new Promise<IMMessageEvent>((resolve) => im.onMessage(resolve));
+
+      try {
+        await im.init();
+        client.emit(directMessage({
+          ...(route === "group" ? {
+            conversationType: "2",
+            conversationId: "group/a",
+            isInAtList: true,
+          } : {}),
+          ...(route === "direct" ? {} : {
+            sessionWebhook: webhook,
+            sessionWebhookExpiredTime: 4_102_444_800_000,
+          }),
+        }));
+        const { senderId: userId } = await received;
+        fetcher.mockClear().mockImplementation(async (input) => {
+          if (input === webhook && route === "group") {
+            return Response.json({ errcode: 1 });
+          }
+          return Response.json({});
+        });
+
+        const text = "## Summary\n\n- **First**\n- Second";
+        await im.commitFinal({ userId, text, terminal: "done" });
+        const markdown = { title: "Cindy", text };
+        const sent = fetcher.mock.calls.map(([url, init]) => [
+          url, JSON.parse(String(init?.body)),
+        ]);
+        const webhookRequest = [webhook, { msgtype: "markdown", markdown }];
+        const proactive = {
+          robotCode: "app-key",
+          msgKey: "sampleMarkdown",
+          msgParam: JSON.stringify(markdown),
+        };
+        const expected = {
+          webhook: [webhookRequest],
+          direct: [[direct, { ...proactive, userIds: ["owner-1"] }]],
+          group: [webhookRequest, [group, { ...proactive, openConversationId: "group/a" }]],
+        };
+        expect(sent).toEqual(expected[route]);
+        if (route !== "webhook") {
+          expect(new Headers(fetcher.mock.calls.at(-1)?.[1]?.headers).get(
+            "x-acs-dingtalk-access-token",
+          )).toBe("test-token");
+        }
+      } finally {
+        await im.dispose();
+      }
+    },
+  );
+
   it.each(['', ' \n '])('does not send an empty final %j', async (text) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
@@ -238,9 +409,10 @@ describe("DingTalkIM", () => {
   it("clears the text waiter after a Desktop decision so the next message is ordinary input", async () => {
     const { host } = makeHost();
     const client = new FakeClient();
+    const fetcher = validCredentialFetcher();
     const im = new DingTalkIM(host, {
       clientFactory: () => client,
-      fetcher: validCredentialFetcher(),
+      fetcher,
     });
     const received: IMMessageEvent[] = [];
     im.onMessage((event) => received.push(event));
@@ -252,9 +424,14 @@ describe("DingTalkIM", () => {
       result: new Promise<string>((resolve) => { decide = resolve; }),
       decide: vi.fn(() => true),
     };
-    const reply = im.requestTextReply("owner-1", "confirm", (text) => text, 1000, shared);
+    const prompt = "**Confirm**";
+    const reply = im.requestTextReply("owner-1", prompt, (text) => text, 1000, shared);
     decide("accepted on Desktop");
     await expect(reply).resolves.toBe("accepted on Desktop");
+    expect(JSON.parse(String(fetcher.mock.calls.at(-1)?.[1]?.body))).toMatchObject({
+      msgKey: "sampleText",
+      msgParam: JSON.stringify({ content: prompt }),
+    });
     client.emit(directMessage({ msgId: "next", text: { content: "拒绝" } }), "next-callback");
     await vi.waitFor(() => expect(received).toHaveLength(2));
     expect(received[1].text).toBe("拒绝");
@@ -872,7 +1049,7 @@ describe("DingTalkIM", () => {
     expect(im.getStatus()).toMatchObject({ kind: "connected", appId: "app-key-2" });
     client.emit({ ...directMessage(), robotCode: "app-key-2" });
     await vi.waitFor(() => expect(received).toHaveLength(1));
-    // TOFU 主人也落在前缀键下, 设置页那份键名不受影响。
+    // TOFU 用户也落在前缀键下, 设置页那份键名不受影响。
     expect(secrets.get("bot-im-abc-dingtalk-bot-owner-user-id")).toBe("owner-1");
     expect(secrets.has("dingtalk-bot-owner-user-id")).toBe(false);
     expect(im.getOwnerUserId()).toBe("owner-1");

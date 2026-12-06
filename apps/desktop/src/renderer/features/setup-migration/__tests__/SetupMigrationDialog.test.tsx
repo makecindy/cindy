@@ -13,14 +13,28 @@ import { createInstance } from 'i18next';
 
 import enCommon from '@/i18n/locales/en/common.json';
 
-import type { SetupMigrationApplyResponse, SetupMigrationPlan } from '../../../../shared/setupMigration';
+import type {
+  SetupMigrationApplyRequest,
+  SetupMigrationApplyResponse,
+  SetupMigrationFirstRunGuide,
+  SetupMigrationPlan,
+  SetupMigrationReloadResume,
+  SetupMigrationProgress,
+} from '../../../../shared/setupMigration';
 import { buildReviewGroups, SetupMigrationDialog } from '../SetupMigrationDialog';
 import { SetupMigrationHost } from '../SetupMigrationHost';
 import { SetupMigrationSection } from '@/components/settings/SetupMigrationSection';
-import { closeSetupMigration, openSetupMigration } from '../setupMigrationStore';
-import { closeFirstRunGuide, getFirstRunGuideState } from '@/features/first-run-guide/firstRunGuideStore';
+import {
+  clearSetupMigrationOfferBanner,
+  closeSetupMigration,
+  openSetupMigration,
+  showSetupMigrationOfferBanner,
+  startSetupMigrationWalkthrough,
+  stopSetupMigrationWalkthrough,
+} from '../setupMigrationStore';
+import { closeFirstRunGuide, getFirstRunGuideState, openFirstRunGuide } from '@/features/first-run-guide/firstRunGuideStore';
 
-const signedIn = { mode: 'cloud', dataOwnerId: 'owner', isAuthenticated: true, isInitializing: false };
+const signedIn = { mode: 'cloud', dataOwnerId: 'owner', dataOwnerGeneration: 3, isAuthenticated: true, isInitializing: false };
 const signedOut = { mode: 'signed-out', dataOwnerId: null, isAuthenticated: false, isInitializing: false };
 const auth = vi.hoisted(() => ({ current: null as unknown }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth.current ?? signedIn }));
@@ -40,6 +54,8 @@ vi.mock('@/lib/scrollbarAutoHide', () => ({ flashScrollbar: () => {} }));
 afterEach(() => {
   vi.useRealTimers();
   act(() => closeSetupMigration());
+  act(() => clearSetupMigrationOfferBanner());
+  act(() => stopSetupMigrationWalkthrough());
   closeFirstRunGuide();
   cleanup();
   translation.t = (key) => key;
@@ -97,7 +113,7 @@ function installApi() {
       { deviceId: 'd2', name: 'Office PC', platform: 'win32', online: false, lastSeenAt: null, unavailable: 'offline' },
     ]),
     preview: vi.fn(async () => plan),
-    apply: vi.fn(async (): Promise<SetupMigrationApplyResponse> => ({
+    apply: vi.fn(async (_request: SetupMigrationApplyRequest): Promise<SetupMigrationApplyResponse> => ({
       results: [
         { key: 'plugin:_root:gmail', outcome: 'done' },
         { key: 'settings:collaboration', outcome: 'done' },
@@ -109,9 +125,14 @@ function installApi() {
       handledKeys: [],
     })),
     state: vi.fn(),
+    reloadResume: vi.fn<(generation: number) => Promise<SetupMigrationReloadResume | null>>(async () => null),
     dismiss: vi.fn(),
-    firstRunGuide: vi.fn(async () => ({ show: true, migration: true, legacyMigrated: false })),
-    onProgress: vi.fn(() => () => {}),
+    firstRunGuide: vi.fn(async (): Promise<SetupMigrationFirstRunGuide> => ({
+      show: true,
+      migration: true,
+      legacyMigrated: false,
+    })),
+    onProgress: vi.fn((_listener: (progress: SetupMigrationProgress) => void) => () => {}),
     host: { ready: vi.fn(), reply: vi.fn(), onRequest: vi.fn(() => () => {}) },
   };
   const deviceLink = { listDevices: vi.fn(async () => ({ devices: [{ deviceId: 'self', name: 'This Mac', isSelf: true }] })), setEnabled: vi.fn(async () => ({ remoteControlEnabled: true })), setKeepAwake: vi.fn() };
@@ -131,8 +152,8 @@ function installApi() {
 async function openAndChooseSource() {
   act(() => openSetupMigration());
   const radios = await screen.findAllByRole('radio');
-  expect((screen.getByRole('button', { name: 'setupMigration.source.next' }) as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(radios[0]);
+  // When exactly one source is available, it is preselected (still requires explicit Next click).
+  if (!(radios[0] as HTMLInputElement).checked) fireEvent.click(radios[0]);
   fireEvent.click(screen.getByRole('button', { name: 'setupMigration.source.next' }));
 }
 
@@ -145,9 +166,9 @@ describe('SetupMigrationDialog', () => {
     await screen.findByText('Mac mini');
     // An offline computer is shown with its reason but cannot be picked.
     expect((screen.getAllByRole('radio')[1] as HTMLInputElement).disabled).toBe(true);
+    // Single available source is preselected without triggering a preview until Next is clicked.
     expect(setupMigration.preview).not.toHaveBeenCalled();
-    expect((screen.getAllByRole('radio')[0] as HTMLInputElement).checked).toBe(false);
-    fireEvent.click(screen.getAllByRole('radio')[0]);
+    expect((screen.getAllByRole('radio')[0] as HTMLInputElement).checked).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'setupMigration.source.next' }));
 
     await screen.findByText('Gmail');
@@ -340,21 +361,63 @@ it('opens the get-started guide once after a sign-in, on the path Main decided',
   expect(setupMigration.firstRunGuide).toHaveBeenCalledTimes(1);
 });
 
-it('requires a fresh explicit selection on every open, even with only one source', async () => {
+it('preselects only on first load and never substitutes a source after refresh', async () => {
   const { setupMigration } = installApi();
   const available = (await setupMigration.sources())[0];
   setupMigration.sources.mockResolvedValue([available]);
   render(<SetupMigrationDialog />);
   act(() => openSetupMigration());
   const radio = await screen.findByRole('radio');
-  expect((radio as HTMLInputElement).checked).toBe(false);
+  expect((radio as HTMLInputElement).checked).toBe(true);
+  expect((screen.getByRole('button', { name: 'setupMigration.source.next' }) as HTMLButtonElement).disabled).toBe(false);
+  expect(setupMigration.preview).not.toHaveBeenCalled();
+
+  setupMigration.sources.mockResolvedValue([{ ...available, deviceId: 'd3', name: 'Studio' }]);
+  fireEvent.click(screen.getByRole('button', { name: 'setupMigration.source.refresh' }));
+  const replacement = await screen.findByRole('radio', { name: /Studio/ });
+  expect((replacement as HTMLInputElement).checked).toBe(false);
   expect((screen.getByRole('button', { name: 'setupMigration.source.next' }) as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(radio);
-  expect(setupMigration.preview).not.toHaveBeenCalled();
+
+  // With two available sources, neither is preselected.
   act(() => closeSetupMigration());
+  setupMigration.sources.mockResolvedValue([
+    available,
+    { deviceId: 'd3', name: 'Studio', platform: 'darwin', online: true, lastSeenAt: null },
+  ]);
   act(() => openSetupMigration());
-  expect((await screen.findByRole('radio') as HTMLInputElement).checked).toBe(false);
+  const radios = await screen.findAllByRole('radio');
+  expect((radios[0] as HTMLInputElement).checked).toBe(false);
+  expect((radios[1] as HTMLInputElement).checked).toBe(false);
+  expect((screen.getByRole('button', { name: 'setupMigration.source.next' }) as HTMLButtonElement).disabled).toBe(true);
   expect(setupMigration.preview).not.toHaveBeenCalled();
+});
+
+it('reopens review with only failed connections and their keys selected after transfer refusal', async () => {
+  const { setupMigration } = installApi();
+  const retryPlan: SetupMigrationPlan = {
+    ...plan,
+    plugins: [],
+    secrets: { key: 'secrets', state: 'ready', items: [{ kind: 'provider', ref: 'or', name: 'OpenRouter' }] },
+  };
+  setupMigration.preview.mockResolvedValueOnce(retryPlan).mockResolvedValueOnce({ ...retryPlan, planId: 'plan-2' });
+  setupMigration.apply.mockResolvedValueOnce({
+    results: [
+      { key: 'secrets', outcome: 'failed', code: 'SETUP_TRANSFER_DECLINED' },
+      { key: 'provider:or', outcome: 'failed', code: 'SETUP_TRANSFER_DECLINED' },
+      { key: 'settings:collaboration', outcome: 'done' },
+    ],
+    checklist: [],
+    handledKeys: ['provider:or'],
+  });
+  render(<SetupMigrationDialog />);
+  await openAndChooseSource();
+  fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.review.start' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.done.retryFailed' }));
+  const retryStart = await screen.findByRole('button', { name: 'setupMigration.review.start' });
+  expect(setupMigration.apply).toHaveBeenCalledTimes(1);
+  fireEvent.click(retryStart);
+  await waitFor(() => expect(setupMigration.apply).toHaveBeenCalledTimes(2));
+  expect(setupMigration.apply.mock.calls[1]?.[0]).toMatchObject({ planId: 'plan-2', keys: ['provider:or', 'secrets'] });
 });
 
 // Component tier: opening Settings must stay quiet, and cancelling an explicit
@@ -373,7 +436,7 @@ it('opens only from the Settings action and can cancel without reading a source'
   expect(setupMigration.preview).not.toHaveBeenCalled();
 });
 
-it('keeps Next disabled after a source-list failure until the user reloads and selects', async () => {
+it('requires explicit selection after recovering from a source-list failure', async () => {
   const { setupMigration, deviceLink } = installApi();
   setupMigration.sources.mockRejectedValueOnce(new Error('directory unavailable'));
   deviceLink.listDevices.mockRejectedValueOnce(new Error('directory unavailable'));
@@ -383,8 +446,11 @@ it('keeps Next disabled after a source-list failure until the user reloads and s
   expect((screen.getByRole('button', { name: 'setupMigration.source.next' }) as HTMLButtonElement).disabled).toBe(true);
   expect(setupMigration.preview).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'setupMigration.source.reload' }));
-  await screen.findAllByRole('radio');
-  expect((screen.getAllByRole('radio')[0] as HTMLInputElement).checked).toBe(false);
+  const [choice] = await screen.findAllByRole('radio');
+  expect((choice as HTMLInputElement).checked).toBe(false);
+  expect((screen.getByRole('button', { name: 'setupMigration.source.next' }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(choice);
+  expect((screen.getByRole('button', { name: 'setupMigration.source.next' }) as HTMLButtonElement).disabled).toBe(false);
 });
 
 // Two activations in one render turn must create only one preview plan. A slow
@@ -516,6 +582,277 @@ it('uses thisComputer fallback before directory loads, supports Refresh, diffs r
     // Unavailable sections are named explicitly.
     const expectedSections = [locale.t('setupMigration.sections.rendererPrefs'), locale.t('setupMigration.sections.skills')].join(locale.t('setupMigration.listSeparator'));
     expect(screen.getByText(locale.t('setupMigration.review.partialSections', { sections: expectedSections }))).toBeTruthy();
+  } finally {
+    window.localStorage.removeItem('theme');
+  }
+});
+
+it('auto-previews when opened from the guide, updates secrets/checklist live, allows per-plugin opt-out, and retries failed items', async () => {
+  const { setupMigration } = installApi();
+  const multiPlan: SetupMigrationPlan = {
+    ...plan,
+    plugins: [
+      plan.plugins[0],
+      {
+        ...plan.plugins[0],
+        key: 'plugin:_root:slack',
+        ghostId: 'slack',
+        name: 'Slack',
+        pluginId: 'plg_slack',
+        consent: {
+          kind: 'install',
+          ghostId: 'slack',
+          name: 'Slack',
+          version: '1.0.0',
+          permissions: [],
+        },
+      },
+    ],
+    settings: [
+      { key: 'settings:a', id: 'a', changeCount: 1, keptCount: 0, state: 'ready' },
+      { key: 'settings:b', id: 'b', changeCount: 1, keptCount: 0, state: 'ready' },
+      { key: 'settings:c', id: 'c', changeCount: 1, keptCount: 0, state: 'ready' },
+      { key: 'settings:d', id: 'd', changeCount: 1, keptCount: 0, state: 'ready' },
+    ],
+    secrets: { key: 'secrets', state: 'ready', items: [{ kind: 'provider', ref: 'or', name: 'OpenRouter' }] },
+    checklist: [
+      { id: 'provider-key:or', kind: 'provider-key', label: 'OpenRouter', ref: 'or' },
+      { id: 'computer-use', kind: 'computer-use', label: 'computer', ref: 'computer' },
+    ],
+  };
+  setupMigration.preview.mockResolvedValue(multiPlan);
+  setupMigration.apply.mockResolvedValueOnce({
+    results: [
+      { key: 'plugin:_root:gmail', outcome: 'failed', code: 'NETWORK' },
+      { key: 'settings:a', outcome: 'done' },
+    ],
+    checklist: [{ id: 'computer-use', kind: 'computer-use', label: 'computer', ref: 'computer' }],
+    handledKeys: [],
+  });
+
+  render(<SetupMigrationDialog />);
+  act(() => openSetupMigration({ initialDeviceId: 'd1', autoPreview: true }));
+  await screen.findByText('Gmail');
+  expect(setupMigration.preview).toHaveBeenCalledWith('d1');
+
+  // Settings group (> 3 rows) starts collapsed and expands on demand.
+  expect(screen.getByRole('button', { name: 'setupMigration.review.expandDetails' })).toBeTruthy();
+
+  // While secrets is checked, provider-key:or is omitted from the review checklist.
+  expect(screen.queryByText('setupMigration.checklist.provider-key.title')).toBeNull();
+  // Unchecking secrets immediately reveals provider-key:or in the review checklist.
+  fireEvent.click(screen.getByRole('checkbox', { name: 'setupMigration.review.secrets.title' }));
+  expect(screen.getByText('setupMigration.checklist.provider-key.title')).toBeTruthy();
+
+  // Enter permissions step and opt out of Slack while keeping Gmail.
+  fireEvent.click(screen.getByRole('button', { name: 'setupMigration.review.start' }));
+  await screen.findByText('setupMigration.permissions.description');
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Slack' }));
+  fireEvent.click(screen.getByRole('button', { name: 'setupMigration.permissions.confirm' }));
+
+  await waitFor(() => expect(setupMigration.apply).toHaveBeenCalledTimes(1));
+  const applyArg = setupMigration.apply.mock.calls[0]?.[0];
+  expect(applyArg).toMatchObject({
+    approvedPluginKeys: ['plugin:_root:gmail'],
+  });
+  expect(applyArg?.keys).not.toContain('plugin:_root:slack');
+
+  // Done page shows Retry Failed button which refreshes the plan with forceRefresh: true.
+  const retryBtn = await screen.findByRole('button', { name: 'setupMigration.done.retryFailed' });
+  fireEvent.click(retryBtn);
+  await waitFor(() => expect(setupMigration.preview).toHaveBeenCalledWith('d1', { forceRefresh: true }));
+});
+
+it('shows progress bar and countdown during transfer confirmation and clears code when cleared by Main', async () => {
+  const { setupMigration } = installApi();
+  let progressCb: ((p: { planId: string; key: string; phase: 'running' | 'done'; completed: number; total: number; confirmCode?: string; confirmDeadlineAt?: number }) => void) | null = null;
+  setupMigration.onProgress.mockImplementation((cb) => {
+    progressCb = cb;
+    return () => { progressCb = null; };
+  });
+  let resolveApply!: (value: SetupMigrationApplyResponse) => void;
+  setupMigration.apply.mockImplementationOnce(
+    () => new Promise<SetupMigrationApplyResponse>((resolve) => { resolveApply = resolve; }),
+  );
+  setupMigration.preview.mockResolvedValueOnce({
+    ...plan,
+    plugins: [],
+    settings: [{ key: 'settings:collaboration', id: 'collaboration', changeCount: 1, keptCount: 0, state: 'ready' }],
+    providers: [],
+    access: [],
+    secrets: { key: 'secrets', state: 'ready', items: [{ kind: 'builtin', ref: 'gemini', name: 'Gemini' }] },
+    checklist: [],
+  });
+  render(<SetupMigrationDialog />);
+  act(() => openSetupMigration({ initialDeviceId: 'd1', autoPreview: true }));
+  fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.review.start' }));
+
+  await waitFor(() => expect(screen.getByRole('progressbar')).toBeTruthy());
+  act(() => {
+    progressCb?.({
+      planId: 'plan-1',
+      key: 'secrets',
+      phase: 'running',
+      completed: 0,
+      total: 2,
+      confirmCode: '654321',
+      confirmDeadlineAt: Date.now() + 95_000,
+    });
+  });
+  expect(screen.getByText('654321')).toBeTruthy();
+  expect(screen.getByText('setupMigration.running.confirmRemaining')).toBeTruthy();
+
+  // Main emits cleared event (no confirmCode) once source confirmation completes.
+  act(() => {
+    progressCb?.({ planId: 'plan-1', key: 'secrets', phase: 'running', completed: 0, total: 2 });
+  });
+  expect(screen.queryByText('654321')).toBeNull();
+
+  await act(async () => {
+    resolveApply({ results: [{ key: 'secrets', outcome: 'done' }], checklist: [], handledKeys: [] });
+  });
+  await screen.findByText('setupMigration.done.finish');
+});
+
+it('resumes the first-run guide after a preference-apply page reload and surfaces deferred pendingMigrationOffer banner', async () => {
+  const { setupMigration } = installApi();
+  setupMigration.reloadResume.mockResolvedValueOnce({
+    action: 'guide',
+    manual: false, migration: true, legacyMigrated: false, hasOtherDesktops: true,
+  });
+  render(<SetupMigrationHost />);
+  await waitFor(() => expect(getFirstRunGuideState()).toMatchObject({ open: true, initialStep: 'migration' }));
+  expect(setupMigration.reloadResume).toHaveBeenCalledExactlyOnceWith(3);
+
+  // Restored startup with pendingMigrationOffer surfaces non-intrusive offer banner once desktop comes online.
+  cleanup();
+  closeFirstRunGuide();
+  vi.useFakeTimers();
+  setupMigration.state.mockResolvedValue({ lastRun: null, pendingMigrationOffer: true });
+  setupMigration.firstRunGuide.mockResolvedValueOnce({
+    show: true,
+    migration: true,
+    legacyMigrated: false,
+    recommendedSource: {
+      deviceId: 'd1',
+      name: 'Mac mini',
+      platform: 'darwin',
+      plugins: 1,
+      skills: 0,
+      providers: 0,
+      mcpServers: 0,
+      sshHosts: 0,
+      settings: 0,
+    },
+  });
+  render(<SetupMigrationHost />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+  expect(setupMigration.firstRunGuide).toHaveBeenCalledWith({ pendingOnly: true });
+  expect(screen.getByText('firstRunGuide.offerBanner.ready')).toBeTruthy();
+  expect(getFirstRunGuideState().open).toBe(false);
+});
+
+it('degrades sign-in guide to a non-intrusive offer banner when the user is already typing', async () => {
+  const { setupMigration } = installApi();
+  vi.useFakeTimers();
+  auth.current = signedOut;
+  const input = document.createElement('textarea');
+  input.value = 'draft message in progress';
+  document.body.appendChild(input);
+  input.focus();
+  try {
+    const view = render(<SetupMigrationHost />);
+    auth.current = signedIn;
+    view.rerender(<SetupMigrationHost />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(setupMigration.firstRunGuide).toHaveBeenCalledTimes(1);
+    expect(getFirstRunGuideState().open).toBe(false);
+    expect(screen.getByText('firstRunGuide.offerBanner.generic')).toBeTruthy();
+  } finally {
+    input.remove();
+  }
+});
+
+it('hides SetupMigrationOfferBanner reactively when a dialog, guide, or walkthrough opens after mount', async () => {
+  installApi();
+  render(<SetupMigrationHost />);
+  act(() => {
+    showSetupMigrationOfferBanner({
+      kind: 'returning-offer',
+      persistent: false,
+      guide: { show: true, migration: false, legacyMigrated: false },
+    });
+  });
+  expect(screen.getByText('firstRunGuide.offerBanner.generic')).toBeTruthy();
+
+  act(() => openFirstRunGuide({ manual: false, migration: false, legacyMigrated: false }));
+  expect(screen.queryByText('firstRunGuide.offerBanner.generic')).toBeNull();
+  act(() => closeFirstRunGuide());
+  expect(screen.getByText('firstRunGuide.offerBanner.generic')).toBeTruthy();
+
+  act(() => startSetupMigrationWalkthrough(['provider-sign-in:anthropic']));
+  expect(screen.queryByText('firstRunGuide.offerBanner.generic')).toBeNull();
+  act(() => stopSetupMigrationWalkthrough());
+  expect(screen.getByText('firstRunGuide.offerBanner.generic')).toBeTruthy();
+
+  act(() => openSetupMigration());
+  expect(screen.queryByText('firstRunGuide.offerBanner.generic')).toBeNull();
+});
+
+it('disables permissions CTA when unchecking all consent plugins leaves only empty plugin secrets, and preserves prefsChanged across retryFailed', async () => {
+  const { setupMigration } = installApi();
+  // Case 1: Only consent plugin + plugin-only secret, no checklist -> unchecking plugin disables CTA.
+  setupMigration.preview.mockResolvedValueOnce({
+    ...plan,
+    settings: [],
+    providers: [],
+    access: [],
+    checklist: [],
+    secrets: { key: 'secrets', state: 'ready', items: [{ kind: 'plugin', ref: 'plugin:_root:gmail', name: 'Gmail' }] },
+  });
+  render(<SetupMigrationDialog />);
+  act(() => openSetupMigration({ initialDeviceId: 'd1', initialSourceName: 'Mac mini', autoPreview: true }));
+  fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.review.start' }));
+  await screen.findByText('setupMigration.permissions.description');
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Gmail' }));
+  expect((screen.getByRole('button', { name: 'setupMigration.permissions.skipAll' }) as HTMLButtonElement).disabled).toBe(true);
+
+  // Case 2: Run 1 changes rendererPrefs and has a failed item; Retry preserves finishReload.
+  act(() => closeSetupMigration());
+  window.localStorage.removeItem('theme');
+  setupMigration.preview.mockResolvedValueOnce({
+    ...plan,
+    plugins: [],
+    providers: [],
+    access: [],
+    checklist: [],
+    rendererPrefs: { key: 'renderer-prefs', state: 'ready', values: { theme: 'dark' } },
+  });
+  setupMigration.apply.mockResolvedValueOnce({
+    results: [{ key: 'settings:collaboration', outcome: 'failed', code: 'NETWORK' }],
+    checklist: [],
+    handledKeys: [],
+  });
+  setupMigration.preview.mockResolvedValueOnce({
+    ...plan,
+    plugins: [],
+    providers: [],
+    access: [],
+    checklist: [],
+    rendererPrefs: null,
+  });
+  setupMigration.apply.mockResolvedValueOnce({
+    results: [{ key: 'settings:collaboration', outcome: 'done' }],
+    checklist: [],
+    handledKeys: [],
+  });
+  try {
+    act(() => openSetupMigration({ initialDeviceId: 'd1', initialSourceName: 'Mac mini', autoPreview: true }));
+    fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.review.start' }));
+    await screen.findByRole('button', { name: 'setupMigration.done.finishReload' });
+    fireEvent.click(screen.getByRole('button', { name: 'setupMigration.done.retryFailed' }));
+    await waitFor(() => expect(setupMigration.apply).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole('button', { name: 'setupMigration.done.finishReload' })).toBeTruthy();
   } finally {
     window.localStorage.removeItem('theme');
   }

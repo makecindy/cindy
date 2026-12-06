@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BrowserWindow } from 'electron';
 
 import { messages, sessions } from '../../schema';
 import * as taskImages from '../../../cindy-media/taskImageDelivery';
@@ -11,6 +12,7 @@ import { historyViewLeaves, type HistoryViewPage, type HistoryDetailPage, type H
 import type { DbClient } from '../../client/DbClient';
 import { captureMediaUserTurn, refreshMediaUserTurnCost } from '../../../usage/mediaTurnCost';
 import { readSessionCostDetails } from '../../../usage/sessionCostDetails';
+import { markAppContentWindow } from '../../../windowFocusClassifier';
 
 const h = vi.hoisted(() => ({
   db: null as ReturnType<typeof drizzle> | null,
@@ -100,7 +102,11 @@ vi.mock('../../client/current', () => ({
   getCurrentDbClientSnapshot: () => ({ client: { drizzle: h.db, query: h.query, tx: h.tx }, clientEpoch: 1 }),
 }));
 
-import { readLatestAgentSwitchAttribution } from '../../agentSwitchRows';
+import { installHistorySessionWriteCounters } from '../../historySessionWrites';
+import {
+  invalidateAgentSwitchAttributionCache,
+  readLatestAgentSwitchAttribution,
+} from '../../agentSwitchRows';
 import {
   findParkedEngineSession,
   findPendingAgentHandoff,
@@ -1312,7 +1318,12 @@ describe('markLatestAgentHandoffConsumed boundary broadcast', () => {
       .run(role, JSON.stringify(content));
     const sends: Array<{ args: unknown[]; storedAtSend: unknown }> = [];
     const stored = () => JSON.parse((sqlite.prepare('SELECT content FROM messages WHERE id = ?').get('sw') as { content: string }).content);
-    h.windows = [{ isDestroyed: () => false, webContents: { send: (...args) => sends.push({ args, storedAtSend: stored() }) } }];
+    const window: (typeof h.windows)[number] = {
+      isDestroyed: () => false,
+      webContents: { send: (...args) => sends.push({ args, storedAtSend: stored() }) },
+    };
+    markAppContentWindow(window as unknown as BrowserWindow);
+    h.windows = [window];
     h.ownerGeneration = 1;
     // The database worker's content update (client/tx), on this file's in-memory database.
     h.tx.mockImplementation(async (name: string, input: Record<string, unknown>) => {
@@ -1610,6 +1621,105 @@ describe('findParkedEngineSession context rebuild boundary', () => {
       from: { agentKind: 'claude-code', model: 'claude-sonnet', providerId: null, agentDeviceId: 'dev-a' },
       to: { agentKind: 'codex', model: 'gpt-5', providerId: null, agentDeviceId: 'dev-a' },
     });
+  });
+
+  // Value: readLatestAgentSwitchAttribution caches per session revision via temp.history_session_writes
+  // so repeated sessions:get calls on long tasks skip scanning messages, while message writes, rewind,
+  // and /clear immediately invalidate the cache and caller mutations cannot poison cached values.
+  // Gap: verifies cache hit skips messages scan, mutation isolation, and invalidation on write/clear.
+  // Minimal input: in-memory SQLite with history_session_writes triggers, spy on prepare; tier: unit.
+  it('caches agent_switch attribution per session revision and invalidates on write or clear', async () => {
+    const sqlite = createDb();
+    installHistorySessionWriteCounters(sqlite);
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('attr-cache');
+    const prepareSpy = vi.spyOn(sqlite, 'prepare');
+    const countMessageScans = () =>
+      prepareSpy.mock.calls.filter(([sqlText]) => String(sqlText).includes('from "messages"')).length;
+
+    // First read scans messages once and caches null.
+    await expect(readLatestAgentSwitchAttribution('attr-cache', { clearedAt: null })).resolves.toBeNull();
+    expect(countMessageScans()).toBe(1);
+
+    // Repeated read at unchanged session revision hits the cache with zero messages scans.
+    await expect(readLatestAgentSwitchAttribution('attr-cache', { clearedAt: null })).resolves.toBeNull();
+    expect(countMessageScans()).toBe(1);
+
+    // Writing an agent_switch row bumps temp.history_session_writes and invalidates immediately.
+    sqlite.prepare(
+      `INSERT INTO messages (
+        id, client_id, session_id, role, content, tool_use_id, agent_meta,
+        agent_kind, created_at, rewind_at
+      ) VALUES ('sw-1', 'sw-1', 'attr-cache', 'agent_switch', ?, NULL, NULL, 'codex', 2000, NULL)`,
+    ).run(JSON.stringify({
+      fromAgentKind: 'cc',
+      toAgentKind: 'codex',
+      fromModel: 'claude-opus-4-6',
+      toModel: 'gpt-5.6',
+      attribution: { at: '2026-12-01T00:00:00.000Z', by: 'user', reason: 'explicit' },
+    }));
+    const firstHit = await readLatestAgentSwitchAttribution('attr-cache', { clearedAt: null });
+    expect(firstHit?.to.agentKind).toBe('codex');
+    expect(countMessageScans()).toBe(2);
+
+    // Mutating returned object must not poison the cached attribution.
+    firstHit!.to.model = 'poisoned';
+    const secondHit = await readLatestAgentSwitchAttribution('attr-cache', { clearedAt: null });
+    expect(secondHit?.to.model).toBe('gpt-5.6');
+    expect(countMessageScans()).toBe(2);
+
+    // Clearing the session invalidates the cached attribution immediately.
+    sqlite.prepare('UPDATE sessions SET cleared_at = 3000 WHERE id = ?').run('attr-cache');
+    await expect(readLatestAgentSwitchAttribution('attr-cache', { clearedAt: 3000 })).resolves.toBeNull();
+    expect(countMessageScans()).toBe(3);
+
+    // Explicit DB-level invalidation (used on worker restart) forces a fresh scan even at the same revision.
+    invalidateAgentSwitchAttributionCache(h.db!);
+    await expect(readLatestAgentSwitchAttribution('attr-cache', { clearedAt: 3000 })).resolves.toBeNull();
+    expect(countMessageScans()).toBe(4);
+  });
+
+  // Value: a late in-flight readLatestAgentSwitchAttribution started before a DB worker restart
+  // must not backfill stale null results into the fresh cache once invalidateAgentSwitchAttributionCache runs.
+  // Gap: verifies the monotonic invalidation epoch prevents worker-restart cache poisoning at reset revision 1:s0.
+  // Minimal input: paused in-flight revision query + concurrent invalidation + post-restart write at reset revision; tier: unit.
+  it('does not backfill agent_switch attribution cache when invalidated mid-flight', async () => {
+    const sqlite = createDb();
+    installHistorySessionWriteCounters(sqlite);
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('attr-inflight');
+
+    let releaseRevision!: (rows: Array<Record<string, unknown>>) => void;
+    const revisionGate = new Promise<Array<Record<string, unknown>>>((resolve) => {
+      releaseRevision = resolve;
+    });
+    h.query.mockImplementationOnce(async () => revisionGate);
+
+    const staleRead = readLatestAgentSwitchAttribution('attr-inflight', { clearedAt: null });
+
+    // Worker restarts and invalidates the attribution cache while the old read is still in flight.
+    invalidateAgentSwitchAttributionCache(h.db!);
+
+    // The stale read finishes with the pre-restart revision and observes zero rows.
+    releaseRevision([{ version: 1, changes: 0, sessionVersion: 0 }]);
+    await expect(staleRead).resolves.toBeNull();
+
+    // Simulate a committed switch on the restarted worker whose temp counter reset to s0 (same revision string).
+    sqlite.prepare(
+      `INSERT INTO messages (
+        id, client_id, session_id, role, content, tool_use_id, agent_meta,
+        agent_kind, created_at, rewind_at
+      ) VALUES ('sw-post-restart', 'sw-post-restart', 'attr-inflight', 'agent_switch', ?, NULL, NULL, 'codex', 2000, NULL)`,
+    ).run(JSON.stringify({
+      fromAgentKind: 'cc',
+      toAgentKind: 'codex',
+      fromModel: 'claude-opus-4-6',
+      toModel: 'gpt-5.6',
+      attribution: { at: '2026-12-01T00:00:00.000Z', by: 'user', reason: 'explicit' },
+    }));
+    sqlite.prepare('DELETE FROM temp.history_session_writes').run();
+
+    // Because the stale read was blocked from backfilling, the fresh read scans messages and sees the new row.
+    const fresh = await readLatestAgentSwitchAttribution('attr-inflight', { clearedAt: null });
+    expect(fresh?.to.agentKind).toBe('codex');
   });
 });
 

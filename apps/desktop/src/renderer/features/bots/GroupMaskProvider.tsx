@@ -1,21 +1,92 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
-import { isWindowHidden } from '@/lib/hiddenAnimationGate';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { useWindowShown } from '@/hooks/useWindowVisible';
 import type { ChatMaskAction, ChatMaskMention, ChatMaskState } from '../../../shared/botGroupChat';
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED } from '@cindy/maker-shared/botGroupChat';
 import { GroupMentionContext, GroupMaskContext, maskIdentity, type GroupMaskPresentation, type GroupMaskSettings } from './groupMaskPresentation';
 
-/** Server owns activation, persistence and cancellation. This adapter never sends a group reply. */
-export function GroupMaskProvider({ groupId, children }: { groupId: string; children: ReactNode }) {
-  const supplied = useContext(GroupMaskContext);
-  return supplied ? children : <ServerMaskProvider key={groupId} groupId={groupId}>{children}</ServerMaskProvider>;
+const groupMaskReaders = new Map<string, ReturnType<typeof createGroupMaskReader>>();
+
+function groupMaskReaderKey(groupId: string, owner: ReturnType<typeof getDataOwnerGeneration>): string {
+  return JSON.stringify([owner.dataOwnerId, owner.generation, groupId]);
 }
-function ServerMaskProvider({ groupId, children }: { groupId: string; children: ReactNode }) {
+
+function createGroupMaskReader(groupId: string, owner: ReturnType<typeof getDataOwnerGeneration>, remove: () => void) {
+  const listeners = new Set<() => void>();
+  type Snapshot = { state?: ChatMaskState } & ({ mentions: ChatMaskMention[] } | { mentionError: unknown });
+  let inFlight: Promise<Snapshot | null> | undefined;
+  let stop: (() => void) | undefined;
+  const current = () => listeners.size > 0 && isDataOwnerGenerationCurrent(owner);
+  async function fetchSnapshot(): Promise<Snapshot | null> {
+    const api = window.electronAPI.maker.chatServer;
+    if (!api.mask || !api.mentions || !current()) return null;
+    let state: ChatMaskState | undefined;
+    if (BOT_GROUP_PERSONAL_REPLIES_ENABLED) {
+      const response = await api.mask({ groupId });
+      if (!current()) return null;
+      if (!response.ok) throw new Error(response.errorCode);
+      state = response.state;
+    }
+    const mentions: ChatMaskMention[] = [];
+    let before: string | undefined;
+    try {
+      while (current()) {
+        const page = await api.mentions({ groupId, before });
+        if (!current()) return null;
+        if (!page.ok) throw new Error(page.errorCode);
+        mentions.push(...page.mentions);
+        if (!page.hasMore || !page.mentions.length) return { state, mentions };
+        before = page.mentions.at(-1)!.sequence;
+      }
+    } catch (mentionError) {
+      return current() ? { state, mentionError } : null;
+    }
+    return null;
+  }
+  const refresh = () => { for (const listener of listeners) listener(); };
+  return {
+    read: () => inFlight ??= fetchSnapshot().finally(() => {
+      inFlight = undefined;
+      if (!listeners.size) remove();
+    }),
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      if (!stop) {
+        const unsubscribe = window.electronAPI.maker.onBotGroupChanged((event, stamp) => {
+          if (!isDataOwnerPushCurrent(stamp) || event.change === 'attachments') return;
+          if (!event.groupId || event.groupId === groupId) refresh();
+        });
+        const timer = setInterval(refresh, 15000);
+        stop = () => { unsubscribe(); clearInterval(timer); };
+      }
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size) return;
+        stop?.();
+        stop = undefined;
+        if (!inFlight) remove();
+      };
+    },
+  };
+}
+
+/** Server owns activation, persistence and cancellation. This adapter never sends a group reply. */
+export function GroupMaskProvider({ groupId, children, visible = true }: { groupId: string; children: ReactNode; visible?: boolean }) {
+  const supplied = useContext(GroupMaskContext);
+  const getReaderKey = useCallback(() => groupMaskReaderKey(groupId, getDataOwnerGeneration()), [groupId]);
+  const readerKey = useSyncExternalStore(subscribeDataOwnerGeneration, getReaderKey);
+  return supplied ? children : <ServerMaskProvider key={readerKey} readerKey={readerKey} groupId={groupId} visible={visible}>{children}</ServerMaskProvider>;
+}
+function ServerMaskProvider({ groupId, children, visible, readerKey }: {
+  groupId: string; children: ReactNode; visible: boolean; readerKey: string;
+}) {
+  const windowShown = useWindowShown();
   const [state,setState]=useState<ChatMaskState|null>(null);
   const [mentions,setMentions]=useState<ChatMaskMention[]>([]);
   const [saving,setSaving]=useState(false), [error,setError]=useState(false), [connectionLost,setConnectionLost]=useState(false);
   const [readFailed, setReadFailed] = useState(false);
   const alive=useRef(true), version=useRef(0), authority=useRef(0), busy=useRef(false), pending=useRef(false);
+  const readerRef = useRef<ReturnType<typeof createGroupMaskReader> | null>(null);
   const stateRef=useRef(state); stateRef.current=state;
   const failed=useRef(new Map<string, () => Promise<void>>());
   const operations=useRef(new Map<string, () => Promise<void>>());
@@ -27,30 +98,19 @@ function ServerMaskProvider({ groupId, children }: { groupId: string; children: 
     if(draft) setDrafts(previous=>{ if(previous.get(retryKey)!==draft) return previous; const next=new Map(previous); next.delete(retryKey); return next; });
   },[]);
   const reload=useCallback(async () => {
-    const api=window.electronAPI.maker.chatServer;
-    if (!api.mask || !api.mentions) return;
+    const reader = readerRef.current;
+    if (!reader || !alive.current) return;
     if (busy.current) { pending.current=true; return; }
     busy.current=true;
     const owner=getDataOwnerGeneration(), revision=version.current;
-    const current=()=>alive.current && isDataOwnerGenerationCurrent(owner) && version.current===revision;
+    const current=()=>alive.current && readerRef.current === reader && isDataOwnerGenerationCurrent(owner) && version.current===revision;
     try {
-      if (BOT_GROUP_PERSONAL_REPLIES_ENABLED) {
-        const response=await api.mask({groupId});
-        if (!current()) return;
-        if (!response.ok) throw new Error(response.errorCode);
-        setState(response.state);
+      const snapshot = await reader.read();
+      if (snapshot && current()) {
+        if (snapshot.state) setState(snapshot.state);
+        if ('mentionError' in snapshot) throw snapshot.mentionError;
+        setMentions(snapshot.mentions); setError(failed.current.size > 0); setConnectionLost(false);
       }
-      const all:ChatMaskMention[]=[];
-      let before:string|undefined;
-      do {
-        const page=await api.mentions({groupId,before});
-        if (!current()) return;
-        if (!page.ok) throw new Error(page.errorCode);
-        all.push(...page.mentions);
-        if (!page.hasMore || !page.mentions.length) break;
-        before=page.mentions.at(-1)!.sequence;
-      } while(current());
-      if(current()) { setMentions(all); setError(failed.current.size > 0); setConnectionLost(false); }
     } catch (e) {
       if (current()) {
         if (e instanceof Error && ['CONVERSATION_NOT_FOUND', 'OWNER_CHANGED', 'HUMAN_REQUIRED', 'UNSUPPORTED_OPERATION'].includes(e.message)) {
@@ -62,26 +122,28 @@ function ServerMaskProvider({ groupId, children }: { groupId: string; children: 
       busy.current=false;
       if(pending.current && alive.current) { pending.current=false; void reload(); }
     }
-  },[groupId]);
+  },[]);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
   useEffect(()=>{
-    const api=window.electronAPI.maker.chatServer;
-    if (!api.mask || !api.mentions) return;
-    alive.current=true; void reload();
-    const stop=window.electronAPI.maker.onBotGroupChanged((event,stamp)=>{
-      if(!isDataOwnerPushCurrent(stamp) || event.change==='attachments') return;
-      if(event.groupId===groupId || !event.groupId) void reload();
-    });
-    // Scheduled windows still change when no message is arriving. A hidden window reads once on return.
-    // document.hidden stays false when background throttling is off, so the main broadcast also counts.
-    let windowHidden=isWindowHidden();
-    const isHidden=()=>windowHidden || document.hidden;
-    let paused=isHidden();
-    const sync=()=>{ const next=isHidden(); if(paused && !next) void reload(); paused=next; };
-    const timer=setInterval(()=>{ if(!isHidden()) void reload(); },15000);
-    document.addEventListener('visibilitychange',sync);
-    const offHidden=window.electronAPI.onWindowHiddenChange?.(hidden=>{ windowHidden=hidden; sync(); });
-    return ()=>{alive.current=false; version.current++; clearInterval(timer); document.removeEventListener('visibilitychange',sync); offHidden?.(); stop();};
-  },[groupId,reload]);
+    const api=window.electronAPI?.maker?.chatServer;
+    if (!visible || !windowShown || !api?.mask || !api.mentions) return;
+    const owner = getDataOwnerGeneration();
+    if (groupMaskReaderKey(groupId, owner) !== readerKey) return;
+    const reader = groupMaskReaders.get(readerKey) ?? createGroupMaskReader(groupId, owner, () => groupMaskReaders.delete(readerKey));
+    groupMaskReaders.set(readerKey, reader);
+    readerRef.current = reader;
+    const stop = reader.subscribe(reload);
+    void reload();
+    return () => {
+      readerRef.current = null;
+      version.current++;
+      pending.current = false;
+      stop();
+    };
+  },[groupId,readerKey,reload,visible,windowShown]);
   const act=useCallback((retryKey:string, makeAction:(current:ChatMaskState)=>ChatMaskAction, draft?:Partial<GroupMaskSettings>)=>{
     const owner=getDataOwnerGeneration(), generation=authority.current;
     let operationId=crypto.randomUUID();
@@ -125,6 +187,8 @@ function ServerMaskProvider({ groupId, children }: { groupId: string; children: 
     const send=async()=>{
       if(!alive.current || !isDataOwnerGenerationCurrent(owner) || generation!==authority.current || operations.current.get(retryKey)!==send) return;
       version.current++; setSaving(true);
+      let succeeded = false;
+      let progressed = false;
       try {
         for(;nextBatch<ids.length;nextBatch+=100){
           if(!alive.current || !isDataOwnerGenerationCurrent(owner) || generation!==authority.current) return;
@@ -132,7 +196,9 @@ function ServerMaskProvider({ groupId, children }: { groupId: string; children: 
           const result=await window.electronAPI.maker.chatServer.mentions!({groupId,readIds:ids.slice(nextBatch,nextBatch+100),operationId});
           if(!result.ok) throw new Error(result.errorCode);
           operationId = undefined;
+          progressed = true;
         }
+        succeeded = true;
         if(alive.current && isDataOwnerGenerationCurrent(owner) && generation===authority.current && operations.current.get(retryKey)===send) {
           failed.current.delete(retryKey);
           setError(failed.current.size > 0);
@@ -140,7 +206,7 @@ function ServerMaskProvider({ groupId, children }: { groupId: string; children: 
           setMentions(previous=>previous.filter(m=>!ids.includes(m.messageId)));
         }
       }catch{if(alive.current && isDataOwnerGenerationCurrent(owner) && generation===authority.current && operations.current.get(retryKey)===send){setError(true);setReadFailed(true);failed.current.set(retryKey,send);}}
-      finally{if(alive.current){setSaving(false);void reload();}
+      finally{if(alive.current){setSaving(false);if(succeeded || progressed) void reload();}
         if(operations.current.get(retryKey)===send && !failed.current.has(retryKey)) operations.current.delete(retryKey);}
     };
     failed.current.delete(retryKey); operations.current.set(retryKey,send);

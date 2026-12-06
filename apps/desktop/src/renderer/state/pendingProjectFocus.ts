@@ -16,9 +16,19 @@
 import { useSyncExternalStore } from 'react';
 
 interface PendingFocus {
+  /** 项目工作目录或项目键（`local:` / `device:` / `remote:` 前缀均可） */
   workingDir: string;
   /** 单调递增 nonce —— 同一 workingDir 连续两次请求需要触发两次 effect */
   nonce: number;
+  /**
+   * 同时打开的任务。传入时只负责展开它所在的项目：任务行变成当前任务后会自己滚进视野，
+   * 侧边栏不再滚到项目标题，也不提示「找不到项目」，不改动机器筛选。
+   */
+  sessionId?: string;
+}
+
+export interface ProjectFocusOptions {
+  sessionId?: string;
 }
 
 let pending: PendingFocus | null = null;
@@ -29,9 +39,11 @@ function emit(): void {
   for (const l of listeners) l();
 }
 
-export function requestProjectFocus(workingDir: string): void {
+export function requestProjectFocus(workingDir: string, options?: ProjectFocusOptions): void {
   if (!workingDir) return;
-  pending = { workingDir, nonce: nextNonce++ };
+  pending = options?.sessionId
+    ? { workingDir, nonce: nextNonce++, sessionId: options.sessionId }
+    : { workingDir, nonce: nextNonce++ };
   emit();
 }
 

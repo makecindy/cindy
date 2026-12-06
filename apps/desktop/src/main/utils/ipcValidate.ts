@@ -17,18 +17,43 @@ export function requireString(value: unknown, name: string): string {
 }
 
 export function requireObject(value: unknown, name = 'payload'): Record<string, unknown> {
-  if (!value || typeof value !== 'object') {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throwIpcError('INVALID_PARAMS', `${name} must be an object`);
   }
   return value as Record<string, unknown>;
 }
 
-/** Non-negative integer. Common shape across IPC handlers (positions, ids, etc.). */
+/** Non-negative safe integer. Common shape across IPC handlers (positions, ids, etc.). */
 export function requireNonNegativeInt(value: unknown, name: string): number {
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
     throwIpcError('INVALID_PARAMS', `${name} must be a non-negative integer`);
   }
   return value;
+}
+
+/** Required non-blank string with an explicit upper length bound (IPC boundary safety). */
+export function requireBoundedString(value: unknown, name: string, maxLength: number): string {
+  const str = requireString(value, name);
+  if (str.length > maxLength) {
+    throwIpcError('INVALID_PARAMS', `${name} exceeds maximum length (${maxLength})`);
+  }
+  return str;
+}
+
+/** Optional string that rejects non-strings and values exceeding maxLength when provided. */
+export function optionalBoundedString(
+  value: unknown,
+  name: string,
+  maxLength: number,
+): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') {
+    throwIpcError('INVALID_PARAMS', `${name} must be a string`);
+  }
+  if (value.length > maxLength) {
+    throwIpcError('INVALID_PARAMS', `${name} exceeds maximum length (${maxLength})`);
+  }
+  return value.trim() === '' ? undefined : value;
 }
 
 export function optionalString(value: unknown): string | undefined {

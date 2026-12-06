@@ -43,6 +43,10 @@ import {
   Trash2,
 } from 'lucide-react';
 
+import { useBotProfiles } from '@/features/bots/botStore';
+import { withoutShadowedBots } from '@/features/bots/companionCloudPresentation';
+import { useCompanionCloud } from '@/features/bots/companionCloudStore';
+import { botOpenRoute } from '@/features/bots/botNavigation';
 import { cn } from '@/lib/utils';
 import {
   SettingsBlock,
@@ -57,6 +61,9 @@ import {
   SWITCH_SESSION_SHORTCUT_IDS,
   appShortcutCombosEqual,
   comboToElectronAccelerator,
+  companionIdFromShortcut,
+  companionShortcutId,
+  isCompanionShortcutId,
   createAppShortcutComboFromEvent,
   findInteractiveAppShortcutConflict,
   findYieldedAppShortcutReason,
@@ -74,6 +81,7 @@ import { isSystemReservedShortcut } from '../../../shared/keyboardReserved';
 import {
   getAppShortcutCombos,
   getAppShortcutGlobalFailures,
+  getAppShortcutLinuxX11,
   getAppShortcutOverrides,
   getAppShortcutPlatform,
   subscribeAppShortcuts,
@@ -81,6 +89,7 @@ import {
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import { voiceInputShortcutToAppShortcutCombo } from '@/voice-input/appShortcutConflict';
 import { useTerminalPreferCtrlShortcuts } from '@/lib/terminalShortcutPriority';
+import { useVimModeEnabled } from '@/lib/vimModePreference';
 import { useWorkLouderCodex } from '@/hooks/useWorkLouderCodex';
 import { useXboxGamepad } from '@/hooks/useXboxGamepad';
 import { createLogger } from '@/lib/logger';
@@ -162,6 +171,7 @@ export function KeyboardShortcutsSection({
 }) {
   const { t } = useTranslation();
   const platform = getAppShortcutPlatform();
+  const linuxX11 = getAppShortcutLinuxX11();
   // overrides 快照订阅: 改绑 / reset 后 main 广播 → appShortcutStore 通知 →
   // 这里重渲染。快照序列化做 useSyncExternalStore 的相等性判定; 全局快捷键
   // 注册失败列表同属一次广播, 一并纳入快照。
@@ -171,11 +181,12 @@ export function KeyboardShortcutsSection({
       globalFailures: getAppShortcutGlobalFailures(),
     }),
   );
-  const { overrides, globalFailures } = JSON.parse(snapshotJson) as {
+  const { overrides, globalFailures } = useMemo(() => JSON.parse(snapshotJson), [snapshotJson]) as {
     overrides: Partial<Record<AppShortcutId, AppShortcutCombo | null>>;
     globalFailures: AppShortcutId[];
   };
   const [terminalPreferCtrl, setTerminalPreferCtrl] = useTerminalPreferCtrlShortcuts();
+  const [vimModeEnabled, setVimModeEnabled] = useVimModeEnabled();
   const [recordingId, setRecordingId] = useState<AppShortcutId | null>(null);
   const [pendingConflict, setPendingConflict] = useState<PendingConflict | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -290,17 +301,32 @@ export function KeyboardShortcutsSection({
     [mutationErrorMessage],
   );
 
-  const platformDefs = useMemo(
-    () => APP_SHORTCUT_DEFINITIONS.filter((def) => isAppShortcutAvailableOnPlatform(def.id, platform)),
-    [platform],
-  );
+  const profiles = useBotProfiles();
+  const cloud = useCompanionCloud();
+  const availableCompanions = useMemo(() => new Set(withoutShadowedBots(profiles, cloud)
+    .filter(bot => botOpenRoute(bot).state)
+    .map(bot => companionShortcutId(bot.id))), [profiles, cloud]);
+  const platformDefs = useMemo(() => {
+    const companionIds = new Set([...availableCompanions, ...Object.keys(overrides).filter(isCompanionShortcutId)]);
+    return [...APP_SHORTCUT_DEFINITIONS, ...Array.from(companionIds, getAppShortcutDefinition)]
+      .filter(def => isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11));
+  }, [availableCompanions, overrides, linuxX11, platform]);
 
   const hasAnyOverride = Object.keys(overrides).length > 0;
-  const customizedCount = Object.keys(overrides).length;
+  const customizedCount = useMemo(
+    () => platformDefs.filter((def) => def.id in overrides).length,
+    [overrides, platformDefs],
+  );
 
   const itemLabel = useCallback(
-    (def: AppShortcutDefinition) => t(def.labelKey, { defaultValue: def.id }),
-    [t],
+    (def: AppShortcutDefinition) => {
+      if (isCompanionShortcutId(def.id)) {
+        const botId = companionIdFromShortcut(def.id);
+        return profiles.find(bot => bot.id === botId)?.name || t('settings.imBot.replyTarget.missingCompanion');
+      }
+      return t(def.labelKey, { defaultValue: def.id });
+    },
+    [profiles, t],
   );
 
   const voiceShortcut = getVoiceInputSettings().shortcut;
@@ -345,16 +371,18 @@ export function KeyboardShortcutsSection({
       if (voiceCombo && appShortcutCombosEqual(voiceCombo, combo)) {
         return { kind: 'error', message: t('settings.shortcuts.errors.voiceConflict') };
       }
-      // 跨 id 冲突检测：包含所有当前生效的同域快捷键，若对方可改绑则给出「一键替换」选项。
+      // 跨 id 冲突检测：包含所有当前生效的同域快捷键，若对方在当前会话可用且可改绑则给出「一键替换」选项。
       const conflictId = findInteractiveAppShortcutConflict(
         id,
         combo,
         getAppShortcutOverrides(),
         platform,
+        [],
+        linuxX11,
       );
       if (conflictId) {
         const conflictDef = getAppShortcutDefinition(conflictId);
-        if (conflictDef.rebindable) {
+        if (conflictDef.rebindable && isAppShortcutAvailableOnPlatform(conflictId, platform, linuxX11)) {
           return { kind: 'conflict', conflictId };
         }
         return {
@@ -366,7 +394,7 @@ export function KeyboardShortcutsSection({
       }
       return { kind: 'ok' };
     },
-    [itemLabel, platform, t],
+    [itemLabel, linuxX11, platform, t],
   );
 
   // 录制态: window capture 全量吞键, 合法组合 → 校验 → 写 override。
@@ -518,9 +546,9 @@ export function KeyboardShortcutsSection({
   const quickSwitchDefs = useMemo(
     () =>
       SWITCH_SESSION_SHORTCUT_IDS.map((id) => getAppShortcutDefinition(id)).filter((def) =>
-        isAppShortcutAvailableOnPlatform(def.id, platform),
+        isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11),
       ),
-    [platform],
+    [linuxX11, platform],
   );
 
   const matchedQuickSwitchDefs = useMemo(
@@ -606,7 +634,7 @@ export function KeyboardShortcutsSection({
   const renderShortcutRow = (def: AppShortcutDefinition) => {
     const setting = appShortcutSettings[def.id];
     const controlSetting =
-      'pluginName' in def
+      'pluginName' in def || isCompanionShortcutId(def.id)
         ? keyboardShortcutsSettings.shortcuts
         : def.hiddenInSettings
           ? keyboardShortcutsSettings.shortcuts
@@ -615,6 +643,7 @@ export function KeyboardShortcutsSection({
     const customized = def.id in overrides;
     const combos = getAppShortcutCombos(def.id);
     const hasBinding = combos.length > 0;
+    const unavailable = isCompanionShortcutId(def.id) && !availableCompanions.has(def.id);
     const deleteButton = (
       <Button
         data-setting-id={controlSetting.id}
@@ -622,9 +651,9 @@ export function KeyboardShortcutsSection({
         tone="quiet"
         size="sm"
         type="button"
-        disabled={!hasBinding}
-        onClick={() => handleDeleteOne(def.id)}
-        className={cn(iconButtonClass, !hasBinding && 'pointer-events-none')}
+        disabled={!hasBinding && !unavailable}
+        onClick={() => isCompanionShortcutId(def.id) ? handleResetOne(def.id) : handleDeleteOne(def.id)}
+        className={cn(iconButtonClass, !hasBinding && !unavailable && 'pointer-events-none')}
         aria-label={t('settings.shortcuts.deleteAria', { name: itemLabel(def) })}
       >
         <Trash2 size={15} aria-hidden />
@@ -638,8 +667,8 @@ export function KeyboardShortcutsSection({
           ? t('settings.shortcuts.errors.globalOccupied')
           : null;
     const yieldedReason =
-      !customized && combos.length === 0 && def.yieldsToUserBindings
-        ? findYieldedAppShortcutReason(def.id, overrides, platform, voiceCombosForYield)
+      !customized && combos.length === 0
+        ? findYieldedAppShortcutReason(def.id, overrides, platform, voiceCombosForYield, linuxX11)
         : null;
     const yieldedMessage = yieldedReason
       ? yieldedReason.kind === 'voice'
@@ -673,7 +702,7 @@ export function KeyboardShortcutsSection({
               )}
             </div>
             <p className="truncate text-12 leading-[1.4] text-[var(--text-secondary)]">
-              {t(def.descriptionKey, { defaultValue: '' })}
+              {unavailable ? t('bots.directMessage.unavailable') : t(def.descriptionKey, { defaultValue: '' })}
             </p>
             {yieldedMessage && !isRecording && !conflict && !rowError && (
               <p className="text-11 leading-[1.4] text-[var(--text-tertiary)]">{yieldedMessage}</p>
@@ -681,7 +710,7 @@ export function KeyboardShortcutsSection({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            {customized && !isRecording && def.rebindable && (
+            {customized && !isRecording && def.rebindable && !unavailable && (
               <RestoreDefaultButton
                 data-setting-id={controlSetting.id}
                 label={t('settings.shortcuts.reset')}
@@ -710,6 +739,11 @@ export function KeyboardShortcutsSection({
                 >
                   {t('settings.shortcuts.cancel')}
                 </Button>
+              </>
+            ) : unavailable ? (
+              <>
+                <Kbd>{combos.map(c => formatAppShortcutCombo(c, platform)).join(' / ') || t('settings.shortcuts.none')}</Kbd>
+                {deleteButton}
               </>
             ) : !def.rebindable ? (
               <span
@@ -1092,6 +1126,19 @@ export function KeyboardShortcutsSection({
                 checked={terminalPreferCtrl}
                 onCheckedChange={setTerminalPreferCtrl}
                 aria-label={t('settings.shortcuts.compatibility.terminalPreferCtrl.label')}
+              />
+            }
+          />
+          <SettingsRow
+            id={keyboardShortcutsSettings.vimMode.targetId}
+            title={t('settings.shortcuts.compatibility.vimMode.label')}
+            hint={t('settings.shortcuts.compatibility.vimMode.description')}
+            trailing={
+              <Switch
+                data-setting-id={keyboardShortcutsSettings.vimMode.id}
+                checked={vimModeEnabled}
+                onCheckedChange={setVimModeEnabled}
+                aria-label={t('settings.shortcuts.compatibility.vimMode.label')}
               />
             }
           />

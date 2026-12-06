@@ -80,6 +80,16 @@ export interface PiExtensionCompatibilityAnalysis {
   scannedFiles: number;
 }
 
+export function hasPiRuntimeRequirements(
+  peerDependencies: Record<string, string> | undefined,
+): boolean {
+  if (!peerDependencies) return false;
+  return PI_RUNTIME_PACKAGES.some((packageName) => {
+    const range = peerDependencies[packageName];
+    return typeof range === 'string' && range.trim().length > 0;
+  });
+}
+
 export function evaluatePiRuntimeRequirements(
   peerDependencies: Record<string, string> | undefined,
   currentVersion: string | undefined,

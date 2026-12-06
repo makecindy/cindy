@@ -64,7 +64,7 @@ export class ConnectionPool {
     // Drop hosts no longer present.
     for (const [id, host] of this.hosts) {
       if (!incoming.has(id)) {
-        await host.disconnect();
+        await host.dispose();
         this.hosts.delete(id);
       }
     }
@@ -94,7 +94,7 @@ export class ConnectionPool {
   async remove(id: string): Promise<void> {
     const host = this.hosts.get(id);
     if (!host) return;
-    await host.disconnect();
+    await host.dispose();
     this.hosts.delete(id);
   }
 
@@ -140,7 +140,7 @@ export class ConnectionPool {
   async dispose(): Promise<void> {
     const all = Array.from(this.hosts.values());
     this.hosts.clear();
-    await Promise.all(all.map((h) => h.disconnect().catch(() => undefined)));
+    await Promise.all(all.map((h) => h.dispose().catch(() => undefined)));
   }
 
   // ── internals ────────────────────────────────────────────────────────────

@@ -25,6 +25,7 @@ import { readAttachedWorktreeBranch } from './attachedBranch';
 import { gitExec, GitExecError } from './gitExec';
 import { ensureManagedWorktreeExcluded } from './managedWorktreeExclude';
 import {
+  buildMultiboxGitEnv,
   buildMultiboxRestoreArgs,
   deferCarriedMultiboxConfig,
   logMultiboxAddResult,
@@ -42,7 +43,7 @@ import {
 import { copyClaudeSiviDirs } from './WorktreeManager';
 import { clearBackgroundCheckoutFailure } from './backgroundCheckoutFailure';
 import { hasRecordedRecovery, restoreRecordedWorktree } from './restoreRecovery';
-import { readRecycleRecord, worktreeGeneration } from './recycleJournal';
+import { InvalidRecycleRecordError, readRecycleRecord, worktreeGeneration } from './recycleJournal';
 import { withWorktreeResourceLock } from './resourceLock';
 import * as store from './worktreeStore';
 import { getDbClient } from '../localDb/client/current';
@@ -64,6 +65,7 @@ const sendReadyWorktrees = new Map<string, number>();
 interface RestoredWorktreeExtras {
   multibox?: boolean;
   multiboxEnv?: Record<string, string>;
+  multiboxWarnings?: string[];
 }
 
 const pendingRestoredExtras = new Map<string, RestoredWorktreeExtras>();
@@ -101,6 +103,8 @@ interface WorktreeRestorePlan {
   status: WorktreeRestoreStatus;
   parsed?: ParsedManagedPath;
   branch?: string;
+  /** The recycle journal exists but is unreadable: never run recorded recovery from it. */
+  recordUnreadable?: true;
 }
 
 interface SessionWorktreeBinding {
@@ -282,14 +286,19 @@ async function addRestoredWorktree(
   // Errors stay visible, never retried as a plain `git worktree add`.
   if (await shouldUseMultibox(baseRepo, { purpose: 'restore' })) {
     const { stdout } = await withMultiboxHeavyOpQueue(
-      () => gitExec(buildMultiboxRestoreArgs(worktreePath, branch), baseRepo),
+      () => gitExec(buildMultiboxRestoreArgs(worktreePath, branch), baseRepo, { extraEnv: buildMultiboxGitEnv() }),
       { baseRepo },
     );
     const parsed = parseMultiboxAddResult(stdout);
     logMultiboxAddResult(worktreePath, stdout, parsed);
     if (snapshot) await deferCarriedMultiboxConfig(baseRepo, worktreePath, snapshot);
     const multiboxEnv = parsed && Object.keys(parsed.environment).length > 0 ? parsed.environment : undefined;
-    return { multibox: true, ...(multiboxEnv ? { multiboxEnv } : {}) };
+    const multiboxWarnings = parsed && parsed.warnings.length > 0 ? parsed.warnings : undefined;
+    return {
+      multibox: true,
+      ...(multiboxEnv ? { multiboxEnv } : {}),
+      ...(multiboxWarnings ? { multiboxWarnings } : {}),
+    };
   }
   const addArgs = ['-c', 'core.longpaths=true', 'worktree', 'add', worktreePath, branch];
   try {
@@ -308,10 +317,11 @@ async function findPendingSnapshot(
   baseRepo: string,
   sessionId: string,
   worktreeName: string,
+  options?: { strict: true },
 ): Promise<{ sha: string; source: 'snapshot' | 'stash' } | null> {
-  const snapshotSha = await getRestorableSnapshotSha(baseRepo, sessionId);
+  const snapshotSha = await getRestorableSnapshotSha(baseRepo, sessionId, options);
   if (snapshotSha) return { sha: snapshotSha, source: 'snapshot' };
-  const fallbackStashSha = await getRestorableAutoStashSha(baseRepo, sessionId, worktreeName);
+  const fallbackStashSha = await getRestorableAutoStashSha(baseRepo, sessionId, worktreeName, options);
   if (fallbackStashSha) return { sha: fallbackStashSha, source: 'stash' };
   return null;
 }
@@ -361,6 +371,7 @@ function restoredWorktreeMeta(
     createdAt: new Date().toISOString(),
     ...(extras?.multibox ? { multibox: true } : {}),
     ...(extras?.multiboxEnv ? { multiboxEnv: extras.multiboxEnv } : {}),
+    ...(extras?.multiboxWarnings?.length ? { multiboxWarnings: extras.multiboxWarnings } : {}),
   };
 }
 
@@ -390,6 +401,9 @@ async function finishRestoredWorktree(
   await store.set(sessionId, restoredWorktreeMeta(sessionId, parsed, worktreePath, branch, extras));
 }
 
+/** Recycle phases in which the registered directory has not started being deleted. */
+const LIVE_CHECKOUT_PHASES: ReadonlySet<string> = new Set(['pending', 'snapshotted', 'restored']);
+
 async function getWorktreeRestorePlan(sessionId: string): Promise<WorktreeRestorePlan> {
   let worktreePath: string | null = null;
   let registeredMeta: WorktreeMeta | null = null;
@@ -407,7 +421,45 @@ async function getWorktreeRestorePlan(sessionId: string): Promise<WorktreeRestor
   if (!worktreePath) return { status: { state: 'no-worktree' } };
   const parsed = parseManagedWorktreePath(worktreePath);
   if (!parsed) return { status: { state: 'no-worktree' } };
-  const recovery = await readRecycleRecord(worktreePath, sessionId);
+  const registeredForPath =
+    registeredMeta && pathKey(registeredMeta.path) === pathKey(worktreePath)
+      ? registeredMeta
+      : null;
+  const restoreName = registeredForPath?.name || parsed.name;
+  const restoreParsed = restoreName === parsed.name ? parsed : { ...parsed, name: restoreName };
+
+  let recovery: Awaited<ReturnType<typeof readRecycleRecord>>;
+  try {
+    recovery = await readRecycleRecord(worktreePath, sessionId);
+  } catch (error) {
+    if (!(error instanceof InvalidRecycleRecordError)) throw error;
+    // Recycling only deletes files after journaling `removing`, and every destructive step
+    // re-reads the journal, so an unreadable one also stops further deletion. Before that
+    // phase (or once restored) the registered directory is the task's live checkout. Any
+    // other state stays untouched: the journal and snapshot are kept and nothing is rebuilt.
+    const registeredHere = registeredForPath !== null
+      && error.phase !== undefined && LIVE_CHECKOUT_PHASES.has(error.phase)
+      && await pathIsDirectory(worktreePath);
+    log.warn(`[restore] unreadable recycle record for ${worktreePath}; recorded recovery unavailable`);
+    if (!registeredHere) {
+      return { status: { state: 'gone', worktreePath }, parsed, recordUnreadable: true };
+    }
+    // Legacy snapshots can exist independently of the journal. Only a successful
+    // probe that finds none allows sending from the registered checkout.
+    let hasSnapshot: boolean | undefined;
+    try {
+      hasSnapshot = (await findPendingSnapshot(
+        restoreParsed.baseRepo, sessionId, restoreParsed.name, { strict: true },
+      )) !== null;
+    } catch (probeError) {
+      log.warn('[restore] legacy snapshot probe failed for unreadable recycle record:', probeError);
+    }
+    return {
+      status: { state: 'present', worktreePath, ...(hasSnapshot === undefined ? {} : { hasSnapshot }) },
+      parsed: restoreParsed,
+      recordUnreadable: true,
+    };
+  }
   if (recovery?.phase === 'restored' && registeredMeta
     && [recovery.generation, recovery.restoredGeneration].includes(worktreeGeneration(registeredMeta))
     && await pathExists(worktreePath)) {
@@ -419,13 +471,6 @@ async function getWorktreeRestorePlan(sessionId: string): Promise<WorktreeRestor
       parsed,
     };
   }
-
-  const registeredForPath =
-    registeredMeta && pathKey(registeredMeta.path) === pathKey(worktreePath)
-      ? registeredMeta
-      : null;
-  const restoreName = registeredForPath?.name || parsed.name;
-  const restoreParsed = restoreName === parsed.name ? parsed : { ...parsed, name: restoreName };
 
   if (await pathExists(worktreePath)) {
     const pending = await findPendingSnapshot(
@@ -491,7 +536,7 @@ export async function getWorktreeRestoreStatus(sessionId: string): Promise<Workt
 async function restoreWorktreeForSessionOnce(sessionId: string): Promise<WorktreeRestoreResult> {
   const plan = await getWorktreeRestorePlan(sessionId);
   const { status } = plan;
-  if ('worktreePath' in status) {
+  if ('worktreePath' in status && !plan.recordUnreadable) {
     try {
       const restored = await restoreRecordedWorktree(sessionId, status.worktreePath);
       if (restored !== null) return { ok: restored, snapshotApplied: restored, ...(restored ? {} : { reason: 'git-error' as const }) };
@@ -500,6 +545,7 @@ async function restoreWorktreeForSessionOnce(sessionId: string): Promise<Worktre
     }
   }
   if (status.state === 'present') {
+    if (plan.recordUnreadable) return { ok: true, snapshotApplied: status.hasSnapshot === false };
     const parsed = plan.parsed ?? parseManagedWorktreePath(status.worktreePath);
     if (!parsed) return { ok: true, snapshotApplied: true };
     const extrasKey = pendingExtrasKey(sessionId, status.worktreePath);
@@ -558,7 +604,7 @@ async function restoreWorktreeForSessionOnce(sessionId: string): Promise<Worktre
       parsed.name,
     );
     if (!snapshotApplied) {
-      if (restoredExtras.multibox || restoredExtras.multiboxEnv) {
+      if (restoredExtras.multibox || restoredExtras.multiboxEnv || restoredExtras.multiboxWarnings?.length) {
         pendingRestoredExtras.set(extrasKey, restoredExtras);
       } else {
         pendingRestoredExtras.delete(extrasKey);

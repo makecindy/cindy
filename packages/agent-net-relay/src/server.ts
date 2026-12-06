@@ -89,6 +89,10 @@ export interface RelayHandle {
 }
 interface Principal { networkId: string; deviceId: string; certificate?: DeviceCertificate; delegation?: Delegation; }
 interface Session { principal: Principal; ws: WebSocket; lastPong: number; remoteControlEnabled: boolean; remoteDesktopEnabled?: boolean; capabilities: string[];
+  /** True only after the client's first valid `presence` frame lands; prevents advertising default `remoteControlEnabled: false` as online. */
+  presenceReported: boolean;
+  /** Set when this session replaced one that peers were already told was online, so an early close still announces offline. */
+  previouslyAnnouncedOnline?: boolean;
   metadata?: DeviceMetadata; metadataWritten?: boolean;
   /** Datagrams forwarded to this device; a queue that stops moving drops new ones (see datagramQueue.ts). */
   datagrams: DatagramSendQueue;
@@ -485,17 +489,18 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
           && value.certificate.transportKey === expected.transportKey ? [value] : []; }) : Object.values(n.devices).filter((d) => d.revokedAt === null);
     return entries.map((d) => {
       const session = sessions.get(key(n.id, d.certificate.deviceId));
-      const reported = session?.metadata?.deviceName ?? d.reportedName ?? d.name;
+      const online = !!session && session.presenceReported && active(session.principal);
+      const reported = (online ? session.metadata?.deviceName : undefined) ?? d.reportedName ?? d.name;
       return { certificate: d.certificate, name: d.customName === undefined ? d.name : d.customName ?? reported, selfName: reported,
-        online: !!session && active(session.principal),
-        ...d.metadata, ...session?.metadata, lastSeenAt: session ? now() : d.lastSeenAt,
-        busy: !!session && !!session.metadata?.busy,
+        online,
+        ...d.metadata, ...(online ? session.metadata : undefined), lastSeenAt: online ? now() : d.lastSeenAt,
+        busy: online && !!session.metadata?.busy,
         notificationKey: n.pushTokens[d.certificate.deviceId]?.notificationKey,
-        remoteControlEnabled: session?.remoteControlEnabled ?? false,
-        ...(session && active(session.principal) && typeof session.remoteDesktopEnabled === 'boolean'
+        remoteControlEnabled: online ? session.remoteControlEnabled : false,
+        ...(online && typeof session.remoteDesktopEnabled === 'boolean'
           ? { remoteDesktopEnabled: session.remoteDesktopEnabled }
           : {}),
-        capabilities: session?.capabilities ?? [] };
+        capabilities: online ? session.capabilities : [] };
     });
   }
   function announce(networkId: string): void {
@@ -515,7 +520,8 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
   }
   function localHostStatus(deviceId: string, networkId: string): { online: boolean; capabilities: string[] } {
     const session = sessions.get(key(networkId, deviceId));
-    return { online: !!session && active(session.principal), capabilities: session?.capabilities ?? [] };
+    const online = !!session && session.presenceReported && active(session.principal);
+    return { online, capabilities: online ? session.capabilities : [] };
   }
   /** Another replica changed this network: close the sessions it no longer admits, then republish. */
   function refresh(networkId: string): void {
@@ -1311,12 +1317,14 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         if (closing || draining || !owns(principal.networkId) || !active(principal)) { ws.close(1012, 'network moved'); return; }
         const id = key(principal.networkId, principal.deviceId);
         const replaced = sessions.get(id);
+        const previouslyAnnouncedOnline = !!replaced && (replaced.presenceReported || !!replaced.previouslyAnnouncedOnline);
         if (replaced?.udp && udpSessions.get(replaced.udp.session.toString('hex')) === replaced) udpSessions.delete(replaced.udp.session.toString('hex'));
         replaced?.ws.close(4409, 'replaced');
         // Only clients that ask for this packet format, over an encrypted or local connection, get UDP credentials: one that
         // cannot use them (older Desktop, Mobile) never registers, so it gets no key and the relay keeps no UDP state for it.
         const wantsUdp = udpSocket !== null && req.headers[UDP_RELAY_HEADER] === UDP_RELAY_VERSION && confidentialUpgrade(req);
         const session: Session = { principal, ws, lastPong: now(), remoteControlEnabled: false, capabilities: [],
+          presenceReported: false, ...(previouslyAnnouncedOnline ? { previouslyAnnouncedOnline: true } : {}),
           datagrams: new DatagramSendQueue(ws, {
             stalled: (waitedMs, bufferedBytes) => logger.warn({ waitedMs: Math.round(waitedMs), bufferedBytes },
               'agent-net session send queue has not moved; dropping datagrams to it until it does'),
@@ -1356,14 +1364,14 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
               }
               if (control.type !== 'presence' || typeof control.remoteControlEnabled !== 'boolean' || !Array.isArray(control.capabilities)
                 || control.capabilities.length > 64 || !control.capabilities.every((v) => typeof v === 'string' && ID_PATTERN.test(v))) throw new Error('invalid');
-              session.remoteControlEnabled = control.remoteControlEnabled;
-              session.capabilities = control.capabilities as string[];
               if ((control.platform !== undefined && (typeof control.platform !== 'string' || control.platform.length > 64))
                 || (control.app !== undefined && (typeof control.app !== 'string' || control.app.length > 64 || !ID_PATTERN.test(control.app)))
                 || (control.appVersion !== undefined && (typeof control.appVersion !== 'string' || control.appVersion.length > 64))
                 || (control.deviceName !== undefined && (typeof control.deviceName !== 'string' || !control.deviceName.trim() || control.deviceName.length > 64))
                 || (control.busy !== undefined && typeof control.busy !== 'boolean')
                 || (control.remoteDesktopEnabled !== undefined && typeof control.remoteDesktopEnabled !== 'boolean')) throw new Error('invalid');
+              session.remoteControlEnabled = control.remoteControlEnabled;
+              session.capabilities = control.capabilities as string[];
               if (typeof control.remoteDesktopEnabled === 'boolean') session.remoteDesktopEnabled = control.remoteDesktopEnabled;
               // Additive V2 metadata preserves offline device management. An old
               // client can omit it without erasing the last known platform.
@@ -1373,6 +1381,8 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
                 ...(typeof control.appVersion === 'string' ? { appVersion: control.appVersion } : {}),
                 ...(typeof control.busy === 'boolean' ? { busy: control.busy } : {}) };
               session.metadata = { ...session.metadata, ...metadata };
+              session.presenceReported = true;
+              session.previouslyAnnouncedOnline = false;
               // Metadata is stable for a socket lifetime. Presence/busy changes
               // must not enqueue an unbounded sequence of disk transactions.
               if (!session.metadataWritten) { session.metadataWritten = true; void store.transaction(state => {
@@ -1404,7 +1414,8 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         ws.on('close', () => {
           if (session.udp && udpSessions.get(session.udp.session.toString('hex')) === session) udpSessions.delete(session.udp.session.toString('hex'));
           if (sessions.get(id) === session) {
-            sessions.delete(id); announce(principal.networkId);
+            sessions.delete(id);
+            if (session.presenceReported || session.previouslyAnnouncedOnline) announce(principal.networkId);
             if (!principal.delegation) void store.transaction(state => {
               const device = state.networks[principal.networkId]?.devices[principal.deviceId];
               if (device && device.revokedAt === null) device.lastSeenAt = now();
@@ -1418,7 +1429,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
             if (hashes?.size === 0) peerHashes.delete(principal.networkId);
           }
         });
-        announce(principal.networkId);
       });
     }).catch((error: unknown) => {
       const status = error instanceof AgentNetError ? error.status : 503;

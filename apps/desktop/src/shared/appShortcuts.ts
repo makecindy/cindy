@@ -117,7 +117,22 @@ export const APP_SHORTCUT_IDS = [
   'switch-session-9',
 ] as const;
 
-export type AppShortcutId = (typeof APP_SHORTCUT_IDS)[number];
+const COMPANION_SHORTCUT_PREFIX = 'open-companion:' as const;
+export type CompanionShortcutId = `${typeof COMPANION_SHORTCUT_PREFIX}${string}`;
+type BuiltInShortcutId = (typeof APP_SHORTCUT_IDS)[number];
+export type AppShortcutId = BuiltInShortcutId | CompanionShortcutId;
+
+export function companionShortcutId(botId: string): CompanionShortcutId {
+  return `${COMPANION_SHORTCUT_PREFIX}${botId}`;
+}
+
+export function isCompanionShortcutId(id: unknown): id is CompanionShortcutId {
+  return typeof id === 'string' && id.startsWith(COMPANION_SHORTCUT_PREFIX) && id.length > COMPANION_SHORTCUT_PREFIX.length;
+}
+
+export function companionIdFromShortcut(id: CompanionShortcutId): string {
+  return id.slice(COMPANION_SHORTCUT_PREFIX.length);
+}
 
 /**
  * 侧边栏对话切换槽位: mod+1..9 跳转到侧边栏第 N 个可见对话(含置顶区, 按渲染
@@ -137,8 +152,8 @@ export const SWITCH_SESSION_SHORTCUT_IDS = [
   'switch-session-9',
 ] as const satisfies readonly AppShortcutId[];
 
-export interface AppShortcutDefinition {
-  id: AppShortcutId;
+export interface AppShortcutDefinition<Id extends AppShortcutId = AppShortcutId> {
+  id: Id;
   scope: AppShortcutScope;
   /** 设置页与速查表分组。 */
   group: AppShortcutGroup;
@@ -168,6 +183,8 @@ export interface AppShortcutDefinition {
   menuBacked?: boolean;
   /** 缺省 = 全平台可用。 */
   platforms?: ReadonlyArray<'darwin' | 'win32' | 'linux'>;
+  /** On Linux this shortcut requires a native X11 session. */
+  linuxX11Only?: boolean;
   /**
    * 平台默认组合, 支持多默认 (如 reload = mod+R 与 F5)。用户 override 时以
    * 单个 combo 整体替换整个默认列表。
@@ -196,7 +213,7 @@ function modCombo(code: string, platform: string, extra: ComboModifiers = {}): A
 
 // 数组顺序即各分组内的默认展示顺序。所有新增带默认组合的条目一律设
 // yieldsToUserBindings: true, 确保老用户已有改绑（含框选截图与语音输入）始终胜出。
-export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
+export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<BuiltInShortcutId>> = [
   // ── 全局与导航 (navigation) ─────────────────────────────────────────────
   {
     id: 'command-palette',
@@ -324,7 +341,9 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
     yieldsToUserBindings: true,
     getDefaultCombos: (platform) => [modCombo('Slash', platform)],
   },
-  // 全局框选截图: 保持既有键位与行为不动。
+  // 全局框选截图: 保持既有键位与行为不动；Linux 仅在原生 X11 会话开放, 默认键与 Windows
+  // 相同 (Alt+Shift+A): GNOME / 常见 IM 的 Linux 版不占用; Ctrl+Shift+A 被 Chrome 标签搜索、
+  // Firefox 附加组件、GNOME 终端全选、JetBrains Find Action、VS Code 块注释占用, 不宜全局注册。
   {
     id: 'region-screenshot',
     scope: 'global',
@@ -332,7 +351,8 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
     labelKey: 'settings.shortcuts.items.region-screenshot.label',
     descriptionKey: 'settings.shortcuts.items.region-screenshot.description',
     rebindable: true,
-    platforms: ['darwin', 'win32'],
+    platforms: ['darwin', 'win32', 'linux'],
+    linuxX11Only: true,
     getDefaultCombos: (platform) =>
       platform === 'darwin'
         ? [combo('KeyA', { ctrl: true, shift: true })]
@@ -730,7 +750,7 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
   // 对话切换 9 槽位 (见 SWITCH_SESSION_SHORTCUT_IDS 注释)。保持 hiddenInSettings
   // 避免设置搜索刷屏，在设置页「全局与导航」组内以可展开子组供用户逐槽改绑。
   ...SWITCH_SESSION_SHORTCUT_IDS.map(
-    (id, index): AppShortcutDefinition => ({
+    (id, index): AppShortcutDefinition<BuiltInShortcutId> => ({
       id,
       scope: 'app',
       group: 'navigation',
@@ -748,19 +768,40 @@ const DEFINITION_MAP: ReadonlyMap<AppShortcutId, AppShortcutDefinition> = new Ma
   APP_SHORTCUT_DEFINITIONS.map((def) => [def.id, def]),
 );
 
+function lookupShortcut(id: AppShortcutId): AppShortcutDefinition | undefined {
+  if (!isCompanionShortcutId(id)) return DEFINITION_MAP.get(id);
+  return {
+    id, scope: 'app', group: 'navigation', rebindable: true, platforms: ['win32'],
+    labelKey: 'settings.shortcuts.openCompanion.label',
+    descriptionKey: 'settings.shortcuts.openCompanion.description',
+    getDefaultCombos: () => [],
+  };
+}
+
+export function shortcutDefinitionsWithOverrides(overrides: AppShortcutOverrides): readonly AppShortcutDefinition[] {
+  const companionIds = Object.keys(overrides).filter(isCompanionShortcutId);
+  if (!companionIds.length) return APP_SHORTCUT_DEFINITIONS;
+  return [...APP_SHORTCUT_DEFINITIONS, ...companionIds.map(getAppShortcutDefinition)];
+}
+
 export function isAppShortcutId(value: unknown): value is AppShortcutId {
-  return typeof value === 'string' && DEFINITION_MAP.has(value as AppShortcutId);
+  return isCompanionShortcutId(value) || (typeof value === 'string' && DEFINITION_MAP.has(value as AppShortcutId));
 }
 
 export function getAppShortcutDefinition(id: AppShortcutId): AppShortcutDefinition {
-  const def = DEFINITION_MAP.get(id);
+  const def = lookupShortcut(id);
   if (!def) throw new Error(`unknown app shortcut id: ${id}`);
   return def;
 }
 
-export function isAppShortcutAvailableOnPlatform(id: AppShortcutId, platform: string): boolean {
-  const def = DEFINITION_MAP.get(id);
+export function isAppShortcutAvailableOnPlatform(
+  id: AppShortcutId,
+  platform: string,
+  linuxX11 = false,
+): boolean {
+  const def = lookupShortcut(id);
   if (!def) return false;
+  if (platform === 'linux' && def.linuxX11Only && !linuxX11) return false;
   if (!def.platforms) return true;
   return (def.platforms as readonly string[]).includes(platform);
 }
@@ -821,9 +862,10 @@ export function normalizeAppShortcutOverrides(raw: unknown, platform: string): A
   const result: AppShortcutOverrides = {};
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
     if (!isAppShortcutId(key)) continue;
-    const def = DEFINITION_MAP.get(key);
+    const def = lookupShortcut(key);
     if (!def || !def.rebindable) continue;
-    if (!isAppShortcutAvailableOnPlatform(key, platform)) continue;
+    // Keep X11 overrides when the same profile is opened on Wayland.
+    if (!isAppShortcutAvailableOnPlatform(key, platform, true)) continue;
     if (value === null) {
       result[key] = null;
       continue;
@@ -853,31 +895,56 @@ export function normalizeAppShortcutOverrides(raw: unknown, platform: string): A
  *    快捷键) —— 由知道该体系的消费端传入; 无此类消费的调用点 (如 main 的
  *    菜单 accelerator, 这些隐藏槽位本就不进菜单) 不传即可, 行为不变。
  */
+/**
+ * Defaults that give way to bindings users already made. Besides the hidden
+ * batch slots (yieldsToUserBindings), a linuxX11Only default is new on Linux:
+ * users could legally bind the same keys there before it existed (or while on
+ * Wayland), and a new default must not take a global key away from them. New
+ * writes still treat it as occupied, so findAppShortcutConflict stays strict.
+ */
+function defaultYieldsToUserBindings(def: AppShortcutDefinition, platform: string): boolean {
+  return def.yieldsToUserBindings === true || (def.linuxX11Only === true && platform === 'linux');
+}
+
 export function getEffectiveAppShortcuts(
   overrides: AppShortcutOverrides,
   platform: string,
   yieldToCombos: ReadonlyArray<AppShortcutCombo> = [],
+  linuxX11 = false,
 ): Map<AppShortcutId, AppShortcutCombo[]> {
-  const overrideEntries: Array<{ scope: AppShortcutScope; combo: AppShortcutCombo }> = [];
-  for (const def of APP_SHORTCUT_DEFINITIONS) {
-    if (!isAppShortcutAvailableOnPlatform(def.id, platform)) continue;
+  const definitions = shortcutDefinitionsWithOverrides(overrides);
+  const overrideEntries: Array<{ id: AppShortcutId; scope: AppShortcutScope; combo: AppShortcutCombo }> = [];
+  for (const def of definitions) {
+    if (!isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11)) continue;
     const override = overrides[def.id];
-    if (override) overrideEntries.push({ scope: def.scope, combo: override });
+    if (override) overrideEntries.push({ id: def.id, scope: def.scope, combo: override });
   }
   const result = new Map<AppShortcutId, AppShortcutCombo[]>();
-  for (const def of APP_SHORTCUT_DEFINITIONS) {
-    if (!isAppShortcutAvailableOnPlatform(def.id, platform)) continue;
+  for (const def of definitions) {
+    if (!isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11)) continue;
     const override = overrides[def.id];
     if (override === null) {
       result.set(def.id, []);
       continue;
     }
     if (override) {
-      result.set(def.id, [override]);
+      // A linuxX11Only key saved on X11 is invisible to writes made on Wayland
+      // by older builds. If another id now holds the same keys, that binding is
+      // the newer choice: never let one key press trigger both.
+      const shadowed =
+        def.linuxX11Only === true &&
+        platform === 'linux' &&
+        overrideEntries.some(
+          (o) =>
+            o.id !== def.id &&
+            appShortcutScopesOverlap(def.scope, o.scope) &&
+            appShortcutCombosEqual(o.combo, override),
+        );
+      result.set(def.id, shadowed ? [] : [override]);
       continue;
     }
     let combos = def.getDefaultCombos(platform);
-    if (def.yieldsToUserBindings) {
+    if (defaultYieldsToUserBindings(def, platform)) {
       combos = combos.filter(
         (c) =>
           !overrideEntries.some(
@@ -1197,6 +1264,27 @@ export function appShortcutScopesOverlap(a: AppShortcutScope, b: AppShortcutScop
 }
 
 /**
+ * A custom key kept for a session type that is not active now (an X11-only
+ * shortcut while on Wayland) still owns its keys: it becomes active again when
+ * the user returns to X11. Its default does not, so it may yield.
+ */
+function matchesRetainedSessionOverride(
+  def: AppShortcutDefinition,
+  overrides: AppShortcutOverrides,
+  platform: string,
+  linuxX11: boolean,
+  comboValue: AppShortcutCombo,
+): boolean {
+  const retained = overrides[def.id];
+  return Boolean(
+    retained &&
+      !isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11) &&
+      isAppShortcutAvailableOnPlatform(def.id, platform, true) &&
+      appShortcutCombosEqual(retained, comboValue),
+  );
+}
+
+/**
  * 跨 id 冲突检测: 给 id 绑 comboValue 时, 是否与其它 id 在重叠 scope 域内的
  * 生效组合 (默认 + overrides 合并后) 撞键。返回占用者 id, 无冲突返回 null。
  * renderer 设置页预检与 main store 写入兜底共用本函数, 校验口径不漂移。
@@ -1206,11 +1294,12 @@ export function findAppShortcutConflict(
   comboValue: AppShortcutCombo,
   overrides: AppShortcutOverrides,
   platform: string,
+  linuxX11 = false,
 ): AppShortcutId | null {
-  const selfDef = DEFINITION_MAP.get(id);
+  const selfDef = lookupShortcut(id);
   if (!selfDef) return null;
-  const effective = getEffectiveAppShortcuts(overrides, platform);
-  for (const def of APP_SHORTCUT_DEFINITIONS) {
+  const effective = getEffectiveAppShortcuts(overrides, platform, [], linuxX11);
+  for (const def of shortcutDefinitionsWithOverrides(overrides)) {
     if (def.id === id) continue;
     if (!appShortcutScopesOverlap(selfDef.scope, def.scope)) continue;
     // 未被 override 的让位槽位默认不构成占用: 用户显式改绑获胜 ——
@@ -1221,14 +1310,15 @@ export function findAppShortcutConflict(
     if (def.yieldsToUserBindings && overrides[def.id] === undefined) continue;
     const combos = effective.get(def.id);
     if (combos?.some((c) => appShortcutCombosEqual(c, comboValue))) return def.id;
+    if (matchesRetainedSessionOverride(def, overrides, platform, linuxX11, comboValue)) return def.id;
   }
   return null;
 }
 
 /**
  * 设置页交互式冲突检测：检查所有当前实际生效的快捷键（包含可见的新增默认项与
- * 已展开的 switch-session-*），用于给出「已被 XXX 占用，可一键替换」引导，避免
- * 静默吞掉另一个可见快捷键。
+ * 已展开的 switch-session-*），以及在当前会话保留但未激活的自定义键（如 Wayland
+ * 下的 X11 截图自定义键），用于给出「已被 XXX 占用，可一键替换」或冲突拦截提示。
  */
 export function findInteractiveAppShortcutConflict(
   id: AppShortcutId,
@@ -1236,15 +1326,17 @@ export function findInteractiveAppShortcutConflict(
   overrides: AppShortcutOverrides,
   platform: string,
   yieldToCombos: ReadonlyArray<AppShortcutCombo> = [],
+  linuxX11 = false,
 ): AppShortcutId | null {
-  const selfDef = DEFINITION_MAP.get(id);
+  const selfDef = lookupShortcut(id);
   if (!selfDef) return null;
-  const effective = getEffectiveAppShortcuts(overrides, platform, yieldToCombos);
-  for (const def of APP_SHORTCUT_DEFINITIONS) {
+  const effective = getEffectiveAppShortcuts(overrides, platform, yieldToCombos, linuxX11);
+  for (const def of shortcutDefinitionsWithOverrides(overrides)) {
     if (def.id === id) continue;
     if (!appShortcutScopesOverlap(selfDef.scope, def.scope)) continue;
     const combos = effective.get(def.id);
     if (combos?.some((c) => appShortcutCombosEqual(c, comboValue))) return def.id;
+    if (matchesRetainedSessionOverride(def, overrides, platform, linuxX11, comboValue)) return def.id;
   }
   return null;
 }
@@ -1254,26 +1346,27 @@ export type YieldedAppShortcutReason =
   | { kind: 'voice' };
 
 /**
- * 若某新增默认键因 yieldsToUserBindings 对老用户已有改绑或语音快捷键让位导致生效
- * 组合为空，返回让位对象，便于设置页给出清晰提示而非只显示「未设置」。
+ * 若某新增默认键因 yieldsToUserBindings（或 Linux X11 新增默认）对老用户已有改绑或
+ * 语音快捷键让位导致生效组合为空，返回让位对象，便于设置页给出清晰提示而非只显示「未设置」。
  */
 export function findYieldedAppShortcutReason(
   id: AppShortcutId,
   overrides: AppShortcutOverrides,
   platform: string,
   yieldToCombos: ReadonlyArray<AppShortcutCombo> = [],
+  linuxX11 = false,
 ): YieldedAppShortcutReason | null {
-  const def = DEFINITION_MAP.get(id);
-  if (!def || !def.yieldsToUserBindings || overrides[id] !== undefined) return null;
-  if (!isAppShortcutAvailableOnPlatform(id, platform)) return null;
+  const def = lookupShortcut(id);
+  if (!def || !defaultYieldsToUserBindings(def, platform) || overrides[id] !== undefined) return null;
+  if (!isAppShortcutAvailableOnPlatform(id, platform, linuxX11)) return null;
   const defaults = def.getDefaultCombos(platform);
   if (defaults.length === 0) return null;
-  const effective = getEffectiveAppShortcuts(overrides, platform, yieldToCombos).get(id) ?? [];
+  const effective = getEffectiveAppShortcuts(overrides, platform, yieldToCombos, linuxX11).get(id) ?? [];
   if (effective.length > 0) return null;
   for (const c of defaults) {
-    for (const other of APP_SHORTCUT_DEFINITIONS) {
+    for (const other of shortcutDefinitionsWithOverrides(overrides)) {
       if (other.id === id) continue;
-      if (!isAppShortcutAvailableOnPlatform(other.id, platform)) continue;
+      if (!isAppShortcutAvailableOnPlatform(other.id, platform, linuxX11)) continue;
       const otherOverride = overrides[other.id];
       if (
         otherOverride &&

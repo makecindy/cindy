@@ -133,10 +133,10 @@ export function buildAuxiliaryRouteOptions(
     const id = encodeAuxiliaryRouteRef(route.id);
     if (route.hidden && !selected.includes(id)) continue;
     const members = localCandidates(route);
-    const head = members[0] ?? route.candidates.find(isBuiltinCandidate);
-    if (!head) continue;
     const usableMembers = members.filter((candidate) => usable.has(pinOf(candidate)));
-    const sample = usable.get(pinOf(usableMembers[0] ?? head));
+    const head = usableMembers[0] ?? members[0] ?? route.candidates.find(isBuiltinCandidate);
+    if (!head) continue;
+    const sample = usableMembers.length > 0 ? usable.get(pinOf(head)) : undefined;
     const agentKind = agentOf(head.agentKind);
     options.push({
       id,

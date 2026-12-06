@@ -1828,6 +1828,21 @@ describe('FORGE_GUIDE', () => {
     expect(await read('pages')).toBe(FORGE_PAGE_MANUAL);
   });
 
+  // Unit contract for the real bundled document. Synthetic ##-only fixtures
+  // missed that looking up 7.1 returned the chapter 4.7.1 instead of icon help.
+  it('resolves referenced authoring subsections from the shipped guide', async () => {
+    const deps = { forgeGuide: async () => FORGE_GUIDE } as unknown as CindyGhostsMcpDeps;
+    const read = async (section: string) => (await handleForgeGuide(deps, { section })).content[0].text;
+
+    expect(await read('7.1')).toMatch(/^### 7\.1 图标来源/);
+    expect(await read('图标来源')).toBe(await read('7.1'));
+    expect(await read('7.2')).toMatch(/^### 7\.2 打包、安装与验证/);
+    expect(await read('7')).toContain('### 7.2 打包、安装与验证');
+    expect(await read('4.10.3')).toMatch(/^### 4\.10\.3 对话里交给插件的文件/);
+    expect(await read('4.12.2')).toMatch(/^### 4\.12\.2 stdio MCP/);
+    expect(await read('4.0.3b')).toMatch(/^## 4\.0\.3b 宿主统一模型选择器/);
+  });
+
   // 协议:ghost_forge_guide section "pages" 返回的手册与 MCP Apps 请求头按 sha256 公布的
   // 是同一份文件;两者分叉时模型读到的手册与 CDN 上的版本对不上。
   it('serves the same page manual bytes that the MCP Apps manual header hashes', () => {
@@ -2656,9 +2671,11 @@ it('packs the named Host UI author example through the original packer', async (
 // 0.1.122-beta and later must pack; 0.1.121 shipped without UI support and must fail.
 it('packs the shared page, defaults its version floor, and rejects missing HTML or a low floor', async () => {
   const base = { ...GOOD_MANIFEST, schemaVersion: 3, slots: undefined,
+    network: { hosts: ['http://127.0.0.1:48731', 'ws://127.0.0.1:48731'] },
     mcpApps: { ui: { resources: [{
             uri: "ui://planner",
-            file: 'ui/planner.html'
+            file: 'ui/planner.html',
+            csp: { connectDomains: ['ws://127.0.0.1:48731'], resourceDomains: ['http://127.0.0.1:48731'] }
         }], tools: { do_thing: { resourceUri: "ui://planner" } } } } };
   const dir = await makeSrcDir({ 'ghost.json': JSON.stringify(base), 'main.js': '/* fixture */', 'ui/planner.html': '<html>Planner</html>' });
   const result = await packGhostDir(dir);

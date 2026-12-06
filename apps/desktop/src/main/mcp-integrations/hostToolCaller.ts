@@ -54,6 +54,14 @@ export function setHostToolProviders(current: readonly LiziMcpProvider[], owner:
   if (hostServiceCatalog.replace(current)) getGhostSetupChangeBus().emitAll({ source: 'host_config', ref: 'host-services' });
 }
 
+/** Drop Host-tool providers and active computer runtimes when Maker is reset. */
+export function clearHostToolProviders(): void {
+  for (const id of computerRuntimes.keys()) disposePluginHostTools(id);
+  providers = [];
+  providerOwner = null;
+  if (hostServiceCatalog.replace([])) getGhostSetupChangeBus().emitAll({ source: 'host_config', ref: 'host-services' });
+}
+
 /** The existing stable-owner commit hook may retain a live Maker after recovery. */
 export function refreshHostToolProviderOwner(owner: DataOwnerPushStamp): void {
   if (providerOwner && owner.dataOwnerId !== null && providerOwner.dataOwnerId === owner.dataOwnerId &&
@@ -68,13 +76,17 @@ export function getPluginHostToolCaller(): PluginHostToolCaller | undefined {
   return caller;
 }
 
-export async function runPluginHostToolCall<T>(caller: PluginHostToolCaller, operation: () => Promise<T>): Promise<T> {
+export async function runPluginHostToolCall<T>(
+  caller: PluginHostToolCaller,
+  operation: () => Promise<T>,
+  options?: { preVerified?: boolean; skipPostCheck?: boolean },
+): Promise<T> {
   activeCallers++;
   try {
     return await runTaskActionRequest(() => callerScope.run(caller, async () => {
-      caller.assertCurrent();
+      if (!options?.preVerified) caller.assertCurrent();
       const result = await operation();
-      caller.assertCurrent();
+      if (!options?.skipPostCheck) caller.assertCurrent();
       return result;
     }));
   } finally { if (--activeCallers === 0) callerScope.disable(); }
@@ -91,8 +103,18 @@ export const authorizePluginHostToolCall: ToolCallAuthorizer = async call => {
     return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Plugin invocation has no current Host approval.' };
   }
   const admission = admitPluginTaskAction(call, current.assertCurrent, current.assertDeliveryCurrent);
-  return admission.ok ? { ok: true, run: operation =>
-    runPluginHostToolCall(current, () => admission.run!(operation)) } : admission;
+  return admission.ok ? { ok: true, run: operation => {
+    // When still inside the active runPluginHostToolCall scope for this exact invocation,
+    // `runTaskActionRequest` clears ambient task-action state and `admission.run()` re-verifies
+    // right before entering `operation()`. Exit re-verification belongs to the enclosing scope
+    // (either the outer `runPluginHostToolCall`, or `hostToolSlot`'s `assertCurrent()` after
+    // `await runtime.close()` when it passes `skipPostCheck: true`), avoiding duplicate nested
+    // pre/post assertCurrent() disk reads. Detached runs re-wrap with `runPluginHostToolCall`.
+    if (callerScope.getStore() === current) {
+      return runTaskActionRequest(() => admission.run!(operation));
+    }
+    return runPluginHostToolCall(current, () => admission.run!(operation), { preVerified: true });
+  } } : admission;
 };
 
 /** Same providers and injected Host services as ordinary Agent tasks. */

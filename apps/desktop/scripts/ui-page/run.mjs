@@ -156,27 +156,88 @@ function compareOverlay(ref) {
   };
 }
 
-function overviewHtml(rows) {
+function overviewColumnsFor(row) {
+  const isCompare = row.compare ?? row.pairs.some((pair) => pair.length > 1);
+  if (isCompare) return { isCompare: true, cols: 2 };
+  if (row.overviewColumns) return { isCompare: false, cols: row.overviewColumns };
+  const count = row.pairs.flat().length;
+  if (count <= 1) return { isCompare: false, cols: 1 };
+  if (count === 2) return { isCompare: false, cols: 2 };
+  return { isCompare: false, cols: row.viewportWidth && row.viewportWidth <= 800 ? 3 : 2 };
+}
+
+/**
+ * Group variant rows into overview sheets by visual-row budget so multi-stage
+ * `--compare` runs never stack dozens of pairs into one unreadable strip.
+ */
+export function chunkOverviewRows(rows, maxVisualRows = OVERVIEW_ROWS) {
+  const chunks = [];
+  let current = [];
+  let used = 0;
+  for (const row of rows) {
+    const { isCompare, cols } = overviewColumnsFor(row);
+    const pairs = isCompare ? row.pairs : row.pairs.flat().map((image) => [image]);
+    const perLine = isCompare ? 1 : cols;
+    const perPage = maxVisualRows * perLine;
+    for (let start = 0; start < Math.max(1, pairs.length); start += perPage) {
+      const part = pairs.slice(start, start + perPage);
+      const cost = Math.max(1, Math.ceil(part.length / perLine));
+      if (used > 0 && used + cost > maxVisualRows) {
+        chunks.push(current);
+        current = [];
+        used = 0;
+      }
+      current.push(pairs.length <= perPage ? row : {
+        ...row, compare: isCompare, overviewColumns: cols, pairs: part,
+      });
+      used += cost;
+    }
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+export function overviewHtml(rows) {
   const esc = (value) => String(value).replace(/[&<>"]/g, (char) => `&#${char.charCodeAt(0)};`);
-  const stages = [...new Set(rows.flatMap(row => row.pairs.flat().map(image => image.label)))];
+  const renderFigure = (image) =>
+    `<figure><figcaption>${esc(image.label)}</figcaption><img src="/__evidence/${esc(image.src)}"></figure>`;
   return `<!doctype html><meta charset="utf-8"><style>
-    body{margin:0;padding:16px;font:12px -apple-system,system-ui,sans-serif;background:#f4f4f5;color:#18181b}
-    .row{display:grid;grid-template-columns:repeat(${stages.length},minmax(0,1fr));gap:12px;align-items:start;margin-bottom:24px}
-    .label{grid-column:1/-1;line-height:1.5}.failed{color:#b91c1c;font-weight:600}
-    figure{margin:0;background:#fff;border:1px solid #d4d4d8;border-radius:6px;padding:6px}
-    figcaption{margin-bottom:4px;color:#52525b}img{display:block;width:100%;height:440px;object-fit:contain;object-position:top center}.empty{visibility:hidden}
+    *{box-sizing:border-box}
+    body{margin:0;padding:20px;font:12px -apple-system,system-ui,sans-serif;background:#f4f4f5;color:#18181b}
+    .row{display:flex;flex-direction:column;gap:10px;margin-bottom:28px}
+    .row:last-child{margin-bottom:0}
+    .label{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px;line-height:1.4}
+    .title{font-size:14px;font-weight:600;color:#18181b}
+    .meta{color:#52525b}
+    .status{font-weight:500;color:#15803d}
+    .status.failed{color:#b91c1c;font-weight:600}
+    .pairs{display:flex;flex-direction:column;gap:12px}
+    .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
+    .shots{display:grid;gap:12px;align-items:start}
+    figure{margin:0;background:#fff;border:1px solid #d4d4d8;border-radius:8px;padding:8px}
+    figcaption{margin-bottom:6px;font-size:12px;font-weight:500;color:#52525b}
+    img{display:block;max-width:100%;max-height:640px;width:auto;height:auto;margin:0 auto;border-radius:4px}
+    .empty{visibility:hidden}
   </style>${rows
-    .map(
-      (row) =>
-        `<div class="row"><div class="label"><b>${esc(row.title)}</b><br>${esc(row.subtitle)}<br><span class="${row.status === 'failed' ? 'failed' : ''}">${esc(row.status)}${row.warnings ? ` · ${row.warnings} warnings` : ''}</span></div>${stages
-          .map((stage) => {
-            const image = row.pairs.flat().find(image => image.label === stage);
-            return image
-              ? `<figure><figcaption>${esc(image.label)}</figcaption><img src="/__evidence/${image.src}"></figure>`
-              : '<figure class="empty" aria-hidden="true"></figure>';
+    .map((row) => {
+      const { isCompare, cols } = overviewColumnsFor(row);
+      const statusText = `${row.status}${row.warnings ? ` · ${row.warnings} warnings` : ''}`;
+      const header = `<div class="label"><span class="title">${esc(row.title)}</span><span class="meta">${esc(row.subtitle)}</span><span class="status${row.status === 'failed' ? ' failed' : ''}">${esc(statusText)}</span></div>`;
+      if (isCompare) {
+        const pairsHtml = row.pairs
+          .map((pair) => {
+            const cells =
+              pair.length >= 2
+                ? pair.slice(0, 2).map(renderFigure).join('')
+                : `<figure class="empty" aria-hidden="true"></figure>${pair[0] ? renderFigure(pair[0]) : ''}`;
+            return `<div class="pair">${cells}</div>`;
           })
-          .join('')}</div>`,
-    )
+          .join('');
+        return `<section class="row">${header}<div class="pairs">${pairsHtml}</div></section>`;
+      }
+      const shotsHtml = row.pairs.flat().map(renderFigure).join('');
+      return `<section class="row">${header}<div class="shots" style="grid-template-columns:repeat(${cols},minmax(0,1fr))">${shotsHtml}</div></section>`;
+    })
     .join('')}`;
 }
 
@@ -859,7 +920,9 @@ export async function runPlan(plan, options, externalSignal) {
             subtitle: `${variant.theme} · ${variant.locale} · ${variant.viewport.width}×${variant.viewport.height}`,
             status: after.status,
             warnings: after.warnings.length,
-            // Before/after of the same capture sit side by side and wrap as one unit.
+            compare: Boolean(before),
+            viewportWidth: variant.viewport.width,
+            // Before/after of the same capture sit side by side as a 2-column pair.
             pairs: (after.focus.length
               ? after.focus.map((item) => item.file)
               : after.screenshots
@@ -882,14 +945,19 @@ export async function runPlan(plan, options, externalSignal) {
         if (app) await freshElectronPage({ width: 1600, height: 900 });
         const context = app
           ? electronPage.context()
-          : await browser.newContext({ viewport: { width: 1600, height: 900 } });
+          : await browser.newContext({
+              viewport: { width: 1600, height: 900 },
+              deviceScaleFactor: 2,
+            });
         if (!app) await routePage(context);
         const page = app ? electronPage : await context.newPage();
-        // A few rows per image keeps each overview readable when opened at screen size.
+        // Keep each overview sheet within a readable visual-row budget (and safely under
+        // Chromium's max texture height even at 2x DPI).
         summary.overviews = [];
-        for (let start = 0; start < rows.length; start += OVERVIEW_ROWS) {
-          const suffix = start ? `-${start / OVERVIEW_ROWS + 1}` : '';
-          current.overview = overviewHtml(rows.slice(start, start + OVERVIEW_ROWS));
+        const chunks = chunkOverviewRows(rows);
+        for (let index = 0; index < chunks.length; index++) {
+          const suffix = index ? `-${index + 1}` : '';
+          current.overview = overviewHtml(chunks[index]);
           if (app) {
             await writeFile(
               path.join(scratch, 'bundle', `overview${suffix}.html`),
@@ -902,8 +970,13 @@ export async function runPlan(plan, options, externalSignal) {
               Array.from(document.images).map((img) => img.decode().catch(() => {})),
             );
           });
+          const screenshotScale = await page.evaluate(() =>
+            document.documentElement.scrollHeight * window.devicePixelRatio > 15000
+              ? 'css'
+              : 'device',
+          );
           const file = path.join(evidence, `overview${suffix}.png`);
-          await page.screenshot({ path: file, fullPage: true, scale: 'css' });
+          await page.screenshot({ path: file, fullPage: true, scale: screenshotScale });
           summary.overviews.push(file);
         }
         summary.overview = summary.overviews[0] ?? null;

@@ -1198,6 +1198,41 @@
       "when": 1796084739943,
       "tag": "0170_subagent_transcript_entries",
       "breakpoints": true
+    },
+    {
+      "idx": 171,
+      "version": "6",
+      "when": 1796215480055,
+      "tag": "0171_session_title_source",
+      "breakpoints": true
+    },
+    {
+      "idx": 172,
+      "version": "6",
+      "when": 1796369247765,
+      "tag": "0172_goal_network_recovery_budget",
+      "breakpoints": true
+    },
+    {
+      "idx": 173,
+      "version": "6",
+      "when": 1796385758218,
+      "tag": "0173_session_im_channel",
+      "breakpoints": true
+    },
+    {
+      "idx": 174,
+      "version": "6",
+      "when": 1796401753648,
+      "tag": "0174_spicy_secret_warriors",
+      "breakpoints": true
+    },
+    {
+      "idx": 175,
+      "version": "6",
+      "when": 1796440632098,
+      "tag": "0175_yummy_ozymandias",
+      "breakpoints": true
     }
   ]
 }

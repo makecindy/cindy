@@ -1,6 +1,6 @@
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
-import { Copy, RotateCcw, Settings, type LucideIcon } from 'lucide-react';
+import { Bell, Copy, ExternalLink, FileText, RefreshCw, RotateCcw, Settings, type LucideIcon } from 'lucide-react';
 import { isGhostCardIconName, type GhostCardIconName } from '../../shared/ghost';
 
 /** 卡内图标位用的就是 App 里的同名 Lucide 图标,不另画一份。 */
@@ -8,6 +8,10 @@ const ICONS = {
   settings: Settings,
   copy: Copy,
   'rotate-ccw': RotateCcw,
+  'refresh-cw': RefreshCw,
+  bell: Bell,
+  'file-text': FileText,
+  'external-link': ExternalLink,
 } satisfies Record<GhostCardIconName, LucideIcon>;
 const markup = new Map<LucideIcon, string>();
 

@@ -172,7 +172,7 @@ function ownerTurnRequired(): ToolResult {
     ok: false,
     errorCode: 'OWNER_TURN_REQUIRED',
     message:
-      '只有 Cindy 主人本人在本机、手机远程或私聊中发起的请求才能更新 Cindy；自动化、其他任务、群成员或共享任务成员的消息不能触发。',
+      '只有当前 Cindy 用户本人在本机、手机远程或私聊中发起的请求才能更新 Cindy；自动化、其他任务、群成员或共享任务成员的消息不能触发。',
   };
 }
 

@@ -17,6 +17,7 @@ import { isValidPluginResourceId } from './internal/pluginResourceId.js';
 import { isSafeGhostRelativePath } from './internal/ghostPath.js';
 import { GHOST_README_MAX_BYTES, GHOST_README_MAX_IMAGES } from './readme.js';
 import { isValidPluginNamespace, parseOptionalNamespace } from './internal/namespace.js';
+import { parsePluginRatingStatistics, type PluginRatingStatistics } from './reviews.js';
 
 export {
   AUTHOR_DECLARED_NAMESPACE_REASON,
@@ -163,6 +164,7 @@ export function parsePluginUsageStatistics(value: unknown): PluginUsageStatistic
 
 /** Plugin 列表项；只含市场展示和版本对账所需的摘要。 */
 export interface VisiblePluginSummary {
+  ratingStatistics?: PluginRatingStatistics;
   /** plugin-server 生成的永久资源 ID，也是客户端管理安装实例的主键。 */
   id: string;
   /** 包内 `ghost.json.id`；跨不同来源允许重名，不能代替 `id`。 */
@@ -192,6 +194,7 @@ export interface VisiblePluginSummary {
 
 /** Plugin 详情；展示字段必须与 `currentRelease.manifest` 保持一致。 */
 export interface VisiblePluginDetail {
+  ratingStatistics?: PluginRatingStatistics;
   /** plugin-server 生成的永久资源 ID，也是客户端管理安装实例的主键。 */
   id: string;
   /** 包内 `ghost.json.id`；跨不同来源允许重名，不能代替 `id`。 */
@@ -488,10 +491,12 @@ function parseVisiblePluginSummary(value: unknown, index: number, options?: Plug
   const path = `plugins[${index}]`;
   const { raw, ...base } = parseVisiblePluginBase(value, path);
   const downloadStatistics = parsePluginDownloadStatistics(raw.downloadStatistics);
+  const ratingStatistics = parsePluginRatingStatistics(raw.ratingStatistics);
   return {
     ...base,
     ...(parsePluginUsageStatistics(raw.usageStatistics) ? { usageStatistics: parsePluginUsageStatistics(raw.usageStatistics) } : {}),
     ...(downloadStatistics ? { downloadStatistics } : {}),
+    ...(ratingStatistics ? { ratingStatistics } : {}),
     currentRelease: parseReleaseSummary(raw.currentRelease, `${path}.currentRelease`, options),
   };
 }
@@ -499,6 +504,7 @@ function parseVisiblePluginSummary(value: unknown, index: number, options?: Plug
 function parseVisiblePluginDetail(value: unknown, path: string, options?: PluginObjectUrlOptions): VisiblePluginDetail {
   const { raw, ...parsed } = parseVisiblePluginBase(value, path);
   const downloadStatistics = parsePluginDownloadStatistics(raw.downloadStatistics);
+  const ratingStatistics = parsePluginRatingStatistics(raw.ratingStatistics);
   const currentRelease = parseReleaseDetail(
     raw.currentRelease,
     parsed.ghostId,
@@ -531,6 +537,7 @@ function parseVisiblePluginDetail(value: unknown, path: string, options?: Plugin
     ...parsed,
     ...(parsePluginUsageStatistics(raw.usageStatistics) ? { usageStatistics: parsePluginUsageStatistics(raw.usageStatistics) } : {}),
     ...(downloadStatistics ? { downloadStatistics } : {}),
+    ...(ratingStatistics ? { ratingStatistics } : {}),
     currentRelease,
     ...(readme !== undefined ? { readme } : {}),
   };

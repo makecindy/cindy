@@ -34,16 +34,24 @@ const SNAPSHOT_COUNT_QUERY_BATCH_SIZE = 200;
 export interface AgentInputQueueSnapshotState {
   items: AgentInputQueueSnapshotItem[];
   orcaReportsStopped: boolean;
+  /** True when the user explicitly paused the queue (Stop / Rewind), distinct from restore pause. */
+  queuePausedByUser?: boolean;
 }
 export type AgentInputQueueSnapshotItem = AgentInputQueuedMessage & {
+  /** Only coordinator-owned snapshots may carry this pre-vendor/ACK boundary. */
+  orcaBatchDispatch?: 'preparing' | 'unconfirmed';
   unsentGeneration?: string;
   ownedAttachmentReceipts?: QueuedAttachmentReceipt[];
+  /** A retry copy of an accepted history row; its attachments replay that row's owned files. */
+  acceptedReplay?: true;
 };
 
 /** A wrapper keeps old runtimes from loading a retained message into their
  * runnable queue. The row and the pending -> unsent move share one snapshot. */
 const UNSENT_INPUT_TYPE = 'unsent-input';
 const ATTACHMENT_RECEIPTS_TYPE = 'queue-attachment-receipts';
+/** Older readers drop this non-message record; the copy then stages its attachments again. */
+const ACCEPTED_REPLAY_TYPE = 'accepted-history-replay';
 function readAttachmentReceipts(value: unknown): QueuedAttachmentReceipt[] {
   return Array.isArray(value) ? value.filter((entry): entry is QueuedAttachmentReceipt => {
     if (!entry || typeof entry !== 'object' || typeof entry.url !== 'string') return false;
@@ -66,8 +74,10 @@ function readSnapshotItem(value: unknown): AgentInputQueueSnapshotItem | undefin
 
 function withoutSnapshotMetadata(value: AgentInputQueueSnapshotItem): AgentInputQueuedMessage {
   // Only the tagged record can give an old queued item an unsent generation.
-  if (!('unsentGeneration' in value) && !('ownedAttachmentReceipts' in value)) return value;
+  if (!('unsentGeneration' in value) && !('ownedAttachmentReceipts' in value) && !('acceptedReplay' in value)) return value;
   const { unsentGeneration: _ignored, ownedAttachmentReceipts: _untrusted, ...item } = value;
+  // Only the tagged record marks an accepted replay, never an inline message field.
+  delete item.acceptedReplay;
   return item;
 }
 // Keep the existing array format: older readers ignore this non-message record
@@ -78,6 +88,16 @@ export function isOrcaReportStopSnapshotMarker(value: unknown): boolean {
     && Object.keys(value).length === 2
     && (value as typeof ORCA_REPORT_STOP).type === ORCA_REPORT_STOP.type
     && (value as typeof ORCA_REPORT_STOP).version === 1;
+}
+// Persists explicit user queue pauses (Stop / Rewind) across restarts without schema changes.
+// Older readers ignore non-message records and fall back to restore pause; new readers
+// auto-resume queues that were not explicitly paused before restart.
+const QUEUE_USER_PAUSED = { type: 'queue-user-paused', version: 1 } as const;
+export function isQueueUserPausedSnapshotMarker(value: unknown): boolean {
+  return !!value && typeof value === 'object'
+    && Object.keys(value).length === 2
+    && (value as typeof QUEUE_USER_PAUSED).type === QUEUE_USER_PAUSED.type
+    && (value as typeof QUEUE_USER_PAUSED).version === 1;
 }
 
 /** per-session 写链:只做覆盖写/删除排队保序,无读改写。 */
@@ -114,7 +134,11 @@ function queueOwner() {
 function assertQueueOwner(owner: CurrentDbClientSnapshot) {
   if (getCurrentDbClientSnapshot()?.clientEpoch !== owner.clientEpoch) throw new Error('DbClient not ready');
 }
-const pendingCancellations = new Map<string, Set<string>>();
+interface ExpiredInputReceipt {
+  senderSessionId: string;
+  expiresAtMs: number;
+}
+const pendingCancellations = new Map<string, Map<string, ExpiredInputReceipt | undefined>>();
 // Keep successful cancellations in memory too: a concurrent enqueue's final SELECT may
 // have completed just before the tombstone committed, while its continuation is still queued.
 // This is a replay fence, not evidence that cancellation beat an existing user row.
@@ -124,12 +148,12 @@ async function flushCancellations(owner: CurrentDbClientSnapshot, sessionId: str
   const key = queueKey(owner, sessionId);
   const intents = pendingCancellations.get(key);
   if (!intents) return;
-  for (const clientId of intents) {
+  for (const [clientId, expiry] of intents) {
     assertQueueOwner(owner);
     const now = Date.now();
     await owner.client.drizzle.insert(messages).values({
       id: randomUUID(), sessionId, clientId, role: 'message_tombstone',
-      content: 'null', createdAt: now, rewindAt: now,
+      content: expiry ? JSON.stringify({ state: 'expired', ...expiry }) : 'null', createdAt: now, rewindAt: now,
     }).onConflictDoNothing();
     intents.delete(clientId);
   }
@@ -189,11 +213,11 @@ export async function awaitAgentInputQueueSnapshotPersistence(sessionId: string)
 }
 
 /** Seal cancellation before the following queue snapshot can forget its delivery ID. */
-export async function saveCancelledInputDelivery(sessionId: string, clientId: string): Promise<boolean> {
+export async function saveCancelledInputDelivery(sessionId: string, clientId: string, expiry?: ExpiredInputReceipt): Promise<boolean> {
   const owner = queueOwner();
   const key = queueKey(owner, sessionId);
-  const intents = pendingCancellations.get(key) ?? new Set<string>();
-  intents.add(clientId);
+  const intents = pendingCancellations.get(key) ?? new Map<string, ExpiredInputReceipt | undefined>();
+  if (!intents.has(clientId)) intents.set(clientId, expiry);
   pendingCancellations.set(key, intents);
   const cancelled = cancelledDeliveryIds.get(key) ?? new Set<string>();
   cancelled.add(clientId);
@@ -206,6 +230,19 @@ export async function saveCancelledInputDelivery(sessionId: string, clientId: st
   assertQueueOwner(owner);
   if (!rows[0]) throw new Error('Input delivery cancellation unavailable');
   return rows[0].role === 'message_tombstone';
+}
+
+/** Only the sender can retrieve its terminal receipt; message text is never retained here. */
+export async function readExpiredSessionInput(sessionId: string, clientId: string, senderSessionId: string) {
+  const owner = queueOwner();
+  await chainWrite(sessionId, 'cancellation', async () => undefined);
+  const [row] = await owner.client.drizzle.select({ content: messages.content }).from(messages)
+    .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId), eq(messages.role, 'message_tombstone')));
+  assertQueueOwner(owner);
+  const receipt = row?.content ? JSON.parse(row.content) : null;
+  return receipt?.state === 'expired' && receipt.senderSessionId === senderSessionId && Number.isFinite(receipt.expiresAtMs)
+    ? { status: 'expired' as const, source: senderSessionId, expires_at: new Date(receipt.expiresAtMs).toISOString() }
+    : null;
 }
 
 /** Queue ownership and terminal history share the existing durable clientId namespace. */
@@ -231,11 +268,15 @@ export async function readInputDeliveryReceipts(
   // Match restoration's per-entry validation without rewriting the durable snapshot.
   const pending = new Set<string>();
   const unsent = new Set<string>();
+  const provisional = new Set<string>();
   for (const value of raw) {
     const item = readSnapshotItem(value);
     if (!item) continue;
     const ids = item.unsentGeneration ? unsent : pending;
     ids.add(item.clientId);
+    if (item.origin?.kind === 'orca' && (item.orcaBatchDispatch === 'preparing' || item.orcaBatchDispatch === 'unconfirmed')) {
+      provisional.add(item.clientId);
+    }
     if (Array.isArray(item.mergedDeliveryClientIds)) {
       for (const id of item.mergedDeliveryClientIds) if (typeof id === 'string') ids.add(id);
     }
@@ -255,7 +296,8 @@ export async function readInputDeliveryReceipts(
     return {
       clientId,
       state: row
-        ? row.role === 'message_tombstone' || row.rewindAt !== null || row.cleared === 1 ? 'removed' : 'accepted'
+        ? row.role === 'message_tombstone' || row.rewindAt !== null || row.cleared === 1 ? 'removed'
+          : provisional.has(clientId) && row.role === 'user' ? 'pending' : 'accepted'
         : pending.has(clientId) ? 'pending'
           : unsent.has(clientId) ? options.supportsUnsentInputs ? 'pending' : 'removed'
             : 'unknown',
@@ -291,6 +333,7 @@ export function saveAgentInputQueueSnapshot(
   sessionId: string,
   items: AgentInputQueueSnapshotItem[],
   orcaReportsStopped = false,
+  queuePausedByUser = false,
 ): Promise<void> {
   return chainWrite(sessionId, 'snapshot', async (owner) => {
     try {
@@ -304,13 +347,17 @@ export function saveAgentInputQueueSnapshot(
       const persistableItems = items.map(item => sanitizeQueuedMessageForPersistence(item) as AgentInputQueueSnapshotItem);
       const encode = (rows: AgentInputQueueSnapshotItem[]) => {
         const records = rows.flatMap((row) => {
-          const { unsentGeneration: generation, ownedAttachmentReceipts: receipts, ...item } = row;
+          const { unsentGeneration: generation, ownedAttachmentReceipts: receipts, acceptedReplay, ...item } = row;
           return [
             generation ? { type: UNSENT_INPUT_TYPE, generation, item } : item,
             ...(receipts?.length ? [{ type: ATTACHMENT_RECEIPTS_TYPE, clientId: item.clientId, receipts }] : []),
+            ...(acceptedReplay && !generation ? [{ type: ACCEPTED_REPLAY_TYPE, clientId: item.clientId }] : []),
           ];
         });
-        return JSON.stringify(orcaReportsStopped ? [...records, ORCA_REPORT_STOP] : records);
+        const markers: Array<typeof ORCA_REPORT_STOP | typeof QUEUE_USER_PAUSED> = [];
+        if (orcaReportsStopped) markers.push(ORCA_REPORT_STOP);
+        if (rows.length > 0 && queuePausedByUser) markers.push(QUEUE_USER_PAUSED);
+        return JSON.stringify(markers.length > 0 ? [...records, ...markers] : records);
       };
       let payload = encode(persistableItems);
       if (payload.length > MAX_PAYLOAD_BYTES) {
@@ -395,6 +442,88 @@ export async function listQueuedOrcaReportSessionIds(): Promise<string[]> {
   return rows.map(row => row.sessionId);
 }
 
+const pendingErrorTail = `EXISTS (
+  SELECT 1 FROM messages AS error
+  WHERE error.rowid = (
+    SELECT tail.rowid FROM messages AS tail
+    WHERE tail.session_id = session.id
+      AND tail.rewind_at IS NULL
+      AND tail.created_at > COALESCE(session.cleared_at, 0)
+    ORDER BY tail.created_at DESC, tail.rowid DESC
+    LIMIT 1
+  )
+    AND error.role = 'error'
+    AND CASE WHEN json_valid(error.content) THEN json_extract(error.content, '$.dismissed') IS NOT 1
+             ELSE 1 END
+)`;
+
+export async function hasPendingStartupQueueError(sessionId: string): Promise<boolean> {
+  const owner = queueOwner();
+  const rows = await owner.client.query<{ blocked: number }>(
+    `SELECT 1 AS blocked FROM sessions AS session WHERE session.id = ? AND ${pendingErrorTail}`,
+    [sessionId],
+  );
+  assertQueueOwner(owner);
+  return rows.length > 0;
+}
+
+/**
+ * Startup discovery for active sessions whose pre-restart queued inputs were not explicitly
+ * paused by the user and have no interrupted turn or unresolved visible error ahead of them.
+ *
+ * Sessions with an unfinished interrupted turn (`active_turn_started_at > last_turn_ended_at`)
+ * are intentionally excluded here so queued follow-ups never jump ahead of that interrupted turn;
+ * they unlock automatically once the interrupted turn finishes or is resumed.
+ */
+export async function listResumableQueuedSessionIds(): Promise<string[]> {
+  const owner = queueOwner();
+  const rows = await owner.client.query<{ sessionId: string }>(
+    `SELECT snapshot.session_id AS sessionId
+     FROM agent_input_queue_snapshots AS snapshot
+     JOIN sessions AS session ON session.id = snapshot.session_id
+     WHERE session.status = 'active'
+       AND session.archived_at IS NULL
+       AND (
+         session.active_turn_started_at IS NULL
+         OR session.active_turn_started_at <= COALESCE(session.last_turn_ended_at, 0)
+       )
+       AND json_valid(snapshot.payload) = 1
+       AND json_type(snapshot.payload) = 'array'
+       AND EXISTS (
+         SELECT 1 FROM json_each(snapshot.payload) AS item
+         WHERE CASE WHEN item.type = 'object' THEN
+           json_type(item.value, '$.clientId') = 'text'
+           AND length(json_extract(item.value, '$.clientId')) > 0
+           AND json_type(item.value, '$.text') = 'text'
+           AND json_type(item.value, '$.persistedContent') = 'text'
+           AND json_type(item.value, '$.chatMessage') = 'object'
+           AND json_type(item.value, '$.createOpts') = 'object'
+           AND json_extract(item.value, '$.createOpts.agentKind')
+               IN ('claude-code', 'codex', 'pi')
+           AND COALESCE(json_extract(item.value, '$.origin.kind'), '') <> 'scheduler'
+         ELSE 0 END
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM json_each(snapshot.payload) AS marker
+         WHERE CASE WHEN marker.type = 'object' THEN
+           (
+             (
+               json_extract(marker.value, '$.type') = 'queue-user-paused'
+               OR json_extract(marker.value, '$.type') = 'orca-report-stop'
+             )
+             AND json_extract(marker.value, '$.version') = 1
+             AND (SELECT count(*) FROM json_each(marker.value)) = 2
+           )
+         ELSE 0 END
+       )
+       AND NOT ${pendingErrorTail}
+     ORDER BY snapshot.updated_at DESC`,
+    [],
+  );
+  assertQueueOwner(owner);
+  return rows.map(row => row.sessionId);
+}
+
 /**
  * Count restorable snapshot rows in SQLite without returning or parsing their message bodies in JS.
  *
@@ -453,6 +582,8 @@ export async function loadAgentInputQueueSnapshotCounts(
                       SELECT 1
                       FROM messages
                       WHERE messages.session_id = snapshot.session_id
+                        AND (COALESCE(json_extract(snapshot_item.value, '$.orcaBatchDispatch'), '') NOT IN ('preparing', 'unconfirmed')
+                             OR messages.role <> 'user' OR messages.rewind_at IS NOT NULL)
                         AND messages.client_id = json_extract(
                           snapshot_item.value,
                           '$.clientId'
@@ -528,6 +659,7 @@ export async function loadAgentInputQueueSnapshotState(
     return { items: [], orcaReportsStopped: false };
   }
   const orcaReportsStopped = parsed.some(isOrcaReportStopSnapshotMarker);
+  const userPausedMarkers = parsed.filter(isQueueUserPausedSnapshotMarker).length;
   const attachmentReceipts = new Map<string, QueuedAttachmentReceipt[]>();
   let attachmentMarkers = 0;
   for (const value of parsed) {
@@ -536,6 +668,14 @@ export async function loadAgentInputQueueSnapshotState(
     attachmentMarkers++;
     attachmentReceipts.set(value.clientId, readAttachmentReceipts(value.receipts));
   }
+  const acceptedReplays = new Set<string>();
+  let replayMarkers = 0;
+  for (const value of parsed) {
+    if (value?.type !== ACCEPTED_REPLAY_TYPE || typeof value.clientId !== 'string'
+      || Object.keys(value).length !== 2) continue;
+    replayMarkers++;
+    acceptedReplays.add(value.clientId);
+  }
   const validItems = parsed.flatMap(value => {
     const item = readSnapshotItem(value);
     return item ? [item] : [];
@@ -543,9 +683,15 @@ export async function loadAgentInputQueueSnapshotState(
   const sanitized = validItems.map(item => sanitizeQueuedMessageForPersistence(item) as AgentInputQueueSnapshotItem);
   const items = sanitized.map(item => {
     const receipts = attachmentReceipts.get(item.clientId);
-    return receipts?.length ? { ...item, ownedAttachmentReceipts: receipts } : item;
+    const acceptedReplay = !item.unsentGeneration && acceptedReplays.has(item.clientId);
+    return receipts?.length || acceptedReplay
+      ? { ...item, ...(receipts?.length ? { ownedAttachmentReceipts: receipts } : {}), ...(acceptedReplay ? { acceptedReplay: true as const } : {}) }
+      : item;
   });
-  const malformedCount = parsed.length - validItems.length - attachmentMarkers - parsed.filter(isOrcaReportStopSnapshotMarker).length;
+  const queuePausedByUser = items.length > 0 && userPausedMarkers > 0;
+  const malformedCount = parsed.length - validItems.length - attachmentMarkers - replayMarkers
+    - parsed.filter(isOrcaReportStopSnapshotMarker).length
+    - userPausedMarkers;
   if (malformedCount > 0) {
     log.warn('dropped malformed rows from queue snapshot', {
       sessionId,
@@ -558,17 +704,27 @@ export async function loadAgentInputQueueSnapshotState(
       sessionId,
       items: items.length,
     });
-    if (repair) void saveAgentInputQueueSnapshot(sessionId, items, orcaReportsStopped).catch(() => undefined);
+    if (repair) void saveAgentInputQueueSnapshot(sessionId, items, orcaReportsStopped, queuePausedByUser).catch(() => undefined);
   }
-  return { items, orcaReportsStopped };
+  return queuePausedByUser
+    ? { items, orcaReportsStopped, queuePausedByUser: true }
+    : { items, orcaReportsStopped };
 }
 
 export async function getPersistedInputClientIds(
   sessionId: string,
   clientIds: string[],
+  batchRecoveryIds?: ReadonlySet<string>,
 ): Promise<Set<string>> {
   if (clientIds.length === 0) return new Set<string>();
   const db = getDbClient().drizzle;
+  if (batchRecoveryIds?.size) {
+    // A prepared user row exists before dispatch. A tombstone or rewind still wins.
+    const rows = await db.select({ clientId: messages.clientId, role: messages.role, rewindAt: messages.rewindAt })
+      .from(messages).where(and(eq(messages.sessionId, sessionId), inArray(messages.clientId, clientIds)));
+    return new Set(rows.filter(row =>
+      !batchRecoveryIds.has(row.clientId) || row.role !== 'user' || row.rewindAt !== null).map(row => row.clientId));
+  }
   const rows = await db
     .select({ clientId: messages.clientId })
     .from(messages)

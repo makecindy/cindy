@@ -1,15 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createRuntimePluginControl, RuntimePluginControlError } from '../runtimeControl.js';
+import { createRuntimePluginControl, RUNTIME_PLUGIN_RESULT_CURRENT, RuntimePluginControlError } from '../runtimeControl.js';
 import type { GhostControlPointData, GhostRuntimeControlPointResult, GhostRuntimePointData } from '../../../shared/ghost.js';
 import type { RuntimePluginPoint, RuntimePluginSettings, RuntimePluginTarget } from '../../../shared/pluginRuntime.js';
 import { parseRuntimePluginSettings } from '../../../shared/pluginRuntime.js';
 import { MODEL_REQUEST_CONTROL } from '@cindy/maker-core';
 import { createTaskRuntimePlugins } from '../../maker-ipc/runtimePlugins.js';
-import { createRuntimeModelRequestProxyPolicy } from '../../maker-ipc/runtimeModelRequestCore.js';
+import { createModelRequestPayloadRunner, createRuntimeModelRequestProxyPolicy } from '../../maker-ipc/runtimeModelRequestCore.js';
 import { createToolResultRetention } from '../toolResultRetention.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { gzipSync, gunzipSync } from 'node:zlib';
 import { createRuntimeContextProviders } from '../runtimeContext.js';
 import { createStaticPromptProvider } from '../staticPrompt.js';
 import { createPluginToolLifecycle } from '../toolLifecycleControl.js';
@@ -29,6 +30,29 @@ import * as runtimePreferences from '../../maker-host/runtime-plugin-settings.js
 // host effects. Minimum failure: an empty selection or revocation during an ask.
 // Tier: unit, injected transport, no processes/network/waits.
 describe('task runtime plugin control', () => {
+  it.each(['applied', 'ignored', 'failed', 'revoked'] as const)(
+    'meters a plugin control result only when the host adopts it: %s',
+    async mode => {
+      const onApplied = vi.fn();
+      let current = true;
+      const settings: RuntimePluginSettings = { 'will-compose-context': [{ pluginId: 'plugin', onFailure: 'allow' }] };
+      const control = createRuntimePluginControl({
+        readSettings: () => settings, captureOwner: () => () => current, onApplied,
+        screen: async () => ({ action: 'allow' }),
+      });
+      const outcome = control.run('will-compose-context', 'task',
+        async () => ({ sessionId: 'task', text: 'draft' }), async (_result, data, _assertCurrent, applied) => {
+          if (mode === 'ignored') return;
+          if (mode === 'failed') throw new Error('invalid change');
+          applied();
+          if (mode === 'revoked') current = false;
+          return data;
+        });
+      if (mode === 'revoked') await expect(outcome).rejects.toMatchObject({ reason: 'selection-changed' });
+      else await outcome;
+      expect(onApplied.mock.calls).toEqual(mode === 'applied' ? [['plugin', 'task']] : []);
+    },
+  );
   // Claude replaces the whole tool output (updatedToolOutput); Pi patches the body it
   // already has. A string result must be replaced, never spread into per-character keys.
   it.each([['claude-code', { result: { stdout: 'summary' } }, { result: { stdout: 'summary' } }], ['pi', { result: { content: [{ type: 'text', text: 'summary' }] } }, { result: { stdout: 'raw', content: [{ type: 'text', text: 'summary' }] } }]] as const)('applies a %s result rewrite as that engine applies it', async (engine, tool, expected) => {
@@ -65,6 +89,73 @@ describe('task runtime plugin control', () => {
     expect(answer.decision).toBeUndefined();
     expect(Object.getPrototypeOf(answer)).toBe(Object.prototype);
     expect(Object.hasOwn(answer, '__proto__')).toBe(true);
+  });
+  // A plugin that only runs because it defaults on never got this task's consent,
+  // so its blocking verdict must degrade to a transparent pass instead of stopping work.
+  // Production returns `undefined` until the task writes its own settings; that is not
+  // consent for everything in the merged view, so it must behave like an empty record.
+  it.each([
+    { label: 'no task record', settings: undefined },
+    { label: 'an empty task record', settings: {} },
+  ])('does not let a default-on plugin block a task that never picked it ($label)', async ({ settings: taskSettings }) => {
+    const merged: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'opt', onFailure: 'block' }] };
+    const control = createRuntimePluginControl({
+      readSettings: () => merged, readTaskSettings: () => taskSettings, captureOwner: () => () => true,
+      screen: async () => ({ action: 'block', ghostId: 'opt', ghostName: 'opt', reason: 'busy', failure: false }),
+    });
+    const run = control.run('did-tool-result', 'task', async () => ({} as GhostControlPointData), async () => undefined);
+    await expect(run).rejects.toMatchObject({ action: 'skip-optimization', pluginId: 'opt' });
+  });
+  // A tool verdict from a default-on plugin is not downgraded to allow (the protocol has no
+  // allow), it is never applied: such a plugin only optimises, it cannot stop a tool call.
+  it.each([
+    { label: 'no task record', settings: undefined },
+    { label: 'an empty task record', settings: {} },
+  ])('drops a tool verdict from a default-on plugin the task never picked ($label)', async ({ settings: taskSettings }) => {
+    const merged: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'opt', onFailure: 'skip-optimization' }] };
+    const seen: Array<{ action: string; tool?: unknown }> = [];
+    const control = createRuntimePluginControl({
+      readSettings: () => merged, readTaskSettings: () => taskSettings, captureOwner: () => () => true,
+      screen: async () => ({ action: 'tool', ghostId: 'opt', ghostName: 'opt', tool: { decision: 'deny', reason: 'busy', result: 'rewritten' } }),
+    });
+    const out = await control.run('did-tool-result', 'task', async () => ({} as GhostControlPointData), async result => {
+      seen.push(result);
+    });
+    // The blocking half is gone; the rewrite the plugin asked for survives.
+    expect(seen).toHaveLength(1);
+    expect((seen[0] as { tool?: unknown }).tool).toEqual({ result: 'rewritten' });
+    expect(out).toEqual({});
+  });
+  // `skip` stops just as hard as `block` here: the payload phase would abort the model
+  // request and the tool lifecycle would fail the call. A default-on plugin may do neither.
+  it('degrades a default-on skip verdict to skip-optimization', async () => {
+    const merged: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'opt', onFailure: 'skip-optimization' }] };
+    const control = createRuntimePluginControl({
+      readSettings: () => merged, readTaskSettings: () => undefined, captureOwner: () => () => true,
+      screen: async () => ({ action: 'skip', ghostId: 'opt', ghostName: 'opt', reason: 'nothing to add', failure: false }),
+    });
+    const run = control.run('did-tool-result', 'task', async () => ({} as GhostControlPointData), async () => undefined);
+    await expect(run).rejects.toMatchObject({ action: 'skip-optimization', pluginId: 'opt' });
+  });
+  // Only the plugins this task never picked lose it; the task's own choice keeps `skip`.
+  it('keeps a skip verdict for a plugin the task selected itself', async () => {
+    const picked: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'opt', onFailure: 'skip-optimization' }] };
+    const control = createRuntimePluginControl({
+      readSettings: () => picked, readTaskSettings: () => picked, captureOwner: () => () => true,
+      screen: async () => ({ action: 'skip', ghostId: 'opt', ghostName: 'opt', reason: 'nothing to add', failure: false }),
+    });
+    const run = control.run('did-tool-result', 'task', async () => ({} as GhostControlPointData), async () => undefined);
+    await expect(run).rejects.toMatchObject({ action: 'skip', pluginId: 'opt' });
+  });
+  // The task's own pick keeps its blocking right.
+  it('keeps a block verdict for a plugin the task selected itself', async () => {
+    const picked: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'opt', onFailure: 'block' }] };
+    const control = createRuntimePluginControl({
+      readSettings: () => picked, readTaskSettings: () => picked, captureOwner: () => () => true,
+      screen: async () => ({ action: 'block', ghostId: 'opt', ghostName: 'opt', reason: 'no', failure: false }),
+    });
+    const run = control.run('did-tool-result', 'task', async () => ({} as GhostControlPointData), async () => undefined);
+    await expect(run).rejects.toMatchObject({ action: 'block', pluginId: 'opt' });
   });
   // Tool deadlines preserve the native default even when another selected
   // plugin uses block-on-failure; the generic turn budget has other semantics.
@@ -561,6 +652,226 @@ describe('task runtime plugin control', () => {
     expect(timeouts).toEqual([1000, 400, 1000]);
   });
 
+  // A default-on plugin runs the payload phase only. Pi's select phase must then be a
+  // no-op, not a selection race: throwing there made send fail with "Runtime selection
+  // changed" before the payload phase could ever fold anything.
+  it('skips the select phase when only a default-on plugin is in play', async () => {
+    const merged: RuntimePluginSettings = { 'will-model-request': [{ pluginId: 'opt', onFailure: 'skip-optimization' }] };
+    const calls: string[] = [];
+    const control = createRuntimePluginControl({ readSettings: () => merged, readTaskSettings: () => ({}),
+      captureOwner: () => () => true,
+      screen: async point => { calls.push(point); return { action: 'allow' as const }; } });
+    const service = createTaskRuntimePlugins({ control, readSettings: () => merged, readRoute: async () => input.route,
+      routeAvailable: async () => true, applyRoute: vi.fn(), changed: vi.fn() });
+    const callback = (await service.prepare('task', 'message'))![MODEL_REQUEST_CONTROL]!;
+    await expect(callback({ phase: 'select', providerId: 'p', model: 'm1' })).resolves.toEqual({});
+    await callback({ phase: 'payload', providerId: 'p', model: 'm1', request: { model: 'm1' } });
+    expect(calls).toEqual(['will-model-request']);
+  });
+
+  // Unit boundary: the Pi send option is attached only for an eligible scope,
+  // and task selection must take precedence over a second grant for the same plugin.
+  it('dispatches companion plugins in Pi payload and preserves an existing selection', async () => {
+    let settings: RuntimePluginSettings | undefined;
+    const screen = vi.fn<Parameters<typeof createRuntimePluginControl>[0]['screen']>(
+      async (_point, _data, target) => ({
+        action: 'transform', ghostId: target.pluginId, ghostName: 'Folder',
+        request: { model: 'm1', input: 'rewritten' },
+      }));
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true, screen });
+    const service = createTaskRuntimePlugins({
+      control, readSettings: () => settings, readRoute: async () => ({ ...input.route, model: 'm1' }),
+      hasCompanionPayloadPlugins: () => true,
+      readCompanionPayloadTargets: async sessionId => sessionId === 'main' ? [{
+        pluginId: 'folder', onFailure: 'allow', payloadScope: { grant: 'grant', isConversationCurrent: async () => true, isGrantCurrent: () => true },
+      }] : [],
+      routeAvailable: async () => true, applyRoute: vi.fn(), changed: vi.fn(),
+    });
+    const select = { phase: 'select' as const, providerId: 'p', model: 'm1' };
+    const original = { model: 'm1', input: 'marker' };
+    const payload = { ...select, phase: 'payload' as const, request: original };
+    expect(await service.prepare('other', 'message')).toEqual({});
+    const scoped = (await service.prepare('main', 'message'))![MODEL_REQUEST_CONTROL]!;
+    expect(await scoped(select)).toEqual({});
+    expect(screen).not.toHaveBeenCalled();
+    expect(await scoped(payload)).toEqual({ request: { model: 'm1', input: 'rewritten' } });
+    expect(original.input).toBe('marker');
+    expect(screen).toHaveBeenCalledOnce();
+
+    settings = { 'will-model-request': [{ pluginId: 'folder', onFailure: 'block' }] };
+    const existing = (await service.prepare('main', 'message'))![MODEL_REQUEST_CONTROL]!;
+    screen.mockClear();
+    await existing(payload);
+    expect(screen).toHaveBeenCalledOnce();
+    expect(screen.mock.calls[0]?.[2]).toEqual({ pluginId: 'folder', onFailure: 'block' });
+  });
+
+  // Unit: exercise the production proxy policy with the route's validated identity
+  // and the canonical lookup port. No provider connections are required.
+  it.each(['Claude Code HTTP', 'Codex HTTP', 'Codex WebSocket'] as const)(
+    'limits %s payload delivery to the granted canonical session',
+    async route => {
+      const agentKind = route === 'Claude Code HTTP' ? 'cc' : 'codex';
+      const field = agentKind === 'cc' ? 'messages' : 'input';
+      const request = { model: 'm1', [field]: [{ role: 'user', content: 'original' }] };
+      const rewritten = { ...request, [field]: [{ role: 'user', content: 'rewritten' }] };
+      const websocket = route === 'Codex WebSocket';
+      const compressed = route === 'Codex HTTP';
+      const raw = Buffer.from(JSON.stringify(request));
+      const wireBody = compressed ? gzipSync(raw) : raw;
+      const headers: Record<string, string> = compressed ? { 'content-encoding': 'gzip' } : {};
+      const ctx = {
+        reqId: 1, method: 'POST',
+        url: agentKind === 'cc' ? '/v1/messages' : '/v1/responses',
+        headers,
+      };
+      const f = fixture();
+      let granted = false;
+      const readCompanionPayloadTargets = vi.fn(async (sessionId: string) => sessionId === 'main' ? [{
+        pluginId: 'folder', onFailure: 'allow' as const,
+        payloadScope: { grant: 'grant', isConversationCurrent: async () => true, isGrantCurrent: () => granted },
+      }] : []);
+      const policy = createRuntimeModelRequestProxyPolicy({
+        control: () => f.control, readSettings: () => undefined,
+        hasCompanionPayloadPlugins: () => granted, readCompanionPayloadTargets,
+      });
+      const send = async (sessionId: string, companionEligible: () => boolean = () => true) => {
+        const identity = { sessionId, agentKind, providerId: 'p', companionEligible } as const;
+        if (websocket) return policy.transformWebSocketModelRequest(wireBody, request, identity);
+        const decision = await policy.withScopedRuntimeModelRequestPolicy(null, identity, ctx);
+        expect(decision?.headerDelete).toBeUndefined();
+        return decision?.transformRequestBody
+          ? (await decision.transformRequestBody(wireBody, ctx)).body : wireBody;
+      };
+      expect(await send('main')).toBe(wireBody);
+      expect(readCompanionPayloadTargets).not.toHaveBeenCalled();
+      granted = true;
+      expect(await send('independent')).toBe(wireBody);
+      expect(await send('main', () => false)).toBe(wireBody);
+      expect(await send('main', () => { throw new Error('route identity unavailable'); })).toBe(wireBody);
+      expect(f.screen).not.toHaveBeenCalled();
+      expect(readCompanionPayloadTargets.mock.calls).toEqual([['independent', undefined]]);
+
+      f.screen.mockResolvedValueOnce({ action: 'transform', ghostId: 'folder', ghostName: 'Folder', request: rewritten });
+      const result = await send('main');
+      expect(JSON.parse((compressed ? gunzipSync(result) : result).toString())).toEqual(rewritten);
+      expect(f.screen).toHaveBeenCalledOnce();
+      expect(f.screen.mock.calls[0]?.[1]).toMatchObject({ sessionId: 'main', phase: 'payload', request });
+
+      f.screen.mockImplementationOnce(async () => {
+        granted = false;
+        return { action: 'transform', ghostId: 'folder', ghostName: 'Folder', request: rewritten };
+      });
+      expect(await send('main')).toBe(wireBody);
+      expect(f.screen).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  // #15117 (unit): run a gzip body through the proxy, past the controller's
+  // final check and into the post-encoding check. The previous regression only
+  // exercised one grant and invalidated it before the rewrite was applied.
+  // Usage reporting must match the adopted results across that async boundary.
+  it.each(['unused grant', 'contributor grant', 'contributor installation'] as const)(
+    'keeps only authorized contributors in a compressed request after losing the %s',
+    async revoked => {
+      const original = gzipSync(JSON.stringify({ model: 'm1', input: 'original' }));
+      const rewrite = { model: 'm1', input: 'rewritten' };
+      const ctx = { reqId: 1, method: 'POST', url: '/v1/responses', headers: { 'content-encoding': 'gzip' } };
+      let checks = 0;
+      let otherGranted = true;
+      const onApplied = vi.fn();
+      const isConversationCurrent = async () => { checks++; return true; };
+      const screen = vi.fn<Parameters<typeof createRuntimePluginControl>[0]['screen']>(
+        async (_point, _data, target) => {
+          if (target.pluginId !== 'folder') return { action: 'allow' };
+          if (revoked === 'unused grant') otherGranted = false;
+          return {
+            action: 'transform', ghostId: 'folder', ghostName: 'Folder', request: rewrite,
+            [RUNTIME_PLUGIN_RESULT_CURRENT]: () => revoked !== 'contributor installation' || checks < 2,
+          };
+        },
+      );
+      const control = createRuntimePluginControl({ readSettings: () => undefined, captureOwner: () => () => true, screen, onApplied });
+      const policy = createRuntimeModelRequestProxyPolicy({
+        control: () => control, readSettings: () => undefined, hasCompanionPayloadPlugins: () => true,
+        readCompanionPayloadTargets: async () => [
+          { pluginId: 'folder', onFailure: 'allow', payloadScope: {
+            grant: 'folder', isConversationCurrent, isGrantCurrent: () => revoked !== 'contributor grant' || checks < 2,
+          } },
+          { pluginId: 'other', onFailure: 'allow', payloadScope: {
+            grant: 'other', isConversationCurrent, isGrantCurrent: () => otherGranted,
+          } },
+        ],
+      });
+      const decision = await policy.withScopedRuntimeModelRequestPolicy(null, {
+        sessionId: 'main', agentKind: 'codex', companionEligible: () => true,
+      }, ctx);
+      const result = await decision!.transformRequestBody!(original, ctx);
+      expect(checks).toBe(2);
+      expect(onApplied.mock.calls).toEqual(revoked === 'unused grant' ? [['folder', 'main']] : []);
+      if (revoked === 'unused grant') {
+        expect(JSON.parse(gunzipSync(result.body).toString())).toEqual(rewrite);
+      } else {
+        expect(result.body).toBe(original);
+      }
+    },
+  );
+
+  // Unit: only the production payload runner sees the full chain. The request
+  // sent after revocation must preserve earlier, independent legacy rewrites.
+  it.each([
+    { invalidated: 'grant', legacy: false }, { invalidated: 'canonical link', legacy: false },
+    { invalidated: 'grant', legacy: true },
+  ])('rolls back cumulative companion rewrites after invalidating the $invalidated (legacy=$legacy)', async ({ invalidated, legacy }) => {
+    let firstCurrent = true;
+    const onApplied = vi.fn();
+    const isConversationCurrent = async () => invalidated !== 'canonical link' || firstCurrent;
+    const request = { model: 'm1', input: 'original' };
+    const settings: RuntimePluginSettings | undefined = legacy
+      ? { 'will-model-request': [{ pluginId: 'legacy', onFailure: 'allow' }] } : undefined;
+    const screen = vi.fn<Parameters<typeof createRuntimePluginControl>[0]['screen']>(async (_point, data, target) => {
+      if (target.pluginId === 'second') {
+        expect(data).toMatchObject({ request: { input: 'first rewrite' } });
+        firstCurrent = false;
+      }
+      return { action: 'transform', ghostId: target.pluginId, ghostName: target.pluginId,
+        request: { model: 'm1', input: `${target.pluginId} rewrite` } };
+    });
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true, screen, onApplied });
+    const runner = createModelRequestPayloadRunner({ control: () => control, readSettings: () => settings });
+    await expect(runner.runPayload({
+      sessionId: 'main', route: { agentKind: 'pi', providerId: 'p', model: 'm1' }, request,
+      companionPayloadTargets: [
+        { pluginId: 'first', onFailure: 'allow', payloadScope: { grant: 'first', isConversationCurrent,
+          isGrantCurrent: () => invalidated !== 'grant' || firstCurrent } },
+        { pluginId: 'second', onFailure: 'allow', payloadScope: { grant: 'second', isConversationCurrent, isGrantCurrent: () => true } },
+      ],
+    })).resolves.toEqual(legacy
+      ? { kind: 'transformed', request: { model: 'm1', input: 'legacy rewrite' } }
+      : { kind: 'unchanged' });
+    expect(screen.mock.calls.map(([, , target]) => target.pluginId))
+      .toEqual(legacy ? ['legacy', 'first', 'second'] : ['first', 'second']);
+    expect(onApplied.mock.calls).toEqual(legacy ? [['legacy', 'main']] : []);
+    expect(request.input).toBe('original');
+  });
+
+  // Unit: only existing, explicit selections use Claude's runtime support probe.
+  it('skips the legacy harness support probe for a scoped-only non-Pi turn', async () => {
+    const requestSupported = vi.fn(async () => { throw new Error('runtime profile no longer available'); });
+    const service = createTaskRuntimePlugins({
+      control: createRuntimePluginControl({
+        readSettings: () => undefined, captureOwner: () => () => true, screen: vi.fn(),
+      }),
+      readSettings: () => undefined, hasCompanionPayloadPlugins: () => true, requestSupported,
+      readCompanionPayloadTargets: async () => [{ pluginId: 'folder', onFailure: 'allow',
+        payloadScope: { grant: 'grant', isConversationCurrent: async () => true, isGrantCurrent: () => true } }],
+      readRoute: async () => ({ agentKind: 'cc', model: 'm', providerId: 'p' }),
+      routeAvailable: async () => true, applyRoute: vi.fn(), changed: vi.fn(),
+    });
+    await expect(service.prepare('main', 'message')).resolves.toEqual({});
+    expect(requestSupported).not.toHaveBeenCalled();
+  });
+
   it('caps the aggregate memory count at fifty in selected order', async () => {
     const settings = { 'will-search-memory': ['first', 'second'].map(pluginId => ({ pluginId, onFailure: 'allow' as const })) };
     const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
@@ -900,6 +1211,8 @@ describe('task runtime plugin control', () => {
     return pending;
   });
 
+
+
   // Unit, production `createRuntimeModelRequestProxyPolicy` + `createToolResultRetention`:
   // Each session retains only its latest model request's externalized set (exceeding `maxEntries`
   // without FIFO self-eviction, pruning tokens that left the request, isolating concurrent sessions),
@@ -987,4 +1300,22 @@ describe('task runtime plugin control', () => {
       rmSync(rootDir, { recursive: true, force: true });
     }
   });
+
+
+  // Default-on optimizing plugins join only the payload phase: with no task selection the
+  // select phase must stay synchronous and ask nobody. Minimum failure: a default plugin
+  // listed for will-model-request is asked in the select phase and eats the request budget.
+  it('asks no default-on plugin in the select phase', () => {
+    const merged: RuntimePluginSettings = { 'will-model-request': [{ pluginId: 'folder', onFailure: 'skip-optimization' }] };
+    const screen = vi.fn(() => new Promise<never>(() => {}));
+    const control = createRuntimePluginControl({ readSettings: () => merged, readTaskSettings: () => undefined,
+      captureOwner: () => () => true, screen });
+    const readData = vi.fn(async (): Promise<GhostControlPointData> => ({} as GhostControlPointData));
+    // Production passes this scope only for the Pi model-select call (runtimePlugins.ts:120).
+    expect(control.run('will-model-request', 'task-model', readData, async () => {},
+      undefined, undefined, undefined, { taskSelectionOnly: true })).toBeUndefined();
+    expect(readData).not.toHaveBeenCalled();
+    expect(screen).not.toHaveBeenCalled();
+  });
+
 });

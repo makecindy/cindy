@@ -17,6 +17,8 @@ export interface AcpTransportClosed {
   reason: 'peer-exited' | 'closed-by-client' | 'protocol-error';
   /** Short host-provided diagnostic (exit code, signal). Never contains stdout payloads. */
   detail?: string;
+  /** Optional local Host context for this endpoint; not an ACP wire field or exit-code inference. */
+  hostStopReason?: 'plugin-update';
 }
 
 export interface AcpLineTransport {
@@ -49,6 +51,15 @@ export class AcpLineTooLongError extends Error {
  */
 export class AcpLineDecoder {
   private buffer = '';
+  /**
+   * Newline-free chunks not yet joined into `buffer`. A multi-MB line arrives
+   * as many pipe-sized chunks; appending each to `buffer` and searching it again
+   * flattens and rescans the whole pending line every time (quadratic in the
+   * line length). Deferring the join until a newline, the limit or `flush`
+   * keeps one line O(length) while emitting exactly the same lines.
+   */
+  private pendingParts: string[] = [];
+  private pendingChars = 0;
   private readonly decoder = new TextDecoder('utf-8');
 
   constructor(
@@ -58,7 +69,15 @@ export class AcpLineDecoder {
 
   /** Throws `AcpLineTooLongError` when a single line grows past the limit. */
   push(chunk: string | Uint8Array): void {
-    this.buffer += typeof chunk === 'string' ? chunk : this.decoder.decode(chunk, { stream: true });
+    const text = typeof chunk === 'string' ? chunk : this.decoder.decode(chunk, { stream: true });
+    if (!text.includes('\n') && this.buffer.length + this.pendingChars + text.length <= this.maxLineChars) {
+      if (text.length > 0) {
+        this.pendingParts.push(text);
+        this.pendingChars += text.length;
+      }
+      return;
+    }
+    this.buffer = this.takePending(text);
     let newline = this.buffer.indexOf('\n');
     while (newline !== -1) {
       const line = this.buffer.slice(0, newline);
@@ -73,10 +92,17 @@ export class AcpLineDecoder {
   }
 
   flush(): void {
-    this.buffer += this.decoder.decode();
-    const rest = this.buffer;
+    const rest = this.takePending(this.decoder.decode());
     this.buffer = '';
     this.emit(rest);
+  }
+
+  private takePending(text: string): string {
+    if (this.pendingParts.length === 0) return this.buffer + text;
+    const joined = `${this.buffer}${this.pendingParts.join('')}${text}`;
+    this.pendingParts = [];
+    this.pendingChars = 0;
+    return joined;
   }
 
   private emit(raw: string): void {

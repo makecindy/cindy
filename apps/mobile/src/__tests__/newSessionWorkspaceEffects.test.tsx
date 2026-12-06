@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_NEW_SESSION_DRAFT,
+  buildNewSessionProjectOptions,
   buildRecentWorkspaceOptions,
   pickNewSessionDefaultDevice,
   resolveWorkspaceForDeviceSwitch,
@@ -14,10 +15,12 @@ import {
 } from '@/session/newSession';
 
 import { createInitialNewSessionDraft, patchNewSessionDraft, restoreNewSessionDraft } from '@/session/newSessionForm';
-import { useNewSessionStashedDraft, useNewSessionWorkspacePreferences, useNewSessionWorkspaceActions, useNewSessionInitialWorkspace } from '@/session/useNewSessionWorkspace';
+import { INITIAL_WORKSPACE_WAIT_MS, useNewSessionStashedDraft, useNewSessionWorkspacePreferences, useNewSessionWorkspaceActions, useNewSessionInitialWorkspace, useRegisteredProjects } from '@/session/useNewSessionWorkspace';
 import { readNewSessionPreferences, saveNewSessionPreferences } from '@/session/newSessionPreferenceStore';
+import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import type { RemoteSerializedAttachment, RemoteSession } from '@/session/types';
 import type { OrcaWorkerFormValue } from '@/session/orcaTeam';
+import type { RegisteredProjectRow } from '@/session/newSession';
 
 vi.mock('@/session/newSessionPreferenceStore', () => ({
   readNewSessionPreferences: vi.fn(),
@@ -121,7 +124,8 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
       ...bindings, firstMessageRef, setDraft,
     }, patch), []);
     const actions = useNewSessionWorkspaceActions({ ...common, patchDraft });
-    useNewSessionInitialWorkspace({ ...common, recentWorkspaces, selectWorkingDir: actions.selectWorkingDir });
+    useNewSessionInitialWorkspace({ ...common, recentWorkspaces, registeredProjectsSettled: true,
+      selectWorkingDir: actions.selectWorkingDir });
     current = { draft, selectedDeviceId, newSessionPreferencesLoaded, firstMessageSelection, ...actions,
       switchDevice: deviceId => {
         userTouchedDeviceRef.current = true;
@@ -350,5 +354,513 @@ describe('new session workspace page effects', () => {
     await page.resolvePreferences('project', 'b', { a: '/projects/old-a', b: '/projects/b' }, { a: 'dialogue', b: 'project' });
     expect(page.current.selectedDeviceId).toBe('a');
     expect(page.current.draft).toMatchObject({ workspaceKind: 'dialogue', workingDir: '' });
+  });
+});
+
+// #13362, unit: 归档任务会把它移出手机本地会话,项目下的任务全部归档后,只从会话
+// 推导的新建页项目清单就没有这个项目了。被控端登记的项目目录(local-db:recent-workdirs:list)
+// 与任务归档无关,新建页靠它补齐项目候选。
+describe('new task page reads the host project catalog', () => {
+  async function mountRegisteredProjects(
+    invoke: (deviceId: string, channel: string, args?: unknown[]) => Promise<unknown>,
+    initial: { availability?: boolean | null; deviceId?: string } = {},
+  ) {
+    let catalog = {
+      rows: [] as RegisteredProjectRow[],
+      allRows: [] as Array<{ path: string; lastUsedAt: string; exists?: boolean }>,
+      authoritative: false,
+      settled: false,
+      refresh: () => {},
+    };
+    let refreshCatalog = () => {};
+    let availability = initial.availability ?? null;
+    let deviceId = initial.deviceId ?? 'a';
+    function Harness() {
+      catalog = useRegisteredProjects(deviceId, invoke, availability, 0);
+      refreshCatalog = catalog.refresh;
+      return null;
+    }
+    root = createRoot(document.createElement('div'));
+    await act(async () => { root!.render(createElement(Harness)); });
+    return {
+      get rows() { return catalog.rows; },
+      get allRows() { return catalog.allRows; },
+      get authoritative() { return catalog.authoritative; },
+      get settled() { return catalog.settled; },
+      async refresh() {
+        await act(async () => { refreshCatalog(); });
+      },
+      async setAvailability(next: boolean | null) {
+        availability = next;
+        await act(async () => { root!.render(createElement(Harness)); });
+      },
+      async setDevice(next: string) {
+        deviceId = next;
+        await act(async () => { root!.render(createElement(Harness)); });
+      },
+    };
+  }
+
+  it('surfaces the projects the archived tasks left behind', async () => {
+    const invoke = vi.fn(async () => [
+      { path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z', exists: true },
+    ]);
+    const page = await mountRegisteredProjects(invoke);
+
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('a', 'local-db:recent-workdirs:list', []);
+    expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+    expect(page.settled).toBe(true);
+  });
+
+  it('drops the registered projects whose directory is gone on the computer', async () => {
+    // 登记目录只有显式移除才退出,删掉的目录还留着(exists: false)。
+    // 选它就是给 Agent 一个不存在的 cwd,创建时必失败 —— 别让它进项目清单。
+    const invoke = vi.fn(async () => [
+      { path: '/projects/gone', lastUsedAt: '2026-09-01T00:00:00Z', exists: false },
+      { path: '/projects/here', lastUsedAt: '2026-09-01T00:00:00Z', exists: true },
+    ]);
+    const page = await mountRegisteredProjects(invoke);
+
+    expect(page.rows).toEqual([{ path: '/projects/here', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+  });
+
+  it('marks malformed catalog replies non-authoritative instead of retaining stale host rows', async () => {
+    // 先成功读到权威目录,后续刷新收到含非法行的响应时,不能保留旧的 allRows/authoritative
+    // 与新解析的 rows 混拼(Codex inline 4782208419)。
+    const invoke = vi.fn<(...args: unknown[]) => Promise<unknown>>()
+      .mockResolvedValueOnce([
+        { path: '/projects/old', lastUsedAt: '2026-09-01T00:00:00Z', exists: true },
+      ])
+      .mockResolvedValueOnce([
+        { path: '/projects/next', lastUsedAt: '2026-09-02T00:00:00Z', exists: true },
+        { path: '', lastUsedAt: '2026-09-02T00:00:00Z' },
+      ]);
+    const page = await mountRegisteredProjects(invoke);
+
+    expect(page.authoritative).toBe(true);
+    expect(page.allRows).toEqual([{ path: '/projects/old', lastUsedAt: '2026-09-01T00:00:00Z', exists: true }]);
+
+    await page.refresh();
+
+    expect(page.settled).toBe(true);
+    expect(page.authoritative).toBe(false);
+    expect(page.allRows).toEqual([]);
+    expect(page.rows).toEqual([{ path: '/projects/next', lastUsedAt: '2026-09-02T00:00:00Z' }]);
+  });
+
+  it('leaves the session-derived projects in place when the host cannot answer', async () => {
+    // 老被控端没有这个 channel:读失败不能把新建页的项目清单清空,也不能反复重试。
+    const invoke = vi.fn(async () => { throw Object.assign(new Error('Old host'), { code: 'CHANNEL_NOT_ALLOWED' }); });
+    const page = await mountRegisteredProjects(invoke);
+
+    expect(page.rows).toEqual([]);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    // 没有这个 channel = 已读到空清单,别让调用方一直等。
+    expect(page.settled).toBe(true);
+  });
+
+  it('retries a temporary failure instead of dropping the project list', async () => {
+    vi.useFakeTimers();
+    try {
+      const invoke = vi.fn()
+        .mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'DEVICE_LINK_BUSY' }))
+        .mockResolvedValue([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+      const page = await mountRegisteredProjects(invoke);
+
+      expect(invoke).toHaveBeenCalledTimes(1);
+      await act(async () => { await vi.runAllTimersAsync(); });
+      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads the catalog again after the computer comes back', async () => {
+    // 离线打开新建页时读不到登记项目;电脑恢复后必须补读,否则归档掉的项目一直不出现。
+    vi.useFakeTimers();
+    try {
+      const invoke = vi.fn(async (): Promise<unknown> => {
+        throw Object.assign(new Error('offline'), { code: 'DEVICE_OFFLINE' });
+      });
+      const page = await mountRegisteredProjects(invoke, { availability: null });
+      await act(async () => { await vi.runAllTimersAsync(); });
+
+      expect(page.rows).toEqual([]);
+      expect(page.settled).toBe(true);
+
+      const callsBeforeRecovery = invoke.mock.calls.length;
+      invoke.mockResolvedValue([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+      await page.setAvailability(true);
+
+      expect(invoke.mock.calls.length).toBeGreaterThan(callsBeforeRecovery);
+      expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads the catalog again after the computer reconnects', async () => {
+    // 读成功之后电脑掉线又恢复:链路代次是全局的,单机重连不改它,
+    // 清单必须重新读一遍——不然恢复后还是掉线前那份,期间电脑上加的项目不出现。
+    const invoke = vi.fn(async () => [
+      { path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' },
+    ]);
+    const page = await mountRegisteredProjects(invoke, { availability: true });
+
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+
+    await page.setAvailability(false);
+    invoke.mockResolvedValue([{ path: '/projects/fresh', lastUsedAt: '2026-09-02T00:00:00Z' }]);
+    await page.setAvailability(true);
+
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(page.rows).toEqual([{ path: '/projects/fresh', lastUsedAt: '2026-09-02T00:00:00Z' }]);
+  });
+
+  it('reads the catalog again after the unresponsive breaker recovers', async () => {
+    // 熔断打开时 invoke 会本地直拒 DEVICE_UNRESPONSIVE(永久失败,不重试);
+    // 熔断恢复后既没有 presence 变化也没有链路代次变化,不订阅这个信号就一直补不上读,
+    // 熔断期间打开的新建页会一直是空的登记清单(Codex inline 4778798162)。
+    unresponsiveDevicesStore.markUnresponsive('a');
+    try {
+      const invoke = vi.fn(async (): Promise<unknown> => {
+        throw Object.assign(new Error('circuit open'), { code: 'DEVICE_UNRESPONSIVE' });
+      });
+      const page = await mountRegisteredProjects(invoke, { availability: true });
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(page.rows).toEqual([]);
+
+      invoke.mockResolvedValue([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+      await act(async () => { unresponsiveDevicesStore.clearUnresponsive('a'); });
+
+      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+    } finally {
+      unresponsiveDevicesStore.clearUnresponsive('a');
+    }
+  });
+
+  it('stops the abandoned read chain after a presence flap', async () => {
+    // 读在途(第一次失败、退避中)时电脑掉线又恢复:掉线时把这次读作废,恢复后只发
+    // 一条新的读。旧的那条链不该再重试——否则两条链并行打被控端,而那份读要扫会话表、
+    // 还 stat 每条登记路径(Codex inline 4778652256)。
+    vi.useFakeTimers();
+    try {
+      const invoke = vi.fn()
+        .mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'DEVICE_LINK_BUSY' }))
+        .mockResolvedValue([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+      const page = await mountRegisteredProjects(invoke, { availability: true });
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      await page.setAvailability(false);
+      await page.setAvailability(true);
+      expect(invoke).toHaveBeenCalledTimes(2);
+
+      await act(async () => { await vi.runAllTimersAsync(); });
+      // 旧的那条链没有第 3 次 invoke,清单来自新读。
+      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not wait for a catalog the computer cannot deliver', async () => {
+    // 电脑已知不可达:这次读不会发生,不能让它一直「未落定」,否则初始工作区
+    // 既不选目录也不开浏览器。
+    const invoke = vi.fn(async () => [
+      { path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' },
+    ]);
+    const page = await mountRegisteredProjects(invoke, { availability: false });
+
+    expect(invoke).not.toHaveBeenCalled();
+    expect(page.settled).toBe(true);
+  });
+
+  it('joins the read already in flight instead of asking the host twice', async () => {
+    // 可用性由「还没定论」翻成「可达」时 effect 重跑,但上一次读已经发出去了:
+    // 接上它,别让被控端把整份登记目录再扫一遍。
+    let resolveCatalog!: (rows: unknown) => void;
+    const invoke = vi.fn(
+      () => new Promise((resolve) => { resolveCatalog = resolve; }),
+    );
+    const page = await mountRegisteredProjects(invoke, { availability: null });
+
+    await page.setAvailability(true);
+
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolveCatalog([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+    });
+    expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+    expect(page.settled).toBe(true);
+  });
+
+  it('stops the retry chain once the page is gone', async () => {
+    // 页面离开后没人要这份清单了:重试链不能继续打被控端(那份读要扫会话表、
+    // 还 stat 每条登记路径)。
+    vi.useFakeTimers();
+    try {
+      const invoke = vi.fn(async () => {
+        throw Object.assign(new Error('busy'), { code: 'DEVICE_LINK_BUSY' });
+      });
+      await mountRegisteredProjects(invoke);
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      await act(async () => { root!.unmount(); root = undefined; });
+      await act(async () => { await vi.runAllTimersAsync(); });
+
+      expect(invoke).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not read the same computer again after switching back to it', async () => {
+    // A→B→A:切回 A 时接上 A 那次在途读,别让被控端把整份登记目录再扫一遍。
+    const invoke = vi.fn((deviceId: string) => deviceId === 'a'
+      ? new Promise<unknown>(() => {})
+      : Promise.resolve([]));
+    const page = await mountRegisteredProjects(invoke, { deviceId: 'a' });
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    await page.setDevice('b');
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    await page.setDevice('a');
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits for the catalog before choosing the initial workspace (#13362)', async () => {
+    // 项目下的任务全归档 → 会话推导的清单是空的。登记行到达前不能定初始工作区,
+    // 否则用户被推进目录浏览器,登记行到了也不会再选。
+    let resolveCatalog!: (rows: unknown) => void;
+    const invoke = vi.fn(() => new Promise((resolve) => { resolveCatalog = resolve; }));
+    const selectWorkingDir = vi.fn();
+    const setBrowseOpen = vi.fn();
+    const loadBrowsePath = vi.fn(async () => {});
+    function Harness() {
+      const catalog = useRegisteredProjects('a', invoke, true, 0);
+      const recentWorkspaces = buildNewSessionProjectOptions({
+        sessions: [], deviceId: 'a', registered: catalog.rows,
+      });
+      useNewSessionInitialWorkspace({
+        selectedDeviceId: 'a',
+        draft: { ...DEFAULT_NEW_SESSION_DRAFT, workspaceKind: 'project' },
+        newSessionPreferencesLoaded: true,
+        userTouchedDeviceRef: { current: false },
+        preferredDefaultDevice: { deviceId: 'a', name: 'A' },
+        initialWorkingDir: null,
+        initialWorkspaceKeyRef: { current: null },
+        recentWorkspaces,
+        registeredProjectsSettled: catalog.settled,
+        newSessionPreferences: null,
+        selectWorkingDir,
+        setBrowseOpen,
+        loadBrowsePath,
+      });
+      return null;
+    }
+    root = createRoot(document.createElement('div'));
+    await act(async () => { root!.render(createElement(Harness)); });
+
+    // 登记行还没到:既不选目录,也不把用户推进目录浏览器。
+    expect(selectWorkingDir).not.toHaveBeenCalled();
+    expect(setBrowseOpen).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveCatalog([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+    });
+
+    expect(selectWorkingDir).toHaveBeenCalledWith('/projects/archived');
+    expect(setBrowseOpen).not.toHaveBeenCalled();
+  });
+
+  it('stops waiting for a catalog that never arrives (#13362)', async () => {
+    // 被控端接了请求却一直不回:这次读要等十几秒(默认 15s 超时 × 3 次重试)。
+    // 初始工作区不能一直空等,到点按老路径回落:打开目录浏览器。
+    vi.useFakeTimers();
+    try {
+      const invoke = vi.fn(() => new Promise<unknown>(() => {}));
+      const selectWorkingDir = vi.fn();
+      const setBrowseOpen = vi.fn();
+      const loadBrowsePath = vi.fn(async () => {});
+      const initialWorkspaceKeyRef = { current: null as string | null };
+      function Harness() {
+        const catalog = useRegisteredProjects('a', invoke, true, 0);
+        const recentWorkspaces = buildNewSessionProjectOptions({
+          sessions: [], deviceId: 'a', registered: catalog.rows,
+        });
+        useNewSessionInitialWorkspace({
+          selectedDeviceId: 'a',
+          draft: { ...DEFAULT_NEW_SESSION_DRAFT, workspaceKind: 'project' },
+          newSessionPreferencesLoaded: true,
+          userTouchedDeviceRef: { current: false },
+          preferredDefaultDevice: { deviceId: 'a', name: 'A' },
+          initialWorkingDir: null,
+          initialWorkspaceKeyRef,
+          recentWorkspaces,
+          registeredProjectsSettled: catalog.settled,
+          newSessionPreferences: null,
+          selectWorkingDir,
+          setBrowseOpen,
+          loadBrowsePath,
+        });
+        return null;
+      }
+      root = createRoot(document.createElement('div'));
+      await act(async () => { root!.render(createElement(Harness)); });
+
+      // 登记行还没到:先不选目录,也不把用户推进目录浏览器。
+      expect(selectWorkingDir).not.toHaveBeenCalled();
+      expect(setBrowseOpen).not.toHaveBeenCalled();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(INITIAL_WORKSPACE_WAIT_MS); });
+
+      // 空等有上限:到点按老路径回落。
+      expect(setBrowseOpen).toHaveBeenCalledWith(true);
+      expect(selectWorkingDir).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('re-reads the catalog after a project is created on the computer', async () => {
+    // 电脑上新建项目后,那个目录进了被控端的登记目录(建项目时 upsertRecentWorkdir)。
+    // 手机这份缓存不会自己变:不重读的话新建的项目在清单里看不到,重开页面才出现。
+    const invoke = vi.fn(async () => [
+      { path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' },
+    ]);
+    const page = await mountRegisteredProjects(invoke);
+
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+
+    invoke.mockResolvedValue([
+      { path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' },
+      { path: '/projects/fresh', lastUsedAt: '2026-09-02T00:00:00Z' },
+    ]);
+    await page.refresh();
+
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(page.rows).toEqual([
+      { path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' },
+      { path: '/projects/fresh', lastUsedAt: '2026-09-02T00:00:00Z' },
+    ]);
+  });
+
+  it('does not replace an open picker with the directory browser', async () => {
+    // 用户正在选设备(面板开着),登记行还没到:3s 到点也不能把面板换成目录浏览器
+    // (原生选择页里 browseOpen 优先,会把用户正在用的那一页顶掉)。
+    vi.useFakeTimers();
+    try {
+      const invoke = vi.fn(() => new Promise<unknown>(() => {}));
+      const selectWorkingDir = vi.fn();
+      const setBrowseOpen = vi.fn();
+      const loadBrowsePath = vi.fn(async () => {});
+      let explicitSelectionOpen = true;
+      function Harness() {
+        const catalog = useRegisteredProjects('a', invoke, true, 0);
+        useNewSessionInitialWorkspace({
+          selectedDeviceId: 'a',
+          draft: { ...DEFAULT_NEW_SESSION_DRAFT, workspaceKind: 'project' },
+          newSessionPreferencesLoaded: true,
+          userTouchedDeviceRef: { current: false },
+          preferredDefaultDevice: { deviceId: 'a', name: 'A' },
+          initialWorkingDir: null,
+          initialWorkspaceKeyRef: { current: null },
+          recentWorkspaces: buildNewSessionProjectOptions({
+            sessions: [], deviceId: 'a', registered: catalog.rows,
+          }),
+          registeredProjectsSettled: catalog.settled,
+          explicitSelectionOpen,
+          newSessionPreferences: null,
+          selectWorkingDir,
+          setBrowseOpen,
+          loadBrowsePath,
+        });
+        return null;
+      }
+      root = createRoot(document.createElement('div'));
+      await act(async () => { root!.render(createElement(Harness)); });
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(INITIAL_WORKSPACE_WAIT_MS); });
+      expect(setBrowseOpen).not.toHaveBeenCalled();
+      expect(loadBrowsePath).not.toHaveBeenCalled();
+
+      // 用户选完了:这时才轮到兜底(清单还是空的 → 到点打开目录浏览器)。
+      explicitSelectionOpen = false;
+      await act(async () => { root!.render(createElement(Harness)); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(INITIAL_WORKSPACE_WAIT_MS); });
+      expect(setBrowseOpen).toHaveBeenCalledWith(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits for the running catalog read before refreshing', async () => {
+    // 建项目时重读:如果这次读还在路上(被控端在扫会话表、还 stat 每条登记路径),
+    // 就别再发一份——两条同时打被控端,那些活儿要跑两遍。
+    let resolveCatalog!: (rows: unknown) => void;
+    const invoke = vi.fn(() => new Promise<unknown>((resolve) => { resolveCatalog = resolve; }));
+    const page = await mountRegisteredProjects(invoke);
+
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    // 读还在路上就要刷新:先记下,等这次读完再补一次。
+    await page.refresh();
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    await act(async () => { resolveCatalog([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]); });
+
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+  });
+
+  it('does not fall back into the browser after the user leaves project mode', async () => {
+    // 等待期间切到对话模式:那次兜底已经没有意义,不能在几百毫秒后把用户推进
+    // 目录浏览器。
+    vi.useFakeTimers();
+    try {
+      const invoke = vi.fn(() => new Promise<unknown>(() => {}));
+      const selectWorkingDir = vi.fn();
+      const setBrowseOpen = vi.fn();
+      const loadBrowsePath = vi.fn(async () => {});
+      let kind: NewSessionWorkspaceKind = 'project';
+      function Harness() {
+        const catalog = useRegisteredProjects('a', invoke, true, 0);
+        useNewSessionInitialWorkspace({
+          selectedDeviceId: 'a',
+          draft: { ...DEFAULT_NEW_SESSION_DRAFT, workspaceKind: kind },
+          newSessionPreferencesLoaded: true,
+          userTouchedDeviceRef: { current: false },
+          preferredDefaultDevice: { deviceId: 'a', name: 'A' },
+          initialWorkingDir: null,
+          initialWorkspaceKeyRef: { current: null },
+          recentWorkspaces: buildNewSessionProjectOptions({
+            sessions: [], deviceId: 'a', registered: catalog.rows,
+          }),
+          registeredProjectsSettled: catalog.settled,
+          newSessionPreferences: null,
+          selectWorkingDir,
+          setBrowseOpen,
+          loadBrowsePath,
+        });
+        return null;
+      }
+      root = createRoot(document.createElement('div'));
+      await act(async () => { root!.render(createElement(Harness)); });
+
+      kind = 'dialogue';
+      await act(async () => { root!.render(createElement(Harness)); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(INITIAL_WORKSPACE_WAIT_MS); });
+
+      expect(setBrowseOpen).not.toHaveBeenCalled();
+      expect(loadBrowsePath).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

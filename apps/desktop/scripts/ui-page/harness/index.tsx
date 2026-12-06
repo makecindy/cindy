@@ -8,7 +8,7 @@ import '../../../src/renderer/themes/colors';
 import '../../../src/renderer/styles/sortable.css';
 import type { ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { MemoryRouter } from 'react-router-dom';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import i18n from '../../../src/renderer/i18n';
 import { themeService } from '../../../src/renderer/themes/theme-service';
 import { getInitialThemeVariant, ThemeProvider } from '../../../src/renderer/hooks/useTheme';
@@ -93,7 +93,12 @@ export async function mountPage(definition: PageDefinition): Promise<void> {
           <ConfirmDialogProvider>
             <Tooltip.Provider>
               {definition.route ? (
-                <MemoryRouter initialEntries={[definition.route]}>{content}</MemoryRouter>
+                // Data router like the app: components such as SidebarTopNav read useNavigation().
+                <RouterProvider
+                  router={createMemoryRouter([{ path: '*', element: content }], {
+                    initialEntries: [definition.route],
+                  })}
+                />
               ) : (
                 content
               )}

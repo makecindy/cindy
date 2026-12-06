@@ -480,6 +480,10 @@ describe('botGroupChatService', () => {
     const groupId = await createGroup(harness, ['mimi', 'abu']);
     await harness.service.sendMessage({ groupId, text: '@咪咪 hello', mentions: { all: false, botIds: ['mimi'] }, clientId: 'rejected-input' });
     const group = await waitForIdle(harness, groupId);
+    expect(harness.lanes[0]).toMatchObject({
+      title: 'Group chat·咪咪 · hello',
+      topic: { channel: 'Group chat', participant: '咪咪', text: 'hello' },
+    });
     expect(group.messages.filter(message => message.kind === 'notice')).toEqual([
       expect.objectContaining({ noticeCode: 'member-failed', runtimeFailureCode: 'AUTH_REQUIRED' }),
     ]);

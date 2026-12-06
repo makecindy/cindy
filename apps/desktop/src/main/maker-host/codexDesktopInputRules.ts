@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { COMPUTER_TOOL_NAMES } from '@cindy/mcps/computer';
+import { codexHomeDir } from '../../shared/codexHome.js';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
 
 // Codex evaluates native prefix rules before spawning shell commands, including
@@ -14,12 +15,13 @@ const rule = '# Managed by Cindy.\n' + ['cua-driver', 'cua-driver.exe'].map(prog
   `prefix_rule(pattern=[${JSON.stringify(program)}, ${JSON.stringify(aliases)}], decision="forbidden", justification="SHELL_DESKTOP_INPUT_NOT_ALLOWED: Use cindy_computer for desktop operations.")\n`
 ).join('');
 
-async function ensureManagedDirectory(root: string, directory: string): Promise<void> {
+async function ensureManagedDirectory(root: string, directory: string): Promise<string> {
   let parent = await fs.realpath(root);
   const relative = path.relative(root, directory);
+  const target = path.join(parent, relative);
   try {
-    if (await fs.realpath(directory) !== path.join(parent, relative)) throw new Error('Unexpected Codex rules directory');
-    return;
+    if (await fs.realpath(directory) !== target) throw new Error('Unexpected Codex rules directory');
+    return target;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
@@ -34,6 +36,39 @@ async function ensureManagedDirectory(root: string, directory: string): Promise<
       if (!(await fs.lstat(parent)).isDirectory()) throw new Error('Unexpected Codex desktop rule directory');
     }
   }
+  return parent;
+}
+
+function sameResolvedPath(a: string, b: string): boolean {
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+async function resolveLinkedAppHomeRoot(appHome: string): Promise<'skip' | 'linked' | 'default'> {
+  let stat;
+  try {
+    stat = await fs.lstat(appHome);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'default';
+    throw error;
+  }
+  if (!stat.isSymbolicLink()) return 'default';
+
+  const resolvedAppHome = await fs.realpath(appHome);
+  if (!(await fs.stat(resolvedAppHome)).isDirectory()) {
+    throw new Error('Unexpected Codex desktop rule directory');
+  }
+
+  // Never write persistent command restrictions into the user's standalone
+  // Codex CLI home (~/.codex or custom CODEX_HOME) when codex-home links to it.
+  const standaloneCandidates = new Set([
+    codexHomeDir(process.env, os.homedir()),
+    path.join(os.homedir(), '.codex'),
+  ]);
+  for (const candidate of standaloneCandidates) {
+    const standaloneHome = await fs.realpath(candidate).catch(() => null);
+    if (standaloneHome && sameResolvedPath(resolvedAppHome, standaloneHome)) return 'skip';
+  }
+  return 'linked';
 }
 
 /** Install only into a Cindy-owned runtime home. The default subscription may
@@ -48,10 +83,21 @@ export async function prepareCodexDesktopInputRules(runtimeHome: string, appHome
 
   // Anchor the resolved home under the same trusted parent; do not follow a
   // redirected account, rules directory, or rule file into an external profile.
-  const root = poolAccount ? os.homedir() : path.dirname(appHome);
+  // An explicitly linked appHome (e.g. a Windows NTFS junction moving codex-home
+  // to another drive) is trusted as the root unless it targets ~/.codex.
+  const linkedAppHome = !legacyAccount && !poolAccount
+    ? await resolveLinkedAppHomeRoot(appHome)
+    : 'default';
+  if (linkedAppHome === 'skip') return;
+
+  const root = poolAccount
+    ? os.homedir()
+    : linkedAppHome === 'linked'
+      ? appHome
+      : path.dirname(appHome);
   const directory = path.join(runtimeHome, 'rules');
-  await ensureManagedDirectory(root, directory);
-  const file = path.join(directory, 'cindy-computer-use.rules');
+  const resolvedDirectory = await ensureManagedDirectory(root, directory);
+  const file = path.join(resolvedDirectory, 'cindy-computer-use.rules');
   try {
     if (!(await fs.lstat(file)).isFile()) throw new Error('Unexpected Codex desktop input rule file');
     const current = await fs.readFile(file, 'utf8');

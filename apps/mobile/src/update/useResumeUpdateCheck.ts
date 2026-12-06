@@ -21,10 +21,18 @@ import { createResumeUpdateChecker } from './resumeUpdateCheck';
 import { downloadAndroidBundleUpdate, promptBundleUpdate } from './useBundleUpdatePrompt';
 import { resolveUpdateChannelForDevice } from './canaryChannelStore';
 import { runSelfHostedOtaRequest } from './otaRequestCoordinator';
+import { isDedicatedTestFlightBinary } from './testFlightUpdate';
 import type { UpdateChannel } from '@cindy/maker-shared/update-channel';
 
 export function useResumeUpdateCheck(
-  channel: UpdateChannel = resolveUpdateChannelForDevice(),
+  channel: UpdateChannel = resolveUpdateChannelForDevice({
+    defaultToBeta: isDedicatedTestFlightBinary({
+      platform: Platform.OS,
+      isTestFlightBuild: IS_TESTFLIGHT_BUILD,
+      isReviewMode: REVIEW_MODE,
+      appBinaryVersion: APP_BINARY_VERSION,
+    }),
+  }),
 ): void {
   const bundleCheckEnabled = shouldCheckBundleUpdate({
     isSelfHosted: IS_OTA_SELFHOST,

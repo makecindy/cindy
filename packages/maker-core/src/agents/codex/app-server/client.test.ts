@@ -221,7 +221,8 @@ describe('detectAuthInvalidationReason', () => {
 
 // Log redaction: the timing trace line carries thread and response ids. It exists only for
 // the speed display and must never reach Cindy's logs, while other stderr stays logged as
-// before. Unit tier through the client's stderr entry point.
+// before. Unit tier through the client's stderr entry point. The plain fixture alone
+// missed LOG_FORMAT=json (no speed sample) and target-only malformed traces (leaked ids).
 describe('AppServerClient response timing', () => {
   it('hands the timing line to the speed and keeps it out of the log', () => {
     const transport = new FakeTransport();
@@ -240,15 +241,30 @@ describe('AppServerClient response timing', () => {
       response_id: 'resp_1', num_sampled_tokens_total: 51, critical_path: { sampling_and_stream_total_ms: 894 },
     } });
     transport.emitStderr(`TRACE codex_api::responses_websocket_timing: responses websocket timing thread_id="t" turn_id="u" warmup=false payload=${JSON.stringify(payload)}`);
+    transport.emitStderr(`2026-12-02T00:00:00Z TRACE request{thread_id="outer"}:generate: codex_api::responses_websocket_timing: responses websocket timing thread_id="t" turn_id="u" warmup=false payload=${JSON.stringify(payload)}`);
+    const jsonTiming = (fields: Record<string, unknown>) => JSON.stringify({
+      level: 'TRACE',
+      fields,
+      target: 'codex_api::responses_websocket_timing',
+      span: { name: 'request', thread_id: 'outer' },
+    });
+    const validFields = { message: 'responses websocket timing', thread_id: 't', turn_id: 'u', warmup: false, payload };
+    transport.emitStderr(jsonTiming(validFields));
     // Unreadable timing lines are dropped too: they carry the same ids.
     transport.emitStderr('TRACE codex_api::responses_websocket_timing: responses websocket timing thread_id="t" payload="{"');
+    transport.emitStderr('TRACE request{thread_id="outer"}: codex_api::responses_websocket_timing: thread_id="t" payload="{"');
+    transport.emitStderr(jsonTiming({ ...validFields, turn_id: undefined }));
+    transport.emitStderr(jsonTiming({ ...validFields, warmup: true }));
+    transport.emitStderr(jsonTiming({ ...validFields, payload: 123 }));
+    transport.emitStderr('{"level":"TRACE","target":"codex_api::responses_websocket_timing","fields":{"thread_id":"t","payload":');
+    transport.emitStderr(jsonTiming({ ...validFields, payload: ' '.repeat(128 * 1024) + payload }));
     transport.emitStderr('WARN codex_core: something else');
 
-    expect(onResponseTiming).toHaveBeenCalledTimes(1);
-    expect(onResponseTiming).toHaveBeenCalledWith({
+    expect.soft(lines).toEqual(['WARN codex_core: something else']);
+    const sample = {
       threadId: 't', turnId: 'u', responseId: 'resp_1', sampledTokensTotal: 51, samplingMs: 894,
-    });
-    expect(lines).toEqual(['WARN codex_core: something else']);
+    };
+    expect(onResponseTiming.mock.calls).toEqual([[sample], [sample]]);
   });
 });
 
@@ -874,5 +890,48 @@ describe('AppServerClient stderr classification', () => {
     transport.emitStderr('ERROR rmcp::transport::worker: worker quit with fatal: I/O error: connection reset by peer');
     expect(spyLogger.warn).toHaveBeenCalledTimes(2);
     expect(spyLogger.error).toHaveBeenCalledTimes(1);
+  });
+
+  // Regression 0855fd85f71882a9, unit through the stderr subscription. Text-only
+  // coverage missed the observed JSON DELETE 404 and errors carried outside message.
+  it('filters only confirmed cleanup noise in both tracing formats', async () => {
+    const transport = new FakeTransport();
+    const debug = vi.fn();
+    const warn = vi.fn();
+    const error = vi.fn();
+    const recording = { ...logger, debug, warn, error, child: () => recording };
+    const client = new AppServerClient({ createTransport: () => transport, logger: recording });
+    client.start();
+
+    const stream = 'rmcp::transport::streamable_http_client';
+    const service = 'rmcp::service';
+    const json = (target: string, message: string, reason: object = {}, level = 'ERROR') =>
+      JSON.stringify({ level, fields: { message, ...reason }, target });
+    const deleteMessage = 'fail to delete session: unexpected server response: DELETE returned HTTP 404';
+    const delete404 = json(stream, deleteMessage, { session_id: 'fixture' });
+    const textDelete404 = 'ERROR ' + stream + ': ' + deleteMessage + ' session_id="fixture"';
+    const activeClose = json(service, 'fail to close sink', { e: 'broken pipe' }, 'WARN');
+    const tool404 = json(stream, 'tools/call failed: HTTP 404 Unknown session');
+    const orphan = json('codex_core::context_manager::normalize', 'Orphan function call output for call id: call_fixture', {}, 'WARN');
+    for (const line of [delete404, textDelete404, activeClose, tool404, orphan]) transport.emitStderr(line);
+
+    await client.close();
+    const expectedClose = json(service, 'Failed to close session', { error: 'channel closed' });
+    const textClose = 'ERROR rmcp::service: fail to close sink e=broken pipe';
+    const textJoinError = textClose + ' error=tokio join error: task panicked';
+    const joinError = json(service, 'Failed to close session', { e: 'tokio join error: task panicked' });
+    const ioError = json(service, 'fail to close sink', { e: 'broken pipe', error: 'I/O permission denied' });
+    const deleteForbidden = json(stream, 'fail to delete session', { error: 'DELETE returned HTTP 403' });
+    const mismatchedStatus = json(stream, 'fail to delete session: HTTP 404', { error: 'DELETE returned HTTP 400' });
+    const unknownClose = json(service, 'fail to close sink', { error: { kind: 'unexpected' } });
+    for (const line of [expectedClose, textClose, joinError, textJoinError, ioError, deleteForbidden, mismatchedStatus, unknownClose]) {
+      transport.emitStderr(line);
+    }
+
+    const stderrLines = (log: typeof debug) =>
+      log.mock.calls.filter(([message]) => message === 'stderr').map(([, data]) => data.line);
+    expect.soft(stderrLines(debug)).toEqual([delete404, textDelete404, orphan, expectedClose, textClose]);
+    expect.soft(stderrLines(warn)).toEqual([activeClose]);
+    expect(stderrLines(error)).toEqual([tool404, joinError, textJoinError, ioError, deleteForbidden, mismatchedStatus, unknownClose]);
   });
 });

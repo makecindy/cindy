@@ -15,7 +15,7 @@ import {
 } from '../controller';
 import { buildContinuationDirective, buildFirstTurnDirective } from '../directive';
 import { MAX_CONSECUTIVE_OVERLOAD_TURNS } from '../usageLimit';
-import { publishUiSessionIntervention, resetUiContinuationListenersForTest } from '../../maker-ipc/uiContinuationSignal';
+import { onUiSessionIntervention, publishUiSessionIntervention, resetUiContinuationListenersForTest } from '../../maker-ipc/uiContinuationSignal';
 import { createMakerSteerTransaction, type MakerSteerTransactionDeps } from '../../maker-ipc/makerSteerTransaction';
 import { createWireNoteMemory } from '../../maker-ipc/wireNoteMemory';
 import { DEFAULT_CLASSICAL_REPLY_STYLE } from '@cindy/maker-shared/classical-reply';
@@ -428,7 +428,7 @@ function makeController(depOverrides: Partial<GoalControllerDeps> = {}) {
     },
     ...depOverrides,
   };
-  const controller = new GoalController(deps);
+  const controller = new GoalController({ ...deps, onIntervention: onUiSessionIntervention });
   return {
     controller,
     storage,
@@ -461,6 +461,8 @@ function seededGoal(partial: Partial<GoalState> = {}): GoalState {
     tokensUsed: 0,
     noProgressStreak: 0,
     usageResetAt: null,
+    networkFirstFailedAt: null,
+    networkOnlineAttempts: 0,
     lastReason: null,
     agentKind: 'claude-code',
     startedAt: 100,
@@ -1477,7 +1479,7 @@ describe('GoalController', () => {
       persistGoalNotice: async () => {},
       persistUserMessage: async () => {},
     };
-    const controller = new GoalController(deps);
+    const controller = new GoalController({ ...deps, onIntervention: onUiSessionIntervention });
     await controller.setGoal({ sessionId: 's1', objective: '修一修' }); // 不带 agentKind
     expect((await storage.get('s1'))?.agentKind).toBe('codex');
   });

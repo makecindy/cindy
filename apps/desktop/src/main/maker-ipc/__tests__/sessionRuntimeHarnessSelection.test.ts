@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { testModelChoiceStore } from './helpers/modelChoiceStore';
 import {
   applyPendingAgentSwitchIfIdle,
   createPendingAgentSwitchRegistry,
@@ -491,7 +492,12 @@ describe('runtime harness selection', () => {
   // Minimal input: writer called with self device ID, conflict attempt, and effort-only update; tier: unit.
   it('normalizes selfDeviceId to local and notifies onExplicitRouteSelected only on accepted route changes', async () => {
     clearAllSessionRuntimeControlStates();
-    const pending = createPendingAgentSwitchRegistry();
+    // #15363 (unit): the accepted local next-send selection must supersede the route read by before-send.
+    const store = testModelChoiceStore(() => 'owner');
+    const oldRoute = await store.write('writer-s1', { kind: 'route', selection: { type: 'route', id: 'old' }, options: {} });
+    const originalClear = store.clear;
+    const clearChoice = vi.spyOn(store, 'clear');
+    const pending = createPendingAgentSwitchRegistry(store);
     const onExplicitRouteSelected = vi.fn();
     const updateScheduledPreference = vi.fn(async () => true);
     const acceptTaskChoice = vi.fn(async () => {});
@@ -575,6 +581,31 @@ describe('runtime harness selection', () => {
     expect(onExplicitRouteSelected).not.toHaveBeenCalled();
 
     // Passing self-mac normalizes to agentDeviceId: null and triggers onExplicitRouteSelected.
+    expect((await store.read('writer-s1'))?.raw).toBe(oldRoute);
+    // The write guard must still approve at the final store boundary.
+    const readChoice = store.read;
+    let writeAllowed = true;
+    vi.spyOn(store, 'read').mockImplementationOnce(async id => {
+      const choice = await readChoice(id);
+      writeAllowed = false;
+      return choice;
+    });
+    const denied = new Error('write no longer admitted');
+    await expect(writer({
+      targetSessionId: 'writer-s1', expectedGeneration: 0, patch: { agentDeviceId: 'self-mac' },
+      beforeMutation: async () => { if (!writeAllowed) throw denied; },
+    })).rejects.toBe(denied);
+    expect((await store.read('writer-s1'))?.raw).toBe(oldRoute);
+    expect(pending.get('writer-s1')).toBeUndefined();
+    // A newer selection written after the read owns its revision. The older call must fail before staging.
+    clearChoice.mockImplementationOnce(async (id, expected) => {
+      await store.write(id, { kind: 'route', selection: { type: 'route', id: 'newer' }, options: {} }, expected);
+      return originalClear(id, expected);
+    });
+    const conflicted = await writer({ targetSessionId: 'writer-s1', expectedGeneration: 0, patch: { agentDeviceId: 'self-mac' } });
+    expect(conflicted.ok).toBe(false);
+    expect(pending.get('writer-s1')).toBeUndefined();
+    expect((await store.read('writer-s1'))?.choice).toMatchObject({ selection: { id: 'newer' } });
     const movedLocal = await writer({
       targetSessionId: 'writer-s1',
       expectedGeneration: 0,
@@ -586,7 +617,16 @@ describe('runtime harness selection', () => {
       effectiveBoundary: 'next_send',
       pendingMutation: { profile: { agentDeviceId: null, agentKind: 'codex', model: 'gpt-6-astra', providerId: 'openai' } },
     });
+    // #15609 (unit): an unknown provider must leave the already-staged route and its generation intact.
+    const pendingLocal = pending.get('writer-s1');
+    expect(await writer({
+      targetSessionId: 'writer-s1',
+      expectedGeneration: movedLocal.ok ? movedLocal.generation : 0,
+      patch: { providerId: 'unregistered-fixture-provider' },
+    })).toMatchObject({ ok: false, errorCode: 'ROUTE_UNAVAILABLE' });
+    expect(pending.get('writer-s1')).toBe(pendingLocal);
     expect(onExplicitRouteSelected).toHaveBeenCalledTimes(1);
+    expect(await store.read('writer-s1')).toBeNull();
     expect(onExplicitRouteSelected).toHaveBeenCalledWith('writer-s1');
     expect(updateScheduledPreference).toHaveBeenLastCalledWith('writer-s1', null);
     expect(acceptTaskChoice).toHaveBeenLastCalledWith('writer-s1');
@@ -619,6 +659,24 @@ describe('runtime harness selection', () => {
       patch: { effort: 'low' },
     })).toMatchObject({ ok: true, status: 'deferred' });
     expect(pending.get('writer-s1')?.preserveModelGroupBinding).toBe(true);
+
+    // #15365: revising a picker selection before send must retain its manual opt-out.
+    const staged = pending.get('writer-s1')!;
+    await pending.set('writer-s1', { ...staged, runtimeSource: undefined, preserveModelGroupBinding: undefined });
+    expect(await writerForPreserve({
+      targetSessionId: 'writer-s1', expectedGeneration: 0, patch: { fastMode: true },
+    })).toMatchObject({ ok: true, status: 'deferred' });
+    expect(pending.get('writer-s1')).toMatchObject({ fastMode: true });
+    expect(pending.get('writer-s1')?.preserveModelGroupBinding).toBeUndefined();
+
+    // The compatibility bindSession route marks its candidate on the existing intent.
+    pending.markModelGroupPick('writer-s1', 'picked-candidate');
+    expect(await writerForPreserve({
+      targetSessionId: 'writer-s1', expectedGeneration: 0, patch: { effort: 'high' },
+    })).toMatchObject({ ok: true, status: 'deferred' });
+    expect(pending.get('writer-s1')).toMatchObject({
+      preserveModelGroupBinding: true, modelGroupPickedKey: 'picked-candidate',
+    });
 
     // Without a staged selection, effort-only or preserveModelGroupBinding=true passes preserveModelGroupBinding: true.
     await pending.clear('writer-s1');

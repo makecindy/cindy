@@ -34,7 +34,8 @@ function fixture(focused: string | null = null, saved?: object) {
     setIsAwayFromBottom: (value: boolean) => { state.away = value; },
     Animated: { timing: () => ({ start: vi.fn(), stop: vi.fn() }) },
     Easing: { step1: 'step1' }, MOBILE_INITIAL_REVEAL_MAX_MS: 300,
-    focusedItemKeyRef: ref(focused), reopeningPosition: saved, reopeningAnchorRef: ref(null),
+    focusedItemKeyRef: ref(focused), reopeningAnchorRef: ref(null),
+    readingPosition: { read: () => saved, isHydrating: () => false }, entryBookmarkRef: ref(undefined),
     listData: [{ key: 'older' }, { key: 'latest' }], nearBottomRef: ref(true),
     markProgrammaticScroll: vi.fn(), dragStartOffsetYRef: ref(null),
     listRef: ref({ scrollToIndex: vi.fn(() => Promise.resolve()) }),
@@ -44,7 +45,9 @@ function fixture(focused: string | null = null, saved?: object) {
     lastAppliedFocusKeyRef: ref(null), userScrollForOlderRef: ref(false), lastAutoLoadEarlierKeyRef: ref(null),
     focusRunKey: focused ? `request:${focused}` : null, focusedItemKey: focused,
   };
+  bindings.listDataRef = ref(bindings.listData);
   bindings.revealPositionedHistory = callback('if (!initialAnchorDoneRef.current || !animation)', bindings);
+  bindings.seekReadingBookmark = callback('if (!saved?.anchor || !shouldRestoreMobileReadingPosition', bindings);
   bindings.scrollToIndexProgrammatically = callback('return listRef.current?.scrollToIndex', bindings);
   const layout = () => callback('if (initialAnchorDoneRef.current) return', bindings)();
   const focus = () => callback('if (!focusedItemKey || !focusRunKey)', { ...bindings, listRevealed: state.revealed })();

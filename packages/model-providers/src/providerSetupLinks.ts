@@ -25,6 +25,8 @@ const links: Record<string, ProviderSetupLink> = {
   // Official Claude CLI guide directs users here to sign in and create a key.
   agnes: account('https://platform.agnes-ai.com/'),
   deepseek: key('https://platform.deepseek.com/api_keys'),
+  stepfun: key('https://platform.stepfun.com/interface-key'),
+  'stepfun-plan-cn': key('https://platform.stepfun.com/interface-key'),
   'zhipu-glm-cn': key('https://bigmodel.cn/usercenter/proj-mgmt/apikeys'),
   'zhipu-glm-global': key('https://z.ai/manage-apikey/apikey-list'),
   'zai-coding-cn': key('https://bigmodel.cn/usercenter/proj-mgmt/apikeys'),

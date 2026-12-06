@@ -35,6 +35,7 @@ export interface AssistantRenderCard {
 }
 
 export interface AssistantReplyHookDeps {
+  ownerScope(): string;
   /** 是否有启用的意识声明了 will-assistant-message(快路径:无则整段跳过)。 */
   hasHook(): boolean;
   /** 会话是否在投递范围(用户主会话:desktop、非 orca)。 */
@@ -66,6 +67,21 @@ export interface AssistantReplyHookDeps {
   };
 }
 
+// Entries exist only while their hook or read is in flight. Separate hook tokens
+// allow overlapping decisions for the same message to finish in either order.
+const hooks = new Set<{ key: string }>();
+const reads = new Set<{ key: string; overlapped: boolean }>();
+
+export function observeAssistantReply(owner: string, sessionId: string, clientId: string) {
+  const key = JSON.stringify([owner, sessionId, clientId]);
+  const read = { key, overlapped: Array.from(hooks).some(hook => hook.key === key) };
+  reads.add(read);
+  return {
+    isSettled: () => !read.overlapped,
+    release: () => reads.delete(read),
+  };
+}
+
 /**
  * 出口钩子编排主体。异常一律吞掉收敛为无副作用(绝不能因意识故障影响会话)。
  * clientId = 本轮 assistant 消息的持久化 id(== messages.client_id,渲染 key)。
@@ -76,11 +92,17 @@ export async function runAssistantReplyHook(
   clientId: string,
   text: string,
 ): Promise<void> {
+  let hook: { key: string } | undefined;
   try {
     if (deps.isCurrent && !deps.isCurrent()) return;
     // 快路径:无 hook 意识直接返回(register.ts 调用点也已同步守卫,双保险)。
     if (!deps.hasHook()) return;
     if (!text || text.length === 0) return;
+    hook = { key: JSON.stringify([deps.ownerScope(), sessionId, clientId]) };
+    hooks.add(hook);
+    for (const read of reads) {
+      if (read.key === hook.key) read.overlapped = true;
+    }
     if (!(await deps.isEligible(sessionId))) return;
     if (deps.isCurrent && !deps.isCurrent()) return;
 
@@ -121,5 +143,7 @@ export async function runAssistantReplyHook(
       sessionId,
       error: err instanceof Error ? err.message : String(err),
     });
+  } finally {
+    if (hook) hooks.delete(hook);
   }
 }

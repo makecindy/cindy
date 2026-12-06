@@ -3,7 +3,7 @@ import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import type { GhostReadmeContent } from "@cindy/plugin-protocol";
 import { Text } from "@/components/AppText";
-import { useDeviceLink } from "@/device-link/DeviceLinkContext";
+import { useDeviceLinkActions } from "@/device-link/useDeviceLinkActions";
 import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
@@ -27,7 +27,7 @@ export function PluginReadmePage({
 }) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const [state, setState] = useState<ReadmeState>({ status: "loading" });
   const alive = useRef(true);
   const load = useCallback(async () => {

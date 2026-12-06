@@ -4,6 +4,7 @@ import {
   type CachedProjectAliases,
   type HostProjectAliasesSnapshot,
   type ProjectAliasesByDevice,
+  type ProjectAliasRefreshOptions,
 } from '@cindy/maker-shared/project-alias-sync';
 import {
   parseSyncedProjectOrderOwnerStamp,
@@ -32,11 +33,16 @@ export function useRemoteProjectAliases(): ProjectAliasesByDevice {
   return useSyncExternalStore(mirror.subscribe, mirror.getSnapshot, mirror.getSnapshot);
 }
 
+/** Reuse an accepted alias snapshot across back-to-back passive session list pulls;
+ * push notifications (`invalidated = true`), reconnects, and background resume bypass it. */
+export const REMOTE_PROJECT_ALIASES_PASSIVE_FRESH_MS = 30_000;
+
 export function refreshRemoteProjectAliases(
   deviceId: string,
   read: () => Promise<unknown>,
   isCurrent: () => boolean = () => true,
   invalidated = false,
+  options?: ProjectAliasRefreshOptions,
 ): Promise<void> {
   const scope = account;
   if (scope.ownerId === null || !isCurrent()) return Promise.resolve();
@@ -58,7 +64,9 @@ export function refreshRemoteProjectAliases(
     if (!current()) throw new Error('Project alias read superseded');
     return read();
   };
-  return (invalidated ? mirror.invalidate : mirror.refresh)(deviceId, guardedRead, current)
+  return (invalidated
+    ? mirror.invalidate(deviceId, guardedRead, current)
+    : mirror.refresh(deviceId, guardedRead, current, options))
     .catch(() => undefined); // Optional display metadata never fails task-list recovery.
 }
 

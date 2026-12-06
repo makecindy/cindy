@@ -1,10 +1,11 @@
+import type { AgentKind, Effort } from '@cindy/maker-core';
 import { effectiveSourceIdForModel, findCatalogModel, type ProviderView } from '@cindy/model-providers';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { markModelGroupSessionTaskEffort, unbindModelGroupSession } from '../model-groups/sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
 import { performSessionAgentSwitch } from './sessionAgentSwitchHandler.js';
-import type { SessionControlServiceDeps } from './sessionControlService.js';
+import type { SessionControlServiceDeps, SessionRuntimeSetResult } from './sessionControlService.js';
 import { captureSessionRuntimeControlOwnerEpoch, getSessionRuntimeControlSnapshot,
   mergeSessionRuntimeProfilePatch, resolveSessionRuntimeAxes, type SessionRuntimeProfile } from './sessionRuntimeControl.js';
 import type { ReadUsableAgentDeviceProviders } from './sessionRuntimeAxisSettings.js';
@@ -71,6 +72,29 @@ type RuntimeRoutePorts = Pick<SessionRuntimeSelectionPorts,
    * Called outside the task lock, so the settlement queues behind other work on the task.
    */
   settlePendingRuntimeControlIfIdle?: (sessionId: string) => void;
+  /** Optional model-group resolver & binder for `set_session_runtime({ model_group })`. */
+  applyModelGroup?: (params: {
+    targetSessionId: string;
+    modelGroup: string;
+    expectedGeneration?: number;
+    beforeMutation?: () => Promise<void>;
+    effort?: Effort | null;
+    fastMode?: boolean | 'ultrafast';
+    writeConcrete: (input: {
+      targetSessionId: string;
+      expectedGeneration?: number;
+      beforeMutation?: () => Promise<void>;
+      preserveModelGroupBinding?: boolean;
+      patch: {
+        harness?: AgentKind;
+        agentDeviceId?: string | null;
+        model?: string;
+        providerId?: string | null;
+        effort?: Effort | null;
+        fastMode?: boolean | 'ultrafast';
+      };
+    }) => Promise<SessionRuntimeSetResult>;
+  }) => Promise<SessionRuntimeSetResult>;
 };
 
 /** The runtime writer of the session control service. The selection function is bound lazily
@@ -79,8 +103,10 @@ export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): Ses
   const { agentSwitchPending, agentSwitchDeps, assertModelRouteUsable, getDesktopProviderService,
     keepSessionTaskChoice, readSessionRuntimeProfiles, readUsableAgentDeviceProviders,
     shouldApplyExclusiveProviderRerouteLive, applySessionRuntimeSelection, runtimeSelectionRequiresModelWindowConfirmation,
-    isSelfDeviceId, settlePendingRuntimeControlIfIdle } = ports;
-  return async ({ targetSessionId, expectedGeneration, patch, beforeMutation, preserveModelGroupBinding }) => {
+    isSelfDeviceId, settlePendingRuntimeControlIfIdle, applyModelGroup } = ports;
+  const writeConcrete: SessionControlServiceDeps['setSessionRuntime'] = async ({
+    targetSessionId, expectedGeneration, patch, beforeMutation, preserveModelGroupBinding,
+  }) => {
     const normalizedAgentDeviceId =
       typeof patch.agentDeviceId === 'string' && isSelfDeviceId?.(patch.agentDeviceId)
         ? null
@@ -133,11 +159,18 @@ export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): Ses
           return { ...profile, providerId: providerId ?? null, effort: axes.effort, fastMode: axes.fastMode };
         },
         stage: async (id, profile, assertSelectionCurrent, beforeMutation, source) => {
+          // An axes-only revision of a picker choice keeps its original binding decision.
+          const previous = !changesRoute ? agentSwitchPending.get(id) : undefined;
+          const pickedKey = previous?.modelGroupPickedKey;
+          const preserveBinding = Boolean(pickedKey) || (!changesRoute && source === 'user'
+            ? previous?.preserveModelGroupBinding === true
+            : keepModelGroupBinding);
           return performSessionAgentSwitch(agentSwitchDeps, {
             sessionId: id, targetAgentKind: profile.agentKind, model: profile.model,
             providerId: profile.providerId, effort: profile.effort, fastMode: profile.fastMode,
             ...(profile.agentDeviceId !== undefined ? { agentDeviceId: profile.agentDeviceId } : {}),
-            ...(keepModelGroupBinding ? { preserveModelGroupBinding: true } : {}),
+            ...(preserveBinding ? { preserveModelGroupBinding: true } : {}),
+            ...(pickedKey ? { modelGroupPickedKey: pickedKey } : {}),
             runtimeSource: source === 'user' ? undefined : 'agent',
             routeChangeAttribution: { by: source === 'user' ? 'user' : 'agent', reason: 'explicit' },
             assertSelectionCurrent, beforeMutation,
@@ -238,5 +271,39 @@ export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): Ses
       effectiveProfile: control.effectiveOverride ?? profiles.effective,
       pendingMutation: control.pending,
     };
+  };
+  return async (input) => {
+    const requestedModelGroup = input.patch.modelGroup?.trim() || undefined;
+    if (requestedModelGroup) {
+      if (
+        input.patch.harness !== undefined
+        || input.patch.agentDeviceId !== undefined
+        || input.patch.model !== undefined
+        || input.patch.providerId !== undefined
+      ) {
+        return {
+          ok: false,
+          errorCode: 'INVALID_ARGS',
+          message: 'model_group 不能与 harness / model / provider_id / provider_device_id 同时提供。',
+        };
+      }
+      if (!applyModelGroup) {
+        return {
+          ok: false,
+          errorCode: 'UNSUPPORTED_CAPABILITY',
+          message: 'Model groups are unavailable on this Host.',
+        };
+      }
+      return applyModelGroup({
+        targetSessionId: input.targetSessionId,
+        modelGroup: requestedModelGroup,
+        expectedGeneration: input.expectedGeneration,
+        beforeMutation: input.beforeMutation,
+        ...(input.patch.effort !== undefined ? { effort: input.patch.effort } : {}),
+        ...(input.patch.fastMode !== undefined ? { fastMode: input.patch.fastMode } : {}),
+        writeConcrete,
+      });
+    }
+    return writeConcrete(input);
   };
 }

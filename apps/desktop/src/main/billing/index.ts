@@ -2,6 +2,8 @@ import { ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'ele
 
 import {
   BILLING_INVOKE,
+  type BillingCancelTaxInvoiceResult,
+  type BillingCreateTaxInvoiceResult,
   type BillingPurchasedGiftCardCode,
   type BillingSendGiftCardEmailResult,
   type BillingSubscriptionPortalResult,
@@ -35,6 +37,7 @@ import {
   projectBillingPaymentOrder,
   projectBillingPlanChange,
   projectBillingSubscription,
+  projectBillingTaxInvoiceResponse,
   projectModelAccessBalance,
   projectModelAccessCreditUsage,
 } from './projection.js';
@@ -55,6 +58,20 @@ const GIFT_CARD_EMAIL_ERROR_CODES = [
   'GIFT_CARD_NOT_AVAILABLE',
   'GIFT_CARD_EMAIL_COOLDOWN',
 ] as const;
+const TAX_INVOICE_CREATE_ERROR_CODES = [
+  'INVALID_PARAMS',
+  'TAX_INVOICE_NOT_AVAILABLE',
+] as const;
+const TAX_INVOICE_CANCEL_ERROR_CODES = [
+  'TAX_INVOICE_NOT_FOUND',
+  'TAX_INVOICE_CANCEL_NOT_ALLOWED',
+  'TAX_INVOICE_CHANGED',
+] as const;
+const TAX_INVOICE_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,191}$/;
+const TAX_ID_PATTERN = /^[0-9A-Z]{15,20}$/;
+const MAX_TAX_INVOICE_TITLE_LENGTH = 200;
+const MAX_TAX_INVOICE_CONTACT_NAME_LENGTH = 100;
+const MAX_TAX_INVOICE_CONTACT_PHONE_LENGTH = 40;
 // 服务端按自己的上限校验署名、留言与张数；这里只挡住明显越界的输入，不复制业务规则。
 const MAX_GIFT_SENDER_LENGTH = 80;
 const MAX_GIFT_MESSAGE_LENGTH = 240;
@@ -787,6 +804,134 @@ export function createBillingHandlers(
         ok: true,
         card: projectResponse(response, projectSentPurchasedGiftCard),
       } satisfies BillingSendGiftCardEmailResult;
+    }),
+    /**
+     * 提交个人/企业增值税发票申请。参数不合法、订单不可开票或旧服务端尚未上线该接口
+     * 作为结果返回，由界面就地说明或降级；其它网络/服务端失败走统一错误。
+     */
+    [BILLING_INVOKE.CREATE_TAX_INVOICE]: protect(async (raw) => {
+      const payload = requireObject(raw);
+      assertOnlyKeys(
+        payload,
+        ['sourceType', 'sourceId', 'titleType', 'title', 'taxId', 'deliveryEmail', 'contactName', 'contactPhone'],
+        'payload',
+      );
+      const sourceType = payload.sourceType;
+      if (sourceType !== 'CREDIT_TOPUP' && sourceType !== 'SUBSCRIPTION_INVOICE' && sourceType !== 'GIFT_CARD') {
+        throwIpcError('INVALID_PARAMS', 'sourceType is invalid');
+      }
+      if (typeof payload.sourceId !== 'string' || !TAX_INVOICE_ID_PATTERN.test(payload.sourceId.trim())) {
+        throwIpcError('INVALID_PARAMS', 'sourceId is invalid');
+      }
+      const titleType = payload.titleType;
+      if (titleType !== 'personal' && titleType !== 'company') {
+        throwIpcError('INVALID_PARAMS', 'titleType is invalid');
+      }
+      if (typeof payload.title !== 'string') throwIpcError('INVALID_PARAMS', 'title is invalid');
+      if (typeof payload.deliveryEmail !== 'string') throwIpcError('INVALID_PARAMS', 'deliveryEmail is invalid');
+      if (payload.taxId !== undefined && payload.taxId !== null && typeof payload.taxId !== 'string') {
+        throwIpcError('INVALID_PARAMS', 'taxId is invalid');
+      }
+      if (payload.contactName !== undefined && payload.contactName !== null && typeof payload.contactName !== 'string') {
+        throwIpcError('INVALID_PARAMS', 'contactName is invalid');
+      }
+      if (payload.contactPhone !== undefined && payload.contactPhone !== null && typeof payload.contactPhone !== 'string') {
+        throwIpcError('INVALID_PARAMS', 'contactPhone is invalid');
+      }
+      const title = payload.title.trim();
+      const deliveryEmail = payload.deliveryEmail.trim();
+      const taxId = typeof payload.taxId === 'string' ? payload.taxId.trim().toUpperCase() : null;
+      const contactName = typeof payload.contactName === 'string' ? payload.contactName.trim() : null;
+      const contactPhone = typeof payload.contactPhone === 'string' ? payload.contactPhone.trim() : null;
+      if (
+        title.length === 0 ||
+        title.length > MAX_TAX_INVOICE_TITLE_LENGTH ||
+        deliveryEmail.length > MAX_EMAIL_LENGTH ||
+        !SINGLE_EMAIL_PATTERN.test(deliveryEmail) ||
+        (titleType === 'company' && (!taxId || !TAX_ID_PATTERN.test(taxId))) ||
+        (contactName !== null && contactName.length > MAX_TAX_INVOICE_CONTACT_NAME_LENGTH) ||
+        (contactPhone !== null && contactPhone.length > MAX_TAX_INVOICE_CONTACT_PHONE_LENGTH)
+      ) {
+        return { ok: false, reason: 'INVALID_PARAMS' } satisfies BillingCreateTaxInvoiceResult;
+      }
+      let response: unknown;
+      try {
+        response = await fetch<unknown>('/api/billing/tax-invoices', {
+          method: 'POST',
+          body: {
+            sourceType,
+            sourceId: payload.sourceId.trim(),
+            titleType,
+            title,
+            ...(titleType === 'company' && taxId ? { taxId } : {}),
+            deliveryEmail,
+            ...(contactName ? { contactName } : {}),
+            ...(contactPhone ? { contactPhone } : {}),
+          },
+          timeoutMs: BILLING_REQUEST_TIMEOUT_MS,
+          redactErrorDetails: true,
+          allowedRedactedErrorCodes: TAX_INVOICE_CREATE_ERROR_CODES,
+          expectedErrors: [{ status: 400 }, { status: 404 }, { status: 409 }],
+          baseUrl: getBaseUrl,
+        });
+      } catch (error) {
+        if (error instanceof ServerApiError) {
+          if (error.statusCode === 404) {
+            return { ok: false, reason: 'UNSUPPORTED' } satisfies BillingCreateTaxInvoiceResult;
+          }
+          if (error.code === 'INVALID_PARAMS' || error.statusCode === 400) {
+            return { ok: false, reason: 'INVALID_PARAMS' } satisfies BillingCreateTaxInvoiceResult;
+          }
+          if (error.code === 'TAX_INVOICE_NOT_AVAILABLE') {
+            return { ok: false, reason: 'NOT_AVAILABLE' } satisfies BillingCreateTaxInvoiceResult;
+          }
+        }
+        throwBillingFetchError(error);
+      }
+      return {
+        ok: true,
+        invoice: projectResponse(response, projectBillingTaxInvoiceResponse),
+      } satisfies BillingCreateTaxInvoiceResult;
+    }),
+    /** 撤回尚未进入财务处理阶段的开票申请。 */
+    [BILLING_INVOKE.CANCEL_TAX_INVOICE]: protect(async (raw) => {
+      const payload = requireObject(raw);
+      assertOnlyKeys(payload, ['invoiceId'], 'payload');
+      if (typeof payload.invoiceId !== 'string' || !TAX_INVOICE_ID_PATTERN.test(payload.invoiceId.trim())) {
+        throwIpcError('INVALID_PARAMS', 'invoiceId is invalid');
+      }
+      const invoiceId = payload.invoiceId.trim();
+      let response: unknown;
+      try {
+        response = await fetch<unknown>(
+          `/api/billing/tax-invoices/${encodeURIComponent(invoiceId)}/cancel`,
+          {
+            method: 'POST',
+            timeoutMs: BILLING_REQUEST_TIMEOUT_MS,
+            redactErrorDetails: true,
+            allowedRedactedErrorCodes: TAX_INVOICE_CANCEL_ERROR_CODES,
+            expectedErrors: [{ status: 404 }, { status: 409 }],
+            baseUrl: getBaseUrl,
+          },
+        );
+      } catch (error) {
+        if (error instanceof ServerApiError) {
+          if (error.code === 'TAX_INVOICE_CANCEL_NOT_ALLOWED') {
+            return { ok: false, reason: 'NOT_ALLOWED' } satisfies BillingCancelTaxInvoiceResult;
+          }
+          if (error.code === 'TAX_INVOICE_NOT_FOUND') {
+            return { ok: false, reason: 'NOT_FOUND' } satisfies BillingCancelTaxInvoiceResult;
+          }
+          if (error.code === 'TAX_INVOICE_CHANGED') {
+            return { ok: false, reason: 'CHANGED' } satisfies BillingCancelTaxInvoiceResult;
+          }
+        }
+        throwBillingFetchError(error);
+      }
+      return {
+        ok: true,
+        invoice: projectResponse(response, projectBillingTaxInvoiceResponse),
+      } satisfies BillingCancelTaxInvoiceResult;
     }),
   };
 }

@@ -53,16 +53,19 @@ function summarizeProvider(provider: ProviderView) {
   };
 }
 
-function modelRows(provider: ProviderView, overrides: Record<string, boolean>) {
+function modelRows(provider: ProviderView, overrides: Record<string, boolean>, limits: Record<string, number>) {
   const rows: Array<Record<string, unknown> & { id: string; name: string; agent?: string; kind: string }> = [];
   for (const [agent, list] of Object.entries(provider.models ?? {})) {
     for (const model of list ?? []) {
-      const override = overrides[`${agent}:${provider.id}:${model.id}`];
+      const key = `${agent}:${provider.id}:${model.id}`;
+      const override = overrides[key];
+      const contextLimitOverride = limits[key];
       rows.push({
         kind: 'chat', agent, id: model.id, name: model.name,
         ...(model.mode ? { mode: model.mode } : {}),
         ...(model.modalities ? { modalities: model.modalities } : {}),
         contextWindow: model.contextWindow,
+        ...(contextLimitOverride !== undefined ? { contextLimitOverride } : {}),
         ...(model.efforts?.length ? { efforts: model.efforts, defaultEffort: model.defaultEffort } : {}),
         ...(model.supportsFastMode ? { supportsFastMode: true } : {}),
         ...(model.availability && model.availability !== 'available' ? { availability: model.availability } : {}),
@@ -87,7 +90,7 @@ function modelRows(provider: ProviderView, overrides: Record<string, boolean>) {
   return rows;
 }
 
-export function projectModelCatalog(state: CatalogState, query: ModelCatalogQuery): Record<string, unknown> {
+export function projectModelCatalog(state: CatalogState, query: ModelCatalogQuery, readContextLimits: () => Record<string, number>): Record<string, unknown> {
   if (!query.providerId) {
     return {
       providers: state.providers.map(summarizeProvider), providerOrder: state.providerOrder,
@@ -100,7 +103,7 @@ export function projectModelCatalog(state: CatalogState, query: ModelCatalogQuer
       message: '没有这个供应商；省略 providerId 查看全部供应商的准确 ID。' };
   }
   const needle = query.query?.trim().toLowerCase();
-  const matching = modelRows(provider, state.modelVisibilityOverrides).filter(row =>
+  const matching = modelRows(provider, state.modelVisibilityOverrides, readContextLimits()).filter(row =>
     (!query.agent || row.agent === query.agent || (Array.isArray(row.agents) && row.agents.includes(query.agent))) &&
     (!needle || row.id.toLowerCase().includes(needle) || row.name.toLowerCase().includes(needle)));
   const offset = Math.min(Math.max(query.offset ?? 0, 0), matching.length);

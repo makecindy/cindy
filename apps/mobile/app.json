@@ -114,6 +114,7 @@
       "./plugins/with-communication-notifications",
       "./plugins/with-notification-content",
       "./plugins/with-usage-widgets",
+      "./plugins/with-shortcuts",
       "expo-secure-store",
       "expo-web-browser",
       "./plugins/with-incoming-share-files",

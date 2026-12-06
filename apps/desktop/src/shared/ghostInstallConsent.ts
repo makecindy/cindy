@@ -196,6 +196,8 @@ export interface GhostInstallConsentRequest {
   target?: { namespace: string | null; sourceChanged: boolean; otherCopies: number; organizationIdentityUnavailable?: true };
   /** Host-counted active task turns currently running on this installed plugin's execution engine. */
   runningEngineTurnCount?: number;
+  /** True when the caller supports deferring this update until active engine turns finish. */
+  allowDeferAfterEngineTurns?: true;
   facts: GhostInstallConsentFacts;
 }
 

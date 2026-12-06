@@ -17,7 +17,7 @@ import type { Effort } from '@/lib/userPreferences.types';
 import { EFFORT_TIER_COLORS } from '@/themes/effortTierColors';
 import type { AgentKind } from '@/hooks/useAgentCapabilities';
 
-import { ModelHarnessPicker } from './ModelHarnessPicker';
+import { ModelHarnessPicker, type HostRoutedPluginHarnessOption } from './ModelHarnessPicker';
 import { EffortQuickMenu } from './EffortQuickMenu';
 import { Switch } from '@/components/ui/switch';
 import type { UnifiedEngine, UnifiedRowConfig } from './unifiedModelSelection';
@@ -46,6 +46,8 @@ export interface ModelConfigFlyoutProps {
   engineLocked?: boolean;
   /** Choosing a Harness submits the row without editing model preferences. */
   harnessOnly?: boolean;
+  /** Host-routed plugin harnesses compatible with this model row. */
+  pluginHarnesses?: readonly HostRoutedPluginHarnessOption[];
   onEngineChange: (engine: UnifiedEngine) => void;
   onEffortChange: (effort: Effort) => void;
   onFastChange: (enabled: boolean | 'ultrafast') => void;
@@ -81,6 +83,7 @@ export function ModelConfigFlyout({
   disabled = false,
   engineLocked = false,
   harnessOnly = false,
+  pluginHarnesses,
   onEngineChange,
   onEffortChange,
   onFastChange,
@@ -232,6 +235,7 @@ export function ModelConfigFlyout({
         disabled={disabled}
         locked={engineLocked}
         selectOnClick={harnessOnly}
+        pluginHarnesses={pluginHarnesses}
         onChange={onEngineChange}
       />
 

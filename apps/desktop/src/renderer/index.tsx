@@ -15,6 +15,7 @@ const urlParams = new URLSearchParams(window.location.search);
 const isCloudLoginWindow = urlParams.get('cloudLoginWindow') === '1';
 const isRecordingPreview = urlParams.get('recordingPreview') === '1';
 const isRemoteDesktopViewer = urlParams.get('remoteDesktopViewer') === '1';
+const isDeviceTerminal = urlParams.get('deviceTerminal') === '1';
 const isResourceUsageWindow = urlParams.get('resourceUsageWindow') === '1';
 const isSidebarWindow = urlParams.get('sidebarWindow') === '1';
 const isRegionScreenshot = urlParams.get('regionScreenshot') === '1';
@@ -30,6 +31,8 @@ void i18nReady
       ? import('./recording-preview-entry')
       : isRemoteDesktopViewer
       ? import('./remote-desktop-viewer-entry')
+      : isDeviceTerminal
+      ? import('./device-terminal-entry')
       : isResourceUsageWindow
       ? import('./resource-usage-entry')
       : isSidebarWindow

@@ -688,7 +688,11 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
       });
       // Replacing one's own key is not losing access.
       ensureMembership();
-      if (cloudGuest && !membership.hasDeviceList()) await membership.prime();
+      // A device the last list did not have (it signed in after that read) is checked now rather than at the next
+      // periodic read, minutes later. prime() keeps the list's minimum interval; a read it defers authorizes the key
+      // through the membership update and the announce that follows.
+      const listed = membership.lists(controller);
+      if (listed === false || (cloudGuest && listed === null)) await membership.prime();
       await writeDerived(captured, new Set(replaced ? [replaced] : []));
     }
     const status = await statusFor(controller);

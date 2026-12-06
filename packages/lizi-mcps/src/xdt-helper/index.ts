@@ -24,6 +24,13 @@ export {
   type SetCurrentSessionTitleResult,
 } from './set_current_session_title.js';
 export {
+  registerTurnNotificationTools,
+  type SetCurrentTurnNotificationResult,
+  type TurnNotificationCallbacks,
+  type TurnNotificationDeps,
+  type TurnNotificationMode,
+} from './turn_notification.js';
+export {
   registerRenameSessionsTool,
   type RenameSessionChange,
   type RenameSessionPreviewItem,
@@ -110,6 +117,10 @@ export {
   type MoveQueuedMessageDeps,
 } from './move_queued_message.js';
 export {
+  registerHoldQueuedMessageTool,
+  type HoldQueuedMessageDeps,
+} from './hold_queued_message.js';
+export {
   registerIdleWorkerTool,
   type IdleWorkerDeps,
 } from './idle_worker.js';
@@ -156,9 +167,15 @@ export {
   registerSteerSessionTool,
   registerSteerSessionQueuedMessageTool,
   registerMoveSessionQueuedMessageTool,
+  registerHoldSessionQueuedMessageTool,
+  registerReleaseSessionQueueHoldTool,
   registerStopSessionTurnTool,
   registerGetSessionRuntimeTool,
   registerSetSessionRuntimeTool,
+  registerGetSessionContextWindowTool,
+  registerSetSessionContextWindowTool,
+  type SessionContextWindowRequest,
+  type SessionContextWindowSnapshot,
   type SessionControlDeps,
   type SessionQueueControlErrorCode,
   type SessionQueueSteerReason,

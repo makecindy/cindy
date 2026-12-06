@@ -43,7 +43,7 @@ vi.mock('@/state/modelVisibilityPrefs', () => ({
   getModelVisibilityInitializationFailure: mocks.initializationFailure,
 }));
 
-import { preloadLocalCatalogSnapshot, refreshLocalCatalogSnapshot, startLocalCatalogRecovery } from '@/lib/localCatalogSnapshot';
+import { preloadLocalCatalogSnapshot, refreshLocalCatalogSnapshot, startLocalCatalogRecovery, withSubscriptionDisplayModels } from '@/lib/localCatalogSnapshot';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getLocalCatalogFailure, setLocalCatalogFailure } from '@/lib/localCatalogLoadState';
 
@@ -206,6 +206,20 @@ describe('local catalog recovery lifecycle', () => {
     expect(mocks.commitProviders).toHaveBeenLastCalledWith(1, recovered);
     expect(mocks.loadProviders).toHaveBeenCalledTimes(3);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  // Unit, #14931: a successful read with retained display entries must not schedule another IPC.
+  it('shows a stale catalog after a successful read without polling for failed reads', async () => {
+    const provider = { id: 'openai', connected: true, subscriptionModelsConfirmedAt: 123,
+      subscriptionDisplayModels: { codex: [{ id: 'retained' }] } } as ProviderView;
+    mocks.loadProviders.mockResolvedValue({ ...snapshot, providers: [provider] });
+    mocks.initializeVisibility.mockResolvedValue(true);
+    await refreshLocalCatalogSnapshot();
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(mocks.loadProviders).toHaveBeenCalledTimes(1);
+    expect(withSubscriptionDisplayModels(provider)).toMatchObject({
+      subscriptionReadUnavailable: true, models: provider.subscriptionDisplayModels,
+    });
   });
 
   it('recovers a transient catalog preloaded before the lifecycle mounted', async () => {

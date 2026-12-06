@@ -222,7 +222,8 @@
       "offeredScheduledOnly": "Actuelle : {{version}}. La mise à jour se fera automatiquement pendant les créneaux de mise à jour.",
       "badgeScheduled": "Planifiée",
       "sleepAfterUpdate": "Mise en veille possible après la mise à jour",
-      "wakeAfterUpdate": "Réveil possible après la mise à jour"
+      "wakeAfterUpdate": "Réveil possible après la mise à jour",
+      "retiredBadge": "Plus attribué"
     },
     "onboarding": {
       "subtitle": "Obtenez et gérez votre Cloud Cindy",

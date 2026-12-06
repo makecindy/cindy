@@ -1,6 +1,8 @@
 import type { AgentKind, Effort, Maker, Session } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import { captureMessageDispatchRoute } from '@cindy/maker-shared/message-source';
+import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
+import { dbToMakerEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
 import {
   applyPendingAgentSwitchIfIdle,
   createPendingAgentSwitchRegistry,
@@ -30,6 +32,11 @@ import {
   type InternalRuntimeSelectionOptions,
   type SessionRuntimeSelectionPorts,
 } from '../../../desktop/src/main/maker-ipc/sessionRuntimeSelectionApply.ts';
+import { createAgentDeviceRuntimeSelection } from '../../../desktop/src/main/maker-ipc/agentDeviceRuntimeSelection.js';
+import { resolveDeviceHandoffWindow } from '../../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
+import { isScheduledDeviceAgentTask } from './send-preflight.js';
+import { storedSessionOptions } from './input-queue.mjs';
+import type { createHostScheduleAgentLocation } from './scheduler-agent-location.js';
 import {
   createCanApplyAutomaticRuntimeSelection,
   createReadSessionRuntimeProfiles,
@@ -72,6 +79,7 @@ import { directoryGrantsForRuntime } from '../../../desktop/src/main/maker-ipc/e
 import { setPendingCredentialSwitchReader } from '../../../desktop/src/main/maker-host/provider-route.ts';
 import type { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.desktop.ts';
 import {
+  createRetireScheduledBaseline,
   createSessionRuntimeCleanup,
   createSessionRuntimeProjection,
   createSessionRuntimeProjector,
@@ -92,7 +100,9 @@ import { persistSessionFieldsWith } from '../../../desktop/src/main/localDb/sess
 import { getSessionRowSnapshot, readSessionSource } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.ts';
 import {
   clearOwnerScopedSessionRuntimeSelection,
+  getPendingSessionRuntimeMutation,
   getSessionRuntimeControlSnapshot,
+  isPendingSessionRuntimeRouteExplicit,
   recordUserSessionRuntimeMutation,
   startSessionRuntimeFallbackTurn,
   type SessionRuntimeProfile,
@@ -125,16 +135,24 @@ import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/cl
 import { getSessionEffort, getSessionFastMode, setSessionEffort as restoreEffort, setSessionFastMode as restoreFastMode } from '../../../desktop/src/main/maker-host/session-effort-store.js';
 import { readRuntimePluginSettings } from '../../../desktop/src/main/maker-host/runtime-plugin-settings.js';
 import { RuntimePluginControlError } from '../../../desktop/src/main/cindy-brain/runtimeControl.js';
-import { closeRejectedRuntimeAndRestoreControlStores } from '../../../desktop/src/main/maker-ipc/runtimeSetModel.js';
+import {
+  closeRejectedRuntimeAndRestoreControlStores,
+  refreshActiveModelContextSettings,
+} from '../../../desktop/src/main/maker-ipc/runtimeSetModel.js';
+import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.js';
+import { workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
+import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.js';
+import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../../../desktop/src/main/maker-ipc/sessionControlRuntimeWriter.js';
 import { shouldApplyExclusiveProviderRerouteLive } from '../../../desktop/src/main/maker-host/model-route-guard-catalog.js';
 import { admitPluginEngineSwitchTarget } from '../../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
+import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { listPluginEngineViews } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { getPluginEngineHandoffWindow } from '../../../desktop/src/main/maker-host/pluginEngineModelCache.js';
 import { pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
 import type { GhostModelRoute } from '../../../desktop/src/shared/ghost.js';
 import type { ModelGroupSessionBindingView } from '../../../desktop/src/shared/modelGroups.js';
-import { runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
+import { getDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import {
   runModelGroupBeforeSend,
   type RunModelGroupBeforeSendPorts,
@@ -152,12 +170,14 @@ interface HostPendingSwitchOptions {
   autoResume?: boolean;
   expectedPiModel?: string;
   assertPreparationCurrent?: () => void;
+  assertRouteCurrent?: () => void;
   /** A scheduler-held lease is not recorded in the queue's AsyncLocalStorage. */
   routeLockHeld?: true;
 }
 
 /** What the Host's runtime selection reads from the rest of the Host (main.ts binds it). */
 export interface HostRuntimeSelectionDeps {
+  agentLocation?: Pick<ReturnType<typeof createHostScheduleAgentLocation>, 'captureAccess' | 'readRuntimeCatalog'>;
   getMaker(): Maker;
   /** The Maker once the agent runtime is ready, else null (the desktop's getMakerIfReady). */
   getMakerIfReady(): Maker | null;
@@ -322,9 +342,9 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     broadcastSessionPatched,
     projectModelGroupBinding,
   }));
-  const broadcastSessionRuntimeProjection: typeof publishProjection = (id, baseline) => {
+  const broadcastSessionRuntimeProjection: typeof publishProjection = (id, baseline, opts) => {
     settlement.observeControl(id);
-    return publishProjection(id, baseline);
+    return publishProjection(id, baseline, opts);
   };
   // The task read projector (register.ts setSessionRuntimeProjector), which bindHostSessionRuntimeHooks
   // installs: every task read shows what the task runs on, an accepted runtime override included.
@@ -348,6 +368,15 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     log: deps.log,
   }));
   const updateScheduledPreference = createUpdateScheduledPreference(explicitPorts<Parameters<typeof createUpdateScheduledPreference>[0]>({ broadcastSessionRuntimeProjection }));
+  const retireScheduledBaseline = createRetireScheduledBaseline(explicitPorts<Parameters<typeof createRetireScheduledBaseline>[0]>({
+    broadcastSessionRuntimeProjection,
+    resolvePermissionMode: (target, savedMode) => {
+      const agent = dbToMakerEngineKind(target.agentKind);
+      if (agent === 'acp') return undefined;
+      return resolvePermissionModeForOptions(savedMode, maker().getCapabilities(agent).permissionModes.map(({ id }) => id));
+    },
+    getLiveSession: (sid) => maker().getSession(sid),
+  }));
   const resolvePendingRuntimeAxisPatch = createResolvePendingRuntimeAxisPatch(explicitPorts<Parameters<typeof createResolvePendingRuntimeAxisPatch>[0]>({
     getDesktopProviderService: providerService,
     // Host never executes an Agent on another computer; remote pending routes are unreachable here.
@@ -449,7 +478,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     // Task switching onto a local plugin engine (docs/plans/acp-plugin-bridge.md), using the same
     // live admission and engine display name as Desktop (register.ts).
     canSwitchCompletedAutomationSession: undefined,
-    admitPluginEngineTarget: (target) => admitPluginEngineSwitchTarget(target, listPluginEngineViews()),
+    resolveBuiltinPermissionMode: undefined,
+    admitPluginEngineTarget: (target) => admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides()),
     admitRemotePluginEngineTarget: undefined,
     describePluginEngine,
     resolveHandoffWindow: async ({ sessionId, agent, model, providerId, agentDeviceId }) => {
@@ -581,25 +611,85 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     // The session settings' budget hook, as the desktop registers it (bootstrap-electron.ts).
     applyContextWindowBudget: () => contextWindowBudgetReconcile.sessionContextWindowBudgetApplier,
   }), sessionId, patch, options);
+  function readUsableAgentDeviceCatalog(deviceId: string, agent: AgentKind, model: string, providerId: string | null) {
+    if (!deps.agentLocation) throwIpcError('UNSUPPORTED_CAPABILITY', 'Host does not yet support remote execution');
+    return deps.agentLocation.readRuntimeCatalog(deviceId, agent, model, providerId, true);
+  }
+  async function assertAgentDeviceRouteUsable(deviceId: string, agent: AgentKind, model: string, providerId: string | null) {
+    const catalog = await readUsableAgentDeviceCatalog(deviceId, agent, model, providerId);
+    return resolveDeviceHandoffWindow(catalog, deviceId, agent, model, providerId);
+  }
+  const wakeAfterSelection = (sessionId: string) => wakeSessionInputAfterCredentialSwitchWith(accessPorts(), sessionId);
+  const reconcileBotModelRoute = { acceptTaskChoice: async () => {} };
+  const applyAgentDeviceRuntimeSelection = createAgentDeviceRuntimeSelection(() => ({
+    maker: maker(), agentSwitchPending: pendingSwitches, assertAgentDeviceRouteUsable, readUsableAgentDeviceCatalog,
+    agentSwitchDeps, wakeSessionInputAfterCredentialSwitch: wakeAfterSelection,
+    markRemoteSettingPersistedInsideHandler: () => {},
+    isSessionInTurn, contextOverflowRolloverHolder: deps.inputQueue.contextRecoveryRollover(),
+    resolveHandoffWindow: async (_id, route) => route.agentDeviceId && route.model && route.agentKind !== 'acp'
+      ? assertAgentDeviceRouteUsable(route.agentDeviceId, route.agentKind, route.model, route.providerId) : null,
+    persistSessionFields, updateScheduledPreference, reconcileBotModelRoute,
+    broadcastSessionPatched, broadcastSessionRuntimeProjection, log: deps.log, verifyExecutionRouteOnApply: true,
+    async startSelectedDeviceRuntime(sessionId, profile, assertCurrent, wireModelId) {
+      const row = await getSessionRowSnapshot(sessionId);
+      assertCurrent();
+      if (!row || row.status !== 'active' && row.status !== 'archived' ||
+          row.agentDeviceId !== profile.agentDeviceId || !row.workingDir) {
+        throwIpcError('PRECONDITION_FAILED', 'The task changed before the execution computer accepted the runtime settings');
+      }
+      const opts = {
+        ...storedSessionOptions(row), id: sessionId, ...profile,
+        effort: profile.effort ?? undefined, requireRemoteRuntimeSelection: true,
+        remoteRuntimeWireModelId: wireModelId,
+      };
+      const prior = { providerId: getSessionProvider(sessionId), effort: getSessionEffort(sessionId), fastMode: getSessionFastMode(sessionId) };
+      const sameOwner = captureRouteOwner();
+      const runtime = maker();
+      try {
+        await deps.inputQueue.startPorts().bootstrapSession(opts, assertCurrent, true,
+          deps.inputQueue.profileRouteStartupSignal());
+        assertCurrent();
+      } catch (error) {
+        const started = runtime.getSession(sessionId);
+        if (started) await withRehydrateCloseSuppressed(sessionId, () => runtime.closeSessionIfCurrent(started, 'runtime-refresh'));
+        if (sameOwner()) {
+          setSessionProvider(sessionId, prior.providerId);
+          restoreEffort(sessionId, prior.effort);
+          restoreFastMode(sessionId, prior.fastMode);
+        }
+        throw error;
+      }
+    },
+  }));
   const ports = (): SessionRuntimeSelectionPorts => explicitPorts<SessionRuntimeSelectionPorts>({
     maker: maker(),
+    updateRouteEffort: undefined,
     agentSwitchPending: pendingSwitches,
     broadcastSessionRuntimeProjection,
     assertReviewSettingsUnlocked,
     canApplyAutomaticRuntimeSelection,
-    // Tasks whose Agent runs on another computer are refused on the Host (send-preflight.ts).
-    applyAgentDeviceRuntimeSelection: async () => throwIpcError('UNSUPPORTED_CAPABILITY', 'Host does not yet support remote execution'),
+    applyAgentDeviceRuntimeSelection: (input) => {
+      const { agentDeviceId } = input.runtimeStatus;
+      if (!agentDeviceId || !isScheduledDeviceAgentTask(input.runtimeStatus) || !deps.agentLocation)
+        throwIpcError('UNSUPPORTED_CAPABILITY', 'Host does not yet support remote execution');
+      const assertAccess = deps.agentLocation.captureAccess(agentDeviceId);
+      return applyAgentDeviceRuntimeSelection({
+        ...input,
+        assertRuntimeOwnerCurrent: () => { input.assertRuntimeOwnerCurrent(); assertAccess(); },
+      });
+    },
     assertModelRouteUsable,
+    readUsableAgentDeviceProviders: (...args) => readUsableAgentDeviceProviders(...args),
     agentSwitchDeps,
     resolvePendingRuntimeAxisPatch,
     rehydrateColdPiRuntimeForWindowVerification,
     updateScheduledPreference,
     // A teammate's task is refused on the Host; the reconciler only acts on teammate tasks.
-    reconcileBotModelRoute: { acceptTaskChoice: async () => {} },
+    reconcileBotModelRoute,
     log: deps.log,
-    // The Host's entries do not run inside a Device Link invoke (isDeviceLinkInvoke() is false).
+    // Host Device Link serializes the same typed error through its own registry.
     localModelWindowSwitchErrorCode: code => code,
-    wakeSessionInputAfterCredentialSwitch: sessionId => wakeSessionInputAfterCredentialSwitchWith(accessPorts(), sessionId),
+    wakeSessionInputAfterCredentialSwitch: wakeAfterSelection,
     pendingCredentialSwitchHolder: pendingCredentialSwitchService,
     clearPendingCredentialSwitchForSession: (sessionId, opts) => clearPendingCredentialSwitchWith(accessPorts(), sessionId, opts),
     isSessionInTurn,
@@ -801,9 +891,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   // The desktop's effort, Fast mode and thinking handlers (register.ts SET_EFFORT, SET_FAST_MODE,
   // SET_THINKING_ENABLED) and the closures they use, from sessionRuntimeAxisSettings.ts. The desktop
   // checks the IPC sender first; the Host's entries authenticate their caller themselves.
-  // An Agent on another computer: refused as the Host refuses remote execution (send-preflight.ts).
-  const readUsableAgentDeviceProviders: ReadUsableAgentDeviceProviders = async () =>
-    throwIpcError('UNSUPPORTED_CAPABILITY', 'Host does not yet support remote execution');
+  const readUsableAgentDeviceProviders: ReadUsableAgentDeviceProviders = async (deviceId, agent, model, providerId) =>
+    (await readUsableAgentDeviceCatalog(deviceId, agent, model, providerId)).views;
   // The Maker members the handlers call; the owner runtime's Maker at each call.
   const axisMaker = {
     getSession: (sessionId: string) => maker().getSession(sessionId),
@@ -837,9 +926,12 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     getPendingCredentialSwitchHolder: () => pendingCredentialSwitchService,
     log: deps.log,
   };
-  const setSessionEffort = createSetSessionEffort(axisPorts);
+  const setSessionEffort = createSetSessionEffort(explicitPorts<Parameters<typeof createSetSessionEffort>[0]>({
+    ...axisPorts, updateRouteEffort: undefined, rememberTaskEffort: undefined,
+  }));
   const setSessionFastMode = createSetSessionFastMode(explicitPorts<Parameters<typeof createSetSessionFastMode>[0]>({
     ...axisPorts, readUsableAgentDeviceProviders, getDesktopProviderService: providerService, createSubscriptionFastPolicy,
+    updateDeferredRouteFastMode: undefined,
   }));
   const setSessionThinkingEnabled = createSetSessionThinkingEnabled(explicitPorts<Parameters<typeof createSetSessionThinkingEnabled>[0]>({
     maker: axisMaker, assertReviewSettingsUnlocked, captureSharedTaskSettingGuard,
@@ -930,6 +1022,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   const imSessionControl = {
     startSessionRuntimeFallbackTurn,
     canUseModelGroupOverloadFallback,
+    canUseBotRuntimeFallback: async () => false,
     tryChannelModelGroupOverloadFallback,
     registerSwitchedSessionVendorOptionsResolver(resolve) {
       imVendorOptions.add(resolve);
@@ -989,6 +1082,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         assertSelectionCurrent: options?.assertSelectionCurrent,
         ...(previousRoute ? { previousPiRoute: previousRoute } : {}),
         ...(options?.refreshPiConfiguration ? { refreshPiConfiguration: true } : {}),
+        ...(options?.applyingUnattendedSelection ? { applyingUnattendedSelection: true } : {}),
       });
       if (result.superseded || result.contextWindowConfirmationRequired) {
         throw new Error('Pi model selection needs confirmation or was superseded');
@@ -1031,6 +1125,81 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
           isSelfDeviceId: () => false,
           // Accepted controls land through the Host's own turn settlement (createHostTurnSettlement).
           settlePendingRuntimeControlIfIdle: undefined,
+          applyModelGroup: async ({ targetSessionId, modelGroup, expectedGeneration, beforeMutation, effort: requestedEffort, fastMode: requestedFastMode, writeConcrete }) => {
+            const bridge = getModelGroupStartBridge();
+            if (!bridge) {
+              return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Model groups are unavailable on this Host.' };
+            }
+            await bridge.refresh?.();
+            await beforeMutation?.();
+            const resolved = await bridge.resolve({
+              selection: { type: 'route', id: modelGroup },
+              location: { agentDeviceId: null },
+              context: {
+                ...(typeof requestedEffort === 'string' && requestedEffort
+                  ? { effort: requestedEffort, taskEffort: true as const }
+                  : {}),
+                ...(requestedFastMode ? { fastMode: requestedFastMode } : {}),
+              },
+            });
+            await beforeMutation?.();
+            if (resolved.outcome !== 'routed') {
+              return {
+                ok: false,
+                errorCode: 'ROUTE_UNAVAILABLE',
+                message: `Model group "${modelGroup}" has no available route right now.`,
+              };
+            }
+            if (resolved.route.agentKind === 'acp') {
+              return {
+                ok: false,
+                errorCode: 'UNSUPPORTED_CAPABILITY',
+                message: 'Plugin engine candidates in a model group cannot be applied via set_session_runtime.',
+              };
+            }
+            const resolvedHarness: AgentKind = resolved.route.agentKind === 'cc' ? 'claude-code' : resolved.route.agentKind;
+            const currentProfiles = await readSessionRuntimeProfiles(targetSessionId);
+            await beforeMutation?.();
+            const result = await writeConcrete({
+              targetSessionId,
+              expectedGeneration,
+              beforeMutation,
+              preserveModelGroupBinding: true,
+              patch: {
+                ...workerModelGroupRouteAxes(
+                  { agentKind: resolvedHarness, agentDeviceId: null },
+                  currentProfiles?.effective,
+                  Boolean(pendingSwitches.get(targetSessionId)),
+                ),
+                model: resolved.route.model,
+                providerId: resolved.route.providerId,
+                ...(requestedEffort === null
+                  ? { effort: null }
+                  : resolved.route.effort
+                    ? { effort: resolved.route.effort as Effort }
+                    : {}),
+                ...(requestedFastMode !== undefined
+                  ? { fastMode: requestedFastMode }
+                  : resolved.route.fastMode !== undefined
+                    ? { fastMode: resolved.route.fastMode }
+                    : {}),
+              },
+            });
+            if (!result.ok) return result;
+            try {
+              if (resolved.decisionId) bridge.commit?.(resolved.decisionId);
+            } catch {}
+            bindModelGroupSession(
+              targetSessionId,
+              { type: 'route', id: modelGroup },
+              modelGroupCandidateKey(resolved.route),
+              Date.now(),
+              requestedEffort !== undefined
+                ? { taskEffort: true, ...(typeof requestedEffort === 'string' ? { taskEffortLevel: requestedEffort } : {}) }
+                : {},
+            );
+            return { ...result, modelGroup };
+          },
         }));
       return write(input);
     });
@@ -1150,9 +1319,13 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       event: Parameters<typeof persistAgentPlanModeChangeWith>[2],
     ) => persistAgentPlanModeChangeWith(explicitPorts<Parameters<typeof persistAgentPlanModeChangeWith>[0]>({ ...ports, persistSessionFields, log: deps.log }), session, event),
     /** A model change a client asks for: the desktop's set-model (source 'user'). */
-    setModel(sessionId: string, model: unknown, providerId: unknown, revision: unknown, selection: unknown) {
+    setModel(sessionId: string, model: unknown, providerId: unknown, revision: unknown, selection: unknown,
+      settings?: Pick<InternalRuntimeSelectionOptions, 'useStoredRoute'>) {
       deps.inputQueue.cancelUsageLimitWait(sessionId);
-      const options: InternalRuntimeSelectionOptions = { source: 'user' };
+      const options: InternalRuntimeSelectionOptions = {
+        source: 'user', useStoredRoute: settings?.useStoredRoute,
+        assertSelectionCurrent: getDeviceLinkInvokeContext()?.assertSessionModelSelectionAccess,
+      };
       return handleSetModel(sessionId, model, providerId, revision, selection, options);
     },
     /** An engine change a client asks for: the desktop's switch-session-agent, under the task's lock. */
@@ -1219,18 +1392,24 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         }
         return;
       }
+      const assertRoute = options?.assertRouteCurrent;
+      assertRoute?.();
       if (intent && !deps.inputQueue.isHeldForDesktop()) {
-        await applyPendingPick(sessionId, options);
+        await applyPendingPick(sessionId, options, assertRoute);
       }
-      if (!deps.inputQueue.isHeldForDesktop() && !options?.scheduled) await recoverRenamedSessionModelOnSend(sessionId);
-      await contextWindowBudgetReconcile.replayPendingSessionContextWindowBudgetUnderLock(sessionId);
+      assertRoute?.();
+      if (!deps.inputQueue.isHeldForDesktop() && !options?.scheduled) await recoverRenamedSessionModelOnSend(sessionId, assertRoute);
+      assertRoute?.();
+      await contextWindowBudgetReconcile.replayPendingSessionContextWindowBudgetUnderLock(sessionId, assertRoute);
+      assertRoute?.();
       if (!intent && !deps.inputQueue.isHeldForDesktop() && deps.modelGroups) {
         const modelGroups = deps.modelGroups;
         await runModelGroupBeforeSend(
           {
             readSession: (sid) => modelGroups.readBeforeSendSessionRow(sid),
             evaluateTurnRouting: (sid, current, turn) => modelGroups.evaluateTurnRouting(sid, current, turn),
-            applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, routeChangeAttribution }) =>
+            retireScheduledBaseline,
+            applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, routeChangeAttribution }) =>
               applySessionRuntimeSelection(
                 sid,
                 model,
@@ -1242,12 +1421,14 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
                   configStaged: true,
                   persistRoute: true,
                   preserveModelGroupBinding: true,
-                  effortExplicit: Boolean(effort),
-                  fastExplicit: Boolean(fastMode),
+                  assertSelectionCurrent: assertRoute,
+                  effortExplicit: effortExplicit ?? Boolean(effort),
+                  fastExplicit: fastExplicit ?? Boolean(fastMode),
                   routeChangeAttribution,
                 },
               ),
             performCrossSwitch: async ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, routeChangeAttribution }) => {
+              assertRoute?.();
               if (targetAgentKind === 'acp') return { switched: false };
               return performSessionAgentSwitch(agentSwitchDeps, {
                 sessionId: sid,
@@ -1261,10 +1442,12 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
                 skipBootstrap,
                 configStaged: true,
                 preserveModelGroupBinding: true,
+                assertSelectionCurrent: assertRoute,
                 routeChangeAttribution,
               });
             },
             writeSwitchNote: async (sid, note, clientId) => {
+              assertRoute?.();
               await deps.createDbMessage(sid, {
                 clientId,
                 role: 'assistant',
@@ -1286,12 +1469,70 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       }
     },
     readPendingTarget: (sessionId: string) => projectPendingModelGroupTarget(pendingSwitches.get(sessionId)),
+    getPendingSwitchIntent: (sessionId: string) => pendingSwitches.get(sessionId),
     markPendingModelGroupPick: (sessionId: string, pickedKey: string) => pendingSwitches.markModelGroupPick(sessionId, pickedKey),
     broadcastBindingProjection(sessionId: string): void {
       void broadcastSessionRuntimeProjection(sessionId).catch(() => undefined);
     },
     /** The session settings write with the budget hook (persistSessionFieldsWith): /sessions/update's budget. */
     persistSessionFields,
+    /** Apply edited per-model context-limit or compaction overrides to live sessions (register.ts refreshContextSettings). */
+    refreshContextSettings: (() => {
+      let contextRefresh: Promise<void> = Promise.resolve();
+      return (
+        targets: readonly { agent: AgentKind; providerId: string; modelId: string }[] | undefined,
+        inferProviderId: (model: string, agent: AgentKind) => string | null,
+      ): Promise<void> => {
+        const owner = getActiveAppSession();
+        const assertCurrent = () => {
+          const now = getActiveAppSession();
+          if (isAppSessionBoundaryPending() || now.dataOwnerId !== owner.dataOwnerId || now.generation !== owner.generation) {
+            throw new Error('OWNER_CHANGED');
+          }
+        };
+        const next = contextRefresh.catch(() => undefined).then(() => {
+          assertCurrent();
+          const activeMaker = deps.getMakerIfReady();
+          if (!activeMaker) return;
+          return refreshActiveModelContextSettings({
+            targets,
+            inferProviderId,
+            withSessionLock: withSendToSessionLock,
+            applyPiRefresh: async (sessionId, model, providerId) => {
+              const generation = getSessionRuntimeControlSnapshot(sessionId).generation;
+              const result = await handleSetModel(sessionId, model, providerId, undefined, undefined, {
+                source: 'agent',
+                sessionLockHeld: true,
+                applyingUserSelectionOnSend: true,
+                expectedGeneration: generation,
+                refreshPiConfiguration: true,
+              });
+              if (result.contextWindowConfirmationRequired) {
+                throw new Error('Pi model settings need a smaller context window; confirm the switch before continuing');
+              }
+            },
+            hasPendingSelection: (sessionId) => {
+              const pending = getPendingSessionRuntimeMutation(sessionId);
+              return !!pendingSwitches.get(sessionId) ||
+                (!!pending && isPendingSessionRuntimeRouteExplicit(sessionId, pending.generation));
+            },
+            assertCurrent,
+            runtime: {
+              maker: activeMaker,
+              isSessionInTurn,
+              registerPendingCredentialSwitch: (sessionId, target) => registerPendingCredentialSwitchWith(accessPorts(), sessionId, target),
+              clearPendingCredentialSwitch: (sessionId, opts) => clearPendingCredentialSwitchWith(accessPorts(), sessionId, opts),
+              wakeSessionInputQueue: sessionId => wakeSessionInputAfterCredentialSwitchWith(accessPorts(), sessionId),
+              getPendingCredentialSwitch: sessionId => getPendingCredentialSwitchTargetWith(accessPorts(), sessionId),
+              codexAuthInjection: deps.codexProxyAuthInjectionState(),
+              logger: deps.log,
+            },
+          });
+        });
+        contextRefresh = next.catch(() => undefined);
+        return next;
+      };
+    })(),
     onTurnSettled: settlement.settle,
     disposeTurnSettlements: settlement.dispose,
     holdTurnSettlements: settlement.hold,

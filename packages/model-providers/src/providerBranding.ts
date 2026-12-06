@@ -11,7 +11,13 @@ export { MODEL_SPECTRUM_COLORS } from './modelSpectrum.js';
  * official Simple Icons glyph; `llamacpp` is an original stack mark.
  */
 
-export { CINDY_MARK_TRANSFORM, CINDY_MARK_PATH, CINDY_MARK_EARRING_PATH, CINDY_MARK_EARRING_COLOR } from './cindyMark.js';
+export {
+  CINDY_MARK_TRANSFORM,
+  CINDY_MARK_PATH,
+  CINDY_MARK_EARRING_PATH,
+  CINDY_MARK_EARRING_COLOR,
+  BRAND_ARROW_PATH,
+} from './cindyMark.js';
 
 type CatalogLogoKind = keyof typeof PROVIDER_LOGO_PATHS | 'openai' | 'anthropic' | 'cindy' | 'xd' | 'openai-spectrum';
 // The spectrum treatment belongs to an organization connection and uses the same OpenAI glyph.
@@ -277,6 +283,7 @@ const PROVIDER_LOGO_KIND_BY_ID: Readonly<Record<string, ProviderLogoKind>> = {
   'meta-llama': 'meta',
   stepfun: 'stepfun',
   'xiaomi-token-plan-cn': 'xiaomimimo',
+  'stepfun-plan-cn': 'stepfun',
   'xiaomi-mimo-api-cn': 'xiaomimimo',
   'xiaomi-mimo-token-plan-cn': 'xiaomimimo',
   'volcengine-coding-plan': 'volcengine',

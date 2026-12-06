@@ -157,9 +157,17 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
   } = login;
   const { t, i18n } = useTranslation();
   const [credentialHelpOpen, setCredentialHelpOpen] = useState(false);
-  // Client mode: the Host serving this window did not start. The window shows why and offers no sign-in or
-  // skip sign-in of its own (Main refuses both too, authManager.ts hostNotStartedInClientMode).
+  // Client mode: the Host serving this window did not start. The window shows why and offers no local
+  // sign-in or skip sign-in (Main refuses local auth writes in client mode via S6). For recoverable
+  // Host error states (all reasons except desktop profile hold), the panel lets the user enter the
+  // delegated Host sign-in flow to recover without CLI restart (client-mode-account-switch.md §3.5).
   const hostNotStarted = hostUnavailableReason !== null;
+  const canStartHostRecoveryLogin =
+    hostUnavailableReason !== null && hostUnavailableReason !== 'HOST_PROFILE_IN_USE_BY_DESKTOP';
+  const [hostRecoveryLoginOpen, setHostRecoveryLoginOpen] = useState(false);
+  useEffect(() => {
+    if (!canStartHostRecoveryLogin) setHostRecoveryLoginOpen(false);
+  }, [canStartHostRecoveryLogin]);
   const credentialStoreFailed =
     credentialStoreUnavailable ||
     errorCode === 'CREDENTIAL_STORE_UNAVAILABLE' ||
@@ -761,6 +769,11 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
         <LoginPanel testId="login-panel-identifier">
           {isAddAccount && onClose ? (
             <LoginBackButton label={t('login.back')} onClick={onClose} />
+          ) : canStartHostRecoveryLogin && hostRecoveryLoginOpen ? (
+            <LoginBackButton
+              label={t('login.back')}
+              onClick={() => setHostRecoveryLoginOpen(false)}
+            />
           ) : null}
           {/* noValidate:关掉浏览器对 type="email" 的原生约束校验气泡(英文系统提示,
               不受主题控制),改由下方本地校验渲染设计稿定义的红边+红字错误态。 */}
@@ -813,7 +826,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
               圆钮;LoginSkipEntry ≠ LoginTextLink,见该组件注释):接既有 local mode
               链路,过协议门(2026-07-29 拍板)。槽位在 error_text(380..430)之下、
               与其首尾相接,两者同时可见互不重叠;error 出现不推移本入口(均 absolute)。 */}
-          {!isAddAccount && enterLocalMode !== null ? (
+          {!isAddAccount && !hostNotStarted && enterLocalMode !== null ? (
             <LoginSkipEntry
               testId="login-skip-entry"
               disabled={isLoading || localModePending}
@@ -1347,7 +1360,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
       if (isAddAccount && onClose) onClose();
       else void dispatch({ type: 'back' });
     };
-    if (hostUnavailableReason !== null) {
+    if (hostUnavailableReason !== null && !(canStartHostRecoveryLogin && hostRecoveryLoginOpen)) {
       const keys = hostStartFailureMessageKeys(hostUnavailableReason);
       return {
         ssoOrgGroupY: false,
@@ -1368,6 +1381,21 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
                 </>
               }
             />
+            {canStartHostRecoveryLogin && (
+              <LoginPrimaryButton
+                disabled={isLoading}
+                loading={isLoading}
+                onClick={() => {
+                  setHostRecoveryLoginOpen(true);
+                  if (!loginState || loginState.step === 'error') {
+                    reset();
+                  }
+                }}
+                testId="login-host-recovery-sign-in"
+              >
+                {t('login.signIn')}
+              </LoginPrimaryButton>
+            )}
           </LoginPanel>
         ),
       };

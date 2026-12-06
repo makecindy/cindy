@@ -15,11 +15,14 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 
 import { visiblePluginEngineChoices, type PluginEngineChoice } from '@/lib/pluginEngineSelection';
+import { resolvePluginEngineFavorite } from '@/lib/pluginEngineFavorites';
 import type { ModelGroupsConfig } from '../../../../shared/modelGroups';
 import { accountsRouteOf, refreshModelGroups, saveModelGroups } from '../modelGroupsClient';
 import {
+  attachedSourceRouteForPluginEngine,
   filterRemoteDeviceModelGroupsConfig,
   implicitSourceRouteSelection,
+  resolveDraftPluginSourceRoute,
   sourceRouteMembersShow,
   sourceRouteRowMember,
   userDefinedModelGroupRoutes,
@@ -31,6 +34,8 @@ import {
   resolveModelSelectorDeviceGroups,
   resolveModelSelectorRoutingMode,
   resolveModelSelectorTriggerRouting,
+  resolveStoredPluginEngineAlias,
+  resolveStoredPluginEngineIdentity,
   resolveStoredSourceRouteIdentity,
 } from '../../../components/new-chat/modelSelectorSmartRouting';
 
@@ -659,6 +664,77 @@ describe('modelSelectorSmartRouting', () => {
     expect(pinned.activeSourceRouteAtOpen).toBe(false);
   });
 
+  // 依据：model-groups.md 与 2026-12-02 实测回归（从智能路由拉出具体插件引擎单用时不得被拉回合并路由）。
+  // 覆盖缺口：既有用例仅验证内置供应商成员的 memberPinned，未覆盖选中远程插件引擎成员且底层内置模型也在合并路由里的组合。
+  // 最小失败输入：内置草稿落在合并成员 openai/gpt-6-luna，当前选中远程插件引擎 acp-plugin:antigravity/gemini-4-neon@seoul；tier: unit。
+  it('evaluates implicit source routes against activePluginEngine and respects memberPinned when pulled out of a merged plugin route', () => {
+    const pluginRouteConfig: ModelGroupsConfig = {
+      sourceRoutes: [
+        ...config().sourceRoutes!,
+        {
+          id: 'auto:antigravity',
+          name: 'Antigravity',
+          strategy: 'expiring',
+          sources: [
+            { providerId: 'acp-plugin:antigravity' },
+            { providerId: 'acp-plugin:antigravity', agentDeviceId: 'seoul-desktop' },
+          ],
+        },
+      ],
+      routes: [
+        ...config().routes,
+        {
+          id: 'src:agy-neon',
+          name: 'Gemini 4 Neon',
+          strategy: 'expiring',
+          parent: { id: 'auto:antigravity', name: 'Antigravity' },
+          candidates: [
+            { agentKind: 'acp', providerId: 'acp-plugin:antigravity', model: 'gemini-4-neon' },
+            { agentKind: 'acp', providerId: 'acp-plugin:antigravity', model: 'gemini-4-neon', agentDeviceId: 'seoul-desktop' },
+          ],
+        },
+      ],
+    };
+    const baseInput = {
+      hasUnifiedSelect: true,
+      providersOverride: false,
+      sshCatalog: false,
+      currentProviderId: 'openai',
+      modelId: 'gpt-6-luna',
+      remoteAgentDeviceId: null,
+      activePluginEngine: {
+        providerId: 'acp-plugin:antigravity',
+        modelId: 'gemini-4-neon',
+        deviceId: 'seoul-desktop',
+      },
+    };
+    const routes = { config: pluginRouteConfig, active: null, onSelect: vi.fn(), onAttach: vi.fn() };
+    // Unmarked legacy plugin draft resolves against the plugin engine itself, never the hidden built-in model.
+    expect(resolveModelSelectorRoutingMode({ ...baseInput, modelGroups: routes }).effectiveActive)
+      .toEqual({ type: 'route', id: 'src:agy-neon' });
+    // Pulled out to use that concrete plugin engine alone (memberPinned: true) must stay unrouted.
+    const pinnedMode = resolveModelSelectorRoutingMode({
+      ...baseInput,
+      modelGroups: { ...routes, memberPinned: true },
+    });
+    expect(pinnedMode.effectiveActive).toBeNull();
+    expect(pinnedMode.activeSourceRouteAtOpen).toBe(false);
+    const pinnedTrigger = resolveModelSelectorTriggerRouting({
+      modelGroups: { ...routes, memberPinned: true },
+      hasUnifiedSelect: true,
+      providersOverride: false,
+      sshCatalog: false,
+      checkSavedSource: false,
+      currentProviderId: 'openai',
+      modelId: 'gpt-6-luna',
+      agentDeviceId: null,
+      activePluginEngine: baseInput.activePluginEngine,
+      t: ((key: string) => key) as unknown as Parameters<typeof resolveModelSelectorTriggerRouting>[0]['t'],
+    });
+    expect(pinnedTrigger.effectiveTriggerModelGroup).toBeNull();
+    expect(pinnedTrigger.activeSourceRouteName).toBeNull();
+  });
+
   it('keeps routing mode, catalog host fallback, panel sanitization, trigger projection, and stored identity consistent', () => {
     const cfg = config();
     // 远控会话无 remoteAgent 时，跨机目录宿主必须回退到 deviceIdProp。
@@ -772,6 +848,301 @@ describe('modelSelectorSmartRouting', () => {
     expect(listed.providers.find((item) => item.id === 'sroute:manual:team')?.name).toBe('团队主力 · 路由（2 个来源）');
     expect(listed.shortName('xai')).toBeNull();
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：withSourceRoutePluginEngines(shownModelId / mergedOf)、resolveStoredPluginEngineIdentity /
+  //   resolveStoredPluginEngineAlias 与 resolvePluginEngineFavorite(resolveAlias)。
+  // - 规则/Bug 依据：2026-12-02 用户反馈「智能路由 Antigravity 路由下改思考强度无反应且没有收藏功能」——合并插件引擎
+  //   缺少代表模型反查(shownModelId)与成员别名(mergedOf)，导致待用路由投影落空、收藏无法去虚拟化落盘或回映到路由行。
+  // - 现有覆盖缺口：此前 withSourceRoutePluginEngines 仅覆盖 engines/hit/shownAs/shortName。
+  // - 最小失败输入：1 个本地 + 1 个远端 Antigravity 合并为 sroute:auto:antigravity；本地成员暂不可用时收藏仍应落在路由行上。
+  // - tier：unit（纯函数，Node 环境）。
+  it('resolves merged plugin engine model identity, de-virtualizes favorites, and aliases stored member favorites onto the merged route', () => {
+    const providerId = 'acp-plugin:agy:agy';
+    const localEngine: PluginEngineChoice = {
+      key: 'agy:agy',
+      providerId,
+      ghostId: 'agy',
+      harnessId: 'agy',
+      name: 'Antigravity',
+      availability: { state: 'available' },
+      models: [
+        { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' },
+        { id: 'only-direct', displayName: 'Only Direct', efforts: ['low', 'high'], defaultEffort: 'high' },
+      ],
+      permissionModes: [],
+      defaultPermissionMode: 'default',
+      defaultModelAllowed: false,
+    };
+    const remoteEngine: PluginEngineChoice = {
+      ...localEngine,
+      deviceId: 'mac-studio',
+      deviceName: 'Mac Studio',
+    };
+    const offEngine: PluginEngineChoice = {
+      ...localEngine,
+      deviceId: 'mac-off',
+      deviceName: 'Mac Off',
+    };
+    const cfg: ModelGroupsConfig = {
+      sourceRoutes: [{
+        id: 'auto:antigravity',
+        name: 'Antigravity',
+        strategy: 'expiring',
+        auto: true,
+        sources: [
+          { providerId },
+          { providerId, agentDeviceId: 'mac-studio' },
+          { providerId, agentDeviceId: 'mac-off', off: true },
+        ],
+      }],
+      routes: [{
+        id: 'src:agy-neon',
+        name: 'Gemini 4 Neon',
+        strategy: 'expiring',
+        parent: { id: 'auto:antigravity', name: 'Antigravity' },
+        candidates: [
+          { agentKind: 'acp', providerId, model: 'gemini-4-neon', agentDeviceId: 'mac-studio' },
+          { agentKind: 'acp', providerId, model: 'gemini-4-neon' },
+        ],
+      }],
+    };
+    const merged = withSourceRoutePluginEngines([remoteEngine, localEngine, offEngine], cfg, null, (name, count) => `${name} · 路由 (${count})`);
+    expect(merged.shownAs(null, 'src:agy-neon')).toBe('sroute:auto:antigravity');
+    expect(merged.shownModelId('src:agy-neon')).toBe('gemini-4-neon');
+    expect(merged.shownModelId('missing')).toBeNull();
+
+    // 成员别名：并入路由的本地与远端成员都映射到合并行；取消参与(off)的成员与未进路由的模型返回 null。
+    expect(merged.mergedOf(providerId, 'gemini-4-neon', null)).toEqual({ providerId: 'sroute:auto:antigravity', modelId: 'gemini-4-neon' });
+    expect(merged.mergedOf(providerId, 'gemini-4-neon', 'mac-studio')).toEqual({ providerId: 'sroute:auto:antigravity', modelId: 'gemini-4-neon' });
+    expect(merged.mergedOf(providerId, 'gemini-4-neon', 'mac-off')).toBeNull();
+    expect(merged.mergedOf(providerId, 'only-direct', null)).toBeNull();
+    const overlap = withSourceRoutePluginEngines([remoteEngine, localEngine, offEngine], {
+      ...cfg,
+      sourceRoutes: [...cfg.sourceRoutes!, { ...cfg.sourceRoutes![0], id: 'manual:agy', auto: undefined }],
+      routes: [...cfg.routes, { ...cfg.routes[0], id: 'src:manual-agy', parent: { id: 'manual:agy', name: 'Antigravity' } }],
+    });
+    expect(overlap.mergedOf(providerId, 'gemini-4-neon')).toEqual({ providerId: 'sroute:auto:antigravity', modelId: 'gemini-4-neon' });
+
+    // 去虚拟化落盘：尽管首位候选是远端成员，仍优先保存真实本地成员身份，绝不把 sroute: 写进收藏。
+    expect(resolveStoredPluginEngineIdentity(merged, 'sroute:auto:antigravity', 'gemini-4-neon')).toEqual({
+      providerId,
+      modelId: 'gemini-4-neon',
+    });
+    expect(resolveStoredPluginEngineIdentity(merged, providerId, 'gemini-4-neon')).toBeNull();
+
+    // 仅含远端成员时回退为该远端成员身份，依然不泄漏 sroute:。
+    const remoteOnlyCfg: ModelGroupsConfig = {
+      sourceRoutes: [{
+        id: 'auto:antigravity',
+        name: 'Antigravity',
+        strategy: 'expiring',
+        auto: true,
+        sources: [{ providerId, agentDeviceId: 'mac-studio' }],
+      }],
+      routes: [{
+        id: 'src:agy-neon',
+        name: 'Gemini 4 Neon',
+        strategy: 'expiring',
+        parent: { id: 'auto:antigravity', name: 'Antigravity' },
+        candidates: [{ agentKind: 'acp', providerId, model: 'gemini-4-neon', agentDeviceId: 'mac-studio' }],
+      }],
+    };
+    const remoteOnly = withSourceRoutePluginEngines([remoteEngine], remoteOnlyCfg);
+    expect(resolveStoredPluginEngineIdentity(remoteOnly, 'sroute:auto:antigravity', 'gemini-4-neon')).toEqual({
+      providerId,
+      modelId: 'gemini-4-neon',
+      deviceId: 'mac-studio',
+    });
+
+    // 即使落盘记录指向的本地成员暂时不可用，只要合并路由还有可用成员，收藏依然落在合并路由行上。
+    const localDown = withSourceRoutePluginEngines(
+      [{ ...localEngine, availability: { state: 'unavailable', message: 'offline' } }, remoteEngine],
+      cfg,
+    );
+    const resolved = resolvePluginEngineFavorite(
+      { uid: 'fav-1', providerId, modelId: 'gemini-4-neon', agent: 'cc', effort: 'xhigh' },
+      localDown.engines,
+      { resolveAlias: (pid, mid, dev) => resolveStoredPluginEngineAlias(localDown, true, pid, mid, dev) },
+    );
+    expect(resolved?.engine.providerId).toBe('sroute:auto:antigravity');
+    expect(resolved?.row.id).toBe('gemini-4-neon');
+    expect(resolved?.effort).toBe('xhigh');
+    // 未列出源路由时（浏览它机目录）不做别名映射。
+    expect(resolveStoredPluginEngineAlias(localDown, false, providerId, 'gemini-4-neon', null)).toBeNull();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：attachedSourceRouteForPluginEngine、resolveDraftPluginSourceRoute、
+  //   resolveModelSelectorRoutingMode 与 resolveModelSelectorTriggerRouting（传入 activePluginEngine）。
+  // - 规则/Bug 依据：2026-12-03 线上任务创建异常——草稿选着 Antigravity 插件引擎（modelGroup:null, sourcePinned:false）
+  //   时，底层休眠内置模型（Anthropic Fable 5.2）的合并路由被隐式查出并传给触发器，快捷调档后把 Anthropic 路由写回草稿，
+  //   发送时劫持跳去 Anthropic。
+  // - 现有覆盖缺口：此前单测仅覆盖内置模型隐式命中与正确匹配的插件引擎路由，未覆盖休眠内置模型与错配/残留路由的拦截。
+  // - 最小失败输入：草稿底层是已合并的 anthropic/claude-fable-5-2，当前插件引擎为 acp-plugin:agy:agy/gemini-4-neon
+  //   （含已合并与未合并模型各一），分别在 modelGroup 为 null 与残留 src:anthropic-fable 时解析。
+  // - tier：unit（纯函数，Node 环境）。
+  it('validates attached plugin engine source routes and never lets dormant built-in routes hijack plugin engine drafts', () => {
+    const agyProviderId = 'acp-plugin:agy:agy';
+    const mixedCfg: ModelGroupsConfig = {
+      sourceRoutes: [
+        {
+          id: 'auto:anthropic',
+          name: 'Anthropic',
+          strategy: 'expiring',
+          auto: true,
+          sources: [{ providerId: 'anthropic' }, { providerId: 'anthropic', agentDeviceId: 'share:a' }],
+        },
+        {
+          id: 'auto:antigravity',
+          name: 'Antigravity',
+          strategy: 'expiring',
+          auto: true,
+          sources: [{ providerId: agyProviderId }, { providerId: agyProviderId, agentDeviceId: 'share:agy' }],
+        },
+        {
+          id: 'auto:lent',
+          name: 'Lent Pool',
+          strategy: 'expiring',
+          auto: true,
+          sources: [{ providerId: agyProviderId, sameModelsOnly: true }],
+        },
+      ],
+      routes: [
+        {
+          id: 'src:anthropic-fable',
+          name: 'Claude Fable 5.2',
+          strategy: 'expiring',
+          parent: { id: 'auto:anthropic', name: 'Anthropic' },
+          candidates: [
+            { agentKind: 'cc', providerId: 'anthropic', model: 'claude-fable-5-2' },
+            { agentKind: 'cc', providerId: 'anthropic', model: 'claude-fable-5-2', agentDeviceId: 'share:a' },
+          ],
+        },
+        {
+          id: 'src:agy-neon',
+          name: 'Gemini 4 Neon',
+          strategy: 'expiring',
+          parent: { id: 'auto:antigravity', name: 'Antigravity' },
+          candidates: [
+            { agentKind: 'acp', providerId: agyProviderId, model: 'gemini-4-neon' },
+            { agentKind: 'acp', providerId: agyProviderId, model: 'gemini-4-neon', agentDeviceId: 'share:agy' },
+          ],
+        },
+        {
+          id: 'src:lent-neon',
+          name: 'Gemini 4 Lent',
+          strategy: 'expiring',
+          parent: { id: 'auto:lent', name: 'Lent Pool' },
+          candidates: [{ agentKind: 'acp', providerId: agyProviderId, model: 'gemini-4-lent' }],
+        },
+        {
+          id: 'src:hidden-agy',
+          name: 'Gemini 4 Hidden',
+          strategy: 'expiring',
+          hidden: true,
+          parent: { id: 'auto:antigravity', name: 'Antigravity' },
+          candidates: [{ agentKind: 'acp', providerId: agyProviderId, model: 'gemini-4-neon' }],
+        },
+        {
+          id: 'src:off-agy',
+          name: 'Gemini 4 Off',
+          strategy: 'expiring',
+          parent: { id: 'auto:antigravity', name: 'Antigravity' },
+          candidates: [{ agentKind: 'acp', providerId: agyProviderId, model: 'gemini-4-neon', off: true }],
+        },
+        {
+          id: 'custom:expert',
+          name: '专家',
+          strategy: 'order',
+          candidates: [{ agentKind: 'acp', providerId: agyProviderId, model: 'gemini-4-neon' }],
+        },
+      ],
+    };
+    const agyNeon = { providerId: agyProviderId, modelId: 'gemini-4-neon' };
+    const agySharedNeon = { providerId: agyProviderId, modelId: 'gemini-4-neon', deviceId: 'share:agy' };
+    const agyDirect = { providerId: agyProviderId, modelId: 'gemini-4-direct' };
+    const poisoned = { type: 'route' as const, id: 'src:anthropic-fable' };
+    const agyRoute = { type: 'route' as const, id: 'src:agy-neon' };
+
+    expect(attachedSourceRouteForPluginEngine(mixedCfg, agyRoute, agyNeon)).toEqual(agyRoute);
+    expect(attachedSourceRouteForPluginEngine(mixedCfg, agyRoute, agySharedNeon)).toEqual(agyRoute);
+    expect(attachedSourceRouteForPluginEngine(mixedCfg, poisoned, agyNeon)).toBeNull();
+    expect(attachedSourceRouteForPluginEngine(mixedCfg, { type: 'route', id: 'custom:expert' }, agyNeon)).toBeNull();
+    expect(attachedSourceRouteForPluginEngine(mixedCfg, { type: 'route', id: 'src:lent-neon' }, { providerId: agyProviderId, modelId: 'gemini-4-lent' })).toBeNull();
+    expect(attachedSourceRouteForPluginEngine(mixedCfg, { type: 'route', id: 'src:hidden-agy' }, agyNeon)).toBeNull();
+    expect(attachedSourceRouteForPluginEngine(mixedCfg, { type: 'route', id: 'src:off-agy' }, agyNeon)).toBeNull();
+    expect(attachedSourceRouteForPluginEngine(mixedCfg, agyRoute, agyDirect)).toBeNull();
+    expect(attachedSourceRouteForPluginEngine(mixedCfg, agyRoute, { ...agyNeon, deviceId: 'other-mac' })).toBeNull();
+    expect(attachedSourceRouteForPluginEngine(mixedCfg, { ...agyRoute, deviceId: 'other-mac' }, agyNeon)).toBeNull();
+
+    // 发送层解析：残留的内置路由会被丢弃，回落到当前插件引擎自身的合并路由（未合并则返回 null）；sourcePinned 关闭隐式路由。
+    expect(resolveDraftPluginSourceRoute(mixedCfg, { activeModelGroup: poisoned, sourceRoutesImplicit: true, pluginEngine: agyNeon })).toEqual(agyRoute);
+    expect(resolveDraftPluginSourceRoute(mixedCfg, { activeModelGroup: poisoned, sourceRoutesImplicit: true, pluginEngine: agySharedNeon })).toEqual(agyRoute);
+    expect(resolveDraftPluginSourceRoute(mixedCfg, { activeModelGroup: poisoned, sourceRoutesImplicit: true, pluginEngine: agyDirect })).toBeNull();
+    expect(resolveDraftPluginSourceRoute(mixedCfg, { activeModelGroup: agyRoute, sourceRoutesImplicit: false, pluginEngine: agyNeon })).toBeNull();
+
+    // 选择器与触发器：休眠内置模型是已合并的 anthropic/claude-fable-5-2，但草稿正选着 Antigravity。
+    const t = ((key: string) => key) as unknown as import('i18next').TFunction;
+    const baseInput = {
+      hasUnifiedSelect: true,
+      providersOverride: false,
+      sshCatalog: false,
+      checkSavedSource: false,
+      currentProviderId: 'anthropic',
+      activeSourceId: 'anthropic',
+      modelId: 'claude-fable-5-2',
+      agentDeviceId: null,
+      t,
+    };
+
+    const implicitMerged = resolveModelSelectorTriggerRouting({
+      ...baseInput,
+      activePluginEngine: agyNeon,
+      modelGroups: { config: mixedCfg, active: null, onSelect: vi.fn(), onAttach: vi.fn() },
+    });
+    expect(implicitMerged.effectiveTriggerModelGroup).toEqual(agyRoute);
+    expect(implicitMerged.activeSourceRouteName).toBe('Antigravity');
+
+    const implicitSharedMerged = resolveModelSelectorTriggerRouting({
+      ...baseInput,
+      activePluginEngine: agySharedNeon,
+      modelGroups: { config: mixedCfg, active: null, onSelect: vi.fn(), onAttach: vi.fn() },
+    });
+    expect(implicitSharedMerged.effectiveTriggerModelGroup).toEqual(agyRoute);
+    expect(implicitSharedMerged.activeSourceRouteName).toBe('Antigravity');
+
+    // 左栏直选单成员（memberPinned:true）时，不隐式吸附进合并路由（也不回落到休眠内置模型）。
+    const pinnedPluginMode = resolveModelSelectorRoutingMode({
+      hasUnifiedSelect: true,
+      providersOverride: false,
+      sshCatalog: false,
+      currentProviderId: 'anthropic',
+      modelId: 'claude-fable-5-2',
+      remoteAgentDeviceId: null,
+      activePluginEngine: agyNeon,
+      modelGroups: { config: mixedCfg, active: null, memberPinned: true, onSelect: vi.fn(), onAttach: vi.fn() },
+    });
+    expect(pinnedPluginMode.effectiveActive).toBeNull();
+    expect(pinnedPluginMode.activeSourceRouteAtOpen).toBe(false);
+
+    const poisonedDirect = resolveModelSelectorTriggerRouting({
+      ...baseInput,
+      activePluginEngine: agyDirect,
+      modelGroups: { config: mixedCfg, active: poisoned, onSelect: vi.fn(), onAttach: vi.fn() },
+    });
+    expect(poisonedDirect.effectiveTriggerModelGroup).toBeNull();
+    expect(poisonedDirect.activeSourceRouteName).toBeNull();
+
+    // 自定义路由（!route.parent）仍保留展示优先级，不被误判为错配的合并路由。
+    const customSelected = resolveModelSelectorTriggerRouting({
+      ...baseInput,
+      activePluginEngine: agyNeon,
+      modelGroups: { config: mixedCfg, active: { type: 'route', id: 'custom:expert' }, onSelect: vi.fn(), onAttach: vi.fn() },
+    });
+    expect(customSelected.shownModelGroupRow?.name).toBe('专家');
+    expect(customSelected.activeSourceRouteName).toBeNull();
+  });
 });
 
 // 测试价值
@@ -830,5 +1201,29 @@ describe('modelGroupsClient refresh/save race', () => {
       if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
       else Object.assign(globalThis, { window: prevWindow });
     }
+  });
+
+  // Regression (unit): synthetic sroute: entries spread from a created subscription provider
+  // must strip subscriptionPool alongside subscriptionAccountPool so downstream readers do not
+  // treat the virtual route as an independent account pool.
+  it('strips member subscriptionPool from synthetic source-route provider views', () => {
+    const createdSub = {
+      ...provider('openai-sub-a1b2c3d4', ['gpt-6-luna']),
+      auth: { method: 'oauth' },
+      subscriptionPool: 'openai',
+      subscriptionAccountPool: 'openai',
+    } as unknown as ProviderView;
+    const listed = withSourceRouteProviders([createdSub], {
+      sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true, sources: [{ providerId: createdSub.id }] }],
+      routes: [{
+        id: 'src:luna', name: 'GPT-6-LUNA', strategy: 'expiring',
+        parent: { id: 'auto:openai', name: 'OpenAI' },
+        candidates: [{ agentKind: 'codex', providerId: createdSub.id, model: 'gpt-6-luna' }],
+      }],
+    });
+    const virtual = listed.providers.find((entry) => entry.id === 'sroute:auto:openai');
+    expect(virtual).toBeDefined();
+    expect(virtual?.subscriptionPool).toBeUndefined();
+    expect(virtual?.subscriptionAccountPool).toBeUndefined();
   });
 });

@@ -64,6 +64,25 @@ export function resolveSchedulerRunIdCandidates(
 }
 
 /**
+ * Strictly resolve a caller-verified run id when `expectedRunId` is provided.
+ *
+ * Requires both a trusted `sessionId` and a host-owned run id on the session
+ * context, and only accepts an exact match against `hostOwnedRunId`. Never
+ * falls back to `resolveInflightRunForSession(sessionId)` or an unverified
+ * explicit run id.
+ */
+export function resolveStrictSchedulerRunId(
+  sessionContext: LiziMcpSessionContext | undefined,
+  expectedRunId: string,
+): string | undefined {
+  const sessionId = sessionContext?.sessionId;
+  const hostOwnedRunId = sessionContext?.vendorOptions?.[SCHEDULER_RUN_ID_VENDOR_OPTION];
+  if (typeof sessionId !== 'string' || sessionId.length === 0) return undefined;
+  if (typeof hostOwnedRunId !== 'string' || hostOwnedRunId.length === 0) return undefined;
+  return hostOwnedRunId === expectedRunId ? expectedRunId : undefined;
+}
+
+/**
  * Resolve caller-run exemption for `schedule_delete` / `schedule_pause`.
  *
  * - Task callers pass their own `sessionId`; if that session currently owns an

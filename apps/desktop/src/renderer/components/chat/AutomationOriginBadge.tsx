@@ -5,7 +5,10 @@ import { useTranslation } from 'react-i18next';
 
 import { BotAvatar } from '@/features/bots/BotAvatar';
 import { useBotProfiles } from '@/features/bots/botStore';
-import { useSessionNavigationMode } from '@/features/cc-agent/embeddedSessionNavigation';
+import {
+  useSessionNavigationIntent,
+  useSessionNavigationMode,
+} from '@/features/cc-agent/embeddedSessionNavigation';
 import {
   remoteProjectsStore,
   useRemoteSessionTitle,
@@ -17,13 +20,13 @@ import {
   hookConnectionNameFromOrigin,
   isHookSchedulerOrigin,
 } from '@/lib/messageAutomationOrigin';
-import { joinSourceTooltip } from '@/lib/messageSourceLabel';
+import { botGroupSourcePath, joinSourceTooltip } from '@/lib/messageSourceLabel';
 import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 
-import { buildSessionDeepLink } from '@/lib/deepLink';
+import { buildSessionDeepLink, buildSessionMessageDeepLink } from '@/lib/deepLink';
 import { useSessionLinkTarget } from './SessionLinkChip';
 
 import { imLabel } from './HookTaskCard';
@@ -45,7 +48,7 @@ const sourceLabelClassName =
   'inline-flex max-w-full items-center gap-1 text-11 text-[var(--cmd-palette-item-meta)]';
 
 /**
- * 气泡上方来源标签的统一外壳：可点击时是按钮（悬停变色），否则是静态文字。
+ * 气泡上方来源标签的统一外壳：可点击时是按钮（悬停变色，按需带下划线），否则是静态文字。
  * 悬停提示首行说明点击去向，其后逐行列出对应 id。
  */
 export function MessageSourceLabelShell({
@@ -54,6 +57,7 @@ export function MessageSourceLabelShell({
   label,
   tooltip,
   onOpen,
+  underlined = false,
 }: {
   kind: string;
   icon: ReactNode;
@@ -61,11 +65,15 @@ export function MessageSourceLabelShell({
   tooltip?: string;
   /** null / undefined：只展示，不可点击（embedded 视图、已脱敏或无去向）。 */
   onOpen?: (() => void) | null;
+  /** 为 true 且可点击时常显下划线，表达来源本身是可点跳转链接。 */
+  underlined?: boolean;
 }) {
   const content = (
     <>
       {icon}
-      <span className="min-w-0 truncate">{label}</span>
+      <span className={cn('min-w-0 truncate', underlined && onOpen && 'underline underline-offset-2')}>
+        {label}
+      </span>
     </>
   );
   if (!onOpen) {
@@ -84,7 +92,8 @@ export function MessageSourceLabelShell({
       onClick={onOpen}
       className={cn(
         sourceLabelClassName,
-        'cursor-pointer hover:text-foreground transition-colors focus:outline-none',
+        'cursor-pointer hover:text-foreground transition-colors',
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
       )}
     >
       {content}
@@ -116,11 +125,20 @@ export function AutomationOriginBadge({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const navigationMode = useSessionNavigationMode();
+  const reportSessionNavigation = useSessionNavigationIntent();
   const senderSessionId =
     automationOrigin.kind === 'session' ? automationOrigin.senderSessionId : undefined;
+  const senderMessageClientId =
+    automationOrigin.kind === 'session' ? automationOrigin.senderMessageClientId : undefined;
   const sourceTarget = parseSourceSessionTarget(senderSessionId);
   const { openTarget: openCrossDeviceTarget } = useSessionLinkTarget(
-    sourceTarget?.deviceId ? buildSessionDeepLink(sourceTarget.sessionId, { deviceId: sourceTarget.deviceId }) : '',
+    sourceTarget?.deviceId
+      ? senderMessageClientId
+        ? buildSessionMessageDeepLink(sourceTarget.sessionId, senderMessageClientId, {
+            deviceId: sourceTarget.deviceId,
+          })
+        : buildSessionDeepLink(sourceTarget.sessionId, { deviceId: sourceTarget.deviceId })
+      : '',
   );
   const botProfiles = useBotProfiles();
   // 远程任务的来源任务与伙伴资料都在那台设备上，本机同 id 资料不可信（与 BotDirectMessageCard 同口径）。
@@ -144,40 +162,44 @@ export function AutomationOriginBadge({
 
   if (!hasAutomationOriginBadge(automationOrigin)) return null;
 
-  // A request to the group's Cindy (bot-group-chat.md「群里的 Cindy」): which group and who, as the
-  // model's [消息来源] says. The speaker is this computer's owner.
-  const groupRequest = automationOrigin.kind === 'session' ? automationOrigin.groupRequest : undefined;
-  if (groupRequest) {
+  const { groupRequest, groupThread, senderBotId } =
+    automationOrigin.kind === 'session' ? automationOrigin : {};
+  const groupOrigin = groupRequest ?? groupThread;
+  if (groupOrigin) {
+    const groupBasePath = botGroupSourcePath(groupOrigin.groupId);
+    const groupJumpPath = botGroupSourcePath(groupOrigin.groupId, {
+      messageId: groupOrigin.messageId,
+      threadRootId: groupOrigin.threadRootId,
+    });
+    const interactive = navigationMode !== 'sidebar-embedded' && groupBasePath !== null && groupJumpPath !== null;
     return (
       <MessageSourceLabelShell
-        kind="group-request"
+        kind={groupRequest ? 'group-request' : 'group-thread'}
         icon={<MessageSquare size={11} strokeWidth={1.75} aria-hidden className="shrink-0" />}
-        label={t('chat.userMessage.groupRequestSent', {
-          name: groupRequest.speakerName ?? groupRequest.speakerId,
-          group: groupRequest.groupName ?? groupRequest.groupId,
-        })}
-        tooltip={joinSourceTooltip([t('chat.userMessage.sourceIds.member', { id: groupRequest.speakerId })])}
-      />
-    );
-  }
-
-  // A group member's words a teammate passed in from the Thread under this task's card
-  // (bot-group-chat.md §10): who said them and where, as the model's [消息来源] says.
-  const groupThread = automationOrigin.kind === 'session' ? automationOrigin.groupThread : undefined;
-  if (groupThread) {
-    return (
-      <MessageSourceLabelShell
-        kind="group-thread"
-        icon={<MessageSquare size={11} strokeWidth={1.75} aria-hidden className="shrink-0" />}
-        label={t('chat.userMessage.groupThreadSent', {
-          name: groupThread.speakerName ?? groupThread.speakerId,
-          group: groupThread.groupName ?? groupThread.groupId,
-        })}
+        label={t(
+          groupRequest ? 'chat.userMessage.groupRequestSent' : 'chat.userMessage.groupThreadSent',
+          {
+            name: groupOrigin.speakerName ?? groupOrigin.speakerId,
+            group: groupOrigin.groupName ?? groupOrigin.groupId,
+          },
+        )}
         tooltip={joinSourceTooltip([
-          t('chat.userMessage.sourceIds.member', { id: groupThread.speakerId }),
-          ...(automationOrigin.kind === 'session' && automationOrigin.senderBotId
-            ? [t('chat.userMessage.sourceIds.teammate', { id: automationOrigin.senderBotId })] : []),
+          interactive && t('chat.userMessage.groupViewChat'),
+          t('chat.userMessage.sourceIds.group', { id: groupOrigin.groupId }),
+          t('chat.userMessage.sourceIds.member', { id: groupOrigin.speakerId }),
+          !groupRequest &&
+            senderBotId &&
+            t('chat.userMessage.sourceIds.teammate', { id: senderBotId }),
         ])}
+        underlined={interactive}
+        onOpen={
+          interactive
+            ? () => {
+                reportSessionNavigation?.(groupBasePath, groupBasePath);
+                navigate(groupJumpPath);
+              }
+            : null
+        }
       />
     );
   }
@@ -222,7 +244,23 @@ export function AutomationOriginBadge({
       ? () => {
           // 其余来源任务与当前任务在同一台设备上：远程任务的来源任务也在那台设备上。
           if (hostDeviceId) remoteProjectsStore.pinSessionOrigin(hostDeviceId, targetSessionId);
-          navigate(`/cc-agent/${encodeURIComponent(targetSessionId)}`);
+          reportSessionNavigation?.(targetSessionId, targetSessionId);
+          const route = `/cc-agent/${encodeURIComponent(targetSessionId)}`;
+          if (senderMessageClientId) {
+            navigate(route, {
+              state: {
+                searchJump: {
+                  kind: 'conversation-search',
+                  sessionId: targetSessionId,
+                  messageId: senderMessageClientId,
+                  messageIdKind: 'clientId',
+                  messageClientId: senderMessageClientId,
+                },
+              },
+            });
+            return;
+          }
+          navigate(route);
         }
       : null;
   } else {

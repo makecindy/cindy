@@ -65,7 +65,7 @@ export interface SchedulerQueuedPromptRequest {
  * 或崩溃恢复快照尚未成功读回(retry —— 恢复完成前不能做持久化去重,调用方
  * 顺延本次 fire 稍后再试,防止恢复后与快照里的同任务项双份派发)。
  */
-export type SchedulerEnqueueResult = { clientId: string } | { duplicate: true } | { retry: true };
+export type SchedulerEnqueueResult = { clientId: string; queuedBehindBusy?: boolean } | { duplicate: true } | { retry: true };
 
 export interface SchedulerQueueBridge {
   ensureQueueRestored(sessionId: string): Promise<boolean>;
@@ -224,6 +224,10 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
         return { duplicate: true as const };
       }
       const clientId = deps.createId();
+      // Captured after ensureQueueRestored (cold-restarted persisted queues are now visible)
+      // and before deps.enqueue appends this item so runner knows whether it waits behind a
+      // prior turn or dispatches immediately on an idle session.
+      const queuedBehindBusy = deps.isSessionBusy(req.sessionId);
       const onAccepted = trackPrompt(clientId, req);
       try {
         await deps.enqueue({
@@ -245,7 +249,7 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
         schedulerQueuedPromptPreparations.delete(clientId);
         throw err;
       }
-      return { clientId };
+      return { clientId, queuedBehindBusy };
     },
     removeQueuedPrompt: (sessionId, clientId) => {
       // remove 只作用于 pending 行;已进入派发(activeTurn)的项 no-op —— 调用方

@@ -111,7 +111,7 @@ describe('host model groups', () => {
       { id: 'bad', name: '  ', strategy: 'order', candidates: [] },
     ] };
     expect(parseCompanionProfileData(input, ref).panels[0].modelGroups).toEqual([{ id: 'night', name: 'Night', strategy: 'order', sources: 2,
-      effort: 'high', fallback: { harness: 'pi', model: 'glm', providerId: 'xd' } }]);
+      effort: 'high', routeEffort: 'high', fallback: { harness: 'pi', model: 'glm', providerId: 'xd' } }]);
     expect(parseCompanionProfileData(raw(), ref).panels[0]).not.toHaveProperty('modelGroups');
   });
 
@@ -135,6 +135,7 @@ describe('host model groups', () => {
       name: 'Mixed',
       strategy: 'order',
       sources: 2,
+      mixedEffort: true,
       fallback: { harness: 'codex', model: 'gpt-6', providerId: 'openai' },
     }]);
   });

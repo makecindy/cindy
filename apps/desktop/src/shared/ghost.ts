@@ -1,4 +1,23 @@
 import { ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
+export {
+  GHOST_HOST_CAPABILITIES_PROTOCOL_VERSION,
+  GHOST_SESSION_TASK_KINDS,
+  buildGhostHostCapabilities,
+  deriveGhostSessionContext,
+  deriveGhostSessionTaskKind,
+  toGhostSessionContextSnapshot,
+  type BuildGhostHostCapabilitiesInput,
+  type GhostHostCapabilitiesResult,
+  type GhostHostCatalogServiceEntry,
+  type GhostHostDeclaredToolService,
+  type GhostHostFeatureFlags,
+  type GhostHostKind,
+  type GhostHostSurfaces,
+  type GhostSessionContextInjected,
+  type GhostSessionContextSnapshotInput,
+  type GhostSessionRawSnapshot,
+  type GhostSessionTaskKind,
+} from '@cindy/plugin-protocol';
 import { getGhostGithubReleaseRepository, declaredGhostHostToolGroups, isGhostCindyModelActionsDeclaration } from '@cindy/plugin-protocol';
 import { isValidGhostNetworkHostPattern as isValidPluginNetworkHostPattern, ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
 export { ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
@@ -276,7 +295,7 @@ export interface GhostAgentNeeds {
    */
   observe?: boolean;
   /**
-   * companions = 只读查看伙伴(含主人其他电脑上的)名单、实时状态、工作阶段、待处理请求摘要与最新回复,
+   * companions = 只读查看伙伴(含用户其他电脑上的)名单、实时状态、工作阶段、待处理请求摘要与最新回复,
    * 并在主窗口打开伙伴的任务。不能替用户批准或回答;不依赖 tasks,需独立批准(companionsCapabilityApproved)。
    */
   companions?: boolean;
@@ -974,7 +993,12 @@ export type GhostSubscribeHook = GhostMessageHook | GhostControlPointId;
 export interface GhostSubscribeNeeds {
   topics?: GhostSubscribeTopic[];
   hooks?: GhostSubscribeHook[];
+  /** 纯优化插件默认生效:安装确认通过后对本机所有任务生效,任务里显式选择时以任务为准。 */
+  defaultOn?: true;
 }
+
+/** 可以配合 `subscribe.defaultOn` 的节点:只改写请求或工具结果,失败时不影响任务继续。 */
+export const GHOST_RUNTIME_DEFAULT_ON_HOOKS: readonly GhostSubscribeHook[] = ['will-model-request', 'did-tool-result'];
 
 /* ── network 槽详单(docs/dev-rules/plugin-security-and-authoring.md)──────────────────────────────────
  * 意识自带服务:作者声明域名白名单 + 凭证需求,装入时钉死、确认框逐项展示。
@@ -984,7 +1008,7 @@ export interface GhostSubscribeNeeds {
 /** network 槽:域名白名单条数上限(声明面越小越好,超了说明设计有问题)。 */
 export const GHOST_NETWORK_MAX_HOSTS = 8;
 /** network 槽:凭证声明条数上限。 */
-export const GHOST_NETWORK_MAX_SECRETS = 4;
+export const GHOST_NETWORK_MAX_SECRETS = 6;
 /** network 槽:多连接(connections)声明条数上限(一段意识通常只对接一种自建服务)。 */
 export const GHOST_NETWORK_MAX_CONNECTION_DECLS = 2;
 /** network 槽:每条连接声明下用户可添加的连接数上限(同时是 maxConnections 缺省值)。 */
@@ -2137,6 +2161,11 @@ export interface InstalledGhost {
    * knew the field never starts silently after an upgrade.
    */
   approvedHarnesses?: string[];
+  /**
+   * 安装或更新确认里同意过 `subscribe.defaultOn`(对本机所有任务生效)。旧 receipt 缺字段 = 未同意，
+   * 升级后不会静默生效。
+   */
+  approvedRuntimeDefaultOn?: boolean;
   /** File extensions granted by the host install or update confirmation. */
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
@@ -2489,6 +2518,39 @@ export function approvedGhostHarnesses(
   return declaredGhostHarnesses(ghost.manifest).filter((harness) => approved.has(harness.id));
 }
 
+/**
+ * 可作为默认生效的纯优化插件:已启用、整包安装批准有效、清单声明 `subscribe.defaultOn`，
+ * 且 receipt 明确同意过(旧 receipt 缺字段 = 未同意)。
+ */
+export function ghostRuntimeDefaultOn(
+  ghost: Pick<InstalledGhost, 'enabled' | 'manifest' | 'approval' | 'approvedRuntimeDefaultOn'>,
+): boolean {
+  return ghost.enabled && ghost.approval.state === 'approved' &&
+    ghost.manifest.subscribe?.defaultOn === true && ghost.approvedRuntimeDefaultOn === true;
+}
+
+export function isGhostRuntimeDefaultOnHook(hook: string): boolean {
+  return (GHOST_RUNTIME_DEFAULT_ON_HOOKS as readonly string[]).includes(hook);
+}
+
+/** 默认生效的插件及其中的优化节点,供派发在任务没有选择时回落;`pluginId` 与任务设置里的一致(身份函数由调用方传入,本模块不能引用 pluginIdentity)。 */
+export interface GhostRuntimeDefaultTarget {
+  pluginId: string;
+  points: string[];
+}
+
+export function runtimePluginDefaultTargets(
+  ghosts: readonly InstalledGhost[],
+  identity: (ghost: InstalledGhost) => string,
+): GhostRuntimeDefaultTarget[] {
+  return ghosts.filter(ghostRuntimeDefaultOn).map((ghost) => ({
+    pluginId: identity(ghost),
+    // 每个节点各自过启用与安装批准:声明了默认生效、但该节点没被批准的,不回落进去。
+    points: (ghost.manifest.subscribe?.hooks ?? []).filter((hook) =>
+      isGhostRuntimeDefaultOnHook(hook) && ghostControlPointActive(ghost, hook as GhostControlPointId)),
+  })).filter((target) => target.points.length > 0);
+}
+
 export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionItem[] {
   const items: GhostPermissionItem[] = [];
   items.push(...ghostHostUiPermissionItems(manifest));
@@ -2685,6 +2747,8 @@ export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionIt
   // labelArgs 取清单原值(不随界面语言变化,它进入权限指纹);ids 不展示,只让引擎集合
   // 本身(而不只是名称)参与指纹——批准事实按 id 记录,换 id 必须重新确认。
   const harnesses = declaredGhostHarnesses(manifest);
+  if (manifest.subscribe?.defaultOn) items.push({ key: 'runtime-default-on', kind: 'subscribe',
+    labelKey: 'runtimeDefaultOn', detailKey: 'runtimeDefaultOnDetail' });
   if (harnesses.length > 0) {
     items.unshift({
       key: 'harnesses',
@@ -3268,8 +3332,14 @@ function withoutUnapprovedControlPoints(installed: InstalledGhost): GhostManifes
   return { ...subscribe, hooks: hooks.length ? hooks : undefined };
 }
 
-/**
- * 声明了但用户从没确认过的执行引擎不算旧权限:Host 认识 `harnesses` 之前就写下的声明,
+/** 声明了 `subscribe.defaultOn` 但用户从没确认过,不算旧权限:下一次更新按新增权限复核。 */
+function withoutUnapprovedDefaultOn(subscribe: GhostManifest['subscribe'], installed: InstalledGhost): GhostManifest['subscribe'] {
+  if (!subscribe?.defaultOn || installed.approvedRuntimeDefaultOn === true) return subscribe;
+  const rest: GhostManifest['subscribe'] = { hooks: subscribe.hooks, topics: subscribe.topics };
+  return rest.hooks || rest.topics ? rest : undefined;
+}
+
+/** 声明了但用户从没确认过的执行引擎不算旧权限:Host 认识 `harnesses` 之前就写下的声明,
  * 下一次更新按新增权限复核,确认后才写入 `approvedHarnesses`。
  */
 function withoutUnapprovedHarnesses(installed: InstalledGhost): GhostManifest['harnesses'] {
@@ -3307,7 +3377,7 @@ export function diffInstalledGhostPermissionItems(
         models: declaredGhostCindyModelActions(installed.manifest).filter(action => installed.approvedCindyModelActions?.includes(action)),
       } : undefined,
       // 仅旧控制节点沿用分项批准；任务运行时节点以已安装 manifest 为比较基线。
-      subscribe: withoutUnapprovedControlPoints(installed),
+      subscribe: withoutUnapprovedDefaultOn(withoutUnapprovedControlPoints(installed), installed),
       tools: withoutUnapprovedAutoTools(installed),
       harnesses: withoutUnapprovedHarnesses(installed),
       fileOpener: installed.approvedFileOpenerExtensions?.length
@@ -4112,7 +4182,16 @@ const GHOST_SCHEMA_SINGLE_KEYWORDS = [
 const GHOST_SCHEMA_ARRAY_KEYWORDS = ['allOf', 'anyOf', 'oneOf', 'prefixItems'] as const;
 
 function ghostJsonPointerChild(pointer: string, segment: string | number): string {
-  const escaped = String(segment).replace(/~/g, '~0').replace(/\//g, '~1');
+  if (typeof segment === 'number') return `${pointer}/${segment}`;
+  const hasTilde = segment.includes('~');
+  const hasSlash = segment.includes('/');
+  if (!hasTilde && !hasSlash) return `${pointer}/${segment}`;
+  const escaped =
+    hasTilde && hasSlash
+      ? segment.replace(/~/g, '~0').replace(/\//g, '~1')
+      : hasTilde
+        ? segment.replace(/~/g, '~0')
+        : segment.replace(/\//g, '~1');
   return `${pointer}/${escaped}`;
 }
 
@@ -4132,27 +4211,30 @@ function collectGhostSchemaLocaleShape(
   for (const keyword of GHOST_SCHEMA_MAP_KEYWORDS) {
     const children = schema[keyword];
     if (!isPlainObject(children)) continue;
-    for (const [key, child] of Object.entries(children)) {
-      collectGhostSchemaLocaleShape(
-        child,
-        ghostJsonPointerChild(ghostJsonPointerChild(pointer, keyword), key),
-        result,
-      );
+    const keys = Object.keys(children);
+    if (keys.length === 0) continue;
+    const keywordPointer = ghostJsonPointerChild(pointer, keyword);
+    for (let index = 0; index < keys.length; index++) {
+      const key = keys[index]!;
+      const child = children[key];
+      if (!isPlainObject(child)) continue;
+      collectGhostSchemaLocaleShape(child, ghostJsonPointerChild(keywordPointer, key), result);
     }
   }
   for (const keyword of GHOST_SCHEMA_SINGLE_KEYWORDS) {
-    collectGhostSchemaLocaleShape(schema[keyword], ghostJsonPointerChild(pointer, keyword), result);
+    const child = schema[keyword];
+    if (!isPlainObject(child)) continue;
+    collectGhostSchemaLocaleShape(child, ghostJsonPointerChild(pointer, keyword), result);
   }
   for (const keyword of GHOST_SCHEMA_ARRAY_KEYWORDS) {
     const children = schema[keyword];
-    if (!Array.isArray(children)) continue;
-    children.forEach((child, index) => {
-      collectGhostSchemaLocaleShape(
-        child,
-        ghostJsonPointerChild(ghostJsonPointerChild(pointer, keyword), index),
-        result,
-      );
-    });
+    if (!Array.isArray(children) || children.length === 0) continue;
+    const keywordPointer = ghostJsonPointerChild(pointer, keyword);
+    for (let index = 0; index < children.length; index++) {
+      const child = children[index];
+      if (!isPlainObject(child)) continue;
+      collectGhostSchemaLocaleShape(child, ghostJsonPointerChild(keywordPointer, index), result);
+    }
   }
   return result;
 }
@@ -4169,18 +4251,31 @@ function resolveGhostSchemaLocale(
   for (const keyword of GHOST_SCHEMA_MAP_KEYWORDS) {
     const children = schema[keyword];
     if (!isPlainObject(children)) continue;
-    result[keyword] = Object.fromEntries(
-      Object.entries(children).map(([key, child]) => [
-        key,
-        isPlainObject(child)
-          ? resolveGhostSchemaLocale(
-              child,
-              localized,
-              ghostJsonPointerChild(ghostJsonPointerChild(pointer, keyword), key),
-            )
-          : child,
-      ]),
-    );
+    const keys = Object.keys(children);
+    if (keys.length === 0) {
+      result[keyword] = {};
+      continue;
+    }
+    const keywordPointer = ghostJsonPointerChild(pointer, keyword);
+    const nextChildren: Record<string, unknown> = {};
+    for (let index = 0; index < keys.length; index++) {
+      const key = keys[index]!;
+      const child = children[key];
+      const nextChild = isPlainObject(child)
+        ? resolveGhostSchemaLocale(child, localized, ghostJsonPointerChild(keywordPointer, key))
+        : child;
+      if (key === '__proto__') {
+        Object.defineProperty(nextChildren, key, {
+          value: nextChild,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      } else {
+        nextChildren[key] = nextChild;
+      }
+    }
+    result[keyword] = nextChildren;
   }
   for (const keyword of GHOST_SCHEMA_SINGLE_KEYWORDS) {
     const child = schema[keyword];
@@ -4194,18 +4289,32 @@ function resolveGhostSchemaLocale(
   for (const keyword of GHOST_SCHEMA_ARRAY_KEYWORDS) {
     const children = schema[keyword];
     if (!Array.isArray(children)) continue;
+    if (children.length === 0) {
+      result[keyword] = [];
+      continue;
+    }
+    const keywordPointer = ghostJsonPointerChild(pointer, keyword);
     result[keyword] = children.map((child, index) =>
       isPlainObject(child)
-        ? resolveGhostSchemaLocale(
-            child,
-            localized,
-            ghostJsonPointerChild(ghostJsonPointerChild(pointer, keyword), index),
-          )
+        ? resolveGhostSchemaLocale(child, localized, ghostJsonPointerChild(keywordPointer, index))
         : child,
     );
   }
   return result;
 }
+
+const GHOST_LOCALE_ALLOWED_TOP_LEVEL_FIELDS = new Set([
+  'name',
+  'description',
+  'whenToUse',
+  'tools',
+  'panel',
+  'mainView',
+  'taskView',
+  'network',
+  'node',
+  'setup',
+]);
 
 /**
  * 校验 locale 文件。翻译是可选项(2026-07-25 起):文件里**提供**的条目严格
@@ -4218,19 +4327,9 @@ export function validateGhostManifestLocaleResource(
   manifest: GhostManifest,
 ): { ok: true; resource: GhostManifestLocaleResource } | { ok: false; reason: string } {
   if (!isPlainObject(raw)) return { ok: false, reason: 'locale 文件必须是对象' };
-  const allowedTopLevelFields = new Set([
-    'name',
-    'description',
-    'whenToUse',
-    'tools',
-    'panel',
-    'mainView',
-    'taskView',
-    'network',
-    'node',
-    'setup',
-  ]);
-  const unknownTopLevelField = Object.keys(raw).find((field) => !allowedTopLevelFields.has(field));
+  const unknownTopLevelField = Object.keys(raw).find(
+    (field) => !GHOST_LOCALE_ALLOWED_TOP_LEVEL_FIELDS.has(field),
+  );
   if (unknownTopLevelField) {
     return { ok: false, reason: `locale 含未知字段 ${JSON.stringify(unknownTopLevelField)}` };
   }
@@ -4301,10 +4400,10 @@ export function validateGhostManifestLocaleResource(
           reason: `locale.tools[${JSON.stringify(tool.name)}].description 必须是 1–1024 字符的非空字符串`,
         };
       }
-      const parameterShape = collectGhostSchemaLocaleShape(tool.parameters);
-      const parameterPointers = Object.keys(parameterShape);
       let parameters: Record<string, GhostSchemaLocaleText> | undefined;
       if (localized.parameters !== undefined) {
+        const parameterShape = collectGhostSchemaLocaleShape(tool.parameters);
+        const parameterPointers = Object.keys(parameterShape);
         if (parameterPointers.length === 0) {
           return {
             ok: false,
@@ -4317,9 +4416,8 @@ export function validateGhostManifestLocaleResource(
             reason: `locale.tools[${JSON.stringify(tool.name)}].parameters 必须按 JSON Pointer 提供参数文案`,
           };
         }
-        const expectedPointers = new Set(parameterPointers);
         const unknownPointer = Object.keys(localized.parameters).find(
-          (pointer) => !expectedPointers.has(pointer),
+          (pointer) => parameterShape[pointer] === undefined,
         );
         if (unknownPointer) {
           return {
@@ -4338,12 +4436,12 @@ export function validateGhostManifestLocaleResource(
               reason: `locale.tools[${JSON.stringify(tool.name)}].parameters[${JSON.stringify(pointer)}] 必须是对象`,
             };
           }
-          const allowedFields = new Set([
-            ...(shape.title ? ['title'] : []),
-            ...(shape.description ? ['description'] : []),
-          ]);
           const unknownField = Object.keys(localizedText).find(
-            (field) => !allowedFields.has(field),
+            (field) =>
+              !(
+                (field === 'title' && shape.title) ||
+                (field === 'description' && shape.description)
+              ),
           );
           if (unknownField) {
             return {
@@ -4498,9 +4596,10 @@ export function validateGhostManifestLocaleResource(
       if (!isPlainObject(localized)) {
         return { ok: false, reason: `${fieldPath}[${JSON.stringify(declaration.key)}] 必须是对象` };
       }
-      const allowedFields =
-        declaration.hint !== undefined ? new Set(['label', 'hint']) : new Set(['label']);
-      const unknownField = Object.keys(localized).find((field) => !allowedFields.has(field));
+      const allowHint = declaration.hint !== undefined;
+      const unknownField = Object.keys(localized).find(
+        (field) => field !== 'label' && !(allowHint && field === 'hint'),
+      );
       if (unknownField) {
         return {
           ok: false,
@@ -4595,14 +4694,14 @@ export function validateGhostManifestLocaleResource(
     node = secretBindings.labels !== undefined ? { secretBindings: secretBindings.labels } : {};
   }
 
-  const setupKvDecls = new Map<string, { key: string }>();
-  for (const group of manifest.setup?.requires ?? []) {
-    for (const requirement of group.anyOf) {
-      if (requirement.kind === 'kv') setupKvDecls.set(requirement.key, { key: requirement.key });
-    }
-  }
   let setup: GhostManifestLocaleResource['setup'];
   if (raw.setup !== undefined) {
+    const setupKvDecls = new Map<string, { key: string }>();
+    for (const group of manifest.setup?.requires ?? []) {
+      for (const requirement of group.anyOf) {
+        if (requirement.kind === 'kv') setupKvDecls.set(requirement.key, { key: requirement.key });
+      }
+    }
     if (setupKvDecls.size === 0) {
       return { ok: false, reason: 'locale.setup 不应存在：原 manifest 未声明 setup kv 项' };
     }
@@ -6063,7 +6162,7 @@ function validateGhostManifestInput(
       return { ok: false, reason: '声明了 subscribe 订阅详单但 slots 未包含 "subscribe"' };
     }
     const subRaw = raw.subscribe as Record<string, unknown>;
-    subscribe = unknownDeclarationFields(subRaw, ['topics', 'hooks']);
+    subscribe = unknownDeclarationFields(subRaw, ['topics', 'hooks', 'defaultOn']);
     for (const field of ['topics', 'hooks'] as const) {
       const listRaw = subRaw[field];
       if (listRaw === undefined) continue;
@@ -6086,11 +6185,26 @@ function validateGhostManifestInput(
       if (field === 'topics') subscribe.topics = list as GhostSubscribeTopic[];
       else subscribe.hooks = list as GhostSubscribeHook[];
     }
+    if (subRaw.defaultOn !== undefined) {
+      const validDefaultOn = subRaw.defaultOn === true && !!subscribe.hooks?.length &&
+        subscribe.hooks.every((hook) => (GHOST_RUNTIME_DEFAULT_ON_HOOKS as readonly string[]).includes(hook));
+      if (validDefaultOn) {
+        subscribe.defaultOn = true;
+      } else if (!preserveHistoricalTasks && !preserveHistoricalParameterSize) {
+        // 新包严格拒装；已安装快照与历史记录只关闭默认生效能力，插件本身照旧可用。
+        return {
+          ok: false,
+          reason: 'subscribe.defaultOn 只能是 true，且 hooks 只能声明优化节点(will-model-request、did-tool-result)',
+        };
+      }
+    }
     if (Object.keys(subscribe).length === 0) {
-      return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
+      if (subRaw.defaultOn === undefined) return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
+      // The only field was a discarded historical defaultOn: no subscription remains.
+      subscribe = undefined;
     }
     // 只有消息钩子挡在用户发送热路径上、要求常驻；控制节点有独立时限，可按需唤醒。
-    if (subscribe.hooks?.some((hook) => (GHOST_MESSAGE_HOOKS as readonly string[]).includes(hook)) && raw.launch !== 'resident') {
+    if (subscribe?.hooks?.some((hook) => (GHOST_MESSAGE_HOOKS as readonly string[]).includes(hook)) && raw.launch !== 'resident') {
       return {
         ok: false,
         reason:
@@ -7552,6 +7666,11 @@ export type GhostPipeHostRequest =
       kind: 'app-context';
     }
   | {
+      /** Tier 0 零权统一宿主能力协商（Desktop / Node Host 同构）。 */
+      type: 'host-request';
+      kind: 'capabilities';
+    }
+  | {
       type: 'host-request';
       kind: 'cindy-preference';
       /** 只能读取本插件已声明的媒体能力配置。 */
@@ -7883,65 +8002,9 @@ export type GhostPipeNodeResult =
     };
 
 /**
- * session-context 槽注入到 tool-call args.session_context 的形态(主机铸造,
- * snake_case 与 dir_deposit / save_deposit 同风格)。
- *
- * workdir_is_local 是本注入的位置安全核心:只有主机能证明「该会话不是远程工作区
- * (sessions.remoteHostId 为空)」时才为 true;证明不了(远程会话 / 查无会话 /
- * 无 sessionId 语境)一律 false——插件此时**不得**把 workdir 当本机路径交给
- * Node 侧读写(fail closed,见 docs/dev-rules/plugin-security-and-authoring.md §6)。
- * workdir_is_read_only 则由同一份会话 permission / plan 状态铸造;为 true 时
- * 插件不得修改当前 workdir。证明不了会话状态时同样 fail closed 为 true。
+ * session-context 槽注入体与推导纯函数正本已收口至 `@cindy/plugin-protocol`
+ * (`packages/plugin-protocol/src/hostCapabilities.ts`)，并在本文件顶部原样再导出。
  */
-export interface GhostSessionContextInjected {
-  session_id: string | null;
-  workdir: string | null;
-  workdir_is_local: boolean;
-  workdir_is_read_only: boolean;
-  /** 仅当宿主实证该会话当前存在活跃 /goal（active 或 usageLimited）时为 true；旧宿主或无活跃目标时省略。 */
-  goal_active?: boolean;
-}
-
-/**
- * session-context 注入体推导(纯函数;main 侧查会话快照后调用):
- * - 无 sessionId 语境 / 查无会话:回落 ALS workdir,但恒 workdir_is_local=false
- *   且 workdir_is_read_only=true(证明不了就不许当本机路径或修改,fail closed);
- * - 有快照:workdir 取会话真身,只有 remoteHostId 为空且 workdir 非空才算本地。
- */
-export function deriveGhostSessionContext(
-  sessionId: string | null,
-  fallbackWorkdir: string | null,
-  snapshot: {
-    workingDir: string | null;
-    remoteHostId: string | null;
-    workdirIsReadOnly: boolean;
-    goalActive?: boolean;
-  } | null,
-): GhostSessionContextInjected {
-  if (!sessionId) {
-    return {
-      session_id: null,
-      workdir: fallbackWorkdir,
-      workdir_is_local: false,
-      workdir_is_read_only: true,
-    };
-  }
-  if (!snapshot) {
-    return {
-      session_id: sessionId,
-      workdir: fallbackWorkdir,
-      workdir_is_local: false,
-      workdir_is_read_only: true,
-    };
-  }
-  return {
-    session_id: sessionId,
-    workdir: snapshot.workingDir,
-    workdir_is_local: snapshot.remoteHostId === null && snapshot.workingDir !== null,
-    workdir_is_read_only: snapshot.workdirIsReadOnly,
-    ...(snapshot.goalActive === true ? { goal_active: true } : {}),
-  };
-}
 
 /** pick 槽:标题(选择框里的用途说明)长度上限。 */
 export const GHOST_PICK_TITLE_MAX_CHARS = 80;
@@ -8340,7 +8403,10 @@ export type GhostAgentModelsResult =
         name: string;
         strategy: string;
         candidateCount: number;
+        note?: string;
         effort?: string;
+        /** Present for merged-provider model routes expanded from a parent source route. */
+        parent?: { id: string; name: string };
       }>;
     }
   | { ok: false; errorCode: 'PERMISSION_DENIED' | 'NOT_AVAILABLE'; message: string };
@@ -8589,10 +8655,31 @@ export function ghostCardDeclaresModelSelect(html: string, actionId: string): bo
  * 卡内图标位:插件在 span / div 上标 `data-ghost-icon="<名字>"`,宿主换成 App 里同一个
  * Lucide 图标(跟随主题颜色),与 App 其它地方统一。不认识的宿主保留插件写在里面的兜底图形。
  */
-export const GHOST_CARD_ICONS = ['settings', 'copy', 'rotate-ccw'] as const;
+export const GHOST_CARD_ICONS = ['settings', 'copy', 'rotate-ccw', 'refresh-cw', 'bell', 'file-text', 'external-link'] as const;
 export type GhostCardIconName = (typeof GHOST_CARD_ICONS)[number];
 export function isGhostCardIconName(value: string): value is GhostCardIconName {
   return (GHOST_CARD_ICONS as readonly string[]).includes(value);
+}
+
+/**
+ * 卡内通用状态词(`data-ghost-status`、`data-ghost-progress` 的分段):运行、排队、成功、失败、
+ * 等人处理、取消、跳过。电脑端照常显示插件自己画的样子;手机按 App 的状态图标与状态色原生绘制。
+ * 任何插件都可以用,不绑定某一种业务。
+ */
+export const GHOST_CARD_STATUSES = ['running', 'queued', 'success', 'failure', 'waiting', 'cancelled', 'skipped'] as const;
+export type GhostCardStatus = (typeof GHOST_CARD_STATUSES)[number];
+export function isGhostCardStatus(value: string): value is GhostCardStatus {
+  return (GHOST_CARD_STATUSES as readonly string[]).includes(value);
+}
+
+/** 分段进度条最多几段;更多的项由插件自己合并。 */
+export const GHOST_CARD_PROGRESS_MAX_SEGMENTS = 60;
+
+/** `data-ghost-progress="success,running,queued"`:逗号分隔的状态词,1–60 段;不合格整串作废。 */
+export function parseGhostCardProgress(value: string): GhostCardStatus[] | null {
+  const segments = value.trim().split(',').map(segment => segment.trim());
+  if (!segments.length || segments.length > GHOST_CARD_PROGRESS_MAX_SEGMENTS) return null;
+  return segments.every(isGhostCardStatus) ? segments as GhostCardStatus[] : null;
 }
 
 /** 取衍生卡的根 callId(非衍生卡原样返回)。 */
@@ -10230,6 +10317,7 @@ export const GHOST_LIBRARY_ERROR_REASONS = [
   'LIBRARY_UNAVAILABLE',
   'INVALID_REQUEST',
   'CANCELLED',
+  'usage-checkpoint-io',
 ] as const;
 export type GhostLibraryErrorReason = (typeof GHOST_LIBRARY_ERROR_REASONS)[number];
 
@@ -10443,7 +10531,7 @@ export type GhostPipeLibraryResult =
     }
   | { ok: true; op: 'staging.release'; stagingId: string; released: boolean }
   | { ok: true; op: 'staging.abort'; aborted: boolean }
-  | { ok: false; errorCode: string; message: string; reason?: GhostLibraryErrorReason };
+  | { ok: false; errorCode: string; message: string; reason?: GhostLibraryErrorReason; retryable?: boolean };
 
 /** Library 概览(ghosts:library-overview IPC 载荷;设置页插件详情消费)。 */
 export interface GhostLibraryOverview {
@@ -10638,11 +10726,17 @@ export type GhostToolCallErrorCode =
   | 'TOOL_NOT_FOUND'
   | 'GHOST_CRASHED'
   | 'TIMEOUT'
-  | 'ATTACHMENT_INVALID'
-  | 'DIR_INVALID'
-  | 'INTERNAL';
+  | 'ATTACHMENT_INVALID' // attachments 里的媒体地址无法过户(格式/找不到/超数)
+  | 'DIR_INVALID' // dir 目录无法过户(不存在/不在会话 workdir 内/超限额)
+  /**
+   * 插件已执行并交卷失败，但没给出可用的业务 errorCode（缺省、格式不合法或
+   * 冒用宿主保留码）。message 是插件原话：确认是参数校验失败时修正后再调；
+   * 操作可能已生效或状态不明时先核对状态，不要直接重试，也不要当成宿主故障。
+   */
+  | 'PLUGIN_TOOL_ERROR'
+  | 'INTERNAL'; // 宿主自身故障（沙箱、载荷、解析）；插件交卷不会产生此码
 
-/** 主机错误码不能被插件结果覆盖；其余格式合法的码作为业务错误码透传。 */
+/** 主机保留码不能被插件结果覆盖；其余格式合法的码作为业务错误码透传。 */
 const GHOST_HOST_ERROR_CODES: ReadonlySet<string> = new Set([
   'GHOST_NOT_FOUND',
   'GHOST_NAMESPACE_MISMATCH',

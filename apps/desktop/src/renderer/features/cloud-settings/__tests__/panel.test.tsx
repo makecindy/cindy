@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { REMOTE_RESOURCE_GET_CHANNEL } from '@cindy/device-link';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from 'vitest';
 import { CLOUD_SYNC_DEBOUNCE_MS } from '../cloudSettingsSync';
 import { CLOUD_RECONNECT_DELAYS_MS, CloudSettingsPanel } from '../CloudSettingsView';
@@ -28,6 +29,7 @@ vi.mock('react-i18next', async (original) => ({
   ...(await original<typeof import('react-i18next')>()),
   // Search reads its text with an empty default and skips anything that is still a key.
   useTranslation: () => ({
+    i18n: { language: 'en' },
     t: (key: string, options?: { defaultValue?: string; names?: string }) =>
       options?.defaultValue === ''
         ? `text ${key}`
@@ -74,6 +76,23 @@ vi.stubGlobal(
   },
 );
 afterEach(cleanup);
+
+it('keeps About available and reads Pi status for a Host with no settings domains', async () => {
+  const client = createTrialCloudSettingsClient();
+  vi.spyOn(client, 'connect').mockResolvedValue({
+    version: 1, deviceId: 'host', runtimeId: 'host-runtime', ownerGeneration: 1,
+    runtimeKind: 'host', domains: [],
+  });
+  const invoke = vi.fn().mockResolvedValue({
+    blocks: [{ id: 'state', data: { state: { currentVersion: '1.2.3' } } }],
+  });
+  Object.assign(window, { electronAPI: { deviceLink: { invoke } } });
+  render(<CloudSettingsPanel name="Host" client={client} online onBack={vi.fn()} initialTab="about" ignoreCisPause />);
+  expect(await screen.findByRole('region', { name: 'cloudSettings.piKernel.title' })).toBeTruthy();
+  expect(screen.getByRole('tab', { name: 'settings.tabs.about' }).getAttribute('aria-selected')).toBe('true');
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('host', REMOTE_RESOURCE_GET_CHANNEL, expect.any(Array));
+});
+
 function setup(
   configure?: (client: CloudSettingsClient) => void,
   visibility: CloudSettingsVisibility = CLOUD_SETTINGS_ALL_SECTIONS,

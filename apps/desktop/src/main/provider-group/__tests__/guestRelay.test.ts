@@ -8,7 +8,7 @@ import type { ProviderGroupConfig, ProviderGroupMember } from '../../../shared/p
 import { createProviderGroupExternalLoad } from '../externalLoad';
 import { createProviderGroupGuestRelay, PROVIDER_GROUP_GUEST_INCAPABLE_MS, type ProviderGroupGuestRelayDeps } from '../guestRelay';
 import { PROVIDER_GROUP_MAX_REMOTE_COOLDOWN_MS } from '../remoteHandler';
-import { PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, type ProviderGroupPickInput, type ProviderGroupRouter } from '../router';
+import { PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, PROVIDER_GROUP_FAILURE_COOLDOWN_MS, type ProviderGroupPickInput, type ProviderGroupRouter } from '../router';
 import { createProviderGroupRouter } from '../router';
 import { createProviderGroupDirectory } from '../directory';
 import type { ProviderView } from '@cindy/model-providers';
@@ -205,7 +205,7 @@ describe('provider group guest relay planner', () => {
     expect((await env.relay.plan(PLAN))).toMatchObject({ memberKey: MINI.key });
   });
 
-  // 转分享(provider-sharing.md §4.3)：分享来的电脑只给它的主人同意过的人；同账号电脑与本机不受影响。
+  // 转分享(provider-sharing.md §4.3)：分享来的电脑只给其拥有者同意过的人；同账号电脑与本机不受影响。
   it('skips a shared-in computer whose owner has not agreed to this shared user', async () => {
     const allowed = new Set<string>();
     const reshareAllows = vi.fn((agentDeviceId: string, key: string | undefined) => !!key && allowed.has(`${agentDeviceId}|${key}`));
@@ -309,15 +309,42 @@ describe('provider group guest relay planner', () => {
     expect(env.router.markCooling).not.toHaveBeenCalled();
     expect(env.relay.noteRunFailure('anthropic', mini, { usageLimit: true, message: 'usage limit' }, 'claude-fable-5')).toBe(true);
     expect(env.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 1_000 + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, 'claude-fable-5');
+    // 过载按模型短冷却，不封锁同机其他模型；启动阶段同样按模型短冷却。
+    expect(env.relay.noteRunFailure('anthropic', mini, { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' }, 'gpt-6.2-astra')).toBe(true);
+    expect(env.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 1_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, 'gpt-6.2-astra');
+    expect(env.relay.noteStartFailure('anthropic', mini, new Error('Selected model is at capacity.'), 'gpt-6.2-astra')).toBe(true);
+    expect(env.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 1_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, 'gpt-6.2-astra');
     // 连不上：照常换一台，但不记进组的状态。
     const cooled = env.router.markCooling.mock.calls.length;
     expect(env.relay.noteRunFailure('anthropic', mini, { reason: 'remote_agent_closed' })).toBe(true);
     expect(env.router.markCooling.mock.calls.length).toBe(cooled);
-    // 没有组的供应商，或那台已被移出组：不冷却、不换(成为普通的远程 Agent 任务)。
+    // 没有组的供应商不换；成员被移出或暂停但组仍在且开启自动切换时允许切往其他成员，但不污染冷却表(2026-12-04)。
     const calls = env.router.markCooling.mock.calls.length;
     expect(env.relay.noteRunFailure('openai', mini, { usageLimit: true })).toBe(false);
-    expect(env.relay.noteRunFailure('anthropic', { ...mini, memberKey: 'device:gone:anthropic' }, { usageLimit: true })).toBe(false);
+    expect(env.relay.noteRunFailure('anthropic', { ...mini, memberKey: 'device:gone:anthropic' }, { usageLimit: true })).toBe(true);
     expect(env.router.markCooling.mock.calls.length).toBe(calls);
+  });
+
+  // Unit, 2026-12-04 incident (provider-groups.md §4/§9): pausing or removing any member
+  // (including pausing local for external guests) must immediately deny further guest turns.
+  it('enforces member pause and removal in isMemberAllowed and allows switching paused members without cooling', () => {
+    const config: ProviderGroupConfig = {
+      strategy: 'order',
+      autoSwitch: true,
+      members: [{ ...LOCAL, paused: true }, { ...MINI, paused: true }, FRIEND],
+    };
+    const env = setup([FRIEND], config);
+    expect(env.relay.isMemberAllowed?.('anthropic', LOCAL.key)).toBe(false);
+    expect(env.relay.isMemberAllowed?.('anthropic', MINI.key)).toBe(false);
+    expect(env.relay.isMemberAllowed?.('anthropic', 'device:removed:anthropic')).toBe(false);
+    expect(env.relay.isMemberAllowed?.('anthropic', FRIEND.key)).toBe(true);
+    // Deleted group: plain local host share stays allowed, formerly relayed members are denied.
+    expect(env.relay.isMemberAllowed?.('openai', LOCAL.key)).toBe(true);
+    expect(env.relay.isMemberAllowed?.('openai', MINI.key)).toBe(false);
+    // Paused member still permits switching to an active sibling when autoSwitch is on, without cooling.
+    const mini = { memberKey: MINI.key, agentDeviceId: 'mini', providerId: MINI.providerId, sameAccount: true };
+    expect(env.relay.noteRunFailure('anthropic', mini, { message: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] paused' })).toBe(true);
+    expect(env.router.markCooling).not.toHaveBeenCalled();
   });
 
   it('does not switch or cool a member when Claude reaches its output limit', () => {

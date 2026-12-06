@@ -39,6 +39,8 @@ import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createHostMessageStore } from '../message-store.ts';
 import { createHostGroupEntry } from './group-entry.ts';
 import { createHostGroupToolAuthority } from './group-execution-local.ts';
+import { installTaskTitleWriter } from '../../../desktop/src/main/maker-ipc/createdTaskTitles.ts';
+import { createHostAutoTitle } from './auto-title.ts';
 import { bindHostGroupExecutionRuntime } from './group-execution-runtime.ts';
 import { createHostSessionReader } from './companion-assembly.ts';
 import { createHostWorktreeLifecycle } from './worktree-lifecycle.ts';
@@ -664,6 +666,31 @@ test('stops new claims at a home move, and settles the already leased input once
   assert.equal(session.sent.length, 1);
 });
 
+// #15489 / Host integration: a mention-only opening must still accept the first topic on reuse.
+test('names the existing group Cindy task from the first later request with text', async t => {
+  const f = await fixture(t);
+  const patches = [];
+  const titles = createHostAutoTitle({
+    getAutoReview: () => null, getMaker: () => null, profileHoldReason: () => null,
+    hasEnabledUserMessageHookGhost: () => false, publish: event => patches.push(event),
+  });
+  installTaskTitleWriter(titles.createdTaskTitleWriter);
+  t.after(() => installTaskTitleWriter(undefined));
+  await f.send('@Cindy', [f.assistantId]);
+  await f.advance();
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group Cindy task');
+  const first = [...f.executions.values()][0];
+  const title = async () => (await f.database.queryOne('SELECT title FROM sessions WHERE id = ?', [session.id])).title;
+  assert.match(await title(), /Design review$/);
+  done(session);
+  await until(() => first.status === 'succeeded', 'the first execution receipt');
+  await f.send('@Cindy Check the proposal', [f.assistantId]);
+  await f.advance();
+  await until(() => patches.some(event => event.sessionId === session.id && event.patch?.title?.endsWith('Check the proposal')), 'the first topic on the reused task');
+  assert.match(await title(), /Cindy · Check the proposal$/);
+  done(session);
+});
+
 test('routes group Cindy into a visible task, and stops only its leased input', async t => {
   const f = await fixture(t);
   f.say(f.guest, 'Background before the owner request');
@@ -703,21 +730,41 @@ test('denies revoked group tools and keeps failures and continue in the same gro
   assert.equal([...f.executions.values()].at(-1).source_message_id, row.source_message_id);
 });
 
-async function startDetachedReview(f) {
+async function startDetachedReview(t, f) {
   const row = f.enqueue(f.say(f.human, 'Make a separate task for the review'));
   await f.advance();
   const source = await until(() => f.maker().listActiveSessions().find(routeActor), 'asking the model for a task');
-  const result = await f.sendToSession(source.id, { title: 'Review the proposal', message: 'Review the proposal from the group' });
+  // §10 production handoff: a cold child used to lose its first input if the tool returned
+  // success and the group turn ended before the child runtime was ready.
+  const startup = Promise.withResolvers();
+  const allowStart = Promise.withResolvers();
+  const maker = f.maker();
+  const createSession = maker.createSession.bind(maker);
+  t.mock.method(maker, 'createSession', async opts => {
+    startup.resolve();
+    await allowStart.promise;
+    return createSession(opts);
+  });
+  let delivered = false;
+  const pending = f.sendToSession(source.id, { title: 'Review the proposal', message: 'Review the proposal from the group' })
+    .then(result => { delivered = true; return result; });
+  try {
+    await startup.promise;
+    for (let i = 0; i < 100; i++) await tick();
+    assert.equal(delivered, false, 'the group tool must keep its grant until the cold child starts');
+    assert.equal(f.requests.some(req => req.body?.operationId?.startsWith('task-card:')), false);
+  } finally {
+    allowStart.resolve();
+  }
+  const result = await pending;
   assert.equal(result.ok, true, JSON.stringify(result));
-  const target = await until(() => {
-    const live = f.maker().getSession(result.target_session_id);
-    return live?.sent.length && live;
-  }, 'tool input in the created Host task');
-  assert.match(target.sent[0], /Review the proposal from the group/);
+  const target = maker.getSession(result.target_session_id);
+  assert.match(target?.sent[0], /Review the proposal from the group/);
+  assert.equal((await f.database.queryOne("SELECT count(*) AS count FROM messages WHERE session_id = ? AND role = 'user'", [target.id])).count, 1);
+  done(source, 'Created the review task');
   const card = await until(() => f.requests.find(request => request.body?.operationId === `task-card:${row.id}:${target.id}`), 'task card in the group');
   assert.equal(card.actorId, f.botActor);
   assert.deepEqual(card.body.mentions, []);
-  done(source, 'Created the review task');
   await until(() => row.status === 'succeeded', 'the initiating group reply');
   assert.equal(f.queue().activeGroupInput(target.id), undefined);
   // Like Desktop, a child task cannot send to a hidden partner lane (§3). Its card still follows it.
@@ -734,7 +781,7 @@ test('runs an authorized group handoff and retries task card updates after the l
   const emptyProfileReads = f.profileGenerationReads();
   await f.advance(15_000);
   assert.equal(f.profileGenerationReads(), emptyProfileReads, 'a confirmed empty card store does not start a timer');
-  const target = await startDetachedReview(f);
+  const target = await startDetachedReview(t, f);
   const posts = () => f.requests.filter(req => req.body?.operationId?.startsWith('task-reply:'));
   const edits = () => f.requests.filter(req => req.method === 'PATCH' && req.body?.operationId?.startsWith('task-card:'));
   await f.advance(1_000);
@@ -783,7 +830,7 @@ test('runs an authorized group handoff and retries task card updates after the l
 // activity. One failing owner check in each pass must leave the reply available for the next tick.
 test('recovers the queued task card refresh after a terminal overlaps the Host timer', async t => {
   const f = await fixture(t);
-  const target = await startDetachedReview(f);
+  const target = await startDetachedReview(t, f);
   await f.advance(1_000);
   const gate = f.pauseCardActivity(target.id);
   await f.advance(15_000);
@@ -818,6 +865,90 @@ test('recovers the queued task card refresh after a terminal overlaps the Host t
   assert.equal(f.requests.length, before);
   assert.deepEqual(replies().map(req => req.body.operationId), [operation]);
   assert.equal(f.messages.filter(message => message.content.some(block => block.text === 'Review complete')).length, 1);
+});
+
+// §10 retains live authorization through dispatch. Stopping the group before the cold
+// child can persist its first input must not leave a success receipt or a group card.
+test('reports a stopped group handoff as undelivered when the child has not recorded its input', async t => {
+  const f = await fixture(t);
+  f.enqueue(f.say(f.human, 'Make a separate task for the review'));
+  await f.advance();
+  const source = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group opener');
+  const startup = Promise.withResolvers();
+  const allowStart = Promise.withResolvers();
+  const maker = f.maker();
+  const createSession = maker.createSession.bind(maker);
+  t.mock.method(maker, 'createSession', async opts => {
+    startup.resolve(opts.id);
+    await allowStart.promise;
+    return createSession(opts);
+  });
+  const pending = f.sendToSession(source.id, { title: 'Review', message: 'Review the proposal' });
+  const childId = await startup.promise;
+  try {
+    await f.act('stop', {});
+    await until(() => !f.queue().activeGroupInput(source.id), 'release of the stopped group grant');
+  } finally {
+    allowStart.resolve();
+  }
+  const result = await pending;
+  assert.equal(result.ok, false, JSON.stringify(result));
+  assert.equal(result.errorCode, 'CREATED_NOT_DELIVERED');
+  assert.equal(result.data.target_session_id, childId);
+  assert.equal((await f.database.queryOne("SELECT count(*) AS count FROM messages WHERE session_id = ? AND role = 'user'", [childId])).count, 0);
+  assert.equal(f.requests.some(req => req.body?.operationId?.startsWith('task-card:')), false);
+});
+
+// §10, #14831: the real Host handoff must report a definitive vendor refusal after
+// SQLite acceptance. The cold-start success and pre-persistence stop cases cannot
+// distinguish this outcome. Only the child Session's native send result is substituted.
+test('reports the recorded first group input when the provider refuses dispatch', async t => {
+  const f = await fixture(t);
+  const row = f.enqueue(f.say(f.human, 'Open a review task'));
+  await f.advance();
+  const opener = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group opener');
+  const maker = f.maker();
+  const createSession = maker.createSession.bind(maker);
+  let child;
+  let attempts = 0;
+  const childIds = [];
+  t.mock.method(maker, 'createSession', async options => {
+    child = await createSession(options);
+    childIds.push(child.id);
+    t.mock.method(child, 'send', async (_message, hooks = {}) => {
+      attempts++;
+      hooks.onTurnReserved?.(++child.generation);
+      await hooks.beforeProviderStart?.();
+      await hooks.onAccepted?.(hooks.signal);
+      await hooks.resolveAutoReviewUserIntent?.();
+      hooks.onDispatching?.();
+      return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+    });
+    return child;
+  });
+  f.loss('task-card');
+  let receipt;
+  const pending = f.sendToSession(opener.id, { title: 'Review', message: 'Check the change' })
+    .then(value => { receipt = value; return value; });
+  await until(() => receipt, 'a definitive handoff result without advancing delivery timers');
+  const result = await pending;
+  assert.equal(result.ok, false, JSON.stringify(result));
+  assert.equal(result.errorCode, 'CREATED_NOT_DELIVERED');
+  assert.match(result.data.hint, /input was recorded.*model did not receive/i);
+  assert.equal(result.data.target_session_id, child.id);
+  const writes = () => f.requests.filter(req => req.method === 'POST' &&
+    req.body?.operationId === 'task-card:' + row.id + ':' + child.id);
+  await until(() => writes().length === 1, 'the first card request with a lost receipt');
+  done(opener, 'The review input was recorded');
+  await until(() => row.status === 'succeeded', 'the opener settling');
+  await f.advance(15_000);
+  await until(() => writes().length === 2, 'the replay with the original card operation');
+  assert.deepEqual(writes()[1].body, writes()[0].body);
+  assert.equal(f.messages.filter(message => readBotGroupLiveTaskCard(message.content[0])?.taskId === child.id).length, 1);
+  assert.deepEqual(childIds, [child.id]);
+  assert.equal(attempts, 1);
+  assert.equal(child.sent.length, 0);
+  assert.equal((await f.database.queryOne("SELECT count(*) AS count FROM messages WHERE session_id = ? AND role = 'user'", [child.id])).count, 1);
 });
 
 // Group Cindy is an ordinary visible opener. A child may answer it while the task card receipt

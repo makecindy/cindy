@@ -1,10 +1,12 @@
 import { Tip } from '@/components/ui/tooltip';
 import { setHeaderProjectMenu, useHeaderProjectMenu } from '@/state/headerProjectMenu';
 import { useEffect } from 'react';
+import { BellOff } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   projectAliasComparisonKey,
   projectDirectoryName,
+  resolveProjectNotificationsMuted,
 } from '@cindy/maker-shared/project-alias-sync';
 import type { Session } from '@/lib/ccAgent.types';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
@@ -29,12 +31,17 @@ export function SessionProjectMenuButton({
   const menu = useHeaderProjectMenu();
   useEffect(() => () => setHeaderProjectMenu(null), [session.id]);
   const project = useSessionProjectNode(session);
+  const projectInfo = useProjectInfo(session.deviceLinkDeviceId ?? null);
   if (!project) return null;
+  const projectMuted = resolveProjectNotificationsMuted(projectInfo, projectHostKey(project));
+  const tipLabel = projectMuted
+    ? `${t('ccAgent.sidebar.projectAction.menu', { name: project.displayName })} · ${t('projectSettings.muteNotifications')}`
+    : t('ccAgent.sidebar.projectAction.menu', { name: project.displayName });
   return (
-    <Tip text={t('ccAgent.sidebar.projectAction.menu', { name: project.displayName })}>
+    <Tip text={tipLabel}>
       <button
         type="button"
-        aria-label={t('ccAgent.sidebar.projectAction.menu', { name: project.displayName })}
+        aria-label={tipLabel}
         disabled={disabled}
         aria-haspopup="menu"
         aria-expanded={menu?.project.projectKey === project.projectKey}
@@ -45,7 +52,7 @@ export function SessionProjectMenuButton({
           })
         }
         style={WINDOW_NO_DRAG_STYLE}
-        className="mr-1 inline-flex size-5 shrink-0 items-center justify-center rounded-full hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:opacity-50"
+        className="mr-1 inline-flex h-5 shrink-0 items-center justify-center gap-1 rounded-full px-0.5 hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:opacity-50"
       >
         <ResolvedProjectIcon
           directory={project.workingDir}
@@ -53,6 +60,14 @@ export function SessionProjectMenuButton({
           deviceId={session.deviceLinkDeviceId}
           size={20}
         />
+        {projectMuted && (
+          <BellOff
+            size={12}
+            strokeWidth={1.8}
+            aria-hidden="true"
+            className="shrink-0 text-[var(--text-tertiary)]"
+          />
+        )}
       </button>
     </Tip>
   );

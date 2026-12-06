@@ -226,7 +226,7 @@ export function StatusDot({
   tone,
   pulsing = false,
 }: {
-  tone: 'ready' | 'busy' | 'muted' | 'off';
+  tone: 'ready' | 'busy' | 'muted' | 'off' | 'unavailable';
   pulsing?: boolean;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -270,6 +270,7 @@ export function StatusDot({
         tone === 'busy' && styles.statusDotBusy,
         tone === 'muted' && styles.statusDotMuted,
         tone === 'off' && styles.statusDotOff,
+        tone === 'unavailable' && styles.statusDotUnavailable,
         pulsing && styles.statusDotPulsing,
         pulsing && {
           opacity: pulse,
@@ -957,13 +958,16 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     backgroundColor: colors.statusReady,
   },
   statusDotBusy: {
-    backgroundColor: colors.textSecondary,
+    backgroundColor: colors.statusConnecting,
   },
   statusDotMuted: {
     backgroundColor: colors.borderStrong,
   },
+  statusDotUnavailable: {
+    backgroundColor: colors.statusUnavailable,
+  },
   statusDotOff: {
-    backgroundColor: colors.border,
+    backgroundColor: colors.statusOffline,
   },
   statusDotPulsing: {
     opacity: 0.72,

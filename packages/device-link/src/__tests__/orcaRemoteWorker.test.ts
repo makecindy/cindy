@@ -31,9 +31,13 @@ describe('parseOrcaRemoteWorkerBridgeRequest', () => {
   it('accepts legacy requests and copies bounded input correlation', () => {
     expect(parseOrcaRemoteWorkerBridgeRequest(request)).toEqual(request);
     const ids = ['a', 'a', 'b'];
-    const parsed = parseOrcaRemoteWorkerBridgeRequest({ ...request, reportedInputClientIds: ids });
+    const parsed = parseOrcaRemoteWorkerBridgeRequest({ ...request, reportedInputClientIds: ids, senderMessageClientId: 'a' });
     ids.push('c');
     expect(parsed.reportedInputClientIds).toEqual(['a', 'b']);
+    expect(parsed.senderMessageClientId).toBe('a');
+  });
+  it.each(['../x', 'unsafe anchor', 'x'.repeat(129)])('drops the invalid navigation anchor without blocking the report', (anchor) => {
+    expect(parseOrcaRemoteWorkerBridgeRequest({ ...request, senderMessageClientId: anchor })).toEqual(request);
   });
   it.each([null, 'a', ['../x'], Array.from({ length: 65 }, (_, i) => `input-${i}`)])(
     'rejects invalid input correlation %j', (ids) => {

@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "Bacakan",
+    "stopReadAloud": "Hentikan pembacaan",
+    "readAloudFailed": "Gagal membacakan balasan ini",
     "title": "Panggilan Suara",
     "saved": "Rekaman tersimpan",
     "you": "Kamu",
@@ -38,18 +41,24 @@
     },
     "hint": {
       "speakNow": "Bicara kapan saja",
-      "muted": "Dibisukan — ketuk mikrofon untuk berbicara"
+      "muted": "Dibisukan — ketuk mikrofon untuk berbicara",
+      "tapForMore": "Bicara kapan saja · Ketuk untuk transkrip & pengaturan"
     },
     "actions": {
       "mute": "Bisukan",
       "unmute": "Nyalakan mikrofon",
       "interrupt": "Sela",
+      "stopTask": "Hentikan tugas saat ini",
       "end": "Akhiri panggilan",
       "reconnect": "Hubungkan ulang",
       "dismiss": "Tutup",
       "showTranscript": "Tampilkan transkrip panggilan",
       "hideTranscript": "Sembunyikan transkrip panggilan",
-      "openConversation": "Buka percakapan"
+      "openConversation": "Buka percakapan",
+      "collapse": "Ciutkan bilah panggilan",
+      "expand": "Perluas bilah panggilan",
+      "sendUtterance": "Kirim ucapan sekarang",
+      "more": "Lainnya"
     },
     "notice": {
       "reconnecting": "Koneksi suara terputus — menghubungkan ulang ({{attempt}}/{{max}})…",
@@ -69,7 +78,8 @@
       "modelUnavailable": "Tidak ada model suara real-time yang tersedia di komputermu. Periksa pengaturan suara Companion di Desktop.",
       "hostOffline": "Komputermu offline atau terputus. Hubungkan ulang lalu coba lagi.",
       "invalidCompanion": "Panggilan suara tidak tersedia di percakapan ini.",
-      "connection": "Koneksi suara terputus. Ketuk Hubungkan ulang untuk mencoba lagi."
+      "connection": "Koneksi suara terputus. Ketuk Hubungkan ulang untuk mencoba lagi.",
+      "invalidSession": "Tugas ini tidak tersedia atau tidak mendukung panggilan suara."
     },
     "settings": {
       "title": "Pengaturan Panggilan Suara",
@@ -79,8 +89,8 @@
       "cindyProvider": "Cindy AI",
       "cindyStandard": "Suara Real-time · Cindy AI",
       "cindyPro": "Suara Real-time Pro · Cindy AI",
-      "cindyStandardHint": "Tingkat Standar · respons cepat dan biaya lebih rendah",
-      "cindyProHint": "Tingkat Pro · pemahaman lebih kuat dengan tarif penggunaan lebih tinggi yang ditagihkan ke akunmu",
+      "cindyStandardHint": "Tingkat Standar · sekitar {{price}}/menit (respons cepat, sesuai pemakaian)",
+      "cindyProHint": "Tingkat Pro · sekitar {{price}}/menit (pemahaman lebih kuat, tarif lebih tinggi sesuai pemakaian)",
       "byokBadge": "Bawa API key sendiri (BYOK)",
       "modelSection": "Model Suara Real-time",
       "protocolSection": "Protokol API Real-time",
@@ -101,7 +111,20 @@
       "hostUpgrade": "Cindy di “{{device}}” belum mendukung pengaturan suara jarak jauh. Perbarui aplikasi desktop lalu coba lagi.",
       "loadFailed": "Tidak dapat memuat pengaturan suara. Coba lagi.",
       "saveFailed": "Tidak dapat menyimpan pengaturan suara. Coba lagi.",
-      "retry": "Coba lagi"
+      "retry": "Coba lagi",
+      "globalCurrentSection": "Pengaturan suara global saat ini",
+      "editGlobalVoice": "Edit pengaturan suara global",
+      "voiceFallbackNotice": "Suara rekan yang tersimpan tidak sesuai dengan model global saat ini. Suara global digunakan.",
+      "companionModeSection": "Mode percakapan rekan",
+      "companionVoiceSection": "Suara rekan",
+      "followGlobal": "Ikuti pengaturan global",
+      "modeRealtime": "Suara waktu nyata",
+      "modeRealtimeShort": "Audio dua arah berlatensi rendah",
+      "modeSpeech": "Sintesis suara",
+      "modeSpeechShort": "Menggunakan model percakapan tugas dan sintesis suara",
+      "restoreFollowGlobal": "Kembali ikuti pengaturan global",
+      "companionOverrideFootnote": "Pengaturan khusus rekan hanya mencakup mode dan suara. Atur model, kecepatan, dan pembacaan per kalimat di pengaturan Suara global.",
+      "estimatedPerMinute": "Sekitar {{price}} / mnt sesuai pemakaian"
     }
   },
   "piSubagentControl": {
@@ -293,6 +316,7 @@
     "mediaDeviceLinkHint": "Sebelum dibuka, ponsel akan meminta perangkat jarak jauh mengunggah media ini.",
     "controlDelete": "Hapus pesan",
     "controlEdit": "Ubah",
+    "editQueuedBatchFollower": "Pesan ini dikirim pada giliran yang sama dengan pesan sebelumnya. Mundurkan giliran itu sebelum mengirim ulang.",
     "controlRewind": "Kembali ke sini",
     "controlFork": "Jalankan tugas baru dari sini",
     "markdownDocAriaLabel": "isi pesan",
@@ -307,6 +331,9 @@
     "groupSentNamed": "Dikirim dari grup “{{name}}”",
     "groupSent": "Dikirim dari grup",
     "sourceGroupId": "ID Grup: {{id}}",
+    "groupRequestSent": "Dari grup “{{group}}” · {{name}}",
+    "groupThreadSent": "Dikirim oleh “{{name}}” di Thread dalam “{{group}}”",
+    "groupViewChat": "Lihat obrolan grup",
     "selectText": "Pilih teks",
     "you": "Kamu",
     "recentActivity": "Aktivitas terbaru"
@@ -357,6 +384,8 @@
     "clearError": "Hapus error",
     "usageLimitAutoContinueAt": "Dilanjutkan otomatis pada {{time}}",
     "usageLimitAutoContinueCancel": "Batalkan lanjut otomatis",
+    "networkRecoveryAutoContinue": "Dilanjutkan otomatis saat jaringan pulih",
+    "networkRecoveryRemoteDeviceAutoContinue": "Dilanjutkan otomatis saat perangkat tersambung kembali",
     "noRetryContent": "Tidak ada konten untuk dikirim ulang. Hapus error lalu masukkan lagi.",
     "piImageInputUnsupported": "Input gambar belum diaktifkan untuk model Pi saat ini. Beralih ke model yang mendukung gambar; kalau ini model kustom, aktifkan “Mendukung input gambar” di pengaturan penyedia, lalu buat tugas Pi baru.",
     "codexResumeNotReady": "Codex belum bisa melanjutkan tugas ini saat ini. Coba lagi nanti.",
@@ -420,7 +449,7 @@
       "handoffTitleEnglishSource": "Serah terima — ringkasan konteks yang dikirim ke lanjutan percakapan ini setelah penataan, teks aslinya berbahasa Inggris (bukan bagian dari riwayat obrolan; hanya ditampilkan di sini)"
     },
     "compact": {
-      "savedTokens": "Hemat {{tokens}} token",
+      "tokensBeforeAfter": "{{before}} → {{after}} token",
       "manual": "Pemadatan manual",
       "auto": "Pemadatan otomatis",
       "aria": "Obrolan dipadatkan"
@@ -434,6 +463,7 @@
       "failed": "Gagal menyambung kembali",
       "neutral": "Sambungkan lagi",
       "usageReset": "Penggunaan pulih, dilanjutkan otomatis",
+      "networkRecovered": "Jaringan pulih — dilanjutkan otomatis",
       "pending": "Menghubungkan ulang…",
       "continuingWithProgress": "Melanjutkan otomatis ({{attempt}}/{{total}})…",
       "pendingWithProgress": "Menyambung ulang {{attempt}}/{{total}}…",
@@ -470,7 +500,8 @@
     "learnFailed": "Pembelajaran Skill gagal dimulai",
     "learnBusyBody": "Sudah ada satu tugas pembelajaran yang sedang berjalan. Coba lagi setelah selesai.",
     "learnFailedBody": "Gagal memulai: {{detail}}",
-    "unknownError": "Error tidak dikenal"
+    "unknownError": "Error tidak dikenal",
+    "goalNetworkResumed": "Jaringan pulih — melanjutkan target"
   },
   "queuePresentation": {
     "panel": {
