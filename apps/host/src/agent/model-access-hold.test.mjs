@@ -376,3 +376,62 @@ for (const { releaseFirst, rotationResponse } of [
     assert.equal(f.modelAccess.sync.getStatus().state, 'ok');
   });
 }
+
+for (const recovery of ['queued', 'inflight', 'manual']) {
+  test(`interrupted rotation joins ${recovery} recovery without changing its failure mode`, { timeout: 5_000 }, async t => {
+    const rotation = gate();
+    const reread = gate();
+    const f = await fixture(t, [{ ...OK, before: () => rotation.opened }, { ...OK, before: () => reread.opened }],
+      { rejectNewKey: true });
+    t.after(rotation.open);
+    t.after(reread.open);
+    const before = f.snapshot();
+    const pending = f.modelAccess.sync.rotate();
+    await until(() => f.upstream.length === 1);
+    f.hold();
+    f.modelAccess.reportRejectedKey(OLD_KEY);
+    if (recovery === 'manual') await assert.rejects(f.modelAccess.retry(), { code: 'PRECONDITION_FAILED' });
+    if (recovery === 'inflight') {
+      f.release();
+      await until(() => f.upstream.length === 2);
+    }
+    rotation.open();
+    await assert.rejects(pending, { code: 'PRECONDITION_FAILED' });
+    if (recovery !== 'inflight') f.release();
+    reread.open();
+    await until(() => f.keyWrites.length === 1);
+    await turn();
+    assert.deepEqual(f.upstream, [
+      { method: 'POST', url: '/api/model-access/credentials/rotate' },
+      { method: 'GET', url: '/api/model-access/credentials' },
+    ]);
+    assert.deepEqual(f.keyWrites, [{ held: null }]);
+    assert.equal(f.key(), OLD_KEY);
+    if (recovery === 'manual') {
+      assert.deepEqual(f.published, ['syncing', 'failed']);
+      assert.equal(f.modelAccess.sync.getStatus().state, 'failed');
+    } else {
+      assert.deepEqual(f.published, []);
+      assert.equal(f.modelAccess.sync.getStatus().state, 'ok');
+      assert.deepEqual(f.snapshot(), before);
+    }
+  });
+}
+
+test('an interrupted rotation can reread the key from a previously disabled state', { timeout: 5_000 }, async t => {
+  const rotation = gate();
+  const f = await fixture(t, [{ status: 503, body: { error: 'synthetic' } }, { ...OK, before: () => rotation.opened }, OK]);
+  t.after(rotation.open);
+  assert.equal((await f.modelAccess.retry()).state, 'disabled');
+  const pending = f.modelAccess.sync.rotate();
+  await until(() => f.upstream.length === 2);
+  f.hold();
+  rotation.open();
+  await assert.rejects(pending, { code: 'PRECONDITION_FAILED' });
+  f.release();
+  await until(() => f.modelAccess.sync.getStatus().state === 'ok');
+  assert.deepEqual(f.upstream.map(request => request.method), ['GET', 'POST', 'GET']);
+  assert.deepEqual(f.published, ['syncing', 'disabled', 'ok']);
+  assert.deepEqual(f.keyWrites, [{ held: null }]);
+  assert.equal(f.key(), NEW_KEY);
+});

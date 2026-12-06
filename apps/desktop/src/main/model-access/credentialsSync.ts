@@ -112,6 +112,7 @@ export interface CredentialsSync {
    * 同世代已有同步在途时复用它;unsupported / disabled 下与 sync() 一样直接返回。
    */
   resyncAfterKeyRejection(): Promise<ModelAccessStatus>;
+  resumeDeferredSync(silent: boolean): Promise<ModelAccessStatus>;
   /** Fence pending automatic work on provider disable/re-enable; resume for the signed-in owner. */
   handleProviderAccessChange(): void;
   /** 轮换:成功返回新状态;失败抛 CredentialsFetchError 形状(IPC 层映射错误码)。 */
@@ -336,6 +337,10 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
       return startSync(true);
     },
 
+    resumeDeferredSync(silent) {
+      return startSync(silent);
+    },
+
     handleProviderAccessChange() {
       epoch++;
       if (status.state === 'syncing') setStatus('idle');
@@ -356,7 +361,7 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
       const myEpoch = epoch;
       const admitAfterDispatch = () => {
         if (fence?.isCurrent() !== false) return true;
-        if (myEpoch === epoch) deps.onSyncDeferred?.(false);
+        if (myEpoch === epoch) deps.onSyncDeferred?.(true);
         throw fence.refusal();
       };
       let payload: CredentialsPayload;

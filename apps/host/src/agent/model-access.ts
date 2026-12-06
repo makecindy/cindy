@@ -48,8 +48,7 @@ export function createHostModelAccess(options: {
     if (!pendingSync || held() || !current()) return;
     const mode = pendingSync;
     pendingSync = null;
-    const resumed = mode === 'silent' ? sync.resyncAfterKeyRejection() : sync.retry();
-    void resumed.catch(() => undefined);
+    void sync.resumeDeferredSync(mode === 'silent').catch(() => undefined);
   };
   const defer = (silent: boolean) => {
     if (!current()) return;
