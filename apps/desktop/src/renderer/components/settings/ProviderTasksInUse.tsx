@@ -97,7 +97,7 @@ export function useProviderTaskHeader(usage?: ProviderTaskUsage, options?: {
     // the task entry actually folds, leaving the existing Leave action intact.
     overflowOnly: (collapsed: boolean) => collapsed && hasTasks ? <DropdownMenu>
       <DropdownMenuTrigger asChild><Tip text={t('settings.providers.detail.moreActionsAria')}>
-        <button type="button" data-provider-tasks-overflow-trigger aria-label={t('settings.providers.detail.moreActionsAria')}
+        <button type="button" data-provider-tasks-overflow-trigger data-settings-search-action="Opens the menu holding the collapsed task list entry; changes no setting" aria-label={t('settings.providers.detail.moreActionsAria')}
           className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-hover)] text-[var(--text-tertiary)]">
           <MoreHorizontal size={18}/>{runningDot(collapsed)}
         </button>
