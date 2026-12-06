@@ -4927,6 +4927,10 @@ function startDeviceLink(): void {
       assertWrite: () => { if (!agentGraph) throw new Error('Pi kernel unavailable'); },
     }) : undefined,
     profileDir, worktree, version: layout.version,
+    fileOps: {
+      getMaker: () => agentGraph?.maker ?? null,
+      getRipgrepBinaryPath: () => agentGraph?.getRipgrepBinaryPath() ?? null,
+    },
     mcpApps: pluginGateway ?? undefined,
     usageService: hostUsageService ?? undefined,
     subscriptionAccounts: {
