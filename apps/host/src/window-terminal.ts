@@ -19,8 +19,10 @@ export interface HostWindowTerminalDeps {
   readonly currentOwner: () => string | null;
   readonly currentRevision: () => string;
   readonly held: () => boolean;
+  readonly holdGeneration?: () => number;
   readonly defaultCwd: () => string;
   readonly environment?: NodeJS.ProcessEnv;
+  readonly environmentForCwd?: (cwd: string) => NodeJS.ProcessEnv | undefined;
   readonly publish: (event: Record<string, unknown>) => void;
   readonly prefsFile: string;
   readonly spawn?: PtySpawnFn;
@@ -81,6 +83,7 @@ export function createHostWindowTerminal(deps: HostWindowTerminalDeps) {
       reattachExisting: true,
       defaultCwd: deps.defaultCwd(),
       environment: deps.environment ?? process.env,
+      environmentForCwd: deps.environmentForCwd,
       assertCurrent() {
         if (
           !owner ||
@@ -172,9 +175,12 @@ export function createHostWindowTerminal(deps: HostWindowTerminalDeps) {
       || pathname === "/api/terminal/get-default-shell-pref";
     const current = scope(allowHeld, requestedOwner);
     current.assertCurrent();
+    const holdGeneration = deps.holdGeneration?.();
     const assertWritable = () => {
       current.assertCurrent();
-      if (!allowHeld && deps.held()) throwIpcError('PRECONDITION_FAILED', 'TERMINAL_SCOPE_CHANGED: profile is held');
+      if (!allowHeld && (deps.held() || holdGeneration !== deps.holdGeneration?.())) {
+        throwIpcError('PRECONDITION_FAILED', 'TERMINAL_SCOPE_CHANGED: profile availability changed');
+      }
     };
     assertWritable();
     if (pathname === "/api/terminal/list-available-shells")
@@ -237,5 +243,16 @@ export function createHostWindowTerminal(deps: HostWindowTerminalDeps) {
     throw new Error("TERMINAL_UNSUPPORTED");
   }
 
-  return { invoke, service };
+  function captureReplyScope(pathname: string, body: unknown): (() => boolean) | undefined {
+    if (pathname === '/api/terminal/shutdown') return undefined;
+    const owner = requestOwner(body);
+    const held = deps.held();
+    const holdGeneration = deps.holdGeneration?.();
+    return () => deps.currentOwner() === owner.dataOwnerId
+      && deps.currentRevision() === String(owner.ownerGeneration)
+      && deps.held() === held
+      && deps.holdGeneration?.() === holdGeneration;
+  }
+
+  return { invoke, service, captureReplyScope };
 }

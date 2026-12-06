@@ -240,14 +240,15 @@ export function restoreHostXterm(tabId: string, entry: XtermEntry): Promise<Term
   return startReplay(tabId, entry, undefined, true).done;
 }
 
-export async function recoverHostXterm(tabId: string, entry: XtermEntry): Promise<void> {
+export async function recoverHostXterm(tabId: string, entry: XtermEntry): Promise<boolean> {
   const revision = entry.ptyAttachmentRevision;
   const replay = replayInFlight.get(tabId);
   if (replay?.entry === entry && replay.revision === revision) await replay.done.catch(() => undefined);
+  if (pool.get(tabId) !== entry || entry.ptyAttachmentRevision !== revision) return false;
+  if (entry.needsHostRestore) return Boolean(await restoreHostXterm(tabId, entry));
   const generation = entry.output?.generation;
-  if (pool.get(tabId) !== entry || entry.ptyAttachmentRevision !== revision
-    || !entry.ptyAttached || entry.needsHostRestore || !generation) return;
-  await startReplay(tabId, entry, generation).done;
+  if (!entry.ptyAttached || !generation) return false;
+  return Boolean(await startReplay(tabId, entry, generation).done);
 }
 
 function startReplay(tabId: string, entry: XtermEntry, generation?: string, reattach = false) {

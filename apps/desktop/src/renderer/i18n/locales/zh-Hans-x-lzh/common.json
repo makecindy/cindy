@@ -12441,6 +12441,7 @@
       "restart": "复启",
       "shellNotFound": "未得可用之 shell：{{detail}}",
       "spawnFailed": "终端不能启：{{detail}}",
+      "restoreFailed": "终端所出未能复。",
       "remoteUnavailableTitle": "远程差事暂不可用",
       "remoteUnavailableDescription": "终端今仅适于此设备上所行之本机差事。"
     },

@@ -12441,6 +12441,7 @@
       "restart": "重啟",
       "shellNotFound": "未找到可用 shell：{{detail}}",
       "spawnFailed": "無法啟動終端：{{detail}}",
+      "restoreFailed": "無法恢復終端輸出。",
       "remoteUnavailableTitle": "遠端任務暫不可用",
       "remoteUnavailableDescription": "終端目前僅適用於在此裝置上執行的本機任務。"
     },

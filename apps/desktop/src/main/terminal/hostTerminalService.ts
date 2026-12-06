@@ -14,6 +14,7 @@ export interface HostTerminalScope {
   defaultCwd: string;
   createDefaultCwd?: boolean;
   environment: NodeJS.ProcessEnv;
+  environmentForCwd?(cwd: string): NodeJS.ProcessEnv | undefined;
   assertCurrent(): void;
   onClosed?(dispose: () => void): () => void;
   onData?(payload: DataPayload): void;
@@ -26,16 +27,22 @@ export type HostTerminalStart = Pick<CreateOptions, 'cwd' | 'program' | 'cols' |
 
 class ProcessOwner extends EventEmitter implements PtyOwner {
   private destroyed = false;
-  readonly settled: string[] = [];
+  readonly settled = new Map<string, string>();
   isDestroyed() { return this.destroyed; }
-  destroy() { if (!this.destroyed) { this.destroyed = true; this.settled.length = 0; this.emit('destroyed'); } }
+  destroy() { if (!this.destroyed) { this.destroyed = true; this.settled.clear(); this.emit('destroyed'); } }
+}
+
+interface PendingStart {
+  id: string;
+  startedAt: number;
+  cancelled: boolean;
 }
 
 interface ScopeEntry {
   revision: string;
   pluginId?: string;
   owner: ProcessOwner;
-  pendingStarts: number;
+  pendingStarts: Set<PendingStart>;
   assertCurrent(): void;
   unsubscribeClose?: () => void;
 }
@@ -81,11 +88,15 @@ export class HostTerminalService {
         emitExit: (owner, payload) => {
           if (isWindow(owner)) this.uiSink?.emitExit(owner, payload);
           else {
-            this.ownerSinks.get(owner)?.emitExit(payload);
-            if (owner instanceof ProcessOwner) {
-              owner.settled.push(payload.id);
-              while (owner.settled.length > MAX_SETTLED_JOBS_PER_OWNER) this.manager.dispose(owner.settled.shift()!);
+            if (owner instanceof ProcessOwner && payload.generation) {
+              owner.settled.set(payload.id, payload.generation);
+              if (owner.settled.size > MAX_SETTLED_JOBS_PER_OWNER) {
+                const [id, generation] = owner.settled.entries().next().value!;
+                owner.settled.delete(id);
+                this.manager.dispose(id, generation);
+              }
             }
+            this.ownerSinks.get(owner)?.emitExit(payload);
           }
         },
       },
@@ -125,7 +136,7 @@ export class HostTerminalService {
       if (!valid) { this.disposeEntry(scope.key, entry); entry = undefined; }
     }
     if (!entry && create) {
-      entry = { owner: new ProcessOwner(), pendingStarts: 0, revision: scope.revision, pluginId: scope.pluginId, assertCurrent: scope.assertCurrent };
+      entry = { owner: new ProcessOwner(), pendingStarts: new Set(), revision: scope.revision, pluginId: scope.pluginId, assertCurrent: scope.assertCurrent };
       this.scopes.set(scope.key, entry);
       const captured = entry;
       entry.unsubscribeClose = scope.onClosed?.(() => this.disposeEntry(scope.key, captured));
@@ -152,23 +163,27 @@ export class HostTerminalService {
     const requested = input.cwd ?? scope.defaultCwd;
     if (!path.isAbsolute(requested) || requested.includes('\0')) throw new Error('INVALID_TERMINAL_CWD');
     const entry = this.resolve(scope, true)!;
-    const active = entry.pendingStarts + this.manager.list(entry.owner).filter(job => job.status !== 'exited').length;
+    const active = entry.pendingStarts.size + this.manager.list(entry.owner).filter(job => job.status !== 'exited').length;
     if (active >= MAX_CONCURRENT_JOBS_PER_OWNER) throw new TerminalJobLimitError(active);
     // Reserve synchronously before filesystem work so parallel starts cannot
     // oversubscribe. Disposal invalidates this exact entry rather than recreating it.
-    entry.pendingStarts++;
+    const pending = { id, startedAt: Date.now(), cancelled: false };
+    entry.pendingStarts.add(pending);
     let createdGeneration: string | undefined;
     try {
       if (input.cwd === undefined && scope.createDefaultCwd) await fs.mkdir(requested, { recursive: true });
       const cwd = await fs.realpath(requested);
       if (!(await fs.stat(cwd)).isDirectory()) throw new Error('INVALID_TERMINAL_CWD');
       scope.assertCurrent(); signal?.throwIfAborted();
+      if (pending.cancelled) throw new TerminalNotFoundError();
       if (this.resolve(scope) !== entry) throw new Error('TERMINAL_SCOPE_CHANGED');
       admit?.();
       const existing = this.manager.has(id);
       if (existing && !this.manager.isOwned(id, entry.owner)) throw new Error('TERMINAL_SCOPE_CHANGED');
       if (existing && scope.reattachExisting) return this.manager.list(entry.owner).find(item => item.id === id)!;
-      this.manager.create({ ...input, id, cwd, owner: entry.owner, inheritEnv: false, env: scope.environment, retainOutput: true });
+      const worktreeEnvironment = scope.environmentForCwd?.(requested);
+      const env = worktreeEnvironment ? { ...scope.environment, ...worktreeEnvironment } : scope.environment;
+      this.manager.create({ ...input, id, cwd, owner: entry.owner, inheritEnv: false, env, retainOutput: true });
       const snapshot = this.manager.list(entry.owner).find(item => item.id === id)!;
       if (!existing) createdGeneration = snapshot?.generation;
       scope.assertCurrent(); signal?.throwIfAborted();
@@ -177,8 +192,8 @@ export class HostTerminalService {
       if (createdGeneration !== undefined) this.manager.dispose(id, createdGeneration);
       throw error;
     } finally {
-      entry.pendingStarts--;
-      if (!entry.pendingStarts && !this.manager.list(entry.owner).length) this.disposeEntry(scope.key, entry);
+      entry.pendingStarts.delete(pending);
+      this.releaseEmptyScope(scope.key, entry);
     }
   }
 
@@ -212,18 +227,23 @@ export class HostTerminalService {
   }
 
   stop(scope: HostTerminalScope, id: string): void {
-    this.require(scope, id); this.manager.stop(id);
+    const entry = this.resolve(scope);
+    if (entry && this.cancelPending(entry, pending => pending.id === id) && !this.manager.isOwned(id, entry.owner)) return;
+    this.require(scope, id);
+    this.manager.stop(id);
   }
 
   restart(scope: HostTerminalScope, id: string): PtySnapshot {
     const entry = this.require(scope, id);
     this.manager.restart(id, entry.owner);
+    entry.owner.settled.delete(id);
     return this.manager.list(entry.owner).find(item => item.id === id)!;
   }
 
   async stopAll(scope: HostTerminalScope, timeoutMs = 2500, before?: number): Promise<{ stopped: number; complete: boolean }> {
     const entry = this.resolve(scope);
     if (!entry) return { stopped: 0, complete: true };
+    this.cancelPending(entry, pending => before === undefined || pending.startedAt <= before);
     const sessions = this.manager.list(entry.owner).filter(item => item.status !== 'exited'
       && (before === undefined || item.startedAt <= before));
     for (const session of sessions) this.manager.stop(session.id);
@@ -237,14 +257,20 @@ export class HostTerminalService {
   }
 
   async dispose(scope: HostTerminalScope, id: string, timeoutMs = 2500): Promise<void> {
-    const entry = this.require(scope, id);
+    const entry = this.resolve(scope);
+    if (!entry) throw new TerminalNotFoundError();
+    const cancelled = this.cancelPending(entry, pending => pending.id === id);
     const current = this.manager.list(entry.owner).find(item => item.id === id);
-    if (!current) return;
+    if (!current) {
+      if (cancelled) return;
+      throw new TerminalNotFoundError();
+    }
     if (current.status !== 'exited') this.manager.stop(id);
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       const next = this.manager.list(entry.owner).find(item => item.id === id);
-      if (!next || next.status === 'exited') { if (next) this.forget(scope, id); return; }
+      if (!next || next.generation !== current.generation) return;
+      if (next.status === 'exited') { this.forget(scope, id); return; }
       await new Promise(resolve => setTimeout(resolve, 25));
     }
     throw new Error('TERMINAL_STOP_UNKNOWN');
@@ -254,9 +280,22 @@ export class HostTerminalService {
     const entry = this.require(scope, id);
     if (this.manager.list(entry.owner).find(item => item.id === id)?.status !== 'exited') throw new Error('TERMINAL_STILL_RUNNING');
     this.manager.dispose(id);
-    const index = entry.owner.settled.indexOf(id);
-    if (index >= 0) entry.owner.settled.splice(index, 1);
-    if (!entry.pendingStarts && !this.manager.list(entry.owner).length) this.disposeEntry(scope.key, entry);
+    entry.owner.settled.delete(id);
+    this.releaseEmptyScope(scope.key, entry);
+  }
+
+  private cancelPending(entry: ScopeEntry, matches: (pending: PendingStart) => boolean): boolean {
+    let cancelled = false;
+    for (const pending of entry.pendingStarts) {
+      if (!matches(pending)) continue;
+      pending.cancelled = true;
+      cancelled = true;
+    }
+    return cancelled;
+  }
+
+  private releaseEmptyScope(key: string, entry: ScopeEntry): void {
+    if (!entry.pendingStarts.size && !this.manager.list(entry.owner).length) this.disposeEntry(key, entry);
   }
 
   disposePlugin(id: string): void {

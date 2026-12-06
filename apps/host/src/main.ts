@@ -364,7 +364,7 @@ import { startMultiboxAutoUpdate, stopMultiboxAutoUpdate } from '../../desktop/s
 import { isWorktreeCreationQueueBusy } from '../../desktop/src/main/worktree/worktreeConcurrency.js';
 import { prepareHandoffWorktree } from '../../desktop/src/main/maker-ipc/handoffWorktree.js';
 import { resolveExplicitSourceRef, resolveFreshSourceBranch } from '../../desktop/src/main/worktree/freshBase.js';
-import { getForSession, listAll, revParseCommit } from '../../desktop/src/main/worktree/WorktreeManager.js';
+import { getForSession, getMultiboxEnvForWorkingDir, listAll, revParseCommit } from '../../desktop/src/main/worktree/WorktreeManager.js';
 import { isWorktreeDirty } from '../../desktop/src/main/worktree/dirty.js';
 import { createHostQuietRunArchive } from './agent/scheduler-quiet-archive.js';
 import { requireBuiltinAgentKind } from '../../desktop/src/main/maker-host/engineKind.ts';
@@ -2109,7 +2109,9 @@ const windowTerminal = createHostWindowTerminal({
   currentOwner: () => getActiveDataOwnerPushStamp().dataOwnerId,
   currentRevision: () => String(getActiveDataOwnerPushStamp().ownerGeneration),
   held: () => isAppSessionBoundaryPending() || inputQueue.isHeldForDesktop(),
+  holdGeneration: () => inputQueue.profileHoldGeneration(),
   defaultCwd: () => profileDir,
+  environmentForCwd: getMultiboxEnvForWorkingDir,
   prefsFile: path.join(profileDir, 'terminal-prefs.json'),
   publish: event => eventHub.publish(event),
 });

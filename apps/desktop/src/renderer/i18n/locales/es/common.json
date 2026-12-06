@@ -12607,6 +12607,7 @@
       "restart": "Reiniciar",
       "shellNotFound": "No se encontró el shell: {{detail}}",
       "spawnFailed": "No se pudo iniciar la terminal: {{detail}}",
+      "restoreFailed": "No se pudo recuperar la salida de la terminal.",
       "remoteUnavailableTitle": "No disponible para sesiones remotas",
       "remoteUnavailableDescription": "La terminal solo está disponible por ahora para sesiones que se ejecutan en este dispositivo."
     },

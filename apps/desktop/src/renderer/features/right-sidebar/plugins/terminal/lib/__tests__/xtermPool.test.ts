@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TerminalBridge, TerminalReplayPage } from '@/../shared/terminal-bridge';
 
-import { openTerminalExternalLink, getXtermExit, setXtermExit, onXtermExit, restartXterm, attachXterm, receiveXtermData, receiveXtermExit, isCurrentXtermExit, recoverHostXterm, detachXterm, getOrCreateXterm, suspendExitedXterm, disposeXterm, __resetPoolForTesting } from '../xtermPool';
+import { openTerminalExternalLink, getXtermExit, setXtermExit, onXtermExit, restartXterm, attachXterm, receiveXtermData, receiveXtermExit, isCurrentXtermExit, recoverHostXterm, restoreHostXterm, detachXterm, getOrCreateXterm, suspendExitedXterm, disposeXterm, __resetPoolForTesting } from '../xtermPool';
 
 import { markPtyDetached } from '../xtermEntries';
 
@@ -154,6 +154,28 @@ describe('openTerminalExternalLink', () => {
     expect(write.mock.calls).toEqual([['first'], ['last']]);
     expect(getXtermExit(id)).toEqual(exit);
     expect(create).toHaveBeenCalledOnce();
+  });
+
+  it('reconciles an in-flight snapshot restore that failed before a quiet terminal exited', async () => {
+    const id = 'restore-on-reconnect';
+    const entry = getOrCreateXterm(id);
+    entry.needsHostRestore = true;
+    entry.output = { generation: 'previous', cursor: 0 };
+    const readStarted = Promise.withResolvers<void>();
+    const pendingRead = Promise.withResolvers<TerminalReplayPage>();
+    const exit = { code: 15, signal: null };
+    const read = vi.fn().mockImplementationOnce(() => { readStarted.resolve(); return pendingRead.promise; })
+      .mockResolvedValue({ generation: 'current', chunks: [{ sequence: 1, data: 'last' }], cursor: 1, hasMore: false, resetRequired: true, exit });
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { terminal: { read } } });
+    const restoring = expect(restoreHostXterm(id, entry)).rejects.toThrow('connection interrupted');
+    await readStarted.promise;
+    const recovery = recoverHostXterm(id, entry);
+    pendingRead.reject(new Error('connection interrupted'));
+    await restoring;
+    await expect(recovery).resolves.toBe(true);
+    expect(read.mock.calls).toEqual([[id, 0, 'previous', true], [id, 0, 'previous', true]]);
+    expect(entry.output).toEqual({ generation: 'current', cursor: 1 });
+    expect(getXtermExit(id)).toEqual(exit);
   });
 
   // Unit: a Host ring reset can evict the prefix while a tab is detached.

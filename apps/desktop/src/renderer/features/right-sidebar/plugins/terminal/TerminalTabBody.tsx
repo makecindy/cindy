@@ -47,6 +47,7 @@ interface RuntimeError {
   /** i18n key,渲染时 t() 一下。 */
   i18nKey: string;
   detail: string;
+  replay?: boolean;
 }
 
 export function TerminalTabBody({ state, ctx, active, shellVisible = true }: Props) {
@@ -103,6 +104,21 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
   const visible = shellVisible && active !== false;
   const suspended = exited !== null && !restarting && !attachmentPending && !visible;
 
+  const recoverOutput = useCallback(async (entry: XtermEntry) => {
+    const revision = entry.ptyAttachmentRevision;
+    const isCurrent = () => entryRef.current === entry && entry.ptyAttachmentRevision === revision;
+    const previousExit = getXtermExit(tabId);
+    try {
+      if (!await recoverHostXterm(tabId, entry) || !isCurrent()) return;
+      const exit = getXtermExit(tabId);
+      setRuntimeExit(exit);
+      if (exit !== previousExit) patchState({ exited: exit });
+      setRuntimeError(error => error?.replay ? null : error);
+    } catch (error) {
+      if (isCurrent()) setRuntimeError(parseReplayError(error));
+    }
+  }, [tabId, patchState]);
+
   // The initiating view can unmount before restart fails. The pool's rollback
   // must reach whichever view now owns the tab, even if its DOM is suspended.
   useLayoutEffect(() => onXtermExit(tabId, setRuntimeExit), [tabId]);
@@ -149,15 +165,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
     });
     const offRecover = window.electronAPI.terminal.onRecover?.(({ id }) => {
       if (!aliveRef.current || id !== tabId) return;
-      const revision = entry.ptyAttachmentRevision;
-      const isCurrent = () => entryRef.current === entry && entry.ptyAttachmentRevision === revision;
-      const previousExit = getXtermExit(tabId);
-      void recoverHostXterm(tabId, entry).then(() => {
-        const exit = getXtermExit(tabId);
-        if (isCurrent() && exit && exit !== previousExit) patchState({ exited: exit });
-      }).catch(error => {
-        if (isCurrent() && extractIpcError(error)?.code === 'TERMINAL_NOT_FOUND') setRuntimeError(parseError(error));
-      });
+      void recoverOutput(entry);
     });
 
     fontControllerRef.current = createTerminalFontController(
@@ -187,7 +195,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
       detachXterm(tabId);
       // A running PTY retains its view; an exited one keeps a compact ANSI snapshot.
     };
-  }, [tabId, patchState, suspended]);
+  }, [tabId, patchState, recoverOutput, suspended]);
 
   // Font changes are independent from the DOM/PTY lifecycle and never focus the terminal.
   useEffect(() => {
@@ -268,7 +276,8 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
           entry.ptyAttached = true;
           setRuntimeError(null);
         } else {
-          setRuntimeError(parseError(err));
+          const replayFailed = restoring || (entry.ptyAttached && entry.output?.generation);
+          setRuntimeError(replayFailed ? parseReplayError(err) : parseError(err));
         }
       })
       .finally(() => {
@@ -365,7 +374,11 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
         <ErrorOverlay
           message={t(runtimeError.i18nKey, { detail: runtimeError.detail })}
           restarting={restarting}
-          onRetry={onRestart}
+          onRetry={runtimeError.replay ? () => {
+            const entry = entryRef.current;
+            if (entry) void recoverOutput(entry);
+          } : onRestart}
+          replay={runtimeError.replay}
           t={t}
         />
       )}
@@ -419,6 +432,11 @@ function parseError(err: unknown): RuntimeError {
   return { i18nKey: 'rightSidebar.terminal.spawnFailed', detail: message };
 }
 
+function parseReplayError(error: unknown): RuntimeError {
+  if (extractIpcError(error)?.code === 'TERMINAL_NOT_FOUND') return parseError(error);
+  return { i18nKey: 'rightSidebar.terminal.restoreFailed', detail: '', replay: true };
+}
+
 function ExitedOverlay({
   exit,
   restarting,
@@ -462,11 +480,13 @@ function ErrorOverlay({
   message,
   restarting,
   onRetry,
+  replay,
   t,
 }: {
   message: string;
   restarting: boolean;
   onRetry: () => void;
+  replay?: boolean;
   t: ReturnType<typeof useTranslation>['t'];
 }) {
   return (
@@ -486,7 +506,7 @@ function ErrorOverlay({
           disabled={restarting}
         >
           <Spinner icon={RotateCw} size={12} spinning={restarting} />
-          {t('rightSidebar.terminal.restart')}
+          {t(replay ? 'commonUi.retry' : 'rightSidebar.terminal.restart')}
         </Button>
       </div>
     </div>

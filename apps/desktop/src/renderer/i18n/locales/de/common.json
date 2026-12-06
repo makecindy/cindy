@@ -12504,6 +12504,7 @@
       "restart": "Neu starten",
       "shellNotFound": "Shell nicht gefunden: {{detail}}",
       "spawnFailed": "Terminal konnte nicht gestartet werden: {{detail}}",
+      "restoreFailed": "Terminalausgabe konnte nicht wiederhergestellt werden.",
       "remoteUnavailableTitle": "Für Remote-Sitzungen nicht verfügbar",
       "remoteUnavailableDescription": "Das Terminal ist derzeit nur für Sitzungen auf diesem Gerät verfügbar."
     },
