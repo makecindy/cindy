@@ -406,7 +406,7 @@ export function PluginEngineUsageChip({
   );
   const sessionTokens = useSessionTokens(visibleTaskSessionId, sessionInitialTokens);
   const costDetails = useUsageCostDetails(taskSessionId, popoverOpen);
-  const { routingInfo, switchNotice, consumptionSummary, latestTurnUsage } = useSessionQuotaInsights({
+  const { routingInfo, switchNotice, consumptionSummary, sessionTokenTotal, latestTurnUsage } = useSessionQuotaInsights({
     sessionId: taskSessionId,
     enabled: popoverOpen,
     routingContext,
@@ -422,8 +422,8 @@ export function PluginEngineUsageChip({
     if (!taskSessionId) return null;
     const { actualMoney, estimatedValueMoney, totalMoney, actualAmounts, estimatedAmounts } = sessionUsage;
     const positiveTokens =
-      typeof sessionTokens === 'number' && Number.isFinite(sessionTokens) && sessionTokens > 0
-        ? Math.floor(sessionTokens)
+      typeof sessionTokenTotal === 'number' && Number.isFinite(sessionTokenTotal) && sessionTokenTotal > 0
+        ? Math.floor(sessionTokenTotal)
         : null;
     if (!actualMoney?.amount && !estimatedValueMoney?.amount && positiveTokens === null) {
       return null;
@@ -441,7 +441,7 @@ export function PluginEngineUsageChip({
         ? { estimatedValueText: formatAmounts(estimatedAmounts, estimatedValueMoney) }
         : {}),
     };
-  }, [taskSessionId, sessionUsage, sessionTokens]);
+  }, [taskSessionId, sessionUsage, sessionTokenTotal]);
 
   // Confetti burst on full recovery, matching TodaySpendChip.
   const chipRef = useRef<HTMLDivElement | null>(null);

@@ -16,9 +16,9 @@ import type { SessionUsageMoney } from '@/hooks/useSessionUsageMoney';
 import { cn } from '@/lib/utils';
 import type { ModelGroupsConfig, ModelGroupSessionBindingView } from '../../../shared/modelGroups';
 import {
-  buildProviderConsumptionSummary,
   buildQuotaRoutingInfo,
   buildQuotaSwitchNotice,
+  projectSessionQuotaUsage,
   resolveReadableProviderLabel,
   type NamedPluginEngineRef,
   type QuotaHoverCardConsumptionSummary,
@@ -70,6 +70,7 @@ export function useSessionQuotaInsights(input: {
   routingInfo: QuotaHoverCardRoutingInfo | null;
   switchNotice: QuotaHoverCardSwitchNotice | null;
   consumptionSummary: QuotaHoverCardConsumptionSummary | null;
+  sessionTokenTotal: number | null;
   latestTurnUsage: QuotaHoverCardTurnUsage | null;
 } {
   const { t } = useTranslation();
@@ -144,10 +145,10 @@ export function useSessionQuotaInsights(input: {
     ],
   );
 
-  const consumptionSummary = useMemo(
+  const usage = useMemo(
     () =>
       enabled
-        ? buildProviderConsumptionSummary({
+        ? projectSessionQuotaUsage({
             messages,
             historyComplete,
             historyCleared,
@@ -188,7 +189,13 @@ export function useSessionQuotaInsights(input: {
     [enabled, messages, t],
   );
 
-  return { routingInfo, switchNotice, consumptionSummary, latestTurnUsage };
+  return {
+    routingInfo,
+    switchNotice,
+    consumptionSummary: usage?.consumptionSummary ?? null,
+    sessionTokenTotal: usage?.totalTokens ?? sessionTokens ?? null,
+    latestTurnUsage,
+  };
 }
 
 /** 已有跨供应商摘要时，把完整按模型/渠道账单收纳在轻折叠行内，避免重复信息撑高悬浮卡。 */

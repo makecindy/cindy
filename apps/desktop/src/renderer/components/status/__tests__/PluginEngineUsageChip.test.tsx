@@ -18,6 +18,7 @@ import { I18nextProvider } from 'react-i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { capacityGroupPoolKey, capacityShortPoolKey } from '@cindy/maker-shared/subscription-capacity';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { makerChatStore } from '@/lib/makerChatStore';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../../shared/pluginEngines';
 import { usdMoney } from '../../../../shared/regionalMoney';
 import { PluginEngineUsageChip } from '../PluginEngineUsageChip';
@@ -27,6 +28,7 @@ afterEach(() => {
   cleanup();
   setDataOwnerGeneration(null);
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -61,6 +63,7 @@ async function makeI18n(lng: 'en' | 'zh-CN' = 'zh-CN') {
         translation: {
           'todaySpend.claude.windowSegment': '{{label}} {{remaining}} left',
           'todaySpend.tooltip.sessionUsed': 'Task cost {{cost}}',
+          'todaySpend.codex.sessionTokensLine': '{{tokens}} tokens',
           'todaySpend.resetPendingSegment': '{{label}} resetting',
           'quotaCard.usageTitle': 'Usage',
           'quotaCard.resetPending': 'Resetting',
@@ -249,6 +252,50 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     fireEvent.keyDown(trigger, { key: 'Escape' });
     expect(screen.queryByTestId('quota-hover-card')).toBeNull();
     expect(estimatedSessionValue).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows the complete ACP task token total even with only one model and source', async () => {
+    const taskSessionId = 'task-acp-token-total';
+    const providerId = 'acp-plugin:token-total:acp';
+    const modelId = 'gemini-4-neon';
+    const now = Date.now();
+    const snapshot = makerChatStore.getSnapshot(taskSessionId);
+    vi.spyOn(makerChatStore, 'getSnapshot').mockReturnValue({
+      ...snapshot,
+      historyLoaded: true,
+      hasMoreMessages: false,
+      messages: [1_000, 9_000].map((tokens, index) => ({
+        clientId: `acp-turn-${index}`, role: 'assistant', content: '',
+        turnUsageDetails: {
+          providerId, model: modelId, totalTokens: tokens, inputTokens: tokens,
+          outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, cacheHitRate: null,
+        },
+      })),
+    });
+    setDataOwnerGeneration(taskSessionId);
+    vi.stubGlobal('electronAPI', {
+      maker: { getPluginEngineUsage: async () => ({
+        updatedAt: now,
+        windows: [{ label: '5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 3_600_000 }],
+      }) },
+      localDb: {
+        messages: { estimatedSessionValue: async () => ({ entries: [], costBreakdown: [] }) },
+        sessions: { get: async () => ({ totalTokenUsage: 0 }) },
+      },
+      onUsageSessionSpendChanged: () => () => {},
+    });
+    const i18n = await makeI18n('en');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip engineKey="token-total:acp" providerId={providerId} name="ACP Engine"
+          deviceId={null} modelId={modelId} taskSessionId={taskSessionId} running={false} />
+      </I18nextProvider>,
+    );
+    await act(async () => {});
+    await act(async () => { screen.getByTestId('task-usage-trigger').focus(); });
+
+    expect(screen.queryByTestId('quota-provider-breakdown')).toBeNull();
+    expect(screen.getByTestId('quota-session-usage').textContent).toContain('10.0k tokens');
   });
 
   it.each([

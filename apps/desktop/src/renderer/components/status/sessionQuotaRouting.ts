@@ -422,7 +422,7 @@ interface RawBucket {
 
 interface UsageFact {
   source: { key: string; label: string };
-  model: string | null;
+  model: { key: string; label: string } | null;
   category: UsageCostRow['category'];
   tokens: number;
   money?: RegionalMoney;
@@ -455,19 +455,16 @@ function projectUsageBuckets(facts: readonly UsageFact[], scope: 'provider' | 'm
   const buckets = new Map<string, RawBucket>();
   // Every fact contributes exactly once, including additional costs and missing model IDs.
   for (const fact of facts) {
-    const model = usageModelSelection(fact.model);
-    const modelKey = modelBucketKey(model.usageId);
-    const modelLabel = modelKey ? quotaModelLabel(model.usageLabel, model.discounted, t) : null;
     const additional = fact.category === 'additional';
     const [key, label] = scope === 'provider'
       ? [fact.source.key, fact.source.label]
       : additional ? ['additional-costs', t('usageCost.additional')]
-        : [modelKey ?? 'unrecorded-model', modelLabel ?? t('usageCost.unknownModel')];
+        : [fact.model?.key ?? 'unrecorded-model', fact.model?.label ?? t('usageCost.unknownModel')];
     const bucket = buckets.get(key) ?? createBucket(key, label);
     if (!additional) {
       bucket.hasConversationUsage = true;
       bucket.lastReceiptOrder = Math.max(bucket.lastReceiptOrder, fact.receiptOrder ?? 0);
-      if (scope === 'provider' && modelLabel) bucket.models.add(modelLabel);
+      if (scope === 'provider' && fact.model) bucket.models.add(fact.model.label);
     }
     bucket.tokens += fact.tokens;
     if (fact.money) addMoneyToBucket(bucket, fact.money);
@@ -551,23 +548,31 @@ function singleCurrencyTotal(bucket: RawBucket, currency: 'USD' | 'CNY'): number
   return bucket.amountsByCurrency.get(currency)?.amount ?? 0;
 }
 
+function hasModelPriceCoverage(facts: readonly UsageFact[]): boolean {
+  // A price for one model cannot cover a different model on the same connection.
+  const identity = (fact: UsageFact) => JSON.stringify([fact.source.key, fact.model?.key]);
+  const pricedModels = new Set(facts
+    .filter((fact) => fact.category === 'conversation' && fact.model && (fact.money?.amount ?? 0) > 1e-9)
+    .map(identity));
+  return facts.every((fact) => fact.tokens === 0 || (fact.model !== null && pricedModels.has(identity(fact))));
+}
+
 function selectShareBasis(
+  facts: readonly UsageFact[],
   sourceBuckets: Iterable<RawBucket>,
   totals: RawBucket,
   tokensComplete: boolean,
 ): ((bucket: RawBucket) => number) | null {
   const currencies = new Set<'USD' | 'CNY'>();
-  let allTokenBucketsPriced = true;
   let allChargedBucketsHaveTokens = true;
   for (const bucket of sourceBuckets) {
     const prices = [...bucket.amountsByCurrency.entries()].filter(([, value]) => value.amount > 1e-9);
     for (const [currency] of prices) currencies.add(currency);
-    if (bucket.tokens > 0 && prices.length === 0) allTokenBucketsPriced = false;
     if (bucket.tokens === 0 && bucket.amountsByCurrency.size > 0) allChargedBucketsHaveTokens = false;
   }
 
   // Choose the basis from the original sources, then apply it to each displayed group.
-  if (allTokenBucketsPriced && currencies.size === 1) {
+  if (currencies.size === 1 && hasModelPriceCoverage(facts)) {
     const [currency] = currencies;
     const total = singleCurrencyTotal(totals, currency);
     return (bucket) => Math.round((singleCurrencyTotal(bucket, currency) / total) * 100);
@@ -640,7 +645,7 @@ function selectUsageGroups(
   };
 }
 
-export function buildProviderConsumptionSummary(input: {
+export function projectSessionQuotaUsage(input: {
   messages?: readonly ChatMessage[];
   historyComplete?: boolean;
   historyCleared?: boolean;
@@ -655,7 +660,7 @@ export function buildProviderConsumptionSummary(input: {
   sessionUsage: SessionUsageMoney | null;
   sessionTokens?: number | null;
   t: TFunction;
-}): QuotaHoverCardConsumptionSummary | null {
+}): { totalTokens: number; consumptionSummary: QuotaHoverCardConsumptionSummary | null } {
   const {
     messages = [],
     historyComplete = true,
@@ -673,8 +678,12 @@ export function buildProviderConsumptionSummary(input: {
     t,
   } = input;
 
+  const recordedSessionTokens = typeof sessionTokens === 'number' && Number.isFinite(sessionTokens)
+    ? Math.max(0, sessionTokens)
+    : 0;
+  const overview = { totalTokens: recordedSessionTokens, consumptionSummary: null };
   // The ledger and transcript exclude cleared rows while the task counters retain them.
-  if (historyCleared) return null;
+  if (historyCleared) return overview;
 
   const unknownSource = { key: 'p:unknown', label: t('quotaCard.unknownProvider') };
   const directory = { providers, pluginEngines };
@@ -698,13 +707,19 @@ export function buildProviderConsumptionSummary(input: {
     providerName: currentProviderName ?? undefined,
   });
   const facts: UsageFact[] = [];
+  const factModel = (id: string | null | undefined): UsageFact['model'] => {
+    const model = usageModelSelection(id);
+    const key = modelBucketKey(model.usageId);
+    return key ? { key, label: quotaModelLabel(model.usageLabel, model.discounted, t) } : null;
+  };
   // A partial transcript cannot replace the task ledger.
   const hasPersistedCostDetails = Array.isArray(costDetails) && costDetails.length > 0;
-  if (!historyComplete && !hasPersistedCostDetails) return null;
+  if (!historyComplete && !hasPersistedCostDetails) return overview;
   for (const row of costDetails ?? []) {
     if (row.money.amount > 0) facts.push({
       ...row,
       source: providerFor(row) ?? billingProviderFor(row) ?? unknownSource,
+      model: factModel(row.model),
       tokens: 0,
     });
   }
@@ -737,13 +752,13 @@ export function buildProviderConsumptionSummary(input: {
       for (const receipt of details.perModelTokens) {
         const tokens = receipt.inputTokens + receipt.outputTokens + receipt.cacheReadTokens + receipt.cacheCreateTokens;
         if (tokens > 0) facts.push({
-          source: receiptProvider(receipt), model: receipt.model, category: 'conversation', tokens, receiptOrder,
+          source: receiptProvider(receipt), model: factModel(receipt.model), category: 'conversation', tokens, receiptOrder,
         });
       }
     } else {
       const tokens = Number.isFinite(details.totalTokens) ? Math.max(0, details.totalTokens) : 0;
       if (tokens > 0) facts.push({
-        source: msgProvider, model: msgModel, category: 'conversation', tokens, receiptOrder,
+        source: msgProvider, model: factModel(msgModel), category: 'conversation', tokens, receiptOrder,
       });
     }
 
@@ -755,32 +770,35 @@ export function buildProviderConsumptionSummary(input: {
       turnUsageDetails: details,
     }, msg.role);
     for (const row of rows) {
-      if (row.money.amount > 0) facts.push({ ...row, source: receiptProvider(row), tokens: 0, receiptOrder });
+      if (row.money.amount > 0) facts.push({
+        ...row, source: receiptProvider(row), model: factModel(row.model), tokens: 0, receiptOrder,
+      });
     }
   }
+
+  const observedTokens = facts.reduce((total, fact) => total + fact.tokens, 0);
+  const tokensComplete = historyComplete && recordedSessionTokens <= observedTokens;
+  // Some harnesses persist receipts without updating the session counter.
+  overview.totalTokens = Math.max(recordedSessionTokens, historyComplete ? observedTokens : 0);
 
   // The task overview owns normalized money; the raw ledger can supply attribution
   // only after both agree on amounts, currencies and kinds, including while loading.
   const projectedCosts = costsByKind(facts.flatMap((fact) => fact.money ? [fact.money] : []));
   const overviewCosts = costsByKind(knownSessionCosts(sessionUsage));
   if (!equalAmountsByCurrency(projectedCosts.actual, overviewCosts.actual) ||
-      !equalAmountsByCurrency(projectedCosts.estimated, overviewCosts.estimated)) return null;
+      !equalAmountsByCurrency(projectedCosts.estimated, overviewCosts.estimated)) return overview;
 
   const selection = selectUsageGroups(
     facts, { provider: currentProvider, modelId: currentModelId, modelName: currentModelName },
     latestQuotaRouteChange(lastRouteChange, messages), providerFor, t,
   );
-  if (!selection) return null;
+  if (!selection) return overview;
   const { scope, groups: sourceMap, current: { key: currentKey, label: currentLabel }, previousKey, modelLabel } = selection;
 
-  const recordedSessionTokens = typeof sessionTokens === 'number' && Number.isFinite(sessionTokens)
-    ? sessionTokens
-    : 0;
-  const observedTokens = [...sourceMap.values()].reduce((total, bucket) => total + bucket.tokens, 0);
-  const tokensComplete = historyComplete && recordedSessionTokens <= observedTokens;
   const recordedCurrent = sourceMap.get(currentKey);
-  // An absent bucket only means no usage when the receipt history covers the task.
-  if (!recordedCurrent && (!tokensComplete || sourceMap.size === 0)) return null;
+  // A combined receipt can contain the selected model without providing a model count.
+  const modelUsageUnassigned = scope === 'model' && sourceMap.has('unrecorded-model');
+  if (!recordedCurrent && (!tokensComplete || sourceMap.size === 0 || modelUsageUnassigned)) return overview;
   const currentIsPending = !recordedCurrent;
   const currentBucket = recordedCurrent ?? createBucket(currentKey, currentLabel ?? unknownSource.label);
   if (currentIsPending && modelLabel && scope === 'provider') currentBucket.models.add(modelLabel);
@@ -813,7 +831,7 @@ export function buildProviderConsumptionSummary(input: {
 
   const totals = mergeBuckets(createBucket('total', ''), displayBuckets.map(({ bucket }) => bucket));
   const shareForBucket = historyComplete
-    ? selectShareBasis(sourceMap.values(), totals, tokensComplete)
+    ? selectShareBasis(facts, sourceMap.values(), totals, tokensComplete)
     : null;
 
   const segments: QuotaHoverCardProviderUsageSegment[] = displayBuckets.map(({ bucket, role, foldedCount }) => {
@@ -840,16 +858,16 @@ export function buildProviderConsumptionSummary(input: {
   const { text: totalCostText, isEstimate: totalCostIsEstimate } = formatBucketCost(totals);
   const formatCosts = (amounts: readonly RegionalMoney[]) =>
     amounts.map((money) => formatTurnCostMoney(money)).join(' + ') || null;
-  // Some harnesses persist receipts without contributing to the lifetime session counter.
-  const effectiveTokens = Math.max(recordedSessionTokens, historyComplete ? totals.tokens : 0);
-
   return {
-    totalCostText,
-    totalCostIsEstimate,
-    totalTokensText: effectiveTokens > 0 ? formatCompactTokens(Math.floor(effectiveTokens)) : null,
-    actualCostText: formatCosts(projectedCosts.actual),
-    estimatedValueText: formatCosts(projectedCosts.estimated),
-    segments,
+    totalTokens: overview.totalTokens,
+    consumptionSummary: {
+      totalCostText,
+      totalCostIsEstimate,
+      totalTokensText: overview.totalTokens > 0 ? formatCompactTokens(Math.floor(overview.totalTokens)) : null,
+      actualCostText: formatCosts(projectedCosts.actual),
+      estimatedValueText: formatCosts(projectedCosts.estimated),
+      segments,
+    },
   };
 }
 

@@ -1359,7 +1359,6 @@ export function TodaySpendChip({
       ? remoteClaudeSubscriptionUsage
       : localClaudeSubscriptionUsage;
   const latestTurnUsage = useLatestTurnUsageSummary(sessionId);
-  const quotaCardSessionUsage = toQuotaHoverCardSessionUsage(sessionUsage, sessionTokens);
   const quotaCardTurnUsage = toQuotaHoverCardTurnUsage(latestTurnUsage, t);
   const [quotaPopoverOpen, setQuotaPopoverOpen] = React.useState(false);
   const refreshRemoteCodex = React.useCallback(() => {
@@ -1397,7 +1396,7 @@ export function TodaySpendChip({
         : isClaudeSubscription
           ? 'Anthropic'
           : null);
-  const { routingInfo, switchNotice, consumptionSummary } = useSessionQuotaInsights({
+  const { routingInfo, switchNotice, consumptionSummary, sessionTokenTotal } = useSessionQuotaInsights({
     sessionId,
     enabled: quotaPopoverOpen,
     routingContext: effectiveRoutingContext,
@@ -1409,6 +1408,7 @@ export function TodaySpendChip({
     sessionUsage,
     sessionTokens,
   });
+  const quotaCardSessionUsage = toQuotaHoverCardSessionUsage(sessionUsage, sessionTokenTotal);
   const capacityProviderId =
     providerId ??
     (usesCodexQuotaForm

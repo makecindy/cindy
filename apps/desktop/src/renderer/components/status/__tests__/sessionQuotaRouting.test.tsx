@@ -13,10 +13,13 @@ import { QuotaHoverCard } from '../QuotaHoverCard';
 import { MixedBalanceHeader } from '../MixedBalanceCard';
 import { useSessionQuotaInsights } from '../useSessionQuotaInsights';
 import {
-  buildProviderConsumptionSummary,
   buildQuotaRoutingInfo,
   buildQuotaSwitchNotice,
+  projectSessionQuotaUsage,
 } from '../sessionQuotaRouting';
+
+const buildProviderConsumptionSummary = (input: Parameters<typeof projectSessionQuotaUsage>[0]) =>
+  projectSessionQuotaUsage(input).consumptionSummary;
 
 function lookupKey(obj: Record<string, unknown>, key: string): string {
   const value = key.split('.').reduce<unknown>((acc, part) => {
@@ -876,6 +879,47 @@ describe('sessionQuotaRouting projections', () => {
     })?.segments[0]).toMatchObject({ role: 'current', pending: false, tokensText: '1.0k' });
   });
 
+  it('does not mark a selected ACP model unused when a receipt combines multiple models', () => {
+    const providerId = 'acp-plugin:gemini:acp';
+    const previousModel = 'gemini-3.1-pro';
+    const currentModel = 'gemini-4-neon';
+    const priorReceipt = receiptMessage({ providerId, model: previousModel }, 0);
+    const combinedReceipt = receiptMessage({ providerId, model: previousModel }, 1);
+    const counts = {
+      inputTokens: 9_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0,
+    };
+    combinedReceipt.turnUsageDetails = {
+      ...counts, providerId, totalTokens: 9_000, cacheHitRate: null, models: [previousModel, currentModel],
+    };
+    const input = {
+      currentProviderId: providerId, currentModelId: currentModel, sessionUsage: null, t: mockT,
+      messages: [priorReceipt, combinedReceipt],
+      lastRouteChange: {
+        at: '2026-12-06T03:00:00Z', by: 'user' as const, reason: 'explicit',
+        from: { agentKind: 'acp' as const, providerId, model: previousModel, agentDeviceId: null },
+        to: { agentKind: 'acp' as const, providerId, model: currentModel, agentDeviceId: null },
+      },
+    };
+    expect(projectSessionQuotaUsage(input)).toMatchObject({ consumptionSummary: null, totalTokens: 10_000 });
+    expect(projectSessionQuotaUsage({ ...input, historyComplete: false, sessionTokens: 1_000 }))
+      .toMatchObject({ consumptionSummary: null, totalTokens: 1_000 });
+    const attributed = {
+      ...combinedReceipt,
+      turnUsageDetails: {
+        ...combinedReceipt.turnUsageDetails,
+        perModelTokens: [
+          { ...counts, providerId, model: previousModel, inputTokens: 1_000 },
+          { ...counts, providerId, model: currentModel, inputTokens: 8_000 },
+        ],
+      },
+    };
+    expect(buildProviderConsumptionSummary({ ...input, messages: [priorReceipt, attributed] })?.segments)
+      .toMatchObject([
+        { role: 'current', tokensText: '8.0k', pending: false },
+        { role: 'previous', tokensText: '2.0k' },
+      ]);
+  });
+
   it.each([true, false])('keeps unattributed ledger costs separate with historyComplete=%s', (historyComplete) => {
     const costDetails: UsageCostRow[] = [
       { category: 'conversation', model: 'claude-opus-4-6', money: usd(10, 'actual-cost') },
@@ -1097,6 +1141,33 @@ describe('sessionQuotaRouting projections', () => {
     }))).toEqual([['current', 25], ['previous', 25], ['earlier', 50]]);
     expect(shares(buildProviderConsumptionSummary({ ...input, sessionTokens: 101_000 })))
       .toEqual([['current', null], ['previous', null], ['earlier', null]]);
+  });
+
+  it('requires price coverage for each model before choosing cost shares for providers', () => {
+    const costDetails: UsageCostRow[] = [
+      { category: 'conversation', providerId: 'openai', model: 'gpt-5', money: usd(1) },
+      { category: 'conversation', providerId: 'deepseek', model: 'deepseek-v3', money: usd(1) },
+    ];
+    const unpricedRow = { ...costDetails[1], model: 'deepseek-r1' };
+    const unpriced = receiptMessage(unpricedRow, 2);
+    unpriced.turnUsageDetails = {
+      ...unpriced.turnUsageDetails!, inputTokens: 98_000, totalTokens: 98_000,
+    };
+    const input = {
+      messages: [...costDetails.map(receiptMessage), unpriced],
+      costDetails, currentProviderId: 'deepseek', sessionUsage: taskOverview(usd(2)), t: mockT,
+    };
+    expect(buildProviderConsumptionSummary(input)?.segments).toMatchObject([
+      { role: 'current', sharePercent: 99 },
+      { role: 'previous', sharePercent: 1 },
+    ]);
+    expect(buildProviderConsumptionSummary({
+      ...input, costDetails: [...costDetails, { ...unpricedRow, money: usd(2) }],
+      sessionUsage: taskOverview(usd(4)),
+    })?.segments).toMatchObject([
+      { role: 'current', sharePercent: 75 },
+      { role: 'previous', sharePercent: 25 },
+    ]);
   });
 
   it('returns null when only a single provider and single model were used without switches', () => {
