@@ -93,6 +93,18 @@ describe('voiceInputOverlayPreload', () => {
       });
       expect(api.voiceInput.getReadinessCached()).toEqual({ ok: true });
 
+      // The permissions getter broadcasts microphone state even if it has not
+      // changed. A later permission update also only updates the snapshot.
+      const microphoneChannel = 'voice-input:microphone-permission-changed';
+      const denied = { ok: false, status: 'denied', error: 'Microphone denied' };
+      for (const listener of mocks.listeners.get(microphoneChannel) ?? []) {
+        listener({}, denied);
+      }
+      expect(api.voiceInput.getSystemPermissionsCached().microphone).toEqual(denied);
+      expect(mocks.invoke.mock.calls.filter(([channel]) =>
+        channel === 'voice-input:get-system-permissions',
+      )).toHaveLength(1);
+
       // Hidden state replay works even when main broadcast arrives before renderer subscribes.
       const hiddenCb = vi.fn();
       const unsub = api.onWindowHiddenChange(hiddenCb);
@@ -112,6 +124,26 @@ describe('voiceInputOverlayPreload', () => {
         id: newId,
         text: 'new phrase',
       });
+
+      const dataChanged = (offlineAsrEnabled: boolean, offlineAsrAlwaysLocal: boolean) => {
+        for (const listener of mocks.listeners.get('voice-input:data-changed') ?? []) {
+          listener({}, {
+            settings: { offlineAsrEnabled, offlineAsrAlwaysLocal },
+            history: [{ id: newId, text: 'new phrase', createdAt: Date.now() }],
+          });
+        }
+      };
+      const readinessCalls = () => mocks.invoke.mock.calls.filter(([channel]) =>
+        channel === 'voice-input:get-readiness',
+      );
+      dataChanged(false, false);
+      await Promise.resolve();
+      expect(readinessCalls()).toHaveLength(1);
+      dataChanged(true, false);
+      dataChanged(true, true);
+      expect(api.voiceInput.getReadinessCached()).toBeNull();
+      await vi.waitFor(() => expect(api.voiceInput.getReadinessCached()).toEqual({ ok: true }));
+      expect(readinessCalls()).toHaveLength(2);
 
       // Only the 3 shared snapshot helpers call sendSync; no extra main-preload sync IPCs run.
       const syncChannels = mocks.sendSync.mock.calls.map(([ch]) => ch);

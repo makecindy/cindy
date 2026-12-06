@@ -21,6 +21,7 @@ import {
   readVoiceOverlayAuthPersistedHintFromArgv,
   readVoiceOverlayOsReleaseFromArgv,
   readVoiceOverlayPreferredLocaleFromArgv,
+  type VoiceInputDataSnapshot,
   type VoiceInputHistoryEntry,
 } from '../shared/voiceInputData';
 import { VOICE_INPUT_POWER_STATE_CHANNEL } from '../shared/voiceInputPowerIpc';
@@ -107,31 +108,63 @@ let systemPermissionsSnapshot: SystemPermissionsSnapshot = {
   inputMonitoring: defaultPendingPermission,
   accessibility: defaultPendingPermission,
 };
-const refreshSystemPermissions = (): void => {
-  void (ipcRenderer.invoke('voice-input:get-system-permissions') as Promise<SystemPermissionsSnapshot>)
-    .then((perms) => {
-      if (perms && typeof perms === 'object') {
-        systemPermissionsSnapshot = perms;
-      }
-    })
-    .catch(() => undefined);
-};
-refreshSystemPermissions();
-onPayload('voice-input:microphone-permission-changed', refreshSystemPermissions);
+async function getSystemPermissions(): Promise<SystemPermissionsSnapshot> {
+  const permissions = await ipcRenderer.invoke('voice-input:get-system-permissions') as SystemPermissionsSnapshot;
+  systemPermissionsSnapshot = permissions;
+  return permissions;
+}
+
+// This query broadcasts a microphone update. The microphone snapshot above
+// consumes the payload directly, without starting another system-wide query.
+void getSystemPermissions().catch(() => undefined);
 
 let cachedReadiness: VoiceInputReadinessWire | null = null;
-const refreshReadiness = (): void => {
-  void (ipcRenderer.invoke('voice-input:get-readiness') as Promise<VoiceInputReadinessWire>)
-    .then((readiness) => {
-      if (readiness && typeof readiness === 'object') {
-        cachedReadiness = readiness;
-      }
-    })
-    .catch(() => undefined);
-};
-refreshReadiness();
-onPayload('voice-input:data-changed', refreshReadiness);
-onPayload('auth:state-change', refreshReadiness);
+let readinessRevision = 0;
+async function getReadiness(): Promise<VoiceInputReadinessWire> {
+  const revision = readinessRevision;
+  const readiness = await ipcRenderer.invoke('voice-input:get-readiness') as VoiceInputReadinessWire;
+  if (revision === readinessRevision) cachedReadiness = readiness;
+  return readiness;
+}
+
+let readinessRefreshQueued = false;
+function queueReadinessRefresh(): void {
+  readinessRevision += 1;
+  cachedReadiness = null;
+  if (readinessRefreshQueued) return;
+  readinessRefreshQueued = true;
+  queueMicrotask(() => {
+    readinessRefreshQueued = false;
+    void getReadiness().catch(() => undefined);
+  });
+}
+
+function offlineAsrMode({ settings }: VoiceInputDataSnapshot): 'off' | 'fallback' | 'always' {
+  if (!settings.offlineAsrEnabled) return 'off';
+  return settings.offlineAsrAlwaysLocal ? 'always' : 'fallback';
+}
+
+function readOfflineAsrMode(): ReturnType<typeof offlineAsrMode> | undefined {
+  try {
+    return offlineAsrMode(voiceInputDataSnapshot.read());
+  } catch {
+    return undefined;
+  }
+}
+
+let lastOfflineAsrMode = readOfflineAsrMode();
+queueReadinessRefresh();
+onPayload<VoiceInputDataSnapshot>('voice-input:data-changed', (snapshot) => {
+  // Readiness only uses the offline ASR mode from the voice data snapshot.
+  const nextMode = offlineAsrMode(snapshot);
+  if (nextMode === lastOfflineAsrMode) return;
+  lastOfflineAsrMode = nextMode;
+  queueReadinessRefresh();
+});
+onPayload('auth:state-change', () => {
+  lastOfflineAsrMode = readOfflineAsrMode();
+  queueReadinessRefresh();
+});
 
 const initialAuthPersistedHint = readVoiceOverlayAuthPersistedHintFromArgv(process.argv);
 
@@ -232,15 +265,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('voice-input:request-microphone-permission'),
     setRendererMicrophonePermissionVerified: (verified: boolean): Promise<{ ok: true }> =>
       ipcRenderer.invoke('voice-input:set-renderer-microphone-permission-verified', verified),
-    getSystemPermissions: async (): Promise<SystemPermissionsSnapshot> => {
-      const perms = (await ipcRenderer.invoke(
-        'voice-input:get-system-permissions',
-      )) as SystemPermissionsSnapshot;
-      if (perms && typeof perms === 'object') {
-        systemPermissionsSnapshot = perms;
-      }
-      return perms;
-    },
+    getSystemPermissions,
     openMicrophoneSettings: (): Promise<{ ok: true } | { ok: false; error: string }> =>
       ipcRenderer.invoke('voice-input:open-microphone-settings'),
     muteSystemAudio: (payload?: {
@@ -255,15 +280,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       payload === undefined
         ? ipcRenderer.invoke('voice-input:restore-system-audio')
         : ipcRenderer.invoke('voice-input:restore-system-audio', payload),
-    getReadiness: async (): Promise<VoiceInputReadinessWire> => {
-      const readiness = (await ipcRenderer.invoke(
-        'voice-input:get-readiness',
-      )) as VoiceInputReadinessWire;
-      if (readiness && typeof readiness === 'object') {
-        cachedReadiness = readiness;
-      }
-      return readiness;
-    },
+    getReadiness,
     getReadinessCached: (): VoiceInputReadinessWire | null => cachedReadiness,
     openSettings: (tab: 'voice-input' | 'providers'): Promise<{ ok: true }> =>
       ipcRenderer.invoke('voice-input:open-settings', tab),
