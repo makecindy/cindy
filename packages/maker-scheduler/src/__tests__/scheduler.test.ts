@@ -11417,6 +11417,69 @@ describe('resident lifecycle (持续运行)', () => {
     expect(order).toContain('release');
   });
 
+  it('r29 守卫：顺延期间越到期点，顺延分支就地放掉执行体', async () => {
+    // 缺口（codex r29 P2）：自动派发等 ensure 等过了 expireAt、runner 返回 deferred 时，
+    // 顺延分支把行标 expired 并摘出 activeSchedules 就 return——行不再在册，后续到期扫描
+    // 扫不到，在保执行体一直挂到停机。
+    const clock = new FakeClock();
+    const order: string[] = [];
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        order.push('ensure');
+      },
+      releaseResidentExecutor: async () => {
+        order.push('release');
+      },
+      runnerImpl: async () => {
+        // 等到 ensure 跑完、越过到期点才返回顺延：复现「等 ensure 等过期」。
+        clock.advance(20_000);
+        return { sessionId: '', deferred: true, deferRetryMs: 60_000 };
+      },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create({ ...residentInput, expireAt: clock.now() + 75_000 });
+    order.length = 0;
+    // 第一拍走到首次触发点(60s)：此时还没到期，过期扫描不会先把它扫掉；到期是在
+    // runner 内部又推进 20s 之后才越过的 —— 这才是「等 ensure 等过期」的真实形态。
+    await tickOnce(h, clock, 60_000);
+    await yieldUntil(() => order.includes('release'));
+    expect((await h.scheduler.get(s.id))?.status).toBe('expired');
+    expect(order).toContain('release');
+    const fences = (h.scheduler as unknown as { residentTeardownFences: Map<string, number> })
+      .residentTeardownFences;
+    expect(fences.size).toBe(0);
+    await h.scheduler.stop();
+  });
+
+  it('r29 守卫：手动运行顺延期间越到期点，同样就地放掉执行体', async () => {
+    // 同族第二个实例：runNow 的顺延分支有自己的一份早退（不复用 fireOneInner）。
+    const clock = new FakeClock();
+    const order: string[] = [];
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        order.push('ensure');
+      },
+      releaseResidentExecutor: async () => {
+        order.push('release');
+      },
+      runnerImpl: async () => {
+        clock.advance(20_000);
+        return { sessionId: '', deferred: true, deferRetryMs: 60_000 };
+      },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create({ ...residentInput, expireAt: clock.now() + 75_000 });
+    order.length = 0;
+    clock.advance(70_000); // 手动触发时还没到期，到期发生在 runner 运行到中途
+    await h.scheduler.runNow(s.id);
+    await yieldUntil(() => order.includes('release'));
+    expect((await h.scheduler.get(s.id))?.status).toBe('expired');
+    expect(order).toContain('release');
+    await h.scheduler.stop();
+  });
+
   it('持续运行 runNow 返回值携带 silenced：安静成功为真，普通成功为假', async () => {
     const clock = new FakeClock();
     let quiet = false;
@@ -12155,16 +12218,13 @@ describe('resident lifecycle (持续运行)', () => {
 
   it('r27 守卫：两笔手动运行重叠时，先结算那笔不得放掉仍被兄弟使用的执行体', async () => {
     const clock = new FakeClock();
-    let ensureCalls = 0;
     let releaseCalls = 0;
     const runGates: Array<() => void> = [];
     // 只有强投那两笔挂闸门：create 之后的自动 tick 必须能结算完。
     let hangRuns = false;
     const h = makeHarness({
       clock,
-      ensureResidentExecutor: async () => {
-        ensureCalls += 1;
-      },
+      ensureResidentExecutor: async () => {},
       releaseResidentExecutor: async () => {
         releaseCalls += 1;
       },
@@ -12178,7 +12238,6 @@ describe('resident lifecycle (持续运行)', () => {
     await tickOnce(h, clock);
     // 暂停：自动持有被放掉，后续两次强投各自重新 ensure。
     await h.scheduler.pause(s.id);
-    ensureCalls = 0;
     releaseCalls = 0;
     hangRuns = true;
     const first = h.scheduler.runNow(s.id);
@@ -12202,15 +12261,12 @@ describe('resident lifecycle (持续运行)', () => {
 
   it('r27 守卫二：结算窗口内有别的 run 在飞拉起执行体时也不放', async () => {
     const clock = new FakeClock();
-    let ensureCalls = 0;
     let releaseCalls = 0;
     const runGates: Array<() => void> = [];
     let hangRuns = false;
     const h = makeHarness({
       clock,
-      ensureResidentExecutor: async () => {
-        ensureCalls += 1;
-      },
+      ensureResidentExecutor: async () => {},
       releaseResidentExecutor: async () => {
         releaseCalls += 1;
       },
@@ -12223,7 +12279,6 @@ describe('resident lifecycle (持续运行)', () => {
     const s = await h.scheduler.create(residentInput);
     await tickOnce(h, clock);
     await h.scheduler.pause(s.id);
-    ensureCalls = 0;
     releaseCalls = 0;
     hangRuns = true;
     const first = h.scheduler.runNow(s.id);

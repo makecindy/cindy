@@ -2838,7 +2838,13 @@ export class Scheduler extends EventEmitter {
       }));
       if (updated && updated.status === 'active') {
         this.activeSchedules.set(updated.id, updated);
-      } else this.activeSchedules.delete(schedule.id);
+      } else {
+        this.activeSchedules.delete(schedule.id);
+        // 顺延落库顺带把行标成 expired(到期/用尽):这条早退绕过了终态收口,必须
+        // 就地放掉执行体,否则行已不在 activeSchedules、后续到期扫描也扫不到,
+        // 在保执行体要一直挂到停机(统一收口见 retireResident;r29 codex P2)。
+        this.retireResident(updated);
+      }
       // 'deferred' 配对先前的 'fired',让 UI 清掉 ephemeral running 态(不留可见 run);
       // 'changed' 让列表 revalidate 新的 nextFireAt。
       this.emitEvent({
@@ -3545,7 +3551,12 @@ export class Scheduler extends EventEmitter {
       }));
       if (updated && updated.status === 'active') {
         this.activeSchedules.set(updated.id, updated);
-      } else this.activeSchedules.delete(schedule.id);
+      } else {
+        this.activeSchedules.delete(schedule.id);
+        // 同 fireOneInner 的顺延早退:顺延落库顺带过期时在这里收口放掉执行体,
+        // 否则没有后续扫描会再认领这条行(r29 codex P2)。
+        this.retireResident(updated);
+      }
       // 'deferred' 配对先前的 'fired'(清 UI running 态、不留可见 run);'changed' revalidate。
       this.emitEvent({
         type: 'deferred',
