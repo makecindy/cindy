@@ -23153,7 +23153,21 @@
         "deviceOutdated": "{{device}} の Cindy が古くなっています。Worker を実行するにはアップデートしてください。",
         "dirRejected": "{{device}} 上にこのフォルダーが見つからないか、使用できません。Worker は作成されていません。",
         "dirUnavailable": "{{device}} のフォルダーは一時的に使用できません。接続やネットワークドライブを確認して再試行してください。Worker は作成されていません。"
-      }
+      },
+      "memberLabel": "メンバー",
+      "temporaryWorker": "一時 Worker",
+      "companionHint": "この仲間のモデル、メモリ、スキル、能力を引き継ぎます。",
+      "enableBotCollabTitle": "{{name}} で共同作業を開始",
+      "enableBotCollabDescription": "{{name}} がリードする独立した共同作業タスクを作成し、仲間または一時 Worker を選んで参加させます。",
+      "companionLeadDefaultTitle": "{{name}} · 共同作業",
+      "companionGoalLabel": "今回の共同作業の内容",
+      "carrySourceContext": "{{name}} との直近の会話を引き継ぐ（{{count}} 件）",
+      "companionGoalPlaceholderWithContext": "目標や担当内容を記入（空欄の場合は {{name}} との直近の会話を引き継ぎます）",
+      "companionGoalPlaceholderNoContext": "一緒に取り組みたい内容や依頼したいことを記入…",
+      "companionDefaultContinueTask": "上記の {{name}} との直近の会話コンテキストを踏まえ、提案や次のステップをまとめて {{name}} に報告してください。",
+      "companionNeedsUpdate": "要更新",
+      "companionNeedsUpdateTip": "「{{device}}」の Cindy を更新すると、そのパソコンの仲間をコラボレーションに招待できます。",
+      "remoteCompanionHint": "「{{device}}」上でこの仲間として動作し、記憶・Skill・モデル設定をそのまま使います。"
     },
     "rolePill": {
       "unread": "未読の更新",
@@ -23204,7 +23218,11 @@
       "viewWorkerInMainWindow": "メインウィンドウで表示",
       "remoteWorkerLoading": "{{device}} 上のタスクを読み込み中…",
       "remoteWorkerUnreachable": "{{device}} に現在接続できません。再接続すると、この Worker のタスクが再び表示されます。",
-      "closeAria": "閉じる"
+      "closeAria": "閉じる",
+      "leadCompanionLabel": "リーダー · {{name}}",
+      "expandSplitWorkers": "2 つの Worker ペインを並べて表示",
+      "collapseSplitWorkers": "単一の Worker ペインに戻す",
+      "carriedSourceContextBadge": "直近の会話を引き継ぎ済み"
     },
     "workerProject": {
       "missingDirectory": "このディレクトリは存在しません。別のディレクトリを選択してください。",
