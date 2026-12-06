@@ -394,6 +394,11 @@ export async function runModelGroupBeforeSend(
       const fallbackEffort = recoveringScheduledBaseline
         ? (savedScheduledBaseline.effort ?? row.effort ?? null)
         : (row.effort ?? null);
+      const nextEffort = switchDecision.target.effort ?? fallbackEffort;
+      const crossEffort = recoveringScheduledBaseline ? nextEffort ?? undefined : switchDecision.target.effort;
+      const crossFastMode = recoveringScheduledBaseline || switchDecision.target.agentKind === 'acp'
+        ? nextFastMode
+        : selectedFastMode;
       if (!useCrossPath) {
         if (!switchDecision.target.agentDeviceId && ports.pinLocalSource) {
           await ports.pinLocalSource(sessionId, {
@@ -406,7 +411,7 @@ export async function runModelGroupBeforeSend(
           sessionId,
           model: switchDecision.target.model,
           providerId: switchDecision.target.providerId,
-          effort: switchDecision.target.effort ?? fallbackEffort,
+          effort: nextEffort,
           fastMode: nextFastMode,
           effortExplicit: Boolean(switchDecision.target.effort),
           fastExplicit: selectedFastMode !== undefined,
@@ -421,8 +426,8 @@ export async function runModelGroupBeforeSend(
             agentDeviceId: switchDecision.target.agentDeviceId,
             model: switchDecision.target.model,
             providerId: switchDecision.target.providerId,
-            effort: switchDecision.target.effort,
-            fastMode: switchDecision.target.agentKind === 'acp' ? false : selectedFastMode,
+            effort: crossEffort,
+            fastMode: crossFastMode,
             skipBootstrap: !options.bootstrapAfterSwitch,
             routeChangeAttribution,
             ...localRoute,
@@ -443,8 +448,8 @@ export async function runModelGroupBeforeSend(
           agentDeviceId: switchDecision.target.agentDeviceId,
           model: switchDecision.target.model,
           providerId: switchDecision.target.providerId,
-          effort: switchDecision.target.effort,
-          fastMode: switchDecision.target.agentKind === 'acp' ? false : selectedFastMode,
+          effort: crossEffort,
+          fastMode: crossFastMode,
           skipBootstrap: !options.bootstrapAfterSwitch,
           routeChangeAttribution,
           ...localRoute,

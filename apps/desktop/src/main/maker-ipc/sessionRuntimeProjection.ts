@@ -13,7 +13,7 @@
  * The broadcast itself (localDb/ipc/sessions.ts, which loads Electron) comes in as a port.
  */
 import { and, eq } from 'drizzle-orm';
-import { dbToMakerAgentKind, dbToMakerEngineKind, isPluginEngineKind, makerToDbAgentKind } from '../../shared/agentKindConversion.js';
+import { dbToMakerAgentKind, isPluginEngineKind, makerToDbAgentKind } from '../../shared/agentKindConversion.js';
 import type { ModelGroupAgentKind, ModelGroupSessionBindingView } from '../../shared/modelGroups.js';
 import {
   parseScheduledModelBaseline,
@@ -351,7 +351,7 @@ export interface RetireScheduledBaselineTarget {
  */
 export function createRetireScheduledBaseline(ports: {
   broadcastSessionRuntimeProjection: ReturnType<typeof createSessionRuntimeProjection>['broadcastSessionRuntimeProjection'];
-  resolvePermissionMode?: (
+  resolvePermissionMode: (
     target: RetireScheduledBaselineTarget,
     savedMode: ScheduledBaselinePermissionMode,
   ) => Promise<ScheduledBaselinePermissionMode | undefined> | ScheduledBaselinePermissionMode | undefined;
@@ -373,12 +373,7 @@ export function createRetireScheduledBaseline(ports: {
     }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
     if (!current || current.baseline !== expectedBaseline) return false;
     const savedMode = parseScheduledModelBaseline(expectedBaseline)?.permissionMode;
-    let nextPermissionMode: ScheduledBaselinePermissionMode | undefined;
-    if (savedMode !== undefined && savedMode !== current.permissionMode) {
-      nextPermissionMode = ports.resolvePermissionMode
-        ? await ports.resolvePermissionMode(target, savedMode)
-        : (dbToMakerEngineKind(target.agentKind) === 'acp' ? undefined : savedMode);
-    }
+    const nextPermissionMode = savedMode === undefined ? undefined : await ports.resolvePermissionMode(target, savedMode);
     if (!sessionRuntimeControlOwnerEpochMatches(owner)) return false;
     const updated = await db.update(sessions).set({
       scheduledModelBaseline: null,
@@ -391,7 +386,7 @@ export function createRetireScheduledBaseline(ports: {
       eq(sessions.scheduledModelBaseline, expectedBaseline),
     )).returning({ id: sessions.id });
     if (!updated.length) return false;
-    if (nextPermissionMode && nextPermissionMode !== current.permissionMode) {
+    if (nextPermissionMode) {
       const live = ports.getLiveSession?.(sessionId);
       if (live && live.stablePermissionModeState?.mode !== nextPermissionMode) {
         await live.setPermissionMode(nextPermissionMode).catch(() => {});

@@ -1597,6 +1597,12 @@ describe('evaluateModelGroupBeforeSend', () => {
       target: { agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: null },
       expectCross: true,
     },
+    {
+      name: 'same-engine route escalated to a bounded handoff',
+      target: { agentKind: 'codex' as const, providerId: 'acct-b', model: 'gpt', agentDeviceId: null },
+      expectCross: false,
+      requiresWindowConfirmation: true,
+    },
   ])('recovers an un-restored offline scheduledModelBaseline through its bound route ($name)', async (example) => {
     const sid = `sched-baseline-recover-${example.expectCross ? 'cross' : 'same'}`;
     const offlineRemote = {
@@ -1612,7 +1618,7 @@ describe('evaluateModelGroupBeforeSend', () => {
       providerId: 'anthropic',
       model: 'claude-opus-5-5',
       effort: 'high',
-      fastMode: false,
+      fastMode: true,
       permissionMode: 'bypassPermissions',
     });
     bindModelGroupSession(sid, { type: 'route', id: 'r-work' }, modelGroupCandidateKey(offlineRemote), NOW);
@@ -1657,7 +1663,9 @@ describe('evaluateModelGroupBeforeSend', () => {
       permissionMode: 'default',
     };
 
-    const applySameEngineRoute = vi.fn(async () => ({}));
+    const applySameEngineRoute = vi.fn(async () => example.requiresWindowConfirmation
+      ? { contextWindowConfirmationRequired: 100_000 }
+      : {});
     const performCrossSwitch = vi.fn(async () => ({ switched: true }));
     const retireScheduledBaseline = vi.fn(async () => true);
 
@@ -1683,21 +1691,27 @@ describe('evaluateModelGroupBeforeSend', () => {
     }, sid, { scheduled: false });
 
     expect(recovered.switched).toBe(true);
-    if (example.expectCross) {
+    if (example.expectCross || example.requiresWindowConfirmation) {
       expect(performCrossSwitch).toHaveBeenCalledWith(expect.objectContaining({
-        targetAgentKind: 'claude-code',
+        targetAgentKind: example.expectCross ? 'claude-code' : 'codex',
         providerId: example.target.providerId,
         model: example.target.model,
         agentDeviceId: null,
+        effort: 'high',
+        fastMode: true,
       }));
+    } else {
+      expect(performCrossSwitch).not.toHaveBeenCalled();
+    }
+    if (example.expectCross) {
       expect(applySameEngineRoute).not.toHaveBeenCalled();
     } else {
       expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({
         providerId: example.target.providerId,
         model: example.target.model,
         effort: 'high',
+        fastMode: true,
       }));
-      expect(performCrossSwitch).not.toHaveBeenCalled();
     }
     expect(retireScheduledBaseline).toHaveBeenCalledWith(sid, rawBaseline, {
       agentKind: example.target.agentKind,

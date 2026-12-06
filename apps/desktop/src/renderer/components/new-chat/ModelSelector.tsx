@@ -5238,7 +5238,8 @@ export function ModelSelector({
   // 非托管读取失败不借用:失败态与重试入口必须露出来(Codex review #9369);目录已就绪却
   // 没有这个模型时也不借用,避免显示一个「看着正常但其实不对」的名字。
   const catalogPending = remoteModelLoading || localModelLoading || unconfirmedList;
-  const cachedModelName = nameCacheKey && (catalogPending || managedAutoSwitchTrigger) && !triggerRemoteModelLoadFailed && catalogName === undefined
+  const canBorrowModelName = catalogPending || (managedAutoSwitchTrigger && remoteModelLoadFailed);
+  const cachedModelName = nameCacheKey && canBorrowModelName && !triggerRemoteModelLoadFailed && catalogName === undefined
     ? readCachedModelDisplayName(nameCacheKey)
     : undefined;
   // The target entry owns the preview name. The current engine's flattened model list can
@@ -5249,7 +5250,8 @@ export function ModelSelector({
   const modelName = (silentSwitchModel?.silentSwitch === true ? silentSwitchModel.name : undefined)
     ?? catalogName
     ?? localFallbackName
-    ?? (lastModelName.current?.key === labelKey ? lastModelName.current.name : undefined)
+    ?? ((!managedAutoSwitchTrigger || canBorrowModelName) && lastModelName.current?.key === labelKey
+      ? lastModelName.current.name : undefined)
     ?? cachedModelName;
   useEffect(() => {
     // Retain only this selection's label through catalog refresh/failure. Never

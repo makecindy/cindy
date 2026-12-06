@@ -619,5 +619,30 @@ describe('Agent 所在电脑离线时的真实模型面板(协同任务与普通
     await waitFor(() =>
       expect(screen.getByRole('button').textContent).toContain('newChat.modelSelector.remoteLoadFailedShort'));
     fixed.unmount();
+
+    setModelDisplayNameCacheOwner('managed-route-owner');
+    fixtures.cloudOnline = true;
+    remoteProjectsStore.setDeviceSessions('cloud-device', 'Cloud computer', []);
+    evictDeviceCapabilities('cloud-device');
+    evictDeviceProviders('cloud-device');
+    const online = renderManaged(true);
+    const nameKey = { deviceId: 'cloud-device', providerId: 'cloud-provider', agentKind: 'claude-code' as const, modelId: 'cloud-model' };
+    await waitFor(() => expect(readCachedModelDisplayName(nameKey)).toBe('Cloud model'));
+
+    const priorInvoke = fixtures.invoke.getMockImplementation()!;
+    fixtures.invoke.mockImplementation(async (deviceId: string, channel: string) => {
+      if (deviceId === 'cloud-device' && channel === 'maker:get-capabilities') {
+        return capabilities('replacement-model', 'Replacement model');
+      }
+      if (deviceId === 'cloud-device' && channel === 'maker:provider:list') return { providers: [] };
+      return priorInvoke(deviceId, channel);
+    });
+    await act(async () => { await refreshRemoteCatalogSnapshot('cloud-device'); });
+    expect(screen.getByRole('button').textContent).toContain('newChat.modelSelector.trigger.unresolved');
+    online.unmount();
+
+    expect(readCachedModelDisplayName(nameKey)).toBe('Cloud model');
+    renderManaged(true);
+    expect(screen.getByRole('button').textContent).toContain('newChat.modelSelector.trigger.unresolved');
   });
 });
