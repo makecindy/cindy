@@ -4,7 +4,7 @@
 > **适用路径**：`packages/orca-workflow/**`、`packages/lizi-mcps/src/orca/**`、`packages/lizi-mcps/src/xdt-helper/{*worker*,*_queued_message*,start_team,end_team}.ts`、
 > `packages/{device-link,maker-shared}/src/orca*.ts`、`packages/maker-core/src/agents/shared/orca-report-policy.ts`、
 > `apps/desktop/src/main/maker-ipc/{orca*,agent-input-coordinator,queuedAcceptedCallbacks}.ts`、`apps/desktop/src/main/localDb/**/orca*.ts`、
-> `apps/desktop/src/main/maker-host/orca*.ts`、`apps/desktop/src/shared/orca*.ts`、`apps/desktop/src/main/mcp-integrations/codex{HttpBridge,McpThreadContextStore}.ts`、
+> `apps/desktop/src/main/maker-host/orca*.ts`、`apps/desktop/src/main/device-link/orca*.ts`、`apps/desktop/src/shared/orca*.ts`、`apps/desktop/src/main/mcp-integrations/codex{HttpBridge,McpThreadContextStore}.ts`、
 > `apps/host/src/agent/orca*.ts`、`apps/mobile/src/session/orca*.ts`
 
 - **Lead 提示词与宿主回执是同一份契约**：派单走 Orca、汇报标明实际执行通道、多角色先核实全部目标与创建授权、何时算派出与何时可静默收尾，正本是 `renderOrcaLeadSystemPrompt`，由 `orca-bridge-prompt.test.ts` 钉住；提示词引用的回执字段与取值（`wake_kind`、`queued_message_id`、`dispatched` 等）必须是对应工具真实返回的，改一边须同步另一边和测试。只建成员不算派出，原生子代理不能冒充 Orca Worker。
