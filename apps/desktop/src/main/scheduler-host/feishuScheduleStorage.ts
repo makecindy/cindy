@@ -4,6 +4,7 @@ import {
   inspectGroupScheduleGrant,
   pruneOrphanGroupScheduleGrants,
   readGroupRunDeliveries,
+  sameGroupDelivery,
   writeGroupScheduleGrant,
 } from './cindyGroupDeliveryStore.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
@@ -88,9 +89,9 @@ export class FeishuScheduleStorage extends SharedScheduleStorage {
     await sweepOrphanGrants(this);
     const [id, patch] = args;
     if (!Object.hasOwn(patch, 'groupDelivery')) return super.update(...args);
-    // Turning group delivery on or off revokes earlier consent. The fingerprint
-    // ignores revision and time, so a kept grant would approve the same route
-    // restored later without consent.
+    // Any change of delivery target (on, off, or another route) revokes earlier
+    // consent. The fingerprint ignores revision and time, so a kept grant would
+    // approve the same route restored later without consent (A→off→A or A→B→A).
     const owner = getCurrentDbClientSnapshot();
     const check = () => {
       if (!owner || owner !== getCurrentDbClientSnapshot()) throw new Error('GROUP_ACCOUNT_CHANGED');
@@ -98,16 +99,16 @@ export class FeishuScheduleStorage extends SharedScheduleStorage {
     };
     const revoke = () => writeGroupScheduleGrant(id, null, check, undefined, { assertWritable: check });
     const lookup = inspectGroupScheduleGrant(id);
-    const toggled = Boolean(lookup.grant || (!lookup.readable && patch.groupDelivery))
-      && Boolean((await this.get(id))?.groupDelivery) !== Boolean(patch.groupDelivery);
-    // Turning it on fails closed, including on an unreadable ledger.
-    if (toggled && patch.groupDelivery) {
+    const changed = Boolean(lookup.grant || (!lookup.readable && patch.groupDelivery))
+      && !sameGroupDelivery((await this.get(id))?.groupDelivery, patch.groupDelivery ?? undefined);
+    // Setting a target fails closed, including on an unreadable ledger.
+    if (changed && patch.groupDelivery) {
       check();
       await revoke();
     }
     const saved = await super.update(...args);
     // Turning it off is never blocked by the ledger; a grant left here is revoked on re-enable.
-    if (toggled && !patch.groupDelivery && saved && !saved.groupDelivery) {
+    if (changed && !patch.groupDelivery && saved && !saved.groupDelivery) {
       try {
         check();
         await revoke();

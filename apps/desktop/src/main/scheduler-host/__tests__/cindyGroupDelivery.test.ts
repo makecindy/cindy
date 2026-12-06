@@ -422,7 +422,7 @@ describe('scheduled Cindy group delivery', () => {
   });
 
   // Every update path (desktop IPC, Host, MCP/remote) writes through this storage.
-  it.each([false, true])('needs fresh consent after delivery is turned off and on (cleared before upgrade: %s)', async legacy => {
+  it.each(['cleared', 'cleared before upgrade', 'switched to another group'] as const)('needs fresh consent when the same route is restored (%s)', async change => {
     const schedule = baseSchedule({ groupDelivery: { groupId: GROUP_ID, sender: 'assistant' } });
     const service = mockService();
     await authorizeSavedCindyGroupSchedule(schedule, 'desktop', () => service);
@@ -435,10 +435,12 @@ describe('scheduled Cindy group delivery', () => {
     try {
       const storage = new FeishuScheduleStorage(() => ({}) as never, () => {});
       // The engine stores `groupDelivery: null` as an own undefined key.
-      if (legacy) {
+      if (change === 'cleared before upgrade') {
         stored = { ...stored, groupDelivery: undefined };
       } else {
-        await storage.update(schedule.id, { groupDelivery: undefined });
+        await storage.update(schedule.id, {
+          groupDelivery: change === 'cleared' ? undefined : { groupId: 'c0ffee00-452e-4aaf-b7a0-4de23ced987b', sender: 'assistant' },
+        });
         expect(readGroupScheduleGrant(schedule.id)).toBeUndefined();
       }
       await storage.update(schedule.id, { groupDelivery: schedule.groupDelivery });
