@@ -58,8 +58,7 @@ import {
   type McpProvider,
 } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
-import { MANAGED_OLLAMA_PROVIDER_ID } from '../../shared/localModelRuntime';
-import { resolveRouteContextWindowBounds } from '../../shared/sessionContextWindow';
+import { resolveRouteContextWindowBounds, clampManagedOllamaContextWindow } from '../../shared/sessionContextWindow';
 import {
   getActiveCatalog,
   getActiveCatalogRevision,
@@ -1470,9 +1469,7 @@ export function getMaker(): Maker {
         const configured = readModelContextLimit('claude-code', source, modelId)
           ?? resolveModelDefaultContextWindow(catalog, 'claude-code', source, modelId);
         const bounds = resolveRouteContextWindowBounds(catalog, 'claude-code', source, modelId);
-        return source === MANAGED_OLLAMA_PROVIDER_ID && bounds?.maxWindow && configured
-          ? Math.min(configured, bounds.maxWindow)
-          : configured;
+        return clampManagedOllamaContextWindow(source, configured, bounds?.maxWindow);
       },
       resolveModelCompactionPct: (providerId, modelId) => {
         const source = resolveDesktopModelContextProviderId(getDesktopSelectableCatalog(), 'claude-code', providerId, modelId);
@@ -1856,9 +1853,7 @@ export function getMaker(): Maker {
         const bounds = source
           ? resolveRouteContextWindowBounds(catalog, 'codex', source, modelId)
           : null;
-        return source === MANAGED_OLLAMA_PROVIDER_ID && bounds?.maxWindow && window
-          ? Math.min(window, bounds.maxWindow)
-          : window;
+        return clampManagedOllamaContextWindow(source ?? '', window, bounds?.maxWindow);
       },
       isCodexAccountProvider,
       isolateCodexAccountSessions: true,
