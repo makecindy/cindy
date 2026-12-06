@@ -278,11 +278,20 @@ export function BotRoutines({
   // Saving an editor draft is optimistic. If the host rejects it (for example,
   // an already-consumed one-shot routine cannot be re-enabled), keep the other
   // edits available for retry but restore the persisted enabled state.
-  const restoreSavedEnabledState = () => {
+  const restoreSavedEnabledState = async () => {
     if (!selected || selected === 'new') return;
-    const persisted = routines.find((routine) => routine.id === selected);
-    if (!persisted) return;
-    setDraft((current) => current ? { ...current, enabled: persisted.enabled } : current);
+    try {
+      // Device Link may time out after the host committed the save. Re-read the
+      // canonical row before restoring the toggle so a retry cannot undo it.
+      const latest = await routinesApi.list(botId);
+      setRoutines(latest);
+      const persisted = latest.find((routine) => routine.id === selected);
+      if (!persisted) return;
+      setDraft((current) => current ? { ...current, enabled: persisted.enabled } : current);
+    } catch {
+      // If reconciliation also fails, keep the requested draft value. Restoring
+      // a stale snapshot could turn a successfully committed pause back on.
+    }
   };
   const saveDraft = async (): Promise<Routine> => {
     try {
@@ -296,7 +305,7 @@ export function BotRoutines({
       return saved;
     } catch (error) {
       // Only a rejected save means the persisted enabled state is still authoritative.
-      restoreSavedEnabledState();
+      await restoreSavedEnabledState();
       throw error;
     }
   };
