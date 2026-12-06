@@ -46,6 +46,13 @@
     }
   },
   "providerAccountUsage": {
+    "qianfan": {
+      "title": "Baidu Qianfan Token Plan",
+      "note": "Mostra a quota da conta Baidu com sessão iniciada, sem verificar se corresponde à chave do modelo. A ligação termina ao fechar a Cindy.",
+      "connect": "Ligar quota do Qianfan",
+      "disconnect": "Desligar quota do Qianfan",
+      "tokensLine": "Restam {{remaining}} de {{total}} tokens"
+    },
     "bailianCodingConfirm": "Confirmar associação da conta",
     "bailianCodingNote": "Confirme que esta ligação usa o Coding Plan da conta Bailian em que iniciou sessão. A quota vem da conta associada nesta sessão.",
     "stepFunPlan": {

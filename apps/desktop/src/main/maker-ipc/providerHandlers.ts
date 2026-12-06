@@ -394,6 +394,7 @@ export interface ProviderHandlerDeps {
   /** 账户余额查询（生产 = readProviderAccountUsage；单测注入 stub 不联网）。 */
   bailianQuotaConnection?(providerId: string, action: 'connect' | 'confirm' | 'disconnect', confirmationId?: string): Promise<ProviderAccountUsageResult>;
   accountUsage(input: ProviderAccountUsageRequest, allowLocalBailian?: boolean): Promise<ProviderAccountUsageResult>;
+  qianfanQuotaConnection?(providerId: string, action: 'connect' | 'disconnect'): Promise<ProviderAccountUsageResult>;
   /** 获取模型列表（生产 = fetchProviderModels；单测注入 stub 不联网）。 */
   fetchModels(spec: ProviderModelsFetchSpec): Promise<ProviderModelsFetchResult>;
   /** Main's native file picker; no renderer-supplied paths or file contents. */
@@ -3157,6 +3158,16 @@ export function registerProviderHandlers(
       throwIpcError('INVALID_PARAMS', 'invalid Bailian quota confirmation');
     }
     return deps.bailianQuotaConnection!(data.providerId, data.action, data.action === 'confirm' ? data.confirmationId as string : undefined);
+  });
+
+  if (deps.qianfanQuotaConnection) registry.handle(MAKER_INVOKE.PROVIDER_QIANFAN_QUOTA_CONNECTION, async (event, input: unknown) => {
+    if (deps.isTrustedSender?.(event) !== true) throwIpcError('PERMISSION_DENIED', 'local renderer required');
+    assertTrustedProviderMutationSender(event);
+    const data = input as { providerId?: unknown; action?: unknown } | null;
+    if (typeof data?.providerId !== 'string' || !data.providerId || data.providerId.length > 256 || (data.action !== 'connect' && data.action !== 'disconnect')) {
+      throwIpcError('INVALID_PARAMS', 'invalid Qianfan quota connection input');
+    }
+    return deps.qianfanQuotaConnection!(data.providerId, data.action);
   });
 
   // 账户余额查询：查询型结构化返回（同 test-connection 例外条款）；仅网络/上游失败在结果 error 里，不抛。
