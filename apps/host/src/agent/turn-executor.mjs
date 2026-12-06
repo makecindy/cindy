@@ -936,8 +936,13 @@ export function createTurnExecutor(deps) {
   // start's provider (a route the start admission rerouted or pinned included), and a failed write
   // refuses the start. A start on an accepted runtime override keeps the saved provider baseline, as the
   // desktop's `providerId: runtimeOverride ? undefined : o.providerId`.
-  async function persistStartedSessionProvider(session, opts, assertAccess, runtimeOverride = null) {
+  // An async caller guard (restoreSession's) settles first; its refusal closes the start the same way
+  // and keeps its own error.
+  async function persistStartedSessionProvider(session, opts, assertAccess, runtimeOverride = null, settleAccess) {
+    let accessSettled = false;
     try {
+      await settleAccess?.();
+      accessSettled = true;
       const db = getDbClient().drizzle;
       await persistAndHydrateSessionProvider({
         sessionId: session.id,
@@ -969,6 +974,7 @@ export function createTurnExecutor(deps) {
           sessionId: session.id, error: String(closeError),
         });
       });
+      if (!accessSettled) throw err;
       throwIpcError('PRECONDITION_FAILED', 'Could not save the selected model provider. Retry the task.');
     }
   }
@@ -1675,9 +1681,9 @@ export function createTurnExecutor(deps) {
         await settling;
         session = await maker.createSession({ ...start });
         // The provider write runs its guard synchronously. A sync guard (the Goal's) stays at the write;
-        // an async one (a plugin page grant, a remote compact) settles here, and the write keeps the owner check.
-        if (settling) await assertCurrent();
-        await persistStartedSessionProvider(session, start, settling ? deps.assertCurrent : assertCurrent, runtimeOverride);
+        // an async one (a plugin page grant, a remote compact) settles before it, and the write keeps the owner check.
+        await persistStartedSessionProvider(session, start, settling ? deps.assertCurrent : assertCurrent, runtimeOverride,
+          settling ? assertCurrent : undefined);
         rememberLiveSessionSettings(session, start);
         Object.assign(session, {
           sessionReadHint: resolveAgentSessionReadHint({

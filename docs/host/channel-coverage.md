@@ -734,7 +734,7 @@
 | `maker:agent-resource-settings:reset` | invoke | A（设置与偏好） | — | 0 | `maker-ipc/register.ts` |
 | `maker:agent-resource-settings:set` | invoke | A（设置与偏好） | — | 0 | `maker-ipc/register.ts` |
 | `maker:agent-task:stop` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/stopAgentTaskHandler.ts` |
-| `maker:agent:binary-version` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 3 | `maker-ipc/binary-version.ts` |
+| `maker:agent:binary-version` | invoke | contract | — | 3 | `maker-ipc/binary-version.ts` |
 | `maker:agent:pi-kernel-install` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/pi-kernel.ts` |
 | `maker:agent:pi-kernel-state` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 2 | `maker-ipc/pi-kernel.ts` |
 | `maker:agent:status` | invoke | contract | — | 13 | `maker-ipc/statusHandlers.ts` |

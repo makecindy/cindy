@@ -3110,6 +3110,9 @@
       "title": "Acerca de",
       "description": "Versões em execução da aplicação e dos Agents integrados.",
       "appVersionLabel": "Versão da aplicação",
+      "desktopClientVersionLabel": "Versão do cliente de computador",
+      "hostVersionLabel": "Versão do {{name}} no serviço em segundo plano",
+      "hostHarnessUpdateUnavailable": "O serviço em segundo plano do Cindy gere as atualizações dos motores. Esta versão não permite atualizar pelo cliente de computador.",
       "claudeCodeVersionLabel": "Versão do Claude Code",
       "codexVersionLabel": "Versão do Codex",
       "piVersionLabel": "Versão do Pi",
@@ -11876,6 +11879,7 @@
       "updating": "A atualizar Cindy…",
       "updateDone": "Atualização concluída, a reiniciar em breve…",
       "checkingEnv": "A verificar o ambiente de execução…",
+      "hostManagedEngines": "O serviço em segundo plano do Cindy gere os motores.",
       "waking": "A despertar Cindy…",
       "envFailed": "Falha na configuração do ambiente — clicar para tentar novamente"
     },

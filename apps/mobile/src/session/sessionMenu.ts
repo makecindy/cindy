@@ -20,7 +20,7 @@ import { formatRemoteMoney, resolveSessionTotalMoney } from '@/session/remoteMon
  * 菜单 sheet 的打开位置:一级操作菜单 / 二级会话信息 / 直接进入重命名编辑态
  * (双击任务标题的入口;确定或取消后直接收起菜单)。
  */
-export type SessionMenuView = 'menu' | 'info' | 'rename';
+export type SessionMenuView = 'menu' | 'info' | 'rename' | 'questions';
 
 /** 菜单里是否提供重命名:Host 托管、协同 Worker、共享任务访客都不提供。 */
 export function sessionMenuAllowsRename(
