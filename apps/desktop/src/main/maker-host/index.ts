@@ -111,7 +111,7 @@ import { isCindyMakeWorktreePath } from '../cindy-make/taskWorkspace.js';
 import { runSourceGit } from '../cindy-make/sourceGit.js';
 import { createMakeToolchainEnvironment } from '../cindy-make/toolchainEnvironment.js';
 import { getMessagesForHistory } from '../localDb/chatHistoryReader.js';
-import { getCollabLeadSourceSession } from '../maker-ipc/companionCollabContext.js';
+import { readCollabLeadSourceExcerpt } from '../maker-ipc/companionCollabContext.js';
 import { getWorkerLink, updateWorkerStatus, getRemoteOrcaSession, listWorkersByLead, getActiveTeamByLead } from '../localDb/orcaTeamStore.js';
 import { createOrcaRemoteWorkerBridge } from '../maker-ipc/orcaRemoteWorkerBridge.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -1404,23 +1404,22 @@ export function getMaker(): Maker {
           order,
         });
         if (page.items.length === 0 && !cursor && fromMs === null) {
-          const sourceSessionId = getCollabLeadSourceSession(leadSessionId);
-          if (sourceSessionId) {
-            page = await getMessagesForHistory({
-              sessionIds: [sourceSessionId],
+          const excerpt = await readCollabLeadSourceExcerpt(leadSessionId, limit, order, async (query) => (
+            await getMessagesForHistory({
+              sessionIds: [query.sessionId],
               workdir: null,
               fromMs: null,
-              toMs: null,
+              toMs: query.toMs,
               agentKind: null,
               roles: ['user', 'assistant'],
               includeRewound: false,
-              limit: Math.min(limit ?? 8, 12),
+              limit: query.limit,
               cursor: null,
-              order: order ?? 'desc',
-            });
-            // The source is a bounded context excerpt, not a continuation of Lead history.
-            page = { ...page, nextCursor: null, hasMore: false };
-          }
+              order: 'desc',
+            })
+          ).items);
+          // The source is a bounded context excerpt, not a continuation of Lead history.
+          if (excerpt) page = { items: excerpt, nextCursor: null, hasMore: false };
         }
         return {
           items: page.items.map((item) => ({
