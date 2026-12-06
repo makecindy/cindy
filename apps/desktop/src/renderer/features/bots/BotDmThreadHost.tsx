@@ -237,7 +237,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
             <div className="min-h-0 flex-1 overflow-y-auto p-2">
               {indexRows.map(thread => (
                 <button key={thread.sessionId} type="button"
-                  className="block w-full rounded-md px-3 py-2 text-left hover:bg-[var(--surface-hover)]"
+                  className="block w-full rounded-lg px-3 py-2 text-left hover:bg-[var(--surface-hover)]"
                   onClick={() => {
                     setIndexOpen(false);
                     if (useNativeSidebar) {

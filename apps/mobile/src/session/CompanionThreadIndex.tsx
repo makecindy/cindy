@@ -4,7 +4,7 @@ import { useIsFocused, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { Text } from '@/components/AppText';
-import { spacing, typeScale, useThemedStyles, type ThemeColors } from '@/theme';
+import { lineHeight, spacing, typeScale, useThemedStyles, type ThemeColors } from '@/theme';
 import { CompanionSheet } from './CompanionSheet';
 import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';
 import { companionThreadRoute } from './companionThreadRoute';
@@ -67,6 +67,6 @@ export function CompanionThreadIndex({ deviceId, deviceName, botId, sessions, on
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   row: { paddingHorizontal: spacing.lg, paddingVertical: spacing.md, gap: spacing.xs },
-  title: { color: colors.textPrimary, fontSize: typeScale.body },
-  meta: { color: colors.textSecondary, fontSize: typeScale.footnote },
+  title: { color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body },
+  meta: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
 });
