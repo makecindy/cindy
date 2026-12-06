@@ -28,7 +28,10 @@ import {
   stageHostSessionModelGroup,
   applyHostModelGroupRoute,
   buildDraftModelGroupQuickEffort,
+  buildModelGroupTaskQuickEffort,
   buildHostModelGroupRouteNote,
+  hostModelGroupRowEffort,
+  modelGroupTaskEffortOverride,
   formatHostModelGroupSwitchOfferModel,
   hostModelGroupUnavailableText,
   isHostModelGroupTaskMissing,
@@ -39,6 +42,7 @@ import {
   parseHostModelGroupResult,
   parseHostModelGroupSessionBinding,
   parseHostModelGroupSwitchOffer,
+  pendingMergedRouteEffort,
   readHostModelGroups,
   resetHostModelGroupsCacheForTests,
   resolveHostModelGroup,
@@ -284,16 +288,26 @@ describe('the host computer\'s model groups over device-link', () => {
     expect(maker.writeModelGroupRouteNote).toHaveBeenCalledWith({ sessionId: 's1', note: { pluginName: 'Daily', outcome: 'kept' } });
   });
 
+  it.each([
+    { supported: [], deferred: 'high', displayEffort: 'high', checkedEffort: null },
+    { supported: ['medium'], deferred: 'high', displayEffort: 'high', checkedEffort: null },
+    { supported: ['low', 'medium'], deferred: 'high', displayEffort: 'high', checkedEffort: null },
+    { supported: ['medium', 'high'], deferred: 'high', displayEffort: 'high', checkedEffort: 'high' },
+    { supported: ['low', 'medium'], deferred: undefined, displayEffort: 'medium', checkedEffort: 'medium' },
+  ])('keeps the staged effort visible without expanding the supported options: %j', ({ supported, deferred, displayEffort, checkedEffort }) => {
+    expect(pendingMergedRouteEffort(supported, 'medium', deferred)).toEqual({ displayEffort, checkedEffort });
+  });
+
   // unit: an existing task's picker saves a route for the next send; the preview's
   // device and model never appear in this write. New tasks still bind concrete sources.
   it('sends the existing-task bind request and requires the host acknowledgment', async () => {
     const maker = { bindModelGroupSession: vi.fn(async () => ({ deferred: true })) };
     await expect(stageHostSessionModelGroup(maker, 'task', 'daily', {
-      effort: 'high', fastMode: false, location: { agentDeviceId: null },
+      effort: 'high', taskEffort: true, fastMode: false, location: { agentDeviceId: null },
     })).resolves.toEqual({ staged: true });
     expect(maker.bindModelGroupSession).toHaveBeenCalledExactlyOnceWith({
       sessionId: 'task', selection: { type: 'route', id: 'daily' },
-      deferSelection: { effort: 'high', fastMode: false, location: { agentDeviceId: null } },
+      deferSelection: { effort: 'high', taskEffort: true, fastMode: false, location: { agentDeviceId: null } },
     });
   });
 
@@ -448,6 +462,51 @@ describe('host model group strategies', () => {
     expect(setEffort).toHaveBeenLastCalledWith(undefined);
   });
 
+  // 2026-12-06 用户要求：自定义路由行尾也有强度胶囊，能显示、能设置，不写「自定义」。没选中的行挑一档 = 选中这条路由
+  // 并给这个任务定这一档；与电脑 #15763 同一口径，没有来源单独设档时挑回路由默认档就是跟随路由(不记覆盖)。
+  it('picks a route with a task effort from an unselected row and never labels the effort as custom', async () => {
+    const groups = parseCompanionModelGroups({
+      routes: [
+        { id: 'plain', name: 'Plain', strategy: 'order', effort: 'medium', candidates: [{ agentKind: 'cc', providerId: 'a', model: 'opus' }] },
+        {
+          id: 'mixed',
+          name: 'Mixed',
+          strategy: 'order',
+          effort: 'high',
+          candidates: [
+            { agentKind: 'cc', providerId: 'a', model: 'opus', effort: 'max' },
+            { agentKind: 'codex', providerId: 'b', model: 'gpt' },
+          ],
+        },
+      ],
+    })!;
+    const pick = vi.fn((_id: string, _override: string | undefined) => true);
+    const rowEffort = hostModelGroupRowEffort(groups, 'models.modelGroups.picker.taskEffortHint', pick);
+    expect(rowEffort.efforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(rowEffort.hint).toBe('models.modelGroups.picker.taskEffortHint');
+    expect(await rowEffort.onPick('plain', 'medium')).toBe(true);
+    expect(pick).toHaveBeenLastCalledWith('plain', undefined);
+    await rowEffort.onPick('plain', 'xhigh');
+    expect(pick).toHaveBeenLastCalledWith('plain', 'xhigh');
+    // 有来源单独设档：选路由默认档 = 统一用这一档，要记下；「跟随路由」不记。
+    await rowEffort.onPick('mixed', 'high');
+    expect(pick).toHaveBeenLastCalledWith('mixed', 'high');
+    await rowEffort.onPick('mixed', null);
+    expect(pick).toHaveBeenLastCalledWith('mixed', undefined);
+    expect(modelGroupTaskEffortOverride(groups[0]!, 'medium')).toBeUndefined();
+    expect(modelGroupTaskEffortOverride(groups[1]!, 'high')).toBe('high');
+    pick.mockClear();
+    expect(await rowEffort.onPick('gone', 'low')).toBe(false);
+    expect(await rowEffort.onPick('plain', 'turbo')).toBe(false);
+    expect(pick).not.toHaveBeenCalled();
+    // 进行中任务待切换时用的同一份：写具体档位，提示写「仅当前任务」。
+    const t = ((key: string) => key) as Parameters<typeof hostModelGroupHint>[1];
+    const pending = buildModelGroupTaskQuickEffort(groups[1]!, null, t, vi.fn(), 'models.modelGroups.picker.taskEffortHint');
+    expect(pending.effortLabel).toBe('models.options.effortLevels.high');
+    expect(pending.customOption?.label).toBe('models.modelGroups.picker.followRoute');
+    expect(pending.hint).toBe('models.modelGroups.picker.taskEffortHint');
+  });
+
   it('explains the new strategies in the route note', () => {
     const routed = (why: string, usedPercent?: number) => parseHostModelGroupResult({
       outcome: 'routed', groupName: 'G', route: { agentKind: 'codex', providerId: 'a', model: 'gpt' },
@@ -539,6 +598,7 @@ describe('host model group strategies', () => {
       taskEffortLevel: 'xhigh',
       pendingSwitch: true,
       deferredEffort: 'max',
+      deferredFastMode: 'ultrafast',
     })).toMatchObject({
       routeName: 'Claude Pool',
       isSourceRoute: true,
@@ -547,6 +607,7 @@ describe('host model group strategies', () => {
       taskEffortLevel: 'xhigh',
       pendingSwitch: true,
       deferredEffort: 'max',
+      deferredFastMode: 'ultrafast',
     });
 
     expect(parseHostModelGroupSwitchOffer({

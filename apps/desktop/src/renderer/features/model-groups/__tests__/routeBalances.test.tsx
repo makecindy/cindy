@@ -88,18 +88,17 @@ it('loads the single local subscription used by the overview', () => {
 });
 const t = ((key: string, options?: Record<string, unknown>) => (options ? `${key} ${JSON.stringify(options)}` : key)) as unknown as TFunction;
 
-// #14738 + 2026-12-05 flat capacity-weighted aggregation & multi-account 5h rule:
-// deduplicates overlapping verified logins across devices, and while any account in a multi-account
-// pool remains runnable, aggregates by cycle capacity (`one` has 7d=90% alongside 5h=80%, so
-// 2 distinct accounts (90%, 40%) -> 65% and 3 distinct accounts (90%, 20%, 40%) -> 50%).
-// Single active source (`disabled source`) still uses its own immediately usable 5h=80%.
+// #14738 + 2026-12-06 flat capacity-weighted aggregation & 5h-exhausted-only rule:
+// deduplicates overlapping verified logins across devices; healthy 5h (>0%) always stays on weekly
+// capacity (`one` has 7d=90% alongside 5h=80%, so 2 distinct accounts -> 65%, 3 -> 50%, and lone
+// active `one` in `disabled source` -> 90%).
 it.each([
   { label: 'local newer', remoteNewer: false, remoteKey: 'same', duration: 300, off: false, expected: 65 },
   { label: 'remote newer', remoteNewer: true, remoteKey: 'same', duration: 300, off: false, expected: 65 },
   { label: 'different login', remoteNewer: false, remoteKey: 'distinct', duration: 300, off: false, expected: 50 },
   { label: 'unknown login', remoteNewer: false, remoteKey: undefined, duration: 300, off: false, expected: 50 },
   { label: 'different window', remoteNewer: false, remoteKey: 'same', duration: 10080, off: false, expected: 50 },
-  { label: 'disabled source', remoteNewer: false, remoteKey: 'same', duration: 300, off: true, expected: 80 },
+  { label: 'disabled source', remoteNewer: false, remoteKey: 'same', duration: 300, off: true, expected: 90 },
 ])('aggregates OpenAI windows for $label', ({ remoteNewer, remoteKey, duration, off, expected }) => {
   const reset = nowSec() + HOUR;
   const slot = (id: string, accountKey: string | undefined, left: number, updatedAt: number, windowMinutes = 300): SubscriptionAccountView => ({
@@ -314,6 +313,58 @@ it('scopes account remaining, reset-soon, and share left percentages strictly to
   expect(accountRemainingPercent(codexUsage, now, { id: 'chatgpt/gpt-5.3-codex-spark' })).toBe(15);
   expect(accountRemainingPercent(codexUsage, now, { id: 'gpt-5.4' })).toBe(70);
 
+  // 2026-12-06 规则：5h > 0% 时直接返回周限，仅当 5h === 0% 真正限流且周限 > 0% 时返回 0%。
+  const claudeHealthyTight = { claude: {
+    fiveHour: { utilization: 95, resetsAt: nowSec() + HOUR },
+    sevenDay: { utilization: 2, resetsAt: nowSec() + 6 * 24 * HOUR },
+  } };
+  const claudeBlocked = { claude: {
+    fiveHour: { utilization: 100, resetsAt: nowSec() + HOUR },
+    sevenDay: { utilization: 2, resetsAt: nowSec() + 6 * 24 * HOUR },
+  } };
+  expect(accountRemainingPercent(claudeHealthyTight, now)).toBe(98);
+  expect(accountRemainingPercent(claudeBlocked, now)).toBe(0);
+  const pluginHealthyAndBlocked = (shortRemaining: number) => ({
+    plugin: {
+      windows: [
+        { label: 'Gemini Models · weekly', models: ['gemini-4-neon'], windowMinutes: 10080, remainingPercent: 98, resetsAt: now + 6 * 24 * 3600_000 },
+        { label: '5h', windowMinutes: 300, remainingPercent: shortRemaining, resetsAt: now + 3 * 3600_000 },
+      ],
+    },
+  });
+  expect(accountRemainingPercent(pluginHealthyAndBlocked(93), now)).toBe(98);
+  expect(accountRemainingPercent(pluginHealthyAndBlocked(0.4), now)).toBe(98);
+  expect(accountRemainingPercent(pluginHealthyAndBlocked(0), now)).toBe(0);
+
+  // 分享账号同样遵循 5h>0% 显示周限、仅 5h=0% 限流才降到 0%。
+  expect(shareAccountLeftPercent({
+    state: 'ready',
+    updatedAt: now,
+    balance: null,
+    windows: [
+      { kind: 'session', label: '5h', remainingPercent: 40, resetsAt: now + HOUR * 1000, windowMinutes: 300 },
+      { kind: 'week', label: '7d', remainingPercent: 95, resetsAt: now + 72 * HOUR * 1000, windowMinutes: 10080 },
+    ],
+  }, now)).toBe(95);
+  expect(shareAccountLeftPercent({
+    state: 'ready',
+    updatedAt: now,
+    balance: null,
+    windows: [
+      { kind: 'session', label: '5h', remainingPercent: 0.4, resetsAt: now + HOUR * 1000, windowMinutes: 300 },
+      { kind: 'week', label: '7d', remainingPercent: 95, resetsAt: now + 72 * HOUR * 1000, windowMinutes: 10080 },
+    ],
+  }, now)).toBe(95);
+  expect(shareAccountLeftPercent({
+    state: 'ready',
+    updatedAt: now,
+    balance: null,
+    windows: [
+      { kind: 'session', label: '5h', remainingPercent: 0, resetsAt: now + HOUR * 1000, windowMinutes: 300 },
+      { kind: 'week', label: '7d', remainingPercent: 95, resetsAt: now + 72 * HOUR * 1000, windowMinutes: 10080 },
+    ],
+  }, now)).toBe(0);
+
   // 分享账号：scoped 窗口只对匹配的模型生效。
   const sharedAccount = {
     state: 'ready' as const,
@@ -327,6 +378,18 @@ it('scopes account remaining, reset-soon, and share left percentages strictly to
   };
   expect(shareAccountLeftPercent(sharedAccount, now, { id: 'claude-fable-5-2', displayName: 'Fable 5.2' })).toBe(0);
   expect(shareAccountLeftPercent(sharedAccount, now, { id: 'claude-opus-4-7', displayName: 'Opus 4.7' })).toBe(80);
+});
+
+it.each([false, true])('keeps short-only shared plugin quota separate from other cycles (reversed: %s)', (reversed) => {
+  const now = Date.now();
+  const windows = [
+    { kind: 'week' as const, label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: now + 72 * HOUR * 1000, windowMinutes: 10_080 },
+    { kind: 'session' as const, label: 'Gemini Models · 5h', remainingPercent: 2, resetsAt: now + HOUR * 1000, windowMinutes: 300 },
+    { kind: 'session' as const, label: 'Claude Models · 1h', remainingPercent: 10, resetsAt: now + HOUR * 1000, windowMinutes: 60 },
+  ];
+  const account = { state: 'ready' as const, updatedAt: now, balance: null, windows: reversed ? [...windows].reverse() : windows };
+  expect(shareAccountLeftPercent(account, now)).toBe(10);
+  expect(shareAccountLeftPercent(account, now, { id: 'gemini-4-neon' })).toBe(80);
 });
 
 it('useSelectionBalance scopes expanded merged routes strictly to that model and its serving members', () => {

@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 import { quotaLevelFromRemaining } from "@cindy/maker-shared/quota-level";
 import { useTheme } from "@/theme";
@@ -8,11 +9,12 @@ import { QUOTA_PIE_SIZE, QuotaLeftPie } from "./QuotaLeftPie";
  * Both pickers draw the real remainder, without a native minimum fill width.
  * `style` only resizes the track (the picker's 24pt default, or a row-wide bar without the expiring pie); the fill colors are fixed.
  */
-export function ModelQuotaBar({
+export const ModelQuotaBar = memo(function ModelQuotaBar({
   remaining,
   cycleRemaining,
   label,
   expiringLeft,
+  inverted = false,
   style,
   testID,
 }: {
@@ -25,6 +27,8 @@ export function ModelQuotaBar({
    * 整体仍是原来的宽度(来源页里各行的图标与标题才对得齐)。
    */
   expiringLeft?: number;
+  /** 反色底(如来源栏选中格 `colors.cta`)：正常余量与底槽改用 `colors.ctaText`。 */
+  inverted?: boolean;
   style?: StyleProp<ViewStyle>;
   testID?: string;
 }) {
@@ -42,22 +46,32 @@ export function ModelQuotaBar({
       ? colors.quotaBarCrit
       : level === "warn"
         ? colors.quotaBarWarn
-        : colors.textSecondary;
+        : inverted
+          ? colors.ctaText
+          : colors.textSecondary;
 
   const bar = (
     <View
       accessibilityLabel={label}
       accessibilityRole="progressbar"
       accessibilityValue={{ min: 0, max: 100, now }}
-      style={[styles.track, expiringLeft !== undefined && styles.trackBesidePie, { backgroundColor: colors.surfaceChip }, style]}
+      style={[
+        styles.track,
+        expiringLeft !== undefined && styles.trackBesidePie,
+        !inverted && { backgroundColor: colors.surfaceChip },
+        style,
+      ]}
       testID={testID}
     >
+      {inverted ? (
+        <View style={[styles.invertedTrack, { backgroundColor: colors.ctaText }]} />
+      ) : null}
       {showCycleLayer ? (
         <View
           style={[
             styles.cycleFill,
-            { width: `${cycle}%`, backgroundColor: colors.textSecondary },
-            cycle < 98.5 && { borderRightWidth: 1, borderRightColor: colors.textPrimary },
+            { width: `${cycle}%`, backgroundColor: inverted ? colors.ctaText : colors.textSecondary },
+            cycle < 98.5 && { borderRightWidth: 1, borderRightColor: inverted ? colors.ctaText : colors.textPrimary },
           ]}
         />
       ) : null}
@@ -73,7 +87,7 @@ export function ModelQuotaBar({
       <QuotaLeftPie percent={expiringLeft} testID={testID ? `${testID}.expiring` : undefined} />
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   track: {
@@ -96,6 +110,14 @@ const styles = StyleSheet.create({
     left: 0,
     opacity: 0.38,
     position: "absolute",
+    top: 0,
+  },
+  invertedTrack: {
+    bottom: 0,
+    left: 0,
+    opacity: 0.28,
+    position: "absolute",
+    right: 0,
     top: 0,
   },
   fill: {

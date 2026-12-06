@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getUserDataDir } from '../../userDataPath';
+import { atomicWriteFileSync } from '../../utils/atomicWriteFile.js';
 import { RegistryError, type StoredInstall, type StoredManifest } from './types.js';
 import * as manifestIO from './manifestIO.js';
 import { sanitizeSkillName } from './derivations.js';
@@ -246,12 +247,12 @@ export async function updateInstall(
 export async function removeInstall(
   skillName: string,
   installPath: string,
-  condition?: { expected: StoredInstall; canMutate: () => boolean; shouldRemove: () => boolean },
+  condition?: { expected: StoredInstall; canMutate: () => boolean; shouldRemove: () => boolean; guarded?: boolean },
 ): Promise<void> {
   const normalizedPath = path.normalize(installPath);
 
   await withLock(skillName, async () => {
-    const existing = await readManifestWithBackup(skillName);
+    const existing = await readManifestWithBackup(skillName, condition?.guarded);
     if (condition) {
       if (!condition.canMutate()) throw new Error('Skill mutation context changed');
       if (JSON.stringify(existing?.installs[normalizedPath]) !== JSON.stringify(condition.expected) || !condition.shouldRemove()) return;
@@ -263,7 +264,26 @@ export async function removeInstall(
     const installs = { ...existing.installs };
     delete installs[normalizedPath];
 
-    if (Object.keys(installs).length === 0) {
+    if (condition?.guarded) {
+      const files = [backupPath(skillName), manifestIO.manifestPath(skillName)];
+      for (const file of files) {
+        for (const target of [path.dirname(path.dirname(file)), path.dirname(file), file, file + '.bak']) {
+          if (fs.lstatSync(target, { bigint: true, throwIfNoEntry: false })?.isSymbolicLink()) {
+            throw new RegistryError('REGISTRY_IO_FAILED', 'Invalid registry path');
+          }
+        }
+      }
+      for (const file of files) {
+        if (!condition.canMutate() || !condition.shouldRemove()) throw new Error('Skill mutation context changed');
+        if (Object.keys(installs).length) atomicWriteFileSync(file, JSON.stringify({ ...existing, installs }, null, 2));
+        else {
+          for (const target of [file + '.bak', file]) {
+            try { fs.unlinkSync(target); }
+            catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+          }
+        }
+      }
+    } else if (Object.keys(installs).length === 0) {
       // 最后一条 → 删整个文件
       await unlinkManifestWithBackup(skillName);
     } else {

@@ -39,7 +39,7 @@ import { RuntimePluginControlError } from '../../cindy-brain/runtimeControl';
 import { SessionCreationCleanupPendingError } from '@cindy/maker-core';
 
 import { createAcpLeadBriefingHandoff, prepareAcpRoleBriefingForStart } from '../../maker-ipc/orcaSessionStartOptions';
-import { resolveAgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
+import { resolveAgentSendToSessionHint, resolveAgentSessionReadHint } from '@cindy/maker-shared/agent-input-projection';
 import { dbToMakerEngineKind } from '../../../shared/agentKindConversion.js';
 import { applySessionRuntimeOverrideForStart } from '../../maker-ipc/sessionRuntimeControl.js';
 import type { ContextOverflowRolloverDeps } from '../../maker-ipc/contextOverflowRollover.js';
@@ -163,7 +163,11 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     ${directSend}
     ${compiledEnqueueSessionMessage}
     ${compiledCollabSendToSession}`)(...Object.values(bindings));
-  const sendToSession: SendToSessionCallback = new Function('tryGetOrcaCollabService', compiledToolAdapter)(() => collab);
+  const sendToSession: SendToSessionCallback = new Function('tryGetOrcaCollabService', 'movedTaskRejection', compiledToolAdapter)(
+    () => collab,
+    // No task in this harness moved to another computer.
+    () => null,
+  );
   const registry = new XdtHelperToolRegistry();
   registerSendToSessionTool(registry, {
     sendToSession,
@@ -213,6 +217,8 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     options: { waitForAccountProviderModelsReady: noop },
     // bootstrapSession stamps the model-facing send_to_session route from the real resolver.
     resolveAgentSendToSessionHint,
+    resolveAgentSessionReadHint,
+    getSelfDeviceId: () => 'test-device',
     applySessionRuntimeOverrideForStart: noop,
     applyPersistedReviewMode: noop,
     applyOrcaInstructions: () => false,

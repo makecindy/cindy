@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { SessionEntryError, sessionEntryFailure } from '@/features/cc-agent/SessionEntryError';
 import { Spinner } from '@/components/ui/spinner';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
+import { companionCopyIsReadOnly } from '../../../shared/companionCloud';
 import { useCompanionCloud } from './companionCloudStore';
 import { withoutShadowedBots } from './companionCloudPresentation';
 import { useCompanionArrivalNotice } from './useCompanionArrivalNotice';
@@ -128,7 +129,10 @@ function BotSessionGateView() {
   });
   // The companion now runs on its main computer: this copy's main task is read only.
   const cloud = useCompanionCloud();
-  const shadowed = cloud.demotedBotIds.includes(botId ?? '');
+  const shadowed = !!botId && companionCopyIsReadOnly(cloud, botId);
+  const homeActor = shadowed && cloud.enabled
+    ? cloud.actors.find(actor => actor.externalId === botId && actor.homeDeviceId && actor.homeDeviceId !== cloud.selfDeviceId)
+    : undefined;
   // The send / delegate choices leave out copies that run on another computer or were retired
   // there, like the roster (cloud-companions.md §6); read live, the gate's list is a one-off.
   const readyMentions = gate.kind === 'ready' ? gate.mentions : null;
@@ -138,7 +142,7 @@ function BotSessionGateView() {
   // The gate proves ownership once; name and avatar edited in settings must
   // still reach the open chat's header and composer.
   const liveProfile = useBotProfiles().find((profile) => profile.id === botId);
-  const liveName = liveProfile?.name;
+  const liveName = homeActor?.name || liveProfile?.name;
   const liveAvatar = liveProfile?.avatar;
   const liveAvatarColor = liveProfile?.avatarColor;
   const liveInvitationStage = liveProfile?.invitation?.stage;

@@ -678,6 +678,17 @@ export function __resetForTest(): void {
 
 export const __STORAGE_KEY = STORAGE_KEY;
 
+/** 直接读当前分区已落盘到 localStorage 的收藏条目(绕过内存 cache)，供迁移方确认持久化成功后再清旧键。 */
+export function readDurableModelFavorites(): readonly ModelFavoriteItem[] | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(storageKey());
+    return raw === null ? [] : sanitize(JSON.parse(raw)).items;
+  } catch {
+    return null;
+  }
+}
+
 /** Narrow host RPC entry: preserve old data and use existing per-item operations.
  * Synchronous execution prevents an owner change between comparison and write. */
 export function accessHostModelFavorites(ownerId: string | null, mutation?: ModelFavoriteMutation): readonly ModelFavoriteItem[] {

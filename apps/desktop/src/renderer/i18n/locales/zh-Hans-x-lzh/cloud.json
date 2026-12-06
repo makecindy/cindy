@@ -92,9 +92,12 @@
     "authDisconnected": "未连",
     "cliDetect": {
       "groupLabel": "察得云端 Cindy 上之 CLI",
+      "groupLabelDevice": "察得此机上之 CLI",
       "action": "用其名籍",
       "hintLoggedIn": "察得 {{cli}} 已登门，可用其名籍连之",
-      "hintInstalled": "察得已装 {{cli}}"
+      "hintInstalled": "察得已装 {{cli}}",
+      "hintLoggedInDevice": "察得 {{cli}} 已登门，可用其名籍连之",
+      "hintInstalledDevice": "察得已装 {{cli}}"
     },
     "mcpCredentials": "授权之设",
     "mcpCredentialsAfterSave": "存后可于「授权之设」中填凭证。",

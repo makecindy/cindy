@@ -1,5 +1,6 @@
 import {
   formatCollabTargetsSummary,
+  formatWaitDuration,
   truncateToolText,
   type ToolUseDescriptor,
 } from '@cindy/maker-shared';
@@ -116,6 +117,10 @@ export function extractDisplayParam(
       }
       return null;
     }
+    case 'wait':
+      return descriptor.durationMs !== undefined
+        ? { text: formatWaitDuration(descriptor.durationMs) }
+        : null;
     case 'generic':
       return { text: descriptor.toolName };
   }
