@@ -871,6 +871,10 @@ export class Scheduler extends EventEmitter {
   /** 每个在飞拉起的结算（含钩子迟到成功后的放掉）。停机返回前等它们落地，
    * 否则执行体可能在停机之后才由迟到钩子创建出来（review r21 Codex P2）。 */
   private readonly residentEnsureSettlements = new Set<Promise<void>>();
+  /** 在飞放掉的结算。放掉一进入就同步摘除持有登记（撤销归属必须立刻生效），
+   * 只看登记表的话停机以为这条执行体已经交接完毕，钩子还在关闭进程就返回并拆
+   * Host。停机返回前等它们落地，与在飞拉起同预算（review r28 Codex P2）。 */
+  private readonly residentReleaseSettlements = new Set<Promise<void>>();
   /** 已成功拉起的持续运行执行体登记表（review r5）：手动强投可发生在非 active
    * 行上（任务列表允许强投暂停行），执行体持有状态不能只从自动派发登记表推断。
    * ensure 成功即登记、release 单点注销——停机经此遍历全部持有者，暂停/删除/
@@ -1367,6 +1371,20 @@ export class Scheduler extends EventEmitter {
    * 路径（停机/删除/暂停/编辑/过期收口）共用，卡死的释放钩子不拖死调用方
    * （review r3 P2-D）。 */
   private releaseResidentExecutorQuiet(schedule: Schedule): Promise<void> {
+    const release = this.performResidentExecutorRelease(schedule);
+    // 放掉登记为在飞结算（review r28 Codex P2）：持有登记在进入时就同步摘除了
+    // （撤销归属必须立刻生效），只看登记表的话 stop() 会以为这条执行体已经交接
+    // 完毕，钩子还在关闭进程就返回并拆 Host。放掉自身两条异步链都有上限、不会
+    // reject，登记只用于停机等待。
+    this.residentReleaseSettlements.add(release);
+    const forget = (): void => {
+      this.residentReleaseSettlements.delete(release);
+    };
+    void release.then(forget, forget);
+    return release;
+  }
+
+  private performResidentExecutorRelease(schedule: Schedule): Promise<void> {
     // 单点注销（review r5）：所有放掉路径都经此函数，持有登记同步摘除。
     // 没有 release 钩子就不能当作「已清理」：准入已要求双钩子（codex r20 P2），
     // 能走到这里的只有降级宿主或测试替身，执行体此时确实无人接走——记 warn
@@ -1641,6 +1659,13 @@ export class Scheduler extends EventEmitter {
     if (lateHolders.length > 0) {
       await Promise.all(lateHolders.map((schedule) => this.releaseResidentExecutorQuiet(schedule)));
     }
+    // 在飞放掉也要等（review r28 Codex P2）：暂停/删除/编辑派出的放掉已同步摘除
+    // 持有登记，上面三张表都构造不出这条目标；不等就会让钩子在 Host 拆除之后才
+    // 关闭进程。预算同上，不拖死退出。
+    const unsettledReleases = await this.waitForResidentReleaseSettlement();
+    if (unsettledReleases > 0) {
+      this.logger?.warn?.('scheduler.stop: resident executor releases did not settle before the shutdown wait budget', { remaining: unsettledReleases });
+    }
     if (options?.interrupted) {
       // A returned runner no longer owns a live turn, but its original terminal
       // writes still own the attempt. Keep those writes (and silence) alive.
@@ -1688,6 +1713,9 @@ export class Scheduler extends EventEmitter {
     this.residentEnsureControllers.clear();
     this.residentEnsureSchedules.clear();
     this.residentEnsureSettlements.clear();
+    // 在飞放掉的登记同理：已在上方预算内等过结算，清掉只丢跟踪；迟到落地仍会
+    // 执行钩子的既有收尾（review r28 Codex P2）。
+    this.residentReleaseSettlements.clear();
     this.quietFailedRuns.clear();
     this.activeSchedules.clear();
     // 拆除栅栏随生命周期一起清零（段内泄漏的 fail-closed 条目不能带进新周期）。
@@ -5220,6 +5248,20 @@ export class Scheduler extends EventEmitter {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     return pendingCount();
+  }
+
+  /** 停机等在飞放掉落地；预算同其余排水窗口。钩子不响应时不拖死退出，
+   * 返回仍未结算的数量，供调用方留 warn（review r28 Codex P2）。 */
+  private async waitForResidentReleaseSettlement(): Promise<number> {
+    if (this.residentReleaseSettlements.size === 0) return 0;
+    const pending = [...this.residentReleaseSettlements];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const budgetExceeded = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, 5000);
+    });
+    await Promise.race([Promise.allSettled(pending), budgetExceeded]);
+    if (timer) clearTimeout(timer);
+    return this.residentReleaseSettlements.size;
   }
 
   /** 等在飞的执行体拉起结算（含钩子迟到成功后的放掉），预算同其余排水窗口。

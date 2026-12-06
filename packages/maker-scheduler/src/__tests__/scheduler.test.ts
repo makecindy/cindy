@@ -12010,6 +12010,52 @@ describe('resident lifecycle (持续运行)', () => {
     await h.scheduler.stop();
   });
 
+  it('r28 守卫：停机等在飞放掉落地，不把未关闭的执行体留给 Host 拆除', async () => {
+    const clock = new FakeClock();
+    const releaseGates: Array<() => void> = [];
+    let releaseStarted = 0;
+    let releaseFinished = 0;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {},
+      releaseResidentExecutor: async () => {
+        releaseStarted += 1;
+        await new Promise<void>((resolve) => releaseGates.push(resolve));
+        releaseFinished += 1;
+      },
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    await tickOnce(h, clock); // 拉起执行体并登记持有
+    // 暂停：持有登记在放掉进入时就被摘除，钩子挂在闸门上。
+    const pausing = h.scheduler.pause(s.id);
+    await yieldUntil(() => releaseStarted === 1);
+    const holders = (h.scheduler as unknown as {
+      residentExecutorHolders: Map<string, unknown>;
+    }).residentExecutorHolders;
+    // 归属已撤回（暂停已落库），但钩子还没关闭进程：登记表只看得到「已交接」。
+    expect(holders.has(s.id)).toBe(false);
+    expect(releaseFinished).toBe(0);
+    // 停机必须等这份在飞放掉，不能直接返回。给出足量真实时间轮次：不等在飞
+    // 放掉的写法会在这期间返回，靠单次微任务让出测不出来（变异 M2 教训）。
+    let stopSettled = false;
+    const stopping = h.scheduler.stop().then(() => {
+      stopSettled = true;
+    });
+    for (let turn = 0; turn < 50; turn += 1) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+    expect(stopSettled).toBe(false);
+    expect(releaseFinished).toBe(0);
+    // 放掉落地：停机随后返回。
+    releaseGates[0]();
+    await pausing;
+    await stopping;
+    expect(releaseFinished).toBe(1);
+    expect(stopSettled).toBe(true);
+  });
+
   it('r27 守卫：两笔手动运行重叠时，先结算那笔不得放掉仍被兄弟使用的执行体', async () => {
     const clock = new FakeClock();
     let ensureCalls = 0;
@@ -12971,38 +13017,42 @@ describe('resident lifecycle (持续运行)', () => {
   it('r20 守卫：拆除 await 期间换代时，编辑返回后不回表也不拉起', async () => {
     const clock = new FakeClock();
     let ensureCalls = 0;
-    let releaseEntered!: () => void;
-    let finishRelease!: () => void;
-    const releaseEnteredPromise = new Promise<void>((resolve) => {
-      releaseEntered = resolve;
-    });
-    const releaseGate = new Promise<void>((resolve) => {
-      finishRelease = resolve;
-    });
     const h = makeHarness({
       clock,
       ensureResidentExecutor: async () => {
         ensureCalls += 1;
       },
-      // 拆除阶段卡在放掉钩子上：这段窗口里行已摘出调度表、持有登记也已摘除，
-      // 所以 stop() 的快照看不见本次编辑。
-      releaseResidentExecutor: async () => {
-        releaseEntered();
-        await releaseGate;
-      },
+      releaseResidentExecutor: async () => {},
       runnerImpl: async () => ({ sessionId: 'sess-r20-teardown' }),
     });
     await h.scheduler.start();
     const s = await h.scheduler.create(residentInput);
     const ensureBeforeEdit = ensureCalls;
-    // 脚本命令变化：residentImpacted 为 true，走拆除栅栏 → abort → release 这条
-    // 带 await 的前置段（代次采样必须在它之前）。
+    // 拆除段（abort + release）现在会被 stop() 等待，不能再拿它当换代窗口；
+    // 改用落库 await 窗口——stop() 本来就不等 storage.update，而它仍处在
+    // 代次采样之后、成功出口的回表/拉起之前，正是本用例要钉的那段。
+    let releasePersist!: () => void;
+    let persistEntered!: () => void;
+    const persistEnteredPromise = new Promise<void>((resolve) => {
+      persistEntered = resolve;
+    });
+    const persistGate = new Promise<void>((resolve) => {
+      releasePersist = resolve;
+    });
+    const innerUpdate = h.storage.update.bind(h.storage);
+    (h.storage as unknown as { update: typeof h.storage.update }).update = async (id, patch, expected) => {
+      persistEntered();
+      await persistGate;
+      return innerUpdate(id, patch, expected);
+    };
+    // 脚本命令变化：residentImpacted 为 true，走拆除栅栏 → abort → release 的前置段。
     const editing = h.scheduler.update(s.id, {
       scriptConfig: { command: 'node r20-next.mjs', capabilities: [] },
     });
-    await releaseEnteredPromise;
+    await persistEnteredPromise;
+    // 换代发生在拆除之后、成功出口之前：编辑返回后不得回表、不得再拉起。
     await h.scheduler.stop();
-    finishRelease();
+    releasePersist();
     await editing;
     expect(
       (h.scheduler as unknown as { activeSchedules: Map<string, unknown> }).activeSchedules.has(s.id),
