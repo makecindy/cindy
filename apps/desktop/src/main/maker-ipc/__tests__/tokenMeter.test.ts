@@ -223,6 +223,27 @@ describe('token meter features', () => {
     expect(syncReads).toBe(0);
   });
 
+  it('pins every token of the current request while warming beyond the cache capacity', async () => {
+    // Codex 第 22 轮：单个请求可见的 token 数可能超过全局缓存容量（1024）。
+    // 逐出若波及当前请求，最早预热的 token 在正式走查时失配 → unfilled →
+    // 整轮样本被误弃。本地表把本请求的计数钉住后不再可能发生：旧形态下
+    // 本用例 unfilled=1（第 1 个 token 被逐出），新形态必须为 0。
+    const retention = {
+      meta: (t: string) => ({ token: t, ownerId: 'owner-1', sessionId: 'session-1' }) as never,
+      readFull: (t: string) => ` payload ${t} 汉字 `,
+    } as unknown as ToolResultRetention;
+    const tokens = Array.from({ length: 1025 }, (_, i) => i.toString(16).padStart(16, '0'));
+    const body = {
+      messages: [{ role: 'tool', content: tokens.map((t) => `__cindy_retained__:${t}`) }],
+    };
+    const result = await measureRetained(body as Record<string, unknown>, retention, undefined);
+    expect(result.unfilled).toBe(0);
+    const expected = featureCountsOfRequestBody(
+      rehydrateModelRequestPayload(body, (t) => ` payload ${t} 汉字 `) as Record<string, unknown>,
+    );
+    expect(result.counts).toEqual(expected);
+  });
+
   it('yields the event loop while warming multi-megabyte retained texts', async () => {
     // 预热读到的保留文本按 512k 分片计数、片间让步。宏任务计数器判别真让步：
     // 两个 1.5M 文本 → ≥6 次片间让步加走查自身让步 ≥8；退化成同步整串计数

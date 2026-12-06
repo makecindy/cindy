@@ -41,6 +41,11 @@ export function resetRetainedCountsCache(): void {
   retainedCountsCache.clear();
 }
 
+/** 块间/片间让步：把主循环让给事件队列的其他工作。 */
+const baselineYield = async (): Promise<void> => {
+  await new Promise<void>((resolve) => setImmediate(resolve));
+};
+
 /** 按条数封顶，逐出最旧的计数（原文从不进缓存）。 */
 function evictRetainedCache(): void {
   while (retainedCountsCache.size > CACHE_ENTRIES) {
@@ -50,31 +55,46 @@ function evictRetainedCache(): void {
   }
 }
 
-function retainedCountsOf(token: string): { counts?: FeatureCounts; unfilled: boolean } {
-  // 只查缓存：正式走查绝不做同步磁盘读或整段计数——预热（warmRetainedCounts）
-  // 已把本请求可见的占位符全部算好；未命中按还原不全处理，样本 fail-closed 丢弃。
-  const cached = retainedCountsCache.get(token);
-  return cached ? { counts: cached, unfilled: false } : { unfilled: true };
-}
-
-/** 单个占位符的预热：读原文一次，分片计数、片间让步；文本到此用完，只留计数。 */
+/**
+ * 单个占位符的预热：读原文一次，分块流入计数、块间让步；文本到此用完，只留计数。
+ * 结果同时进本请求的本地表（local）与全局缓存：全局缓存逐出伤不到当前请求。
+ */
 async function warmRetainedCount(
   token: string,
   retention: ToolResultRetention,
   ownerId: string | undefined,
+  local: Map<string, FeatureCounts>,
 ): Promise<void> {
-  if (retainedCountsCache.has(token)) return;
+  if (local.has(token)) return;
+  const cached = retainedCountsCache.get(token);
+  if (cached) {
+    // 全局缓存命中也进本请求的本地表：请求内 token 可能超过全局缓存容量，
+    // 后续预热触发的逐出不能反过来饿死当前请求（Codex round-22）。
+    local.set(token, cached);
+    return;
+  }
   const meta = retention.meta(token);
   if (!meta) return; // 读不到的保持未预热 → 正式走查按 unfilled 丢弃样本
-  // 读盘走异步接口（可用时）：retention 文件可达数百 MB，同步读会在主循环上冻结。
-  const text = retention.readFullAsync
-    ? await retention.readFullAsync(token, ownerId ?? meta.ownerId)
-    : retention.readFull(token, ownerId ?? meta.ownerId);
-  if (text === undefined) return;
   const counts = emptyFeatureCounts();
-  await countTextAsync(counts, text, undefined, async () => {
-    await new Promise<void>((resolve) => setImmediate(resolve));
-  });
+  let loaded = false;
+  if (retention.readChunkedAsync) {
+    // 分块流入：retention 文件可达数百 MB，整文件物化（Buffer + 全量 UTF-16 串）
+    // 峰值接近两倍文件大小；分块把峰值压到单块（Codex round-22）。
+    await retention.readChunkedAsync(token, ownerId ?? meta.ownerId, async (chunk) => {
+      loaded = true;
+      await countTextAsync(counts, chunk, undefined, baselineYield);
+    });
+  } else {
+    // 回退：fake retention 或未提供分块接口的旧实现。
+    const text = retention.readFullAsync
+      ? await retention.readFullAsync(token, ownerId ?? meta.ownerId)
+      : retention.readFull(token, ownerId ?? meta.ownerId);
+    if (text === undefined) return;
+    loaded = true;
+    await countTextAsync(counts, text, undefined, baselineYield);
+  }
+  if (!loaded) return;
+  local.set(token, counts);
   retainedCountsCache.set(token, counts);
   evictRetainedCache();
 }
@@ -88,7 +108,7 @@ export async function warmRetainedCounts(
   body: Record<string, unknown>,
   retention: ToolResultRetention,
   ownerId: string | undefined,
-): Promise<void> {
+): Promise<Map<string, FeatureCounts>> {
   const tokens = new Set<string>();
   const collect = (value: unknown): void => {
     if (Array.isArray(value)) {
@@ -104,9 +124,11 @@ export async function warmRetainedCounts(
     }
   };
   collect(body);
+  const local = new Map<string, FeatureCounts>();
   for (const token of tokens) {
-    await warmRetainedCount(token, retention, ownerId);
+    await warmRetainedCount(token, retention, ownerId, local);
   }
+  return local;
 }
 
 // 占位符是整串值，不是嵌在更长文本里的片段；识别规则与
@@ -117,16 +139,6 @@ function isRetainedPlaceholder(value: string): boolean {
     value.startsWith(RETAINED_PREFIX) &&
     RETAINED_TOKEN_PATTERN.test(value.slice(RETAINED_PREFIX.length))
   );
-}
-
-function retainedCountsOfValue(value: string): FeatureCounts | null | undefined {
-  if (isRetainedPlaceholder(value)) {
-    const resolved = retainedCountsOf(value.slice(RETAINED_PREFIX.length));
-    // 还原不全返回 null（区分于普通字符串的 undefined）：该样本稍后按 unfilled 丢弃，
-    // 35 字符的错计不会外流。
-    return resolved.counts ?? null;
-  }
-  return undefined;
 }
 
 /**
@@ -143,11 +155,19 @@ export async function measureRetained(
   retention: ToolResultRetention,
   ownerId: string | undefined,
 ): Promise<{ counts: FeatureCounts; unfilled: number }> {
-  await warmRetainedCounts(body, retention, ownerId);
+  const local = await warmRetainedCounts(body, retention, ownerId);
   let unfilled = 0;
   const counts = await featureCountsOfRequestBodyAsync(body, (value) => {
-    const resolved = retainedCountsOfValue(value);
-    if (resolved === null) unfilled += 1;
+    if (!isRetainedPlaceholder(value)) return undefined;
+    const token = value.slice(RETAINED_PREFIX.length);
+    // 本地表优先（本请求预热产物，逐出伤不到），全局缓存兑底（跨请求复用）。
+    const resolved = local.get(token) ?? retainedCountsCache.get(token);
+    if (!resolved) {
+      // 还原不全返回 null（区分于普通字符串的 undefined）：该样本按 unfilled 丢弃，
+      // 35 字符的错计不会外流。
+      unfilled += 1;
+      return null;
+    }
     return resolved;
   });
   return { counts, unfilled };

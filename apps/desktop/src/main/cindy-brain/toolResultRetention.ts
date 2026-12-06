@@ -1,5 +1,5 @@
 import { closeSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { open, readFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
@@ -76,6 +76,14 @@ export interface ToolResultRetention {
   readFull(token: string, ownerId?: string): string | undefined;
   /** Same as readFull but awaits the file read so large retained files never block the main loop. */
   readFullAsync?(token: string, ownerId?: string): Promise<string | undefined>;
+  /**
+   * Streams the retained file as bounded UTF-16 text chunks so consumers can count
+   * incrementally without materializing the whole file (a 512 MiB retained file would
+   * otherwise peak near 1 GiB as Buffer + decoded string). Surrogate pairs are never
+   * split across chunk boundaries. Resolves false when the entry is missing, not
+   * owned, or unreadable; each delivered chunk may be awaited back for yield loops.
+   */
+  readChunkedAsync?(token: string, ownerId: string | undefined, onChunk: (text: string) => Promise<void> | void): Promise<boolean>;
   /** Remove entries for `(sessionId, point)` whose tokens are absent from `keepTokens` and unlink their files. */
   pruneSessionPoint(
     sessionId: string,
@@ -295,6 +303,43 @@ export function createToolResultRetention(
         return (await readFile(entry.file)).toString('utf16le');
       } catch {
         return undefined;
+      }
+    },
+    async readChunkedAsync(token, ownerId, onChunk) {
+      const entry = entries.get(token);
+      if (!entry || !ownerMatches(entry, ownerId)) return false;
+      const handle = await open(entry.file, 'r').catch(() => undefined);
+      if (!handle) return false;
+      try {
+        const { size } = await handle.stat();
+        // 2 MiB 块 = 1 Mi 个 UTF-16 单元：峰值内存压到单块，大文件也只分常数个块。
+        const CHUNK_BYTES = 2 * 1024 * 1024;
+        let offset = 0;
+        let carry = '';
+        while (offset < size) {
+          const buf = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, size - offset));
+          const { bytesRead } = await handle.read(buf, 0, buf.length, offset);
+          const usable = bytesRead - (bytesRead % 2); // UTF-16 以 2 字节为一个单元
+          if (usable === 0) break; // 文件尾半个单元：写入时截断的损坏尾巴，丢弃
+          offset += usable;
+          let text = carry + buf.toString('utf16le', 0, usable);
+          carry = '';
+          // 块尾是高代理且还有后续数据：留给下一块拼接，绝不劈开代理对。
+          if (offset < size) {
+            const last = text.charCodeAt(text.length - 1);
+            if (last >= 0xd800 && last <= 0xdbff) {
+              carry = text.slice(-1);
+              text = text.slice(0, -1);
+            }
+          }
+          if (text) await onChunk(text);
+        }
+        if (carry) await onChunk(carry);
+        return true;
+      } catch {
+        return false;
+      } finally {
+        await handle.close();
       }
     },
     pruneSessionPoint,

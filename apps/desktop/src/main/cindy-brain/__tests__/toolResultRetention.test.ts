@@ -181,6 +181,27 @@ describe('tool result retention store', () => {
     expect(passed[1].retained).toBeDefined();
     expect(cappedStore.read(passed[1].retained!.token, 0, 100, 'owner-a')).toEqual({ text: '', nextOffset: null, chars: 0 });
   });
+
+  it('streams retained files in chunks without splitting surrogate pairs', async () => {
+    // Codex 第 22 轮：整文件物化（Buffer + 全量 UTF-16 串）峰值接近两倍文件大小；
+    // 分块读取必须与整读逐字节等价，且绝不劈开跨块代理对。构造：第 2 MiB 字节
+    // 边界恰好落在增补字符（4 字节）中间——拼接若不等价即红。
+    const retention = createToolResultRetention();
+    const astral = '\u{1D54F}'; // 𝕏：UTF-16 高代理 + 低代理，各 2 字节
+    // 'a'×1_048_575（2,097,150 字节）→ astral 起始于 2,097,150，跨过 2,097,152 边界
+    const big = 'a'.repeat(1_048_575) + astral + 'b'.repeat(100);
+    const file = keep(big);
+    expect(
+      retention.put('dddddddddddddddd', { sessionId: 'm', toolUseId: '', file, chars: big.length, point: 'will-model-request' }),
+    ).toBe(true);
+    const chunks: string[] = [];
+    const ok = await retention.readChunkedAsync!('dddddddddddddddd', undefined, async (chunk) => {
+      chunks.push(chunk);
+    });
+    expect(ok).toBe(true);
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.join('')).toBe(big);
+  });
 });
 
 describe('withRetainedToolResults', () => {
