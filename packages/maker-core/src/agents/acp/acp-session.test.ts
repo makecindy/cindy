@@ -7041,7 +7041,8 @@ describe('AcpSession auto-review and MCP approval policy', () => {
     { stopReason: 'cancelled', answer: '', userStopped: false },
     { stopReason: 'end_turn', answer: 'I can finish the read-only portion.', userStopped: false },
     { stopReason: 'cancelled', answer: '', userStopped: true },
-  ])('ends a rejected ACP prompt with an explanation ($stopReason, "$answer", user stop=$userStopped)', async ({ stopReason, answer, userStopped }) => {
+    { stopReason: 'end_turn', answer: 'The preview is ready.', userStopped: false, beforePermission: true },
+  ])('ends a rejected ACP prompt with an explanation ($stopReason, "$answer", user stop=$userStopped)', async ({ stopReason, answer, userStopped, beforePermission }) => {
     const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
     const reason = 'This simulated write exceeds the requested scope.';
     const review = vi.fn(async () => ({ verdict: 'block' as const, reason }));
@@ -7054,6 +7055,7 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       await session.send({ type: 'user', content: 'Preview the task.' });
       await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
       agent.update({ sessionUpdate: 'tool_call', toolCallId: 'parallel-read', status: 'in_progress' });
+      if (beforePermission) agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer } });
       const reply = await agent.requestPermission({
         toolCall: { toolCallId: 'preview', name: 'mcp__cindy_helper__call_tool', rawInput: { name: 'send_to_session' } },
         options: PERMISSION_OPTIONS,
@@ -7061,7 +7063,7 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       expect(reply).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
       expect(review).toHaveBeenCalledTimes(1);
       agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'parallel-read', status: 'failed' });
-      if (answer) agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer } });
+      if (answer && !beforePermission) agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer } });
       if (userStopped) await session.abort();
       agent.prompts[0]!.settle.resolve({ stopReason });
       await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));

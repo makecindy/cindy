@@ -441,15 +441,16 @@ export class AcpUpdateTranslator {
       });
       return events;
     }
-    if (outcome.denialSummary) {
-      events.push({ type: 'text', data: { text: outcome.denialSummary, isFinal: true, isFullText: true } });
+    const denialSummary = result ? undefined : outcome.denialSummary;
+    if (denialSummary) {
+      events.push({ type: 'text', data: { text: denialSummary, isFinal: true, isFullText: true } });
     }
     events.push({
       type: 'done',
       data: {
         type: 'acp/prompt_end',
         status: outcome.stopReason === 'cancelled' ? 'cancelled' : 'completed',
-        result: outcome.denialSummary ?? (outcome.stopReason === 'cancelled' ? '' : result),
+        result: denialSummary ?? (outcome.stopReason === 'cancelled' ? '' : result),
         stopReason: outcome.stopReason,
         ...receipt,
         ...timing,
