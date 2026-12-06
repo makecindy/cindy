@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { renderHook } from '@testing-library/react';
+import { act, renderHook } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { useModelImageInputOverride } from './useModelImageInputOverride';
 
@@ -29,7 +29,8 @@ it('reports a committed override as successful after its view becomes stale', as
       modelId: 'model-1',
       relatedTargets: [],
     }));
-    const committed = result.current.setValue(true);
+    let committed!: Promise<boolean>;
+    act(() => { committed = result.current.setValue(true); });
     expect(setOverride).toHaveBeenCalledOnce();
     // Switching models/unmounting invalidates the view request while IPC is in flight.
     unmount();
