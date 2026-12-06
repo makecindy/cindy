@@ -772,6 +772,8 @@ describe('sidebar-embedded session navigation boundary', () => {
   // - 最小失败输入：unsaved preview guard=true -> 点任务链接；修复前直接 navigate。
   // - tier：unit；复用现有 jsdom 入口，单独运行低于 5s。
   it('guards chat-body session links unless the target stays in a split pane', async () => {
+    window.history.pushState({}, '', '/');
+    window.location.hash = '#/cc-agent/current-session';
     mocks.focusAnnotationPreviewForHost.mockReturnValue(true);
     const blocked = render(
       <SessionLinkChip href="xdt-maker://session/session-d" label="Session D" />,
@@ -787,6 +789,8 @@ describe('sidebar-embedded session navigation boundary', () => {
     render(<SessionLinkChip href="xdt-maker://session/session-d" label="Session D again" />);
     fireEvent.click(screen.getByRole('button'));
     await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/session-d', undefined));
+    window.location.hash = '';
+    window.history.pushState({}, '', '/');
   });
 
   it('renders anchored links from message content and preserves jump navigation', async () => {

@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, type ReactNode } from 'react';
-import { useLocation, useNavigate, type NavigateFunction } from 'react-router-dom';
+import { useNavigate, type NavigateFunction } from 'react-router-dom';
 
 import { focusAnnotationPreviewForHost } from '@/components/chat/messageStreamAnnotationGuard';
 import { getSessionRouteOwnerId } from '@/lib/orcaSessionIdentity';
@@ -80,11 +80,15 @@ export function useSidebarTargetSessionId(contentSessionId?: string): string | u
  */
 export function useGuardedSessionNavigate(): NavigateFunction {
   const navigate = useNavigate();
-  const location = useLocation();
   return useCallback(
     ((...args: Parameters<NavigateFunction>) => {
       const route = args[0];
-      const currentSessionId = getSessionRouteOwnerId(location.pathname);
+      // Desktop uses HashRouter; guard-tier fixtures may render without a Router
+      // and set only a normal pathname. Read the live URL at navigation time.
+      const currentPath = window.location.hash
+        ? window.location.hash.slice(1).split(/[?#]/, 1)[0]
+        : window.location.pathname;
+      const currentSessionId = getSessionRouteOwnerId(currentPath);
       const targetSessionId = typeof route === 'string' ? getSessionRouteOwnerId(route) : null;
       const retainedInSplitPane = targetSessionId
         ? getSplitPanes(splitGroupStore.getSnapshot().root).some(
@@ -94,7 +98,7 @@ export function useGuardedSessionNavigate(): NavigateFunction {
       if (!retainedInSplitPane && focusAnnotationPreviewForHost(currentSessionId)) return;
       return (navigate as (...args: Parameters<NavigateFunction>) => ReturnType<NavigateFunction>)(...args);
     }) as NavigateFunction,
-    [location.pathname, navigate],
+    [navigate],
   );
 }
 

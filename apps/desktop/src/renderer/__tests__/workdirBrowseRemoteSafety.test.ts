@@ -522,6 +522,10 @@ describe('workdir browse remote safety', () => {
     expect(embeddedNavigationSource).toContain(
       'focusAnnotationPreviewForHost(currentSessionId)',
     );
+    expect(embeddedNavigationSource).toContain(
+      "window.location.hash.slice(1).split(/[?#]/, 1)[0]",
+    );
+    expect(embeddedNavigationSource).not.toContain('useLocation()');
     expect(sessionLinkSource).toContain('useGuardedSessionNavigate()');
     expect(handoffCardSource).toContain('useGuardedSessionNavigate()');
     expect(automationBadgeSource).toContain('useGuardedSessionNavigate()');
