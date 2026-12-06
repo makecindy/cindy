@@ -195,6 +195,73 @@ describe('Sidebar secondary-window lazy feature content', () => {
     expect(document.documentElement.style.getPropertyValue('--sidebar-visible-width')).toBe('');
   });
 
+  // Regression (CN-ZZ97-CDC4): descendant transitions/animations bubbling into <aside>
+  // must not start rAF loops, and own geometry transitions must not call getAnimations()
+  // immediately after writing :root --sidebar-visible-width (312ms forced recalc).
+  it('ignores bubbled child transitions and avoids post-write getAnimations during own transitions', () => {
+    const previous = window.electronAPI;
+    const send = vi.fn();
+    let rect = { left: 0, right: 260, height: 800 };
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(() => rect as DOMRect);
+    const getAnimations = vi.fn(() => [{ playState: 'running' }]);
+    const rafCallbacks: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', vi.fn((cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    }));
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      disconnect() {}
+    });
+    window.electronAPI = { ...previous, platform: 'darwin',
+      theme: { ...previous?.theme, setSidebarWidth: send } } as typeof previous;
+    const view = render(<Harness isCollapsed={false} />);
+    try {
+      const aside = view.container.querySelector('aside')!;
+      Object.defineProperty(aside, 'getAnimations', { configurable: true, value: getAnimations });
+      const child = aside.querySelector('div')!;
+
+      // Bubbled child transitionrun / animationstart must not schedule rAF.
+      const childTransition = new Event('transitionrun', { bubbles: true });
+      Object.defineProperty(childTransition, 'propertyName', { value: 'width' });
+      child.dispatchEvent(childTransition);
+      child.dispatchEvent(new Event('animationstart', { bubbles: true }));
+      expect(rafCallbacks).toHaveLength(0);
+
+      // Non-geometry transition on <aside> itself must also be ignored.
+      const colorTransition = new Event('transitionrun', { bubbles: true });
+      Object.defineProperty(colorTransition, 'propertyName', { value: 'background-color' });
+      aside.dispatchEvent(colorTransition);
+      expect(rafCallbacks).toHaveLength(0);
+
+      // Own geometry transition runs rAF without calling getAnimations() after writing :root.
+      const widthRun = new Event('transitionrun', { bubbles: true });
+      Object.defineProperty(widthRun, 'propertyName', { value: 'width' });
+      aside.dispatchEvent(widthRun);
+      expect(rafCallbacks).toHaveLength(1);
+
+      rect = { left: 0, right: 140, height: 800 };
+      act(() => rafCallbacks.shift()!(16));
+      expect(document.documentElement.style.getPropertyValue('--sidebar-visible-width')).toBe('140px');
+      expect(getAnimations).not.toHaveBeenCalled();
+
+      // transitionend cancels the trailing rAF and syncs the resting width immediately.
+      const widthEnd = new Event('transitionend', { bubbles: true });
+      Object.defineProperty(widthEnd, 'propertyName', { value: 'width' });
+      rect = { left: 0, right: 0, height: 800 };
+      aside.dispatchEvent(widthEnd);
+      expect(document.documentElement.style.getPropertyValue('--sidebar-visible-width')).toBe('0px');
+      expect(window.cancelAnimationFrame).toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      window.electronAPI = previous;
+      bounds.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   // 2026-11-18 用户要求：收件箱开关放在侧边栏顶部前进／后退这一排的右端，只属于任务列表
   // （接管顶部导航的 Feature），设置等页面与窄栏不出现；点击切换并按本机保存。这台电脑第一次
   // 开启收件箱时弹出介绍，之后不再出现。

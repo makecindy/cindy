@@ -21,12 +21,26 @@ let imageInput: boolean | null = null;
 let finishOldImageSave: (() => void) | null = null;
 const authChanges = subscription('authChanged');
 let compactionPct: number | null = null;
-const contextView = () => ({ limit: 272000, isCustomized: false,
-  compaction: { pct: compactionPct ?? 90, isCustomized: compactionPct !== null },
-  codexContext: { contextWindow: 272000, usableContextWindow: 258400,
-    autoCompactTokenLimit: Math.floor(272000 * (compactionPct ?? 90) / 100),
-    modelMaxContextWindow: 1050000, source: 'config', fallbackModel: false },
-});
+let contextLimit: number | null = null;
+const contextView = (isClaude = false) => isClaude
+  ? ({
+      limit: contextLimit,
+      isCustomized: contextLimit !== null,
+      compaction: { pct: compactionPct ?? 90, isCustomized: compactionPct !== null },
+    })
+  : ({
+      limit: contextLimit ?? 272000,
+      isCustomized: contextLimit !== null,
+      compaction: { pct: compactionPct ?? 90, isCustomized: compactionPct !== null },
+      codexContext: {
+        contextWindow: contextLimit ?? 272000,
+        usableContextWindow: Math.floor((contextLimit ?? 272000) * 0.95),
+        autoCompactTokenLimit: Math.floor((contextLimit ?? 272000) * (compactionPct ?? 90) / 100),
+        modelMaxContextWindow: 1050000,
+        source: 'config',
+        fallbackModel: false,
+      },
+    });
 
 void mountPage({
   host: ctx => {
@@ -61,10 +75,18 @@ void mountPage({
       }
       return { value, mixed: false };
     },
-    getModelContextLimit: async () => contextView(),
+    getModelContextLimit: async () => contextView(ctx.case === 'claude-400k'),
+    setModelContextLimit: async (_target: unknown, limit: number | null) => {
+      contextLimit = limit;
+      return contextView(ctx.case === 'claude-400k');
+    },
+    resetModelContextLimit: async () => {
+      contextLimit = null;
+      return contextView(ctx.case === 'claude-400k');
+    },
     setModelCompaction: async (_target: unknown, pct: number | null) => {
       compactionPct = pct;
-      return contextView();
+      return contextView(ctx.case === 'claude-400k');
     },
     onProvidersChanged: subscription('providersChanged'),
     } };
@@ -72,6 +94,32 @@ void mountPage({
   render: ctx => {
     if (ctx.case === 'third-party-speed') {
       const provider = thirdPartySpeedProvider();
+      return <ModelAdvancedDrawer provider={provider} row={buildUnionRows(provider)[0]}
+        open onOpenChange={()=>{}} pricePresentationOf={()=>null} onDisable={()=>{}}
+        disabled={false} paymentRequired={false}/>;
+    }
+    if (ctx.case === 'claude-400k') {
+      const id = 'claude-opus-4-6';
+      const meta = resolveModelMetadata(BUNDLED_CATALOG.modelRegistry, 'anthropic', id, undefined, undefined, 'claude-code');
+      const model: CatalogModel = {
+        id,
+        name: meta.name ?? 'Claude Opus 4.6',
+        group: 'anthropic',
+        nativeApi: 'anthropic-messages',
+        contextWindow: 400_000,
+        contextWindowMax: 1_000_000,
+        maxOutput: meta.maxOutput ?? 128_000,
+        efforts: meta.efforts ?? ['low', 'medium', 'high', 'max'],
+        defaultEffort: meta.defaultEffort ?? 'high',
+        supportsImageInput: true,
+      };
+      const baseProvider = BUNDLED_CATALOG.providers.find(p => p.id === 'anthropic') ?? BUNDLED_CATALOG.providers[0];
+      const provider: ProviderView = {
+        ...baseProvider,
+        connected: true,
+        agents: ['claude-code'],
+        models: { 'claude-code': [model] },
+      };
       return <ModelAdvancedDrawer provider={provider} row={buildUnionRows(provider)[0]}
         open onOpenChange={()=>{}} pricePresentationOf={()=>null} onDisable={()=>{}}
         disabled={false} paymentRequired={false}/>;

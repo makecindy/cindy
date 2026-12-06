@@ -1938,10 +1938,12 @@ export function useVoiceInput(
     };
   }, [editor, inspectDictionaryLearningTransaction]);
 
-  // Mount-time prewarm: pull provider auth into main's hot cache, and create
-  // the shared AudioContext + load the PCM worklet module. Both calls are
-  // idempotent and throttled internally — running on every ChatInput mount
-  // is cheap. Errors are swallowed; prewarm must never disrupt the UI.
+  // Mount-time prewarm: pull provider auth into main's hot cache (async IPC,
+  // throttled internally). AudioContext + worklet creation is deliberately
+  // deferred until voice input is prepared or started (prepare() /
+  // WebMicAudioEngine.start()), because `new AudioContext()` synchronously
+  // blocks the renderer main thread during non-voice view mounts (ChatInput,
+  // Settings UserPromptSection / HelpThreadView, etc.).
   useEffect(() => {
     const bridge = getVoiceInputBridge();
     if (disabledRef.current || !bridge) return;
@@ -1949,7 +1951,6 @@ export function useVoiceInput(
       sourceLanguage: voiceInputSettings.language,
       refinementEnabled: voiceInputSettings.refinementEnabled,
     })?.catch(() => undefined);
-    void prewarmVoiceInputAudio(getVoiceInputWorkletUrl()).catch(() => undefined);
     if (import.meta.env.DEV) void prewarmVoiceInputBenchmarkFixture().catch(() => undefined);
   }, [voiceInputSettings.language, voiceInputSettings.refinementEnabled]);
 
@@ -1993,11 +1994,14 @@ export function useVoiceInput(
 
   const prepare = useCallback(() => {
     const bridge = getVoiceInputBridge();
-    if (disabledRef.current || !bridge || !editorRef.current || editorRef.current.isDestroyed) return;
+    const hasTarget = editorRef.current
+      ? !editorRef.current.isDestroyed
+      : Boolean(optionsRef.current?.textTarget);
+    if (disabledRef.current || !bridge || !hasTarget) return;
     if (!['idle', 'done', 'error'].includes(stateRef.current)) return;
-    // Every composer mouse-down reaches here, including ordinary clicks and
-    // text selection. Opening even an authorized microphone can switch Bluetooth
-    // headphones to call audio, so leave device capture to start() after the hold.
+    // Called once a hold gesture is recognized (never on ordinary clicks/selection).
+    // Opening even an authorized microphone can switch Bluetooth headphones to
+    // call audio, so leave device capture to start() while warming AudioContext/auth.
     void prewarmVoiceInputAudio(getVoiceInputWorkletUrl()).catch(() => undefined);
     void bridge.prewarm?.({
       sourceLanguage: voiceInputSettings.language,

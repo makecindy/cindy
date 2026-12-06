@@ -7,6 +7,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { InstalledGhost } from '../../../shared/ghost';
+import type { PluginViewUsageActivation } from '../../../shared/pluginUsage';
 import { broadcastTaskViewOpen, GhostTaskViewSlot, type TaskViewSlotDeps } from '../taskViewSlot';
 import { GhostErrandSlot } from '../errandSlot';
 
@@ -43,6 +44,19 @@ function makeSlot(overrides: Partial<TaskViewSlotDeps> = {}) {
 }
 
 describe('taskViewSlot', () => {
+  it('hands metering to actual task activation and marks a validated gesture separately from an unspecified source', () => {
+    const usageActivation: NonNullable<TaskViewSlotDeps['usageActivation']> = (_ghost, instanceId, source) => ({
+      eventId: 'host-event', instanceId, kind: 'task-view', source,
+      owner: { dataOwnerId: 'owner', ownerGeneration: 1 }, revision: 'revision',
+    });
+    const { slot, pushes } = makeSlot({ usageActivation });
+    slot.setRevealSession(vi.fn());
+    expect(slot.handleRequest('sim', { peek: true, focus: true }).ok).toBe(true);
+    expect(slot.handleRequest('sim', {}).ok).toBe(true);
+    expect(slot.handleRequest('sim', { focus: true }).ok).toBe(true);
+    expect((pushes as { usageActivation: PluginViewUsageActivation }[]).map(push => push.usageActivation.source))
+      .toEqual(['unspecified', 'user']);
+  });
   // PR #6939 discussion_r4357789335：focus 不能把插件自报布尔值当作真实点击。
   // unit：复用派活手势账本，最小输入为无手势/过期/其他实例/已消费票据。
   it('requires a fresh, one-shot host gesture for the requesting plugin instance', () => {

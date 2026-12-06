@@ -50,6 +50,7 @@ export interface CardActionDispatchDeps {
   wake(ghost: InstalledGhost): Promise<void>;
   /** 管子下行投递(electronSandboxAdapter.sendToGhostLogic)。 */
   sendToGhost(ghostId: string, payload: GhostPipeEventPush): void;
+  onDelivered?(ghostId: string, sessionId: string | null): void;
   /**
    * 为本次受信点击签发 Agent 一次性票据。插件没申请 agent 槽或卡片没有
    * session 归属时返回 null，card-action 仍照常投递。
@@ -61,7 +62,7 @@ export interface CardActionDispatchDeps {
    * key = 新结果的画布卡位(衍生卡位,极端回退原 callId)。sessionId 查无
    * (老卡无会话归属)时不上报。
    */
-  onActivityStart?(key: string, sessionId: string): void;
+  onActivityStart?(key: string, sessionId: string, ghostId: string): void;
   ownerScope?: GhostOwnerScope;
   now?(): number;
   /** 卡内模型下拉框选中的模型当前是否可用(本机按 cindy.pickModel 同一判据,远程按那里的目录)。 */
@@ -286,9 +287,11 @@ export class GhostCardActionDispatcher {
       return { ok: false, reason: 'deliver-failed' };
     }
 
+    if (!change && ownerUsable()) this.deps.onDelivered?.(ghostId, sessionId);
+
     // 呼吸起点:投递成功即亮(意识后台干活从这一刻开始;结束/兜底由
     // 活动跟踪器按 card-update state / TTL 收口)。
-    if (sessionId && !change) this.deps.onActivityStart?.(fields ? callId : spawnCallId, sessionId);
+    if (sessionId && !change && ownerUsable()) this.deps.onActivityStart?.(fields ? callId : spawnCallId, sessionId, ghostId);
 
     if (!change) this.deps.log?.info('card-action delivered', { ghostId, callId, actionId, spawnCallId });
     return { ok: true };

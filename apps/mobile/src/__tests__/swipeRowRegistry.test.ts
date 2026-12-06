@@ -36,8 +36,11 @@ describe('buildSessionActionMenu', () => {
 });
 
 describe('sessionOptionsInboxMode', () => {
-  it('drops inbox actions only for the pinned section; shared and search rows keep the list mode', () => {
+  // Unit (docs/product-rules/task-inbox.md, 2026-11-25 & 2026-12-03):
+  // Pinned shortcut rows and Inbox Working rows omit snooze/wake; Pending/Snoozed/shared/search keep it.
+  it('drops inbox actions for pinned and working sections while other rows keep the list mode', () => {
     expect(sessionOptionsInboxMode(true, { pinnedSection: true })).toBe(false);
+    expect(sessionOptionsInboxMode(true, { workingSection: true })).toBe(false);
     expect(sessionOptionsInboxMode(true)).toBe(true);
     expect(sessionOptionsInboxMode(false)).toBe(false);
   });

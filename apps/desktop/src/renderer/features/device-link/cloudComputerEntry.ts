@@ -9,6 +9,7 @@
 import { useEffect, useState } from 'react';
 
 import { useOptionalAuthUser, useOptionalDataOwnerGeneration } from '@/contexts/AuthContext';
+import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import { cloudComputerEntry } from '@cindy/maker-shared/device-list';
 
@@ -16,23 +17,43 @@ export type CloudComputerEntry = NonNullable<ReturnType<typeof cloudComputerEntr
 /** 入口本身的动作,外加「添加云主机」(已有云主机、还能再开一台时)。 */
 export type CloudComputerAction = CloudComputerEntry['action'] | 'addCloud';
 
+let cloudEntryCacheByApi = new WeakMap<object, { owner: string; entry: CloudComputerEntry | null }>();
+subscribeDataOwnerGeneration(() => {
+  cloudEntryCacheByApi = new WeakMap<object, { owner: string; entry: CloudComputerEntry | null }>();
+});
+
+function readCloudEntryCache(owner: string): { owner: string; entry: CloudComputerEntry | null } | null {
+  const api = typeof window !== 'undefined' ? window.electronAPI?.deviceLink : undefined;
+  if (!api) return null;
+  const cached = cloudEntryCacheByApi.get(api);
+  return cached && cached.owner === owner ? cached : null;
+}
+
 /** 本账号的云主机入口;不是组织成员、未开通或读取失败时为 null。 */
-export function useCloudComputerEntry(): CloudComputerEntry | null {
+export function useCloudComputerEntry(enabled = true): CloudComputerEntry | null {
   const user = useOptionalAuthUser();
   const generation = useOptionalDataOwnerGeneration();
   const member = user?.membershipKind === 'org' ? user.id : undefined;
   const org = user?.orgId;
   // 换账号或数据归属换代后,旧账号读回来的结果不再展示。
   const owner = JSON.stringify([member, org, generation]);
-  const [result, setResult] = useState<{ owner: string; entry: CloudComputerEntry | null } | null>(null);
+  const [result, setResult] = useState<{ owner: string; entry: CloudComputerEntry | null } | null>(() =>
+    readCloudEntryCache(owner),
+  );
   useEffect(() => {
-    if (!member || !org) return;
+    if (!enabled || !member || !org) return;
+    const cached = readCloudEntryCache(owner);
+    if (cached) setResult(cached);
     let current = true;
-    const read = window.electronAPI?.deviceLink?.cloudComputerEntry;
+    const api = window.electronAPI?.deviceLink;
+    const read = api?.cloudComputerEntry;
     if (read)
       void read()
         .then((value) => {
-          if (current) setResult({ owner, entry: cloudComputerEntry(value, member, org) });
+          if (!current) return;
+          const next = { owner, entry: cloudComputerEntry(value, member, org) };
+          if (api) cloudEntryCacheByApi.set(api, next);
+          setResult(next);
         })
         .catch(() => {
           if (current) setResult(null);
@@ -40,8 +61,8 @@ export function useCloudComputerEntry(): CloudComputerEntry | null {
     return () => {
       current = false;
     };
-  }, [member, org, owner]);
-  return result?.owner === owner ? result.entry : null;
+  }, [enabled, member, org, owner]);
+  return enabled && result?.owner === owner ? result.entry : null;
 }
 
 /** 入口提供的动作,按展示顺序:入口自己的动作在前,能再开一台时随后是「添加云主机」。 */

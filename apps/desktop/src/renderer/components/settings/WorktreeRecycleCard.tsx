@@ -17,8 +17,21 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DeviceNameSource } from '@cindy/maker-shared/device-list';
 import { Button } from '@/components/ui/button';
+import { Select } from '@/components/ui/select';
+import { SettingsBlock, SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
+import { Switch } from '@/components/ui/switch';
+import { formatBytes } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
 import { toast } from '@/lib/toast';
+import { cleanupWorktreeBatches } from '@/lib/worktreeCleanupBatches';
 import type { WorktreeRecycleStatus } from '../../../shared/worktreeRecycle';
+import {
+  DEFAULT_WORKTREE_AUTO_CLEANUP_POLICY,
+  WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS,
+  type WorktreeAutoCleanupDays,
+  type WorktreeAutoCleanupPolicy,
+  type WorktreeRepoStorageOverview,
+  type WorktreeStorageOverviewResponse,
+} from '../../../shared/worktreeWorkspaceClutter';
 
 function remoteRecordKey(record: PendingRemotePrecreatedWorktree): string {
   return `${record.deviceId}:${record.sessionId}:${record.createdAt}`;
@@ -36,6 +49,137 @@ export function WorktreeRecycleCard() {
   const loading = useRef(false);
   const refreshQueued = useRef(false);
   const controlBusy = useRef(false);
+
+  // P2: Auto-cleanup policy + cross-repo worktree storage governance
+  const [policy, setPolicy] = useState<WorktreeAutoCleanupPolicy>({
+    ...DEFAULT_WORKTREE_AUTO_CLEANUP_POLICY,
+    customized: false,
+  });
+  const [overview, setOverview] = useState<WorktreeStorageOverviewResponse | null>(null);
+  const [cleaningRepo, setCleaningRepo] = useState<string | null>(null);
+  const overviewBusy = useRef(false);
+  const governanceQueued = useRef(false);
+  const policyWriteEpoch = useRef(0);
+
+  const refreshGovernance = useCallback(async (): Promise<void> => {
+    const api = window.electronAPI;
+    if (!api) return;
+    if (overviewBusy.current) {
+      governanceQueued.current = true;
+      return;
+    }
+    overviewBusy.current = true;
+    const epochAtStart = policyWriteEpoch.current;
+    try {
+      const policyPromise =
+        typeof api.worktreeGetAutoCleanupPolicy === 'function'
+          ? api.worktreeGetAutoCleanupPolicy().then((nextPolicy) => {
+              if (nextPolicy && policyWriteEpoch.current === epochAtStart) {
+                setPolicy(nextPolicy);
+              }
+            }).catch(() => undefined)
+          : Promise.resolve();
+      const overviewPromise =
+        typeof api.worktreeStorageOverview === 'function'
+          ? api.worktreeStorageOverview().then((nextOverview) => {
+              if (nextOverview) setOverview(nextOverview);
+            }).catch(() => undefined)
+          : Promise.resolve();
+      await Promise.all([policyPromise, overviewPromise]);
+    } finally {
+      overviewBusy.current = false;
+      if (governanceQueued.current) {
+        governanceQueued.current = false;
+        void refreshGovernance();
+      }
+    }
+  }, []);
+
+  const updatePolicy = useCallback(
+    async (patch: Partial<Pick<WorktreeAutoCleanupPolicy, 'enabled' | 'idleDays' | 'deleteMergedBranches'>>) => {
+      const setter = window.electronAPI?.worktreeSetAutoCleanupPolicy;
+      if (typeof setter !== 'function') return;
+      const writeEpoch = ++policyWriteEpoch.current;
+      try {
+        const next = await setter(patch);
+        if (policyWriteEpoch.current === writeEpoch) {
+          setPolicy(next);
+        }
+      } catch {
+        toast.error(t('settings.worktreeStorage.policySaveFailed'));
+      }
+    },
+    [t],
+  );
+
+  const cleanRepoSafe = useCallback(
+    async (repo: WorktreeRepoStorageOverview) => {
+      const cleanFn = window.electronAPI?.worktreeCleanupIdle;
+      if (typeof cleanFn !== 'function' || repo.safePaths.length === 0 || cleaningRepo !== null) return;
+      setCleaningRepo(repo.baseRepo);
+      try {
+        const res = await cleanupWorktreeBatches(cleanFn, {
+          baseRepo: repo.baseRepo,
+          paths: repo.safePaths,
+          allowUnpushed: false,
+          deleteMergedBranches: policy.deleteMergedBranches,
+        });
+        if (res.removedCount > 0) {
+          toast.success(
+            t('settings.worktreeStorage.cleanedToast', {
+              count: res.removedCount,
+              size: formatBytes(res.reclaimedBytes),
+            }),
+          );
+        } else {
+          toast.info(t('settings.worktreeStorage.nothingCleanedToast'));
+        }
+      } catch {
+        toast.error(t('settings.worktreeStorage.cleanFailed'));
+      } finally {
+        await refreshGovernance();
+        setCleaningRepo(null);
+      }
+    },
+    [cleaningRepo, policy.deleteMergedBranches, refreshGovernance, t],
+  );
+
+  const cleanAllSafe = useCallback(async () => {
+    const cleanFn = window.electronAPI?.worktreeCleanupIdle;
+    if (typeof cleanFn !== 'function' || !overview || cleaningRepo !== null) return;
+    const targets = overview.repos.filter((r) => r.safePaths.length > 0);
+    if (targets.length === 0) return;
+    setCleaningRepo('__all__');
+    try {
+      let totalRemoved = 0;
+      let totalBytes = 0;
+      for (const repo of targets) {
+        const res = await cleanupWorktreeBatches(cleanFn, {
+          baseRepo: repo.baseRepo,
+          paths: repo.safePaths,
+          allowUnpushed: false,
+          deleteMergedBranches: policy.deleteMergedBranches,
+        });
+        totalRemoved += res.removedCount;
+        totalBytes += res.reclaimedBytes;
+      }
+      if (totalRemoved > 0) {
+        toast.success(
+          t('settings.worktreeStorage.cleanedToast', {
+            count: totalRemoved,
+            size: formatBytes(totalBytes),
+          }),
+        );
+      } else {
+        toast.info(t('settings.worktreeStorage.nothingCleanedToast'));
+      }
+    } catch {
+      toast.error(t('settings.worktreeStorage.cleanFailed'));
+    } finally {
+      await refreshGovernance();
+      setCleaningRepo(null);
+    }
+  }, [cleaningRepo, overview, policy.deleteMergedBranches, refreshGovernance, t]);
 
   const refresh = useCallback(async (): Promise<void> => {
     if (loading.current) { refreshQueued.current = true; return; }
@@ -82,10 +226,14 @@ export function WorktreeRecycleCard() {
 
   useEffect(() => {
     void refresh();
-    const onFocus = () => { void refresh(); };
+    void refreshGovernance();
+    const onFocus = () => {
+      void refresh();
+      void refreshGovernance();
+    };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [refresh]);
+  }, [refresh, refreshGovernance]);
 
   const control = async (row: WorktreeRecycleStatus, action: 'retry' | 'keep') => {
     if (controlBusy.current) return;
@@ -167,9 +315,166 @@ export function WorktreeRecycleCard() {
   const hasRemoteSection = remoteRecords.length > 0 || !remoteStorageReadable;
   const showLocalRows = !failed && rows !== null && rows.length > 0;
   const showEmpty = !failed && rows !== null && rows.length === 0 && !hasRemoteSection;
+  const totalIdleCount = overview ? overview.repos.reduce((sum, r) => sum + r.idleCount, 0) : 0;
+  const totalSafeCount = overview ? overview.repos.reduce((sum, r) => sum + r.safeCount, 0) : 0;
+  const hasGovernanceApi =
+    typeof window.electronAPI?.worktreeGetAutoCleanupPolicy === 'function' ||
+    typeof window.electronAPI?.worktreeStorageOverview === 'function';
 
   return (
-    <div className="mt-6 rounded-xl border border-[var(--border-default)] p-4">
+    <div className="mt-9 flex flex-col gap-6">
+      <SettingsSection
+        title={t(worktreeRecycleCardSettings.worktreeStorageTitle.titleKey)}
+        titleId={worktreeRecycleCardSettings.worktreeStorageTitle.targetId}
+        description={t('settings.worktreeStorage.description')}
+        headingLevel={3}
+        testId="settings-worktree-storage-section"
+      >
+        <SettingsCard>
+          <SettingsRow
+            id={worktreeRecycleCardSettings.worktreeStorageAutoClean.targetId}
+            title={t(worktreeRecycleCardSettings.worktreeStorageAutoClean.titleKey)}
+            hint={t('settings.worktreeStorage.autoCleanDesc')}
+            trailing={
+              <Switch
+                data-setting-id={worktreeRecycleCardSettings.worktreeStorageAutoClean.id}
+                data-testid="settings-worktree-auto-clean-switch"
+                checked={policy.enabled}
+                disabled={!hasGovernanceApi}
+                onCheckedChange={(checked) => void updatePolicy({ enabled: checked })}
+                aria-label={t(worktreeRecycleCardSettings.worktreeStorageAutoClean.titleKey)}
+              />
+            }
+          />
+          <SettingsRow
+            title={t('settings.worktreeStorage.idleDaysTitle')}
+            hint={t('settings.worktreeStorage.idleDaysDesc')}
+            trailing={
+              <Select
+                data-setting-id={worktreeRecycleCardSettings.worktreeStorageAutoClean.id}
+                size="compact"
+                width="xs"
+                label={t('settings.worktreeStorage.idleDaysTitle')}
+                disabled={!hasGovernanceApi}
+                value={String(policy.idleDays)}
+                onValueChange={(val) =>
+                  void updatePolicy({ idleDays: Number(val) as WorktreeAutoCleanupDays })
+                }
+                options={WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS.map((days) => ({
+                  value: String(days),
+                  label:
+                    days === 14
+                      ? t('settings.worktreeStorage.daysRecommended', { days })
+                      : t('settings.worktreeStorage.daysOption', { days }),
+                }))}
+              />
+            }
+          />
+          <SettingsRow
+            title={t('settings.worktreeStorage.deleteBranchesTitle')}
+            hint={t('settings.worktreeStorage.deleteBranchesDesc')}
+            trailing={
+              <Switch
+                data-setting-id={worktreeRecycleCardSettings.worktreeStorageAutoClean.id}
+                data-testid="settings-worktree-delete-branches-switch"
+                checked={policy.deleteMergedBranches}
+                disabled={!hasGovernanceApi}
+                onCheckedChange={(checked) => void updatePolicy({ deleteMergedBranches: checked })}
+                aria-label={t('settings.worktreeStorage.deleteBranchesTitle')}
+              />
+            }
+          />
+          <SettingsBlock>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="text-13 font-medium text-[var(--settings-section-sublabel)]">
+                  {t('settings.worktreeStorage.overviewTitle')}
+                </div>
+                <p className="mt-1 text-12 leading-[1.4] text-[var(--text-secondary)]">
+                  {overview === null
+                    ? t('settings.worktreeStorage.overviewNotScanned')
+                    : totalIdleCount === 0
+                      ? t('settings.worktreeStorage.overviewEmpty')
+                      : t('settings.worktreeStorage.overviewSummary', {
+                          count: totalIdleCount,
+                          size: formatBytes(overview.totalIdleBytes),
+                          safeCount: totalSafeCount,
+                          safeSize: formatBytes(overview.safeReclaimableBytes),
+                        })}
+                </p>
+                {overview?.isMacOs && totalIdleCount > 0 && (
+                  <p className="mt-0.5 text-11 leading-[1.4] text-[var(--text-tertiary)]">
+                    {t('newChat.workspaceCleanup.apfsEstimateNote')}
+                  </p>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <Button
+                  data-setting-id={worktreeRecycleCardSettings.worktreeStorageTitle.id}
+                  variant="secondary"
+                  size="md"
+                  disabled={!hasGovernanceApi || cleaningRepo !== null}
+                  onClick={() => void refreshGovernance()}
+                >
+                  {t('settings.worktreeStorage.rescan')}
+                </Button>
+                {totalSafeCount > 0 && (
+                  <Button
+                    data-testid="settings-clean-all-safe-btn"
+                    data-settings-search-action="Clean all safe idle worktrees across projects"
+                    variant="primary"
+                    size="md"
+                    disabled={cleaningRepo !== null}
+                    onClick={() => void cleanAllSafe()}
+                  >
+                    {t('settings.worktreeStorage.cleanAllSafe')}
+                  </Button>
+                )}
+              </div>
+            </div>
+            {overview && overview.repos.length > 0 && (
+              <ul className="mt-3 divide-y divide-[var(--border-default)] border-t border-[var(--border-default)]">
+                {overview.repos.map((repo) => (
+                  <li
+                    key={repo.baseRepo}
+                    className="flex flex-wrap items-center justify-between gap-3 py-2.5"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-13 font-medium text-[var(--text-primary)]">
+                        {repo.name}
+                      </div>
+                      <div className="truncate font-mono text-11 text-[var(--text-tertiary)]" title={repo.baseRepo}>
+                        {repo.baseRepo}
+                      </div>
+                      <div className="mt-0.5 text-12 text-[var(--text-secondary)]">
+                        {t('settings.worktreeStorage.repoSummary', {
+                          idle: repo.idleCount,
+                          size: formatBytes(repo.totalIdleBytes),
+                          safe: repo.safeCount,
+                          safeSize: formatBytes(repo.safeReclaimableBytes),
+                        })}
+                      </div>
+                    </div>
+                    {repo.safeCount > 0 && (
+                      <Button
+                        data-settings-search-action="Clean safe idle worktrees in this project"
+                        variant="secondary"
+                        size="sm"
+                        disabled={cleaningRepo !== null}
+                        onClick={() => void cleanRepoSafe(repo)}
+                      >
+                        {t('settings.worktreeStorage.cleanRepoSafe')}
+                      </Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </SettingsBlock>
+        </SettingsCard>
+      </SettingsSection>
+
+      <div className="rounded-xl border border-[var(--border-default)] p-4">
       <div className="flex items-center justify-between gap-4">
         <h3 id={worktreeRecycleCardSettings.worktreeRecycleTitle.targetId} className="text-sm font-medium text-[var(--text-primary)]">{t(worktreeRecycleCardSettings.worktreeRecycleTitle.titleKey)}</h3>
         <Button data-setting-id={worktreeRecycleCardSettings.worktreeRecycleTitle.id} variant="secondary" size="md" onClick={() => { void refresh(); }}>{t('settings.worktreeRecycle.refresh')}</Button>
@@ -229,6 +534,7 @@ export function WorktreeRecycleCard() {
           )}
         </div>
       )}
+      </div>
     </div>
   );
 }

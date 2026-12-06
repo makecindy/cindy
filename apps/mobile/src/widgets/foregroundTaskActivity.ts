@@ -54,6 +54,10 @@ export interface ForegroundActivitySource {
 }
 
 let nextOwner = 0;
+/** Coalesce rapid same-status bursts across multiple hosts so ActivityKit/WidgetKit
+ * is not woken every second while tasks churn in parallel; status transitions and
+ * endings still publish immediately. */
+export const FOREGROUND_ACTIVITY_MIN_WRITE_INTERVAL_MS = 2_500;
 
 /** One foreground/connection lifetime. Each host supplies the exact projection it uploads
  * for APNs. A list page, a failed read or a missing subscription is never a zero. */
@@ -75,6 +79,16 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
   }>();
   const active = () => !disposed && options.active();
   let previous: string | undefined;
+  let lastWrittenStatus: Status | null | undefined;
+  let lastWriteAt = -Infinity;
+  let coalesceTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const clearCoalesceTimer = () => {
+    if (coalesceTimer !== undefined) {
+      clearTimeout(coalesceTimer);
+      coalesceTimer = undefined;
+    }
+  };
 
   function publish() {
     if (!active() || !peers.size) return;
@@ -103,8 +117,24 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
       ...(companion ? { companion } : {}),
     } : null;
     const key = JSON.stringify(state);
-    if (key === previous) return;
+    if (key === previous) {
+      clearCoalesceTimer();
+      return;
+    }
+    const nextStatus: Status | null = state ? state.status : null;
+    const urgent = lastWrittenStatus === undefined || nextStatus === null || nextStatus === 'attention' || nextStatus !== lastWrittenStatus;
+    const elapsed = Date.now() - lastWriteAt;
+    if (!urgent && elapsed < FOREGROUND_ACTIVITY_MIN_WRITE_INTERVAL_MS) {
+      coalesceTimer ??= setTimeout(() => {
+        coalesceTimer = undefined;
+        publish();
+      }, FOREGROUND_ACTIVITY_MIN_WRITE_INTERVAL_MS - elapsed);
+      return;
+    }
+    clearCoalesceTimer();
     previous = key;
+    lastWrittenStatus = nextStatus;
+    lastWriteAt = Date.now();
     options.write(state, observedAt);
   }
 
@@ -163,7 +193,9 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
       // a conflict neither changes the account roster nor requires new subscriptions.
       rechecking = true;
       const generation = ++readGeneration;
+      clearCoalesceTimer();
       previous = undefined;
+      lastWrittenStatus = undefined;
       for (const peer of peers.values()) peer.verified = false;
       try {
         await Promise.all([...peers.keys()].map(device => readPeer(device, generation)));
@@ -179,6 +211,7 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
     },
     dispose() {
       disposed = true;
+      clearCoalesceTimer();
       listeners.delete(receive);
       for (const device of peers.keys()) void source.unsubscribe(owner, device, ['sessions']).catch(() => {});
     },

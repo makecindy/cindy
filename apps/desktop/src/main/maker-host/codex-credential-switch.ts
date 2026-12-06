@@ -42,6 +42,7 @@ function resolveAgentCredentialMode(input: Parameters<typeof resolveBaseCredenti
 }
 
 export interface ShouldCloseSessionForCredentialSwitchInput {
+  appliedClaudeToolSearch?: string;
   sessionId?: string;
   agentKind: AgentKind;
   remoteHostId?: string | null;
@@ -369,8 +370,11 @@ export function shouldCloseSessionForCredentialSwitch(
       hasClaudeNativeLogin()
     ) return true;
     // Tool Search is also spawn-time state, independent of the credential family.
-    if (claudeToolSearchMode(currentProviderId, currentMode, current?.auth.native) !==
-      claudeToolSearchMode(nextProviderId, nextMode, next?.auth.native)) return true;
+    if (input.appliedClaudeToolSearch === undefined && (currentProviderId !== nextProviderId || input.currentModel !== input.nextModel)) {
+      const target = claudeToolSearchMode(nextProviderId, nextMode, next?.auth.native, next?.routing['claude-code']?.supportsDeferredTools);
+      const applied = claudeToolSearchMode(currentProviderId, currentMode, current?.auth.native, current?.routing['claude-code']?.supportsDeferredTools);
+      if (applied !== target) return true;
+    }
   }
 
   // ── 远端压缩身份边界(codex, proxy-active)────────────────────────────────

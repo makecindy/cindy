@@ -29,6 +29,14 @@ export type LogSinkResult =
   /** status 0 = 网络层失败（离线 / DNS / 超时）。 */
   | { ok: false; batches: number; sentRecords: number; status: number; error?: string };
 
+export interface SendLogsOptions {
+  /**
+   * 崩溃锚点（epoch ms）。提供有效锚点时，按距任一锚点由近到远分批与发批，确保第 1 批
+   * 就送达崩溃现场；每批内部记录仍保持原始顺序。未提供有效锚点时回退到 `meta.crashAtMs`。
+   */
+  anchors?: readonly number[];
+}
+
 /** 单条上报记录在 wire 上的形状。值全部是字符串——web tracking 只接受字符串字段。 */
 function toWireLog(record: UploadRecord, uploadCode: string): Record<string, string> {
   return {
@@ -77,6 +85,27 @@ const PER_RECORD_OVERHEAD_BYTES = 1;
  */
 const ENVELOPE_RESERVE_BYTES = 4 * 1024;
 
+function minAnchorDistance(tsMs: number, anchors: readonly number[]): number {
+  if (!Number.isFinite(tsMs)) return Number.POSITIVE_INFINITY;
+  let best = Number.POSITIVE_INFINITY;
+  for (const anchor of anchors) {
+    const d = Math.abs(tsMs - anchor);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+function resolvePriorityAnchors(meta: LogUploadMeta, options?: SendLogsOptions): number[] {
+  if (options?.anchors) {
+    const explicit = options.anchors.filter((a) => Number.isFinite(a));
+    if (explicit.length > 0) return explicit;
+  }
+  if (meta.crashAtMs !== undefined && Number.isFinite(meta.crashAtMs)) {
+    return [meta.crashAtMs];
+  }
+  return [];
+}
+
 /**
  * 按条数与字节双上限切批。
  *
@@ -85,32 +114,63 @@ const ENVELOPE_RESERVE_BYTES = 4 * 1024;
  * 里没超限、编码后实际接近或超过服务端上限，被整批拒收，而崩溃标记因此留着反复重试
  * （2026-08-04 review P2；本函数原先的注释把它写成「保守高估」，方向恰好写反了）。
  *
+ * 当传入有效崩溃锚点 `anchors` 时，先按「距任一锚点由近到远」装批，再在每批内还原原始顺序：
+ * 这样第 1 批就精准送达崩溃现场（且装满单批预算，避免末批只剩几条时把紧邻崩溃的上下文挤到第 2 批），
+ * 避免 `crash-immediate` 退出前或 `crash-backfill` 中途失败时仅送达数小时前的旧日志、崩溃现场 0 条。
+ * 无有效锚点时（如手动上报）保持原始顺序不变。
+ *
  * 单条就超过预算时仍然单独成批：正文已在第四层截断过，这里再丢一次不如让服务端按自己的
  * 规则拒，我们据此收到明确的失败。
  */
 export function splitBatches(
   records: readonly UploadRecord[],
   uploadCode: string,
+  anchors?: readonly number[],
 ): Array<Array<Record<string, string>>> {
+  const validAnchors = anchors ? anchors.filter((a) => Number.isFinite(a)) : [];
+  const prioritize = validAnchors.length > 0;
   const budget = MAX_BATCH_BYTES - ENVELOPE_RESERVE_BYTES;
-  const batches: Array<Array<Record<string, string>>> = [];
-  let current: Array<Record<string, string>> = [];
-  let currentBytes = 0;
-  for (const record of records) {
+
+  const entries = records.map((record, index) => {
     const log = toWireLog(record, uploadCode);
-    const bytes = Buffer.byteLength(JSON.stringify(log), 'utf8') + PER_RECORD_OVERHEAD_BYTES;
+    return {
+      index,
+      log,
+      bytes: Buffer.byteLength(JSON.stringify(log), 'utf8') + PER_RECORD_OVERHEAD_BYTES,
+      distance: prioritize ? minAnchorDistance(Date.parse(record.ts), validAnchors) : 0,
+    };
+  });
+
+  if (prioritize) {
+    entries.sort((a, b) => (a.distance !== b.distance ? a.distance - b.distance : a.index - b.index));
+  }
+
+  const batches: Array<Array<Record<string, string>>> = [];
+  let current: typeof entries = [];
+  let currentBytes = 0;
+
+  const flush = (): void => {
+    if (current.length === 0) return;
+    if (prioritize) {
+      // 批内还原原始时间正序，不改变该批序列化后的 UTF-8 字节长度。
+      current.sort((a, b) => a.index - b.index);
+    }
+    batches.push(current.map((entry) => entry.log));
+    current = [];
+    currentBytes = 0;
+  };
+
+  for (const entry of entries) {
     const wouldExceed =
       current.length >= MAX_LOGS_PER_BATCH ||
-      (current.length > 0 && currentBytes + bytes > budget);
+      (current.length > 0 && currentBytes + entry.bytes > budget);
     if (wouldExceed) {
-      batches.push(current);
-      current = [];
-      currentBytes = 0;
+      flush();
     }
-    current.push(log);
-    currentBytes += bytes;
+    current.push(entry);
+    currentBytes += entry.bytes;
   }
-  if (current.length > 0) batches.push(current);
+  flush();
   return batches;
 }
 
@@ -157,10 +217,12 @@ export async function sendLogs(
   target: LogUploadTarget,
   meta: LogUploadMeta,
   records: readonly UploadRecord[],
+  options?: SendLogsOptions,
 ): Promise<LogSinkResult> {
   const url = buildTrackUrl(target);
   const tags = toWireTags(meta);
-  const batches = splitBatches(records, meta.uploadCode);
+  const priorityAnchors = resolvePriorityAnchors(meta, options);
+  const batches = splitBatches(records, meta.uploadCode, priorityAnchors);
   let sentRecords = 0;
   for (let i = 0; i < batches.length; i += 1) {
     const body = JSON.stringify({

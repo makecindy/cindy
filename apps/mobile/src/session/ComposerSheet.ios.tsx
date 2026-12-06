@@ -40,6 +40,7 @@ import {
   scrollContentBackground,
   listStyle,
   scrollDismissesKeyboard,
+  id,
 } from "@expo/ui/swift-ui/modifiers";
 import { useTranslation } from "react-i18next";
 import { ScrollView as RNScrollView, View, useWindowDimensions } from "react-native";
@@ -185,7 +186,14 @@ export function ComposerSheet({
                   <Form
                     testID={testID ? `${testID}.list` : undefined}
                     initialScrollTargetId={nativeRoot.initialScrollTargetId}
-                    modifiers={[...editModeModifiers, containerRelativeFrame({ axes: 'horizontal' }), scrollContentBackground("hidden")]}
+                    modifiers={[
+                      ...editModeModifiers,
+                      containerRelativeFrame({ axes: 'horizontal' }),
+                      scrollContentBackground("hidden"),
+                      scrollDismissesKeyboard("interactively"),
+                      // A new identity gives SwiftUI a fresh list, which is how the scroll offset goes back to the top.
+                      ...(nativeRoot.scrollResetKey ? [id(nativeRoot.scrollResetKey)] : []),
+                    ]}
                   >
                     {nativeRoot.content}
                   </Form>
@@ -200,7 +208,7 @@ export function ComposerSheet({
                     {nativeHeader}
                     <Form
                       testID={testID}
-                      modifiers={[...editModeModifiers, containerRelativeFrame({ axes: 'horizontal' }), scrollContentBackground("hidden")]}
+                      modifiers={[...editModeModifiers, containerRelativeFrame({ axes: 'horizontal' }), scrollContentBackground("hidden"), scrollDismissesKeyboard("interactively")]}
                     >
                       {children}
                     </Form>
@@ -223,6 +231,7 @@ export function ComposerSheet({
                   ...editModeModifiers,
                   containerRelativeFrame({ axes: 'horizontal' }),
                   scrollContentBackground("hidden"),
+                  scrollDismissesKeyboard("interactively"),
                   ...(aboveContent ? [padding({ top: -12 })] : []),
                   ...((nativeContentModifiers ?? []) as never[]),
                 ]}>

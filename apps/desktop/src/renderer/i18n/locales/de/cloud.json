@@ -222,7 +222,8 @@
       "offeredScheduledOnly": "Aktuell {{version}}. Wird im Update-Zeitfenster automatisch aktualisiert.",
       "badgeScheduled": "Geplant",
       "sleepAfterUpdate": "Ruhezustand nach dem Update möglich",
-      "wakeAfterUpdate": "Aufwecken nach dem Update möglich"
+      "wakeAfterUpdate": "Aufwecken nach dem Update möglich",
+      "retiredBadge": "Wird nicht mehr vergeben"
     },
     "onboarding": {
       "subtitle": "Cloud Cindy anfordern und verwalten",

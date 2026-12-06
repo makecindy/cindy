@@ -1,3 +1,5 @@
+import { channelQuestionAnswerOrigin } from '../maker-ipc/telegramQuestionReply.js';
+import { beginOfficialCardTurn, observeOfficialFeishuReply } from './taskCards.js';
 /**
  * hook-control/session-runner.ts
  * ---------------------------------------------------------------------------
@@ -33,12 +35,13 @@ import { beginChannelToolScope, type HookTurnScope } from '../im/shared/channelT
 import { restoreAutoReviewUserIntent } from '../maker-ipc/autoReviewUserIntent.js';
 import { getSessionRuntimeStartOverride } from '../maker-ipc/sessionRuntimeControl.js';
 
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import { TASK_IMAGE_MAX_BYTES } from '../cindy-media/taskImageDeliveryCore.js';
 import { readImRuntimePorts, type ImRuntimePorts } from '../im/shared/runtimePorts.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { getSessionRowSnapshot, getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
 import { listMessagesForAgentHandoff } from '../localDb/agentHandoffHistory.js';
 import { isUnsafeLocalTaskImagePath, localTaskImagePath, rewriteTaskImageReferences } from '../cindy-media/taskImageMarkdown';
@@ -119,11 +122,13 @@ import { isQuotaExhaustionFailure, terminalErrorText } from '../im/shared/turnRe
 import { createTurnPresenter } from '../im/shared/turnPresenter.js';
 import { setActivityNotice } from '../im/shared/turnActivity.js';
 import {
-  decideChannelOverloadRecovery,
-  formatChannelOverloadRetryNotice,
-  formatChannelOverloadSwitchNotice,
+  decideChannelFallbackRecovery,
+  formatChannelRecoveryNotice,
+  formatChannelSourceSwitchNotice,
+  isChannelFallbackCandidateError,
   isChannelOverloadError,
 } from '../im/shared/overloadAutoRetry.js';
+import type { ModelGroupSwitchCause } from '../maker-ipc/botCandidateRecovery.js';
 import { resolveSessionErrorContext } from '../im/shared/sessionProviderLabel.js';
 import { unlinkLocalFileLinks } from '../im/shared/localFileLinks.js';
 import {
@@ -160,7 +165,7 @@ import { modernLocaleOf, type SupportedLocale } from '../../shared/locale.js';
 
 export interface HookSessionRunnerPorts {
   attachmentRoot(): string;
-  prepareBotSessionForImSend?(sessionId: string): Promise<string | null>;
+  prepareBotSessionForImSend?(sessionId: string, signal?: AbortSignal): Promise<string | null>;
   prepareNewSession?(options: Parameters<ImRuntimePorts['createSession']>[0]): Promise<void>;
   createDraft: typeof import('../maker-host/session-storage.js').desktopSessionStorage.create;
   createMessage: typeof import('../localDb/ipc/messages.js').createMessage;
@@ -168,6 +173,7 @@ export interface HookSessionRunnerPorts {
   touchUserSendInDb: typeof import('../localDb/ipc/sessions.js').touchUserSendInDb;
   setSessionProviderIdInDb: typeof import('../localDb/ipc/sessions.js').setSessionProviderIdInDb;
   setSessionSourceInDb: typeof import('../localDb/ipc/sessions.js').setSessionSourceInDb;
+  setSessionImChannelInDb?: typeof import('../localDb/ipc/sessions.js').setSessionImChannelInDb;
   setWorktreePathInDb: typeof import('../localDb/ipc/sessions.js').setWorktreePathInDb;
   getWorktree: typeof import('../worktree/worktreeStoreCore.js').get;
   removeWorktree: typeof import('../worktree/WorktreeManager.js').removeWorktreeForSession;
@@ -213,6 +219,14 @@ async function sendHookTurn(
       context: `hook:${connectionId}`,
     });
     dispatched = outcome.dispatched;
+    if (!outcome.dispatched) {
+      const rejected = !result.accepted ? result : null;
+      return {
+        ...outcome,
+        ...(typeof rejected?.diagnostic === 'string' ? { diagnostic: rejected.diagnostic } : {}),
+        ...(rejected?.upstreamStatus !== undefined ? { upstreamStatus: rejected.upstreamStatus } : {}),
+      };
+    }
     return outcome;
   } finally {
     // A throw means maker-core did not accept dispatch. The reservation
@@ -394,7 +408,7 @@ async function resolveNewSessionConfig(
   providerSnapshot?: ProviderView[],
   sharedProject = false,
   options?: { dryRun?: boolean },
-): Promise<ResolvedHookSessionConfig & { fingerprint: string; modelGroupStart?: string }> {
+): Promise<ResolvedHookSessionConfig & { fingerprint: string; modelGroup?: string; modelGroupStart?: string }> {
   const inputs = hookDefaultInputs(overrides, sourceIm, workspaceCtx, sharedProject);
   const fingerprint = hookDefaultsFingerprint(inputs);
   let providers: ProviderView[] | null = null;
@@ -451,6 +465,7 @@ async function resolveNewSessionConfig(
           ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
           permissionMode,
           fingerprint,
+          modelGroup: activeModelGroupId,
           ...(preparedToken ? { modelGroupStart: preparedToken } : {}),
         };
       }
@@ -494,6 +509,7 @@ async function resolveNewSessionConfig(
         ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
         permissionMode,
         fingerprint,
+        modelGroup: activeModelGroupId,
         ...(preparedToken ? { modelGroupStart: preparedToken } : {}),
       };
     }
@@ -1305,8 +1321,14 @@ export function createMakerHookSessionRunner(
           if (createOnlySessionSource !== null) {
             assertAccount?.();
             await ports.setSessionSourceInDb(req.sessionId, createOnlySessionSource);
+          } else if (req.source?.im?.trim()) {
+            assertAccount?.();
+            await ports.setSessionImChannelInDb?.(req.sessionId, req.source.im.trim());
           }
           assertAccount?.();
+          if (resolved?.modelGroupStart && accountStillCurrent()) {
+            getModelGroupStartBridge()?.attach(req.sessionId, resolved.modelGroupStart);
+          }
           await recordNewTaskDefaultRoute(req.sessionId);
           assertAccount?.();
           await ports.touchUserSendInDb(req.sessionId).catch((err) => {
@@ -1360,6 +1382,13 @@ export function createMakerHookSessionRunner(
               createOpts.model = admitted.model;
               if (admitted.providerId !== null) createOpts.providerId = admitted.providerId;
               if (admitted.effort !== undefined) createOpts.effort = admitted.effort || undefined;
+              // 须在 startSession 前按 req.sessionId 绑定智能路由（与引擎类型无关，含 acp）：
+              // 1) 让 withPluginEngineAccounts / withSubscriptionAccounts 在首轮启动时读到展开账号槽位；
+              // 2) 避免被下方仅面向内置 session-provider-store 的 `agentKind !== 'acp'` 守卫跳过，
+              //    导致首轮 ACP 撞配额时查不到路由绑定而无法换源。
+              if (resolved?.modelGroupStart && accountStillCurrent()) {
+                getModelGroupStartBridge()?.attach(req.sessionId, resolved.modelGroupStart);
+              }
               return startSession({
                 ...createOpts,
                 model: admitted.model,
@@ -1426,9 +1455,6 @@ export function createMakerHookSessionRunner(
         if (req.isNew) {
           if (sessionProviderId && accountStillCurrent()) {
             setSessionProvider(session.id, sessionProviderId);
-          }
-          if (resolved?.modelGroupStart && accountStillCurrent()) {
-            getModelGroupStartBridge()?.attach(session.id, resolved.modelGroupStart);
           }
         } else {
           hydrateSessionProvider(session.id, rowProviderId);
@@ -1573,10 +1599,13 @@ export function createMakerHookSessionRunner(
         };
       };
       /** 单次 attempt 结束时的资源回收（过载重试前复用，保留 headlessTurn.closed = false 以便下一轮重新登记）。 */
+      let releaseFeishuCards: (() => void) | undefined;
       let releaseXCompanionScope: (() => void) | undefined;
       let activeHookTurnScope: (HookTurnScope & { inputClientId?: string }) | undefined;
       let hookUserMessagePersisted = false;
       const releaseAttemptResources = (): void => {
+        releaseFeishuCards?.();
+        releaseFeishuCards = undefined;
         releaseXCompanionScope?.();
         releaseXCompanionScope = undefined;
         activeHookTurnScope = undefined;
@@ -1621,6 +1650,8 @@ export function createMakerHookSessionRunner(
         const newSessionSource = hookSessionSource(req.source?.im);
         if (newSessionSource !== null && accountStillCurrent()) {
           await ports.setSessionSourceInDb(session.id, newSessionSource);
+        } else if (req.source?.im?.trim() && accountStillCurrent()) {
+          await ports.setSessionImChannelInDb?.(session.id, req.source.im.trim());
         }
         if (accountStillCurrent()) await recordNewTaskDefaultRoute(session.id);
         if (accountStillCurrent()) ports.emitSessionCreated(session.id);
@@ -1667,7 +1698,8 @@ export function createMakerHookSessionRunner(
           presenter: sharedPresenter,
           onTurnTerminal: () => notifyTurnTerminalOnce(),
           shouldDeferErrorTerminalNotify: (errorData, errorReason) =>
-            isChannelOverloadError(errorData, errorReason),
+            isChannelOverloadError(errorData, errorReason) ||
+            isChannelFallbackCandidateError(errorData, errorReason),
           ...(useTelegramProgressParity ? { flushProgressOnDone: true } : {}),
           onToolResult: (fullText) => {
             if (allowedFileRoots.length > 0) collectOutboundMedia(fullText, extraImageAbsPaths, log, req.source?.im);
@@ -1823,9 +1855,9 @@ export function createMakerHookSessionRunner(
       // 渲染层展示的用户消息保持来源 IM 原话。逐 turn 追加固定文本,教模型
       // 用 xdt-file 引用回传文件而非误用 cindy_feishu_bot(规则 9,实踩背景
       // 见 outbound.ts 的常量注释)。
-      // 只有 X 是公开回帖; 其它官方渠道交给伙伴时是主人与伙伴的私聊 / 群, 不加这条。
+      // 只有 X 是公开回帖; 其它官方渠道交给伙伴时是用户与伙伴的私聊 / 群, 不加这条。
       const publicCompanionNote = req.companionBotId && req.source?.im === 'x'
-        ? '\n[渠道说明] 本轮是主人通过官方 X 账号绑定发起的公开提问，最终回答将公开回帖。请勿公开伙伴记忆或工作目录中的私人信息。回复由当前 X 通道投递，不要另用 X Manager 发帖。'
+        ? '\n[渠道说明] 本轮是用户通过官方 X 账号绑定发起的公开提问，最终回答将公开回帖。请勿公开伙伴记忆或工作目录中的私人信息。回复由当前 X 通道投递，不要另用 X Manager 发帖。'
         : '';
       const promptWithNote = `${req.prompt}\n\n${buildHookPromptNote(req.source?.im)}${publicCompanionNote}`;
       let replacementHandoff: string | null = null;
@@ -1942,6 +1974,7 @@ export function createMakerHookSessionRunner(
           )
         : undefined;
       const bindAttemptProviderHooks = (): void => {
+        if (req.source?.im === 'feishu') releaseFeishuCards = beginOfficialCardTurn(session.id, session.instanceId, req.feishuCardCaller);
         if (req.onRuntimeRecovery) bindRuntimeRecoveryNotice(session, async (text) => {
           if (readImRuntimePorts().maker().getSession(session.id) !== session) return false;
           return req.onRuntimeRecovery!(text);
@@ -2005,7 +2038,20 @@ export function createMakerHookSessionRunner(
                     activeObserver?.setNotice([...pendingInteractionNotices.values()].at(-1) ?? null);
                   }).catch(() => undefined);
                 }
-                await req.onQuestion!(question, controls);
+                const send = req.sendQuestionReply;
+                if (question.delivery === 'async' && send && req.source?.im === 'feishu') {
+                  const questionSession = session;
+                  const owner = getCurrentDbClientSnapshot();
+                  const activate = (instance: object, clientId: string = randomUUID()) => instance === questionSession
+                    ? observeOfficialFeishuReply(questionSession.id, final => send(final, createHash('sha256').update(clientId).digest('hex')), owner)(instance)
+                    : undefined;
+                  const answerOrigin = channelQuestionAnswerOrigin(origin, activate);
+                  await req.onQuestion!(question, { ...controls, answer(decision) {
+                    controls.answer(decision, { origin: answerOrigin, onDispatching: () => activate(questionSession) });
+                  } });
+                } else {
+                  await req.onQuestion!(question, controls);
+                }
               },
             } : {}),
             sourceDescription: describeInteractionSource({
@@ -2035,6 +2081,45 @@ export function createMakerHookSessionRunner(
       };
 
       try {
+        const hasImages = imageBlocks.length > 0 || contextImageBlocks.length > 0;
+        let userMessagePersisted = false;
+        let pendingStartupFailure: { errorData: unknown; errorReason?: string | null; errorMessage: string } | null = null;
+        const buildHookStartupRejectionData = (
+          rejectedOutcome: { reason: string; diagnostic?: string; upstreamStatus?: number },
+        ) => ({
+          reason: rejectedOutcome.reason,
+          message: rejectedOutcome.diagnostic ?? rejectedOutcome.reason,
+          ...(rejectedOutcome.upstreamStatus !== undefined ? { errorStatus: rejectedOutcome.upstreamStatus } : {}),
+        });
+        const persistHookUserMessage = async (): Promise<void> => {
+          if (userMessagePersisted) return;
+          readImRuntimePorts().sessionControl.noteSilentStopUserSend(session.id);
+          readImRuntimePorts().sessionControl.startSessionRuntimeFallbackTurn?.(session.id);
+          await ports.createMessage(session.id, {
+            clientId: turnChangeAnchorClientId,
+            role: 'user',
+            content: userMessageContent,
+            agentMeta: {
+              origin,
+              ...(ownerHookSource ? { autoReviewUserText: userText, delivery: 'turn' as const } : {}),
+              ...(req.source
+                ? {
+                    hookSource: {
+                      ...req.source,
+                      ...(req.source.userText !== undefined ? { contentFormat: 'user-text' } : {}),
+                      // New messages only persist producer-supplied context.
+                      // Legacy prompt projection belongs to the read path.
+                      contextSnapshot: req.contextSnapshot ?? {},
+                    },
+                  }
+                : {}),
+            },
+          });
+          userMessagePersisted = true;
+          hookUserMessagePersisted = true;
+          if (activeHookTurnScope) activeHookTurnScope.inputClientId = turnChangeAnchorClientId;
+          getModelGroupStartBridge()?.dispatched(session.id, turnChangeAnchorClientId);
+        };
         try {
           const pendingHandoff = await readImRuntimePorts().pendingHandoff.peek(session.id);
           const withHandoff: UserMessage = pendingHandoff
@@ -2069,7 +2154,13 @@ export function createMakerHookSessionRunner(
           // 旧账号的请求。
           assertAccount?.();
           if (req.isNew && readImRuntimePorts().prepareDirectTurn) {
-            releaseSendLock = await readImRuntimePorts().sessionControl.acquirePendingAgentSwitchForDirectSend(session.id);
+            releaseSendLock = await readImRuntimePorts().sessionControl.acquirePendingAgentSwitchForDirectSend(
+              session.id,
+              undefined,
+              undefined,
+              undefined,
+              hasImages ? { hasImages: true } : undefined,
+            );
             assertAccount?.();
           }
           const readHookAutoReviewHistory = readImRuntimePorts().readAutoReviewHistory;
@@ -2124,31 +2215,7 @@ export function createMakerHookSessionRunner(
               // content 落 {text, images} 形态: 有图时 images 为 xdt-image:// URL
               // (桌面端聊天记录据此渲染出图片; parseUserContent 只认这种形态,
               // 裸 path 的 image block 会被忽略), 无图为纯文本 string。
-              readImRuntimePorts().sessionControl.noteSilentStopUserSend(session.id);
-              readImRuntimePorts().sessionControl.startSessionRuntimeFallbackTurn?.(session.id);
-              await ports.createMessage(session.id, {
-                clientId: turnChangeAnchorClientId,
-                role: 'user',
-                content: userMessageContent,
-                agentMeta: {
-                  origin,
-                  ...(ownerHookSource ? { autoReviewUserText: userText, delivery: 'turn' as const } : {}),
-                  ...(req.source
-                    ? {
-                        hookSource: {
-                          ...req.source,
-                          ...(req.source.userText !== undefined ? { contentFormat: 'user-text' } : {}),
-                          // New messages only persist producer-supplied context.
-                          // Legacy prompt projection belongs to the read path.
-                          contextSnapshot: req.contextSnapshot ?? {},
-                        },
-                      }
-                    : {}),
-                },
-              });
-              hookUserMessagePersisted = true;
-              if (activeHookTurnScope) activeHookTurnScope.inputClientId = turnChangeAnchorClientId;
-              getModelGroupStartBridge()?.dispatched(session.id, turnChangeAnchorClientId);
+              await persistHookUserMessage();
               await readImRuntimePorts().sessionControl.beginTurnChangeSetAtDispatch(session, turnChangeAnchorClientId);
               turnChangeSetStarted = true;
               // 每次被接受的 IM 消息都是一次用户发送: bump userSendAt 让排序
@@ -2164,189 +2231,262 @@ export function createMakerHookSessionRunner(
           if (!outcome.dispatched) {
             if (turnChangeSetStarted) clearPendingTurnChangeSets(session.id);
             observer.stop();
-            return fail(`send not dispatched: ${outcome.reason}`);
+            const startupErrData = buildHookStartupRejectionData(outcome);
+            if (
+              readImRuntimePorts().sessionControl.tryChannelModelGroupOverloadFallback &&
+              isChannelFallbackCandidateError(startupErrData, outcome.reason)
+            ) {
+              pendingStartupFailure = {
+                errorData: startupErrData,
+                errorReason: outcome.reason,
+                errorMessage: `send not dispatched: ${outcome.reason}`,
+              };
+            } else {
+              return fail(`send not dispatched: ${outcome.reason}`);
+            }
           }
-          // 与个人 IM turnRunner 的 route-resolved 时机一致：只有 provider 已
-          // 实际接受本次 send 后才执行 durable 群游标提交。回调失败不能反转
-          // 已受理 turn；旧游标会让下次最多重复携带，而不会永久跳过消息。
-          try {
-            await req.onProviderAccepted?.();
-          } catch (err) {
-            log.warn(
-              `provider-accepted callback failed for session=${session.id.slice(-8)}: ${
-                err instanceof Error ? err.message : String(err)
-              }`,
-            );
+          if (!pendingStartupFailure) {
+            // 与个人 IM turnRunner 的 route-resolved 时机一致：只有 provider 已
+            // 实际接受本次 send 后才执行 durable 群游标提交。回调失败不能反转
+            // 已受理 turn；旧游标会让下次最多重复携带，而不会永久跳过消息。
+            try {
+              await req.onProviderAccepted?.();
+            } catch (err) {
+              log.warn(
+                `provider-accepted callback failed for session=${session.id.slice(-8)}: ${
+                  err instanceof Error ? err.message : String(err)
+                }`,
+              );
+            }
           }
         } catch (err) {
           if (turnChangeSetStarted) clearPendingTurnChangeSets(session.id);
           observer.stop();
-          return fail(err instanceof Error ? err.message : String(err));
+          const errMsg = err instanceof Error ? err.message : String(err);
+          if (
+            readImRuntimePorts().sessionControl.tryChannelModelGroupOverloadFallback &&
+            isChannelFallbackCandidateError(err)
+          ) {
+            pendingStartupFailure = { errorData: err, errorMessage: errMsg };
+          } else {
+            return fail(errMsg);
+          }
         } finally {
           // 与个人 IM 一样，锁只保护切换到 send 完成，不跨整轮等待。
           releaseSendLock();
         }
 
         // turn 不设时长上限(见常量注释): 收口全靠 observer, 兜底在 maker-core
-        // 的 turn stall 看门狗。上游容量过载(upstream-overload / acp-overloaded / 529)终态时，
-        // 结合同池换号与智能路由（model-groups.md §4.1）做有界自动重试或换源续跑。
-        const hasImages = imageBlocks.length > 0 || contextImageBlocks.length > 0;
+        // 的 turn stall 看门狗。上游过载、限额、欠费、鉴权失败、模型不可用、瞬态错误或首派被拒时，
+        // 结合同池换号、智能路由（model-groups.md §4.1）与伙伴备用链做有界自动重试或换源续跑。
         let sameSourceRetryAttempt = 0;
         let totalOverloadAttempts = 0;
         let hadAnyOutput = false;
+        let forceContinuation = false;
         while (true) {
-          try {
-            await observer.finished;
-            break;
-          } catch (err) {
-            observer.stop();
-            hadAnyOutput = hadAnyOutput || observer.hasOutput;
-            const failTerminally = async (): Promise<HookRunOutcome> => {
-              notifyTurnTerminalOnce();
-              const collected = observer.errorReason === 'output-limit'
-                ? await collectOutboundForFinalText(
-                  ports,
-                  session.id, turnTextsFor(observer), extraImageAbsPaths, allowedFileRoots, log, req.source?.im, req.relayXVideo,
-                )
-                : { finalText: '' };
-              // 额度类失败要说清是哪个供应商: 名字只在这里按需读一次(读不到退回「当前供应商」)。
-              const message = isQuotaExhaustionFailure(observer.errorData)
-                ? terminalErrorText(observer.errorData, {
-                  ...await resolveSessionErrorContext(session.id),
-                  botLabel: req.source?.im === 'telegram' ? imText('imBot.text.hook.run.telegramOfficialBot') : req.origin.connectionName,
-                  surface: 'official',
+          let err: unknown;
+          let errData: unknown;
+          let errReason: string | null | undefined;
+          let fromStartupFailure = false;
+          if (pendingStartupFailure) {
+            fromStartupFailure = true;
+            errData = pendingStartupFailure.errorData;
+            errReason = pendingStartupFailure.errorReason;
+            err = new Error(pendingStartupFailure.errorMessage);
+            pendingStartupFailure = null;
+          } else {
+            try {
+              await observer.finished;
+              break;
+            } catch (caught) {
+              observer.stop();
+              hadAnyOutput = hadAnyOutput || observer.hasOutput;
+              err = caught;
+              errData = observer.errorData;
+              errReason = observer.errorReason;
+            }
+          }
+          const failTerminally = async (): Promise<HookRunOutcome> => {
+            if (!fromStartupFailure || userMessagePersisted) notifyTurnTerminalOnce();
+            const collected = !fromStartupFailure && errReason === 'output-limit'
+              ? await collectOutboundForFinalText(
+                ports,
+                session.id, turnTextsFor(observer), extraImageAbsPaths, allowedFileRoots, log, req.source?.im, req.relayXVideo,
+              )
+              : { finalText: '' };
+            // 额度类失败要说清是哪个供应商: 名字只在这里按需读一次(读不到退回「当前供应商」)。
+            const message = !fromStartupFailure && isQuotaExhaustionFailure(errData)
+              ? terminalErrorText(errData, {
+                ...await resolveSessionErrorContext(session.id),
+                botLabel: req.source?.im === 'telegram' ? imText('imBot.text.hook.run.telegramOfficialBot') : req.origin.connectionName,
+                surface: 'official',
+              })
+              : err instanceof Error ? err.message : String(err);
+            return { ...fail(message, '', errReason ?? undefined), ...collected };
+          };
+          const activeSessionControl = readImRuntimePorts().sessionControl;
+          const canEvaluateRecovery = !req.isCancelRequested?.() && accountStillCurrent();
+          const [canSwitch, modelGroupAutoSwitch, botFallback] = canEvaluateRecovery
+            ? await Promise.all([
+                fromStartupFailure
+                  ? Promise.resolve(false)
+                  : activeSessionControl.canSwitchTaskAccount(req.sessionId).catch(() => false),
+                activeSessionControl.canUseModelGroupOverloadFallback
+                  ? activeSessionControl.canUseModelGroupOverloadFallback(req.sessionId).catch(() => false)
+                  : Promise.resolve(false),
+                activeSessionControl.canUseBotRuntimeFallback
+                  ? activeSessionControl.canUseBotRuntimeFallback(req.sessionId).catch(() => false)
+                  : Promise.resolve(false),
+              ])
+            : [false, false, false];
+          const recovery = canEvaluateRecovery && !req.isCancelRequested?.() && accountStillCurrent()
+            ? decideChannelFallbackRecovery({
+                errorData: errData,
+                errorReason: errReason,
+                sameSourceAttempt: sameSourceRetryAttempt,
+                totalAttempt: totalOverloadAttempts,
+                hasOutput: hadAnyOutput,
+                hadInTurnOverloadRetry: observer.hadOverloadRetryNotice,
+                canSwitchAccount: canSwitch,
+                modelGroupAutoSwitch,
+                botFallback,
+                fromStartupFailure,
+              })
+            : { action: 'stop' as const };
+          if (recovery.action === 'stop') {
+            return await failTerminally();
+          }
+          forceContinuation = forceContinuation || recovery.forceContinuation;
+          const useContinuationPrompt = hadAnyOutput || forceContinuation;
+          releaseAttemptResources();
+          let sourceSwitch: { from: string; to: string } | undefined;
+          let switchCause: ModelGroupSwitchCause = 'overload';
+          let recoveryMaxAttempts: number;
+          if (setActivityNotice(sharedPresenter.activity, formatChannelRecoveryNotice(recovery, errData))) {
+            sharedPresenter.ensureProgressTicker();
+            sharedPresenter.scheduleProgress();
+          }
+          if (recovery.action === 'switch-model-group') {
+            totalOverloadAttempts += 1;
+            recoveryMaxAttempts = recovery.maxTotalAttempts;
+            switchCause = recovery.cause;
+            log.warn(
+              `hook turn switching Smart Routing/companion source (session=${session.id.slice(-8)}, cause=${recovery.cause}, totalAttempt=${totalOverloadAttempts}/${recovery.maxTotalAttempts}, hasOutput=${hadAnyOutput})`,
+            );
+            // 必须在获取 send 锁前执行：maybeApplySessionRuntimeFallback 内部会获取 send 锁。
+            const fallbackResult = activeSessionControl.tryChannelModelGroupOverloadFallback
+              ? await activeSessionControl.tryChannelModelGroupOverloadFallback(req.sessionId, {
+                  hasImages,
+                  ...(!useContinuationPrompt && userMessagePersisted ? { retryClientId: turnChangeAnchorClientId } : {}),
+                  ...(recovery.accountUnavailable ? { accountUnavailable: true } : {}),
+                  ...(recovery.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+                  ...(recovery.cause !== 'overload' ? { fallbackReason: recovery.cause } : {}),
+                  ...(recovery.allowBotFallback ? { allowBotFallback: true } : {}),
+                  isCurrent: () =>
+                    !req.isCancelRequested?.() && accountStillCurrent() && req.cancelSignal?.aborted !== true,
                 })
-                : err instanceof Error ? err.message : String(err);
-              return { ...fail(message, '', observer.errorReason), ...collected };
-            };
-            const activeSessionControl = readImRuntimePorts().sessionControl;
-            const canEvaluateRecovery = !req.isCancelRequested?.() && accountStillCurrent();
-            const [canSwitch, modelGroupAutoSwitch] = canEvaluateRecovery
-              ? await Promise.all([
-                  activeSessionControl.canSwitchTaskAccount(req.sessionId).catch(() => false),
-                  activeSessionControl.canUseModelGroupOverloadFallback
-                    ? activeSessionControl.canUseModelGroupOverloadFallback(req.sessionId).catch(() => false)
-                    : Promise.resolve(false),
-                ])
-              : [false, false];
-            const recovery = canEvaluateRecovery && !req.isCancelRequested?.() && accountStillCurrent()
-              ? decideChannelOverloadRecovery({
-                  errorData: observer.errorData,
-                  errorReason: observer.errorReason,
-                  sameSourceAttempt: sameSourceRetryAttempt,
-                  totalAttempt: totalOverloadAttempts,
-                  hasOutput: hadAnyOutput,
-                  hadInTurnOverloadRetry: observer.hadOverloadRetryNotice,
-                  canSwitchAccount: canSwitch,
-                  modelGroupAutoSwitch,
-                })
-              : { action: 'stop' as const };
-            if (recovery.action === 'stop') {
+              : { outcome: 'unchanged' as const };
+            if (req.isCancelRequested?.() || !accountStillCurrent()) {
+              if (!fromStartupFailure) notifyTurnTerminalOnce();
+              return fail(
+                req.isCancelRequested?.()
+                  ? imText('imBot.text.hook.run.cancelledBeforeRun')
+                  : (err instanceof Error ? err.message : String(err)),
+                '',
+                errReason ?? undefined,
+              );
+            }
+            if (fallbackResult.outcome !== 'switched') {
+              log.warn(
+                `hook Smart Routing/companion switch did not switch (session=${session.id.slice(-8)}, outcome=${fallbackResult.outcome})`,
+              );
               return await failTerminally();
             }
-            releaseAttemptResources();
-            let sourceSwitch: { from: string; to: string } | undefined;
-            let recoveryMaxAttempts: number;
-            if (recovery.action === 'switch-model-group') {
-              totalOverloadAttempts += 1;
-              recoveryMaxAttempts = recovery.maxTotalAttempts;
-              log.warn(
-                `hook turn hit upstream-overload; switching Smart Routing source (session=${session.id.slice(-8)}, totalAttempt=${totalOverloadAttempts}/${recovery.maxTotalAttempts}, hasOutput=${hadAnyOutput})`,
-              );
-              // 必须在获取 send 锁前执行：maybeApplySessionRuntimeFallback 内部会获取 send 锁。
-              const fallbackResult = activeSessionControl.tryChannelModelGroupOverloadFallback
-                ? await activeSessionControl.tryChannelModelGroupOverloadFallback(req.sessionId, {
-                    hasImages,
-                    ...(!hadAnyOutput ? { retryClientId: turnChangeAnchorClientId } : {}),
-                    isCurrent: () =>
-                      !req.isCancelRequested?.() && accountStillCurrent() && req.cancelSignal?.aborted !== true,
-                  })
-                : { outcome: 'unchanged' as const };
-              if (req.isCancelRequested?.() || !accountStillCurrent()) {
-                notifyTurnTerminalOnce();
-                return fail(
-                  req.isCancelRequested?.()
-                    ? imText('imBot.text.hook.run.cancelledBeforeRun')
-                    : (err instanceof Error ? err.message : String(err)),
-                  '',
-                  observer.errorReason,
-                );
-              }
-              if (fallbackResult.outcome !== 'switched') {
-                log.warn(
-                  `hook Smart Routing overload switch did not switch (session=${session.id.slice(-8)}, outcome=${fallbackResult.outcome})`,
-                );
-                return await failTerminally();
-              }
-              sameSourceRetryAttempt = 0;
-              sourceSwitch = fallbackResult.sourceSwitch;
-              if (sourceSwitch && setActivityNotice(sharedPresenter.activity, formatChannelOverloadSwitchNotice(sourceSwitch))) {
-                sharedPresenter.ensureProgressTicker();
-                sharedPresenter.scheduleProgress();
-              }
-            } else {
-              sameSourceRetryAttempt = recovery.attempt;
-              totalOverloadAttempts += 1;
-              recoveryMaxAttempts = recovery.maxAttempts;
-              const delayMs = recovery.delayMs;
-              log.warn(
-                `hook turn hit upstream-overload; retrying (session=${session.id.slice(-8)}, attempt=${recovery.attempt}/${recovery.maxAttempts}, hasOutput=${hadAnyOutput}, canSwitchAccount=${canSwitch}, delayMs=${delayMs})`,
-              );
-              if (setActivityNotice(sharedPresenter.activity, formatChannelOverloadRetryNotice(recovery.attempt, recovery.maxAttempts))) {
-                sharedPresenter.ensureProgressTicker();
-                sharedPresenter.scheduleProgress();
-              }
-              await new Promise<void>((resolve) => {
-                const shouldStop = (): boolean =>
-                  Boolean(req.isCancelRequested?.()) || !accountStillCurrent() || req.cancelSignal?.aborted === true;
-                if (shouldStop()) {
-                  resolve();
-                  return;
-                }
-                let settled = false;
-                let timer: ReturnType<typeof setTimeout> | null = null;
-                let poll: ReturnType<typeof setInterval> | null = null;
-                const finish = (): void => {
-                  if (settled) return;
-                  settled = true;
-                  if (timer !== null) clearTimeout(timer);
-                  if (poll !== null) clearInterval(poll);
-                  req.cancelSignal?.removeEventListener('abort', finish);
-                  resolve();
-                };
-                req.cancelSignal?.addEventListener('abort', finish, { once: true });
-                timer = setTimeout(finish, delayMs);
-                timer.unref?.();
-                // 兼容未传 cancelSignal 的调用方以及账号切换边界，无需等完整个退避窗口。
-                poll = setInterval(() => {
-                  if (shouldStop()) finish();
-                }, 200);
-                poll.unref?.();
-              });
-              if (req.isCancelRequested?.() || !accountStillCurrent()) {
-                notifyTurnTerminalOnce();
-                return fail(
-                  req.isCancelRequested?.()
-                    ? imText('imBot.text.hook.run.cancelledBeforeRun')
-                    : (err instanceof Error ? err.message : String(err)),
-                  '',
-                  observer.errorReason,
-                );
-              }
+            sameSourceRetryAttempt = 0;
+            sourceSwitch = fallbackResult.sourceSwitch;
+            if (setActivityNotice(sharedPresenter.activity, formatChannelSourceSwitchNotice(sourceSwitch, recovery.cause))) {
+              sharedPresenter.ensureProgressTicker();
+              sharedPresenter.scheduleProgress();
             }
-            let releaseRetryLock = (): void => {};
-            let retryTurnChangeSetStarted = false;
-            try {
-              releaseRetryLock = await readImRuntimePorts().sessionControl.acquirePendingAgentSwitchForDirectSend(req.sessionId);
+          } else {
+            sameSourceRetryAttempt = recovery.attempt;
+            totalOverloadAttempts += 1;
+            recoveryMaxAttempts = recovery.maxAttempts;
+            const delayMs = recovery.delayMs;
+            log.warn(
+              `hook turn hit retryable upstream error; retrying (session=${session.id.slice(-8)}, attempt=${recovery.attempt}/${recovery.maxAttempts}, hasOutput=${hadAnyOutput}, canSwitchAccount=${canSwitch}, delayMs=${delayMs})`,
+            );
+            await new Promise<void>((resolve) => {
+              const shouldStop = (): boolean =>
+                Boolean(req.isCancelRequested?.()) || !accountStillCurrent() || req.cancelSignal?.aborted === true;
+              if (shouldStop()) {
+                resolve();
+                return;
+              }
+              let settled = false;
+              let timer: ReturnType<typeof setTimeout> | null = null;
+              let poll: ReturnType<typeof setInterval> | null = null;
+              const finish = (): void => {
+                if (settled) return;
+                settled = true;
+                if (timer !== null) clearTimeout(timer);
+                if (poll !== null) clearInterval(poll);
+                req.cancelSignal?.removeEventListener('abort', finish);
+                resolve();
+              };
+              req.cancelSignal?.addEventListener('abort', finish, { once: true });
+              timer = setTimeout(finish, delayMs);
+              timer.unref?.();
+              // 兼容未传 cancelSignal 的调用方以及账号切换边界，无需等完整个退避窗口。
+              poll = setInterval(() => {
+                if (shouldStop()) finish();
+              }, 200);
+              poll.unref?.();
+            });
+            if (req.isCancelRequested?.() || !accountStillCurrent()) {
+              notifyTurnTerminalOnce();
+              return fail(
+                req.isCancelRequested?.()
+                  ? imText('imBot.text.hook.run.cancelledBeforeRun')
+                  : (err instanceof Error ? err.message : String(err)),
+                '',
+                errReason ?? undefined,
+              );
+            }
+          }
+          let releaseRetryLock = (): void => {};
+          let retryTurnChangeSetStarted = false;
+          try {
+            const directSendLockOptions = {
+              ...(hasImages ? { hasImages: true } : {}),
+              ...(recovery.action === 'retry-same-source' ? { skipPrepareUnhealthySession: true } : {}),
+            };
+            releaseRetryLock = await readImRuntimePorts().sessionControl.acquirePendingAgentSwitchForDirectSend(
+              req.sessionId,
+              undefined,
+              undefined,
+              undefined,
+              Object.keys(directSendLockOptions).length > 0 ? directSendLockOptions : undefined,
+            );
               let retryHandoff: string | undefined;
-              const retryOption = !hadAnyOutput
+              const retryOption = !useContinuationPrompt
                 ? {
                     userClientId: turnChangeAnchorClientId,
                     onHandoff: (_full: string, forRetry: string) => { retryHandoff = forRetry; },
                   }
                 : undefined;
-              const needsRouteRefresh = recovery.action === 'switch-model-group'
-                || await readImRuntimePorts().sessionControl.prepareUnhealthySessionForSend(req.sessionId, retryOption);
+              const preparedUnhealthy = recovery.action === 'retry-same-source'
+                ? await readImRuntimePorts().sessionControl.prepareUnhealthySessionForSend(req.sessionId, retryOption)
+                : false;
+              if (recovery.action === 'retry-same-source' && recovery.requireAccountSwitch && !preparedUnhealthy) {
+                log.warn(
+                  `hook account-switch retry aborted: replacement account no longer available (session=${session.id.slice(-8)})`,
+                );
+                releaseRetryLock();
+                releaseRetryLock = (): void => {};
+                return await failTerminally();
+              }
+              const needsRouteRefresh = recovery.action === 'switch-model-group' || preparedUnhealthy;
               if (needsRouteRefresh) {
                 createOpts.resumeSessionId = undefined;
                 const recovered = await getSessionRowSnapshotStrict(req.sessionId);
@@ -2391,7 +2531,7 @@ export function createMakerHookSessionRunner(
                   if (runtimeOverride.model || recovered.effort !== undefined) {
                     setSessionEffort(req.sessionId, nextEffort);
                   }
-                  if (recovery.action === 'switch-model-group') {
+                  if (recovery.action === 'switch-model-group' || preparedUnhealthy) {
                     setSessionProvider(req.sessionId, nextProviderId);
                   }
                 }
@@ -2404,7 +2544,7 @@ export function createMakerHookSessionRunner(
               }
               session = await startSession(createOpts);
               if (session.agentKind !== 'acp') {
-                if (recovery.action === 'switch-model-group') {
+                if (recovery.action === 'switch-model-group' || preparedUnhealthy) {
                   setSessionProvider(session.id, sessionProviderId);
                 } else {
                   hydrateSessionProvider(session.id, sessionProviderId);
@@ -2423,10 +2563,10 @@ export function createMakerHookSessionRunner(
 
               const retryPendingHandoff = await readImRuntimePorts().pendingHandoff.peek(
                 session.id,
-                !hadAnyOutput ? turnChangeAnchorClientId : undefined,
+                !useContinuationPrompt ? turnChangeAnchorClientId : undefined,
               );
               const effectiveHandoff = retryHandoff ?? retryPendingHandoff;
-              const retryBaseContent = hadAnyOutput ? CONTINUE_AFTER_ERROR_PROMPT : sendContent;
+              const retryBaseContent = useContinuationPrompt ? CONTINUE_AFTER_ERROR_PROMPT : sendContent;
               const retryMessage: UserMessage = effectiveHandoff
                 ? (prependHandoffToUserMessage(
                     { type: 'user', content: retryBaseContent },
@@ -2443,7 +2583,7 @@ export function createMakerHookSessionRunner(
                   ? {
                       [MAIN_OWNED_SEND_CONTEXT]: {
                         origin: trustedChannelOrigin,
-                        rawChannelText: hadAnyOutput ? CONTINUE_AFTER_ERROR_PROMPT : userText,
+                        rawChannelText: useContinuationPrompt ? CONTINUE_AFTER_ERROR_PROMPT : userText,
                         ...(autoReviewReferences ? { autoReviewReferences } : {}),
                       },
                     }
@@ -2452,7 +2592,7 @@ export function createMakerHookSessionRunner(
                   ? {
                       resolveAutoReviewUserIntent: async () => {
                         const history = await readHookRetryAutoReviewHistory(session.id).catch(() => []);
-                        if (hadAnyOutput) return restoreAutoReviewUserIntent(history);
+                        if (useContinuationPrompt) return restoreAutoReviewUserIntent(history);
                         return restoreAutoReviewUserIntent(history, {
                           clientId: turnChangeAnchorClientId,
                           content: typeof userMessageContent === 'string' ? { text: userMessageContent } : userMessageContent,
@@ -2470,7 +2610,11 @@ export function createMakerHookSessionRunner(
                 onAccepted: async () => {
                   markHeadlessTurnDispatched();
                   assertAccount?.();
-                  if (hadAnyOutput) {
+                  if (!userMessagePersisted) {
+                    refineHookTaskTitle(req, req.userText?.trim() || req.source?.userText?.trim() || '');
+                    await persistHookUserMessage();
+                    void ports.touchUserSendInDb(session.id).catch(() => undefined);
+                  } else if (useContinuationPrompt) {
                     await ports.createMessage(session.id, {
                       clientId: retryClientId,
                       role: 'user',
@@ -2488,7 +2632,7 @@ export function createMakerHookSessionRunner(
                                 agentSwitch: {
                                   from: sourceSwitch.from,
                                   to: sourceSwitch.to,
-                                  cause: 'overload' as const,
+                                  cause: switchCause,
                                 },
                               },
                             }
@@ -2498,7 +2642,7 @@ export function createMakerHookSessionRunner(
                   }
                   await readImRuntimePorts().sessionControl.beginTurnChangeSetAtDispatch(
                     session,
-                    hadAnyOutput ? retryClientId : turnChangeAnchorClientId,
+                    useContinuationPrompt ? retryClientId : turnChangeAnchorClientId,
                   );
                   retryTurnChangeSetStarted = true;
                 },
@@ -2509,18 +2653,48 @@ export function createMakerHookSessionRunner(
               if (!retryOutcome.dispatched) {
                 if (retryTurnChangeSetStarted) clearPendingTurnChangeSets(session.id);
                 observer.stop();
+                const retryStartupErrData = buildHookStartupRejectionData(retryOutcome);
+                if (
+                  readImRuntimePorts().sessionControl.tryChannelModelGroupOverloadFallback &&
+                  isChannelFallbackCandidateError(retryStartupErrData, retryOutcome.reason)
+                ) {
+                  pendingStartupFailure = {
+                    errorData: retryStartupErrData,
+                    errorReason: retryOutcome.reason,
+                    errorMessage: `send not dispatched: ${retryOutcome.reason}`,
+                  };
+                  continue;
+                }
                 notifyTurnTerminalOnce();
                 return fail(`send not dispatched: ${retryOutcome.reason}`);
+              }
+              if (fromStartupFailure) {
+                try {
+                  await req.onProviderAccepted?.();
+                } catch (acceptedErr) {
+                  log.warn(
+                    `provider-accepted callback failed for session=${session.id.slice(-8)}: ${
+                      acceptedErr instanceof Error ? acceptedErr.message : String(acceptedErr)
+                    }`,
+                  );
+                }
               }
             } catch (retryErr) {
               if (retryTurnChangeSetStarted) clearPendingTurnChangeSets(session.id);
               observer.stop();
+              const retryErrMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+              if (
+                readImRuntimePorts().sessionControl.tryChannelModelGroupOverloadFallback &&
+                isChannelFallbackCandidateError(retryErr)
+              ) {
+                pendingStartupFailure = { errorData: retryErr, errorMessage: retryErrMsg };
+                continue;
+              }
               notifyTurnTerminalOnce();
-              return fail(retryErr instanceof Error ? retryErr.message : String(retryErr));
+              return fail(retryErrMsg);
             } finally {
               releaseRetryLock();
             }
-          }
         }
       } finally {
         sharedPresenter.stopProgress();
@@ -2586,7 +2760,7 @@ export function createMakerHookSessionRunner(
     async run(req) {
       if (req.isNew) return runner.run(req);
       if (req.companionBotId) {
-        const blocked = await ports.prepareBotSessionForImSend?.(req.sessionId);
+        const blocked = await ports.prepareBotSessionForImSend?.(req.sessionId, req.cancelSignal);
         if (blocked) return { status: 'error' as const, finalText: '', errorMessage: blocked, durationMs: 0 };
       }
       // 切换可能重建引擎，必须先应用选择，再读 meta、建会话和挂观察器。
@@ -2608,8 +2782,11 @@ export function createMakerHookSessionRunner(
         // 新任务配置解析已校验来源和模型可用性。
         isRouteUsable: async () => true,
       });
+      const hookReqHasImages = Boolean(req.attachments?.some((a) => a.mimeType?.startsWith('image/')));
       let release: (() => void) | undefined = await readImRuntimePorts().sessionControl.acquirePendingAgentSwitchForImSend(
-        req.sessionId, () => follower.syncUnderLock(req.sessionId),
+        req.sessionId,
+        () => follower.syncUnderLock(req.sessionId),
+        hookReqHasImages ? { hasImages: true } : undefined,
       );
       const releaseOnce = (): void => {
         const unlock = release;

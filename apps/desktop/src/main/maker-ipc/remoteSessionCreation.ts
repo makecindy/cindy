@@ -9,6 +9,7 @@ import type { PluginEngineView } from '../../shared/pluginEngines.js';
 import type { SessionCreatedBy } from '../../shared/sessionOrigin.js';
 import type { HandoffWorkingDirValidation } from './handoffWorkingDir.js';
 import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
+import type { ModelGroupSessionStart, ModelGroupStartPrepared } from '../model-groups/sessionStart.js';
 
 type Failure = { ok: false; errorCode: string; message: string };
 type Execution = Pick<RemoteSessionCreated, 'agentKind' | 'model' | 'fastMode'>
@@ -112,6 +113,10 @@ export function createRemoteSessionOpener(deps: {
   resolveProject(input: { projectDir?: string | null; workingDir?: string }): Promise<{ ok: true; projectDir: string | null } | Failure>;
   validateDirectory(path: string): Promise<HandoffWorkingDirValidation>;
   resolveExecution(options: RemoteSessionCreation): Promise<Execution>;
+  /** Optional model-group start lifecycle on the destination computer for `input.modelGroup`. */
+  modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'attach'>;
+  /** Restrict model-group candidates to local providers (used by Node Host). */
+  localOnlyModelGroup?: boolean;
   /** `baseRef` is the caller's explicit baseline, already validated; omitted = the fresh remote default branch. */
   prepareWorktree(id: string, directory: string, baseRef?: string): Promise<
     { ok: true; path: string; baseRef?: string; staleBaseReason?: string } | Failure>;
@@ -131,13 +136,13 @@ export function createRemoteSessionOpener(deps: {
     | { state: 'provisioning' }
   >;
   rollbackUnsentSession?: (id: string) => Promise<void>;
-  broadcastCreated(id: string): void;
+  broadcastCreated(id: string, options?: { silentPendingArchive?: boolean }): void;
 }) {
   return async (
     id: string,
     input: RemoteSessionCreation,
     guard: TaskActionDeliveryGuard,
-    options?: { createdBySession?: SessionCreatedBy },
+    options?: { createdBySession?: SessionCreatedBy; silentPendingArchive?: boolean },
   ): Promise<({ ok: true } & RemoteSessionCreated) | Failure> => {
     const assertOwner = deps.captureOwner();
     const check = async () => { assertOwner(); await guard(); assertOwner(); };
@@ -160,8 +165,54 @@ export function createRemoteSessionOpener(deps: {
         if (!checked.ok) return { ok: false, errorCode: 'INVALID_ARGS', message: checked.message };
         workingDir = checked.dir;
       }
-      const execution = await deps.resolveExecution(input);
-      await check();
+      let preparedModelGroup: ModelGroupStartPrepared | null = null;
+      let execution: Execution;
+      if (input.modelGroup !== undefined) {
+        if (
+          input.agentKind !== undefined
+          || input.model !== undefined
+          || input.providerId !== undefined
+          || input.agentDeviceId !== undefined
+        ) {
+          return {
+            ok: false,
+            errorCode: 'INVALID_ARGS',
+            message: 'model_group cannot be combined with agent_kind, model, provider_id, or provider_device_id.',
+          };
+        }
+        if (!deps.modelGroupStart) {
+          return {
+            ok: false,
+            errorCode: 'UNSUPPORTED_CAPABILITY',
+            message: 'Model groups are unavailable on the destination computer.',
+          };
+        }
+        preparedModelGroup = await deps.modelGroupStart.prepare(input.modelGroup, {
+          keptModelName: '',
+          ...(input.effort !== undefined ? { context: { effort: input.effort, taskEffort: true } } : {}),
+          ...(deps.localOnlyModelGroup ? { localOnly: true } : {}),
+        });
+        await check();
+        if (!preparedModelGroup?.route) {
+          return {
+            ok: false,
+            errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+            message: `Model group "${input.modelGroup}" has no available route right now.`,
+          };
+        }
+        const route = preparedModelGroup.route;
+        execution = {
+          agentKind: route.agentKind === 'cc' ? 'claude-code' : route.agentKind,
+          model: route.model,
+          providerId: route.providerId,
+          effort: (route.effort ?? null) as RemoteSessionCreated['effort'],
+          fastMode: route.agentKind === 'acp' ? false : (input.fast ?? route.fastMode ?? false),
+          agentDeviceId: route.agentDeviceId ?? null,
+        };
+      } else {
+        execution = await deps.resolveExecution(input);
+        await check();
+      }
       let worktreePath: string | null = null;
       let worktreeBase: { worktreeBaseRef?: string; worktreeBaseStaleReason?: string } = {};
       let worktreeStatus: 'provisioning' | undefined;
@@ -211,6 +262,9 @@ export function createRemoteSessionOpener(deps: {
           await check(); assertCurrent();
           persistenceStarted = true;
           await deps.openSessionCommit({ ...row, worktreePath }, assertCurrent);
+          if (preparedModelGroup) {
+            deps.modelGroupStart?.attach(row.id, preparedModelGroup.token);
+          }
         });
         assertOwner();
         let finalWorkingDir = row.workingDir ?? '';
@@ -236,9 +290,14 @@ export function createRemoteSessionOpener(deps: {
           }
         }
         assertOwner();
-        deps.broadcastCreated(id);
+        if (options?.silentPendingArchive) {
+          deps.broadcastCreated(id, { silentPendingArchive: true });
+        } else {
+          deps.broadcastCreated(id);
+        }
         return { ok: true, targetSessionId: id, targetTitle: row.title ?? null,
           agentKind: execution.agentKind, model: row.model, providerId: row.providerId ?? null,
+          ...(input.modelGroup ? { modelGroup: input.modelGroup } : {}),
           effort: (row.effort || null) as RemoteSessionCreated['effort'], fastMode: row.fastMode ?? false,
           projectDir: project.projectDir, workspaceKind: row.workspaceKind ?? (project.projectDir === null ? 'dialogue' : 'project'),
           workingDir: finalWorkingDir, worktreePath, ...worktreeBase,

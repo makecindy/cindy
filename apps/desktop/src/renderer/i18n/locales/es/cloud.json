@@ -222,7 +222,8 @@
       "offeredScheduledOnly": "Actual: {{version}}. Se actualizará automáticamente durante el horario de actualización.",
       "badgeScheduled": "Programada",
       "sleepAfterUpdate": "Se podrá suspender tras la actualización",
-      "wakeAfterUpdate": "Se podrá reactivar tras la actualización"
+      "wakeAfterUpdate": "Se podrá reactivar tras la actualización",
+      "retiredBadge": "Ya no se emite"
     },
     "onboarding": {
       "subtitle": "Obtén y administra tu Cloud Cindy",

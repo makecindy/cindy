@@ -29,6 +29,19 @@ describe('unsupported request option error', () => {
     ).toBe(true);
   });
 
+  it('classifies a portable-route rejection that requires a native Responses target', () => {
+    const message = 'opencode-go API error (400): '
+      + JSON.stringify({
+        type: 'invalid_request_error',
+        message: 'prompt_cache_retention: requires a native Responses target; '
+          + 'portable routing requires the full conversation in input',
+      });
+    expect(isUnsupportedRequestOptionErrorMessage(message)).toBe(true);
+    expect(unsupportedRequestOptionCompatOverride(message)).toEqual({
+      supportsLongCacheRetention: false,
+    });
+  });
+
   // issue #5878（2026-10-12）：政企/内网自定义 OpenAI 兼容网关只点名 prompt_cache_key。
   // Pi 1.0.2 的特殊 URL 还需要精确路由 hook；真实 native integration 覆盖该差异。
   const CUSTOM_GATEWAY_KEY_REJECTION =
@@ -125,6 +138,10 @@ describe('unsupported request option error', () => {
     ['overload', 'overloaded_error: upstream is busy'],
     ['only the suggested field', 'prompt_cache_options is not supported by this endpoint'],
     ['only the rejected field, no verdict', 'request field prompt_cache_retention was forwarded'],
+    [
+      'cache field requires an unrelated value',
+      '400: {"type":"invalid_request_error","message":"prompt_cache_retention: requires a numeric value"}',
+    ],
     // 点名了别的参数：即使提到 prompt_cache_key 也不算（param 点名另一字段时同样拒绝）。
     ['unsupported parameter that is not a cache field', 'Unsupported parameter(s): `temperature`'],
     ['near-miss field name', 'Unsupported parameter(s): `prompt_cache_keyword`'],
@@ -151,6 +168,8 @@ describe('unsupported request option error', () => {
 it.each([
   '401: Unsupported parameter(s): prompt_cache_key',
   '429: prompt_cache_key is not supported',
+  'opencode-go API error (500): {"type":"invalid_request_error","message":"prompt_cache_retention: requires a native Responses target"}',
+  'opencode-go API error (429): {"type":"invalid_request_error","message":"Unsupported parameter(s): prompt_cache_key"}',
   '400: {"error":{"param":"temperature","message":"Unsupported parameter(s): prompt_cache_key"}}',
   '400: {"type":"authentication_error","message":"Unsupported parameter(s): prompt_cache_key"}',
   'temperature is unsupported; prompt_cache_key was forwarded',

@@ -18,7 +18,13 @@ import { ExternalLink } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { Switch } from '@/components/ui/switch';
+import { Select } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
+import {
+  buildAutoUpdateWindowOptions,
+  deserializeAutoUpdateWindow,
+  serializeAutoUpdateWindow,
+} from '@/features/device-link/autoUpdateWindowOptions';
 import { SettingsBlock, SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
@@ -558,7 +564,7 @@ function SocialPlatformIcon({ id }: { id: (typeof DESKTOP_SOCIAL_LINKS)[number][
 export function AutoUpdateToggleRow() {
   const { t } = useTranslation();
   const isLinux = window.electronAPI?.platform === 'linux';
-  const { state, setAutoRelaunchOnIdle, reset } = useAutoUpdateSettings();
+  const { state, setAutoRelaunchOnIdle, setAutoUpdateWindow, reset } = useAutoUpdateSettings();
   const [saving, setSaving] = useState(false);
 
   // Linux system .deb installs need a password, so only Cindy's user-directory
@@ -589,6 +595,19 @@ export function AutoUpdateToggleRow() {
     }
   };
 
+  const handleWindowChange = async (value: string) => {
+    setSaving(true);
+    try {
+      const nextWindow = deserializeAutoUpdateWindow(value);
+      await setAutoUpdateWindow(nextWindow);
+      toast.success(t('settings.about.autoUpdateWindowSavedToast'));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('settings.about.autoUpdateSaveFailed'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleReset = async () => {
     setSaving(true);
     try {
@@ -602,27 +621,56 @@ export function AutoUpdateToggleRow() {
   };
 
   const disabled = state.loading || saving;
+  const windowOptions = buildAutoUpdateWindowOptions(t, state.autoUpdateWindow);
 
   return (
-    <SettingsRow
-      title={<span id={aboutSettings.autoUpdateLabel.targetId}>{t(aboutSettings.autoUpdateLabel.titleKey)}</span>}
-      hint={t(aboutSettings.autoUpdateLabel.descriptionKey)}
-      trailing={
-        <div className="flex shrink-0 items-center gap-2">
-          <DefaultOverrideControls
-            isCustomized={state.isCustomized}
-            disabled={disabled}
-            onReset={handleReset}
-          />
-          <Switch data-setting-id={aboutSettings.autoUpdateLabel.id}
-            checked={state.autoRelaunchOnIdle}
-            disabled={disabled}
-            onCheckedChange={handleToggle}
-            aria-label={t(aboutSettings.autoUpdateLabel.titleKey)}
-          />
-        </div>
-      }
-    />
+    <>
+      <SettingsRow
+        title={<span id={aboutSettings.autoUpdateLabel.targetId}>{t(aboutSettings.autoUpdateLabel.titleKey)}</span>}
+        hint={t(aboutSettings.autoUpdateLabel.descriptionKey)}
+        trailing={
+          <div className="flex shrink-0 items-center gap-2">
+            <DefaultOverrideControls
+              isCustomized={state.isCustomized}
+              disabled={disabled}
+              onReset={handleReset}
+            />
+            <Switch data-setting-id={aboutSettings.autoUpdateLabel.id}
+              checked={state.autoRelaunchOnIdle}
+              disabled={disabled}
+              onCheckedChange={handleToggle}
+              aria-label={t(aboutSettings.autoUpdateLabel.titleKey)}
+            />
+          </div>
+        }
+      />
+      {state.autoRelaunchOnIdle && (
+        <SettingsRow
+          title={
+            <span id={aboutSettings.autoUpdateWindowLabel.targetId}>
+              {t(aboutSettings.autoUpdateWindowLabel.titleKey)}
+            </span>
+          }
+          hint={
+            state.timeZone
+              ? t('settings.about.autoUpdateWindowDescriptionWithTimezone', { timeZone: state.timeZone })
+              : t(aboutSettings.autoUpdateWindowLabel.descriptionKey)
+          }
+          trailing={
+            <Select
+              data-setting-id={aboutSettings.autoUpdateWindowLabel.id}
+              label={t(aboutSettings.autoUpdateWindowLabel.titleKey)}
+              value={serializeAutoUpdateWindow(state.autoUpdateWindow)}
+              options={windowOptions}
+              onValueChange={handleWindowChange}
+              disabled={disabled}
+              size="compact"
+              width="sm"
+            />
+          }
+        />
+      )}
+    </>
   );
 }
 

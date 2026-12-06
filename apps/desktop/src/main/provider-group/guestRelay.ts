@@ -4,7 +4,7 @@
  * (中转本身在 remote-agent/host/runHost.ts)。
  *
  * 只选能接受受邀者的电脑：本机；分享来的电脑(那台本来就把本机当受邀者隔离)；同账号电脑要它声明
- * `guestRelay`(能按受邀者隔离)，否则受邀者在那台会拿到主人级权限。不支持的同账号电脑暂时不再给它分
+ * `guestRelay`(能按受邀者隔离)，否则受邀者在那台会拿到用户级权限。不支持的同账号电脑暂时不再给它分
  * 受邀者的任务，但不冷却它，本机自己的任务照常分过去。
  */
 import type { AgentKind } from '@cindy/maker-core';
@@ -34,7 +34,7 @@ export interface ProviderGroupGuestRelayDeps {
   /** 组内电脑报错里的用量重置时刻(unix ms)；不提供时用量上限一律按默认时长冷却。 */
   readResetAt?(failure: RelayRunFailure): number | null;
   /**
-   * 转分享(provider-sharing.md §4.3)：分享来的那台电脑的主人是否同意过这个受邀者(按转分享键)。提供时，没同意过
+   * 转分享(provider-sharing.md §4.3)：分享来的那台电脑的拥有者是否同意过这个受邀者(按转分享键)。提供时，没同意过
    * (或不知道是谁)的一律不选、匿名状态里写暂不可用；不提供时不按同意过滤(测试)。
    */
   reshareAllows?(agentDeviceId: string, reshareKey: string | undefined): boolean;
@@ -96,7 +96,7 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
     return true;
   }
 
-  /** 分享来的电脑：它的主人没同意过这个受邀者时不能给他用(没接同意核对时不过滤)。 */
+  /** 分享来的电脑：其拥有者没同意过这个受邀者时不能给他用(没接同意核对时不过滤)。 */
   function reshareBlocked(member: ProviderGroupConfig['members'][number], reshareKey: string | undefined): boolean {
     if (member.kind !== 'share' || !member.agentDeviceId || !deps.reshareAllows) return false;
     return !deps.reshareAllows(member.agentDeviceId, reshareKey);
@@ -135,7 +135,7 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
       let capacitySkipped = false;
       for (const member of config.members) {
         if (member.kind === 'device' && member.agentDeviceId && isIncapable(member.agentDeviceId)) skip.add(member.key);
-        // 转分享：分享来的电脑只给它的主人同意过的人(provider-sharing.md §4.3)。
+        // 转分享：分享来的电脑只给其拥有者同意过的人(provider-sharing.md §4.3)。
         if (reshareBlocked(member, reshareKey)) skip.add(member.key);
       }
       if (!direct && capability !== 'image.generate') await Promise.all(config.members
@@ -183,6 +183,13 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
 
     connect: (agentDeviceId) => deps.connect(agentDeviceId),
 
+    isMemberAllowed(providerId, memberKey) {
+      const config = deps.readGroup(providerId);
+      // 组已被删除时，分享回到本机普通分享语义：只有本机自身可继续，曾被中转出去的旧成员一律拦截。
+      if (!config) return memberKey === 'local';
+      return config.members.some((m) => m.key === memberKey && !m.paused);
+    },
+
     noteStartFailure(providerId, member: GroupRelayMember, error, model) {
       const config = deps.readGroup(providerId);
       if (!config) return false;
@@ -216,11 +223,12 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
       if (decision.action !== 'switch') return false;
       if (inGroup && decision.cool) {
         const now = deps.now();
+        const scopedModel = decision.cause === 'usage-limit' || decision.cause === 'overload' ? model : undefined;
         deps.scope().router.markCooling(
           providerId,
           member.memberKey,
           now + (decision.cause === 'usage-limit' && model ? PROVIDER_GROUP_DEFAULT_COOLDOWN_MS : PROVIDER_GROUP_FAILURE_COOLDOWN_MS),
-          decision.cause === 'usage-limit' ? model : undefined,
+          scopedModel,
         );
       }
       // 账号问题仍冷却(仅当前组成员)，关闭自动换电脑时把原错误交给受邀者，与运行中的口径一致。
@@ -228,19 +236,23 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
     },
 
     noteRunFailure(providerId, member: GroupRelayMember, failure, model) {
-      // 没有组，或那台已被移出组：已经在它上面的任务成为普通的远程 Agent 任务，不再自动换电脑(§9 #4)。
+      // 没有组则不触发组内换机。若成员刚被暂停或移出组，只要组仍在且开启自动换电脑，
+      // 仍允许签发换机凭证将已有受邀者任务无缝迁往组内其他可用成员（不污染已移除/暂停成员的冷却表）。
       const config = deps.readGroup(providerId);
-      if (!config?.members.some((m) => m.key === member.memberKey)) return false;
+      if (!config) return false;
+      const current = config.members.find((m) => m.key === member.memberKey);
+      const inGroupActive = !!current && !current.paused;
       const decision = decideProviderGroupFailure(failure, 'run');
       deps.log.info?.('provider group: failure decision', {
         phase: 'run',
         relay: true,
         member: member.memberKey,
+        ...(inGroupActive ? {} : { memberActive: false }),
         ...describeProviderGroupFailure(failure, decision),
       });
       if (decision.action !== 'switch') return false;
-      // 只记那台账号的问题(用量上限、登录失效、服务繁忙)；连不上、起不来不记，照常换一台。
-      if (decision.cool) {
+      // 只记仍在组内且未暂停的成员账号问题(用量上限、登录失效、服务繁忙)；连不上、起不来不记，照常换一台。
+      if (inGroupActive && decision.cool) {
         const now = deps.now();
         // 组内电脑报来的重置时刻按那台的口径取(readResetAt 不采用不带时区的钟点)，最多信 8 天。
         const resetAt = decision.cause === 'usage-limit' ? deps.readResetAt?.(failure) ?? null : null;
@@ -249,7 +261,7 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
               ? Math.min(resetAt, now + PROVIDER_GROUP_MAX_REMOTE_COOLDOWN_MS)
               : now + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS)
           : now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS;
-        const scopedModel = decision.cause === 'usage-limit' ? model : undefined;
+        const scopedModel = decision.cause === 'usage-limit' || decision.cause === 'overload' ? model : undefined;
         deps.scope().router.markCooling(providerId, member.memberKey,
           scopedModel ? until : Math.min(until, now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS), scopedModel);
       }

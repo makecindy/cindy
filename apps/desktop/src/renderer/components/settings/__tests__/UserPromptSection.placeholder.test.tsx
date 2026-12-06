@@ -10,6 +10,7 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 vi.mock('@/hooks/useUserPrompt', () => ({ useUserPrompt: () => ({ value: fixture.state.value, setValue: fixture.save }) }));
 vi.mock('@/lib/toast', () => ({ toast: { success: fixture.success, error: fixture.error } }));
 import appI18n from 'i18next';
+import { getSharedVoiceInputAudio } from '@/voice-input/audioContextPool';
 import { UserPromptEditor, UserPromptSection } from '../UserPromptSection';
 /** The editor as the cloud settings page drives it, with the instance's revision and reset. */
 function HostEditor() {
@@ -103,4 +104,44 @@ it('updates the counter locale without changing the draft length', () => {
     view.rerender(<UserPromptSection />);
     expect(counter()).not.toBe(english);
   } finally { appI18n.language = original; }
+});
+
+// 回归测试：打开设置页（挂载 UserPromptSection）时不得在 commit/effect 阶段同步构造 AudioContext。
+// 依据：线上性能报告 CN-AWGZ-B4NP 显示视图切换 commit 期间同步 new AudioContext() 阻塞主线程 20ms。
+// 缺口：既有 UserPromptSection 测试未注入 voiceInput bridge 与 AudioContext 探针。
+// 最小输入：stub voiceInput bridge + AudioContext 构造计数器，渲染 <UserPromptSection />。
+// tier: unit（jsdom）。
+it('does not construct AudioContext when mounting UserPromptSection in settings', () => {
+  expect(getSharedVoiceInputAudio()).toBeNull();
+  const createdContexts: Array<{ state: string }> = [];
+  const audioContextCtor = vi.fn(function () {
+    const ctx = {
+      state: 'running',
+      audioWorklet: { addModule: vi.fn().mockResolvedValue(undefined) },
+    };
+    createdContexts.push(ctx);
+    return ctx;
+  });
+  const prewarm = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('AudioContext', audioContextCtor);
+  vi.stubGlobal('electronAPI', {
+    platform: 'darwin',
+    voiceInput: {
+      onEvent: vi.fn(() => vi.fn()),
+      onDataChanged: vi.fn(() => vi.fn()),
+      prewarm,
+      getMicrophonePermissionCached: vi.fn(() => ({ ok: false, status: 'unknown' })),
+    },
+  });
+  let view: ReturnType<typeof render> | null = null;
+  try {
+    view = render(<UserPromptSection />);
+    expect(prewarm).toHaveBeenCalledOnce();
+    expect(audioContextCtor).not.toHaveBeenCalled();
+    expect(getSharedVoiceInputAudio()).toBeNull();
+  } finally {
+    view?.unmount();
+    for (const ctx of createdContexts) ctx.state = 'closed';
+    vi.unstubAllGlobals();
+  }
 });

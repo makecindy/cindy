@@ -1,3 +1,4 @@
+import { formatModelShort } from '@/lib/usageFormat';
 /**
  * HomeUsageDashboard — 首页 (新建对话界面) 的 Token 用量与费用仪表盘。
  *
@@ -54,6 +55,7 @@ const zeroMoney = () => zeroUsageMoney();
 
 type TokenDistributionInput = {
   model: string;
+  modelLabel?: string;
   tokens: number;
 };
 
@@ -61,14 +63,16 @@ export function buildTokenDistributionRows(
   rows: TokenDistributionInput[],
   limit: number = TOKEN_DISTRIBUTION_TOP_MODELS,
 ): TokenDistributionInput[] {
-  const byModel = new Map<string, number>();
+  const byModel = new Map<string, TokenDistributionInput>();
 
   for (const row of rows) {
     if (row.tokens <= 0) continue;
-    byModel.set(row.model, (byModel.get(row.model) ?? 0) + row.tokens);
+    const existing = byModel.get(row.model);
+    if (existing) existing.tokens += row.tokens;
+    else byModel.set(row.model, { ...row });
   }
 
-  return Array.from(byModel, ([model, tokens]) => ({ model, tokens }))
+  return [...byModel.values()]
     .sort((a, b) => b.tokens - a.tokens)
     .slice(0, limit);
 }
@@ -227,7 +231,7 @@ export function HomeUsageDashboard(): React.JSX.Element {
       : `${UNKNOWN_VALUE} / ${UNKNOWN_VALUE}`;
   const tokenDistributionRows = hasHistoryData && hasTokens
     ? buildTokenDistributionRows(
-        layoutHistory.models.map((m) => ({ model: m.model, tokens: modelTokenTotal(m) })),
+        layoutHistory.models.map((m) => ({ model: m.model, modelLabel: m.modelLabel, tokens: modelTokenTotal(m) })),
       )
     : [];
   const tokenDistributionTip = tokenDistributionRows.length > 0
@@ -242,7 +246,7 @@ export function HomeUsageDashboard(): React.JSX.Element {
             {tokenDistributionRows.map((row) => (
               <div key={row.model} className="flex items-center justify-between gap-4">
                 <span className="min-w-0 truncate text-12 text-[var(--tooltip-text)]">
-                  {row.model}
+                  {row.modelLabel ?? formatModelShort(row.model)}
                 </span>
                 <span className="shrink-0 text-12 tabular-nums text-[var(--text-tertiary)]">
                   {t('usageDashboard.tokenDistributionRow', {
@@ -401,7 +405,7 @@ export function HomeUsageDashboard(): React.JSX.Element {
               modelDaily={layoutHistory.modelDaily}
               colorOrder={layoutHistory.models
                 .slice(0, USAGE_TOP_MODELS)
-                .map((m) => usageModelKey(m.agentKind, m.model))}
+                .map((m) => usageModelKey(m.agentKind, m.model, m.providerId))}
               todayKey={layoutHistory.todayKey}
             />
             {layoutHistory.models.length === 0 && (

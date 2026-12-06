@@ -1,4 +1,4 @@
-import { sanitizeSourceName } from '@cindy/maker-shared/message-source';
+import { sanitizeSourceMessageClientId, sanitizeSourceName } from '@cindy/maker-shared/message-source';
 
 /**
  * 由另一个任务经 `send_to_session`（create 模式）新建时的会话级来源归属
@@ -25,6 +25,8 @@ export interface SessionCreatedBy {
   botId?: string;
   /** 发起任务绑定伙伴时的伙伴名称快照（已清洗，可选）。 */
   botName?: string;
+  /** 发起创建时来源任务里对应那一段对话的锚点消息 clientId（可选，仅用于点击定位）。 */
+  messageClientId?: string;
 }
 
 const MAX_ID = 512;
@@ -43,6 +45,7 @@ export function buildSessionCreatedBy(input: {
   deviceName?: unknown;
   botId?: unknown;
   botName?: unknown;
+  messageClientId?: unknown;
 }): SessionCreatedBy | null {
   const sessionId = boundedId(input.sessionId, MAX_ID);
   if (!sessionId) return null;
@@ -51,6 +54,7 @@ export function buildSessionCreatedBy(input: {
   const deviceName = deviceId ? sanitizeSourceName(input.deviceName) : undefined;
   const botId = boundedId(input.botId, MAX_DEVICE_ID);
   const botName = botId ? sanitizeSourceName(input.botName) : undefined;
+  const messageClientId = sanitizeSourceMessageClientId(input.messageClientId);
   return {
     kind: 'session',
     sessionId,
@@ -59,6 +63,7 @@ export function buildSessionCreatedBy(input: {
     ...(deviceName ? { deviceName } : {}),
     ...(botId ? { botId } : {}),
     ...(botName ? { botName } : {}),
+    ...(messageClientId ? { messageClientId } : {}),
   };
 }
 
@@ -83,6 +88,7 @@ export function parseSessionCreatedBy(raw: unknown): SessionCreatedBy | null {
     deviceName: record.deviceName,
     botId: record.botId,
     botName: record.botName,
+    messageClientId: record.messageClientId,
   });
 }
 

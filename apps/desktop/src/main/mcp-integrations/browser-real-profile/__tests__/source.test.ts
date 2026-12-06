@@ -5,6 +5,7 @@ import {
   listInstalledChromium,
   parseDefaultHandler,
   resolveSourceBrowser,
+  resolveSourceBrowserFromOsAsync,
   userDataDirFor,
 } from '../source.js';
 import { RealProfileError, type InstalledChromium } from '../types.js';
@@ -194,5 +195,32 @@ describe('userDataDirFor', () => {
     expect(userDataDirFor('brave', 'linux', '/home/dash', {}, '/usr/bin/brave')).toBe(
       '/home/dash/.config/BraveSoftware/Brave-Browser',
     );
+  });
+});
+
+// 依据：Codex P2 (#14385) — 异步解析登录态源浏览器必须遵循与 launch.ts 相同的默认浏览器 + CHROMIUM_KINDS 顺序，
+// 且仅使用固定绝对路径 /usr/bin/xdg-settings。
+// 覆盖缺口：已有单测仅测同步函数，未覆盖异步版本与固定绝对路径调用。
+// 最小失败输入：Linux 同时装有 /usr/bin/microsoft-edge 与 /snap/bin/brave，默认浏览器非 Chromium 时应选中原生 Edge。
+// tier: unit。
+describe('resolveSourceBrowserFromOsAsync', () => {
+  it('selects native Edge over Snap Brave on Linux using the fixed /usr/bin/xdg-settings path', async () => {
+    const calls: Array<{ command: string; args: string[] }> = [];
+    const resolved = await resolveSourceBrowserFromOsAsync({
+      platform: 'linux',
+      home: '/home/dash',
+      exists: async (filePath) =>
+        filePath === '/usr/bin/microsoft-edge' || filePath === '/snap/bin/brave',
+      run: async (command, args) => {
+        calls.push({ command, args });
+        return 'firefox.desktop\n';
+      },
+    });
+    expect(calls).toEqual([{ command: '/usr/bin/xdg-settings', args: ['get', 'default-web-browser'] }]);
+    expect(resolved).toEqual({
+      kind: 'edge',
+      executablePath: '/usr/bin/microsoft-edge',
+      userDataDir: '/home/dash/.config/microsoft-edge',
+    });
   });
 });

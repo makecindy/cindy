@@ -24,9 +24,15 @@ export default {
     default: { about: 'Every purpose at a desktop window width', data: { entries: ENTRIES } },
     narrow: { about: 'A 360px window: the panel shrinks below 400px and rows switch to the narrow layout', viewport: { width: 360, height: 760 },
       data: { entries: ENTRIES.filter((entry) => entry.id !== 'wide-field').map((entry) => ({ ...entry, width: 240 })) } },
+    'filter-stability': {
+      about: 'Companion and model-only fields keep their width while browsing two providers',
+      data: { entries: ENTRIES.filter((entry) => entry.id === 'companion' || entry.id === 'subagent') },
+    },
   },
   async check(page, ui) {
     const viewport = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+    let sawNarrowPanel = false;
+    let checkedNarrowSourceDetails = 0;
     for (const entry of ui.data.entries) {
       const field = page.locator(`[data-entry="${entry.id}"] [data-entry-field]`);
       const trigger = field.locator('button[aria-haspopup="listbox"]');
@@ -46,6 +52,32 @@ export default {
       await trigger.click();
       const panel = page.locator('[data-unified-model-panel]');
       await panel.waitFor();
+      if (ui.case === 'filter-stability') {
+        // Browser regression for model-selector-unified §1.2: short visible rows and a
+        // longer hidden model straddle the compact row threshold. A single snapshot
+        // cannot detect the panel resizing repeatedly while its filter stays selected.
+        let openWidth;
+        for (const rail of ['all', 'provider:openai', 'provider:xai', 'all']) {
+          await panel.locator(`[data-rail-item="${rail}"]`).click();
+          const samples = await panel.evaluate(async (element) => {
+            await document.fonts.ready;
+            const widths = [];
+            for (let frame = 0; frame < 18; frame++) {
+              await new Promise(requestAnimationFrame);
+              if (frame >= 4) widths.push(element.offsetWidth);
+            }
+            return widths;
+          });
+          const widths = [...new Set(samples)];
+          assert.equal(widths.length, 1, `${entry.id} ${rail}: panel width oscillated: ${widths.join(', ')}`);
+          openWidth ??= widths[0];
+          assert.equal(widths[0], openWidth, `${entry.id} ${rail}: switching the filter resized the panel`);
+        }
+        await ui.capture(entry.id);
+        await page.keyboard.press('Escape');
+        await panel.waitFor({ state: 'detached' });
+        continue;
+      }
       await page.locator('[data-unified-anchor]').first().waitFor();
       const panelBox = await panel.boundingBox();
       // One width rule: at least max(300, field) unless the window is narrower; at most 460 or the field.
@@ -64,8 +96,19 @@ export default {
         assert.ok(overflow <= 1, `${entry.id}: row ${index} overflows by ${overflow}px`);
       }
       const secondLinePrices = await page.locator('[data-unified-model-panel] [data-model-row-second-line]').count();
-      if (narrowExpected) assert.ok(secondLinePrices > 0, `${entry.id}: narrow panel moves prices to the second line`);
-      else assert.equal(secondLinePrices, 0, `${entry.id}: wide panel keeps prices on the first line`);
+      if (narrowExpected) {
+        sawNarrowPanel = true;
+        assert.ok(secondLinePrices > 0, `${entry.id}: narrow panel moves prices to the second line`);
+        const sourceDetails = page.locator('[data-unified-model-panel] [data-model-row-second-line] [data-model-source-details]');
+        const sourceCount = await sourceDetails.count();
+        checkedNarrowSourceDetails += sourceCount;
+        for (let index = 0; index < sourceCount; index += 1) {
+          const box = await sourceDetails.nth(index).boundingBox();
+          assert.ok(box && box.width > 1, `${entry.id}: narrow row ${index} source details collapsed to ${box?.width ?? 0}px`);
+        }
+      } else {
+        assert.equal(secondLinePrices, 0, `${entry.id}: wide panel keeps prices on the first line`);
+      }
 
       // Follow-default is the first list row; while following it carries 「现在是 X」 when a model resolves.
       if (entry.follow) {
@@ -84,6 +127,9 @@ export default {
       await ui.capture(entry.id);
       await page.keyboard.press('Escape');
       await panel.waitFor({ state: 'detached' });
+    }
+    if (sawNarrowPanel) {
+      assert.ok(checkedNarrowSourceDetails > 0, 'narrow panels must render at least one source details line');
     }
   },
 };

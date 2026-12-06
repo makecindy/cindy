@@ -41,6 +41,7 @@ import {
   pushRemoteCodexAuth,
   expandHome,
   effectiveAuthenticationFingerprint,
+  redactAuthFailureDetail,
   redactSshSensitiveText,
   MANAGED_CONFIG_CONCURRENT_MODIFICATION_CODE,
   MANAGED_CONFIG_OWNERSHIP_REQUIRED_CODE,
@@ -49,6 +50,7 @@ import {
   hostKeyId,
   RemoteHost,
   type AddHostInput,
+  type AuthFailureDetail,
   type ConnectOpts,
   type CodexAuthState,
   type HostConfig,
@@ -115,6 +117,7 @@ import {
   getRemoteAgentProxyEnvUppercase,
   handleAgentProxyMainHostDown,
   initAgentProxy,
+  getInstallerProxySetup,
   killRemoteCodexDaemon,
   reconcileCodexAgentProxyEnv,
   teardownAgentProxyOnUserDisconnect,
@@ -138,7 +141,7 @@ import { prepareRemoteAgentInstall } from './codex-install-lifecycle.js';
 import { getRemoteCodexLiveTurnChecker } from '../maker-host/remote-session-start-ensure.js';
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
 import { RemoteHostHydrationQueue } from './hydration-queue.js';
-import { watchNetworkChanges } from '../device-link/networkChanges.js';
+import { nudgeNetworkWatch, watchNetworkChanges } from '../device-link/networkChanges.js';
 import { isDeviceHostKeyAlias } from '../ssh-access/deviceHostNames.js';
 import type { SshHostDeviceLabel } from '../../shared/sshAccess.js';
 
@@ -164,7 +167,7 @@ async function installRemoteAgent(
     hasLiveTurn: () => getRemoteCodexLiveTurnChecker()?.(host.id) ?? true,
     stopDaemon: () => killRemoteCodexDaemon(host),
   });
-  return installRemoteAgentPackage(host, agentKind, onProgress);
+  return installRemoteAgentPackage(host, agentKind, onProgress, getInstallerProxySetup(host));
 }
 /**
  * pi-manager daemon 的空闲回收阈值(与 packages/maker-pi-manager 的
@@ -385,11 +388,11 @@ export async function getRemoteSshPoolHydrated(): Promise<ConnectionPool> {
 }
 
 /** 这台主机的密钥是否已经被信任过。只读，不连接，也不会把新密钥记为可信。 */
-export async function isRemoteHostKeyKnown(hostname: string, port: number): Promise<boolean> {
+export async function isRemoteHostKeyKnown(hostname: string, port: number, hostKeyAlias?: string): Promise<boolean> {
   // From disk, as the connection will read it: a record removed since the last read must not count.
   const store = getSharedHostKeyStore();
   store.reload();
-  return (await store.get(hostKeyId(hostname, port))) !== null;
+  return (await store.get(hostKeyId(hostname, port, hostKeyAlias))) !== null;
 }
 
 /**
@@ -408,7 +411,8 @@ export async function ensureRemoteHostReady(id: string, options?: ConnectOpts): 
   if (!host) {
     throwIpcError('SSH_HOST_NOT_FOUND', `unknown ssh host: ${id} — add it under Settings → Remote first`);
   }
-  if (host.getStatus() === 'ready') return;
+  // Delegate even when already 'ready' so RemoteHost can confirm its verified
+  // host-key identity still matches the current trust store on disk.
   try {
     if (options) await pool.connect(id, options);
     else await pool.connect(id);
@@ -916,9 +920,11 @@ type RendererHostConfig = Pick<HostConfig,
   deviceHost?: true;
 };
 
-export type HostSnapshotWithPrefs = Omit<HostSnapshot, 'config' | 'lastError'> & {
+export type HostSnapshotWithPrefs = Omit<HostSnapshot, 'config' | 'lastError' | 'authFailure'> & {
   config: RendererHostConfig;
   lastError?: string;
+  /** Structured auth failure for renderer-side i18n; redacted like lastError. */
+  authFailure?: AuthFailureDetail;
   autoConnect: boolean;
   /** 未开启 / 未配置 → null。 */
   agentProxy: SshHostAgentProxyPref | null;
@@ -972,6 +978,9 @@ function withPrefs(snapshot: HostSnapshot): HostSnapshotWithPrefs {
     ...(snapshot.lastError
       ? { lastError: redactHostLocalPaths(snapshot.config, snapshot.lastError) }
       : {}),
+    authFailure: snapshot.authFailure
+      ? redactAuthFailureDetail(snapshot.config, snapshot.authFailure)
+      : undefined,
     autoConnect: getSshHostAutoConnect(id),
     agentProxy: getSshHostAgentProxy(id),
     agentProxyTunnel: getAgentProxyTunnelState(id),
@@ -1545,6 +1554,19 @@ export async function listRemoteSshHostAliases(): Promise<Map<string, string | n
   ]));
 }
 
+/**
+ * The IdentityFile of the host Cindy keeps in its own file under `alias`, read from disk (another Cindy profile on this
+ * computer writes the same file), or null when there is no such host or it names no key.
+ */
+export async function readPinnedDeviceHostIdentityFile(alias: string): Promise<string | null> {
+  await ensureHydrated();
+  return remoteHostHydrationQueue.run(async () => {
+    const latest = await readLatestSshConfigOrThrow();
+    const host = latest.hosts.find((entry) => entry.id === alias);
+    return host?.managedByCindy && host.identityFile ? host.identityFile : null;
+  });
+}
+
 export interface PinnedDeviceHostSpec {
   alias: string;
   displayName: string;
@@ -1568,6 +1590,9 @@ export type PinnedDeviceHostOutcome = 'created' | 'updated' | 'unchanged' | 'mis
  * Adds or updates the host for one of the person's own devices in ~/.ssh/cindy.conf (one block serves Cindy's SSH
  * list and the terminal alias) with its host key pinned. A host the person deleted is reported as `missing` and
  * never written again here; an alias that belongs to any other host (theirs, or another device's) is never touched.
+ * Neither is the same device's host that another Cindy profile on this computer keeps (`expectPresent: false` and its
+ * key file, not this one, is still here): decided on the file as read now, so a host that profile added after the
+ * caller listed the aliases is not taken over either.
  */
 export async function upsertPinnedDeviceHost(
   spec: PinnedDeviceHostSpec,
@@ -1579,6 +1604,10 @@ export async function upsertPinnedDeviceHost(
     const existing = latest.hosts.find((host) => host.id === spec.alias);
     if (!existing && options.expectPresent) return 'missing';
     if (existing && (!existing.managedByCindy || existing.hostKeyAlias !== spec.hostKeyAlias)) return 'alias-taken';
+    if (existing && !options.expectPresent && existing.identityFile && existing.identityFile !== spec.identityFile
+      && await fs.access(existing.identityFile).then(() => true, () => false)) {
+      return 'alias-taken';
+    }
     const cfg: HostConfig = {
       id: spec.alias,
       hostname: spec.hostname,
@@ -1592,8 +1621,17 @@ export async function upsertPinnedDeviceHost(
       source: 'ssh-config',
       managedByCindy: true,
     };
+    const store = getSharedHostKeyStore();
+    store.reload();
+    let previousFingerprint: string | null = null;
+    try {
+      previousFingerprint = await store.get(spec.hostKeyAlias);
+    } catch {
+      previousFingerprint = null;
+    }
+    const fingerprintChanged = previousFingerprint !== spec.hostKeyFingerprint;
     // Pinned before the alias is published or moved, so no connection ever meets an unpinned key.
-    await getSharedHostKeyStore().pin(spec.hostKeyAlias, spec.hostKeyFingerprint);
+    await store.pin(spec.hostKeyAlias, spec.hostKeyFingerprint);
     pinnedDeviceHostKeys.set(spec.hostKeyAlias, true);
     let outcome: PinnedDeviceHostOutcome;
     if (!existing) {
@@ -1621,6 +1659,14 @@ export async function upsertPinnedDeviceHost(
       }
       outcome = 'updated';
     } else {
+      if (fingerprintChanged) {
+        try {
+          // The pinned host key rotated at the same address: invalidate any live connection so next use re-verifies.
+          await invalidateHostRuntimeState(cfg.id);
+        } catch (error) {
+          log.warn('device SSH host fingerprint changed but runtime invalidation failed', { error: String(error) });
+        }
+      }
       outcome = 'unchanged';
     }
     const currentName = readSshHostPrefs()[cfg.id]?.displayName;
@@ -1727,7 +1773,10 @@ function startNetworkRecovery(): void {
     if (retried.length > 0) log.info('ssh network recovery', { reason, hosts: retried });
   };
   const stopWatch = watchNetworkChanges(() => retry('network'));
-  const onResume = () => retry('resume');
+  const onResume = () => {
+    nudgeNetworkWatch();
+    retry('resume');
+  };
   powerMonitor?.on?.('resume', onResume);
   stopNetworkRecovery = () => {
     stopWatch();

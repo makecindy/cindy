@@ -120,3 +120,23 @@ it.each(SUPPORTED_LOCALES)('distinguishes a summary fallback from native resume:
   expect(screen.getByText(i18n.t('chat.systemCard.agentSwitch.resumedBadge'))).toBeTruthy();
   expect(screen.queryByText(i18n.t('chat.systemCard.agentSwitch.fallbackBadge'))).toBeNull();
 });
+
+// Unit: providerRestarting auto-resume-pending row renders localized restart copy across all
+// supported locales without leaking raw i18n keys.
+it.each(SUPPORTED_LOCALES)('localizes providerRestarting auto-resume-pending row: %s', async (locale) => {
+  await i18n.changeLanguage(locale);
+  const { container } = render(
+    <SystemCard
+      cardType="auto-resume-pending"
+      data={{ attempt: 2, maxAttempts: 6, providerRestarting: true }}
+    />,
+  );
+  const expected = i18n.t('chat.systemCard.autoResumePending.providerRestartingWithProgress', {
+    attempt: 2,
+    total: 6,
+  });
+  expect(i18n.exists('chat.systemCard.autoResumePending.providerRestarting', { lng: locale, fallbackLng: false })).toBe(true);
+  expect(i18n.exists('chat.systemCard.autoResumePending.providerRestartingWithProgress', { lng: locale, fallbackLng: false })).toBe(true);
+  expect(screen.getByText(expected)).toBeTruthy();
+  expect(container.textContent).not.toContain('chat.systemCard.');
+});

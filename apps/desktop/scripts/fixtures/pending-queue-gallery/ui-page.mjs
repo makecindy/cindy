@@ -25,6 +25,7 @@ export default {
       paused: '停止后队列暂停',
       stopping: '正在确认停止',
       error: '发送错误',
+      'cleanup-failure': '本机 Codex 发送前失败，原消息保留在队首',
       credential: '等待切换凭证',
       'own-credential': '本任务等待自己的凭证切换',
       'remote-edit': '另一端正在编辑',
@@ -53,7 +54,11 @@ export default {
       const banner = page.getByText(await ui.t('chat.credentialSwitchWait.waiting'), { exact: true });
       await banner.waitFor({ state: ui.case === 'credential' ? 'visible' : 'hidden' });
     }
-    if (ui.case === 'error' || ui.case === 'quota') {
+    if (ui.case === 'cleanup-failure') {
+      await page.getByText(await ui.t('chat.errorBanner.queuedSendRecovery'), { exact: true }).waitFor();
+      await page.getByRole('button', { name: await ui.t('chat.errorBanner.retry'), exact: true }).waitFor();
+    }
+    if (ui.case === 'error' || ui.case === 'quota' || ui.case === 'cleanup-failure') {
       const details = page.getByRole('button', {
         name: await ui.t('chat.errorBanner.networkShowRaw'),
         exact: true,

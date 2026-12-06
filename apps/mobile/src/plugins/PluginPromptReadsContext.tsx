@@ -11,7 +11,8 @@ export const usePluginPromptReads = () => useContext(Context);
 /** One read owner across retained screens; never owns approval operations or starts polling. */
 export function PluginPromptReadsProvider({ children }: { children: ReactNode }) {
   const { accountGeneration } = useAuth();
-  const { invoke, connectionEpoch, presenceVersion, status, onRemoteResourceChanged, getSubscriptionIdentity } = useDeviceLink();
+  const { invoke, connectionEpoch, presenceVersion, availabilityVersion, status, onRemoteResourceChanged, getSubscriptionIdentity } = useDeviceLink();
+  const promptAvailabilityVersion = availabilityVersion ?? presenceVersion;
   const revoked = useRevokedDevices();
   const subscriptions = useRef(getSubscriptionIdentity); subscriptions.current = getSubscriptionIdentity;
   const current = useRef<ReturnType<typeof createPluginPromptReads> | null>(null);
@@ -22,7 +23,7 @@ export function PluginPromptReadsProvider({ children }: { children: ReactNode })
     return next;
   }, [invoke, accountGeneration]);
   current.current = reads;
-  useLayoutEffect(() => reads.invalidate(), [reads, connectionEpoch, presenceVersion, status, revoked]);
+  useLayoutEffect(() => reads.invalidate(), [reads, connectionEpoch, promptAvailabilityVersion, status, revoked]);
   useEffect(() => {
     const app = AppState.addEventListener('change', state => { if (state === 'active') reads.invalidate(); });
     const off = onRemoteResourceChanged((deviceId, payload) => {

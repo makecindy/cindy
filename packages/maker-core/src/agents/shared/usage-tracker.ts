@@ -41,6 +41,8 @@ export interface UsageSegment {
   modelConfirmed?: boolean;
   /** Request price variant. Fast maps to the gateway priority tariff. */
   priceVariant?: 'standard' | 'priority' | 'fast' | 'batch' | 'ultrafast';
+  /** Same-ID receipts contradict the SDK tariff and cannot be matched uniquely. */
+  ambiguousPriceVariant?: true;
   /** 输入 token (不含 cache) */
   inputTokens: number;
   outputTokens: number;
@@ -408,6 +410,7 @@ export class UsageTracker {
     cacheReadTokens?: number;
     cacheCreateTokens?: number;
     costUsd?: number;
+    /** true replaces the prompt, false preserves it, omitted seeds an unknown prompt. */
     replaceLastApi?: boolean;
   }): UsageSnapshot {
     if (turnUsage) {
@@ -425,7 +428,7 @@ export class UsageTracker {
       // 单 API turn 时调用方可显式要求用 result aggregate 覆盖 lastApi，修正
       // message_start 只有 input_tokens、result 才有 cache tokens 的低估。
       if (
-        turnUsage.replaceLastApi ||
+        turnUsage.replaceLastApi ??
         (this.lastApi.input === 0 && this.lastApi.cacheRead === 0 && this.lastApi.cacheCreate === 0)
       ) {
         this.lastApi.input = turnUsage.inputTokens;

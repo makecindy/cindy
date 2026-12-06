@@ -229,8 +229,10 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
-function openSourceMenu() {
-  fireEvent.keyDown(screen.getByRole('combobox', { name: /^settings\.ghosts\.page\.filtersAria/ }), { key: 'ArrowDown' });
+// Every source is a flat choice; its accessible name is the label followed by the count.
+function sourceChoice(key: string) {
+  return within(screen.getByRole('radiogroup', { name: 'settings.ghosts.page.filtersAria' }))
+    .getByRole('radio', { name: new RegExp(`^${key.replaceAll('.', '\\.')}\\d*$`) });
 }
 
 describe('selected plugin host', () => {
@@ -572,8 +574,7 @@ describe('selected plugin host', () => {
     const mounted = render(view(true));
     await screen.findByText('computer-a');
     fireEvent.click(screen.getByRole('tab', { name: /^settings.ghosts.page.marketSection/ }));
-    openSourceMenu();
-    fireEvent.click(screen.getByRole('option', { name: 'settings.ghosts.page.filterAll' }));
+    fireEvent.click(sourceChoice('settings.ghosts.page.filterAll'));
     await screen.findByText('Old market release');
     mounted.rerender(view(false));
     marketName = 'New market release';
@@ -1880,9 +1881,8 @@ it.each([[120, 50], [-50, 0]])('switches a remote source without forcing an unpi
   fireEvent.click(screen.getByRole('tab', { name: /^settings.ghosts.page.marketSection/ }));
   const marker = document.querySelector('[data-catalog-region="heading"]')!.previousElementSibling!;
   const root = screen.getByRole('main');
-  openSourceMenu();
-  expect(screen.getByRole('option', { name: 'settings.ghosts.market.publisherKind.official' }).getAttribute('data-state')).toBe('checked');
-  const option = screen.getByRole('option', { name: 'settings.ghosts.market.publisherKind.community' });
+  expect(sourceChoice('settings.ghosts.market.publisherKind.official').getAttribute('aria-checked')).toBe('true');
+  const option = sourceChoice('settings.ghosts.market.publisherKind.community');
   vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 800));
   vi.spyOn(marker, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, top, 800, 0));
   root.scrollTop = 50; fireEvent.click(option);

@@ -19,7 +19,7 @@ import {
   type CompanionCloudRemoteTarget,
 } from '@cindy/device-link';
 import { Text } from '@/components/AppText';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useThemedStyles, type ThemeColors } from '@/theme';
 import { lineHeight, spacing, typeScale } from '@/theme/tokens';
 import { CompanionSettingsRow } from './CompanionSettingsRow';
@@ -47,7 +47,7 @@ export function CloudHomeSwitchSheet({ visible, onClose, botId, name, homeDevice
 }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const [phase, setPhase] = useState<Phase>({ kind: 'loading' });
   const [error, setError] = useState<string | null>(null);
 

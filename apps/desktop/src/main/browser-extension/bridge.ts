@@ -10,6 +10,7 @@
  *   GET  /poll[?nowait=1]        长轮询取作业(20 秒;nowait=1 供 WS 唤醒后立即拉取)
  *   POST /ws/ticket              为已认证会话签发一次性 WebSocket 握手票据
  *   WS   /ws                     长连接保活(15 秒宿主驱动 ping/pong)与即时作业唤醒
+ *   POST /open-task              聚焦 Cindy 主窗口并跳转到最近操作过该浏览器的任务
  *   POST /ack /authorize /result 作业生命周期(已送达 → 已确认 → 已授权 → 结果)
  *   GET  /learning/challenge     转交请求的一次性挑战
  *   POST /learning/start|result|cancel  扩展发起、查询、取消转交请求
@@ -88,6 +89,11 @@ export interface BrowserExtensionFailure {
 
 export type BrowserExtensionJobResult = { ok: boolean; [key: string]: unknown };
 
+export interface BrowserExtensionActOptions {
+  /** Authoritative Cindy task/session id driving this page action (kept on the job envelope, never inside page payload). */
+  taskId?: string;
+}
+
 export interface BrowserExtensionTrustedClient {
   id: string;
   origin: string;
@@ -142,6 +148,8 @@ export interface BrowserExtensionBridgeOptions {
   nativeToken?: string;
   /** 扩展发起的转交请求到达时回调(宿主转交给插件)。 */
   onRelay?: (notice: BrowserExtensionRelayNotice) => void;
+  /** 用户在浏览器操作标记上点击「查看任务」时回调(聚焦 Cindy 主窗口并跳转到该任务)。 */
+  onOpenTask?: (taskId: string) => boolean | Promise<boolean>;
   ports?: readonly number[];
   pollTimeout?: number;
   connectWait?: number;
@@ -186,6 +194,7 @@ interface Job {
   id: string;
   action: BrowserExtensionAction;
   payload: BrowserExtensionJobPayload;
+  taskId?: string;
   clientId: string;
   state: JobState;
   resolve: (result: BrowserExtensionJobResult) => void;
@@ -260,6 +269,17 @@ const WS_CLIENT_MAX = 32;
 const WS_PING_INTERVAL_DEFAULT_MS = 15_000;
 const WS_PONG_TIMEOUT_DEFAULT_MS = 35_000;
 const WS_AUTH_TIMEOUT_DEFAULT_MS = 5_000;
+const TASK_ID_MAX = 256;
+const OPEN_TASK_TTL_MS = 10 * 60 * 1000;
+const CLIENT_TASK_ID_MAX = 64;
+
+function normalizeTaskId(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  // eslint-disable-next-line no-control-regex
+  if (!trimmed || trimmed.length > TASK_ID_MAX || /[\x00-\x1f\x7f]/.test(trimmed)) return undefined;
+  return trimmed;
+}
 
 export class BrowserExtensionBridge {
   /** Wire compatibility only: extensions and plugins of the site-list era still read it. */
@@ -280,6 +300,8 @@ export class BrowserExtensionBridge {
   private wsPingTimer: ReturnType<typeof setInterval> | null = null;
   private readonly relays = new Map<string, RelayItem>();
   private readonly relayChallenges = new Map<string, { clientId: string; expiresAt: number }>();
+  /** Task ids recently delivered to each browser client; authorizes POST /open-task without allowing arbitrary session probing. */
+  private readonly clientTaskIds = new Map<string, Map<string, number>>();
   private readonly knownIds: Set<string>;
   private readonly now: () => number;
 
@@ -550,9 +572,42 @@ export class BrowserExtensionBridge {
     );
   }
 
+  private recordClientTaskId(clientId: string, taskId: string): void {
+    const now = this.now();
+    let map = this.clientTaskIds.get(clientId);
+    if (!map) {
+      map = new Map();
+      this.clientTaskIds.set(clientId, map);
+    }
+    for (const [id, expiresAt] of map) {
+      if (expiresAt <= now) map.delete(id);
+    }
+    map.delete(taskId);
+    map.set(taskId, now + OPEN_TASK_TTL_MS);
+    while (map.size > CLIENT_TASK_ID_MAX) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
+
+  private hasClientTaskId(clientId: string, taskId: string): boolean {
+    const map = this.clientTaskIds.get(clientId);
+    if (!map) return false;
+    const now = this.now();
+    const expiresAt = map.get(taskId);
+    if (expiresAt === undefined) return false;
+    if (expiresAt <= now) {
+      map.delete(taskId);
+      if (map.size === 0) this.clientTaskIds.delete(clientId);
+      return false;
+    }
+    return true;
+  }
+
   private take(
     clientId: string,
-  ): { id: string; action: string; payload: BrowserExtensionJobPayload } | null {
+  ): { id: string; action: string; payload: BrowserExtensionJobPayload; taskId?: string } | null {
     for (const job of this.jobs.values()) {
       if (job.state !== 'queued' || job.clientId !== clientId) continue;
       const gate = this.gate(job.action, job.payload.url);
@@ -561,7 +616,15 @@ export class BrowserExtensionBridge {
         continue;
       }
       job.state = 'delivered'; // 丢失的作业绝不重投。
-      return { id: job.id, action: job.action, payload: job.payload };
+      if (job.taskId && job.action !== 'unmark') {
+        this.recordClientTaskId(clientId, job.taskId);
+      }
+      return {
+        id: job.id,
+        action: job.action,
+        payload: job.payload,
+        ...(job.taskId ? { taskId: job.taskId } : {}),
+      };
     }
     return null;
   }
@@ -681,6 +744,7 @@ export class BrowserExtensionBridge {
           this.clients.delete(key);
           this.connectionStates.delete(key);
           this.nativeBindings.delete(key);
+          this.clientTaskIds.delete(key);
         }
       }
       if (!client && this.clients.size >= 16)
@@ -724,6 +788,7 @@ export class BrowserExtensionBridge {
         // whatever tab now has the same number.
         if (client.boot && client.boot !== boot) {
           this.closeClientSocket(client.id, 4409, 'BROWSER_RESTARTED');
+          this.clientTaskIds.delete(client.id);
           this.endJobsOf(client.id);
         }
         client.boot = boot;
@@ -732,6 +797,7 @@ export class BrowserExtensionBridge {
       client.seen = this.now();
       if (keyHeader !== undefined && publicKey !== client.publicKey) {
         this.closeClientSocket(client.id, 4409, 'SESSION_CHANGED');
+        this.clientTaskIds.delete(client.id);
         client.publicKey = publicKey;
         client.authenticated = false;
         client.challenge = null;
@@ -771,7 +837,10 @@ export class BrowserExtensionBridge {
         pairing_required: !sessionAllowed,
         native_binding_required: nativeRequired,
         auth_required: authRequired,
-        capabilities: sessionAllowed && authRequired ? ['learning-v1', 'learning-auth-v2', 'ws-v1'] : [],
+        capabilities:
+          sessionAllowed && authRequired
+            ? ['learning-v1', 'learning-auth-v2', 'ws-v1', ...(this.options.onOpenTask ? ['open-task-v1'] : [])]
+            : [],
         ...(client.challenge ? { challenge: client.challenge.value } : {}),
         ...(sessionAllowed ? { session: client.session } : {}),
       });
@@ -811,6 +880,37 @@ export class BrowserExtensionBridge {
         expiresAt: now + WS_TICKET_TTL_MS,
       });
       return this.send(res, { ok: true, ticket });
+    }
+    if (req.url === '/open-task' && req.method === 'POST') {
+      if (!this.options.onOpenTask) {
+        return this.send(res, failure('UNSUPPORTED', 'This Cindy host cannot focus a task window.'), 501);
+      }
+      const b = (await this.readBody(req, 16384)).value;
+      const taskId = normalizeTaskId(b.taskId);
+      if (!taskId) {
+        return this.send(res, failure('INVALID_TASK', 'Invalid task id.'), 400);
+      }
+      if (!this.hasClientTaskId(clientId, taskId)) {
+        return this.send(
+          res,
+          failure('FORBIDDEN', 'This browser has no recent activity for that task.'),
+          403,
+        );
+      }
+      let opened = false;
+      try {
+        opened = (await this.options.onOpenTask(taskId)) === true;
+      } catch (err) {
+        this.options.log?.warn('browser extension open-task handler threw', {
+          clientId: clientId.slice(0, 8),
+          err: err instanceof Error ? err.message : String(err),
+        });
+        return this.send(res, failure('WINDOW_UNAVAILABLE', 'Cindy window is unavailable.'), 503);
+      }
+      if (!opened) {
+        return this.send(res, failure('WINDOW_UNAVAILABLE', 'Cindy window is unavailable.'), 503);
+      }
+      return this.send(res, { ok: true });
     }
     if (req.url === '/learning/challenge' && req.method === 'GET') {
       if (!this.authenticatedCredential(client))
@@ -1448,7 +1548,10 @@ export class BrowserExtensionBridge {
     );
     for (const c of this.clients.values()) {
       c.trusted = this.approved(c);
-      if (!this.sessionReady(c)) this.closeClientSocket(c.id, 4403, 'UNTRUSTED');
+      if (!this.sessionReady(c)) {
+        this.closeClientSocket(c.id, 4403, 'UNTRUSTED');
+        this.clientTaskIds.delete(c.id);
+      }
     }
     return { ok: true };
   }
@@ -1571,18 +1674,26 @@ export class BrowserExtensionBridge {
   }
 
   /** 向扩展投递一个页面作业;按策略守门、绑定连接、一次送达、超时即 unknown。 */
-  async act(action: unknown, payloadInput: unknown = {}): Promise<BrowserExtensionJobResult> {
+  async act(
+    action: unknown,
+    payloadInput: unknown = {},
+    options?: BrowserExtensionActOptions,
+  ): Promise<BrowserExtensionJobResult> {
     if (this.updatePaused) return {
       ...failure('BRIDGE_UPDATING', 'The browser connection is updating. This operation was not sent.'),
       execution: 'not_executed',
     };
-    const pending = this.actAccepted(action, payloadInput);
+    const pending = this.actAccepted(action, payloadInput, options);
     this.activeActions.add(pending);
     try { return await pending; }
     finally { this.activeActions.delete(pending); }
   }
 
-  private async actAccepted(action: unknown, payloadInput: unknown): Promise<BrowserExtensionJobResult> {
+  private async actAccepted(
+    action: unknown,
+    payloadInput: unknown,
+    options?: BrowserExtensionActOptions,
+  ): Promise<BrowserExtensionJobResult> {
     try {
       await this.start();
     } catch (e) {
@@ -1618,11 +1729,13 @@ export class BrowserExtensionBridge {
       };
     }
     if (this.jobs.size >= 16) return failure('BRIDGE_BUSY', 'Wait for browser tasks to finish.');
+    const taskId = normalizeTaskId(options?.taskId);
     return new Promise((resolve) => {
       const job: Job = {
         id: crypto.randomUUID(),
         action: kind,
         payload,
+        ...(taskId ? { taskId } : {}),
         clientId: client.id,
         state: 'queued',
         resolve,
@@ -1663,6 +1776,7 @@ export class BrowserExtensionBridge {
       this.closeClientSocket(clientId, 1001, 'BRIDGE_STOPPED');
     }
     this.relays.clear();
+    this.clientTaskIds.clear();
     for (const job of [...this.jobs.values()])
       this.finish(
         job,

@@ -43,6 +43,8 @@ import { SessionSnoozeCustomDialog, SessionSnoozeSubmenu, type SnoozeAction } fr
 import { TaskMigrationDialog } from './TaskMigrationDialog';
 import { TaskRuntimePluginsDialog } from './TaskRuntimePluginsDialog';
 import { setSessionNotificationsMuted } from './sessionNotificationMute';
+import { isSessionProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
+import { useAllProjectInfo } from '../hooks/useProjectInfo';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
 import { readPluginUiEntries, PluginUiSessionMenuItems } from '@/cindy-brain/PluginUiContributions';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
@@ -56,6 +58,12 @@ interface Props {
   open: boolean;
   writeBlocked: boolean;
   snoozeAction?: SnoozeAction;
+  /** 收件箱离线待同步队列允许对断线的同账号远端任务执行「稍后处理 / 取回」。 */
+  allowSnoozeWhenWriteBlocked?: boolean;
+  /** 离线待同步队列允许撤销本机暂存的离线「完成」或「归档」（取消归档）。 */
+  allowUnarchiveWhenWriteBlocked?: boolean;
+  /** 所属电脑离线时，「归档」记成离线待同步意图，上线后补做。 */
+  allowArchiveWhenWriteBlocked?: boolean;
   sideOffset?: number;
   returnFocus: () => void;
   onRename: () => void;
@@ -104,6 +112,9 @@ function ActiveSessionTaskMenu({
   open,
   writeBlocked,
   snoozeAction,
+  allowSnoozeWhenWriteBlocked = false,
+  allowUnarchiveWhenWriteBlocked = false,
+  allowArchiveWhenWriteBlocked = false,
   sideOffset = 4,
   returnFocus,
   onRename,
@@ -128,6 +139,12 @@ function ActiveSessionTaskMenu({
   setDialog: (dialog: TaskMenuDialog | null) => void;
 }) {
   const { t } = useTranslation();
+  const { local: localProjectInfo, remote: remoteProjectInfo } = useAllProjectInfo();
+  const projectNotificationsMuted = isSessionProjectNotificationsMuted(
+    session,
+    remoteProjectInfo,
+    { localSnapshot: localProjectInfo },
+  );
   const { dataOwnerId } = useAuth();
   const ownerGeneration = getDataOwnerGeneration().generation;
   const peer = parseSharedTaskPeer(session.deviceLinkDeviceId ?? '');
@@ -239,7 +256,8 @@ function ActiveSessionTaskMenu({
   const pinned = session.pinnedAt != null;
   const pluginPage = session.source === 'plugin-page';
   const ownerActionsBlocked = writeBlocked || guest;
-  const canSnooze = snoozeAction && !archived && !ownerActionsBlocked;
+  const canSnooze =
+    snoozeAction && !archived && (!ownerActionsBlocked || (allowSnoozeWhenWriteBlocked && !guest));
   useEffect(() => {
     if (!canSnooze && dialog?.kind === 'custom-snooze') setDialog(null);
   }, [canSnooze, dialog, setDialog]);
@@ -338,8 +356,9 @@ function ActiveSessionTaskMenu({
               {!archived && !empty && !session.deviceLinkDeviceId && (
                 <DropdownMenuItem
                   className={MENU_ITEM_CLASS}
-                  disabled={ownerActionsBlocked}
+                  disabled={ownerActionsBlocked || projectNotificationsMuted}
                   onSelect={() => {
+                    if (projectNotificationsMuted) return;
                     void setSessionNotificationsMuted(
                       session,
                       session.notificationsMuted !== true,
@@ -347,11 +366,17 @@ function ActiveSessionTaskMenu({
                   }}
                 >
                   {t(
-                    session.notificationsMuted
-                      ? 'ccAgent.sidebar.sessionMenu.unmuteNotifications'
-                      : 'ccAgent.sidebar.sessionMenu.muteNotifications',
+                    projectNotificationsMuted
+                      ? 'ccAgent.sidebar.sessionMenu.muteNotifications'
+                      : session.notificationsMuted
+                        ? 'ccAgent.sidebar.sessionMenu.unmuteNotifications'
+                        : 'ccAgent.sidebar.sessionMenu.muteNotifications',
                   )}
-                  {effectiveShortcuts?.mute ? (
+                  {projectNotificationsMuted ? (
+                    <span className="ml-auto text-12 text-[var(--text-tertiary)]">
+                      {t('ccAgent.sidebar.sessionMenu.mutedByProject')}
+                    </span>
+                  ) : effectiveShortcuts?.mute ? (
                     <DropdownMenuShortcut aria-hidden>{effectiveShortcuts.mute}</DropdownMenuShortcut>
                   ) : null}
                 </DropdownMenuItem>
@@ -445,8 +470,8 @@ function ActiveSessionTaskMenu({
           <div className="shrink-0" data-task-menu-footer>
             {separator}
             {archived
-              ? item('unarchive', onUnarchive, ownerActionsBlocked)
-              : !empty && item('archived', onArchive, ownerActionsBlocked)}
+              ? item('unarchive', onUnarchive, ownerActionsBlocked && !allowUnarchiveWhenWriteBlocked)
+              : !empty && item('archived', onArchive, ownerActionsBlocked && !(allowArchiveWhenWriteBlocked && !guest))}
             {item('delete', onDelete, ownerActionsBlocked)}
           </div>
         )}

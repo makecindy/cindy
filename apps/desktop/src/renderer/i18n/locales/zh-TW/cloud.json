@@ -222,7 +222,8 @@
       "offeredScheduledOnly": "目前為 {{version}}。將在更新時段內自動更新。",
       "badgeScheduled": "已排定",
       "sleepAfterUpdate": "更新完成後即可休眠",
-      "wakeAfterUpdate": "更新完成後即可喚醒"
+      "wakeAfterUpdate": "更新完成後即可喚醒",
+      "retiredBadge": "已停止發放"
     },
     "onboarding": {
       "subtitle": "領取並管理你的雲端 Cindy",

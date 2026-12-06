@@ -178,6 +178,9 @@ function keepKnownStatus(value: HomeSessionPrInfo | null, known: HomeSessionPrIn
   return { ...filled, additional: value.additional.map(fill) };
 }
 
+// Display fallbacks (including disk snapshots) do not confirm a successful read this run.
+const confirmedMergedStatuses = new WeakSet<PrStatusResult>();
+
 export function loadHomeSessionPr(
   invoke: Invoke,
   deviceId: string,
@@ -185,9 +188,10 @@ export function loadHomeSessionPr(
   previous: HomeSessionPrInfo | null = null,
   includeRelated = false,
   reuseStatuses = false,
+  periodic = false,
 ): Promise<HomeSessionPrInfo | null> & { cancel: () => void } {
   const controller = new AbortController();
-  return Object.assign(loadHomeSessionPrData(invoke, deviceId, sessionId, previous, includeRelated, reuseStatuses, controller.signal), {
+  return Object.assign(loadHomeSessionPrData(invoke, deviceId, sessionId, previous, includeRelated, reuseStatuses, periodic, controller.signal), {
     cancel: () => controller.abort(),
   });
 }
@@ -199,6 +203,7 @@ async function loadHomeSessionPrData(
   previous: HomeSessionPrInfo | null,
   includeRelated: boolean,
   reuseStatuses: boolean,
+  periodic: boolean,
   signal: AbortSignal,
 ): Promise<HomeSessionPrInfo | null> {
   const refs = await invoke<unknown>(deviceId, 'git-context:pr-refs:list', [sessionId]);
@@ -228,9 +233,16 @@ async function loadHomeSessionPrData(
   if (reuseStatuses && selected.every(item => previousRows.some(row => row.status?.ok && prStatusKey(row.ref) === prStatusKey(item)))) {
     return build(null);
   }
-  let statuses: unknown;
+  const queries = selected.filter(item => {
+    const cached = previousRows.find(row => prStatusKey(row.ref) === prStatusKey(item))?.status;
+    if (periodic && cached && confirmedMergedStatuses.has(cached)) return false;
+    if (cached) confirmedMergedStatuses.delete(cached);
+    return true;
+  }).map(prStatusQuery);
+  if (!queries.length) return build(null);
+  let statuses: PrStatusResult[];
   try {
-    statuses = await remotePrStatuses(selected.map(prStatusQuery), sessionId, async (channel, args) => {
+    statuses = await remotePrStatuses(queries, sessionId, async (channel, args) => {
       // An already-sent RPC cannot be recalled, but superseded reads must not
       // dispatch status calls (including a later GitLab call after GitHub).
       if (signal.aborted) throw new Error('PR read superseded');
@@ -238,6 +250,9 @@ async function loadHomeSessionPrData(
     });
   } catch {
     return build(null);
+  }
+  for (const status of statuses) {
+    if (status?.ok && status.status === 'merged') confirmedMergedStatuses.add(status);
   }
   return build(statuses);
 }

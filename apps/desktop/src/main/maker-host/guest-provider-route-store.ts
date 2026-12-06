@@ -42,6 +42,7 @@ export interface GuestRequestUsage {
 }
 interface Binding extends GuestProviderRoute {
   token: string;
+  abort: AbortController;
   recordUsage?: (sample: GuestRequestUsage) => void;
   allowsModel?: (model: string) => boolean | Promise<boolean>;
   modelAccessRestricted?: () => boolean;
@@ -63,9 +64,14 @@ export function registerGuestProviderRoute(
   recordUsage?: (sample: GuestRequestUsage) => void,
 ): { token: string; release(): void } {
   const token = randomBytes(32).toString('base64url');
-  const binding: Binding = { sessionId, providerId, token, allowsModel, modelAccessRestricted, modelDenial, recordUsage };
+  const binding: Binding = {
+    sessionId, providerId, token, abort: new AbortController(), allowsModel, modelAccessRestricted, modelDenial, recordUsage,
+  };
   const previous = bySession.get(sessionId);
-  if (previous) byToken.delete(previous.token);
+  if (previous) {
+    byToken.delete(previous.token);
+    previous.abort.abort();
+  }
   byToken.set(token, binding);
   bySession.set(sessionId, binding);
   setSessionProvider(sessionId, providerId);
@@ -76,6 +82,7 @@ export function registerGuestProviderRoute(
       if (released) return;
       released = true;
       byToken.delete(token);
+      binding.abort.abort();
       if (bySession.get(sessionId) !== binding) return;
       bySession.delete(sessionId);
       clearSessionProvider(sessionId);
@@ -99,6 +106,23 @@ export function guestProviderRouteForToken(token: string): GuestProviderRoute | 
 export function guestProviderRouteForSession(sessionId: string): GuestProviderRoute | null {
   const binding = bySession.get(sessionId);
   return binding ? { sessionId: binding.sessionId, providerId: binding.providerId } : null;
+}
+
+/** Capture the live guest route binding and its revocation signal for long-lived transports. */
+export function captureGuestProviderRoute(sessionId: string): {
+  sessionId: string;
+  providerId: string;
+  signal: AbortSignal;
+  isCurrent(): boolean;
+} | null {
+  const binding = bySession.get(sessionId);
+  if (!binding || getSessionProvider(sessionId) !== binding.providerId) return null;
+  return {
+    sessionId: binding.sessionId,
+    providerId: binding.providerId,
+    signal: binding.abort.signal,
+    isCurrent: () => bySession.get(sessionId) === binding && getSessionProvider(sessionId) === binding.providerId,
+  };
 }
 
 /** A pool can execute through a different connection, without changing the task's grant. */
@@ -214,7 +238,10 @@ export function restrictCodexRoutesToGuestProvider<T extends { providerId: strin
 
 /** 只供单测：清空全部登记。 */
 export function resetGuestProviderRoutesForTest(): void {
-  for (const binding of bySession.values()) clearSessionProvider(binding.sessionId);
+  for (const binding of bySession.values()) {
+    binding.abort.abort();
+    clearSessionProvider(binding.sessionId);
+  }
   byToken.clear();
   bySession.clear();
   readProviderModelCatalog = getActiveCatalog;

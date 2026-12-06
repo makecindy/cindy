@@ -34,6 +34,7 @@ export function AuxiliaryModelHealthNotice({
               ? 'settings.auxiliaryModels.health.configDescription'
               : 'settings.auxiliaryModels.health.runtimeDescription')}
           </span>
+          <span className="block">{t('settings.auxiliaryModels.health.loopReviewUnavailable')}</span>
           {health.fallbackModel ? (
             <span className="mt-1 block">
               {t('settings.auxiliaryModels.health.fallback', { model: health.fallbackModel })}

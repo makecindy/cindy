@@ -17,6 +17,8 @@ export interface LatestReleaseRecord {
   installUrl: string;
   itmsUrl: string;
   releaseNotes?: string;
+  /** 可选:对应的移动端公告产品线版本号(用于精确匹配 notice/mobile/<ver>.json)。 */
+  noticeVersion?: string;
   /** 可选:低于此 version 强制更新。首期默认不下发。 */
   minVersion?: string;
 }
@@ -33,6 +35,7 @@ export interface BundleUpdateEvaluation {
     installUrl: string;
     itmsUrl: string;
     releaseNotes?: string;
+    noticeVersion?: string;
   } | null;
 }
 
@@ -90,6 +93,9 @@ export function parseLatestRelease(value: unknown): LatestReleaseRecord | null {
     itmsUrl,
   };
   if (typeof v.releaseNotes === 'string') record.releaseNotes = v.releaseNotes;
+  if (typeof v.noticeVersion === 'string' && isSupportedBundleVersion(v.noticeVersion.trim())) {
+    record.noticeVersion = v.noticeVersion.trim();
+  }
   if (typeof v.minVersion === 'string' && v.minVersion.trim()) {
     const minVersion = v.minVersion.trim();
     if (!isSupportedBundleVersion(minVersion)) return null;
@@ -158,6 +164,7 @@ export function evaluateBundleUpdate({
       installUrl: record.installUrl,
       itmsUrl: record.itmsUrl,
       releaseNotes: record.releaseNotes,
+      ...(record.noticeVersion ? { noticeVersion: record.noticeVersion } : {}),
     },
   };
 }

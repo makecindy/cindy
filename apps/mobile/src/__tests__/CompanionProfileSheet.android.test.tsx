@@ -149,6 +149,8 @@ it('edits a skill with the host body limit and removes it through a destructive 
     ? { resource: { ...resource, ref: { ...ref, id: 'settings:bot/skills/learned' }, display: { title: 'Learned' } }, panels: [skill, remove] } : home());
   await render(); await press(byTest('companionProfile.skills')); await press(byTest('companionProfile.connections'));
   expect(container.querySelector<HTMLInputElement>('input[aria-label="Content"]')!.maxLength).toBe(55000);
+  expect(h.sheet.trailingAction).toBeUndefined();
+  expect(byText('devices.companionProfile.save')).toBeDefined();
   const row = byTest('companionProfile.action.remove')!;
   expect(row.dataset.destructive).toBe('true');
   await press(row); expect(h.sheet.title).toBe('Remove?');
@@ -295,6 +297,7 @@ it('keeps Android model Save in the header and submits the same draft action', a
   await renderModels();
   expect(h.sheet.onBack).toBeTypeOf('function');
   expect(h.sheet.trailingAction).toMatchObject({ label: 'devices.common.save', disabled: true });
+  expect(h.sheet.balanceTitleForTrailingAction).toBe(false);
   expect(container.querySelectorAll('[data-testid="companionProfile.models.save"]')).toHaveLength(1);
   expect([...container.querySelectorAll('button')].filter(button => button.textContent === 'devices.companionProfile.save')).toHaveLength(0);
   await act(async () => h.model.onChange({ ...h.model.values, followsDefault: true }));
@@ -305,9 +308,57 @@ it('keeps Android model Save in the header and submits the same draft action', a
   expect(h.sheet.trailingAction.disabled).toBe(true);
   await act(async () => h.sheet.onBack());
   expect(h.sheet.trailingAction).toBeUndefined();
-  await press(byTest('companionProfile.profile'));
-  expect(h.sheet.trailingAction).toBeUndefined();
-  expect([...container.querySelectorAll('button')].filter(button => button.textContent === 'devices.companionProfile.save')).toHaveLength(1);
+});
+
+// #8087 is the placement reference; the Android model-only test cannot cover the
+// four settings forms. Minimal input: an editable host panel reached by its settings row (unit).
+it.each(['profile', 'memory', 'permissions', 'avatar'])('moves Android %s Save to the header and keeps its submit flow', async id => {
+  const avatarId = 'settings:bot/avatar';
+  const memory = form('memory', [{ id: 'userContext', label: 'Memory', kind: 'multiline' }], { userContext: 'Before' });
+  const permission = managed('permissions', 'Confirm permissions', {
+    confirmation: { title: 'Confirm permissions', body: 'Permission warning', confirmLabel: 'Save Changes' },
+    fields: [{ id: 'permissions', label: 'Permissions', kind: 'select', options: [{ value: 'ask', label: 'Ask' }, { value: 'auto', label: 'Auto' }] }],
+  });
+  h.read.mockImplementation(async (_invoke: unknown, _device: string, target: { id: string }) => target.id === avatarId
+    ? { resource: { ...resource, ref: { ...ref, id: avatarId }, display: { title: 'Avatar' } },
+      panels: [form('avatar', [{ id: 'avatarImageBase64', label: 'Avatar', kind: 'text' }], { avatarImageBase64: '' })] }
+    : { ...home(), panels: [...home().panels, memory, { ...permission, values: { permissions: 'ask' } }] });
+  await render();
+  await press(byTest(`companionProfile.${id === 'avatar' ? 'profile' : id}`));
+  if (id === 'avatar') await press(byTest('companionProfile.avatar'));
+  const saveId = `companionProfile.${id}.save`;
+  expect(byTest(saveId)?.closest('header')).toBe(container.querySelector('header'));
+  expect(h.sheet.balanceTitleForTrailingAction).toBe(true);
+  expect(byTest(saveId)?.textContent).toBe('devices.common.save');
+  expect(byTest(saveId)?.disabled).toBe(true);
+  expect(byText('devices.companionProfile.save')).toBeUndefined();
+
+  let input: Record<string, string>;
+  if (id === 'avatar') {
+    await act(async () => h.portrait.onChange('cG9ydHJhaXQ='));
+    input = { avatarImageBase64: 'cG9ydHJhaXQ=' };
+  } else if (id === 'permissions') {
+    await act(async () => h.choices.at(-1).onChange('auto'));
+    input = { permissions: 'auto' };
+  } else if (id === 'memory') {
+    await type('Memory', 'After');
+    input = { userContext: 'After' };
+  } else {
+    await type('Name', 'After');
+    input = { name: 'After' };
+  }
+  expect(byTest(saveId)?.disabled).toBe(false);
+  await press(byTest(saveId));
+  if (id === 'permissions') {
+    expect(h.invoke).not.toHaveBeenCalled();
+    expect(byTest(saveId)).toBeNull();
+    expect(h.sheet.balanceTitleForTrailingAction).toBe(false);
+    await press(byText('Save Changes'));
+  }
+  expect(h.invoke).toHaveBeenCalledOnce();
+  expect(h.invoke.mock.calls[0][2]).toMatchObject({
+    actionId: `${id}-grant`, input, resourceRef: { id: id === 'avatar' ? avatarId : 'bot' },
+  });
 });
 
 it('keeps Android header Save disabled offline and while a save is in flight', async () => {

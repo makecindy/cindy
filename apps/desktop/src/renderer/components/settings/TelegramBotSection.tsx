@@ -511,11 +511,12 @@ function ConnectedCard(props: {
           </div>
         </div>
       )}
-      <div className="flex gap-2 pt-1">
+      <div className="flex flex-wrap gap-2 pt-1">
         {/* 下线/上线: 可逆且零数据损失, 不加二次确认(解绑才需要确认)。 */}
         <Button data-setting-id={imBotSettings.telegram.id}
           variant="secondary"
           size="lg"
+          compact
           loading={props.isTogglingOnline}
           type="button"
           onClick={props.onToggleOnline}
@@ -542,6 +543,7 @@ function ConnectedCard(props: {
         <Button data-settings-search-action="Disconnect this bot account"
           variant="secondary"
           size="lg"
+          compact
           loading={props.isDisconnecting}
           type="button"
           onClick={props.onDisconnect}

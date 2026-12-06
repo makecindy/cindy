@@ -55,9 +55,12 @@ export function hostKeyFingerprint(hostKey: Buffer): string {
   return `SHA256:${b64}`;
 }
 
-/** Stable store key for a host — identity is (hostname, port), not the alias. */
-export function hostKeyId(hostname: string, port: number): string {
-  return `${hostname}:${port}`;
+/**
+ * Stable store key for a host — `hostKeyAlias` when pinned in Cindy's managed
+ * SSH config (so identity survives address changes), otherwise `hostname:port`.
+ */
+export function hostKeyId(hostname: string, port: number, hostKeyAlias?: string): string {
+  return hostKeyAlias || `${hostname}:${port}`;
 }
 
 export type HostKeyDecision = 'trust-new' | 'match' | 'mismatch';

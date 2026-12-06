@@ -17,6 +17,97 @@ export const voiceInputSettings = defineSettings({
     titleKey: TAB_LABEL_KEY['voice-input'],
     sectionKey: 'settings.sections.voiceInput',
   },
+  conversationMode: {
+    id: 'settings.voiceInput.conversation.mode.label',
+    fallbackTargetId: 'settings-panel-voice-input',
+    tab: 'voice-input',
+    targetId: 'settings-search-voice-conversation-mode',
+    titleKey: 'settings.voiceInput.conversation.mode.label',
+    sectionKey: 'settings.tabs.voiceInput',
+    descriptionKey: 'settings.voiceInput.conversation.mode.hint',
+    options: [
+      { value: 'realtime', labelKey: 'settings.voiceInput.conversation.mode.realtime' },
+      { value: 'speech', labelKey: 'settings.voiceInput.conversation.mode.speech' },
+    ],
+  },
+  conversationRealtimeModel: {
+    id: 'settings.voiceInput.conversation.realtimeModel.label',
+    fallbackTargetId: 'settings-panel-voice-input',
+    tab: 'voice-input',
+    targetId: 'settings-search-voice-conversation-realtime-model',
+    titleKey: 'settings.voiceInput.conversation.realtimeModel.label',
+    sectionKey: 'settings.tabs.voiceInput',
+    descriptionKey: 'settings.voiceInput.conversation.realtimeModel.hint',
+    keywordKeys: [
+      'settings.voiceInput.conversation.realtimeModel.tierActiveHint',
+      'settings.voiceInput.conversation.realtimeModel.tierActiveHintWithPrice',
+      'settings.voiceInput.conversation.realtimeModel.tierOptionWithPrice',
+      'settings.voiceInput.conversation.realtimeModel.byokGroup',
+    ],
+    options: [
+      { value: 'tier:standard', labelKey: 'settings.voiceInput.conversation.realtimeModel.tiers.standard' },
+      { value: 'tier:pro', labelKey: 'settings.voiceInput.conversation.realtimeModel.tiers.pro' },
+      {
+        value: 'custom',
+        labelKey: 'settings.voiceInput.conversation.realtimeModel.tiers.custom',
+        descriptionKey: 'settings.voiceInput.conversation.realtimeModel.tiers.customHint',
+      },
+    ],
+  },
+  conversationRealtimeCustomModel: {
+    id: 'settings.voiceInput.conversation.realtimeModel.customModelLabel',
+    fallbackTargetId: 'settings-search-voice-conversation-realtime-model',
+    tab: 'voice-input',
+    targetId: 'settings-search-voice-conversation-realtime-custom-model',
+    titleKey: 'settings.voiceInput.conversation.realtimeModel.customModelLabel',
+    sectionKey: 'settings.tabs.voiceInput',
+    descriptionKey: 'settings.voiceInput.conversation.realtimeModel.customModelHint',
+  },
+  conversationSpeechModel: {
+    id: 'settings.voiceInput.conversation.speechModel.label',
+    fallbackTargetId: 'settings-panel-voice-input',
+    tab: 'voice-input',
+    targetId: 'settings-search-voice-conversation-speech-model',
+    titleKey: 'settings.voiceInput.conversation.speechModel.label',
+    sectionKey: 'settings.tabs.voiceInput',
+    descriptionKey: 'settings.voiceInput.conversation.speechModel.hint',
+  },
+  conversationVoice: {
+    id: 'settings.voiceInput.conversation.voice.label',
+    fallbackTargetId: 'settings-panel-voice-input',
+    tab: 'voice-input',
+    targetId: 'settings-search-voice-conversation-voice',
+    titleKey: 'settings.voiceInput.conversation.voice.label',
+    sectionKey: 'settings.tabs.voiceInput',
+    descriptionKey: 'settings.voiceInput.conversation.voice.hint',
+  },
+  conversationSentencePlayback: {
+    id: 'settings.voiceInput.conversation.sentencePlayback.label',
+    fallbackTargetId: 'settings-panel-voice-input',
+    tab: 'voice-input',
+    targetId: 'settings-search-voice-conversation-sentence-playback',
+    titleKey: 'bots.voiceMode.sentencePlayback',
+    sectionKey: 'settings.tabs.voiceInput',
+    descriptionKey: 'bots.voiceMode.sentencePlaybackHint',
+  },
+  conversationOpeningGreeting: {
+    id: 'settings.voiceInput.conversation.openingGreeting.label',
+    fallbackTargetId: 'settings-panel-voice-input',
+    tab: 'voice-input',
+    targetId: 'settings-search-voice-conversation-opening-greeting',
+    titleKey: 'settings.voiceInput.conversation.openingGreeting.label',
+    sectionKey: 'settings.tabs.voiceInput',
+    descriptionKey: 'settings.voiceInput.conversation.openingGreeting.hint',
+  },
+  conversationByok: {
+    id: 'settings.voiceInput.conversation.byok.label',
+    fallbackTargetId: 'settings-panel-voice-input',
+    tab: 'voice-input',
+    targetId: 'settings-search-voice-conversation-byok',
+    titleKey: 'settings.voiceInput.conversation.byok.label',
+    sectionKey: 'settings.tabs.voiceInput',
+    descriptionKey: 'bots.voiceMode.realtime.byokHint',
+  },
   languageLabel: {
     id: 'settings.voiceInput.language.label',
     fallbackTargetId: 'settings-panel-voice-input',
@@ -65,9 +156,8 @@ export const voiceInputSettings = defineSettings({
     descriptionKey: 'settings.voiceInput.refinement.instructions.hint',
   },
   refinementDictionaryLabel: {
-    isVisible: ({ voiceRefinementEnabled }) => voiceRefinementEnabled === true,
     id: 'settings.voiceInput.refinement.dictionary.label',
-    fallbackTargetId: 'settings-search-settings-voiceInput-refinement-enabled-label',
+    fallbackTargetId: 'settings-panel-voice-input',
     tab: 'voice-input',
     targetId: 'settings-search-settings-voiceInput-refinement-dictionary-label',
     titleKey: 'settings.voiceInput.refinement.dictionary.label',
@@ -164,7 +254,6 @@ export const voiceInputSettings = defineSettings({
       ...option,
       isVisible: ({ speakerFilter }: SettingsSearchContext) => speakerFilter?.supported === true && speakerFilter.enrolled,
     })),
-    isVisible: ({ platform }) => platform === 'darwin' || platform === 'win32',
   },
   shortcutLabel: {
     id: 'settings.voiceInput.shortcut.label',
@@ -174,8 +263,10 @@ export const voiceInputSettings = defineSettings({
     titleKey: 'settings.voiceInput.shortcut.label',
     sectionKey: 'settings.tabs.voiceInput',
     descriptionKey: 'settings.voiceInput.shortcut.hint',
-    descriptionKeyForContext: ({ platform }) => platform === 'linux'
-      ? 'settings.voiceInput.shortcut.linuxUnsupported' : undefined,
+    descriptionKeyForContext: ({ platform, voiceGlobalShortcutSupported }) => {
+      const supported = voiceGlobalShortcutSupported ?? (platform !== 'linux');
+      return supported ? undefined : 'settings.voiceInput.shortcut.linuxUnsupported';
+    },
   },
   serviceSource: {
     id: 'voiceInput.serviceSource',
@@ -186,6 +277,12 @@ export const voiceInputSettings = defineSettings({
     descriptionKey: 'settings.voiceInput.serviceSource.hint',
     descriptionKeyForContext: ({ mode }) => mode === 'local'
       ? 'settings.voiceInput.serviceSource.localHint' : undefined,
+    // The local hint only appears in local mode; it is indexed through
+    // descriptionKeyForContext so cloud search never matches hidden copy.
+    keywordKeys: [
+      'settings.voiceInput.serviceSource.activeDefaultHint',
+      'settings.voiceInput.serviceSource.optionDescriptions.cindyWithModel',
+    ],
     sectionKey: 'settings.tabs.voiceInput',
     options: [
       {
@@ -209,6 +306,11 @@ export const voiceInputSettings = defineSettings({
     fallbackTargetId: 'settings-panel-voice-input',
     titleKey: 'settings.voiceInput.serviceSource.asr.label',
     descriptionKey: 'settings.voiceInput.serviceSource.asr.hint',
+    keywordKeys: [
+      'settings.voiceInput.serviceSource.asr.byokGroup',
+      'settings.voiceInput.serviceSource.asr.cindyModel',
+      'settings.voiceInput.serviceSource.asr.cindyModelWithPrice',
+    ],
     sectionKey: 'settings.tabs.voiceInput',
   },
   customAsrProtocol: {

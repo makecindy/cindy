@@ -26,6 +26,7 @@ export default {
     'src/renderer/features/provider-share/providerShareStore': { partial: 'export const useProviderShareReceived = () => window.providerSourcesFixture.received;' },
   },
   cases: {
+    'received-note': { about: 'Edit the second received share and reopen its details with the private note saved' },
     'slow-group': { about: 'Fast member status, then the slow member, then confirmed quota exhaustion in the remote provider detail' },
     'legacy-upgrade': { about: 'Old connection IDs remain in the host snapshot, while the actual settings rail shows one OpenAI supplier and both migrated accounts' },
     'legacy-upgrade-shared': { about: 'A migrated connection with an existing share keeps its selective revocation entry even when disconnected and paused, without duplicating unshared connections' },
@@ -48,6 +49,21 @@ export default {
     await page.getByTestId('provider-share-received').waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'received-note') {
+      const row = page.getByTestId('provider-share-received-row').nth(1);
+      await row.click();
+      const detail = page.getByTestId('provider-share-received-detail');
+      await detail.getByRole('button', { name: await ui.t('providerShare.manage.memberNote.add') }).click();
+      await page.getByRole('textbox', { name: await ui.t('providerShare.manage.memberNote.label') }).fill('夜间测试');
+      await ui.capture('edit-note');
+      await page.getByRole('button', { name: await ui.t('providerShare.manage.memberNote.save') }).click();
+      await row.getByText('夜间测试', { exact: true }).waitFor();
+      await page.getByTestId('provider-share-received-row').first().click();
+      await row.click();
+      await detail.getByText('夜间测试', { exact: true }).waitFor();
+      assert.equal(await page.getByText('Private second computer', { exact: true }).count(), 0);
+      return;
+    }
     if (ui.case === 'slow-group') {
       await page.locator('[data-listed-source="fixture-host:anthropic"]').click();
       const rows = page.getByTestId('remote-provider-group-member');

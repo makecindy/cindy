@@ -67,6 +67,8 @@ export interface SessionExecutionResolverDeps {
   availableAgents(): readonly AgentKind[];
   availableModels(agent: AgentKind): Admission['availableModels'];
   readProviderRouting(): Promise<Admission['providerRouting']>;
+  /** Optional non-blocking snapshot reader tried first when providerId is already explicit. */
+  readFastProviderRouting?: () => Promise<Admission['providerRouting']>;
   hasCindyAiApiKey(): boolean;
 }
 
@@ -91,11 +93,35 @@ export function createSessionExecutionResolver(deps: SessionExecutionResolverDep
       source = sourceSessionId ? await deps.readCaller(sourceSessionId) : deps.readDefault();
       assertOwner();
     }
+    const agent = selection.agentKind === 'cc' ? 'claude-code' : selection.agentKind ?? source?.agentKind;
+    const model = selection.model ?? source?.model;
+    const sameIdentity = source?.agentKind === agent && source?.model === model;
+    const explicitProviderId = selection.providerId ?? (sameIdentity ? source?.providerId : undefined);
+    const resolveWith = (providerRouting: Admission['providerRouting']) =>
+      resolveSessionExecutionSelection({
+        selection,
+        source,
+        providerRouting,
+        availableAgents: deps.availableAgents(),
+        availableModels: agent ? deps.availableModels(agent) : [],
+        hasCindyAiApiKey: deps.hasCindyAiApiKey(),
+      });
+    // When the caller already pins an explicit providerId (ordinary New Task / caller reuse),
+    // try the in-memory snapshot first so opening a Codex or warm session never blocks on
+    // unrelated CLI probes (`claude auth status`) or subscription pool refreshes. If the
+    // snapshot cannot admit the selection (e.g. cold first claim/discovery), fall through to
+    // the full post-claim reader so behavior and error messages remain identical.
+    if (explicitProviderId && deps.readFastProviderRouting) {
+      try {
+        const fastRouting = await deps.readFastProviderRouting();
+        assertOwner();
+        return resolveWith(fastRouting);
+      } catch {
+        assertOwner();
+      }
+    }
     const providerRouting = await deps.readProviderRouting();
     assertOwner();
-    const agent = selection.agentKind === 'cc' ? 'claude-code' : selection.agentKind ?? source?.agentKind;
-    return resolveSessionExecutionSelection({ selection, source, providerRouting,
-      availableAgents: deps.availableAgents(), availableModels: agent ? deps.availableModels(agent) : [],
-      hasCindyAiApiKey: deps.hasCindyAiApiKey() });
+    return resolveWith(providerRouting);
   };
 }

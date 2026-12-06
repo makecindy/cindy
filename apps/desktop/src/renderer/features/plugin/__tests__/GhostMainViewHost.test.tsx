@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   dataOwnerId: 'owner-a' as string | null,
   isMac: true,
   isFullscreen: false,
+  locationState: undefined as unknown,
 }));
 
 vi.mock('@/hooks/useMacFullscreen', () => ({
@@ -24,6 +25,7 @@ vi.mock('@/hooks/useMacFullscreen', () => ({
 vi.mock('react-router-dom', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-router-dom')>()),
   useNavigate: () => mocks.navigate,
+  useLocation: () => ({ state: mocks.locationState }),
   useParams: () => ({ ghostId: mocks.ghostId }),
 }));
 vi.mock('@/cindy-brain/ghostMainViews', () => ({
@@ -47,6 +49,8 @@ vi.mock('@/contexts/AuthContext', () => ({
 
 import { GhostMainViewFeatureLayout } from '../GhostMainViewFeatureLayout';
 import { GhostMainViewHost } from '../GhostMainViewHost';
+import { pluginViewNavigationState } from '@/cindy-brain/pluginViewUsage';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 const manifest = {
   schemaVersion: 2,
@@ -96,6 +100,7 @@ beforeEach(() => {
   mocks.dataOwnerId = 'owner-a';
   mocks.isMac = true;
   mocks.isFullscreen = false;
+  mocks.locationState = undefined;
   mocks.routeCapable = [
     {
       ghostId: 'workspace',
@@ -113,6 +118,33 @@ beforeEach(() => {
 });
 
 describe('GhostMainViewHost', () => {
+  it('records a single explicit view activation, excluding mount, replay and a superseded owner', () => {
+    const previousOwner = getDataOwnerGeneration();
+    const previousApi = window.electronAPI;
+    const recordViewActivation = vi.fn(async () => {});
+    window.electronAPI = { ...previousApi, ghosts: { ...previousApi?.ghosts, recordViewActivation } };
+    try {
+      setDataOwnerGeneration('owner-a', 1);
+      const { rerender, unmount } = render(<GhostMainViewHost />);
+      expect(recordViewActivation).not.toHaveBeenCalled();
+      mocks.locationState = pluginViewNavigationState('workspace', 'main-view');
+      rerender(<GhostMainViewHost />);
+      expect(recordViewActivation).toHaveBeenCalledExactlyOnceWith({
+        eventId: expect.any(String), instanceId: 'workspace', kind: 'main-view', source: 'user', revision: 'revision',
+        owner: { dataOwnerId: 'owner-a', ownerGeneration: 1 },
+      });
+      unmount();
+      render(<GhostMainViewHost />);
+      expect(recordViewActivation).toHaveBeenCalledTimes(1);
+      mocks.locationState = pluginViewNavigationState('workspace', 'main-view');
+      setDataOwnerGeneration('owner-b', 2);
+      render(<GhostMainViewHost />);
+      expect(recordViewActivation).toHaveBeenCalledTimes(1);
+    } finally {
+      setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+      window.electronAPI = previousApi;
+    }
+  });
   it('loads only the entry resolved from the route-capable manifest', () => {
     render(<GhostMainViewHost />);
     expect(screen.getByTestId('webview').textContent).toBe('main-view.html');

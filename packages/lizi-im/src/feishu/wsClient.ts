@@ -24,7 +24,7 @@
  *     group:
  *       → drop if not @-mentioning this bot (bot open_id fetched via
  *         /open-apis/bot/v3/info after connect; unknown → drop all group msgs)
- *       → drop if no owner bound yet (群里绝不 TOFU 认主 — 钉钉同款)
+ *       → drop if no owner bound yet (群里绝不 TOFU 首次绑定 — 钉钉同款)
  *       → non-owner @bot → polite notice (per-user cooldown), no turn
  *       → owner @bot → strip mention placeholders, senderId = lane id
  *         `g/{chatId}[/{threadId}]`, speaker = owner, record reply anchor,
@@ -53,6 +53,7 @@ import * as ownerGuard from './ownerGuard.js';
 import * as storage from './storage.js';
 import { parseIncoming } from './incomingContent.js';
 import { downloadAttachments } from './attachmentDownloader.js';
+import { readTaskCardAction } from './taskCardAction.js';
 import { parseCardAction } from './cardActionParser.js';
 import { encodeLaneUserId } from './codec.js';
 import {
@@ -528,8 +529,8 @@ export async function start(
         }
       });
     },
-    'card.action.trigger': (data: unknown) => runInScope(scope, () => handleCardAction(data)),
-    'card.action.trigger_v1': (data: unknown) => runInScope(scope, () => handleCardAction(data)),
+    'card.action.trigger': (data: unknown) => runInScope(scope, () => handleCardAction(data, startedGeneration, creds.appId)),
+    'card.action.trigger_v1': (data: unknown) => runInScope(scope, () => handleCardAction(data, startedGeneration, creds.appId)),
   });
 
   const onStartFailure = bound((err: unknown) => {
@@ -907,13 +908,13 @@ async function processClaimedMessage(
   if (isGroup) {
     // 没 @ 到本 bot 的群消息一律丢(bot open_id 未知时也丢 — 惰性失效)。
     if (!mentionsSelf(data.message?.mentions, S().botOpenId)) return;
-    // 群里绝不 TOFU 认主(钉钉同款): 没有 owner 时群消息全丢。
+    // 群里绝不 TOFU 首次绑定(钉钉同款): 没有 owner 时群消息全丢。
     if (!ownerGuard.firstAllowed()) {
       log.info('[feishu/wsClient] drop group mention: no owner bound yet');
       return;
     }
     // 非 owner @bot → 礼貌回应(per-user 冷却), 不起 turn; 对外开放的实例
-    // (伙伴自有连接)放行, 带非主人标记进业务层。
+    // (伙伴自有连接)放行, 带非本人标记进业务层。
     if (!ownerGuard.check(senderOpenId) && !getScope().guestsFor(chatId)) {
       const last = S().strangerNoticeAt.get(senderOpenId) ?? 0;
       if (Date.now() - last >= STRANGER_NOTICE_COOLDOWN_MS) {
@@ -963,7 +964,7 @@ async function processClaimedMessage(
       }
     }
 
-    // 群成员准入不授予私聊权限。所有实例都在解析内容、下载附件和派发前验主人。
+    // 群成员准入不授予私聊权限。所有实例都在解析内容、下载附件和派发前验用户。
     if (!ownerGuard.check(senderOpenId)) {
       log.warn(`[feishu/wsClient] drop non-whitelisted sender ...${senderOpenId.slice(-8)}`);
       return;
@@ -982,7 +983,7 @@ async function processClaimedMessage(
 
   const parsed = parseIncoming(msgType, rawContent);
   const senderIsOwner = ownerGuard.check(senderOpenId);
-  // 命令永远只认主人: 对外开放时陌生人的 `/xxx` 静默丢(不可被探测, 与 Telegram 同口径)。
+  // 命令永远只认绑定用户: 对外开放时陌生人的 `/xxx` 静默丢(不可被探测, 与 Telegram 同口径)。
   if (!senderIsOwner && /^\s*[/!]/.test(parsed.text)) {
     abandonUnpairedFlat?.();
     abandonTopic?.();
@@ -1086,8 +1087,8 @@ async function processClaimedMessage(
     text,
     ...(laneUserId || !senderIsOwner
       ? {
-          // 群轮次必带 speaker — 共享层以它识别群轮(强确认策略/命令主人门);
-          // 对外开放的实例里非主人的私聊同样带 speaker(访客权限策略据此收紧)。
+          // 群轮次必带 speaker — 共享层以它识别群轮(强确认策略/命令本人校验门);
+          // 对外开放的实例里非本人的私聊同样带 speaker(访客权限策略据此收紧)。
           // name 留空(飞书事件不带显示名)。
           speaker: { id: senderOpenId, name: '', isOwner: senderIsOwner },
         }
@@ -1102,10 +1103,18 @@ async function processClaimedMessage(
   });
 }
 
-async function handleCardAction(data: unknown): Promise<unknown> {
+async function handleCardAction(data: unknown, generation: number, appId: string): Promise<unknown> {
   const log = getLog();
   if (!S().acceptingInbound) {
     log.info('[feishu/wsClient] drop card action while connection is stopping');
+    return {};
+  }
+  const taskAction = readTaskCardAction(data);
+  if (taskAction !== undefined) {
+    if (taskAction !== 'invalid' && isActiveConnection(generation, appId)) setImmediate(() => {
+      if (isActiveConnection(generation, appId)) feishuEvents.emit('taskCard', taskAction);
+    });
+    // Let the platform finish its callback first. A transport ACK promises no task delivery.
     return {};
   }
   let parsedOk = false;
@@ -1131,16 +1140,7 @@ async function handleCardAction(data: unknown): Promise<unknown> {
       });
       parsedOk = true;
     } else {
-      // Schema drift detector — only fires when our parser fails. Dumps
-      // payload so future SDK-shape changes can be diagnosed in one log line
-      // instead of having to re-instrument.
-      try {
-        log.warn(
-          `[feishu/wsClient] handleCardAction parsed null. raw=${JSON.stringify(data).slice(0, 800)}`,
-        );
-      } catch {
-        log.warn('[feishu/wsClient] handleCardAction parsed null (raw not stringifiable)');
-      }
+      log.warn('[feishu/wsClient] card action rejected');
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

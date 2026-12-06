@@ -136,14 +136,14 @@ const UTILITY_ATTEMPT_REASON_KEY: Record<UtilityTextAttemptReason, string> = {
  * 前置检查相关 IPC 失败的 toast:先走 extractIpcError 剥掉 `[CODE]` 编码前缀
  * (规则 13:renderer 消费 IPC 错误统一解码,不给用户看协议内码),非 IPC 错误原样展示。
  */
-function showHookErrorToast(err: unknown): void {
+function showHookErrorToast(err: unknown, t: (key: string) => string): void {
   const ipc = extractIpcError(err);
   const message = ipc?.message?.trim()
     ? ipc.message
     : err instanceof Error
       ? err.message
       : String(err);
-  toast.error(message);
+  toast.error(message === 'HOOK_NODE_REQUIRED' ? t('schedulerNodeMissing.generate') : message);
 }
 
 interface Props {
@@ -328,9 +328,9 @@ export function ScheduleFormDialog({
       });
       if (result.path) applyHookScriptFile(result.path);
     } catch (err) {
-      showHookErrorToast(err);
+      showHookErrorToast(err, t);
     }
-  }, [form.workingDir, applyHookScriptFile]);
+  }, [form.workingDir, applyHookScriptFile, t]);
   const [selectedTemplate, setSelectedTemplate] = useState<ScheduleTemplate | null>(null);
   const [paramValues, setParamValues] = useState<Record<string, string>>({});
   const [promptDirty, setPromptDirty] = useState(false);
@@ -671,7 +671,7 @@ export function ScheduleFormDialog({
       setHookGenOpen(false);
       setHookGenDesc('');
     } catch (err) {
-      showHookErrorToast(err);
+      showHookErrorToast(err, t);
     } finally {
       setHookGenerating(false);
     }
@@ -717,11 +717,11 @@ export function ScheduleFormDialog({
       });
       setHookTestResult(result);
     } catch (err) {
-      showHookErrorToast(err);
+      showHookErrorToast(err, t);
     } finally {
       setHookTesting(false);
     }
-  }, [form.preRunHookCommand, form.preRunHookTimeoutSec, form.workingDir, form.targetSessionId, form.name, hookTesting]);
+  }, [form.preRunHookCommand, form.preRunHookTimeoutSec, form.workingDir, form.targetSessionId, form.name, hookTesting, t]);
 
   const applyTemplateToForm = useCallback((template: ScheduleTemplate) => {
     setSelectedTemplate(template);
@@ -1918,7 +1918,7 @@ export function ScheduleFormDialog({
                                     try {
                                       applyHookScriptFile(window.electronAPI.getFilePath(file));
                                     } catch (err) {
-                                      showHookErrorToast(err);
+                                      showHookErrorToast(err, t);
                                     }
                                   }}
                                   placeholder={t('scheduler.editor.preRunHook.commandPlaceholder')}
@@ -2175,7 +2175,7 @@ export function ScheduleFormDialog({
                             type="button"
                             onClick={goConfigFeishuBot}
                             className={cn(
-                              'inline-flex h-[34px] items-center rounded-full px-2',
+                              'inline-flex h-[34px] items-center whitespace-nowrap rounded-full px-2',
                               'text-13 leading-none text-[var(--settings-btn-secondary-text)]',
                               'transition-colors hover:bg-[var(--surface-hover)]',
                               'focus:outline-none underline-offset-2 hover:underline',
@@ -2205,7 +2205,7 @@ export function ScheduleFormDialog({
                             type="button"
                             onClick={goConfigWecomGroup}
                             className={cn(
-                              'inline-flex h-[34px] items-center rounded-full px-2',
+                              'inline-flex h-[34px] items-center whitespace-nowrap rounded-full px-2',
                               'text-13 leading-none text-[var(--settings-btn-secondary-text)]',
                               'transition-colors hover:bg-[var(--surface-hover)]',
                               'focus:outline-none underline-offset-2 hover:underline',

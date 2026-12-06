@@ -250,3 +250,106 @@ it('shows messaging bots as their own row with the source handover note, owner a
   // Choosing the other owner replaces the first one.
   await waitFor(() => expect(api.start).toHaveBeenCalledWith(expect.objectContaining({ entryIds: ['lark', 'owner-b'] })));
 });
+
+it('imports a Grok Bot from pasted JSON into preview, hides takeover, shows AI review guidance and submits takeover=false', async () => {
+  const start = vi.fn(async (input: { requestId: string }) => ({ requestId: input.requestId, botId: 'grok-bot-1', canonicalSessionId: 'chat-grok', saved: true, savedEntryIds: ['personality-1'], status: 'complete' as const, checks: [] }));
+  const api: CompanionImportApi = {
+    sources: async () => [],
+    grokBotGuide: async () => ({ installed: true, canOpenApp: true, prompt: 'EXPORT_PROMPT_FIXTURE' }),
+    openGrokBotApp: vi.fn(async () => true),
+    importGrokBotExportText: vi.fn(async () => [{ id: 'gb-1', kind: 'grok-bot' as const, name: 'Scout' }]),
+    pickGrokBotExportFile: vi.fn(async () => undefined),
+    preview: async () => ({
+      id: 'preview-gb',
+      name: 'Scout',
+      source: { id: 'gb-1', kind: 'grok-bot', name: 'Scout' },
+      entries: [
+        { id: 'personality-1', category: 'personality', name: 'Role', selected: true },
+        { id: 'memory-1', category: 'memory', name: 'Track competitors', selected: false },
+        { id: 'auto-1', category: 'automations', name: 'Weekly digest', selected: false, enabled: false },
+      ],
+    }),
+    start,
+    status: async () => undefined,
+  };
+  const created = vi.fn();
+  render(<BotImportForm api={api} onCreated={created} onBack={() => {}} onBusy={() => {}} />);
+  await screen.findByText('bots.import.grokBotTitle');
+  fireEvent.click(screen.getByRole('button', { name: 'bots.import.grokBotOpenApp' }));
+  expect(api.openGrokBotApp).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'bots.import.grokBotPasteToggle' }));
+  fireEvent.change(screen.getByPlaceholderText('bots.import.grokBotPastePlaceholder'), { target: { value: '{"bots":[{"name":"Scout"}]}' } });
+  fireEvent.click(screen.getByRole('button', { name: 'bots.import.grokBotPasteSubmit' }));
+
+  await screen.findByText('bots.import.grokBotReviewNote');
+  expect(screen.queryByText('bots.import.takeover')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'bots.import.submit' }));
+  await waitFor(() => expect(start).toHaveBeenCalledWith(expect.objectContaining({ entryIds: ['personality-1'], takeover: false })));
+  await waitFor(() => expect(created).toHaveBeenCalledWith('grok-bot-1'));
+});
+
+// Unit, PR #14873: refreshing Download sources must keep a same-name manual
+// export selectable. The single-source test skips the list and cannot cover it.
+it('keeps separately registered same-name Grok exports after window focus', async () => {
+  const fresh = { id: 'pasted-scout', name: 'Scout', kind: 'grok-bot' as const };
+  const older = { ...fresh, id: 'downloads-scout' };
+  const api: CompanionImportApi = {
+    sources: vi.fn().mockResolvedValueOnce([]).mockResolvedValue([older]),
+    grokBotGuide: async () => ({ installed: true, canOpenApp: false, prompt: 'fixture' }),
+    importGrokBotExportText: async () => [fresh, { ...fresh, id: 'pasted-other', name: 'Other' }],
+    preview: vi.fn(async () => ({ source: fresh, name: fresh.name, id: 'preview', entries: [] })),
+    status: async () => undefined,
+    start: vi.fn(),
+  };
+  render(<BotImportForm api={api} onCreated={() => {}} onBack={() => {}} onBusy={() => {}} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'bots.import.grokBotPasteToggle' }));
+  fireEvent.change(screen.getByPlaceholderText('bots.import.grokBotPastePlaceholder'), { target: { value: 'fixture export' } });
+  fireEvent.click(screen.getByRole('button', { name: 'bots.import.grokBotPasteSubmit' }));
+  await screen.findByRole('button', { name: /Scout.*Grok Bot/ });
+  fireEvent.focus(window);
+  const matches = await screen.findAllByRole('button', { name: /Scout.*Grok Bot/ });
+  await waitFor(() => expect(screen.getAllByRole('button', { name: /Scout.*Grok Bot/ })).toHaveLength(2));
+  fireEvent.click(matches[0]!);
+  await waitFor(() => expect(api.preview).toHaveBeenCalledWith(fresh.id));
+});
+
+// Regression: BotImportForm must show loading feedback before sources resolve, auto-open a deep-linked
+// initialSourceId preview, and return to the source picker on Back when multiple sources exist.
+it('shows loading feedback, auto-opens initialSourceId, and returns to source picker on Back with multiple sources', async () => {
+  let resolveSources!: (value: Array<{ id: string; name: string; kind: 'openclaw' | 'hermes' }>) => void;
+  const api: CompanionImportApi = {
+    sources: vi.fn(() => new Promise<Array<{ id: string; name: string; kind: 'openclaw' | 'hermes' }>>((resolve) => { resolveSources = resolve; })),
+    preview: vi.fn(async (sourceId) => ({
+      id: `preview-${sourceId}`,
+      name: sourceId === 's1' ? 'Atlas' : 'Hermes',
+      source: { id: sourceId, name: sourceId === 's1' ? 'Atlas' : 'Hermes', kind: sourceId === 's1' ? 'openclaw' as const : 'hermes' as const },
+      entries: [],
+    })),
+    status: async () => undefined,
+    start: vi.fn(),
+  };
+  const onBack = vi.fn();
+  render(<BotImportForm api={api} initialSourceId="s2" onCreated={() => {}} onBack={onBack} onBusy={() => {}} />);
+
+  // While sources are pending, loading feedback renders instead of an empty form.
+  expect(screen.getByText('bots.import.loading')).toBeTruthy();
+
+  resolveSources([
+    { id: 's1', name: 'Atlas', kind: 'openclaw' },
+    { id: 's2', name: 'Hermes', kind: 'hermes' },
+  ]);
+
+  // Auto-selects the deep-linked source straight into preview.
+  await screen.findByRole('button', { name: 'bots.import.submit' });
+  expect(api.preview).toHaveBeenCalledExactlyOnceWith('s2');
+
+  // Back from preview returns to the multi-source picker rather than exiting the whole form.
+  fireEvent.click(screen.getByRole('button', { name: 'bots.import.back' }));
+  expect(onBack).not.toHaveBeenCalled();
+  expect(screen.getByRole('button', { name: /Atlas.*OpenClaw/ })).toBeTruthy();
+  expect(screen.getByRole('button', { name: /Hermes.*Hermes/ })).toBeTruthy();
+
+  // Clicking Back on the source list exits the import form.
+  fireEvent.click(screen.getByRole('button', { name: 'bots.import.back' }));
+  expect(onBack).toHaveBeenCalledTimes(1);
+});

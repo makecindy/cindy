@@ -12,11 +12,21 @@ export interface SessionDetailsNativeProps {
   contentPaddingTop?: number;
 }
 
+export interface SessionDetailsTrailingAction {
+  label: string;
+  testID: string;
+  systemImage?: 'xmark';
+  disabled?: boolean;
+  danger?: boolean;
+  onPress(): void;
+}
+
 export interface SessionDetailsAction {
   label: string;
   testID: string;
   disabled?: boolean;
   danger?: boolean;
+  trailingAction?: SessionDetailsTrailingAction;
   onPress(): void;
 }
 

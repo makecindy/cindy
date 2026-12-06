@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { projectHistoryView } from '../historyViewProjection.js';
+import fc from 'fast-check';
+import { hasVisibleHistoryResult, projectHistoryView } from '../historyViewProjection.js';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../syntheticTrigger.js';
-import { historyViewLeaves, historyWorkSummaries, isHistoryViewUnavailable, readHistoryWorkDetails, type HistoryMessageSource } from '../historyView.js';
+import { historyCacheReceiptFollows, historyViewLeaves, historyWorkSummaries, isHistoryViewUnavailable, nextHistoryCacheReceipt, readHistoryWorkDetails, type HistoryMessageSource } from '../historyView.js';
 
 function row(id: number, role: string, content: unknown): HistoryMessageSource {
   return { id: String(id), clientId: `c${id}`, role, content,
@@ -9,6 +10,30 @@ function row(id: number, role: string, content: unknown): HistoryMessageSource {
 }
 
 describe('history reading projection', () => {
+  // Cold history kept work counts but no plugin targets. Exercise the real lazy
+  // projection, not a copied DTO: two completed calls, one root and one org;
+  // child-agent calls remain excluded. Existing artifact tests do not cover it.
+  it('retains minimal completed plugin calls on leaf summaries without tool bodies', () => {
+    const call = (id: number, namespace: string | null): HistoryMessageSource => row(id, 'tool_use', {
+      toolName: 'mcp:cindy:ghost_call', toolUseId: `call-${id}`,
+      input: { ghost_id: 'helper', namespace, tool: 'ping', args: { private: 'do not send' } },
+    });
+    const rows = [row(0, 'user', 'Work'), row(1, 'thinking', 'plan'), call(2, null),
+      { ...row(3, 'tool_result', ''), toolUseId: 'call-2' }, row(4, 'assistant', 'Still working'),
+      { ...call(5, 'acme'), agentMeta: { replyToClientId: 'c0' } },
+      { ...row(6, 'tool_result', ''), toolUseId: 'call-5' },
+      { ...call(7, null), agentMeta: { parentUuid: 'child-agent' } },
+      { ...row(8, 'assistant', 'Done'), agentMeta: { turnCompleted: true } }];
+    const projected = projectHistoryView(rows, false, true);
+    const calls = historyWorkSummaries(projected).flatMap(summary => summary.pluginCalls ?? []);
+    expect(calls).toEqual([
+      { clientId: 'c2', toolName: 'mcp:cindy:ghost_call', toolUseId: 'call-2', ghostId: 'helper', namespace: null, settled: true },
+      { clientId: 'c5', replyToClientId: 'c0', toolName: 'mcp:cindy:ghost_call', toolUseId: 'call-5', ghostId: 'helper', namespace: 'acme', settled: true },
+    ]);
+    const outer = projected.find(item => item.type === 'work' && item.children);
+    expect(outer?.type === 'work' && 'pluginCalls' in outer.summary).toBe(false);
+    expect(JSON.stringify(calls)).not.toContain('do not send');
+  });
   it.each(['pending', 'card', 'media', 'app'] as const)('keeps a plugin %s available outside deferred work', (kind) => {
     const call = row(1, 'tool_use', { toolName: 'mcp__cindy__ghost_call', toolUseId: 'plugin', input: {} });
     if (kind === 'app') call.agentMeta = { mcpApp: true };
@@ -230,6 +255,32 @@ describe('history reading projection', () => {
     expect(projected[1]).toMatchObject({ type: 'work', children: [{ type: 'messages', messages: [{ id: '1' }] }, { type: 'work' }] });
     expect(historyViewLeaves(projected).flatMap((item) => item.type === 'messages' ? item.messages.map((message) => message.id) : []))
       .toEqual(['0', '1', '3', '4']);
+  });
+
+  // Value: fast-path prechecks in hasVisibleHistoryResult and per-row revision hashing in
+  // projectHistoryView must preserve every visible payload kind (including JSON unicode/slash
+  // escapes and send_to_session receipts) while keeping work revisions sensitive to row edits/order.
+  // Gap: exercises unicode-escaped card keys, escaped xdt-file slashes, ordinary JSON folding, and
+  // order-sensitive group revisions after projection optimizations.
+  // Minimal input: escaped JSON tool results + reordered/edited tool rows; tier: unit.
+  it('preserves escaped visible results and content/order-sensitive work revisions', () => {
+    expect(hasVisibleHistoryResult('{"\\u0078dt_card_id":"card-1"}')).toBe(true);
+    expect(hasVisibleHistoryResult('{"url":"xdt-file:\\/\\/\\/work\\/out.pdf"}')).toBe(true);
+    expect(hasVisibleHistoryResult(JSON.stringify({ ok: true, target_session_id: 's1', wake_kind: 'created' }))).toBe(true);
+    expect(hasVisibleHistoryResult(JSON.stringify({ ok: true, rows: [1, 2, 3] }))).toBe(false);
+    expect(hasVisibleHistoryResult('')).toBe(false);
+
+    const a = row(1, 'tool_use', { toolName: 'Bash', toolUseId: 't1', input: { command: 'echo 1' } });
+    const b = row(2, 'tool_use', { toolName: 'Bash', toolUseId: 't2', input: { command: 'echo 2' } });
+    const base = historyWorkSummaries(projectHistoryView([row(0, 'user', 'go'), a, b], false, true))[0]!.revision;
+    const edited = historyWorkSummaries(projectHistoryView([
+      row(0, 'user', 'go'),
+      a,
+      { ...b, content: { toolName: 'Bash', toolUseId: 't2', input: { command: 'echo 3' } } },
+    ], false, true))[0]!.revision;
+    const reordered = historyWorkSummaries(projectHistoryView([row(0, 'user', 'go'), b, a], false, true))[0]!.revision;
+    expect(edited).not.toBe(base);
+    expect(reordered).not.toBe(base);
   });
 });
 
@@ -1415,4 +1466,97 @@ it('updates a detached controller in place on prefetch while preserving unchange
   expect(view.getSnapshot()).toMatchObject({ ready: true, stale: true, loading: false, error: null });
   expect(view.getSnapshot().items).toHaveLength(2);
   expect(view.getSnapshot().items[0]).toBe(initialFirstItem);
+});
+
+/*
+ * 测试价值（properties from fix history）
+ * - 生产入口与可观察结果：`projectHistoryView(rows, streaming, lazyDetails)`（Host 历史投影，决定哪些工具
+ *   结果作为卡片／媒体留在外层、哪些折进「已工作」）与 `historyCacheReceiptFollows`（缓存覆盖顺序）。
+ * - Bug 依据：857bb68e125（行事实缓存按 outline stamp 取 key，等长改写中段后沿用旧的可见性，新卡片被
+ *   折回工作组）、999794f71eb（恢复的旧缓存页可被另一个旧运行的推送覆盖）。
+ * - 现有覆盖缺口：上方用例各固定一对改写正文；这里随机生成同 id、同 stamp 的多轮改写，要求有缓存的
+ *   投影与「全新 id、冷缓存」的投影结构一致。b4df02ada5b 的 32 位 FNV 碰撞随机搜索找不到，仍由上方
+ *   固定的碰撞对用例覆盖。
+ * - 最小失败输入（回退 857bb68e125）：同一 tool_result 先是 `{"xdt_card_ix":…}`、再等长改写为
+ *   `{"xdt_card_id":…}`，第二次投影仍把它折进工作组。
+ * - tier：unit（纯函数）；实测耗时：整文件约 1.5 s。
+ */
+describe('history projection properties from fix history', () => {
+  const pad = 'p'.repeat(120);
+  // Equal-length bodies that differ only in the middle, plus short ordinary results.
+  const bodies = [
+    JSON.stringify({ xdt_card_id: 'card', pad }),
+    JSON.stringify({ xdt_card_ix: 'card', pad }),
+    JSON.stringify({ ok: true, target_session_id: 's', wake_kind: 'w', pad }),
+    JSON.stringify({ ok: true, target_session_iX: 's', wake_kind: 'w', pad }),
+    'cindy-media://blobs/image.png',
+    'cindy-media://blobs/image.txt',
+    '<tool_use_error>',
+    'ready',
+  ];
+  const tools = [
+    { toolName: 'Bash', input: { command: 'ls' } },
+    { toolName: 'mcp__cindy__ghost_call', input: {} },
+    { toolName: 'Read', input: { file_path: '/tmp/a.txt' } },
+  ];
+  type Spec = { tool: number; body: number };
+  const structure = (items: ReturnType<typeof projectHistoryView>, rename: (id: string) => string) =>
+    historyViewLeaves(items).map((item) => item.type === 'messages'
+      ? { messages: item.messages.map((message) => rename(message.id)),
+        deferred: item.deferred ? [rename(item.deferred.firstMessageId), rename(item.deferred.lastMessageId), item.deferred.messageCount] : null }
+      : { work: [rename(item.summary.firstMessageId), rename(item.summary.lastMessageId), item.summary.messageCount] });
+  let generation = 0;
+
+  it('a cached projection after any same-stamp rewrite equals a cold projection of the same rows', () => {
+    fc.assert(fc.property(
+      fc.array(fc.record({ tool: fc.nat({ max: tools.length - 1 }), body: fc.nat({ max: bodies.length - 1 }) }), { minLength: 1, maxLength: 4 }),
+      fc.array(fc.array(fc.nat({ max: bodies.length - 1 }), { minLength: 4, maxLength: 4 }), { minLength: 1, maxLength: 3 }),
+      fc.boolean(), fc.boolean(),
+      (specs: Spec[], rewrites, streaming, lazy) => {
+        const run = ++generation;
+        const build = (bodyOf: (index: number) => string, idPrefix: string): HistoryMessageSource[] => [
+          { ...row(0, 'user', 'Work'), id: `${idPrefix}u` },
+          ...specs.flatMap((spec, index) => {
+            const toolUseId = `t${index}`;
+            const call = { ...row(index * 2 + 1, 'tool_use', { ...tools[spec.tool], toolUseId }),
+              id: `${idPrefix}call${index}`, historyContentStamp: `stamp-call-${index}` };
+            const result = { ...row(index * 2 + 2, 'tool_result', bodyOf(index)), id: `${idPrefix}res${index}`,
+              toolUseId, historyContentStamp: `stamp-res-${index}` };
+            return [call, result];
+          }),
+          { ...row(specs.length * 2 + 1, 'assistant', 'Done'), id: `${idPrefix}a` },
+        ];
+        const cachedPrefix = `g${run}-`;
+        const versions = [specs.map((spec) => spec.body), ...rewrites.map((rewrite) => specs.map((_, index) => rewrite[index]))];
+        for (const [step, version] of versions.entries()) {
+          const cached = projectHistoryView(build((index) => bodies[version[index]], cachedPrefix), streaming, lazy);
+          const coldPrefix = `g${run}-cold${step}-`;
+          const cold = projectHistoryView(build((index) => bodies[version[index]], coldPrefix), streaming, lazy);
+          expect(structure(cached, (id) => id.slice(cachedPrefix.length)))
+            .toEqual(structure(cold, (id) => id.slice(coldPrefix.length)));
+        }
+      },
+    ), { seed: 0x6a02, numRuns: 250 });
+  });
+
+  it('only a newer same-run receipt, or a current-run push over a restored page, supersedes a read', () => {
+    const current = nextHistoryCacheReceipt().run;
+    const receiptArb = fc.oneof(
+      fc.record({ run: fc.constantFrom(current, 'old-run-a', 'old-run-b'), order: fc.integer({ min: 1, max: 6 }) }),
+      fc.constantFrom(null, undefined, { run: current, order: 0 }, { run: 7, order: 1 }, { run: current, order: 1.5 }),
+    );
+    fc.assert(fc.property(receiptArb, receiptArb, fc.boolean(), (receipt, read, restored) => {
+      const follows = historyCacheReceiptFollows(receipt, read, restored);
+      const valid = (value: unknown): value is { run: string; order: number } => !!value
+        && typeof (value as { run: unknown }).run === 'string' && Number.isSafeInteger((value as { order: unknown }).order)
+        && (value as { order: number }).order > 0;
+      let expected: boolean;
+      if (!valid(receipt)) expected = false;
+      else if (!valid(read)) expected = true;
+      else if (receipt.run === read.run) expected = receipt.order > read.order;
+      // Another (previous) run's receipt never supersedes; a fresh read is never superseded across runs.
+      else expected = restored && receipt.run === current;
+      expect(follows).toBe(expected);
+    }), { seed: 0x6a03, numRuns: 400 });
+  });
 });

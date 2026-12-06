@@ -560,10 +560,13 @@ describe("mobile maker transport", () => {
       "maker:session:enable-orca",
       "maker:session:disable-orca",
       "maker:worker:create",
+      "maker:worker:dispatch-ui-assignment",
       "maker:orca:execution-devices",
       "maker:worker:switch-focus",
+      "maker:worker:idle",
       "maker:worker:acknowledge-done",
       "maker:worker:archive",
+      "maker:worker:update",
       "maker:collaboration-settings:get",
       "maker:worker-roles:get",
       "maker:worker-roles:apply",
@@ -604,6 +607,7 @@ describe("mobile maker transport", () => {
       "maker:input:set-expanded",
       "maker:input:set-interaction-lock",
       "maker:input:set-edit-lock",
+      "maker:input:set-hold",
       "maker:input:clear-session",
       "fs:list-dir",
       "fs:stat-path",
@@ -655,11 +659,14 @@ describe("mobile maker transport", () => {
     await maker.orca.getCollabPolicy("/repo", "project");
     await maker.orca.enable("lead-1", options);
     await maker.orca.createWorker({ leadSessionId: "lead-1", role: "reviewer", label: "reviewer", agent: "pi", workerPermissionMode: "auto" });
+    await maker.orca.dispatchUiAssignment("lead-1", "worker-1", "Run tests", 1234, false);
     await maker.orca.listWorkers("lead-1");
     await maker.orca.getTeamByWorkerSession("worker-1");
     await maker.orca.switchFocus("lead-1", "w-1");
+    await maker.orca.idleWorker("lead-1", "w-1");
     await maker.orca.acknowledgeDone("lead-1", "w-1");
     await maker.orca.archiveWorker("lead-1", "w-1");
+    await maker.orca.updateWorker({ leadSessionId: "lead-1", workerId: "w-1", role: "tester", label: "win-e2e" });
     await maker.orca.getCollaborationSettings();
     await maker.orca.getWorkerRoles();
     await maker.orca.applyWorkerRoles({ kind: "forget", role: "tester" });
@@ -670,11 +677,14 @@ describe("mobile maker transport", () => {
       { channel: "maker:plugins:get-state", args: ["collab", "/repo", "project"] },
       { channel: "maker:session:enable-orca", args: ["lead-1", options] },
       { channel: "maker:worker:create", args: [{ leadSessionId: "lead-1", role: "reviewer", label: "reviewer", agent: "pi", workerPermissionMode: "auto" }] },
+      { channel: "maker:worker:dispatch-ui-assignment", args: ["lead-1", "worker-1", "Run tests", 1234, false] },
       { channel: "local-db:orca-workflows:list-workers-by-lead", args: ["lead-1"] },
       { channel: "local-db:orca-workflows:get-by-worker-session", args: ["worker-1"] },
       { channel: "maker:worker:switch-focus", args: [{ leadSessionId: "lead-1", workerIdOrLabel: "w-1" }] },
+      { channel: "maker:worker:idle", args: [{ leadSessionId: "lead-1", workerId: "w-1" }] },
       { channel: "maker:worker:acknowledge-done", args: [{ leadSessionId: "lead-1", workerId: "w-1" }] },
       { channel: "maker:worker:archive", args: [{ leadSessionId: "lead-1", workerId: "w-1" }] },
+      { channel: "maker:worker:update", args: [{ leadSessionId: "lead-1", workerId: "w-1", role: "tester", label: "win-e2e" }] },
       { channel: "maker:collaboration-settings:get", args: [] },
       { channel: "maker:worker-roles:get", args: [] },
       { channel: "maker:worker-roles:apply", args: [{ kind: "forget", role: "tester" }] },
@@ -969,6 +979,12 @@ describe("mobile maker transport", () => {
     await maker.compactSession("s1", "");
     await maker.compactSession("s1", "focus on API design");
     await maker.input.retryLastError("s1");
+    await maker.input.retryLastError("s1", { ownerConfirmed: true });
+    await maker.input.retryLastError("s1", {
+      ownerConfirmed: true,
+      confirmedRecoveryClientId: { nativeEvent: {} } as unknown as string,
+    });
+    await maker.input.retryLastError("s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1" });
     await maker.input.clearError("s1");
     await maker.input.cancelUsageLimitWait("s1");
     await maker.input.updateText("s1", "queued-1", "updated");
@@ -1047,6 +1063,9 @@ describe("mobile maker transport", () => {
       ["maker:compact-session", ["s1", ""]],
       ["maker:compact-session", ["s1", "focus on API design"]],
       ["maker:input:retry-last-error", ["s1"]],
+      ["maker:input:retry-last-error", ["s1"]],
+      ["maker:input:retry-last-error", ["s1"]],
+      ["maker:input:retry-last-error", ["s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1" }]],
       ["maker:input:clear-error", ["s1"]],
       ["maker:input:cancel-usage-limit-wait", ["s1"]],
       ["maker:input:update-text", ["s1", "queued-1", "updated"]],

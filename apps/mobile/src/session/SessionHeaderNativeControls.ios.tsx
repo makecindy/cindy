@@ -10,7 +10,7 @@ import {
   RNHostView,
   VStack,
 } from "@expo/ui/swift-ui";
-import { Folder, Monitor, Pin, Smartphone, type LucideIcon } from "lucide-react-native";
+import { Folder, Monitor, Smartphone, Timer, type LucideIcon } from "lucide-react-native";
 import { Pressable, StyleSheet, View } from "react-native";
 import { Text } from "@/components/AppText";
 import { QuietSyncIndicator } from "@/components/QuietSyncIndicator";
@@ -105,10 +105,11 @@ function MaskedBlur({ mask, intensity, shade }: { mask: EdgeBlurMask; intensity:
 }
 
 export function SessionHeaderNativeTitle({ title, projectIcon,
+  automation,
   tags,
   onTagsPress,
   onTitleDoubleTap,
-  pinned, syncing, syncingImmediately, notice }: SessionHeaderNativeTitleProps) {
+  syncing, syncingImmediately, notice }: SessionHeaderNativeTitleProps) {
   const { colors } = useTheme();
   const handleTitlePress = useDoubleTap(onTitleDoubleTap);
   const style = {
@@ -142,8 +143,19 @@ export function SessionHeaderNativeTitle({ title, projectIcon,
       <View style={style}>
         {/* The title sits directly on the bar: no capsule material behind it. */}
         <View style={{ flexDirection: "row", minWidth: 0, alignItems: "center", justifyContent: "center", gap: spacing.xs }}>
-          {pinned ? <Pin color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} /> : null}
           {projectIcon}
+          {automation ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={automation.label}
+              onPress={automation.onPress}
+              hitSlop={12}
+              style={{ flexShrink: 0, minHeight: 28, justifyContent: 'center' }}
+              testID="session.headerAutomation"
+            >
+              <Timer color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+            </Pressable>
+          ) : null}
           <Pressable accessible={false} disabled={!onTitleDoubleTap} onPress={handleTitlePress}
             hitSlop={{ top: 8, bottom: 8 }}
             style={{ flexShrink: 1, minWidth: 0, minHeight: 28, justifyContent: 'center' }} testID="session.titleArea">

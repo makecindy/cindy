@@ -150,6 +150,47 @@ test('real SQLite migration and process failure preserve backup; repaired proces
     plan.candidate.id=originalId;
     const migrated=new Database(file,{readonly:true});assert.equal(m.checkMigrationCompatibility(migrated,newDir,file).compatible,true);assert.equal(migrated.prepare('SELECT count(*) n FROM sessions').get().n,1);migrated.close();
     const backup=path.join(plan.backupDir,'cindy-test.db'),saved=new Database(backup,{readonly:true});assert.equal(m.checkMigrationCompatibility(saved,oldDir,backup).compatible,true);saved.close();
+    // Regression: APFS CoW cloning must consolidate WAL frames into a self-contained copy without
+    // touching the source DB, and must clean up and fall back on concurrent writes, cp failure, or non-darwin.
+    const { cloneDatabaseSnapshot } = await import(pathToFileURL(worker));
+    const walSrc = path.join(dir, 'wal-source.db');
+    const walDb = new Database(walSrc);
+    try {
+      walDb.pragma('journal_mode = WAL');
+      walDb.pragma('wal_autocheckpoint = 0');
+      walDb.exec('CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT); INSERT INTO items VALUES (1, \'from-wal\');');
+      assert.equal(fs.existsSync(`${walSrc}-wal`), true);
+      const nonDarwinCopy = path.join(dir, 'non-darwin.db');
+      assert.equal(cloneDatabaseSnapshot(walSrc, nonDarwinCopy, { Database, platform: 'linux' }), false);
+      assert.equal(fs.existsSync(nonDarwinCopy), false);
+
+      const copyRun = (_cmd, args) => {
+        fs.copyFileSync(args[2], args[3]);
+        return { status: 0 };
+      };
+      const cleanCopy = path.join(dir, 'wal-cloned.db');
+      assert.equal(cloneDatabaseSnapshot(walSrc, cleanCopy, { Database, platform: 'darwin', run: copyRun }), true);
+      assert.equal(fs.existsSync(`${cleanCopy}-wal`), false);
+      const verifyClone = new Database(cleanCopy, { readonly: true });
+      try { assert.equal(verifyClone.prepare('SELECT label FROM items WHERE id = 1').get().label, 'from-wal'); }
+      finally { verifyClone.close(); }
+
+      const raceCopy = path.join(dir, 'wal-race.db');
+      const raceRun = (_cmd, args) => {
+        fs.copyFileSync(args[2], args[3]);
+        if (args[2].endsWith('-wal')) walDb.exec("INSERT INTO items VALUES (2, 'concurrent-write');");
+        return { status: 0 };
+      };
+      assert.equal(cloneDatabaseSnapshot(walSrc, raceCopy, { Database, platform: 'darwin', run: raceRun }), false);
+      assert.equal(fs.existsSync(raceCopy), false);
+      assert.equal(fs.existsSync(`${raceCopy}-wal`), false);
+
+      const failCopy = path.join(dir, 'wal-fail.db');
+      assert.equal(cloneDatabaseSnapshot(walSrc, failCopy, { Database, platform: 'darwin', run: () => ({ status: 1 }) }), false);
+      assert.equal(fs.existsSync(failCopy), false);
+    } finally {
+      walDb.close();
+    }
     assert.throws(()=>store.reconcileRunning(release,{healthy:true}),/current database/);
     repaired=await processFixture();now+=120000;
     store.reconcileRunning(release,{releaseId:release.id,pid:repaired.pid,databaseCompatible:true,sharedPreflight:true,healthy:true,observedMs:120000,requiredMs:120000});

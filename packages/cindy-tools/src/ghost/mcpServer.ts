@@ -18,6 +18,7 @@ import {
   buildForgeGuideToc,
   extractForgeGuideSection,
 } from "./forgeGuideSections.js";
+import { parseForgeSimulationScenario } from "./forgeSimulationSchema.js";
 
 /**
  * ghost 总机(docs/dev-rules/plugin-security-and-authoring.md 的网关模式):
@@ -31,12 +32,32 @@ import {
  * server.tool 只做注册接线。
  */
 
+// Advertise an opaque JSON input to model providers while validating every nested value on write.
+const pluginSettingValue = z.unknown().pipe(z.json()).describe("JSON value matching the setting's declared write schema.");
+
 const ghostNamespaceInput = z
   .union([z.string().min(1).max(128), z.null()])
   .optional()
   .describe(
     '插件身份。local 为本地开发副本，其它字符串为企业 orgSlug。JSON null（不带引号）表示已确认 root；字符串 "null" 是企业名。按发现结果保留类型。省略时，同名 public/local 副本选择可用的较新版本，同版本选 public；其它同名多实例仍返回 GHOST_AMBIGUOUS。显式 namespace 精确寻址，不自动换源。候选里未提供 namespace 的待迁移旧安装也会标成 null；没有已确认 root 且存在同名实例时，null 可选择该待迁移安装。',
   );
+
+/**
+ * 桥接层（Pi 网关、agy-cli 等）转发工具调用时，可能先把整个 args
+ * JSON.stringify 成字符串再发过来。MCP SDK 的入参校验在 record 层就拒掉
+ * 字符串，插件业务代码根本没机会跑（issue #12445）。
+ *
+ * 这里只解析 ghost_call.args 这一个字段一次，随后仍交给原来的 record 校验：
+ * 不是字符串原样透传，坏 JSON 也原样交给 record 报原本的错，不吞坏数据。
+ */
+function parseStringifiedGhostCallArgs(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
 
 const D_GHOST_LIST = [
   "列出用户当前已安装并启用、提供工具或手册的插件(Ghost)。",
@@ -120,7 +141,9 @@ const D_GHOST_CALL = [
   "GHOST_DISABLED_IN_WORKDIR(用户在当前工作目录停用了该插件——不要重试,改用其它方式完成)/",
   "TOOL_NOT_FOUND(常见是把二级分派操作名当成了顶层 tool,按上文 call_tool 形态改写后重试)/ GHOST_CRASHED /",
   "TIMEOUT / ATTACHMENT_INVALID(附件过户失败,查 message)/",
-  "DIR_INVALID(目录过户失败,查 message)/ INTERNAL。缺失插件时按宿主返回的恢复动作呈现安装确认；其它错误按具体原因处理。",
+  "DIR_INVALID(目录过户失败,查 message)/",
+  "PLUGIN_TOOL_ERROR(插件已执行并交卷失败,但没给可用错误码;message 是插件原话。明确是参数校验失败时可修正后再调;若操作可能已生效或状态不明,先核对状态,不要直接重试,也不要当成插件没执行或宿主故障)/",
+  "INTERNAL(宿主自身故障,不是插件结论)。缺失插件时按宿主返回的恢复动作呈现安装确认；其它错误按具体原因处理。",
 ].join("\n");
 
 const D_MEDIA = [
@@ -167,7 +190,7 @@ const D_RERANK = [
 const D_GHOST_FORGE_GUIDE = [
   "读取内置 cindy-plugin-creator Skill 中的插件编写参考资料，随当前主机版本发布。",
   "创建、修改、调试、打包或发布 Cindy 插件时使用该 Skill；本工具保留按章读取同一份资料的兼容入口。",
-  '不传参数返回目录，传 section（章号如 "4.7" 或标题关键词如 "network"）返回单章正文。',
+  '不传参数返回目录。传 section（完整章号，例如 "7.1"，或标题关键词）读取对应章节或小节。',
   'section "pages" 返回 MCP Apps 页面生成手册。',
   "本工具只读文档，不安装或发布插件。",
   "发布前另读 §2 的 releaseNotes、§7.3 个人发布和 §7.4 平台署名。",
@@ -177,25 +200,29 @@ const D_GHOST_FORGE_SCAFFOLD = [
   "在一个全新的目录里生成可直接修改的 Cindy 插件源码骨架，绝不覆盖已有目录或文件。",
   "template 可选:plain(普通沙箱工具)、agent-action(卡片点击后让 Agent 继续/分叉/新建)、",
   "node-json-rpc(普通随包 Node 服务)、node-mcp(随包 stdio MCP)。Node 模板只写零依赖示例",
-  "源码，不会执行 npm install / npx / postinstall。生成后按需求修改，再调用 ghost_forge_pack。",
-  "骨架不生成占位图或预填 icon；请用户提供图标，或经用户同意后生成，见手册 §7.1。",
+  "源码，不会执行 npm install / npx / postinstall。修改源码后按需求选择 ghost_forge_pack 或 ghost_forge_install。",
+  "骨架留空 icon。新插件按用途主动推荐一个图标方案，沿用用户已选来源，经用户同意后才生成图标。见手册 §7.1。",
   "四种模板均可叠加 withUi:true，生成标准 MCP Apps 交互页面和 main.js 工具；不需要页面构建。参见 §4.23。",
   "骨架不自动填写 ghost.json.releaseNotes；首次上架可省略，后续更新须补写相对上一已上架版本完整变化的纯文本说明，见 ghost_forge_guide 的第 2、7.3 章。",
   "会话工作目录内直接生成；工作目录外(例如相邻 worktree)走当前会话权限:",
   "本地 Full Access 自动放行,Auto 交审阅,Ask 向用户确认。不要因为目录在工作目录外就改换目录或空转重试。",
 ].join("\n");
 
+const D_FORGE_PUBLISH_TARGETS =
+  "publishTargets 列出当前身份支持的发布目标，null 表示身份尚未核实。沿用用户已选目标，如不受支持则说明原因。用户未选目标且只有 public 时走公开市场，有多个可用目标时再请用户选择。";
+
 const D_GHOST_FORGE_PACK = [
   "把一个插件源码目录校验并打包成 .cindy。只生成产物，不安装或更新插件。",
   "缺省只打包并返回产物路径；intent=publish 时额外返回一次性 publishToken。",
   "intent=publish 仅企业组织成员可用，用于发布到当前组织；公开市场投稿走 §7.3，个人账号仍可使用缺省的纯打包模式。",
-  "成功结果的 publishTargets 是当前登录身份可用的发布目标：只有 public 表示个人身份，发布时直接走公开市场，不询问发布目标；为 null 表示无法确认身份（未登录、组织身份信息不完整，或当前 Host 无法判断），不能当作个人身份，目标不明确时照常询问。",
-  "releaseNotes 若填写须为 ghost.json 顶层纯文本；缺字段仍可打包、安装；首次上架可省略，曾上架插件的后续提审必须非空。打包成功不代表通过发布预检，个人发布从已安装实例走 ghost_contribution_prepare，见手册 §7.3。",
+  D_FORGE_PUBLISH_TARGETS,
+  "releaseNotes 写在 ghost.json 顶层，使用一种语言的纯文本原文。市场译文按版本和语言单独维护。缺字段仍可打包和安装，首次上架可省略，曾上架插件的后续提审必须非空。个人发布从已安装实例走 ghost_contribution_prepare，见手册 §7.3。",
   "dir 传源码目录的绝对路径(目录里须有 ghost.json;打包自动跳过 .git / node_modules /",
   "隐藏文件 / *.cindy)。会话工作目录内直接打包；工作目录外走当前会话权限",
   "(本地 Full Access 自动放行,Auto 交审阅,Ask 向用户确认),不要因此改换目录或空转重试。",
   "仅当用户明确选择 AI 生成图标时,可把图片工具结果的",
   "xdt_image_url 取单张地址；若只有 xdt_image_urls 则取数组第一项，再把得到的 cindy-media:// 地址传给 icon_source;主机会 best-effort 嵌入，失败时保留原图标或缺省状态继续打包，不制作占位图。",
+  "icon_source 只影响本次产物。按回执 note 核对是否嵌入，后续重新打包时仍要传已选图标或由源码提供。",
   "失败返回结构化错误(MANIFEST_INVALID 等,message 带具体原因),",
   "按 message 修正源码后重新打包即可。成功只表示 cindyPath 对应的产物已经生成；",
   "只有用户明确发起安装后，插件才会进入 Cindy。publish 同样不会触发装入。",
@@ -208,7 +235,7 @@ const D_GHOST_FORGE_INSTALL = [
   "首次安装后直接启用；同来源更新保留启用状态、配置、数据与面板位置；换源会隔离旧账号与数据，需要重新连接。",
   "遇到 INSTALL_TARGET_REQUIRED，向用户展示 targets 的身份与版本，让用户选择更新已有实例(target_instance_id)，或另装一份(install_copy:true)。不得替用户默认另装或迁移账号。",
   "dir 传插件源码目录绝对路径(工作目录外走与 pack 相同的会话权限)。成功返回本次真实执行的是 installed 还是 updated；",
-  "仅当用户明确选择 AI 生成图标时，可像 ghost_forge_pack 一样传 icon_source。",
+  "用户明确选择 AI 生成图标时，可像 ghost_forge_pack 一样传 icon_source。该参数只影响本次安装的包，按回执 note 核对图标是否嵌入。",
   "失败返回打包校验或 Host 安装事务的结构化错误。ghost_forge_pack 始终只打包，不受本工具影响。",
   "用户明确要求把自己开发并使用的插件发布到社区时，安装后调用 ghost_contribution_prepare，再用 ghost_contribution_submit 提审；本工具自身不发布。",
 ].join("\n");
@@ -1465,7 +1492,7 @@ export function createCindyGhostsMcpServer(
       operation: z.discriminatedUnion("action", [
         z.object({ action: z.literal("list") }).strict(),
         z.object({ action: z.literal("get"), key: z.string().min(1).max(64) }).strict(),
-        z.object({ action: z.literal("update"), key: z.string().min(1).max(64), value: z.json(), revision: z.string().min(1).max(128) }).strict(),
+        z.object({ action: z.literal("update"), key: z.string().min(1).max(64), value: pluginSettingValue, revision: z.string().min(1).max(128) }).strict(),
       ]),
     },
     async ({ ghost_id, namespace, device, operation }, extra) => {
@@ -1503,7 +1530,7 @@ export function createCindyGhostsMcpServer(
   const hostConnectionIds: readonly CindyHostConnectionId[] = ["grok", "im-telegram", "im-feishu", "im-wecom", "im-dingtalk", "im-discord", "im-imessage"];
   if (deps.connectAccount) server.tool(
     "connect_account",
-    "Request an account connection for an installed plugin in the current conversation: kind=plugin and its real ghost_id. When a requested task needs missing or expired plugin authorization, call this tool with the discovered plugin identity to show its native connection button instead of sending the user to settings. The Host presents its supported setup card, including protected manual connection forms, without calling a plugin business tool; the user starts authorization with the card button and the connection stays on the task device. Use reauthorize=true when the user asks to reconnect, replace a token, update authorization, or reconfigure an existing connection; saved configuration must not skip that request. Ordinary tasks wait until setup completes or is cancelled; teammate tasks may return a pending card immediately, then the Host resumes them after authorization. Follow the returned status and do not infer provider access from setup readiness. Only if the Host reports no supported setup action, follow the installed plugin's documented login method on the machine running the task. Never request credentials in chat or tool arguments. Built-in Grok login (kind=host, id=grok) remains available only in teammate conversations and does not authorize X or change your model. Teammates connect a messaging platform bot to themselves with kind=host, id=im-telegram, im-feishu, im-wecom, im-dingtalk, im-discord or im-imessage (local BlueBubbles iMessage); the owner types its credentials on the card on the trusted desktop, never in chat. Do not invent connectors, URLs or credentials.",
+    "Request an account connection for an installed plugin in the current conversation: kind=plugin and its real ghost_id. When a requested task needs missing or expired plugin authorization, call this tool with the discovered plugin identity to show its native connection button instead of sending the user to settings. The Host presents its supported setup card, including protected manual connection forms, without calling a plugin business tool; the user starts authorization with the card button and the connection stays on the task device. Use reauthorize=true when the user asks to reconnect, replace a token, update authorization, or reconfigure an existing connection; saved configuration must not skip that request. Ordinary tasks wait until setup completes or is cancelled; teammate tasks may return a pending card immediately, then the Host resumes them after authorization. Follow the returned status and do not infer provider access from setup readiness. Only if the Host reports no supported setup action, follow the installed plugin's documented login method on the machine running the task. Never request credentials in chat or tool arguments. Built-in Grok login (kind=host, id=grok) remains available only in teammate conversations and does not authorize X or change your model. Teammates connect a messaging platform bot to themselves with kind=host, id=im-telegram, im-feishu, im-wecom, im-dingtalk, im-discord or im-imessage (local BlueBubbles iMessage); the user types its credentials on the card on the trusted desktop, never in chat. Do not invent connectors, URLs or credentials.",
     { kind: z.enum(["host", "plugin"]), id: z.string().min(1).max(256), namespace: ghostNamespaceInput, reauthorize: z.boolean().optional().describe("Reopen supported setup for an explicit reconnect, token replacement, authorization update or reconfiguration request, or a known authorization/scope failure") },
     async ({ kind, id, namespace, reauthorize }, extra) => {
       const hostId = hostConnectionIds.find((candidate) => candidate === id);
@@ -1548,15 +1575,17 @@ export function createCindyGhostsMcpServer(
     async (input) => handleGhostManual(deps, input),
   );
 
-  server.tool(
-    "ghost_call",
-    D_GHOST_CALL,
-    {
+  server.registerTool("ghost_call", {
+    description: D_GHOST_CALL,
+    inputSchema: z.strictObject({
       ghost_id: z.string().describe("目标插件 id(来自 ghost_info / ghost_list 或用户消息附带的工具清单)"),
       namespace: ghostNamespaceInput,
       tool: z.string().describe("工具名(来自 ghost_info / ghost_list 该插件的 tools)"),
       args: z
-        .record(z.string(), z.unknown())
+        .preprocess(
+          parseStringifiedGhostCallArgs,
+          z.record(z.string(), z.unknown()),
+        )
         .optional()
         .describe("工具参数(JSON 对象,按该工具的参数 schema;无参可省略)"),
       grant_only: z
@@ -1589,10 +1618,12 @@ export function createCindyGhostsMcpServer(
         .describe(
           "可选:当 ghost_info / ghost_list 对目标插件返回 setup.state=required 时,基于该 assessment 编排 Ask 风格配置卡。assessment_revision 必须原样带回;requirement_refs 与 action_id 只能选 Host 给出的引用和动作。每个未满足 any_of 组里的所有可执行选项都必须保留为独立 step,让用户看到完整选择;Host 会拒绝隐藏任一合法配置路径的 plan。成功结果若带 setup.reauthSuggest,插件仍可用,但当前授权未含插件新增权限;通常只在插件返回权限或 scope 错误后,下一次 ghost_call 可携带只引用该 requirement 的单步 setup_plan 弹出重新连接卡,未报错时不要主动打断用户。文案保持克制:单字段配置只写一句必要说明,不要在 intro、step title、description 中重复插件名、字段 label 或 Host hint。Host 会校验并执行动作,配置完成后继续本次 ghost_call;本字段不会进入插件 args。不要提供插件名、icon、URL、凭证值或完成状态。用户取消会返回 SETUP_CANCELLED;无交互面返回 SETUP_REQUIRED + 脱敏 setup,都不要自动重试。",
         ),
-    },
-    async (input, extra) =>
-      handleGhostCall(deps, input, extractAgentToolUseId(extra), extra.signal),
-  );
+    }, {
+      error: issue => issue.code === "unrecognized_keys" && issue.keys.includes("arguments")
+        ? "Unknown ghost_call field 'arguments'. Use 'args' for plugin parameters."
+        : undefined,
+    }),
+  }, (input, extra) => handleGhostCall(deps, input, extractAgentToolUseId(extra), extra.signal));
 
   const evaluationModelFields = {
     model_id: z.string().max(256).optional().describe("list_models 返回的模型 id；只有一个可用模型时可省略"),
@@ -1766,6 +1797,29 @@ export function createCindyGhostsMcpServer(
     async (input) => handleForgeInstall(deps, input),
   );
 
+  if (deps.forgeSimulate) server.registerTool(
+    "ghost_forge_simulate",
+    {
+      description: "预演当前账号通过 ghost_forge_install 安装的一个自测插件。使用安装回执的 instanceId。只传合成事件、控制点载荷和示例裁决，格式见 ghost_forge_guide 第 4.6.5 章。返回是否会投递和宿主会采用的结果类型，模拟只在内存中派发。",
+      inputSchema: z.strictObject({
+        instance_id: z.string().min(1).max(256).describe("ghost_forge_install 安装回执中的确切 instanceId"),
+        scenario: z.record(z.string(), z.unknown()).describe("合成场景，含 kind、name、data，控制点另含 reply"),
+      }),
+    },
+    async ({ instance_id, scenario }, extra) => {
+      const parsed = parseForgeSimulationScenario(scenario);
+      if (!parsed) return textResult({
+        ok: false, errorCode: "INVALID_SIMULATION", message: "合成样例不符合格式或超过 32,768 字符，请参照 Forge 手册第 4.6.5 章。",
+      }, true);
+      try {
+        const result = await deps.forgeSimulate!({ instanceId: instance_id, scenario: parsed }, extra.signal);
+        return textResult(result, result.ok === false);
+      } catch {
+        return textResult({ ok: false, errorCode: "SIMULATION_UNAVAILABLE", message: "当前无法预演该安装实例。" }, true);
+      }
+    },
+  );
+
   server.registerTool(
     "ghost_forge_publish",
     {
@@ -1794,7 +1848,7 @@ export function createCindyGhostsMcpServer(
   };
   const contributionId = z.string().min(1).max(256);
   server.registerTool('ghost_contribution_prepare', {
-    description: '为用户自己开发、已安装并使用的确切插件固定临时快照并进行发布预检。此工具只读取原插件，不修改 ghost.json、插件源码或用户文件，不上传、不提审，也不自动补写更新说明。返回 preparedId、包摘要、包内 ghost.json.releaseNotes 和 blockers。首次上架不要求更新说明，插件用途写在 description；曾上架后再提审须用顶层纯文本 releaseNotes 完整覆盖相对上一已上架版本的变化（v2/v3 均支持）。仅更新缺失时按已有 Forge 开发流程修改作者源码，再用 ghost_forge_install 安装更新后重新预检，不改 Host 管理的安装目录。成功受理后的版本号永久占用，预检或未受理的上传失败不占号；同一插件只能有一个待审版本。用户已明确委托公开发布且 blockers 为空时，直接接 ghost_contribution_submit，不要求用户重新授权或手动完成最后一步。首次发布只接受 Host 可核实的本地包或 Forge 开发安装，属于人工审核申请，不代表作者认证。市场下载与可读历史不授予提交权；公共市场更新须有当前服务端精确提交授权和 Host 来源关联，Git/本地自定义市场、私域或来源不明不能转作首发。冲突按 ghost.json.id 判断，不是显示名称。预检或提交返回 PLUGIN_GHOST_ID_CONFLICT 时停止继续提交：新插件经用户同意才可修改作者源码中的 ID，沿原 Forge 流程重新打包、安装后预检；已有插件更新保留 ID，核对发布账号及 ghost_my_plugins 返回的当前提交权限，无权限就说明并停止，不自动切换账号或换发布入口绕过；无法判断先询问用户，不重复提交相同请求。完整规则见手册 §7.3。官方 public 插件不允许经客户端或本工具提审；须通过 GitHub 仓库提交修改，保证仓库源码完整并便于后续维护。',
+    description: '为用户自己开发、已安装并使用的确切插件固定临时快照并进行发布预检。此工具只读取原插件，不修改 ghost.json、插件源码或用户文件，不上传、不提审，也不自动补写更新说明。返回 preparedId、包摘要、包内 ghost.json.releaseNotes 和 blockers。首次上架不要求更新说明，插件用途写在 description；曾上架后再提审只需在顶层 releaseNotes 写一份单语言纯文本原文，完整覆盖相对上一已上架版本的变化（v2/v3 均支持）。多语言译文在市场平台按语言单独录入。仅更新缺失时按已有 Forge 开发流程修改作者源码，再用 ghost_forge_install 安装更新后重新预检，不改 Host 管理的安装目录。成功受理后的版本号永久占用，预检或未受理的上传失败不占号；同一插件只能有一个待审版本。用户已明确委托公开发布且 blockers 为空时，直接接 ghost_contribution_submit，不要求用户重新授权或手动完成最后一步。首次发布只接受 Host 可核实的本地包或 Forge 开发安装，属于人工审核申请，不代表作者认证。市场下载与可读历史不授予提交权；公共市场更新须有当前服务端精确提交授权和 Host 来源关联，Git/本地自定义市场、私域或来源不明不能转作首发。冲突按 ghost.json.id 判断，不是显示名称。预检或提交返回 PLUGIN_GHOST_ID_CONFLICT 时停止继续提交：新插件经用户同意才可修改作者源码中的 ID，沿原 Forge 流程重新打包、安装后预检；已有插件更新保留 ID，核对发布账号及 ghost_my_plugins 返回的当前提交权限，无权限就说明并停止，不自动切换账号或换发布入口绕过；无法判断先询问用户，不重复提交相同请求。完整规则见手册 §7.3。官方 public 插件不允许经客户端或本工具提审；须通过 GitHub 仓库提交修改，保证仓库源码完整并便于后续维护。',
     inputSchema: z.object({ ghost_id: contributionId, namespace: ghostNamespaceInput }).strict() },
     async ({ ghost_id, namespace }) => contribute({ action: 'prepare', ghostId: ghost_id, namespace }));
   server.registerTool('ghost_contribution_submit', {
@@ -1813,7 +1867,7 @@ export function createCindyGhostsMcpServer(
     inputSchema: z.object({ plugin_id: contributionId, release_id: contributionId, sha256: z.string().regex(/^[a-f0-9]{64}$/), revision: z.string().datetime() }).strict() },
     async ({ plugin_id, release_id, sha256, revision }) => contribute({ action: 'cancel-review', pluginId: plugin_id, release: { releaseId: release_id, sha256, revision } }));
   server.registerTool('ghost_my_plugins', {
-    description: '读取当前登录账号本人向公开市场提交的插件列表或精确详情。个人和组织成员均可使用，组织管理员不因此获得其他成员投稿的管理权。搜索/筛选/分页由服务端执行；详情分当前市场、最近提交、已留存内容和独立处理历史，退回原因完整返回。只查询本人，不审核、不代修、不发通知。修改作者源码后重新安装并使用，再从当前实例准备发布更新，不直接修改 Host 管理的安装目录。历史内容和 releaseNotes 取对应版本提审快照。个人投稿的展示署名暂由服务端返回为空，作者绑定和提审昵称仍完整记录。不从 ghost.json.author 或当前账号昵称补齐。客户端界面与本工具不提供匿名设置；官方 Cindy 与组织规则不变。结果的 publishTargets 是当前登录身份可用的发布目标：只有 public 表示个人身份，发布时直接走公开市场，不询问发布目标；为 null 表示无法确认身份（未登录、组织身份信息不完整，或当前 Host 无法判断），不能当作个人身份，目标不明确时照常询问。',
+    description: '读取当前登录账号本人向公开市场提交的插件列表或精确详情。个人和组织成员均可使用，组织管理员不因此获得其他成员投稿的管理权。搜索/筛选/分页由服务端执行；详情分当前市场、最近提交、已留存内容和独立处理历史，退回原因完整返回。只查询本人，不审核、不代修、不发通知。修改作者源码后重新安装并使用，再从当前实例准备发布更新，不直接修改 Host 管理的安装目录。历史内容和 releaseNotes 取对应版本提审快照。个人投稿的展示署名暂由服务端返回为空，作者绑定和提审昵称仍完整记录。不从 ghost.json.author 或当前账号昵称补齐。客户端界面与本工具不提供匿名设置；官方 Cindy 与组织规则不变。' + D_FORGE_PUBLISH_TARGETS,
     inputSchema: z.object({ plugin_id: contributionId.optional(), submission_id: contributionId.optional(), query: z.string().max(200).optional(), filter: z.enum(['all', 'pending', 'needs_action', 'published']).optional(), cursor: z.string().max(4096).optional() }).strict() },
     async ({ plugin_id, submission_id, ...input }) => {
       if (submission_id && !plugin_id) return textResult({ ok: false, errorCode: 'INVALID_ARGUMENT' }, true);

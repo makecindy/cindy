@@ -12,6 +12,8 @@ import {
   messageSourceIdEntries,
   sanitizeSourceName,
   type MessageSourceDevice,
+  type MessageSourceGroupRequest,
+  type MessageSourceGroupThread,
   type MessageSourceIdKind,
   type MessageSourcePlugin,
 } from "@cindy/maker-shared/message-source";
@@ -147,7 +149,19 @@ export function automationOriginLabel(origin: {
 export function sessionOriginLabel(origin: {
   senderBotName?: string;
   senderSessionTitle?: string;
+  groupRequest?: MessageSourceGroupRequest;
+  groupThread?: MessageSourceGroupThread;
 }): string {
+  const groupOrigin = origin.groupRequest ?? origin.groupThread;
+  if (groupOrigin) {
+    return i18n.t(
+      origin.groupRequest ? "message.renderer.groupRequestSent" : "message.renderer.groupThreadSent",
+      {
+        name: groupOrigin.speakerName ?? groupOrigin.speakerId,
+        group: groupOrigin.groupName ?? groupOrigin.groupId,
+      },
+    );
+  }
   return origin.senderBotName
     ? i18n.t("message.renderer.botOriginNamed", { name: origin.senderBotName })
     : origin.senderSessionTitle

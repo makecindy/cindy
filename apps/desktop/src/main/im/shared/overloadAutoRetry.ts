@@ -27,12 +27,28 @@
  *   绝不重放原用户消息（防重复工具副作用）。
  */
 
+import { formatModelSourceSwitch } from '@cindy/maker-shared/agent-input-projection';
 import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
-import { classifyTurnOverload } from '../../goal-host/usageLimit.js';
+import type { OutputLimitDetails } from '@cindy/maker-shared';
+import { extractNonSecretErrorSignals } from '@cindy/maker-shared/error-redaction';
+import { classifyTurnOverload, classifyTurnUsageLimit } from '../../goal-host/usageLimit.js';
+import { isBillingDepletionError, isClaudeUsageLimitMessage } from '../../../shared/usageLimitRecovery.js';
 import { readImRuntimePorts } from './runtimePorts.js';
-import { interruptedTurnResumeDelayMs } from '../../maker-ipc/interruptedTurnAutoResume.js';
-import { MODEL_GROUP_SAME_SOURCE_RETRIES } from '../../maker-ipc/botCandidateRecovery.js';
+import {
+  interruptedTurnResumeDelayMs,
+  isContinuationOnlyAutoResumeReason,
+  type InterruptedTurnErrorSignals,
+} from '../../maker-ipc/interruptedTurnAutoResume.js';
+import {
+  MODEL_GROUP_SAME_SOURCE_RETRIES,
+  isBotCandidateUnavailable,
+  modelGroupFailureScope,
+  modelGroupSwitchCause,
+  type ModelGroupSwitchCause,
+} from '../../maker-ipc/botCandidateRecovery.js';
+import type { AgentInputToolLoopDetails } from '../../../shared/agentInputQueue.js';
 import { MODEL_GROUP_LIMITS } from '../../../shared/modelGroups.js';
+import type { ProviderGroupUsageLimit } from '../../../shared/providerGroup.js';
 import { imText } from './imText.js';
 
 /** 普通任务渠道外层过载自动重试上限（与 maker-core 过载退避同量级）。 */
@@ -204,12 +220,16 @@ export function channelOverloadRetryDelayMs(
   return interruptedTurnResumeDelayMs(attempt, random);
 }
 
-/** 渠道过程区的过载自动重试状态行。 */
-export function formatChannelOverloadRetryNotice(
-  attempt: number,
-  maxAttempts = CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS,
+/** Show the action the channel has actually scheduled, including switches before lookup completes. */
+export function formatChannelRecoveryNotice(
+  decision: Exclude<ChannelFallbackRecoveryDecision, { action: 'stop' }>,
+  error: unknown,
 ): string {
-  return imText('imBot.text.shared.retry.overloadRetrying', { attempt, maxAttempts });
+  if (decision.action === 'switch-model-group') return imText('chat.routeRecovery.tryAnotherSource');
+  const { attempt, maxAttempts } = decision;
+  if (decision.requireAccountSwitch) return imText('chat.routeRecovery.tryAnotherSource');
+  if (isChannelOverloadError(error)) return imText('imBot.text.shared.retry.overloadRetrying', { attempt, maxAttempts });
+  return `${imText('chat.routeRecovery.retryCurrentSource')} · ${attempt}/${maxAttempts}`;
 }
 
 /** 渠道过程区的智能路由过载换源状态行（与 Desktop SystemCard 共用 12 语言文案）。 */
@@ -217,8 +237,329 @@ export function formatChannelOverloadSwitchNotice(sourceSwitch: {
   from: string;
   to: string;
 }): string {
-  return imText('chat.systemCard.autoResume.agentSwitch.overload', {
-    from: sourceSwitch.from,
-    to: sourceSwitch.to,
-  });
+  return formatChannelSourceSwitchNotice(sourceSwitch, 'overload');
+}
+
+/** 渠道过程区的智能路由/伙伴换源状态行（与 Desktop SystemCard 共用 12 语言文案）。 */
+export function formatChannelSourceSwitchNotice(
+  sourceSwitch?: { from: string; to: string },
+  cause: ModelGroupSwitchCause = 'overload',
+): string {
+  return sourceSwitch ? formatModelSourceSwitch({ ...sourceSwitch, cause }, imText) : imText('chat.routeRecovery.sourceSwitched');
+}
+
+const KNOWN_HTTP_ERROR_STATUS_RE =
+  /(?:^|[\s:(])(?:http\s*|status(?:\s*code)?[\s:=]*)?(401|402|403|404|408|409|413|422|429|500|502|503|504|529)(?=[\s:),]|$)/i;
+
+function readStringField(obj: Record<string, unknown>, key: string): string | undefined {
+  const value = obj[key];
+  return typeof value === 'string' && value.trim() ? value : undefined;
+}
+
+function readNumberField(obj: Record<string, unknown>, key: string): number | undefined {
+  const value = obj[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function extractHttpStatusFromMessage(message: string | undefined): number | undefined {
+  if (!message) return undefined;
+  const match = KNOWN_HTTP_ERROR_STATUS_RE.exec(message);
+  if (!match) return undefined;
+  const parsed = Number(match[1]);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function readProviderGroupUsageLimit(
+  raw: unknown,
+  message: string | undefined,
+): ProviderGroupUsageLimit | undefined {
+  if (raw && typeof raw === 'object' && 'resetAtMs' in raw) {
+    const resetAtMs = (raw as { resetAtMs?: unknown }).resetAtMs;
+    return { resetAtMs: typeof resetAtMs === 'number' && Number.isFinite(resetAtMs) ? resetAtMs : null };
+  }
+  if (raw === true || (typeof message === 'string' && /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]/.test(message))) {
+    return { resetAtMs: null };
+  }
+  return undefined;
+}
+
+/**
+ * 从个人 IM / 官方 Hook 的终态 error 事件数据或首派启动异常中抽取标准化故障信号。
+ * 不吞掉 `UPSTREAM_OVERLOADED` 展示态 reason（telegram-bot-parity.md）。
+ */
+export function extractChannelTurnErrorSignals(
+  errorData: unknown,
+  errorReason?: string | null,
+): InterruptedTurnErrorSignals {
+  if (errorData instanceof Error) {
+    const record = errorData as unknown as Record<string, unknown>;
+    const message = errorData.message || String(errorData);
+    const extracted = extractNonSecretErrorSignals(message);
+    const reason = errorReason?.trim() || readStringField(record, 'reason');
+    const sdkError = readStringField(record, 'sdkError')
+      ?? readStringField(record, 'errorTag');
+    const errorStatus = readNumberField(record, 'errorStatus')
+      ?? readNumberField(record, 'status')
+      ?? readNumberField(record, 'upstreamStatus')
+      ?? extracted.errorStatus
+      ?? extractHttpStatusFromMessage(message);
+    const codexErrorInfo = readStringField(record, 'codexErrorInfo');
+    const usageLimit = record.usageLimit === true || extracted.usageLimit === true || isClaudeUsageLimitMessage(message ?? '');
+    const usageResetAt = readNumberField(record, 'usageResetAt');
+    const pendingToolCount = readNumberField(record, 'pendingToolCount');
+    const providerGroupUsageLimit = readProviderGroupUsageLimit(record.providerGroupUsageLimit, message);
+    return {
+      ...(reason ? { reason } : {}),
+      ...(sdkError ? { sdkError } : {}),
+      ...(errorStatus !== undefined ? { errorStatus } : {}),
+      ...(pendingToolCount !== undefined ? { pendingToolCount } : {}),
+      ...(usageLimit ? { usageLimit: true } : {}),
+      ...(usageResetAt !== undefined ? { usageResetAt } : {}),
+      ...(codexErrorInfo ? { codexErrorInfo } : {}),
+      ...(providerGroupUsageLimit ? { providerGroupUsageLimit } : {}),
+      message,
+    };
+  }
+  if (typeof errorData === 'string') {
+    const extracted = extractNonSecretErrorSignals(errorData);
+    const errorStatus = extracted.errorStatus ?? extractHttpStatusFromMessage(errorData);
+    const reason = errorReason?.trim() || undefined;
+    const providerGroupUsageLimit = readProviderGroupUsageLimit(undefined, errorData);
+    return {
+      ...(reason ? { reason } : {}),
+      ...(errorStatus !== undefined ? { errorStatus } : {}),
+      ...(extracted.usageLimit || isClaudeUsageLimitMessage(errorData) ? { usageLimit: true } : {}),
+      ...(providerGroupUsageLimit ? { providerGroupUsageLimit } : {}),
+      message: errorData,
+    };
+  }
+  if (errorData && typeof errorData === 'object') {
+    const record = errorData as Record<string, unknown>;
+    const message = readStringField(record, 'message')
+      ?? readStringField(record, 'error')
+      ?? (typeof record.message === 'string' ? record.message : undefined);
+    const extracted = message ? extractNonSecretErrorSignals(message) : { usageLimit: false as const };
+    const reason = errorReason?.trim() || readStringField(record, 'reason');
+    const sdkError = readStringField(record, 'sdkError')
+      ?? readStringField(record, 'errorTag');
+    const errorStatus = readNumberField(record, 'errorStatus')
+      ?? readNumberField(record, 'status')
+      ?? readNumberField(record, 'upstreamStatus')
+      ?? extracted.errorStatus
+      ?? extractHttpStatusFromMessage(message);
+    const codexErrorInfo = readStringField(record, 'codexErrorInfo');
+    const usageLimit = record.usageLimit === true || extracted.usageLimit === true || isClaudeUsageLimitMessage(message ?? '');
+    const usageResetAt = readNumberField(record, 'usageResetAt');
+    const pendingToolCount = readNumberField(record, 'pendingToolCount');
+    const toolLoop = record.toolLoop && typeof record.toolLoop === 'object'
+      ? (record.toolLoop as AgentInputToolLoopDetails)
+      : undefined;
+    const outputLimit = record.outputLimit && typeof record.outputLimit === 'object'
+      ? (record.outputLimit as OutputLimitDetails)
+      : undefined;
+    const providerGroupUsageLimit = readProviderGroupUsageLimit(record.providerGroupUsageLimit, message);
+    return {
+      ...(reason ? { reason } : {}),
+      ...(sdkError ? { sdkError } : {}),
+      ...(errorStatus !== undefined ? { errorStatus } : {}),
+      ...(pendingToolCount !== undefined ? { pendingToolCount } : {}),
+      ...(usageLimit ? { usageLimit: true } : {}),
+      ...(usageResetAt !== undefined ? { usageResetAt } : {}),
+      ...(codexErrorInfo ? { codexErrorInfo } : {}),
+      ...(toolLoop ? { toolLoop } : {}),
+      ...(outputLimit ? { outputLimit } : {}),
+      ...(providerGroupUsageLimit ? { providerGroupUsageLimit } : {}),
+      ...(message ? { message } : {}),
+    };
+  }
+  const reason = errorReason?.trim() || undefined;
+  return reason ? { reason } : {};
+}
+
+function isTurnDispatchUnconfirmedError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const rec = err as { code?: unknown; name?: unknown };
+  return rec.code === 'TURN_DISPATCH_UNCONFIRMED' || rec.name === 'TurnDispatchUnconfirmedError';
+}
+
+/**
+ * 同步快速预判：终态错误是否可能被渠道过载重试、智能路由换源或伙伴静态备用链接管。
+ * 接受状态未知的 TurnDispatchUnconfirmedError 严禁盲目重放，直接排除。
+ * 用于决定是否暂缓终态通知/错误收口；真正的路由绑定与策略判定由异步决策函数完成。
+ */
+export function isChannelFallbackCandidateError(
+  errorData: unknown,
+  errorReason?: string | null,
+): boolean {
+  if (isTurnDispatchUnconfirmedError(errorData)) return false;
+  const signals = extractChannelTurnErrorSignals(errorData, errorReason);
+  if (signals.reason === 'UPSTREAM_OVERLOADED') return false;
+  if (isChannelOverloadError(errorData, errorReason)) return true;
+  return modelGroupFailureScope(signals) !== null || isBotCandidateUnavailable(signals);
+}
+
+export type ChannelFallbackRecoveryDecision =
+  | { action: 'stop' }
+  | {
+      action: 'retry-same-source';
+      attempt: number;
+      maxAttempts: number;
+      delayMs: number;
+      /**
+       * 已产出内容，或属于已受理续跑型中断（`turn_no_event_timeout` / `upstream_response_idle_timeout` /
+       * `codex_reconnect_stalled` / `acp-agent-exited` / `remote_agent_closed` / `remote_agent_lost`），
+       * 执行器必须发送 `CONTINUE_AFTER_ERROR_PROMPT`，不得按零产出重放原用户消息。
+       */
+      forceContinuation: boolean;
+      /** 非过载账号限额 / 计费耗尽触发的同池换号重试：发送前若未能实际切号，不再在原耗尽账号上重发。 */
+      requireAccountSwitch?: boolean;
+    }
+  | {
+      action: 'switch-model-group';
+      delayMs: 0;
+      maxTotalAttempts: number;
+      accountUnavailable: boolean;
+      providerGroupExhausted: boolean;
+      cause: ModelGroupSwitchCause;
+      allowBotFallback: boolean;
+      forceContinuation: boolean;
+    };
+
+/**
+ * 统一的渠道故障恢复决策：
+ * 1. 容量过载优先走既有的 `decideChannelOverloadRecovery`（保留先同源 2 次再换源、零产出单号 0ms 换源等口径）；
+ * 2. 非过载故障（限额 429/usageLimit、欠费 402、鉴权 401/403、模型不可用、供应商组耗尽、瞬态 5xx/断流、首派被拒）：
+ *    - 绑定开启自动换源的智能路由时：按 `modelGroupFailureScope` 决定立即换源（connection/model）或先同源重试 2 次再换源（transient）；
+ *    - 未走智能路由自动换源但同池存在健康兄弟账号时：遇到账号限额或计费耗尽错误短延迟重试，由发送前 `prepareUnhealthySessionForSend` 换号交接；
+ *    - 未绑智能路由但为伙伴任务时：按 `isBotCandidateUnavailable` 决定回落伙伴静态备用链。
+ */
+export function decideChannelFallbackRecovery(input: {
+  errorData: unknown;
+  errorReason?: string | null;
+  sameSourceAttempt: number;
+  totalAttempt?: number;
+  maxSameSourceAttempts?: number;
+  maxTotalAttempts?: number;
+  hasOutput: boolean;
+  hadInTurnOverloadRetry: boolean;
+  canSwitchAccount: boolean;
+  modelGroupAutoSwitch?: boolean;
+  botFallback?: boolean;
+  fromStartupFailure?: boolean;
+  random?: () => number;
+}): ChannelFallbackRecoveryDecision {
+  if (isTurnDispatchUnconfirmedError(input.errorData)) return { action: 'stop' };
+  const signals = extractChannelTurnErrorSignals(input.errorData, input.errorReason);
+  if (signals.reason === 'UPSTREAM_OVERLOADED') return { action: 'stop' };
+  const forceContinuation =
+    input.hasOutput || (!input.fromStartupFailure && isContinuationOnlyAutoResumeReason(signals.reason));
+
+  if (!input.fromStartupFailure && isChannelOverloadError(input.errorData, input.errorReason)) {
+    const overloadDecision = decideChannelOverloadRecovery(input);
+    if (overloadDecision.action === 'switch-model-group') {
+      return {
+        ...overloadDecision,
+        accountUnavailable: false,
+        providerGroupExhausted: false,
+        cause: 'overload',
+        allowBotFallback: input.botFallback === true,
+        forceContinuation,
+      };
+    }
+    if (overloadDecision.action === 'retry-same-source') {
+      return { ...overloadDecision, forceContinuation };
+    }
+    // 未绑智能路由但为伙伴任务，且过载同源重试不适用/已耗尽时，允许伙伴静态备用链接替。
+    if (input.botFallback === true && !input.modelGroupAutoSwitch && isBotCandidateUnavailable(signals)) {
+      const maxTotalAttempts = input.maxTotalAttempts ?? CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS;
+      const totalAttempt = input.totalAttempt ?? input.sameSourceAttempt;
+      if (totalAttempt >= maxTotalAttempts) return { action: 'stop' };
+      return {
+        action: 'switch-model-group',
+        delayMs: 0,
+        maxTotalAttempts,
+        accountUnavailable: false,
+        providerGroupExhausted: false,
+        cause: 'overload',
+        allowBotFallback: true,
+        forceContinuation,
+      };
+    }
+    return { action: 'stop' };
+  }
+
+  const totalAttempt = input.totalAttempt ?? input.sameSourceAttempt;
+  const maxTotalAttempts = input.maxTotalAttempts ?? CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS;
+  if (totalAttempt >= maxTotalAttempts) return { action: 'stop' };
+
+  if (input.modelGroupAutoSwitch === true) {
+    const scope = modelGroupFailureScope(signals);
+    if (scope === null) return { action: 'stop' };
+    const maxSameSource = input.maxSameSourceAttempts ?? MODEL_GROUP_SAME_SOURCE_RETRIES;
+    if (!input.fromStartupFailure && scope === 'transient' && input.sameSourceAttempt < maxSameSource) {
+      const attempt = input.sameSourceAttempt + 1;
+      return {
+        action: 'retry-same-source',
+        attempt,
+        maxAttempts: maxSameSource,
+        delayMs: interruptedTurnResumeDelayMs(attempt, input.random),
+        forceContinuation,
+      };
+    }
+    const providerGroupExhausted =
+      Boolean(signals.providerGroupUsageLimit) ||
+      /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]/.test(signals.message ?? '');
+    return {
+      action: 'switch-model-group',
+      delayMs: 0,
+      maxTotalAttempts,
+      accountUnavailable: scope === 'connection',
+      providerGroupExhausted,
+      cause: modelGroupSwitchCause(signals, scope),
+      allowBotFallback: input.botFallback === true,
+      forceContinuation,
+    };
+  }
+
+  // 非过载账号限额 / 计费耗尽（如多账号订阅池或 Antigravity 插件账号池单个账号撞额度）：
+  // 未走智能路由自动换源时，若同池仍有健康兄弟账号可接手，短延迟触发重试并由发送前
+  // `prepareUnhealthySessionForSend` 完成换号交接（对齐桌面端 `UsageLimitAutoResume` 的 `canSwitchAccount` 路径）。
+  const groupExhausted =
+    Boolean(signals.providerGroupUsageLimit) ||
+    /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]/.test(signals.message ?? '');
+  if (
+    !input.fromStartupFailure &&
+    input.canSwitchAccount === true &&
+    !groupExhausted &&
+    modelGroupFailureScope(signals) !== null &&
+    ((classifyTurnUsageLimit(signals) && !classifyTurnOverload(signals)) || isBillingDepletionError(signals))
+  ) {
+    const maxSameSource = input.maxSameSourceAttempts ?? CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS;
+    if (input.sameSourceAttempt < maxSameSource) {
+      const attempt = input.sameSourceAttempt + 1;
+      return {
+        action: 'retry-same-source',
+        attempt,
+        maxAttempts: maxSameSource,
+        delayMs: CHANNEL_OVERLOAD_ACCOUNT_SWITCH_DELAY_MS,
+        forceContinuation,
+        requireAccountSwitch: true,
+      };
+    }
+  }
+
+  if (input.botFallback === true && isBotCandidateUnavailable(signals)) {
+    return {
+      action: 'switch-model-group',
+      delayMs: 0,
+      maxTotalAttempts,
+      accountUnavailable: false,
+      providerGroupExhausted: false,
+      cause: modelGroupSwitchCause(signals, null),
+      allowBotFallback: true,
+      forceContinuation,
+    };
+  }
+
+  return { action: 'stop' };
 }

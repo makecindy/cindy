@@ -78,10 +78,22 @@ export async function uploadRetainedAttachment(record: DurableOutboxRecord, uplo
     : attachment;
 }
 
+const MAX_CONCURRENT_CREATION_UPLOADS = 3;
+
 /** Each completed slot is committed separately so retry resumes from the first missing file. */
 export async function completeCreationAttachments(record: DurableOutboxRecord, deps: {
   current: (record: DurableOutboxRecord) => boolean;
-  upload: (record: DurableOutboxRecord, source: DurableUpload) => Promise<RemoteSerializedAttachment>;
+  /**
+   * Optional batch-identity liveness check for concurrent uploads while a sibling
+   * slot commit advances the durable outbox record reference. Falls back to
+   * tolerating our own in-flight `deps.update` window before strict CAS checks.
+   */
+  isUploadCurrent?: () => boolean;
+  upload: (
+    record: DurableOutboxRecord,
+    source: DurableUpload,
+    isCurrent: () => boolean,
+  ) => Promise<RemoteSerializedAttachment>;
   update: (record: DurableOutboxRecord, patch: Partial<DurableOutboxRecord>) => Promise<DurableOutboxRecord>;
   discard: (record: DurableOutboxRecord, attachments: RemoteSerializedAttachment[]) => void;
 }): Promise<RemoteSerializedAttachment[]> {
@@ -94,27 +106,87 @@ export async function completeCreationAttachments(record: DurableOutboxRecord, d
       attachmentSlots: record.item.attachmentSlots.map((attachment, slot) => slots.has(slot) ? null : attachment) } });
     deps.discard(record, superseded);
   }
-  for (const source of record.uploads) {
-    if (!deps.current(record)) throw new Error('OUTBOX_OWNER_CHANGED');
+  const pendingUploads = record.uploads.filter((source) => {
     const existing = record.item.attachmentSlots[source.slot];
-    if (existing && !existing.path.startsWith('file://')) continue;
-    let attachment: RemoteSerializedAttachment;
-    try {
-      attachment = await deps.upload(record, source);
-    } catch (error) {
-      if (deps.current(record)) await deps.update(record, { failedUploadSlot: source.slot });
-      const key = attachmentUploadFailureKey(error);
-      throw new Error(i18n.t('session.screen.fileUploadFailed', {
-        name: source.name, reason: key ? i18n.t(key) : formatRemoteError(error),
-      }));
-    }
-    try {
-      if (!deps.current(record)) throw new Error('OUTBOX_OWNER_CHANGED');
-      record = await deps.update(record, { item: withDurableUpload(record, source.slot, attachment), failedUploadSlot: undefined });
-    } catch (error) {
-      deps.discard(record, [attachment]);
-      throw error;
-    }
+    return !existing || existing.path.startsWith('file://');
+  });
+  if (pendingUploads.length > 0) {
+    let nextIndex = 0;
+    let firstFailure: unknown = null;
+    let recordedFailedSlot = false;
+    let updatingRecord = false;
+    let writeChain: Promise<void> = Promise.resolve();
+    // Serialize every durable outbox write through the latest record reference so
+    // parallel uploads never race or drop completed slots.
+    const enqueueWrite = (op: () => Promise<void>): Promise<void> => {
+      const next = writeChain.then(op, op);
+      writeChain = next.catch(() => undefined);
+      return next;
+    };
+    const isRecordCurrent = () => deps.current(record);
+    const isUploadCurrent = () =>
+      deps.isUploadCurrent ? deps.isUploadCurrent() : (updatingRecord || isRecordCurrent());
+    const worker = async (): Promise<void> => {
+      while (true) {
+        if (firstFailure !== null || !isUploadCurrent()) return;
+        const index = nextIndex++;
+        if (index >= pendingUploads.length) return;
+        const source = pendingUploads[index]!;
+        let attachment: RemoteSerializedAttachment;
+        try {
+          attachment = await deps.upload(record, source, isUploadCurrent);
+        } catch (error) {
+          const isOwnerChanged =
+            error instanceof Error &&
+            (error.message === 'OUTBOX_OWNER_CHANGED' || error.message === 'AGENT_NET_OWNER_CHANGED');
+          if (isOwnerChanged) {
+            if (firstFailure === null) firstFailure = new Error('OUTBOX_OWNER_CHANGED');
+            return;
+          }
+          const key = attachmentUploadFailureKey(error);
+          const formatted = new Error(i18n.t('session.screen.fileUploadFailed', {
+            name: source.name, reason: key ? i18n.t(key) : formatRemoteError(error),
+          }));
+          if (firstFailure === null) firstFailure = formatted;
+          await enqueueWrite(async () => {
+            if (isRecordCurrent() && !recordedFailedSlot) {
+              recordedFailedSlot = true;
+              updatingRecord = true;
+              try {
+                record = await deps.update(record, { failedUploadSlot: source.slot });
+              } finally {
+                updatingRecord = false;
+              }
+            }
+          }).catch(() => undefined);
+          return;
+        }
+        await enqueueWrite(async () => {
+          if (!isRecordCurrent()) {
+            deps.discard(record, [attachment]);
+            if (firstFailure === null) firstFailure = new Error('OUTBOX_OWNER_CHANGED');
+            return;
+          }
+          updatingRecord = true;
+          try {
+            record = await deps.update(record, {
+              item: withDurableUpload(record, source.slot, attachment),
+              ...(!recordedFailedSlot ? { failedUploadSlot: undefined } : {}),
+            });
+          } catch (error) {
+            deps.discard(record, [attachment]);
+            if (firstFailure === null) firstFailure = error;
+          } finally {
+            updatingRecord = false;
+          }
+        });
+      }
+    };
+    const workerCount = Math.min(MAX_CONCURRENT_CREATION_UPLOADS, pendingUploads.length);
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    await writeChain;
+    if (!deps.current(record)) throw new Error('OUTBOX_OWNER_CHANGED');
+    if (firstFailure !== null) throw firstFailure;
   }
   if (!deps.current(record)) throw new Error('OUTBOX_OWNER_CHANGED');
   return record.item.attachmentSlots.map(attachment => {

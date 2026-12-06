@@ -1,6 +1,6 @@
 /**
  * 转分享的同意(分享者这台电脑，docs/product-rules/provider-sharing.md §4.3)：受邀者的组所在电脑整体报上它分享的人，
- * 新出现的人等主人处理；主人的决定保留到那个人不再被报上来；同意只认报上来的那台组所在电脑与那个人。
+ * 新出现的人等用户处理；用户的决定保留到那个人不再被报上来；同意只认报上来的那台组所在电脑与那个人。
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -82,7 +82,7 @@ describe('provider share reshare consent (sharer computer)', () => {
     // 同一个受邀者的另一台电脑没有报过这个人。
     expect(reshare.providerShareReshareAllows(B_OTHER_DEVICE, CAROL)).toBe(false);
     expect(reshare.providerShareReshareAllows('same-account-mac', CAROL)).toBe(false);
-    // 主人的决定在重新报上来时保留。
+    // 用户的决定在重新报上来时保留。
     expect(await reshare.handleProviderShareReshare(B_GROUP, [{ key: CAROL, name: 'Carol (new name)' }, { key: DAVE, name: 'Dave' }]))
       .toEqual({ entries: [{ key: CAROL, state: 'approved' }, { key: DAVE, state: 'pending' }] });
     expect(reshare.listProviderShareReshares().find((record) => record.key === CAROL)?.name).toBe('Carol (new name)');
@@ -93,7 +93,7 @@ describe('provider share reshare consent (sharer computer)', () => {
     reshare.setProviderShareReshareEvents({ requested: vi.fn(), changed: vi.fn(), revoked });
     await reshare.handleProviderShareReshare(B_GROUP, [{ key: CAROL, name: 'Carol' }, { key: DAVE, name: 'Dave' }]);
     for (const record of reshare.listProviderShareReshares()) await reshare.decideProviderShareReshare(record.id, 'approve');
-    // 主人撤回(拒绝已同意的)：调用方据 previous 结束任务。
+    // 用户撤回(拒绝已同意的)：调用方据 previous 结束任务。
     const dave = reshare.listProviderShareReshares().find((record) => record.key === DAVE)!;
     expect(await reshare.decideProviderShareReshare(dave.id, 'reject')).toMatchObject({ previous: 'approved', record: { state: 'rejected' } });
     expect(reshare.providerShareReshareAllows(B_GROUP, DAVE)).toBe(false);
@@ -101,7 +101,7 @@ describe('provider share reshare consent (sharer computer)', () => {
     await reshare.handleProviderShareReshare(B_GROUP, [{ key: DAVE, name: 'Dave' }]);
     expect(revoked).toHaveBeenCalledWith([expect.objectContaining({ key: CAROL, state: 'approved' })]);
     expect(reshare.listProviderShareReshares().map((record) => record.key)).toEqual([DAVE]);
-    // 拒绝过的人照旧保留主人的决定。
+    // 拒绝过的人照旧保留用户的决定。
     expect(reshare.listProviderShareReshares()[0]?.state).toBe('rejected');
   });
 

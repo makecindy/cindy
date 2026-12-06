@@ -51,6 +51,7 @@ const runtime = vi.hoisted(() => ({
   spawnError: null as Error | null,
   spawns: [] as Array<{ args: string[]; env: Record<string, string | undefined>; detached?: boolean }>,
   holdMutationCommand: false,
+  holdListCommand: false,
   pendingClose: null as null | ((code: number) => void),
   spawnHook: null as null | ((args: string[]) => void),
 }));
@@ -175,6 +176,7 @@ vi.mock('node:child_process', () => ({
       if (stderr) {
         for (const handler of stderrHandlers) handler(Buffer.from(stderr));
       }
+      if (runtime.holdListCommand && args.includes('list')) return;
       for (const handler of closeHandlers) handler((outcome?.exitCode ?? runtime.exitCode) as number);
     });
     return child;
@@ -187,6 +189,7 @@ async function createPackage(options?: {
   oversizedManifest?: boolean;
   lifecycleScript?: boolean;
   source?: string;
+  peerDependencies?: Record<string, string>;
 }): Promise<{
   root: string;
   source: string;
@@ -205,6 +208,7 @@ async function createPackage(options?: {
     version: '1.0.0',
     pi: { extensions: ['./extensions'], prompts },
     ...(options?.lifecycleScript ? { scripts: { postinstall: 'node generate.js' } } : {}),
+    ...(options?.peerDependencies ? { peerDependencies: options.peerDependencies } : {}),
   }));
   await fs.writeFile(path.join(root, 'extensions', 'index.ts'), `
     export default function setup(pi: any) {
@@ -249,6 +253,7 @@ beforeEach(async () => {
   runtime.version = '0.83.0';
   runtime.spawns = [];
   runtime.holdMutationCommand = false;
+  runtime.holdListCommand = false;
   runtime.pendingClose = null;
   runtime.spawnHook = null;
   loggerRuntime.warn.mockReset();
@@ -5750,7 +5755,10 @@ describe('Pi package executable-code boundary', () => {
   });
 
   it('keeps completed list and compatibility stages ok when manifest entries exceed the limit', async () => {
-    await createPackage({ oversizedManifest: true });
+    await createPackage({
+      oversizedManifest: true,
+      peerDependencies: { '@mariozechner/pi-coding-agent': '>=0.1.0' },
+    });
     const store = await import('../pi-package-store.js');
     await store.resolveManagedPiPackageResources({ startupTraceId: '0123456789abcdef' });
     await store.listPiPackages(); // Drain optional cache persistence before cleanup.
@@ -5765,6 +5773,73 @@ describe('Pi package executable-code boundary', () => {
       { stage: 'package-fingerprint', status: 'skipped' },
       { stage: 'package-snapshot', status: 'skipped' },
     ]);
+  });
+
+  // Regression (unit tier): Windows perf report CN-FFWA-VSGT — packages without
+  // Pi runtime peerDependencies must not spawn `pi --version`, concurrent
+  // read-only `pi list` probes coalesce into one spawn, and fingerprinting
+  // small files must size read buffers to each file rather than 256 KiB each.
+  it('avoids redundant pi --version spawns, coalesces concurrent list probes, and bounds small-file fingerprint buffers', async () => {
+    const { root } = await createPackage();
+    await fs.writeFile(path.join(root, 'empty.txt'), '');
+    await fs.writeFile(path.join(root, 'tiny.txt'), 'hello');
+    const store = await import('../pi-package-store.js');
+
+    const allocSpy = vi.spyOn(Buffer, 'allocUnsafe');
+    try {
+      // Hold the first `pi list` child open until the concurrent caller has
+      // finished its pre-list token stats and attached to inFlightPackageList,
+      // avoiding OS-dependent microtask races on fast Linux tmpfs.
+      runtime.holdListCommand = true;
+      let onListSpawned!: () => void;
+      const listSpawned = new Promise<void>((resolve) => {
+        onListSpawned = resolve;
+      });
+      runtime.spawnHook = (args) => {
+        if (args[0] === 'list') onListSpawned();
+      };
+      const listPromise = store.listPiPackages();
+      await listSpawned;
+
+      let settledTokenStats = 0;
+      let onTokensChecked!: () => void;
+      const tokensChecked = new Promise<void>((resolve) => {
+        onTokensChecked = resolve;
+      });
+      const origStat = fs.stat.bind(fs);
+      let nativePathsPromise: ReturnType<typeof store.resolveManagedPiNativePackagePaths>;
+      const statSpy = vi.spyOn(fs, 'stat').mockImplementation(((...args: Parameters<typeof fs.stat>) => {
+        const result = origStat(...args);
+        if (String(args[0]).includes('change-token')) {
+          void result.catch(() => undefined).finally(() => {
+            settledTokenStats += 1;
+            if (settledTokenStats === 3) onTokensChecked();
+          });
+        }
+        return result;
+      }) as typeof fs.stat);
+      try {
+        nativePathsPromise = store.resolveManagedPiNativePackagePaths();
+        await tokensChecked;
+      } finally {
+        statSpy.mockRestore();
+      }
+      // Drain microtasks so resolveManagedPiNativePackagePaths joins inFlightPackageList.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      runtime.holdListCommand = false;
+      runtime.pendingClose?.(0);
+      const [listed, nativePaths] = await Promise.all([listPromise, nativePathsPromise]);
+      expect(listed.available).toBe(true);
+      expect(nativePaths).toEqual([root]);
+      expect(runtime.spawns.filter(({ args }) => args[0] === 'list')).toHaveLength(1);
+      expect(runtime.spawns.some(({ args }) => args.includes('--version'))).toBe(false);
+      // None of the tiny fixture files (< 1 KiB) should trigger a 256 KiB allocUnsafe.
+      expect(allocSpy.mock.calls.some(([size]) => size >= 256 * 1024)).toBe(false);
+    } finally {
+      runtime.holdListCommand = false;
+      allocSpy.mockRestore();
+    }
   });
 
   it('marks only the list stage degraded when package listing fails before inspection', async () => {

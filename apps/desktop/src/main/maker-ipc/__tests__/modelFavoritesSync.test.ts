@@ -16,6 +16,7 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: () => {
     if (!h.trusted) throw new Error('untrusted');
   },
+  guardTrustedAppRendererIpcOnEvent: () => h.trusted,
 }));
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => h.owner,
@@ -78,11 +79,37 @@ it('times out without replaying a mutation', async () => {
   await rejected;
   expect(host.send).toHaveBeenCalledTimes(1);
 });
-it('rejects untrusted local invocations and stale-owner invalidations', () => {
+it('rejects untrusted local invocations and drops untrusted ipcMain.on events without throwing', async () => {
   h.remote = false;
   h.trusted = false;
   expect(() => h.handle.get(MODEL_FAVORITES_GET)!({})).toThrow('untrusted');
+  // 回归：单向 ipcMain.on 收到非可信或销毁期事件时不得抛 uncaughtException，且不产生副作用。
+  const untrustedHost = { id: 99, once: vi.fn(), isDestroyed: () => false, send: vi.fn() };
+  expect(() => h.on.get(FAVORITE_HOST_READY)!({ sender: untrustedHost })).not.toThrow();
+  expect(untrustedHost.once).not.toHaveBeenCalled();
+  expect(() =>
+    h.on.get(FAVORITE_HOST_CHANGED)!(
+      { sender: untrustedHost },
+      { dataOwnerId: 'a', ownerGeneration: 1 },
+    ),
+  ).not.toThrow();
+  expect(broadcast).not.toHaveBeenCalled();
+  // 未受信任的 reply 不得 settle 在途请求，且不抛错
   h.trusted = true;
+  h.remote = true;
+  const pendingRead = h.handle.get(MODEL_FAVORITES_GET)!({});
+  const reqId = host.send.mock.calls[0][1].requestId;
+  let settled = false;
+  void pendingRead.then(() => { settled = true; });
+  h.trusted = false;
+  expect(() =>
+    h.on.get(FAVORITE_HOST_REPLY)!({ sender: host }, { requestId: reqId, items: [item] }),
+  ).not.toThrow();
+  await Promise.resolve();
+  expect(settled).toBe(false);
+  h.trusted = true;
+  h.on.get(FAVORITE_HOST_REPLY)!({ sender: host }, { requestId: reqId, items: [item] });
+  expect(await pendingRead).toEqual([item]);
   h.on.get(FAVORITE_HOST_CHANGED)!({ sender: host }, { dataOwnerId: 'b', ownerGeneration: 1 });
   expect(broadcast).not.toHaveBeenCalled();
 });

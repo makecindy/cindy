@@ -161,7 +161,7 @@ export async function runHostLogin(deps) {
   // The Skill projection owner commit (login-cli.mjs) saves the session inside its own transaction.
   if (deps.persistSession) {
     // A save or commit that fails leaves an issued session nobody holds: end it, as a refusal does.
-    try { await deps.persistSession(record, pair.membership); }
+    try { await deps.persistSession(record, pair.membership, pair); }
     catch (error) { await endRefusedSession(deps, pair.accessToken); throw error; }
   } else deps.store.write(AUTH_SESSION_KEY, record);
   if (deps.onSignedIn && typeof pair.accessToken === 'string' && pair.accessToken) await deps.onSignedIn(pair.accessToken);

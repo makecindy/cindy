@@ -7,6 +7,7 @@
  * 提前返回、事件 / 重连 listener 泄漏,daemon 侧 watch 也不会停,反复切换
  * 会累积重复订阅。
  */
+import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 
@@ -19,7 +20,10 @@ vi.mock('../../logger', () => ({
 import { RemoteWatchRegistry } from '../remote-watch';
 
 function makeWindow(id = 1): BrowserWindow {
-  return { id, isDestroyed: () => false, once: vi.fn() } as unknown as BrowserWindow;
+  return Object.assign(new EventEmitter(), {
+    id,
+    isDestroyed: () => false,
+  }) as unknown as BrowserWindow;
 }
 
 function deferred<T = void>() {
@@ -33,41 +37,60 @@ function deferred<T = void>() {
 }
 
 function setup() {
+  const events = new EventEmitter();
   const request = vi.fn(async (): Promise<unknown> => undefined);
   // 每次订阅返回独立的退订 spy:断言必须分清「哪次 start 装上的 listener 被拆了」。
   const eventOffs: Array<ReturnType<typeof vi.fn>> = [];
   const reconnectOffs: Array<ReturnType<typeof vi.fn>> = [];
   const mgr = {
     request,
-    onHostEvent: vi.fn(() => {
-      const off = vi.fn();
-      eventOffs.push(off);
-      return off;
-    }),
+    onHostEvent: vi.fn(
+      (host: string, cb: Parameters<RemoteFileBrowserManager['onHostEvent']>[1]) => {
+        events.on(host, cb);
+        const off = vi.fn(() => {
+          events.off(host, cb);
+        });
+        eventOffs.push(off);
+        return off;
+      },
+    ),
     onHostConnected: vi.fn(() => {
       const off = vi.fn();
       reconnectOffs.push(off);
       return off;
     }),
   } as unknown as RemoteFileBrowserManager;
-  return { registry: new RemoteWatchRegistry(mgr), request, eventOffs, reconnectOffs };
+  return { registry: new RemoteWatchRegistry(mgr), request, eventOffs, reconnectOffs, events };
 }
 
 describe('RemoteWatchRegistry 失败清理', () => {
   it('旧 watchStart 迟到失败不回收同 key 上的替换注册', async () => {
-    const { registry, request, eventOffs, reconnectOffs } = setup();
+    const { registry, request, eventOffs, reconnectOffs, events } = setup();
     const win = makeWindow();
     const first = deferred();
     request.mockImplementationOnce(() => first.promise);
 
-    const oldStart = registry.start(win, 'host-1', '/repo', { showIgnoredDirs: false }, vi.fn());
+    const oldReceiver = vi.fn();
+    const newReceiver = vi.fn();
+    const oldStart = registry.start(
+      win,
+      'host-1',
+      '/repo',
+      { showIgnoredDirs: false },
+      oldReceiver,
+    );
     // 开关切换:先停旧注册,再用新选项装一份替换注册(同一 key)。
     await registry.stop(win.id, 'host-1', '/repo');
-    await registry.start(win, 'host-1', '/repo', { showIgnoredDirs: true }, vi.fn());
+    await registry.start(win, 'host-1', '/repo', { showIgnoredDirs: true }, newReceiver);
     expect(eventOffs).toHaveLength(2);
 
     first.reject(new Error('host unreachable'));
     await expect(oldStart).rejects.toThrow('host unreachable');
+    expect(win.listenerCount('closed')).toBe(1);
+    const data = { workdir: '/repo', type: 'add', relPath: 'a.txt' };
+    events.emit('host-1', { event: 'fileTree', data });
+    expect(newReceiver).toHaveBeenCalledExactlyOnceWith(data);
+    expect(oldReceiver).not.toHaveBeenCalled();
 
     // 替换注册仍在册:stop 能拆掉它,并给 daemon 发 watchStop。
     await registry.stop(win.id, 'host-1', '/repo');
@@ -89,12 +112,23 @@ describe('RemoteWatchRegistry 失败清理', () => {
     request.mockRejectedValueOnce(new Error('boom'));
 
     await expect(registry.start(win, 'host-1', '/repo', {}, vi.fn())).rejects.toThrow('boom');
+    expect(win.listenerCount('closed')).toBe(0);
     expect(eventOffs[0]).toHaveBeenCalledTimes(1);
     expect(reconnectOffs[0]).toHaveBeenCalledTimes(1);
 
     request.mockClear();
     await registry.stop(win.id, 'host-1', '/repo');
     expect(request).not.toHaveBeenCalled();
+    win.on('closed', vi.fn());
+    for (let cycle = 0; cycle < 20; cycle++) {
+      await registry.start(win, 'host-1', '/repo', {}, vi.fn());
+      await registry.stop(win.id, 'host-1', '/repo');
+    }
+    expect(win.listenerCount('closed')).toBe(1);
+    await registry.start(win, 'host-1', '/repo', {}, vi.fn());
+    request.mockClear();
+    win.emit('closed');
+    expect(request).toHaveBeenCalledWith('host-1', 'watchStop', expect.anything());
   });
 
   /**

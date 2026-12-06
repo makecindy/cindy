@@ -6,8 +6,7 @@ export type LocalAsrModelSpec = {
 
 export type LocalAsrWorkerRequest =
   | { id: number; op: 'init'; spec: LocalAsrModelSpec; language?: string }
-  | { id: number; op: 'transcribe'; samples: Float32Array; sampleRate: number }
-  | { id: number; op: 'dispose' };
+  | { id: number; op: 'transcribe'; samples: Float32Array; sampleRate: number };
 
 export type LocalAsrWorkerResponse =
   | { id: number; ok: true; text?: string }

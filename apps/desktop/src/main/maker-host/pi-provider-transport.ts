@@ -252,7 +252,7 @@ export async function probePiProvider(options: PiProviderTransportOptions, signa
     env: options.env,
     headers: cloudflare ? cloudflareGatewayHeaders(options.apiKey, options.headers)
       : withProviderAppAttribution(model.baseUrl, options.headers),
-    ...(!['google-generative-ai', 'google-vertex', 'bedrock-converse-stream'].includes(model.api)
+    ...(!['google-vertex', 'bedrock-converse-stream'].includes(model.api)
       ? { fetch: options.fetchImpl } : {}),
     signal, maxRetries: 0, maxTokens: Math.min(maxTokens ?? 16, model.maxTokens),
     ...(maxTokens !== undefined ? { reasoning: nativeThinkingLevel(undefined, options.row, model) } : {}),
@@ -371,9 +371,7 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
       apiKey: cloudflareGateway ? undefined : options.apiKey, env: options.env,
       headers: cloudflareGateway ? cloudflareGatewayHeaders(options.apiKey, routeHeaders) : routeHeaders,
       ...(sessionId ? { sessionId } : {}),
-      // Pi's Google SDK rejects injected fetch. Its native transport must be used; all other
-      // adapters that support injection use Cindy's existing outbound route.
-      ...(!['google-generative-ai', 'google-vertex', 'bedrock-converse-stream'].includes(model.api)
+      ...(!['google-vertex', 'bedrock-converse-stream'].includes(model.api)
         ? { fetch: diagnosticFetch } : {}),
       signal, maxRetries: 0,
       ...(options.row.supportsFastMode === true && request.service_tier === 'priority' &&

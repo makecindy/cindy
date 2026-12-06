@@ -14,8 +14,8 @@ export function createLiveScreenEmbedBridge(): LiveScreenEmbedBridge {
     open: (embedId, target) => ipcRenderer.invoke(LIVE_SCREEN_EMBED.OPEN, embedId, target),
     request: (embedId, generation, request, mediaAttempt) =>
       ipcRenderer.invoke(LIVE_SCREEN_EMBED.REQUEST, embedId, generation, request, mediaAttempt),
-    ice: (embedId, generation, mediaAttempt) =>
-      ipcRenderer.invoke(LIVE_SCREEN_EMBED.ICE, embedId, generation, mediaAttempt),
+    ice: (embedId, generation, mediaAttempt, direct) =>
+      ipcRenderer.invoke(LIVE_SCREEN_EMBED.ICE, embedId, generation, mediaAttempt, direct),
     close: (embedId) => ipcRenderer.invoke(LIVE_SCREEN_EMBED.CLOSE, embedId),
     channelReply: (embedId, generation, id, outcome) =>
       ipcRenderer.invoke(LIVE_SCREEN_EMBED.CHANNEL_REPLY, embedId, generation, id, outcome),

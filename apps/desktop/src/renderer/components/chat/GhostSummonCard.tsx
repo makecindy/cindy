@@ -31,9 +31,14 @@
  * 要求保留),新增终态编舞——见 SummonSeal 头注与 DESIGN.md §14.4 登记。
  */
 
-import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, ChevronDown, Ghost } from 'lucide-react';
+import { Check, ChevronDown, Ghost, Star } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Tip } from '@/components/ui/tooltip';
+import { PluginReviewEditor, PluginReviewStar } from '@/features/plugin/PluginReviewEditor';
+import { useChatSessionFile } from './ChatSessionFileContext';
+import { CARD_EXPAND_TOGGLE_EVENT } from './GhostToolCard';
 import { cn } from '@/lib/utils';
 import { SHARE_SOURCE_ATTR } from '@/lib/shareConversationImage';
 import { Badge } from '@/components/ui/badge';
@@ -50,12 +55,13 @@ import {
 } from '@/cindy-brain/hostCapabilityInvocation';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
-import { isValidGhostId } from '../../../shared/ghost';
+import { isValidGhostId, type InstalledGhost } from '../../../shared/ghost';
 import { isValidPluginNamespace } from '@cindy/plugin-protocol';
 import {
   findInstalledGhostByIdentity,
   findInstalledGhostByInstanceId,
   installedGhostLogicalIdentity,
+  installedGhostStoragePart,
   parsePluginInstanceId,
   pluginInstallStoragePart,
   pluginNewInstallRelId,
@@ -79,6 +85,137 @@ export interface GhostCallSummary {
 export const GhostFulfillmentContext = createContext<ReadonlyMap<string, GhostCallSummary>>(
   new Map(),
 );
+
+/** The star never reads a review until opened; the directive drawer is a sibling. */
+function GhostSummonReview({ ghosts, children }: { ghosts: Array<{ name: string; ghost?: InstalledGhost }>; children: ReactNode }) {
+  const { t } = useTranslation();
+  const { localConfirmed } = useChatSessionFile();
+  const reducedMotion = useReducedMotion();
+  const [open, setOpen] = useState(false);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [flight, setFlight] = useState<{
+    kind: 'open' | 'close' | 'saved';
+    five: boolean;
+    points: { x: number; y: number; filled: boolean }[];
+  } | null>(null);
+  const entrance = useRef<HTMLButtonElement>(null);
+  const ratingRow = useRef<HTMLDivElement | null>(null);
+  const opening = useRef(false);
+  const openCycle = useRef(0);
+  const cycle = openCycle.current;
+  // Confirm session ownership before exposing the editor backed by this device's catalog.
+  const eligible = localConfirmed
+    ? ghosts.flatMap(({ name, ghost }) => ghost && ghost.publishingSource?.kind !== 'local'
+      ? [{ name, instanceId: installedGhostStoragePart(ghost), version: ghost.manifest.version }] : [])
+    : [];
+  const target = eligible.find(ghost => ghost.instanceId === selected) ?? eligible[0];
+  const label = t(open ? 'settings.ghosts.reviews.collapse' : 'settings.ghosts.reviews.open');
+  const play = useCallback((kind: NonNullable<typeof flight>['kind']) => {
+    const anchor = entrance.current?.getBoundingClientRect();
+    const radios = ratingRow.current?.querySelectorAll<HTMLButtonElement>('button[role="radio"]');
+    const selectedIndex = radios ? [...radios].findIndex(button => button.getAttribute('aria-checked') === 'true') : -1;
+    // Measure once, before the layout starts changing. The flight uses only
+    // transform/opacity, outside Collapse's clipping and off the hit targets.
+    const points = !reducedMotion && anchor && radios
+      ? [...radios].map((button, index) => {
+        const rect = button.getBoundingClientRect();
+        return {
+          x: rect.left + rect.width / 2 - anchor.left - anchor.width / 2,
+          y: rect.top + rect.height / 2 - anchor.top - anchor.height / 2,
+          filled: index <= selectedIndex,
+        };
+      }) : [];
+    setFlight({ kind, points, five: selectedIndex === 4 });
+  }, [reducedMotion]);
+  const bindRatingRow = useCallback((row: HTMLDivElement | null) => {
+    ratingRow.current = row;
+    if (row && opening.current) {
+      opening.current = false;
+      play('open');
+    }
+  }, [play]);
+  useEffect(() => {
+    if (!flight) return;
+    const duration = reducedMotion ? 80 : flight.kind === 'saved' ? 460 : 310;
+    const timer = window.setTimeout(() => setFlight(null), duration);
+    return () => window.clearTimeout(timer);
+  }, [flight, reducedMotion]);
+  const close = (kind: 'close' | 'saved') => {
+    if (cycle !== openCycle.current) return;
+    openCycle.current++;
+    opening.current = false;
+    if (kind === 'saved') {
+      // Async saves bypass the disclosure click listener. Anchor to the same header.
+      entrance.current?.dispatchEvent(new CustomEvent(CARD_EXPAND_TOGGLE_EVENT, { bubbles: true }));
+    }
+    // Cancel/submit removes the focused control along with its panel.
+    if (ratingRow.current?.closest('.plugin-review-collapse')?.contains(document.activeElement)) {
+      entrance.current?.focus({ preventScroll: true });
+    }
+    play(kind);
+    setOpen(false);
+  };
+  const toggle = () => {
+    if (open) {
+      close('close');
+      return;
+    }
+    openCycle.current++;
+    setOpen(true);
+    if (ratingRow.current) play('open');
+    else {
+      setFlight(null);
+      opening.current = true;
+    }
+  };
+  const fadingOut = reducedMotion && !open && !!flight && flight.kind !== 'open';
+  const showPanel = Boolean(target) && (open || fadingOut);
+  return <>
+    <div className="plugin-review-trigger-row flex max-w-full items-center justify-between gap-1.5">
+      <div className="min-w-0">{children}</div>
+      {target ? <Tip text={label}>
+        <Button ref={entrance} size="sm" variant="secondary" tone="quiet" className={cn('plugin-review-motion relative w-7 shrink-0 px-0', flight && 'z-10')} type="button"
+          aria-label={label} aria-expanded={open} data-scroll-disclosure-header="" onClick={toggle}>
+          <span className="plugin-review-trigger-glyph">
+            <Star size={14} aria-hidden="true" />
+          </span>
+          {flight ? <span key={`${cycle}:${flight.kind}`} className="plugin-review-flight" data-review-flight={flight.kind}
+            data-reduced={reducedMotion || undefined} data-five-stars={flight.five || undefined} aria-hidden="true">
+            {flight.points.map(({ x, y, filled }, index) => <span key={index} className="plugin-review-satellite" data-review-tone={index + 1}
+              style={{
+                '--review-path': `path("M 0 0 Q ${x * 0.72} ${y * 0.18} ${x} ${y}")`,
+                '--review-i': index,
+              } as CSSProperties}>
+              <PluginReviewStar filled={filled} />
+            </span>)}
+            {flight.kind === 'saved' ? <>
+              <span className="plugin-review-saved-star"><Star size={14} fill="currentColor" /></span>
+              {!reducedMotion ? <span className="plugin-review-saved-arc">
+                <svg viewBox="0 0 32 32" width="30" height="30" fill="none">
+                  <circle cx="16" cy="16" r="13" pathLength="100" stroke="currentColor" strokeWidth="1.4" strokeDasharray="74 26" strokeLinecap="round" />
+                </svg>
+              </span> : null}
+            </> : null}
+          </span> : null}
+        </Button>
+      </Tip> : null}
+    </div>
+    <Collapse open={showPanel} openAfterPaint className="plugin-review-motion plugin-review-collapse" data-review-flight={flight?.kind}
+      data-reduced={reducedMotion || undefined} inert={(!open && Boolean(target)) || undefined}
+      aria-hidden={!open || undefined}>
+      {showPanel && target ? <div className="mt-2 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-3">
+        {eligible.length > 1 ? <div role="group" aria-label={t('settings.ghosts.reviews.choosePlugin')} className="mb-3 flex flex-wrap gap-1.5">
+          {eligible.map(ghost => <Button key={ghost.instanceId} type="button" size="sm" variant="secondary"
+            tone={ghost.instanceId === target.instanceId ? undefined : 'quiet'} aria-pressed={ghost.instanceId === target.instanceId}
+            onClick={() => setSelected(ghost.instanceId)}>{ghost.name}</Button>)}
+        </div> : null}
+        <PluginReviewEditor key={target.instanceId} request={{ instanceId: target.instanceId }}
+          installedVersion={target.version} name={target.name}
+          onRatingRow={bindRatingRow} onSaved={() => close('saved')} />
+      </div> : null}
+    </Collapse>
+  </>;
+}
 
 /** Match call status only; legacy bare directives must not acquire a live install's identity. */
 export function hasGhostSummonFulfillment(
@@ -342,7 +479,8 @@ export function GhostSummonCard({
       directive.ghosts.length === 1 ? iconByGhostId(directive.ghosts[0].ghostId) : null;
     const names = directive.ghosts.map((g) => g.name).join(t('chat.ghostSummon.listSeparator'));
     return (
-      <div {...{ [SHARE_SOURCE_ATTR]: '' }} className="flex max-w-full flex-col items-end gap-1.5">
+      <div {...{ [SHARE_SOURCE_ATTR]: '' }} className="flex max-w-full flex-col items-end gap-1.5 [&>.plugin-review-collapse]:-mt-1.5 [&>.plugin-review-collapse>div>div]:mt-3.5">
+        <GhostSummonReview ghosts={directive.ghosts.map(ghost => ({ name: ghost.name, ghost: ghostForDirective(ghost.ghostId) }))}>
         <button
           type="button"
           aria-expanded={expanded}
@@ -370,6 +508,7 @@ export function GhostSummonCard({
           )}
           <span className="min-w-0 truncate">{t('chat.ghostSummon.mention', { names })}</span>
         </button>
+        </GhostSummonReview>
         {/* 父容器 gap-1.5 与 -mt-1.5 恒等相消,间距改由内层 pt-1.5 承担
             (在 overflow-hidden 里随高度动画),挂载/卸载瞬间零跳变。 */}
         <Collapse open={expanded} className="-mt-1.5" innerClassName="pt-1.5">
@@ -464,6 +603,7 @@ export function GhostSummonCard({
   // 分享图不带插件标注(同来源标签):整行连同分隔线一起移除,气泡与普通消息一致。
   return (
     <div {...{ [SHARE_SOURCE_ATTR]: '' }} className={cn('max-w-full', className)}>
+      <GhostSummonReview ghosts={isHostCapability ? [] : cardGhosts.map(ghost => ({ name: ghost.name, ghost: ghost.installedGhost }))}>
       <button
         type="button"
         aria-expanded={expanded}
@@ -505,6 +645,7 @@ export function GhostSummonCard({
           className={cn('shrink-0 opacity-60 transition-transform', expanded && 'rotate-180')}
         />
       </button>
+      </GhostSummonReview>
       <Collapse open={expanded}>
         <div
           className="mt-2 rounded-xl border px-3 py-2.5"

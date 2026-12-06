@@ -11,6 +11,8 @@ export interface RemoteDesktopIceRequest {
   attemptId: string;
   candidates: RemoteDesktopIceCandidate[];
   after: number;
+  /** Negotiated by iceRegion. Close exactly this old peer before trying another region. */
+  retire?: true;
 }
 export interface RemoteDesktopIceReply {
   attemptId: string;

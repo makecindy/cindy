@@ -193,20 +193,17 @@ export function createScheduleOperations(options: ScheduleOperationEvents & {
 
     [MAKER_INVOKE.SCHEDULE_DELETE]: async (id: unknown) => {
       const scheduleId = requireString(id, 'id');
-      return withScheduler(async ({ scheduler, storage, broadcast = events.broadcast }) => {
-        // Authorize before touching history; internal routine schedules are not public CRUD.
+      return withScheduler(async ({ scheduler, broadcast = events.broadcast }) => {
+        // Authorize before touching anything; internal routine schedules are not public CRUD.
         if (!await scheduler.get(scheduleId)) throw new Error(`Schedule not found: ${scheduleId}`);
-        // 删 automation 前先把它名下所有未读历史标记为已读 —— 用户都决定删了,
-        // 残留 unread badge 没意义。失败仅记日志,不阻断 delete 主流程。
-        try {
-          const updated = await storage.markAllRunsRead(scheduleId);
-          if (updated > 0) {
-            broadcast({ type: 'read', scheduleId });
-          }
-        } catch (readErr) {
-          events.warn(`[delete] mark-all-runs-read failed (non-fatal): ${String(readErr)}`);
-        }
+        // 未读历史随 schedule 一起删除（ON DELETE CASCADE）:先清已读再删会让被拒绝的
+        // delete 留下已清空角标、却还在的历史。删除成功后再通知刷新，通知失败不影响结果。
         await scheduler.delete(scheduleId);
+        try {
+          broadcast({ type: 'read', scheduleId });
+        } catch (readErr) {
+          events.warn(`[delete] unread refresh failed (non-fatal): ${String(readErr)}`);
+        }
       });
     },
 

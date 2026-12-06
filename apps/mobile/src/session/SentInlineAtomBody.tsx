@@ -9,6 +9,7 @@ import {
 import { slashCommandDisplayLabel } from "@cindy/maker-shared/composer-palette";
 import { FileText } from "lucide-react-native";
 import { Text } from "@/components/AppText";
+import { useReadingMultiplier } from "@/theme/ReadingScaleContext";
 import { InlineQuoteChip } from "@/session/InlineQuoteChip";
 import { InlineReferenceChip } from "@/session/InlineReferenceChip";
 import {
@@ -57,11 +58,12 @@ export function SentInlineAtomBody({
 }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  const readingMultiplier = useReadingMultiplier();
   const clampStyle: StyleProp<ViewStyle> = maxVisibleLines === undefined
     ? undefined
     : {
         maxHeight:
-          maxVisibleLines * lineHeight.bodyLarge
+          maxVisibleLines * lineHeight.bodyLarge * readingMultiplier
           + Math.max(0, maxVisibleLines - 1) * spacing.xs,
         overflow: "hidden",
       };

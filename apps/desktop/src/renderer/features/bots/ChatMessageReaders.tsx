@@ -92,6 +92,8 @@ function ReadersList({ state, members }: { state: State; members?: readonly BotG
 
 // Inside the bubble, at its bottom right, level with the last line of text (which reserves the room); 12px is the bubble's vertical padding.
 const MARK_CLASS = 'absolute bottom-[12px] right-1.5 flex h-6 w-6 select-none items-center justify-center rounded-full';
+// Inline inside a bare thread message header or footer row.
+const INLINE_MARK_CLASS = 'inline-flex h-6 w-6 shrink-0 select-none items-center justify-center rounded-full align-middle';
 
 /**
  * Inside your own bubble, at its bottom right: one check once it is sent, two once another member has
@@ -99,10 +101,12 @@ const MARK_CLASS = 'absolute bottom-[12px] right-1.5 flex h-6 w-6 select-none it
  * read the message (a small list, closed with Esc or a click outside, focus back on the check); while
  * messages are being picked for sharing, or when the group cannot list readers, it is only the mark.
  */
-export function ChatReadReceipt({ groupId, messageId, read, members, interactive }: {
+export function ChatReadReceipt({ groupId, messageId, read, members, interactive, placement = 'bubble-corner' }: {
   groupId: string | undefined; messageId: string; read: boolean; members?: readonly BotGroupMemberView[];
   /** The server lists readers and the message is not being picked for sharing. */
   interactive: boolean;
+  /** `inline` sits in flow inside bare thread rows instead of a bubble corner. */
+  placement?: 'bubble-corner' | 'inline';
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -115,12 +119,24 @@ export function ChatReadReceipt({ groupId, messageId, read, members, interactive
     if (open) load(); else reset();
   }, [read, open, load, reset]);
   const Icon = read ? CheckCheck : Check;
+  const inline = placement === 'inline';
+  const markClass = inline ? INLINE_MARK_CLASS : MARK_CLASS;
   // On the bubble's own background: its text color, quieter while only sent.
-  const icon = <Icon size={14} strokeWidth={2} aria-hidden className={cn('text-[var(--msg-user-text)]', read ? 'opacity-50' : 'opacity-30')} />;
+  const icon = (
+    <Icon
+      size={14}
+      strokeWidth={2}
+      aria-hidden
+      className={cn(
+        inline ? 'text-[var(--text-tertiary)]' : 'text-[var(--msg-user-text)]',
+        inline ? (read ? 'opacity-90' : 'opacity-60') : (read ? 'opacity-50' : 'opacity-30'),
+      )}
+    />
+  );
   if (!interactive || !groupId || state.status === 'forbidden') {
     return (
       <span {...{ [SHARE_EXCLUDE_ATTR]: '' }} role="img" data-testid="read-receipt" data-read={read}
-        aria-label={t(key(read ? 'readStatusRead' : 'readStatusSent'))} className={MARK_CLASS}>
+        aria-label={t(key(read ? 'readStatusRead' : 'readStatusSent'))} className={markClass}>
         {icon}
       </span>
     );
@@ -135,13 +151,13 @@ export function ChatReadReceipt({ groupId, messageId, read, members, interactive
         <PopoverTrigger asChild>
           <button type="button" {...{ [SHARE_EXCLUDE_ATTR]: '' }} data-testid="read-receipt" data-read={read} aria-label={label}
             onClick={event => event.stopPropagation()}
-            className={cn(MARK_CLASS, 'cursor-pointer border-none bg-transparent p-0 outline-none transition-colors',
+            className={cn(markClass, 'cursor-pointer border-none bg-transparent p-0 outline-none transition-colors',
               'hover:bg-[var(--surface-hover)] focus-visible:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]')}>
             {icon}
           </button>
         </PopoverTrigger>
       </Tip>
-      <PopoverContent align="end" className="max-h-[min(360px,var(--radix-popover-content-available-height))] w-fit min-w-40 max-w-64 overflow-y-auto p-1.5" aria-label={label}>
+      <PopoverContent align={inline ? 'start' : 'end'} className="max-h-[min(360px,var(--radix-popover-content-available-height))] w-fit min-w-40 max-w-64 overflow-y-auto p-1.5" aria-label={label}>
         <ReadersList state={state} members={members} />
       </PopoverContent>
     </Popover>

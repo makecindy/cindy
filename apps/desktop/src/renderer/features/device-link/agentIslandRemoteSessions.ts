@@ -28,6 +28,7 @@ import {
   getSidebarFilterChangeSnapshot,
   loadCreators,
   loadHideAutomations,
+  loadHideIm,
   loadHideTaskCreated,
   loadLastActivity,
   loadProjects,
@@ -44,7 +45,7 @@ import { useCCSessions } from '@/hooks/useCCSessions';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import type { Session } from '@/lib/ccAgent.types';
 import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
-import { useRemoteProjectSessions } from './remoteProjectsStore';
+import { useRemoteProjectSessions, useRemoteScheduleIndex } from './remoteProjectsStore';
 import {
   getRemoteSessionActivity,
   useRemoteSessionActivityRevision,
@@ -139,6 +140,7 @@ export function buildAgentIslandSidebarVisibilityInput(
     knownSessionIds,
     fallbackRules: {
       hideAutomations: context.rules.hideAutomations,
+      hideIm: context.rules.hideIm === true,
       hideTaskCreated: context.rules.hideTaskCreated,
       hideTeammates: context.rules.creators === 'none',
     },
@@ -169,6 +171,7 @@ function remoteActivityInput(activity: RemoteSessionActivity): Pick<
 export function useAgentIslandRemoteSessionsSync(): void {
   const { sessions: localSessions } = useCCSessions({ includeArchived: 'active' });
   const remoteSessions = useRemoteProjectSessions();
+  const remoteScheduleIndex = useRemoteScheduleIndex();
   const remoteBots = useRemoteBots();
   const selection = useEffectiveSelectedMachineId();
   const activityRevision = useRemoteSessionActivityRevision();
@@ -257,6 +260,7 @@ export function useAgentIslandRemoteSessionsSync(): void {
       rules: {
         mode: taskListMode,
         hideAutomations: loadHideAutomations(taskListMode),
+        hideIm: loadHideIm(taskListMode),
         hideTaskCreated: loadHideTaskCreated(taskListMode),
         creators: normalizeTaskCreators(loadCreators(ownerId, taskListMode), creatorOptions),
         projects: loadProjects(ownerId, taskListMode),
@@ -266,6 +270,7 @@ export function useAgentIslandRemoteSessionsSync(): void {
       hiddenProjectKeys,
       pinnedProjectKeys,
       taskCreatorIndex,
+      remoteScheduleIndex,
       teammatesElsewhere,
       localPlatform,
       now: Date.now(),
@@ -279,6 +284,7 @@ export function useAgentIslandRemoteSessionsSync(): void {
     hiddenProjectKeys,
     pinnedProjectKeys,
     taskCreatorIndex,
+    remoteScheduleIndex,
     teammatesElsewhere,
   ]);
 

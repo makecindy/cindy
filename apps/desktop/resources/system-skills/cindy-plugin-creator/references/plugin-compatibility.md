@@ -15,7 +15,7 @@
   · **未声明 command**:不拒装,但插件页"使用"按钮禁用,用户无法通过插件页一键启用
     或用 $command 点名;AI 工具调用不受影响(见 §2 说明)
 - `tools` 为空 · panel 详单缺少实际形态(既没有 html，也不是有效的 tab/停靠配置)
-- mainView.html 文件缺失/路径不安全、icon 不在系统图标白名单、open 不是 page / sidebar /
+- mainView.html 文件缺失/路径不安全、icon 不在系统图标白名单（可选 `preferredIcon` 供新版宿主识别，不认识时自动回退 `icon`）、open 不是 page / sidebar /
   window、side 不是四条边之一或在 open 非 sidebar 时声明、multiple 不是字面量 true
 - settingsHtml 路径不合法/文件不在包里 · settingsHeight 越界(160–800)或没配 settingsHtml 单独声明
 - panel.systemButtons 格式错(不是对象、已知键的值非布尔,或 position:"tab" 时声明——插件页内面板没有标准头)
@@ -31,7 +31,7 @@
   不认识的 protocol 不算错，保留但不生效。旧版 Cindy 把整个字段当未知字段保留，不拒装也不生效
 - ghost.json 声明了 namespace(包括 null)。namespace 由可信交付及 Host 安装事实决定，作者不能自报
 - 企业发布遵循当前服务端准入。S1 或 S2 尚未开启时仍保留旧认领和前缀命名流程，不能把收到 namespace 当作自由命名已开放
-- network 详单格式错(hosts 缺失/裸 TLD/IP/带端口/通配不在最左、secret 缺 inject、
+- network 详单格式错(hosts 缺失/裸 TLD/纯数字 IP 且未写成合法 origin/通配不在最左；完整 origin 支持自定义端口，HTTP/WS 仅限字面量私网/回环与 localhost 且不注入凭证；secret 缺 inject、
   inject.format 没有 {value} 占位、inject.header 用了 Host/Cookie 等协议关键头、
   inject.hosts 不是 hosts 声明条目的子集、
   secret.source 不是 "user"/"login-email"/"oauth"/"gh-cli"/"oidc-token"、
@@ -49,6 +49,7 @@
   当前安装来源或组织身份无权使用 tokenBroker、brokerBounce 没和 tokenBroker +
   redirectPort 成套声明或路径不是 / 开头的站内绝对路径)
 - connections 声明格式错(超 2 条、key 撞 secrets 的 key 或声明内重复、label 缺失/超 64 字、
+  source 不是 "user"/"glab-cli"、
   inject 缺失/format 没有 {value}/header 用了协议关键头、**声明了 inject.hosts**(连接
   凭证恒只注入对应连接自身地址,不接受收窄/扩张)、maxConnections 不是 1–8 整数、
   声明了 connections 但没声明 settingsHtml(没人收地址和 token)、hosts 与 connections

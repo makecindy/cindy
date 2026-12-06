@@ -7,9 +7,11 @@ import * as loginLayout from '../loginSkinLayout';
 import { isCompleteCnPhone, sanitizeCnPhoneInput, toCnE164, CN_PHONE_PREFIX } from '../cnPhone';
 import { isValidEmail } from '@cindy/auth-client';
 import { canResumePendingConsent, makeConsentStamp } from '../consentGate';
+import { clearQrLoginIntent, getPendingQrLoginIntent, receiveQrLoginIntent, takePendingQrLoginIntent, takeQrLoginIntentForNavigation } from '../qrLoginIntent';
 
 import {
   CindyAuthClient,
+  encodeQrLoginUrl,
   reduceAuthFlow,
   ssoOrgDiscoveryToMethods,
   type AuthFlowState,
@@ -141,6 +143,57 @@ describe('production login state renderers', () => {
     expect(action).toHaveBeenCalledTimes(finish === 'agree' ? 1 : 0);
     expect(bindings.pendingConsentAction.current).toBeNull();
     expect(bindings.setConsentDialogOpen).toHaveBeenLastCalledWith(false);
+  });
+
+  it.each(['agree', 'dismiss', 'expired', 'replaced', 'signed-in-elsewhere', 'already-signed-in'])('only claims the QR link with the required consent: %s', (finish) => {
+    const names = new Set(['agreeQrConsent', 'dismissQrConsent']);
+    const actions: string[] = [];
+    function visit(node: ts.Node) {
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && names.has(node.name.text) && node.initializer) {
+        actions.push('const ' + node.name.text + ' = ' + node.initializer.getText(loginTree) + ';');
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(loginTree);
+    const code = ts.transpileModule(actions.join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    const auth = { beginQrLogin: vi.fn() };
+    const agreeConsent = vi.fn();
+    const payload = { kind: 'handoff' as const, region: 'cn' as const, id: 'H'.repeat(22), scanToken: 'T'.repeat(32), deviceName: 'Test desktop', platform: 'darwin' };
+    const link = encodeQrLoginUrl('https://cindy.cn/app/login', payload);
+    vi.useFakeTimers();
+    try {
+      receiveQrLoginIntent(link);
+      const pendingQrLogin = getPendingQrLoginIntent()!;
+      if (finish === 'already-signed-in') {
+        expect(takeQrLoginIntentForNavigation(pendingQrLogin.id, true)?.payload).toEqual(payload);
+        expect(getPendingQrLoginIntent()).toBeNull();
+        return;
+      }
+      expect(takeQrLoginIntentForNavigation(pendingQrLogin.id, false)).toBeNull();
+      expect(auth.beginQrLogin).not.toHaveBeenCalled();
+      expect(getPendingQrLoginIntent()).toBe(pendingQrLogin);
+      if (finish === 'signed-in-elsewhere') {
+        expect(takeQrLoginIntentForNavigation(pendingQrLogin.id, true)).toBeNull();
+        expect(auth.beginQrLogin).not.toHaveBeenCalled();
+        expect(getPendingQrLoginIntent()).toBeNull();
+        return;
+      }
+
+      const gate = new Function('qrConsentId', 'takePendingQrLoginIntent', 'agreeConsent', 'auth', code + '\nreturn {agreeQrConsent, dismissQrConsent};')(
+        pendingQrLogin.id, takePendingQrLoginIntent, agreeConsent, auth,
+      );
+      if (finish === 'expired') vi.advanceTimersByTime(120_000);
+      if (finish === 'replaced') receiveQrLoginIntent(link);
+      if (finish === 'dismiss') gate.dismissQrConsent(); else gate.agreeQrConsent();
+      expect(agreeConsent).toHaveBeenCalledTimes(finish === 'agree' ? 1 : 0);
+      if (finish === 'agree') expect(auth.beginQrLogin).toHaveBeenCalledExactlyOnceWith(payload);
+      else expect(auth.beginQrLogin).not.toHaveBeenCalled();
+      if (finish === 'replaced') expect(getPendingQrLoginIntent()?.id).toBeGreaterThan(pendingQrLogin.id);
+      else expect(getPendingQrLoginIntent()).toBeNull();
+    } finally {
+      clearQrLoginIntent();
+      vi.useRealTimers();
+    }
   });
 
   it('enforces phone validation and E.164 dispatch through the actual submit handler', () => {

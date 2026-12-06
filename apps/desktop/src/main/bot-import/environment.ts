@@ -27,11 +27,11 @@ export interface CompanionEnvironment {
   documents?: Record<string, string>;
   /** Redaction only: known values embedded in selected originals, never injected into processes. */
   contentRedactions?: Record<string, string>;
-  sourceAutomations?: Array<{ entryId: string; kind: 'hermes' | 'openclaw'; original: Record<string, unknown> }>;
+  sourceAutomations?: Array<{ entryId: string; kind: 'hermes' | 'openclaw' | 'grok-bot'; original: Record<string, unknown> }>;
   /** Selected content only; encrypted restart checkpoint, removed after successful completion. */
   pendingImport?: { selection: import('@cindy/maker-shared/companion-import').CompanionImportSelection; snapshotJson: string };
   /** Only selected automation definitions; may contain source URLs/tokens, so remain encrypted. */
-  automations?: Record<string, { kind: 'hermes' | 'openclaw'; original: Record<string, unknown>; sourceRoot: string; sourceWorkspace?: string; sourceId?: string;
+  automations?: Record<string, { kind: 'hermes' | 'openclaw' | 'grok-bot'; original: Record<string, unknown>; sourceRoot: string; sourceWorkspace?: string; sourceId?: string;
     /** Missing or pending means source ownership has not been safely handed over. */
     handover?: 'pending' | 'ready';
     /** Chat destinations of older checkpoints; results now stay in the automation's task. */

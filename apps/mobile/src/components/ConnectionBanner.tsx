@@ -117,7 +117,7 @@ export function ConnectionBanner({
     ? 'off'
     : showUnresponsive
       ? 'busy'
-      : friendlyError ? 'muted' : recovery === 'syncing' ? 'busy' : status === 'online' ? 'ready' : status === 'connecting' ? 'busy' : 'off';
+      : friendlyError ? 'unavailable' : recovery === 'syncing' ? 'busy' : status === 'online' ? 'ready' : status === 'connecting' ? 'busy' : 'off';
   const compact = density === 'compact';
   const title = healthCopy?.title ?? (friendlyError ? t('deviceLink.syncFailed') : status === 'online' && recovery
     ? t(`deviceLink.recovery.${recovery}`) : relayStatusLabel(status));

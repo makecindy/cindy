@@ -116,7 +116,11 @@ export function PluginReviewUpdatesProvider({ children }: { children: ReactNode 
     ? organization ? [...snapshot.publicUpdates, ...snapshot.teamUpdates] : snapshot.publicUpdates
     : empty, [contributor, organization, snapshot, owner]);
   const teamChangeToken = contributor && organization && snapshot.owner === owner ? snapshot.teamChangeToken : null;
-  return <PluginReviewUpdatesContext.Provider value={{ updates, teamChangeToken, refresh, markRead }}>
+  const contextValue = useMemo(
+    () => ({ updates, teamChangeToken, refresh, markRead }),
+    [updates, teamChangeToken, refresh, markRead],
+  );
+  return <PluginReviewUpdatesContext.Provider value={contextValue}>
     {children}
   </PluginReviewUpdatesContext.Provider>;
 }

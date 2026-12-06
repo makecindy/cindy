@@ -21,6 +21,7 @@ import {
   SlidersHorizontal,
   Sun,
 } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -356,11 +357,20 @@ export function AdmittedCloudDeviceDirectory({
       )}
     </>
   );
+  const unlisted = directory === null ? [] : live.filter((view) => !directory.includes(view.deviceId));
   return (
     <>
       {children({
         isManaged: (deviceId) =>
           isCloudDeviceId(deviceId) && (cloud.instances === null || byDevice.has(deviceId)),
+        hideUniversalActions: (deviceId) =>
+          isCloudDeviceId(deviceId) && (cloud.instances === null || byDevice.has(deviceId)),
+        titleBadge: (deviceId) =>
+          isCloudDeviceId(deviceId) && (cloud.instances === null || byDevice.has(deviceId)) ? (
+            <Badge size="xs" tone="neutral">
+              {t('cloudSettings.instance.retiredBadge')}
+            </Badge>
+          ) : null,
         remoteDesktopReady: (deviceId) => {
           const view = byDevice.get(deviceId);
           return (
@@ -415,9 +425,7 @@ export function AdmittedCloudDeviceDirectory({
         // CIS instances the device directory does not list (login pending, never started,
         // relay unreachable) still get a row, after the directory's own devices.
         extraRows: [
-          ...live
-            .filter((view) => directory !== null && !directory.includes(view.deviceId))
-            .map((view) => ({
+          ...unlisted.map((view) => ({
               deviceId: view.deviceId,
               // Same card as a directory device: header, then the instance rows.
               node: (
@@ -432,9 +440,14 @@ export function AdmittedCloudDeviceDirectory({
                       aria-hidden
                     />
                     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="truncate text-13 font-medium text-[var(--text-primary)]">
-                        {name(view)}
-                      </span>
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate text-13 font-medium text-[var(--text-primary)]">
+                          {name(view)}
+                        </span>
+                        <Badge size="xs" tone="neutral">
+                          {t('cloudSettings.instance.retiredBadge')}
+                        </Badge>
+                      </div>
                       <span className="flex flex-wrap items-center gap-x-1">
                         <span className="break-words text-11 text-[var(--text-tertiary)]">
                           {[
@@ -458,6 +471,24 @@ export function AdmittedCloudDeviceDirectory({
               ),
             })),
         ],
+        standaloneCards: unlisted.map((view) => {
+          const displayName = name(view);
+          const unreadable = unreadableFor(view);
+          const status = cardDot(view, true, shownPending(view.deviceId));
+          return {
+            deviceId: view.deviceId,
+            name: displayName,
+            live: !unreadable && status.live,
+            progress: !unreadable && status.progress,
+            statusLabel: unreadable
+              ? t('cloudSettings.instance.statusUnreadable')
+              : instanceStatusText(view, true, t, shownPending(view.deviceId)),
+            systemLabel: view.version ? 'Linux · Cindy ' + view.version : null,
+            badge: <Badge size="xs" tone="neutral">{t('cloudSettings.instance.retiredBadge')}</Badge>,
+            headerActions: headerActions(view, displayName),
+            extras: <>{unreadable && statusRetry}{controls(view, displayName)}</>,
+          };
+        }),
         // A list that failed to read is said on the card (statusUnreadable); with no card, in the
         // device list's own error line.
         notice:

@@ -15,7 +15,11 @@ const flush = async () => {
   for (let i = 0; i < 30; i++) await Promise.resolve();
 };
 function media(audio = true) {
-  const video = { kind: 'video', stop: vi.fn() };
+  const video = {
+    kind: 'video',
+    stop: vi.fn(),
+    getSettings: () => ({ width: 1920, height: 1080 }),
+  };
   const sound = { kind: 'audio', stop: vi.fn() };
   const tracks = audio ? [video, sound] : [video];
   return {
@@ -28,18 +32,22 @@ function media(audio = true) {
     removeTrack: (track: typeof sound) => tracks.splice(tracks.indexOf(track), 1),
   };
 }
-function setup() {
+function setup(codecs: RTCRtpCodecParameters[] = []) {
   vi.useFakeTimers();
   const video = media(false);
   const nativeStop = vi.fn();
+  const refresh = vi.fn();
   const hold = vi.fn();
   const resume = vi.fn(() => true);
+  const setPaused = vi.fn();
   vi.mocked(nativeCaptureStream).mockResolvedValue({
     stream: video,
     stop: nativeStop,
     clear: vi.fn(),
     hold,
     resume,
+    setPaused,
+    refresh,
   } as any);
   const capture = vi.fn().mockRejectedValue(new Error('NotAllowedError'));
   vi.stubGlobal('navigator', { mediaDevices: { getDisplayMedia: capture } });
@@ -48,6 +56,8 @@ function setup() {
     remoteReady = false;
     localDescription = { sdp: 'answer' };
     iceGatheringState = 'complete';
+    signalingState = 'have-remote-offer';
+    setCodecPreferences = vi.fn();
     close = vi.fn();
     addTrack = vi.fn((track: any) => {
       if (track.kind === 'audio') this.audio.sender.track = track;
@@ -62,8 +72,11 @@ function setup() {
       },
     };
     video = {
-      track: { kind: 'video' },
-      getParameters: () => ({ encodings: [{}] }),
+      track: video.video,
+      getParameters: () => ({
+        encodings: [{}],
+        ...(codecs.length ? { codecs } : {}),
+      }),
       setParameters: vi.fn(async (_parameters: unknown) => {}),
     };
     constructor() {
@@ -74,7 +87,14 @@ function setup() {
     }
     getTransceivers() {
       expect(this.remoteReady).toBe(true);
-      return [this.audio];
+      return [
+        this.audio,
+        {
+          receiver: { track: video.video },
+          sender: this.video,
+          setCodecPreferences: this.setCodecPreferences,
+        },
+      ];
     }
     remote: { sdp?: string } | undefined;
     async setRemoteDescription(description?: { sdp?: string }) {
@@ -143,8 +163,10 @@ function setup() {
     api,
     video,
     nativeStop,
+    refresh,
     hold,
     resume,
+    setPaused,
     pause: (lease = 'lease') => command({ id: 'hold', op: 'display-hold', lease }),
     swap: (lease = 'lease') => command({ id: 'swap', op: 'display-swap', lease }),
     hide: (hidden: boolean, lease = 'lease') =>
@@ -161,6 +183,47 @@ function setup() {
     stop: () => command({ op: 'stop' }),
   };
 }
+
+// Unit: the Mac reports bare H.264 as software but accelerates one specific
+// profile. A receiver API or preference rejection must not abort the answer.
+it.each([true, false])(
+  'answers with the available codecs when hardware H.264 is %s',
+  async (hardware) => {
+    const vp8 = { mimeType: 'video/VP8' };
+    const h264 = {
+      mimeType: 'video/H264',
+      sdpFmtpLine: 'packetization-mode=1;profile-level-id=42001f',
+    };
+    const rtx = { mimeType: 'video/rtx' };
+    const negotiated = {
+      ...h264,
+      clockRate: 90000,
+      payloadType: 103,
+      sdpFmtpLine: h264.sdpFmtpLine + ';x-google-max-bitrate=20000',
+    };
+    const h = setup([negotiated]);
+    const encodingInfo = vi.fn(async ({ video }: MediaEncodingConfiguration) => ({
+      supported: true,
+      powerEfficient: hardware && video?.contentType === 'video/H264;' + h264.sdpFmtpLine,
+    }));
+    vi.stubGlobal('navigator', {
+      platform: 'MacIntel',
+      mediaCapabilities: { encodingInfo },
+      mediaDevices: { getDisplayMedia: h.capture },
+    });
+    vi.stubGlobal('RTCRtpSender', { getCapabilities: () => ({ codecs: [vp8, rtx, h264] }) });
+    vi.stubGlobal('RTCRtpReceiver', undefined);
+    h.offer(false, true, false, 'auto');
+    await flush();
+    if (hardware) {
+      expect(h.peers[0].setCodecPreferences).toHaveBeenCalledWith([h264, vp8, rtx]);
+      expect(h.peers[0].video.setParameters).toHaveBeenCalledWith(
+        expect.objectContaining({ encodings: [{ codec: negotiated }] }),
+      );
+    } else expect(h.peers[0].setCodecPreferences).not.toHaveBeenCalled();
+    expect(h.reply).toHaveBeenCalledWith('offer', 'answer');
+  },
+);
 
 function nativeSound() {
   const sound = media().sound;
@@ -179,8 +242,8 @@ function nativeSound() {
 }
 
 it.each([
-  [undefined, 60, 'maintain-framerate', 60, 20_000_000, ''],
-  ['auto', 60, 'maintain-framerate', 60, 20_000_000, ''],
+  [undefined, 60, 'balanced', 60, 20_000_000, 'detail'],
+  ['auto', 60, 'balanced', 60, 20_000_000, 'detail'],
   ['saver', 60, 'maintain-framerate', 60, 2_000_000, ''],
   ['saver', 30, 'maintain-framerate', 30, 2_000_000, ''],
   ['hd', 60, 'maintain-resolution', 60, 20_000_000, 'text'],
@@ -218,7 +281,7 @@ it('keeps full resolution while the screen is still only for tiers that ask for 
   onMotion!(true);
   await flush();
   expect(video).toHaveBeenLastCalledWith(
-    expect.objectContaining({ degradationPreference: 'maintain-framerate' }),
+    expect.objectContaining({ degradationPreference: 'balanced' }),
   );
 
   // HD tracks motion too, since it may switch to the saver tier in the background,
@@ -708,6 +771,8 @@ it('pauses and resumes the video encoder in place while the viewer is hidden', a
   await flush();
   expect(current.encodings).toEqual([{ ...tuned, active: false }]);
   expect(h.reply).toHaveBeenLastCalledWith('hide', true);
+  // Capture stops with the encoder: a hidden viewer costs no frame pulls.
+  expect(h.setPaused).toHaveBeenLastCalledWith(true);
   // Motion updates keep the pause instead of overwriting it.
   vi.mocked(nativeCaptureStream).mock.calls.at(-1)?.[5]?.(false);
   await flush();
@@ -721,6 +786,7 @@ it('pauses and resumes the video encoder in place while the viewer is hidden', a
   h.hide(false);
   await flush();
   expect(current.encodings).toEqual([{ ...tuned, active: true }]);
+  expect(h.setPaused).toHaveBeenLastCalledWith(false);
   expect(h.peers).toHaveLength(1);
   expect(peer.close).not.toHaveBeenCalled();
   expect(h.nativeStop).not.toHaveBeenCalled();
@@ -736,6 +802,8 @@ it('applies a pause that arrives while the new peer is still being set up', asyn
   expect(peer.video.setParameters).toHaveBeenLastCalledWith(
     expect.objectContaining({ encodings: [expect.objectContaining({ active: false })] }),
   );
+  // The capture built after the pause starts paused too.
+  expect(h.setPaused).toHaveBeenLastCalledWith(true);
 });
 
 it('reports a rejected encoder resume so the viewer rebuilds the video', async () => {
@@ -831,6 +899,28 @@ it('keeps a still HD screen sharp under the background saver ceilings', async ()
     degradationPreference: 'maintain-resolution',
     encodings: [{ maxFramerate: 30, maxBitrate: 2_000_000 }],
   });
+});
+
+// Unit: a receiver connected after the last canvas paint, or requesting a lost
+// keyframe during stillness, must decode again without periodic duplicate frames.
+it('refreshes the native picture on connection and once per new receiver keyframe request', async () => {
+  const h = setup();
+  h.offer(false, true, false, 'auto');
+  await flush();
+  const [peer] = h.peers as any[];
+  const outbound = { type: 'outbound-rtp', kind: 'video', framesEncoded: 1, pliCount: 0 };
+  peer.video.getStats = async () => new Map([['video', outbound]]);
+  peer.connectionState = 'connected';
+  peer.onconnectionstatechange();
+  vi.stubGlobal('crypto', { randomUUID: () => 'challenge' });
+  peer.ondatachannel({
+    channel: { label: 'input-v1', readyState: 'open', bufferedAmount: 0, send: vi.fn() },
+  });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(h.refresh).toHaveBeenCalledOnce();
+  outbound.pliCount++;
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(h.refresh).toHaveBeenCalledTimes(2);
 });
 
 it('converges a rejected background retune on the next heartbeat tick', async () => {

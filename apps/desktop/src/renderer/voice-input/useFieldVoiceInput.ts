@@ -23,7 +23,7 @@ import {
   isVoiceInputShortcutRelease,
   type VoiceInputShortcut,
 } from './shortcut';
-import { playVoiceInputEndCue, playVoiceInputStartCue, prepareVoiceInputCues } from './startCue';
+import { playVoiceInputEndCue, playVoiceInputStartCue } from './startCue';
 import { useVoiceInput, type VoiceInputTextTarget } from './useVoiceInput';
 import { useVoiceMicrophonePermissionPrompt } from './useVoiceMicrophonePermissionPrompt';
 import { VOICE_INPUT_LONG_PRESS_MS, type VoiceInputButtonProps } from './VoiceInputButton';
@@ -164,12 +164,6 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
       if (activeFieldVoiceOwner === identity) activeFieldVoiceOwner = null;
     };
   }, [identity]);
-
-  useEffect(() => {
-    if (active && settings.playInteractionSound) {
-      prepareVoiceInputCues();
-    }
-  }, [active, settings.playInteractionSound]);
 
   const target = useMemo<VoiceInputTextTarget>(
     () => ({

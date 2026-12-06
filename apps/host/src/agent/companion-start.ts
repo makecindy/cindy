@@ -1,3 +1,4 @@
+import { isHostFeishuCompanionLane } from '../feishu-companion-routes.js';
 import fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
@@ -6,6 +7,9 @@ import type { MakerSessionCreateOpts } from '../../../desktop/src/main/maker-ipc
 import type { BotProfileRuntimeDeps, BotProfileRuntimeSnapshot } from '../../../desktop/src/main/maker-ipc/botProfileRuntime.js';
 import { hydrateBotProfileRuntime, markBotProfileRuntimeApplied, markBotProfileRuntimeFailed } from '../../../desktop/src/main/maker-ipc/botProfileRuntime.js';
 import { ensureBotContentDirs, botProfileDir, readBotProfileFolder } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
+import { readBotCoreMemorySummary, readBotWorkspaceRules } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
+import { readGroupBotSettingsEntry } from '../../../desktop/src/main/maker-ipc/groupBotSettingsStore.js';
+import { readBotProjectMode } from '../../../desktop/src/shared/botProjectMode.js';
 import { collectBotOwnSkillMounts } from '../../../desktop/src/main/maker-ipc/botSkillService.js';
 import { prepareBotWorkspaceRuntime } from '../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
 import { readBotLinkedProjects } from '../../../desktop/src/main/maker-ipc/botLinkedProjectStoreCore.js';
@@ -62,9 +66,22 @@ export function createHostCompanionStart(ports: {
     async readProfileFolder({ botId }) {
       const root = ownerScopedUserDataPath();
       const folder = await readBotProfileFolder(root, botId);
-      return { homeDir: botProfileDir(root, botId), contentWritableDirs: await ensureBotContentDirs(root, botId),
-        systemPromptOverride: folder.systemPromptOverride };
+      const projectMode = readBotProjectMode(folder.config);
+      const [contentWritableDirs, workspaceRules, coreMemorySummary] = await Promise.all([
+        ensureBotContentDirs(root, botId),
+        readBotWorkspaceRules(root, botId),
+        readBotCoreMemorySummary(root, botId, projectMode),
+      ]);
+      return {
+        homeDir: botProfileDir(root, botId),
+        contentWritableDirs,
+        systemPromptOverride: folder.systemPromptOverride,
+        workspaceRules,
+        coreMemorySummary,
+      };
     },
+    readGroupBotSettings: ({ groupId, botId }) =>
+      readGroupBotSettingsEntry(groupId, botId, ownerScopedUserDataPath()).settings,
     async listLinkedProjectDirs({ botId }) {
       const linked = await readBotLinkedProjects(ownerScopedUserDataPath(), botId);
       const directories = await Promise.all(linked.filter(project => !project.deviceId).map(async project =>
@@ -80,7 +97,7 @@ export function createHostCompanionStart(ports: {
   async function prepare(id: string, opts: CreateSessionOptions) {
     const owner = getCurrentDbClientSnapshot();
     if (!owner) return null;
-    const [row] = await owner.client.drizzle.select({ botId: botSessionLinks.botId, role: botSessionLinks.role, source: sessions.source })
+    const [row] = await owner.client.drizzle.select({ botId: botSessionLinks.botId, role: botSessionLinks.role, routeKey: botSessionLinks.routeKey, source: sessions.source })
       .from(sessions).leftJoin(botSessionLinks, and(eq(sessions.id, botSessionLinks.sessionId), isNull(botSessionLinks.archivedAt)))
       .where(eq(sessions.id, id)).limit(1);
     if (!row || (!row.botId && row.source !== 'bot')) return null;
@@ -88,7 +105,7 @@ export function createHostCompanionStart(ports: {
     const groupAccess = row.role === 'group' ? ports.groupLaneAdmission?.(id) : undefined;
     const check = () => {
       if (getCurrentDbClientSnapshot() !== owner || !botId || row.source !== 'bot'
-        || (!groupAccess && (row.role !== 'canonical' || !ports.authority(botId))))
+        || (!groupAccess && (!isHostFeishuCompanionLane(row) || !ports.authority(botId))))
         throwIpcError('PRECONDITION_FAILED', 'Companion home is unavailable');
       groupAccess?.();
     };

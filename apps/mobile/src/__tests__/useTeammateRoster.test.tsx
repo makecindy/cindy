@@ -6,7 +6,7 @@ const h = vi.hoisted(() => ({
   auth: { user: { id: 'owner' }, accountGeneration: 1 }, revoked: new Set<string>(),
   snapshot: vi.fn(),
   translation: { t: (key: string) => key, i18n: { language: 'en' } },
-  link: { status: 'online', connectionEpoch: 1, presenceVersion: 1, invoke: vi.fn(), openLink: vi.fn(), readDeviceList: vi.fn() },
+  link: { status: 'online', connectionEpoch: 1, presenceVersion: 1, availabilityVersion: 1, invoke: vi.fn(), openLink: vi.fn(), readDeviceList: vi.fn() },
   list: { items: [] as import('@/device-link/remoteResources').HostedRemoteCollectionItem[], loading: false, refreshing: false, error: null, isOnline: vi.fn(() => true), refresh: vi.fn() },
 }));
 vi.mock('react-native', () => ({ AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } }));
@@ -28,7 +28,7 @@ let result: ReturnType<typeof useTeammateRoster>;
 function Probe({ enabled = true }: { enabled?: boolean }) { result = useTeammateRoster(enabled); return null; }
 async function render(enabled = true) { root ??= createRoot(document.createElement('div')); await act(async () => root!.render(createElement(Probe, { enabled }))); }
 beforeEach(() => {
-  vi.clearAllMocks(); h.list.items = []; h.revoked.clear(); h.link.openLink.mockResolvedValue(undefined); h.link.status = 'online'; h.link.connectionEpoch = 1; h.auth.accountGeneration = 1;
+  vi.clearAllMocks(); h.list.items = []; h.revoked.clear(); h.link.openLink.mockResolvedValue(undefined); h.link.status = 'online'; h.link.connectionEpoch = 1; h.link.presenceVersion = 1; h.link.availabilityVersion = 1; h.auth.accountGeneration = 1;
   h.list.isOnline.mockReturnValue(true);
   h.snapshot.mockResolvedValue({ home: [], items: {}, read: {} });
   h.link.readDeviceList.mockResolvedValue({ devices: ['old', 'new'].map(deviceId => ({ device: { deviceId, name: deviceId }, canOpen: true, state: 'online' })) });
@@ -211,6 +211,21 @@ it('does not restore a removed capability from cached rows on a sibling retry', 
   await act(async () => vi.advanceTimersByTimeAsync(900));
   expect(h.link.openLink.mock.calls.slice(before)).toEqual([['new']]);
   expect(result.targets).toEqual([]); expect(result.items).toEqual([]);
+});
+
+it('ignores relay/direct path presenceVersion bumps when availabilityVersion is unchanged', async () => {
+  await render();
+  expect(h.link.readDeviceList).toHaveBeenCalledTimes(1);
+  expect(h.link.invoke).toHaveBeenCalledTimes(2);
+  // Path switch bumps presenceVersion without changing availabilityVersion.
+  h.link.presenceVersion += 1;
+  await render();
+  expect(h.link.readDeviceList).toHaveBeenCalledTimes(1);
+  expect(h.link.invoke).toHaveBeenCalledTimes(2);
+  // Actual availability change triggers manifest re-discovery.
+  h.link.availabilityVersion += 1;
+  await render();
+  expect(h.link.readDeviceList).toHaveBeenCalledTimes(2);
 });
 
 it('retains in-memory teammates if the disk capability read stalls', async () => {

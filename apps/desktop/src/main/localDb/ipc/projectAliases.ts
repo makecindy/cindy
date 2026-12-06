@@ -1,13 +1,15 @@
 import { rendererProjectRequest } from '../../projectConfirmation.desktop.js';
-import { projectCreationRoot } from '../../projectCreation.js';
+import { inspectProjectFolder, projectCreationRoot } from '../../projectCreation.js';
 import { readProjectDirectories } from '../../projectDirectoryStore.js';
 import { resolveAutomaticProjectIcon } from '../../projectAutomaticIcon.desktop.js';
 import { readProjectIconImage, updateProjectInfo as updateProjectInfoCore } from '../../projectInfoCore.js';
 import { readProjectIcons } from '../../projectIconStore.js';
+import { readMutedProjects } from '../../projectNotificationMuteStore.js';
 import { PROJECT_SETTINGS_SET_CHANNEL, PROJECT_ICON_IMAGE_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { BrowserWindow, ipcMain } from 'electron';
 import * as core from './projectAliasesCore.js';
 import {
+  HOST_PROJECT_SETTINGS_VERSION,
   PROJECT_ALIASES_GET_CHANNEL,
   PROJECT_ALIASES_CHANGED_CHANNEL,
   type HostProjectAliasesSnapshot,
@@ -47,7 +49,7 @@ export async function listProjectAliases(client: DbClient = getDbClient()): Prom
 }
 
 /** Read-only host projection; controller-local overrides never propagate to a third device. */
-export async function readHostProjectAliasesSnapshot(): Promise<HostProjectAliasesSnapshot> {
+export async function readHostProjectAliasesSnapshot(previewName?: unknown): Promise<HostProjectAliasesSnapshot> {
   const scope = captureDataOwnerBroadcastScope();
   const rows = await listProjectAliases().catch((error: unknown) => {
     if (!isDataOwnerBroadcastScopeCurrent(scope)) {
@@ -59,16 +61,20 @@ export async function readHostProjectAliasesSnapshot(): Promise<HostProjectAlias
     throwIpcError('PRECONDITION_FAILED', 'active account changed during project alias read');
   }
   const creationRoot = await projectCreationRoot();
+  const folderAvailability = previewName === undefined ? undefined : await inspectProjectFolder(previewName, creationRoot);
   if (!isDataOwnerBroadcastScopeCurrent(scope)) throwIpcError('PRECONDITION_FAILED', 'Project account changed');
+  const mutedProjects = readMutedProjects();
   return {
     aliases: rows
       .filter((row) => row.projectKey.startsWith('local:') || row.projectKey.startsWith('remote:'))
       .map(({ projectKey, alias }) => ({ projectKey, alias })),
     icons: Object.fromEntries(Object.entries(readProjectIcons()).filter(([key]) => !key.startsWith('device:'))),
     settingsSupported: true,
-    settingsVersion: 7,
+    settingsVersion: HOST_PROJECT_SETTINGS_VERSION,
     creationRoot,
+    ...(folderAvailability && { folderAvailability }),
     directories: readProjectDirectories(),
+    ...(mutedProjects.length > 0 ? { mutedProjects } : {}),
     platform: process.platform,
     ...(scope.ownerStamp ? { ownerStamp: scope.ownerStamp } : {}),
   };
@@ -119,9 +125,9 @@ export function registerProjectAliasesIpc(): void {
     if (isDeviceLinkInvoke()) return updateProjectInfo(input, { kind: 'host' });
     return updateProjectInfo(input, rendererProjectRequest(event, input));
   });
-  ipcMain.handle(PROJECT_ALIASES_GET_CHANNEL, async (event) => {
+  ipcMain.handle(PROJECT_ALIASES_GET_CHANNEL, async (event, input?: { previewName?: unknown }) => {
     if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
-    return readHostProjectAliasesSnapshot();
+    return readHostProjectAliasesSnapshot(input?.previewName);
   });
   ipcMain.handle('local-db:project-aliases:list', async () => {
     const rows = await listProjectAliases();

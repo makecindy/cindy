@@ -46,7 +46,7 @@ function makeApi() {
       selection,
       customized: true,
     })),
-    startPlayback: vi.fn<VoiceConversationApi['startPlayback']>(async ({ callId }) => ({ callId })),
+    startPlayback: vi.fn<VoiceConversationApi['startPlayback']>(async ({ callId }) => ({ callId, replyText: 'hello' })),
     end: vi.fn<VoiceConversationApi['end']>(async () => {}),
     speak: vi.fn<VoiceConversationApi['speak']>(async () => ({ sampleRate: 24000 })),
     readSpeech: vi.fn<VoiceConversationApi['readSpeech']>(async () => ({

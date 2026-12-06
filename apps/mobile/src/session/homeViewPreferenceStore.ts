@@ -5,7 +5,7 @@ import type { HomeListSortBy, HomeStatusFilter } from './homeListPriority';
 import type { HomeProjectOrder } from './homeProjectOrder';
 import {
   DEFAULT_HOME_TASK_INFO_FIELDS,
-  HOME_IDENTITY_FIELDS,
+  LEGACY_V2_DEFAULT_HOME_TASK_INFO_SET,
   type HomePinnedView,
   type HomePinnedSort,
   DEFAULT_HOME_FILTERS,
@@ -30,14 +30,16 @@ const STORAGE_KEY = 'xdt-maker.mobile.home.view-preferences.v1';
 /** 首页视图偏好:设备范围 + 显示菜单(与桌面侧栏同结构)。缺省值保持老用户现在的样子。 */
 export interface HomeViewPreferences {
   groupByProject: boolean;
-  /** 缺省关:老首页是项目 folder + 对话按时间混排,不是桌面现在的「对话归组」。 */
+  /** 缺省开(拉齐桌面):无项目任务收进「对话」目录,显式关闭则保持关闭。 */
   groupDialogue: boolean;
   groupDevice: boolean;
   pinnedView: HomePinnedView;
   pinnedSort: HomePinnedSort;
   pinnedOrder: string[];
-  /** 缺省关,与手机端「对话」同一默认:自动化运行的任务收进「自动化」目录。 */
+  /** 缺省开(拉齐桌面):自动化运行的任务收进「自动化」目录,显式关闭则保持关闭。 */
   groupAutomation: boolean;
+  /** 缺省开(拉齐桌面):来自 IM 的任务收进「IM」目录,显式关闭则保持关闭。 */
+  groupIm: boolean;
   sortBy: HomeListSortBy;
   statusFilter: HomeStatusFilter;
   /** 缺省按最近活动;手动时项目行按 manualProjectOrder,对话仍跟任务排序。 */
@@ -53,6 +55,7 @@ export interface HomeViewPreferences {
   vendorFilter: HomeVendorFilter;
   lastActivityFilter: HomeLastActivityFilter;
   hideAutomations?: boolean;
+  hideIm?: boolean;
   hideTaskCreated?: boolean;
   /** 旧记录的顶层筛选属于普通任务列表；收件箱的选择单独保存。 */
   inboxFilters?: HomeModeDisplayPreferences;
@@ -73,6 +76,7 @@ export interface HomeViewPreferencePatch {
   pinnedSort?: HomePinnedSort;
   pinnedOrder?: { owner: string; keys: string[] };
   groupAutomation?: boolean;
+  groupIm?: boolean;
   sortBy?: HomeListSortBy;
   statusFilter?: HomeStatusFilter;
   projectOrder?: HomeProjectOrder;
@@ -84,6 +88,7 @@ export interface HomeViewPreferencePatch {
   vendorFilter?: HomeVendorFilter;
   lastActivityFilter?: HomeLastActivityFilter;
   hideAutomations?: boolean;
+  hideIm?: boolean;
   hideTaskCreated?: boolean;
   taskListMode?: 'tasks' | 'inbox';
   viewMode?: HomeListViewMode;
@@ -108,6 +113,23 @@ export async function readHomeViewPreferences(owner: string): Promise<HomeViewPr
 // save 是 read-modify-write:并发调用会拿到同一份旧快照互相覆盖(后落盘者丢掉先落盘的 patch),
 // 用单一 pending 链把「读 → 合并 → 写」串行化,保证每次写都基于上一次写完后的状态。
 let writeChain: Promise<void> = Promise.resolve();
+const viewPreferenceListeners = new Set<(record: unknown) => void>();
+
+function notifyHomeViewPreferencesChanged(record: unknown): void {
+  for (const listener of viewPreferenceListeners) listener(record);
+}
+
+/** Deliver the just-persisted snapshot filtered for the subscribing owner. */
+export function subscribeHomeViewPreferences(
+  owner: string,
+  listener: (preferences: HomeViewPreferences) => void,
+): () => void {
+  const onRecord = (record: unknown) => listener(normalizeStoredPreferences(record, owner));
+  viewPreferenceListeners.add(onRecord);
+  return () => {
+    viewPreferenceListeners.delete(onRecord);
+  };
+}
 
 export function saveHomeViewPreferences(patch: HomeViewPreferencePatch, filterMode: 'tasks' | 'inbox' = 'tasks'): Promise<void> {
   const next = writeChain.then(() => writeHomeViewPreferences(patch, filterMode));
@@ -141,6 +163,7 @@ async function writeHomeViewPreferences(patch: HomeViewPreferencePatch, filterMo
   assign('groupByProject', patch.groupByProject);
   assign('groupDialogue', patch.groupDialogue);
   assign('groupAutomation', patch.groupAutomation);
+  assign('groupIm', patch.groupIm);
   assign('sortBy', patch.sortBy);
   assign('statusFilter', patch.statusFilter);
   assign('projectOrder', patch.projectOrder);
@@ -150,7 +173,7 @@ async function writeHomeViewPreferences(patch: HomeViewPreferencePatch, filterMo
   if (patch.viewMode !== undefined) filters.viewMode = patch.viewMode;
   if (patch.taskInfoFields !== undefined) {
     filters.taskInfoFields = [...patch.taskInfoFields];
-    filters.taskInfoVersion = 2;
+    filters.taskInfoVersion = 3;
   }
   for (const field of ['projectFilter', 'teammateFilter'] as const) {
     const filter = patch[field];
@@ -181,7 +204,7 @@ async function writeHomeViewPreferences(patch: HomeViewPreferencePatch, filterMo
     if (patch.lastActivityFilter === 'all') delete filters.lastActivityFilter;
     else filters.lastActivityFilter = patch.lastActivityFilter;
   }
-  for (const field of ['hideAutomations', 'hideTaskCreated'] as const) {
+  for (const field of ['hideAutomations', 'hideIm', 'hideTaskCreated'] as const) {
     if (patch[field] === true) filters[field] = true;
     if (patch[field] === false) delete filters[field];
   }
@@ -201,6 +224,7 @@ async function writeHomeViewPreferences(patch: HomeViewPreferencePatch, filterMo
     }
   }
   await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(record));
+  notifyHomeViewPreferencesChanged(record);
 }
 
 /** 已存的稀疏记录;损坏或不是对象时从空记录重来(见上方关于损坏 JSON 的说明)。 */
@@ -213,7 +237,14 @@ function parseStoredRecord(raw: string): Record<string, unknown> {
 }
 
 export async function clearHomeViewPreferences(): Promise<void> {
-  await AsyncStorage.removeItem(STORAGE_KEY).catch(() => undefined);
+  await AsyncStorage.removeItem(STORAGE_KEY).then(
+    () => notifyHomeViewPreferencesChanged(null),
+    () => undefined,
+  );
+}
+
+export function defaultHomeViewPreferences(): HomeViewPreferences {
+  return emptyPreferences();
 }
 
 function emptyPreferences(): HomeViewPreferences {
@@ -223,8 +254,9 @@ function emptyPreferences(): HomeViewPreferences {
     pinnedView: 'list',
     pinnedSort: 'manual',
     pinnedOrder: [],
-    groupDialogue: false,
-    groupAutomation: false,
+    groupDialogue: true,
+    groupAutomation: true,
+    groupIm: true,
     selectedDevice: null,
     sortBy: 'recency',
     statusFilter: 'active',
@@ -250,14 +282,26 @@ function readFilters(record: Record<string, unknown>, owner: string): HomeFilter
     vendorFilter: normalizeVendorFilter(record.vendorFilter),
     lastActivityFilter: normalizeLastActivityFilter(record.lastActivityFilter),
     ...(record.hideAutomations === true ? { hideAutomations: true } : {}),
+    ...(record.hideIm === true ? { hideIm: true } : {}),
     ...(record.hideTaskCreated === true ? { hideTaskCreated: true } : {}),
   };
 }
 
 function readTaskInfo(record: Record<string, unknown>): HomeTaskInfoField[] {
   const fields = normalizeTaskInfoFields(record.taskInfoFields);
-  if (record.taskInfoVersion === 2 || !Array.isArray(record.taskInfoFields)) return fields;
-  return [...new Set([...fields, ...HOME_IDENTITY_FIELDS])];
+  if (!Array.isArray(record.taskInfoFields)) return fields;
+  if (record.taskInfoVersion === 3) return fields;
+  if (record.taskInfoVersion === 2) {
+    if (
+      fields.length === LEGACY_V2_DEFAULT_HOME_TASK_INFO_SET.size
+      && fields.every((field) => LEGACY_V2_DEFAULT_HOME_TASK_INFO_SET.has(field))
+    ) {
+      return [...DEFAULT_HOME_TASK_INFO_FIELDS];
+    }
+    return fields;
+  }
+  // v1 未带版本号的旧偏好：与桌面一致，补齐默认左锚点「项目图标」。
+  return fields.includes('project') ? fields : [...fields, 'project'];
 }
 
 function normalizeStoredPreferences(value: unknown, owner: string): HomeViewPreferences {
@@ -274,8 +318,9 @@ function normalizeStoredPreferences(value: unknown, owner: string): HomeViewPref
     pinnedView: record.pinnedView === 'card' ? 'card' : normalizeViewMode(record.pinnedView),
     pinnedSort: record.pinnedSort === 'activity' ? 'activity' : 'manual',
     pinnedOrder: readStringList(readRecord(record.pinnedOrders)?.[owner]),
-    groupDialogue: record.groupDialogue === true,
-    groupAutomation: record.groupAutomation === true,
+    groupDialogue: record.groupDialogue !== false,
+    groupAutomation: record.groupAutomation !== false,
+    groupIm: record.groupIm !== false,
     selectedDevice: deviceId
       ? { deviceId, name: deviceName || deviceId }
       : null,

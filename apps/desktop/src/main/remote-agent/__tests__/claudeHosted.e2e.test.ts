@@ -17,6 +17,8 @@ import {
   type InteractionDecision, type InteractionRequest, type Logger,
 } from '@cindy/maker-core';
 import { buildUserProvider } from '@cindy/model-providers';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 // External authentication/status/quota use isolated fixtures. CLI execution,
@@ -46,7 +48,15 @@ import { createProviderGroupGuestRelay } from '../../provider-group/guestRelay';
 import { createProviderGroupDirectory } from '../../provider-group/directory';
 import { createProviderGroupRouter } from '../../provider-group/router';
 import { createProviderGroupService } from '../../provider-group/service';
+import { providerGroupSwitchCause } from '../../provider-group/failurePolicy';
+import type { ProviderGroupBinding } from '../../provider-group/bindings';
+import type { ProviderGroupConfig } from '../../../shared/providerGroup';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../maker-ipc/agent-input-coordinator';
+import { InterruptedTurnAutoResumeGuard } from '../../maker-ipc/interruptedTurnAutoResume';
+import { CONTINUE_AFTER_ERROR_PROMPT } from '../../../shared/interruptedTurn';
+import { createOrcaInterAgentDispatcher } from '../../maker-ipc/orcaInterAgentDispatcher';
+import { createGhostAgentTurnRunner } from '../../maker-ipc/ghostAgentTurnRunner';
+import { createUsageLimitedTurnErrorHarness } from '../../maker-ipc/__tests__/inputEnqueueHarness';
 import { createMessagePersistence, type MessagePersistencePorts } from '../../messagePersistBroadcaster';
 import { createUserMessageDurableWrite, type UserMessageDurableWritePorts } from '../../maker-ipc/userMessageDurableWrite';
 import { persistSessionStreamEventCore } from '../../maker-ipc/sessionEventStreamCore';
@@ -573,10 +583,11 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
   });
 
   async function exercise(original: 'a' | 'b', failure: 'cold' | 'run' | 'cold-auth' | 'send-auth' | 'idle-send' | 'reconnect' | 'scheduled-reconnect' | 'session-reconnect',
-    { disconnectHandoff = false, replayAttachments = false,
+    { disconnectHandoff = false, replayAttachments = false, orcaInput,
       stopRecoveryAt, automaticOrigin, rejectIpcSelection = false }: {
         disconnectHandoff?: boolean;
         replayAttachments?: boolean;
+        orcaInput?: 'report' | 'assignment' | 'session-lead' | 'session-worker' | 'plugin-lead' | 'plugin-worker';
         automaticOrigin?: 'session' | 'orca';
         rejectIpcSelection?: boolean;
         stopRecoveryAt?: 'close-busy' | 'close-stopped' | 'close-throws' | 'startup' | 'send-throws' | 'send-rejected'
@@ -586,6 +597,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           | 'replacement-send-rejected';
       } = {}) {
     const reconnect = failure.endsWith('reconnect');
+    const orcaRole = orcaInput ? (orcaInput === 'report' || orcaInput.endsWith('-lead') ? 'lead' : 'worker') : null;
     const switchViaIpc = stopRecoveryAt === 'route-changed' || stopRecoveryAt === 'engine-changed';
     const continuation = 'Continue the remaining work.';
     const followUp = 'Check that I can send a new message.';
@@ -614,8 +626,9 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     const published = await createSubscriptionProvider('anthropic', accounts[original], 'Fixture A', () => randomUUID().replaceAll('-', '').slice(0, 8));
     const donor = await createSubscriptionProvider('anthropic', accounts[replacement], 'Fixture B', () => randomUUID().replaceAll('-', '').slice(0, 8));
     await setRemoteProviderInvocationEnabled(published, true);
+    if (orcaInput) await setRemoteProviderInvocationEnabled(donor, true);
     const row: AgentSwitchSessionRow = { id: task, status: 'active', agentKind: 'cc', model: MODEL,
-      providerId: published, agentDeviceId: shareRoute, remoteHostId: null, orcaRole: null, sdkSessionId: null, workingDir: project };
+      providerId: published, agentDeviceId: shareRoute, remoteHostId: null, orcaRole, sdkSessionId: null, workingDir: project };
     const history: Array<HandoffSourceMessage & { clientId: string; sessionId: string }> = [];
     const pending = createAgentHandoffPendingRegistry(async () => null);
     const writeHistoryRow: UserMessageDurableWritePorts['createDbMessage'] = async (sessionId, body) => {
@@ -642,6 +655,12 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     const observations: Array<{ nativeId: string; body: string }> = [];
     let oldNative = '';
     let failOriginal = false;
+    const reportText = 'Review the completed implementation and continue the handoff.';
+    const assignmentReceipt = 'WORKER_ACCEPTED_FOLLOW_UP';
+    const sendToWorker = vi.fn(async () => ({ content: [{ type: 'text' as const, text: assignmentReceipt }] }));
+    let orcaCoordinator: AgentInputCoordinator | undefined;
+    let groupHandling: Promise<void> | undefined;
+    let relocationError: unknown;
     let releaseQuotaResponse!: () => void;
     let sawRunningRequest!: () => void;
     const quotaResponse = new Promise<void>(resolve => { releaseQuotaResponse = resolve; });
@@ -650,6 +669,15 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       let body = '';
       req.on('data', chunk => { body += chunk; });
       req.on('end', async () => {
+        if (orcaInput && req.url === '/orca-mcp') {
+          const mcp = new McpServer({ name: 'orca-fixture', version: '1' });
+          mcp.registerTool('send_to_worker', { description: 'Send the fixture follow-up assignment' }, sendToWorker);
+          const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+          res.on('close', () => { void mcp.close(); });
+          await mcp.connect(transport);
+          await transport.handleRequest(req, res, body ? JSON.parse(body) : undefined);
+          return;
+        }
         if (req.url?.includes('count_tokens')) { res.writeHead(200, { 'content-type': 'application/json' }).end('{"input_tokens":100}'); return; }
         const parsed = JSON.parse(body || '{}') as { tools?: Array<{ name: string }>; messages?: Array<{ role: string; content: unknown }> };
         if (!parsed.tools?.some(tool => tool.name.startsWith('mcp__cindy_exec__'))) {
@@ -657,12 +685,17 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         }
         const nativeId = String(req.headers['x-claude-code-session-id'] ?? '');
         observations.push({ nativeId, body });
+        if (orcaInput && failOriginal && nativeId === oldNative && !body.includes(assignmentReceipt)) {
+          res.writeHead(200, { 'content-type': 'text/event-stream' })
+            .end(toolUse(1, 'mcp__cindy_orca__send_to_worker', {}));
+          return;
+        }
         if ((rejectIpcSelection || stopRecoveryAt === 'replacement-send-rejected') && body.includes(followUp)) {
           res.writeHead(200, { 'content-type': 'text/event-stream' }).end(text(followUpReply));
           return;
         }
         if (failOriginal && nativeId === oldNative) {
-          if (failure === 'run') {
+          if (failure === 'run' && !orcaInput) {
             sawRunningRequest();
             await quotaResponse;
           }
@@ -680,7 +713,8 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         // The new CLI must obtain its receipt from the production handoff. The
         // gateway does not insert the known marker if the new request lacks it.
         const transferred = body.match(/CONTEXT_[0-9a-f-]{36}/)?.[0];
-        const hasPlan = body.includes('Remaining step two:') && body.includes('Do not repeat step one.');
+        const hasPlan = body.includes('Remaining step two:') && body.includes('Do not repeat step one.')
+          && (!orcaInput || (body.includes(assignmentReceipt) && body.includes('then continue from where it left off.')));
         const answer = transferred && hasPlan
           ? results.length === 0 ? toolUse(0, 'mcp__cindy_exec__Write', { file_path: remaining, content: transferred }) : text('Remaining step completed.')
           : text('MISSING_HANDOFF_CONTEXT');
@@ -721,25 +755,43 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     } } as unknown as BaseAgent);
     const guestSwitch = createProviderGroupGuestSwitch();
     const order: string[] = [];
-    const directory = createProviderGroupDirectory({ listLocalProviders: async () => [], localDeviceName: () => 'fixture',
+    const otherDevice = 'fixture-second-computer';
+    const fixtureGroup: ProviderGroupConfig = { strategy: 'order', autoSwitch: true, members: [
+      { key: `${shareRoute}:${published}`, kind: 'share', agentDeviceId: shareRoute, providerId: published,
+        limit: 4, weight: 1, paused: false },
+      { key: `device:${otherDevice}:${donor}`, kind: 'device', agentDeviceId: otherDevice, providerId: donor,
+        limit: 4, weight: 1, paused: false },
+    ] };
+    let binding: ProviderGroupBinding | null = orcaInput
+      ? { providerId: published, memberKey: fixtureGroup.members[0].key, at: 1 } : null;
+    const readGroup = (id: string) => orcaInput && id === published ? fixtureGroup : null;
+    const directoryBase = createProviderGroupDirectory({ listLocalProviders: async () => [], localDeviceName: () => 'fixture',
       listDevices: async () => [], readDeviceProviders: async () => [], listReceivedShares: () => [], isMobilePlatform: () => false, now: Date.now });
-    const router = createProviderGroupRouter({ directory, readGroup: () => null, listBindings: () => ({}), isTurnRunning: () => false, now: Date.now});
+    const directory = orcaInput ? { ...directoryBase, resolveMembers: async (_id: string, config: ProviderGroupConfig) =>
+      config.members.map(member => ({ member, label: member.agentDeviceId!, state: 'ok' as const, view: {
+        id: member.providerId, name: member.providerId, agents: ['claude-code' as const], connected: true,
+        models: { 'claude-code': [{ id: MODEL, name: MODEL, efforts: [], defaultEffort: null }] },
+      } as unknown as Awaited<ReturnType<typeof directoryBase.readDeviceCatalog>>[number] })),
+    } : directoryBase;
+    const router = createProviderGroupRouter({ directory, readGroup, listBindings: () => binding ? { [task]: binding } : {}, isTurnRunning: () => false, now: Date.now});
     const externalLoad = createProviderGroupExternalLoad({ now: Date.now });
     let hostNow = Date.now();
-    const host = createRemoteAgentHost({ runsRoot: path.join(caseRoot, 'host'),
+    const makeHost = (provider: string) => createRemoteAgentHost({ runsRoot: path.join(caseRoot, `host-${provider}`),
       ...(reconnect ? {
         now: () => hostNow,
         readLimits: () => ({ perDevice: 16, total: 64, idleMinutes: 1 }),
       } : {}),
       isAgentAvailable: kind => kind === 'claude-code', startHosted: input => nativeAgent.startSession(hostedStartOptions(input)),
       isControllerAuthorized: controller => controller === guest, controllerTrust: () => 'guest',
-      providerAccess: { resolve: async () => published, isAllowed: (provider, _controller, model) => provider === published && subscriptionRouteAllowsModel(provider, model, { remote: true }) },
+      providerAccess: { resolve: async () => provider, isAllowed: (id, _controller, model) => id === provider && subscriptionRouteAllowsModel(id, model, { remote: true }) },
       bindGuestProviderRoute: async () => ({ routeToken: 'fixture-guest-route', modelIds: [MODEL], release() {} }),
       captureOwner: activeOwnerScopeKey, isOwnerCurrent: owner => owner === activeOwnerScopeKey(),
       canSwitchLocalAccount: input => canSwitchHostedSubscriptionAccount(input.providerId, input.hostSessionId, input.model),
       groupRelay: createProviderGroupGuestRelay({ readGroup: () => null, scope: () => ({ router, externalLoad, isCurrent: () => true }),
         connect: () => { throw new Error('Fixture has no remote member'); }, now: Date.now, log: { warn() {} } }),
     });
+    const host = makeHost(published);
+    const otherHost = orcaInput ? makeHost(donor) : undefined;
     const handles: AgentSessionHandle[] = [];
     const perHandleEvents = new Map<AgentSessionHandle, AgentEvent[]>();
     const events: AgentEvent[] = [];
@@ -751,19 +803,21 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     let reclaimed = false;
     const open = async (resume?: string) => {
       try {
+        const executingHost = row.agentDeviceId === otherDevice ? otherHost! : host;
         active = await startRemoteAgentSession('claude-code', { sessionId: task, workingDir: project, model: MODEL,
-          providerId: published, permissionMode: 'bypassPermissions', ...(resume ? { resumeSessionId: resume } : {}) }, {
+          providerId: row.providerId, permissionMode: 'bypassPermissions', ...(resume ? { resumeSessionId: resume } : {}) }, {
           invoke: async (args, invokeOptions) => {
             const request = JSON.parse(JSON.stringify(args[0]));
             if (request.op === 'open') opens.push(request.payload.json);
             if (request.op === 'call' && request.method === 'send') sends++;
             // Like Device Link, mark the request as handed to transport before the executor sees it.
             invokeOptions?.beforeDispatch?.();
-            return JSON.parse(JSON.stringify(await host.handle(guest, request) ?? null));
+            return JSON.parse(JSON.stringify(await executingHost.handle(guest, request) ?? null));
           },
           recoverSharedReconnect: reconnect,
           log: { info: message => { if (message === 'remote agent connection released by the other computer') reclaimed = true; }, warn() {} },
-          rgPath: RG, prepareMcp: async () => ({ servers: new Map(), dispose() {} }), collectProjectFiles: async () => [],
+          rgPath: RG, prepareMcp: async () => ({ servers: new Map(orcaInput
+            ? [['cindy_orca', { url: endpoint + '/orca-mcp', headers: {} }]] : []), dispose() {} }), collectProjectFiles: async () => [],
           isGitRepo: async () => false, mapEvent: remoteAgentEventMapper, newId: randomUUID,
           groupSwitch: { token: guestSwitch.takeForOpen(task), offer: token => { order.push('token'); guestSwitch.offer(task, token); } },
         });
@@ -780,10 +834,16 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             if (event.type === 'done' && opened.id !== '<pending>') row.sdkSessionId = opened.id;
             if (event.type === 'done' || event.type === 'error') {
               persistence.flushAssistantBlock(task); persistence.flushOrphanToolResults(task, null);
+              if (orcaCoordinator && (event.type === 'done' || (event.data as { isTerminal?: boolean }).isTerminal !== false)) {
+                const signals = event.type === 'error' ? event.data as { message: string; sdkError?: string } : undefined;
+                orcaCoordinator.onTurnEvent(task, event.type, signals?.message, signals, {
+                  sessionInstanceId: event.sessionInstanceId, sessionTurnGeneration: event.sessionTurnGeneration,
+                });
+              }
             }
         };
-        if (reconnect) {
-          live = new Session({ id: task, agentKind: 'claude-code', agentDeviceId: shareRoute, workDir: project,
+        if (reconnect || orcaInput) {
+          live = new Session({ id: task, agentKind: 'claude-code', agentDeviceId: row.agentDeviceId ?? undefined, workDir: project,
             handle: opened, permissionMode: 'bypassPermissions', capabilities: {} as never, logger: noopLogger });
           live.onEvent(receive);
         } else {
@@ -791,8 +851,12 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         }
       } catch (error) { order.push('start-failed'); throw error; }
     };
-    const relocate = async (isCurrent = () => true) => {
-      await active.close({ reason: 'navigation' });
+    const relocate = async (isCurrent = () => true, route = { providerId: published, agentDeviceId: shareRoute }) => {
+      if (orcaCoordinator) {
+        await live?.close();
+        live = undefined;
+        orcaCoordinator.onSessionClosed(task, { preserveAutoResumeIntent: true });
+      } else await active.close({ reason: 'navigation' });
       await persistence.drainPersistQueue();
       const relocated = await relocateForFreshStart({ getSessionRow: async () => ({ ...row }),
         listMessagesForHandoff: async () => structuredClone(history),
@@ -800,7 +864,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         insertBoundaryMessage: async () => randomUUID(), applyResumeFallbackAtomically: async () => {},
         setPendingHandoff: (id, note, generation) => { if (!disconnectHandoff) pending.set(id, note, generation); },
         readPendingHandoffGeneration: id => pending.readGeneration(id), log: noopLogger,
-      }, { sessionId: task, providerId: published, agentDeviceId: shareRoute, sharedRelocation: true,
+      }, { sessionId: task, ...route, sharedRelocation: route.agentDeviceId === shareRoute,
         assertCurrent: () => { if (!isCurrent()) throw new Error('superseded'); } });
       expect(relocated.nativeId).toBeNull();
       return relocated;
@@ -815,13 +879,31 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       await vi.waitFor(() => expect(perHandleEvents.get(active)?.some(event => event.type === 'done')).toBe(true), { timeout: 30_000, interval: 20 });
       return 'resumed' as const;
     };
-    const service = createProviderGroupService({ router, directory, readGroup: () => null,
-      readBinding: () => null, writeBinding: async () => {}, isReleased: () => false, markReleased: async () => {},
-      readSessionRow: async () => ({ ...row, agentDeviceId: shareRoute, agentKind: 'claude-code' }), resolveImplicitProvider: async () => published,
+    const budget = new InterruptedTurnAutoResumeGuard({ isEnabled: () => true, log: noopLogger });
+    const service = createProviderGroupService({ router, directory, readGroup,
+      readBinding: () => binding, writeBinding: async (_id, next) => {
+        binding = next ? { providerId: next.providerId, memberKey: next.memberKey, at: 1 } : null;
+      },
+      isReleased: () => false, markReleased: async () => {},
+      readSessionRow: async () => ({ ...row, agentDeviceId: row.agentDeviceId ?? null, agentKind: 'claude-code' }), resolveImplicitProvider: async () => published,
       persistRoute: async () => {}, hasAssistantHistory: async () => true, isFailoverEligible: async () => true,
-      leaseRecovery: () => ({}), isLeaseCurrent: () => true, rearmContinue: () => 2, cancelContinue() {},
-      switchAgentLocation: async (_id, _route, opts) => { await relocate(opts?.isCurrent); },
-      isTurnRunning: () => false, hasLiveSession: () => true, continueSession: sendContinuation,
+      leaseRecovery: (id, token) => orcaCoordinator ? orcaCoordinator.leaseUsageLimitRecovery(id, token) : {},
+      isLeaseCurrent: (id, lease) => orcaCoordinator?.isUsageLimitRecoveryLeaseCurrent(id, lease) ?? true,
+      rearmContinue: (id, lease, at) => orcaCoordinator ? orcaCoordinator.rearmUsageLimitWait(id, lease, at) : 2,
+      cancelContinue: (id, token) => { orcaCoordinator?.cancelUsageLimitWait(id, token); },
+      commitExternalAutomaticRecovery: id => { budget.commitExternalAutomaticRecovery(id); },
+      releaseExternalAutomaticRecovery: id => { budget.releaseExternalAutomaticRecovery(id); },
+      switchAgentLocation: async (_id, route, opts) => {
+        if (orcaInput) {
+          expect(route).toMatchObject({ agentDeviceId: otherDevice, providerId: donor });
+          await relocate(opts?.isCurrent, { agentDeviceId: otherDevice, providerId: donor });
+          try { await open(); }
+          catch (error) { relocationError = error; throw error; }
+        } else await relocate(opts?.isCurrent);
+      },
+      isTurnRunning: () => false, hasLiveSession: () => true,
+      continueSession: async (id, token, info) => orcaCoordinator
+        ? orcaCoordinator.continueAfterProviderGroupRecovery(id, token, info) : sendContinuation(),
       fallback: () => { throw new Error('Unexpected fallback'); }, readResetAt: () => null, now: Date.now,
       guestSwitch, log: noopLogger,
     });
@@ -852,11 +934,138 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       expect(fs.readFileSync(completed, 'utf8').trim()).toBe(marker);
       expect(history.some(message => message.role === 'tool_result' && JSON.stringify(message.content).includes(marker))).toBe(true);
       expect(history.some(message => message.role === 'assistant' && JSON.stringify(message.content).includes('Remaining step two:'))).toBe(true);
-      await runSubscriptionAccountCommand({ action: 'merge', providerId: donor, target: published });
-      expect(accountProviderId('anthropic', accounts[replacement])).toBe(published);
+      if (!orcaInput) {
+        await runSubscriptionAccountCommand({ action: 'merge', providerId: donor, target: published });
+        expect(accountProviderId('anthropic', accounts[replacement])).toBe(published);
+      }
       const originalDir = accountDirectory('anthropic', accounts[original]);
       const hostTask = hostSessionIdFor(guest, task);
       expect(readAccountBinding(`native:${oldNative}`, 'anthropic')?.accountId).toBe(accounts[original]);
+      if (orcaInput) {
+        const waitForReset = vi.fn(async () => false);
+        const normalAutoResume = vi.fn(() => null);
+        const retainedReport = randomUUID();
+        const createOpts: import('../../../shared/agentInputQueue').AgentInputCreateOpts = {
+          agentKind: 'claude-code' as const, workingDir: project, model: MODEL,
+          permissionMode: 'bypassPermissions' as const, planMode: false, orcaRole: orcaRole!,
+        };
+        const { sendToAgentAccepted } = sharedAccountSendTransaction({
+          getSession: () => live,
+          bootstrapSession: async () => { throw new Error('The group must open its selected executor'); },
+          peekPendingHandoff: id => pending.peek(id),
+          consumePendingHandoff: id => pending.consume(id),
+          createDbMessage: createUserMessage,
+          readScheduledPermissions: async () => ({ permissionMode: 'bypassPermissions', planModeEnabled: false }),
+        });
+        const send = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async (id, message, opts, sendOpts) =>
+          (await withSendToSessionLock(id, () => sendToAgentAccepted(id, message, opts, sendOpts))).outcome);
+        const coordinator = orcaCoordinator = new AgentInputCoordinator({
+          sendToAgent: send, steerToAgent: async () => {}, abortSession: async () => {},
+          isTurnRunning: () => live?.isTurnRunning() === true,
+          getTurnGeneration: () => live?.getTurnGeneration() ?? null, getTurnSessionIdentity: () => live ?? null,
+          hasPendingInteraction: () => false, getAgentKind: () => 'claude-code',
+          getSdkSessionId: async () => live?.sdkSessionId, touchUserSend: async () => {},
+          emitProjection: () => {}, createUserMessage,
+          onResumableTurnError: normalAutoResume,
+          hasAssistantProgressAfter: async () => {
+            await persistence.drainPersistQueue();
+            return history.some(message => message.role === 'tool_result' && JSON.stringify(message.content).includes(assignmentReceipt));
+          },
+          providerGroupSwitchCandidate: (id, signals) => service.mayHandleTurnError(id, signals) ? providerGroupSwitchCause(signals, 'run') : null,
+          claimExternalAutomaticRecovery: id => budget.claimExternalAutomaticRecovery(id).action === 'allow',
+          onUsageLimitedTurnError: (...args) => terminal(...args),
+        });
+        const terminal = createUsageLimitedTurnErrorHarness({
+          inputCoordinator: coordinator,
+          providerGroupService: {
+            onTurnError: (...args: Parameters<typeof service.onTurnError>) => groupHandling = service.onTurnError(...args),
+          },
+          pendingSchedulerAutoResumeRunBySession: new Map(),
+          usageLimitAutoResume: { onTurnError: waitForReset },
+          interruptedTurnAutoResumeGuard: budget, activeOwnerScopeKey,
+          PROVIDER_GROUP_SWITCH_HOLD_MAX_MS: 180_000,
+          releaseProviderGroupHeld: (id: string, hold: number) => coordinator.releaseProviderGroupSwitchHold(id, hold),
+          discardProviderGroupHeld: () => {},
+          log: noopLogger,
+        });
+        const dispatcher = createOrcaInterAgentDispatcher({
+          createId: () => retainedReport,
+          getSessionMeta: async () => ({ agentKind: 'claude-code' as const }),
+          getSessionRowSnapshot: async () => ({ ...row, title: 'Orca task', userSendAt: null }),
+          getLiveSession: () => live,
+          shouldQueueNewTurn: (id, report) => coordinator.shouldQueueNewTurn(id, report),
+          hasSendToSessionLock, withSendToSessionLock,
+          buildCreateOptsForQueuedSession: async () => createOpts,
+          enqueueQueuedMessage: () => { throw new Error('The Orca target must be idle'); },
+          reserveNextQueuedMessage: async () => false,
+          sendToSessionInternal: async () => { throw new Error('Unexpected cold send'); },
+          createDbMessage: createUserMessage,
+          beginDirectTurnChangeSet: async () => {}, abortDirectTurnChangeSet: () => {},
+          resolveWorkerSenderLabel: async (_id, label) => label, isSessionRunningError: () => false,
+          directWorkerRecovery: {
+            getInputAbortSignal: id => coordinator.getInputAbortSignal(id),
+            rememberDirectWorkerInput: coordinator.rememberDirectWorkerInput.bind(coordinator),
+            rememberDirectLeadReport: coordinator.rememberDirectLeadReport?.bind(coordinator),
+          },
+        });
+        expect(live?.isTurnRunning()).toBe(false);
+        failOriginal = true;
+        if (orcaInput === 'report' || orcaInput === 'assignment') {
+          expect(await dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+            targetSessionId: task, source: orcaInput === 'assignment' ? 'lead' : 'worker',
+            rawContent: reportText, senderLabel: 'Orca fixture', workerId: 'worker', meta: { source: 'orca', context: 'hosted' },
+          })).toMatchObject({ ok: true, mode: 'dispatched' });
+        } else {
+          const sender = 'local-task';
+          const meta = { id: task, agentKind: 'claude-code' as const, workDir: project, model: MODEL, agentDeviceId: shareRoute };
+          const call = sharedAccountSessionTool(sender, {
+            maker: {
+              getSession: (id: string) => id === task ? live : id === sender
+                ? { id, agentDeviceId: null, remoteHostId: null, getStatus: () => 'active' } : undefined,
+              getSessionMeta: async () => meta,
+            },
+            getSessionRowSnapshot: async () => ({ ...row, title: 'Orca task', userSendAt: null }),
+            buildCreateOptsForQueuedSession: async () => createOpts,
+            inputCoordinator: coordinator, createId: () => retainedReport,
+            persistUserTurnMessage: createUserMessage, agentHandoffPending: pending,
+            readAutoReviewHistory: async () => [],
+            captureSessionAgentRequest: async (_id: string, message: string) => ({ message, autoReviewUserText: { kind: 'agent-request' } }),
+          });
+          if (orcaInput.startsWith('plugin-')) {
+            const run = createGhostAgentTurnRunner({
+              readSessionMeta: async () => meta, admitLocalSession: async () => {},
+              readPluginName: () => 'GitHub fixture', send: call.sendInternal, readLatestAssistant: async () => undefined,
+              forkSessionAtMessage: async () => { throw new Error('Unexpected fork'); }, broadcastSessionCreated: () => {},
+            });
+            expect(await run({ ghostId: 'fixture-gh', ghostVersion: '1', sourceSessionId: task,
+              mode: 'continue', prompt: reportText, persistedContent: reportText })).toMatchObject({ ok: true, disposition: 'active' });
+          } else {
+            const receipt = await call(task, reportText);
+            expect(receipt, receipt.message).toMatchObject({ ok: true, wake_kind: 'already-active' });
+          }
+        }
+        await vi.waitFor(() => expect(events.some(event => event.type === 'error')).toBe(true), { timeout: 30_000, interval: 20 });
+        expect(sendToWorker).toHaveBeenCalledOnce();
+        expect(groupHandling, 'the accepted Orca input must reach group failover').toBeDefined();
+        await groupHandling;
+        if (relocationError) throw relocationError;
+        expect(binding?.memberKey).toBe(fixtureGroup.members[1].key);
+        expect(row.agentDeviceId).toBe(otherDevice);
+        expect(otherHost!.limitUsage().total).toBe(1);
+        expect(readAccountBinding(`native:${active.id}`, 'anthropic')?.accountId).toBe(accounts[replacement]);
+        await vi.waitFor(() => expect(perHandleEvents.get(active)?.some(event => event.type === 'done')).toBe(true),
+          { timeout: 30_000, interval: 20 });
+        expect(send).toHaveBeenCalledOnce();
+        expect(send.mock.calls[0][3].persistUserMessage?.content).toBe(CONTINUE_AFTER_ERROR_PROMPT);
+        expect(history.filter(message => message.clientId === retainedReport)).toHaveLength(1);
+        expect(sends).toBe(3); // warmup, report, continuation
+        expect(waitForReset).not.toHaveBeenCalled();
+        expect(normalAutoResume).not.toHaveBeenCalled();
+        expect(fs.readFileSync(remaining, 'utf8')).toBe(marker);
+        expect(observations.find(request => request.nativeId === active.id)?.body).toContain(assignmentReceipt);
+        expect(sendToWorker).toHaveBeenCalledOnce();
+        return;
+      }
       if (reconnect) {
         hostNow += 61_000;
         await vi.waitFor(() => expect(reclaimed).toBe(true), { timeout: 12_000, interval: 30 });
@@ -1470,9 +1679,11 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     } finally {
       releaseQuotaResponse();
       releaseReplacementClose?.();
+      orcaCoordinator?.onSessionClosed(task);
       await live?.close().catch(() => undefined);
       for (const handle of handles) await handle.close({ reason: 'navigation' }).catch(() => undefined);
       await host.dispose();
+      await otherHost?.dispose();
       await persistence.drainPersistQueue();
       persistence.clearSessionPersistState(task);
       await new Promise<void>(resolve => server.close(() => resolve()));
@@ -1482,6 +1693,12 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
   it.each(['a', 'b'].flatMap(original => ['cold', 'run'].map(failure => ({ original, failure }))))(
     'continues the same shared task from account $original after $failure exhaustion', { timeout: 90_000 },
     async ({ original, failure }) => exercise(original as 'a' | 'b', failure as 'cold' | 'run'));
+  // E2E, Desktop 0.1.157: a direct report triggered an actual Claude turn and
+  // completed a side-effecting MCP call before a 429. Existing tests handed
+  // the error directly to the group service and missed dispatcher ownership.
+  it.each(['report', 'assignment', 'session-lead', 'session-worker', 'plugin-lead', 'plugin-worker'] as const)(
+    'moves an accepted Orca %s turn to another group computer after a 429', { timeout: 90_000 },
+    async orcaInput => exercise('a', 'run', { orcaInput }));
   it.each(['cold-auth', 'send-auth'] as const)('continues the same shared task after %s rejection without relabeling it as quota', { timeout: 90_000 },
     async failure => exercise('a', failure));
   // 11-20 incident / #11081, e2e: the old test closed G before cold open.

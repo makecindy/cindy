@@ -11,6 +11,8 @@ export default {
     'image-mixed':{about:'Different engine defaults require an explicit common choice'},
     'image-inherited':{about:'Mixed override provenance with the same effective image capability'},
     default:{about:'GPT-6 Astra with Codex Ultrafast entitlement'},
+    'claude-400k':{about:'Claude Opus 4.6 defaults to 400K with 400K / 700K / 1M quick presets'},
+    'gpt-presets':{about:'GPT-6 Astra defaults to 272K with 272K / 525K / 1.05M quick presets and single-line current caption'},
     narrow:{about:'Model compaction at phone width', viewport:{width:320,height:800}},
     sol:{about:'GPT-6.1 Sol with Codex Ultrafast entitlement'},
     'legacy-sol':{about:'GPT-6 Sol reasoning metadata'},
@@ -19,6 +21,32 @@ export default {
     'owner-repair':{about:'Same-owner generation change recovers an in-flight image capability save'},
   },
   async check(page,ui) {
+    if (ui.case === 'claude-400k' || ui.case === 'gpt-presets') {
+      const presets = page.locator('[data-context-limit-presets]');
+      await presets.waitFor();
+      const section = presets.locator('xpath=ancestor::section[1]');
+      await section.scrollIntoViewIfNeeded();
+      await ui.capture(`${ui.case}-default`);
+      await ui.capture(`${ui.case}-section-default`, { locator: section });
+      const [first, mid, max] = ui.case === 'claude-400k'
+        ? ['400000', '700000', '1000000']
+        : ['272000', '525000', '1050000'];
+      const btnDefault = page.locator(`[data-context-limit-preset="${first}"]`);
+      const btnMid = page.locator(`[data-context-limit-preset="${mid}"]`);
+      const btnMax = page.locator(`[data-context-limit-preset="${max}"]`);
+      if (await btnDefault.getAttribute('aria-pressed') !== 'true') throw Error('Default preset is not active');
+      if (await btnMid.count() !== 1 || await btnMax.count() !== 1) throw Error('Mid / Max presets missing');
+      const contextInput = section.getByRole('textbox', { name: await ui.t('settings.providers.models.advanced.contextLimitAria') });
+      await contextInput.fill('600000');
+      await btnDefault.click();
+      if (await contextInput.inputValue() !== first) throw Error('Default preset did not discard the pending input');
+      await btnMax.click();
+      await page.waitForFunction((target) => document.querySelector(`[data-context-limit-preset="${target}"]`)?.getAttribute('aria-pressed') === 'true', max);
+      await ui.capture(`${ui.case}-section-max`, { locator: section });
+      await btnDefault.click();
+      await page.waitForFunction((target) => document.querySelector(`[data-context-limit-preset="${target}"]`)?.getAttribute('aria-pressed') === 'true', first);
+      return;
+    }
     if (ui.case === 'third-party-speed') {
       const speed = page.getByText(await ui.t('newChat.modelSelector.speed.ultrafast'), { exact: true });
       const row = speed.locator('..');

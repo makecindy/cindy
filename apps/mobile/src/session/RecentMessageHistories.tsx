@@ -7,6 +7,7 @@ import { PaneViewportProvider, usePaneViewport } from '@/platform/AdaptiveWindow
 import { useTheme } from '@/theme';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { getRecentTasks, recentTaskKey, subscribeRecentTasks } from './recentTasks';
+import { HomePresentationFocus } from './HomePresentationFocus';
 import { NativeHistoryHost, NativeHistorySlot, needsResidentHistoryUpgrade } from './NativeResidentHistory';
 import { useResidentHomeListContextBridge } from './ResidentHomeList';
 import { RemoteSessionStoreSubscriptionGate } from './remoteSessionStore';
@@ -15,7 +16,9 @@ import { MessageHistoryActive, MessageHistoryPositioning } from './messageHistor
 export { useMessageHistoryActive, useMessageHistoryPositioning } from './messageHistoryActivity';
 type Frame = { left: number; top: number; width: number; height: number };
 type Entry = { key: string; owner: string; children: ReactNode; frame: Frame;
-  focused: boolean; ready: boolean; topInset: number; bottomInset: number; interactive: boolean };
+  focused: boolean; ready: boolean; topInset: number; bottomInset: number; interactive: boolean;
+  navigation: React.ContextType<typeof NavigationContext>;
+  route: React.ContextType<typeof NavigationRouteContext> };
 const Context = createContext<{
   host: React.RefObject<ViewInstance | null>;
   namespace: string;
@@ -67,7 +70,7 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
       // Do not resize a retained list with a route's initial zero-height chrome
       // or replace its data with the loading shell while that route hydrates.
       next.set(entry.key, cached && !entry.ready
-        ? { ...cached, owner: entry.owner, focused: entry.focused, ready: false, interactive: false }
+        ? { ...cached, owner: entry.owner, focused: entry.focused, navigation: entry.navigation, route: entry.route, ready: false, interactive: false }
         : entry);
       return next;
     });
@@ -99,11 +102,17 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
         // task-list change re-renders all retained message trees.
         // App inactivity suspends positioning, not route identity or presentation:
         // native pickers/menus may make the app inactive without dismissing the task.
-        const content = <RemoteSessionStoreSubscriptionGate enabled={active && foreground}>
-          <MessageHistoryPositioning.Provider value={active && entry.ready && foreground}>
-            <MessageHistoryActive.Provider value={active && entry.ready}>{entry.children}</MessageHistoryActive.Provider>
-          </MessageHistoryPositioning.Provider>
-        </RemoteSessionStoreSubscriptionGate>;
+        const content = <NavigationContext.Provider value={entry.navigation}>
+          <NavigationRouteContext.Provider value={entry.route}>
+            <HomePresentationFocus active={active}>
+              <RemoteSessionStoreSubscriptionGate enabled={active && foreground}>
+                <MessageHistoryPositioning.Provider value={active && entry.ready && foreground}>
+                  <MessageHistoryActive.Provider value={active && entry.ready}>{entry.children}</MessageHistoryActive.Provider>
+                </MessageHistoryPositioning.Provider>
+              </RemoteSessionStoreSubscriptionGate>
+            </HomePresentationFocus>
+          </NavigationRouteContext.Provider>
+        </NavigationContext.Provider>;
         if (NativeHistoryHost) return <NativeHistoryHost key={key} surfaceId={namespace + key}
           pointerEvents="none" style={{ position: 'absolute', width: entry.frame.width, height: entry.frame.height }}>
           {content}
@@ -170,12 +179,8 @@ export function RecentMessageHistories({ activeKey, children, topInset = 0, bott
   useLayoutEffect(() => () => release(owner), [release, owner]);
   useLayoutEffect(() => {
     if (!frame || needsResidentHistoryUpgrade) return;
-    publish({ key: activeKey, owner, frame, focused, ready, topInset, bottomInset, interactive,
-      children: <NavigationContext.Provider value={navigation}>
-        <NavigationRouteContext.Provider value={route}>
-          <PaneViewportProvider value={{ width: viewport.width, height: viewport.height }}>{children}</PaneViewportProvider>
-        </NavigationRouteContext.Provider>
-      </NavigationContext.Provider> });
+    publish({ key: activeKey, owner, frame, focused, ready, topInset, bottomInset, interactive, navigation, route,
+      children: <PaneViewportProvider value={{ width: viewport.width, height: viewport.height }}>{children}</PaneViewportProvider> });
   }, [publish, activeKey, owner, frame, focused, ready, topInset, bottomInset, interactive, navigation, route, viewport.width, viewport.height, children]);
   if (needsResidentHistoryUpgrade) return <View style={styles.container}>
     <MessageHistoryPositioning.Provider value={focused && context.foreground}>
@@ -222,10 +227,12 @@ export function MessageHistoryOverlay({ children, enabled = true }: { children: 
     if (NativeHistorySlot || needsResidentHistoryUpgrade) return;
     setOverlay(owner, enabled && (focused || covered) ? <NavigationContext.Provider value={navigation}>
       <NavigationRouteContext.Provider value={route}>
-        <View style={StyleSheet.absoluteFill} pointerEvents={focused ? 'box-none' : 'none'}
-          accessibilityElementsHidden={!focused} importantForAccessibility={focused ? 'auto' : 'no-hide-descendants'}>
-          {residentChildren}
-        </View>
+        <HomePresentationFocus active={focused}>
+          <View style={StyleSheet.absoluteFill} pointerEvents={focused ? 'box-none' : 'none'}
+            accessibilityElementsHidden={!focused} importantForAccessibility={focused ? 'auto' : 'no-hide-descendants'}>
+            {residentChildren}
+          </View>
+        </HomePresentationFocus>
       </NavigationRouteContext.Provider>
     </NavigationContext.Provider> : null);
   }, [setOverlay, owner, enabled, focused, covered, navigation, route, residentChildren]);

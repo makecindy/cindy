@@ -1,4 +1,5 @@
 import { type OutputLimitDetails } from '@cindy/maker-shared';
+import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 /**
  * useCCAgentChat — thin subscription layer over `makerChatStore`.
  * ---------------------------------------------------------------------------
@@ -26,6 +27,7 @@ import {
   useSyncExternalStore,
 } from 'react';
 
+import { isStreamingContentOnlyUpdate } from '@/components/chat/streamingMessageProjection';
 import {
   makerChatStore,
   EMPTY_LIGHT_STATE,
@@ -57,6 +59,7 @@ import {
   type SessionChatState,
 } from '@/lib/makerChatStore';
 import type { ChatDisplaySnapshot } from '@/components/chat/ChatDisplaySnapshotContext';
+import { clampReorderAcrossStop } from '@/components/new-chat/pendingQueueHold';
 import type { AttachedFile, MentionedResource } from '@/lib/fileTypes';
 import type { PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
@@ -115,6 +118,8 @@ interface UseCCAgentChatReturn {
   /** F-QUEUE-DEFER: 切换队列面板的展开 / 折叠态，仅影响展示。 */
   setQueueExpanded: (expanded: boolean) => void;
   /** Resume a queue paused by Stop. */
+  /** 设置/清除队列停点:被挂起的条目及其之后的排队消息都不再自动派发。 */
+  setQueueHold: (clientId: string | null) => void;
   resumeQueue: () => void;
   /** Reorder a queued row by moving it to the requested insertion index. */
   moveQueueItem: (clientId: string, targetIndex: number) => void;
@@ -182,11 +187,11 @@ interface UseCCAgentChatReturn {
   /** F-CLEAR-1: Clear conversation — hides old messages, resets SDK context, stays on same session */
   clearSession: () => void;
   /** Dismiss the error banner without retrying. */
-  clearError: () => void;
+  clearError: () => Promise<boolean>;
   /** 取消账号限额重置后的自动继续(错误与重试保留)。 */
   cancelUsageLimitWait: () => void;
   /** Retry the main-owned typed recovery target. */
-  retryLastError: () => Promise<void>;
+  retryLastError: (confirmedRecoveryClientId?: string) => Promise<void>;
   /** silent-stop 耗尽横幅「继续」:清横幅并发隐藏续跑指令(充值守卫额度)。 */
   continueAfterSilentStop: () => void;
   /** F-CMD: Insert a local-only system card */
@@ -223,6 +228,7 @@ interface UseCCAgentChatReturn {
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
   /** 账号限额等待:错误横幅附「将于 X 自动继续 · 取消」。 */
   usageLimitWait: { resumeAt: number } | null;
+  networkRecoveryWait: { expiresAt: number; reason?: 'network' | 'remote-device' } | null;
   /** 已离队、正在 coordinator dispatch/turn 边界内的 Continue clientId。 */
   continuationInFlightClientId: string | null;
   /** 当前 vendor turn 的续跑发起项 clientId，steer 后及 Renderer 重载仍保持。 */
@@ -351,6 +357,12 @@ interface UseCCAgentChatOptions {
    * keep advancing in makerChatStore without forcing MessageStream work.
    */
   chatRealtime?: boolean;
+  /**
+   * When false, `useCCAgentChat` suppresses shell re-renders on pure streaming
+   * assistant/thinking text continuation deltas (delegating live message stream
+   * subscription directly to `useLiveChatHeavySnapshot` inside the message list).
+   */
+  streamTextToShell?: boolean;
 }
 
 interface FrozenSnapshotRef {
@@ -358,11 +370,20 @@ interface FrozenSnapshotRef {
   snapshot: SessionChatState;
 }
 
-function useHeavyChatSnapshot(
+export function useLiveChatHeavySnapshot(
   sessionId: string | undefined,
   chatRealtime: boolean,
 ): SessionChatState {
+  return useHeavyChatSnapshot(sessionId, chatRealtime, true);
+}
+
+function useHeavyChatSnapshot(
+  sessionId: string | undefined,
+  chatRealtime: boolean,
+  streamTextToShell: boolean,
+): SessionChatState {
   const frozenRef = useRef<FrozenSnapshotRef | null>(null);
+  const shellMetadataRef = useRef<FrozenSnapshotRef | null>(null);
   const subscribeHeavy = useCallback(
     (cb: () => void) =>
       sessionId && chatRealtime ? makerChatStore.subscribe(sessionId, cb) : NOOP_UNSUBSCRIBE,
@@ -374,29 +395,52 @@ function useHeavyChatSnapshot(
       const frozen = frozenRef.current;
       if (frozen?.sessionId === sessionId) return frozen.snapshot;
     }
-    return makerChatStore.getSnapshot(sessionId);
-  }, [chatRealtime, sessionId]);
+    const live = makerChatStore.getSnapshot(sessionId);
+    if (!streamTextToShell) {
+      const prev = shellMetadataRef.current;
+      if (
+        prev?.sessionId === sessionId &&
+        prev.snapshot.historyLoaded === live.historyLoaded &&
+        prev.snapshot.hasMoreMessages === live.hasMoreMessages &&
+        prev.snapshot.historyReadSource === live.historyReadSource &&
+        prev.snapshot.taskUpdates === live.taskUpdates &&
+        isStreamingContentOnlyUpdate(prev.snapshot.messages, live.messages)
+      ) {
+        return prev.snapshot;
+      }
+      shellMetadataRef.current = { sessionId, snapshot: live };
+    }
+    return live;
+  }, [chatRealtime, sessionId, streamTextToShell]);
   const state = useSyncExternalStore(subscribeHeavy, getHeavySnapshot, getHeavySnapshot);
 
   useLayoutEffect(() => {
     if (!sessionId) {
       frozenRef.current = null;
+      shellMetadataRef.current = null;
       return;
     }
     if (chatRealtime || frozenRef.current?.sessionId !== sessionId) {
       frozenRef.current = { sessionId, snapshot: state };
     }
-  }, [chatRealtime, sessionId, state]);
+    if (streamTextToShell || shellMetadataRef.current?.sessionId !== sessionId) {
+      shellMetadataRef.current = { sessionId, snapshot: state };
+    }
+  }, [chatRealtime, sessionId, state, streamTextToShell]);
 
   return state;
 }
 
 function useLiveChatLightState(sessionId: string | undefined): SessionChatLightState {
-  return useSyncExternalStore(
-    (cb) => (sessionId ? makerChatStore.subscribeLight(sessionId, cb) : NOOP_UNSUBSCRIBE),
-    () => (sessionId ? makerChatStore.getLightSnapshot(sessionId) : EMPTY_LIGHT_STATE),
-    () => (sessionId ? makerChatStore.getLightSnapshot(sessionId) : EMPTY_LIGHT_STATE),
+  const subscribeLight = useCallback(
+    (cb: () => void) => (sessionId ? makerChatStore.subscribeLight(sessionId, cb) : NOOP_UNSUBSCRIBE),
+    [sessionId],
   );
+  const getLightSnapshot = useCallback(
+    () => (sessionId ? makerChatStore.getLightSnapshot(sessionId) : EMPTY_LIGHT_STATE),
+    [sessionId],
+  );
+  return useSyncExternalStore(subscribeLight, getLightSnapshot, getLightSnapshot);
 }
 
 export function useCCAgentChat(
@@ -405,7 +449,8 @@ export function useCCAgentChat(
   options: UseCCAgentChatOptions = {},
 ): UseCCAgentChatReturn {
   const chatRealtime = options.chatRealtime ?? true;
-  const heavyState = useHeavyChatSnapshot(sessionId, chatRealtime);
+  const streamTextToShell = options.streamTextToShell ?? true;
+  const heavyState = useHeavyChatSnapshot(sessionId, chatRealtime, streamTextToShell);
   const lightState = useLiveChatLightState(sessionId);
   const chatDisplaySnapshot = useMemo<ChatDisplaySnapshot>(
     () => ({
@@ -558,9 +603,9 @@ export function useCCAgentChat(
     makerChatStore.clearSession(sessionId);
   }, [sessionId]);
 
-  const clearError = useCallback(() => {
-    if (!sessionId) return;
-    makerChatStore.clearError(sessionId);
+  const clearError = useCallback((): Promise<boolean> => {
+    if (!sessionId) return Promise.resolve(false);
+    return makerChatStore.clearError(sessionId);
   }, [sessionId]);
 
   const cancelUsageLimitWait = useCallback(() => {
@@ -573,9 +618,13 @@ export function useCCAgentChat(
     makerChatStore.continueAfterSilentStop(sessionId);
   }, [sessionId]);
 
-  const retryLastError = useCallback(() => {
+  const retryLastError = useCallback((confirmedRecoveryClientId?: string) => {
     if (!sessionId) return Promise.resolve();
-    return makerChatStore.retryLastError(sessionId);
+    return makerChatStore.retryLastError(
+      sessionId,
+      undefined,
+      confirmedRecoveryClientId ? { ownerConfirmed: true, confirmedRecoveryClientId } : undefined,
+    );
   }, [sessionId]);
 
   const insertSystemCard = useCallback(
@@ -824,7 +873,7 @@ export function useCCAgentChat(
     // 路径。与 makerChatStore.hasBackgroundAgentWork 的远程豁免同口径。
     (lightState.pendingTaskWake > 0 && sessionId && !isRemoteSessionSticky(sessionId) && !makerChatStore.getSnapshot(sessionId)?.remoteHostId) ||
     (sessionId != null && makerChatStore.hasBackgroundAgentWork(sessionId)) ||
-    (pendingQueueLength > 0 && !lightState.queuePaused);
+    (pendingQueueLength > 0 && !isQueueEffectivelyPaused(lightState));
 
   const setQueueExpanded = useCallback(
     (expanded: boolean) => {
@@ -839,12 +888,27 @@ export function useCCAgentChat(
     makerChatStore.resumeQueue(sessionId);
   }, [sessionId]);
 
+  /** 设置/清除队列停点:被挂起的条目及其之后的排队消息都不再自动派发。 */
+  const setQueueHold = useCallback(
+    (clientId: string | null) => {
+      if (!sessionId) return;
+      makerChatStore.setQueueHold(sessionId, clientId);
+    },
+    [sessionId],
+  );
+
   const moveQueueItem = useCallback(
     (clientId: string, targetIndex: number) => {
       if (!sessionId) return;
-      makerChatStore.moveQueueItem(sessionId, clientId, targetIndex);
+      // 桌面排序入口统一收口：停点之前的条目不允许被顶到停点之后，
+      // 否则原本应执行的条目不再自动发送（协同侧另有停点检查，这里不依赖它）。
+      makerChatStore.moveQueueItem(
+        sessionId,
+        clientId,
+        clampReorderAcrossStop(lightState.pendingQueue, clientId, targetIndex),
+      );
     },
-    [sessionId],
+    [sessionId, lightState.pendingQueue],
   );
 
   const setQueueInteractionLock = useCallback(
@@ -898,6 +962,7 @@ export function useCCAgentChat(
     queueExpanded: lightState.queueExpanded,
     setQueueExpanded,
     resumeQueue,
+    setQueueHold,
     moveQueueItem,
     setQueueInteractionLock,
     setQueueEditLock,
@@ -941,6 +1006,7 @@ export function useCCAgentChat(
     disposedErrorPersistId: lightState.disposedErrorPersistId,
     credentialSwitchWait: lightState.credentialSwitchWait,
     usageLimitWait: lightState.error ? (lightState.usageLimitWait ?? null) : null,
+    networkRecoveryWait: lightState.error ? (lightState.networkRecoveryWait ?? null) : null,
     continuationInFlightClientId: lightState.continuationInFlightClientId,
     continuationTurnClientId: lightState.continuationTurnClientId,
     continuationInFlightProjectionCapability: lightState.continuationInFlightProjectionCapability,

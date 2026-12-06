@@ -1,7 +1,8 @@
 import { performance } from 'node:perf_hooks';
 import type { AgentTaskUpdate } from '@cindy/maker-shared/agent-task';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildMobileMessageRenderItems, type MobileMessageRenderItem } from '@/session/messageRenderModel';
+import * as messageRenderModel from '@/session/messageRenderModel';
 import { reconcileMobileMessageRenderItems } from '@/session/messageRenderReconcile';
 import {
   buildMobileStreamingRenderWindow,
@@ -182,7 +183,9 @@ describe('message render performance', () => {
       message({ id: 't1', role: 'tool_use', toolUseId: 't1', content: { toolName: 'Read', input: {} }, createdAt: timestamp(2) }),
       message({ id: 'p1', role: 'assistant', content: 'Checking more.', createdAt: timestamp(3) }),
       message({ id: 't2', role: 'tool_use', toolUseId: 't2', content: { toolName: 'Read', input: {} }, createdAt: timestamp(4) }),
-      message({ id: 'p2', role: 'assistant', content: 'Checking again.', createdAt: timestamp(5) }),
+      // Delivery prose followed by work: the only split a running process fold allows.
+      message({ id: 'p2', role: 'assistant', content: '## Checking again.', createdAt: timestamp(5) }),
+      message({ id: 't3', role: 'tool_use', toolUseId: 't3', content: { toolName: 'Read', input: {} }, createdAt: timestamp(6) }),
       message({ id: 'final', role: 'assistant', content: 'Done.', agentMeta: { isStreaming: true }, createdAt: timestamp(7) }),
     ];
     const prefixCache = { current: null as ReturnType<typeof buildMobileStreamingRenderWindow>['prefix'] };
@@ -397,7 +400,7 @@ describe('message render performance', () => {
     const stableAssistant = message({
       id: 'cache-key-boundary',
       role: 'assistant',
-      content: 'First phase complete',
+      content: '## First phase complete',
       createdAt: timestamp(2),
     });
     const activeThinking = message({
@@ -765,7 +768,7 @@ describe('message render performance', () => {
     const stableAssistant = message({
       id: 'stable-assistant',
       role: 'assistant',
-      content: 'The first check is complete.',
+      content: '## The first check is complete.',
       createdAt: timestamp(3),
     });
     const activeThinking = message({
@@ -819,7 +822,8 @@ describe('message render performance', () => {
     const history = Array.from({ length: 2_000 }, (_, index) => message({
       id: `retained-assistant-${index}`,
       role: 'assistant',
-      content: `Completed ${index}`,
+      // The split point must be delivery prose: a running turn folds ordinary narration.
+      content: index === 1_999 ? `## Completed ${index}` : `Completed ${index}`,
       createdAt: timestamp(index),
     }));
     const activeThinking = message({
@@ -885,7 +889,7 @@ describe('message render performance', () => {
     const stableAssistant = message({
       id: 'stable-assistant',
       role: 'assistant',
-      content: 'The first pass is complete.',
+      content: '## The first pass is complete.',
       createdAt: timestamp(102),
     });
     const activeThinking = message({
@@ -948,7 +952,7 @@ describe('message render performance', () => {
     const stableAssistant = message({
       id: 'stable-after-task',
       role: 'assistant',
-      content: 'The review has started.',
+      content: '## The review has started.',
       createdAt: timestamp(2),
     });
     const activeThinking = message({
@@ -1193,6 +1197,39 @@ describe('message render performance', () => {
     }
   });
 
+  // P4-2 regression: a running turn folds earlier narration once later work appears. A prefix
+  // split at that narration would keep the old unfolded rows beside the rebuilt tail.
+  it.each([false, true])('keeps narration in the running turn without a speculative full build (history=%s)', (hasHistory) => {
+    const options = { isSessionStreaming: true, sessionId: 's1' } as const;
+    const prefixCache: {
+      current: ReturnType<typeof buildMobileStreamingRenderWindow>['prefix'];
+    } = { current: null };
+    const history = hasHistory ? createLargeDesktopMessageFixture(1) : [];
+    const activeTurn = [
+      ...(hasHistory ? [message({ id: 'fold-user', role: 'user', content: 'Check the build.', createdAt: timestamp(5) })] : []),
+      message({ id: 'fold-t1', role: 'tool_use', toolUseId: 'fold-t1', content: { toolUseId: 'fold-t1', toolName: 'Read', input: {} }, createdAt: timestamp(6) }),
+      message({ id: 'fold-r1', role: 'tool_result', toolUseId: 'fold-t1', content: 'ok', createdAt: timestamp(7) }),
+      message({ id: 'fold-note', role: 'assistant', content: 'Found it, checking once more.', createdAt: timestamp(8) }),
+      message({ id: 'fold-live', role: 'assistant', content: 'Next', agentMeta: { isStreaming: true }, createdAt: timestamp(9) }),
+    ];
+    const base = [...history, ...activeTurn];
+    const build = vi.spyOn(messageRenderModel, 'buildMobileMessageRenderItems');
+    try {
+      const first = buildMobileStreamingRenderWindow({ cacheKey: 'en', messages: base, options, prefixCache });
+      expect(build.mock.calls.map(([buildMessages]) => buildMessages)).toEqual(hasHistory ? [history, activeTurn] : [activeTurn]);
+      expect(first.items).toEqual(buildMobileMessageRenderItems(base, options));
+    } finally {
+      build.mockRestore();
+    }
+    const withTool = [
+      ...base,
+      message({ id: 'fold-t2', role: 'tool_use', toolUseId: 'fold-t2', content: { toolUseId: 'fold-t2', toolName: 'Read', input: {} }, createdAt: timestamp(10) }),
+    ];
+    const next = buildMobileStreamingRenderWindow({ cacheKey: 'en', messages: withTool, options, prefixCache });
+    expect(next.items).toEqual(buildMobileMessageRenderItems(withTool, options));
+    expect(next.items.some((item) => item.type === 'work_group' && item.key.startsWith('work-summary-'))).toBe(true);
+  });
+
   it('invalidates a truncated-turn prefix when a late tool result settles it', () => {
     const toolUse = message({
       id: 'late-tool-use',
@@ -1208,7 +1245,7 @@ describe('message render performance', () => {
     const stableAssistant = message({
       id: 'stable-after-tool',
       role: 'assistant',
-      content: 'Waiting for the remaining work.',
+      content: '## Waiting for the remaining work.',
       createdAt: timestamp(2),
     });
     const activeThinking = message({

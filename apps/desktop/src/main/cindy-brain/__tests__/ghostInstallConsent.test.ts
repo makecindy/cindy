@@ -18,6 +18,7 @@ import {
   confirmedCindyModelActions,
   confirmedHarnesses,
   confirmedFileOpenerExtensions,
+  confirmedRuntimeDefaultOn,
   confirmedTaskCapability,
   confirmedUiCapability,
   type GhostInstallConsentPrompt,
@@ -236,33 +237,39 @@ it('forces a source-change confirmation and pins it to the receiver receipt', as
   const next = manifest(['api.weather.test']), old = installed(next), prompt = userPrompt(true);
   const decision = await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'agent', origin: 'forge', force: true,
     target: { namespace: null, sourceChanged: true, otherCopies: 1 } }, old, next, reviewedDigest);
-  expect(prompt).toHaveBeenCalledWith(expect.objectContaining({ target: { namespace: null, sourceChanged: true, otherCopies: 1 }, facts: expect.objectContaining({ kind: 'update', added: [] }) }));
+  expect(prompt).toHaveBeenCalledWith(expect.objectContaining({ target: { namespace: null, sourceChanged: true, otherCopies: 1 }, facts: expect.objectContaining({ kind: 'update', added: expect.arrayContaining([expect.objectContaining({ kind: 'network' })]) }) }));
   assertGhostInstallConsent(decision, old, next, reviewedDigest);
   expect(() => assertGhostInstallConsent(decision, installed(next, { state: 'approved', revision: '00000000-0000-4000-8000-000000000002' }), next, reviewedDigest)).toThrow();
-  await expect(obtainGhostInstallConsent({ mode: 'prompt', prompt: userPrompt(false), initiator: 'agent', origin: 'forge', force: true }, old, next, reviewedDigest)).rejects.toThrow();
+  await expect(obtainGhostInstallConsent({ mode: 'prompt', prompt: userPrompt(false), initiator: 'agent', origin: 'forge', force: true,
+    target: { namespace: null, sourceChanged: true, otherCopies: 1 } }, old, next, reviewedDigest)).rejects.toThrow('用户取消了插件更新');
 });
 // Codex P1 on PR #12731: a confirmed custom-market source switch archives the old instance, so no approval is
 // inherited. Unit, real consent helpers: the switch confirmation shows the new source's full permissions (install
 // facts), the lock-time check still binds the actual receiver, and every grant follows those same facts. Before this
 // change the facts were the update diff (added: []), so tasks and pages already approved for the old source were lost.
 it('shows a source switch like a first install and grants what it showed, still pinned to the receiver', async () => {
-  const next: GhostManifest = { ...manifest(['api.weather.test']), agent: { tasks: true as const }, mcpApps: {
+  const next: GhostManifest = { ...manifest(['api.weather.test']), agent: { tasks: true as const }, subscribe: {
+    hooks: ['will-model-request', 'did-tool-result'], defaultOn: true as const }, mcpApps: {
     ui: { resources: [{ uri: 'ui://workspace', file: 'ui/workspace.html' }], tools: {} },
   } };
-  const old = installed(next), prompt = vi.fn<GhostInstallConsentPrompt>(async () => true);
+  // The old source already had default-on; the switch still needs it re-granted and must not read
+  // that prior approval as "nothing new" (unit, real consent helpers).
+  const old = { ...installed(next), approvedRuntimeDefaultOn: true }, prompt = vi.fn<GhostInstallConsentPrompt>(async () => true);
   const decision = await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'user', origin: 'custom-market',
     force: true, freshGrant: true, originSourceChanged: true }, old, next, reviewedDigest);
   const facts = prompt.mock.calls[0][0].facts;
   expect(facts.kind).toBe('install');
-  expect(facts.kind === 'install' && facts.permissions.map(item => item.key)).toEqual(expect.arrayContaining(['agent:tasks', 'ui:pages']));
+  expect(facts.kind === 'install' && facts.permissions.map(item => item.key)).toEqual(expect.arrayContaining(['agent:tasks', 'ui:pages', 'runtime-default-on']));
   assertGhostInstallConsent(decision, old, next, reviewedDigest);
   expect(() => assertGhostInstallConsent(decision, installed(next, { state: 'approved', revision: '00000000-0000-4000-8000-000000000002' }), next, reviewedDigest)).toThrow();
   expect(confirmedTaskCapability(decision, old, next)).toBe(true);
   expect(confirmedUiCapability(decision, old, next)).toBe(true);
+  expect(confirmedRuntimeDefaultOn(decision, old, next)).toBe(true);
   // The same confirmation without the switch is the ordinary update: nothing new to grant.
   const update = await obtainGhostInstallConsent({ mode: 'prompt', prompt: userPrompt(true), initiator: 'user',
     origin: 'custom-market', force: true }, old, next, reviewedDigest);
   expect(confirmedTaskCapability(update, old, next)).toBeUndefined();
+  expect(confirmedRuntimeDefaultOn(update, old, next)).toBe(false);
 });
 it('records tasks only when that capability was included in explicit install/update consent', async () => {
   const next = {...manifest(['api.weather.test']),agent:{tasks:true as const}};
@@ -345,11 +352,57 @@ it('asks for task engines as their own permission and records only the engines t
   // Approved before: an identical update needs nothing, an added engine counts as more permissions.
   const approved = { ...installed(next), approvedHarnesses: ['dsh'] };
   expect(await obtainGhostInstallConsent(policy, approved, next, reviewedDigest)).toEqual({ mode: 'unprompted' });
+  // #14887 (unit): replacing the market package with the same engine must ask again.
+  prompt.mockClear();
+  const local = { ...next, version: '1.1.0' };
+  const replacement = await obtainGhostInstallConsent({ ...policy, origin: 'local-file', force: true,
+    target: { namespace: null, sourceChanged: true, otherCopies: 0 } }, approved, local, reviewedDigest);
+  expect(prompt.mock.calls[0][0].facts).toMatchObject({ kind: 'update', previousVersion: '1.0.0', version: '1.1.0',
+    added: expect.arrayContaining([expect.objectContaining({ key: 'harnesses' })]) });
+  assertGhostInstallConsent(replacement, approved, local, reviewedDigest);
+  expect(confirmedHarnesses(replacement, approved, local)).toEqual(['dsh']);
   const grown = withNode([dsh, { ...dsh, id: 'dsh-fast', name: 'DeepSeek Fast' }]);
   await expect(obtainGhostInstallConsent({ mode: 'automatic' }, approved, grown, reviewedDigest)).rejects.toSatisfy(isGhostInstallConsentRequiredError);
   // An engine whose protocol this Host cannot run is kept as data and asks for nothing.
   const inactive = withNode([{ ...dsh, protocol: 'acp/2' }]);
   expect(confirmedHarnesses(await obtainGhostInstallConsent({ ...policy, prompt: userPrompt(true) }, null, inactive, reviewedDigest), null, inactive)).toEqual([]);
+});
+
+/*
+ * 测试价值
+ * - 生产入口与可观察结果：obtainGhostInstallConsent 把 `subscribe.defaultOn`（对本机所有任务生效）单列成一项权限，
+ *   confirmedRuntimeDefaultOn 只在用户看到并同意后写入 receipt。
+ * - Bug／规则依据：plugin-security-and-authoring.md §3.1（独立 key）与 §5 红线（Host 认识字段前就声明的不得随升级静默生效）。
+ * - 现有覆盖缺口：默认生效是新权限项，与执行引擎同一类先例。
+ * - 最小失败输入：同一份声明 defaultOn 的 manifest，已装实例 receipt 没有同意标记。
+ * - tier：unit。实测耗时：随本文件整体约 1s。
+ */
+it('asks once whether a pure optimisation plugin applies to every task, and records only what the user saw', async () => {
+  const fold = () => {
+    const result = validateGhostManifest({ schemaVersion: 3, minCindyVersion: '0.1.61', id: 'tool-fold', name: 'Tool Fold',
+      version: '1.0.0', entry: 'main.js', subscribe: { hooks: ['will-model-request', 'did-tool-result'], defaultOn: true } });
+    if (!result.ok) throw new Error(result.reason);
+    return result.manifest;
+  };
+  const next = fold();
+  const prompt = vi.fn<GhostInstallConsentPrompt>(async () => true);
+  const policy = { mode: 'prompt' as const, prompt, initiator: 'user' as const, origin: 'market' as const };
+  const fresh = await obtainGhostInstallConsent(policy, null, next, reviewedDigest);
+  expect(prompt.mock.calls[0][0].facts).toMatchObject({ kind: 'install',
+    permissions: expect.arrayContaining([expect.objectContaining({ key: 'runtime-default-on' })]) });
+  expect(confirmedRuntimeDefaultOn(fresh, null, next)).toBe(true);
+  expect(confirmedRuntimeDefaultOn({ mode: 'unprompted' }, null, next)).toBe(false);
+  // 发行方不代批：服务端默认安装同样拿不到对「读取、改写本机每个任务请求」的知情同意。
+  expect(confirmedRuntimeDefaultOn({ mode: 'exempt', reason: 'server-default-install' }, null, next)).toBe(false);
+  // Installed by a Host that did not know `defaultOn`: the next update asks, it never takes effect silently.
+  const preDeclared = installed(next);
+  prompt.mockClear();
+  const upgrade = await obtainGhostInstallConsent(policy, preDeclared, next, reviewedDigest);
+  expect(prompt.mock.calls[0][0].facts).toMatchObject({ kind: 'update', added: [expect.objectContaining({ key: 'runtime-default-on' })] });
+  expect(confirmedRuntimeDefaultOn(upgrade, preDeclared, next)).toBe(true);
+  // Consent recorded before: an identical update needs nothing more.
+  const approved = { ...installed(next), approvedRuntimeDefaultOn: true };
+  expect(await obtainGhostInstallConsent(policy, approved, next, reviewedDigest)).toEqual({ mode: 'unprompted' });
 });
 
 // Unit regression through the install/update consent entry point. An older
@@ -532,6 +585,31 @@ describe('obtainGhostInstallConsent', () => {
         expect(() => verifyGhostPackageApproval(staleDecision, current, next, reviewedDigest)).not.toThrow();
         expect(() => assertGhostEngineInterruptionConsent(staleDecision, current)).toThrow('未经确认的运行中任务');
       }
+
+      // Deferring after active tasks finishes produces a confirmed decision bound to the package
+      // without interruption clearance, so lock-time commit fails closed if any turn is still running.
+      const deferPrompt = Object.assign(
+        vi.fn<GhostInstallConsentPrompt>(async () => true),
+        { requestOutcome: vi.fn(async () => 'defer' as const) },
+      );
+      const deferredDecision = await obtainGhostInstallConsent(
+        { mode: 'prompt', prompt: deferPrompt, initiator: 'user', origin: 'market', allowDeferAfterEngineTurns: true },
+        current,
+        next,
+        reviewedDigest,
+      );
+      expect(deferPrompt.requestOutcome).toHaveBeenCalledWith(
+        expect.objectContaining({
+          runningEngineTurnCount: 1,
+          allowDeferAfterEngineTurns: true,
+        }),
+      );
+      expect(deferredDecision).toMatchObject({ mode: 'confirmed', forced: true, deferAfterEngineTurns: true });
+      expect('confirmedEngineTurnCount' in deferredDecision ? deferredDecision.confirmedEngineTurnCount : undefined).toBeUndefined();
+      expect(() => assertGhostEngineInterruptionConsent(deferredDecision, current)).toThrow('未经确认的运行中任务');
+      runningA = false;
+      expect(() => assertGhostEngineInterruptionConsent(deferredDecision, current)).not.toThrow();
+      expect(() => verifyGhostPackageApproval(deferredDecision, current, next, reviewedDigest)).not.toThrow();
     } finally {
       stopA();
       stopB();
@@ -751,10 +829,18 @@ describe('interactive page consent', () => {
     if (kind === 'uri-and-domain') await expect(decision).rejects.toThrow();
     else await expect(decision).resolves.toEqual({ mode: 'unprompted' });
   });
-  it.each(['page', 'domain', 'app-access'] as const)('requires consent when adding %s', async kind => {
+  it.each(['page', 'domain', 'exact-origin', 'app-access'] as const)('requires consent when adding %s', async kind => {
     const base = pages(), next = structuredClone(base), old = { ...installed(base), uiCapabilityApproved: true as const };
     if (kind === 'page') getPluginToolUi(next)!.resources.push({ uri: 'ui://second', file: 'ui/second.html' });
     if (kind === 'domain') getPluginToolUi(next)!.resources[0].csp = { connectDomains: ['https://api.weather.test'] };
+    // The network grant is already approved; adding it to the page still expands
+    // page authority and must not disappear from the installation consent diff.
+    if (kind === 'exact-origin') {
+      const origin = 'ws://127.0.0.1:48731';
+      base.network!.hosts!.push(origin);
+      next.network!.hosts!.push(origin);
+      getPluginToolUi(next)!.resources[0].csp = { connectDomains: [origin] };
+    }
     if (kind === 'app-access') getPluginToolUi(next)!.tools.save.visibility = ['model', 'app'];
     await expect(obtainGhostInstallConsent({ mode: 'automatic' }, old, next, reviewedDigest)).rejects.toThrow();
     const reduced = structuredClone(base); getPluginToolUi(reduced)!.tools.open.visibility = ['model'];

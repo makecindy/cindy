@@ -389,6 +389,8 @@ export function BotModelChainEditor({
           {...(groupsAllowed ? {
             modelGroups: {
               config: groupsConfig,
+              // A saved companion source only delegates when the owner explicitly chose a route.
+              memberPinned: !!route.providerId && !route.modelGroup,
               active: route.modelGroup && groupsConfig.routes.some((item) => item.id === route.modelGroup)
                 ? { type: 'route' as const, id: route.modelGroup }
                 : null,
@@ -418,6 +420,8 @@ export function BotModelChainEditor({
                     providerDisplayName(provider, t),
                     provider.openAiAccount?.identity?.trim() ||
                       provider.subscriptionAccount?.identity?.trim(),
+                    t,
+                    provider.customName,
                   )}
                 </p>
               ) : null;
