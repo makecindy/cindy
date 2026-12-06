@@ -519,6 +519,7 @@ describe('openAcpSession handshake', () => {
   //   通用层不为任何具体 CLI 写特例——只拿 Cindy 自己下发的服务名去比对对端 details，语言无关；
   //   不照抄 dsh-acp 的错误文案（#13436 因此被拒）。
   //   评审（greptile／codex，2026-12-04）要求：没点名就不改写、网络形态保留、日志先脱敏。
+  //   评审（codex，2026-12-06）要求：内置服务在「外部工具」里没有条目，不能把用户指过去。
   // - 现有覆盖缺口：既有握手用例只覆盖带 _meta.cindy 分类的错误（额度/鉴权/网络），没有覆盖
   //   无分类的 -32603，也没断言 MCP 名称出现在提示里或日志里的令牌被抹掉。
   // - 最小失败输入：session/new 回 { code: -32603, message: 'Internal error',
@@ -550,7 +551,9 @@ describe('openAcpSession handshake', () => {
     expect(failure).toMatchObject({ code: -32603, failedServer, cause: expect.any(Error) });
     const message = (failure as Error).message;
     expect(message).toContain(`MCP server "${failedServer}"`);
-    expect(message).toContain('Settings → Tools → External tools');
+    // None of these ids is user-defined, and only user-defined MCPs have a row in External tools.
+    expect(message).not.toContain('External tools');
+    expect(message).toContain('Retry, or run this task with another engine.');
     expect(message).not.toContain('secret');
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0]![1]).toMatchObject({ code: -32603, failedServer });
@@ -584,6 +587,7 @@ describe('openAcpSession handshake', () => {
     expect(failure).toBeInstanceOf(AcpSessionSetupError);
     expect(failure).toMatchObject({ failedServer: 'custom_mcp-2', failedServerLabel: '财务工具' });
     expect((failure as Error).message).toContain('MCP server "财务工具"');
+    expect((failure as Error).message).toContain('Settings → Tools → External tools');
     expect(warn.mock.calls[0]![1]).toMatchObject({ failedServer: 'custom_mcp-2' });
     expect(agent.sent[1]!.params).toMatchObject({ mcpServers: [{ name: 'custom_mcp-2' }] });
     expect(JSON.stringify(agent.sent)).not.toContain('财务工具');
@@ -624,12 +628,13 @@ describe('openAcpSession handshake', () => {
   // - Bug／规则依据：评审（codex，2026-12-06）——`details.includes(name)` 会把
   //   `Unable to initialize API client` 里的 `client`（桌面本机应用下发的服务名，
   //   apps/desktop/src/main/local-agent/{server,runtime}.ts）当成 MCP 故障；`redactSensitiveText`
-  //   的 query 规则只认 api_key / access_token 等，AWS `X-Amz-Signature` 与 Azure SAS `sig` 原样落盘。
+  //   的 query 规则只认 api_key / access_token 等，AWS `X-Amz-Signature` 与 Azure SAS `sig` 原样落盘；
+  //   凭证也可以在 userinfo 或路径里（Slack webhook），逐种形态去抹永远漏，所以日志里不留任何 URL。
   //   通用层不为任何具体 CLI 写特例：判定只看 Cindy 自己下发的服务名。
   // - 现有覆盖缺口：既有用例的 details 都以 `mcp-client(name):` 开头，没有覆盖「名字只是英文单词
-  //   的一部分」与「预签名 URL 落进日志」。
+  //   的一部分」与「URL 里的凭证落进日志」。
   // - 最小失败输入：details 为 `Unable to initialize API client`（下发服务名 `client`）；
-  //   peer message 为带 `X-Amz-Signature=` / `?sig=` 的 URL。
+  //   peer message 为带 `X-Amz-Signature=` / `?sig=` / `user:password@` / 路径凭证的 URL。
   // - tier：unit（进程内假对端，无真实等待）。
   it.each([
     { name: 'a server name that only appears inside a word', details: 'Unable to initialize API client', server: 'client', peerMessage: 'Unable to initialize API client', rewritten: false },
@@ -637,6 +642,7 @@ describe('openAcpSession handshake', () => {
     { name: 'a presigned S3 URL in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://b.s3.amazonaws.com/x?X-Amz-Credential=AKIA1&X-Amz-Signature=deadbeefcafe1234 failed', rewritten: true },
     { name: 'an Azure SAS signature in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://acct.blob.core.windows.net/c/b?sv=2021&sig=SuperSecretSig123 failed', rewritten: true },
     { name: 'URL userinfo in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://alice:p4ssw0rd@mcp.example/x failed', rewritten: true },
+    { name: 'a capability URL whose path is the credential', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'POST https://hooks.slack.com/services/T000/B000/xoxb-path-secret failed', rewritten: true },
     { name: 'the MCP protocol role rather than a server name', details: 'MCP client: Unknown model gpt-x', server: 'client', peerMessage: 'MCP client: Unknown model gpt-x', rewritten: false },
   ])('keeps attribution and credentials out of the failure report: $name', async ({ details, server, peerMessage, rewritten }) => {
     const agent = createFakeAgent({
@@ -660,6 +666,8 @@ describe('openAcpSession handshake', () => {
     expect(logged).not.toContain('deadbeefcafe1234');
     expect(logged).not.toContain('SuperSecretSig123');
     expect(logged).not.toContain('p4ssw0rd');
+    expect(logged).not.toContain('xoxb-path-secret');
+    expect(logged).not.toMatch(/https?:\/\//);
     expect(agent.closedByClient).toBe(true);
   });
 

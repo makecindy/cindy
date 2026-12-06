@@ -499,10 +499,15 @@ export class AcpSessionSetupError extends Error {
     /** What the settings row shows, when the hidden wire id differs from it. */
     readonly failedServerLabel = failedServer,
   ) {
-    super(`MCP server "${failedServerLabel}" could not connect or sync its tools, so the plugin engine did not start this task. Check that connection in Settings → Tools → External tools, then retry, or run this task with another engine.`);
+    // Only a user-defined MCP has a row in Settings → Tools → External tools; a built-in server
+    // (cindy_memory, cindy, …) has none, so that route would send the user nowhere.
+    super(`MCP server "${failedServerLabel}" could not connect or sync its tools, so the plugin engine did not start this task. ${failedServer.startsWith(USER_DEFINED_MCP_ID_PREFIX) ? 'Check that connection in Settings → Tools → External tools, then retry' : 'Retry'}, or run this task with another engine.`);
     this.name = 'AcpSessionSetupError';
   }
 }
+
+/** Ids the settings dialog mints for user-defined MCPs (renderer McpServerDialog.tsx). */
+const USER_DEFINED_MCP_ID_PREFIX = 'custom_';
 
 /** Words that name a role in the protocol, not a server Cindy sent. */
 const MCP_ROLE_WORDS = new Set(['mcp', 'client', 'server']);
@@ -530,16 +535,12 @@ function escapeRegExp(value: string): string {
 }
 
 /**
- * Credentials a peer carries in its own text. `redactSensitiveText` only knows a few query names, so
- * presigned-URL signatures (`X-Amz-Signature`, Azure SAS `sig`) would land in the log verbatim:
- * keep the query keys, drop every value, and drop the fragment. It also leaves URL userinfo
- * (`https://alice:password@host`) intact, so drop that too.
+ * The peer's text is user data: keep the reason, drop every URL. `redactSensitiveText` only knows a
+ * few query names, and a credential can sit anywhere in a URL — userinfo, query, fragment or an
+ * opaque path segment (a Slack webhook) — so no URL of any scheme reaches the log.
  */
 function redactPeerDiagnostic(text: string): string {
-  return redactSensitiveText(text)
-    .replace(/(\/\/)[^/@\s]+@/g, '$1[REDACTED]@')
-    .replace(/([?&][^=&#\s]+=)[^\s&#]*/g, '$1[REDACTED]')
-    .replace(/#[^\s]*/g, '');
+  return redactSensitiveText(text).replace(/\b[a-z][a-z0-9+.-]+:\/\/[^\s"'<>]+/gi, '[REDACTED_URL]');
 }
 
 function authAware(error: unknown, init: AcpInitializeResult): unknown {
