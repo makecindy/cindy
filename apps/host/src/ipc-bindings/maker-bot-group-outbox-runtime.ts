@@ -7,6 +7,7 @@ import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registr
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { MakerBotGroupOutboxDeps } from './maker-bot-group-outbox.js';
 import type { createHostGroupEntry } from '../agent/group-entry.js';
+import { onAppSessionInvalidated } from '../../../desktop/src/main/appSessionState.js';
 
 interface DbPorts { drizzle: NonNullable<Parameters<typeof ledger.hasRef>[1]> }
 const DOCUMENT_LEASE_MS = 60_000;
@@ -34,12 +35,14 @@ export interface HostBotGroupOutboxRuntimeDeps {
   ownerRoot: () => string;
   db: () => DbPorts;
   parseBlobUrl: (url: string) => { hash: string; ext: string } | null;
-  groupEntry: () => Pick<ReturnType<typeof createHostGroupEntry>, 'sendOutboxMessage'> | null;
+  groupEntry: () => Pick<ReturnType<typeof createHostGroupEntry>, 'sendOutboxMessage' | 'readOutboxReceipt'> | null;
   publish: (event: unknown) => void;
 }
 
 export function createHostBotGroupOutboxRuntime(deps: HostBotGroupOutboxRuntimeDeps): {
-  botGroupOutbox: NonNullable<MakerBotGroupOutboxDeps['botGroupOutbox']>;dispose(): void;
+  botGroupOutbox: NonNullable<MakerBotGroupOutboxDeps['botGroupOutbox']>;
+  recoverReceipts(): Promise<void>;
+  dispose(): void;
 } {
   const senders = new Map<string, HostOutboxSender>();
   const passive = new HostOutboxSender();
@@ -80,6 +83,7 @@ export function createHostBotGroupOutboxRuntime(deps: HostBotGroupOutboxRuntimeD
     assertWritable: deps.assertWritable,
     ownerRoot: deps.ownerRoot,
     legacyPolicy: 'preserve',
+    readReceipt: (input, assertCurrent) => deps.groupEntry()?.readOutboxReceipt(input, assertCurrent),
     retain: async (entry: BotGroupOutboxStoredEntry, check: () => void) => {
       const db = deps.db().drizzle;
       return retainBotGroupOutboxMedia(entry, check, {
@@ -103,6 +107,7 @@ export function createHostBotGroupOutboxRuntime(deps: HostBotGroupOutboxRuntimeD
     },
     publish: deps.publish,
   });
+  const offOwner = onAppSessionInvalidated(() => queueMicrotask(storage.observeOwner));
   return {
     botGroupOutbox: {
       access: (input: unknown, ctx: HostIpcHandlerContext) => storage.access(input, ctx.signal),
@@ -116,6 +121,14 @@ export function createHostBotGroupOutboxRuntime(deps: HostBotGroupOutboxRuntimeD
         }, ctx.signal);
       },
     },
-    dispose() { for (const sender of senders.values()) sender.dispose(); senders.clear(); },
+    async recoverReceipts() {
+      if (!deps.groupEntry()) return;
+      try { await storage.recoverReceipts(); } catch { /* Retry on release or the next writable command. */ }
+    },
+    dispose() {
+      offOwner();
+      for (const sender of senders.values()) sender.dispose();
+      senders.clear();
+    },
   };
 }

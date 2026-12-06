@@ -20,6 +20,7 @@ import { CHAT_AUTH_RETRY_MS, ChatResponseError, chatErrorDiagnostic, chatGroupFa
 import { chatWorkBackoffMs } from '../../../desktop/src/main/maker-ipc/chatWorkPolling.js';
 import type { BotGroupLaneTerminal } from '../../../desktop/src/main/maker-ipc/botGroupChatService.js';
 import type { BotGroupOutboxSendAuthority } from '../../../desktop/src/main/maker-ipc/botGroupOutboxCore.js';
+import { readChatGroupSendReceipt } from '../../../desktop/src/main/maker-ipc/chatGroupSend.js';
 import type { Execution } from '../../../desktop/src/main/maker-ipc/chatExecutionCore.js';
 import { RequestNotSentError } from '../../../desktop/src/main/serverApiClient.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -113,7 +114,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
   let startupFailures = 0;
   let startupRetry: ReturnType<typeof setTimeout> | undefined;
   const seenUnmatchedActiveBots = new Set<string>();
-  const writeAuthority = new AsyncLocalStorage<{ assertCurrent(): void; signal?: AbortSignal }>();
+  const writeAuthority = new AsyncLocalStorage<Pick<BotGroupOutboxSendAuthority, 'assertCurrent'>
+    & Partial<Omit<BotGroupOutboxSendAuthority, 'assertCurrent'>>>();
   const identityCache = createChatIdentityCache<Awaited<ReturnType<typeof readIdentity>>>(now);
   let listRead: GroupRead<BotGroupDetail[]> | undefined;
   let desktopListRead: GroupRead<DesktopGroupList> | undefined;
@@ -387,6 +389,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
         ...install.bind(scope), me: person.me, assistant: person.assistant, projection: liveProjection,
         snapshot: id => validatedSnapshot(executionRequest, id), controllerSnapshot: snapshot,
         controllerRequest: request, feed: changes, changed: emitChanged, directory: person.executionDirectory,
+        outboxReceipt: () => writeAuthority.getStore()?.acknowledge,
         rethrowOutboxError(error) {
           const authority = writeAuthority.getStore();
           if (!authority?.signal) return;
@@ -869,6 +872,10 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     sendOutboxMessage(input: unknown, authority: BotGroupOutboxSendAuthority) {
       authority.assertCurrent();
       return writeAuthority.run(authority, () => sendMessage(input));
+    },
+    readOutboxReceipt(input: unknown, assertCurrent: () => void) {
+      const endpoint = ports.endpoint?.();
+      if (!disposed && endpoint) return readChatGroupSendReceipt(endpoint, input, assertCurrent);
     },
     agentTools: hostAgentTools,
     async listScheduleGroupRooms() {

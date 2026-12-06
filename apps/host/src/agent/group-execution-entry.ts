@@ -4,6 +4,7 @@ import type { CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/
 import { createChatGroupQuote } from '../../../desktop/src/main/maker-ipc/chatGroupQuote.js';
 import { projectChatServerPlan } from '../../../desktop/src/main/maker-ipc/chatGroupPlanView.js';
 import { createChatGroupSend } from '../../../desktop/src/main/maker-ipc/chatGroupSend.js';
+import type { BotGroupOutboxSendAuthority } from '../../../desktop/src/main/maker-ipc/botGroupOutboxCore.js';
 import { createChatExecutionPlans, discussionSource } from '../../../desktop/src/main/maker-ipc/chatExecutionPlans.js';
 import { ordinaryExecution } from '../../../desktop/src/main/maker-ipc/chatExecutionRequests.js';
 import type { ChatExecutionCorePorts, Execution, ServerPlan } from '../../../desktop/src/main/maker-ipc/chatExecutionCore.js';
@@ -50,6 +51,7 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
   assistant: string | null;
   projection: Projection;
   controllerRequest: ChatRequest;
+  outboxReceipt(): BotGroupOutboxSendAuthority['acknowledge'] | undefined;
   rethrowOutboxError(error: unknown): void;
   snapshot(roomId: string): Promise<Snapshot>;
   controllerSnapshot(roomId: string): Promise<Snapshot>;
@@ -76,6 +78,7 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
     groupSnapshot: controllerSnapshot, directSnapshot: async () => { throw new Error('NOT_A_GROUP'); },
     snapshotNeedsConfirmation: () => true, quoteSnapshot: createChatGroupQuote(controllerRequest, projection), media: local.media,
     markStartedHere: (...args) => executor.core.markStartedHere(...args),
+    outboxReceipt: ports.outboxReceipt,
     runtime: { ...runtime, decidePlan: ports.decidePlan, prepareAttachments: ports.prepareAttachments },
     caps: () => ({ groupDiscussionParity: me.capabilities?.groupDiscussionParity === 1, independentReplies, singleSpeaker,
       supportsMemberMentionAll: me.capabilities?.groupMemberMentionAll === 1,

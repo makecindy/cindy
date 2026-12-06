@@ -80,11 +80,14 @@ async function fixture(t) {
     ...ports, assertWritable, holdGeneration: () => holdGeneration, now: () => time,
     db: () => ({ drizzle: ledger }),
     parseBlobUrl: url => ({ hash: new URL(url).hostname, ext: 'png' }),
-    groupEntry: () => ({ async sendOutboxMessage(input) {
-      sends.push(input);
-      await deliveryGate?.();
-      return { ok: true, messageId: `receipt-${input.clientId}` };
-    } }),
+    groupEntry: () => ({
+      readOutboxReceipt() {},
+      async sendOutboxMessage(input) {
+        sends.push(input);
+        await deliveryGate?.();
+        return { ok: true, messageId: `receipt-${input.clientId}` };
+      },
+    }),
     publish: () => onPublication?.(),
   });
   let runtime = makeRuntime();

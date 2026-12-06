@@ -4227,7 +4227,10 @@ const accountSwitcher = createHostAccountSwitcher({
   },
   clearUnavailable: () => { runtime.unavailable = null; },
   clearEvents: () => eventHub.clear(),
-  publishAuthChanged: () => eventHub.publish({ type: 'auth_changed', ...projectAuthState() }),
+  publishAuthChanged: () => {
+    eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
+    void hostBotGroupOutbox.recoverReceipts();
+  },
   log: (level, message, fields) => hostLog[level](message, fields),
 });
 
@@ -4997,6 +5000,7 @@ function startDeviceLink(): void {
   refreshCompanionRuntime = authChanged => {
     refreshCompanionAndDirectory(authChanged);
     groupEntry?.refreshExecution();
+    void hostBotGroupOutbox.recoverReceipts();
   };
   const decidePlan = createBotGroupPlanDecider((prompt, opts) => {
     const graph = agentGraph;

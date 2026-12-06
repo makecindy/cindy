@@ -13,6 +13,7 @@ import { botGroupErrorVariant } from '@cindy/maker-shared/botGroupPresentation';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
+import type { CommitChatSendReceipt } from './chatSendJournal.js';
 import type { BotGroupSendInput, BotGroupSendResult } from '../../shared/botGroupChat.js';
 import { isExplicitBotGroupOutboxSubmission } from '../../shared/botGroupOutboxStorage.js';
 import type {
@@ -80,6 +81,8 @@ function storageFailure(error: unknown): never {
 const permanent = new Set(['QUOTE_UNAVAILABLE', 'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN',
   'INVALID_PARAMS', 'INVALID_ATTACHMENT', 'ATTACHMENT_TOO_LARGE', 'NOT_FOUND', 'PERMISSION_DENIED']);
 const deliveryUnconfirmed = 'newChat.remoteOutbox.deliveryUnconfirmed';
+const sameOwner = (a: BotGroupOutboxOwner, b: BotGroupOutboxOwner) =>
+  a.dataOwnerId === b.dataOwnerId && a.generation === b.generation;
 const retryBlocked = (row: BotGroupOutboxStoredEntry) =>
   row.retryAt !== undefined && (row.status === 'failed' || row.retryAt > Date.now());
 
@@ -93,7 +96,16 @@ export type BotGroupOutboxSender = {
 type Sender = BotGroupOutboxSender;
 interface Claim { sender: Sender; token: string; revision: number; owner: BotGroupOutboxOwner }
 interface PendingIntent { action: 'edit' | 'remove'; revision: number; operationId?: string }
-interface Settlement { entryRevision: number; result: BotGroupSendResult; resultUnknown: boolean }
+interface Settlement {
+  entryRevision: number;
+  result: BotGroupSendResult;
+  resultUnknown: boolean;
+  confirmed?: {
+    execution: BotGroupOutboxExecution;
+    pending: BotGroupOutboxStoredEntry;
+    confirm?: CommitChatSendReceipt;
+  };
+}
 interface AcceptedOperation { key: string; signatureHash: string; source?: BotGroupOutboxEditSource }
 const acceptedOperation = (row: BotGroupOutboxStoredEntry): AcceptedOperation => ({
   key: rowKey(row), signatureHash: hash(row.businessSignature ?? ''), source: row.enqueueSource,
@@ -105,6 +117,7 @@ interface Account {
   operations: Map<string, AcceptedOperation>; intents: Map<string, PendingIntent>;
   tombstones: Map<string, BotGroupOutboxStoredEntry>;
   inFlight: Map<string, number>; settlements: Map<string, Settlement>;
+  journalReceipts: Map<string, string>;
 }
 export interface StorageDependencies {
   currentOwner: () => BotGroupOutboxOwner;
@@ -116,6 +129,7 @@ export interface StorageDependencies {
   retain: (entry: BotGroupOutboxStoredEntry, check: () => void) => Promise<() => Promise<void>>;
   release: (groupId: string, clientId: string) => Promise<void>;
   releaseReplaced?: (replacement: BotGroupOutboxStoredEntry) => Promise<void>;
+  readReceipt?: (input: BotGroupOutboxStoredEntry['input'], assertCurrent: () => void) => string | undefined;
   publish?: (event: BotGroupOutboxChanged) => void;
   /** Embedded Desktop preserves parent adoption. Host keeps legacy rows until explicit submit. */
   legacyPolicy?: 'adopt' | 'preserve';
@@ -125,6 +139,7 @@ export interface StorageDependencies {
 export interface BotGroupOutboxSendAuthority {
   assertCurrent(): void;
   signal: AbortSignal;
+  acknowledge(messageId: string, confirm: CommitChatSendReceipt): void;
 }
 
 /** One existing outbox, one storage queue. No network await ever runs inside serial(). */
@@ -135,10 +150,12 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
   const watching = new WeakSet<Sender>();
   const preserveLegacy = deps.legacyPolicy === 'preserve';
   const requiresSubmit = (row: BotGroupOutboxStoredEntry) => preserveLegacy && !isExplicitBotGroupOutboxSubmission(row);
+  const awaitingReceipt = (row: BotGroupOutboxStoredEntry) => preserveLegacy && row.deliveryPending === true
+    && row.status !== 'sent' && !row.editHold && !requiresSubmit(row);
   const waitsForSend = (row: BotGroupOutboxStoredEntry) =>
-    row.status !== 'sent' && (!preserveLegacy || row.status === 'sending') && !requiresSubmit(row);
+    row.status !== 'sent' && (!preserveLegacy || row.status === 'sending') && !requiresSubmit(row) && !awaitingReceipt(row);
   let chain = Promise.resolve<unknown>(undefined);
-  let lastOwner: string | null = null;
+  let lastOwner: BotGroupOutboxOwner | undefined;
   const serial = <T>(operation: () => Promise<T>): Promise<T> => {
     const pending = chain.then(operation);
     chain = pending.catch(() => undefined);
@@ -168,20 +185,28 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       try { deps.publish?.({ owner: { ...owner }, instanceId, revision: state.revision }); } catch { /* Invalidation hints cannot undo a commit. */ }
     }
   };
-  async function save(state: Account, entry: BotGroupOutboxStoredEntry, assertCurrent: () => void) {
+  function encode(entry: BotGroupOutboxStoredEntry): string {
     const raw = JSON.stringify(entry);
     if (Buffer.byteLength(raw) > 8 * 1024 * 1024) fail('TOO_LARGE');
+    return raw;
+  }
+  function writeRow(state: Account, entry: BotGroupOutboxStoredEntry, raw: string, assertCurrent: () => void) {
     assertCurrent();
-    const rollback = await deps.retain(entry, assertCurrent);
-    try {
-      assertCurrent();
-      mkdirSync(state.root, { recursive: true, mode: 0o700 });
-      atomicWriteFileSync(filename(state, rowKey(entry)), raw);
-    } catch (error) { await rollback().catch(() => undefined); throw error; }
-    state.rows.set(rowKey(entry), entry);
-    if (entry.coordinated) state.protected.add(rowKey(entry));
+    const key = rowKey(entry);
+    mkdirSync(state.root, { recursive: true, mode: 0o700 });
+    atomicWriteFileSync(filename(state, key), raw);
+    state.rows.set(key, entry);
+    state.journalReceipts.delete(key);
+    if (entry.coordinated) state.protected.add(key);
     if (entry.enqueueOperationId) state.operations.set(entry.enqueueOperationId, acceptedOperation(entry));
     publish(state);
+  }
+  async function save(state: Account, entry: BotGroupOutboxStoredEntry, assertCurrent: () => void) {
+    const raw = encode(entry);
+    assertCurrent();
+    const rollback = await deps.retain(entry, assertCurrent);
+    try { writeRow(state, entry, raw, assertCurrent); }
+    catch (error) { await rollback().catch(() => undefined); throw error; }
   }
   async function erase(state: Account, key: string, assertCurrent: () => void) {
     assertCurrent();
@@ -191,6 +216,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
     // A committed null wins over .bak even when reference release/cleanup subsequently fails.
     atomicWriteFileSync(filename(state, key), 'null');
     state.rows.delete(key); state.claims.delete(key); state.intents.delete(key);
+    state.journalReceipts.delete(key);
     state.tombstones.set(key, row);
     state.protected.add(key); publish(state);
     await cleanupTombstone(state, key, row, assertCurrent);
@@ -235,13 +261,30 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       } catch { assertCurrent(); /* Source relation stays durable; retry before any later cleanup. */ }
     }
   }
+  function finishSettlement(state: Account, key: string): void {
+    state.settlements.delete(key); state.inFlight.delete(key); state.claims.delete(key);
+  }
   function observeOwner(): void {
-    const current = deps.currentOwner().dataOwnerId;
-    if (lastOwner === current) return;
+    const current = deps.currentOwner();
+    if (lastOwner && sameOwner(lastOwner, current)) return;
     // Only continuous same-account generation repair may retry a failed cancellation intent.
-    // Durable holds/tombstones and Main network requests survive; uncommitted UI intentions do not.
-    for (const previous of accounts.values()) { previous.claims.clear(); previous.intents.clear(); }
-    lastOwner = current;
+    for (const previous of accounts.values()) {
+      if (lastOwner?.dataOwnerId !== current.dataOwnerId) { previous.claims.clear(); previous.intents.clear(); }
+      if (!preserveLegacy) continue;
+      let discarded = false;
+      for (const [key, settlement] of previous.settlements) {
+        if (settlement.confirmed && !sameOwner(settlement.confirmed.execution.owner, current)) {
+          finishSettlement(previous, key);
+          discarded = true;
+        }
+      }
+      if (discarded) publish(previous);
+    }
+    lastOwner = { ...current };
+  }
+  function journalReceipt(row: BotGroupOutboxStoredEntry, assertCurrent: () => void): string | undefined {
+    try { return deps.readReceipt?.(row.input, assertCurrent); }
+    catch { assertCurrent(); return undefined; }
   }
   async function account(owner: BotGroupOutboxOwner, assertCurrent: () => void): Promise<Account> {
     assertCurrent(); observeOwner();
@@ -249,12 +292,13 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
     if (!state || state.root !== deps.ownerRoot()) {
       state = { ownerId: owner.dataOwnerId!, root: deps.ownerRoot(), revision: 0, loaded: false,
         rows: new Map(), claims: new Map(), high: new Map(), blocked: new Set(), migrationFailed: new Set(), protected: new Set(),
-        operations: new Map(), intents: new Map(), tombstones: new Map(), inFlight: new Map(), settlements: new Map() };
+        operations: new Map(), intents: new Map(), tombstones: new Map(), inFlight: new Map(), settlements: new Map(), journalReceipts: new Map() };
       accounts.set(owner.dataOwnerId!, state);
     }
     if (state.loaded) return state;
     // Interrupted owner bootstrap is retried from disk, never from a partial directory index.
     state.rows.clear(); state.high.clear(); state.blocked.clear(); state.migrationFailed.clear(); state.operations.clear();
+    state.journalReceipts.clear();
     let names: string[];
     try { names = await readdir(state.root); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; names = []; }
@@ -281,12 +325,11 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
         // Legacy rows receive an in-memory revision so the user can edit or
         // remove a permanently failed queue head. The legacy file stays
         // byte-for-byte unchanged until an explicit command writes a replacement.
-        const normalized = preserveLegacy && row.deliveryPending && row.status === 'sending'
-          ? { ...row, status: 'failed' as const, retryable: true, errorKey: deliveryUnconfirmed }
-          : requiresSubmit(row) && (!Number.isSafeInteger(row.entryRevision) || row.entryRevision! <= 0)
-            ? { ...row, entryRevision: row.editHold?.revision ?? 1 } : row;
-        state.rows.set(rowKey(normalized), normalized);
-        if (normalized.coordinated) state.protected.add(rowKey(normalized));
+        const normalized = requiresSubmit(row) && (!Number.isSafeInteger(row.entryRevision) || row.entryRevision! <= 0)
+          ? { ...row, entryRevision: row.editHold?.revision ?? 1 } : row;
+        const key = rowKey(normalized);
+        state.rows.set(key, normalized);
+        if (normalized.coordinated) state.protected.add(key);
         if (normalized.enqueueOperationId && !requiresSubmit(normalized)) state.operations.set(normalized.enqueueOperationId, acceptedOperation(normalized));
       } catch { /* One damaged row must not prevent recovery of unrelated rooms. */ }
       // Cold payload reads are batched; idle retries only use this in-memory index.
@@ -295,6 +338,10 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
     const ordinals = new Map<string, Set<number>>();
     for (const row of state.rows.values()) {
       if (requiresSubmit(row)) continue;
+      if (awaitingReceipt(row)) {
+        const receipt = journalReceipt(row, assertCurrent);
+        if (receipt) state.journalReceipts.set(rowKey(row), receipt);
+      }
       const queue = queueKey(row);
       if (row.coordinated && (!Number.isSafeInteger(row.entryRevision) || row.entryRevision! <= 0)) state.blocked.add(queue);
       if (row.queueOrdinal === undefined) continue;
@@ -319,8 +366,27 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
     return state;
   }
   const sourceConsumed = (state: Account, key: string) => [...state.rows.values()].some(row => row.editSource && keyOf(row.editSource.groupId, row.editSource.clientId) === key);
+  const sent = (row: BotGroupOutboxStoredEntry, messageId: string): BotGroupOutboxStoredEntry => ({
+    ...row, status: 'sent', messageId, baseline: undefined, retryAt: undefined, errorKey: undefined,
+    postRateLimited: undefined, deliveryPending: undefined,
+  });
+  function confirmedReceipt(state: Account, row: BotGroupOutboxStoredEntry) {
+    const settlement = state.settlements.get(rowKey(row));
+    if (!settlement?.confirmed || !settlement.result.ok) return;
+    const { pending, confirm } = settlement.confirmed;
+    if (pending === row || canonical(pending) === canonical(row)) {
+      return { messageId: settlement.result.messageId, confirm };
+    }
+  }
+  function project(state: Account, row: BotGroupOutboxStoredEntry): BotGroupOutboxStoredEntry {
+    if (!awaitingReceipt(row)) return row;
+    const key = rowKey(row);
+    const receipt = confirmedReceipt(state, row)?.messageId ?? state.journalReceipts.get(key);
+    if (receipt) return sent(row, receipt);
+    return state.inFlight.has(key) ? row : { ...row, status: 'failed', retryable: true, errorKey: deliveryUnconfirmed };
+  }
   const visible = (state: Account) => [...state.rows.values()].filter(row => !sourceConsumed(state, rowKey(row)))
-    .sort((a, b) => (a.queueOrdinal ?? 0) - (b.queueOrdinal ?? 0)).map(clone);
+    .sort((a, b) => (a.queueOrdinal ?? 0) - (b.queueOrdinal ?? 0)).map(row => clone(project(state, row)));
   function result(state: Account, owner: BotGroupOutboxOwner, row?: BotGroupOutboxStoredEntry, execution?: BotGroupOutboxExecution): BotGroupOutboxCommandResult {
     return { ok: true, owner: { ...owner }, instanceId, revision: state.revision, entries: visible(state),
       ...(deps.legacyPolicy === 'preserve' ? { legacyNeedsExplicitSubmit: true } : {}),
@@ -364,7 +430,40 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
     if (!row || row.entryRevision !== id.entryRevision || sourceConsumed(state, key)) fail('STALE_ENTRY');
     return row;
   };
+  function recoverConfirmed(state: Account, assertCurrent: () => void): void {
+    if (!preserveLegacy) return;
+    for (const [key, pending] of state.rows) {
+      if (!awaitingReceipt(pending)) continue;
+      const confirmed = confirmedReceipt(state, pending);
+      if (state.inFlight.has(key) && !confirmed) continue;
+      const receipt = confirmed?.messageId ?? journalReceipt(pending, assertCurrent);
+      if (!receipt) continue;
+      assertCurrent();
+      const raw = readAtomicFileSync(filename(state, key), { repair: false });
+      if (raw === null || canonical(JSON.parse(raw)) !== canonical(pending)) {
+        finishSettlement(state, key);
+        state.loaded = false;
+        publish(state);
+        fail('STALE_ENTRY');
+      }
+      const next = sent(pending, receipt);
+      const contents = encode(next);
+      if (confirmed?.confirm && !confirmed.confirm(receipt, assertCurrent)) continue;
+      // The old row already owns its media. Both CAS writes run in this synchronous segment.
+      writeRow(state, next, contents, assertCurrent);
+      finishSettlement(state, key);
+    }
+  }
+  async function recoverReceipts(): Promise<void> {
+    const owner = { ...deps.currentOwner() };
+    const assertCurrent = captureWrite(owner);
+    return serial(async () => {
+      const state = await account(owner, assertCurrent);
+      recoverConfirmed(state, assertCurrent);
+    });
+  }
   async function flush(state: Account, assertCurrent: () => void) {
+    recoverConfirmed(state, assertCurrent);
     for (const queue of [...state.migrationFailed]) {
       const missing = [...state.rows.values()].filter(row => queueKey(row) === queue && row.queueOrdinal === undefined)
         .sort((a, b) => a.createdAt - b.createdAt || hash(rowKey(a)).localeCompare(hash(rowKey(b))));
@@ -380,7 +479,8 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
     for (const [key, row] of [...state.tombstones]) {
       try { await cleanupTombstone(state, key, row, assertCurrent); } catch { assertCurrent(); }
     }
-    for (const row of state.rows.values()) {
+    for (const [key, row] of state.rows) {
+      if (state.inFlight.has(key)) continue;
       try { await cleanupReplacedRefs(state, row, assertCurrent); } catch { assertCurrent(); }
     }
     await finishTransfers(state, assertCurrent);
@@ -401,6 +501,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       const row = state.rows.get(key);
       if (!row || row.entryRevision !== settlement.entryRevision) continue;
       const { result } = settlement;
+      if (preserveLegacy && result.ok) continue;
       let settled: BotGroupOutboxStoredEntry;
       const rateLimitRetryAt = result.ok || result.errorCode === 'AUTH_REQUIRED' ? undefined : result.retryAt;
       if (result.ok) {
@@ -426,7 +527,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       }
       try {
         await save(state, { ...settled, deliveryPending: undefined }, assertCurrent);
-        state.settlements.delete(key); state.inFlight.delete(key); state.claims.delete(key);
+        finishSettlement(state, key);
       } catch { assertCurrent(); /* Keep known result/in-flight gate until the commit succeeds. */ }
     }
   }
@@ -549,7 +650,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       const row = rowAt(state, request); const key = rowKey(row);
       if (request.action === 'retry') {
         if (requiresSubmit(row)) throwIpcError('PRECONDITION_FAILED', 'OUTBOX_LEGACY_EXPLICIT_SUBMIT');
-        if (row.status !== 'failed' || row.retryable === false || row.editHold || state.intents.has(key)) fail('NOT_RETRYABLE');
+        if (project(state, row).status !== 'failed' || row.retryable === false || row.editHold || state.intents.has(key)) fail('NOT_RETRYABLE');
         await save(state, { ...row, status: 'sending', errorKey: undefined, deliveryPending: undefined }, assertCurrent);
         if (preserveLegacy) state.claims.delete(key);
         return result(state, owner, state.rows.get(key));
@@ -621,11 +722,19 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       const savedInput = { ...row.input, ...(attachments.length ? { attachments } : {}) } as unknown as BotGroupSendInput;
       if (canonical(input) !== canonical(savedInput)) fail('INPUT_CONFLICT');
       // A restart cannot recover a live receipt if the profile was held during settlement.
-      await save(state, { ...row, status: 'sending', deliveryPending: preserveLegacy ? true : undefined }, assertCurrent);
+      const pending = { ...row, status: 'sending' as const, deliveryPending: preserveLegacy ? true as const : undefined };
+      await save(state, pending, assertCurrent);
       state.inFlight.set(key, row.entryRevision!);
-      return { legacy: false as const, state, key, revision: row.entryRevision!, savedInput, owner: { ...owner } };
+      return { legacy: false as const, state, key, revision: row.entryRevision!, savedInput, execution, pending };
     }).catch(storageFailure);
-    const authority = { assertCurrent, signal };
+    let acknowledged: { messageId: string; confirm: CommitChatSendReceipt } | undefined;
+    const authority: BotGroupOutboxSendAuthority = {
+      assertCurrent, signal,
+      acknowledge(messageId, confirm) {
+        acknowledged = { messageId, confirm };
+        try { confirm(messageId, assertCurrent); } catch { /* Settle the acknowledged send when writable. */ }
+      },
+    };
     const deliver = (saved: BotGroupSendInput) => typeof service === 'function' ? service(saved) : service.send(saved, authority);
     if (admitted.legacy) { assertCurrent(); return deliver(input as BotGroupSendInput); }
     let outcome: BotGroupSendResult;
@@ -640,14 +749,22 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       resultUnknown = isIpcError(error) && error.code === 'RESULT_UNKNOWN';
       outcome = { ok: false, errorCode: 'INTERNAL', message: 'Send result unavailable' };
     }
+    if (acknowledged) {
+      outcome = { ok: true, messageId: acknowledged.messageId };
+      failure = undefined;
+    }
     await serial(async () => {
-      const { state, key, revision } = admitted;
-      state.settlements.set(key, { entryRevision: revision, result: outcome, resultUnknown });
-      const owner = deps.currentOwner();
-      if (!deps.boundaryPending() && owner.dataOwnerId === state.ownerId) {
-        const assertSettlement = captureWrite(owner);
+      const { state, key, revision, execution, pending } = admitted;
+      const current = deps.currentOwner();
+      observeOwner();
+      if (preserveLegacy && !sameOwner(execution.owner, current)) { finishSettlement(state, key); return; }
+      const confirmed = preserveLegacy && outcome.ok ? { execution, pending, confirm: acknowledged?.confirm } : undefined;
+      state.settlements.set(key, { entryRevision: revision, result: outcome, resultUnknown, confirmed });
+      if (!deps.boundaryPending() && current.dataOwnerId === state.ownerId) {
+        const assertSettlement = captureWrite(current);
         try { await flush(state, assertSettlement); } catch { /* Keep the receipt for the next writable call. */ }
       }
+      if (confirmed && state.settlements.has(key)) publish(state);
     }).catch(storageFailure);
     if (failure) throw failure.error;
     return outcome;
@@ -673,7 +790,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       return [];
     }).catch(storageFailure);
   }
-  return { command, send, access, releaseSender, observeOwner, instanceId };
+  return { command, send, access, recoverReceipts, releaseSender, observeOwner, instanceId };
 }
 
 
