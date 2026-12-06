@@ -14806,7 +14806,7 @@
       "desktopSkillTargetOutdated": "“{{device}}” no puede recibir habilidades cuyo contenido supere 64 KB. {{name}} sigue funcionando en el ordenador original. Actualiza Cindy en ese ordenador o elige otro.",
       "desktopSkillTargetOutdated_skill": "“{{device}}” no puede recibir la habilidad “{{slug}}”. Su contenido ocupa {{bodyBytes, number}} bytes y supera el límite de 64 KB. {{name}} sigue funcionando en el ordenador original. Actualiza Cindy en ese ordenador o elige otro.",
       "shadowTitle": "Este amigo ahora se ejecuta en “{{device}}”",
-      "shadowHint": "La conversación aquí es de solo lectura.",
+      "shadowHint": "Este equipo conserva su conversación en modo de solo lectura. Abre el equipo principal para ver los mensajes posteriores.",
       "openOnHome": "Abrir en “{{device}}”",
       "runsOn": "Se ejecuta en “{{device}}”",
       "runsHere": "Se ejecuta en esta computadora",

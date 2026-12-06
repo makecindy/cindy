@@ -14657,7 +14657,7 @@
       "desktopSkillTargetOutdated": "“{{device}}” belum bisa menerima Skill berisi lebih dari 64 KB. {{name}} masih berjalan di komputer asal. Perbarui Cindy di komputer itu atau ",
       "desktopSkillTargetOutdated_skill": "“{{device}}” belum bisa menerima Skill “{{slug}}”. Isinya {{bodyBytes, number}} byte, melewati batas 64 KB. {{name}} masih berjalan di komputer asal",
       "shadowTitle": "Rekan ini sudah berjalan di “{{device}}”",
-      "shadowHint": "Percakapan di sini hanya bisa dilihat.",
+      "shadowHint": "Riwayat percakapan di komputer ini hanya bisa dibaca. Buka percakapan di komputer utama untuk melihat pesan berikutnya.",
       "openOnHome": "Buka Rekan di “{{device}}”",
       "runsOn": "Berjalan di “{{device}}”",
       "runsHere": "Berjalan di komputer ini",
