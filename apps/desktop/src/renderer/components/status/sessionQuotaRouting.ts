@@ -590,6 +590,13 @@ function modelBucketKey(identity: string): string | null {
     : null;
 }
 
+function areDatedModelAliases(
+  first: ReturnType<typeof usageModelSelection>,
+  second: ReturnType<typeof usageModelSelection>,
+): boolean {
+  return first.usageId === second.stableUsageId || second.usageId === first.stableUsageId;
+}
+
 function selectUsageGroups(
   facts: readonly UsageFact[],
   selected: {
@@ -597,6 +604,7 @@ function selectUsageGroups(
     modelId?: string | null;
     modelName?: string | null;
     modelIsDelegated?: boolean;
+    historyComplete: boolean;
   },
   transition: QuotaRouteChange | null,
   resolveProvider: (source: QuotaSwitchEndpoint) => UsageFact['source'] | null,
@@ -641,10 +649,24 @@ function selectUsageGroups(
   const modelGroups = projectUsageBuckets(facts, 'model', t);
   const hasMultipleModels = [...modelGroups.keys()].filter((key) => key.startsWith('m:')).length >= 2;
   if (!modelChanged && !hasMultipleModels) return null;
+
+  const matchingDates = [...modelGroups.keys()].filter((key) =>
+    key.startsWith('m:') && areDatedModelAliases(model, usageModelSelection(key.slice(2))),
+  );
+  if (matchingDates.length) {
+    // Keep explicit editions separate. Only a stable selection with one attributable
+    // snapshot may borrow that snapshot's bucket.
+    const previousModel = usageModelSelection(transition?.from.model);
+    if (!selected.historyComplete || !providerKey || !providerGroups.has(providerKey) ||
+        matchingDates.length !== 1 || model.stableUsageId || modelGroups.has(modelKey) ||
+        (previousModelKey && areDatedModelAliases(model, previousModel))) {
+      return null;
+    }
+  }
   return {
     scope: 'model' as const,
     groups: modelGroups,
-    current: { key: modelKey, label: modelLabel },
+    current: { key: matchingDates[0] ?? modelKey, label: modelLabel },
     previousKey: previousModelKey,
     modelLabel,
   };
@@ -801,7 +823,7 @@ export function projectSessionQuotaUsage(input: {
   const selection = selectUsageGroups(
     facts, {
       provider: currentProvider, modelId: currentModelId, modelName: currentModelName,
-      modelIsDelegated: currentModelIsDelegated,
+      modelIsDelegated: currentModelIsDelegated, historyComplete,
     },
     latestQuotaRouteChange(lastRouteChange, messages), providerFor, t,
   );

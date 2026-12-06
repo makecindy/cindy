@@ -856,6 +856,52 @@ describe('sessionQuotaRouting projections', () => {
     expect(buildQuotaSwitchNotice({ lastRouteChange: switchedWindow, t: mockT })?.summary).toContain('Opus 4.6[1m]');
   });
 
+  it('matches a stable Claude selection to one dated receipt without merging pinned editions', () => {
+    const providerId = 'anthropic';
+    const stableModel = 'claude-haiku-4-5';
+    const datedModel = 'claude-haiku-4-5-20251001';
+    const opus: UsageCostRow = {
+      category: 'conversation', providerId, model: 'claude-opus-4-6', money: usd(1),
+    };
+    const haiku: UsageCostRow = { ...opus, model: datedModel, money: usd(2) };
+    const datedReceipt = receiptMessage(haiku, 1);
+    datedReceipt.turnUsageDetails = {
+      ...datedReceipt.turnUsageDetails!, inputTokens: 9_000, totalTokens: 9_000,
+    };
+    const lastRouteChange = {
+      at: '2026-12-06T03:00:00Z', by: 'user' as const, reason: 'explicit',
+      from: { agentKind: 'claude-code', providerId, model: opus.model, agentDeviceId: null },
+      to: { agentKind: 'claude-code', providerId, model: stableModel, agentDeviceId: null },
+    };
+    const input = {
+      lastRouteChange, currentProviderId: providerId, currentModelId: stableModel, currentModelName: 'Haiku 4.5',
+      messages: [receiptMessage(opus, 0), datedReceipt], costDetails: [opus, haiku],
+      sessionUsage: taskOverview(usd(3)), t: mockT,
+    };
+    expect(buildProviderConsumptionSummary(input)?.segments).toMatchObject([
+      { role: 'current', label: 'Haiku 4.5', tokensText: '9.0k', costText: '$2.00', pending: false },
+      { role: 'previous', tokensText: '1.0k', costText: '$1.00' },
+    ]);
+    // A route change from the pinned edition leaves the receipt's ownership uncertain.
+    expect(projectSessionQuotaUsage({
+      ...input, lastRouteChange: { ...lastRouteChange, from: { ...lastRouteChange.from, model: datedModel } },
+    })).toEqual({ totalTokens: 10_000, consumptionSummary: null });
+
+    const otherEdition = { ...haiku, model: 'claude-haiku-4-5-20251002' };
+    const editions = { ...input, messages: [...input.messages, receiptMessage(otherEdition, 2)],
+      costDetails: [opus, haiku, otherEdition], sessionUsage: taskOverview(usd(5)),
+    };
+    expect(projectSessionQuotaUsage(editions)).toEqual({ totalTokens: 11_000, consumptionSummary: null });
+    expect(buildProviderConsumptionSummary({
+      ...editions, currentModelId: datedModel,
+      lastRouteChange: { ...lastRouteChange, to: { ...lastRouteChange.to, model: datedModel } },
+    })?.segments).toMatchObject([
+      { role: 'current', tokensText: '9.0k', costText: '$2.00' },
+      { role: 'previous', tokensText: '1.0k', costText: '$1.00' },
+      { role: 'earlier', tokensText: '1.0k', costText: '$2.00' },
+    ]);
+  });
+
   it('requires complete evidence before saying an unitemized current source has no usage', () => {
     const costDetails: UsageCostRow[] = [
       { category: 'conversation', providerId: 'openai', model: 'gpt-5', money: usd(1) },

@@ -1,4 +1,5 @@
 import { isCodexGatewayWireModel, stripCodexGatewayWirePrefix } from '@cindy/model-providers/classification';
+import { modelPriceQuoteCandidates } from './modelPriceQuote.js';
 import { BYOK_PREFIX, MODEL_CONTEXT_WINDOW_SUFFIX, modelCandidates, publicUsagePolicyModel } from './usageModelIdentity.js';
 
 interface UsageModelEntry {
@@ -28,11 +29,13 @@ export function usageModelSelection(raw: string | null | undefined) {
   const window = id.match(MODEL_CONTEXT_WINDOW_SUFFIX)?.[0] ?? '';
   const baseId = stripCodexGatewayWirePrefix(id).replace(MODEL_CONTEXT_WINDOW_SUFFIX, '');
   const model = canonicalModelId(baseId, 'aliases');
+  const stable = model.startsWith('claude-') ? modelPriceQuoteCandidates('anthropic', model)[1] : undefined;
   const usageId = discounted ? `codex/${model}` : model;
   return {
     routeId: usageId + window,
     routeLabel: formatCanonicalModel(model + window),
     usageId,
+    stableUsageId: stable && (discounted ? `codex/${stable}` : stable),
     usageLabel: formatCanonicalModel(model),
     discounted,
   };
