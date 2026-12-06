@@ -11941,6 +11941,110 @@ describe('resident lifecycle (持续运行)', () => {
     await h.scheduler.stop();
   });
 
+  it('r27 守卫：两笔手动运行重叠时，先结算那笔不得放掉仍被兄弟使用的执行体', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let releaseCalls = 0;
+    const runGates: Array<() => void> = [];
+    // 只有强投那两笔挂闸门：create 之后的自动 tick 必须能结算完。
+    let hangRuns = false;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+      },
+      releaseResidentExecutor: async () => {
+        releaseCalls += 1;
+      },
+      runnerImpl: async () => {
+        if (hangRuns) await new Promise<void>((resolve) => runGates.push(resolve));
+        return { sessionId: 'sess-r' };
+      },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    await tickOnce(h, clock);
+    // 暂停：自动持有被放掉，后续两次强投各自重新 ensure。
+    await h.scheduler.pause(s.id);
+    ensureCalls = 0;
+    releaseCalls = 0;
+    hangRuns = true;
+    const first = h.scheduler.runNow(s.id);
+    const second = h.scheduler.runNow(s.id);
+    await yieldUntil(() => runGates.length === 2); // 两笔都已进入 fire
+    // 先结算第一笔：兄弟 run 仍在飞，执行体不得被放掉。
+    runGates[0]();
+    await first;
+    expect(releaseCalls).toBe(0);
+    const holders = (h.scheduler as unknown as {
+      residentExecutorHolders: Map<string, unknown>;
+    }).residentExecutorHolders;
+    expect(holders.has(s.id)).toBe(true);
+    // 第二笔结算后：无人再用，放掉一次。
+    runGates[1]();
+    await second;
+    expect(releaseCalls).toBe(1);
+    expect(holders.size).toBe(0);
+    await h.scheduler.stop();
+  });
+
+  it('r27 守卫二：结算窗口内有别的 run 在飞拉起执行体时也不放', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let releaseCalls = 0;
+    const runGates: Array<() => void> = [];
+    let hangRuns = false;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+      },
+      releaseResidentExecutor: async () => {
+        releaseCalls += 1;
+      },
+      runnerImpl: async () => {
+        if (hangRuns) await new Promise<void>((resolve) => runGates.push(resolve));
+        return { sessionId: 'sess-r' };
+      },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    await tickOnce(h, clock);
+    await h.scheduler.pause(s.id);
+    ensureCalls = 0;
+    releaseCalls = 0;
+    hangRuns = true;
+    const first = h.scheduler.runNow(s.id);
+    await yieldUntil(() => runGates.length === 1); // 已进入 fire
+    // 别的 run 的在飞拉起（登记表里没有它的 attempt：quiet 拉起没有 run）：
+    // 手动结算放掉前必须看到它，否则会把刚拉起的执行体拆掉。
+    const controllers = new Map<string, Set<AbortController>>();
+    const inflight = new AbortController();
+    controllers.set(s.id, new Set([inflight]));
+    (h.scheduler as unknown as {
+      residentEnsureControllers: Map<string, Set<AbortController>>;
+    }).residentEnsureControllers.set(s.id, new Set([inflight]));
+    runGates[0]();
+    await first;
+    expect(releaseCalls).toBe(0); // 有在飞拉起，不放
+    const holders = (h.scheduler as unknown as {
+      residentExecutorHolders: Map<string, unknown>;
+    }).residentExecutorHolders;
+    expect(holders.has(s.id)).toBe(true);
+    // 拉起结算后无人再用：下一次结算放掉（用第二次强投触发）。
+    (h.scheduler as unknown as {
+      residentEnsureControllers: Map<string, Set<AbortController>>;
+    }).residentEnsureControllers.delete(s.id);
+    const second = h.scheduler.runNow(s.id);
+    await yieldUntil(() => runGates.length === 2);
+    runGates[1]();
+    await second;
+    expect(releaseCalls).toBe(1);
+    expect(holders.size).toBe(0);
+    void controllers;
+    await h.scheduler.stop();
+  });
+
   it('r6 守卫：输掉中止竞态的 ensure 迟到成功，孤儿执行体被就地放掉', async () => {
     const clock = new FakeClock();
     let releaseCalls = 0;

@@ -3188,6 +3188,24 @@ export class Scheduler extends EventEmitter {
     return false;
   }
 
+  /** 本调度器是否还有别的在飞使用者占用该任务的执行体。
+   *
+   * `isScheduleDispatchableInMemory` 只看得见「自动派发」那半边：手动 runNow 的
+   * 并发重入不受 automaticRunNow 闸门约束（用户显式动作要即时响应），也从不进入
+   * automaticDispatchSchedules。因此两次手动 run 重叠时，先结算那次会以为执行体
+   * 无人使用而放掉，把兄弟 run 正在用的事件打断（codex r27 P2）。
+   *
+   * inflightAttempts 是全局在飞登记表（含手动 run），是这里唯一完整的视野。
+   * 调用方传入自己的 runId：当前 run 的 attempt 由外层 finally 注销，不豁免会
+   * 永远判为「还有人用」。 */
+  private hasOtherInflightUses(scheduleId: string, exceptRunId?: string): boolean {
+    for (const attempt of this.inflightAttempts.values()) {
+      if (attempt.scheduleId !== scheduleId) continue;
+      if (attempt.runId !== exceptRunId) return true;
+    }
+    return false;
+  }
+
   private async runNowInner(id: string, runId: string, options?: RunNowOptions, recovery?: ScheduleRun, runner: ScheduleRunner = this.runner, assertFireContext = this.captureFireContext?.()): Promise<{ runId: string; deferred?: boolean; silenced?: boolean }> {
     // The original turn's restored mapping is not acceptance of this Continue.
     // One owner covers both engine setup and host/queue preparation failures.
@@ -3207,7 +3225,16 @@ export class Scheduler extends EventEmitter {
         !this.isScheduleDispatchableInMemory(schedule.id)
       ) {
         const current = await this.storage.get(schedule.id).catch(() => undefined);
-        if (current && current.status !== 'active') {
+        if (
+          current &&
+          current.status !== 'active' &&
+          // 判据取在最后一个 await 之后（codex r27 P2）：`isScheduleDispatchableInMemory`
+          // 只看得见自动派发那半边，手动 runNow 从不入册也不去重，兄弟手动 run 与
+          // 在飞 ensure 都是这个执行体的真实使用者；放掉会打断它们的事件。仓库存取
+          // 期间在飞者可能已自行结算，所以只在放掉前的最后一刻下判断。
+          !this.hasOtherInflightUses(schedule.id, runId) &&
+          !this.residentEnsureControllers.has(schedule.id)
+        ) {
           void this.releaseResidentExecutorQuiet(current);
         }
       }
