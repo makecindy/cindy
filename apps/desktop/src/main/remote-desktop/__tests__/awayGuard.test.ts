@@ -8,15 +8,20 @@
  * - 最小失败输入：用户解锁后仍有任务运行（不应立即重新遮罩）；遮罩建立失败（必须放弃常亮）；
  *   PR #9190 review：遮罩建立中接入显示器、建立中放行 Agent 输入、锁屏失败、远程会话撤罩；
  *   在已锁屏时启动（2026-11-06 实测：没有锁屏事件，测试版在锁屏后面一直常亮）；
- *   2026-12-05 用户决定：只有本机有人碰隐私屏才锁屏，关闭设置、接入显示器不再强制锁屏。
+ *   2026-12-05 用户决定：只有本机有人碰隐私屏才锁屏，关闭设置、接入显示器不再强制锁屏；
+ *   Issue #15997：macOS 外部应用持有防显示器休眠断言（NoDisplaySleepAssertion /
+ *   PreventUserIdleDisplaySleep，排除 Cindy 自身与系统内部断言）时暂缓自动盖屏并在断言
+ *   结束后重新计离开时长，同时不影响 preview() / coverRemoteExit() 与已盖屏保护。
  * - tier：unit，内存 fake，无 Electron / 原生进程。
  */
 import { describe, expect, it, vi } from 'vitest';
 import {
+  AWAY_GUARD_ASSERTION_CHECK_MS,
   AWAY_GUARD_PREVIEW_MS,
   AWAY_GUARD_RETRY_MS,
   AwayGuardController,
   consoleSessionLocked,
+  parseExternalDisplaySleepAssertion,
   parseWindowsDisplayOffMs,
   type AwayGuardDeps,
 } from '../awayGuard';
@@ -375,6 +380,267 @@ describe('AwayGuardController', () => {
     // Fast user switching: this session lost the console.
     expect(consoleSessionLocked(ioreg('{"kCGSSessionOnConsoleKey"=No,"kCGSSessionUserIDKey"=501}'), 501)).toBe(true);
     expect(consoleSessionLocked(ioreg(user(502, '')), 501)).toBeNull();
+  });
+
+  // Issue #15997: defer automatic covering while another app holds a macOS display-sleep
+  // assertion (video playback, presentation, meeting) and restart the away countdown once
+  // the assertion ends, without affecting manual preview, remote exit, or an active cover.
+  it('defers automatic cover during external display-sleep assertions and restarts the countdown afterward', async () => {
+    let external = true;
+    const probe = vi.fn(async () => external);
+    const { state, guard, away } = setup({
+      externalDisplaySleepPrevented: probe,
+    });
+    // Active input within the probe window does not trigger subprocess probes.
+    state.now = AWAY_GUARD_ASSERTION_CHECK_MS - 1_000;
+    state.sinceOwner = 1_000;
+    await guard.tick();
+    expect(probe).not.toHaveBeenCalled();
+
+    // Periodic probe while idle refreshes the absence baseline while playback is active.
+    await away(AWAY_MS - 10_000);
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(state.events).toEqual([]);
+    expect(state.awake).toBe(true);
+
+    // Playback stops shortly before the next periodic probe: the first probe that sees the
+    // assertion ended resets the baseline so a full away period still elapses afterward.
+    external = false;
+    await away(AWAY_GUARD_ASSERTION_CHECK_MS);
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(state.events).toEqual([]);
+    expect(guard.masked).toBe(false);
+
+    // Must not cover early (e.g. counting from the previous active poll before playback ended).
+    await away(AWAY_MS - 1_000);
+    expect(state.events).toEqual([]);
+    await away(1_000);
+    expect(state.events).toEqual(['show']);
+    expect(guard.masked).toBe(true);
+
+    // Once covered, an external assertion appearing later never weakens or drops the cover.
+    external = true;
+    await away(AWAY_MS);
+    expect(state.events).toEqual(['show']);
+    expect(guard.inputShielded).toBe(true);
+  });
+
+  it('probes fresh right before covering so a newly started video is not covered', async () => {
+    let external = false;
+    const probe = vi.fn(async () => external);
+    const { state, guard, away } = setup({
+      externalDisplaySleepPrevented: probe,
+    });
+    // Periodic probe runs shortly before the deadline and sees no assertion.
+    await away(AWAY_MS - 2_000);
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(state.events).toEqual([]);
+
+    // Video starts 1 s before the deadline (within AWAY_GUARD_ASSERTION_CHECK_MS).
+    external = true;
+    await away(2_000);
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(state.events).toEqual([]);
+    expect(guard.masked).toBe(false);
+  });
+
+  it.each(['throw', 'null'] as const)(
+    'fails safe without extending the away timer when probing fails (%s) after an active assertion',
+    async (failureMode) => {
+      let failed = false;
+      const { state, guard, away } = setup({
+        externalDisplaySleepPrevented: async () => {
+          if (!failed) return true;
+          if (failureMode === 'throw') throw new Error('pmset timeout');
+          return null;
+        },
+      });
+      await away(AWAY_GUARD_ASSERTION_CHECK_MS);
+      expect(state.events).toEqual([]);
+      // Probe fails at the next periodic interval: must NOT move ownerInputAt forward.
+      failed = true;
+      await away(AWAY_GUARD_ASSERTION_CHECK_MS);
+      expect(state.events).toEqual([]);
+      await away(AWAY_MS - AWAY_GUARD_ASSERTION_CHECK_MS);
+      expect(state.events).toEqual(['show']);
+      expect(guard.masked).toBe(true);
+    },
+  );
+
+  it('re-reads owner input after an in-flight probe so resumed input is not covered and unreadable input releases awake', async () => {
+    let resolveProbe!: (value: boolean) => void;
+    const { state, guard, away } = setup({
+      externalDisplaySleepPrevented: () =>
+        new Promise<boolean>((resolve) => {
+          resolveProbe = resolve;
+        }),
+    });
+    // User resumes input while the due-to-cover probe is still waiting on pmset.
+    const pendingResumed = away(AWAY_MS);
+    state.now += 2_000;
+    state.sinceOwner = 100;
+    resolveProbe(false);
+    await pendingResumed;
+    expect(state.events).toEqual([]);
+    expect(guard.masked).toBe(false);
+    expect(state.awake).toBe(true);
+
+    // Input state becomes unreadable while a probe is in flight: fail-safe releases awake.
+    const pendingUnknown = away(AWAY_MS);
+    state.now += 2_000;
+    state.sinceOwner = null;
+    resolveProbe(true);
+    await pendingUnknown;
+    expect(state.events).toEqual([]);
+    expect(guard.masked).toBe(false);
+    expect(state.awake).toBe(false);
+  });
+
+  it('keeps preview and remote-exit covers unaffected by external display-sleep assertions', async () => {
+    const external = setup({ externalDisplaySleepPrevented: () => true });
+    await external.guard.preview();
+    await external.guard.tick();
+    expect(external.state.events).toEqual(['show']);
+    expect(external.guard.inputShielded).toBe(true);
+    external.state.now += AWAY_GUARD_PREVIEW_MS;
+    await external.guard.tick();
+    expect(external.state.events).toEqual(['show', 'hide']);
+
+    const remote = setup({ externalDisplaySleepPrevented: () => true });
+    await remote.guard.coverRemoteExit();
+    await remote.away(AWAY_MS);
+    expect(remote.state.events).toEqual(['show']);
+    expect(remote.guard.inputShielded).toBe(true);
+  });
+
+  it.each(['locked', 'disabled'] as const)(
+    'stands down cleanly if state becomes %s while external assertion probe is in flight',
+    async (transition) => {
+      let resolveProbe!: (value: boolean) => void;
+      const { state, guard, away } = setup({
+        externalDisplaySleepPrevented: () =>
+          new Promise<boolean>((resolve) => {
+            resolveProbe = resolve;
+          }),
+      });
+      const pending = away(AWAY_MS);
+      expect(resolveProbe).toBeDefined();
+      if (transition === 'locked') state.locked = true;
+      else state.enabled = false;
+      resolveProbe(false);
+      await pending;
+      expect(state.events).toEqual([]);
+      expect(guard.masked).toBe(false);
+      expect(state.awake).toBe(false);
+    },
+  );
+});
+
+// Issue #15997: parse macOS `pmset -g assertions` for external display-sleep preventers.
+describe('parseExternalDisplaySleepAssertion', () => {
+  const OWN_PIDS = [38138, 38441];
+  const SYSTEM_HEADER = [
+    '2026-12-06 14:50:48 +0800 ',
+    'Assertion status system-wide:',
+    '   PreventUserIdleDisplaySleep    1',
+    '   InternalPreventDisplaySleep    1',
+    '   PreventUserIdleSystemSleep     1',
+    'Listed by owning process:',
+  ];
+  const KERNEL_FOOTER = [
+    'Kernel Assertions: 0x104=USB,MAGICWAKE',
+    '   id=593  level=255 0x100=MAGICWAKE creat=  mod= description=en0 owner=IOSkywalkNetworkBSDClient',
+  ];
+  const pmset = (...entries: string[]) => [...SYSTEM_HEADER, ...entries, ...KERNEL_FOOTER].join('\n');
+
+  it.each([
+    [
+      'only Cindy main PID holding NoDisplaySleepAssertion',
+      false,
+      pmset('   pid 38138(Cindy): [0x000e57080001967a] 00:04:56 NoDisplaySleepAssertion named: "Electron"  '),
+    ],
+    [
+      'Cindy Electron helper PID holding PreventUserIdleDisplaySleep',
+      false,
+      pmset(
+        '   pid 38441(Cindy Helper (Renderer)): [0x000e57080001967b] 00:01:02 PreventUserIdleDisplaySleep named: "Video Wake Lock"  ',
+      ),
+    ],
+    [
+      'system proxy assertion Created for Cindy PID',
+      false,
+      pmset(
+        '   pid 609(WindowServer): [0x000e57080001967c] 00:01:02 PreventUserIdleDisplaySleep named: "Proxy"',
+        '\tCreated for PID: 38138.',
+      ),
+    ],
+    [
+      'Cindy plus powerd InternalPreventDisplaySleep (delayDisplayOff)',
+      false,
+      pmset(
+        '   pid 552(powerd): [0x000e570800108991] 00:04:56 InternalPreventDisplaySleep named: "com.apple.powermanagement.delayDisplayOff"  ',
+        '\tTimeout will fire in 4 secs Action=TimeoutActionTurnOff',
+        '   pid 38138(Cindy): [0x000e57080001967a] 00:04:56 NoDisplaySleepAssertion named: "Electron"  ',
+      ),
+    ],
+    [
+      'powerd internal PreventUserIdleDisplaySleep without external Created for PID',
+      false,
+      pmset('   pid 552(powerd): [0x000e570800108992] 00:01:00 PreventUserIdleDisplaySleep named: "Internal"'),
+    ],
+    [
+      'external apps holding only system-sleep or UserIsActive assertions',
+      false,
+      pmset(
+        '   pid 92001(UURemote): [0x0004541100018bc8] 182:20:16 PreventUserIdleSystemSleep named: "UURemote Disable Idle System Sleep"  ',
+        '   pid 609(WindowServer): [0x000e54a4000995bd] 00:00:45 UserIsActive named: ""  ',
+        '   pid 748(coreaudiod): [0x000e552a0001948e] 00:12:54 PreventUserIdleSystemSleep named: "audio"  ',
+        '\tCreated for PID: 65876.',
+        '   pid 38138(Cindy): [0x000e3b4a0001920d] 02:03:18 NoIdleSleepAssertion named: "WebRTC has active PeerConnections"  ',
+      ),
+    ],
+    [
+      'external QQLive NoDisplaySleepAssertion alongside Cindy and powerd',
+      true,
+      pmset(
+        '   pid 552(powerd): [0x000e570800108991] 00:04:56 InternalPreventDisplaySleep named: "com.apple.powermanagement.delayDisplayOff"  ',
+        '   pid 38138(Cindy): [0x000e57080001967a] 00:04:56 NoDisplaySleepAssertion named: "Electron"  ',
+        '   pid 65876(QQLive): [0x000e4c7d000594a3] 00:49:55 NoDisplaySleepAssertion named: "Describe Activity Type"  ',
+      ),
+    ],
+    [
+      'external assertion listed before Cindy assertion without Kernel Assertions footer',
+      true,
+      [
+        ...SYSTEM_HEADER,
+        '   pid 65876(QQLive): [0x000e4c7d000594a3] 00:49:55 NoDisplaySleepAssertion named: "Describe Activity Type"',
+        '   pid 38138(Cindy): [0x000e57080001967a] 00:04:56 NoDisplaySleepAssertion named: "Electron"',
+      ].join('\n'),
+    ],
+    [
+      'external browser helper with nested parentheses holding PreventUserIdleDisplaySleep',
+      true,
+      pmset(
+        '   pid 42000(Google Chrome Helper (GPU)): [0x0001a2b300010001] 00:12:34 PreventUserIdleDisplaySleep named: "Video Wake Lock"  ',
+      ),
+    ],
+    [
+      'system daemon assertion Created for external PID',
+      true,
+      pmset(
+        '   pid 552(powerd): [0x000e570800108993] 00:01:00 PreventUserIdleDisplaySleep named: "External proxy"',
+        '\tCreated for PID: 65876.',
+      ),
+    ],
+    [
+      'only system-wide summary without owning-process match',
+      false,
+      [...SYSTEM_HEADER, ...KERNEL_FOOTER].join('\n'),
+    ],
+    ['empty output (fail-safe null)', null, ''],
+    ['unparseable output (fail-safe null)', null, 'pmset: error reading assertions\nPreventUserIdleDisplaySleep 1'],
+  ])('%s -> %s', (_label, expected, output) => {
+    expect(parseExternalDisplaySleepAssertion(output, OWN_PIDS)).toBe(expected);
   });
 });
 
