@@ -3012,9 +3012,13 @@ const captureWorkerReportImpl = (
       await withWorkerTransition(link.workerId, async () => {
         const workers = await deps.listWorkersByLead(link.leadSessionId);
         const worker = workers.find((item) => item.id === link.workerId);
-        if (!worker || worker.status === 'running') return;
+        if (!worker) return;
 
-        // 新 turn 开始：上一轮的回报不再描述当前状态，面板标记与未读判定都必须作废旧值。
+        // 新 turn 开始即身份推进：上一轮的回报不再描述当前状态，面板标记与未读
+        // 判定都必须作废旧值。终态被拒为陈旧（captureWorkerTurnIdentity 对账）
+        // 或终态仍在途中时，持久行可能仍是 running——新轮启动必须在 running 行
+        // 上也清掉 latest_report，否则新轮 done 的投影仍带旧 dropped/结论，会压
+        // 制新结果的未读提示。对已 running 行重复写 running 幂等，清屏语义不变。
         await deps.updateWorkerStatus(link.workerId, 'running', null);
         // 直连结论的账本同样只属于上一轮：残留的旧 report 会把新轮 progress
         // 当成迟到的遥测拦掉（与 running 结束路径不消费账本的两轮场景）。

@@ -86,8 +86,15 @@ export function computeWorkerAttentionUpdates(
     const droppedCoversThisDone = isDropped && droppedActive;
     const isViewed = worker.focused && worker.leadSessionId === activeSessionId;
     // 同一轮里后到的可行动结论取代 dropped:未读要重新点亮,否则最新结论得不到提示。
+    // droppedActive 跨 null 投影携带历史:队列编辑使 dropped 报告失效时 reportState
+    // 先清成 null、行的 done 不动,随后接替的 ready/blocked 若只认 prev.reportState
+    // === 'dropped' 就永远点不亮。历史沿 droppedActive 走过 null,下一个非 progress
+    // 报告到达时在此 re-arm。
     const supersededDropped = !isDropped
-      && prev?.reportState === 'dropped'
+      // 双源：真实序列的帧带 droppedActive（跨 null 失效后仍保持历史）；
+      // 跨快照恢复的投影只有 reportState。取代判定多源安全：仍要求当前帧是
+      // 非 progress 非 null 的新报告，不会误亮。
+      && (prev?.droppedActive === true || prev?.reportState === 'dropped')
       && worker.reportState !== null
       && worker.reportState !== 'progress';
     if (!isViewed && (supersededDropped || (enteredDone && !droppedCoversThisDone))) {

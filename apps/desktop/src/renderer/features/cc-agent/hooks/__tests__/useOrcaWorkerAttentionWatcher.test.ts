@@ -252,4 +252,85 @@ describe('computeWorkerAttentionUpdates', () => {
 
     expect(result.toMark).toEqual([]);
   });
+
+  // 类级守卫（codex 4817055234 2026-12-07）：dropped 生命周期全边矩阵——
+  // 出现/被取代/失效为 null（队列编辑）/重启，每条边后的下一个非 progress
+  // 结论必须可预期地点亮或保持压制，防止下一条边再漏。
+  it('re-arms attention across a null projection after a dropped report is invalidated', () => {
+    const dropped = computeWorkerAttentionUpdates(
+      states([WORKER_ID, 'done']),
+      [worker(WORKER_ID, 'done', { reportState: 'dropped' })],
+      undefined,
+    );
+    expect(dropped.nextStateByWorkerId.get(WORKER_ID)?.droppedActive).toBe(true);
+
+    // 失效清掉 latest_report 但行的 done 不动；droppedActive 历史必须跨过 null。
+    const invalidated = computeWorkerAttentionUpdates(
+      dropped.nextStateByWorkerId,
+      [worker(WORKER_ID, 'done', { reportState: null })],
+      undefined,
+    );
+    expect(invalidated.nextStateByWorkerId.get(WORKER_ID)?.droppedActive).toBe(true);
+    expect(invalidated.toMark).toEqual([]);
+
+    const replacement = computeWorkerAttentionUpdates(
+      invalidated.nextStateByWorkerId,
+      [worker(WORKER_ID, 'done', { reportState: 'ready' })],
+      undefined,
+    );
+
+    expect(replacement.toMark).toEqual([WORKER_ID]);
+    expect(replacement.nextStateByWorkerId.get(WORKER_ID)?.droppedActive).toBeFalsy();
+  });
+
+  it('keeps the invalidation quiet for progress and re-dropped replacements', () => {
+    const dropped = computeWorkerAttentionUpdates(
+      states([WORKER_ID, 'done']),
+      [worker(WORKER_ID, 'done', { reportState: 'dropped' })],
+      undefined,
+    );
+    const invalidated = computeWorkerAttentionUpdates(
+      dropped.nextStateByWorkerId,
+      [worker(WORKER_ID, 'done', { reportState: null })],
+      undefined,
+    );
+
+    const progress = computeWorkerAttentionUpdates(
+      invalidated.nextStateByWorkerId,
+      [worker(WORKER_ID, 'done', { reportState: 'progress' })],
+      undefined,
+    );
+    expect(progress.toMark).toEqual([]);
+
+    const reDropped = computeWorkerAttentionUpdates(
+      invalidated.nextStateByWorkerId,
+      [worker(WORKER_ID, 'done', { reportState: 'dropped' })],
+      undefined,
+    );
+    expect(reDropped.toMark).toEqual([]);
+    expect(reDropped.toClear).toEqual([WORKER_ID]);
+    expect(reDropped.nextStateByWorkerId.get(WORKER_ID)?.droppedActive).toBe(true);
+  });
+
+  it('marks the replacement after a stale-terminal running row restart (turn-start clear)', () => {
+    // 服务端 4817055231：终态被拒后行仍 running，新轮启动清屏 → null 投影 →
+    // 新轮 ready 结论必须点亮（端到端序列）。
+    const dropped = computeWorkerAttentionUpdates(
+      states([WORKER_ID, 'running']),
+      [worker(WORKER_ID, 'running', { reportState: 'dropped' })],
+      undefined,
+    );
+    const cleared = computeWorkerAttentionUpdates(
+      dropped.nextStateByWorkerId,
+      [worker(WORKER_ID, 'running', { reportState: null })],
+      undefined,
+    );
+    const nextRound = computeWorkerAttentionUpdates(
+      cleared.nextStateByWorkerId,
+      [worker(WORKER_ID, 'done', { reportState: 'ready' })],
+      undefined,
+    );
+
+    expect(nextRound.toMark).toEqual([WORKER_ID]);
+  });
 });

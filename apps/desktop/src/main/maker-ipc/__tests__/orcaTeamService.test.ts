@@ -1021,7 +1021,7 @@ describe('OrcaTeamService', () => {
     expect(deps.dispatchWorkerMessage).toHaveBeenCalledOnce();
   });
 
-  it('marks only a non-running worker session running on direct turn start', async () => {
+  it('clears prior report on direct turn start regardless of persisted status', async () => {
     const { calls, deps, getWorker, service, setWorker } = createDeps();
     setWorker(createWorker({ status: 'done' }));
 
@@ -1030,20 +1030,22 @@ describe('OrcaTeamService', () => {
     expect(getWorker().status).toBe('running');
     expect(calls).toEqual(['updateWorkerStatus:running', 'broadcastOrcaWorkerChanged']);
 
-    setWorker(createWorker({ status: 'running' }));
+    setWorker(createWorker({ status: 'running', latestReport: { state: 'dropped' } as OrcaStructuredWorkerReport }));
     calls.length = 0;
     vi.mocked(deps.updateWorkerStatus).mockClear();
     vi.mocked(deps.broadcastOrcaWorkerChanged).mockClear();
 
+    // 新轮启动对 running 行同样清屏：终态被拒为陈旧或终态仍在途时行可能仍是
+    // running，残留的旧 latest_report 会随新轮 done 投影压制未读提示。
     await service.handleWorkerTurnStarted('worker-session-1');
 
-    expect(calls).toEqual([]);
-    expect(deps.updateWorkerStatus).not.toHaveBeenCalled();
-    expect(deps.broadcastOrcaWorkerChanged).not.toHaveBeenCalled();
+    expect(calls).toEqual(['updateWorkerStatus:running', 'broadcastOrcaWorkerChanged']);
+    expect(deps.updateWorkerStatus).toHaveBeenCalledWith('worker-1', 'running', null);
 
     vi.mocked(deps.getWorkerLinkBySessionId).mockResolvedValueOnce(null);
     vi.mocked(deps.updateWorkerStatus).mockClear();
     vi.mocked(deps.broadcastOrcaWorkerChanged).mockClear();
+    calls.length = 0;
     await service.handleWorkerTurnStarted('regular-session-1');
 
     expect(calls).toEqual([]);
