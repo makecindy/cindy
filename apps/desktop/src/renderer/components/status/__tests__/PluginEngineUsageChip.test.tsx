@@ -255,10 +255,12 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
   });
 
   it.each([
-    { recordedTaskTokens: undefined, expected: '10.0k' },
-    { recordedTaskTokens: 100_000, expected: '100.0k' },
-  ])('shows the ACP task total including recorded usage outside the transcript ($expected)', async ({
-    recordedTaskTokens, expected,
+    { history: [1_000, 9_000], recordedTaskTokens: undefined, expected: '10.0k' },
+    { history: [1_000, 9_000], recordedTaskTokens: 100_000, expected: '100.0k' },
+    { history: [90_000], historyIncludesInheritedUsage: true, recordedTaskTokens: 0, expected: null },
+    { history: [90_000, 1_000], historyIncludesInheritedUsage: true, recordedTaskTokens: 1_000, expected: '1.0k' },
+  ])('shows the ACP task token total within its own billing scope ($expected)', async ({
+    history, historyIncludesInheritedUsage, recordedTaskTokens, expected,
   }) => {
     const taskSessionId = 'task-acp-token-total';
     const providerId = 'acp-plugin:token-total:acp';
@@ -269,7 +271,7 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
       ...snapshot,
       historyLoaded: true,
       hasMoreMessages: false,
-      messages: [1_000, 9_000].map((tokens, index) => ({
+      messages: history.map((tokens, index) => ({
         clientId: `acp-turn-${index}`, role: 'assistant', content: '',
         turnUsageDetails: {
           providerId, model: modelId, totalTokens: tokens, inputTokens: tokens,
@@ -293,14 +295,20 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     render(
       <I18nextProvider i18n={i18n}>
         <PluginEngineUsageChip engineKey="token-total:acp" providerId={providerId} name="ACP Engine"
-          deviceId={null} modelId={modelId} taskSessionId={taskSessionId} running={false} />
+          deviceId={null} modelId={modelId} taskSessionId={taskSessionId} running={false}
+          routingContext={{ historyIncludesInheritedUsage }} />
       </I18nextProvider>,
     );
     await act(async () => {});
     await act(async () => { screen.getByTestId('task-usage-trigger').focus(); });
 
     expect(screen.queryByTestId('quota-provider-breakdown')).toBeNull();
-    expect(screen.getByTestId('quota-session-usage').textContent).toContain(`${expected} tokens`);
+    const usage = screen.queryByTestId('quota-session-usage');
+    if (expected === null) {
+      expect(usage).toBeNull();
+    } else {
+      expect(usage && within(usage).queryByText(`${expected} tokens`)).not.toBeNull();
+    }
   });
 
   it.each([

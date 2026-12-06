@@ -686,6 +686,7 @@ export function projectSessionQuotaUsage(input: {
   messages?: readonly ChatMessage[];
   historyComplete?: boolean;
   historyCleared?: boolean;
+  historyIncludesInheritedUsage?: boolean;
   costDetails?: readonly UsageCostRow[] | null;
   lastRouteChange?: Session['runtimeLastRouteChange'] | null;
   currentProviderId?: string | null;
@@ -704,6 +705,7 @@ export function projectSessionQuotaUsage(input: {
     messages = [],
     historyComplete = true,
     historyCleared = false,
+    historyIncludesInheritedUsage = false,
     costDetails,
     lastRouteChange,
     currentProviderId,
@@ -725,7 +727,8 @@ export function projectSessionQuotaUsage(input: {
   ));
   const overview = { totalTokens: recordedSessionTokens, consumptionSummary: null };
   // The ledger and transcript exclude cleared rows while the task counters retain them.
-  if (historyCleared) return overview;
+  // Forked history can include receipts and cost rows owned by the parent task.
+  if (historyCleared || historyIncludesInheritedUsage) return overview;
 
   const unknownSource = { key: 'p:unknown', label: t('quotaCard.unknownProvider') };
   const directory = { providers, pluginEngines };

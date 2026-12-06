@@ -34,6 +34,7 @@ export interface SessionQuotaRoutingContext {
   modelGroupsConfig?: ModelGroupsConfig | null;
   lastRouteChange?: Session['runtimeLastRouteChange'] | null;
   clearedAt?: Session['clearedAt'];
+  historyIncludesInheritedUsage?: boolean;
   deviceNameFor?: (deviceId: string) => string | null;
   taskHostDeviceName?: string | null;
   providers?: readonly Pick<ProviderView, 'id' | 'name'>[];
@@ -156,6 +157,7 @@ export function useSessionQuotaInsights(input: {
             messages,
             historyComplete,
             historyCleared,
+            historyIncludesInheritedUsage: routingContext?.historyIncludesInheritedUsage,
             costDetails,
             lastRouteChange: routingContext?.lastRouteChange,
             currentProviderId,
@@ -176,6 +178,7 @@ export function useSessionQuotaInsights(input: {
       messages,
       historyComplete,
       historyCleared,
+      routingContext?.historyIncludesInheritedUsage,
       costDetails,
       routingContext?.lastRouteChange,
       routingContext?.providers,
