@@ -395,6 +395,70 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
 });
 
 describe('auto-cleanup policy & background sweep', () => {
+  it.each(['spawn ENOENT during discovery', 'directory disappears after scanning'] as const)(
+    'continues to the next repository after %s',
+    async (failure) => {
+      const first = makeFixtureRepo();
+      const second = makeFixtureRepo();
+      const firstWorktree = path.join(first.managedRoot, 'first');
+      const secondWorktree = path.join(second.managedRoot, 'second');
+      const old = new Date(Date.UTC(2026, 10, 1));
+      for (const worktree of [firstWorktree, secondWorktree]) {
+        fs.mkdirSync(worktree);
+        fs.utimesSync(worktree, old, old);
+      }
+      setWorktreeAutoCleanupPolicy({ enabled: true, idleDays: 7 });
+      const removed: string[] = [];
+      const spawnError = new GitExecError({
+        args: ['rev-parse'],
+        exitCode: null,
+        stdout: '',
+        stderr: '',
+        cause: Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT', syscall: 'spawn' }),
+      });
+      let firstRepoMoved = false;
+      const gitExecMock = vi.fn(async (args: readonly string[], cwd?: string) => {
+        if (args[0] === 'rev-parse' && args.includes('--git-common-dir')) {
+          if (cwd === first.repo && failure === 'spawn ENOENT during discovery') throw spawnError;
+          return { stdout: path.join(cwd!, '.git'), stderr: '' };
+        }
+        if (args[0] === 'worktree' && args[1] === 'list') {
+          if (cwd === second.repo && failure === 'directory disappears after scanning' && !firstRepoMoved) {
+            fs.renameSync(first.repo, path.join(root, path.basename(first.repo) + '-moved'));
+            firstRepoMoved = true;
+          }
+          const worktree = cwd === first.repo ? firstWorktree : secondWorktree;
+          return { stdout: porcelainEntry(cwd!, 'main') + porcelainEntry(worktree, 'cindy/idle'), stderr: '' };
+        }
+        if (args[0] === 'reflog') return { stdout: 'HEAD@{' + old.getTime() / 1000 + '}', stderr: '' };
+        if (args[0] === 'worktree' && args[1] === 'remove') removed.push(args[args.length - 1]);
+        return { stdout: '', stderr: '' };
+      });
+
+      const originalPath = process.env.PATH;
+      try {
+        process.env.PATH = root;
+        const sweep = await runIdleWorktreeAutoCleanupIfEnabled({
+          gitExec: gitExecMock,
+          listKnownBaseRepos: async () => [first.repo, second.repo],
+          readActiveSessionPaths: async () => [],
+          listFailedRecyclePaths: async () => [],
+          listKeptRecyclePaths: async () => [],
+          hasKeepSentinel: () => false,
+          estimateDiskBytes: async () => ({ bytes: 0, approximate: false }),
+          readDefaultRef: async () => 'refs/heads/main',
+          withLock: async (_worktreePath, fn) => fn(),
+          now: () => Date.UTC(2026, 11, 3),
+        });
+        expect(sweep).toBe(1);
+        expect(removed).toEqual([secondWorktree]);
+      } finally {
+        if (originalPath === undefined) delete process.env.PATH;
+        else process.env.PATH = originalPath;
+      }
+    },
+  );
+
   it('stores override-only policy (default OFF / 14d) and only sweeps safe worktrees older than idleDays', async () => {
     const mockStore = makeMemoryPolicyStore();
     _setWorktreeAutoCleanupPolicyStoreForTest(mockStore);

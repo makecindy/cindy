@@ -20,12 +20,9 @@ import { inArray, isNotNull } from 'drizzle-orm';
 import { getDbClient } from '../localDb/client/current';
 import { sessions } from '../localDb/schema';
 import { createLogger } from '../logger';
-import {
-  currentPathEnv,
-  isExistingDirectory,
-  isPathEnvCwdIndependent,
-} from '../worktree/existingDirectory';
-import { gitExec, GitExecError } from '../worktree/gitExec';
+import { isExistingDirectory } from '../worktree/existingDirectory';
+import { createGitUnavailableCheck } from '../worktree/gitAvailability';
+import { gitExec } from '../worktree/gitExec';
 import { gitPathOutput } from '../worktree/gitPathOutput';
 import { deleteSavepointRef, listSavepointRefs } from './savepointRefs';
 
@@ -35,7 +32,11 @@ const log = createLogger('git-snapshot');
 const RECONCILE_MAX_WORKDIRS = 200;
 /** 扫描 distinct workingDir 的总上限(含已删除目录的 stat 预检),防止大量历史已删工作树挤占真实仓库额度。 */
 const RECONCILE_MAX_DISTINCT_SCAN = 1_000;
-const RECONCILE_GIT_TIMEOUT_MS = 5_000;
+const RECONCILE_GIT_OPTS = {
+  timeoutMs: 5_000,
+  repairSafeDirectory: false,
+  extraEnv: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' },
+};
 
 export interface SavepointCleanupDeps {
   isDirectory?: (dirPath: string) => Promise<boolean>;
@@ -46,16 +47,6 @@ type ResolveRepoRootResult =
   | { kind: 'skip' }
   | { kind: 'git-missing' };
 
-function isGitSpawnEnoent(err: unknown): boolean {
-  return (
-    err instanceof GitExecError &&
-    err.exitCode === null &&
-    !err.timedOut &&
-    !err.aborted &&
-    err.cause?.code === 'ENOENT'
-  );
-}
-
 /**
  * 判定与 maker-host 的 defaultDetectRepoRoot 同口径:git 可用、是仓库、
  * 非 linked worktree(linked worktree 会话全链路不产生保存点链)。
@@ -64,13 +55,9 @@ function isGitSpawnEnoent(err: unknown): boolean {
  */
 async function resolveSavepointRepoRoot(
   workingDir: string,
-  isDirectory: (dirPath: string) => Promise<boolean>,
+  isGitUnavailable: (err: unknown) => Promise<boolean>,
 ): Promise<ResolveRepoRootResult> {
-  const probeOpts = {
-    timeoutMs: RECONCILE_GIT_TIMEOUT_MS,
-    repairSafeDirectory: false,
-    extraEnv: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' },
-  };
+  const probeOpts = RECONCILE_GIT_OPTS;
   try {
     let repoRoot = '';
     let gitDirRaw = '';
@@ -104,13 +91,7 @@ async function resolveSavepointRepoRoot(
     if (isInsideWorktree) return { kind: 'skip' };
     return { kind: 'repo', repoRoot };
   } catch (err) {
-    if (
-      isGitSpawnEnoent(err) &&
-      isPathEnvCwdIndependent(currentPathEnv()) &&
-      (await isDirectory(workingDir))
-    ) {
-      return { kind: 'git-missing' };
-    }
+    if (await isGitUnavailable(err)) return { kind: 'git-missing' };
     // git 不可用 / 非仓库 / 目录已被删除:都视为无可清理的保存点。
     return { kind: 'skip' };
   }
@@ -152,6 +133,7 @@ export async function reconcileSavepointRefsForDeletedSessions(
   }
 
   const seenRepoRoots = new Set<string>();
+  const isGitUnavailable = createGitUnavailableCheck(gitExec, RECONCILE_GIT_OPTS);
   let probedExistingDirs = 0;
   let checkedDirs = 0;
   for (const workingDir of workDirs) {
@@ -162,7 +144,7 @@ export async function reconcileSavepointRefsForDeletedSessions(
       // (which Node reports as an ambiguous `spawn ENOENT`).
       if (!(await isDirectory(workingDir))) continue;
       probedExistingDirs += 1;
-      const resolved = await resolveSavepointRepoRoot(workingDir, isDirectory);
+      const resolved = await resolveSavepointRepoRoot(workingDir, isGitUnavailable);
       if (resolved.kind === 'git-missing') break;
       if (resolved.kind !== 'repo') continue;
       const { repoRoot } = resolved;

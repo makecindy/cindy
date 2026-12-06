@@ -40,12 +40,8 @@ import type { LocalWorktreeReference } from '../localDb/worker/worktreeReference
 import { createLogger } from '../logger';
 import { hasActiveGitOperation } from './conflictSnapshot';
 import { captureWorktreeContent, hasTrackedPathsMaskedByIndex } from './contentSnapshot';
-import {
-  currentPathEnv,
-  isExistingDirectory,
-  isPathEnvCwdIndependent,
-  resolveExistingDirectory,
-} from './existingDirectory';
+import { resolveExistingDirectory } from './existingDirectory';
+import { createGitUnavailableCheck, isGitSpawnEnoent } from './gitAvailability';
 import { gitExec, GitExecError } from './gitExec';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
 import { runWithLowPriorityGit } from './gitPriority';
@@ -206,23 +202,6 @@ export function parsePorcelainWorktrees(
   return out;
 }
 
-class GitBinaryUnavailableError extends Error {
-  constructor() {
-    super('git binary is unavailable');
-    this.name = 'GitBinaryUnavailableError';
-  }
-}
-
-function isSpawnEnoentError(err: unknown): boolean {
-  return (
-    err instanceof GitExecError &&
-    err.exitCode === null &&
-    !err.timedOut &&
-    !err.aborted &&
-    err.cause?.code === 'ENOENT'
-  );
-}
-
 /**
  * Resolve any existing directory inside a repository or linked worktree to the
  * physical main repository root.
@@ -230,8 +209,7 @@ function isSpawnEnoentError(err: unknown): boolean {
  * Pre-flights directory existence so missing/non-directory paths never trigger
  * Node `spawn ENOENT`. When `requireGitRepo` is true (overview/auto-cleanup
  * discovery), returns `null` for missing or confirmed non-Git directories and
- * throws `GitBinaryUnavailableError` when `git` itself is missing under a
- * cwd-independent PATH so discovery loops stop immediately.
+ * propagates ambiguous Git spawn failures to the discovery sweep.
  */
 async function resolveMainRepoRoot(
   input: string,
@@ -270,14 +248,7 @@ async function resolveMainRepoRoot(
       }
     }
   } catch (err) {
-    if (
-      options?.requireGitRepo &&
-      isSpawnEnoentError(err) &&
-      isPathEnvCwdIndependent(currentPathEnv()) &&
-      (await isExistingDirectory(physical))
-    ) {
-      throw new GitBinaryUnavailableError();
-    }
+    if (options?.requireGitRepo && isGitSpawnEnoent(err)) throw err;
     // Exit 128 ("not a git repository") or spawn ENOENT cannot succeed on a second rev-parse in the same cwd.
     if (
       err instanceof GitExecError &&
@@ -295,18 +266,11 @@ async function resolveMainRepoRoot(
     ).stdout.trim();
     if (topRaw) return await safeRealpath(topRaw, realpathFn);
   } catch (err) {
-    if (
-      options?.requireGitRepo &&
-      isSpawnEnoentError(err) &&
-      isPathEnvCwdIndependent(currentPathEnv()) &&
-      (await isExistingDirectory(physical))
-    ) {
-      throw new GitBinaryUnavailableError();
-    }
     // A bare repository succeeds `--git-common-dir` but legitimately exits 128 on `--show-toplevel`.
     if (resolvedCommonDir) {
       return resolvedCommonDir;
     }
+    if (options?.requireGitRepo && isGitSpawnEnoent(err)) throw err;
     if (
       options?.requireGitRepo &&
       err instanceof GitExecError &&
@@ -1434,6 +1398,7 @@ async function scanStorageOverview(
 
   const uniqueRoots: string[] = [];
   const seenKeys = new Set<string>();
+  const isGitUnavailable = createGitUnavailableCheck(limitedExec, GIT_READ_OPTS);
   for (const raw of rawRepos) {
     if (uniqueRoots.length >= MAX_OVERVIEW_REPOS) break;
     try {
@@ -1444,7 +1409,7 @@ async function scanStorageOverview(
       seenKeys.add(key);
       uniqueRoots.push(repoRoot);
     } catch (err) {
-      if (err instanceof GitBinaryUnavailableError) break;
+      if (await isGitUnavailable(err)) break;
       // Skip deleted or non-git directories.
     }
   }
@@ -1593,12 +1558,18 @@ export async function runIdleWorktreeAutoCleanupIfEnabled(
       for (const repo of overview.repos) {
         if (!getWorktreeAutoCleanupPolicy().enabled) break;
         if (repo.safePaths.length === 0) continue;
-        const res = await cleanupWorktrees(
-          { baseRepo: repo.baseRepo, paths: repo.safePaths },
-          deps,
-          true,
-        );
-        totalRemoved += res.removedCount;
+        try {
+          const res = await cleanupWorktrees(
+            { baseRepo: repo.baseRepo, paths: repo.safePaths },
+            deps,
+            true,
+          );
+          totalRemoved += res.removedCount;
+        } catch (err) {
+          log.warn('idle worktree auto-cleanup skipped a repository due to error', {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
       }
       if (totalRemoved > 0) {
         log.info('idle worktree auto-cleanup completed', {

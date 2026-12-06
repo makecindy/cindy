@@ -242,9 +242,8 @@ describe('reconcileSavepointRefsForDeletedSessions', () => {
     expect(deleteRefMock).toHaveBeenCalledWith(existingRepo, 's-live');
   });
 
-  it('does not let 200+ deleted workdirs crowd out live repositories and aborts loop on confirmed missing git binary', async () => {
+  it('does not let 200+ deleted workdirs crowd out live repositories', async () => {
     const liveRepoA = makeExistingDir('live-after-missing-a');
-    const liveRepoB = makeExistingDir('live-after-missing-b');
     const deletedRows = Array.from({ length: 205 }, (_, i) => ({
       id: `s-del-${i}`,
       status: 'deleted',
@@ -262,37 +261,48 @@ describe('reconcileSavepointRefsForDeletedSessions', () => {
 
     expect(gitExecMock).toHaveBeenCalledTimes(1);
     expect(deleteRefMock).toHaveBeenCalledWith(liveRepoA, 's-live-a');
+  });
 
-    // When git binary itself is missing on an existing directory under a cwd-independent PATH,
-    // abort remaining dirs instead of N× ENOENT; under a relative PATH keep probing each cwd.
-    gitExecMock.mockClear();
-    deleteRefMock.mockClear();
+  it.each(['usable', 'missing', 'relative PATH'] as const)('isolates cwd ENOENT when Git is %s', async (gitAvailability) => {
+    const failedRepoA = makeExistingDir('failed-cwd-a');
+    const failedRepoB = makeExistingDir('failed-cwd-b');
+    const liveRepo = makeExistingDir('live-after-failed-cwd');
     const enoent = Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT', syscall: 'spawn' });
     const spawnErr = new GitExecError({ args: ['rev-parse'], exitCode: null, stdout: '', stderr: '', cause: enoent });
-    repoByCwd.set(liveRepoA, spawnErr);
-    repoByCwd.set(liveRepoB, spawnErr);
+    repoByCwd.set(failedRepoA, spawnErr);
+    repoByCwd.set(failedRepoB, spawnErr);
+    repoByCwd.set(liveRepo, { repoRoot: liveRepo });
+    const repoExec = gitExecMock.getMockImplementation()!;
+    gitExecMock.mockImplementation(async (args: readonly string[], cwd?: string, opts?: unknown) => {
+      if (args[0] !== '--version') return repoExec(args, cwd, opts);
+      if (gitAvailability === 'missing') throw spawnErr;
+      return { stdout: 'git version 2.51.0\n', stderr: '' };
+    });
+    listRefsMock.mockResolvedValue([{ sessionId: 's-live', sha: 'b'.repeat(40) }]);
+    selectQueue.push([
+      { id: 's-a', status: 'deleted', workingDir: failedRepoA },
+      { id: 's-b', status: 'deleted', workingDir: failedRepoB },
+      { id: 's-live', status: 'deleted', workingDir: liveRepo },
+    ], [{ id: 's-live', status: 'deleted' }]);
 
     const originalPath = process.env.PATH;
     try {
-      process.env.PATH = process.platform === 'win32' ? 'C:\\Windows\\System32' : '/usr/bin:/bin';
-      selectQueue.push([
-        { id: 's-a', status: 'deleted', workingDir: liveRepoA },
-        { id: 's-b', status: 'deleted', workingDir: liveRepoB },
-      ]);
+      process.env.PATH = gitAvailability === 'relative PATH' ? './bin' : path.dirname(tempRoot);
       await reconcileSavepointRefsForDeletedSessions();
-      expect(gitExecMock).toHaveBeenCalledTimes(1);
-
-      gitExecMock.mockClear();
-      process.env.PATH = process.platform === 'win32' ? '.\\bin;C:\\Windows\\System32' : './bin:/usr/bin';
-      selectQueue.push([
-        { id: 's-a', status: 'deleted', workingDir: liveRepoA },
-        { id: 's-b', status: 'deleted', workingDir: liveRepoB },
-      ]);
-      await reconcileSavepointRefsForDeletedSessions();
-      expect(gitExecMock).toHaveBeenCalledTimes(2);
     } finally {
       if (originalPath === undefined) delete process.env.PATH;
       else process.env.PATH = originalPath;
+    }
+
+    const canConfirmMissing = process.platform !== 'win32' && gitAvailability !== 'relative PATH';
+    if (canConfirmMissing && gitAvailability === 'missing') {
+      expect(deleteRefMock).not.toHaveBeenCalled();
+      expect(gitExecMock.mock.calls.map(([, cwd]) => cwd)).toEqual([failedRepoA, undefined]);
+    } else {
+      expect(deleteRefMock).toHaveBeenCalledExactlyOnceWith(liveRepo, 's-live');
+      expect(gitExecMock.mock.calls.map(([, cwd]) => cwd)).toEqual(
+        canConfirmMissing ? [failedRepoA, undefined, failedRepoB, liveRepo] : [failedRepoA, failedRepoB, liveRepo],
+      );
     }
   });
 
