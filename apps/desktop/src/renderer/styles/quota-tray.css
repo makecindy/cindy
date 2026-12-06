@@ -131,7 +131,7 @@ button.expiring-pill:hover { background: color-mix(in srgb, var(--spare) 20%, tr
 .quota-back { width: 24px; height: 24px; min-height: 24px; margin-left: -6px; }
 .quota-crumb-part { display: inline-flex; align-items: center; gap: 2px; min-width: 0; }
 .quota-crumb-sep { flex: none; color: var(--ink4); }
-.quota-crumb-btn { min-height: 22px; height: 22px; padding: 0 4px; border-radius: 6px; font-size: 12px; font-weight: 500; color: var(--ink3); white-space: nowrap; }
+.quota-crumb-btn { min-height: 22px; height: 22px; padding: 0 4px; border-radius: 8px; font-size: 12px; font-weight: 500; color: var(--ink3); white-space: nowrap; }
 .quota-crumb-btn:hover { color: var(--ink); background: var(--ink5); }
 .quota-crumb-current { display: inline-flex; align-items: baseline; gap: 4px; min-width: 0; padding: 0 3px; font-size: 12.5px; font-weight: 600; color: var(--ink); }
 .quota-crumb-current > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -145,8 +145,8 @@ button.expiring-pill:hover { background: color-mix(in srgb, var(--spare) 20%, tr
 
 /* Expiring focus list (5+ items). */
 .expiring-list { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px 0; }
-.expiring-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 5px 10px; border-radius: 10px; text-align: left; }
-.expiring-row-icon { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 7px; background: var(--ink5); color: var(--ink); flex: none; }
+.expiring-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 5px 10px; border-radius: 8px; text-align: left; }
+.expiring-row-icon { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 8px; background: var(--ink5); color: var(--ink); flex: none; }
 .expiring-row-icon > .logo { width: 12px; height: 12px; }
 .expiring-row-text { flex: 1; min-width: 0; display: grid; gap: 1px; }
 .expiring-row-text strong, .expiring-row-text small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -170,7 +170,7 @@ button.expiring-pill:hover { background: color-mix(in srgb, var(--spare) 20%, tr
 .quota-verdict-count { flex: none; color: var(--ink3); font-variant-numeric: tabular-nums; }
 .quota-verdict-detail { display: block; margin-top: 2px; color: var(--ink3); }
 .all-models-rows { display: flex; flex-direction: column; }
-.all-row { display: flex; align-items: center; gap: 8px; width: 100%; height: 26px; min-height: 26px; padding: 0 4px; border-radius: 7px; text-align: left; }
+.all-row { display: flex; align-items: center; gap: 8px; width: 100%; height: 26px; min-height: 26px; padding: 0 4px; border-radius: 8px; text-align: left; }
 .all-models[data-short=true] .all-row { height: 24px; min-height: 24px; }
 .all-row-logo { display: grid; place-items: center; width: 16px; height: 16px; flex: none; color: var(--ink); }
 .all-row-logo > .logo { width: 13px; height: 13px; }
