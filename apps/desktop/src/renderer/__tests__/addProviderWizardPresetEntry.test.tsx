@@ -18,8 +18,15 @@ import { isAgentSelectableModel, mergeDiscoveredRuntimeModels, buildUserProvider
 
 
 const testI18n = vi.hoisted(() => ({ language: 'zh-CN' }));
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({ t: (key: string, options?: { name?: string }) => key === 'settings.ghosts.detail.settingsTitle' ? options?.name ?? key : key, i18n: testI18n }),
+}));
+
+// The lazily mounted legacy plugin settings panel reads the current data owner.
+vi.mock('@/contexts/AuthContext', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/contexts/AuthContext')>()),
+  useAuth: () => ({ mode: 'local', dataOwnerId: null }),
 }));
 
 vi.mock('@/hooks/useCodexAuth', () => ({
@@ -3275,6 +3282,8 @@ describe('AddProviderWizard — Google Gemini subscription', () => {
     />);
 
     await screen.findByText('settings.providers.wizard.googleGeminiSubscription.cliSetupHint');
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(screen.getByRole('dialog').querySelector('webview')).not.toBeNull();
     expect(screen.queryByRole('button', { name: 'settings.providers.wizard.finish' })).toBeNull();
     act(() => { publish?.([makeEngineView('available', false)]); });
     fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.wizard.finish' }));

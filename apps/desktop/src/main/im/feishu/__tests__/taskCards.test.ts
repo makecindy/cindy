@@ -103,6 +103,23 @@ it('retains a received input until its task accepts it and reuses its durable id
   } finally { sessionActive = true; finish(); }
 });
 
+it('waits out a task that is moving, and closes the card for good once it moved to another computer', async () => {
+  const { cardId } = await operateTaskCard('moving-task', caller, { op: 'create', operationId: 'moved', card });
+  const receipt = { cardId, revision: 1, actorOpenId: 'alice', action: 'refresh', fields: {}, submissionId: 'm1' };
+  const movedAway = vi.fn(async () => {});
+  const moving = bindFeishuCardInput(async () => { throw new Error('TASK_MOVING: this task is moving'); });
+  // Still moving: kept for a retry, since it delivers here if the move fails.
+  await expect(receiveTaskCard(receipt, () => true, undefined, movedAway)).rejects.toThrow('TASK_MOVING');
+  moving();
+  const moved = bindFeishuCardInput(async () => { throw new Error('TASK_MOVED: this task now continues on "Studio"'); });
+  try {
+    expect(await receiveTaskCard(receipt, () => true, undefined, movedAway)).toEqual({ status: 'rejected', reason: 'revoked' });
+    expect(movedAway).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cardId, sessionId: 'moving-task' }));
+    // Closed: no later press or recovery tries to deliver it again.
+    expect((await receiveTaskCard({ ...receipt, submissionId: 'm2' }, () => true)).reason).toBe('expired');
+  } finally { moved(); }
+});
+
 // Unit: recovery must visit both durable submissions even if the first target is offline.
 it('recovers independent cards after a delivery failure in the same scan', async () => {
   const ids = new Set<string>();

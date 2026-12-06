@@ -4,6 +4,7 @@ import { withSessionRouteLock } from '../../../desktop/src/main/localDb/sessionR
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { markManualSchedulerContinuation } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '../../../desktop/src/shared/interruptedTurn.ts';
+import { sanitizeSessionRefDevices } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke, readDeviceLinkInvokeSourceDevice, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { stampTrustedDeviceLinkQueuedOrigin, stampTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/maker-ipc/queuedInputOrigin.ts';
 import { stampMobileClientOrigin } from '../../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
@@ -124,6 +125,8 @@ function composeInput(item, stored, handoff, remoteAssignment) {
       result[key] = item[key];
     }
   }
+  const sessionRefDevices = sanitizeSessionRefDevices(item.sessionRefDevices);
+  if (sessionRefDevices) result.sessionRefDevices = sessionRefDevices;
   if (handoff) {
     // Only the in-process handoff adapter supplies this argument.
     result.autoReviewUserText = handoff.autoReviewUserText;
@@ -1621,7 +1624,7 @@ export function createInputQueue(deps) {
           remote ? updated => {
             const edited = stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true);
             return stampTrustedDeviceLinkQueuedOrigin(edited, true, source);
-          } : undefined), parseControlBoundary(id, opts));
+          } : undefined, sanitizeSessionRefDevices(opts?.sessionRefDevices)), parseControlBoundary(id, opts));
       },
       updateContent(id, clientId, item) {
         return command(id, async (state, admission) => {

@@ -104,6 +104,8 @@ const mocks = vi.hoisted(() => ({
   peekGoalInactiveNote: vi.fn(async (): Promise<string | null> => null),
 }));
 
+const taskMove = vi.hoisted(() => ({ notice: vi.fn((_sessionId: string): string | null => null) }));
+vi.mock('../taskMoveNotice.js', () => ({ taskMoveImNotice: taskMove.notice }));
 vi.mock('../../../logger', () => ({
   createLogger: () => mocks.logger,
 }));
@@ -2586,6 +2588,19 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     expect(onTurnComplete).toHaveBeenCalledTimes(1);
     expect(mocks.feishuIm.removeMessageReaction).toHaveBeenCalledTimes(1);
     expect(mocks.feishuIm.sendText).toHaveBeenCalledTimes(1);
+  });
+
+  it('tells the chat where the task went when it moved to another computer', async () => {
+    setupSession(async () => ({ accepted: false, reason: 'cancelled-before-dispatch' }));
+    taskMove.notice.mockReturnValueOnce('这个任务已搬到「Office Mac」继续');
+    await runDefaultTurn();
+    await flushMicrotasks();
+
+    expect(mocks.feishuIm.sendText).toHaveBeenCalledExactlyOnceWith(
+      'ou_user',
+      '这个任务已搬到「Office Mac」继续',
+      { threadTs: undefined },
+    );
   });
 
   it('早期拒绝兜底发送认领暂存 opener, 避免排空后再发一份', async () => {

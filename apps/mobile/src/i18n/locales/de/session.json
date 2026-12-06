@@ -1,4 +1,18 @@
 {
+  "questions": {
+    "title": "Fragen-Navigation",
+    "current": "Aktuell",
+    "loadEarlier": "Frühere Fragen laden",
+    "loading": "Wird geladen…",
+    "count_one": "{{count}} Frage",
+    "count_other": "{{count}} Fragen",
+    "attachments_one": "{{count}} Anhang",
+    "attachments_other": "{{count}} Anhänge",
+    "all": "Alle",
+    "mine": "Meine",
+    "showAll": "Alle Fragen anzeigen",
+    "onlyMine": "Nur meine Fragen anzeigen"
+  },
   "githubPrs": {
     "status": {
       "open": "Offen",
@@ -437,7 +451,9 @@
       "preparing": "Wird vorbereitet…",
       "failed": "Wechsel fehlgeschlagen",
       "usingPrevious": "Diese Nachricht verwendet {{actual}}; {{target}} ist noch nicht bereit."
-    }
+    },
+    "taskMoved": "Diese Aufgabe läuft jetzt auf {{name}} weiter. Diese Kopie ist schreibgeschützt.",
+    "taskMoving": "Wird nach {{name}} verschoben… Bis zum Ende des Verschiebens nimmt sie keine neuen Nachrichten an."
   },
   "shareImage": {
     "title": "Unterhaltung teilen",

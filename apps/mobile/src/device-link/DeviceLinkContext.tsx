@@ -346,6 +346,8 @@ export interface DeviceLinkContextValue {
   /** Current remote ACK identity; null until every requested topic is confirmed. */
   getSubscriptionIdentity?(deviceId: string, topics: readonly Topic[]): number | null;
   lastPresenceSnapshot: PresenceSnapshot | null;
+  /** Coalesced per-device snapshots from the most recent presence flush (no dropped devices within a burst). */
+  lastPresenceBatch?: readonly PresenceSnapshot[];
   /** 当前 relay 连接代内的逐设备 availability；null = 本代尚无权威 verdict。 */
   getPresenceAvailability(deviceId: string): boolean | null;
   /** 逐设备的可用性/重连代次：忽略其它设备 presence、直连/中继切路径与在线态 busy/改名抖动。 */
@@ -652,6 +654,27 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   // 官方中转 ↔ 自建中转切换时,与换账号走同一条重建连接的路径(见下方 client effect 依赖)。
   const relayRouteGeneration = useSelfHostedRelayRouteGeneration();
   const agentNetPreferences = useMobileAgentNetPreferences();
+  useEffect(() => {
+    if (agentNetPreferences.ready) return;
+    let cancelled = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let retryDelay = 500;
+    const hydrate = () => {
+      void waitForMobileAgentNetPreferences().catch(() => {
+        if (cancelled || getMobileAgentNetPreferences().ready) return;
+        if (retryDelay === 500) {
+          mobileDebugLog('warn', 'device-link', 'Agent-Net preferences unreadable; retrying');
+        }
+        retry = setTimeout(hydrate, retryDelay);
+        retryDelay = Math.min(30_000, retryDelay * 2);
+      });
+    };
+    hydrate();
+    return () => {
+      cancelled = true;
+      clearTimeout(retry);
+    };
+  }, [agentNetPreferences.ready]);
   const [directBridge] = useState(() => createDirectRuntimeBridge());
   const sharedTaskApi = useSharedTaskApi();
   const currentDataOwnerIdRef = useRef<string | null>(auth.user?.id ?? null);
@@ -797,10 +820,63 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   const [connectionIssue, setConnectionIssue] = useState<DeviceLinkConnectionIssue | null>(null);
   const [presenceVersion, setPresenceVersion] = useState(0);
   const [availabilityVersion, setAvailabilityVersion] = useState(0);
-  const bumpAvailabilityVersion = useCallback(() => {
-    setPresenceVersion((version) => version + 1);
-    setAvailabilityVersion((version) => version + 1);
+  const [lastPresenceSnapshot, setLastPresenceSnapshot] = useState<PresenceSnapshot | null>(null);
+  const [lastPresenceBatch, setLastPresenceBatch] = useState<readonly PresenceSnapshot[]>([]);
+  const providerMountedRef = useRef(true);
+  useEffect(() => {
+    providerMountedRef.current = true;
+    return () => {
+      providerMountedRef.current = false;
+    };
   }, []);
+  const pendingPresenceBatchRef = useRef<{
+    bumpPresence: boolean;
+    bumpAvailability: boolean;
+    snapshots: Map<string, PresenceSnapshot>;
+    scheduled: boolean;
+    epoch: number;
+  }>({
+    bumpPresence: false,
+    bumpAvailability: false,
+    snapshots: new Map(),
+    scheduled: false,
+    epoch: 0,
+  });
+  const queuePresencePublish = useCallback((update: {
+    bumpPresence?: boolean;
+    bumpAvailability?: boolean;
+    snapshot?: PresenceSnapshot;
+  }) => {
+    const pending = pendingPresenceBatchRef.current;
+    if (update.bumpPresence || update.bumpAvailability) pending.bumpPresence = true;
+    if (update.bumpAvailability) pending.bumpAvailability = true;
+    if (update.snapshot) {
+      pending.snapshots.delete(update.snapshot.deviceId);
+      pending.snapshots.set(update.snapshot.deviceId, update.snapshot);
+    }
+    if (pending.scheduled) return;
+    pending.scheduled = true;
+    const scheduledEpoch = pending.epoch;
+    queueMicrotask(() => {
+      if (!providerMountedRef.current || pending.epoch !== scheduledEpoch) return;
+      pending.scheduled = false;
+      const bumpPresence = pending.bumpPresence;
+      const bumpAvailability = pending.bumpAvailability;
+      const snapshots = pending.snapshots.size > 0 ? Array.from(pending.snapshots.values()) : null;
+      pending.bumpPresence = false;
+      pending.bumpAvailability = false;
+      pending.snapshots.clear();
+      if (bumpPresence) setPresenceVersion((version) => version + 1);
+      if (bumpAvailability) setAvailabilityVersion((version) => version + 1);
+      if (snapshots) {
+        setLastPresenceBatch(snapshots);
+        setLastPresenceSnapshot(snapshots[snapshots.length - 1]);
+      }
+    });
+  }, []);
+  const bumpAvailabilityVersion = useCallback(() => {
+    queuePresencePublish({ bumpAvailability: true });
+  }, [queuePresencePublish]);
   const [connectionEpoch, setConnectionEpoch] = useState(0);
   // status callback 中先同步推进 ref，再触发 rehydrate；React state 的下一次 render
   // 才会把同一代暴露给页面。这样全局补齐与页面首开使用完全相同的 single-flight key。
@@ -815,7 +891,6 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     return source && source !== client ? scopedEpochsRef.current.get(source)
       ?? (source === client?.crossAccountConnection() ? crossAccountEpochRef.current : 0) : connectionEpochRef.current;
   }, []);
-  const [lastPresenceSnapshot, setLastPresenceSnapshot] = useState<PresenceSnapshot | null>(null);
   const accountGenerationRef = useRef<number | null>(null);
   const [rosterVersion, setRosterVersion] = useState(0);
   const [providerShareCatalogVersions, setProviderShareCatalogVersions] = useState<Record<string, number>>({});
@@ -931,12 +1006,20 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     // Auth owns disk card cleanup on an actual sign-out or account switch;
     // this also runs before cold-start identity restoration.
     resetTaskTagCatalogCache();
+    const pendingPresence = pendingPresenceBatchRef.current;
+    pendingPresence.epoch += 1;
+    pendingPresence.bumpPresence = false;
+    pendingPresence.bumpAvailability = false;
+    pendingPresence.snapshots.clear();
+    pendingPresence.scheduled = false;
+    setLastPresenceBatch([]);
     setLastPresenceSnapshot(null);
     setProviderShareCatalogVersions({});
     resetPresenceAvailabilityEpochs(deviceAvailabilityEpochsRef.current);
-    bumpAvailabilityVersion();
+    setPresenceVersion((version) => version + 1);
+    setAvailabilityVersion((version) => version + 1);
     setRosterVersion((version) => version + 1);
-  }, [bumpAvailabilityVersion, rosterContinuity]);
+  }, [rosterContinuity]);
 
   /**
    * availability 放在 ref 里供 transport 同步读取；每次真实的三态变化也必须发布给
@@ -1530,6 +1613,12 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       forcedPeerRecoveryIntentRef.current.clear();
     }
 
+    // Wait for Agent-Net preferences hydration from AsyncStorage before instantiating the client.
+    // Otherwise cold start builds a throwaway client with ready=false and tears it down ~50ms later.
+    if (!agentNetPreferences.ready) {
+      return;
+    }
+
     // 新账号/新 client 必须从空的 peer 生命周期表开始；旧连接迟到的恢复结果
     // 会被 scheduler generation 丢弃，不能写回新账号。
     peerRecoverySchedulerRef.current?.clear();
@@ -1709,6 +1798,13 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const offFileStreams = sessionLinks
       ? installPeerStreamTransport((deviceId) => !isScopedPeer(deviceId) && outboundOnSession(routed, sessionLinks, deviceId)) : () => {};
     meterDeviceLinkInvokes(client);
+    // Stop this client immediately if an authenticated owner is cleared (logout or switch),
+    // before React cleanup runs, so in-flight createWebSocket rejections see stopped=true.
+    const offOwnerChange = subscribeMobileAuthOwner(() => {
+      if (clientOwner.accountKey !== '' && !getMobileAuthOwner().accountKey) {
+        client.stop();
+      }
+    });
     clientRef.current = client;
     routedRef.current = routed;
     readConnectionsRef.current = ids => readDeviceConnections(
@@ -2047,12 +2143,17 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       // 持续在线期间的 busy 翻转与心跳 lastSeenAt 推进不作废已接受的 link,也不触发全量 manifest/roster 重探。
       if (availabilityChanged) {
         if (!retained || explicitControlOff) openLinkInFlightRef.current.delete(snap.deviceId);
-        bumpAvailabilityVersion();
       }
       const previousDelivered = lastDeliveredPresenceByDevice.get(snap.deviceId);
-      if (availabilityChanged || !previousDelivered || !presenceSnapshotMateriallyEqual(previousDelivered, effectiveSnap)) {
+      const shouldDeliverSnapshot = availabilityChanged || !previousDelivered || !presenceSnapshotMateriallyEqual(previousDelivered, effectiveSnap);
+      if (shouldDeliverSnapshot) {
         lastDeliveredPresenceByDevice.set(snap.deviceId, effectiveSnap);
-        setLastPresenceSnapshot(effectiveSnap);
+      }
+      if (availabilityChanged || shouldDeliverSnapshot) {
+        queuePresencePublish({
+          bumpAvailability: availabilityChanged,
+          snapshot: shouldDeliverSnapshot ? effectiveSnap : undefined,
+        });
       }
       if (presence.available) {
         presenceUnavailableVerdictsRef.current.delete(snap.deviceId);
@@ -2125,7 +2226,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     };
     const offPresence = client.onPresenceChanged((snap) => applyPresence(snap, 'ws'));
     const offPeerPath = client.onPeerPathChanged(({ deviceId, path }) => {
-      setPresenceVersion(version => version + 1);
+      queuePresencePublish({ bumpPresence: true });
       if (path !== 'relay') return;
       if (!retainedOfflinePeers.has(deviceId)) {
         if (canUsePeerData(client, deviceId)) return;
@@ -2555,6 +2656,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       offCrossAccountStatus();
       offCrossAccountIssue();
       offIssue();
+      offOwnerChange();
       client.stop();
       useMobileAgentNetSessions(null);
       offFileStreams();
@@ -2585,6 +2687,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     auth.getAccessToken,
     auth.isAuthenticated,
     relayRouteGeneration,
+    agentNetPreferences.ready,
     agentNetPreferences.generation,
     clearPerAccountDeviceLinkState,
     clearOnePresenceWipeTimer,
@@ -2592,6 +2695,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     presenceWipeTimerDeps,
     peerReconnectWaits,
     publishPresenceAvailabilityMutation,
+    queuePresencePublish,
     rehydrateWithClient,
     restorePendingReplyLinks,
     requestForcedPeerRecovery,
@@ -2939,6 +3043,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     rosterVersion,
     providerShareCatalogVersions,
     lastPresenceSnapshot,
+    lastPresenceBatch,
   }), [
     actionsValue,
     recoveringDeviceIds,
@@ -2947,6 +3052,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     rosterVersion,
     providerShareCatalogVersions,
     lastPresenceSnapshot,
+    lastPresenceBatch,
     presenceVersion,
     availabilityVersion,
     status,
