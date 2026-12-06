@@ -29,8 +29,8 @@ type ErrorType = typeof ERROR_TYPES[number];
 
 type HeaderEntries = Iterable<readonly [string, string]>;
 
-// Only used to preserve the existing framing of successful non-SSE replies.
-const FETCH_DECODED_CODINGS = new Set(['gzip', 'x-gzip', 'deflate', 'br', 'zstd']);
+// Both the Node Fetch direct path and Undici 8.7.0 proxy path decode these.
+const SHARED_FETCH_CODINGS = new Set(['gzip', 'x-gzip', 'deflate', 'br']);
 const HOP_BY_HOP = [
   'connection', 'keep-alive', 'proxy-connection', 'proxy-authenticate', 'proxy-authorization',
   'te', 'trailer', 'transfer-encoding', 'upgrade',
@@ -112,18 +112,36 @@ function upstreamCredentialRedactor(key: string) {
   };
 }
 
-function hasInspectableCharset(contentType: string | null): boolean {
-  if (!contentType) return true;
+// Content-Type is a single media type, not a list. MIMEType alone
+// accepts some malformed parameters, including parts of a joined header.
+const SINGLE_MEDIA_TYPE = /^[!#$%&'*+.^_\x60|~0-9a-z-]+\/[!#$%&'*+.^_\x60|~0-9a-z-]+(?:[ \t]*;[ \t]*([!#$%&'*+.^_\x60|~0-9a-z-]+)=(?:[!#$%&'*+.^_\x60|~0-9a-z-]+|"(?:[^"\\\r\n]|\\[^\r\n])*"))*[ \t]*$/i;
+const MEDIA_TYPE_PARAMETER = /;[ \t]*([!#$%&'*+.^_\x60|~0-9a-z-]+)=(?:[!#$%&'*+.^_\x60|~0-9a-z-]+|"(?:[^"\\\r\n]|\\[^\r\n])*")/gi;
+
+function parseRelayMediaType(contentType: string | null): { sse: boolean; inspectableCharset: boolean } | null {
+  if (contentType === null) return { sse: false, inspectableCharset: true };
+  if (!SINGLE_MEDIA_TYPE.test(contentType)) return null;
   try {
-    const declarations = [...contentType.matchAll(/(?:^|;)[\t ]*charset[\t ]*=/gi)];
-    const charset = new MIMEType(contentType).params.get('charset')?.toLowerCase();
-    // Do not rely on differently implemented parsers choosing the same
-    // charset when the declaration is malformed or duplicated.
-    return declarations.length <= 1
-      && (charset === undefined ? declarations.length === 0 : charset === 'utf-8' || charset === 'us-ascii');
+    const type = new MIMEType(contentType);
+    const charsets = [...contentType.matchAll(MEDIA_TYPE_PARAMETER)]
+      .filter(([, name]) => name.toLowerCase() === 'charset').length;
+    const charset = type.params.get('charset')?.toLowerCase();
+    return {
+      sse: type.essence === 'text/event-stream',
+      inspectableCharset: charsets === 0
+        || (charsets === 1 && (charset === 'utf-8' || charset === 'us-ascii')),
+    };
   } catch {
-    return false;
+    return null;
   }
+}
+
+function inspectableBodyCoding(codings: string[]): 'identity' | 'decoded' | 'unsupported' {
+  if (codings.length === 0) return 'identity';
+  const [coding] = codings;
+  // A joined list, including empty items, is not proof Fetch decoded it.
+  if (codings.length !== 1) return 'unsupported';
+  if (coding === 'identity') return 'identity';
+  return SHARED_FETCH_CODINGS.has(coding) ? 'decoded' : 'unsupported';
 }
 
 function inspectedErrorBody(body: Buffer, redact: (value: string) => string | undefined): Buffer | undefined {
@@ -435,18 +453,17 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
             }
             const codings = response.headers.get('content-encoding')?.toLowerCase().split(',')
               .map(coding => coding.trim()) ?? [];
-            // Empty and unknown coding items are not identity. Fetch may return
-            // their original compressed bytes instead of telling us it skipped decoding.
-            const identity = codings.every(coding => coding === 'identity');
-            const contentType = response.headers.get('content-type');
+            const coding = inspectableBodyCoding(codings);
+            const media = parseRelayMediaType(response.headers.get('content-type'));
             if (!response.ok) {
               const { status } = response;
-              const readable = identity && hasInspectableCharset(contentType);
+              const readable = coding !== 'unsupported' && media?.inspectableCharset === true;
               const body = readable ? await readBoundedErrorBody(response.body) : undefined;
               if (!readable) await response.body?.cancel();
               authorizeForward(signal);
               const outgoing = body && inspectedErrorBody(body, redact);
               if (outgoing !== undefined) {
+                if (coding === 'decoded') delete responseHeaders['content-encoding'];
                 if (!response.body) delete responseHeaders['content-length'];
                 else if (responseHeaders['content-length'] !== undefined) {
                   responseHeaders['content-length'] = String(outgoing.byteLength);
@@ -469,18 +486,21 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
               }
               return;
             }
-            if (!response.body) {
-              fail(res, 502, 'api_error', 'The enterprise BYOK model supplier returned no response.');
-              return;
-            }
-            const sse = /^text\/event-stream\b/i.test(contentType ?? '');
-            if (sse && (!identity || !hasInspectableCharset(contentType))) {
-              await response.body.cancel();
+            if (!media || (media.sse && (coding === 'unsupported' || !media.inspectableCharset))) {
+              await response.body?.cancel();
               authorizeForward(signal);
               fail(res, 502, 'api_error', 'The enterprise BYOK model stream was interrupted.');
               return;
             }
-            const decoded = codings.length > 0 && codings.every(coding => FETCH_DECODED_CODINGS.has(coding));
+            if (!response.body) {
+              fail(res, 502, 'api_error', 'The enterprise BYOK model supplier returned no response.');
+              return;
+            }
+            const { sse } = media;
+            // Preserve ordinary success framing. Only SSE needs the strict
+            // inspection guarantee shared with the HTTP error path.
+            const decoded = sse ? coding === 'decoded' : codings.length > 0
+              && codings.every(value => SHARED_FETCH_CODINGS.has(value) || value === 'zstd');
             if (decoded) delete responseHeaders['content-encoding'];
             if (sse || decoded) delete responseHeaders['content-length'];
             const reader = response.body.getReader();

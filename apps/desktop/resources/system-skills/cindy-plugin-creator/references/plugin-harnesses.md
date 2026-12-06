@@ -407,7 +407,7 @@ Cindy 在 ACP 握手中声明可选的 `clientCapabilities.subagents: {}`。引�
 
 Cindy 只接受 `POST /v1/messages`，保留查询参数，检查 `model` 与本次授权一致后重新编码 JSON，不改其它请求内容。包装进程必须使用 Cindy 发放的唯一一个 `Authorization: Bearer …`，不得带 `x-api-key`、`Origin` 或 `Upgrade`。出站时 Cindy 替换凭证，移除 Cookie、逐跳请求头（含 `Connection` 点名的字段）和转发来源标记，将 `Accept-Encoding` 设为 `identity`，并重算 `Host` 和 `Content-Length`；其它请求头照常转发。
 
-上游响应保留状态码和响应头（包括 `request-id`、限流头和 `Retry-After`），但移除逐跳头和 `Set-Cookie`，并修正与实际回包不一致的长度和编码。上游 HTTP 错误体和 SSE 错误事件原样转发，仅将回显的本次上游密钥替换为 `[REDACTED]`。HTTP 错误体只有在未压缩，且未声明字符集或使用 UTF-8 / US-ASCII 时才整段检查后转发；超过 64 KiB 或无法确认密钥已抹掉时，改用通用错误提示。无法检查的 SSE 流不转发；可以检查的流只扫描完整错误事件，不扫描正常模型输出。Cindy 自己生成的错误仍以 Anthropic 格式返回。下列响应的 `error.code` 和 `error.message` 是包装进程的接口约定：
+上游响应保留状态码和响应头（包括 `request-id`、限流头和 `Retry-After`），但移除逐跳头和 `Set-Cookie`，并修正与实际回包不一致的长度和编码。上游 HTTP 错误体和 SSE 错误事件原样转发，仅将回显的本次上游密钥替换为 `[REDACTED]`。HTTP 错误体和 SSE 只接受未压缩（包括 `identity`）或宿主可确认解压的单层 `gzip`、`x-gzip`、`deflate`、`br`。媒体类型冲突或无法解析时，不转发上游正文。HTTP 错误体在未声明字符集或使用 UTF-8 / US-ASCII 时才整段检查；超过 64 KiB 或无法确认密钥已抹掉时，保留上游状态码并返回通用错误。无法检查的 SSE 流不转发；可以检查的流只扫描完整错误事件，不扫描正常模型输出。Cindy 自己生成的错误仍以 Anthropic 格式返回。下列响应的 `error.code` 和 `error.message` 是包装进程的接口约定：
 
 | HTTP 状态 | `error.code` | `error.message` |
 | --- | --- | --- |

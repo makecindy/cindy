@@ -74,7 +74,7 @@ function rawRequest(proxy: Handle, headers: FixtureHeaders, body = JSON.stringif
 // intentional: malformed Content-Encoding handling happens in this transport.
 async function withGateway(
   reply: (res: ServerResponse) => void | Promise<void>,
-  check: (proxy: Handle) => Promise<void>,
+  check: (proxy: Handle, recordUsage: ReturnType<typeof fixture>['recordUsage']) => Promise<void>,
   observeFirstChunk?: (chunk: Uint8Array | undefined) => void,
 ) {
   const upstream = createServer((req, res) => {
@@ -87,7 +87,7 @@ async function withGateway(
   if (!address || typeof address === 'string') throw new Error('Expected a TCP listener');
   let proxy: Handle | undefined;
   try {
-    proxy = await fixture(async (url, init, beforeDispatch) => {
+    const { open, recordUsage } = fixture(async (url, init, beforeDispatch) => {
       beforeDispatch();
       const response = await undiciFetch(url, init as Parameters<typeof undiciFetch>[1]);
       if (observeFirstChunk) {
@@ -97,8 +97,9 @@ async function withGateway(
         void reader.cancel();
       }
       return response as unknown as Response;
-    }, false, 'http://127.0.0.1:' + address.port + '/v1/messages').open();
-    await check(proxy);
+    }, false, 'http://127.0.0.1:' + address.port + '/v1/messages');
+    proxy = await open();
+    await check(proxy, recordUsage);
   } finally {
     await proxy?.close();
     await new Promise<void>((resolve, reject) => upstream.close(error => error ? reject(error) : resolve()));
@@ -245,11 +246,30 @@ describe('BYOK Messages relay over loopback', () => {
     });
   });
 
-  it.each(['gzip', 'br', 'gzip, x-fixture', 'gzip, , br'])('does not relay a non-identity HTTP error (%s)', async encoding => {
+  it.each(['gzip', 'br'])('inspects the decoded HTTP error from a single %s coding', async encoding => {
     await withGateway(res => {
       const error = JSON.stringify({ type: 'error', error: { message: 'fixture detail ' + upstreamKey } });
+      const bytes = encoding === 'br' ? brotliCompressSync(error) : gzipSync(error);
+      res.writeHead(404, {
+        'content-type': 'application/json', 'content-encoding': encoding, 'content-length': bytes.length,
+      });
+      res.end(bytes);
+    }, async proxy => {
+      const response = await request(proxy);
+      expect(response.status).toBe(404);
+      expect(response.headers.get('content-encoding')).toBeNull();
+      const body = await response.text();
+      expect(JSON.parse(body)).toEqual({ type: 'error', error: { message: 'fixture detail [REDACTED]' } });
+      expect(response.headers.get('content-length')).toBe(String(Buffer.byteLength(body)));
+    });
+  });
+
+  const uninspectableCodings = ['x-fixture', 'gzip, x-fixture', 'gzip, , br', 'gzip, br'];
+  it.each(uninspectableCodings)('does not relay an ambiguous HTTP error coding (%s)', async encoding => {
+    await withGateway(res => {
+      const body = gzipSync(JSON.stringify({ type: 'error', error: { message: upstreamKey } }));
       res.writeHead(404, { 'content-type': 'application/json', 'content-encoding': encoding });
-      res.end(encoding === 'br' ? brotliCompressSync(error) : gzipSync(error));
+      res.end(encoding === 'gzip, br' ? brotliCompressSync(body) : body);
     }, async proxy => {
       const response = await request(proxy);
       expect(response.status).toBe(404);
@@ -258,14 +278,83 @@ describe('BYOK Messages relay over loopback', () => {
     });
   });
 
-  it.each(['gzip', 'gzip, , br'])('does not stream an SSE response we cannot inspect (%s)', async encoding => {
+  it.each(uninspectableCodings)('does not stream an ambiguous SSE coding (%s)', async encoding => {
     await withGateway(res => {
+      const body = gzipSync('event: error\ndata: ' + JSON.stringify({ type: 'error', error: { message: upstreamKey } }) + '\n\n');
       res.writeHead(200, { 'content-type': 'text/event-stream', 'content-encoding': encoding });
-      res.end(gzipSync('event: error\ndata: ' + JSON.stringify({ type: 'error', error: { message: upstreamKey } }) + '\n\n'));
+      res.end(encoding === 'gzip, br' ? brotliCompressSync(body) : body);
     }, async proxy => {
       const response = await request(proxy);
       expect(response.status).toBe(502);
       expect(await response.json()).toMatchObject({ type: 'error', error: { type: 'api_error' } });
+    });
+  });
+
+  it.each([
+    ['SSE first', ['text/event-stream', 'application/json']],
+    ['SSE last', ['application/json', 'text/event-stream']],
+    ['malformed media type', ['text/event-stream; missing-equals']],
+  ])('rejects a 2xx before exposing any upstream bytes with %s', async (_label, mediaTypes) => {
+    await withGateway(res => {
+      res.writeHead(200, mediaTypes.flatMap(type => ['Content-Type', type]));
+      res.end('event: error\ndata: ' + JSON.stringify({ type: 'error', error: { message: upstreamKey } }) + '\n\n');
+    }, async proxy => {
+      const response = await request(proxy);
+      expect(response.status).toBe(502);
+      expect(await response.json()).toEqual({
+        type: 'error', error: { type: 'api_error', message: 'The enterprise BYOK model stream was interrupted.' },
+      });
+    });
+  });
+
+  it('retains the upstream status but not a non-2xx body with conflicting media types', async () => {
+    await withGateway(res => {
+      res.writeHead(404, ['Content-Type', 'application/json', 'Content-Type', 'text/event-stream']);
+      res.end('{"detail":"not the generic error"}');
+    }, async proxy => {
+      const response = await request(proxy);
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual(genericUpstreamError);
+    });
+  });
+
+  // Quoted commas belong to a single media type, unlike a joined header list.
+  it.each(['identity', 'br'])('redacts an SSE error for one explicit media type (%s)', async encoding => {
+    const event = (message: string) => ': keep\n\nevent: error\ndata: '
+      + JSON.stringify({ type: 'error', error: { message } }) + '\n\n';
+    await withGateway(res => {
+      const bytes = encoding === 'br' ? brotliCompressSync(event(upstreamKey)) : Buffer.from(event(upstreamKey));
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; fixture="a,b"', 'content-encoding': encoding, 'content-length': bytes.length,
+      });
+      res.end(bytes);
+    }, async proxy => {
+      const response = await request(proxy);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-encoding')).toBe(encoding === 'br' ? null : encoding);
+      expect(await response.text()).toBe(event('[REDACTED]'));
+    });
+  });
+
+  it('streams a valid single-layer gzip SSE and settles upstream usage once', async () => {
+    const events = [
+      'data: {"type":"message_start","message":{"usage":{"input_tokens":4}}}\n\n',
+      'data: {"type":"message_delta","usage":{"output_tokens":3}}\n\n',
+      'data: {"type":"message_stop"}\n\n',
+    ].join('');
+    await withGateway(res => {
+      const bytes = gzipSync(events);
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=UTF-8', 'content-encoding': 'GZip', 'content-length': bytes.length,
+      });
+      res.end(bytes);
+    }, async (proxy, recordUsage) => {
+      const response = await request(proxy);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-encoding')).toBeNull();
+      expect(response.headers.get('content-length')).toBeNull();
+      expect(await response.text()).toBe(events);
+      expect(recordUsage).toHaveBeenCalledExactlyOnceWith({ input_tokens: 4, output_tokens: 3 }, expect.any(Number));
     });
   });
 
