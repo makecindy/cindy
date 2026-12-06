@@ -150,11 +150,14 @@ vi.mock("lucide-react-native", async () => {
       "Check",
       "ChevronDown",
       "ChevronRight",
+      "ChevronUp",
       "ChevronsUpDown",
+      "Ellipsis",
       "LayoutGrid",
       "Search",
       "SlidersHorizontal",
       "Star",
+      "StarOff",
       "X",
       "Zap",
       "Hand",
@@ -231,8 +234,12 @@ vi.mock("@/components/MobileAgentMark", async () => {
 vi.mock("@/session/MobileProviderMark", async () => {
   const { createElement: el } = await import("react");
   return {
-    MobileProviderMark: ({ providerId, remote }: AnyProps) =>
-      el("i", { "data-provider-mark": providerId, ...(remote ? { "data-remote-mark": "" } : {}) }),
+    MobileProviderMark: ({ providerId, logoKind, remote }: AnyProps) =>
+      el("i", {
+        "data-provider-mark": providerId,
+        ...(logoKind ? { "data-logo-kind": logoKind } : {}),
+        ...(remote ? { "data-remote-mark": "" } : {}),
+      }),
     MobileModelIconMark: ({ providerId, remote }: AnyProps) =>
       el("i", { "data-model-mark": providerId, ...(remote ? { "data-remote-mark": "" } : {}) }),
   };
@@ -255,6 +262,7 @@ vi.mock("@/session/SheetModal", async () => {
 vi.mock("@/session/SheetSurface", async () => {
   const { createElement: el } = await import("react");
   return {
+    SHEET_HORIZONTAL_PADDING: 20,
     SheetSurface: ({
       children,
       title,
@@ -452,21 +460,20 @@ describe("Android unified model picker follows the iOS structure", () => {
     expect(props.onQuery).toHaveBeenCalledWith("");
   });
 
-  it("replaces chip filters with a Source entry that opens a secondary page with quota bars", () => {
+  it("keeps sources on a rail above the list, with quota bars and no secondary page", () => {
     const props = unifiedProps();
     render(createElement(UnifiedModelPickerView, props as never));
-    expect(byId("modelSheet.source.p1")).toBeNull();
-    click("modelSheet.filter");
-    expect(byId("modelSheet")!.getAttribute("data-title")).toBe(
-      "models.unified.source",
-    );
-    // 列表保持挂载以保留位置，但来源页打开时不能访问隐藏的搜索框。
-    expect(byId("modelSheet.search")!.closest('[aria-hidden="true"]')).not.toBeNull();
+    // 来源直接排在搜索框下面，不再经过「来源」入口和二级页。
+    expect(byId("modelSheet.filter")).toBeNull();
     const quota = byId("modelSheet.source.p1.quota")!;
     expect(quota.getAttribute("role")).toBe("progressbar");
     expect(quota.getAttribute("aria-valuenow")).toBe("40");
     expect(byId("modelSheet.source.all")!.getAttribute("aria-selected")).toBe(
       "true",
+    );
+    expect(byId("modelSheet.source.all")!.textContent).toBe("");
+    expect(byId("modelSheet.source.p1")!.getAttribute("aria-selected")).toBe(
+      "false",
     );
     click("modelSheet.source.p1");
     expect(props.onFilter).toHaveBeenCalledWith("p1");
@@ -474,14 +481,71 @@ describe("Android unified model picker follows the iOS structure", () => {
       "models.picker.title",
     );
     expect(byId("modelSheet.search")).not.toBeNull();
+    // 选中供应商格后仍只画图标和额度条，不展开写名字。
+    render(createElement(UnifiedModelPickerView, unifiedProps({ filter: "p1" }) as never));
+    expect(byId("modelSheet.source.p1")!.getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    expect(byId("modelSheet.source.p1")!.textContent).toBe("");
+    expect(byId("modelSheet.source.p1.quota")!.getAttribute("aria-valuenow")).toBe(
+      "40",
+    );
   });
 
-  it("renders titled groups in the given order with selection state and separate settings targets", () => {
-    const props = unifiedProps();
+  it("clears the query when a source is picked during a search", () => {
+    const props = unifiedProps({ query: "gpt", filter: "p1" });
+    render(createElement(UnifiedModelPickerView, props as never));
+    // 搜索跨全部来源，来源栏此时停在「全部」。
+    expect(byId("modelSheet.source.all")!.getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    click("modelSheet.source.p1");
+    expect(props.onQuery).toHaveBeenCalledWith("");
+    expect(props.onFilter).toHaveBeenCalledWith("p1");
+  });
+
+  it("puts an icon before every sub-tab name: grid, star and the App's brand marks", () => {
+    const onSelect = vi.fn();
+    const props = unifiedProps({
+      filter: "p1",
+      subTabs: {
+        label: "models.unified.brandTabs",
+        tabs: [
+          { key: "all", label: "All", symbol: "all" },
+          { key: "favorites", label: "Favorites", symbol: "favorites" },
+          { key: "google", label: "Google", providerMark: { name: "Google", logoKind: "google" } },
+          { key: "namespace:acme", label: "acme", providerMark: { name: "acme" } },
+        ],
+        active: "favorites",
+        onSelect,
+      },
+    });
+    render(createElement(UnifiedModelPickerView, props as never));
+    const icon = (tab: string, selector: string) => byId(`modelSheet.subTabs.${tab}`)!.querySelector(selector);
+    expect(icon("all", '[data-icon="LayoutGrid"]')).not.toBeNull();
+    // 选中的收藏页签是实心星。
+    expect(icon("favorites", '[data-icon="Star"]')!.getAttribute("data-fill")).not.toBe("none");
+    expect(icon("google", '[data-logo-kind="google"]')).not.toBeNull();
+    // 没有品牌图形的厂商也有一枚标(组件按名字画首字)，名字照常写着。
+    expect(icon("namespace:acme", "i")).not.toBeNull();
+    expect(byId("modelSheet.subTabs.google")!.textContent).toContain("Google");
+    click("modelSheet.subTabs.google");
+    expect(onSelect).toHaveBeenCalledWith("google");
+  });
+
+  const rowQuick = () => ({
+    optionsOf: () => ({ efforts: ["low", "high"], speeds: [] }),
+    onChange: vi.fn(),
+  });
+
+  it("renders titled groups in the given order with selection state and one row-end control", () => {
+    const props = unifiedProps({ rowQuick: rowQuick() });
     render(createElement(UnifiedModelPickerView, props as never));
     const groups = [
       ...host.querySelectorAll('[data-testid^="modelSheet.group."]'),
-    ].map((node) => node.getAttribute("data-testid"));
+    ]
+      .map((node) => node.getAttribute("data-testid")!)
+      .filter((id) => id.split(".").length === 3);
     expect(groups).toEqual([
       "modelSheet.group.favorites",
       "modelSheet.group.p1",
@@ -495,8 +559,35 @@ describe("Android unified model picker follows the iOS structure", () => {
     );
     click("modelSheet.model.p1::m1");
     expect(props.onSelect).toHaveBeenCalledTimes(1);
+    // 行尾只有一个档位胶囊：菜单里切档位，末项进完整设置。
+    expect(byId("modelSheet.model.p1::m1.optionsButton")).toBeNull();
+    const menu = native.menus.get("modelSheet.model.p1::m1.quickMenu")!;
+    expect(menu.actions.at(-1)!.id).toBe("more-settings");
+    act(() => menu.onAction("effort:high"));
+    expect(props.rowQuick.onChange).toHaveBeenCalledWith(
+      expect.objectContaining({ key: "p1::m1" }),
+      expect.objectContaining({ effort: "high" }),
+    );
+    act(() => menu.onAction("more-settings"));
+    expect(props.onOptions).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives rows without quick options a single detail control", () => {
+    const props = unifiedProps();
+    render(createElement(UnifiedModelPickerView, props as never));
+    expect(byId("modelSheet.model.p1::m1.quick")).toBeNull();
     click("modelSheet.model.p1::m1.optionsButton");
     expect(props.onOptions).toHaveBeenCalledTimes(1);
+    expect(props.onSelect).not.toHaveBeenCalled();
+  });
+
+  it("opens settings straight from the row-end control when the build has no native menu", () => {
+    native.menu = false;
+    const props = unifiedProps({ rowQuick: rowQuick() });
+    render(createElement(UnifiedModelPickerView, props as never));
+    click("modelSheet.model.p1::m1.quick");
+    expect(props.onOptions).toHaveBeenCalledTimes(1);
+    expect(props.onSelect).not.toHaveBeenCalled();
   });
 
   function optionsProps(overrides: AnyProps = {}) {

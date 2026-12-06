@@ -200,6 +200,8 @@ export interface OrcaBridgeMcpDeps {
     senderLabel: string;
     workerId?: string;
     reportClientId?: string;
+    /** Explicit visible message clientId on the sending task (e.g. remote Worker active input). */
+    senderMessageClientId?: string;
     /** 仅 send_to_lead 显式选择时传入;缺省(含 auto-bridge 自动补报)等价 'queue'。 */
     delivery?: OrcaMessageDelivery;
     /** 仅 send_to_lead 显式选择时传入;true = 静默轮次，不发通知/不亮未读绿点/不放进待处理。 */
@@ -1071,6 +1073,8 @@ async function ensureCapturedSession(
 interface WorkerBridgeInvokeOptions {
   manageWorkerStatus?: boolean;
   reportClientId?: string;
+  /** Visible turn message clientId captured on the remote Worker for source-jump navigation. */
+  senderMessageClientId?: string;
   /** Host-only proof that dispatch returned a definite rejection, not an exception. */
   onReportRejected?: () => void;
 }
@@ -1221,6 +1225,7 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
                 targetSessionId: link.leadSessionId, rawContent: deliveredText, source: 'worker',
                 senderLabel: link.workerId, workerId: link.workerId,
                 ...(options.reportClientId ? { reportClientId: options.reportClientId } : {}),
+                ...(options.senderMessageClientId ? { senderMessageClientId: options.senderMessageClientId } : {}),
                 ...(delivery ? { delivery } : {}),
                 ...(silent === true ? { silent: true } : {}),
                 onAccepted: () => { bindLiveLead(); markAccepted?.(); },

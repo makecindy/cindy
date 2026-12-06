@@ -98,6 +98,8 @@ export type IpcErrorCode =
   | (typeof COMPANION_IMPORT_ERROR_CODES)[number]
   // 通用错误
   | 'INVALID_PARAMS'
+  /** The Host took the request; its answer never arrived. The work may have run. */
+  | 'RESULT_UNKNOWN'
   | 'PLUGIN_NOT_INSTALLED'
   | 'NOT_FOUND'
   | 'INTERNAL'
@@ -105,6 +107,7 @@ export type IpcErrorCode =
   | 'PRECONDITION_FAILED'
   | 'OFFICIAL_PLUGIN_GITHUB_REQUIRED' // 客户端提审限制，不扩展服务端 wire 错误
   | 'VOICE_SPEECH_TIMEOUT' // 本机语音合成等待响应或音频读取超时
+  | 'VOICE_REALTIME_GUIDE_OUTDATED'
   | 'VOICE_CONVERSATION_BUSY' // 本机已有语音通话、朗读、试听或听写占用麦克风
   | 'VOICE_QUOTA_EXCEEDED' // 语音模型配额或余额耗尽
   | 'PROVIDER_GROUP_CHANGED' // 编辑期间组设置已变化，拒绝覆盖，需重新读取
@@ -408,6 +411,7 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   ...CONTRIBUTION_ERROR_CODES,
   ...PLUGIN_AUTHOR_IPC_ERROR_CODES,
   'INVALID_PARAMS',
+  'RESULT_UNKNOWN',
   'PLUGIN_NOT_INSTALLED',
   'NOT_FOUND',
   'INTERNAL',
@@ -415,6 +419,7 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'PRECONDITION_FAILED',
   'OFFICIAL_PLUGIN_GITHUB_REQUIRED',
   'VOICE_SPEECH_TIMEOUT',
+  'VOICE_REALTIME_GUIDE_OUTDATED',
   'VOICE_CONVERSATION_BUSY',
   'VOICE_QUOTA_EXCEEDED',
   'PROVIDER_GROUP_CHANGED',

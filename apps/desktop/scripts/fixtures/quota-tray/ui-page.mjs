@@ -52,6 +52,25 @@ export default {
     await page.locator('.source').first().click();
     await page.locator('.rings').waitFor();
     await ui.capture('detail');
+    if (await page.locator('.detail h2[data-spare]').count() !== 0) throw new Error('A nearly empty account was invited to be used freely');
+    await page.getByRole('button', { name: await ui.t('menubar.ui.back'), exact: true }).click();
+    // Weekly quota that will outlast its reset: the detail sentence is the use-freely invitation,
+    // in its teal and led by the pie, the same as the Mac panel (owner decision, 2026-12-05).
+    await page.locator('.source').nth(1).click();
+    const invitation = page.locator('.detail h2[data-spare]');
+    await invitation.waitFor();
+    const spare = await invitation.evaluate(element => {
+      const probe = document.createElement('i');
+      probe.style.color = 'var(--spare)';
+      element.append(probe);
+      const expected = getComputedStyle(probe).color;
+      probe.remove();
+      const wedge = element.querySelector('.spare-pie circle:last-child');
+      return { color: getComputedStyle(element).color, expected, pie: wedge ? getComputedStyle(wedge).stroke : null };
+    });
+    if (spare.color !== spare.expected) throw new Error('The use-freely sentence is not in its teal: ' + spare.color);
+    if (spare.pie !== spare.expected) throw new Error('The use-freely sentence lost its pie: ' + spare.pie);
+    await ui.capture('detail-use-freely');
     await page.getByRole('button', { name: await ui.t('menubar.ui.back'), exact: true }).click();
     await page.getByTitle(await ui.t('menubar.ui.expandUsage'), { exact: true }).click();
     await page.getByRole('button', { name: await ui.t('menubar.ui.range7'), exact: true }).click();

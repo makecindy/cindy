@@ -642,6 +642,12 @@
     "configureRealtimeFallback": "Reserve-Echtzeit-Sprache einrichten",
     "restoreDefaults": "Standard-Spracheinstellungen wiederherstellen",
     "sharedSectionTitle": "Gemeinsame Erkennung",
-    "sharedSectionHint": "Sprachwörterbuch und Stimmabdruck gelten für Sprachgespräche und Spracheingabe."
+    "sharedSectionHint": "Sprachwörterbuch und Stimmabdruck gelten für Sprachgespräche und Spracheingabe.",
+    "realtimeTierStandard": "Standard (Empfohlen)",
+    "realtimeTierPro": "Hohe Qualität (Pro)",
+    "realtimeTierCustom": "Benutzerdefiniert",
+    "realtimeTierCustomHint": "Kompatibles Cindy-AI- oder eigenes BYOK-Echtzeitmodell wählen",
+    "realtimeTierOptionWithPrice": "{{model}} · ca. {{price}} / Min.",
+    "realtimeCustomModelTitle": "Benutzerdefiniertes Echtzeitmodell"
   }
 }

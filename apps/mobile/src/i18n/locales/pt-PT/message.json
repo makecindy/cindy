@@ -123,7 +123,8 @@
       "modeSpeech": "Síntese de voz",
       "modeSpeechShort": "Usa o modelo de chat com TTS",
       "restoreFollowGlobal": "Repor seguir global",
-      "companionOverrideFootnote": "Apenas modo e voz são guardados aqui. Modelos e velocidade ficam nas definições globais de voz."
+      "companionOverrideFootnote": "Apenas modo e voz são guardados aqui. Modelos e velocidade ficam nas definições globais de voz.",
+      "estimatedPerMinute": "Cerca de {{price}} / min consoante utilização"
     }
   },
   "piSubagentControl": {
@@ -330,6 +331,9 @@
     "groupSentNamed": "Enviado do grupo «{{name}}»",
     "groupSent": "Enviado de um grupo",
     "sourceGroupId": "ID do grupo: {{id}}",
+    "groupRequestSent": "Do grupo «{{group}}» · {{name}}",
+    "groupThreadSent": "Enviado por «{{name}}» num tópico de «{{group}}»",
+    "groupViewChat": "Ver conversa de grupo",
     "selectText": "Selecionar texto",
     "you": "Eu",
     "recentActivity": "Atividade recente"

@@ -5,6 +5,11 @@ export interface SessionHeaderNativeBackProps {
   onPress(): void;
 }
 
+export interface SessionHeaderAutomationEntry {
+  label: string;
+  onPress(): void;
+}
+
 export interface SessionHeaderNativeTitleProps {
   onTagsPress?: () => void;
   /** 双击标题:直接打开重命名;不可重命名时不传。 */
@@ -12,7 +17,10 @@ export interface SessionHeaderNativeTitleProps {
   tags?: import('@cindy/maker-shared').TaskTag[];
   title: string;
   projectIcon?: import('react').ReactNode;
-  pinned: boolean;
+  /** 绑定自动化或由自动化创建时显示可点击入口，跳转对应设备的自动化页面。 */
+  automation?: SessionHeaderAutomationEntry;
+  /** @deprecated 顶栏不再展示置顶图钉（对齐桌面 #15103）。 */
+  pinned?: boolean;
   syncing: boolean;
   syncingImmediately: boolean;
   notice: string | null;

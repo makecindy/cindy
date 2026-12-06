@@ -5,6 +5,12 @@ import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-lin
 import { test, after } from 'node:test';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
+import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
+import { createHostIpcBindings } from '../ipc-bindings/index.ts';
+import { makerTaskProjectionsIpcBindings } from '../ipc-bindings/maker-task-projections.ts';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { createHostServer } from '../server.mjs';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -56,7 +62,7 @@ import { buildPlanReconcileNote } from '../../../desktop/src/main/maker-ipc/plan
 import { buildGoalInactiveNote } from '../../../desktop/src/main/goal-host/inactiveNote.ts';
 import { createSessionStderrOptions } from '../../../desktop/src/main/maker-ipc/sessionRequest.ts';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
-import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.ts';
+import { getActiveAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
@@ -232,6 +238,9 @@ test('an input written while the task is paused keeps the user pause', async t =
   session.emit({ type: 'done', data: {} });
   await settleUntil(() => !h.queue.projection(id).turnInProgress, 'the paused turn settled');
   assert.deepEqual(session.sent, ['long job'], 'the paused queue is not auto-dispatched when the turn ends');
+  await h.queue.resume(id, { resumeExecution: false });
+  assert.equal(coordinator.isExecutionPaused(id), true, 'a supplemental answer may only resume the queue');
+  assert.deepEqual(session.sent, ['long job']);
   // The explicit Resume still delivers the retained input, exactly once. Wait for
   // the send event rather than a poll budget: a send checks the working directory on disk.
   const delivered = new Promise((resolve, reject) => {
@@ -4837,6 +4846,23 @@ test('route admission: a plugin page restore is refused on a disabled copy, or s
   assert.equal(r.row('restore-reroute').provider_id, 'prov-a');
 });
 
+// Rule (restoreSession: the caller's async guard, a plugin page grant or a remote compact's
+// beforeMutation, settles before the start's provider reaches the task row): a restore revoked while
+// its runtime starts rejects and leaves the task row's provider unchanged.
+test('route admission: a restore revoked while its runtime starts saves no provider', { timeout: 30_000 }, async t => {
+  const r = await modelChangeRuntime(t);
+  r.views.current = nativeDefaultDisabledViews('claude-code');
+  await createTaskOn('restore-revoked', null);
+  let revoked = false;
+  const create = r.h.maker.createSession;
+  r.h.maker.createSession = async (...args) => { const session = await create(...args); revoked = true; return session; };
+  await assert.rejects(r.h.queue.restoreSession('restore-revoked', async () => {
+    await Promise.resolve();
+    if (revoked) throw new Error('page grant revoked');
+  }), /page grant revoked/);
+  assert.equal(r.row('restore-revoked').provider_id, null);
+});
+
 // Rule (the desktop's maker:create-session starts the runtime through bootstrapSession, whose admission
 // runs before the task row is inserted): a Device Link create on a disabled copy writes no task row and
 // starts nothing; a create on a disabled native default writes the row with the enabled copy.
@@ -6509,23 +6535,54 @@ test('/api/chat: an error after dispatch ends the stream on its terminal event, 
   assert.ok(stream.streamed().some(event => event.type === 'error' && event.inputClientId === 'chat-runs'));
 });
 
-// Unit, over the assembled recovery: a reconnect to /api/chat while context recovery is rebuilding
-// (the claimed turn has ended, its replay is not yet accepted). Rule: the input is still being
-// answered, so the reconnect's stream stays open and ends after the replay's done with its answer.
-// Gap: inputStatus took the recovery point for an interrupted input and the stream ended at once.
+// Integration: after an overflow, /api/chat stays open for the replay's answer.
+// The Desktop IPC proxy must also report the input as active between SDK
+// sessions, when neither the executor nor the old SDK reports a running turn.
 test('/api/chat: a reconnect while context recovery rebuilds stays open and ends after the replay', { timeout: 30_000 }, async t => {
+  t = lifoCleanup(t);
   const hub = createEventHub();
   const r = await assembledRecovery(t, { hub });
-  let releaseRebuild;
-  const rebuildHeld = new Promise(resolve => { releaseRebuild = resolve; });
+  const { maker, queue } = r.h;
+  const instanceId = 'fixture-recovery-host';
+  const token = 'fixture-only';
+  const auth = () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true });
+  const bindings = createHostIpcBindings({
+    skillhub: { getMaker: () => maker, getManagedSkillRoots: () => [] },
+    taskProjections: {
+      isTurnRunning: queue.isTurnRunning,
+      isTurnContinuationPending: queue.isTurnContinuationPending,
+      isLiveTurnRunning: queue.isLiveTurnRunning,
+    },
+  });
+  const ipcRoute = createHostIpcRoute({
+    bindings, instanceId, readOwnerStamp: getActiveDataOwnerPushStamp,
+    assertWritable: () => assert.fail('turn-active must use the read-only route'),
+  });
+  const server = createHostServer({ ipcRoute, instanceId, token, getAuthState: auth, isOwnerReady: () => true });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+  const proxy = createHostIpcProxy({
+    instanceId, token, baseUrl: `http://127.0.0.1:${server.address().port}`,
+    readOwner: auth, applyAuthState() {},
+  });
+  const entry = findHostIpcEntry('maker:session:turn-active');
+  const readTurn = () => proxy.invoke(entry, ['reconnect-recovery']);
+
+  const rebuild = Promise.withResolvers();
+  t.after(() => rebuild.resolve());
   // Hold the rebuild where it closes the overflowed runtime, before the replay starts.
-  const close = r.h.maker.closeSession.bind(r.h.maker);
-  let closing = 0;
-  r.h.maker.closeSession = async id => { closing += 1; await rebuildHeld; return close(id); };
+  const close = maker.closeSession.bind(maker);
+  const closing = Promise.withResolvers();
+  maker.closeSession = async id => { closing.resolve(); await rebuild.promise; return close(id); };
   const first = await r.overflow('reconnect-recovery');
-  await waitFor(() => closing > 0);
-  await waitFor(() => !first.running && r.h.queue.projection('reconnect-recovery').recovery);
-  for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve));
+  await closing.promise;
+  await waitFor(() => !queue.isTurnRunning('reconnect-recovery'));
+  assert.equal(first.isTurnRunning(), false);
+  assert.equal(queue.isTurnRecovering('reconnect-recovery'), true);
+  assert.equal(await queue.inputStatus('reconnect-recovery', 'reconnect-recovery-input'), 'running');
   const writes = [];
   const response = Object.assign(new EventEmitter(), {
     writableEnded: false, headersSent: false,
@@ -6538,9 +6595,11 @@ test('/api/chat: a reconnect while context recovery rebuilds stays open and ends
     enqueue: (id, input) => r.h.queue.enqueue(id, input), inputStatus: (id, clientId) => r.h.queue.inputStatus(id, clientId) });
   await chat(Readable.from([Buffer.from(JSON.stringify({ sessionId: 'reconnect-recovery', clientId: 'reconnect-recovery-input', prompt: 'long task' }))]), response);
   assert.equal(response.writableEnded, false, 'the reconnect stays open while the recovery rebuilds');
-  releaseRebuild();
+  assert.deepEqual(await readTurn(), { inTurn: true }, 'active while the SDK session rebuilds');
+  rebuild.resolve();
   await waitFor(() => { const next = r.h.maker.sessions.get('reconnect-recovery'); return next && next !== first && next.sent.length === 1; });
   const replayed = r.h.maker.sessions.get('reconnect-recovery');
+  assert.deepEqual(await readTurn(), { inTurn: true }, 'active while replaying the same input');
   const stamp = { sessionTurnGeneration: replayed.generation, sessionInstanceId: replayed.instanceId };
   replayed.emit({ type: 'text', data: { text: 'replayed answer' }, ...stamp });
   replayed.emit({ type: 'done', data: {}, ...stamp });
@@ -6548,8 +6607,9 @@ test('/api/chat: a reconnect while context recovery rebuilds stays open and ends
   const streamed = writes.join('').split('\n\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
   assert.ok(streamed.some(event => event.type === 'text' && event.inputClientId === 'reconnect-recovery-input'), 'the replay\'s answer reaches the reconnect');
   assert.equal(streamed.filter(event => event.type === 'input_receipt' && event.status === 'interrupted').length, 0);
-  // As above: the turn's last writes settle after the stream ends; the fixture closes the database first.
+  // The turn's final writes settle after the stream ends.
   await waitFor(() => !r.h.queue.projection('reconnect-recovery').turnInProgress);
+  assert.deepEqual(await readTurn(), { inTurn: false }, 'idle after the final writes settle');
 });
 
 
@@ -6599,10 +6659,17 @@ async function resumeHarness(t, overrides = {}) {
 
 test('auto-resume exit 1: the resumed turn answers the input and ends its stream, with no error row', async t => {
   const r = await resumeHarness(t);
+  const { queue } = r.h;
+  t.after(async () => { t.mock.timers.reset(); await queue.dispose(); });
+  const readTurn = makerTaskProjectionsIpcBindings({ taskProjections: queue })['maker:session:turn-active'];
   await r.interrupt();
   assert.equal(r.response.writableEnded, false, 'the stream follows the resume');
   assert.ok(r.streamed().some(e => e.type === 'error' && e.autoResumePending?.attempt === 1));
   assert.equal(await r.h.queue.inputStatus('r', 'a'), 'running');
+  assert.equal(queue.isTurnRunning('r'), false);
+  assert.equal(queue.isTurnRecovering('r'), false);
+  assert.equal(r.session.isTurnRunning(), false);
+  assert.deepEqual(readTurn(['r']), { inTurn: true });
   await r.backoff(2);
   r.session.emit({ type: 'text', data: { text: 'resumed and finished', isFinal: true } });
   r.session.emit({ type: 'done', data: {} });
@@ -6610,8 +6677,7 @@ test('auto-resume exit 1: the resumed turn answers the input and ends its stream
   assert.equal(r.response.writableEnded, true);
   assert.ok(r.streamed().some(e => e.type === 'text' && e.autoResumeOf === 'a'));
   assert.deepEqual(r.errorRows(), []);
-  t.mock.timers.reset();
-  await r.h.queue.dispose();
+  assert.deepEqual(readTurn(['r']), { inTurn: false });
 });
 
 test('auto-resume exit 2: interruptions until the budget is spent end the stream on the last error, written once', async t => {

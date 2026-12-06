@@ -45,11 +45,19 @@ const log = createLogger('worktree');
 
 import type {
   CreateWorktreeReq,
+  CreateWorktreeResp,
   DetectCwdReq,
   ListBranchesReq,
   RevealReq,
   SuggestNameReq,
 } from './types';
+import { isInSystemTemporaryDirectory } from './temporaryLocation';
+
+/** Lets the window that asked warn the user; the check runs on the machine holding the repository. */
+async function withTemporaryLocation(resp: CreateWorktreeResp): Promise<CreateWorktreeResp> {
+  if (!resp.ok || !(await isInSystemTemporaryDirectory(resp.meta.baseRepo))) return resp;
+  return { ...resp, temporaryLocation: true };
+}
 
 export * as WorktreeManager from './WorktreeManager';
 export * as WorktreePool from './WorktreePool';
@@ -233,7 +241,7 @@ export function registerWorktreeIpc(
     return WorktreeManager.createWorktree(req, {
       refreshDefaultSource: !context || isDesktopPlatform(context.controllerPlatform),
       ...(onProgress ? { onProgress } : {}),
-    });
+    }).then(withTemporaryLocation);
   });
 
   ipcMain.handle('worktree:detect-cwd', async (_e, req: DetectCwdReq) => {

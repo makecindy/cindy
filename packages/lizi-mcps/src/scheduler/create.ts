@@ -441,6 +441,7 @@ export function registerScheduleCreateTool(
           const { workingDir: _ignoredDir, ...withoutDir } = input;
           input = { ...withoutDir, useWorktree: false, targetSessionId: provisioned.sessionId };
         }
+        const authorizeDelivery = getSessionContext ? deps.captureFeishuDeliveryOwner?.(getSessionContext()) : undefined;
         let created;
         try {
           if (input.preRunHook?.command?.trim()) {
@@ -465,6 +466,7 @@ export function registerScheduleCreateTool(
         if (provisioned?.commit) {
           await provisioned.commit();
         }
+        await authorizeDelivery?.(created);
         const withWarning = await attachMultiPrSessionWarning(scheduler, created);
         if (!provisioned) return withWarning;
         return {

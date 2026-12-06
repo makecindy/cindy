@@ -16,9 +16,13 @@ import {
   collectWolInterfacesFromNetworkMap,
   extractWolErrorCode,
   INVOKE_TIMEOUT_OVERRIDES_MS,
+  createWolPeerVerdict,
+  isWolPeerVerdictCurrent,
   matchWolInterfacesBySubnet,
   normalizeWolMac,
   parseWolRequest,
+  readWolPeerLinkIdentity,
+  WOL_PEER_VERDICT_TTL_MS,
   REMOTE_INVOKE_ALLOWLIST,
   resolveRemoteInvokeTimeoutMs,
   WOL_MAGIC_PACKET_BYTES,
@@ -162,6 +166,17 @@ describe('LAN proxy WOL protocol helpers', () => {
         message: `channel '${WOL_WAKE_CHANNEL}' not allowed remotely`,
       }),
     ).toBe('WOL_PROXY_UPDATE_REQUIRED');
+    expect(
+      extractWolErrorCode({
+        code: 'DEVICE_LINK_CHANNEL_NOT_ALLOWED',
+        message: `channel '${WOL_WAKE_CHANNEL}' not allowed remotely`,
+      }),
+    ).toBe('WOL_PROXY_UPDATE_REQUIRED');
+    expect(
+      extractWolErrorCode(
+        new Error(`[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${WOL_WAKE_CHANNEL}' not allowed remotely`),
+      ),
+    ).toBe('WOL_PROXY_UPDATE_REQUIRED');
     expect(extractWolErrorCode(new Error('[UNSUPPORTED_CAPABILITY] legacy host'))).toBe(
       'WOL_PROXY_UPDATE_REQUIRED',
     );
@@ -170,12 +185,93 @@ describe('LAN proxy WOL protocol helpers', () => {
       'Encrypted transport required',
       'Untrusted transport mode',
       'Transport disabled by current host policy',
+      `channel '${WOL_WAKE_CHANNEL}' not allowed`,
       `channel '${WOL_WAKE_CHANNEL}' not allowed for shared providers`,
       'An account-owned link is required',
     ]) {
       expect(
         extractWolErrorCode({ code: 'CHANNEL_NOT_ALLOWED', message: policyMessage }),
       ).toBe('WOL_UNAVAILABLE');
+      expect(
+        extractWolErrorCode({ code: 'DEVICE_LINK_CHANNEL_NOT_ALLOWED', message: policyMessage }),
+      ).toBe('WOL_UNAVAILABLE');
     }
+  });
+
+  // Regression (fingerprints 274c40d37fb1bb0f / c18882f9c428b471, #15747): the "peer lacks the WOL channel" verdict
+  // must end with the link it was observed on — another connection object (e.g. a share connection), another
+  // connection epoch (re-login) or another peer link generation (re-accept in either direction) — or a new version.
+  it('keeps a WOL unsupported-peer verdict only for the same link, app version and time limit', () => {
+    const state = { epoch: 3, generation: 5 };
+    const primary = { getConnectionEpoch: () => state.epoch, getPeerLinkGeneration: () => state.generation };
+    const share = { getConnectionEpoch: () => state.epoch, getPeerLinkGeneration: () => state.generation };
+    let carrier: typeof primary = primary;
+    const source = { connectionFor: () => carrier };
+    const read = () => readWolPeerLinkIdentity(source, 'mac-mini');
+    const t0 = 1_700_000_000_000;
+    const verdict = createWolPeerVerdict(read(), read(), '0.1.157', t0)!;
+
+    expect(isWolPeerVerdictCurrent(verdict, read(), '0.1.157', t0)).toBe(true);
+    expect(isWolPeerVerdictCurrent(verdict, read(), null, t0)).toBe(true);
+    expect(isWolPeerVerdictCurrent(verdict, read(), '0.1.161', t0)).toBe(false);
+    expect(isWolPeerVerdictCurrent(createWolPeerVerdict(read(), read(), null, t0)!, read(), '0.1.157', t0)).toBe(false);
+    expect(isWolPeerVerdictCurrent(verdict, null, '0.1.157', t0)).toBe(false);
+    expect(readWolPeerLinkIdentity(null, 'mac-mini')).toBeNull();
+
+    // Bounded lifetime, like a DNS negative answer: same link and version still expire.
+    expect(isWolPeerVerdictCurrent(verdict, read(), '0.1.157', t0 + WOL_PEER_VERDICT_TTL_MS - 1)).toBe(true);
+    expect(isWolPeerVerdictCurrent(verdict, read(), '0.1.157', t0 + WOL_PEER_VERDICT_TTL_MS)).toBe(false);
+    expect(isWolPeerVerdictCurrent(verdict, read(), '0.1.157', t0 - 1)).toBe(false);
+
+    state.generation += 1;
+    expect(isWolPeerVerdictCurrent(verdict, read(), '0.1.157', t0)).toBe(false);
+    state.generation -= 1;
+    state.epoch += 1;
+    expect(isWolPeerVerdictCurrent(verdict, read(), '0.1.157', t0)).toBe(false);
+    state.epoch -= 1;
+    carrier = share;
+    expect(isWolPeerVerdictCurrent(verdict, read(), '0.1.157', t0)).toBe(false);
+  });
+
+  it('remembers nothing when the link changed while the request was in flight, and binds unknown links by time', () => {
+    const t0 = 1_700_000_000_000;
+    const state = { generation: 1 };
+    const connection = { getConnectionEpoch: () => 3, getPeerLinkGeneration: () => state.generation };
+    const source = { connectionFor: () => connection };
+    const atRequest = readWolPeerLinkIdentity(source, 'mac-mini');
+    state.generation += 1;
+    expect(createWolPeerVerdict(atRequest, readWolPeerLinkIdentity(source, 'mac-mini'), '0.1.157', t0)).toBeNull();
+
+    // No link reader (a delegated daemon): the time limit and the version still bound the verdict.
+    const unknown = createWolPeerVerdict(null, null, '0.1.157', t0)!;
+    expect(isWolPeerVerdictCurrent(unknown, null, '0.1.157', t0 + 60_000)).toBe(true);
+    expect(isWolPeerVerdictCurrent(unknown, null, '0.1.161', t0 + 60_000)).toBe(false);
+    expect(isWolPeerVerdictCurrent(unknown, null, '0.1.157', t0 + WOL_PEER_VERDICT_TTL_MS)).toBe(false);
+    expect(isWolPeerVerdictCurrent(unknown, readWolPeerLinkIdentity(source, 'mac-mini'), '0.1.157', t0)).toBe(false);
+  });
+
+  it('compares both link layers of a session routing layer', () => {
+    // A routing layer numbers session links and Device Link links separately behind one carrier.
+    const counters = { deviceLinkGeneration: 1, sessionGeneration: 0 };
+    const deviceLinkConnection = {};
+    const router = {
+      getConnectionEpoch: () => 3,
+      getPeerLinkGeneration: () => 1,
+      getPeerLinkCounters: () => ({ connection: deviceLinkConnection, connectionEpoch: 3, ...counters }),
+    };
+    const source = { connectionFor: () => router };
+    const read = () => readWolPeerLinkIdentity(source, 'mac-mini');
+    const t0 = 1_700_000_000_000;
+    const verdict = createWolPeerVerdict(read(), read(), null, t0)!;
+    expect(verdict.link?.connection).toBe(deviceLinkConnection);
+    expect(isWolPeerVerdictCurrent(verdict, read(), null, t0)).toBe(true);
+
+    // The control link moves to a session whose generation is also 1.
+    counters.sessionGeneration = 1;
+    expect(isWolPeerVerdictCurrent(verdict, read(), null, t0)).toBe(false);
+    // Inbound stays on the session while the outbound Device Link relinks.
+    const onSession = createWolPeerVerdict(read(), read(), null, t0)!;
+    counters.deviceLinkGeneration = 2;
+    expect(isWolPeerVerdictCurrent(onSession, read(), null, t0)).toBe(false);
   });
 });

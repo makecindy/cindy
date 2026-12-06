@@ -77,12 +77,13 @@ button:disabled { opacity: .3; cursor: default; }
 /* Drawn inside the wall like the Swift strokeBorder, so the recommended tube is no bigger than the rest. */
 .tube[data-best=true] { box-shadow: inset 0 0 0 1px var(--ink2), inset 0 1px 3px var(--wellShade); }
 .well { position: absolute; inset: 3px; overflow: hidden; border-radius: 8px; }
+.tube .cycle-fill { position: absolute; inset: auto 0 0; border-radius: 4px 4px 0 0; background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--liquid) 14%, transparent), color-mix(in srgb, var(--liquid) 14%, transparent) 3px, transparent 3px, transparent 6px); border-top: 1px dashed color-mix(in srgb, var(--ink3) 75%, transparent); }
+.tube .cycle-fill[data-full=true] { border-radius: 0; border-top: none; }
 .tube i { position: absolute; inset: auto 0 0; }
 .tube svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; fill: var(--liquid); }
 .tube[data-level=error] svg { fill: var(--error); }
 .tube[data-level=warn] svg { fill: var(--warn); }
-.source > small[data-level=error] { color: var(--error); }
-.source > small[data-level=warn] { color: var(--warn); }
+.source > small[data-level=error], .source > small[data-level=warn] { color: var(--spare); }
 .logo { display: inline-block; width: 14px; height: 14px; background: currentColor; mask-size: contain; mask-position: center; mask-repeat: no-repeat; flex: none; }
 .source > .logo { margin: 0 auto 4px; color: var(--ink); }
 .source > span:not(.logo) { color: var(--ink2); font-size: 12px; }
@@ -173,6 +174,11 @@ select { max-width: 100%; background: var(--tile); padding: 5px; border: 1px sol
 .detail { text-align: center; }
 .detail > .logo { width: 24px; height: 24px; }
 .detail h1 { margin-top: 8px; font-size: 18px; overflow-wrap: anywhere; }
+/* An account to use freely: the sentence takes the invitation color and leads with its pie (8% minimum wedge, as on Mac). */
+.detail h2[data-spare] { color: var(--spare); }
+.spare-pie { display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: -1px; }
+.spare-pie circle:first-child { fill: var(--ink4); }
+.spare-pie circle:last-child { fill: none; stroke: var(--spare); stroke-width: 5; }
 .detail-segments { display: flex; gap: 2px; padding: 3px; margin: 12px 0 0; border-radius: 12px; background: var(--ink5); }
 .detail-segments button { flex: 1 1 0; min-width: 0; min-height: 28px; padding: 4px 6px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; font-size: 11.5px; font-weight: 600; color: var(--ink2); white-space: nowrap; }
 .detail-segments button[aria-selected=true] { background: var(--segmentThumb); color: var(--ink); box-shadow: 0 1px 3px var(--wellShade); }

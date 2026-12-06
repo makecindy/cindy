@@ -122,6 +122,7 @@ export interface RemoteSession {
   createdBySession?: {
     kind: 'session';
     sessionId: string;
+    messageClientId?: string;
     title?: string;
     deviceId?: string;
     deviceName?: string;
@@ -171,7 +172,7 @@ export interface RemoteSession {
 }
 
 export interface RemoteSessionModelGroupBinding {
-  selection: { type: 'route'; id: string };
+  selection: { type: 'route'; id: string; deviceId?: string };
   routeName: string;
   parentId?: string;
   parentName?: string;
@@ -184,6 +185,8 @@ export interface RemoteSessionModelGroupBinding {
   taskEffortLevel?: string;
   /** 路由处于 pendingSwitch 延迟选源态时用户已选的思考强度。 */
   deferredEffort?: string;
+  /** 路由处于 pendingSwitch 延迟选源态时用户已选的速度档位。 */
+  deferredFastMode?: boolean | 'ultrafast';
 }
 
 export interface RemoteSessionRuntimeProfile {

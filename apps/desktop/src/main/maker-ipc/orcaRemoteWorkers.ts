@@ -79,6 +79,7 @@ export interface OrcaRemoteWorkersDeps {
   notifyBlockedInput: OrcaRemoteWorkerRuntimeDeps['notifyBlockedInput'];
   broadcastOrcaWorkerChanged(leadSessionId: string): void;
   readLeadTitle(leadSessionId: string): Promise<string>;
+  resolveSenderMessageClientId?(sessionId: string): Promise<string | undefined>;
   log: {
     info(message: string, fields?: Record<string, unknown>): void;
     warn(message: string, fields?: Record<string, unknown>): void;
@@ -770,15 +771,22 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     const remote = (sessionId: string) => runtime.isRemote(sessionId);
     const wrapped: OrcaTeamServiceDeps = {
       ...base,
-      sendAutoBridgeToLead: (lead, message, workerId, report) => report
+      sendAutoBridgeToLead: (lead, message, workerId, report, reportClientId, sourceMessageClientId) => report
         ? runtime.runReportDelivery(report.proxySessionId, report.inputClientIds,
           async (clientId, onRejected) => {
-            const result = await base.sendAutoBridgeToLead(lead, message, workerId, undefined, clientId);
+            const remoteAnchor = report.senderMessageClientId;
+            const result = remoteAnchor
+              ? await base.sendAutoBridgeToLead(lead, message, workerId, undefined, clientId, remoteAnchor)
+              : await base.sendAutoBridgeToLead(lead, message, workerId, undefined, clientId);
             if (!result.accepted && result.reportRejected) onRejected();
             return result;
           },
           result => result.accepted, { messageId: report.messageId, alreadyReported: { accepted: true } })
-        : base.sendAutoBridgeToLead(lead, message, workerId),
+        : sourceMessageClientId
+          ? base.sendAutoBridgeToLead(lead, message, workerId, undefined, reportClientId, sourceMessageClientId)
+          : reportClientId
+            ? base.sendAutoBridgeToLead(lead, message, workerId, undefined, reportClientId)
+            : base.sendAutoBridgeToLead(lead, message, workerId),
       // 远端 Worker 在本机永远没有活会话；只有运行设备正在跑时才视为在线，
       // 否则按「已恢复」派发(恢复本身是空操作)，wake_kind 与实际一致。
       getLiveSession: (sessionId) =>
@@ -856,11 +864,16 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
               }));
           };
           try {
+            const ref = runtime.get(params.targetSessionId);
+            const senderMessageClientId = ref && deps.resolveSenderMessageClientId
+              ? await deps.resolveSenderMessageClientId(ref.leadSessionId).catch(() => undefined)
+              : undefined;
             const result = await runtime.dispatch({
               proxySessionId: params.targetSessionId,
               rawContent: params.message,
               initialTask: params.initialTask,
               clientId,
+              ...(senderMessageClientId ? { senderMessageClientId } : {}),
               beforeEnqueue: async () => {
                 if (!params.onAccepted) return;
                 acceptedDidRun = true;

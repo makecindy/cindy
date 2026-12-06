@@ -1470,6 +1470,110 @@ describe('normalizeRemoteMessages', () => {
     ]);
   });
 
+  // Unit regression (message-source.md「来源对话段定位」2026-12-05):
+  // normalizeRemoteMessages preserves sanitized senderMessageClientId on sessionOrigin & agentSender,
+  // and drops it when the origin is redacted or a merged batch.
+  it('preserves senderMessageClientId on session and Orca origins and drops it on redacted or batch origins', () => {
+    const envelope = JSON.stringify({ orcaSource: 'worker', content: 'Done' });
+    const items = normalizeRemoteMessages([
+      message({
+        id: 'tool-anchored',
+        role: 'user',
+        content: 'check this',
+        agentMeta: {
+          origin: {
+            kind: 'session',
+            senderSessionId: 'dev-A::caller',
+            senderMessageClientId: ' turn-11 ',
+            senderSessionTitle: 'Release',
+          },
+        },
+      }),
+      message({
+        id: 'orca-anchored',
+        role: 'user',
+        content: envelope,
+        agentMeta: {
+          origin: {
+            kind: 'orca',
+            senderLabel: 'QA',
+            senderSessionId: 'worker-1',
+            senderMessageClientId: 'w-turn-4',
+          },
+        },
+      }),
+      message({
+        id: 'redacted',
+        role: 'user',
+        content: 'guest view',
+        agentMeta: { origin: { kind: 'session', senderMessageClientId: 'secret' } },
+      }),
+      message({
+        id: 'batch',
+        role: 'user',
+        content: envelope,
+        agentMeta: {
+          origin: {
+            kind: 'orca',
+            senderLabel: 'QA',
+            senderSessionId: 'worker-1',
+            senderMessageClientId: 'w-turn-1',
+            autoBridge: true,
+            autoBridgeBatchCount: 2,
+          },
+        },
+      }),
+    ]);
+
+    expect(items.map((item) => [item.source.id, item.sessionOrigin, item.agentSender])).toEqual([
+      [
+        'tool-anchored',
+        { senderSessionId: 'dev-A::caller', senderMessageClientId: 'turn-11', senderSessionTitle: 'Release' },
+        undefined,
+      ],
+      [
+        'orca-anchored',
+        { senderSessionId: 'worker-1', senderMessageClientId: 'w-turn-4' },
+        { kind: 'worker', role: 'QA', sessionId: 'worker-1', messageClientId: 'w-turn-4' },
+      ],
+      ['redacted', {}, undefined],
+      ['batch', undefined, { kind: 'workers', count: 2 }],
+    ]);
+
+    const groupMsgId = '11111111-1111-4111-8111-111111111111';
+    const threadRootId = '22222222-2222-4222-8222-222222222222';
+    const groupItems = normalizeRemoteMessages([
+      message({
+        id: 'group-req',
+        role: 'user',
+        content: 'group ask',
+        agentMeta: {
+          origin: {
+            kind: 'session',
+            senderSessionId: '',
+            groupRequest: { groupId: 'g-1', groupName: '产品群', speakerId: 'm-1', speakerName: 'Dash', messageId: groupMsgId },
+          },
+        },
+      }),
+      message({
+        id: 'group-thread',
+        role: 'user',
+        content: 'thread reply',
+        agentMeta: {
+          origin: {
+            kind: 'session',
+            senderSessionId: '',
+            groupThread: { groupId: 'g-1', groupName: '产品群', speakerId: 'm-2', speakerName: 'Ann', messageId: groupMsgId, threadRootId },
+          },
+        },
+      }),
+    ]);
+    expect(groupItems.map((item) => [item.source.id, item.sessionOrigin])).toEqual([
+      ['group-req', { groupRequest: { groupId: 'g-1', groupName: '产品群', speakerId: 'm-1', speakerName: 'Dash', messageId: groupMsgId } }],
+      ['group-thread', { groupThread: { groupId: 'g-1', groupName: '产品群', speakerId: 'm-2', speakerName: 'Ann', messageId: groupMsgId, threadRootId } }],
+    ]);
+  });
+
   // #9266 unit regression: imSource.im='imessage' used to lose its card/align.
   // Extend the real normalize entry's existing long-body/attachment matrix.
   it.each(['telegram', 'slack', 'x', 'feishu', 'lark', 'discord', 'wechat', 'wecom', 'dingtalk', 'imessage'])(
