@@ -558,18 +558,20 @@ function hostRoutedPluginEngineModelName(
     const protocol = providerWireProtocolForApi(comparison.forAgent(agent)?.outbound);
     if (protocols.some(supported => supported === protocol)) return models[agent]?.name;
   }
-  // The active provider interface may declare a wire ID distinct from its
-  // catalog key. Resolve that binding only for an API this engine can use.
+  // The saved wire ID does not identify a runtime. Multiple projections of
+  // the same catalog row agree on a label; don't guess between different rows.
+  let match: Pick<CatalogModel, 'id' | 'name'> | undefined;
   for (const agent of agents) {
-    const matches = provider.models[agent]?.filter((model) => {
+    for (const model of provider.models[agent] ?? []) {
       const binding = model.selectedInterface;
-      if (binding?.wireModelId !== modelId) return false;
+      if (binding?.wireModelId !== modelId) continue;
       const protocol = providerWireProtocolForApi(binding.api);
-      return protocols.some(supported => supported === protocol);
-    });
-    if (matches?.length) return matches.length === 1 ? matches[0]?.name : undefined;
+      if (!protocols.some(supported => supported === protocol)) continue;
+      if (match && (match.id !== model.id || match.name !== model.name)) return undefined;
+      match = model;
+    }
   }
-  return undefined;
+  return match?.name;
 }
 
 // 上下文窗口 tokens → 紧凑展示("1M" / "272K" / "8192")。
