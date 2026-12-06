@@ -18,7 +18,6 @@ import type { Session } from '@/lib/ccAgent.types';
 import type { SessionUsageMoney } from '@/hooks/useSessionUsageMoney';
 import {
   formatCompactTokens,
-  formatItemizedUsageModelLabel,
   formatTurnCostMoney,
   formatTurnCostUsd,
 } from '@/lib/usageFormat';
@@ -29,7 +28,7 @@ import {
 } from '../../../shared/modelGroups';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, pluginEngineKeyFromProviderId, pluginEngineProviderId } from '../../../shared/pluginEngines';
 import type { RegionalMoney } from '../../../shared/regionalMoney';
-import { usageModelIdentity } from '../../../shared/usageModelLabel';
+import { usageModelSelection } from '../../../shared/usageModelLabel';
 
 export interface QuotaHoverCardRoutingInfo {
   /** 智能路由显示名（例如「编程主力」「Anthropic」）。 */
@@ -276,10 +275,10 @@ function readQuotaRouteChange(message: ChatMessage): QuotaRouteChange | null {
 
 function dispatchRepeatsRoute(dispatch: QuotaRouteChange, route: QuotaRouteChange): boolean {
   if (!dispatch.dispatchModelBoundary || route.modelOnly) return false;
-  const from = usageModelIdentity(dispatch.from.model ?? '');
-  const to = usageModelIdentity(dispatch.to.model ?? '');
+  const from = usageModelSelection(dispatch.from.model).id;
+  const to = usageModelSelection(dispatch.to.model).id;
   return Boolean(from && to && from !== to &&
-    from === usageModelIdentity(route.from.model ?? '') && to === usageModelIdentity(route.to.model ?? ''));
+    from === usageModelSelection(route.from.model).id && to === usageModelSelection(route.to.model).id);
 }
 
 function latestQuotaRouteChange(
@@ -307,7 +306,7 @@ function latestQuotaRouteChange(
   if (dispatchRepeatsRoute(saved, live) && !interveningSwitch) return live;
 
   const continuesRuntimeModel = saved.modelOnly && saved.from.model && runtime.to.model &&
-    usageModelIdentity(saved.from.model) === usageModelIdentity(runtime.to.model);
+    usageModelSelection(saved.from.model).id === usageModelSelection(runtime.to.model).id;
   return saved.atMs > runtimeTime || (saved.atMs === runtimeTime && continuesRuntimeModel) ? saved : live;
 }
 
@@ -347,6 +346,11 @@ function savedDeviceName(deviceId: string, messages: readonly ChatMessage[]): st
   return undefined;
 }
 
+function quotaModelLabel(model: ReturnType<typeof usageModelSelection>, t: TFunction, name?: string | null): string {
+  const label = name?.trim() || model.label;
+  return model.discounted ? `${label} · ${t('settings.auxiliaryModels.budget')}` : label;
+}
+
 export function buildQuotaSwitchNotice(input: QuotaProviderDirectory & {
   lastRouteChange?: Session['runtimeLastRouteChange'] | null;
   messages?: readonly ChatMessage[];
@@ -363,10 +367,13 @@ export function buildQuotaSwitchNotice(input: QuotaProviderDirectory & {
   const toProvider = resolveQuotaProvider(to, input);
   const fromName = fromProvider?.label;
   const toName = toProvider?.label;
-  const fromModel = from.model ? formatItemizedUsageModelLabel(from.model) : null;
-  const toModel = to.model ? formatItemizedUsageModelLabel(to.model) : currentModelName;
+  const fromSelection = usageModelSelection(from.model);
+  const toSelection = usageModelSelection(to.model);
+  const fromModel = fromSelection.id ? quotaModelLabel(fromSelection, t) : null;
+  const toModel = toSelection.id ? quotaModelLabel(toSelection, t) : currentModelName;
   const providerChanged = fromProvider?.key !== toProvider?.key;
-  const modelChanged = Boolean(fromModel && toModel && fromModel !== toModel);
+  const modelChanged = Boolean(fromModel && toModel &&
+    (toSelection.id ? fromSelection.id !== toSelection.id : fromModel !== toModel));
   const deviceChanged = (from.agentDeviceId ?? null) !== (to.agentDeviceId ?? null);
   if (!providerChanged && !modelChanged && !deviceChanged) return null;
 
@@ -449,8 +456,9 @@ function projectUsageBuckets(facts: readonly UsageFact[], scope: 'provider' | 'm
   const buckets = new Map<string, RawBucket>();
   // Every fact contributes exactly once, including additional costs and missing model IDs.
   for (const fact of facts) {
-    const modelKey = modelBucketKey(fact.model);
-    const modelLabel = fact.model && modelKey ? formatItemizedUsageModelLabel(fact.model) : null;
+    const model = usageModelSelection(fact.model);
+    const modelKey = modelBucketKey(model.id);
+    const modelLabel = modelKey ? quotaModelLabel(model, t) : null;
     const additional = fact.category === 'additional';
     const [key, label] = scope === 'provider'
       ? [fact.source.key, fact.source.label]
@@ -572,8 +580,7 @@ function selectShareBasis(
   return null;
 }
 
-function modelBucketKey(model: string | null | undefined): string | null {
-  const identity = model ? usageModelIdentity(model) : '';
+function modelBucketKey(identity: string): string | null {
   // The usage buckets refer to serving models. Delegated selections remain valid route identities.
   return identity && identity !== PLUGIN_ENGINE_DEFAULT_MODEL && !isCindyAutoModelId(identity)
     ? `m:${identity}`
@@ -594,9 +601,9 @@ function selectUsageGroups(
     ? resolveProvider(transition.from)?.key
     : undefined;
   const modelProviderMatches = !transitionProviderKey || providerDestinationMatches;
-  const model = selected.modelId ?? selected.modelName ?? (modelProviderMatches ? transition?.to.model : null);
-  const modelKey = modelBucketKey(model);
-  const modelLabel = model && modelKey ? selected.modelName?.trim() || formatItemizedUsageModelLabel(model) : null;
+  const model = usageModelSelection(selected.modelId ?? selected.modelName ?? (modelProviderMatches ? transition?.to.model : null));
+  const modelKey = modelBucketKey(model.id);
+  const modelLabel = modelKey ? quotaModelLabel(model, t, selected.modelName) : null;
   const providerGroups = projectUsageBuckets(facts, 'provider', t);
   const comparedProviderKey = previousProviderKey ?? transitionProviderKey;
   const differentRecordedConnection = providerKey?.startsWith('p:id:') && [...providerGroups.keys()].some(
@@ -615,9 +622,9 @@ function selectUsageGroups(
   }
 
   if (!modelKey) return null;
-  const transitionModelKey = modelBucketKey(transition?.to.model);
+  const transitionModelKey = modelBucketKey(usageModelSelection(transition?.to.model).id);
   const previousModelKey = modelProviderMatches && modelKey === transitionModelKey
-    ? modelBucketKey(transition?.from.model)
+    ? modelBucketKey(usageModelSelection(transition?.from.model).id)
     : null;
   const comparedModelKey = previousModelKey ?? transitionModelKey;
   const modelChanged = modelProviderMatches && comparedModelKey && comparedModelKey !== modelKey;

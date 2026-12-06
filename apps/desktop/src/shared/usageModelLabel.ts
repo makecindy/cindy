@@ -1,4 +1,5 @@
-import { BYOK_PREFIX, modelCandidates, publicUsagePolicyModel } from './usageModelIdentity.js';
+import { isCodexGatewayWireModel, stripCodexGatewayWirePrefix } from '@cindy/model-providers/classification';
+import { BYOK_PREFIX, MODEL_CONTEXT_WINDOW_SUFFIX, modelCandidates, publicUsagePolicyModel } from './usageModelIdentity.js';
 
 interface UsageModelEntry {
   id: string;
@@ -18,6 +19,20 @@ function canonicalModelId(id: string, mode: 'aliases' | 'all'): string {
 // Normalize route aliases and spelling without collapsing separately registered editions.
 export function usageModelIdentity(raw: string): string {
   return canonicalModelId(localModelId(raw), 'aliases');
+}
+
+/** Identifies a billable model selection while accepting provider and wire aliases. */
+export function usageModelSelection(raw: string | null | undefined) {
+  const id = localModelId(raw ?? '');
+  const discounted = isCodexGatewayWireModel(id);
+  const window = id.match(MODEL_CONTEXT_WINDOW_SUFFIX)?.[0] ?? '';
+  const baseId = stripCodexGatewayWirePrefix(id).replace(MODEL_CONTEXT_WINDOW_SUFFIX, '');
+  const model = canonicalModelId(baseId, 'aliases') + window;
+  return {
+    id: discounted ? `codex/${model}` : model,
+    label: formatCanonicalModel(model),
+    discounted,
+  };
 }
 
 export function createUsageModelResolver(entries: Iterable<UsageModelEntry>) {

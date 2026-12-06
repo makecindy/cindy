@@ -772,6 +772,47 @@ describe('sessionQuotaRouting projections', () => {
     ]);
   });
 
+  it.each([
+    { selection: 'openai-codex/gpt-5.5', receipt: 'codex/gpt-5.5', base: 'gpt-5.5', label: 'GPT-5.5 · 折扣' },
+    { selection: 'anthropic/claude-opus-4-6[1m]', receipt: 'claude-opus-4-6[1m]', base: 'claude-opus-4-6', label: 'Opus 4.6[1m]' },
+  ])('preserves the selected model edition $selection through accounting and switch recovery', ({
+    selection, receipt, base, label,
+  }) => {
+    const costDetails: UsageCostRow[] = [
+      { category: 'conversation', providerId: 'xd', model: base, money: usd(5, 'actual-cost') },
+      { category: 'conversation', providerId: 'xd', model: receipt, money: usd(0.25, 'actual-cost') },
+      { category: 'conversation', providerId: 'xd', model: selection, money: usd(0.75, 'actual-cost') },
+    ];
+    const lastRouteChange = {
+      at: '2026-12-06T03:00:00Z', by: 'user' as const, reason: 'explicit',
+      from: { agentKind: 'codex', providerId: 'xd', model: base, agentDeviceId: null },
+      to: { agentKind: 'codex', providerId: 'xd', model: receipt, agentDeviceId: null },
+    };
+    const input = {
+      costDetails, lastRouteChange, currentProviderId: 'xd', currentModelId: selection,
+      sessionUsage: taskOverview(usd(6, 'actual-cost')), t: mockT,
+    };
+    expect(buildProviderConsumptionSummary(input)?.segments).toMatchObject([
+      { role: 'current', scope: 'model', label, costText: '$1.00' },
+      { role: 'previous', scope: 'model', costText: '$5.00' },
+    ]);
+    const withEarlierModel = buildProviderConsumptionSummary({
+      ...input,
+      costDetails: [{ category: 'conversation', providerId: 'xd', model: 'gpt-5.4', money: usd(2, 'actual-cost') }, ...costDetails],
+      sessionUsage: taskOverview(usd(8, 'actual-cost')),
+    });
+    expect(withEarlierModel?.segments).toMatchObject([
+      { role: 'current', label, costText: '$1.00' },
+      { role: 'previous', costText: '$5.00' },
+      { role: 'earlier', costText: '$2.00' },
+    ]);
+    expect(buildQuotaSwitchNotice({ lastRouteChange, t: mockT })?.summary).toContain(label);
+    expect(buildQuotaSwitchNotice({
+      lastRouteChange: { ...lastRouteChange, from: { ...lastRouteChange.from, model: selection } },
+      t: mockT,
+    })).toBeNull();
+  });
+
   it('requires complete evidence before saying an unitemized current source has no usage', () => {
     const costDetails: UsageCostRow[] = [
       { category: 'conversation', providerId: 'openai', model: 'gpt-5', money: usd(1) },
