@@ -132,6 +132,8 @@ export interface TabPillIconRenderProps<TState = unknown> {
   active: boolean;
 }
 
+export type TabCloseSettlement = (committed: boolean) => Promise<void> | void;
+
 /**
  * Plugin 完整契约(Phase 2+ 用)。
  *
@@ -162,10 +164,10 @@ export interface TabKindPlugin<TState = unknown> {
    * 用户关闭 tab(store.closeTab) 时,在内部状态被清掉前 await 调一次。
    * 给 plugin 一个释放 main 进程资源的机会 —— 典型场景:terminal plugin 在这里
    * IPC dispose PTY,然后清渲染端 xterm 实例。返回 false 表示否决关闭(例如
-   * 需要用户确认的协同 tab);undefined / true 均表示继续关闭。
+   * 需要用户确认的协同 tab);返回回调可在关闭结束时收到是否已提交删除。
    */
   onBeforeClose?: (
     state: TState,
     ctx: { tabId: string; sessionId: string },
-  ) => Promise<boolean | void> | boolean | void;
+  ) => Promise<TabCloseSettlement | boolean | void> | TabCloseSettlement | boolean | void;
 }
