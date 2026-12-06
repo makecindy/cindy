@@ -2815,6 +2815,8 @@ export interface AgentSessionHandle {
   getRuntimeCapabilities?(): PiRuntimeCapabilityManifest | undefined;
   /** ACP-only slash-command names advertised by the current plugin session. */
   getPluginEngineCommandNames?(): readonly string[];
+  /** ACP-only: whether the negotiated session accepted the given MCP server name. */
+  hasAcceptedMcpServer?(name: string): boolean;
   /** An explicit Skill send may retry exhausted discovery on the existing process. */
   retryFailedRuntimeCapabilityCapture?(): void;
   /** Subscribe to Pi runtime catalog replacement; returns an idempotent disposer. */
