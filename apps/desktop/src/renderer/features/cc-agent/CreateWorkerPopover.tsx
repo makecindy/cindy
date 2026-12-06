@@ -29,9 +29,10 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 import { Select } from '@/components/ui/select';
 import { useModelPickerAgents } from '@/hooks/useAvailableAgents';
 import { usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
+import { useModelRouteDevices, type ModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { resolveActivePluginEngine, type PluginEngineSelection } from '@/lib/pluginEngineSelection';
 import type { PluginEngineEffort } from '../../../shared/pluginEngines';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { ChevronDown, CircleAlert, Folder, Plus, TriangleAlert, X } from 'lucide-react';
@@ -342,7 +343,8 @@ export function CreateWorkerPopover({
   const [executionAgentDevices, setExecutionAgentDevices] = useState<{
     deviceId: string; devices: Array<{ deviceId: string; name: string }>;
   } | null>(null);
-  const [remoteDirMode, setRemoteDirMode] = useState<'dialogue' | 'path'>('dialogue');
+  const [localExecutionAgentDevices, setLocalExecutionAgentDevices] = useState<ModelRouteDevices['devices']>();
+  const [requestedRemoteDirMode, setRemoteDirMode] = useState<'dialogue' | 'path'>('dialogue');
   const [remoteDir, setRemoteDir] = useState('');
   const [directoryPickerOpen, setDirectoryPickerOpen] = useState(false);
   const directoryTargetRef = useRef<{ deviceId: string | null; open: boolean; pickerOpen: boolean }>({ deviceId: null, open, pickerOpen: false });
@@ -358,13 +360,17 @@ export function CreateWorkerPopover({
   // The selected execution id remains relative to the Lead, even for this controller.
   // Read this computer's catalog locally instead of trying to open a link to itself.
   const executionRunsHere = !!leadDeviceId && !!executionDeviceId && executionDeviceId === controllerDeviceId;
+  const executionDirectoryPathAllowed = !executionRunsHere || !isSidebarWindow();
+  const remoteDirMode = executionDirectoryPathAllowed ? requestedRemoteDirMode : 'dialogue';
   const workerHostDeviceId = executionRunsHere ? undefined : (executionDeviceId ?? leadDeviceId);
   const deviceId = agentDeviceId ?? workerHostDeviceId ?? undefined;
   const catalogDeviceId = modelCatalogKey(deviceId, executionDeviceId ? undefined : catalogHostDeviceId);
   const executionDevice = executionDevices.find((d) => d.deviceId === executionDeviceId) ?? null;
-  const agentDevices = executionDeviceId
-    ? executionAgentDevices?.deviceId === executionDeviceId ? executionAgentDevices.devices : []
-    : remoteAgentDevices;
+  const agentDevices = executionRunsHere
+    ? localExecutionAgentDevices ?? []
+    : executionDeviceId
+      ? executionAgentDevices?.deviceId === executionDeviceId ? executionAgentDevices.devices : []
+      : remoteAgentDevices;
   const localProjectEnabled =
     !!leadSessionId && !leadDeviceId && !sshRemote && !executionDeviceId && !isSidebarWindow();
   const project = useWorkerProjectSelection(open, leadSessionId, localProjectEnabled);
@@ -2338,6 +2344,7 @@ export function CreateWorkerPopover({
                     selectedId={executionDevice?.deviceId ?? null}
                     onSelect={selectExecutionDevice}
                     dirMode={remoteDirMode}
+                    allowDirectoryPath={executionDirectoryPathAllowed}
                     onDirModeChange={setRemoteDirMode}
                     dir={remoteDir}
                     onPickDirectory={() => void pickExecutionDirectory()}
@@ -2366,6 +2373,9 @@ export function CreateWorkerPopover({
       </Dialog.Overlay>
       </Dialog.Portal>
     </Dialog.Root>
+    {open && executionRunsHere && agentLocationSelectable
+      ? <LocalExecutionAgentDevices onChange={setLocalExecutionAgentDevices} />
+      : null}
     {executionDeviceId && !executionRunsHere ? <AddRemoteProjectDialog
       open={open && directoryPickerOpen}
       onOpenChange={setDirectoryPickerOpen}
@@ -2382,6 +2392,18 @@ export function CreateWorkerPopover({
     /> : null}</>
   );
 }
+
+/** 选中控制端本机时才订阅这台电脑的来源名单；不用 B 的目录，也不向自己开远程连接。 */
+const LocalExecutionAgentDevices = memo(function LocalExecutionAgentDevices({
+  onChange,
+}: {
+  onChange: (devices: ModelRouteDevices['devices']) => void;
+}) {
+  const { devices } = useModelRouteDevices({ controlledDeviceId: null, leadAgentDeviceId: null });
+  useEffect(() => { onChange(devices); }, [devices, onChange]);
+  useEffect(() => () => onChange(undefined), [onChange]);
+  return null;
+});
 
 const FIELD_LABEL_CLASS =
   'mb-2 text-12 font-medium uppercase tracking-[0.5px] text-[var(--text-tertiary)]';
@@ -2406,6 +2428,7 @@ function ExecutionDeviceField({
   selectedId,
   onSelect,
   dirMode,
+  allowDirectoryPath,
   onDirModeChange,
   dir,
   onPickDirectory,
@@ -2417,6 +2440,7 @@ function ExecutionDeviceField({
   selectedId: string | null;
   onSelect: (deviceId: string | null) => void;
   dirMode: 'dialogue' | 'path';
+  allowDirectoryPath: boolean;
   onDirModeChange: (mode: 'dialogue' | 'path') => void;
   dir: string;
   onPickDirectory: () => void;
@@ -2475,7 +2499,7 @@ function ExecutionDeviceField({
             >
               {t('orca.createWorker.remoteDirChat')}
             </button>
-            <button
+            {allowDirectoryPath ? <button
               type="button"
               role="radio"
               aria-checked={dirMode === 'path'}
@@ -2483,9 +2507,9 @@ function ExecutionDeviceField({
               onClick={() => onDirModeChange('path')}
             >
               {t('orca.createWorker.remoteDirPath')}
-            </button>
+            </button> : null}
           </div>
-          {dirMode === 'path' ? (
+          {allowDirectoryPath && dirMode === 'path' ? (
             <button
               type="button"
               className={cn(
