@@ -91,6 +91,7 @@ import { MainListScopeHeader } from './sidebar/MainListScopeHeader';
 import { useEnvironmentHealthAlerts } from './sidebar/useEnvironmentHealthAlerts';
 import { SharedTasksSection } from '@/features/device-link/SharedTasksSection';
 import { TeammatesSection } from '@/features/bots/TeammatesSection';
+import { preloadBotChatRoute } from '@/features/bots/botRoutePreload';
 import { TeammateSearchResults, useTeammateSearchMatches } from '@/features/bots/TeammateSearchResults';
 import { useNavigationAttention } from '@/lib/navigationAttentionStore';
 import { useActiveMainView } from '@/hooks/useActiveMainView';
@@ -4569,6 +4570,16 @@ function CollapsedView({
         badge={teammateUnread > 0 ? (
           <CountBadge count={teammateUnread} label={t('sidebar.teammateUnreadCount', { count: teammateUnread })} />
         ) : undefined}
+        onMouseEnter={() => {
+          preloadBotChatRoute('home');
+          preloadBotChatRoute('local');
+          preloadBotChatRoute('group');
+        }}
+        onFocus={() => {
+          preloadBotChatRoute('home');
+          preloadBotChatRoute('local');
+          preloadBotChatRoute('group');
+        }}
         onClick={() => navigateToView('bots')}
       />
 

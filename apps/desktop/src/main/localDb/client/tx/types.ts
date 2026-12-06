@@ -830,7 +830,7 @@ export interface BotsCreateChannelLaneArgs {
 }
 
 /**
- * 主人私聊里的话题(`role = 'thread'`)。根消息必须是这位伙伴当前主任务里可见的
+ * 本人私聊里的话题(`role = 'thread'`)。根消息必须是这位伙伴当前主任务里可见的
  * user / assistant 消息;`routeKey` 由调用方按 `botDmThreadRouteKey` 生成。
  */
 export interface BotsCreateThreadLaneArgs {

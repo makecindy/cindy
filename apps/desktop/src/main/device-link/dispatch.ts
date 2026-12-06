@@ -303,7 +303,7 @@ export interface RemoteAgentHandler {
   turnRunningControllers?(): string[];
   /**
    * 分享详情的匿名组状态；不开放同账号组管理通道。guestController 是读状态的受邀者：分享来的组内电脑按它的
-   * 主人是否同意过这个人显示(转分享)。
+   * 用户是否同意过这个人显示(转分享)。
    */
   sharedGroupStatus?(providerId: string, guestController?: string): Promise<ProviderShareGroupState[] | null>;
 }

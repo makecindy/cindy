@@ -859,6 +859,10 @@
         "clear": "Show all",
         "only": "Show only {{name}}"
       },
+      "col": {
+        "unitPrice": "Blended price/MTok",
+        "unitPriceTooltip": "Only usage with an estimated amount: estimated amount ÷ tokens (including cache reads and writes), per million tokens. A higher cache hit rate usually lowers it."
+      },
       "byParty": {
         "title": "By person",
         "col": {
@@ -13591,7 +13595,7 @@
       },
       "migrationPending": "Some earlier history is still uploading. It will retry automatically; this chat remains available.",
       "memberSeparator": ", ",
-      "ownerOf": "{{name}}’s owner",
+      "ownerOf": "With {{name}}",
       "elapsed": {
         "seconds": "{{count}} sec",
         "minutes": "{{count}} min",
@@ -20413,6 +20417,16 @@
         "unresolvedLabel": "Unresolved Review Threads",
         "checks": "Checks",
         "following": "Following",
+        "comments": "Comments",
+        "unresolvedCount": "{{count}} unresolved",
+        "approvals": "Approvals",
+        "running": "Running",
+        "queued": "Queued",
+        "review": {
+          "approved": "Approved",
+          "changesRequested": "Changes requested",
+          "reviewRequired": "Review required"
+        },
         "checksTotal": "{{count}} total",
         "failed": "Failed",
         "passed": "Passed",
@@ -22103,14 +22117,14 @@
     "codeField": "Verification code",
     "filledHint": "Already has content. Leave empty to keep it.",
     "record": {
-      "doneOn_one": "Owner finished {{count}} input step on {{device}}",
-      "doneOn_other": "Owner finished {{count}} input steps on {{device}}",
-      "doneHost_one": "Owner finished {{count}} input step on the host computer",
-      "doneHost_other": "Owner finished {{count}} input steps on the host computer",
-      "donePhone_one": "Owner finished {{count}} input step on a phone",
-      "donePhone_other": "Owner finished {{count}} input steps on a phone",
-      "doneElsewhere_one": "Owner finished {{count}} input step on another device",
-      "doneElsewhere_other": "Owner finished {{count}} input steps on another device",
+      "doneOn_one": "Finished {{count}} input step on {{device}}",
+      "doneOn_other": "Finished {{count}} input steps on {{device}}",
+      "doneHost_one": "Finished {{count}} input step on the host computer",
+      "doneHost_other": "Finished {{count}} input steps on the host computer",
+      "donePhone_one": "Finished {{count}} input step on a phone",
+      "donePhone_other": "Finished {{count}} input steps on a phone",
+      "doneElsewhere_one": "Finished {{count}} input step on another device",
+      "doneElsewhere_other": "Finished {{count}} input steps on another device",
       "done": "Input handoff finished",
       "nothingToFill": "Nothing to type; handed back to the agent",
       "cancelled": "Input handoff cancelled",

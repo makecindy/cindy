@@ -649,9 +649,13 @@ export function MainLayout() {
 
   // Task and companion focus changes share a split tree. Remounting the
   // outlet here would lose pending pane closes and in-progress chat input.
-  const contentFeatureKey = companionChatTarget(location.pathname, location.search)
-    ? 'cc-agent'
-    : location.pathname.split('/')[1] || 'root';
+  // Bare `/bots` is only an index hand-off into a companion chat under the
+  // same CCAgentFeatureLayout, so keeping it on `'cc-agent'` avoids an extra
+  // FadeSwitcher unmount/remount before the target chat mounts.
+  const contentFeatureKey =
+    location.pathname === '/bots' || companionChatTarget(location.pathname, location.search)
+      ? 'cc-agent'
+      : location.pathname.split('/')[1] || 'root';
   const isSettingsRoute =
     location.pathname === '/settings'
     || location.pathname === '/cloud-settings'

@@ -64,7 +64,7 @@ const fields: Record<Kind, { list: string; mode: string }> = {
 };
 /** `kind=feature`: this teammate's own switches (only memory; the V1 system Skills were removed). */
 const FEATURES: { id: 'memory'; name: string; description: string }[] = [
-  { id: 'memory', name: '记忆', description: '记住主人的偏好与背景；关闭后不读也不存记忆。' },
+  { id: 'memory', name: '记忆', description: '记住用户的偏好与背景；关闭后不读也不存记忆。' },
 ];
 function featureEntries(config: Record<string, unknown>): Entry[] {
   return FEATURES.map((item) => ({ ...item, available: true, joined: config.memory !== false }));
