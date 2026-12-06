@@ -2,6 +2,7 @@ import { prStatusQuery, type PrStatusResult } from '@cindy/maker-shared';
 import {
   buildDeliveryReceipt,
   projectReceiptChangeSets,
+  receiptMessagesMayBeTruncated,
   type DeliveryReceipt,
   type DeliveryReceiptInput,
   type DeliveryReceiptPullRequest,
@@ -57,6 +58,9 @@ async function readReceiptFacts(session: Session, stillCurrent: () => boolean): 
     captureIncomplete,
     fileHistoryTruncated,
   } = projectReceiptChangeSets(Array.isArray(sets) ? sets : []);
+  const historyIncomplete = receiptMessagesMayBeTruncated(
+    Array.isArray(messages) ? messages.length : 0,
+  );
   if (!refs) {
     return {
       title: session.title,
@@ -67,7 +71,7 @@ async function readReceiptFacts(session: Session, stillCurrent: () => boolean): 
       messages: messageInputs(messages),
       pullRequests: [],
       pullRequestsUnavailable: true,
-      captureIncomplete,
+      captureIncomplete: captureIncomplete || historyIncomplete,
       fileHistoryTruncated,
     };
   }
@@ -92,7 +96,7 @@ async function readReceiptFacts(session: Session, stillCurrent: () => boolean): 
     unlistedChangeCount,
     messages: messageInputs(messages),
     pullRequests,
-    captureIncomplete,
+    captureIncomplete: captureIncomplete || historyIncomplete,
     fileHistoryTruncated,
   };
 }

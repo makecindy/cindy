@@ -11,6 +11,7 @@ import {
   buildDeliveryReceipt,
   judgeCommandOutcome,
   projectReceiptChangeSets,
+  receiptMessagesMayBeTruncated,
   resolveDeliveryReceiptPath,
 } from '../deliveryReceipt.js';
 
@@ -99,7 +100,7 @@ describe('buildDeliveryReceipt', () => {
           toolUseId: 'codex',
           content: { toolName: 'exec', toolUseId: 'codex', input: { command: 'git status' } },
         },
-        { role: 'tool_result', toolUseId: 'codex', content: { exitCode: 0 } },
+        { role: 'tool_result', toolUseId: 'codex', content: 'Process exited with code 0' },
       ],
     });
     expect(receipt.verification.items).toEqual([
@@ -117,7 +118,7 @@ describe('buildDeliveryReceipt', () => {
           toolUseId: 'imported',
           content: { toolName: 'exec_command', toolUseId: 'imported', input: { cmd: 'pnpm test' } },
         },
-        { role: 'tool_result', toolUseId: 'imported', content: { isError: true } },
+        { role: 'tool_result', toolUseId: 'imported', content: '<tool_use_error>failed</tool_use_error>' },
       ],
     });
     expect(receipt.verification.items).toEqual([
@@ -285,6 +286,27 @@ describe('buildDeliveryReceipt', () => {
     expect(printedError.verification.items).toEqual([
       { command: 'print-json', outcome: '', failed: false },
     ]);
+    const decoded = buildDeliveryReceipt({
+      title: 'Report',
+      messages: [
+        {
+          role: 'tool_use',
+          toolUseId: 't3',
+          content: { toolName: 'exec', toolUseId: 't3', input: { command: 'print-json' } },
+        },
+        { role: 'tool_result', toolUseId: 't3', content: { exitCode: 7, isError: true } },
+      ],
+    });
+    expect(decoded.verification.items).toEqual([
+      { command: 'print-json', outcome: '', failed: false },
+    ]);
+    expect(receiptMessagesMayBeTruncated(100)).toBe(true);
+    expect(receiptMessagesMayBeTruncated(99)).toBe(false);
+    const unreadHistory = buildDeliveryReceipt({
+      title: 'Long chat',
+      captureIncomplete: receiptMessagesMayBeTruncated(100),
+    });
+    expect(unreadHistory.conversationOnly).toBe(false);
   });
 
   it('keeps a truncated persisted failure marker as failed', () => {

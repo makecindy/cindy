@@ -9,6 +9,15 @@ import { extractToolResultDiagnostics, parseToolResultCompactionMarker } from '.
 export const DELIVERY_RECEIPT_FILE_CAP = 20;
 export const DELIVERY_RECEIPT_OUTPUT_CAP = 10;
 export const DELIVERY_RECEIPT_COMMAND_CAP = 3;
+export const DELIVERY_RECEIPT_MESSAGE_LIMIT = 100;
+
+/** 读满一页消息时，更早的命令可能没进这一页。不能据此说这次只有对话。 */
+export function receiptMessagesMayBeTruncated(
+  count: number,
+  limit = DELIVERY_RECEIPT_MESSAGE_LIMIT,
+): boolean {
+  return count >= limit;
+}
 const COMMAND_LINE_CAP = 120;
 
 /** 与 agentHandoff 的命令工具名同一份，不另放宽。 */
@@ -291,13 +300,6 @@ function contentRecord(content: unknown): Record<string, unknown> | undefined {
   return asRecord(content);
 }
 
-function outcomeText(content: unknown, record: Record<string, unknown>): string {
-  const nested = record.fullText ?? record.output ?? record.content;
-  if (typeof nested === 'string') return nested;
-  if (typeof content === 'string') return content;
-  return '';
-}
-
 function persistedFailureDiagnostics(content: string): { isError?: boolean } | undefined {
   const trimmed = content.trim();
   const hasFooter = content.includes('\n\n[tool result diagnostics: ')
@@ -319,11 +321,11 @@ function commandOutcomeOf(content: unknown): string | undefined {
   }
   const record = asRecord(content);
   if (!record) return undefined;
-  return judgeCommandOutcome({
-    isError: record.isError,
-    exitCode: record.exitCode,
-    text: outcomeText(content, record),
-  });
+  // 数据库会把原样保存的 JSON 输出解析成对象。exitCode / isError 因此不能当成进程结果。
+  // 只有宿主写下的 diagnostics 才是失败事实。
+  const diagnostics = asRecord(record.diagnostics);
+  if (!diagnostics) return undefined;
+  return judgeCommandOutcome({ isError: diagnostics.isError });
 }
 
 function commandField(raw: unknown): string {
