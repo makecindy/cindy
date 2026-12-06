@@ -2,7 +2,7 @@ import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy
 import type { DeviceLinkInvokeOptions } from '@/device-link/DeviceLinkContext';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { cindyMakeOutboxPolicy } from './cindyMakeOutboxPolicy';
-import { isDurableOutboxHandedOff, isDurableOutboxSettled, type DurableOutboxRecord } from './durableOutbox';
+import { hasUncreatedHostSession, isDurableOutboxHandedOff, isDurableOutboxSettled, isInterruptedCreationDraft, type DurableOutboxRecord } from './durableOutbox';
 import { sessionFromCreateResult } from './newSession';
 import type { remoteSessionStore } from './remoteSessionStore';
 import { outboxItemAttachments } from './sessionOutbox';
@@ -213,7 +213,7 @@ export interface OutboxMessageLeaseDeps {
   needsReconciliation(record: DurableOutboxRecord): boolean;
   restoreEditable(record: DurableOutboxRecord): boolean;
   dismissCancelled(record: { sessionId: string; deviceId: string }): void;
-  store: Pick<typeof remoteSessionStore, 'getSessions' | 'upsertDeviceSession' | 'acquireSessionMessageWork'>;
+  store: Pick<typeof remoteSessionStore, 'getSessions' | 'upsertDeviceSession' | 'applySessionPatch' | 'acquireSessionMessageWork'>;
 }
 
 /** Restore the existing creation projection and retain only message work still in use. */
@@ -234,17 +234,24 @@ export function createOutboxMessageLeases(deps: OutboxMessageLeaseDeps) {
         });
         continue;
       }
-      if (record.creation && !deps.store.getSessions().some((session) => session.id === record.item.sessionId)) {
+      const existing = record.creation && !record.creation.hostCreated
+        ? deps.store.getSessions().find(session => session.id === record.item.sessionId)
+        : undefined;
+      if (existing?.cacheSeeded && !existing.creationPreviewOnly && existing.deviceLinkDeviceId === record.deviceId
+        && hasUncreatedHostSession(record)) {
+        // Old caches did not distinguish a creation preview from a real task.
+        deps.store.applySessionPatch(record.deviceId, existing.id, { creationPreviewOnly: true });
+      } else if (record.creation && !record.creation.hostCreated && !isInterruptedCreationDraft(record) && !existing) {
         deps.store.upsertDeviceSession(
           record.deviceId,
           record.creation.deviceName,
-          sessionFromCreateResult(
-            { sessionId: record.item.sessionId },
-            {
+          {
+            ...sessionFromCreateResult({ sessionId: record.item.sessionId }, {
               ...record.creation.draft,
               attachments: outboxItemAttachments(record.item),
-            },
-          ),
+            }),
+            creationPreviewOnly: hasUncreatedHostSession(record),
+          },
         );
       }
       if (!deps.needsReconciliation(record)) continue;

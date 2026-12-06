@@ -25,7 +25,9 @@ export type DesktopShortcutCommand =
   | { type: 'copy-session-link' }
   | { type: 'open-model-picker' }
   | { type: 'open-file-browser' }
-  | { type: 'switch-split-pane' };
+  | { type: 'switch-split-pane' }
+  /** 展开左侧栏并定位到项目（命令面板选中项目后回车）。projectKey 同 requestProjectFocus 的入参。 */
+  | { type: 'reveal-project'; projectKey: string };
 
 type CommandHandler = (command: DesktopShortcutCommand) => boolean | void;
 type ForwardedShortcutHandler = (id: AppShortcutId) => boolean | void;

@@ -418,7 +418,9 @@ export function useSessionRunningStatus(
             getSessionAttentionKind(sessionId) !== 'error' &&
             !ownedNow
           ) {
-            addSessionAttention(sessionId, 'done');
+            const groupReply = makerChatStore.getLastGroupTaskReply(sessionId);
+            if (groupReply) addSessionAttention(sessionId, 'done', groupReply);
+            else addSessionAttention(sessionId, 'done');
           }
           if (!ownedNow && !hasTerminalError && !isRunning) {
             onSessionDoneRef.current?.(sessionId);

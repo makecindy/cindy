@@ -108,6 +108,10 @@ vi.mock('../device-link/index.js', () => ({
   remoteBackgroundInvoke: (...args: unknown[]) => remoteInvokeMock(...args),
   openRemoteLink: async () => undefined,
   getRemoteLinkCloseEpoch: () => 0,
+  isPeerRestarting: () => false,
+  wasPeerRecentlyRestarted: () => false,
+  notePeerRestartAuthorized: () => {},
+  onPeerRestartRecovered: () => () => {},
 }));
 vi.mock('../device-link/providerShareCrossRegion.js', () => ({
   isCrossRegionProviderShareTarget: () => false,
@@ -116,6 +120,9 @@ vi.mock('../device-link/providerShareCrossRegion.js', () => ({
 vi.mock('../device-link/providerShareGuest.js', () => ({
   parseProviderShareAgentDeviceId: (device: string) => device.startsWith('share:') ? device.slice(6) : null,
   findReceivedShare: () => undefined,
+  providerShareAccessEpoch: () => 0,
+  getConfirmedReceivedShareIds: () => null,
+  isReceivedShareExplicitlyLeft: () => false,
 }));
 vi.mock('../clientEndpointsService.js', () => ({
   getClientEndpoint: () => 'https://device-link.example.invalid',
@@ -346,6 +353,33 @@ const receiptRequest = (target?: ForkTarget): ForkRequest => ({ version: 1, acti
   sourceSessionId: 'src-session', messageClientId: 'a', ...(target ? { target } : {}) });
 
 describe('recoverable fork requests', () => {
+  // Unit: public request/receipt entry + real SQLite. Existing target coverage had valid
+  // native metadata; legacy rebuild/switch records must not block an explicit chat handoff.
+  // Minimal failure: one visible reply followed by an unparseable native boundary.
+  it.each(['context_rebuild', 'agent_switch'] as const)('hands visible history to a chosen supplier despite a legacy %s', async role => {
+    await withForkReceiptDb(async db => {
+      db.insert(messages).values({ id: 'legacy', clientId: 'legacy', sessionId: 'src-session', role,
+        content: '{}', createdAt: 150 }).run();
+      if (role === 'agent_switch') {
+        db.insert(messages).values({ id: 'later', clientId: 'later', sessionId: 'src-session', role: 'assistant',
+          content: '"reply after switching engines"', createdAt: 175 }).run();
+      }
+      const request = receiptRequest({ agentKind: 'codex', model: 'chosen-model', providerId: 'chosen-provider', agentDeviceId: null });
+      const result = await runForkRequest(request);
+      expect(result).toMatchObject({ state: 'complete', outcome: 'history-handoff', session: {
+        sdkSessionId: null, model: 'chosen-model', providerId: 'chosen-provider',
+      } });
+      const handoff = await findPendingAgentHandoff(result.session!.id);
+      expect(handoff).toContain('question');
+      expect(handoff).toContain('answer');
+      expect(handoff).not.toContain('excluded turn');
+      expect(handoff).not.toContain('reply after switching engines');
+      expect((await runForkRequest(request)).session?.id).toBe(result.session?.id);
+      expect(db.select().from(sessions).all()).toHaveLength(2);
+      expect(remoteInvokeMock).not.toHaveBeenCalled();
+      expect(forkSdkSessionMock).not.toHaveBeenCalled();
+    });
+  });
   // Public creation/status entry + isolated real SQLite and per-test receipt files.
   // Old fork had no request identity or alternate target: offline B / current C,
   // a dropped response or a repeated click could not recover one complete child.
@@ -3554,9 +3588,13 @@ describe('forkSessionAtMessage', () => {
 
 describe('isCodexNativeThreadStart (#4994)', () => {
   const user = (createdAt: number) => ({ role: 'user', content: '', agentMeta: null, createdAt });
-  const agentSwitch = (createdAt: number, fromAgentKind: 'cc' | 'codex', fromSdkSessionId: string | null) => ({
+  const agentSwitch = (
+    createdAt: number,
+    fromAgentKind: 'cc' | 'codex' | 'acp',
+    fromSdkSessionId: string | null,
+  ) => ({
     role: 'agent_switch',
-    content: JSON.stringify({ fromAgentKind, toAgentKind: fromAgentKind === 'cc' ? 'codex' : 'cc', fromSdkSessionId }),
+    content: JSON.stringify({ fromAgentKind, toAgentKind: fromAgentKind === 'codex' ? 'cc' : 'codex', fromSdkSessionId }),
     agentMeta: null,
     createdAt,
   });
@@ -3617,5 +3655,121 @@ describe('isCodexNativeThreadStart (#4994)', () => {
       user(1000),
       agentSwitch(2000, 'cc', null),
     ], 'thread-x')).toBe(false);
+  });
+
+  it('allows a pre-first-turn switch with null fromSdkSessionId when no user turn precedes it', async () => {
+    const { isCodexNativeThreadStart } = await import('../maker-orchestration/fork');
+    expect(isCodexNativeThreadStart([
+      agentSwitch(1000, 'acp', null),
+    ], 'thread-x')).toBe(true);
+    expect(isCodexNativeThreadStart([
+      user(1000),
+      agentSwitch(2000, 'cc', 'claude-sdk'),
+      agentSwitch(3000, 'acp', null),
+    ], 'thread-x')).toBe(true);
+    expect(isCodexNativeThreadStart([
+      user(1000),
+      contextRebuild(2000),
+      agentSwitch(3000, 'acp', null),
+    ], 'thread-x')).toBe(true);
+  });
+
+  it('still rejects an unparseable switch boundary even with no preceding user row', async () => {
+    const { isCodexNativeThreadStart } = await import('../maker-orchestration/fork');
+    expect(isCodexNativeThreadStart([
+      { role: 'agent_switch', content: '{not-json', agentMeta: null, createdAt: 1000 },
+    ], 'thread-x')).toBe(false);
+  });
+
+  it('still detects a resumed parked thread across an idle switch with null fromSdkSessionId', async () => {
+    const { isCodexNativeThreadStart } = await import('../maker-orchestration/fork');
+    expect(isCodexNativeThreadStart([
+      user(1000),
+      agentSwitch(2000, 'codex', 'thread-x'),
+      agentSwitch(3000, 'acp', null),
+    ], 'thread-x')).toBe(false);
+  });
+});
+
+describe('Codex native boundary helpers skip synthetic assistant cards', () => {
+  const realAnchorMeta = JSON.stringify({
+    turnCompleted: true,
+    nativeForkAnchor: {
+      agentKind: 'codex',
+      kind: 'turn',
+      sdkSessionId: 'thread-x',
+      id: 'turn-1',
+    },
+  });
+
+  it.each([
+    ['pluginModelRoute', '', { pluginModelRoute: { pluginName: '专家', outcome: 'routed', modelName: 'Auto' } }],
+    ['contextRebuild', '', { contextRebuild: { reason: 'context-overflow' } }],
+    ['modelChange', '', { modelChange: { fromModel: 'gpt-5', toModel: 'gpt-5.4' } }],
+    ['mcpApp', '', { mcpApp: true }],
+    ['systemCardType', '', { systemCardType: 'context' }],
+    ['goalNotice', '', { goalNotice: 'usage-resumed' }],
+    ['goalCompletion', '', { goalCompletion: { turnsUsed: 1 } }],
+    ['cindyMakeCompletion', '', { cindyMakeCompletion: { reportedAt: 1 } }],
+    ['reviewRun', '', { reviewRun: { status: 'completed' } }],
+    ['scheduleSkip', '', { scheduleSkip: { reason: 'idle' } }],
+    ['voiceCall', '', { voiceCall: { version: 1 } }],
+    ['botCollaboration', '', { botCollaboration: { v: 1, role: 'interjection' } }],
+    ['botDirectMessage', '', { botDirectMessage: { v: 1 } }],
+    ['botAuthorization', '', { botAuthorization: { requestId: 'req-1' } }],
+    ['botStarterOptions', '', { botStarterOptions: [{ label: 'Start' }] }],
+    ['sessionImport', '', { sessionImport: { phase: 'end' } }],
+    ['__cindyMakeCard', JSON.stringify({ __cindyMakeCard: { kind: 'doctor' } }), null],
+  ])('ignores %s synthetic assistant card before turn 1 and after a real turn', async (_label, content, cardMeta) => {
+    const { resolveCodexTurnAnchor, resolveCodexForkEventTimestamp } = await import('../maker-orchestration/fork');
+    const syntheticCard = {
+      role: 'assistant',
+      content,
+      agentMeta: cardMeta ? JSON.stringify(cardMeta) : null,
+      createdAt: 1500,
+    };
+
+    expect(resolveCodexTurnAnchor([syntheticCard], 'thread-x')).toBeUndefined();
+    expect(resolveCodexForkEventTimestamp([syntheticCard])).toBeUndefined();
+
+    const rowsAfterTurn = [
+      { role: 'user', content: '"q1"', agentMeta: null, createdAt: 1000 },
+      { role: 'assistant', content: 'a1', agentMeta: realAnchorMeta, createdAt: 1200 },
+      syntheticCard,
+    ];
+    expect(resolveCodexTurnAnchor(rowsAfterTurn, 'thread-x')).toBe('turn-1');
+    expect(resolveCodexForkEventTimestamp(rowsAfterTurn)).toBe(1200);
+
+    // A synthetic card after a newer user turn must not skip past that user boundary
+    // to borrow an older turn's anchor or timestamp.
+    const rowsAfterNewerUser = [
+      { role: 'user', content: '"q1"', agentMeta: null, createdAt: 1000 },
+      { role: 'assistant', content: 'a1', agentMeta: realAnchorMeta, createdAt: 1200 },
+      { role: 'user', content: '"q2"', agentMeta: null, createdAt: 1400 },
+      syntheticCard,
+    ];
+    expect(resolveCodexTurnAnchor(rowsAfterNewerUser, 'thread-x')).toBeUndefined();
+    expect(resolveCodexForkEventTimestamp(rowsAfterNewerUser)).toBeUndefined();
+  });
+
+  it('does not treat explicit null or false synthetic-card flags as synthetic rows', async () => {
+    const { resolveCodexTurnAnchor, resolveCodexForkEventTimestamp } = await import('../maker-orchestration/fork');
+    const realRowWithFalsyFlags = {
+      role: 'assistant',
+      content: 'legacy reply without anchor',
+      agentMeta: JSON.stringify({ pluginModelRoute: null, mcpApp: false }),
+      createdAt: 1500,
+    };
+    expect(resolveCodexForkEventTimestamp([realRowWithFalsyFlags])).toBe(1500);
+    expect(
+      resolveCodexTurnAnchor(
+        [
+          { role: 'user', content: '"q1"', agentMeta: null, createdAt: 1000 },
+          { role: 'assistant', content: 'a1', agentMeta: realAnchorMeta, createdAt: 1200 },
+          realRowWithFalsyFlags,
+        ],
+        'thread-x',
+      ),
+    ).toBeUndefined();
   });
 });

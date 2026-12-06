@@ -6,7 +6,7 @@
  */
 import { createHash } from 'node:crypto';
 import { scrubProviderShareLabel } from '@cindy/device-link';
-import { isAntigravityEngine } from '@cindy/maker-shared/branding';
+import { GOOGLE_GEMINI_PROVIDER_NAME, isAntigravityEngine } from '@cindy/maker-shared/branding';
 import {
   effectiveSubscriptionAccountKeys,
   listedSourceFolds,
@@ -215,7 +215,7 @@ interface RunnableProviderModel {
 function runnableProviderModels(
   catalog: Pick<SourceCatalog, 'views' | 'agents' | 'available' | 'remote' | 'localAccounts'>,
   view: ProviderView,
-  source: Pick<ModelGroupSource, 'agentDeviceId' | 'accountId' | 'off' | 'weight'>,
+  source: Pick<ModelGroupSource, 'agentDeviceId' | 'accountId' | 'off' | 'weight' | 'tier'>,
   account?: SourceCatalogAccount,
 ): RunnableProviderModel[] {
   if (!usable(view)) return [];
@@ -239,7 +239,9 @@ function runnableProviderModels(
         agentKind, providerId: view.id, model: wire,
         ...(source.agentDeviceId ? { agentDeviceId: source.agentDeviceId } : {}),
         ...(source.accountId ? { accountId: source.accountId } : {}),
-        ...(source.off ? { off: true } : {}), ...(source.weight ? { weight: source.weight } : {}),
+        ...(source.off ? { off: true } : {}),
+        ...(source.weight ? { weight: source.weight } : {}),
+        ...(source.tier ? { tier: source.tier } : {}),
       };
       if (!catalog.available(candidate, views, agents)) continue;
       seen.add(key);
@@ -320,16 +322,19 @@ function withoutRepeatedAccounts(
 
 const COPY_SUFFIX = /\s\((?:[2-9]|[1-9]\d+)\)$/;
 const PLUGIN_ACCOUNT_SUFFIX = /~[a-z0-9]{8}$/;
-const FAMILY_FALLBACK_NAME = new Map<string, string>(
-  CONNECTION_BRAND_OPTIONS.map(({ value, label }) => [CONNECTION_BRANDS[value], label]),
-);
+const FAMILY_FALLBACK_NAME = new Map<string, string>([
+  ...CONNECTION_BRAND_OPTIONS.map(({ value, label }): [string, string] => [CONNECTION_BRANDS[value], label]),
+  ['antigravity', GOOGLE_GEMINI_PROVIDER_NAME],
+]);
 
 /**
  * 自动合成路由代表整个品牌/引擎家族，不应把首个成员的账号邮箱、登录名或副本序号带进路由名
  * (例如「xAI · dashhuang@gmail.com」→「xAI」)。
  */
 function autoSourceRouteName(family: string, own: readonly FamilyMember[]): string {
-  const lead = own.find((member) => !PLUGIN_ACCOUNT_SUFFIX.test(member.id)) ?? own[0];
+  // 成员按发现顺序列出；本机有该品牌自己的连接时，路由仍用它的名字。
+  const lead = own.find((member) => !member.agentDeviceId && member.id === family)
+    ?? own.find((member) => !PLUGIN_ACCOUNT_SUFFIX.test(member.id)) ?? own[0];
   const fallback = FAMILY_FALLBACK_NAME.get(family) ?? lead.name;
   const raw = PLUGIN_ACCOUNT_SUFFIX.test(lead.id)
     ? lead.name.replace(/\s*·[\s\S]*$/, '').trim() || lead.name
@@ -337,6 +342,22 @@ function autoSourceRouteName(family: string, own: readonly FamilyMember[]): stri
   const identities = [lead.view?.subscriptionAccount?.identity, lead.view?.openAiAccount?.identity];
   const cleaned = scrubProviderShareLabel(raw, identities, fallback).replace(COPY_SUFFIX, '').trim();
   return (cleaned || fallback).slice(0, MODEL_GROUP_LIMITS.name);
+}
+
+/**
+ * Anthropic 账号池目前不产出工作区级 `subscriptionAccountKeys`（见 subscription-account-pools.md）。
+ * 在自动路由合成时，只要本机或远端任一侧是缺少完整账号键的 Anthropic 订阅池，就不能让通用浏览折叠
+ * `listedSourceFolds` 退化为按供应商 ID（`"anthropic" === "anthropic"`）提前把远端成员剔除——
+ * 交由后续保守的 `withoutRepeatedAccounts` 在确实能证明完整账号覆盖时再收起。
+ */
+function isUnverifiedAnthropicPool(
+  view: ProviderView,
+  localAccounts?: ReadonlyMap<string, readonly SourceCatalogAccount[]>,
+): boolean {
+  if ((effectiveSubscriptionAccountKeys(view)?.length ?? 0) > 0) return false;
+  if (view.subscriptionAccountPool === 'anthropic' || view.subscriptionPool === 'anthropic') return true;
+  const isAnthropic = view.id === 'anthropic' || view.auth?.native === 'claude';
+  return isAnthropic && (localAccounts?.get(view.id)?.length ?? 0) >= 2;
 }
 
 /**
@@ -354,7 +375,24 @@ export function buildAutoSourceRoutes(
   const others = [...(catalog.remote ?? [])].map(([deviceId, providers]) => ({ deviceId, providers: providers.filter(view => !view.subscriptionPoolAlias) }));
   // 去重只在自己的电脑之间做(同一个登录在两台电脑上算一个)。别人分享来的各是各的账号，即使供应商同名也都算成员，
   // 与选择器一致：分享不参与这条合并规则。
-  const folds = listedSourceFolds({ base: views, others: others.filter((other) => !isProviderShareAgentDeviceId(other.deviceId)) });
+  // 本机或远端任一侧为缺少完整账号键的 Anthropic 订阅池时，跳过 listedSourceFolds 的按供应商 ID 折叠，
+  // 交由下方保守的 withoutRepeatedAccounts 仅在可核实完整账号覆盖时收起(#15255)。
+  const unverifiedAnthropicLocalIds = new Set(
+    views.filter((view) => isUnverifiedAnthropicPool(view, catalog.localAccounts)).map((view) => view.id),
+  );
+  const folds = listedSourceFolds({
+    base: views,
+    baseExempt: (id) => unverifiedAnthropicLocalIds.has(id),
+    others: others
+      .filter((other) => !isProviderShareAgentDeviceId(other.deviceId))
+      .map((other) => ({
+        ...other,
+        providers: other.providers.filter((view) =>
+          !isUnverifiedAnthropicPool(view)
+          && !(unverifiedAnthropicLocalIds.has(view.id) && !(effectiveSubscriptionAccountKeys(view)?.length)),
+        ),
+      })),
+  });
   const families = new Map<string, FamilyMember[]>();
   const add = (view: ProviderView, agentDeviceId?: string) => {
     const family = usable(view) ? providerFamily(view) : null;
@@ -444,9 +482,12 @@ export function buildAutoSourceRoutes(
     // 升级兼容：旧版整供应商停用/排序记录自动继承给刚拆平的本机账号成员，直到用户单独调整。
     const saved = config.autoSources?.[id] ?? [];
     const rank = new Map(saved.map((source, index) => [modelGroupSourceKey(source), { index, source }]));
-    const savedFor = (source: Pick<ModelGroupSource, 'providerId' | 'agentDeviceId' | 'accountId'>) =>
-      rank.get(modelGroupSourceKey(source))
-      ?? (source.accountId ? rank.get(modelGroupSourceKey({ providerId: source.providerId })) : undefined);
+    const savedFor = (source: Pick<ModelGroupSource, 'providerId' | 'agentDeviceId' | 'accountId'>) => {
+      const exact = rank.get(modelGroupSourceKey(source));
+      if (exact) return { ...exact, exact: true as const };
+      const whole = source.accountId ? rank.get(modelGroupSourceKey({ providerId: source.providerId })) : undefined;
+      return whole ? { ...whole, exact: false as const } : undefined;
+    };
     const offKeys = new Set<string>();
     for (const member of found) {
       const source = {
@@ -461,17 +502,24 @@ export function buildAutoSourceRoutes(
     // 只并同名模型的来源排在这一家自己的成员后面(用户排过的按他排的)，同样算一个来源：自己一个连接 + 一个这样的来源也合成一条。
     const members = [...own, ...sameModelSources(family, own)];
     if (single ? members.length !== 1 : members.length < 2) continue;
-    const detected = members.map(({ id: providerId, agentDeviceId, accountId, sameModelsOnly }): ModelGroupSource => ({
-      providerId,
-      ...(agentDeviceId ? { agentDeviceId } : {}),
-      ...(accountId ? { accountId } : {}),
-      ...(sameModelsOnly ? { sameModelsOnly } : {}),
+    const detected = members.map(({ id: providerId, agentDeviceId, accountId, sameModelsOnly, account }) => ({
+      source: {
+        providerId,
+        ...(agentDeviceId ? { agentDeviceId } : {}),
+        ...(accountId ? { accountId } : {}),
+        ...(sameModelsOnly ? { sameModelsOnly } : {}),
+      } satisfies ModelGroupSource,
+      accountPayAsYouGo: Boolean(account?.apiConnectionId),
     }));
     const ordered = detected
-      .map((source, index) => ({ source, index, saved: savedFor(source) }))
+      .map(({ source, accountPayAsYouGo }, index) => ({ source, accountPayAsYouGo, index, saved: savedFor(source) }))
       .sort((a, b) => (a.saved ? a.saved.index : saved.length + a.index) - (b.saved ? b.saved.index : saved.length + b.index) || a.index - b.index)
-      .map(({ source, saved: kept }): ModelGroupSource => ({
-        ...source, ...(kept?.source.off ? { off: true } : {}), ...(kept?.source.weight ? { weight: kept.source.weight } : {}),
+      .map(({ source, accountPayAsYouGo, saved: kept }): ModelGroupSource => ({
+        ...source,
+        ...(kept?.source.off ? { off: true } : {}),
+        ...(kept?.source.weight ? { weight: kept.source.weight } : {}),
+        // 整供应商旧记录的 tier 只继承给订阅账号，不把订阅档位误继承给新并入账号池的按量 API Key。
+        ...(kept?.source.tier && (kept.exact || !accountPayAsYouGo) ? { tier: kept.source.tier } : {}),
       }));
     routes.push({
       id,
@@ -528,7 +576,12 @@ function flattenManualSourceRoute(route: ModelGroupSourceRoute, catalog: SourceC
       if (accounts) {
         changed = true;
         for (const account of accounts) {
-          const item: ModelGroupSource = { ...source, accountId: account.id };
+          const { tier: wholeTier, ...sourceRest } = source;
+          const item: ModelGroupSource = {
+            ...sourceRest,
+            ...(wholeTier && !account.apiConnectionId ? { tier: wholeTier } : {}),
+            accountId: account.id,
+          };
           const key = modelGroupSourceKey(item);
           if (seen.has(key)) continue;
           seen.add(key);
@@ -611,7 +664,9 @@ export function expandSourceRouteDetail(route: ModelGroupSourceRoute, catalog: S
           agentKind: 'acp', providerId: engine.providerId, model: model.id,
           ...(source.agentDeviceId ? { agentDeviceId: source.agentDeviceId } : {}),
           ...(source.accountId ? { accountId: source.accountId } : {}),
-          ...(source.off ? { off: true } : {}), ...(source.weight ? { weight: source.weight } : {}),
+          ...(source.off ? { off: true } : {}),
+          ...(source.weight ? { weight: source.weight } : {}),
+          ...(source.tier ? { tier: source.tier } : {}),
         };
         if (catalog.pluginEngineAvailable && !catalog.pluginEngineAvailable(candidate, engine)) continue;
         seen.add(key);

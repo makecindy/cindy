@@ -903,18 +903,48 @@ describe('packGhostDir', () => {
     expect('manifest' in inspected, JSON.stringify(inspected)).toBe(true);
   });
 
-  it('iconPng 超过安装器 512 KiB 上限时在打包期拒绝', async () => {
+  it('iconPng 超过跨端 180 KiB 上限时在打包期拒绝', async () => {
     const dir = await makeSrcDir({
       'ghost.json': JSON.stringify(GOOD_MANIFEST),
       'main.js': '// brain',
     });
 
     await expect(
-      packGhostDir(dir, { iconPng: Buffer.alloc(512 * 1024 + 1) }),
+      packGhostDir(dir, { iconPng: Buffer.alloc(180 * 1024 + 1) }),
     ).resolves.toMatchObject({
       ok: false,
       errorCode: 'TOO_LARGE',
     });
+  });
+
+  it('源码声明的 manifest.icon 超过 180 KiB 或为空时在打包期拒绝，<= 180 KiB 放行', async () => {
+    const manifestWithIcon = { ...GOOD_MANIFEST, icon: 'assets/icon.png' };
+    const oversizeDir = await makeSrcDir({
+      'ghost.json': JSON.stringify(manifestWithIcon),
+      'main.js': '// brain',
+    });
+    await fs.promises.mkdir(path.join(oversizeDir, 'assets'), { recursive: true });
+    await fs.promises.writeFile(
+      path.join(oversizeDir, 'assets/icon.png'),
+      Buffer.alloc(180 * 1024 + 1, 0x89),
+    );
+    await expect(packGhostDir(oversizeDir)).resolves.toMatchObject({
+      ok: false,
+      errorCode: 'TOO_LARGE',
+      message: expect.stringContaining('180 KiB'),
+    });
+
+    await fs.promises.writeFile(path.join(oversizeDir, 'assets/icon.png'), Buffer.alloc(0));
+    await expect(packGhostDir(oversizeDir)).resolves.toMatchObject({
+      ok: false,
+      errorCode: 'MANIFEST_INVALID',
+    });
+
+    await fs.promises.writeFile(
+      path.join(oversizeDir, 'assets/icon.png'),
+      Buffer.alloc(180 * 1024, 0x89),
+    );
+    await expect(packGhostDir(oversizeDir)).resolves.toMatchObject({ ok: true });
   });
 
   it('已签名源码使用 iconPng 时拒绝 overlay，避免生成验签必失败的包', async () => {
@@ -2418,6 +2448,7 @@ describe('FORGE_GUIDE', () => {
       'pack 会保留原图标和原签名',
       '不要用 AI 仿制商标',
       '使用官方品牌图标',
+      '180 KiB',
     ]) {
       expect(FORGE_GUIDE).toContain(marker);
     }
@@ -2671,9 +2702,11 @@ it('packs the named Host UI author example through the original packer', async (
 // 0.1.122-beta and later must pack; 0.1.121 shipped without UI support and must fail.
 it('packs the shared page, defaults its version floor, and rejects missing HTML or a low floor', async () => {
   const base = { ...GOOD_MANIFEST, schemaVersion: 3, slots: undefined,
+    network: { hosts: ['http://127.0.0.1:48731', 'ws://127.0.0.1:48731'] },
     mcpApps: { ui: { resources: [{
             uri: "ui://planner",
-            file: 'ui/planner.html'
+            file: 'ui/planner.html',
+            csp: { connectDomains: ['ws://127.0.0.1:48731'], resourceDomains: ['http://127.0.0.1:48731'] }
         }], tools: { do_thing: { resourceUri: "ui://planner" } } } } };
   const dir = await makeSrcDir({ 'ghost.json': JSON.stringify(base), 'main.js': '/* fixture */', 'ui/planner.html': '<html>Planner</html>' });
   const result = await packGhostDir(dir);

@@ -42,6 +42,7 @@ export function createPluginToolLifecycle(deps: {
           verdict = next;
           if ('result' in result.tool && (toolResultReplacementMode(event.engine) === 'replace'
             || (result.tool.result as Record<string, unknown>)?.content !== undefined)) bodyReplaced = true;
+          if (!Object.keys(result.tool).length) return data;
           return { ...data, ...(result.tool.input ? { input: result.tool.input } : {}),
             ...('result' in result.tool ? { result: verdict.result } : {}) };
         }, signal, inputError);

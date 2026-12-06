@@ -403,7 +403,7 @@ it('saves a refreshed page once after it is drawn, and at once when the outbox d
     // Memory answers immediately; the disk waits for the burst to end.
     expect(peekChatMessages(id)?.page.messages[0].content[0].text).toBe('second-draft');
     await vi.advanceTimersByTimeAsync(399);
-    expect(h.history.size).toBe(0);
+    expect([...h.history.keys()].filter(key => key !== 'index.json')).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
     expect(await Promise.all([first, second])).toEqual([true, true]);
     expect(saved('second-draft')).toBe(true);
@@ -2442,5 +2442,435 @@ describe('incremental mobile group sync and 429 resilience', () => {
     if (chat.state.kind === 'ready') {
       expect(chat.state.group.messageUpdates?.find(m => m.id === msg201Id)?.reactions).toEqual(msg201Reactions);
     }
+  });
+});
+
+// Foreground send fast-path, per-room concurrency, backoff & redaction (integration):
+// Basis: real mobile debug logs showed 16-25s foreground send stalls from post-send read storms,
+// duplicate pre-POST /members reads, single-lane room head-of-line blocking, and 5s retry delays.
+// Gap: prior tests returned minimal `{ id }` receipts and only drove a single room without backoff.
+describe('foreground group send fast path, concurrency, and backoff', () => {
+  it.each(['compact', 'full'] as const)('projects a %s POST receipt immediately and settles with zero post-send read storm or sensitive log fields', async receiptMode => {
+    const { setMobileDebugSink } = await import('@/debug/mobileDebugLog');
+    const { serializeMobileDebugRecord } = await import('@/debug/mobileDebugRecord');
+    const logs: string[] = [];
+    setMobileDebugSink((level, scope, args) => { logs.push(serializeMobileDebugRecord(level, scope, args)); });
+    const msg1 = { id: self, seq: '1', authorId: self, author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'Existing' }], createdAt: '2026-11-26T01:00:00Z', deleted: false, threadRootId: null };
+    const sentId = '00000000-0000-4000-8000-000000000401';
+    const secretText = 'foreground-secret-message-text';
+    const postedMsg = { id: sentId, seq: '2', revision: 1, authorId: self, author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: secretText }], createdAt: '2026-11-26T01:01:00Z', deleted: false, threadRootId: null };
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path === '/v1/actors') return [];
+      if (path.endsWith('/snapshot')) return { room, members: [{ id: self, kind: 'human', state: 'joined', name: 'Me', ownerActorId: self, ownerName: '', role: 'member', avatar: null }], messages: [msg1], cursor: '1' };
+      if (path.includes('/messages?')) return [msg1];
+      if (path.endsWith('/messages') && options?.method === 'POST') {
+        return receiptMode === 'compact' ? { id: sentId, seq: '2', revision: 1 } : postedMsg;
+      }
+      return original(path, options);
+    });
+    const account = getMobileAuthOwner().accountKey;
+    function Mounted() {
+      useChatOutboxDelivery(account);
+      chat = useBotGroupChat(host, id);
+      return null;
+    }
+    try {
+      await render(Mounted);
+      expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: [{ id: self }] } });
+      h.auth.apiFetch.mockClear();
+      logs.length = 0;
+
+      await act(async () => {
+        await chat.act('send', { clientId: 'fg-direct-1', text: secretText, mentions: { all: false, botIds: [] } });
+        for (let tick = 0; tick < 30; tick++) await Promise.resolve();
+      });
+
+      // Immediately projected into visible chat state and settled out of the outbox.
+      expect(chat.state).toMatchObject({
+        kind: 'ready',
+        group: { messages: [{ id: self }, { id: sentId, content: secretText }] },
+      });
+      expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
+
+      // Only the POST itself ran: no post-send snapshot/executions/plans/actors/messages reload storm.
+      const calls = h.auth.apiFetch.mock.calls.map(([path, opts]) => `${opts?.method ?? 'GET'} ${path}`);
+      expect(calls).toEqual([`POST /v1/conversations/${id}/messages`]);
+
+      // Redacted performance timing log recorded with zero message body or room ID leakage.
+      const sendLog = logs.find(line => line.includes('chat-outbox-send'));
+      expect(sendLog).toBeDefined();
+      expect(sendLog).toContain('"directConfirm":true');
+      expect(sendLog).not.toContain(secretText);
+      expect(sendLog).not.toContain(id);
+    } finally {
+      setMobileDebugSink(undefined);
+    }
+  });
+
+  // Integration: the production group refresh already has its old page, but
+  // its actors lookup has not finished when a successful POST is projected.
+  it('does not lose a confirmed POST to a late refresh at the same change cursor', async () => {
+    const account = getMobileAuthOwner().accountKey;
+    const sentId = '00000000-0000-4000-8000-000000000410';
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    let readPage = false;
+    let holdActors = false;
+    let releaseActors = () => {};
+    const actorWait = new Promise<void>(resolve => { releaseActors = resolve; });
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path === '/v1/actors') {
+        if (holdActors) await actorWait;
+        return [];
+      }
+      if (path.endsWith('/snapshot') && holdActors) readPage = true;
+      if (path.endsWith('/messages') && options?.method === 'POST') return { id: sentId, seq: '9007199254740994', revision: 1 };
+      return original(path, options);
+    });
+    function Mounted() {
+      useChatOutboxDelivery(account);
+      chat = useBotGroupChat(host, id);
+      return null;
+    }
+    try {
+      await render(Mounted);
+      holdActors = true;
+      await act(async () => { chat.reload(); });
+      expect(readPage).toBe(true);
+      await act(async () => {
+        await chat.act('send', { clientId: 'post-during-refresh', text: 'Keep this message', mentions: { all: false, botIds: [] } });
+      });
+      const expected = { kind: 'ready', group: { messages: [{ id: self }, { id: sentId }] } };
+      expect(chat.state).toMatchObject(expected);
+      expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
+      holdActors = false;
+      await act(async () => { releaseActors(); });
+      expect(chat.state).toMatchObject(expected);
+      expect(peekChatMessages(id)?.page.snapshot.cursor).toBe('1');
+      expect(peekChatMessages(id)?.page.messages.map(message => message.id)).toContain(sentId);
+      await act(async () => { flushChatMessageCache(); });
+      const historyPages = [...h.history.entries()].filter(([name]) => name.startsWith('view-'))
+        .map(([, value]) => JSON.parse(value)).filter(value => value.page?.snapshot.room.id === id);
+      expect(historyPages).toHaveLength(1);
+      expect(historyPages[0].page.messages.map((message: { id: string }) => message.id)).toContain(sentId);
+    } finally { releaseActors(); }
+  });
+
+  it('fetches /members only once for a combined mention+quote send and aborts pre-POST reads on background', async () => {
+    const botId = '00000000-0000-4000-8000-000000000402';
+    const quotedId = '00000000-0000-4000-8000-000000000403';
+    const sentId = '00000000-0000-4000-8000-000000000404';
+    const members = [
+      { id: self, kind: 'human', state: 'joined', name: 'Me', ownerActorId: self, ownerName: '', role: 'member', avatar: null },
+      { id: botId, kind: 'bot', state: 'joined', name: 'Helper', ownerActorId: self, ownerName: 'Me', role: 'member', avatar: null },
+    ];
+    const quotedMsg = { id: quotedId, seq: '1', authorId: botId, author: { kind: 'bot', name: 'Helper' }, content: [{ type: 'text', text: 'Original' }], createdAt: '2026-11-26T01:00:00Z', deleted: false, threadRootId: null };
+    let memberReads = 0;
+    let holdNextMembers = false;
+    let heldSignal: AbortSignal | undefined;
+    let releaseMembers: (() => void) | undefined;
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path === '/v1/actors') return [];
+      if (path.endsWith('/snapshot')) return { room, members, messages: [quotedMsg], cursor: '1' };
+      if (path.includes('/messages?')) return [quotedMsg];
+      if (path.endsWith('/members')) {
+        memberReads++;
+        if (holdNextMembers) {
+          holdNextMembers = false;
+          heldSignal = options?.signal;
+          await new Promise<void>(resolve => { releaseMembers = resolve; });
+        }
+        return members;
+      }
+      if (path.endsWith(`/messages/${quotedId}`)) return quotedMsg;
+      if (path.endsWith('/messages') && options?.method === 'POST') {
+        return { id: sentId, seq: '2', authorId: self, author: { kind: 'human', name: 'Me' }, content: options.body.content, createdAt: '2026-11-26T01:01:00Z', deleted: false, threadRootId: null };
+      }
+      return original(path, options);
+    });
+    const account = getMobileAuthOwner().accountKey;
+    function Mounted() {
+      useChatOutboxDelivery(account);
+      chat = useBotGroupChat(host, id);
+      return null;
+    }
+    try {
+      await render(Mounted);
+      memberReads = 0;
+      await act(async () => {
+        await chat.act('send', {
+          clientId: 'mention-and-quote',
+          text: '@Helper check this',
+          mentions: { all: false, botIds: [botId] },
+          quote: { messageId: quotedId, authorKind: 'bot', authorName: 'Helper', text: 'Original' },
+        });
+        for (let tick = 0; tick < 30; tick++) await Promise.resolve();
+      });
+      // Single /members read reused by both mention authorization and quote verification.
+      expect(memberReads).toBe(1);
+      expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
+
+      // Part B: backgrounding aborts an in-flight pre-POST /members fetch; returning active finishes cleanly.
+      holdNextMembers = true;
+      await act(async () => {
+        await enqueueChatMessage(mobileDurableOutbox, account, id, {
+          clientId: 'abort-on-bg',
+          text: '@Helper ping',
+          mentions: { all: false, botIds: [botId] },
+        }, 0);
+        for (let tick = 0; tick < 6; tick++) await Promise.resolve();
+      });
+      expect(heldSignal).toBeDefined();
+      expect(heldSignal?.aborted).toBe(false);
+
+      h.appState = 'background';
+      await act(async () => { h.foreground.forEach(fn => fn('background')); });
+      expect(heldSignal?.aborted).toBe(true);
+
+      h.appState = 'active';
+      await act(async () => {
+        h.foreground.forEach(fn => fn('active'));
+        for (let tick = 0; tick < 12; tick++) await Promise.resolve();
+      });
+      expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
+    } finally {
+      h.appState = 'active';
+      releaseMembers?.();
+    }
+  });
+
+  it.each([429, 503])('preserves FIFO and honors Retry-After on %s without delaying an unrelated transient retry', async statusWithRetryAfter => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-26T04:00:00Z'));
+    const { setMobileDebugSink } = await import('@/debug/mobileDebugLog');
+    const { serializeMobileDebugRecord } = await import('@/debug/mobileDebugRecord');
+    const logs: string[] = [];
+    setMobileDebugSink((level, scope, args) => { logs.push(serializeMobileDebugRecord(level, scope, args)); });
+    const store = mobileDurableOutbox;
+    const account = store.getAccountId();
+    const roomA = '00000000-0000-4000-8000-000000000501';
+    const roomB = '00000000-0000-4000-8000-000000000502';
+    const roomC = '00000000-0000-4000-8000-000000000503';
+    const roomD = '00000000-0000-4000-8000-000000000504';
+    let releaseA!: () => void;
+    const roomBOrder: string[] = [];
+    let roomCAttempts = 0;
+    let roomDAttempts = 0;
+    let scheduledTimer: ReturnType<typeof setTimeout> | undefined;
+    let scheduledDue = 0;
+    const client = {
+      personalList: { hidden: () => false },
+      syncListState: vi.fn(async () => {}),
+      members: vi.fn(async () => []),
+      me: vi.fn(async () => self),
+      actors: vi.fn(async () => []),
+      load: vi.fn(async () => ({ snapshot: { room, members: [], messages: [], cursor: '1' }, messages: [], before: null })),
+      send: vi.fn(async (targetRoom: string, input: { clientId: string }) => {
+        if (targetRoom === roomA) {
+          await new Promise<void>(resolve => { releaseA = resolve; });
+          return { id: '00000000-0000-4000-8000-000000000601' };
+        }
+        if (targetRoom === roomB) {
+          roomBOrder.push(`start:${input.clientId}`);
+          await Promise.resolve();
+          roomBOrder.push(`end:${input.clientId}`);
+          return { id: input.clientId === 'b1' ? '00000000-0000-4000-8000-000000000602' : '00000000-0000-4000-8000-000000000603' };
+        }
+        if (targetRoom === roomC) {
+          if (++roomCAttempts === 1) throw Object.assign(new Error('UPSTREAM_BUSY'), { status: 503 });
+          return { id: '00000000-0000-4000-8000-000000000604' };
+        }
+        if (targetRoom === roomD) {
+          if (++roomDAttempts === 1) throw Object.assign(new Error(statusWithRetryAfter === 429 ? 'RATE_LIMITED' : 'UPSTREAM_BUSY'), {
+            status: statusWithRetryAfter, retryAt: Date.now() + 4_000,
+          });
+          return { id: '00000000-0000-4000-8000-000000000605' };
+        }
+        throw new Error('unexpected room');
+      }),
+    } as any;
+    const runner = createChatOutboxDelivery({
+      store,
+      client,
+      current: () => true,
+      canRun: () => true,
+      respectBackoff: true,
+      onRetryScheduled: waitMs => {
+        const due = Date.now() + Math.max(0, waitMs);
+        if (scheduledTimer && scheduledDue <= due) return;
+        if (scheduledTimer) clearTimeout(scheduledTimer);
+        scheduledDue = due;
+        scheduledTimer = setTimeout(() => {
+          scheduledTimer = undefined;
+          scheduledDue = 0;
+          void runner.send(false);
+        }, Math.max(0, waitMs));
+      },
+      accessLost: async () => {},
+    });
+    try {
+      await enqueueChatMessage(store, account, roomA, { clientId: 'a1', text: 'slow room', mentions: { all: false, botIds: [] } }, 0);
+      await enqueueChatMessage(store, account, roomB, { clientId: 'b1', text: 'fast 1', mentions: { all: false, botIds: [] } }, 0);
+      await enqueueChatMessage(store, account, roomB, { clientId: 'b2', text: 'fast 2', mentions: { all: false, botIds: [] } }, 1);
+      await enqueueChatMessage(store, account, roomC, { clientId: 'c1', text: 'secret-503-body', mentions: { all: false, botIds: [] } }, 0);
+      await enqueueChatMessage(store, account, roomD, { clientId: 'd1', text: 'secret-429-body', mentions: { all: false, botIds: [] } }, 0);
+
+      const batch = runner.send(false);
+      for (let tick = 0; tick < 40; tick++) await Promise.resolve();
+
+      // Room B finished both messages in strict FIFO order while Room A is still blocked!
+      expect(roomBOrder).toEqual(['start:b1', 'end:b1', 'start:b2', 'end:b2']);
+      expect(roomCAttempts).toBe(1);
+      expect(roomDAttempts).toBe(1);
+
+      // Failure logs must be redacted (no message text or room IDs).
+      const failLogs = logs.filter(line => line.includes('chat-outbox-send-failed')).join('\n');
+      expect(failLogs).toContain('"status":503');
+      expect(failLogs).toContain('"status":' + statusWithRetryAfter);
+      expect(failLogs).not.toContain('secret-503-body');
+      expect(failLogs).not.toContain('secret-429-body');
+      expect(failLogs).not.toContain(roomC);
+      expect(failLogs).not.toContain(roomD);
+
+      // Keep Room A blocked across both deadlines: a due room must not wait for its batch.
+      // Room C (503) retries at 500ms (fast backoff, not 5s), while Room D (Retry-After 4s) stays parked.
+      await vi.advanceTimersByTimeAsync(499);
+      expect(roomCAttempts).toBe(1);
+      expect(roomDAttempts).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(roomCAttempts).toBe(2);
+      expect(roomDAttempts).toBe(1);
+
+      // Room D retries only after the full 4_000ms Retry-After cooldown expires.
+      await vi.advanceTimersByTimeAsync(3_499);
+      expect(roomDAttempts).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(roomDAttempts).toBe(2);
+      releaseA();
+      await batch;
+    } finally {
+      releaseA?.();
+      if (scheduledTimer) clearTimeout(scheduledTimer);
+      setMobileDebugSink(undefined);
+    }
+  });
+
+  // Integration: enqueue a new group while one group is cooling down. Bound scheduler
+  // probes so a microtask spin on the old runner fails the test without hanging Vitest.
+  it.each([false, true])('parks a cooling room without spinning (account cooldown: %s)', async accountCooling => {
+    vi.useFakeTimers();
+    const store = mobileDurableOutbox;
+    const account = store.getAccountId();
+    const second = '00000000-0000-4000-8000-000000000507';
+    let retryAt = 0;
+    let probes = 0;
+    let release = () => {};
+    const slow = new Promise<void>(resolve => { release = resolve; });
+    const client = createChatServerClient(async <T,>(path: string, method = 'GET') => {
+      if (path === '/me') return { actor: { id: self, kind: 'human' } } as T;
+      if (method === 'GET') return [] as T;
+      if (path.includes(second)) {
+        await slow;
+        return { id: self } as T;
+      }
+      if (!retryAt) {
+        retryAt = Date.now() + 4_000;
+        throw Object.assign(new Error('RATE_LIMITED'), { status: 429, retryAt });
+      }
+      return { id: self } as T;
+    });
+    const post = vi.spyOn(client, 'send');
+    const runner = createChatOutboxDelivery({ store, client, current: () => true,
+      canRun: () => ++probes < 100, respectBackoff: true,
+      rateLimitRemainingMs: () => accountCooling ? Math.max(0, retryAt - Date.now()) : 0, accessLost: async () => {} });
+    const input = { clientId: 'first', text: 'message', mentions: { all: false, botIds: [] } };
+    try {
+      await enqueueChatMessage(store, account, id, input, 0);
+      await runner.send(false);
+      await enqueueChatMessage(store, account, second, { ...input, clientId: 'second' }, 0);
+      const next = runner.send(true);
+      await vi.advanceTimersByTimeAsync(3_999);
+      expect(probes).toBeLessThan(100);
+      expect(post.mock.calls.map(([roomId]) => roomId)).toEqual(accountCooling ? [id] : [id, second]);
+      await vi.advanceTimersByTimeAsync(1);
+      const resumed = runner.send(false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(post.mock.calls.map(([roomId]) => roomId)).toEqual(accountCooling ? [id, id, second] : [id, second, id]);
+      release();
+      await Promise.all([next, resumed]);
+    } finally { release(); }
+  });
+
+  // Integration: the receipt can finish after either an authorized newer cache write
+  // or revocation. Drive the actual runner, outbox and cache through that disk boundary.
+  it.each(['newer page', 'revocation'] as const)('does not overwrite %s when receipt persistence finishes late', async duringWrite => {
+    const store = mobileDurableOutbox;
+    const account = store.getAccountId();
+    const first = { id: self, seq: '1', revision: 1, authorId: self, author: { kind: 'human', name: 'Me' },
+      content: [{ type: 'text', text: 'First' }], createdAt: '2026-11-26T01:00:00Z', deleted: false, threadRootId: null };
+    const sentId = '00000000-0000-4000-8000-000000000508';
+    const pushed = { ...first, id: '00000000-0000-4000-8000-000000000509', seq: '3' };
+    const cache = { version: 1 as const, self, actors: [], page: {
+      snapshot: { room: { ...room, response_mode: 'all' as const, speaking_mode: 'auto' as const }, members: [], messages: [first], cursor: '1' }, messages: [first], before: null,
+    } };
+    await cacheChatMessages(id, cache);
+    let release = () => {};
+    let entered = () => {};
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    const writing = new Promise<void>(resolve => { entered = resolve; });
+    const update = store.update.bind(store);
+    const spy = vi.spyOn(store, 'update').mockImplementation(async (row, patch) => {
+      const saved = await update(row, patch);
+      if (patch.state === 'confirming') { entered(); await waiting; }
+      return saved;
+    });
+    const client = createChatServerClient(async <T,>(path: string, method = 'GET') => {
+      if (path === '/me') return { actor: { id: self, kind: 'human' } } as T;
+      if (method === 'POST') return { id: sentId, seq: '2', revision: 1 } as T;
+      throw new Error('Unexpected history request');
+    });
+    const runner = createChatOutboxDelivery({ store, client, current: () => true, canRun: () => true, accessLost: forgetChatMessages });
+    await enqueueChatMessage(store, account, id, { clientId: 'held-receipt', text: 'Sent', mentions: { all: false, botIds: [] } }, 0);
+    const sending = runner.send(false);
+    try {
+      await writing;
+      if (duringWrite === 'revocation') await forgetChatMessages(id);
+      else await cacheChatMessages(id, { ...cache, page: {
+        ...cache.page, snapshot: { ...cache.page.snapshot, cursor: '3' }, messages: [pushed, first],
+      } });
+      release();
+      await sending;
+      const value = await readChatMessages(id);
+      if (duringWrite === 'revocation') {
+        expect(value).toBeNull();
+        expect([...h.history.keys()].filter(key => key !== 'index.json')).toEqual([]);
+      } else {
+        expect(value?.page.messages.map(message => message.id)).toEqual([pushed.id, sentId, self]);
+        expect(value?.page.snapshot.cursor).toBe('3');
+        expect(store.getSnapshot()).toEqual([]);
+      }
+    } finally { release(); spy.mockRestore(); }
+  });
+
+  it('recovers cleanly after an empty send pass without wedging subsequent sends', async () => {
+    const store = mobileDurableOutbox;
+    const account = store.getAccountId();
+    const client = {
+      personalList: { hidden: () => false },
+      syncListState: vi.fn(async () => {}),
+      members: vi.fn(async () => []),
+      me: vi.fn(async () => self),
+      actors: vi.fn(async () => []),
+      load: vi.fn(async () => ({ snapshot: { room, members: [], messages: [], cursor: '1' }, messages: [], before: null })),
+      send: vi.fn(async () => ({ id: '00000000-0000-4000-8000-000000000606' })),
+    } as any;
+    const runner = createChatOutboxDelivery({ store, client, current: () => true, canRun: () => true, accessLost: async () => {} });
+
+    // Empty pass completes synchronously; must NOT leave sendBatch stuck on a settled Promise.
+    await runner.send(false);
+    await enqueueChatMessage(store, account, id, { clientId: 'after-empty', text: 'hello', mentions: { all: false, botIds: [] } }, 0);
+    await runner.send(false);
+    expect(client.send).toHaveBeenCalledTimes(1);
   });
 });

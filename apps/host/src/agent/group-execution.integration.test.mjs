@@ -39,6 +39,8 @@ import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createHostMessageStore } from '../message-store.ts';
 import { createHostGroupEntry } from './group-entry.ts';
 import { createHostGroupToolAuthority } from './group-execution-local.ts';
+import { installTaskTitleWriter } from '../../../desktop/src/main/maker-ipc/createdTaskTitles.ts';
+import { createHostAutoTitle } from './auto-title.ts';
 import { bindHostGroupExecutionRuntime } from './group-execution-runtime.ts';
 import { createHostSessionReader } from './companion-assembly.ts';
 import { createHostWorktreeLifecycle } from './worktree-lifecycle.ts';
@@ -145,7 +147,8 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
     notice([value]);
     return value;
   }
-  async function request(route, _signal, method = 'GET', body, actorId, beforeHop) {
+  async function request(route, _signal, method = 'GET', body, actorId, beforeHop, _readOnly, prepareHop) {
+    if (prepareHop) await prepareHop();
     beforeHop?.();
     requests.push({ route, method, body, actorId, at: Date.now() });
     if (route === '/me') {
@@ -414,6 +417,8 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   } else await get();
   return { scope, rooms, human, botActor, actor, assistantId, guest, peerActor, actors, database, requests, sockets, messages, members, failures, executions, plans, waiting,
     get, act, send, say, enqueue, notice, push, advance, tools, launch,
+    listScheduleGroupRooms: () => bound.listScheduleGroupRooms(),
+    listReadOnlyGroups: () => bound.list(context, { client: client(false), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID }),
     async sendToSession(sessionId, args) {
       const provider = toolService.providers.find(p => p.name === 'cindy_helper');
       const agent = provider.toHostTools({ sessionId, agentKind: 'claude-code', workingDir: profile });
@@ -443,6 +448,24 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
     async restart() { await closeRuntime(); launch(); await until(() => bound.executionReady(), 'G2 restart'); },
     revoke: () => { authority = false; },
   };
+}
+
+for (const legacy of [false, true]) {
+  test(`Host schedule picker projects advertised assistant capability (legacy=${legacy})`, async t => {
+    const f = await fixture(t, { legacy, extraRooms: 1 });
+    f.rooms[1].assistant = false;
+    const expected = legacy ? undefined : true;
+    const rooms = await f.listScheduleGroupRooms();
+    assert.equal(rooms.find(group => group.id === f.scope.id)?.assistantEnabled, expected);
+    assert.equal(rooms.find(group => group.id === f.rooms[1].id)?.assistantEnabled, legacy ? undefined : false);
+    assert.equal(rooms.find(group => group.id === f.scope.id)?.supportsGroupAssistant, expected);
+    const snapshots = f.requests.filter(({ route }) => route.endsWith('/snapshot')).length;
+    const listed = await f.listReadOnlyGroups();
+    assert.equal(listed.items.length, 2);
+    assert.equal(f.requests.filter(({ route }) => route.endsWith('/snapshot')).length, snapshots);
+    const detail = (await f.get(false)).blocks[0].data;
+    assert.notEqual(detail.supportsGroupAssistant, true);
+  });
 }
 
 test('uses the account socket and same claim and result receipts on loss and reconnect', async t => {
@@ -662,6 +685,31 @@ test('stops new claims at a home move, and settles the already leased input once
   await f.advance();
   assert.equal(f.requests.filter(req => req.route === '/executions/claim' && req.body.executorId.startsWith('host-group:')).length, 1);
   assert.equal(session.sent.length, 1);
+});
+
+// #15489 / Host integration: a mention-only opening must still accept the first topic on reuse.
+test('names the existing group Cindy task from the first later request with text', async t => {
+  const f = await fixture(t);
+  const patches = [];
+  const titles = createHostAutoTitle({
+    getAutoReview: () => null, getMaker: () => null, profileHoldReason: () => null,
+    hasEnabledUserMessageHookGhost: () => false, publish: event => patches.push(event),
+  });
+  installTaskTitleWriter(titles.createdTaskTitleWriter);
+  t.after(() => installTaskTitleWriter(undefined));
+  await f.send('@Cindy', [f.assistantId]);
+  await f.advance();
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group Cindy task');
+  const first = [...f.executions.values()][0];
+  const title = async () => (await f.database.queryOne('SELECT title FROM sessions WHERE id = ?', [session.id])).title;
+  assert.match(await title(), /Design review$/);
+  done(session);
+  await until(() => first.status === 'succeeded', 'the first execution receipt');
+  await f.send('@Cindy Check the proposal', [f.assistantId]);
+  await f.advance();
+  await until(() => patches.some(event => event.sessionId === session.id && event.patch?.title?.endsWith('Check the proposal')), 'the first topic on the reused task');
+  assert.match(await title(), /Cindy · Check the proposal$/);
+  done(session);
 });
 
 test('routes group Cindy into a visible task, and stops only its leased input', async t => {

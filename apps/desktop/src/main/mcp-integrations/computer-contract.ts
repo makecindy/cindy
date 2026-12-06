@@ -9,6 +9,10 @@ export class ComputerContractError extends Error {
   readonly code = 'COMPUTER_DRIVER_INCOMPATIBLE';
 }
 
+export class ComputerSnapshotRequiredError extends Error {
+  readonly code = 'STALE_SNAPSHOT';
+}
+
 /**
  * Negotiate arguments for an optional driver decoration. Missing tools or a
  * closed schema with no compatible Cindy fields mean the decoration is not
@@ -89,7 +93,7 @@ export function adaptComputerDriverArgs(
     // Newer drivers address an observed row only as `<snapshot_id>:<row>`.
     if (args.element_token === undefined) {
       if (typeof args.snapshot_id !== 'string')
-        throw new ComputerContractError(
+        throw new ComputerSnapshotRequiredError(
           'Element actions require a fresh snapshot_id or element_token. Call get_window_state first.',
         );
       args.element_token = `${args.snapshot_id}:${args.element_index}`;
@@ -124,7 +128,7 @@ export function adaptComputerDriverArgs(
     !args.snapshot_id &&
     !args.element_token
   ) {
-    throw new ComputerContractError(
+    throw new ComputerSnapshotRequiredError(
       'Element actions require a fresh driver snapshot_id or element_token. Call get_window_state first.',
     );
   }

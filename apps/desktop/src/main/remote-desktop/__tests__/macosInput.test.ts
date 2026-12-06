@@ -29,6 +29,7 @@ it.skipIf(process.platform !== 'darwin')(
         'native window confinement passed',
         'native qr detection passed',
         'native away input gate passed',
+        'native privacy gesture guard passed',
       ]);
     } finally {
       await rm(directory, { recursive: true, force: true });

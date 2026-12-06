@@ -17,7 +17,10 @@ import type { RemoteSession } from './types';
 import { useCachedCompanionSession } from './useCachedCompanionSession';
 
 /** Follow a companion's current host-owned task on focus/reconnect, retaining its permanent identity. */
-export function useRemoteResourceSession(deviceId: string, deviceName: string, sessionId: string, canMarkRead: boolean, metadataVerified = false) {
+export function useRemoteResourceSession(
+  deviceId: string, deviceName: string, sessionId: string, canMarkRead: boolean, metadataVerified = false,
+  onCanonicalRedirect?: (resource: RemoteResource['ref']) => void,
+) {
   const params = useLocalSearchParams<{ resourceCollectionId?: string; resourceId?: string; resourceKind?: string; openSearch?: string; resourceHistorySessionId?: string; resourceThreadRootSessionId?: string; resourceThreadRootClientId?: string }>();
   const savedCompanion = useCachedCompanionSession(deviceId, sessionId);
   const collectionId = typeof params.resourceCollectionId === 'string' ? params.resourceCollectionId : savedCompanion ? 'teammates' : '';
@@ -161,6 +164,7 @@ export function useRemoteResourceSession(deviceId: string, deviceName: string, s
           const prior = remoteSessionStore.getSessionDeviceId(session.id);
           if (prior && prior !== deviceId) throw new Error(t('devices.resources.noConversation'));
           remoteSessionStore.upsertDeviceSession(deviceId, deviceName, session);
+          onCanonicalRedirect?.({ collectionId, kind: resourceKind, id: resourceId });
           router.setParams({ sessionId: session.id });
           return; // The replacement task must mount and finish its own message sync first.
         }
@@ -212,7 +216,7 @@ export function useRemoteResourceSession(deviceId: string, deviceName: string, s
     const appState = AppState.addEventListener('change', (state) => { generation += 1; setVerified(null); if (state === 'active') { coordinator.setContext(binding); refresh(); } else coordinator.setContext('background'); });
     refresh();
     return () => { disposed = true; recovery.dispose(); coordinator.setContext('disposed'); setVerified(null); offPush(); offTopic(); appState.remove(); if (timer) clearTimeout(timer); };
-  }, [attempt, binding, historyEntry, transcriptEntry, threadEntry, threadRootSessionId, threadRootClientId, collectionId, deviceId, deviceName, identity, invoke, openLink, i18n.language, onRemoteResourceChanged, resourceId, resourceKind, router, sessionId, status, subscribe, t, unsubscribe, user?.id]));
+  }, [attempt, binding, historyEntry, transcriptEntry, threadEntry, threadRootSessionId, threadRootClientId, collectionId, deviceId, deviceName, identity, invoke, openLink, i18n.language, onCanonicalRedirect, onRemoteResourceChanged, resourceId, resourceKind, router, sessionId, status, subscribe, t, unsubscribe, user?.id]));
   const error = failure?.binding === binding && !failure.waitForDeleteReceipt ? failure.message : null;
   return { resource, ready, canCompose, threadRootSessionId, threadRootClientId, readOnly: transcriptEntry, markReadThrough, beginDeletion, error, retry };
 }

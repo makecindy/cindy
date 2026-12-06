@@ -30,7 +30,9 @@ export function AutoRouteInfoButton() {
         <ul className="flex list-disc flex-col gap-1 pl-4 text-12 text-[var(--text-secondary)]">
           <li>{t('settings.remoteControl.v2.popover.autoRule.faster')}</li>
           <li>{t('settings.remoteControl.v2.popover.autoRule.thresholds')}</li>
+          <li>{t('settings.remoteControl.v2.popover.autoRule.idle')}</li>
           <li>{t('settings.remoteControl.v2.popover.autoRule.cooldown')}</li>
+          <li>{t('settings.remoteControl.v2.popover.autoRule.returnToRelay')}</li>
           <li>{t('settings.remoteControl.v2.popover.autoRule.peerOverride')}</li>
         </ul>
       </PopoverContent>

@@ -882,3 +882,53 @@ it('drops queued X11 input if monitor geometry changes while an earlier batch is
     query.mockRestore();
   }
 });
+
+// 依据：B9 混合 DPI 多屏 X11 输入不能再直接拒绝，必须从 RandR 取得真实物理像素坐标并在拓扑变化时丢弃在途批次。
+// 覆盖缺口：已有 X11 输入测试仅覆盖单屏与同缩放多屏。最小失败输入：1x 左屏 + 2x 右屏配合 RandR 输出。
+// tier: unit。
+it('starts an X11 input helper on mixed-DPI monitors using RandR physical pixels and drops queued input on layout change', async () => {
+  vi.useFakeTimers();
+  vi.stubEnv('DISPLAY', ':test');
+  vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+  vi.stubEnv('WAYLAND_DISPLAY', '');
+  const { linuxX11Modes } = await import('../linuxX11Modes');
+  const readOutputs = vi.spyOn(linuxX11Modes, 'readOutputs').mockResolvedValue([
+    { name: 'HDMI-1', primary: false, normal: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+    { name: 'DP-1', primary: true, normal: true, bounds: { x: 1920, y: 0, width: 3840, height: 2160 } },
+  ]);
+  const displays = [
+    { id: 1, scaleFactor: 1, bounds: { x: -1920, y: 0, width: 1920, height: 1080 } },
+    { id: 2, scaleFactor: 2, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+  ];
+  const query = vi.spyOn(screen, 'getAllDisplays').mockReturnValue(displays as any);
+  const c = childProcess();
+  const failure = vi.fn();
+  const spawn = vi.fn(() => {
+    queueMicrotask(() => c.child.stdout.emit('data', Buffer.from('ready\n')));
+    return c.typed;
+  });
+  const host = new DesktopInputHost(failure, {
+    platform: 'linux',
+    resolveBinary: async () => '/test/input',
+    spawn,
+  });
+  try {
+    await host.start('2');
+    expect(spawn).toHaveBeenCalledWith('/test/input', ['--x11', '1920', '0', '3840', '2160']);
+    host.input([{ kind: 'move', x: 0.5, y: 0.5 }]);
+    await flush();
+    host.input([{ kind: 'button', button: 0, down: true, x: 0.5, y: 0.5 }]);
+    // Layout change on the other monitor can shift X11 root origins -> fail closed without re-running xrandr.
+    displays[0].bounds.width = 1280;
+    c.child.stdout.emit('data', Buffer.from('ok\n'));
+    await flush();
+    expect(c.child.stdin.write).toHaveBeenCalledTimes(1);
+    expect(failure).toHaveBeenCalledOnce();
+    expect(readOutputs).toHaveBeenCalledOnce();
+  } finally {
+    host.stop();
+    c.exit();
+    query.mockRestore();
+    readOutputs.mockRestore();
+  }
+});

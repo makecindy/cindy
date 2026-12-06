@@ -8,6 +8,7 @@ import {
   ProviderShareScopeChangedError,
   buildProviderShareLink,
   createProviderShareApi,
+  parseProviderSharePeer,
   type SharedTaskInvitationApp,
   type ProviderShareApi,
 } from '@cindy/device-link';
@@ -29,7 +30,7 @@ import { agentNetSharingAlias, agentNetSharingInvitation, agentNetSharingInvitat
   forgetAgentNetProviderShareMember, invalidateAgentNetProviderListAuthority, captureAgentNetProviderShareMemberCommit,
   type ProviderShareMemberCommit,
   type AgentNetSharingRoute } from './agentNetSharing.js';
-import { agentNetProviderExecutorProof, waitAgentNetProviderExecutorProof, grantAgentNetProviderExecutor, revokeAgentNetProviderExecutor, checkAgentNetProviderExecutor } from './agentNetSharing.js';
+import { agentNetProviderExecutorProof, waitAgentNetProviderExecutorProof, grantAgentNetProviderExecutor, revokeAgentNetProviderExecutor, checkAgentNetProviderExecutor, hasAgentNetProviderShareInLists } from './agentNetSharing.js';
 import { grantLinkedProviderShareExecutor, linkedProviderShareExecutorProof, revokeLinkedProviderShareExecutor,
   waitLinkedProviderShareExecutorProof } from './agentNetLinkedShares.js';
 
@@ -234,11 +235,31 @@ export function providerShareHiddenByEncryptedOnly(shareId: string): boolean {
   return agentNetOnlyEncryptedByUser() && !agentNetSharingRoute('provider-share', shareId);
 }
 
-/** True when the share lives on a native Agent-Net sharing service (V2/V3) rather than legacy Device Link (including linked V1 shares). */
-export function isAgentNetProviderShare(shareId: string | undefined): boolean {
-  if (!shareId) return false;
-  try { return Boolean(agentNetSharingRoute('provider-share', shareId)); }
+/** True when legacy Device Link availability endpoints are allowed on this device (false in encrypted-only Agent-Net mode). */
+export function isLegacyProviderShareAvailabilityAllowed(): boolean {
+  try { return agentNetAllowsLegacy(); }
   catch { return false; }
+}
+
+/** True when the share lives on a native Agent-Net sharing service (V2/V3) rather than legacy Device Link (including linked V1 shares). */
+export function isAgentNetProviderShare(shareId: string | undefined, controller?: string): boolean {
+  if (!shareId) return false;
+  try {
+    if (agentNetSharingRoute('provider-share', shareId)) return true;
+    if (typeof hasAgentNetProviderShareInLists === 'function' && hasAgentNetProviderShareInLists(shareId)) return true;
+    if (controller) {
+      const peer = parseProviderSharePeer(controller);
+      const executorDeviceId = getDeviceId();
+      if (peer?.role === 'guest' && peer.shareId === shareId && executorDeviceId
+        && typeof agentNetProviderExecutorProof === 'function'
+        && agentNetProviderExecutorProof({ shareId, memberId: peer.memberId, guestDeviceId: peer.deviceId, executorDeviceId })) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 /** A V2 invitation carries its public root and service. Validate before pinning;
@@ -377,7 +398,7 @@ const delegationChecks = createProviderShareDelegationChecks({
       if (confirmed) return confirmed;
     }
     assertCurrent();
-    const privateCheck = await checkAgentNetProviderExecutor(input, signal);
+    const privateCheck = await checkAgentNetProviderExecutor(input, signal, background ? undefined : generation);
     assertCurrent();
     if (privateCheck) return privateCheck;
     if (!agentNetAllowsLegacy()) return { active: false };
@@ -411,10 +432,10 @@ export function checkProviderShareDelegation(input: DelegationCheckInput,
       const { active, generation: gen, expiresAt, ownerDeviceId, delegation } = linked;
       return Promise.resolve({ active, generation: gen, expiresAt, ownerDeviceId, proofId: delegation.id });
     }
+    if (!isAgentNetActive() || agentNetRelayConnected() !== true) {
+      return Promise.reject(new Error('AGENT_NET_EXECUTOR_OFFLINE'));
+    }
     if (options.background) {
-      if (!isAgentNetActive() || agentNetRelayConnected() !== true) {
-        return Promise.reject(new Error('AGENT_NET_EXECUTOR_OFFLINE'));
-      }
       return Promise.resolve({ active: false });
     }
     return waitLinkedProviderShareExecutorProof(input, generation, options.signal);

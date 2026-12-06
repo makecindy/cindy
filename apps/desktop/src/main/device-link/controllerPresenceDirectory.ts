@@ -193,3 +193,78 @@ export function applyControllerPresenceDirectorySnapshot(options: {
     }
   }
 }
+
+export interface BackgroundDirectoryDevice extends ControllerPresenceDirectoryDevice {
+  deviceId: string;
+  name?: string | null;
+  selfName?: string | null;
+  platform?: string | null;
+}
+
+/**
+ * Single shared predicate (used by both IPC `handleListDevices` and background directory refresh)
+ * deciding whether a directory row represents an authoritative, still-fresh explicit online
+ * remote-control disable for WOL cache revocation. Newer real-time presence takes precedence over
+ * stale directory rows, and transient control-path reachability (`controlAvailable`) is excluded.
+ */
+export function resolveWolExplicitlyDisabledOnline(params: {
+  authoritative: boolean;
+  presenceFresh: boolean;
+  current?: { online?: boolean; disabled?: boolean };
+  evidence?: ControllerPresenceEvidence;
+  retained?: boolean;
+  deviceOnline: boolean;
+  deviceRemoteControlEnabled?: boolean;
+}): boolean {
+  if (!params.authoritative) return false;
+  if (params.presenceFresh) {
+    return params.current?.online === true && params.current?.disabled === true;
+  }
+  if (params.evidence) {
+    return params.evidence.online === true && params.evidence.enabled === false;
+  }
+  return (
+    (params.current?.disabled === true && (params.deviceOnline || params.retained === true))
+    || (params.deviceOnline && params.deviceRemoteControlEnabled === false)
+  );
+}
+
+/**
+ * Orchestrates Desktop's background directory refresh (reconnect / startup) so SSH, display names,
+ * presence, and WOL all observe the exact same account, generation, sequence, liveness, and
+ * completeness gates — including authoritative empty directories (`devices: []`), while refusing
+ * to treat missing/invalid `devices` payloads (e.g. `{}`) as an authoritative empty list.
+ */
+export async function runAuthoritativeBackgroundDirectoryRefresh<
+  TDevice extends BackgroundDirectoryDevice = BackgroundDirectoryDevice,
+  TResult extends { devices?: readonly TDevice[]; partial?: boolean } = { devices?: readonly TDevice[]; partial?: boolean },
+>(ports: {
+  fetchDirectory: () => Promise<TResult>;
+  getOwnerScope: () => string;
+  isGenerationStale: () => boolean;
+  isSuperseded: () => boolean;
+  isLinkOnline: () => boolean;
+  onCompleteListForSsh?: (deviceIds: readonly string[], startedAt: number) => void;
+  onAuthoritativeResult: (result: TResult, hasDeviceList: boolean) => void;
+}): Promise<boolean> {
+  const startedAt = Date.now();
+  const ownerScope = ports.getOwnerScope();
+  const result = await ports.fetchDirectory();
+  const hasDeviceList = Boolean(result && Array.isArray(result.devices));
+  const devices = hasDeviceList ? result.devices! : [];
+  if (hasDeviceList && result.partial !== true && !ports.isGenerationStale() && ports.getOwnerScope() === ownerScope) {
+    ports.onCompleteListForSsh?.(devices.map((device) => device.deviceId), startedAt);
+  }
+  if (
+    ports.isGenerationStale()
+    || ports.getOwnerScope() !== ownerScope
+    || ports.isSuperseded()
+    || !ports.isLinkOnline()
+  ) {
+    return false;
+  }
+  // 只有一条腿读到时,这份目录证明不了缺席:展示名/presence/WOL 快照都不落盘,等下一次完整目录。
+  if (!result || result.partial === true) return false;
+  ports.onAuthoritativeResult(result, hasDeviceList);
+  return true;
+}

@@ -37,6 +37,8 @@ export interface IMHost {
     remove(name: string): void;
     /** Remove and confirm absence; false if any stored copy could not be removed. */
     removeConfirmed?(name: string): boolean;
+    /** Prepare ciphertext only. The returned synchronous commit replaces the whole Telegram binding. */
+    prepareTelegramBinding?(token: string, ownerUserId: string): (() => boolean) | null;
     /** Whether encryption is currently usable (e.g. Linux without keychain). */
     isAvailable(): boolean;
   };
@@ -100,6 +102,9 @@ export interface IMHost {
   files?: IMHostFileStaging;
 
   httpPostForm(url: string, form: URLSearchParams): Promise<{ status: number; body: unknown }>;
+
+  /** Optional JSON GET helper (uses Electron net.fetch in Desktop to respect proxy settings). */
+  httpGetJson?(url: string): Promise<{ status: number; body: unknown }>;
 
   /** Optional logger factory; default is a console logger. */
   createLogger?(scope: string): Logger;

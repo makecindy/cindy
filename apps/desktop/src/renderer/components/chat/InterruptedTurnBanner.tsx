@@ -39,6 +39,7 @@ import { cn } from '@/lib/utils';
 import { extractUsageLimitRecoveryHint } from '@/lib/usageLimitRecovery';
 import type { ToolLoopErrorDetails } from '@cindy/maker-core';
 import { ErrorBanner } from './ErrorBanner';
+import { errorReasonI18nKey } from './errorReasonI18n';
 import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Button } from '@/components/ui/button';
@@ -99,6 +100,7 @@ export function InterruptedTurnBanner({
 export const ERROR_TAIL_RETRY_TOKEN = '__xdt_error_tail_continue__';
 
 export function ErrorTailErrorBanner({
+  onReselectFailedModel,
   onChooseComputer,
   errorText,
   onContinue,
@@ -130,6 +132,7 @@ export function ErrorTailErrorBanner({
   /** 持久化 error 行的 **raw** 文案(只解码 bracket code,不 i18n 化)——
    *  ErrorBanner 的不可重试门控靠对原文的正则命中。 */
   errorText: string;
+  onReselectFailedModel?: () => void;
   onChooseComputer?: () => void;
   onContinue: () => Promise<void> | void;
   onDismiss: () => void;
@@ -179,13 +182,14 @@ export function ErrorTailErrorBanner({
 
   return (
     <ErrorBanner
+      onReselectFailedModel={onReselectFailedModel}
       onChooseComputer={onChooseComputer}
       error={errorText}
       errorReason={errorReason}
       reconnectHandoff={reconnectHandoff}
       toolLoop={toolLoop}
       outputLimit={outputLimit}
-      retryText={ERROR_TAIL_RETRY_TOKEN}
+      retryText={errorReasonI18nKey(errorReason, errorText) === 'chat.errorBanner.contextOverflow' ? undefined : ERROR_TAIL_RETRY_TOKEN}
       onRetry={() => void onContinue()}
       onCancel={onDismiss}
       dismissOnEscape={dismissOnEscape}

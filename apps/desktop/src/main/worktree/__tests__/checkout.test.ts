@@ -276,3 +276,68 @@ it('coalesces concurrent external status scans for the same repo and target with
   await service.status(repo);
   expect(statusCalls).toBe(3);
 });
+
+/*
+ * Test value (engineering-conventions §3.2)
+ * - Production entry: createCheckoutService().status() linkedWorktrees discovery (P0-1 / P0-2).
+ * - Bug/rule basis: previously status() only returned occupied branch names, hiding external worktree paths,
+ *   dirty file counts, and session attribution needed for direct existing worktree entry and dirty-source warnings.
+ * - Existing coverage gap: checkout.test.ts only stubbed a single main worktree and never asserted linkedWorktrees.
+ * - Minimal failing inputs: 1 managed dirty linked worktree + 1 external linked worktree with a running session.
+ */
+it('populates linkedWorktrees with managed flag, dirtyFiles count, and external worktree sessions on menu status refresh', async () => {
+  const repo = makeRepoDir();
+  const managedWt = path.join(repo, '.cindy-worktrees', 'feat-pay');
+  const externalWt = path.join(root, `external-wt-${++seq}`);
+  fs.mkdirSync(managedWt, { recursive: true });
+  fs.mkdirSync(externalWt, { recursive: true });
+
+  const porcelainList = [
+    `worktree ${repo}\0HEAD aaaa\0branch refs/heads/main\0`,
+    `worktree ${managedWt}\0HEAD bbbb\0branch refs/heads/feat/pay\0`,
+    `worktree ${externalWt}\0HEAD cccc\0branch refs/heads/feat/ext\0`,
+    '',
+  ].join('\0');
+
+  mocks.gitExec.mockImplementation(async (args: readonly string[], cwd?: string) => {
+    const gitDir = path.join(repo, '.git');
+    if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return { stdout: `${repo}\n`, stderr: '' };
+    if (args[0] === 'rev-parse' && args[2] === '--git-common-dir') return { stdout: `${gitDir}\n`, stderr: '' };
+    if (args[0] === 'rev-parse' && args[1] === '--absolute-git-dir') return { stdout: `${gitDir}\n`, stderr: '' };
+    if (args[0] === 'symbolic-ref') return { stdout: 'main\n', stderr: '' };
+    if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelainList, stderr: '' };
+    if (args[0] === 'status') {
+      if (cwd === managedWt) return { stdout: ' M pay.ts\0?? draft.ts\0', stderr: '' };
+      if (cwd === externalWt) return { stdout: '', stderr: '' };
+      return { stdout: '', stderr: '' };
+    }
+    return { stdout: '', stderr: '' };
+  });
+
+  const service = createCheckoutService(async () => [
+    { id: 's-ext', name: 'External task', running: true, workDir: externalWt },
+  ]);
+
+  const status = await service.status(repo);
+  expect(status.occupied).toEqual(['feat/pay', 'feat/ext']);
+  expect(status.linkedWorktrees).toEqual([
+    {
+      branch: 'feat/pay',
+      path: managedWt,
+      managed: true,
+      dirtyFiles: 2,
+      sessions: [],
+    },
+    {
+      branch: 'feat/ext',
+      path: externalWt,
+      managed: false,
+      dirtyFiles: 0,
+      sessions: [{ id: 's-ext', name: 'External task', running: true }],
+    },
+  ]);
+
+  // Targeted checkout preflight skips linked worktree dirty probes to keep switch latency minimal.
+  const targeted = await service.status(repo, 'feat/pay');
+  expect(targeted.linkedWorktrees?.every((wt) => wt.dirtyFiles === undefined)).toBe(true);
+});

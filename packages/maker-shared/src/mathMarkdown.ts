@@ -116,7 +116,7 @@ function findRangeEnd(ranges: ReadonlyArray<[number, number]>, pos: number): num
  * 在非 fence 段内定位全部 inline code span 区间(CommonMark 语义:开 backtick
  * 序列与等长闭合序列配对)。按长度建表 + 单调游标,严格 O(n) 线性复杂度。
  */
-function findInlineCodeRanges(segment: string): Array<[number, number]> {
+export function findInlineCodeRanges(segment: string): Array<[number, number]> {
   if (!segment.includes('`')) return [];
   const runs: Array<{ start: number; end: number; len: number }> = [];
   const runIndicesByLen = new Map<number, number[]>();

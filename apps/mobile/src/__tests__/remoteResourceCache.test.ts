@@ -241,3 +241,82 @@ it('persists a bounded recent roster when group avatars exceed the disk budget',
   await cacheChatRoster('alice', 'global', [], groups.map(row => row.item.ref.id));
   expect(JSON.parse(disk.get('cindy.remoteResources.v1.alice')!).chatRosters.global.items).toEqual([]);
 });
+
+it('coalesces concurrent updates queued while a disk write is in flight into one trailing write', async () => {
+  const { default: storage } = await import('@react-native-async-storage/async-storage');
+  await cacheRemoteResourceItems('alice', 'teammates', rows('home', 100));
+  vi.mocked(storage.setItem).mockClear();
+  let finishFirst!: () => void;
+  let firstStarted!: () => void;
+  const started = new Promise<void>((resolve) => { firstStarted = resolve; });
+  vi.mocked(storage.setItem).mockImplementationOnce((key, value) => new Promise<void>((resolve) => {
+    disk.set(key, value);
+    firstStarted();
+    finishFirst = resolve;
+  }));
+  const first = cacheRemoteResourceItems('alice', 'teammates', rows('home', 200));
+  await started;
+  const second = cacheRemoteResourceItems('alice', 'teammates', rows('home', 300));
+  const third = cacheRemoteResourceItems('alice', 'teammates', rows('home', 400));
+  const fourth = markRemoteResourceRead('alice', 'home', 'writer', 400);
+  finishFirst();
+  await Promise.all([first, second, third, fourth]);
+  // One in-flight write + one coalesced trailing write for the 3 queued mutations.
+  expect(storage.setItem).toHaveBeenCalledTimes(2);
+  expect(isRemoteResourceUnread('alice', 'home', 'writer', 400)).toBe(false);
+  expect((await readRemoteResourceSnapshot('alice')).items.teammates[0].item.display.lastReplyAt).toBe(400);
+});
+
+it('trims oversized plugin icon caches for disk without JSON.parse round-tripping or mutating live rows', async () => {
+  const { default: storage } = await import('@react-native-async-storage/async-storage');
+  const plugins = Array.from({ length: 8 }, (_, index) => ({
+    key: JSON.stringify(['home', 'plugins', 'plugin', `plugin-${index}`]),
+    host: { deviceId: 'home', deviceName: 'Home' },
+    item: {
+      ref: { collectionId: 'plugins', kind: 'plugin', id: `plugin-${index}` },
+      display: {
+        title: `Plugin ${index}`,
+        avatar: { kind: 'asset', value: `data:image/png;base64,${'A'.repeat(60_000)}`, fallbackText: 'P' },
+      },
+      revision: '1',
+      links: [],
+    },
+  }));
+  await cacheRemoteResourceItems('alice', 'teammates', rows('home', 1_000));
+  await cacheRemoteResourceItems('alice', 'plugins', plugins);
+
+  const savedInitial = disk.get('cindy.remoteResources.v1.alice')!;
+  expect(savedInitial.length).toBeLessThanOrEqual(256 * 1024);
+  // Live in-memory plugins remain intact even though the disposable disk copy was trimmed.
+  expect((await readRemoteResourceSnapshot('alice')).items.plugins).toHaveLength(8);
+  expect(JSON.parse(savedInitial).items.teammates).toHaveLength(1);
+
+  const parseSpy = vi.spyOn(JSON, 'parse');
+  const stringifySpy = vi.spyOn(JSON, 'stringify');
+  vi.mocked(storage.setItem).mockClear();
+  try {
+    // Unchanged read mark does zero serialization and zero disk I/O.
+    await markRemoteResourceRead('alice', 'home', 'writer', 500);
+    expect(storage.setItem).not.toHaveBeenCalled();
+    expect(parseSpy).not.toHaveBeenCalled();
+
+    // Advancing a read mark trims the oversized disk mirror without JSON.parse round-tripping,
+    // without stringifying the full 480 KB snapshot, and without re-measuring cached plugin rows.
+    stringifySpy.mockClear();
+    await markRemoteResourceRead('alice', 'home', 'writer', 2_000);
+    expect(storage.setItem).toHaveBeenCalledTimes(1);
+    expect(parseSpy).not.toHaveBeenCalled();
+    const serializedOversizedSnapshot = stringifySpy.mock.results.some(
+      result => result.type === 'return' && typeof result.value === 'string' && result.value.length > 256 * 1024,
+    );
+    expect(serializedOversizedSnapshot).toBe(false);
+    // Individual untouched plugin rows must reuse their cached lengths instead of re-stringifying.
+    expect(stringifySpy.mock.calls.some(([arg]) => (arg as { item?: { ref?: { collectionId?: string } } })?.item?.ref?.collectionId === 'plugins')).toBe(false);
+    const savedAfter = disk.get('cindy.remoteResources.v1.alice')!;
+    expect(savedAfter.length).toBeLessThanOrEqual(256 * 1024);
+    expect(JSON.parse(savedAfter).read['["home","writer"]']).toBe(2_000);
+  } finally {
+    parseSpy.mockRestore();
+    stringifySpy.mockRestore();
+  }
+});

@@ -61,6 +61,47 @@ async function collect(queue: ReturnType<typeof createAsyncQueue<AgentEvent>>): 
   return events;
 }
 
+describe('Claude Code request context at settlement', () => {
+  it.each([
+    { streamFirst: false, missingInputs: false, childLast: false, expected: 498069 },
+    { streamFirst: true, missingInputs: true, childLast: false, expected: 0 },
+    { streamFirst: true, missingInputs: false, childLast: true, expected: 429872 },
+  ])('keeps the last parent prompt through result ($streamFirst/$missingInputs/$childLast)', async ({
+    streamFirst, missingInputs, childLast, expected,
+  }) => {
+    const ctx = createCtx();
+    const queue = createAsyncQueue<AgentEvent>();
+    const send = (msg: unknown) => translateSdkMessage(msg, queue, ctx);
+    for (const [index, input] of [425000, 429872, 277].entries()) {
+      const last = index === 2;
+      const parent = last && childLast ? 'tool-1' : null;
+      const usage = missingInputs ? { output_tokens: 1 } : {
+        input_tokens: input, output_tokens: 1, cache_read_input_tokens: last ? 497792 : 0,
+      };
+      const content = last ? [{ type: 'text', text: 'ok' }]
+        : [{ type: 'tool_use', id: `tool-${index}`, name: 'lookup', input: {} }];
+      const message = { id: `msg-${index}`, model: 'claude-opus-4-6', usage, content };
+      if (streamFirst || last) {
+        send({ type: 'stream_event', parent_tool_use_id: parent, event: { type: 'message_start', message } });
+      }
+      send({ type: 'assistant', parent_tool_use_id: parent, message });
+      if (streamFirst || last) {
+        send({ type: 'stream_event', parent_tool_use_id: parent, event: { type: 'message_delta', usage } });
+        send({ type: 'stream_event', parent_tool_use_id: parent, event: { type: 'message_stop' } });
+      }
+      if (!last) send({ type: 'user', message: { content: [
+        { type: 'tool_result', tool_use_id: `tool-${index}`, content: 'ok' },
+      ] } });
+    }
+    expect(ctx.tracker.snapshot().contextTokens).toBe(expected);
+    const usage = { input_tokens: 855149, output_tokens: 3, cache_read_input_tokens: 497792 };
+    send({ type: 'result', result: 'ok', usage });
+    const events = await collect(queue);
+    expect(events.find(event => event.type === 'done')?.data).toMatchObject({ usage });
+    expect(events.findLast(event => event.type === 'status')?.data).toMatchObject({ contextTokens: expected });
+  });
+});
+
 describe('Claude Code assistant text streaming contract', () => {
   it.each([
     ['envelope', ''], ['stream', ''],

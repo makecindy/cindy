@@ -164,3 +164,55 @@ describe('Feishu notification delivery result', () => {
     }
   });
 });
+
+// Unit: the card tool used to hide the legacy numeric code and return no advice for missing CardKit scopes.
+it('returns the appropriate next step for failed card operations', async () => {
+  const interactiveCard = vi.fn();
+  const { client, cleanup } = await makeHarness({ ...makeDeps(), interactiveCard });
+  const store = '这个机器人暂时还不能发卡片（缺少卡片权限）。';
+  try {
+    const tools = await readAllDescriptions(client);
+    expect(tools.has('entry:interactive_card')).toBe(true);
+    expect(tools.has('registry:interactive_card')).toBe(false);
+    for (const [errorCode, notice] of [
+      ['CARD_PERMISSION_MISSING_STORE_APP', store], ['FEISHU_99991672', store],
+      ['CARD_PERMISSION_MISSING_ORG_APP', '这个飞书机器人还没开通“创建与更新卡片”权限，请企业管理员在飞书开发者后台开通，如有提示再发布新版本。'],
+      ['CARD_PERMISSION_MISSING_PERSONAL_APP', '你的飞书机器人还没开通“创建与更新卡片”权限，请在飞书开发者后台开通，如有提示再发布新版本。'],
+      ['CARD_SCOPE_UNAVAILABLE', ''], ['CARD_SCHEDULE_UNSUPPORTED', ''],
+    ] as const) {
+      interactiveCard.mockRejectedValueOnce(new Error(errorCode));
+      const result = await client.callTool({ name: 'interactive_card', arguments: {
+        op: 'create', operationId: 'create',
+      } });
+      expect(result.isError).toBe(true);
+      expect(JSON.parse((result.content as { text: string }[])[0]!.text)).toEqual({
+        ok: false, errorCode,
+        ...(errorCode === 'CARD_SCOPE_UNAVAILABLE' && { message: '只有正在进行的飞书 / Lark 对话可以新建交互卡片。本轮无法执行这次卡片操作，请直接用文字回复。' }),
+        ...(errorCode === 'CARD_SCHEDULE_UNSUPPORTED' && { message: '当前服务端还不支持定时任务新建飞书卡片，请改用文字回复。' }),
+        ...(notice && { message: '请改用文字完成这次回复；需要对方选择时可改用普通提问（ask_user_question），并把下面这句告诉用户。\n' + notice + '普通对话不受影响，这次先用文字回复。' }),
+      });
+    }
+    const textReply = '请勿重试同一张卡片，直接用文字回复；需要对方选择时用普通提问（ask_user_question）。';
+    const textUpdate = '请用文字补充最新结果，不要重试这次卡片操作。';
+    for (const [op, errorCode, message] of [
+      ['create', 'CARD_OPERATION_REJECTED', textReply], ['create', 'CARD_CONNECTION_UNAVAILABLE', textReply],
+      ['create', 'FEISHU_300301', textReply], ['create', 'INVALID_CARD', textReply], ['create', 'CARD_UNSUPPORTED', textReply],
+      ['create', 'CARD_DELIVERY_UNKNOWN', '卡片可能已经发出，请勿重发，用文字继续回复。'],
+      ['create', 'OUTCOME_UNKNOWN', '卡片可能已经发出，请勿重发，用文字继续回复。'],
+      ['create', 'CARD_SEND_UNKNOWN', '卡片可能已经发出，请勿重发，用文字继续回复。'],
+      ['update', 'STALE_CARD_REVISION', textUpdate], ['stream', 'CARD_DELIVERY_UNKNOWN', '卡片可能已经更新，请勿重试，用文字补充最新结果。'],
+      ['close', 'CARD_SCOPE_UNAVAILABLE', textUpdate],
+    ] as const) {
+      interactiveCard.mockRejectedValueOnce(new Error(errorCode));
+      const result = await client.callTool({ name: 'interactive_card', arguments: { op, operationId: 'operation' } });
+      expect(result.isError).toBe(true);
+      expect(JSON.parse((result.content as { text: string }[])[0]!.text)).toEqual({ ok: false, errorCode, message });
+    }
+    // Official ordinary requests preserve the public rejection code even for an uncertain result.
+    interactiveCard.mockRejectedValueOnce(new Error('CARD_OPERATION_REJECTED', { cause: 'CARD_DELIVERY_UNKNOWN' }));
+    const uncertain = await client.callTool({ name: 'interactive_card', arguments: { op: 'create', operationId: 'operation' } });
+    expect(JSON.parse((uncertain.content as { text: string }[])[0]!.text)).toEqual({
+      ok: false, errorCode: 'CARD_OPERATION_REJECTED', message: '卡片可能已经发出，请勿重发，用文字继续回复。',
+    });
+  } finally { await cleanup(); }
+});

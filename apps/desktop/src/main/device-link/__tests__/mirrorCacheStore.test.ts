@@ -759,6 +759,26 @@ describe('deviceId / sessionId 归一化', () => {
 });
 
 describe('session list', () => {
+  // Unit: cold disk hydration retains plugin IM channel so Hide -> IM stays accurate offline.
+  it('retains plugin IM sources across a cold cache read', async () => {
+    const sessions = [
+      { id: 'plugin-im', status: 'active', source: 'plugin', imChannel: 'wechat' },
+      { id: 'legacy', status: 'active', source: 'desktop' },
+    ];
+    await cache().writeSessionList([{
+      deviceId: 'mac', deviceName: 'Mac',
+      sessions: [...sessions, {
+        id: 'invalid', status: 'active', source: 'desktop',
+        imChannel: 'x'.repeat(MAX_CACHED_TEXT_CHARS + 1),
+      }],
+    }]);
+    const [device] = await rawCache().readSessionList();
+    expect(device.sessions).toEqual([
+      ...sessions,
+      { id: 'invalid', status: 'active', source: 'desktop' },
+    ]);
+  });
+
   // Unit regression: legacy rows have only workingDir to match a cached project alias.
   it('preserves a long legacy alias key across disk writes', async () => {
     const workingDir = '/repo/' + 'long-directory/'.repeat(20) + 'app';

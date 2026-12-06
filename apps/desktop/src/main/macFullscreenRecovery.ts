@@ -1,5 +1,6 @@
 import { app, powerMonitor, screen, type BrowserWindow, type Rectangle } from 'electron';
 import { createLogger } from './logger.js';
+import { onPowerMonitorEvent } from './powerMonitorHub.js';
 import {
   inspectMacWindowFullscreen,
   type MacWindowFullscreenInspection,
@@ -205,9 +206,9 @@ interface SharedEmitter<E extends string> {
   on(event: E, listener: () => void): unknown;
   removeListener(event: E, listener: () => void): unknown;
 }
-// App-wide emitters (screen, powerMonitor, app) get one listener per event,
-// shared by every window. One listener per window would grow with open windows
-// and trip Node's MaxListenersExceededWarning (11 'unlock-screen' listeners).
+// App-wide emitters (screen, app) get one listener per event, shared by every
+// window. Power events share the process-wide powerMonitorHub across all main
+// process modules so native listener counts stay bounded at 1 per event.
 const sharedListeners = new WeakMap<
   object,
   Map<string, { dispatch: () => void; listeners: Set<() => void> }>
@@ -563,8 +564,8 @@ export function installMacFullscreenDesyncRecovery(
   }
   if (powerMonitorApi && typeof powerMonitorApi.on === 'function') {
     unsubscribe.push(
-      subscribeShared(powerMonitorApi, 'resume', onResume),
-      subscribeShared(powerMonitorApi, 'unlock-screen', onUnlockScreen),
+      onPowerMonitorEvent('resume', onResume, { source: powerMonitorApi }),
+      onPowerMonitorEvent('unlock-screen', onUnlockScreen, { source: powerMonitorApi }),
     );
   }
   if (appApi && typeof appApi.on === 'function') {

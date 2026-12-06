@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUNDLED_CATALOG, buildUserProvider, unifiedModelEntries, type CustomProviderConfig, type ProviderPreset, type ModelRegistry } from '@cindy/model-providers';
-import { customProviderModelConfigFromCatalogModel } from '@/lib/customProviders';
+import { customProviderModelConfigFromCatalogModel, providerViewToCustomProviderConfig } from '@/lib/customProviders';
 
 import codexPackage from '../../../../../../../tools/codex-package/latest.json';
 import { ProviderConnectionDialog } from '../ProviderConnectionDialog';
@@ -92,6 +92,23 @@ it.each([
   expect(saved.baseUrl).toBe(newBase);
   expect(saved.catalogPresetId).toBe('sub2api');
   expect(saved.modelsUrl).toBeUndefined();
+});
+
+it.each([false, true])('preserves the saved Messages opt-in only on the original route (replace endpoint: %s)', async replaceEndpoint => {
+  const provider = buildUserProvider({ id: 'messages', name: 'Messages', auth: { method: 'none' },
+    runtimes: { 'claude-code': { baseUrl: 'http://127.0.0.1:4000', models: [{ id: 'chat', name: 'Chat' }], supportsDeferredTools: true } },
+  });
+  const initial = providerViewToCustomProviderConfig({ ...provider, connected: true });
+  render(<ProviderConnectionDialog initial={initial} onSaved={vi.fn()} onClose={vi.fn()} />);
+  await waitForInitialDialogFocus();
+  fireEvent.change(screen.getByDisplayValue('Messages'), { target: { value: 'Renamed' } });
+  if (replaceEndpoint) fireEvent.change(screen.getByDisplayValue('http://127.0.0.1:4000'), { target: { value: 'http://127.0.0.1:4001' } });
+  fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+  await waitFor(() => expect(customProviderMocks.updateCustomProvider).toHaveBeenCalledOnce());
+  const [saved] = customProviderMocks.updateCustomProvider.mock.calls[0]!;
+  expect(saved.name).toBe('Renamed');
+  expect(saved.runtimes['claude-code'].baseUrl).toBe(replaceEndpoint ? 'http://127.0.0.1:4001' : 'http://127.0.0.1:4000');
+  expect(buildUserProvider(saved).routing['claude-code']?.supportsDeferredTools).toBe(replaceEndpoint ? undefined : true);
 });
 
 it('refreshes only the selected Token Rhythm runtime using that runtime stored key', async () => {

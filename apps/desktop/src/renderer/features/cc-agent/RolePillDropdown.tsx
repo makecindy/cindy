@@ -35,17 +35,19 @@ import { toast } from '@/lib/toast';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
 import { isLocalOrcaWorkerTask, localOrcaWorkerSessionIds, useOrcaWorkerTaskAttentionKinds } from './lib/orcaWorkerTaskAttention';
-import { hasProviderLogo } from '@/components/icons/ProviderLogoMark';
+import { hasProviderLogo, resolveProviderLogoKind } from '@/components/icons/ProviderLogoMark';
 import { ModelIconMark } from '@/components/new-chat/ModelIconMark';
 import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
 import { RemoteSourceMark } from '@/components/icons/RemoteSourceMark';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { agentOptionOf } from '@/components/new-chat/agentOptions';
+import { useSelectedSourceIconScheme } from '@/hooks/useSelectedSourceIconScheme';
 import { useProviders } from '@/hooks/useProviders';
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { getModel } from '@cindy/model-providers';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import { VendorIcon, agentKindToVendor } from '@/components/sidebar/VendorIcon';
+import { BotAvatar } from '@/features/bots/BotAvatar';
 import { usePluginEngineIdentity, useRemotePluginEngines } from '@/hooks/usePluginEngines';
 import type { WorkerInfo } from './hooks/useWorkers';
 import type { WorkerExecutionDevice } from './hooks/workerProjectionStore';
@@ -215,12 +217,14 @@ function WorkerAvatar({
   isError = false,
   selected = false,
   listRow = false,
+  compact = false,
   statusLabel,
 }: {
   worker: WorkerInfo;
   isError?: boolean;
   selected?: boolean;
   listRow?: boolean;
+  compact?: boolean;
   statusLabel?: string;
 }) {
   const { agent, providerId, status, executionDevice, agentDeviceId, modelGroupRouteName } = worker;
@@ -234,36 +238,66 @@ function WorkerAvatar({
   const color = !unreachable && isError ? 'text-[var(--error-flat)]'
     : running ? 'text-[var(--warning-accent)]'
       : selected ? 'text-[var(--surface-on-card)]' : 'text-[var(--model-trigger-text)]';
+  // Match the model selector's dense artwork in the 24px pills only.
+  const markSize = compact ? 12.3 : 13;
+  const routeMarkSize = compact ? markSize : 14;
+  const hasRemoteMark = Boolean(agentDeviceId || executionDevice);
+  const mark = useSelectedSourceIconScheme(compact && selected && agent !== 'acp'
+    && (Boolean(provider?.customIcon)
+      || (provider?.logoKind ?? resolveProviderLogoKind(providerId ?? '', provider?.routing)) === 'openai-spectrum'));
+  if (worker.bot) {
+    return (
+      <>
+        <span className={cn(
+          'inline-flex shrink-0 items-center justify-center',
+          running && 'session-status-breathing',
+        )}>
+          <BotAvatar
+            bot={worker.executionDevice?.deviceId ? { ...worker.bot, deviceId: worker.executionDevice.deviceId } : worker.bot}
+            size="xs"
+            className={compact ? 'h-4 w-4 text-10' : 'h-[18px] w-[18px] text-10'}
+          />
+        </span>
+        {statusLabel && (
+          <span className={cn(
+            'min-w-0 flex-1 [overflow-wrap:anywhere]',
+            unreachable ? 'text-[var(--warning-fg)]' : isError && 'text-[var(--error-fg-strong)]',
+          )}>{statusLabel}</span>
+        )}
+      </>
+    );
+  }
   const icon = agent === 'acp' && providerId ? (
-    <PluginEngineIcon size={13} iconDataUrl={plugin.iconDataUrl} className="text-current" />
+    <PluginEngineIcon size={markSize} iconDataUrl={plugin.providerIconDataUrl} className="text-current" />
   ) : providerId && agent !== 'acp' && (provider || hasProviderLogo(providerId)) ? (
     <ModelIconMark icon={provider ? getModel(provider, worker.model, agent)?.icon : undefined}
       providerId={providerId} name={provider?.name} routing={provider?.routing}
       logoKind={provider?.logoKind} customIcon={provider?.customIcon}
-      colorClass="text-current" withMargin={false} />
+      colorClass="text-current" withMargin={false} dense={compact} />
   ) : null;
   return (
     <>
-      <span data-worker-source-mark className={cn(
+      <span ref={mark} data-worker-source-mark className={cn(
         'inline-flex shrink-0 items-center justify-center',
         // Catalog artwork has a different ink centre than the legacy VendorIcon.
-        // 2× Desktop measurements keep the source logo optically aligned; the
+        // 2× Desktop measurements at both 13px and 12.3px keep the source logo optically aligned; the
         // legacy engine glyph retains its original geometric centring.
         icon && 'translate-y-[0.5px]',
         listRow ? 'h-[18px] w-[15px]' : statusLabel ? 'size-[15px]' : 'size-[18px]',
+        compact && (modelGroupRouteName || hasRemoteMark) && 'mr-0.5',
         color, running && 'session-status-breathing',
       )} aria-hidden>
         {icon ? (
-          modelGroupRouteName ? <RouteSourceMark markSize={14}>{icon}</RouteSourceMark>
-            : agentDeviceId || executionDevice ? <RemoteSourceMark>{icon}</RemoteSourceMark> : icon
+          modelGroupRouteName ? <RouteSourceMark markSize={routeMarkSize} compact={compact}>{icon}</RouteSourceMark>
+            : hasRemoteMark ? <RemoteSourceMark markSize={markSize}>{icon}</RemoteSourceMark> : icon
         ) : modelGroupRouteName ? (
-          <RouteSourceMark markSize={14}>
+          <RouteSourceMark markSize={routeMarkSize} compact={compact}>
             <VendorIcon vendor={agent === 'acp' ? 'acp' : agentKindToVendor(agent)}
-              size={13} className={color} iconDataUrl={plugin.iconDataUrl} />
+              size={markSize} className={color} iconDataUrl={plugin.iconDataUrl} />
           </RouteSourceMark>
         ) : (
           <VendorIcon vendor={agent === 'acp' ? 'acp' : agentKindToVendor(agent)}
-            size={13} remote={Boolean(agentDeviceId || executionDevice)}
+            size={markSize} remote={hasRemoteMark}
             className={color} iconDataUrl={plugin.iconDataUrl} />
         )}
       </span>
@@ -1129,9 +1163,10 @@ function WorkerTab({
               worker={worker}
               isError={isError}
               selected={selected}
+              compact
             />
             <span className={cn('min-w-0 truncate font-medium', selected && 'text-[var(--surface-on-card)]')}>
-              {worker.role}
+              {worker.bot?.name ?? worker.role}
             </span>
             <WorkerAttentionDot
               kind={attentionKind}
@@ -1197,7 +1232,7 @@ function WorkerTab({
           <WorkerAttentionDot kind={attentionKind} />
         </div>
         <h2 id={`${detailsId}-role`} className="mt-1.5 text-16 font-medium leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">
-          {worker.role}
+          {worker.bot?.name ?? worker.role}
         </h2>
         <dl className="mt-[13px] grid gap-2 border-t border-[var(--border-default)] pt-3 text-13 leading-[1.45] empty:hidden">
           <WorkerMetadata worker={worker} />
@@ -1708,6 +1743,7 @@ export function RolePillDropdown({
         <WorkerAvatar
           worker={worker}
           isError={currentAttention === 'error'}
+          compact
         />
         <span className="min-w-0 truncate font-medium text-[var(--text-primary)]">{worker.role}</span>
         <WorkerAttentionDot kind={triggerAttention} />

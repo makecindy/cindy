@@ -395,6 +395,13 @@
     "failed": "Interaktive Seiten konnten nicht aktiviert werden. Prüfe die Verbindung und die Plugin-Version und versuche es erneut."
   },
   "openLinkHost": "{{host}} öffnen",
+  "structuredStatusRunning": "Läuft",
+  "structuredStatusQueued": "In Warteschlange",
+  "structuredStatusSuccess": "Erfolgreich",
+  "structuredStatusFailure": "Fehlgeschlagen",
+  "structuredStatusWaiting": "Wartet",
+  "structuredStatusCancelled": "Abgebrochen",
+  "structuredStatusSkipped": "Übersprungen",
   "prStatus": {
     "checksFailed": "Fehlgeschlagen",
     "checksPending": "Ausstehend",

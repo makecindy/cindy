@@ -9,6 +9,7 @@ const gitExecMock = vi.fn();
 const storeMap = new Map<string, WorktreeMeta>();
 const storeSetMock = vi.fn();
 const profile = vi.hoisted(() => ({ root: '' }));
+const owner = vi.hoisted(() => ({ stamp: { dataOwnerId: 'test-owner' as string | null, ownerGeneration: 1 } }));
 const checkoutLease = vi.hoisted(() => ({
   record: vi.fn(),
   release: vi.fn(),
@@ -56,6 +57,7 @@ vi.mock('../worktree/worktreeStore', () => ({
   getAll: () => [...storeMap.values()],
   getAllPaths: () => [...storeMap.values()].map((meta) => meta.path),
   set: (...args: unknown[]) => storeSetMock(...args),
+  captureOwnerStamp: () => owner.stamp,
   del: (sessionId: string) => storeMap.delete(sessionId),
   addPendingSafeDirectoryCleanups: async () => {},
   removePendingSafeDirectoryCleanups: async () => {},
@@ -74,6 +76,7 @@ describe('createWorktree naming authority', () => {
     baseRepo = path.join(tmpRoot, 'repo');
     fs.mkdirSync(baseRepo, { recursive: true });
     storeMap.clear();
+    owner.stamp = { dataOwnerId: 'test-owner', ownerGeneration: 1 };
     checkoutLease.runtimePaths.clear();
     checkoutLease.trackActivePaths = false;
     includeMock.mockReset().mockResolvedValue([]);
@@ -82,6 +85,7 @@ describe('createWorktree naming authority', () => {
     });
     randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
     gitExecMock.mockReset().mockImplementation(async (args: string[], cwd?: string) => {
+      if (args.includes('core.sparseCheckout')) return { stdout: 'false\n', stderr: '' };
       if (args[0] === 'symbolic-ref') {
         const meta = [...storeMap.values()].find((value) => value.path === cwd);
         return { stdout: `refs/heads/${meta?.branch ?? 'main'}\n`, stderr: '' };
@@ -153,6 +157,70 @@ describe('createWorktree naming authority', () => {
     expect(fs.statSync(exclude).isDirectory()).toBe(true);
   });
 
+  // #14532: one failed config probe in the normal staged entry must stop creation
+  // before checkout. The integration fixture covers valid rules only (unit, fake Git).
+  it('refuses to populate a worktree whose sparse scope cannot be determined', async () => {
+    const previousGit = gitExecMock.getMockImplementation()!;
+    gitExecMock.mockImplementation((args: string[], ...rest: unknown[]) => {
+      if (args.includes('core.sparseCheckout')) throw new Error('cannot read Git config');
+      return previousGit(args, ...rest);
+    });
+    await expect(create('unknown-scope')).resolves.toMatchObject({ ok: false });
+    expect(storeMap.size).toBe(0);
+    // Rollback legitimately uses read-tree HEAD with a temporary GIT_INDEX_FILE.
+    // Reject any checkout, index write to the real worktree, or worktree update.
+    expect(gitExecMock.mock.calls.some(([args, , opts]) => args[0] === 'checkout'
+      || (args[0] === 'read-tree' && (args.includes('-u') || !opts?.extraEnv?.GIT_INDEX_FILE)))).toBe(false);
+  });
+
+  // #14547: a saturated native checkout queue must keep a future Git writer from
+  // outliving handoff. The existing lease tests exercise only immediately acquired slots.
+  // Unit tier: two deferred slots, a fake Git writer and an in-memory registry.
+  it.each([
+    { rules: '', fail: false },
+    { rules: 'AGENTS.md', fail: false },
+    { rules: '', fail: true },
+  ])('hands off a queued tree only after materialization (rules=$rules, fail=$fail)', async ({ rules, fail }) => {
+    const queue = await import('../worktree/worktreeConcurrency');
+    const hold = Promise.withResolvers<void>();
+    const queued = Promise.withResolvers<void>();
+    const enqueue = queue.withCheckoutQueue;
+    const holders = [enqueue(() => hold.promise), enqueue(() => hold.promise)];
+    const observer = vi.spyOn(queue, 'withCheckoutQueue').mockImplementation((fn, signal, onWait) =>
+      enqueue(fn, signal, () => { onWait?.(); queued.resolve(); }));
+    const previousGit = gitExecMock.getMockImplementation()!;
+    let tracked = '';
+    gitExecMock.mockImplementation(async (args: string[], ...rest: unknown[]) => {
+      if (args[0] === 'ls-tree') return { stdout: rules, stderr: '' };
+      if (args[0] === 'checkout' && args.includes('.')) {
+        if (fail) throw new Error('checkout failed');
+        tracked = 'HEAD';
+      }
+      return previousGit(args, ...rest);
+    });
+    const creation = create('queued-editor');
+    try {
+      await Promise.race([queued.promise, creation.then(() => { throw new Error('handoff before queue wait'); })]);
+      expect(storeMap.size).toBe(0);
+      hold.resolve();
+      const result = await creation;
+      expect(result.ok).toBe(!fail);
+      if (result.ok) {
+        expect(result.meta.backgroundCheckoutPending).toBeUndefined();
+        expect(tracked).toBe('HEAD');
+        tracked = 'user edit';
+        await manager.ensureBackgroundCheckoutReady('session-1');
+        expect(tracked).toBe('user edit');
+      } else {
+        expect(storeMap.size).toBe(0);
+      }
+    } finally {
+      hold.resolve();
+      await Promise.allSettled([creation, ...holders]);
+      observer.mockRestore();
+    }
+  });
+
   it('records the background checkout child and holds its lease until completion', async () => {
     const previousGit = gitExecMock.getMockImplementation()!;
     let finishCheckout!: () => void;
@@ -197,6 +265,7 @@ describe('createWorktree naming authority', () => {
         },
       }),
       getCleanupStore: () => ({ get: () => [], set: () => {} }),
+      getOwnerStamp: () => owner.stamp,
     });
     registry.configureWorktreeStoreDbSync(async (id, worktreePath) => {
       if (sessionPaths.has(id)) sessionPaths.set(id, worktreePath);
@@ -237,6 +306,38 @@ describe('createWorktree naming authority', () => {
     expect(sessionPaths.get(sessionId)).toBe(originalPath);
     expect(storeMap.has(sessionId)).toBe(false);
     expect(fs.readdirSync(path.dirname(managedPath))).toEqual([]);
+  });
+
+  // Privacy boundary: the Host lists registry entries by their owner stamp, so a
+  // checkout requested by account A must never be stamped as account B's. The
+  // Desktop IPC and pool paths pass no owner guard of their own. Unit tier: real
+  // registry writes with fake Git; the switch lands during setup, before publication.
+  it('refuses to register a worktree whose account switched while it was being created', async () => {
+    const registry = await import('../worktree/worktreeStoreCore');
+    registry.configureWorktreeStorePorts({
+      getStore: () => ({
+        get: () => Object.fromEntries(storeMap),
+        set: (_key, records) => {
+          storeMap.clear();
+          for (const [id, meta] of Object.entries(records)) storeMap.set(id, meta);
+        },
+      }),
+      getCleanupStore: () => ({ get: () => [], set: () => {} }),
+      getOwnerStamp: () => owner.stamp,
+    });
+    const dbSynced: string[] = [];
+    registry.configureWorktreeStoreDbSync(async (id) => { dbSynced.push(id); });
+    storeSetMock.mockImplementation(registry.set);
+    includeMock.mockImplementationOnce(async () => {
+      owner.stamp = { dataOwnerId: 'account-b', ownerGeneration: 2 };
+      return [];
+    });
+
+    await expect(create('switched', 'account-a-task')).resolves.toMatchObject({ ok: false });
+
+    expect(storeMap.has('account-a-task')).toBe(false);
+    expect(dbSynced).toEqual([]);
+    expect(gitExecMock).toHaveBeenCalledWith(['worktree', 'remove', path.join(baseRepo, '.cindy-worktrees', 'switched')], baseRepo);
   });
 
   // A caller that hands the directory to a running agent must not get it before the tree is complete.
@@ -782,6 +883,12 @@ describe('createWorktree naming authority', () => {
         expect(calls.filter(isMultiboxAdd)).toEqual([[
           '-c', 'core.longpaths=true', 'multibox', 'add', '--json', '--no-track', '-b', 'cindy/mb', worktreePath, 'main',
         ]]);
+        const addCall = gitExecMock.mock.calls.find(([args]) => isMultiboxAdd(args as string[]));
+        const addEnv = (addCall?.[2] as { extraEnv?: Record<string, string> } | undefined)?.extraEnv;
+        expect(addEnv).toBeDefined();
+        const addCount = Number.parseInt(addEnv?.GIT_CONFIG_COUNT ?? '', 10);
+        expect(addEnv?.[`GIT_CONFIG_KEY_${addCount - 1}`]).toBe('core.fsmonitor');
+        expect(addEnv?.[`GIT_CONFIG_VALUE_${addCount - 1}`]).toBe('false');
         expect(calls.some(isWorktreeAdd)).toBe(false);
         // Multibox returns a complete tree: no staged or background checkout afterwards.
         expect(calls.some((args) => args[0] === 'checkout')).toBe(false);
@@ -808,11 +915,11 @@ describe('createWorktree naming authority', () => {
       expect(storeSetMock).not.toHaveBeenCalled();
     });
 
-    // Compensation after a later setup failure must keep the dirty check (no -f) and wait
-    // for the deletion (--wait). The carried engine caches came from the base checkout in
-    // this same create, so they must not block it (the native rollback would preserve a
-    // worktree whose ignored file differs from base) nor be compared byte by byte.
-    it('rolls back a failed setup with multibox remove --wait, without force, despite carried caches', async () => {
+    // Compensation after a later setup failure must keep the dirty check (no -f) and use
+    // Multibox's atomic-detach removal (no --wait so background __purge stays throttled).
+    // The carried engine caches came from the base checkout in this same create, so they
+    // must not block it nor be compared byte by byte.
+    it('rolls back a failed setup with multibox remove without force or --wait, despite carried caches', async () => {
       useMultiboxRepo();
       storeSetMock.mockRejectedValueOnce(new Error('metadata failed'));
       const previousGit = gitExecMock.getMockImplementation()!;
@@ -824,13 +931,21 @@ describe('createWorktree naming authority', () => {
       });
 
       await expect(create('mb-rollback')).resolves.toMatchObject({ ok: false });
-      expect(gitExecMock).toHaveBeenCalledWith(
-        ['-c', 'core.longpaths=true', 'multibox', 'remove', '--wait', path.join(baseRepo, '.cindy-worktrees', 'mb-rollback')],
-        baseRepo,
+      const removeCall = gitExecMock.mock.calls.find(
+        ([args, cwd]) =>
+          Array.isArray(args) &&
+          args.join(' ') ===
+            `-c core.longpaths=true multibox remove ${path.join(baseRepo, '.cindy-worktrees', 'mb-rollback')}` &&
+          cwd === baseRepo,
       );
+      expect(removeCall).toBeDefined();
+      const removeEnv = (removeCall?.[2] as { extraEnv?: Record<string, string> } | undefined)?.extraEnv;
+      const removeCount = Number.parseInt(removeEnv?.GIT_CONFIG_COUNT ?? '', 10);
+      expect(removeEnv?.[`GIT_CONFIG_KEY_${removeCount - 1}`]).toBe('core.fsmonitor');
+      expect(removeEnv?.[`GIT_CONFIG_VALUE_${removeCount - 1}`]).toBe('false');
     });
 
-    it('persists multibox metadata/env and streams stderr progress via onProgress', async () => {
+    it('persists multibox metadata/env/warnings and streams stderr progress via onProgress', async () => {
       useMultiboxRepo();
       const previousGit = gitExecMock.getMockImplementation()!;
       gitExecMock.mockImplementation(async (args: string[], cwd?: string, opts?: { onStderrLine?: (line: string) => void }) => {
@@ -838,7 +953,7 @@ describe('createWorktree naming authority', () => {
           opts?.onStderrLine?.('multibox: cloning 100000 files ...');
           opts?.onStderrLine?.('multibox: 42.4%  42400/100000 files  12.3/30.0 GiB  8s');
           return {
-            stdout: '{"method":"reflink","seconds":1.5,"environment":{"UNITY_PROJECT_PATH":"/wt/Client"},"warnings":[]}\n',
+            stdout: '{"method":"reflink","seconds":1.5,"environment":{"UNITY_PROJECT_PATH":"/wt/Client"},"warnings":["Unity Client/Library/ left behind: source 2022.3 vs target 2020.3"]}\n',
             stderr: '',
           };
         }
@@ -856,6 +971,7 @@ describe('createWorktree naming authority', () => {
         meta: {
           multibox: true,
           multiboxEnv: { UNITY_PROJECT_PATH: '/wt/Client' },
+          multiboxWarnings: ['Unity Client/Library/ left behind: source 2022.3 vs target 2020.3'],
         },
       });
       expect(progress).toEqual([

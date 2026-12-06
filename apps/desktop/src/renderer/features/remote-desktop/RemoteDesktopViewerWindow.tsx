@@ -19,9 +19,11 @@ import {
   createLucideIcon,
 } from 'lucide-react';
 import {
+  REMOTE_DESKTOP_CONNECTION_ROUTES,
   REMOTE_DESKTOP_VIDEO_QUALITIES,
   REMOTE_DESKTOP_IDLE_MINUTES,
   REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
+  type RemoteDesktopConnectionRoute,
   type RemoteDesktopDisplayMode,
   type RemoteDesktopVideoQuality,
 } from '@cindy/device-link';
@@ -86,6 +88,12 @@ const QUALITY_LABELS = {
   saver: 'remoteDesktop.viewer.saver',
   hd: 'remoteDesktop.viewer.hd',
 } as const satisfies Record<RemoteDesktopVideoQuality, string>;
+
+const ROUTE_LABELS = {
+  auto: 'remoteDesktop.viewer.routeAuto',
+  direct: 'remoteDesktop.viewer.routeDirect',
+  relay: 'remoteDesktop.viewer.routeRelay',
+} as const satisfies Record<RemoteDesktopConnectionRoute, string>;
 
 const ASPECT_LABELS = {
   original: 'remoteDesktop.viewer.aspectOriginal',
@@ -194,15 +202,15 @@ export function RemoteDesktopViewerWindow() {
       setState(snapshot);
     });
     const off = api.onActive((value) => {
-      if (value.generation !== generation.current || !value.active) setCloseGeneration(null);
-      generation.current = value.generation;
-      if (!value.active) {
+      if (value.generation !== generation.current || !value.active) {
+        setCloseGeneration(null);
         setSettings(null);
         setSelectOpen(false);
         setNotice(null);
         setModes([]);
-        (document.activeElement as HTMLElement | null)?.blur();
+        if (!value.active) (document.activeElement as HTMLElement | null)?.blur();
       }
+      generation.current = value.generation;
     });
     const locale = api.onLocale((value) => {
       // useTranslation's i18n wrapper changes with the locale. Keep the
@@ -759,6 +767,30 @@ export function RemoteDesktopViewerWindow() {
               {preference('hostMute')}
             </div>
             <div className="remote-viewer-panel-section">
+              <FormField
+                label={t('remoteDesktop.viewer.connectionRoute')}
+                hint={t(
+                  state?.preferences.connectionRoute === 'relay' &&
+                    state.turnAvailable === false
+                    ? 'remoteDesktop.viewer.connectionRouteRelayUnavailable'
+                    : 'remoteDesktop.viewer.connectionRouteHint',
+                )}
+                className="remote-viewer-field"
+              >
+                {() => (
+                  <SegmentedControl
+                    fullWidth
+                    aria-label={t('remoteDesktop.viewer.connectionRoute')}
+                    disabled={!state?.ready || state.closing}
+                    value={state?.preferences.connectionRoute ?? 'auto'}
+                    options={REMOTE_DESKTOP_CONNECTION_ROUTES.map((value) => ({
+                      value,
+                      label: t(ROUTE_LABELS[value]),
+                    }))}
+                    onValueChange={(route) => controller.current?.connectionRoute(route)}
+                  />
+                )}
+              </FormField>
               <label className="remote-viewer-toggle-row" htmlFor="viewer-show-connection-info">
                 <span>{t('remoteDesktop.viewer.showConnectionInfo')}</span>
                 <Switch

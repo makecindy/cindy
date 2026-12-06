@@ -112,7 +112,7 @@ export const REMOTE_AGENT_ERROR_CODES = [
   'REMOTE_AGENT_UNAVAILABLE',
   // 那台电脑没有对这个供应商打开「允许被远程调用」(或已关闭)。
   'REMOTE_AGENT_PROVIDER_NOT_ALLOWED',
-  // 供应商组转来的受邀者任务：这台电脑的主人没有同意这个受邀者经组使用(只回给打开时带了 reshareKey 的组所在电脑)。
+  // 供应商组转来的受邀者任务：这台电脑的拥有者没有同意这个受邀者经组使用(只回给打开时带了 reshareKey 的组所在电脑)。
   'REMOTE_AGENT_RESHARE_NOT_ALLOWED',
   // 那台电脑上的 Agent 分叉原生历史失败(电脑本身在线)。只回给分叉请求带了 acceptsForkFailed 的控制端，
   // 旧控制端照旧收到 REMOTE_AGENT_UNAVAILABLE。
@@ -176,6 +176,12 @@ export interface RemoteAgentPushFrame {
 export const REMOTE_AGENT_MAX_PUSH_CHARS = 3 * 1024 * 1024;
 export const REMOTE_AGENT_MAX_DIRECT_STATUS_BATCH = 64;
 
+/** A controller-side user prompt for an outstanding exec-server fs/walk. */
+export interface RemoteAgentWalkApproval {
+  connId: string;
+  requestId: number | string;
+}
+
 export type RemoteAgentRequest =
   | { op: 'caps' }
   | { op: 'company-reporting-challenge'; runId: string }
@@ -231,7 +237,7 @@ export type RemoteAgentRequest =
    * hold：控制端这边还有这个任务的工作在进行、被控端看不到(如 Codex 经执行环境在控制端起的后台进程)，
    * 被控端按有活动处理，不按闲置收回。旧被控端忽略。
    */
-  | { op: 'poll'; runs: Array<{ runId: string; cursor: number; hold?: true }>; waitMs?: number; maxBytes?: number }
+  | { op: 'poll'; runs: Array<{ runId: string; cursor: number; hold?: true; walkApproval?: RemoteAgentWalkApproval }>; waitMs?: number; maxBytes?: number }
   | { op: 'reply'; runId: string; requestId: string; payload: RemoteAgentPayload }
   /** hold: local work has started; protect it with the startup reply before the next poll batch. */
   | { op: 'push'; runId: string; seq: number; frames: RemoteAgentPushFrame[]; hold?: true }
@@ -247,7 +253,7 @@ export type RemoteAgentRequest =
       forgetId: string; cleanupEpoch: number } }
   /**
    * 供应商组转分享(组所在电脑 → 分享来的组内电脑，调用方是那台的受邀者)：组所在电脑把自己分享的人
-   * 经组使用这台电脑的请求整体报上来(整体替换调用方上一份)，那台的主人逐人同意。回包是每一项此刻的结果
+   * 经组使用这台电脑的请求整体报上来(整体替换调用方上一份)，那台电脑的拥有者逐人同意。回包是每一项此刻的结果
    * ({@link RemoteAgentReshareResult})。只发给 caps 声明了 reshareConsent 的电脑；支持大名单的电脑另声明
    * reshareBatch，分片在最后一片到达前不会替换审批名单。
    */
@@ -271,7 +277,7 @@ export const REMOTE_AGENT_RESHARE_BATCH_ID_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
 
 /**
  * 转分享请求里的一个人：组所在电脑分享的人(按账号，不分设备)。key 是组所在电脑按(分享, 成员)派生的不透明键，
- * 打开中转任务时随载荷带上(reshareKey)；昵称与头像由组所在电脑转述，只用来让那台的主人认出是谁。
+ * 打开中转任务时随载荷带上(reshareKey)；昵称与头像由组所在电脑转述，只用来让那台电脑的拥有者认出是谁。
  */
 export interface RemoteAgentReshareEntry {
   key: string;
@@ -363,6 +369,8 @@ export interface RemoteAgentCaps {
    * same account (`open` with the plugin engine kind). Never declared to shared users.
    */
   pluginEngines?: true;
+  /** The host accepts host-tools-only local applications for opted-in plugin engines. */
+  pluginEngineLocalApplication?: true;
   version: number;
   agents: Array<{ kind: RemoteAgentKind; available: boolean }>;
   maxRuns: number;
@@ -374,20 +382,20 @@ export interface RemoteAgentCaps {
   virtualWorkspace?: boolean;
   /**
    * 供应商组：能接受同账号组所在电脑中转过来的受邀者任务(打开时带 relay 键就按受邀者隔离运行)。
-   * 不声明的电脑，组所在电脑不给它分受邀者的任务(否则受邀者会拿到主人级权限)。
+   * 不声明的电脑，组所在电脑不给它分受邀者的任务(否则受邀者会拿到用户级权限)。
    */
   guestRelay?: boolean;
   /** Group relays can query the original member's live model grants before dispatch. */
   relayModelAccess?: boolean;
   /**
-   * 供应商组转分享：受邀者(组所在电脑)可以报上它分享的人、由这台的主人逐人同意(op `reshare`)，组转来的受邀者任务
+   * 供应商组转分享：受邀者(组所在电脑)可以报上它分享的人、由这台电脑的拥有者逐人同意(op `reshare`)，组转来的受邀者任务
    * 只在同意过的人上运行。不声明的电脑给不出同意，组所在电脑不把受邀者的任务分给它。
    */
   reshareConsent?: boolean;
   /** 是否支持带 batch 的转分享请求；未声明时只能使用单片旧协议。 */
   reshareBatch?: boolean;
   /**
-   * 这台电脑的主人设置的闲置收回时长(分钟，0 = 不收回)：任务不忙且闲置满这么久，这台就结束它的 Agent 进程
+   * 这台电脑的拥有者设置的闲置收回时长(分钟，0 = 不收回)：任务不忙且闲置满这么久，这台就结束它的 Agent 进程
    * (事件流 `closed` 带 `idleReclaimed`)。旧版电脑不声明，也不收回。
    */
   idleReclaimMinutes?: number;
@@ -443,7 +451,7 @@ export type RemoteAgentStreamItem =
   | { t: 'cancel'; requestId: string }
   | { t: 'ws'; connId: string; kind: 'open' | 'message' | 'close'; path?: string; data?: string }
   /**
-   * idleReclaimed：被控端按主人设置的时长收回了这个闲置任务(reason 写 `ended`)。新控制端只断开对方的 Agent
+   * idleReclaimed：被控端按用户设置的时长收回了这个闲置任务(reason 写 `ended`)。新控制端只断开对方的 Agent
    * 进程、保留本机部分，下次要它干活时带原来的会话 id 连回；旧控制端不认识这个字段，按 `ended` 静默收起，
    * 下次发消息时重建任务并接回原来的对话。
    */
@@ -810,7 +818,16 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
       if (!Array.isArray(v.runs) || v.runs.length === 0 || v.runs.length > REMOTE_AGENT_MAX_POLL_RUNS) invalid();
       const runs = v.runs.map((item) => {
         const entry = record(item);
+        let walkApproval: RemoteAgentWalkApproval | undefined;
+        if (entry.walkApproval !== undefined) {
+          const { connId, requestId } = record(entry.walkApproval);
+          if (typeof connId !== 'string' || !CONN_ID.test(connId)
+            || !(typeof requestId === 'number' && Number.isSafeInteger(requestId)
+              || typeof requestId === 'string' && requestId.length <= 128)) invalid();
+          walkApproval = { connId, requestId };
+        }
         return {
+          ...(walkApproval ? { walkApproval } : {}),
           runId: id(entry.runId),
           cursor: count(entry.cursor, Number.MAX_SAFE_INTEGER),
           ...(entry.hold === true ? { hold: true as const } : {}),
@@ -979,6 +996,7 @@ export function parseRemoteAgentCaps(value: unknown): RemoteAgentCaps {
     ...(v.sharedImageGeneration === true ? { sharedImageGeneration: true } : {}),
     ...(v.sharedBuiltinOpenAiImage === true ? { sharedBuiltinOpenAiImage: true as const } : {}),
     ...(v.pluginEngines === true ? { pluginEngines: true as const } : {}),
+    ...(v.pluginEngineLocalApplication === true ? { pluginEngineLocalApplication: true as const } : {}),
     ...(v.guestRelay === true ? { guestRelay: true } : {}),
     ...(v.directGuestExecution === true ? { directGuestExecution: true } : {}),
     ...(v.directGuestStandby === true ? { directGuestStandby: true as const } : {}),

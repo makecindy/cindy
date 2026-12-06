@@ -24,7 +24,7 @@ export function UsageCostPopover({
   const pinned = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const suppressFocus = useRef(false);
-  const rows = useUsageCostDetails(sessionId, open, clientId);
+  const rows = useUsageCostDetails(sessionId, open, clientId)?.rows;
   const clear = () => clearTimeout(timer.current);
   const close = () => {
     clear();

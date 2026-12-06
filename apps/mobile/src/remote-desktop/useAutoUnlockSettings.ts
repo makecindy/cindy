@@ -14,7 +14,10 @@ import { useDeviceLink } from "@/device-link/DeviceLinkContext";
 import { remoteCredentials as native } from "../../modules/cindy-remote-credentials/src";
 import { configureCredentialIdentity } from "./credentialIdentity";
 import { credentialStep } from "./credentialDiagnostics";
-import { supportsAutoUnlock } from "./autoUnlockSupport";
+import {
+  biometricVerificationLabelKey,
+  supportsAutoUnlock,
+} from "./autoUnlockSupport";
 import {
   credentialErrorKey,
   RemoteDesktopCredentialSession,
@@ -275,7 +278,7 @@ export function useAutoUnlockSettings(
           ),
         );
         current.check();
-      }, t("remoteDesktop.faceIdVerification"));
+      }, t(biometricVerificationLabelKey()));
     },
     // A deliberate new connection may try again; media retries and iOS
     // inactive transitions (including Face ID) retain attempt suppression.

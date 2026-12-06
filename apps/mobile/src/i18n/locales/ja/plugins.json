@@ -395,6 +395,13 @@
     "failed": "インタラクティブページを有効にできませんでした。接続とプラグインのバージョンを確認し、再試行してください。"
   },
   "openLinkHost": "{{host}} を開く",
+  "structuredStatusRunning": "実行中",
+  "structuredStatusQueued": "キュー待ち",
+  "structuredStatusSuccess": "成功",
+  "structuredStatusFailure": "失敗",
+  "structuredStatusWaiting": "待機中",
+  "structuredStatusCancelled": "キャンセル済み",
+  "structuredStatusSkipped": "スキップ済み",
   "prStatus": {
     "checksFailed": "失敗",
     "checksPending": "進行中",

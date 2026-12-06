@@ -1,11 +1,13 @@
 import {
   askAnswerError,
   askQuestionOptions,
+  parseRecommendedOptionLabel,
   answerKey,
   type AskQuestionContextTarget,
 } from "@cindy/maker-shared";
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { AskOptionRecommendationBadge } from '@/components/chat/AskOptionRecommendation';
 import { Spinner } from '@/components/ui/spinner';
 /**
  * AskUserQuestionPrompt
@@ -46,6 +48,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { useAutoResize } from '@/hooks/useAutoResize';
 import { getVoiceInputSettings, useVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import { shouldCardShortcutYield } from '@/lib/editableKeyboardTarget';
+import { useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { cn } from '@/lib/utils';
 import type { AskUserDraft, AskUserViewerState, PendingAskUser } from '@/lib/makerChatStore';
@@ -157,6 +160,8 @@ function AutoGrowingAnswerTextarea({
 // ---------------------------------------------------------------------------
 
 interface AskUserQuestionPromptProps {
+  /** Only the task owning hardware actions may consume window-level shortcuts. */
+  keyboardShortcutsEnabled?: boolean;
   voiceBridge?: VoiceQuestionBridge;
   /**
    * The card belongs to an Orca lead. When no card holds focus, the voice
@@ -244,6 +249,7 @@ export function AskUserQuestionPrompt({
 }
 
 function AskUserQuestionForm({
+  keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
   sessionId,
   allowImageAttachments = false,
   pending,
@@ -261,6 +267,10 @@ function AskUserQuestionForm({
   hostVisible = true,
 }: AskUserQuestionPromptProps) {
   const { t } = useTranslation();
+  // A companion split pane (e.g. a group chat) reports whether it owns the route;
+  // callers that already pass task ownership are unaffected outside such panes.
+  const paneFocused = useSplitPaneFocus();
+  const keyboardShortcutsEnabled = keyboardShortcutsRequested && paneFocused;
   const fileContext = useChatSessionFile();
   const { requestId, questions } = pending;
   const totalQuestions = questions.length;
@@ -1234,6 +1244,7 @@ function AskUserQuestionForm({
 
   // ── Keyboard shortcuts ──
   useEffect(() => {
+    if (!keyboardShortcutsEnabled) return;
     const handler = (e: KeyboardEvent) => {
       // File previews can keep focus on their question or option link. Their keys
       // must never select or skip an answer, including during the closing fade.
@@ -1307,6 +1318,7 @@ function AskUserQuestionForm({
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, [
+    keyboardShortcutsEnabled,
     referencePreviewOpen,
     viewerState,
     options,
@@ -1918,14 +1930,21 @@ function AskUserQuestionForm({
         {options.length > 0 && (
           <div className="overflow-hidden rounded-xl border border-[var(--ask-option-border)] bg-[var(--ask-option-list-bg)]">
             {options.map((opt, idx) => {
+              const { displayLabel, recommended } = parseRecommendedOptionLabel(opt.label, opt.recommended);
+              const selected = isMultiSelect || singleSelectDraftMode ? selectedLabels.has(opt.label) : existingAnswer === opt.label;
               const rowClassName = cn(
                 'flex w-full items-center justify-between px-4 py-3.5 text-left',
-                'transition-colors hover:bg-[var(--ask-option-hover)]',
+                'transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]',
+                'hover:bg-[var(--ask-option-hover)]',
+                selected && !isMultiSelect && 'bg-[var(--ask-option-hover)]',
               );
               const optionText = (
                 <div className="min-w-0 flex-1">
-                  <div className="break-words text-14 font-medium text-[var(--ask-option-label)] [overflow-wrap:anywhere]">
-                    {opt.label}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 break-words text-14 font-medium text-[var(--ask-option-label)] [overflow-wrap:anywhere]">
+                      {displayLabel}
+                    </div>
+                    {recommended && <AskOptionRecommendationBadge />}
                   </div>
                   {opt.description && (
                     <div className="mt-1 break-words text-13 text-[var(--ask-option-desc)] [overflow-wrap:anywhere]">
@@ -1971,9 +1990,6 @@ function AskUserQuestionForm({
                       className={cn(
                         rowClassName,
                         voiceLocked ? 'cursor-not-allowed' : 'cursor-pointer',
-                        // Highlight selected option in draft mode or when revisiting single-select via Back
-                        (singleSelectDraftMode ? selectedLabels.has(opt.label) : existingAnswer === opt.label) &&
-                          'bg-[var(--ask-option-hover)]',
                       )}
                       onClick={() => handleSingleSelect(opt.label)}
                     >

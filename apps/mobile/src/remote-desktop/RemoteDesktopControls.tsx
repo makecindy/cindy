@@ -16,6 +16,7 @@ import {
 } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import type {
+  RemoteDesktopConnectionRoute,
   RemoteDesktopDisplay,
   RemoteDesktopVideoSettings,
   RemoteDesktopDisplayMode,
@@ -99,6 +100,9 @@ export function RemoteDesktopControls({
     busy: boolean;
     modesSupported: boolean;
     displayGeometry?: string;
+    connectionRoute?: RemoteDesktopConnectionRoute;
+    turnAvailable?: boolean | null;
+    onConnectionRoute?(route: RemoteDesktopConnectionRoute): void;
     viewerDisplaySupported?: boolean;
     autoFitEnabled?: boolean;
     onFitDisplay?(): void;

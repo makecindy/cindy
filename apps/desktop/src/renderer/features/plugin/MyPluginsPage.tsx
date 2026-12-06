@@ -856,7 +856,7 @@ export function MyPluginsPage({
   ) : null;
   const cancelAction = selectedSummary?.canCancelReview && plugin?.actions.submitUpdate && writeReady ? (
     <Button variant="secondary" size="sm" compact loading={cancelBusy} disabled={cancelBusy}
-      className="ms-auto max-w-full whitespace-normal" onClick={() => void cancelReview(plugin, selectedSummary)}>
+      className="ms-auto h-auto min-h-7 max-w-full whitespace-normal py-1" onClick={() => void cancelReview(plugin, selectedSummary)}>
       {t(`${copy}.cancelReview`)}
     </Button>
   ) : null;

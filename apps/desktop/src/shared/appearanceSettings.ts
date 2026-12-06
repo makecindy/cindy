@@ -56,6 +56,8 @@ export interface WallpaperDownloadProgress {
 export interface AppearanceSettings extends PluginAppearanceSettingsFields {
   /** Read-only projection from the Host override owner, never a writable field. */
   customizedKeys?: readonly string[];
+  /** Present during playlist playback; empty when no single custom file was saved. */
+  singleWallpaperUrlDuringPlaylist?: string;
   density: number;
   motion: number;
   terminalFontResource?: AppearanceFontResource;
@@ -283,6 +285,7 @@ export function normalizeAppearanceSettings(raw: unknown): AppearanceSettings {
   const value = raw as Record<string, unknown>;
   return {
     ...normalizePluginAppearanceSettings(value),
+    ...(typeof value.singleWallpaperUrlDuringPlaylist === 'string' ? { singleWallpaperUrlDuringPlaylist: normalizeCustomWallpaperUrl(value.singleWallpaperUrlDuringPlaylist) } : {}),
     ...(Array.isArray(value.customizedKeys) && value.customizedKeys.length <= 128 && value.customizedKeys.every(key => typeof key === 'string')
       ? { customizedKeys: value.customizedKeys as string[] } : {}),
     density: typeof value.density === 'number' && Number.isFinite(value.density) ? Math.min(1.25, Math.max(0.75, value.density)) : 1,

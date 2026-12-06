@@ -10,7 +10,7 @@ import { useAutoResumeNewSessionDraft, useNewSessionDurableEdit } from '@/sessio
 const outbox = vi.hoisted(() => ({
   records: [] as DurableOutboxRecord[], listeners: new Set<() => void>(),
   ready: vi.fn(), claim: vi.fn(), release: vi.fn(), find: vi.fn(), merge: vi.fn(),
-  saveEdit: vi.fn(),
+  saveEdit: vi.fn(), findFailed: vi.fn(), returnToEdit: vi.fn(), recoverComposer: vi.fn(async () => {}),
 }));
 vi.mock('@/session/mobileDurableOutbox', () => ({
   getCurrentMobileOutboxRecords: () => outbox.records,
@@ -25,11 +25,14 @@ vi.mock('@/session/mobileDurableOutbox', () => ({
 vi.mock('@/session/newSessionCreation', () => ({
   completeNewSessionDurableEdit: outbox.claim,
   findNewSessionEditDraft: outbox.find,
+  findFailedCreationForEditor: outbox.findFailed,
+  recoverSavedCreationComposer: outbox.recoverComposer,
   subscribeNewSessionCreationTasks: (listener: () => void) => {
     outbox.listeners.add(listener);
     return () => outbox.listeners.delete(listener);
   },
 }));
+vi.mock('@/session/returnNewSessionToEdit', () => ({ returnNewSessionToEdit: outbox.returnToEdit }));
 vi.mock('@/session/mergeNewSessionEditFollowUps', () => ({ mergeNewSessionEditFollowUps: outbox.merge }));
 vi.mock('@/session/persistNewSessionCreationDraft', () => ({ persistNewSessionDraftEdit: outbox.saveEdit }));
 type EditProps = Omit<Parameters<typeof useNewSessionDurableEdit>[0], 'onRestore'>;
@@ -47,7 +50,7 @@ function Editor(props: EditProps) {
 }
 function BlankForm(props: ResumeProps) {
   const [route, setRoute] = useState('');
-  useAutoResumeNewSessionDraft({ ...props, onResume: params => setRoute(`${params.deviceId}/${params.recoverySessionId}`) });
+  useAutoResumeNewSessionDraft({ ...props, onResume: params => setRoute(`${params.deviceId}/${params.recoverySessionId ?? params.editSessionId}`) });
   return <span>{route}</span>;
 }
 let root: Root;
@@ -81,6 +84,8 @@ beforeEach(() => {
       draft: { agentKind: 'codex', workspaceKind: 'dialogue', model: 'model', effort: 'medium',
         permissionMode: 'auto', workingDir: '', providerId: 'openai', fastMode: false, firstMessage: 'Saved draft' } },
   }];
+  outbox.findFailed.mockReset();
+  outbox.returnToEdit.mockReset();
   outbox.find.mockReset().mockImplementation(() => outbox.records[0]);
   outbox.merge.mockReset().mockImplementation(async () => outbox.records[0]);
   outbox.saveEdit.mockReset().mockImplementation(async (record, change) => ({
@@ -88,7 +93,7 @@ beforeEach(() => {
   }));
   edit = { sessionId: 'task', deviceId: 'device', owner, hasInput: () => hasInput, leaveForeignRecovery: () => false, onEdited: vi.fn() };
   hasInput = false;
-  resume = { enabled: true, deviceId: 'device', workingDir: '/repo', owner, hasInput: () => hasInput };
+  resume = { enabled: true, deviceId: 'device', workingDir: '/repo', owner, hasInput: () => hasInput, onError: vi.fn() };
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -98,6 +103,22 @@ afterEach(() => {
   container.remove();
   setMobileAuthOwner(null);
   actEnvironment.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
+});
+
+// Unit: a submit can fail after its preview closed. An async recovery may only take over a still-blank form.
+it.each([false, true])('opens a live failed draft only while the new form is empty (new input: %s)', async typed => {
+  outbox.findFailed.mockReturnValue({ sessionId: 'warm', startedAt: 2 });
+  let finish!: () => void;
+  outbox.returnToEdit.mockImplementation(({ onReady }) => new Promise<void>(resolve => {
+    finish = () => { onReady({ deviceId: 'device', editSessionId: 'warm' }); resolve(); };
+  }));
+  await renderBlank();
+  await act(async () => ready());
+  await notify();
+  expect(outbox.returnToEdit).toHaveBeenCalledOnce();
+  hasInput = typed;
+  await act(async () => finish());
+  expect(container.textContent).toBe(typed ? '' : 'device/warm');
 });
 
 it('restores text and the saved failure once, preserving edits across renders and notifications', async () => {

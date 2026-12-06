@@ -81,3 +81,23 @@ export function projectCreationFolderName(input: string): string {
     ? "Project"
     : name;
 }
+
+/** Format a preview with the target computer's path conventions before allocation. */
+export function projectCreationDirectoryPreview(
+  root: string | undefined,
+  platform: string | undefined,
+  name: string,
+): string {
+  const folder = projectCreationFolderName(name);
+  if (!root) return folder;
+  const windows = platform === "win32";
+  const separator = windows ? "\\" : "/";
+  const base = windows ? root.replace(/[\\/]+$/, "") : root.replace(/\/+$/, "");
+  return base + separator + folder;
+}
+
+export interface ProjectFolderAvailability {
+  requestedPath: string;
+  availablePath: string;
+  existingKind: "directory" | "other" | null;
+}

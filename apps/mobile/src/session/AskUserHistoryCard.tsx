@@ -6,6 +6,8 @@ import {
   answerKey,
   askQuestionOptions,
   encodeMultiSelectAnswer,
+  parseRecommendedOptionLabel,
+  presentAskAnswerItem,
   type AskQuestion,
   type AskQuestionContextMessage,
   type AskQuestionContextTarget,
@@ -14,6 +16,7 @@ import {
 } from '@cindy/maker-shared/interaction';
 import { parseToolResultPayload } from '@cindy/maker-shared';
 import { Text, TextInput } from '@/components/AppText';
+import { AskOptionTitle } from './AskOptionRecommendation';
 import type { RemoteMessage } from '@/session/types';
 import {
   fontWeight,
@@ -59,43 +62,44 @@ function readAskUserRequestId(content: unknown): string | undefined {
   return undefined;
 }
 
-/** Project Mobile RemoteMessages into lightweight context descriptors for source-jump links. */
-export function toMobileAskQuestionContextMessages(
-  messages: readonly RemoteMessage[],
-): AskQuestionContextMessage[] {
-  return messages.map((msg) => {
-    const clientId = msg.clientId || msg.id;
-    if (msg.role === 'tool_result') {
-      const raw = typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content ?? '');
-      const payload = parseToolResultPayload(raw);
-      const imageRefs: string[] = [];
-      if (payload && payload._xdt_render_image !== false) {
-        if (Array.isArray(payload.xdt_media_produced)) {
-          for (const url of payload.xdt_media_produced) {
-            if (typeof url === 'string' && url.trim()) imageRefs.push(url.trim());
-          }
+const mobileAskQuestionContextCache = new WeakMap<RemoteMessage, AskQuestionContextMessage>();
+
+function toMobileAskQuestionContextMessage(msg: RemoteMessage): AskQuestionContextMessage {
+  const cached = mobileAskQuestionContextCache.get(msg);
+  if (cached) return cached;
+  const clientId = msg.clientId || msg.id;
+  let result: AskQuestionContextMessage;
+  if (msg.role === 'tool_result') {
+    const raw = typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content ?? '');
+    const payload = parseToolResultPayload(raw);
+    const imageRefs: string[] = [];
+    if (payload && payload._xdt_render_image !== false) {
+      if (Array.isArray(payload.xdt_media_produced)) {
+        for (const url of payload.xdt_media_produced) {
+          if (typeof url === 'string' && url.trim()) imageRefs.push(url.trim());
         }
-        const processMedia = (payload as { cindy_process_media?: unknown }).cindy_process_media;
-        if (Array.isArray(processMedia)) {
-          for (const entry of processMedia) {
-            if (!entry || typeof entry !== 'object') continue;
-            const rec = entry as { kind?: unknown; url?: unknown };
-            if (rec.kind === 'image' && typeof rec.url === 'string' && rec.url.trim()) {
-              imageRefs.push(rec.url.trim());
-            }
+      }
+      const processMedia = (payload as { cindy_process_media?: unknown }).cindy_process_media;
+      if (Array.isArray(processMedia)) {
+        for (const entry of processMedia) {
+          if (!entry || typeof entry !== 'object') continue;
+          const rec = entry as { kind?: unknown; url?: unknown };
+          if (rec.kind === 'image' && typeof rec.url === 'string' && rec.url.trim()) {
+            imageRefs.push(rec.url.trim());
           }
         }
       }
-      return {
-        clientId,
-        id: msg.id,
-        role: msg.role,
-        ...(msg.toolUseId ? { toolUseId: msg.toolUseId } : {}),
-        hasImage: imageRefs.length > 0,
-        ...(imageRefs.length > 0 ? { imageRefs } : {}),
-      };
     }
-    return {
+    result = {
+      clientId,
+      id: msg.id,
+      role: msg.role,
+      ...(msg.toolUseId ? { toolUseId: msg.toolUseId } : {}),
+      hasImage: imageRefs.length > 0,
+      ...(imageRefs.length > 0 ? { imageRefs } : {}),
+    };
+  } else {
+    result = {
       clientId,
       id: msg.id,
       role: msg.role,
@@ -103,7 +107,16 @@ export function toMobileAskQuestionContextMessages(
       ...(msg.toolUseId ? { toolUseId: msg.toolUseId } : {}),
       ...(msg.role === 'ask_user' ? { askUserRequestId: readAskUserRequestId(msg.content) } : {}),
     };
-  });
+  }
+  mobileAskQuestionContextCache.set(msg, result);
+  return result;
+}
+
+/** Project Mobile RemoteMessages into lightweight context descriptors for source-jump links. */
+export function toMobileAskQuestionContextMessages(
+  messages: readonly RemoteMessage[],
+): AskQuestionContextMessage[] {
+  return messages.map(toMobileAskQuestionContextMessage);
 }
 
 interface AskUserHistoryCardProps {
@@ -168,7 +181,7 @@ export function AskUserHistoryCard({
         }
       } else {
         const custom = (customTexts[k] ?? '').trim();
-        const chosen = (draftAnswers[k] ?? '').trim();
+        const chosen = draftAnswers[k] ?? '';
         const value = custom || chosen;
         if (value) out[k] = value;
       }
@@ -316,11 +329,14 @@ export function AskUserHistoryCard({
                     {t('interaction.panel.questionSkipped')}
                   </Text>
                 ) : (
-                  item.answerItems.map((ans, ansIndex) => (
-                    <Text key={ansIndex} selectable style={styles.answerText}>
-                      {ans}
-                    </Text>
-                  ))
+                  item.answerItems.map((answer, ansIndex) => {
+                    const { displayLabel, recommended } = presentAskAnswerItem(answer, options);
+                    return recommended ? (
+                      <View key={ansIndex} accessible accessibilityLabel={t('interaction.panel.recommendedOption', { label: displayLabel })}>
+                        <AskOptionTitle displayLabel={displayLabel} recommended selectable style={styles.answerText} />
+                      </View>
+                    ) : <Text key={ansIndex} selectable style={styles.answerText}>{displayLabel}</Text>;
+                  })
                 )}
               </View>
               {showInlineToggleOnAnswer ? followUpToggle : null}
@@ -329,6 +345,7 @@ export function AskUserHistoryCard({
             {followUpOpen && item.status === 'unanswered' ? (
               <View style={styles.followUpEditor} testID={`message.askUserCard.editor.${index}`}>
                 {options.map((opt, optIdx) => {
+                  const { displayLabel, recommended } = parseRecommendedOptionLabel(opt.label, opt.recommended);
                   const selected = item.question.multiSelect
                     ? (multiSelections[item.key] ?? []).includes(opt.label)
                     : draftAnswers[item.key] === opt.label && !(customTexts[item.key] ?? '').trim();
@@ -336,6 +353,10 @@ export function AskUserHistoryCard({
                     <Pressable
                       key={`${opt.label}:${optIdx}`}
                       accessibilityRole="button"
+                      accessibilityState={{ selected, disabled: submitting }}
+                      accessibilityLabel={recommended
+                        ? [t('interaction.panel.recommendedOption', { label: displayLabel }), opt.description].filter(Boolean).join(' ')
+                        : undefined}
                       disabled={submitting}
                       onPress={() => {
                         if (item.question.multiSelect) {
@@ -368,7 +389,7 @@ export function AskUserHistoryCard({
                         ) : null}
                       </View>
                       <View style={styles.optionCopy}>
-                        <Text style={styles.optionTitle}>{opt.label}</Text>
+                        <AskOptionTitle displayLabel={displayLabel} recommended={recommended} style={styles.optionTitle} />
                         {opt.description ? <Text style={styles.optionDesc}>{opt.description}</Text> : null}
                       </View>
                     </Pressable>

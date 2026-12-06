@@ -28,6 +28,19 @@ const targets = [
 describe('remote resource discovery', () => {
   afterEach(() => vi.useRealTimers());
 
+  // #14908, unit: the real list adapter must preserve task/root query and the
+  // opaque next-page cursor; otherwise results after the first 200 disappear.
+  it('forwards scoped card discovery and paging without changing legacy list requests', async () => {
+    const invoke = vi.fn<RemoteInvoke>().mockResolvedValue({ collectionId: 'plugin-results', revision: '1', items: [] });
+    await listRemoteCollection(invoke as RemoteInvoke, targets[0], 'plugin-results', undefined, '["s","root"]', 'root::sp1');
+    expect(invoke).toHaveBeenCalledWith('mac-1', 'maker:remote-resources:list', [expect.objectContaining({
+      collectionId: 'plugin-results', query: '["s","root"]', cursor: 'root::sp1', limit: 200,
+    })]);
+    await listRemoteCollection(invoke as RemoteInvoke, targets[0], 'plugin-results');
+    expect(invoke.mock.calls[1][2]?.[0]).not.toHaveProperty('cursor');
+    expect(invoke.mock.calls[1][2]?.[0]).not.toHaveProperty('query');
+  });
+
   // PR #10117: a transient manifest failure must recover without presence polling.
   // Existing unit coverage only exercised one-shot discovery. These inputs cover
   // partial failure, bounded retries, permanent denial and cancellation/late replies
@@ -43,7 +56,8 @@ describe('remote resource discovery', () => {
     const progress = vi.fn();
     const result = discoverRemoteHomeCollections(invoke as RemoteInvoke, targets, 'en', [], progress, controller.signal);
     await vi.advanceTimersByTimeAsync(0);
-    expect(progress).toHaveBeenLastCalledWith([expect.objectContaining({ targets: [targets[0]] })]);
+    expect(progress).toHaveBeenLastCalledWith([expect.objectContaining({ targets: [targets[0]] })],
+      expect.objectContaining({ target: targets[0] }));
     await vi.advanceTimersByTimeAsync(4999);
     expect(invoke).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(1);
@@ -232,7 +246,7 @@ describe('remote resource discovery', () => {
     const previous = [{ id: 'teammates', title: "Buddies", resourceKind: 'bot', placement: 'home-scope', targets: [targets[0]] }];
     const progress = vi.fn();
     await expect(discoverRemoteHomeCollections(invoke, targets, 'en', previous, progress)).resolves.toEqual([]);
-    expect(progress).toHaveBeenLastCalledWith([]);
+    expect(progress).toHaveBeenLastCalledWith([], { target: targets[0], manifest: { protocolVersion: 1, collections: [] } });
   });
 
   it('treats an old host as unsupported while retaining collections from newer hosts', async () => {

@@ -138,8 +138,10 @@ describe('provider routes', () => {
       ]),
     });
     expect(config.sourceRoutes?.[0].sources).toEqual([
-      { providerId: 'openai' }, { providerId: 'byok-1' },
-      { providerId: 'openai', agentDeviceId: 'other' }, { providerId: 'openai', agentDeviceId: 'newer' },
+      { providerId: 'openai' },
+      { providerId: 'byok-1' },
+      { providerId: 'openai', agentDeviceId: 'other' },
+      { providerId: 'openai', agentDeviceId: 'newer' },
     ]);
     const where = childrenOf(config, 'auto:openai').flatMap((route) => route.candidates.map((item) => item.agentDeviceId ?? 'local'));
     expect(where).not.toContain('laptop');
@@ -594,6 +596,7 @@ describe('provider routes', () => {
       available: () => true,
     });
     // 本机 2 个账号拆平为 2 个独立来源；另一台电脑 被本机 default 覆盖而剔除；mini 因多了旧型号保留；分享与 BYOK 各自独立。
+    // 各来源默认同档，未手动排过的成员保留发现顺序。
     expect(config.sourceRoutes?.[0]?.sources).toEqual([
       { providerId: 'openai', accountId: 'default' },
       { providerId: 'openai', accountId: 'second' },
@@ -610,6 +613,55 @@ describe('provider routes', () => {
       ['openai', null, 'share:alex'],
     ]);
     expect(expanded.get('GPT-5.3-CODEX-SPARK')?.map((c) => c.agentDeviceId)).toEqual(['mini']);
+
+    // 手动排过的成员优先，之后按目录顺序补上新成员；
+    // 用户在 autoSources 里显式调整的 tier 覆盖应随合成与展开透传到具体候选。
+    const apiKey = view('openai-api', 'OpenAI API', 'codex', ['gpt-6.2-sol'], {
+      source: 'user',
+      logoKind: 'openai',
+      access: { kind: 'api' },
+    });
+    const reordered = effectiveModelGroupsConfig({
+      routes: [],
+      autoSources: {
+        'auto:openai': [
+          { providerId: 'byok-1', tier: 'primary' },
+          { providerId: 'openai', accountId: 'default', tier: 'secondary' },
+        ],
+      },
+    }, {
+      views: [apiKey, byok, localOpenAi],
+      localAccounts,
+      agents: AGENTS,
+      available: () => true,
+    });
+    expect(reordered.sourceRoutes?.[0]?.sources).toEqual([
+      { providerId: 'byok-1', tier: 'primary' },
+      { providerId: 'openai', accountId: 'default', tier: 'secondary' },
+      { providerId: 'openai-api' },
+      { providerId: 'openai', accountId: 'second' },
+    ]);
+    const reorderedCandidates = childrenOf(reordered, 'auto:openai').find((r) => r.name === 'GPT-6.2-SOL')?.candidates;
+    expect(reorderedCandidates?.map((c) => [c.providerId, c.accountId ?? null, c.tier ?? null])).toEqual([
+      ['byok-1', null, 'primary'],
+      ['openai', 'default', 'secondary'],
+      ['openai-api', null, null],
+      ['openai', 'second', null],
+    ]);
+    const defaultSorted = effectiveModelGroupsConfig({ routes: [] }, {
+      views: [apiKey, byok, localOpenAi],
+      localAccounts,
+      agents: AGENTS,
+      available: () => true,
+    });
+    // 目录里 API Key 排在首位也不能把整个 OpenAI 路由改名为 OpenAI API。
+    expect(defaultSorted.sourceRoutes?.[0]?.name).toBe('OpenAI');
+    expect(defaultSorted.sourceRoutes?.[0]?.sources).toEqual([
+      { providerId: 'openai-api' },
+      { providerId: 'byok-1' },
+      { providerId: 'openai', accountId: 'default' },
+      { providerId: 'openai', accountId: 'second' },
+    ]);
 
     // 单独关掉第 2 个本机账号：只停用该账号，第 1 个账号与其余来源照常启用。
     const withSecondOff = effectiveModelGroupsConfig({
@@ -1144,4 +1196,209 @@ it.each(['subscription', 'mixed'] as const)('lists each real %s account once and
   expect(shared.candidates.map(({ providerId, accountId, off, weight }) => ({ providerId, accountId, ...(off ? { off } : {}), ...(weight ? { weight } : {}) }))).toEqual(selected);
   const split = read(aliases.map(alias => ({ ...alias, subscriptionPoolAlias: undefined, subscriptionPoolTarget: undefined })), accounts.slice(0, 1));
   expect(split.sourceRoutes?.find(route => route.auto)?.sources.some(source => source.providerId === aliases[0].id)).toBe(true);
+});
+
+// 回归(独立审查 P1 #3)：整供应商旧记录里的 tier 覆盖在账号池拆平时只继承给订阅账号，并入的独立 API Key 保留自己的默认档。
+it('does not inherit whole-provider tier overrides onto merged pay-as-you-go API key pool accounts', () => {
+  const localOpenAi = view('openai', 'OpenAI', 'codex', ['gpt-6-luna'], { subscriptionAccountKeys: ['acct-a'] });
+  const localAccounts = new Map([['openai', [
+    { id: 'default', label: 'first@example.com', accountKey: 'acct-a', usable: true },
+    { id: 'key-member', label: 'API Key', apiConnectionId: 'openai-api', usable: true },
+  ]]]);
+  const autoConfig = effectiveModelGroupsConfig({
+    routes: [],
+    autoSources: { 'auto:openai': [{ providerId: 'openai', tier: 'primary' }] },
+  }, {
+    views: [localOpenAi],
+    localAccounts,
+    agents: AGENTS,
+    available: () => true,
+  });
+  expect(autoConfig.sourceRoutes?.find((r) => r.id === 'auto:openai')?.sources).toEqual([
+    { providerId: 'openai', accountId: 'default', tier: 'primary' },
+    { providerId: 'openai', accountId: 'key-member' },
+  ]);
+
+  const manualConfig = effectiveModelGroupsConfig({
+    routes: [],
+    sourceRoutes: [{
+      id: 'manual-openai', name: 'Manual OpenAI', strategy: 'expiring',
+      sources: [{ providerId: 'openai', tier: 'primary' }],
+    }],
+  }, {
+    views: [localOpenAi],
+    localAccounts,
+    agents: AGENTS,
+    available: () => true,
+  });
+  expect(manualConfig.sourceRoutes?.find((r) => r.id === 'manual-openai')?.sources).toEqual([
+    { providerId: 'openai', accountId: 'default', tier: 'primary' },
+    { providerId: 'openai', accountId: 'key-member' },
+  ]);
+});
+
+// 回归（#15255）：Anthropic 账号池不产出工作区级 subscriptionAccountKeys（subscription-account-pools.md）；
+// 两台同账号在线设备均提供相同 Claude 模型且任一侧为缺完整账号键的 Anthropic 订阅池时，
+// buildAutoSourceRoutes 不得经 listedSourceFolds 退化为按供应商 ID（"anthropic" === "anthropic"）提前剔除远端设备。
+// 生产入口：effectiveModelGroupsConfig + pickModelGroupCandidate。
+// 覆盖缺口：此前多机账号池去重用例均使用带 subscriptionAccountKeys 的 OpenAI，未覆盖生产端无 accountKey 的 Anthropic 池。
+// 最小失败输入：本机 Anthropic 池 {1,2}（无 accountKey）+ 远端 B 同模型 Anthropic 池 {1,2,3}（无 subscriptionAccountKeys）。Tier: unit。
+it('keeps remote Anthropic pool devices in auto:anthropic when subscriptionAccountKeys are absent and routes to/away from B per toggle', () => {
+  const models = ['claude-sonnet-4-6', 'claude-opus-4-6'];
+  const claudeView = (extra: Record<string, unknown> = {}) => view('anthropic', 'Anthropic', 'claude-code', models, {
+    auth: { method: 'oauth', native: 'claude' },
+    logoKind: 'anthropic',
+    ...extra,
+  });
+  const localPoolA = claudeView({ subscriptionAccountPool: 'anthropic' });
+  const remotePoolB = claudeView({
+    subscriptionAccountPool: 'anthropic',
+    remoteInvocationEnabled: true,
+    subscriptionAccount: { source: 'local', identity: 'acc1@example.test' },
+  });
+  const localAccountsA = new Map([['anthropic', [
+    { id: 'default', label: 'acc1@example.test', usable: true },
+    { id: 'acc-2', label: 'acc2@example.test', usable: true },
+  ]]]);
+  const catalogA = {
+    views: [localPoolA],
+    localAccounts: localAccountsA,
+    agents: AGENTS,
+    remote: new Map([['device-b', [remotePoolB]]]),
+    available: () => true,
+  };
+
+  // 1. A 的「可用的来源」保留两个本机账号和一行 B 的 Anthropic。
+  const configA = effectiveModelGroupsConfig({ routes: [] }, catalogA);
+  expect(configA.sourceRoutes?.find((r) => r.id === 'auto:anthropic')?.sources).toEqual([
+    { providerId: 'anthropic', accountId: 'default' },
+    { providerId: 'anthropic', accountId: 'acc-2' },
+    { providerId: 'anthropic', agentDeviceId: 'device-b' },
+  ]);
+  const sonnetDefault = childrenOf(configA, 'auto:anthropic').find((r) => r.parent?.model === 'claude-sonnet-4-6')!;
+  expect(sonnetDefault.candidates.map((c) => [c.providerId, c.accountId ?? null, c.agentDeviceId ?? null])).toEqual([
+    ['anthropic', 'default', null],
+    ['anthropic', 'acc-2', null],
+    ['anthropic', null, 'device-b'],
+  ]);
+
+  // 2. 同一模型展开后，仅启用 B 时能选中 B；关闭 B 后不再选中它。
+  const factsOf = (candidates: readonly ModelGroupCandidate[]) => candidates.map((candidate) => ({
+    candidate,
+    available: true,
+    modelName: candidate.model,
+    sourceName: candidate.agentDeviceId ? 'Anthropic · device-b' : 'Anthropic',
+    windows: [],
+  }));
+  const onlyBConfig = effectiveModelGroupsConfig({
+    routes: [],
+    autoSources: {
+      'auto:anthropic': [
+        { providerId: 'anthropic', accountId: 'default', off: true },
+        { providerId: 'anthropic', accountId: 'acc-2', off: true },
+        { providerId: 'anthropic', agentDeviceId: 'device-b' },
+      ],
+    },
+  }, catalogA);
+  const sonnetOnlyB = childrenOf(onlyBConfig, 'auto:anthropic').find((r) => r.parent?.model === 'claude-sonnet-4-6')!;
+  const pickedB = pickModelGroupCandidate(sonnetOnlyB, factsOf(sonnetOnlyB.candidates), { now: 1_000_000 });
+  expect(pickedB.index).not.toBeNull();
+  expect(sonnetOnlyB.candidates[pickedB.index!]).toMatchObject({ providerId: 'anthropic', agentDeviceId: 'device-b' });
+
+  const bOffConfig = effectiveModelGroupsConfig({
+    routes: [],
+    autoSources: {
+      'auto:anthropic': [
+        { providerId: 'anthropic', accountId: 'default' },
+        { providerId: 'anthropic', accountId: 'acc-2', off: true },
+        { providerId: 'anthropic', agentDeviceId: 'device-b', off: true },
+      ],
+    },
+  }, catalogA);
+  const sonnetBOff = childrenOf(bOffConfig, 'auto:anthropic').find((r) => r.parent?.model === 'claude-sonnet-4-6')!;
+  const pickedWithoutB = pickModelGroupCandidate(sonnetBOff, factsOf(sonnetBOff.candidates), { now: 1_000_000 });
+  expect(pickedWithoutB.index).not.toBeNull();
+  expect(sonnetBOff.candidates[pickedWithoutB.index!]).toMatchObject({ providerId: 'anthropic', accountId: 'default' });
+  expect(sonnetBOff.candidates[pickedWithoutB.index!]?.agentDeviceId).toBeUndefined();
+
+  const allOffConfig = effectiveModelGroupsConfig({
+    routes: [],
+    autoSources: {
+      'auto:anthropic': [
+        { providerId: 'anthropic', accountId: 'default', off: true },
+        { providerId: 'anthropic', accountId: 'acc-2', off: true },
+        { providerId: 'anthropic', agentDeviceId: 'device-b', off: true },
+      ],
+    },
+  }, catalogA);
+  const sonnetAllOff = childrenOf(allOffConfig, 'auto:anthropic').find((r) => r.parent?.model === 'claude-sonnet-4-6')!;
+  const pickedNone = pickModelGroupCandidate(sonnetAllOff, factsOf(sonnetAllOff.candidates), { now: 1_000_000 });
+  expect(pickedNone.index).toBeNull();
+
+  // 3. 任一侧为缺账号键的 Anthropic 订阅池时（单账号本机 + 多账号远端 / 多账号本机 + 单账号内置远端 / 无本机 + 多台远端池），都不因 ID 相同误折。
+  const singleLocalVsRemotePool = effectiveModelGroupsConfig({ routes: [] }, {
+    views: [claudeView()],
+    agents: AGENTS,
+    remote: new Map([['device-b', [remotePoolB]]]),
+    available: () => true,
+  });
+  expect(singleLocalVsRemotePool.sourceRoutes?.find((r) => r.id === 'auto:anthropic')?.sources).toEqual([
+    { providerId: 'anthropic' },
+    { providerId: 'anthropic', agentDeviceId: 'device-b' },
+  ]);
+
+  const remoteSingleOtherEmail = claudeView({
+    remoteInvocationEnabled: true,
+    subscriptionAccount: { source: 'local', identity: 'acc4@example.test' },
+  });
+  const localPoolVsSingleRemote = effectiveModelGroupsConfig({ routes: [] }, {
+    views: [localPoolA],
+    localAccounts: localAccountsA,
+    agents: AGENTS,
+    remote: new Map([['device-c', [remoteSingleOtherEmail]]]),
+    available: () => true,
+  });
+  expect(localPoolVsSingleRemote.sourceRoutes?.find((r) => r.id === 'auto:anthropic')?.sources).toEqual([
+    { providerId: 'anthropic', accountId: 'default' },
+    { providerId: 'anthropic', accountId: 'acc-2' },
+    { providerId: 'anthropic', agentDeviceId: 'device-c' },
+  ]);
+
+  const twoRemotePools = effectiveModelGroupsConfig({ routes: [] }, {
+    views: [],
+    agents: AGENTS,
+    remote: new Map([['device-b', [remotePoolB]], ['device-c', [remotePoolB]]]),
+    available: () => true,
+  });
+  expect(twoRemotePools.sourceRoutes?.find((r) => r.id === 'auto:anthropic')?.sources).toEqual([
+    { providerId: 'anthropic', agentDeviceId: 'device-b' },
+    { providerId: 'anthropic', agentDeviceId: 'device-c' },
+  ]);
+
+  // 4. 对照（#13495）：若未来能核实完整 subscriptionAccountKeys 且 B 上未停用的本机账号完全覆盖 A，反向仍照常收起 A。
+  const verifiedLocalB = claudeView({
+    subscriptionAccountPool: 'anthropic',
+    subscriptionAccountKeys: ['c1', 'c2', 'c3'],
+  });
+  const verifiedRemoteA = claudeView({
+    subscriptionAccountPool: 'anthropic',
+    subscriptionAccountKeys: ['c1', 'c2'],
+    remoteInvocationEnabled: true,
+  });
+  const verifiedCoveredOnB = effectiveModelGroupsConfig({ routes: [] }, {
+    views: [verifiedLocalB],
+    localAccounts: new Map([['anthropic', [
+      { id: 'default', label: 'acc1@example.test', accountKey: 'c1', usable: true },
+      { id: 'acc-2', label: 'acc2@example.test', accountKey: 'c2', usable: true },
+      { id: 'acc-3', label: 'acc3@example.test', accountKey: 'c3', usable: true },
+    ]]]),
+    agents: AGENTS,
+    remote: new Map([['device-a', [verifiedRemoteA]]]),
+    available: () => true,
+  });
+  expect(verifiedCoveredOnB.sourceRoutes?.find((r) => r.id === 'auto:anthropic')?.sources).toEqual([
+    { providerId: 'anthropic', accountId: 'default' },
+    { providerId: 'anthropic', accountId: 'acc-2' },
+    { providerId: 'anthropic', accountId: 'acc-3' },
+  ]);
 });

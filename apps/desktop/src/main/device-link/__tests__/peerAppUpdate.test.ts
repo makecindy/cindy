@@ -285,4 +285,31 @@ describe('createPeerAppUpdateHandler', () => {
       },
     });
   });
+
+  it('includes activeTaskCount and hasNonResumableBackgroundWork when readActivity is wired, failing closed on error', async () => {
+    let failProbe = false;
+    const ctx = setup({
+      readActivity: async () => {
+        if (failProbe) throw new Error('boom');
+        return { busy: true, activeTaskCount: 2, hasNonResumableBackgroundWork: false };
+      },
+    });
+    await expect(ctx.handler.handle({ action: 'status' }, 'ctrl-1', 'Mac')).resolves.toMatchObject({
+      state: 'available',
+      busy: true,
+      activeTaskCount: 2,
+      hasNonResumableBackgroundWork: false,
+    });
+
+    failProbe = true;
+    await expect(ctx.handler.handle({ action: 'status', forceRefresh: true }, 'ctrl-1', 'Mac')).resolves.toEqual({
+      version: 1,
+      state: 'available',
+      currentVersion: '0.1.143',
+      targetVersion: '0.1.145',
+      busy: true,
+      platform: 'darwin',
+    });
+    ctx.handler.dispose();
+  });
 });

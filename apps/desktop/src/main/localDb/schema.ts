@@ -194,6 +194,12 @@ export const sessions = sqliteTable(
     snoozedAt: integer('snoozed_at'), // host time of the explicit snooze
     archivedAt: integer('archived_at'), // host time of the explicit archive (unix ms)
     /**
+     * Host time (unix ms) of the last inbox Done on a task that stays open (active automation or
+     * pin). Until the list activity clock passes it, the task stays out of Pending; reading alone
+     * never settles it. NULL = never handled since the task was created.
+     */
+    inboxHandledAt: integer('inbox_handled_at'),
+    /**
      * 后台隐藏时刻（unix ms）。非 NULL = 插件以 `agent.hiddenTasks` 声明创建或切换为
      * 隐藏的后台任务：不进入任务列表、搜索、未结束提示与新任务通知；用户仍可在插件
      * 详情页「后台任务」打开或显示到任务列表。NULL = 普通可见任务（存量行全部为 NULL）。
@@ -268,6 +274,12 @@ export const sessions = sqliteTable(
      * 进入桌面 sidebar；feishu 仍由飞书模块独立查询，不混进桌面主列表。
      */
     source: text('source', { enum: SESSION_SOURCES }).notNull().default('desktop'),
+    /**
+     * 外部 IM 渠道标识（仅对 sessions.source 自身不足以表达 IM 来源的任务持久化，
+     * 例如保持 source='desktop' 的官方 Slack hook，或 source='plugin' 的 IM 插件任务）。
+     * 数据库瘦身清空 messages 后仍保留该字段，确保 IM 分组与隐藏不退化。
+     */
+    imChannel: text('im_channel'),
     /** Display an Orca lead as an independent task while retaining its side-chat provenance. */
     sideChatPromoted: integer('side_chat_promoted', { mode: 'boolean' }).notNull().default(false),
     sideChatClosePending: integer('side_chat_close_pending', { mode: 'boolean' }).notNull().default(false),
@@ -477,8 +489,9 @@ export const botSessionLinks = sqliteTable(
     /** ProfileVersion pinned when this Session became canonical/delegation-linked. */
     profileVersion: integer('profile_version').notNull().default(1),
     // TS-only enum (SQLite `text`, no CHECK): `channel` = 伙伴接管的个人 IM 群 / 话题专线；
-    // `thread` = 主人私聊里的话题（route_key = dm-thread:<根消息 Session>:<根消息 clientId>）。
-    role: text('role', { enum: ['canonical', 'history', 'delegation', 'group', 'channel', 'thread', 'routine'] }).notNull(),
+    // `thread` = 本人私聊里的话题（route_key = dm-thread:<根消息 Session>:<根消息 clientId>）；
+    // `collab` = 伙伴在 Orca 协同模式中以 Lead / Worker 身份上岗的会话。
+    role: text('role', { enum: ['canonical', 'history', 'delegation', 'group', 'channel', 'thread', 'routine', 'collab'] }).notNull(),
     routeKey: text('route_key'),
     createdAt: integer('created_at').notNull(),
     archivedAt: integer('archived_at'),
@@ -824,6 +837,13 @@ export const orcaTeams = sqliteTable(
     status: text('status', { enum: ['active', 'completed', 'cancelled', 'failed'] })
       .notNull()
       .default('active'),
+    /**
+     * 团队创建时显式指定的 Worker 权限（仅 `auto` / `bypassPermissions`）。
+     * null = 团队未显式选择，按 Lead 权限与已保存偏好解析；老团队不回填。
+     */
+    workerPermissionMode: text('worker_permission_mode', {
+      enum: ['auto', 'bypassPermissions'],
+    }),
     completedAt: integer('completed_at'),
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
@@ -1619,6 +1639,8 @@ export const schedules = sqliteTable(
     primaryHostKey: text('primary_host_key'),
     /** 插件没回应 / 出错 / 不可用时的处理:allow | skip | block。仅 plugin id 非空时有意义。 */
     preRunPluginOnFailure: text('pre_run_plugin_on_failure'),
+    /** JSON ScheduleGroupDelivery; NULL = 未显式配置 Cindy 群聊投递目标。 */
+    groupDelivery: text('group_delivery'),
     /**
      * 跳过留痕承载会话 id(runner 管理)。前置检查拦截时合成的"已跳过"消息写进
      * 该会话;首次跳过创建、后续复用,避免高频任务每次跳过都新建会话。
@@ -1693,6 +1715,10 @@ export const sessionGoals = sqliteTable(
     noProgressStreak: integer('no_progress_streak').notNull().default(0),
     /** usageLimited 时记录的限额重置时刻(unix ms);到点自动续跑。其它状态为 null。 */
     usageResetAt: integer('usage_reset_at'),
+    /** 断网恢复预算的首次失败时刻(unix ms)；仅在断网等待期间非 null，跨重启保留。 */
+    networkFirstFailedAt: integer('network_first_failed_at'),
+    /** 断网恢复期间已确认联网后仍失败的次数；有进展或手动恢复时清零，跨重启保留。 */
+    networkOnlineAttempts: integer('network_online_attempts').notNull().default(0),
     lastReason: text('last_reason'),
     /** 'acp' = 插件引擎任务的目标(2026-11-25；列无 CHECK 约束，只放宽 TS 枚举，无需迁移)。 */
     agentKind: text('agent_kind', { enum: ['claude-code', 'codex', 'pi', 'acp'] }).notNull(),

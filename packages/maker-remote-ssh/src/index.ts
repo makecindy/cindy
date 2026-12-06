@@ -6,7 +6,14 @@
  * claude/codex over an exec channel + session ingest.
  */
 
-export { RemoteHost, isAuthFailure, authFailureHint, DEFAULT_REMOTE_FORWARD_PORT_BASE } from './RemoteHost.js';
+export {
+  RemoteHost,
+  isAuthFailure,
+  authFailureHint,
+  authFailureDetail,
+  formatAuthFailureHint,
+  DEFAULT_REMOTE_FORWARD_PORT_BASE,
+} from './RemoteHost.js';
 export type {
   ConnectOpts,
   RemoteHostDeps,
@@ -91,11 +98,12 @@ export {
   REMOTE_AGENT_PROXY_ENV_PATH,
 } from './constants.js';
 
-export { ConnectionPool } from './ConnectionPool.js';
+export { ConnectionPool, connectionFieldsChanged } from './ConnectionPool.js';
 export type { ConnectionPoolDeps } from './ConnectionPool.js';
 
 export {
   FileHostKeyStore,
+  HostKeyConflictError,
   hostKeyFingerprint,
   hostKeyId,
   decideHostKey,
@@ -155,6 +163,8 @@ export type { AgentUnavailableReason } from './sshAuthentication.js';
 
 export type {
   AddHostInput,
+  AuthFailureDetail,
+  AuthFailureKind,
   AuthMethod,
   HostConfig,
   HostSnapshot,
@@ -163,4 +173,4 @@ export type {
   SshAuthenticationMetadata,
 } from './types.js';
 
-export { redactSshSensitiveText } from './sshRedaction.js';
+export { redactAuthFailureDetail, redactSshSensitiveText } from './sshRedaction.js';

@@ -292,9 +292,9 @@ export function BotPortraitPicker({
                   onChange(candidate);
                   setOpen(false);
                 }}
-                className="mt-2 w-full h-auto min-h-12 justify-start p-1 gap-3"
+                className="mt-2 w-full h-auto min-h-12 justify-start whitespace-normal text-left p-1 gap-3"
               >
-                <img src={candidate} alt="" className="h-10 w-10 rounded-full" />
+                <img src={candidate} alt="" className="h-10 w-10 shrink-0 rounded-full" />
                 <span>{t('bots.guided.useAvatar')}</span>
                 <Check size={14} />
               </Button>

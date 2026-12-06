@@ -262,7 +262,15 @@ export async function applyPluginTaskModelRoute(
   const commitPermissionIfNeeded = async () => {
     if (permissionMode === undefined) return;
     await assertUnchanged();
-    await deps.commitPermissionMode(taskId, permissionMode, assertUnchanged);
+    try {
+      await deps.commitPermissionMode(taskId, permissionMode, assertUnchanged);
+    } catch (error) {
+      if (error instanceof PluginTaskError) throw error;
+      if (error instanceof Error && error.name === 'NotSupportedError') {
+        throw new PluginTaskError('UNSUPPORTED_CAPABILITY', error.message);
+      }
+      throw error;
+    }
   };
 
   if (samePluginEngine) {
@@ -389,6 +397,7 @@ export interface SharedImProjectConfigLike {
   permissionMode: string;
   providerId: string | null;
   agentDeviceId?: string | null;
+  modelGroup?: string | null;
 }
 
 export interface ResolveSharedImProjectPluginRouteDeps {
@@ -421,6 +430,7 @@ export async function resolveSharedImProjectPluginRoute(
   }
   const permissionMode = normalizedPermission as GhostErrandPermissionMode;
   const agentDeviceId = config.agentDeviceId?.trim() || undefined;
+  const modelGroup = config.modelGroup?.trim() || undefined;
   if (config.agentKind === 'acp') {
     const model = config.model.trim() || PLUGIN_ENGINE_DEFAULT_MODEL;
     const effort = config.effort ?? '';
@@ -448,7 +458,7 @@ export async function resolveSharedImProjectPluginRoute(
         },
       );
       deps.assertCurrent();
-      return { permissionMode, route };
+      return { permissionMode, route: modelGroup ? { ...route, modelGroup } : route };
     }
     let route: PluginTaskRoute;
     try {
@@ -466,7 +476,7 @@ export async function resolveSharedImProjectPluginRoute(
       );
     }
     deps.assertCurrent();
-    return { permissionMode, route };
+    return { permissionMode, route: modelGroup ? { ...route, modelGroup } : route };
   }
   return {
     permissionMode,
@@ -477,6 +487,7 @@ export async function resolveSharedImProjectPluginRoute(
       effort: config.effort ?? '',
       fastMode: false,
       ...(agentDeviceId ? { agentDeviceId } : {}),
+      ...(modelGroup ? { modelGroup } : {}),
     },
   };
 }

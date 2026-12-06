@@ -1,20 +1,24 @@
 ---
 id: import-sessions
-title: Importing Codex and Claude conversations
-summary: Import existing local Codex or Claude Code history, or a shared .cshare session file, from Settings > Session Import.
+title: Importing sessions from other AI coding tools
+summary: Import local history from 21 AI coding tools (Claude Code, Codex, Pi, Antigravity, Cursor, GitHub Copilot, Cline/Roo/Kilo, Goose, Amp, T3 Code, Orca, Paseo, and more) or a shared .cshare file from Settings > Session Import.
 tab: import
 ---
-If you already have Codex or Claude Code conversations on this computer (from the CLIs or the Codex app), Session Import brings them into Cindy so they show up in the sidebar with your other sessions.
+If you already have sessions in other AI coding tools on this computer, Session Import brings them into Cindy so they show up in the sidebar and can continue seamlessly.
+
+**Supported local tools (21 sources):**
+
+- **Native continuation:** Claude Code, Codex, Pi (original transcripts continue natively in the same harness).
+- **IDE & CLI tools:** Antigravity, Cursor (CLI & IDE Composer), GitHub Copilot (CLI & VS Code Chat), Gemini CLI, OpenCode, Windsurf, Cline, Roo Code, Kilo Code, Goose, Amp (local cached threads only; credentials are never read), Qwen Code, Kimi, WorkBuddy / CodeBuddy, DeepSeek.
+- **Multi-agent shells:** T3 Code, Orca, Paseo (threads backed by local Claude Code or Codex transcripts are automatically deduplicated so the same work is never imported twice).
 
 **Importing local history:**
 
-- Open **Settings > Session Import** (the page is titled **Local Session Import**).
-- Cindy scans the standard Codex and Claude Code history locations when you open the page. Click **Scan** to rescan. Scanning is read-only: it doesn't change your database or the sidebar.
-- Filter the results:
-  - **Source** — All / Codex / Claude;
-  - **Placement** — All / **Existing projects** (sessions that will go under a project group) / **Chat** (Codex sessions without a project).
-- Tick individual sessions, a whole project group, or **Select all in current filter**, then click **Import selected**.
-- A toast reports how many sessions were inserted or updated. They appear in the left sidebar.
+- Open **Settings > Session Import** (or import recent active tasks during the Get-Started Guide).
+- Cindy performs a read-only scan of standard local history locations. Click **Rescan** to refresh at any time.
+- Filter by **Source**, **Time range** (All time / Last 7 days / Last 30 days), or search by title and folder. Use the quick-select chips to select the last 7 days or only tasks whose original folder still exists.
+- Tick individual sessions or a whole project group, then click **Import**. Progress runs in the background so you can leave the page and return anytime.
+- **Continuation harness:** Claude Code, Codex, and Pi continue natively; Antigravity and DeepSeek sessions prefer their matching local ACP plugin engine when installed and enabled; other tools continue with your selected local plugin engine or built-in harness via a structured handoff.
 
 **Importing a shared session (.cshare):**
 
@@ -25,8 +29,7 @@ If you already have Codex or Claude Code conversations on this computer (from th
 
 **Notes:**
 
-- Importing local history is **one-way and non-destructive**: the original files stay where they are, and nothing is synced back.
-- Sessions that are already in Cindy, plus internal sessions, are skipped and don't appear in the list (the summary counts them as **Skipped**).
+- Importing local history is **one-way and non-destructive**: the original files stay where they are, and credentials/secrets are never read.
+- Sessions that Cindy itself ran (including after engine switches, compactions, or Orca Worker runs), temporary folders, internal agent sub-sessions, and already-imported sessions are hidden by default.
 - You can continue imported sessions just like any other Cindy session.
 - Only import shared files from people you trust. The imported history can influence the agent, and a continued session can still read and write local files and run commands.
-- This is for bringing in past conversations. It's unrelated to archiving or deleting sessions (see the Sidebar topic for those).

@@ -27,6 +27,7 @@ export interface OrcaWorkerPermissionConfirmBridgeDeps {
 
 interface PendingConfirmEntry {
   sessionId: string;
+  isCurrentOwner?: () => boolean;
   request: Extract<InteractionRequest, { kind: 'permission' }>;
   promise: Promise<OrcaWorkerPermissionConfirmDecision>;
   resolve: (decision: OrcaWorkerPermissionConfirmDecision) => void;
@@ -48,6 +49,7 @@ export class OrcaWorkerPermissionConfirmBridge {
   request(
     sessionId: string,
     copy: OrcaWorkerPermissionConfirmCopy,
+    isCurrentOwner?: () => boolean,
   ): Promise<OrcaWorkerPermissionConfirmDecision> {
     const existingRequestId = this.pendingRequestIdBySession.get(sessionId);
     const existing = existingRequestId ? this.pending.get(existingRequestId) : undefined;
@@ -75,6 +77,7 @@ export class OrcaWorkerPermissionConfirmBridge {
     }, this.deps.timeoutMs ?? HOST_CONFIRM_TIMEOUT_MS);
     this.pending.set(requestId, {
       sessionId,
+      isCurrentOwner,
       request,
       promise,
       resolve: settlePromise,
@@ -92,6 +95,12 @@ export class OrcaWorkerPermissionConfirmBridge {
     return Array.from(this.pending.values())
       .filter((entry) => sessionId === undefined || entry.sessionId === sessionId)
       .map((entry) => ({ sessionId: entry.sessionId, request: entry.request }));
+  }
+
+  /** Match a sidebar row to the owner that started the confirmation. */
+  hasPendingForSession(sessionId: string): boolean {
+    const requestId = this.pendingRequestIdBySession.get(sessionId);
+    return requestId !== undefined && this.pending.get(requestId)?.isCurrentOwner?.() === true;
   }
 
   hasPending(requestId: string): boolean {

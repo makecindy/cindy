@@ -141,16 +141,16 @@ describe('SessionCard review regressions', () => {
     expect(sessionItemSource).toContain(
       'const leftIconRunning = sessionActivity.currentTurnActive === true',
     );
-    expect(sessionItemSource).toContain(
-      'resolveSessionRowRightStatus(sessionActivity, hasQueuedInput)',
+    expect(sessionItemSource).toMatch(
+      /resolveSessionRowRightStatus\(\s*sessionActivity,\s*hasQueuedInput,/,
     );
     expect(sessionItemSource).toContain('isRunning={leftIconRunning}');
     expect(sessionCardSource).toContain('projectSidebarSessionActivity({');
     expect(sessionCardSource).toContain(
       'const leftIconRunning = sessionActivity.currentTurnActive === true',
     );
-    expect(sessionCardSource).toContain(
-      'resolveSessionRowRightStatus(sessionActivity, hasQueuedInput)',
+    expect(sessionCardSource).toMatch(
+      /resolveSessionRowRightStatus\(\s*sessionActivity,\s*hasQueuedInput,/,
     );
     expect(sessionCardSource).toContain('isRunning={leftIconRunning}');
     expect(sessionCardSource).not.toContain('isRemoteSessionActivityActive');
@@ -168,10 +168,10 @@ describe('SessionCard review regressions', () => {
 
   it('keeps one Timer glyph for scheduled and automation sessions', () => {
     expect(sessionCardSource).toContain(
-      'const showScheduleBindingBadge = !inboxMode && boundSchedules.length > 0',
+      'const showScheduleBindingBadge = showAutomation && boundSchedules.length > 0',
     );
     expect(sessionCardSource).toContain(
-      'const showAutomationTimer = !inboxMode && !showScheduleBindingBadge && isAutomationGenerated',
+      'const showAutomationTimer = showAutomation && !showScheduleBindingBadge && isAutomationGenerated',
     );
     // schedule 绑定与普通自动化都复用 AutomationTimerIcon;绑定态优先承载更多状态。
     expect(sessionCardSource).toMatch(
@@ -313,7 +313,7 @@ describe('SessionCard review regressions', () => {
 
   it('keeps every sidebar Agent-to-Timer gap as compact as the former Clock', () => {
     expect(sessionItemSource).toContain(
-      'const hasAutomationMeta = !inboxMode && (boundSchedules.length > 0 || isAutomationGenerated);',
+      'const hasAutomationMeta = showAutomation && (boundSchedules.length > 0 || isAutomationGenerated);',
     );
     expect(sessionItemSource).toContain("!isEditing && hasAutomationMeta ? 'gap-1.5' : 'gap-2.5'");
     expect(automationGroupSource).toContain('className="flex min-w-0 items-center gap-1.5"');
@@ -478,10 +478,9 @@ describe('SessionCard review regressions', () => {
     expect(sessionItemSource).toContain(": 'text-sidebar-action-icon'");
   });
 
-  it('shows the project source label inline in both list and text modes', () => {
-    // The inbox leaves the project name to the row's project icon (2026-11-18 user decision).
-    expect(sessionCardSource).toContain('{showProject && sourceLabel && !inboxMode ? (');
-    expect(sessionItemSource).toContain('{showProject && sourceLabel && !inboxMode ? (');
+  it('shows the project source label inline in both list and text modes when enabled', () => {
+    expect(sessionCardSource).toContain('{showInlineProjectIcon || showInlineProjectName ? (');
+    expect(sessionItemSource).toContain('{showInlineProjectIcon || showInlineProjectName ? (');
     expect(sessionItemSource).toContain('title={sourceLabel}');
     expect(sessionCardSource).toContain('title={sourceLabel}');
     expect(sessionItemSource).toContain("'inline-flex min-w-0 items-center gap-1 text-xs font-normal'");

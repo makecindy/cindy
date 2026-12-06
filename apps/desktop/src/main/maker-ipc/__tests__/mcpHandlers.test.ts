@@ -190,6 +190,38 @@ describe('mcp:custom:* CRUD handlers', () => {
     expect(deps.refreshProviders).not.toHaveBeenCalled();
   });
 
+  // #15108: exercise the catalog IPC with plugin routes in both legacy chain positions.
+  // Earlier coverage used only built-in routes and could not detect ACP validation failures.
+  it.each(['acp', 'codex'] as const)('accepts a legacy chain with %s first and returns its skill engine', async (first) => {
+    mountDb();
+    const ipc = new IpcHarness();
+    const acp = { harness: 'acp', model: 'plugin-model', providerId: 'acp-plugin:example:engine', effort: '', fastMode: false };
+    const codex = { ...acp, harness: 'codex', providerId: null };
+    const chain = first === 'acp' ? [acp, codex] : [codex, acp];
+    const deps = makeDeps({ resolveBotContext: vi.fn(async () => ({ agentKind: first })) });
+    registerMcpHandlers(ipc, deps);
+    expect(await ipc.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST, {
+      agentKind: 'acp', botSessionId: 'canonical', modelChain: chain,
+    })).toEqual(first === 'acp'
+      ? { agentKind: 'pi', engineKind: 'acp', servers: [] }
+      : { agentKind: 'codex', servers: [] });
+    expect(deps.resolveBotContext).toHaveBeenCalledWith('canonical', chain);
+    expect(deps.listMcpServers).toHaveBeenCalledWith({ agentKind: first === 'acp' ? 'pi' : 'codex' });
+  });
+
+  // #15118: a manual remote ACP route can supersede a classic companion's built-in chain.
+  // The settings catalog still reads this computer's workspace, even with no local ACP plugin.
+  it('uses local Pi discovery for shared skills when the canonical ACP engine is on another device', async () => {
+    mountDb();
+    const ipc = new IpcHarness();
+    const deps = makeDeps({ resolveBotContext: async () => ({ agentKind: 'acp', agentDeviceId: 'other-computer' }) });
+    registerMcpHandlers(ipc, deps);
+    expect(await ipc.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST, {
+      agentKind: 'acp', botSessionId: 'canonical',
+      modelChain: [{ harness: 'codex', model: 'saved', providerId: null, effort: '', fastMode: false }],
+    })).toEqual({ agentKind: 'pi', servers: [] });
+  });
+
   it('does not fall back to a renderer hint for a missing canonical task', async () => {
     mountDb();
     const harness = new IpcHarness();
@@ -225,7 +257,8 @@ describe('mcp:custom:* CRUD handlers', () => {
 
   it.each([null, {}, { agentKind: 'unknown' },
     { agentKind: 'codex', modelChain: [] },
-    { agentKind: 'codex', botSessionId: 'canonical', modelChain: [{ harness: 'unknown', model: 'x' }] },
+    { agentKind: 'codex', botSessionId: 'canonical', modelChain: [{ harness: 'unknown', model: 'x', providerId: null, effort: '', fastMode: false }] },
+    { agentKind: 'acp', botSessionId: 'canonical', modelChain: [{ harness: 'acp', model: 'x', providerId: null, effort: '', fastMode: false }] },
   ])('rejects an invalid catalog context: %j', async (context) => {
     mountDb();
     const harness = new IpcHarness();

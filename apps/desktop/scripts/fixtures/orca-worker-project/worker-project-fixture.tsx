@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ModelSelector } from '../../../src/renderer/components/new-chat/ModelSelector';
+import { themeService } from '../../../src/renderer/themes/theme-service';
 import type { ProviderView } from '@cindy/model-providers';
 import { ANTIGRAVITY_MARK_DATA_URL } from '@cindy/maker-shared/branding';
 import { beginProvidersRefresh, commitProvidersSnapshot } from '../../../src/renderer/lib/providersSnapshotStore';
@@ -160,6 +161,40 @@ const identityRows: WorkerInfo[] = [
   { ...baseWorker, workerId: 'plugin', sessionId: 'plugin', role: 'Plugin worker',
     label: null, agent: 'acp', providerId: 'acp-plugin:fixture:agy', model: 'gemini-pro', effort: null, status: 'idle' },
 ];
+// Isolated catalogue: the same model with a built-in spectrum, an uploaded
+// SVG with two palettes, and an ordinary monochrome mark.
+const paletteProviders = [
+  { ...identityProvider, id: 'spectrum', name: 'Spectrum', logoKind: 'openai-spectrum',
+    models: { codex: [{ id: baseWorker.model, name: 'Astra' }] } },
+  { ...identityProvider, id: 'upload', name: 'Upload', logoKind: 'openai',
+    customIcon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><style>circle{fill:#a02040}@media(prefers-color-scheme:dark){circle{fill:#ffcc44}}</style><circle cx="8" cy="8" r="7"/></svg>',
+    models: { codex: [{ id: baseWorker.model, name: 'Astra' }] } },
+  { ...identityProvider, id: 'plain', name: 'Plain', logoKind: 'openai' },
+] as unknown as ProviderView[];
+const paletteRows: WorkerInfo[] = ['developer', 'tester', 'upload', 'plain'].map((role, index) => ({
+  ...baseWorker, workerId: role, sessionId: role, role, label: null,
+  providerId: ['spectrum', 'spectrum', 'upload', 'plain'][index],
+  ...(index < 2 ? { modelGroupRouteName: 'QA route' } : {}),
+}));
+function WorkerPaletteFixture() {
+  const [selected, setSelected] = useState('tester');
+  const worker = paletteRows.find(row => row.workerId === selected)!;
+  return <main className="mx-auto px-2 py-4">
+    <section data-testid="palette-panel" className="mx-auto w-[500px] rounded-xl border border-border/40 bg-content-area">
+      <div className="flex h-8 items-center border-b border-border/40 px-3">
+        <WorkerListToolbar worker={worker} workers={paletteRows} selectedWorkerId={selected}
+          activeWorkerCount={paletteRows.length} softLimit={6} hardLimit={8} clearAttentionWhenVisible={false}
+          onSwitchFocus={setSelected} onOpenCreate={() => {}} onEditWorker={() => {}} onArchiveWorker={() => {}} />
+      </div>
+    </section>
+    <button type="button" onClick={() => {
+      const theme = themeService.getCurrentTheme()!;
+      themeService.applyTheme({ ...theme, colors: { ...theme.colors, 'accent-cta-bg':
+        theme.type === 'dark' ? 'rgb(255 255 255 / 8%)' : 'rgb(0 0 0 / 8%)' } });
+    }}>Translucent selection</button>
+  </main>;
+}
+
 function WorkerIdentityFixture({ narrow }: { narrow: boolean }) {
   const [selected, setSelected] = useState('managed');
   useEffect(() => {
@@ -265,9 +300,10 @@ function WorkerInformationFixture({ narrow, offline }: { narrow: boolean; offlin
 void mountPage({
   host: (ctx) => {
     const owner = getDataOwnerGeneration();
+    const providers = ctx.case === 'worker-palette' ? paletteProviders : [identityProvider];
     commitProvidersSnapshot(beginProvidersRefresh(), {
       dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation,
-      providers: [identityProvider], providerOrder: [identityProvider.id],
+      providers, providerOrder: providers.map(provider => provider.id),
     });
     return {
     deviceLink: {
@@ -282,7 +318,7 @@ void mountPage({
       listAvailableAgents: async () => ['codex'],
       getCapabilities: async () => ({ availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [] }),
       listProviders: async () => ({ dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation,
-        providers: [identityProvider], providerOrder: [identityProvider.id] }),
+        providers, providerOrder: providers.map(provider => provider.id) }),
       listPluginEngines: async () => [{
         key: 'fixture:agy', providerId: 'acp-plugin:fixture:agy', ghostId: 'fixture', harnessId: 'agy',
         name: 'Antigravity', iconDataUrl: ANTIGRAVITY_MARK_DATA_URL, availability: { state: 'available' }, models: [],
@@ -395,6 +431,10 @@ void mountPage({
     }),
   }; },
   render: (ctx) => {
+    if (ctx.case === 'worker-palette') {
+      localStorage.setItem('orca-worker-list-layout-v1', 'tabs');
+      return <WorkerPaletteFixture />;
+    }
     if (ctx.case.startsWith('worker-model-identity')) {
       localStorage.setItem('orca-worker-list-layout-v1', 'tabs');
       return <WorkerIdentityFixture narrow={ctx.case.endsWith('narrow')} />;

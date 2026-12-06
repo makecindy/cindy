@@ -1,15 +1,16 @@
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import { isComposerAttachmentDrag } from '@/lib/composerDrop';
-import { applyAlternateDraftModel, useAlternateDraftModel } from './alternateDraftModel';
+import { applyAlternateDraftModel, setAlternateDraftModel, useAlternateDraftModel } from './alternateDraftModel';
 import { useProjectInfo } from './hooks/useProjectInfo';
 import { ProjectSettingsDialog } from './sidebar/ProjectSettingsDialog';
 import { ResolvedProjectIcon } from './sidebar/ResolvedProjectIcon';
 import { PluginUiEnablePrompt } from '@/components/new-chat/PluginUiEnablePrompt';
-import { askPluginModelRoute, usePluginModels, writePluginModelRouteNote } from './pluginModelRoute';
+import { askPluginModelRoute, usePluginModelsState, writePluginModelRouteNote } from './pluginModelRoute';
 import {
   requestPluginEnginesRefresh,
   useDevicesPluginEngines,
   usePluginEngines,
+  usePluginEnginesSettled,
   useRemotePluginEngines,
 } from '@/hooks/usePluginEngines';
 import {
@@ -34,7 +35,7 @@ import {
   userDefinedModelGroupRoutes,
 } from '../model-groups/sourceRouteProviders';
 import { bindDeviceModelGroupSession, commitDeviceModelGroupDecision, useDeviceModelGroups, useDevicesModelGroups, writeDeviceModelGroupRouteNote } from '../model-groups/remoteModelGroups';
-import { findModelGroupRoute, MODEL_GROUPS_DEFAULTS, type ModelGroupResolvedRoute, type ModelGroupSelection } from '../../../shared/modelGroups';
+import { findModelGroupRoute, MODEL_GROUPS_DEFAULTS, type ModelGroupResolvedRoute, type ModelGroupsConfig, type ModelGroupSelection } from '../../../shared/modelGroups';
 import { isPluginEngineEffort, isPluginEnginePermissionModeId } from '../../../shared/pluginEngines';
 import type { GhostModelRoute, GhostPickerModel } from '../../../shared/ghost';
 import { deviceDisplayName } from '@/lib/deviceName';
@@ -83,6 +84,7 @@ import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from './dr
 import { DraftDirectoryRecoveryNotice } from './DraftDirectoryRecoveryNotice';
 import { NEW_MAKER_DRAFT_KEY } from './newMakerDraftKeys';
 import { CreateWorkerPopover, type CreateWorkerForm } from './CreateWorkerPopover';
+import { leadDefaultFromDraft } from '@/state/workerCreationPrefs';
 import { createWorkerLabel } from './workerLabel';
 import { useLocation, useNavigate, useOutletContext } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -109,6 +111,7 @@ import { useTaskBotMentions } from './hooks/useTaskBotMentions';
 import {
   WorktreeChipsRow,
   type DivergedBranchResolveInfo,
+  type SelectedExistingWorktree,
   type WorkspaceCleanupRequestInfo,
   type WorktreeDefaultSource,
   type CheckoutBranchView,
@@ -140,8 +143,9 @@ import {
 } from '@/lib/controlledTaskAgentLocation';
 import { useProviderOnboarding } from '@/hooks/useProviderOnboarding';
 import { HomeZeroModelAction } from './HomeZeroModelAction';
+import { HomeEmptyImportCard, dismissHomeEmptyImport } from '@/components/onboarding/HomeEmptyImportCard';
 import { resolveDeviceLinkSubmission } from './deviceLinkCreateArgs';
-import { hasAcknowledgedRemoteSessionSubscription } from '@/lib/remoteSessionSubscription';
+import { ensureActiveRemoteSessionSubscription } from '@/lib/remoteSessionSubscription';
 import {
   buildTaskCreationPreview, commitRemoteSessionHandoff, createRemoteSessionForPreview, previewRemoteCreation,
   rememberRemoteCreationRetry, remoteCreationRetryId, updateRemoteCreationAttachments,
@@ -156,7 +160,7 @@ import { getBranchName } from '../../../shared/managedWorktreeBranches';
 import { AgentSelect } from '@/components/new-chat/AgentSelect';
 import { TopRightChipStack, TopRightChipStackProvider } from '@/components/chat/TopRightChipStack';
 import { STANDARD_CHAT_MESSAGE_WIDTH, useProportionalWidth } from '@/hooks/useProportionalWidth';
-import { useCCSessions } from '@/hooks/useCCSessions';
+import { useCCSessionsSummary } from '@/hooks/useCCSessions';
 import { useVendorAuthGate } from '@/hooks/useVendorAuthGate';
 import { useAttachments } from '@/hooks/useAttachments';
 import {
@@ -168,6 +172,10 @@ import {
   resolveBuiltinVendorPermissionMode,
   setDraftPermissionMode,
   patchDraft,
+  updatePluginEngineEffortIfCurrent,
+  clearUnavailableRemoteAgentDevice,
+  clearUnavailableRemotePluginEngine,
+  isDraftSourcePinned,
   patchCollab,
   patchVendorPrefs,
   patchVendorPrefsPreservingModelChoice,
@@ -178,11 +186,15 @@ import {
   clearDefaultTupleTuningCustomization,
   resetDraftWorkspaceTargets,
   getFastModeForModel,
+  resolveProjectWorktreeEnabled,
   setFastModeForModel,
   setEffortForModel,
+  setProjectWorktreePreference,
   setWorktreePreference,
+  isOmittedHostAcpCollabIncompatibleWithLead,
   type VendorPrefs,
   type CollabDraft,
+  type NewMakerDraft,
 } from '@/state/newMakerDraft';
 import {
   hasAnyModelEngineOverride,
@@ -201,6 +213,22 @@ import {
   setProviderModelFast,
   useProviderModelMemoryVersion,
 } from '@/state/providerModelMemory';
+import {
+  applyWorkdirDraftModel,
+  buildBuiltinWorkdirModelChoice,
+  evaluateWorkdirModelChoiceSelectability,
+  formatWorkdirModelCueSignature,
+  getRestoredWorkdirDraftState,
+  getWorkdirModelChoice,
+  isWorkdirBuiltinChoiceSelectable,
+  isWorkdirPluginEngineChoiceSelectable,
+  normalizeWorkdirMemoryKey,
+  setRestoredWorkdirDraftState,
+  setWorkdirModelChoice,
+  type RestoredWorkdirDraftState,
+  type WorkdirModelChoice,
+  type WorkdirModelSelectabilityContext,
+} from '@/state/workdirModelMemory';
 import { useAgentDeviceModelMemoryVersion } from '@/state/agentDeviceModelMemory';
 import {
   deliverRecoverableHandoff,
@@ -225,6 +253,7 @@ import {
   composerDocPlainText,
   discardProvisionalDraftTask,
   ensureProvisionalDraftTask,
+  prepareProvisionalDraftForSend,
   previewProvisionalDraftTitle,
   provisionalDraftArgsKey,
   provisionalDraftTaskGeneration,
@@ -252,12 +281,18 @@ import * as sessionService from '@/lib/sessionService';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { clearSessionStarting, markSessionStarting } from '@/lib/sessionStartingStore';
 import { emitAutoTitlePreview, emitAutoTitlePreviewCleared } from '@/lib/sessionsBus';
+import { SystemCard } from '@/components/chat/SystemCard';
 import { NewGoalDialog } from '@/components/new-chat/NewGoalDialog';
 import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
 import type { GoalLimitValues } from '@/components/new-chat/GoalAdvancedLimits';
 import { makerChatStore } from '@/lib/makerChatStore';
 import {
+  commandsForHelpCard,
+  findSelectedWindowCollision,
+  type UnifiedCommand,
   leadingSlashInvocation,
+  loadAllCommands,
+  type HelpCardCommand,
   rebaseInlineRangesAfterSlashCommandRewrite,
   rewritePiSkillMessageForSend,
   rewriteBuiltInSkillDraftForSend,
@@ -355,11 +390,12 @@ import {
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
+  type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { extractIpcError } from '@/utils/ipcError';
 import { rememberRemoteDraftDefaults, forgetRemoteDraftDefaults } from './remoteDraftDefaultsCache';
 import { nextRemoteDraftEngine } from './remoteDraftEngineFollow';
-import { matchNavigationCommandName, tryHandleNavigationCommand } from '@/lib/navigationCommands';
+import { matchNavigationCommandName, matchWindowSlashCommandName, tryHandleNavigationCommand } from '@/lib/navigationCommands';
 import {
   useAgentCapabilities,
   evictDeviceCapabilities,
@@ -567,10 +603,17 @@ function draftEnableOrcaOptions(
       workerAgent: 'acp',
       role: cfg?.role,
       label: cfg && createWorkerLabel(cfg.role, []),
+      ...(cfg?.botId ? { botId: cfg.botId } : {}),
       providerId: cfg?.providerId ?? undefined,
       model: cfg?.model,
       effort: cfg?.effort as Parameters<typeof window.electronAPI.maker.enableOrca>[1]['effort'],
-      agentDeviceId: null,
+      ...(cfg?.agentDeviceId !== undefined ? { agentDeviceId: cfg.agentDeviceId } : {}),
+      ...(cfg?.executionDeviceId
+        ? {
+            executionDeviceId: cfg.executionDeviceId,
+            ...(cfg.executionWorkingDir ? { workingDir: cfg.executionWorkingDir } : {}),
+          }
+        : {}),
       delegateTask: cfg?.initialTask,
       workerPermissionMode: cfg?.workerPermissionMode,
       ...(deferDelegateTask ? { deferDelegateTask: true } : {}),
@@ -599,6 +642,7 @@ function draftEnableOrcaOptions(
       workerAgent: preferredAgent,
       role: cfg.role,
       label: createWorkerLabel(cfg.role, []),
+      ...(cfg.botId ? { botId: cfg.botId } : {}),
       model: cfg.model,
       modelGroup: cfg.modelGroup,
       effort: cfg.effort as Parameters<typeof window.electronAPI.maker.enableOrca>[1]['effort'],
@@ -618,7 +662,7 @@ function draftEnableOrcaOptions(
   const workerLocation = cfg.agentDeviceId !== undefined && !cfg.executionDeviceId
     ? { agentDeviceId: cfg.agentDeviceId }
     : {};
-  if (workerLocation.agentDeviceId !== undefined && workerLocation.agentDeviceId !== providersAgentDeviceId) {
+  if (!cfg.botId && !cfg.executionDeviceId && workerLocation.agentDeviceId !== undefined && workerLocation.agentDeviceId !== providersAgentDeviceId) {
     return {
       workerAgent: preferredAgent,
       role: cfg.role,
@@ -634,11 +678,12 @@ function draftEnableOrcaOptions(
     };
   }
   // 放到另一台电脑的 Worker：模型与来源是按那台的目录选的，不能拿本机目录收窄或换 agent。
-  if (cfg.executionDeviceId) {
+  if (cfg.botId || cfg.executionDeviceId) {
     return {
       workerAgent: preferredAgent,
       role: cfg.role,
       label: createWorkerLabel(cfg.role, []),
+      ...(cfg.botId ? { botId: cfg.botId } : {}),
       model: cfg.model,
       effort: cfg.effort as 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | undefined,
       fast: cfg.fast,
@@ -646,7 +691,7 @@ function draftEnableOrcaOptions(
       delegateTask: cfg.initialTask,
       ...(deferDelegateTask ? { deferDelegateTask: true } : {}),
       workerPermissionMode: cfg.workerPermissionMode,
-      executionDeviceId: cfg.executionDeviceId,
+      ...(cfg.executionDeviceId ? { executionDeviceId: cfg.executionDeviceId } : {}),
       ...(cfg.agentDeviceId !== undefined ? { agentDeviceId: cfg.agentDeviceId } : {}),
       ...(cfg.executionWorkingDir ? { workingDir: cfg.executionWorkingDir } : {}),
     };
@@ -658,6 +703,7 @@ function draftEnableOrcaOptions(
       workerAgent,
       role: cfg.role,
       label: createWorkerLabel(cfg.role, []),
+      ...(cfg.botId ? { botId: cfg.botId } : {}),
       delegateTask: cfg.initialTask,
       ...(deferDelegateTask ? { deferDelegateTask: true } : {}),
       workerPermissionMode: cfg.workerPermissionMode,
@@ -692,6 +738,7 @@ function draftEnableOrcaOptions(
     workerAgent,
     role: cfg.role,
     label: createWorkerLabel(cfg.role, []),
+    ...(cfg.botId ? { botId: cfg.botId } : {}),
     model: cfg.model,
     effort: cfg.effort as 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | undefined,
     fast: cfg.fast,
@@ -873,10 +920,38 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const localAlternate = alternateModel?.ownerGeneration === dataOwnerGeneration &&
     !savedDraft.deviceLinkDeviceId && !savedDraft.remoteHostId && !savedDraft.agentDeviceId
     ? alternateModel : null;
-  const draft = applyAlternateDraftModel(savedDraft, localAlternate);
+  const currentLocalWorkdirKey =
+    !savedDraft.deviceLinkDeviceId &&
+    !savedDraft.remoteHostId &&
+    !savedDraft.agentDeviceId &&
+    savedDraft.workingDir != null
+      ? normalizeWorkdirMemoryKey(savedDraft.workingDir)
+      : null;
+  const [restoredWorkdirModel, setRestoredWorkdirModelState] = useState<RestoredWorkdirDraftState | null>(
+    () => getRestoredWorkdirDraftState(dataOwnerGeneration, currentLocalWorkdirKey),
+  );
+  const setRestoredWorkdirModel = useCallback((next: RestoredWorkdirDraftState | null) => {
+    setRestoredWorkdirDraftState(next);
+    setRestoredWorkdirModelState(next);
+  }, []);
+  const activeRestoredWorkdir =
+    !localAlternate &&
+    restoredWorkdirModel &&
+    restoredWorkdirModel.ownerGeneration === dataOwnerGeneration &&
+    currentLocalWorkdirKey != null &&
+    restoredWorkdirModel.workdirKey === currentLocalWorkdirKey
+      ? restoredWorkdirModel
+      : null;
+  const draft = applyWorkdirDraftModel(
+    applyAlternateDraftModel(savedDraft, localAlternate),
+    activeRestoredWorkdir,
+  );
   useEffect(() => {
     if (alternateModel && !localAlternate) setAlternateModel(null);
   }, [alternateModel, localAlternate]);
+  useEffect(() => {
+    if (restoredWorkdirModel && !activeRestoredWorkdir) setRestoredWorkdirModel(null);
+  }, [restoredWorkdirModel, activeRestoredWorkdir, setRestoredWorkdirModel]);
   const location = useLocation();
   const activeDraftPage = useRef<object | null>(null);
   useLayoutEffect(() => {
@@ -915,7 +990,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   // Icon-only mode is reserved for the tighter toolbar state, not merely a
   // moderately narrow content rail (for example, when attachments are present).
   const isDraftToolbarNarrow = inputWidthBand <= 1;
-  const { createSession: createSessionRow } = useCCSessions();
+  const { createSession: createSessionRow, hasSessions: hasLocalTasks, isLoading: localSessionsLoading, error: localSessionsError } = useCCSessionsSummary();
   const createSessionErrorRef = useRef<unknown>(null);
   const createSessionErrorHandledRef = useRef(false);
   const directoryRecoveryRef = useRef<DraftDirectoryRecovery | null>(null);
@@ -934,13 +1009,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       try {
         const provisional = await takeProvisionalDraftTask({ ...args } as ProvisionalDraftCreateArgs);
         if (worktreeOwner && !isDataOwnerGenerationCurrent(worktreeOwner)) return null;
-        return provisional ?? createSessionRow(args, (error) => {
+        const session = provisional ?? await createSessionRow(args, (error) => {
           createSessionErrorRef.current = error;
           if (context && args.id === context.scopeId && !args.remoteHostId
             && JSON.stringify(args.writableDirs ?? []) === JSON.stringify(context.writableDirs)) {
             createSessionErrorHandledRef.current = directoryRecoveryRef.current?.capture(error, context) ?? false;
           }
         });
+        if (session) dismissHomeEmptyImport(dataOwnerId);
+        return session;
       } catch (error) {
         createSessionErrorRef.current = error;
         // 旧的未发送任务删不掉：与建任务失败同样处理(提示失败、保留草稿，可再发一次)。
@@ -948,7 +1025,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         return null;
       }
     },
-    [createSessionRow],
+    [createSessionRow, dataOwnerId],
   );
   const vendorAuthGate = useVendorAuthGate();
   const refreshWorktreeForSession = useRefreshWorktreeForSession();
@@ -1095,6 +1172,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   // 「开启协同」富弹窗(CreateWorkerPopover):与会话内同一控件,收集 role/agent/model/初始任务。
   const [createWorkerOpen, setCreateWorkerOpen] = useState(false);
   const [wtEnabled, setWtEnabled] = useState(false);
+  const [wtOneOff, setWtOneOff] = useState<{ sourceBranch: string } | null>(null);
+  const [wtExistingWorktree, setWtExistingWorktree] = useState<SelectedExistingWorktree | null>(null);
+  const [wtUseMainOnce, setWtUseMainOnce] = useState(false);
   const [wtName, setWtName] = useState('');
   const [wtSourceBranch, setWtSourceBranch] = useState('');
   const [wtDefaultSource, setWtDefaultSource] = useState<WorktreeDefaultSource | null>(null);
@@ -1316,10 +1396,43 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
    * 有没有项目只决定 workspaceKind 是 'project' 还是 'dialogue'。
    */
   const isDeviceLinkDraft = effectiveDeviceLinkDeviceId != null;
+  const localProjectWorkingDir =
+    !isDeviceLinkDraft && !effectiveRemoteHostId && effectiveWorkingDir
+      ? effectiveWorkingDir
+      : null;
+  const dirPickBeforeSignatureRef = useRef<string | null>(null);
+  const pendingWorkdirRestoreRef = useRef<{
+    workdirKey: string;
+    ownerGeneration: DataOwnerGeneration;
+    choice: WorkdirModelChoice;
+  } | null>(null);
+  const localModelGroupsRef = useRef<{ allowed: boolean; config: ModelGroupsConfig }>({
+    allowed: false,
+    config: MODEL_GROUPS_DEFAULTS,
+  });
+  const [modelChangeCue, setModelChangeCue] = useState(0);
+  const clearPendingLocalWorkdirModelRestore = useCallback(
+    (options?: { keepRestoredOverlay?: boolean }) => {
+      dirPickBeforeSignatureRef.current = null;
+      pendingWorkdirRestoreRef.current = null;
+      if (!options?.keepRestoredOverlay) {
+        setRestoredWorkdirModel(null);
+      }
+    },
+    [setRestoredWorkdirModel],
+  );
+  const rememberLocalWorkdirModelChoice = useCallback(
+    (choice: WorkdirModelChoice | null, options?: { keepRestoredOverlay?: boolean }) => {
+      clearPendingLocalWorkdirModelRestore(options);
+      if (!localProjectWorkingDir) return;
+      setWorkdirModelChoice(localProjectWorkingDir, choice, { ownerId: dataOwnerId });
+    },
+    [clearPendingLocalWorkdirModelRestore, localProjectWorkingDir, dataOwnerId],
+  );
   // 插件模型只在本机新任务提供；远程设备 / SSH / 另一台电脑跑 Agent / 协同模式不提供(模型目录
   // 不在本机)。记住的模型后来被插件撤下或插件不可用时，按没选处理，用底下的普通模型。
   const pluginModelsAllowed = !isDeviceLinkDraft && !effectiveRemoteHostId && !effectiveAgentDeviceId && draft.vendor !== 'orca';
-  const pluginModels = usePluginModels(pluginModelsAllowed);
+  const { models: pluginModels, loaded: pluginModelsLoaded } = usePluginModelsState(pluginModelsAllowed);
   const activePluginModel = useMemo(
     () => (pluginModelsAllowed && draft.pluginModel
       ? pluginModels.find((model) => model.pluginId === draft.pluginModel?.pluginId && model.id === draft.pluginModel?.modelId) ?? null
@@ -1337,10 +1450,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             patchDraft({
               pluginModel: { pluginId: model.pluginId, modelId: model.id }, modelGroup: null, pluginEngine: null,
             });
+            rememberLocalWorkdirModelChoice({
+              kind: 'plugin-model',
+              pluginModel: { pluginId: model.pluginId, modelId: model.id },
+            });
           },
         }
       : undefined,
-    [pluginModelsAllowed, pluginModels, activePluginModel, setAlternateModel, forgetRemoteAlternateDraftModel],
+    [pluginModelsAllowed, pluginModels, activePluginModel, setAlternateModel, forgetRemoteAlternateDraftModel, rememberLocalWorkdirModelChoice],
   );
   // 插件引擎(docs/plans/acp-plugin-bridge.md)：
   //   · 本机新任务(`pluginEnginesAllowed`)：列出本机引擎，以及本机已装对应插件时其他电脑开放的远程引擎；
@@ -1352,6 +1469,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const controlledPluginEnginesAllowed =
     isDeviceLinkDraft && !isSharedTaskPeer(effectiveDeviceLinkDeviceId) && !effectiveRemoteHostId;
   const pluginEngineList = usePluginEngines(pluginEnginesAllowed);
+  const pluginEnginesSettled = usePluginEnginesSettled();
   const controlledPluginCatalogue = useRemotePluginEngines(
     controlledPluginEnginesAllowed ? effectiveDeviceLinkDeviceId : undefined,
     'once',
@@ -1577,6 +1695,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           sourcePinned: true,
           ...(leavesAgentDevice ? { agentDeviceId: null, agentDeviceName: null } : {}),
         });
+        if (!selection.deviceId) {
+          rememberLocalWorkdirModelChoice({
+            kind: 'plugin-engine',
+            pluginEngine: {
+              providerId: selection.providerId,
+              modelId: selection.modelId,
+              ...(effort ? { effort } : {}),
+            },
+          });
+        } else {
+          clearPendingLocalWorkdirModelRestore();
+        }
       };
       // 仅调整当前插件引擎模型的推理强度(如收起态胶囊右侧快捷按钮)：保留既有 modelGroup 与 sourcePinned，
       // 避免把已选的合并插件引擎路由误清并钉死在代表成员上；若调的是其他引擎/模型行则按正常选择处理。
@@ -1603,23 +1733,112 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           });
           return;
         }
-        const currentDraft = rebaseDraftFromStorage();
+        const restoredEngine = activeRestoredWorkdir?.pluginEngine;
+        const sameRestoredEngine =
+          Boolean(restoredEngine)
+          && restoredEngine!.providerId === selection.providerId
+          && (restoredEngine!.deviceId ?? null) === (selection.deviceId ?? null)
+          && restoredEngine!.modelId === selection.modelId;
+        if (activeRestoredWorkdir && sameRestoredEngine && restoredEngine) {
+          const effort = selection.effort ?? restoredEngine.effort;
+          const nextEngine: PluginEngineSelection = {
+            ...restoredEngine,
+            ...(effort ? { effort } : {}),
+          };
+          setRestoredWorkdirModel({
+            ...activeRestoredWorkdir,
+            pluginEngine: nextEngine,
+          });
+          if (activeRestoredWorkdir.kind === 'model-group' && activeRestoredWorkdir.modelGroup && !nextEngine.deviceId) {
+            rememberLocalWorkdirModelChoice(
+              {
+                kind: 'model-group',
+                modelGroup: activeRestoredWorkdir.modelGroup,
+                pluginEngine: {
+                  providerId: nextEngine.providerId,
+                  modelId: nextEngine.modelId,
+                  ...(effort ? { effort } : {}),
+                },
+              },
+              { keepRestoredOverlay: true },
+            );
+          } else if (!nextEngine.deviceId) {
+            rememberLocalWorkdirModelChoice(
+              {
+                kind: 'plugin-engine',
+                pluginEngine: {
+                  providerId: nextEngine.providerId,
+                  modelId: nextEngine.modelId,
+                  ...(effort ? { effort } : {}),
+                },
+              },
+              { keepRestoredOverlay: true },
+            );
+          } else {
+            clearPendingLocalWorkdirModelRestore({ keepRestoredOverlay: true });
+          }
+          return true;
+        }
+        const currentDraft = getDraft();
         const previous = currentDraft.pluginEngine;
         const sameLocal =
-          previous?.providerId === selection.providerId
-          && (previous.deviceId ?? null) === (selection.deviceId ?? null)
-          && previous.modelId === selection.modelId;
-        if (!sameLocal) {
+          Boolean(previous)
+          && previous!.providerId === selection.providerId
+          && (previous!.deviceId ?? null) === (selection.deviceId ?? null)
+          && previous!.modelId === selection.modelId;
+        if (!sameLocal || !previous) {
           selectPluginEngine(selection);
           return;
         }
-        const effort = selection.effort ?? previous.effort;
-        patchDraft({
-          pluginEngine: {
-            ...previous,
-            ...(effort ? { effort } : {}),
-          },
+        const updated = updatePluginEngineEffortIfCurrent(selection, {
+          modelGroupId: currentDraft.modelGroup?.id ?? null,
+          modelGroupDeviceId: currentDraft.modelGroup?.deviceId ?? null,
+          sourcePinned: isDraftSourcePinned(currentDraft),
         });
+        if (!updated) return false;
+        const nextDraft = getDraft();
+        const effectiveEngine = nextDraft.pluginEngine ?? previous;
+        const effort = selection.effort ?? effectiveEngine.effort;
+        const localGroups = localModelGroupsRef.current;
+        const mergedRoute =
+          localGroups.allowed && !isDraftSourcePinned(nextDraft) && !nextDraft.pluginModel
+            ? resolveDraftPluginSourceRoute(localGroups.config, {
+                activeModelGroup: nextDraft.modelGroup,
+                sourceRoutesImplicit: true,
+                pluginEngine: {
+                  providerId: effectiveEngine.providerId,
+                  modelId: effectiveEngine.modelId,
+                  deviceId: effectiveEngine.deviceId,
+                },
+              })
+            : null;
+        if (mergedRoute && !mergedRoute.deviceId) {
+          rememberLocalWorkdirModelChoice({
+            kind: 'model-group',
+            modelGroup: mergedRoute,
+            ...(!effectiveEngine.deviceId
+              ? {
+                  pluginEngine: {
+                    providerId: effectiveEngine.providerId,
+                    modelId: effectiveEngine.modelId,
+                    ...(effort ? { effort } : {}),
+                  },
+                }
+              : {}),
+          });
+        } else if (!effectiveEngine.deviceId) {
+          rememberLocalWorkdirModelChoice({
+            kind: 'plugin-engine',
+            pluginEngine: {
+              providerId: effectiveEngine.providerId,
+              modelId: effectiveEngine.modelId,
+              ...(effort ? { effort } : {}),
+            },
+          });
+        } else {
+          clearPendingLocalWorkdirModelRestore();
+        }
+        return true;
       };
       return {
         engines: pluginEngineChoices,
@@ -1651,6 +1870,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       remoteDraftPermissionForDevice,
       setAlternateModel,
       forgetRemoteAlternateDraftModel,
+      rememberLocalWorkdirModelChoice,
+      clearPendingLocalWorkdirModelRestore,
+      activeRestoredWorkdir,
+      setRestoredWorkdirModel,
     ],
   );
   // 模型组：本机与 SSH 草稿列本机的模式；远程控制另一台电脑时列那台的模式，由那台按自己的规则选(model-groups.md §6.3)，
@@ -1663,6 +1886,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const modelGroupsConfig = isDeviceLinkDraft
     ? deviceModelGroups.config ?? MODEL_GROUPS_DEFAULTS
     : localModelGroups.config;
+  localModelGroupsRef.current = {
+    allowed: modelGroupsAllowed && !isDeviceLinkDraft && !effectiveRemoteHostId,
+    config: modelGroupsConfig,
+  };
   // 本机非 SSH 草稿：「其他电脑」那几段各列那台电脑自己的模式(在线的、自己账号的电脑；分享来的不列)。
   // 草稿记住的那台即使此刻离线也读一次，选着它时按钮仍写得出名字。
   const rememberedModelGroupDeviceId = !isDeviceLinkDraft && !effectiveRemoteHostId ? draft.modelGroup?.deviceId ?? null : null;
@@ -1693,8 +1920,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     [modelGroupDeviceIds, devicesModelGroups, selectableDevices],
   );
   // 非 SSH 草稿、没在用插件模型时，供应商路由成员的模型一律经路由开任务(本机与被控端一致)。
-  // 用户在某一家自己那一格里选的(draft.sourcePinned)不算：那是「只用这一家」。没有这个标记的旧草稿照旧交给路由。
-  const sourcePinnedForRouting = dlPluginEngine ? !draft.modelGroup : draft.sourcePinned;
+  // 用户或工具固定到某一家时(isDraftSourcePinned)不算：那是「只用这一家」。远程/ACP 固定标记各自独立，回到本机恢复本机原标记。
+  const sourcePinnedForRouting = dlPluginEngine ? !draft.modelGroup : isDraftSourcePinned(draft);
   const sourceRoutesImplicit = modelGroupsAllowed && !effectiveRemoteHostId && !activePluginModel
     && !sourcePinnedForRouting;
   // 远端/被控端记住的插件引擎目录未就绪或离线时，与发送层一致地不启用合并路由，也不退回休眠内置模型的隐式路由。
@@ -1991,6 +2218,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }),
     [localProviders, localProvidersLoading, availableVendors, availableAgentsLoaded, defaultVisibilityVersion],
   );
+  const hasLocalImportModel = !localProvidersLoading && !localProvidersLoadFailed && localProviders.some((provider) =>
+    provider.connected && !provider.suspended && !provider.modelDiscoveryFailure && provider.agents.some((agent) =>
+      (provider.models[agent] ?? []).some((model) => isModelSelectableForNewRoute(model, { userProvider: provider.source === 'user' })),
+    ),
+  );
+  const canScanHomeImports = localSessionsLoading === false && !localSessionsError &&
+    (hasLocalImportModel || pluginEngineList.some((engine) => engine.availability.state === 'available')) &&
+    !showProviderOnboardingCard && !isDeviceLinkDraft && !isAgentDeviceDraft && !effectiveRemoteHostId &&
+    !rememberedPluginEngineDeviceId;
   useEffect(() => {
     // 远程主机 / device-link 的可用 Harness 与来源属于执行端，不能拿控制端本机登录态替它选。
     if (
@@ -2013,7 +2249,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const savedDraftPrefs = savedDraft.lastByVendor[savedDraft.vendor];
   const silentSwitchDraftTuple = useMemo(
     () =>
-      catalogDeviceId || savedDraft.remoteHostId || savedDraft.pluginEngine || localAlternate
+      catalogDeviceId || savedDraft.remoteHostId || savedDraft.pluginEngine || localAlternate || activeRestoredWorkdir
         ? null
         : resolveSilentSwitchDraftTuple({
             providers: localProviders,
@@ -2024,7 +2260,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             model: savedDraftPrefs.model,
             providerId: savedDraftPrefs.providerId ?? null,
           }),
-    [catalogDeviceId, savedDraft.remoteHostId, savedDraft.pluginEngine, localAlternate, localProviders,
+    [catalogDeviceId, savedDraft.remoteHostId, savedDraft.pluginEngine, localAlternate, activeRestoredWorkdir, localProviders,
       localProvidersLoading, availableVendors, availableAgentsLoaded, savedDraft.vendor, savedDraftPrefs.model,
       savedDraftPrefs.providerId],
   );
@@ -2187,6 +2423,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
    */
   const draftModelChosenByUser =
     !!localAlternate ||
+    !!activeRestoredWorkdir?.builtin ||
     !!sshCodexDraftHostId ||
     draft.modelChosenByVendor[draft.vendor] === true ||
     (!usesDeviceCatalog && !effectiveRemoteHostId && savedDraft.defaultTupleSelectionCustomized);
@@ -2348,11 +2585,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       : undefined;
     return resolveNewMakerDraftEffort({
       currentEffort: chatPrefs.effort,
-      presetEffort: getProviderModelEffort(
-        capabilityAgentKind,
-        effectiveSourceId,
-        calibratedDraftModel,
-      ),
+      presetEffort:
+        activeRestoredWorkdir?.builtin?.effort ??
+        getProviderModelEffort(
+          capabilityAgentKind,
+          effectiveSourceId,
+          calibratedDraftModel,
+        ),
       efforts: model?.efforts ?? [],
       defaultEffort: model?.defaultEffort ?? null,
       // An absent model entry means the catalog is still loading; an existing Pi/Ollama
@@ -2369,6 +2608,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     calibratedDraftModel,
     chatPrefs.effort,
     modelPresetVersion,
+    activeRestoredWorkdir?.builtin?.effort,
   ]);
 
   // 草稿 live fast 读 per-(agent, 来源, 模型) 记忆(与下拉行 fastOnOf / 会话 resolveFast 同口径,
@@ -2625,7 +2865,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   });
 
   // ── worktree 勾选 = 工作端记忆的镜像(2026-07-29 用户裁决:状态只属于用户) ────
-  // 本地草稿读本地 draft.worktreeEnabled;device-link 远程草稿只接受被控端明确返回的
+  // 本机草稿按项目独立记忆(未设过则回退全局默认);device-link 远程草稿只接受被控端明确返回的
   // boolean(remoteDraftState.value.worktreeEnabled,vendor 无关根字段)。同一设备重连时
   // 缺字段 / 拉取失败保留最后镜像;切到新设备时先回到默认未勾选。checkbox **原样直出**
   // 记忆——不做 baseRepo/资格点亮门槛、没有任何自动开关。环境合格性只影响
@@ -2634,6 +2874,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   // 切设备的重置与镜像必须在同一个 effect 里按帧判定(resolveDeviceLinkWorktreeEnabled):
   // 设备域浏览器会在切设备的同一批更新里直接 seed 新设备快照，分成两个 effect 时
   // 后执行的重置会把刚镜像的 true 压回 false，之后再无快照变化能恢复。
+  const wtProjectKey = !isDeviceLinkDraft ? (wtBaseRepo ?? effectiveWorkingDir ?? null) : null;
   const wtEnabledFrameRef = useRef<DeviceLinkWorktreeEnabledFrame | null>(null);
   useEffect(() => {
     const previous = wtEnabledFrameRef.current;
@@ -2643,12 +2884,19 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     };
     wtEnabledFrameRef.current = frame;
     if (!isDeviceLinkDraft) {
-      setWtEnabled(draft.worktreeEnabled);
+      setWtEnabled(resolveProjectWorktreeEnabled(draft, wtProjectKey));
       return;
     }
     const next = resolveDeviceLinkWorktreeEnabled(previous, frame);
     if (next !== null) setWtEnabled(next);
-  }, [isDeviceLinkDraft, effectiveDeviceLinkDeviceId, draft.worktreeEnabled, remoteDraftState]);
+  }, [
+    isDeviceLinkDraft,
+    effectiveDeviceLinkDeviceId,
+    draft.worktreeEnabled,
+    draft.worktreeEnabledByProject,
+    wtProjectKey,
+    remoteDraftState,
+  ]);
 
   // A device-link checkbox write remains a create gate until the controlled
   // endpoint's defaults mirror confirms the requested boolean. A mismatching
@@ -3138,10 +3386,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           config: modelGroupsConfig,
           active: effectiveDisplayModelGroup,
           onSelect: (selection: ModelGroupSelection) => {
+            setRouteTaskEffort(null);
             setAlternateModel(null);
             forgetRemoteAlternateDraftModel();
             setRemoteDraftPluginEngine(null);
             patchDraft({ modelGroup: selection, sourcePinned: false, pluginModel: null, pluginEngine: null });
+            if (!isDeviceLinkDraft && !effectiveRemoteHostId && !selection.deviceId) {
+              rememberLocalWorkdirModelChoice({ kind: 'model-group', modelGroup: selection });
+            } else {
+              clearPendingLocalWorkdirModelRestore();
+            }
           },
           // 供应商路由下的模型在面板里是普通模型行：选中后只补记这条路由，不动刚选的模型、思考深度与 Fast(SSH 不合并跨机供应商路由)。
           // 若刚刚落进临时替代模型分支(localModelIssue)，挂接到该临时替代模型本身，避免被 applyAlternateDraftModel 吞掉。
@@ -3177,23 +3431,64 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 return;
               }
               patchDraft({ modelGroup: selection, sourcePinned: false });
+              if (!isDeviceLinkDraft && !currentDraft.remoteHostId && !currentDraft.agentDeviceId && !selection.deviceId) {
+                const attachedPluginEngine =
+                  currentDraft.pluginEngine && !currentDraft.pluginEngine.deviceId
+                    ? {
+                        providerId: currentDraft.pluginEngine.providerId,
+                        modelId: currentDraft.pluginEngine.modelId,
+                        ...(currentDraft.pluginEngine.effort ? { effort: currentDraft.pluginEngine.effort } : {}),
+                      }
+                    : undefined;
+                const currentVendorPrefs = currentDraft.lastByVendor[currentDraft.vendor];
+                const attachedBuiltin =
+                  !currentDraft.pluginEngine && currentVendorPrefs
+                    ? buildBuiltinWorkdirModelChoice({
+                        vendor: currentDraft.vendor,
+                        model: currentVendorPrefs.model,
+                        providerId: currentVendorPrefs.providerId ?? null,
+                        effort: currentVendorPrefs.effort,
+                        fastMode: currentDraft.fastModeByModel[currentVendorPrefs.model],
+                      })
+                    : null;
+                rememberLocalWorkdirModelChoice({
+                  kind: 'model-group',
+                  modelGroup: selection,
+                  ...(attachedPluginEngine ? { pluginEngine: attachedPluginEngine } : {}),
+                  ...(!attachedPluginEngine && attachedBuiltin?.kind === 'builtin'
+                    ? {
+                        builtin: {
+                          vendor: attachedBuiltin.vendor,
+                          model: attachedBuiltin.model,
+                          providerId: attachedBuiltin.providerId,
+                          ...(attachedBuiltin.effort !== undefined ? { effort: attachedBuiltin.effort } : {}),
+                          ...(attachedBuiltin.fastMode !== undefined ? { fastMode: attachedBuiltin.fastMode } : {}),
+                        },
+                      }
+                    : {}),
+                });
+              }
               if (taskEffort) setRouteTaskEffort({ key: `${selection.deviceId ?? ''}\n${selection.id}`, effort: taskEffort });
             },
           }),
           // 这份草稿是在某一家自己那一格里选的（或远端插件引擎目录尚未就绪）：面板不再把休眠内置模型算进合并供应商。
           memberPinned: sourcePinnedForRouting || unresolvedDraftPluginEngine,
           // 「管理模型组」只在本机：另一台电脑的模式在那台上改。
-          ...(isDeviceLinkDraft ? {} : { onManage: () => navigate('/settings?tab=model-groups') }),
+          ...(isDeviceLinkDraft ? {} : {
+            onManage: (routeId?: string) => navigate(
+              routeId ? `/settings?tab=model-groups&route=${encodeURIComponent(routeId)}` : '/settings?tab=model-groups',
+            ),
+          }),
           ...(modelGroupDevices.length > 0 ? { devices: modelGroupDevices } : {}),
           ...(routeTaskEffortKey ? {
             taskEffort: {
               value: routeTaskEffortValue,
-              onChange: (effort: string) => setRouteTaskEffort({ key: routeTaskEffortKey, effort }),
+              onChange: (effort: string | null) => setRouteTaskEffort(effort ? { key: routeTaskEffortKey, effort } : null),
             },
           } : {}),
         }
       : undefined,
-    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveRemoteHostId, pluginEngineChoices, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, routeTaskEffortKey, routeTaskEffortValue, attachAlternateModelGroup, sourcePinnedForRouting, unresolvedDraftPluginEngine],
+    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveRemoteHostId, pluginEngineChoices, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, routeTaskEffortKey, routeTaskEffortValue, attachAlternateModelGroup, sourcePinnedForRouting, unresolvedDraftPluginEngine, rememberLocalWorkdirModelChoice, clearPendingLocalWorkdirModelRestore],
   );
 
   const readModelGroupDevices = deviceLinkModelGroupsId
@@ -3422,14 +3717,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       ? draftInitialFastMode
       : false
     : supportsFastMode
-      ? sshCodexDraftHostId ? (sshDraftSelection?.fastMode ?? false) : localAlternate?.fast ?? resolveDraftFast(calibratedDraftModel)
+      ? sshCodexDraftHostId
+        ? (sshDraftSelection?.fastMode ?? false)
+        : localAlternate?.fast ?? activeRestoredWorkdir?.builtin?.fastMode ?? resolveDraftFast(calibratedDraftModel)
       : false;
 
   const localModelIssue = !usesDeviceCatalog && !effectiveRemoteHostId &&
     !activePluginEngine && !activePluginModel && !effectiveDisplayModelGroup &&
-    (savedDraft.defaultTupleSelectionCustomized || localAlternate)
+    (savedDraft.defaultTupleSelectionCustomized || localAlternate || activeRestoredWorkdir?.builtin)
     ? savedDraftModelIssue({
-        selectionPending: !localAlternate && savedDraft.lastByVendor[savedDraft.vendor].modelSelectionPending,
+        selectionPending: !localAlternate && !activeRestoredWorkdir?.builtin && savedDraft.lastByVendor[savedDraft.vendor].modelSelectionPending,
         agent: capabilityAgentKind,
         engineAvailable: availableVendors.has(persistedAgentKind),
         enginesLoaded: availableAgentsLoaded,
@@ -3443,11 +3740,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     : null;
   const localModelIssueText = localModelIssue ? t(`ccAgent.draft.savedModel.${localModelIssue}`) : null;
 
+  const effectiveWtEnabledForDraft =
+    !wtExistingWorktree && (wtOneOff !== null || (wtEnabled && !wtUseMainOnce));
+
   // ─── 未发送任务(见 provisionalDraftTask.ts):开始输入就先在本机建出任务；直连时预热 Agent，
   // 清空输入就删掉,发送时直接接着用。只覆盖本机普通项目 / 对话草稿。
   const provisionalDraftArgs = useMemo<ProvisionalDraftCreateArgs | null>(() => {
     if (isDeviceLinkDraft || usesDeviceCatalog || localModelIssue) return null;
-    if (wtEnabled && wtConfirmedIneligible !== true) return null;
+    if ((effectiveWtEnabledForDraft && wtConfirmedIneligible !== true) || wtExistingWorktree) return null;
     // 选着插件引擎时不提前建任务(也就不预热内置 Harness)：已建出的那条由下方 effect 删掉，
     // 发送时按插件引擎的路径新建(docs/plans/acp-plugin-bridge.md)。
     if (activePluginEngine) return null;
@@ -3473,7 +3773,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     isDeviceLinkDraft,
     usesDeviceCatalog,
     localModelIssue,
-    wtEnabled,
+    effectiveWtEnabledForDraft,
+    wtExistingWorktree,
     wtConfirmedIneligible,
     activePluginEngine,
     effectiveWorkingDir,
@@ -3513,7 +3814,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   } = useProvisionalDraftEmptyCleanup(NEW_MAKER_DRAFT_KEY, refreshProvisionalTitle);
   /** 已为哪一次建出来的未发送任务做过一次性的初始化(按 key 区分重建)。 */
   const provisionalSeededKeyRef = useRef<string | null>(null);
-  const openProvisionalDraftTask = useCallback(() => {
+  const openProvisionalDraftTask = useCallback((leadingSlash?: boolean) => {
+    if (window.electronAPI?.hostClientMode && leadingSlash) return;
     const args = provisionalDraftArgsRef.current;
     if (!args || !canOpenProvisionalDraftTask(args)) return;
     void ensureProvisionalDraftTask(args).then((session) => {
@@ -3567,7 +3869,293 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   // 不一致就回落模型行。深度 / Fast 直接读实时值，不在锚点里复制第二份快照。
   // 不做「不符就删槽」的 effect：目录 / 远端 seed 未到时的短暂失配不能抹掉历史选择。
   // 收藏修改不会自动覆盖旧草稿；显式选普通模型行时才清掉该锚点。
-  const selectedFavoriteUid = localAlternate ? localAlternate.favoriteUid : draftFavoriteAnchor?.uid ?? null;
+  const selectedFavoriteUid = localAlternate
+    ? localAlternate.favoriteUid
+    : activeRestoredWorkdir?.builtin
+      ? (activeRestoredWorkdir.builtin.favoriteUid ?? null)
+      : draftFavoriteAnchor?.uid ?? null;
+
+  const shownModelSignature = useMemo(
+    () =>
+      formatWorkdirModelCueSignature({
+        pluginEngine: activePluginEngine
+          ? {
+              providerId: activePluginEngine.engine.providerId,
+              deviceId: activePluginEngine.engine.deviceId,
+              modelId: activePluginEngine.modelId,
+              effort: activePluginEngine.effort,
+            }
+          : null,
+        pluginModel: activePluginModel
+          ? { pluginId: activePluginModel.pluginId, id: activePluginModel.id }
+          : null,
+        modelGroup: effectiveDisplayModelGroup,
+        vendor: draft.vendor,
+        providerId: chatInitialProviderId,
+        model: draftInitialModel,
+        effort: draftInitialEffort,
+        fastMode: effectiveFastMode,
+      }),
+    [
+      activePluginEngine,
+      activePluginModel,
+      effectiveDisplayModelGroup,
+      draft.vendor,
+      chatInitialProviderId,
+      draftInitialModel,
+      draftInitialEffort,
+      effectiveFastMode,
+    ],
+  );
+
+  const workdirModelSelectabilityContext = useMemo<WorkdirModelSelectabilityContext>(
+    () => ({
+      providers: localProviders,
+      providersLoaded: !localProvidersLoading,
+      availableVendors,
+      availableAgentsLoaded,
+      modelGroupsAllowed,
+      modelGroupsLoaded: isDeviceLinkDraft ? !!deviceModelGroups.config : localModelGroups.loaded,
+      modelGroupsConfig,
+      pluginModelsAllowed,
+      pluginModelsLoaded,
+      pluginModels,
+      pluginEnginesAllowed,
+      pluginEnginesLoaded: pluginEnginesSettled,
+      pluginEngines: pluginEngineList,
+    }),
+    [
+      localProviders,
+      localProvidersLoading,
+      availableVendors,
+      availableAgentsLoaded,
+      modelGroupsAllowed,
+      isDeviceLinkDraft,
+      deviceModelGroups.config,
+      localModelGroups.loaded,
+      modelGroupsConfig,
+      pluginModelsAllowed,
+      pluginModelsLoaded,
+      pluginModels,
+      pluginEnginesAllowed,
+      pluginEnginesSettled,
+      pluginEngineList,
+    ],
+  );
+
+  const buildRestoredWorkdirChoicePlan = useCallback(
+    (
+      workdirKey: string,
+      restoredWorkdirChoice: WorkdirModelChoice,
+    ): RestoredWorkdirDraftState => {
+      if (restoredWorkdirChoice.kind === 'builtin') {
+        const { kind: _kind, ...builtin } = restoredWorkdirChoice;
+        return {
+          ownerGeneration: dataOwnerGeneration,
+          workdirKey,
+          kind: 'builtin',
+          builtin,
+        };
+      }
+      if (restoredWorkdirChoice.kind === 'model-group') {
+        const canRestorePluginEngine = Boolean(
+          restoredWorkdirChoice.pluginEngine &&
+            isWorkdirPluginEngineChoiceSelectable(
+              restoredWorkdirChoice.pluginEngine,
+              workdirModelSelectabilityContext,
+            ) &&
+            attachedSourceRouteForPluginEngine(
+              workdirModelSelectabilityContext.modelGroupsConfig,
+              restoredWorkdirChoice.modelGroup,
+              {
+                providerId: restoredWorkdirChoice.pluginEngine.providerId,
+                modelId: restoredWorkdirChoice.pluginEngine.modelId,
+                deviceId: null,
+              },
+            ),
+        );
+        const carriedPermission = canRestorePluginEngine
+          ? getDraftPermissionPreference(rebaseDraftFromStorage())
+          : undefined;
+        const canRestoreBuiltin = Boolean(
+          !canRestorePluginEngine &&
+            restoredWorkdirChoice.builtin &&
+            isWorkdirBuiltinChoiceSelectable(
+              restoredWorkdirChoice.builtin,
+              workdirModelSelectabilityContext,
+            ),
+        );
+        return {
+          ownerGeneration: dataOwnerGeneration,
+          workdirKey,
+          kind: 'model-group',
+          modelGroup: restoredWorkdirChoice.modelGroup,
+          pluginModel: null,
+          pluginEngine:
+            canRestorePluginEngine && restoredWorkdirChoice.pluginEngine
+              ? {
+                  providerId: restoredWorkdirChoice.pluginEngine.providerId,
+                  modelId: restoredWorkdirChoice.pluginEngine.modelId,
+                  ...(isPluginEnginePermissionModeId(carriedPermission)
+                    ? { permissionMode: carriedPermission }
+                    : {}),
+                  ...(restoredWorkdirChoice.pluginEngine.effort
+                    ? { effort: restoredWorkdirChoice.pluginEngine.effort }
+                    : {}),
+                }
+              : null,
+          ...(canRestoreBuiltin && restoredWorkdirChoice.builtin
+            ? { builtin: restoredWorkdirChoice.builtin }
+            : {}),
+        };
+      }
+      if (restoredWorkdirChoice.kind === 'plugin-model') {
+        return {
+          ownerGeneration: dataOwnerGeneration,
+          workdirKey,
+          kind: 'plugin-model',
+          pluginModel: restoredWorkdirChoice.pluginModel,
+          modelGroup: null,
+          pluginEngine: null,
+        };
+      }
+      const carriedPermission = getDraftPermissionPreference(rebaseDraftFromStorage());
+      return {
+        ownerGeneration: dataOwnerGeneration,
+        workdirKey,
+        kind: 'plugin-engine',
+        pluginEngine: {
+          providerId: restoredWorkdirChoice.pluginEngine.providerId,
+          modelId: restoredWorkdirChoice.pluginEngine.modelId,
+          ...(isPluginEnginePermissionModeId(carriedPermission)
+            ? { permissionMode: carriedPermission }
+            : {}),
+          ...(restoredWorkdirChoice.pluginEngine.effort
+            ? { effort: restoredWorkdirChoice.pluginEngine.effort }
+            : {}),
+        },
+        pluginModel: null,
+        modelGroup: null,
+      };
+    },
+    [dataOwnerGeneration, workdirModelSelectabilityContext],
+  );
+
+  const prepareLocalWorkdirModelRestore = useCallback(
+    (
+      req: { deviceId: string | null; remoteHostId?: string | null; workingDir: string | null },
+      flags: { deviceChanged: boolean; workingDirChanged: boolean },
+    ): { draftFields: Partial<NewMakerDraft>; afterPatch?: () => void } => {
+      if (!flags.deviceChanged && !flags.workingDirChanged) {
+        clearPendingLocalWorkdirModelRestore({ keepRestoredOverlay: true });
+        return { draftFields: {} };
+      }
+      clearPendingLocalWorkdirModelRestore({ keepRestoredOverlay: true });
+      const shouldRestoreLocalWorkdirModel =
+        !flags.deviceChanged &&
+        flags.workingDirChanged &&
+        !req.deviceId &&
+        !req.remoteHostId &&
+        req.workingDir != null &&
+        !effectiveAgentDeviceId;
+      const savedWorkdirChoice = shouldRestoreLocalWorkdirModel
+        ? getWorkdirModelChoice(req.workingDir)
+        : null;
+      const workdirKey = req.workingDir ? normalizeWorkdirMemoryKey(req.workingDir) : null;
+      if (!savedWorkdirChoice || !workdirKey) {
+        return {
+          draftFields: {},
+          afterPatch: () => setRestoredWorkdirModel(null),
+        };
+      }
+      const status = evaluateWorkdirModelChoiceSelectability(
+        savedWorkdirChoice,
+        workdirModelSelectabilityContext,
+      );
+      if (status === 'loading') {
+        pendingWorkdirRestoreRef.current = {
+          workdirKey,
+          ownerGeneration: getDataOwnerGeneration(),
+          choice: savedWorkdirChoice,
+        };
+        return {
+          draftFields: {},
+          afterPatch: () => setRestoredWorkdirModel(null),
+        };
+      }
+      if (status !== 'selectable') {
+        return {
+          draftFields: {},
+          afterPatch: () => setRestoredWorkdirModel(null),
+        };
+      }
+      dirPickBeforeSignatureRef.current = shownModelSignature;
+      setAlternateModel(null);
+      const restored = buildRestoredWorkdirChoicePlan(workdirKey, savedWorkdirChoice);
+      return {
+        draftFields: {},
+        afterPatch: () => setRestoredWorkdirModel(restored),
+      };
+    },
+    [
+      clearPendingLocalWorkdirModelRestore,
+      effectiveAgentDeviceId,
+      workdirModelSelectabilityContext,
+      shownModelSignature,
+      setAlternateModel,
+      buildRestoredWorkdirChoicePlan,
+      setRestoredWorkdirModel,
+    ],
+  );
+
+  // 目录切换时若插件模型/插件引擎/模型组/供应商仍在异步加载，待加载就绪后在目录、账号未变且用户未手动改选时补做恢复。
+  useEffect(() => {
+    const pending = pendingWorkdirRestoreRef.current;
+    if (!pending) return;
+    const currentKey =
+      !isDeviceLinkDraft && !effectiveRemoteHostId && !effectiveAgentDeviceId
+        ? normalizeWorkdirMemoryKey(effectiveWorkingDir)
+        : null;
+    if (
+      !currentKey ||
+      currentKey !== pending.workdirKey ||
+      !isDataOwnerGenerationCurrent(pending.ownerGeneration)
+    ) {
+      pendingWorkdirRestoreRef.current = null;
+      return;
+    }
+    const status = evaluateWorkdirModelChoiceSelectability(
+      pending.choice,
+      workdirModelSelectabilityContext,
+    );
+    if (status === 'loading') return;
+    pendingWorkdirRestoreRef.current = null;
+    if (status !== 'selectable') return;
+    dirPickBeforeSignatureRef.current = shownModelSignature;
+    setAlternateModel(null);
+    setRestoredWorkdirModel(buildRestoredWorkdirChoicePlan(pending.workdirKey, pending.choice));
+  }, [
+    isDeviceLinkDraft,
+    effectiveRemoteHostId,
+    effectiveAgentDeviceId,
+    effectiveWorkingDir,
+    dataOwnerGeneration,
+    workdirModelSelectabilityContext,
+    shownModelSignature,
+    setAlternateModel,
+    buildRestoredWorkdirChoicePlan,
+    setRestoredWorkdirModel,
+  ]);
+
+  // 仅当切换本机工作目录自动恢复记忆模型且胶囊实际显示的模型配置发生变化时，触发一次性描边轻提示。
+  useEffect(() => {
+    const before = dirPickBeforeSignatureRef.current;
+    if (before === null) return;
+    dirPickBeforeSignatureRef.current = null;
+    if (shownModelSignature !== before) {
+      setModelChangeCue((value) => value + 1);
+    }
+  }, [shownModelSignature, effectiveWorkingDir]);
 
   /**
    * 草稿锚点 → 会话锚点的**延续**(Chris 2026-08-19):草稿里选了收藏第 3 条、发出去建会话,
@@ -3585,7 +4173,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     ? localAlternate.favoriteUid && localAlternate.prefs.providerId
       ? { uid: localAlternate.favoriteUid, wireModelId: localAlternate.prefs.model, providerId: localAlternate.prefs.providerId }
       : null
-    : draftFavoriteAnchor;
+    : activeRestoredWorkdir?.builtin
+      ? activeRestoredWorkdir.builtin.favoriteUid && activeRestoredWorkdir.builtin.providerId
+        ? {
+            uid: activeRestoredWorkdir.builtin.favoriteUid,
+            wireModelId: activeRestoredWorkdir.builtin.model,
+            providerId: activeRestoredWorkdir.builtin.providerId,
+          }
+        : null
+      : draftFavoriteAnchor;
   const carryDraftFavoriteAnchorToSession = useCallback(
     (
       newSessionId: string,
@@ -3773,6 +4369,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         setWtBranchPreferenceError(false);
         setWtBaseRepo(null);
         setWtSourceBranch('');
+        setWtOneOff(null);
+        setWtExistingWorktree(null);
+        setWtUseMainOnce(false);
         setWtSupportsRecoveryKeyDiscard(null);
         setWtConfirmedIneligible(null);
       }
@@ -3783,6 +4382,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         wtPreferenceSavingRef.current = false;
         setWtPreferenceSaving(false);
       }
+
+      const localWorkdirRestore = prepareLocalWorkdirModelRestore(req, {
+        deviceChanged,
+        workingDirChanged,
+      });
 
       patchDraft({
         // 设备字段**必须显式带上**:store 的不变量是「改 workingDir 又不带设备字段就清设备」
@@ -3796,15 +4400,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         // 换设备 → 上一台的路径全失效;进「对话」→ 单次授权不该跨上下文延续。
         // 同机换项目时不传(store 保持原值):那些目录在这台机器上仍然有效。
         ...(deviceChanged || req.workingDir == null ? { extraDirs: [], writableDirs: [] } : {}),
+        ...localWorkdirRestore.draftFields,
       });
+
+      localWorkdirRestore.afterPatch?.();
     },
     [
       effectiveDeviceLinkDeviceId,
       effectiveRemoteHostId,
-      effectiveAgentDeviceId,
       draft.workingDir,
       capabilityAgentKind,
       stripProjectRelativeMentions,
+      prepareLocalWorkdirModelRestore,
     ],
   );
 
@@ -4117,21 +4724,22 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   // ChatInput 的 initial* 由父级传入,vendor 切换后 ChatInput 重新 mount(key 变化)
   // 自动 pickup 新 vendor 的 lastByVendor 值。
   const handleVendorChange = useCallback((next: MakerVendor) => {
+    clearPendingLocalWorkdirModelRestore();
     setRemoteDraftPluginEngine(null);
     markDefaultTupleCustomized();
     switchVendor(next, { userSelected: true });
-  }, []);
+  }, [clearPendingLocalWorkdirModelRestore]);
 
   // 当前草稿选中的 vendor 变为不可用(如 Pi 未注册 / 被控端无 Pi)时,coerce 到首个可用来源
   // (优先 cc),避免 tablist 卡在被隐藏段、且防止创建出注定 requireAgent 报错的会话。
   // 只在已加载可用性后收敛;fallback 一定可见,收敛一次即稳定(switchVendor 同值早返,不成环)。
   useEffect(() => {
-    if (!availableAgentsLoaded || localAlternate) return;
+    if (!availableAgentsLoaded || localAlternate || activeRestoredWorkdir) return;
     fallbackUnavailableVendor(availableVendors, {
       // 直连 SSH 读到的仍是本机注册列表，短暂缺项时保留用户手选的引擎。
       differentCatalog: usesDeviceCatalog,
     });
-  }, [availableAgentsLoaded, availableVendors, usesDeviceCatalog, localAlternate]);
+  }, [availableAgentsLoaded, availableVendors, usesDeviceCatalog, localAlternate, activeRestoredWorkdir]);
 
   // ─── 用户在 ChatInput 改 model/effort/permission 后,落进当前 vendor 的 prefs ──
   // 权限 / 计划模式不是默认模型 tuple：按界面 Harness 的槽写，但不改变 storage 中最新
@@ -4202,7 +4810,36 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
         return;
       }
-      if (!localAlternate) markDefaultTupleCustomized();
+      if (activeRestoredWorkdir?.builtin) {
+        const nextBuiltin = {
+          ...activeRestoredWorkdir.builtin,
+          model: newModelId,
+          favoriteUid: null,
+        };
+        setRestoredWorkdirModel({
+          ...activeRestoredWorkdir,
+          kind: 'builtin',
+          modelGroup: null,
+          builtin: nextBuiltin,
+        });
+        rememberLocalWorkdirModelChoice(buildBuiltinWorkdirModelChoice(nextBuiltin), {
+          keepRestoredOverlay: true,
+        });
+        return;
+      }
+      if (!localAlternate) {
+        markDefaultTupleCustomized();
+        rememberLocalWorkdirModelChoice(
+          buildBuiltinWorkdirModelChoice({
+            vendor: draft.vendor,
+            model: newModelId,
+            providerId: chatInitialProviderId,
+            effort: draftInitialEffort ?? undefined,
+            fastMode: effectiveFastMode,
+            favoriteUid: null,
+          }),
+        );
+      }
       patchActiveTuplePrefs({ model: newModelId });
       // 本地草稿的 Fast 直接由「新 model + 全局预设 + 来源能力」派生,patch 后同步收敛,
       // 不再维护一份可能与其它对话更新脱节的本地 state。
@@ -4215,9 +4852,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       deviceDraftDefaults,
       patchActiveTuplePrefs,
       localAlternate,
+      activeRestoredWorkdir,
+      setRestoredWorkdirModel,
       capabilityAgentKind,
       pushActiveDraftPref, dlSel, deviceLinkInitial, effectiveDeviceLinkDeviceId, catalogDeviceId,
       agentCatalogProviders,
+      rememberLocalWorkdirModelChoice,
+      draft.vendor,
+      chatInitialProviderId,
+      draftInitialEffort,
+      effectiveFastMode,
     ],
   );
   const handleFastModeChange = useCallback(
@@ -4240,6 +4884,25 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         setAlternateModel({ ...localAlternate, fast: enabled });
         return;
       }
+      if (activeRestoredWorkdir?.builtin) {
+        const nextBuiltin = { ...activeRestoredWorkdir.builtin, fastMode: enabled };
+        setRestoredWorkdirModel({ ...activeRestoredWorkdir, builtin: nextBuiltin });
+        if (activeRestoredWorkdir.kind === 'model-group' && activeRestoredWorkdir.modelGroup) {
+          rememberLocalWorkdirModelChoice(
+            {
+              kind: 'model-group',
+              modelGroup: activeRestoredWorkdir.modelGroup,
+              builtin: nextBuiltin,
+            },
+            { keepRestoredOverlay: true },
+          );
+        } else {
+          rememberLocalWorkdirModelChoice(buildBuiltinWorkdirModelChoice(nextBuiltin), {
+            keepRestoredOverlay: true,
+          });
+        }
+        return;
+      }
       markDefaultTupleCustomized(false);
       // Fast 也是当前可见模型组合的显式意图；旧窗口必须先从持久化的新 Harness
       // 切回用户眼前的 Harness，再写该界面的 provider/model 记忆。
@@ -4254,6 +4917,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       // per-model 旧库:保留为兜底(retire 计划单列),写入维持向后兼容。
       setFastModeForModel(calibratedDraftModel, enabled);
+      if (!activePluginEngine && !activePluginModel && !activeModelGroup) {
+        rememberLocalWorkdirModelChoice(
+          buildBuiltinWorkdirModelChoice({
+            vendor: draft.vendor,
+            model: calibratedDraftModel,
+            providerId: chatInitialProviderId,
+            effort: draftInitialEffort ?? undefined,
+            fastMode: enabled,
+            favoriteUid: selectedFavoriteUid,
+          }),
+        );
+      }
     },
     [
       sshCodexDraftHostId,
@@ -4266,6 +4941,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       effectiveSourceId,
       capabilityAgentKind,
       pushActiveDraftPref,
+      activePluginEngine,
+      activePluginModel,
+      activeModelGroup,
+      chatInitialProviderId,
+      draftInitialEffort,
+      selectedFavoriteUid,
+      rememberLocalWorkdirModelChoice,
+      activeRestoredWorkdir,
+      setRestoredWorkdirModel,
     ],
   );
   const handleEffortDidChange = useCallback(
@@ -4281,20 +4965,71 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         pushActiveDraftPref({ effort: newEffort }); // 选中模型 effort 写穿被控端
         return;
       }
-      if (!localAlternate) markDefaultTupleCustomized(false);
+      if (activeRestoredWorkdir?.builtin) {
+        const nextBuiltin = { ...activeRestoredWorkdir.builtin, effort: newEffort };
+        setRestoredWorkdirModel({ ...activeRestoredWorkdir, builtin: nextBuiltin });
+        if (activeRestoredWorkdir.kind === 'model-group' && activeRestoredWorkdir.modelGroup) {
+          rememberLocalWorkdirModelChoice(
+            {
+              kind: 'model-group',
+              modelGroup: activeRestoredWorkdir.modelGroup,
+              builtin: nextBuiltin,
+            },
+            { keepRestoredOverlay: true },
+          );
+        } else {
+          rememberLocalWorkdirModelChoice(buildBuiltinWorkdirModelChoice(nextBuiltin), {
+            keepRestoredOverlay: true,
+          });
+        }
+        return;
+      }
+      if (!localAlternate) {
+        markDefaultTupleCustomized(false);
+        if (!activePluginEngine && !activePluginModel && !activeModelGroup) {
+          rememberLocalWorkdirModelChoice(
+            buildBuiltinWorkdirModelChoice({
+              vendor: draft.vendor,
+              model: calibratedDraftModel,
+              providerId: chatInitialProviderId,
+              effort: newEffort,
+              fastMode: effectiveFastMode,
+              favoriteUid: selectedFavoriteUid,
+            }),
+          );
+        }
+      }
       patchActiveTuplePrefs({ effort: newEffort });
     },
-    [sshCodexDraftHostId, patchSshDraftSelection, usesDeviceCatalog, localAlternate, patchActiveTuplePrefs, pushActiveDraftPref],
+    [
+      sshCodexDraftHostId,
+      patchSshDraftSelection,
+      usesDeviceCatalog,
+      localAlternate,
+      activeRestoredWorkdir,
+      setRestoredWorkdirModel,
+      patchActiveTuplePrefs,
+      pushActiveDraftPref,
+      activePluginEngine,
+      activePluginModel,
+      activeModelGroup,
+      draft.vendor,
+      calibratedDraftModel,
+      chatInitialProviderId,
+      effectiveFastMode,
+      selectedFavoriteUid,
+      rememberLocalWorkdirModelChoice,
+    ],
   );
   // ChatInput 内部决策完 newEffort 时回写这里, 让"每个 modelId 上次的 effort"
   // 跨 ChatInput 实例 / 跨重启保留 (修复: New Maker 先选 Haiku 发完, 再 New Maker
   // 切回 Opus 4.7 默认 Effort 退化成 Low 的问题)。device-link 不写本地 per-model 记忆。
   const handleRememberedEffortChange = useCallback(
     (modelId: string, effort: Effort) => {
-      if (usesDeviceCatalog || sshCodexDraftHostId) return;
+      if (usesDeviceCatalog || sshCodexDraftHostId || activeRestoredWorkdir) return;
       setEffortForModel(modelId, effort);
     },
-    [usesDeviceCatalog, sshCodexDraftHostId],
+    [usesDeviceCatalog, sshCodexDraftHostId, activeRestoredWorkdir],
   );
   const handlePermissionModeDidChange = useCallback(
     (newMode: PermissionMode) => {
@@ -4350,10 +5085,56 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         if (localAlternate) patchActiveTuplePrefs({ providerId: newProviderId });
         return;
       }
-      if (!localAlternate) markDefaultTupleCustomized();
+      if (activeRestoredWorkdir?.builtin) {
+        const nextBuiltin = {
+          ...activeRestoredWorkdir.builtin,
+          providerId: newProviderId,
+          favoriteUid: null,
+        };
+        setRestoredWorkdirModel({
+          ...activeRestoredWorkdir,
+          kind: 'builtin',
+          modelGroup: null,
+          builtin: nextBuiltin,
+        });
+        rememberLocalWorkdirModelChoice(buildBuiltinWorkdirModelChoice(nextBuiltin), {
+          keepRestoredOverlay: true,
+        });
+        return;
+      }
+      if (!localAlternate) {
+        markDefaultTupleCustomized();
+        if (!activePluginEngine && !activePluginModel && !activeModelGroup) {
+          rememberLocalWorkdirModelChoice(
+            buildBuiltinWorkdirModelChoice({
+              vendor: draft.vendor,
+              model: calibratedDraftModel,
+              providerId: newProviderId,
+              effort: draftInitialEffort ?? undefined,
+              fastMode: effectiveFastMode,
+              favoriteUid: null,
+            }),
+          );
+        }
+      }
       patchActiveTuplePrefs({ providerId: newProviderId });
     },
-    [sshCodexDraftHostId, usesDeviceCatalog, localAlternate, patchActiveTuplePrefs],
+    [
+      sshCodexDraftHostId,
+      usesDeviceCatalog,
+      localAlternate,
+      activeRestoredWorkdir,
+      setRestoredWorkdirModel,
+      patchActiveTuplePrefs,
+      activePluginEngine,
+      activePluginModel,
+      activeModelGroup,
+      draft.vendor,
+      calibratedDraftModel,
+      draftInitialEffort,
+      effectiveFastMode,
+      rememberLocalWorkdirModelChoice,
+    ],
   );
 
   // ─── 统一模型选择器:一次选中 = 一次完整写入 ─────────────────────────────
@@ -4383,6 +5164,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       /** 远程 Agent:这一行属于哪台电脑(null = 本机);未带 = 面板没有远程 Agent 入口。 */
       agentDevice?: { deviceId: string; name: string } | null;
     }) => {
+      clearPendingLocalWorkdirModelRestore();
       // 任务建到被控电脑时权限在被控电脑上生效,换 Agent 所在电脑不改它。
       // 这次显式选择就是目标目录里的种子:seed key 按播种 effect 的构造逐字前置,并标记控制端
       // 已触碰 —— 目标电脑的 capabilities 到达时只做合法性夹紧,不会换成那台的默认模型(与下方
@@ -4453,15 +5235,25 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       // 紧接着 switchVendor rebase 把另一窗口刚选的 pluginEngine / modelGroup 拉回覆盖本次显式选模。
       // 手动选了普通模型 = 取消插件模型、模型组与插件引擎，并记下「只用这一家」(选的是合并后的供应商里的一行时，
       // 面板随后补记那条路由并清掉这个标记，见 modelGroupsProps.onAttach)。
-      patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null, sourcePinned: true });
-      switchVendor(selection.vendor, { userSelected: true });
+      // 选远程模型时仅清旧路由/插件状态，固定标记随下方 remoteModelChoice.sourcePinned: true 写入，不覆盖本机标记。
+      if (localRemoteChoice) {
+        patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null });
+      } else {
+        patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null, sourcePinned: true });
+      }
       // ── 远程 Agent:模型面板里选到了另一台电脑上的模型(或从那台回到任务所在电脑)──────
       // 连 Agent 的运行位置一起换。任务、项目、附件都在任务所在电脑(本机或被控电脑),一概不动;
       // 只有模型目录与这次选择改按目标电脑。
       const targetAgentDevice = selection.agentDevice;
+      const targetAgentDeviceId = targetAgentDevice?.deviceId ?? null;
+      const isLocalTaskSelection = !isDeviceLinkDraft && !effectiveRemoteHostId;
+      // 上方 patchDraft 已先合入共享存储：另一窗口刚把应用默认切到远端电脑且 storage 事件尚未到达本窗口时，
+      // 渲染闭包里的 effectiveAgentDeviceId 仍是旧值 null；按合入后的草稿一并判定，确保手选本机必定清掉远端来源。
       const switchesAgentDevice =
-        targetAgentDevice !== undefined &&
-        (targetAgentDevice?.deviceId ?? null) !== (effectiveAgentDeviceId ?? null);
+        (targetAgentDevice !== undefined || isLocalTaskSelection) &&
+        (targetAgentDeviceId !== (effectiveAgentDeviceId ?? null) ||
+          (isLocalTaskSelection &&
+            targetAgentDeviceId !== (getDraft().agentDeviceId ?? getDraft().remoteModelChoice?.deviceId ?? null)));
       if (localRemoteChoice) {
         seedSwitchedCatalog(modelCatalogKey(localRemoteChoice.deviceId, controlledModelRoute.catalogHostDeviceId)!);
         patchDraft({
@@ -4471,8 +5263,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             deviceId: localRemoteChoice.deviceId, deviceName: localRemoteChoice.name, vendor: selection.vendor,
             model: selection.modelId, providerId: selection.providerId,
             effort: selection.effort ?? 'high', fastMode: selection.fast,
+            sourcePinned: true,
           },
         });
+        switchVendor(selection.vendor, { userSelected: true });
         return;
       }
       if (switchesAgentDevice && targetAgentDevice) {
@@ -4483,9 +5277,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           agentDeviceId: targetAgentDevice.deviceId,
           agentDeviceName: targetAgentDevice.name,
         });
+        switchVendor(selection.vendor, { userSelected: true });
         return;
       }
       if (switchesAgentDevice && isDeviceLinkDraft && effectiveDeviceLinkDeviceId) {
+        switchVendor(selection.vendor, { userSelected: true });
         // 回到被控电脑:这次选择落在被控电脑的目录里,同样作为那里的种子(不写本机草稿),并与
         // 被控电脑目录里的普通选中一样把 effort / Fast 写穿被控端(目标显式给,理由同下)。
         seedSwitchedCatalog(effectiveDeviceLinkDeviceId);
@@ -4515,6 +5311,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         dlExplicitChoiceRef.current = false;
         patchDraft({ agentDeviceId: null, agentDeviceName: null });
       }
+      switchVendor(selection.vendor, { userSelected: true });
       if (usesDeviceCatalog && !switchesAgentDevice) {
         dlRuntimeTouchedRef.current = true;
         // 面板里选中的一行自带来源:模型与来源都是他当场选的。
@@ -4621,11 +5418,20 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           hasExternalOverrides:
             hasAnyModelEngineOverride() || hasAnyProviderModelOverride(),
         });
+        rememberLocalWorkdirModelChoice(null);
       } else {
         markDefaultTupleCustomized();
         // 本地草稿:一次写进目标 vendor 的槽。走 patchVendorPrefs(不是 Preserving 版)——
         // 这是用户在 New Maker picker 里的**显式**模型选择,modelChosenByVendor 必须打标。
         patchVendorPrefs(selection.vendor, nextPrefs);
+        rememberLocalWorkdirModelChoice(
+          buildBuiltinWorkdirModelChoice({
+            vendor: selection.vendor,
+            ...nextPrefs,
+            fastMode: selection.fast,
+            favoriteUid: selection.favoriteUid,
+          }),
+        );
       }
     },
     [
@@ -4651,6 +5457,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       capabilityAgentKind,
       agentCatalogProviders,
       pushActiveDraftPref,
+      rememberLocalWorkdirModelChoice,
+      clearPendingLocalWorkdirModelRestore,
     ],
   );
 
@@ -4828,8 +5636,33 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       setDlSel(null);
       return;
     }
-    patchDraft({ agentDeviceId: null, agentDeviceName: null });
+    clearUnavailableRemoteAgentDevice(effectiveAgentDeviceId);
   }, [effectiveAgentDeviceId, controlledModelRoute.catalogHostDeviceId, selectableDevices, selectableDevicesLoaded, localAlternate, setAlternateModel, forgetRemoteAlternateDraftModel, setDlSel]);
+
+  // 远程 ACP 插件引擎（同账号另一台电脑）：目标被解除配对或撤销远程控制后清理已存选择并恢复原本机默认；
+  // 普通断线（离线设备仍留在 selectableDevices 中）与分享来源（share:<id>）保持不变。
+  useEffect(() => {
+    const remotePluginEngine = draft.pluginEngine;
+    const remotePluginDeviceId = remotePluginEngine?.deviceId ?? null;
+    if (!remotePluginEngine || !remotePluginDeviceId) return;
+    if (isProviderShareAgentDeviceId(remotePluginDeviceId)) return;
+    if (controlledModelRoute.catalogHostDeviceId) return;
+    if (!selectableDevicesLoaded) return;
+    if (selectableDevices.some((d) => d.deviceId === remotePluginDeviceId)) return;
+    log.warn('[new-maker] selected plugin engine computer is no longer selectable, falling back to local');
+    clearUnavailableRemotePluginEngine({
+      deviceId: remotePluginDeviceId,
+      providerId: remotePluginEngine.providerId,
+      modelId: remotePluginEngine.modelId,
+    });
+  }, [
+    draft.pluginEngine?.deviceId,
+    draft.pluginEngine?.providerId,
+    draft.pluginEngine?.modelId,
+    controlledModelRoute.catalogHostDeviceId,
+    selectableDevices,
+    selectableDevicesLoaded,
+  ]);
 
   // 创建目标正在异步提交时，发送、建目标以及设备／工作区切换必须共用同一把锁。
   // ref 负责同步 guard，state 只负责驱动 UI 禁用；所有写入都经 markSendInFlight，
@@ -4996,12 +5829,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     [effectiveDeviceLinkDeviceId, handleWorkingDirChange, markSendInFlight, t],
   );
 
-  // 用户点击 checkbox 是唯一改动路径。本地草稿直接写工作端偏好;
-  // device-link 草稿先把操作交给被控端,只有被控端接受后才更新控制端
-  // 显示镜像。分支、项目和资格变化都不能调用此回调。
+  // 用户显式拨动开关或点击「设为默认」时写入持久偏好。本机按项目独立存储;
+  // device-link 草稿先把操作交给被控端,只有被控端接受后才更新控制端显示镜像。
+  // 忙碌/脏改动等自动回退走 wtOneOff，绝不调用此回调。
   const handleWtEnabledChange = useCallback(
     (enabled: boolean) => {
       if (sendInFlightRef.current || directoryRecoveryRef.current?.isSelecting()) return;
+      if (!isDeviceLinkDraft || !enabled) setWtOneOff(null);
+      setWtUseMainOnce(false);
+      if (enabled) setWtExistingWorktree(null);
       const writeSeq = ++wtPreferenceWriteSeqRef.current;
       wtPreferenceAuthorityUnknownRef.current = false;
       wtPreferenceCommittedValueRef.current = null;
@@ -5079,11 +5915,21 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           });
         return;
       }
-      wtPreferenceCommittedValueRef.current = enabled;
-      setWtEnabled(enabled);
-      setWorktreePreference(enabled);
+      if (wtEnabled === enabled) {
+        wtPreferenceCommittedValueRef.current = null;
+        wtPreferenceSavingRef.current = false;
+        setWtPreferenceSaving(false);
+      } else {
+        wtPreferenceCommittedValueRef.current = enabled;
+        setWtEnabled(enabled);
+      }
+      if (wtProjectKey) {
+        setProjectWorktreePreference(wtProjectKey, enabled);
+      } else {
+        setWorktreePreference(enabled);
+      }
     },
-    [isDeviceLinkDraft, effectiveDeviceLinkDeviceId],
+    [isDeviceLinkDraft, effectiveDeviceLinkDeviceId, wtEnabled, wtProjectKey],
   );
   const handleWtSourceBranchChange = useCallback(
     (sourceBranch: string) => {
@@ -5211,10 +6057,20 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       wtBranchPreferenceErrorRef.current = false;
       setWtBranchPreferenceError(false);
       setWtSourceBranch('');
+      setWtOneOff(null);
+      setWtExistingWorktree(null);
+      setWtUseMainOnce(false);
       setWtBaseRepo(baseRepo);
     },
     [effectiveDeviceLinkDeviceId, wtBaseRepo],
   );
+  // Clear draft-local ephemeral worktree overrides whenever target directory, device, SSH host, or owner changes
+  // (including external patchDraft calls like deep links, drag-drop, or plugin-engine route switches).
+  useEffect(() => {
+    setWtOneOff(null);
+    setWtExistingWorktree(null);
+    setWtUseMainOnce(false);
+  }, [effectiveWorkingDir, effectiveDeviceLinkDeviceId, effectiveRemoteHostId, dataOwnerId]);
   const handleWtRecoveryKeyDiscardSupportChange = useCallback((supported: boolean | null) => {
     setWtSupportsRecoveryKeyDiscard(supported);
   }, []);
@@ -5223,6 +6079,33 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   }, []);
   const handleWtNameChange = useCallback((name: string) => {
     setWtName(name);
+  }, []);
+
+  const handleWtEnableOneOff = useCallback((branch?: string) => {
+    setWtExistingWorktree(null);
+    setWtOneOff({ sourceBranch: (branch ?? '').trim() });
+  }, []);
+  const handleWtCancelOneOff = useCallback(() => {
+    setWtOneOff(null);
+  }, []);
+  const handleWtPromoteOneOff = useCallback(() => {
+    const branch = wtOneOff?.sourceBranch?.trim();
+    setWtUseMainOnce(false);
+    setWtExistingWorktree(null);
+    if (branch) handleWtSourceBranchChange(branch);
+    handleWtEnabledChange(true);
+    if (!isDeviceLinkDraft) setWtOneOff(null);
+  }, [wtOneOff, isDeviceLinkDraft, handleWtSourceBranchChange, handleWtEnabledChange]);
+  const handleWtSelectExistingWorktree = useCallback((wt: SelectedExistingWorktree | null) => {
+    setWtExistingWorktree(wt);
+    if (wt) {
+      setWtOneOff(null);
+    }
+  }, []);
+  const handleWtReturnToMain = useCallback(() => {
+    setWtExistingWorktree(null);
+    setWtOneOff(null);
+    setWtUseMainOnce(true);
   }, []);
 
   // Only explicit picks live in wtSourceBranch. The row's derived default is
@@ -5235,24 +6118,30 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       : '');
   const wtSourceReady = wtBranchPreferenceReady && !!wtEffectiveSourceBranch;
   const wtRef = useRef({
-    enabled: wtEnabled,
+    enabled: effectiveWtEnabledForDraft,
+    oneOff: wtOneOff !== null && !wtExistingWorktree,
+    existingWorktreePath: wtExistingWorktree?.path ?? null,
+    existingWorktreeBranch: wtExistingWorktree?.branch ?? null,
     name: wtName,
-    sourceBranch: wtEffectiveSourceBranch,
+    sourceBranch: wtOneOff?.sourceBranch?.trim() || wtEffectiveSourceBranch,
     baseRepo: wtBaseRepo,
     supportsRecoveryKeyDiscard: wtSupportsRecoveryKeyDiscard,
     confirmedIneligible: wtConfirmedIneligible,
-    branchPreferenceReady: wtSourceReady,
+    branchPreferenceReady: wtOneOff?.sourceBranch?.trim() ? true : wtSourceReady,
     branchPreferenceSaving: wtBranchPreferenceSaving,
     preferenceSaving: wtPreferenceSaving,
   });
   wtRef.current = {
-    enabled: wtEnabled,
+    enabled: effectiveWtEnabledForDraft,
+    oneOff: wtOneOff !== null && !wtExistingWorktree,
+    existingWorktreePath: wtExistingWorktree?.path ?? null,
+    existingWorktreeBranch: wtExistingWorktree?.branch ?? null,
     name: wtName,
-    sourceBranch: wtEffectiveSourceBranch,
+    sourceBranch: wtOneOff?.sourceBranch?.trim() || wtEffectiveSourceBranch,
     baseRepo: wtBaseRepo,
     supportsRecoveryKeyDiscard: wtSupportsRecoveryKeyDiscard,
     confirmedIneligible: wtConfirmedIneligible,
-    branchPreferenceReady: wtSourceReady,
+    branchPreferenceReady: wtOneOff?.sourceBranch?.trim() ? true : wtSourceReady,
     branchPreferenceSaving: wtBranchPreferenceSaving,
     preferenceSaving: wtPreferenceSaving,
   };
@@ -5277,7 +6166,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         onAccepted?: () => void;
       },
     ): Promise<boolean> => {
-      if (matchNavigationCommandName(message)) {
+      if (!window.electronAPI?.hostClientMode && matchNavigationCommandName(message)) {
         markSendInFlight(true);
         void (async () => {
           try {
@@ -5288,8 +6177,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         })();
         return false;
       }
-      const selectedWorkingDir = effectiveWorkingDir?.trim() || undefined;
       const selectedWorktree = { ...wtRef.current };
+      const selectedWorkingDir =
+        ((effectiveWorkingDir && !effectiveRemoteHostId
+          ? selectedWorktree.existingWorktreePath
+          : null) || effectiveWorkingDir)?.trim() || undefined;
       // worktree 跟着项目所在的电脑建(与内置引擎同一规则)：项目在本机时由本机主进程检出
       // (引擎在另一台电脑也一样，引擎只拿到检出后的目录)；远程控制的项目由被控端两步预创建。
       // SSH 工作区不提供插件引擎。
@@ -5323,7 +6215,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       const engineDataOwnerAtSend = getDataOwnerGeneration();
       const submittingPage = activeDraftPage.current;
-      if (baseRepo) flushDraft(NEW_MAKER_DRAFT_KEY);
+      if (baseRepo || (!isDeviceLinkDraft && effectiveWritableDirs.length === 0)) {
+        flushDraft(NEW_MAKER_DRAFT_KEY);
+      }
       const sourceDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
       const targetDraft = getDraft();
       const isCurrentDataOwner = () =>
@@ -5342,6 +6236,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         ...(selection.effort ? { effort: selection.effort } : {}),
         permissionMode: enginePermissionMode,
       };
+      clearPendingLocalWorkdirModelRestore({ keepRestoredOverlay: true });
       markSendInFlight(true);
       let optimisticTitleSessionId: string | null = null;
       let remoteOptimisticTitleSessionId: string | null = null;
@@ -5351,8 +6246,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         try {
           if (remoteDeviceId && !isCurrentDataOwner()) return;
           const branchView = wtCheckoutBranchViewRef.current;
+          const baseWorkingDir = effectiveWorkingDir?.trim() || undefined;
           const displayedBranch =
-            branchView?.cwd === selectedWorkingDir &&
+            branchView?.cwd === baseWorkingDir &&
             branchView?.deviceId === (remoteDeviceId ?? null)
               ? branchView.displayedBranch
               : undefined;
@@ -5366,6 +6262,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           if (!isCurrentDataOwner()) return;
           if (branchError) {
             if (typeof branchError === 'object') {
+              if (selectedWorktree.existingWorktreePath) {
+                setWtExistingWorktree((current) => current && current.path === selectedWorktree.existingWorktreePath
+                  && current.branch === selectedWorktree.existingWorktreeBranch
+                  ? { ...current, branch: branchError.branch } : current);
+              }
               branchView?.refresh();
               toast.error(t(branchError.code, { branch: branchError.branch }));
             } else {
@@ -5434,7 +6335,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             } else {
               // No working directory is available for execution until Main confirms the checkout.
               sessionsStore.setCreationPreview(buildTaskCreationPreview(
-                presetSessionId, undefined, createArgs, nowIso, title, previewMessage, files,
+                presetSessionId, undefined, createArgs, nowIso, title, previewMessage, files, 'worktree',
               ));
               markSessionStarting(presetSessionId);
             }
@@ -5494,7 +6395,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   remoteHostId: targetDraft.remoteHostId,
                   agentDeviceId: targetDraft.agentDeviceId,
                   agentDeviceName: targetDraft.agentDeviceName,
-                  ...(!remoteDeviceId ? { pluginEngine: engineSelectionAtSend, sourcePinned: targetDraft.sourcePinned } : {}),
+                  ...(!remoteDeviceId ? {
+                    pluginEngine: engineSelectionAtSend,
+                    sourcePinned: targetDraft.sourcePinned,
+                    pluginEngineSourcePinned: targetDraft.pluginEngineSourcePinned,
+                  } : {}),
                   extraDirs: targetDraft.extraDirs,
                   writableDirs: targetDraft.writableDirs,
                   vendor: targetDraft.vendor,
@@ -5521,7 +6426,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               setAlternateModel(null);
               setRemoteDraftPluginEngine(null);
               resetDraftWorkspaceAfterSend();
-              navigate(`/cc-agent/${presetSessionId}`, { replace: true });
+              // 同步提交详情路由，避免默认 startTransition 被后续 in-flight / store 更新打断而滞留新建页。
+              navigate(`/cc-agent/${presetSessionId}`, { replace: true, flushSync: true });
             }
             if (!remoteDeviceId) {
               let name = selectedWorktree.name.trim();
@@ -5694,9 +6600,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     firstMessageIdentity,
                     beforeEnqueue: async () => {
                       try {
-                        if (!(await hasAcknowledgedRemoteSessionSubscription(remoteDeviceId, remoteSessionId))) {
-                          await window.electronAPI.deviceLink.subscribe?.(remoteDeviceId, [`session:${remoteSessionId}`]);
-                        }
+                        await ensureActiveRemoteSessionSubscription(remoteDeviceId, remoteSessionId);
                       } catch (err) {
                         log.warn('[draft send plugin engine] subscribe before remote first send failed', err);
                       }
@@ -5735,7 +6639,24 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             if (pendingPreview) remoteProjectsStore.setCreationPreview({ ...pendingPreview, handedOff: true });
             return;
           }
-          const sessionId = localDraftSessionIdRef.current;
+          const sessionId = prepareProvisionalDraftForSend(
+            {
+              id: localDraftSessionIdRef.current,
+              agentKind: 'acp',
+              model: createFields.model,
+              effort: createFields.effort,
+              permissionMode: enginePermissionMode,
+              fastMode: false,
+              planModeEnabled: false,
+              workingDir: selectedWorkingDir,
+              workspaceKind: selectedWorkingDir ? 'project' : 'dialogue',
+              extraDirs: effectiveExtraDirs,
+              writableDirs: effectiveWritableDirs,
+              agentDeviceId: createFields.agentDeviceId,
+              providerId: createFields.providerId,
+            },
+            makeDraftSessionId,
+          );
           const optimisticTitle = optimisticFirstMessageTitle(message, files, mentions, opts, {
             image: t('ccAgent.autoTitle.image'),
             file: t('ccAgent.autoTitle.file'),
@@ -5743,6 +6664,200 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           if (optimisticTitle) {
             emitAutoTitlePreview(sessionId, optimisticTitle);
             optimisticTitleSessionId = sessionId;
+          }
+          if (effectiveWritableDirs.length === 0) {
+            const nowIso = new Date().toISOString();
+            const firstMessageIdentity = { clientId: makeDraftSessionId(), createdAt: nowIso };
+            const submittedDraft = {
+              text: opts?.recoveryDraftDoc ?? sourceDraft?.text ?? plainTextToTiptapDoc(message),
+              attachments: excludeCommentScreenshots(files, sourceDraft?.browserComments ?? []),
+              browserComments: sourceDraft?.browserComments ?? [],
+            };
+            const previewArgs = {
+              agentKind: 'acp' as const,
+              id: sessionId,
+              ...(selectedWorkingDir ? { workingDir: selectedWorkingDir } : {}),
+              workspaceKind: (selectedWorkingDir ? 'project' : 'dialogue') as 'project' | 'dialogue',
+              model: createFields.model,
+              effort: (createFields.effort || '') as Effort | '',
+              permissionMode: enginePermissionMode,
+              fastMode: false as const,
+              ...(effectiveExtraDirs.length > 0 ? { extraDirs: effectiveExtraDirs } : {}),
+              ...(createFields.providerId ? { providerId: createFields.providerId } : {}),
+              ...(createFields.agentDeviceId ? { agentDeviceId: createFields.agentDeviceId } : {}),
+            };
+            const previewMessage = {
+              ...firstMessageIdentity,
+              role: 'user' as const,
+              content: message,
+              quotesEncoded: opts?.quotesEncoded,
+              agentReferences: opts?.agentReferences,
+              pastedTextRanges: opts?.pastedTextRanges,
+              slashCommandRanges: opts?.slashCommandRanges,
+            };
+            sessionsStore.setCreationPreview(
+              buildTaskCreationPreview(
+                sessionId,
+                selectedWorkingDir,
+                previewArgs,
+                nowIso,
+                optimisticTitle,
+                previewMessage,
+                files,
+                'task',
+              ),
+            );
+            markSessionStarting(sessionId);
+            markedStartingSessionId = sessionId;
+            let recoveredFiles = files;
+            const attachmentCopy = rehomeDraftAttachments(files, sessionId, {
+              draftKey: NEW_MAKER_DRAFT_KEY,
+              onCopied: (copied) => {
+                recoveredFiles = copied;
+                if (isCurrentDataOwner()) {
+                  updateRemoteCreationAttachments(sessionId, copied, sessionsStore);
+                }
+              },
+            }).catch(() => files);
+            const recoveryFragment = () => {
+              const browserComments = rewriteBrowserCommentsFromRehomedFiles(
+                submittedDraft.browserComments,
+                recoveredFiles,
+              );
+              return {
+                ...submittedDraft,
+                clientId: firstMessageIdentity.clientId,
+                attachments: excludeCommentScreenshots(recoveredFiles, browserComments),
+                browserComments,
+              };
+            };
+            failedPreview = () => {
+              if (!isCurrentDataOwner()) return;
+              const preview = sessionsStore.getCreationPreview(sessionId);
+              if (!preview) return;
+              clearSessionStarting(sessionId);
+              if (optimisticTitleSessionId) emitAutoTitlePreviewCleared(optimisticTitleSessionId);
+              const editAfterFailure = async () => {
+                const editingRoute = getCurrentRoutePath();
+                await attachmentCopy;
+                if (
+                  getCurrentRoutePath() !== editingRoute ||
+                  !isCurrentDataOwner() ||
+                  !sessionsStore.getCreationPreview(sessionId)
+                ) {
+                  return;
+                }
+                const recoveredKey = `remote-create-draft-${sessionId}`;
+                flushDraft(sessionId);
+                const followup = getComposerDraft(sessionId);
+                if (followup) saveComposerDraft(recoveredKey, followup);
+                restoreRemoteOptimisticDraft(recoveredKey, recoveryFragment());
+                setDraftPermissionOverride(recoveredKey, enginePermissionMode);
+                clearComposerDraftAndNotify(sessionId);
+                patchDraft({
+                  workingDir: targetDraft.workingDir,
+                  explicitNoProject: targetDraft.explicitNoProject,
+                  deviceLinkDeviceId: targetDraft.deviceLinkDeviceId,
+                  deviceLinkDeviceName: targetDraft.deviceLinkDeviceName,
+                  remoteHostId: targetDraft.remoteHostId,
+                  agentDeviceId: targetDraft.agentDeviceId,
+                  agentDeviceName: targetDraft.agentDeviceName,
+                  pluginEngine: engineSelectionAtSend,
+                  sourcePinned: targetDraft.sourcePinned,
+                  extraDirs: targetDraft.extraDirs,
+                  writableDirs: targetDraft.writableDirs,
+                  vendor: targetDraft.vendor,
+                  collab: targetDraft.collab,
+                });
+                sessionsStore.clearCreationPreview(sessionId);
+                navigate('/cc-agent/new', {
+                  replace: true,
+                  state: { remoteCreationRecoveryId: sessionId },
+                });
+              };
+              sessionsStore.setCreationPreview({ ...preview, editAfterFailure });
+            };
+            const sessionCreationPromise = createSession({
+              id: sessionId,
+              ...createFields,
+              permissionMode: enginePermissionMode,
+              fastMode: false,
+              planModeEnabled: false,
+              workingDir: selectedWorkingDir,
+              workspaceKind: selectedWorkingDir ? 'project' : 'dialogue',
+              extraDirs: effectiveExtraDirs,
+              writableDirs: effectiveWritableDirs,
+            });
+            const stillOnSubmittingPage =
+              submittingPage !== null && activeDraftPage.current === submittingPage;
+            if (stillOnSubmittingPage || getComposerDraft(NEW_MAKER_DRAFT_KEY) === sourceDraft) {
+              clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY);
+            }
+            if (stillOnSubmittingPage) {
+              attachmentState.clearFiles();
+              setAlternateModel(null);
+              resetDraftWorkspaceAfterSend();
+              // 同步提交详情路由，避免默认 startTransition 被后续 in-flight / store 更新打断而滞留新建页。
+              navigate(`/cc-agent/${sessionId}`, { replace: true, flushSync: true });
+            }
+            const newSession = await sessionCreationPromise;
+            if (!isCurrentDataOwner()) return;
+            if (!newSession) {
+              if (optimisticTitleSessionId) emitAutoTitlePreviewCleared(optimisticTitleSessionId);
+              failedPreview();
+              toastCreateSessionFailed();
+              return;
+            }
+            rememberCreatedWorkspace();
+            sessionsStore.patchLocal(newSession.id, { userSendAt: nowIso, updatedAt: nowIso });
+            makerChatStore.setSessionRuntime(newSession.id, {
+              fastMode: false,
+              planModeEnabled: false,
+              remoteHostId: null,
+              sessionProviderId: createFields.providerId,
+            });
+            failedPreview = () => {
+              if (!isCurrentDataOwner()) return;
+              flushDraft(newSession.id);
+              restoreRemoteOptimisticDraft(newSession.id, recoveryFragment());
+              sessionsStore.clearCreationPreview(sessionId);
+              emitAutoTitlePreviewCleared(newSession.id);
+              clearSessionStarting(newSession.id);
+            };
+            const rehydratedFiles = await attachmentCopy;
+            if (!isCurrentDataOwner()) return;
+            const sendWorkingDir = selectedWorkingDir ?? newSession.workingDir;
+            if (!sendWorkingDir) {
+              log.error('[draft send] plugin engine task missing workingDir');
+              failedPreview();
+              return;
+            }
+            // 原样发出：插件引擎自己解释 `/` 命令，不经内置 Harness 的斜杠命令分派。
+            const accepted = await makerChatStore.sendMessage(
+              newSession.id,
+              message,
+              createFields.model,
+              '',
+              enginePermissionMode,
+              sendWorkingDir,
+              rehydratedFiles,
+              mentions,
+              {
+                firstMessageIdentity,
+                ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
+                ...(opts?.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
+                ...(opts?.pastedTextRanges?.length ? { pastedTextRanges: opts.pastedTextRanges } : {}),
+                ...(opts?.slashCommandRanges !== undefined ? { slashCommandRanges: opts.slashCommandRanges } : {}),
+              },
+            );
+            if (!isCurrentDataOwner()) return;
+            if (accepted) {
+              sessionsStore.clearCreationPreview(sessionId);
+              opts?.onAccepted?.();
+            } else {
+              failedPreview();
+            }
+            return;
           }
           const newSession = await createSession({
             id: sessionId,
@@ -5878,6 +6993,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       persistedAgentKind,
       capabilityAgentKind,
       rememberCreatedWorkspace,
+      clearPendingLocalWorkdirModelRestore,
       refreshWorktreeForSession,
       dataOwnerId,
       createSession,
@@ -5889,6 +7005,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       t,
     ],
   );
+
+  const [draftHelp, setDraftHelp] = useState<{
+    owner: ReturnType<typeof getDataOwnerGeneration>;
+    commands: HelpCardCommand[];
+  } | null>(null);
 
   // ─── Send 拦截:vendorAuthGate → createSession → send / background worktree ──
   // 异步流程未接受发送时 resolve false，让 ChatInput 保留当前草稿。
@@ -5906,12 +7027,47 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         agentReferences?: AgentInputReference[];
         pastedTextRanges?: PastedTextRange[];
         slashCommandRanges?: SlashCommandRange[];
+        selectedSlashCommand?: UnifiedCommand;
         // 推荐直接发送，不写首页草稿；失败时在新任务中恢复这份完整内容。
         recoveryDraftDoc?: JSONContent;
         onAccepted?: () => void;
       },
     ): Promise<boolean | undefined> => {
       if (sendInFlightRef.current || directoryRecoveryRef.current?.isSelecting()) return false;
+      const clientCommand = window.electronAPI?.hostClientMode
+        ? matchWindowSlashCommandName(message) : null;
+      let selectedAgentCommand: UnifiedCommand | undefined;
+      if (clientCommand) {
+        const page = activeDraftPage.current;
+        const owner = getDataOwnerGeneration();
+        const isCurrent = () => page !== null && activeDraftPage.current === page &&
+          isDataOwnerGenerationCurrent(owner);
+        markSendInFlight(true);
+        try {
+          const commands = clientCommand === 'help' || opts?.selectedSlashCommand
+            ? await loadAllCommands(capabilityAgentKind, effectiveWorkingDir, {
+                skipAgentSkills: !!effectiveRemoteHostId ||
+                  (!!activePluginEngine?.engine.deviceId &&
+                    activePluginEngine.engine.deviceId !== effectiveDeviceLinkDeviceId),
+                ...(opts?.selectedSlashCommand ? { forceReload: true } : {}),
+                ...(activePluginEngine ? { skipAgentCommands: true, pluginEngineSkills: true } : {}),
+              }, effectiveDeviceLinkDeviceId ?? undefined).catch(() => [])
+            : [];
+          if (!isCurrent()) return false;
+          selectedAgentCommand = findSelectedWindowCollision(clientCommand, opts?.selectedSlashCommand, commands);
+          if (!selectedAgentCommand) {
+            if (clientCommand !== 'help') {
+              await tryHandleNavigationCommand(message, { navigate, t, isNavigationCurrent: isCurrent });
+              return false;
+            }
+            setDraftHelp({ owner, commands: commandsForHelpCard(commands) });
+            return false;
+          }
+        } finally {
+          markSendInFlight(false);
+        }
+      }
+
       if (localModelIssueText) {
         toast.warning(localModelIssueText);
         return false;
@@ -5973,9 +7129,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         );
         return false;
       }
-      const shouldEnableCollab = effectiveCollab.enabled && collabPolicyEligible && policyEnabled;
+      const collabRequested = effectiveCollab.enabled && collabPolicyEligible && policyEnabled;
       // 插件模型：发送那一帧的选择为准；插件给出的真实模型只用于这次新建，不改草稿里的默认模型。
-      const pluginModelAtSend = shouldEnableCollab ? null : activePluginModel;
+      const pluginModelAtSend = collabRequested ? null : activePluginModel;
       // 模型组同理：按它选出的具体模型只用于这次新建。
       const chosenModelGroupAtSend = pluginModelAtSend ? null : pluginSourceRoute ?? activeModelGroup;
       // device-link 切设备后,capabilities/providers hook 可能还没 re-render 到新设备快照;
@@ -6017,7 +7173,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
 
       // 本地导航命令(/jump-session)在进入 createSession 前同步短路:命中即直接
       // 跳转,新建界面不会先创建 session。这正是它和 /issue 的关键区别。
-      if (matchNavigationCommandName(message)) {
+      if (!window.electronAPI?.hostClientMode && matchNavigationCommandName(message)) {
         markSendInFlight(true);
         void (async () => {
           try {
@@ -6031,11 +7187,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
 
       // workingDir 为空就是 standalone dialogue;main 端按 workspaceKind='dialogue'
       // 自动分配运行目录。项目不是必填项,只是同一创建页里的可切换上下文。
-      const selectedWorkingDir = effectiveWorkingDir?.trim() || undefined;
       // 发送语义以用户按下 Send 的那一帧为准。鉴权检查期间项目/分支仍可能被 UI
       // 改动；若异步块稍后再读 live ref，会把旧 workingDir 与新 baseRepo 拼成一次
       // 混合目标创建。这里与 selectedWorkingDir 同步快照，保证整笔创建目标一致。
       const selectedWorktree = { ...wtRef.current };
+      const selectedWorkingDir =
+        ((effectiveWorkingDir && !isRemoteProjectDraft
+          ? selectedWorktree.existingWorktreePath
+          : null) || effectiveWorkingDir)?.trim() || undefined;
       // worktree 是用户对本次 project session 的明确选择。探测、分支偏好或远端
       // recovery 能力尚未就绪时保留输入并提示；绝不能把勾选静默降级成普通 session。
       // Checkbox APPLY 是双向门：无论 ON→OFF 还是 OFF→ON，创建都必须等
@@ -6076,12 +7235,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       const dataOwnerAtSend = getDataOwnerGeneration();
       const submittingPage = activeDraftPage.current;
+      if (!isDeviceLinkDraft && effectiveWritableDirs.length === 0) {
+        flushDraft(NEW_MAKER_DRAFT_KEY);
+      }
       const sourceDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
       const targetDraft = getDraft();
       const builtInSkillIntent = sourceDraft?.builtInSkillIntent;
       const isCurrentDataOwner = () =>
         dataOwnerAtSend.dataOwnerId === dataOwnerId &&
         isDataOwnerGenerationCurrent(dataOwnerAtSend);
+      clearPendingLocalWorkdirModelRestore({ keepRestoredOverlay: true });
 
       const sendBaseRoute = { persistedAgentKind, model, submittedEffort, providerId, effectiveFastMode };
       // 选着的是某条供应商路由成员的模型但没记路由(旧草稿、最近、收藏)：照样按那条路由选成员(implicitSourceRouteSelection)。
@@ -6113,11 +7276,55 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         try {
           if (isDeviceLinkDraft && !isCurrentDataOwner()) return;
           const branchView = wtCheckoutBranchViewRef.current;
+          const baseWorkingDir = effectiveWorkingDir?.trim() || undefined;
           const displayedBranch =
-            branchView?.cwd === selectedWorkingDir &&
+            branchView?.cwd === baseWorkingDir &&
             branchView?.deviceId === (effectiveDeviceLinkDeviceId ?? null)
               ? branchView.displayedBranch
               : undefined;
+          // 常规本地草稿的跨 Agent 迁移检测是只读 FS 检查，与分支复检、模型组选路并行启动，
+          // 消除创建前的串行 IPC 等待（若模型组把引擎切到另一端，下方核对 targetConvertKind 不匹配会按最终引擎重查）。
+          const prefetchConvertAgentKind =
+            !isDeviceLinkDraft &&
+            !isRemoteProjectDraft &&
+            !pluginModelAtSend &&
+            selectedWorkingDir &&
+            sendBaseRoute.persistedAgentKind !== 'pi'
+              ? (sendBaseRoute.persistedAgentKind === 'cc'
+                  ? 'claude-code'
+                  : sendBaseRoute.persistedAgentKind)
+              : null;
+          const prefetchedCrossAgentDetect =
+            prefetchConvertAgentKind && selectedWorkingDir
+              ? crossAgentConvertService
+                  .detect(selectedWorkingDir, prefetchConvertAgentKind)
+                  .catch((err) => {
+                    log.warn('[cross-agent migration] non-fatal', err);
+                    return null;
+                  })
+              : null;
+          // 模型组选路为只读查询：无插件路由介入时与分支复检并行发起，避免 Git 项目 + 路由草稿串行等两轮 IPC。
+          // 捕获拒绝到结果包装对象，确保分支复检提前返回时不会泄漏未处理的 Promise rejection。
+          const modelGroupDraftDeviceId = isDeviceLinkDraft ? effectiveDeviceLinkDeviceId ?? null : null;
+          const modelGroupOwner = modelGroupAtSend ? modelGroupOwnerDevice(modelGroupAtSend, modelGroupDraftDeviceId) : null;
+          const prefetchedModelGroupRoute =
+            modelGroupAtSend && !pluginModelAtSend
+              ? resolveDraftModelGroup(modelGroupAtSend, {
+                  draftDeviceId: modelGroupDraftDeviceId,
+                  ...(effectiveRemoteHostId ? { sshHostId: effectiveRemoteHostId } : {}),
+                  // 思考深度与 Fast：供应商路由下的模型在选择器里是普通模型行，用户在那里选的这两项随选路带过去，
+                  // 选中的来源支持才生效(主进程核对)。
+                  context: {
+                    hasImages: !!files?.some((file) => file.category === 'image'),
+                    effort: routeTaskEffortAtSend || (pluginSourceRoute ? undefined : sendBaseRoute.submittedEffort || undefined),
+                    ...(routeTaskEffortAtSend ? { taskEffort: true as const } : {}),
+                    ...(sendBaseRoute.effectiveFastMode ? { fastMode: sendBaseRoute.effectiveFastMode } : {}),
+                  },
+                }).then(
+                  (value) => ({ ok: true as const, value }),
+                  (error) => ({ ok: false as const, error }),
+                )
+              : null;
           const branchError = await checkDraftBranchBeforeStart({
             workingDir: selectedWorkingDir,
             deviceId: effectiveDeviceLinkDeviceId,
@@ -6128,6 +7335,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           if (!isCurrentDataOwner()) return;
           if (branchError) {
             if (typeof branchError === 'object') {
+              if (selectedWorktree.existingWorktreePath) {
+                setWtExistingWorktree((current) => current && current.path === selectedWorktree.existingWorktreePath
+                  && current.branch === selectedWorktree.existingWorktreeBranch
+                  ? { ...current, branch: branchError.branch } : current);
+              }
               branchView?.refresh();
               toast.error(t(branchError.code, { branch: branchError.branch }));
             } else {
@@ -6148,22 +7360,22 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           if (pluginModelAtSend && !isCurrentDataOwner()) return;
           // 模型组：建任务前按路线的选法选一个现在能用的来源；里面都用不了或组已删除时沿用原来的模型。
           // 远程控制草稿由被控那台选；「其他电脑」段的模式由那台选(draftModelGroupRouting)。
-          const modelGroupDraftDeviceId = isDeviceLinkDraft ? effectiveDeviceLinkDeviceId ?? null : null;
-          const modelGroupOwner = modelGroupAtSend ? modelGroupOwnerDevice(modelGroupAtSend, modelGroupDraftDeviceId) : null;
-          const modelGroupRoute = modelGroupAtSend
-            ? await resolveDraftModelGroup(modelGroupAtSend, {
-                draftDeviceId: modelGroupDraftDeviceId,
-                ...(effectiveRemoteHostId ? { sshHostId: effectiveRemoteHostId } : {}),
-                // 思考深度与 Fast：供应商路由下的模型在选择器里是普通模型行，用户在那里选的这两项随选路带过去，
-                // 选中的来源支持才生效(主进程核对)。
-                context: {
-                  hasImages: !!files?.some((file) => file.category === 'image'),
-                  effort: routeTaskEffortAtSend || (pluginSourceRoute ? undefined : sendBaseRoute.submittedEffort || undefined),
-                  ...(routeTaskEffortAtSend ? { taskEffort: true as const } : {}),
-                  ...(sendBaseRoute.effectiveFastMode ? { fastMode: sendBaseRoute.effectiveFastMode } : {}),
-                },
-              })
-            : null;
+          const settledModelGroupRoute = prefetchedModelGroupRoute ? await prefetchedModelGroupRoute : null;
+          if (settledModelGroupRoute && !settledModelGroupRoute.ok) throw settledModelGroupRoute.error;
+          const modelGroupRoute = settledModelGroupRoute
+            ? settledModelGroupRoute.value
+            : modelGroupAtSend
+              ? await resolveDraftModelGroup(modelGroupAtSend, {
+                  draftDeviceId: modelGroupDraftDeviceId,
+                  ...(effectiveRemoteHostId ? { sshHostId: effectiveRemoteHostId } : {}),
+                  context: {
+                    hasImages: !!files?.some((file) => file.category === 'image'),
+                    effort: routeTaskEffortAtSend || (pluginSourceRoute ? undefined : sendBaseRoute.submittedEffort || undefined),
+                    ...(routeTaskEffortAtSend ? { taskEffort: true as const } : {}),
+                    ...(sendBaseRoute.effectiveFastMode ? { fastMode: sendBaseRoute.effectiveFastMode } : {}),
+                  },
+                })
+              : null;
           if (modelGroupAtSend && !isCurrentDataOwner()) return;
           const keptPluginRoute: ModelGroupResolvedRoute | null = pluginSourceRoute && activePluginEngine ? {
             agentKind: 'acp',
@@ -6194,6 +7406,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }
           }
           const routeAgentDeviceId = routedTo ? routedTo.agentDeviceId : effectiveAgentDeviceId;
+          // 省略 agentDeviceId 的旧宿主 ACP 依赖主进程继承宿主位置；若最终 Lead 路由到他机/分享，不再携带该协同配置（独立运行设备不继承 Lead 位置）。
+          const shouldEnableCollab =
+            collabRequested && !isOmittedHostAcpCollabIncompatibleWithLead(effectiveCollab, routeAgentDeviceId);
           const persistedAgentKind = routedTo?.agentKind ?? sendBaseRoute.persistedAgentKind;
           const isRoutedPluginEngine = persistedAgentKind === 'acp';
           const capabilityAgentKind = dbToMakerAgentKind(
@@ -6433,7 +7648,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               attachmentState.clearFiles();
               setAlternateModel(null);
               resetDraftWorkspaceAfterSend();
-              navigate(`/cc-agent/${presetSessionId}`, { replace: true });
+              // 同步提交详情路由，避免默认 startTransition 被后续 in-flight / store 更新打断而滞留新建页。
+              navigate(`/cc-agent/${presetSessionId}`, { replace: true, flushSync: true });
             }
             // 生效条件 = 勾选 && baseRepo 已就绪 && 被控端明确支持 recoveryKey discard。
             // 上面的发送门已阻止不完整状态；这里仍保留完整条件作副作用前的防御。
@@ -6607,14 +7823,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     ...(opts?.slashCommandRanges !== undefined
                       ? { slashCommandRanges: opts.slashCommandRanges }
                       : {}),
-                    // 优先复用创建期间已建立的会话订阅，首轮推送不用再等一次往返。
-                    // 用户已离开或连接换代时，发件队列仍独立补订阅和投递。
+                    // 优先复用创建期间活跃视图的会话订阅，首轮推送不用再等一次往返。
+                    // 用户已离开视图时不制造无主订阅，直接放行发件队列投递首条。
                     firstMessageIdentity,
                     beforeEnqueue: async () => {
                       try {
-                        if (!await hasAcknowledgedRemoteSessionSubscription(deviceId, remoteSessionId)) {
-                          await window.electronAPI.deviceLink.subscribe(deviceId, [`session:${remoteSessionId}`]);
-                        }
+                        await ensureActiveRemoteSessionSubscription(deviceId, remoteSessionId);
                       } catch (err) {
                         log.warn('[draft send] subscribe before remote first send failed', err);
                       }
@@ -6645,6 +7859,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             setPending(remoteSessionId, {
               text: message,
               builtInSkillIntent: currentBuiltInSkillIntent(),
+              ...(selectedAgentCommand ? { selectedSlashCommand: selectedAgentCommand } : {}),
               files: rehydratedFiles,
               mentions,
               ...(shouldEnableCollab
@@ -6681,13 +7896,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           // 跨 Agent 工作区检测 + 迁移：必须在 createSession 之前完成，
           // agent 启动时看到的工作区已是迁移后的状态。fail-soft：检测错误只 warn，不阻塞 send。
           try {
-            const wd = effectiveWorkingDir;
+            const wd = selectedWorkingDir;
             if (wd && !isRemoteProjectDraft && persistedAgentKind !== 'pi' && persistedAgentKind !== 'acp') {
-              const r = await crossAgentConvertService.detect(
-                wd,
-                persistedAgentKind === 'cc' ? 'claude-code' : persistedAgentKind,
-              );
-              if (r.items.length > 0) {
+              const targetConvertKind = persistedAgentKind === 'cc' ? 'claude-code' : persistedAgentKind;
+              const r =
+                prefetchedCrossAgentDetect &&
+                wd === selectedWorkingDir &&
+                targetConvertKind === prefetchConvertAgentKind
+                  ? await prefetchedCrossAgentDetect
+                  : await crossAgentConvertService.detect(wd, targetConvertKind);
+              if (r && r.items.length > 0) {
                 // 阻塞等弹窗关闭（用户点不要 / 完成转换 / 失败）—— 都视为流程结束
                 await crossAgentDialog.runMigrationFlow(r.items);
               }
@@ -6701,7 +7919,32 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           // Send 流程会先 createSession (本段下方) 创建 Lead,然后立刻调 enableOrca
           // 拉起 Worker (见下方 "F-COLLAB: draft 阶段开了协同模式" 段)。
 
-          const sessionId = localDraftSessionIdRef.current;
+          const workingDir = selectedWorkingDir;
+          const wt = selectedWorktree;
+          const isLocalWorktreeSend = !isRemoteProjectDraft && wt.enabled && !!wt.baseRepo;
+          const localWorkingDir = isLocalWorktreeSend ? wt.baseRepo! : workingDir;
+          const sessionId = prepareProvisionalDraftForSend(
+            {
+              id: localDraftSessionIdRef.current,
+              agentKind: persistedAgentKind,
+              model,
+              effort: submittedEffort,
+              permissionMode,
+              fastMode: effectiveFastMode,
+              planModeEnabled: effectivePlanMode,
+              workingDir: localWorkingDir ?? undefined,
+              workspaceKind: localWorkingDir ? 'project' : 'dialogue',
+              extraDirs: effectiveExtraDirs,
+              writableDirs: effectiveWritableDirs,
+              remoteHostId: localWorkingDir ? (effectiveRemoteHostId ?? undefined) : undefined,
+              agentDeviceId: routeAgentDeviceId ?? undefined,
+              providerId,
+            },
+            makeDraftSessionId,
+            // Worktree sends never reuse a non-worktree provisional task (and run
+            // async worktreeSuggestName before createSession, so must not claim it).
+            isLocalWorktreeSend ? { disallowReuse: true } : undefined,
+          );
           const optimisticTitle = optimisticFirstMessageTitle(
             message,
             files,
@@ -6713,8 +7956,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             emitAutoTitlePreview(sessionId, optimisticTitle);
             optimisticTitleSessionId = sessionId;
           }
-          const workingDir = selectedWorkingDir;
-          const wt = selectedWorktree;
           // 生效条件 = 勾选 && baseRepo 已就绪。上面的发送门已阻止不完整状态；
           // 这里保留完整条件作创建副作用前的防御，且始终不改写勾选记忆。
           if (!isRemoteProjectDraft && wt.enabled && wt.baseRepo) {
@@ -6802,7 +8043,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             const preNavDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
             const preNavDraftDoc = opts?.recoveryDraftDoc ?? preNavDraft?.text ?? null;
             const preNavBrowserComments = preNavDraft?.browserComments ?? [];
-            navigate(`/cc-agent/${newSession.id}`, { replace: true });
+            // 同步提交详情路由，避免默认 startTransition 被后续 in-flight / store 更新打断而滞留新建页。
+            navigate(`/cc-agent/${newSession.id}`, { replace: true, flushSync: true });
             // clearDraftAndNotify (not bare clear): onSend returned false above
             // so ChatInput never cleared its editor — without notifying it, the
             // unmount cleanup would snapshot the stale text back under this key.
@@ -6883,6 +8125,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   });
                   restoreFirstMessageDraft();
                   return;
+                }
+                if (resp.temporaryLocation) toast.warning(t('ccAgent.draft.worktreeTemporaryLocation'));
+                if (resp.meta.multiboxWarnings?.length) {
+                  toast.warning(resp.meta.multiboxWarnings.join('\n'));
                 }
 
                 // Main 会在创建时再做一次分支/路径冲突避让，因此回包里的
@@ -7048,6 +8294,257 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             return;
           }
 
+          const carryLocalFavoriteAnchor = (targetSessionId: string) => {
+            if (!isRoutedPluginEngine) {
+              carryDraftFavoriteAnchorToSession(targetSessionId, persistedAgentKind, model, providerId);
+            }
+          };
+          const needsSlashHandoff = !isRoutedPluginEngine && (
+            /^\/(\S+)(?:\s+(.*))?$/s.test(message) ||
+            (capabilityAgentKind === 'pi' && !!leadingSlashInvocation(message))
+          );
+          // 本机普通任务（无 writableDirs 恢复需求、未开协同）：先以 creationPreview 乐观切到
+          // 会话页并展示首条消息与可编辑输入框，建任务、附件迁移、模型组绑定与首条入队在后台并发推进；
+          // 建库前失败经 editAfterFailure 无损退回编辑页，建库后首条入队失败回填当前会话输入框。
+          if (effectiveWritableDirs.length === 0 && !shouldEnableCollab && !needsSlashHandoff) {
+            const nowIso = new Date().toISOString();
+            const firstMessageIdentity = { clientId: makeDraftSessionId(), createdAt: nowIso };
+            const submittedDraft = {
+              text:
+                opts?.recoveryDraftDoc ??
+                sourceDraft?.text ??
+                plainTextToTiptapDoc(builtInSkillIntent ? builtInSkillDraftMessage : message),
+              attachments: excludeCommentScreenshots(files, sourceDraft?.browserComments ?? []),
+              browserComments: sourceDraft?.browserComments ?? [],
+              ...(builtInSkillIntent ? { builtInSkillIntent } : {}),
+            };
+            const previewArgs = {
+              agentKind: isRoutedPluginEngine ? ('acp' as const) : capabilityAgentKind,
+              id: sessionId,
+              ...(workingDir ? { workingDir } : {}),
+              workspaceKind: (workingDir ? 'project' : 'dialogue') as 'project' | 'dialogue',
+              model,
+              effort: submittedEffort as Effort | '',
+              permissionMode,
+              fastMode: effectiveFastMode,
+              ...(effectivePlanMode ? { planMode: true } : {}),
+              ...(effectiveExtraDirs.length > 0 ? { extraDirs: effectiveExtraDirs } : {}),
+              ...(providerId ? { providerId } : {}),
+              ...(routeAgentDeviceId ? { agentDeviceId: routeAgentDeviceId } : {}),
+            };
+            const previewMessage = {
+              ...firstMessageIdentity,
+              role: 'user' as const,
+              content: message,
+              quotesEncoded: opts?.quotesEncoded,
+              agentReferences: opts?.agentReferences,
+              pastedTextRanges: opts?.pastedTextRanges,
+              slashCommandRanges: opts?.slashCommandRanges,
+            };
+            const initialPreview = buildTaskCreationPreview(
+              sessionId,
+              workingDir,
+              previewArgs,
+              nowIso,
+              optimisticTitle,
+              previewMessage,
+              files,
+              'task',
+            );
+            sessionsStore.setCreationPreview(
+              workingDir && effectiveRemoteHostId
+                ? {
+                    ...initialPreview,
+                    row: { ...initialPreview.row, remoteHostId: effectiveRemoteHostId },
+                  }
+                : initialPreview,
+            );
+            markSessionStarting(sessionId);
+            markedStartingSessionId = sessionId;
+            let recoveredFiles = files;
+            const attachmentCopy = rehomeDraftAttachments(files, sessionId, {
+              draftKey: NEW_MAKER_DRAFT_KEY,
+              onCopied: (copied) => {
+                recoveredFiles = copied;
+                if (isCurrentDataOwner()) {
+                  updateRemoteCreationAttachments(sessionId, copied, sessionsStore);
+                }
+              },
+            }).catch(() => files);
+            const recoveryFragment = () => {
+              const browserComments = rewriteBrowserCommentsFromRehomedFiles(
+                submittedDraft.browserComments,
+                recoveredFiles,
+              );
+              return {
+                ...submittedDraft,
+                clientId: firstMessageIdentity.clientId,
+                attachments: excludeCommentScreenshots(recoveredFiles, browserComments),
+                browserComments,
+              };
+            };
+            failedPreview = () => {
+              if (!isCurrentDataOwner()) return;
+              const preview = sessionsStore.getCreationPreview(sessionId);
+              if (!preview) return;
+              clearSessionStarting(sessionId);
+              if (optimisticTitleSessionId) emitAutoTitlePreviewCleared(optimisticTitleSessionId);
+              const editAfterFailure = async () => {
+                const editingRoute = getCurrentRoutePath();
+                await attachmentCopy;
+                if (
+                  getCurrentRoutePath() !== editingRoute ||
+                  !isCurrentDataOwner() ||
+                  !sessionsStore.getCreationPreview(sessionId)
+                ) {
+                  return;
+                }
+                const recoveredKey = `remote-create-draft-${sessionId}`;
+                flushDraft(sessionId);
+                const followup = getComposerDraft(sessionId);
+                if (followup) saveComposerDraft(recoveredKey, followup);
+                restoreRemoteOptimisticDraft(recoveredKey, recoveryFragment());
+                clearComposerDraftAndNotify(sessionId);
+                patchDraft({
+                  workingDir: targetDraft.workingDir,
+                  explicitNoProject: targetDraft.explicitNoProject,
+                  deviceLinkDeviceId: targetDraft.deviceLinkDeviceId,
+                  deviceLinkDeviceName: targetDraft.deviceLinkDeviceName,
+                  remoteHostId: targetDraft.remoteHostId,
+                  agentDeviceId: targetDraft.agentDeviceId,
+                  agentDeviceName: targetDraft.agentDeviceName,
+                  extraDirs: targetDraft.extraDirs,
+                  writableDirs: targetDraft.writableDirs,
+                  vendor: targetDraft.vendor,
+                  collab: targetDraft.collab,
+                });
+                if (localAlternate) setAlternateDraftModel(recoveredKey, localAlternate, true);
+                sessionsStore.clearCreationPreview(sessionId);
+                navigate('/cc-agent/new', {
+                  replace: true,
+                  state: { remoteCreationRecoveryId: sessionId },
+                });
+              };
+              sessionsStore.setCreationPreview({ ...preview, editAfterFailure });
+            };
+            const sessionCreationPromise = createSession({
+              id: sessionId,
+              agentKind: persistedAgentKind,
+              model,
+              effort: submittedEffort,
+              permissionMode,
+              fastMode: effectiveFastMode,
+              planModeEnabled: effectivePlanMode,
+              workingDir: workingDir ?? undefined,
+              workspaceKind: workingDir ? 'project' : 'dialogue',
+              remoteHostId: workingDir ? (effectiveRemoteHostId ?? undefined) : undefined,
+              ...(routeAgentDeviceId ? { agentDeviceId: routeAgentDeviceId } : {}),
+              extraDirs: effectiveExtraDirs,
+              writableDirs: effectiveWritableDirs,
+              providerId,
+            });
+            const stillOnSubmittingPage =
+              submittingPage !== null && activeDraftPage.current === submittingPage;
+            if (stillOnSubmittingPage || getComposerDraft(NEW_MAKER_DRAFT_KEY) === sourceDraft) {
+              clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY);
+            }
+            if (stillOnSubmittingPage) {
+              attachmentState.clearFiles();
+              setAlternateModel(null);
+              resetDraftWorkspaceAfterSend();
+              // 同步提交详情路由，避免默认 startTransition 被后续 in-flight / store 更新打断而滞留新建页。
+              navigate(`/cc-agent/${sessionId}`, { replace: true, flushSync: true });
+            }
+            const newSession = await sessionCreationPromise;
+            if (!isCurrentDataOwner()) return;
+            if (!newSession) {
+              if (optimisticTitleSessionId) emitAutoTitlePreviewCleared(optimisticTitleSessionId);
+              failedPreview();
+              toastCreateSessionFailed();
+              return;
+            }
+            rememberCreatedWorkspace();
+            carryLocalFavoriteAnchor(newSession.id);
+            if (effectivePlanMode) patchActivePrefs({ planMode: false });
+            makerChatStore.setSessionRuntime(newSession.id, {
+              ...(isRoutedPluginEngine
+                ? { sessionProviderId: providerId ?? null }
+                : { agentKind: capabilityAgentKind }),
+              fastMode: effectiveFastMode,
+              planModeEnabled: effectivePlanMode,
+              remoteHostId: workingDir ? (effectiveRemoteHostId ?? null) : null,
+            });
+            sessionsStore.patchLocal(newSession.id, { userSendAt: nowIso, updatedAt: nowIso });
+            // The task row now exists: any downstream send failure restores directly into its composer.
+            failedPreview = () => {
+              if (!isCurrentDataOwner()) return;
+              flushDraft(newSession.id);
+              restoreRemoteOptimisticDraft(newSession.id, recoveryFragment());
+              sessionsStore.clearCreationPreview(sessionId);
+              emitAutoTitlePreviewCleared(newSession.id);
+              clearSessionStarting(newSession.id);
+            };
+            const rehydratedFiles = await attachmentCopy;
+            if (!isCurrentDataOwner()) return;
+            const sendWorkingDir = workingDir ?? newSession.workingDir;
+            if (!sendWorkingDir) {
+              log.error('[draft send] created session missing workingDir');
+              failedPreview();
+              return;
+            }
+            if (bindLocalGroupBeforeSend) {
+              await prepareModelGroup(newSession.id);
+              if (!isCurrentDataOwner()) return;
+            }
+            const dispatchedMessage = isRoutedPluginEngine
+              ? message
+              : await rewritePiSkillMessageForSend({
+                  agentKind: capabilityAgentKind,
+                  message,
+                  workingDir: sendWorkingDir,
+                  sessionId: newSession.id,
+                });
+            if (!isCurrentDataOwner()) return;
+            const rebaseRanges = <T extends { start: number; end: number }>(
+              ranges: readonly T[] | undefined,
+            ): T[] | undefined => {
+              if (!ranges) return undefined;
+              return rebaseInlineRangesAfterSlashCommandRewrite(ranges, message, dispatchedMessage);
+            };
+            const accepted = await makerChatStore.sendMessage(
+              newSession.id,
+              dispatchedMessage,
+              model,
+              submittedEffort,
+              permissionMode,
+              sendWorkingDir,
+              rehydratedFiles,
+              mentions,
+              {
+                firstMessageIdentity,
+                ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
+                ...(opts?.agentReferences?.length
+                  ? { agentReferences: rebaseRanges(opts.agentReferences) }
+                  : {}),
+                ...(opts?.pastedTextRanges?.length
+                  ? { pastedTextRanges: rebaseRanges(opts.pastedTextRanges) }
+                  : {}),
+                ...(opts?.slashCommandRanges !== undefined
+                  ? { slashCommandRanges: rebaseRanges(opts.slashCommandRanges) }
+                  : {}),
+              },
+            );
+            if (!isCurrentDataOwner()) return;
+            if (accepted) {
+              sessionsStore.clearCreationPreview(sessionId);
+              opts?.onAccepted?.();
+              writePluginRouteNote(newSession.id);
+            } else {
+              failedPreview();
+            }
+            return;
+          }
+
           const newSession = await createSession({
             id: sessionId,
             agentKind: persistedAgentKind,
@@ -7075,9 +8572,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           }
           // 草稿里选中的那条收藏跟着会话走(见 carryDraftFavoriteAnchorToSession)。
           rememberCreatedWorkspace();
-          if (!isRoutedPluginEngine) {
-            carryDraftFavoriteAnchorToSession(newSession.id, persistedAgentKind, model, providerId);
-          }
+          carryLocalFavoriteAnchor(newSession.id);
           // 计划模式是一次性选择:随本次发送被消耗,草稿勾选同步熄灭。
           if (effectivePlanMode) patchActivePrefs({ planMode: false });
           // 本机/SSH 首条在下面直接 sendMessage,createOpts 读 chat store 的
@@ -7198,15 +8693,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               await prepareModelGroup(newSession.id);
               if (!isCurrentDataOwner()) return;
             }
-            const slashMatch = message.match(/^\/(\S+)(?:\s+(.*))?$/s);
-            const leading =
-              !slashMatch && !isRoutedPluginEngine && capabilityAgentKind === 'pi'
-                ? leadingSlashInvocation(message)
-                : undefined;
-            if (!isRoutedPluginEngine && (slashMatch || leading)) {
+            if (needsSlashHandoff) {
               setPending(newSession.id, {
                 text: message,
                 builtInSkillIntent: currentBuiltInSkillIntent(),
+                ...(selectedAgentCommand ? { selectedSlashCommand: selectedAgentCommand } : {}),
                 files: rehydratedFiles,
                 mentions,
                 ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
@@ -7338,6 +8829,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       activePluginEngine,
       dlPluginEngine,
       localModelIssueText,
+      capabilityAgentKind,
+      localAlternate,
       rememberedPluginEngineDeviceId,
       sendWithPluginEngine,
       sourceRoutesImplicit,
@@ -7362,6 +8855,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       effectiveDeviceLinkDeviceId,
       effectiveDeviceLinkDeviceName,
       rememberCreatedWorkspace,
+      clearPendingLocalWorkdirModelRestore,
       dataOwnerId,
       effectiveExtraDirs,
       effectiveWritableDirs,
@@ -7441,8 +8935,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       // 远程目标在 create-session 之前登记的标题预览;对端建成前失败要在 catch 里撤回。
       let remoteGoalTitlePreviewId: string | null = null;
       try {
-        const selectedWorkingDir = effectiveWorkingDir?.trim() || undefined;
         const selectedWorktree = { ...wtRef.current };
+        const selectedWorkingDir =
+          ((effectiveWorkingDir && !isRemoteProjectDraft
+            ? selectedWorktree.existingWorktreePath
+            : null) || effectiveWorkingDir)?.trim() || undefined;
         // Keep Goal on the exact same worktree contract as Send.  In
         // particular, an in-flight checkbox write blocks both directions,
         // and an in-flight branch choice must settle before comparing it with
@@ -7470,7 +8967,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           }
           if (
             !selectedWorktree.branchPreferenceReady ||
-            wtBranchPreferenceErrorRef.current ||
+            (!selectedWorktree.oneOff && wtBranchPreferenceErrorRef.current) ||
             (isDeviceLinkDraft && selectedWorktree.supportsRecoveryKeyDiscard !== true)
           ) {
             throw new Error(t('ccAgent.draft.deviceStillLoading'));
@@ -7480,9 +8977,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         const isCurrentDataOwner = () =>
           dataOwnerAtGoal.dataOwnerId === dataOwnerId &&
           isDataOwnerGenerationCurrent(dataOwnerAtGoal);
+        clearPendingLocalWorkdirModelRestore({ keepRestoredOverlay: true });
         const branchView = wtCheckoutBranchViewRef.current;
+        const baseWorkingDir = effectiveWorkingDir?.trim() || undefined;
         const displayedBranch =
-          branchView?.cwd === selectedWorkingDir &&
+          branchView?.cwd === baseWorkingDir &&
           branchView?.deviceId === (effectiveDeviceLinkDeviceId ?? null)
             ? branchView.displayedBranch
             : undefined;
@@ -7496,6 +8995,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         if (!isCurrentDataOwner()) throw new Error(t('ccAgent.draft.createSessionFailed'));
         if (branchError) {
           if (typeof branchError === 'object') {
+            if (selectedWorktree.existingWorktreePath) {
+              setWtExistingWorktree((current) => current && current.path === selectedWorktree.existingWorktreePath
+                && current.branch === selectedWorktree.existingWorktreeBranch
+                ? { ...current, branch: branchError.branch } : current);
+            }
             branchView?.refresh();
             throw new Error(t(branchError.code, { branch: branchError.branch }));
           }
@@ -7525,8 +9029,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             throw new Error(t('newChat.collaboration.disabledHint'));
           }
         }
-        const shouldEnableCollab = effectiveCollab.enabled && collabPolicyEligible && policyEnabled;
-        const goalPluginModel = shouldEnableCollab ? null : activePluginModel;
+        const collabRequested = effectiveCollab.enabled && collabPolicyEligible && policyEnabled;
+        const goalPluginModel = collabRequested ? null : activePluginModel;
         const goalModelGroup = goalPluginModel ? null
           : activeModelGroup ?? (sourceRoutesImplicit
             ? implicitSourceRouteSelection(modelGroupsConfig, { ...goalBaseRoute, agentDeviceId: effectiveAgentDeviceId }) : null);
@@ -7602,6 +9106,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           if (!keptHasSource) throw new Error(t('newChat.noProvider.description'));
         }
         const routeAgentDeviceId = routedTo ? routedTo.agentDeviceId : effectiveAgentDeviceId;
+        // 同 handleSend：省略 agentDeviceId 的旧宿主 ACP 仅在 Lead 位于宿主时成立（独立运行设备除外）。
+        const shouldEnableCollab =
+          collabRequested && !isOmittedHostAcpCollabIncompatibleWithLead(effectiveCollab, routeAgentDeviceId);
         const persistedAgentKind = routedTo?.agentKind ?? goalBaseRoute.persistedAgentKind;
         const isRoutedPluginEngine = persistedAgentKind === 'acp';
         const capabilityAgentKind = dbToMakerAgentKind(
@@ -8090,7 +9597,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             name: goalWorktreeName,
             initialBranchName: goalWorktreeBranchName,
             sourceBranch: selectedWorktree.sourceBranch.trim() || 'HEAD',
-            createWorktree: (request) => window.electronAPI.worktreeCreate(request),
+            createWorktree: async (request) => {
+              const resp = await window.electronAPI.worktreeCreate(request);
+              if (resp.ok && resp.temporaryLocation) toast.warning(t('ccAgent.draft.worktreeTemporaryLocation'));
+              if (resp.ok && resp.meta.multiboxWarnings?.length) {
+                toast.warning(resp.meta.multiboxWarnings.join('\n'));
+              }
+              return resp;
+            },
             updateWorkingDir: (managedDir) =>
               sessionService
                 .update(newSession.id, { workingDir: managedDir })
@@ -8233,6 +9747,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       effectiveDeviceLinkDeviceId,
       effectiveDeviceLinkDeviceName,
       rememberCreatedWorkspace,
+      clearPendingLocalWorkdirModelRestore,
       effectiveWorkingDir,
       dataOwnerId,
       createSession,
@@ -8311,13 +9826,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         scopes: info.scopes,
         protectedWorktreePaths: info.protectedWorktreePaths,
       });
-      // Explicit user action: run workspace cleanup directly in the primary repo instead of spawning another worktree.
-      if (wtEnabled) handleWtEnabledChange(false);
+      // Explicit user action: run AI cleanup in the primary repo for THIS task only without mutating saved defaults.
+      handleWtReturnToMain();
       if (fillComposerWithSuggestion(prompt)) {
         toast.info(t('newChat.workspaceCleanup.agentPromptFilled'));
       }
     },
-    [fillComposerWithSuggestion, handleWtEnabledChange, t, wtEnabled],
+    [fillComposerWithSuggestion, handleWtReturnToMain, t],
   );
   // 一条建议的预览与读屏描述:内容与点击填入的 pluginSuggestionComposerText 一致,
   // 只是同名限定符按输入框胶囊的规则收起。插件可用时带 $指令(或插件调用说明);需要
@@ -8533,6 +10048,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   // (见 ChatInput.tsx 第 459 行注释 "derive directly from props every render"),
   // initial* 改了就自动生效,无需重建。强行 remount 会导致 Tiptap editor 重建、
   // contenteditable 卸载-重挂载,带来焦点闪烁。
+
+  const workerLeadVendor = normalizeDbAgentKind(draft.vendor);
+  const workerLead = leadDefaultFromDraft({
+    pluginEngine: activePluginEngine,
+    agent: workerLeadVendor === 'codex' ? 'codex' : workerLeadVendor === 'pi' ? 'pi' : 'claude-code',
+    model: draftInitialModel,
+    effort: draftInitialEffort,
+    fast: effectiveFastMode,
+    providerId: chatInitialProviderId,
+    modelGroup: activeModelGroup?.type === 'route' && !activeModelGroup.deviceId ? activeModelGroup.id : null,
+    agentDeviceId: effectiveAgentDeviceId,
+  });
 
   return (
     <TopRightChipStackProvider>
@@ -8752,8 +10279,17 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   cwd={effectiveWorkingDir ?? null}
                   folderPickerMode="project"
                   projectOptions={projectPickerOptions}
-                  enabled={wtEnabled}
+                  enabled={wtEnabled && !wtUseMainOnce}
                   onEnabledChange={handleWtEnabledChange}
+                  isOneOff={wtOneOff !== null}
+                  oneOffSourceBranch={wtOneOff?.sourceBranch}
+                  onEnableOneOff={handleWtEnableOneOff}
+                  onCancelOneOff={handleWtCancelOneOff}
+                  onPromoteOneOff={handleWtPromoteOneOff}
+                  existingWorktree={wtExistingWorktree}
+                  onSelectExistingWorktree={handleWtSelectExistingWorktree}
+                  onReturnToMain={handleWtReturnToMain}
+                  perProjectScope={!isDeviceLinkDraft}
                   sourceBranch={wtSourceBranch}
                   onSourceBranchChange={handleWtSourceBranchChange}
                   preferenceSaving={wtPreferenceSaving}
@@ -8795,6 +10331,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                       <PluginUiEnablePrompt deviceId={effectiveDeviceLinkDeviceId ?? undefined} />
                     </div>
                   )}
+                  {draftHelp && isDataOwnerGenerationCurrent(draftHelp.owner) && (
+                    <SystemCard cardType="help" data={{ commands: draftHelp.commands }} />
+                  )}
                   <ChatInput
                     onOpenProjectSettings={
                       effectiveWorkingDir && (projectInfo?.settingsVersion ?? 0) >= 6 ? () => setProjectSettingsMode('edit') : undefined
@@ -8833,6 +10372,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     draftModelPending={isDeviceLinkDraft && !dlSel && !activePluginEngine &&
                       remoteDraftState.status !== 'error' && remoteModelListStatus !== 'error' &&
                       (!deviceDraftDefaultsReady || !capabilities)}
+                    modelChangeCue={modelChangeCue}
                     initialModel={draftInitialModel}
                     initialEffort={draftInitialEffort}
                     initialPermissionMode={activePluginEngine ? activePluginEngine.permissionMode : chatInitialPermissionMode}
@@ -9055,6 +10595,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     composerTextFor={suggestionDescriptionText}
                   />
                 )}
+                {/* 0-task local empty state fallback: lightweight dismissible import card for recent external tasks. */}
+                <HomeEmptyImportCard
+                  key={dataOwnerId ?? 'local'}
+                  ownerId={dataOwnerId}
+                  narrow={isDraftNarrow}
+                  enabled={canScanHomeImports}
+                  hasLocalTasks={hasLocalTasks}
+                />
                 {/* 首页「新建目标」弹窗:无 sessionId → onCreate 建会话并 setGoal(见 handleCreateGoal)。
                 initialObjective = 点「新建目标」时输入框里已有的文字。 */}
                 <NewGoalDialog
@@ -9102,6 +10650,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               worker: form.agent === 'claude-code' ? 'cc' : form.agent,
               workerConfig: {
                 role: form.role,
+                ...(form.botId ? { botId: form.botId } : {}),
                 model: form.model,
                 modelGroup: form.modelGroup,
                 effort: form.effort,
@@ -9126,7 +10675,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           submitLabel={t('orca.createWorker.enableCollabSubmit')}
           requireWorkerPermissionModeSupport
           deviceId={effectiveDeviceLinkDeviceId ?? undefined}
-          pluginEnginesEnabled={!effectiveDeviceLinkDeviceId && !effectiveRemoteHostId}
+          pluginEnginesEnabled={!effectiveRemoteHostId && !isSharedTaskPeer(effectiveDeviceLinkDeviceId ?? '')}
+          leadPermissionMode={activePluginEngine ? activePluginEngine.permissionMode : chatInitialPermissionMode}
+          leadModel={workerLead.model}
           // SSH 远程草稿(draft.remoteHostId):worker 在远端 spawn,模型清单按 SSH
           // 口径过滤,与本路由 ChatInput 候选及 main 侧 remote-worker guard 同口径。
           sshRemote={!!effectiveRemoteHostId}
@@ -9136,7 +10687,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           }
           // Worker 的 Agent 默认跟草稿选的 Agent 所在电脑(远程供应商)，面板里列出与输入框同一份
           // 其他电脑 / 分享的供应商，可以换到任务所在电脑或别处。
-          leadAgentDeviceId={effectiveAgentDeviceId ?? null}
+          leadAgentDeviceId={workerLead.agentDeviceId}
           remoteAgentDevices={effectiveRemoteHostId ? undefined : remoteAgentDevices}
           catalogHostDeviceId={controlledModelRoute.catalogHostDeviceId}
         />

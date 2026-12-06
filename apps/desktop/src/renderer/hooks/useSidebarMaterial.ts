@@ -29,8 +29,9 @@ export function useSidebarMaterial(ref: RefObject<HTMLElement | null>): void {
       const rect = element.getBoundingClientRect();
       // Left-anchored peek slides partly outside the viewport. Clip the material
       // to the visible portion rather than keeping the expanded-width rectangle.
+      // Round to integer CSS px so ease-out tails do not emit sub-pixel noise to :root / IPC.
       const width = rect.height > 0
-        ? Math.round(Math.max(0, Math.min(rect.right, window.innerWidth) - Math.max(0, rect.left)) * 100) / 100
+        ? Math.round(Math.max(0, Math.min(rect.right, window.innerWidth) - Math.max(0, rect.left)))
         : 0;
       if (width === lastWidth) return false;
       lastWidth = width;
@@ -99,7 +100,13 @@ export function useSidebarMaterial(ref: RefObject<HTMLElement | null>): void {
       finishMotion();
     };
     const observer = new ResizeObserver(() => {
-      sync();
+      // During own geometry transitions the rAF loop already syncs every frame;
+      // deferring to schedule() avoids a duplicate getBoundingClientRect() per frame.
+      if (activeMotions > 0) {
+        schedule();
+      } else {
+        sync();
+      }
     });
     observer.observe(element);
     element.addEventListener('transitionrun', onTransitionRun);

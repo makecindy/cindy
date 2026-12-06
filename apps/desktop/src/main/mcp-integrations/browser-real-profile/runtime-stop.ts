@@ -1,7 +1,9 @@
 import type {
+  BrowserControlRequest,
   BrowserControlResult,
   BrowserControlRuntime,
 } from '@cindy/browser-control-runtime';
+import type { BrowserBackendCallOptions } from '../browser-backend/types.js';
 
 import { RealProfileError } from './types.js';
 
@@ -28,12 +30,19 @@ export function createBrowserProfileLifecycleQueue(): BrowserProfileLifecycleQue
   };
 }
 
-export function wrapRuntimeWithProfileLifecycleQueue(
-  runtime: Pick<BrowserControlRuntime, 'call'>,
+export function wrapRuntimeWithProfileLifecycleQueue<
+  TRuntime extends {
+    call(request: BrowserControlRequest, options?: BrowserBackendCallOptions): Promise<BrowserControlResult>;
+  },
+>(
+  runtime: TRuntime,
   queue: BrowserProfileLifecycleQueue,
-): Pick<BrowserControlRuntime, 'call'> {
+): { call(request: BrowserControlRequest, options?: BrowserBackendCallOptions): Promise<BrowserControlResult> } {
   return {
-    call: (request) => queue.run(() => runtime.call(request)),
+    call: (request, options) => queue.run(() => {
+      options?.assertBeforeStart?.();
+      return runtime.call(request, options);
+    }),
   };
 }
 

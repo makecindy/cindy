@@ -140,6 +140,7 @@ function reconcileRenderItem(
         && prior.durationMs === next.durationMs
         && prior.isStreaming === next.isStreaming
         && prior.startedAtMs === next.startedAtMs
+        && prior.openTail === next.openTail
         && sameDeferred(prior.deferred, next.deferred)
       ) {
         return prior;

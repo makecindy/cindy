@@ -46,9 +46,10 @@ export function claudeToolSearchMode(
   providerId: string | null | undefined,
   credentialMode?: string,
   nativeAuth?: string,
+  supportsDeferredTools?: boolean,
 ): 'true' | 'false' {
   const provider = providerId?.trim() || null;
-  if (provider) return provider === 'xd' || provider === 'anthropic' || nativeAuth === 'claude' ? 'true' : 'false';
+  if (provider) return provider === 'xd' || provider === 'anthropic' || nativeAuth === 'claude' || supportsDeferredTools === true ? 'true' : 'false';
   return credentialMode === 'provider-oauth' ? 'false' : 'true';
 }
 
@@ -58,6 +59,7 @@ export interface ClaudeSpawnFlagsContext {
   /** 本次 spawn 的会话来源。null/undefined = 隐式默认路由。 */
   providerId?: string | null;
   nativeAuth?: string;
+  supportsDeferredTools?: boolean;
   /** 是否连了 Claude.ai 订阅。惰性回调:gateway-key 分支不调用、不产生钥匙串读。 */
   oauthConnected: () => boolean;
   /**
@@ -83,7 +85,7 @@ export function claudeBehaviorFlagsForSpawn(ctx: ClaudeSpawnFlagsContext): Recor
     // 用户显式配置优先:否则 Cindy 的 'false' 默认会静默覆盖 settings.json 里的选择(#7524)。
     // 默认值仍是 #2929 的 fail-closed 防线,只有用户明确写了才放开。
     ENABLE_TOOL_SEARCH:
-      ctx.userToolSearch?.() ?? claudeToolSearchMode(ctx.providerId, ctx.credentialMode, ctx.nativeAuth),
+      ctx.userToolSearch?.() ?? claudeToolSearchMode(ctx.providerId, ctx.credentialMode, ctx.nativeAuth, ctx.supportsDeferredTools),
     CLAUDE_CODE_ATTRIBUTION_HEADER: keepAttribution ? '1' : '0',
   };
 }

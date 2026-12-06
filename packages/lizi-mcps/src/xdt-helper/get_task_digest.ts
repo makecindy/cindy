@@ -1,7 +1,7 @@
 /**
  * xdt-helper/get_task_digest.ts —— history 类:一件任务的短摘要(≤2KB)。
  *
- * 给被程序叫醒的伙伴用:先读这一份再决定继续、代答、换模型还是提醒主人,不必拉整段聊天记录。
+ * 给被程序叫醒的伙伴用:先读这一份再决定继续、代答、换模型还是提醒用户,不必拉整段聊天记录。
  * 本机任务直接给 id;另一台电脑上的任务写 deviceId::sessionId(只读,对方须在线)。
  * 宿主负责取数;本文件只负责输出合同:每段文字 ≤300 字,整份 JSON ≤2KB(UTF-8 字节),
  * 正文超出时先收紧长文字、最后置空;可选链接仅在剩余预算内保留,不挤占正文。
@@ -37,6 +37,8 @@ export interface TaskDigestRoute {
   source_kind?: 'local' | 'device' | 'share';
   /** 供应电脑名称（脱敏：分享来源为 null，共享任务省略）。 */
   provider_device_name?: string | null;
+  /** 若由自定义路由 / 模型组持续托管，给出路由 id 与名称（共享任务省略）。 */
+  model_group?: { id: string; name: string };
 }
 
 /** Observed routes may include plugin engines outside the runtime selection contract. */
@@ -90,7 +92,7 @@ export interface TaskDigestWire {
   creator_bot_id: string | null;
   /**
    * 共享给访客的任务:里面有账号外的人发的话。为 true 时不给 last_user_ask / last_assistant_line,
-   * 伙伴不得据它自主行动,只告诉主人。
+   * 伙伴不得据它自主行动,只告诉用户。
    */
   shared_task?: boolean;
 }
@@ -142,6 +144,7 @@ export function boundTaskDigest(raw: TaskDigestWire): TaskDigestWire {
     delete digest.last_route_change;
     if (digest.current_route) {
       delete digest.current_route.provider_device_name;
+      delete digest.current_route.model_group;
     }
   }
   if (payloadBytes(digest) > TASK_DIGEST_MAX_BYTES) {
@@ -160,7 +163,7 @@ const DESCRIPTION = [
   'pinned 表示侧栏置顶状态。',
   '已知任务 id、需要给用户任务链接时也用本工具；sessionUrl 可直接写成 [任务标题](sessionUrl)。',
   '读一件任务的短摘要(≤2KB):状态 phase、已持续分钟数、最近用户消息(排除隐藏协调/续跑输入)、最新助手回复首尾片段、待回答的问题、错误、当前模型路线(含 provider_device_id 供应电脑、source_kind 与脱敏设备名)、最近一次路由切换归因 last_route_change(何时/谁/为何从旧路线切到新路线)、',
-  '建议换到的下一条路线(只在出错或撞用量上限、换模型确实有用且装得下当前上下文时,给你候选链里还没试过的那条;否则 null,此时提醒主人)、PR 状态、排队消息数、谁开的 / 谁在跟。',
+  '建议换到的下一条路线(只在出错或撞用量上限、换模型确实有用且装得下当前上下文时,给你候选链里还没试过的那条;否则 null,此时提醒用户)、PR 状态、排队消息数、谁开的 / 谁在跟。',
   'idle_minutes 距最后一次动静的分钟数;tool_in_flight 为 true 表示有工具调用(如长时间构建、测试)正在执行,宿主不知道时不出现。',
   '被程序叫醒跟进任务时先读这一份再决定;要看原文再用 get_chat_history。',
   '作用范围:本机任务直接传 id;另一台电脑上的任务传 deviceId::sessionId(只读,对方须在线)。',

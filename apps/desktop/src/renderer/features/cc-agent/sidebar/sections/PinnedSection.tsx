@@ -76,6 +76,10 @@ import { useRemoteSessionActivityRevision } from '@/features/device-link/remoteS
 import { absorbSessionStarting } from '@/lib/sessionStartingStore';
 import { hasPendingSessionInterruption } from '@cindy/maker-shared/session-activity';
 import type { PinnedSidebarEntry } from '../../lib/pinnedSidebarOrder';
+import { projectKeyComparisonKey } from '../../lib/projectGrouping';
+import { projectKeyForDeepLink } from '../../../../../shared/projectKeys';
+import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
+import { usePendingProjectFocus } from '@/state/pendingProjectFocus';
 import type { PinnedSortBy } from '../../hooks/helpers/sidebarFilterCore';
 export type { PinnedSidebarEntry } from '../../lib/pinnedSidebarOrder';
 
@@ -242,10 +246,15 @@ export function PinnedSection({
   // 段头 trigger 的图标 = 当前选中的显示模式(用户一眼看出现在是哪种)。
   const ViewStyleTriggerIcon = viewStyleIcon(mode);
   const [collapsed, setCollapsed] = useState(loadPinnedSectionCollapsed);
+  useEffect(() => {
+    // 手动切换与定位时自动展开共用保存路径。
+    persistPinnedSectionCollapsed(collapsed);
+  }, [collapsed]);
+  // 定位时自动展开的那一次不播高度动画(见下方 revealNonce),用户再切换时恢复。
+  const [instantReveal, setInstantReveal] = useState(false);
   const toggleCollapsed = useCallback(() => {
-    const next = !collapsed;
-    setCollapsed(next);
-    persistPinnedSectionCollapsed(next);
+    setInstantReveal(false);
+    setCollapsed(!collapsed);
   }, [collapsed]);
 
   const activities = useAgentIslandActivityMap();
@@ -261,6 +270,30 @@ export function PinnedSection({
     const displaySessions = entry.displaySessions.filter(needsAttention);
     return displaySessions.map(session => ({ kind: 'session' as const, id: session.id, session }));
   }) : entries;
+  // 定位(命令面板回车 / 打开任务、项目链接)的目标是置顶项目或置顶任务,而置顶区收起时
+  // 它没有渲染,定位方就找不到节点:先展开置顶区。在渲染期处理,定位方提交后的下一帧
+  // 就要查节点;直接到位不播高度动画,否则滚动会按展开中的高度算位置。每个请求只处理
+  // 一次,用户再收起不会被同一请求弹开。收起时已露出的待处理任务不需要展开。
+  const pendingFocus = usePendingProjectFocus();
+  const selfDeviceId = useOptionalAuthDeviceId();
+  const [revealNonce, setRevealNonce] = useState<number | null>(null);
+  if (collapsed && pendingFocus && pendingFocus.nonce !== revealNonce) {
+    const platform = window.electronAPI.platform;
+    const comparisonKey = (projectKey: string) =>
+      projectKeyComparisonKey(projectKey, platform) ?? projectKey;
+    const target = comparisonKey(
+      projectKeyForDeepLink(pendingFocus.workingDir, selfDeviceId) ?? `local:${pendingFocus.workingDir}`,
+    );
+    const isTarget = (entry: PinnedSidebarEntry) =>
+      entry.kind === 'project'
+        ? comparisonKey(entry.project.projectKey) === target
+        : entry.session.id === pendingFocus.sessionId;
+    if (entries.some(isTarget) && !visibleEntries.some(isTarget)) {
+      setRevealNonce(pendingFocus.nonce);
+      setInstantReveal(true);
+      setCollapsed(false);
+    }
+  }
   const pinnedSessions = useMemo(
     () =>
       entries.flatMap((entry) =>
@@ -483,7 +516,11 @@ export function PinnedSection({
           两侧视觉对称。卡片模式原先用 px-[11px],右侧在 gutter 之外又叠了 11px padding,
           导致右留白(~23px)明显宽于左(11px)——改为 pr-0 后两侧都≈12px 且更窄。 */}
       {/* 段级收起走 SectionCollapse 高度动画,播完卸载子树。 */}
-      <SectionCollapse collapsed={collapsed && visibleEntries.length === 0}>
+      <SectionCollapse
+        collapsed={collapsed && visibleEntries.length === 0}
+        className={instantReveal ? 'duration-0' : undefined}
+        innerClassName={instantReveal ? 'duration-0' : undefined}
+      >
         {/* 留白放进折叠内容，收起后不残留；列表和卡片按自身内边距补偿。 */}
         <div
           className={cn(

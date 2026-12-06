@@ -60,7 +60,7 @@ export interface PiRpcSpawnOptions {
   /** 事件帧回调(response 之外的所有行)。 */
   onEvent: (event: PiRpcEvent) => void;
   /** 进程退出回调(exit code / signal;正常 close() 也会触发)。 */
-  onExit: (info: { code: number | null; signal: NodeJS.Signals | null }) => void;
+  onExit: (info: { code: number | null; signal: NodeJS.Signals | null; turnDiagnostic?: string }) => void;
   /** RPC loss without confirmed executor exit. Runtime cleanup still needs close(). */
   onDisconnect?: (reason: PiDisconnectReason) => void;
   onStderrLine?: (line: string) => void;
@@ -143,6 +143,8 @@ export class PiRpcProcess {
    */
   private closePromise: Promise<void> | null = null;
   private readonly logger: Logger;
+  private assistantReplyAfterToolResultOpen = false;
+  private readonly recentStderrKinds: string[] = [];
   /**
    * #3696 定界诊断:成功轮的正文可能整帧消失(jsonl 有正文、DB/UI 均无),离线
    * 无法复现。这里按事件类型计数、在 message_end/agent_settled 落两行元数据日志
@@ -171,6 +173,13 @@ export class PiRpcProcess {
             .slice(-MAX_STARTUP_STDERR_CHARS);
         }
       }
+      if (this.eventFrameCounts.has('agent_start')) {
+        // Runtime output can include prompts and tool results even after credential
+        // redaction. Only fixed diagnostic labels may enter a terminal event.
+        const kind = /^\s*(TypeError|RangeError|ReferenceError|SyntaxError|Error|FATAL ERROR|panic):/.exec(line)?.[1];
+        this.recentStderrKinds.push(kind ?? 'other');
+        if (this.recentStderrKinds.length > 4) this.recentStderrKinds.shift();
+      }
       opts.onStderrLine?.(redacted);
     });
     this.transport.onClose((info) => {
@@ -178,8 +187,9 @@ export class PiRpcProcess {
       this.exitError = this.createExitError(`pi process exited (code=${info.code}, signal=${info.signal})`);
       this.startupStderr = '';
       this.failAllPending(this.exitError);
+      const turnDiagnostic = this.describeUnsettledExit();
       this.flushUnsettledFrameDiagnostics();
-      opts.onExit({ code: info.code, signal: info.signal });
+      opts.onExit({ code: info.code, signal: info.signal, turnDiagnostic });
     });
     this.transport.onDisconnect?.((reason) => {
       this.closed = true;
@@ -392,6 +402,15 @@ export class PiRpcProcess {
       });
       this.eventFrameCounts.clear();
     }
+    if (type === 'agent_start') {
+      this.recentStderrKinds.length = 0;
+      this.assistantReplyAfterToolResultOpen = false;
+    } else if (type === 'message_start') {
+      const role = (event.message as { role?: unknown } | undefined)?.role;
+      this.assistantReplyAfterToolResultOpen = role === 'assistant' && this.eventFrameCounts.has('tool_execution_end');
+    } else if (type === 'message_end') {
+      this.assistantReplyAfterToolResultOpen = false;
+    }
     this.eventFrameCounts.set(type, (this.eventFrameCounts.get(type) ?? 0) + 1);
     if (type === 'message_end') {
       const message = event.message as
@@ -432,6 +451,16 @@ export class PiRpcProcess {
       });
       this.eventFrameCounts.clear();
     }
+  }
+
+  private describeUnsettledExit(): string | undefined {
+    if (!this.eventFrameCounts.has('agent_start')) return undefined;
+    // Frame counts stay in the local histogram: error classifiers interpret
+    // numbers in the terminal message as potential HTTP statuses.
+    const reply = this.assistantReplyAfterToolResultOpen
+      ? 'A tool result was received. The following assistant reply was interrupted. '
+      : '';
+    return `${reply}Exit cause unknown. Pi stderr: ${this.recentStderrKinds.join(', ') || 'none observed'}`;
   }
 
   private flushUnsettledFrameDiagnostics(): void {

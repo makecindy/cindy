@@ -101,8 +101,9 @@ function collectEvents(session: { events(): AsyncIterable<AgentEvent> }): AgentE
 }
 
 describe('ACP protocol speed helpers', () => {
-  it('parses optional PromptResponse.usage.thoughtTokens and caps at outputTokens', () => {
+  it('parses optional PromptResponse.usage.thoughtTokens / reasoningTokens and caps at outputTokens', () => {
     expect(normalizeTurnThoughtTokens({ usage: { outputTokens: 27, thoughtTokens: 25 } })).toBe(25);
+    expect(normalizeTurnThoughtTokens({ usage: { outputTokens: 27, reasoningTokens: 22 } })).toBe(22);
     expect(normalizeTurnThoughtTokens({ usage: { outputTokens: 10, thoughtTokens: 30 } })).toBe(10);
     expect(normalizeTurnThoughtTokens({ usage: { outputTokens: 10 } })).toBeUndefined();
     expect(normalizeTurnThoughtTokens({ usage: { outputTokens: 10, thoughtTokens: -1 } })).toBeUndefined();
@@ -113,6 +114,10 @@ describe('ACP protocol speed helpers', () => {
       sessionUpdate: 'usage_update',
       _meta: { cindy: { requestUsage: { outputTokens: 107, thoughtTokens: 40, durationMs: 1200 } } },
     })).toEqual({ outputTokens: 107, thoughtTokens: 40, durationMs: 1200 });
+    expect(readAcpCindyRequestUsage({
+      sessionUpdate: 'usage_update',
+      _meta: { cindy: { requestUsage: { outputTokens: 107, reasoningTokens: 35 } } },
+    })).toEqual({ outputTokens: 107, thoughtTokens: 35 });
     expect(readAcpCindyRequestUsage({
       sessionUpdate: 'usage_update',
       _meta: { cindy: { requestUsage: { outputTokens: 50, thoughtTokens: 99 } } },
@@ -273,7 +278,22 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
       expect(durationMs).toBeGreaterThan(17_000);
       expect(durationMs).toBeLessThan(21_000);
       expect(doneData.turnDurationMs).toBe(clock - 1_000);
-      expect(doneData.generationTrace).toMatchObject({ requests: 2 });
+      expect(doneData.generationTrace).toMatchObject({
+        requests: 2,
+        reportedOutputTokens: 3_096,
+        reportedThinkingTokens: 2_793,
+      });
+      // Intermediate requestUsage omitted per-step thoughtTokens, so marks stay unfabricated (-1).
+      const trace = doneData.generationTrace as { marks: Array<[number, number, number]> };
+      expect(trace.marks.every((mark) => mark[1] === -1)).toBe(true);
+      const finalStatusSpeed = events
+        .filter((e) => e.type === 'status' && (e.data as AcpRecord).tokenSpeed)
+        .map((e) => (e.data as { tokenSpeed: { trace?: { reportedThinkingTokens?: number; reportedOutputTokens?: number } } }).tokenSpeed)
+        .at(-1);
+      expect(finalStatusSpeed?.trace).toMatchObject({
+        reportedOutputTokens: 3_096,
+        reportedThinkingTokens: 2_793,
+      });
     } finally {
       await session.close();
     }
@@ -622,5 +642,101 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
     expect(suspended.timing.durationMs).toBeUndefined();
     expect(suspended.timing.generationTrace).toBeUndefined();
     timing.dispose();
+  });
+
+  // Production entry: AcpGenerationTiming / openAcpSession → done event generationTrace.
+  // Bug basis: multi-step ACP turns without per-request thoughtTokens (or with unpaired steps / equal finalOutput)
+  // discarded PromptResponse.usage.thoughtTokens / reasoningTokens, leaving plugin models without reasoning share.
+  // Gap: earlier multi-step tests did not assert reportedThinkingTokens or unpaired/per-request-split combinations.
+  // Minimal failing inputs: (1) generic unpaired tool turn with reasoningTokens, (2) per-step thoughtTokens split,
+  // (3) finalOutput === settledRequestOutput with turn thoughtTokens. Tier: unit.
+  it('preserves whole-turn reasoning summary for unpaired and equal-output ACP turns, and per-step marks when complete', async () => {
+    const chunk = 'alpha beta gamma delta epsilon zeta eta theta iota kappa ';
+
+    // 1. Generic ACP multi-step turn (unpaired silent tool + streamed reply) reporting reasoningTokens.
+    {
+      let clock = 2_000;
+      const fake = createFakeAcpSessionTransport('deepseek-reasoner');
+      const session = await openAcpSession({
+        transport: fake.transport,
+        cwd: '/tmp',
+        clientInfo: { name: 'cindy-test', version: '0.0.1' },
+        now: () => clock,
+      });
+      const events = collectEvents(session);
+      try {
+        await session.send({ type: 'user', content: 'run tool then reply' });
+        await vi.waitFor(() => expect(fake.prompts).toHaveLength(1));
+        clock = 4_000;
+        fake.update({ sessionUpdate: 'tool_call', toolCallId: 't1', name: 'Read', status: 'in_progress' });
+        clock = 5_000;
+        fake.update({ sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed' });
+        clock = 6_000;
+        for (let i = 0; i < 12; i += 1) {
+          fake.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: chunk } });
+          clock += 200;
+        }
+        fake.prompts[0]!.settle({
+          stopReason: 'end_turn',
+          usage: { inputTokens: 1_000, outputTokens: 900, cachedReadTokens: 0, cachedWriteTokens: 0, reasoningTokens: 630, totalTokens: 1_900 },
+        });
+        await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+        const doneData = events.at(-1)!.data as AcpRecord;
+        expect(doneData.durationMs).toBeUndefined();
+        expect(doneData.generationTrace).toMatchObject({
+          requests: 2,
+          reportedOutputTokens: 900,
+          reportedThinkingTokens: 630,
+        });
+      } finally {
+        await session.close();
+      }
+    }
+
+    // 2. Multi-step ACP turn where every step reports per-request thoughtTokens keeps per-step marks (no summary duplicate).
+    {
+      let clock = 1_000;
+      const timing = new AcpGenerationTiming('gemini-4-neon', () => clock);
+      timing.beginTurn(clock);
+      clock = 3_000;
+      timing.observeRequestUsage({ outputTokens: 100, thoughtTokens: 60 }, clock);
+      timing.observeToolCall('t1', 'in_progress', clock);
+      clock = 4_000;
+      timing.observeToolCall('t1', 'completed', clock);
+      clock = 5_000;
+      for (let i = 0; i < 10; i += 1) {
+        timing.observeChunk('visible', chunk, clock);
+        clock += 200;
+      }
+      const { timing: result } = timing.finishTurn(
+        { inputTokens: 500, outputTokens: 300, cacheReadTokens: 0, cacheCreationTokens: 0 },
+        180,
+        clock,
+      );
+      expect(result.generationTrace?.marks.map((m) => m[1])).toEqual([60, 120]);
+      expect(result.generationTrace?.reportedOutputTokens).toBe(300);
+      expect(result.generationTrace?.reportedThinkingTokens).toBeUndefined();
+      timing.dispose();
+    }
+
+    // 3. Turn ending with finalOutput === settledRequestOutput still preserves whole-turn thoughtTokens.
+    {
+      let clock = 1_000;
+      const timing = new AcpGenerationTiming('gemini-4-neon', () => clock);
+      timing.beginTurn(clock);
+      clock = 3_000;
+      timing.observeRequestUsage({ outputTokens: 200 }, clock);
+      const { timing: result } = timing.finishTurn(
+        { inputTokens: 500, outputTokens: 200, cacheReadTokens: 0, cacheCreationTokens: 0 },
+        150,
+        clock,
+      );
+      expect(result.generationTrace).toMatchObject({
+        requests: 1,
+        reportedOutputTokens: 200,
+        reportedThinkingTokens: 150,
+      });
+      timing.dispose();
+    }
   });
 });

@@ -35,8 +35,10 @@ import type {
 } from '@cindy/im';
 
 import { getDbClient } from '../localDb/client/current';
+import { invalidateSessionGetFlight } from '../localDb/ipc/sessionGetSingleFlight';
 import { imBindings } from '../localDb/schema';
 import { createLogger } from '../logger';
+import type { ImBindingSnapshotRow } from '../../shared/imClientControl.js';
 
 const log = createLogger('im:binding');
 
@@ -69,15 +71,15 @@ export class SqliteBindingStore implements BindingStore<string> {
   /** Serialize persisted writes with their matching in-memory index updates. */
   private mutationQueue: Promise<void> = Promise.resolve();
 
-  preload(): Promise<void> {
+  preload(readSnapshot?: () => Promise<ImBindingSnapshotRow[]>): Promise<void> {
     return this.enqueueMutation(async () => {
       if (this.preloaded) return;
       // 走 DbClient async 代理: MR2.2 后 main 侧 _drizzle 在 worker takeover
       // 时被释放, getDrizzle() 会抛 'localDb not ready'。代理把 query 转发给
       // worker 内的真 better-sqlite3 实例, await 已经是 await Promise(原 await
       // sync value 是 no-op, 现在变成真 async, 调用形态不变)。
-      const dbClient = getDbClient();
-      const rows = await dbClient.drizzle.select().from(imBindings);
+      const dbClient = readSnapshot ? undefined : getDbClient();
+      const rows = dbClient ? await dbClient.drizzle.select().from(imBindings) : await readSnapshot!();
       const winnersByTarget = new Map<
         string,
         { identity: IdentityKey; attachedAt: number; cardMessageId: string | null }
@@ -130,7 +132,7 @@ export class SqliteBindingStore implements BindingStore<string> {
           this.attachCardIds.set(k, winner.cardMessageId);
         }
       }
-      if (staleIdentities.length > 0) {
+      if (dbClient && staleIdentities.length > 0) {
         await dbClient.tx('im.deleteBindings', {
           identities: staleIdentities.map((identity) => ({
             channel: identity.channel,
@@ -143,7 +145,7 @@ export class SqliteBindingStore implements BindingStore<string> {
       this.preloaded = true;
       log.info(
         `preload loaded ${winnersByTarget.size} im_bindings` +
-          (staleIdentities.length > 0
+          (dbClient && staleIdentities.length > 0
             ? ` (removed ${staleIdentities.length} stale takeover(s))`
             : ''),
       );
@@ -240,15 +242,22 @@ export class SqliteBindingStore implements BindingStore<string> {
       // transaction 里替换。新 INSERT 失败时 SQLite 会恢复旧 binding；因此内存
       // 索引和 interaction listener 也仍保持旧接管，不会出现两边都失效的窗口。
       const oldSessionId = this.forward.get(identityKey);
-      await dbClient.tx('im.replaceBinding', {
-        channel: identity.channel,
-        botContextId: identity.botContextId,
-        userId: identity.userId,
-        scopeKey: identity.scopeKey ?? '',
-        targetSessionId: value,
-        attachedAt: now,
-        attachedViaCardMessageId: options?.attachedViaCardMessageId ?? null,
-      });
+      invalidateSessionGetFlight(value);
+      if (oldSessionId && oldSessionId !== value) invalidateSessionGetFlight(oldSessionId);
+      try {
+        await dbClient.tx('im.replaceBinding', {
+          channel: identity.channel,
+          botContextId: identity.botContextId,
+          userId: identity.userId,
+          scopeKey: identity.scopeKey ?? '',
+          targetSessionId: value,
+          attachedAt: now,
+          attachedViaCardMessageId: options?.attachedViaCardMessageId ?? null,
+        });
+      } finally {
+        invalidateSessionGetFlight(value);
+        if (oldSessionId && oldSessionId !== value) invalidateSessionGetFlight(oldSessionId);
+      }
 
       // 持久化成功后再更新内存
       if (oldSessionId && oldSessionId !== value) {
@@ -317,9 +326,14 @@ export class SqliteBindingStore implements BindingStore<string> {
         return false;
       }
       const db = getDbClient().drizzle;
-      await db
-        .delete(imBindings)
-        .where(eq(imBindings.targetSessionId, oldSessionId));
+      invalidateSessionGetFlight(oldSessionId);
+      try {
+        await db
+          .delete(imBindings)
+          .where(eq(imBindings.targetSessionId, oldSessionId));
+      } finally {
+        invalidateSessionGetFlight(oldSessionId);
+      }
       this.forward.delete(k);
       const reverseIdentity = this.reverse.get(oldSessionId);
       if (reverseIdentity && keyOf(reverseIdentity) === k) {

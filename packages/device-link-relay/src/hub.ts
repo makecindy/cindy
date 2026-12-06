@@ -8,7 +8,7 @@
  * - 单帧超过 2 MiB 回 `PAYLOAD_TOO_LARGE`,不断开;协议版本不符用 4400 关闭(reason 含 version)。
  * - 同一设备新连接顶替旧连接(4409);设备被移除用 4410(客户端停止重连);接收方积压过多用 1013。
  * - hello-ack 不声明任何能力:不收 notify,不转发跨账号(sharedTask / providerShare)帧。
- * - 设备签名 `auth` 原样转发;中转无法伪造它(收件设备用主人签发的证书核对)。
+ * - 设备签名 `auth` 原样转发;中转无法伪造它(收件设备用拥有者签发的证书核对)。
  */
 import {
   CONTROL_KINDS,

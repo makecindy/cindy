@@ -9,8 +9,6 @@ import type { VoicePreviewController } from './VoicePreviewController';
 import { RealtimeVoicePicker } from './RealtimeVoicePicker';
 import { voiceModelKey } from '@/../shared/voiceConversation';
 import {
-  CINDY_REALTIME_MODEL_ID,
-  CINDY_REALTIME_PRO_MODEL_ID,
   DEFAULT_OPENAI_REALTIME_SPEED,
   normalizeRealtimeVoiceSelection,
   realtimeSpeedRange,
@@ -110,7 +108,10 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
   for (const model of models) {
     if (model.pickerVisible === false && model !== selectedModel) continue;
     const routeKey = voiceModelKey(model);
-    const optionKey = model.protocol === 'glm-realtime' ? voiceModelKey({ ...model, agent: undefined }) : routeKey;
+    const optionKey =
+      model.protocol === 'glm-realtime' || model.protocol === 'gemini-live'
+        ? voiceModelKey({ ...model, agent: undefined })
+        : routeKey;
     if (!visible.has(optionKey) || (preferred && routeKey === voiceModelKey(preferred))) visible.set(optionKey, model);
   }
   const save = (value: RealtimeVoiceSelection | null) => {
@@ -157,25 +158,19 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
   };
   if (!api.realtimeModels || !api.setRealtimePreference) return children(false, false);
   const chooseRoute = (next: RealtimeVoiceSelection, protocolConfirmed: boolean) => {
-    if (protocolConfirmed && next.voice) void save(next);
+    if (protocolConfirmed && (next.voice || next.providerId === 'xd')) void save(next);
     else setSelection(next);
   };
   const hideSpeech = loading || (!!selection && !readAloudOpen);
-  const gatewayAliasLabel = (modelId: string, fallbackName: string, providerName: string) => {
-    const modelLabel =
-      modelId === CINDY_REALTIME_MODEL_ID
-        ? t('bots.voiceMode.realtime.title')
-        : modelId === CINDY_REALTIME_PRO_MODEL_ID
-          ? t('bots.voiceMode.realtime.proTitle')
-          : fallbackName;
-    return [modelLabel, providerDisplayName({ id: 'xd', name: providerName }, t)]
-      .filter(Boolean)
-      .join(' · ');
+  const gatewayAliasLabel = (name: string, providerName: string) =>
+    [name, providerDisplayName({ id: 'xd', name: providerName }, t)].filter(Boolean).join(' · ');
+  const realtimeOptionDescription = (model?: RealtimeVoiceModel) => {
+    const price = model?.estimatedPerMinute?.rangeLabel;
+    return price ? t('bots.voiceMode.realtime.estimatedPerMinute', { price, defaultValue: 'About {{price}} / min' }) : undefined;
   };
-  const isProTier =
-    selection?.providerId === 'xd' && selection.modelId === CINDY_REALTIME_PRO_MODEL_ID;
-  const speedRange = selection ? realtimeSpeedRange(selection.protocol) : null;
-  const selectedSpeed = speedDraft ?? selection?.speed ?? DEFAULT_OPENAI_REALTIME_SPEED;
+  const selectedPrice = realtimeOptionDescription(selectedModel);
+  const speedRange = selection ? selection.providerId === 'xd' ? selectedModel?.realtimeVoice?.speed : realtimeSpeedRange(selection.protocol) : null;
+  const selectedSpeed = speedDraft ?? selection?.speed ?? selectedModel?.realtimeVoice?.speed?.default ?? DEFAULT_OPENAI_REALTIME_SPEED;
   const speedLabel = (value: number) =>
     t('bots.voiceMode.speedValue', { speed: value.toFixed(2).replace(/0$/, '') });
   return (
@@ -197,20 +192,21 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
                   value: voiceModelKey(m),
                   label:
                     m.providerId === 'xd'
-                      ? gatewayAliasLabel(m.id, m.name, m.providerName)
+                      ? gatewayAliasLabel(m.name, m.providerName)
                       : [
                           m.name,
                           providerDisplayName({ id: m.providerId, name: m.providerName }, t),
                         ]
                           .filter(Boolean)
                           .join(' · '),
+                  description: realtimeOptionDescription(m),
                 })),
                 ...(selection && !selectedModel
                   ? [{
                       value: voiceModelKey(selection),
                       label:
                         selection.providerId === 'xd'
-                          ? gatewayAliasLabel(selection.modelId, selection.modelId, '')
+                          ? gatewayAliasLabel(selection.modelId, '')
                           : selection.modelId,
                       disabled: true,
                     }]
@@ -236,16 +232,15 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
                   ...(model.agent ? { agent: model.agent } : {}),
                   modelId: model.id,
                   protocol,
-                  voice: (model.systemVoices ?? realtimeSystemVoices(protocol, model.id))[0]?.id ?? '',
+                  voice: model.providerId === 'xd' ? model.realtimeVoice?.defaultVoiceId ?? ''
+                    : (model.systemVoices ?? realtimeSystemVoices(protocol, model.id))[0]?.id ?? '',
                 }, !!model.protocol);
               }}
             />
           )}
         </FormField>
-        {isProTier && (
-          <p className="text-12 leading-relaxed text-[var(--text-secondary)]">
-            {t('bots.voiceMode.realtime.proCostHint')}
-          </p>
+        {selectedPrice && (
+          <p className="text-12 leading-relaxed text-[var(--text-secondary)]">{selectedPrice}</p>
         )}
         {selection && (
           <div className="flex flex-wrap items-start gap-3">

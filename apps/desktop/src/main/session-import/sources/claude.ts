@@ -31,7 +31,7 @@ import type {
   SourceSession,
   VerifyOutcome,
 } from '../types.js';
-import { firstNonEmpty, hasCindyInjection, isRecord, makeTitle, num, str, stripCindyInjection, stripSystemReminders, toMs, walkFiles } from './common.js';
+import { firstNonEmpty, hasCindyInjection, hasCindyToolCall, isRecord, makeTitle, num, str, stripCindyInjection, stripSystemReminders, toMs, walkFiles } from './common.js';
 
 const HEAD_MAX_BYTES = 384 * 1024;
 const HEAD_MAX_LINES = 400;
@@ -269,6 +269,7 @@ async function headSummary(file: string): Promise<{ title: string; cwd: string; 
     // 只有本地命令回显（/model、/exit 等）的记录不算对话，不列出。
     if (!saw && parseClaudeLine(obj, lines, '').length > 0) saw = true;
     if (type === 'user' && !cindy && isRecord(obj.message) && hasCindyInjection(rawUserText(obj.message.content))) cindy = true;
+    if (type === 'assistant' && !cindy && isRecord(obj.message) && hasCindyToolCall(obj.message.content)) cindy = true;
     // Claude Code 压缩上下文后把摘要写成一条用户消息（isCompactSummary），不是用户的提问。
     if (type === 'user' && !firstText && isRecord(obj.message) && obj.isCompactSummary !== true) {
       const text = claudeUserText(obj.message.content).trim();

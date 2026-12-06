@@ -27,6 +27,7 @@ import { useTranslation } from 'react-i18next';
 import { CornerDownLeft, Pencil } from 'lucide-react';
 
 import { shouldCardShortcutYield } from '@/lib/editableKeyboardTarget';
+import { useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import { cn } from '@/lib/utils';
 import { Tip } from '@/components/ui/tooltip';
 import { FieldVoiceInputNotice } from '@/voice-input/FieldVoiceInputNotice';
@@ -41,6 +42,8 @@ import { sixAnswerRows, useAnswerComposerExpanded } from './useAnswerComposerExp
 // ---------------------------------------------------------------------------
 
 interface PlanActionCardProps {
+  /** Only the task owning hardware actions may consume window-level shortcuts. */
+  keyboardShortcutsEnabled?: boolean;
   requestId: string;
   onRespond: (requestId: string, approved: boolean, feedback?: string) => void;
   /**
@@ -54,8 +57,14 @@ interface PlanActionCardProps {
 // Component
 // ---------------------------------------------------------------------------
 
-export function PlanActionCard({ requestId, onRespond, onCancel }: PlanActionCardProps) {
+export function PlanActionCard({
+  requestId, onRespond, onCancel, keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
+}: PlanActionCardProps) {
   const { t } = useTranslation();
+  // A companion split pane (e.g. a group chat) reports whether it owns the route;
+  // callers that already pass task ownership are unaffected outside such panes.
+  const paneFocused = useSplitPaneFocus();
+  const keyboardShortcutsEnabled = keyboardShortcutsRequested && paneFocused;
   const [feedback, setFeedback] = useState('');
   const [isEditing, setIsEditing] = useState(false);
   // Important #3: once the user triggers Approve or Feedback, freeze the card
@@ -197,6 +206,7 @@ export function PlanActionCard({ requestId, onRespond, onCancel }: PlanActionCar
   // editor — the editor owns both keys there).
   // Mirrors the AskUserQuestionPrompt global-keyboard pattern.
   useEffect(() => {
+    if (!keyboardShortcutsEnabled) return;
     const handler = (e: KeyboardEvent) => {
       if (isEditing || submitted) return;
       if (e.key !== 'Enter' && e.key !== 'Escape') return;
@@ -215,7 +225,7 @@ export function PlanActionCard({ requestId, onRespond, onCancel }: PlanActionCar
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [isEditing, submitted, handleApprove, handleCancel, onCancel]);
+  }, [keyboardShortcutsEnabled, isEditing, submitted, handleApprove, handleCancel, onCancel]);
 
   const hasFeedbackText = displayedFeedback.trim().length > 0;
 

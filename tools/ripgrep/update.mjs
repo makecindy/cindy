@@ -13,7 +13,7 @@
  */
 
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,6 +21,8 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import { verifyFileSha256OrRemove } from '../shared/verify-sha256.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '../..');
@@ -155,6 +157,13 @@ function saveCache(meta, version) {
     prerelease: meta.prerelease,
     draft: meta.draft,
     published_at: meta.published_at,
+    // Same shape as the other runtime pins, so release build-info can name every platform's
+    // archive. Digests come from the release API (absent only on releases before 2025-06).
+    runtimeAssets: Object.fromEntries(PLATFORMS.flatMap((platform) => {
+      const asset = meta.assets?.find((a) => a.name === archiveName(version, platform));
+      const sha256 = /^sha256:([0-9a-f]{64})$/.exec(asset?.digest ?? '')?.[1];
+      return asset && sha256 ? [[platform.key, { url: asset.browser_download_url, sha256, size: asset.size }]] : [];
+    })),
   };
   fs.mkdirSync(__dirname, { recursive: true });
   fs.writeFileSync(CACHE_FILE, JSON.stringify(cache, null, 2) + '\n');
@@ -464,6 +473,61 @@ export async function ensurePlatform({ version, platformKey, force = false }) {
   const meta = await fetchReleaseMeta(v);
   await downloadPlatform(meta, v, platform, { force });
   promoteOnePlatform(v, platform);
+}
+
+/**
+ * Release staging: replace apps/ripgrep-bin/<platformKey>/ with rg from the archive the pin names,
+ * after checking that archive against the pin's SHA-256 and size. Trusts no local cache or marker,
+ * so the bundled rg is the bytes the release check verified. Returns the staged binary path.
+ */
+export async function installPinnedPlatform(platformKey, { pin = JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8')), fetchImpl = fetch, platforms = PLATFORMS } = {}) {
+  const version = normalizeVersion(pin.version ?? '');
+  const platform = platforms.find((p) => p.key === platformKey);
+  if (!platform) throw new Error(`Unknown platform key for ripgrep: ${platformKey}`);
+  const asset = pin.runtimeAssets?.[platformKey];
+  const label = `ripgrep ${version} ${platformKey} pinned archive`;
+  // The gate tests the official asset for this version; ship only that asset, and send no token elsewhere.
+  const officialUrl = `https://github.com/${REPO}/releases/download/${version}/${archiveName(version, platform)}`;
+  if (asset?.url !== officialUrl) throw new Error(`${label}: pin url ${asset?.url ?? '(none)'} is not ${officialUrl}`);
+
+  const destDir = path.join(BIN_DIR, platformKey);
+  if (fs.lstatSync(destDir, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`${destDir} is a symlink; refusing to stage ripgrep into it`);
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), `ripgrep-pinned-${platformKey}-`));
+  const tmpArchive = path.join(tmpRoot, archiveName(version, platform));
+  const extractDir = path.join(tmpRoot, 'extract');
+  const tmpSuffix = `.pinned-${randomUUID()}`;
+  const writes = [];
+  try {
+    const res = await fetchReleaseAsset(asset.url, { fetchImpl });
+    if (!res.body) throw new Error(`Download returned no body: ${asset.url}`);
+    await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(tmpArchive));
+    verifyFileSha256OrRemove(tmpArchive, asset.sha256, label);
+    const size = fs.statSync(tmpArchive).size;
+    if (asset.size != null && size !== asset.size) throw new Error(`Size mismatch for ${label}: expected ${asset.size}, got ${size}`);
+
+    fs.mkdirSync(extractDir);
+    await extractArchive(tmpArchive, platform.archiveExt, extractDir);
+    const extractedBin = findFileRecursive(extractDir, platform.binFile);
+    if (!extractedBin) throw new Error(`No ${platform.binFile} found in ${label}`);
+
+    // Fresh files renamed into place replace an existing entry instead of writing through a link.
+    fs.mkdirSync(destDir, { recursive: true });
+    const stagedBin = path.join(destDir, platform.binFile);
+    const tmpBin = `${stagedBin}${tmpSuffix}`;
+    const tmpMarker = path.join(destDir, `.version${tmpSuffix}`);
+    writes.push(tmpBin, tmpMarker);
+    fs.copyFileSync(extractedBin, tmpBin, fs.constants.COPYFILE_EXCL);
+    if (!platform.binFile.endsWith('.exe')) fs.chmodSync(tmpBin, 0o755);
+    fs.writeFileSync(tmpMarker, `${version}\n`, { flag: 'wx' });
+    fs.renameSync(tmpBin, stagedBin);
+    fs.renameSync(tmpMarker, path.join(destDir, '.version'));
+    if (sha256File(stagedBin) !== sha256File(extractedBin)) throw new Error(`Staged ${stagedBin} differs from ${label}`);
+    console.log(`  [${platformKey}] -> ${stagedBin} (${formatMB(fs.statSync(stagedBin).size)}, pinned sha256 ok)`);
+    return stagedBin;
+  } finally {
+    for (const file of writes) fs.rmSync(file, { force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 }
 
 async function main() {

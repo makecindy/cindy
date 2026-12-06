@@ -16,6 +16,12 @@ import {
   reconcileDeviceIdentities,
 } from './deviceIdentityStore';
 import { MAX_DEVICE_NAME_LENGTH } from './deviceName';
+import { getActiveSelfHostedRelay, getSelfHostedRelayRouteGeneration } from './selfHostedRelayRouting';
+import { getMobileAgentNetPreferences, mobileAgentNetRequiresEncryption } from './agentNetPreferences';
+import {
+  forgetMobileDeviceCustomIcon,
+  recordMobileDeviceIconMetadata,
+} from './mobileDeviceIconStore';
 
 type ApiFetch = <T>(path: string, options: ApiFetchOptions) => Promise<T>;
 const DEVICE_TIMEOUT_MS = 8_000;
@@ -48,6 +54,8 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
   const apiFetch = view === 'management' && MOBILE_VISUAL_MOCK_ENABLED ? fetchMockManagement : accountFetch;
   const [devices, setDevices] = useState<DeviceView[]>([]);
   const [loading, setLoading] = useState(true);
+  // True once this screen has read the list from the server; until then `devices` is only the empty initial list.
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState<DeviceView | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
@@ -114,7 +122,9 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
           if (!isCurrent()) return;
           const next = reconcileListedDevices(result.devices, devicesRef.current);
           devicesRef.current = next;
+          recordMobileDeviceIconMetadata(next);
           setDevices(next);
+          setLoaded(true);
           setLoading(false);
           settleRefreshWaiters(next);
         })
@@ -256,6 +266,9 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
     const owner = lifetime.owner;
     const isCurrent = () => lifetime.active && isMobileAuthOwnerCurrent(owner);
     if (!isCurrent() || !target || savingRef.current) return false;
+    const route = getSelfHostedRelayRouteGeneration();
+    const agentNetGeneration = getMobileAgentNetPreferences().generation;
+    const accountDirectory = getActiveSelfHostedRelay() === null && !mobileAgentNetRequiresEncryption();
     savingRef.current = true;
     setDeleteSaving(true);
     setDeleteError(null);
@@ -275,12 +288,17 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
         current.filter((device) => device.deviceId !== target.deviceId),
       );
       remoteSessionStore.removeDevice(target.deviceId);
+      if (accountDirectory && getSelfHostedRelayRouteGeneration() === route
+        && getMobileAgentNetPreferences().generation === agentNetGeneration) {
+        remoteSessionStore.removeDeviceFromDirectory(target.deviceId);
+      }
       remoteSessionStore.setDeviceIdentity(
         remoteSessionStore
           .getDeviceIdentity()
           .filter((item) => item.deviceId !== target.deviceId),
       );
       revokedDevicesStore.clearRevoked(target.deviceId);
+      void forgetMobileDeviceCustomIcon(target.deviceId);
       setDeleteTarget(null);
       return true;
     } catch (cause) {
@@ -337,6 +355,7 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
   return {
     devices,
     loading,
+    loaded,
     error,
     refresh,
     openRename,

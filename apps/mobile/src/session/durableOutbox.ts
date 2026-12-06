@@ -1,3 +1,4 @@
+import { managedWorktreeBaseRepo } from '@cindy/maker-shared/worktree-paths';
 import type { AnnotationRegion } from "@cindy/maker-shared/image-annotation";
 import type { NewSessionDraft } from "./newSession";
 import type { ComposerDocument } from './composerDocument';
@@ -17,6 +18,21 @@ export interface DurableUpload {
 }
 
 export type OutboxHistoryConfirmation = 'unconfirmed' | 'requested';
+
+/** Host-persisted ordering anchor of a confirmed user message; survives restart and raw-window eviction. */
+export interface DurableHistoryAnchor {
+  createdAt: string;
+  rowid: number;
+}
+
+export function isDurableHistoryAnchor(value: unknown): value is DurableHistoryAnchor {
+  if (!value || typeof value !== 'object') return false;
+  const anchor = value as Partial<DurableHistoryAnchor>;
+  return typeof anchor.createdAt === 'string'
+    && Number.isFinite(Date.parse(anchor.createdAt))
+    && typeof anchor.rowid === 'number'
+    && Number.isFinite(anchor.rowid);
+}
 
 export interface DurableOutboxRecord {
   version: 1;
@@ -58,6 +74,8 @@ export interface DurableOutboxRecord {
   retrySafe?: boolean;
   /** A persisted host user row was observed; only local history caching remains. */
   historyConfirmed?: boolean;
+  /** Host (createdAt, rowid) of the confirmed user row so aged-out rows settle after restart. */
+  historyAnchor?: DurableHistoryAnchor;
   /** A legacy peer could not confirm this send. Only a read may release it. */
   historyConfirmation?: OutboxHistoryConfirmation;
   /** Failed awaits a Retry tap; queued must verify absence before one retry; sending is an uncertain retry. */
@@ -117,6 +135,25 @@ export function hasUncreatedHostSession(record: DurableOutboxRecord): boolean {
   return !!record.creation && !record.creation.hostCreated
     && !record.prepared && !record.template
     && !isDurableOutboxSettled(record);
+}
+
+function isUnconfirmedOrdinaryCreation(record: DurableOutboxRecord): boolean {
+  const creation = record.creation;
+  return !!creation && hasUncreatedHostSession(record) && isDurableOutboxUnsent(record)
+    && !record.suspended && !record.cancelRequested && record.sendAtMs === undefined
+    && !record.chat && !record.resourceRef && !creation.cancelled && !creation.editReady
+    && creation.originalWorkingDir === undefined && typeof creation.draft?.workingDir === 'string'
+    && !managedWorktreeBaseRepo(creation.draft.workingDir);
+}
+
+/** Explicit dialogue submissions have their own host recreation path. */
+export function isInterruptedCreationDraft(record: DurableOutboxRecord): boolean {
+  return record.state === 'queued' && !record.creation?.needsHostCreation && isUnconfirmedOrdinaryCreation(record);
+}
+
+/** Older versions left pre-send failures in the outbox until their task row was opened. */
+export function isUnclaimedFailedCreation(record: DurableOutboxRecord): boolean {
+  return record.state === 'failed' && isUnconfirmedOrdinaryCreation(record);
 }
 
 /** True while a submitted dialogue creation record still has no confirmed host task (queued or failed). */
@@ -336,7 +373,7 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
   return store;
 }
 
-function isLoadableOutboxRecord(
+export function isLoadableOutboxRecord(
   record: unknown,
   owner: string,
   key: string,
@@ -344,10 +381,10 @@ function isLoadableOutboxRecord(
   if (!record || typeof record !== 'object') return false;
   const row = record as DurableOutboxRecord;
   return row.version === 1
-    && row.accountId === owner
+    && typeof row.accountId === 'string' && row.accountId === owner
     && (row.chat === undefined ? !!row.deviceId : validChatDestination(row))
     && !!row.item?.sessionId
-    && !!row.item.clientId
+    && typeof row.item.clientId === 'string' && !!row.item.clientId
     && (row.resourceRef === undefined || (row.resourceRef !== null
       && typeof row.resourceRef.collectionId === 'string' && !!row.resourceRef.collectionId
       && typeof row.resourceRef.kind === 'string' && !!row.resourceRef.kind
@@ -357,6 +394,7 @@ function isLoadableOutboxRecord(
     && keyFor(row) === key
     && Array.isArray(row.uploads)
     && (row.historyConfirmed === undefined || typeof row.historyConfirmed === 'boolean')
+    && (row.historyAnchor === undefined || isDurableHistoryAnchor(row.historyAnchor))
     && (row.historyConfirmation === undefined
       || row.historyConfirmation === 'unconfirmed'
       || row.historyConfirmation === 'requested')

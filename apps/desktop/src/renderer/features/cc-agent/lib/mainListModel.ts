@@ -26,6 +26,7 @@
 import type { Session } from '@/lib/ccAgent.types';
 import { withProjectSessions } from './projectGrouping';
 import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
+import { isImSidebarSession } from '@cindy/maker-shared/session-list';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { sessionRowKey } from '../sidebar/sessionRowKey';
 import { isCindyMakeFamilySource } from '../../../../shared/cindyMakeMerge';
@@ -54,6 +55,8 @@ export type MainListEntry =
   | { kind: 'cindy-make-group'; sessions: Session[] }
   /** 「自动化」组:自动化运行出来的任务(项目里的与无项目的),组内再按每条自动化收文件夹。 */
   | { kind: 'automations-group'; sessions: Session[] }
+  /** 「IM」组:来自外部 IM 渠道(个人 / 官方 / 伙伴专线 / IM 插件)的任务。 */
+  | { kind: 'im-group'; sessions: Session[] }
   | SidebarSessionEntry;
 
 /** 优先级排序的运行时上下文(组装层的运行中 / 需关注集合)。 */
@@ -199,7 +202,8 @@ export function getMainListEntrySessions(entry: MainListEntry): readonly Session
     entry.kind === 'dialogue-group' ||
     entry.kind === 'plugin-group' ||
     entry.kind === 'cindy-make-group' ||
-    entry.kind === 'automations-group'
+    entry.kind === 'automations-group' ||
+    entry.kind === 'im-group'
   ) {
     return entry.sessions;
   }
@@ -306,6 +310,8 @@ export interface BuildMainListEntriesInput {
   groupDialogue: boolean;
   /** true = 自动化运行的任务从项目 / 散排里抽出,收进单个「自动化」组条目。 */
   groupAutomation?: boolean;
+  /** true = 来自 IM 的任务从项目 / 散排里抽出,收进单个「IM」组条目。 */
+  groupIm?: boolean;
   groupPlugin?: boolean;
   sortBy: FilterSortBy;
   projectOrder?: FilterProjectOrder;
@@ -321,6 +327,8 @@ export const CINDY_MAKE_GROUP_KEY = 'cindy-make';
 export const PLUGINS_GROUP_KEY = 'plugins';
 /** 「自动化」组折叠记忆的命名空间(与对话 / Cindy Make 组同一份折叠偏好)。 */
 export const AUTOMATIONS_GROUP_KEY = 'automations';
+/** 「IM」组折叠记忆的命名空间。 */
+export const IM_GROUP_KEY = 'im';
 
 /** Group by the task's source, never by a title or a guessed worktree path. */
 export function partitionCindyMakeSessions({
@@ -402,16 +410,56 @@ export function partitionAutomationSessions({
 }
 
 /**
+ * 「IM 归为一组」:按统一 IM 来源(个人 / 官方含 X 与 Slack / 伙伴 IM 专线 / IM 插件任务)
+ * 抽出任务,不看标题或目录。只因抽走任务而变空的项目随之消失;本机登记过的持久项目保留。
+ */
+export function partitionImSessions({
+  projects,
+  dialogues,
+  unclassified,
+}: {
+  projects: readonly ProjectNode[];
+  dialogues: readonly Session[];
+  unclassified: readonly Session[];
+}): {
+  projects: ProjectNode[];
+  dialogues: Session[];
+  unclassified: Session[];
+  im: Session[];
+} {
+  const im = new Map<string, Session>();
+  const regular = (sessions: readonly Session[]) =>
+    sessions.filter((session) => {
+      if (!isImSidebarSession(session)) return true;
+      im.set(sessionRowKey(session), session);
+      return false;
+    });
+  const regularProjects = projects.flatMap((project) => {
+    const sessions = regular(project.sessions);
+    if (sessions.length === project.sessions.length) return [project];
+    return sessions.length || project.isPersistentLocal ? [{ ...project, sessions }] : [];
+  });
+  return {
+    projects: regularProjects,
+    dialogues: regular(dialogues),
+    unclassified: regular(unclassified),
+    im: [...im.values()],
+  };
+}
+
+/**
  * 「对话」组菜单(全部归档 / 恢复 / 搜索)的成员:与列表分区同口径,去掉已收进 Cindy Make 组
- * 和(开启时)「自动化」组的任务；插件页面始终是独立的分类。
+ * 和(开启时)「自动化」/「IM」组的任务；插件页面始终是独立的分类。
  */
 export function dialogueGroupActionSessions(
   sessions: readonly Session[],
   {
     groupAutomation = false,
+    groupIm = false,
     scheduleSessionIndex,
   }: {
     groupAutomation?: boolean;
+    groupIm?: boolean;
     scheduleSessionIndex?: ReadonlyMap<string, AutomationScheduleSessionInfo>;
   } = {},
 ): Session[] {
@@ -419,7 +467,8 @@ export function dialogueGroupActionSessions(
     (session) =>
       session.source !== 'plugin-page' &&
       !isCindyMakeFamilySource(session.source) &&
-      !(groupAutomation && getAutomationSidebarGroupInfo(session, scheduleSessionIndex)),
+      !(groupAutomation && getAutomationSidebarGroupInfo(session, scheduleSessionIndex)) &&
+      !(groupIm && isImSidebarSession(session)),
   );
 }
 
@@ -450,6 +499,7 @@ export function buildMainListEntries({
   groupBy,
   groupDialogue,
   groupAutomation = false,
+  groupIm = false,
   groupPlugin = false,
   sortBy,
   projectOrder = 'activity',
@@ -513,6 +563,22 @@ export function buildMainListEntries({
       });
     }
   }
+  if (groupIm) {
+    const imPartition = partitionImSessions({
+      projects,
+      dialogues,
+      unclassified,
+    });
+    projects = imPartition.projects;
+    dialogues = imPartition.dialogues;
+    unclassified = imPartition.unclassified;
+    if (imPartition.im.length) {
+      entries.push({
+        kind: 'im-group',
+        sessions: sortSessionsForMainList(imPartition.im, sortBy, ctx),
+      });
+    }
+  }
 
   if (groupBy === 'flat') {
     const flatEntries = buildFlatSessionEntries(
@@ -529,11 +595,12 @@ export function buildMainListEntries({
     if (!groupDialogue) {
       entries.push(...flatEntries);
     } else {
-      const dialogueSessionIds = new Set(dialogues.map((session) => session.id));
+      // 按设备 + id 判定(与 sessionRowKey 同口径):另一台电脑上同 id 的项目任务不能被收进对话组。
+      const dialogueRowKeys = new Set(dialogues.map(sessionRowKey));
       const groupedDialogues: Session[] = [];
       for (const entry of flatEntries) {
         const sessions = getMainListEntrySessions(entry);
-        if (sessions.every((session) => dialogueSessionIds.has(session.id))) {
+        if (sessions.every((session) => dialogueRowKeys.has(sessionRowKey(session)))) {
           groupedDialogues.push(...sessions);
         } else {
           entries.push(entry);
@@ -713,7 +780,8 @@ export function splitEntriesByDevice(
       entry.kind !== 'dialogue-group' &&
       entry.kind !== 'plugin-group' &&
       entry.kind !== 'cindy-make-group' &&
-      entry.kind !== 'automations-group'
+      entry.kind !== 'automations-group' &&
+      entry.kind !== 'im-group'
     ) {
       flattened.push(entry);
       continue;

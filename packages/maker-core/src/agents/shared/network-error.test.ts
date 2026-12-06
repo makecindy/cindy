@@ -39,6 +39,13 @@ describe('isNetworkishErrorMessage', () => {
     'API Error: upstream stream error: terminated',
     'upstream stream error: socket reset',
     'upstream stream error: Error: terminated',
+    // 本地代理挂掉 / Chromium / Undici 断网
+    'outbound proxy http://127.0.0.1:54620 unreachable',
+    'ERR_PROXY_CONNECTION_FAILED',
+    'ERR_INTERNET_DISCONNECTED',
+    'UND_ERR_CONNECT_TIMEOUT',
+    'connect ECONNABORTED',
+    'network is unreachable',
   ])('matches networkish message: %s', (msg) => {
     expect(isNetworkishErrorMessage(msg)).toBe(true);
   });

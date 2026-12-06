@@ -11,11 +11,9 @@ is outside the scope of this repository.
 
 ## Before you start
 
-- Follow [`docs/dev-rules/environment-setup.md`](docs/dev-rules/environment-setup.md)
-  for supported tool versions and installation steps.
 - Read the installation section in [`README.md`](README.md) and the
-  applicable [engineering rules](AGENTS.md). `AGENTS.md` contains detailed
-  engineering constraints; it is not a replacement for this contribution guide.
+  applicable [engineering rules](AGENTS.md). `AGENTS.md` lists core verification
+  commands and guardrails; it is not a replacement for this contribution guide.
 - Follow [`CODE_OF_CONDUCT.en.md`](CODE_OF_CONDUCT.en.md) when participating in
   the community. For ordinary usage questions, see [`SUPPORT.en.md`](SUPPORT.en.md).
 - Do not commit credentials, tokens, authorization files, personal data, or
@@ -46,31 +44,15 @@ GitHub replies use the Actions token. X replies require a write-capable user tok
 
 ## Getting the code and installing dependencies
 
-Follow [Development environment and dependency setup](docs/dev-rules/environment-setup.md)
-for cloning, public submodules, Git LFS, and dependency installation. That
-document is the single source of truth for installation commands; this guide
-does not duplicate them.
+Follow [`README.md`](README.md) and the scripts in `package.json` for cloning,
+public submodules, Git LFS, and dependency installation.
 
 ## Development and verification
 
-### Desktop
-
-See [Desktop development, launch, and verification](docs/dev-rules/desktop-development.md)
-for startup, region selection, safe restarts, and verification commands.
-
-### Mobile
-
-See [Mobile development, simulators, and verification](docs/dev-rules/mobile-development.md)
-for simulators, native rebuilds, and verification commands.
-
-### Verification
-
-Choose checks according to the risk-tiering principles in [AGENTS.md](AGENTS.md).
-Use the desktop and mobile commands defined by their respective development
-rules. When a change touches the database, protocol, endpoints, mobile scopes,
-or another specialized area, read the applicable rules and run their checks as
-well. Every pull request must state the commands that were run and their results;
-explain why any highly relevant check was not run.
+Desktop, mobile, and shared package dev/test scripts live in root `package.json`
+and each workspace's `package.json`, with the core verification commands summarized
+in [AGENTS.md](AGENTS.md). Every pull request must state the commands that were run
+and their results; explain why any highly relevant check was not run.
 
 ## Opening a pull request
 
@@ -94,12 +76,10 @@ explain why any highly relevant check was not run.
    you accept that permission scope.
 6. Wait for CI and review; do not push directly to `main`.
 
-If your change comes with troubleshooting conclusions, design rationale, or
-operating procedures that the next person will also need, put them in the
-relevant `docs/` page or test, not only in the pull request discussion or your
-personal notes. The
-[development workflow rules](docs/dev-rules/development-workflow.md#4-项目知识放在哪里)
-(in Chinese) list where each kind of knowledge belongs.
+Encode recurring invariants, troubleshooting conclusions, and regression boundaries
+directly as executable tests, types, or static guards (such as
+`scripts/check-engineering-guards.mjs`) rather than leaving them only in pull
+request discussions or ad-hoc prose.
 
 Small documentation fixes are welcome as pull requests. For larger changes to
 architecture, protocols, database migrations, permissions, or user data,
@@ -182,6 +162,8 @@ directory).
 
 ## Security issues
 
-Do not disclose vulnerabilities, credentials, or exploitable details in public
-issues, pull requests, or discussions. Follow the private reporting process in
-[`SECURITY.en.md`](SECURITY.en.md).
+Report unpublicized vulnerabilities that can be exploited externally or across
+users, real credentials, or directly exploitable details privately via
+[`SECURITY.en.md`](SECURITY.en.md). Ordinary bugs, local single-user race
+conditions, routine security hardening, and fixes for already-public issues can
+go directly to public issues or pull requests.

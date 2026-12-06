@@ -114,6 +114,7 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
     actPlan: (input: unknown, name: string) => action(() => control.actPlan(input, name)),
     settleLaneTurn: executor.core.settleLaneTurn,
     isTaskCardOpener: executor.core.isTaskCardOpener,
+    assistantSessions: () => local.assistantSessionStore().read(),
     defaultGroupForSession(sessionId: string): string | undefined {
       for (const [key, record] of Object.entries(local.assistantSessionStore().read())) {
         if (record.sessionId === sessionId) {

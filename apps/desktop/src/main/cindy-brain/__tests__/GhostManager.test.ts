@@ -857,7 +857,8 @@ describe('GhostManager · 存量插件一次性迁移(§5 升级无感)', () => 
   /** 带 skill 槽的旧布局清单 + 配套 SKILL.md(frontmatter 与声明逐字一致)。 */
   const legacySkillManifest = (id = 'skilled'): Record<string, unknown> => ({
     ...goodManifest(id),
-    slots: ['tool', 'skill'],
+    slots: ['tool', 'skill', 'subscribe'],
+    subscribe: { defaultOn: false }, // Old Hosts accepted this without granting any subscription.
     skill: { items: [{ dir: 'skills/demo', name: 'demo', description: 'Demo skill' }] },
   });
   const legacySkillFiles = (): Record<string, string> => ({
@@ -7689,5 +7690,127 @@ describe('instance reads for remote attribution (V2.10)', () => {
       revision: first!.approval.state === 'approved' ? first!.approval.revision : '', manifest: expect.objectContaining({ version: '1.0.0' }),
     });
     expect(manager.readInstalledInstanceApproval('_root__missing')).toBeUndefined();
+
+    // readInstalledInstanceTarget 复用同一单次读操作物理根校验（单次调用仅核对一次 contentRoot + stateRoot），
+    // 并返回与 list() 一致的 dir/instanceKey/namespace/approval 事实，同时对根被换成软链立即 fail closed。
+    const rootResolved = fs.realpathSync.native(rootDir);
+    const stateResolved = fs.realpathSync.native(`${rootDir}-install-state`);
+    const rootLstats: string[] = [];
+    const origLstat = fs.lstatSync.bind(fs);
+    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((target: fs.PathLike, options?: unknown) => {
+      const resolved = path.resolve(String(target));
+      if (resolved === rootResolved || resolved === stateResolved) rootLstats.push(resolved);
+      return (origLstat as (...a: unknown[]) => unknown)(target, options);
+    }) as never);
+    try {
+      const target = manager.readInstalledInstanceTarget(keys[0]!);
+      expect(target).toEqual({
+        dir: first!.dir,
+        instanceKey: first!.instanceKey,
+        enabled: first!.enabled,
+        manifest: expect.objectContaining({ id: first!.manifest.id, version: '1.0.0' }),
+        approval: first!.approval,
+        namespaceState: first!.namespaceState,
+        namespace: first!.namespace,
+      });
+      expect(rootLstats).toEqual([rootResolved, stateResolved]);
+    } finally {
+      lstatSpy.mockRestore();
+    }
+
+    // 停用标记（.disabled）或 receipt.enabled=false 必须实时把 readInstalledInstanceTarget().enabled 压成 false，且不触碰市场账本。
+    const disabledMarker = path.join(first!.dir, '.disabled');
+    fs.writeFileSync(disabledMarker, '');
+    try {
+      sourceProjections = 0;
+      expect(manager.readInstalledInstanceTarget(keys[0]!)?.enabled).toBe(false);
+      expect(sourceProjections).toBe(0);
+    } finally {
+      fs.rmSync(disabledMarker, { force: true });
+    }
+    expect(manager.readInstalledInstanceTarget(keys[0]!)?.enabled).toBe(true);
+    // 注册表已就绪时，缺失/未通过实时校验的实例返回 null（权威未命中，调用方不得回退旧投影），而非 undefined。
+    expect(manager.readInstalledInstanceTarget('_root__missing')).toBeNull();
+
+    // 把受管根替换成指向根外的软链/junction 时，下一次 readInstalledInstanceTarget 必须立即 fail closed。
+    const outside = path.join(workDir, 'outside-target-root');
+    fs.mkdirSync(outside, { recursive: true });
+    const parked = path.join(workDir, 'ghosts-target-parked');
+    fs.renameSync(rootDir, parked);
+    let swappedToLink = false;
+    try {
+      fs.symlinkSync(outside, rootDir, process.platform === 'win32' ? 'junction' : 'dir');
+      swappedToLink = true;
+    } catch {
+      fs.renameSync(parked, rootDir);
+    }
+    if (swappedToLink) {
+      try {
+        expect(() => manager.readInstalledInstanceTarget(keys[0]!)).toThrow(
+          /ghost content root is not a real directory/,
+        );
+      } finally {
+        fs.rmSync(rootDir, { recursive: true, force: true });
+        fs.renameSync(parked, rootDir);
+      }
+    }
+  });
+
+  /* 测试价值（PR 2 审查 P1：单次同步读复用 activeReadRoots 时重入切 owner，不得用新 owner 键去恢复旧 owner 目录）
+   * - 生产入口与可观察结果：GhostManager.list() 回调期间 owner 切换并重入读方法，新 owner 目录上的中断 staging 残留被清理、
+   *   旧 owner 目录残留不被误删；回调抛错后 activeReadRoots 干净释放。
+   * - 规则依据：docs/dev-rules/plugin-security-and-authoring.md §2/§3（按 owner 严格隔离，绝不跨账号操作目录）。
+   * - 现有覆盖缺口：此前无 withResolvedReadRootsSync 期间重入切换 owner 的回归用例。
+   * - 最小失败输入：owner A list() 触发 sourcesForInstance 回调，将 owner 切至 B 并在回调中同步重入 manager.list()。
+   * - tier：unit（临时目录，毫秒级）。
+   * - 实测耗时：~0.9s（该 describe 块含 12 插件安装与重入回归）。
+   */
+  it('switches activeReadRoots cleanly when a callback re-enters after an owner change and clears on throw', async () => {
+    const ownerARoot = path.join(workDir, 'owner-a', 'ghosts');
+    const ownerAState = path.join(workDir, 'owner-a', 'state');
+    const ownerBRoot = path.join(workDir, 'owner-b', 'ghosts');
+    const ownerBState = path.join(workDir, 'owner-b', 'state');
+    fs.mkdirSync(ownerARoot, { recursive: true });
+    fs.mkdirSync(ownerAState, { recursive: true });
+    fs.mkdirSync(ownerBRoot, { recursive: true });
+    fs.mkdirSync(ownerBState, { recursive: true });
+
+    let activeOwner: 'a' | 'b' = 'a';
+    let reenterOnce = false;
+    let throwOnce = false;
+    const ownerManager = new GhostManager({
+      getRootDir: () => (activeOwner === 'a' ? ownerARoot : ownerBRoot),
+      getStateDir: () => (activeOwner === 'a' ? ownerAState : ownerBState),
+      getOwnerContextKey: () => `owner-${activeOwner}`,
+      sourcesForInstance: () => {
+        if (throwOnce) {
+          throwOnce = false;
+          throw new Error('boom-in-callback');
+        }
+        if (reenterOnce) {
+          reenterOnce = false;
+          activeOwner = 'b';
+          ownerManager.list();
+        }
+        return {};
+      },
+    });
+    try {
+      await ownerManager.install(await makeCindy('owner-a-plugin.cindy', goodManifest('owner-a-plugin')));
+      const stagingA = path.join(ownerARoot, '.cindy-installing-owner-a');
+      const stagingB = path.join(ownerBRoot, '.cindy-installing-owner-b');
+      fs.mkdirSync(stagingA, { recursive: true });
+      fs.mkdirSync(stagingB, { recursive: true });
+
+      throwOnce = true;
+      expect(() => ownerManager.list()).toThrow('boom-in-callback');
+
+      reenterOnce = true;
+      ownerManager.list();
+      expect(fs.existsSync(stagingB)).toBe(false);
+      expect(fs.existsSync(stagingA)).toBe(true);
+    } finally {
+      ownerManager.disposeNotificationIndex();
+    }
   });
 });

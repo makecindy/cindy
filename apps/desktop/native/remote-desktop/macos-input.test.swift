@@ -133,3 +133,39 @@ do {
   precondition(gate.isPresence(.scrollWheel, flags: [], scroll: 10, now: 3.4), "A real scroll is presence")
 }
 print("native away input gate passed")
+
+// Trackpad gestures and Mission Control / media keys must be intercepted by the privacy mask.
+do {
+  let mask = privacyEventMask()
+  for raw in PrivacyExtraEvent.allRawValues {
+    precondition((mask & (CGEventMask(1) << UInt64(raw))) != 0, "Mask must include raw event \(raw)")
+  }
+  // Dock fluid swipe (Mission Control / Exposé / Spaces) and navigation swipe trigger presence.
+  precondition(PrivacyExtraEvent.classify(rawType: PrivacyExtraEvent.gesture, gestureType: 23) == (true, true))
+  precondition(PrivacyExtraEvent.classify(rawType: PrivacyExtraEvent.gesture, gestureType: 16) == (true, true))
+  precondition(PrivacyExtraEvent.classify(rawType: PrivacyExtraEvent.gesture, gestureType: 8) == (true, true))
+  // Resting touch (0), generic begin/end (1/2) and 2-finger scroll phase (6) are swallowed without false locking.
+  for passive in [Int64(0), 1, 2, 6] {
+    precondition(PrivacyExtraEvent.classify(rawType: PrivacyExtraEvent.gesture, gestureType: passive) == (true, false))
+  }
+  for boundary in [PrivacyExtraEvent.beginGesture, PrivacyExtraEvent.endGesture] {
+    precondition(PrivacyExtraEvent.classify(rawType: boundary) == (true, false))
+  }
+  for active in [PrivacyExtraEvent.rotate, PrivacyExtraEvent.magnify, PrivacyExtraEvent.swipe,
+                 PrivacyExtraEvent.smartMagnify, PrivacyExtraEvent.quickLook, PrivacyExtraEvent.pressure] {
+    precondition(PrivacyExtraEvent.classify(rawType: active) == (true, true))
+  }
+  // Aux-control hardware keys (F3 Mission Control, F4 Launchpad, media) swallow & trigger on key-down only.
+  precondition(PrivacyExtraEvent.classify(rawType: PrivacyExtraEvent.systemDefined, systemSubtype: 8, systemData1: 0x0A00) == (true, true))
+  precondition(PrivacyExtraEvent.classify(rawType: PrivacyExtraEvent.systemDefined, systemSubtype: 8, systemData1: 0x0B00) == (true, false))
+  // Non-key system events (e.g. lid/power subtype 1) pass through untouched.
+  precondition(PrivacyExtraEvent.classify(rawType: PrivacyExtraEvent.systemDefined, systemSubtype: 1, systemData1: 0x0A00) == (false, false))
+  // Passive pointer moves are swallowed while armed/draining (blocking Hot Corners) but reach the confirm dialog.
+  var moveGate = PrivacyInputGate()
+  precondition(moveGate.consume(physical: true, press: nil, down: false, trigger: false, swallowPassive: true) == (true, false))
+  moveGate.phase = 1
+  precondition(moveGate.consume(physical: true, press: nil, down: false, trigger: false, swallowPassive: true) == (true, false))
+  moveGate.phase = 2
+  precondition(moveGate.consume(physical: true, press: nil, down: false, trigger: false, swallowPassive: true) == (false, false))
+}
+print("native privacy gesture guard passed")

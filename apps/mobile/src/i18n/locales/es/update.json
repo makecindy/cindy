@@ -4,9 +4,12 @@
   "openInstallFailedTitle": "No se pudo abrir el enlace de instalación",
   "openInstallFailedBody": "Copia la dirección de instalación manualmente y ábrela en Safari.",
   "bundleAvailableBody": "Hay una nueva versión disponible. Descarga e instala el paquete completo de la aplicación para actualizar.",
+  "testFlightAvailableBody": "Hay una nueva compilación de TestFlight ({{version}}). Abre TestFlight para actualizar.",
   "releaseNotes": "\nNovedades:\n{{notes}}",
   "forcedTitle": "Actualización requerida",
   "goUpdate": "Actualizar",
+  "openTestFlight": "Abrir TestFlight",
+  "openAppStore": "Abrir App Store",
   "newVersionTitle": "Nueva versión disponible",
   "later": "Más tarde",
   "upToDateTitle": "Estás actualizado",
@@ -36,5 +39,17 @@
     "cancel": "Cancelar actualización",
     "browser": "Descargar con el navegador",
     "browserFailed": "No se pudo abrir el enlace de descarga. Vuelve a intentarlo más tarde."
+  },
+  "notice": {
+    "updatedTitle": "Actualizado a la nueva versión",
+    "changelogTitle": "Notas de la versión",
+    "gotIt": "Entendido",
+    "expand": "Mostrar",
+    "collapse": "Ocultar",
+    "loading": "Cargando notas de la versión…",
+    "empty": "Aún no hay notas de la versión",
+    "loadFailedTitle": "No se pudieron cargar las notas de la versión",
+    "loadFailedBody": "Comprueba tu conexión e inténtalo de nuevo.",
+    "retry": "Reintentar"
   }
 }

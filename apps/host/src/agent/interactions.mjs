@@ -86,6 +86,7 @@ export function createInteractionBroker(deps) {
               : request;
           const entry = { binding, request, boundaryRequest, persistId, resolve };
           pending.set(request.requestId, entry);
+          deps.onPendingInteraction?.(sessionId);
           if (shared) bindSharedPermission(entry, shared);
           deps.hub.publish({ type: 'interaction_request', sessionId,
             request: { ...boundaryRequest, ...(persistId ? { persistId } : {}) } });
@@ -113,6 +114,14 @@ export function createInteractionBroker(deps) {
     allowHostPage(sessionId, requestId) {
       const binding = bindings.get(sessionId);
       if (binding?.isCurrent()) allowHostPagePermission(binding.session, requestId);
+    },
+
+    // Sidebar status needs only the existence of a current request. Keep the card and tool input in the broker.
+    hasPending(sessionId) {
+      for (const { binding } of pending.values()) {
+        if (binding.sessionId === sessionId && binding.isCurrent()) return true;
+      }
+      return false;
     },
 
     pending(sessionId) {

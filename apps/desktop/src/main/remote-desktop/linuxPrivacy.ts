@@ -147,10 +147,16 @@ export class LinuxPrivacyScreen {
     return this.token !== null;
   }
   constructor(
+    /** Someone here chose to disconnect in the compositor's confirmation. */
     private readonly stopped: () => void | Promise<void>,
     private readonly suspendInput: () => Promise<() => Promise<void>>,
     private readonly native: Runtime = runtime,
     private readonly keepAwake: (awake: boolean) => void = () => {},
+    /**
+     * The session masks stopped answering and nobody here chose to leave: the session ends
+     * under exit protection instead of a local-exit lock.
+     */
+    private readonly failed: () => void | Promise<void> = stopped,
   ) {}
   /** Adopt the same compositor masks without uncovering between owners. */
   async coverOnExit(current: () => boolean): Promise<void> {
@@ -265,19 +271,21 @@ export class LinuxPrivacyScreen {
         if ((await this.native.call({ op: 'resume', token })) !== 'active')
           throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
       } else if (state === 'disconnect') {
-        await this.finish(generation);
+        await this.finish(generation, true);
         return;
       } else if (state !== 'active' && state !== 'confirming')
         throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
       if (valid()) this.schedule(generation, this.persistent ? () => true : current);
     } catch {
-      if (valid()) await this.finish(generation);
+      if (valid()) await this.finish(generation, false);
     }
   }
-  private async finish(generation: number): Promise<void> {
+  /** `chosen`: someone here asked to disconnect; otherwise the masks failed. */
+  private async finish(generation: number, chosen: boolean): Promise<void> {
     try {
       if (this.persistent) await this.lockOnExit();
-      else await this.stopped();
+      else if (chosen) await this.stopped();
+      else await this.failed();
     } catch {
       /* The native away watchdog locks before releasing a persistent mask. */
     } finally {

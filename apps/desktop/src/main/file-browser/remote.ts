@@ -74,11 +74,15 @@ const IDEMPOTENT_RETRY_METHODS = new Set<string>([
   'readFile',
   'readFileChunk',
   'stat',
+  'statAbs',
+  'readFileChunkAbs',
   'listAllFiles',
   'watchStart',
   'watchStop',
   'searchCancel',
   'handshake',
+  // Slack 附件发送前的只读检查(stat + 路径核对);真正上传的 postSlackFile 不在此列。
+  'inspectSlackFile',
 ]);
 
 export class RemoteFileBrowserManager {

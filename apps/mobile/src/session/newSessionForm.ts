@@ -81,6 +81,9 @@ export interface NewSessionDraftRestoreTarget {
   prePlanPermissionModeRef: RefObject<string | null>;
   setRemoteAgentChoice: (choice: NewSessionRemoteAgentChoice) => void;
   setPluginEngineChoice: (choice: NewSessionPluginEngineChoice) => void;
+  setModelGroupChoice?: (choice: null) => void;
+  setAttachedSourceRouteChoice?: (choice: null) => void;
+  setPinnedSourceDeviceId?: (deviceId: string | null) => void;
   setFirstMessageSelection: (selection: NewSessionSelection) => void;
   setAttachments: (files: RemoteSerializedAttachment[]) => void;
   setPlanModeDraftOn: (enabled: boolean) => void;
@@ -154,6 +157,9 @@ export function restoreNewSessionDraft(
         }
       : null,
   );
+  target.setModelGroupChoice?.(null);
+  target.setAttachedSourceRouteChoice?.(null);
+  target.setPinnedSourceDeviceId?.(null);
   target.userTouchedWorkspaceRef.current = true;
   target.userTouchedRuntimeRef.current = true;
   target.appliedPermissionMemoryRef.current = true;

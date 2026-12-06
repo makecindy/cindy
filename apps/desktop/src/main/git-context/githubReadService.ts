@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   parseGithubPr,
   parseGithubReadArgs,
+  PR_DETAIL_MAX_ROWS,
+  type GithubReadArgs,
   type GithubDetailKind,
   type GithubReadMethod,
 } from '@cindy/maker-shared';
@@ -20,6 +22,7 @@ export interface GithubReadContext {
     head: string,
     base: string,
     refresh: boolean,
+    view?: GithubReadArgs['view'],
   ): Promise<GithubDetails>;
   prepareObservation?(pr: PrStatusQuery, head: string, refresh: boolean): Promise<void>;
   readJournal(key: string): Promise<Journal | null>;
@@ -90,6 +93,7 @@ export class GithubReadService {
         status.headSha ?? '',
         status.baseBranch ?? '',
         args.freshness === 'refresh',
+        args.view,
       );
       await ctx.assertCurrent();
       const items = args.item
@@ -117,7 +121,8 @@ export class GithubReadService {
           return { ok: false, errorCode: 'RESYNC_REQUIRED', snapshot };
         }
       }
-      const end = Math.min(items.length, offset + (args.limit ?? 50));
+      const pageSize = args.view === 'panel' ? PR_DETAIL_MAX_ROWS : (args.limit ?? 50);
+      const end = Math.min(items.length, offset + pageSize);
       return {
         ok: true,
         kind: args.kind,

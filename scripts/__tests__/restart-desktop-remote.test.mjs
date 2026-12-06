@@ -15,7 +15,10 @@ import {
 	defaultIsolatedUserDataDir,
 	desktopDevCacheDirs,
 	devEnvPrefix,
+	darwinStaleCliProxyBridgeUnset,
 	darwinStaleDevEnvUnset,
+	darwinDetachedTerminalGuardPrefix,
+	hasDetachTerminalEnv,
 	hasInteractiveTty,
 	hasIsolationIntent,
 	shouldLaunchInSystemTerminal,
@@ -42,9 +45,17 @@ import {
 	parseWorktreePaths,
 	scanRestartProcessTable,
 	osascriptLaunchDarwinTerminalArgs,
+	osascriptLaunchDarwinGhosttyArgs,
+	osascriptCloseDarwinTerminalTtyArgs,
+	osascriptCloseDarwinGhosttyTtyArgs,
 	writeDarwinTerminalLaunchScript,
-	darwinTerminalSourceCommand,
+	darwinTerminalLaunchCommand,
 	prepareDarwinTerminalLaunch,
+	resolveDarwinTerminalBackend,
+	formatDarwinTerminalTabTitle,
+	runningDarwinTerminalBackends,
+	launchDarwinDevTerminal,
+	closeDarwinTerminalTtys,
 	currentDarwinTerminal,
 	resolveDesktopLaunchPolicy,
 	waitForDesktopStartup,
@@ -227,27 +238,28 @@ test("macOS Terminal launch runs command before activating Terminal", () => {
 	);
 });
 
-test("macOS Terminal launch sends a short source command for long dev commands", {
-	skip: process.platform === "win32",
+test("macOS Terminal launch runs long dev commands in a separate foreground shell", {
+	skip: process.platform !== "darwin",
 }, () => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-terminal-launch-"));
 	const marker = path.join(dir, "ran.txt");
 	// 超过 tty canonical 行上限 1024 字节,模拟长 worktree 路径 + 大量 unset 的真实命令。
-	const command = `PADDING='${"x".repeat(1600)}'; echo "ok $PADDING" > '${marker}'`;
+	const command = `PADDING='${"x".repeat(1600)}'; echo "ok $PADDING" > '${marker}'; exit 7`;
 	const scriptPath = writeDarwinTerminalLaunchScript(command, dir);
-	const sourceCommand = darwinTerminalSourceCommand(scriptPath);
+	const launchCommand = darwinTerminalLaunchCommand(scriptPath);
 
-	assert.ok(sourceCommand.length < 1024, "Terminal input must stay under MAX_CANON");
+	assert.ok(launchCommand.length < 1024, "Terminal input must stay under MAX_CANON");
 	assert.equal(fs.statSync(scriptPath).mode & 0o777, 0o600);
 
-	const result = spawnSync("/bin/sh", ["-c", sourceCommand], { encoding: "utf8" });
+	const result = spawnSync("/bin/sh", ["-c", `${launchCommand}; test "$?" -eq 7 && echo shell-still-running`], { encoding: "utf8" });
 	assert.equal(result.status, 0, result.stderr);
+	assert.equal(result.stdout.trim(), "shell-still-running");
 	assert.equal(fs.readFileSync(marker, "utf8").trim(), `ok ${"x".repeat(1600)}`);
-	assert.equal(fs.existsSync(scriptPath), false, "launch script removes itself once sourced");
+	assert.equal(fs.existsSync(scriptPath), false, "launch script removes itself once executed");
 	fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test("macOS Terminal launch passes only the short source command to do script", {
+test("macOS Terminal launch passes only the short launch command to do script", {
 	skip: process.platform === "win32",
 }, () => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-terminal-args-"));
@@ -256,7 +268,7 @@ test("macOS Terminal launch passes only the short source command to do script", 
 	const devCommand = args.at(-1);
 
 	assert.ok(appleScriptLines(args).includes("set targetTab to do script devCommand"));
-	assert.equal(devCommand, darwinTerminalSourceCommand(scriptPath));
+	assert.equal(devCommand, darwinTerminalLaunchCommand(scriptPath));
 	assert.ok(devCommand.length < 1024, "Terminal input must stay under MAX_CANON");
 	assert.ok(!args.some((arg) => arg.includes("y".repeat(1600))), "long command must not reach do script");
 	assert.ok(fs.readFileSync(scriptPath, "utf8").includes(command));
@@ -2215,4 +2227,470 @@ test("agent PTYs launch desktop dev in an independent system terminal instead of
     stripNonInteractiveAgentEnv({ TERM: "xterm-256color", FOO: "bar" }),
     { TERM: "xterm-256color", FOO: "bar" },
   );
+  // Inherited Cindy cli-proxy-bridge proxies are stripped while user proxies and NO_PROXY survive.
+  assert.deepEqual(
+    stripNonInteractiveAgentEnv({
+      PATH: "/usr/bin",
+      HTTPS_PROXY: "http://127.0.0.1:54620",
+      https_proxy: "http://127.0.0.1:54620/",
+      HTTP_PROXY: "http://127.0.0.1:7890",
+      NO_PROXY: "localhost,127.0.0.1,::1",
+      CINDY_CLI_PROXY_BRIDGE_URL: "http://127.0.0.1:54620",
+    }),
+    {
+      PATH: "/usr/bin",
+      HTTP_PROXY: "http://127.0.0.1:7890",
+      NO_PROXY: "localhost,127.0.0.1,::1",
+    },
+  );
+});
+
+test("darwinStaleCliProxyBridgeUnset strips leaked bridge proxies in sh/zsh while keeping user proxies", {
+  skip: process.platform === "win32" && "POSIX shell snippet",
+}, () => {
+  const snippet = darwinStaleCliProxyBridgeUnset();
+  const shells = ["/bin/sh", ...(fs.existsSync("/bin/zsh") ? ["/bin/zsh"] : [])];
+  const probe = `${snippet}printf '%s|%s|%s|%s' "\${HTTPS_PROXY:-}" "\${https_proxy:-}" "\${NO_PROXY:-}" "\${CINDY_CLI_PROXY_BRIDGE_URL:-}"`;
+  const cases = [
+    [
+      "matching bridge is cleared",
+      {
+        HTTPS_PROXY: "http://127.0.0.1:54620",
+        https_proxy: "http://127.0.0.1:54620/",
+        NO_PROXY: "localhost,127.0.0.1,::1",
+        CINDY_CLI_PROXY_BRIDGE_URL: "http://127.0.0.1:54620",
+      },
+      "||localhost,127.0.0.1,::1|",
+    ],
+    [
+      "user override is preserved while stale lowercase bridge is cleared",
+      {
+        HTTPS_PROXY: "http://127.0.0.1:7890",
+        https_proxy: "http://127.0.0.1:54620",
+        NO_PROXY: "corp.local",
+        CINDY_CLI_PROXY_BRIDGE_URL: "http://127.0.0.1:54620",
+      },
+      "http://127.0.0.1:7890||corp.local|",
+    ],
+    [
+      "non-loopback marker never strips a user proxy",
+      {
+        HTTPS_PROXY: "http://corp.proxy:8080",
+        https_proxy: "http://corp.proxy:8080",
+        CINDY_CLI_PROXY_BRIDGE_URL: "http://corp.proxy:8080",
+      },
+      "http://corp.proxy:8080|http://corp.proxy:8080||",
+    ],
+  ];
+  for (const shell of shells) {
+    for (const [label, extraEnv, expected] of cases) {
+      const result = spawnSync(shell, ["-eu", "-c", probe], {
+        env: { PATH: process.env.PATH, ...extraEnv },
+        encoding: "utf8",
+      });
+      assert.equal(result.status, 0, `${shell} (${label}): ${result.stderr}`);
+      assert.equal(result.stdout, expected, `${shell} (${label})`);
+    }
+  }
+});
+
+// Unit: macOS dev/personal launches prefer Ghostty tabs when installed, allow CINDY_DEV_TERMINAL
+// overrides, and format concise tab titles for multi-tab single-window management.
+// Minimal input: env + app existence fake + tab context. Tier: unit.
+test("macOS terminal backend selection and Ghostty tab title formatting", () => {
+  const installed = new Set(["/Applications/Ghostty.app"]);
+  const userInstalled = new Set([path.join("/Users/dev", "Applications", "Ghostty.app")]);
+  const existsIn = (set) => (candidate) => set.has(candidate);
+  const appPaths = ["/Applications/Ghostty.app", path.join("/Users/dev", "Applications", "Ghostty.app")];
+
+  assert.deepEqual(
+    resolveDarwinTerminalBackend({ env: {}, existsSync: existsIn(installed), appPaths }),
+    { backend: "ghostty", explicit: false },
+  );
+  assert.deepEqual(
+    resolveDarwinTerminalBackend({ env: { CINDY_DEV_TERMINAL: "AUTO" }, existsSync: existsIn(userInstalled), appPaths }),
+    { backend: "ghostty", explicit: false },
+  );
+  assert.deepEqual(
+    resolveDarwinTerminalBackend({ env: {}, existsSync: () => false, appPaths }),
+    { backend: "terminal", explicit: false },
+  );
+  assert.deepEqual(
+    resolveDarwinTerminalBackend({ env: { CINDY_DEV_TERMINAL: "terminal" }, existsSync: existsIn(installed), appPaths }),
+    { backend: "terminal", explicit: true },
+  );
+  assert.deepEqual(
+    resolveDarwinTerminalBackend({ env: { cindy_dev_terminal: "Terminal.app" }, existsSync: existsIn(installed), appPaths }),
+    { backend: "terminal", explicit: true },
+  );
+  assert.deepEqual(
+    resolveDarwinTerminalBackend({ env: { CINDY_DEV_TERMINAL: "ghostty" }, existsSync: existsIn(installed), appPaths }),
+    { backend: "ghostty", explicit: true },
+  );
+  assert.throws(
+    () => resolveDarwinTerminalBackend({ env: { CINDY_DEV_TERMINAL: "ghostty" }, existsSync: () => false, appPaths }),
+    /Ghostty\.app was not found/,
+  );
+  assert.throws(
+    () => resolveDarwinTerminalBackend({ env: { CINDY_DEV_TERMINAL: "iterm" }, existsSync: existsIn(installed), appPaths }),
+    /Unsupported CINDY_DEV_TERMINAL/,
+  );
+
+  assert.equal(
+    formatDarwinTerminalTabTitle({
+      rootDir: path.resolve("/repo/cindy-src"),
+      mode: "remote",
+      env: { CINDY_PERSONAL_MONITOR_DIR: "/tmp/mon", CINDY_PERSONAL_GENERATION: "gen-1" },
+    }),
+    "Cindy Personal · Desktop",
+  );
+  assert.equal(
+    formatDarwinTerminalTabTitle({
+      rootDir: path.resolve("/repo/cindy-src/.cindy-worktrees/my-wt"),
+      mode: "remote",
+      env: { XDT_ISOLATED: "1", XDT_ISOLATED_NAME: "my-wt" },
+    }),
+    "Cindy Dev · my-wt",
+  );
+  assert.equal(
+    formatDarwinTerminalTabTitle({
+      rootDir: path.resolve("/repo/cindy-src"),
+      mode: "local",
+      env: {},
+    }),
+    "Cindy Dev · cindy-src · local",
+  );
+});
+
+// Unit: Ghostty launch opens a named tab in front window without stealing focus, auto-falls back
+// to Terminal.app if Ghostty AppleScript fails, and cleans up the launch script on explicit failure.
+// Minimal input: injected osascript runner/spawner + temp dir. Tier: unit.
+test("macOS Ghostty launch opens named tab, falls back in auto mode, and fails closed when forced", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-ghostty-launch-"));
+  try {
+    const fakeChild = () => ({ pid: 4321, on() {}, unref() {} });
+    const installed = () => true;
+
+    // 1. Happy path: Ghostty opens named tab in existing window without `activate`.
+    const runCalls = [];
+    const spawnCalls = [];
+    const logs = [];
+    const ok = launchDarwinDevTerminal("echo hello", {
+      mode: "remote",
+      rootDir: path.resolve("/repo/cindy-src"),
+      env: { XDT_ISOLATED: "1", XDT_ISOLATED_NAME: "feature-x" },
+      dir,
+      existsSync: installed,
+      runCommand: (cmd, args, opts) => {
+        runCalls.push({ cmd, args, opts });
+        return { status: 0, stdout: "created\n", stderr: "" };
+      },
+      spawnCommand: (...args) => {
+        spawnCalls.push(args);
+        return fakeChild();
+      },
+      logger: { log: (m) => logs.push(m), warn: (m) => logs.push(`WARN:${m}`) },
+    });
+    assert.equal(ok.backend, "ghostty");
+    assert.equal(ok.fallback, false);
+    assert.equal(ok.tabTitle, "Cindy Dev · feature-x");
+    assert.equal(spawnCalls.length, 0);
+    assert.equal(runCalls.length, 1);
+    const ghosttyLines = appleScriptLines(runCalls[0].args);
+    assert.ok(ghosttyLines.includes("set targetTab to new tab in front window with configuration cfg"));
+    // The script must run under an explicit /bin/zsh rather than the shell the user configured in
+    // Ghostty, and the outer shell must exit right after so the tab closes on its own: Ghostty's
+    // command mode keeps the exited surface open (wait after command false does not apply).
+    assert.ok(ghosttyLines.includes(
+      'set initial input of cfg to "/bin/zsh -li " & quoted form of scriptPath & " ; exit" & linefeed',
+    ));
+    assert.ok(!ghosttyLines.some((line) => line.includes("command of cfg")));
+    assert.ok(!ghosttyLines.includes("activate"), "Ghostty tab launch must not steal focus");
+    assert.equal(runCalls[0].args.at(-2), ok.scriptPath);
+    assert.equal(runCalls[0].args.at(-1), "Cindy Dev · feature-x");
+    assert.ok(fs.existsSync(ok.scriptPath));
+
+    // 1b. The tab was created before a later AppleScript step failed: falling back would open a
+    // second terminal for the same script, so the launch counts as successful (with a warning).
+    const partialSpawns = [];
+    const partialWarnings = [];
+    const partial = launchDarwinDevTerminal("echo partial", {
+      mode: "remote",
+      rootDir: path.resolve("/repo/cindy-src"),
+      env: {},
+      dir,
+      existsSync: installed,
+      runCommand: () => ({ status: 1, stdout: "created\n", stderr: "Ghostty got an error: name override failed" }),
+      spawnCommand: (...args) => {
+        partialSpawns.push(args);
+        return fakeChild();
+      },
+      logger: { log: () => {}, warn: (m) => partialWarnings.push(m) },
+    });
+    assert.equal(partial.backend, "ghostty");
+    assert.equal(partial.fallback, false);
+    assert.equal(partialSpawns.length, 0, "an already-created Ghostty tab must not trigger a Terminal fallback");
+    assert.match(partialWarnings.join("\n"), /osascript exited abnormally/);
+
+    // 2. Auto fallback: Ghostty AppleScript failure before tab creation falls back to Terminal.app.
+    const fallbackSpawns = [];
+    const fallbackRuns = [];
+    const fallbackWarnings = [];
+    const fb = launchDarwinDevTerminal("echo fallback", {
+      mode: "remote",
+      rootDir: path.resolve("/repo/cindy-src"),
+      env: {},
+      dir,
+      existsSync: installed,
+      runCommand: (cmd, args) => {
+        fallbackRuns.push({ cmd, args });
+        return fallbackRuns.length === 1
+          ? { status: 1, stdout: "", stderr: "Not authorized to send Apple events to Ghostty" }
+          : { status: 0, stdout: "created /dev/ttys004\n", stderr: "" };
+      },
+      spawnCommand: (cmd, args) => {
+        fallbackSpawns.push({ cmd, args });
+        return fakeChild();
+      },
+      logger: { log: () => {}, warn: (m) => fallbackWarnings.push(m) },
+    });
+    assert.equal(fb.backend, "terminal");
+    assert.equal(fb.fallback, true);
+    assert.equal(fallbackSpawns.length, 1);
+    assert.equal(fallbackRuns.length, 2);
+    assert.equal(fallbackRuns[1].args.at(-1), darwinTerminalLaunchCommand(fb.scriptPath));
+    assert.equal(fallbackSpawns[0].args.at(-1), "/dev/ttys004");
+    const watcherLines = appleScriptLines(fallbackSpawns[0].args);
+    const cleanupHandler = appleScriptLines(osascriptCloseDarwinTerminalTtyArgs("/dev/ttys004"));
+    assert.deepEqual(watcherLines.slice(0, cleanupHandler.indexOf("on run argv")),
+      cleanupHandler.slice(0, cleanupHandler.indexOf("on run argv")));
+    assert.match(fallbackWarnings.join("\n"), /falling back to Terminal\.app/);
+    assert.ok(fs.existsSync(fb.scriptPath));
+
+    // 3. Explicit CINDY_DEV_TERMINAL=ghostty: removes temp script and throws instead of falling back.
+    const beforeScripts = new Set(fs.readdirSync(dir));
+    assert.throws(
+      () => launchDarwinDevTerminal("echo strict", {
+        mode: "remote",
+        rootDir: path.resolve("/repo/cindy-src"),
+        env: { CINDY_DEV_TERMINAL: "ghostty" },
+        dir,
+        existsSync: installed,
+        runCommand: () => ({ status: 1, stdout: "", stderr: "AppleScript disabled" }),
+        spawnCommand: () => {
+          throw new Error("must not fall back to Terminal.app");
+        },
+        logger: { log: () => {}, warn: () => {} },
+      }),
+      /Failed to open Ghostty tab/,
+    );
+    assert.deepEqual(new Set(fs.readdirSync(dir)), beforeScripts, "failed explicit launch must clean up temp script");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Terminal.app launch reports AppleScript failure and never starts a watcher", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-terminal-denied-"));
+  try {
+    for (const backend of ["terminal", "auto"]) {
+      let attempts = 0;
+      assert.throws(() => launchDarwinDevTerminal("echo no", {
+        dir,
+        env: { CINDY_DEV_TERMINAL: backend },
+        existsSync: () => true,
+        runCommand: () => {
+          attempts += 1;
+          return { status: 1, stderr: "Not authorized to send Apple events" };
+        },
+        spawnCommand: () => assert.fail("no watcher without a confirmed tab"),
+        logger: { log: () => assert.fail("the launch must not report success"), warn: () => {} },
+      }), /Failed to open Terminal\.app \(Not authorized to send Apple events\)/);
+      assert.equal(attempts, backend === "terminal" ? 1 : 2);
+      assert.deepEqual(fs.readdirSync(dir), []);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Terminal.app launch without a TTY receipt preserves the accepted startup script", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-terminal-no-tty-"));
+  const warnings = [];
+  try {
+    const result = launchDarwinDevTerminal("echo accepted", {
+      dir,
+      env: { CINDY_DEV_TERMINAL: "terminal" },
+      runCommand: () => ({ status: 0, stdout: "created\n" }),
+      spawnCommand: () => assert.fail("no watcher without an identified TTY"),
+      logger: { log: () => {}, warn: (message) => warnings.push(message) },
+    });
+    assert.equal(result.backend, "terminal");
+    assert.ok(fs.existsSync(result.scriptPath));
+    assert.match(warnings.join("\n"), /automatic tab cleanup is unavailable/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Unit: closing stale dev TTYs must only talk to already-running terminal apps so AppleScript
+// never launches a closed Terminal.app or Ghostty.app during restart.
+// Minimal input: fake process table + osascript spy. Tier: unit.
+test("macOS stale TTY cleanup targets only running terminal apps and short-circuits after Ghostty closes", () => {
+  const ghosttyProc = { pid: 100, command: "/Applications/Ghostty.app/Contents/MacOS/ghostty" };
+  const terminalProc = { pid: 200, command: "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal" };
+
+  assert.deepEqual([...runningDarwinTerminalBackends([ghosttyProc])], ["ghostty"]);
+  assert.deepEqual([...runningDarwinTerminalBackends([terminalProc])], ["terminal"]);
+  assert.deepEqual([...runningDarwinTerminalBackends([{ pid: 300, command: "/bin/zsh" }])], []);
+
+  // Only Ghostty running -> never invokes Terminal AppleScript.
+  const ghosttyOnlyCalls = [];
+  closeDarwinTerminalTtys(["/dev/ttys012"], {
+    platform: "darwin",
+    processes: [ghosttyProc],
+    runCommand: (cmd, args) => {
+      ghosttyOnlyCalls.push({ cmd, args });
+      return { status: 0, stdout: "closed\n", stderr: "" };
+    },
+    logger: { warn: () => {} },
+  });
+  assert.equal(ghosttyOnlyCalls.length, 1);
+  assert.deepEqual(ghosttyOnlyCalls[0].args, osascriptCloseDarwinGhosttyTtyArgs("/dev/ttys012"));
+
+  // Both running: ttys012 closed by Ghostty (skips Terminal), ttys013 not in Ghostty (falls through to Terminal).
+  const mixedCalls = [];
+  closeDarwinTerminalTtys(["/dev/ttys012", "/dev/ttys013"], {
+    platform: "darwin",
+    processes: [ghosttyProc, terminalProc],
+    runCommand: (_cmd, args) => {
+      const isGhostty = appleScriptLines(args).some((line) => line.includes('application "Ghostty"'));
+      const tty = args.at(-1);
+      mixedCalls.push({ backend: isGhostty ? "ghostty" : "terminal", tty });
+      return { status: 0, stdout: isGhostty && tty === "/dev/ttys012" ? "closed\n" : "", stderr: "" };
+    },
+    logger: { warn: () => {} },
+  });
+  assert.deepEqual(mixedCalls, [
+    { backend: "ghostty", tty: "/dev/ttys012" },
+    { backend: "ghostty", tty: "/dev/ttys013" },
+    { backend: "terminal", tty: "/dev/ttys013" },
+  ]);
+
+  // Neither running -> zero osascript invocations.
+  const noneCalls = [];
+  closeDarwinTerminalTtys(["/dev/ttys012"], {
+    platform: "darwin",
+    processes: [{ pid: 300, command: "/bin/zsh" }],
+    runCommand: (...args) => {
+      noneCalls.push(args);
+      return { status: 0, stdout: "", stderr: "" };
+    },
+    logger: { warn: () => {} },
+  });
+  assert.equal(noneCalls.length, 0);
+
+  // Unreadable process table -> skip cleanup instead of assuming Terminal.app is running,
+  // which would relaunch a closed Terminal window just to close a tab.
+  const scanFailureCalls = [];
+  const scanFailureWarnings = [];
+  closeDarwinTerminalTtys(["/dev/ttys012"], {
+    platform: "darwin",
+    runCommand: (cmd) => {
+      scanFailureCalls.push(cmd);
+      return { status: 1, stdout: "", stderr: "ps failed" };
+    },
+    logger: { warn: (message) => scanFailureWarnings.push(message) },
+  });
+  assert.ok(!scanFailureCalls.includes("osascript"), "unreadable process table must not touch any terminal app");
+  assert.match(scanFailureWarnings.join("\n"), /Skipped macOS terminal cleanup/);
+});
+
+// Unit: interactive human shells can opt into detaching into a Ghostty / system terminal via
+// --detach-terminal or CINDY_DEV_TERMINAL_DETACH=1, while --reuse-terminal and CINDY_DEV_TERMINAL_SPAWNED=1
+// prevent unwanted extra tabs or recursive relaunches.
+// Minimal input: interactive PTY + detach flag/env + conflict argv. Tier: unit.
+test("interactive shells opt into detached system terminal without breaking reuse-terminal or recursion guard", () => {
+  const pty = { stdinIsTTY: true, stdoutIsTTY: true };
+
+  // Explicit --detach-terminal detaches an interactive macOS or Windows shell, never Linux.
+  assert.equal(shouldLaunchInSystemTerminal({ ...pty, detachTerminal: true, platform: "darwin", env: { TERM: "xterm-256color" } }), true);
+  assert.equal(shouldLaunchInSystemTerminal({ ...pty, detachTerminal: true, platform: "win32", env: {} }), true);
+  assert.equal(shouldLaunchInSystemTerminal({ ...pty, detachTerminal: true, platform: "linux", env: { TERM: "xterm-256color" } }), false);
+
+  // CINDY_DEV_TERMINAL_DETACH=1 detaches interactive shells, and is ignored once CINDY_DEV_TERMINAL_SPAWNED=1 is set.
+  assert.equal(hasDetachTerminalEnv({ CINDY_DEV_TERMINAL_DETACH: "1" }), true);
+  assert.equal(hasDetachTerminalEnv({ cindy_dev_terminal_detach: "true" }), true);
+  assert.equal(hasDetachTerminalEnv({ CINDY_DEV_TERMINAL_DETACH: "0" }), false);
+  assert.equal(hasDetachTerminalEnv({ CINDY_DEV_TERMINAL_DETACH: "1", CINDY_DEV_TERMINAL_SPAWNED: "1" }), false);
+  assert.equal(shouldLaunchInSystemTerminal({ ...pty, platform: "darwin", env: { TERM: "xterm-256color", CINDY_DEV_TERMINAL_DETACH: "1" } }), true);
+  assert.equal(
+    shouldLaunchInSystemTerminal({
+      ...pty,
+      platform: "darwin",
+      env: { TERM: "xterm-256color", CINDY_DEV_TERMINAL_DETACH: "1", CINDY_DEV_TERMINAL_SPAWNED: "1" },
+    }),
+    false,
+  );
+
+  // Supervised --reuse-terminal still wins over CINDY_DEV_TERMINAL_DETACH=1.
+  assert.equal(
+    shouldLaunchInSystemTerminal({
+      ...pty,
+      reuseTerminal: true,
+      platform: "darwin",
+      env: { TERM: "xterm-256color", CINDY_DEV_TERMINAL_DETACH: "1" },
+    }),
+    false,
+  );
+
+  // Combining --detach-terminal and --reuse-terminal is rejected before stopping any process.
+  assert.match(
+    desktopRestartArgvConflictMessage(["--detach-terminal", "--reuse-terminal"]) ?? "",
+    /--detach-terminal cannot be combined with --reuse-terminal/,
+  );
+
+  // Guard snippet unsets CINDY_DEV_TERMINAL_DETACH and exports CINDY_DEV_TERMINAL_SPAWNED=1;
+  // stripNonInteractiveAgentEnv also strips detach markers for Windows Start-Process.
+  assert.equal(
+    darwinDetachedTerminalGuardPrefix(),
+    "unset CINDY_DEV_TERMINAL_DETACH; export CINDY_DEV_TERMINAL_SPAWNED=1; ",
+  );
+  assert.deepEqual(
+    stripNonInteractiveAgentEnv({
+      PATH: "/usr/bin",
+      CINDY_DEV_TERMINAL_DETACH: "1",
+      CINDY_DEV_TERMINAL_SPAWNED: "1",
+    }),
+    { PATH: "/usr/bin" },
+  );
+});
+
+// Unit: launchDarwinDevTerminal honors sanitized explicit tabTitle and label overrides for
+// reuse across non-restart manual dev entrypoints.
+// Minimal input: injected osascript runner + custom tabTitle with control chars. Tier: unit.
+test("launchDarwinDevTerminal applies explicit sanitized tabTitle and label overrides", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-ghostty-title-"));
+  try {
+    const logs = [];
+    const calls = [];
+    const launched = launchDarwinDevTerminal("echo ok", {
+      dir,
+      env: { CINDY_DEV_TERMINAL: "ghostty" },
+      tabTitle: "Cindy Dev · wt\n\t· mobile",
+      label: "mobile",
+      existsSync: () => true,
+      runCommand: (cmd, args) => {
+        calls.push({ cmd, args });
+        return { status: 0, stdout: "created\n", stderr: "" };
+      },
+      logger: { log: (msg) => logs.push(msg), warn: () => {} },
+    });
+    assert.equal(launched.backend, "ghostty");
+    assert.equal(launched.tabTitle, "Cindy Dev · wt · mobile");
+    assert.equal(calls[0].args.at(-1), "Cindy Dev · wt · mobile");
+    assert.match(logs.join("\n"), /Opened mobile in a Ghostty tab \(Cindy Dev · wt · mobile\)/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

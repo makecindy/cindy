@@ -189,7 +189,7 @@ describe('skillhub/installService', () => {
   it('trashes an unregistered scanned skill and clears its Cindy override', async () => {
     const { source, target } = await localFixture('unregistered');
     const { setCindySkillEnabled, isCindySkillEnabled } = await import('../activationPreferences');
-    const { uninstall } = await import('../installService');
+    const { uninstall } = await import('../installService.desktop');
     await setCindySkillEnabled(source, false);
     expect(await uninstall(source, target)).toEqual({ success: true });
     expect(fs.existsSync(source)).toBe(false);
@@ -198,7 +198,7 @@ describe('skillhub/installService', () => {
 
   it('keeps files intact when a remote approval expires after the uninstall leases are acquired', async () => {
     const { source, target } = await localFixture('remote-remove');
-    const { uninstall } = await import('../installService');
+    const { uninstall } = await import('../installService.desktop');
     const { shell } = await import('electron');
     const beforeCommit = vi.fn(() => false);
     expect((await uninstall(source, target, () => true, beforeCommit)).success).toBe(false);
@@ -207,12 +207,79 @@ describe('skillhub/installService', () => {
     expect(shell.trashItem).not.toHaveBeenCalled();
   });
 
+  it('keeps a discovered alias that failed verification in the uninstall receipt', async () => {
+    const source = path.join(TEST_ROOT, '.agents', 'skills', 'busy-alias');
+    fs.mkdirSync(source, { recursive: true });
+    fs.writeFileSync(path.join(source, 'SKILL.md'), 'fixture content');
+    const alias = path.join(TEST_ROOT, '.claude', 'skills', 'nickname');
+    makeDirectoryLink(alias, source);
+    const { inspectLocalSkillTarget } = await import('../localSkillTarget');
+    const native = fs.realpathSync.native;
+    let injected = 0;
+    const realpath = vi.spyOn(fs.realpathSync, 'native').mockImplementation(((...args: Parameters<typeof native>) => {
+      if (args[0] === alias && !injected) {
+        injected++;
+        throw Object.assign(new Error('fixture read contention'), { code: 'EBUSY' });
+      }
+      return Reflect.apply(native, fs.realpathSync, args);
+    }) as typeof native);
+    let target;
+    try { target = inspectLocalSkillTarget(source, [source, alias])!; } finally { realpath.mockRestore(); }
+    expect(target.pendingAliases).toEqual([alias]);
+    const { registryService } = await import('../registry');
+    vi.mocked(registryService.getInstall).mockResolvedValue({
+      origin: 'installed', version: '1', authorId: '', folderHash: 'hash', installedAt: 1, updatedAt: 1,
+    });
+    vi.mocked(registryService.readManifest).mockResolvedValue(null);
+    vi.mocked(registryService.listAllInstalls).mockResolvedValue([]);
+    vi.mocked(registryService.removeInstall).mockRejectedValueOnce(new Error('disk unavailable'));
+    const { uninstall, retryUninstallCleanup } = await import('../installService.desktop');
+    const result = await uninstall(source, target);
+    expect(result.success).toBe(true);
+    if (!result.success || !result.cleanupToken) throw new Error('expected cleanup receipt');
+    const { readUninstallCleanup } = await import('../uninstallJournal');
+    expect(readUninstallCleanup(result.cleanupToken, false)?.links.map((link) => link.path)).toContain(alias);
+    expect(fs.lstatSync(alias, { throwIfNoEntry: false })).toBeUndefined();
+    expect(await retryUninstallCleanup(result.cleanupToken, () => true)).toBe(true);
+  });
+
+  it('refuses to finish uninstall while a discovered alias is still unreadable', async () => {
+    const source = path.join(TEST_ROOT, '.agents', 'skills', 'busy-alias-still');
+    fs.mkdirSync(source, { recursive: true });
+    fs.writeFileSync(path.join(source, 'SKILL.md'), 'fixture content');
+    const alias = path.join(TEST_ROOT, '.claude', 'skills', 'nickname-still');
+    makeDirectoryLink(alias, source);
+    const { inspectLocalSkillTarget } = await import('../localSkillTarget');
+    const target = inspectLocalSkillTarget(source, [source, alias])!;
+    const native = fs.realpathSync.native;
+    const realpath = vi.spyOn(fs.realpathSync, 'native').mockImplementation(((...args: Parameters<typeof native>) => {
+      if (args[0] === alias) throw Object.assign(new Error('fixture read contention'), { code: 'EBUSY' });
+      return Reflect.apply(native, fs.realpathSync, args);
+    }) as typeof native);
+    try {
+      const { registryService } = await import('../registry');
+      vi.mocked(registryService.getInstall).mockResolvedValue(null);
+      vi.mocked(registryService.readManifest).mockResolvedValue(null);
+      vi.mocked(registryService.listAllInstalls).mockResolvedValue([]);
+      const { uninstall } = await import('../installService.desktop');
+      const { shell } = await import('electron');
+      const result = await uninstall(source, target);
+      expect(result.success).toBe(false);
+      if (result.success) throw new Error('expected a retryable failure');
+      expect(result.errorCode).toBe('WRITE_FAILED');
+      expect(result.message).toContain('fixture read contention');
+      expect(shell.trashItem).not.toHaveBeenCalled();
+      expect(fs.readFileSync(path.join(source, 'SKILL.md'), 'utf8')).toBe('fixture content');
+      expect(fs.lstatSync(alias).isSymbolicLink()).toBe(true);
+    } finally { realpath.mockRestore(); }
+  });
+
   it('checks the remote instance after extraction and preserves the old version when confirmation is stale', async () => {
     const { source } = await localFixture('remote-update');
     await setupInstallDownload('remote-update', await makeZip({ 'SKILL.md': 'new content' }));
     const { getCurrentDataOwnerId } = await import('../../authManager');
     vi.mocked(getCurrentDataOwnerId).mockReturnValue('owner');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
     const { registryService } = await import('../registry');
     const beforeCommit = vi.fn(async () => false);
     const result = await install({ name: 'remote-update', installPath: source, version: '2.0.0', force: true }, () => {}, { current: () => true, beforeCommit });
@@ -226,7 +293,7 @@ describe('skillhub/installService', () => {
     const { source, target } = await localFixture('scanner-race');
     const { registryService } = await import('../registry');
     const { reconcileScannedInstall } = await import('../registryReconciliation');
-    const { uninstall } = await import('../installService');
+    const { uninstall } = await import('../installService.desktop');
     const { shell } = await import('electron');
     const entry = {
       version: '1.0.0',
@@ -270,7 +337,7 @@ describe('skillhub/installService', () => {
     const { shell } = await import('electron');
     const { registryService } = await import('../registry');
     const { setCindySkillEnabled, isCindySkillEnabled } = await import('../activationPreferences');
-    const { uninstall } = await import('../installService');
+    const { uninstall } = await import('../installService.desktop');
     await setCindySkillEnabled(source, false);
     vi.mocked(shell.trashItem).mockRejectedValueOnce(new Error('trash unavailable'));
     expect((await uninstall(source, target)).success).toBe(false);
@@ -295,7 +362,7 @@ describe('skillhub/installService', () => {
       vi.mocked(registryService.getInstall).mockResolvedValue(null);
       vi.mocked(registryService.readManifest).mockResolvedValue(null);
       vi.mocked(registryService.listAllInstalls).mockResolvedValue([]);
-      const { uninstall } = await import('../installService');
+      const { uninstall } = await import('../installService.desktop');
       const { shell } = await import('electron');
       const target = inspectLocalSkillTarget(source, [alias])!;
       expect(target.linkOnly).toBe(true);
@@ -330,7 +397,7 @@ describe('skillhub/installService', () => {
         await fs.promises.rename(entry, path.join(TEST_ROOT, 'removed-import'));
         cleanupBlocked = outcome === 'retry';
       });
-      const { uninstall, retryUninstallCleanup } = await import('../installService');
+      const { uninstall, retryUninstallCleanup } = await import('../installService.desktop');
       const result = await uninstall(source, target, () => !cleanupBlocked);
       expect(result).toMatchObject({ success: true });
       if (outcome === 'retry') {
@@ -363,7 +430,7 @@ describe('skillhub/installService', () => {
     fs.mkdirSync(otherSource);
     fs.unlinkSync(replacedAlias);
     makeDirectoryLink(replacedAlias, otherSource);
-    const { uninstall } = await import('../installService');
+    const { uninstall } = await import('../installService.desktop');
     expect(await uninstall(source, target)).toEqual({ success: true });
     for (const alias of [globalAlias, projectAlias]) {
       expect(fs.lstatSync(alias, { throwIfNoEntry: false })).toBeUndefined();
@@ -382,7 +449,7 @@ describe('skillhub/installService', () => {
       fs.writeFileSync(path.join(source, 'SKILL.md'), 'replacement');
       return null;
     });
-    const { uninstall } = await import('../installService');
+    const { uninstall } = await import('../installService.desktop');
     const { shell } = await import('electron');
     expect((await uninstall(source, target)).success).toBe(false);
     expect(shell.trashItem).not.toHaveBeenCalled();
@@ -403,7 +470,7 @@ describe('skillhub/installService', () => {
     vi.mocked(registryService.removeInstall)
       .mockRejectedValueOnce(new Error('disk unavailable'))
       .mockResolvedValue(undefined);
-    const { uninstall, retryUninstallCleanup } = await import('../installService');
+    const { uninstall, retryUninstallCleanup } = await import('../installService.desktop');
     const { shell } = await import('electron');
     const result = await uninstall(source, target);
     expect(result.success).toBe(true);
@@ -426,7 +493,7 @@ describe('skillhub/installService', () => {
       updatedAt: 1,
     });
     vi.mocked(registryService.removeInstall).mockRejectedValueOnce(new Error('disk unavailable'));
-    const { uninstall, retryUninstallCleanup } = await import('../installService');
+    const { uninstall, retryUninstallCleanup } = await import('../installService.desktop');
     const result = await uninstall(source, target);
     if (!result.success || !result.cleanupToken) throw new Error('expected retry receipt');
     fs.mkdirSync(source);
@@ -448,14 +515,14 @@ describe('skillhub/installService', () => {
       updatedAt: 1,
     });
     vi.mocked(registryService.removeInstall).mockRejectedValueOnce(new Error('disk unavailable'));
-    const { uninstall } = await import('../installService');
+    const { uninstall } = await import('../installService.desktop');
     const { shell } = await import('electron');
     const result = await uninstall(source, target);
     if (!result.success || !result.cleanupToken) throw new Error('expected receipt');
     vi.resetModules();
     await configureTestPaths();
     const { retryUninstallCleanup, listPendingUninstallCleanups } =
-      await import('../installService');
+      await import('../installService.desktop');
     const { acquireSharedSkillMutationLease } = await import('../sharedMutationLease');
     expect(listPendingUninstallCleanups()).toEqual([
       { token: result.cleanupToken, name: 'cleanup-restarted' },
@@ -489,7 +556,7 @@ describe('skillhub/installService', () => {
           throw Object.assign(new Error('fixture link is busy'), { code: 'EPERM' });
         return originalUnlink(entry);
       });
-      const { uninstall, install } = await import('../installService');
+      const { uninstall, install } = await import('../installService.desktop');
       const { shell } = await import('electron');
       let result: Awaited<ReturnType<typeof uninstall>>;
       try {
@@ -518,7 +585,7 @@ describe('skillhub/installService', () => {
         fs.mkdirSync(alias);
         fs.writeFileSync(path.join(alias, 'SKILL.md'), 'new installed skill');
       }
-      const { retryUninstallCleanup } = await import('../installService');
+      const { retryUninstallCleanup } = await import('../installService.desktop');
       expect(await retryUninstallCleanup(result.cleanupToken, () => true)).toBe(true);
       expect(fs.lstatSync(compatibilityAlias, { throwIfNoEntry: false })).toBeUndefined();
       if (scenario === 'retry-then-install')
@@ -542,7 +609,7 @@ describe('skillhub/installService', () => {
       if (entry === alias) throw Object.assign(new Error('busy'), { code: 'EPERM' });
       return originalUnlink(entry);
     });
-    const { uninstall, retryUninstallCleanup } = await import('../installService');
+    const { uninstall, retryUninstallCleanup } = await import('../installService.desktop');
     let result: Awaited<ReturnType<typeof uninstall>>;
     try {
       result = await uninstall(source, target);
@@ -585,7 +652,7 @@ describe('skillhub/installService', () => {
         }
         return originalUnlink(entry);
       });
-      const { uninstall } = await import('../installService');
+      const { uninstall } = await import('../installService.desktop');
       let result: Awaited<ReturnType<typeof uninstall>>;
       try {
         result = await uninstall(source, target);
@@ -604,7 +671,7 @@ describe('skillhub/installService', () => {
       // module-level journal/lease state; mock reset alone cannot exercise that boundary.
       vi.resetModules();
       await configureTestPaths();
-      const { retryUninstallCleanup } = await import('../installService');
+      const { retryUninstallCleanup } = await import('../installService.desktop');
       const { acquireSharedSkillMutationLease } = await import('../sharedMutationLease');
       expect(await acquireSharedSkillMutationLease(['persistence-failure'])).toBeNull();
       expect(await retryUninstallCleanup(result.cleanupToken, () => true)).toBe(true);
@@ -631,7 +698,7 @@ describe('skillhub/installService', () => {
       }
       return originalUnlink(entry);
     });
-    const { uninstall, retryUninstallCleanup } = await import('../installService');
+    const { uninstall, retryUninstallCleanup } = await import('../installService.desktop');
     let result: Awaited<ReturnType<typeof uninstall>>;
     try {
       result = await uninstall(source, target);
@@ -663,7 +730,7 @@ describe('skillhub/installService', () => {
     });
     vi.mocked(registryService.removeInstall).mockRejectedValueOnce(new Error('busy registry'));
     const { uninstall, retryUninstallCleanup, listPendingUninstallCleanups } =
-      await import('../installService');
+      await import('../installService.desktop');
     const result = await uninstall(source, target);
     if (!result.success || !result.cleanupToken) throw new Error('expected receipt');
     const originalStat = fs.lstatSync;
@@ -692,7 +759,7 @@ describe('skillhub/installService', () => {
       vi.mocked(getCurrentDataOwnerId).mockReturnValue('other-owner');
     });
     const { uninstall, retryUninstallCleanup, listPendingUninstallCleanups } =
-      await import('../installService');
+      await import('../installService.desktop');
     const result = await uninstall(source, target);
     if (!result.success || !result.cleanupToken) throw new Error('expected durable receipt');
     expect(listPendingUninstallCleanups()).toEqual([]);
@@ -917,7 +984,7 @@ describe('skillhub/installService', () => {
       // reset-modules: verify receipt/lease recovery from disk, not warm module state.
       vi.resetModules();
       await configureTestPaths();
-      const restarted = await import('../installService');
+      const restarted = await import('../installService.desktop');
       const disk = await import('../uninstallJournal');
       const locks = await import('../sharedMutationLease');
       const ignored = await import('../autoSyncPreferences');
@@ -1052,7 +1119,7 @@ describe('skillhub/installService', () => {
         fs.writeFileSync(path.join(source, 'SKILL.md'), 'replacement');
       }
     });
-    const { uninstall } = await import('../installService');
+    const { uninstall } = await import('../installService.desktop');
     const { shell } = await import('electron');
     try {
       const result = await uninstall(source);
@@ -1067,7 +1134,7 @@ describe('skillhub/installService', () => {
         // reset-modules: recover the disk receipt/lease after both storage failures, without an in-memory cancel flag.
         vi.resetModules();
         await configureTestPaths();
-        const restarted = await import('../installService');
+        const restarted = await import('../installService.desktop');
         const disk = await import('../uninstallJournal');
         const locks = await import('../sharedMutationLease');
         const ignored = await import('../autoSyncPreferences');
@@ -1118,7 +1185,7 @@ describe('skillhub/installService', () => {
         installedAt: 1,
         updatedAt: 1,
       });
-      const { install } = await import('../installService');
+      const { install } = await import('../installService.desktop');
       expect(
         await install(
           {
@@ -1158,7 +1225,7 @@ describe('skillhub/installService', () => {
     const { net } = await import('electron');
     const { getCurrentUserId } = await import('../../authManager');
     const { serverApiFetch } = await import('../../serverApiClient.desktop');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
 
     vi.mocked(getCurrentUserId).mockReturnValue('user-1');
     vi.mocked(serverApiFetch).mockImplementation(async (apiPath: string) => {
@@ -1196,7 +1263,7 @@ describe('skillhub/installService', () => {
     fs.writeFileSync(path.join(finalDir, 'SKILL.md'), 'content', 'utf-8');
     const { getAppCapabilities } = await import('../../appCapabilities.js');
     const { registryService } = await import('../registry');
-    const { uninstall } = await import('../installService');
+    const { uninstall } = await import('../installService.desktop');
 
     vi.mocked(registryService.getInstall).mockResolvedValueOnce({
       version: '1.0.0',
@@ -1227,7 +1294,7 @@ describe('skillhub/installService', () => {
     const { getCurrentUserId } = await import('../../authManager');
     const { getAppCapabilities } = await import('../../appCapabilities.js');
     const { registryService } = await import('../registry');
-    const { uninstall } = await import('../installService');
+    const { uninstall } = await import('../installService.desktop');
 
     vi.mocked(getCurrentUserId).mockReturnValueOnce(null);
     vi.mocked(registryService.getInstall).mockResolvedValue({
@@ -1296,7 +1363,7 @@ describe('skillhub/installService', () => {
     const { net } = await import('electron');
     const { getCurrentUserId } = await import('../../authManager');
     const { serverApiFetch } = await import('../../serverApiClient.desktop');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
 
     try {
       vi.mocked(getCurrentUserId).mockReturnValue('user-1');
@@ -1360,7 +1427,7 @@ describe('skillhub/installService', () => {
             .mockRejectedValueOnce(new Error('settings unavailable'))
         : undefined;
     try {
-      const { install } = await import('../installService');
+      const { install } = await import('../installService.desktop');
       const result = await install(
         { name: skillName, installPath: finalDir, version: '1.0.0' },
         (progress) => {
@@ -1387,7 +1454,7 @@ describe('skillhub/installService', () => {
     const { getCurrentUserId } = await import('../../authManager');
     const { serverApiFetch } = await import('../../serverApiClient.desktop');
     const { registryService } = await import('../registry');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
 
     vi.mocked(getCurrentUserId).mockReturnValue('user-1');
     vi.mocked(serverApiFetch).mockImplementation(async (apiPath: string) => {
@@ -1434,7 +1501,7 @@ describe('skillhub/installService', () => {
     const { getCurrentUserId } = await import('../../authManager');
     const { serverApiFetch } = await import('../../serverApiClient.desktop');
     const { registryService } = await import('../registry');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
 
     vi.mocked(getCurrentUserId).mockReturnValue('user-1');
     vi.mocked(serverApiFetch).mockImplementation(async (apiPath: string) => {
@@ -1484,7 +1551,7 @@ describe('skillhub/installService', () => {
     const { getCurrentUserId } = await import('../../authManager');
     const { serverApiFetch } = await import('../../serverApiClient.desktop');
     const { registryService } = await import('../registry');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
 
     vi.mocked(getCurrentUserId).mockReturnValue('user-1');
     vi.mocked(serverApiFetch).mockImplementation(async (apiPath: string) => {
@@ -1535,7 +1602,7 @@ describe('skillhub/installService', () => {
     const { getCurrentUserId } = await import('../../authManager');
     const { serverApiFetch } = await import('../../serverApiClient.desktop');
     const { registryService } = await import('../registry');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
 
     vi.mocked(getCurrentUserId).mockReturnValue('user-1');
     vi.mocked(serverApiFetch).mockImplementation(async (apiPath: string) => {
@@ -1597,7 +1664,7 @@ describe('skillhub/installService', () => {
     const { serverApiFetch } = await import('../../serverApiClient.desktop');
     const { registryService } = await import('../registry');
     const sharedSkills = await import('../../maker-host/shared-global-skills.js');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
 
     vi.mocked(getCurrentUserId).mockReturnValue('user-1');
     vi.mocked(serverApiFetch).mockImplementation(async (apiPath: string) => {
@@ -1647,7 +1714,7 @@ describe('skillhub/installService', () => {
       .mockResolvedValueOnce(mockDownload(zipBuf));
     const { registryService } = await import('../registry');
     vi.mocked(registryService.addInstall).mockResolvedValue(undefined);
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
     const events: Array<{
       phase: string;
       download?: { phase: string; attempt?: number; retryReason?: string };
@@ -1690,7 +1757,7 @@ describe('skillhub/installService', () => {
   it('creates the Claude discovery link for a global install only when projection is allowed (#9282)', async () => {
     const fakeHome = path.join(TEST_ROOT, 'claude-gate-home');
     const sharedSkills = await import('../../maker-host/shared-global-skills.js');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
     const home = vi.spyOn(os, 'homedir').mockReturnValue(fakeHome);
     try {
       const { registryService } = await import('../registry');
@@ -1729,7 +1796,7 @@ describe('skillhub/installService', () => {
     await setupInstallDownload(skillName, zipBuf);
     const { registryService } = await import('../registry');
     const { computeFolderHash } = await import('../folderHash');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
     vi.mocked(registryService.addInstall).mockResolvedValue(undefined);
 
     const result = await install(
@@ -1769,7 +1836,7 @@ describe('skillhub/installService', () => {
     const zipBuf = await makeZip({ 'SKILL.md': 'new content' });
     await setupInstallDownload(skillName, zipBuf);
     const { registryService } = await import('../registry');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
     vi.mocked(registryService.addInstall).mockRejectedValue(new Error('registry down'));
 
     const result = await install(
@@ -1808,7 +1875,7 @@ describe('skillhub/installService', () => {
     const zipBuf = await makeZip({ 'SKILL.md': 'new content' });
     await setupInstallDownload(skillName, zipBuf);
     const { registryService } = await import('../registry');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
     vi.mocked(registryService.addInstall).mockResolvedValue(undefined);
 
     const result = await install(
@@ -1842,7 +1909,7 @@ describe('skillhub/installService', () => {
     const zipBuf = await makeZip({ 'SKILL.md': 'new content' });
     await setupInstallDownload(skillName, zipBuf);
     const { registryService } = await import('../registry');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
     vi.mocked(registryService.addInstall).mockResolvedValue(undefined);
 
     const result = await install(
@@ -1887,7 +1954,7 @@ describe('skillhub/installService', () => {
     const zipBuf = await makeZip({ 'SKILL.md': 'new content' });
     await setupInstallDownload(skillName, zipBuf);
     const { registryService } = await import('../registry');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
     vi.mocked(registryService.getInstall).mockImplementation(async (_name, installPath) =>
       path.normalize(installPath) === path.normalize(externalRegistryPath) ? externalEntry : null,
     );
@@ -1934,7 +2001,7 @@ describe('skillhub/installService', () => {
     const zipBuf = await makeZip({ 'SKILL.md': 'new content' });
     await setupInstallDownload(skillName, zipBuf);
     const { registryService } = await import('../registry');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
     vi.mocked(registryService.addInstall).mockResolvedValue(undefined);
 
     const result = await install(
@@ -1979,7 +2046,7 @@ describe('skillhub/installService', () => {
     const zipBuf = await makeZip({ 'SKILL.md': 'new content' });
     await setupInstallDownload(skillName, zipBuf);
     const { registryService } = await import('../registry');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
     vi.mocked(registryService.getInstall).mockImplementation(async (_name, installPath) =>
       path.normalize(installPath) === path.normalize(physicalRegistryPath) ? physicalEntry : null,
     );
@@ -2026,7 +2093,7 @@ describe('skillhub/installService', () => {
     const zipBuf = await makeZip({ 'SKILL.md': 'new content' });
     await setupInstallDownload(skillName, zipBuf);
     const { registryService } = await import('../registry');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
     const physicalRegistryPath = fs.realpathSync(physicalDir);
     vi.mocked(registryService.getInstall).mockImplementation(async (_name, installPath) =>
       path.normalize(installPath) === path.normalize(physicalRegistryPath) ? physicalEntry : null,
@@ -2069,7 +2136,7 @@ describe('skillhub/installService', () => {
     makeDirectoryLink(globalAlias, source);
     const { inspectLocalSkillTarget } = await import('../localSkillTarget');
     const { registryService } = await import('../registry');
-    const { uninstall } = await import('../installService');
+    const { uninstall } = await import('../installService.desktop');
     const entry = {
       version: '1.0.0',
       authorId: 'owner',
@@ -2121,7 +2188,7 @@ describe('skillhub/installService', () => {
     vi.mocked(sharedSkills.projectWorkingDirFromSkillPath).mockImplementation((entry) =>
       entry === alias ? projectRoot : null,
     );
-    const { uninstall } = await import('../installService');
+    const { uninstall } = await import('../installService.desktop');
     const result = await uninstall(target.sourcePath, target);
     expect(result).toEqual({ success: true, projectWorkingDir: projectRoot });
     expect(sharedSkills.prepareSharedProjectSkillLinks).not.toHaveBeenCalled();
@@ -2138,7 +2205,7 @@ describe('skillhub/installService', () => {
     const { getCurrentUserId } = await import('../../authManager');
     const { registryService } = await import('../registry');
     const sharedSkills = await import('../../maker-host/shared-global-skills.js');
-    const { uninstall } = await import('../installService');
+    const { uninstall } = await import('../installService.desktop');
 
     vi.mocked(getCurrentUserId).mockReturnValue('user-1');
     vi.mocked(registryService.getInstall).mockResolvedValueOnce({
@@ -2166,7 +2233,7 @@ describe('skillhub/installService', () => {
     const { getCurrentDataOwnerId, getCurrentUserId } = await import('../../authManager');
     const { getAppCapabilities } = await import('../../appCapabilities.js');
     const { registryService } = await import('../registry');
-    const { uninstall } = await import('../installService');
+    const { uninstall } = await import('../installService.desktop');
     vi.mocked(getCurrentUserId).mockReturnValueOnce(null);
     vi.mocked(getCurrentDataOwnerId).mockReturnValue('local-v1');
     vi.mocked(registryService.getInstall).mockResolvedValueOnce({
@@ -2208,7 +2275,7 @@ describe('skillhub/installService', () => {
       origin: 'installed' as const,
     };
     const { registryService } = await import('../registry');
-    const { uninstall } = await import('../installService');
+    const { uninstall } = await import('../installService.desktop');
     vi.mocked(registryService.getInstall).mockImplementation(async (name) => {
       if (name === 'Foo') throw new Error('REGISTRY_CORRUPTED');
       return name === 'foo' ? entry : null;
@@ -2251,7 +2318,7 @@ describe('skillhub/installService', () => {
 
     const { getCurrentUserId } = await import('../../authManager');
     const { registryService } = await import('../registry');
-    const { uninstall } = await import('../installService');
+    const { uninstall } = await import('../installService.desktop');
     vi.mocked(getCurrentUserId).mockReturnValue('user-1');
     vi.mocked(registryService.getInstall).mockImplementation(async (_name, installPath) =>
       installPath === logicalDir ? registryEntry : null,
@@ -2300,7 +2367,7 @@ describe('skillhub/installService', () => {
     const { getCurrentUserId } = await import('../../authManager');
     const { serverApiFetch } = await import('../../serverApiClient.desktop');
     const { registryService } = await import('../registry');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
 
     vi.mocked(getCurrentUserId).mockReturnValue('user-1');
     vi.mocked(serverApiFetch).mockImplementation(async (apiPath: string) => {
@@ -2353,7 +2420,7 @@ describe('skillhub/installService', () => {
     const { getCurrentUserId } = await import('../../authManager');
     const { serverApiFetch } = await import('../../serverApiClient.desktop');
     const { registryService } = await import('../registry');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
 
     vi.mocked(getCurrentUserId).mockReturnValue('user-1');
     vi.mocked(serverApiFetch).mockImplementation(async (apiPath: string) => {
@@ -2399,7 +2466,7 @@ describe('skillhub/installService', () => {
     const { getCurrentUserId } = await import('../../authManager');
     const { serverApiFetch } = await import('../../serverApiClient.desktop');
     const { registryService } = await import('../registry');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
 
     vi.mocked(getCurrentUserId).mockReturnValue('user-1');
     vi.mocked(serverApiFetch).mockImplementation(async (apiPath: string) => {
@@ -2458,7 +2525,7 @@ describe('skillhub/installService', () => {
     const { getCurrentUserId } = await import('../../authManager');
     const { serverApiFetch } = await import('../../serverApiClient.desktop');
     const { registryService } = await import('../registry');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
 
     vi.mocked(getCurrentUserId).mockReturnValue('user-1');
     vi.mocked(serverApiFetch).mockImplementation(async (apiPath: string) => {
@@ -2510,7 +2577,7 @@ describe('skillhub/installService', () => {
     const { getCurrentUserId } = await import('../../authManager');
     const { serverApiFetch } = await import('../../serverApiClient.desktop');
     const { registryService } = await import('../registry');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
 
     vi.mocked(getCurrentUserId).mockReturnValue('user-1');
     vi.mocked(serverApiFetch).mockImplementation(async (apiPath: string) => {
@@ -2576,7 +2643,7 @@ describe('skillhub/installService', () => {
         installedAt: 1,
         updatedAt: 1,
       });
-      const { uninstall } = await import('../installService');
+      const { uninstall } = await import('../installService.desktop');
       expect(await uninstall(source, target)).toEqual({ success: true });
       // Auto-sync preferences are module-scoped and this case verifies their cross-restart
       // persistence; only resetModules() gives the next import a fresh in-memory store.
@@ -2608,7 +2675,7 @@ describe('skillhub/installService', () => {
       updatedAt: 1,
     });
     vi.mocked(shell.trashItem).mockRejectedValueOnce(new Error('trash unavailable'));
-    const { uninstall } = await import('../installService');
+    const { uninstall } = await import('../installService.desktop');
     const { listIgnoredAutoSyncSkills } = await import('../autoSyncPreferences');
     expect((await uninstall(source, target)).success).toBe(false);
     expect(await listIgnoredAutoSyncSkills('original-user')).not.toContain('offline-trash-failure');
@@ -2622,7 +2689,7 @@ describe('skillhub/installService', () => {
 
     const { getCurrentUserId } = await import('../../authManager');
     const { registryService } = await import('../registry');
-    const { uninstall } = await import('../installService');
+    const { uninstall } = await import('../installService.desktop');
 
     vi.mocked(getCurrentUserId).mockReturnValue('user-1');
     vi.mocked(registryService.getInstall).mockResolvedValue({
@@ -2664,7 +2731,7 @@ describe('skillhub/installService', () => {
 
     const { getCurrentUserId } = await import('../../authManager');
     const { registryService } = await import('../registry');
-    const { uninstall } = await import('../installService');
+    const { uninstall } = await import('../installService.desktop');
 
     vi.mocked(getCurrentUserId).mockReturnValue('user-1');
     vi.mocked(registryService.getInstall).mockResolvedValue({
@@ -2769,7 +2836,7 @@ describe('skillhub/installService', () => {
 
     const { getCurrentUserId } = await import('../../authManager');
     const { registryService } = await import('../registry');
-    const { uninstall } = await import('../installService');
+    const { uninstall } = await import('../installService.desktop');
 
     vi.mocked(getCurrentUserId).mockReturnValue('user-1');
     vi.mocked(registryService.getInstall).mockResolvedValue({
@@ -2796,7 +2863,7 @@ describe('skillhub/installService', () => {
 
     const { getCurrentUserId } = await import('../../authManager');
     const { registryService } = await import('../registry');
-    const { uninstall } = await import('../installService');
+    const { uninstall } = await import('../installService.desktop');
 
     vi.mocked(getCurrentUserId).mockReturnValue('user-1');
     vi.mocked(registryService.getInstall).mockResolvedValue({
@@ -2836,7 +2903,7 @@ describe('skillhub/installService', () => {
     const { getCurrentUserId } = await import('../../authManager');
     const { serverApiFetch } = await import('../../serverApiClient.desktop');
     const { registryService } = await import('../registry');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
     const previousEntry = {
       version: '1.0.0',
       authorId: 'old-owner',
@@ -2917,7 +2984,7 @@ describe('skillhub/installService', () => {
     const { getCurrentUserId } = await import('../../authManager');
     const { serverApiFetch } = await import('../../serverApiClient.desktop');
     const { registryService } = await import('../registry');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
     const previousEntry = {
       version: '1.0.0',
       authorId: 'old-owner',
@@ -3020,7 +3087,7 @@ describe('skillhub/installService', () => {
     const { getCurrentUserId } = await import('../../authManager');
     const { serverApiFetch } = await import('../../serverApiClient.desktop');
     const { registryService } = await import('../registry');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
     const previousEntry = {
       version: '1.0.0',
       authorId: 'old-owner',
@@ -3104,7 +3171,7 @@ describe('skillhub/installService', () => {
 
   it('refuses installation and uninstall while another client holds the filesystem lease', async () => {
     const { acquireSharedSkillMutationLease } = await import('../sharedMutationLease');
-    const { install, uninstall } = await import('../installService');
+    const { install, uninstall } = await import('../installService.desktop');
     const { inspectLocalSkillTarget } = await import('../localSkillTarget');
     const { shell } = await import('electron');
     const finalDir = path.join(TEST_ROOT, '.agents', 'skills', 'external-client');
@@ -3135,7 +3202,7 @@ describe('skillhub/installService', () => {
     const { getCurrentUserId } = await import('../../authManager');
     const { serverApiFetch } = await import('../../serverApiClient.desktop');
     const { tryAcquireSkillInstallLock } = await import('../installLock');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
 
     vi.mocked(getCurrentUserId).mockReturnValue('user-1');
     const releaseLearn = tryAcquireSkillInstallLock('locked-skill', 'learn-apply')!;
@@ -3199,7 +3266,7 @@ describe('skillhub/installService', () => {
     const { getCurrentUserId } = await import('../../authManager');
     const { serverApiFetch } = await import('../../serverApiClient.desktop');
     const { getSkillInstallLockOwner, tryAcquireSkillInstallLock } = await import('../installLock');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
 
     vi.mocked(getCurrentUserId).mockReturnValue('user-1');
     vi.mocked(serverApiFetch).mockImplementation(async (apiPath: string) => {
@@ -3250,13 +3317,40 @@ describe('skillhub/installService', () => {
     expect(getSkillInstallLockOwner('race-skill')).toBeNull();
   });
 
+  // Unit, server-channel review: cancel while latest-version lookup is in flight.
+  // A late response must not start the broker's second request or create an install.
+  it('aborts the market lookup and skips the download request after cancellation', async () => {
+    const { getCurrentUserId } = await import('../../authManager');
+    const { serverApiFetch } = await import('../../serverApiClient.desktop');
+    const { install, cancelInstall } = await import('../installService.desktop');
+    vi.mocked(getCurrentUserId).mockReturnValue('user-1');
+
+    const entered = Promise.withResolvers<AbortSignal | undefined>();
+    const reply = Promise.withResolvers<{ version: string }>();
+    vi.mocked(serverApiFetch).mockImplementationOnce((_route, options) => {
+      entered.resolve(options?.signal);
+      return reply.promise;
+    });
+    const finalDir = path.join(TEST_ROOT, 'skills', 'cancel-lookup');
+    const installing = install({ name: 'cancel-lookup', installPath: finalDir }, () => {});
+    const signal = await entered.promise;
+    const cancelled = cancelInstall('cancel-lookup');
+    reply.resolve({ version: '1.0.0' });
+
+    expect(await installing).toMatchObject({ success: false, errorCode: 'CANCELLED' });
+    expect(cancelled).toBe(true);
+    expect(signal?.aborted).toBe(true);
+    expect(serverApiFetch).toHaveBeenCalledOnce();
+    expect(fs.existsSync(finalDir)).toBe(false);
+  });
+
   it('cancels an in-flight install when the data owner changes', async () => {
     const zipBuf = await makeZip({ 'SKILL.md': 'content' });
     const { net } = await import('electron');
     const { getCurrentDataOwnerId, getCurrentUserId } = await import('../../authManager');
     const { serverApiFetch } = await import('../../serverApiClient.desktop');
     const { registryService } = await import('../registry');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
 
     vi.mocked(getCurrentUserId).mockReturnValue('user-1');
     vi.mocked(getCurrentDataOwnerId).mockReturnValue('owner-1');
@@ -3309,7 +3403,7 @@ describe('skillhub/installService', () => {
     makeDirectoryLink(alias, source);
     const { inspectLocalSkillTarget } = await import('../localSkillTarget');
     const { tryAcquireSkillInstallLock, getSkillInstallLockOwner } = await import('../installLock');
-    const { uninstall, install } = await import('../installService');
+    const { uninstall, install } = await import('../installService.desktop');
     const { getCurrentUserId } = await import('../../authManager');
     const { shell } = await import('electron');
     vi.mocked(getCurrentUserId).mockReturnValue('user-1');
@@ -3360,7 +3454,7 @@ describe('skillhub/installService', () => {
   it('rejects physical uninstall while a differently cased market name holds the lock', async () => {
     const { source, target } = await localFixture('Foo');
     const { tryAcquireSkillInstallLock } = await import('../installLock');
-    const { uninstall } = await import('../installService');
+    const { uninstall } = await import('../installService.desktop');
     const { shell } = await import('electron');
     const release = tryAcquireSkillInstallLock('foo', 'market-install')!;
     try {
@@ -3378,7 +3472,7 @@ describe('skillhub/installService', () => {
     const { getCurrentUserId } = await import('../../authManager');
     const { registryService } = await import('../registry');
     const { tryAcquireSkillInstallLock } = await import('../installLock');
-    const { uninstall } = await import('../installService');
+    const { uninstall } = await import('../installService.desktop');
 
     vi.mocked(getCurrentUserId).mockReturnValue('user-1');
     const releaseLearn = tryAcquireSkillInstallLock('locked-skill', 'learn-apply')!;
