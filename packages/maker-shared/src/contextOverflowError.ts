@@ -13,8 +13,12 @@ export function isContextOverflowReason(reason: unknown): boolean {
 }
 
 // Azure/LiteLLM may say "input exceeds ... context window" without a structured code.
+// Gateways additionally describe the same rejection as an "input ... context limit"
+// (deepseek-style relays) or as a ratio ("N tokens is longer than the model's
+// context length M"), so every phrasing is anchored on an input word plus an
+// explicit context/prompt ceiling word.
 const CONTEXT_OVERFLOW_RE =
-  /prompt is too long|maximum (?:context|prompt) length|context.{0,20}(length|window).{0,40}(exceed|too)|(input|request|message).{0,20}exceeds?.{0,40}context.{0,20}(length|window)|context_length_exceeded/i;
+  /prompt is too long|maximum (?:context|prompt) length|context.{0,20}(length|window).{0,40}(exceed|too)|(?:input|request|message|prompt).{0,40}(?:exceeds?|longer than).{0,40}context.{0,20}(?:length|window|limit)|context_length_exceeded/i;
 
 // The short code also appears as a model setting or parameter name.
 const CONTEXT_OVERFLOW_SHORT_CODE_RE = /[{,]\s*"(?:code|type)"\s*:\s*"context_length"/i;

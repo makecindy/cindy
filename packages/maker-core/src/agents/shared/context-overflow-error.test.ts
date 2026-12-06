@@ -36,6 +36,29 @@ describe('isContextOverflowErrorMessage', () => {
     ).toBe(true);
   });
 
+  it('matches gateway "input exceeds the context limit" and "input is longer than the context length"', () => {
+    // 实踩原文: 网关把 400 正文原样回包，没有结构化 code
+    expect(
+      isContextOverflowErrorMessage(
+        '400 {"error":{"type":"InvalidParameter","message":"Input exceeds the context limit (1048568 tokens). Please shorten the input."}}',
+      ),
+    ).toBe(true);
+    expect(
+      isContextOverflowErrorMessage(
+        'Input exceeds the context limit (1048568 tokens). Please shorten the input.',
+      ),
+    ).toBe(true);
+    // 同一网关的比值语序: "The input (N tokens) is longer than the model's context length (M tokens)"
+    expect(
+      isContextOverflowErrorMessage(
+        "The input (1083834 tokens) is longer than the model's context length (1048320 tokens).",
+      ),
+    ).toBe(true);
+    expect(
+      isContextOverflowErrorMessage('The request is longer than the context window of 200000 tokens.'),
+    ).toBe(true);
+  });
+
   it('does NOT confuse rate, output, or tool argument limits with context overflow', () => {
     expect(
       isContextOverflowErrorMessage('Rate limit exceeded: too many tokens per minute'),
