@@ -9,6 +9,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Select } from '@/components/ui/select';
 import { FormField } from '@/components/ui/form-field';
 import { DeviceIcon } from '@/features/remote-device/DeviceIcon';
+import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -166,27 +167,47 @@ export function TaskMoveDialog({
   }, [session.id, session.deviceLinkDeviceId]);
   // A turn can start or end while the dialog is open: keep asking, so the "task is running"
   // choice appears and disappears with it. The move itself checks again when it starts.
+  // Paused while the window is hidden; asks right away when it shows again.
   useEffect(() => {
     let disposed = false;
     let timer: number | undefined;
-    const poll = () => {
-      timer = window.setTimeout(() => {
-        void requestTaskMove(session, { action: 'move-info', sessionId: session.id })
-          .then((view) => {
-            const next = view.moveInfo;
-            if (disposed || !current() || !next) return;
-            setInfo((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
-          })
-          .catch(() => {})
-          .finally(() => {
-            if (!disposed) poll();
-          });
-      }, MOVE_INFO_REFRESH_MS);
+    let asking = false;
+    let windowHidden = isWindowHidden();
+    const hidden = () => windowHidden || document.visibilityState === 'hidden';
+    const later = () => {
+      window.clearTimeout(timer);
+      if (!disposed && !hidden()) timer = window.setTimeout(ask, MOVE_INFO_REFRESH_MS);
     };
-    poll();
+    const ask = () => {
+      if (disposed || asking || hidden()) return;
+      asking = true;
+      void requestTaskMove(session, { action: 'move-info', sessionId: session.id })
+        .then((view) => {
+          const next = view.moveInfo;
+          if (disposed || !current() || !next) return;
+          setInfo((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+        })
+        .catch(() => {})
+        .finally(() => {
+          asking = false;
+          later();
+        });
+    };
+    const onVisibility = () => {
+      if (hidden()) window.clearTimeout(timer);
+      else ask();
+    };
+    later();
+    document.addEventListener('visibilitychange', onVisibility);
+    const unsubscribe = window.electronAPI.onWindowHiddenChange?.((next) => {
+      windowHidden = next;
+      onVisibility();
+    });
     return () => {
       disposed = true;
       window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      unsubscribe?.();
     };
   }, [session.id, session.deviceLinkDeviceId]);
   // The first computer that can take the task, unless the user already chose one. A computer

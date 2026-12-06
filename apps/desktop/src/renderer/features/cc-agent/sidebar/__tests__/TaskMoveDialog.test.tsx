@@ -208,28 +208,61 @@ it('asks how a running task moves, with what goes along and what stays behind', 
 });
 
 it('follows the task while the dialog is open: the running choice shows only while it runs', async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
+  vi.useFakeTimers();
   try {
-    mount();
-    await waitFor(() => expect((startButton() as HTMLButtonElement).disabled).toBe(false));
+    const flush = async (ms = 0) => {
+      for (let i = 0; i < 5; i++) await act(() => vi.advanceTimersByTimeAsync(i ? 0 : ms));
+    };
     const stop = () => screen.queryByRole('radio', { name: 'taskMove.dialog.whenRunning.stop' });
+    mount();
+    await flush();
+    expect((startButton() as HTMLButtonElement).disabled).toBe(false);
     expect(stop()).toBeNull();
     // A turn starts after the dialog opened.
     moveInfo = { running: true, bindings: [] };
-    await act(() => vi.advanceTimersByTimeAsync(2000));
-    await waitFor(() => expect(stop()).not.toBeNull());
+    await flush(2000);
     fireEvent.click(stop()!);
     // The turn ends before the user moves it: nothing left to stop or wait for.
     moveInfo = { running: false, bindings: [] };
-    await act(() => vi.advanceTimersByTimeAsync(2000));
-    await waitFor(() => expect(stop()).toBeNull());
+    await flush(2000);
+    expect(stop()).toBeNull();
     fireEvent.click(startButton());
-    await waitFor(() =>
-      expect(h.request).toHaveBeenCalledWith(
-        'A',
-        expect.objectContaining({ action: 'start', move: { autoContinue: true } }),
-      ),
+    await flush();
+    expect(h.request).toHaveBeenCalledWith(
+      'A',
+      expect.objectContaining({ action: 'start', move: { autoContinue: true } }),
     );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('stops asking while the window is hidden and asks again as soon as it shows', async () => {
+  vi.useFakeTimers();
+  let onHidden: (hidden: boolean) => void = () => {};
+  Object.assign(window.electronAPI, {
+    onWindowHiddenChange: (callback: (hidden: boolean) => void) => {
+      onHidden = callback;
+      return () => {};
+    },
+  });
+  try {
+    const flush = async (ms = 0) => {
+      for (let i = 0; i < 5; i++) await act(() => vi.advanceTimersByTimeAsync(i ? 0 : ms));
+    };
+    const asked = () =>
+      h.request.mock.calls.filter(([, command]) => command.action === 'move-info').length;
+    mount();
+    await flush();
+    const opened = asked();
+    act(() => onHidden(true));
+    await flush(10_000);
+    expect(asked()).toBe(opened);
+    moveInfo = { running: true, bindings: [] };
+    act(() => onHidden(false));
+    await flush();
+    expect(asked()).toBe(opened + 1);
+    expect(screen.getByRole('radio', { name: 'taskMove.dialog.whenRunning.stop' })).toBeTruthy();
   } finally {
     vi.useRealTimers();
   }
