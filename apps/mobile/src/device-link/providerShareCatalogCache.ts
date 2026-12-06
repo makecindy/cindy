@@ -476,9 +476,9 @@ export function evictProviderShareCatalogsForVersion(deviceId: string, version: 
   return true;
 }
 
-/** 登出 / 切号时清空全部,防止下一个账号看到上一个账号收到的分享。 */
+/** 登出 / 切号 / 切中转时清空全部,防止下一个账号或中转看到上一个账号收到的分享。 */
 export function clearAllProviderShareCatalogs(): void {
-  const ids = new Set([...cache.keys(), ...inflight.keys(), ...generations.keys()]);
+  const ids = new Set([...cache.keys(), ...inflight.keys(), ...generations.keys(), ...listeners.keys()]);
   evictedShareVersions.clear();
   cache.clear();
   completeness.clear();
@@ -489,4 +489,7 @@ export function clearAllProviderShareCatalogs(): void {
   expiry.clear(); expiryKeys.clear();
   inflight.clear();
   for (const id of ids) generations.set(id, generationOf(id) + 1);
+  for (const bucket of [...listeners.values()]) {
+    for (const listener of [...bucket]) listener([]);
+  }
 }

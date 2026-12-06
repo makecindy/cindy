@@ -118,6 +118,18 @@
       "disconnect": "Scollega la quota Qianfan",
       "tokensLine": "{{remaining}} / {{total}} token rimanenti"
     },
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "richieste premium",
+      "chatRequests": "richieste in chat",
+      "completions": "completamenti",
+      "used": "Utilizzo: {{value}} {{unit}}",
+      "remaining": "Rimanenti: {{value}} {{unit}}",
+      "shared": "Quota condivisa dell’organizzazione",
+      "sharedExhausted": "Quota condivisa dell’organizzazione non disponibile",
+      "unlimited": "Senza limiti"
+    },
     "bailianCodingConfirm": "Conferma associazione account",
     "bailianCodingNote": "Verifica che il Coding Plan dell’account Bailian a cui hai effettuato l’accesso sia quello usato da questa connessione. La quota proviene dall’account che associ per questa sessione dell’app.",
     "commandCode": {
@@ -2421,6 +2433,12 @@
         "errorWorkdirEmpty": "Inserisci una directory di lavoro remota",
         "modelCatalogLoading": "Il catalogo dei modelli non è ancora pronto. Riprova tra poco.",
         "modelCatalogFailed": "Impossibile caricare il catalogo dei modelli. Aggiornalo nelle Impostazioni dei modelli e riprova.",
+        "codexNotInstalled": "Codex non è installato sull’host SSH. Configuralo su quell’host, poi riprova.",
+        "codexIncompatible": "La versione di Codex sull’host SSH non supporta questa connessione. Aggiornala su quell’host, poi riprova.",
+        "codexNotSignedIn": "Accedi a Codex sull’host SSH, poi riprova.",
+        "codexDaemonUnavailable": "Il servizio Codex sull’host SSH non è pronto. Avvialo su quell’host, poi riprova.",
+        "sshTrustRequired": "Verifica l’impronta digitale dell’host durante la connessione SSH, poi riprova.",
+        "sshPassphraseRequired": "Connettiti all’host SSH e inserisci la passphrase della chiave privata, poi riprova.",
         "noCompatibleModel": "Nessun modello disponibile per SSH. Collega prima un fornitore compatibile nelle Impostazioni del modello.",
         "errorWorkdirIsFile": "{{path}} esiste ma non è una cartella; scegli un altro percorso",
         "confirmCreateTitle": "La cartella non esiste — vuoi crearla?",
@@ -6009,6 +6027,7 @@
       "aria": "Esci"
     },
     "memory": {
+      "migrationPending": "Le impostazioni della memoria sono in attesa di migrazione.",
       "title": "Memoria",
       "description": "Alimenta la memoria specifica dello spazio di lavoro. Dopo aver modificato le Impostazioni, di solito devi avviare una nuova sessione Agent affinché le modifiche abbiano effetto. Se la memoria non funziona correttamente, fai clic su Reimposta o disattivala.",
       "maker": {
@@ -6369,7 +6388,8 @@
         "options": {
           "sparkle": "Scintillio",
           "orb": "Sfera",
-          "cat": "Gatto pixel"
+          "cat": "Gatto pixel",
+          "matrix": "Matrice di punti"
         }
       },
       "sparkleColor": {
@@ -6391,6 +6411,17 @@
           "ocean": "Oceano",
           "sunset": "Tramonto",
           "mint": "Menta",
+          "silver": "Argento"
+        }
+      },
+      "matrixColor": {
+        "label": "Colore della matrice di punti",
+        "presets": {
+          "orange": "Arancione caldo",
+          "green": "Verde fosforo",
+          "crimson": "Cremisi",
+          "ocean": "Blu oceano",
+          "violet": "Viola",
           "silver": "Argento"
         }
       },
@@ -18223,6 +18254,8 @@
       "piRetryHistoryUnavailable": "Il tuo messaggio non è stato inviato. Pi non ha potuto leggere la cronologia necessaria per inviarlo. Puoi riprovare o continuare in una nuova attività.",
       "upstreamStatusError": "Il servizio del fornitore del modello ha restituito un errore (HTTP {{status}}). Questa risposta non è stata completata.",
       "messageNotSent": "Il tuo messaggio non è stato inviato.",
+      "sharedTurnBusy": "Il messaggio non è stato inviato. Il computer su cui gira l’Agent sta ancora elaborando il messaggio precedente. Riprova tra poco.",
+      "sharedTurnStopped": "Il messaggio non è stato inviato. Il computer su cui gira l’Agent lo ha interrotto prima dell’invio.",
       "replyFailed": "Impossibile completare la risposta",
       "queuedSendRecovery": "Il tuo messaggio non è stato inviato. Seleziona Riprova per inviarlo così com'è. Se invii un nuovo messaggio, sostituirà quello precedente.",
       "retryTitle": "Invia di nuovo l'ultimo messaggio",
@@ -22885,6 +22918,7 @@
       "notFound": "Questa skill non esiste più. Torna all'elenco e aggiornalo",
       "managementApiUnavailable": "L'API di gestione dell'hub non è pronta. Riprova più tardi.",
       "invalidVisibility": "Questa organizzazione non supporta quel livello di visibilità. Scegli Pubblico",
+      "unsupportedCapability": "Questa azione non è disponibile durante la connessione a questo computer.",
       "default": "Impossibile completare l'azione."
     },
     "installPicker": {
@@ -23525,7 +23559,21 @@
         "deviceOutdated": "Cindy su {{device}} non è aggiornata. Aggiornala per eseguire i Worker su quel dispositivo.",
         "dirRejected": "La cartella non è stata trovata su {{device}} o non può essere utilizzata. Il Worker non è stato creato.",
         "dirUnavailable": "La cartella su {{device}} è temporaneamente non disponibile. Controlla la connessione o l’unità di rete, poi riprova. Il Worker non è stato creato."
-      }
+      },
+      "memberLabel": "Collaboratore",
+      "temporaryWorker": "Worker temporaneo",
+      "companionHint": "Usa il modello, la memoria, gli skill e le funzionalità di questo amico.",
+      "enableBotCollabTitle": "Avvia una collaborazione con {{name}}",
+      "enableBotCollabDescription": "Crea un’attività dedicata guidata da {{name}} e scegli un amico o un Worker temporaneo da invitare.",
+      "companionLeadDefaultTitle": "{{name}} · Collaborazione",
+      "companionGoalLabel": "A cosa vuoi lavorare insieme?",
+      "carrySourceContext": "Includi la chat recente con {{name}} ({{count}} msg)",
+      "companionGoalPlaceholderWithContext": "Descrivi l’obiettivo o l’incarico (lascia vuoto per continuare la chat recente con {{name}})",
+      "companionGoalPlaceholderNoContext": "Descrivi a cosa vuoi lavorare insieme o l’incarico da assegnare…",
+      "companionDefaultContinueTask": "Leggi la conversazione recente con {{name}} riportata sopra, proponi suggerimenti o i prossimi passi e riferisci a {{name}}.",
+      "companionNeedsUpdate": "Aggiornamento necessario",
+      "companionNeedsUpdateTip": "Aggiorna Cindy su “{{device}}” per invitare gli amici da quel computer.",
+      "remoteCompanionHint": "L’amico viene eseguito su “{{device}}” e usa la memoria, gli skill e le impostazioni del modello di quel computer."
     },
     "rolePill": {
       "unread": "Aggiornamento non letto",
@@ -23578,7 +23626,11 @@
       "viewWorkerInMainWindow": "Visualizza nella finestra principale",
       "remoteWorkerLoading": "Caricamento dell'attività su {{device}}…",
       "remoteWorkerUnreachable": "{{device}} non è raggiungibile al momento. L'attività di questo Worker riapparirà quando si riconnetterà.",
-      "closeAria": "Chiudi"
+      "closeAria": "Chiudi",
+      "leadCompanionLabel": "Guida · {{name}}",
+      "expandSplitWorkers": "Mostra due riquadri dei Worker affiancati",
+      "collapseSplitWorkers": "Torna a un solo riquadro Worker",
+      "carriedSourceContextBadge": "Contesto recente incluso"
     },
     "workerProject": {
       "missingDirectory": "Questa cartella non esiste più. Scegli un’altra cartella.",
@@ -26532,7 +26584,7 @@
     "title": "Instradamento intelligente",
     "description": "Combina le fonti che hai già in Fornitori di modelli in un'unica opzione. Selezionala in Instradamento intelligente nel selettore dei modelli e Cindy decide quale fonte usare.",
     "routes": "Percorsi",
-    "routesDescription": "Combina più fonti in un'unica opzione. Un instradamento personalizzato raggruppa più modelli specifici e ne sceglie uno da usare. Un fornitore combinato unisce più account o computer dello stesso fornitore in uno solo: scegli un modello come al solito e l'instradamento decide quale lo esegue. I fornitori dello stesso marchio vengono combinati automaticamente.",
+    "routesDescription": "Combina più fonti in un’unica opzione. Un modello intelligente raggruppa più modelli specifici e sceglie quale usare. Un fornitore intelligente riunisce più account o computer dello stesso fornitore: scegli il modello come al solito e l’instradamento decide quale account o computer lo esegue. I fornitori dello stesso marchio vengono combinati automaticamente.",
     "sourceCount_one": "{{count}} fonte",
     "sourceCount_other": "{{count}} fonti",
     "sourceCount_many": "{{count}} fonti",
@@ -26582,7 +26634,7 @@
       "managedBy": "Gestito da “{{name}}”",
       "detach": "Scollega",
       "detached": "Scollegato dall'instradamento intelligente. Il modello attuale viene mantenuto.",
-      "autoTab": "Automatico",
+      "autoTab": "Modelli intelligenti",
       "routeDefault": "Percorso predefinito",
       "taskEffortHint": "Solo questa attività",
       "draftEffortHint": "Solo questa attività",
@@ -26647,8 +26699,8 @@
       "name": "Nome",
       "nameHint": "Visualizzato nel selettore dei modelli.",
       "routeType": "Tipo di percorso",
-      "routeTypeModel": "Route personalizzata",
-      "routeTypeProvider": "Fornitore combinato",
+      "routeTypeModel": "Modello intelligente",
+      "routeTypeProvider": "Fornitore intelligente",
       "switchTypeConfirmTitle": "Cambiare tipo di instradamento?",
       "switchTypeConfirmDescription": "Le fonti già aggiunte verranno rimosse. Il nome, la regola di selezione e le eccezioni rimarranno.",
       "switchTypeConfirmTargetWarning": "Verranno rimosse anche le eccezioni orarie negli altri percorsi che rimandano a questo percorso.",
@@ -26669,8 +26721,8 @@
       "chooseModel": "Scegli un modello",
       "editSource": "Modifica il codice sorgente",
       "duplicateSource": "Questa combinazione di origine, modello e ambiente di esecuzione è già presente nel percorso.",
-      "mergedUnavailable": "Fornitore combinato non disponibile",
-      "coveredByMerged": "Già incluso in {{name}} combinato; conteggiato una sola volta",
+      "mergedUnavailable": "Fornitore intelligente non disponibile",
+      "coveredByMerged": "Già incluso nel fornitore intelligente {{name}}; conteggiato una sola volta",
       "notConnected": "Non connesso",
       "remove": "Rimuovi da questo percorso",
       "useSource": "Consenti a questo percorso di usare {{name}}",
@@ -26802,8 +26854,8 @@
       "sameModelsCount_many": "Solo {{count}} modelli corrispondenti"
     },
     "kinds": {
-      "byModel": "Route personalizzate",
-      "byProvider": "Fornitori combinati"
+      "byModel": "Modelli intelligenti",
+      "byProvider": "Fornitori intelligenti"
     },
     "buddies": {
       "title": "Modelli dell’amico",

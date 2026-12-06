@@ -105,6 +105,7 @@ export interface OrcaMcpDeps {
   createWorker: (params: {
     leadSessionId: string;
     role: string;
+    botId?: string;
     agent?: ControlWorkerEngine;
     model?: string;
     providerId?: string;
@@ -279,7 +280,7 @@ export interface OrcaMcpDeps {
   endTeam: (params: { leadSessionId: string }) => Promise<ControlResult>;
   /** 归档单个 worker。 */
   archiveWorker: (params: { callerLeadSessionId: string; workerId: string }) => Promise<
-    ControlResult<{ workerId: string; withdrawnFailureNotices?: number }, 'WORKER_NOT_FOUND'>
+    ControlResult<{ workerId: string; withdrawnFailureNotices?: number }, 'WORKER_NOT_FOUND' | 'UNSUPPORTED_CAPABILITY' | 'WORKER_STATE_CHANGED'>
   >;
   /** 修改已创建 worker 的角色名 / 标识。 */
   updateWorker: (params: {

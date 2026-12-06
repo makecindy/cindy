@@ -153,7 +153,7 @@
     "subTabAll": "All"
   },
   "modelGroups": {
-    "title": "Model groups",
+    "title": "Smart models",
     "routing": "Smart routing",
     "sourceCount_one": "{{count}} source",
     "sourceCount_other": "{{count}} sources",
@@ -212,13 +212,13 @@
       "managedBy": "Managed by “{{name}}”",
       "detach": "Detach",
       "detached": "Detached from smart routing. Keeping the current model.",
-      "autoTab": "Auto",
+      "autoTab": "Smart models",
       "routeDefault": "Route default",
       "followRoute": "Follow route",
       "taskEffortHint": "This task only",
       "draftEffortHint": "This task only",
       "allRoutes": "All",
-      "customRoutes": "Custom routes"
+      "customRoutes": "Smart models"
     },
     "anotherDevice": "Another computer",
     "sourceRouteTitle_one": "{{name}} · Smart Route ({{count}} source)",

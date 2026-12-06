@@ -4599,6 +4599,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       force?: boolean;
       /** 完整安装目标路径。不传 → global scope 默认路径。 */
       installPath?: string;
+      destinationGrantToken?: string;
       /** force 覆盖时跳过 .bak.{ts}/ 持久备份,直接 rmrf 旧目录(完整替换)。 */
       skipBackup?: boolean;
     }): Promise<
@@ -4636,10 +4637,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
       | { success: false; errorCode: string; message: string }
     > => ipcRenderer.invoke('skillhub:pick-local'),
 
+    pickDestination: (name: string): Promise<
+      | { success: true; canceled: true }
+      | { success: true; canceled?: false; installPath: string; destinationGrantToken?: string }
+    > => ipcRenderer.invoke('skillhub:pick-destination', name),
+
     /** 使用 main 签发的文件授权导入到全局或指定 installPath；registry origin=imported。 */
     importLocal: (params: {
       grantToken: string;
       installPath?: string;
+      destinationGrantToken?: string;
       force?: boolean;
     }): Promise<
       | {
@@ -7633,7 +7640,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     listPluginEngines: (): Promise<import('../shared/pluginEngines.js').PluginEngineView[]> =>
       ipcRenderer.invoke('maker:list-plugin-engines'),
     /** Private account snapshot for one approved engine on this computer. */
-    getPluginEngineUsage: (key: string, task?: { sessionId: string }): Promise<import('@cindy/plugin-protocol').GhostHarnessUsage | null> =>
+    getPluginEngineUsage: (key: string, task?: import('../shared/pluginEngines.js').PluginEngineUsageTask): Promise<import('@cindy/plugin-protocol').GhostHarnessUsage | null> =>
       task ? ipcRenderer.invoke('maker:get-plugin-engine-usage', key, task) : ipcRenderer.invoke('maker:get-plugin-engine-usage', key),
     /** Asks engine plugins to republish their models (cooldown in main); results arrive as a change push. */
     refreshPluginEngines: (targetGhostId?: string): Promise<void> => ipcRenderer.invoke('maker:refresh-plugin-engines', targetGhostId),
@@ -8634,6 +8641,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
         projectPath?: string;
         /** 首个 Worker 的 Agent 所在电脑(远程供应商)；null = 任务所在电脑，缺省 = 跟 Lead。 */
         agentDeviceId?: string | null;
+        /** 可选：首个 Worker 绑定的已有伙伴 id。 */
+        botId?: string;
+        /** 可选：将 Lead 会话绑定到已有伙伴 id（从伙伴聊天拉起独立协同任务时传入）。 */
+        leadBotId?: string;
+        /** 可选：发起协同的源伙伴会话 id，用于记录任务归属与携带上下文。 */
+        sourceSessionId?: string;
+        /** 可选：从伙伴主对话发起协同时是否携带最近对话上下文（默认 true）。 */
+        carrySourceContext?: boolean;
       },
       // main handler 实际返回 teamId(见 enableOrcaInternal);此前类型写成 workflowId 是漂移。
     ): Promise<{
@@ -9038,8 +9053,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       claudeCode: boolean;
       codex: boolean;
       pi: boolean;
+      legacyMigrationPending?: boolean;
     }> => ipcRenderer.invoke('maker:memory:get-settings'),
     memoryGetSettingsState: (): Promise<{
+      legacyMigrationPending?: boolean;
       maker: boolean;
       claudeCode: boolean;
       codex: boolean;
@@ -9051,12 +9068,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     /** 启动期迁移旧版 renderer/native memory opt-out；null 表示 renderer marker 缺失。 */
     memoryPreserveLegacyMakerDisabled: (
       legacyRendererValue: boolean | null,
+      expectedOwnerId?: string,
     ): Promise<{
       maker: boolean;
       claudeCode: boolean;
       codex: boolean;
       pi: boolean;
-    }> => ipcRenderer.invoke('maker:memory:preserve-legacy-maker-disabled', legacyRendererValue),
+    }> => ipcRenderer.invoke('maker:memory:preserve-legacy-maker-disabled', legacyRendererValue,
+      ...(expectedOwnerId === undefined ? [] : [expectedOwnerId])),
     memoryResetSettings: (): Promise<{
       maker: boolean;
       claudeCode: boolean;

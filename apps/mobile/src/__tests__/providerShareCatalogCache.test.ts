@@ -371,4 +371,19 @@ describe('provider share catalog cache', () => {
     clearAllProviderShareCatalogs();
     expect(getCachedProviderShareCatalogs('controlled')).toBeUndefined();
   });
+
+  it('broadcasts [] to listeners on clearAll', async () => {
+    const events = vi.fn();
+    const off = subscribeProviderShareCatalogs('controlled', events);
+    try {
+      await refreshProviderShareCatalogs('controlled', async () => ({ shares: [rawShare()] }));
+      events.mockClear();
+
+      clearAllProviderShareCatalogs();
+      expect(events).toHaveBeenCalledWith([]);
+      expect(getCachedProviderShareCatalogs('controlled')).toBeUndefined();
+    } finally {
+      off();
+    }
+  });
 });

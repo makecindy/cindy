@@ -179,6 +179,14 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
     interruptedOnRestart: optional(boolean),
   })) },
   { ...read, channel: 'worktree:removal-preview', params: [sessionId], result: removalPreview },
+  { ...read, channel: 'worktree:restore-status', params: [sessionId], result: {
+    type: 'oneOf', variants: [
+      object({ state: choice('no-worktree') }),
+      object({ state: choice('present'), worktreePath: absolutePath, hasSnapshot: optional(boolean) }),
+      object({ state: choice('restorable'), worktreePath: absolutePath, hasSnapshot: boolean }),
+      object({ state: choice('gone'), worktreePath: absolutePath }),
+    ],
+  } },
   { ...read, channel: 'worktree:storage-overview', params: [], result: object({
     repos: array(object({
       baseRepo: text, name: text, idleCount: number, safeCount: number, activeCount: number,

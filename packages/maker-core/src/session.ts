@@ -2124,6 +2124,10 @@ export class Session {
     this.handle.retryFailedRuntimeCapabilityCapture?.();
   }
 
+  guardRemoteRunForArchive(runId: string, phase: 'check' | 'seal'): boolean {
+    return this.handle.guardRemoteRunForArchive?.(runId, phase) === true;
+  }
+
   /** Return the current per-session Pi runtime capability snapshot, if exposed. */
   getRuntimeCapabilities(): PiRuntimeCapabilityManifest | undefined {
     return this.handle.getRuntimeCapabilities?.();

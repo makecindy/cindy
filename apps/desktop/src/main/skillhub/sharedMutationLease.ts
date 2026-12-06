@@ -36,6 +36,7 @@ export interface SkillMutationWaitOptions {
   /** Total bounded wait shared across every requested Skill lock. */
   waitMs?: number;
   beforeAttempt?: () => void;
+  beforeSettlement?: () => void;
 }
 
 /** Nested projections reuse only leases in their own async call chain. */
@@ -162,7 +163,7 @@ export async function acquireSharedSkillMutationLease(
           }
         },
         complete(token: string) {
-          options.beforeAttempt?.();
+          (options.beforeSettlement ?? options.beforeAttempt)?.();
           assertActive(token);
           const existing = readPending(root, keys, !options.beforeAttempt).find((record) => record.token === token);
           if (!existing) return;

@@ -9,8 +9,14 @@ import {
 } from '@cindy/device-link';
 
 import { i18n } from '@/i18n';
+import { __testing as authOwnerTesting, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { clearAllDeviceProviders } from '@/device-link/deviceProvidersCache';
-import { clearAllProviderShareCatalogs } from '@/device-link/providerShareCatalogCache';
+import {
+  clearAllProviderShareCatalogs,
+  getCachedProviderShareCatalogs,
+  subscribeProviderShareCatalogs,
+} from '@/device-link/providerShareCatalogCache';
+import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import type { RemoteAgentCatalog } from '@/session/remoteAgentCatalogs';
 import {
   clearRemoteAgentCatalogRefreshCooldowns,
@@ -74,12 +80,16 @@ const receivedShare = {
 let root: Root;
 let host: HTMLDivElement;
 let latest: RemoteAgentCatalog[] = [];
+let latestSettled = false;
+let settledHistory: boolean[] = [];
 let retainedCatalog: ReturnType<typeof useRemoteAgentCatalogsWithStatus>['retainedCatalog'];
 let pendingCatalog: ReturnType<typeof useRemoteAgentCatalogsWithStatus>['pendingCatalog'];
 
 function Probe(props: Parameters<typeof useRemoteAgentCatalogsWithStatus>[0]) {
   const result = useRemoteAgentCatalogsWithStatus(props);
   latest = result.catalogs;
+  latestSettled = result.settled;
+  settledHistory.push(result.settled);
   retainedCatalog = result.retainedCatalog;
   pendingCatalog = result.pendingCatalog;
   return null;
@@ -369,6 +379,82 @@ describe('remote Agent catalogs with provider shares', () => {
     });
     await render({ enabled: true, controlledDeviceId: 'controlled', keepDeviceIds: ['share:missing'] });
     expect(latest.find((catalog) => catalog.deviceId === 'share:missing')?.status).toBe('error');
+  });
+
+  it('keeps settled false on the first render after switching controlledDeviceId until devices and shares load', async () => {
+    await render({ enabled: true, controlledDeviceId: 'controlled', keepDeviceIds: [] });
+    expect(latestSettled).toBe(true);
+
+    let resolveDevices!: (value: unknown) => void;
+    let resolveShares!: (value: unknown) => void;
+    link.readDeviceList.mockImplementationOnce(() => new Promise((r) => { resolveDevices = r; }));
+    link.invoke.mockImplementation((deviceId: string, channel: string) => {
+      if (channel === PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL && deviceId === 'other-host') {
+        return new Promise((r) => { resolveShares = r; });
+      }
+      return Promise.resolve({ providers: [] });
+    });
+
+    settledHistory = [];
+    await act(async () => {
+      root.render(<Probe enabled controlledDeviceId="other-host" keepDeviceIds={[]} />);
+    });
+    // Must NEVER flash settled=true on the switch frame before other-host finishes loading.
+    expect(settledHistory.every((value) => value === false)).toBe(true);
+    expect(latestSettled).toBe(false);
+
+    await act(async () => {
+      resolveDevices({ devices: [device('other-host', 'Other Mac')] });
+      await Promise.resolve();
+    });
+    expect(latestSettled).toBe(false);
+
+    await act(async () => {
+      resolveShares({ ready: true, shares: [] });
+      await Promise.resolve();
+    });
+    expect(latestSettled).toBe(true);
+  });
+
+  it('clears cached shares and broadcasts [] on auth owner or self-hosted relay switch', async () => {
+    const events = vi.fn();
+    const off = subscribeProviderShareCatalogs('controlled', events);
+    try {
+      setMobileAuthOwner('account-a', 'global');
+      await render({ enabled: true, controlledDeviceId: 'controlled', keepDeviceIds: [] });
+      expect(getCachedProviderShareCatalogs('controlled')).toHaveLength(1);
+      events.mockClear();
+
+      await act(async () => {
+        setMobileAuthOwner('account-b', 'global');
+      });
+      expect(events).toHaveBeenCalledWith([]);
+      expect(getCachedProviderShareCatalogs('controlled')).toBeUndefined();
+
+      await act(async () => root.unmount());
+      root = createRoot(host);
+      await render({ enabled: true, controlledDeviceId: 'controlled', keepDeviceIds: [] });
+      expect(getCachedProviderShareCatalogs('controlled')).toHaveLength(1);
+      events.mockClear();
+
+      await act(async () => {
+        setActiveSelfHostedRelay({
+          relayId: 'r1',
+          name: 'Custom',
+          baseUrl: 'https://relay.example.test',
+          credential: 'cred',
+          signing: null,
+        });
+      });
+      expect(events).toHaveBeenCalledWith([]);
+      expect(getCachedProviderShareCatalogs('controlled')).toBeUndefined();
+    } finally {
+      off();
+      await act(async () => {
+        setActiveSelfHostedRelay(null);
+        authOwnerTesting.reset();
+      });
+    }
   });
 
   it('does not re-fire openLink or refresh RPCs when keepOnly narrows from false to true with warm cache', async () => {

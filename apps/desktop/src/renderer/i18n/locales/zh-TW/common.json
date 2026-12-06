@@ -53,6 +53,18 @@
       "disconnect": "中斷千帆用量連線",
       "tokensLine": "剩餘 {{remaining}} / {{total}} Token"
     },
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "進階請求",
+      "chatRequests": "對話請求",
+      "completions": "程式碼補全",
+      "used": "已用 {{value}} {{unit}}",
+      "remaining": "剩餘 {{value}} {{unit}}",
+      "shared": "組織共享配額",
+      "sharedExhausted": "組織共享配額無法使用",
+      "unlimited": "無限額度"
+    },
     "bailianCodingConfirm": "確認連結帳號",
     "bailianCodingNote": "請確認剛登入的百鍊帳號下的 Coding Plan 就是這個連線使用的方案。餘量來自你在本次應用程式工作階段連結的帳號。",
     "stepFunPlan": {
@@ -2115,7 +2127,7 @@
       "terminalShell": "預設終端 shell",
       "composer": "訊息輸入",
       "linkOpen": "開啟連結",
-      "streamFade": "回覆動效",
+      "streamFade": "回覆動畫",
       "compatMode": "小技巧",
       "voiceInput": "語音",
       "import": "任務匯入",
@@ -2177,7 +2189,7 @@
         "add": "新增",
         "reload": "重新讀取 ~/.ssh/config",
         "connect": "連線",
-        "disconnect": "斷開",
+        "disconnect": "中斷連線",
         "remove": "移除",
         "expand": "展開 agent 設定",
         "collapse": "收起 agent 設定",
@@ -2278,7 +2290,7 @@
         "displayNamePlaceholder": "選填，僅在 Cindy 中顯示",
         "hostname": "主機名",
         "user": "使用者",
-        "port": "埠",
+        "port": "連接埠",
         "authMethod": "認證方式",
         "auth": {
           "agent": "SSH agent（推薦）",
@@ -2353,6 +2365,12 @@
         "errorWorkdirEmpty": "請輸入遠端工作目錄",
         "modelCatalogLoading": "模型目錄尚未就緒，請稍後重試",
         "modelCatalogFailed": "模型目錄讀取失敗，請在模型設定中重新整理後重試",
+        "codexNotInstalled": "SSH 主機尚未安裝 Codex。請在該主機上安裝後重試。",
+        "codexIncompatible": "SSH 主機上的 Codex 版本不相容。請更新後重試。",
+        "codexNotSignedIn": "請在 SSH 主機上登入 Codex，再重試。",
+        "codexDaemonUnavailable": "SSH 主機上的 Codex 常駐程序尚未就緒。請在該主機上啟動後重試。",
+        "sshTrustRequired": "請在連線至 SSH 主機時驗證主機指紋，再重試。",
+        "sshPassphraseRequired": "請連線至 SSH 主機並輸入私鑰密碼，再重試。",
         "noCompatibleModel": "沒有可用於 SSH 遠端的模型，請先在模型設定中連接相容的供應商",
         "errorWorkdirIsFile": "{{path}} 已存在但不是目錄，換一個路徑",
         "confirmCreateTitle": "目錄不存在，建立嗎？",
@@ -5889,6 +5907,7 @@
       "aria": "登出"
     },
     "memory": {
+      "migrationPending": "記憶設定等待移轉。",
       "title": "記憶",
       "description": "用於幫助使用者實現基於工作區的記憶，改變設定之後理論上需要新建 Agent 會話才會生效，如果覺得記憶系統出現問題可以點選 Reset 或者關閉。",
       "maker": {
@@ -6034,7 +6053,7 @@
         "unavailableBody": "輔助模型暫時無法使用。",
         "recovered": "輔助模型已恢復",
         "recoveredBody": "最近一次輔助請求已成功。",
-        "details": "詳細資料",
+        "details": "詳情",
         "settings": "輔助模型設定"
       },
       "viewSettings": "查看設定",
@@ -6212,7 +6231,8 @@
         "options": {
           "sparkle": "閃光",
           "orb": "光球",
-          "cat": "像素貓"
+          "cat": "像素貓",
+          "matrix": "點陣"
         }
       },
       "sparkleColor": {
@@ -6234,6 +6254,17 @@
           "ocean": "海洋",
           "sunset": "日落",
           "mint": "薄荷",
+          "silver": "銀白"
+        }
+      },
+      "matrixColor": {
+        "label": "點陣顏色",
+        "presets": {
+          "orange": "暖橙",
+          "green": "螢綠",
+          "crimson": "緋紅",
+          "ocean": "海洋",
+          "violet": "紫羅蘭",
           "silver": "銀白"
         }
       },
@@ -6579,7 +6610,7 @@
           "updatingBody": "更新完成後會自動恢復連線。",
           "selectPluginTitle": "選擇瀏覽器擴充功能",
           "selectPluginBody": "請開啟插件詳情，選擇「使用此瀏覽器擴充功能」，確認 Cindy 使用的擴充功能。",
-          "selectPlugin": "開啟插件",
+          "selectPlugin": "打開插件",
           "updatePluginTitle": "更新 Cindy Chrome 插件",
           "updatePluginBody": "已安裝的 Cindy Chrome 插件版本較舊，還不支援「我的瀏覽器」。更新到最新版後，再依提示把擴充功能裝進瀏覽器。",
           "updatePlugin": "前往更新",
@@ -7370,7 +7401,7 @@
             "checking": "正在檢查伺服器支援…",
             "unavailable": "當前伺服器尚未開放",
             "disabled": "已停用",
-            "none": "未繫結",
+            "none": "未關聯",
             "pending": "開啟 Telegram 並點選 Start 完成關聯",
             "awaiting_confirmation": "請在 Telegram 內確認切換裝置",
             "confirmed": "{{user}} 已關聯 @{{bot}}",
@@ -7426,7 +7457,7 @@
             },
             "mode": {
               "mention": "僅 @",
-              "always": "全部回應"
+              "always": "全回應"
             }
           }
         },
@@ -10275,7 +10306,7 @@
           "followAuxiliaryUnset": "跟隨系統輔助模型",
           "remoteQuickAnswerHint": "這個模型不在本機執行。快問快答只能從本機發出，會改用系統輔助模型。"
         },
-        "toolsTitle": "Tools",
+        "toolsTitle": "工具",
         "toolCount_other": "{{count}} 個",
         "permissionsTitle": "權限",
         "infoDescription": "描述",
@@ -11050,10 +11081,10 @@
         "tokenEditPlaceholder": "留空將刪除已存 token",
         "tokenSaved": "已儲存",
         "tokenHelp": "用於鑑權：Claude 會以 Authorization: Bearer 標頭傳送；Codex 僅支援 Bearer 型鑑權。",
-        "headers": "請求頭(可選)",
+        "headers": "請求標頭（選填）",
         "headerNamePlaceholder": "Header 名",
         "headerValuePlaceholder": "值",
-        "addHeader": "新增請求頭",
+        "addHeader": "新增請求標頭",
         "removeRow": "刪除此行"
       },
       "errors": {
@@ -12238,7 +12269,7 @@
   },
   "contentHeader": {
     "toggleSidebar": "切換側邊欄",
-    "exitFullscreen": "退出全螢幕",
+    "exitFullscreen": "結束全螢幕",
     "collapseSidebar": "收起側邊欄",
     "expandSidebar": "展開側邊欄",
     "collapsePanel": "收起",
@@ -13703,7 +13734,7 @@
       },
       "memberStatus": {
         "paused": "已暫停",
-        "unavailable": "無法使用"
+        "unavailable": "不可用"
       },
       "mention": {
         "all": "所有人",
@@ -14376,7 +14407,7 @@
         "dissolveNote": "解散後無法恢復。所有成員將無法傳送訊息，進行中的工作會停止，邀請會失效。成員仍可查看原本有權存取的歷史訊息。",
         "hide": "從我的列表移除",
         "hideNote": "從你所有裝置的列表中移除此群聊。不改變成員關係，不刪除歷史訊息、不停止進行中的工作，也不影響其他成員。",
-        "leave": "退出群聊",
+        "leave": "退出群組",
         "leaveNote": "你和你的夥伴將退出此群聊，不再接收新訊息，也無法查看群歷史。",
         "unavailable": "目前伺服器或電腦尚不支援此操作。",
         "dissolved": "群聊已解散，仍可查看有權存取的歷史訊息。",
@@ -14507,7 +14538,7 @@
         "deleteBody": "刪除後夥伴不再使用這個技能，內容無法復原。之後需要時，可以在對話裡請它重新記下。",
         "unsavedTitle": "尚有未儲存的修改",
         "unsavedDescription": "離開後會捨棄這次對技能的修改。",
-        "discard": "放棄修改",
+        "discard": "捨棄修改",
         "continueEditing": "繼續編輯",
         "descriptionLabel": "什麼時候用",
         "bodyLabel": "做法"
@@ -14802,7 +14833,7 @@
         "connecting": "連線中…",
         "offline": "已離線",
         "conflict": "另一台裝置正在使用這個機器人",
-        "error": "發生錯誤",
+        "error": "出錯",
         "idle": "未連線"
       },
       "remove": "移除",
@@ -16718,7 +16749,7 @@
         "viaSource": "來源：{{source}}",
         "emptyTitle": "暫無可用來源",
         "emptyDesc": "連線一個支援當前模型的來源後即可選擇",
-        "disconnected": "已斷開"
+        "disconnected": "已中斷"
       },
       "agentSwitch": {
         "hint": "選擇切換到 {{agent}} 後使用的模型"
@@ -16762,7 +16793,7 @@
         "providerGroupUnassigned": "開始後由電腦組選一台電腦，用量依那台顯示",
         "routeTaskEffort": "推理強度只對這個任務生效（路由「{{name}}」本身不變）"
       },
-      "modelListAria": "模型清單",
+      "modelListAria": "模型列表",
       "speed": {
         "label": "速度",
         "standard": "標準",
@@ -17205,7 +17236,7 @@
     },
     "deviceSwitcher": {
       "label": "裝置",
-      "localHint": "在這臺電腦上執行",
+      "localHint": "在這台電腦上執行",
       "onlineHint": "已連線，可在其上建立",
       "offlineHint": "離線 · 連上後可用",
       "attachmentsDropped": "已移除 {{count}} 個附件：它們是上一臺裝置上的檔案",
@@ -17981,6 +18012,8 @@
       "piRetryHistoryUnavailable": "這則訊息未送出。Pi 讀取傳送所需的歷史記錄時失敗。你可以重試，或在新任務中繼續。",
       "upstreamStatusError": "模型供應商服務回傳異常（HTTP {{status}}），本次回覆未完成。",
       "messageNotSent": "這則訊息未送出。",
+      "sharedTurnBusy": "這則訊息未送出：執行 Agent 的電腦還在處理上一則訊息。請稍後重試。",
+      "sharedTurnStopped": "這則訊息未送出：執行 Agent 的電腦在送出前停止了它。",
       "acpPluginUpdateInterrupted": "引擎插件為更新而停止，本輪已中斷。插件重啟後，可在原任務繼續。",
       "replyFailed": "回覆未完成",
       "queuedSendRecovery": "上一則訊息尚未傳送。點選「重試」可原樣傳送。傳送新訊息會取代這一則。",
@@ -18168,7 +18201,7 @@
       "dismissTitle": "暫不恢復"
     },
     "media": {
-      "clickToZoom": "點擊放大",
+      "clickToZoom": "點選放大",
       "audioProgress": "播放進度",
       "audioPlay": "播放音訊",
       "audioPause": "暫停音訊",
@@ -18670,7 +18703,7 @@
       "openInSidebarFileBrowser": "在檔案列表中定位",
       "openInSidebarFileBrowserFailed": "在側邊欄檔案瀏覽器中開啟失敗",
       "openInSidebarFileBrowserOutsideWorkdir": "該檔案不在當前任務工作目錄內，無法在側邊欄檔案瀏覽器中定位",
-      "openInDefaultBrowser": "在瀏覽器開啟",
+      "openInDefaultBrowser": "在瀏覽器中檢視",
       "copyLink": "複製連結",
       "addPrToHeader": "加入頂欄",
       "prAlreadyInHeader": "已在頂欄",
@@ -18929,7 +18962,7 @@
       "botTitle": "本次成果",
       "relatedFiles": "相關檔案 {{count}}",
       "openWebPreview": "開啟網頁預覽",
-      "showMore": "顯示另外 {{count}} 個",
+      "showMore": "再顯示 {{count}} 個",
       "showLess": "收起",
       "artifactLabel": "成品",
       "formats": {
@@ -20234,7 +20267,7 @@
       "branchTooltip": "當前分支：{{branch}}",
       "pr": {
         "status": {
-          "open": "開放中",
+          "open": "開啟中",
           "draft": "草稿",
           "merged": "已合併",
           "closed": "已關閉"
@@ -20328,7 +20361,7 @@
             "timeout": "裝置碼已過期，請重試取得新裝置碼。"
           },
           "account": {
-            "checking": "正在檢查 GitHub 連接…",
+            "checking": "正在檢查 GitHub 連線…",
             "connected": "已連接 · @{{login}}",
             "missing": "連接 GitHub 後即可使用。",
             "auth": "授權已失效，請重新登入或更換下方備用 Token。",
@@ -20764,7 +20797,7 @@
       "status": {
         "active": "啟用",
         "paused": "已暫停",
-        "expired": "單次",
+        "expired": "一次",
         "running": "執行中"
       },
       "summary": {
@@ -21480,7 +21513,7 @@
           "gpt": "GPT",
           "gpt-budget": "GPT 折扣",
           "google": "Google",
-          "china": "China"
+          "china": "中國"
         },
         "effortHeading": "推理強度",
         "effortDefault": "預設",
@@ -21901,7 +21934,7 @@
       "alreadyDuplicate": "已標記為重複",
       "markDuplicateDisabled": "標記為重複（已停用）",
       "markDuplicate": "標記為重複…",
-      "privateNoDuplicate": "私有 Issue 不參與重複鏈路"
+      "privateNoDuplicate": "私有 Issue 無法設定重複關聯"
     },
     "duplicate": {
       "marked": "已標記為重複",
@@ -22516,6 +22549,7 @@
       "notFound": "這個 Skill 已不存在，請返回列表重新整理",
       "managementApiUnavailable": "Hub 管理 API 暫未就緒，請稍後再試",
       "invalidVisibility": "目前組織暫不支援此可見範圍，請選擇公開發布",
+      "unsupportedCapability": "連接到這台電腦時暫不支援此操作。",
       "default": "操作失敗，請稍後重試"
     },
     "installPicker": {
@@ -23154,7 +23188,21 @@
         "deviceOutdated": "{{device}} 的 Cindy 版本過舊，更新後才能執行 Worker。",
         "dirRejected": "{{device}} 上找不到這個目錄或不允許使用。Worker 沒有建立。",
         "dirUnavailable": "{{device}} 上的目錄暫時無法存取。請檢查連線或網路磁碟後重試。Worker 沒有建立。"
-      }
+      },
+      "memberLabel": "成員",
+      "temporaryWorker": "臨時 Worker",
+      "companionHint": "沿用該夥伴的模型設定、記憶、技能與能力。",
+      "enableBotCollabTitle": "由 {{name}} 發起協同",
+      "enableBotCollabDescription": "開啟一條由 {{name}} 統籌的獨立協同任務，並選一位夥伴或臨時 Worker 加入。",
+      "companionLeadDefaultTitle": "{{name}} · 協同",
+      "companionGoalLabel": "這次協同要做什麼",
+      "carrySourceContext": "帶上與 {{name}} 最近的對話上下文（{{count}} 則）",
+      "companionGoalPlaceholderWithContext": "說明本次目標或分工（留空則沿用與 {{name}} 最近的對話繼續）",
+      "companionGoalPlaceholderNoContext": "描述這次想一起完成的任務或交給對方做的事…",
+      "companionDefaultContinueTask": "請結合上面與 {{name}} 最近的對話上下文，給出你的專業建議或下一步方案，並向 {{name}} 回報。",
+      "companionNeedsUpdate": "需更新",
+      "companionNeedsUpdateTip": "請先更新「{{device}}」上的 Cindy，再拉取這台電腦上的夥伴參與協同。",
+      "remoteCompanionHint": "將在「{{device}}」上以該夥伴身份執行，沿用那台電腦上的記憶、Skill 與模型設定。"
     },
     "rolePill": {
       "unread": "未讀更新",
@@ -23205,7 +23253,11 @@
       "viewWorkerInMainWindow": "在主視窗查看",
       "remoteWorkerLoading": "正在讀取 {{device}} 上的任務…",
       "remoteWorkerUnreachable": "{{device}} 目前無法連線，恢復後會自動顯示這個 Worker 的任務。",
-      "closeAria": "關閉"
+      "closeAria": "關閉",
+      "leadCompanionLabel": "主夥伴 · {{name}}",
+      "expandSplitWorkers": "並排顯示兩個協同視窗",
+      "collapseSplitWorkers": "切回單個協同視窗",
+      "carriedSourceContextBadge": "已帶入最近對話"
     },
     "workerProject": {
       "missingDirectory": "目錄已不存在，請重新選擇。",
@@ -23706,7 +23758,7 @@
           "invoiceTitle": "發票抬頭",
           "contact": "聯絡人",
           "phone": "聯絡電話",
-          "email": "信箱"
+          "email": "電子郵件"
         },
         "selfService": {
           "subtitle": "填寫開票資訊，送出後自動進入開票流程。",
@@ -24753,7 +24805,7 @@
         "conflictConfirm": {
           "title": "兩台電腦改到了同一處",
           "description": "確認後會建立獨立任務，由 Agent 把兩邊的修改合在一起，兩邊的功能都會保留；無法同時保留時會先問你。取消將放棄本次合併，兩邊的個人版都不變。",
-          "confirm": "確認並處理",
+          "confirm": "確認並解決",
           "cancel": "取消合併"
         }
       }
@@ -25888,7 +25940,7 @@
     "open": "開啟預覽",
     "zoomIn": "放大",
     "zoomOut": "縮小",
-    "fit": "符合視窗",
+    "fit": "適應視窗",
     "actualSize": "原始尺寸（1:1）",
     "save": "儲存原件",
     "share": "分享",
@@ -26102,7 +26154,7 @@
     "title": "智慧路由",
     "description": "把模型供應商裡已有的幾個來源合成一個可選項。選模型時在「智慧路由」裡選它，由 Cindy 決定這次用哪個來源。",
     "routes": "路由",
-    "routesDescription": "把幾個來源合成一個選項。自訂路由把幾個指定的模型放在一起，由路由挑一個用；合併的供應商把同一家的幾個帳號、幾台電腦合成一個，模型照常自己選，由路由決定用哪個。同一家的會自動合好。",
+    "routesDescription": "把幾個來源合成一個選項。智慧模型把幾個指定的模型放在一起，由路由挑一個用；智慧供應商把同一家的幾個帳號、幾台電腦合成一個，模型照常自己選，由路由決定用哪個。同一家的會自動合好。",
     "sourceCount_other": "{{count}} 個來源",
     "strategy": {
       "expiring": {
@@ -26152,7 +26204,7 @@
       "managedBy": "目前由「{{name}}」持續託管",
       "detach": "解除託管",
       "detached": "已解除智慧路由託管，保留目前模型",
-      "autoTab": "自動",
+      "autoTab": "智慧模型",
       "routeDefault": "路由預設",
       "taskEffortHint": "僅目前任務",
       "draftEffortHint": "僅此次任務",
@@ -26216,8 +26268,8 @@
       "noteHint": "寫明這條路由適合做什麼，AI 選擇模型時會參考。",
       "notePlaceholder": "例如：複雜架構設計、疑難排錯，或日常輕量改動",
       "routeType": "路由類型",
-      "routeTypeModel": "自訂路由",
-      "routeTypeProvider": "合併的供應商",
+      "routeTypeModel": "智慧模型",
+      "routeTypeProvider": "智慧供應商",
       "switchTypeConfirmTitle": "切換路由類型？",
       "switchTypeConfirmDescription": "已經加入的來源會被移除。名稱、選法與例外會保留。",
       "switchTypeConfirmTargetWarning": "其他路由中指向這條路由的時段例外也會移除。",
@@ -26242,8 +26294,8 @@
       "chooseModel": "選一個模型",
       "editSource": "編輯來源",
       "duplicateSource": "這條路由已包含該來源、模型和引擎。",
-      "mergedUnavailable": "合併的供應商暫時無法使用",
-      "coveredByMerged": "已包含在合併的 {{name}} 裡，只算一次",
+      "mergedUnavailable": "智慧供應商暫時無法使用",
+      "coveredByMerged": "已包含在智慧供應商 {{name}} 裡，只算一次",
       "notConnected": "沒有連線",
       "remove": "移出這個路由",
       "useSource": "讓這個路由使用 {{name}}",
@@ -26360,8 +26412,8 @@
       "sameModelsCount_other": "只用它的 {{count}} 個同名模型"
     },
     "kinds": {
-      "byModel": "自訂路由",
-      "byProvider": "合併的供應商"
+      "byModel": "智慧模型",
+      "byProvider": "智慧供應商"
     },
     "buddies": {
       "title": "夥伴的模型",

@@ -157,7 +157,7 @@
     "subTabAll": "Tutti"
   },
   "modelGroups": {
-    "title": "Gruppi di modelli",
+    "title": "Modelli intelligenti",
     "routing": "Instradamento intelligente",
     "sourceCount_one": "{{count}} fonte",
     "sourceCount_other": "{{count}} fonti",
@@ -213,12 +213,12 @@
       "managedBy": "Gestito da “{{name}}”",
       "detach": "Scollega",
       "detached": "Scollegato dall’instradamento intelligente. Il modello attuale viene mantenuto.",
-      "autoTab": "Automatico",
+      "autoTab": "Modelli intelligenti",
       "routeDefault": "Predefinito dell'instradamento",
       "taskEffortHint": "Solo questa attività",
       "draftEffortHint": "Solo questa attività",
       "allRoutes": "Tutti",
-      "customRoutes": "Instradamenti personalizzati",
+      "customRoutes": "Modelli intelligenti",
       "switchUnavailableWhy": "Al momento “{{name}}” non offre una fonte utilizzabile per questa attività. Il modello non è cambiato. {{reasons}}",
       "skippedSource": "{{source}}: {{reason}}",
       "switchFailedWhy": "Impossibile passare a “{{name}}”: {{reason}}",

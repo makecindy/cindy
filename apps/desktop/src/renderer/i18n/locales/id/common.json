@@ -53,6 +53,18 @@
       "disconnect": "Putuskan kuota Qianfan",
       "tokensLine": "Tersisa {{remaining}} dari {{total}} token"
     },
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "permintaan premium",
+      "chatRequests": "permintaan chat",
+      "completions": "pelengkapan",
+      "used": "Terpakai {{value}} {{unit}}",
+      "remaining": "Tersisa {{value}} {{unit}}",
+      "shared": "Kuota bersama organisasi",
+      "sharedExhausted": "Kuota bersama tidak tersedia",
+      "unlimited": "Tanpa batas"
+    },
     "bailianCodingConfirm": "Konfirmasi penautan akun",
     "bailianCodingNote": "Pastikan koneksi ini menggunakan Coding Plan dari akun Bailian yang baru saja digunakan untuk masuk. Kuota berasal dari akun yang ditautkan selama sesi ini.",
     "stepFunPlan": {
@@ -2388,6 +2400,12 @@
         "errorWorkdirEmpty": "Masukkan direktori kerja remote",
         "modelCatalogLoading": "Katalog model belum siap, coba lagi nanti",
         "modelCatalogFailed": "Gagal memuat katalog model; muat ulang di pengaturan model lalu coba lagi",
+        "codexNotInstalled": "Codex belum terpasang di host SSH. Siapkan Codex di sana, lalu coba lagi.",
+        "codexIncompatible": "Versi Codex di host SSH tidak kompatibel. Perbarui versi tersebut, lalu coba lagi.",
+        "codexNotSignedIn": "Masuk ke Codex di host SSH, lalu coba lagi.",
+        "codexDaemonUnavailable": "Daemon Codex di host SSH belum siap. Jalankan daemon di sana, lalu coba lagi.",
+        "sshTrustRequired": "Verifikasi sidik jari host saat terhubung melalui SSH, lalu coba lagi.",
+        "sshPassphraseRequired": "Hubungkan ke host SSH dan masukkan frasa sandi kunci privat, lalu coba lagi.",
         "noCompatibleModel": "Tidak ada model yang tersedia untuk SSH remote; sambungkan penyedia yang kompatibel di pengaturan model dulu",
         "errorWorkdirIsFile": "{{path}} sudah ada tetapi bukan direktori, pilih path lain",
         "confirmCreateTitle": "Direktori belum ada, buat sekarang?",
@@ -5936,6 +5954,7 @@
       "aria": "Keluar"
     },
     "memory": {
+      "migrationPending": "Pengaturan memori sedang menunggu migrasi.",
       "title": "Memori",
       "description": "Menyediakan memori per ruang kerja. Setelah mengubah pengaturan, biasanya perlu sesi Agent baru agar berlaku; kalau memori tidak normal, klik “Reset” atau matikan.",
       "maker": {
@@ -6294,7 +6313,8 @@
         "options": {
           "sparkle": "Kilau",
           "orb": "Bola cahaya",
-          "cat": "Kucing piksel"
+          "cat": "Kucing piksel",
+          "matrix": "Matriks titik"
         }
       },
       "sparkleColor": {
@@ -6316,6 +6336,17 @@
           "ocean": "Samudra",
           "sunset": "Senja",
           "mint": "Mint",
+          "silver": "Perak"
+        }
+      },
+      "matrixColor": {
+        "label": "Warna matriks titik",
+        "presets": {
+          "orange": "Oranye hangat",
+          "green": "Hijau fosfor",
+          "crimson": "Merah tua",
+          "ocean": "Samudra",
+          "violet": "Ungu",
           "silver": "Perak"
         }
       },
@@ -18059,6 +18090,8 @@
       "piRetryHistoryUnavailable": "Pesanmu tidak terkirim. Pi tidak dapat membaca riwayat yang diperlukan untuk mengirimnya. Kamu bisa mencoba lagi, atau melanjutkan di tugas baru.",
       "upstreamStatusError": "Layanan penyedia model mengembalikan galat (HTTP {{status}}). Balasan ini tidak selesai.",
       "messageNotSent": "Pesanmu tidak terkirim.",
+      "sharedTurnBusy": "Pesanmu tidak terkirim. Komputer yang menjalankan Agent masih memproses pesan sebelumnya. Coba lagi sebentar lagi.",
+      "sharedTurnStopped": "Pesanmu tidak terkirim. Komputer yang menjalankan Agent menghentikannya sebelum dikirim.",
       "acpPluginUpdateInterrupted": "Plugin engine dihentikan untuk pembaruan sehingga balasan ini terputus. Anda dapat melanjutkan tugas ini setelah Plugin dimulai ulang.",
       "replyFailed": "Balasan belum selesai",
       "queuedSendRecovery": "Pesanmu tidak terkirim. Pilih Coba lagi untuk mengirim apa adanya. Mengirim pesan baru akan menggantikannya.",
@@ -22609,6 +22642,7 @@
       "notFound": "Skill ini sudah tidak ada. Kembali ke daftar dan muat ulang",
       "managementApiUnavailable": "API pengelolaan Hub belum siap. Coba lagi nanti",
       "invalidVisibility": "Organisasi ini belum mendukung cakupan visibilitas tersebut. Pilih publikasi publik",
+      "unsupportedCapability": "Tindakan ini tidak tersedia saat terhubung ke komputer ini.",
       "default": "Tindakan tidak dapat diselesaikan. Coba lagi nanti."
     },
     "installPicker": {
@@ -23247,7 +23281,21 @@
         "deviceOutdated": "Cindy di {{device}} sudah usang. Perbarui untuk menjalankan Worker di sana.",
         "dirRejected": "Direktori tidak ditemukan di {{device}} atau tidak boleh dipakai. Worker tidak dibuat.",
         "dirUnavailable": "Direktori di {{device}} sementara tidak bisa diakses. Periksa koneksi atau drive jaringan, lalu coba lagi. Worker tidak dibuat."
-      }
+      },
+      "memberLabel": "Kolaborator",
+      "temporaryWorker": "Worker Sementara",
+      "companionHint": "Menggunakan model, memori, Skill, dan kemampuan rekan ini.",
+      "enableBotCollabTitle": "Mulai kolaborasi dengan {{name}}",
+      "enableBotCollabDescription": "Buat tugas kolaborasi terpisah yang dipimpin {{name}} dan pilih partner atau Worker sementara.",
+      "companionLeadDefaultTitle": "{{name}} · Kolaborasi",
+      "companionGoalLabel": "Apa yang ingin dikerjakan bersama?",
+      "carrySourceContext": "Sertakan percakapan terbaru dengan {{name}} ({{count}} pesan)",
+      "companionGoalPlaceholderWithContext": "Jelaskan tujuan atau tugas (biarkan kosong untuk melanjutkan percakapan terbaru dengan {{name}})",
+      "companionGoalPlaceholderNoContext": "Jelaskan tugas yang ingin dikerjakan bersama…",
+      "companionDefaultContinueTask": "Tinjau konteks percakapan terbaru dengan {{name}} di atas, berikan saran atau langkah berikutnya, lalu laporkan ke {{name}}.",
+      "companionNeedsUpdate": "Perlu pembaruan",
+      "companionNeedsUpdateTip": "Perbarui Cindy di \"{{device}}\" untuk mengundang Buddy dari komputer tersebut.",
+      "remoteCompanionHint": "Berjalan sebagai Buddy ini di \"{{device}}\", menggunakan memori, Skill, dan pengaturan model di sana."
     },
     "rolePill": {
       "unread": "Pembaruan belum dibaca",
@@ -23299,7 +23347,11 @@
       "viewWorkerInMainWindow": "Lihat di jendela utama",
       "remoteWorkerLoading": "Memuat tugas di {{device}}…",
       "remoteWorkerUnreachable": "{{device}} tidak bisa dihubungi saat ini. Tugas Worker ini akan muncul lagi setelah tersambung.",
-      "closeAria": "Tutup"
+      "closeAria": "Tutup",
+      "leadCompanionLabel": "Lead · {{name}}",
+      "expandSplitWorkers": "Tampilkan dua panel Worker berdampingan",
+      "collapseSplitWorkers": "Kembali ke satu panel Worker",
+      "carriedSourceContextBadge": "Konteks terbaru disertakan"
     },
     "workerProject": {
       "missingDirectory": "Direktori ini sudah tidak ada. Pilih direktori lain.",
@@ -26212,7 +26264,7 @@
     "title": "Grup model",
     "description": "Gabungkan beberapa sumber di Penyedia model menjadi satu pilihan. Pilih di “Grup model” saat memilih model, dan Cindy menentukan sumber mana yang dipakai.",
     "routes": "Mode",
-    "routesDescription": "Satu mode berisi beberapa sumber; saat membuat tugas baru, satu sumber dipilih menurut aturan mode itu.",
+    "routesDescription": "Gabungkan beberapa sumber menjadi satu pilihan. Model cerdas mengumpulkan beberapa model tertentu dan memilih satu untuk digunakan. Penyedia cerdas menyatukan beberapa akun atau komputer dari penyedia yang sama: pilih model seperti biasa dan rute menentukan mana yang menjalankannya. Penyedia dengan merek yang sama digabungkan secara otomatis.",
     "sourceCount_one": "{{count}} sumber",
     "sourceCount_other": "{{count}} sumber",
     "strategy": {
@@ -26264,7 +26316,7 @@
       "managedBy": "Dikelola oleh “{{name}}”",
       "detach": "Lepaskan",
       "detached": "Dilepas dari perutean pintar. Model saat ini dipertahankan.",
-      "autoTab": "Otomatis",
+      "autoTab": "Model cerdas",
       "routeDefault": "Bawaan rute",
       "taskEffortHint": "Hanya Tugas ini",
       "draftEffortHint": "Hanya Tugas ini",
@@ -26328,8 +26380,8 @@
       "noteHint": "Jelaskan kapan rute ini sebaiknya dipakai agar AI dapat memilihnya dengan tepat.",
       "notePlaceholder": "mis. arsitektur kompleks, debugging mendalam, atau tugas ringan harian",
       "routeType": "Jenis rute",
-      "routeTypeModel": "Rute model",
-      "routeTypeProvider": "Rute penyedia",
+      "routeTypeModel": "Model cerdas",
+      "routeTypeProvider": "Penyedia cerdas",
       "switchTypeConfirmTitle": "Ganti jenis rute?",
       "switchTypeConfirmDescription": "Sumber yang sudah ditambahkan akan dihapus. Nama, aturan pemilihan, dan pengecualian tetap.",
       "switchTypeConfirmTargetWarning": "Pengecualian waktu di rute lain yang menunjuk ke rute ini juga akan dihapus.",
@@ -26354,8 +26406,8 @@
       "chooseModel": "Pilih model",
       "editSource": "Edit sumber",
       "duplicateSource": "Kombinasi sumber, model, dan harness ini sudah ada di rute.",
-      "mergedUnavailable": "Penyedia gabungan tidak tersedia",
-      "coveredByMerged": "Sudah menjadi bagian dari gabungan {{name}}; dihitung sekali",
+      "mergedUnavailable": "Penyedia cerdas tidak tersedia",
+      "coveredByMerged": "Sudah termasuk dalam penyedia cerdas {{name}}; dihitung sekali",
       "notConnected": "Belum tersambung",
       "remove": "Keluarkan dari mode ini",
       "useSource": "Biarkan mode ini memakai {{name}}",
@@ -26476,8 +26528,8 @@
       "sameModelsCount_other": "Hanya {{count}} model yang cocok"
     },
     "kinds": {
-      "byModel": "Berdasarkan model",
-      "byProvider": "Berdasarkan penyedia"
+      "byModel": "Model cerdas",
+      "byProvider": "Penyedia cerdas"
     },
     "buddies": {
       "title": "Model buddy",
