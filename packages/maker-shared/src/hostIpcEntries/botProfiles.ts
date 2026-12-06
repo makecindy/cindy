@@ -37,6 +37,8 @@ const PROFILE: HostIpcSchema = {
       skillMode: capabilityMode, skillsExcluded: texts, toolsetMode: capabilityMode, toolsets: texts,
       mcpMode: capabilityMode, mcpServers: texts, mcpServerNames: { type: 'record', values: text, optional: true },
       memory: flag, permissions: { ...text, enum: ['ask', 'auto', 'trusted'] },
+      // 伙伴级默认预算随投影下发；缺了会把已保存值显示成「跟随模型默认」并触发 result_mismatch。
+      contextWindowBudget: { ...nullableNumber, optional: true },
       inputHandoff: { ...flag, literal: false, optional: true },
       allowSchedulerFollow: { ...flag, literal: true, optional: true },
       projectMode: { ...flag, literal: true, optional: true },
