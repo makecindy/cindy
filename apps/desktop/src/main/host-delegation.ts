@@ -21,7 +21,7 @@ import { HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared
 import { createIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { guardIpcRegistration, type IpcChannelUsage } from './ipcChannelUsage';
-import { startHostEventStream, type HostConnectionState } from '@cindy/maker-shared/host-event-stream';
+import { HostEventAuthorizationError, startHostEventStream, type HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 
 export interface HostDelegationConfig {
   readonly baseUrl: string;
@@ -87,6 +87,9 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
       });
       const text = await response.text();
       if (!response.ok) {
+        if (path === '/api/auth/state' && response.status === 401) {
+          throw new HostEventAuthorizationError('Host authorization is required');
+        }
         if (path.startsWith('/control/im-client/')) {
           let code: unknown;
           try { code = (JSON.parse(text) as { error?: unknown } | null)?.error; } catch { /* No typed response. */ }
@@ -620,6 +623,7 @@ export interface HostEventBridgeInput {
   readonly baseUrl: string;
   readonly token: string;
   readonly instanceId?: string;
+  readonly owner?: () => { dataOwnerId: string | null; ownerGeneration: number };
   readonly broadcast: (payload: unknown) => void;
   readonly onSettingsChanged?: (domain: string, value: unknown) => void;
   readonly onSessionChanged?: (event: unknown) => void;
@@ -644,15 +648,39 @@ export interface HostEventBridgeInput {
  * Relay the host's runtime event stream into every window on the same push
  * channel the embedded runtime uses.
  */
-export function startHostEventBridge(input: HostEventBridgeInput): (() => void) & { reconnect(): void } {
+export function startHostEventBridge(input: HostEventBridgeInput) {
+  let subscribedOwner: ReturnType<NonNullable<HostEventBridgeInput['owner']>> | undefined;
+  const refreshOwner = () => {
+    const owner = input.owner?.();
+    if (subscribedOwner && owner && (owner.dataOwnerId !== subscribedOwner.dataOwnerId
+      || owner.ownerGeneration !== subscribedOwner.ownerGeneration)) {
+      subscribedOwner = undefined;
+      connection.reconnect();
+    }
+  };
   const connection = startHostEventStream({
     confirmations: true,
-    open: (query, signal) => fetch(`${input.baseUrl}/events${query}`, {
-      headers: { authorization: `Bearer ${input.token}`,
-        ...(input.instanceId ? { 'x-cindy-host-instance': input.instanceId } : {}) }, signal, redirect: 'error',
-    }),
+    open: async (query, signal) => {
+      subscribedOwner = undefined;
+      if (input.owner) await input.beforeEvents?.(signal);
+      signal.throwIfAborted();
+      const owner = input.owner?.();
+      subscribedOwner = owner;
+      return fetch(`${input.baseUrl}/events${query}`, {
+        headers: { authorization: 'Bearer ' + input.token,
+          ...(input.instanceId ? { 'x-cindy-host-instance': input.instanceId } : {}),
+          ...(owner ? {
+            'x-cindy-host-owner': owner.dataOwnerId ?? '',
+            'x-cindy-host-owner-generation': String(owner.ownerGeneration),
+          } : {}),
+        }, signal, redirect: 'error',
+      });
+    },
+    beforeEvents: async (signal) => {
+      await input.beforeEvents?.(signal);
+      if (!signal.aborted) refreshOwner();
+    },
     onState: state => input.onConnectionState?.(state),
-    beforeEvents: input.beforeEvents,
     onError: input.onError,
     onEvent: payload => {
       if (payload?.type === 'input_projection') {
@@ -662,7 +690,9 @@ export function startHostEventBridge(input: HostEventBridgeInput): (() => void) 
       } else if (payload?.type === 'interaction_dismissed') {
         input.onInteractionDismissed?.({ sessionId: payload.sessionId, requestId: payload.requestId, reason: payload.reason });
       } else if (payload?.type === 'auth_changed') {
-        input.onAuthChanged?.(payload);
+        // A replay may contain an owner event older than the preflight snapshot.
+        if (!subscribedOwner || typeof payload.ownerGeneration !== 'number'
+          || payload.ownerGeneration >= subscribedOwner.ownerGeneration) input.onAuthChanged?.(payload);
       } else if (payload?.type === 'schedule_event') {
         input.onScheduleEvent?.(payload.event, payload.ownerStamp);
       } else if (payload?.type === 'plugin_push') {
@@ -692,5 +722,8 @@ export function startHostEventBridge(input: HostEventBridgeInput): (() => void) 
       }
     },
   });
-  return Object.assign(() => connection.stop(), { reconnect: () => connection.reconnect() });
+  return Object.assign(() => connection.stop(), {
+    reconnect: () => connection.reconnect(),
+    refreshOwner,
+  });
 }
