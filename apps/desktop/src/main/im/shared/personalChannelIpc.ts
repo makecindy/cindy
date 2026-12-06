@@ -7,6 +7,7 @@
  * 改动广播 imPersonalChannel:changed, 设置页与主页列表据此刷新。
  */
 
+import { assertDesktopImWritable } from '../clientImControl.js';
 import { BrowserWindow, ipcMain } from 'electron';
 import { eq } from 'drizzle-orm';
 
@@ -75,6 +76,7 @@ function channelOf(payload: unknown): PersonalChannel {
 }
 
 async function setProject(channel: PersonalChannel, projectDir: unknown): Promise<PersonalChannelState> {
+  assertDesktopImWritable(channel);
   const ownerKey = activeOwnerScopeKey();
   assertOwnerScopeSettledForWrite(ownerKey);
   if (projectDir !== null && typeof projectDir !== 'string') throwIpcError('INVALID_PARAMS', 'projectDir is invalid');
@@ -92,6 +94,7 @@ async function setProject(channel: PersonalChannel, projectDir: unknown): Promis
 }
 
 async function setCompanion(channel: PersonalChannel, botId: unknown): Promise<PersonalChannelState> {
+  assertDesktopImWritable(channel);
   const ownerKey = activeOwnerScopeKey();
   assertOwnerScopeSettledForWrite(ownerKey);
   if (channel === 'wechat') throwIpcError('INVALID_PARAMS', 'wechat uses wechatBot:set-companion');
