@@ -2576,9 +2576,17 @@ export function registerMakerSessionAgentSwitchHandler(
       }
       const localWindowRequest = !!onUserSwitchRequested && !isDeviceLinkInvoke();
       const run = () => performSessionAgentSwitch(deps, { ...request, localWindowRequest });
-      return typeof sessionId === 'string' && sessionId && deps.withSessionLock
+      const switched = typeof sessionId === 'string' && sessionId && deps.withSessionLock
         ? deps.withSessionLock(sessionId, run)
         : run();
+      // Electron's own handler error line names no task; this one ties the refusal to it.
+      return switched.catch((err: unknown) => {
+        deps.log.warn('agent-switch: switch request failed', {
+          sessionId: typeof sessionId === 'string' ? sessionId : undefined,
+          code: isIpcError(err) ? err.code : undefined,
+        });
+        throw err;
+      });
     },
   );
   registry.handle(

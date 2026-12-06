@@ -531,6 +531,7 @@ import {
   createHostRelaunchActivityClientDelegate,
   registerHostDelegatedIpc,
   registerHostDelegatedSync,
+  forwardScheduleEvent,
   resolveHostDelegation,
   startHostEventBridge,
   type HostDelegationConfig,
@@ -1819,13 +1820,16 @@ function installHostClientMode(): boolean {
         }
         return;
       }
-      if (channel === 'skillhub:usage-analytics-refreshed') {
+      if (channel === 'skillhub:usage-analytics-refreshed' || channel === SKILLHUB_LOCAL_STATE_CHANGED) {
         const current = projectWindowOwnerStamp();
         const stamp = ownerStamp as Partial<typeof current> | undefined;
         if (!isAppSessionBoundaryPending() && current?.dataOwnerId && stamp?.dataOwnerId === current.dataOwnerId
           && stamp.ownerGeneration === current.ownerGeneration) {
           for (const win of BrowserWindow.getAllWindows()) {
-            if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, {});
+            if (isTrustedAppRendererWindow(win)) {
+              if (channel === SKILLHUB_LOCAL_STATE_CHANGED) win.webContents.send(channel);
+              else win.webContents.send(channel, {});
+            }
           }
         }
         return;
@@ -1884,6 +1888,19 @@ function installHostClientMode(): boolean {
       }
     },
     onInputProjection: (payload) => sendToAllWindows('maker:input:projection', payload),
+    onScheduleEvent: (event, ownerStamp) => {
+      // Compare against the Host's authoritative stamp (projectWindowOwnerStamp in
+      // client mode reads the delegated auth state), not this process's local
+      // generation: authManager bumps its own generation when the Host state
+      // arrives, so the two only agree by luck. A switch in progress drops first.
+      forwardScheduleEvent({
+        event,
+        ownerStamp,
+        boundaryPending: isAppSessionBoundaryPending(),
+        currentOwner: projectWindowOwnerStamp(),
+        send: payload => sendToAllWindows(MAKER_PUSH.SCHEDULE_EVENT, payload),
+      });
+    },
     onInteractionRequest: (payload) => sendToAllWindows('maker:interaction-request', payload),
     onInteractionDismissed: (payload) => sendToAllWindows('maker:interaction-dismissed', payload),
     onAuthChanged: (payload) => {
@@ -3575,7 +3592,7 @@ setRemotePluginManagementServices({
   },
 });
 registerGhostIpc();
-registerPluginMarketIpc();
+registerPluginMarketIpc({ hostAttached: hostClientMode });
 configurePluginIdleUpgradeGate({
   // Single-plugin updates only restart that plugin, never the whole Cindy app.
   // Only app-level account/auth transitions block all plugins; per-plugin busy

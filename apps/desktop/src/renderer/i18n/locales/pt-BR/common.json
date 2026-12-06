@@ -47,7 +47,10 @@
   },
   "providerAccountUsage": {
     "stepFunPlan": {
-      "allowance": "Cota do plano"
+      "allowance": "Cota do plano",
+      "resetsAt": "Renova em {{at}}",
+      "expiresAt": "Expira em {{at}}",
+      "expiresIn": "Expira em {{time}}"
     },
     "bailian": {
       "dashboard": "Abrir o painel de uso do Bailian",
@@ -107,6 +110,9 @@
       "invalid-response": "O provedor retornou dados de saldo ilegíveis. Tente novamente mais tarde.",
       "throttled": "O saldo acabou de ser atualizado. Tente novamente daqui a pouco.",
       "unknown": "O Cindy não consegue carregar o saldo do provedor. Tente novamente mais tarde."
+    },
+    "commandCode": {
+      "creditsLine": "{{remaining}} / {{total}} créditos restantes"
     },
     "mimo": {
       "usage": "Ver uso do MiMo Token Plan",
@@ -1455,7 +1461,7 @@
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Esta tarefa SSH não pode trocar de Harness. Escolha um modelo no Harness atual ou crie uma nova tarefa SSH com o Harness necessário.",
     "MODEL_SELECTION_UNAVAILABLE": "O modelo selecionado não está mais disponível no provedor. Verifique a conexão em Configurações ou escolha outro modelo disponível.",
     "MODEL_CATALOG_UNCONFIRMED": "Não foi possível confirmar a lista de modelos. O modelo selecionado foi mantido. Atualize a lista de modelos e tente novamente.",
-    "HARNESS_SWITCH_NOT_READY": "A troca de Harness não está pronta. Verifique os detalhes do erro e tente novamente quando o Harness estiver pronto.",
+    "HARNESS_SWITCH_NOT_READY": "A troca de Harness ainda não está pronta. Tente novamente em instantes.",
     "DEVICE_LINK_BUSY": "O computador remoto está ocupado. Tente novamente em breve.",
     "INVALID_PARAMS": "Entrada inválida. Verifique e tente novamente.",
     "PRECONDITION_FAILED": "Esta ação está indisponível no estado atual. Tente novamente.",
@@ -1700,6 +1706,7 @@
     "routing": {
       "scopeMerged": "Provedores",
       "scopeRoutes": "Roteamento inteligente",
+      "scopeAll": "Todos os modelos",
       "left": "{{name}} ainda tem {{n}}%.",
       "unread": "{{name}} ainda sem dados.",
       "expiring_one": "{{count}} cota será recarregada em breve: use à vontade",
@@ -1722,6 +1729,25 @@
       "unreadable": "Sem dados",
       "a11y": "{{name}}, {{n}}% restantes, {{detail}}"
     },
+    "verdict": {
+      "none": "Tudo esgotado",
+      "unread": "Cota ainda não consultada",
+      "empty": "Ainda não há fontes com cota",
+      "low": "{{n}} contas estão acabando",
+      "usedOne": "{{name}} se esgotou",
+      "usedMany": "{{n}} contas se esgotaram",
+      "fineOne": "{{name}} tem folga",
+      "fineBoth": "As duas contas têm folga",
+      "fineAll": "As {{n}} contas têm folga",
+      "count": "{{n}} contas"
+    },
+    "pool": {
+      "lowAll": "Todas estão acabando",
+      "low": "{{n}} estão acabando",
+      "usedAll": "Todas esgotadas",
+      "used": "{{n}} esgotadas",
+      "nextReset": "primeira renovação"
+    },
     "alert": {
       "none": "Tudo esgotado",
       "used": "{{n}} esgotadas",
@@ -1736,6 +1762,7 @@
       "lastsDays": "~{{n}}d restantes",
       "lastsDaysShort": "{{n}}d",
       "resetsIn": "Renova em {{duration}}",
+      "expiresAt": "Expira {{date}}",
       "credits": "créditos"
     },
     "a11y": {
@@ -21706,6 +21733,7 @@
       "runDeleted": "Execução excluída",
       "restarted": "Reiniciada",
       "runFailed": "Falha ao executar: {{error}}",
+      "runOutcomeUnknown": "O resultado da execução é desconhecido — consulte o histórico.",
       "actionFailed": "Falha na ação: {{error}}",
       "renameFailed": "Falha ao renomear: {{error}}",
       "deleteFailed": "Falha ao excluir: {{error}}",
@@ -26400,6 +26428,10 @@
       "deviceTitle": "Roteamento inteligente · {{device}}",
       "switched": "“{{name}}” trocou esta tarefa para {{model}}",
       "switchUnavailable": "“{{name}}” não tem agora nenhuma fonte que esta tarefa possa usar. O modelo não foi alterado.",
+      "switchUnavailableWhy": "“{{name}}” não tem agora nenhuma fonte que esta tarefa possa usar. O modelo não foi alterado. {{reasons}}.",
+      "skippedSource": "{{source}}: {{reason}}",
+      "switchFailedWhy": "Não foi possível trocar para “{{name}}”: {{reason}}",
+      "taskGone": "Não foi possível encontrar esta tarefa. Ela pode ter sido excluída ou arquivada.",
       "selectedRouteUnavailable": "A rota selecionada não tem fontes disponíveis no momento. A mensagem não foi enviada.",
       "chooseUnavailable": "“{{name}}” não tem agora nenhuma fonte utilizável, então não foi selecionada.",
       "mergedLabel_many": "{{name}} · rota ({{count}} fontes)",

@@ -47,7 +47,10 @@
   },
   "providerAccountUsage": {
     "stepFunPlan": {
-      "allowance": "Tarifkontingent"
+      "allowance": "Tarifkontingent",
+      "resetsAt": "Zurücksetzung {{at}}",
+      "expiresAt": "Läuft ab am {{at}}",
+      "expiresIn": "Läuft in {{time}} ab"
     },
     "bailian": {
       "dashboard": "Bailian-Kontingent öffnen",
@@ -107,6 +110,9 @@
       "invalid-response": "Der Anbieter hat unlesbare Guthabendaten zurückgegeben. Versuche es später erneut.",
       "throttled": "Das Guthaben wurde gerade aktualisiert. Versuche es etwas später erneut.",
       "unknown": "Cindy kann das Guthaben beim Anbieter nicht laden. Versuche es später erneut."
+    },
+    "commandCode": {
+      "creditsLine": "{{remaining}} / {{total}} Credits übrig"
     },
     "mimo": {
       "usage": "MiMo Token Plan-Nutzung anzeigen",
@@ -1437,7 +1443,7 @@
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Bei dieser SSH-Aufgabe lässt sich der Harness nicht wechseln. Wähle ein Modell im aktuellen Harness oder erstelle eine neue SSH-Aufgabe mit dem benötigten Harness.",
     "MODEL_SELECTION_UNAVAILABLE": "Das ausgewählte Modell ist bei seinem Anbieter nicht mehr verfügbar. Prüfe die Verbindung in den Einstellungen oder wähle ein anderes verfügbares Modell.",
     "MODEL_CATALOG_UNCONFIRMED": "Die Modellliste konnte nicht bestätigt werden. Das ausgewählte Modell wurde beibehalten. Aktualisiere die Modellliste und versuche es erneut.",
-    "HARNESS_SWITCH_NOT_READY": "Der Harness-Wechsel ist noch nicht bereit. Prüfe die Fehlerdetails und versuche es erneut, sobald der Harness bereit ist.",
+    "HARNESS_SWITCH_NOT_READY": "Der Harness-Wechsel ist noch nicht bereit. Versuche es gleich noch einmal.",
     "DEVICE_LINK_BUSY": "Der Remotecomputer ist ausgelastet. Versuche es in Kürze erneut.",
     "INVALID_PARAMS": "Ungültige Eingabe. Überprüfe sie und versuch es erneut.",
     "PRECONDITION_FAILED": "Diese Aktion ist im aktuellen Zustand nicht verfügbar. Versuch es erneut.",
@@ -1673,6 +1679,7 @@
     "routing": {
       "scopeMerged": "Anbieter",
       "scopeRoutes": "Smartes Routing",
+      "scopeAll": "Alle Modelle",
       "left": "{{name}} hat noch {{n}} %.",
       "unread": "{{name}} wurde noch nicht gelesen.",
       "expiring_one": "{{count}} Kontingent füllt sich bald wieder auf – jetzt frei nutzen",
@@ -1690,6 +1697,25 @@
       "unreadable": "Nicht lesbar",
       "a11y": "{{name}}, noch {{n}} %, {{detail}}"
     },
+    "verdict": {
+      "none": "Alles ist aufgebraucht",
+      "unread": "Kontingent noch nicht abgerufen",
+      "empty": "Noch nichts mit Kontingent vorhanden",
+      "low": "{{n}} Konten gehen zur Neige",
+      "usedOne": "{{name}} ist aufgebraucht",
+      "usedMany": "{{n}} Konten sind aufgebraucht",
+      "fineOne": "{{name}} hat genug übrig",
+      "fineBoth": "Beide Konten haben genug übrig",
+      "fineAll": "Alle {{n}} Konten haben genug übrig",
+      "count": "{{n}} Konten"
+    },
+    "pool": {
+      "lowAll": "Alle gehen zur Neige",
+      "low": "{{n}} gehen zur Neige",
+      "usedAll": "Alle aufgebraucht",
+      "used": "{{n}} aufgebraucht",
+      "nextReset": "erste Zurücksetzung"
+    },
     "alert": {
       "none": "Alles ist aufgebraucht",
       "used": "{{n}} aufgebraucht",
@@ -1704,6 +1730,7 @@
       "lastsDays": "Noch ~{{n}} T",
       "lastsDaysShort": "{{n}} T",
       "resetsIn": "Zurücksetzung in {{duration}}",
+      "expiresAt": "Verfällt am {{date}}",
       "credits": "Credits"
     },
     "a11y": {
@@ -21464,6 +21491,7 @@
       "runDeleted": "Ausführung gelöscht",
       "restarted": "Neu gestartet",
       "runFailed": "Ausführung fehlgeschlagen: {{error}}",
+      "runOutcomeUnknown": "Das Ergebnis des Laufs ist unbekannt – prüfe den Verlauf.",
       "actionFailed": "Aktion fehlgeschlagen: {{error}}",
       "renameFailed": "Umbenennen fehlgeschlagen: {{error}}",
       "deleteFailed": "Löschen fehlgeschlagen: {{error}}",
@@ -26096,6 +26124,10 @@
       "deviceTitle": "Smartes Routing · {{device}}",
       "switched": "„{{name}}“ hat diese Aufgabe auf {{model}} umgestellt",
       "switchUnavailable": "„{{name}}“ hat gerade keine Quelle, die diese Aufgabe nutzen kann. Das Modell wurde nicht geändert.",
+      "switchUnavailableWhy": "„{{name}}“ hat gerade keine Quelle, die diese Aufgabe nutzen kann. Das Modell wurde nicht geändert. {{reasons}}.",
+      "skippedSource": "{{source}}: {{reason}}",
+      "switchFailedWhy": "Wechsel zu „{{name}}“ nicht möglich: {{reason}}",
+      "taskGone": "Diese Aufgabe wurde nicht gefunden. Sie wurde möglicherweise gelöscht oder archiviert.",
       "selectedRouteUnavailable": "Die ausgewählte Route hat derzeit keine verfügbaren Quellen. Die Nachricht wurde nicht gesendet.",
       "chooseUnavailable": "„{{name}}“ hat gerade keine nutzbare Quelle und wurde nicht ausgewählt.",
       "mergedLabel_one": "{{name}} · Route ({{count}} Quelle)",

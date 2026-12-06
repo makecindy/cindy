@@ -127,6 +127,7 @@ test('a read that straddles an account switch is dropped, and typed errors keep 
   const route = createHostIpcRoute({ instanceId: 'host-a', readOwnerStamp: () => owner, unsupported: OTHERS,
     bindings: { [CHANNEL]: async ([id]) => {
       if (id === 'switch') { owner = { dataOwnerId: 'owner-2', ownerGeneration: 4 }; return [{ id: 'leaked' }]; }
+      if (id === 'switch-fail') { owner = { dataOwnerId: 'owner-2', ownerGeneration: 4 }; throw new Error('late failure'); }
       if (id === 'typed') throw Object.assign(new Error('[NOT_FOUND] Source task is unavailable'), { code: 'NOT_FOUND' });
       throw new Error('/private/path/db.sqlite is locked');
     } } });
@@ -136,6 +137,10 @@ test('a read that straddles an account switch is dropped, and typed errors keep 
   const straddled = await call('switch');
   assert.equal(straddled.status, 409);
   assert.deepEqual(straddled.body, { ok: false, error: { code: 'owner_scope_changed', message: 'Active account changed' } });
+  owner = OWNER;
+  const failedSwitch = await call('switch-fail');
+  assert.equal(failedSwitch.status, 409);
+  assert.deepEqual(failedSwitch.body, { ok: false, error: { code: 'owner_scope_changed', message: 'Active account changed' } });
   owner = OWNER;
   assert.deepEqual((await call('typed')).body, { ok: false, error: { code: 'NOT_FOUND', message: 'Source task is unavailable' } });
   // Untyped failures never serialise their text (paths, SQL) to the caller.
@@ -245,6 +250,11 @@ const STUB_BINDINGS_DEPS = {
   prepareImDefaultSettingsChange: async () => {},
   capturePushStamp: () => undefined,
   broadcastBotReadStateChanged: () => {},
+  getWorktree: () => ({
+    getForSession: () => null,
+    listAll: () => [],
+    branchSyncStatus: async () => ({ branch: '', remoteOnly: false, ahead: 0, behind: 0, dirtyFiles: 0 }),
+  }),
   skillhub: {
     getMaker: () => { throw new Error('Unused SkillHub route'); },
     getManagedSkillRoots: () => [], isOwnerCurrent: () => true,

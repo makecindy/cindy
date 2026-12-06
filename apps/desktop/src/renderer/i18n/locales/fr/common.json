@@ -47,7 +47,10 @@
   },
   "providerAccountUsage": {
     "stepFunPlan": {
-      "allowance": "Quota du forfait"
+      "allowance": "Quota du forfait",
+      "resetsAt": "Réinitialisation le {{at}}",
+      "expiresAt": "Expire le {{at}}",
+      "expiresIn": "Expire dans {{time}}"
     },
     "bailian": {
       "dashboard": "Ouvrir le tableau de bord Bailian",
@@ -107,6 +110,9 @@
       "invalid-response": "Le fournisseur a renvoyé des données de solde illisibles. Réessayez plus tard.",
       "throttled": "Le solde vient d'être actualisé. Réessayez un peu plus tard.",
       "unknown": "Cindy ne parvient pas à charger le solde du fournisseur. Réessayez plus tard."
+    },
+    "commandCode": {
+      "creditsLine": "{{remaining}} / {{total}} crédits restants"
     },
     "mimo": {
       "usage": "Voir la consommation MiMo Token Plan",
@@ -1455,7 +1461,7 @@
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Cette tâche SSH ne peut pas changer de Harness. Choisissez un modèle dans son Harness actuel, ou créez une nouvelle tâche SSH avec le Harness souhaité.",
     "MODEL_SELECTION_UNAVAILABLE": "Le modèle sélectionné n'est plus disponible auprès de son fournisseur. Vérifiez la connexion dans les Paramètres ou choisissez un autre modèle disponible.",
     "MODEL_CATALOG_UNCONFIRMED": "Impossible de confirmer la liste des modèles. Votre modèle sélectionné a été conservé. Actualisez la liste des modèles et réessayez.",
-    "HARNESS_SWITCH_NOT_READY": "Le changement de Harness n'est pas prêt. Consultez le détail de l'erreur et réessayez une fois le Harness prêt.",
+    "HARNESS_SWITCH_NOT_READY": "Le changement de Harness n'est pas encore prêt. Réessayez dans un instant.",
     "DEVICE_LINK_BUSY": "L'ordinateur distant est occupé. Réessayez dans un instant.",
     "INVALID_PARAMS": "Saisie invalide. Vérifiez et réessayez.",
     "PRECONDITION_FAILED": "Cette action n'est pas disponible dans l'état actuel. Réessayez.",
@@ -1700,6 +1706,7 @@
     "routing": {
       "scopeMerged": "Fournisseurs",
       "scopeRoutes": "Routage intelligent",
+      "scopeAll": "Tous les modèles",
       "left": "Il reste {{n}} % sur {{name}}.",
       "unread": "{{name}} n'a pas encore été lu.",
       "expiring_one": "{{count}} quota bientôt rechargé, profitez-en",
@@ -1722,6 +1729,25 @@
       "unreadable": "Illisible",
       "a11y": "{{name}}, {{n}} % restants, {{detail}}"
     },
+    "verdict": {
+      "none": "Tout est épuisé",
+      "unread": "Quota pas encore lu",
+      "empty": "Aucune source avec quota pour l'instant",
+      "low": "{{n}} comptes sont presque épuisés",
+      "usedOne": "{{name}} est épuisé",
+      "usedMany": "{{n}} comptes sont épuisés",
+      "fineOne": "{{name}} a de la marge",
+      "fineBoth": "Les deux comptes ont de la marge",
+      "fineAll": "Les {{n}} comptes ont de la marge",
+      "count": "{{n}} comptes"
+    },
+    "pool": {
+      "lowAll": "Tous presque épuisés",
+      "low": "{{n}} presque épuisés",
+      "usedAll": "Tous épuisés",
+      "used": "{{n}} épuisés",
+      "nextReset": "première réinitialisation"
+    },
     "alert": {
       "none": "Tout est épuisé",
       "used": "{{n}} épuisés",
@@ -1736,6 +1762,7 @@
       "lastsDays": "~{{n}} j restants",
       "lastsDaysShort": "{{n}} j",
       "resetsIn": "Réinitialisation dans {{duration}}",
+      "expiresAt": "Expire le {{date}}",
       "credits": "crédits"
     },
     "a11y": {
@@ -21706,6 +21733,7 @@
       "runDeleted": "Exécution supprimée",
       "restarted": "Redémarrée",
       "runFailed": "Échec de l'exécution : {{error}}",
+      "runOutcomeUnknown": "Résultat de l'exécution inconnu — consultez l'historique.",
       "actionFailed": "Échec de l'action : {{error}}",
       "renameFailed": "Échec du renommage : {{error}}",
       "deleteFailed": "Échec de la suppression : {{error}}",
@@ -26399,6 +26427,10 @@
       "deviceTitle": "Routage intelligent · {{device}}",
       "switched": "« {{name}} » a basculé cette tâche sur {{model}}",
       "switchUnavailable": "« {{name}} » n'a pour l'instant aucune source utilisable par cette tâche. Le modèle n'a pas changé.",
+      "switchUnavailableWhy": "« {{name}} » n'a pour l'instant aucune source utilisable par cette tâche. Le modèle n'a pas changé. {{reasons}}.",
+      "skippedSource": "{{source}} : {{reason}}",
+      "switchFailedWhy": "Impossible de passer à « {{name}} » : {{reason}}",
+      "taskGone": "Cette tâche est introuvable. Elle a peut-être été supprimée ou archivée.",
       "selectedRouteUnavailable": "La route sélectionnée n’a pas de source disponible pour le moment. Le message n’a pas été envoyé.",
       "chooseUnavailable": "« {{name}} » n’a pour l’instant aucune source utilisable : elle n’a pas été choisie.",
       "mergedLabel_many": "{{name}} · route ({{count}} sources)",

@@ -54,6 +54,8 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
   const apiFetch = view === 'management' && MOBILE_VISUAL_MOCK_ENABLED ? fetchMockManagement : accountFetch;
   const [devices, setDevices] = useState<DeviceView[]>([]);
   const [loading, setLoading] = useState(true);
+  // True once this screen has read the list from the server; until then `devices` is only the empty initial list.
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState<DeviceView | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
@@ -122,6 +124,7 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
           devicesRef.current = next;
           recordMobileDeviceIconMetadata(next);
           setDevices(next);
+          setLoaded(true);
           setLoading(false);
           settleRefreshWaiters(next);
         })
@@ -352,6 +355,7 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
   return {
     devices,
     loading,
+    loaded,
     error,
     refresh,
     openRename,

@@ -31,6 +31,7 @@ import { buildSkillList, type SkillListProjectionInput } from './skillListProjec
 import { isIgnoredSkillPackagePath } from './packageIgnore';
 
 import { createLogger } from '../logger';
+import { renameSyncWithRetry, stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
 
 const log = createLogger('skillhub:scanner');
 
@@ -538,68 +539,71 @@ export async function readSkillRawFile(params: { filePath: string } & SkillReadG
   }
 }
 
-export async function writeSkillFile(params: { filePath: string; content: string }): Promise<{
-  success: boolean;
-  error?: string;
-}> {
+function sameEntry(file: string, previous: fs.BigIntStats): boolean {
+  const current = fs.lstatSync(file, { bigint: true });
+  return current.dev === previous.dev && current.ino === previous.ino && !current.isSymbolicLink();
+}
+
+function removeSkillStage(file: string): void {
+  try { fs.unlinkSync(file); } catch { /* Best-effort cleanup of our own staging file. */ }
+}
+
+export interface SkillFileCommit {
+  /** The real path the staged file was renamed onto. */
+  realPath: string;
+  dev: string;
+  ino: string;
+}
+
+export async function writeSkillFile(params: { filePath: string; content: string }, assertWritable?: () => void,
+  onCommitted?: (commit: SkillFileCommit) => void): Promise<{ success: boolean; error?: string }> {
   const { filePath, content } = params;
   if (!filePath || !path.isAbsolute(filePath)) {
     return { success: false, error: 'filePath must be an absolute path' };
   }
-  if (path.normalize(filePath).split(path.sep).includes('..')) {
-    return { success: false, error: 'filePath contains traversal segments' };
-  }
   if (!isLexicallyAllowedSkillPath(filePath)) {
     return { success: false, error: 'path is not under a recognized skills directory' };
   }
+  let file: fs.BigIntStats;
   try {
-    // Parent-directory compatibility symlinks remain supported, but the final
-    // editable file must be a regular lexical entry. Otherwise resolving it
-    // first would let an atomic rename overwrite the symlink's external target.
-    if (fs.lstatSync(filePath).isSymbolicLink()) {
-      return { success: false, error: 'refusing to write through a symbolic link' };
-    }
-  } catch {
-    return { success: false, error: '文件不存在,本期不允许创建新文件' };
+    file = fs.lstatSync(filePath, { bigint: true });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return { success: false, error: code === 'ENOENT' || code === 'ENOTDIR'
+      ? '文件不存在,本期不允许创建新文件' : 'Could not verify the Skill file' };
   }
+  // Parent-directory compatibility links are supported. The final entry must
+  // be a regular file and must still identify the same file at commit time.
+  if (file.isSymbolicLink()) return { success: false, error: 'refusing to write through a symbolic link' };
+  if (!file.isFile()) return { success: false, error: 'path is not a file' };
   const resolvedFilePath = resolveAllowedExistingSkillPath(filePath);
-  if (!resolvedFilePath) {
-    return { success: false, error: 'path is not under a recognized skills directory' };
-  }
-  if (isIgnoredSkillFilePath(filePath)) {
-    return { success: false, error: 'path is excluded from SkillHub packages' };
-  }
-  // Existence requirement — v0.2.2 disallows creating new files.
-  let stat: fs.Stats;
-  try {
-    stat = fs.statSync(resolvedFilePath);
-  } catch {
-    return { success: false, error: '文件不存在,本期不允许创建新文件' };
-  }
-  if (!stat.isFile()) {
-    return { success: false, error: 'path is not a file' };
-  }
-  const byteLen = Buffer.byteLength(content, 'utf-8');
-  if (byteLen > EDIT_SIZE_CAP_WRITE) {
+  if (!resolvedFilePath) return { success: false, error: 'path is not under a recognized skills directory' };
+  if (isIgnoredSkillFilePath(filePath)) return { success: false, error: 'path is excluded from SkillHub packages' };
+  if (Buffer.byteLength(content, 'utf-8') > EDIT_SIZE_CAP_WRITE) {
     return { success: false, error: `内容超过 ${Math.round(EDIT_SIZE_CAP_WRITE / 1024)} KB,拒绝写入` };
   }
-  // Atomic write: tmp + rename. fsync the tmp file before rename so a crash
-  // mid-write doesn't leave a half-written file at the target path.
-  const tmpPath = `${resolvedFilePath}.xdt-tmp`;
+  assertWritable?.();
+  let temporary: string | undefined;
   try {
-    const fd = fs.openSync(tmpPath, 'w');
-    try {
-      fs.writeSync(fd, content);
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
+    if (!sameEntry(resolvedFilePath, file)) throw new Error('Skill content changed; refresh and retry');
+    temporary = stageExclusiveFileSync(resolvedFilePath, content, Number(file.mode & 0o777n), '.xdt-tmp');
+    // The staged inode becomes the target on rename. Capture it now so a caller can tell its own
+    // commit from a replacement that lands in the window before it re-stats the path.
+    const staged = fs.lstatSync(temporary, { bigint: true });
+    assertWritable?.();
+    if (resolveAllowedExistingSkillPath(filePath) !== resolvedFilePath
+      || !sameEntry(filePath, file) || !sameEntry(resolvedFilePath, file)) {
+      throw new Error('Skill content changed; refresh and retry');
     }
-    fs.renameSync(tmpPath, resolvedFilePath);
+    renameSyncWithRetry(temporary, resolvedFilePath, true);
+    temporary = undefined;
+    onCommitted?.({ realPath: resolvedFilePath, dev: staged.dev.toString(), ino: staged.ino.toString() });
     return { success: true };
   } catch (err) {
-    // Best-effort tmp cleanup — ignore failures.
-    try { fs.unlinkSync(tmpPath); } catch { /* noop */ }
+    assertWritable?.();
     return { success: false, error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    if (temporary) removeSkillStage(temporary);
   }
 }
 
@@ -614,7 +618,7 @@ export async function writeSkillFile(params: { filePath: string; content: string
 export async function renameLocalSkill(params: {
   absolutePath: string;
   newName: string;
-}, canMutate: () => boolean = () => true): Promise<{ success: true; newAbsolutePath: string } | { success: false; error: string }> {
+}, canMutate: () => boolean = () => true, assertSource?: () => void): Promise<{ success: true; newAbsolutePath: string } | { success: false; error: string }> {
   const { absolutePath, newName } = params;
 
   if (!absolutePath || !path.isAbsolute(absolutePath)) {
@@ -631,9 +635,9 @@ export async function renameLocalSkill(params: {
   }
 
   // 必须是已有的 skill folder
-  let stat: fs.Stats;
+  let stat: fs.BigIntStats;
   try {
-    stat = fs.lstatSync(absolutePath);
+    stat = fs.lstatSync(absolutePath, { bigint: true });
   } catch {
     return { success: false, error: '目录不存在' };
   }
@@ -654,15 +658,15 @@ export async function renameLocalSkill(params: {
   const newAbsolutePath = path.join(parentDir, newName);
 
   // 目标目录必须不存在 — 撞名直接退出,避免覆盖别的 skill
-  if (fs.existsSync(newAbsolutePath)) {
+  if (fs.lstatSync(newAbsolutePath, { bigint: true, throwIfNoEntry: false })) {
     return { success: false, error: `本地已存在同名 skill: ${newName}` };
   }
 
   // 必须有 SKILL.md
   const oldSkillMd = path.join(absolutePath, 'SKILL.md');
-  let skillMdStat: fs.Stats;
+  let skillMdStat: fs.BigIntStats;
   try {
-    skillMdStat = fs.lstatSync(oldSkillMd);
+    skillMdStat = fs.lstatSync(oldSkillMd, { bigint: true });
   } catch {
     return { success: false, error: 'SKILL.md 不存在,无法改名' };
   }
@@ -683,37 +687,49 @@ export async function renameLocalSkill(params: {
     releases.push(release);
   }
   const newSkillMd = path.join(newAbsolutePath, 'SKILL.md');
-  const tmpPath = `${newSkillMd}.xdt-tmp`;
   const backupPath = `${newSkillMd}.xdt-rename-${randomUUID()}`;
   let renamed = false;
   let backedUp = false;
+  let temporary: string | undefined;
+  const checkScope = () => {
+    if (!canMutate()) throw new Error('Skill mutation context changed');
+  };
+  const checkSource = () => { checkScope(); assertSource?.(); };
   let releaseShared: SkillMutationRelease | null = null;
   try {
-    releaseShared = await acquireSharedSkillMutationLease([oldName, newName]);
+    releaseShared = await acquireSharedSkillMutationLease([oldName, newName], undefined, { beforeAttempt: checkSource });
+    checkSource();
     if (!releaseShared) return { success: false, error: 'Skill is busy; retry after the current operation' };
     await renameSkillWithActivation(absolutePath, newAbsolutePath, () => {
-      // Recheck after waiting for the preferences lock; never replace a new entity.
-      const current = fs.lstatSync(absolutePath);
-      if (current.dev !== stat.dev || current.ino !== stat.ino || fs.existsSync(newAbsolutePath)) {
-        throw new Error('Skill changed; refresh and retry');
-      }
-      const currentMd = fs.lstatSync(oldSkillMd);
-      if (currentMd.isSymbolicLink() || currentMd.dev !== skillMdStat.dev || currentMd.ino !== skillMdStat.ino) {
-        throw new Error('Skill content changed; refresh and retry');
-      }
+      const verify = () => {
+        checkSource();
+        if (!sameEntry(absolutePath, stat) || fs.lstatSync(newAbsolutePath, { bigint: true, throwIfNoEntry: false })
+          || !sameEntry(oldSkillMd, skillMdStat)) {
+          throw new Error('Skill content changed; refresh and retry');
+        }
+      };
+      verify();
       const parsed = matter(fs.readFileSync(oldSkillMd, 'utf-8'));
       const data = (parsed.data && typeof parsed.data === 'object' ? parsed.data : {}) as Record<string, unknown>;
       data.name = newName;
-      const next = matter.stringify(parsed.content, data);
-      fs.renameSync(absolutePath, newAbsolutePath);
+      temporary = stageExclusiveFileSync(oldSkillMd, matter.stringify(parsed.content, data), Number(skillMdStat.mode & 0o777n), '.xdt-tmp');
+      verify();
+      renameSyncWithRetry(absolutePath, newAbsolutePath, true);
       renamed = true;
-      const fd = fs.openSync(tmpPath, 'w');
-      try { fs.writeSync(fd, next); fs.fsyncSync(fd); }
-      finally { fs.closeSync(fd); }
-      fs.renameSync(newSkillMd, backupPath);
+      temporary = path.join(newAbsolutePath, path.basename(temporary));
+      checkScope();
+      renameSyncWithRetry(newSkillMd, backupPath, true);
       backedUp = true;
-      fs.renameSync(tmpPath, newSkillMd);
-    }, canMutate);
+      checkScope();
+      renameSyncWithRetry(temporary, newSkillMd, true);
+      temporary = undefined;
+    }, () => {
+      // The source ceases to exist after the switch. The same scope guard
+      // still applies while committing the activation preference.
+      if (renamed) checkScope();
+      else checkSource();
+      return true;
+    });
     // packageIgnore excludes this reserved backup from browsing, hashes,
     // snapshots and ZIPs even if Windows keeps it locked after commit.
     try { fs.unlinkSync(backupPath); } catch { /* Do not roll back committed preferences. */ }
@@ -723,15 +739,16 @@ export async function renameLocalSkill(params: {
       try {
         // Keep the original file until preferences commit, so even a full disk
         // can roll back with renames instead of writing the contents again.
-        if (backedUp) fs.renameSync(backupPath, newSkillMd);
-        try { fs.unlinkSync(tmpPath); } catch { /* No staging file after a completed switch. */ }
-        fs.renameSync(newAbsolutePath, absolutePath);
+        if (backedUp) renameSyncWithRetry(backupPath, newSkillMd, true);
+        if (temporary) { removeSkillStage(temporary); temporary = undefined; }
+        renameSyncWithRetry(newAbsolutePath, absolutePath, true);
       } catch (rollbackError) {
         return { success: false, error: `Skill rename and rollback failed: ${String(rollbackError)}` };
       }
     }
     return { success: false, error: `Skill rename failed: ${String(err)}` };
   } finally {
+    if (temporary) removeSkillStage(temporary);
     await releaseShared?.();
     releases.forEach((unlock) => unlock());
   }
