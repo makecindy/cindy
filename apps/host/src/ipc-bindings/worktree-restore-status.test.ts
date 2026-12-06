@@ -329,3 +329,22 @@ test('a corrupt registry returns no-worktree without repairing it', async t => {
   assert.deepEqual(await f.invoke('live'), { state: 'no-worktree' });
   assert.deepEqual(fingerprint(f.root), before);
 });
+
+test('an empty registry configuration keeps the session checkout visible', async t => {
+  const f = await fixture(t);
+  fs.writeFileSync(f.registry, '{}');
+  const before = fingerprint(f.root);
+  assert.deepEqual(await f.invoke('live'), { state: 'present', worktreePath: f.live, hasSnapshot: false });
+  assert.deepEqual(fingerprint(f.root), before);
+
+  fs.writeFileSync(f.registry, '{"worktrees":null}');
+  assert.deepEqual(await f.invoke('live'), { state: 'no-worktree' });
+});
+
+test('an unrelated null registry entry does not hide the session checkout', async t => {
+  const f = await fixture(t);
+  fs.writeFileSync(f.registry, '{"worktrees":{"unrelated":null}}');
+  const before = fingerprint(f.root);
+  assert.deepEqual(await f.invoke('live'), { state: 'present', worktreePath: f.live, hasSnapshot: false });
+  assert.deepEqual(fingerprint(f.root), before);
+});

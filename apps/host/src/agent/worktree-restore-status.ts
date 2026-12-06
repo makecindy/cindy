@@ -63,7 +63,9 @@ async function readRestoreRegistry(profile: string): Promise<WorktreeMeta[]> {
       if (!data) denied();
       const value: unknown = JSON.parse(data.toString('utf8'));
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid worktree registry');
-      return Object.values(normalizeWorktreeRegistry((value as Record<string, unknown>).worktrees));
+      const settings = value as Record<string, unknown>;
+      const worktrees = Object.hasOwn(settings, 'worktrees') ? settings.worktrees : {};
+      return Object.values(normalizeWorktreeRegistry(worktrees)).filter(meta => meta !== null);
     } catch (error) {
       if (isMissing(error)) continue;
       if ((error as NodeJS.ErrnoException).code === 'ELOOP') denied();
