@@ -495,8 +495,31 @@ export class AcpSessionSetupError extends Error {
 function readFailedMcpServer(data: unknown, sent: readonly string[]): string | undefined {
   const details = asRecord(data).details;
   if (typeof details !== 'string' || details.length > 2000) return undefined;
+  // Attribution needs an MCP marker as well as the name: the desktop's local-application server is
+  // called `client`, so a model failure like `Unable to initialize API client` would otherwise be
+  // rewritten as an MCP fault and send the user to External tools. `mcp` is the protocol's own
+  // name, not a particular CLI's wording.
+  if (!/\bmcp\b/i.test(details)) return undefined;
   // Longest first so `cindy_bridge` wins over `cindy`; ignore names too short to be a real mention.
-  return [...sent].sort((a, b) => b.length - a.length).find((name) => name.length >= 3 && details.includes(name));
+  // A name must be a token of its own, never a substring of another word.
+  return [...sent]
+    .sort((a, b) => b.length - a.length)
+    .find((name) => name.length >= 3 && new RegExp(`(^|[^A-Za-z0-9_-])${escapeRegExp(name)}($|[^A-Za-z0-9_-])`).test(details));
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Credentials a peer carries in its own text. `redactSensitiveText` only knows a few query names, so
+ * presigned-URL signatures (`X-Amz-Signature`, Azure SAS `sig`) would land in the log verbatim:
+ * keep the query keys, drop every value, and drop the fragment.
+ */
+function redactPeerDiagnostic(text: string): string {
+  return redactSensitiveText(text)
+    .replace(/([?&][^=&#\s]+=)[^\s&#]*/g, '$1[REDACTED]')
+    .replace(/#[^\s]*/g, '');
 }
 
 function authAware(error: unknown, init: AcpInitializeResult): unknown {
@@ -715,7 +738,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
           opts.logger?.warn('acp: agent refused session/new naming an MCP server Cindy sent', {
             code: error.code,
             failedServer,
-            detail: redactSensitiveText(error.peerMessage ?? ''),
+            detail: redactPeerDiagnostic(error.peerMessage ?? ''),
           });
         }
         // Anything else under the generic code (a model, config or directory failure, or a transient

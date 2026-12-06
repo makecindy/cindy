@@ -588,6 +588,48 @@ describe('openAcpSession handshake', () => {
     expect(agent.closedByClient).toBe(true);
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：session/new 的 -32603 改写条件——只有对端 details 里出现的、长度足以
+  //   指明服务的 Cindy 下发服务名才算归属；日志里对端原文中的预签名 URL 凭证被抹掉。
+  // - Bug／规则依据：评审（codex，2026-12-06）——`details.includes(name)` 会把
+  //   `Unable to initialize API client` 里的 `client`（桌面本机应用下发的服务名，
+  //   apps/desktop/src/main/local-agent/{server,runtime}.ts）当成 MCP 故障；`redactSensitiveText`
+  //   的 query 规则只认 api_key / access_token 等，AWS `X-Amz-Signature` 与 Azure SAS `sig` 原样落盘。
+  //   通用层不为任何具体 CLI 写特例：判定只看 Cindy 自己下发的服务名。
+  // - 现有覆盖缺口：既有用例的 details 都以 `mcp-client(name):` 开头，没有覆盖「名字只是英文单词
+  //   的一部分」与「预签名 URL 落进日志」。
+  // - 最小失败输入：details 为 `Unable to initialize API client`（下发服务名 `client`）；
+  //   peer message 为带 `X-Amz-Signature=` / `?sig=` 的 URL。
+  // - tier：unit（进程内假对端，无真实等待）。
+  it.each([
+    { name: 'a server name that only appears inside a word', details: 'Unable to initialize API client', server: 'client', peerMessage: 'Unable to initialize API client', rewritten: false },
+    { name: 'a name with no MCP marker next to it', details: 'cindy_bridge: failed', server: 'cindy_bridge', peerMessage: 'cindy_bridge: failed', rewritten: false },
+    { name: 'a presigned S3 URL in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://b.s3.amazonaws.com/x?X-Amz-Credential=AKIA1&X-Amz-Signature=deadbeefcafe1234 failed', rewritten: true },
+    { name: 'an Azure SAS signature in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://acct.blob.core.windows.net/c/b?sv=2021&sig=SuperSecretSig123 failed', rewritten: true },
+  ])('keeps attribution and credentials out of the failure report: $name', async ({ details, server, peerMessage, rewritten }) => {
+    const agent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error(peerMessage), { code: -32603, data: { details } }); } },
+    });
+    const warn = vi.fn();
+    const logger: Logger = {
+      trace: () => {}, debug: () => {}, info: () => {}, warn, error: () => {}, fatal: () => {}, child: () => logger,
+    };
+    const failure = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, logger,
+      mcpServers: [{ type: 'http', name: server, url: 'http://127.0.0.1:1/mcp', headers: [] }],
+    }).catch((error: unknown) => error);
+    if (rewritten) expect(failure).toBeInstanceOf(AcpSessionSetupError);
+    else {
+      expect(failure).not.toBeInstanceOf(AcpSessionSetupError);
+      expect((failure as Error).name).toBe('AcpRpcError');
+    }
+    const logged = JSON.stringify(warn.mock.calls);
+    expect(logged).not.toContain('deadbeefcafe1234');
+    expect(logged).not.toContain('SuperSecretSig123');
+    expect(agent.closedByClient).toBe(true);
+  });
+
   it('maps auth-required to a typed error and closes the endpoint', async () => {
     const agent = createFakeAgent({
       authMethods: [{ id: 'login', name: 'Sign in' }],
