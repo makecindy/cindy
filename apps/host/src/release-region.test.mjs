@@ -25,10 +25,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { build } from 'esbuild';
 
 import { assertWebRegion, readWebRegions, validateDevelopmentEndpoints } from './release-region.mjs';
+import { stageHostBuiltinGhostSeeds } from './runtime-layout.mjs';
 
 const exec = promisify(execFile);
 const hostDir = fileURLToPath(new URL('..', import.meta.url));
@@ -42,6 +44,35 @@ function childEnv(home, region) {
   env.VITE_CINDY_AUTH_REGION = region === 'cn' ? 'global' : 'cn';
   return env;
 }
+
+test('release layout reads built-in plugin seeds staged by the packager', async (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-release-seeds-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const desktop = path.join(root, 'desktop');
+  const releaseResources = path.join(root, 'relocated', 'resources');
+  fs.mkdirSync(releaseResources, { recursive: true });
+  await stageHostBuiltinGhostSeeds(desktop, releaseResources);
+  assert.deepEqual(fs.readdirSync(releaseResources), []);
+
+  const source = path.join(desktop, 'resources', 'builtin-ghosts', 'official', 'demo');
+  const manifest = '{"id":"demo","version":"1.0.0"}\n';
+  fs.mkdirSync(source, { recursive: true });
+  fs.writeFileSync(path.join(source, 'ghost.json'), manifest);
+  await stageHostBuiltinGhostSeeds(desktop, releaseResources);
+
+  const entry = path.join(root, 'relocated', 'bin', 'runtime-layout.mjs');
+  await build({
+    entryPoints: [fileURLToPath(new URL('./runtime-layout.mjs', import.meta.url))],
+    outfile: entry, platform: 'node', format: 'esm', bundle: true,
+    define: { __CINDY_HOST_RELEASE__: JSON.stringify({
+      platform: process.platform, arch: process.arch, modules: process.versions.modules, version: '1.0.0',
+    }) },
+  });
+  const { hostRuntimeLayout } = await import(pathToFileURL(entry).href);
+  const { builtinGhostsDir } = hostRuntimeLayout();
+  assert.equal(builtinGhostsDir, path.join(releaseResources, 'builtin-ghosts'));
+  assert.equal(fs.readFileSync(path.join(builtinGhostsDir, 'official', 'demo', 'ghost.json'), 'utf8'), manifest);
+});
 
 async function sourceModeReadings(region) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-region-'));

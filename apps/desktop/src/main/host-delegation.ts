@@ -20,6 +20,8 @@ import { PROJECT_SETTINGS_SET_CHANNEL } from '@cindy/maker-shared/project-alias-
 import { HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared/host-channel-contract';
 import { createIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
+import { GHOST_COMPOSER_LIST_CHANNEL } from '../shared/ghostComposer.js';
+import { hostFailureIpcError } from '../shared/ipcError.js';
 import { guardIpcRegistration, type IpcChannelUsage } from './ipcChannelUsage';
 import { HostEventAuthorizationError, startHostEventStream, type HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 
@@ -124,6 +126,16 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
             if (inner instanceof Error && (inner as { code?: unknown }).code) throw inner;
           }
         }
+        // Route rejections and business failures keep their code: a bare Error here
+        // would reach the renderer as INTERNAL with the whole JSON as the message.
+        if (text) {
+          try {
+            const mapped = hostFailureIpcError(JSON.parse(text));
+            if (mapped) throw createIpcError(mapped.code, mapped.message);
+          } catch (inner) {
+            if (inner instanceof Error && (inner as { code?: unknown }).code) throw inner;
+          }
+        }
         throw new Error(text || `host ${path} failed (${response.status})`);
       }
       return text ? JSON.parse(text) : null;
@@ -131,8 +143,31 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
   };
 }
 
+/** Optional Host routes this desktop can use, advertised by `/control/attachment`. */
+export const HOST_CLIENT_CAPABILITIES = {
+  ghostMirrors: 'ghosts-mirrors',
+  ghostComposerList: 'ghosts-composer-list',
+} as const;
+
+/**
+ * The Host's optional-route advertisement. An older Host (or an unreachable
+ * handshake) answers without `capabilities`, so the desktop keeps its own
+ * handlers for the six synchronous mirrors and the composer list instead of
+ * proxying routes that would answer 404.
+ */
+export async function readHostCapabilities(client: HostClient): Promise<ReadonlySet<string>> {
+  try {
+    const body = await client.request('/control/attachment', null) as { capabilities?: unknown } | null;
+    const offered = Array.isArray(body?.capabilities) ? body.capabilities : [];
+    return new Set(offered.filter((item): item is string => typeof item === 'string'));
+  } catch {
+    return new Set();
+  }
+}
+
 interface ProxiedChannel {
   readonly trustedRenderer?: boolean;
+  readonly ownerBound?: boolean;
   readonly channel: string;
   readonly path: string;
   /** Renderer args → request body. */
@@ -149,6 +184,7 @@ export const PROXIED_CHANNELS: readonly ProxiedChannel[] = [
     body: def.body ?? (() => null),
     map: def.map,
     trustedRenderer: def.trustedRenderer,
+    ownerBound: def.ownerBound,
   })),
   {
     // Legacy composer path: enqueue and report acceptance; the answer arrives on
@@ -195,12 +231,21 @@ export function claimProxiedChannels(
   log: (channel: string) => void,
   /** Channels routed through the Host's generic IPC route (host-ipc-proxy). */
   routed: readonly string[] = [],
+  /**
+   * Channels that stay local until the Host proves it serves them (capability
+   * negotiation). Their local registration must survive, so they are not claimed.
+   */
+  negotiated: readonly string[] = [],
 ): void {
+  const deferred = new Set(negotiated);
   const target = ipcMain as {
     handle(channel: string, listener: (...args: never[]) => unknown): void;
     __originalHandle?: (channel: string, listener: (...args: never[]) => unknown) => void;
   };
-  const proxied = new Set([...PROXIED_CHANNELS.map((entry) => entry.channel), ...routed]);
+  const proxied = new Set([
+    ...PROXIED_CHANNELS.map((entry) => entry.channel).filter((channel) => !deferred.has(channel)),
+    ...routed,
+  ]);
   const original = target.__originalHandle ?? target.handle.bind(target);
   target.__originalHandle = original;
 
@@ -213,6 +258,32 @@ export function claimProxiedChannels(
       return;
     }
     original(channel, listener);
+  };
+}
+
+/**
+ * In client mode the Host's mirror cache owns these one-way reads: registration of the
+ * embedded `ipcMain.on` listeners happens later (registerGhostIpc), so wrap `on` after
+ * the mirror listeners are installed and drop exactly these channels.
+ */
+export function claimProxiedEventChannels(
+  ipcMain: unknown,
+  channels: readonly string[],
+  log: (channel: string) => void,
+): void {
+  const target = ipcMain as {
+    on(channel: string, listener: (...args: never[]) => unknown): void;
+    __originalOn?: (channel: string, listener: (...args: never[]) => unknown) => void;
+  };
+  const dropped = new Set(channels);
+  const original = target.__originalOn ?? target.on.bind(target);
+  target.__originalOn = original;
+  target.on = (channel, listener) => {
+    if (dropped.has(channel)) {
+      log(channel);
+      return target;
+    }
+    return original(channel, listener);
   };
 }
 
@@ -318,6 +389,10 @@ export interface HostDelegatedIpcDeps {
   readonly authorizePluginApproval?: (event: IpcMainInvokeEvent, channel: string, args: unknown[]) => boolean;
   /** Optional window-local relaunch busy policy for `update-relaunch:*` proxies. */
   readonly relaunchActivity?: HostRelaunchActivityPolicy;
+  /** Authoritative owner shown by the windows; composer-list requests carry it and re-check it after the reply. */
+  readonly readOwner?: () => { dataOwnerId: string | null; ownerGeneration: number };
+  /** Entries whose own Desktop handler chooses whether to delegate. */
+  readonly deferChannels?: readonly string[];
   readonly ipcMain: {
     removeHandler(channel: string): void;
     handle(
@@ -325,6 +400,40 @@ export interface HostDelegatedIpcDeps {
       listener: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown,
     ): void;
   };
+}
+
+async function requestHostDelegatedEntry(
+  deps: Pick<HostDelegatedIpcDeps, 'client' | 'readOwner'>,
+  entry: ProxiedChannel,
+  args: unknown[],
+): Promise<unknown> {
+  const owner = entry.ownerBound ? deps.readOwner?.() : undefined;
+  if (entry.ownerBound && !owner) {
+    throw createIpcError('PRECONDITION_FAILED', 'The active account is required');
+  }
+  const stillSameOwner = () => {
+    if (!owner) return true;
+    const now = deps.readOwner?.();
+    return !!now && now.dataOwnerId === owner.dataOwnerId && now.ownerGeneration === owner.ownerGeneration;
+  };
+  const body = owner
+    ? { ...(entry.body(args) as object), ownerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration }
+    : entry.body(args);
+  let response: unknown;
+  try {
+    response = await deps.client.request(entry.path, body);
+  } catch (error) {
+    if (!stillSameOwner()) throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
+    throw error;
+  }
+  if (!stillSameOwner()) throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
+  return entry.map ? entry.map(response) : response;
+}
+
+export function createHostGhostComposerRead(deps: Pick<HostDelegatedIpcDeps, 'client' | 'readOwner'>) {
+  const entry = PROXIED_CHANNELS.find(({ channel }) => channel === GHOST_COMPOSER_LIST_CHANNEL);
+  if (!entry?.ownerBound) throw new Error('Owner-bound Host composer route missing');
+  return (workingDir?: unknown) => requestHostDelegatedEntry(deps, entry, [workingDir]);
 }
 
 /**
@@ -348,7 +457,9 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
     ? target.__originalHandle.bind(target)
     : target.handle.bind(target);
 
+  const deferred = new Set(deps.deferChannels ?? []);
   for (const entry of PROXIED_CHANNELS) {
+    if (deferred.has(entry.channel)) continue;
     deps.ipcMain.removeHandler(entry.channel);
     rawHandle(entry.channel, async (event, ...args: unknown[]) => {
       if (entry.trustedRenderer || entry.channel === 'local-db:messages:work-details') {
@@ -438,8 +549,7 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
           throw createIpcError('UNSUPPORTED_CAPABILITY', 'Host did not verify the account for this read');
         return response.session;
       }
-      const response = await deps.client.request(entry.path, entry.body(args));
-      return entry.map ? entry.map(response) : response;
+      return requestHostDelegatedEntry(deps, entry, args);
     });
     installed.push(entry.channel);
   }
