@@ -399,28 +399,61 @@ it('ticks the Step Plan expiry on the closed chip and labels it separately from 
 // - Bug 依据：PR #14976 当前 head 的 review #4774910172。
 // - 现有覆盖缺口：已有 stale 展示只测 Kimi/OpenCodeGo，没有 Bailian 分支。
 // - 最小失败输入与 tier：Bailian ready + stale 快照（已用 37%）；unit。
-it('marks a retained Bailian quota snapshot as stale in the task usage card', async () => {
+it('switches the closed Coding Plan chip to its weekly window when the exhausted short window resets', async () => {
   mocks.providers = [{
-    id: 'personal-bailian', source: 'user', connected: true, auth: { method: 'apiKey' },
+    id: 'coding-bailian', source: 'user', connected: true, auth: { method: 'apiKey' },
     routing: { codex: {
-      upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
-      catalogPresetId: 'aliyun-bailian-token-plan-cn', usagePresetId: 'aliyun-bailian-token-plan-cn',
+      upstream: 'https://coding.dashscope.aliyuncs.com/v1',
+      catalogPresetId: 'aliyun-bailian-coding', authStrategy: 'api-key-header',
+    } },
+  } as ProviderView];
+  const now = Date.now();
+  mocks.fetchProviderAccountUsage.mockResolvedValue({
+    status: 'ready', stale: false,
+    snapshot: { kind: 'bailian-coding-quota', level: 'pro', fetchedAt: now, windows: [
+      { id: 'per5Hour', remaining: 0, total: 100, resetsAt: now + 2_000 },
+      { id: 'perWeek', remaining: 800, total: 1000, resetsAt: null },
+    ] },
+  });
+  render(<TodaySpendChip vendorKey="codex" providerId="coding-bailian" sessionId="session-1" />);
+  await act(async () => {});
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toMatch(/(?:^|[^0-9])0%/);
+  const initialReadCount = mocks.fetchProviderAccountUsage.mock.calls.length;
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(trigger.textContent).toMatch(/(?:^|[^0-9])0%/);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(trigger.textContent).toContain('80%');
+  expect(mocks.fetchProviderAccountUsage).toHaveBeenCalledTimes(initialReadCount);
+});
+
+it.each(['personal', 'coding'] as const)('shows retained Bailian %s quota only in the stale task usage card', async (plan) => {
+  const coding = plan === 'coding';
+  const preset = coding ? 'aliyun-bailian-coding' : 'aliyun-bailian-token-plan-cn';
+  mocks.providers = [{
+    id: 'stale-bailian', source: 'user', connected: true, auth: { method: 'apiKey' },
+    routing: { codex: {
+      upstream: coding ? 'https://coding.dashscope.aliyuncs.com/v1' : 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      catalogPresetId: preset, usagePresetId: preset,
       authStrategy: 'api-key-header',
     } },
   } as ProviderView];
   mocks.fetchProviderAccountUsage.mockResolvedValue({
     status: 'ready',
     stale: true,
-    snapshot: { kind: 'bailian-personal-quota', usedPercent: 37, resetsAt: null, fetchedAt: Date.now() },
+    snapshot: coding
+      ? { kind: 'bailian-coding-quota', level: 'pro', fetchedAt: Date.now(),
+          windows: [{ id: 'perWeek', remaining: 63, total: 100, resetsAt: null }] }
+      : { kind: 'bailian-personal-quota', usedPercent: 37, resetsAt: null, fetchedAt: Date.now() },
   });
 
-  render(<TodaySpendChip vendorKey="codex" providerId="personal-bailian" sessionId="session-1" />);
+  render(<TodaySpendChip vendorKey="codex" providerId="stale-bailian" sessionId="session-1" />);
   await act(async () => {});
   const { card } = openCardFromHover();
 
   expect(screen.getByTestId('task-usage-trigger').textContent).not.toContain('63%');
   expect(within(card).getByTestId('quota-status').textContent).toContain('providerAccountUsage.kimi.stale');
-  expect(within(card).getByTestId('quota-window')).toBeTruthy();
+  expect(within(card).getByTestId('quota-window').textContent).toContain('63%');
 });
 
 // 测试价值

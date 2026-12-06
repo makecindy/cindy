@@ -46,6 +46,8 @@
     }
   },
   "providerAccountUsage": {
+    "bailianCodingConfirm": "確認繫屬帳號",
+    "bailianCodingNote": "請核所登百鍊帳號之 Coding Plan 為此連線所用。餘量取自此次啟用應用所繫帳號。",
     "stepFunPlan": {
       "allowance": "套額",
       "resetsAt": "復期 {{at}}",

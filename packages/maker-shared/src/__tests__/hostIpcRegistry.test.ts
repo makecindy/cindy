@@ -45,6 +45,7 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'local-db:bots:read-state:update': 'ac5f0de5275860d1',
   'maker:api-key:present': 'ef683af9a825bba6',
   'maker:auto-title': '5d5c53c639441fda',
+  'maker:bot-group:list': 'fb06394f1460885c',
   'maker:browser:open-for-login': '2cca4820ab36d7ff',
   'maker:browser:status': '555d8e12d62fe1a1',
   'maker:claude-session-route:get': '5ecd714df283636f',

@@ -333,4 +333,25 @@ describe('manageAppModels customRoutes editing', () => {
     expect(await call({ action: 'deleteMerged', routeId: mine.route.id })).toMatchObject({ deleted: true });
     expect(readModelGroupsConfig().sourceRoutes?.some((route) => route.id === mine.route.id)).toBe(false);
   });
+
+  // 整个供应商成员读出时按此刻未暂停的账号展开；改别的路由不能把展开结果写回，否则恢复的账号永远回不到那条路由。
+  it('keeps a whole-provider member stored when editing other routes while one of its accounts is paused', async () => {
+    setup();
+    writeModelGroupsConfig({
+      routes: [{ id: 'worker', name: '苦工', strategy: 'expiring', candidates: [] }],
+      sourceRoutes: [{ id: 'pool-route', name: '订阅池', strategy: 'expiring', sources: [{ providerId: 'openai' }] }],
+    });
+    const catalog = (paused: boolean) => setModelGroupSourceCatalog({
+      views: providers, agents: ['codex'], available: () => true,
+      localAccounts: new Map([['openai', [{ id: 'acct-a', label: 'A' }, { id: 'acct-b', label: 'B', paused }]]]),
+    });
+    catalog(true);
+
+    expect(await call({ action: 'update', routeId: 'worker', name: '杂活' })).toMatchObject({ updated: true });
+    expect(await call({ action: 'createMerged', name: '另一条', sources: [{ providerId: 'openai-work' }] })).toMatchObject({ created: true });
+
+    catalog(false);
+    const members = readModelGroupsConfig().sourceRoutes?.find((route) => route.id === 'pool-route')?.sources;
+    expect(members?.map((source) => source.accountId)).toEqual(['acct-a', 'acct-b']);
+  });
 });
