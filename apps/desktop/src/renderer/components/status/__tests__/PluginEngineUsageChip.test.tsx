@@ -641,6 +641,43 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(screen.queryByTestId('quota-hover-card')).toBeNull();
   });
 
+  // Same stale-flag contract as the task chip: the synchronized transfer has no
+  // close path to consume the focus-ownership flag, so a later blur to body plus
+  // the grace timer must not steal focus back into the chip.
+  it('同步收起归还焦点后失焦到 body 不再把焦点抢回 chip', async () => {
+    localStorage.setItem('usageChip.collapsed', 'false');
+    vi.useFakeTimers();
+    const now = new Date('2026-11-27T00:00:00.000Z').getTime();
+    vi.setSystemTime(now);
+    setDataOwnerGeneration('parity-chip-synced-collapse-flag');
+    const snapshot = {
+      updatedAt: now,
+      windows: [
+        { label: '5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 3_600_000 },
+      ],
+    };
+    vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage: vi.fn(async () => snapshot) } });
+    const i18n = await makeI18n('zh-CN');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip engineKey="agy-synced-collapse-flag:agy" name="Antigravity"
+          deviceId={null} modelId="gemini-4-neon" running={false} />
+      </I18nextProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    const collapseButton = screen.getByTestId('task-usage-collapse');
+    collapseButton.focus();
+    act(() => {
+      localStorage.setItem('usageChip.collapsed', 'true');
+      fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: 'true' }));
+    });
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(document.activeElement).toBe(trigger);
+    act(() => { trigger.blur(); });
+    act(() => { vi.advanceTimersByTime(1_000); });
+    expect(document.activeElement).not.toBe(trigger);
+  });
+
   // A synchronized collapse must not steal focus if the user had already moved away
   // from the collapse control to non-focusable composer space in this renderer.
   it('同步收起不抢回已离开收起按钮的焦点', async () => {

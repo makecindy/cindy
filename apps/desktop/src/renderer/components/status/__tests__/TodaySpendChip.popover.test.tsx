@@ -553,6 +553,29 @@ it('restores keyboard focus to the trigger when collapsing', async () => {
   expect(document.activeElement).toBe(trigger);
 });
 
+// #14774 Codex follow-up / unit: the synchronized focus transfer has no popover close
+// to consume the focus-ownership flag the way the direct path does (close →
+// restoreQuotaPopoverFocus). Smallest failing sequence: synchronized collapse restores
+// the trigger, the user blurs it to body (non-focusable composer space), the blur
+// grace timer fires — a stale flag would treat body as popover-owned focus and steal
+// focus back into the chip. It must stay on body, same contract as the direct path.
+it('同步收起归还焦点后失焦到 body 不再把焦点抢回 chip', () => {
+  localStorage.setItem('usageChip.collapsed', 'false');
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const collapseButton = screen.getByTestId('task-usage-collapse');
+  collapseButton.focus();
+  act(() => {
+    localStorage.setItem('usageChip.collapsed', 'true');
+    fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: 'true' }));
+  });
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(document.activeElement).toBe(trigger);
+  act(() => { trigger.blur(); });
+  act(() => { vi.advanceTimersByTime(1_000); });
+  expect(document.activeElement).not.toBe(trigger);
+});
+
 // #14774 复审 / unit：收起按钮把焦点显式交还触发器后不得留下悬空的 focus 所有权
 // 标志——浮层已关，没有内容卸载路径再去清它；用户随后点进非可聚焦的空白处（焦点
 // 掉到 body），失焦宽限定时器会误判「卡片失去已接管焦点」并把焦点抢回 chip。

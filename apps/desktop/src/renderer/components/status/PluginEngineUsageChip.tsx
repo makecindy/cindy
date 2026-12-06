@@ -473,6 +473,10 @@ export function PluginEngineUsageChip({
     focusTakenRef.current = true;
     triggerRef.current?.focus({ preventScroll: true });
     restoringFocusRef.current = false;
+    // 同步路径没有 close 兜底去消费所有权标志（直点路径走 closeImmediately →
+    // restore）；这里直接清掉，否则之后触发器失焦到 body 时宽限定时器会把它
+    // 当成「卡片仍持有焦点」抢回。与 TodaySpendChip 同一把尺子。
+    focusTakenRef.current = false;
   }, [collapsed]);
   const segmentElsRef = useRef<Record<string, HTMLSpanElement | null>>({});
   const celebrationProvider = JSON.stringify([deviceId ?? 'local', engineKey]);

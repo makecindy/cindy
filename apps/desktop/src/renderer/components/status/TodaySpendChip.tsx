@@ -1672,6 +1672,10 @@ export function TodaySpendChip({
     quotaPopoverFocusTakenRef.current = true;
     quotaPopoverTriggerRef.current?.focus({ preventScroll: true });
     quotaPopoverRestoringFocusRef.current = false;
+    // 同步路径没有 close 兜底去消费所有权标志（直点路径走
+    // closeQuotaPopoverImmediately → restoreQuotaPopoverFocus）；这里直接清掉，
+    // 否则之后触发器失焦到 body 时宽限定时器会把它当成「卡片仍持有焦点」抢回。
+    quotaPopoverFocusTakenRef.current = false;
   }, [collapsed]);
   const celebrationProvider = JSON.stringify([
     isDeviceLinkRemote ? accountDeviceId : 'local',
