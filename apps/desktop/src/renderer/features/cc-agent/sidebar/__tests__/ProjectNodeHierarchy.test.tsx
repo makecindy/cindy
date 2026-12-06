@@ -119,6 +119,28 @@ describe('ProjectNode stronger hierarchy icons', () => {
     expect(view.container.querySelector('[data-sidebar-tree-chevron="true"]')).not.toBeNull();
   });
 
+  it('keeps the custom icon wrapper in flow and renders the running ring as a child when collapsed and running', async () => {
+    const view = render(
+      <>
+        <HierarchyBridge enabled={true} />
+        <ProjectNode
+          {...makeProps()}
+          isCollapsed={true}
+          lamp={{ running: true, dotTone: null }}
+        />
+      </>,
+    );
+    await act(async () => {});
+    const wrapper = view.container.querySelector('[data-sidebar-project-icon="custom"]');
+    expect(wrapper).not.toBeNull();
+    expect(wrapper?.className).toContain('relative');
+    expect(wrapper?.className).toContain('size-4');
+    expect(wrapper?.className).not.toContain('project-icon-running-ring');
+    const ring = wrapper?.querySelector('[data-project-icon-running="true"]');
+    expect(ring).not.toBeNull();
+    expect(ring?.className).toContain('project-icon-running-ring');
+  });
+
   it('keeps the folder icon fallback when no custom or automatic icon is set', async () => {
     mockProjectInfo = {
       aliases: [],

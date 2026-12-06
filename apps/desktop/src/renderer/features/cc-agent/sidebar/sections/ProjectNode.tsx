@@ -441,28 +441,35 @@ const ProjectHeader = memo(function ProjectHeader({
             加强层级下优先展示项目设置里配置/自动识别的项目图标，并由左侧常驻箭头承载折叠语义。 */}
         <span
           data-sidebar-project-icon={showResolvedProjectIcon ? 'custom' : 'folder'}
-          data-size={showResolvedProjectIcon && isCollapsed && lamp?.running ? 'sm' : undefined}
           className={cn(
             'inline-flex shrink-0 items-center justify-center',
-            strongerHierarchy && 'w-4',
             showResolvedProjectIcon
-              ? isCollapsed && lamp?.running
-                ? 'project-icon-running-ring rounded-[25%]'
-                : undefined
-              : isCollapsed && lamp?.running
+              ? 'relative size-4'
+              : strongerHierarchy && 'w-4',
+            !showResolvedProjectIcon &&
+              (isCollapsed && lamp?.running
                 ? 'text-[var(--status-bar-accent)] session-status-breathing'
-                : 'text-[var(--sidebar-list-muted)]',
+                : 'text-[var(--sidebar-list-muted)]'),
           )}
         >
           {showResolvedProjectIcon ? (
-            <ProjectIcon
-              value={savedProjectIcon}
-              projectKey={hostKey}
-              projectName={project.displayName}
-              deviceId={project.deviceLinkDeviceId}
-              automaticEnabled={(projectInfo?.settingsVersion ?? 0) >= 4}
-              size={16}
-            />
+            <>
+              <ProjectIcon
+                value={savedProjectIcon}
+                projectKey={hostKey}
+                projectName={project.displayName}
+                deviceId={project.deviceLinkDeviceId}
+                automaticEnabled={(projectInfo?.settingsVersion ?? 0) >= 4}
+                size={16}
+              />
+              {isCollapsed && lamp?.running && (
+                <span
+                  data-project-icon-running="true"
+                  aria-hidden="true"
+                  className="project-icon-running-ring"
+                />
+              )}
+            </>
           ) : (
             <FolderIcon size={15} strokeWidth={1.8} aria-hidden="true" />
           )}
