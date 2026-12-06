@@ -1,4 +1,5 @@
 import { runHostSkillhubUninstallRequest, runNativeSkillUninstall } from './skillhub/nativeTrash.js';
+import { runNativeSkillDestinationPicker, runNativeSkillPicker } from './skillhub/nativeLocalPick.js';
 import { configureUndiciHttp1GlobalDispatcher } from './maker-host/undiciHttp1Policy.js';
 import { createCompanyTokenReporting } from './usage/companyTokenReporting.desktop.js';
 import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.js';
@@ -554,6 +555,8 @@ import {
   type HostDelegatedSyncHandle,
 } from './host-delegation';
 import { deliverHostPluginPush, deliverHostSkillhubRefresh } from './hostPluginPushDelivery.js';
+import type { InstallResult } from './skillhub/installService.js';
+import { createNativeInstallProgress } from './skillhub/nativeInstallProgress.js';
 import { configureProjectionBoundaryOwnerCommit } from './authBoundaryQuarantine';
 import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
 import { createHostIpcProxy, registerHostIpcProxies } from './host-ipc-proxy';
@@ -1731,6 +1734,10 @@ function installHostClientMode(): boolean {
     activeOwner: projectWindowOwnerStamp(),
     boundaryPending: isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
   });
+  const skillInstallProgress = createNativeInstallProgress({
+    readOwner: projectWindowOwnerStamp,
+    boundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+  });
   const routed = registerHostIpcProxies({
     ipcMain,
     trackWebContents(track) {
@@ -1740,10 +1747,56 @@ function installHostClientMode(): boolean {
     },
     proxy: ipcProxy,
     async invoke(event, entry, args, document) {
-      if (entry.channel !== 'skillhub:uninstall' && entry.channel !== 'skillhub:retry-uninstall-cleanup'
-        && entry.channel !== 'skillhub:set-enabled') return ipcProxy.invoke(entry, args, document);
+      if (entry.channel === 'skillhub:pick-destination') {
+        const parent = BrowserWindow.fromWebContents(event.sender);
+        const owner = projectWindowOwnerStamp();
+        return runNativeSkillDestinationPicker(args, {
+          check() {
+            document.signal.throwIfAborted();
+            assertTrustedAppRendererEvent(event);
+            if (!matchesHostIpcOwnerStamp(owner, projectWindowOwnerStamp())) {
+              throwIpcError('OWNER_CHANGED', 'Skill picker account changed');
+            }
+            if (!owner.dataOwnerId || !parent || parent.isDestroyed() || isAppSessionBoundaryPending()
+              || authManager.getAuthState().ownerBoundaryPending) {
+              throwIpcError('PRECONDITION_FAILED', 'Skill picker expired');
+            }
+          },
+          pick: () => dialog.showOpenDialog(parent!, { properties: ['openDirectory', 'createDirectory'] }),
+          authorize: selection => ipcProxy.invoke(entry, [selection], document),
+        });
+      }
+      const skillChannel = entry.channel === 'skillhub:uninstall' || entry.channel === 'skillhub:retry-uninstall-cleanup'
+        || entry.channel === 'skillhub:set-enabled' || entry.channel === 'skillhub:pick-local'
+        || entry.channel === 'skillhub:install';
+      if (!skillChannel) return ipcProxy.invoke(entry, args, document);
       const owner = projectWindowOwnerStamp();
       const notifySkillChange = () => forwardSkillhubRefresh(SKILLHUB_LOCAL_STATE_CHANGED, owner);
+      if (entry.channel === 'skillhub:pick-local') {
+        const parent = BrowserWindow.fromWebContents(event.sender);
+        return runNativeSkillPicker({
+          check() {
+            document.signal.throwIfAborted();
+            const current = projectWindowOwnerStamp();
+            if (current.dataOwnerId !== owner.dataOwnerId || current.ownerGeneration !== owner.ownerGeneration) {
+              throwIpcError('OWNER_CHANGED', 'Skill picker account changed');
+            }
+            if (!parent || parent.isDestroyed() || isAppSessionBoundaryPending()) {
+              throwIpcError('PRECONDITION_FAILED', 'Skill picker expired');
+            }
+          },
+          pick: () => dialog.showOpenDialog(parent!, {
+            properties: ['openFile'], filters: [{ name: 'Skill package', extensions: ['zip', 'md'] }],
+          }),
+          inspect: filePath => ipcProxy.invoke(entry, [{ filePath }], document),
+        });
+      }
+      if (entry.channel === 'skillhub:install') {
+        const name = (args[0] as { name?: unknown } | null | undefined)?.name;
+        return skillInstallProgress.invoke({ window: event.sender, document, owner,
+          isTrusted: () => isTrustedAppRendererEvent(event) }, name,
+        () => ipcProxy.invoke(entry, args, document) as Promise<InstallResult>);
+      }
       const uninstall = async (raw: unknown) => {
         const uninstallEntry = findHostIpcEntry('skillhub:uninstall');
         if (!uninstallEntry) throw new Error('Skill uninstall contract is unavailable');
@@ -1968,6 +2021,10 @@ function installHostClientMode(): boolean {
           if (decision.stamp === undefined) win.webContents.send(channel, payload);
           else win.webContents.send(channel, payload, decision.stamp);
         }
+        return;
+      }
+      if (channel === 'skillhub:install-progress') {
+        skillInstallProgress.forward(payload, ownerStamp);
         return;
       }
       if (channel === MAKER_PUSH.GOAL_STATUS_CHANGED) {

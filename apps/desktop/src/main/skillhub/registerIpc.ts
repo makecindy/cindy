@@ -34,6 +34,7 @@ import type { SkillhubPublishComparisonParams, SkillhubPublishComparison } from 
 import { type MdKind, parseAndValidateFrontmatter } from './frontmatterValidation';
 import * as importLocalSkill from './importLocalSkill.desktop';
 import * as installService from './installService.desktop';
+import { runNativeSkillDestinationPicker } from './nativeLocalPick.js';
 import { ServerApiError } from '../serverApiClient.desktop';
 import { type SkillhubMarketService, skillhubIpcError } from './marketService';
 import { createDesktopSkillhubMarketService } from './marketService.desktop';
@@ -1003,6 +1004,21 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
   });
 
   // ── Local import (zip / SKILL.md) ────────────────────────────────────────
+  ipcMain.handle('skillhub:pick-destination', async (event, ...args) => {
+    assertTrustedAppRendererEvent(event);
+    const parent = BrowserWindow.fromWebContents(event.sender);
+    const ownerScope = activeOwnerScopeKey();
+    return runNativeSkillDestinationPicker(args, {
+      check() {
+        assertTrustedAppRendererEvent(event);
+        assertReviewOwnerCurrent(ownerScope);
+        if (!parent || parent.isDestroyed()) throwIpcError('PRECONDITION_FAILED', 'Skill picker expired');
+      },
+      pick: () => dialog.showOpenDialog(parent!, { properties: ['openDirectory', 'createDirectory'] }),
+      authorize: async ({ directory, name }) => ({ success: true, installPath: path.join(directory, '.agents', 'skills', name) }),
+    });
+  });
+
   ipcMain.handle(
     'skillhub:pick-local',
     async (event) => {

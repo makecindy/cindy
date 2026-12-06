@@ -1,3 +1,4 @@
+import { stageIo } from './installStage.js';
 /**
  * Local skill import — zip or standalone SKILL.md → ~/.agents/skills/<name>/ (or custom installPath).
  *
@@ -174,15 +175,15 @@ async function movePersistentBackup(tempDir: string, skillName: string, userData
 interface LoadedPackage {
   metadata: SkillImportMetadata;
   /** Write skill contents into stagingDir (must create SKILL.md at staging root). */
-  materialize: (stagingDir: string) => Promise<void>;
+  materialize: (stagingDir: string, check?: () => void) => Promise<void>;
 }
 
-async function loadPackageFromPath(filePath: string): Promise<
+export async function loadPackageFromPath(filePath: string, verifiedBytes?: Buffer): Promise<
   | { ok: true; pkg: LoadedPackage }
   | { ok: false; errorCode: ImportLocalErrorCode; message: string }
 > {
   const abs = path.resolve(filePath);
-  if (!(await pathExists(abs))) {
+  if (!verifiedBytes && !(await pathExists(abs))) {
     return { ok: false, errorCode: 'INVALID_FILE', message: '文件不存在' };
   }
 
@@ -194,7 +195,7 @@ async function loadPackageFromPath(filePath: string): Promise<
   if (kindResult.kind === 'md') {
     let content: string;
     try {
-      const st = await fs.promises.stat(abs);
+      const st = verifiedBytes ? { size: verifiedBytes.length } : await fs.promises.stat(abs);
       if (st.size > MAX_SKILL_MD) {
         return {
           ok: false,
@@ -202,7 +203,7 @@ async function loadPackageFromPath(filePath: string): Promise<
           message: `SKILL.md 过大：${st.size} bytes（上限 ${MAX_SKILL_MD}）`,
         };
       }
-      content = await fs.promises.readFile(abs, 'utf-8');
+      content = verifiedBytes?.toString('utf-8') ?? await fs.promises.readFile(abs, 'utf-8');
     } catch (err) {
       return {
         ok: false,
@@ -223,9 +224,10 @@ async function loadPackageFromPath(filePath: string): Promise<
       ok: true,
       pkg: {
         metadata: meta.metadata,
-        materialize: async (stagingDir) => {
-          await fs.promises.mkdir(stagingDir, { recursive: true });
-          await fs.promises.writeFile(path.join(stagingDir, 'SKILL.md'), content, 'utf-8');
+        materialize: async (stagingDir, check) => {
+          const io = stageIo(check);
+          await io.mkdir(stagingDir);
+          await io.write(path.join(stagingDir, 'SKILL.md'), content);
         },
       },
     };
@@ -234,7 +236,7 @@ async function loadPackageFromPath(filePath: string): Promise<
   // zip
   let zipBuf: Buffer;
   try {
-    const st = await fs.promises.stat(abs);
+    const st = verifiedBytes ? { size: verifiedBytes.length } : await fs.promises.stat(abs);
     if (st.size > MAX_SKILL_ZIP) {
       return {
         ok: false,
@@ -242,7 +244,7 @@ async function loadPackageFromPath(filePath: string): Promise<
         message: `文件过大：${st.size} bytes（上限 ${MAX_SKILL_ZIP}）`,
       };
     }
-    zipBuf = await fs.promises.readFile(abs);
+    zipBuf = verifiedBytes ?? await fs.promises.readFile(abs);
   } catch (err) {
     return {
       ok: false,
@@ -339,8 +341,9 @@ async function loadPackageFromPath(filePath: string): Promise<
     ok: true,
     pkg: {
       metadata: meta.metadata,
-      materialize: async (stagingDir) => {
-        await fs.promises.mkdir(stagingDir, { recursive: true });
+      materialize: async (stagingDir, check) => {
+        const io = stageIo(check);
+        await io.mkdir(stagingDir);
         let totalUncompressedBytes = 0;
         for (const entry of entries) {
           const rel = relativizeZipEntry(entry.name, packageRoot);
@@ -350,10 +353,10 @@ async function loadPackageFromPath(filePath: string): Promise<
             throw new Error(`非法 zip entry 路径：${entry.name}`);
           }
           if (entry.dir) {
-            await fs.promises.mkdir(dest, { recursive: true });
+            await io.mkdir(dest);
             continue;
           }
-          await fs.promises.mkdir(path.dirname(dest), { recursive: true });
+          await io.mkdir(path.dirname(dest));
           const remaining = MAX_SKILL_UNCOMPRESSED - totalUncompressedBytes;
           if (remaining <= 0) {
             throw new Error(`zip 解压后大小超过上限：${MAX_SKILL_UNCOMPRESSED} bytes`);
@@ -363,13 +366,13 @@ async function loadPackageFromPath(filePath: string): Promise<
           if (totalUncompressedBytes > MAX_SKILL_UNCOMPRESSED) {
             throw new Error(`zip 解压后大小超过上限：${MAX_SKILL_UNCOMPRESSED} bytes`);
           }
-          await fs.promises.writeFile(dest, buf);
+          await io.write(dest, buf);
         }
         // Normalize entry file name to SKILL.md when source was skill.md
         const lowerMd = path.join(stagingDir, 'skill.md');
         const canonicalMd = path.join(stagingDir, 'SKILL.md');
         if ((await pathExists(lowerMd)) && !(await pathExists(canonicalMd))) {
-          await fs.promises.rename(lowerMd, canonicalMd);
+          await io.rename(lowerMd, canonicalMd);
         }
         if (!(await pathExists(canonicalMd))) {
           throw new Error('解压后未找到 SKILL.md');

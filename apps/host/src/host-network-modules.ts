@@ -65,6 +65,7 @@ export const HOST_NETWORK_MODULES: Readonly<Record<string, { uses: readonly stri
   'apps/host/src/platform/client-bridge.ts': { uses: ['imports ws'], route: 'loopback', reason: 'Accepts the platform client\'s socket on the Host\'s loopback server' },
   'apps/host/src/plugins/node-worker.ts': { uses: ['imports net', 'network API calls ×1'], route: 'no-connection', reason: 'Wraps the inherited control pipe (fd 3)' },
   'apps/host/src/server.mjs': { uses: ['imports http', 'imports ws', 'network API calls ×2'], route: 'loopback', reason: 'The Host\'s own loopback server' },
+  'apps/host/src/skills/skillhub-install.ts': { uses: ['fetch ×1'], route: 'injected', reason: 'Market requests use the request-scoped Host server API; package bytes use the guarded outbound download transport passed by main.ts.' },
   'apps/host/src/skills/skillhub-publication.ts': { uses: ['fetch ×1'], route: 'injected', reason: 'Hub calls use the owner-scoped server API and package uploads use the injected guarded Host transport.' },
   'apps/host/src/test-support/classic-device-link-relay.mjs': { uses: ['imports ws', 'network API calls ×1'], route: 'loopback', reason: 'The scheduler acceptance fixture starts a synthetic Device Link relay on 127.0.0.1.' },
   'apps/remote-daemon/src/bridgeClient.ts': { uses: ['fetch ×5', 'imports ws', 'network API calls ×1', 'new WebSocket ×1'], route: 'loopback', reason: 'Connects exclusively to the local independent Remote Daemon loopback HTTP/WebSocket control bridge (verified by assertLoopbackUrl).' },

@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getUserDataDir } from '../../userDataPath';
 import { atomicWriteFileSync } from '../../utils/atomicWriteFile.js';
+import { readBoundedFileNoFollowSync } from '../../utils/readBoundedFile.js';
 import { RegistryError, type StoredInstall, type StoredManifest } from './types.js';
 import * as manifestIO from './manifestIO.js';
 import { sanitizeSkillName } from './derivations.js';
@@ -417,5 +418,62 @@ export async function updateCatalogScopeForSkill(
       return [installPath, { ...entry, catalogScope, updatedAt }];
     }));
     if (changed) await writeManifestWithBackup(skillName, { ...existing, installs }, options.check);
+  });
+}
+
+/** Guarded transaction writes must preserve all existing installs, even when
+ * the main manifest is missing and the previous writer left a backup. */
+export async function commitGuardedInstall(
+  skillName: string,
+  installPath: string,
+  check: () => void,
+  prepare: (previous: StoredInstall | undefined, registryPath: string) => StoredInstall,
+  alternates: readonly string[] = [],
+): Promise<void> {
+  await withLock(skillName, async () => {
+    check();
+    const main = manifestIO.manifestPath(skillName);
+    const backup = backupPath(skillName);
+    for (const file of [main, backup]) {
+      for (const dir of [path.dirname(path.dirname(file)), path.dirname(file)]) {
+        const stat = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+        if (stat && !stat.isDirectory()) throw new RegistryError('REGISTRY_IO_FAILED', 'Invalid registry directory');
+      }
+      for (const entry of [file, file + '.bak']) {
+        const stat = fs.lstatSync(entry, { bigint: true, throwIfNoEntry: false });
+        if (stat && !stat.isFile()) throw new RegistryError('REGISTRY_IO_FAILED', 'Invalid registry file');
+      }
+    }
+    let raw: string | undefined;
+    for (const file of [main, main + '.bak', backup, backup + '.bak']) {
+      try {
+        const bytes = readBoundedFileNoFollowSync(file, 8 * 1024 * 1024);
+        if (!bytes) throw new RegistryError('REGISTRY_CORRUPTED', 'Unverified Skill registry');
+        raw = bytes.toString('utf8');
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+    }
+    const previous = raw ? JSON.parse(raw) as StoredManifest : undefined;
+    if (raw !== undefined && (previous?.schemaVersion !== 1 || previous.skillName !== skillName
+      || !previous.installs || typeof previous.installs !== 'object' || Array.isArray(previous.installs))) {
+      throw new RegistryError('REGISTRY_CORRUPTED', 'Invalid Skill install registry');
+    }
+    const matches = [...new Set([installPath, ...alternates])]
+      .filter(key => previous && Object.hasOwn(previous.installs, key));
+    if (matches.length > 1) throw new RegistryError('REGISTRY_IO_FAILED', 'Ambiguous Skill install registry keys');
+    const registryPath = matches[0] ?? installPath;
+    const entry = previous?.installs[registryPath];
+    const migrated = entry && migrateStoredManifest({
+      schemaVersion: 1, skillName, installs: { [registryPath]: entry },
+    }).manifest.installs[registryPath];
+    const next = prepare(migrated, registryPath);
+    const installs = { ...previous?.installs, [registryPath]: { ...next, catalogScopeMigrated: true } };
+    const json = JSON.stringify({ schemaVersion: 1, skillName, installs });
+    for (const file of [main, backup]) {
+      check();
+      atomicWriteFileSync(file, json, { durable: true });
+    }
   });
 }

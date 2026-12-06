@@ -70,6 +70,14 @@ export function skillhubIpcBindings({ skillhub }: SkillhubIpcDeps): Record<strin
     return access;
   }
   return {
+    'skillhub:cancel-install': ([input], ctx) => service.installation.cancel(ctx, (input as { name: string }).name),
+    'skillhub:import-local': ([input], ctx) => service.installation.importLocal(ctx, input as Parameters<typeof service.installation.importLocal>[1]),
+    'skillhub:install': ([input], ctx) => {
+      const { catalogScope, ...params } = input as Parameters<typeof service.installation.market>[1];
+      return service.installation.market(ctx, { ...params, ...(isSkillhubCatalogScope(catalogScope) ? { catalogScope } : {}) }, skillhub.fetch(ctx));
+    },
+    'skillhub:pick-destination': ([input], ctx) => service.installation.pickDestination(ctx, input as Parameters<typeof service.installation.pickDestination>[1]),
+    'skillhub:pick-local': ([input], ctx) => service.installation.pick(ctx, (input as { filePath: string }).filePath),
     'skillhub:uninstall': ([input], ctx) => service.uninstall(ctx, input as NativeUninstallInput),
     'skillhub:retry-uninstall-cleanup': ([token], ctx) => service.retryUninstall(ctx, token as string),
     'skillhub:cancel-publish': (_, ctx) => { publishing().cancel(ctx); return { success: true }; },
@@ -301,6 +309,14 @@ export const SKILLHUB_RESULT_FIELDS: import('./index.js').HostIpcResultFields = 
   'skillhub:set-enabled': {
     'result': {'cindyEnabled': 'required'},
   },
+  'skillhub:cancel-install': { result: { success: 'required', error: 'optional' } },
+  'skillhub:install': { result: { success: 'required', error: 'optional', name: 'optional', version: 'optional',
+    absolutePath: 'optional', replacedBackupPath: 'optional', errorCode: 'optional', message: 'optional', description: 'optional' } },
+  'skillhub:import-local': { result: { success: 'required', error: 'optional', name: 'optional', version: 'optional',
+    absolutePath: 'optional', replacedBackupPath: 'optional', errorCode: 'optional', message: 'optional', description: 'optional' } },
+  'skillhub:pick-destination': { result: { success: 'required', error: 'optional', installPath: 'required', destinationGrantToken: 'required' } },
+  'skillhub:pick-local': { result: { success: 'required', error: 'optional', canceled: 'optional', grantToken: 'optional',
+    name: 'optional', description: 'optional', version: 'optional', errorCode: 'optional', message: 'optional' } },
   'skillhub:uninstall': { result: { success: 'required', error: 'optional', token: 'optional', path: 'optional',
     identity: 'optional', parentIdentity: 'optional', stageIdentity: 'optional', expiresAt: 'optional', cleanupToken: 'optional' } },
   'skillhub:retry-uninstall-cleanup': { result: { complete: 'required', source: 'optional' } },

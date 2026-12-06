@@ -24,9 +24,12 @@
  */
 
 import crypto from 'node:crypto';
+import { stageIo } from './installStage.js';
+import { runInstallTransaction, type InstallTransactionGuard } from './installTransaction.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { HOST_SKILLHUB_INSTALL_DOWNLOAD_BUDGET_MS } from '@cindy/maker-shared/host-ipc-registry';
 import { createDownloadProgressReporter } from '../downloader/progressReporter.js';
 import { DownloadError, type DownloadOptions, type DownloadResult } from '../downloader/types.js';
 import { isLocalSkillTargetCurrent, type LocalSkillTarget } from './localSkillTarget';
@@ -507,6 +510,56 @@ function safeJoin(dest: string, relPath: string): string | null {
   return isSubPathOrSame(dest, resolved) ? resolved : null;
 }
 
+class MarketSkillExtractError extends Error {}
+
+function rethrowMarketSkillDecodeError(error: unknown): never {
+  throw new MarketSkillExtractError(error instanceof Error ? error.message : String(error), { cause: error });
+}
+
+async function unpackMarketSkill(bytes: Uint8Array, stagingDir: string, signal: AbortSignal, check?: () => void) {
+  const io = stageIo(check);
+  await io.mkdir(stagingDir);
+  const zip = await JSZip.loadAsync(bytes).catch(rethrowMarketSkillDecodeError);
+  const entries = Object.values(zip.files);
+  if (entries.length > MAX_SKILL_ZIP_ENTRIES) {
+    throw new MarketSkillExtractError(`zip entry 数量超过上限：${entries.length}/${MAX_SKILL_ZIP_ENTRIES}`);
+  }
+  let totalUncompressedBytes = 0;
+  for (const entry of entries) {
+    if (signal.aborted) throw new Error('CANCELLED');
+    if (entry.name.startsWith('__MACOSX/')) continue;
+    const dest = safeJoin(stagingDir, entry.name);
+    if (!dest) {
+      throw new MarketSkillExtractError(`非法 zip entry 路径：${entry.name}`);
+    }
+    if (entry.dir) {
+      await io.mkdir(dest);
+      continue;
+    }
+    await io.mkdir(path.dirname(dest));
+    const buf = await entry.async('nodebuffer').catch(rethrowMarketSkillDecodeError);
+    totalUncompressedBytes += buf.byteLength;
+    if (totalUncompressedBytes > MAX_SKILL_UNCOMPRESSED) {
+      throw new MarketSkillExtractError(`zip 解压后大小超过上限：${MAX_SKILL_UNCOMPRESSED} bytes`);
+    }
+    await io.write(dest, buf);
+  }
+}
+
+async function marketAuthor(ports: SkillInstallPorts, p: InstallParams, signal: AbortSignal): Promise<string> {
+  try {
+    const resp = await ports.fetch<{
+      items: Array<{ slug: string; owner: { slug: string }; isMine: boolean }>;
+    }>(withSkillhubCatalogScope('/api/skills-hub/skills/batch-detail', p.catalogScope), {
+      method: 'POST', body: { slugs: [p.name] }, signal,
+    });
+    return resp.items?.find(item => item.slug === p.name)?.owner.slug ?? '';
+  } catch (error) {
+    log.warn('[skillInstall] batch-detail after install warn:', error);
+    return '';
+  }
+}
+
 // ── 主入口：install ─────────────────────────────────────────────────────────
 
 export interface SkillInstallPorts {
@@ -515,7 +568,7 @@ export interface SkillInstallPorts {
   getCurrentUserId(): string | null;
   canUseSkillHubCloud(): boolean;
   fetch: SkillhubMarketFetcher;
-  download(options: DownloadOptions): Promise<DownloadResult>;
+  download(options: DownloadOptions, beforeRequest?: () => void): Promise<DownloadResult>;
   clearIgnoredAutoSyncSkill(name: string, userId?: string): Promise<void>;
 }
 
@@ -533,6 +586,7 @@ export async function install(
   p: InstallParams,
   onProgress: ProgressCb,
   remoteGuard?: { current(): boolean; beforeCommit(): Promise<boolean> },
+  transaction?: { target: string; guard: InstallTransactionGuard; signal: AbortSignal; committed(): void },
 ): Promise<InstallResult> {
   const userId = ports.getCurrentUserId();
   if (!userId) {
@@ -561,7 +615,7 @@ export async function install(
     });
     return { success: false, errorCode: resolved.error, message: resolved.message };
   }
-  const logicalFinalDir = resolved.finalDir;
+  const logicalFinalDir = transaction?.target ?? resolved.finalDir;
 
   // 共享安装锁（与 learn apply / uninstall 互斥,按 name 串行,fail-fast 不排队）
   const releaseLock = tryAcquireSkillInstallLock(p.name, 'market-install');
@@ -572,7 +626,7 @@ export async function install(
   }
 
   const ac = new AbortController();
-  const signal = ac.signal;
+  const signal = transaction ? AbortSignal.any([ac.signal, transaction.signal]) : ac.signal;
   inflight.set(p.name, ac);
 
   const checkAbort = (): boolean => {
@@ -592,14 +646,17 @@ export async function install(
   let releaseShared: SkillMutationRelease | null = null;
   try {
     if (checkAbort()) return { success: false, errorCode: 'CANCELLED', message: '已取消' };
-    releaseShared = await acquireSharedSkillMutationLease([p.name]);
+    releaseShared = await acquireSharedSkillMutationLease([p.name], undefined, {
+      beforeAttempt: transaction?.guard.check,
+      beforeSettlement: transaction?.guard.settle,
+    });
     if (!releaseShared) {
       const message = skillLockBusyMessage(p.name);
       onProgress({ phase: 'failed', name: p.name, errorCode: 'INTERNAL', message });
       return { success: false, errorCode: 'INTERNAL', message };
     }
     // 链接拓扑必须在持锁后读取，避免 install / learn final-switch 之间的 TOCTOU。
-    const finalDir = await resolvePhysicalInstallDir(logicalFinalDir, p.name);
+    const finalDir = transaction ? logicalFinalDir : await resolvePhysicalInstallDir(logicalFinalDir, p.name);
     const stagingDir = path.join(path.dirname(finalDir), `.xdt-installing-${p.name}-${rand()}`);
 
     // 1) 取下载信息（走 hub broker）
@@ -662,25 +719,37 @@ export async function install(
     onProgress({ phase: 'downloading', name: p.name, download: reporter.snapshot() });
     let zipBuf: Uint8Array;
     let downloadDir: string | undefined;
+    const assertDownloadWritable = transaction && (() => {
+      transaction.guard.check();
+      signal.throwIfAborted();
+    });
     try {
-      downloadDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cindy-skill-download-'));
+      const scratch = path.join(os.tmpdir(), 'cindy-skill-download-');
+      assertDownloadWritable?.();
+      downloadDir = transaction ? fs.mkdtempSync(scratch) : await fs.promises.mkdtemp(scratch);
       const archive = path.join(downloadDir, 'skill.zip');
-      await ports.download({
+      const options: DownloadOptions = {
         url: info.url,
         targetPath: archive,
         sha256: info.zipSha256,
         expectedSize: info.fileSize,
         maxBytes: MAX_SKILL_ZIP,
-        signal,
+        signal: transaction
+          ? AbortSignal.any([signal, AbortSignal.timeout(HOST_SKILLHUB_INSTALL_DOWNLOAD_BUDGET_MS)])
+          : signal,
         resume: false,
         // Up to 3 tries (user decision 2026-11-17); the signed URL is reused within its expiry.
         retry: { maxAttempts: 3 },
         onProgress: reporter.callbacks.onProgress,
         onRetry: reporter.callbacks.onRetry,
-      });
+      };
+      if (assertDownloadWritable) await ports.download(options, assertDownloadWritable);
+      else await ports.download(options);
+      assertDownloadWritable?.();
       zipBuf = await fs.promises.readFile(archive);
     } catch (error) {
       if (checkAbort()) return { success: false, errorCode: 'CANCELLED', message: '已取消' };
+      transaction?.guard.check();
       const checksum = error instanceof DownloadError && ['CHECKSUM', 'SIZE'].includes(error.code);
       const errorCode = checksum ? 'CHECKSUM_MISMATCH' : 'DOWNLOAD_FAILED';
       const message = checksum ? '下载校验失败：大小或 sha256 不匹配' : 'Skill download failed';
@@ -699,7 +768,7 @@ export async function install(
     // 4) 同名冲突判定（F-DATA-4）:
     //    - finalDir 不存在                       → 直接装
     //    - finalDir 存在 + !force                → 返回 CONFLICT_USER_OWNED（UI 弹二次确认）
-    if (await pathExists(finalDir)) {
+    if (transaction ? transaction.guard.original !== null : await pathExists(finalDir)) {
       if (!p.force) {
         const msg = `目标位置已存在 ${p.name}/`;
         onProgress({
@@ -714,33 +783,43 @@ export async function install(
 
     // 5) 解压到 staging 目录。先完整解压/校验,再触碰 finalDir,避免失败时破坏旧版本。
     onProgress({ phase: 'extracting', name: p.name });
+    if (transaction) {
+      const guard = transaction.guard;
+      const checked = { ...guard, check: () => { guard.check(); signal.throwIfAborted(); } };
+      const version = downloadVersion || info.fileHash.slice(0, 8);
+      const now = Math.floor(Date.now() / 1000);
+      let authorId = '';
+      try {
+        const replacedBackupPath = await runInstallTransaction(checked, releaseShared, finalDir,
+          async (stage, check) => {
+            await unpackMarketSkill(zipBuf, stage, signal, check);
+            check();
+            onProgress({ phase: 'registering', name: p.name });
+            authorId = await marketAuthor(ports, p, signal);
+          }, (folderHash, previous) => {
+            const published = previous?.origin === 'published' && previous.catalogScope === p.catalogScope;
+            return {
+              version, authorId: authorId || (published ? previous.authorId : ''), folderHash,
+              installedAt: now, updatedAt: now, origin: published ? 'published' : 'installed',
+              autoSynced: previous?.autoSynced ?? false,
+              ...(p.catalogScope ? { catalogScope: p.catalogScope } : {}),
+            };
+          }, { ...p, cloudUserId: userId, onCommit: transaction.committed });
+        onProgress({ phase: 'done', name: p.name, version, absolutePath: logicalFinalDir });
+        return { success: true, name: p.name, version, absolutePath: logicalFinalDir,
+          ...(replacedBackupPath ? { replacedBackupPath } : {}) };
+      } catch (error) {
+        guard.check();
+        if (checkAbort()) return { success: false, errorCode: 'CANCELLED', message: '已取消' };
+        if (error instanceof MarketSkillExtractError) {
+          onProgress({ phase: 'failed', name: p.name, errorCode: 'EXTRACT_FAILED', message: error.message });
+          return { success: false, errorCode: 'EXTRACT_FAILED', message: error.message };
+        }
+        throw error;
+      }
+    }
     try {
-      await fs.promises.mkdir(stagingDir, { recursive: true });
-      const zip = await JSZip.loadAsync(zipBuf);
-      const entries = Object.values(zip.files);
-      if (entries.length > MAX_SKILL_ZIP_ENTRIES) {
-        throw new Error(`zip entry 数量超过上限：${entries.length}/${MAX_SKILL_ZIP_ENTRIES}`);
-      }
-      let totalUncompressedBytes = 0;
-      for (const entry of entries) {
-        if (signal.aborted) throw new Error('CANCELLED');
-        if (entry.name.startsWith('__MACOSX/')) continue;
-        const dest = safeJoin(stagingDir, entry.name);
-        if (!dest) {
-          throw new Error(`非法 zip entry 路径：${entry.name}`);
-        }
-        if (entry.dir) {
-          await fs.promises.mkdir(dest, { recursive: true });
-          continue;
-        }
-        await fs.promises.mkdir(path.dirname(dest), { recursive: true });
-        const buf = await entry.async('nodebuffer');
-        totalUncompressedBytes += buf.byteLength;
-        if (totalUncompressedBytes > MAX_SKILL_UNCOMPRESSED) {
-          throw new Error(`zip 解压后大小超过上限：${MAX_SKILL_UNCOMPRESSED} bytes`);
-        }
-        await fs.promises.writeFile(dest, buf);
-      }
+      await unpackMarketSkill(zipBuf, stagingDir, signal);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       // 尝试清理 staging
@@ -820,21 +899,7 @@ export async function install(
 
     // 拉 hub 元数据 — 落盘 authorId 给渲染层兜底用（离线 fallback）。
     // 与 info / batch sync 使用同一 owner slug，组织归属不能换成当前成员 ID。
-    let authorId = '';
-    try {
-      const resp = await ports.fetch<{
-        items: Array<{ slug: string; owner: { slug: string }; isMine: boolean }>;
-        availableCount?: number;
-      }>(withSkillhubCatalogScope('/api/skills-hub/skills/batch-detail', p.catalogScope), {
-        method: 'POST',
-        body: { slugs: [p.name] },
-        signal,
-      });
-      const matched = resp.items?.find((i) => i.slug === p.name);
-      authorId = matched?.owner.slug ?? '';
-    } catch (err) {
-      log.warn('[skillInstall] batch-detail after install warn:', err);
-    }
+    let authorId = await marketAuthor(ports, p, signal);
 
     const folderHash = (await computeFolderHash(finalDir).catch(() => null)) ?? '';
     const nowSec = Math.floor(Date.now() / 1000);
@@ -1069,6 +1134,7 @@ export async function uninstall(
     path.basename(absolutePath),
     path.basename(target?.operationPath ?? absolutePath),
     ...(target?.aliases ?? []).map((alias) => path.basename(alias)),
+    ...(target?.pendingAliases ?? []).map((alias) => path.basename(alias)),
   ]);
   // An imported discovery link can have a different name from its source. Install
   // replaces that entry under its discovery name, so hold both locks through trash.
@@ -1228,6 +1294,7 @@ async function uninstallLocked(
     recordIgnore && (await ports.listIgnoredAutoSyncSkills(cloudUserId ?? undefined, Boolean(nativeTrash))).has(skillName);
   const knownEntries = [
     ...(target?.aliases ?? []),
+    ...(target?.pendingAliases ?? []),
     absolutePath,
     resolved,
     ...(registryMatch ? [registryMatch.installPath] : []),
@@ -1242,7 +1309,7 @@ async function uninstallLocked(
     );
   });
   const candidates = target?.linkOnly
-    ? [...new Set([...target.aliases, target.operationPath])]
+    ? [...new Set([...target.aliases, ...(target.pendingAliases ?? []), target.operationPath])]
     : [
         ...new Set([
           ...knownEntries,
