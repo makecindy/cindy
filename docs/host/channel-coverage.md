@@ -1100,8 +1100,8 @@
 | `maker:remote-ssh:cc-mgr-force-upgrade` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:cc-mgr-list-pending-upgrades` | invoke | A（设备互联与远程执行） | — | 1 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:check-codex-auth` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
-| `maker:remote-ssh:connect` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
-| `maker:remote-ssh:disconnect` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
+| `maker:remote-ssh:connect` | invoke | contract | — | 0 | `remote-ssh/index.ts` |
+| `maker:remote-ssh:disconnect` | invoke | contract | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:generate-key` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:has-any-auto-connect-host` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:install-agent` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |

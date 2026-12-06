@@ -724,10 +724,15 @@ function UnifiedModelPickerSheetBody(
     pluginEnginesOpenedScopeRef.current = p.unified.scope;
     onPluginEnginesOpenRef.current?.();
   }, [p.visible, p.unified.scope, hasOnPluginEnginesOpen]);
+  const agentsKey = p.unified.agents.join(",");
+  const loadCapabilitiesRef = useRef(p.unified.loadCapabilities);
+  loadCapabilitiesRef.current = p.unified.loadCapabilities;
+  const loadedCapabilityAgentsRef = useRef<Set<AgentKind>>(new Set());
   useEffect(() => {
     if (!p.visible) return;
     if (rememberRemote) void hydrateRemoteAgentModelMemory();
     opening.current += 1;
+    loadedCapabilityAgentsRef.current.clear();
     setQuery("");
     setFilter("all");
     setOtherExpanded(null);
@@ -742,23 +747,33 @@ function UnifiedModelPickerSheetBody(
     setPluginFavoriteEdit(null);
     setNotice(null);
     setError(null);
-    let cancelled = false;
     setCaps({ [p.agentKind]: p.capabilities });
-    for (const agent of p.unified.agents)
-      void p.unified
-        .loadCapabilities(agent)
-        .then((value) => {
-          if (!cancelled)
-            setCaps((current) => ({ ...current, [agent]: value }));
-        })
-        .catch(() => {
-          /* The catalog remains visible; selecting retries the authoritative read. */
-        });
     return () => {
-      cancelled = true;
       opening.current += 1;
     };
   }, [p.visible, p.unified.scope, rememberRemote]);
+  useEffect(() => {
+    if (!p.visible) return;
+    const openGen = opening.current;
+    const pendingAgents = p.unified.agents.filter(
+      (agent) => !loadedCapabilityAgentsRef.current.has(agent),
+    );
+    if (!pendingAgents.length) return;
+    for (const agent of pendingAgents) {
+      loadedCapabilityAgentsRef.current.add(agent);
+      void loadCapabilitiesRef
+        .current(agent)
+        .then((value) => {
+          if (opening.current === openGen)
+            setCaps((current) => ({ ...current, [agent]: value }));
+        })
+        .catch(() => {
+          if (opening.current === openGen)
+            loadedCapabilityAgentsRef.current.delete(agent);
+          /* The catalog remains visible; selecting retries the authoritative read. */
+        });
+    }
+  }, [p.visible, p.unified.scope, rememberRemote, agentsKey]);
   const remoteCatalogs = p.unified.remote?.catalogs ?? NO_REMOTE_CATALOGS;
   /** 选中态属于哪台其他电脑的目录;null = 被控电脑自己的(含没有远程 Agent 的情况)。 */
   const selectedDeviceId = p.unified.remote?.selectedDeviceId ?? null;
@@ -2117,10 +2132,22 @@ function UnifiedModelPickerSheetBody(
     }
     return value.entry.providerId;
   };
-  const favoriteSource = row ? favoriteSourceOf(row) : null;
-  const storedFavoriteModelId = row
-    ? (storedRowIdentity?.modelId ?? (row.entry.enginePreferenceId ?? row.entry.modelId))
-    : "";
+  const useMergedOriginFavoriteIdentity = !!(
+    row &&
+    !row.remoteDevice &&
+    isMobileSourceRouteProviderId(row.entry.providerId) &&
+    originFavorite
+  );
+  const favoriteSource = useMergedOriginFavoriteIdentity
+    ? originFavorite.providerId
+    : row
+      ? favoriteSourceOf(row)
+      : null;
+  const storedFavoriteModelId = useMergedOriginFavoriteIdentity
+    ? originFavorite.modelId
+    : row
+      ? (storedRowIdentity?.modelId ?? (row.entry.enginePreferenceId ?? row.entry.modelId))
+      : "";
   // A source model can have several saved configurations. Missing effort is the
   // catalog default (seeded favorites store none). A non-empty effort the catalog
   // no longer offers stays unmatched, so a retired tier is not this default row.
@@ -2131,7 +2158,15 @@ function UnifiedModelPickerSheetBody(
       : resolvableEntries;
   const storedFavoriteMatches = (item: MobileModelFavorite): boolean => {
     if (!row || favoriteSource === null || item.providerId !== favoriteSource) return false;
-    if (storedRowIdentity) {
+    if (useMergedOriginFavoriteIdentity) {
+      if (item.modelId !== storedFavoriteModelId) {
+        const originEntry = resolveStoredModelEntry(resolvableEntries, originFavorite.providerId, storedFavoriteModelId);
+        const itemEntry = originEntry
+          ? resolveStoredModelEntry(resolvableEntries, originFavorite.providerId, item.modelId)
+          : undefined;
+        if (!originEntry || itemEntry !== originEntry) return false;
+      }
+    } else if (storedRowIdentity) {
       const concreteEntry = resolveStoredModelEntry(favoriteEntries, storedRowIdentity.providerId, item.modelId);
       const matchesConcrete = item.modelId === storedRowIdentity.modelId
         || (concreteEntry !== undefined && concreteEntry.modelId === storedRowIdentity.modelId);
@@ -2459,9 +2494,7 @@ function UnifiedModelPickerSheetBody(
         (item) => isModelGroupFavoriteProviderId(item.providerId) && item.modelId === id,
       );
       const favorites = existing
-        ? prefs.value.favorites.filter(
-            (item) => !(isModelGroupFavoriteProviderId(item.providerId) && item.modelId === id),
-          )
+        ? prefs.value.favorites.filter((item) => item.uid !== existing.uid)
         : [
             ...prefs.value.favorites,
             {
@@ -2597,13 +2630,17 @@ function UnifiedModelPickerSheetBody(
           : null;
         let applied: boolean | void;
         if (mergedHit && modelGroupOptions?.onPickMerged) {
-          applied = await modelGroupOptions.onPickMerged(mergedHit.route.id, {
-            agent: p.agentKind,
-            providerId: mergedHit.candidate.providerId,
-            modelId: mergedHit.candidate.model,
-            effort: nextEffort,
-            fast: false,
-          });
+          applied = await modelGroupOptions.onPickMerged(
+            mergedHit.route.id,
+            {
+              agent: p.agentKind,
+              providerId: mergedHit.candidate.providerId,
+              modelId: mergedHit.candidate.model,
+              effort: nextEffort,
+              fast: false,
+            },
+            { taskEffort: true },
+          );
         } else {
           const configurePlugin = pluginEngineOptions.onConfigure ?? pluginEngineOptions.onSelect;
           applied = await configurePlugin({
@@ -2631,6 +2668,7 @@ function UnifiedModelPickerSheetBody(
       });
       return;
     }
+    if (lock.current || p.disabled) return;
     setPluginEfforts((current) => {
       const next = new Map(current);
       next.set(key, nextEffort);
@@ -2656,13 +2694,24 @@ function UnifiedModelPickerSheetBody(
     }
     const remoteDevice = row.remoteDevice;
     if (remoteDevice) {
-      // 正在用的那行直接生效。effort / Fast 记在这台远程电脑自己的记忆里,
+      // 正在用的那行（含与当前配置一致的远程收藏）直接生效。effort / Fast 记在这台远程电脑自己的记忆里,
       // 不写被控电脑的引擎偏好或本机模型记忆。引擎调整仍只留在这次打开期间。
       const key = row.key;
       const canonicalKey = `remote:${remoteDevice.deviceId}:${modelKey(row.entry.providerId, row.entry.modelId)}`;
+      const remoteDirectory = remoteDirectories.find(
+        (directory) => directory.catalog.deviceId === remoteDevice.deviceId,
+      );
+      const remoteLive =
+        selectedDeviceId === remoteDevice.deviceId &&
+        remoteDirectory?.sourceId != null
+          ? { ...selection, providerId: remoteDirectory.sourceId }
+          : undefined;
+      const shouldApplyLive =
+        row.selected ||
+        (!otherChoiceActive && !!row.favorite && !!remoteLive && sameConfiguration(row.config, remoteLive));
       void transact(async (isCurrent) => {
         if (
-          row.selected &&
+          shouldApplyLive &&
           !(await (p.unified.onConfigure ?? p.unified.onSelect)(
             ...(boundRoute(row, config) ?? [config, { deviceId: remoteDevice.deviceId }]),
           ))
@@ -2679,18 +2728,25 @@ function UnifiedModelPickerSheetBody(
           );
         }
         // 从收藏打开的详情显示的是那份副本(target.config),与本机收藏一样跟着调整走;原收藏不变。
-        if (detail && target?.config) {
-          setTarget({ ...target, config });
-          if (favoriteToRemove && !reset)
-            setNotice(t("models.unified.originalFavoriteKept"));
+        if (detail) {
+          if (target?.config) setTarget({ ...target, config });
+          setNotice(
+            t(
+              reset
+                ? "models.unified.restoredHint"
+                : favoriteToRemove
+                  ? "models.unified.originalFavoriteKept"
+                  : "models.unified.parametersSaved",
+            ),
+          );
         }
-        if (row.selected && !reset) return;
+        if (shouldApplyLive && !reset) return;
         setRemoteConfigs((current) => {
           const next = new Map(current);
           if (reset) {
             next.delete(key);
             next.delete(canonicalKey);
-          } else next.set(key, config);
+          } else next.set(canonicalKey, config);
           return next;
         });
       });
@@ -2730,7 +2786,7 @@ function UnifiedModelPickerSheetBody(
     };
     void transact(async (isCurrent) => {
       const previousConfig =
-        row.favorite && sameConfiguration(row.config, live)
+        !otherChoiceActive && row.favorite && sameConfiguration(row.config, live)
           ? live
           : row.selected
             ? selection
@@ -3344,7 +3400,11 @@ function UnifiedModelPickerSheetBody(
     if (boundFilter) return allFilterIds.has(boundFilter) ? boundFilter : null;
     if (selectedRemoteFilter) {
       if (selectedCatalogStatus === undefined || selectedCatalogStatus === "loading") return null;
-      return selectedRemoteFilter;
+      const memberGroup = selectedDeviceId && selectedSourceId
+        ? providerGroups.memberOf.get(providerGroupEntryKey(selectedDeviceId, selectedSourceId))
+        : undefined;
+      const resolved = memberGroup ? groupFilterOf(memberGroup) : selectedRemoteFilter;
+      return allFilterIds.has(resolved) ? resolved : null;
     }
     if (sourceId && keepModel.modelId && allFilterIds.has(sourceId)) return sourceId;
     return null;
@@ -3367,7 +3427,7 @@ function UnifiedModelPickerSheetBody(
     setFilter(initialSelectionFilter);
   }, [p.visible, initialSelectionFilter]);
   useEffect(() => {
-    if (!p.visible || subTouched.current || !initialSelectionFilter || !initialSelectionBrand) return;
+    if (!p.visible || filterTouched.current || subTouched.current || !initialSelectionFilter || !initialSelectionBrand) return;
     setSubPicks({ [initialSelectionFilter]: initialSelectionBrand });
   }, [p.visible, initialSelectionFilter, initialSelectionBrand]);
   // 行尾能就地调什么：推理强度(至少两档)和速度(模型与入口都支持时)。收藏那几行不给——它们写的是存下的那份副本，
@@ -3673,7 +3733,34 @@ function UnifiedModelPickerSheetBody(
               ...(prefs.favoritesReady ? { onToggleFavorite: toggleModelGroupFavorite } : {}),
               ...(showModelGroupsSection && modelGroupOptions?.managedMeta ? { managedMeta: modelGroupOptions.managedMeta } : {}),
               ...(showModelGroupsSection && detachModelGroup ? { onDetach: detachModelGroup } : {}),
-              ...(modelGroupOptions?.quickEffort ? { quickEffort: modelGroupOptions.quickEffort } : {}),
+              ...(modelGroupOptions?.quickEffort
+                ? {
+                    quickEffort: {
+                      ...modelGroupOptions.quickEffort,
+                      onChange: (effort: string) => {
+                        const onChange = modelGroupOptions.quickEffort?.onChange;
+                        if (!onChange) return;
+                        void transact(async () => {
+                          await onChange(effort);
+                        });
+                      },
+                      ...(modelGroupOptions.quickEffort.customOption
+                        ? {
+                            customOption: {
+                              ...modelGroupOptions.quickEffort.customOption,
+                              onSelect: () => {
+                                const onSelect = modelGroupOptions.quickEffort?.customOption?.onSelect;
+                                if (!onSelect) return;
+                                void transact(async () => {
+                                  await onSelect();
+                                });
+                              },
+                            },
+                          }
+                        : {}),
+                    },
+                  }
+                : {}),
               ...(rowEffortOptions && pickModelGroupEffort && rowEffortOptions.efforts.length >= 2
                 ? {
                     rowEffort: {
@@ -3758,7 +3845,11 @@ function UnifiedModelPickerSheetBody(
                       defaultValue: row.config.effort,
                     })
                   : null,
-                row.config.fast ? "Fast" : null,
+                row.config.fast === "ultrafast"
+                  ? t("models.options.speed.ultrafast")
+                  : row.config.fast
+                    ? t("models.options.speed.fast")
+                    : null,
               ]
                 .filter(Boolean)
                 .join(" · "),
