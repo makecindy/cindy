@@ -483,9 +483,9 @@ describe('feishu group lane adapter hooks', () => {
     }
   });
 
-  // 2026-11-24「群成员也能提问」: 个人机器人只有主人的群轮次能在完全访问下取缔策略; 群成员的轮次
+  // 2026-11-24「群成员也能提问」: 个人机器人只有用户的群轮次能在完全访问下取缔策略; 群成员的轮次
   // 保留策略(共享 runner 临时降到 Auto)。最小失败输入: 完全访问档下的一条群成员 @。
-  it('turnPolicyOptionalForMode: 仅主人轮次在完全访问档可选(护栏取缔), 群成员与其余档保持挂策略', () => {
+  it('turnPolicyOptionalForMode: 仅本人轮次在完全访问档可选(护栏取缔), 群成员与其余档保持挂策略', () => {
     const policy = adapter.turnPermissionPolicyFor?.(groupEvent({ speaker: { id: 'ou_owner', name: 'Owner', isOwner: true } }));
     expect(policy).toBeDefined();
     expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', policy!)).toBe(true);
@@ -498,7 +498,7 @@ describe('feishu group lane adapter hooks', () => {
     expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', guest!)).toBe(false);
   });
 
-  it('伙伴自有 bot: 主人轮次不挂策略, 成员轮次只对破坏性动作强确认, 完全访问取缔策略', () => {
+  it('伙伴自有 bot: 本人轮次不挂策略, 成员轮次只对破坏性动作强确认, 完全访问取缔策略', () => {
     const teammate = buildFeishuAdapter(fakeIm, CONFIG, { companionBotId: 'bot-mimi' });
     const ownerPolicy = teammate.turnPermissionPolicyFor?.(
       groupEvent({ speaker: { id: 'ou_owner', name: 'Owner', isOwner: true } }),
@@ -865,7 +865,7 @@ describe('feishu group lane adapter hooks', () => {
     expect(
       await adapter.channelNoteSourceFor?.(groupEvent({ senderId: 'g/oc_note2', chatId: 'oc_note2' })),
     ).toEqual({ chatKind: 'group', chatId: 'oc_note2', senderId: 'ou_owner', senderIsOwner: true, toolsHint });
-    // 群成员发言不标主人。
+    // 群成员发言不标用户。
     expect(
       await adapter.channelNoteSourceFor?.(
         groupEvent({ senderId: 'g/oc_note2', chatId: 'oc_note2', speaker: { id: 'ou_m', name: '', isOwner: false } }),
@@ -873,8 +873,8 @@ describe('feishu group lane adapter hooks', () => {
     ).toEqual({ chatKind: 'group', chatId: 'oc_note2', senderId: 'ou_m', toolsHint });
   });
 
-  it('channelToolScopeFor: 作用域钉在触发消息所在的 chat / 话题, 主人身份只认 Main 校验过的 speaker / owner', () => {
-    // 群话题 lane: 主人发言。
+  it('channelToolScopeFor: 作用域钉在触发消息所在的 chat / 话题, 用户身份只认 Main 校验过的 speaker / owner', () => {
+    // 群话题 lane: 用户发言。
     expect(
       adapter.channelToolScopeFor?.(groupEvent({ senderId: 'g/oc_g1/omt_t1', chatId: 'oc_g1', messageId: 'om_t1' })),
     ).toEqual({
@@ -890,13 +890,13 @@ describe('feishu group lane adapter hooks', () => {
       triggerMessageId: 'om_t1',
       companion: false,
     });
-    // 群 lane 成员发言: 不是主人。
+    // 群 lane 成员发言: 不是用户。
     expect(
       adapter.channelToolScopeFor?.(
         groupEvent({ senderId: 'g/oc_g1', speaker: { id: 'ou_alice', name: 'Alice', isOwner: false } }),
       ),
     ).toMatchObject({ chatKind: 'group', threadId: '', requesterIsOwner: false, respondent: 'ou_alice' });
-    // 私聊: 没有 speaker 时按 TOFU owner open_id 判定; 外部用户私聊(speaker 非 owner)不是主人。
+    // 私聊: 没有 speaker 时按 TOFU owner open_id 判定; 外部用户私聊(speaker 非 owner)不是用户。
     expect(
       adapter.channelToolScopeFor?.(groupEvent({ senderId: 'ou_owner', chatId: 'oc_p2p', speaker: undefined })),
     ).toMatchObject({ chatKind: 'direct', chatId: 'oc_p2p', laneUserId: 'ou_owner', requesterIsOwner: true });

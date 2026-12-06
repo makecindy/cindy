@@ -7697,7 +7697,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
     });
 
     // 生产入口与可观察结果：createTurnRunner -> handleInteractionFor(sharedPermission) -> startStreamingText / replace / finalize / sendInteractiveCard。
-    // Bug 或规则依据：Telegram 群授权卡经 deliverToOwnerDm 改投主人私聊、原群无卡片也不发 dmRoutedNotice；此前无条件调用 finalizeActiveStream 导致连续权限提示把同一轮回复拆成多条永久消息。
+    // Bug 或规则依据：Telegram 群授权卡经 deliverToOwnerDm 改投机器人所属用户的私聊、原群无卡片也不发 dmRoutedNotice；此前无条件调用 finalizeActiveStream 导致连续权限提示把同一轮回复拆成多条永久消息。
     // 现有覆盖缺口：既有测试未覆盖群 lane 连续/重叠权限提示下的流式载体保活与原地等待提示。
     // 最小失败输入与 tier：unit，routesOwnerDmCard=true 且无 dmRoutedNotice 的群轮次触发两次重叠 + 一次连续共享权限请求并完成。
     it('keeps a single group stream across consecutive and overlapping owner-DM permissions without splitting', async () => {

@@ -860,7 +860,7 @@ describe('ProviderShareManagePage', () => {
     expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({ confirmVariant: 'destructive' }));
   });
 
-  // 转分享(provider-sharing.md §4.3)：成员想经自己的供应商组把这里的供应商转给别人用，主人逐人处理。
+  // 转分享(provider-sharing.md §4.3)：成员想经自己的供应商组把这里的供应商转给别人用，用户逐人处理。
   /* PR #6445 discussion_r4313147989：待处理转分享投影曾丢失成员备注。
    * 生产入口：真实管理页面；观察申请说明、用量提示与同意后的 toast。
    * 原覆盖只传没有备注的成员。最小输入：Lizi 的备注为 Alice，并有一个 pending 请求。

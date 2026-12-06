@@ -21,7 +21,7 @@ import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy
  *
  * 保留过载和限流的专属文案。其他明确的重试事件共用自动重试进度，不外发供应商原文。
  *
- * 文案走 imText(`imBot.text.shared.*`), 跟随主人的 Cindy 界面语言, 发送时现取。
+ * 文案走 imText(`imBot.text.shared.*`), 跟随用户的 Cindy 界面语言, 发送时现取。
  */
 
 import {

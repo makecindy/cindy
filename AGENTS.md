@@ -22,4 +22,5 @@ Cindy 是面向大众用户的开源 AI 助手，连接模型、工具与设备�
 - 凭证、令牌、授权文件与私钥严禁写入仓库或日志。
 - 未经用户明确授权，不执行删除数据、覆盖改动、push、发布或合并。
 - 触及以下高风险面须先说明风险或取得确认：系统提示词、`cindy-updater`/下载器、跨端 wire 协议、SQLite schema/migration、存量插件兼容（升级后用户什么都不做必须照旧可用，漏迁移 = P0）、Pi 原生能力非退化、日志脱敏白名单。
+- 全仓禁「主人」「主仆」「仆人」及 `master`/`your owner`；直呼姓名或用 `user`/用户（`check:brand-terminology` 拦 PR）。
 - 交付遵循 PR-first、每个 commit 带 DCO（`git commit -s`），如实报告未验证项或既有失败，不得通过 skip/弱化断言制造通过。

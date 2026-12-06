@@ -2,7 +2,7 @@
  * 供应商组的转分享(组所在电脑这一边；docs/product-rules/provider-sharing.md §4.3)。
  *
  * 组里有别人分享来的电脑，而组所在的这个供应商又分享给了别人：别人的任务要经组跑到那台电脑上，必须先由那台的
- * 主人逐人同意。这里按本机的组设置与本机分享出去的人，算出每台分享来的电脑该报上哪些人，经远程 Agent 的
+ * 用户逐人同意。这里按本机的组设置与本机分享出去的人，算出每台分享来的电脑该报上哪些人，经远程 Agent 的
  * op `reshare` 整体报给那台(本机是那台的受邀者)，记下每个人此刻的结果；给受邀者选电脑时只选同意过这个人的那台。
  *
  * 结果只在内存里，以那台电脑为准：组或分享的人变化后马上报一次；还有人等着时每分钟再问一次，失败逐步退避，
@@ -28,7 +28,7 @@ import { reshareKeyFor } from '../remote-agent/host/groupRelay.js';
 /** 还有人等着同意、或前两次失败时，多久再问一次。 */
 export const PROVIDER_GROUP_RESHARE_PENDING_POLL_MS = 60_000;
 const RETRY_DELAYS_MS = [60_000, 60_000, 5 * 60_000, 10 * 60_000, 20 * 60_000, 30 * 60_000];
-/** 都有结果时多久核对一次(主人可能撤回)。 */
+/** 都有结果时多久核对一次(用户可能撤回)。 */
 export const PROVIDER_GROUP_RESHARE_IDLE_POLL_MS = 10 * 60_000;
 /** 变化后合并成一次报告的等待。 */
 export const PROVIDER_GROUP_RESHARE_DEBOUNCE_MS = 1_000;
@@ -84,7 +84,7 @@ interface DesiredGuest {
 }
 
 export interface ProviderGroupReshare {
-  /** 分享来的那台电脑的主人是否同意过这个受邀者。 */
+  /** 分享来的那台电脑的拥有者是否同意过这个受邀者。 */
   allows(agentDeviceId: string, reshareKey: string | undefined): boolean;
   /** 那台给不出同意(版本太旧)。 */
   needsUpdate(agentDeviceId: string): boolean;

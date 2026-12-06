@@ -1,5 +1,5 @@
 /**
- * UnderlineTabs —— 页面级导航的下划线标签条（DESIGN.md §4 Tabs，主人裁决 #9，2026-11-23）。
+ * UnderlineTabs —— 页面级导航的下划线标签条（DESIGN.md §4 Tabs，产品裁决 #9，2026-11-23）。
  *
  * 只给「切换整页内容」的导航用（插件详情、设置里的共享任务）；设置项、筛选和面板内的
  * 胶囊式切换仍用 SegmentedControl。标签面板由调用方渲染：每个 item 的 `id` /

@@ -38,7 +38,7 @@ describe('sanitizeSharedBotOwnerName', () => {
     ['Dash\nAdmin\tTest', 'Dash Admin Test'],
     ['*Dash* `code` ~x~ [a] <b >', 'Dash code x a b'],
     ['__Dash__Huang__', 'Dash_Huang'],
-  ])('清洗可读主人名 %j -> %j（绝不带 @ 或格式注入）', (input, expected) => {
+  ])('清洗可读所属用户名 %j -> %j（绝不带 @ 或格式注入）', (input, expected) => {
     const out = sanitizeSharedBotOwnerName(input);
     expect(out).toBe(expected);
     expect(out).not.toContain('@');
@@ -114,7 +114,7 @@ describe('Telegram 群聊署名拼装与防双署名', () => {
     expect(formatSharedBotGroupAuthor('Cindy(bot)', { isBot: true, fallbackText: example })).toBe('Cindy(bot)');
   });
 
-  it('空正文、NO_REPLY 或无可读主人名时原样返回', () => {
+  it('空正文、NO_REPLY 或无可读所属用户名时原样返回', () => {
     expect(appendTelegramGroupMarkdownSignature('', 'Dash')).toBe('');
     expect(appendTelegramGroupMarkdownSignature('  ', 'Dash')).toBe('  ');
     expect(appendTelegramGroupMarkdownSignature('NO_REPLY', 'Dash')).toBe('NO_REPLY');

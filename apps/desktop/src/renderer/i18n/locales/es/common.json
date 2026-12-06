@@ -13716,7 +13716,7 @@
       },
       "migrationPending": "Parte del historial anterior aún se está subiendo. Se reintentará automáticamente; este chat sigue disponible.",
       "memberSeparator": ", ",
-      "ownerOf": "Propietario de {{name}}",
+      "ownerOf": "Con {{name}}",
       "elapsed": {
         "seconds": "{{count}} s",
         "minutes": "{{count}} min",
