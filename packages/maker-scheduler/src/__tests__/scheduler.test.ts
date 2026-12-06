@@ -9959,8 +9959,20 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     ['generic stderr HTTP 503', { ...baseHook, stderr: 'gh: HTTP 503 Service Unavailable' }, true],
     ['bash syntax error with unexpected EOF', { ...baseHook, stderr: 'bash: -c: line 1: unexpected EOF while looking for matching quote' }, false],
     ['network EOF', { ...baseHook, stderr: 'gh: unexpected EOF' }, true],
+    ['generic stderr no route to host', { ...baseHook, stderr: 'Get "https://api.github.com/repos/a/b/pulls/1": dial tcp 4.237.22.34:443: connect: no route to host' }, true],
+    ['generic stderr network is unreachable', { ...baseHook, stderr: 'Post "https://api.github.com/graphql": dial tcp 4.237.22.34:443: connect: network is unreachable' }, true],
+    ['generic stderr network is down', { ...baseHook, stderr: 'dial tcp 140.82.121.6:443: connect: network is down' }, true],
+    ['generic stderr host is down', { ...baseHook, stderr: 'dial tcp 140.82.121.6:443: connect: host is down' }, true],
+    ['generic stderr connection refused', { ...baseHook, stderr: 'proxyconnect tcp: dial tcp 127.0.0.1:7890: connect: connection refused' }, true],
+    ['generic stderr ERR_INTERNET_DISCONNECTED', { ...baseHook, stderr: 'net::ERR_INTERNET_DISCONNECTED' }, true],
     ['prCheck auth', { ...baseHook, prCheckDiagnosis: { kind: 'auth', device: 'Mac', failures: 1, retryAt: 2000 }, stderr: 'rate limit mention' }, false],
+    ['prCheck auth with route error stderr', { ...baseHook, prCheckDiagnosis: { kind: 'auth', device: 'Mac', failures: 1, retryAt: 2000 }, stderr: 'dial tcp 4.237.22.34:443: connect: no route to host' }, false],
     ['prCheck unknown', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 } }, false],
+    ['prCheck unknown with no route to host', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: '[pr-heartbeat-gate] Network error reaching GitHub: dial tcp 4.237.22.34:443: connect: no route to host; PR snapshot failed 3 consecutive rounds.' }, true],
+    ['prCheck unknown with wrapped broken pipe network summary', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: '[pr-heartbeat-gate] Network error reaching GitHub: write tcp 192.168.1.2:55123->140.82.121.6:443: write: broken pipe; PR snapshot failed 3 consecutive rounds.' }, true],
+    ['prCheck unknown with HTTP 502', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: '[pr-heartbeat-gate] HTTP 502 Bad Gateway; PR snapshot failed 3 consecutive rounds.' }, true],
+    ['prCheck unknown with persistent HTTP 404', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: '[pr-heartbeat-gate] HTTP 404 Not Found' }, false],
+    ['prCheck unknown with shell syntax error', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: 'bash: -c: line 1: unexpected EOF while looking for matching quote' }, false],
     ['missingPlugin', { ...baseHook, stderr: 'API rate limit exceeded', missingPlugin: { ghostId: 'cindy-github' } }, false],
     ['aborted hook', { ...baseHook, status: 'aborted' as const, aborted: true, stderr: 'rate limit' }, false],
     ['ordinary precheck error', { ...baseHook, stderr: 'syntax error' }, false],
@@ -10164,6 +10176,63 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     h.clock.setTo(t0 + 240_000);
     await h.scheduler.runNow(sch.id);
     expect(h.scheduler.getRuntimeSnapshot().deferredSchedules).toEqual([]);
+
+    await h.scheduler.stop();
+  });
+
+  it('normalizes, updates, and clears groupDelivery on create and update', async () => {
+    const h = makeHarness();
+    await h.scheduler.start();
+
+    const groupA = '20000000-0000-4000-8000-000000000001';
+    const groupB = '20000000-0000-4000-8000-000000000002';
+    const threadRoot = '30000000-0000-4000-8000-000000000009';
+
+    const created = await h.scheduler.create({
+      ...baseInput,
+      groupDelivery: {
+        groupId: `  ${groupA}  `,
+        threadRootId: ` ${threadRoot} `,
+        sender: 'bot',
+        botId: ' bot-alpha ',
+        groupName: ' Product Feedback ',
+      },
+    });
+    expect(created.groupDelivery).toEqual({
+      groupId: groupA,
+      threadRootId: threadRoot,
+      sender: 'bot',
+      botId: 'bot-alpha',
+      groupName: 'Product Feedback',
+    });
+
+    const updated = await h.scheduler.update(created.id, {
+      groupDelivery: {
+        groupId: groupB,
+        sender: 'assistant',
+      },
+    });
+    expect(updated.groupDelivery).toEqual({
+      groupId: groupB,
+      sender: 'assistant',
+    });
+
+    const cleared = await h.scheduler.update(created.id, { groupDelivery: null });
+    expect(cleared.groupDelivery).toBeUndefined();
+
+    await expect(
+      h.scheduler.create({
+        ...baseInput,
+        groupDelivery: { groupId: groupA, sender: 'bot' },
+      }),
+    ).rejects.toThrow(/botId/i);
+
+    await expect(
+      h.scheduler.create({
+        ...baseInput,
+        groupDelivery: { groupId: 'not-a-uuid', sender: 'assistant' },
+      }),
+    ).rejects.toThrow(/groupId/i);
 
     await h.scheduler.stop();
   });

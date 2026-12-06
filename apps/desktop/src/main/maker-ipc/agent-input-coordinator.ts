@@ -2132,7 +2132,8 @@ export class AgentInputCoordinator {
 
   /** Read the canonical pause bit without creating state or restoring a snapshot. */
   getQueuePausedIfRestored(sessionId: string): boolean | undefined {
-    return this.isQueueRestored(sessionId) ? this.states.get(sessionId)?.queuePaused : undefined;
+    const state = this.isQueueRestored(sessionId) ? this.states.get(sessionId) : undefined;
+    return state ? state.queuePaused || state.queueInteractionLocks.includes('execution-pause') : undefined;
   }
 
   /** Cold sessions return null for SQLite counting; live-but-unrestored sessions stay unknown. */
@@ -10278,7 +10279,7 @@ export class AgentInputCoordinator {
    * turn 的失败必须照常落库，不能被上一次的接管标记连带压住。
    */
   isAutoResumePending(sessionId: string): boolean {
-    return this.getState(sessionId).autoResumePending !== null;
+    return (this.states.get(sessionId)?.autoResumePending ?? null) !== null;
   }
 
   markSharedReconnectPending(sessionId: string, clientId: string): void {
@@ -10374,7 +10375,7 @@ export class AgentInputCoordinator {
    * 而且已经落库的那条压不回去了（codex P1）。
    */
   isAutoResumeDeferred(sessionId: string): boolean {
-    const pending = this.getState(sessionId).activeTurn?.pendingTerminalEvent;
+    const pending = this.states.get(sessionId)?.activeTurn?.pendingTerminalEvent;
     return pending?.type === 'error' && pending.resumableCandidate === true;
   }
 

@@ -3,6 +3,10 @@ import { stabilizePreRunHookForCreate, stabilizePreRunHookForUpdate } from '@cin
 import type { DrizzleScheduleStorage } from '../scheduler-host/storage.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { MAKER_INVOKE } from './channels.js';
+import {
+  cindyGroupDeliveryPreview, confirmCindyGroupDelivery, projectCindyGroupDeliveryTargets, type GroupServiceGetter,
+} from '../scheduler-host/cindyGroupDelivery.js';
+import type { BotGroupSummary } from '../../shared/botGroupChat.js';
 import { remoteCreateWorkingDirError } from './remoteScheduleWorkingDir.js';
 import { captureScheduledOwnerGuard } from './scheduledSessionBootstrap.js';
 import { readOwnTeammateProject } from '../scheduler-host/ownTeammateProject.js';
@@ -124,15 +128,52 @@ export function normalizeLegacyDeviceLinkModelSelection(
     model, providerId: patch.providerId, effort: patch.effort, fastMode: patch.fastMode ?? false };
 }
 
+/** Only registered on authenticated local windows, never on the Device Link operation map. */
+export function createScheduleGroupDeliveryWindowOperations(options: {
+  withScheduler: WithScheduler;
+  getService: GroupServiceGetter;
+  listRooms(): Promise<readonly BotGroupSummary[]>;
+  assertWritable?(): void;
+  broadcast(event: SchedulerEvent): void;
+}) {
+  return {
+    [MAKER_INVOKE.SCHEDULE_GROUP_DELIVERY_TARGETS]: async () => {
+      const assertOwner = captureScheduledOwnerGuard();
+      const rooms = await options.listRooms();
+      assertOwner();
+      return projectCindyGroupDeliveryTargets(rooms, options.getService());
+    },
+    [MAKER_INVOKE.SCHEDULE_GROUP_DELIVERY]: async (id: unknown, token?: unknown) => {
+      const assertOwner = captureScheduledOwnerGuard();
+      return options.withScheduler(async ({ scheduler, broadcast = options.broadcast }) => {
+        const schedule = await scheduler.get(requireString(id, 'id'));
+        if (!schedule) throwIpcError('NOT_FOUND', 'Schedule not found');
+        assertOwner();
+        if (token !== undefined) {
+          await confirmCindyGroupDelivery(schedule, requireString(token, 'token'), options.getService, () => {
+            assertOwner();
+            options.assertWritable?.();
+          });
+          broadcast({ type: 'changed', scheduleId: schedule.id });
+        }
+        const preview = await cindyGroupDeliveryPreview(schedule, options.getService);
+        assertOwner();
+        return preview;
+      });
+    },
+  };
+}
+
 interface ScheduleCreateContext {
   withScheduler: WithScheduler;
   isRemoteInvoke(): boolean;
   captureRequestGuard?(): () => void;
+  onGroupDeliverySaved?(schedule: Schedule): Promise<void>;
   hookPathDeps: Parameters<typeof stabilizePreRunHookForCreate>[1];
 }
 
 export async function createSchedule(
-  { withScheduler, isRemoteInvoke, captureRequestGuard, hookPathDeps }: ScheduleCreateContext,
+  { withScheduler, isRemoteInvoke, captureRequestGuard, onGroupDeliverySaved, hookPathDeps }: ScheduleCreateContext,
   input: unknown,
   move?: Parameters<Scheduler['restoreMovedSchedule']>[1],
 ): Promise<Schedule> {
@@ -152,7 +193,9 @@ export async function createSchedule(
       assertCurrent?.();
       return scheduler.restoreMovedSchedule(normalized, move);
     }
-    return scheduler.create(normalized);
+    const saved = await scheduler.create(normalized);
+    if (saved.groupDelivery || saved.targetSessionId) await onGroupDeliverySaved?.(saved);
+    return saved;
   });
 }
 
@@ -181,8 +224,8 @@ export function createScheduleOperations(options: ScheduleOperationEvents & Sche
       for (const key of ['modelAgentDeviceId', 'modelAgentKind', 'model', 'providerId', 'effort', 'modelGroup']) {
         if (normalizedPatch[key] === null) normalizedPatch[key] = undefined;
       }
-      return withScheduler(({ scheduler }) =>
-        scheduler.updateFromCurrent(
+      return withScheduler(async ({ scheduler }) => {
+        const saved = await scheduler.updateFromCurrent(
           scheduleId,
           (existing) => stabilizePreRunHookForUpdate(
             existing,
@@ -199,8 +242,10 @@ export function createScheduleOperations(options: ScheduleOperationEvents & Sche
             hookPathDeps,
           ),
           expected,
-        ),
-      );
+        );
+        if (normalizedPatch.groupDelivery && saved.groupDelivery) await options.onGroupDeliverySaved?.(saved);
+        return saved;
+      });
     },
 
     [MAKER_INVOKE.SCHEDULE_DELETE]: async (id: unknown) => {

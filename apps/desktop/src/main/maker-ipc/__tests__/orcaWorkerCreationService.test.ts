@@ -559,7 +559,7 @@ it('creates an MCP Worker from modelGroup without concrete agent, keeps explicit
   const prepare = vi.fn()
     .mockResolvedValueOnce({
       token: 'mg-token-1',
-      route: { agentKind: 'cc' as const, model: 'claude-sonnet-4-6', providerId: 'xd', agentDeviceId: null },
+      route: { agentKind: 'cc' as const, model: 'claude-sonnet-4-6', providerId: 'xd', agentDeviceId: null, effort: 'medium' },
     })
     .mockResolvedValueOnce({ token: 'mg-empty-token' });
   const { deps } = createDeps({
@@ -581,6 +581,7 @@ it('creates an MCP Worker from modelGroup without concrete agent, keeps explicit
     resolved: { agent: 'claude-code', model: 'claude-sonnet-4-6', effort: 'medium', modelGroup: 'coding' },
   });
   expect(deps.getCreationSelection).not.toHaveBeenCalled();
+  expect(prepare).toHaveBeenCalledWith('coding', expect.objectContaining({ context: { effort: 'medium', taskEffort: true } }));
 
   const unavailable = await service.createWorker({
     leadSessionId: 'lead-1',
@@ -590,6 +591,19 @@ it('creates an MCP Worker from modelGroup without concrete agent, keeps explicit
     useCreationPrefs: true,
   });
   expect(unavailable).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
+});
+
+it('uses the explicit route effort for a local Worker even with a fallback agent', async () => {
+  const prepare = vi.fn(async () => ({
+    token: 'group-receipt',
+    route: { agentKind: 'cc' as const, model: 'claude-sonnet-4-6', providerId: 'xd', agentDeviceId: null, effort: 'medium' },
+  }));
+  const { deps } = createDeps({ modelGroupStart: { prepare } });
+  const result = await createOrcaWorkerCreationService(deps).createWorker({
+    leadSessionId: 'lead-1', role: 'developer', label: 'developer-1', agent: 'codex', modelGroup: 'coding', effort: 'medium',
+  });
+  expect(prepare).toHaveBeenCalledWith('coding', expect.objectContaining({ context: { effort: 'medium', taskEffort: true } }));
+  expect(result).toMatchObject({ ok: true, resolved: { agent: 'claude-code', model: 'claude-sonnet-4-6', effort: 'medium' } });
 });
 
 function createDeps(overrides: Partial<OrcaWorkerCreationDeps> = {}) {

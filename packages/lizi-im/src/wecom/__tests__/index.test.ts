@@ -1650,6 +1650,12 @@ describe("WecomIM routing and ownership", () => {
     const client = new FakeClient();
     const im = new WecomIM(host, { clientFactory: () => client as never });
     await im.init();
+    // 生产入口与可观察结果：WecomIM.routesOwnerDmCard。
+    // Bug 或规则依据：群授权卡改投宿主私聊时暴露 routesOwnerDmCard，避免 turnRunner 提前拆分群流式消息。
+    // 现有覆盖缺口：此前无 WecomIM.routesOwnerDmCard 断言。
+    // 最小失败输入与 tier：unit，有绑定 owner 时群 lane 返回 true、私聊返回 false。
+    expect(im.routesOwnerDmCard(encodeWecomGroupLane("group-1"))).toBe(true);
+    expect(im.routesOwnerDmCard("owner-1")).toBe(false);
     const body = "From group-1: review the deployment";
     const note = "A group task needs your approval";
     const { messageId } = await im.sendInteractiveCard(

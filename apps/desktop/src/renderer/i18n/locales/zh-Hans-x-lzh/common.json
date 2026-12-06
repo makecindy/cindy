@@ -11669,6 +11669,7 @@
       "AUTH_SERVICE_UNAVAILABLE": "登录之服暂不可用",
       "AUTH_REQUEST_FAILED": "登录请求未成，请再试",
       "CREDENTIAL_STORE_UNAVAILABLE": "登录保存不可用，请观解决之法",
+      "SUBAGENT_BOUNDARY_BLOCKED": "后台子役之态未明，请观解决之法",
       "BROWSER_OPEN_FAILED": "浏览器无从打开，请再试",
       "BROWSER_OPEN_TIMEOUT": "浏览器未及时启动，请再试",
       "NETWORK_ERROR": "网络连接未成，请检查网络",
@@ -11702,6 +11703,17 @@
       "intro": "登录服务暂限请求次数。此与本机凭证保存之异，乃两事也。",
       "guidance": "请稍待再取验证码。重新启动、重新安装或切换网络，皆不保解除限制。",
       "support": "稍待之后仍无法登录，请将记录私下寄予 feedback@cindy.app，并附操作系统、Cindy 版本、出错时间及下方错误码。请勿公开发布记录。"
+    },
+    "subagentBoundary": {
+      "title": "后台子役状态有异",
+      "subtitle": "恐有子役尚在奔走，或其状籍已损，Cindy 暂止易号。",
+      "intro": "为护汝之卷帙与符信，Cindy 凡登入或略过登入之先，必核本机后台子役悉已止息。",
+      "stepRetry": "少候在役者毕功，或重启 Cindy 再试。",
+      "stepBackup": "若起于骤宕断电之后，可启下方子役目录，先将损毁之子役目录另存迁出，而后复试。",
+      "stepSupport": "若犹见阻，请以日志私寄 feedback@cindy.app，并具系统、Cindy 版本、事发之时与下述误码。",
+      "preserveData": "迁出之前务必另存为备，切勿径删；旧卷仍全于本机。",
+      "openDir": "启子役目录",
+      "openDirFailed": "未能启后台子役目录。"
     },
     "signup": {
       "title": "尚无 Cindy 名籍",
@@ -16894,6 +16906,7 @@
       "regionAria": "待遣之讯队列",
       "listAria": "队列之讯",
       "pausedFooter": "差事已止，队列暂停",
+      "executionPausedFooter": "差事已暂歇，队列暂停",
       "steerUnsupportedNotice": "此引擎不受插话，待遣之讯俟此轮毕乃遣。",
       "resumeAction": "续遣",
       "resumeAria": "续遣队列之讯",
@@ -18276,6 +18289,7 @@
         "searched": "寻",
         "fetched": "访",
         "used": "呼",
+        "waited": "候",
         "listed": "列",
         "inspect": "阅其内容",
         "inspectRepository": "察仓库",
@@ -20190,6 +20204,10 @@
           "install": {
             "hint": "点此连 GitHub",
             "aria": "PR #{{number}} 状态不可用：连 GitHub"
+          },
+          "refresh": {
+            "hint": "点击重授 GitHub 组织之权",
+            "aria": "PR #{{number}} 须 SAML SSO 授权：重授 GitHub 组织之权"
           }
         },
         "setup": {
@@ -20198,7 +20216,7 @@
           "cancel": "罢",
           "retry": "再试",
           "done": "毕",
-          "openBrowser": "启 GitHub 授权",
+          "openBrowser": "录码并启 GitHub",
           "deviceCode": "一次性设备码",
           "copyCode": "录设备码",
           "copied": "已录",
@@ -20247,6 +20265,11 @@
             },
             "error": {
               "title": "连接未竟"
+            },
+            "refresh": {
+              "title": "重授 GitHub 之权",
+              "description": "重授此机 GitHub CLI，以通组织 SAML SSO 或更权界，旧有 Git 设不改。",
+              "descriptionOrg": "为组织 {{org}} 重授此机 GitHub CLI（SAML SSO），旧有 Git 设不改。"
             }
           },
           "errors": {
@@ -20328,7 +20351,10 @@
             "cliDescription": "可沿用本机登录；个人通知等 GitHub App 不支持的功能仍需要此方式。",
             "disconnect": "断开 GitHub App 连接",
             "repositories": "正在关注 {{count}} 个仓库"
-          }
+          },
+          "refresh": "重新授权",
+          "ssoHint": "若访启 SAML SSO 之组织仓库，授权页须并点该组织旁 Authorize。",
+          "ssoHintOrg": "于 GitHub 授权页见 {{org}} 旁 Authorize，须并点之，再允 GitHub CLI。"
         },
         "unresolved": "{{count}} 条未决之 review 评论",
         "checksFailed": "{{count}} 项查验未成",
@@ -20387,7 +20413,8 @@
           "notFound": "MR 不存，或今之名籍无权柄览之"
         },
         "merge": "合并",
-        "conflicts": "有冲突"
+        "conflicts": "有冲突",
+        "ghSsoRequired": "此组织须 GitHub SAML SSO 授权，今凭证未允，无从察 PR 状"
       }
     },
     "schedule": {
@@ -21019,7 +21046,10 @@
         "finishSendToFeishu": "毕则遣至飞书机器人",
         "finishSendToWecomGroup": "毕则遣至企业微信群",
         "configWecomGroup": "设企微群之告",
-        "configFeishu": "设飞书机器人"
+        "configFeishu": "设飞书机器人",
+        "finishSendToGroup": "发到群聊",
+        "groupPickerPlaceholder": "选择群聊",
+        "groupSenderAssistant": "@Cindy"
       },
       "runSession": {
         "label": "行之差事",
@@ -21655,6 +21685,26 @@
     "aiResolve": {
       "singlePrompt": "请为我查察下述受阻之自动差事，明其缘由与今可用之解法：\n\n自动差事：{{name}}\n{{details}}\n\n请先以自动差事、订阅用量、供方与日志诸具核查实况及尚有余裕之替选；先陈明断语与建议，列简目待我一覆确认后，再易设定、换模型之源或重行。",
       "multiPrompt_other": "请为我查察下述 {{count}} 桩受阻之自动差事，综其共因与各况，并明今可用之解法：\n\n{{details}}\n\n请先以自动差事、订阅用量、供方与日志诸具核查实况及尚有余裕之替选；先陈明断语与建议，列简目待我一覆确认后，再易设定、换模型之源或重行。"
+    },
+    "groupConfirm": "确认后，将此计划的结果发到群「{{name}}」",
+    "groupUnavailable": "结果保留在这台电脑。请检查群聊连接、群内身份和成员状态。",
+    "groupConfirmChanged": "计划或群聊绑定已变化，请重新打开详情确认。",
+    "groupDeliveryBadge": "发到群「{{name}}」· {{sender}}",
+    "groupDelivery": {
+      "SILENT": "静默，未发到群聊",
+      "boundGroup": "{{name}}绑定的群聊",
+      "sent": "已发送到群聊",
+      "failed": "未能发送到群聊。{{reason}}",
+      "unknown": "群聊发送状态未知，请查看原群。",
+      "CONFIRM": "尚未授权，或计划与群绑定已变更。请在计划详情确认。",
+      "CONNECTION": "群聊服务暂不可用。",
+      "GROUP_UNAVAILABLE": "目标群已归档、解散或不可访问。",
+      "NOT_GROUP_MEMBER": "所选伙伴尚未加入该群。",
+      "ASSISTANT_DISABLED": "该群已关闭 @Cindy。",
+      "BOT_UNAVAILABLE": "当前电脑无法代表所选伙伴发言（未启用或宿主在另一台电脑）。",
+      "RATE_LIMITED": "发得太频繁。",
+      "UNKNOWN": "未能确认是否已送达群聊。",
+      "FAILED": "群聊服务未接受本次发送。"
     }
   },
   "issueTracker": {
@@ -24974,7 +25024,11 @@
     "autoTitle": "启 Auto 自动审批",
     "autoMessage": "许「{{name}}」用 Auto 自动审批乎？",
     "autoDetail": "主差事与 Worker 之操作，将交 Cindy 自动审批。需人工确认或遭拒时仍会暂停；此非完全访问。此择存于法器 AI 规制，不改他差事之全域权柄。",
-    "autoTaskDetail": "主差事与 Worker 之操作，将交 Cindy 自动审批。需人工确认或遭拒时仍会暂停；此非完全访问。仅改目前差事之权柄，不改法器预设规制。"
+    "autoTaskDetail": "主差事与 Worker 之操作，将交 Cindy 自动审批。需人工确认或遭拒时仍会暂停；此非完全访问。仅改目前差事之权柄，不改法器预设规制。",
+    "fullTitle": "开 Full access",
+    "fullMessage": "许「{{name}}」以 Full access 行事乎？",
+    "fullDetail": "主差事与 Worker 行命令、读写工区外之文件、联网，皆不复审批；内置高危之操作仍需确认。唯信此法器方可开之。此择存于法器 AI 规制，不改他差事之全域权柄。",
+    "fullTaskDetail": "主差事与 Worker 行命令、读写工区外之文件、联网，皆不复审批；内置高危之操作仍需确认。唯信此法器方可开之。仅改此差事之权柄，不动法器之默认。"
   },
   "pluginCompanionAnswer": {
     "title": "确许",
@@ -25812,6 +25866,7 @@
     "refresh": "更新额度"
   },
   "subscriptionAccounts": {
+    "managementUnavailable": "此窗暂不可管理订阅之账号。",
     "pluginLoginTimeout": "登录逾时，请重试。",
     "pluginLoginBusy": "方登录，请俟其毕。",
     "pluginLoginUnsupported": "法器不支持此登录之法。",
@@ -25912,6 +25967,7 @@
     "ready": "已连接",
     "signedOut": "须登录",
     "unavailable": "状态暂不可得",
+    "statusUnconfirmed": "状态待确认",
     "limited": "限额已尽",
     "remove": "移出账号",
     "removeTitle": "移出 {{name}}？",
