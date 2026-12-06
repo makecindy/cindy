@@ -91,7 +91,15 @@ const botProfilesMock = vi.hoisted(() => {
 const botGroupsMock = vi.hoisted(() => {
   let snapshot: { groups: Array<{ id: string }>; loaded: boolean } = { groups: [], loaded: false };
   const listeners = new Set<() => void>();
+  const removals = new Set<(groupId: string) => void>();
   return {
+    remove(groupId: string) {
+      for (const listener of removals) listener(groupId);
+    },
+    subscribeRemoval(listener: (groupId: string) => void) {
+      removals.add(listener);
+      return () => removals.delete(listener);
+    },
     set(groups: Array<{ id: string }>, loaded = true) {
       snapshot = { groups, loaded };
       for (const listener of listeners) listener();
@@ -104,6 +112,7 @@ const botGroupsMock = vi.hoisted(() => {
     reset() {
       snapshot = { groups: [], loaded: false };
       listeners.clear();
+      removals.clear();
     },
   };
 });
@@ -131,6 +140,7 @@ vi.mock('@/features/bots/botStore', () => ({
 vi.mock('@/features/bots/botGroupStore', () => ({
   getBotGroupListSnapshot: () => botGroupsMock.snapshot(),
   subscribeBotGroups: botGroupsMock.subscribe,
+  subscribeBotGroupRemoval: botGroupsMock.subscribeRemoval,
 }));
 vi.mock('@/components/ui/dropdown-menu', () => ({
   DropdownMenu: ({ children }: { children: ReactNode }) => <>{children}</>,
@@ -498,7 +508,7 @@ describe('session browse history buttons', () => {
     expect(screen.getByTestId('path').textContent).toBe('/bots/groups/g-1?conversationKind=direct');
   });
 
-  it('forgets deleted companions and deleted groups from the browse stack', async () => {
+  it('keeps hidden groups in back and forward history but forgets deleted groups and companions', async () => {
     const user = userEvent.setup();
     botProfilesMock.set([
       {
@@ -513,9 +523,15 @@ describe('session browse history buttons', () => {
     await user.click(screen.getByRole('button', { name: 'open group' }));
     await user.click(screen.getByRole('button', { name: 'open b' }));
 
+    act(() => botGroupsMock.set([]));
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyBack' }));
+    expect(screen.getByTestId('path').textContent).toBe('/bots/groups/g-1');
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyForward' }));
+    expect(screen.getByTestId('path').textContent).toBe('/cc-agent/b');
+
     act(() => {
       botProfilesMock.set([]);
-      botGroupsMock.set([]);
+      botGroupsMock.remove('g-1');
     });
 
     await waitFor(() =>

@@ -21,14 +21,16 @@ vi.mock('../botStore', () => ({
 vi.mock('../useRemoteBots', () => ({ useRemoteBotSync: vi.fn() }));
 vi.mock('../BotSettingsDrawer', () => ({
   BotSettingsDrawer: () => {
-    mocks.settingsDrawerRender();
-    return <div data-testid="bot-settings-drawer" />;
+    const open = new URLSearchParams(useLocation().search).get('settings') === '1';
+    mocks.settingsDrawerRender(open);
+    return open ? <div data-testid="bot-settings-drawer" /> : null;
   },
 }));
 vi.mock('../BotGroupSettingsDrawer', () => ({
   BotGroupSettingsDrawer: () => {
-    mocks.groupSettingsDrawerRender();
-    return <div data-testid="bot-group-settings-drawer" />;
+    const open = new URLSearchParams(useLocation().search).get('groupSettings') === '1';
+    mocks.groupSettingsDrawerRender(open);
+    return open ? <div data-testid="bot-group-settings-drawer" /> : null;
   },
 }));
 // The common outer task layout registers the sidebar for companion routes too.
@@ -153,7 +155,7 @@ it('does not seed a new owner from the inherited router entry', () => {
 });
 
 // 首次进入伙伴／群聊对话时不得挂载重型设置抽屉；仅当 URL 打开对应抽屉参数时按需挂载。
-it('defers mounting settings drawers until their query flag is open', async () => {
+it('loads drawers only on first open and lets each render the closed dialog', async () => {
   const history = { current: { lastMatchedKey: 'bots', paths: {} } as MainViewHistory };
   mount(history, '/bots/one/session/chat');
   expect(mocks.settingsDrawerRender).not.toHaveBeenCalled();
@@ -166,8 +168,13 @@ it('defers mounting settings drawers until their query flag is open', async () =
 
   fireEvent.click(screen.getByRole('button', { name: '/bots/groups/g1' }));
   expect(screen.queryByTestId('bot-settings-drawer')).toBeNull();
+  expect(mocks.settingsDrawerRender).toHaveBeenLastCalledWith(false);
   expect(mocks.groupSettingsDrawerRender).not.toHaveBeenCalled();
 
   fireEvent.click(screen.getByRole('button', { name: '/bots/groups/g1?groupSettings=1' }));
   expect(await screen.findByTestId('bot-group-settings-drawer')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: '/bots/groups/g1' }));
+  expect(screen.queryByTestId('bot-group-settings-drawer')).toBeNull();
+  expect(mocks.groupSettingsDrawerRender).toHaveBeenLastCalledWith(false);
 });

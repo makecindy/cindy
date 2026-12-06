@@ -14,7 +14,7 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 
-import { getBotGroupListSnapshot, subscribeBotGroups } from '@/features/bots/botGroupStore';
+import { subscribeBotGroupRemoval } from '@/features/bots/botGroupStore';
 import { botOpenRoute } from '@/features/bots/botNavigation';
 import {
   getBotProfiles,
@@ -116,20 +116,10 @@ export function useSessionBrowseHistory(
       }
       seenLocalBotIds = liveIds;
     });
-    // 群聊/直聊从已见列表消失时摘掉；首拉失败导致的空列表不误删已有历史。
-    let seenGroupIds = new Set(getBotGroupListSnapshot().groups.map((group) => group.id));
-    const offGroups = subscribeBotGroups(() => {
-      const currentIds = new Set(getBotGroupListSnapshot().groups.map((group) => group.id));
-      if (seenGroupIds.size > 0) {
-        const entries = history.snapshot().ids;
-        for (const entry of entries) {
-          const groupId = botGroupIdFromBrowseTarget(entry);
-          if (groupId && seenGroupIds.has(groupId) && !currentIds.has(groupId)) {
-            history.forget(entry);
-          }
-        }
+    const offGroups = subscribeBotGroupRemoval((groupId) => {
+      for (const entry of history.snapshot().ids) {
+        if (botGroupIdFromBrowseTarget(entry) === groupId) history.forget(entry);
       }
-      seenGroupIds = currentIds;
     });
     return () => {
       offLocal();

@@ -3,7 +3,6 @@ import { botTimelineDayStart } from '@cindy/maker-shared/botTimeline';
 import {
   beginBotGroupDetailRead,
   cachedBotGroupDetail,
-  consumeBotGroupLiveDetail,
   forgetBotGroupDetail,
   preloadBotGroupDetail,
 } from './botGroupDetailCache';
@@ -595,24 +594,14 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         // Older pages are not re-read, so their shares ask for the reply's current state.
         const shownShares = shown ? botGroupShownShares([...displayed.older, ...readingMessages]) : [];
         const includeHistoricalThreads = !direct && threadListOpenRef.current;
-        // 每次发起读取均先消费并清理可能残留的 pointerDown 预取，避免非首轮读取后旧预取跨读取存活。
-        const prefetchedLive = consumeBotGroupLiveDetail(owner, groupId, direct);
-        const canReuseLivePrefetch =
-          current === 1 &&
-          reloadVersion === 0 &&
-          !sourceMessageIds.length &&
-          !shownShares.length &&
-          !includeHistoricalThreads;
-        const result = canReuseLivePrefetch && prefetchedLive
-          ? await prefetchedLive
-          : sourceMessageIds.length || shownShares.length || includeHistoricalThreads
-            ? await api.getBotGroup(groupId, {
-                ...(direct ? { conversationKind: 'direct' as const } : {}),
-                ...(includeHistoricalThreads ? { includeHistoricalThreads: true } : {}),
-                ...(sourceMessageIds.length ? { sourceMessageIds } : {}),
-                ...(shownShares.length ? { shownShares } : {}),
-              })
-            : await api.getBotGroup(groupId, direct ? { conversationKind: 'direct' } : undefined);
+        const result = sourceMessageIds.length || shownShares.length || includeHistoricalThreads
+          ? await api.getBotGroup(groupId, {
+              ...(direct ? { conversationKind: 'direct' as const } : {}),
+              ...(includeHistoricalThreads ? { includeHistoricalThreads: true } : {}),
+              ...(sourceMessageIds.length ? { sourceMessageIds } : {}),
+              ...(shownShares.length ? { shownShares } : {}),
+            })
+          : await api.getBotGroup(groupId, direct ? { conversationKind: 'direct' } : undefined);
         if (!isApplicable()) return;
         // A committed stream delta overtook this full read. Keep it on screen;
         // the already queued read starts after the delta and reconciles everything.

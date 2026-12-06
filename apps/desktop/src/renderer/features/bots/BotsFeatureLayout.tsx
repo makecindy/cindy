@@ -1,5 +1,5 @@
 import { useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
-import { lazy, Suspense, useContext, useEffect, useRef } from 'react';
+import { lazy, Suspense, useContext, useEffect, useRef, useState } from 'react';
 import { MainViewHistoryContext } from '@/contexts/MainViewHistoryContext';
 import { Outlet, useOutletContext, useParams, useLocation, useNavigate } from 'react-router-dom';
 
@@ -20,7 +20,7 @@ const LazyBotGroupSettingsDrawer = lazy(() =>
 
 /**
  * 外层任务布局统一注册侧栏；只有活动伙伴面板拥有窗口的设置抽屉。
- * 抽屉本身与设置子页不进入首次点入伙伴的代码闭包，仅在 URL 打开对应参数时按需挂载。
+ * 抽屉首次打开时才挂载；关闭后保留抽屉根节点，让 Dialog 完成关闭与焦点恢复。
  */
 export function BotsFeatureLayout() {
   const focused = useSplitPaneFocus();
@@ -64,17 +64,23 @@ export function BotsFeatureLayout() {
     ) => void;
   } | null>();
   const searchParams = new URLSearchParams(location.search);
-  const botSettingsOpen = searchParams.get('settings') === '1';
-  const groupSettingsOpen = Boolean(groupId) && searchParams.get(BOT_GROUP_SETTINGS_PARAM) === '1';
+  const [botSettingsVisited, setBotSettingsVisited] = useState(false);
+  const [groupSettingsVisited, setGroupSettingsVisited] = useState(false);
+  if (focused && !botSettingsVisited && searchParams.get('settings') === '1') {
+    setBotSettingsVisited(true);
+  }
+  if (focused && !groupSettingsVisited && groupId && searchParams.get(BOT_GROUP_SETTINGS_PARAM) === '1') {
+    setGroupSettingsVisited(true);
+  }
   const content = (
     <>
       <Outlet context={shellContext} />
-      {focused && botSettingsOpen ? (
+      {focused && botSettingsVisited ? (
         <Suspense fallback={null}>
           <LazyBotSettingsDrawer />
         </Suspense>
       ) : null}
-      {focused && groupSettingsOpen ? (
+      {focused && groupId && groupSettingsVisited ? (
         <Suspense fallback={null}>
           <LazyBotGroupSettingsDrawer />
         </Suspense>

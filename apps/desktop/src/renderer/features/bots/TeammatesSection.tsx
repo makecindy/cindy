@@ -68,7 +68,7 @@ import { BotDeleteDialog } from './BotDeleteDialog';
 import { BotGroupSidebarRow } from './BotGroupSidebarRow';
 import { BotGroupSidebarAvatar } from './BotGroupAvatars';
 import { refreshBotGroups, useBotGroupList } from './botGroupStore';
-import { prefetchBotGroupLiveDetail, preloadBotGroupDetail } from './botGroupDetailCache';
+import { preloadBotGroupDetail } from './botGroupDetailCache';
 import { BOT_GROUP_SETTINGS_PARAM, botGroupActivityAt } from './botGroupPresentation';
 import { preloadBotChatRoute } from './botRoutePreload';
 import { chatErrorKey } from './chatError';
@@ -779,7 +779,6 @@ export function TeammatesSection() {
       const direct = entry.group.conversationKind === 'direct';
       preloadBotChatRoute('group');
       if (entry.group.serverBacked) void preloadBotGroupDetail(entry.group.id, direct);
-      prefetchBotGroupLiveDetail(entry.group.id, direct);
       return;
     }
     const bot = entry.kind === 'cindy' ? currentCindy?.bot : entry.bot;

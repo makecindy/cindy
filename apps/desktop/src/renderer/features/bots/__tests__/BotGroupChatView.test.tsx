@@ -28,7 +28,7 @@ import { makerChatStore } from '@/lib/makerChatStore';
 import { WorkGroupBlock } from '@/components/chat/WorkGroupBlock';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { acquirePageTextAccess } from '@/lib/pageTextAccess';
-import { clearBotGroupDetails, prefetchBotGroupLiveDetail, preloadBotGroupDetail } from '../botGroupDetailCache';
+import { clearBotGroupDetails, preloadBotGroupDetail } from '../botGroupDetailCache';
 import { BotGroupChatView } from '../BotGroupChatView';
 import { ChatThreadPanel } from '../ChatThreadPanel';
 import { RightSidebarHostProvider, type RightSidebarHostBridge } from '@/features/right-sidebar/lib/rightSidebarHostContext';
@@ -492,94 +492,18 @@ describe('BotGroupChatView', () => {
     } finally { get.mockRestore(); mocks.ownerGeneration = initial; }
   });
 
-  // 群聊侧栏 pointerDown 触发的实时预取应被 BotGroupChatView 首轮挂载直接复用（0 次重复 IPC），
-  // 但遇到推送变更（含 attachments）或账号代次切换时必须立即作废并重新读取最新状态。
-  it('reuses pointerDown live group prefetch on mount without issuing a duplicate getBotGroup read', async () => {
-    const group = detail({ serverBacked: true, messages: [msg({ content: 'Prefetched live group message' })] });
-    let finish!: (result: { ok: true; group: BotGroupDetail }) => void;
-    const liveCalls: Array<unknown[]> = [];
-    const get = vi.spyOn(window.electronAPI.maker, 'getBotGroup').mockImplementation((...args: unknown[]) => {
-      const opts = args[1] as { cacheOnly?: boolean } | undefined;
-      if (opts?.cacheOnly) return Promise.resolve({ ok: false, errorCode: 'NOT_FOUND', message: 'miss' });
-      liveCalls.push(args);
-      return new Promise(resolve => { finish = resolve; });
-    });
-    try {
-      prefetchBotGroupLiveDetail(group.id, false);
-      expect(liveCalls).toHaveLength(1);
-
-      renderView();
-      expect(liveCalls).toHaveLength(1);
-
-      await act(async () => finish({ ok: true, group }));
-      expect(await screen.findByText('Prefetched live group message')).toBeTruthy();
-      expect(liveCalls).toHaveLength(1);
-    } finally { get.mockRestore(); }
-  });
-
-  it.each(['push', 'attachments', 'owner'] as const)('discards a pointerDown live group prefetch invalidated by %s before mount', async reason => {
-    const initial = mocks.ownerGeneration;
-    const stale = detail({ serverBacked: true, messages: [msg({ content: 'Stale prefetched group' })] });
-    const fresh = detail({ serverBacked: true, messages: [msg({ content: 'Fresh mounted group' })] });
-    let finishStale!: (result: { ok: true; group: BotGroupDetail }) => void;
-    let call = 0;
-    const get = vi.spyOn(window.electronAPI.maker, 'getBotGroup').mockImplementation((_id: string, opts?: { cacheOnly?: boolean }) => {
-      if (opts?.cacheOnly) return Promise.resolve({ ok: false, errorCode: 'NOT_FOUND', message: 'miss' });
-      call += 1;
-      if (call === 1) return new Promise(resolve => { finishStale = resolve; });
-      return Promise.resolve({ ok: true, group: fresh });
-    });
-    try {
-      // Seed warm entry.group before prefetch so 'attachments' exercises the in-place applyChange branch.
-      if (reason === 'attachments') {
-        get.mockResolvedValueOnce({ ok: true, group: stale });
-        await preloadBotGroupDetail(stale.id, false);
-      }
-      prefetchBotGroupLiveDetail(stale.id, false);
-      if (reason === 'owner') {
-        mocks.ownerGeneration = { dataOwnerId: 'account-b', generation: initial.generation + 1 };
-      } else {
-        for (const push of mocks.pushes) {
-          push(reason === 'attachments'
-            ? { groupId: stale.id, change: 'attachments', attachments: [] }
-            : { groupId: stale.id, change: 'messages', historyRevision: 'next' });
-        }
-      }
-      renderView();
-      expect(await screen.findByText('Fresh mounted group')).toBeTruthy();
-      await act(async () => finishStale({ ok: true, group: stale }));
-      expect(screen.queryByText('Stale prefetched group')).toBeNull();
-      expect(call).toBe(2);
-    } finally { get.mockRestore(); mocks.ownerGeneration = initial; }
-  });
-
-  // 真实本地群聊摘要省略 serverBacked 字段（undefined），首轮挂载不应再发冗余 cacheOnly 读取；
-  // 并且当已有内存缓存的群聊在 pointerDown 预取返回 NOT_FOUND 时，须立刻清掉旧缓存不闪现。
-  it('skips cacheOnly preload for known local groups and evicts stale cache on prefetch NOT_FOUND', async () => {
+  it('reads a known local group once without a redundant cacheOnly read', async () => {
     const localGroup = detail({ messages: [msg({ content: 'Local SQLite group message' })] });
     delete (localGroup as { serverBacked?: boolean }).serverBacked;
     window.electronAPI.maker.listBotGroups = vi.fn(async () => ({ ok: true as const, groups: [localGroup] }));
     refreshBotGroups();
     await waitFor(() => expect(getBotGroupListSnapshot().groups.some(g => g.id === localGroup.id)).toBe(true));
 
-    const calls: Array<{ cacheOnly?: boolean }> = [];
-    const get = vi.spyOn(window.electronAPI.maker, 'getBotGroup').mockImplementation((_id: string, opts?: { cacheOnly?: boolean }) => {
-      calls.push(opts ?? {});
-      return Promise.resolve({ ok: true as const, group: localGroup });
-    });
+    const get = vi.spyOn(window.electronAPI.maker, 'getBotGroup').mockResolvedValue({ ok: true, group: localGroup });
     try {
-      const view = renderView();
-      expect(await screen.findByText('Local SQLite group message')).toBeTruthy();
-      expect(calls.some(opts => opts.cacheOnly === true)).toBe(false);
-      view.unmount();
-
-      // 已有缓存的群聊在 pointerDown 预取发现 NOT_FOUND 时，应立即清掉旧缓存，重新挂载不闪现旧内容。
-      get.mockResolvedValueOnce({ ok: false as const, errorCode: 'NOT_FOUND', message: 'gone' });
-      prefetchBotGroupLiveDetail(localGroup.id, false);
-      await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
-      get.mockImplementation(() => new Promise(() => {}));
       renderView();
-      expect(screen.queryByText('Local SQLite group message')).toBeNull();
+      expect(await screen.findByText('Local SQLite group message')).toBeTruthy();
+      expect(get.mock.calls).toEqual([[localGroup.id, undefined]]);
     } finally { get.mockRestore(); }
   });
 

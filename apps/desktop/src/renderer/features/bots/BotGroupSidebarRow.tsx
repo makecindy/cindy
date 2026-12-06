@@ -1,4 +1,4 @@
-import { prefetchBotGroupLiveDetail, preloadBotGroupDetail } from './botGroupDetailCache';
+import { preloadBotGroupDetail } from './botGroupDetailCache';
 import { preloadBotChatRoute } from './botRoutePreload';
 import { companionDragProps } from './companionDragProps';
 import {
@@ -175,7 +175,6 @@ export function BotGroupSidebarRow({
           const direct = group.conversationKind === 'direct';
           preloadBotChatRoute('group');
           if (group.serverBacked) void preloadBotGroupDetail(group.id, direct);
-          prefetchBotGroupLiveDetail(group.id, direct);
         }
       }}
       onMouseDown={preventMiddleClickAutoscroll}
