@@ -2871,14 +2871,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   // 用户看到的是「刚发出消息就变只读」。改为:composer 全程正常,这期间发出的消息压进
   // 本地 outbox(转圈气泡上屏),就绪后由 pumpOutbox 按 FIFO 自动派发(sendAtMs 在
   // dispatch 时才生成,顺序天然正确)。判据见 outboxDispatchBlockedNow。
+  // A task that moved to another computer continues there; this copy only reads.
+  const taskMove = currentSession?.taskMove ?? null;
+  const taskMoveReadOnlyReason = taskMove
+    ? t(taskMove.state === 'moved' ? 'session.screen.taskMoved' : 'session.screen.taskMoving', {
+      name: taskMove.deviceName || t('message.systemCard.taskMove.anotherComputer'),
+    })
+    : null;
   const sessionOperationLayout = useMemo(
     () => buildSessionOperationLayout({
       hasCurrentSession,
       hasActivePendingInteraction,
       pendingInteractionBlocksComposer: pendingInteractionBlocksComposer && !isSharedTaskPeer(deviceId),
+      readOnlyReason: taskMoveReadOnlyReason,
       remoteUnavailableReason: composerRemoteUnavailableReason,
     }),
-    [composerRemoteUnavailableReason, hasActivePendingInteraction, hasCurrentSession, pendingInteractionBlocksComposer, deviceId],
+    [composerRemoteUnavailableReason, hasActivePendingInteraction, hasCurrentSession, pendingInteractionBlocksComposer, deviceId, taskMoveReadOnlyReason],
   );
   useEffect(() => {
     if (!pendingInteractionActiveRequestId) return;

@@ -290,8 +290,11 @@ export function AgentActivityBridge() {
     };
     resume();
     refreshRoster.current = () => {
-      const snapshot = linkRef.current.lastPresenceSnapshot;
-      if (snapshot && current?.rosterChanged(snapshot)) resume();
+      const { lastPresenceBatch, lastPresenceSnapshot } = linkRef.current;
+      const snapshots = lastPresenceBatch?.length
+        ? lastPresenceBatch
+        : lastPresenceSnapshot ? [lastPresenceSnapshot] : [];
+      if (current && snapshots.some(snapshot => current?.rosterChanged(snapshot))) resume();
     };
     const conflict = native?.addListener?.("foregroundActivityConflict", () => { void current?.recheck(); });
     const listener = AppState.addEventListener("change", resume);
@@ -302,7 +305,7 @@ export function AgentActivityBridge() {
       refreshRoster.current = () => {};
     };
   }, [registered, scope, preferencesHydrated, filtersActive, registrationKey, status, link.connectionEpoch, link.rosterVersion, isAuthenticated, t]);
-  useEffect(() => refreshRoster.current(), [link.lastPresenceSnapshot]);
+  useEffect(() => refreshRoster.current(), [link.lastPresenceBatch, link.lastPresenceSnapshot]);
   const refreshLocal = useRef<(force?: boolean) => void>(() => {});
   const localEnabled = filtersActive || !native?.getPushRegistration ||
     (registered?.key === registrationKey && !registered.hasActivity);

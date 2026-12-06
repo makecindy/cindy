@@ -111,6 +111,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useAuth } from '@/auth/AuthContext';
+import { dismissStackToRoot } from '@/utils/navigationReset';
 import { HomeTeammatesSection, useHomeTeammatesSectionContext } from './HomeTeammatesSection';
 import { HomeRosterProvider } from './HomeRosterContext';
 import { createDisclosureListCell, DisclosureGroupView, DisclosureItem, ListDisclosureScope, useDisclosurePrepare, useListDisclosureTransition } from './listDisclosureTransition';
@@ -681,12 +682,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   // 首页列表持久缓存按账号键控(401 掉线换号不串数据);首页仅登录后可达,user 理应非空。
   const homeCacheUserId = user?.id ?? '';
   const {
+    availabilityVersion,
     connectionEpoch,
     connectionIssue,
     getConnectionState,
     getDeviceConnections,
     getPresenceAvailability,
     invoke,
+    lastPresenceBatch,
     lastPresenceSnapshot,
     presenceVersion,
     recoveringDeviceIds,
@@ -696,6 +699,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     subscribe,
     unsubscribe,
   } = useDeviceLink();
+  const availabilityPresenceVersion = availabilityVersion ?? presenceVersion;
   const revokedDevices = useRevokedDevices();
   const sessions = useRemoteHomeSessions();
   const projectAliases = useRemoteProjectAliases();
@@ -778,6 +782,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const presenceFreshnessRef = useRef(createPresenceFreshnessTracker());
   // 最近一次已登记 freshness 的快照对象:presence effect 因其它依赖变化重跑时,旧快照不能再算「新」。
   const lastPresenceSnapshotProcessedRef = useRef<PresenceSnapshot | null>(null);
+  const lastPresenceBatchProcessedRef = useRef<readonly PresenceSnapshot[] | null>(null);
   // loadHome 完成时刻的 ref 镜像:首页列表缓存的种入回调用它判断「fresh 是否已先到」,
   // 避免极端竞态下(AsyncStorage 比整轮 loadHome 还慢)用缓存复活已被 removeDevice 清掉的 shard。
   const lastSyncedAtRef = useRef<number | null>(null);
@@ -1090,6 +1095,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     scheduleEventVersionsRef.current.clear();
     presenceFreshnessRef.current = createPresenceFreshnessTracker();
     lastPresenceSnapshotProcessedRef.current = null;
+    lastPresenceBatchProcessedRef.current = null;
     lastSyncedAtRef.current = null;
     restoredSelectionUnvalidatedRef.current = false;
     retryingDeviceIdsRef.current.clear();
@@ -2393,28 +2399,49 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     // a device roster must not synthesize a single-device list or write identity cache from
     // ambient presence snapshots; they fetch the authoritative roster on first focus.
     if (!screenFocusedRef.current && deviceRosterStateRef.current === 'none') return;
-    if (lastPresenceSnapshotProcessedRef.current !== lastPresenceSnapshot) {
+    const snapshots = lastPresenceBatch?.length ? lastPresenceBatch : [lastPresenceSnapshot];
+    const isFreshBatch = lastPresenceBatch?.length
+      ? lastPresenceBatchProcessedRef.current !== lastPresenceBatch
+      : lastPresenceSnapshotProcessedRef.current !== lastPresenceSnapshot;
+    if (isFreshBatch) {
+      lastPresenceBatchProcessedRef.current = lastPresenceBatch?.length ? lastPresenceBatch : null;
       lastPresenceSnapshotProcessedRef.current = lastPresenceSnapshot;
       markPresenceFresh(presenceFreshnessRef.current, lastPresenceSnapshot.deviceId);
+      for (const snap of snapshots) {
+        if (snap.deviceId !== lastPresenceSnapshot.deviceId) {
+          markPresenceFresh(presenceFreshnessRef.current, snap.deviceId);
+        }
+      }
     }
-    const result = patchDeviceViewsWithPresence(
-      devicesRef.current,
-      lastPresenceSnapshot,
-      selfDeviceId,
-    );
-    const reconciled = reconcileDeviceViews(result.devices);
+    let nextDevices: readonly DeviceView[] = devicesRef.current;
+    let anyChanged = false;
+    const becameControllableDevices: DeviceView[] = [];
+    for (const snap of snapshots) {
+      const result = patchDeviceViewsWithPresence(
+        nextDevices,
+        snap,
+        selfDeviceId,
+      );
+      nextDevices = result.devices;
+      if (result.changed) anyChanged = true;
+      if (result.device && result.becameControllable) {
+        becameControllableDevices.push(result.device);
+      }
+    }
+    const reconciled = reconcileDeviceViews(nextDevices);
     devicesRef.current = reconciled.devices;
-    if (result.changed || reconciled.viewsChanged) setDevices(reconciled.devices);
-    const hydratedDevice = result.device
-      ? reconciled.devices.find((device) => device.deviceId === result.device?.deviceId) ?? result.device
-      : null;
-    if (!hydratedDevice || !result.becameControllable || !isCurrentHomeSyncTarget(hydratedDevice.deviceId)) return;
-    void hydrateDeviceSessions(hydratedDevice).then((hydrateResult) => {
-      if (hydrateResult.superseded) return;
-      if (hydrateResult.failure) setError(hydrateResult.failure);
-      else setError(null);
-    });
-  }, [deviceIdentityCacheReady, hydrateDeviceSessions, isCurrentHomeSyncTarget, lastPresenceSnapshot, reconcileDeviceViews, selfDeviceId]);
+    if (anyChanged || reconciled.viewsChanged) setDevices(reconciled.devices);
+    for (const candidate of becameControllableDevices) {
+      const hydratedDevice =
+        reconciled.devices.find((device) => device.deviceId === candidate.deviceId) ?? candidate;
+      if (!isCurrentHomeSyncTarget(hydratedDevice.deviceId)) continue;
+      void hydrateDeviceSessions(hydratedDevice).then((hydrateResult) => {
+        if (hydrateResult.superseded) return;
+        if (hydrateResult.failure) setError(hydrateResult.failure);
+        else setError(null);
+      });
+    }
+  }, [deviceIdentityCacheReady, hydrateDeviceSessions, isCurrentHomeSyncTarget, lastPresenceBatch, lastPresenceSnapshot, reconcileDeviceViews, selfDeviceId]);
 
   // Auto-heal revoked access: a host only signals a re-grant by accepting a fresh request, so on
   // every (re)connect silently re-probe each revoked device. The one-row invoke clears the
@@ -2995,9 +3022,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     () => buildHomeProjectMachineIdentities(home, {
       getPresenceAvailability, unresponsiveDevices, revokedDevices,
     }, groupByDevice),
-    // Presence is read through a stable getter; its version/connection epoch must
-    // refresh icons even when the page-local device list has not changed.
-    [home, groupByDevice, getPresenceAvailability, presenceVersion, connectionEpoch, unresponsiveDevices, revokedDevices],
+    // Presence is read through a stable getter; availability version / connection epoch must
+    // refresh icons without rebuilding on relay/direct route-only presenceVersion ticks.
+    [home, groupByDevice, getPresenceAvailability, availabilityPresenceVersion, connectionEpoch, unresponsiveDevices, revokedDevices],
   );
   const disconnectedDeviceIds = useMemo(() => {
     const ids = new Set<string>();
@@ -3014,7 +3041,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       }
     }
     return ids;
-  }, [visibleDevices, getPresenceAvailability, presenceVersion, connectionEpoch, unresponsiveDevices, revokedDevices]);
+  }, [visibleDevices, getPresenceAvailability, availabilityPresenceVersion, connectionEpoch, unresponsiveDevices, revokedDevices]);
   const runningSessionIdsRaw = useMemo(() => {
     const ids = new Set<string>();
     for (const session of homeSessions) {
@@ -3549,17 +3576,24 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     openNewSession(undefined, suggestion, taskSuggestionsDeviceId);
   }, [openNewSession, taskSuggestionsDeviceId]);
 
+  const logoutMountedRef = useRef(true);
+  useEffect(() => () => { logoutMountedRef.current = false; }, []);
+
   const logout = useCallback(async () => {
     if (loggingOut) return;
     setLoggingOut(true);
     try {
       await auth.logout();
+      if (!logoutMountedRef.current) return;
       // Same landing as settings and the partner entries, without relying on the outer auth redirect.
+      dismissStackToRoot(router);
       router.replace('/login');
     } catch (error) {
-      Alert.alert(t('devices.list.alert.actionFailed'), formatRemoteError(error));
+      if (logoutMountedRef.current) {
+        Alert.alert(t('devices.list.alert.actionFailed'), formatRemoteError(error));
+      }
     } finally {
-      setLoggingOut(false);
+      if (logoutMountedRef.current) setLoggingOut(false);
     }
   }, [auth, loggingOut, router, t]);
 
@@ -4437,12 +4471,18 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
     lastInboxPendingCountRef.current = inboxPendingCount;
   }, [inboxPendingCount]);
-  const pluginCatalogTargets = useMemo(() => [...new Map(homeSessions.flatMap(session => {
+  const pluginCatalogTargetsRaw = useMemo(() => [...new Map(homeSessions.flatMap(session => {
     const deviceId = session.deviceLinkDeviceId;
     return session.source === 'plugin-page' && deviceId && !isSharedTaskPeer(deviceId) &&
       (!selectedDeviceId || selectedDeviceId === deviceId)
       ? [[deviceId, { deviceId, deviceName: deviceDisplayName(deviceId, session.deviceLinkDeviceName) }] as const] : [];
   })).values()].sort((a, b) => a.deviceId.localeCompare(b.deviceId)), [homeSessions, selectedDeviceId]);
+  const pluginCatalogTargets = useStableValue(
+    pluginCatalogTargetsRaw,
+    (before, after) => before.length === after.length
+      && before.every((item, index) => item.deviceId === after[index]?.deviceId
+        && item.deviceName === after[index]?.deviceName),
+  );
   const homeListContent = (
     <HomeRowDisplayContext.Provider value={rowDisplay}>
     <HomeListViewportContext.Provider value={childViewport}>
