@@ -5,7 +5,7 @@ import { Bot, Crown, File, FileImage, Forward, Ghost, MessageSquare, Send, Timer
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
-import { fontWeight, iconSize, iconStroke, lineHeight, spacing, typeScale } from '@/theme/tokens';
+import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { messageBubbleBase, userMessageBubble } from './messageBubbleStyles';
 import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
 import { FileBrowserSegmentedControl } from './FileBrowserSegmentedControl';
@@ -133,7 +133,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   earlier: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   actionText: { fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.medium, color: colors.textPrimary },
   row: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.xs },
-  marker: { width: 2, alignSelf: 'stretch', borderRadius: 1 },
+  marker: { width: 2, alignSelf: 'stretch', borderRadius: radius.pill },
   bubble: { ...messageBubbleBase, ...userMessageBubble(colors), flexShrink: 1, alignSelf: 'center', maxWidth: undefined, minHeight: 44 - 2 * spacing.xs, flexDirection: 'row', alignItems: 'center', paddingVertical: spacing.xs, paddingHorizontal: spacing.sm },
   preview: { flexShrink: 1, minWidth: 0, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.regular, color: colors.textSecondary },
   status: { marginLeft: 'auto', fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, color: colors.textTertiary },
