@@ -1544,9 +1544,9 @@
 | `sidebar-tab-window:renderer-ready` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 1 | `sidebar-tab-window/ipc.ts` |
 | `sidebar-tab-window:teardown-done` | invoke | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `sidebar-tab-window/ipc.ts` |
 | `skillhub:cancel-install` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:cancel-publish` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:cancel-publish` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:compare-published` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:delete-published` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:delete-published` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:get-folder-hash` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:get-my-depts` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:get-published-files` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
@@ -1566,7 +1566,7 @@
 | `skillhub:list-user-teams` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:pick-destination` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:pick-local` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:publish` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:publish` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:read-published-file` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:read-raw` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:read-sibling-file` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
@@ -1577,13 +1577,13 @@
 | `skillhub:retry-uninstall-cleanup` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:scan` | invoke | contract | — | 2 | `skillhub/registerIpc.ts` |
 | `skillhub:set-enabled` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:set-published-visibility` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:start-scan-poll` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:stop-scan-poll` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:set-published-visibility` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:start-scan-poll` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:stop-scan-poll` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:sync` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:uninstall` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:unpublish-published` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:update-published` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:unpublish-published` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:update-published` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:validate-frontmatter` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:write-file` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `ssh-access:request` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `ssh-access/ipc.desktop.ts` |

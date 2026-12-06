@@ -15,20 +15,20 @@ const MAX_REMOTE_PREVIEWS = 16;
 const HASH_RE = /^[a-f0-9]{64}$/;
 interface ContentFile { path: string; size: number; sha256: string; text?: string }
 
-function safeRelativePath(value: string): boolean {
-  return value.length > 0 && value.length <= 512 && !/[\\\x00-\x1f]/.test(value)
+function safeRelativePath(value: string, forPublication = false): boolean {
+  return value.length > 0 && (forPublication || value.length <= 512) && !/[\\\x00-\x1f]/.test(value)
     && !value.startsWith('/') && !/^[A-Za-z]:/.test(value)
     && value.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
 }
 
 /** Uses the exact local packaging exclusions, including on archives uploaded by other clients. */
-export function publishedManifest(value: unknown): ContentFile[] {
+export function publishedManifest(value: unknown, { forPublication = false } = {}): ContentFile[] {
   if (!Array.isArray(value)) throw new Error('Incomplete published manifest');
   const files: ContentFile[] = [];
   const paths = new Set<string>();
   let bytes = 0;
   for (const file of value) {
-    if (!file || typeof file.path !== 'string' || !safeRelativePath(file.path) || paths.has(file.path)) {
+    if (!file || typeof file.path !== 'string' || !safeRelativePath(file.path, forPublication) || paths.has(file.path)) {
       throw new Error('Invalid published path');
     }
     paths.add(file.path);
