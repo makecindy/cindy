@@ -150,6 +150,8 @@ const CUSTOM_MCP_LIST_ENTRY_FIELDS = {
   transport: 'required',
   url: 'required',
   headers: 'required',
+  stdio: 'optional',
+  readError: 'optional',
   available: 'optional',
 } as const satisfies ResultFields<CustomMcpListEntry>;
 
