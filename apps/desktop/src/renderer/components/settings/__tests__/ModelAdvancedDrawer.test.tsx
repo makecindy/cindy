@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   reset: vi.fn(async () => {}),
   target: vi.fn(),
   imageTarget: vi.fn(),
-  imageSet: vi.fn(async () => {}),
+  imageSet: vi.fn(async (): Promise<boolean> => true),
   limit: null as number | null,
 }));
 vi.mock('react-i18next', () => ({
@@ -959,7 +959,6 @@ it('keeps successful baseline isolated across success, failed save, and later su
     .mockResolvedValueOnce({ ok: true })
     .mockResolvedValueOnce({ ok: false })
     .mockResolvedValueOnce({ ok: true });
-  mocks.imageSet.mockResolvedValue(true);
   const previous = window.electronAPI;
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { updateCustomProvider: update } } });
   try {
