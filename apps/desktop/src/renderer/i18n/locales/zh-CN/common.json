@@ -23586,9 +23586,42 @@
         "emailSubject": "Cindy 退款申请 - {{orderId}}",
         "sendAction": "发送退款申请",
         "gmailFallbackDescription": "退款申请中包含订单信息。打开 Gmail 会将这些信息分享给 Google，是否继续？",
-        "emailBody": "您好，我想申请以下订单的退款，请协助处理。\n\n订单号：{{orderId}}\n渠道交易号：{{providerTransactionId}}\n应用：{{application}}\n支付方式：{{paymentMethod}}\n支付金额：{{amount}}\n\n遇到的问题：\n（请简单描述您遇到的情况）\n\n谢谢。",
+        "emailBody": "您好，我想申请以下订单的退款，请协助处理。\n\n订单号：{{orderId}}\n渠道交易号：{{providerTransactionId}}\n应用：{{application}}\n支付方式：{{paymentMethod}}\n支付金额：{{amount}}\n\n遇到的问题：\n{{reason}}\n\n谢谢。",
         "fields": {
           "amount": "支付金额"
+        }
+      },
+      "refundRequest": {
+        "title": "申请退款",
+        "progressTitle": "退款进度",
+        "viewAction": "查看进度",
+        "description": "请简单说明退款原因。核查通过后，款项会原路退回，处理结果会通过邮件通知你。",
+        "reasonLabel": "退款原因",
+        "reasonPlaceholder": "例如：误购、重复付款、功能不符合预期",
+        "submit": "提交申请",
+        "submitted": "退款申请已提交",
+        "submitFailed": "提交失败，请稍后重试",
+        "notAvailable": "这笔订单暂时无法申请退款",
+        "cancelAction": "撤回申请",
+        "canceled": "已撤回退款申请",
+        "cancelFailed": "撤回失败，请稍后重试",
+        "status": {
+          "SUBMITTED": "退款审核中",
+          "WAITING_INVOICE_VOID": "等待作废发票",
+          "REFUNDING": "退款处理中",
+          "REFUNDED": "已退款",
+          "REJECTED": "退款未通过",
+          "ESCALATED": "人工复核中",
+          "CANCELED": "已撤回"
+        },
+        "statusHint": {
+          "SUBMITTED": "已收到申请，正在核查，结果会通过邮件通知你。",
+          "WAITING_INVOICE_VOID": "这笔订单已开具发票，需先作废发票，完成后会自动退款。",
+          "REFUNDING": "退款已发起，正在等待支付渠道到账。",
+          "REFUNDED": "款项已原路退回。",
+          "REJECTED": "这次申请未通过。如有疑问，可补充说明后再次申请。",
+          "ESCALATED": "需要人工进一步核查，结果会通过邮件通知你。",
+          "CANCELED": "你已撤回这次申请。"
         }
       },
       "invoice": {
