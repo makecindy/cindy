@@ -33,6 +33,8 @@ const harness = vi.hoisted(() => ({
   operation: vi.fn(),
   commit: vi.fn(),
   changes: vi.fn(),
+  reviewReads: vi.fn(),
+  markReviewReads: vi.fn(),
   list: vi.fn(),
   detail: vi.fn(),
   releases: vi.fn(),
@@ -41,6 +43,8 @@ const harness = vi.hoisted(() => ({
   orgOwner: null as string | null,
   orgChanges: vi.fn(),
   orgList: vi.fn(),
+  orgReviewReads: vi.fn(),
+  orgMarkReviewReads: vi.fn(),
 }));
 vi.mock('electron', () => ({ app: { getPath: () => harness.root, get isPackaged() { return harness.packaged; } } }));
 vi.mock('../../clientEndpointsService', () => ({ getClientEndpoint: () => harness.pluginEndpoint }));
@@ -60,7 +64,12 @@ vi.mock('../../serverApiClient.desktop', () => ({
 vi.mock('../../lifecycle', () => ({ onQuit: vi.fn() }));
 vi.mock('../../plugin-author/host', () => ({
   pluginAuthorOwnerKey: () => harness.orgOwner,
-  createPluginAuthorApi: () => ({ changes: harness.orgChanges, listPages: harness.orgList }),
+  createPluginAuthorApi: () => ({
+    changes: harness.orgChanges,
+    listPages: harness.orgList,
+    reviewReads: harness.orgReviewReads,
+    markReviewReads: harness.orgMarkReviewReads,
+  }),
 }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 vi.mock('../../cindy-brain/index', () => ({
@@ -101,6 +110,8 @@ vi.mock('../api', () => ({
     operation = harness.operation;
     commit = async (...args: unknown[]) => { await this.guard?.(); return harness.commit(...args); };
     changes = harness.changes;
+    reviewReads = harness.reviewReads;
+    markReviewReads = harness.markReviewReads;
     list = harness.list;
     detail = harness.detail;
     releases = harness.releases;
@@ -588,7 +599,7 @@ describe('review result reading state', () => {
     harness.list.mockResolvedValue({ plugins: [plugin()], nextCursor: null });
     const service = await import('../reviewUpdates');
     const [first] = await service.reviewUpdates();
-    service.markReviewRead('plugin-1', first.key);
+    await service.markReviewRead('plugin-1', first.key);
     expect((await service.reviewUpdates())[0].unread).toBe(false);
     expect(harness.list).toHaveBeenCalledTimes(1); expect(harness.detail).toHaveBeenCalledTimes(1);
     harness.changes.mockResolvedValue({ subject, queriedAt: at, changedAt: at, eventCount: 2 });
@@ -689,7 +700,7 @@ describe('review result reading state', () => {
     harness.list.mockResolvedValue({ plugins: [plugin()], nextCursor: null });
     let service = await import('../reviewUpdates');
     const [first] = await service.reviewUpdates();
-    service.markReviewRead('plugin-1', first.key);
+    await service.markReviewRead('plugin-1', first.key);
     expect((await service.reviewUpdates())[0].unread).toBe(false);
     // reset-modules: Simulate process restart to prove markers survive an empty in-memory review cache.
     vi.resetModules();
@@ -699,11 +710,11 @@ describe('review result reading state', () => {
     harness.changes.mockResolvedValue({ subject, queriedAt: at, changedAt: at, eventCount: 2 });
     harness.list.mockResolvedValue({ plugins: [plugin({ ...approved(), decidedAt: '2026-10-16T00:00:00.000Z' })], nextCursor: null });
     expect((await service.reviewUpdates())[0].unread).toBe(true);
-    expect(() => service.markReviewRead('plugin-1', first.key)).toThrow('PRECONDITION_FAILED');
+    await expect(service.markReviewRead('plugin-1', first.key)).rejects.toThrow('PRECONDITION_FAILED');
     harness.owner = `B:${testGeneration}:1`;
     expect((await service.reviewUpdates())[0].unread).toBe(true);
     harness.passive = true;
-    expect(() => service.markReviewRead('plugin-1', first.key)).toThrow('PRECONDITION_FAILED');
+    await expect(service.markReviewRead('plugin-1', first.key)).rejects.toThrow('PRECONDITION_FAILED');
   });
   it('reads every plugin page, ignores unproven legacy decisions, and rejects late responses from a previous account', async () => {
     harness.list.mockResolvedValueOnce({ plugins: [], nextCursor: 'page-2' })
@@ -742,6 +753,112 @@ describe('review result reading state', () => {
     harness.list.mockResolvedValue({ plugins: [plugin()], nextCursor: null });
     harness.detail.mockResolvedValue({ history: { events: [], nextCursor: null } });
     expect(await service.reviewUpdates()).toEqual([expect.objectContaining({ pluginId: 'plugin-1', unread: true })]);
+  });
+
+  it('syncs public review read markers across fresh clients and refreshes without re-fetching plugin details', async () => {
+    const readAt = '2026-10-16T00:00:00.000Z';
+    const expectedKey = JSON.stringify([revision.releaseId, revision.sha256, revision.displayUpdatedAt, 'approved', at]);
+    harness.list.mockResolvedValue({ plugins: [plugin()], nextCursor: null });
+    harness.changes.mockResolvedValue({ subject, queriedAt: at, changedAt: at, eventCount: 1, readUpdatedAt: null });
+    harness.markReviewReads.mockResolvedValue({ subject, queriedAt: readAt, readUpdatedAt: readAt, reads: { 'plugin-1': expectedKey } });
+
+    let service = await import('../reviewUpdates');
+    const [unread] = await service.reviewUpdates();
+    expect(unread.unread).toBe(true);
+    expect(harness.reviewReads).not.toHaveBeenCalled();
+
+    await service.markReviewRead('plugin-1', unread.key);
+    expect(harness.markReviewReads).toHaveBeenCalledWith([{ pluginId: 'plugin-1', key: unread.key, decidedAt: at }]);
+
+    // Simulate a brand-new client with an empty userData directory logging into the same account.
+    harness.root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-contribution-fresh-client-'));
+    vi.resetModules();
+    harness.changes.mockResolvedValue({ subject, queriedAt: readAt, changedAt: at, eventCount: 1, readUpdatedAt: readAt });
+    harness.reviewReads.mockResolvedValue({ subject, queriedAt: readAt, readUpdatedAt: readAt, reads: { 'plugin-1': expectedKey } });
+    service = await import('../reviewUpdates');
+    const [freshClientUpdate] = await service.reviewUpdates();
+    expect(freshClientUpdate.unread).toBe(false);
+    expect(harness.reviewReads).toHaveBeenCalledTimes(1);
+
+    // Subsequent poll with unchanged readUpdatedAt must not re-fetch /review-reads or /plugins.
+    const listCalls = harness.list.mock.calls.length;
+    expect((await service.reviewUpdates())[0].unread).toBe(false);
+    expect(harness.reviewReads).toHaveBeenCalledTimes(1);
+    expect(harness.list).toHaveBeenCalledTimes(listCalls);
+  });
+
+  it('clears an already-open client when another device marks a review read and backfills pre-upgrade local markers', async () => {
+    const readAt = '2026-10-16T01:00:00.000Z';
+    const expectedKey = JSON.stringify([revision.releaseId, revision.sha256, revision.displayUpdatedAt, 'approved', at]);
+    harness.list.mockResolvedValue({ plugins: [plugin()], nextCursor: null });
+    harness.changes.mockResolvedValueOnce({ subject, queriedAt: at, changedAt: at, eventCount: 1, readUpdatedAt: null });
+
+    let service = await import('../reviewUpdates');
+    expect((await service.reviewUpdates())[0].unread).toBe(true);
+    expect(harness.list).toHaveBeenCalledTimes(1);
+
+    // Another device marks the same review read: readUpdatedAt advances while changedAt/eventCount stay put.
+    harness.changes.mockResolvedValueOnce({ subject, queriedAt: readAt, changedAt: at, eventCount: 1, readUpdatedAt: readAt });
+    harness.reviewReads.mockResolvedValueOnce({ subject, queriedAt: readAt, readUpdatedAt: readAt, reads: { 'plugin-1': expectedKey } });
+    expect((await service.reviewUpdates())[0].unread).toBe(false);
+    expect(harness.list).toHaveBeenCalledTimes(1);
+    expect(harness.reviewReads).toHaveBeenCalledTimes(1);
+
+    // Pre-upgrade local read marker on a client when server still has readUpdatedAt: null gets backfilled once.
+    vi.resetModules();
+    harness.changes.mockResolvedValue({ subject, queriedAt: at, changedAt: at, eventCount: 1, readUpdatedAt: null });
+    harness.markReviewReads.mockResolvedValueOnce({ subject, queriedAt: readAt, readUpdatedAt: readAt, reads: { 'plugin-1': expectedKey } });
+    service = await import('../reviewUpdates');
+    expect((await service.reviewUpdates())[0].unread).toBe(false);
+    expect(harness.markReviewReads).toHaveBeenCalledWith([{ pluginId: 'plugin-1', key: expectedKey, decidedAt: at }]);
+  });
+
+  it('syncs organization team review read markers with the org prefix stripped on the wire', async () => {
+    const readAt = '2026-10-16T02:00:00.000Z';
+    harness.orgOwner = 'org-owner';
+    harness.orgList.mockResolvedValue({
+      nextCursor: null,
+      plugins: [{
+        id: 't1', ghostId: 'g', name: 'G', myRole: 'creator',
+        status: 'active', latestRelease: { id: 'r1', version: '1', reviewStatus: 'approved' },
+        latestReviewEvent: { id: 'e-t1', kind: 'approved', at, releaseId: 'r1', actorType: 'organization' },
+      }],
+    });
+    harness.orgChanges.mockResolvedValue({ changedAt: at, eventCount: 1, readUpdatedAt: null });
+    harness.orgMarkReviewReads.mockResolvedValue({ readUpdatedAt: readAt, reads: { t1: 'e-t1' } });
+    try {
+      let service = await import('../reviewUpdates');
+      const first = await service.organizationReviewUpdates();
+      expect(first.updates).toEqual([expect.objectContaining({ pluginId: 'org:t1', key: 'e-t1', unread: true })]);
+
+      await service.markReviewRead('org:t1', 'e-t1');
+      expect(harness.orgMarkReviewReads).toHaveBeenCalledWith([{ pluginId: 't1', key: 'e-t1', decidedAt: at }]);
+
+      // Fresh client with empty local markers reads synced org read markers from server.
+      harness.root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-org-fresh-client-'));
+      vi.resetModules();
+      harness.orgChanges.mockResolvedValue({ changedAt: at, eventCount: 1, readUpdatedAt: readAt });
+      harness.orgReviewReads.mockResolvedValue({ readUpdatedAt: readAt, reads: { t1: 'e-t1' } });
+      service = await import('../reviewUpdates');
+      const second = await service.organizationReviewUpdates();
+      expect(second.updates).toEqual([expect.objectContaining({ pluginId: 'org:t1', key: 'e-t1', unread: false })]);
+    } finally {
+      harness.orgOwner = null;
+    }
+  });
+
+  it('does not write local markers when account ownership changes during remote markReviewRead', async () => {
+    harness.list.mockResolvedValue({ plugins: [plugin()], nextCursor: null });
+    harness.changes.mockResolvedValue({ subject, queriedAt: at, changedAt: at, eventCount: 1, readUpdatedAt: null });
+    harness.markReviewReads.mockImplementationOnce(async () => {
+      harness.owner = `B:${testGeneration}:1`;
+      return { subject, queriedAt: at, readUpdatedAt: at, reads: { 'plugin-1': 'k' } };
+    });
+    const service = await import('../reviewUpdates');
+    const [first] = await service.reviewUpdates();
+    await expect(service.markReviewRead('plugin-1', first.key)).rejects.toThrow('OWNER_CHANGED');
+    // Account B's local marker file must remain untouched.
+    expect(fs.existsSync(path.join(harness.root, 'plugin-contributions'))).toBe(false);
   });
 });
 
