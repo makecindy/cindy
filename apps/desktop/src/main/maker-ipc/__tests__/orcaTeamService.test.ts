@@ -2251,6 +2251,29 @@ describe('OrcaTeamService', () => {
     expect(service.hasPendingWorkerReports('lead-1')).toBe(true);
   });
 
+  // 会话终结回收（P2 codex-connector 2026-12-07）：forgetSessionMemoryState 不能只清
+  // Lead 键的派活主张账，本会话的三张回报账（auto-bridge / 报告来源 / 直轮结论）也要
+  // 一起走，否则长驻进程里已关会话仍可通过服务地图触达（含整段回报原文）。
+  it('forgetSessionMemoryState sweeps the worker-side report maps for the session', async () => {
+    // 带活 runtime（同一实例）：派活与回执要做轮次身份核对。
+    const runtime = { isTurnRunning: () => false, getTurnGeneration: () => 1, hasLiveBackgroundWork: async () => false };
+    const { deps, service } = createDeps({ getLiveSession: () => runtime });
+    await service.sendToWorker({ callerLeadSessionId: 'lead-1', targetSessionId: 'worker-session-1', message: '干活' });
+    // 排队回报把整段原文挂进可触达面：改写保护按来源 id 命中，投影落 worker 行。
+    await service.captureLocalWorkerReport('worker-session-1')(true, {
+      delivered: false,
+      queuedMessageId: 'queued-1',
+      report: { state: 'ready', summary: '做完了：三张图核对通过' },
+    });
+    expect(service.workerReportWithdrawalStanding('worker-session-1', 'queued-1')).toBe('last');
+    expect(deps.setWorkerLatestReport).toHaveBeenCalledWith('worker-1', expect.objectContaining({ state: 'ready' }));
+
+    // 会话终结回收：三张回报账随会话销毁，改写保护与投影来源一并不可达。
+    service.forgetSessionMemoryState('worker-session-1');
+    expect(service.workerReportWithdrawalStanding('worker-session-1', 'queued-1')).toBe('untracked');
+  });
+
+
   // A 轮派活的回执在途时用户又发了新消息（直连轮 B）：行已被 B 改回 running，
   // A 的旧回执落地时不得按 A 保存的终态把 B 的 running 覆盖成 done，也不得写 latest_report。
   it('does not let an in-flight dispatch report overwrite a newer direct turn', async () => {

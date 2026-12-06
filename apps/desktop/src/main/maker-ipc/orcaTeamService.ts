@@ -2726,6 +2726,8 @@ const captureWorkerReportImpl = (
     return async (accepted, receipt) => {
       if (finished) return;
       finished = true;
+      // 散文直发也算覆盖（#9594 邻近的刻意语义）：Lead 已拿到更新的回复内容，
+      // 旧排队回报不再需要改写保护。
       if (accepted && receipt?.delivered) state.deliveredReports += 1;
       else if (accepted && receipt?.queuedMessageId) state.queuedReportIds.add(receipt.queuedMessageId);
       // progress 只是内部进度：记最新状态但不结算欠回报，也不阻断本轮 Auto-bridge。
@@ -2815,7 +2817,13 @@ const captureWorkerReportImpl = (
       clearRuntimeState(sessionId);
     },
     forgetSessionMemoryState(sessionId) {
+      // 会话终结的整本回收：派活主张账（Lead 键）+ 本会话的三张回报账（Worker 键）。
+      // 挂在共用主体上，桌面与宿主两条关闭路径同源；漏一张都会让长驻进程里的
+      // 已关会话仍可通过服务地图触达（含整段回报原文）。
       forgetLeadDispatchLedger(sessionId);
+      autoBridge.delete(sessionId);
+      directTurnOutcomes.delete(sessionId);
+      pendingReportSourceBySession.delete(sessionId);
     },
     async workerReportQueuedContentMutated(sessionId, queuedMessageIds) {
       const state = autoBridge.get(sessionId);

@@ -330,6 +330,10 @@ export function embedOrcaReportCompatInMessage(
 ): string {
   if (!report || typeof message !== 'string') return message;
   const compatLines = [
+    // State 必须在段里（codex-connector P2 2026-12-07）：新提示词把结论放进
+    // report 字段而非正文，旧 Lead 只剩这段能拿到 blocked/failed/dropped/waiting
+    // 信号；新版 Lead 剥整段，不会双份。
+    compatSection('State', report.state),
     compatSection('Question', report.question),
     compatSection('Summary', report.summary),
     compatSection('Verification', report.verification),

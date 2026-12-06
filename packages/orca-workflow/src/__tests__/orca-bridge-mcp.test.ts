@@ -2274,6 +2274,9 @@ describe('formatAgentMessage', () => {
       const message = embedOrcaReportCompatInMessage('Blocked on the Lead prompt.', report);
       expect(message).toContain('Blocked on the Lead prompt.');
       expect(message).toContain('[Report details]');
+      // State 行必须随段走（P2 codex-connector 2026-12-07）：旧 Lead 只有这段
+      // 能拿到 blocked/failed/dropped/waiting 信号。
+      expect(message).toContain('State: blocked');
       expect(message).toContain('Should I take option A or B?');
       expect(embedOrcaReportCompatInMessage('plain', null)).toBe('plain');
     });
