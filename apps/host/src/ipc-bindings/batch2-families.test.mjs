@@ -564,8 +564,10 @@ test('queued context-window mutations refuse writes when profileHold activates b
   await firstRefreshEntered;
 
   // Enqueue mutation #2 and #3 while the profile is still writable so both pass route ingress assertWritable().
-  const queuedReset = h.invoke('maker:model-context-limit:reset', target, owner);
-  const queuedCompaction = h.invoke('maker:model-compaction:set', target, 72, owner);
+  const queued = Promise.allSettled([
+    h.invoke('maker:model-context-limit:reset', target, owner),
+    h.invoke('maker:model-compaction:set', target, 72, owner),
+  ]);
 
   // Wait deterministically until both queued HTTP requests pass route ingress assertWritable()
   // and enter enqueueMutation behind #1, then engage profileHold.
@@ -576,8 +578,10 @@ test('queued context-window mutations refuse writes when profileHold activates b
 
   const firstView = await firstPromise;
   assert.equal(firstView.limit, 180_000);
-  await assert.rejects(queuedReset, err => err.code === 'PRECONDITION_FAILED');
-  await assert.rejects(queuedCompaction, err => err.code === 'PRECONDITION_FAILED');
+  for (const result of await queued) {
+    assert.equal(result.status, 'rejected');
+    assert.equal(result.reason.code, 'PRECONDITION_FAILED');
+  }
 
   // Disk state and refresh count must reflect only mutation #1 (neither queued write ran).
   assert.equal(refreshCalls, 1, 'queued mutations rejected by profileHold must not refresh live sessions');
