@@ -8,10 +8,30 @@
  * to one authenticated window, so they never come through here.
  */
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
 
 /** Structural view of a window: only the send the delegated Host bridge needs. */
 export interface HostPluginPushWindow {
-  webContents: { send(channel: string, payload: unknown, ownerStamp?: unknown): void };
+  webContents: { send(channel: string, ...args: unknown[]): void };
+}
+
+export function deliverHostSkillhubRefresh<W extends HostPluginPushWindow>(input: {
+  channel: typeof SKILLHUB_LOCAL_STATE_CHANGED | 'skillhub:usage-analytics-refreshed';
+  ownerStamp: unknown;
+  windows: readonly W[];
+  isTrusted: (window: W) => boolean;
+  activeOwner: HostIpcOwnerStamp;
+  boundaryPending: boolean;
+}): void {
+  if (input.boundaryPending || !input.activeOwner.dataOwnerId
+    || !matchesHostIpcOwnerStamp(input.ownerStamp, input.activeOwner)) return;
+  for (const window of input.windows) {
+    if (!input.isTrusted(window)) continue;
+    try {
+      if (input.channel === SKILLHUB_LOCAL_STATE_CHANGED) window.webContents.send(input.channel);
+      else window.webContents.send(input.channel, {});
+    } catch { continue; }
+  }
 }
 
 export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {

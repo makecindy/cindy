@@ -3,7 +3,7 @@ import { configureUndiciHttp1GlobalDispatcher } from './maker-host/undiciHttp1Po
 import { createCompanyTokenReporting } from './usage/companyTokenReporting.desktop.js';
 import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
-import { findHostIpcEntry, isHostGhostMirrorPush } from '@cindy/maker-shared/host-ipc-registry';
+import { findHostIpcEntry, isHostGhostMirrorPush, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
 import { setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
@@ -542,7 +542,7 @@ import {
   type HostDelegationConfig,
   type HostDelegatedSyncHandle,
 } from './host-delegation';
-import { deliverHostPluginPush } from './hostPluginPushDelivery.js';
+import { deliverHostPluginPush, deliverHostSkillhubRefresh } from './hostPluginPushDelivery.js';
 import { configureProjectionBoundaryOwnerCommit } from './authBoundaryQuarantine';
 import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
 import { createHostIpcProxy, registerHostIpcProxies } from './host-ipc-proxy';
@@ -1692,6 +1692,17 @@ function installHostClientMode(): boolean {
     },
     log: (message, meta) => hostIpcLog.warn(message, meta ?? {}),
   });
+  const forwardSkillhubRefresh = (
+    channel: typeof SKILLHUB_LOCAL_STATE_CHANGED | 'skillhub:usage-analytics-refreshed',
+    ownerStamp: unknown,
+  ) => deliverHostSkillhubRefresh({
+    channel,
+    ownerStamp,
+    windows: BrowserWindow.getAllWindows(),
+    isTrusted: isTrustedAppRendererWindow,
+    activeOwner: projectWindowOwnerStamp(),
+    boundaryPending: isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+  });
   const routed = registerHostIpcProxies({
     ipcMain,
     trackWebContents(track) {
@@ -1701,24 +1712,20 @@ function installHostClientMode(): boolean {
     },
     proxy: ipcProxy,
     async invoke(event, entry, args, document) {
-      const notifySkillChange = () => {
-        for (const win of BrowserWindow.getAllWindows()) {
-          if (!isTrustedAppRendererWindow(win)) continue;
-          try { win.webContents.send(SKILLHUB_LOCAL_STATE_CHANGED); } catch { /* Window closed. */ }
-        }
-      };
+      if (entry.channel !== 'skillhub:uninstall' && entry.channel !== 'skillhub:retry-uninstall-cleanup'
+        && entry.channel !== 'skillhub:set-enabled') return ipcProxy.invoke(entry, args, document);
+      const owner = projectWindowOwnerStamp();
+      const notifySkillChange = () => forwardSkillhubRefresh(SKILLHUB_LOCAL_STATE_CHANGED, owner);
       const uninstall = async (raw: unknown) => {
         const uninstallEntry = findHostIpcEntry('skillhub:uninstall');
         if (!uninstallEntry) throw new Error('Skill uninstall contract is unavailable');
         const parent = BrowserWindow.fromWebContents(event.sender);
-        const owner = projectWindowOwnerStamp();
         const check = () => {
           document.signal.throwIfAborted();
-          const current = projectWindowOwnerStamp();
-          if (owner.dataOwnerId !== current.dataOwnerId || owner.ownerGeneration !== current.ownerGeneration) {
+          if (!matchesHostIpcOwnerStamp(owner, projectWindowOwnerStamp())) {
             throwIpcError('OWNER_CHANGED', 'Skill uninstall account changed');
           }
-          if (!parent || parent.isDestroyed() || isAppSessionBoundaryPending()) {
+          if (!parent || parent.isDestroyed() || isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending) {
             throwIpcError('PRECONDITION_FAILED', 'Skill uninstall confirmation expired');
           }
         };
@@ -1743,19 +1750,14 @@ function installHostClientMode(): boolean {
         });
       };
       if (entry.channel === 'skillhub:uninstall') return uninstall(args[0]);
-      const retryOwner = entry.channel === 'skillhub:retry-uninstall-cleanup' ? projectWindowOwnerStamp() : undefined;
       const result = await ipcProxy.invoke(entry, args, document);
-      if (retryOwner) {
+      if (entry.channel === 'skillhub:retry-uninstall-cleanup') {
         const retry = result as { complete: boolean; source?: string };
         if (retry.complete && retry.source) {
-          const current = projectWindowOwnerStamp();
-          if (current.dataOwnerId !== retryOwner.dataOwnerId || current.ownerGeneration !== retryOwner.ownerGeneration) {
-            throwIpcError('OWNER_CHANGED', 'Skill uninstall account changed');
-          }
           return continueNativeSkillCleanupRetry(retry.source, uninstall, notifySkillChange);
         }
       }
-      if (entry.channel === 'skillhub:set-enabled' || entry.channel === 'skillhub:retry-uninstall-cleanup') notifySkillChange();
+      notifySkillChange();
       return result;
     },
     admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent },
@@ -1875,17 +1877,7 @@ function installHostClientMode(): boolean {
         return;
       }
       if (channel === 'skillhub:usage-analytics-refreshed' || channel === SKILLHUB_LOCAL_STATE_CHANGED) {
-        const current = projectWindowOwnerStamp();
-        const stamp = ownerStamp as Partial<typeof current> | undefined;
-        if (!isAppSessionBoundaryPending() && current?.dataOwnerId && stamp?.dataOwnerId === current.dataOwnerId
-          && stamp.ownerGeneration === current.ownerGeneration) {
-          for (const win of BrowserWindow.getAllWindows()) {
-            if (isTrustedAppRendererWindow(win)) {
-              if (channel === SKILLHUB_LOCAL_STATE_CHANGED) win.webContents.send(channel);
-              else win.webContents.send(channel, {});
-            }
-          }
-        }
+        forwardSkillhubRefresh(channel, ownerStamp);
         return;
       }
       // Pushes the windows take as they come from the local main process; the recent projects push is the
