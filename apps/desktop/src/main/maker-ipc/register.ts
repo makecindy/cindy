@@ -12970,11 +12970,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
 
   // 本机作为运行设备：承接另一台电脑上协同 Lead 派来的 Worker 任务(见 orcaRemoteWorkerHost.ts)。
-  const writeOrcaRemoteLead = async (sessionId: string, lead: OrcaRemoteLead) => {
-    await getDbClient()
+  const writeOrcaRemoteLead = async (sessionId: string, lead: OrcaRemoteLead, expected?: { origin: string; deviceId: string | null }) => {
+    const [updated] = await getDbClient()
       .drizzle.update(sessions)
       .set({ orcaRemoteLead: serializeOrcaRemoteLead(lead) })
-      .where(eq(sessions.id, sessionId));
+      .where(and(eq(sessions.id, sessionId), expected && eq(sessions.orcaRemoteLead, expected.origin),
+        expected && (expected.deviceId === null ? isNull(sessions.agentDeviceId) : eq(sessions.agentDeviceId, expected.deviceId))))
+      .returning({ id: sessions.id });
+    if (!updated) throwIpcError('WORKER_STATE_CHANGED', 'Worker provider changed');
     broadcastSessionPatched(sessionId, { orcaRemoteLead: lead });
   };
   registerCompanionCloudControl(makerSessionRegistry, {
@@ -13017,6 +13020,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .limit(1);
       if (!row) return null;
       return {
+        rawRemoteLead: row.orcaRemoteLead ?? undefined,
         orcaRemoteLead: parseOrcaRemoteLead(row.orcaRemoteLead),
         status: row.status,
         workingDir: row.workingDir,
@@ -13116,6 +13120,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     liveAgentDeviceId: sessionId => maker.getSession(sessionId)?.agentDeviceId,
     localRuntimeInstanceId: sessionId => maker.getSession(sessionId)?.instanceId ?? null,
+    previousProviderReceipt: async (deviceId, sessionId) => {
+      const owner = getCurrentDbClientSnapshot();
+      if (!owner || isProviderShareAgentDeviceId(deviceId)) throwIpcError('UNSUPPORTED_CAPABILITY', 'Worker requires a same-account provider');
+      const invoke = remoteAgentInvoker(deviceId, (target, channel, args) =>
+        remoteBackgroundInvoke(target, channel, args, { preSend: () => {
+          if (getCurrentDbClientSnapshot() !== owner) throwIpcError('PRECONDITION_FAILED', 'Worker account changed');
+        }, noResultCache: true }));
+      // An unpinned probe only reads a receipt and never closes a historical route.
+      return invoke([{ op: 'worker-archive', sessionId }]);
+    },
     providerArchive: async (deviceId, sessionId, runId) => {
       const owner = getCurrentDbClientSnapshot();
       if (!owner || isProviderShareAgentDeviceId(deviceId)) throwIpcError('UNSUPPORTED_CAPABILITY', 'Worker requires a same-account provider');

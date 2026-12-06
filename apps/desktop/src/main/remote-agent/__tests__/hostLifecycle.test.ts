@@ -528,6 +528,33 @@ describe('idle reclaim by the provider', () => {
     } finally { await fixture.host.dispose(); }
   });
 
+  it.each([false, true])('reconciles a cancelled native startup before restart (late close fails=%s)', async fails => {
+    const entered = whenStarted();
+    const release = whenStarted();
+    const lateClose = vi.fn(async () => { if (fails) throw new Error('still running'); });
+    const host = createRemoteAgentHost({
+      runsRoot, isAgentAvailable: () => true, isControllerAuthorized: () => true,
+      captureOwner: () => 'owner', isOwnerCurrent: () => true,
+      startHosted: async input => {
+        entered.resolve();
+        await release.promise;
+        return { ...idleHandle(input), close: lateClose };
+      },
+    });
+    try {
+      await host.handle('controller-1', { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('task-1') } });
+      await entered.promise;
+      await host.handle('controller-1', { op: 'close', runId: RUN_1, mode: 'close', reason: 'navigation' });
+    } finally { release.resolve(); await host.dispose(); }
+    expect(lateClose).toHaveBeenCalledOnce();
+    const replacement = await openBusy(0, { turn: false, background: 0, wake: 0 }, 'claude-code', () => true, RUN_2);
+    try {
+      const stop = replacement.host.handle('controller-1', { op: 'worker-archive', sessionId: 'task-1', runId: RUN_2 });
+      if (fails) await expect(stop).rejects.toThrow(/unconfirmed/);
+      else await expect(stop).resolves.toMatchObject({ runtimeClosed: true, runId: RUN_2 });
+    } finally { await replacement.host.dispose(); }
+  });
+
   it('keeps the native Worker running when ownership changes during the idle probe', async () => {
     let current = true;
     const { host, handle } = await openBusy(0, { turn: false, background: 0, wake: 0 }, 'codex', () => current);

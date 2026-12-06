@@ -313,6 +313,31 @@ describe('orca remote worker host', () => {
     expect(deps.closeRuntime).toHaveBeenCalledWith(request.sessionId);
   });
 
+  it.each(['B', null])('requires the retired provider receipt before releasing a Worker on %s', async device => {
+    const { host, deps, sessions } = setup();
+    await host.open(request);
+    const row = sessions.get(request.sessionId)!;
+    row.agentDeviceId = device;
+    row.orcaRemoteLead!.previousProviderDevices = ['A'];
+    deps.localRuntimeInstanceId = () => 'local-instance';
+    deps.closeRuntime = vi.fn(async () => {});
+    deps.providerArchive = vi.fn(async (_device, sessionId, runId) => ({
+      sessionId, runId: 'new', ...(runId ? { runtimeClosed: true } : {}),
+    }));
+    const old = vi.fn(async (_device: string, sessionId: string) => ({ sessionId, runId: 'old', runtimeClosed: false }));
+    deps.previousProviderReceipt = old;
+    const pinned = await host.archive({ sessionId: request.sessionId, prepare: true });
+    await expect(host.archive(pinned)).rejects.toThrow(/先前供应电脑/);
+    expect(deps.writeRemoteLead).not.toHaveBeenCalled();
+    expect(deps.closeRuntime).not.toHaveBeenCalled();
+    old.mockRejectedValueOnce(new Error('offline'));
+    await expect(host.archive(pinned)).rejects.toThrow('offline');
+    old.mockResolvedValueOnce({ sessionId: request.sessionId, runId: 'old', runtimeClosed: true });
+    await expect(host.archive(pinned)).resolves.toEqual({ runtimeClosed: true });
+    expect(old).toHaveBeenCalledWith('A', request.sessionId);
+    expect(deps.closeRuntime).toHaveBeenCalledOnce();
+  });
+
   // #16159: replay the exact wire confirmation after a failed archive and a normal redispatch.
   it.each([false, true])('rejects an old confirmation but lets a fresh archive select the replacement run (lost stop reply=%s)', async lostReply => {
     const { host, deps } = setup();

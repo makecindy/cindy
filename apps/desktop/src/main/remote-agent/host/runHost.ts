@@ -2181,6 +2181,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     });
     let status: 'ok' | 'failed' = 'failed';
     let startupComplete = false;
+    let nativeStartRequested = false;
     const execServerStats = {
       shortcutEnabled: false,
       ancestorLevels: payload.ancestorMarkers?.levels.length ?? 0,
@@ -2422,6 +2423,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           'local-applications', payload.options.localApplication.storageKey, run.kind,
           ...(applicationMcp ? [createHash('sha256').update(run.providerId!).digest('hex')] : []))
         : undefined;
+      nativeStartRequested = true;
       const handle = await timing.measure('agent-session', () =>
         startHostedRun(run, {
           ...(runtimeAxes ? { confirmRuntimeSelection: true } : {}),
@@ -2464,7 +2466,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }),
       );
       if (run.closing) {
-        await handle.close({ reason: 'navigation' }).catch(() => undefined);
+        await closeStartupHandle(run, handle);
         return;
       }
       if (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
@@ -2479,7 +2481,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             unreadyServers: unready.length,
             attemptedServers: Object.keys(handshakes).length,
           });
-          await handle.close({ reason: 'navigation' }).catch(() => undefined);
+          await closeStartupHandle(run, handle);
           throw new Error(startupMcpErrorMessage(unready, applicationMcp));
         }
         const skippedServers = skippedStartupMcpServerCount(handshakes);
@@ -2494,7 +2496,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         // 握手后以引擎实际选中的模型复核权限，防止请求获准模型失败后静默留在未授权的默认模型上运行。
         const activeModel = currentPluginEngineModel(run, handle) ?? PLUGIN_ENGINE_DEFAULT_MODEL;
         if (!run.providerId || !deps.pluginEngines?.isOffered(run.providerId, run.controller, activeModel)) {
-          await handle.close({ reason: 'navigation' }).catch(() => undefined);
+          await closeStartupHandle(run, handle);
           failProviderNotAllowed();
         }
         run.authorizedModel = activeModel;
@@ -2549,6 +2551,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       append(run, { t: 'start-failed', error: remoteAgentErrorInfo(error) });
       await finishRun(run, 'start-failed', 'navigation', payload.requireRuntimeSelection === true);
     } finally {
+      if (!nativeStartRequested && run.archiveMarker) {
+        // No native open was dispatched. Leave no debt for a replacement.
+        await clearArchiveMarker(run.archiveMarker).catch(error =>
+          deps.log?.warn('unused remote agent marker cleanup failed', { runId: run.id, error: String(error) }));
+      }
       startupComplete = true;
       for (const batch of run.execStartupBatches?.values() ?? []) batch.finish();
       timing.finish(status, execServerStats);
@@ -3565,10 +3572,36 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return finishing;
   }
 
+  async function closeStartupHandle(run: Run, handle: AgentSessionHandle): Promise<void> {
+    try {
+      await handle.close({ reason: 'navigation' });
+      await recordNativeStop(run);
+    } catch (error) {
+      deps.log?.warn('remote agent startup handle close failed', { runId: run.id, error: String(error) });
+    }
+  }
+
   async function clearArchiveMarker(marker: string): Promise<void> {
     await fsp.rmdir(marker);
     // Non-recursive: a concurrent admission keeps its marker and scope.
     await fsp.rmdir(path.dirname(marker)).catch(() => undefined);
+  }
+
+  async function recordNativeStop(run: Run): Promise<void> {
+    run.nativeStopConfirmed = true;
+    // The stream may be purged even after a failed native close. Only remove
+    // this instance's durable marker once its actual handle has stopped.
+    if (run.archiveMarker) {
+      try {
+        await clearArchiveMarker(run.archiveMarker);
+      } catch (error) {
+        deps.log?.warn('remote agent stop marker cleanup failed', { runId: run.id, error: String(error) });
+      }
+    }
+    const generation = run.sessionId && workerArchiveRuns.get(key(run.controller, run.sessionId));
+    if (generation && generation.marker === run.archiveMarker && !run.relay && !run.groupRouted) {
+      generation.stopped = true;
+    }
   }
 
   async function finishRunOnce(
@@ -3590,7 +3623,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (mode === 'detach' && run.handle.detach) await run.handle.detach({ reason: teardown });
         else await run.handle.close({ reason: teardown });
         stopped = mode === 'close';
-        if (stopped) run.nativeStopConfirmed = true;
       } catch (error) {
         deps.log?.warn('remote agent close failed', { runId: run.id, error: String(error) });
       }
@@ -3625,20 +3657,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     // 收尾事件绕过 closing 判断直接写入。
     if (!skipClosedEvent) run.log.append({ t: 'closed', reason, ...(run.idleReclaimed ? { idleReclaimed: true } : {}) });
     run.log.end();
-    // The stream may be purged even after a failed native close. Only remove
-    // this instance's durable marker once its actual handle has stopped.
-    if (run.nativeStopConfirmed && run.archiveMarker) {
-      try {
-        await clearArchiveMarker(run.archiveMarker);
-      } catch (error) {
-        deps.log?.warn('remote agent stop marker cleanup failed', { runId: run.id, error: String(error) });
-      }
-    }
     run.closedAt = now();
-    const generation = run.sessionId && workerArchiveRuns.get(key(run.controller, run.sessionId));
-    if (generation && generation.marker === run.archiveMarker && run.nativeStopConfirmed && !run.relay && !run.groupRouted) {
-      generation.stopped = true;
-    }
+    if (stopped) await recordNativeStop(run);
     deps.log?.info('remote agent run finished', { runId: run.id, reason, ...(run.idleReclaimed ? { idleReclaimed: true } : {}) });
   }
 
@@ -4300,7 +4320,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         assertGeneration();
         const runId = generation.runId;
         const assertOnlyGeneration = async () => {
-          const markers = await fsp.readdir(path.dirname(generation.marker)).catch(error => {
+          const markers = await fsp.readdir(path.dirname(generation.marker)).catch((error): string[] => {
             if (error.code === 'ENOENT') return [];
             fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider stop is unconfirmed');
           });

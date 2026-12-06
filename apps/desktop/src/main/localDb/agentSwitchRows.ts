@@ -1,5 +1,5 @@
 import { assertModelChoiceCurrent, landedModelChoiceFields, sessionChoiceCommitPredicate, type SessionModelChoiceCommit } from './sessionModelChoice.js';
-import { and, desc, eq, gt, isNull } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 import { getCurrentDbClientSnapshot, getDbClient } from './client/current.js';
 import { HISTORY_SESSION_WRITES_TABLE } from './historySessionWrites.js';
 import { messages, sessions } from './schema.js';
@@ -92,7 +92,21 @@ export async function applyAgentSwitchToSessionRowWithPorts<OwnerScope>(
   // RETURNING keeps the projection tied to this committed write, including axes
   // omitted by the caller. A later SELECT could observe a newer selection.
   if (modelChoiceCommit) Object.assign(setObj, landedModelChoiceFields(modelChoiceCommit));
-  const [committed] = await db.update(sessions).set(setObj)
+  // Retain the outgoing provider in the very write that replaces it. A crash,
+  // failed native close or lost switch-boundary message cannot erase its debt.
+  const previousProvider = sessions.agentDeviceId;
+  const origin = sessions.orcaRemoteLead;
+  const [committed] = await db.update(sessions).set({
+    ...setObj,
+    ...(patch.agentDeviceId !== undefined ? { orcaRemoteLead: sql`CASE
+      WHEN json_valid(${origin}) AND ${previousProvider} IS NOT NULL
+        AND ${previousProvider} IS NOT ${patch.agentDeviceId}
+        AND json_extract(${origin}, '$.releasedAt') IS NULL
+        AND NOT EXISTS (SELECT 1 FROM json_each(${origin}, '$.previousProviderDevices') WHERE value = ${previousProvider})
+      THEN json_insert(json_insert(${origin}, '$.previousProviderDevices', json('[]')),
+        '$.previousProviderDevices[#]', ${previousProvider})
+      ELSE ${origin} END` } : {}),
+  })
     .where(modelChoiceCommit ? sessionChoiceCommitPredicate(sessionId, modelChoiceCommit) : eq(sessions.id, sessionId))
     .returning({
       id: sessions.id, agentKind: sessions.agentKind, model: sessions.model,
