@@ -2405,7 +2405,7 @@ export function UnifiedModelPickerSheet(
           : undefined;
       const shouldApplyLive =
         row.selected ||
-        (!!row.favorite && !!remoteLive && sameConfiguration(row.config, remoteLive));
+        (!otherChoiceActive && !!row.favorite && !!remoteLive && sameConfiguration(row.config, remoteLive));
       void transact(async (isCurrent) => {
         if (
           shouldApplyLive &&
@@ -2483,7 +2483,7 @@ export function UnifiedModelPickerSheet(
     };
     void transact(async (isCurrent) => {
       const previousConfig =
-        row.favorite && sameConfiguration(row.config, live)
+        !otherChoiceActive && row.favorite && sameConfiguration(row.config, live)
           ? live
           : row.selected
             ? selection
