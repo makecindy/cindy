@@ -23057,6 +23057,10 @@
       "remoteCodexNoSourceDescription": "デバイス「{{device}}」には Codex で利用可能なモデルソースが接続されていないため、ここからセッションを開始できません。そのデバイスで {{appName}} を開き、「設定 → プロバイダー」で OpenAI にログインするか他のソースを接続してから再試行してください。",
       "remoteCcNoSourceTitle": "リモートデバイスに利用可能な Claude ソースがありません",
       "remoteCcNoSourceDescription": "デバイス「{{device}}」には利用可能な Claude モデルソースが接続されていないため、ここからセッションを開始できません。そのデバイスで {{appName}} を開き、「設定 → プロバイダー」でソースを接続してから再試行してください。",
+      "remoteModelUnavailableTitle": "このモデルを使用できません",
+      "remoteModelUnavailableDescription": "現在、このモデルを読み込めません。しばらくしてから再試行するか、別のモデルを選んで続けてください。",
+      "remotePiNoSourceTitle": "リモートデバイスに利用可能な Pi ソースがありません",
+      "remotePiNoSourceDescription": "デバイス「{{device}}」には利用可能な Pi モデルソースが接続されていないため、ここからセッションを開始できません。そのデバイスで {{appName}} を開き、「設定 → プロバイダー」でソースを接続してから再試行してください。",
       "gotIt": "OK"
     },
     "fileTypes": {

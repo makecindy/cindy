@@ -23448,6 +23448,10 @@
       "remoteCodexNoSourceDescription": "“{{device}}” não tem uma fonte de modelos conectada para o Codex, então não é possível iniciar sessões daqui. Abra {{appName}} nesse dispositivo, entre na OpenAI ou conecte outra fonte em Configurações → Provedores e tente novamente.",
       "remoteCcNoSourceTitle": "Nenhuma fonte do Claude conectada no dispositivo remoto",
       "remoteCcNoSourceDescription": "“{{device}}” não tem uma fonte de modelos do Claude conectada, então não é possível iniciar sessões daqui. Abra {{appName}} nesse dispositivo, conecte uma fonte em Configurações → Provedores e tente novamente.",
+      "remoteModelUnavailableTitle": "Não é possível usar este modelo",
+      "remoteModelUnavailableDescription": "Não foi possível carregar este modelo agora. Tente novamente mais tarde ou escolha outro modelo para continuar.",
+      "remotePiNoSourceTitle": "Nenhuma fonte do Pi conectada no dispositivo remoto",
+      "remotePiNoSourceDescription": "“{{device}}” não tem uma fonte de modelos do Pi conectada, então não é possível iniciar sessões daqui. Abra {{appName}} nesse dispositivo, conecte uma fonte em Configurações → Provedores e tente novamente.",
       "gotIt": "Entendi"
     },
     "fileTypes": {

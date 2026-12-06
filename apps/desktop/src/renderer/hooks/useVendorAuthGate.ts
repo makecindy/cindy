@@ -1,6 +1,7 @@
 import { deviceDisplayName } from '@/lib/deviceName';
 import { invokeModelCatalog } from '@/lib/invokeModelCatalog';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
 /**
  * useVendorAuthGate —— vendor 未就绪时弹通用 confirmDialog,确认后跳 settings。
  *
@@ -39,6 +40,7 @@ import {
   parseDeviceProvidersPayload,
 } from '@/hooks/useDeviceProviders';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { workerAgentDeviceErrorMessage } from '@/features/cc-agent/collaborationErrors';
 import type { AgentKind } from '@/lib/ccAgent.types';
 import { resolveVoiceInputReadinessRecovery } from '@/voice-input/readinessRecovery';
 
@@ -255,21 +257,23 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
       // 必须 fail closed，否则模型选择器已经显示读取失败，发送门禁却仍会放行旧快照。
       const deviceId = options?.deviceId;
       if (deviceId) {
+        const sourceDeviceId = parseModelCatalogKey(deviceId)?.agentDeviceId ?? deviceId;
+        const selectedShare = isProviderShareAgentDeviceId(sourceDeviceId);
         const providerAgent: ProviderAgentKind =
           vendor === 'codex' ? 'codex' : vendor === 'pi' ? 'pi' : 'claude-code';
         const includeSuspended = options?.existingSessionRoute === true;
         // 模型选择器已读到的来源快照(被控端来源变化推送会令其失效)显示已有可用来源时直接复用:
         // provider:list 经隧道实测 1–5 秒,重拉一遍会整段挡在远程新建任务的第一步。
         // 快照缺失或显示未就绪时仍实时探测,旧快照只能放行、不能误弹「未连接」。
-        // cc 有来源快照时跳过 binary 查询以免挡住远程新建,缺失运行时由被控端启动任务报错兜底;
-        // codex / pi 仍需 agent:status 查二进制。
+        // 普通 cc 有来源快照时跳过 binary 查询；所选分享仍实时检查暂停/删除，
+        // 避免失效推送到达前信任旧快照。codex / pi 仍需 agent:status 查二进制。
         const cachedProviders = getCachedDeviceProviders(deviceId);
         const cachedSourceReady =
           cachedProviders !== null &&
           sourceReadyFromProviderList(cachedProviders, providerAgent, { includeSuspended }) ===
             true;
         const [statusRes, providersRes] = await Promise.allSettled([
-          cachedSourceReady && vendor === 'cc'
+          cachedSourceReady && vendor === 'cc' && !selectedShare
             ? Promise.resolve(null)
             : invokeModelCatalog(window.electronAPI.deviceLink, deviceId, 'maker:agent:status', [providerAgent]),
           cachedSourceReady
@@ -286,15 +290,27 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
         const statusUnsupported =
           statusRes.status === 'rejected' &&
           isDeviceProvidersUnsupportedError(statusRes.reason);
+        // Only classify the selected catalog. A missing sidebar row is not proof
+        // of revocation; only the target's typed IPC denial can say paused/removed.
+        const shareError = selectedShare
+          ? [providersRes, statusRes].reduce<string | null>((message, result) => message ?? (
+              result.status === 'rejected'
+                ? workerAgentDeviceErrorMessage(result.reason, t, { sharedProvider: true }) : null
+            ), null)
+          : null;
         if (
+          shareError ||
+          (selectedShare && statusRes.status === 'rejected' && !statusUnsupported) ||
           providerProbe.status === 'error' ||
           (providerProbe.status === 'unsupported' &&
             statusRes.status === 'rejected' &&
             !statusUnsupported)
         ) {
           await confirm({
-            title: t('newChat.modelSelector.remoteLoadFailedShort'),
-            description: t('newChat.modelSelector.remoteLoadFailed'),
+            title: t(selectedShare ? 'logic.confirm.remoteModelUnavailableTitle' : 'newChat.modelSelector.remoteLoadFailedShort'),
+            description: shareError ?? t(selectedShare
+              ? 'logic.confirm.remoteModelUnavailableDescription'
+              : 'newChat.modelSelector.remoteLoadFailed'),
             confirmText: t('logic.confirm.gotIt'),
             showCancel: false,
             autoFocusConfirm: true,
@@ -313,11 +329,13 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
         // 直接说清哪台设备缺什么、去那台设备的哪个设置页处理:
         //   codex 二进制缺失 → 组件未就绪;来源未就绪 → 该 agent 暂无已连接的模型来源
         //   (去「设置 → 模型供应商」;codex / cc 文案对称)。
-        const sourceDeviceId = parseModelCatalogKey(deviceId)?.agentDeviceId ?? deviceId;
         const device = deviceDisplayName(sourceDeviceId, remoteProjectsStore.getDeviceName(sourceDeviceId));
         let title: string;
         let description: string;
-        if (remoteReadiness === 'binary-missing') {
+        if (selectedShare && remoteReadiness === 'unauthenticated') {
+          title = t('logic.confirm.remoteModelUnavailableTitle');
+          description = t('logic.confirm.remoteModelUnavailableDescription');
+        } else if (remoteReadiness === 'binary-missing') {
           title = t(vendor === 'pi'
             ? 'logic.confirm.remotePiBinaryMissingTitle'
             : vendor === 'cc'
@@ -327,6 +345,9 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
         } else if (vendor === 'codex') {
           title = t('logic.confirm.remoteCodexNoSourceTitle');
           description = t('logic.confirm.remoteCodexNoSourceDescription', { device });
+        } else if (vendor === 'pi') {
+          title = t('logic.confirm.remotePiNoSourceTitle');
+          description = t('logic.confirm.remotePiNoSourceDescription', { device });
         } else {
           title = t('logic.confirm.remoteCcNoSourceTitle');
           description = t('logic.confirm.remoteCcNoSourceDescription', { device });
