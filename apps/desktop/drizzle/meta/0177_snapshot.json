@@ -5438,6 +5438,13 @@
           "notNull": false,
           "autoincrement": false
         },
+        "group_delivery": {
+          "name": "group_delivery",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "skip_log_session_id": {
           "name": "skip_log_session_id",
           "type": "text",
