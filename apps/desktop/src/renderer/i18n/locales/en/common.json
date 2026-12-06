@@ -22677,6 +22677,7 @@
       "managementApiUnavailable": "Hub management API is not ready. Try again later.",
       "invalidVisibility": "This organization does not support that visibility. Choose Public",
       "unsupportedCapability": "This action is not available while connected to this computer.",
+      "resultUnknown": "The result is unconfirmed. Refresh to check again before retrying.",
       "default": "The action couldn’t be completed."
     },
     "installPicker": {

@@ -73,7 +73,6 @@ type Pending = PendingPublication | PendingVisibility;
 class PublicationSourceUnavailable extends Error {}
 
 type PublicationProof = { mode: 'apply' | 'repair-only'; authorId: string };
-type VisibilityProof = { authorId: string; scope: PendingVisibility['previousScope'] };
 
 function isLaterRelease(current: string | null | undefined, previous: string): boolean {
   const release = /^\d+\.\d+\.\d+$/;
@@ -378,24 +377,6 @@ export function createSkillhubPublication(
       ? { mode, authorId: managed.authorId } : null;
   }
 
-  async function finalizeVisibility(dir: string, receipt: PendingVisibility, proof: VisibilityProof, check: () => void) {
-    if (proof.scope !== receipt.previousScope) {
-      await registryService.updateCatalogScopeForSkill(receipt.name, proof.scope, receipt.previousScope,
-        { strict: true, authorIds: [receipt.authorId, proof.authorId], check });
-    }
-    retireReceipt(dir, check);
-  }
-
-  async function proveVisibility(ctx: Context, receipt: PendingVisibility): Promise<VisibilityProof | null> {
-    const managed = await managementReader(ctx).info(receipt.name);
-    if (!managed) return null;
-    const review = managed.info.visibilityReview;
-    const effective = review?.status === 'pending' ? review.requestedVisibility : managed.info.publishedVisibility;
-    const rejected = review?.status === 'rejected' && review.requestedVisibility === receipt.visibility;
-    if (!effective || (effective !== receipt.visibility && !rejected)) return null;
-    return { authorId: managed.authorId, scope: effective === 'shared' ? 'team' : undefined };
-  }
-
   async function recover(ctx: Context, waitMs = PUBLICATION_RECOVERY_FOREGROUND_WAIT_MS) {
     try { service.beginWrite(ctx); } catch { return; }
     if (operations.get(ctx.owner.dataOwnerId!)?.removing) return;
@@ -427,19 +408,15 @@ export function createSkillhubPublication(
             retireReceipt(dir, checkStage);
             continue;
           }
+          // Dispatched visibility journals from earlier Hosts can only be closed by
+          // an explicit management command. A read cannot establish request ordering.
+          if ('kind' in receipt) continue;
           const now = Date.now();
           if (remoteChecks >= 2 || now - lastAttempt(dir) < 60_000) continue;
           remoteChecks++;
           attemptedRecovery.set(dir, now);
-          if ('kind' in receipt) {
-            const proof = await proveVisibility(ownerCtx, receipt);
-            if (!proof) continue;
-            await finalizeVisibility(dir, receipt, proof, checkStage);
-          } else {
-            const proof = await provePublished(ownerCtx, receipt);
-            if (!proof) continue;
-            await finalize(ownerCtx, dir, receipt, checkStage, proof);
-          }
+          const proof = await provePublished(ownerCtx, receipt);
+          if (proof) await finalize(ownerCtx, dir, receipt, checkStage, proof);
         } catch { /* Keep the receipt and its exact snapshot for the next writable access. */ }
       }
     };
@@ -475,8 +452,11 @@ export function createSkillhubPublication(
       await recover(ctx);
       grant.check();
       const work = root(ctx, true, grant.check)!;
-      const existing = fs.readdirSync(work, { withFileTypes: true }).filter(entry => entry.isDirectory() && stageName.test(entry.name));
-      if (existing.length >= 32 || existing.some(entry => readReceipt(path.join(work, entry.name))?.name === params.name)) {
+      const existing = fs.readdirSync(work, { withFileTypes: true })
+        .filter(entry => entry.isDirectory() && stageName.test(entry.name))
+        .map(entry => readReceipt(path.join(work, entry.name)))
+        .filter(receipt => !receipt || !('kind' in receipt));
+      if (existing.length >= 32 || existing.some(receipt => receipt?.name === params.name)) {
         throwIpcError('REMOTE_RESULT_UNKNOWN', 'A previous publication still needs reconciliation');
       }
       const dir = operation.dir = fs.mkdtempSync(path.join(work, 'publish-'));
@@ -550,17 +530,22 @@ export function createSkillhubPublication(
     }
   }
 
-  function market(ctx: Context, updateRegistryCatalogScope?: ConstructorParameters<typeof SkillhubMarketService>[0]['updateRegistryCatalogScope'],
-    beforeRequest?: () => void, beforeDispatch?: () => void) {
-    const check = service.beginWrite(ctx);
+  function market(ctx: Context, {
+    check = service.beginWrite(ctx),
+    updateRegistryCatalogScope,
+    markDispatched,
+  }: {
+    check?: () => void;
+    updateRegistryCatalogScope?: ConstructorParameters<typeof SkillhubMarketService>[0]['updateRegistryCatalogScope'];
+    markDispatched?: () => void;
+  } = {}) {
     const ownerCtx = detached(ctx);
     return new SkillhubMarketService({
       fetch: (route, options) => {
         check();
-        beforeRequest?.();
         return ownerFetch(ownerCtx)(route, { ...options, beforeHop: check, beforeDispatch: () => {
           check();
-          beforeDispatch?.();
+          markDispatched?.();
         } });
       },
       assertWriteAllowed: () => {
@@ -571,56 +556,93 @@ export function createSkillhubPublication(
       ...(updateRegistryCatalogScope && { updateRegistryCatalogScope }),
     });
   }
-  async function visibility(ctx: Context, params: SetPublishedVisibilityParams) {
-    checkSlug(params.name);
+
+  /**
+   * Keep the completion path for journals already on disk. Capture the exact
+   * entries before dispatch and retire them only after the user's explicit action.
+   */
+  function legacySettlement(ctx: Context, name: string, authorId: string, check: () => void,
+    visibility?: SetPublishedVisibilityParams['visibility']) {
+    const candidates: Array<() => void> = [];
+    try {
+      const work = root(ctx, false, check);
+      if (work) for (const entry of fs.readdirSync(work, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !stageName.test(entry.name)) continue;
+        const dir = path.join(work, entry.name);
+        try {
+          const checkStage = bindStage(dir, check);
+          const receipt = readReceipt(dir);
+          if (receipt?.name !== name || receipt.authorId !== authorId) continue;
+          if (visibility !== undefined && (!('kind' in receipt) || receipt.visibility !== visibility)) continue;
+          const identity = JSON.stringify(receipt);
+          candidates.push(() => {
+            checkStage();
+            if (JSON.stringify(readReceipt(dir)) === identity) retireReceipt(dir, checkStage);
+          });
+        } catch { /* Leave unreadable journals for publication recovery. */ }
+      }
+    } catch { /* An unavailable journal cannot block remote management. */ }
+    return () => {
+      for (const settle of candidates) {
+        try { settle(); } catch { /* Leave the journal on disk for an explicit retry. */ }
+      }
+    };
+  }
+
+  async function manage<T>(
+    ctx: Context,
+    name: string,
+    run: (market: SkillhubMarketService) => Promise<T>,
+    visibility?: SetPublishedVisibilityParams['visibility'],
+    previousScope?: SetPublishedVisibilityParams['previousCatalogScope'],
+  ) {
+    checkSlug(name);
     const check = service.beginWrite(ctx);
     const ownerId = ctx.owner.dataOwnerId!;
-    if (operations.has(ownerId)) throwIpcError('PRECONDITION_FAILED', 'Another publication is in progress');
-    const operation: { dir?: string; check?: () => void } = {};
-    let dispatched = false;
-    operations.set(ownerId, operation);
+    const deleting = visibility === undefined;
+    if (operations.has(ownerId) || (deleting && recovery?.scope === activeOwnerScopeKey())) {
+      throwIpcError('PRECONDITION_FAILED', 'Another publication is in progress');
+    }
+    const authorId = ports.owner().authorId;
+    if (!authorId) throwIpcError('PERMISSION_DENIED', 'SkillHub requires sign-in');
+    operations.set(ownerId, { removing: deleting });
     try {
-      await recover(ctx);
-      check();
-      const authorId = ports.owner().authorId;
-      if (!authorId) throwIpcError('PERMISSION_DENIED', 'SkillHub requires sign-in');
-      const receipt: PendingVisibility = {
-        kind: 'visibility', name: params.name, authorId,
-        visibility: params.visibility, previousScope: params.previousCatalogScope,
-        dispatched: false,
-        ...(ports.memberId?.() ? { memberId: ports.memberId!()! } : {}),
-        ...(ports.ownerType?.() ? { ownerType: ports.ownerType!()! } : {}),
-      };
-      const current = market(ctx, async (_, scope) => {
-        const dir = operation.dir!;
-        await finalizeVisibility(dir, receipt, { authorId, scope }, operation.check!);
-      }, () => {
-        const work = root(ctx, true, check)!;
-        const existing = fs.readdirSync(work, { withFileTypes: true }).filter(entry => entry.isDirectory() && stageName.test(entry.name));
-        if (existing.length >= 32 || existing.some(entry => readReceipt(path.join(work, entry.name))?.name === params.name)) {
-          throwIpcError('REMOTE_RESULT_UNKNOWN', 'A previous publication still needs reconciliation');
-        }
-        operation.dir = fs.mkdtempSync(path.join(work, 'publish-'));
-        operation.check = bindStage(operation.dir, check);
-        writeReceipt(operation.dir, receipt, operation.check);
-      }, () => {
-        const dir = operation.dir!;
-        const checkStage = operation.check!;
-        checkStage();
-        const pending = readReceipt(dir);
-        if (!pending || !('kind' in pending) || pending.terminal) throw new Error('Visibility receipt missing before dispatch');
-        if (!pending.dispatched) writeReceipt(dir, { ...pending, dispatched: true }, checkStage);
-        dispatched = true;
+      const settle = legacySettlement(ctx, name, authorId, check, visibility);
+      let dispatched = false;
+      let locallyReconciled = deleting;
+      const current = market(ctx, {
+        check,
+        // Track the physical request boundary in memory. The Hub supplies no
+        // ordering proof for a management write whose acknowledgement is lost.
+        markDispatched: () => { dispatched = true; },
+        updateRegistryCatalogScope: async (_, scope) => {
+          check();
+          await registryService.updateCatalogScopeForSkill(name, scope, previousScope,
+            { strict: true, authorIds: [authorId], check });
+          locallyReconciled = true;
+        },
       });
-      return await current.setPublishedVisibility(params);
-    } catch (err) {
-      if (!dispatched && err instanceof RequestNotSentError && err.cause instanceof Error) throw err.cause;
-      if (operation.dir && err instanceof ServerApiError && err.statusCode >= 400 && err.statusCode < 500 && err.statusCode !== 408) {
-        try { rejectReceipt(operation.dir, operation.check!); }
-        catch { /* Keep the in-memory rejection if the journal is unavailable. */ }
+      try {
+        const result = await run(current);
+        if (locallyReconciled) settle();
+        return result;
+      } catch (error) {
+        if (!dispatched && error instanceof RequestNotSentError) throw error.cause;
+        if (dispatched && error instanceof ServerApiError) {
+          if (deleting && error.statusCode === 404 && error.code === 'SKILL_NOT_FOUND') {
+            settle();
+            return { success: true as const, result: { deleted: true } };
+          }
+          if (error.statusCode === 0 || error.statusCode === 408 || error.statusCode >= 500
+            || (error.statusCode >= 200 && error.statusCode < 300)) {
+            throwIpcError('REMOTE_RESULT_UNKNOWN', 'The SkillHub result is unknown; refresh the market before retrying');
+          }
+        }
+        throw error;
       }
-      throw err;
-    } finally { operations.delete(ownerId); }
+    } finally {
+      operations.delete(ownerId);
+    }
   }
 
   return {
@@ -629,42 +651,14 @@ export function createSkillhubPublication(
       checkSlug(name);
       return market(ctx).updatePublished(name, fields);
     },
-    async remove(ctx: Context, name: string) {
-      checkSlug(name);
-      const check = service.beginWrite(ctx);
-      const ownerId = ctx.owner.dataOwnerId!;
-      if (operations.has(ownerId) || recovery?.scope === activeOwnerScopeKey()) {
-        throwIpcError('PRECONDITION_FAILED', 'Another publication is in progress');
-      }
-      operations.set(ownerId, { removing: true });
-      try {
-        let target: { dir: string; receipt: Pending } | undefined;
-        try {
-          const work = root(ctx, false, check);
-          if (work) for (const item of fs.readdirSync(work, { withFileTypes: true })) {
-            if (!item.isDirectory() || !stageName.test(item.name)) continue;
-            const dir = path.join(work, item.name);
-            const receipt = readReceipt(dir);
-            if (receipt && receipt.name === name) { target = { dir, receipt }; break; }
-          }
-        } catch { /* The remote request will still report its own result. */ }
-        const result = await market(ctx).deletePublished(name);
-        try {
-          check();
-          const receipt = target && readReceipt(target.dir);
-          if (target && receipt && JSON.stringify(receipt) === JSON.stringify(target.receipt)) {
-            const checkStage = bindStage(target.dir, check);
-            writeReceipt(target.dir, { ...receipt, terminal: 'deleted' }, checkStage);
-            retireReceipt(target.dir, checkStage);
-          }
-        } catch { /* Keep the remote deletion result if the profile is no longer writable. */ }
-        return result;
-      } finally {
-        operations.delete(ownerId);
-      }
+    remove(ctx: Context, name: string) {
+      return manage(ctx, name, current => current.deletePublished(name));
     },
     unpublish(ctx: Context, name: string) { checkSlug(name); return market(ctx).unpublishPublished(name); },
-    visibility,
+    visibility(ctx: Context, params: SetPublishedVisibilityParams) {
+      return manage(ctx, params.name, current => current.setPublishedVisibility(params),
+        params.visibility, params.previousCatalogScope);
+    },
     cancel(ctx: Context) {
       const check = service.beginWrite(ctx);
       operations.get(ctx.owner.dataOwnerId!)?.controller?.abort();

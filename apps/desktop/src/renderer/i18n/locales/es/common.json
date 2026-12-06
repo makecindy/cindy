@@ -22938,6 +22938,7 @@
       "managementApiUnavailable": "La API de administración del Hub no está lista. Inténtalo más tarde",
       "invalidVisibility": "Esta organización no admite esa visibilidad. Elige Público",
       "unsupportedCapability": "Esta acción no está disponible mientras estás conectado a este equipo.",
+      "resultUnknown": "El resultado no está confirmado. Actualiza para comprobarlo antes de reintentar.",
       "default": "La operación falló. Inténtalo más tarde"
     },
     "installPicker": {

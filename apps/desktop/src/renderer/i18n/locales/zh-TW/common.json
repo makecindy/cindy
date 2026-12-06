@@ -22549,6 +22549,7 @@
       "managementApiUnavailable": "Hub 管理 API 暫未就緒，請稍後再試",
       "invalidVisibility": "目前組織暫不支援此可見範圍，請選擇公開發布",
       "unsupportedCapability": "連接到這台電腦時暫不支援此操作。",
+      "resultUnknown": "操作結果尚未確認，請先重新整理確認後再試一次。",
       "default": "操作失敗，請稍後重試"
     },
     "installPicker": {
