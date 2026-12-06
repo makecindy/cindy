@@ -4,10 +4,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
+import type { TaskPluginRecommendationBatch } from '../../shared/pluginMarket.js';
+import { readPluginFileOpenerPreferences } from '../cindy-brain/fileOpenerPrefs.js';
+import { findPluginSceneRecommendations, type PluginSceneSignals } from './sceneRecommendations.js';
+import { claimSceneRecommendations, hiddenSceneRecommendationIds, muteSceneRecommendation } from './sceneRecommendationPrefs.js';
 
 import {
   compareCindyVersions,
   isPureHostRoutedHarnessDecl,
+  readGhostLinkHosts,
+  type PluginSceneIndexEntry,
   isPluginRecommendationSource,
   pluginCatalogPublisherGroup,
   pluginHasToolUi,
@@ -1486,6 +1492,9 @@ function removalNoticeKey(owner: ActiveAppSession): string {
  * 通过 protocol parser、下载大小/SHA 校验、Ghost runtime validator 和原子换目录。
  */
 export class PluginMarketService {
+  private sceneIndexRead: { key: string; expiresAt: number; promise: Promise<PluginSceneIndexEntry[]> } | undefined;
+  private sceneBatchScope: string | undefined;
+  private readonly sceneBatches = new Map<string, TaskPluginRecommendationBatch>();
   private readonly snapshotFlights = new Map<string, MarketSnapshotFlight>();
   private readonly officialEngineReads = new Map<string, Promise<VisiblePluginDetail>>();
   private readonly officialEngineCapabilities = new Map<string, { digest: string; hasEngine: boolean }>();
@@ -2360,6 +2369,108 @@ export class PluginMarketService {
       const namespace = verified.namespace !== undefined ? verified.namespace : record.namespace;
       return [{ pluginId: record.pluginId, ghostId: record.ghostId, ...(namespace !== undefined ? { namespace } : {}) }];
     });
+  }
+
+  private sceneScope(owner: ActiveAppSession): string {
+    const user = getAuthState().user;
+    return JSON.stringify([marketOwnerKey(owner), app.getVersion(), user?.id, user?.orgId, user?.orgSlug, user?.membershipRole]);
+  }
+
+  private syncSceneBatchScope(key: string): void {
+    if (this.sceneBatchScope === key) return;
+    this.sceneBatches.clear();
+    this.sceneBatchScope = key;
+  }
+
+  private loadSceneIndex(key: string, assertCurrent: () => void): Promise<PluginSceneIndexEntry[]> {
+    const previous = this.sceneIndexRead;
+    if (previous?.key === key && previous.expiresAt > Date.now()) return previous.promise;
+    const read = { key, expiresAt: Infinity, promise: this.api.sceneIndex(assertCurrent) };
+    this.sceneIndexRead = read;
+    void read.promise.then(() => { read.expiresAt = Date.now() + 30_000; }, () => {
+      if (this.sceneIndexRead === read) this.sceneIndexRead = undefined;
+    });
+    return read.promise;
+  }
+
+  async recommendPluginsForTask(taskId: string, messageClientId: string, signals: PluginSceneSignals,
+    assertCurrentTask: () => void): Promise<TaskPluginRecommendationBatch | null> {
+    if (!canCaptureMarketOwner() || !getClientEndpoint('pluginApiBaseUrl')) return null;
+    const owner = captureMarketOwner();
+    const key = this.sceneScope(owner);
+    const installedGeneration = this.installGeneration();
+    const assertSceneScope = () => {
+      requireSameMarketOwner(owner);
+      if (this.sceneScope(owner) !== key) throwIpcError('PRECONDITION_FAILED', 'Plugin scene scope changed');
+    };
+    const assertCurrent = () => {
+      assertSceneScope();
+      assertCurrentTask();
+      if (this.installGeneration() !== installedGeneration) {
+        throwIpcError('PRECONDITION_FAILED', 'Plugin installation state changed');
+      }
+    };
+    assertCurrent();
+    const ghosts = await this.localRefreshContext(owner).installed.list();
+    assertCurrent();
+    const openerPrefs = signals.fileNames.length ? readPluginFileOpenerPreferences() : {};
+    const installed = ghosts.map(ghost => ({
+      pluginId: null,
+      enabled: ghost.enabled && ghost.approval.state === 'approved',
+      extensions: ghost.manifest.node !== undefined && openerPrefs[installedGhostStoragePart(ghost)] !== false
+        ? ghost.approvedFileOpenerExtensions ?? [] : [],
+      hostnames: readGhostLinkHosts(ghost.manifest),
+    }));
+    const matches = await findPluginSceneRecommendations(signals, installed, hiddenSceneRecommendationIds(taskId), async () => {
+      const rows = await this.loadSceneIndex(key, assertSceneScope);
+      assertCurrent();
+      return rows.filter(row => (owner.mode === 'cloud' || row.scope === 'public') &&
+        !installedGhostMatchingMarketPlugin(row, ghosts)).map(row => ({
+          ...row, extensions: row.fileExtensions ?? [], hostnames: row.linkHosts ?? [],
+        }));
+    });
+    assertCurrent();
+    const items = await claimSceneRecommendations(taskId, matches, assertCurrent);
+    if (!items.length) return null;
+    assertCurrent();
+    this.syncSceneBatchScope(key);
+    const batch = { taskId, messageClientId, items };
+    this.sceneBatches.delete(taskId);
+    this.sceneBatches.set(taskId, batch);
+    if (this.sceneBatches.size > 128) {
+      const oldest = this.sceneBatches.keys().next().value;
+      if (oldest !== undefined) this.sceneBatches.delete(oldest);
+    }
+    return batch;
+  }
+
+  taskPluginRecommendations(taskId: string): TaskPluginRecommendationBatch | null {
+    if (!canCaptureMarketOwner()) return null;
+    const key = this.sceneScope(captureMarketOwner());
+    this.syncSceneBatchScope(key);
+    return this.sceneBatches.get(taskId) ?? null;
+  }
+
+  async muteTaskPluginRecommendation(taskId: string, pluginId: string, assertController?: () => void): Promise<string[]> {
+    const owner = captureMarketOwner();
+    const key = this.sceneScope(owner);
+    if (!this.taskPluginRecommendations(taskId)?.items.some(item => item.pluginId === pluginId)) {
+      throwIpcError('PRECONDITION_FAILED', 'Plugin recommendation expired');
+    }
+    await muteSceneRecommendation(pluginId, () => {
+      assertController?.();
+      requireSameMarketOwner(owner);
+    });
+    requireSameMarketOwner(owner);
+    if (this.sceneScope(owner) !== key) return [];
+    const affectedTasks: string[] = [];
+    for (const [id, batch] of this.sceneBatches) {
+      if (batch.items.some(item => item.pluginId === pluginId)) {
+        this.sceneBatches.set(id, { ...batch, items: batch.items.filter(item => item.pluginId !== pluginId) });
+        affectedTasks.push(id);
+      }
+    }
+    return affectedTasks;
   }
 
   async lookup(ghostIds: string[]): Promise<PluginMarketSnapshot> {

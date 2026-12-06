@@ -18675,6 +18675,13 @@
       "locateProject": "プロジェクトを表示",
       "shiftClick": "Shift+クリック"
     },
+    "pluginRecommendation": {
+      "title": "おすすめのプラグイン",
+      "install": "{{name}} をインストール",
+      "mute": "今後はおすすめしない",
+      "muteNamed": "今後 {{name}} をおすすめしない",
+      "installed": "インストール済み"
+    },
     "ghostSummon": {
       "directiveLabel": "モデルに追加された指示",
       "legend": "ハイライト = プラグインのマニフェスト由来の注入値 · それ以外はシステム固定テンプレート",

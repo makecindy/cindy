@@ -18922,6 +18922,13 @@
       "locateProject": "Localizar projeto",
       "shiftClick": "Shift+clique"
     },
+    "pluginRecommendation": {
+      "title": "Plugins recomendados",
+      "install": "Instalar {{name}}",
+      "mute": "Não voltar a recomendar",
+      "muteNamed": "Não voltar a recomendar {{name}}",
+      "installed": "Instalado"
+    },
     "ghostSummon": {
       "directiveLabel": "Diretiva acrescentada para o modelo",
       "legend": "Destacado = injetado a partir do manifesto do plugin · o restante é o modelo fixo do sistema",

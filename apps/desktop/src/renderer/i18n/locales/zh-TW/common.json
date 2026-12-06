@@ -18674,6 +18674,13 @@
       "locateProject": "定位到專案",
       "shiftClick": "Shift+點擊"
     },
+    "pluginRecommendation": {
+      "title": "推薦插件",
+      "install": "安裝 {{name}}",
+      "mute": "不再推薦",
+      "muteNamed": "不再推薦 {{name}}",
+      "installed": "已安裝"
+    },
     "ghostSummon": {
       "directiveLabel": "追加給模型的指令",
       "legend": "高亮 = 插件注入(來自身份卡)· 其餘為系統固定模板",

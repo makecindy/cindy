@@ -18675,6 +18675,13 @@
       "locateProject": "定位到项目",
       "shiftClick": "Shift+点击"
     },
+    "pluginRecommendation": {
+      "title": "推荐插件",
+      "install": "安装 {{name}}",
+      "mute": "不再推荐",
+      "muteNamed": "不再推荐 {{name}}",
+      "installed": "已安装"
+    },
     "ghostSummon": {
       "directiveLabel": "追加给模型的指令",
       "legend": "高亮 = 插件注入（来自身份卡）· 其余为系统固定模板",

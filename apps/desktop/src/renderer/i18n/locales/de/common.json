@@ -18732,6 +18732,13 @@
       "locateProject": "Projekt finden",
       "shiftClick": "Umschalt+Klick"
     },
+    "pluginRecommendation": {
+      "title": "Empfohlene Plugins",
+      "install": "{{name}} installieren",
+      "mute": "Nicht mehr empfehlen",
+      "muteNamed": "{{name}} nicht mehr empfehlen",
+      "installed": "Installiert"
+    },
     "ghostSummon": {
       "directiveLabel": "Anweisung für das Modell angehängt",
       "legend": "Hervorgehoben = aus dem Plugin-Manifest eingefügt · der Rest ist die feste Systemvorlage",
