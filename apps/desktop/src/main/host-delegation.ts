@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import type { IpcMainInvokeEvent } from 'electron';
+import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 import { PROJECT_SETTINGS_SET_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared/host-channel-contract';
 import { createIpcError } from '../shared/ipc-errors.js';
@@ -400,7 +401,8 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
           return { busy: true, categories: [], companionNames: [] };
         }
       }
-      if (entry.channel === 'local-db:sessions:get' && args[1] !== undefined) {
+      if (entry.channel === 'local-db:sessions:get' && args[1] !== undefined &&
+          args[1] !== DEVICE_LINK_RECONCILIATION_PROBE_MARKER) {
         if (!deps.assertTrusted) throw new Error('Trusted renderer admission is required');
         deps.assertTrusted(event);
         const expected = args[1];
