@@ -3,11 +3,14 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCu
   type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { patchBotGroupMessageAttachments, type BotGroupChangedPayload, type BotGroupDetail } from '../../../shared/botGroupChat';
 
+const CACHE_MISS_TTL_MS = 5_000;
+
 type Entry = {
   groupId: string;
   group?: BotGroupDetail;
   latestRead?: symbol;
   pending?: Promise<BotGroupDetail | undefined>;
+  cacheMissAt?: number;
 };
 const entries = new Map<string, Entry>();
 let stopOwner: (() => void) | undefined;
@@ -33,6 +36,7 @@ function applyChange(payload: BotGroupChangedPayload) {
   for (const [key, entry] of entries) {
     const group = entry.group;
     if (payload.groupId && entry.groupId !== payload.groupId && group?.id !== payload.groupId) continue;
+    entry.cacheMissAt = undefined;
     if (payload.change === 'deleted' || payload.listState?.hidden || (payload.historyRevision && group?.historyRevision !== payload.historyRevision)) {
       entries.delete(key);
     } else if (payload.change === 'attachments' && group && payload.attachments) {
@@ -105,21 +109,32 @@ export function beginBotGroupDetailRead(owner: DataOwnerGeneration, groupId: str
       }
     }
     // A resolved alias cannot safely match a canonical room revocation before its first reply.
-    if (group.id === groupId) entry.group = group;
+    if (group.id === groupId) {
+      entry.group = group;
+      entry.cacheMissAt = undefined;
+    }
   };
 }
 
 export function preloadBotGroupDetail(groupId: string, direct: boolean): Promise<BotGroupDetail | undefined> {
+  const api = window.electronAPI?.maker;
+  if (!api?.getBotGroup) return Promise.resolve(undefined);
   const owner = getDataOwnerGeneration();
   const key = cacheKey(owner, groupId, direct);
   const entry = entryFor(owner, groupId, direct);
   if (entry.group) return Promise.resolve(entry.group);
   if (entry.pending) return entry.pending;
-  const api = window.electronAPI?.maker;
-  if (!api?.getBotGroup) return Promise.resolve(undefined);
+  if (entry.cacheMissAt !== undefined && Date.now() - entry.cacheMissAt < CACHE_MISS_TTL_MS) {
+    return Promise.resolve(undefined);
+  }
   entry.pending = api.getBotGroup(groupId, { cacheOnly: true, ...(direct ? { conversationKind: 'direct' } : {}) })
     .then(result => {
-      if (!result.ok || !isDataOwnerGenerationCurrent(owner) || entries.get(key) !== entry) return undefined;
+      if (!isDataOwnerGenerationCurrent(owner) || entries.get(key) !== entry) return undefined;
+      if (!result.ok) {
+        entry.cacheMissAt = Date.now();
+        return undefined;
+      }
+      entry.cacheMissAt = undefined;
       if (!owner.dataOwnerId || result.group.id !== groupId) return result.group;
       return entry.group ??= result.group;
     }).catch(() => undefined).finally(() => { entry.pending = undefined; });

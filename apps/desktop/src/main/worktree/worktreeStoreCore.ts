@@ -56,6 +56,13 @@ function stampOwner(owner: DataOwnerPushStamp, meta: WorktreeMeta, previous?: Wo
 export interface WorktreeStoreSetOptions {
   /** Skip the denormalized session row update until the owning transaction commits. */
   syncDb?: boolean;
+  /** Owner captured when the write was admitted; the write is refused if it changed since. */
+  owner?: DataOwnerPushStamp;
+}
+
+/** Capture the owner before asynchronous work whose result `set` will publish. */
+export function captureOwnerStamp(): DataOwnerPushStamp {
+  return storePorts().getOwnerStamp();
 }
 
 let ports: WorktreeStorePorts | null = null;
@@ -175,7 +182,7 @@ export async function set(
   options?: WorktreeStoreSetOptions,
 ): Promise<void> {
   if (!sessionId) throw new Error('worktreeStore.set: sessionId is required');
-  const owner = storePorts().getOwnerStamp();
+  const owner = options?.owner ?? storePorts().getOwnerStamp();
   await mutateRegistry((map) => { map[sessionId] = stampOwner(owner, meta, map[sessionId]); }, beforeMutation);
   if (options?.syncDb === false || !isCurrentOwner(owner)) return;
   try {

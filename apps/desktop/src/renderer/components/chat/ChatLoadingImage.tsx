@@ -25,8 +25,16 @@ function shouldDeferImageLoad(src: string | undefined): boolean {
   return typeof src === 'string' && src.length > 0 && !src.startsWith('data:') && !src.startsWith('blob:');
 }
 
+type ChatLoadingImageProps = ComponentProps<'img'> & {
+  /**
+   * Replaces the default 280×180 loading frame, e.g. to fill a fixed-size tile so the
+   * frame occupies exactly the space the image will take.
+   */
+  placeholderClassName?: string;
+};
+
 /** Keep a visible frame until the browser has received and decoded the image. */
-export function ChatLoadingImage(props: ComponentProps<'img'>) {
+export function ChatLoadingImage(props: ChatLoadingImageProps) {
   // A changed URL starts a fresh load, including late remote-origin resolution.
   return <ImageLoad key={props.src} {...props} />;
 }
@@ -92,7 +100,7 @@ function useNearScrollViewport(defer: boolean) {
   return { placeholderRef, near };
 }
 
-function ImageLoad({ onLoad, style, className, src, ...props }: ComponentProps<'img'>) {
+function ImageLoad({ onLoad, style, className, src, placeholderClassName, ...props }: ChatLoadingImageProps) {
   const { t } = useTranslation();
   const [loaded, setLoaded] = useState(false);
   const { placeholderRef, near } = useNearScrollViewport(shouldDeferImageLoad(src));
@@ -104,7 +112,10 @@ function ImageLoad({ onLoad, style, className, src, ...props }: ComponentProps<'
           {...{ [SHARE_EXCLUDE_ATTR]: '' }}
           role="status"
           aria-label={t('chat.imageMissing.loading')}
-          className="inline-flex min-h-[180px] w-[280px] max-w-full self-start items-center justify-center rounded-xl bg-[var(--surface-chip)] text-[var(--text-tertiary)]"
+          className={cn(
+            'inline-flex items-center justify-center rounded-xl bg-[var(--surface-chip)] text-[var(--text-tertiary)]',
+            placeholderClassName ?? 'min-h-[180px] w-[280px] max-w-full self-start',
+          )}
         >
           <Spinner size={16} aria-hidden="true" />
         </span>
