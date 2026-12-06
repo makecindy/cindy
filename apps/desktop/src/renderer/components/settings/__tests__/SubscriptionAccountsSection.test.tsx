@@ -85,8 +85,10 @@ it.each([false, true])('uses one display mode for the settings pool value and se
   const accounts = view.accounts.map((account, index) => ({
     ...account, planTier: 'max_20x', usage: { claude: {
       source: 'oauth-endpoint' as const, updatedAt: now, scoped: [],
-      fiveHour: { utilization: blocked || index === 0 ? 100 : 10, resetsAt: (now + 3_600_000) / 1000 },
-      sevenDay: { utilization: 20, resetsAt: (now + 3 * 86_400_000) / 1000 },
+      fiveHour: { utilization: blocked || index === 0 ? 100 : 10, resetsAt: (now + 3 * 3_600_000) / 1000 },
+      // Account 0's weekly resets before its 5h window: while the pool is healthy (blocked=false),
+      // its segment shows 80% with NO dashed recovery waterline.
+      sevenDay: { utilization: 20, resetsAt: (now + (index === 0 ? 3_600_000 : 3 * 86_400_000)) / 1000 },
     } },
   }));
   const pool = computeSettingsAccountsPool(accounts, 'claude', now);
@@ -94,9 +96,13 @@ it.each([false, true])('uses one display mode for the settings pool value and se
   expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe(blocked ? '0' : '80');
   expect([...container.querySelectorAll('[data-pool-segment-remaining]')].map((segment) =>
     segment.getAttribute('data-pool-segment-remaining'))).toEqual(blocked ? ['0', '0'] : ['80', '80']);
+  const recoveryLayers = [...container.querySelectorAll('[data-quota-cycle-layer]')];
   if (blocked) {
+    expect(recoveryLayers).toHaveLength(2);
     expect(screen.getByText('quotaCard.remainingPercent').className).toContain('--quota-bar-crit');
     expect(screen.getByText('modelGroups.balance.cycleRemaining').className).not.toContain('--quota-bar-crit');
+  } else {
+    expect(recoveryLayers).toHaveLength(0);
   }
 });
 

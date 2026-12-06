@@ -1,6 +1,44 @@
-import { isIpcError, isIpcErrorCode, type IpcError } from './ipc-errors';
+import { isIpcError, isIpcErrorCode, type IpcError, type IpcErrorCode } from './ipc-errors';
 
 const IPC_ERROR_MESSAGE_RE = /(?:^|: Error: )\[([A-Z0-9_]+)\]\s*([\s\S]*)$/;
+
+/**
+ * Host HTTP failures carry `{ ok: false, error: { code, message } }` from the generic
+ * IPC route or `{ error: CODE }` from the route middleware. The desktop's dedicated
+ * proxies must surface those as typed IPC errors; the raw text (a JSON blob) has no
+ * `[CODE]` prefix and would otherwise reach the renderer as an INTERNAL error.
+ */
+const HOST_FAILURE_CODES: Readonly<Record<string, { code: IpcErrorCode; message: string }>> = {
+  owner_scope_changed: { code: 'OWNER_CHANGED', message: 'The active account changed; try again' },
+  host_instance_changed: { code: 'PRECONDITION_FAILED', message: 'The Host instance changed; try again' },
+  host_instance_required: { code: 'PRECONDITION_FAILED', message: 'The Host instance is required' },
+  host_stopping: { code: 'PRECONDITION_FAILED', message: 'The Host is stopping; try again' },
+  owner_runtime_unavailable: { code: 'PRECONDITION_FAILED', message: 'The Host account is not ready' },
+  audience_denied: { code: 'PERMISSION_DENIED', message: 'The Host refused this window' },
+  unauthorized: { code: 'PERMISSION_DENIED', message: 'The Host refused this window' },
+  channel_unknown: { code: 'UNSUPPORTED_CAPABILITY', message: 'Capability is not supported by this Host' },
+  channel_unsupported: { code: 'UNSUPPORTED_CAPABILITY', message: 'Capability is not supported by this Host' },
+  contract_mismatch: { code: 'UNSUPPORTED_CAPABILITY', message: 'Capability is not supported by this Host' },
+  not_found: { code: 'UNSUPPORTED_CAPABILITY', message: 'Capability is not supported by this Host' },
+};
+
+/** Typed desktop error for a Host failure body, or null when the failure is unclassified. */
+export function hostFailureIpcError(body: unknown): IpcError | null {
+  if (!body || typeof body !== 'object') return null;
+  const raw = (body as { error?: unknown }).error;
+  const code = typeof raw === 'string' ? raw : (raw && typeof raw === 'object'
+    ? (raw as { code?: unknown }).code : undefined);
+  if (typeof code !== 'string') return null;
+  const mapped = HOST_FAILURE_CODES[code];
+  if (mapped) return { code: mapped.code, message: mapped.message };
+  if (!isIpcErrorCode(code)) return null;
+  const message = raw && typeof raw === 'object' && typeof (raw as { message?: unknown }).message === 'string'
+    ? (raw as { message: string }).message
+    : (typeof (body as { message?: unknown }).message === 'string'
+      ? (body as { message: string }).message
+      : "The Host request failed");
+  return { code, message };
+}
 
 export function extractIpcError(err: unknown): IpcError | null {
   if (isIpcError(err)) {

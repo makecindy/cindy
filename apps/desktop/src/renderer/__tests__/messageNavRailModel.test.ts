@@ -833,6 +833,19 @@ it('shows readable delegated history only on attributed task messages', () => {
   expect(resolveUserDisplayText({ content })).toBe(content);
 });
 
+// Unit / shared display projection: preserve code examples and extract only
+// the completed legacy host prefix; the existing navigation cases do not
+// cover a code span in rich text or the optional hint.
+it('keeps IM code examples literal and strips the legacy thread hint', () => {
+  const hook = (content: string) => resolveUserDisplayText({ content, hookSource: { im: 'feishu' } });
+  const code = '<p>Example: `<b>text</b>`</p>';
+  expect(hook(code)).toBe(code);
+  expect(hook('<p><b>text</b></p>')).toBe('text');
+  expect(hook('<thread_context>Earlier message</thread_context>\n(thread 历史中的消息)\nActual question')).toBe('Actual question');
+  expect(hook('<thread_context>Earlier message')).toBe('<thread_context>Earlier message');
+  expect(hook('<thread_context>Earlier message</thread_context>\n(thread 历史中的消息')).toBe('(thread 历史中的消息');
+});
+
 describe('pickScrubEdgeDirection', () => {
   const base = {
     clientX: 40,

@@ -15,7 +15,7 @@ export type VoiceInputStartGuardsResult =
       accessibility: Extract<VoiceInputPermissionResult, { ok: true }>;
       readiness: VoiceInputReadinessResult;
       permissionSource: 'cache' | 'capture';
-      accessibilitySource: 'cache';
+      accessibilitySource: 'async' | 'not-required';
       readinessSource: 'cache' | 'async';
     }
   | {
@@ -25,7 +25,7 @@ export type VoiceInputStartGuardsResult =
       accessibility: VoiceInputPermissionResult;
       readiness: VoiceInputReadinessResult;
       permissionSource: 'cache' | 'capture';
-      accessibilitySource: 'cache';
+      accessibilitySource: 'async' | 'not-required';
       readinessSource: 'cache' | 'async';
     };
 
@@ -90,24 +90,28 @@ export async function requestRendererMicrophonePermission(): Promise<VoiceInputP
 export async function resolveVoiceInputStartGuards(
   options: VoiceInputStartGuardsOptions = {},
 ): Promise<VoiceInputStartGuardsResult> {
-  const cachedPermission = window.electronAPI.voiceInput.getMicrophonePermissionCached();
-  const cachedSystemPermissions = window.electronAPI.voiceInput.getSystemPermissionsCached();
-  const accessibility = options.requireAccessibility
-    ? cachedSystemPermissions.accessibility
-    : ({ ok: true, status: 'not-required' } as const);
-  const cachedReadiness = window.electronAPI.voiceInput.getReadinessCached();
+  const voiceInput = window.electronAPI.voiceInput;
+  const cachedPermission = voiceInput.getMicrophonePermissionCached();
+  // Reuse Main's warm provider snapshot and sample live Accessibility in the
+  // same call. The full system query also spawns a macOS Input Monitoring probe.
+  const overlayChecks = options.requireAccessibility
+    ? await voiceInput.getOverlayStartChecks?.()
+    : undefined;
+  const cachedReadiness = overlayChecks ? overlayChecks.readiness : voiceInput.getReadinessCached();
   const permissionSource = cachedPermission.ok && cachedPermission.status === 'granted'
     ? 'cache' : 'capture';
+  const accessibilitySource = options.requireAccessibility ? 'async' : 'not-required';
   const readinessSource = cachedReadiness?.ok ? 'cache' : 'async';
 
   const permission: VoiceInputPermissionResult = permissionSource === 'cache'
     ? cachedPermission
     : { ok: true, status: 'checked-by-capture' };
-  const readinessPromise: Promise<VoiceInputReadinessResult> = cachedReadiness?.ok
-    ? Promise.resolve(cachedReadiness)
-    : window.electronAPI.voiceInput.getReadiness();
-
-  const readiness = await readinessPromise;
+  const [readiness, accessibility] = await Promise.all([
+    cachedReadiness?.ok ? cachedReadiness : voiceInput.getReadiness(),
+    options.requireAccessibility
+      ? overlayChecks?.accessibility ?? voiceInput.getSystemPermissions().then((perms) => perms.accessibility)
+      : ({ ok: true, status: 'not-required' } as const),
+  ]);
   if (!permission.ok) {
     return {
       ok: false,
@@ -116,7 +120,7 @@ export async function resolveVoiceInputStartGuards(
       accessibility,
       readiness,
       permissionSource,
-      accessibilitySource: 'cache',
+      accessibilitySource,
       readinessSource,
     };
   }
@@ -128,7 +132,7 @@ export async function resolveVoiceInputStartGuards(
       accessibility,
       readiness,
       permissionSource,
-      accessibilitySource: 'cache',
+      accessibilitySource,
       readinessSource,
     };
   }
@@ -140,7 +144,7 @@ export async function resolveVoiceInputStartGuards(
       accessibility,
       readiness,
       permissionSource,
-      accessibilitySource: 'cache',
+      accessibilitySource,
       readinessSource,
     };
   }
@@ -150,7 +154,7 @@ export async function resolveVoiceInputStartGuards(
     accessibility,
     readiness,
     permissionSource,
-    accessibilitySource: 'cache',
+    accessibilitySource,
     readinessSource,
   };
 }

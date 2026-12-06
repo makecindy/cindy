@@ -1,4 +1,18 @@
 {
+  "questions": {
+    "title": "问目导览",
+    "current": "览此",
+    "loadEarlier": "载前问",
+    "loading": "载入中…",
+    "count_one": "{{count}} 则",
+    "count_other": "{{count}} 则",
+    "attachments_one": "{{count}} 件附件",
+    "attachments_other": "{{count}} 件附件",
+    "all": "皆",
+    "mine": "吾",
+    "showAll": "尽显诸问",
+    "onlyMine": "但观吾问"
+  },
   "githubPrs": {
     "status": {
       "open": "开放",
@@ -331,6 +345,8 @@
     }
   },
   "screen": {
+    "taskMoved": "此差事已移至 {{name}} 续行，此处唯可阅之。",
+    "taskMoving": "方移至 {{name}}…移毕之前，不受新讯。",
     "thinking": "容吾思之…",
     "replyStreaming": "方生成…",
     "tokenCount": "{{tokens}} tok",

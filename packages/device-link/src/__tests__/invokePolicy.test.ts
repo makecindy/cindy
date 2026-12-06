@@ -129,6 +129,20 @@ describe('remote invoke policy boundaries', () => {
     expect(isPeerResetRetryableReadChannel(channel)).toBe(false);
   });
 
+  it('keeps remote resource listings and project icon reads at background priority so foreground task reads are not starved', () => {
+    for (const channel of [
+      'maker:remote-resources:manifest',
+      'maker:remote-resources:list',
+      'sidebar-settings:get-project-auto-icon',
+      'sidebar-settings:get-project-icon-image',
+    ]) {
+      expect(isBackgroundInvoke(channel)).toBe(true);
+      expect(resolveInvokePriority(channel)).toBe('background');
+    }
+    expect(resolveInvokePriority('local-db:messages:view')).toBe('foreground');
+    expect(resolveInvokePriority('local-db:sessions:list')).toBe('foreground');
+  });
+
   it('keeps mobile execution budgets and desktop defaults separate', () => {
     expect(resolveRemoteInvokeTimeoutMs('maker:send', [], 'mobile')).toBe(30_000);
     expect(resolveRemoteInvokeTimeoutMs('maker:send', [], 'desktop')).toBeUndefined();

@@ -23,6 +23,7 @@ export interface PluginTaskRoute {
 export function isPluginTaskAgentDeviceId(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value) && value !== 'local';
 }
+
 export const PLUGIN_TASK_PERMISSION_MODES = ['ask', 'auto', 'bypassPermissions'] as const;
 export type PluginTaskPermissionMode = (typeof PLUGIN_TASK_PERMISSION_MODES)[number];
 export function isPluginTaskPermissionMode(value: unknown): value is PluginTaskPermissionMode {

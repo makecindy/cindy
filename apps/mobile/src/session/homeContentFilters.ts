@@ -19,17 +19,15 @@ import {
   type RemoteSessionListItem,
 } from './sessionList';
 
-type HomeTaskFilterRow = Pick<RemoteSessionListItem, 'session' | 'lastActivityAt'> & {
-  scheduleInfo?: Pick<NonNullable<RemoteSessionListItem['scheduleInfo']>, 'hasActiveFollowUp' | 'latestRunAt'> | null;
-};
+type HomeTaskFilterRow = Pick<RemoteSessionListItem, 'session' | 'lastActivityAt'>;
 
 /** One row predicate for regular Home rows, shared rows, and the Live Activity. */
 export function createHomeTaskContentPredicate(filters: HomeContentFilters, nowMs: number) {
   const cutoff = filters.lastActivity === 'all'
     ? null
     : nowMs - LAST_ACTIVITY_DAYS[filters.lastActivity] * DAY_MS;
-  return ({ session, scheduleInfo, lastActivityAt }: HomeTaskFilterRow, teammateKey: () => string | undefined) => {
-    if (filters.hideAutomations && isAutomationHiddenSidebarSession(session, scheduleInfo)) return false;
+  return ({ session, lastActivityAt }: HomeTaskFilterRow, teammateKey: () => string | undefined) => {
+    if (filters.hideAutomations && isAutomationHiddenSidebarSession(session)) return false;
     if (filters.hideIm && isImSidebarSession(session)) return false;
     if (filters.hideTaskCreated && isTaskCreatedSession(session)) return false;
     if (filters.teammates === 'none') {
