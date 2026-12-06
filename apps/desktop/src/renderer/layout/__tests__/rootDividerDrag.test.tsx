@@ -192,7 +192,7 @@ describe('RootDivider 拖宽 · 在场份额口径', () => {
     // 在场份额 0.3211 / 0.78 = 0.4117 → 683px。按树上原始 fraction 只有 533px。
     const width = screen.getByTestId('w-right-tabs').textContent ?? '';
     const preferredPercent = width.match(
-      /^clamp\(320px, ([\d.]+)cqw, calc\(100cqw - 400px\)\)$/,
+      /^clamp\(120px, ([\d.]+)cqw, calc\(100cqw - 400px\)\)$/,
     )?.[1];
     expect(preferredPercent).toBeDefined();
     expect((Number(preferredPercent) / 100) * AVAIL).toBeCloseTo(683, 0);
@@ -215,15 +215,15 @@ describe('RootDivider 拖宽 · 在场份额口径', () => {
     expect(sum).toBeCloseTo(1, 6);
   });
 
-  it('320px clamp 自愈尚未执行时起拖，也从眼前宽度第一像素跟手', () => {
+  it('120px clamp 自愈尚未执行时起拖，也从眼前宽度第一像素跟手', () => {
     const layout = createDefaultLayout();
     const split = layout.content as SplitNode;
     split.children[0].fraction = 0.9;
     split.children[1].fraction = 0.1;
     currentLayout = layout;
     const { container } = renderLayoutRoot(800);
-    mockPaneWidth('chat-main', 480);
-    mockPaneWidth('right-tabs', 320);
+    mockPaneWidth('chat-main', 680);
+    mockPaneWidth('right-tabs', 120);
 
     const grab = container.querySelector('[data-testid="layout-divider"] > div');
     expect(grab).not.toBeNull();
@@ -232,16 +232,15 @@ describe('RootDivider 拖宽 · 在场份额口径', () => {
 
     const liveWidth = screen.getByTestId('w-right-tabs').textContent ?? '';
     const liveShare = liveWidth.match(
-      /^clamp\(320px, ([\d.]+)cqw, calc\(100cqw - 400px\)\)$/,
+      /^clamp\(120px, ([\d.]+)cqw, calc\(100cqw - 400px\)\)$/,
     )?.[1];
-    // 320px (=40%) 往左拖 8px (=1%) → 41%
-    expect(Number(liveShare)).toBeCloseTo(41, 6);
+    expect(Number(liveShare)).toBeCloseTo(16, 6);
 
     fireEvent.pointerUp(document, { pointerId: 1, clientX: 992 });
     expect(setCalls).toHaveLength(1);
     const committed = (setCalls[0].content as SplitNode).children;
-    expect(committed[0].fraction).toBeCloseTo(0.59, 6);
-    expect(committed[1].fraction).toBeCloseTo(0.41, 6);
+    expect(committed[0].fraction).toBeCloseTo(0.84, 6);
+    expect(committed[1].fraction).toBeCloseTo(0.16, 6);
   });
 
   it('干净的两栏树:同样能把聊天流拖到最小宽,且写树成功', () => {
@@ -255,13 +254,13 @@ describe('RootDivider 拖宽 · 在场份额口径', () => {
     expect(children[1].fraction * AVAIL).toBeCloseTo(AVAIL - CHAT_MIN, 0);
   });
 
-  it('往反方向拖(压缩右栏):停在右栏的 320px 最小可读宽', () => {
+  it('往反方向拖(压缩右栏):停在非 chat 面板的 120px 防拖丢兜底', () => {
     currentLayout = treeWithUninstalledResidue();
     const { container } = renderLayoutRoot();
     dragDividerLeft(container, -1000); // 负向 = 缝往右,右栏变窄
 
     expect(setCalls).toHaveLength(1);
-    expect(committedShares()['right-tabs'].px).toBeCloseTo(320, 0);
+    expect(committedShares()['right-tabs'].px).toBeCloseTo(120, 0);
   });
 
   // 2026-07-31 Lizi 实测:右侧栏折叠成 0 宽时拖 chat 变小(反向即拖别的面板变大),
@@ -377,7 +376,7 @@ it('keeps chat width during native resize, then drags the divider from the resiz
     resolve(800);
   });
   await waitFor(() => expect(screen.getByTestId('w-right-tabs').textContent)
-    .toBe('clamp(320px, max(800px, calc(100cqw - 800px)), calc(100cqw - 400px))'));
+    .toBe('clamp(120px, max(800px, calc(100cqw - 800px)), calc(100cqw - 400px))'));
 
   // Native resize grows the right pane from 800 to 1200; shrinking below anchor keeps
   // the right pane at its preferred width and compresses middle chat first.
@@ -385,7 +384,7 @@ it('keeps chat width during native resize, then drags the divider from the resiz
   window.innerWidth += 400;
   fireEvent(window, new Event('resize'));
   expect(screen.getByTestId('w-right-tabs').textContent)
-    .toBe('clamp(320px, max(800px, calc(100cqw - 800px)), calc(100cqw - 400px))');
+    .toBe('clamp(120px, max(800px, calc(100cqw - 800px)), calc(100cqw - 400px))');
   mockPaneWidth('chat-main', 799);
   mockPaneWidth('right-tabs', 1200);
   dragDividerLeft(rendered.container, 100);
@@ -393,7 +392,7 @@ it('keeps chat width during native resize, then drags the divider from the resiz
   const right = content.children.find((child) => child.node.type === 'pane' && child.node.panelKind === 'right-tabs')!;
   expect(right.fraction).toBeCloseTo(0.65); // 1300 / 2000, not the old 50% + 5%.
   expect(screen.getByTestId('w-right-tabs').textContent)
-    .toBe('clamp(320px, max(1300px, calc(100cqw - 700px)), calc(100cqw - 400px))');
+    .toBe('clamp(120px, max(1300px, calc(100cqw - 700px)), calc(100cqw - 400px))');
   window.innerWidth = viewport;
 });
 
@@ -502,8 +501,8 @@ it('allows shrinking chat down to the narrow-window effective floor when availab
 
   expect(setCalls).toHaveLength(1);
   const children = (setCalls[0].content as SplitNode).children;
-  // 380 - effectiveChatMinPx(480, 321) = 380 - 159 = 221px 可压余量, 拖 100px 全部落位
-  const expectedMoved = 100 / 480;
+  // 380 - effectiveChatMinPx(480, 121) = 380 - 359 = 21px 可压余量
+  const expectedMoved = 21 / 480;
   expect(children[0].fraction).toBeCloseTo(0.79 - expectedMoved, 5);
   expect(children[1].fraction).toBeCloseTo(0.21 + expectedMoved, 5);
 });

@@ -6,7 +6,7 @@
  * design and Cindy semantic tokens:
  * - error    -> red static AttentionDot (--card-status-error)
  * - awaiting -> teal static AttentionDot (--card-status-awaiting)
- * - running  -> warm amber spinning ring (--warning-accent)
+ * - running  -> neutral gray spinning ring (--text-tertiary, matching main task list & mobile)
  * - done     -> green CircleCheck (--card-status-done)
  * - planned  -> muted CircleDashed (--text-tertiary)
  */
@@ -49,7 +49,7 @@ export function BotTaskStatusIcon({
       ) : status === 'awaiting' ? (
         <AttentionDot tone="awaiting" size={dotSize} />
       ) : status === 'running' ? (
-        <Spinner size={size} className="text-[var(--warning-accent)]" aria-hidden />
+        <Spinner size={size} className="text-[var(--text-tertiary)]" aria-hidden />
       ) : status === 'done' ? (
         <CircleCheck
           size={size}

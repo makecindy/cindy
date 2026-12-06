@@ -9,6 +9,8 @@ import type { BotDelegationListResult } from '@cindy/maker-shared/botDelegation'
 import { prNumberLabel, prStatusKey, sessionPrUrl } from '@cindy/maker-shared';
 import { isAccessRevokedRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
+import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
+import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import type { RemoteResource } from '@cindy/device-link';
 import { useAuth } from '@/auth/AuthContext';
 import { Text } from '@/components/AppText';
@@ -238,11 +240,23 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
     const cloudIds = new Set(cloud.actors.filter(actor => actor.kind === 'bot').map(actor => actor.externalId));
     const cindyIds = new Set(cloud.cindyIds);
     const target = taskTeammateKey(botId, deviceId, cloudIds, cindyIds);
+    const expectedFolder = teammateFolderName(botId);
     return sessions.filter(task => {
-      const creator = task.taskTeammate?.id ?? (isTeammateTask(task) ? task.companion?.id : undefined) ?? task.createdBySession?.botId;
-      return task.id !== sessionId && task.orcaRole !== 'worker' && creator
-        && (task.status === 'active' || task.status === 'archived')
-        && taskTeammateKey(creator, task.deviceLinkDeviceId ?? '', cloudIds, cindyIds) === target;
+      if (task.id === sessionId || task.orcaRole === 'worker') return false;
+      if (task.status !== 'active' && task.status !== 'archived') return false;
+      const taskDeviceId = task.deviceLinkDeviceId ?? '';
+      if (isTeammateTask(task) && task.companion?.id) {
+        if (taskTeammateKey(task.companion.id, taskDeviceId, cloudIds, cindyIds) === target) return true;
+      }
+      const folder = teammateFolderOfProjectPath(sessionProjectDirectory(task));
+      if (folder !== null && folder === expectedFolder) {
+        if (taskTeammateKey(botId, taskDeviceId, cloudIds, cindyIds) === target) return true;
+      }
+      const creator = task.taskTeammate?.id;
+      if (!creator) return false;
+      const ownerDeviceId = task.createdBySession?.deviceId ?? taskDeviceId;
+      return taskTeammateKey(creator, ownerDeviceId, cloudIds, cindyIds) === target
+        || taskTeammateKey(creator, taskDeviceId, cloudIds, cindyIds) === target;
     }).sort((a, b) => Date.parse(getSessionListActivityAt(b) ?? '') - Date.parse(getSessionListActivityAt(a) ?? '')).slice(0, 30);
   }, [sessions, cloud.actors, cloud.cindyIds, botId, deviceId, sessionId]);
   const [allTasks, setAllTasks] = useState(false);
@@ -251,20 +265,32 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
     () => (remoteSessionStore as { getHomeStatusVersion?: () => number }).getHomeStatusVersion?.() ?? 0,
   );
   const taskSummary = useMemo(
-    () =>
-      classifyMobileTeammateTasks(
+    () => {
+      void statusVersion;
+      const runningIds = new Set<string>();
+      const storeWithRunning = remoteSessionStore as {
+        isSessionRunning?: (id: string, devId?: string) => boolean;
+        getPendingInteractions?: (id: string, devId?: string) => unknown[];
+      };
+      for (const task of tasks) {
+        if (storeWithRunning.isSessionRunning?.(task.id, task.deviceLinkDeviceId ?? undefined)) {
+          runningIds.add(task.id);
+        }
+      }
+      return classifyMobileTeammateTasks(
         tasks,
         {
-          runningSessionIds: new Set<string>(),
+          runningSessionIds: runningIds,
           getLiveActivity: (id, devId) =>
             remoteSessionStore.getSessionLiveActivity(id, devId) ?? null,
           hasPendingInteraction: (id) =>
-            ((remoteSessionStore as { getPendingInteractions?: (sessionId: string) => unknown[] })
-              .getPendingInteractions?.(id)?.length ?? 0) > 0,
+            (storeWithRunning.getPendingInteractions?.(id)?.length ?? 0) > 0,
+          isDeviceOnline: (devId) => (devId === deviceId ? online : true),
         },
         Date.now(),
-      ),
-    [tasks, statusVersion],
+      );
+    },
+    [tasks, statusVersion, deviceId, online],
   );
   const [results, setResults] = useState<Record<string, HomeSessionPrInfo | null>>({});
   const receive = useCallback((id: string, value: HomeSessionPrInfo | null) =>
@@ -285,7 +311,8 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
   );
   const needsYouRows = taskSummary.needsYou.map(renderTaskRow);
   const inProgressRows = taskSummary.inProgress.map(renderTaskRow);
-  const doneVisible = allTasks ? taskSummary.done : taskSummary.done.slice(0, TASK_PREVIEW);
+  const settledItems = [...taskSummary.planned, ...taskSummary.done];
+  const doneVisible = allTasks ? settledItems : settledItems.slice(0, TASK_PREVIEW);
   const doneRows = doneVisible.map(renderTaskRow);
   return <>
     {[...hosts].map(([id, name]) => <TaskReader key={id} deviceId={id} deviceName={name} receive={receiveTasks} />)}
@@ -301,9 +328,9 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
       </Section>
     ) : null}
     {doneRows.length ? (
-      <Section label={t('devices.companions.avatarStatus.done')}>
+      <Section label={t('devices.glance.recentTasks')}>
         {joinRows(doneRows, true, styles)}
-        {taskSummary.done.length > TASK_PREVIEW ? (
+        {settledItems.length > TASK_PREVIEW ? (
           <FoldRow
             inset
             label={t(allTasks ? 'devices.glance.showLess' : 'devices.glance.showMore')}
@@ -360,7 +387,7 @@ function RecentTask({ item, onOpen }: { item: MobileTeammateTaskItem; onOpen(): 
   return (
     <Row
       icon={<MobileTaskStatusGlyph status={item.status} size={iconSize.md} />}
-      title={item.session.title}
+      title={item.session.title?.trim() || t('devices.list.unnamedTitle')}
       inlineMeta
       onPress={onOpen}
       testID="companion.glance.task"

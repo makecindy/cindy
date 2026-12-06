@@ -15,14 +15,10 @@
  * inline-flex 不打断文本流;不硬编码颜色(规则 16)。
  */
 
-import { useContext, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { AppWindow, CornerDownRight } from 'lucide-react';
-import { matchPath, UNSAFE_LocationContext, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { canonicalBotSessionId, getBotProfiles } from '@/features/bots/botStore';
-import { readRemoteBots } from '@/features/bots/useRemoteBots';
-import { openBotGlanceTab } from '@/features/right-sidebar/lib/openBotGlanceTab';
-import { useRightSidebarHost } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 
@@ -63,11 +59,9 @@ function compactMessageLinkLabel(text: string): string {
 /** Shared task navigation for chat links and inert plugin-card links. */
 export function useSessionLinkTarget(href: string) {
   const navigate = useNavigate();
-  const pathname = useContext(UNSAFE_LocationContext)?.location.pathname;
   const localDeviceId = useOptionalAuthDeviceId();
   const navigationMode = useSessionNavigationMode();
   const reportSessionNavigation = useSessionNavigationIntent();
-  const rightSidebarHost = useRightSidebarHost();
   const target = useMemo(() => parseSessionDeepLinkHref(href), [href]);
   const navigationRequestVersionRef = useRef(0);
   const sessionId = target?.sessionId ?? null;
@@ -81,54 +75,6 @@ export function useSessionLinkTarget(href: string) {
   );
   const openTarget = async (separate: boolean) => {
     if (!target || !sessionId) return;
-    if (pathname && !separate && !messageClientId && navigationMode !== 'sidebar-embedded' && rightSidebarHost) {
-      const localBotRoute = matchPath('/bots/:botId/session/:sessionId', pathname);
-      const remoteBotRoute = matchPath('/bots/remote/:deviceId/:botId/session/:sessionId', pathname);
-      const hostSessionId = localBotRoute?.params.sessionId ?? remoteBotRoute?.params.sessionId;
-      const hostBotId = localBotRoute?.params.botId ?? remoteBotRoute?.params.botId;
-      const hostDeviceId = remoteBotRoute?.params.deviceId;
-      if (hostSessionId && hostBotId && sessionId !== hostSessionId) {
-        const localMatch = !hostDeviceId
-          ? getBotProfiles().find((b) => b.id === hostBotId && canonicalBotSessionId(b) === hostSessionId)
-          : undefined;
-        const remoteMatch = hostDeviceId
-          ? readRemoteBots().find((b) => b.id === hostBotId && b.deviceId === hostDeviceId)
-          : undefined;
-        const partner = localMatch
-          ? {
-              id: localMatch.id,
-              name: localMatch.name,
-              templateId: localMatch.templateId,
-              avatar: localMatch.avatar,
-              avatarColor: localMatch.avatarColor,
-            }
-          : remoteMatch
-            ? {
-                id: remoteMatch.id,
-                name: remoteMatch.name,
-                templateId: remoteMatch.templateId,
-                deviceId: remoteMatch.deviceId,
-                deviceName: remoteMatch.deviceName,
-                avatar: remoteMatch.avatar,
-                avatarColor: remoteMatch.avatarColor,
-              }
-            : null;
-        if (partner) {
-          const resolvedDeviceId =
-            targetDeviceId && targetDeviceId !== 'local' && targetDeviceId !== localDeviceId
-              ? targetDeviceId
-              : (getStickySessionDeviceId(sessionId) ?? null);
-          await openBotGlanceTab({
-            sessionId: hostSessionId,
-            bot: partner,
-            selectedTaskId: sessionId,
-            selectedTaskDeviceId: resolvedDeviceId,
-            userInitiated: true,
-          });
-          return;
-        }
-      }
-    }
     const navigationRequestVersion = ++navigationRequestVersionRef.current;
     const owner = getDataOwnerGeneration();
     const active = () => navigationRequestVersionRef.current === navigationRequestVersion && isDataOwnerGenerationCurrent(owner);

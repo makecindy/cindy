@@ -13,7 +13,6 @@ import {
   GitPullRequest,
   Plus,
   Radio,
-  Search,
   Settings2,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -24,6 +23,7 @@ import type { Schedule } from '@cindy/maker-scheduler';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
+import { SearchInput } from '@/components/ui/search-input';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { usePrStatuses } from '@/contexts/PrRefsContext';
@@ -268,9 +268,10 @@ export function BotPanelChannelsTab({
         <div className="flex flex-col gap-2">
           {connections.map((conn) => {
             const connected = conn.status.kind === 'connected';
+            const connecting = conn.status.kind === 'connecting';
             const errored = conn.status.kind === 'error' || conn.status.kind === 'conflict';
             const name = channelPlatformName(conn, t);
-            const subtitle = conn.identity.username || conn.botContextId || conn.id;
+            const subtitle = conn.identity.username || null;
             return (
               <div
                 key={conn.id}
@@ -278,20 +279,24 @@ export function BotPanelChannelsTab({
               >
                 <span className="flex h-5 w-5 shrink-0 items-center justify-center">
                   {connected ? (
-                    <AttentionDot tone="done" />
+                    <span className="h-2 w-2 rounded-full bg-[var(--status-ready)]" aria-hidden />
                   ) : errored ? (
                     <AttentionDot tone="error" />
-                  ) : (
+                  ) : connecting ? (
                     <Spinner size={12} className="text-[var(--text-tertiary)]" aria-hidden />
+                  ) : (
+                    <span className="h-2 w-2 rounded-full bg-[var(--text-disabled)]" aria-hidden />
                   )}
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-13 font-medium leading-[1.45] text-[var(--text-primary)]">
                     {name}
                   </div>
-                  <div className="truncate text-11 leading-[1.45] text-[var(--text-tertiary)]">
-                    {subtitle}
-                  </div>
+                  {subtitle ? (
+                    <div className="truncate text-11 leading-[1.45] text-[var(--text-tertiary)]">
+                      {subtitle}
+                    </div>
+                  ) : null}
                 </div>
                 <span className="shrink-0 text-11 text-[var(--text-secondary)]">
                   {connected
@@ -326,6 +331,7 @@ export function BotPanelMemoryTab({
   const { t } = useTranslation();
   const [query, setQuery] = useState('');
   const [entries, setEntries] = useState<BotMemorySummary[] | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [detail, setDetail] = useState<BotMemoryDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -334,6 +340,7 @@ export function BotPanelMemoryTab({
     let alive = true;
     const api = target ? target.memory : window.electronAPI?.localDb?.bots?.memory;
     if (!api || typeof api.list !== 'function') {
+      setLoadFailed(false);
       setEntries([]);
       return;
     }
@@ -341,10 +348,16 @@ export function BotPanelMemoryTab({
       void api
         .list(botId, query.trim() || undefined)
         .then((rows) => {
-          if (alive) setEntries(rows);
+          if (alive) {
+            setLoadFailed(false);
+            setEntries(rows);
+          }
         })
         .catch(() => {
-          if (alive) setEntries([]);
+          if (alive) {
+            setLoadFailed(true);
+            setEntries([]);
+          }
         });
     }, query.trim() ? 180 : 0);
     return () => {
@@ -404,20 +417,23 @@ export function BotPanelMemoryTab({
         ) : null}
       </div>
 
-      <div className="mb-3 flex h-8 items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5">
-        <Search size={13} className="shrink-0 text-[var(--text-tertiary)]" aria-hidden />
-        <input
-          type="text"
+      <div className="mb-3">
+        <SearchInput
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={setQuery}
           placeholder={t('bots.workspace.memorySearchPlaceholder')}
-          className="min-w-0 flex-1 bg-transparent text-12 text-[var(--text-primary)] outline-none placeholder:text-[var(--text-placeholder)]"
         />
       </div>
 
       {entries === null ? (
         <div className="flex items-center justify-center py-10">
           <Spinner size={16} className="text-[var(--text-tertiary)]" />
+        </div>
+      ) : loadFailed ? (
+        <div className="px-4 py-8 text-center">
+          <p className="text-12 text-[var(--text-secondary)]">
+            {t('bots.glance.openFailed')}
+          </p>
         </div>
       ) : entries.length === 0 ? (
         <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-5 text-center">
@@ -548,8 +564,8 @@ export function BotPanelOutputsTab({
         <div className="flex flex-col gap-4">
           {prs.length > 0 ? (
             <section className="flex flex-col gap-0.5">
-              <h3 className="px-2 pb-1 text-12 font-medium text-[var(--text-tertiary)]">
-                Pull Requests · {prs.length}
+              <h3 className="px-2 pb-1 text-12 font-medium tabular-nums text-[var(--text-tertiary)]">
+                PR · {prs.length}
               </h3>
               {prs.map((pr) => (
                 <OutputPrItem key={prStatusKey(pr)} pr={pr} />

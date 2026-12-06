@@ -2298,6 +2298,7 @@ export function MainLayout() {
   const rightSidebarHostBridge = useMemo<RightSidebarHostBridge>(
     () => ({
       isCollapsed: () => rsbDetachedRef.current || isRightSidebarCollapsedRef.current,
+      isDetached: () => rsbDetachedRef.current,
       subscribeCollapsed: (listener) => {
         rightSidebarCollapsedListenersRef.current.add(listener);
         return () => {

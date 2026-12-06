@@ -20,12 +20,17 @@ vi.mock('react-native', () => ({
   Pressable: ({ children, testID, onPress, accessibilityLabel }: any) =>
     el('button', { 'data-testid': testID, 'aria-label': accessibilityLabel, onClick: onPress }, children),
   StyleSheet: { create: (v: unknown) => v, hairlineWidth: 1 },
+  LayoutAnimation: { configureNext: vi.fn(), Presets: { easeInEaseOut: {} } },
 }));
 vi.mock('lucide-react-native', () => ({
   ChevronDown: () => null,
   ChevronRight: () => null,
   CircleCheck: () => null,
+  CircleDashed: () => null,
   LoaderCircle: () => null,
+}));
+vi.mock('@/session/SessionRightSpinner', () => ({
+  SessionRightSpinner: ({ testID }: any) => el('span', { 'data-testid': testID }),
 }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh-CN' } }),
@@ -113,7 +118,7 @@ describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
     const errTask = makeSession({ id: 't-err', title: 'Fix CI timeout', updatedAt: '2026-12-06T09:40:00Z' });
     const runTask = makeSession({ id: 't-run', title: 'Run OIDC tests', updatedAt: '2026-12-06T09:45:00Z' });
     const unreadDone = makeSession({ id: 't-unread', title: 'Fresh summary', updatedAt: '2026-12-06T09:35:00Z' });
-    const settledTask = makeSession({ id: 't-settled', title: 'Old read summary', updatedAt: '2026-12-01T09:00:00Z' });
+    const settledTask = makeSession({ id: 't-settled', title: 'Old read summary', createdAt: '2026-12-01T08:00:00Z', updatedAt: '2026-12-01T09:00:00Z', lastActivityAt: '2026-12-01T09:00:00Z' });
     const pinnedTask = makeSession({ id: 't-pinned', title: 'Pinned active task', pinnedAt: '2026-12-06T09:00:00Z', updatedAt: '2026-12-06T09:50:00Z' });
     const mainChat = makeSession({ id: 'main-s1', title: 'Cindy' });
     const userTask = makeSession({ id: 't-user', title: 'Owner standalone task', workingDir: '/repo/app', projectDir: '/repo/app', taskTeammate: null });
@@ -154,9 +159,10 @@ describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
     expect(grouping.claimedSessionKeys.has('mac-1:t-pinned')).toBe(false);
 
     const home = {
-      pinned: [{ session: pinnedTask }],
-      chats: [{ session: errTask }, { session: userTask }],
-      projects: [{ key: 'p1', sessions: [{ session: runTask }, { session: userTask }] }],
+      pinned: [{ session: pinnedTask, pendingInteractionCount: 0 }],
+      chats: [{ session: errTask, pendingInteractionCount: 1 }, { session: userTask, pendingInteractionCount: 0 }],
+      projects: [{ key: 'p1', sessionCount: 2, pendingInteractionCount: 0, sessions: [{ session: runTask, pendingInteractionCount: 0 }, { session: userTask, pendingInteractionCount: 0 }] }],
+      overview: { all: 5, chats: 2, devices: 1, pinned: 1, projects: 1, waiting: 1 },
       deviceFilters: [],
       selectedDeviceId: null,
       primaryDevice: null,
@@ -165,7 +171,70 @@ describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
     const deduped = omitClaimedTeammateTasks(home, grouping.claimedSessionKeys);
     expect(deduped.chats.map((i) => i.session.id)).toEqual(['t-user']);
     expect(deduped.projects[0]?.sessions.map((i) => i.session.id)).toEqual(['t-user']);
+    expect(deduped.projects[0]?.sessionCount).toBe(1);
+    expect(deduped.overview.chats).toBe(1);
+    expect(deduped.overview.all).toBe(3);
     expect(deduped.pinned.map((i) => i.session.id)).toEqual(['t-pinned']);
+  });
+
+  it('excludes archived and snoozed tasks from needsYou/attention, decays offline running tasks, and resolves cross-device delegations', () => {
+    const now = Date.parse('2026-12-06T10:00:00Z');
+    const archivedErr = makeSession({
+      id: 't-arch',
+      title: 'Archived error',
+      status: 'archived',
+      interruptedTurnStartedAt: now - 1000,
+    });
+    const snoozedWait = makeSession({
+      id: 't-snooze',
+      title: 'Snoozed wait',
+      snoozedUntil: '2026-12-07T00:00:00Z',
+      snoozedAt: '2026-12-06T09:00:00Z',
+    });
+    const offlineRun = makeSession({
+      id: 't-offline',
+      title: 'Stale running on offline mac',
+      deviceLinkDeviceId: 'mac-offline',
+      taskTeammate: { id: 'bot-a', name: 'Bot A' },
+      createdBySession: { kind: 'session', sessionId: 'main-a', deviceId: 'mac-1', botId: 'bot-a' },
+    });
+    const orcaWait = makeSession({
+      id: 't-orca',
+      title: 'Orca lead asking question',
+      orcaHasPendingQuestion: true,
+      taskTeammate: { id: 'bot-a', name: 'Bot A' },
+      deviceLinkDeviceId: 'mac-2',
+      createdBySession: { kind: 'session', sessionId: 'main-a', deviceId: 'mac-1', botId: 'bot-a' },
+    });
+
+    const grouping = groupHomeTeammateTasks({
+      sessions: [archivedErr, snoozedWait, offlineRun, orcaWait],
+      teammates: [makeTeammateRow('cindy-default', 'mac-1'), makeTeammateRow('bot-a', 'mac-1', 'main-a')],
+      cloudIds: new Set(),
+      cindyIds: new Set(['cindy-default']),
+      signals: {
+        runningSessionIds: new Set(['t-offline']),
+        getLiveActivity: (id) =>
+          id === 't-snooze'
+            ? ({ phase: 'needs-interaction', attention: true } as any)
+            : id === 't-offline'
+              ? ({ phase: 'running', attention: false } as any)
+              : null,
+        isDeviceOnline: (devId) => devId !== 'mac-offline',
+      },
+      nowMs: now,
+    });
+
+    const cindySummary = grouping.byTeammateKey.get(JSON.stringify(['teammate', 'cindy']))!;
+    expect(cindySummary.needsYou).toHaveLength(0);
+    expect(cindySummary.sidebarTasks).toHaveLength(0);
+    expect(mergeMobileTeammateStatus('idle', cindySummary)).toBe('idle');
+
+    const botASummary = grouping.byTeammateKey.get(JSON.stringify(['mac-1', 'bot-a']))!;
+    expect(botASummary).toBeDefined();
+    expect(botASummary.needsYou.map((t) => t.session.id)).toEqual(['t-orca']);
+    expect(botASummary.inProgress).toHaveLength(0);
+    expect(mergeMobileTeammateStatus('idle', botASummary)).toBe('awaiting');
   });
 });
 
@@ -198,6 +267,20 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
     expect(btn).toBeTruthy();
     await act(async () => btn!.click());
     expect(onOpenTask).toHaveBeenCalledWith(tRun);
+
+    // Collapsed partner returns null so no duplicate divider container is rendered.
+    await act(async () => {
+      root.render(
+        el(HomeTeammateNestedTasks, {
+          teammateKey: 'cindy',
+          summary,
+          expanded: false,
+          lastPartner: false,
+          onOpenTask,
+        }),
+      );
+    });
+    expect(container.querySelector('[data-testid="home.teammateTasks.cindy"]')).toBeNull();
   });
 
   it('renders Avatar Mode collapsible active tasks strip and opens the tapped task directly', async () => {

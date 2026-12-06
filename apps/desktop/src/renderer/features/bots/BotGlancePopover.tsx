@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next';
 import { isCloudDeviceId } from '@cindy/device-link';
 import {
   useRightSidebarCollapsed,
+  useRightSidebarDetached,
   useRightSidebarHost,
   useRightSidebarVisibleTabId,
   type RightSidebarHostBridge,
@@ -511,6 +512,7 @@ export function BotGlanceButton({
   const contextHost = useRightSidebarHost();
   const rightSidebarHost = hostProp ?? contextHost;
   const rightSidebarCollapsed = useRightSidebarCollapsed(rightSidebarHost);
+  const rightSidebarDetached = useRightSidebarDetached(rightSidebarHost);
   const sessionId = bot.sessionId ?? '';
   const visibleTabId = useRightSidebarVisibleTabId(rightSidebarHost, sessionId);
   const sidebarBucket = useSyncExternalStore(
@@ -527,7 +529,7 @@ export function BotGlanceButton({
 
   const label = t('bots.glance.open', { name: bot.name });
 
-  if (rightSidebarHost) {
+  if (rightSidebarHost && !rightSidebarDetached) {
     const activeTabId = visibleTabId === undefined ? sidebarBucket?.activeTabId : visibleTabId;
     const activeTab = sidebarBucket?.tabs.find((tab) => tab.id === activeTabId);
     const panelActive = !rightSidebarCollapsed && activeTab?.kind === 'bot-glance';

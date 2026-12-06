@@ -9,11 +9,12 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { TFunction } from 'i18next';
 import { prStatusKey, type SessionPrRef } from '@cindy/maker-shared';
+import type { TaskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import {
-  isTeammateOwnInboxTask,
-  taskInboxSection,
-  type TaskInboxSection,
-} from '@cindy/maker-shared/live-task-priority';
+  classifyPartnerTaskItem,
+  classifyPartnerTaskList,
+  type PartnerTaskBucket,
+} from '@cindy/maker-shared/partner-workspace-tasks';
 
 import { usePrActions, usePrRefsForSessions } from '@/contexts/PrRefsContext';
 import { useSessionDisplayRunningState } from '@/features/cc-agent/hooks/useSessionDisplayRunningState';
@@ -52,7 +53,7 @@ import { useRemoteBots, useRemoteCindyIds } from './useRemoteBots';
 export const BOT_WORKSPACE_TASK_LIMIT = 40;
 export const BOT_WORKSPACE_OUTPUT_LIMIT = 30;
 
-export type BotTaskBucket = 'needsYou' | 'inProgress' | 'planned' | 'done';
+export type BotTaskBucket = PartnerTaskBucket;
 
 export interface BotWorkspaceTaskItem {
   session: Session;
@@ -135,14 +136,14 @@ function hasLivePendingInteraction(info: SessionStatusInfo | null | undefined): 
   );
 }
 
-function resolveTaskItem(
+function buildTaskInput(
   session: Session,
   displayRunningIds: ReadonlySet<string>,
   attentionKinds: ReadonlyMap<string, AttentionKind>,
   localActivityMap: ReadonlyMap<string, LocalSessionActivity>,
   getRemoteActivity: (sessionId: string, deviceId: string) => RemoteSessionActivity | null | undefined,
   localRunningSnapshot: ReadonlyMap<string, SessionStatusInfo> = EMPTY_RUNNING_SNAPSHOT,
-): BotWorkspaceTaskItem {
+) {
   const isRemote = Boolean(session.deviceLinkDeviceId);
   const remoteActivity = session.deviceLinkDeviceId
     ? (getRemoteActivity(session.id, session.deviceLinkDeviceId) ?? null)
@@ -151,21 +152,6 @@ function resolveTaskItem(
   const runningInfo = isRemote ? null : (localRunningSnapshot.get(session.id) ?? null);
 
   const rawAttention = attentionKinds.get(session.id) ?? null;
-  const hasInterruptedTurn = Boolean(
-    session.interruptedTurnStartedAt && !session.autoContinuePending,
-  );
-  const hasPendingInteraction =
-    hasLivePendingInteraction(runningInfo) ||
-    localActivity?.phase === 'needs-interaction' ||
-    remoteActivity?.phase === 'needs-interaction' ||
-    session.orcaHasPendingQuestion === true;
-  const hasError =
-    rawAttention === 'error' ||
-    localActivity?.phase === 'error' ||
-    remoteActivity?.phase === 'error' ||
-    hasInterruptedTurn ||
-    Boolean(runningInfo?.hasError);
-
   const isRunning = isRemote
     ? Boolean(
         remoteActivity &&
@@ -177,64 +163,20 @@ function resolveTaskItem(
       localActivity?.phase === 'running' ||
       session.autoContinuePending === true;
 
-  const isAwaiting =
-    hasPendingInteraction || (rawAttention === 'awaiting' && (!isRunning || isRemote));
-
-  const hasUnreadCompletion = rawAttention === 'done' ||
+  const hasPendingInteraction =
+    hasLivePendingInteraction(runningInfo) ||
+    localActivity?.phase === 'needs-interaction' ||
+    remoteActivity?.phase === 'needs-interaction' ||
+    (rawAttention === 'awaiting' && (!isRunning || isRemote));
+  const hasError =
+    rawAttention === 'error' ||
+    localActivity?.phase === 'error' ||
+    remoteActivity?.phase === 'error' ||
+    Boolean(runningInfo?.hasError);
+  const hasUnreadCompletion =
+    rawAttention === 'done' ||
     (remoteActivity?.phase === 'completed' && remoteActivity.attention === true);
-  const isUnstartedDraft =
-    !isRunning &&
-    !isAwaiting &&
-    !hasError &&
-    !rawAttention &&
-    !hasUnreadCompletion &&
-    session.status === 'active' &&
-    !session.userSendAt &&
-    !session.lastTurnEndedAt &&
-    !session.archivedAt &&
-    !session.inboxHandledAt &&
-    !session.lastActivityAt;
 
-  const status: BotTaskVisualStatus = isAwaiting
-    ? 'awaiting'
-    : hasError
-      ? 'error'
-      : isRunning
-        ? 'running'
-        : isUnstartedDraft
-          ? 'planned'
-          : 'done';
-
-  const attention: AttentionKind | null =
-    status === 'awaiting'
-      ? 'awaiting'
-      : status === 'error'
-        ? 'error'
-        : status === 'done' && hasUnreadCompletion
-          ? 'done'
-          : null;
-
-  const bucket: BotTaskBucket =
-    status === 'error' || status === 'awaiting'
-      ? 'needsYou'
-      : status === 'running'
-        ? 'inProgress'
-        : status === 'planned'
-          ? 'planned'
-          : 'done';
-
-  const inboxSection: TaskInboxSection | null = taskInboxSection(
-    session,
-    {
-      waiting: status === 'error' || status === 'awaiting',
-      running: status === 'running',
-      unread: status === 'done' && attention === 'done',
-      teammate: isTeammateOwnInboxTask(session),
-    },
-    Date.now(),
-  );
-
-  const automatic = session.companion?.role === 'routine' || session.source === 'scheduler';
   const activityAt = sessionActivityMs(session);
   const workingPhase = isRemote
     ? (remoteActivity?.workingPhase ?? null)
@@ -245,22 +187,29 @@ function resolveTaskItem(
   const startedAtMs = isRemote ? null : (localActivity?.startedAtMs ?? null);
 
   return {
-    session,
-    bucket,
-    status,
-    inboxSection,
-    attention,
-    isRunning,
-    automatic,
-    activityAt,
-    workingPhase,
-    compactDetail,
-    startedAtMs,
+    input: {
+      session,
+      activityAtMs: activityAt,
+      signals: {
+        hasPendingInteraction,
+        hasError,
+        isRunning,
+        hasUnreadCompletion,
+        turnInboxPolicy: remoteActivity?.turnInboxPolicy,
+      },
+    },
+    meta: {
+      automatic: session.companion?.role === 'routine' || session.source === 'scheduler',
+      workingPhase,
+      compactDetail,
+      startedAtMs,
+    },
   };
 }
 
 /**
- * Pure classification and ordering for partner-attributed tasks:
+ * Pure classification and ordering for partner-attributed tasks, backed by
+ * `@cindy/maker-shared/partner-workspace-tasks` for Desktop/Mobile parity:
  * - `needsYou`: errors first, then awaiting input, sorted newest first.
  * - `inProgress`: actively running tasks across all harnesses, newest first.
  * - `planned`: unstarted draft tasks, newest first.
@@ -281,13 +230,12 @@ export function classifyBotWorkspaceTasks(
   localRunningSnapshot: ReadonlyMap<string, SessionStatusInfo> = EMPTY_RUNNING_SNAPSHOT,
   historyLimit = Infinity,
 ): BotWorkspaceTasksSummary {
-  const needsYou: BotWorkspaceTaskItem[] = [];
-  const inProgress: BotWorkspaceTaskItem[] = [];
-  const planned: BotWorkspaceTaskItem[] = [];
-  const done: BotWorkspaceTaskItem[] = [];
-
-  for (const session of sessions) {
-    const item = resolveTaskItem(
+  const metaBySession = new Map<
+    Session,
+    { automatic: boolean; workingPhase: string | null; compactDetail: string | null; startedAtMs: number | null }
+  >();
+  const inputs = sessions.map((session) => {
+    const built = buildTaskInput(
       session,
       displayRunningIds,
       attentionKinds,
@@ -295,38 +243,45 @@ export function classifyBotWorkspaceTasks(
       getRemoteActivity,
       localRunningSnapshot,
     );
-    if (item.bucket === 'needsYou') needsYou.push(item);
-    else if (item.bucket === 'inProgress') inProgress.push(item);
-    else if (item.bucket === 'planned') planned.push(item);
-    else done.push(item);
-  }
-
-  needsYou.sort((a, b) => {
-    const aErr = a.status === 'error' ? 1 : 0;
-    const bErr = b.status === 'error' ? 1 : 0;
-    if (aErr !== bErr) return bErr - aErr;
-    return b.activityAt - a.activityAt;
-  });
-  inProgress.sort((a, b) => b.activityAt - a.activityAt);
-  planned.sort((a, b) => b.activityAt - a.activityAt);
-  done.sort((a, b) => {
-    const aUnread = a.attention === 'done' ? 1 : 0;
-    const bUnread = b.attention === 'done' ? 1 : 0;
-    if (aUnread !== bUnread) return bUnread - aUnread;
-    return b.activityAt - a.activityAt;
+    metaBySession.set(session, built.meta);
+    return built.input;
   });
 
-  const history = done.filter((item) => item.attention !== 'done' && item.inboxSection !== 'inbox');
-  const omitted = new Set(history.slice(historyLimit));
-  const recentDone = done.filter((item) => !omitted.has(item));
-  const allTasks = [...needsYou, ...inProgress, ...planned, ...recentDone];
-  const sidebarTasks = allTasks.filter(
-    (item) =>
-      item.inboxSection === 'inbox' ||
-      item.inboxSection === 'working' ||
-      (item.status === 'done' && item.attention === 'done'),
-  );
-  const unreadDoneCount = done.filter((item) => item.attention === 'done').length;
+  const shared = classifyPartnerTaskList(inputs, Date.now(), { historyLimit });
+  const toDesktopItem = (
+    classified: ReturnType<typeof classifyPartnerTaskItem<Session>>,
+  ): BotWorkspaceTaskItem => {
+    const meta = metaBySession.get(classified.session)!;
+    const attention: AttentionKind | null =
+      classified.status === 'awaiting'
+        ? 'awaiting'
+        : classified.status === 'error'
+          ? 'error'
+          : classified.unreadDone
+            ? 'done'
+            : null;
+    return {
+      session: classified.session,
+      bucket: classified.bucket,
+      status: classified.status,
+      inboxSection: classified.inboxSection,
+      attention,
+      isRunning: classified.isRunning,
+      automatic: meta.automatic,
+      activityAt: classified.activityAtMs,
+      workingPhase: meta.workingPhase,
+      compactDetail: meta.compactDetail,
+      startedAtMs: meta.startedAtMs,
+    };
+  };
+
+  const needsYou = shared.needsYou.map(toDesktopItem);
+  const inProgress = shared.inProgress.map(toDesktopItem);
+  const planned = shared.planned.map(toDesktopItem);
+  const done = shared.done.map(toDesktopItem);
+  const allTasks = [...needsYou, ...inProgress, ...planned, ...done];
+  const sidebarSessionSet = new Set(shared.sidebarTasks.map((item) => item.session));
+  const sidebarTasks = allTasks.filter((item) => sidebarSessionSet.has(item.session));
 
   return {
     allTasks,
@@ -334,12 +289,12 @@ export function classifyBotWorkspaceTasks(
     needsYou,
     inProgress,
     planned,
-    done: recentDone,
-    needsYouCount: needsYou.length,
-    inProgressCount: inProgress.length,
-    plannedCount: planned.length,
-    doneCount: recentDone.length,
-    unreadDoneCount,
+    done,
+    needsYouCount: shared.needsYouCount,
+    inProgressCount: shared.inProgressCount,
+    plannedCount: shared.plannedCount,
+    doneCount: shared.doneCount,
+    unreadDoneCount: shared.unreadDoneCount,
   };
 }
 

@@ -68,6 +68,7 @@
     "./task-snooze-options": "./src/taskSnoozeOptions.ts",
     "./offline-inbox-intent": "./src/offlineInboxIntent.ts",
     "./live-task-priority": "./src/liveTaskPriority.ts",
+    "./partner-workspace-tasks": "./src/partnerWorkspaceTasks.ts",
     "./speech-text": "./src/speechText.ts",
     "./math-markdown": "./src/mathMarkdown.ts",
     "./markdown-carousel": "./src/markdownCarousel.ts",

@@ -160,12 +160,7 @@ function TaskRow({
           {title}
         </span>
         <span className="flex shrink-0 items-center gap-1.5 pl-1">
-          {item.bucket === 'needsYou' ? (
-            <span
-              aria-hidden
-              className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--text-primary)]"
-            />
-          ) : item.status === 'done' && item.attention === 'done' ? (
+          {item.status === 'done' && item.attention === 'done' ? (
             <span
               role="img"
               aria-label={t('bots.glance.unread')}
@@ -175,7 +170,7 @@ function TaskRow({
             </span>
           ) : null}
           {age ? (
-            <span className="text-11 tabular-nums text-[var(--text-tertiary)] group-hover:hidden">
+            <span className="text-11 tabular-nums text-[var(--text-tertiary)] transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">
               {age}
             </span>
           ) : null}
@@ -191,7 +186,7 @@ function TaskRow({
               event.stopPropagation();
               onOpenInMain();
             }}
-            className="mr-1.5 hidden h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)] focus-visible:flex focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] group-hover:flex"
+            className="pointer-events-none absolute right-1.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] opacity-0 transition-opacity hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)] focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] group-hover:pointer-events-auto group-hover:opacity-100"
           >
             <ArrowUpRight size={13} aria-hidden />
           </button>
@@ -527,34 +522,39 @@ export function BotGlanceTabBody({
       aria-label={t('bots.glance.tabTitle')}
       className="flex h-9 shrink-0 items-center gap-0.5 overflow-x-auto border-b border-[var(--border-default)] px-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
-      {subTabs.map((tab) => {
+      {subTabs.map((tab, index) => {
         const isCurrent = activeSubTab === tab.id;
         return (
           <button
             key={tab.id}
             type="button"
             role="tab"
+            tabIndex={isCurrent ? 0 : -1}
             aria-selected={isCurrent}
             data-testid={`bot-glance-subtab-${tab.id}`}
             onClick={() => switchSubTab(tab.id)}
+            onKeyDown={(event) => {
+              if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+              event.preventDefault();
+              const delta = event.key === 'ArrowRight' ? 1 : -1;
+              const nextIndex = (index + delta + subTabs.length) % subTabs.length;
+              const nextTab = subTabs[nextIndex];
+              if (!nextTab) return;
+              switchSubTab(nextTab.id);
+              const listEl = event.currentTarget.parentElement;
+              listEl?.querySelector<HTMLButtonElement>(`[data-testid="bot-glance-subtab-${nextTab.id}"]`)?.focus();
+            }}
             className={cn(
-              'inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-12 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+              'inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-12 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
               isCurrent
-                ? 'bg-[var(--surface-elevated)] font-medium text-[var(--text-primary)]'
+                ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)]'
                 : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
             )}
           >
             <span className="shrink-0">{tab.icon}</span>
             <span className="truncate">{tab.label}</span>
             {tab.badge !== undefined ? (
-              <span
-                className={cn(
-                  'inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-10 font-semibold tabular-nums',
-                  tab.badgeAccent
-                    ? 'bg-[var(--text-primary)] text-[var(--surface)]'
-                    : 'bg-[var(--surface-chip)] text-[var(--text-primary)]',
-                )}
-              >
+              <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--surface-chip)] px-1 text-10 font-medium tabular-nums text-[var(--text-primary)]">
                 {tab.badge}
               </span>
             ) : null}

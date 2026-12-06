@@ -1767,7 +1767,22 @@ function ExpandedView({
   const taskCreatorIndex = useTaskCreatorIndex();
   const { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity } = filter;
   const [nestedTaskKeys, setNestedTaskKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const dedupeNestedTasks = !filter.isSessionContentFiltered && selectedMachineId === MACHINE_ALL;
+  const updateNestedTaskKeys = useCallback((next: ReadonlySet<string>) => {
+    setNestedTaskKeys((prev) => {
+      if (prev.size === next.size) {
+        let same = true;
+        for (const key of next) {
+          if (!prev.has(key)) {
+            same = false;
+            break;
+          }
+        }
+        if (same) return prev;
+      }
+      return next;
+    });
+  }, []);
+  const dedupeNestedTasks = !filter.isSessionContentFiltered && selectedMachineId === MACHINE_ALL && nestedTaskKeys.size > 0;
   const alreadyShownWithPartner = useCallback((session: Session) => (
     session.status === 'active' && !session.pinnedAt && session.id !== activeSessionId &&
     nestedTaskKeys.has(`${session.deviceLinkDeviceId ?? ''}:${session.id}`)
@@ -1782,9 +1797,18 @@ function ExpandedView({
       filter.pluginSources === 'all' || filter.pluginSources === undefined
         ? tasks
         : tasks.filter((session) => matchesPluginSessionSource(session, filter.pluginSources));
-    // Only the ordinary task list hands entries off to the visible partner section.
+    // Only the ordinary task list hands entries off to the visible partner section; keep array reference intact when unchanged.
     if (dedupeNestedTasks) {
-      return pluginFiltered.filter((session) => !alreadyShownWithPartner(session));
+      let anyOmitted = false;
+      for (const session of pluginFiltered) {
+        if (alreadyShownWithPartner(session)) {
+          anyOmitted = true;
+          break;
+        }
+      }
+      if (anyOmitted) {
+        return pluginFiltered.filter((session) => !alreadyShownWithPartner(session));
+      }
     }
     return pluginFiltered;
   }, [
@@ -2357,15 +2381,10 @@ function ExpandedView({
       ...(inboxFilter.projectsAsSet === null || inboxFilter.projectsAsSet.has(DIALOGUE_FILTER_KEY) ? inboxGroups.dialogues : []),
       ...(inboxFilter.projects === 'all' ? inboxGroups.unclassified : []),
     ];
-    const dedupeInbox = selectedMachineId === MACHINE_ALL && inboxFilter.projects === 'all' &&
-      inboxFilter.creators === 'all' && inboxFilter.vendor === 'all' && inboxFilter.lastActivity === 'all' &&
-      !inboxFilter.hideAutomations && !inboxFilter.hideIm && !inboxFilter.hideTaskCreated &&
-      (filter.pluginSources === 'all' || filter.pluginSources === undefined);
-    if (dedupeInbox) return scoped.filter((session) => !alreadyShownWithPartner(session));
     const inboxVendorPredicate = harnessFilterPredicate(inboxFilter.vendor);
     return inboxVendorPredicate ? scoped.filter(inboxVendorPredicate) : scoped;
   }, [inboxGroups, teammatesElsewhere, hiddenProjectKeys, localPlatform,
-    inboxFilter, alreadyShownWithPartner, selectedMachineId, filter.pluginSources]);
+    inboxFilter]);
 
   const inboxLocalUrgentSessionIds = useMemo(() => new Set(
     [...scheduleSessionIndex].filter(([, info]) => info.hasUnreadFailedRun).map(([id]) => id),
@@ -4128,7 +4147,7 @@ function ExpandedView({
           {/* 搜索时原列表只隐藏、不卸载:置顶段折叠等本地 state 才能保住。 */}
           <div hidden={searchActive} className="flex flex-col gap-2">
             {/* 伙伴段:侧栏第一层,固定在置顶上方(2026-10-13 定稿),/bots 与 /cc-agent 共用。 */}
-            <TeammatesSection onNestedTaskKeys={setNestedTaskKeys} />
+            <TeammatesSection onNestedTaskKeys={updateNestedTaskKeys} />
             <SharedTasksSection activeSessionId={activeSessionId} localSessions={sessions}
               runningSessionIds={displayRunningSessionIds} attachedSessionIds={attachedSessionIds} notifications={sidebarNotifications}
               onAction={handleActionClick} onRename={handleRename} onTogglePin={handleTogglePin}

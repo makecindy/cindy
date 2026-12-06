@@ -5,14 +5,14 @@ import { aggregateTeammateStatus, type TeammateStatus } from '@cindy/maker-share
 import { localTeammateStatus, remoteTeammateStatus, groupTeammateStatus } from './teammateRosterStatus';
 import { BotGenerationLabel } from './BotGenerationLabel';
 import { botRosterLabel } from '../../../shared/botCreation';
-import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import {
   BotIconStripActiveTasks,
   BotNestedExpandToggle,
   BotSidebarNestedTasks,
+  MAX_NESTED_VISIBLE,
   type IconStripPartnerTaskEntry,
 } from './BotSidebarNestedTasks';
-import { BotTaskStatusIcon } from './BotTaskStatusIcon';
 import {
   useBotNestedTasksMap,
   type BotWorkspaceTasksSummary,
@@ -565,10 +565,31 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
   const iconChats = collapsed && !collapsedAvatars ? attentionChats : visibleChats;
 
   // Active (Inbox 待处理 + 进行中) partner tasks in both list mode and avatar/icon mode.
-  const [nestedExpandOverrides, setNestedExpandOverrides] = useState<Record<string, boolean>>({});
-  const [iconTasksExpanded, setIconTasksExpanded] = useState(true);
+  const [nestedExpandState, setNestedExpandState] = useState<{ ownerId: string | null; map: Record<string, boolean> }>({
+    ownerId: dataOwnerId,
+    map: {},
+  });
+  const nestedExpandOverrides = useMemo(
+    () => (nestedExpandState.ownerId === dataOwnerId ? nestedExpandState.map : {}),
+    [dataOwnerId, nestedExpandState],
+  );
+  const [iconTasksState, setIconTasksState] = useState<{ ownerId: string | null; expanded: boolean }>({
+    ownerId: dataOwnerId,
+    expanded: true,
+  });
+  const iconTasksExpanded = iconTasksState.ownerId === dataOwnerId ? iconTasksState.expanded : true;
+  const setIconTasksExpanded = (updater: boolean | ((prev: boolean) => boolean)) => {
+    setIconTasksState((prev) => {
+      const current = prev.ownerId === dataOwnerId ? prev.expanded : true;
+      const next = typeof updater === 'function' ? updater(current) : updater;
+      return { ownerId: dataOwnerId, expanded: next };
+    });
+  };
   const toggleNestedExpand = (rowKey: string, currentExpanded: boolean) => {
-    setNestedExpandOverrides((prev) => ({ ...prev, [rowKey]: !currentExpanded }));
+    setNestedExpandState((prev) => ({
+      ownerId: dataOwnerId,
+      map: { ...(prev.ownerId === dataOwnerId ? prev.map : {}), [rowKey]: !currentExpanded },
+    }));
   };
   const nestedPartners = useMemo<SidebarPartnerDescriptor[]>(() => {
     const sourceChats = showIconStrip ? iconChats : displayedChats;
@@ -604,13 +625,27 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
     return list;
   }, [currentCindy, displayedChats, iconChats, showIconStrip]);
   const nestedTasksByPartner = useBotNestedTasksMap(nestedPartners);
+  const partnerHasSessionByKey = useMemo(() => {
+    const map = new Map<string, boolean>();
+    for (const partner of nestedPartners) {
+      map.set(partner.rowKey, Boolean(partner.bot.sessionId));
+    }
+    return map;
+  }, [nestedPartners]);
   const visibleNestedTaskKeys = JSON.stringify([...new Set(
     collapsed || (showIconStrip && !iconTasksExpanded) ? [] :
-      [...nestedTasksByPartner].flatMap(([key, summary]) =>
-        !showIconStrip && nestedExpandOverrides[key] === false ? [] :
-          summary.sidebarTasks.map(({ session }) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`)),
+      [...nestedTasksByPartner].flatMap(([key, summary]) => {
+        if (!showIconStrip && nestedExpandOverrides[key] === false) return [];
+        const reachable =
+          showIconStrip || partnerHasSessionByKey.get(key)
+            ? summary.sidebarTasks
+            : summary.sidebarTasks.slice(0, MAX_NESTED_VISIBLE);
+        return reachable
+          .filter(({ session }) => !session.pinnedAt)
+          .map(({ session }) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`);
+      }),
   )].sort());
-  useEffect(() => {
+  useLayoutEffect(() => {
     onNestedTaskKeys?.(new Set(JSON.parse(visibleNestedTaskKeys) as string[]));
   }, [onNestedTaskKeys, visibleNestedTaskKeys]);
   const mergeWithNestedStatus = (
@@ -661,19 +696,7 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
       userInitiated: false,
     });
   };
-  const renderNestedWorkingBadge = (rowKey: string, fallback: string): ReactNode => {
-    const summary = nestedTasksByPartner.get(rowKey);
-    if (!summary || summary.inProgressCount <= 0) return fallback;
-    return (
-      <span
-        data-testid="bot-row-working-count"
-        className="inline-flex items-center gap-1 text-[var(--warning-accent)]"
-      >
-        <BotTaskStatusIcon status="running" size={10} />
-        <span>{summary.inProgressCount}</span>
-      </span>
-    );
-  };
+  const renderNestedWorkingBadge = (_rowKey: string, fallback: string): ReactNode => fallback;
   const renderNestedToggle = (rowKey: string): ReactNode => {
     const summary = nestedTasksByPartner.get(rowKey);
     if (!summary || summary.sidebarTasks.length === 0) return null;
@@ -1616,8 +1639,7 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
                           if (route) void openTargetInNewWindow(route);
                         }}
                         className={cn(
-                          'flex min-w-0 flex-1 items-center gap-2.5 rounded-lg py-2 pl-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                          remoteNestedSummary && remoteNestedSummary.sidebarTasks.length > 0 ? 'pr-1' : 'pr-2.5',
+                          'flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring',
                           SIDEBAR_LIST_ROW_HEIGHT_CLASS,
                         )}>
                         <span className="relative flex shrink-0"><BotAvatar bot={bot} size="row" /></span>

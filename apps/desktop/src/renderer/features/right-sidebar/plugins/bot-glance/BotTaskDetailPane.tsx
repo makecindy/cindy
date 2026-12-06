@@ -126,7 +126,7 @@ export function BotTaskDetailPane({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const localDeviceId = useOptionalAuthDeviceId();
-  const [originReady, setOriginReady] = useState(false);
+  const [pinnedTaskKey, setPinnedTaskKey] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [editTitleValue, setEditTitleValue] = useState('');
@@ -134,7 +134,7 @@ export function BotTaskDetailPane({
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const paneRef = useRef<HTMLDivElement>(null);
   const selectedAttentionKind = useSessionAttentionKind(selectedTaskId);
-  const status: BotTaskVisualStatus = taskItem?.status ?? 'done';
+  const status: BotTaskVisualStatus = taskItem?.status ?? 'planned';
   const { confirm } = useConfirmDialog();
   const { patchLocal } = useCCSessions({ includeArchived: 'all' });
   const { runSessionAction, unarchiveSession } = useSessionLifecycleActions({
@@ -146,18 +146,20 @@ export function BotTaskDetailPane({
   const isRemoteHost = Boolean(
     effectiveDeviceId && (!localDeviceId || effectiveDeviceId !== localDeviceId),
   );
+  const taskOriginKey = selectedTaskId ? `${effectiveDeviceId ?? ''}:${selectedTaskId}` : '';
+  const originReady = Boolean(selectedTaskId) && (!isRemoteHost || pinnedTaskKey === taskOriginKey);
   const remoteWritesBlocked = Boolean(
     taskItem?.session.deviceLinkDeviceId &&
       taskItem.session.deviceLinkConnectionStatus &&
       taskItem.session.deviceLinkConnectionStatus !== 'connected',
   );
 
-  // Register this embedded Level-2 task with the host partner right sidebar so plugins
-  // (e.g. GitHub / OpenDesign / preview) open their taskView/preview tabs visibly alongside「近况」.
+  // Keep embedded Level-2 task registered with the host partner right sidebar even when the user
+  // temporarily switches to a sibling plugin tab alongside「近况」so plugin previews stay linked.
   useEffect(() => {
-    if (!viewVisible || !selectedTaskId || !rootSessionId || taskItem?.session.remoteHostId) return;
+    if (!selectedTaskId || !rootSessionId || taskItem?.session.remoteHostId) return;
     return registerEmbeddedSidebarHost(selectedTaskId, rootSessionId, isRemoteHost ? effectiveDeviceId : null);
-  }, [effectiveDeviceId, isRemoteHost, rootSessionId, selectedTaskId, taskItem?.session.remoteHostId, viewVisible]);
+  }, [effectiveDeviceId, isRemoteHost, rootSessionId, selectedTaskId, taskItem?.session.remoteHostId]);
 
   // Reset inline title edit state when switching tasks.
   useEffect(() => {
@@ -167,18 +169,15 @@ export function BotTaskDetailPane({
 
   // Pin remote session origin before mounting CCAgentSessionView so reads/writes target the right machine.
   useEffect(() => {
-    if (!selectedTaskId) {
-      setOriginReady(false);
-      return;
-    }
+    if (!selectedTaskId) return;
     if (isRemoteHost && effectiveDeviceId) {
       const existing = remoteProjectsStore.getSessionDeviceId(selectedTaskId);
       if (!existing || existing === effectiveDeviceId) {
         remoteProjectsStore.pinSessionOrigin(effectiveDeviceId, selectedTaskId);
       }
+      setPinnedTaskKey(taskOriginKey);
     }
-    setOriginReady(true);
-  }, [effectiveDeviceId, isRemoteHost, selectedTaskId]);
+  }, [effectiveDeviceId, isRemoteHost, selectedTaskId, taskOriginKey]);
 
   // Clear passive 'done' unread dot when the user inspects the completed task in Level-2.
   // Never clear 'awaiting' (must be answered) or 'error' (must be explicitly handled).
@@ -348,7 +347,9 @@ export function BotTaskDetailPane({
     }
   }, [isRemoteHost, t, taskItem?.session.remoteHostId, taskItem?.session.workingDir, taskItem?.session.worktreePath]);
 
-  const title = taskItem?.session.title?.trim() || t('bots.collab.backgroundTask');
+  const title =
+    taskItem?.session.title?.trim() ||
+    (taskItem ? t('bots.collab.backgroundTask') : t('ccAgent.common.loading'));
   const harness = taskItem ? botTaskHarnessLabel(taskItem.session) : null;
   const liveDetail = taskItem ? botTaskLiveDetail(taskItem, t) : null;
   const age = taskItem ? formatBotListTimestamp(taskItem.activityAt, Date.now(), t) : '';
@@ -362,8 +363,9 @@ export function BotTaskDetailPane({
     ? taskItem.session.imChannel
     : t('bots.workspace.homeChatWithPartner', { name: bot.name });
 
-  const statusText =
-    status === 'error'
+  const statusText = !taskItem
+    ? t('ccAgent.common.loading')
+    : status === 'error'
       ? t('bots.collab.status.failed')
       : status === 'awaiting'
         ? t('bots.workspace.needsYou')
@@ -502,13 +504,17 @@ export function BotTaskDetailPane({
 
         <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-11 leading-[1.4] text-[var(--text-tertiary)]">
           <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
-            <BotTaskStatusIcon status={status} size={12} />
+            {taskItem ? (
+              <BotTaskStatusIcon status={status} size={12} />
+            ) : (
+              <Spinner size={12} className="text-[var(--text-tertiary)]" aria-hidden />
+            )}
             <span>{statusText}</span>
           </span>
           {liveDetail ? (
             <>
               <span aria-hidden>·</span>
-              <span className="truncate text-[var(--warning-accent)]">{liveDetail}</span>
+              <span className="truncate text-[var(--text-secondary)]">{liveDetail}</span>
             </>
           ) : null}
           {harness ? (
@@ -582,10 +588,10 @@ export function BotTaskDetailPane({
           </div>
         ) : null}
 
-        {/* Clean 2-column metadata (matching design.html .meta-dl: 来源 / 工作区 / 目标) */}
+        {/* Clean 2-column metadata (auto label column so German/Japanese labels never collide with values) */}
         <dl
           data-testid="bot-detail-metadata"
-          className="mt-2.5 grid grid-cols-[56px_minmax(0,1fr)] gap-x-2.5 gap-y-1 text-11 leading-[1.45]"
+          className="mt-2.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-11 leading-[1.45]"
         >
           <dt className="text-[var(--text-tertiary)]">{t('bots.workspace.metaSource')}</dt>
           <dd className="min-w-0">

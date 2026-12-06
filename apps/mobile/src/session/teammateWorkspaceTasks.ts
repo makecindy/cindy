@@ -1,56 +1,52 @@
 /**
- * Mobile partner workspace task classification & Inbox grouping (mirrors desktop useBotWorkspaceData).
+ * Mobile partner workspace task classification & Inbox grouping.
  *
- * Reuses Cindy's shared Inbox 待处理 / 进行中 / 已处理 rules (`taskInboxSection` + `isTeammateOwnInboxTask`)
- * so active partner tasks (error / awaiting / running / unread-done / unhandled user-project tasks)
- * fold cleanly under their owning partner in both List Mode and Avatar Mode, while settled tasks
- * automatically recede to the partner's「近况」sheet without manual archiving.
+ * Delegates status priority & Inbox 待处理 / 进行中 / 已处理 rules directly to the shared
+ * `@cindy/maker-shared/partner-workspace-tasks` module so Desktop and Mobile stay 100% aligned:
+ * - Active partner tasks fold cleanly under their owning partner in List Mode & Avatar Mode.
+ * - Archived / snoozed / settled tasks recede to「近况」and never inflate attention dots or headers.
+ * - Cross-device delegated tasks resolve to their owning partner's host device when available.
  */
+import type { TaskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import {
-  isTeammateOwnInboxTask,
-  taskInboxSection,
-  type TaskInboxSection,
-} from '@cindy/maker-shared/live-task-priority';
+  classifyPartnerTaskList,
+  partnerSessionIdentityKey,
+  type ClassifiedPartnerTask,
+  type PartnerTaskBucket,
+  type PartnerTaskStatus,
+  type PartnerTasksSummary,
+} from '@cindy/maker-shared/partner-workspace-tasks';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import type { RemoteSessionLiveActivity } from '@cindy/maker-shared/session-list';
+import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 import { aggregateTeammateStatus, type TeammateStatus } from '@cindy/maker-shared/teammate-status';
+import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import type { MobileHomePresentation } from '@cindy/maker-shared/mobile-home';
 import { isTeammateTask, taskTeammateId, taskTeammateKey } from './teammateTaskSource';
 import type { RemoteSession } from './types';
 
-export type MobileTeammateTaskStatus = 'error' | 'awaiting' | 'running' | 'done';
-export type MobileTeammateTaskBucket = 'needsYou' | 'inProgress' | 'done';
-
-export interface MobileTeammateTaskItem {
-  session: RemoteSession;
-  status: MobileTeammateTaskStatus;
-  bucket: MobileTeammateTaskBucket;
-  unreadDone: boolean;
-  activityAtMs: number;
-  inboxSection: TaskInboxSection | null;
-}
-
-export interface MobileTeammateTasksSummary {
-  needsYou: MobileTeammateTaskItem[];
-  inProgress: MobileTeammateTaskItem[];
-  done: MobileTeammateTaskItem[];
-  /** Active Inbox tasks surfaced under the partner in Home List Mode & Avatar Mode. */
-  sidebarTasks: MobileTeammateTaskItem[];
-  allTasks: MobileTeammateTaskItem[];
-  needsYouCount: number;
-  inProgressCount: number;
-  unreadDoneCount: number;
-}
+export type MobileTeammateTaskStatus = PartnerTaskStatus;
+export type MobileTeammateTaskBucket = PartnerTaskBucket;
+export type MobileTeammateTaskItem = ClassifiedPartnerTask<RemoteSession>;
+export type MobileTeammateTasksSummary = PartnerTasksSummary<RemoteSession>;
 
 export interface MobileTeammateTaskSignals {
   runningSessionIds: ReadonlySet<string>;
   getLiveActivity(sessionId: string, deviceId?: string): RemoteSessionLiveActivity | null;
   hasPendingInteraction?(sessionId: string): boolean;
+  /** Optional host online predicate so stale remote running snapshots on offline machines decay. */
+  isDeviceOnline?(deviceId: string): boolean;
+  /** Optional Inbox context signals matching main Home/Inbox rules. */
+  isFollowing?(session: RemoteSession): boolean;
+  isQuietRun?(session: RemoteSession): boolean;
+  isProjectMuted?(session: RemoteSession): boolean;
 }
 
-export function mobileSessionIdentityKey(session: Pick<RemoteSession, 'id' | 'deviceLinkDeviceId'>): string {
-  return `${session.deviceLinkDeviceId ?? ''}:${session.id}`;
+export function mobileSessionIdentityKey(
+  session: Pick<RemoteSession, 'id' | 'deviceLinkDeviceId'>,
+): string {
+  return partnerSessionIdentityKey(session);
 }
 
 function activityTimestampMs(session: RemoteSession): number {
@@ -65,115 +61,58 @@ export function classifyMobileTeammateTasks(
   sessions: readonly RemoteSession[],
   signals: MobileTeammateTaskSignals,
   nowMs: number,
+  options?: { historyLimit?: number },
 ): MobileTeammateTasksSummary {
-  const needsYou: MobileTeammateTaskItem[] = [];
-  const inProgress: MobileTeammateTaskItem[] = [];
-  const done: MobileTeammateTaskItem[] = [];
-
-  for (const session of sessions) {
-    if (session.status === 'deleted' || session.orcaRole === 'worker') continue;
-    const activity = signals.getLiveActivity(session.id, session.deviceLinkDeviceId);
-    const hasPending = signals.hasPendingInteraction?.(session.id) === true;
-    const hasError =
-      activity?.phase === 'error' || Boolean(session.interruptedTurnStartedAt);
-    const isAwaiting =
-      !hasError && (activity?.phase === 'needs-interaction' || hasPending);
+  const entries = sessions.map((session) => {
+    const deviceId = session.deviceLinkDeviceId ?? undefined;
+    const deviceOnline =
+      !deviceId || !signals.isDeviceOnline || signals.isDeviceOnline(deviceId);
+    const activity = signals.getLiveActivity(session.id, deviceId);
+    const hasPending =
+      activity?.phase === 'needs-interaction' ||
+      signals.hasPendingInteraction?.(session.id) === true;
+    const hasError = activity?.phase === 'error';
     const isRunning =
-      !hasError && !isAwaiting && (signals.runningSessionIds.has(session.id) || activity?.phase === 'running');
-    const unreadDone =
-      !hasError && !isAwaiting && !isRunning && activity?.phase === 'completed' && activity.attention === true;
+      deviceOnline &&
+      (signals.runningSessionIds.has(session.id) || activity?.phase === 'running');
+    const hasUnreadCompletion =
+      activity?.phase === 'completed' && activity.attention === true;
 
-    let status: MobileTeammateTaskStatus;
-    let bucket: MobileTeammateTaskBucket;
-    if (hasError) {
-      status = 'error';
-      bucket = 'needsYou';
-    } else if (isAwaiting) {
-      status = 'awaiting';
-      bucket = 'needsYou';
-    } else if (isRunning) {
-      status = 'running';
-      bucket = 'inProgress';
-    } else {
-      status = 'done';
-      bucket = 'done';
-    }
-
-    const inboxSection = taskInboxSection(
+    return {
       session,
-      {
-        waiting: status === 'error' || status === 'awaiting',
-        running: status === 'running',
-        unread: unreadDone,
-        teammate: isTeammateOwnInboxTask(session),
-      },
-      nowMs,
-    );
-
-    const item: MobileTeammateTaskItem = {
-      session,
-      status,
-      bucket,
-      unreadDone,
       activityAtMs: activityTimestampMs(session),
-      inboxSection,
+      signals: {
+        hasPendingInteraction: hasPending,
+        hasError,
+        isRunning,
+        hasUnreadCompletion,
+        following: signals.isFollowing?.(session),
+        quietRun: signals.isQuietRun?.(session),
+        projectMuted: signals.isProjectMuted?.(session),
+        turnInboxPolicy: activity?.turnInboxPolicy,
+      },
     };
+  });
 
-    if (bucket === 'needsYou') needsYou.push(item);
-    else if (bucket === 'inProgress') inProgress.push(item);
-    else done.push(item);
-  }
-
-  needsYou.sort(
-    (a, b) =>
-      (a.status === 'error' ? 0 : 1) - (b.status === 'error' ? 0 : 1) ||
-      b.activityAtMs - a.activityAtMs ||
-      a.session.id.localeCompare(b.session.id),
-  );
-  inProgress.sort(
-    (a, b) => b.activityAtMs - a.activityAtMs || a.session.id.localeCompare(b.session.id),
-  );
-  done.sort(
-    (a, b) =>
-      (a.unreadDone ? 0 : 1) - (b.unreadDone ? 0 : 1) ||
-      b.activityAtMs - a.activityAtMs ||
-      a.session.id.localeCompare(b.session.id),
-  );
-
-  const allTasks = [...needsYou, ...inProgress, ...done];
-  const sidebarTasks = allTasks.filter(
-    (item) =>
-      item.inboxSection === 'inbox' ||
-      item.inboxSection === 'working' ||
-      item.unreadDone,
-  );
-
-  return {
-    needsYou,
-    inProgress,
-    done,
-    sidebarTasks,
-    allTasks,
-    needsYouCount: needsYou.length,
-    inProgressCount: inProgress.length,
-    unreadDoneCount: done.filter((item) => item.unreadDone).length,
-  };
+  return classifyPartnerTaskList(entries, nowMs, options);
 }
 
 export interface MobileHomeTeammateTasksGrouping {
-  /** Keyed by `taskTeammateKey(botId, deviceId, cloudIds, cindyIds)`. */
+  /** Active/classified task summary keyed by `taskTeammateKey`. */
   byTeammateKey: ReadonlyMap<string, MobileTeammateTasksSummary>;
   /**
-   * Session keys (`${deviceId}:${sessionId}`) claimed by a visible teammate in the top
-   *「伙伴」section so the lower task list avoids showing duplicate copies.
-   * Explicitly pinned tasks are never claimed so Pinned remains untouched.
+   * Unpinned active session identity keys (`${deviceId}:${sessionId}`) attributed to visible teammates.
+   * Callers should filter by which teammates are actually expanded/reachable on screen.
    */
   claimedSessionKeys: ReadonlySet<string>;
 }
 
 /**
- * Group home sessions under their visible owning teammates using the same `taskTeammateKey`
- * identity rules as Home filtering and CompanionGlanceSheet.
+ * Group home sessions under their visible owning teammates using the same attribution rules
+ * as Desktop (`botFollowScopes`) and Home filtering:
+ * 1. Explicit teammate lane (`isTeammateTask` -> `companion.id`)
+ * 2. Task running inside a teammate's own project folder (`teammateFolderOfProjectPath`)
+ * 3. Task delegated by a teammate (`taskTeammate.id`, honoring `createdBySession.deviceId` for cross-device delegation)
  */
 export function groupHomeTeammateTasks(input: {
   sessions: readonly RemoteSession[];
@@ -186,10 +125,18 @@ export function groupHomeTeammateTasks(input: {
   const { sessions, teammates, cloudIds, cindyIds, signals, nowMs } = input;
   const visibleKeys = new Set<string>();
   const mainSessionKeys = new Set<string>();
+  const folderToKey = new Map<string, string>();
+  const keysByBotId = new Map<string, Set<string>>();
 
   for (const row of teammates) {
     if (row.item.ref.kind !== 'bot') continue;
-    visibleKeys.add(taskTeammateKey(row.item.ref.id, row.host.deviceId, cloudIds, cindyIds));
+    const botId = row.item.ref.id;
+    const tmKey = taskTeammateKey(botId, row.host.deviceId, cloudIds, cindyIds);
+    visibleKeys.add(tmKey);
+    folderToKey.set(JSON.stringify([row.host.deviceId, teammateFolderName(botId)]), tmKey);
+    const idKeys = keysByBotId.get(botId) ?? new Set<string>();
+    idKeys.add(tmKey);
+    keysByBotId.set(botId, idKeys);
     const conv = row.item.links.find(
       (link) => link.rel === 'conversation' && link.target.kind === 'session',
     )?.target;
@@ -202,15 +149,41 @@ export function groupHomeTeammateTasks(input: {
     return { byTeammateKey: new Map(), claimedSessionKeys: new Set() };
   }
 
+  const resolveKey = (session: RemoteSession): string | undefined => {
+    const taskDeviceId = session.deviceLinkDeviceId ?? '';
+    if (isTeammateTask(session) && session.companion?.id) {
+      const key = taskTeammateKey(session.companion.id, taskDeviceId, cloudIds, cindyIds);
+      if (visibleKeys.has(key)) return key;
+    }
+    const folder = teammateFolderOfProjectPath(sessionProjectDirectory(session));
+    if (folder !== null) {
+      const folderKey = folderToKey.get(JSON.stringify([taskDeviceId, folder]));
+      if (folderKey && visibleKeys.has(folderKey)) return folderKey;
+    }
+    const creatorId = taskTeammateId(session);
+    if (!creatorId) return undefined;
+    // Prefer the originating partner's computer on cross-device delegations before falling back
+    // to the task's execution computer (and finally an unambiguous botId match).
+    const ownerDeviceId = session.createdBySession?.deviceId ?? taskDeviceId;
+    const ownerKey = taskTeammateKey(creatorId, ownerDeviceId, cloudIds, cindyIds);
+    if (visibleKeys.has(ownerKey)) return ownerKey;
+    if (ownerDeviceId !== taskDeviceId) {
+      const taskKey = taskTeammateKey(creatorId, taskDeviceId, cloudIds, cindyIds);
+      if (visibleKeys.has(taskKey)) return taskKey;
+    }
+    const matchingKeys = keysByBotId.get(creatorId);
+    if (matchingKeys && matchingKeys.size === 1) {
+      return [...matchingKeys][0];
+    }
+    return undefined;
+  };
+
   const sessionsByKey = new Map<string, RemoteSession[]>();
   for (const session of sessions) {
     if (session.status === 'deleted' || session.orcaRole === 'worker') continue;
     if (mainSessionKeys.has(mobileSessionIdentityKey(session))) continue;
-    const creatorId =
-      taskTeammateId(session) ?? (isTeammateTask(session) ? session.companion?.id : undefined);
-    if (!creatorId) continue;
-    const key = taskTeammateKey(creatorId, session.deviceLinkDeviceId ?? '', cloudIds, cindyIds);
-    if (!visibleKeys.has(key)) continue;
+    const key = resolveKey(session);
+    if (!key) continue;
     const bucket = sessionsByKey.get(key);
     if (bucket) bucket.push(session);
     else sessionsByKey.set(key, [session]);
@@ -249,7 +222,7 @@ export function mergeMobileTeammateStatus(
 
 /**
  * Omit teammate-claimed active tasks from the lower Home task list while the top「伙伴」section
- * is visible, so tasks live cleanly under their partner without duplicate rows.
+ * is showing them, recomputing project & overview counts so headers and "View all N" stay exact.
  */
 export function omitClaimedTeammateTasks(
   home: MobileHomePresentation,
@@ -266,7 +239,16 @@ export function omitClaimedTeammateTasks(
         keep(item.session as RemoteSession),
       );
       if (filteredSessions.length === project.sessions.length) return project;
-      return { ...project, sessions: filteredSessions };
+      const pendingInteractionCount = filteredSessions.reduce(
+        (sum, item) => sum + (item.pendingInteractionCount ?? 0),
+        0,
+      );
+      return {
+        ...project,
+        sessions: filteredSessions,
+        sessionCount: filteredSessions.length,
+        pendingInteractionCount,
+      };
     })
     .filter((project) => project.sessions.length > 0);
 
@@ -281,9 +263,30 @@ export function omitClaimedTeammateTasks(
     if (unchanged) return home;
   }
 
+  const projectSessionCount = projects.reduce((sum, project) => sum + project.sessions.length, 0);
+  const remainingWaiting =
+    chats.filter((item) => (item.pendingInteractionCount ?? 0) > 0).length +
+    projects.reduce(
+      (sum, project) =>
+        sum + project.sessions.filter((item) => (item.pendingInteractionCount ?? 0) > 0).length,
+      0,
+    ) +
+    home.pinned.filter((item) => (item.pendingInteractionCount ?? 0) > 0).length;
+
   return {
     ...home,
     chats,
     projects,
+    overview: home.overview
+      ? {
+          ...home.overview,
+          chats: chats.length,
+          projects: projects.length,
+          all: home.pinned.length + chats.length + projectSessionCount,
+          waiting: remainingWaiting,
+        }
+      : home.overview,
   };
 }
+
+export type { TaskInboxSection };

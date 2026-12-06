@@ -163,7 +163,13 @@ export function useOpenLinkedTask(
   if (!target || navigationMode === 'sidebar-embedded') return null;
 
   return () => {
-    const hostPartner = rightSidebarHost && hostSessionId && !messageClientId
+    const canPeekInAttachedPanel =
+      navigationMode === 'route-owner' &&
+      Boolean(rightSidebarHost) &&
+      !rightSidebarHost?.isDetached?.() &&
+      Boolean(hostSessionId) &&
+      !messageClientId;
+    const hostPartner = canPeekInAttachedPanel
       ? (() => {
           const localMatch = getBotProfiles().find((b) => canonicalBotSessionId(b) === hostSessionId);
           if (localMatch) {
@@ -191,7 +197,7 @@ export function useOpenLinkedTask(
         })()
       : null;
 
-    if (rightSidebarHost && hostSessionId && hostPartner && !messageClientId) {
+    if (canPeekInAttachedPanel && hostSessionId && hostPartner) {
       const targetDeviceId =
         deviceId && deviceId !== 'local' && deviceId !== selfDeviceId ? deviceId : null;
       void openBotGlanceTab({

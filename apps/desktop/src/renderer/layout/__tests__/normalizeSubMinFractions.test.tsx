@@ -24,25 +24,20 @@ function treeWithStarvedHello(): Layout {
 
 const allRegistered = () => true;
 
-describe('normalizeSubMinFractions · 布局自愈(right-tabs 320px / 其余 120px 兜底语义)', () => {
-  it('份额低于最小宽兜底 → 抬到位,差额由 chat 捐出,总和仍为 1', () => {
-    const avail = 1000; // hello 0.112×1000 = 112 < 120; right 0.35×1000 = 350 >= 320
-    const layout = treeWithStarvedHello();
-    const split = layout.content as SplitNode;
-    split.children[0].fraction = 0.538;
-    split.children[1].fraction = 0.112;
-    split.children[2].fraction = 0.35;
-    const fixed = normalizeSubMinFractions(layout, avail, allRegistered);
+describe('normalizeSubMinFractions · 布局自愈(120px 兜底语义)', () => {
+  it('份额低于 120px 兜底 → 抬到位,差额由 chat 捐出,总和仍为 1', () => {
+    const avail = 900; // hello 0.112×900 ≈ 101 < 120
+    const fixed = normalizeSubMinFractions(treeWithStarvedHello(), avail, allRegistered);
     expect(fixed).not.toBeNull();
     const children = (fixed!.content as SplitNode).children;
-    expect(children[1].fraction * avail).toBeCloseTo(120, 5); // hello 恰好 120px 兜底宽
-    expect(children[2].fraction).toBeCloseTo(0.35, 5); // 旁观者不动
+    expect(children[1].fraction * avail).toBeCloseTo(120, 5); // hello 恰好兜底宽
+    expect(children[2].fraction).toBeCloseTo(0.281, 5); // 旁观者不动
     expect(children.reduce((s, c) => s + c.fraction, 0)).toBeCloseTo(1, 5);
     expect(children[0].fraction * avail).toBeGreaterThanOrEqual(400); // chat 仍够最小宽
   });
 
   it('manifest minWidth(240)吃不饱但高于 120px 兜底 → 不自愈(自由拉语义)', () => {
-    const avail = 1400; // hello 0.112×1400=157:< 240 但 ≥ 120; right 0.281×1400=393 ≥ 320
+    const avail = 1400; // hello 0.112×1400=157:< 240 但 ≥ 120
     expect(normalizeSubMinFractions(treeWithStarvedHello(), avail, allRegistered)).toBeNull();
   });
 
@@ -56,7 +51,7 @@ describe('normalizeSubMinFractions · 布局自愈(right-tabs 320px / 其余 120
   });
 
   it('未注册(隐藏)的面板不参与自愈', () => {
-    const avail = 1200; // right 在场份额 0.281/(0.607+0.281)=0.3164 → 380px ≥ 320; hello 隐藏不自愈
+    const avail = 900;
     const fixed = normalizeSubMinFractions(treeWithStarvedHello(), avail, (k) => k !== 'ghost:hello');
     expect(fixed).toBeNull();
   });
@@ -66,7 +61,7 @@ describe('normalizeSubMinFractions · 布局自愈(right-tabs 320px / 其余 120
    * 不算在在场面板头上 —— 判定和写回都按 `fraction / Σ在场 fraction`。
    */
   describe('在场份额口径', () => {
-    /** chat + 已卸载残留(隐藏) + right。 */
+    /** chat 0.45 + 已卸载残留 0.43(隐藏) + right 0.12。 */
     function treeWithResidue(rightFraction: number, residue: number): Layout {
       const layout = createDefaultLayout();
       const split = layout.content as SplitNode;
@@ -81,17 +76,17 @@ describe('normalizeSubMinFractions · 布局自愈(right-tabs 320px / 其余 120
     const hideGone = (k: string) => k !== 'ghost:gone';
 
     it('账面吃不饱但画面够宽(隐藏残留吃掉了份额)→ 不误判、不写盘', () => {
-      // right 账面 0.22×1000 = 220 < 320,但在场份额 0.22/0.57 = 0.386 → 386px ≥ 320,够宽。
-      expect(normalizeSubMinFractions(treeWithResidue(0.22, 0.43), 1000, hideGone)).toBeNull();
+      // right 账面 0.12×900 = 108 < 120,但在场份额 0.12/0.57 = 0.21 → 189px,够宽。
+      expect(normalizeSubMinFractions(treeWithResidue(0.12, 0.43), 900, hideGone)).toBeNull();
     });
 
-    it('画面真的吃不饱 → 按在场份额抬到 right-tabs 最小宽(320px),隐藏残留的份额一字不动', () => {
+    it('画面真的吃不饱 → 按在场份额抬到 120px,隐藏残留的份额一字不动', () => {
       const avail = 1400;
       const fixed = normalizeSubMinFractions(treeWithResidue(0.05, 0.4), avail, hideGone);
       expect(fixed).not.toBeNull();
       const children = (fixed!.content as SplitNode).children;
       const scale = children[0].fraction + children[2].fraction; // 在场两块
-      expect((children[2].fraction / scale) * avail).toBeCloseTo(320, 5); // right-tabs 320px 最小宽
+      expect((children[2].fraction / scale) * avail).toBeCloseTo(120, 5); // right 兜底宽
       expect(children[1].fraction).toBe(0.4); // 隐藏残留不被改写
       expect((children[0].fraction / scale) * avail).toBeGreaterThanOrEqual(400); // chat 仍够
       expect(children.reduce((s, c) => s + c.fraction, 0)).toBeCloseTo(1, 5);

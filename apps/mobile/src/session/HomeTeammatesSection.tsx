@@ -168,26 +168,56 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       taskTeammateKey(row.item.ref.id, row.host.deviceId, effectiveCloudIds, effectiveCindyIds),
     [effectiveCloudIds, effectiveCindyIds],
   );
-  const [nestedExpandOverrides, setNestedExpandOverrides] = useState<Record<string, boolean>>({});
-  const [stripTasksExpanded, setStripTasksExpanded] = useState(true);
-  const toggleTeammateTasks = useCallback((tmKey: string, currentExpanded: boolean) => {
-    runDisclosure(() => {
-      setNestedExpandOverrides((prev) => ({ ...prev, [tmKey]: !currentExpanded }));
-    });
-  }, [runDisclosure]);
-  const renderRow = useTeammateRowRenderer({
-    items, isOnline: roster.isOnline, connectionState: roster.connectionState, quietPresence, onSelect: openTeammate, activities,
-    groups: showGroups ? { items: groups.items, isOnline: groups.isOnline, onSelect: openGroup } : undefined,
-    taskSummaries: activeTasksByTeammate,
-    teammateKeyForRow,
-    expandedTasksByKey: nestedExpandOverrides,
-    onToggleTeammateTasks: toggleTeammateTasks,
-    onOpenTask,
-  });
   // The store answer is the account's choice; the local copy flips inside the disclosure window
   // and never carries over to another account.
   const [local, setLocal] = useState<{ owner: string; collapsed: boolean } | null>(null);
   const owner = navigation.owner;
+  const [nestedExpandState, setNestedExpandState] = useState<{ owner: string; map: Record<string, boolean> }>({
+    owner: '',
+    map: {},
+  });
+  const nestedExpandOverrides = useMemo(
+    () => (nestedExpandState.owner === owner ? nestedExpandState.map : {}),
+    [nestedExpandState, owner],
+  );
+  const [stripTasksState, setStripTasksState] = useState<{ owner: string; expanded: boolean }>({
+    owner: '',
+    expanded: true,
+  });
+  const stripTasksExpanded = stripTasksState.owner === owner ? stripTasksState.expanded : true;
+  const toggleTeammateTasks = useCallback((tmKey: string, currentExpanded: boolean) => {
+    runDisclosure(() => {
+      setNestedExpandState((prev) => ({
+        owner,
+        map: { ...(prev.owner === owner ? prev.map : {}), [tmKey]: !currentExpanded },
+      }));
+    });
+  }, [owner, runDisclosure]);
+  const primaryRowKeyByTeammateKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const entry of entries) {
+      if (entry.kind !== 'bot') continue;
+      const tmKey = teammateKeyForRow(entry.row);
+      if (!map.has(tmKey)) map.set(tmKey, entry.row.key);
+    }
+    return map;
+  }, [entries, teammateKeyForRow]);
+  const scopedTeammateKeyForRow = useCallback(
+    (row: HostedRemoteCollectionItem) => {
+      const tmKey = teammateKeyForRow(row);
+      return primaryRowKeyByTeammateKey.get(tmKey) === row.key ? tmKey : '';
+    },
+    [primaryRowKeyByTeammateKey, teammateKeyForRow],
+  );
+  const renderRow = useTeammateRowRenderer({
+    items, isOnline: roster.isOnline, connectionState: roster.connectionState, quietPresence, onSelect: openTeammate, activities,
+    groups: showGroups ? { items: groups.items, isOnline: groups.isOnline, onSelect: openGroup } : undefined,
+    taskSummaries: activeTasksByTeammate,
+    teammateKeyForRow: scopedTeammateKeyForRow,
+    expandedTasksByKey: nestedExpandOverrides,
+    onToggleTeammateTasks: toggleTeammateTasks,
+    onOpenTask,
+  });
   const stored = local?.owner === owner ? local.collapsed : navigation.teammatesCollapsed;
   // Search results are always rows; the stored fold and display mode return when search clears.
   const effectiveViewMode: HomeTeammatesViewMode = search ? 'list' : viewMode;
@@ -388,13 +418,17 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const shown = visible && (search ? entries.length > 0 : canInvite || !!error || !(!entries.length && (!canCreate || roster.loading)));
   const reachableTaskKeys = JSON.stringify([...new Set(
     shown && !collapsed && onOpenTask && (!showStrip || stripTasksExpanded)
-      ? (showStrip || showAll ? entries : preview).flatMap(entry => entry.kind === 'bot'
-        ? (activeTasksByTeammate?.get(teammateKeyForRow(entry.row))?.sidebarTasks ?? [])
-          .map(({ session }) => mobileSessionIdentityKey(session))
-        : [])
+      ? (showStrip || showAll ? entries : preview).flatMap(entry => {
+          if (entry.kind !== 'bot') return [];
+          const tmKey = teammateKeyForRow(entry.row);
+          if (!showStrip && nestedExpandOverrides[tmKey] === false) return [];
+          return (activeTasksByTeammate?.get(tmKey)?.sidebarTasks ?? [])
+            .filter(({ session }) => !session.pinnedAt)
+            .map(({ session }) => mobileSessionIdentityKey(session));
+        })
       : [],
   )].sort());
-  useEffect(() => {
+  useLayoutEffect(() => {
     onNestedTaskKeys?.(new Set(JSON.parse(reachableTaskKeys) as string[]));
   }, [onNestedTaskKeys, reachableTaskKeys]);
   const title = t('devices.companions.title');
@@ -482,7 +516,10 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
             <HomeTeammatesStripActiveTasks
               entries={stripTaskEntries}
               expanded={stripTasksExpanded}
-              onToggleExpand={() => runDisclosure(() => setStripTasksExpanded((value) => !value))}
+              onToggleExpand={() => runDisclosure(() => setStripTasksState((prev) => ({
+                owner,
+                expanded: !(prev.owner === owner ? prev.expanded : true),
+              })))}
               onOpenTask={onOpenTask}
             />
           );

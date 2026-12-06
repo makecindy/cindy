@@ -140,7 +140,8 @@ export function useTeammateRowRenderer({
     const status = mergeMobileTeammateStatus(baseStatus, summary);
     const ambiguous = (duplicateNames.get(title.normalize('NFKC').toLocaleLowerCase(i18n.language)) ?? 0) > 1;
     const timestamp = display.timestamp;
-    const rowEl = <TeammateRow key={`bot:${row.key}`} rowKey={row.key} deviceId={row.host.deviceId} botId={row.item.ref.id}
+    const nestedCount = hasNestedTasks && summary ? summary.sidebarTasks.length : 0;
+    const rowEl = <TeammateRow rowKey={row.key} deviceId={row.host.deviceId} botId={row.item.ref.id}
       title={title} device={ambiguous ? deviceDisplayName(row.host.deviceId, row.host.deviceName, deviceNameSources) : undefined}
       rawPreview={!generating && display.preview ? resolveRemoteText(display.preview, i18n.language) : ''}
       subtitle={display.subtitle ? resolveRemoteText(display.subtitle, i18n.language) : ''}
@@ -151,21 +152,23 @@ export function useTeammateRowRenderer({
       status={status}
       connected={connected} quiet={!!quietPresence?.(row)} attention={attention} waiting={waiting}
       unread={unread} timestamp={timestamp} last={last || (hasNestedTasks && tasksExpanded)}
-      nestedToggle={hasNestedTasks && tmKey && onToggleTeammateTasks
-        ? { expanded: tasksExpanded, onToggle: () => onToggleTeammateTasks(tmKey, tasksExpanded) }
-        : undefined}
+      nestedTasksKey={hasNestedTasks && tmKey && onToggleTeammateTasks ? tmKey : undefined}
+      nestedTasksCount={nestedCount}
+      nestedTasksExpanded={tasksExpanded}
+      onToggleNestedTasks={hasNestedTasks && tmKey && onToggleTeammateTasks ? onToggleTeammateTasks : undefined}
       onSelect={select} />;
-    if (!hasNestedTasks || !summary || !tmKey || !onOpenTask) return rowEl;
     return (
-      <Fragment key={`bot-group:${row.key}`}>
+      <Fragment key={`bot:${row.key}`}>
         {rowEl}
-        <HomeTeammateNestedTasks
-          teammateKey={tmKey}
-          summary={summary}
-          expanded={tasksExpanded}
-          lastPartner={last}
-          onOpenTask={onOpenTask}
-        />
+        {hasNestedTasks && summary && tmKey && onOpenTask ? (
+          <HomeTeammateNestedTasks
+            teammateKey={tmKey}
+            summary={summary}
+            expanded={tasksExpanded}
+            lastPartner={last}
+            onOpenTask={onOpenTask}
+          />
+        ) : null}
       </Fragment>
     );
   };
@@ -184,7 +187,10 @@ interface TeammateRowProps {
   generating: boolean; phase: string; startedAt: number | null;
   connected: boolean | null; quiet: boolean; attention: string; waiting: boolean;
   unread: boolean; timestamp?: number; last: boolean;
-  nestedToggle?: { expanded: boolean; onToggle(): void };
+  nestedTasksKey?: string;
+  nestedTasksCount?: number;
+  nestedTasksExpanded?: boolean;
+  onToggleNestedTasks?(teammateKey: string, currentExpanded: boolean): void;
   onSelect(key: string): void;
 }
 
@@ -193,7 +199,9 @@ interface TeammateRowProps {
 const TeammateAvatar = memo(RemoteCompanionAvatar);
 const TeammateRow = memo(function TeammateRow({ rowKey, deviceId, botId, title, device, rawPreview, subtitle,
   avatarKind, avatarValue, avatarFallback, avatarColor, generating, phase, startedAt,
-  connected, quiet, attention, waiting, unread, timestamp, last, nestedToggle, onSelect, status }: TeammateRowProps) {
+  connected, quiet, attention, waiting, unread, timestamp, last,
+  nestedTasksKey, nestedTasksCount = 0, nestedTasksExpanded = true, onToggleNestedTasks,
+  onSelect, status }: TeammateRowProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const preview = useMemo(() => rawPreview ? parseMobileMarkdownInlines(rawPreview)
@@ -202,6 +210,11 @@ const TeammateRow = memo(function TeammateRow({ rowKey, deviceId, botId, title, 
     kind: avatarKind, value: avatarValue ?? '', fallbackText: avatarFallback ?? '', color: avatarColor,
   }, [avatarKind, avatarValue, avatarFallback, avatarColor]);
   const press = useCallback(() => onSelect(rowKey), [onSelect, rowKey]);
+  const toggleNested = useCallback(() => {
+    if (nestedTasksKey && onToggleNestedTasks) {
+      onToggleNestedTasks(nestedTasksKey, nestedTasksExpanded);
+    }
+  }, [nestedTasksExpanded, nestedTasksKey, onToggleNestedTasks]);
   // Cached replies stay readable offline, followed by the description or invitation.
   const summary = preview || subtitle.replace(/\s+/g, ' ').trim() || t('devices.companions.startChat');
   const workingCopy = generating ? t(`devices.companions.working.${readWorkingPhase(phase) ?? 'processing'}`) : '';
@@ -222,19 +235,16 @@ const TeammateRow = memo(function TeammateRow({ rowKey, deviceId, botId, title, 
     </>}
     title={title} device={device}
     trailing={{ kind: 'time', timestamp }}
-    trailingAction={nestedToggle ? (
+    trailingAction={nestedTasksKey && onToggleNestedTasks ? (
       <Pressable
         accessibilityRole="button"
-        accessibilityState={{ expanded: nestedToggle.expanded }}
-        accessibilityLabel={nestedToggle.expanded ? t('devices.glance.showLess') : t('devices.glance.showMore')}
-        hitSlop={spacing.sm}
-        onPress={(event) => {
-          event.stopPropagation?.();
-          nestedToggle.onToggle();
-        }}
+        accessibilityState={{ expanded: nestedTasksExpanded }}
+        accessibilityLabel={`${title}, ${nestedTasksExpanded ? t('devices.glance.showLess') : t('devices.glance.showMore')} (${nestedTasksCount})`}
+        onPress={toggleNested}
+        style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}
         testID={`teammates.tasksToggle.${deviceId}.${botId}`}
       >
-        {nestedToggle.expanded
+        {nestedTasksExpanded
           ? <ChevronDown size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.medium} />
           : <ChevronRight size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.medium} />}
       </Pressable>

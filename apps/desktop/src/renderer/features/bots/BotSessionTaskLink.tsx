@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useSessionNavigationMode } from '@/features/cc-agent/embeddedSessionNavigation';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { makerChatStore } from '@/lib/makerChatStore';
@@ -141,6 +142,7 @@ export function useBotTaskSession(card: BotCollaborationMeta, sessionId?: string
   const originConflict = Boolean(targetDevice && targetDevice !== sourceDevice);
   const live = session?.deviceLinkDeviceId ? remoteActivity : activity;
   const rightSidebarHost = useRightSidebarHost();
+  const navigationMode = useSessionNavigationMode();
   const localBots = useBotProfiles();
   const remoteBots = useRemoteBots();
   const parentSessionId = sessionId ?? card.parentSessionId ?? null;
@@ -173,7 +175,23 @@ export function useBotTaskSession(card: BotCollaborationMeta, sessionId?: string
 
   const open = useCallback(() => {
     if (!targetId || originConflict) return;
-    if (rightSidebarHost && parentSessionId && parentPartner) {
+    const rawRoute =
+      typeof window !== 'undefined'
+        ? (window.location.hash.replace(/^#/, '') || window.location.pathname)
+        : '';
+    const routePath = rawRoute.split('?')[0] ?? '';
+    const onPartnerOwnRoute =
+      !routePath.startsWith('/bots/groups/') &&
+      (/^\/bots\/[^/]+(\/session\/[^/]+)?$/.test(routePath) ||
+        /^\/bots\/remote\/[^/]+\/[^/]+(\/session\/[^/]+)?$/.test(routePath));
+    if (
+      navigationMode === 'route-owner' &&
+      onPartnerOwnRoute &&
+      rightSidebarHost &&
+      !rightSidebarHost.isDetached?.() &&
+      parentSessionId &&
+      parentPartner
+    ) {
       void openBotGlanceTab({
         sessionId: parentSessionId,
         bot: parentPartner,
@@ -184,7 +202,7 @@ export function useBotTaskSession(card: BotCollaborationMeta, sessionId?: string
       return;
     }
     void resolveSessionRoute(targetId, session ?? undefined).then((route) => navigate(route));
-  }, [navigate, originConflict, parentPartner, parentSessionId, rightSidebarHost, session, sourceDevice, targetId]);
+  }, [navigate, navigationMode, originConflict, parentPartner, parentSessionId, rightSidebarHost, session, sourceDevice, targetId]);
   return {
     row: row ?? null,
     resolved: resolved === true,
