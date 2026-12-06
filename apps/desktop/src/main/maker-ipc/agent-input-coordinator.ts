@@ -265,6 +265,7 @@ export interface AgentInputSendOpts {
   classicalStyle?: string;
   fromDeviceLinkClient?: boolean;
   sourceDevice?: AgentInputQueuedMessage['sourceDevice'];
+  voiceDictation?: true;
   sourceOrigin?: AgentInputQueuedMessage['origin'];
   [FORWARDED_REQUEST_RECEIPT]?: AgentInputQueuedMessage['autoReviewUserText'];
   sourcePlugin?: AgentInputQueuedMessage['sourcePlugin'];
@@ -283,6 +284,7 @@ export interface AgentInputSendOpts {
     sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
     silentInput?: true;
     sourcePlugin?: AgentInputQueuedMessage['sourcePlugin'];
+    voiceDictation?: true;
     clientId: string;
     content: string;
     agentFacingWireContent?: unknown;
@@ -2826,6 +2828,7 @@ export class AgentInputCoordinator {
         ...(item.fromMobileClient ? { fromMobileClient: true } : {}),
         ...(item.uiLanguage ? { uiLanguage: item.uiLanguage } : {}),
         ...(item.classicalStyle ? { classicalStyle: item.classicalStyle } : {}),
+        ...(item.voiceDictation === true ? { voiceDictation: true as const } : {}),
         ...(item.sourceDevice ? { sourceDevice: item.sourceDevice } : {}),
         ...(!isHostGeneratedSteerItem(item) && item.sourcePlugin ? { sourcePlugin: item.sourcePlugin } : {}),
         ...(!isHostGeneratedSteerItem(item) && item.origin ? { sourceOrigin: item.origin } : {}),
@@ -6126,6 +6129,7 @@ export class AgentInputCoordinator {
           ...(item.botTaskCoordination ? { botTaskCoordination: item.botTaskCoordination } : {}),
           ...(item.sharedTaskAuthor ? { sharedTaskAuthor: item.sharedTaskAuthor } : {}),
           ...(item.silent ? { silentInput: true as const } : {}),
+          ...(item.voiceDictation === true ? { voiceDictation: true as const } : {}),
           ...(item.sourcePlugin ? { sourcePlugin: item.sourcePlugin } : {}),
           clientId: item.clientId,
           content: item.persistedContent,
@@ -9543,6 +9547,7 @@ export class AgentInputCoordinator {
           agentMeta: {
             uuid: active.messageUuid,
             ...(item.sharedTaskAuthor ? { sharedTaskAuthor: item.sharedTaskAuthor } : {}),
+            ...(item.voiceDictation === true ? { voiceDictation: true } : {}),
             ...(item.sourceDevice ? { sourceDevice: item.sourceDevice } : {}),
             ...(item.sourcePlugin ? { sourcePlugin: item.sourcePlugin } : {}),
             ...(item.autoReviewUserText !== undefined ? { autoReviewUserText: item.autoReviewUserText } : {}),

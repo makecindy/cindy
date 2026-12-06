@@ -1834,6 +1834,7 @@ function CCAgentSessionContent({
     vendorOptions?: Record<string, unknown>;
     quotesEncoded?: boolean;
     agentReferences?: AgentInputReference[];
+    voiceDictation?: boolean;
     pastedTextRanges?: PastedTextRange[];
     slashCommandRanges?: SlashCommandRange[];
     onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
@@ -4424,6 +4425,7 @@ function CCAgentSessionContent({
             pending.files,
             pending.mentions,
             pending.quotesEncoded ||
+              pending.voiceDictation ||
               pending.vendorOptions !== undefined ||
               pendingAgentReferences?.length ||
               pendingPastedTextRanges?.length ||
@@ -4433,6 +4435,7 @@ function CCAgentSessionContent({
               ? {
                   ...(pending.vendorOptions ? { vendorOptions: pending.vendorOptions } : {}),
                   ...(pending.quotesEncoded ? { quotesEncoded: true } : {}),
+                  ...(pending.voiceDictation ? { voiceDictation: true } : {}),
                   ...(pendingAgentReferences?.length
                     ? { agentReferences: pendingAgentReferences }
                     : {}),
@@ -4596,6 +4599,7 @@ function CCAgentSessionContent({
       builtInSkillIntent?: BuiltInSkillDraftIntent;
       quotesEncoded?: boolean;
       agentReferences?: AgentInputReference[];
+      voiceDictation?: boolean;
       pastedTextRanges?: PastedTextRange[];
       slashCommandRanges?: SlashCommandRange[];
       onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
@@ -4660,6 +4664,7 @@ function CCAgentSessionContent({
         builtInSkillIntent?: BuiltInSkillDraftIntent;
         quotesEncoded?: boolean;
         agentReferences?: AgentInputReference[];
+        voiceDictation?: boolean;
         pastedTextRanges?: PastedTextRange[];
         slashCommandRanges?: SlashCommandRange[];
         onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
@@ -4962,6 +4967,7 @@ function CCAgentSessionContent({
           mentions,
           ...orcaLeadVendorOptions,
           ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
+          ...(opts?.voiceDictation ? { voiceDictation: true } : {}),
           ...(opts?.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
           ...(opts?.pastedTextRanges?.length ? { pastedTextRanges: opts.pastedTextRanges } : {}),
           ...(opts?.slashCommandRanges !== undefined
@@ -5041,6 +5047,7 @@ function CCAgentSessionContent({
         } : opts?.onInputCreated,
         ...orcaLeadVendorOptions,
         ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
+        ...(opts?.voiceDictation ? { voiceDictation: true } : {}),
         ...(opts?.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
         ...(opts?.pastedTextRanges?.length ? { pastedTextRanges: opts.pastedTextRanges } : {}),
         ...(opts?.slashCommandRanges !== undefined

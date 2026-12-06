@@ -138,6 +138,9 @@ import {
   saveDraft as saveComposerDraft,
   saveComposerTextAfterAsyncTransition,
   clearDraft as clearComposerDraft,
+  clearComposerVoiceDictation,
+  hasComposerVoiceDictation,
+  markComposerVoiceDictation,
   restoreRemoteOptimisticDraft,
   subscribeDraft as subscribeComposerDraft,
   registerDraftFlush,
@@ -577,6 +580,7 @@ interface ChatInputProps {
       baselineRecovery?: boolean;
       managedSourceRecovery?: boolean;
       quotesEncoded?: boolean;
+      voiceDictation?: boolean;
       agentReferences?: AgentInputReference[];
       pastedTextRanges?: PastedTextRange[];
       slashCommandRanges?: SlashCommandRange[];
@@ -2410,6 +2414,7 @@ export function ChatInput({
         scheduleCaretScroll(ed);
         return;
       }
+      if (transaction.docChanged && composerDocIsEmpty(ed.state.doc)) clearComposerVoiceDictation(sk);
       const dataOwnerAtSchedule = editorDataOwnerRef.current;
       draftSaveSchedulerRef.current?.schedule(() => {
         if (storageKeyForDraftRef.current !== sk) return;
@@ -2736,6 +2741,7 @@ export function ChatInput({
         voiceOwnerStorageKeyRef.current === undefined ||
         voiceOwnerStorageKeyRef.current === storageKeyForDraftRef.current,
       getDraftStorageKey: () => storageKeyForDraftRef.current,
+      onTranscriptLanded: () => markComposerVoiceDictation(storageKeyForDraftRef.current),
     }),
     [handleVoiceInputPermissionRequired],
   );
@@ -3661,6 +3667,7 @@ export function ChatInput({
           },
           { silent: latestStorageKeyRef.current !== sourceKey },
         );
+        markComposerVoiceDictation(sourceKey);
       };
       if (unlandedPreview) persistDetachedVoice('', unlandedPreview);
       void (async () => {
@@ -4895,6 +4902,7 @@ export function ChatInput({
       try {
         let serializedContent = serializedAtClick;
         let frozenVoiceSend = frozenVoiceSendRef.current;
+        let frozenVoiceTextApplied = false;
         if (!serializedContent) {
           if (sourceSessionId && hasPendingAgentSwitchOperation(sourceSessionId)) return;
           const editorOwnsSource = editorOwnsSourceDraft({
@@ -4929,6 +4937,7 @@ export function ChatInput({
             }
             const submitted = voiceInput.getLastSubmittedText();
             const refined = voiceInput.getLastRefinement()?.refinedText ?? '';
+            frozenVoiceTextApplied = Boolean((refined || submitted).trim());
             serializedContent = {
               ...frozenVoiceSend.serialized,
               text: applyVoiceResultToSerializedText(
@@ -4951,6 +4960,7 @@ export function ChatInput({
           pastedTextRanges: originalPastedTextRanges,
           slashCommandRanges: originalSlashCommandRanges,
         } = serializedContent;
+        const voiceDictation = frozenVoiceTextApplied || hasComposerVoiceDictation(sourceStorageKey);
         let agentReferences = serializedAgentReferences;
         let pastedTextRanges = originalPastedTextRanges;
         let slashCommandRanges = originalSlashCommandRanges;
@@ -5419,6 +5429,9 @@ export function ChatInput({
               : undefined,
             recoveryBatch ? { recoveryBatch } : undefined,
           );
+          if (voiceDictation && restored.text && tiptapDocHasContent(restored.text)) {
+            markComposerVoiceDictation(sourceStorageKey);
+          }
           if (!updateLive || !isCurrentComposer) return;
           const composerWasFocused = editor.isFocused;
           isRestoringRef.current = true;
@@ -5570,6 +5583,7 @@ export function ChatInput({
                   }
                 : {}),
               ...(hasQuotes ? { quotesEncoded: true } : {}),
+              ...(voiceDictation ? { voiceDictation: true } : {}),
               ...(agentReferences.length > 0 ? { agentReferences } : {}),
               ...(pastedTextRanges.length > 0 ? { pastedTextRanges } : {}),
               slashCommandRanges,

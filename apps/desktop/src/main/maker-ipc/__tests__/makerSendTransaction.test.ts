@@ -57,7 +57,7 @@ import {
 } from '@cindy/maker-shared/interaction';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker';
-import { captureMessageDispatchRoute, messageDispatchRouteMismatch, readMessageDispatchRoute } from '@cindy/maker-shared/message-source';
+import { captureMessageDispatchRoute, messageDispatchRouteMismatch, readMessageDispatchRoute, VOICE_DICTATION_INPUT_NOTE } from '@cindy/maker-shared/message-source';
 import { describe, expect, it, vi } from 'vitest';
 import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
@@ -6968,6 +6968,84 @@ describe('repeatable environment notes are sent only when they change', () => {
     expect(dispatched).toContain('Earlier turn mentioned learn and compact.');
     expect(dispatched).toMatch(/顺便查一下为什么 \/learn 会被触发$/);
     expect(consumePendingHandoff).toHaveBeenCalledOnce();
+  });
+});
+
+describe('voice dictation input note', () => {
+  const host = { deviceId: 'mac-1', name: 'Mac' };
+  const phone = { deviceId: 'phone-1', name: 'iPhone', platform: 'mobile' as const };
+
+  function setup(agentKind: AgentKind = 'codex') {
+    const memory = createWireNoteMemory();
+    const session = createSession({ agentKind });
+    const { deps } = createDeps({
+      getSession: vi.fn(() => session),
+      readHostDeviceIdentity: vi.fn(() => host),
+      planRepeatableWireNotes: (sessionId, notes, opts) => memory.plan(sessionId, notes, opts),
+    });
+    return { session, deps, transaction: createMakerSendTransaction(deps) };
+  }
+  const sentAt = (session: MakerSendTransactionSession, index: number) =>
+    vi.mocked(session.send).mock.calls[index]?.[0];
+  const row = (clientId: string, content: string, voiceDictation?: true) => ({
+    persistUserMessage: { clientId, content, ...(voiceDictation ? { voiceDictation } : {}) },
+  });
+
+  it('prepends the note on every dictated message, keeps typed messages byte-identical, and stores only the original text', async () => {
+    const { session, deps, transaction } = setup();
+    await transaction.sendToAgentAccepted('session-1', '帮我查下杭州天气', undefined, row('v-1', '帮我查下杭州天气', true));
+    await transaction.sendToAgentAccepted('session-1', '再查下上海', undefined, row('v-2', '再查下上海', true));
+    await transaction.sendToAgentAccepted('session-1', '手打的', undefined, row('t-1', '手打的'));
+
+    expect(sentAt(session, 0)).toBe(`${VOICE_DICTATION_INPUT_NOTE}\n\n帮我查下杭州天气`);
+    expect(sentAt(session, 1)).toBe(`${VOICE_DICTATION_INPUT_NOTE}\n\n再查下上海`);
+    expect(sentAt(session, 2)).toBe('手打的');
+
+    const persisted = vi.mocked(deps.createDbMessage).mock.calls.map((call) => call[1]);
+    expect(persisted.map((message) => message.content)).toEqual(['帮我查下杭州天气', '再查下上海', '手打的']);
+    expect(persisted[0]?.agentMeta).toMatchObject({ voiceDictation: true });
+    expect(persisted[2]?.agentMeta).not.toHaveProperty('voiceDictation');
+  });
+
+  it('keeps typed sends byte-identical to sends without the field (unknown or non-true values ignored)', async () => {
+    const plain = setup();
+    await plain.transaction.sendToAgentAccepted('session-1', 'hello', undefined, row('t-1', 'hello'));
+    const claimed = setup();
+    await claimed.transaction.sendToAgentAccepted('session-1', 'hello', undefined, {
+      persistUserMessage: { clientId: 't-1', content: 'hello', voiceDictation: 'yes' },
+    });
+    expect(sentAt(claimed.session, 0)).toBe(sentAt(plain.session, 0));
+    expect(JSON.stringify(vi.mocked(claimed.session.send).mock.calls[0]?.[1]))
+      .toBe(JSON.stringify(vi.mocked(plain.session.send).mock.calls[0]?.[1]));
+    expect(vi.mocked(claimed.deps.createDbMessage).mock.calls[0]?.[1].agentMeta).not.toHaveProperty('voiceDictation');
+  });
+
+  it('orders the client note first, then the input note, then the user text', async () => {
+    const { session, transaction } = setup();
+    await transaction.sendToAgentAccepted('session-1', '打开报告', undefined, {
+      sourceDevice: phone, ...row('v-1', '打开报告', true),
+    });
+    const sent = sentAt(session, 0) as string;
+    const client = sent.indexOf('[客户端说明]');
+    const input = sent.indexOf('[输入说明]');
+    expect(client).toBe(0);
+    expect(input).toBeGreaterThan(client);
+    expect(sent.endsWith(`${VOICE_DICTATION_INPUT_NOTE}\n\n打开报告`)).toBe(true);
+  });
+
+  it('keeps native commands at the start of the input', async () => {
+    const { session, transaction } = setup('claude-code');
+    await transaction.sendToAgentAccepted('session-1', '/compact', undefined, row('v-1', '/compact', true));
+    expect(sentAt(session, 0)).toBe('/compact');
+  });
+
+  it('adds a text block before attachments in block-shaped messages', async () => {
+    const { session, transaction } = setup();
+    const message = { type: 'user' as const, content: [{ type: 'text', text: '看看这张图' }, { type: 'image', path: '/tmp/a.png' }] };
+    await transaction.sendToAgentAccepted('session-1', message, undefined, row('v-1', '看看这张图', true));
+    const sent = sentAt(session, 0) as { content: Array<{ type: string; text?: string }> };
+    expect(sent.content[0]).toEqual({ type: 'text', text: VOICE_DICTATION_INPUT_NOTE });
+    expect(sent.content.slice(1)).toEqual(message.content);
   });
 });
 

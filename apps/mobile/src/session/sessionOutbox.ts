@@ -108,6 +108,7 @@ export interface MobileOutboxItem {
   replyQuote?: ChatReplyQuote;
   permissionModeAtSend: string;
   planModeAtSend?: boolean;
+  voiceDictation?: true;
   attachmentSlots: ReadonlyArray<RemoteSerializedAttachment | null>;
   slotMeta: ReadonlyArray<{ kind: 'image' | 'file'; previewUri: string | null; name?: string }>;
   slotByLocalId: Readonly<Record<string, number>>;
@@ -177,6 +178,7 @@ export function buildOutboxItem(input: {
   replyQuote?: ChatReplyQuote;
   permissionModeAtSend: string;
   planModeAtSend?: boolean;
+  voiceDictation?: boolean;
   attachmentOrder?: readonly number[];
   readyAttachments: readonly RemoteSerializedAttachment[];
   readyPreviews?: ReadonlyArray<string | null>;
@@ -228,6 +230,7 @@ export function buildOutboxItem(input: {
     ...(input.replyQuote ? { replyQuote: input.replyQuote } : {}),
     permissionModeAtSend: input.permissionModeAtSend,
     ...(input.planModeAtSend !== undefined ? { planModeAtSend: input.planModeAtSend } : {}),
+    ...(input.voiceDictation === true ? { voiceDictation: true as const } : {}),
     attachmentSlots: slots,
     slotMeta,
     slotByLocalId,

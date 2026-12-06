@@ -9,6 +9,7 @@ import {
   appendQuoteToDraft,
   captureDraftDiscardToken,
   clearDraft,
+  clearComposerVoiceDictation,
   clearDraftAndNotify,
   discardDraft,
   discardDraftTree,
@@ -19,7 +20,9 @@ import {
   getDraftPresence,
   getComposerDraftSessionIds,
   getOrCreateRemoteOptimisticTransitionCheckpoint,
+  hasComposerVoiceDictation,
   isDraftDiscardTokenCurrent,
+  markComposerVoiceDictation,
   plainTextToTiptapDoc,
   quickStartTextToTiptapDoc,
   removeRemoteOptimisticDraftFragment,
@@ -341,6 +344,33 @@ describe('owner isolation', () => {
           value: previousWindow,
         });
       }
+    }
+  });
+});
+
+describe('voice dictation marker', () => {
+  it('is owner scoped and resets when the draft is cleared, sent or emptied', () => {
+    setComposerDraftOwner('voice-owner-a');
+    try {
+      markComposerVoiceDictation('voice-session');
+      expect(hasComposerVoiceDictation('voice-session')).toBe(true);
+      expect(hasComposerVoiceDictation('other-session')).toBe(false);
+      setComposerDraftOwner('voice-owner-b');
+      expect(hasComposerVoiceDictation('voice-session')).toBe(false);
+      setComposerDraftOwner('voice-owner-a');
+      clearDraft('voice-session');
+      expect(hasComposerVoiceDictation('voice-session')).toBe(false);
+      markComposerVoiceDictation('voice-session');
+      clearDraftAndNotify('voice-session');
+      expect(hasComposerVoiceDictation('voice-session')).toBe(false);
+      markComposerVoiceDictation('voice-session');
+      clearComposerVoiceDictation('voice-session');
+      expect(hasComposerVoiceDictation('voice-session')).toBe(false);
+      markComposerVoiceDictation(undefined);
+      expect(hasComposerVoiceDictation(undefined)).toBe(false);
+    } finally {
+      clearComposerVoiceDictation('voice-session');
+      setComposerDraftOwner(null);
     }
   });
 });

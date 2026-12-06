@@ -33,7 +33,7 @@ import {
   type HandoffSourceMessage,
   type HandoffWireMessage,
 } from './agentHandoff.js';
-import { readMessageSourceDevice } from '@cindy/maker-shared/message-source';
+import { buildVoiceDictationInputNote, readMessageSourceDevice } from '@cindy/maker-shared/message-source';
 import { buildClientEnvironmentNote } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote } from './messageSourceNote.js';
 import { isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
@@ -334,9 +334,11 @@ export function withReplaySourceNotes(
   );
   const device = readMessageSourceDevice(agentMeta);
   const clientNote = device ? buildClientEnvironmentNote({ device }) : null;
-  if (!sourceNote && !clientNote) return wire;
+  const voiceDictationNote = buildVoiceDictationInputNote(agentMeta.voiceDictation);
+  if (!sourceNote && !clientNote && !voiceDictationNote) return wire;
   let next = wire as HandoffWireMessage;
   if (sourceNote) next = prependNoteToWireUserMessage(next, sourceNote);
+  if (voiceDictationNote) next = prependNoteToWireUserMessage(next, voiceDictationNote);
   if (clientNote) next = prependNoteToWireUserMessage(next, clientNote);
   return typeof next === 'string' ? { type: 'user', content: next } : (next as OverflowReplayWireMessage);
 }
