@@ -22,7 +22,7 @@ import { getGhostGithubReleaseRepository, declaredGhostHostToolGroups, isGhostCi
 import { isValidGhostNetworkHostPattern as isValidPluginNetworkHostPattern, ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
 export { ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
 import { isSafeGhostRelativePath as isSafePluginUiPath, getPluginToolUi, validateWithStoredMcpApps, ghostMcpAppsValidationError, parseGhostMcpApps } from '@cindy/plugin-protocol';
-import { pluginHasToolUi, pluginToolVisible, pluginUiDomains, pluginUiPermissionsExpand } from '@cindy/plugin-protocol';
+import { type GhostUiBrowserFeature, pluginHasToolUi, pluginToolVisible, pluginUiDomains, pluginUiPermissionsExpand } from '@cindy/plugin-protocol';
 import { getPluginHostUi, hostUiApprovalSubjects, HOST_UI_CAPABILITIES, isHostUiPosition, type GhostHostUi } from '@cindy/plugin-protocol';
 import { PLUGIN_APPEARANCE_FIELDS } from '@cindy/plugin-protocol/appearance';
 import { parseGhostSecretCheck, type GhostSecretCheckDecl } from '@cindy/plugin-protocol';
@@ -1215,6 +1215,8 @@ export interface GhostPermissionItem {
   detail?: string;
   detailKey?: string;
   detailArgs?: Record<string, string>;
+  /** Display-only page declarations, outside the approval fingerprint. */
+  pageBrowserFeatures?: { uri: string; features: GhostUiBrowserFeature[] }[];
 }
 
 const GHOST_CINDY_PERM_LABEL: Record<string, string> = {
@@ -1349,12 +1351,19 @@ export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionIt
   items.push(...ghostHostUiPermissionItems(manifest));
   if (manifest.systemPrompt?.length) items.push({ key: 'system-prompt', kind: 'subscribe',
     labelKey: 'systemPrompt', detailKey: 'systemPromptDetail', detail: JSON.stringify(manifest.systemPrompt, null, 2) });
-  if (pluginHasToolUi(manifest)) items.push({ key: 'ui:pages', kind: 'panel', labelKey: 'mcpUi',
-    detailKey: 'uiPageAccess', detailArgs: {
-      pages: (getPluginToolUi(manifest)?.resources ?? []).map(resource => resource.uri).sort().join(', ') || '—',
-      domains: pluginUiDomains(manifest).join(', ') || '—',
-      tools: (manifest.tools ?? []).filter(tool => pluginToolVisible(manifest, tool.name, 'app')).map(tool => tool.name).sort().join(', ') || '—',
-    } });
+  const ui = getPluginToolUi(manifest);
+  if (ui) {
+    const pageBrowserFeatures = ui.resources.flatMap(({ uri, browserFeatures }) =>
+      browserFeatures?.length ? [{ uri, features: browserFeatures }] : []);
+    items.push({ key: 'ui:pages', kind: 'panel', labelKey: 'mcpUi',
+      detailKey: 'uiPageAccess', detailArgs: {
+        pages: ui.resources.map(resource => resource.uri).sort().join(', ') || '—',
+        domains: pluginUiDomains(manifest).join(', ') || '—',
+        tools: (manifest.tools ?? []).filter(tool => pluginToolVisible(manifest, tool.name, 'app')).map(tool => tool.name).sort().join(', ') || '—',
+      },
+      ...(pageBrowserFeatures.length ? { pageBrowserFeatures } : {}),
+    });
+  }
 
   for (const [category, actions] of Object.entries(manifest.cindy ?? {})) {
     if (category === 'oneshotModel') continue;

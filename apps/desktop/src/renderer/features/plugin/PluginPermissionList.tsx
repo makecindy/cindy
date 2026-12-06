@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import type { GhostManifest, GhostPermissionItem } from '../../../shared/ghost';
 import type { GhostInstallUiPresentation } from '../../../shared/ghostInstallConsent';
-import { permissionItemDetail } from '../../../shared/ghostPermissionDetail';
+import { pageBrowserFeatureLines, permissionItemDetail } from '../../../shared/ghostPermissionDetail';
 import { permissionItemIcon } from './lib/permissionItemIcon';
 import { usePluginDetailChoice } from './PluginDetailRecord';
 
@@ -153,6 +153,8 @@ export function usePluginConsentPermissionFacts(
       descriptions.push(...fact.descriptions);
     }
   }
+  const browserFeatures = pageBrowserFeatureLines(pages?.pageBrowserFeatures, t);
+  descriptions.push(...browserFeatures);
   const overview = [...new Set(descriptions)];
   if (domains && domains !== '—') descriptions.push(t('settings.ghosts.perm.mcpUiDomains', { domains }));
   const group: PluginPermissionFact = {
@@ -160,7 +162,7 @@ export function usePluginConsentPermissionFacts(
     title: t(pages && ui?.conversationPage ? 'settings.ghosts.perm.mcpUi' : 'settings.ghosts.perm.uiHost'),
     descriptions: [...new Set(descriptions)],
     ...(overview.length ? { overview } : {}),
-    technicalDetails: [...new Set(technicalDetails)],
+    technicalDetails: [...new Set(technicalDetails)].filter(text => !browserFeatures.includes(text)),
     highRisk: related.some(fact => fact.highRisk),
   };
   const groupedKeys = new Set(related.map(fact => fact.key));
@@ -185,7 +187,7 @@ function permissionFacts(
       key: item.key,
       title: hosts.length > 1 && host ? t('settings.ghosts.perm.networkHosts') : t('settings.ghosts.perm.' + item.labelKey, item.labelArgs),
       descriptions: overviewOnly ? [] :
-        [hosts.length > 1 && host ? hostText : '', detail, item.detail].filter((value): value is string => Boolean(value)),
+        [hosts.length > 1 && host ? hostText : '', detail, item.detail, ...pageBrowserFeatureLines(item.pageBrowserFeatures, t)].filter((value): value is string => Boolean(value)),
       icon: permissionItemIcon(item),
       highRisk: item.detailKey === 'nodeRuntimeDetail' || item.detailKey === 'nodeMcpDetail' || item.detailKey === 'nodeInheritEnvDetail' ||
         detail?.startsWith('高风险') || detail?.startsWith('高風險') || detail?.startsWith('High risk'),

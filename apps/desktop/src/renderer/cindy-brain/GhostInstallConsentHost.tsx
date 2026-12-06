@@ -8,6 +8,7 @@ import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { PluginPermissionList, usePluginConsentPermissionFacts, type PluginPermissionFact } from '@/features/plugin/PluginPermissionList';
 import { permissionItemIcon } from '@/features/plugin/lib/permissionItemIcon';
+import { pageBrowserFeatureLines } from '../../shared/ghostPermissionDetail';
 import type { GhostPermissionItem } from '../../shared/ghost';
 import {
   ghostInstallConsentOriginSourceText,
@@ -316,6 +317,8 @@ export function GhostInstallConsentContent({ facts, origin, communityMarket, cap
           {notices.map(key => <p key={key} className="text-13 leading-5 text-[var(--confirm-desc)]">{t(key)}</p>)}
         </div>
       ) : null}
+      {updating && pageBrowserFeatureLines(facts.unchangedPageBrowserFeatures, t).map(line =>
+        <p key={line} className="break-words text-13 leading-5 text-[var(--confirm-desc)]">{line}</p>)}
       {hasPermissionChanges ? (
         <details open={expanded}>
           <summary onClick={event => { event.preventDefault(); setExpanded(value => !value); }} className="cursor-pointer rounded-sm text-13 font-medium leading-5 text-[var(--text-primary)]">

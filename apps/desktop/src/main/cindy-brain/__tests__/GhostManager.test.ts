@@ -4,6 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 import JSZip from 'jszip';
+import { getPluginToolUi } from '@cindy/plugin-protocol';
+import { evaluateGhostInstallConsent } from '../../../shared/ghostInstallConsent';
+import { obtainGhostInstallConsent, verifyGhostPackageApproval } from '../ghostInstallConsent';
 import { GhostSavedCredentialManager } from '../ghostSavedCredentials.js';
 import { GhostConnectionManager } from '../ghostConnections.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -612,6 +615,42 @@ describe('hashApprovedSkillContent · item.dir 路径段校验', () => {
 });
 
 describe('GhostManager · 存量插件一次性迁移(§5 升级无感)', () => {
+  // Integration: persist a real page approval through two same-source updates. Merely
+  // comparing permission keys misses lost receipts and declarations hidden from review.
+  it('retains page approval and shows per-page compute declarations across automatic updates', async () => {
+    const makePage = async (version: string, features?: ('worker' | 'wasm')[]) => {
+      const resource = { uri: 'ui://report', file: 'page.html', ...(features && { browserFeatures: features }) };
+      return makeCindy('report-' + version + '.cindy', {
+        schemaVersion: 3, minCindyVersion: '0.1.122', id: 'report', name: 'Report', version, entry: 'main.js',
+        mcpApps: { ui: { resources: [resource], tools: {} } },
+      }, { 'main.js': '// plugin', 'page.html': '<p>Report</p>' });
+    };
+    const first = await manager.install(await makePage('1.0.0'), { namespace: null, uiCapabilityApproved: true });
+    if (!('ghost' in first)) throw new Error(first.rejection.reason);
+    let current = first.ghost;
+    for (const [version, features] of [['1.1.0', undefined], ['1.2.0', ['worker', 'wasm']]] as const) {
+      const file = await makePage(version, features && [...features]);
+      const inspected = await manager.inspect(file);
+      if (!('manifest' in inspected)) throw new Error(inspected.rejection.reason);
+      const { manifest, packageSha256 } = inspected;
+      const expected = features && [{ uri: 'ui://report', features }];
+      const install = evaluateGhostInstallConsent(null, manifest);
+      expect(install?.kind === 'install' && install.permissions.find(item => item.key === 'ui:pages')?.pageBrowserFeatures).toEqual(expected);
+      const review = evaluateGhostInstallConsent(current, manifest, true);
+      expect(review?.kind === 'update' && review.unchangedPageBrowserFeatures).toEqual(expected);
+      const decision = await obtainGhostInstallConsent({ mode: 'automatic' }, current, manifest, packageSha256);
+      expect(decision).toEqual({ mode: 'unprompted' });
+      const updated = await manager.update(file, { namespace: null, expectedInstalledApproval: ghostInstallApprovalToken(current.approval),
+        ...verifyGhostPackageApproval(decision, current, manifest, packageSha256) });
+      if (!('ghost' in updated)) throw new Error(updated.rejection.reason);
+      current = updated.ghost;
+      expect(current).toMatchObject({ enabled: true, approval: { state: 'approved' }, uiCapabilityApproved: true });
+      const receipt = manager.readApprovedInstallReceipt(installedGhostStoragePart(current));
+      expect(receipt?.uiCapabilityApproved).toBe(true);
+      expect(getPluginToolUi(receipt!.manifest)?.resources[0].browserFeatures).toEqual(features);
+    }
+  });
+
   it.each([null, 'acme'] as const)('binds task approval to the selected instance %s', async (namespace) => {
     const manifest = { ...goodManifest(), slots: ['tool', 'agent'], agent: { tasks: true } };
     const pkg = await makeCindy('tasks.cindy', manifest, { 'main.js': '// plugin' });

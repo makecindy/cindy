@@ -1255,6 +1255,26 @@ describe('confirmation sheet wording', () => {
   const install = (consent: Record<string, unknown>, permissions: any[]) => ({ requestId: 'r', initiator: 'user', origin: 'market',
     ...consent, facts: { kind: 'install', ghostId: 'demo', name: 'Demo', version: '1', permissions } }) as any;
 
+  // Unit: the phone reviews declarations from the execution Host. A worker-only page
+  // and a WASM-only page must stay separate, including in a forced update review.
+  it('shows each page’s compute features from the Host receipt', () => {
+    const receipt = confirmation();
+    const pages = [{ uri: 'ui://filter', features: ['worker'] }, { uri: 'ui://report', features: ['wasm'] }];
+    const rendered = (facts: object) => pluginConsentPresentation(parsePluginManagementReceipt({
+      ...receipt, consent: { ...receipt.consent, facts },
+    }, 'operation-1').consent!, t);
+    const base = { ghostId: 'demo', name: 'Demo', version: '2' };
+    const first = rendered({ ...base, kind: 'install', permissions: [{
+      key: 'ui:pages', kind: 'panel', labelKey: 'mcpUi', pageBrowserFeatures: pages,
+    }] });
+    const update = rendered({ ...base, kind: 'update', previousVersion: '1', added: [], removed: [],
+      unchangedCount: 1, builtinOauthClientChanged: false, unchangedPageBrowserFeatures: pages });
+    for (const text of [first.permissions[0].detail, update.unchanged]) {
+      expect(text).toContain('page=ui://filter,features=plugins.management.permissions.pageWorker)');
+      expect(text).toContain('page=ui://report,features=plugins.management.permissions.pageWasm)');
+    }
+  });
+
   it('pins the engine interruption warning and labels the destructive update action', () => {
     const request = { ...confirmation(), consent: { ...confirmation().consent, runningEngineTurnCount: 2 } };
     const consent = parsePluginManagementReceipt(request, 'operation-1').consent!;

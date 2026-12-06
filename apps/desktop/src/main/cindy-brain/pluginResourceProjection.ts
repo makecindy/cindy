@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { parsePluginInstallationSource } from '@cindy/maker-shared/mcp-apps';
 import { PLUGIN_COLLECTION, parsePluginMobileDeclaration, type PluginConfigurationSummary, type RemoteCollectionItem, type RemoteCollectionDescriptor } from '@cindy/device-link';
 import { ghostContentKeys, ghostFallbackDisplayAuthor, ghostPermissionItems, ghostTrustLabelKey, type GhostSetupAssessment, type InstalledGhost } from '../../shared/ghost.js';
+import { pageBrowserFeatureLines } from '../../shared/ghostPermissionDetail.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { resolvePreferredSystemLocale } from '../../shared/locale.js';
 import { RemoteResourceRegistryError, type RemoteResourceProvider } from '../device-link/remoteResourceRegistry.js';
@@ -117,7 +118,7 @@ export function createPluginResourceProjection(deps: PluginResourceProjection, a
       const item = projectItem(ghost, undefined, await compactIconDataUrlForRemote(ghost.iconDataUrl));
       const locale = resolvePreferredSystemLocale([request.client.locale ?? 'en']);
       const permissionText = (key: string, args?: Record<string, string>) =>
-        t(`settings.ghosts.perm.${key}`, locale).replace(
+        t(key, locale).replace(
           /\{\{(\w+)\}\}/g,
           (match, name: string) => args?.[name] ?? match,
         );
@@ -126,12 +127,13 @@ export function createPluginResourceProjection(deps: PluginResourceProjection, a
         .map((permission) => ({
           kind: permission.kind,
           labelKey: permission.labelKey,
-          title: permissionText(permission.labelKey, permission.labelArgs),
+          title: permissionText(`settings.ghosts.perm.${permission.labelKey}`, permission.labelArgs),
           description: [
             permission.detailKey
-              ? permissionText(permission.detailKey, permission.detailArgs)
+              ? permissionText(`settings.ghosts.perm.${permission.detailKey}`, permission.detailArgs)
               : '',
             permission.detail ?? '',
+            ...pageBrowserFeatureLines(permission.pageBrowserFeatures, permissionText),
           ]
             .filter(Boolean)
             .join('\n\n'),
