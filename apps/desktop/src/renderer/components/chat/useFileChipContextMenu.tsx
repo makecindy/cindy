@@ -23,10 +23,10 @@ import { formatFileLocation, type FileLocation } from '@/lib/fileLocation';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuFixedAnchor,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
-  DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import {
   openDirInSidebarFileBrowser,
@@ -263,20 +263,7 @@ export function useFileChipContextMenu({
           if (!open) setMenuPos(null);
         }}
       >
-        <DropdownMenuTrigger asChild>
-          <span
-            aria-hidden
-            data-fixed-menu-anchor
-            style={{
-              position: 'fixed',
-              left: menuPos?.x ?? 0,
-              top: menuPos?.y ?? 0,
-              width: 0,
-              height: 0,
-              pointerEvents: 'none',
-            }}
-          />
-        </DropdownMenuTrigger>
+        <DropdownMenuFixedAnchor x={menuPos?.x ?? 0} y={menuPos?.y ?? 0} />
         <DropdownMenuContent
           align="start"
           sideOffset={2}

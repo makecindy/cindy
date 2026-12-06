@@ -179,6 +179,41 @@ it('persists cooldowns across restart, fences both windows and leaves a second P
   expect((await command(storage, a, { action: 'snapshot' })).entries[0]).toMatchObject({ status: 'sent', messageId: 'receipt' });
 });
 
+// Regression (Gatekeeper P1): after a 429 cooldown expires and the automatic retry fails for a
+// non-429 reason (e.g. AUTH_REQUIRED without retryAt), the stale retryAt must be cleared so
+// auth recovery can claim and resend without wedging the room's FIFO queue.
+it('clears expired 429 retryAt when the post-cooldown retry fails with AUTH_REQUIRED', async () => {
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+  const storage = make();
+  const a = windowSender().sender;
+  const row = draft('rate-then-auth');
+  const input = row.input as unknown as BotGroupSendInput;
+  const post = vi.fn()
+    .mockResolvedValueOnce({ ok: false, errorCode: 'SERVICE_ERROR', message: 'limited', retryAt: 8_000, postRateLimited: true })
+    .mockResolvedValueOnce({ ok: false, errorCode: 'AUTH_REQUIRED', message: 'AUTH_REQUIRED' })
+    .mockResolvedValueOnce({ ok: true, messageId: 'sent-after-auth' });
+
+  await enqueue(storage, a, row);
+  await storage.send(a, input, await claim(storage, a, row), post);
+  expect((await command(storage, a, { action: 'snapshot' })).entries[0]).toMatchObject({
+    status: 'sending', retryAt: 8_000, postRateLimited: true,
+  });
+
+  now.mockReturnValue(8_000);
+  await storage.send(a, input, await claim(storage, a, row), post);
+  const failed = (await command(storage, a, { action: 'snapshot' })).entries[0]!;
+  expect(failed).toMatchObject({ status: 'failed', retryable: true });
+  expect(failed.retryAt).toBeUndefined();
+  expect(failed.postRateLimited).toBeUndefined();
+
+  // Recovery can immediately claim and send once authenticated, without needing a manual action='retry'.
+  await storage.send(a, input, await claim(storage, a, row), post);
+  expect((await command(storage, a, { action: 'snapshot' })).entries[0]).toMatchObject({
+    status: 'sent', messageId: 'sent-after-auth',
+  });
+  expect(post).toHaveBeenCalledTimes(3);
+});
+
 it.each(['destroyed', 'render-process-gone', 'did-navigate'])('%s releases preparation but not a Main request still in flight', async event => {
   const storage = make(); const a = windowSender(); const b = windowSender().sender; const row = draft('a');
   await enqueue(storage, a.sender, row);

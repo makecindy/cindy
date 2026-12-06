@@ -207,6 +207,7 @@ beforeEach(() => {
       cleared_at INTEGER,
       user_send_at INTEGER,
       last_activity_at INTEGER,
+      inbox_handled_at INTEGER,
       active_turn_started_at INTEGER,
       last_turn_ended_at INTEGER,
       created_at INTEGER NOT NULL DEFAULT 1700000000000,

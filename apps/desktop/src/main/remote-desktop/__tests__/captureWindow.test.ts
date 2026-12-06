@@ -533,3 +533,64 @@ it('handles a half-destroyed webContents getter during contents read and dispose
   expect(next.contents).toBeNull();
   expect(failedOnClose).toHaveBeenCalledTimes(1);
 });
+
+// Regression: destroying the desktop capture window synchronously in stopVideo() killed the
+// renderer before RTCPeerConnection.close() flushed TURN REFRESH lifetime=0, leaking coturn
+// allocations for 600s and exhausting user-quota. Existing captureWindow tests only exercised
+// beforeDestroy on files/direct modes. Minimal input: registered desktop window disposed with
+// beforeDestroy detaches IPC immediately, lets a replacement start, and skips beforeDestroy
+// before registration or in recording mode. Tier: unit.
+it('runs beforeDestroy on registered desktop capture windows without blocking a replacement owner', async () => {
+  const failed = vi.fn();
+  const owner = new DesktopCaptureWindow(failed, 'desktop');
+
+  // Unregistered desktop window must still destroy immediately without invoking beforeDestroy.
+  const earlyReady = owner.start();
+  const earlyWin = fake.windows[0];
+  const earlyHook = vi.fn();
+  owner.dispose(earlyHook);
+  await expect(earlyReady).rejects.toThrow('DESKTOP_VIDEO_STOPPED');
+  expect(earlyHook).not.toHaveBeenCalled();
+  expect(earlyWin.destroyed).toBe(true);
+
+  // Registered desktop window detaches IPC immediately and hands teardown to beforeDestroy.
+  const ready = owner.start();
+  const firstWin = fake.windows[1];
+  const firstEvent = event(firstWin);
+  owner.registered(firstEvent);
+  await ready;
+
+  let destroyFirst: (() => void) | undefined;
+  const beforeDestroy = vi.fn((contents, destroy) => {
+    expect(contents).toBe(firstWin.webContents);
+    destroyFirst = destroy;
+  });
+  owner.dispose(beforeDestroy);
+  expect(beforeDestroy).toHaveBeenCalledOnce();
+  expect(firstWin.destroyed).toBe(false);
+  expect(owner.contents).toBeNull();
+  expect(() => owner.assertSender(firstEvent)).toThrow('PERMISSION_DENIED');
+
+  // A replacement capture window can start before the old window finishes closing.
+  const replacementReady = owner.start();
+  const secondWin = fake.windows[2];
+  owner.registered(event(secondWin));
+  await replacementReady;
+  destroyFirst?.();
+  expect(firstWin.destroyed).toBe(true);
+  expect(secondWin.destroyed).toBe(false);
+  expect(owner.contents).toBe(secondWin.webContents);
+  expect(failed).not.toHaveBeenCalled();
+  owner.dispose();
+
+  // Recording mode never defers destruction.
+  const recording = new DesktopCaptureWindow(vi.fn(), 'recording');
+  const recReady = recording.start();
+  const recWin = fake.windows[3];
+  recording.registered(event(recWin));
+  await recReady;
+  const recHook = vi.fn();
+  recording.dispose(recHook);
+  expect(recHook).not.toHaveBeenCalled();
+  expect(recWin.destroyed).toBe(true);
+});

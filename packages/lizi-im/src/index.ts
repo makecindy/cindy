@@ -183,6 +183,26 @@ export type {
 export { WecomIM, createWecomIM } from './wecom/index.js';
 export type { WecomConfigState, WecomIMOptions } from './wecom/index.js';
 export {
+  requestWecomAppRegistration,
+  pollWecomAppRegistration,
+  buildWecomQrPageUrl,
+  defaultWecomHttpGetJson,
+  wecomPlatformCode,
+} from './wecom/appRegistration.js';
+export type {
+  WecomAppRegistrationBeginResult,
+  WecomAppRegistrationPollResult,
+  WecomAppRegistrationSuccessResult,
+  WecomHttpGetJson,
+} from './wecom/appRegistration.js';
+export {
+  buildWecomTemplateCard,
+  parseWecomButtonKey,
+  stripMarkdownForWecomCard,
+  WECOM_CARD_MAX_BUTTONS,
+  WECOM_CARD_PAGE_SIZE,
+} from './wecom/cards.js';
+export {
   decodeWecomLane,
   encodeWecomGroupLane,
   chunkWecomMarkdown,

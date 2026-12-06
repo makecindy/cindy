@@ -2,7 +2,7 @@
  * 测试价值
  * - 生产入口与可观察结果：createAutoUsageProfileStore / buildAutoUsageProfile / pickModelGroupCandidate /
  *   createModelGroupResolver / modelGroupWhyText / modelGroupsConfigForRemote / modelGroupResolveResultForRemote。
- * - 规则依据：智能路由「自动（expiring）」融合本机近 14 天用量画像、余量分析、实时并发与按量付费兜底；
+ * - 规则依据：智能路由「自动（expiring）」融合本机近 14 天用量画像、余量分析、实时并发与用户设置的优先级；
  *   严格本机内存封闭不跨设备下发；「试一下」与任务说明准确归因，避免备用项「才重置」语义矛盾。
  * - 现有覆盖缺口：pick.test.ts 只覆盖纯配额 urgency 排序，未覆盖无配额共享/远端源不被淘汰、本机用量偏好、
  *   按量付费兜底、实时并发分流、SWR/0ms 同步读画像、切账号隔离以及 standbyQuotaNeutral 修复。
@@ -24,7 +24,7 @@ import {
   type ModelGroupsConfig,
 } from '../../../shared/modelGroups.js';
 import { modelGroupWhyText } from '../../../shared/modelGroupRouteNoteText.js';
-import { defaultModelGroupSourceTier } from '../../../shared/providerQuotaSource.js';
+import { isPayAsYouGoProvider, isPayAsYouGoRoute } from '../../../shared/providerQuotaSource.js';
 import {
   buildAutoUsageProfile,
   createAutoUsageProfileStore,
@@ -148,7 +148,7 @@ describe('pickModelGroupCandidate · smart Auto (expiring)', () => {
   const candidates: ModelGroupRoute['candidates'] = [
     { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-astra' },
     { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-astra', agentDeviceId: 'share:team1' },
-    { agentKind: 'codex', providerId: 'openai-api', model: 'gpt-6.2-astra' },
+    { agentKind: 'codex', providerId: 'openai-api', model: 'gpt-6.2-astra', tier: 'fallback' },
   ];
 
   it('routes to unknown-quota shared source when personal subscription is tight and keeps PAYG in reserve', () => {
@@ -303,7 +303,7 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
           candidates: [
             { agentKind: 'codex', providerId: 'sub-a', model: 'gpt-6' },
             { agentKind: 'codex', providerId: 'sub-b', model: 'gpt-6' },
-            { agentKind: 'codex', providerId: 'api-key', model: 'gpt-6' },
+            { agentKind: 'codex', providerId: 'api-key', model: 'gpt-6', tier: 'fallback' },
           ],
         }],
       }),
@@ -323,10 +323,8 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
     expect(onCommitPick).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'sub-b', model: 'gpt-6' }));
   });
 
-  // 回归(2026-12-03 用户反馈与裁决)：企业 BYOK(source=organization, access.kind=managed)读不到余额，
-  // 此前因漏判进入主力池并以 0.85 底分反超剩 73% 的健康 OpenAI 订阅；现在默认分为「主力(订阅) → 备用(BYOK/分享) → 兜底(个人 API Key)」，
-  // 同时允许用户在路由配置里逐个来源覆盖 tier(例如把公司 BYOK 提为主力、把个人订阅降为备用或兜底)。
-  it('ranks organization BYOK in secondary tier by default and honors per-source user tier overrides', async () => {
+  // 模型组 §3：三种计费来源均未设档时可在同档竞争；显式选择的三档要同时支配落点和预览理由。
+  it('defaults subscription, BYOK and PAYG rows to primary and routes by manually assigned tiers', async () => {
     const subView = {
       id: 'openai',
       name: 'OpenAI',
@@ -360,8 +358,7 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
       models: { codex: [{ id: 'gpt-6.2-astra', name: 'GPT-6.2-Astra', mode: 'chat' }] },
     } as unknown as ProviderView;
 
-    // 即使 BYOK 近期有高频用量记录，且订阅刚过周期初(剩 73%、还剩 6.15 天 → u=0.831 < 0.85)，
-    // 默认档位下健康订阅(主力)仍严格优先于企业 BYOK(备用)与个人 API Key(兜底)。
+    // 同档时高频使用的 BYOK 可优先于仍有余量的订阅。
     const byokHeavyProfile = buildAutoUsageProfile([
       { providerId: 'byok-openai-codex', model: 'byok-openai-codex/gpt-6.2-astra', atMs: NOW - HOUR, tokens: 120_000 },
       { providerId: 'byok-openai-codex', model: 'byok-openai-codex/gpt-6.2-astra', atMs: NOW - DAY, tokens: 120_000 },
@@ -390,10 +387,17 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
       now: () => NOW,
     });
 
-    // 1) 默认三档：主力订阅胜出，BYOK 标 secondaryReserve，API Key 标 paygReserve
-    const defaultPick = await resolver.resolve({ selection: { type: 'route', id: 'r-tiers' }, dryRun: true });
-    expect(defaultPick).toMatchObject({ outcome: 'routed', route: { providerId: 'openai' } });
-    expect(defaultPick.trace.map((entry) => [entry.providerId, entry.state, entry.why])).toEqual([
+    const resolve = () => resolver.resolve({ selection: { type: 'route', id: route.id }, dryRun: true });
+    const allPrimary = await resolve();
+    expect(allPrimary).toMatchObject({ outcome: 'routed', route: { providerId: byokView.id }, why: 'usageHabit' });
+    expect(allPrimary.trace[2]).toMatchObject({ providerId: apiView.id, state: 'standby', why: 'standby' });
+
+    const [subscription, byok, apiKey] = route.candidates;
+    const configured = [subscription, { ...byok, tier: 'secondary' }, { ...apiKey, tier: 'fallback' }] satisfies ModelGroupRoute['candidates'];
+    route = { ...route, candidates: configured };
+    const configuredPick = await resolve();
+    expect(configuredPick).toMatchObject({ outcome: 'routed', route: { providerId: subView.id } });
+    expect(configuredPick.trace.map((entry) => [entry.providerId, entry.state, entry.why])).toEqual([
       ['openai', 'picked', 'expiring'],
       ['byok-openai-codex', 'standby', 'secondaryReserve'],
       ['openai-api', 'standby', 'paygReserve'],
@@ -409,16 +413,9 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
       ['openai-api', 'standby', 'paygReserve'],
     ]);
 
-    // 3) 用户把公司 BYOK 调为「主力」、个人订阅调为「兜底」：反转生效，且订阅标 tierReserve(非 paygReserve)
+    // 用户把 BYOK 提到主力、把订阅降为兜底。
     subWindows = [week(27, Math.round(6.15 * 24))];
-    route = {
-      ...route,
-      candidates: [
-        { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-astra', tier: 'fallback' },
-        { agentKind: 'codex', providerId: 'byok-openai-codex', model: 'byok-openai-codex/gpt-6.2-astra', tier: 'primary' },
-        { agentKind: 'codex', providerId: 'openai-api', model: 'gpt-6.2-astra' },
-      ],
-    };
+    route = { ...route, candidates: [{ ...subscription, tier: 'fallback' }, { ...byok, tier: 'primary' }, configured[2]] };
     const inverted = await resolver.resolve({ selection: { type: 'route', id: 'r-tiers' }, dryRun: true });
     expect(inverted).toMatchObject({ outcome: 'routed', route: { providerId: 'byok-openai-codex' } });
     expect(inverted.trace[0]).toMatchObject({ providerId: 'openai', state: 'standby', why: 'tierReserve' });
@@ -448,14 +445,7 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
 
     // 主力订阅断开(available:false)、备用 BYOK 与兜底 API Key 均可用 → BYOK 标 secondaryFallback（而非 order）
     resolverViews = [unavailableSub, byokView, apiView];
-    route = {
-      ...route,
-      candidates: [
-        { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-astra' },
-        { agentKind: 'codex', providerId: 'byok-openai-codex', model: 'byok-openai-codex/gpt-6.2-astra' },
-        { agentKind: 'codex', providerId: 'openai-api', model: 'gpt-6.2-astra' },
-      ],
-    };
+    route = { ...route, candidates: configured };
     const disconnectedPrimaryPick = await fallbackResolver.resolve({ selection: { type: 'route', id: 'r-tiers' }, dryRun: true });
     expect(disconnectedPrimaryPick).toMatchObject({ outcome: 'routed', route: { providerId: 'byok-openai-codex' }, why: 'secondaryFallback' });
 
@@ -464,13 +454,18 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
     expect(modelGroupResolveResultFromRemote(remoteSecondary)).toMatchObject({ outcome: 'routed', why: 'secondaryFallback' });
   });
 
-  // 回归(独立审查 P1 #1 / P2 #4)：本地 Zhipu/Z.AI 编码套餐、Kimi/OpenCode Go、本地 Ollama(auth=none)均属默认主力，
-  // 即使被用户手动移到兜底档也标 tierReserve(而非 paygReserve)；只有真正的个人按量 API Key / 账号池按量 Key / Cindy AI 默认兜底。
+  // 同一供应商的引擎分别走套餐与按量端点，只有手动设为兜底时才显示相应的计费说明。
   it.each([
-    ['Kimi Coding', 'https://api.kimi.com/coding/v1'],
-    ['OpenCode Go', 'https://opencode.ai/zen/go/v1'],
-    ['GLM Coding Plan', 'https://open.bigmodel.cn/api/coding/paas/v4'],
-  ])('uses the candidate engine rather than the provider-wide %s tier when routing', async (name, upstream) => {
+    ['Kimi Coding', 'https://api.kimi.com/coding/v1', 'kimi'],
+    ['Command Code', 'https://api.commandcode.ai/provider/v1', 'command-code'],
+    ['OpenCode Go', 'https://opencode.ai/zen/go/v1', 'opencode-go'],
+    ['GLM Coding Plan', 'https://open.bigmodel.cn/api/coding/paas/v4', 'zhipu'],
+    ['Step Plan', 'https://api.stepfun.com/step_plan/v1', 'stepfun-plan'],
+    ['Bailian', 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic', null],
+    ['MiMo', 'https://token-plan-cn.xiaomimimo.com/anthropic', null],
+    ['Volcengine', 'https://ark.cn-beijing.volces.com/api/plan', null],
+    ['Tencent', 'https://api.lkeap.cloud.tencent.com/coding/anthropic', null],
+  ] as const)('keeps %s billing and engine quotas independent of source priority', async (name, upstream, plan) => {
     const model = { id: 'test-model', name: 'Test Model', mode: 'chat' };
     const mixed = {
       id: 'mixed', name, source: 'user', connected: true,
@@ -481,22 +476,76 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
     } as unknown as ProviderView;
     const byok = { ...mixed, id: 'byok-backup', source: 'organization', access: { kind: 'managed' } } as ProviderView;
     const candidate = { agentKind: 'pi', providerId: mixed.id, model: model.id } as const;
-    let route = autoRoute([candidate, { ...candidate, providerId: byok.id }]);
+    const backup = { ...candidate, providerId: byok.id };
+    let route = autoRoute([candidate, backup]);
     const resolver = createModelGroupResolver({
       config: () => ({ routes: [route] }),
       views: async () => [mixed, byok],
       agents: () => ['claude-code', 'pi'],
       harnessInstalled: async () => true,
-      quotaWindows: async () => new Map(),
+      quotaWindows: async () => plan
+        ? new Map([['mixed', [{ plan, agent: 'claude-code', usedPercent: 52, windowMs: 7 * 86400000, resetAtMs: null }]]])
+        : new Map(),
       scope: () => 'owner',
       now: () => NOW,
     });
     const resolve = () => resolver.resolve({ selection: { type: 'route', id: route.id }, dryRun: true });
 
-    expect(defaultModelGroupSourceTier({ providerId: mixed.id, provider: mixed })).toBe('primary');
-    expect(await resolve()).toMatchObject({ outcome: 'routed', route: { providerId: byok.id } });
-    route = { ...route, candidates: [...route.candidates, { ...candidate, agentKind: 'cc' }] };
-    expect(await resolve()).toMatchObject({ outcome: 'routed', route: { providerId: mixed.id, agentKind: 'cc' } });
+    expect(isPayAsYouGoProvider(mixed, 'claude-code')).toBe(false);
+    expect(isPayAsYouGoProvider(mixed, 'pi')).toBe(true);
+    const metered = await resolve();
+    expect(metered).toMatchObject({ outcome: 'routed', route: { providerId: mixed.id, agentKind: 'pi' } });
+    expect(metered.trace.find(entry => entry.providerId === mixed.id)?.quota).toBeNull();
+
+    route = autoRoute([
+      { ...candidate, tier: 'fallback' },
+      backup,
+      { ...candidate, agentKind: 'cc', tier: 'fallback' },
+    ]);
+    const reserved = await resolve();
+    expect(reserved).toMatchObject({ outcome: 'routed', route: { providerId: byok.id } });
+    expect(reserved.trace.map((entry) => entry.why)).toEqual(['paygReserve', 'order', 'tierReserve']);
+
+    expect(reserved.trace.find(entry => entry.agentKind === 'cc')?.quota).toEqual(
+      plan ? expect.objectContaining({ usedPercent: 52 }) : null,
+    );
+  });
+
+  it('keeps an exhausted Command Code engine from disabling another engine on the same connection', async () => {
+    const upstream = 'https://api.commandcode.ai/provider/v1';
+    const model = { id: 'test-model', name: 'Test Model' };
+    const provider = {
+      id: 'command', name: 'Command Code', connected: true, auth: { method: 'apiKey' }, access: { kind: 'api' },
+      agents: ['claude-code', 'pi'], models: { 'claude-code': [model], pi: [model] },
+      routing: { 'claude-code': { upstream }, pi: { upstream } },
+    } as unknown as ProviderView;
+    const route = autoRoute([
+      { agentKind: 'cc', providerId: provider.id, model: model.id },
+      { agentKind: 'pi', providerId: provider.id, model: model.id },
+    ]);
+    const resolver = createModelGroupResolver({
+      config: () => ({ routes: [route] }), views: async () => [provider], agents: () => ['claude-code', 'pi'],
+      harnessInstalled: async () => true, scope: () => 'owner', now: () => NOW,
+      quotaWindows: async () => new Map([[provider.id, [
+        { plan: 'command-code', agent: 'claude-code', ...week(100, 24) },
+        { plan: 'command-code', agent: 'pi', ...week(20, 24) },
+      ]]]),
+    });
+    const result = await resolver.resolve({ selection: { type: 'route', id: route.id }, dryRun: true });
+    expect(result).toMatchObject({ outcome: 'routed', route: { agentKind: 'pi' } });
+    expect(result.trace).toEqual(expect.arrayContaining([
+      expect.objectContaining({ agentKind: 'cc', quota: expect.objectContaining({ usedPercent: 100 }) }),
+      expect.objectContaining({ agentKind: 'pi', quota: expect.objectContaining({ usedPercent: 20 }) }),
+    ]));
+  });
+
+  it('distinguishes the metered GLM preset from a Coding Plan on the same Messages URL', () => {
+    const glm = (catalogPresetId: string) => ({
+      auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: { 'claude-code': { upstream: 'https://api.z.ai/api/anthropic', catalogPresetId } },
+    }) as unknown as ProviderView;
+    expect(isPayAsYouGoProvider(glm('zhipu-glm-global'), 'claude-code')).toBe(true);
+    expect(isPayAsYouGoProvider(glm('zai-coding-plan-global'), 'claude-code')).toBe(false);
   });
 
   it('uses the redacted GLM hints without assuming a legacy mixed provider offers a plan on every engine', () => {
@@ -507,17 +556,16 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
     } as unknown as ProviderView & { zhipuCodingPlanUsage: boolean };
     const current = { ...legacy, zhipuCodingPlanUsageAgents: ['claude-code'] };
     const single = { ...legacy, routing: { 'claude-code': legacy.routing['claude-code'] } };
-    const tier = (provider: typeof legacy, agentKind?: 'cc' | 'pi') =>
-      defaultModelGroupSourceTier({ providerId: provider.id, provider, agentKind });
+    const payg = (provider: typeof legacy, agent: 'claude-code' | 'pi') =>
+      isPayAsYouGoRoute({ providerId: provider.id, provider, agent });
 
-    expect(tier(legacy)).toBe('primary');
-    expect(tier(legacy, 'pi')).toBe('fallback');
-    expect(tier(single, 'cc')).toBe('primary');
-    expect(tier(current, 'cc')).toBe('primary');
-    expect(tier(current, 'pi')).toBe('fallback');
+    expect(payg(legacy, 'pi')).toBe(true);
+    expect(payg(single, 'claude-code')).toBe(false);
+    expect(payg(current, 'claude-code')).toBe(false);
+    expect(payg(current, 'pi')).toBe(true);
   });
 
-  it('classifies default tiers across coding plans, local no-auth models, shares, BYOK, plugin engines, and PAYG sources', async () => {
+  it('distinguishes metered keys from coding plans, local models and shares in fallback explanations', async () => {
     const zhipuLocal = {
       id: 'zhipu-coding',
       name: 'Zhipu Coding',
@@ -548,12 +596,11 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
       access: { kind: 'api' },
     } as unknown as ProviderView;
 
-    expect(defaultModelGroupSourceTier({ providerId: 'zhipu-coding', provider: zhipuLocal })).toBe('primary');
-    expect(defaultModelGroupSourceTier({ providerId: 'ollama', provider: ollamaLocal })).toBe('primary');
-    expect(defaultModelGroupSourceTier({ providerId: 'xd', provider: xdView })).toBe('fallback');
-    expect(defaultModelGroupSourceTier({ providerId: 'openai', agentDeviceId: 'share:s1' })).toBe('secondary');
-    expect(defaultModelGroupSourceTier({ agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy' })).toBe('primary');
-    expect(defaultModelGroupSourceTier({ providerId: 'openai', accountPayAsYouGo: true })).toBe('fallback');
+    expect(isPayAsYouGoRoute({ providerId: zhipuLocal.id, provider: zhipuLocal, agent: 'claude-code' })).toBe(false);
+    expect(isPayAsYouGoRoute({ providerId: ollamaLocal.id, provider: ollamaLocal, agent: 'pi' })).toBe(false);
+    expect(isPayAsYouGoRoute({ providerId: xdView.id, provider: xdView, agent: 'pi' })).toBe(true);
+    expect(isPayAsYouGoRoute({ providerId: xdView.id, provider: xdView, agentDeviceId: 'share:s1', agent: 'pi' })).toBe(false);
+    expect(isPayAsYouGoRoute({ providerId: 'openai', accountPayAsYouGo: true, agent: 'codex' })).toBe(true);
 
     // 本地 Ollama 移入兜底档后，应标 tierReserve（而非 paygReserve）
     const route: ModelGroupRoute = {
@@ -579,9 +626,8 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
     expect(res.trace[1]).toMatchObject({ providerId: 'ollama', state: 'standby', why: 'tierReserve' });
   });
 
-  // 嵌套合并路由：外层自定义路由引用 auto:anthropic 与 auto:openai；当 auto:openai 内只剩备用档 BYOK、
-  // 而 auto:anthropic 仍有主力订阅时，外层优先选主力订阅，除非用户显式给外层行设定了 tier。
-  it('propagates effective inner tier and outer row tier across merged provider references', () => {
+  // 外层行未设置档位、里层只剩备用时，仍以主力竞争；调外层只改变整行，调内层只改变成员。
+  it('routes merged rows by their own priority even when the winning member is a backup', () => {
     const config: Pick<ModelGroupsConfig, 'routes' | 'sourceRoutes'> = {
       sourceRoutes: [
         { id: 'auto:anthropic', name: 'Anthropic', strategy: 'expiring', sources: [{ providerId: 'anthropic' }] },
@@ -598,7 +644,7 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
           parent: { id: 'auto:openai', name: 'OpenAI', model: 'astra' },
           candidates: [
             { agentKind: 'codex', providerId: 'openai', model: 'astra' },
-            { agentKind: 'codex', providerId: 'byok-1', model: 'byok-codex/astra' },
+            { agentKind: 'codex', providerId: 'byok-1', model: 'byok-codex/astra', tier: 'secondary' },
           ],
         },
       ],
@@ -611,18 +657,18 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
       ],
     };
     const expanded = expandMergedSources(outer, config);
-    // openai 订阅耗尽，auto:openai 只剩备用档 byok-1；anthropic 订阅仍健康(u=0.75 < 0.78)，外层应选主力 anthropic。
+    // openai 订阅耗尽，auto:openai 只剩备用档 byok-1；外层两行均默认主力，byok-1 的同档得分更高。
     const picked = pickModelGroupCandidate(
       expanded,
       [
-        fact([week(35, Math.round(6.1 * 24))], { defaultTier: 'primary' }),
-        fact([week(100, 12)], { defaultTier: 'primary' }),
-        fact(null, { defaultTier: 'secondary' }),
+        fact([week(35, Math.round(6.1 * 24))]),
+        fact([week(100, 12)]),
+        fact(null),
       ],
       { now: NOW },
     );
-    expect(picked.index).toBe(0);
-    expect(picked.trace[2]).toMatchObject({ state: 'standby', why: 'secondaryReserve' });
+    expect(picked.index).toBe(2);
+    expect(picked.trace[0]).toMatchObject({ state: 'standby', why: 'standby' });
 
     // 外层将 auto:openai 整行设为兜底且行内两项均健康时，被外层挡住的行内备选成员也继承 tierReserve（不会在预览里排到代表前面）。
     const outerDowngraded = expandMergedSources({
@@ -635,9 +681,9 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
     const pickedDowngraded = pickModelGroupCandidate(
       outerDowngraded,
       [
-        fact([week(35, Math.round(6.1 * 24))], { defaultTier: 'primary' }),
-        fact([week(25, Math.round(5.5 * 24))], { defaultTier: 'primary' }),
-        fact(null, { defaultTier: 'secondary' }),
+        fact([week(35, Math.round(6.1 * 24))]),
+        fact([week(25, Math.round(5.5 * 24))]),
+        fact(null),
       ],
       { now: NOW },
     );
@@ -656,9 +702,9 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
     const pickedOverridden = pickModelGroupCandidate(
       outerOverridden,
       [
-        fact([week(35, Math.round(6.1 * 24))], { defaultTier: 'primary' }),
-        fact([week(100, 12)], { defaultTier: 'primary' }),
-        fact(null, { defaultTier: 'secondary' }),
+        fact([week(35, Math.round(6.1 * 24))]),
+        fact([week(100, 12)]),
+        fact(null),
       ],
       { now: NOW },
     );

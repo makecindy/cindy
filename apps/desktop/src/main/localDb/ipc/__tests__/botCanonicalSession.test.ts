@@ -342,7 +342,7 @@ function createDb(filename = ':memory:'): void {
       fast_mode INTEGER NOT NULL DEFAULT 0,
       plan_mode_enabled INTEGER NOT NULL DEFAULT 0,
       cleared_at INTEGER,
-      pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER,
+      pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER, inbox_handled_at INTEGER,
       hidden_at INTEGER,
       notifications_muted INTEGER NOT NULL DEFAULT 0,
       summary TEXT,
@@ -2845,6 +2845,44 @@ describe('Bot canonical Session lifecycle', () => {
     if (!chat.ok) throw new Error(chat.message);
     expect(read(chat.sessionId)).toMatchObject({ workspace_kind: 'dialogue', project_dir: '/development',
       working_dir: expect.stringContaining('chat-workspaces') });
+  });
+
+  it('switches a group lane for per-group model override, resets on follow-buddy null, and clamps :policy:ro to ask', async () => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'")
+      .run(JSON.stringify({ permissions: 'trusted', harness: 'codex', model: 'gpt-5-primary' }));
+    const read = (id: string) => h.sqlite!.prepare('SELECT model, agent_kind, permission_mode, status FROM sessions WHERE id = ?').get(id);
+
+    const base = await ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 }, modelRoute: null,
+    });
+    if (!base.ok) throw new Error(base.message);
+    const baseRow = read(base.sessionId) as { model: string; agent_kind: string };
+
+    const overridden = await ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 },
+      modelRoute: { agentKind: 'claude-code', model: 'claude-opus-4-6', providerId: null, effort: 'high' },
+    });
+    if (!overridden.ok) throw new Error(overridden.message);
+    expect(overridden.sessionId).not.toBe(base.sessionId);
+    expect(read(base.sessionId)).toMatchObject({ status: 'archived' });
+    expect(read(overridden.sessionId)).toMatchObject({ model: 'claude-opus-4-6', agent_kind: 'cc', status: 'active' });
+
+    const reset = await ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 }, modelRoute: null,
+    });
+    if (!reset.ok) throw new Error(reset.message);
+    expect(reset.sessionId).not.toBe(overridden.sessionId);
+    expect(read(overridden.sessionId)).toMatchObject({ status: 'archived' });
+    expect(read(reset.sessionId)).toMatchObject({ model: baseRow.model, agent_kind: baseRow.agent_kind, status: 'active' });
+
+    const roLane = await ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group RO',
+      chatAccess: { mode: 'tools', revision: 2, guestPolicy: 'ro' },
+      projectDir: '/development',
+    });
+    if (!roLane.ok) throw new Error(roLane.message);
+    expect(read(roLane.sessionId)).toMatchObject({ permission_mode: 'ask', status: 'active' });
   });
 
   it('resolves Bot history ids in main and never accepts a renderer-owned search scope', async () => {
@@ -6341,7 +6379,7 @@ describe('Teammate model selection shares profile persistence and route reconcil
       const listed = await service.models({ callerSessionId: sessionId });
       if (!listed.ok) throw new Error(listed.message);
       const choice = listed.available.find(item => item.route.harness === 'acp' && item.route.model === 'gemini-3-pro');
-      expect(choice).toMatchObject({ teammateOnly: true, route: { providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro' } });
+      expect(choice).toMatchObject({ route: { harness: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro' } });
       const alias = listed.available.find(item => item.route.model === 'gemini-3-pro ');
       // #12940, DB tier: distinct catalog IDs can collapse to one persisted route.
       const before = await invoke('local-db:bots:get', 'bot-1');
@@ -6579,4 +6617,78 @@ describe('Bot capability Skill catalog', () => {
     expect(order).toEqual(['prepare', 'list']);
     expect(result.skill.map((entry) => entry.name)).toContain('release-check');
   });
+
+  // 依据：PR #14634 第八轮复审 P2 回归（伙伴 models / setDefaultModel / updateProfile 远程目录读取须绑定原 DB 实例，同账号换 DB 后须在发包前拦截）。
+  // 覆盖缺口：此前 botCapabilityService context().assertOwner 仅检查 activeOwnerScopeKey，不比较 DB 实例。
+  // 最小失败输入（db）：保持 ownerScopeKey 不变、等待远程目录期间替换 h.db 为新实例，断言三类入口返回 ok:false 且模拟传输发送为 0。
+  it.each(['models', 'setDefaultModel', 'updateProfile'] as const)(
+    'blocks %s remote catalog send when the DB instance changes under the same account',
+    async (op) => {
+      const canonical = await invoke('local-db:bots:create-canonical-session', {
+        botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+      });
+      const sessionId = canonical.session.id as string;
+      const service = createBotCapabilityService(capabilityDeps);
+      const control = await import('../../../maker-ipc/appDefaultModelControl.js');
+      const remoteChoiceId = JSON.stringify(['claude', 'anthropic', 'claude-sonnet-4-6', 'peer-b']);
+
+      const enteredWait = Promise.withResolvers<void>();
+      const releaseWait = Promise.withResolvers<void>();
+      const transportSend = vi.fn();
+      const simulateRemoteSend = async (preSend?: () => void) => {
+        preSend?.();
+        enteredWait.resolve();
+        await releaseWait.promise;
+        preSend?.();
+        transportSend();
+      };
+
+      const inspectSpy = vi.spyOn(control, 'inspectTeammateModelChoices').mockImplementation(async (options) => {
+        await simulateRemoteSend(options?.preSend);
+        return { current: null, location: 'peer-b', available: [] };
+      });
+      const changeSpy = vi.spyOn(control, 'changeAppDefaultModel').mockImplementation(
+        async (_id, _effort, _assertCaller, _fastMode, preSend) => {
+          await simulateRemoteSend(preSend);
+          return {
+            current: {
+              harness: 'claude',
+              providerId: 'anthropic',
+              model: 'claude-sonnet-4-6',
+              effort: '',
+              fastMode: false,
+              agentDeviceId: 'peer-b',
+            },
+          };
+        },
+      );
+
+      const originalDb = h.db;
+      const replacementSqlite = new Database(':memory:');
+      try {
+        const pending = op === 'models'
+          ? service.models({ callerSessionId: sessionId, agentDeviceId: 'peer-b' })
+          : op === 'setDefaultModel'
+            ? service.setDefaultModel({ callerSessionId: sessionId, id: remoteChoiceId })
+            : service.updateProfile({
+              callerSessionId: sessionId,
+              expectedVersion: 1,
+              modelChain: [{ id: remoteChoiceId }],
+            });
+
+        await enteredWait.promise;
+        // Same account (h.ownerScopeKey unchanged), new DB instance.
+        h.db = drizzle(replacementSqlite);
+        releaseWait.resolve();
+
+        expect(await pending).toMatchObject({ ok: false });
+        expect(transportSend).not.toHaveBeenCalled();
+      } finally {
+        h.db = originalDb;
+        replacementSqlite.close();
+        inspectSpy.mockRestore();
+        changeSpy.mockRestore();
+      }
+    },
+  );
 });

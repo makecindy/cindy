@@ -184,6 +184,15 @@ export async function selectSessionWithCount(
   return (await selectSessionsByIds(db, [id], includePluginSession))[0];
 }
 
+export async function selectOrdinarySessionWithCount(
+  db: DbClient['drizzle'], id: string,
+): Promise<SessionRowWithCount | undefined> {
+  const [row] = await db.select(sessionReadSelection(false)).from(sessions)
+    .where(and(eq(sessions.id, id), ne(sessions.status, 'deleted'), ordinaryTaskListFilter()))
+    .limit(1);
+  return row && flattenSessionReadRow(row);
+}
+
 /**
  * Authoritative host-side check for whether `sessionId` is currently attached to an IM binding.
  * Uses `idx_im_bindings_target` on `im_bindings`. Minimal test schemas that omit `im_bindings`

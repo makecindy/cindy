@@ -9,7 +9,6 @@ import type { WecomIM } from '@cindy/im';
 import { createImOrchestrator, type ImOrchestrator } from '../shared/orchestrator';
 import type { ImOrchestratorConfig } from '../shared/types';
 import { buildWecomAdapter } from './adapter';
-import { WecomTextInteractions } from './textInteractions';
 
 export interface WireWecomOrchestratorOptions {
   /** 注册表键(缺省 = 渠道名, 即设置页那份)。 */
@@ -23,9 +22,8 @@ export function wireWecomOrchestrator(
   config: ImOrchestratorConfig,
   options: WireWecomOrchestratorOptions = {},
 ): ImOrchestrator {
-  const interactions = new WecomTextInteractions(wecomIm);
   return createImOrchestrator(
-    buildWecomAdapter(wecomIm, interactions, config, {
+    buildWecomAdapter(wecomIm, null, config, {
       ...(options.companionBotId ? { companionBotId: options.companionBotId } : {}),
     }),
     {

@@ -124,7 +124,7 @@ function existingHarness(args = 'target') {
     applyComposerDocument: vi.fn(), normalizeComposerDocument, humanizeRemoteError,
     composerDraftHydrated: true, voiceState: 'idle', slashCommandsRef: { current: [] }, queueEditingRef: { current: null }, messageEditingRef: { current: null }, messageEditSubmittingRef: { current: false },
     composerDocumentProjectedText, serializeComposerDocument, reconcileComposerProjectedText, emptyComposerDocument,
-    canUseComposer: true, attachments: [] as unknown[], attachmentsRef: { current: [] as unknown[] }, pendingUploads: [],
+    canUseComposer: true, canConfigureSessionModel: true, attachments: [] as unknown[], attachmentsRef: { current: [] as unknown[] }, pendingUploads: [],
     sendInFlightRef: { current: false }, sending: false, setSending: vi.fn((_sending: boolean) => {}), currentSession: session,
     beginSendHandoff: () => () => false,
     invalidateHistoryRecoveryNavigation: vi.fn(),
@@ -135,7 +135,7 @@ function existingHarness(args = 'target') {
     blockedSessionModelAtSend, remoteRetainedCatalog: undefined, remotePendingCatalog: undefined as RetainedProviderCatalog | undefined,
     composerDeviceProviders: { retainedCatalog: undefined as RetainedProviderCatalog | undefined },
     setModelSheetAgentKind: vi.fn(), setModelSheetOpen: vi.fn(),
-    commandNeedsRemoteSession: () => false, extractMobileSessionReferences: () => [], outboxDispatchBlockedNow: () => false,
+    commandNeedsRemoteSession: () => false, extractMobileSessionReferences: () => [], selectMobileSessionRefsForHydration: () => [], outboxDispatchBlockedNow: () => false,
     runtimeOptions: { planModeSupported: true }, permissionModeOrAsk: (mode: string) => mode,
     dismissPromptRecommendation: noop, hydrateComposerMessageReferenceBodies: async (doc: unknown) => doc,
     resolvePastedSessionLinkLabel: noop, requestMessageListFollowLatest: noop, noteLocalSend: noop, hasPastePlaceholders: () => false,
@@ -264,6 +264,24 @@ describe('existing task /goal send boundary', () => {
       expect(h.bindings.mobileDurableOutbox.add).not.toHaveBeenCalled();
     } finally {
       evictDeviceProviders('executor');
+    }
+  });
+
+  it('does not trap a shared-task guest in a blocked hidden-model sheet loop at send time', async () => {
+    const h = existingHarness();
+    h.bindings.canConfigureSessionModel = false;
+    h.bindings.composerDocumentRef.current = textComposerDocument('hello guest');
+    Object.assign(h.bindings.currentSession, { agentKind: 'codex', model: 'old', providerId: 'off' });
+    await fetchDeviceProviders('host', async () => ({
+      providers: [], modelVisibilityOverrides: { 'codex:off:old': false },
+    }));
+    try {
+      await h.run();
+      expect(h.bindings.setModelSheetOpen).not.toHaveBeenCalled();
+      expect(h.bindings.setError).not.toHaveBeenCalledWith('session.common.modelHiddenReselect');
+      expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledOnce();
+    } finally {
+      evictDeviceProviders('host');
     }
   });
 

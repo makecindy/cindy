@@ -118,10 +118,14 @@ it('waits for actual process close after EOF or fallback kill, including repeate
 // after the helper itself confirmed the OS lock; a release never claims a lock.
 // The fixed lock-failed word reaches Main's log so a failed lock can be diagnosed
 // (2026-11-14: the away cover reported failures with no cause); Windows sends none.
+// A helper asked to lock that exits without confirming it failed that lock: since
+// 2026-12-05 a helper gone without a lock request is restarted instead, so the two must
+// not look alike (a restarted helper would otherwise race the held cover's verification).
 it.each([
   ['lock', 'locked', true, undefined],
   ['lock', 'lock-failed timeout', false, 'timeout'],
   ['lock', 'lock-failed', false, 'unknown'],
+  ['lock', 'error', false, 'unconfirmed'],
   ['release', 'released', false, undefined],
 ] as const)('away guard %s reports %s as locked=%s', async (command, reply, locked, failure) => {
   const f = fixture();

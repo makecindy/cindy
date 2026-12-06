@@ -27,6 +27,7 @@ import type { BuiltInSkillDraftIntent } from './composerDraftStore';
 export { leadingSlashInvocation };
 
 import { createLogger } from '@/lib/logger';
+import { isWindowSlashCommand } from '@/../shared/windowSlashCommands';
 
 const log = createLogger('SlashCommands');
 // Diagnostics only: retain at most 256 name/kind conflicts per renderer lifetime.
@@ -277,6 +278,7 @@ export function mergeCommands(
   desktop: UnifiedCommand[],
   agentBuiltin: UnifiedCommand[],
   agentSkill: UnifiedCommand[],
+  hostClientMode = false,
 ): UnifiedCommand[] {
   const seen = new Set<string>();
   const result: UnifiedCommand[] = [];
@@ -294,7 +296,11 @@ export function mergeCommands(
   ];
   for (const tier of tiers) {
     for (const cmd of tier) {
-      if (seen.has(cmd.name)) {
+      // A palette selection distinguishes a window command from a same-name Agent command.
+      const key = hostClientMode && isWindowSlashCommand(cmd.name)
+        ? `${cmd.kind === 'desktop' ? 'desktop' : 'agent'}:${cmd.name.toLowerCase()}`
+        : cmd.name;
+      if (seen.has(key)) {
         if (isSlashCommandUnavailable(cmd)) {
           shadowedUnavailableSkills.add(cmd.name.toLowerCase());
         } else {
@@ -306,7 +312,7 @@ export function mergeCommands(
         }
         continue;
       }
-      seen.add(cmd.name);
+      seen.add(key);
       result.push(cmd);
     }
   }
@@ -314,6 +320,21 @@ export function mergeCommands(
     shadowedUnavailableSkillsByCommands.set(result, shadowedUnavailableSkills);
   }
   return result;
+}
+
+export function findSelectedWindowCollision(
+  name: string,
+  selection: UnifiedCommand | undefined,
+  commands: readonly UnifiedCommand[],
+): UnifiedCommand | undefined {
+  if (!selection || selection.kind === 'desktop' || selection.name.toLowerCase() !== name) return;
+  return commands.find((command) =>
+    command.kind === selection.kind && command.name === selection.name &&
+    !isSlashCommandUnavailable(command) &&
+    (command.kind !== 'agent-skill' || (selection.kind === 'agent-skill' &&
+      command.source === selection.source && command.path === selection.path &&
+      command.runtimeCommandName === selection.runtimeCommandName)),
+  );
 }
 
 function hasShadowedUnavailableSkill(
@@ -508,7 +529,7 @@ export async function loadAllCommands(
 ): Promise<UnifiedCommand[]> {
   if (opts?.contextReady === false) return [];
   const skillAgentKind: AgentKind | 'acp' = opts?.pluginEngineSkills ? 'acp' : agentKind;
-  const api = window.electronAPI.maker;
+  const { maker: api, hostClientMode } = window.electronAPI;
   // 用 unknown[] 收口三源的不同原生形状(隧道返 unknown、本地返各自命令/技能类型),
   // 末尾统一 `as UnifiedCommand[]`(与改造前同款收口)。
   type CmdRes = {
@@ -570,7 +591,11 @@ export async function loadAllCommands(
   }
 
   const rawDesktop = (desktopRes.success && desktopRes.commands ? desktopRes.commands : []) as UnifiedCommand[];
-  const agentSkill = (skillRes.success && skillRes.skills ? skillRes.skills : []) as UnifiedCommand[];
+  const skills = (skillRes.success && skillRes.skills ? skillRes.skills : []) as UnifiedCommand[];
+  const agentSkill = hostClientMode && !deviceId
+    ? skills.filter((command) =>
+        command.name.toLowerCase() !== 'learn' || !isCindyOfficialSlashCommand(command))
+    : skills;
   // Learn 已迁成可开关的官方 Skill。本地/Device Link 能读 Skill 清单时只展示
   // 实际可用的 agent-skill；SSH 显式跳过扫描、扫描失败或尚未发现 Skill 时，
   // 保留仍可路由 Learn host 的 Desktop 兼容入口。
@@ -581,7 +606,7 @@ export async function loadAllCommands(
     ? rawDesktop.filter((command) => command.name !== 'learn')
     : rawDesktop;
   const agentBuiltin = (builtinRes.success && builtinRes.commands ? builtinRes.commands : []) as UnifiedCommand[];
-  return mergeCommands(desktop, agentBuiltin, agentSkill);
+  return mergeCommands(desktop, agentBuiltin, agentSkill, hostClientMode);
 }
 
 /**

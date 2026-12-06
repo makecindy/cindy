@@ -429,8 +429,8 @@ describe('taskInfoFields（任务行右侧信息复选）', () => {
   beforeEach(() => installMemoryLocalStorage());
   afterEach(() => uninstallLocalStorage());
 
-  it("defaults to time and the row identifiers when storage is empty", () => {
-    expect(loadTaskInfoFields()).toEqual(['time', 'harness', 'project', 'teammate']);
+  it('defaults to time and project icon when storage is empty', () => {
+    expect(loadTaskInfoFields()).toEqual(['time', 'project']);
   });
 
   it('空数组是合法状态（用户显式全不选），不回落默认', () => {
@@ -438,31 +438,68 @@ describe('taskInfoFields（任务行右侧信息复选）', () => {
     expect(loadTaskInfoFields()).toEqual([]);
   });
 
-  it('persist → load round-trips and drops illegal / duplicate entries', () => {
-    persistTaskInfoFields(['pr', 'worktree', 'tokens', 'cost', 'time']);
-    expect(loadTaskInfoFields()).toEqual(['pr', 'worktree', 'tokens', 'cost', 'time']);
+  it('persist → load round-trips all fields and drops illegal / duplicate entries', () => {
+    persistTaskInfoFields([
+      'pr',
+      'worktree',
+      'tokens',
+      'cost',
+      'time',
+      'project',
+      'projectName',
+      'automation',
+      'remote',
+    ]);
+    expect(loadTaskInfoFields()).toEqual([
+      'pr',
+      'worktree',
+      'tokens',
+      'cost',
+      'time',
+      'project',
+      'projectName',
+      'automation',
+      'remote',
+    ]);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify(['time', 'bogus', 'time', 42, 'cost']));
-    expect(loadTaskInfoFields()).toEqual(['time', 'cost', 'harness', 'project', 'teammate']);
+    expect(loadTaskInfoFields()).toEqual(['time', 'cost', 'project']);
+  });
+
+  it('升级迁移：v2 旧默认集合静默收敛为精简默认，显式自定义完整保留', () => {
+    localStorage.setItem(
+      TASK_INFO_KEY,
+      JSON.stringify({ version: 2, fields: ['time', 'harness', 'project', 'teammate'] }),
+    );
+    expect(loadTaskInfoFields()).toEqual(['time', 'project']);
+
+    localStorage.setItem(
+      TASK_INFO_KEY,
+      JSON.stringify({ version: 2, fields: ['pr', 'harness', 'project', 'teammate'] }),
+    );
+    expect(loadTaskInfoFields()).toEqual(['pr', 'harness', 'project', 'teammate']);
+
+    localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 2, fields: [] }));
+    expect(loadTaskInfoFields()).toEqual([]);
   });
 
   it('标签不再是任务信息项：旧存储里的 tags 静默丢弃，其余选择与顺序保留', () => {
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify(['cost', 'time', 'pr']));
-    expect(loadTaskInfoFields()).toEqual(['cost', 'time', 'pr', 'harness', 'project', 'teammate']);
+    expect(loadTaskInfoFields()).toEqual(['cost', 'time', 'pr', 'project']);
     localStorage.setItem(TASK_INFO_KEY, '[]');
-    expect(loadTaskInfoFields()).toEqual(['harness', 'project', 'teammate']);
+    expect(loadTaskInfoFields()).toEqual(['project']);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify(['time', 'tags']));
-    expect(loadTaskInfoFields()).toEqual(['time', 'harness', 'project', 'teammate']);
+    expect(loadTaskInfoFields()).toEqual(['time', 'project']);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 1, fields: ['tags', 'time'] }));
-    expect(loadTaskInfoFields()).toEqual(['time', 'harness', 'project', 'teammate']);
+    expect(loadTaskInfoFields()).toEqual(['time', 'project']);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 1, fields: ['tags'] }));
-    expect(loadTaskInfoFields()).toEqual(['harness', 'project', 'teammate']);
+    expect(loadTaskInfoFields()).toEqual(['project']);
   });
 
   it('falls back to default on broken JSON or shape mismatch', () => {
     localStorage.setItem(TASK_INFO_KEY, '{not-json');
-    expect(loadTaskInfoFields()).toEqual(['time', 'harness', 'project', 'teammate']);
+    expect(loadTaskInfoFields()).toEqual(['time', 'project']);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ fields: ['cost'] }));
-    expect(loadTaskInfoFields()).toEqual(['time', 'harness', 'project', 'teammate']);
+    expect(loadTaskInfoFields()).toEqual(['time', 'project']);
   });
 
   it('nextTaskInfoAfterToggle toggles membership and allows empty', () => {

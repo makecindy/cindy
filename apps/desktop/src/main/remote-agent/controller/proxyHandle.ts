@@ -608,23 +608,23 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       await callIfLive('requestGracefulStop');
     },
     setModel: async (model: string, opts?: Parameters<NonNullable<AgentSessionHandle['setModel']>>[1]) => {
-      if (opts?.remoteRuntimeAxes) {
-        const end = link.begin();
-        try {
-          const live = await link.live();
-          const { remoteRuntimeWireModelId, ...settings } = opts;
-          const receipt = await live?.call('setModel', [model, settings]);
+      const end = link.begin();
+      try {
+        const live = await link.live();
+        const { remoteRuntimeWireModelId, assertScheduledModelCurrent, ...settings } = opts ?? {};
+        const receipt = live && await live.call('setModel', [model, opts && settings], assertScheduledModelCurrent);
+        if (opts?.remoteRuntimeAxes) {
           assertRemoteRuntimeSelectionReceipt(receipt, {
             deviceId: deps.runtimeSelectionDeviceId, providerId: opts.providerId, requestedModel: model,
             wireModelId: remoteRuntimeWireModelId, ...opts.remoteRuntimeAxes,
           });
-        } finally {
-          end();
+          if (opts.remoteRuntimeAxes.effort !== null) deps.onEffort?.(opts.remoteRuntimeAxes.effort);
+          deps.onFastMode?.(opts.remoteRuntimeAxes.fastMode);
+        } else if (!live) {
+          state = { ...state, model, ...(opts?.effort ? { effort: opts.effort } : {}) };
         }
-        if (opts.remoteRuntimeAxes.effort !== null) deps.onEffort?.(opts.remoteRuntimeAxes.effort);
-        deps.onFastMode?.(opts.remoteRuntimeAxes.fastMode);
-      } else if (!await callIfLive('setModel', model, opts)) {
-        state = { ...state, model, ...(opts?.effort ? { effort: opts.effort } : {}) };
+      } finally {
+        end();
       }
       deps.onModel?.(model, opts);
       if (opts?.thinkingEnabled !== undefined) deps.onThinkingEnabled?.(opts.thinkingEnabled);

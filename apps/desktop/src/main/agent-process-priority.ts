@@ -463,7 +463,7 @@ async function scanWindows(acpHarnessPids: readonly number[] = []): Promise<Agen
   const { stdout } = await execFileAsync(
     'powershell.exe',
     ['-NoProfile', '-NonInteractive', '-Command', script],
-    { encoding: 'utf8', timeout: 10_000, windowsHide: true },
+    { encoding: 'utf8', timeout: 10_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
   );
   return parseWindowsAgentProcesses(stdout, process.pid, acpHarnessPids);
 }

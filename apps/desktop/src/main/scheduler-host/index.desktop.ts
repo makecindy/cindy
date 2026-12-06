@@ -24,6 +24,7 @@ import { getDesktopNotificationsEnabled } from '../notificationService.js';
 import {
   applyPiImModelSelectionUnderLock,
   acquirePendingAgentSwitchForDirectSend,
+  recoverScheduledBoundModelGroup,
   prepareScheduledModelPreferencesUnderLock,
   resolveScheduledBillingFallback,
   recordDispatchedModel,
@@ -104,6 +105,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       projectForNewTask,
       // 设了模式的定时任务新建任务时按模式选来源(model-groups.md §6.3)，选路记账由任务层做。
       modelGroupStart: modelGroupSessionStart,
+      recoverBoundModelGroup: (...args) => recoverScheduledBoundModelGroup(...args),
       maker: deps.maker,
       bootstrapSession: bootstrapScheduledSession,
       getDb: deps.getDb,
@@ -124,13 +126,9 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       }),
       resolveBillingFallback: resolveScheduledBillingFallback,
       findUsageLimitWait: findSchedulerUsageLimitWait,
-      acquirePendingAgentSwitch: (sessionId, selection, scheduledModelOverride, preSendPolicy) =>
+      acquirePendingAgentSwitch: (sessionId, signal, selection, scheduledModelOverride, assertModelCurrent) =>
         acquirePendingAgentSwitchForDirectSend(
-          sessionId,
-          selection,
-          scheduledModelOverride,
-          preSendPolicy,
-          { scheduled: true },
+          sessionId, signal, selection, scheduledModelOverride, { scheduled: true, assertModelCurrent },
         ),
       prepareModelPreferences: prepareScheduledModelPreferencesUnderLock,
       onModelDispatched: recordDispatchedModel,

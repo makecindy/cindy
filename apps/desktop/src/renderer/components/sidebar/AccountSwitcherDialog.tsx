@@ -11,6 +11,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import type { DesktopSavedAccount } from '@/lib/authService';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
+import { extractIpcError, hostProfileHoldI18nKey } from '@/utils/ipcError';
 
 interface AccountSwitcherDialogProps {
   open: boolean;
@@ -92,14 +93,7 @@ export function AccountSwitcherDialog({
     };
   }, [listAccounts, open, syncAccounts, t]);
 
-  const confirmRunningTaskInterruption = async (): Promise<boolean> => {
-    // Lazy-load the task store only when the user requests an account boundary
-    // change. The dialog is mounted with the sidebar shell, while chat runtime is not.
-    const { makerChatStore } = await import('@/lib/makerChatStore');
-    const hasRunningTask = [...makerChatStore.getRunningSnapshot().values()].some(
-      (status) => status.isRunning,
-    );
-    if (!hasRunningTask) return true;
+  const promptRunningTaskInterruption = async (): Promise<boolean> => {
     // Full app windows always provide the shared confirmation host. Standalone
     // story/test mounts fail closed instead of changing accounts without consent.
     if (!confirmDialog) return false;
@@ -112,19 +106,39 @@ export function AccountSwitcherDialog({
     });
   };
 
+  const checkLocalRunningTaskInterruption = async (): Promise<'none' | 'confirmed' | 'cancelled'> => {
+    // Lazy-load the task store only when the user requests an account boundary
+    // change. The dialog is mounted with the sidebar shell, while chat runtime is not.
+    const { makerChatStore } = await import('@/lib/makerChatStore');
+    const hasRunningTask = [...makerChatStore.getRunningSnapshot().values()].some(
+      (status) => status.isRunning,
+    );
+    if (!hasRunningTask) return 'none';
+    return (await promptRunningTaskInterruption()) ? 'confirmed' : 'cancelled';
+  };
+
   const handleSwitch = async (account: DesktopSavedAccount) => {
     if (account.isCurrent || switchingKey || addingAccount || !mutationAllowed) return;
     setSwitchingKey(account.accountKey);
 
     try {
-      if (!(await confirmRunningTaskInterruption())) return;
+      const localCheck = await checkLocalRunningTaskInterruption();
+      if (localCheck === 'cancelled') return;
 
-      // Main owns the account boundary: it stops and drains the outgoing runtime
-      // before committing the selected account, so this await is also the stop barrier.
-      await switchAccount(account.accountKey);
+      // Main (or Host in client mode) owns the account boundary: it stops and drains
+      // the outgoing runtime before committing the selected account.
+      try {
+        await switchAccount(account.accountKey);
+      } catch (error) {
+        if (extractIpcError(error)?.code !== 'RUNNING_TURNS_CONFIRMATION_REQUIRED') throw error;
+        const confirmed = localCheck === 'confirmed' || (await promptRunningTaskInterruption());
+        if (!confirmed) return;
+        await switchAccount(account.accountKey, { interruptConfirmed: true });
+      }
       onOpenChange(false);
-    } catch {
-      toast.error(t('sidebar.accountSwitcher.switchFailed'));
+    } catch (error) {
+      const holdKey = hostProfileHoldI18nKey(error);
+      toast.error(t(holdKey ?? 'sidebar.accountSwitcher.switchFailed'));
     } finally {
       setSwitchingKey(null);
     }
@@ -134,7 +148,7 @@ export function AccountSwitcherDialog({
     if (switchingKey || addingAccount || !mutationAllowed) return;
     setAddingAccount(true);
     try {
-      if (!(await confirmRunningTaskInterruption())) return;
+      if ((await checkLocalRunningTaskInterruption()) === 'cancelled') return;
       onAddAccount();
     } catch {
       toast.error(t('sidebar.accountSwitcher.switchFailed'));

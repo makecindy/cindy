@@ -111,7 +111,25 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     target.closeLink?.(dst, 'transport-timeout');
   };
   target.onPeerSendProgress?.((peer) => tryRetireSupersededTarget(peer));
-  const invoke: Routed['invoke'] = (dst, payload, timeoutMs, options) => {
+  const invoke: Routed['invoke'] = async (dst, payload, timeoutMs, options) => {
+    if (options?.cancelBeforeWrite) {
+      options.cancelBeforeWrite.throwIfAborted();
+      // Agent-Net admission cannot cancel this signal. Never wait for a
+      // session, transfer the request to it, or bypass an already-owned route.
+      const ready = () => !outboundBySession(dst) && target.isLinkReady(dst) && !target.needsLinkRecovery(dst);
+      if (!ready()) throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry requires a ready Device Link route');
+      const generation = target.getPeerLinkGeneration(dst);
+      return target.invoke(dst, payload, timeoutMs, {
+        ...options,
+        canRerouteBeforeWrite: undefined,
+        beforeDispatch: () => {
+          options.beforeDispatch?.();
+          if (!ready() || target.getPeerLinkGeneration(dst) !== generation) {
+            throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry route changed before admission');
+          }
+        },
+      });
+    }
     // 远程终端始终经 Device Link 传输，不进入 Agent-Net 会话。
     // 当普通控制链路已走 Agent-Net 且就绪、而旧 Device Link 曾显式关闭时，允许复用底层加密
     // Device Link 传输而不触发 LINK_NOT_OPEN；未建立任何控制链路时保持 fail-closed（status 探测除外）。
@@ -218,7 +236,8 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     });
   };
   const perPeer: Routed = {
-    openLink: async (dst, payload, timeoutMs) => {
+    openLink: async (dst, payload, timeoutMs, options) => {
+      options?.preSend?.();
       if (!links.ownsOutbound(dst) && !links.available(dst) && (deviceLinkIdle(target, dst) || canHandoffOpenLink(dst))) {
         const wait = links.sessionWait(dst);
         if (wait) {
@@ -227,6 +246,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
           log?.debug(`agent-net session route waited peer=${dst.slice(0, 24)} ms=${Math.round(performance.now() - startedAt)} session=${outboundBySession(dst)}`);
         }
       }
+      options?.preSend?.();
       const useSession = outboundBySession(dst);
       pruneStalledPeers();
       // Agent-Net 关着、对端和它无关时不记：和原来的 Device Link 一样（2026-11-17 review）。
@@ -240,7 +260,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       if (handoff) log?.debug(`agent-net control recovery switching to session peer=${dst.slice(0, 8)}`);
       if (useSession || handoff) {
         targetReturnStalled.delete(dst);
-        const accepted = await links.openLink(dst, payload, timeoutMs);
+        const accepted = await links.openLink(dst, payload, timeoutMs, options);
         if (handoff && links.ownsOutbound(dst)) {
           // Scoped peer keys are strictly unidirectional (ps:h / st:h), so retiring the superseded
           // Device Link after session open cannot disrupt an inbound link; 'transport-timeout' tears
@@ -256,7 +276,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         return accepted;
       }
       links.noteDeviceLinkLink(dst, 'outbound');
-      return target.openLink(dst, payload, timeoutMs);
+      return target.openLink(dst, payload, timeoutMs, options);
     },
     closeLink: (dst: string, reason: LinkClosePayload['reason'], direction: 'outbound' | 'inbound' = 'outbound') => {
       if (direction !== 'inbound') {
@@ -343,6 +363,16 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     start: () => { links.start(); return target.start(); },
     stop: (options) => { desktopLeases.clear(); targetReturnStalled.clear(); links.stop(options); return target.stop(options); },
   };
+  /** 这个对端两边各自的链路代次：承载它的那条 Device Link 连接（连同连接代次）与会话层。 */
+  const peerLinkCounters = (dst: string) => {
+    const connection = target.connectionFor(dst);
+    return {
+      connection,
+      connectionEpoch: connection.getConnectionEpoch(),
+      deviceLinkGeneration: connection.getPeerLinkGeneration(dst),
+      sessionGeneration: links.getPeerLinkGeneration(dst),
+    };
+  };
   /** 业务拿到的连接要是这一层：入口里有不少「connectionFor(peer) === client」这样的身份比较，client 是这一层。 */
   const own = (connection: DeviceLinkClient): PeerLinks => ((connection as unknown) === target ? router : connection);
   const router: PeerLinks = {
@@ -360,6 +390,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       return isScopedPeer(dst) ? scopedView(connection) : router;
     },
     crossAccountConnection: () => own(target.crossAccountConnection()),
+    getPeerLinkCounters: peerLinkCounters,
   };
   /**
    * 一条跨账号分享连接的视图：按对端的收发与链路状态用这一层的（会话在就走会话，否则交回原客户端，它照样分到这条连接），
@@ -384,6 +415,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         ...perPeer,
         connectionFor: (dst) => connection.connectionFor(dst),
         crossAccountConnection: () => connection.crossAccountConnection(),
+        getPeerLinkCounters: peerLinkCounters,
       };
       views.set(connection, view);
     }

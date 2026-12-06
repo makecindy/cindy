@@ -176,6 +176,146 @@ describe('pinned device hosts', () => {
       expect(store.get).toHaveBeenCalledWith('cindy-device-abc');
     } finally { await pool.dispose(); }
   });
+  it.each(['SHA256:rotated', null] as const)(
+    're-verifies an already-ready pinned host when its stored fingerprint changes to %s',
+    async (nextStored) => {
+      let stored: string | null = matching;
+      const store = {
+        reload: vi.fn(),
+        get: vi.fn(async () => stored),
+        set: vi.fn(async (_key: string, next: string) => { stored = next; }),
+      };
+      const pool = new ConnectionPool({ logger, hostKeys: store });
+      pool.add(pinned);
+      try {
+        await expect(pool.connect(pinned.id)).resolves.toBeUndefined();
+        expect(pool.get(pinned.id)?.getStatus()).toBe('ready');
+        stored = nextStored;
+        await expect(pool.connect(pinned.id, { allowFirstTrust: false })).rejects.toMatchObject({
+          code: nextStored === null ? 'SSH_HOST_UNVERIFIED' : 'SSH_HOST_KEY_MISMATCH',
+        });
+        expect(store.set).not.toHaveBeenCalled();
+      } finally { await pool.dispose(); }
+    },
+  );
+  it.each([matching, 'SHA256:rotated'] as const)(
+    'cancels connect() when disconnect() runs during async ready trust re-check (stored %s)',
+    async (nextStored) => {
+      let releaseGet: ((value: string | null) => void) | null = null;
+      let holdNextGet = false;
+      const store = {
+        reload: vi.fn(),
+        get: vi.fn(async () => {
+          if (!holdNextGet) return matching;
+          holdNextGet = false;
+          return await new Promise<string | null>((resolve) => { releaseGet = resolve; });
+        }),
+        set: vi.fn(async () => undefined),
+      };
+      const pool = new ConnectionPool({ logger, hostKeys: store });
+      pool.add(pinned);
+      try {
+        await expect(pool.connect(pinned.id)).resolves.toBeUndefined();
+        expect(clients).toHaveLength(1);
+
+        holdNextGet = true;
+        const pendingConnect = pool.connect(pinned.id, { allowFirstTrust: false });
+        await vi.waitFor(() => expect(releaseGet).toBeTypeOf('function'));
+
+        await pool.disconnect(pinned.id);
+        releaseGet!(nextStored);
+
+        await expect(pendingConnect).rejects.toThrow('SSH connection attempt cancelled');
+        expect(pool.get(pinned.id)?.getStatus()).toBe('disconnected');
+        expect(clients).toHaveLength(1);
+        expect(store.set).not.toHaveBeenCalled();
+      } finally { await pool.dispose(); }
+    },
+  );
+  it('cancels in-flight ready re-check on pool.remove() and prevents removed host objects from reconnecting', async () => {
+    let releaseGet: ((value: string | null) => void) | null = null;
+    let holdNextGet = false;
+    const store = {
+      reload: vi.fn(),
+      get: vi.fn(async () => {
+        if (!holdNextGet) return matching;
+        holdNextGet = false;
+        return await new Promise<string | null>((resolve) => { releaseGet = resolve; });
+      }),
+      set: vi.fn(async () => undefined),
+    };
+    const pool = new ConnectionPool({ logger, hostKeys: store });
+    const hostObj = pool.add(pinned);
+    try {
+      await expect(pool.connect(pinned.id)).resolves.toBeUndefined();
+      expect(clients).toHaveLength(1);
+
+      holdNextGet = true;
+      const pendingConnect = pool.connect(pinned.id, { allowFirstTrust: false });
+      await vi.waitFor(() => expect(releaseGet).toBeTypeOf('function'));
+
+      await pool.remove(pinned.id);
+      releaseGet!('SHA256:rotated');
+
+      await expect(pendingConnect).rejects.toThrow('SSH connection attempt cancelled');
+      await expect(hostObj.connect({ allowFirstTrust: false })).rejects.toThrow('SSH connection attempt cancelled');
+      expect(hostObj.getStatus()).toBe('disconnected');
+      expect(clients).toHaveLength(1);
+    } finally { await pool.dispose(); }
+  });
+  it('shares one reconnect across concurrent ready re-checks and does not clobber a newer ready connection', async () => {
+    let releaseGet: ((value: string | null) => void) | null = null;
+    let holdNextGet = false;
+    let stored: string | null = matching;
+    const store = {
+      reload: vi.fn(),
+      get: vi.fn(async () => {
+        if (!holdNextGet) return stored;
+        holdNextGet = false;
+        return await new Promise<string | null>((resolve) => { releaseGet = resolve; });
+      }),
+      set: vi.fn(async () => undefined),
+    };
+    const pool = new ConnectionPool({ logger, hostKeys: store });
+    pool.add(pinned);
+    try {
+      await expect(pool.connect(pinned.id)).resolves.toBeUndefined();
+      expect(clients).toHaveLength(1);
+
+      // Two concurrent callers enter ready re-check while the pin rotated: only ONE reconnect client is created.
+      stored = 'SHA256:rotated';
+      holdNextGet = true;
+      const first = pool.connect(pinned.id, { allowFirstTrust: false });
+      const second = pool.connect(pinned.id, { allowFirstTrust: false });
+      await vi.waitFor(() => expect(releaseGet).toBeTypeOf('function'));
+      releaseGet!('SHA256:rotated');
+
+      const [r1, r2] = await Promise.allSettled([first, second]);
+      expect(r1).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ code: 'SSH_HOST_KEY_MISMATCH' }) });
+      expect(r2).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ code: 'SSH_HOST_KEY_MISMATCH' }) });
+      expect(clients).toHaveLength(2);
+
+      // Re-establish ready under matching key, stall a ready check, disconnect + reconnect a fresh ready connection,
+      // then let the stale ready check finish: old caller cancels and the new ready connection stays untouched.
+      stored = matching;
+      await expect(pool.connect(pinned.id)).resolves.toBeUndefined();
+      expect(clients).toHaveLength(3);
+      releaseGet = null;
+      holdNextGet = true;
+      const staleCaller = pool.connect(pinned.id, { allowFirstTrust: false });
+      await vi.waitFor(() => expect(releaseGet).toBeTypeOf('function'));
+
+      await pool.disconnect(pinned.id);
+      await expect(pool.connect(pinned.id)).resolves.toBeUndefined();
+      expect(clients).toHaveLength(4);
+      expect(pool.get(pinned.id)?.getStatus()).toBe('ready');
+
+      releaseGet!('SHA256:rotated');
+      await expect(staleCaller).rejects.toThrow('SSH connection attempt cancelled');
+      expect(pool.get(pinned.id)?.getStatus()).toBe('ready');
+      expect(clients).toHaveLength(4);
+    } finally { await pool.dispose(); }
+  });
 });
 
 describe('trusted-only SSH connections (#8403)', () => {

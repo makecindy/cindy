@@ -1297,7 +1297,7 @@ export async function commitRewindAtMessage(
     tapWindowBroadcast('local-db:messages:deleted', payload, ownerScope.ownerStamp);
   }
 
-  const [row] = await getDbClient().drizzle.select().from(sessions).where(eq(sessions.id, sessionId));
+  const [row] = await dbClient.drizzle.select().from(sessions).where(eq(sessions.id, sessionId));
   if (!row) {
     throw new Error('Rewind session 更新后查询失败');
   }

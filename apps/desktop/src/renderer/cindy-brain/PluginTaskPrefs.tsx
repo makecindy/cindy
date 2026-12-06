@@ -8,7 +8,7 @@ import { ErrorNotice } from '@/components/ui/error-notice';
  * other computers and shares; the chosen run location is saved with the model.
  */
 
-import { useCallback, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Bot, FolderOpen, X } from 'lucide-react';
 
@@ -74,23 +74,36 @@ export function PluginTaskPrefs({
   const { t } = useTranslation();
   const [initial] = useState(() =>
     remote
-      ? { config: {}, auxiliaryModelLabel: null }
+      ? { config: {}, auxiliaryModelLabel: null, ready: true }
       : window.electronAPI.ghosts.errandPrefsSync(ghostId),
   );
   const [localConfig, setConfig] = useState<TaskConfig>(() => (initial.config ?? {}) as TaskConfig);
+  // In client mode the mirror answers `{}` only after the Host snapshot landed. Until
+  // then an empty card is unknown, and a whole-card save would erase the saved model.
+  const [snapshotReady, setSnapshotReady] = useState(initial.ready !== false);
+  const [localAuxiliaryModelLabel, setLocalAuxiliaryModelLabel] = useState<string | null>(
+    initial.auxiliaryModelLabel ?? null,
+  );
   const config = remote ? (remote.value.config as TaskConfig) : localConfig;
   const auxiliaryModelLabel = remote
     ? remote.auxiliaryModelLabel
-    : (initial.auxiliaryModelLabel ?? null);
+    : localAuxiliaryModelLabel;
   const saveLock = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
+  /** The synchronous mirror is the authoritative read; the receipt of a whole-card save is not. */
+  const readMirror = useCallback(() => {
+    const next = window.electronAPI.ghosts.errandPrefsSync(ghostId);
+    setConfig((next.config ?? {}) as TaskConfig);
+    setSnapshotReady(next.ready !== false);
+    setLocalAuxiliaryModelLabel(next.auxiliaryModelLabel ?? null);
+  }, [ghostId]);
+
   const save = useCallback(
     async (next: TaskConfig) => {
-      if (disabled || saveLock.current) return false;
+      if (disabled || saveLock.current || !snapshotReady) return false;
       saveLock.current = true;
-      const prev = config;
       setError(null);
       setSaving(true);
       setConfig(next);
@@ -98,19 +111,41 @@ export function PluginTaskPrefs({
         const result = await (remote
           ? remote.onChange(next)
           : window.electronAPI.ghosts.setErrandConfig(ghostId, next as Record<string, unknown>));
-        setConfig((result.config ?? {}) as TaskConfig);
+        if (remote) setConfig((result.config ?? {}) as TaskConfig);
         return true;
       } catch (cause) {
-        setConfig(prev);
         setError(extractIpcError(cause)?.message || t('settings.ghosts.errors.generic'));
         return false;
       } finally {
+        // A notification that arrived during the save may be newer than this receipt,
+        // and a failed save must not leave the optimistic value on screen. Re-read the
+        // authoritative mirror after the receipt (success or failure) before unlocking.
         saveLock.current = false;
+        if (!remote) readMirror();
         setSaving(false);
       }
     },
-    [config, ghostId, remote, disabled, t],
+    [disabled, remote, ghostId, snapshotReady, readMirror, t],
   );
+
+  // The mirror may land after this card mounted (cold start, reconnect, boundary end).
+  // Re-read through the same synchronous entry the first render used.
+  useEffect(() => {
+    if (remote) return undefined;
+    const subscribe = window.electronAPI.ghosts.onErrandPrefsChanged;
+    if (typeof subscribe !== 'function') return undefined;
+    const off = subscribe((payload) => {
+      if (payload?.ghostId && payload.ghostId !== ghostId) return;
+      // A save re-reads the mirror after its receipt, so a notification that lands
+      // mid-save is applied then instead of racing the in-flight optimistic value.
+      if (saveLock.current) return;
+      readMirror();
+    });
+    // A snapshot may land between the mount read and the subscription; read once
+    // more so the card cannot miss that notification for the rest of its life.
+    if (!saveLock.current) readMirror();
+    return () => off();
+  }, [ghostId, remote, readMirror]);
 
   // Explicit model = the complete saved combination. Without one the plugin follows
   // the system auxiliary model (quick answers) and the originating task (new tasks).
@@ -126,14 +161,21 @@ export function PluginTaskPrefs({
   const remoteGroups = useDeviceModelGroups(remote?.deviceId ?? null, !!remote);
   const groupsConfig = remote ? remoteGroups.config ?? MODEL_GROUPS_DEFAULTS : localGroups.config;
   const groupsAvailable = !remote || !!remoteGroups.config;
-  const lastUnifiedTaskRef = useRef<TaskConfig | null>(null);
-  const selectPluginModelGroup = async (selection: ModelGroupSelection) => {
+  const selectPluginModelGroup = async (
+    selection: ModelGroupSelection,
+    context?: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' },
+  ): Promise<boolean> => {
+    const routeContext = context && Object.keys(context).length > 0 ? context : undefined;
+    const location = showTaskRows ? undefined : { agentDeviceId: null };
     const preview = remote
-      ? await resolveDeviceModelGroup(remote.deviceId, selection, undefined, showTaskRows ? undefined : { agentDeviceId: null })
-      : await previewModelGroup(selection);
-    if (preview?.outcome !== 'routed' || (!showTaskRows && preview.route.agentKind === 'acp')) return;
+      ? await resolveDeviceModelGroup(remote.deviceId, selection, routeContext, location, { dryRun: true })
+      : await previewModelGroup(selection, routeContext, location);
+    if (preview?.outcome !== 'routed' || (!showTaskRows && preview.route.agentKind === 'acp')) {
+      setError(t('settings.ghosts.modelPicker.unavailable'));
+      return false;
+    }
     const isAcp = preview.route.agentKind === 'acp';
-    await save({
+    return save({
       ...config,
       agentKind: preview.route.agentKind,
       providerId: preview.route.providerId,
@@ -165,20 +207,16 @@ export function PluginTaskPrefs({
     allowRemote: remoteRoutesSupported,
     hostDeviceId: remote?.deviceId,
     active: config,
-    onSelect: (selection) => {
-      const next: TaskConfig = {
-        ...config,
-        agentKind: 'acp',
-        providerId: selection.providerId,
-        model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
-        agentDeviceId: selection.deviceId ?? null,
-        effort: TASK_EFFORTS.has(selection.effort ?? '') ? selection.effort : undefined,
-        fastMode: false,
-        modelGroup: undefined,
-      };
-      lastUnifiedTaskRef.current = next;
-      return save(next);
-    },
+    onSelect: (selection) => save({
+      ...config,
+      agentKind: 'acp',
+      providerId: selection.providerId,
+      model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
+      agentDeviceId: selection.deviceId ?? null,
+      effort: TASK_EFFORTS.has(selection.effort ?? '') ? selection.effort : undefined,
+      fastMode: false,
+      modelGroup: undefined,
+    }),
   });
   const agentDeviceName = agentDeviceId
     ? (routeDevices.devices?.find((device) => device.deviceId === agentDeviceId)?.name ?? null)
@@ -246,7 +284,7 @@ export function PluginTaskPrefs({
 
   return (
     <fieldset
-      disabled={saving || disabled}
+      disabled={saving || disabled || !snapshotReady}
       className={cn(
         'ghost-errand-prefs min-w-0 max-w-full flex flex-col gap-3 rounded-xl border px-5 py-4',
         'border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]',
@@ -290,17 +328,16 @@ export function PluginTaskPrefs({
                   active: config.modelGroup && groupsConfig.routes.some((r) => r.id === config.modelGroup)
                     ? { type: 'route' as const, id: config.modelGroup }
                     : null,
-                  onSelect: (selection: ModelGroupSelection) => { void selectPluginModelGroup(selection); },
-                  onAttach: (selection: ModelGroupSelection) => {
-                    const last = lastUnifiedTaskRef.current;
-                    lastUnifiedTaskRef.current = null;
-                    if (last) void save({ ...last, modelGroup: selection.id });
-                  },
+                  onSelect: (selection: ModelGroupSelection) => selectPluginModelGroup(selection),
+                  onPickMerged: (
+                    selection: ModelGroupSelection,
+                    context: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' },
+                  ) => selectPluginModelGroup(selection, context),
                   ...(remote ? {} : { onManage: () => { window.location.hash = '#/settings?tab=model-groups'; } }),
                 },
               } : {})}
-              onUnifiedSelect={({ engine, providerId, modelId, effort, fast, agentDevice }) => {
-                const next: TaskConfig = {
+              onUnifiedSelect={({ engine, providerId, modelId, effort, fast, agentDevice }) =>
+                save({
                   ...config,
                   agentKind: engine,
                   providerId,
@@ -310,10 +347,8 @@ export function PluginTaskPrefs({
                   effort: TASK_EFFORTS.has(effort ?? '') ? effort : undefined,
                   fastMode: fast,
                   modelGroup: undefined,
-                };
-                lastUnifiedTaskRef.current = next;
-                return save(next);
-              }}
+                })
+              }
               modelId={isAcpVendor ? '' : shownModel}
               effort={isAcpVendor ? ('' as Effort) : shownEffort}
               fastMode={isAcpVendor ? false : shownFast}
@@ -377,7 +412,7 @@ export function PluginTaskPrefs({
             'permission',
             <div className="flex min-w-0 flex-1 flex-col gap-1">
               <PermissionSelector
-                disabled={saving || disabled}
+                disabled={saving || disabled || !snapshotReady}
                 permissionMode={permissionMode}
                 fallbackModeLabel={
                   permissionMode === 'plan'

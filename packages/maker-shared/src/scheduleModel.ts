@@ -5,7 +5,14 @@ import type {
   RemoteScheduleStatus,
   RemoteTimestamp,
 } from './scheduleTypes';
-import { isAcpSignInRequiredStartupError, parseAgentErrorCode } from './errorRedaction.js';
+import {
+  formatSubscriptionResetTime,
+  isAcpSignInRequiredStartupError,
+  isAmbiguousLegacySubscriptionError,
+  localizeSubscriptionAccountError,
+  parseAgentErrorCode,
+  parseSubscriptionResetAtMs,
+} from './errorRedaction.js';
 import {
   presentationDate,
   presentationText,
@@ -626,6 +633,8 @@ export interface FailedScheduleRunSnapshot {
   firedAt: number;
   finishedAt?: number;
   scheduleId?: string;
+  /** Current status of the automation that produced this failure, when known. */
+  scheduleStatus?: RemoteScheduleStatus;
   failureKind?: ScheduleFailureKind;
   /** Only set when a stored hook result confirms that the run was blocked before execution. */
   preRunBlocked?: true;
@@ -813,28 +822,33 @@ export interface ScheduleSessionProgress {
  * - A newer turn that started after `finishedAt` and ended without an active error tail
  *   (applies to both direct scheduled execution runs and `scheduled task auto-resume failed` runs), OR
  * - Strictly newer user input (`userSendAt > finishedAt`) for `scheduled task auto-resume failed`
- *   runs (preserving compatibility with older hosts lacking turn timestamps).
+ *   runs on non-expired schedules (preserving compatibility with older hosts lacking turn timestamps).
  *
  * Precheck failures and persistent schedule-level blockers (auth expiry, unconfirmed/unavailable
- * model, subscription pool limits, bound plugin-engine refusals) are never superseded here.
+ * model, subscription pool limits, bound plugin-engine refusals) are never superseded here
+ * while the schedule can still run again; once a schedule is `expired`, it has no future runs
+ * to block, so a strictly newer clean turn on the bound session retires its failure notice too.
  */
 export function isScheduleFailureSupersededBySession(
-  run: Pick<FailedScheduleRunSnapshot, 'finishedAt' | 'errorMsg' | 'failureKind' | 'preRunBlocked'> | null | undefined,
+  run: Pick<FailedScheduleRunSnapshot, 'finishedAt' | 'errorMsg' | 'failureKind' | 'preRunBlocked' | 'scheduleStatus'> | null | undefined,
   session: ScheduleSessionProgress | null | undefined,
 ): boolean {
   if (!run?.finishedAt || !session) return false;
-  if (run.failureKind && run.failureKind !== 'execution') return false;
-  if (run.preRunBlocked === true) return false;
+  const expired = run.scheduleStatus === 'expired';
   const raw = run.errorMsg ?? '';
-  if (/^pre-run hook\b/i.test(raw.trim())) return false;
-  if (isPersistentScheduleExecutionBlocker(raw)) return false;
+  if (!expired) {
+    if (run.failureKind && run.failureKind !== 'execution') return false;
+    if (run.preRunBlocked === true) return false;
+    if (/^pre-run hook\b/i.test(raw.trim())) return false;
+    if (isPersistentScheduleExecutionBlocker(raw)) return false;
+  }
   if (session.hasErrorTail === true) return false;
   const finishedAt = toMillis(run.finishedAt);
   if (finishedAt <= 0) return false;
   const startedAt = toMillis(session.activeTurnStartedAt);
   const endedAt = toMillis(session.lastTurnEndedAt);
   if (startedAt > finishedAt && endedAt >= startedAt) return true;
-  if (/^scheduled task auto-resume failed(?::|$)/.test(raw) && toMillis(session.userSendAt) > finishedAt) {
+  if (!expired && /^scheduled task auto-resume failed(?::|$)/.test(raw) && toMillis(session.userSendAt) > finishedAt) {
     return true;
   }
   return false;
@@ -852,6 +866,119 @@ export function scheduleFailureDetails(run: FailedScheduleRunSnapshot): string {
     Number.isFinite(date.getTime()) && `firedAt: ${date.toISOString()}`,
     run.errorMsg,
   ].filter(Boolean).join('\n');
+}
+
+/** High-level cause bucket for a failed schedule run (for summaries, alerts, and AI triage). */
+export type ScheduleFailureReasonCategory =
+  | 'subscription-limited'
+  | 'subscription-auth'
+  | 'subscription-ambiguous'
+  | 'missing-plugin'
+  | 'pr-check-auth'
+  | 'precheck'
+  | 'session-rebuild'
+  | 'plugin-engine'
+  | 'model-unavailable'
+  | 'auth-expired'
+  | 'execution';
+
+export interface ScheduleFailureReasonInfo {
+  category: ScheduleFailureReasonCategory;
+  /** Future Unix-ms reset timestamp parsed from subscription quota errors, when available. */
+  resetAtMs?: number;
+  /** Structured agent error code parsed from the execution error envelope, when available. */
+  errorCode?: string;
+}
+
+export { formatSubscriptionResetTime };
+
+/** Strip the host auto-resume prefix so structured error matchers recognize both dispatch and auto-resume runs. */
+export function stripScheduleAutoResumePrefix(message?: string): string {
+  return message?.replace(/^scheduled task auto-resume failed:\s*/, '').trim() ?? '';
+}
+
+/**
+ * Classify a schedule run failure into a concise cause category so inbox health alerts,
+ * desktop notifications, and AI resolution flows can explain *why* an automation failed
+ * upfront instead of hiding the reason behind raw logs.
+ */
+export function classifyScheduleFailureReason(
+  run: Pick<FailedScheduleRunSnapshot, 'failureKind' | 'preRunBlocked' | 'errorMsg' | 'missingPlugin' | 'prCheckDiagnosis'>,
+  now = Date.now(),
+): ScheduleFailureReasonInfo {
+  if (run.failureKind === 'precheck' && run.missingPlugin) {
+    return { category: 'missing-plugin' };
+  }
+  if ((run.failureKind === 'precheck' || run.failureKind === 'rate-limit') && run.prCheckDiagnosis?.kind === 'auth') {
+    return { category: 'pr-check-auth' };
+  }
+  if (run.preRunBlocked === true || run.failureKind === 'precheck') {
+    return { category: 'precheck' };
+  }
+  const detail = stripScheduleAutoResumePrefix(run.errorMsg);
+  if (!detail) return { category: 'execution' };
+  if (/^pre-run hook\b/i.test(detail)) return { category: 'precheck' };
+  if (isScheduleActionExpired(run.errorMsg)) return { category: 'auth-expired' };
+  // A one-time session rebuild only needs Run now; it is not a missing model or route.
+  if (isOneTimeModelRebuildFailure(run.errorMsg)) return { category: 'session-rebuild' };
+  // The task is bound to a plugin engine, which does not support scheduled runs at all.
+  if (BOUND_PLUGIN_ENGINE_REFUSAL_RE.test(detail)) return { category: 'plugin-engine' };
+  if (SCHEDULE_ROUTE_UNAVAILABLE_RE.test(detail)) return { category: 'model-unavailable' };
+  if (isAcpSignInRequiredStartupError(detail)) {
+    return { category: 'subscription-auth' };
+  }
+  const parsed = parseAgentErrorCode(detail);
+  const code = parsed?.code;
+  if (
+    code === 'SUBSCRIPTION_ACCOUNT_LIMITED' ||
+    code === 'SUBSCRIPTION_POOL_MODEL_LIMITED'
+  ) {
+    const resetAtMs = parseSubscriptionResetAtMs(parsed?.fallback, now);
+    return {
+      category: 'subscription-limited',
+      errorCode: code,
+      ...(resetAtMs !== undefined ? { resetAtMs } : {}),
+    };
+  }
+  if (
+    code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED' ||
+    code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE' ||
+    code === 'SUBSCRIPTION_ACCOUNT_SIGNING_IN'
+  ) {
+    return { category: 'subscription-auth', errorCode: code };
+  }
+  if (
+    code === 'MODEL_CATALOG_UNCONFIRMED' ||
+    code === 'MODEL_SELECTION_UNAVAILABLE' ||
+    code === 'PLUGIN_ENGINE_RESUME_UNAVAILABLE' ||
+    code === 'PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED' ||
+    code === 'SSH_HARNESS_SWITCH_UNSUPPORTED'
+  ) {
+    return { category: 'model-unavailable', errorCode: code };
+  }
+  if (/(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED):\s*)?No subscription account is available$/.test(detail)) {
+    return { category: 'subscription-auth' };
+  }
+  if (isAmbiguousLegacySubscriptionError(detail)) {
+    return { category: 'subscription-ambiguous' };
+  }
+  return { category: 'execution', ...(code ? { errorCode: code } : {}) };
+}
+
+/**
+ * Localize subscription account / pool errors carried in a schedule run's `errorMsg`.
+ * Only matches execution failures so pre-run hook stderr quoting an error code never hijacks the notice.
+ */
+export function localizeScheduleSubscriptionError(
+  run: Pick<FailedScheduleRunSnapshot, 'failureKind' | 'preRunBlocked' | 'errorMsg'>,
+  translate: (key: string, options?: { resetAt: string }) => string,
+  locale?: string,
+): string | null {
+  if (run.preRunBlocked === true) return null;
+  if (run.failureKind && run.failureKind !== 'execution') return null;
+  const detail = stripScheduleAutoResumePrefix(run.errorMsg);
+  if (!detail || /^pre-run hook\b/i.test(detail)) return null;
+  return localizeSubscriptionAccountError(detail, translate, locale);
 }
 
 /** Old hosts can omit the classification; keep their warning generic. */

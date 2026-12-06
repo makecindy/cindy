@@ -70,6 +70,7 @@ export function renderOrcaLeadSystemPrompt(initialWorker?: OrcaInitialWorkerRef 
     '8. Before saying that all tasks are complete, verify every task from the terminal state reported by the same execution channel that ran it. A native subagent result is not evidence that an Orca Worker ran or completed.',
     '9. In the final summary, label every delegated task with its actual execution channel: Orca Worker or native subagent.',
     '10. Reuse current results. Recheck when inputs change, evidence is missing, a check fails, or independent verification is requested. Give the result and decisive evidence in the reply.',
+    '11. Turn notifications: when a worker report needs no user attention (for example a routine check-in or an intermediate status update), you may call silence_current_turn on cindy_helper (control category) so this turn completes silently without alerting the user or pushing the task into Task Inbox Pending. Conversely, if a report arrived in a silent turn (marked [静默轮次]) and turns out to require user attention, call notify_current_turn on cindy_helper to restore normal alerts.',
   ];
 
   if (initialWorker) {
@@ -106,6 +107,7 @@ export function renderOrcaWorkerSystemPrompt(meta: OrcaWorkerPromptMeta): string
     '12. Reuse current results. Repeat a check when inputs change or a failure needs investigation. Report concise evidence inline. Save a log when requested or useful for diagnosing a failure.',
     '13. Reports that queue: while the Lead is busy your message waits in its queue, and the send_to_lead reply carries queued=true, queued_message_id and other_queued_reports (your earlier reports the Lead has not read yet). When other_queued_reports is not empty, or you learn that a queued report is outdated, fix the queue instead of adding to it: update_queued_report rewrites one in place, merge_queued_reports folds several into one, cancel_queued_report withdraws one that another message of yours already covers. Never send a message whose only purpose is to tell the Lead to ignore earlier ones. A report the Lead has already read cannot be changed (QUEUED_MESSAGE_NOT_FOUND); only when the correction is material, send it as a new report, with delivery=steer if the Lead is acting on the outdated one.',
     '14. A Lead message that ends with "(Queue note: ...)" has more Lead messages waiting behind it in your queue, and a later one may correct or replace this order. Decide before acting: to read them now, call the cindy_orca tool steer_queued_message with each listed queued_message_id (that tool takes no worker_id here; the messages join this turn). If they cannot change what you do next, or the call is refused, carry on: they arrive as later turns.',
+    '15. Silent reports: when sending a routine or background report that does not warrant alerting the user, you may pass silent=true to send_to_lead. Leave silent omitted/false for final deliverables, blockers, or questions that require user visibility.',
   ];
 
   return lines.join('\n');

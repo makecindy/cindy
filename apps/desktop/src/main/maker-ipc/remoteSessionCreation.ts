@@ -136,13 +136,13 @@ export function createRemoteSessionOpener(deps: {
     | { state: 'provisioning' }
   >;
   rollbackUnsentSession?: (id: string) => Promise<void>;
-  broadcastCreated(id: string): void;
+  broadcastCreated(id: string, options?: { silentPendingArchive?: boolean }): void;
 }) {
   return async (
     id: string,
     input: RemoteSessionCreation,
     guard: TaskActionDeliveryGuard,
-    options?: { createdBySession?: SessionCreatedBy },
+    options?: { createdBySession?: SessionCreatedBy; silentPendingArchive?: boolean },
   ): Promise<({ ok: true } & RemoteSessionCreated) | Failure> => {
     const assertOwner = deps.captureOwner();
     const check = async () => { assertOwner(); await guard(); assertOwner(); };
@@ -290,7 +290,11 @@ export function createRemoteSessionOpener(deps: {
           }
         }
         assertOwner();
-        deps.broadcastCreated(id);
+        if (options?.silentPendingArchive) {
+          deps.broadcastCreated(id, { silentPendingArchive: true });
+        } else {
+          deps.broadcastCreated(id);
+        }
         return { ok: true, targetSessionId: id, targetTitle: row.title ?? null,
           agentKind: execution.agentKind, model: row.model, providerId: row.providerId ?? null,
           ...(input.modelGroup ? { modelGroup: input.modelGroup } : {}),

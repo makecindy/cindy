@@ -30,8 +30,18 @@ import {
   type SessionSendResult,
   type UserMessage,
 } from '@cindy/maker-core';
-import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE, type AgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
-import { FEISHU_CARD_REPLY, type AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
+import {
+  CODEX_RESUME_NOT_READY_WIRE_MESSAGE,
+  buildLateSessionReferenceReadNote,
+  type AgentSendToSessionHint,
+  type AgentSessionReadHint,
+} from '@cindy/maker-shared/agent-input-projection';
+import {
+  FEISHU_CARD_REPLY,
+  appendNoteToMakerUserMessage,
+  type AgentInputMakerMessage,
+  type AgentInputQueuedMessage,
+} from '../../shared/agentInputQueue.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
 import { readStartupReplayScope } from '../../shared/sharedTaskRecovery.js';
 import { normalizeWorkingDirForStorage, workingDirEquals } from '../../shared/workingDir.js';
@@ -85,7 +95,7 @@ import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { getImMaker } from '../im/shared/runtimePorts.js';
 import { createFeishuGroupTurnPermissionPolicy } from '../im/feishu/permissionPolicy.js';
 import { TELEGRAM_QUESTION_ORIGIN, activateTelegramQuestionReply, withTelegramQuestionPolicy, withImTurnPermissions } from './telegramQuestionReply.js';
-import { channelTurnSourceFor, withChannelTurnSource } from './channelTurnSignal.js';
+import { HOST_WAKE_ROUTE, channelTurnReservation, channelTurnSourceFor, type HostWakeRoute } from './channelTurnSignal.js';
 import type { CindyLearnInvocationGrant } from '../learn-host/invocationGrant.js';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistory } from './autoReviewUserIntent.js';
 import type { McpAppModelContext } from '../mcp-apps/host.js';
@@ -159,6 +169,7 @@ type MakerSendOptions = {
   [FEISHU_CARD_REPLY]?: AgentInputQueuedMessage['feishuCardReply'];
   directSessionRecovery?: AgentInputQueuedMessage['directSessionRecovery'];
   readonly [TELEGRAM_QUESTION_ORIGIN]?: import('@cindy/maker-core').SendOrigin;
+  readonly [HOST_WAKE_ROUTE]?: HostWakeRoute;
   /** Main-only observation: preparation may have side effects even if selection later changes. */
   onRuntimePreparation?: () => void;
   reconnectRecovery?: {
@@ -229,6 +240,8 @@ type MakerSendOptions = {
     [FORWARDED_REQUEST_RECEIPT]?: AgentInputQueuedMessage['autoReviewUserText'];
     botTaskCoordination?: AgentInputQueuedMessage['botTaskCoordination'];
     sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
+    /** Host-owned preset-silent marker (excluded from owner intervention SQL & adds wire note). */
+    silentInput?: unknown;
     /** 插件来源(只写入 agentMeta.sourcePlugin 并生成 `[消息来源]`,不传给 maker-core)。 */
     sourcePlugin?: unknown;
     clientId?: unknown;
@@ -301,6 +314,7 @@ export interface MakerSendTransactionSession {
   readonly stablePermissionModeState?: Session['stablePermissionModeState'];
   readonly stablePlanModeState?: Session['stablePlanModeState'];
   readonly sendToSessionHint?: AgentSendToSessionHint;
+  readonly sessionReadHint?: AgentSessionReadHint;
   hostStartupPreferences?: CreateOpts['hostStartupPreferences'];
   id: string;
   /** Exact in-memory incarnation; a reused session id must not inherit turn grants. */
@@ -649,6 +663,7 @@ function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
   [FORWARDED_REQUEST_RECEIPT]?: AgentInputQueuedMessage['autoReviewUserText'];
   botTaskCoordination?: AgentInputQueuedMessage['botTaskCoordination'];
   sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
+  silentInput?: true;
   sourcePlugin?: AgentInputQueuedMessage['sourcePlugin'];
   clientId: string;
   content: unknown;
@@ -674,6 +689,7 @@ function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
     ...(persist[FORWARDED_REQUEST_RECEIPT] && typeof persist[FORWARDED_REQUEST_RECEIPT] === 'object' ? { [FORWARDED_REQUEST_RECEIPT]: persist[FORWARDED_REQUEST_RECEIPT] } : {}),
     ...(persist.botTaskCoordination ? { botTaskCoordination: persist.botTaskCoordination } : {}),
     ...(persist.sharedTaskAuthor ? { sharedTaskAuthor: persist.sharedTaskAuthor } : {}),
+    ...(persist.silentInput === true ? { silentInput: true as const } : {}),
     ...(sourcePlugin ? { sourcePlugin } : {}),
     clientId: persist.clientId,
     content: persist.content,
@@ -795,6 +811,27 @@ function stoppedSubscriptionAdmission(error: unknown) {
   if (!(error instanceof AgentStartupStoppedError) || !(error.cause instanceof Error)) return;
   if (error.cause.message.startsWith('[SUBSCRIPTION_ACCOUNT_LIMITED]')) return 'subscription-account-limited';
   if (error.cause.message.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]')) return 'subscription-account-unavailable';
+}
+
+function extractWireTextForSessionRefCheck(message: HandoffWireMessage): string {
+  if (typeof message === 'string') return message;
+  if (typeof message.content === 'string') return message.content;
+  if (!Array.isArray(message.content)) return '';
+  return message.content
+    .filter((block): block is { type: 'text'; text: string } => block?.type === 'text' && typeof block.text === 'string')
+    .map((block) => block.text)
+    .join('\n');
+}
+
+export function attachSessionReferenceReadNoteToWireMessage(
+  message: HandoffWireMessage,
+  opts: { sessionReadHint?: AgentSessionReadHint; disabled?: boolean },
+): HandoffWireMessage {
+  if (opts.disabled || !opts.sessionReadHint) return message;
+  const note = buildLateSessionReferenceReadNote(extractWireTextForSessionRefCheck(message), opts.sessionReadHint);
+  return note
+    ? appendNoteToMakerUserMessage(message as AgentInputMakerMessage, note) as HandoffWireMessage
+    : message;
 }
 
 export function createMakerSendTransaction(deps: MakerSendTransactionDeps): MakerSendTransaction {
@@ -1646,6 +1683,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let providerDispatchStarted = false;
       let sendAccepted = false;
       let cancelCardReply: (() => void) | undefined;
+      let cancelQuestionReply: (() => void) | undefined;
       if (deps.materializeDirectSendOssAttachments) {
         const materialized = await deps.materializeDirectSendOssAttachments(
           sessionId,
@@ -1827,6 +1865,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             {
               visibleText: reconcilePersistText,
               autoResume: soForReconcile.persistUserMessage?.autoResume === true,
+              silentTurn: soForReconcile.persistUserMessage?.silentInput === true,
               sendToSession: sess.sendToSessionHint,
             },
           )
@@ -1918,6 +1957,13 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       if (appContext?.text) {
         outgoing = prependNoteToWireUserMessage(outgoing as HandoffWireMessage, appContext.text);
       }
+      outgoing = attachSessionReferenceReadNoteToWireMessage(
+        outgoing as HandoffWireMessage,
+        {
+          sessionReadHint: sess.sessionReadHint,
+          disabled: so.toolsDisabled === true,
+        },
+      );
       let runtimeContext = recovery?.runtimeContext;
       if (allowsEnvironmentNotes) {
         try {
@@ -2177,10 +2223,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           const policy = createFeishuGroupTurnPermissionPolicy(persistUserMessage?.clientId ?? sessionId, false, so.feishuGuestScope);
           return withImTurnPermissions({ session: imSession, policy }, dispatch);
         };
-        const send = () => withChannelTurnSource(sess.id, channelTurnSourceFor(
-          persistUserMessage?.origin,
-          persistUserMessage?.botTaskCoordination !== undefined,
-        ), () => withInputPolicy(questionOptions => sess.send(outgoing as never, {
+        const send = () => withInputPolicy(questionOptions => sess.send(outgoing as never, {
           ...questionOptions,
           ...(retryTranscriptUserEntryId ? { retryTranscriptUserEntryId } : {}),
           ...(beforeProviderStart ? { beforeProviderStart } : {}),
@@ -2231,7 +2274,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           [ASYNC_QUESTION_ANSWER]: so[ASYNC_QUESTION_ANSWER],
           [PI_CACHE_RECOVERY_EXPECTATION]: so[PI_CACHE_RECOVERY_EXPECTATION],
           ...(so[MODEL_REQUEST_CONTROL] ? { [MODEL_REQUEST_CONTROL]: so[MODEL_REQUEST_CONTROL] } : {}),
-          ...(so.onVendorTurnReserved ? { onTurnReserved: so.onVendorTurnReserved } : {}),
+          onTurnReserved: channelTurnReservation(sess, so[HOST_WAKE_ROUTE] ?? channelTurnSourceFor(
+            persistUserMessage?.origin,
+            persistUserMessage?.botTaskCoordination !== undefined,
+          ), so.onVendorTurnReserved),
           // scheduler 排队消息:origin 打到本轮 turnOrigin(IM 转播识别自动 turn),
           // 与 runner 直发路径的 session.send({ origin }) 语义对齐。
           origin: so.origin ?? so[TELEGRAM_QUESTION_ORIGIN],
@@ -2312,6 +2358,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         ...(dispatchRoute ? { dispatchRoute } : {}),
                         ...(persistUserMessage.botTaskCoordination ? { botTaskCoordinationInput: persistUserMessage.botTaskCoordination } : {}),
                         ...(persistUserMessage.sharedTaskAuthor ? { sharedTaskAuthor: persistUserMessage.sharedTaskAuthor } : {}),
+                        ...(persistUserMessage.silentInput ? { silentInput: true } : {}),
                         // 来源标签数据(只用于归属展示,不是权限判据)。
                         ...(sourceDevice ? { sourceDevice } : {}),
                         ...(persistUserMessage.sourcePlugin ? { sourcePlugin: persistUserMessage.sourcePlugin } : {}),
@@ -2407,7 +2454,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               for (const row of additionalPersistRows) deps.onModelDispatched?.(sessionId, row.clientId);
             }
             if (startCardReply) cancelCardReply = startCardReply(sess);
-            activateTelegramQuestionReply(so[TELEGRAM_QUESTION_ORIGIN], sess);
+            cancelQuestionReply = activateTelegramQuestionReply(so[TELEGRAM_QUESTION_ORIGIN], sess, persistUserMessage?.clientId) || undefined;
             dispatchProductTurn?.();
             const desktopUser = mainOwnedSendContext?.origin.kind === 'desktop' ||
               (!!persistUserMessage?.clientId && !so.origin && !so.fromMobileClient);
@@ -2421,7 +2468,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             }
             providerDispatchStarted = true;
           },
-        })));
+        }));
         const sendResult = await (recovery?.observeSend ? recovery.observeSend.run(send)
           : reconnect ? reconnect.captureOffer(send, sendEvidence) : send());
         if (sendEvidence?.failure?.kind === 'unconfirmed') throw sendEvidence.failure.error;
@@ -2693,7 +2740,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           throwIpcError('SESSION_RUNNING', `Session ${sessionId} is already running a turn`);
         }
       } finally {
-        if (!sendAccepted) cancelCardReply?.();
+        if (!sendAccepted) {
+          try { cancelCardReply?.(); } finally { cancelQuestionReply?.(); }
+        }
         disposeReconnect();
       }
 

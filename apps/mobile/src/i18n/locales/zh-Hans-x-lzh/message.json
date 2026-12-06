@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "诵",
+    "stopReadAloud": "止朗读",
+    "readAloudFailed": "朗读未成",
     "title": "声通",
     "saved": "录已存",
     "you": "君",
@@ -120,7 +123,8 @@
       "modeSpeech": "语音合成",
       "modeSpeechShort": "承本事模型配 TTS 朗读",
       "restoreFollowGlobal": "复归随全局",
-      "companionOverrideFootnote": "此处唯存此伙伴之对谈法与音色别定；模型、语速与逐句朗读皆统于全局语音之设。"
+      "companionOverrideFootnote": "此处唯存此伙伴之对谈法与音色别定；模型、语速与逐句朗读皆统于全局语音之设。",
+      "estimatedPerMinute": "约 {{price}} / 分，按实用计费"
     }
   },
   "piSubagentControl": {
@@ -327,6 +331,9 @@
     "groupSentNamed": "遣自群议「{{name}}」",
     "groupSent": "遣自群议",
     "sourceGroupId": "群议 ID：{{id}}",
+    "groupRequestSent": "自群「{{group}}」· {{name}}",
+    "groupThreadSent": "「{{name}}」于群聊「{{group}}」之话题所遣",
+    "groupViewChat": "观群议",
     "selectText": "选文字",
     "you": "君",
     "recentActivity": "近事"
@@ -426,6 +433,11 @@
     "waitingMessage": "待遣之讯：{{text}}"
   },
   "systemCard": {
+    "taskMove": {
+      "moved": "已自 {{from}} 移至 {{to}}",
+      "modelChanged": "此处无 {{from}}，改以 {{to}} 续之",
+      "anotherComputer": "他机"
+    },
     "contextRebuild": {
       "labelOverflow": "已整上下文而续",
       "labelTimeout": "前轮无应，已整而续",

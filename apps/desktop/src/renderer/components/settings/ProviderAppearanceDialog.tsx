@@ -14,6 +14,7 @@ import { providerMonogram } from '@/lib/providerModels';
 import { decodeResizedImage } from './avatarCropImage';
 import { providersSettings } from './ProvidersSection.settings-search';
 import { cn } from '@/lib/utils';
+import { useProvidersPageApi } from './providersPageApi';
 
 async function thumbnail(file: File) {
   if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 10 * 1024 * 1024) {
@@ -43,6 +44,7 @@ export function ProviderAppearanceDialog({ provider, scope, onClose, writeAndRea
   onClose: () => void;
   writeAndReadback?: (change: () => Promise<unknown>) => Promise<void>;
 }) {
+  const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
   const nameId = useId();
   const iconGroup = useId();
@@ -95,7 +97,7 @@ export function ProviderAppearanceDialog({ provider, scope, onClose, writeAndRea
     setError('');
     try {
       const change = async () => {
-        await window.electronAPI.maker.setProviderPresentation({
+        await pageApi.maker.setProviderPresentation({
           ...scope, providerId: provider.id, action: 'appearance',
           ...(name.trim() !== initial.name ? { name: name.trim() } : {}),
           ...(icon !== initial.icon ? { icon } : {}),

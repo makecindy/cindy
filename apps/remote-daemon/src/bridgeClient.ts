@@ -127,6 +127,7 @@ export class RemoteDaemonBridgeClient {
   private upgradeSnapshot: UpgradeStateSnapshot | null = null;
   private edgeState: RemoteDaemonEdgeState | null = null;
   private connectionEpoch = 0;
+  private daemonSupportsOutboundPreSendCheck = false;
   private readonly inboundLinks = new Map<string, DaemonInboundLinkSnapshot>();
   private readonly presenceSnapshots = new Map<string, PresenceSnapshot>();
   private readonly pendingOutbound = new Map<
@@ -135,6 +136,7 @@ export class RemoteDaemonBridgeClient {
       resolve: (value: unknown) => void;
       reject: (err: Error) => void;
       timer: ReturnType<typeof setTimeout>;
+      preSend?: () => void;
     }
   >();
   private intentionalDisconnect = false;
@@ -246,6 +248,7 @@ export class RemoteDaemonBridgeClient {
           this.activeRemoteDesktop = msg.activeRemoteDesktop;
           this.upgradeSnapshot = msg.upgrade;
           this.connectionEpoch = typeof msg.connectionEpoch === 'number' ? msg.connectionEpoch : 0;
+          this.daemonSupportsOutboundPreSendCheck = msg.outboundPreSendCheck === true;
           this.inboundLinks.clear();
           for (const link of msg.inboundLinks ?? []) {
             this.inboundLinks.set(link.srcDeviceId, link);
@@ -307,6 +310,36 @@ export class RemoteDaemonBridgeClient {
           });
           return;
         }
+        if (msg.type === 'outbound-pre-send-check') {
+          const waiter = this.pendingOutbound.get(msg.id);
+          if (!waiter?.preSend) {
+            this.send({
+              type: 'outbound-pre-send-check-result',
+              checkId: msg.checkId,
+              ok: false,
+              errorCode: 'LINK_NOT_OPEN',
+              error: 'Outbound caller is no longer active',
+            });
+            return;
+          }
+          try {
+            waiter.preSend();
+            this.send({
+              type: 'outbound-pre-send-check-result',
+              checkId: msg.checkId,
+              ok: true,
+            });
+          } catch (err) {
+            this.send({
+              type: 'outbound-pre-send-check-result',
+              checkId: msg.checkId,
+              ok: false,
+              ...(err instanceof DeviceLinkError ? { errorCode: err.code } : {}),
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+          return;
+        }
         if (msg.type === 'outbound-open-link-result' || msg.type === 'outbound-invoke-result') {
           const waiter = this.pendingOutbound.get(msg.id);
           if (!waiter) return;
@@ -361,6 +394,7 @@ export class RemoteDaemonBridgeClient {
       ws.once('close', (code, reasonBuf) => {
         clearTimeout(timer);
         this.connected = false;
+        this.daemonSupportsOutboundPreSendCheck = false;
         this.inboundLinks.clear();
         this.presenceSnapshots.clear();
         this.rejectPendingOutbound('Remote daemon bridge closed');
@@ -409,35 +443,53 @@ export class RemoteDaemonBridgeClient {
   private sendOutboundRequest<T>(
     message: Extract<UpstreamToDaemonMessage, { type: 'outbound-open-link' | 'outbound-invoke' }>,
     timeoutMs: number,
+    preSend?: () => void,
   ): Promise<T> {
+    if (preSend) {
+      try {
+        preSend();
+      } catch (err) {
+        return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    }
     if (!this.isConnected || !this.ws) {
       return Promise.reject(new DeviceLinkError('NOT_CONNECTED', 'Remote daemon bridge is not connected'));
     }
+    if (preSend && !this.daemonSupportsOutboundPreSendCheck) {
+      return Promise.reject(
+        new DeviceLinkError(
+          'VERSION_MISMATCH',
+          'Remote daemon does not support outbound pre-send authorization checks',
+        ),
+      );
+    }
+    const outboundMessage = preSend ? { ...message, requirePreSend: true } : message;
     return new Promise<T>((resolve, reject) => {
       const waitMs = Math.max(timeoutMs + 2_000, 10_000);
       const timer = setTimeout(() => {
-        if (!this.pendingOutbound.delete(message.id)) return;
+        if (!this.pendingOutbound.delete(outboundMessage.id)) return;
         reject(new DeviceLinkError('INVOKE_TIMEOUT', 'Remote daemon outbound request timed out'));
       }, waitMs);
       timer.unref?.();
-      this.pendingOutbound.set(message.id, {
+      this.pendingOutbound.set(outboundMessage.id, {
         resolve: resolve as (value: unknown) => void,
         reject,
         timer,
+        ...(preSend ? { preSend } : {}),
       });
       try {
-        this.ws!.send(JSON.stringify(message), (err) => {
+        this.ws!.send(JSON.stringify(outboundMessage), (err) => {
           if (!err) return;
-          const waiter = this.pendingOutbound.get(message.id);
+          const waiter = this.pendingOutbound.get(outboundMessage.id);
           if (!waiter) return;
-          this.pendingOutbound.delete(message.id);
+          this.pendingOutbound.delete(outboundMessage.id);
           clearTimeout(waiter.timer);
           waiter.reject(new DeviceLinkError('NOT_CONNECTED', err.message));
         });
       } catch (err) {
-        const waiter = this.pendingOutbound.get(message.id);
+        const waiter = this.pendingOutbound.get(outboundMessage.id);
         if (waiter) {
-          this.pendingOutbound.delete(message.id);
+          this.pendingOutbound.delete(outboundMessage.id);
           clearTimeout(waiter.timer);
           waiter.reject(
             new DeviceLinkError('NOT_CONNECTED', err instanceof Error ? err.message : String(err)),
@@ -451,6 +503,7 @@ export class RemoteDaemonBridgeClient {
     targetDeviceId: string,
     payload: LinkOpenPayload,
     timeoutMs = 30_000,
+    options?: { preSend?: () => void },
   ): Promise<LinkAcceptPayload> {
     return this.sendOutboundRequest<LinkAcceptPayload>(
       {
@@ -461,6 +514,7 @@ export class RemoteDaemonBridgeClient {
         timeoutMs,
       },
       timeoutMs,
+      options?.preSend,
     );
   }
 
@@ -468,6 +522,7 @@ export class RemoteDaemonBridgeClient {
     targetDeviceId: string,
     payload: InvokePayload,
     timeoutMs = 30_000,
+    options?: { preSend?: () => void },
   ): Promise<InvokeResultPayload> {
     return this.sendOutboundRequest<InvokeResultPayload>(
       {
@@ -478,6 +533,7 @@ export class RemoteDaemonBridgeClient {
         timeoutMs,
       },
       timeoutMs,
+      options?.preSend,
     );
   }
 

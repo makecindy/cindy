@@ -25,6 +25,7 @@ import {
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+  CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
   MAKER_EVENT_BATCH_CHANNEL,
@@ -450,6 +451,36 @@ describe('[1] link-accept 发送失败的有限重试', () => {
     controllerName: 'background catalog reader', protocolVersion: PROTOCOL_VERSION, appVersion: '1.0.0',
     capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
   };
+  // Unit: exercise the production broadcast tap with multiple subscribed
+  // controllers. Ordinary interaction fanout/replay would leak the card or
+  // enqueue it during disconnection; existing weak-network tests do not
+  // cover target-only diagnostic consent or its explicit no-replay rule.
+  it('sends diagnostic cards only to the capable live target without offline replay', () => {
+    const status = vi.fn(() => 'online');
+    const client = mkClient({ getStatus: status });
+    __testing.setActiveClient(client as never);
+    const capability = CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1;
+    for (const peer of ['phone', 'other', 'legacy']) {
+      const capabilities = peer === 'legacy' ? [] : [capability];
+      __testing.handleLinkOpen(client as never, peer, 'open-' + peer, {
+        controllerName: peer, protocolVersion: PROTOCOL_VERSION, appVersion: '1.0.0', capabilities,
+      });
+      subscriptions.subscribe(peer, ['session:s1'], peer, capabilities);
+    }
+    const snapshot = { sessionId: 's1', request: { kind: 'phone_diagnostics', requestId: 'card', revision: 1 } };
+    tapWindowBroadcast('maker:interaction-request', { ...snapshot, phoneDiagnosticTarget: 'phone' });
+    expect(client.sendPush.mock.calls).toEqual([['phone', 'maker:interaction-request', snapshot, undefined]]);
+    client.sendPush.mockClear();
+    tapWindowBroadcast('maker:interaction-request', { ...snapshot, phoneDiagnosticTarget: 'legacy' });
+    expect(client.sendPush).not.toHaveBeenCalled();
+    status.mockReturnValue('offline');
+    tapWindowBroadcast('maker:interaction-request', { ...snapshot, phoneDiagnosticTarget: 'phone' });
+    expect(__testing.queuedPushesFor('phone')).toEqual([]);
+    status.mockReturnValue('online');
+    vi.runOnlyPendingTimers();
+    expect(client.sendPush).not.toHaveBeenCalled();
+  });
+
   // #8028 r4429989407 / unit: C sends empty catalog invalidations to B's
   // already-accepted background link, without sessions/control subscriptions.
   it.each(['maker:provider:changed', 'maker:agents:changed', PLUGIN_ENGINES_CHANGED_CHANNEL])('notifies background catalog readers of %s without controlling C', async channel => {

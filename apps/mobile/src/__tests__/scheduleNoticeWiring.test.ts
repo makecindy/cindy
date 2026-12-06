@@ -84,6 +84,9 @@ it.each(['binding-event', 'history-ready', 'app-active'] as const)(
       await act(async () => root.render(createElement(Notice, { ...gates })));
     }
     expect(markRunRead).toHaveBeenCalledExactlyOnceWith('run');
-    expect(setScheduleFailure).toHaveBeenCalledExactlyOnceWith({ source: 'owner/notice-device/task', run: { runId: 'run', scheduleId: 'schedule', firedAt: 1, failureKind: 'execution' } });
+    expect(setScheduleFailure).toHaveBeenCalledExactlyOnceWith({
+      source: 'owner/notice-device/task',
+      run: { runId: 'run', scheduleId: 'schedule', scheduleStatus: 'active', firedAt: 1, failureKind: 'execution' },
+    });
   },
 );

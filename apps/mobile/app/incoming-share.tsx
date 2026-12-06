@@ -226,7 +226,9 @@ export default function IncomingShareScreen() {
       const options = listed.filter((item) => item.canOpen).map(({ device }) => ({ deviceId: device.deviceId, name: device.name }));
       const taskGroups: Task[][] = listed.map(({ device, canOpen }) => (canOpen
         ? remoteSessionStore.getSessions()
-          .filter((session) => session.deviceLinkDeviceId === device.deviceId && session.status === 'active'
+          .filter((session) =>
+            (session.deviceLinkDeviceId === device.deviceId || (session.source !== 'plugin-page' && session.canonicalDeviceId === device.deviceId))
+            && session.status === 'active'
             && session.source !== 'bot' && session.orcaRole !== 'worker')
           .map((session) => ({ deviceId: device.deviceId, deviceName: device.name, session }))
         : []));

@@ -17,7 +17,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { app } from 'electron';
+import { getUserDataDir } from '../userDataPath';
 
 import { createLogger, maskPath } from '../logger';
 import { isIgnoredSkillPackagePath } from './packageIgnore';
@@ -35,7 +35,7 @@ function safeDirName(name: string): string {
 }
 
 function snapshotsRoot(): string {
-  return path.join(app.getPath('userData'), 'skillhub-snapshots');
+  return path.join(getUserDataDir(), 'skillhub-snapshots');
 }
 
 export function getSnapshotPath(name: string): string {

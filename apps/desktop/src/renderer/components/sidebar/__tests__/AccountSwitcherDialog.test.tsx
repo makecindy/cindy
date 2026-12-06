@@ -4,19 +4,23 @@ import { createRef, useState } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { confirm, listAccounts, runningSnapshot, syncAccounts, switchAccount, translate } =
+const { confirm, listAccounts, runningSnapshot, syncAccounts, switchAccount, toastError, translate } =
   vi.hoisted(() => ({
     confirm: vi.fn(),
     listAccounts: vi.fn(),
     runningSnapshot: new Map<string, { isRunning: boolean }>(),
     syncAccounts: vi.fn(),
     switchAccount: vi.fn(),
+    toastError: vi.fn(),
     translate: (key: string, values?: { name?: string }) =>
       values?.name ? `${key}:${values.name}` : key,
   }));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: translate }),
+}));
+vi.mock('@/lib/toast', () => ({
+  toast: { error: toastError },
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({
@@ -63,6 +67,7 @@ beforeEach(() => {
   runningSnapshot.clear();
   syncAccounts.mockReset().mockResolvedValue(snapshot);
   switchAccount.mockReset().mockResolvedValue(undefined);
+  toastError.mockReset();
 });
 
 afterEach(cleanup);
@@ -279,5 +284,85 @@ describe('AccountSwitcherDialog', () => {
         name: 'sidebar.accountSwitcher.addAccount',
       }) as HTMLButtonElement).disabled,
     ).toBe(false);
+  });
+
+  // §8.5: Host refuses switch when turns are running in another surface; prompt existing dialog and retry with interruptConfirmed.
+  it('prompts existing confirmation dialog and retries with interruptConfirmed when Host reports RUNNING_TURNS_CONFIRMATION_REQUIRED', async () => {
+    const onOpenChange = vi.fn();
+    switchAccount
+      .mockRejectedValueOnce(
+        new Error("Error invoking remote method 'auth:accounts:switch': Error: [RUNNING_TURNS_CONFIRMATION_REQUIRED] RUNNING_TURNS_CONFIRMATION_REQUIRED"),
+      )
+      .mockResolvedValueOnce(undefined);
+    confirm.mockResolvedValueOnce(true);
+
+    render(
+      <AccountSwitcherDialog
+        open
+        onOpenChange={onOpenChange}
+        onAddAccount={vi.fn()}
+        triggerRef={createRef<HTMLButtonElement>()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /Example CorpOrganization Cindy/ }));
+
+    await waitFor(() =>
+      expect(confirm).toHaveBeenCalledWith({
+        title: 'sidebar.accountSwitcher.runningTaskTitle',
+        description: 'sidebar.accountSwitcher.runningTaskDescription',
+        confirmText: 'sidebar.accountSwitcher.runningTaskConfirm',
+        cancelText: 'logic.confirm.cancel',
+        confirmVariant: 'destructive',
+      }),
+    );
+    await waitFor(() =>
+      expect(switchAccount).toHaveBeenNthCalledWith(2, 'org-key', { interruptConfirmed: true }),
+    );
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('cancels silently without error toast when user declines Host RUNNING_TURNS_CONFIRMATION_REQUIRED prompt', async () => {
+    const onOpenChange = vi.fn();
+    switchAccount.mockRejectedValueOnce(
+      new Error("Error invoking remote method 'auth:accounts:switch': Error: [RUNNING_TURNS_CONFIRMATION_REQUIRED] RUNNING_TURNS_CONFIRMATION_REQUIRED"),
+    );
+    confirm.mockResolvedValueOnce(false);
+
+    render(
+      <AccountSwitcherDialog
+        open
+        onOpenChange={onOpenChange}
+        onAddAccount={vi.fn()}
+        triggerRef={createRef<HTMLButtonElement>()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /Example CorpOrganization Cindy/ }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    expect(switchAccount).toHaveBeenCalledTimes(1);
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('surfaces the shared desktop-hold notice when Host refuses switch with HOST_PROFILE_IN_USE_BY_DESKTOP', async () => {
+    switchAccount.mockRejectedValueOnce(
+      new Error("Error invoking remote method 'auth:accounts:switch': Error: [PRECONDITION_FAILED] HOST_PROFILE_IN_USE_BY_DESKTOP"),
+    );
+
+    render(
+      <AccountSwitcherDialog
+        open
+        onOpenChange={vi.fn()}
+        onAddAccount={vi.fn()}
+        triggerRef={createRef<HTMLButtonElement>()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /Example CorpOrganization Cindy/ }));
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith('logic.errors.hostProfileInUseByDesktopRetry'),
+    );
   });
 });

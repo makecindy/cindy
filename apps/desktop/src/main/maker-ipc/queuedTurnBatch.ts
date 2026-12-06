@@ -53,7 +53,7 @@ export function queuedTurnBatchSource(item: AgentInputQueuedMessage): string | n
   if (item.origin.kind === 'orca') {
     if (!isOrcaCollaborationMessage(item) || item.origin.autoBridgeBatchCount !== undefined && item.origin.autoBridgeBatchCount !== 1) return null;
     // Host-stamped worker reports share a route to the same Lead, despite their
-    // distinct senderSessionIds. All other collaboration messages need the same sender.
+    // distinct senderSessionIds. System fallback and explicit reports stay separate.
     if (item.origin.autoBridge) {
       if (item.files?.length || item.mentions?.length) return null;
       try {
@@ -62,7 +62,14 @@ export function queuedTurnBatchSource(item: AgentInputQueuedMessage): string | n
       } catch { return null; }
       return 'orca-auto-bridge';
     }
-    return item.origin.senderSessionId ? `orca:${item.origin.senderSessionId}` : null;
+    if (!item.origin.senderSessionId) return null;
+    // The dispatcher stamps the direction in persistedContent (not the user-editable
+    // body or sender label). Legacy/unrecognized rows retain same-sender batching.
+    try {
+      const record = JSON.parse(item.persistedContent);
+      if (record?.orcaSource === 'worker' && typeof record.content === 'string') return 'orca-worker-report';
+    } catch { /* Legacy rows need not have a structured body. */ }
+    return `orca:${item.origin.senderSessionId}`;
   }
   if (item.origin?.kind === 'session') {
     if (item.origin.pluginReply || item.origin.groupThread || item.origin.groupRequest ||
@@ -78,6 +85,8 @@ export function sameQueueBatchDispatchOptions(a: AgentInputQueuedMessage, b: Age
     a.toolsDisabled === b.toolsDisabled && a.uiLanguage === b.uiLanguage &&
     a.classicalStyle === b.classicalStyle && a.fromMobileClient === b.fromMobileClient &&
     a.fromDeviceLinkClient === b.fromDeviceLinkClient &&
+    Boolean(a.silent) === Boolean(b.silent) &&
+    isDeepStrictEqual(a.quietArchiveOnSilentComplete, b.quietArchiveOnSilentComplete) &&
     Boolean(a.orcaReportDelivery) === Boolean(b.orcaReportDelivery) &&
     isDeepStrictEqual(a.sourceDevice, b.sourceDevice) &&
     isDeepStrictEqual(a.createOpts, b.createOpts) && isDeepStrictEqual(a.vendorOptions, b.vendorOptions);
@@ -87,8 +96,9 @@ const sessionHeader = (count: number) => `[${count} queued messages, in the orde
 const sessionMessagePrefix = (index: number, count: number) => `[Message ${index + 1} of ${count}]\n`;
 
 function batchHeader(count: number, source: string | null): string {
-  return source === 'orca-auto-bridge' ? workerHeader(count)
-    : source?.startsWith('session:') ? sessionHeader(count) : '';
+  if (source === 'orca-auto-bridge') return workerHeader(count);
+  if (source === 'orca-worker-report') return `[${count} worker reports, in the order they were sent]\n\n`;
+  return source?.startsWith('session:') ? sessionHeader(count) : '';
 }
 
 function batchMessagePrefix(index: number, count: number, source: string | null): string {

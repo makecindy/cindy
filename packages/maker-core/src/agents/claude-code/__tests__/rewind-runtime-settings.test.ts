@@ -21,7 +21,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { AgentDeps, StartSessionOptions } from '../../base-agent.js';
 import { Session } from '../../../session.js';
-import type { AuthAdapter } from '../../../interfaces/auth-adapter.js';
+import { NATIVE_SUBSCRIPTION_ACCOUNT, type AuthAdapter } from '../../../interfaces/auth-adapter.js';
 import type { AgentEvent } from '../../../types/events.js';
 import type { Logger } from '../../../interfaces/logger.js';
 import type { ModelDescriptor } from '../../../types/capabilities.js';
@@ -212,6 +212,7 @@ async function startRewindableSession(
     model?: string;
     effort?: Effort;
     availableModels?: ModelDescriptor[];
+    contextProviderId?: string;
     resolveModelContextLimit?: AgentDeps['resolveModelContextLimit'];
     resolveModelMaxOutputTokens?: AgentDeps['resolveModelMaxOutputTokens'];
     resolveLocalMcpDuplicateChoices?: AgentDeps['resolveLocalMcpDuplicateChoices'];
@@ -263,6 +264,10 @@ async function startRewindableSession(
   });
   const handle = await agent.startSession({
     sessionId: 'session-rewind',
+    ...(options.contextProviderId ? { [NATIVE_SUBSCRIPTION_ACCOUNT]: {
+      id: 'test-account', configDir, contextProviderId: options.contextProviderId,
+      assertCurrent() {}, readState: async () => ({ authenticated: true }),
+    } } : {}),
     model: options.model ?? 'claude-opus-4-6',
     ...(options.providerId ? { providerId: options.providerId } : {}),
     ...(options.effort ? { effort: options.effort } : {}),
@@ -590,6 +595,25 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
       });
       await vi.waitFor(() => expect(handle.getUsageSnapshot().contextTokens).toBeGreaterThan(0));
       expect(handle.getUsageSnapshot().contextWindow).toBe(1_000);
+      expect(await handle.requiresModelSwitchRebuild?.('claude-opus-4-6')).toBe(true);
+    } finally { await handle.close(); }
+  });
+
+  it('uses the selected Claude subscription pool for the CLI budget, usage and rebuild decision', async () => {
+    const pool = 'anthropic-sub-12345678';
+    let window = 400_000;
+    const { handle } = await startRewindableSession({
+      providerId: 'anthropic', contextProviderId: pool,
+      resolveModelContextLimit: provider => provider === pool ? window : null,
+      resolveModelCompactionPct: provider => provider === pool ? 90 : 75,
+    });
+    try {
+      expect(sdkMock.query.mock.calls[0]?.[0]?.options?.env).toMatchObject({
+        CLAUDE_CODE_AUTO_COMPACT_WINDOW: '400000', CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '90',
+      });
+      expect(handle.getUsageSnapshot().contextWindow).toBe(400_000);
+      expect(await handle.requiresModelSwitchRebuild?.('claude-opus-4-6')).toBe(false);
+      window = 1_000_000;
       expect(await handle.requiresModelSwitchRebuild?.('claude-opus-4-6')).toBe(true);
     } finally { await handle.close(); }
   });
