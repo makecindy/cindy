@@ -26,6 +26,10 @@ import { packagedResourcesPath, stagePackagedThirdPartyNotices } from './forge-t
 import { stageMacPermissionLocales } from './forge-mac-locales';
 import { stageRemoteDaemonExtraResource } from './forge-remote-daemon';
 import {
+  signOneWindowsPeWithExternalCommand,
+  signPackagedWindowsBinaries,
+} from './forge-windows-signing';
+import {
   swiftTargetTriple,
   swiftTargetTriplesForForgeArch,
 } from './src/main/remote-desktop/swiftTarget';
@@ -572,112 +576,6 @@ function patchUpdaterManifest(exePath: string): void {
   if (r.error) throw new Error(`[forge] mt.exe spawn failed: ${r.error.message}`);
   if (r.status !== 0) throw new Error(`[forge] mt.exe exited ${r.status} when patching manifest`);
   console.log(`[forge:prePackage] manifest patched into ${UPDATER_EXE} (PCA bypass)`);
-}
-
-/**
- * 递归收集目录下所有 .exe 的绝对路径（目录不存在返回空数组）。用于给 node-pty
- * 这类内部布局随重编 / 版本变化的原生依赖做"按需签名"，不硬编码易漂的子路径。
- */
-function collectExeFilesRecursively(dir: string): string[] {
-  const out: string[] = [];
-  try {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) out.push(...collectExeFilesRecursively(full));
-      else if (entry.isFile() && entry.name.toLowerCase().endsWith('.exe')) out.push(full);
-    }
-  } catch {
-    // 目录不存在（非 Windows 包 / node-pty 未解包）——返回空
-  }
-  return out;
-}
-
-/**
- * 用外部签名命令签单个 exe。命令模板来自 CINDY_WIN_SIGN_CMD 环境变量,其中的
- * `{file}` 占位符会被替换为目标 exe 的绝对路径(发布方在自己的构建环境注入,
- * 例如接 signtool 或自建签名服务;仓库本身不绑定任何签名实现)。
- * postPackage 的包内 exe 循环 与 NSIS maker 的 customSign
- * (installer + uninstaller) 共用这一处,签名逻辑单点、不 fork。
- * 失败即抛（调用方 postPackage / customSign 会让整个 make 失败,避免发出漏签包）。
- */
-function signOneExeWithExternalCommand(exePath: string, commandTemplate: string): void {
-  const command = commandTemplate.replaceAll('{file}', `"${exePath}"`);
-  console.log(`[forge:sign] signing ${path.basename(exePath)}...`);
-  const r = spawnSync(command, { stdio: 'inherit', shell: true });
-  if (r.error) throw new Error(`[forge:sign] sign command spawn failed: ${r.error.message}`);
-  if (r.status !== 0)
-    throw new Error(`[forge:sign] sign command exited ${r.status} for ${exePath}`);
-}
-
-/**
- * 把 packaged 目录内的所有 .exe 都用外部签名命令签一遍。
- * 触发时机：electron-forge 的 postPackage（package 完、makers 跑前），所以
- * NSIS Setup.exe 拿到的、以及 publish 阶段从 packagedDir 打的热更 ZIP 拿到的，
- * 都是已签名版本——彻底解决 hot-update 后 spawn updater EACCES 的问题
- * (Win 严格策略机器拒绝从 %TEMP% 启动未签名 exe)。
- *
- * NSIS 安装器自身(Setup.exe)与卸载器(Uninstall <App>.exe)不在这里签——它们由
- * makers 阶段生成,由 getAppBuilderConfig 的 win.sign(customSign)统一签,同样走
- * signOneExeWithExternalCommand。见 makers 定义处注释。
- *
- * 没有 CINDY_WIN_SIGN_CMD 时静默跳过，不影响本地 dev / 无签名环境的 packaging。
- */
-function signPackagedExes(buildPath: string): void {
-  if (process.platform !== 'win32') return;
-  const signCmd = process.env.CINDY_WIN_SIGN_CMD;
-  if (!signCmd) {
-    console.log('[forge:postPackage] CINDY_WIN_SIGN_CMD not set — skipping exe signing');
-    return;
-  }
-
-  // 路径写死：跟 forge 的 packagerConfig.extraResource + Electron 输出布局对齐。
-  // 新增第三方 exe 时往这里加一行即可。
-  //
-  // postPackage 时 buildPath 是 packaged 后的最终目录(asar 已经打完),所以
-  // 第三方 exe 通过 asar.unpack 释放的路径前缀是 resources/app.asar.unpacked/...
-  // 跟 extraResource 注入的(resources/...)不一样,别搞混。
-  // loudness 自带的 .exe 也在这里签:不签的话企业 EDR / Smart App Control 可能
-  // 把它当未知未签名第三方进程拦下,影响"录音时静音"功能。
-  const exes = [
-    path.join(buildPath, `${CINDY_EXE}.exe`),
-    path.join(buildPath, 'resources', UPDATER_EXE),
-    path.join(
-      buildPath,
-      'resources',
-      'app.asar.unpacked',
-      'node_modules',
-      'loudness',
-      'impl',
-      'windows',
-      'adjust_get_current_system_volume_vista_plus.exe',
-    ),
-  ];
-
-  // node-pty 在 Windows 上通过 spawn winpty-agent.exe / conpty/OpenConsole.exe 驱动
-  // PTY。自本次把 node-pty 纳入 asar.unpack 后，这些非 .node 的 PE 可执行文件会被释放
-  // 到 app.asar.unpacked，但和上面的 loudness.exe 一样需要签名——否则企业 EDR / Smart
-  // App Control 会把未签名第三方进程拦下，导致终端启动失败。node-pty 内部布局
-  // （build/Release vs prebuilds、conpty 子目录）随重编 / 版本变化，这里递归扫描按需
-  // 签，避免硬编码易漂的子路径。
-  exes.push(
-    ...collectExeFilesRecursively(
-      path.join(buildPath, 'resources', 'app.asar.unpacked', 'node_modules', 'node-pty'),
-    ),
-    // 递归整个 resources/tools（extraResource 注入的第三方 CLI）：覆盖
-    // android-platform-tools/adb.exe + ripgrep/rg.exe + 未来新增的 tool exe。
-    // 之前只递归了 android-platform-tools,漏了 ripgrep/rg.exe——rg 与 adb 同为
-    // 未签名第三方 exe,会被运行时 spawn(项目内 grep/search),未签同样被严格策略 /
-    // EDR 拦。扩到整个 tools/ 一次覆盖,新增工具免维护。
-    ...collectExeFilesRecursively(path.join(buildPath, 'resources', 'tools')),
-  );
-
-  for (const exe of exes) {
-    if (!fs.existsSync(exe)) {
-      console.warn(`[forge:postPackage] skip (missing): ${exe}`);
-      continue;
-    }
-    signOneExeWithExternalCommand(exe, signCmd);
-  }
 }
 
 /**
@@ -2038,7 +1936,7 @@ if (isWin) {
         // 这是签卸载器的唯一入口(Issue #998):uninstaller 由 NSIS 编译期两遍生成后
         // 嵌入 installer,postPackage 阶段还不存在、也没有独立成品文件可事后补签,
         // 只能让 electron-builder 在生成时对 installer + uninstaller 都回调 win.sign。
-        // 复用包内 exe 同一条外部签名通道(signOneExeWithExternalCommand),逻辑单点;
+        // 复用包内 PE 同一条外部签名通道(signOneWindowsPeWithExternalCommand),逻辑单点;
         // 无 CINDY_WIN_SIGN_CMD(dev / 无签名环境)时跳过,与 postPackage 一致。
         win: {
           // 只用 sha256:不设时 electron-builder 默认 ['sha1','sha256'],会对 installer +
@@ -2055,7 +1953,7 @@ if (isWin) {
               );
               return;
             }
-            signOneExeWithExternalCommand(cfg.path, signCmd);
+            signOneWindowsPeWithExternalCommand(cfg.path, signCmd);
           },
         },
         // appId 决定 NSIS 写到 Start Menu 快捷方式上的 System.AppUserModel.ID 属性。
@@ -2392,9 +2290,10 @@ const config: ForgeConfig = {
       buildRemoteDesktopInput(platform, arch);
       buildRegionScreenshotHelper(platform, arch);
     },
-    // packaged dir 产出后、makers 跑之前签内部 .exe。这样 NSIS 包出来的
-    // Setup.exe 内嵌的、和 publish 阶段从同一 packagedDir 打的热更 ZIP 内嵌的，
-    // 都是已签名版本。详见 signPackagedExes() 注释。
+    // packaged dir 产出后、makers 跑之前签主程序及 resources 下全部第三方 PE
+    // (.exe / .dll / .node，含 app.asar.unpacked)。这样 NSIS 包出来的 Setup.exe
+    // 内嵌的、和 package-desktop 从同一 packagedDir 打的热更 ZIP 内嵌的，都是
+    // 同一份已签名产物。详见 forge-windows-signing.ts。
     postPackage: async (_forgeConfig, opts) => {
       try {
         for (const buildPath of opts.outputPaths) {
@@ -2407,7 +2306,10 @@ const config: ForgeConfig = {
           );
           const noticeName = stagePackagedThirdPartyNotices(buildPath, opts.platform);
           console.log(`[forge:postPackage] staged ${noticeName} + restricted component disclosure`);
-          signPackagedExes(buildPath);
+          signPackagedWindowsBinaries(buildPath, {
+            executableName: CINDY_EXE,
+            platform: opts.platform,
+          });
           applyMacPackagedDisplayName(buildPath, opts.platform);
           await applyMacUniqueExecutableUuid(buildPath, opts.platform);
           installMacAgentActivityExtension(buildPath, opts.platform, opts.arch);
@@ -2624,6 +2526,12 @@ const config: ForgeConfig = {
         },
         {
           entry: 'src/preload/remoteDesktopViewerPreload.ts',
+          config: 'vite.preload.config.ts',
+          target: 'preload',
+        },
+        {
+          // 全局语音输入浮窗与词典提示 toast：只暴露语音浮窗、外观、本地主题与恢复链路，不加载完整主 preload。
+          entry: 'src/preload/voiceInputOverlayPreload.ts',
           config: 'vite.preload.config.ts',
           target: 'preload',
         },

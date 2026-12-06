@@ -3754,7 +3754,7 @@ const RenderItemView = memo(function RenderItemView({
                 layout={buildMessageContentLayout({ screenWidth: actions.screenWidth })} />
             )}
             renderText={(text, index, longMessage) => (
-              // 排队/待发送正文仍是可读内容:待答 ask 卡锁住输入框时,主人要能长按
+              // 排队/待发送正文仍是可读内容:待答 ask 卡锁住输入框时,用户要能长按
               // 选中并复制刚排队的话,再粘到自定义答案里。发送锁不能降级为阅读锁。
               // 长正文展开后沿用完成态同款有界保护:普通任务回退可选中的 RN Text,
               // 伙伴用有界文本分组保留部分选字,避免巨型 iOS UITextView 展开后空白。
@@ -6643,7 +6643,7 @@ function MobileSystemCard({
   type: NonNullable<NormalizedRemoteMessage['systemCardType']>;
 }) {
   const styles = useThemedStyles(makeStyles);
-  if (type === 'compact' || type === 'goal-complete' || type === 'goal-resumed' || type === 'context-rebuild') {
+  if (type === 'compact' || type === 'goal-complete' || type === 'goal-resumed' || type === 'context-rebuild' || type === 'task-move') {
     return <MobileBoundaryNotice type={type} data={data} />;
   }
   // agent-switch 走专用「分隔线 + 药丸」渲染(对齐桌面),不落通用盒子卡片。

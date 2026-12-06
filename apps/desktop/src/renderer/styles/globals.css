@@ -1750,6 +1750,22 @@ body.resizing-pane [data-ghost-webview] {
   will-change: opacity;
 }
 
+/* Keep the glyph legible while its stationary halo breathes. */
+.pr-glyph-breath {
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.12;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pr-glyph-breath { animation: pr-glyph-breathe 2.4s ease-in-out infinite; }
+}
+@keyframes pr-glyph-breathe {
+  0%, 100% { opacity: 0.06; }
+  50% { opacity: 0.24; }
+}
+
 /* Sidebar project icon running ring — registered loop (exceptions/motion.md).
    Understated concentric rounded-square hairline with a 1px breathing gap
    around the 16px/13px rounded-[25%] project icon. Compositor-only opacity
@@ -1959,6 +1975,7 @@ body.resizing-pane [data-ghost-webview] {
 [data-app-hidden='true'] .plan-step-light-breathing,
 [data-app-hidden='true'] .session-status-breathing,
 [data-app-hidden='true'] .project-icon-running-ring,
+[data-app-hidden='true'] .pr-glyph-breath,
 [data-app-hidden='true'] .thinking-dot,
 [data-app-hidden='true'] .star-main,
 [data-app-hidden='true'] .star-spark-a,

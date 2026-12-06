@@ -42,20 +42,28 @@ import {
 } from './restoreLock';
 import { copyClaudeSiviDirs } from './WorktreeManager';
 import { clearBackgroundCheckoutFailure } from './backgroundCheckoutFailure';
-import { hasRecordedRecovery, restoreRecordedWorktree } from './restoreRecovery';
-import { InvalidRecycleRecordError, readRecycleRecord, worktreeGeneration } from './recycleJournal';
+import { restoreRecordedWorktree } from './restoreRecovery';
+import { readRecycleRecord } from './recycleJournal';
+import {
+  findPendingSnapshot,
+  getWorktreeRestorePlan,
+  localBranchRef,
+  originBranchRef,
+  parseManagedWorktreePath,
+  type ParsedManagedPath,
+  type WorktreeRestorePlanReads,
+  type WorktreeRestoreStatus,
+} from './restorePlanCore';
 import { withWorktreeResourceLock } from './resourceLock';
 import * as store from './worktreeStore';
 import { getDbClient } from '../localDb/client/current';
 import { sessions } from '../localDb/schema';
 import { createLogger } from '../logger';
-import {
-  getManagedWorktreeBranchCandidates,
-  isManagedWorktreeBranchForName,
-} from '../../shared/managedWorktreeBranches';
-import { isManagedWorktreeDirectoryName } from '../../shared/managedWorktreePaths';
+import { getManagedWorktreeBranchCandidates } from '../../shared/managedWorktreeBranches';
 
 import type { WorktreeMeta } from './types';
+
+export type { WorktreeRestoreStatus } from './restorePlanCore';
 
 const log = createLogger('worktreeRestore');
 const restoreInFlight = new Map<string, Promise<WorktreeRestoreResult>>();
@@ -65,6 +73,7 @@ const sendReadyWorktrees = new Map<string, number>();
 interface RestoredWorktreeExtras {
   multibox?: boolean;
   multiboxEnv?: Record<string, string>;
+  multiboxWarnings?: string[];
 }
 
 const pendingRestoredExtras = new Map<string, RestoredWorktreeExtras>();
@@ -72,16 +81,6 @@ const pendingRestoredExtras = new Map<string, RestoredWorktreeExtras>();
 function pendingExtrasKey(sessionId: string, worktreePath: string): string {
   return `${sessionId}\0${pathKey(worktreePath)}`;
 }
-
-export type WorktreeRestoreStatus =
-  /** worktree 目录还在，无需恢复。 */
-  | { state: 'present'; worktreePath: string; hasSnapshot?: boolean }
-  /** 会话从没有托管 worktree（或路径无法安全解析），无恢复语义。 */
-  | { state: 'no-worktree' }
-  /** 目录没了但本地或 origin tracking 分支还在，可重建；hasSnapshot = 是否留了脏内容快照。 */
-  | { state: 'restorable'; worktreePath: string; hasSnapshot: boolean }
-  /** 本地与 origin tracking 分支都没了（或 baseRepo 不存在），产品内无法恢复。 */
-  | { state: 'gone'; worktreePath: string };
 
 export interface WorktreeRestoreResult {
   ok: boolean;
@@ -93,36 +92,9 @@ export interface WorktreeRestoreResult {
   detail?: string;
 }
 
-interface ParsedManagedPath {
-  baseRepo: string;
-  name: string;
-}
-
-interface WorktreeRestorePlan {
-  status: WorktreeRestoreStatus;
-  parsed?: ParsedManagedPath;
-  branch?: string;
-  /** The recycle journal exists but is unreadable: never run recorded recovery from it. */
-  recordUnreadable?: true;
-}
-
 interface SessionWorktreeBinding {
   workingDir: string | null;
   worktreePath: string | null;
-}
-
-/** 只认 Cindy 当前或历史托管 worktree 形态；解析失败返回 null。 */
-function parseManagedWorktreePath(worktreePath: string): ParsedManagedPath | null {
-  try {
-    const resolved = path.resolve(worktreePath);
-    const parent = path.dirname(resolved);
-    if (!isManagedWorktreeDirectoryName(path.basename(parent))) return null;
-    const name = path.basename(resolved);
-    if (!name) return null;
-    return { baseRepo: path.dirname(parent), name };
-  } catch {
-    return null;
-  }
 }
 
 /** Resolves the managed worktree root for either the root itself or one of its descendants. */
@@ -206,53 +178,6 @@ async function refExists(baseRepo: string, ref: string): Promise<boolean> {
   }
 }
 
-function localBranchRef(branch: string): string {
-  return `refs/heads/${branch}`;
-}
-
-function originBranchRef(branch: string): string {
-  return `refs/remotes/origin/${branch}`;
-}
-
-async function hasRestorableBranch(baseRepo: string, branch: string): Promise<boolean> {
-  return (
-    (await refExists(baseRepo, localBranchRef(branch))) ||
-    (await refExists(baseRepo, originBranchRef(branch)))
-  );
-}
-
-type RestorableBranchResolution =
-  | { state: 'found'; branch: string }
-  | { state: 'missing' }
-  | { state: 'ambiguous'; branches: string[] };
-
-/**
- * 目录已经回收时只允许恢复到确定的分支：Store 里的精确分支优先；否则新旧
- * 托管前缀只能唯一命中。两个候选同时存在时 fail closed，避免把快照套到错误基底。
- */
-async function resolveRestorableBranch(
-  baseRepo: string,
-  name: string,
-  storedBranch?: string,
-): Promise<RestorableBranchResolution> {
-  if (
-    storedBranch &&
-    isManagedWorktreeBranchForName(storedBranch, name) &&
-    (await hasRestorableBranch(baseRepo, storedBranch))
-  ) {
-    return { state: 'found', branch: storedBranch };
-  }
-
-  const candidates = getManagedWorktreeBranchCandidates(name);
-  const matches: string[] = [];
-  for (const branch of candidates) {
-    if (await hasRestorableBranch(baseRepo, branch)) matches.push(branch);
-  }
-  if (matches.length === 1) return { state: 'found', branch: matches[0] };
-  if (matches.length === 0) return { state: 'missing' };
-  return { state: 'ambiguous', branches: matches };
-}
-
 /**
  * PR cleanup may have removed the local managed branch while leaving its origin tracking ref.
  * Recreate only that exact local branch from the already-fetched tracking ref; restore never
@@ -292,7 +217,12 @@ async function addRestoredWorktree(
     logMultiboxAddResult(worktreePath, stdout, parsed);
     if (snapshot) await deferCarriedMultiboxConfig(baseRepo, worktreePath, snapshot);
     const multiboxEnv = parsed && Object.keys(parsed.environment).length > 0 ? parsed.environment : undefined;
-    return { multibox: true, ...(multiboxEnv ? { multiboxEnv } : {}) };
+    const multiboxWarnings = parsed && parsed.warnings.length > 0 ? parsed.warnings : undefined;
+    return {
+      multibox: true,
+      ...(multiboxEnv ? { multiboxEnv } : {}),
+      ...(multiboxWarnings ? { multiboxWarnings } : {}),
+    };
   }
   const addArgs = ['-c', 'core.longpaths=true', 'worktree', 'add', worktreePath, branch];
   try {
@@ -307,26 +237,13 @@ async function addRestoredWorktree(
   return {};
 }
 
-async function findPendingSnapshot(
-  baseRepo: string,
-  sessionId: string,
-  worktreeName: string,
-  options?: { strict: true },
-): Promise<{ sha: string; source: 'snapshot' | 'stash' } | null> {
-  const snapshotSha = await getRestorableSnapshotSha(baseRepo, sessionId, options);
-  if (snapshotSha) return { sha: snapshotSha, source: 'snapshot' };
-  const fallbackStashSha = await getRestorableAutoStashSha(baseRepo, sessionId, worktreeName, options);
-  if (fallbackStashSha) return { sha: fallbackStashSha, source: 'stash' };
-  return null;
-}
-
 async function applyPendingSnapshot(
   baseRepo: string,
   worktreePath: string,
   sessionId: string,
   worktreeName: string,
 ): Promise<boolean> {
-  const pending = await findPendingSnapshot(baseRepo, sessionId, worktreeName);
+  const pending = await findPendingSnapshot(restorePlanReads, baseRepo, sessionId, worktreeName);
   if (!pending) return true;
   try {
     // stash-form commit 可直接 apply，不依赖 stash 栈。ref 在成功 apply 后清理：
@@ -365,6 +282,7 @@ function restoredWorktreeMeta(
     createdAt: new Date().toISOString(),
     ...(extras?.multibox ? { multibox: true } : {}),
     ...(extras?.multiboxEnv ? { multiboxEnv: extras.multiboxEnv } : {}),
+    ...(extras?.multiboxWarnings?.length ? { multiboxWarnings: extras.multiboxWarnings } : {}),
   };
 }
 
@@ -394,130 +312,23 @@ async function finishRestoredWorktree(
   await store.set(sessionId, restoredWorktreeMeta(sessionId, parsed, worktreePath, branch, extras));
 }
 
-/** Recycle phases in which the registered directory has not started being deleted. */
-const LIVE_CHECKOUT_PHASES: ReadonlySet<string> = new Set(['pending', 'snapshotted', 'restored']);
-
-async function getWorktreeRestorePlan(sessionId: string): Promise<WorktreeRestorePlan> {
-  let worktreePath: string | null = null;
-  let registeredMeta: WorktreeMeta | null = null;
-  try {
-    registeredMeta = store.get(sessionId);
-    worktreePath =
-      registeredMeta?.path ?? (await readSessionWorktreeBinding(sessionId))?.worktreePath ?? null;
-  } catch (err) {
-    log.warn(
-      `[restore] session lookup failed for ${sessionId}:`,
-      err instanceof Error ? err.message : String(err),
-    );
-    return { status: { state: 'no-worktree' } };
-  }
-  if (!worktreePath) return { status: { state: 'no-worktree' } };
-  const parsed = parseManagedWorktreePath(worktreePath);
-  if (!parsed) return { status: { state: 'no-worktree' } };
-  const registeredForPath =
-    registeredMeta && pathKey(registeredMeta.path) === pathKey(worktreePath)
-      ? registeredMeta
-      : null;
-  const restoreName = registeredForPath?.name || parsed.name;
-  const restoreParsed = restoreName === parsed.name ? parsed : { ...parsed, name: restoreName };
-
-  let recovery: Awaited<ReturnType<typeof readRecycleRecord>>;
-  try {
-    recovery = await readRecycleRecord(worktreePath, sessionId);
-  } catch (error) {
-    if (!(error instanceof InvalidRecycleRecordError)) throw error;
-    // Recycling only deletes files after journaling `removing`, and every destructive step
-    // re-reads the journal, so an unreadable one also stops further deletion. Before that
-    // phase (or once restored) the registered directory is the task's live checkout. Any
-    // other state stays untouched: the journal and snapshot are kept and nothing is rebuilt.
-    const registeredHere = registeredForPath !== null
-      && error.phase !== undefined && LIVE_CHECKOUT_PHASES.has(error.phase)
-      && await pathIsDirectory(worktreePath);
-    log.warn(`[restore] unreadable recycle record for ${worktreePath}; recorded recovery unavailable`);
-    if (!registeredHere) {
-      return { status: { state: 'gone', worktreePath }, parsed, recordUnreadable: true };
-    }
-    // Legacy snapshots can exist independently of the journal. Only a successful
-    // probe that finds none allows sending from the registered checkout.
-    let hasSnapshot: boolean | undefined;
-    try {
-      hasSnapshot = (await findPendingSnapshot(
-        restoreParsed.baseRepo, sessionId, restoreParsed.name, { strict: true },
-      )) !== null;
-    } catch (probeError) {
-      log.warn('[restore] legacy snapshot probe failed for unreadable recycle record:', probeError);
-    }
-    return {
-      status: { state: 'present', worktreePath, ...(hasSnapshot === undefined ? {} : { hasSnapshot }) },
-      parsed: restoreParsed,
-      recordUnreadable: true,
-    };
-  }
-  if (recovery?.phase === 'restored' && registeredMeta
-    && [recovery.generation, recovery.restoredGeneration].includes(worktreeGeneration(registeredMeta))
-    && await pathExists(worktreePath)) {
-    return { status: { state: 'present', worktreePath, hasSnapshot: false }, parsed };
-  }
-  if (hasRecordedRecovery(recovery) && ['removed', 'removing', 'restoring'].includes(recovery.phase)) {
-    return {
-      status: { state: 'restorable', worktreePath, hasSnapshot: Boolean(recovery.archive || recovery.snapshot?.ref) },
-      parsed,
-    };
-  }
-
-  if (await pathExists(worktreePath)) {
-    const pending = await findPendingSnapshot(
-      restoreParsed.baseRepo,
-      sessionId,
-      restoreParsed.name,
-    );
-    const attachedBranch = await readAttachedWorktreeBranch(worktreePath);
-    const branch =
-      attachedBranch && isManagedWorktreeBranchForName(attachedBranch, restoreParsed.name)
-        ? attachedBranch
-        : undefined;
-    if (attachedBranch && !branch) {
-      log.warn(
-        `[restore] preserved existing worktree registration gap at ${worktreePath}: ` +
-          `HEAD branch ${attachedBranch} is not managed for ${restoreParsed.name}`,
-      );
-    }
-    return {
-      status: { state: 'present', worktreePath, hasSnapshot: pending !== null },
-      parsed: restoreParsed,
-      ...(branch ? { branch } : {}),
-    };
-  }
-  if (!(await pathExists(restoreParsed.baseRepo))) {
-    return { status: { state: 'gone', worktreePath }, parsed: restoreParsed };
-  }
-  const branchResolution = await resolveRestorableBranch(
-    restoreParsed.baseRepo,
-    restoreParsed.name,
-    registeredForPath?.branch,
-  );
-  if (branchResolution.state === 'ambiguous') {
-    log.warn(
-      `[restore] ambiguous managed branches for ${worktreePath}; refusing to guess:`,
-      branchResolution.branches,
-    );
-    return { status: { state: 'gone', worktreePath }, parsed: restoreParsed };
-  }
-  if (branchResolution.state === 'missing') {
-    return { status: { state: 'gone', worktreePath }, parsed: restoreParsed };
-  }
-  const hasSnapshot =
-    (await findPendingSnapshot(restoreParsed.baseRepo, sessionId, restoreParsed.name)) !== null;
-  return {
-    status: { state: 'restorable', worktreePath, hasSnapshot },
-    parsed: restoreParsed,
-    branch: branchResolution.branch,
-  };
-}
+const restorePlanReads: WorktreeRestorePlanReads = {
+  getRegisteredWorktree: id => store.get(id),
+  readSessionBinding: readSessionWorktreeBinding,
+  pathKey,
+  pathExists,
+  pathIsDirectory,
+  readRecycleRecord: (value, id) => readRecycleRecord(value, id),
+  refExists,
+  getRestorableSnapshotSha: (...args) => getRestorableSnapshotSha(...args),
+  getRestorableAutoStashSha: (...args) => getRestorableAutoStashSha(...args),
+  readAttachedWorktreeBranch: value => readAttachedWorktreeBranch(value),
+  warn: (...args) => log.warn(...args),
+};
 
 /** 查询会话 worktree 的可恢复状态（restore 横幅数据源）。任何异常都归入 no-worktree/gone 保守分支。 */
 export async function getWorktreeRestoreStatus(sessionId: string): Promise<WorktreeRestoreStatus> {
-  return (await getWorktreeRestorePlan(sessionId)).status;
+  return (await getWorktreeRestorePlan(sessionId, restorePlanReads)).status;
 }
 
 /**
@@ -527,7 +338,7 @@ export async function getWorktreeRestoreStatus(sessionId: string): Promise<Workt
  * 覆盖到同一个 snapshot ref；重试成功后才恢复本地配置并重新登记。
  */
 async function restoreWorktreeForSessionOnce(sessionId: string): Promise<WorktreeRestoreResult> {
-  const plan = await getWorktreeRestorePlan(sessionId);
+  const plan = await getWorktreeRestorePlan(sessionId, restorePlanReads);
   const { status } = plan;
   if ('worktreePath' in status && !plan.recordUnreadable) {
     try {
@@ -585,7 +396,7 @@ async function restoreWorktreeForSessionOnce(sessionId: string): Promise<Worktre
     // 目录被手动删过时 git 元数据可能残留，先 prune 对账再 add。
     await gitExec(['worktree', 'prune'], parsed.baseRepo).catch(() => undefined);
     await ensureLocalBranchForRestore(parsed.baseRepo, branch);
-    const pending = await findPendingSnapshot(parsed.baseRepo, sessionId, parsed.name);
+    const pending = await findPendingSnapshot(restorePlanReads, parsed.baseRepo, sessionId, parsed.name);
     const restoredExtras = await addRestoredWorktree(parsed.baseRepo, status.worktreePath, branch, pending?.sha);
     const extrasKey = pendingExtrasKey(sessionId, status.worktreePath);
     // 快照必须先于本地配置恢复：未跟踪文件可能同时命中 .claude/.sivi 或
@@ -597,7 +408,7 @@ async function restoreWorktreeForSessionOnce(sessionId: string): Promise<Worktre
       parsed.name,
     );
     if (!snapshotApplied) {
-      if (restoredExtras.multibox || restoredExtras.multiboxEnv) {
+      if (restoredExtras.multibox || restoredExtras.multiboxEnv || restoredExtras.multiboxWarnings?.length) {
         pendingRestoredExtras.set(extrasKey, restoredExtras);
       } else {
         pendingRestoredExtras.delete(extrasKey);

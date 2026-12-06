@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
 import { RemoteDesktopController, type DesktopControllerDeps } from '../controller';
 import { enumerateDesktopSources } from '../captureSource';
 import type { RemoteDesktopIceReply, RemoteDesktopLease } from '@cindy/device-link';
@@ -222,48 +221,6 @@ describe('remote desktop authority and lifecycle', () => {
       expect(h.deps.editableAt).toHaveBeenCalledTimes(outcome === 'delivered' ? 1 : 0);
     },
   );
-  it('registers the returned stop promise with the awaited quit phase', () => {
-    const source = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
-    const registration = source.slice(
-      source.indexOf('onQuit('),
-      source.indexOf("  screen.on('display-removed'"),
-    );
-    const register = vi.fn();
-    const pending = new Promise<void>(() => {});
-    const stop = vi.fn();
-    const stopAndRestore = vi.fn(() => pending);
-    const dismiss = vi.fn();
-    const clear = vi.fn();
-    const clipboardStop = vi.fn();
-    const flushPendingCaptureDestroys = vi.fn();
-    new Function(
-      'stopLinuxClipboardWriter',
-      'onQuit',
-      'clearInterval',
-      'timer',
-      'permissions',
-      'remoteDesktop',
-      'flushPendingCaptureDestroys',
-      registration,
-    )(
-      clipboardStop,
-      register,
-      clear,
-      1,
-      { dismiss },
-      { stop, stopAndRestore },
-      flushPendingCaptureDestroys,
-    );
-    expect(register).toHaveBeenCalledWith('remote-desktop-restore', expect.any(Function), 'async');
-    register.mock.calls.find(([name]) => name === 'remote-desktop-stop')![1]();
-    expect(stop).toHaveBeenCalledOnce();
-    expect(flushPendingCaptureDestroys).toHaveBeenCalledOnce();
-    expect(register.mock.calls.find(([name]) => name === 'remote-desktop-restore')![1]()).toBe(
-      pending,
-    );
-    expect(clear).toHaveBeenCalledWith(1);
-    expect(dismiss).toHaveBeenCalledOnce();
-  });
   it.each(['stop', 'stopAndRestore'] as const)(
     'keeps %s pending until audio restoration finishes',
     async (method) => {

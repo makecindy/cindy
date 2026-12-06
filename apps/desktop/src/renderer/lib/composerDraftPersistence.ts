@@ -24,6 +24,11 @@ export const COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS = 400;
 export const COMPOSER_DRAFT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const COMPOSER_DRAFT_MAX_ENTRIES = 200;
 export const COMPOSER_DRAFT_MAX_BYTES = 512 * 1024;
+/**
+ * 发送、清空、删除任务时先写入再删除的值。其他窗口凭删除事件的旧值是它,才把删除当作清空;
+ * 读回淘汰(过期、超上限)和写入失败的删除不带它,其他窗口内存与输入框里的草稿照旧保留。
+ */
+const CLEARED_MARKER = JSON.stringify({ v: 1, cleared: true });
 
 interface StoredComposerDraft {
   v: 1;
@@ -104,12 +109,13 @@ export function writePersistedComposerDraft(
 
 /**
  * 解析另一个窗口写入 localStorage 后收到的 `storage` 事件。只认当前账号命名空间下
- * 任务输入框的键及尚未被覆盖的写入;返回 `text: null` 表示对方已删除(发送成功、清空、删除任务)。
- * 损坏的新值同样按删除处理,与读回时淘汰损坏条目的口径一致。
+ * 任务输入框的键及尚未被覆盖的写入;返回 `text: null` 表示对方已清空(发送成功、清空、删除任务)。
+ * 损坏的新值同样按清空处理,与读回时淘汰损坏条目的口径一致;不带清空标记的删除不算清空。
  */
 export function readPersistedComposerDraftChange(
   storageKey: string,
   newValue: string | null,
+  oldValue: string | null,
   ownerPrefix: string,
 ): { sessionId: string; text: JSONContent | null } | null {
   const prefix = storageKeyFor(ownerPrefix);
@@ -121,14 +127,27 @@ export function readPersistedComposerDraftChange(
   } catch {
     return null;
   }
+  if (newValue === null && oldValue !== CLEARED_MARKER) return null;
   return { sessionId, text: newValue ? parseStored(newValue)?.text ?? null : null };
 }
 
+/**
+ * 有意清空(发送成功、清空、删除任务):带上清空标记再删除,让其他窗口跟随。
+ * 磁盘条目已被淘汰时也要发出,其他窗口可能仍在内存里显示这份草稿。
+ */
 export function removePersistedComposerDraft(ownerScopedKey: string): void {
+  const store = storage();
+  if (!store) return;
+  const key = storageKeyFor(ownerScopedKey);
   try {
-    storage()?.removeItem(storageKeyFor(ownerScopedKey));
+    store.setItem(key, CLEARED_MARKER);
   } catch {
-    // 存储不可用:没有可删的内容。
+    // 标记写不进去:仍删除,其他窗口不跟随这次清空。
+  }
+  try {
+    store.removeItem(key);
+  } catch {
+    // 存储不可用:残留的标记在下次读回时按损坏条目淘汰。
   }
 }
 

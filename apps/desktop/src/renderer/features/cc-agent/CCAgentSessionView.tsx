@@ -21,7 +21,13 @@ import { MessageReadAloudContext } from '@/components/chat/MessageReadAloudConte
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { shouldShowFailedScheduleNotice } from '@cindy/maker-shared/schedule-model';
-import { isHiddenPendingQueueClientId, mapVisibleQueueTargetIndex } from '@cindy/maker-shared/queue';
+import {
+  hasBlockingQueueInteractionLock,
+  isExecutionPausedLocks,
+  isHiddenPendingQueueClientId,
+  isQueueEffectivelyPaused,
+  mapVisibleQueueTargetIndex,
+} from '@cindy/maker-shared/queue';
 import { canContinueFailedTurn } from '@cindy/maker-shared/synthetic-trigger';
 /**
  * CCAgentSessionView
@@ -187,7 +193,11 @@ import { PinnedPlanPanel } from '@/components/new-chat/PinnedPlanPanel';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { useStopOrcaCollab } from './hooks/useStopOrcaCollab';
 import { useWorkerProjection, useWorkerProjectionOwner } from './hooks/workerProjectionStore';
-import { CreateWorkerPopover, type CreateWorkerForm } from './CreateWorkerPopover';
+import {
+  CreateWorkerPopover,
+  type CreateWorkerForm,
+} from './CreateWorkerPopover';
+import { leadModelDefaultFromSession } from '@/state/workerCreationPrefs';
 import { createWorkerLabel } from './workerLabel';
 import { setModelWithWindowConfirmation } from './lib/modelWindowConfirmation';
 import { TakeoverMask } from '@/components/new-chat/TakeoverMask';
@@ -251,6 +261,7 @@ import { refreshPendingAlerts } from '@/hooks/usePendingAlertAttention';
 import { CredentialSwitchWaitBanner } from '@/components/chat/CredentialSwitchWaitBanner';
 import { UpgradeBanner } from '@/components/chat/UpgradeBanner';
 import { WorktreeRestoreBanner } from '@/components/chat/WorktreeRestoreBanner';
+import { TaskMoveBanner } from './TaskMoveBanner';
 import { ConnectProviderBanner } from '@/components/onboarding/ConnectProviderBanner';
 import { Tip } from '@/components/ui/tooltip';
 import { RunningTokenCount } from './RunningTokenCount';
@@ -258,6 +269,7 @@ import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { useSilentEncryptedRetry } from '@/hooks/useSilentEncryptedRetry';
 import { PluginEngineUsageChip } from '@/components/status/PluginEngineUsageChip';
 import { TodaySpendChip } from '@/components/status/TodaySpendChip';
+import type { SessionQuotaRoutingContext } from '@/components/status/useSessionQuotaInsights';
 import { ContextCapacityRing, formatTokenCount, getModelContextWindow } from '@/components/status/ContextCapacityRing';
 import { TopRightChipStack, TopRightChipStackProvider } from '@/components/chat/TopRightChipStack';
 import { DiffPanelContainer } from '@/components/diff-panel/DiffPanelShell';
@@ -300,6 +312,9 @@ import {
   resolveManualCompactChannel,
   useAgentCapabilities,
 } from '@/hooks/useAgentCapabilities';
+import { SHADOWED_COMPANION_INPUT_MESSAGE } from '../../../shared/companionCloud';
+import { RejectedCompanionSessionBanner } from '@/features/bots/CompanionShadowBanner';
+import { refreshCompanionCloud } from '@/features/bots/companionCloudStore';
 import { useLiveErrorSourceProvider } from '@/hooks/useLiveErrorSourceProvider';
 import { resolveFastSupported } from '@/lib/providerModels';
 import { useRemoteSessionSync } from '@/features/cc-agent/hooks/useRemoteSessionSync';
@@ -322,6 +337,7 @@ import { useRemoteSessionExit } from './hooks/useRemoteSessionExit';
 import { RemoteSessionLoading } from './RemoteSessionLoading';
 import {
   commandsForHelpCard,
+  findSelectedWindowCollision,
   loadAllCommands,
   dispatchCommand,
   leadingSlashInvocation,
@@ -425,7 +441,7 @@ import {
 } from './lib/runningTokenUsage';
 import { RunningTokenRatePopover, useRunningTokenRateHistory } from './RunningTokenRatePopover';
 import type { TokenSpeedSnapshot } from './lib/runningTokenRateHistory';
-import { matchNavigationCommandName, tryHandleNavigationCommand } from '@/lib/navigationCommands';
+import { matchNavigationCommandName, matchWindowSlashCommandName, tryHandleNavigationCommand } from '@/lib/navigationCommands';
 import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { listActiveRunsForSession } from '@/features/learn/useLearnRun';
 import { subscribeLearnEvents } from '@/features/learn/learnTransport';
@@ -1111,7 +1127,7 @@ function CCAgentSessionContent({
   disableAutofocus = false,
   focusComposerOnOpen = false,
   shortcutFocusKey,
-  readOnly = false,
+  readOnly: readOnlyProp = false,
   botMentions,
   botIdentity,
   botInvitationStage,
@@ -1366,6 +1382,8 @@ function CCAgentSessionContent({
     sessionId && sessionBase
       ? sessionSnapshotPatchBufferRef.current.merge(sessionId, sessionBase)
       : null;
+  // Moving to, or continued on, another computer: this copy takes no input (the host enforces it).
+  const readOnly = readOnlyProp || !!session?.taskMove;
   const isOrcaLeadSessionView = session?.orcaRole === 'lead';
   useEffect(() => {
     if (!sessionId || !session || !canNavigateSession || readOnly
@@ -1392,10 +1410,18 @@ function CCAgentSessionContent({
     navigate(`${location.pathname}?${search.toString()}`);
   }, [botChatIdentity, location.pathname, location.search, navigate]);
   // assistant 气泡左侧的伙伴头像。节点在整场对话里是同一个,memo 住让 MessageItem
-  // 的 memo 比较仍然成立(否则每帧新节点 = 全流重渲染)。
+  // 的 memo 比较仍然成立(否则每帧新节点 = 全流重渲染)。仅依赖头像渲染字段，避免
+  // BotSessionView 验证完成切换 canonicalChat 时打穿整条消息流的 memo。
+  const hasBotAvatar = Boolean(botChatIdentity);
+  const botAvatarId = botChatIdentity?.id;
+  const botAvatarName = botChatIdentity?.name;
+  const botAvatarValue = botChatIdentity?.avatar;
+  const botAvatarColor = botChatIdentity?.avatarColor;
+  const botAvatarDeviceId = botChatIdentity?.deviceId;
   const botAssistantAvatar = useMemo(
     () => (botChatIdentity ? <BotAvatar bot={botChatIdentity} size="sm" /> : null),
-    [botChatIdentity],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- BotAvatar only reads avatar identity fields
+    [hasBotAvatar, botAvatarId, botAvatarName, botAvatarValue, botAvatarColor, botAvatarDeviceId],
   );
 
   // worktree-parallel-sessions:订阅当前 session 的 worktree 创建态(creating/failed)。
@@ -2269,6 +2295,11 @@ function CCAgentSessionContent({
   });
   // 待切到插件引擎(docs/plans/acp-plugin-bridge.md)的意图只交给模型选择器呈现；内置引擎的展示、
   // 能力、登录检查与发送只看切到内置引擎的意图，与没有插件引擎时一致。
+  const rejectedByCompanionHome = !!error?.includes(SHADOWED_COMPANION_INPUT_MESSAGE);
+  useEffect(() => {
+    // The queue projection and the companion-home notification arrive independently.
+    if (rejectedByCompanionHome && !remoteDeviceId) refreshCompanionCloud();
+  }, [rejectedByCompanionHome, remoteDeviceId, sessionId]);
   const agentSwitchIntent = builtinAgentSwitchIntent(storedAgentSwitchIntent);
   const pluginEngineSwitchIntent = pluginEngineAgentSwitchIntent(storedAgentSwitchIntent);
   useBotIslandVisibleSession(
@@ -2853,11 +2884,12 @@ function CCAgentSessionContent({
     : null;
   // 底部用量 chip 按意图显示下一轮的模型与来源;余量同样读下一轮 Agent 所在那台的账号
   // (远程 Agent,本机任务或远程控制的任务都一样),不读任务所在电脑的同名账号。
-  const pluginUsageKey = pluginEngineKeyFromProviderId(pluginEngineSwitchIntent?.providerId ??
-    (pluginEngineTask && !agentSwitchIntent ? session?.providerId : null));
   const usageChipProviderId = agentSwitchIntent
     ? agentSwitchIntent.providerId
     : (pluginEngineSwitchIntent?.providerId ?? session?.providerId ?? null);
+  const pluginUsageKey = pluginEngineKeyFromProviderId(
+    pluginEngineSwitchIntent || (pluginEngineTask && !agentSwitchIntent) ? usageChipProviderId : null,
+  );
   const usageAccount = useMemo(
     () =>
       resolveUsageAccountLocation({
@@ -3084,15 +3116,18 @@ function CCAgentSessionContent({
     () => hasTurnResponse(messages, startingInputClientId), [messages, startingInputClientId],
   );
   const receivedTerminalStatus = Boolean(sessionId && hasStartingTerminal(sessionId));
+  const executionPaused = isExecutionPausedLocks(queueInteractionLocks);
+  const effectiveQueuePaused = isQueueEffectivelyPaused({ queuePaused, queueInteractionLocks });
+  const hasBlockingQueueLock = hasBlockingQueueInteractionLock(queueInteractionLocks);
   // A retained error belongs to the previous turn until running clears it.
   // Only a newly received terminal event may settle this send's preparation.
   const settledStartingSessions = useMemo(() => new Set(
     statusAgentDeviceId && sessionId && (agentStatus.isRunning || receivedRemoteResponse || receivedTerminalStatus
-      || queuePaused || credentialSwitchWait
+      || effectiveQueuePaused || credentialSwitchWait
       || pendingPermission || pendingAskUser || pendingPluginSetup || pendingPlanReview)
       ? [sessionId] : [],
   ), [statusAgentDeviceId, sessionId, agentStatus.isRunning, receivedRemoteResponse, receivedTerminalStatus,
-    queuePaused, credentialSwitchWait,
+    effectiveQueuePaused, credentialSwitchWait,
     pendingPermission, pendingAskUser, pendingPluginSetup, pendingPlanReview]);
   const startingSessions = useStartingSessionIds(settledStartingSessions);
   const waitingRemoteStart = Boolean(statusAgentDeviceId && sessionId
@@ -3336,6 +3371,21 @@ function CCAgentSessionContent({
       }
     : null), [viewVisible, sessionId, remoteDeviceId, session?.remoteHostId, usageAccount.kind, modelGroupsTaskDeviceId, modelGroupsConfig,
     taskMixedRouteId, usageChipProviderId, taskMixedModelId, taskMixedModelName, agentStatus.isRunning]);
+  const historyIncludesInheritedUsage = Boolean(
+    session?.parentSessionId || session?.forkedAtMessageId || session?.source === 'side-chat' || session?.sideChatPromoted,
+  );
+  const sessionQuotaRoutingContext = useMemo<SessionQuotaRoutingContext>(() => ({
+    binding: usageSwitchPending ? null : effectiveManagedBinding,
+    modelGroupsConfig,
+    lastRouteChange: session?.runtimeLastRouteChange ?? null,
+    clearedAt: session?.clearedAt,
+    historyIncludesInheritedUsage,
+    deviceNameFor: modelGroupSwitchLocationName,
+    taskHostDeviceName: controlledDeviceName ?? (remoteDeviceId ? t('bots.cloud.unknownDevice') : null),
+    providers,
+    pluginEngines: usageCatalogue ?? pluginEngines,
+  }), [usageSwitchPending, effectiveManagedBinding, modelGroupsConfig, session?.runtimeLastRouteChange,
+    session?.clearedAt, historyIncludesInheritedUsage, modelGroupSwitchLocationName, controlledDeviceName, remoteDeviceId, providers, usageCatalogue, pluginEngines, t]);
   const taskModelGroupSwitchBusy = useSyncExternalStore(
     subscribeAgentSwitchPending,
     () => !!sessionId && hasPendingAgentSwitchOperation(sessionId),
@@ -3777,9 +3827,9 @@ function CCAgentSessionContent({
   // 命令"主权"在 main(决定 /help /clear 是不是 desktop 命令), renderer 只负责
   // 落实 UI 副作用; 这是 palette refactor 的核心约束: desktop commands 走 main 派发。
   // 必须放在 useCCAgentChat 解构之后, 才能拿到 insertSystemCard / clearSession。
-  const getHelpCommandsSnapshot = useCallback(async (): Promise<UnifiedCommand[]> => {
+  const getHelpCommandsSnapshot = useCallback(async (forceReload = false): Promise<UnifiedCommand[]> => {
     const cached = allCommandsRef.current;
-    if (cached.length > 0) return cached;
+    if (!forceReload && cached.length > 0) return cached;
     const agentKind = dbToMakerAgentKind(session?.agentKind);
     const pluginEngineCommands = isPluginEngineKind(session?.agentKind);
     try {
@@ -3791,6 +3841,7 @@ function CCAgentSessionContent({
           skipAgentSkills: isRemoteSession || (pluginEngineCommands && !!session?.agentDeviceId),
           ...(pluginEngineCommands ? { skipAgentCommands: true, pluginEngineSkills: true } : {}),
           sessionId: session?.id,
+          ...(forceReload ? { forceReload } : {}),
         },
         remoteDeviceId,
       );
@@ -3800,7 +3851,9 @@ function CCAgentSessionContent({
   }, [session?.id, session?.agentKind, session?.agentDeviceId, session?.workingDir, isRemoteSession, remoteDeviceId]);
 
   const insertHelpCard = useCallback(async () => {
+    const owner = getDataOwnerGeneration();
     const commands = await getHelpCommandsSnapshot();
+    if (!isDataOwnerGenerationCurrent(owner)) return;
     insertSystemCard('help', {
       commands: commandsForHelpCard(commands),
     });
@@ -3816,7 +3869,7 @@ function CCAgentSessionContent({
   useEffect(() => {
     if (!window.electronAPI?.maker?.onDesktopCommandTriggered) return;
     const unsub = window.electronAPI.maker.onDesktopCommandTriggered((payload) => {
-      if (readOnly) return;
+      if (readOnly || !isDataOwnerPushCurrent(payload.ownerStamp)) return;
       if (payload.sessionId && payload.sessionId !== sessionId) return;
       if (payload.command === 'help') {
         void insertHelpCard();
@@ -4662,6 +4715,7 @@ function CCAgentSessionContent({
       options?: {
         allowDesktopDispatch?: boolean;
         builtInSkillIntent?: BuiltInSkillDraftIntent;
+        selectedSlashCommand?: UnifiedCommand;
         piRuntimeRetryDelaysMs?: readonly number[];
         workingDirOverride?: string;
         preparePiRuntime?: () => Promise<void>;
@@ -4687,6 +4741,16 @@ function CCAgentSessionContent({
           return { handled: true, accepted: false, message };
         }
         return { handled: false, accepted: false, message: rewritten };
+      }
+      if (window.electronAPI?.hostClientMode && options?.selectedSlashCommand) {
+        const name = matchWindowSlashCommandName(message);
+        const owner = getDataOwnerGeneration();
+        const commands = name ? await getHelpCommandsSnapshot(true) : [];
+        const selected = name && findSelectedWindowCollision(name, options.selectedSlashCommand, commands);
+        if (!selected || !isDataOwnerGenerationCurrent(owner)) {
+          return { handled: true, accepted: false, message };
+        }
+        return { handled: false, accepted: false, message: rewriteAgentSkillInvocationForDispatch(message, selected) };
       }
       const slashMatch = message.match(/^\/(\S+)(?:\s+(.*))?$/s);
       const leading =
@@ -5253,6 +5317,7 @@ function CCAgentSessionContent({
         onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
         onDeferredAccepted?: () => void;
         annotationBurnFailure?: 'abort';
+        selectedSlashCommand?: UnifiedCommand;
         firstMessageIdentity?: { clientId: string; createdAt: string };
       },
     ) => {
@@ -5307,13 +5372,32 @@ function CCAgentSessionContent({
       invalidateHistoryRecoveryNavigation();
       const deliveryMode = opts?.deliveryMode ?? 'queue';
       const originalMessage = message;
+      const clientCommand = window.electronAPI?.hostClientMode && !opts?.literalText
+        ? matchWindowSlashCommandName(message) : null;
+      let selectedAgentCommand: UnifiedCommand | undefined;
+      const selection = opts?.selectedSlashCommand;
+      const selectedCollision = selection && selection.kind !== 'desktop' &&
+        selection.name.toLowerCase() === clientCommand ? selection : undefined;
+      if (clientCommand && (clientCommand === 'help' || selectedCollision)) {
+        const owner = getDataOwnerGeneration();
+        // A cached palette entry can outlive the Skill it would dispatch.
+        const commands = await getHelpCommandsSnapshot(!!selectedCollision);
+        if (!isDataOwnerGenerationCurrent(owner)) return false;
+        selectedAgentCommand = findSelectedWindowCollision(clientCommand, selectedCollision, commands);
+        if (clientCommand === 'help' && !selectedAgentCommand) {
+          insertSystemCard('help', { commands: commandsForHelpCard(commands) });
+          const ready = commands.some((command) => command.kind === 'desktop' && command.name === 'help');
+          if (ready) opts?.onDeferredAccepted?.();
+          return ready;
+        }
+      }
       // Local navigation is a UI action, independent of model-input delivery.
       const navigationRequestVersion =
-        !opts?.literalText && matchNavigationCommandName(message)
+        !opts?.literalText && !selectedAgentCommand && matchNavigationCommandName(message)
           ? ++sessionNavigationVersionRef.current
           : null;
       if (
-        !opts?.literalText &&
+        !opts?.literalText && !selectedAgentCommand &&
         (await tryHandleNavigationCommand(message, {
           navigate,
           t,
@@ -5409,7 +5493,9 @@ function CCAgentSessionContent({
       const needsActiveSession = Symbol('archived Pi skill preparation');
       const pendingRoute = deliveryMode === 'steer' ? undefined : agentSwitchIntent ?? undefined;
       const dispatchSlash = async (deferPreparation: boolean) => {
-        const slashDispatch = opts?.literalText || opts?.builtInSkillIntent
+        const slashDispatch = selectedAgentCommand
+          ? { handled: false, accepted: false, message: rewriteAgentSkillInvocationForDispatch(message, selectedAgentCommand) }
+          : opts?.literalText || opts?.builtInSkillIntent
           ? { handled: false, accepted: false, message }
           : await maybeDispatchDesktopSlashCommand(message, files, {
               // Command ownership is resolved here after loading the catalog;
@@ -5730,6 +5816,8 @@ function CCAgentSessionContent({
     },
     [
       maybeDispatchDesktopSlashCommand,
+      getHelpCommandsSnapshot,
+      insertSystemCard,
       preparePiRuntimeForDispatch,
       maybeShowContextUsage,
       invalidateHistoryRecoveryNavigation,
@@ -5846,7 +5934,7 @@ function CCAgentSessionContent({
   const voiceModeBlocked = Boolean(pendingPermission || pendingPlanReview
     || pendingPluginSetup || pendingIssueConfirm || pendingRenameSessionsConfirm
     || pendingGhostGrantConfirm || pendingRemoteDesktopConfirmation || pendingInputHandoff || sessionBinding.attached
-    || remoteHandoffPreparing || cindyMakeInputLocked || queuePaused);
+    || remoteHandoffPreparing || cindyMakeInputLocked || effectiveQueuePaused);
   // The host reads these live through the composer slot, so a pause cannot be undone by Resume.
   const voicePageBlocked = remoteHandoffPreparing || cindyMakeInputLocked;
   // A settings drawer or a secondary window can cover the card: then it takes no spoken answer.
@@ -6426,6 +6514,7 @@ function CCAgentSessionContent({
         let pendingText = pending.text;
         const slashDispatch = await maybeDispatchDesktopSlashCommand(pending.text, pending.files, {
           builtInSkillIntent: pending.builtInSkillIntent,
+          selectedSlashCommand: pending.selectedSlashCommand,
           piRuntimeRetryDelaysMs: PI_RUNTIME_SKILL_RETRY_DELAYS_MS,
         });
         if (!isDataOwnerGenerationCurrent(handoffOwner)) return;
@@ -6931,6 +7020,8 @@ function CCAgentSessionContent({
   const reselectFailedModel = !readOnly && !remoteWritesBlocked && session?.source !== 'review'
     ? sharedTaskRecovery.openModelPicker : undefined;
   const queueNotices = <>
+            {rejectedByCompanionHome && sessionId && !remoteDeviceId && !botChatIdentity && !readOnly
+              ? <RejectedCompanionSessionBanner sessionId={sessionId} /> : null}
             {/* Error display.
               - agentKind 传到 ErrorBanner 让 codex 401 / Missing bearer 不仅在远端
                 能 hide Retry (走 syncCodexAuth 引导), 本地 codex session 401 也能
@@ -7140,11 +7231,18 @@ function CCAgentSessionContent({
       footer={<>
         {queueNotices}
         {queueAbortPending && <div role="status" className="flex min-h-8 items-center gap-2 text-12 text-[var(--text-secondary)]"><Spinner size={14} />{t('newChat.pendingQueue.stopping')}</div>}
-        {queuePaused && visiblePendingQueue.length > 0 && !queueAbortPending && <div className="flex items-center justify-between gap-2 py-2 text-12 text-[var(--text-secondary)]">
-          <span>{t('newChat.pendingQueue.pausedFooter')}</span>
-          <button type="button" disabled={readOnly} onClick={resumeQueue} className="min-h-8 rounded-lg px-2 hover:bg-[var(--surface-hover)]">{t('newChat.pendingQueue.resumeAction')}</button>
+        {effectiveQueuePaused && visiblePendingQueue.length > 0 && !queueAbortPending && <div className="flex items-center justify-between gap-2 py-2 text-12 text-[var(--text-secondary)]">
+          <span>{t(queuePaused ? 'newChat.pendingQueue.pausedFooter' : 'newChat.pendingQueue.executionPausedFooter')}</span>
+          <button
+            type="button"
+            disabled={readOnly || hasBlockingQueueLock}
+            onClick={resumeQueue}
+            className="min-h-8 rounded-lg px-2 enabled:hover:bg-[var(--surface-hover)] disabled:cursor-default disabled:opacity-50"
+          >
+            {t('newChat.pendingQueue.resumeAction')}
+          </button>
         </div>}
-        {steerUnsupported && visiblePendingQueue.length > 0 && agentStatus.isRunning && !queuePaused && !queueAbortPending && (
+        {steerUnsupported && visiblePendingQueue.length > 0 && agentStatus.isRunning && !effectiveQueuePaused && !queueAbortPending && (
           <div role="status" className="flex min-h-8 items-center py-2 text-12 text-[var(--text-secondary)]">
             {t('newChat.pendingQueue.steerUnsupportedNotice')}
           </div>
@@ -7607,6 +7705,10 @@ function CCAgentSessionContent({
             {/* worktree 恢复横幅(P1):worktree 已被回收(目录缺失、分支还在)时
               提供一键恢复。组件自查 restore-status,非 restorable 自渲染 null;
               与 error/streaming 互斥条件从轻——目录缺失是持续状态,不依赖错误出现。 */}
+            {viewVisible && session && !readOnlyProp && (
+              <TaskMoveBanner session={session} style={{ width: inputWidth }} />
+            )}
+
             {viewVisible && !readOnly && sessionId && rightSidebarDeviceLinkDeviceId !== undefined && !isStreaming && !agentStatus.isRunning && (
               <WorktreeRestoreBanner
                 key={JSON.stringify([rightSidebarDeviceLinkDeviceId, sessionId])}
@@ -7780,8 +7882,9 @@ function CCAgentSessionContent({
                 ) : null}
               </InteractionPromptHost>
               </div>
-              {/* 会话内 /goal 进行中状态条(composer 上方);无 goal 时返回 null 不占位。 */}
-              {!isSharedTaskPeer(remoteDeviceId ?? '') && <GoalIndicator sessionId={sessionId} />}
+              {/* 会话内 /goal 进行中状态条(composer 上方);无 goal 时返回 null 不占位。
+                  A task moving or moved to another computer took its goal along: nothing to act on here. */}
+              {!isSharedTaskPeer(remoteDeviceId ?? '') && !session?.taskMove && <GoalIndicator sessionId={sessionId} />}
               {/* Only the compact bar reserves composer space; its transcript is a
                   dismissible popover, so expansion does not move the main timeline. */}
               {voiceSurfaceAvailable && sessionId ? (
@@ -7928,9 +8031,13 @@ function CCAgentSessionContent({
                   queueEditingClientId={activeQueueComposerEdit?.clientId ?? null}
                   onQueueEditSubmit={submitQueueComposerEdit}
                   onQueueEditCancel={cancelQueueComposerEdit}
-                  // Without same-turn input, Enter and Cmd/Ctrl+Enter both queue and the send tip offers no steer.
-                  onQueueSteer={steerUnsupported ? undefined : steerQueuedMessage}
+                  // Without same-turn input (or while execution-paused), Enter and Cmd/Ctrl+Enter both queue and the send tip offers no steer.
+                  onQueueSteer={steerUnsupported || executionPaused ? undefined : steerQueuedMessage}
                   steeringQueueClientIds={steeringQueueClientIds}
+                  completedReplyRevision={viewVisible && session?.id === sessionId && session?.lastTurnEndedAt
+                    && (session.activeTurnStartedAt ?? 0) < session.lastTurnEndedAt
+                    && sideChatMessages.findLast(m => m.role === 'user' || m.role === 'assistant' || m.role === 'error')?.role === 'assistant'
+                    ? session.lastTurnEndedAt : null}
                   messages={sideChatMessages}
                   placeholder={
                     botChatIdentity
@@ -8171,15 +8278,23 @@ function CCAgentSessionContent({
                       && usageAccount.kind !== 'unreadable' && (usageEngine?.reportsUsage || !usageCatalogue) && (
                       <PluginEngineUsageChip key={JSON.stringify([dataOwnerGeneration, taskAccountDeviceId, pluginUsageKey, pluginUsageSessionId, borrowedPluginEngine])}
                         engineKey={pluginUsageKey} name={usageEngine?.name} deviceId={taskAccountDeviceId}
+                        providerId={usageChipProviderId}
                         modelId={pluginEngineSwitchIntent?.model ?? session?.model ?? null}
                         modelName={pluginEngineModelName(usageEngine, pluginEngineSwitchIntent?.model ?? session?.model ?? '') ?? null}
                         running={agentStatus.isRunning} hosted={borrowedPluginEngine} sessionId={pluginUsageSessionId ?? undefined}
+                        taskSessionId={sessionId}
+                        sessionInitialMoney={session?.totalMoney ?? null}
+                        sessionInitialCostUsd={session?.totalCostUsd ?? null}
+                        sessionInitialUsdApproximate={session?.totalCostUsdIsApproximate}
+                        sessionInitialTokens={session?.totalTokenUsage ?? null}
+                        routingContext={sessionQuotaRoutingContext}
                         mixedBalance={mixedBalance} />
                     )}
                     {!pluginUsageKey && (!pluginEngineTask || agentSwitchIntent) && (
                       <TodaySpendChip
                         vendorKey={normalizeDbAgentKind(displayAgentKind)}
                         modelId={agentSwitchIntent?.model ?? session?.model ?? null}
+                        modelName={taskMixedModelName}
                         providerId={usageChipProviderId}
                         sessionId={sessionId}
                         sessionInitialMoney={session?.totalMoney ?? null}
@@ -8190,6 +8305,7 @@ function CCAgentSessionContent({
                         deviceLinkDeviceId={remoteDeviceId ?? null}
                         usageAccount={usageAccount}
                         mixedBalance={mixedBalance}
+                        routingContext={sessionQuotaRoutingContext}
                       />
                     )}
                     </>)}</TaskMixedBalanceScope>
@@ -8329,6 +8445,7 @@ function CCAgentSessionContent({
         // 本机与 Device Link 远端 Lead 的首个 Worker 均可选插件引擎；未解析、SSH 与共享访客关闭。
         pluginEnginesEnabled={Boolean(remoteDeviceId || (session && !session.deviceLinkDeviceId)) && !session?.remoteHostId && !isSharedTaskPeer(remoteDeviceId ?? '')}
         leadPermissionMode={session?.permissionMode}
+        leadModel={leadModelDefaultFromSession(session)}
       />
 
       {/* 来自 Automations 的入口浮动返回按钮：固定在聊天区左上角，

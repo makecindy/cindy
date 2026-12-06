@@ -38,6 +38,7 @@ import { getDbClient } from '../localDb/client/current';
 import { invalidateSessionGetFlight } from '../localDb/ipc/sessionGetSingleFlight';
 import { imBindings } from '../localDb/schema';
 import { createLogger } from '../logger';
+import type { ImBindingSnapshotRow } from '../../shared/imClientControl.js';
 
 const log = createLogger('im:binding');
 
@@ -70,15 +71,15 @@ export class SqliteBindingStore implements BindingStore<string> {
   /** Serialize persisted writes with their matching in-memory index updates. */
   private mutationQueue: Promise<void> = Promise.resolve();
 
-  preload(): Promise<void> {
+  preload(readSnapshot?: () => Promise<ImBindingSnapshotRow[]>): Promise<void> {
     return this.enqueueMutation(async () => {
       if (this.preloaded) return;
       // 走 DbClient async 代理: MR2.2 后 main 侧 _drizzle 在 worker takeover
       // 时被释放, getDrizzle() 会抛 'localDb not ready'。代理把 query 转发给
       // worker 内的真 better-sqlite3 实例, await 已经是 await Promise(原 await
       // sync value 是 no-op, 现在变成真 async, 调用形态不变)。
-      const dbClient = getDbClient();
-      const rows = await dbClient.drizzle.select().from(imBindings);
+      const dbClient = readSnapshot ? undefined : getDbClient();
+      const rows = dbClient ? await dbClient.drizzle.select().from(imBindings) : await readSnapshot!();
       const winnersByTarget = new Map<
         string,
         { identity: IdentityKey; attachedAt: number; cardMessageId: string | null }
@@ -131,7 +132,7 @@ export class SqliteBindingStore implements BindingStore<string> {
           this.attachCardIds.set(k, winner.cardMessageId);
         }
       }
-      if (staleIdentities.length > 0) {
+      if (dbClient && staleIdentities.length > 0) {
         await dbClient.tx('im.deleteBindings', {
           identities: staleIdentities.map((identity) => ({
             channel: identity.channel,
@@ -144,7 +145,7 @@ export class SqliteBindingStore implements BindingStore<string> {
       this.preloaded = true;
       log.info(
         `preload loaded ${winnersByTarget.size} im_bindings` +
-          (staleIdentities.length > 0
+          (dbClient && staleIdentities.length > 0
             ? ` (removed ${staleIdentities.length} stale takeover(s))`
             : ''),
       );

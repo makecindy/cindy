@@ -237,7 +237,7 @@ describe('model source second line', () => {
     const fetchProviderAccountUsage = vi.fn(async () => ({
       status: 'ready', stale: false, snapshot: {
         kind: 'zhipu-coding-plan-quota', level, noPlan: false, fetchedAt: now,
-        fiveHour: { usedPercent: 90, resetsAt: now + 2_000 },
+        fiveHour: { usedPercent: 100, resetsAt: now + 2_000 },
         weekly: { usedPercent: 50, resetsAt: now + 259_200_000 },
       },
     }));
@@ -251,13 +251,13 @@ describe('model source second line', () => {
       await act(async () => {});
       const row = view.container.querySelector('[data-model-source-details]');
       expect(row?.textContent).toContain(level.toUpperCase());
-      expect(row?.textContent).toContain('2秒 10%');
-      expect(row?.getAttribute('title')).toContain('quotaCard.fiveHourLabel · 2秒 · 剩余 10%');
+      expect(row?.textContent).toContain('2秒 0%');
+      expect(row?.getAttribute('title')).toContain('quotaCard.fiveHourLabel · 2秒 · 剩余 0%');
       expect(row?.getAttribute('title')).toContain('quotaCard.weeklyLabel · 3天 · 剩余 50%');
 
       await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
       expect(row?.textContent).toContain('3天 50%');
-      expect(row?.getAttribute('title')).not.toContain('剩余 10%');
+      expect(row?.getAttribute('title')).not.toContain('剩余 0%');
       view.unmount();
       render(
         <ModelSourceUsageProvider providers={[glm]} scope={{ deviceId: 'remote-peer' }}>
@@ -506,6 +506,43 @@ describe('model source second line', () => {
         </ModelSourceUsageProvider>,
       );
       await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // Uses the real model-source context: a hook-only test misses both reader admission and propagation.
+  it('renders bound Coding Plan quota in local model details and never reads it for a remote directory', async () => {
+    const coding: ProviderView = {
+      ...provider('bailian-coding'),
+      auth: { method: 'apiKey' },
+      agents: ['codex'],
+      routing: { codex: { upstream: 'https://coding.dashscope.aliyuncs.com/v1', authStrategy: 'api-key-header', catalogPresetId: 'aliyun-bailian-coding' } },
+      access: { kind: 'api' },
+    };
+    const fetchProviderAccountUsage = vi.fn(async () => ({
+      status: 'ready',
+      stale: false,
+      snapshot: {
+        kind: 'bailian-coding-quota', level: 'pro', fetchedAt: now,
+        windows: [{ id: 'perWeek', remaining: 62, total: 100, resetsAt: now + 60_000 }],
+      },
+    }));
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} } });
+    try {
+      const view = render(<ModelSourceUsageProvider providers={[coding]} scope={local}>{details(coding.id, 'qwen3')}</ModelSourceUsageProvider>);
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
+      expect(view.container.textContent).toContain('pro');
+      expect(view.container.textContent).toContain('62%');
+      view.unmount();
+      const remote = render(
+        <ModelSourceUsageProvider providers={[coding]} scope={{ deviceId: 'remote-peer' }}>{details(coding.id, 'qwen3')}</ModelSourceUsageProvider>,
+      );
+      await act(async () => {});
+      expect(remote.container.textContent).not.toContain('62%');
       expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
     } finally {
       cleanup();
@@ -856,6 +893,8 @@ describe('model source second line', () => {
   });
 
   it('shares one reader per account across duplicate model and favorite rows', () => {
+    // account-b is 5h-exhausted (100% used) so it switches to its 5h unlock window while account-a stays on weekly.
+    reads.accounts['account-b'] = snapshot(100);
     const { container } = render(
       <ModelSourceUsageProvider
         providers={[provider('account-a'), provider('account-b')]}
@@ -866,9 +905,8 @@ describe('model source second line', () => {
         {details('account-b')}
       </ModelSourceUsageProvider>,
     );
-    // Only the tightest window is shown: account-a's weekly, account-b's five-hour.
     expect(screen.getAllByText(quotaText('5天 42%'))).toHaveLength(2);
-    expect(screen.getByText(quotaText('2小时 12%'))).toBeTruthy();
+    expect(screen.getByText(quotaText('2小时 0%'))).toBeTruthy();
     expect(screen.queryByText(/2小时 78%/)).toBeNull();
     expect(container.textContent).not.toContain('/');
     expect(container.querySelector('[data-model-source-details]')?.getAttribute('title')).toBe(
@@ -885,7 +923,13 @@ describe('model source second line', () => {
     }
   });
   it.each([70, 71, 89, 90, 98, 99.6, 100])('warns only on the percentage at %s percent used and keeps exhausted 0% neutral gray', (used) => {
-    reads.accounts['account-a'] = snapshot(used);
+    reads.accounts['account-a'] = {
+      ...snapshot(22),
+      rateLimits: {
+        primary: { usedPercent: 22, windowMinutes: 300, resetsAt: now / 1000 + 7200 },
+        secondary: { usedPercent: used, windowMinutes: 10080, resetsAt: now / 1000 + 5 * 86400 },
+      },
+    };
     render(
       <ModelSourceUsageProvider providers={[provider('account-a')]} scope={local}>
         {details()}
@@ -903,7 +947,7 @@ describe('model source second line', () => {
             : '',
     );
     expect(percentage.parentElement?.className).toBe('');
-    expect(percentage.parentElement?.textContent).toBe(`2小时 ${remaining}%`);
+    expect(percentage.parentElement?.textContent).toBe(`5天 ${remaining}%`);
   });
   it('shows only the source when the directory may not show account usage', () => {
     render(
@@ -1028,25 +1072,33 @@ describe('model source second line', () => {
         },
       ],
     };
-    const { container } = render(
+    const { container, rerender } = render(
       <ModelSourceUsageProvider providers={[provider('claude', 'claude')]} scope={local}>
         {details('claude', 'claude-opus-5')}
       </ModelSourceUsageProvider>,
     );
     expect(screen.getByText('claude · Max')).toBeTruthy();
-    expect(screen.getByText(quotaText('— 5%'))).toBeTruthy();
-    expect(screen.queryByText(/20%/)).toBeNull();
+    // Healthy 5h (5% left) stays on the model-scoped weekly window (20% left).
+    expect(screen.getByText(quotaText('2天 20%'))).toBeTruthy();
     expect(container.querySelector('[data-model-source-details]')?.getAttribute('title')).toBe(
       'claude · Max · 剩余 5% · 2天 · 剩余 20%',
     );
+    // Exhausted 5h (100% used, unknown reset) switches to the 5h window without fabricating a reset time.
+    reads.claudeSnapshot = { ...reads.claudeSnapshot, fiveHour: { utilization: 100 } };
+    rerender(
+      <ModelSourceUsageProvider providers={[provider('claude', 'claude')]} scope={local}>
+        {details('claude', 'claude-opus-5')}
+      </ModelSourceUsageProvider>,
+    );
+    expect(screen.getByText(quotaText('— 0%'))).toBeTruthy();
   });
   it('caps countdowns at the window length right after a reset, except xAI', () => {
     // resetsAt 比 now + 窗口长度晚 30 秒(服务端取整 / 时钟偏差),不得向上取整成多一天/一小时
     reads.accounts['account-a'] = {
       ...snapshot(0),
       rateLimits: {
-        // 5h 窗口更紧张,来源行显示它
-        primary: { usedPercent: 50, windowMinutes: 300, resetsAt: now / 1000 + 5 * 3600 + 30 },
+        // 5h 窗口耗尽(100%),来源行切到 5h 倒计时并封顶为 5小时
+        primary: { usedPercent: 100, windowMinutes: 300, resetsAt: now / 1000 + 5 * 3600 + 30 },
         secondary: { usedPercent: 0, windowMinutes: 10080, resetsAt: now / 1000 + 7 * 86400 + 30 },
       },
     };
@@ -1072,8 +1124,8 @@ describe('model source second line', () => {
         {details('xai', 'grok-4')}
       </ModelSourceUsageProvider>,
     );
-    expect(screen.getByText(quotaText('5小时 50%'))).toBeTruthy();
-    // Claude 两窗口同为 0% 已用,后一个(周限)胜出
+    expect(screen.getByText(quotaText('5小时 0%'))).toBeTruthy();
+    // Claude 两窗口均健康,显示周限并封顶为 7天
     expect(screen.getByText(quotaText('7天 100%'))).toBeTruthy();
     expect(screen.getByText(quotaText('25天 100%'))).toBeTruthy();
     expect(screen.queryByText(/8天|6小时/)).toBeNull();

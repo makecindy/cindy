@@ -174,7 +174,7 @@ describe('resolveConfiguredContextWindow on an unverified route', () => {
 });
 
 describe('required verification on an unverified route', () => {
-  // 主人远程切模、交接都要核实目标窗口。上游不发布窗口的连接只能靠用户在模型详情里
+  // 用户远程切模、交接都要核实目标窗口。上游不发布窗口的连接只能靠用户在模型详情里
   // 手填的模型级上限（`model-context-limit-store`）作为人工事实：只认这条声明，任务预算
   // 仍不算证据。认这条之前，这类连接永远切不了模
   // （2026-11-25 实测 [PRECONDITION_FAILED] target-window-unverified）。
