@@ -38,6 +38,7 @@ describe('one-run automation model preferences', () => {
       automate: () => { profile = { ...selection }; },
       state: () => ({ profile, baseline }),
       choose: () => { baseline = null; profile = { ...original, model: 'new-owner-model' }; },
+      chooseRoute: () => { profile = { agentKind: 'pi', model: 'route-model', providerId: 'route-provider', effort: 'low', fastMode: false }; },
     };
   }
   it('stops scope creation when a permanent save wins the baseline compare-and-set', async () => {
@@ -131,7 +132,7 @@ describe('one-run automation model preferences', () => {
   it('applies an idle pending companion route before capturing the restore baseline', async () => {
     const h = scopeFixture();
     let pending = true;
-    const applyPendingSwitch = vi.fn(async () => { pending = false; });
+    const applyPendingSwitch = vi.fn(async () => { pending = false; h.chooseRoute(); });
     const scope = createScheduledModelScope({ ...h.deps,
       prepareBaseline: () => reconcileScheduledModelRouteBeforeBaseline({
         reconcile: async () => {},
@@ -145,6 +146,9 @@ describe('one-run automation model preferences', () => {
     await expect(scope.begin('task')).resolves.toBe('scope-1');
     expect(applyPendingSwitch).toHaveBeenCalledTimes(1);
     expect(h.state().baseline).not.toBeNull();
+    expect(JSON.parse(h.state().baseline!)).toMatchObject({
+      agentKind: 'pi', model: 'route-model', providerId: 'route-provider', effort: 'low', fastMode: false,
+    });
   });
   it('defers baseline capture when applying a pending companion route does not settle it', async () => {
     const h = scopeFixture();
