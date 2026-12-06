@@ -120,10 +120,16 @@ export function createHostPluginAuthorization(options: {
    * Display-only OAuth reads (setup readiness) against the caller's read-only roster.
    * Reused-account sources resolve exactly as `oauth` does on a healthy profile, but
    * never through getGhost: its cache-miss fallback reconciles the instance registry
-   * and may rebuild or quarantine it while a desktop holds the profile. This view
-   * stores, removes, fetches and opens nothing.
+   * and may rebuild or quarantine it while a desktop holds the profile. A source that
+   * declares tokenBroker is judged by the same first-party facts, read from that roster
+   * and the market ledger without repairing either. This view stores, removes, fetches,
+   * opens and repairs nothing.
    */
-  const oauthReadOnly = (lookup: (id: string) => InstalledGhost | null) => {
+  const oauthReadOnly = (roster: {
+    lookup(id: string): InstalledGhost | null;
+    readFacts<T>(run: () => T): T;
+  }) => {
+    const { lookup } = roster;
     const refused = () => { throw new Error('Read-only OAuth view'); };
     const view = new GhostOauthAccountManager({
       connectionSource: id => approvedSource(id, current() ? lookup(id) : null),
@@ -131,7 +137,7 @@ export function createHostPluginAuthorization(options: {
       fetchImpl: refused as unknown as typeof fetch,
       openExternal: refused,
       resolveBrokerPublicUrl: brokerPublicUrl,
-      isTokenBrokerAuthorized: identity.brokerAuthorized,
+      isTokenBrokerAuthorized: id => roster.readFacts(() => identity.brokerAuthorizedReadOnly(id, lookup)),
       logger: log,
     });
     return {

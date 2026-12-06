@@ -223,14 +223,22 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   // A cache miss must stay in the read-only projection. The normal fallback
   // reconciles the identity registry and may quarantine malformed bytes.
   // One scan serves every lookup of a display query, so they agree with each other.
-  const readOnlyGhostLookup = () => {
-    const ghosts = current() ? options.manager.listReadOnly() : [];
-    return (id: string): InstalledGhost | null => {
-      if (!current()) return null;
-      const ghost = findInstalledGhostByInstanceId(ghosts, id);
-      return ghost ? withSuspension(ghost) : null;
+  // `readFacts` runs the manager's registry readers (first-party facts) over the same projection.
+  const readOnlyRoster = () => {
+    const roster = current() ? options.manager.readOnlyRoster() : null;
+    return {
+      lookup: (id: string): InstalledGhost | null => {
+        if (!current() || !roster) return null;
+        const ghost = findInstalledGhostByInstanceId(roster.ghosts, id);
+        return ghost ? withSuspension(ghost) : null;
+      },
+      readFacts: <T>(run: () => T): T => {
+        if (!roster) throw new Error('PLUGIN_OWNER_CHANGED');
+        return roster.readFacts(run);
+      },
     };
   };
+  const readOnlyGhostLookup = () => readOnlyRoster().lookup;
   const getGhostReadOnly = (id: string) => readOnlyGhostLookup()(id);
   const getHostToolGhost = (id: string) => {
     if (!current()) return null;
@@ -1366,7 +1374,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       return { state };
     },
     legacyPluginApprovals: () => current() ? legacyApprovals : null,
-    manager: options.manager, getGhost, getGhostReadOnly, readOnlyGhostLookup, getHostToolGhost, verifyPluginApp, current, assertCurrent, assertPluginAvailable, pluginPauseFailure, dispatcher, handoff, files,
+    manager: options.manager, getGhost, getGhostReadOnly, readOnlyGhostLookup, readOnlyRoster, getHostToolGhost, verifyPluginApp, current, assertCurrent, assertPluginAvailable, pluginPauseFailure, dispatcher, handoff, files,
     /** Built-in and approved plugin Skills, as Desktop's listCindyManagedSkills. */
     listManagedSkills: () => managedSkills.listCindyManagedSkills(),
     verifySkillSnapshot: async (expected: ApprovedPluginSkillSnapshot) => (await listApprovedPluginSkills(expected)).length === 1,

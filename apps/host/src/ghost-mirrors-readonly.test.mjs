@@ -378,7 +378,7 @@ test('held setup-status resolves reused OAuth accounts without repairing the ins
   assert.deepEqual(runtime.authorization.oauth.listAccounts(targetKey, 'login', decl).map(a => [a.id, a.status]),
     [['gone', 'expired'], ['reused', 'connected']], 'fixture: one live reused account and one whose source is gone');
   // On a healthy profile the read-only view answers exactly as the repairing manager.
-  const view = runtime.authorization.oauthReadOnly(runtime.readOnlyGhostLookup());
+  const view = runtime.authorization.oauthReadOnly(runtime.readOnlyRoster());
   for (const id of [targetKey, sourceKey]) {
     for (const withDecl of [undefined, decl]) {
       assert.deepEqual(view.listAccounts(id, 'login', withDecl), runtime.authorization.oauth.listAccounts(id, 'login', withDecl));

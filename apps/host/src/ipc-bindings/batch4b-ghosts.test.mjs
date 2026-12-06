@@ -158,6 +158,7 @@ function createFixture(t, options = {}) {
     getGhost: (id) => (runtimeCurrent && id === 'helper' ? ghost : null),
     getGhostReadOnly: (id) => (runtimeCurrent && id === 'helper' ? ghost : null),
     readOnlyGhostLookup: () => (id) => (runtimeCurrent && id === 'helper' ? ghost : null),
+    readOnlyRoster: () => ({ lookup: (id) => (runtimeCurrent && id === 'helper' ? ghost : null), readFacts: run => run() }),
     readPublishedModels: options.readPublishedModels ?? (() => ({
       models: [
         {

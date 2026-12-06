@@ -650,12 +650,12 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       let ghost: InstalledGhost | null = null;
       // A display read, also while held: the plugin and any reused OAuth account
       // source resolve against one read-only roster, never the repairing lookup.
-      const roster = runtime.readOnlyGhostLookup();
+      const roster = runtime.readOnlyRoster();
       const oauth = runtime.authorization.oauthReadOnly(roster);
       return handleGhostSetupStatusRequest({
         id,
         getRuntimeManifest: (ghostId) => {
-          ghost = roster(ghostId);
+          ghost = roster.lookup(ghostId);
           return ghost?.manifest ?? null;
         },
         probesFor: (runtimeManifest) => {
