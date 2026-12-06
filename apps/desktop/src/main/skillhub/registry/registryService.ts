@@ -24,10 +24,10 @@ function backupPath(skillName: string): string {
   return path.join(backupRoot(), `${sanitizeSkillName(skillName)}.json`);
 }
 
-async function writeManifestWithBackup(skillName: string, manifest: StoredManifest, check?: () => void): Promise<void> {
+async function writeManifestWithBackup(skillName: string, manifest: StoredManifest, check?: () => void, checkBackup = check): Promise<void> {
   if (check) {
     manifestIO.writeGuardedManifest(manifestIO.manifestPath(skillName), manifest, check);
-    try { manifestIO.writeGuardedManifest(backupPath(skillName), manifest, check); }
+    try { manifestIO.writeGuardedManifest(backupPath(skillName), manifest, checkBackup ?? check); }
     catch (err) { log.warn('Could not update compatibility registry backup:', err); }
     return;
   }
@@ -143,7 +143,7 @@ async function listBackupSkillNames(): Promise<string[]> {
   return names;
 }
 
-type RegistryReadOptions = { strict?: boolean; check?: () => void };
+type RegistryReadOptions = { strict?: boolean; check?: () => void; expected?: unknown };
 
 async function readManifestWithBackup(skillName: string, readOnly = false, { strict = false, check }: RegistryReadOptions = {}): Promise<StoredManifest | null> {
   check?.();
@@ -178,12 +178,13 @@ export async function addInstall(
   entry: StoredInstall,
   options: RegistryReadOptions = {},
 ): Promise<void> {
-  const { check, strict } = options;
+  const { check, strict, expected } = options;
   const normalizedPath = path.normalize(installPath);
 
   await withLock(skillName, async () => {
     const existing = await readManifestWithBackup(skillName, !!strict, options);
     if (strict && existing?.installs[normalizedPath]) {
+      if (expected === null) return;
       throw new RegistryError('REGISTRY_IO_FAILED', 'Install changed while preparing the registry update');
     }
     let manifest: StoredManifest;
@@ -203,6 +204,7 @@ export async function addInstall(
       };
     }
     await writeManifestWithBackup(skillName, manifest, check);
+    return true;
   });
 }
 
@@ -215,11 +217,11 @@ export async function updateInstall(
   installPath: string,
   partial: Partial<Pick<StoredInstall, 'version' | 'folderHash' | 'updatedAt' | 'authorId' | 'origin' | 'autoSynced' | 'catalogScope'>>,
   options: RegistryReadOptions = {},
-): Promise<void> {
-  const { check, strict } = options;
+): Promise<boolean> {
+  const { check, strict, expected } = options;
   const normalizedPath = path.normalize(installPath);
 
-  await withLock(skillName, async () => {
+  return withLock(skillName, async () => {
     const existing = await readManifestWithBackup(skillName, !!strict, options);
     if (!existing || !existing.installs[normalizedPath]) {
       throw new RegistryError(
@@ -228,6 +230,7 @@ export async function updateInstall(
       );
     }
     const previous = existing.installs[normalizedPath];
+    if (expected !== undefined && JSON.stringify(previous) !== JSON.stringify(expected)) return false;
     const updated: StoredManifest = {
       ...existing,
       installs: {
@@ -236,6 +239,40 @@ export async function updateInstall(
       },
     };
     await writeManifestWithBackup(skillName, updated, check);
+    return true;
+  });
+}
+
+export async function commitPublishedInstall(
+  skillName: string,
+  installPath: string,
+  entry: StoredInstall & { origin: 'published' },
+  expected: unknown,
+  options: { checkScope: () => void; checkSource: () => void; repairOnly: boolean; receiptAuthorId: string },
+  prepareLocal: () => Promise<() => void>,
+): Promise<void> {
+  const { checkScope, checkSource, repairOnly, receiptAuthorId } = options;
+  const normalizedPath = path.normalize(installPath);
+  await withLock(skillName, async () => {
+    const existing = await readManifestWithBackup(skillName, true, { strict: true, check: checkScope });
+    const previous = existing?.installs[normalizedPath];
+    const alreadyPublished = previous?.origin === entry.origin && previous.version === entry.version
+      && (previous.authorId === entry.authorId || previous.authorId === receiptAuthorId) && previous.folderHash === entry.folderHash
+      && (!Object.hasOwn(entry, 'catalogScope') || previous.catalogScope === entry.catalogScope);
+    if (!alreadyPublished && (repairOnly || JSON.stringify(previous ?? null) !== JSON.stringify(expected ?? null))) return;
+    if (!alreadyPublished) checkSource();
+    const applyLocal = await prepareLocal();
+    if (!alreadyPublished) {
+      await writeManifestWithBackup(skillName, {
+        schemaVersion: 1, skillName,
+        installs: {
+          ...existing?.installs,
+          [normalizedPath]: { ...previous, ...entry, installedAt: previous?.installedAt ?? entry.installedAt, catalogScopeMigrated: true },
+        },
+      }, checkSource, checkScope);
+    }
+    checkScope();
+    applyLocal();
   });
 }
 
@@ -367,17 +404,18 @@ export async function updateCatalogScopeForSkill(
   skillName: string,
   catalogScope: StoredInstall['catalogScope'],
   previousCatalogScope: StoredInstall['catalogScope'],
+  options: RegistryReadOptions & { authorIds?: readonly string[] } = {},
 ): Promise<void> {
   await withLock(skillName, async () => {
-    const existing = await readManifestWithBackup(skillName);
+    const existing = await readManifestWithBackup(skillName, !!options.strict, options);
     if (!existing) return;
     const updatedAt = Math.floor(Date.now() / 1000);
     let changed = false;
     const installs = Object.fromEntries(Object.entries(existing.installs).map(([installPath, entry]) => {
-      if (entry.catalogScope !== previousCatalogScope) return [installPath, entry];
+      if (entry.catalogScope !== previousCatalogScope || (options.authorIds && !options.authorIds.includes(entry.authorId))) return [installPath, entry];
       changed = true;
       return [installPath, { ...entry, catalogScope, updatedAt }];
     }));
-    if (changed) await writeManifestWithBackup(skillName, { ...existing, installs });
+    if (changed) await writeManifestWithBackup(skillName, { ...existing, installs }, options.check);
   });
 }

@@ -22638,6 +22638,7 @@
       "notFound": "Dieser Skill existiert nicht mehr. Gehe zurück zur Liste und aktualisiere sie",
       "managementApiUnavailable": "Die Hub-Verwaltungs-API ist noch nicht bereit. Bitte versuche es später erneut",
       "invalidVisibility": "Diese Organisation unterstützt diese Sichtbarkeit nicht. Wähle „Öffentlich“",
+      "unsupportedCapability": "Diese Aktion ist nicht verfügbar, während du mit diesem Computer verbunden bist.",
       "default": "Aktion fehlgeschlagen. Bitte versuche es später erneut"
     },
     "installPicker": {

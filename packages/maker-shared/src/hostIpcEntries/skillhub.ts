@@ -63,11 +63,28 @@ const syncRef = { type: 'oneOf', variants: [
 ] } as const;
 const read = { contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer' } as const;
 
+const write = { ...read, access: 'write' } as const;
+const hubSlug = bounded(128);
+const visibility = choice('private', 'shared', 'public');
+const publishedWrite = { name: hubSlug } as const;
+const cloudWriteResult = marketResult({ result: optional(json) });
+const shortText = { type: 'string', maxLength: 4096 } as const;
+const slugs = array(bounded(128), 100);
+const publishFields = {
+  ...publishedWrite, absolutePath, isFirstPublish: boolean, version: optional(bounded(128)),
+  displayName: optional(shortText), summary: optional(shortText), description: optional(shortText),
+  visibility: optional(choice('PUBLIC', 'DEPARTMENT_SCOPED', 'PRIVATE')),
+  visibleSlugs: optional(slugs), deptTeamSlug: optional(bounded(128)), teamSlug: optional(bounded(128)),
+  tags: optional(slugs), changelog: optional(shortText),
+};
+
 /** Native windows use the generic route. The browser shim does not expose these channels. */
 export const SKILLHUB_IPC: readonly HostIpcEntry[] = [
+  { ...write, channel: 'skillhub:cancel-publish', params: [], result: result({}) },
   { ...read, channel: 'skillhub:compare-published', params: [object({ ...entity, includeDiff: optional(boolean) })],
     result: object({ status: choice('same', 'different', 'not-owner', 'unavailable'), reason: optional(choice('service')),
       version: optional(text), pending: optional(boolean), localChanges: optional(text), changes: optional(array(fileChange)) }) },
+  { ...write, channel: 'skillhub:delete-published', params: [object(publishedWrite)], result: cloudWriteResult },
   { ...read, channel: 'skillhub:get-folder-hash', params: [object({ absolutePath })],
     result: result({ folderHash: optional(text), manifest: optional(array(object({ path: text, sha256: text }))) }) },
   { ...read, channel: 'skillhub:get-my-depts', params: [], result: result({ ids: array(text), names: array(text) }) },
@@ -97,6 +114,8 @@ export const SKILLHUB_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'skillhub:list-published-versions', params: [object(published)], result: marketResult({ versions: optional(array(json)) }) },
   { ...read, channel: 'skillhub:list-user-teams', params: [], result: result({ teams: array(object({ slug: text, name: text, type: text,
     source: optional(nullable(text)), isPersonal: optional(boolean), myRole: optional(choice('admin', 'publisher', 'viewer')) })) }) },
+  { ...write, channel: 'skillhub:publish', timeoutMs: 300_000, params: [object(publishFields)],
+    result: marketResult({ result: optional(object({ name: text, version: text })) }) },
   { ...read, channel: 'skillhub:read-published-file', params: [object({ ...browsePublished, path: absolutePath })],
     result: marketResult({ file: optional(object({ ...packageFile, content: text })) }) },
   { ...read, channel: 'skillhub:read-raw', params: [object({ filePath: absolutePath })], result: contents },
@@ -117,6 +136,11 @@ export const SKILLHUB_IPC: readonly HostIpcEntry[] = [
     result: result({ skills: optional(array(skill)), sources: optional(array(source)),
       pendingCleanups: optional(array(object({ token: text, name: text }))), learnSkillEnabled: optional(boolean) }) },
   { ...read, channel: 'skillhub:set-enabled', access: 'write', params: [object({ ...entity, enabled: boolean })], result: object({ cindyEnabled: boolean }) },
+  { ...write, channel: 'skillhub:set-published-visibility', params: [object({ ...publishedWrite, visibility,
+    previousCatalogScope: optional(json), teamSlug: optional(bounded(128)), visibleSlugs: optional(slugs),
+  })], result: cloudWriteResult },
+  { ...write, channel: 'skillhub:start-scan-poll', params: [object({ slug: hubSlug, version: bounded(128) })], result: result({}) },
+  { ...write, channel: 'skillhub:stop-scan-poll', params: [], result: result({}) },
   { ...read, channel: 'skillhub:sync', params: [optional(object({
     skills: optional({ type: 'array', items: syncRef }),
     slugs: optional({ type: 'array', items: bounded(128) }),
@@ -127,6 +151,12 @@ export const SKILLHUB_IPC: readonly HostIpcEntry[] = [
     object({ phase: choice('settle'), token: bounded(64) }),
   ] }], result: result({ token: optional(text), path: optional(text), identity: optional(text),
     parentIdentity: optional(text), stageIdentity: optional(text), expiresAt: optional(number), cleanupToken: optional(text) }) },
+  { ...write, channel: 'skillhub:unpublish-published', params: [object(publishedWrite)], result: cloudWriteResult },
+  { ...write, channel: 'skillhub:update-published', params: [object({ ...publishedWrite, fields: object({
+    displayName: optional(shortText), summary: optional(shortText), description: optional(shortText),
+    tags: optional(slugs), contentLocale: optional(choice('zh-CN', 'zh-TW', 'en', 'ja', 'ko')),
+    visibility: optional(visibility), teamSlug: optional(nullable(bounded(128))),
+  }) })], result: cloudWriteResult },
   { ...read, channel: 'skillhub:validate-frontmatter', params: [object({ content: { type: 'string', maxLength: 1_048_576 }, kind: choice('skill', 'command', 'agent', 'sibling') })],
     result: result({ issues: optional(array(object({ field: text, message: text }))) }) },
   { ...read, channel: 'skillhub:write-file', access: 'write', params: [object({ filePath: absolutePath, content: { type: 'string', maxLength: 1_048_576 } })],

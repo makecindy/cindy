@@ -22897,6 +22897,7 @@
       "notFound": "Esta habilidad ya no existe. Vuelve a la lista y actualízala",
       "managementApiUnavailable": "La API de administración del Hub no está lista. Inténtalo más tarde",
       "invalidVisibility": "Esta organización no admite esa visibilidad. Elige Público",
+      "unsupportedCapability": "Esta acción no está disponible mientras estás conectado a este equipo.",
       "default": "La operación falló. Inténtalo más tarde"
     },
     "installPicker": {
