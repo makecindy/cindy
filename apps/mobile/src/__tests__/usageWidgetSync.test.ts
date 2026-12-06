@@ -2,10 +2,24 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DeviceView } from '@cindy/device-link';
 import { DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL } from '@cindy/maker-shared/device-link-contract';
 
-const native = vi.hoisted(() => ({ readSnapshot: () => null, readPinnedDeviceIds: () => ['b'], writeSnapshot: vi.fn(() => true) }));
+const native = vi.hoisted(() => ({
+  readSnapshot: () => null,
+  readPinnedDeviceIds: () => ['b'],
+  writeSnapshot: vi.fn(() => true),
+  clearSnapshot: vi.fn(),
+}));
 vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => native }));
 
-const { refreshUsageWidgetStore, refreshUsageWidgets } = await import('@/widgets/usageWidgetSync');
+const {
+  clearUsageWidgetState,
+  readUsageWidgetStore,
+  refreshAllUsageWidgetComputers,
+  refreshAllUsageWidgetStore,
+  refreshUsageWidgetStore,
+  refreshUsageWidgets,
+  usageWidgetStoreForAccount,
+  writeUsageWidgetStore,
+} = await import('@/widgets/usageWidgetSync');
 
 function device(deviceId: string, patch: Partial<DeviceView> = {}): DeviceView {
   return {
@@ -135,4 +149,180 @@ it('publishes the automatic reading to the active account only', async () => {
   expect(automaticUsageState(readUsageWidgetStore(), 'other')).toBeNull();
   expect(automaticUsageState(readUsageWidgetStore())).toBeNull();
   unsubscribe();
+});
+
+// Foreground all-computer refresh: incremental writes prevent a slow or hung computer from
+// blocking fast ones, bounded concurrency caps in-flight RPCs, failures keep cached readings,
+// CHANNEL_NOT_ALLOWED records update-desktop, and v2 widget store shape remains intact.
+describe('refreshAllUsageWidgetStore', () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  }
+
+  it('merges each computer incrementally without head-of-line blocking and caps concurrency', async () => {
+    const gates = new Map<string, ReturnType<typeof deferred<{ ok: boolean; snapshot: typeof snapshot }>>>();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const invoke = vi.fn(async (deviceId: string) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      const gate = deferred<{ ok: boolean; snapshot: typeof snapshot }>();
+      gates.set(deviceId, gate);
+      try {
+        return await gate.promise;
+      } finally {
+        inFlight -= 1;
+      }
+    });
+
+    let current = null as ReturnType<typeof readUsageWidgetStore>;
+    const emitted: string[][] = [];
+    const devices = [
+      device('mac-slow', { name: 'Slow Mac' }),
+      device('mac-fast', { name: 'Fast Mac' }),
+      device('pc-third', { platform: 'win32', name: 'Office PC' }),
+    ];
+
+    const running = refreshAllUsageWidgetStore(() => current, devices, invoke as never, {
+      concurrency: 2,
+      nowMs: () => 100,
+      onStoreUpdate: (next) => {
+        current = next;
+        emitted.push(Object.keys(next.states).sort());
+      },
+    });
+
+    const flushMicrotasks = async () => {
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    };
+
+    // Two workers start immediately (concurrency=2); third waits until a slot frees.
+    await flushMicrotasks();
+    expect(maxInFlight).toBe(2);
+    expect([...gates.keys()].sort()).toEqual(['mac-fast', 'mac-slow']);
+
+    // Fast Mac answers while Slow Mac is still pending -> UI receives Fast Mac immediately.
+    gates.get('mac-fast')!.resolve({ ok: true, snapshot });
+    await flushMicrotasks();
+    expect(current?.states['mac-fast']).toMatchObject({ kind: 'snapshot', deviceName: 'Fast Mac', receivedAtMs: 100 });
+    expect(current?.states['mac-slow']).toBeUndefined();
+    expect(current?.autoDeviceId).toBe('mac-fast');
+
+    // Freed slot launches Office PC; it finishes while Slow Mac is still hanging.
+    expect(gates.has('pc-third')).toBe(true);
+    gates.get('pc-third')!.resolve({ ok: true, snapshot });
+    await flushMicrotasks();
+    expect(current?.states['pc-third']).toMatchObject({ kind: 'snapshot', deviceName: 'Office PC' });
+    expect(current?.autoDeviceId).toBe('mac-fast');
+
+    // Slow Mac finally answers.
+    gates.get('mac-slow')!.resolve({ ok: true, snapshot });
+    const finalStore = await running;
+    expect(maxInFlight).toBe(2);
+    expect(finalStore).toMatchObject({
+      version: 2,
+      autoDeviceId: 'mac-fast',
+      computers: [
+        { id: 'mac-slow', name: 'Slow Mac' },
+        { id: 'mac-fast', name: 'Fast Mac' },
+        { id: 'pc-third', name: 'Office PC' },
+      ],
+    });
+    expect(Object.keys(finalStore!.states).sort()).toEqual(['mac-fast', 'mac-slow', 'pc-third']);
+    // Incremental emissions happened before Slow Mac finished.
+    expect(emitted).toContainEqual(['mac-fast']);
+    expect(emitted).toContainEqual(['mac-fast', 'pc-third']);
+  });
+
+  it('preserves cached snapshots on failure/offline, marks CHANNEL_NOT_ALLOWED as update-desktop, and keeps v2 contract', async () => {
+    const cachedOffline = { kind: 'snapshot' as const, receivedAtMs: 10, deviceName: 'Offline Mac', snapshot: snapshot as never };
+    const cachedFlaky = { kind: 'snapshot' as const, receivedAtMs: 20, deviceName: 'Flaky PC', snapshot: snapshot as never };
+    let current: NonNullable<ReturnType<typeof readUsageWidgetStore>> = {
+      version: 2,
+      accountId: 'account-a',
+      autoDeviceId: 'offline-mac',
+      computers: [
+        { id: 'offline-mac', name: 'Offline Mac' },
+        { id: 'flaky-pc', name: 'Flaky PC' },
+      ],
+      states: { 'offline-mac': cachedOffline, 'flaky-pc': cachedFlaky, removed: cachedOffline },
+    };
+
+    const invoke = vi.fn(async (deviceId: string) => {
+      if (deviceId === 'fresh-mac') return { ok: true, snapshot };
+      if (deviceId === 'old-pc') throw tooOld;
+      throw new Error('timeout');
+    });
+
+    const devices = [
+      device('offline-mac', { name: 'Offline Mac', online: false }),
+      device('flaky-pc', { name: 'Flaky PC', platform: 'win32' }),
+      device('fresh-mac', { name: 'Fresh Mac' }),
+      device('old-pc', { name: 'Old PC', platform: 'win32' }),
+      device('phone', { platform: 'ios', isSelf: true }),
+    ];
+
+    const finalStore = await refreshAllUsageWidgetStore(() => current, devices, invoke as never, {
+      nowMs: () => 50,
+      onStoreUpdate: (next) => { current = next; },
+    });
+
+    expect(invoke).not.toHaveBeenCalledWith('offline-mac', expect.anything(), expect.anything());
+    expect(finalStore).toEqual({
+      version: 2,
+      accountId: 'account-a',
+      autoDeviceId: 'offline-mac',
+      computers: [
+        { id: 'offline-mac', name: 'Offline Mac' },
+        { id: 'flaky-pc', name: 'Flaky PC' },
+        { id: 'fresh-mac', name: 'Fresh Mac' },
+        { id: 'old-pc', name: 'Old PC' },
+      ],
+      states: {
+        'offline-mac': cachedOffline,
+        'flaky-pc': cachedFlaky,
+        'fresh-mac': { kind: 'snapshot', receivedAtMs: 50, deviceName: 'Fresh Mac', snapshot },
+        'old-pc': { kind: 'update-desktop', receivedAtMs: 50 },
+      },
+    });
+  });
+
+  it('drops in-flight all-computer responses after account switch or sign-out', async () => {
+    clearUsageWidgetState();
+    native.writeSnapshot.mockClear();
+
+    let resolvePeer!: (value: { ok: boolean; snapshot: typeof snapshot }) => void;
+    const peerPromise = new Promise<{ ok: boolean; snapshot: typeof snapshot }>((res) => { resolvePeer = res; });
+    const latest = {
+      current: {
+        readDeviceList: async () => ({ devices: [device('mac-a', { name: 'Mac A' })] }),
+        invoke: vi.fn(async () => peerPromise) as never,
+        accountGeneration: 1,
+        userId: 'account-a' as string | null,
+      },
+    };
+
+    const pending = refreshAllUsageWidgetComputers(latest, 1, () => true);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Initial roster sync wrote account-a's computer list; now switch to account-b before peer resolves.
+    const writesBeforeSwitch = native.writeSnapshot.mock.calls.length;
+    clearUsageWidgetState();
+    latest.current.accountGeneration = 2;
+    latest.current.userId = 'account-b';
+    resolvePeer({ ok: true, snapshot });
+
+    expect(await pending).toBe(false);
+    expect(native.writeSnapshot.mock.calls.length).toBe(writesBeforeSwitch);
+    expect(usageWidgetStoreForAccount(readUsageWidgetStore(), 'account-b')).toBeNull();
+
+    // Verify writing account-b store stays isolated from account-a.
+    writeUsageWidgetStore({ version: 2, accountId: 'account-b', autoDeviceId: null, computers: [], states: {} });
+    expect(usageWidgetStoreForAccount(readUsageWidgetStore(), 'account-b')?.accountId).toBe('account-b');
+    expect(usageWidgetStoreForAccount(readUsageWidgetStore(), 'account-a')).toBeNull();
+  });
 });
