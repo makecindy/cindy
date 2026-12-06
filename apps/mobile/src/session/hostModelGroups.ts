@@ -513,6 +513,9 @@ export function parseHostModelGroupSessionBinding(raw: unknown): RemoteSessionMo
   const parentName = str(value.parentName, 40);
   const taskEffortLevel = str(value.taskEffortLevel, 32);
   const deferredEffort = str(value.deferredEffort, 32);
+  const deferredFastMode = value.deferredFastMode === true || value.deferredFastMode === 'ultrafast'
+    ? value.deferredFastMode
+    : undefined;
   return {
     selection: { type: 'route', id },
     routeName,
@@ -524,6 +527,7 @@ export function parseHostModelGroupSessionBinding(raw: unknown): RemoteSessionMo
     ...(value.taskEffort === true ? { taskEffort: true as const } : {}),
     ...(value.taskEffort === true && taskEffortLevel ? { taskEffortLevel } : {}),
     ...(value.pendingSwitch === true && deferredEffort ? { deferredEffort } : {}),
+    ...(value.pendingSwitch === true && deferredFastMode ? { deferredFastMode } : {}),
   };
 }
 

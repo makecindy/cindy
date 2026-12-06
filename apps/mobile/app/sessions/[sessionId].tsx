@@ -11258,17 +11258,45 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ? {
             routeId: activeSessionModelGroupBinding.selection.id,
             deferredEffort: activeSessionModelGroupBinding.deferredEffort ?? null,
+            ...(activeSessionModelGroupBinding.deferredFastMode
+              ? { deferredFastMode: activeSessionModelGroupBinding.deferredFastMode }
+              : {}),
           }
         : null,
-    onPickMerged: (routeId: string, config: MobileModelConfiguration, opts?: { taskEffort?: true }) => {
-      if (
-        activeSessionModelGroupBinding?.pendingSwitch
-        && activeSessionModelGroupBinding.selection.id === routeId
-        && opts?.taskEffort
-        && config.effort
-      ) {
-        updatePendingRouteDeferredEffort(config.effort);
-        return true;
+    onPickMerged: (routeId: string, config: MobileModelConfiguration, opts?: { taskEffort?: true; speedOnly?: true }) => {
+      const binding = activeSessionModelGroupBinding?.selection.id === routeId ? activeSessionModelGroupBinding : null;
+      if (binding?.pendingSwitch && opts?.taskEffort && config.effort) {
+        return updatePendingRouteDeferredEffort(config.effort);
+      }
+      if (binding && opts?.speedOnly) {
+        if (binding.pendingSwitch) {
+          const deviceAtStart = deviceId;
+          const { deferredFastMode: _fast, ...routeBinding } = binding;
+          return runControlAction(
+            () => maker.setFastMode(sessionId, config.fast),
+            {
+              modelGroupBinding: {
+                ...routeBinding,
+                ...(config.fast ? { deferredFastMode: config.fast } : {}),
+              },
+            },
+          ).then((ok) => {
+            if (ok && deviceIdRef.current === deviceAtStart && typeof maker.getModelGroupSessionBinding === 'function') {
+              void maker.getModelGroupSessionBinding(sessionId)
+                .then((raw) => {
+                  if (deviceIdRef.current !== deviceAtStart) return;
+                  const refreshed = parseHostModelGroupSessionBinding(raw);
+                  if (refreshed) remoteSessionStore.applySessionPatch(deviceAtStart, sessionId, { modelGroupBinding: refreshed });
+                })
+                .catch(() => undefined);
+            }
+            return ok;
+          });
+        }
+        return runControlAction(
+          () => maker.setFastMode(sessionId, config.fast),
+          { fastMode: config.fast },
+        );
       }
       return switchSessionByModelGroup(routeId, {
         effort: config.effort,
@@ -11276,7 +11304,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         fast: config.fast,
       });
     },
-  }), [activeManagedRouteQuickEffort, activeSessionModelGroupBinding, canConfigureSessionModel, composerModelGroupRowEffort, composerPreparationIntent, detachSessionModelGroup, sessionHostModelGroupsPayload, sessionHostModelGroupsUnsupported, switchSessionByModelGroup, updatePendingRouteDeferredEffort]);
+  }), [activeManagedRouteQuickEffort, activeSessionModelGroupBinding, canConfigureSessionModel, composerModelGroupRowEffort, composerPreparationIntent, detachSessionModelGroup, deviceId, maker, runControlAction, sessionId, sessionHostModelGroupsPayload, sessionHostModelGroupsUnsupported, switchSessionByModelGroup, updatePendingRouteDeferredEffort]);
   const composerModelGroupOptions = useHostModelGroupPickerOptions(
     sessionModelGroupsEligible ? sessionHostModelGroups : null,
     activeSessionModelGroupBinding?.isSourceRoute ? null : (activeSessionModelGroupBinding?.selection.id ?? null),

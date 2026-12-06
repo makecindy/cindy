@@ -8795,6 +8795,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         binding: entry,
         deferredRoute: saved?.kind === 'route' ? saved.selection : undefined,
         deferredEffort: saved?.kind === 'route' ? saved.options.effort : undefined,
+        deferredFastMode: saved?.kind === 'route' ? saved.options.fastMode : undefined,
         config: readModelGroupsConfigForSelected(),
         current: target,
         pending: readPendingModelGroupTarget?.(sessionId) ?? null,
@@ -27871,18 +27872,28 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     agentSwitchDeps, readUsableAgentDeviceProviders, agentSwitchPending, getDesktopProviderService,
     persistSessionFields, wakeSessionInputAfterCredentialSwitch,
   });
-  const updateDeferredRouteEffort = async (
+  const updateDeferredRouteAxes = async (
     sessionId: string,
-    effort: string,
+    patch: { effort: string } | { fastMode: boolean | 'ultrafast' },
     assertCurrent: () => void,
   ): Promise<boolean> => {
     const saved = await modelChoiceStore.read(sessionId);
     if (saved?.choice.kind !== 'route') return false;
     assertCurrent();
-    const { effort: _effort, taskEffort: _taskEffort, ...routeOptions } = saved.choice.options;
+    const options = { ...saved.choice.options };
+    if ('effort' in patch) {
+      delete options.effort;
+      delete options.taskEffort;
+      if (patch.effort) {
+        options.effort = patch.effort;
+        options.taskEffort = true;
+      }
+    } else {
+      options.fastMode = patch.fastMode;
+    }
     await modelChoiceStore.write(
       sessionId,
-      { kind: 'route', selection: saved.choice.selection, options: { ...routeOptions, ...(effort ? { effort, taskEffort: true } : {}) } },
+      { ...saved.choice, options },
       saved.raw,
     );
     return true;
@@ -27893,7 +27904,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertReviewSettingsUnlocked, broadcastSessionRuntimeProjection, captureSharedTaskSettingGuard,
     markRemoteSettingPersistedInsideHandler, persistSessionFields,
     getPendingCredentialSwitchHolder: () => pendingCredentialSwitchHolder,
-    updateDeferredRouteEffort,
+    updateDeferredRouteEffort: (sessionId, effort, assertCurrent) => updateDeferredRouteAxes(sessionId, { effort }, assertCurrent),
     rememberTaskEffort: markModelGroupSessionTaskEffort,
     log,
   });
@@ -27903,6 +27914,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     recoverRemoteRuntimeAxisPersistence, assertReviewSettingsUnlocked, broadcastSessionRuntimeProjection,
     captureSharedTaskSettingGuard, markRemoteSettingPersistedInsideHandler, persistSessionFields,
     getDesktopProviderService, createSubscriptionFastPolicy,
+    updateDeferredRouteFastMode: (sessionId, fastMode, assertCurrent) => updateDeferredRouteAxes(sessionId, { fastMode }, assertCurrent),
     getPendingCredentialSwitchHolder: () => pendingCredentialSwitchHolder, log,
   });
   const handleSetSessionThinkingEnabled = createSetSessionThinkingEnabled({

@@ -2121,11 +2121,12 @@ it('honors memberPinned, projects pendingSourceRoute with deferredEffort, and pa
 
   // 2. pendingSourceRoute projects deferredEffort onto the merged route row and passes taskEffort: true on rowQuick adjust.
   const onPickMerged = vi.fn(async () => true);
-  await mount(vi.fn(async () => true), {
+  const pendingProps = {
     providers,
     selectedProviderId: 'account-2',
     activeModelId: 'other-running-model',
     selectedEffort: 'medium',
+    modelMemory: { getEffort: () => 'high', getFast: () => true, setEffort: vi.fn(), setFast: vi.fn() },
     unified: {
       scope: 'user-device',
       agents: ['codex'],
@@ -2135,12 +2136,17 @@ it('honors memberPinned, projects pendingSourceRoute with deferredEffort, and pa
         rows: [],
         sourceRoutesPayload: payload,
         activeRouteId: 'auto:account:codex/model',
-        pendingSourceRoute: { routeId: 'auto:account:codex/model', deferredEffort: 'high' },
+        pendingSourceRoute: { routeId: 'auto:account:codex/model', deferredEffort: 'high' } as {
+          routeId: string;
+          deferredEffort?: string | null;
+          deferredFastMode?: boolean | 'ultrafast';
+        },
         onSelect: vi.fn(async () => true),
         onPickMerged,
       },
     },
-  });
+  };
+  await mount(vi.fn(async () => true), pendingProps);
   const mergedRow = test.view.groups
     .flatMap((group: any) => group.rows)
     .find((row: any) => row.entry.providerId === 'sroute:auto:account');
@@ -2151,6 +2157,37 @@ it('honors memberPinned, projects pendingSourceRoute with deferredEffort, and pa
     'auto:account:codex/model',
     expect.objectContaining({ providerId: 'account', modelId: 'codex/model', effort: 'medium' }),
     { taskEffort: true },
+  );
+  await act(async () => test.view.rowQuick.onChange(mergedRow, { ...mergedRow.config, fast: true }));
+  expect(onPickMerged).toHaveBeenLastCalledWith(
+    'auto:account:codex/model',
+    expect.objectContaining({ fast: true }),
+    { speedOnly: true },
+  );
+  pendingProps.unified.modelGroups.pendingSourceRoute = {
+    ...pendingProps.unified.modelGroups.pendingSourceRoute,
+    deferredEffort: '',
+  };
+  await mount(vi.fn(async () => true), pendingProps);
+  const defaultRow = test.view.groups.flatMap((group: any) => group.rows)
+    .find((row: any) => row.entry.providerId === 'sroute:auto:account');
+  expect(defaultRow).toMatchObject({ selected: true, config: { effort: 'medium', fast: false } });
+  pendingProps.unified.modelGroups.pendingSourceRoute = {
+    ...pendingProps.unified.modelGroups.pendingSourceRoute,
+    deferredFastMode: true,
+  };
+  await mount(vi.fn(async () => true), pendingProps);
+  const fastRow = test.view.groups.flatMap((group: any) => group.rows)
+    .find((row: any) => row.entry.providerId === 'sroute:auto:account');
+  expect(fastRow).toMatchObject({ selected: true, config: { effort: 'medium', fast: true } });
+  const callsBeforeNoop = onPickMerged.mock.calls.length;
+  await act(async () => test.view.rowQuick.onChange(fastRow, { ...fastRow.config }));
+  expect(onPickMerged).toHaveBeenCalledTimes(callsBeforeNoop);
+  await act(async () => test.view.rowQuick.onChange(fastRow, { ...fastRow.config, fast: false }));
+  expect(onPickMerged).toHaveBeenLastCalledWith(
+    'auto:account:codex/model',
+    expect.objectContaining({ fast: false }),
+    { speedOnly: true },
   );
 });
 

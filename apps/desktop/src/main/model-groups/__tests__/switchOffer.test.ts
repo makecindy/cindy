@@ -636,12 +636,14 @@ describe('model group session bindings', () => {
       binding: null,
       deferredRoute: { type: 'route', id: 'r1' },
       deferredEffort: 'max',
+      deferredFastMode: true,
       config: { routes: [route('order')] },
       current: { agentKind: 'codex', providerId: 'acct-a', model: 'gpt' },
     })).toMatchObject({
       routeName: '主力编程',
       pendingSwitch: true,
       deferredEffort: 'max',
+      deferredFastMode: true,
     });
   });
 

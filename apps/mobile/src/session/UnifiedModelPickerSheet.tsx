@@ -334,12 +334,12 @@ export interface UnifiedMobileModelGroupOptions {
   /** 用户在某个供应商自己那一项里选了具体成员（「只用这一家」）：不把该成员隐式吸回 sroute: 合并路由。 */
   memberPinned?: boolean;
   /** 进行中任务处于待切换的合并供应商/合并插件引擎路由（isSourceRoute && pendingSwitch）时的投影。 */
-  pendingSourceRoute?: { routeId: string; deferredEffort?: string | null } | null;
+  pendingSourceRoute?: { routeId: string; deferredEffort?: string | null; deferredFastMode?: boolean | 'ultrafast' } | null;
   /** 进行中任务点击已合并供应商里的模型行时触发，走路由挑源并绑定托管；显式调档时带 taskEffort: true。 */
   onPickMerged?: (
     routeId: string,
     config: MobileModelConfiguration,
-    options?: { taskEffort?: true },
+    options?: { taskEffort?: true; speedOnly?: true },
   ) => Promise<boolean> | boolean;
   /** 草稿/设置点击已合并供应商或普通模型行时，同步附加或清除展开路由 id。 */
   onAttach?: (routeId: string | null) => void;
@@ -765,6 +765,7 @@ export function UnifiedModelPickerSheet(
           providerId: pendingMergedVirtualProviderId,
           modelId: pendingMergedVirtualModelId,
           effort: modelGroupOptions?.pendingSourceRoute?.deferredEffort ?? null,
+          fast: modelGroupOptions?.pendingSourceRoute?.deferredFastMode ?? false,
         }
       : null;
   const memberPinned = modelGroupOptions?.memberPinned === true && !modelGroupOptions?.activeRouteId;
@@ -1045,7 +1046,7 @@ export function UnifiedModelPickerSheet(
     modelId: activeModelIdForMatch,
     agent: p.agentKind,
     effort: pendingMergedSource ? (pendingMergedSource.effort ?? "") : p.selectedEffort,
-    fast: pendingMergedSource ? false : p.selectedFastMode,
+    fast: pendingMergedSource ? pendingMergedSource.fast : p.selectedFastMode,
   };
   // The visible selection may belong to a pending next-message engine switch.
   // Resolve the running configuration separately when editing its favorite.
@@ -1159,13 +1160,7 @@ export function UnifiedModelPickerSheet(
       entry.providerId === sourceId && matchesEntry(entry, activeModelIdForMatch);
     const pendingLive =
       !favorite && selected && pendingMergedSource
-        ? (pendingMergedSource.effort
-            ? {
-                ...selection,
-                agent: entry.capabilities[selection.agent] ? selection.agent : entry.recommended,
-                modelId: entry.capabilities[entry.capabilities[selection.agent] ? selection.agent : entry.recommended]?.wireModelId ?? entry.modelId,
-              }
-            : undefined)
+        ? { ...selection, agent: entry.recommended }
         : !favorite && selected
           ? selection
           : undefined;
@@ -2409,10 +2404,14 @@ export function UnifiedModelPickerSheet(
           modelId: mergedHit.candidate.model,
         };
         if (modelGroupOptions?.onPickMerged) {
+          if (!reset && sameConfiguration(next, row.config)) return true;
+          const effortChanged = !reset && next.effort && next.effort !== row.config.effort;
+          const speedOnly = !reset && next.fast !== row.config.fast
+            && next.effort === row.config.effort && next.agent === row.config.agent;
           return (await modelGroupOptions.onPickMerged(
             mergedHit.route.id,
             concreteConfig,
-            !reset && next.effort ? { taskEffort: true } : undefined,
+            effortChanged ? { taskEffort: true } : speedOnly ? { speedOnly: true } : undefined,
           )) !== false;
         }
         const configure = p.unified.onConfigure ?? p.unified.onSelect;

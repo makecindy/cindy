@@ -534,6 +534,7 @@ export function createSetSessionFastMode(ports: {
   persistSessionFields: PersistSessionFields;
   getDesktopProviderService: ProviderListing;
   createSubscriptionFastPolicy: typeof import('../maker-host/subscription-fast-policy.js').createSubscriptionFastPolicy;
+  updateDeferredRouteFastMode: (sessionId: string, fastMode: boolean | 'ultrafast', assertCurrent: () => void) => Promise<boolean>;
   /** Called where the body read register.ts's holder, line for line. */
   getPendingCredentialSwitchHolder: () => PendingCredentialSwitchService | null;
   log: Logger;
@@ -543,7 +544,7 @@ export function createSetSessionFastMode(ports: {
     stagePendingUserRuntimeAxis, updateSavedScheduledAxis, resolvePendingRuntimeAxisPatch, maker,
     recoverRemoteRuntimeAxisPersistence, assertReviewSettingsUnlocked, broadcastSessionRuntimeProjection,
     captureSharedTaskSettingGuard, markRemoteSettingPersistedInsideHandler, persistSessionFields,
-    getDesktopProviderService, createSubscriptionFastPolicy, getPendingCredentialSwitchHolder, log,
+    getDesktopProviderService, createSubscriptionFastPolicy, getPendingCredentialSwitchHolder, updateDeferredRouteFastMode, log,
   } = ports;
   return async (sessionId: unknown, requestedSpeed: unknown) => {
     if (typeof sessionId !== 'string' || (typeof requestedSpeed !== 'boolean' && requestedSpeed !== 'ultrafast')) {
@@ -589,6 +590,13 @@ export function createSetSessionFastMode(ports: {
         );
       }
       const userIntent = agentSwitchPending.get(sessionId);
+      if (!isUserPendingAgentSwitchIntent(userIntent) && await updateDeferredRouteFastMode(sessionId, enabled, () => {
+        assertOwnerCurrent();
+        assertSharedTaskCurrent.admit();
+      })) {
+        if (remoteResponse) markRemoteSettingPersistedInsideHandler(remoteResponse);
+        return remoteResponse;
+      }
       const fastProfile = (await readSessionRuntimeProfiles(sessionId))?.effective;
       assertOwnerCurrent();
       const subscriptionForbidsFast = !fastProfile?.agentDeviceId && !createSubscriptionFastPolicy(sessionId,

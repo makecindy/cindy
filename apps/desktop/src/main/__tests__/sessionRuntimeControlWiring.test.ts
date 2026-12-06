@@ -220,6 +220,7 @@ describe.each([
     const bindings = {
       sessionId: 'archived-task', effort: 'high', enabled: true, taskChoice: deferredRoute,
       updateDeferredRouteEffort: vi.fn(async () => deferredRoute), rememberTaskEffort: vi.fn(),
+      updateDeferredRouteFastMode: vi.fn(async () => deferredRoute),
       sessions: {}, eq: vi.fn(), getDbClient: () => ({ drizzle: { select: () => query } }),
       remoteResponse: response, persistSessionFields: persist, agentSwitchPending: pending,
       readSessionRuntimeProfiles: async () => ({ effective: { providerId: 'next-provider', agentDeviceId: null } }),
@@ -248,7 +249,8 @@ describe.each([
     const runBindings = { ...bindings, [persistName]: persistAxis, stagePendingUserRuntimeAxis };
     const run = new Function(...Object.keys(runBindings), axisHandlers.get(handler)!)(...Object.values(runBindings));
     return { run, row, persist, response, getSession, pending, changed: bindings.agentSwitchDeps.onPendingSwitchChanged,
-      updateDeferredRouteEffort: bindings.updateDeferredRouteEffort, rememberTaskEffort: bindings.rememberTaskEffort };
+      updateDeferredRouteEffort: bindings.updateDeferredRouteEffort, rememberTaskEffort: bindings.rememberTaskEffort,
+      updateDeferredRouteFastMode: bindings.updateDeferredRouteFastMode };
   }
 
   it('acknowledges the saved axis while the task stays archived and the runtime stays untouched', async () => {
@@ -264,6 +266,14 @@ describe.each([
     await expect(h.run()).resolves.toBe(h.response);
     expect(h.updateDeferredRouteEffort).toHaveBeenCalledWith('archived-task', 'high', expect.any(Function));
     expect(h.rememberTaskEffort).not.toHaveBeenCalled();
+    expect(h.persist).not.toHaveBeenCalled();
+    expect(h.getSession).not.toHaveBeenCalled();
+  });
+
+  it.runIf(handler === 'applyFastMode')('leaves the running model unchanged when the deferred route takes the requested speed', async () => {
+    const h = setup('archived', true, true);
+    await expect(h.run()).resolves.toBe(h.response);
+    expect(h.updateDeferredRouteFastMode).toHaveBeenCalledWith('archived-task', true, expect.any(Function));
     expect(h.persist).not.toHaveBeenCalled();
     expect(h.getSession).not.toHaveBeenCalled();
   });
@@ -380,6 +390,7 @@ describe('active Claude subscription Fast setting', () => {
       resolvePendingRuntimeAxisPatch: async (_id: string, patch: object) => ({ ...patch }),
       recordUserSessionRuntimeAxisMutation: vi.fn(), setSessionFastMode: vi.fn(),
       maker: { getSession: () => ({ agentKind: 'claude-code', setFastMode: handle.setFastMode, getFastMode: handle.getFastMode }) },
+      updateDeferredRouteFastMode: async () => false,
       // The moved body reads the holder through its port (sessionRuntimeAxisSettings.ts); no switch is pending.
       persistFastMode, commitRuntimeAxisAfterPersistence, getPendingCredentialSwitchHolder: () => null,
       remoteResponse: undefined, log: { debug: vi.fn() },

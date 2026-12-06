@@ -598,6 +598,7 @@ describe('host model group strategies', () => {
       taskEffortLevel: 'xhigh',
       pendingSwitch: true,
       deferredEffort: 'max',
+      deferredFastMode: 'ultrafast',
     })).toMatchObject({
       routeName: 'Claude Pool',
       isSourceRoute: true,
@@ -606,6 +607,7 @@ describe('host model group strategies', () => {
       taskEffortLevel: 'xhigh',
       pendingSwitch: true,
       deferredEffort: 'max',
+      deferredFastMode: 'ultrafast',
     });
 
     expect(parseHostModelGroupSwitchOffer({

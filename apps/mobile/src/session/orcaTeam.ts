@@ -212,7 +212,7 @@ function formWireFields(form: OrcaWorkerFormValue) {
   if (form.executionDeviceId && form.remoteDirMode === 'path' && !isAbsoluteOrcaWorkerDir(form.remoteDir ?? '')) {
     throw new Error('[INVALID_PARAMS] execution device working directory must be absolute');
   }
-  const model = form.model;
+  const model = form.modelGroup?.effort && !form.executionDeviceId ? null : form.model;
   return {
     ...(model ? { model: model.id } : {}),
     ...(form.modelGroup ? { modelGroup: form.modelGroup.id } : {}),

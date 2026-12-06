@@ -816,16 +816,19 @@ describe('mobile Orca collaboration mutations', () => {
       .toBe(i18n.t('session.collab.errors.PLUGIN_ENGINE_CANNOT_LEAD'));
   });
 
-  it('forwards custom route quickEffort on modelGroup when building Worker wire options', () => {
+  it('sends explicit route effort without a concrete model override for a local Worker', () => {
     const routedWorker = {
       ...form,
-      model: null,
+      model: { id: 'gpt-5.5', providerId: 'openai', effort: 'medium', fast: true },
       modelGroup: { id: 'route-daily', name: 'Daily Mix', effort: 'high' },
     };
     expect(buildOrcaEnableOptions(routedWorker)).toMatchObject({
       modelGroup: 'route-daily',
       effort: 'high',
     });
+    expect(buildOrcaEnableOptions(routedWorker)).not.toHaveProperty('model');
+    expect(buildOrcaEnableOptions(routedWorker)).not.toHaveProperty('providerId');
+    expect(buildOrcaEnableOptions(routedWorker)).not.toHaveProperty('fast');
   });
 });
 
