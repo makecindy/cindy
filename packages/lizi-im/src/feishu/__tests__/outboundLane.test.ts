@@ -427,6 +427,23 @@ describe('feishu outbound lane routing', () => {
     else expect(body.body.elements[0].content).toBe('<at id="ou_a"></at>,<at id="ou_s"></at>' + protectedText + ' "ping <at id="ou_a"></at>"');
   });
 
+  // #14337: a semicolon separates recipients in prose, including a formatted label.
+  it.each(['send', 'reply', 'finalize'])('mentions semicolon-separated recipients on %s', async route => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [
+      { member_id: 'ou_a', name: 'Alex' }, { member_id: 'ou_s', name: 'Sam' },
+    ], has_more: false } });
+    const literal = ' https://example.test/(@Alex;@Sam) "a;@Sam"@example.test';
+    const encodedEmail = route === 'send' ? '' : ' a&lbrace;@Sam';
+    const input = '@Alex;@Sam;**@Sam**' + encodedEmail + literal + ' `@Alex;@Sam`';
+    if (route === 'send') await outbound.sendText('g/oc_here', input);
+    else if (route === 'reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
+    else await (await start('g/oc_here')).finalize(input);
+    const sdk = route === 'send' ? larkMocks.create : route === 'reply' ? larkMocks.reply : larkMocks.patch;
+    const body = JSON.parse((sdk.mock.lastCall![0].data as { content: string }).content);
+    if (route === 'send') expect(body.text).toBe('<at user_id="ou_a">Alex</at>;<at user_id="ou_s">Sam</at>;**@Sam**' + literal + ' `@Alex;@Sam`');
+    else expect(body.body.elements[0].content).toBe('<at id="ou_a"></at>;<at id="ou_s"></at>;**<at id="ou_s"></at>**' + encodedEmail + literal + ' @Alex;@Sam');
+  });
+
   // #14337 (unit): shared-prefix lookups must retain ambiguous and protected text.
   it('matches repeated escaped names against the current roster by prefix', async () => {
     larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [

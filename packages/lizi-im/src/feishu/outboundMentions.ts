@@ -154,6 +154,17 @@ function mentionTagEnds(text: string) {
   return ends;
 }
 
+function characterBefore(text: string, offset: number, format: 'text' | 'markdown'): string {
+  const previous = text[offset - 1] ?? '';
+  if (previous === ';' && format === 'markdown') {
+    // A character reference ends in a source semicolon, but the rendered
+    // character may still be part of an email address.
+    const reference = /&(?:#\d{1,7}|#x[\da-f]{1,6}|[a-z][a-z\d]{0,31});$/i.exec(text.slice(Math.max(0, offset - 34), offset));
+    if (reference) return decodeString(reference[0]).slice(-1);
+  }
+  return previous;
+}
+
 // Consume code, existing tags and link destinations before looking for names.
 function mentionCandidates(text: string, format: 'text' | 'markdown') {
   const parsed = markdownSyntax(text, format);
@@ -173,7 +184,8 @@ function mentionCandidates(text: string, format: 'text' | 'markdown') {
   let tagEnds: Map<number, number> | undefined;
   const lastTagEnd = text.lastIndexOf('>');
   const lineEnd = /[ \t]*\r?\n/y;
-  const tokens = /(`{3,}|~{3,})|<at\b|(?:(?<![a-z\d+.\-])[a-z][a-z\d+.\-]*:|\/\/(?=[^\s/<>])|www\.)[^\s<>]+|\]\(|(?<![^\s([{（【,，。！？、：；>|])(\*{1,3}|_{1,3})?@(?=\S)|(@)/gimu;
+  const tokens = /(`{3,}|~{3,})|<at\b|(?:(?<![a-z\d+.\-])[a-z][a-z\d+.\-]*:|\/\/(?=[^\s/<>])|www\.)[^\s<>]+|\]\(|(\*{1,3}|_{1,3})?@(?=\S)/gimu;
+  const boundary = /^$|[\s([{（【,，。！？、：;；>|]/u;
   const candidates: Array<{ start: number; limit: number }> = [];
   let match: RegExpExecArray | null;
   while ((match = tokens.exec(text))) {
@@ -236,16 +248,18 @@ function mentionCandidates(text: string, format: 'text' | 'markdown') {
       // Links and emphasis can split a visible mailbox. Its last local-part
       // character must be in the same cell, outside the formatting delimiters.
       const hasLeftText = !syntax || (span && span.start < at) || (left < at && left !== cell?.contentStart);
-      if (hasLeftText && /[a-z\d!#$%&'*+/=?^_`{|}~-]/i.test(text[left - 1] ?? '')) {
+      const previous = characterBefore(text, left, format);
+      if (hasLeftText && /[a-z\d!#$%&'*+/=?^_`{|}~-]/i.test(previous)) {
         domain.lastIndex = at + 1;
         if (domain.test(text)) {
           tokens.lastIndex = domain.lastIndex;
           continue;
         }
       }
-      if (match[3] || (text[match.index - 1] === '|' && cell?.contentStart !== match.index)) continue;
+      if (text[match.index - 1] === '|' && cell?.contentStart !== match.index) continue;
       if (match[2] && skipHiddenMarkdown(match.index, syntax?.hiddenMarkdown) !== at) continue;
-      if (left < at && left > 0 && !/[\s([{（【,，。！？、：；>|]/u.test(text[left - 1])) continue;
+      if (!boundary.test(previous)) continue;
+      if (left !== match.index && !boundary.test(characterBefore(text, match.index, format))) continue;
       // A display name can contain punctuation, but never consume a link,
       // HTML tag or inline code adjacent to the visible @.
       if (syntax && (!span || span.start > at || span.end === at + 1)) continue;
