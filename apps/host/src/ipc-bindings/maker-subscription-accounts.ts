@@ -27,7 +27,7 @@ export interface MakerSubscriptionAccountsDeps {
   readSession(provider: SubscriptionProvider, query: SubscriptionSessionAccountQuery): Promise<unknown>;
   readPluginEngineSession(providerId: string, query: PluginEngineSessionAccountQuery): unknown;
   readUsage(providerId?: string): Promise<unknown>;
-  readPool(providerId: string, options: { taskId?: string; previewDefault?: boolean; includeApiKeyMembers?: boolean }): Promise<unknown>;
+  readPool(providerId: string, options: { taskId?: string; previewDefault?: boolean; localView?: boolean }): Promise<unknown>;
   readPluginEnginePool(providerId: string, taskId?: string): unknown;
 }
 
@@ -93,7 +93,7 @@ export function makerSubscriptionAccountsIpcBindings(
           return deps.readPluginEnginePool(command.providerId, command.taskId);
         }
         return await deps.readPool(command.providerId, command.action === 'preview'
-          ? { previewDefault: true } : { taskId: command.taskId, includeApiKeyMembers: true });
+          ? { previewDefault: true, localView: true } : { taskId: command.taskId, localView: true });
       } catch (error) {
         readFailure(error);
       }

@@ -37,6 +37,7 @@ import {
   SUBSCRIPTION_ACCOUNTS_CHANGED,
   SUBSCRIPTION_ACCOUNTS_CHANNEL,
   type SubscriptionAccountUsage,
+  type SubscriptionAccountConfig,
   type SubscriptionAccountView,
   type SubscriptionPoolView,
   type SubscriptionProvider,
@@ -422,10 +423,14 @@ function storedUsageToAccountUsage(provider: SubscriptionProvider, raw: unknown)
   };
 }
 
+function storedSubscriptionDisplayIdentity(account: SubscriptionAccountConfig, localView: boolean): string | undefined {
+  return account.lastConfirmedIdentity || (localView ? account.linkedLogin?.identity.trim() || undefined : undefined);
+}
+
 export async function readDefaultSubscriptionPoolView(
   providerId: string,
-  { taskId, previewDefault = false, includeApiKeyMembers = false, readTask }: {
-    taskId?: string; previewDefault?: boolean; includeApiKeyMembers?: boolean;
+  { taskId, previewDefault = false, localView = false, readTask }: {
+    taskId?: string; previewDefault?: boolean; localView?: boolean;
     readTask?: (id: string) => Promise<(Pick<SessionMeta, 'sdkSessionId' | 'agentDeviceId' | 'remoteHostId' | 'providerId'>
       & { agentKind: SessionMeta['agentKind'] | 'cc' }) | null | undefined> | undefined;
   } = {},
@@ -451,7 +456,7 @@ export async function readDefaultSubscriptionPoolView(
       }
     }
   }
-  const boundApiKey = binding && includeApiKeyMembers && ref.kind === 'openai' ? apiKeyPoolMember(binding.accountId) : undefined;
+  const boundApiKey = binding && localView && ref.kind === 'openai' ? apiKeyPoolMember(binding.accountId) : undefined;
   const boundAccountId = binding && (!readTask || ref.providerId === (binding.via ?? ref.kind)
     || (boundApiKey?.providerId ?? accountProviderId(ref.kind, binding.accountId)) === ref.providerId)
     ? binding.accountId : taskId && canAssign && !binding ? null : undefined;
@@ -504,7 +509,7 @@ export async function readDefaultSubscriptionPoolView(
       ...baseAccount
     } = account;
     const identity = preview && ref.kind === 'openai' && codexPreview?.authSource === 'oauth'
-      ? codexPreview.identity : account.lastConfirmedIdentity;
+      ? codexPreview.identity : storedSubscriptionDisplayIdentity(account, localView);
     return {
       ...baseAccount,
       ...(label ? { label } : {}),
@@ -519,7 +524,7 @@ export async function readDefaultSubscriptionPoolView(
     };
   }));
   assertCurrent();
-  const apiKeyMembers = includeApiKeyMembers && ref.kind === 'openai' && !previewDefault
+  const apiKeyMembers = localView && ref.kind === 'openai' && !previewDefault
     ? apiKeyPoolMembers(ref.providerId) : [];
   if (boundApiKey?.id === boundAccountId && boundApiKey && !apiKeyMembers.some(member => member.id === boundApiKey.id)) {
     apiKeyMembers.push(boundApiKey);
@@ -531,7 +536,7 @@ export async function readDefaultSubscriptionPoolView(
       accounts.push({
         id: member.id, paused: member.paused, limit: member.limit, limitSet: member.limitSet,
         weight: member.weight, identity: connection?.name ?? member.connectionId,
-        directory: '', ...projectSubscriptionApiKey(member.connectionId, connection, 'pool'), running: 0,
+        directory: '', ...projectSubscriptionApiKey(member.connectionId, connection), running: 0,
       });
     }
   }
@@ -548,10 +553,9 @@ export async function readDefaultSubscriptionPoolView(
   };
 }
 
-function projectSubscriptionApiKey(connectionId: string, connection: Provider | undefined, view: 'pool' | 'session') {
+function projectSubscriptionApiKey(connectionId: string, connection: Provider | undefined) {
   const checks = connection ? projectOpenAiGroupApiRoutes(connection) : [];
-  const ready = view === 'session' || checks.length > 0;
-  const status = ready ? 'ready' as const : 'unavailable' as const;
+  const status = checks.length > 0 ? 'ready' as const : 'unavailable' as const;
   return { apiKey: { connectionId, checks }, status };
 }
 
@@ -647,12 +651,10 @@ export async function readDefaultSubscriptionSessionAccount(
       if (!admitsBoundAccount(api.providerId)) {
         return { providerId: provider, ...routeEcho, state: 'unavailable' };
       }
-      const connection = getActiveCatalog().providers.find(row => row.id === api.connectionId);
-      const { status } = projectSubscriptionApiKey(api.connectionId, connection, 'session');
       const nativeCount = providerAccounts(provider, pool?.accounts ?? [], requestedRoute).length;
       const number = apiKeySessionAccountNumber(api.id, nativeCount, apiKeyPoolMembers(api.providerId));
       return { providerId: provider, ...routeEcho, state: 'bound',
-        account: { kind: 'apiKey', isDefault: false, number, paused: api.paused, status } };
+        account: { kind: 'apiKey', isDefault: false, number, paused: api.paused, status: 'ready' } };
     }
   }
   if (!pool) return { providerId: provider, ...routeEcho, state: binding ? 'unavailable' : 'legacy' };
@@ -688,6 +690,7 @@ export async function readDefaultSubscriptionSessionAccount(
   const authenticated = currentMember.id === 'default'
     ? isNativeProviderAuthBound(provider, { repair: false })
     : Boolean(currentMember.linkedLogin || currentMember.lastConfirmedIdentity || usage);
+  const identity = storedSubscriptionDisplayIdentity(currentMember, localView);
   return {
     providerId: provider,
     ...routeEcho,
@@ -696,7 +699,7 @@ export async function readDefaultSubscriptionSessionAccount(
       ...(localView && provider === 'openai' ? { kind: 'subscription' as const } : {}),
       isDefault: currentMember.id === 'default',
       number: index >= 0 ? index + 1 : 1,
-      ...(currentMember.lastConfirmedIdentity ? { identity: currentMember.lastConfirmedIdentity } : {}),
+      ...(identity ? { identity } : {}),
       paused: currentMember.paused,
       status: authenticated ? 'ready' : 'signed-out',
       ...(usage ? { usage } : {}),

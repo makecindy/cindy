@@ -626,6 +626,13 @@ test('local sessions follow native account placement without lending it to other
     assert.equal(original.state, 'bound');
     assert.equal(original.account.ownerProviderId, destination);
     assert.equal(original.account.status, 'ready');
+    assert.equal(original.account.identity, 'moved@example.test');
+    const pool = await h.invokeSubscription({ action: 'read', providerId: destination });
+    assert.equal(pool.accounts[0].identity, 'moved@example.test');
+    for (const row of [original.account, pool.accounts[0]]) {
+      assert.equal(row.linkedLogin, undefined);
+      assert.equal(row.accountKey, undefined);
+    }
     if (kind === 'openai') assert.equal(original.account.kind, 'subscription');
     const atDestination = await h.invokeSubscription({ ...query, routeProviderId: destination });
     assert.equal(atDestination.state, 'bound');
@@ -638,6 +645,7 @@ test('local sessions follow native account placement without lending it to other
     const remote = await readDefaultSubscriptionSessionAccount(kind, query);
     assert.equal(remote.state, 'bound');
     assert.equal(remote.account.ownerProviderId, undefined);
+    assert.equal(remote.account.identity, undefined);
     assert.deepEqual(h.fingerprint(), before);
   }
 });
