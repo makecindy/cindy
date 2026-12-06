@@ -193,8 +193,8 @@ describe('feishu outbound lane routing', () => {
   // Inspect the SDK card after mention resolution and CJK emphasis rendering.
   it.each(['reply', 'finalize'])('preserves reference keys and mentions CJK addresses on %s', async route => {
     larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
-    const references = '[@Alex][] / [@Alex]';
-    const definitions = '\n\n[@Alex]: https://example.test/implicit\n[target]: https://example.test/full';
+    const references = '[@Alex][] / [@Alex] / [https://example.test][]/(@Alex) / [https://example.test]/(@Alex)';
+    const definitions = '\n\n[@Alex]: https://example.test/implicit\n[target]: https://example.test/full\n[https://example.test]: /docs';
     const input = references + ' / [@Alex][target] / **@Alex：**请处理' + definitions;
     if (route === 'reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
     else await (await start('g/oc_here')).finalize(input);
@@ -554,6 +554,23 @@ describe('feishu outbound lane routing', () => {
     const body = JSON.parse((sdk.mock.lastCall![0].data as { content: string }).content);
     expect(plain ? body.text : body.body.elements[0].content).toBe(ambiguous + ',' +
       (plain ? '<at user_id="ou_a">Alex</at>' : '<at id="ou_a"></at>'));
+  });
+
+  // #14337: resolution must check the boundary of the longest matching alias.
+  it.each(['send', 'text reply', 'markdown reply', 'finalize'])('keeps an extended longer alias literal on %s', async route => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [
+      { member_id: 'ou_a', name: 'Alex' }, { member_id: 'ou_team', name: 'Alex+Team' },
+    ], has_more: false } });
+    const input = '@Alex+TeamX / @Alex+Team / @Alex';
+    if (route === 'send') await outbound.sendText('g/oc_here', input);
+    else if (route === 'text reply') await outbound.replyText('om_here', input, 'g/oc_here');
+    else if (route === 'markdown reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
+    else await (await start('g/oc_here')).finalize(input);
+    const sdk = route === 'send' ? larkMocks.create : route === 'finalize' ? larkMocks.patch : larkMocks.reply;
+    const body = JSON.parse((sdk.mock.lastCall![0].data as { content: string }).content);
+    if (route === 'send' || route === 'text reply') {
+      expect(body.text).toBe('@Alex+TeamX / <at user_id="ou_team">Alex+Team</at> / <at user_id="ou_a">Alex</at>');
+    } else expect(body.body.elements[0].content).toBe('@Alex+TeamX / <at id="ou_team"></at> / <at id="ou_a"></at>');
   });
 
   // #14337 (unit): shared-prefix lookups must retain ambiguous and protected text.

@@ -17,6 +17,10 @@ function markdownSyntax(text: string, format: 'text' | 'markdown') {
   const plain = format === 'text';
   if (plain ? !/ {4}|\t|`|~{3}|\[/.test(text) : !/ {4}|\t|[&\\`[|*_<>]|~~/.test(text)) return undefined;
   const protectedSpans: Array<{ start: number; end: number }> = [];
+  function protect(start: number, end: number) {
+    // Right-to-left traversal may visit children of an already protected label.
+    if (end <= (protectedSpans.at(-1)?.start ?? text.length)) protectedSpans.push({ start, end });
+  }
   const paragraphs: Array<{ start: number; end: number }> = [];
   const textSpans: Array<{ start: number; end: number }> = [];
   const cells: Array<{ start: number; end: number; contentStart?: number }> = [];
@@ -62,7 +66,7 @@ function markdownSyntax(text: string, format: 'text' | 'markdown') {
     }
     if (node.type === 'code' || node.type === 'inlineCode' || node.type === 'definition'
       || node.type === 'image' || node.type === 'imageReference') {
-      protectedSpans.push({ start, end });
+      protect(start, end);
       continue;
     }
     if ('children' in node) {
@@ -83,11 +87,9 @@ function markdownSyntax(text: string, format: 'text' | 'markdown') {
           hiddenMarkdown.set(labelEnd, end);
         }
         // A collapsed or shortcut reference uses its visible label as its key.
-        if (node.type === 'linkReference' && node.referenceType !== 'full') {
-          protectedSpans.push({ start, end });
-          continue;
-        }
-        protectedSpans.push({ start: labelEnd, end });
+        // Its children still contribute to the visible text of adjacent addresses.
+        const implicit = node.type === 'linkReference' && node.referenceType !== 'full';
+        protect(implicit ? start : labelEnd, end);
       } else if (node.type === 'tableCell') {
         const contentStart = first ? startOf(first) : undefined;
         cells.push({ start, end, contentStart });
@@ -544,26 +546,20 @@ export async function resolveOutboundMentions(
       for (let i = 0; node && i < value.length; i++) node = node.children?.get(value[i]);
       end = escape?.end ?? end + 1;
       if (!node?.alias || end > scanLimit) continue;
-      if (end > limit) {
-        name = node.alias;
-        sourceEnd = end;
-        continue;
-      }
-      const after = skipAdjacentRanges(end, delimiters);
-      // The card can strip even unequal backtick runs that CommonMark treats
-      // as text. A remaining raw backtick cannot prove this alias ends here.
-      if (format === 'markdown' && text[after] === '`') continue;
-      const next = escapes?.get(after);
-      const first = next?.value ?? text.slice(after, after + 1);
-      const second = skipAdjacentRanges(next?.end ?? after + 1, delimiters);
-      const suffix = first + (escapes?.get(second)?.value ?? text.slice(second, second + 2));
-      if (/^(?:[\p{L}\p{M}\p{N}\p{Emoji_Modifier}_\u200d-]|\.[\p{L}\p{N}])/u.test(suffix)) continue;
       name = node.alias;
       sourceEnd = end;
     }
     if (!name) continue;
+    // Check the longest alias once. A continued name cannot fall back to a shorter recipient.
+    const after = skipAdjacentRanges(sourceEnd, delimiters);
+    const next = escapes?.get(after);
+    const first = next?.value ?? text.slice(after, after + 1);
+    const second = skipAdjacentRanges(next?.end ?? after + 1, delimiters);
+    const suffix = first + (escapes?.get(second)?.value ?? text.slice(second, second + 2));
+    const continued = (format === 'markdown' && text[after] === '`')
+      || /^(?:[\p{L}\p{M}\p{N}\p{Emoji_Modifier}_\u200d-]|\.[\p{L}\p{N}])/u.test(suffix);
     const id = aliases.get(name);
-    if (sourceEnd <= limit && id && /^ou_[\w-]+$/.test(id)) {
+    if (sourceEnd <= limit && !continued && id && /^ou_[\w-]+$/.test(id)) {
       const escaped = name.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       result += text.slice(previous, offset) + (format === 'text' ? `<at user_id="${id}">${escaped}</at>` : `<at id="${id}"></at>`);
     } else {
