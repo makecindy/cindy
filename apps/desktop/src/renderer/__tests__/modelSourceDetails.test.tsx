@@ -519,12 +519,14 @@ describe('model source second line', () => {
       ...provider('qianfan-personal'), auth: { method: 'apiKey' }, access: { kind: 'api' },
       agents: ['codex', 'pi'], routing: {
         codex: { upstream: 'https://qianfan.baidubce.com/v2/tokenplan/personal', authStrategy: 'api-key-header' },
-        pi: { upstream: 'https://example.test/v1', authStrategy: 'api-key-header' },
+        pi: { upstream: 'https://token-plan-cn.xiaomimimo.com/v1', authStrategy: 'api-key-header' },
       },
     };
-    const fetchProviderAccountUsage = vi.fn(async () => ({
+    const fetchProviderAccountUsage = vi.fn(async ({ agent }: { agent?: string }) => ({
       status: 'ready', stale: false,
-      snapshot: { kind: 'qianfan-personal-quota', unit: 'credits', used: 25, total: 100, fetchedAt: now, expiresAt: now + 2000 },
+      snapshot: agent === 'codex'
+        ? { kind: 'qianfan-personal-quota', unit: 'credits', used: 25, total: 100, fetchedAt: now, expiresAt: now + 2000 }
+        : { kind: 'mimo-token-plan-quota', usedPercent: 10, planCode: 'pro', resetsAt: now + 60_000, fetchedAt: now },
     }));
     vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} } });
     try {
@@ -532,16 +534,18 @@ describe('model source second line', () => {
         <ModelSourceDetails providerId={qianfan.id} label="Other endpoint" modelId="other" agent="pi" />
       </ModelSourceUsageProvider>);
       await act(async () => {});
-      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
+      expect(fetchProviderAccountUsage.mock.calls.map(([request]) => request.agent).sort()).toEqual(['codex', 'pi']);
       expect(view.container.textContent).toContain('75 / 100 credits');
       expect(view.container.textContent).toContain('75%');
-      expect(screen.getByText('Other endpoint').closest('[data-model-source-details]')?.textContent).not.toContain('75%');
+      const other = screen.getByText('Other endpoint', { exact: false }).closest('[data-model-source-details]');
+      expect(other?.textContent).toContain('90%');
+      expect(other?.textContent).not.toContain('75%');
       await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
       expect(view.container.textContent).not.toContain('75 / 100 credits');
       view.unmount();
       render(<ModelSourceUsageProvider providers={[qianfan]} scope={{ deviceId: 'remote-peer' }}>{details(qianfan.id, 'ernie')}</ModelSourceUsageProvider>);
       await act(async () => {});
-      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(2);
     } finally {
       cleanup();
       vi.unstubAllGlobals();

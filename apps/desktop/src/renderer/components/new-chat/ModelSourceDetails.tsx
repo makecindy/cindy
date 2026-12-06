@@ -91,10 +91,10 @@ function SourceUsageProvider({
   const codexQuota = useCommandCodeRuntimeQuota(provider, local, 'codex');
   const piQuota = useCommandCodeRuntimeQuota(provider, local, 'pi');
   const value = useMemo(() => {
-    if (!source && claudeCodeQuota === undefined && codexQuota === undefined && piQuota === undefined) return parent;
+    if (!source && !qianfanPersonal && claudeCodeQuota === undefined && codexQuota === undefined && piQuota === undefined) return parent;
     const next = new Map(parent);
     next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, qianfanPersonal, bailianPersonal, bailianCoding, zhipuByAgent,
-      qianfanAgents: source === 'qianfan-personal'
+      qianfanAgents: qianfanPersonal
         ? PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => isQianfanPersonalProviderView(provider, agent))
         : undefined,
       commandCodeByRuntime: { 'claude-code': claudeCodeQuota, codex: codexQuota, pi: piQuota },
@@ -425,13 +425,15 @@ export function ModelSourceDetails({
     return { percent, title: [name, memberPlan, detail || '—'].filter(Boolean).join(' · ') };
   });
   const sourceUsage = usages.get(providerId);
-  const hideQianfan = sourceUsage?.source === 'qianfan-personal' && (!agent || !sourceUsage.qianfanAgents?.includes(agent));
+  const showQianfan = agent && sourceUsage?.qianfanAgents?.includes(agent);
   const zhipuByAgent = sourceUsage?.zhipuByAgent;
-  const usage = sourceUsage && agent && zhipuByAgent && Object.hasOwn(zhipuByAgent, agent)
+  const usage = sourceUsage && showQianfan
+    ? { ...sourceUsage, source: 'qianfan-personal' as const }
+    : sourceUsage && agent && zhipuByAgent && Object.hasOwn(zhipuByAgent, agent)
     ? { ...sourceUsage, source: 'zhipu-coding-plan' as const, zhipuCodingPlan: zhipuByAgent[agent] }
     : sourceUsage?.source === 'zhipu-coding-plan' && !agent
       ? { ...sourceUsage, zhipuCodingPlan: Object.values(zhipuByAgent ?? {}).find(snapshot => snapshot != null) }
-      : hideQianfan ? undefined : sourceUsage;
+      : sourceUsage;
   const commandCode = agent ? sourceUsage?.commandCodeByRuntime[agent] : undefined;
   const quota: ReturnType<typeof modelSourceQuota> = commandCode === undefined
     ? modelSourceQuota(usage, modelId, nowMs)
