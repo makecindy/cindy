@@ -253,6 +253,9 @@ export async function updateVendors({ target = 'latest', kinds = VENDOR_KINDS, m
   const restore = () => {
     log('restoring previous pins');
     for (const [rel, text] of snapshot) fs.writeFileSync(path.join(root, rel), text);
+    // The credentialed PR job runs pins-only: it never installed dependencies or ran binaries, so
+    // putting the files back is the whole rollback, and it must not run install scripts.
+    if (pinsOnly) return;
     const changed = changes.map((c) => c.kind);
     if (changed.includes('claude-sdk')) run('pnpm', ['install', '--frozen-lockfile'], { env: { XDT_SKIP_AGENT_BIN_INSTALL: '1' } });
     if (changed.includes('codex-cli')) run(process.execPath, [UPDATER['codex-cli'], `--version=${pinnedVersion('codex-cli')}`, `--platform=${platformKey}`]);
