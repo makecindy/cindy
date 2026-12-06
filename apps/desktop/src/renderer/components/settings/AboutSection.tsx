@@ -93,7 +93,7 @@ const DESKTOP_SOCIAL_LINKS = [
   },
 ] as const;
 
-function useAgentBinaryVersion(kind: AgentKind): {
+function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
   state: AgentVersionState;
   check: () => void;
 } {
@@ -147,8 +147,6 @@ function useAgentBinaryVersion(kind: AgentKind): {
   useEffect(() => {
     mounted.current = true;
     let cancelled = false;
-    // Local first so the version shows immediately even offline; the online
-    // comparison follows and only ever adds the update action.
     void window.electronAPI.maker.agent
       .getBinaryVersion(kind)
       .then(
@@ -163,13 +161,13 @@ function useAgentBinaryVersion(kind: AgentKind): {
         },
       )
       .then(() => {
-        if (!cancelled) check();
+        if (!cancelled && checkOnMount) check();
       });
     return () => {
       cancelled = true;
       mounted.current = false;
     };
-  }, [kind, check]);
+  }, [kind, check, checkOnMount]);
 
   return { state, check };
 }
@@ -190,19 +188,24 @@ function renderVersion(state: AgentVersionState, t: (key: string) => string): st
 export function AgentVersionsRows() {
   const { t } = useTranslation();
   const hostClient = window.electronAPI.hostClientMode === true;
+  const hostLabel = (name: string) => t(aboutSettings.hostVersionLabel.titleKey, { name });
   return (
     <>
       {hostClient && (
         <InfoRow
-          label={t('settings.about.desktopClientVersionLabel')}
+          id={aboutSettings.desktopClientVersionLabel.targetId}
+          label={t(aboutSettings.desktopClientVersionLabel.titleKey)}
           value={window.electronAPI.appDisplayVersion}
           title={window.electronAPI.appDisplayVersionDetail}
         />
       )}
-      <HarnessVersionBlock kind="claude-code" name="Claude Code" label={t('settings.about.claudeCodeVersionLabel')} hostClient={hostClient} />
-      <HarnessVersionBlock kind="codex" name="Codex" label={t('settings.about.codexVersionLabel')} hostClient={hostClient} />
+      <HarnessVersionBlock kind="claude-code" name="Claude Code"
+        id={aboutSettings.hostVersionLabel.targetId}
+        label={hostClient ? hostLabel('Claude Code') : t('settings.about.claudeCodeVersionLabel')} hostClient={hostClient} />
+      <HarnessVersionBlock kind="codex" name="Codex"
+        label={hostClient ? hostLabel('Codex') : t('settings.about.codexVersionLabel')} hostClient={hostClient} />
       {hostClient ? (
-        <HarnessVersionBlock kind="pi" name="Pi" label={t('settings.about.piVersionLabel')} hostClient />
+        <HarnessVersionBlock kind="pi" name="Pi" label={hostLabel('Pi')} hostClient />
       ) : (
         <SettingsBlock className="p-0"><PiKernelVersionRow /></SettingsBlock>
       )}
@@ -210,14 +213,13 @@ export function AgentVersionsRows() {
   );
 }
 
-function HarnessVersionBlock({ kind, name, label, hostClient }: {
-  kind: AgentKind; name: string; label: string; hostClient: boolean;
+function HarnessVersionBlock({ kind, name, id, label, hostClient }: {
+  kind: AgentKind; name: string; id?: string; label: string; hostClient: boolean;
 }) {
-  const { t } = useTranslation();
-  const { state, check } = useAgentBinaryVersion(kind);
+  const { state, check } = useAgentBinaryVersion(kind, !hostClient);
   return (
-    <SettingsBlock className="p-0">
-      <AgentVersionRow kind={kind} name={name} label={hostClient ? t('settings.about.hostVersionLabel', { name }) : label}
+    <SettingsBlock id={id} className="p-0">
+      <AgentVersionRow kind={kind} name={name} label={label}
         state={state} onCheck={check} hostClient={hostClient} />
     </SettingsBlock>
   );
@@ -931,11 +933,13 @@ export function CrashAutoUploadToggleView({
 }
 
 export function InfoRow({
+  id,
   label,
   value,
   title = value,
   dim = false,
 }: {
+  id?: string;
   label: string;
   value: string;
   title?: string;
@@ -944,6 +948,7 @@ export function InfoRow({
   // SettingsRow 的 title 是行名称,悬停说明挂在名称和值上
   return (
     <SettingsRow
+      id={id}
       title={<span title={title}>{label}</span>}
       trailing={
         <span

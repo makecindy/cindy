@@ -107,7 +107,7 @@ describe('AboutSection agent binary versions', () => {
 
   // Client-mode regression, unit. A Host update result must never offer Desktop
   // preparation/relaunch or mount the local Pi manager.
-  it('shows the desktop client version and checks all three Host engines without offering a local update', async () => {
+  it('reads Host versions without checking for updates until requested and never offers a local update', async () => {
     Object.assign(window.electronAPI, { hostClientMode: true, appDisplayVersion: '7.8.9' });
     getBinaryVersion.mockImplementation((kind: string, options?: { checkLatest?: boolean }) =>
       Promise.resolve({ ...versionResult(kind, options, CODEX_UPDATE),
@@ -117,7 +117,8 @@ describe('AboutSection agent binary versions', () => {
 
     expect(screen.getByText('settings.about.desktopClientVersionLabel')).toBeTruthy();
     expect(screen.getByText('7.8.9')).toBeTruthy();
-    await waitFor(() => expect(getBinaryVersion).toHaveBeenCalledTimes(6));
+    await screen.findByText('1.0.3');
+    expect(getBinaryVersion.mock.calls).toEqual([['claude-code'], ['codex'], ['pi']]);
     for (const [name, version] of [['Claude Code', '1.0.1'], ['Codex', '1.0.2'], ['Pi', '1.0.3']]) {
       expect(screen.getByText(`settings.about.hostVersionLabel ${name}`)).toBeTruthy();
       expect(screen.getByText(version)).toBeTruthy();
@@ -129,7 +130,10 @@ describe('AboutSection agent binary versions', () => {
     expect(screen.getByText('settings.about.hostHarnessUpdateUnavailable')).toBeTruthy();
     fireEvent.click(update);
     fireEvent.click(screen.getByRole('menuitem', { name: 'settings.about.harnessCheck' }));
+    expect(getBinaryVersion).toHaveBeenCalledTimes(4);
     expect(getBinaryVersion).toHaveBeenLastCalledWith('pi', { checkLatest: true });
+    await openMenu('Pi');
+    expect(screen.getByRole('menuitem', { name: /harnessUpdateButton Pi.*1\.1\.0/ }).getAttribute('aria-disabled')).toBe('true');
     expect(prepareHarnessUpdate).not.toHaveBeenCalled();
     expect(relaunchForHarnessUpdate).not.toHaveBeenCalled();
   });

@@ -30,7 +30,7 @@ function startup(hostClientMode: boolean) {
       subscribeToManifest();
       prefetch();
     }),
-    onBinariesReady: vi.fn(),
+    onStartupReady: vi.fn(),
     logRipgrepFailure: vi.fn(),
     logPiFailure: vi.fn(),
   } satisfies Parameters<typeof createDesktopEngineStartup>[0];
@@ -51,10 +51,12 @@ it('registers window services without preparing or updating engines in a package
   });
   expect(ports.markRendererAlive).toHaveBeenCalledOnce();
   expect(ports.registerLocalServices).toHaveBeenCalledOnce();
+  expect(ports.onStartupReady).toHaveBeenCalledOnce();
+  expect(ports.registerLocalServices).toHaveBeenCalledBefore(ports.onStartupReady);
   for (const enginePort of [
     ports.hasCachedManifest, ports.fetchManifest, ports.prepare, download, installCachedArchive,
     ports.createPiRecovery, markUnavailable, retryPi, ports.startBackgroundUpdates, subscribeToManifest,
-    prefetch, ports.ensureRipgrepReady, ports.onBinariesReady,
+    prefetch, ports.ensureRipgrepReady,
   ]) expect(enginePort).not.toHaveBeenCalled();
 });
 
@@ -73,7 +75,7 @@ it('keeps packaged embedded startup on the local engine path when engines are mi
   expect(subscribeToManifest).toHaveBeenCalledOnce();
   expect(prefetch).toHaveBeenCalledOnce();
   expect(ports.registerLocalServices).toHaveBeenCalledOnce();
-  expect(ports.onBinariesReady).toHaveBeenCalledOnce();
+  expect(ports.onStartupReady).toHaveBeenCalledOnce();
   engineStartup.retryPi();
   expect(retryPi).toHaveBeenCalledExactlyOnceWith('window-focus');
 });

@@ -55,9 +55,13 @@ describe('Pi binary distribution contract', () => {
       path.join(desktopRoot, 'src/main/bootstrap-electron.ts'),
       'utf8',
     );
+    const startup = fs.readFileSync(
+      path.join(desktopRoot, 'src/main/agent-binaries/desktop-engine-startup.ts'),
+      'utf8',
+    );
 
-    expect(bootstrap).toContain('createPiRuntimeRecovery');
-    expect(bootstrap).toContain('piRuntimeRecovery.markUnavailable');
+    expect(bootstrap).toContain('createPiRecovery: () => createPiRuntimeRecovery(');
+    expect(startup).toContain('recovery?.markUnavailable');
     expect(bootstrap).toContain('registerPiAgentIfAvailable');
   });
 

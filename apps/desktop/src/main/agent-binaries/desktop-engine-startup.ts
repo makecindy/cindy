@@ -17,7 +17,7 @@ export function createDesktopEngineStartup(ports: {
   canRegisterPi(): boolean;
   createPiRecovery(): PiRuntimeRecovery;
   startBackgroundUpdates(): void;
-  onBinariesReady(): void;
+  onStartupReady(): void;
   logRipgrepFailure(message: string): void;
   logPiFailure(message: string | undefined): void;
 }) {
@@ -31,6 +31,7 @@ export function createDesktopEngineStartup(ports: {
       const { platform } = ports;
       if (ports.hostClientMode) {
         await ports.registerLocalServices();
+        ports.onStartupReady();
         return { claudeCode: skipped, codex: skipped, pi: skipped, ripgrep: skipped, allPassed: true, platform };
       }
 
@@ -65,7 +66,7 @@ export function createDesktopEngineStartup(ports: {
 
       await ports.registerLocalServices();
       ports.startBackgroundUpdates();
-      ports.onBinariesReady();
+      ports.onStartupReady();
       return { ...engines, pi, ripgrep: { status: 'passed' as const }, allPassed: true, platform };
     },
   };

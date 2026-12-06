@@ -8514,9 +8514,9 @@ const registerIpcHandlers = () => {
       logWarn: (message, error) => console.warn(`[bootstrap-electron] ${message}`, error ?? ''),
     }),
     startBackgroundUpdates: startBinaryBackgroundUpdates,
-    onBinariesReady: () => {
+    onStartupReady: () => {
       instanceBinariesReady = true;
-      noteModelAccessAgentBinariesReady();
+      if (!hostClientMode) noteModelAccessAgentBinariesReady();
     },
     logRipgrepFailure: message => console.error('[bootstrap-electron] bundled ripgrep check failed:', message),
     logPiFailure: message => console.warn(`[bootstrap-electron] pi binary prepare failed (non-fatal, recovery scheduled): ${message}`),
