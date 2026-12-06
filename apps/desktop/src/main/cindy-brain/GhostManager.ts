@@ -3179,8 +3179,8 @@ export class GhostManager {
    * is written, so the two hold-readable mirror routes cannot rebuild
    * `plugin-instances.v2.json` while the desktop owns the profile.
    */
-  listReadOnly(): InstalledGhost[] {
-    return this.scanInstalled(true).ghosts;
+  listReadOnly(locale?: string): InstalledGhost[] {
+    return this.scanInstalled(true, locale).ghosts;
   }
 
   /**
@@ -3429,7 +3429,7 @@ export class GhostManager {
    * One directory scan. `readOnly` projects the instance registry in memory and
    * never publishes, writes or quarantines it (held profiles, see listReadOnly).
    */
-  private scanInstalled(readOnly = false): { ghosts: InstalledGhost[]; registry: PluginInstanceRegistry; registryBlocked: boolean } {
+  private scanInstalled(readOnly = false, locale?: string): { ghosts: InstalledGhost[]; registry: PluginInstanceRegistry; registryBlocked: boolean } {
     return this.withResolvedReadRootsSync(() => {
       let registryBlocked = false;
       const entries = this.listContentEntries();
@@ -3451,7 +3451,7 @@ export class GhostManager {
       }, { readOnly, onReadOnlyBlocked: () => { registryBlocked = true; } });
       const isTrustedBundledId = this.options.prepareTrustedBundledIds?.() ?? this.options.isTrustedBundledId;
       const result = this.projectListedEntries(entries, readReceipt, undefined,
-        this.createListingSources()?.project, isTrustedBundledId, readOnly ? registry : undefined);
+        this.createListingSources()?.project, isTrustedBundledId, readOnly ? registry : undefined, locale);
       result.sort((a, b) => a.manifest.id.localeCompare(b.manifest.id));
       // registryBlocked is reported for read-only scans only (readOnlyRoster).
       return { ghosts: result, registry, registryBlocked };
@@ -3617,6 +3617,7 @@ export class GhostManager {
     sources = this.options.sourcesForInstance,
     isTrustedBundledId = this.options.isTrustedBundledId,
     registry?: PluginInstanceRegistry | null,
+    locale?: string,
   ): InstalledGhost[] {
     const readOnly = registry !== undefined;
     const result: InstalledGhost[] = [];
@@ -3630,7 +3631,7 @@ export class GhostManager {
         const enabled = disabledMarkers
           ? receipt.enabled && disabledMarkers.get(dir) === false
           : this.effectiveEnabled(dir, receipt.enabled);
-        const localizedManifest = this.projectAvailableToolUi(receipt, dir);
+        const localizedManifest = this.projectAvailableToolUi(receipt, dir, locale);
         const retired = findFeatureRetirement(receipt.manifest);
         let retirement: InstalledGhost['retirement'];
         if (retired) {
@@ -3825,17 +3826,16 @@ export class GhostManager {
   }
 
   /** Invalid historical pages only narrow runtime UI; never invalidate the installed receipt. */
-  private projectAvailableToolUi(receipt: GhostInstallReceipt, dir: string): GhostManifest {
+  private projectAvailableToolUi(receipt: GhostInstallReceipt, dir: string, locale?: string): GhostManifest {
     return this.applyAvailableToolUi(
-      this.localizeApprovedManifest(receipt),
+      this.localizeApprovedManifest(receipt, locale),
       receipt.unavailableUiResources,
       dir,
     );
   }
 
   /** receipt 内的 base manifest + 已批准 locale 资源；不再读取可变安装目录。 */
-  private localizeApprovedManifest(receipt: GhostInstallReceipt): GhostManifest {
-    const requestedLocale = this.options.getLocale?.();
+  private localizeApprovedManifest(receipt: GhostInstallReceipt, requestedLocale = this.options.getLocale?.()): GhostManifest {
     const runtimeManifest = withGhostResolvedLocale(receipt.manifest, requestedLocale);
     const localePath = ghostLocalePathFor(receipt.manifest, requestedLocale);
     const fallbackPath = receipt.manifest.locales?.en;

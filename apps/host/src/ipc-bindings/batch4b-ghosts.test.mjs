@@ -24,6 +24,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import test from 'node:test';
+import { setImmediate as flushFocus } from 'node:timers/promises';
 
 import {
   HOST_INSTANCE_HEADER,
@@ -216,7 +217,10 @@ function createFixture(t, options = {}) {
         workdir: `/work/${sessionId}`,
       }),
       getGhostSubscriptionGateway: () => ({
-        publish: (group, name, payload) => publishedEvents.push({ group, name, payload }),
+        preparePublish: async (group) => {
+          await options.prepareSessionPublish?.();
+          return (name, payload) => publishedEvents.push({ group, name, payload });
+        },
       }),
     },
     captureMutationOwner: () => ({ mode: 'signed-in', dataOwnerId: ownerId, generation: getActiveDataOwnerPushStamp().ownerGeneration }),
@@ -738,6 +742,70 @@ test('ghosts:card:report-height validates params and ghosts:session-focused forw
     fx.routeLogs.filter((entry) => entry.outcome === 'result_mismatch'),
     [],
   );
+});
+
+function installFocusSessionReader(t) {
+  const client = {
+    drizzle: {
+      select: () => ({ from: () => ({ where: () => ({ limit: () => [{ orcaRole: null }] }) }) }),
+    },
+  };
+  setCurrentDbClient(client, 'owner-a');
+  t.after(() => clearCurrentDbClient(client));
+}
+
+test('session focus can retry discovery for the same session without double dispatch', async (t) => {
+  let discoveries = 0;
+  const fx = createFixture(t, {
+    prepareSessionPublish: () => {
+      discoveries += 1;
+      if (discoveries === 1) throw new Error('temporary discovery failure');
+    },
+  });
+  installFocusSessionReader(t);
+
+  assert.equal((await fx.invoke('ghosts:session-focused', ['session-a'])).status, 200);
+  await flushFocus();
+  assert.equal(discoveries, 1);
+  assert.deepEqual(fx.publishedEvents, []);
+
+  assert.equal((await fx.invoke('ghosts:session-focused', ['session-a'])).status, 200);
+  await flushFocus();
+  assert.equal((await fx.invoke('ghosts:session-focused', ['session-a'])).status, 200);
+  await flushFocus();
+  assert.equal(discoveries, 2);
+  assert.deepEqual(fx.publishedEvents, [
+    { group: 'session', name: 'did-session-switched', payload: { sessionId: 'session-a', workdir: '/work/session-a' } },
+  ]);
+});
+
+test('session focus queued before a profile hold cannot publish after resume', async (t) => {
+  const discovery = Promise.withResolvers();
+  let discoveries = 0;
+  const fx = createFixture(t, {
+    prepareSessionPublish: () => {
+      discoveries += 1;
+      return discoveries === 1 ? discovery.promise : undefined;
+    },
+  });
+  installFocusSessionReader(t);
+
+  assert.equal((await fx.invoke('ghosts:session-focused', ['session-a'])).status, 200);
+  await flushFocus();
+  assert.equal(discoveries, 1);
+  fx.setHeld(true);
+  const held = await fx.invoke('ghosts:session-focused', ['session-b']);
+  assert.equal(held.body.error.code, 'PRECONDITION_FAILED');
+  fx.setHeld(false);
+  discovery.resolve();
+  await flushFocus();
+  assert.deepEqual(fx.publishedEvents, []);
+
+  assert.equal((await fx.invoke('ghosts:session-focused', ['session-a'])).status, 200);
+  await flushFocus();
+  assert.deepEqual(fx.publishedEvents, [
+    { group: 'session', name: 'did-session-switched', payload: { sessionId: 'session-a', workdir: '/work/session-a' } },
+  ]);
 });
 
 test('setup-status counts connection metadata only and never reads token tails', async (t) => {

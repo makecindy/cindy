@@ -1711,6 +1711,7 @@ function installHostClientMode(): boolean {
   const hostIpcLog = createLogger('host-ipc');
   const ipcProxy = createHostIpcProxy({
     preconditionMessage: () => t('ipcError.PRECONDITION_FAILED'),
+    readUiLocale: getResolvedMainLocale,
     baseUrl: delegation.baseUrl,
     token: delegation.token,
     instanceId: delegation.instanceId,

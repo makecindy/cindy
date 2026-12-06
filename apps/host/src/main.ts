@@ -2804,7 +2804,9 @@ const ghostsIpcService = createHostGhostsIpcService({
       assertSavedRemotePluginTaskRouteUnchanged(previous, config);
       return;
     }
+    if (!config.agentKind) return;
     if (config.agentKind === 'acp') {
+      if (!config.providerId) return;
       admitPluginEngineSession(
         config,
         getPluginHarnessRegistry().list(),
@@ -2815,12 +2817,13 @@ const ghostsIpcService = createHostGhostsIpcService({
       );
       return;
     }
+    if (!config.model) return;
     const kind = config.agentKind === 'cc' ? 'claude-code' : config.agentKind;
     const snapshot = await listProviders({ gateway: currentGateway(), ownerId: runtime.owner });
     resolveSessionExecutionSelection({
       selection: config,
       availableAgents: agentGraph?.agents ?? [],
-      availableModels: snapshot.providers.flatMap(provider => kind ? provider.models[kind] ?? [] : []),
+      availableModels: snapshot.providers.flatMap(provider => provider.models[kind] ?? []),
       providerRouting: buildLocalProviderRoutingContext(snapshot.providers),
       hasCindyAiApiKey: currentGateway() !== null,
     });

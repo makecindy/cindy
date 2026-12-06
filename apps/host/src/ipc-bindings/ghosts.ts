@@ -186,14 +186,14 @@ export function ghostsIpcBindings(deps: GhostsIpcDeps): Record<string, HostIpcBi
       service().reportCardHeight(callId as string, height as number, ctx.owner, ctx.signal),
     'ghosts:clear-unread': async ([id, seenAt], ctx) =>
       service().clearUnread(id as string, seenAt as number | undefined, ctx.owner),
-    'ghosts:control-points:candidates': async ([point]) =>
-      service().listControlPointCandidates(point as string),
+    'ghosts:control-points:candidates': async ([point], ctx) =>
+      service().listControlPointCandidates(point as string, ctx.uiLocale),
     'ghosts:control-points:get': async ([id]) =>
       service().getControlPoints(id as string),
     'ghosts:errand-prefs:set': async ([ghostId, config], ctx) =>
       service().setErrandPrefs(ghostId as string, config as PluginTaskConfig | null, ctx.owner, ctx.signal),
-    'ghosts:event-sources': async () =>
-      service().listEventSources(),
+    'ghosts:event-sources': async (_args, ctx) =>
+      service().listEventSources(ctx.uiLocale),
     'ghosts:file-opener:get': async ([ghostId]) =>
       service().getFileOpener(ghostId as string),
     'ghosts:file-opener:set': async ([ghostId, enabled], ctx) =>
@@ -211,8 +211,8 @@ export function ghostsIpcBindings(deps: GhostsIpcDeps): Record<string, HostIpcBi
     },
     'ghosts:setup-status': async ([id]) =>
       service().getSetupStatus(id as string),
-    'ghosts:ui-prompts': async () =>
-      service().listUiPrompts(),
+    'ghosts:ui-prompts': async (_args, ctx) =>
+      service().listUiPrompts(ctx.uiLocale),
     'ghosts:workdir-prefs': async ([workdir]) =>
       service().getWorkdirPrefs(workdir as string),
     'ghosts:workdir-prefs:set': async ([workdir, ghostId, disabled], ctx) =>

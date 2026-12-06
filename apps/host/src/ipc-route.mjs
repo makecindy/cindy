@@ -36,6 +36,7 @@ import {
   isHostIpcOwnerStamp,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
+import { readGhostDisplayLocale, usesGhostDisplayLocale } from '../../desktop/src/shared/ghostDisplayLocale.js';
 
 const reject = (status, code, message) => ({ status, body: { ok: false, error: { code, message } } });
 
@@ -57,7 +58,7 @@ function handlerFailure(error, signal) {
 /**
  * @param {{
  *   instanceId?: string,
- *   bindings: Record<string, (args: unknown[], ctx: import('@cindy/maker-shared/host-ipc-registry').HostIpcHandlerContext) => unknown>,
+ *   bindings: Record<string, import('./ipc-bindings/index.js').HostIpcBinding>,
  *   unsupported?: readonly string[],
  *   entries?: readonly import('@cindy/maker-shared/host-ipc-registry').HostIpcEntry[],
  *   readOwnerStamp: () => { dataOwnerId: string | null, ownerGeneration: number },
@@ -90,7 +91,7 @@ export function createHostIpcRoute(deps) {
   const now = deps.now ?? Date.now;
   const ownerStamp = () => (deps.isOwnerBoundaryPending?.() ? null : deps.readOwnerStamp());
 
-  async function admit({ channel, caller, headers, body, signal: callerSignal }) {
+  async function admit({ channel, caller, headers, body, signal: callerSignal, trustedNativeClient }) {
     // Before any lookup: a caller outside every audience learns nothing about
     // which channels exist.
     const audience = callerAudience(caller);
@@ -122,9 +123,12 @@ export function createHostIpcRoute(deps) {
     if (callerDocument !== undefined && (typeof callerDocument !== 'string' || !/^[0-9A-Za-z_-]{1,64}$/.test(callerDocument))) {
       return reject(400, 'INVALID_PARAMS', 'Invalid caller document');
     }
+    const uiLocale = trustedNativeClient && usesGhostDisplayLocale(channel)
+      ? readGhostDisplayLocale(headers['accept-language']) : undefined;
     const ctx = Object.freeze({
       caller: audience,
       ...(callerDocument !== undefined ? { callerDocument } : {}),
+      ...(uiLocale !== undefined ? { uiLocale } : {}),
       owner: Object.freeze({ dataOwnerId: ingress.dataOwnerId, ownerGeneration: ingress.ownerGeneration }),
       signal,
     });

@@ -12,6 +12,7 @@
  */
 
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import { MAKER_BINARY_VERSION_RESULT_FIELDS, makerBinaryVersionIpcBindings, type MakerBinaryVersionDeps } from './maker-binary-version.js';
 import { AGENT_RESOURCE_SETTINGS_RESULT_FIELDS, agentResourceSettingsIpcBindings, type AgentResourceSettingsIpcDeps } from './agent-resource-settings.js';
 import { GIT_WORKTREE_RESULT_FIELDS, gitWorktreeIpcBindings, type GitWorktreeDeps } from './git-worktree.js';
@@ -128,7 +129,7 @@ import { SKILLHUB_RESULT_FIELDS, skillhubIpcBindings, type SkillhubIpcDeps } fro
 import { SUBSCRIPTION_POOL_QUOTA_RESULT_FIELDS, subscriptionPoolQuotaIpcBindings, type SubscriptionPoolQuotaIpcDeps } from './subscription-pool-quota.js';
 
 export type { HostIpcHandlerContext };
-export type HostIpcBinding = (args: readonly unknown[], ctx: HostIpcHandlerContext) => unknown;
+export type HostIpcBinding = (args: readonly unknown[], ctx: HostIpcHandlerContext & { readonly uiLocale?: SupportedLocale }) => unknown;
 
 /**
  * Every property of `T`, marked the way the registry schema marks it. Used with

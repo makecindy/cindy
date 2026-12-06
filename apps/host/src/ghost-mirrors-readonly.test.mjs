@@ -26,6 +26,7 @@ import { configureHostOwner } from './agent/claude-auth.mjs';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { configureGhostSnapshotProcess } from '../../desktop/src/main/cindy-brain/ghostSnapshotCapability.ts';
 import { installedGhostStoragePart } from '../../desktop/src/shared/pluginIdentity.ts';
+import { createHostIpcProxy } from '../../desktop/src/main/host-ipc-proxy.ts';
 import { createHostGhostManager } from './plugins-installed.ts';
 import { createSnapshotProcess } from './snapshot-process.mjs';
 import { lifoCleanup } from './test-support/cleanup.mjs';
@@ -89,12 +90,22 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
   zip.file('ghost.json', JSON.stringify({
     schemaVersion: 3, minCindyVersion: '0.1.61', id: 'mirror-fixture',
     name: 'Mirror fixture', kind: 'chip', version: '1.0.0', entry: 'main.js',
+    locales: { en: 'locales/en.json', 'zh-CN': 'locales/zh-CN.json' },
+    subscribe: { hooks: ['will-start-task'] },
+    routineEvents: { events: [{ type: 'issue.created', name: 'Issue Created', fields: ['id'] }] },
     tools: [{ name: 'echo', description: 'synthetic tool', parameters: { type: 'object' } }],
+    mcpApps: { ui: {
+      resources: [{ uri: 'ui://mirror-fixture/main', file: 'ui.html' }],
+      tools: { echo: { resourceUri: 'ui://mirror-fixture/main' } },
+    } },
   }));
   zip.file('main.js', 'export {};');
+  zip.file('ui.html', '<!doctype html><title>Fixture</title>');
+  zip.file('locales/en.json', JSON.stringify({ name: 'Mirror fixture' }));
+  zip.file('locales/zh-CN.json', JSON.stringify({ name: '插件名称' }));
   const archive = path.join(profile, 'mirror.cindy');
   await fs.writeFile(archive, await zip.generateAsync({ type: 'nodebuffer' }));
-  const installed = await manager.install(archive, { namespace: null });
+  const installed = await manager.install(archive, { namespace: null, approvedControlPoints: ['will-start-task'] });
   assert.ok(installed.ghost, JSON.stringify(installed));
   const instanceKey = installedGhostStoragePart(installed.ghost);
 
@@ -154,16 +165,24 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
     probe: () => ({}), ipcRoute, isOwnerReady: () => true, profileHold: () => holdMessage });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   cleanup.after(() => new Promise(resolve => server.close(resolve)));
-  const call = async (channel, args) => fetch(
-    `http://127.0.0.1:${server.address().port}${hostIpcPath(channel)}`,
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const call = async (channel, args, extraHeaders) => fetch(
+    `${baseUrl}${hostIpcPath(channel)}`,
     {
       method: 'POST',
       headers: { authorization: 'Bearer test-local', 'content-type': 'application/json',
-        'x-cindy-host-instance': 'held-ghosts', 'x-cindy-ipc-contract': hostIpcFingerprint(findHostIpcEntry(channel)) },
+        'x-cindy-host-instance': 'held-ghosts', 'x-cindy-ipc-contract': hostIpcFingerprint(findHostIpcEntry(channel)), ...extraHeaders },
       body: JSON.stringify({ args, owner: getActiveDataOwnerPushStamp() }),
     },
   );
+  const proxy = createHostIpcProxy({
+    baseUrl, token: 'test-local', instanceId: 'held-ghosts',
+    readOwner: () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true }),
+    readUiLocale: () => 'zh-CN',
+    applyAuthState: () => assert.fail('unexpected auth refresh'),
+  });
   const validRegistry = await fs.readFile(registryFile);
+  const scan = t.mock.method(manager, 'listReadOnly');
   const reads = [
     ['ghosts:models:list', [], 200],
     ['ghosts:event-sources', [], 200],
@@ -182,10 +201,33 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
     else await fs.writeFile(registryFile, contents);
     const bytes = await tree(profile);
     for (const [channel, args, status] of reads) {
+      scan.mock.resetCalls();
       const response = await call(channel, args);
       const body = await response.json();
       assert.equal(response.status, status, `${state} ${channel} ${JSON.stringify(body)}`);
+      if (channel === 'ghosts:control-points:get') assert.equal(scan.mock.callCount(), 1);
       assert.deepEqual(await tree(profile), bytes, `${state} ${channel} changed held profile`);
+    }
+    for (const [channel, args] of [
+      ['ghosts:ui-prompts', []],
+      ['ghosts:control-points:candidates', ['will-start-task']],
+      ['ghosts:event-sources', []],
+    ]) {
+      scan.mock.resetCalls();
+      const localized = await proxy.invoke(findHostIpcEntry(channel), args);
+      assert.deepEqual(localized.map(entry => entry.name), ['插件名称'], channel);
+      assert.equal(scan.mock.callCount(), 1);
+      for (const headers of [
+        {},
+        { 'accept-language': 'zh-CN, en;q=0.8' },
+        { 'accept-language': 'zh-CN', origin: baseUrl },
+      ]) {
+        const response = await call(channel, args, headers);
+        assert.equal(response.status, 200);
+        const body = await response.json();
+        assert.deepEqual(body.result, localized.map(entry => ({ ...entry, name: 'Mirror fixture' })));
+      }
+      assert.deepEqual(await tree(profile), bytes, `${state} ${channel} localization changed held profile`);
     }
   }
 

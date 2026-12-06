@@ -53,6 +53,7 @@ import { GhostHandoffStore } from '../../../desktop/src/main/cindy-brain/handoff
 import { spawnResidentGhost } from '../../../desktop/src/main/cindy-brain/residentGhost.js';
 import { setPluginEnabled } from '../../../desktop/src/main/cindy-brain/pluginEnableService.js';
 import { ghostInstallApprovalToken, ghostRequiresCindyAccount, type InstalledGhost, type GhostAppContextResult } from '../../../desktop/src/shared/ghost.js';
+import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import { installedGhostStoragePart, installedGhostPhysicalRelId, findInstalledGhostByInstanceId, LOCAL_PLUGIN_NAMESPACE } from '../../../desktop/src/shared/pluginIdentity.js';
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { getAppCapabilities } from '../../../desktop/src/main/appCapabilities.js';
@@ -1338,11 +1339,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
      * Held-profile reads use these: the same roster rules, with
      * the instance registry projected in memory so a read cannot rebuild it.
      */
-    availableGhostsReadOnly: () => (current()
-      ? availableGhostsIn(() => options.manager, { readOnly: true }).map(withSuspension) : []),
+    availableGhostsReadOnly: (projection: { roster?: readonly InstalledGhost[]; locale?: SupportedLocale } = {}) => (current()
+      ? availableGhostsIn(() => options.manager, { readOnly: true, ...projection }).map(withSuspension) : []),
     isAvailableForSession: (id: string) => current() && identityLookup.isGhostAvailableForActiveSession(id),
-    isAvailableForSessionReadOnly: (id: string) => current()
-      && isGhostAvailableForSessionIn(options.manager, id, { readOnly: true }),
+    isAvailableForSessionReadOnly: (id: string, roster?: readonly InstalledGhost[]) => current()
+      && isGhostAvailableForSessionIn(options.manager, id, { readOnly: true, roster }),
     ownerId: options.ownerId,
     profileDir: options.profileDir,
     root,

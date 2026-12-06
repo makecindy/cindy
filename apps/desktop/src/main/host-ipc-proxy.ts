@@ -25,6 +25,8 @@
  */
 
 import { isProfileReleaseFailure } from '../shared/ipc-errors.js';
+import { readGhostDisplayLocale, usesGhostDisplayLocale } from '../shared/ghostDisplayLocale.js';
+import type { SupportedLocale } from '../shared/locale.js';
 import { createMainI18n } from './i18n.js';
 import { randomUUID } from 'node:crypto';
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
@@ -64,6 +66,7 @@ export interface HostIpcProxyDeps {
   readonly fetch?: typeof fetch;
   /** Host auth state as the windows currently show it. */
   readonly readOwner: () => HostIpcOwnerView;
+  readonly readUiLocale?: () => SupportedLocale;
   readonly preconditionMessage?: () => string;
   /** Apply a freshly read Host auth state, so windows and proxy move together. */
   readonly applyAuthState: (state: unknown) => void;
@@ -117,6 +120,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
 
   async function post(path: string, body: unknown, options: {
     timeoutMs: number; instance?: string | null; contract?: string; document?: CallerDocument;
+    uiLocale?: SupportedLocale;
     /** The handler may keep working after it accepts the request (run-now). */
     acceptedWork?: boolean;
   }): Promise<Reply> {
@@ -134,6 +138,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         headers: {
           'content-type': 'application/json',
           authorization: `Bearer ${deps.token}`,
+          ...(options.uiLocale ? { 'accept-language': options.uiLocale } : {}),
           ...(options.instance ? { [HOST_INSTANCE_HEADER]: options.instance } : {}),
           ...(document ? { [HOST_IPC_CALLER_DOCUMENT_HEADER]: document.id } : {}),
           ...(options.contract ? { [HOST_IPC_CONTRACT_HEADER]: options.contract } : {}),
@@ -408,6 +413,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       instance,
       contract: fingerprint,
       document,
+      uiLocale: usesGhostDisplayLocale(entry.channel) ? readGhostDisplayLocale(deps.readUiLocale?.()) : undefined,
     });
     if (document?.signal.aborted) {
       // The reply belongs to a document that was replaced while it was in flight.

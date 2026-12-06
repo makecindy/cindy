@@ -22,6 +22,7 @@ import type {
   InstalledGhost,
 } from '../../../desktop/src/shared/ghost.js';
 import { isGhostControlPointId } from '../../../desktop/src/shared/ghost.js';
+import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import {
   projectGhostComposerEntries,
   type GhostComposerEntry,
@@ -93,7 +94,6 @@ import {
 } from '../../../desktop/src/main/cindy-brain/pluginUiPreferences.js';
 import {
   createGhostPrimarySessionFocusTracker,
-  createGhostSessionFocusTracker,
   resolveGhostPrimarySessionId,
 } from '../../../desktop/src/main/cindy-brain/subscriptionGateway.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
@@ -152,23 +152,30 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
 
   setPluginTaskConfigValidator((config, previous) => deps.validateTaskConfig(config, previous));
 
-  let focusRuntime: PluginRuntime | null = null;
-  let primaryFocusTracker: ReturnType<typeof createGhostPrimarySessionFocusTracker> | null = null;
-  let rawFocusTracker: ReturnType<typeof createGhostSessionFocusTracker> | null = null;
+  let focus: {
+    runtime: PluginRuntime;
+    current(): boolean;
+    tracker: ReturnType<typeof createGhostPrimarySessionFocusTracker>;
+  } | null = null;
 
-  function resetFocusTrackers(): void {
-    focusRuntime = null;
-    primaryFocusTracker = null;
-    rawFocusTracker = null;
+  function resetFocusTracker(): void {
+    focus = null;
   }
 
-  function ensureFocusTrackers(runtime: PluginRuntime) {
-    if (focusRuntime === runtime && primaryFocusTracker && rawFocusTracker) {
-      return { primary: primaryFocusTracker, raw: rawFocusTracker };
-    }
-    focusRuntime = runtime;
-    rawFocusTracker = createGhostSessionFocusTracker(() => {});
-    primaryFocusTracker = createGhostPrimarySessionFocusTracker(
+  function ensureFocusTracker(runtime: PluginRuntime, owner: HostIpcOwnerStamp) {
+    if (focus?.runtime === runtime && focus.current()) return focus.tracker;
+    const assertRunEpoch = runtime.captureManagementMutation();
+    const current = (): boolean => {
+      if (focus?.current !== current) return false;
+      try {
+        assertMutationStillValid(runtime, owner);
+        assertRunEpoch();
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const tracker = createGhostPrimarySessionFocusTracker(
       (sessionId) =>
         resolveGhostPrimarySessionId(
           sessionId,
@@ -179,29 +186,36 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       (sessionId, claim, releaseRaw) => {
         void (async () => {
           try {
-            if (!runtime.current() || deps.isOwnerBoundaryPending() || runtime.pluginPauseFailure()) return;
-            if (!sessionId) {
-              if (runtime.current() && !deps.isOwnerBoundaryPending()) {
-                await claim();
-              }
+            if (!current()) return;
+            let publishSessionEvent;
+            try {
+              publishSessionEvent = await runtime.taskPlugins.getGhostSubscriptionGateway().preparePublish('session');
+            } catch {
+              if (current()) releaseRaw(true);
+              return;
+            }
+            if (!current()) return;
+            if (!publishSessionEvent) {
+              await claim();
               return;
             }
             const info = await runtime.taskPlugins.isGhostEligibleSession(sessionId, 'session-switch');
+            if (!current()) return;
             if (info.outcome !== 'eligible') {
               if (info.outcome === 'retry') releaseRaw();
               return;
             }
-            if (!(await claim())) return;
-            if (!runtime.current() || deps.isOwnerBoundaryPending() || runtime.pluginPauseFailure()) return;
+            if (!(await claim()) || !current()) return;
             const payload = info.workdir !== undefined ? { sessionId, workdir: info.workdir } : { sessionId };
-            runtime.taskPlugins.getGhostSubscriptionGateway().publish('session', 'did-session-switched', payload);
+            publishSessionEvent('did-session-switched', payload);
           } catch {
             // Session focus subscription event is best-effort side-channel.
           }
         })();
       },
     );
-    return { primary: primaryFocusTracker, raw: rawFocusTracker };
+    focus = { runtime, current, tracker };
+    return tracker;
   }
 
   function requireRuntime(): PluginRuntime {
@@ -374,9 +388,9 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
   return {
     readMirrorsSnapshot,
     listComposerGhosts,
-    onOwnerChanged: resetFocusTrackers,
+    onOwnerChanged: resetFocusTracker,
     dispose() {
-      resetFocusTrackers();
+      resetFocusTracker();
       setPluginTaskConfigValidator(async () => {
         throw new Error('模型服务尚未就绪，请稍后重试');
       });
@@ -464,20 +478,21 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       return { ok: true };
     },
 
-    listControlPointCandidates(point: string): GhostControlPointCandidate[] {
+    listControlPointCandidates(point: string, locale?: SupportedLocale): GhostControlPointCandidate[] {
       if (!isGhostControlPointId(point)) {
         throwIpcError('INVALID_PARAMS', 'unknown control point');
       }
       const runtime = requireRuntime();
-      return listGhostControlPointCandidates(runtime.availableGhostsReadOnly(), point);
+      return listGhostControlPointCandidates(runtime.availableGhostsReadOnly({ locale }), point);
     },
 
     getControlPoints(id: string): GhostControlPointInfo[] {
       const runtime = requireRuntime();
-      if (!runtime.isAvailableForSessionReadOnly(id)) {
+      const roster = runtime.manager.listReadOnly();
+      if (!runtime.isAvailableForSessionReadOnly(id, roster)) {
         throwIpcError('NOT_FOUND', `意识 ${id} 未安装`);
       }
-      return getGhostControlPointInfo(runtime.availableGhostsReadOnly(), id).filter((point) => point.declared);
+      return getGhostControlPointInfo(runtime.availableGhostsReadOnly({ roster }), id).filter((point) => point.declared);
     },
 
     async setErrandPrefs(
@@ -530,10 +545,10 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       }
     },
 
-    listEventSources(): GhostEventSourceCandidate[] {
+    listEventSources(locale?: SupportedLocale): GhostEventSourceCandidate[] {
       const runtime = requireRuntime();
       return listGhostEventSourceCandidates(
-        runtime.availableGhostsReadOnly(),
+        runtime.availableGhostsReadOnly({ locale }),
         (plugin) => pluginEventSourceStatus(plugin).state,
       );
     },
@@ -640,9 +655,7 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
         typeof sessionId === 'string' && sessionId.trim().length > 0 && sessionId.trim().length <= 128
           ? sessionId.trim()
           : null;
-      const { primary, raw } = ensureFocusTrackers(runtime);
-      primary.note(normalized);
-      raw.note(normalized);
+      ensureFocusTracker(runtime, owner).note(normalized);
     },
 
     getSetupStatus(id: string): GhostSetupStatus {
@@ -684,9 +697,9 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       });
     },
 
-    listUiPrompts(): GhostUiPromptSummary[] {
+    listUiPrompts(locale?: SupportedLocale): GhostUiPromptSummary[] {
       const runtime = requireRuntime();
-      return listGhostUiPrompts(runtime.availableGhostsReadOnly(), pluginUiPromptDeclined);
+      return listGhostUiPrompts(runtime.availableGhostsReadOnly({ locale }), pluginUiPromptDeclined);
     },
 
     getWorkdirPrefs(workdir: string): { disabled: string[]; workdirKey: string } {
