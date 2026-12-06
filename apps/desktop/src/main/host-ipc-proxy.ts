@@ -524,6 +524,7 @@ export function registerHostIpcProxies(input: {
   readonly admit: Readonly<Record<HostIpcSenderKind, (event: IpcMainInvokeEvent | IpcMainEvent) => void>>;
   readonly entries?: readonly HostIpcEntry[];
   readonly observeEvent?: (channel: string, event: IpcMainEvent, args: readonly unknown[]) => void;
+  readonly invoke?: (event: IpcMainInvokeEvent, entry: HostIpcEntry, args: readonly unknown[], document: CallerDocument) => Promise<unknown>;
   readonly trackWebContents?: (track: (sender: IpcMainInvokeEvent['sender']) => void) => void;
 }): string[] {
   const target = input.ipcMain as typeof input.ipcMain & { __originalHandle?: RawHandle };
@@ -584,7 +585,8 @@ export function registerHostIpcProxies(input: {
     rawHandle(entry.channel, async (event, ...args) => {
       admit(event);
       const { id, abort } = currentDocument(event.sender);
-      return input.proxy.invoke(entry, args, { id, signal: abort.signal });
+      const document = { id, signal: abort.signal };
+      return input.invoke ? input.invoke(event, entry, args, document) : input.proxy.invoke(entry, args, document);
     });
     registered.push(entry.channel);
   }

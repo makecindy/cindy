@@ -1462,6 +1462,7 @@
 | `remote-desktop:channel-request` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop/index.ts` |
 | `remote-desktop:dismiss-permission-guide` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop/index.ts` |
 | `remote-desktop:enable` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop/index.ts` |
+| `remote-desktop:host-diagnostic` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 两次快照都未注册（按需注册或未走到） | 0 | `remote-desktop/index.ts` |
 | `remote-desktop:host-input` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop/index.ts` |
 | `remote-desktop:host-reply` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop/index.ts` |
 | `remote-desktop:live-screen-frames` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop/index.ts` |
@@ -1567,14 +1568,14 @@
 | `skillhub:reconcile-mine-registry` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:registry:get-by-name` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:rename-local` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:retry-uninstall-cleanup` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:retry-uninstall-cleanup` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:scan` | invoke | contract | — | 2 | `skillhub/registerIpc.ts` |
 | `skillhub:set-enabled` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:set-published-visibility` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:start-scan-poll` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:stop-scan-poll` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:sync` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:uninstall` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog、shell；窗口做界面动作，数据那一半调 Host） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:uninstall` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:unpublish-published` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:update-published` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:validate-frontmatter` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |

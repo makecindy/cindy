@@ -92,9 +92,12 @@
     "authDisconnected": "Belum terhubung",
     "cliDetect": {
       "groupLabel": "CLI di Cindy cloud",
+      "groupLabelDevice": "CLI di komputer ini",
       "action": "Gunakan akunnya",
       "hintLoggedIn": "{{cli}} sudah masuk di Cindy cloud. Kamu bisa terhubung dengan akun itu",
-      "hintInstalled": "{{cli}} terpasang di Cindy cloud"
+      "hintInstalled": "{{cli}} terpasang di Cindy cloud",
+      "hintLoggedInDevice": "{{cli}} sudah masuk di komputer ini. Kamu bisa terhubung dengan akun itu",
+      "hintInstalledDevice": "{{cli}} terpasang di komputer ini"
     },
     "mcpCredentials": "Autentikasi",
     "mcpCredentialsAfterSave": "Setelah disimpan, tambahkan kredensial di Autentikasi.",

@@ -106,6 +106,9 @@ function createFixture(t, options = {}) {
   configureHostOwner({ userDataDir: profileDir, ownerId });
 
   let held = false;
+  const assertWritable = () => {
+    if (held) throw holdError('Profile is held');
+  };
   let deliveryGen = 0;
   let runtimeCurrent = true;
   let browserActivated = 0;
@@ -144,7 +147,7 @@ function createFixture(t, options = {}) {
     },
     assertPluginAvailable: () => {
       if (!runtimeCurrent) throw new Error('PLUGIN_OWNER_CHANGED');
-      if (held) throw holdError({ kind: 'desktop-active', pid: 42 });
+      assertWritable();
     },
     pluginPauseFailure: () => (held ? { ok: false, errorCode: 'PRECONDITION_FAILED' } : null),
     ownerId,
@@ -201,11 +204,11 @@ function createFixture(t, options = {}) {
     },
     captureManagementMutation: () => {
       if (!runtimeCurrent) throw new Error('PLUGIN_OWNER_CHANGED');
-      if (held) throw holdError({ kind: 'desktop-active', pid: 42 });
+      assertWritable();
       const capturedGen = deliveryGen;
       return () => {
         if (!runtimeCurrent) throw new Error('PLUGIN_OWNER_CHANGED');
-        if (held) throw holdError({ kind: 'desktop-active', pid: 42 });
+        assertWritable();
         if (deliveryGen !== capturedGen) {
           throwIpcError('PRECONDITION_FAILED', 'Plugin management authorization expired');
         }
@@ -225,7 +228,7 @@ function createFixture(t, options = {}) {
     },
     captureMutationOwner: () => ({ mode: 'signed-in', dataOwnerId: ownerId, generation: getActiveDataOwnerPushStamp().ownerGeneration }),
     acquireMutationLease: (expected) => {
-      if (held) throw holdError({ kind: 'desktop-active', pid: 42 });
+      assertWritable();
       const active = getActiveDataOwnerPushStamp();
       if (expected.dataOwnerId !== active.dataOwnerId || expected.generation !== active.ownerGeneration) {
         throw new Error('PLUGIN_OWNER_CHANGED');
@@ -233,7 +236,7 @@ function createFixture(t, options = {}) {
       return () => {};
     },
     reload: async () => {
-      if (held) throw holdError({ kind: 'desktop-active', pid: 42 });
+      assertWritable();
       reloadCalls += 1;
       return { state: 'running' };
     },
@@ -247,9 +250,7 @@ function createFixture(t, options = {}) {
     getProvisionIdentity: () => ({ userId: ownerId, email: `${ownerId}@example.com` }),
     getBuiltinGhostsDir: () => builtinDir,
     getAuxiliaryModelLabel: () => 'Aux Mini',
-    assertWritable: () => {
-      if (held) throw holdError({ kind: 'desktop-active', pid: 42 });
-    },
+    assertWritable,
     isOwnerCurrent: (ingress) => {
       const now = getActiveDataOwnerPushStamp();
       return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
@@ -266,9 +267,7 @@ function createFixture(t, options = {}) {
     entries: HOST_IPC_FAMILIES.ghosts,
     bindings: ghostsIpcBindings({ getGhostsIpcService: () => service }),
     readOwnerStamp: getActiveDataOwnerPushStamp,
-    assertWritable: () => {
-      if (held) throw holdError({ kind: 'desktop-active', pid: 42 });
-    },
+    assertWritable,
     log: (event) => routeLogs.push(event),
   });
 

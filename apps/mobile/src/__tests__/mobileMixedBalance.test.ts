@@ -112,11 +112,11 @@ describe('手机上的混合余额', () => {
       '/old': { accounts: [{ id: 'default', usage: claude(0, 0) }] },
     });
     const balance = balances.get(mixedBalanceKeyOfSourceRoute('auto:anthropic'));
-    // 2026-12-05 规则：多账号池只要有可运行账号，整池按周期余量汇总 (a 周限 90% + team 周限 60% = 75%)，
-    // 单账号成员格 anthropic 仍展示其立即可用 20%（受 5h 约束），old 关掉不算。
+    // 2026-12-06 规则：平时 5h > 0% 时直接显示周期余量（a 周限 90% + team 周限 60% = 75%），
+    // 单账号成员格 anthropic 同样显示周限 90%（只有 5h=0% 限流才降到 0%），old 关掉不算。
     expect(balance?.left).toBe(75);
     expect(balance?.members.map((member) => [member.name, member.left, member.off])).toEqual([
-      ['anthropic', 20, false],
+      ['anthropic', 90, false],
       ['team', 60, false],
       ['old', 100, true],
     ]);
