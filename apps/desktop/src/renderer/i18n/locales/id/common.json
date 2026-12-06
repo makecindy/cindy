@@ -20009,6 +20009,7 @@
         "compactNothing": "Belum ada yang bisa dipadatkan",
         "sessionBranches": "Branch sesi",
         "copySessionLink": "Salin tautan sesi",
+        "deliveryReceipt": "Hasil ini",
         "mutedByProject": "Dari proyek"
       },
       "sessionBranches": {
@@ -26690,6 +26691,55 @@
       "noAttentionTasks": "Saat ini tidak ada Tugas yang menunggu perhatian kamu",
       "notificationsMuted": "Notifikasi untuk Tugas ini dibisukan",
       "notificationsUnmuted": "Notifikasi untuk Tugas ini diaktifkan kembali"
+    }
+  },
+  "deliveryReceipt": {
+    "title": "Hasil ini",
+    "loading": "Membaca hasil ini…",
+    "loadFailed": "Tidak bisa membaca hasil ini",
+    "copied": "Tautan disalin",
+    "copyFailed": "Gagal menyalin tautan",
+    "copyLink": "Salin tautan",
+    "close": "Tutup",
+    "status": "Status",
+    "workingDir": "Direktori kerja",
+    "branch": "Branch",
+    "changes": "Yang berubah",
+    "verification": "Perintah yang dijalankan",
+    "outputs": "Yang dihasilkan",
+    "pullRequest": "Pull request",
+    "ci": "CI",
+    "ciNone": "Tidak ada pull request",
+    "unknown": "Tidak diketahui",
+    "more": "{{count}} lagi",
+    "conversationOnly": "Tugas ini hanya berisi percakapan. Tidak ada berkas yang diubah atau dihasilkan.",
+    "outcome": {
+      "failed": "Gagal",
+      "testsFailed": "Tes gagal",
+      "ok": "Berhasil"
+    },
+    "phaseValue": {
+      "running": "Berjalan",
+      "waiting-permission": "Menunggu persetujuanmu",
+      "waiting-answer": "Menunggu jawabanmu",
+      "errored": "Terjadi error",
+      "usage-limit": "Batas penggunaan tercapai",
+      "finished": "Giliran ini selesai",
+      "idle": "Menganggur"
+    },
+    "ciValue": {
+      "unknown": "Tidak diketahui",
+      "none": "Belum dijalankan",
+      "passed": "Lulus",
+      "failed": "Gagal",
+      "pending": "Masih berjalan"
+    },
+    "next": "Berikutnya",
+    "nextValue": {
+      "waiting-answer": "Menunggu jawabanmu",
+      "waiting-approval": "Menunggu persetujuanmu",
+      "waiting-merge": "Menunggu merge",
+      "none": "Tidak ada yang menunggu"
     }
   },
   "cloudComputer": {

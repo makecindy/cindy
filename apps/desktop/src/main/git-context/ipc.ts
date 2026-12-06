@@ -698,14 +698,14 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
       remoteSessionId = requireString(obj?.sessionId, 'sessionId');
       rawQueries = obj?.queries;
     }
-    const forceRefresh =
-      !remoteSessionId &&
-      Boolean(
-        options &&
-        typeof options === 'object' &&
-        !Array.isArray(options) &&
-        (options as { refresh?: unknown }).refresh === true,
-      );
+    const optionRecord =
+      !remoteSessionId && options && typeof options === 'object' && !Array.isArray(options)
+        ? (options as { refresh?: unknown; waitForFresh?: unknown })
+        : null;
+    const forceRefresh = optionRecord?.refresh === true;
+    // 过期但仍在 stale 窗内时，默认先回旧缓存再后台复核。本次结果要等这次复核，
+    // 不能把过期的「通过」固定下来。远程调用不接受这个选项。
+    const waitForFresh = forceRefresh || optionRecord?.waitForFresh === true;
     if (forceRefresh) {
       assertTrustedAppRendererEvent(event);
     }
@@ -767,7 +767,8 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
     }
     const statuses = await prStatusService!.getStatuses(parsed, {
       remote: remoteSessionId !== null,
-      ...(forceRefresh ? { waitForFresh: true, refresh: true } : {}),
+      ...(waitForFresh ? { waitForFresh: true } : {}),
+      ...(forceRefresh ? { refresh: true } : {}),
     });
     return statuses.map(withoutPrMetadata);
   };

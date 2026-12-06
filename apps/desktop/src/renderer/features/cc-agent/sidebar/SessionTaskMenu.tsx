@@ -43,6 +43,7 @@ import { setSessionNotificationsMuted } from './sessionNotificationMute';
 import { isSessionProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
 import { useAllProjectInfo } from '../hooks/useProjectInfo';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
+import { requestOpenDeliveryReceipt } from './deliveryReceiptRequest';
 import { readPluginUiEntries, PluginUiSessionMenuItems } from '@/cindy-brain/PluginUiContributions';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 
@@ -393,6 +394,7 @@ function ActiveSessionTaskMenu({
             </DropdownMenuItem>
           )}
           {typeof copy === 'function' ? copy(effectiveCopyShortcut) : copy}
+          {!guest && !empty && !session.deviceLinkDeviceId && !session.remoteHostId && item('deliveryReceipt', () => requestOpenDeliveryReceipt(session.id))}
           {session.status === 'active' &&
             (hosted && !guest ? (
               <DropdownMenuSub>

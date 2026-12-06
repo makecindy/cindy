@@ -384,6 +384,54 @@ describe('PrStatusService', () => {
     expect(fetchPr).toHaveBeenCalledTimes(3);
   });
 
+  it('waitForFresh waits for the stale-window recheck instead of returning the old checks', async () => {
+    let now = 0;
+    let resolveFetch!: (value: PrRemoteState) => void;
+    const fetchPr = vi.fn(async () => remote({
+      checks: { total: 1, passed: 1, failed: 0, pending: 0, skipped: 0 },
+    }));
+    const svc = new PrStatusService({
+      readToken: TOKEN_OK, fetchPr, cacheTtlMs: 100, staleTtlMs: 1_000, now: () => now,
+    });
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ checks: { passed: 1, failed: 0 } });
+    now = 200;
+    fetchPr.mockImplementation(() => new Promise<PrRemoteState>((resolve) => {
+      resolveFetch = resolve;
+    }));
+    const pending = svc.getStatuses([Q], { waitForFresh: true });
+    await vi.waitFor(() => expect(fetchPr).toHaveBeenCalledTimes(2));
+    resolveFetch(remote({
+      checks: { total: 1, passed: 0, failed: 1, pending: 0, skipped: 0 },
+    }));
+    expect((await pending)[0]).toMatchObject({ checks: { passed: 0, failed: 1 } });
+  });
+
+  it('waitForFresh does not keep a stale passed result during a rate-limit backoff', async () => {
+    let now = 0;
+    let limited = false;
+    const fetchPr = vi.fn(async () => {
+      if (limited) throw Object.assign(new Error('GITHUB_HTTP_403'), { status: 403 });
+      return remote({ checks: { total: 1, passed: 1, failed: 0, pending: 0, skipped: 0 } });
+    });
+    const svc = new PrStatusService({
+      readToken: TOKEN_OK, fetchPr, cacheTtlMs: 100, staleTtlMs: 1_000, forbiddenCacheTtlMs: 30_000, now: () => now,
+    });
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ checks: { passed: 1 } });
+    now = 200;
+    limited = true;
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ checks: { passed: 1 } });
+    await vi.waitFor(async () => {
+      expect(fetchPr).toHaveBeenCalledTimes(2);
+      expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: true, checks: { passed: 1 } });
+      expect(fetchPr).toHaveBeenCalledTimes(2);
+    });
+    expect((await svc.getStatuses([Q], { waitForFresh: true }))[0]).toMatchObject({
+      ok: false,
+      reason: 'fetch-failed',
+    });
+    expect(fetchPr).toHaveBeenCalledTimes(2);
+  });
+
   it('并发同一 PR 只发一次请求(in-flight 去重)', async () => {
     let resolveFetch!: (v: PrRemoteState) => void;
     const fetchPr = vi.fn(() => new Promise<PrRemoteState>((res) => (resolveFetch = res)));
