@@ -1455,8 +1455,11 @@ function ModelSelectorContentView({
   // Account pools belong to the local source. A remote catalog may be displayed
   // while this machine has Anthropic configured, but its pool cannot describe that
   // remote device's runtime account selection.
+  const localProviderGroups = useLocalProviderGroups();
   const poolAttributionEnabled =
-    !deviceId && !taskStarted && !mixedCatalog && localProviders.providers.some((provider) => provider.id === 'anthropic');
+    !deviceId && !taskStarted && !mixedCatalog &&
+    localProviderGroups.anthropic === undefined &&
+    localProviders.providers.some((provider) => provider.id === 'anthropic');
   const poolAttributionScope = poolAttributionEnabled
     ? `local-new:${localProviders.providers.map((provider) => provider.id).join(',')}`
     : 'legacy';
@@ -1793,7 +1796,6 @@ function ModelSelectorContentView({
   // 任务所在电脑那一格:本机任务用本机目录与可见性偏好;被控电脑上的任务用被控电脑的目录与它的
   // 可见性快照(顺序沿用被控端快照,不套本机排序,同远程控制)。
   const homeDeviceProviders = useDeviceProviders(homeDeviceId);
-  const localProviderGroups = useLocalProviderGroups();
   // 供应商组(provider-groups.md §10)：组里的电脑与分享收起，只列组那一项。组可以在其他电脑上
   // (看它们目录里的组摘要)，也可以是任务所在电脑自己建的(本机任务读本机设置，被控电脑上的任务看那台的
   // 目录)。任务此刻正在组员上运行也照样收起，显示在组那一项下(2026-10-11 用户要求：组里的都聚合成一项)。
