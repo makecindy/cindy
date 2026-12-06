@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -21,6 +21,7 @@ import {
   type ThreadStartResponse,
 } from '../../../../../../packages/maker-core/src/agents/codex/app-server/protocol.js';
 import { createStdioTransport } from '../../../../../../packages/maker-core/src/agents/codex/app-server/stdioTransport.js';
+import { prepareCodexCustomContextCatalog } from '../codex-custom-context-catalog.js';
 
 const repoRoot = path.resolve(fileURLToPath(new URL('.', import.meta.url)), '../../../../../..');
 const codexBinary =
@@ -129,16 +130,25 @@ describe.skipIf(!codexBoundaryAvailable)('Codex custom exec function adapter E2E
     while (cleanups.length > 0) await cleanups.pop()?.();
   });
 
-  it('reads a fixture through a real commandExecution and returns it without Web Search', async () => {
+  // Native integration: #12727 generated unknown-model instructions must match the
+  // declared tools while preserving shell-backed patching. Scripted Responses
+  // validate execution and wire instructions, not a natural model's first choice.
+  it.each(['read', 'fallback-patch'] as const)('runs a real commandExecution without Web Search (%s)', async (mode) => {
     const providerRequests: Array<Record<string, unknown>> = [];
     const codexRequests: Array<Record<string, unknown>> = [];
     const idPrefixViolations: string[] = [];
     let execFunctionName = '';
-    const command =
+    const patch = '*** Begin Patch\n*** Update File: issue-3168-fixture.txt\n@@\n-old\n+new\n*** End Patch';
+    const command = mode === 'fallback-patch'
+      ? process.platform === 'win32'
+        ? `& '${codexBinary.replace(/'/g, "''")}' --codex-run-as-apply-patch @'\n${patch}\n'@`
+        : `apply_patch <<'PATCH'\n${patch}\nPATCH`
+      :
       process.platform === 'win32'
         ? "Get-Content -LiteralPath 'issue-3168-fixture.txt' -Raw"
         : "cat 'issue-3168-fixture.txt'";
     const code = [
+      ...(mode === 'fallback-patch' ? ['text(JSON.stringify({patchType: typeof tools.apply_patch}));'] : []),
       'const result = typeof tools.exec_command === "function"',
       `  ? await tools.exec_command(${JSON.stringify({ cmd: command })})`,
       `  : await tools.shell_command(${JSON.stringify({ command })});`,
@@ -271,7 +281,11 @@ describe.skipIf(!codexBoundaryAvailable)('Codex custom exec function adapter E2E
     const workingDir = path.join(tempRoot, 'workdir');
     mkdirSync(codexHome, { recursive: true });
     mkdirSync(workingDir, { recursive: true });
-    writeFileSync(path.join(workingDir, 'issue-3168-fixture.txt'), fixtureContents);
+    writeFileSync(path.join(workingDir, 'issue-3168-fixture.txt'), mode === 'fallback-patch' ? 'first\nold\nthird\n' : fixtureContents);
+    const catalog = mode === 'fallback-patch'
+      ? await prepareCodexCustomContextCatalog({ binaryPath: codexBinary, codexHome,
+        modelId: 'stealth/ox-alpha', contextWindow: 272_000 })
+      : undefined;
     writeFileSync(
       path.join(codexHome, 'config.toml'),
       `
@@ -304,6 +318,7 @@ stream_max_retries = 0
       createTransport: () =>
         createStdioTransport({
           binaryPath: codexBinary,
+          extraArgs: catalog?.extraArgs,
           cwd: workingDir,
           env: {
             ...process.env,
@@ -393,7 +408,18 @@ stream_max_retries = 0
     const execOutput = secondInput.find(
       (item) => item.type === 'function_call_output' && item.call_id === 'exec-call-1',
     );
-    expect(JSON.stringify(execOutput?.output)).toContain(fixtureContents);
+    if (mode === 'fallback-patch') {
+      expect(JSON.stringify(execOutput?.output)).toContain('Success. Updated');
+      expect(JSON.stringify(execOutput?.output)).toContain('undefined');
+      expect(await readFile(path.join(workingDir, 'issue-3168-fixture.txt'), 'utf8')).toBe('first\nnew\nthird\n');
+      const instructions = JSON.stringify(codexRequests[0]);
+      expect(instructions).toContain('Follow the current tool declarations');
+      expect(instructions).toContain('shell command `apply_patch`');
+      expect(instructions).not.toContain('Use the `apply_patch` tool to edit files (NEVER');
+      expect((codexRequests[1]?.input as unknown[])[0]).toEqual((codexRequests[0]?.input as unknown[])[0]);
+    } else {
+      expect(JSON.stringify(execOutput?.output)).toContain(fixtureContents);
+    }
     expect(completedItems).toContainEqual(
       expect.objectContaining({
         type: 'agentMessage',
