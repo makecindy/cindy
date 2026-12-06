@@ -3659,8 +3659,8 @@ async function createCodexProxyHandle(
       // as valid ResponseItems (#4251). The adapter keeps its own compressed/MIME rejections.
       return chainResponseTransforms(
         createResponsesNullArrayRepairTransform(response),
-        createCodexCollaborationMarkerTransform(response),
         execAdapter.createResponseTransform(ctx.reqId, response),
+        createCodexCollaborationMarkerTransform(response),
       );
     },
     // 常规 session proxy 继续读取当前全局 spawn 形态；control-plane proxy 在创建时
