@@ -10522,7 +10522,7 @@ export class PiAgent extends BaseAgent {
        */
       const isFullAccessNow = (): boolean => getPermissionCtx().permissionMode === 'bypassPermissions';
       /**
-       * MCP 逐次确认、AI ask 和 IM 策略不覆盖主人当前选择的 Full access；
+       * MCP 逐次确认、AI ask 和 IM 策略不覆盖用户当前选择的 Full access；
        * 需要用户输入或明确确认的控制面操作仍保留。
        */
       const requestUserConfirmation = async (
@@ -10555,7 +10555,7 @@ export class PiAgent extends BaseAgent {
         // 已把普通 bypass 拦在冒泡之前,但档位是热切换的:confirm 冒泡之后用户仍可能切到 Full access。此时
         // MCP 策略 / 灰区审阅 / 弹窗都不该再改变「全放行」语义,也不该因为没有 resolver 就
         // 拒掉工具调用(与 auto 分支既有的 modeAfterReview bypass 收口同口径)。
-        // IM 任务中主人显式切档与普通任务一致，不再由本轮旧策略阻塞。
+        // IM 任务中用户显式切档与普通任务一致，不再由本轮旧策略阻塞。
         if (controlPlaneWrite) {
           sendPermissionResolution(await requestUserConfirmation({
             forcePrompt: true,

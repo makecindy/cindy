@@ -1,11 +1,11 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { ChevronRight, ListTodo, X } from 'lucide-react';
+import { ChevronRight, ListTodo, MoreHorizontal, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Tip } from '@/components/ui/tooltip';
-import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
 import { SidebarRightStatusIndicator } from '@/features/cc-agent/sidebar/SidebarRightStatusIndicator';
 import { getSessionDisplayTitle } from '@/features/cc-agent/lib/sessionDisplayTitle';
 import { formatSidebarTime } from '@/features/cc-agent/lib/formatSidebarTime';
@@ -19,6 +19,7 @@ import { providerTaskSummary, type ProviderTaskRow, type ProviderTaskStatus } fr
 import './provider-tasks-in-use.css';
 
 type Summary = ReturnType<typeof providerTaskSummary>;
+export interface ProviderTaskUsage { rows: readonly ProviderTaskRow[]; summary: Summary }
 const key = 'settings.providers.tasksInUse';
 
 export function ProviderTaskStatusDot({ status }: { status: ProviderTaskStatus }) {
@@ -53,7 +54,7 @@ export function ProviderTaskPill({ summary, onClick }: { summary: Summary; onCli
   </Tip>;
 }
 
-export function ProviderTaskMenuItem({ summary, onClick }: { summary: Summary; onClick: () => void }) {
+export function ProviderTaskMenuItem({ summary, onClick, separator = true }: { summary: Summary; onClick: () => void; separator?: boolean }) {
   const { t } = useTranslation();
   return <>
     <DropdownMenuItem onSelect={onClick} aria-haspopup="dialog" className="gap-2.5">
@@ -61,14 +62,56 @@ export function ProviderTaskMenuItem({ summary, onClick }: { summary: Summary; o
       <span>{t(`${key}.menu`)}</span>
       <span className="ml-auto text-12 text-[var(--cmd-palette-item-meta)]"><TaskStatusLabel summary={summary} /></span>
     </DropdownMenuItem>
-    <DropdownMenuSeparator />
+    {separator && <DropdownMenuSeparator />}
   </>;
+}
+
+
+/** One task entry controller for every detail header; no data hooks in the header itself. */
+export function useProviderTaskHeader(usage?: ProviderTaskUsage, options?: {
+  provider?: ProviderView; providerName?: string; providerCatalog?: readonly ProviderView[];
+  pluginModels?: readonly { id: string; name: string }[];
+}) {
+  const { t } = useTranslation();
+  const rootRef = useRef<HTMLDivElement>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const [open, setOpen] = useState(false);
+  const show = () => setOpen(true);
+  const close = () => {
+    const pill = rootRef.current?.querySelector<HTMLElement>('[data-provider-tasks-pill] button');
+    returnFocus.current = pill && !pill.closest('[inert]') ? pill
+      : rootRef.current?.querySelector<HTMLElement>('[data-provider-tasks-overflow-trigger]') ?? null;
+    setOpen(false);
+  };
+  const hasTasks = !!usage?.summary.total;
+  const menuItem = (collapsed: boolean) => collapsed && hasTasks && usage
+    ? <ProviderTaskMenuItem summary={usage.summary} onClick={show}/> : null;
+  const runningDot = (collapsed: boolean) => collapsed && !!usage?.summary.counts.running
+    ? <span data-testid="provider-tasks-overflow-running" className="absolute right-0.5 top-0.5 inline-flex size-1.5 rounded-full ring-2 ring-[var(--settings-theme-card-bg)]"><ProviderTaskStatusDot status="running"/></span> : null;
+  const onCloseAutoFocus = (event: Event) => { if (open) event.preventDefault(); };
+  return {
+    rootRef,
+    usageStatus: hasTasks && usage ? <span data-provider-tasks-pill><ProviderTaskPill summary={usage.summary} onClick={show}/></span> : undefined,
+    menuItem, runningDot, onCloseAutoFocus,
+    // Received shares have no existing overflow action. Only create a menu when
+    // the task entry actually folds, leaving the existing Leave action intact.
+    overflowOnly: (collapsed: boolean) => collapsed && hasTasks ? <DropdownMenu>
+      <DropdownMenuTrigger asChild><Tip text={t('settings.providers.detail.moreActionsAria')}>
+        <button type="button" data-provider-tasks-overflow-trigger data-settings-search-action="Opens the menu holding the collapsed task list entry; changes no setting" aria-label={t('settings.providers.detail.moreActionsAria')}
+          className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-hover)] text-[var(--text-tertiary)]">
+          <MoreHorizontal size={18}/>{runningDot(collapsed)}
+        </button>
+      </Tip></DropdownMenuTrigger>
+      <DropdownMenuContent align="end" onCloseAutoFocus={onCloseAutoFocus}>{usage && <ProviderTaskMenuItem summary={usage.summary} onClick={show} separator={false}/>}</DropdownMenuContent>
+    </DropdownMenu> : null,
+    dialog: open && usage && options ? <ProviderTasksDialog {...options} rows={usage.rows} summary={usage.summary} onClose={close} returnFocus={returnFocus}/> : null,
+  };
 }
 
 const BATCH_SIZE = 20;
 
-export function ProviderTasksDialog({ provider, providerCatalog, rows, summary, onClose, returnFocus }: {
-  provider: ProviderView; providerCatalog: readonly ProviderView[]; rows: readonly ProviderTaskRow[]; summary: Summary;
+export function ProviderTasksDialog({ provider, providerName, providerCatalog = [], pluginModels, rows, summary, onClose, returnFocus }: {
+  provider?: ProviderView; providerName?: string; providerCatalog?: readonly ProviderView[]; pluginModels?: readonly { id: string; name: string }[]; rows: readonly ProviderTaskRow[]; summary: Summary;
   onClose: () => void; returnFocus: RefObject<HTMLElement | null>;
 }) {
   const { t } = useTranslation();
@@ -111,7 +154,7 @@ export function ProviderTasksDialog({ provider, providerCatalog, rows, summary, 
     // back to the selected provider's catalog if it has absorbed the old connection.
     const source = providerCatalog.find(candidate => candidate.id === route.providerId) ?? provider;
     const agent = dbToMakerAgentKind(route.agentKind);
-    const modelName = findCatalogModel(source, route.model, agent)?.name
+    const modelName = row.modelName ?? pluginModels?.find(model => model.id === route.model)?.name ?? findCatalogModel(source, route.model, agent)?.name
       ?? findCatalogModel(provider, route.model, agent)?.name
       ?? displayNameOfStoredModelId(route.model);
     const routingLabelClass = 'relative shrink-0 rounded-full bg-[var(--surface-chip)] px-2 py-px text-11 leading-[1.455] text-[var(--text-secondary)]';
@@ -160,7 +203,7 @@ export function ProviderTasksDialog({ provider, providerCatalog, rows, summary, 
       }} className="modal-panel fixed left-1/2 top-1/2 z-modal-raised flex max-h-[min(640px,85vh)] w-[min(620px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden">
         <div className="flex shrink-0 items-start gap-3 px-5 py-4">
           <div className="min-w-0 flex-1">
-            <Dialog.Title className="text-15 font-medium leading-[1.333] text-[var(--text-primary)]">{t(`${key}.title`, { provider: providerDisplayName(provider, t) })}</Dialog.Title>
+            <Dialog.Title className="text-15 font-medium leading-[1.333] text-[var(--text-primary)]">{t(`${key}.title`, { provider: providerName ?? (provider ? providerDisplayName(provider, t) : '') })}</Dialog.Title>
             <Dialog.Description className="mt-1 flex items-center gap-1 text-12 leading-[1.333] text-[var(--text-tertiary)]">
               {summary.status !== 'idle' && <><TaskStatusLabel summary={summary} /><span aria-hidden>·</span></>}
               <span>{summary.truncated ? t(`${key}.totalAtLeast`, { amount: summary.total }) : t(`${key}.total`, { count: summary.total })}</span>

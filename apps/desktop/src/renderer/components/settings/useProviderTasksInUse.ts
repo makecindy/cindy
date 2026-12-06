@@ -8,7 +8,7 @@ import { usePublishedAutomationScheduleSessionIndex } from '@/features/cc-agent/
 import { makerChatStore } from '@/lib/makerChatStore';
 import { worktreeCreationStore } from '@/lib/worktreeCreationStore';
 import type { ProviderView } from '@cindy/model-providers';
-import { selectProviderTasks, rankProviderTasks, providerTaskSummary } from './providerTaskRows';
+import { selectProviderTasks, rankProviderTasks, providerTaskSummary, attributeProviderTask, type ProviderTaskRouteIndex } from './providerTaskRows';
 
 function subscribeExtraStatus(notify: () => void) {
   const offChat = makerChatStore.subscribeAll(notify);
@@ -16,13 +16,26 @@ function subscribeExtraStatus(notify: () => void) {
   return () => { offChat(); offWorktree(); };
 }
 
-export function useProviderTasksInUse(providerId: string, providers: readonly ProviderView[]) {
+export function useProviderTasksInUse(providerId: string, providers: readonly ProviderView[], index?: ProviderTaskRouteIndex) {
   const { sessions } = useCCSessions({ includeArchived: 'active' });
   const selfDeviceId = useCurrentAuthDeviceId();
   const { displayRunningSessionIds, localActivities } = useLocalSessionDisplayActivity(sessions);
   const attention = useSessionAttentionKindsWithOrcaLeads();
   const schedules = usePublishedAutomationScheduleSessionIndex();
-  const candidates = useMemo(() => selectProviderTasks(sessions, providers, providerId, selfDeviceId), [sessions, providers, providerId, selfDeviceId]);
+  const matches = useMemo(() => {
+    if (!index) return { candidates: selectProviderTasks(sessions, providers, providerId, selfDeviceId), names: new Map<string, string>() };
+    const candidates: typeof sessions = [];
+    const names = new Map<string, string>();
+    const currentIndex = { ...index, selfDeviceId };
+    for (const session of sessions) {
+      const attribution = attributeProviderTask(session, currentIndex);
+      if (attribution?.key !== providerId) continue;
+      candidates.push(session);
+      if (attribution.modelName) names.set(session.id, attribution.modelName);
+    }
+    return { candidates, names };
+  }, [sessions, providers, providerId, selfDeviceId, index]);
+  const { candidates, names } = matches;
   // The sidebar also projects pending issue cards and worktree creation/failure.
   // Subscribe once for the selected provider rather than mounting a listener per row.
   const getExtraStatus = useMemo(() => {
@@ -46,7 +59,7 @@ export function useProviderTasksInUse(providerId: string, providers: readonly Pr
     };
   }, [candidates]);
   const localStatus = useSyncExternalStore(subscribeExtraStatus, getExtraStatus, getExtraStatus);
-  const rows = useMemo(() => rankProviderTasks(candidates, displayRunningSessionIds, localActivities, attention, schedules, localStatus), [candidates, displayRunningSessionIds, localActivities, attention, schedules, localStatus]);
+  const rows = useMemo(() => rankProviderTasks(candidates, displayRunningSessionIds, localActivities, attention, schedules, localStatus).map(row => ({ ...row, modelName: names.get(row.session.id) })), [candidates, displayRunningSessionIds, localActivities, attention, schedules, localStatus, names]);
   // The hook already subscribes to this bucket. Check the raw cache, not the
   // filtered provider candidates or the snapshot with optimistic creation previews.
   const truncated = sessionsStore.isAtLimit('active');

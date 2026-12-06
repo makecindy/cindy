@@ -294,7 +294,7 @@ export function useSessionFollowers(session: Session): TaskBotIdentity[] {
 }
 
 /**
- * 这件任务是哪位伙伴自己开的后台任务(委派子任务);主人的任务被伙伴接手只算「在跟进」,
+ * 这件任务是哪位伙伴自己开的后台任务(委派子任务);用户的任务被伙伴接手只算「在跟进」,
  * 不算伙伴的后台任务。已归档的后台任务仍标归属。旧宿主没有这份投影时不猜。
  */
 export function useSessionDelegatingBot(session: Session): BotProfile | null {

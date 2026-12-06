@@ -182,7 +182,7 @@ describe('Telegram async card delivery', () => {
     expect(f.handlers.size).toBe(0);
   });
 
-  it('群聊提问卡附带斜体主人署名，私聊不附带', async () => {
+  it('群聊提问卡附带斜体所属用户署名，私聊不附带', async () => {
     const run = async (directMessage: boolean) => {
       const router = createMsgOpResultRouter();
       const frames: HookMessage[] = [];
