@@ -52,6 +52,13 @@ export interface WorktreeMeta {
   multibox?: boolean;
   /** Multibox 返回的引擎环境变量（如 Unity 的 `UNITY_PROJECT_PATH`），供终端等子进程注入。 */
   multiboxEnv?: Record<string, string>;
+
+  /**
+   * Stable account that created this registration. Written at creation so a registry shared by
+   * every account on this Host can be projected back onto one owner; the generation is not
+   * stored because a re-login on the same device keeps the same account.
+   */
+  ownerStamp?: { dataOwnerId: string };
 }
 
 export type WorktreeErrorKind =

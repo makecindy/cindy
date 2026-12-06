@@ -518,7 +518,8 @@ export function buildStepFunPlanUsageCard(
   now = Date.now(),
 ): UsageCardAccount {
   const format = new Intl.NumberFormat(locale);
-  const windows = currentStepFunPlanBuckets(snapshot, now).map((bucket, index) => ({
+  const buckets = currentStepFunPlanBuckets(snapshot, now);
+  const windows = buckets.map((bucket, index) => ({
     key: `stepfun-plan-${index}`,
     title: t('providerAccountUsage.stepFunPlan.allowance'),
     showRemaining: true,
@@ -527,9 +528,13 @@ export function buildStepFunPlanUsageCard(
   }));
   return {
     title: 'Step Plan', windows, updatedAt: snapshot?.fetchedAt,
-    details: currentStepFunPlanBuckets(snapshot, now).map(bucket =>
-      `${format.format(BigInt(bucket.remaining))} / ${format.format(BigInt(bucket.total))} Credits`,
-    ),
+    details: buckets.flatMap(bucket => {
+      const credits = `${format.format(BigInt(bucket.remaining))} / ${format.format(BigInt(bucket.total))} Credits`;
+      const at = formatPlanPeriodEndAt(bucket.resetsAt ?? bucket.expiresAt, now, locale);
+      return at ? [credits, t(bucket.resetsAt === null
+        ? 'providerAccountUsage.stepFunPlan.expiresAt'
+        : 'providerAccountUsage.stepFunPlan.resetsAt', { at })] : [credits];
+    }),
     emptyText: windows.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
   };
 }
@@ -545,7 +550,7 @@ function formatMimoCompactCredits(credits: number, locale?: string): string {
   }
 }
 
-function formatMimoPeriodEndAt(
+function formatPlanPeriodEndAt(
   resetsAtMs: number | null,
   nowMs: number,
   locale?: string,
@@ -602,7 +607,7 @@ export function buildMimoTokenPlanUsageCard(
       }),
     );
   }
-  const periodEndText = formatMimoPeriodEndAt(current.resetsAt, nowMs, locale);
+  const periodEndText = formatPlanPeriodEndAt(current.resetsAt, nowMs, locale);
   if (periodEndText) {
     details.push(
       t(

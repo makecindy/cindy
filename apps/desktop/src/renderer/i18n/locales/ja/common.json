@@ -47,7 +47,10 @@
   },
   "providerAccountUsage": {
     "stepFunPlan": {
-      "allowance": "プランの利用枠"
+      "allowance": "プランの利用枠",
+      "resetsAt": "リセット時刻 {{at}}",
+      "expiresAt": "有効期限 {{at}}",
+      "expiresIn": "あと {{time}} で期限切れ"
     },
     "bailian": {
       "dashboard": "百煉の使用量ページを開く",
@@ -1424,7 +1427,7 @@
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "この SSH タスクでは Harness を切り替えられません。現在の Harness のモデルを選ぶか、必要な Harness で新しい SSH タスクを作成してください。",
     "MODEL_SELECTION_UNAVAILABLE": "選択したモデルは、そのプロバイダーで利用できなくなりました。設定で接続を確認するか、利用可能なモデルを選び直してください。",
     "MODEL_CATALOG_UNCONFIRMED": "モデル一覧を確認できませんでした。選択したモデルは保持されています。モデル一覧を更新して再試行してください。",
-    "HARNESS_SWITCH_NOT_READY": "Harness の切り替えが完了していません。エラーの詳細を確認し、Harness の準備ができてから再試行してください。",
+    "HARNESS_SWITCH_NOT_READY": "Harness の切り替えがまだ完了していません。少し待ってから再試行してください。",
     "DEVICE_LINK_BUSY": "接続先のコンピュータが混み合っています。しばらくしてから再試行してください。",
     "INVALID_PARAMS": "入力内容が無効です。確認して再試行してください。",
     "PRECONDITION_FAILED": "現在の状態ではこの操作を実行できません。しばらくしてから再試行してください。",
@@ -1654,6 +1657,7 @@
     "routing": {
       "scopeMerged": "プロバイダー",
       "scopeRoutes": "スマートルーティング",
+      "scopeAll": "すべてのモデル",
       "left": "{{name}} は残り {{n}}% です。",
       "unread": "{{name}} はまだ取得できていません。",
       "expiring_other": "{{count}} 件の枠がまもなく満タンに戻ります。思いきり使えます",
@@ -1665,6 +1669,25 @@
       "modelSource": "{{model}} · {{name}}",
       "unreadable": "未取得",
       "a11y": "{{name}}、残り {{n}}%、{{detail}}"
+    },
+    "verdict": {
+      "none": "すべて使い切りました",
+      "unread": "残りをまだ取得できていません",
+      "empty": "残りを表示できるアカウントがまだありません",
+      "low": "{{n}} 件のアカウントがまもなく上限",
+      "usedOne": "{{name}} は使い切りました",
+      "usedMany": "{{n}} 件のアカウントを使い切りました",
+      "fineOne": "{{name}} は余裕があります",
+      "fineBoth": "どちらのアカウントも余裕があります",
+      "fineAll": "{{n}} 件すべてのアカウントに余裕があります",
+      "count": "{{n}} アカウント"
+    },
+    "pool": {
+      "lowAll": "すべてまもなく上限",
+      "low": "{{n}} 件がまもなく上限",
+      "usedAll": "すべて使い切り",
+      "used": "{{n}} 件使い切り",
+      "nextReset": "最初のリセット"
     },
     "alert": {
       "none": "すべて使い切りました",
@@ -1680,6 +1703,7 @@
       "lastsDays": "約{{n}}日",
       "lastsDaysShort": "{{n}}日",
       "resetsIn": "{{duration}}後にリセット",
+      "expiresAt": "{{date}}に期限切れ",
       "credits": "credits"
     },
     "a11y": {
@@ -25950,6 +25974,10 @@
       "deviceTitle": "スマートルーティング · {{device}}",
       "switched": "「{{name}}」がこのタスクを {{model}} に切り替えました",
       "switchUnavailable": "「{{name}}」には、今このタスクで使えるソースがありません。モデルは変更していません。",
+      "switchUnavailableWhy": "「{{name}}」には、今このタスクで使えるソースがありません。モデルは変更していません。{{reasons}}。",
+      "skippedSource": "{{source}}：{{reason}}",
+      "switchFailedWhy": "「{{name}}」に切り替えられませんでした：{{reason}}",
+      "taskGone": "このタスクが見つかりません。削除またはアーカイブされた可能性があります。",
       "selectedRouteUnavailable": "選択したルートには現在利用できるソースがないため、メッセージは送信されていません。",
       "chooseUnavailable": "「{{name}}」には今使えるソースがないため、選択しませんでした。",
       "mergedLabel_other": "{{name}} · ルート（ソース {{count}} 件）",
