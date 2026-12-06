@@ -74,6 +74,7 @@ import { SortableList, type SortableReorderMove } from '@/components/sidebar/Sor
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import { useSidebarMainViewMode } from '@/hooks/useSidebarCardMode';
+import { useSidebarHierarchy } from '@/hooks/useSidebarHierarchy';
 import { ProjectNode } from './ProjectNode';
 import { UnclassifiedSection } from './UnclassifiedSection';
 import { getSessionListCollapseView } from '../../lib/sessionListCollapse';
@@ -383,6 +384,7 @@ export function ProjectsSection({
   // 主列表显示形态(B 期):text 紧凑行 / list 满宽两行卡。独立于置顶段的三态设置。
   const { mode: taskListMode } = useTaskListMode();
   const { mode: mainViewMode } = useSidebarMainViewMode();
+  const { enabled: strongerHierarchy } = useSidebarHierarchy();
   const mainSessionVariant: 'text' | 'list' = mainViewMode === 'list' ? 'list' : 'text';
   // SortableList 只在自定义项目顺序且按项目分组时挂载。
   // 超过 20 项折叠溢出时仍保持可拖，落定后把被拖项精确并回全量顺序，保留折叠项原序。
@@ -1349,7 +1351,11 @@ export function ProjectsSection({
                 const showDeviceTrailingStatus =
                   !online || Boolean(sectionCollapsed && (sectionLamp.running || sectionLamp.dotTone));
                 return (
-                  <div key={key} className={cn('flex flex-col', prevExpandedWithContent && 'mt-2')}>
+                  <div
+                    key={key}
+                    data-sidebar-device-section="true"
+                    className={cn('flex flex-col', prevExpandedWithContent && 'mt-2')}
+                  >
                     {/* 设备分组头:可折叠。在线设备不画状态点;离线设备保留灰点与文字提示。 */}
                     <DeviceSectionHeader
                       deviceId={section.deviceId}
@@ -1366,6 +1372,7 @@ export function ProjectsSection({
                     >
                       <button
                         type="button"
+                        data-sidebar-device-header="true"
                         onClick={() => toggleDeviceSection(key)}
                         aria-expanded={!sectionCollapsed}
                         aria-label={
@@ -1374,28 +1381,57 @@ export function ProjectsSection({
                             : t('ccAgent.sidebar.deviceGroup.collapse')
                         }
                         className={cn(
-                          'flex h-6 min-w-0 flex-1 items-center gap-1 rounded-full pl-3',
+                          'flex min-w-0 flex-1 items-center',
+                          strongerHierarchy
+                            ? 'h-8 gap-1.5 rounded-lg pl-2'
+                            : 'h-6 gap-1 rounded-full pl-3',
                           mainSessionVariant === 'list' ? 'pr-2.5' : 'pr-2',
                           'text-[var(--cmd-palette-item-meta)] transition-colors hover:text-[var(--sidebar-nav-text)]',
                         )}
                       >
+                        {strongerHierarchy && (
+                          sectionCollapsed ? (
+                            <ChevronRight
+                              size={13}
+                              strokeWidth={2.2}
+                              data-sidebar-tree-chevron="true"
+                              className="shrink-0 text-[var(--text-primary)]"
+                              aria-hidden
+                            />
+                          ) : (
+                            <ChevronDown
+                              size={13}
+                              strokeWidth={2.2}
+                              data-sidebar-tree-chevron="true"
+                              className="shrink-0 text-[var(--text-primary)]"
+                              aria-hidden
+                            />
+                          )
+                        )}
                         {/* 设备名前放这台电脑自己的图标（与设备菜单、任务行尾同源），离线时压暗；
                             收起时的运行态与提醒点仍统一放在右侧状态槽。 */}
                         <LinkedDeviceIcon
                           deviceId={section.deviceId ?? 'self'}
-                          size={12}
-                          className={cn('mr-0.5', !online && 'opacity-50')}
+                          size={strongerHierarchy ? 15 : 12}
+                          className={cn(strongerHierarchy ? 'shrink-0' : 'mr-0.5', !online && 'opacity-50')}
                         />
-                        <span className="min-w-0 truncate text-11 font-medium tracking-[0.01em]">{name}</span>
-                        {sectionCollapsed ? (
-                          <ChevronRight
-                            size={11}
-                            strokeWidth={2}
-                            className="shrink-0 opacity-75"
-                            aria-hidden
-                          />
-                        ) : (
-                          <ChevronDown size={11} strokeWidth={2} className="shrink-0 opacity-75" aria-hidden />
+                        <span
+                          data-sidebar-device-title
+                          className="min-w-0 truncate text-11 font-medium tracking-[0.01em]"
+                        >
+                          {name}
+                        </span>
+                        {!strongerHierarchy && (
+                          sectionCollapsed ? (
+                            <ChevronRight
+                              size={11}
+                              strokeWidth={2}
+                              className="shrink-0 opacity-75"
+                              aria-hidden
+                            />
+                          ) : (
+                            <ChevronDown size={11} strokeWidth={2} className="shrink-0 opacity-75" aria-hidden />
+                          )
                         )}
                         {/* 右侧状态槽与项目/分组/任务行对齐同一垂直列：悬停或键盘聚焦操作按钮时
                             由 DeviceSectionHeader 原地替换，不再预先为隐藏按钮留白。 */}
@@ -1435,6 +1471,7 @@ export function ProjectsSection({
                     </DeviceSectionHeader>
                     <SectionCollapse collapsed={sectionCollapsed}>
                       <div
+                        data-sidebar-device-children
                         className={cn(
                           'flex flex-col gap-1',
                           section.entries.length > 0 && 'pt-1',
@@ -1666,6 +1703,7 @@ export function SessionGroupNode({
   sessionVariant: 'text' | 'list';
 }) {
   const { t } = useTranslation();
+  const { enabled: strongerHierarchy } = useSidebarHierarchy();
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const headerRef = useRef<HTMLDivElement>(null);
   const restoreHeaderFocusOnClose = useRef(false);
@@ -1679,6 +1717,7 @@ export function SessionGroupNode({
           菜单内容由调用方提供，固定分类不继承项目专属操作。 */}
       <div
         ref={headerRef}
+        data-sidebar-group-header="true"
         role="button"
         tabIndex={0}
         aria-expanded={!collapsed}
@@ -1702,17 +1741,29 @@ export function SessionGroupNode({
           }
         }}
         className={cn(
-          'group flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-full pl-3',
+          'group flex h-8 w-full cursor-pointer items-center rounded-full',
+          strongerHierarchy ? 'gap-1.5 pl-2' : 'gap-2.5 pl-3',
           sessionVariant === 'list' ? 'pr-2.5' : 'pr-2',
           'text-sm font-normal text-[var(--sidebar-list-muted)]',
           'transition-colors hover:bg-sidebar-item-hover',
         )}
       >
+        {strongerHierarchy && (
+          <Chevron
+            size={12}
+            strokeWidth={2}
+            aria-hidden
+            data-sidebar-tree-chevron="true"
+            className="shrink-0 text-[var(--text-tertiary)]"
+          />
+        )}
         {/* 与 ProjectNode 一致,仅收起时汇总运行态(动画挂 wrapper)。
             Cindy Make 等线条图标直接继承运行色。 */}
         <span
+          data-sidebar-project-icon="folder"
           className={cn(
-            'inline-flex shrink-0',
+            'inline-flex shrink-0 items-center justify-center',
+            strongerHierarchy && 'w-4',
             showRunning
               ? 'text-[var(--status-bar-accent)] session-status-breathing'
               : 'text-[var(--sidebar-list-muted)]',
@@ -1720,16 +1771,18 @@ export function SessionGroupNode({
         >
           {groupIcon ?? <MessagesSquare size={15} strokeWidth={1.8} aria-hidden />}
         </span>
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <span className="min-w-0 shrink truncate">
+        <div className={cn('flex min-w-0 flex-1 items-center gap-1.5', strongerHierarchy && 'ml-0.5')}>
+          <span data-sidebar-project-title className="min-w-0 shrink truncate">
             {groupTitle ?? t('ccAgent.sidebar.dialogues')}
           </span>
-          <Chevron
-            size={13}
-            strokeWidth={2}
-            aria-hidden
-            className="shrink-0 text-[var(--cmd-palette-item-meta)] opacity-0 transition-opacity duration-[120ms] group-hover:opacity-100"
-          />
+          {!strongerHierarchy && (
+            <Chevron
+              size={13}
+              strokeWidth={2}
+              aria-hidden
+              className="shrink-0 text-[var(--cmd-palette-item-meta)] opacity-0 transition-opacity duration-[120ms] group-hover:opacity-100"
+            />
+          )}
         </div>
         {/* 右侧状态槽与 ProjectNode / SessionItem 共用同一覆盖模式：静态下不给
             新建按钮预先留白，保证绿/蓝/红点贴齐同一垂直列；悬停或聚焦新建按钮时
@@ -1792,7 +1845,7 @@ export function SessionGroupNode({
       {/* 组内会话:与 ProjectNode 的会话区同款容器(gap / pt)
           与同一份折叠上限(getProjectSessionCollapseLimit)。 */}
       <SectionCollapse collapsed={collapsed} data-no-drag>
-        <div className="flex flex-col gap-0.5 pt-0.5">
+        <div data-sidebar-project-children className="flex flex-col gap-0.5 pt-0.5">
           <SessionEntryList
             sessions={sessions}
             activeSessionId={activeSessionId}

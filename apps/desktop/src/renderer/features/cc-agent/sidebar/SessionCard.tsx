@@ -1091,6 +1091,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
               非运行、内容长短都不变,始终渲染占位)。等待交互 TapTap 蓝高亮
               (--card-status-awaiting),其余状态统一走次级色。 */}
           <p
+            data-sidebar-task-summary={!awaitingText || undefined}
             data-split-group-drag-handle={splitDragHandleActive ? 'true' : undefined}
             data-no-drag={splitDragHandleActive ? 'true' : undefined}
             draggable={splitDragHandleActive}
@@ -1298,6 +1299,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
           {/* 预览:等待交互文案优先,否则显示稳定任务总结 / 最近消息。图标全部下沉到底部 meta 行,
             此处只放正文文字。固定占 2 行高度(2 × leading 1.4 = 2.8em),不足 2 行或无正文时留空。 */}
           <p
+            data-sidebar-task-summary={!awaitingText || undefined}
             data-split-group-drag-handle={splitDragHandleActive ? 'true' : undefined}
             data-no-drag={splitDragHandleActive ? 'true' : undefined}
             draggable={splitDragHandleActive}

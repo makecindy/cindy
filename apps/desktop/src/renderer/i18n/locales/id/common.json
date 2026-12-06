@@ -19685,6 +19685,13 @@
       "filterSummaryActive": "{{count}} aktif",
       "filterReset": "Atur ulang filter",
       "displayHeading": "Tampilan",
+      "strongerHierarchy": "Hierarki lebih jelas",
+      "hierarchyGuideLineHeading": "Garis panduan pohon",
+      "hierarchyGuideLine": {
+        "none": "Tidak ada",
+        "subtle": "Halus",
+        "strong": "Jelas"
+      },
       "taskInfoHeading": "Info sesi",
       "taskInfoSummaryNone": "Tidak ada",
       "taskInfoSummarySeparator": ", ",

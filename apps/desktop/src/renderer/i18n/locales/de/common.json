@@ -19702,6 +19702,13 @@
       "filterSummaryActive": "{{count}} aktiv",
       "filterReset": "Filter zurücksetzen",
       "displayHeading": "Anzeige",
+      "strongerHierarchy": "Klarere Hierarchie",
+      "hierarchyGuideLineHeading": "Baum-Führungslinien",
+      "hierarchyGuideLine": {
+        "none": "Keine",
+        "subtle": "Dezent",
+        "strong": "Deutlich"
+      },
       "taskInfoHeading": "Sitzungsinfo",
       "taskInfoSummaryNone": "Keine",
       "taskInfoSummarySeparator": ", ",
