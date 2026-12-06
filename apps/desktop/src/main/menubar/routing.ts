@@ -8,13 +8,24 @@
  *   - `buildMenubarRouting` matches those members to the sources the panel already reads and
  *     decides every number and sentence, the way `snapshot.ts` does for the flat view.
  *
- * A node's number is the average of the tubes directly below it (`averageRemainingPercent`, the
- * mixed-balance rule shared with the routing map), and each account reads the same window as its
- * own tube in the flat view, so a layer always adds up to the number the user tapped.
+ * A node's number aggregates its live subscription accounts via capacity-weighted pool math
+ * (`computeWeightedQuotaPool`, shared with the routing map and model selector): multi-account
+ * pools stay on weighted cycle capacity while any account is runnable, switch to dual-layer 5h
+ * mode only when every active account is 5h-blocked, and report expiring quota as % of full pool
+ * capacity (`summarizePoolExpiring`).
  */
 
-import { averageRemainingPercent, earliestExpiringPerAccount, expiringLeft } from '@cindy/maker-shared/mixed-balance';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import { averageRemainingPercent, earliestExpiringPerAccount } from '@cindy/maker-shared/mixed-balance';
 import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
+import {
+  computeWeightedQuotaPool,
+  isImminentRecoveryWindow,
+  projectPoolPercentAt,
+  summarizePoolExpiring,
+  type QuotaPoolMemberInput,
+} from '@cindy/maker-shared/quota-pool-math';
+import { modelBrand } from '@cindy/model-providers/model-brand';
 import type { ProviderView } from '@cindy/model-providers';
 
 import {
@@ -29,7 +40,6 @@ import {
   type MenubarSourceCell,
 } from '../../shared/menubarQuota.js';
 import {
-  modelGroupSourceKey,
   type ModelGroupsConfig,
   type ModelGroupSource,
 } from '../../shared/modelGroups.js';
@@ -114,18 +124,20 @@ export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRo
     mergedNames.set(route.id, route.name);
     if (route.hidden) continue;
     const children = expanded.filter((child) => child.parent?.id === route.id);
+    // Antigravity also serves Claude and GPT. Its own merged provider displays Gemini quota.
+    const geminiProvider = route.id === 'auto:antigravity';
     const members = route.sources.filter((source) => !source.off).map((source) => {
-      if (!source.sameModelsOnly) return member(source);
-      // An engine that lends only its same-named models: its balance here is those models' pool.
-      const key = modelGroupSourceKey({ providerId: source.providerId, ...(source.agentDeviceId ? { agentDeviceId: source.agentDeviceId } : {}) });
-      const lent = new Map<string, MenubarRouteModelRef>();
+      if (!source.sameModelsOnly && !geminiProvider) return member(source);
+      const models = new Map<string, MenubarRouteModelRef>();
       for (const child of children) {
         for (const candidate of child.candidates) {
-          if (candidate.off || modelGroupSourceKey({ providerId: candidate.providerId, ...(candidate.agentDeviceId ? { agentDeviceId: candidate.agentDeviceId } : {}) }) !== key) continue;
-          lent.set(candidate.model, modelRef(candidate.model));
+          if (candidate.off || candidate.providerId !== source.providerId || candidate.agentDeviceId !== source.agentDeviceId) continue;
+          if (source.accountId && candidate.accountId !== source.accountId) continue;
+          if (geminiProvider && modelBrand({ id: candidate.model })?.key !== 'google') continue;
+          models.set(candidate.model, modelRef(candidate.model));
         }
       }
-      return member(source, { models: [...lent.values()], partial: true });
+      return member(source, { models: [...models.values()], ...(source.sameModelsOnly ? { partial: true } : {}) });
     });
     if (members.length > 0) routes.push({ kind: 'merged', id: route.id, name: route.name, members });
   }
@@ -168,7 +180,14 @@ export interface MenubarRoutingHost {
    */
   routable: readonly MenubarSourceInput[];
   /** `backed`: used up yet still running, because credits or the account's own balance pay for it. */
-  read(source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): { cell: MenubarSourceCell; remaining: number | null; backed: boolean };
+  read(source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): {
+    cell: MenubarSourceCell;
+    remaining: number | null;
+    backed: boolean;
+    shortWindowBlocked?: boolean;
+    poolMember?: QuotaPoolMemberInput;
+    cycleExpiring?: { remaining: number; resetsAtMs: number; level: Exclude<MenubarLevel, 'normal'>; cycleFill?: number };
+  };
   /** Short countdown duration ("20h", "6时50分") matching the flat tubes. */
   shortDuration(ms: number): string;
   displayName(name: string): string;
@@ -193,13 +212,18 @@ export interface MenubarAlertTube {
   cell: MenubarSourceCell;
   /** Name the alert sentence uses ("Codex · own", "Anthropic"). */
   title: string;
+  shortWindowBlocked?: boolean;
   /** The account behind a leaf; a merged provider or a route has none. */
   source?: MenubarSourceInput;
 }
 
 interface ExpiringLeaf {
-  /** Source id so one account reached through several branches only counts once. */
+  /** Account identity key so one account reached through several branches only counts once. */
   key: string;
+  /** The pool member this invitation was read from; that member's capacity share weighs it. */
+  poolKey: string;
+  /** Display name for fallback matching in `summarizePoolExpiring`. */
+  name: string;
   /** Remaining percent (0–100) of the expiring quota. */
   remaining: number;
   /** Reset timestamp in ms. */
@@ -210,12 +234,17 @@ interface ExpiringLeaf {
 
 interface Built {
   node: MenubarRouteNode;
-  /** Percent the parent averages; null leaves it out of the average. */
+  /** Percent the parent averages when capacity pool inputs are absent; null leaves it out. */
   value: number | null;
   /** Credits or an account's own balance keep it running once its quota is used up; any tube below it counts. */
   backed: boolean;
+  shortWindowBlocked?: boolean;
   /** Unique measured subscription source ids behind this node (for volume width and `×N`). */
   accountIds: ReadonlySet<string>;
+  /** Unified capacity-weighted pool members behind this node (live measured subscriptions). */
+  poolMembers: readonly QuotaPoolMemberInput[];
+  /** Own (non-shared) pool members behind this node, used for pool-total expiring % denominators. */
+  ownPoolMembers: readonly QuotaPoolMemberInput[];
   /** Expiring-unused quotas among this node's descendants (or this leaf itself). */
   expiring: readonly ExpiringLeaf[];
   /** Earliest upcoming reset/replenish timestamp (ms) among descendants (or this leaf). */
@@ -261,6 +290,19 @@ function locationOf(source: MenubarSourceInput): string | undefined {
   return source.shared ? source.id : source.device?.id;
 }
 
+function accountKeyOf(source: MenubarSourceInput): string {
+  return source.kind === 'subscription' ? source.accountKeys?.[0] ?? source.id : source.id;
+}
+
+/**
+ * The "use freely" entries of one layer: each account once, by whichever of its quotas refills
+ * soonest (its detail page invites to every model pool on its own). The list, its badge count and
+ * its pool percent all read this one set, so the pie never counts quota the list does not show.
+ */
+function invitationsOf(leaves: readonly ExpiringLeaf[]): ExpiringLeaf[] {
+  return earliestExpiringPerAccount(leaves).sort((a, b) => a.resetsAt - b.resetsAt || b.remaining - a.remaining);
+}
+
 function matches(source: MenubarSourceInput, member: MenubarRouteMemberInput): boolean {
   if (source.kind === 'balance') return false;
   if (locationOf(source) !== member.agentDeviceId) return false;
@@ -272,7 +314,13 @@ function matches(source: MenubarSourceInput, member: MenubarRouteMemberInput): b
 }
 
 export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: MenubarRoutingHost): MenubarRouting | undefined {
-  if (routes.length === 0 || host.visible.length === 0) return undefined;
+  const standaloneGeminiModels = new Map(host.visible.flatMap((source) => {
+    if (source.kind !== 'subscription' || source.family !== 'plugin' || !isAntigravityProviderId(source.providerId, source.brand)) return [];
+    const ids = [...new Set(source.windows.flatMap((window) => window.models ?? []))];
+    const models = ids.filter((id) => modelBrand({ id })?.key === 'google').map((id) => ({ id, name: formatModelShort(id) }));
+    return [[source.id, models.length ? models : [{ id: 'gemini', name: 'Gemini' }]] as const];
+  }));
+  if (host.visible.length === 0 || (routes.length === 0 && standaloneGeminiModels.size === 0)) return undefined;
   const { t, displayName } = host;
   const nodes: Record<string, MenubarRouteNode> = {};
   const builtById = new Map<string, Built>();
@@ -282,43 +330,65 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     return built;
   };
   const orderOf = new Map(host.visible.map((source, index) => [source.id, index]));
+  const visibleById = new Map(host.visible.map((source) => [source.id, source]));
 
   const expiringLine = (count: number): string => t('headline.sentence', { text: t('routing.expiring', { count, n: count }) });
   const alertFor = (built: readonly Built[]): MenubarQuotaAlert | undefined =>
-    host.quotaAlert?.(built.map((item) => ({ cell: item.node.cell, title: item.node.title, ...(item.source ? { source: item.source } : {}) })));
+    host.quotaAlert?.(built.map((item) => ({
+      cell: item.node.cell,
+      title: item.node.title,
+      ...(item.shortWindowBlocked ? { shortWindowBlocked: true } : {}),
+      ...(item.source ? { source: item.source } : {}),
+    })));
   const expiringBadge = (count: number): string => t('routing.expiringBadge', { count, n: count });
 
   /** A single account, optionally read for particular models. */
   const leaf = (id: string, source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): Built => {
-    const { cell: baseCell, remaining: value, backed } = host.read(source, models);
+    const { cell: baseCell, remaining: value, backed, shortWindowBlocked, poolMember, cycleExpiring } = host.read(source, models);
     const liveReset = !baseCell.stale && typeof baseCell.resetsAtMs === 'number' && baseCell.resetsAtMs > host.nowMs
       ? baseCell.resetsAtMs
       : null;
-    // "Expiring" is the shared reminder: a long window resets within a day with quota still unused
+    // "Use freely" is the shared invitation: a long window resets within a day with quota still unused
     // at the current pace. Received shares belong to someone else and never trigger it.
     const isShared = source.kind === 'subscription' && Boolean(source.shared);
-    const isExpiring = !isShared && baseCell.unusedAtReset === true && baseCell.whenLevel !== 'normal'
+    const cellShowsExpiring = !isShared && baseCell.unusedAtReset === true && baseCell.whenLevel !== 'normal'
       && value !== null && liveReset !== null;
+    const expiringInfo = !isShared && !baseCell.stale
+      ? (cycleExpiring ?? (cellShowsExpiring ? { remaining: Math.round(value), resetsAtMs: liveReset, level: baseCell.whenLevel as Exclude<MenubarLevel, 'normal'>, cycleFill: baseCell.cycleFill } : null))
+      : null;
     const cell: MenubarSourceCell = {
       ...baseCell,
       id,
       emphasized: false,
-      ...(isExpiring ? { expiringPercent: Math.round(value) } : {}),
+      ...(cellShowsExpiring ? { expiringPercent: Math.round(value) } : {}),
     };
-    const meta = isExpiring ? host.expiringMeta?.(source, models) : undefined;
-    const expiring: ExpiringLeaf[] = isExpiring
+    const meta = expiringInfo || models?.length ? host.expiringMeta?.(source, models) : undefined;
+    const expiringKey = accountKeyOf(source);
+    const expiring: ExpiringLeaf[] = expiringInfo
       ? [{
-          key: source.id,
-          remaining: Math.round(value),
-          resetsAt: liveReset,
+          key: expiringKey,
+          poolKey: poolMember?.dedupeKey ?? expiringKey,
+          name: cell.name,
+          remaining: expiringInfo.remaining,
+          resetsAt: expiringInfo.resetsAtMs,
           item: {
             id: source.id,
-            cell: { ...cell, id: `exp:${source.id}`, emphasized: false },
+            cell: {
+              ...cell,
+              cycleFill: expiringInfo.cycleFill,
+              id: `exp:${source.id}`,
+              emphasized: false,
+              when: host.shortDuration(expiringInfo.resetsAtMs - host.nowMs),
+              whenLevel: expiringInfo.level,
+              resetsAtMs: expiringInfo.resetsAtMs,
+              unusedAtReset: true,
+              expiringPercent: expiringInfo.remaining,
+            },
             title: meta?.title || cell.name,
             ...(meta?.subtitle ? { subtitle: meta.subtitle } : {}),
             detailId: source.id,
             ...(meta?.detailGroupId ? { detailGroupId: meta.detailGroupId } : {}),
-            resetsAtMs: liveReset,
+            resetsAtMs: expiringInfo.resetsAtMs,
           },
         }]
       : [];
@@ -332,9 +402,12 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       headlineAlert: false,
       childIds: [],
       detailId: source.id,
+      ...(models?.length && meta?.detailGroupId ? { detailGroupId: meta.detailGroupId } : {}),
     };
     const accountIds = new Set<string>(value !== null && source.kind === 'subscription' ? [source.id] : []);
-    return keep({ node, value, backed, accountIds, expiring, nextResetAtMs: liveReset, order: orderOf.get(source.id) ?? Number.MAX_SAFE_INTEGER, source });
+    const poolMembers = poolMember ? [poolMember] : [];
+    const ownPoolMembers = poolMember && !isShared ? [poolMember] : [];
+    return keep({ node, value, backed, ...(shortWindowBlocked ? { shortWindowBlocked: true } : {}), accountIds, poolMembers, ownPoolMembers, expiring, nextResetAtMs: liveReset, order: orderOf.get(source.id) ?? Number.MAX_SAFE_INTEGER, source });
   };
 
   /** A member the panel has no source for: listed so the route's make-up stays complete. */
@@ -348,10 +421,14 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       },
       title: name, subtitle: '', headlinePrimary: '', headlineSecondary: null, headlineAlert: false, childIds: [],
     };
-    return keep({ node, value: null, backed: false, accountIds: new Set<string>(), expiring: [], nextResetAtMs: null, order: Number.MAX_SAFE_INTEGER });
+    return keep({ node, value: null, backed: false, accountIds: new Set<string>(), poolMembers: [], ownPoolMembers: [], expiring: [], nextResetAtMs: null, order: Number.MAX_SAFE_INTEGER });
   };
 
-  /** Several tubes read as one: a single tube at the average of `children`. */
+  /**
+   * Several tubes read as one: capacity-weighted via `computeWeightedQuotaPool` (Decision 2A),
+   * staying on weighted cycle capacity while any account is runnable and entering dual-layer
+   * 5h-throttled mode only when every active account is 5h-blocked, with pool-total expiring %.
+   */
   const group = (
     id: string,
     name: string,
@@ -359,39 +436,69 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     children: Built[],
     countKey: 'routing.accounts' | 'routing.sources' | 'routing.models',
   ): Built => {
-    const value = averageRemainingPercent(children.map((child) => child.value));
+    const groupPoolMembers = children.flatMap((child) => child.poolMembers);
+    const ownPoolMembers = children.flatMap((child) => child.ownPoolMembers);
+    const pool = groupPoolMembers.length > 0 ? computeWeightedQuotaPool(groupPoolMembers, host.nowMs) : null;
+    const value = pool?.usableNowPercent ?? averageRemainingPercent(children.map((child) => child.value));
+    const shortThrottled = pool?.shortThrottled === true;
     const backed = children.some((child) => child.backed);
     const accountIds = new Set<string>();
     for (const child of children) for (const accountId of child.accountIds) accountIds.add(accountId);
     const accountCount = accountIds.size > 1 ? accountIds.size : undefined;
-    const uniqueExpiring = earliestExpiringPerAccount(children.flatMap((child) => child.expiring))
-      .sort((a, b) => a.resetsAt - b.resetsAt || b.remaining - a.remaining);
-    const expiringPercent = expiringLeft(uniqueExpiring);
+    const expiringBuckets = children.flatMap((child) => child.expiring);
+    const uniqueExpiring = invitationsOf(expiringBuckets);
+    const expiringPercent = summarizePoolExpiring(uniqueExpiring, pool)?.poolPercent ?? null;
     const expiringItems = uniqueExpiring.map((entry) => entry.item);
     const earliestExpiringAtMs = uniqueExpiring.length > 0
       ? Math.min(...uniqueExpiring.map((item) => item.resetsAt))
       : null;
-    const resetTimes = children
+    const nextUnlockAtMs = shortThrottled ? (pool?.recovery.nextWave?.atMs ?? null) : null;
+    // Non-throttled pools display weighted cycle capacity, so their bottom countdown follows
+    // cycle recovery/resets (never leaking an unrelated child's 5h reset time).
+    const cycleResetTimes = pool
+      ? pool.members
+          .map((m) => m.mainWindow?.resetsAtMs ?? null)
+          .filter((ms): ms is number => ms !== null && ms > host.nowMs)
+      : [];
+    const earliestCycleResetAtMs = cycleResetTimes.length > 0 ? Math.min(...cycleResetTimes) : null;
+    const nextCycleRecoveryAtMs = !shortThrottled && pool?.recovery.nextWave && pool.recovery.nextWave.atMs > host.nowMs
+      ? pool.recovery.nextWave.atMs
+      : null;
+    const childResetTimes = children
       .map((child) => child.nextResetAtMs)
       .filter((ms): ms is number => ms !== null && ms > host.nowMs);
-    const nextResetAtMs = resetTimes.length > 0 ? Math.min(...resetTimes) : null;
+    const nextResetAtMs = shortThrottled ? null : nextCycleRecoveryAtMs ?? earliestCycleResetAtMs ?? (childResetTimes.length > 0 ? Math.min(...childResetTimes) : null);
     const best = children.filter((child) => (child.value ?? 0) > 0).sort((a, b) => (b.value ?? 0) - (a.value ?? 0))[0];
     const valued = children.filter((child) => child.value !== null).length;
     const count = children.length;
     const countText = t(countKey, { count, n: count });
     const hasExpiring = earliestExpiringAtMs !== null && expiringPercent !== null;
-    const when = hasExpiring
-      ? host.shortDuration(earliestExpiringAtMs - host.nowMs)
-      : nextResetAtMs !== null
-        ? host.shortDuration(nextResetAtMs - host.nowMs)
-        : countText;
-    const resetsAtMs = hasExpiring ? earliestExpiringAtMs : nextResetAtMs;
+    const showUnlockWhen = shortThrottled && nextUnlockAtMs !== null;
+    const showExpiringOnCell = hasExpiring && !shortThrottled;
+    const when = showUnlockWhen
+      ? host.shortDuration(nextUnlockAtMs - host.nowMs)
+      : showExpiringOnCell
+        ? host.shortDuration(earliestExpiringAtMs - host.nowMs)
+        : nextResetAtMs !== null
+          ? host.shortDuration(nextResetAtMs - host.nowMs)
+          : countText;
+    const resetsAtMs = showUnlockWhen ? nextUnlockAtMs : (showExpiringOnCell ? earliestExpiringAtMs : nextResetAtMs);
+    const showRecoveryPreview =
+      shortThrottled || isImminentRecoveryWindow(resetsAtMs, host.nowMs);
+    const projectedAtT =
+      value !== null && pool && resetsAtMs !== null && resetsAtMs > host.nowMs && showRecoveryPreview
+        ? projectPoolPercentAt(pool, resetsAtMs, host.nowMs)
+        : null;
+    const cycleFill =
+      value !== null && projectedAtT !== null && projectedAtT > value + 0.5
+        ? Math.max(value / 100, Math.min(1, projectedAtT / 100))
+        : undefined;
     const accountSummary = accountCount !== undefined && countKey !== 'routing.accounts'
       ? `${countText} · ${t('routing.accounts', { count: accountCount, n: accountCount })}`
       : countText;
-    const a11yDetail = hasExpiring
+    const a11yDetail = showExpiringOnCell
       ? `${accountSummary} · ${t('routing.expiringShort')} ${when}`
-      : nextResetAtMs !== null
+      : resetsAtMs !== null
         ? `${accountSummary} · ${when}`
         : accountSummary;
     const cell: MenubarSourceCell = value === null
@@ -402,19 +509,22 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         }
       : {
           id, kind: 'subscription', logoSvg, name, value: String(value), valueUnit: '%', valueLabel: null,
-          // The mixed number carries the color; one empty member behind a healthy average does not.
-          // The hatch and the credits number stay on the account's own tube one layer down.
-          level: levelOf(value), fill: value / 100, reserve: false, emphasized: false,
+          // The weighted pool number carries the color; one empty member behind a healthy pool does not.
+          // The reserve hatch and credits stay on the account's own tube one layer down.
+          level: levelOf(value), fill: value / 100,
+          ...(cycleFill !== undefined ? { cycleFill } : {}),
+          reserve: false, emphasized: false,
           // Running low as a whole: a smart route falls back across its accounts on its own, and
           // onto credits or a balance that keep one of them running, as that account's tube is judged.
           ...(levelOf(value) !== 'normal' && !backed ? { low: true } : {}),
           active: children.some((child) => child.node.cell.active === true),
-          // Show the earliest expiring countdown in yellow with the model-picker pie when quota
-          // will go unused; otherwise show the earliest upcoming reset/replenish countdown.
+          // Show the 5h unlock countdown in neutral ink when the whole pool is 5h-throttled;
+          // else show the earliest "use freely" countdown in teal with the pool-total pie, or next reset.
+          // `whenLevel` stays 'warn' on the wire (older widgets and helpers read it); renderers paint it teal.
           when,
-          whenLevel: hasExpiring ? 'warn' : 'normal',
+          whenLevel: showExpiringOnCell ? 'warn' : 'normal',
           resetsAtMs,
-          ...(hasExpiring ? { unusedAtReset: true, expiringPercent } : {}),
+          ...(showExpiringOnCell ? { unusedAtReset: true, expiringPercent } : {}),
           ...(accountCount !== undefined ? { accountCount } : {}),
           accessibilityLabel: t('routing.a11y', { name, n: value, detail: a11yDetail }),
         };
@@ -433,10 +543,23 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         headlineExpiringBadge: expiringBadge(uniqueExpiring.length),
         expiringItems,
       } : {}),
-      ...optionalAlert(alertFor(children)),
+      // Drilled-in layers already display `< Providers > Name 0%` in the breadcrumb alongside the
+      // child tubes, so repeating the red `Everything is used up` pill crowds and truncates the
+      // breadcrumb on narrow panels (owner approval, 2026-12-05). Top-level scopes & flat view keep it.
       childIds: children.map((child) => child.node.id),
     };
-    return keep({ node, value, backed, accountIds, expiring: uniqueExpiring, nextResetAtMs, order: Math.min(...children.map((child) => child.order)) });
+    return keep({
+      node,
+      value,
+      backed,
+      ...(shortThrottled ? { shortWindowBlocked: true } : {}),
+      accountIds,
+      poolMembers: groupPoolMembers,
+      ownPoolMembers,
+      expiring: expiringBuckets,
+      nextResetAtMs,
+      order: Math.min(...children.map((child) => child.order)),
+    });
   };
 
   /**
@@ -484,6 +607,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   };
 
   const covered = new Set<string>();
+  const lending = new Set<string>();
   const mergedBuilt: Built[] = [];
   const routeBuilt: Built[] = [];
   for (const route of routes) {
@@ -509,8 +633,8 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         continue;
       }
       for (const item of route.members) {
-        if (item.partial) continue;
-        for (const source of host.visible) if (matches(source, item)) covered.add(source.id);
+        const accounts = item.partial ? lending : covered;
+        for (const source of host.visible) if (matches(source, item)) accounts.add(source.id);
       }
       connections.sort((a, b) => a.order - b.order);
       // A single connection with several accounts: the route's next layer is those accounts.
@@ -552,8 +676,10 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   const pools = new Map<string, MenubarSourceInput[]>();
   const loose: Built[] = [];
   const standaloneLeaves: { built: Built; providerLabel: string }[] = [];
+  const standaloneModels = (source: MenubarSourceInput) =>
+    lending.has(source.id) ? undefined : standaloneGeminiModels.get(source.id);
   const pushLooseLeaf = (source: MenubarSourceInput): void => {
-    const built = leaf(`a:${source.id}`, source);
+    const built = leaf(`a:${source.id}`, source, standaloneModels(source));
     loose.push(built);
     const providerLabel = host.providerName?.(source)?.trim();
     if (providerLabel) standaloneLeaves.push({ built, providerLabel });
@@ -576,7 +702,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     const name = first.kind === 'subscription'
       ? [displayName(first.providerName?.trim() || first.brand), first.device?.name].filter(Boolean).join(' · ')
       : '';
-    loose.push(group(id, name, first.logoSvg, members.map((source) => leaf(`${id}/a:${source.id}`, source)), 'routing.accounts'));
+    loose.push(group(id, name, first.logoSvg, members.map((source) => leaf(`${id}/a:${source.id}`, source, standaloneModels(source))), 'routing.accounts'));
   }
 
   // On the top row of Providers, a standalone single-account subscription reads by its provider
@@ -601,9 +727,38 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
 
   const scope = (id: MenubarRoutingScopeId, label: string, built: Built[]): MenubarRoutingScope => {
     const top = built.filter((item) => (item.value ?? 0) > 0).sort((a, b) => (b.value ?? 0) - (a.value ?? 0))[0];
-    const uniqueExpiring = earliestExpiringPerAccount(built.flatMap((item) => item.expiring))
-      .sort((a, b) => a.resetsAt - b.resetsAt || b.remaining - a.remaining);
-    const expiringPercent = expiringLeft(uniqueExpiring);
+    const expiringBuckets = built.flatMap((item) => item.expiring);
+    const uniqueExpiring = invitationsOf(expiringBuckets);
+    const measured = built.flatMap((item) => item.ownPoolMembers);
+    const invitations = new Map(uniqueExpiring.map((item) => [item.key, item]));
+    const byAccount = new Map<string, QuotaPoolMemberInput[]>();
+    if (id !== 'routes') for (const member of measured) {
+      const source = visibleById.get(member.id);
+      const key = source ? accountKeyOf(source) : (member.dedupeKey ?? member.id);
+      const accounts = byAccount.get(key) ?? [];
+      accounts.push(member);
+      byAccount.set(key, accounts);
+    }
+    const scopeMembers = id === 'routes' ? measured : [...byAccount].flatMap(([key, accounts]) => {
+      const invitation = invitations.get(key);
+      const first = accounts[0]!;
+      const invited = invitation && accounts.find((member) =>
+        member.id === invitation.item.detailId && (member.dedupeKey ?? member.id) === invitation.poolKey,
+      );
+      if (invited) return [{ ...invited, dedupeKey: key }];
+      if (accounts.length === 1) return [{ ...first, dedupeKey: key }];
+      return [...new Map(accounts.map((member) => [member.id, member])).values()].map((member) => {
+        const source = visibleById.get(member.id);
+        const canonical = source ? host.read(source).poolMember : undefined;
+        return { ...(canonical ?? member), dedupeKey: key };
+      });
+    });
+    const scopePool = scopeMembers.length > 0 ? computeWeightedQuotaPool(scopeMembers, host.nowMs) : null;
+    // The members above are keyed by account outside the routes scope, and by quota bucket inside it.
+    const scopeExpiring = id === 'routes'
+      ? uniqueExpiring
+      : uniqueExpiring.map(({ key, name, remaining }) => ({ key, name, remaining }));
+    const expiringPercent = summarizePoolExpiring(scopeExpiring, scopePool)?.poolPercent ?? null;
     const expiringItems = uniqueExpiring.map((entry) => entry.item);
     return {
       id,
@@ -626,13 +781,13 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     const top = [...mergedBuilt, ...loose].sort((a, b) => a.order - b.order);
     scopes.push(scope('merged', t('routing.scopeMerged'), top));
   }
-  if (routeBuilt.length > 0) {
+  if (routeBuilt.length > 0 || standaloneGeminiModels.size > 0) {
     if (scopes.length === 0) {
       // No merged provider: every standalone provider still sits in the Providers tab beside Smart routing.
       const top = [...loose].sort((a, b) => a.order - b.order);
       scopes.push(scope('accounts', t('routing.scopeMerged'), top));
     }
-    scopes.push(scope('routes', t('routing.scopeRoutes'), routeBuilt));
+    if (routeBuilt.length > 0) scopes.push(scope('routes', t('routing.scopeRoutes'), routeBuilt));
   }
   if (scopes.length === 0) return undefined;
 

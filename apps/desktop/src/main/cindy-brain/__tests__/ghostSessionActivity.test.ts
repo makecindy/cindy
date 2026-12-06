@@ -55,6 +55,20 @@ describe('GhostSessionActivityTracker', () => {
     expect(tracker.isSessionBusy('s1')).toBe(false);
   });
 
+  it('keeps only the runtime owning an active card busy until the card ends or expires', () => {
+    const { tracker, fire, pendingTimerIds } = makeTracker();
+    tracker.begin('action', 'session', 'org--plugin');
+    tracker.noteCardUpdate('other', 'session', 'working', 'other-plugin');
+
+    expect(tracker.hasActivityForRuntime('org--plugin')).toBe(true);
+    expect(tracker.hasActivityForRuntime('plugin')).toBe(false);
+    tracker.noteCardUpdate('action', 'session', 'done', 'org--plugin');
+    expect(tracker.hasActivityForRuntime('org--plugin')).toBe(false);
+    expect(tracker.hasActivityForRuntime('other-plugin')).toBe(true);
+    fire(pendingTimerIds()[0]!);
+    expect(tracker.hasActivityForRuntime('other-plugin')).toBe(false);
+  });
+
   it('同会话多 key 引用计数:最后一个结束才熄', () => {
     const { tracker, broadcast } = makeTracker();
     tracker.begin('k1', 's1');

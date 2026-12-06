@@ -60,7 +60,9 @@ Options:
   --thinking-levels <l1,l2>    Sweep multiple Gemini Live thinking levels (e.g. minimal,low,high)
   --voice <voice>              Default realtime voice ID (default: cedar, or ${DEFAULT_GEMINI_LIVE_VOICE} for gemini-live)
   --target <kind>              companion | session (default: companion)
-  --scenarios <S1,S3,...>      Run only a subset of scenario IDs (S1–S12)
+  --scenarios <S1,S3,...>      Run only a subset of scenario IDs (S1–S12, H1–H5)
+  --core-only                  Run only core scenarios (S1–S12), excluding held-out H1–H5
+  --held-out-only              Run only held-out generalization scenarios (H1–H5)
   --runs <N>                   Repeat N runs per model (1..10) for multi-run stability & P50/P95
   --probe                      Run S0 pre-flight protocol compatibility probe (noise_reduction, role=system, delete, greeting)
   --audio-input [synthetic|path]
@@ -98,6 +100,9 @@ function parseArgs(argv) {
     voice: '',
     target: 'companion',
     scenarios: [],
+    split: 'all',
+    coreOnly: false,
+    heldOutOnly: false,
     runs: 1,
     probe: false,
     audioInput: '',
@@ -137,6 +142,12 @@ function parseArgs(argv) {
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
+    } else if (flag === '--core-only') {
+      args.coreOnly = true;
+      args.split = 'core';
+    } else if (flag === '--held-out-only') {
+      args.heldOutOnly = true;
+      args.split = 'held-out';
     } else if (flag === '--runs') {
       const n = Number(argv[++i] ?? 1);
       if (!Number.isInteger(n) || n < 1 || n > 10) {
@@ -169,6 +180,10 @@ function parseArgs(argv) {
     }
   }
 
+  if (args.coreOnly && args.heldOutOnly) {
+    console.error('--core-only and --held-out-only cannot be used together.');
+    process.exit(2);
+  }
   if (args.target !== 'companion' && args.target !== 'session') {
     console.error(`Invalid --target "${args.target}"; expected "companion" or "session".`);
     process.exit(2);
@@ -231,6 +246,7 @@ async function runViaCdp(args) {
       !t.url.includes('sidebarWindow') &&
       !t.url.includes('resourceUsageWindow') &&
       !t.url.includes('secondaryWindow') &&
+      !t.url.includes('deviceTerminal') &&
       !t.url.includes('view=voice-input-overlay') &&
       !t.url.includes('mode=files') &&
       !t.url.includes('mode=direct'),
@@ -283,6 +299,7 @@ async function runViaCdp(args) {
       voice: args.voice,
       targetKind: args.target,
       ...(args.scenarios.length ? { scenarioIds: args.scenarios } : {}),
+      ...(args.split !== 'all' ? { split: args.split } : {}),
       ...(args.runs > 1 ? { runs: args.runs } : {}),
       ...(args.probe ? { probeProtocol: true } : {}),
       ...(args.audioInput ? { audioVad: true } : {}),
@@ -343,6 +360,7 @@ async function runLiveDirect(args) {
       mode: 'live',
       targetKind: args.target,
       scenarioIds: args.scenarios.length ? args.scenarios : undefined,
+      split: args.split,
       runs: args.runs,
       probeProtocol: args.probe,
       audioVad,
@@ -405,6 +423,7 @@ async function main() {
     report = await runOfflineVoiceConductorBenchmark({
       targetKind: args.target,
       scenarioIds: args.scenarios.length ? args.scenarios : undefined,
+      split: args.split,
       runs: args.runs,
       probeProtocol: args.probe,
       audioVad,

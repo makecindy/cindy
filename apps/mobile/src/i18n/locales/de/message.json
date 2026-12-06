@@ -123,7 +123,8 @@
       "modeSpeech": "Sprachsynthese",
       "modeSpeechShort": "Nutzt das Chatmodell mit TTS",
       "restoreFollowGlobal": "Global folgen wiederherstellen",
-      "companionOverrideFootnote": "Hier werden nur Modus und Stimme gespeichert. Modelle, Tempo und satzweise Wiedergabe liegen in den globalen Spracheinstellungen."
+      "companionOverrideFootnote": "Hier werden nur Modus und Stimme gespeichert. Modelle, Tempo und satzweise Wiedergabe liegen in den globalen Spracheinstellungen.",
+      "estimatedPerMinute": "Ca. {{price}} / Min., nutzungsabhängig"
     }
   },
   "piSubagentControl": {
@@ -330,6 +331,9 @@
     "groupSentNamed": "Aus der Gruppe „{{name}}“ gesendet",
     "groupSent": "Aus einer Gruppe gesendet",
     "sourceGroupId": "Gruppen-ID: {{id}}",
+    "groupRequestSent": "Aus der Gruppe „{{group}}“ · {{name}}",
+    "groupThreadSent": "Von „{{name}}“ in einem Thread von „{{group}}“ gesendet",
+    "groupViewChat": "Gruppenchat anzeigen",
     "selectText": "Text auswählen",
     "you": "Du",
     "recentActivity": "Letzte Aktivität"

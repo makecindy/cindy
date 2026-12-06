@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { GHOST_ICON_MAX_BYTES } from '../../shared/ghost.js';
+import { GHOST_ICON_PORTABLE_MAX_BYTES } from '../../shared/ghost.js';
 import type {
   ForgeIconConversionRequest,
   ForgeIconConversionResponse,
@@ -55,7 +55,7 @@ interface ActiveForgeIconConversion {
  */
 export function createForgeIconConverter(options: ForgeIconConverterOptions) {
   const timeoutMs = options.timeoutMs ?? FORGE_ICON_CONVERT_TIMEOUT_MS;
-  const maxOutputBytes = options.maxOutputBytes ?? GHOST_ICON_MAX_BYTES;
+  const maxOutputBytes = options.maxOutputBytes ?? GHOST_ICON_PORTABLE_MAX_BYTES;
   const terminationGraceMs = Math.max(
     1,
     options.terminationGraceMs ?? FORGE_ICON_CONVERT_TERMINATION_GRACE_MS,

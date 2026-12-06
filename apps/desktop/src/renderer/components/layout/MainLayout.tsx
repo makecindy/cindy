@@ -191,6 +191,7 @@ import { requestSessionSwitch } from '@/features/cc-agent/lib/sessionSwitchComma
 import { makeFolderPickerNewMakerRouteState } from '@/features/cc-agent/lib/newMakerRouteState';
 import { makeGenericNewMakerRouteState } from '@/features/cc-agent/lib/genericNewMakerRouteState';
 import { resolveSessionRoute, standardSessionRoute } from '@/lib/orcaSessionIdentity';
+import { CompanionShortcutBindings } from '@/features/bots/CompanionShortcutBindings';
 import { canonicalBotSessionId, ensureBotProfilesLoaded, getBotProfiles, useBotProfiles } from '@/features/bots/botStore';
 import { useCompanionCloud } from '@/features/bots/companionCloudStore';
 import { companionWallpaperKeyFromLocation } from '@/features/bots/companionWallpaperKey';
@@ -648,9 +649,13 @@ export function MainLayout() {
 
   // Task and companion focus changes share a split tree. Remounting the
   // outlet here would lose pending pane closes and in-progress chat input.
-  const contentFeatureKey = companionChatTarget(location.pathname, location.search)
-    ? 'cc-agent'
-    : location.pathname.split('/')[1] || 'root';
+  // Bare `/bots` is only an index hand-off into a companion chat under the
+  // same CCAgentFeatureLayout, so keeping it on `'cc-agent'` avoids an extra
+  // FadeSwitcher unmount/remount before the target chat mounts.
+  const contentFeatureKey =
+    location.pathname === '/bots' || companionChatTarget(location.pathname, location.search)
+      ? 'cc-agent'
+      : location.pathname.split('/')[1] || 'root';
   const isSettingsRoute =
     location.pathname === '/settings'
     || location.pathname === '/cloud-settings'
@@ -2341,6 +2346,7 @@ export function MainLayout() {
     <FeatureSidebarSlotProvider
       isCollapsed={sidebarPeek.isPeekVisible ? false : isSidebarCollapsed || isRailMode}
     >
+      <CompanionShortcutBindings />
       <FirstRunGuide />
       {!isSecondaryWindow() && <PrimaryWindowAgentIslandRemoteSync />}
       {!isSecondaryWindow() && <PrimaryWindowStartupToasts />}

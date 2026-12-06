@@ -39,7 +39,7 @@ import { RuntimePluginControlError } from '../../cindy-brain/runtimeControl';
 import { SessionCreationCleanupPendingError } from '@cindy/maker-core';
 
 import { createAcpLeadBriefingHandoff, prepareAcpRoleBriefingForStart } from '../../maker-ipc/orcaSessionStartOptions';
-import { resolveAgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
+import { resolveAgentSendToSessionHint, resolveAgentSessionReadHint } from '@cindy/maker-shared/agent-input-projection';
 import { dbToMakerEngineKind } from '../../../shared/agentKindConversion.js';
 import { applySessionRuntimeOverrideForStart } from '../../maker-ipc/sessionRuntimeControl.js';
 import type { ContextOverflowRolloverDeps } from '../../maker-ipc/contextOverflowRollover.js';
@@ -153,7 +153,7 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     shouldPrependMobileClientPromptNote: () => false, noteChannelTurnSource: () => noop, channelTurnSourceFor: noop,
     channelTurnReservation, hostWakeRouteFor, stampHostWakeInput,
     beginTurnChangeSetAtDispatch: none, clearPendingTurnChangeSets: noop, gitSnapshotCoordinator: null,
-    deferredProductTurnFailureGate: { clearSession: noop }, touchSessionActivityInDb: none,
+    deferredProductTurnFailureGate: { clearSession: noop }, touchSessionActivityInDb: none, ackSessionTurnEndedDurable: none,
     tagDirectSessionModelGroupInput: none, tagDirectSessionBotFallbackInput: none,
     ...ports,
   };
@@ -213,6 +213,8 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     options: { waitForAccountProviderModelsReady: noop },
     // bootstrapSession stamps the model-facing send_to_session route from the real resolver.
     resolveAgentSendToSessionHint,
+    resolveAgentSessionReadHint,
+    getSelfDeviceId: () => 'test-device',
     applySessionRuntimeOverrideForStart: noop,
     applyPersistedReviewMode: noop,
     applyOrcaInstructions: () => false,

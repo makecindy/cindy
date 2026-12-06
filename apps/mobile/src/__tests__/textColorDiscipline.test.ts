@@ -57,8 +57,12 @@ const REGISTERED_TEXT_COLOR_USES = new Set([
   // Approved installation-source exceptions; mobile-design-guide §3.
   'src/session/McpAppCard.tsx inline warningFg',
   // DESIGN.md quota colors: model-picker reset durations share the existing pace/time rule.
-  'src/widgets/UsageQuotaColumns.tsx quotaResetWarn quotaBarWarn',
-  'src/widgets/UsageQuotaColumns.tsx quotaResetCrit quotaBarCrit',
+  // 2026-12-05 owner decision: the time until a quota refills with some still unused wears the one
+  // "use freely" teal (quotaBarSpare) instead of the yellow / red urgency scale.
+  'src/widgets/UsageQuotaColumns.tsx quotaResetSpare quotaBarSpare',
+  'src/session/UnifiedModelPickerView.tsx quotaResetSpare quotaBarSpare',
+  'src/session/UnifiedModelPickerView.ios.tsx foregroundStyle quotaBarSpare',
+  'src/session/SessionUsageSummary.tsx quotaSpare quotaBarSpare',
   'src/session/UnifiedModelPickerView.tsx quotaResetWarn quotaBarWarn',
   'src/session/UnifiedModelPickerView.tsx quotaResetCrit quotaBarCrit',
   'src/session/UnifiedModelPickerView.ios.tsx foregroundStyle quotaBarWarn',

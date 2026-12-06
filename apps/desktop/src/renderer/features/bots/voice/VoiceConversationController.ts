@@ -469,7 +469,13 @@ export class VoiceConversationController {
           return;
         }
         if (event.type === 'error' && this.realtime) {
-          this.fail(event.text === 'quota' ? 'quota' : 'connection');
+          this.fail(
+            event.text === 'realtime_guide_outdated'
+              ? 'guideOutdated'
+              : event.text === 'quota'
+                ? 'quota'
+                : 'connection',
+          );
           return;
         }
         if (event.type === 'realtime-input-start') {
@@ -640,9 +646,11 @@ export class VoiceConversationController {
         this.fail(
           code === 'VOICE_CONVERSATION_BUSY'
             ? 'busy'
-            : code === 'VOICE_QUOTA_EXCEEDED'
-              ? 'quota'
-              : 'connection',
+            : code === 'VOICE_REALTIME_GUIDE_OUTDATED'
+              ? 'guideOutdated'
+              : code === 'VOICE_QUOTA_EXCEEDED'
+                ? 'quota'
+                : 'connection',
         );
       }
     }

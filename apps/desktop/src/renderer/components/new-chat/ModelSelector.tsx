@@ -112,7 +112,10 @@ import {
 import { refreshModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { buildModelGroupPickerRows, matchModelGroupRows, MODEL_GROUP_EFFORTS, ModelGroupIcon, ModelGroupsPickerSection, useFavoriteModelGroupCount, useModelGroupPickerRows, type ModelGroupQuickEffortConfig, type ModelGroupsPickerProps } from './ModelGroupsPickerSection';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
-import { isPluginEngineEffort } from '../../../shared/pluginEngines';
+import {
+  isPluginEngineEffort,
+  pluginEngineHostProviderIdFromProviderId,
+} from '../../../shared/pluginEngines';
 import {
   PluginEngineSessionPanel,
   usePluginEngineChoiceLabel,
@@ -124,7 +127,7 @@ import {
 import {
   pluginEngineModelRows,
   PLUGIN_ENGINE_DEFAULT_MODEL,
-  isSamePluginEngineChoice,
+  findPluginEngineForDisplay,
   pluginEngineModelName,
   resolvePluginEngineEffort,
   type PluginEngineChoice,
@@ -214,8 +217,10 @@ import {
   isCustomRoutedProvider,
   isCodexGatewayWireModel,
   movedCindyAutoSourceId,
+  modelProtocolComparison,
   modelSupportsFastMode,
   providerOffersModel,
+  providerWireProtocolForApi,
   resolveCodexCompatibilityWireProtocol,
   sourcesForModel,
   unifiedModelEntries,
@@ -529,6 +534,46 @@ function modelDisplayProvider(
   return eligible.find((provider) => provider.id === defaultId);
 }
 
+/** Display metadata only: look up the chosen wire model on its own host provider. */
+function hostRoutedPluginEngineModelName(
+  providers: readonly ProviderView[],
+  engine: PluginEngineChoice | null,
+  hostProviderId: string,
+  modelId: string,
+): string | undefined {
+  const protocols = engine?.hostModelRouting?.protocols;
+  if (!protocols?.length) return undefined;
+  const provider = providers.find((item) => item.id === hostProviderId);
+  if (!provider) return undefined;
+  // Same runtime preference as the ordinary host proxy. Resolve labels without
+  // changing the provider, wire model, or any of the engine's capabilities.
+  const agents = ['codex', 'pi', 'claude-code'] as const;
+  const models: Partial<Record<AgentKind, CatalogModel>> = {};
+  for (const agent of agents) {
+    const model = findCatalogModel(provider, modelId, agent, { exact: true });
+    if (model) models[agent] = model;
+  }
+  const comparison = modelProtocolComparison(provider, models);
+  for (const agent of agents) {
+    const protocol = providerWireProtocolForApi(comparison.forAgent(agent)?.outbound);
+    if (protocols.some(supported => supported === protocol)) return models[agent]?.name;
+  }
+  // The saved wire ID does not identify a runtime. Multiple projections of
+  // the same catalog row agree on a label; don't guess between different rows.
+  let match: Pick<CatalogModel, 'id' | 'name'> | undefined;
+  for (const agent of agents) {
+    for (const model of provider.models[agent] ?? []) {
+      const binding = model.selectedInterface;
+      if (binding?.wireModelId !== modelId) continue;
+      const protocol = providerWireProtocolForApi(binding.api);
+      if (!protocols.some(supported => supported === protocol)) continue;
+      if (match && (match.id !== model.id || match.name !== model.name)) return undefined;
+      match = model;
+    }
+  }
+  return match?.name;
+}
+
 // 上下文窗口 tokens → 紧凑展示("1M" / "272K" / "8192")。
 function formatContextWindow(tokens: number): string {
   if (tokens >= 1_000_000) {
@@ -805,6 +850,8 @@ export interface ModelSelectorBaseProps {
   switchWaitingForCompaction?: boolean;
   /** Nonzero request from a keyboard shortcut to toggle the picker open/closed. */
   toggleRequest?: number;
+  /** Incrementing nonce to play a one-shot accent border cue on the trigger pill (e.g. per-workdir auto-switch). */
+  changeCue?: number;
   /** 可选快捷键提示（来自 useAppShortcutDisplay('open-model-picker')，仅在快捷键生效的输入框传入）。 */
   shortcut?: string;
   draftModelPending?: boolean;
@@ -4808,6 +4855,7 @@ export function ModelSelector({
   switchWaitingForCompaction = false,
   openRequest = 0,
   toggleRequest = 0,
+  changeCue = 0,
   shortcut,
   onOpenRequestConsumed,
   pluginModels,
@@ -5148,6 +5196,17 @@ export function ModelSelector({
   const remoteModelLoadFailed = providersOverrideState?.status === 'error' ||
     (sshCodexCurrent && sshCodex?.status === 'error') ||
     (!!deviceId && remoteModelListStatus === 'error' && !confirmedRemoteModel);
+  // 处于自动换源托管或待切智能路由的已建任务，当前落点电脑离线会在下次发送时由宿主自动换源，
+  // 按钮不显示阻断性的「模型读取失败」，保留模型身份与路由角标。
+  const managedAutoSwitchTrigger =
+    !!actualRoute &&
+    (modelGroups?.managedMeta?.autoSwitch === true || modelGroups?.managedMeta?.pendingSwitch === true) &&
+    !selectionPreparation &&
+    !optimisticModelSelection &&
+    !pluginEnginePending &&
+    !providersOverride &&
+    !sshCodexCurrent;
+  const triggerRemoteModelLoadFailed = remoteModelLoadFailed && !managedAutoSwitchTrigger;
   // Wire IDs can differ from catalog IDs during a switch. Resolve display metadata
   // through the existing alias lookup without changing routing/capability decisions.
   const displayProvider = agentKind
@@ -5160,11 +5219,21 @@ export function ModelSelector({
   // 只限新建草稿(!actualRoute):已建会话的模型身份由目标目录决定,目标目录里没有这个
   // 模型时不能用本机同名模型的名字顶替 —— 路由与候选仍指向远端目标,名字却来自本机,
   // 会显示成一个「看着正常但其实不对」的模型。
-  const localFallbackName = !actualRoute && deviceId && remoteModelListStatus === 'ready' && agentKind
+  // 例外：已建任务受自动换源智能路由托管且远端目录读取失败时，仅借用本机同名展示名与图标，
+  // 不写入跨重启缓存，避免合并供应商路由在落点电脑离线时误报「模型读取失败」。
+  const managedRouteLocalFallback = managedAutoSwitchTrigger && remoteModelLoadFailed && agentKind
+    ? localProviders.providers
+        .map((provider) => {
+          const model = findCatalogModel(provider, modelId, agentKind, { exact: true });
+          return model ? { provider, model } : undefined;
+        })
+        .find((match) => match !== undefined)
+    : undefined;
+  const localFallbackName = (!actualRoute && deviceId && remoteModelListStatus === 'ready' && agentKind
     ? localProviders.providers
         .map((provider) => findCatalogModel(provider, modelId, agentKind, { exact: true })?.name)
         .find((name) => name !== undefined)
-    : undefined;
+    : undefined) ?? managedRouteLocalFallback?.model.name;
   const providerCatalogName = agentKind ? findCatalogModel(displayProvider, modelId, agentKind)?.name : undefined;
   const catalogName = providerCatalogName ?? currentModel?.displayName;
   const nameToCache = currentProviderId == null ? catalogName : providerCatalogName;
@@ -5178,11 +5247,13 @@ export function ModelSelector({
     [agentKind, modelId, providersOverride, sshCodexCurrent, deviceId, currentProviderId],
   );
   const nameCacheGeneration = getModelDisplayNameCacheGeneration();
-  // 只在目录**还没返回**时借用缓存(冷启动 / 刚建的远端任务 / 订阅列表未确认)。
-  // 读取失败不借用:失败态与重试入口必须露出来(Codex review #9369);目录已就绪却
+  // 只在目录**还没返回**时借用缓存(冷启动 / 刚建的远端任务 / 订阅列表未确认)，
+  // 或自动换源托管任务的远端目录暂时离线时借用，避免展示「模型读取失败」。
+  // 非托管读取失败不借用:失败态与重试入口必须露出来(Codex review #9369);目录已就绪却
   // 没有这个模型时也不借用,避免显示一个「看着正常但其实不对」的名字。
   const catalogPending = remoteModelLoading || localModelLoading || unconfirmedList;
-  const cachedModelName = nameCacheKey && catalogPending && !remoteModelLoadFailed && catalogName === undefined
+  const canBorrowModelName = catalogPending || (managedAutoSwitchTrigger && remoteModelLoadFailed);
+  const cachedModelName = nameCacheKey && canBorrowModelName && !triggerRemoteModelLoadFailed && catalogName === undefined
     ? readCachedModelDisplayName(nameCacheKey)
     : undefined;
   // The target entry owns the preview name. The current engine's flattened model list can
@@ -5193,7 +5264,8 @@ export function ModelSelector({
   const modelName = (silentSwitchModel?.silentSwitch === true ? silentSwitchModel.name : undefined)
     ?? catalogName
     ?? localFallbackName
-    ?? (lastModelName.current?.key === labelKey ? lastModelName.current.name : undefined)
+    ?? ((!managedAutoSwitchTrigger || canBorrowModelName) && lastModelName.current?.key === labelKey
+      ? lastModelName.current.name : undefined)
     ?? cachedModelName;
   useEffect(() => {
     // Retain only this selection's label through catalog refresh/failure. Never
@@ -5222,11 +5294,15 @@ export function ModelSelector({
   // 跟随时按钮写解析出的模型名 + 小标;解析不到模型名时仍写「跟随…」本身。
   const followResolved = !!fallbackOption?.active && !!fallbackOption.badge && !!localizedName;
   const followLabelShown = !!fallbackOption?.active && !followResolved;
+  const managedAutoSwitchFallbackLabel = managedAutoSwitchTrigger && remoteModelLoadFailed
+    ? ((modelId ? displayNameOfStoredModelId(modelId) : null) || modelGroups?.managedMeta?.routeName || null)
+    : null;
   const displayLabel = followLabelShown && fallbackOption
     ? fallbackOption.label
     : (localizedName ??
       (remoteModelLoading ? t('newChat.modelSelector.remoteLoading') : null) ??
-      (remoteModelLoadFailed ? t('newChat.modelSelector.remoteLoadFailedShort') : null) ??
+      (triggerRemoteModelLoadFailed ? t('newChat.modelSelector.remoteLoadFailedShort') : null) ??
+      managedAutoSwitchFallbackLabel ??
       (unknownLabel !== '' ? unknownLabel : null) ??
       (preserveDraftModel && modelId ? displayNameOfStoredModelId(modelId) : null) ??
       (unconfirmedList ? modelId : null) ??
@@ -5250,7 +5326,7 @@ export function ModelSelector({
   const remoteStatusLabel = currentModel
     ? remoteModelLoading
       ? t('newChat.modelSelector.remoteLoading')
-      : remoteModelLoadFailed
+      : triggerRemoteModelLoadFailed
         ? t('newChat.modelSelector.remoteLoadFailedShort')
         : null
     : null;
@@ -5353,11 +5429,12 @@ export function ModelSelector({
   const triggerActiveProvider = triggerProvider;
   // trigger 图标的统一规则:当前 (来源, 模型) 条目的 icon(AI Gateway / 目录设定)优先,
   // 缺省回落来源供应商标 —— 与列表行、手机版同一套口径(ModelIconMark)。
-  const markSourceId = resolvedTriggerSource ? currentProviderId : activeSourceId;
-  const markProvider = resolvedTriggerSource ? resolvedTriggerSource.provider : triggerActiveProvider;
+  const fallbackMarkProvider = !resolvedTriggerSource && !activeSourceId ? managedRouteLocalFallback?.provider : undefined;
+  const markSourceId = resolvedTriggerSource ? currentProviderId : (activeSourceId ?? fallbackMarkProvider?.id ?? null);
+  const markProvider = resolvedTriggerSource ? resolvedTriggerSource.provider : (triggerActiveProvider ?? fallbackMarkProvider);
   const triggerModelIcon = resolvedTriggerSource
     ? markProvider && agentKind ? getModel(markProvider, modelId, agentKind)?.icon : undefined
-    : triggerProviderModel?.icon;
+    : (triggerProviderModel?.icon ?? managedRouteLocalFallback?.model.icon);
   const disconnectedProvider = currentProviderId
     ? providers.find((p) => p.id === currentProviderId)
     : undefined;
@@ -5612,6 +5689,7 @@ export function ModelSelector({
   const triggerEngine: {
     name: string;
     engine: PluginEngineChoice | null;
+    providerId: string;
     modelId: string;
     effort: PluginEngineEffort | null;
     pending?: boolean;
@@ -5619,6 +5697,7 @@ export function ModelSelector({
     ? {
         name: pluginEnginePending.engineName,
         engine: pluginEnginePending.engine,
+        providerId: pluginEnginePending.providerId,
         modelId: pluginEnginePending.modelId,
         effort: resolvePluginEngineEffort(pluginEnginePending.engine, pluginEnginePending.modelId, pluginEnginePending.effort),
         pending: true,
@@ -5627,24 +5706,25 @@ export function ModelSelector({
     ? {
         name: pluginEngineSession.engineName,
         engine: pluginEngineSession.engine,
+        providerId: pluginEngineSession.providerId,
         modelId: pluginEngineSession.modelId,
         effort: resolvePluginEngineEffort(pluginEngineSession.engine, pluginEngineSession.modelId, pluginEngineSession.effort, 'session'),
       }
     : (() => {
         // 存下的是用户建的路由(设置项、草稿)：它此刻解析到插件引擎也只是预览，按钮写路由名，不写引擎里的模型。
         const active = shownModelGroupRow ? null : pluginEngines?.active;
-        const engine = active ? pluginEngines?.engines.find((item) => isSamePluginEngineChoice(item, active)) : undefined;
-        return active
-          ? {
-              name: activeSourceRouteName
-                ?? (engine
-                  ? pluginEngineChoiceLabel(engine)
-                  : resolvedTriggerSource?.sourceName ?? t('newChat.pluginEngines.genericName')),
-              engine: engine ?? null,
-              modelId: active.modelId,
-              effort: resolvePluginEngineEffort(engine, active.modelId, active.effort),
-            }
-          : null;
+        if (!active) return null;
+        const engine = findPluginEngineForDisplay(pluginEngines?.engines, active);
+        return {
+          name: activeSourceRouteName
+            ?? (engine
+              ? pluginEngineChoiceLabel(engine)
+              : resolvedTriggerSource?.sourceName ?? t('newChat.pluginEngines.genericName')),
+          engine: engine ?? null,
+          providerId: active.providerId,
+          modelId: active.modelId,
+          effort: resolvePluginEngineEffort(engine, active.modelId, active.effort),
+        };
       })();
   // The engine's level reads like a built-in task's: compact name after the model, full name in the title.
   const triggerEngineEffortLabel = triggerEngine?.effort
@@ -5653,9 +5733,15 @@ export function ModelSelector({
   const triggerEngineFullEffortLabel = triggerEngine?.effort
     ? modelEffortLabel(t, null, triggerEngine.effort)
     : null;
+  const triggerHostProviderId = pluginEngineHostProviderIdFromProviderId(triggerEngine?.providerId);
+  const hostModelName = triggerEngine && triggerHostProviderId
+    ? hostRoutedPluginEngineModelName(providers, triggerEngine.engine, triggerHostProviderId, triggerEngine.modelId)
+    : undefined;
   const triggerEngineKnownModelName = triggerEngine
-    ? pluginEngineModelName(triggerEngine.engine, triggerEngine.modelId)
-      ?? (!triggerEngine.engine ? (resolvedTriggerSource?.modelName ?? null) : null)
+    ? triggerHostProviderId
+      ? hostModelName && localizedModelName(hostModelName, t)
+      : pluginEngineModelName(triggerEngine.engine, triggerEngine.modelId)
+        ?? (!triggerEngine.engine ? (resolvedTriggerSource?.modelName ?? null) : null)
     : null;
   const triggerEngineModelLabel = triggerEngine
     ? pluginEngineModelLabel(triggerEngineKnownModelName, triggerEngine.modelId)
@@ -5703,7 +5789,7 @@ export function ModelSelector({
   const isFieldTrigger = triggerVariant === 'field';
   // 存过但当前不可用的模型:说明放进悬停提示,按钮保持单行。
   const modelDescription = unknownLabel && !localizedName &&
-    !remoteModelLoading && !remoteModelLoadFailed && !fallbackOption?.active
+    !remoteModelLoading && !triggerRemoteModelLoadFailed && !fallbackOption?.active
     ? unknownModelDescription : undefined;
   // 有说明时按钮只写模型 ID：「不可用」已由来源状态标写出，标签再带「（当前不可用）」会重复并把名字挤成省略号。
   const modelLabelContent = modelDescription && modelId ? modelId : displayLabel;
@@ -5795,7 +5881,7 @@ export function ModelSelector({
   // 草稿选着自定义智能路由时，休眠底层模型断开或无源不挡住路由自己的思考强度按钮。
   const isDraftCustomRoute = !!shownModelGroupRow && !isManagedCustomRoute && !modelGroups?.managedMeta?.pendingSwitch;
   const shortcutAllowed = showEffortShortcut && morphEnabled && configurationEnabled === true &&
-    showTriggerTailContent && (isDraftCustomRoute || (!noSource && !showSourceIssue && !remoteModelLoading && !remoteModelLoadFailed));
+    showTriggerTailContent && (isDraftCustomRoute || (!noSource && !showSourceIssue && !remoteModelLoading && !triggerRemoteModelLoadFailed));
   const shortcutEfforts = triggerProviderModel?.efforts ?? [];
   // 调速 = 模型条目支持 × 当前引擎运行时支持 × 该入口允许调(与面板行同一套判定)。
   const shortcutSpeedCapable = triggerFastSupported && !!currentAgentKind &&
@@ -5820,7 +5906,7 @@ export function ModelSelector({
       // 进行中任务已登记待用的合并供应商路由（如 Antigravity · 路由、Anthropic · 路由）：开放收起态右侧强度按钮，
       // 调档直写待用路由的 deferredEffort，不碰旧运行模型。
       if (modelGroups?.managedMeta?.pendingSwitch && modelGroups.managedMeta.isSourceRoute) {
-        if (noSource || showSourceIssue || remoteModelLoading || remoteModelLoadFailed) return null;
+        if (noSource || showSourceIssue || remoteModelLoading || triggerRemoteModelLoadFailed) return null;
         const uniform = pendingMergedRoute ? modelGroupUniformEffort(pendingMergedRoute) : null;
         let resolvedEfforts: readonly Effort[] = [];
         let resolvedDefault: Effort | null = null;
@@ -5914,7 +6000,7 @@ export function ModelSelector({
     const taskHint = t('modelGroups.picker.taskEffortHint');
     const managedRouteAction = routeSettingsAction(managedSelection?.id, managedSelection?.deviceId);
     if (managedCustomPendingSwitch) {
-      if (noSource || showSourceIssue || remoteModelLoading || remoteModelLoadFailed) return null;
+      if (noSource || showSourceIssue || remoteModelLoading || triggerRemoteModelLoadFailed) return null;
       const uniform = pendingUniformEffort;
       const taskOverride = sanitizeModelGroupRouteEffort(deferredRouteEffort) as Effort | null;
       const customEffortLabel = t('modelGroups.picker.customEffort');
@@ -6143,6 +6229,75 @@ export function ModelSelector({
     };
   })();
   const splitEffortTrigger = effortShortcut !== null;
+  const splitPillChromeActive = morphEnabled && splitEffortTrigger;
+  const seenChangeCueRef = useRef(changeCue);
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false,
+  );
+  const [playingCue, setPlayingCue] = useState<number | null>(null);
+  const changeCueOverlayRef = useRef<HTMLSpanElement | null>(null);
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mql = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const sync = (matches: boolean) => {
+      setPrefersReducedMotion(matches);
+      if (matches) setPlayingCue(null);
+    };
+    sync(mql.matches);
+    const onChange = (event: MediaQueryListEvent) => sync(event.matches);
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', onChange);
+      return () => mql.removeEventListener('change', onChange);
+    }
+    if (typeof mql.addListener === 'function') {
+      mql.addListener(onChange);
+      return () => mql.removeListener(onChange);
+    }
+  }, []);
+  useEffect(() => {
+    if (changeCue === seenChangeCueRef.current) return;
+    seenChangeCueRef.current = changeCue;
+    const reducedNow =
+      prefersReducedMotion ||
+      (typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        : false);
+    if (changeCue > 0 && !reducedNow) {
+      setPlayingCue(changeCue);
+    } else {
+      setPlayingCue(null);
+    }
+  }, [changeCue, prefersReducedMotion]);
+  useEffect(() => {
+    const el = changeCueOverlayRef.current;
+    if (!el || playingCue === null) return;
+    const onAnimationCancel = (event: Event) => {
+      if (event.target !== event.currentTarget) return;
+      const animationName = (event as AnimationEvent).animationName;
+      if (animationName && animationName !== 'model-selector-change-cue') return;
+      setPlayingCue((current) => (current === playingCue ? null : current));
+    };
+    el.addEventListener('animationcancel', onAnimationCancel);
+    return () => {
+      el.removeEventListener('animationcancel', onAnimationCancel);
+    };
+  }, [playingCue]);
+  const changeCueOverlay = playingCue !== null && !prefersReducedMotion ? (
+    <span
+      ref={changeCueOverlayRef}
+      key={playingCue}
+      className="model-selector-change-cue"
+      data-testid="model-selector-change-cue"
+      aria-hidden="true"
+      onAnimationEnd={(event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.animationName && event.animationName !== 'model-selector-change-cue') return;
+        setPlayingCue((current) => (current === playingCue ? null : current));
+      }}
+    />
+  ) : null;
   const effortMenuLabel = t('newChat.modelSelector.effortLabel');
   const effortShortcutLabel = effortShortcut?.kind === 'route' && !isManagedCustomRoute
     ? effortShortcut.title
@@ -6217,6 +6372,7 @@ export function ModelSelector({
       title={useShortcutTip ? undefined : triggerNativeTitle}
       className={cn(
         'flex min-w-0 max-w-full items-center gap-1 transition-colors',
+        !splitPillChromeActive && 'relative',
         isFieldTrigger
           ? cn(
               // pill 而非 8px:DESIGN.md §4 Select & Dropdown 规定单行 select trigger 同单行输入,胶囊形。
@@ -6540,7 +6696,7 @@ export function ModelSelector({
               <Loader2 size={dense ? 12 : 13} />
             </span>
           )}
-          {!currentModel && remoteModelLoadFailed && (
+          {!currentModel && triggerRemoteModelLoadFailed && (
             <CircleAlert size={dense ? 12 : 13} className="shrink-0 text-[var(--error-fg)]" />
           )}
           {/* 图标统一规则:模型条目 icon(AI Gateway / 目录设定)优先、缺省回落
@@ -6561,6 +6717,8 @@ export function ModelSelector({
                 />
               </RouteSourceMark>
             </span>
+          ) : !markSourceId && activeRouteBadgeName && managedAutoSwitchTrigger ? (
+            <ModelGroupIcon size={14} />
           ) : markSourceId && agentDevice ? (
             // Agent 在另一台电脑:Logo 原大小原位置不变，右上角外侧叠信号波纹。
             <RemoteSourceMark
@@ -6683,7 +6841,7 @@ export function ModelSelector({
               <Loader2 size={dense ? 11 : 12} />
             </span>
           )}
-          {currentModel && remoteModelLoadFailed && (
+          {currentModel && triggerRemoteModelLoadFailed && (
             <CircleAlert
               size={dense ? 11 : 12}
               className="ml-0.5 shrink-0 text-[var(--error-fg)]"
@@ -6701,6 +6859,7 @@ export function ModelSelector({
           isFieldTrigger && 'ml-auto',
         )}
       />
+      {!splitPillChromeActive && changeCueOverlay}
     </button>
   );
 
@@ -6862,7 +7021,7 @@ export function ModelSelector({
         panelAriaLabel={ariaLabel}
         {...(restoreFocusTarget ? { restoreFocusTarget } : {})}
         trigger={effortShortcut ? (
-          <span className={cn('inline-flex h-[30px] min-w-0 max-w-full items-center', toolbarPillChrome)}>
+          <span className={cn('relative inline-flex h-[30px] min-w-0 max-w-full items-center', toolbarPillChrome)}>
             {trigger}
             <ComposerEffortTrigger
               shortcut={effortShortcut}
@@ -6877,6 +7036,7 @@ export function ModelSelector({
                 if (openRef.current) setOpenWithoutAutoRefresh(false);
               }}
             />
+            {changeCueOverlay}
           </span>
         ) : trigger}
       >

@@ -304,11 +304,7 @@ export function noteScheduleEventInIndexCache(
     invalidateScheduleIndexForDevice(deviceId);
     eventInvalidatedScheduleDevices.add(deviceId);
   }
-  if (!known) return;
-  if (!wasCurrent || change.scheduleListChanged) {
-    scheduleBoundSessionsByDevice.delete(deviceId);
-    return;
-  }
+  if (!known || !wasCurrent || change.scheduleListChanged) return;
   scheduleBoundSessionsByDevice.set(deviceId, {
     sessionIds: change.sessionId && !known.sessionIds.has(change.sessionId)
       ? new Set([...known.sessionIds, change.sessionId])
@@ -379,6 +375,14 @@ export function sessionMayHaveScheduleRuns(
   const known = scheduleBoundSessionsByDevice.get(deviceId);
   if (!known || known.invalidationVersion !== getScheduleIndexInvalidationVersion(deviceId)) return true;
   return known.sessionIds.has(sessionId);
+}
+
+/** Last confirmed binding for display. An invalidated record still needs a fresh scan. */
+export function isSessionBoundToScheduleInIndexCache(
+  deviceId: string,
+  sessionId: string,
+): boolean {
+  return scheduleBoundSessionsByDevice.get(deviceId)?.sessionIds.has(sessionId) === true;
 }
 
 export function loadDeviceSessionScheduleIndex(
@@ -460,7 +464,8 @@ export async function loadSharedSessionScheduleIndex(
         isDeviceUnresponsive: () => unresponsiveDevicesStore.has(deviceId),
       });
     }).then((index) => {
-      if (cacheGeneration === scheduleIndexCacheGeneration) {
+      if (cacheGeneration === scheduleIndexCacheGeneration
+        && invalidationVersion === getScheduleIndexInvalidationVersion(deviceId)) {
         const failedScheduleIds = new Set<string>();
         for (const info of index.values()) {
           if (info.latestFailedRun || info.hasUnreadFailedRun) failedScheduleIds.add(info.scheduleId);

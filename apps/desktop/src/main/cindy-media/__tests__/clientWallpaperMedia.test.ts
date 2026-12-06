@@ -15,8 +15,8 @@ const h = vi.hoisted(() => ({
 vi.mock('electron', () => ({ app: { getPath: () => h.dir }, protocol: { handle: h.handle } }));
 vi.mock('../ledger', () => ({ touchBlob: h.touch, recordBlob: h.record, addRef: h.ref }));
 import * as store from '../blobStore.desktop';
-import { ingestClientWallpaper } from '../ingest';
-import { recycleClientWallpapers } from '../recycler';
+import { ingestClientWallpaper, ingestOrgSplash } from '../ingest';
+import { recycleClientWallpapers, recycleOrgSplashFiles } from '../recycler';
 import { registerCindyMediaProtocolHandler } from '../cindyMediaProtocol';
 
 const directoryLinkType = process.platform === 'win32' ? 'junction' : 'dir';
@@ -101,6 +101,42 @@ describe.each(['regular', 'redirected'] as const)('client wallpaper media scope 
     const picture: Response = await handler(new Request(image.url));
     expect(picture.status).toBe(200);
     expect(picture.headers.get('content-type')).toContain('image/webp');
+  });
+
+  /*
+   * 测试价值
+   * - 生产入口与可观察结果：ingestOrgSplash、recycleOrgSplashFiles 与 registerCindyMediaProtocolHandler；
+   *   验证 org-splash 作用域经统一媒体仓入库、按协议返回 200/403/404、不触碰账号账本且与 blobs 隔离回收。
+   * - Bug／规则依据：docs/dev-rules/media-storage-and-protocols.md「增量适用原则」「写入与记账」（PR #15452 review P1）。
+   * - 现有覆盖缺口：此前仅覆盖 client-wallpaper 作用域，未通过 cindyMediaProtocol 协议入口覆盖 org-splash 作用域。
+   * - 最小失败输入：向 cindy-media://org-splash/<hash>.png 发请求，或回收 org-splash 作用域时误删同内容账号 blob。
+   * - tier：unit；临时目录本地 fs 实测，支持常规与重定向 userData 根。
+   */
+  it('serves and recycles org-splash scope via cindy-media protocol without touching account blobs', async () => {
+    const png = Buffer.from('org-splash-png');
+    const account = await store.writeBlob({ buffer: png, mimeType: 'image/png' });
+    const splash = await ingestOrgSplash({ buffer: png, mimeType: 'image/png' });
+    expect(splash.url).toBe(`cindy-media://org-splash/${account.hash}.png`);
+    expect(store.parseBlobUrl(splash.url)).toBeNull();
+    expect(store.hasContainedBlobSync(splash.hash, splash.ext, 'org-splash')).toBe(true);
+    expect(h.record).not.toHaveBeenCalled();
+
+    registerCindyMediaProtocolHandler();
+    const handler = h.handle.mock.calls[0][1];
+    const ok: Response = await handler(new Request(splash.url));
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('content-type')).toContain('image/png');
+    expect(Buffer.from(await ok.arrayBuffer())).toEqual(png);
+    expect(h.touch).not.toHaveBeenCalled();
+
+    const invalid: Response = await handler(new Request(`${splash.url}?v=1`));
+    expect(invalid.status).toBe(403);
+
+    await recycleOrgSplashFiles([]);
+    expect(store.hasContainedBlobSync(splash.hash, splash.ext, 'org-splash')).toBe(false);
+    const missing: Response = await handler(new Request(splash.url));
+    expect(missing.status).toBe(404);
+    expect((await store.readFile(account.url)).buffer).toEqual(png);
   });
 
   it('keeps account URL parsers strict and rejects noncanonical client paths and other media types', async () => {

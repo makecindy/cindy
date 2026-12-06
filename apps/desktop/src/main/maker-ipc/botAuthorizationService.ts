@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { BOT_AUTHORIZATION_RESUME_CLIENT_ID_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { deliveryNamespaceFields } from '../../shared/pluginIdentity.js';
 import { getRemoteOauthContext, notifyOauthCardClosed } from '../plugin-oauth/context.js';
 import type { PluginOauthAction } from '@cindy/device-link';
@@ -29,7 +30,7 @@ export function buildBotAuthorizationContinuation(card: BotAuthorizationCard) {
     targetSessionId: card.sessionId,
     message,
     persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${message}`,
-    clientId: `bot-authorization-resume:${card.snapshot.requestId}`,
+    clientId: `${BOT_AUTHORIZATION_RESUME_CLIENT_ID_PREFIX}${card.snapshot.requestId}`,
   };
 }
 

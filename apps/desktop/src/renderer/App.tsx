@@ -44,6 +44,7 @@ import { LegacyMigrationDialog } from '@/components/auth/LegacyMigrationDialog';
 import { Tooltip } from '@/components/ui/tooltip';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { FindInPageBar } from '@/components/find-in-page/FindInPageBar';
+import { VimiumHintOverlay } from '@/components/shortcuts/VimiumHintOverlay';
 import { ProjectAutomationNotifyBridge } from '@/features/scheduler/components/ProjectAutomationNotifyBridge';
 import { GhostConfirmDialogHost } from '@/cindy-brain/GhostConfirmDialogHost';
 import { GhostFormDialogHost } from '@/cindy-brain/GhostFormDialogHost';
@@ -57,7 +58,7 @@ import { SetupMigrationHost } from '@/features/setup-migration/SetupMigrationHos
 import { PluginPublisherConfirmHost } from '@/features/plugin/PluginPublisherConfirmHost';
 import { GithubSetupRequestHost } from '@/features/cc-agent/GithubSetupRequestHost';
 import { makerChatStore } from '@/lib/makerChatStore';
-import { schedulePreviewLightboxPreload } from '@/components/chat/lazyPreviewLightboxes';
+import { scheduleBotRoutePreload } from '@/features/bots/botRoutePreload';
 import {
   initializePromptRecommendationStore,
   setPromptRecommendationOwner,
@@ -295,8 +296,11 @@ export function App() {
     return subscribeDraft(syncNewMakerPrefs);
   }, []);
 
-  // 文本／Mermaid 预览弹窗不进首屏;窗口可见、首帧稳定后空闲预取,首次点开不必等加载。
-  useEffect(() => schedulePreviewLightboxPreload(), []);
+  // 轻量伙伴路由不进首屏;窗口可见、首帧稳定后空闲预取。
+  useEffect(() => {
+    if (isSecondaryWindow() || isSidebarWindow()) return;
+    return scheduleBotRoutePreload();
+  }, []);
 
   useModelFavoritesHost();
 
@@ -538,6 +542,7 @@ export function App() {
                             {!isSecondaryWindow() && !isSidebarWindow() && <StartupLogSupport />}
                           </LoginHandoffHost>
                           <FindInPageBar />
+                          <VimiumHintOverlay />
                           <ToastContainer />
                           {/* 首登轻量数据迁移弹窗:只挂主窗(副窗/侧栏窗不重复弹) */}
                           {!isSecondaryWindow() && !isSidebarWindow() && <LegacyMigrationDialog />}

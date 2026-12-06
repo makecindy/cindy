@@ -2,7 +2,7 @@ import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
 import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './githubStarPrompt';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
-import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
+import { isExecutionPausedLocks, isHiddenPendingQueueClientId, isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { applySessionRebalancePreferencePatch } from '@/features/provider-group/sessionRebalanceCache';
 import { hasUnpausedQueuedInput } from '@/features/cc-agent/lib/queuedInputStatus';
 import { isVoiceCallTaskMessage } from '../../shared/voiceConversation';
@@ -64,7 +64,8 @@ import { nextHistoryCacheReceipt, isHistoryCacheReceipt, historyCacheReceiptFoll
 import { isHistoryDetailTool, hasVisibleHistoryResult, historyViewEndMs } from '@cindy/maker-shared/message-window';
 import { SESSION_SYNC_CHANNEL, projectionContainsInput, remoteInputRefusal, type UnsentInputMutation } from '@cindy/device-link';
 import { isRemoteTextDelta, readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from '@cindy/maker-shared/message-window';
-import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
+import { compactAcpToolInput } from '@cindy/maker-shared/tool-use-descriptor';
+import { mergeTruncatedToolPresentation, parseMessageToolUse, type AcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -152,7 +153,9 @@ import { readBotCollaborationMeta } from '../../shared/botCollaboration';
 import { readBotDirectMessageMeta } from '../../shared/botDirectMessage';
 import {
   deriveAutoTitleSeed,
+  extractSessionRefDevices,
   reconcileSessionRefsForText,
+  selectSessionRefsForHydration,
   type AutoTitleFallbackLabels,
   type AutoTitleSeed,
 } from '../../shared/agentInputQueue';
@@ -275,6 +278,14 @@ import {
 } from '@/lib/usageLimitRecovery';
 import { hasProviderErrorDetails } from '@/utils/streamInterruptError';
 import { parseReconnectAttemptMessage } from '@/utils/networkError';
+import { isOverloadErrorMessage, matchesOverloadRetryError, parseOverloadRetryProgress } from '@/utils/overloadError';
+import { parseTerminalRateLimitRetryProgress, TERMINAL_RATE_LIMIT_RETRY_REASON } from '@/utils/rateLimitRetry';
+import {
+  collectInlineMessageReferenceKeys,
+  modelRetryCounts,
+  readModelRecoveryAction,
+  readModelRequestRetry,
+} from '@cindy/maker-shared/agent-input-projection';
 
 import {
   isAnnotationBurnInError,
@@ -522,6 +533,7 @@ function parseReconnectHandoff(reason: unknown, value: unknown): ReconnectHandof
 }
 
 export interface ChatMessage {
+  acp?: AcpToolPresentation;
   /** Presentation-only timestamp for placing a retained row in the message stream. */
   unsentInputReceivedAt?: number;
   /** Local durable-push order, retained by the display cache. */
@@ -4380,13 +4392,14 @@ function isLongTurnCompactExemptTool(toolName: string): boolean {
  * row keeps its verb, file chip, and summary without retaining multi-MB file/diff strings in
  * V8 heap during hours-long single turns. Full input is rehydrated from SQLite on expand/click.
  */
-function compactToolInputForMemory(input: unknown): unknown {
+function compactToolInputForMemory(input: unknown, toolName: string, acp?: AcpToolPresentation): unknown {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
   const obj = input as Record<string, unknown>;
-  const slim: Record<string, unknown> = {};
+  const slim: Record<string, unknown> = acp ? compactAcpToolInput(toolName, input, acp) : {};
+  // ACP target selection (including omission beyond the budget) belongs to compactAcpToolInput.
+  const acpTarget = acp?.kind === 'read' || acp?.kind === 'edit' || acp?.kind === 'search';
   for (const key of [
-    'file_path',
-    'path',
+    ...(acpTarget ? [] : ['file_path', 'path']),
     'filePath',
     'pattern',
     'url',
@@ -4405,7 +4418,7 @@ function compactToolInputForMemory(input: unknown): unknown {
       slim[key] = null;
     }
   }
-  if (typeof obj.command === 'string') {
+  if (!acp && typeof obj.command === 'string') {
     slim.command =
       obj.command.length > LONG_TURN_COMPACT_COMMAND_PREVIEW_CHARS
         ? obj.command.slice(0, LONG_TURN_COMPACT_COMMAND_PREVIEW_CHARS)
@@ -4495,7 +4508,7 @@ function _compactLongTurnToolPayloads(sessionId: string, maxCompactEnd?: number)
       if (_valueCharacters(row.toolInput) <= LONG_TURN_COMPACT_PAYLOAD_CHARS) continue;
       const compacted: ChatMessage = {
         ...row,
-        toolInput: compactToolInputForMemory(row.toolInput),
+        toolInput: compactToolInputForMemory(row.toolInput, toolName, row.acp),
         payloadCompacted: true,
       };
       nextMessages[i] = compacted;
@@ -4596,37 +4609,19 @@ async function hydrateCompactedMessage(
     setState(sessionId, (s) => {
       let updated = false;
       const next = s.messages.map((row) => {
-        if (row.clientId === clientId) {
-          const fresh = mappedByClientId.get(clientId);
-          if (fresh && row.payloadCompacted === true) {
-            const merged = hydratePersistedMessage(row, fresh, {
-              preserveExistingToolResultContent: false,
-              preserveExistingCodexPlanContent: true,
-            });
-            durableToolRows.add(merged);
-            hydratedToolUse = merged;
-            updated = true;
-            return merged;
-          }
-          hydratedToolUse = row;
-          return row;
+        const isRequested = row.clientId === clientId;
+        if (!isRequested && !(toolUseId && row.role === 'tool_result' && row.toolUseId === toolUseId)) return row;
+        const fresh = mappedByClientId.get(row.clientId)
+          ?? (!isRequested && toolUseId ? mappedResultByToolUseId.get(toolUseId) : undefined);
+        let merged = row;
+        if (fresh && row.payloadCompacted) {
+          merged = hydratePersistedMessage(row, fresh, { explicitDetail: true, preserveExistingCodexPlanContent: true });
+          durableToolRows.add(merged);
+          updated = true;
         }
-        if (toolUseId && row.role === 'tool_result' && row.toolUseId === toolUseId) {
-          const fresh = mappedByClientId.get(row.clientId) ?? mappedResultByToolUseId.get(toolUseId);
-          if (fresh && row.payloadCompacted === true) {
-            const merged = hydratePersistedMessage(row, fresh, {
-              preserveExistingToolResultContent: false,
-              preserveExistingCodexPlanContent: true,
-            });
-            durableToolRows.add(merged);
-            hydratedToolResult = merged;
-            updated = true;
-            return merged;
-          }
-          hydratedToolResult = row;
-          return row;
-        }
-        return row;
+        if (isRequested) hydratedToolUse = merged;
+        else hydratedToolResult = merged;
+        return merged;
       });
       return updated ? { ...s, messages: next } : s;
     });
@@ -5571,8 +5566,7 @@ function shallowEqualRecord(
 }
 
 const AUTO_RESUME_PENDING_CLIENT_ID = '__auto_resume_pending__';
-/** Codex app-server 自带的 Reconnecting N/M 进行态行。与 Cindy 接管行分开，避免
- * 无关的 input projection 把仍在进行中的原生重连误删。 */
+/** Stable ID for engine retry progress, including older Codex reconnect rows. */
 const CODEX_RECONNECT_PENDING_CLIENT_ID = '__codex_reconnect_pending__';
 
 function removeCodexReconnectPendingCard(messages: ChatMessage[]): ChatMessage[] {
@@ -5659,6 +5653,7 @@ function isCodexUserActionableRetryError(data: unknown): boolean {
  * `isSubstantiveProgressEvent` 对齐。文本仍共用可见文本判据，避免空白 delta 误报恢复。
  */
 function isCodexReconnectRecoveryOutput(event: CCAgentStreamEvent): boolean {
+  if (event.turnScope === 'background') return false;
   if (event.type === 'text') {
     const text = (event.data as { text?: unknown } | null | undefined)?.text;
     return hasUserVisibleText(text);
@@ -5681,9 +5676,7 @@ function isCodexReconnectVisibleThinkingProgress(
   event: CCAgentStreamEvent,
 ): boolean {
   if (
-    event.type !== 'thinking' ||
-    event.turnScope === 'background' ||
-    (event.source !== 'codex' && event.source !== 'pi')
+    event.type !== 'thinking' || event.turnScope === 'background'
   ) {
     return false;
   }
@@ -5725,12 +5718,12 @@ function hasMatchingAutoResumePendingError(messages: ChatMessage[], data: unknow
   );
 }
 
-/** 进行中行是「供应商组正在换电脑」：这次失败先不呈现，不论哪种 Agent(provider-groups.md §6.1)。 */
-function hasProviderGroupSwitchPendingCard(messages: ChatMessage[]): boolean {
+/** The host owns this failure while a computer group or smart route is recovering it. */
+function hasRoutedRecoveryPendingCard(messages: ChatMessage[]): boolean {
   return messages.some(
     (item) =>
       item.clientId === AUTO_RESUME_PENDING_CLIENT_ID &&
-      Boolean(item.systemCardData?.groupSwitchPending),
+      Boolean(item.systemCardData?.groupSwitchPending || readModelRecoveryAction(item.systemCardData?.recoveryAction)),
   );
 }
 
@@ -5967,6 +5960,13 @@ function applyInputProjection(
     // 接管结束(补发已发出 / 放弃 / 用户自己接手)由同一处撤掉。红横幅只留给最终失败,
     // 所以这几秒里 projection.error 是 null,用户看到的就只有这条低调提示。
     const autoResumePending = !!projection.autoResumePending;
+    const nativeRetryTakenOver = !!s.recoverableError
+      && ((readModelRecoveryAction(projection.autoResumePending?.recoveryAction)
+          && (isOverloadErrorMessage(s.recoverableError, undefined, s.errorReason)
+            || parseTerminalRateLimitRetryProgress(s.recoverableError, s.errorReason)))
+        || matchesOverloadRetryError(s.recoverableError, s.errorReason, projection.autoResumePending?.error));
+    const recoverableError = projection.error || projection.credentialSwitchWait || nativeRetryTakenOver
+      ? null : s.recoverableError;
     const hasPendingCard = messagesBeforeAutoResume.some(
       (m) => m.clientId === AUTO_RESUME_PENDING_CLIENT_ID,
     );
@@ -6038,15 +6038,14 @@ function applyInputProjection(
       // projection 覆盖 error(dispatch 失败等,无 reason 语义)→ reason 一并清,
       // 避免 silent-stop 的「继续」按钮挂在一条不相干的错误上。结构化字段同样
       // 只在 error 仍存在时保留，并经过 parser 进行远端边界校验。
-      errorReason: projectionErrorReason,
+      errorReason: recoverableError ? s.errorReason : projectionErrorReason,
       reconnectHandoff: parseReconnectHandoff(projectionErrorReason, projection.reconnectHandoff),
       toolLoop: projectionToolLoop,
       outputLimit: projectionOutputLimit,
       // 进入凭证切换等待态时同步清 stale recoverableError:等待中的消息永不 dispatch,
       // 没有 stream/turn-done 事件替它清 —— 残留会让视图的 error(=recoverableError
       // 回落)遮住等待横幅,复现"静默排队"(review P2 2026-07-04)。
-      recoverableError:
-        projection.error || projection.credentialSwitchWait ? null : s.recoverableError,
+      recoverableError,
       errorRetryText: projection.errorRetryText,
       errorCanContinue: projection.errorCanContinue === true,
       // Snapshot-only restore does not replay the terminal event that originally
@@ -6286,6 +6285,7 @@ function replaceMessage(
 }
 
 type HydratePersistedMessageOptions = {
+  explicitDetail?: boolean;
   preserveExistingToolResultContent?: boolean;
   preserveExistingCodexPlanContent?: boolean;
 };
@@ -6310,11 +6310,6 @@ function hydratePersistedMessage(
     'hookSource', 'sharedAuthorName', 'sharedAuthorMemberId',
   ] as const) {
     if (persisted[field] === undefined) delete hydrated[field];
-  }
-  // A full tool row supersedes the previous card identity, including absence.
-  // Truncated remote rows can omit it alongside the rest of the tool payload.
-  if (persisted.role === 'tool_use' && persisted.remoteContentTruncated !== true && persisted.mcpToolName === undefined) {
-    delete hydrated.mcpToolName;
   }
   if (
     options.preserveExistingCodexPlanContent === true &&
@@ -6361,16 +6356,22 @@ function hydratePersistedMessage(
     hydrated.planReviewFilePath = existing.planReviewFilePath;
   }
   const preservedExistingContent = shouldPreserveExistingContent(existing, persisted, options);
-  if (preservedExistingContent) {
-    hydrated.content = existing.content;
-    if (
-      existing.role === 'tool_use' &&
-      persisted.role === 'tool_use' &&
-      persisted.remoteContentTruncated === true
-    ) {
-      hydrated.toolInput = existing.toolInput;
-      hydrated.toolName = existing.toolName;
-      hydrated.toolUseId = existing.toolUseId;
+  if (preservedExistingContent) hydrated.content = existing.content;
+  if (existing.role === 'tool_use' && persisted.role === 'tool_use') {
+    if (persisted.remoteContentTruncated) {
+      const keepCachedHints = preservedExistingContent || !existing.remoteContentTruncated;
+      const presentation = keepCachedHints ? mergeTruncatedToolPresentation(existing, persisted)
+        : mergeTruncatedToolPresentation(persisted, existing);
+      hydrated.acp = presentation.acp;
+      hydrated.mcpToolName = presentation.mcpToolName;
+      if (preservedExistingContent) {
+        hydrated.toolInput = existing.toolInput;
+        hydrated.toolName = existing.toolName;
+        hydrated.toolUseId = existing.toolUseId;
+      }
+    } else {
+      hydrated.acp = persisted.acp;
+      if (persisted.mcpToolName === undefined) delete hydrated.mcpToolName;
     }
   }
   if (
@@ -6381,7 +6382,7 @@ function hydratePersistedMessage(
   }
   if (persisted.remoteRowsTrimmed !== true) delete hydrated.remoteRowsTrimmed;
   delete hydrated.isPendingPersist;
-  if (persisted.payloadCompacted !== true) delete hydrated.payloadCompacted;
+  if (persisted.payloadCompacted !== true && !preservedExistingContent) delete hydrated.payloadCompacted;
   return shallowEqualChatMessage(existing, hydrated) ? existing : hydrated;
 }
 
@@ -6390,7 +6391,13 @@ function shouldPreserveExistingContent(
   persisted: ChatMessage,
   options: HydratePersistedMessageOptions,
 ): boolean {
-  if (existing.payloadCompacted === true) return false;
+  if (existing.payloadCompacted === true) {
+    // A locally compacted ACP row still owns its location and on-demand full input.
+    return existing.role === 'tool_use' && persisted.role === 'tool_use' &&
+      !!(existing.acp || existing.mcpToolName) && existing.remoteContentTruncated !== true &&
+      persisted.remoteContentTruncated === true &&
+      !(options.explicitDetail && valueReadableSize(persisted.toolInput) > valueReadableSize(existing.toolInput));
+  }
   if (existing.content === null || existing.content === undefined) return false;
   if (existing.role !== persisted.role) return false;
   if (persisted.remoteContentTruncated === true)
@@ -6837,31 +6844,38 @@ function isRetiredVisionNotice(event: { type: string; source?: unknown; data?: u
     (event.data as { isTerminal?: unknown } | null)?.isTerminal === false;
 }
 
+function isBackgroundErrorNotice(event: { type: string; turnScope?: string; data?: unknown }): boolean {
+  return event.type === 'error' && event.turnScope === 'background' && !isTerminalErrorData(event.data);
+}
+
 export function handleStreamEvent(
   inputState: SessionChatState,
   event: CCAgentStreamEvent,
 ): SessionChatState {
-  if (isRetiredVisionNotice(event)) return inputState;
-  const reconnectAttempt =
-    event.type === 'error'
-      ? parseReconnectAttemptMessage(
-          typeof (event.data as { message?: unknown } | null | undefined)?.message === 'string'
-            ? (event.data as { message: string }).message
-            : '',
-        )
-      : null;
-  const isCodexReconnectProgress =
-    event.type === 'error' &&
-    (event.source === 'codex' || event.source === 'pi') &&
-    !isTerminalErrorData(event.data) &&
-    reconnectAttempt !== null &&
-    !isCodexUserActionableRetryError(event.data);
+  if (isRetiredVisionNotice(event) || isBackgroundErrorNotice(event)) return inputState;
+  const errorData = event.type === 'error' ? event.data as Record<string, unknown> | null : null;
+  const retryMessage = typeof errorData?.message === 'string' ? errorData.message : '';
+  const retryReason = typeof errorData?.reason === 'string' ? errorData.reason : undefined;
+  const nativeRetry = readModelRequestRetry(errorData);
+  const legacyReconnect = errorData && !isTerminalErrorData(errorData) ? parseReconnectAttemptMessage(retryMessage) : null;
+  const actionableReconnect = !!legacyReconnect && isCodexUserActionableRetryError(errorData);
+  const reconnectAttempt = legacyReconnect
+    && (nativeRetry || event.source === 'codex' || event.source === 'pi')
+    && !actionableReconnect ? legacyReconnect : null;
+  // Capacity and bounded rate-limit retries have their own localized provider status banner.
+  const status = typeof errorData?.errorStatus === 'number' ? errorData.errorStatus : undefined;
+  const counts = modelRetryCounts(nativeRetry?.attempt, nativeRetry?.maxAttempts);
+  const legacyRateLimit = parseTerminalRateLimitRetryProgress(retryMessage, retryReason);
+  const rateLimitRetry = nativeRetry && (legacyRateLimit || (retryReason === TERMINAL_RATE_LIMIT_RETRY_REASON && counts));
+  const overloadRetry = nativeRetry && isOverloadErrorMessage(retryMessage, status, retryReason);
+  const genericRetry = nativeRetry && !overloadRetry && !rateLimitRetry && !actionableReconnect;
+  const nativeRetryCard = reconnectAttempt ?? (genericRetry ? { recoveryAction: 'retry', ...nativeRetry } : null);
   const hasCodexReconnectRecoveryOutput = isCodexReconnectRecoveryOutput(event);
   const hasCodexReconnectVisibleProgress =
     hasCodexReconnectRecoveryOutput ||
     isCodexReconnectVisibleThinkingProgress(inputState.messages, event);
   const shouldClearCodexReconnectPendingCard =
-    event.type === 'error' ? !isCodexReconnectProgress : hasCodexReconnectVisibleProgress;
+    event.type === 'error' ? !nativeRetryCard : hasCodexReconnectVisibleProgress;
   const stateBeforeReconnectCleanup =
     !hasCodexReconnectRecoveryOutput || inputState.recoverableError == null
       ? inputState
@@ -7352,7 +7366,7 @@ export function handleStreamEvent(
     }
 
     case 'tool_use': {
-      const { toolUseId, toolName, input } = parseMessageToolUse({
+      const { toolUseId, toolName, input, acp } = parseMessageToolUse({
         role: 'tool_use', content: event.data,
       });
 
@@ -7365,7 +7379,7 @@ export function handleStreamEvent(
       const clientId = event.persistId ?? crypto.randomUUID();
 
       const existingUpdatableToolIdx =
-        toolName === 'update_plan' || toolName === 'web_search'
+        toolName === 'update_plan' || toolName === 'web_search' || toolName === 'sleep'
           ? finalized.messages.findIndex(
               (m) => m.role === 'tool_use' && m.toolName === toolName && m.toolUseId === toolUseId,
             )
@@ -7399,6 +7413,7 @@ export function handleStreamEvent(
             toolName,
             ...(typeof mcpToolName === 'string' ? { mcpToolName } : {}),
             toolInput: input,
+            acp,
             ...(assistantMetaFields.replyToClientId ? { replyToClientId: assistantMetaFields.replyToClientId } : {}),
             ...(toolName === 'update_plan' ? { planUpdatedAtMs: Date.now() } : {}),
             isStreaming: false,
@@ -7645,31 +7660,15 @@ export function handleStreamEvent(
       const errMsg = liveErrorBannerText(safeErrMsg, reason);
       const isTerminalError = isTerminalErrorData(event.data);
       if (!isTerminalError) {
-        // Codex app-server 的有限重连进度是进行态，不是用户需要处理的错误。
-        // 复用 Cindy 自动接管活动行的视觉通道，固定 clientId 原地更新 N/M；
-        // host 接管成功后 projection 会先撤掉这条原生行并交棒给自己的 pending 行。
-        if (isCodexReconnectProgress) {
-          const hasAutoResumePendingCard = state.messages.some(
-            (message) => message.clientId === AUTO_RESUME_PENDING_CLIENT_ID,
-          );
-          // 终态错误之后跨 channel 到达的迟到 Reconnecting 不能复活运行态。
-          // 正常首个重连事件没有 error/retry token,仍按进行中的 turn 点亮 spinner；
-          // 已有 Cindy 接管卡时则保留当前 running 快照，交给 projection 的权威状态。
-          const terminalized = state.error !== null || state.errorRetryText !== null;
-          if (terminalized && !hasAutoResumePendingCard) {
-            return {
-              ...state,
-              messages: removeCodexReconnectPendingCard(state.messages),
-            };
-          }
+        // The host takes ownership during recovery and at final failure. A late native
+        // retry must not replace either state, even when its diagnostic wording differs.
+        const hostRecovering = state.messages.some(item => item.clientId === AUTO_RESUME_PENDING_CLIENT_ID);
+        const settled = state.turnStoppedByUser || state.error !== null || state.errorRetryText !== null;
+        if ((errorData?.willRetry === true || nativeRetryCard) && (hostRecovering || settled)) return state;
+        if (nativeRetryCard) {
           return {
             ...state,
-            messages: hasAutoResumePendingCard
-              ? state.messages
-              : upsertCodexReconnectPendingCard(state.messages, {
-                  attempt: reconnectAttempt.attempt,
-                  maxAttempts: reconnectAttempt.maxAttempts,
-                }),
+            messages: upsertCodexReconnectPendingCard(state.messages, { ...nativeRetryCard }),
             error: null,
             usageLimitRecovery: null,
             errorReason: null,
@@ -7679,18 +7678,17 @@ export function handleStreamEvent(
             recoverableError: null,
             errorRetryText: null,
             errorPersistId: null,
-            isStreaming: hasAutoResumePendingCard ? state.isStreaming : true,
+            isStreaming: true,
             agentStatus: {
-              ...(hasAutoResumePendingCard
-                ? state.agentStatus
-                : {
-                    ...state.agentStatus,
-                    isRunning: true,
-                    ...turnClockForRunning(state.agentStatus),
-                  }),
+              ...state.agentStatus,
+              isRunning: true,
+              ...turnClockForRunning(state.agentStatus),
             },
           };
         }
+        // Keep the specialized banners and their existing error identity matching.
+        const marker = rateLimitRetry && !legacyRateLimit ? 'rate-limit-retry'
+          : overloadRetry && !parseOverloadRetryProgress(errMsg) ? 'auto-retry' : null;
         return {
           ...state,
           error: null,
@@ -7703,7 +7701,7 @@ export function handleStreamEvent(
           reconnectHandoff: undefined,
           toolLoop: null,
           outputLimit: null,
-          recoverableError: errMsg,
+          recoverableError: marker && counts ? `${errMsg} (${marker} ${counts.attempt}/${counts.maxAttempts})` : errMsg,
           errorRetryText: null,
           errorPersistId: null,
           isStreaming: true,
@@ -7718,7 +7716,7 @@ export function handleStreamEvent(
       const derivedRetryText = deriveErrorRetryText(finalized);
       const suppressAutoResumeBroadcastError =
         ((event.source === 'codex' && !isCodexUserActionableRetryError(event.data)) ||
-          hasProviderGroupSwitchPendingCard(finalized.messages)) &&
+          hasRoutedRecoveryPendingCard(finalized.messages)) &&
         hasMatchingAutoResumePendingError(finalized.messages, event.data);
       // main coordinator 在终止型 error 时**先**同步 emit projection(errorRetryText
       // = projectionRetryText 的权威 retry token,active-turn 恢复恒非空)再 broadcast
@@ -9506,7 +9504,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     const payload = raw as MakerEventPayload;
     if (!payload?.sessionId || !payload.event) return;
     const { sessionId, event } = payload;
-    if (isRetiredVisionNotice(event)) return;
+    if (isRetiredVisionNotice(event) || isBackgroundErrorNotice(event)) return;
     const persistId = payload.persistId;
     const resolvedContent = payload.resolvedContent;
 
@@ -11843,7 +11841,7 @@ function getPromptRecommendationCompletionStatus(
     hasBackgroundAgentWork: hasBackgroundAgentWork(sessionId, state),
     // 与 useCCAgentChat.isAgentBusy 对齐：暂停队列允许当前完成轮展示推荐，
     // 自动续跑队列则等最终一轮结束后再生成。
-    hasAutoDrainingQueue: state.pendingQueue.length > 0 && !state.queuePaused,
+    hasAutoDrainingQueue: state.pendingQueue.length > 0 && !isQueueEffectivelyPaused(state),
   };
 }
 
@@ -12168,7 +12166,7 @@ function hasSessionRecoveryPendingState(state: SessionChatState): boolean {
       message.clientId === AUTO_RESUME_PENDING_CLIENT_ID ||
       message.clientId === CODEX_RECONNECT_PENDING_CLIENT_ID,
     ) ||
-    (!state.queuePaused && state.pendingQueue.some((item) => item.autoResume === true)) ||
+    (!isQueueEffectivelyPaused(state) && state.pendingQueue.some((item) => item.autoResume === true)) ||
     (state.inputRecovery?.kind === 'active-turn' && state.inputRecovery.item.autoResume === true)
   );
 }
@@ -16368,7 +16366,12 @@ function buildQueuedMessage(
   const attachmentPayload = buildUserMessageAttachmentPayload(files);
   const { serializedFiles, imageAttachments, fileAttachments, persistImageRefs, persistFileRefs } =
     attachmentPayload;
-  const sessionRefs = extractSessionRefs(text);
+  const { sessionRefs, sessionRefDevices } = extractSessionReferenceState(
+    text,
+    undefined,
+    undefined,
+    opts?.agentReferences,
+  );
   const createOpts = buildCreateOptsForCurrentSession(
     sessionId,
     model,
@@ -16426,6 +16429,7 @@ function buildQueuedMessage(
     files: serializedFiles,
     mentions,
     ...(sessionRefs.length > 0 ? { sessionRefs } : {}),
+    ...(sessionRefDevices ? { sessionRefDevices } : {}),
     agentReferences: opts?.agentReferences,
     chatMessage,
     createOpts,
@@ -16487,14 +16491,33 @@ function completeRemoteOptimisticMaterialization(
   return true;
 }
 
-function extractSessionRefs(
+function extractSessionReferenceState(
   text: string,
   previous?: readonly AgentInputSessionRef[],
-): NonNullable<AgentInputQueuedMessage['sessionRefs']> {
+  previousDevices?: Readonly<Record<string, string>>,
+  agentReferences?: readonly AgentInputReference[],
+): {
+  sessionRefs: NonNullable<AgentInputQueuedMessage['sessionRefs']>;
+  sessionRefDevices?: Record<string, string>;
+} {
   // 粘滞版归属解析(与 learn/goal/makerTransport 链路对齐):relay 瞬时重连
   // 会 clear sessionId→deviceId 注册表,裸查表在这个窗口把远程会话错判成
   // 本地 → 引用解析落到控制端空本地库,内容注入失败。
-  return reconcileSessionRefsForText(text, previous, getStickySessionDeviceId);
+  // 普通会话链接只传 sessionId（由模型按需读历史），已内联的消息芯片也已在正文携带原文；
+  // 仅对未内联的原始 `?message=` 锚点保留 side-channel 引用并受 8 条协议上限约束。
+  // 已知来源电脑通过 `sessionRefDevices` 保留，供投影层补齐 `deviceId::sessionId` / `?device=`。
+  const allRefs = reconcileSessionRefsForText(
+    text,
+    previous,
+    (id) => getStickySessionDeviceId(id) ?? previousDevices?.[id],
+  );
+  return {
+    sessionRefs: selectSessionRefsForHydration(
+      allRefs,
+      collectInlineMessageReferenceKeys(agentReferences),
+    ),
+    sessionRefDevices: extractSessionRefDevices(allRefs.filter((ref) => !ref.messageClientId)),
+  };
 }
 
 export function buildCreateOptsForCurrentSession(
@@ -16635,7 +16658,7 @@ function resumeQueue(sessionId: string): void {
   // 回滚为 no-op，不会复活条目）。
   const preResumeState = sessions.get(sessionId);
   const preResumeHeadClientId =
-    preResumeState?.queuePaused === true
+    preResumeState && isQueueEffectivelyPaused(preResumeState)
       ? (preResumeState.pendingQueue[0]?.clientId ?? null)
       : null;
   if (preResumeHeadClientId) {
@@ -16643,14 +16666,14 @@ function resumeQueue(sessionId: string): void {
   }
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
   runAgentDispatchProjectionOperation(sessionId, (input) =>
-    boundaryOpts ? input.resume(sessionId, boundaryOpts) : input.resume(sessionId),
+    input.resume(sessionId, { ...boundaryOpts, resumeExecution: true }),
   )
     .then(({ projection }) => {
       if (
         preResumeHeadClientId &&
         !(
           sessions.has(sessionId) &&
-          projection.queuePaused === false &&
+          !isQueueEffectivelyPaused(projection) &&
           projection.pendingQueue.some((item) => item.clientId === preResumeHeadClientId)
         )
       ) {
@@ -16752,21 +16775,23 @@ function updateQueueItem(sessionId: string, clientId: string, newText: string): 
   if (!trimmed) return;
   const queued = getOrCreateState(sessionId).pendingQueue.find((q) => q.clientId === clientId);
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
+  const refs = extractSessionReferenceState(newText, queued?.sessionRefs, queued?.sessionRefDevices);
+  const editOpts = refs.sessionRefDevices ? { ...boundaryOpts, sessionRefDevices: refs.sessionRefDevices } : boundaryOpts;
   runInputProjectionOperation(sessionId, (input) =>
-    boundaryOpts
+    editOpts
       ? input.updateText(
           sessionId,
           clientId,
           newText,
-          extractSessionRefs(newText, queued?.sessionRefs),
+          refs.sessionRefs,
           undefined,
-          boundaryOpts,
+          editOpts,
         )
       : input.updateText(
           sessionId,
           clientId,
           newText,
-          extractSessionRefs(newText, queued?.sessionRefs),
+          refs.sessionRefs,
         ),
   ).catch((err) => log.warn('updateQueueItem failed:', err));
 }
@@ -17081,9 +17106,20 @@ async function updateQueueItemContent(
     },
   );
   if (keepsReplyModelText) replacement.text = queued.text;
-  const replacementSessionRefs = extractSessionRefs(content.text, queued.sessionRefs);
+  const effectiveAgentReferences = textUnchanged ? queuedAgentReferences : content.agentReferences;
+  const {
+    sessionRefs: replacementSessionRefs,
+    sessionRefDevices: replacementSessionRefDevices,
+  } = extractSessionReferenceState(
+    content.text,
+    queued.sessionRefs,
+    queued.sessionRefDevices,
+    effectiveAgentReferences,
+  );
   if (replacementSessionRefs.length > 0) replacement.sessionRefs = replacementSessionRefs;
   else delete replacement.sessionRefs;
+  if (replacementSessionRefDevices) replacement.sessionRefDevices = replacementSessionRefDevices;
+  else delete replacement.sessionRefDevices;
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
   let projection: AgentInputProjection;
   let usedTextFallback = false;
@@ -17100,18 +17136,30 @@ async function updateQueueItemContent(
       !keepsReplyModelText &&
       canFallbackQueueEditToText(queued, replacement, content, files)
     ) {
+      // update-text strips agentReferences, so any raw `?message=` link in the
+      // fallback text needs side-channel hydration even if it was an inline chip.
+      const fallbackRefs = extractSessionReferenceState(
+        content.text,
+        queued.sessionRefs,
+        queued.sessionRefDevices,
+      );
+      const fallbackRefsArg =
+        fallbackRefs.sessionRefs.length > 0 ? fallbackRefs.sessionRefs : undefined;
+      const fallbackOpts = fallbackRefs.sessionRefDevices
+        ? { ...boundaryOpts, sessionRefDevices: fallbackRefs.sessionRefDevices }
+        : boundaryOpts;
       try {
         ({ projection } = await runInputProjectionOperation(sessionId, (input) =>
-          boundaryOpts
+          fallbackOpts
             ? input.updateText(
                 sessionId,
                 clientId,
                 content.text,
-                replacement.sessionRefs,
+                fallbackRefsArg,
                 undefined,
-                boundaryOpts,
+                fallbackOpts,
               )
-            : input.updateText(sessionId, clientId, content.text, replacement.sessionRefs),
+            : input.updateText(sessionId, clientId, content.text, fallbackRefsArg),
         ));
         usedTextFallback = true;
       } catch (fallbackError) {
@@ -17166,7 +17214,7 @@ const autoNameSettled = new Set<string>();
  *
  * 用户在首次 `maker:auto-title` 返回前连着发两条文字时,两次都会通过 `autoNameSettled`
  * 检查、各起一次尝试。若**较早**那次失败,它的撤回不能动预览 —— 更晚的尝试仍在飞,
- * 预览还有主人,撤回会让标题白闪一次「未命名任务」(PR #1031 review P1)。
+ * 预览还有用户,撤回会让标题白闪一次「未命名任务」(PR #1031 review P1)。
  * 与 SessionMenuSheet 的 `renameSeqRef`、搜索框的 `requestSeqRef` 同款守卫。
  */
 const autoNameAttempts = new Map<string, number>();
@@ -19695,8 +19743,9 @@ async function followUpExpiredAskUser(
       ...getRemoteInputClearBoundaryOpts(sessionId),
     });
     if (!current()) return false;
-    if (projection.queuePaused && (latestState.turnStoppedByUser || latestState.queuePaused)) {
-      projection = await operation.api.input.resume(sessionId, getRemoteInputClearBoundaryOpts(sessionId));
+    if (projection.queuePaused && (latestState.turnStoppedByUser || latestState.queuePaused)
+        && !isExecutionPausedLocks(projection.queueInteractionLocks)) {
+      projection = await operation.api.input.resume(sessionId, { ...getRemoteInputClearBoundaryOpts(sessionId), resumeExecution: false });
     }
     if (!current()) return false;
     applyInputProjectionOperationResponse(sessionId, operation, projection);
@@ -19813,8 +19862,9 @@ async function sendProtectedQuestionSupplement(
       sendAtMs: Date.now(), ...getRemoteInputClearBoundaryOpts(sessionId),
     });
     if (!current()) return;
-    if (projection.queuePaused && (state.turnStoppedByUser || state.queuePaused)) {
-      projection = await operation.api.input.resume(sessionId, getRemoteInputClearBoundaryOpts(sessionId));
+    if (projection.queuePaused && (state.turnStoppedByUser || state.queuePaused)
+        && !isExecutionPausedLocks(projection.queueInteractionLocks)) {
+      projection = await operation.api.input.resume(sessionId, { ...getRemoteInputClearBoundaryOpts(sessionId), resumeExecution: false });
     }
     if (!current()) return;
     applyInputProjectionOperationResponse(sessionId, operation, projection);
@@ -22017,7 +22067,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
     }
     if (m.role === 'tool_use' && m.content && typeof m.content === 'object') {
       const c = m.content as Record<string, unknown>;
-      const { toolName, input: toolInput, toolUseId } = parseMessageToolUse(m);
+      const { toolName, input: toolInput, toolUseId, acp } = parseMessageToolUse(m);
       const agentTaskStatus = normalizeAgentTaskTerminalStatus(m.agentMeta?.agentTaskStatus);
       // toolUseId 来源:DB 列(新数据) → fallback 旧数据存在 content.toolUseId 里
       return {
@@ -22028,6 +22078,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         toolName,
         ...(typeof c.mcpToolName === 'string' ? { mcpToolName: c.mcpToolName } : {}),
         toolInput,
+        acp,
         ...replyToFields,
         ...(agentTaskStatus ? { agentTaskStatus } : {}),
         ...(toolName === 'update_plan' && c.terminalPlanSnapshot === true

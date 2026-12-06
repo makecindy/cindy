@@ -24,7 +24,7 @@ import {
   type ModelGroupsConfig,
 } from '../../../shared/modelGroups.js';
 import { modelGroupWhyText } from '../../../shared/modelGroupRouteNoteText.js';
-import { isPayAsYouGoRoute } from '../../../shared/providerQuotaSource.js';
+import { isPayAsYouGoProvider, isPayAsYouGoRoute } from '../../../shared/providerQuotaSource.js';
 import {
   buildAutoUsageProfile,
   createAutoUsageProfileStore,
@@ -456,10 +456,16 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
 
   // 同一供应商的引擎分别走套餐与按量端点，只有手动设为兜底时才显示相应的计费说明。
   it.each([
-    ['Kimi Coding', 'https://api.kimi.com/coding/v1'],
-    ['OpenCode Go', 'https://opencode.ai/zen/go/v1'],
-    ['GLM Coding Plan', 'https://open.bigmodel.cn/api/coding/paas/v4'],
-  ])('keeps %s billing independent of priority when engines use different endpoints', async (name, upstream) => {
+    ['Kimi Coding', 'https://api.kimi.com/coding/v1', 'kimi'],
+    ['Command Code', 'https://api.commandcode.ai/provider/v1', 'command-code'],
+    ['OpenCode Go', 'https://opencode.ai/zen/go/v1', 'opencode-go'],
+    ['GLM Coding Plan', 'https://open.bigmodel.cn/api/coding/paas/v4', 'zhipu'],
+    ['Step Plan', 'https://api.stepfun.com/step_plan/v1', 'stepfun-plan'],
+    ['Bailian', 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic', null],
+    ['MiMo', 'https://token-plan-cn.xiaomimimo.com/anthropic', null],
+    ['Volcengine', 'https://ark.cn-beijing.volces.com/api/plan', null],
+    ['Tencent', 'https://api.lkeap.cloud.tencent.com/coding/anthropic', null],
+  ] as const)('keeps %s billing and engine quotas independent of source priority', async (name, upstream, plan) => {
     const model = { id: 'test-model', name: 'Test Model', mode: 'chat' };
     const mixed = {
       id: 'mixed', name, source: 'user', connected: true,
@@ -477,13 +483,20 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
       views: async () => [mixed, byok],
       agents: () => ['claude-code', 'pi'],
       harnessInstalled: async () => true,
-      quotaWindows: async () => new Map(),
+      quotaWindows: async () => plan
+        ? new Map([['mixed', [{ plan, agent: 'claude-code', usedPercent: 52, windowMs: 7 * 86400000, resetAtMs: null }]]])
+        : new Map(),
       scope: () => 'owner',
       now: () => NOW,
     });
     const resolve = () => resolver.resolve({ selection: { type: 'route', id: route.id }, dryRun: true });
 
-    expect(await resolve()).toMatchObject({ outcome: 'routed', route: { providerId: mixed.id, agentKind: 'pi' } });
+    expect(isPayAsYouGoProvider(mixed, 'claude-code')).toBe(false);
+    expect(isPayAsYouGoProvider(mixed, 'pi')).toBe(true);
+    const metered = await resolve();
+    expect(metered).toMatchObject({ outcome: 'routed', route: { providerId: mixed.id, agentKind: 'pi' } });
+    expect(metered.trace.find(entry => entry.providerId === mixed.id)?.quota).toBeNull();
+
     route = autoRoute([
       { ...candidate, tier: 'fallback' },
       backup,
@@ -492,6 +505,47 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
     const reserved = await resolve();
     expect(reserved).toMatchObject({ outcome: 'routed', route: { providerId: byok.id } });
     expect(reserved.trace.map((entry) => entry.why)).toEqual(['paygReserve', 'order', 'tierReserve']);
+
+    expect(reserved.trace.find(entry => entry.agentKind === 'cc')?.quota).toEqual(
+      plan ? expect.objectContaining({ usedPercent: 52 }) : null,
+    );
+  });
+
+  it('keeps an exhausted Command Code engine from disabling another engine on the same connection', async () => {
+    const upstream = 'https://api.commandcode.ai/provider/v1';
+    const model = { id: 'test-model', name: 'Test Model' };
+    const provider = {
+      id: 'command', name: 'Command Code', connected: true, auth: { method: 'apiKey' }, access: { kind: 'api' },
+      agents: ['claude-code', 'pi'], models: { 'claude-code': [model], pi: [model] },
+      routing: { 'claude-code': { upstream }, pi: { upstream } },
+    } as unknown as ProviderView;
+    const route = autoRoute([
+      { agentKind: 'cc', providerId: provider.id, model: model.id },
+      { agentKind: 'pi', providerId: provider.id, model: model.id },
+    ]);
+    const resolver = createModelGroupResolver({
+      config: () => ({ routes: [route] }), views: async () => [provider], agents: () => ['claude-code', 'pi'],
+      harnessInstalled: async () => true, scope: () => 'owner', now: () => NOW,
+      quotaWindows: async () => new Map([[provider.id, [
+        { plan: 'command-code', agent: 'claude-code', ...week(100, 24) },
+        { plan: 'command-code', agent: 'pi', ...week(20, 24) },
+      ]]]),
+    });
+    const result = await resolver.resolve({ selection: { type: 'route', id: route.id }, dryRun: true });
+    expect(result).toMatchObject({ outcome: 'routed', route: { agentKind: 'pi' } });
+    expect(result.trace).toEqual(expect.arrayContaining([
+      expect.objectContaining({ agentKind: 'cc', quota: expect.objectContaining({ usedPercent: 100 }) }),
+      expect.objectContaining({ agentKind: 'pi', quota: expect.objectContaining({ usedPercent: 20 }) }),
+    ]));
+  });
+
+  it('distinguishes the metered GLM preset from a Coding Plan on the same Messages URL', () => {
+    const glm = (catalogPresetId: string) => ({
+      auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: { 'claude-code': { upstream: 'https://api.z.ai/api/anthropic', catalogPresetId } },
+    }) as unknown as ProviderView;
+    expect(isPayAsYouGoProvider(glm('zhipu-glm-global'), 'claude-code')).toBe(true);
+    expect(isPayAsYouGoProvider(glm('zai-coding-plan-global'), 'claude-code')).toBe(false);
   });
 
   it('uses the redacted GLM hints without assuming a legacy mixed provider offers a plan on every engine', () => {

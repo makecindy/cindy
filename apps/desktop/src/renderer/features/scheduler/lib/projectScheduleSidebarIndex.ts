@@ -49,6 +49,7 @@ export function projectScheduleSidebarIndex(
       scheduleId: run.scheduleId,
       scheduleName: run.scheduleName,
       scheduleStatus: run.scheduleStatus,
+      latestRunAt: Math.max(existing?.latestRunAt ?? 0, run.firedAt ?? 0),
       scheduleSource: run.scheduleSource,
       nextFireAt: run.nextFireAt,
       workingDir: run.workingDir,

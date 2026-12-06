@@ -2,6 +2,7 @@ import { BRAND_NAME } from "@cindy/maker-shared/branding";
 import { z } from "zod";
 
 import type { XdtHelperToolRegistry } from "../lizi_xdtHelperToolRegistry.js";
+import { TEMPORARY_LOCATION_WARNING } from "./create_task_worktree.js";
 import { LOCAL_AGENT_DEVICE, toHostAgentDeviceId } from "./create_worker.js";
 import type {
   ControlResult,
@@ -70,6 +71,10 @@ export type SendToSessionCallback = (params: {
       worktreeBaseRef?: string;
       /** 基线没能从远端刷新的原因:取自任务所在电脑上已有的副本,可能落后远端。 */
       worktreeBaseStaleReason?: string;
+      /** create + useWorktree:仓库位于会被系统自行清空的临时目录。旧版本与远程创建不回报。 */
+      worktreeTemporaryLocation?: true;
+      /** create + useWorktree:Multibox 创建 worktree 时返回的非致命告警。 */
+      worktreeMultiboxWarnings?: string[];
       /** create:模型由哪台电脑提供;null = 任务所在电脑自己。省略 = 未知(旧版本目标电脑)或不适用(SSH)。 */
       providerDeviceId?: string | null;
       /** create:供应电脑继承自来源任务,不是调用方点名的。 */
@@ -214,6 +219,7 @@ const describeSendToSession = (supportsRemote: boolean, supportsShared: boolean)
   "【use_worktree(仅 create 模式)】use_worktree=true 时,host 会先从**新 session 的 workingDir**(即 working_dir 覆盖后的目录;未覆盖时为选中或继承的项目目录)解析出 base git 仓库,为新 session 预建一个正规 session worktree(<baseRepo>/.cindy-worktrees/<自动名> + cindy/<自动名> 分支,UI 有徽标,session 关闭时自动 stash 未提交改动后回收),新 session 的 workingDir 即该 worktree 路径,返回里带 worktree_path，项目归属保持不变，包括不绑项目的任务。历史 xdt/<自动名> 分支仍可恢复与回收。大型或 Multibox 仓库创建耗时较长时,host 会先建任务并将首条消息入队,立即返回 wake_kind=provisioning、worktree_status=provisioning、worktree_path=null 与 target_session_id,后台建好 worktree 后自动在其中启动首轮(无需重发或重复新建;可用 get_task_digest 查看准备进展,失败时任务保持阻断不降级到 base 仓库)。适用:新 session 要改代码 / checkout 分支,不能污染当前工作树时(如 PR 修复跟进)。workingDir 不是 git 仓库 / git 未装 / 同步预检或创建失败 → 返 WORKTREE_UNAVAILABLE(不静默降级);调用方可视情况去掉该参数重试(新 session 将直接使用 working_dir 或默认执行目录)。jump 模式忽略此参数。",
   "【base_ref(仅 create + use_worktree=true)】worktree 从哪里切出。省略时:本机创建且当前任务自己在 worktree 里、没换 working_dir → 跟随它当前检出的分支；其余情况(含在另一台电脑上创建) → 刚拉取的远端默认分支。项目的工作分支不是默认分支时(例如长期在 release/2.x 上开发)要显式传 base_ref，否则新任务从默认分支起步、还得自己再切一次分支。写法与 create_task_worktree 的 base_ref 相同:远端分支写 \"origin/release/2.x\"(创建前先向远端拉取这一条分支，另一台电脑刚 push 的提交也能拿到)，本地分支写 \"release/2.x\"(按任务所在电脑上现有的状态，不联网)，也可以是提交 SHA。引用解析不了 → WORKTREE_UNAVAILABLE，不回退默认分支；没传 use_worktree=true → INVALID_ARGS；远程创建时目标电脑版本不支持 → REMOTE_UNSUPPORTED；三种情况都不创建任务。回执的 worktree_base_ref 是实际切出的基线；远端分支没能拉取时仍用任务所在电脑上已有的副本创建，并返回 worktree_base_fetched=false 与 worktree_warning，要转告用户。jump 模式忽略此参数。",
   "当前 dispatcher session 不会被本工具关闭或改写,消息投递成功后立即返回。",
+  "【等待回复】若发完消息后需要等目标任务回报结果，请直接结束本轮，不要在同一轮里用 sleep + get_chat_history 循环轮询：当前轮未结束时，对方回传的消息会被排在队列里无法投递；结束本轮后，对方回复会自动唤醒本任务。确需定时复查时改用 cindy_scheduler。",
   "",
   "【典型场景】首次处理外部业务对象时，选择已有项目并传 project_path 新建任务，保存返回的 id；再次处理时传 target_session_id 回到原任务。",
   "",
@@ -310,24 +316,48 @@ export function providerLocationReceipt(input: {
 }
 
 /**
- * 新建任务回执里的 worktree 基线:实际切出的引用，以及没能从远端刷新时的提示。
- * 文案与 create_task_worktree 的 base_fetched / warning 同义。
+ * 新建任务回执里的 worktree 基线:实际切出的引用，没能从远端刷新时的提示，以及仓库位于系统
+ * 临时目录(会被系统自行清空)时的提示。文案与 create_task_worktree 的 base_fetched / warning 同义。
  */
 export function worktreeBaseReceipt(input: {
   baseRef: string | undefined;
   staleReason: string | undefined;
   requested: boolean;
-}): { worktree_base_ref?: string; worktree_base_fetched?: false; worktree_warning?: string } {
-  if (!input.baseRef) return {};
-  if (!input.staleReason) return { worktree_base_ref: input.baseRef };
-  return {
-    worktree_base_ref: input.baseRef,
-    worktree_base_fetched: false,
-    worktree_warning:
-      `Could not refresh ${input.requested ? 'base_ref' : 'the remote default branch'} from its remote (${input.staleReason}). ` +
-      `The worktree starts from ${input.baseRef} as it exists on the task's computer and may be behind the remote. ` +
-      'Tell the user, and have the new task fetch and merge the remote branch once the network is available.',
-  };
+  temporaryLocation?: boolean;
+  multiboxWarnings?: string[];
+}): {
+  worktree_base_ref?: string;
+  worktree_base_fetched?: false;
+  worktree_temporary_location?: true;
+  worktree_multibox_warnings?: string[];
+  worktree_warning?: string;
+} {
+  const warnings: string[] = [];
+  const receipt: ReturnType<typeof worktreeBaseReceipt> = {};
+  if (input.baseRef) {
+    receipt.worktree_base_ref = input.baseRef;
+    if (input.staleReason) {
+      receipt.worktree_base_fetched = false;
+      warnings.push(
+        `Could not refresh ${input.requested ? 'base_ref' : 'the remote default branch'} from its remote (${input.staleReason}). ` +
+        `The worktree starts from ${input.baseRef} as it exists on the task's computer and may be behind the remote. ` +
+        'Tell the user, and have the new task fetch and merge the remote branch once the network is available.',
+      );
+    }
+  }
+  if (input.temporaryLocation) {
+    receipt.worktree_temporary_location = true;
+    warnings.push(TEMPORARY_LOCATION_WARNING);
+  }
+  const multiboxWarnings = input.multiboxWarnings?.filter((w) => w.trim().length > 0) ?? [];
+  if (multiboxWarnings.length > 0) {
+    receipt.worktree_multibox_warnings = multiboxWarnings;
+    for (const w of multiboxWarnings) {
+      warnings.push(`Multibox: ${w}`);
+    }
+  }
+  if (warnings.length > 0) receipt.worktree_warning = warnings.join(' ');
+  return receipt;
 }
 
 /**
@@ -605,19 +635,21 @@ export function registerSendToSessionTool(
         target_last_user_send_at: result.targetLastUserSendAt,
         ...(result.queuedMessageId ? { queued_message_id: result.queuedMessageId } : {}),
         worktree_path: result.worktreePath ?? null,
+        ...(isCreated
+          ? worktreeBaseReceipt({
+              baseRef: result.worktreeBaseRef,
+              staleReason: result.worktreeBaseStaleReason,
+              requested: base_ref !== undefined,
+              temporaryLocation: result.worktreeTemporaryLocation === true,
+              multiboxWarnings: result.worktreeMultiboxWarnings,
+            })
+          : {}),
         ...(result.wakeKind === "created"
-          ? {
-              ...worktreeBaseReceipt({
-                baseRef: result.worktreeBaseRef,
-                staleReason: result.worktreeBaseStaleReason,
-                requested: base_ref !== undefined,
-              }),
-              ...providerLocationReceipt({
-                providerDeviceId: result.providerDeviceId,
-                inherited: result.providerDeviceInherited === true,
-                remoteDestination: !!result.targetDeviceId,
-              }),
-            }
+          ? providerLocationReceipt({
+              providerDeviceId: result.providerDeviceId,
+              inherited: result.providerDeviceInherited === true,
+              remoteDestination: !!result.targetDeviceId,
+            })
           : {}),
         ...(result.projectDir !== undefined ? { project_path: result.projectDir } : {}),
         ...(isCreated

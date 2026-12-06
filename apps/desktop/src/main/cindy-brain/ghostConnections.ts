@@ -170,6 +170,15 @@ export class GhostConnectionManager {
   }
 
   /**
+   * 只读连接**元数据**条数(设置页就绪判定等只关心"配了几条"的调用方)。
+   * 与 list 的区别:不查 token 尾码——旧记录缺尾码时 list 会解密主凭证并回写
+   * 指纹,在 profileHold 期间等于密钥读取 + 保管库写入。这里只解析清单本身。
+   */
+  count(ghostId: string, declKey: string): number {
+    return parseManifest(this.deps.vault.read(ghostId, connectionsKey(declKey))).connections.length;
+  }
+
+  /**
    * 添加或更新一条连接。同 host(大小写不敏感)已存在 = **更新语义**:只换
    * token / label,不新增行(id 稳定,意识侧记住的连接 id 不因用户换 token
    * 失效);新 host = 新增:**先 token 后清单**,清单写失败回滚 token(防

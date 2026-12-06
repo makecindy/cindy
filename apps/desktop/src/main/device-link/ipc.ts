@@ -135,6 +135,7 @@ import {
   waitForNewerControllerDisplayNameDirectoryRefresh,
   getDeviceLinkPeerLinks,
   captureRemoteControlTargetAccess,
+  readDesktopWolPeerLinkIdentity,
 } from './index';
 import { getActiveControllers } from './dispatch.desktop';
 import { rewriteOutboundMedia, withPeerAttachmentUpload } from './outboundMedia';
@@ -160,6 +161,7 @@ import {
   outboundSessionReferencesRequested,
   rewriteOutboundSessionReferences,
   stripOutboundSessionReferenceSideChannels,
+  type OutboundSessionReferenceRewriteOptions,
 } from './outboundSessionReferences';
 import {
   forgetLastKnownDeviceName,
@@ -291,8 +293,14 @@ export interface DeviceLinkIpcDeps {
    * 可选 —— 测试可不注入(跳过改写,行为同旧版纯透传)。
    */
   rewriteOutboundMedia?(channel: string, args: unknown[], existing?: ReadonlySet<string>): Promise<unknown[]>;
-  /** 控制端 main 在越过 device-link 前把相对引用解析为可信、预算化快照。 */
-  rewriteOutboundSessionReferences?(channel: string, args: unknown[]): Promise<unknown[]>;
+  /** 控制端 main 在越过 device-link 前把相对引用解析为可信、预算化快照，并补齐来源设备坐标。 */
+  rewriteOutboundSessionReferences?(
+    channel: string,
+    args: unknown[],
+    options?: OutboundSessionReferenceRewriteOptions,
+  ): Promise<unknown[]>;
+  /** 可选:读取控制端本机 deviceId,供出方向引用补齐控制端本地任务来源电脑。 */
+  getSelfDeviceId?(): string | null;
 }
 
 export function defaultDeps(): DeviceLinkIpcDeps {
@@ -373,6 +381,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
     waitForNewerControllerDisplayNameDirectoryRefresh,
     rewriteOutboundMedia,
     rewriteOutboundSessionReferences,
+    getSelfDeviceId: () => getSelfDeviceId(),
   };
 }
 
@@ -728,18 +737,23 @@ export function readWolDirectorySnapshotForListResult(
     authoritative,
     ...(listed.accountDirectory === true ? { directoryScope: WOL_OFFICIAL_DIRECTORY_SCOPE } : {}),
     pruneAuthoritative: authoritative,
-    devices: listed.devices.map((device) => mapDeviceViewToWolAccountDevice(device, false)),
+    devices: listed.devices.map((device) =>
+      mapDeviceViewToWolAccountDevice(device, false, listed.stale === true || listed.partial === true)),
   };
 }
 
 function mapDeviceViewToWolAccountDevice(
   projectedDevice: DeviceLinkDeviceView,
   explicitlyDisabledOnline: boolean,
+  rememberedRow: boolean,
 ): WolAccountDevice {
   return {
     deviceId: projectedDevice.deviceId,
     online: projectedDevice.online,
     platform: projectedDevice.platform,
+    // Stale lists, and partial lists (one leg read plus rows remembered from the last complete list), may carry an
+    // older version; only rows of a complete fresh list may re-probe an old WOL peer.
+    ...(rememberedRow ? {} : { appVersion: projectedDevice.appVersion ?? null }),
     remoteControlEnabled: projectedDevice.remoteControlEnabled,
     remoteControlExplicitlyDisabled: explicitlyDisabledOnline,
     controlEnabled: projectedDevice.controlEnabled,
@@ -1018,7 +1032,7 @@ export function handleListDevices(
           } else {
             projectedDevice = stale ? { ...device, online: false } : device;
           }
-          wolDevices.push(mapDeviceViewToWolAccountDevice(projectedDevice, explicitlyDisabledOnline));
+          wolDevices.push(mapDeviceViewToWolAccountDevice(projectedDevice, explicitlyDisabledOnline, stale === true || partial));
           return projectedDevice;
         }),
         ...(stale ? { stale: true as const } : {}),
@@ -1314,7 +1328,10 @@ export async function handleInvoke(
   // need afterwards so that plain-link fallback also works with older targets.
   if (deps.rewriteOutboundSessionReferences) {
     try {
-      callArgs = await deps.rewriteOutboundSessionReferences(channel, callArgs);
+      callArgs = await deps.rewriteOutboundSessionReferences(channel, callArgs, {
+        targetDeviceId: normalizedDeviceId,
+        selfDeviceId: deps.getSelfDeviceId?.() ?? undefined,
+      });
     } catch (err) {
       throwIpcError(
         'SESSION_REFERENCE_UNAVAILABLE',
@@ -3028,6 +3045,7 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
         code: result.error.code,
       });
     },
+    readPeerLinkIdentity: (deviceId) => readDesktopWolPeerLinkIdentity(deviceId),
   });
 
   ipcMain.handle(DEVICE_LINK_INVOKE.WOL_GET_STATUS, (e) => {

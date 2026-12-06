@@ -46,8 +46,13 @@
     }
   },
   "providerAccountUsage": {
+    "bailianCodingConfirm": "계정 연결 확인",
+    "bailianCodingNote": "이 연결에서 로그인한 Bailian 계정의 Coding Plan을 사용하는지 확인하세요. 남은 할당량은 이번 세션에 연결한 계정의 정보입니다.",
     "stepFunPlan": {
-      "allowance": "요금제 한도"
+      "allowance": "요금제 한도",
+      "resetsAt": "초기화 시각 {{at}}",
+      "expiresAt": "만료 시각 {{at}}",
+      "expiresIn": "{{time}} 후 만료"
     },
     "bailian": {
       "dashboard": "바이롄 사용량 페이지 열기",
@@ -107,6 +112,27 @@
       "invalid-response": "제공자가 인식할 수 없는 잔액 데이터를 반환했습니다. 나중에 다시 시도하세요.",
       "throttled": "잔액을 방금 새로고침했습니다. 잠시 후 다시 시도하세요.",
       "unknown": "제공자 잔액을 불러올 수 없습니다. 나중에 다시 시도하세요."
+    },
+    "commandCode": {
+      "creditsLine": "남은 credits {{remaining}} / {{total}}"
+    },
+    "mimo": {
+      "usage": "MiMo Token Plan 사용량 보기",
+      "period": "현재 주기",
+      "creditsLine": "남은 credits {{remaining}} / {{total}}",
+      "resetsAt": "초기화 시각 {{at}}",
+      "expiresAt": "만료 시각 {{at}}",
+      "error": {
+        "no-credentials": "이 제공자에 사용 가능한 MiMo Token Plan API 키가 없습니다. 제공자를 편집해 키를 추가하세요.",
+        "auth": "MiMo Token Plan이 이 API 키를 거부했습니다. 개인용 Token Plan 전용 키(tp-)와 지역 엔드포인트를 확인한 후 다시 시도하세요.",
+        "rate-limited": "MiMo Token Plan이 할당량 조회를 제한하고 있습니다. 나중에 다시 시도하세요.",
+        "network": "MiMo Token Plan에 연결할 수 없습니다. 네트워크를 확인한 후 다시 시도하세요.",
+        "server": "MiMo Token Plan 할당량을 가져올 수 없습니다. 나중에 다시 시도하세요.",
+        "invalid-response": "MiMo Token Plan 할당량 데이터를 읽을 수 없습니다. 나중에 다시 시도하세요.",
+        "throttled": "할당량을 방금 새로고침했습니다. 잠시 후 다시 시도하세요.",
+        "unknown": "MiMo Token Plan 할당량을 불러올 수 없습니다. 나중에 다시 시도하세요.",
+        "updating": "연결이 변경되었습니다. 새로고침하여 할당량을 가져오세요."
+      }
     }
   },
   "localAgent": {
@@ -604,7 +630,7 @@
       "factFiles": "프로젝트 파일과 명령은 계속 내 컴퓨터에서 실행됩니다",
       "factFilesDetail": "내 세션 권한이 그대로 적용됩니다",
       "factPrivacy": "채팅 내용과 Agent가 읽은 파일 내용은 {{name}}님의 컴퓨터를 거쳐, 실제로 세션을 실행하는 컴퓨터에 저장됩니다",
-      "factPrivacyDetail": "{{name}}님과 동의가 필요한 다른 컴퓨터 주인에게는 내 닉네임과 프로필 사진만 표시됩니다",
+      "factPrivacyDetail": "{{name}}님과 동의가 필요한 다른 컴퓨터 소유자에게는 내 닉네임과 프로필 사진만 표시됩니다",
       "factApproval": "요청을 보낸 뒤 {{name}}님이 승인해야 적용됩니다",
       "factApprovalDetail": "{{name}}님은 언제든지 이 공유를 일시 중지하거나 삭제할 수 있습니다",
       "send": "요청 보내기",
@@ -829,6 +855,10 @@
       "focus": {
         "clear": "전체 보기",
         "only": "{{name}}만 보기"
+      },
+      "col": {
+        "unitPrice": "평균 단가/MTok",
+        "unitPriceTooltip": "예상 금액이 있는 사용량만: 예상 금액 ÷ 토큰(캐시 읽기·쓰기 포함), 100만 토큰당 기준입니다. 캐시 적중률이 높을수록 보통 낮아집니다."
       },
       "byParty": {
         "title": "사람별",
@@ -1406,7 +1436,7 @@
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "이 SSH 작업에서는 Harness를 전환할 수 없습니다. 현재 Harness의 모델을 선택하거나 필요한 Harness로 새 SSH 작업을 만드세요.",
     "MODEL_SELECTION_UNAVAILABLE": "선택한 모델을 해당 제공자에서 더 이상 사용할 수 없습니다. 설정에서 연결을 확인하거나 사용 가능한 모델을 다시 선택하세요.",
     "MODEL_CATALOG_UNCONFIRMED": "모델 목록을 확인할 수 없습니다. 선택한 모델은 유지됩니다. 모델 목록을 새로 고친 후 다시 시도하세요.",
-    "HARNESS_SWITCH_NOT_READY": "Harness 전환이 완료되지 않았습니다. 오류 세부 정보를 확인하고 Harness가 준비되면 다시 시도하세요.",
+    "HARNESS_SWITCH_NOT_READY": "Harness 전환이 아직 완료되지 않았습니다. 잠시 후 다시 시도하세요.",
     "DEVICE_LINK_BUSY": "원격 컴퓨터가 사용 중입니다. 잠시 후 다시 시도해 주세요.",
     "INVALID_PARAMS": "입력값이 올바르지 않습니다. 확인 후 다시 시도하세요.",
     "PRECONDITION_FAILED": "현재 상태에서는 이 작업을 수행할 수 없습니다. 잠시 후 다시 시도하세요.",
@@ -1615,7 +1645,8 @@
       "kimiMonthCode": "월간 코딩",
       "session": "{{hours}}시간",
       "week": "이번 주",
-      "scoped": "{{model}} 이번 주"
+      "scoped": "{{model}} 이번 주",
+      "planCycle": "현재 주기"
     },
     "headline": {
       "recommend": "{{name}}에 가장 많이 남았어요.",
@@ -1635,17 +1666,37 @@
     "routing": {
       "scopeMerged": "제공자",
       "scopeRoutes": "스마트 라우팅",
+      "scopeAll": "모든 모델",
       "left": "{{name}}에 {{n}}% 남았어요.",
       "unread": "{{name}}의 남은 양을 아직 읽지 못했어요.",
-      "expiring_other": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",
-      "expiringShort": "곧 만료",
-      "expiringBadge_other": "{{count}}개 곧 만료",
+      "expiring_other": "할당량 {{count}}개가 곧 다시 채워집니다. 마음껏 사용하세요",
+      "expiringShort": "마음껏 사용",
+      "expiringBadge_other": "{{count}}개 마음껏 사용",
       "accounts_other": "계정 {{count}}개",
       "sources_other": "소스 {{count}}개",
       "models_other": "모델 {{count}}개",
       "modelSource": "{{model}} · {{name}}",
       "unreadable": "읽지 못함",
       "a11y": "{{name}}, {{n}}% 남음, {{detail}}"
+    },
+    "verdict": {
+      "none": "모두 다 썼어요",
+      "unread": "남은 양을 아직 읽지 못했어요",
+      "empty": "남은 양을 보여 줄 계정이 아직 없어요",
+      "low": "계정 {{n}}개 곧 소진",
+      "usedOne": "{{name}} 다 썼어요",
+      "usedMany": "계정 {{n}}개 다 썼어요",
+      "fineOne": "{{name}} 여유 있어요",
+      "fineBoth": "두 계정 모두 여유 있어요",
+      "fineAll": "계정 {{n}}개 모두 여유 있어요",
+      "count": "계정 {{n}}개"
+    },
+    "pool": {
+      "lowAll": "모두 곧 소진",
+      "low": "{{n}}개 곧 소진",
+      "usedAll": "모두 다 씀",
+      "used": "{{n}}개 다 씀",
+      "nextReset": "가장 빠른 초기화"
     },
     "alert": {
       "none": "모두 다 썼어요",
@@ -1661,6 +1712,7 @@
       "lastsDays": "약 {{n}}일",
       "lastsDaysShort": "{{n}}일",
       "resetsIn": "{{duration}} 후 초기화",
+      "expiresAt": "{{date}}에 만료",
       "credits": "credits"
     },
     "a11y": {
@@ -1704,6 +1756,7 @@
       "full": "가득 찼어요.",
       "relaxed": "속도에 여유가 있어요.",
       "onPace": "속도가 적당해요.",
+      "useFreely": "{{window}} 할당량이 {{n}}% 남았고 {{duration}} 후 다시 채워져요. 마음껏 사용하세요.",
       "windowRefresh": "{{window}} 구간은 {{at}}에 갱신",
       "usedUpWithResets_other": "초기화를 {{n}}회 더 쓸 수 있어요. 쓰면 바로 다시 채워져요."
     },
@@ -1785,7 +1838,12 @@
       "capacityDetailCache": "공개 API 참고가와 이 기기의 {{samples}}회 할당량 변화(누적 {{delta}}%, 캐시 적중 {{cache}}%)로 로컬 추정합니다. 다른 기기 사용량은 보정에서 제외됩니다.",
       "capacityWarmingProgress": "{{current}}% / {{target}}% 수집됨",
       "capacityWarmingEmpty": "로컬 사용량으로 보정 중",
-      "capacityWarmingDetail": "이 기기에서 누적 {{target}}% 할당량 소모가 관측되면 추정치가 표시됩니다."
+      "capacityWarmingDetail": "이 기기에서 누적 {{target}}% 할당량 소모가 관측되면 추정치가 표시됩니다.",
+      "nextRecovery": "다음 회복 예정",
+      "nextRecoveryUnlock": "+{{percent}}% 해제",
+      "nextRecoveryRefill": "+{{percent}}% 회복",
+      "nextRecoverySub": "{{duration}} 후 · 약 {{tokens}} tokens",
+      "nextRecoverySubPlain": "{{duration}} 후"
     },
     "action": {
       "newTask": "{{name}}(으)로 새 작업 시작",
@@ -2460,6 +2518,24 @@
         "aria": "세션 목록 표시 방식 전환"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "배경화면 목록",
+          "import": "로컬 파일 추가",
+          "add": "기본 배경화면 추가",
+          "current": "현재 배경화면",
+          "remove": "삭제",
+          "next": "다음 배경화면",
+          "stop": "재생 중지",
+          "order": "재생 순서",
+          "sequence": "순차",
+          "random": "무작위",
+          "trigger": "전환 시점",
+          "manual": "수동",
+          "interval": "일정 간격",
+          "startup": "시작할 때",
+          "minutes": "간격(분)",
+          "error": "배경화면 목록을 업데이트할 수 없습니다."
+        },
         "title": "배경화면",
         "description": "앱 전체에 Cindy 배경이나 내 이미지 또는 동영상을 적용하세요. 테마는 별도로 선택할 수 있습니다.",
         "reset": "기본값으로 복원",
@@ -3273,17 +3349,21 @@
         "localHint": "로그인하지 않은 상태에서는 Cindy 계정 서비스를 사용하지 않습니다. 실시간 ASR 지원 서비스와 별도의 음성 인증 정보를 설정하세요.",
         "ariaLabel": "음성 서비스 소스 선택",
         "options": {
-          "cindy": "Cindy 공식 서비스",
-          "byok": "사용자 지정 음성 서비스"
+          "cindy": "Cindy 기본",
+          "byok": "사용자 지정"
         },
         "optionDescriptions": {
           "cindy": "Cindy 로그인 정보를 사용하며 키 설정이 필요 없습니다",
-          "byok": "ASR 지원 서비스와 별도의 음성 인증 정보를 사용합니다"
+          "byok": "Cindy AI 모델 또는 직접 설정한 실시간 ASR 서비스 선택",
+          "cindyWithModel": "현재 {{model}} 사용 중 · 키 설정 불필요"
         },
         "asr": {
           "label": "인식 모델",
           "hint": "음성을 텍스트로 변환하는 ASR 모델.",
-          "ariaLabel": "음성 인식 모델 선택"
+          "ariaLabel": "음성 인식 모델 선택",
+          "byokGroup": "직접 설정 서비스(BYOK)",
+          "cindyModel": "{{model}} · Cindy AI 게이트웨이",
+          "cindyModelWithPrice": "{{model}} · 분당 약 {{price}}"
         },
         "connectionTest": {
           "action": "연결 테스트",
@@ -3358,7 +3438,8 @@
           "codexRealtimeUnsupported": "Codex 로그인은 실시간 음성 인식에 사용할 수 없습니다. 지원되는 ASR 서비스를 선택하세요."
         },
         "manageProviders": "모델 제공자 열기",
-        "reset": "기본값으로 복원"
+        "reset": "기본값으로 복원",
+        "activeDefaultHint": "현재 {{model}} 사용 중 · Cindy가 기본 음성 인식 모델을 자동으로 업데이트하며 별도 키 설정이 필요 없습니다."
       },
       "historyToggle": {
         "show": "최근 기록 펼치기",
@@ -3693,7 +3774,19 @@
         },
         "realtimeModel": {
           "label": "실시간 음성 모델",
-          "hint": "양방향 실시간 음성 통화에 사용됩니다."
+          "hint": "양방향 실시간 음성 통화에 사용됩니다.",
+          "tiers": {
+            "standard": "기본값(표준)",
+            "pro": "고품질(Pro)",
+            "custom": "사용자 지정",
+            "customHint": "Cindy AI 또는 직접 설정한 호환 실시간 음성 모델 선택"
+          },
+          "tierOptionWithPrice": "{{model}} · 약 {{price}} / 분",
+          "tierActiveHint": "현재 {{model}} 사용 중",
+          "tierActiveHintWithPrice": "현재 {{model}} 사용 중 · 약 {{price}} / 분(사용량 기준 과금)",
+          "customModelLabel": "사용자 지정 모델",
+          "customModelHint": "호환되는 Cindy AI 실시간 음성 모델 또는 직접 구성한 제공자 모델을 선택할 수 있습니다.",
+          "byokGroup": "직접 API 키(BYOK)"
         },
         "speechModel": {
           "label": "음성 합성 모델",
@@ -5861,6 +5954,7 @@
       },
       "emptySlot": "선택 안 함",
       "customHint": "선택한 순서대로 시도하며, 내장 모델을 사용할 수 없을 때는 자동 리뷰에도 사용합니다. 선택한 제공자에게 메시지와 참조 콘텐츠, Agent의 공개 텍스트(참고용), 작업·동작의 상세 정보(차단된 동작 포함), 요청자의 신원과 권한, 파일 경로, 운영 체제를 포함한 리뷰 맥락이 전송됩니다.",
+      "claudeSubscriptionHint": "Claude 구독은 내장 Claude Code 엔진에서 사용할 수 있습니다. 여기서 Claude 모델을 사용하려면 API 키가 설정된 호환 제공자를 선택하세요. API 사용 요금은 구독과 별도로 청구됩니다.",
       "signInHint": "Cindy에 로그인하면 자동 추천을 사용할 수 있습니다. 로그인하지 않은 상태에서는 「사용자 지정」에서 설정된 다른 제공자의 모델을 선택하세요.",
       "chooseAgent": "Agent 선택",
       "backToAgents": "Agent 선택으로 돌아가기",
@@ -6601,6 +6695,11 @@
           "action": "업데이트",
           "updating": "업데이트 중…",
           "installing": "다운로드 완료, 설치 중…",
+          "autoUpdated": "v{{version}}(으)로 자동 업데이트됨",
+          "permissionNotice": {
+            "title": "컴퓨터 자동 조작 권한을 다시 허용해야 합니다",
+            "body": "cua-driver가 v{{version}}(으)로 자동 업데이트되었습니다. 컴퓨터 자동 조작을 계속하려면 macOS에서 권한을 다시 허용해야 합니다. 클릭하면 설정이 열립니다."
+          },
           "toast": {
             "success": "cua-driver가 최신 버전으로 업데이트되었습니다",
             "failed": "cua-driver 업데이트에 실패했습니다. 잠시 후 다시 시도해 주세요."
@@ -9272,6 +9371,10 @@
         "shortcut": "기존 “{{name}}” 설정과 충돌해 기본 키가 양보되었습니다. 클릭해 다시 지정할 수 있습니다.",
         "voice": "음성 입력 단축키와 충돌해 기본 키가 양보되었습니다. 클릭해 다시 지정할 수 있습니다."
       },
+      "openCompanion": {
+        "label": "동반자 대화 열기",
+        "description": "이 동반자의 기본 대화를 열고 메시지 입력란에 커서를 놓습니다."
+      },
       "quickSwitchRange": {
         "label": "표시된 작업 1–9로 빠르게 전환",
         "description": "보조 키를 길게 눌러 번호를 확인하고, 펼쳐서 각 슬롯을 수정하거나 해제할 수 있습니다",
@@ -9283,6 +9386,10 @@
         "terminalPreferCtrl": {
           "label": "내장 터미널에서 Ctrl 단축키 우선 사용",
           "description": "터미널 포커스 시 Shell, Vim, Tmux의 Ctrl+B/C/E/K/N/F/R 키를 유지하고 Ctrl+`만 빠져나오는 키로 유지합니다."
+        },
+        "vimMode": {
+          "label": "Vim 모드",
+          "description": "입력 중이 아니거나 Normal 모드에서 f 키를 눌러 클릭 가능한 요소의 빠른 탐색 힌트를 표시합니다. 채팅 입력창에서 Esc를 누르면 Normal 모드로 전환되어 w/b/e/$/^/d/y/c 등의 편집 키를 사용할 수 있습니다."
         },
         "voiceInput": {
           "label": "음성 입력 단축키",
@@ -9557,7 +9664,9 @@
         "exported": "\"{{name}}\"의 .cindy 파일을 내보냈습니다",
         "exportFailed": "\"{{name}}\"을(를) 내보내지 못했습니다. 다시 시도하세요",
         "projectDisabled": "이 프로젝트에서 \"{{name}}\"을(를) 껐습니다",
-        "projectEnabled": "\"{{name}}\"이(가) 이 프로젝트에서 전역 설정을 따릅니다"
+        "projectEnabled": "\"{{name}}\"이(가) 이 프로젝트에서 전역 설정을 따릅니다",
+        "updateScheduled": "현재 작업이 끝난 뒤 \"{{name}}\"을(를) 업데이트하도록 예약했습니다",
+        "scheduledUpdateFailed": "예약된 ‘{{name}}’ 업데이트에 실패했습니다. 다시 업데이트해 보세요."
       },
       "panelError": {
         "crashed": "이 플러그인이 충돌했습니다",
@@ -9676,7 +9785,11 @@
         "sourceChangedIsolated": "이 업데이트는 설치된 버전과 다른 소스에서 가져옵니다. 기존 계정과 데이터는 별도로 보관되므로 업데이트 후 계정을 다시 연결하세요.",
         "marketSourceChanged": "이 업데이트는 플러그인 마켓의 버전으로 전환합니다. 기존 계정과 데이터는 별도로 보관됩니다. 업데이트 후 계정을 다시 연결하세요.",
         "runningEngineTasksWarning": "이 플러그인의 엔진을 사용 중인 작업이 {{count}}개 있습니다. 업데이트하면 엔진이 다시 시작되며 이 작업들이 중단됩니다.",
-        "confirmUpdateRunningEngine": "작업 중단 후 업데이트"
+        "confirmUpdateRunningEngine": "작업 중단 후 업데이트",
+        "runningEngineTasksWarningDeferrable": "이 플러그인의 엔진을 사용 중인 작업이 {{count}}개 있습니다. 지금 업데이트하면 작업이 중단되며, 작업이 끝난 뒤 자동으로 업데이트할 수도 있습니다.",
+        "deferUpdateAfterTasks": "작업 후 업데이트",
+        "updateScheduled": "업데이트 예정",
+        "updateScheduledAria": "\"{{name}}\"은(는) 현재 작업이 끝나면 v{{version}}(으)로 업데이트됩니다"
       },
       "trust": {
         "official": "Cindy 공식 플러그인",
@@ -11054,6 +11167,7 @@
         "identity": "디렉터리 확인 필요",
         "conflict": "해결되지 않은 병합 충돌이 있습니다",
         "submodule": "초기화된 Git 서브모듈이 포함되어 있습니다",
+        "missing": "Git 정보가 사라졌습니다",
         "failed": "정리를 완료하지 못함",
         "pending": "대기 중"
       },
@@ -11515,6 +11629,7 @@
       "AUTH_SERVICE_UNAVAILABLE": "로그인 서비스를 일시적으로 사용할 수 없습니다.",
       "AUTH_REQUEST_FAILED": "로그인 요청에 실패했습니다. 다시 시도하세요.",
       "CREDENTIAL_STORE_UNAVAILABLE": "로그인 저장소를 사용할 수 없습니다. 해결 방법을 확인하세요.",
+      "SUBAGENT_BOUNDARY_BLOCKED": "백그라운드 하위 작업 상태를 확인할 수 없습니다. 해결 방법을 확인하세요.",
       "BROWSER_OPEN_FAILED": "브라우저를 열 수 없습니다. 다시 시도하세요.",
       "BROWSER_OPEN_TIMEOUT": "브라우저 시작 시간이 초과되었습니다. 다시 시도하세요.",
       "NETWORK_ERROR": "연결할 수 없습니다. 네트워크를 확인한 후 다시 시도하세요.",
@@ -11548,6 +11663,17 @@
       "intro": "로그인 서비스가 요청을 일시적으로 제한하고 있습니다. 컴퓨터의 자격 증명 저장소 오류와는 별개의 문제입니다.",
       "guidance": "잠시 기다린 뒤 인증 코드를 요청하세요. 재시작, 재설치 또는 네트워크 변경으로 제한이 해제된다는 보장은 없습니다.",
       "support": "기다린 뒤에도 로그인할 수 없으면 OS, Cindy 버전, 오류 발생 시간, 아래 오류 코드와 로그를 feedback@cindy.app으로 비공개로 보내세요. 로그를 공개하지 마세요."
+    },
+    "subagentBoundary": {
+      "title": "백그라운드 하위 작업 확인 필요",
+      "subtitle": "백그라운드 하위 작업이 아직 실행 중이거나 상태 파일이 손상되어 계정 전환이 일시 중지되었습니다.",
+      "intro": "데이터와 인증 정보를 보호하기 위해 Cindy는 로그인하거나 로컬 모드로 전환하기 전에 로컬 백그라운드 하위 작업이 모두 종료되었는지 확인합니다.",
+      "stepRetry": "실행 중인 하위 작업이 끝날 때까지 잠시 기다리거나 Cindy를 다시 시작한 뒤 시도해 보세요.",
+      "stepBackup": "컴퓨터 충돌이나 전원 차단 이후 발생했다면 아래에서 하위 작업 폴더를 열어 손상된 실행 폴더를 다른 위치에 백업하고 옮긴 뒤 다시 시도하세요.",
+      "stepSupport": "계속 로그인할 수 없으면 OS, Cindy 버전, 발생 시각, 아래 오류 코드와 함께 로그를 feedback@cindy.app으로 비공개 전송해 주세요.",
+      "preserveData": "백업하기 전에 폴더를 삭제하지 마세요. 기존 작업 데이터는 기기에 그대로 유지됩니다.",
+      "openDir": "하위 작업 폴더 열기",
+      "openDirFailed": "백그라운드 하위 작업 폴더를 열지 못했습니다."
     },
     "signup": {
       "title": "Cindy 계정이 없습니다",
@@ -13415,7 +13541,7 @@
       },
       "migrationPending": "이전 기록 일부가 아직 업로드되지 않았습니다. 자동으로 다시 시도하며 채팅은 계속 사용할 수 있습니다.",
       "memberSeparator": ", ",
-      "ownerOf": "{{name}}의 소유자",
+      "ownerOf": "{{name}}와 함께",
       "elapsed": {
         "seconds": "{{count}}초",
         "minutes": "{{count}}분",
@@ -14079,7 +14205,87 @@
           "accessToolsTitle": "도구와 정보도 사용",
           "accessToolsHint": "{{name}}의 기존 도구와 내 개인 정보를 쓸 수 있고 결과는 모두에게 보여요. 기존 승인 규칙은 그대로이며, 권한을 거둬도 이미 끝난 작업은 되돌릴 수 없어요.",
           "capabilitiesRow": "{{name}}의 도구와 권한",
-          "accessMenu": "이 그룹 권한"
+          "accessMenu": "이 그룹 권한",
+          "botControls": {
+            "runtimeSectionTitle": "그룹 실행 설정",
+            "guestSectionTitle": "그룹 멤버 질문 및 권한",
+            "scopeCaption": "변경 사항은 이 그룹의 다음 답변부터 적용되며 이 컴퓨터에만 저장됩니다.",
+            "statusPaused": "멤버 답변 일시정지",
+            "statusReadOnly": "프로젝트 읽기 전용",
+            "statusAuto": "자동 승인 한도",
+            "statusSameAsOwner": "소유자와 동일 권한",
+            "statusCustom": "개별 설정됨",
+            "project": {
+              "label": "프로젝트",
+              "followWith": "그룹 및 동반자 따르기 ({{name}})",
+              "followNone": "그룹 및 동반자 따르기 (프로젝트 없음)",
+              "none": "대화 전용 (프로젝트 없음)"
+            },
+            "model": {
+              "label": "모델",
+              "followBot": "동반자 따르기",
+              "resetToBot": "모델을 동반자 설정으로 되돌리기"
+            },
+            "systemPrompt": {
+              "label": "그룹 시스템 프롬프트",
+              "empty": "미설정 (동반자 SOUL 및 규칙 따름)",
+              "edit": "설정",
+              "collapse": "접기",
+              "clear": "지우기",
+              "placeholder": "예: 3문장 이내로 간결하게 답변하고, Cindy 관련 질문만 처리하세요."
+            },
+            "memory": {
+              "label": "그룹 멤버 질문 시 동반자 기억 읽기 허용",
+              "hint": "켜면 {{name}}의 핵심 기억을 읽기 전용으로 참조합니다(개인 USER.md는 노출되지 않음)."
+            },
+            "guestEnabled": {
+              "label": "그룹 멤버도 질문 가능",
+              "hint": "켜면 다른 멤버가 {{name}}을 멘션하거나 인용할 때 이 그룹의 설정으로 답변합니다."
+            },
+            "whoCanAsk": {
+              "label": "질문 가능한 사람",
+              "allTitle": "모든 그룹 멤버",
+              "allHint": "그룹 내 누구나 멘션하거나 인용하면 답변합니다.",
+              "trustedTitle": "신뢰하는 사람만",
+              "trustedHint": "아래에서 선택한 멤버의 질문만 답변하고 나머지는 조용히 무시합니다.",
+              "selectedCount": "{{count}}명 선택됨",
+              "searchPlaceholder": "그룹 멤버 검색",
+              "empty": "일치하는 멤버가 없습니다"
+            },
+            "guestPerm": {
+              "label": "그룹 멤버 권한",
+              "recommendedTag": "추천",
+              "chatTitle": "대화만 허용",
+              "chatHint": "도구나 파일 접근 없이 동반자 성격·규칙·그룹 지침만으로 답변합니다.",
+              "readOnlyTitle": "연결된 프로젝트 읽기 전용",
+              "readOnlyHint": "연결된 프로젝트 파일과 문서를 읽기 전용으로 검색합니다. 쓰기·수정 명령 및 개인 도구는 차단됩니다.",
+              "readOnlyNoProjectHint": "사용 가능한 연결 프로젝트가 없습니다. 위에서 프로젝트를 선택하거나 동반자에 연결하세요.",
+              "autoTitle": "자동 승인 한도",
+              "autoHint": "자동 승인 범위 내에서 {{name}}의 도구를 사용할 수 있습니다.",
+              "sameAsOwnerTitle": "나와 동일한 권한",
+              "sameAsOwnerHint": "허용된 그룹 멤버의 요청을 {{name}} 자체 권한으로 실행합니다.",
+              "sameAsOwnerWarning": "주의: 허용된 그룹 멤버가 {{name}}을 통해 이 컴퓨터에서 파일을 읽고 쓰거나 명령을 실행할 수 있습니다."
+            },
+            "permissionConfirm": {
+              "confirm": "확인",
+              "auto": {
+                "title": "그룹 멤버에게 {{name}} 도구 사용을 허용할까요?",
+                "description": "그룹 멤버가 자동 승인 한도 내에서 {{name}}의 도구를 사용할 수 있으며 결과는 그룹에 공개됩니다."
+              },
+              "same-as-owner": {
+                "title": "그룹 멤버에게 나와 같은 권한을 줄까요?",
+                "description": "허용된 멤버의 요청이 {{name}}의 전체 권한으로 이 컴퓨터에서 실행됩니다."
+              }
+            },
+            "idleLimit": {
+              "label": "내가 발언하지 않을 때 멤버 답변 제한",
+              "hint": "내 발언 없이 연속 {{limit}}회 답변하면 자동으로 일시정지됩니다.",
+              "maxLabel": "연속 답변 한도",
+              "countOption": "{{count}}회",
+              "pausedNotice": "연속 {{count}}회 답변하여 멤버 답변이 일시정지되었습니다.",
+              "resume": "재개"
+            }
+          }
         }
       },
       "lifecycle": {
@@ -14708,6 +14914,7 @@
         "add": "실시간 음성 모델 추가",
         "off": "음성 합성 사용",
         "proTitle": "실시간 음성 Pro",
+        "estimatedPerMinute": "약 {{price}}/분",
         "standardCostHint": "표준 등급은 응답이 빠르고 비용이 낮으며, 보통 분당 약 {{price}} 수준입니다(실제 토큰 사용량에 따라 과금되며 발화 밀도와 통화 시간에 따라 달라집니다).",
         "proCostHint": "Pro 등급은 음성 이해와 지시 이행 성능이 더 뛰어나며, 보통 분당 약 {{price}} 수준입니다(표준 등급보다 높은 단가로 실제 토큰 사용량에 따라 과금되며 발화 밀도와 통화 시간에 따라 달라집니다).",
         "standardOptionHint": "약 {{price}}/분 · 표준 등급, 빠른 응답·사용량 과금",
@@ -14813,6 +15020,7 @@
         "quota": "할당량 또는 잔액이 부족합니다. 제공자 계정을 확인하거나 다른 모델로 전환하세요.",
         "send": "메시지가 접수되지 않았습니다. 텍스트는 유지됩니다.",
         "speech": "답변을 읽지 못했습니다. 텍스트 답변은 대화에 남아 있습니다.",
+        "guideOutdated": "모델의 음성 설정이 변경되었습니다. 음성 설정을 열고 다시 시도하세요.",
         "speechTimeout": "음성 응답 시간이 초과되었습니다"
       },
       "voiceIdHint": "이 제공자 계정에서 사용할 수 있는 음성 ID를 입력하세요.",
@@ -15437,7 +15645,7 @@
         "companion": {
           "retryLater": "잠시 후 다시 시도해 주세요"
         },
-        "membersPaused": "주인이 돌아올 때까지 멤버 질문은 잠시 쉬어요 🙈"
+        "membersPaused": "연결된 사용자가 돌아올 때까지 멤버 질문은 잠시 쉬어요 🙈"
       },
       "hook": {
         "interaction": {
@@ -15930,6 +16138,7 @@
           "companionDmNew": "이곳은 동반자와 같은 장기 세션을 함께 쓰므로 기록과 메모리가 유지됩니다. 컨텍스트를 정리하려면 Cindy에서 동반자를 다시 시작하세요.",
           "newConversation": "새 대화를 시작했습니다.",
           "unknownCommand": "알 수 없는 명령입니다. /help를 보내 사용 가능한 명령을 확인하세요.",
+          "queueExpired": "[{{receivedAt}}] 이 WeChat 메시지는 30분 동안 대기했지만 처리되지 않았습니다. 첨부 파일과 함께 다시 보내 주세요.",
           "overloaded": "현재 WeChat 작업이 많습니다. 잠시 후 다시 시도하세요."
         },
         "preDispatch": {
@@ -16654,6 +16863,7 @@
       "regionAria": "전송 대기 중인 메시지 큐",
       "listAria": "큐의 메시지",
       "pausedFooter": "작업 중지됨, 대기열 일시정지",
+      "executionPausedFooter": "작업 일시정지됨, 대기열 일시정지",
       "steerUnsupportedNotice": "이 엔진은 끼어들기를 지원하지 않습니다. 대기 중인 메시지는 현재 턴이 끝난 후 전송됩니다.",
       "resumeAction": "계속 전송",
       "resumeAria": "대기열 메시지 전송 계속",
@@ -16803,7 +17013,6 @@
       },
       "credentialSwitchDeferred": "모델 제공자를 전환했습니다. 현재 작업이 끝난 후 적용됩니다.",
       "effortRuntimeDirty": "추론 강도를 업데이트하고 있습니다. 잠시 후 다시 전송해 주세요.",
-      "tooManyTaskReferences": "메시지 하나에 작업 참조를 최대 {{max}}개까지 넣을 수 있어요. 초과한 작업 링크를 삭제하세요.",
       "steerNotSent": "전송되지 않았습니다. 지금은 끼어들기를 사용할 수 없습니다. 초안은 유지됩니다.",
       "credentialSwitchApplied": "모델 제공자 전환이 적용되었습니다.",
       "credentialSwitchFailed": "모델 제공자 전환에 실패했습니다. 모델을 다시 선택해 주세요.",
@@ -17253,6 +17462,9 @@
       "directDoneToast": "worktree {{count}}개 정리, 약 {{size}} 확보",
       "directNothingRemoved": "선택한 worktree는 현재 자동 정리할 수 없습니다",
       "directFailed": "worktree 정리에 실패했습니다"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -17375,6 +17587,15 @@
     "verificationFailed": "ChatGPT 로그인이 복구되었는지 확인할 수 없습니다. 다시 확인해 주세요."
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "자동으로 재시도 중",
+      "retryCurrentSource": "현재 소스로 다시 시도 중",
+      "sourceSwitched": "다른 소스로 전환했어요",
+      "tryAnotherSource": "다른 소스로 시도 중…",
+      "retryRecord": "자동 재시도",
+      "retrySucceeded": "자동 재시도 성공",
+      "retryFailed": "자동 재시도 실패"
+    },
     "pluginModelRoute": {
       "routed": "이(가) 이 작업에 선택한 모델:",
       "kept": {
@@ -17763,6 +17984,8 @@
       "attachmentAccessDeniedRecovery": "다운로드 등 접근 가능한 폴더에 사본을 저장하고, 원본 첨부 파일을 제거한 뒤 첨부 버튼으로 사본을 추가하여 다시 전송하세요.",
       "providerSafetyRefusalWithProvider": "{{provider}}의 안전 정책으로 이번 응답이 차단되었습니다. 요청 내용을 조정한 뒤 다시 보내세요.",
       "overloadRetryingWithProvider": "{{provider}}가 일시적으로 혼잡합니다. 자동 재시도 중({{attempt}}/{{maxAttempts}})…",
+      "overloadRetryingNoCountWithProvider": "{{provider}}가 일시적으로 혼잡합니다. 자동 재시도 중…",
+      "overloadRetryingNoCount": "모델 서비스가 혼잡합니다. 자동으로 다시 시도하는 중입니다…",
       "overloadBusyWithProvider": "{{provider}}가 일시적으로 혼잡해 가용 용량이 없습니다. 「다시 시도」를 누르거나 다른 모델로 전환하세요.",
       "overloadBusyNoRetryWithProvider": "{{provider}}가 일시적으로 혼잡해 가용 용량이 없습니다. 잠시 후 다시 시도하거나 다른 모델로 전환하세요.",
       "streamInterruptedWithProvider": "{{provider}}의 응답 스트림이 도중에 중단되었습니다. 「다시 시도」를 누르세요.",
@@ -18031,6 +18254,7 @@
         "searched": "검색",
         "fetched": "조회",
         "used": "사용",
+        "waited": "대기",
         "listed": "목록 조회",
         "inspect": "내용 확인",
         "inspectRepository": "저장소 확인",
@@ -19168,6 +19392,7 @@
       "createSessionFailed": "세션 생성에 실패했습니다. 다시 시도하세요",
       "piRemoteUnsupported": "Pi는 로컬에서만 실행되어 SSH 원격 호스트를 사용할 수 없습니다. 이 호스트를 사용하려면 Claude 또는 Codex로 전환하세요.",
       "localWorktreeCleanupPending": "이전 로컬 worktree 세션 정리가 아직 완료되지 않았습니다. 정리가 끝난 후 다시 시도하세요.",
+      "worktreeTemporaryLocation": "이 저장소는 시스템 임시 폴더에 있습니다. 오래된 파일이 주기적으로 정리되므로 이 worktree의 변경 사항이 사라질 수 있습니다. 장기 작업은 다른 폴더에서 진행하세요.",
       "remoteWorktreeCleanupPending": "이전 원격 worktree가 아직 정리 대기 중입니다. 기기를 다시 연결한 후 재시도하세요.",
       "remoteWorktreeCleanupOpenSettings": "worktree 정리",
       "remoteWorktreeCleanup": {
@@ -19409,7 +19634,8 @@
         "running": "실행 중",
         "needsAttention": "입력 대기 중",
         "done": "완료 — 클릭하여 확인",
-        "error": "오류 — 클릭하여 확인"
+        "error": "오류 — 클릭하여 확인",
+        "autoContinuePending": "자동으로 계속하기를 기다리는 중"
       },
       "scheduleBinding": {
         "label": "자동화에 연결됨",
@@ -19819,6 +20045,7 @@
           "worktreeRecycleSingleTitle": "Worktree “{{name}}” 정리가 일시 중지됨",
           "worktreeRecycleConflictDesc": "해결되지 않은 Git 병합 충돌로 인해 자동 정리가 중지되었습니다. 충돌을 해결하거나 디렉터리를 유지하세요.",
           "worktreeRecycleSubmoduleDesc": "초기화된 Git 서브모듈로 인해 자동 정리가 중지되었습니다. 직접 정리하거나 디렉터리를 유지하세요.",
+          "worktreeRecycleMissingDesc": "디렉터리의 Git 정보가 사라졌습니다. 시스템이 정리했거나 이동되었을 수 있습니다. 자동 정리를 중지했습니다. 더 이상 필요하지 않으면 직접 삭제하거나 디렉터리를 유지하세요.",
           "worktreeRecycleIdentityDesc": "자동 정리를 계속하기 전에 디렉터리 확인이 필요합니다.",
           "worktreeRecycleStorageDesc": "디스크 공간 또는 권한 문제로 자동 정리가 중단되었습니다.",
           "worktreeRecycleIntegrityDesc": "백업 검증에 실패하여 디렉터리를 그대로 유지했습니다.",
@@ -19933,6 +20160,10 @@
           "install": {
             "hint": "클릭하여 GitHub 연결",
             "aria": "PR #{{number}} 상태를 가져올 수 없음: GitHub 연결"
+          },
+          "refresh": {
+            "hint": "클릭하여 GitHub 조직 인증 갱신",
+            "aria": "PR #{{number}}에 SAML SSO 인증이 필요합니다: GitHub 인증 갱신"
           }
         },
         "setup": {
@@ -19941,7 +20172,7 @@
           "cancel": "취소",
           "retry": "다시 시도",
           "done": "완료",
-          "openBrowser": "GitHub에서 승인",
+          "openBrowser": "코드 복사 후 GitHub 열기",
           "deviceCode": "일회용 기기 코드",
           "copyCode": "코드 복사",
           "copied": "복사됨",
@@ -19990,6 +20221,11 @@
             },
             "error": {
               "title": "연결이 완료되지 않음"
+            },
+            "refresh": {
+              "title": "GitHub 인증 갱신",
+              "description": "기존 Git 설정을 유지한 채 GitHub CLI를 다시 인증해 SAML SSO 조직 접근 또는 권한 범위를 갱신합니다.",
+              "descriptionOrg": "기존 Git 설정을 유지한 채 {{org}}(SAML SSO) 조직에 대해 GitHub CLI를 다시 인증합니다."
             }
           },
           "errors": {
@@ -20071,7 +20307,10 @@
             "cliDescription": "기존 로그인을 계속 사용할 수 있습니다. 개인 알림 등 GitHub App이 지원하지 않는 기능에는 이 방식이 필요합니다.",
             "disconnect": "GitHub App 연결 해제",
             "repositories": "관심 저장소: {{count}}개"
-          }
+          },
+          "refresh": "인증 갱신",
+          "ssoHint": "SAML SSO가 적용된 조직에 접근하려면 GitHub 인증 화면에서 해당 조직 옆의 Authorize도 클릭하세요.",
+          "ssoHintOrg": "GitHub 인증 화면에서 {{org}} 옆의 Authorize를 클릭한 뒤 GitHub CLI를 승인하세요."
         },
         "unresolved": "미해결 리뷰 코멘트: {{count}}건",
         "checksFailed": "실패한 검사: {{count}}개",
@@ -20079,6 +20318,16 @@
         "unresolvedLabel": "미해결 리뷰 코멘트",
         "checks": "검사",
         "following": "팔로우 중",
+        "comments": "댓글",
+        "unresolvedCount": "미해결 {{count}}개",
+        "approvals": "승인",
+        "running": "실행 중",
+        "queued": "대기 중",
+        "review": {
+          "approved": "승인됨",
+          "changesRequested": "변경 요청됨",
+          "reviewRequired": "검토 필요"
+        },
         "checksTotal": "총 {{count}}개",
         "failed": "실패",
         "passed": "통과",
@@ -20120,7 +20369,8 @@
           "notFound": "MR이 없거나 현재 계정으로는 볼 수 없습니다"
         },
         "merge": "병합",
-        "conflicts": "충돌 있음"
+        "conflicts": "충돌 있음",
+        "ghSsoRequired": "이 조직은 GitHub SAML SSO 인증을 요구하므로 승인 전까지 PR 상태를 확인할 수 없습니다"
       }
     },
     "schedule": {
@@ -20374,6 +20624,35 @@
     "ultra": "극한"
   },
   "scheduler": {
+    "feishuConfirm": "이후 결과를 {{name}}에 보내도록 확인",
+    "feishuUnavailable": "결과는 이 컴퓨터에 보관됩니다. 기존 Feishu 연결과 대화 연결을 확인하세요.",
+    "feishuConfirmChanged": "계획이나 연결이 변경되었습니다. 세부 정보를 다시 열어 확인하세요.",
+    "feishuDelivery": {
+      "SILENT": "무음 실행으로 전송하지 않았습니다.",
+      "boundConversation": "{{name}}에 연결된 Feishu 대화",
+      "owner": "봇 소유자와의 개인 대화",
+      "sent": "{{kind}} 전송 완료 (Feishu).",
+      "failed": "{{kind}} 전송 실패 (Feishu). {{reason}}",
+      "unknown": "{{kind}} 도착 여부를 알 수 없습니다. 원래 대화를 확인하세요.",
+      "text": "텍스트",
+      "card": "카드",
+      "CONFIRM": "권한이 없거나 계획 또는 연결이 바뀌었습니다. 계획 세부 정보에서 확인하세요.",
+      "UNSUPPORTED": "이 서버는 예약된 카드 생성을 아직 지원하지 않습니다.",
+      "INVALID_ARGS": "카드 매개변수가 올바르지 않습니다.",
+      "BINDING_MISMATCH": "연결이 변경되었습니다. 다시 확인하세요.",
+      "BOUND_SCOPE_UNAVAILABLE": "원래 대화를 사용할 수 없습니다.",
+      "NOT_CHAT_MEMBER": "소유자가 그룹을 떠났거나 봇에 멤버 조회 권한이 없습니다.",
+      "RATE_LIMITED": "너무 자주 보내고 있습니다.",
+      "IDEMPOTENCY_CONFLICT": "재시도 중 내용이 변경되었습니다.",
+      "CARD_UNAVAILABLE": "서버가 카드를 보낼 수 없습니다.",
+      "CARD_PERMISSION_MISSING_STORE_APP": "스토어 앱에 카드 쓰기 권한이 없습니다.",
+      "CARD_PERMISSION_MISSING_ORG_APP": "조직 앱에 카드 쓰기 권한이 없습니다.",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "개인 봇에 카드 쓰기 권한이 없습니다.",
+      "api": "Feishu가 요청을 거부했습니다({{code}}).",
+      "FAILED": "Feishu가 전송을 거부했습니다.",
+      "CONNECTION": "기존 봇에 연결할 수 없습니다.",
+      "topic": "주제"
+    },
     "remotePiNotFoundHint": "선택한 원격 컴퓨터의 Pi 세션이 이번 실행 중에 이 오류를 보고했습니다. 해당 컴퓨터에서 Pi 로그와 모델 연결을 확인하세요.",
     "billingWait": "크레딧 또는 구독 복구를 기다리는 중입니다. 복구 후 이 연결로 메시지를 보내면 예약 작업이 재개됩니다.",
     "prTrigger": {
@@ -20723,7 +21002,10 @@
         "finishSendToFeishu": "완료 시 Feishu Bot에 전송",
         "finishSendToWecomGroup": "완료 시 WeCom 그룹으로 전송",
         "configWecomGroup": "WeCom 그룹 알림 설정",
-        "configFeishu": "Feishu Bot 설정"
+        "configFeishu": "Feishu Bot 설정",
+        "finishSendToGroup": "그룹으로 전송",
+        "groupPickerPlaceholder": "그룹 선택",
+        "groupSenderAssistant": "@Cindy"
       },
       "runSession": {
         "label": "실행 세션",
@@ -21126,6 +21408,7 @@
       "runDeleted": "실행 기록 삭제됨",
       "restarted": "재시작됨",
       "runFailed": "실행 실패: {{error}}",
+      "runOutcomeUnknown": "실행 결과를 알 수 없습니다. 실행 기록을 확인하세요.",
       "actionFailed": "작업 실패: {{error}}",
       "renameFailed": "이름 변경 실패: {{error}}",
       "deleteFailed": "삭제 실패: {{error}}",
@@ -21358,6 +21641,26 @@
     "aiResolve": {
       "singlePrompt": "중단된 다음 자동화를 점검하여 근본 원인과 사용 가능한 해결 방안을 찾아 주세요.\n\n자동화: {{name}}\n{{details}}\n\n먼저 자동화, 구독 사용량, 제공자, 로그 도구로 현재 상태와 여유 있는 대안을 확인하세요. 자동화 설정 변경, 모델 경로 전환, 재실행은 바로 진행하지 말고 명확한 진단과 선택지를 제시해 한 번에 확인받은 뒤 실행해 주세요.",
       "multiPrompt_other": "중단된 다음 자동화 {{count}}건을 점검하여 공통 원인과 개별 상태를 정리하고 해결 방안을 찾아 주세요.\n\n{{details}}\n\n먼저 자동화, 구독 사용량, 제공자, 로그 도구로 현재 상태와 여유 있는 대안을 확인하세요. 자동화 설정 변경, 모델 경로 전환, 재실행은 바로 진행하지 말고 명확한 진단과 선택지를 제시해 한 번에 확인받은 뒤 실행해 주세요."
+    },
+    "groupConfirm": "확인 후 앞으로의 결과를 그룹 「{{name}}」(으)로 전송",
+    "groupUnavailable": "결과가 이 컴퓨터에 보관되었습니다. 그룹 연결 및 멤버 상태를 확인하세요.",
+    "groupConfirmChanged": "일정 또는 그룹 연결이 변경되었습니다. 세부 정보를 다시 열어 확인하세요.",
+    "groupDeliveryBadge": "그룹 「{{name}}」 전송 · {{sender}}",
+    "groupDelivery": {
+      "SILENT": "무음 실행으로 그룹에 전송되지 않음",
+      "boundGroup": "{{name}}에 연결된 그룹",
+      "sent": "그룹으로 전송됨",
+      "failed": "그룹으로 전송하지 못했습니다. {{reason}}",
+      "unknown": "그룹 전송 상태를 알 수 없습니다. 그룹을 확인하세요.",
+      "CONFIRM": "아직 승인되지 않았거나 일정/그룹 연결이 변경되었습니다. 세부 정보에서 확인하세요.",
+      "CONNECTION": "그룹 서비스를 사용할 수 없습니다.",
+      "GROUP_UNAVAILABLE": "대상 그룹이 보관·해산되었거나 접근할 수 없습니다.",
+      "NOT_GROUP_MEMBER": "선택한 동반자가 해당 그룹 멤버가 아닙니다.",
+      "ASSISTANT_DISABLED": "이 그룹에서는 @Cindy가 비활성화되어 있습니다.",
+      "BOT_UNAVAILABLE": "현재 컴퓨터에서 선택한 동반자로 게시할 수 없습니다.",
+      "RATE_LIMITED": "전송이 너무 빈번합니다.",
+      "UNKNOWN": "전송 여부를 확인할 수 없습니다.",
+      "FAILED": "그룹 서비스가 요청을 거부했습니다."
     }
   },
   "issueTracker": {
@@ -24677,7 +24980,11 @@
     "autoTitle": "Auto 자동 승인 사용",
     "autoMessage": "“{{name}}”에 Auto 자동 승인을 허용할까요?",
     "autoDetail": "Cindy가 주 작업과 Worker 동작을 자동 심사합니다. 확인이 필요하거나 거부된 동작은 계속 일시 중지됩니다. 전체 접근 권한이 아닙니다. 이 선택은 플러그인 AI 설정에 저장되며 다른 작업의 전역 권한은 변경하지 않습니다.",
-    "autoTaskDetail": "Cindy가 주 작업과 Worker 동작을 자동 심사합니다. 확인이 필요하거나 거부된 동작은 일시 중지됩니다. 전체 접근 권한이 아닙니다. 현재 세션의 권한만 변경하며 플러그인 기본 설정은 변경하지 않습니다."
+    "autoTaskDetail": "Cindy가 주 작업과 Worker 동작을 자동 심사합니다. 확인이 필요하거나 거부된 동작은 일시 중지됩니다. 전체 접근 권한이 아닙니다. 현재 세션의 권한만 변경하며 플러그인 기본 설정은 변경하지 않습니다.",
+    "fullTitle": "전체 접근 사용",
+    "fullMessage": "“{{name}}”을(를) 전체 접근으로 실행할까요?",
+    "fullDetail": "주 작업과 Worker의 명령 실행, 작업 공간 밖의 파일 변경, 네트워크 접근에 더 이상 승인을 요청하지 않습니다. 기본 제공 고위험 작업은 계속 확인이 필요합니다. 이 플러그인을 신뢰할 때만 사용하세요. 이 선택은 플러그인 AI 설정에 저장되며 다른 작업의 전역 권한은 변경하지 않습니다.",
+    "fullTaskDetail": "주 작업과 Worker의 명령 실행, 작업 공간 밖의 파일 변경, 네트워크 접근에 더 이상 승인을 요청하지 않습니다. 기본 제공 고위험 작업은 계속 확인이 필요합니다. 이 플러그인을 신뢰할 때만 사용하세요. 이 세션의 권한만 바뀌며 플러그인 기본 설정은 그대로입니다."
   },
   "pluginCompanionAnswer": {
     "title": "허용 확인",
@@ -25515,6 +25822,7 @@
     "refresh": "할당량 새로고침"
   },
   "subscriptionAccounts": {
+    "managementUnavailable": "이 창에서는 구독 계정을 관리할 수 없습니다.",
     "pluginLoginTimeout": "로그인 시간이 초과되었습니다. 다시 로그인하세요.",
     "pluginLoginBusy": "로그인 중입니다. 완료될 때까지 기다려 주세요.",
     "pluginLoginUnsupported": "플러그인이 이 로그인 방식을 지원하지 않습니다.",
@@ -25615,6 +25923,7 @@
     "ready": "연결됨",
     "signedOut": "로그인 필요",
     "unavailable": "상태를 확인할 수 없음",
+    "statusUnconfirmed": "상태 미확인",
     "limited": "할당량 소진",
     "remove": "계정 제거",
     "removeTitle": "{{name}} 계정을 제거할까요?",
@@ -25622,6 +25931,7 @@
     "failed": "계정을 읽거나 업데이트하지 못했습니다. CLI 로그인과 네트워크 연결을 확인한 후 다시 시도하세요.",
     "unreachable": "계정 서비스에 연결할 수 없어 로그인 상태를 확인하지 못했습니다. 네트워크를 확인한 후 다시 시도하세요.",
     "openDirectory": "계정 폴더 열기",
+    "claudeSettingsDirectoryHint": "사용자 훅은 이 디렉터리의 settings.json에서 읽습니다. Cindy는 ~/.claude를 포함한 계정 디렉터리 간에 훅을 자동으로 동기화하지 않습니다.",
     "openDirectoryFailed": "계정 폴더를 열 수 없습니다. 이동되었거나 삭제되었을 수 있습니다.",
     "loginAgain": "다시 로그인",
     "login": "로그인",
@@ -25632,8 +25942,8 @@
     "quotaAverage": "평균 잔여량 {{percent}}%",
     "quotaUpdating": "잔여량 업데이트 대기",
     "quotaResetSoon": "곧 초기화",
-    "quotaAverageHint": "주간 할당량 · 계정별 동일 가중 평균",
-    "quotaResetHint": "현재 사용 속도라면 초기화 시 할당량이 남을 수 있습니다. 24시간 이내는 노란색, 6시간 이내는 빨간색입니다.",
+    "quotaAverageHint": "주간 할당량 · 플랜 용량 기준 가중 평균",
+    "quotaResetHint": "현재 사용 속도라면 초기화 시 할당량이 남습니다. 마음껏 사용하세요.",
     "capacity": {
       "weeklyLabel": "주간 용량 참고",
       "monthlyLabel": "월간 용량 참고",
@@ -25738,6 +26048,10 @@
       "deviceTitle": "스마트 라우팅 · {{device}}",
       "switched": "'{{name}}'이(가) 이 작업을 {{model}}(으)로 바꿨습니다",
       "switchUnavailable": "'{{name}}'에 지금 이 작업에서 쓸 수 있는 소스가 없습니다. 모델을 바꾸지 않았습니다.",
+      "switchUnavailableWhy": "'{{name}}'에 지금 이 작업에서 쓸 수 있는 소스가 없습니다. 모델을 바꾸지 않았습니다. {{reasons}}.",
+      "skippedSource": "{{source}}: {{reason}}",
+      "switchFailedWhy": "'{{name}}'(으)로 전환하지 못했습니다: {{reason}}",
+      "taskGone": "이 작업을 찾을 수 없습니다. 삭제되었거나 보관되었을 수 있습니다.",
       "selectedRouteUnavailable": "선택한 경로에 지금 사용할 수 있는 소스가 없어 메시지를 보내지 않았습니다.",
       "chooseUnavailable": "'{{name}}'에 지금 쓸 수 있는 소스가 없어 선택하지 않았습니다.",
       "mergedLabel_other": "{{name}} · 라우트(소스 {{count}}개)",
@@ -25987,12 +26301,21 @@
     "balance": {
       "current": "사용 중",
       "sources": "전체 소스",
-      "expiringShort": "곧 만료",
-      "expiringTitle_one": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",
-      "expiringTitle_other": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",
+      "expiringShort": "마음껏 사용",
+      "expiringTitle_one": "할당량 {{count}}개가 곧 다시 채워집니다. 마음껏 사용하세요",
+      "expiringTitle_other": "할당량 {{count}}개가 곧 다시 채워집니다. 마음껏 사용하세요",
       "expiringMore_one": "{{count}}개 더",
       "expiringMore_other": "{{count}}개 더",
-      "expiringHint": "초기화되면 남지 않습니다. 지금 더 사용하세요."
+      "cycleRemaining": "주기 남은 비율 {{percent}}%",
+      "tokensRemaining": "약 {{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "보정됨 약 {{remaining}} tokens",
+      "recoveryTitle": "다음 회복 예정",
+      "recoveryKindUnlock": "해제",
+      "recoveryKindRefill": "초기화",
+      "recoveryWaveTokens": "약 {{tokens}} tokens",
+      "memberShare": "비중 {{percent}}%",
+      "expiringTotal": "전체의 {{percent}}%",
+      "expiringTotalTokens": "전체의 {{percent}}% · 약 {{tokens}} tokens"
     }
   },
   "projectSettings": {
@@ -26321,5 +26644,37 @@
     "allow": "원격 터미널 허용",
     "allowHint": "같은 계정의 기기에서 현재 시스템 사용자 권한으로 이 컴퓨터의 대화형 셸을 열도록 허용합니다. 공유 작업 게스트에게는 절대 허용되지 않으며, 끄면 활성 원격 터미널이 즉시 종료됩니다.",
     "saveError": "원격 터미널 설정을 업데이트할 수 없습니다. 다시 시도해 주세요."
+  },
+  "vimium": {
+    "hintsOverlayAria": "빠른 탐색 힌트",
+    "help": {
+      "title": "Vim 모드 단축키",
+      "footerHint": "? 또는 Esc로 닫습니다. Normal 모드에서도 Enter로 메시지를 보낼 수 있습니다.",
+      "groups": {
+        "navigation": "탐색 및 스크롤",
+        "motions": "입력창 모드 및 이동",
+        "editing": "입력창 편집"
+      },
+      "items": {
+        "hints": "클릭 가능한 탐색 힌트 표시 (Esc로 취소)",
+        "scrollMain": "메인 화면 아래 / 위 스크롤",
+        "scrollHalfPage": "메인 화면 반 페이지 아래 / 위 스크롤",
+        "scrollSidebar": "왼쪽 사이드바 아래 / 위 스크롤",
+        "toggleHelp": "단축키 안내 표시 / 숨기기",
+        "enterNormal": "Normal 모드 진입 (한 번 더 누르면 실행 중인 작업 중지)",
+        "enterInsert": "Insert 모드 진입",
+        "moveCharLine": "왼쪽 / 아래 / 위 / 오른쪽 이동",
+        "moveWord": "다음 단어 / 이전 단어 / 단어 끝 (W/B/E는 공백 기준)",
+        "moveLineEdge": "줄 시작 / 첫 비공백 문자 / 줄 끝",
+        "moveDocEdge": "문서 처음 / 끝으로 이동",
+        "delete": "범위 삭제 / 줄 삭제 / 줄 끝까지 삭제",
+        "yank": "범위 복사 / 줄 복사",
+        "change": "범위 변경 / 줄 변경 / 줄 끝까지 변경 후 Insert",
+        "deleteChar": "커서 문자 / 앞 문자 삭제 / 문자 교체",
+        "paste": "커서 뒤 / 앞에 붙여넣기",
+        "undoRedo": "실행 취소 / 다시 실행",
+        "countPrefix": "숫자 접두사로 N회 반복"
+      }
+    }
   }
 }
