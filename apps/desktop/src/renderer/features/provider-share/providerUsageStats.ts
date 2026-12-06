@@ -126,6 +126,8 @@ export function summarizeUsageRows(rows: readonly ProviderUsageRow[]): ProviderU
     pricedAmount: null,
   };
   let mixedCurrency = false;
+  // 单价只看有 token 的行，币种是否一致单独判断：只有金额的行换了币种不影响单价。
+  let pricedMixedCurrency = false;
   for (const row of rows) {
     totals.inputTokens += Math.max(0, row.inputTokens);
     totals.outputTokens += Math.max(0, row.outputTokens);
@@ -142,12 +144,11 @@ export function summarizeUsageRows(rows: readonly ProviderUsageRow[]): ProviderU
     totals.pricedTokens += rowTokens;
     if (!totals.pricedAmount) totals.pricedAmount = { ...row.amount };
     else if (totals.pricedAmount.currency === row.amount.currency) totals.pricedAmount.amount += row.amount.amount;
+    else pricedMixedCurrency = true;
   }
   totals.tokens = modelTokenTotal(totals);
-  if (mixedCurrency) {
-    totals.amount = null;
-    totals.pricedAmount = null;
-  }
+  if (mixedCurrency) totals.amount = null;
+  if (pricedMixedCurrency) totals.pricedAmount = null;
   const prompt = totals.inputTokens + totals.cacheReadTokens + totals.cacheCreateTokens;
   totals.cacheHitRate = prompt > 0 ? totals.cacheReadTokens / prompt : null;
   return totals;

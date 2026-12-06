@@ -99,6 +99,10 @@ describe('provider usage rows', () => {
     expect(totals).toMatchObject({ pricedTokens: 1_000, pricedAmount: { amount: 3, currency: 'USD' } });
     expect(summarizeUsageRows([unpriced, amountOnly])).toMatchObject({ pricedTokens: 0, pricedAmount: null });
     expect(summarizeUsageRows([priced, { ...priced, amount: { amount: 1, currency: 'CNY' } }]).pricedAmount).toBeNull();
+    // 只有金额的行换了币种：合计金额无法相加，但单价的分子分母仍是同一币种的有价行。
+    const cnyAmountOnly = { ...amountOnly, amount: { amount: 5, currency: 'CNY' as const } };
+    expect(summarizeUsageRows([priced, cnyAmountOnly]))
+      .toMatchObject({ amount: null, pricedTokens: 1_000, pricedAmount: { amount: 3, currency: 'USD' } });
   });
 
   it('orders current computers as the group lists them and merges removed or unattributed history into one earlier bucket', () => {
