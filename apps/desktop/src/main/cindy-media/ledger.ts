@@ -401,11 +401,18 @@ export async function removeRefs(
   params: { refKind: MediaRefKind; refId: string },
   db: LedgerDb = defaultDb(),
 ): Promise<number> {
-  const result = await db
+  return (await deleteRefRows(params, db)).changes;
+}
+
+export function removeRefsInProcess(params: { refKind: MediaRefKind; refId: string }, db: LedgerDb): number {
+  return deleteRefRows(params, db).changes;
+}
+
+function deleteRefRows(params: { refKind: MediaRefKind; refId: string }, db: LedgerDb) {
+  return db
     .delete(mediaRefs)
     .where(and(eq(mediaRefs.refKind, params.refKind), eq(mediaRefs.refId, params.refId)))
     .run();
-  return result.changes;
 }
 
 /**

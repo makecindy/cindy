@@ -96,8 +96,8 @@ export function createHostBotGroupOutboxRuntime(deps: HostBotGroupOutboxRuntimeD
         parseBlobUrl: deps.parseBlobUrl,
       });
     },
-    release: async (groupId, clientId) => {
-      await ledger.removeRefs({ refKind: mediaRefKind, refId: refIdOf(groupId, clientId) }, deps.db().drizzle);
+    release: (groupId, clientId) => {
+      ledger.removeRefsInProcess({ refKind: mediaRefKind, refId: refIdOf(groupId, clientId) }, deps.db().drizzle);
     },
     releaseReplaced: async replacement => {
       const { groupId, clientId } = replacement.input;

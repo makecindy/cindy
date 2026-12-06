@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -54,7 +55,15 @@ async function fixture(t) {
   }
   const db = drizzle(sqlite);
   let beforeRefRead;
+  let onRefDelete;
   const ledger = Object.assign(Object.create(db), {
+    delete: table => ({
+      where: predicate => ({ run() {
+        const result = db.delete(table).where(predicate).run();
+        if (table === mediaRefs) onRefDelete?.();
+        return result;
+      } }),
+    }),
     select: (...args) => ({
       from: table => ({
         where: predicate => ({
@@ -140,6 +149,7 @@ async function fixture(t) {
     root, document, sends, db, sqlite,
     refHashes: async () => (await db.select({ hash: mediaRefs.hash }).from(mediaRefs).orderBy(mediaRefs.hash).all()).map(ref => ref.hash),
     setRefRead: callback => { beforeRefRead = callback; },
+    onRefDelete: callback => { onRefDelete = callback; },
     setHold: value => { if (value && !held) holdGeneration++; held = value; },
     advanceClock: ms => { time += ms; },
     pauseDelivery: callback => { deliveryGate = callback; },
@@ -207,6 +217,26 @@ test('profile release cleans a committed deletion only if its disk marker still 
     }
     assert.deepEqual(h.sends, []);
   });
+});
+
+test('Host completes media and file deletion before profile hold can interleave', async t => {
+  const h = await fixture(t);
+  const client = h.document();
+  const attachment = media('a');
+  await h.db.insert(mediaBlobs).values({ hash: attachment.hash, isCache: true }).run();
+  const { entry } = await enqueue(client, { ...row('hold-at-ref-delete'), files: [attachment] });
+  const file = fileFor(h.root, entry);
+  const atHold = Promise.withResolvers();
+  h.onRefDelete(() => queueMicrotask(() => {
+    h.setHold(true);
+    atHold.resolve(existsSync(file));
+  }));
+
+  await client.command('remove', identity(entry));
+  assert.equal(await atHold.promise, false);
+  assert.deepEqual(await h.refHashes(), []);
+  assert.deepEqual((await client.command('snapshot')).entries, []);
+  assert.deepEqual(h.sends, []);
 });
 
 test('Host refuses a claim for a row auto-adopted by embedded Desktop', async t => {

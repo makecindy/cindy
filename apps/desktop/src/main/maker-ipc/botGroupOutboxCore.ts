@@ -128,7 +128,7 @@ export interface StorageDependencies {
   ownerRoot: () => string;
   /** Add references before replacement. The returned rollback releases only references just added. */
   retain: (entry: BotGroupOutboxStoredEntry, check: () => void) => Promise<() => Promise<void>>;
-  release: (groupId: string, clientId: string) => Promise<void>;
+  release: (groupId: string, clientId: string) => void | Promise<void>;
   releaseReplaced?: (replacement: BotGroupOutboxStoredEntry) => Promise<void>;
   readReceipt?: (input: BotGroupOutboxStoredEntry['input'], assertCurrent: () => void) => string | undefined;
   publish?: (event: BotGroupOutboxChanged) => void;
@@ -220,20 +220,24 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
     state.journalReceipts.delete(key);
     state.tombstones.set(key, row);
     state.protected.add(key); publish(state);
-    await cleanupTombstone(state, key, row, assertCurrent);
+    await cleanupTombstone(state, key, row.input, assertCurrent);
   }
-  async function cleanupTombstone(state: Account, key: string, row: BotGroupOutboxStoredEntry, assertCurrent: () => void) {
+  async function cleanupTombstone(state: Account, key: string, input: { groupId: string; clientId: string }, assertCurrent: () => void) {
     assertCurrent();
     const file = filename(state, key);
-    if (readAtomicFileSync(file, { repair: false }) !== 'null') {
-      state.tombstones.delete(key);
-      return;
+    let marker = readAtomicFileSync(file, { repair: false });
+    if (marker === 'null') {
+      const release = deps.release(input.groupId, input.clientId);
+      if (release) await release;
+      assertCurrent();
+      marker = readAtomicFileSync(file, { repair: false });
+      if (marker === 'null') {
+        rmSync(`${file}.bak`, { force: true });
+        rmSync(file, { force: true });
+      }
     }
-    await deps.release(row.input.groupId, row.input.clientId);
-    assertCurrent();
-    rmSync(`${file}.bak`, { force: true });
-    rmSync(file, { force: true });
     state.tombstones.delete(key);
+    return marker === null || marker === 'null';
   }
   async function cleanupReplacedRefs(state: Account, row: BotGroupOutboxStoredEntry, assertCurrent: () => void) {
     if (!row.mediaCleanupPending || !deps.releaseReplaced) return;
@@ -254,13 +258,11 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       state.protected.add(key); state.claims.delete(key);
       try {
         if (old) await erase(state, key, assertCurrent);
-        else {
-          assertCurrent();
-          await deps.release(source.groupId, source.clientId);
-          assertCurrent();
-          rmSync(`${filename(state, key)}.bak`, { force: true });
-          rmSync(filename(state, key), { force: true });
-          state.tombstones.delete(key);
+        else if (!await cleanupTombstone(state, key, source, assertCurrent)) {
+          state.loaded = false;
+          state.blocked.add(queueKey(row));
+          publish(state);
+          continue;
         }
         const cleaned = { ...row }; delete cleaned.editSource;
         await save(state, cleaned, assertCurrent);
@@ -503,7 +505,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       if (complete) state.migrationFailed.delete(queue);
     }
     for (const [key, row] of [...state.tombstones]) {
-      try { await cleanupTombstone(state, key, row, assertCurrent); } catch { assertCurrent(); }
+      try { await cleanupTombstone(state, key, row.input, assertCurrent); } catch { assertCurrent(); }
     }
     for (const [key, row] of state.rows) {
       if (state.inFlight.has(key)) continue;
