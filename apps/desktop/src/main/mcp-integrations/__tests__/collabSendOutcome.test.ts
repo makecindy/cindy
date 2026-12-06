@@ -202,6 +202,25 @@ const botCapabilities = {
   select: vi.fn(async () => ({ ok: true as const, joined: true, effective: 'next-turn' as const })),
 };
 
+it.each(['darwin', 'win32', 'linux'])('advertises input handoff only from a capable tool host (%s)', async platform => {
+  const { createXdtHelperMcpServer } = await vi.importActual<typeof import('@cindy/mcps')>('@cindy/mcps');
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const client = new Client({ name: 'handoff-list', version: '1' });
+  try {
+    Object.defineProperty(process, 'platform', { ...originalPlatform, value: platform });
+    createDesktopMcpProviders({ botCapabilities, getMakerMemoryManager: vi.fn(), lspPool: {} as never,
+      pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never, invokeRemote: vi.fn() });
+    const deps = mockState.capturedProvidersConfig!.xdtHelper as XdtHelperMcpDeps;
+    const server = createXdtHelperMcpServer({ inputHandoff: deps.inputHandoff }, { agentKind: 'pi', sessionId: 'task', workingDir: '/work' });
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
+    expect((await client.listTools()).tools.some(tool => tool.name === 'request_input_handoff')).toBe(platform === 'darwin');
+  } finally {
+    Object.defineProperty(process, 'platform', originalPlatform);
+    await client.close();
+  }
+});
+
 // #7791, unit: the actual Desktop provider must preserve a rejected send's
 // numeric code in both the MCP result and the log. The iLink tests stop at
 // the thrown error, and cannot catch the Desktop log losing a nonzero ret.

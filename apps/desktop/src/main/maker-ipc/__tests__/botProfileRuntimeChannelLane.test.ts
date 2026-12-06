@@ -18,6 +18,8 @@ import { BOT_IM_CHANNELS_VENDOR_KEY, type BotImChannel } from '../../../shared/b
 
 const SOUL = '我是小满，你的老搭档。\n\n说话简短直接，群里少说话。\n';
 
+const ownershipMarker = 'The user is working inside Cindy';
+
 function seed(
   role: string,
   routeKey: string | null,
@@ -417,6 +419,7 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     // It works like an ordinary task: no teammate how-to guidance on top.
     expect(main.botProfileContextPrompt).not.toContain('# 你会做什么');
     expect(main.botProfileContextPrompt).not.toContain('teammate-guide');
+    expect(main.botProfileContextPrompt).not.toContain(ownershipMarker);
 
     // 分工 elsewhere is an ordinary task in that folder too, still on the teammate's one project memory.
     seed('canonical', null, { ...narrow, projectMode: true });
@@ -439,6 +442,7 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
       const lane = { id: 'lane', agentKind: 'pi', workingDir: path.resolve('/bots/bot/workspace'), model: 'm' } as MakerSessionCreateOpts;
       const laneSnapshot = await hydrateBotProfileRuntime(lane, deps, { persistSnapshot: false });
       expect(lane.botRuntimeProfile?.projectContext, routeKey).toBe(true);
+      expect(lane.botProfileContextPrompt, routeKey).not.toContain(ownershipMarker);
       expect(laneSnapshot?.disabledToolsets, routeKey).toEqual([]);
       expect(lane.botRuntimeProfile?.toolsetPolicy.configured, routeKey).toEqual(['browser', 'docs']);
       // The teammate's one project memory, loaded natively from its workspace.
@@ -454,11 +458,13 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     await hydrateBotProfileRuntime(chatOnly, deps, { persistSnapshot: false });
     expect(chatOnly.botRuntimeProfile?.toolsetPolicy.configured).toEqual([]);
     expect(chatOnly.botRuntimeProfile?.projectContext).toBeUndefined();
+    expect(chatOnly.botProfileContextPrompt?.split(ownershipMarker)).toHaveLength(2);
 
     seed('canonical', null, narrow);
     const classic = { id: 'main', agentKind: 'pi', workingDir: '/bots/bot/workspace', model: 'm' } as MakerSessionCreateOpts;
     await hydrateBotProfileRuntime(classic, deps, { persistSnapshot: false });
     expect(classic.botRuntimeProfile?.projectContext).toBeUndefined();
+    expect(classic.botProfileContextPrompt?.split(ownershipMarker)).toHaveLength(2);
     expect(classic.makerMemoryScopeKey).toBe('bot:bot');
     expect(classic.extraDirs).toBeUndefined();
   });

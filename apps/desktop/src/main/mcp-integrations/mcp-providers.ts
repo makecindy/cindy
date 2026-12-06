@@ -1246,7 +1246,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         return requestPhoneDiagnosticLogs(context.sessionId, purpose);
       },
       // 代输入: Host-owned card; values never return through this tool.
-      inputHandoff: {
+      inputHandoff: process.platform !== 'darwin' ? undefined : {
         start: async (context, request) => {
           const ready = await admitInputHandoff(context);
           if (!ready.ok) return ready;
