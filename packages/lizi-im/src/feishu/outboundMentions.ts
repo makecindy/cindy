@@ -181,13 +181,20 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
     return offset;
   }
   function displayNameStart(open: number): number {
+    // Display-name words may be international even when the addr-spec is ASCII.
+    const atom = /(?<=([\p{L}\p{M}\p{N}!#$%&'*+/=?^_`{|}~.-]+))/uy;
     let cursor = open;
     for (;;) {
       const end = before.get(cursor) ?? precedingSpace(cursor);
-      const word = wordStarts.get(end);
-      if (word !== undefined) cursor = word;
-      else if (text[end - 1] === '.') cursor = end - 1;
-      else return end;
+      const quoted = text[end - 1] === '"' ? wordStarts.get(end) : undefined;
+      if (quoted !== undefined) {
+        cursor = quoted;
+        continue;
+      }
+      atom.lastIndex = end;
+      const word = atom.exec(text);
+      if (!word) return end;
+      cursor = end - word[1].length;
     }
   }
   function recordLocal(start: number, end: number, quoted: boolean): boolean {
