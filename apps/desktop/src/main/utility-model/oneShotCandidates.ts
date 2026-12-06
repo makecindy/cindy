@@ -896,6 +896,8 @@ async function requestExplicitProviderText(
   prompt: string,
   opts: UtilityTextRequestOptions & { providerId: string },
 ): Promise<UtilityTextResult> {
+  const requestStartedAt = Date.now();
+  const requestOwnerKey = activeOwnerScopeKey();
   const provider = getActiveCatalog().providers.find((item) => item.id === opts.providerId);
   const agentKind = opts.agentKind ?? inferProviderAgent(provider);
   const configuredModels = agentKind ? provider?.models[agentKind] ?? [] : [];
@@ -977,6 +979,7 @@ async function requestExplicitProviderText(
 
   // 自定义供应商目录钉同样钳制到模型声明的输出上限(与 builtin 分支同口径,
   // 见 requestBuiltinProviderText 开头)。Codex 2026-08-06。
+  const routeCredentialRevision = getProviderRouteCredentialRevision(provider.id);
   const routeSnapshot = stableSnapshot({
     routing: selectedRouting,
     configuredRouting: provider.routing[agentKind],
@@ -986,6 +989,8 @@ async function requestExplicitProviderText(
     source: provider.source,
   });
   const routeStillCurrent = (): boolean => {
+    if (activeOwnerScopeKey() !== requestOwnerKey || isAppSessionBoundaryPending()) return false;
+    if (getProviderRouteCredentialRevision(provider.id) !== routeCredentialRevision) return false;
     if (isProviderRouteMutationInProgress(provider.id)) return false;
     if (isProviderModelRouteDisabled(provider.id, model)) return false;
     if (provider.id === 'xd' && isXdGatewayPaymentRequiredRoute(model, agentKind)) return false;
@@ -1070,16 +1075,61 @@ async function requestExplicitProviderText(
   const noAuth = authStrategy === 'none';
   let credential: string | null;
   try {
-    credential = isOAuth
-      ? await readGenericOAuthAccessToken(storedCustomProviderId(provider.id), provider.auth.oauth)
-      : noAuth
-        ? null
-        : readCustomProviderKey(provider.id, agentKind);
+    if (!isOAuth) {
+      credential = noAuth ? null : readCustomProviderKey(provider.id, agentKind);
+    } else {
+      const tokenPromise = readGenericOAuthAccessToken(storedCustomProviderId(provider.id), provider.auth.oauth);
+      type TokenWait =
+        | { kind: 'value'; value: string | null }
+        | { kind: 'timeout' }
+        | { kind: 'error' };
+      const waitForToken = new Promise<TokenWait>((resolve) => {
+        let settled = false;
+        const finish = (result: TokenWait) => {
+          if (settled) return;
+          settled = true;
+          if (timer) clearTimeout(timer);
+          opts.signal?.removeEventListener('abort', onAbort);
+          resolve(result);
+        };
+        const onAbort = () => finish({ kind: 'timeout' });
+        const remaining = opts.timeoutMs === undefined
+          ? undefined
+          : Math.max(0, opts.timeoutMs - (Date.now() - requestStartedAt));
+        const timer = remaining === undefined ? undefined : setTimeout(() => finish({ kind: 'timeout' }), remaining);
+        if (opts.signal?.aborted) {
+          finish({ kind: 'timeout' });
+        } else {
+          opts.signal?.addEventListener('abort', onAbort, { once: true });
+          tokenPromise.then(
+            (value) => finish({ kind: 'value', value }),
+            () => finish({ kind: 'error' }),
+          );
+        }
+      });
+      const tokenWait = await waitForToken;
+      if (tokenWait.kind === 'timeout') {
+        return {
+          ok: false,
+          reason: 'all_candidates_failed',
+          attempts: [{ providerId: provider.id, model, transport, status: 'failed', reason: 'timeout' }],
+        };
+      }
+      if (tokenWait.kind === 'error') throw new Error('OAuth token unavailable');
+      credential = tokenWait.value;
+    }
   } catch {
     return {
       ok: false,
       reason: 'no_candidate',
       attempts: [{ providerId: provider.id, model, transport, status: 'skipped', reason: 'not_authenticated' }],
+    };
+  }
+  if (!routeStillCurrent()) {
+    return {
+      ok: false,
+      reason: 'all_candidates_failed',
+      attempts: [{ providerId: provider.id, model, transport, status: 'failed', reason: 'request_failed' }],
     };
   }
   const hasLegacyHeaderCredential = (
@@ -1144,7 +1194,9 @@ async function requestExplicitProviderText(
         model,
         prompt: text,
         maxTokens: requestOpts?.maxTokens,
-        timeoutMs: requestOpts?.timeoutMs,
+        timeoutMs: opts.timeoutMs === undefined
+          ? requestOpts?.timeoutMs
+          : Math.max(0, opts.timeoutMs - (Date.now() - requestStartedAt)),
         reasoningEffort: requestOpts?.reasoningEffort,
         disableReasoning: requestOpts?.disableReasoning,
         signal: requestOpts?.signal,
