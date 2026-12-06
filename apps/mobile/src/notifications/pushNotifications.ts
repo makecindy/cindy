@@ -112,9 +112,12 @@ let pushLifecycleGeneration = 0;
 // Memory-only lease: rotation events cannot create a subscription during logout or bootstrap.
 let eventRegistration: { generation: number; owner: MobileAuthOwnerGeneration; token: string } | null = null;
 let activePushRegistrations = 0;
-let nextTokenReadId = 0;
-let activeTokenRead: { id: number; generation: number; owner: MobileAuthOwnerGeneration } | null = null;
-let lastCompletedTokenRead: { id: number; generation: number; owner: MobileAuthOwnerGeneration; token: string } | null = null;
+type PushTokenRead = { generation: number; owner: MobileAuthOwnerGeneration; token?: string };
+let activeTokenRead: PushTokenRead | undefined;
+
+export function captureActivePushTokenRead(): Readonly<PushTokenRead> | undefined {
+  return activeTokenRead;
+}
 /**
  * Cooldown for automatic foreground/profile recovery after persistent server-side
  * push configuration rejections (never falls back to unencrypted device-link push).
@@ -565,15 +568,15 @@ async function syncPushRegistrationInternal(
     if (opts.deviceToken) {
       deviceToken = opts.deviceToken;
     } else {
-      const readId = ++nextTokenReadId;
-      activeTokenRead = { id: readId, generation: lifecycleGeneration, owner };
+      const read: PushTokenRead = { generation: lifecycleGeneration, owner };
+      activeTokenRead = read;
       try {
         deviceToken = await Notifications.getDevicePushTokenAsync();
         if (typeof deviceToken?.data === 'string' && deviceToken.data) {
-          lastCompletedTokenRead = { id: readId, generation: lifecycleGeneration, owner, token: deviceToken.data };
+          read.token = deviceToken.data;
         }
       } finally {
-        if (activeTokenRead?.id === readId) activeTokenRead = null;
+        if (activeTokenRead === read) activeTokenRead = undefined;
       }
     }
   }
@@ -651,6 +654,7 @@ export function syncPushRegistration(opts: {
   enabled: boolean;
   apiFetch: AuthedApiFetch;
   deviceToken?: Awaited<ReturnType<typeof Notifications.getDevicePushTokenAsync>>;
+  tokenRead?: Readonly<PushTokenRead>;
   /** Profile/foreground recovery can reuse a confirmed registration for this owner. */
   skipConfirmed?: boolean;
   /** Android settings opt-in, after system permission and before token acquisition. */
@@ -658,24 +662,15 @@ export function syncPushRegistration(opts: {
 }): Promise<PushSyncResult> {
   const lifecycleGeneration = pushLifecycleGeneration;
   const owner = getMobileAuthOwner();
-  // iOS synchronously emits addPushTokenListener while getDevicePushTokenAsync() is running.
-  // Tag callbacks queued during our own read so if the parent attempt fails we do not hammer
-  // the exact same failing registration again 30ms later for the echoed token.
-  const echoedTokenReadId = opts.enabled
-    && opts.deviceToken
-    && activeTokenRead?.generation === lifecycleGeneration
-    && isMobileAuthOwnerCurrent(activeTokenRead.owner)
-    ? activeTokenRead.id
-    : null;
+  const tokenRead = opts.tokenRead;
   if (opts.enabled) activePushRegistrations += 1;
   return runPushMutation(async () => {
     try {
       if (
-        echoedTokenReadId !== null
-        && lastCompletedTokenRead?.id === echoedTokenReadId
-        && lastCompletedTokenRead.generation === lifecycleGeneration
-        && isMobileAuthOwnerCurrent(lastCompletedTokenRead.owner)
-        && lastCompletedTokenRead.token === opts.deviceToken?.data
+        opts.enabled && tokenRead && opts.deviceToken
+        && tokenRead.generation === lifecycleGeneration
+        && isMobileAuthOwnerCurrent(tokenRead.owner)
+        && tokenRead.token === opts.deviceToken.data
       ) {
         return 'skipped';
       }
@@ -784,8 +779,7 @@ export function unregisterPushTokenBestEffort(
   clearMobileAgentNetPush();
   eventRegistration = null;
   persistentConfigFailure = null;
-  activeTokenRead = null;
-  lastCompletedTokenRead = null;
+  activeTokenRead = undefined;
   if (Platform.OS === 'android') setAndroidPushAvailability('unknown');
   for (const listener of pushPreferenceListeners) listener(true);
   // 不进入 pushMutationTail：当前 tail 可能正在 apiFetch → terminal handler →

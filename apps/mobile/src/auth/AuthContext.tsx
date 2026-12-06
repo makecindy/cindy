@@ -1190,17 +1190,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           userRef.current?.id !== outcome.membership.id);
       const commitStartedAt = Date.now();
       const wasAdditionalLogin = additionalLoginRef.current;
-      const generation = ++authGenerationRef.current;
-      refreshInFlightRef.current = null;
       if (localSessionCleanupInFlightRef.current) {
+        const generationAtStart = authGenerationRef.current;
         await localSessionCleanupInFlightRef.current.catch(() => undefined);
         if (
-          authGenerationRef.current !== generation ||
+          authGenerationRef.current !== generationAtStart ||
           loginFlowEpochRef.current !== expectedLoginFlowEpoch
         ) {
           throw authCodeError('AUTH_FLOW_SUPERSEDED');
         }
       }
+      const generation = ++authGenerationRef.current;
+      refreshInFlightRef.current = null;
       let runtimeCleanupStarted = false;
       const persisted = await serializeRefreshTokenMutation(async () => {
         if (
@@ -3003,6 +3004,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const switchAccount = useCallback(
     async (accountKey: string): Promise<void> => {
       const generationAtStart = authGenerationRef.current;
+      if (localSessionCleanupInFlightRef.current) {
+        await localSessionCleanupInFlightRef.current.catch(() => undefined);
+        if (authGenerationRef.current !== generationAtStart) {
+          throw authCodeError('AUTH_FLOW_SUPERSEDED');
+        }
+      }
       const initialVault = await readMobileAccountVault();
       const runtimeActiveAccountKey = userRef.current
         ? accountVaultKey(activeAuthRealmRef.current, userRef.current.id)
@@ -3334,6 +3341,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     authGenerationRef.current += 1;
     const cleanupGeneration = authGenerationRef.current;
     refreshInFlightRef.current = null;
+    const analyticsCleanup = Promise.all([
+      stopMobileTapdbReporting().catch(() => undefined),
+      clearAnalyticsConsent().catch(() => undefined),
+    ]);
     clearActiveMobileOrgSplash();
     setToken(null);
     applyUser(null);
@@ -3364,7 +3375,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       hasToken: Boolean(previousAccessToken),
     });
 
+    const previousCleanup = localSessionCleanupInFlightRef.current;
     const cleanupPromise = (async () => {
+      if (previousCleanup) await previousCleanup.catch(() => undefined);
       const activityUnregister = unregisterActivityPush(
         previousAccessToken,
         previousAuthRealm,
@@ -3398,13 +3411,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         clearHomeSessionPrCache().catch(() => undefined),
         clearPluginResultCardCache().catch(() => undefined),
         clearCanaryChannel().catch(() => undefined),
-        // 使用统计的同意记录也随登出清除。手机端没有游客模式:登出后 NavigationGate 会
-        // 把所有路由重定向到 /login,设置页里的统计开关从此不可达。保留同意会让用户处在
-        // 「还在被统计、却再也关不掉」的状态;清掉之后,下次登录会重新过登录页的协议门。
-        stopMobileTapdbReporting().catch(() => undefined),
-        loginFlowEpochRef.current === cleanupLoginFlowEpoch
-          ? clearAnalyticsConsent().catch(() => undefined)
-          : Promise.resolve(),
+        analyticsCleanup,
       ]);
       if (!options.persistedAuthAlreadyCleared && authGenerationRef.current === cleanupGeneration) {
         await serializeRefreshTokenMutation(() =>

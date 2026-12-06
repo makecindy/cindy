@@ -84,6 +84,7 @@ vi.mock('@/config/devServerEnvironment', () => ({
 
 import {
   type AuthedApiFetch,
+  captureActivePushTokenRead,
   configureForegroundNotificationBehavior,
   retryPendingUnregister,
   syncPushRegistration,
@@ -901,16 +902,18 @@ describe('push notification realm routing', () => {
     const failingApiFetch = vi.fn(async () => {
       throw new Error('opaque-native-failure-detail');
     });
-    const echoedEvents: Promise<unknown>[] = [];
+    let tokenRead: ReturnType<typeof captureActivePushTokenRead>;
+    const token = { type: 'ios' as const, data: 'echoed-apns-token' };
     mocks.getDevicePushTokenAsync.mockImplementationOnce(async () => {
-      const token = { type: 'ios' as const, data: 'echoed-apns-token' };
-      echoedEvents.push(syncPushRegistration({ enabled: true, apiFetch: failingApiFetch as any, deviceToken: token }));
+      tokenRead = captureActivePushTokenRead();
       return token;
     });
     try {
       await writePushEnabled(true);
       await expect(syncPushRegistration({ enabled: true, apiFetch: failingApiFetch as any })).rejects.toThrow('opaque-native-failure-detail');
-      await expect(Promise.all(echoedEvents)).resolves.toEqual(['skipped']);
+      expect(tokenRead).toBeDefined();
+      expect(captureActivePushTokenRead()).toBeUndefined();
+      await expect(syncPushRegistration({ enabled: true, apiFetch: failingApiFetch as any, deviceToken: token, tokenRead })).resolves.toBe('skipped');
       // Parent tried both endpoints once; echoed callback did not fire another round.
       expect(failingApiFetch).toHaveBeenCalledTimes(2);
       const failureLogs = logs.filter((entry) => entry.level === 'warn' && entry.args[0] === 'push registration');

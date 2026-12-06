@@ -14,6 +14,7 @@ import { isNotificationRouteVisible } from './notificationBadge';
 import { notificationRecoveryRoute, parseNotificationResponseDeepLink } from './pushRegistrationModel';
 import { handleNotificationActionResponse } from './notificationActionRunner';
 import {
+  captureActivePushTokenRead,
   configureForegroundNotificationBehavior,
   registerNotificationActionCategories,
   isPushSupported,
@@ -148,6 +149,7 @@ export function PushNotificationsBridge() {
     let lastToken: string | undefined;
     let cancelled = false;
     const sub = Notifications.addPushTokenListener((deviceToken) => {
+      const tokenRead = captureActivePushTokenRead();
       if (typeof deviceToken.data !== 'string' || !deviceToken.data.trim()) return;
       const token = `${deviceToken.type}:${deviceToken.data}`;
       if (lastToken === token) return;
@@ -162,7 +164,7 @@ export function PushNotificationsBridge() {
           if (lastToken === token) lastToken = undefined;
           return;
         }
-        const result = await syncPushRegistration({ enabled, apiFetch: apiFetchRef.current, deviceToken });
+        const result = await syncPushRegistration({ enabled, apiFetch: apiFetchRef.current, deviceToken, tokenRead });
         if (result !== 'registered' && lastToken === token) lastToken = undefined;
       })().catch(() => { if (lastToken === token) lastToken = undefined; });
     });

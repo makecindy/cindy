@@ -29,7 +29,7 @@ export default function AddAccountScreen() {
     flowFinishedRef.current = true;
     const isFromQr = getQrAddAccountSessionId() > 0;
     clearQrAddAccountSession();
-    dismissStackToRoot(router);
+    if (isFromQr) dismissStackToRoot(router);
     router.replace(isFromQr ? '/' : '/devices');
   }, [auth.loginState?.step, router]);
 

@@ -2862,17 +2862,17 @@ describe('Provider Agent-Net peer redial window', () => {
     await act(async () => {
       client.presenceChanged(snap('host-a', false));
       client.presenceChanged(snap('host-b', false));
-      client.presenceChanged(snap('host-a', true));
       client.presenceChanged(snap('host-c', false));
+      client.presenceChanged(snap('host-a', true));
     });
     expect(context.presenceVersion).toBe(beforePresence + 1);
     expect(context.availabilityVersion).toBe(beforeAvailability + 1);
     expect(context.lastPresenceBatch?.map((s) => `${s.deviceId}:${s.busy}`)).toEqual([
-      'host-a:true',
       'host-b:false',
       'host-c:false',
+      'host-a:true',
     ]);
-    expect(context.lastPresenceSnapshot?.deviceId).toBe('host-c');
+    expect(context.lastPresenceSnapshot).toMatchObject({ deviceId: 'host-a', busy: true });
   });
 
   // Regression: clearing an authenticated owner (logout/switch) must stop the active client

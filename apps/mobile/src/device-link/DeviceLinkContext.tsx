@@ -651,9 +651,25 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   const relayRouteGeneration = useSelfHostedRelayRouteGeneration();
   const agentNetPreferences = useMobileAgentNetPreferences();
   useEffect(() => {
-    if (!agentNetPreferences.ready) {
-      void waitForMobileAgentNetPreferences().catch(() => undefined);
-    }
+    if (agentNetPreferences.ready) return;
+    let cancelled = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let retryDelay = 500;
+    const hydrate = () => {
+      void waitForMobileAgentNetPreferences().catch(() => {
+        if (cancelled || getMobileAgentNetPreferences().ready) return;
+        if (retryDelay === 500) {
+          mobileDebugLog('warn', 'device-link', 'Agent-Net preferences unreadable; retrying');
+        }
+        retry = setTimeout(hydrate, retryDelay);
+        retryDelay = Math.min(30_000, retryDelay * 2);
+      });
+    };
+    hydrate();
+    return () => {
+      cancelled = true;
+      clearTimeout(retry);
+    };
   }, [agentNetPreferences.ready]);
   const [directBridge] = useState(() => createDirectRuntimeBridge());
   const sharedTaskApi = useSharedTaskApi();
@@ -830,15 +846,15 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const pending = pendingPresenceBatchRef.current;
     if (update.bumpPresence || update.bumpAvailability) pending.bumpPresence = true;
     if (update.bumpAvailability) pending.bumpAvailability = true;
-    if (update.snapshot) pending.snapshots.set(update.snapshot.deviceId, update.snapshot);
+    if (update.snapshot) {
+      pending.snapshots.delete(update.snapshot.deviceId);
+      pending.snapshots.set(update.snapshot.deviceId, update.snapshot);
+    }
     if (pending.scheduled) return;
     pending.scheduled = true;
     const scheduledEpoch = pending.epoch;
     queueMicrotask(() => {
-      if (!providerMountedRef.current || pending.epoch !== scheduledEpoch) {
-        pending.scheduled = false;
-        return;
-      }
+      if (!providerMountedRef.current || pending.epoch !== scheduledEpoch) return;
       pending.scheduled = false;
       const bumpPresence = pending.bumpPresence;
       const bumpAvailability = pending.bumpAvailability;

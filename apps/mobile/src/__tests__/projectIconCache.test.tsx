@@ -104,8 +104,9 @@ describe('useAutomaticProjectIcon caching', () => {
     expect(invokeMock).toHaveBeenCalledTimes(3);
   });
 
-  it('retries failed automatic project icon lookups after 60 seconds instead of pinning failures for 15 minutes', async () => {
-    invokeMock.mockRejectedValueOnce(new Error('temporary offline'));
+  it.each(['rejected', 'missing'] as const)('retries %s automatic project icons after 60 seconds', async (outcome) => {
+    if (outcome === 'rejected') invokeMock.mockRejectedValueOnce(new Error('temporary offline'));
+    else invokeMock.mockResolvedValueOnce({ image: null, source: 'local', kind: 'local', candidate: true });
     const first = mountHook('local:/repo/fail');
     await first.render();
     expect(invokeMock).toHaveBeenCalledTimes(1);

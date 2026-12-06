@@ -297,7 +297,7 @@ function sharedIconRequest(
       promise: Promise.resolve()
         .then(read)
         .then((result) => {
-          if (iconCache.get(identity) === entry && result !== null) {
+          if (iconCache.get(identity) === entry && (typeof result === "string" ? result : result?.image)) {
             entry.until = Date.now() + ICON_CACHE_SUCCESS_TTL_MS;
           }
           return result;
