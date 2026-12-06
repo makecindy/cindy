@@ -1035,6 +1035,7 @@ async function transfer(scope: Scope, record: MigrationHandoff) {
     return;
   }
   if (!existing.stage) live.committing = false;
+  if (existing.stage === 'cancelled') throw new Error('MIGRATION_CANNOT_CANCEL');
   const directory = path.join(scope.root, 'outgoing', record.id);
   const workspace = JSON.parse(
     readAtomicFileSync(path.join(directory, 'workspace.json')) ?? 'null',
@@ -1417,26 +1418,77 @@ async function receivePart(scope: Scope, file: MigrationFileRef, destination: st
   await materializeRemoteAttachment(ref, destination, { size: file.size, sha256: file.sha256 });
   scope.assertCurrent();
 }
+type IncomingRequest = { id: string; sourceSessionId: string };
+
+function incomingRecord(scope: Scope, request: IncomingRequest, peer: string) {
+  const record = scope.readIncoming(request.id);
+  if (record && (record.sourceDeviceId !== peer || record.sourceSessionId !== request.sourceSessionId))
+    throw new Error('MIGRATION_ID_CONFLICT');
+  return record;
+}
+
+async function withIncomingLock<T>(scope: Scope, id: string, run: () => Promise<T>): Promise<T> {
+  await fs.mkdir(scope.root, { recursive: true, mode: 0o700 });
+  scope.assertCurrent();
+  return withCrossProcessLock(path.join(scope.root, id + '.lock'),
+    { label: 'task-migration', waitMs: 0 }, async (lock) => {
+      if (!lock.held) throw new Error('MIGRATION_TARGET_BUSY');
+      scope.assertCurrent();
+      return run();
+    });
+}
+
+async function committedImport(scope: Scope, id: string, record: IncomingMigration | null) {
+  const existing = await scope.db.queryOne<{ workingDir: string }>(
+    'SELECT working_dir AS workingDir FROM sessions WHERE id = ?', [id],
+  );
+  scope.assertCurrent();
+  if (!existing) return null;
+  if (!record || existing.workingDir !== record.workingDir) throw new Error('MIGRATION_ID_CONFLICT');
+  for (const worker of record.workers ?? []) {
+    const row = await scope.db.queryOne<{ workingDir: string }>(
+      'SELECT working_dir AS workingDir FROM sessions WHERE id = ?', [worker.sessionId],
+    );
+    scope.assertCurrent();
+    if (row?.workingDir !== worker.workingDir) throw new Error('MIGRATION_ID_CONFLICT');
+  }
+  return record;
+}
+
+async function cancelReceive(scope: Scope, request: IncomingRequest, peer: string) {
+  return withIncomingLock(scope, request.id, async () => {
+    const record = incomingRecord(scope, request, peer);
+    if (record?.stage === 'active' || record?.stage === 'cancelled') {
+      scheduleArrival(record);
+      return view(scope, record);
+    }
+    const committed = await committedImport(scope, request.id, record);
+    if (committed) return activate(scope, committed);
+    if (record && !record.receiveFailed) throw new Error('MIGRATION_CANNOT_CANCEL');
+    for (const worker of record?.workers ?? []) {
+      const existing = await scope.db.queryOne('SELECT id FROM sessions WHERE id = ?', [worker.sessionId]);
+      if (existing) throw new Error('MIGRATION_CANNOT_CANCEL');
+    }
+    const cancelled: IncomingMigration = {
+      kind: 'incoming', id: request.id, sessionId: request.id,
+      sourceDeviceId: peer, sourceSessionId: request.sourceSessionId,
+      stage: 'cancelled', workingDir: record?.workingDir ?? scope.root,
+    };
+    scope.assertCurrent();
+    scope.save(cancelled);
+    return view(scope, cancelled);
+  });
+}
+
 async function receive(
   scope: Scope,
   request: Extract<TaskMigrationRequest, { action: 'receive' }>,
   peer: string,
 ) {
-  await fs.mkdir(scope.root, { recursive: true, mode: 0o700 });
-  scope.assertCurrent();
-  return withCrossProcessLock(
-    path.join(scope.root, `${request.id}.lock`),
-    { label: 'task-migration', waitMs: 0 },
-    async (lock) => {
-      if (!lock.held) throw new Error('MIGRATION_TARGET_BUSY');
-      let record = scope.readIncoming(request.id);
-      if (
-        record &&
-        (record.kind !== 'incoming' ||
-          record.sourceDeviceId !== peer ||
-          record.sourceSessionId !== request.sourceSessionId)
-      )
-        throw new Error('MIGRATION_ID_CONFLICT');
+  return withIncomingLock(scope, request.id,
+    async () => {
+      let record = incomingRecord(scope, request, peer);
+      if (record?.stage === 'cancelled') return view(scope, record);
       // The existing receipt lock owns one staging path across attempts. Reclaim an
       // interrupted receive before either reimporting or adopting an already committed task.
       const directory = path.join(scope.root, 'incoming', request.id);
@@ -1446,24 +1498,9 @@ async function receive(
         scheduleArrival(record);
         return view(scope, record);
       }
-      const existing = await scope.db.queryOne<{ workingDir: string }>(
-        'SELECT working_dir AS workingDir FROM sessions WHERE id = ?',
-        [request.id],
-      );
-      scope.assertCurrent();
       // Lost final DB acknowledgement: adopt only the row identified by our persisted incoming intent.
-      if (existing) {
-        if (!record || existing.workingDir !== record.workingDir)
-          throw new Error('MIGRATION_ID_CONFLICT');
-        for (const worker of record.workers ?? []) {
-          const row = await scope.db.queryOne<{ workingDir: string }>(
-            'SELECT working_dir AS workingDir FROM sessions WHERE id = ?',
-            [worker.sessionId],
-          );
-          if (row?.workingDir !== worker.workingDir) throw new Error('MIGRATION_ID_CONFLICT');
-        }
-        return activate(scope, record);
-      }
+      const committed = await committedImport(scope, request.id, record);
+      if (committed) return activate(scope, committed);
       const knownProjects = await projects(scope);
       if (request.targetProject && !knownProjects.includes(request.targetProject))
         throw new Error('MIGRATION_TARGET_UNKNOWN');
@@ -1874,13 +1911,18 @@ async function receive(
       } catch (error) {
         // Only a task row uses the new worktree. While the import's database outcome is unknown the row
         // may still be committed, so it stays; otherwise it goes unless the row is already there.
-        if (placed.worktree && !(importing && isDbTransportOutcomeUnknown(error)))
+        const outcomeUnknown = importing && isDbTransportOutcomeUnknown(error);
+        if (placed.worktree && !outcomeUnknown)
           await discardUnusedWorktree(scope, request.id).catch((cleanup: unknown) =>
             log.warn('task move left an unused worktree', {
               moveId: request.id,
               error: cleanup instanceof Error ? cleanup.message : String(cleanup),
             }),
           );
+        if (record && record !== previous && !outcomeUnknown && (!previous || previous.receiveFailed)) {
+          scope.assertCurrent();
+          scope.save({ ...record, receiveFailed: true });
+        }
         throw error;
       } finally {
         // These are transfer artifacts only. Keep project files on all outcomes, including an unknown DB commit.
@@ -2281,22 +2323,15 @@ export async function requestTaskMigration(raw: unknown): Promise<TaskMigrationV
       acpProviders,
     };
   }
-  if (request.action === 'receive' || request.action === 'receipt') {
+  if (request.action === 'receive' || request.action === 'receipt' || request.action === 'cancel-receive') {
     const peer = getDeviceLinkInvokeContext()?.controllerDeviceId;
     if (!peer || isSharedTaskPeer(peer)) throw new Error('MIGRATION_ACCESS_REVOKED');
     if (request.action === 'receive')
       return receive(scope, request, peer).catch(logTargetFailure('receive', request.id));
-    const record = scope.readIncoming(request.id);
-    if (request.action === 'receipt') {
-      if (
-        record &&
-        (record.sourceDeviceId !== peer || record.sourceSessionId !== request.sourceSessionId)
-      )
-        throw new Error('MIGRATION_ID_CONFLICT');
-      scheduleArrival(record);
-      return view(scope, record);
-    }
-    throw new Error('MIGRATION_INVALID_REQUEST');
+    if (request.action === 'cancel-receive') return cancelReceive(scope, request, peer);
+    const record = incomingRecord(scope, request, peer);
+    scheduleArrival(record);
+    return view(scope, record);
   }
   if (request.action === 'move-info') return moveInfo(scope, request.sessionId);
   if (request.action === 'status') {
@@ -2363,11 +2398,19 @@ export async function requestTaskMigration(raw: unknown): Promise<TaskMigrationV
               throw new Error('MIGRATION_CANNOT_CANCEL');
             if (record.move && record.stage === 'transferring') {
               // The target may already have it: ask before letting this copy take input again.
+              const { targetDeviceId, id, sessionId: sourceSessionId } = record;
               const receipt = await invoke(
-                record.targetDeviceId,
-                { action: 'receipt', id: record.id, sourceSessionId: record.sessionId },
+                targetDeviceId,
+                { action: 'cancel-receive', id, sourceSessionId },
                 scope,
-              ).catch(() => {
+              ).catch(async (error: unknown) => {
+                const code = errorCode(error);
+                if (code === 'MIGRATION_INVALID_REQUEST') {
+                  const previous = await invoke(targetDeviceId, { action: 'receipt', id, sourceSessionId }, scope);
+                  if (previous.stage === 'active') return previous;
+                }
+                if (['MIGRATION_CANNOT_CANCEL', 'MIGRATION_TARGET_BUSY', 'MIGRATION_INVALID_REQUEST'].includes(code))
+                  throw new Error('MIGRATION_CANNOT_CANCEL');
                 throw new Error('MIGRATION_TARGET_UNREACHABLE');
               });
               if (receipt.stage === 'active') {
@@ -2386,7 +2429,7 @@ export async function requestTaskMigration(raw: unknown): Promise<TaskMigrationV
                 finishedMove = done;
                 return view(scope, done);
               }
-              if (receipt.stage) throw new Error('MIGRATION_CANNOT_CANCEL');
+              if (receipt.stage !== 'cancelled') throw new Error('MIGRATION_CANNOT_CANCEL');
             }
             // Closing a failed copy cancels it; keep its error code as the only trace of why.
             const cancelled = {
@@ -2536,7 +2579,7 @@ export function registerTaskMigrationIpc(
   ipcMain.handle(TASK_MIGRATION_LOCAL_CHANNEL, async (event, device: unknown, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
     const request = parseTaskMigrationRequest(raw);
-    if (request.action === 'receive' || request.action === 'receipt')
+    if (request.action === 'receive' || request.action === 'receipt' || request.action === 'cancel-receive')
       throwIpcError('PERMISSION_DENIED', 'MIGRATION_ACCESS_REVOKED');
     try {
       if (device == null || device === getSelfDeviceId())

@@ -4576,6 +4576,35 @@ describe('Scheduler', () => {
     expect(await local.scheduler.listRuns(schedule.id)).toEqual([]);
   });
 
+  it('postpones an already armed manual retry while its task is moving', async () => {
+    let moving = false;
+    const local = makeHarness({ runnerImpl: async () => local.fireCalls.length === 3
+      ? { sessionId: 'source-task' }
+      : { sessionId: 'source-task', deferred: true, deferRetryMs: 2_000,
+          ...(moving ? { deferReason: TASK_MOVING_DEFER_REASON } : {}) } });
+    try {
+      await local.scheduler.start();
+      const schedule = await local.scheduler.create({ ...baseInput, manual: true, recurring: false });
+      expect(schedule.nextFireAt).toBeUndefined();
+      await local.scheduler.runNow(schedule.id);
+      const firstRetry = (await local.scheduler.get(schedule.id))?.nextFireAt;
+      expect(firstRetry).toBe(local.clock.now() + 2_000);
+      moving = true;
+      local.clock.setTo(firstRetry!);
+      await local.scheduler.tick();
+      const postponed = (await local.scheduler.get(schedule.id))?.nextFireAt;
+      expect(postponed).toBeGreaterThan(local.clock.now());
+      expect(await local.scheduler.listRuns(schedule.id)).toEqual([]);
+      moving = false;
+      local.clock.setTo(postponed!);
+      await local.scheduler.tick();
+      expect(await local.scheduler.listRuns(schedule.id)).toEqual([expect.objectContaining({ status: 'success' })]);
+      expect((await local.scheduler.get(schedule.id))?.nextFireAt).toBeUndefined();
+    } finally {
+      await local.scheduler.stop();
+    }
+  });
+
   it.each([false, true])('bounds a deferred retry by the deadline (manual=%s)', async (manual) => {
     const local = makeHarness({ runnerImpl: async () => ({ sessionId: 'busy', deferred: true, deferRetryMs: 120_000 }) });
     const expireAt = local.clock.now() + 60_000;

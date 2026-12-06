@@ -439,7 +439,9 @@ async function includeParent(checkout: string, parts: readonly string[]): Promis
     await fs.mkdir(directory).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'EEXIST') throw error;
     });
-    if (!(await fs.lstat(directory)).isDirectory()) return null;
+    const stat = await fs.lstat(directory);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
+    if ((await fs.realpath(directory)) !== directory) return null;
   }
   return directory;
 }
@@ -447,6 +449,7 @@ async function includeParent(checkout: string, parts: readonly string[]): Promis
 async function restoreIncludedFiles(snapshot: ChangesOnlySnapshot, staging: string, checkout: string) {
   const entries = Object.entries(snapshot.archive.files).filter(([, entry]) => entry.kind !== 'directory');
   if (!entries.length) return;
+  checkout = await fs.realpath(checkout);
   const trees = await Promise.all([
     snapshotTreePaths(checkout, snapshot.git.indexTree),
     snapshotTreePaths(checkout, snapshot.gitMove.tree),
@@ -575,8 +578,7 @@ export async function restoreIntoRepository(
 
 /**
  * Clones the repository into `target` (a new empty folder) and restores the task there, on the
- * source branch. Throws MIGRATION_REPOSITORY_UNAVAILABLE, with `target` emptied again, when the
- * clone fails.
+ * source branch. A failed attempt leaves the target empty for another restore.
  */
 export async function restoreByCloning(
   snapshot: PortableWorkspace,
@@ -595,14 +597,7 @@ export async function restoreByCloning(
       throw new Error('MIGRATION_REPOSITORY_UNAVAILABLE');
     });
     await ensureCommits(target, 'origin', snapshot.gitMove.prerequisites);
-  } catch (error) {
-    // Leave the folder empty so a whole-folder copy can land in it instead.
-    for (const entry of await fs.readdir(target).catch(() => []))
-      await fs.rm(path.join(target, entry), { recursive: true, force: true });
-    throw error;
-  }
-  await fetchBundle(target, directory, git.ref);
-  try {
+    await fetchBundle(target, directory, git.ref);
     if (git.headRef) {
       await gitExec(['check-ref-format', git.headRef], target);
       await gitExec(['update-ref', git.headRef, git.head], target);
@@ -611,7 +606,10 @@ export async function restoreByCloning(
     await overlay(snapshot, directory, target);
     if (git.headRef)
       await trackUpstream(target, git.headRef.slice('refs/heads/'.length), 'origin', snapshot.gitMove.upstream);
-  } finally {
     await gitExec(['update-ref', '-d', git.ref], target).catch(() => undefined);
+  } catch (error) {
+    for (const entry of await fs.readdir(target).catch(() => []))
+      await fs.rm(path.join(target, entry), { recursive: true, force: true });
+    throw error;
   }
 }

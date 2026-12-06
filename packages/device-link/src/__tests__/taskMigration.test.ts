@@ -13,6 +13,12 @@ import {
 } from "../invokePolicy.js";
 
 describe("task copy protocol", () => {
+  it("accepts cancellation confirmation only for a bounded transfer and source identity", () => {
+    const request = { action: "cancel-receive", id: "1e73eb2a-6553-4c88-bcec-a428d4bac525", sourceSessionId: "source" };
+    expect(parseTaskMigrationRequest({ ...request, workingDir: "/private" })).toEqual(request);
+    expect(() => parseTaskMigrationRequest({ ...request, id: "../receipts" })).toThrow();
+    expect(() => parseTaskMigrationRequest({ ...request, sourceSessionId: "../tasks" })).toThrow();
+  });
   it("accepts a source session estimate without accepting arbitrary paths", () => {
     expect(
       parseTaskMigrationRequest({

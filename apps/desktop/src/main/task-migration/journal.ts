@@ -15,7 +15,8 @@ export interface IncomingMigration {
   sessionId: string;
   sourceDeviceId: string;
   sourceSessionId: string;
-  stage: 'receiving' | 'active';
+  stage: 'receiving' | 'active' | 'cancelled';
+  receiveFailed?: true;
   workingDir: string;
   workers?: Array<{ sessionId: string; sourceSessionId: string; workingDir: string }>;
   /** Retained failed attempts; never delete or overwrite files a user may have opened. */
@@ -84,7 +85,8 @@ export function migrationScope() {
                 : !validId(worker.sourceSessionId)),
           ))) ||
       (record.kind === 'incoming'
-        ? !['receiving', 'active'].includes(record.stage) ||
+        ? !['receiving', 'active', 'cancelled'].includes(record.stage) ||
+          (record.receiveFailed !== undefined && record.receiveFailed !== true) ||
           !validId(record.sourceSessionId) ||
           (record.retainedWorkingDirs !== undefined &&
             (!Array.isArray(record.retainedWorkingDirs) ||

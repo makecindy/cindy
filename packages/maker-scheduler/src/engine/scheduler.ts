@@ -2274,7 +2274,8 @@ export class Scheduler extends EventEmitter {
       const deferral = this.recordDeferral(schedule.id, runId, finishedAt, deferRetryMs ?? 60_000, deferReason);
       const retryAt = finishedAt + deferral.retryMs;
       const updated = await this.updateSchedulingSnapshot(schedule.id, (current) => ({
-        ...(deferReason !== TASK_MOVING_DEFER_REASON || (current.status === 'active' && !current.manual)
+        ...(deferReason !== TASK_MOVING_DEFER_REASON || (plannedFireAt !== undefined &&
+          current.status === 'active' && current.nextFireAt === undefined && current.manual === schedule.manual)
           ? { nextFireAt: beforeDeadline(current, retryAt) } : {}),
         ...(current.status === 'active' && hasExpired(current, finishedAt) ? { status: 'expired' as const } : {}),
       }));

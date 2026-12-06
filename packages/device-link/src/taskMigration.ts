@@ -102,7 +102,8 @@ export type TaskMigrationRequest =
       targetProject: string | null;
       files: MigrationFiles;
     }
-  | { action: "receipt"; id: string; sourceSessionId: string };
+  | { action: "receipt"; id: string; sourceSessionId: string }
+  | { action: "cancel-receive"; id: string; sourceSessionId: string };
 export interface TaskMigrationView {
   supported: true;
   deviceId: string;
@@ -298,7 +299,7 @@ export function parseTaskMigrationRequest(
       ...(move ? { move } : {}),
     };
   }
-  if (r.action === "receipt" && uuid(r.id) && id(r.sourceSessionId))
+  if ((r.action === "receipt" || r.action === "cancel-receive") && uuid(r.id) && id(r.sourceSessionId))
     return { action: r.action, id: r.id, sourceSessionId: r.sourceSessionId };
   if (
     r.action === "receive" &&

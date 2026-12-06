@@ -78,6 +78,9 @@ const state = vi.hoisted(() => ({
   importedTranscripts: [] as Array<{ path: string; content: string }>,
   recentProjects: [] as string[],
   archiveDownloadFails: false,
+  archiveDownloadGate: undefined as (() => Promise<void>) | undefined,
+  lastReceive: null as unknown,
+  oldCancelTarget: false,
   /** The source folder is a repository whose changes alone can move (gitMove.ts). */
   gitMove: false,
   gitMoveSnapshot: vi.fn(),
@@ -171,11 +174,14 @@ vi.mock('../../device-link', () => ({
   ) => {
     opts?.preSend();
     if (state.offlineError) throw state.offlineError;
+    if (state.oldCancelTarget && args[0].action === 'cancel-receive')
+      return { ok: false, error: { code: 'IPC_ERROR', message: 'MIGRATION_INVALID_REQUEST' } };
     if (state.timeoutAction === args[0].action) {
       const { DeviceLinkError } = await import('@cindy/device-link');
       throw new DeviceLinkError('INVOKE_TIMEOUT', 'no invoke-result within 180000ms');
     }
     const peer = device();
+    if (args[0].action === 'receive') state.lastReceive = args[0];
     const result = await state.context.run({ device: target, peer }, () =>
       requestTaskMigration(args[0]),
     );
@@ -219,6 +225,7 @@ vi.mock('../../device-link/mediaTransfer.desktop', () => ({
 vi.mock('../../device-link/remoteAttachment', () => ({
   parseRemoteAttachmentRef: (ref: string) => parseAttachmentOssRef(ref),
   materializeRemoteAttachment: async (ref: { ossKey: string }, destination: string) => {
+    if (destination.endsWith('.tar.gz.enc')) await state.archiveDownloadGate?.();
     if (state.archiveDownloadFails && destination.endsWith('.tar.gz.enc')) {
       state.archiveDownloadFails = false;
       throw new Error('download interrupted');
@@ -569,6 +576,9 @@ describe('resumable cross-computer copy', () => {
     state.importedTranscripts = [];
     state.recentProjects = [];
     state.archiveDownloadFails = false;
+    state.archiveDownloadGate = undefined;
+    state.lastReceive = null;
+    state.oldCancelTarget = false;
     state.gitMove = false;
     state.gitMoveSnapshot.mockClear();
     state.gitMoveRepository = null;
@@ -1926,7 +1936,8 @@ describe('resumable cross-computer copy', () => {
       expect(state.snapshot).toHaveBeenCalledTimes(2);
     });
 
-    it('stays locked after a lost reply until the target confirms it has the task', async () => {
+    it.each([false, true])('stays locked after a lost reply until the target confirms it has the task (old target=%s)', async (oldCancelTarget) => {
+      state.oldCancelTarget = oldCancelTarget;
       state.loseReply = 'receive';
       const restored = { schedules: ['nightly'], goals: [] };
       host.bindings.restore.mockResolvedValue(restored);
@@ -1940,6 +1951,52 @@ describe('resumable cross-computer copy', () => {
       expect(readTaskMoveState('fork')?.state).toBe('moved');
       expect(state.imports).toHaveBeenCalledTimes(1);
       expect(host.bindings.settle).toHaveBeenCalledExactlyOnceWith(['fork'], restored);
+    });
+
+    it('only releases the source after a durable cancellation, never during receive or on a lost reply', async () => {
+      let entered!: () => void;
+      let release!: () => void;
+      const receiving = new Promise<void>((resolve) => { entered = resolve; });
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      state.archiveDownloadFails = true;
+      state.archiveDownloadGate = () => { entered(); return gate; };
+      const started = await startMove({ autoContinue: false });
+      const id = started.targetSessionId!;
+      const confirm = () => requestTaskMigration({ action: 'cancel', sessionId: 'fork' });
+      const askTarget = (peer: string) => state.context.run({ device: 'B', peer }, () =>
+        requestTaskMigration({ action: 'cancel-receive', id, sourceSessionId: 'fork' }),
+      );
+      try {
+        await receiving;
+        await expect(askTarget('A')).rejects.toThrow('MIGRATION_TARGET_BUSY');
+        await expect(confirm()).rejects.toThrow('MIGRATION_CANNOT_CANCEL');
+      } finally {
+        release();
+      }
+      expect(await settled()).toMatchObject({ stage: 'transferring', confirming: true });
+      await expect(askTarget('C')).rejects.toThrow('MIGRATION_ID_CONFLICT');
+      state.oldCancelTarget = true;
+      await expect(confirm()).rejects.toThrow('MIGRATION_CANNOT_CANCEL');
+      expect(readTaskMoveState('fork')?.state).toBe('moving');
+      state.oldCancelTarget = false;
+      state.loseReply = 'cancel-receive';
+      await expect(confirm()).rejects.toThrow('MIGRATION_TARGET_UNREACHABLE');
+      expect(readTaskMoveState('fork')?.state).toBe('moving');
+      expect(await confirm()).toMatchObject({ stage: 'cancelled' });
+      expect(readTaskMoveState('fork')).toBeNull();
+      await expect(state.context.run({ device: 'B', peer: 'A' }, () => requestTaskMigration(state.lastReceive)))
+        .resolves.toMatchObject({ stage: 'cancelled' });
+      expect(state.imports).not.toHaveBeenCalled();
+      expect(state.rows.get('B')!.has(id)).toBe(false);
+    });
+
+    it('keeps the source fenced when the database outcome is unknown despite an empty read', async () => {
+      state.importRejects = 'DB_TRANSPORT_OUTCOME_UNKNOWN';
+      await startMove({ autoContinue: false });
+      const failed = await settled();
+      expect(state.rows.get('B')!.has(failed.targetSessionId!)).toBe(false);
+      await expect(requestTaskMigration({ action: 'cancel', sessionId: 'fork' })).rejects.toThrow('MIGRATION_CANNOT_CANCEL');
+      expect(readTaskMoveState('fork')?.state).toBe('moving');
     });
 
     it('refuses targets that would keep a second live copy, and Feishu tasks', async () => {

@@ -263,6 +263,22 @@ describe('moving only the changes of a repository', () => {
     expect(await fs.readdir(target)).toEqual([]);
   });
 
+  it.each(['bundle', 'overlay'] as const)('empties a failed clone after %s and can restore into the same folder', async (stage) => {
+    await workInProgress();
+    const snapshot = (await snapshotGitMove(source, artifacts, randomUUID()))!;
+    const damaged = path.join(artifacts, stage === 'bundle' ? 'repository.bundle' : snapshot.archive.file);
+    const backup = damaged + '.saved';
+    await fs.rename(damaged, backup);
+    const target = path.join(state.root, 'new-project');
+    await fs.mkdir(target);
+
+    await expect(restoreByCloning(snapshot, artifacts, target)).rejects.toThrow();
+    expect(await fs.readdir(target)).toEqual([]);
+    await fs.rename(backup, damaged);
+    await restoreByCloning(snapshot, artifacts, target);
+    expect((await git(target, 'rev-parse', 'HEAD')).trim()).toBe(snapshot.git!.head);
+  });
+
   it('says the repository is unavailable when the remote no longer has the base commits', async () => {
     const existing = path.join(state.root, 'target-clone');
     await git(state.root, 'clone', URL, existing);
