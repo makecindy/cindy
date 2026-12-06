@@ -10,6 +10,7 @@ export async function writeMessageContentRow(
   clientId: string,
   content: unknown,
   autoReviewAnswer?: { text: string; acceptedAt: number; replyClientId?: string },
+  assertCommit?: () => void,
 ): Promise<typeof messages.$inferSelect | undefined> {
   const db = client.drizzle;
   const serialized = safeStringify(content);
@@ -28,7 +29,7 @@ export async function writeMessageContentRow(
           inArray(messages.role, ['ask_user', 'plan_review']),
         ),
       );
-  } else await client.tx('message.updateContent', { sessionId, clientId, content: serialized });
+  } else await client.tx('message.updateContent', { sessionId, clientId, content: serialized }, undefined, assertCommit);
   // Do not send an MB-sized tool result through the worker twice.
   const [row] = await db
     .select({

@@ -1,3 +1,5 @@
+import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
+
 /**
  * queuedInputStatus —— 会话「还在等队列里的消息」这一条判定。
  * ---------------------------------------------------------------------------
@@ -21,9 +23,7 @@ export function hasUnpausedQueuedInput(input: {
   queuePaused: boolean;
   queueInteractionLocks?: readonly string[];
 }): boolean {
-  return input.queuedCount > 0
-    && !input.queuePaused
-    && !input.queueInteractionLocks?.includes('execution-pause');
+  return input.queuedCount > 0 && !isQueueEffectivelyPaused(input);
 }
 
 /**

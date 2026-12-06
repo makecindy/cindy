@@ -3612,10 +3612,9 @@ describe('classifyCodexError safety refusal and 0.156 error tags', () => {
   });
 });
 describe('translateItemNotification clock.sleep', () => {
-  // #11022: 长等待 / 轮询的长任务里 codex 会连续发 clock.sleep 通知(item type 为 `sleep`)。
-  // 它没有正文、也没有可展示的进度, 走 default 只会在日志里刷出成百上千条
-  // unhandled item type 警告, 把真正的故障行埋掉。
-  it('treats clock.sleep items as intentional silence, and still warns on a genuinely unknown type', async () => {
+  // Codex native `clock.sleep` items surface as visible wait steps (tool_use + tool_result)
+  // without spurious unhandled-item warnings, while unknown item types still warn.
+  it('emits paired tool_use/tool_result events for clock.sleep and still warns on unknown types', async () => {
     const rt = newCodexRuntimeState();
     const q = createAsyncQueue<AgentEvent>();
     const warnings: Array<{ message: string; data?: unknown }> = [];
@@ -3629,12 +3628,123 @@ describe('translateItemNotification clock.sleep', () => {
       },
     };
 
-    for (const phase of ['started', 'completed'] as const) {
-      translateItemNotification(phase, { threadId: 't1', turnId: 'turn-a',
-        item: { type: 'sleep', id: `sleep-${phase}` } } as never, q, ctx);
-    }
+    translateItemNotification('started', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-1', durationMs: 45_000 },
+    } as never, q, ctx);
+    translateItemNotification('completed', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-1', durationMs: 45_000 },
+    } as never, q, ctx);
+    // Completed without a prior started phase still emits a paired tool_use before tool_result.
+    translateItemNotification('completed', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-2' },
+    } as never, q, ctx);
+    // Updated-first sleep surfaces immediately; later duration refreshes the same toolUseId in-place.
+    translateItemNotification('updated', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-3' },
+    } as never, q, ctx);
+    translateItemNotification('updated', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-3', durationMs: 30_000 },
+    } as never, q, ctx);
+    translateItemNotification('completed', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-3' },
+    } as never, q, ctx);
+    // Bare started followed by duration arriving only on completed refreshes tool_use before tool_result.
+    translateItemNotification('started', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-4' },
+    } as never, q, ctx);
+    translateItemNotification('completed', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-4', durationMs: 15_000 },
+    } as never, q, ctx);
+
     expect(warnings).toEqual([]);
-    expect(await collect(q)).toEqual([]);
+    expect(await collect(q)).toEqual([
+      {
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: 'sleep-1', toolName: 'sleep', input: { durationMs: 45_000 } },
+      },
+      {
+        type: 'tool_result_full',
+        source: 'codex',
+        data: { toolUseId: 'sleep-1', fullText: '', isError: false },
+      },
+      {
+        type: 'tool_result',
+        source: 'codex',
+        data: { toolUseIds: ['sleep-1'], summary: '45s' },
+      },
+      {
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: 'sleep-2', toolName: 'sleep', input: {} },
+      },
+      {
+        type: 'tool_result_full',
+        source: 'codex',
+        data: { toolUseId: 'sleep-2', fullText: '', isError: false },
+      },
+      {
+        type: 'tool_result',
+        source: 'codex',
+        data: { toolUseIds: ['sleep-2'], summary: 'done' },
+      },
+      {
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: 'sleep-3', toolName: 'sleep', input: {} },
+      },
+      {
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: 'sleep-3', toolName: 'sleep', input: { durationMs: 30_000 } },
+      },
+      {
+        type: 'tool_result_full',
+        source: 'codex',
+        data: { toolUseId: 'sleep-3', fullText: '', isError: false },
+      },
+      {
+        type: 'tool_result',
+        source: 'codex',
+        data: { toolUseIds: ['sleep-3'], summary: '30s' },
+      },
+      {
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: 'sleep-4', toolName: 'sleep', input: {} },
+      },
+      {
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: 'sleep-4', toolName: 'sleep', input: { durationMs: 15_000 } },
+      },
+      {
+        type: 'tool_result_full',
+        source: 'codex',
+        data: { toolUseId: 'sleep-4', fullText: '', isError: false },
+      },
+      {
+        type: 'tool_result',
+        source: 'codex',
+        data: { toolUseIds: ['sleep-4'], summary: '15s' },
+      },
+    ]);
 
     // 声明 sleep 不能变成「静音一切未知类型」: 真未知的 item 仍要留警告。
     translateItemNotification('started', { threadId: 't1', turnId: 'turn-a',

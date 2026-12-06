@@ -612,7 +612,7 @@ import {
   sessionQueueOriginForDispatcher,
   type SessionControlRemotePluginCaller,
 } from './sessionControlService.js';
-import { runSessionExecutionAction } from './sessionExecutionActions.js';
+import { applySessionExecutionPause, runSessionExecutionAction } from './sessionExecutionActions.js';
 import {
   createQueueReorderAdapter,
   type SessionQueueControlResult,
@@ -21904,17 +21904,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       cancelPendingRemoteStart(sessionId, new Error(PROVIDER_GROUP_SUPERSEDED_ERROR));
     },
   });
+  const sessionExecutionInteractions = {
+    pending: pendingInteractionResolvers,
+    resolve: (requestId: string, decision: InteractionDecision) => {
+      resolvePendingInteraction(requestId, decision, true);
+    },
+    resumeTimeout: (requestId: string) => {
+      const entry = pendingInteractionResolvers.get(requestId);
+      if (entry) schedulePendingPermissionTimeout(requestId, entry);
+    },
+  };
   const sessionControlService = createSessionControlService({
     runSessionAction: params => runSessionExecutionAction(params, {
       coordinator: inputCoordinator, persist: awaitAgentInputQueueSnapshotPersistence,
-      interactions: {
-        pending: pendingInteractionResolvers,
-        resolve: (requestId, decision) => { resolvePendingInteraction(requestId, decision, true); },
-        resumeTimeout: requestId => {
-          const entry = pendingInteractionResolvers.get(requestId);
-          if (entry) schedulePendingPermissionTimeout(requestId, entry);
-        },
-      },
+      interactions: sessionExecutionInteractions,
       compact: async (id, instructions, beforeMutation, beforeDelivery) => {
         const createOpts = await readSharedTaskTaskCreateOpts(id);
         await beforeMutation();
@@ -26457,7 +26460,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // owning computer instead of serializing them over the shared connection.
     if (!deliveryClientIds && options && typeof options === 'object'
       && !Array.isArray(options) && (options as { summary?: unknown }).summary === true) {
-      return { queuedCount: projection.pendingQueue.length, queuePaused: projection.queuePaused };
+      return { queuedCount: projection.pendingQueue.length, queuePaused: inputCoordinator.isQueuePaused(sid) };
     }
     return {
       ...projection,
@@ -27108,6 +27111,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ipcMain.handle(MAKER_INVOKE.INPUT_RESUME, async (_e, sessionId: unknown, opts?: unknown) => {
     const sid = requireSessionId(sessionId);
     await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
+    await inputCoordinator.ensureQueueRestored(sid);
+    const resumeExecution = opts && typeof opts === 'object' && 'resumeExecution' in opts && opts.resumeExecution === true;
+    if (resumeExecution && !getDeviceLinkInvokeContext()?.sharedTask && inputCoordinator.isExecutionPaused(sid)) {
+      applySessionExecutionPause(sid, false, {
+        coordinator: inputCoordinator,
+        interactions: sessionExecutionInteractions,
+      });
+    }
     return inputCoordinator.resume(sid);
   });
 
