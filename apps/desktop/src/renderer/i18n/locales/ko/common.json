@@ -3025,6 +3025,9 @@
       "title": "정보",
       "description": "앱 및 통합된 Agent의 런타임 버전입니다.",
       "appVersionLabel": "앱 버전",
+      "desktopClientVersionLabel": "데스크톱 클라이언트 버전",
+      "hostVersionLabel": "Host의 {{name}} 버전",
+      "hostHarnessUpdateUnavailable": "엔진은 Host에서 업데이트합니다. 이 버전에서는 데스크톱에서 업데이트할 수 없습니다.",
       "claudeCodeVersionLabel": "Claude Code 버전",
       "codexVersionLabel": "Codex 버전",
       "piVersionLabel": "Pi 버전",
@@ -11700,6 +11703,7 @@
       "updating": "Cindy 업데이트 중…",
       "updateDone": "업데이트 완료, 곧 자동으로 재시작됩니다…",
       "checkingEnv": "실행 환경 확인 중…",
+      "hostManagedEngines": "엔진은 Host에서 관리합니다.",
       "waking": "Cindy를 깨우는 중…",
       "envFailed": "환경 초기화에 실패했습니다. 클릭하여 다시 시도하세요"
     },

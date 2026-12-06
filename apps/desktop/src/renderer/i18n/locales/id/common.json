@@ -3060,6 +3060,9 @@
       "title": "Tentang",
       "description": "Versi runtime aplikasi dan Agent terintegrasi.",
       "appVersionLabel": "Versi aplikasi",
+      "desktopClientVersionLabel": "Versi klien desktop",
+      "hostVersionLabel": "Versi {{name}} di Host",
+      "hostHarnessUpdateUnavailable": "Host mengelola pembaruan mesin. Versi ini belum mendukung pembaruan dari klien desktop.",
       "claudeCodeVersionLabel": "Versi Claude Code",
       "codexVersionLabel": "Versi Codex",
       "piVersionLabel": "Versi Pi",
@@ -11747,6 +11750,7 @@
       "updating": "Memperbarui Cindy…",
       "updateDone": "Pembaruan selesai, menunggu mulai ulang otomatis…",
       "checkingEnv": "Memeriksa lingkungan runtime…",
+      "hostManagedEngines": "Host mengelola mesin.",
       "waking": "Membangunkan Cindy…",
       "envFailed": "Inisialisasi lingkungan gagal, klik untuk mencoba lagi"
     },

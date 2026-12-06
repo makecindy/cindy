@@ -3025,6 +3025,9 @@
       "title": "情報",
       "description": "アプリと統合された Agent のランタイムバージョン。",
       "appVersionLabel": "アプリのバージョン",
+      "desktopClientVersionLabel": "デスクトップクライアントのバージョン",
+      "hostVersionLabel": "Host の {{name}} バージョン",
+      "hostHarnessUpdateUnavailable": "エンジンは Host が更新します。このバージョンではデスクトップから更新できません。",
       "claudeCodeVersionLabel": "Claude Code バージョン",
       "codexVersionLabel": "Codex バージョン",
       "piVersionLabel": "Pi バージョン",
@@ -11700,6 +11703,7 @@
       "updating": "Cindyを更新中…",
       "updateDone": "更新完了、まもなく自動的に再起動します…",
       "checkingEnv": "実行環境を確認中…",
+      "hostManagedEngines": "エンジンは Host が管理します。",
       "waking": "Cindyを起こしています…",
       "envFailed": "環境の初期化に失敗しました。クリックして再試行してください"
     },

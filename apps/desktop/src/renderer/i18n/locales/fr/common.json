@@ -3110,6 +3110,9 @@
       "title": "À propos",
       "description": "Versions d'exécution de l'application et des Agents intégrés.",
       "appVersionLabel": "Version de l'application",
+      "desktopClientVersionLabel": "Version du client de bureau",
+      "hostVersionLabel": "Version de {{name}} sur le Host",
+      "hostHarnessUpdateUnavailable": "Le Host gère les mises à jour des moteurs. Cette version ne permet pas de les lancer depuis le client de bureau.",
       "claudeCodeVersionLabel": "Version de Claude Code",
       "codexVersionLabel": "Version de Codex",
       "piVersionLabel": "Version de Pi",
@@ -11864,6 +11867,7 @@
       "updating": "Mise à jour de Cindy…",
       "updateDone": "Mise à jour terminée, redémarrage imminent…",
       "checkingEnv": "Vérification de l'environnement d'exécution…",
+      "hostManagedEngines": "Le Host gère les moteurs.",
       "waking": "Réveil de Cindy…",
       "envFailed": "Échec de la configuration de l'environnement : cliquez pour réessayer"
     },

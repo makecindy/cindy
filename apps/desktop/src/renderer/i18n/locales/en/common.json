@@ -3063,6 +3063,9 @@
       "title": "About",
       "description": "Runtime versions of the app and integrated Agents.",
       "appVersionLabel": "App version",
+      "desktopClientVersionLabel": "Desktop client version",
+      "hostVersionLabel": "Host {{name}} version",
+      "hostHarnessUpdateUnavailable": "The Host manages engine updates. Updating from the desktop client is unavailable in this version.",
       "claudeCodeVersionLabel": "Claude Code version",
       "codexVersionLabel": "Codex version",
       "piVersionLabel": "Pi version",
@@ -11762,6 +11765,7 @@
       "updating": "Updating Cindy…",
       "updateDone": "Update complete, restarting shortly…",
       "checkingEnv": "Checking runtime environment…",
+      "hostManagedEngines": "The Host manages the engines.",
       "waking": "Waking Cindy…",
       "envFailed": "Environment setup failed — click to retry"
     },
