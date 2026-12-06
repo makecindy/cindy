@@ -54,6 +54,19 @@ export function setUsageWidgetSnapshotReader(reader: typeof readUsageWidgetSnaps
   usageWidgetReader = reader;
 }
 
+const controllerReleasedListeners = new Set<(peer?: string) => void>();
+/**
+ * Subscribe to permanent Device Link controller release notifications on Desktop
+ * (explicit link-close, offline deactivation, revocation, toggle-off, shutdown).
+ * Transient `transport-timeout` resets do not trigger this hook.
+ */
+export function onDeviceLinkControllerReleased(listener: (peer?: string) => void): () => void {
+  controllerReleasedListeners.add(listener);
+  return () => {
+    controllerReleasedListeners.delete(listener);
+  };
+}
+
 export const {
   dispatchDaemonBusinessInvoke,
   attachDaemonInboundBridge,
@@ -137,7 +150,10 @@ export const {
   executeTaskTags: (...args) => executeTaskTags(...args),
   TASK_TAG_CHANNEL,
   requestFilePeer: (...args) => requestFilePeer(...args),
-  stopFilePeers: (...args) => stopFilePeers(...args),
+  stopFilePeers: (...args) => {
+    stopFilePeers(...args);
+    for (const listener of controllerReleasedListeners) listener(args[0]);
+  },
   requestTaskMigration: (...args) => requestTaskMigration(...args),
   delegatedProviderShareGuestAccess,
   locallyProvenProviderShareDelegation,

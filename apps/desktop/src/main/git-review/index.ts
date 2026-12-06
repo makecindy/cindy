@@ -1,3 +1,5 @@
+// Bind Desktop SSH review platform ports when the Desktop git-review barrel loads.
+import './sshReviewBackendPorts.desktop.js';
 export { registerGitReviewIpc, GIT_REVIEW_INVOKE } from './ipc.js';
 export { registerGitReviewDeviceOp } from './device-op.js';
 export { runGit, GitRunError } from './gitRunner.js';

@@ -8,7 +8,7 @@ import { getUserDataDir, getAppDataDir } from '../userDataPath.js';
 import { physicalWorktreeKey, worktreeResourceId } from './resourceLock';
 import type { WorktreeRecyclePolicy } from './recyclePolicy';
 import type { WorktreeMeta } from './types';
-import type { WorktreeRecoveryArchive } from './recoveryArchive';
+import type { WorktreeRecoveryArchive } from './recoveryArchiveIO';
 import { createLogger } from '../logger';
 import { notifyWorktreeRecycleRecordChanged } from './recycleEvents';
 

@@ -43,6 +43,7 @@ import {
 import { copyClaudeSiviDirs } from './WorktreeManager';
 import { clearBackgroundCheckoutFailure } from './backgroundCheckoutFailure';
 import { hasRecordedRecovery, restoreRecordedWorktree } from './restoreRecovery';
+import { restoreRecoveryPorts } from './restoreRecoveryPorts';
 import { InvalidRecycleRecordError, readRecycleRecord, worktreeGeneration } from './recycleJournal';
 import { withWorktreeResourceLock } from './resourceLock';
 import * as store from './worktreeStore';
@@ -520,6 +521,29 @@ async function getWorktreeRestorePlan(sessionId: string): Promise<WorktreeRestor
     parsed: restoreParsed,
     branch: branchResolution.branch,
   };
+}
+
+/**
+ * Returns true when this launcher cannot decrypt the session's active legacy
+ * encrypted recovery archive (e.g. Node Host without Electron safeStorage).
+ * Leaves the recycle journal and encrypted archive intact for Desktop recovery.
+ */
+export async function hasUnsupportedEncryptedWorktreeRecovery(sessionId: string): Promise<boolean> {
+  if (restoreRecoveryPorts().supportsEncryptedArchive) return false;
+  let worktreePath: string | null = null;
+  try {
+    worktreePath =
+      store.get(sessionId)?.path ?? (await readSessionWorktreeBinding(sessionId))?.worktreePath ?? null;
+  } catch {
+    return false;
+  }
+  if (!worktreePath || !parseManagedWorktreePath(worktreePath)) return false;
+  const recovery = await readRecycleRecord(worktreePath, sessionId);
+  return Boolean(
+    hasRecordedRecovery(recovery) &&
+      ['removed', 'removing', 'restoring'].includes(recovery.phase) &&
+      recovery.archive,
+  );
 }
 
 /** 查询会话 worktree 的可恢复状态（restore 横幅数据源）。任何异常都归入 no-worktree/gone 保守分支。 */
