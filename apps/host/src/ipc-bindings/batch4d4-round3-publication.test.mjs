@@ -25,7 +25,10 @@ import { createHostServerApi } from '../server-api.ts';
 import { createSkillhubMarketFetcher } from '../skills/skillhub-ipc-service.ts';
 import { createSkillhubPackageUpload } from '../skills/skillhub-publication.ts';
 import { hostOutbound } from '../outbound.mjs';
-import { holdError } from '../agent/profile-hold.ts';
+import { createProfileHoldNotifier, holdError } from '../agent/profile-hold.ts';
+import { createHostProfileCoexistenceMonitor, createHostProfileHoldInput } from '../agent/profile-coexistence.ts';
+import { holdHostCompanionProfile } from '../agent/companion-assembly.ts';
+import { createInputQueue } from '../agent/input-queue.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { skillhubIpcBindings } from './skillhub.ts';
 
@@ -36,6 +39,29 @@ async function listen(t, server) {
   await once(server, 'listening');
   t.after(() => { server.closeAllConnections(); server.close(); });
   return `http://127.0.0.1:${server.address().port}`;
+}
+
+const DESKTOP_PID = 4242;
+/**
+ * main.ts's hold path: a real input queue and hold notifier behind the production hold input and
+ * coexistence monitor. The scan stub reports a desktop PID once `desktops` lists one.
+ */
+function hostCoexistence(t, desktops) {
+  const queue = createInputQueue({ getMaker: () => ({}), hub: { publish() {} }, sent() {},
+    readSession: async () => ({}), admitLocalRoute: async () => {} });
+  t.after(() => queue.dispose());
+  const holds = createProfileHoldNotifier();
+  const monitor = createHostProfileCoexistenceMonitor({
+    scan: async () => [...desktops], registryDir: 'unused', watch: () => ({ close() {} }),
+    message: 'Fixture desktop uses this profile', isCurrent: () => true, log: { warn() {} },
+    input: createHostProfileHoldInput({
+      queue, hold: message => holdHostCompanionProfile(queue, message, () => {}),
+      holds, afterHold() {}, mayRelease: async () => true,
+    }),
+    getPlugins: () => null, refreshPlugins: () => undefined, setState() {}, onInputReleased() {},
+  });
+  t.after(() => monitor.stop());
+  return { queue, holds, monitor };
 }
 
 async function fixture(context, controls = {}) {
@@ -59,7 +85,14 @@ async function fixture(context, controls = {}) {
   const commits = [];
   const requests = [];
   const events = createEventHub();
-  const assertWritable = () => { if (held) throw holdError('Fixture profile hold'); };
+  const desktops = [];
+  const coexistence = controls.coexistence ? hostCoexistence(t, desktops) : null;
+  const assertWritable = () => {
+    if (held) throw holdError('Fixture profile hold');
+    // As main.ts assertHostIpcWritable.
+    const queueHold = coexistence?.queue.profileHoldReason();
+    if (queueHold) throw holdError(queueHold);
+  };
   const holdListeners = new Set();
   const enterHold = (notify = true) => {
     held = true; holdGeneration++;
@@ -90,6 +123,7 @@ async function fixture(context, controls = {}) {
     if (route.endsWith('/publish/init')) return reply({nextVersion:'1.1.0', ossKey:'fixture-oss', uploadUrl:hubUrl + '/oss'});
     if (route === '/oss') {
       ossBytes.push(bytes.length);
+      if (controls.duringPut === 'desktop') { desktops.push(DESKTOP_PID); await coexistence.monitor.scanNow(); }
       if (controls.duringPut) boundary(controls.duringPut, true);
       assert.equal(req.method,'PUT');
       assert.equal(req.headers.authorization,undefined);
@@ -137,11 +171,13 @@ async function fixture(context, controls = {}) {
     getManagedSkillRoots: () => [], getBuiltInSkills: () => [],
     isOwnerBoundaryPending: () => false, isOwnerCurrent: stamp =>
       stamp.dataOwnerId === owner.dataOwnerId && stamp.ownerGeneration === owner.ownerGeneration,
-    assertWritable, profileHoldGeneration: () => holdGeneration, onUsageRefreshed() {}, onLocalStateChanged() {},
+    assertWritable, profileHoldGeneration: () => holdGeneration + (coexistence?.queue.profileHoldGeneration() ?? 0),
+    onUsageRefreshed() {}, onLocalStateChanged() {},
     publication: {
       owner: () => ({ id: owner.dataOwnerId, authorId: 'fixture-author' }),
       canPublish: () => true, policy: () => ({ canWrite: true, allowedVisibilities: ['PUBLIC', 'PRIVATE', 'DEPARTMENT_SCOPED'] }),
-      onProfileHold: listener => { holdListeners.add(listener); return () => { holdListeners.delete(listener); }; },
+      onProfileHold: coexistence?.holds.subscribe
+        ?? (listener => { holdListeners.add(listener); return () => { holdListeners.delete(listener); }; }),
       upload: controls.productionUpload
         // The production port over the real guarded transport; the test only
         // admits this exact loopback object URL.
@@ -193,7 +229,8 @@ async function fixture(context, controls = {}) {
   const renamed = await invoke('rename-local',[{absolutePath,newName:'renamed'}]);
   assert.equal(renamed.success,true);
   name='renamed'; absolutePath=renamed.newAbsolutePath;
-  return {profile, name, absolutePath, owner, work, stages, scan, publish, invoke, resetRoute, commits, requests, requestsOf, held:()=>held, ossBytes};
+  return {profile, name, absolutePath, owner, work, stages, scan, publish, invoke, resetRoute, commits, requests, requestsOf, held:()=>held, ossBytes,
+    queueHeld: () => coexistence?.queue.isHeldForDesktop() ?? false};
 }
 const capture = promise => promise.catch(error => ({code:error.code,message:error.message}));
 for (const [operation,token] of [['commit',2],['DELETE',1]]) {
@@ -416,3 +453,20 @@ for (const [mode, code] of [['hold', 'PRECONDITION_FAILED'], ['owner', 'OWNER_CH
     assert.equal(f.commits.length, 0);
   });
 }
+// Ground: reviewer-2 4D-4 convergence review, P2. The in-flight cases above keep their own listener
+// set, so dropping main.ts's hold notification left them green while a desktop that opened the
+// profile mid-upload let the PUT answer arrive. Entry: production upload port and transport, with
+// the hold reached the way main.ts reaches it (coexistence monitor scan → createHostProfileHoldInput
+// → input queue hold + profile hold notifier). Minimal input: one desktop PID reported by the scan
+// after the object store received the archive. Tier: integration, loopback only.
+test('a desktop found while the package PUT is in flight aborts it through the Host hold path', async t => {
+  const controls = { productionUpload: true, coexistence: true, duringPut: 'desktop' };
+  const f = await fixture(t, controls);
+  const result = await capture(f.publish());
+  console.log('in-flight upload, desktop scan', { result, transport: controls.transport, commits: f.commits.length });
+  assert.equal(f.requestsOf('PUT', '/oss'), 1, 'the PUT was admitted before the desktop appeared');
+  assert.equal(f.queueHeld(), true, 'the scan held the input queue');
+  assert.equal(controls.transport, 'AbortError', 'the hold notification aborts the PUT before its response is delivered');
+  assert.equal(result.code, 'PRECONDITION_FAILED');
+  assert.equal(f.commits.length, 0);
+});
