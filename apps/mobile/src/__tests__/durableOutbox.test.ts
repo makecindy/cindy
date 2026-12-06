@@ -1932,6 +1932,19 @@ it('persists companion identity across restart and refuses a changed resource be
   expect(restarted.getSnapshot()[0].item.clientId).toBe('id-1');
 });
 
+// #15284, unit: topic identity must survive a restart until the delivery gate runs.
+it('retains a topic binding across restart and passes it to the delivery gate', async () => {
+  const { store, storage, deps } = await setup();
+  const resourceRef = { collectionId: 'teammates', kind: 'bot', id: 'writer' };
+  const thread = { rootSessionId: 'main', rootClientId: 'root' };
+  await store.add({ ...message(), resourceRef, thread });
+  const restarted = createDurableOutbox(storage); await restarted.activate('alice');
+  const validateResource = vi.fn(async () => {});
+  await createDurableOutboxDelivery({ ...deps, store: restarted, validateResource }).run();
+  expect(validateResource).toHaveBeenCalledWith(expect.objectContaining({ thread }), resourceRef);
+  expect(deps.enqueue).toHaveBeenCalledOnce();
+});
+
 it('does not drop the resource gate when its persisted identity is corrupt', async () => {
   const storage = disk();
   const store = createDurableOutbox(storage); await store.activate('alice');

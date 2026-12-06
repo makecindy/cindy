@@ -59,6 +59,8 @@ export interface DurableOutboxRecord {
   };
   /** Permanent resource identity for sends queued from a companion, including after page exit/restart. */
   resourceRef?: import('@cindy/device-link').RemoteResourceRef;
+  /** Buddy DM thread binding: the root message this topic replies to. Absent on main-chat sends. */
+  thread?: { rootSessionId: string; rootClientId: string };
   /** Stable disk/file identity when a cancelled creation is retried with a fresh session ID. */
   storageSessionId?: string;
   item: MobileOutboxItem;
@@ -389,6 +391,9 @@ export function isLoadableOutboxRecord(
       && typeof row.resourceRef.collectionId === 'string' && !!row.resourceRef.collectionId
       && typeof row.resourceRef.kind === 'string' && !!row.resourceRef.kind
       && typeof row.resourceRef.id === 'string' && !!row.resourceRef.id))
+    && (row.thread === undefined || (row.thread !== null && row.resourceRef?.kind === 'bot'
+      && typeof row.thread.rootSessionId === 'string' && !!row.thread.rootSessionId
+      && typeof row.thread.rootClientId === 'string' && !!row.thread.rootClientId))
     && (row.storageSessionId === undefined
       || (typeof row.storageSessionId === 'string' && row.storageSessionId.length > 0))
     && keyFor(row) === key
