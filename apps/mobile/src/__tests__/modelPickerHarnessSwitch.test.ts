@@ -37,6 +37,7 @@ function harness(
     // These fixtures exercise ordinary tasks; Orca admission has its own suite.
     // Built-in tasks only; plugin-engine picks are covered by pluginEngines.test.ts.
     pluginEngineTask:false,
+    pluginEngineSwitchIntent:null,
     hostSupportsRemoteModelWindowRebuild:false, modelSelectionUsesWindowIntent:false, orcaModelSelectionUsesIntent:false,orcaRemoteAgentDeviceId:null,executionMakerForDevice,
     isProviderShareAgentDeviceId:(id:unknown)=>typeof id === 'string' && id.startsWith('share:'),
     agentLocationMovable:true,
@@ -137,4 +138,28 @@ it('does not move the Agent when the controller may not change its location', as
   expect(h.writeSessionAgentSwitchIntent).not.toHaveBeenCalled();
   expect(await h.render()({ ...config, agent: 'codex' })).toBe(true);
   expect(h.setComposerModel).toHaveBeenCalled();
+});
+
+it('forwards fresh targetCapabilities hostGuardSupported and clears pluginEngineSwitchIntent on built-in reselection', async () => {
+  const patches: unknown[] = [];
+  const h = harness(true, {}, {
+    pluginEngineSwitchIntent: { targetAgentKind: 'acp', providerId: 'acp-plugin:demo', model: 'default' },
+    maker: {
+      getCapabilities: vi.fn(async () => ({ hasFastMode: true, supportsModelWindowSwitchGuard: true })),
+      setEffort: vi.fn(),
+      setFastMode: vi.fn(),
+    },
+    runControlAction: async (action: () => Promise<boolean>, patch: unknown) => {
+      const ok = await action();
+      if (ok) patches.push(patch);
+      return ok;
+    },
+  });
+  expect(await h.render()({ ...config, agent: 'codex' })).toBe(true);
+  expect(h.setComposerModel).toHaveBeenCalledWith(expect.objectContaining({
+    model: 'model',
+    providerId: 'account',
+    hostGuardSupported: true,
+  }));
+  expect(patches).toEqual([expect.objectContaining({ pluginEngineSwitchIntent: null })]);
 });

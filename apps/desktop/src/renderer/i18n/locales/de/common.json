@@ -2435,6 +2435,8 @@
         "failed": "{{agent}} konnte auf {{hostId}} nicht installiert werden: {{message}}. Öffne Einstellungen → Remote → klappe {{hostId}} auf, um das vollständige Protokoll anzuzeigen."
       },
       "hostKey": {
+        "firstCheck": "Gleiche diesen Fingerabdruck vor dem Verbinden mit dem Serveradministrator oder einer anderen vertrauenswürdigen Quelle ab.",
+        "trustFingerprint": "Fingerabdruck vertrauen",
         "title": "SSH-Hostschlüssel geändert",
         "review": "Host-Schlüssel prüfen",
         "explanation": "Der Identitätsschlüssel für {{host}} stimmt nicht mehr mit dem von Cindy gespeicherten Schlüssel überein. Überprüfe den neuen Fingerabdruck mit der Serveradministration, bevor du das Vertrauen aktualisierst.",
@@ -19713,6 +19715,12 @@
         "collapse": "Dieses Gerät einklappen",
         "expand": "Dieses Gerät ausklappen"
       },
+      "deviceView": {
+        "label": "Listenansicht",
+        "list": "Eine Liste",
+        "devices": "Nach Gerät",
+        "moreDevices": "Weitere Geräte"
+      },
       "foldAll": {
         "collapseGroups": "Alle Gruppen einklappen",
         "collapseProjects": "Projektgruppen einklappen",
@@ -26761,6 +26769,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "Das Ergebnis konnte nicht bestätigt werden. Prüfe den Status des Cloud-Computers vor einem neuen Versuch.",
     "badge": "Cloud-Computer",
     "defaultNameWithPlace": "Cloud-Computer · {{place}}",
     "specs": {

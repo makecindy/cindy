@@ -2483,6 +2483,8 @@
         "failed": "Impossible d'installer {{agent}} sur {{hostId}} : {{message}}. Ouvrez Paramètres → Machines distantes → développez {{hostId}} pour consulter le journal complet."
       },
       "hostKey": {
+        "firstCheck": "Avant la connexion, vérifiez cette empreinte auprès de l’administrateur du serveur ou d’une autre source fiable.",
+        "trustFingerprint": "Approuver l’empreinte",
         "title": "La clé d'hôte SSH a changé",
         "review": "Vérifier la clé d'hôte",
         "explanation": "La clé d'identité de {{host}} ne correspond plus à celle enregistrée par Cindy. Vérifiez la nouvelle empreinte auprès de l'administrateur du serveur avant de mettre à jour la confiance.",
@@ -19918,6 +19920,12 @@
         "collapse": "Réduire cet appareil",
         "expand": "Développer cet appareil"
       },
+      "deviceView": {
+        "label": "Affichage de la liste",
+        "list": "Une seule liste",
+        "devices": "Par appareil",
+        "moreDevices": "Autres appareils"
+      },
       "foldAll": {
         "collapseGroups": "Réduire tous les groupes",
         "collapseProjects": "Réduire les groupes de projets",
@@ -27075,6 +27083,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "Le résultat n’a pas pu être confirmé. Vérifiez l’état de l’ordinateur cloud avant de réessayer.",
     "badge": "Hôte Cloud",
     "defaultNameWithPlace": "Hôte Cloud · {{place}}",
     "specs": {

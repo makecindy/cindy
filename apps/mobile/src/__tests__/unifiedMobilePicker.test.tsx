@@ -2401,3 +2401,151 @@ it('syncs custom smart route favorites via model-group-favorite: and builds smar
   expect([allTab.symbol, customTab.symbol]).toEqual(['all', 'routes']);
   expect(mergedTab.providerMark).toMatchObject({ providerId: 'sroute:auto:account', routed: true });
 });
+
+it('loads capabilities when unified.agents expands asynchronously without resetting query or filter', async () => {
+  const loadCapabilities = vi.fn(async (agent: string) => ({ hasFastMode: agent === 'codex' }));
+  const onSelect = vi.fn(async () => true);
+  const renderWithAgents = async (agents: string[]) => {
+    await act(async () => root.render(createElement(UnifiedModelPickerSheet, {
+      visible: true,
+      onClose: vi.fn(),
+      providers: [{ id: 'account', name: 'Provider', models: {}, connected: true }],
+      agentKind: 'claude-code',
+      capabilities: { hasFastMode: false },
+      activeModelId: 'model',
+      selectedProviderId: 'account',
+      selectedEffort: 'medium',
+      selectedFastMode: false,
+      modelMemory: { getEffort: () => undefined, getFast: () => undefined, setEffort: vi.fn(), setFast: vi.fn() },
+      unified: { scope: 'user-device', agents, loadCapabilities, onSelect },
+    } as any)));
+  };
+  await renderWithAgents(['claude-code']);
+  await act(async () => { test.view.onQuery('gpt'); });
+  expect(loadCapabilities).toHaveBeenCalledExactlyOnceWith('claude-code');
+  await renderWithAgents(['claude-code', 'codex']);
+  expect(loadCapabilities).toHaveBeenCalledWith('codex');
+  expect(test.view.query).toBe('gpt');
+});
+
+it('formats ultrafast via i18n in configurationSummary, removes only one favorite by uid, and wraps quickEffort in transact', async () => {
+  test.entries[0] = {
+    ...test.entries[0],
+    capabilities: {
+      ...test.entries[0].capabilities,
+      codex: { ...test.entries[0].capabilities.codex, supportsUltrafastMode: true },
+    },
+  };
+  test.prefs = {
+    engines: {},
+    favorites: [
+      { uid: 'mg-1', providerId: 'model-group-favorite:', modelId: 'route-daily', agent: 'codex', effort: '', fast: false },
+      { uid: 'mg-2', providerId: 'model-group-favorite:', modelId: 'route-daily', agent: 'codex', effort: '', fast: false },
+    ],
+  };
+  const quickOnChange = vi.fn();
+  await mount(vi.fn(async () => true), {
+    selectedFastMode: 'ultrafast',
+    unified: {
+      scope: 'user-device',
+      agents: ['codex'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect: vi.fn(async () => true),
+      modelGroups: {
+        rows: [{ id: 'route-daily', title: 'Daily', subtitle: 'OpenAI', selected: false }],
+        onSelect: vi.fn(async () => true),
+        quickEffort: {
+          efforts: ['medium', 'high'],
+          effort: 'medium',
+          effortLabel: 'Medium',
+          onChange: quickOnChange,
+        },
+      },
+    },
+  });
+  const modelRow = test.view.groups.find((g: any) => g.key !== 'favorites' && g.rows.length > 0).rows[0];
+  await act(async () => test.view.onOptions(modelRow));
+  expect(test.view.options.configurationSummary).toContain('models.options.speed.ultrafast');
+  expect(test.view.options.configurationSummary).not.toContain('Fast');
+  await act(async () => test.view.modelGroups.onToggleFavorite('route-daily'));
+  expect(test.prefs.favorites.map((f: any) => f.uid)).toEqual(['mg-2']);
+  // quickEffort is wrapped in transact and respects disabled guard.
+  await mount(vi.fn(async () => true), {
+    disabled: true,
+    unified: {
+      scope: 'user-device',
+      agents: ['codex'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect: vi.fn(async () => true),
+      modelGroups: {
+        rows: [{ id: 'route-daily', title: 'Daily', subtitle: 'OpenAI', selected: false }],
+        onSelect: vi.fn(async () => true),
+        quickEffort: {
+          efforts: ['medium', 'high'],
+          effort: 'medium',
+          effortLabel: 'Medium',
+          onChange: quickOnChange,
+        },
+      },
+    },
+  });
+  await act(async () => test.view.modelGroups.quickEffort.onChange('high'));
+  expect(quickOnChange).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['remote', true],
+  ['local', false],
+] as const)('does not overwrite an active smart route when editing an unselected %s favorite matching its concrete fallback', async (_label, isRemote) => {
+  const onSelect = vi.fn(async () => true);
+  const onAttach = vi.fn();
+  test.prefs = {
+    engines: {},
+    favorites: [
+      {
+        uid: isRemote ? 'fav-remote' : 'fav-local',
+        providerId: isRemote ? studioSource : 'account',
+        modelId: 'model',
+        agent: 'codex',
+        effort: 'medium',
+        fast: false,
+      },
+    ],
+  };
+  await act(async () => root.render(createElement(UnifiedModelPickerSheet, {
+    visible: true,
+    onClose: vi.fn(),
+    providers: [{ id: 'account', name: 'Provider', models: {}, connected: true }],
+    agentKind: 'codex',
+    capabilities: { hasFastMode: true },
+    activeModelId: 'codex/model',
+    selectedProviderId: 'account',
+    selectedEffort: 'medium',
+    selectedFastMode: false,
+    modelMemory: { getEffort: () => undefined, getFast: () => undefined, setEffort: vi.fn(), setFast: vi.fn(), clearEffort: vi.fn(), clearFast: vi.fn() },
+    unified: {
+      scope: 'user-device',
+      agents: ['codex', 'claude-code'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect,
+      remote: isRemote ? { catalogs: [studioCatalog], selectedDeviceId: studioCatalog.deviceId } : undefined,
+      modelGroups: {
+        rows: [{ id: 'route-daily', title: 'Daily', subtitle: 'OpenAI', selected: true }],
+        onSelect: vi.fn(async () => true),
+        onAttach,
+      },
+    },
+  } as any)));
+  if (test.view.filter !== 'all') {
+    await act(async () => test.view.onFilter('all'));
+  }
+  const favoriteGroup = test.view.groups.find((g: any) => g.key === 'favorites');
+  const favoriteRow = favoriteGroup?.rows.find((r: any) => r.favorite && !!r.remoteDevice === isRemote);
+  expect(favoriteRow).toBeDefined();
+  expect(favoriteRow.selected).toBe(false);
+  await act(async () => test.view.onOptions(favoriteRow));
+  await act(async () => test.view.options.onChange({ ...favoriteRow.config, effort: 'high' }));
+  // Editing an unselected favorite while a smart route is active must NOT replace or detach the smart route.
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(onAttach).not.toHaveBeenCalled();
+});

@@ -1,3 +1,4 @@
+import { REMOTE_SSH_RESULT_FIELDS, remoteSshIpcBindings, type RemoteSshDeps } from './remote-ssh.js';
 /**
  * Host handlers for the registered desktop IPC channels
  * (`@cindy/maker-shared/host-ipc-registry`), one file per registry family.
@@ -21,6 +22,7 @@ import {
   botImSettingsIpcBindings,
   type BotImSettingsDeps,
 } from './bot-im-settings.js';
+import { CLOUD_COMPUTER_RESULT_FIELDS, cloudComputerIpcBindings, type CloudComputerDeps } from './cloud-computer.js';
 import {
   DATABASE_SIZE_WARNING_RESULT_FIELDS,
   databaseSizeWarningIpcBindings,
@@ -146,6 +148,7 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...AGENT_RESOURCE_SETTINGS_RESULT_FIELDS,
   ...BOT_DIRECTORY_RESULT_FIELDS,
   ...BOT_IM_SETTINGS_RESULT_FIELDS,
+  ...CLOUD_COMPUTER_RESULT_FIELDS,
   ...DATABASE_SIZE_WARNING_RESULT_FIELDS,
   ...GIT_WORKTREE_RESULT_FIELDS,
   ...MAKER_BINARY_VERSION_RESULT_FIELDS,
@@ -171,6 +174,7 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...MAKER_USAGE_RESULT_FIELDS,
   ...PLUGIN_AUTHOR_RESULT_FIELDS,
   ...PLUGIN_MARKET_RESULT_FIELDS,
+  ...REMOTE_SSH_RESULT_FIELDS,
   ...SKILLHUB_RESULT_FIELDS,
   ...SUBSCRIPTION_POOL_QUOTA_RESULT_FIELDS,
 };
@@ -179,6 +183,7 @@ export type HostIpcBindingsDeps =
   & AgentResourceSettingsIpcDeps
   & BotDirectoryDeps
   & BotImSettingsDeps
+  & CloudComputerDeps
   & DatabaseSizeWarningDeps
   & GitWorktreeDeps
   & MakerBinaryVersionDeps
@@ -202,6 +207,7 @@ export type HostIpcBindingsDeps =
   & MakerUsageDeps
   & PluginAuthorIpcDeps
   & PluginMarketIpcDeps
+  & RemoteSshDeps
   & SkillhubIpcDeps
   & SubscriptionPoolQuotaIpcDeps;
 
@@ -210,6 +216,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
   return {
     'bot-directory': botDirectoryIpcBindings(deps),
     'bot-im-settings': botImSettingsIpcBindings(deps),
+    'cloud-computer': cloudComputerIpcBindings(deps),
     'database-size-warning': databaseSizeWarningIpcBindings(deps),
     'git-worktree': gitWorktreeIpcBindings(deps),
     'maker-agent-resource-settings': agentResourceSettingsIpcBindings(deps),
@@ -237,6 +244,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'maker-usage': makerUsageIpcBindings(deps),
     'plugin-author': pluginAuthorIpcBindings(deps),
     'plugin-market': pluginMarketIpcBindings(deps),
+    'remote-ssh': remoteSshIpcBindings(deps),
     skillhub: skillhubIpcBindings(deps),
   };
 }

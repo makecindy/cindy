@@ -2397,6 +2397,8 @@
         "failed": "远程 {{hostId}} 装 {{agent}} 未成：{{message}}。请至 规制 → 远方之机 → 展开 {{hostId}} 观完整日志。"
       },
       "hostKey": {
+        "firstCheck": "连线之前，请向服务器管理员或可信之源核验此指纹。",
+        "trustFingerprint": "信此指纹",
         "title": "SSH 主机密钥已变",
         "review": "核主机密钥",
         "explanation": "{{host}} 之身分密钥与 Cindy 所存之录不符。请先向服务器管理员核实新指纹，再更新信任之录。",
@@ -19610,6 +19612,12 @@
         "collapse": "收此设备",
         "expand": "展此设备"
       },
+      "deviceView": {
+        "label": "陈列之式",
+        "list": "合为一列",
+        "devices": "分机而观",
+        "moreDevices": "余机"
+      },
       "foldAll": {
         "collapseGroups": "尽收诸组",
         "collapseProjects": "收案之分组",
@@ -26611,6 +26619,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "操作之果尚未确认。请先察云电脑状态，再试。",
     "badge": "云主机",
     "defaultNameWithPlace": "云主机 · {{place}}",
     "specs": {

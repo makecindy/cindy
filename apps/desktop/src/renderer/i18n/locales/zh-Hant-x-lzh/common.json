@@ -2397,6 +2397,8 @@
         "failed": "遠端 {{hostId}} 裝 {{agent}} 未成：{{message}}。請至 規制 → 遠方之機 → 展開 {{hostId}} 觀完整日誌。"
       },
       "hostKey": {
+        "firstCheck": "連線之前，請向伺服器管理員或可信之源核驗此指紋。",
+        "trustFingerprint": "信此指紋",
         "title": "SSH 主機金鑰已變",
         "review": "核主機金鑰",
         "explanation": "{{host}} 之身分金鑰與 Cindy 所存之錄不符。請先向伺服器管理員核實新指紋，再更新信任之錄。",
@@ -19610,6 +19612,12 @@
         "collapse": "收此裝置",
         "expand": "展此裝置"
       },
+      "deviceView": {
+        "label": "陳列之式",
+        "list": "合為一列",
+        "devices": "分機而觀",
+        "moreDevices": "餘機"
+      },
       "foldAll": {
         "collapseGroups": "盡收諸組",
         "collapseProjects": "收案之分組",
@@ -26611,6 +26619,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "操作之果尚未確認。請先察雲端電腦狀態，再試。",
     "badge": "雲主機",
     "defaultNameWithPlace": "雲主機 · {{place}}",
     "specs": {

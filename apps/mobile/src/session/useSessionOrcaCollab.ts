@@ -1500,6 +1500,10 @@ export function useOrcaWorkerForm(params: {
     }));
     return true;
   }, [sshRemote]);
+  const refreshPluginEngines = useCallback(() => {
+    localPluginEngines.refresh();
+    remotePluginEngines.refresh();
+  }, [localPluginEngines.refresh, remotePluginEngines.refresh]);
   const pickerPluginEngines = useMemo(() => (
     pluginEnginesAllowed && engines.length > 0
       ? {
@@ -1513,10 +1517,10 @@ export function useOrcaWorkerForm(params: {
               }
             : null,
           onSelect: selectPluginEngine,
-          onOpen: localPluginEngines.refresh,
+          onOpen: refreshPluginEngines,
         }
       : undefined
-  ), [engines, form.agent, form.model, localPluginEngines.refresh, pluginEnginesAllowed, selectedDeviceId, selectPluginEngine]);
+  ), [engines, form.agent, form.model, pluginEnginesAllowed, refreshPluginEngines, selectedDeviceId, selectPluginEngine]);
   const pickerAgents = useMemo<AgentKind[]>(() => [...agents], [agents]);
   const roles = useMemo(
     () => listedOrcaRoles(roleEntries ?? BUILTIN_ORCA_ROLE_ENTRIES, customRoleMode ? null : form.role),

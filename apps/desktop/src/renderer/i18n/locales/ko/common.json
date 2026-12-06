@@ -2397,6 +2397,8 @@
         "failed": "{{hostId}}에 {{agent}} 설치 실패: {{message}}. 설정 → 원격 머신 → {{hostId}}을(를) 펼쳐 전체 로그를 확인하세요."
       },
       "hostKey": {
+        "firstCheck": "연결하기 전에 서버 관리자 또는 다른 신뢰할 수 있는 출처에서 이 지문을 확인하세요.",
+        "trustFingerprint": "지문 신뢰",
         "title": "SSH 호스트 키가 변경됨",
         "review": "호스트 키 확인",
         "explanation": "{{host}}의 호스트 키가 Cindy에 저장된 키와 일치하지 않습니다. 신뢰할 키를 업데이트하기 전에 서버 관리자에게 새 지문을 확인하세요.",
@@ -19610,6 +19612,12 @@
         "collapse": "이 기기 접기",
         "expand": "이 기기 펼치기"
       },
+      "deviceView": {
+        "label": "리스트 표시 방식",
+        "list": "하나의 리스트",
+        "devices": "기기별로 보기",
+        "moreDevices": "기기 더 보기"
+      },
       "foldAll": {
         "collapseGroups": "모든 그룹 접기",
         "collapseProjects": "프로젝트 그룹 접기",
@@ -26611,6 +26619,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "결과를 확인할 수 없습니다. 다시 시도하기 전에 클라우드 컴퓨터 상태를 확인하세요.",
     "badge": "클라우드 호스트",
     "defaultNameWithPlace": "클라우드 호스트 · {{place}}",
     "specs": {

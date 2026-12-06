@@ -45,6 +45,7 @@ import { getSessionFsSnapshot } from '../../../desktop/src/main/localDb/sessionF
 import { readUpdateRelaunchScheduleBusy } from '../../../desktop/src/main/updateRelaunchSafety.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { readTaskMoveStateSafely, taskMoveInputMessage } from '../../../desktop/src/main/task-migration/moveFence.js';
 import { holdError, type ProfileHold } from './profile-hold.js';
 import {
   assertScheduleFileCleanupAdmitted,
@@ -440,6 +441,11 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           releaseWorktree: releaseCancelledScheduledWorktree,
           isManagedScheduledTarget,
           restoreScheduledTarget,
+          // A desktop's move fence outlives the desktop: the copy it moved away stays read-only here.
+          taskMoveBlock: (sessionId) => {
+            const moved = readTaskMoveStateSafely(sessionId);
+            return moved ? { state: moved.state, message: taskMoveInputMessage(moved) } : null;
+          },
         }),
         scriptRunner: new ScriptScheduleRunner({
           ...deps, broker: ports.scriptBroker, notifier, hookEnv: buildHostScheduleHookEnv,
