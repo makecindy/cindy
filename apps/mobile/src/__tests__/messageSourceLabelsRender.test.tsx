@@ -1289,7 +1289,7 @@ vi.mock('@/session/RemoteAttachmentPreview', () => ({ RemoteAttachmentPreview: m
 //   的原生文本根。
 // - Bug／规则依据：手机端正文直接长按选字是优先能力
 //   (docs/product-rules/cindy-bots-runtime.md §「私聊引用回复」2026-10-25 修订)。
-//   待答 ask 卡锁住输入框时，主人排队中的消息一直是 pending_send 气泡，正文
+//   待答 ask 卡锁住输入框时，用户排队中的消息一直是 pending_send 气泡，正文
 //   原先被显式设为不可选，复制/粘贴整条路径都不可达。
 // - 现有覆盖缺口：相邻用例只覆盖完成态消息或自定义引用菜单，没有 pending_send
 //   正文的可选性；pendingSend 触摸用例只验证分享态轻点，不验证原生长按选字。

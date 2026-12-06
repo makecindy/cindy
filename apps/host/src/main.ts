@@ -1088,6 +1088,8 @@ let currentMcpProviders: McpProvider[] = [];
 let taskRuntimePlugins: ReturnType<typeof createHostTaskRuntimePlugins> | null = null;
 /** The maker's session-closed subscription of the current agent graph (runtime-selection.ts). */
 let offMakerSessionClosed: (() => void) | null = null;
+/** The orca dispatch-claim ledger session-closed subscription (ownerOrca.team.forgetSessionMemoryState). */
+let offOrcaLedgerSessionClosed: (() => void) | null = null;
 /** The desktop Git snapshot coordinator for this owner's tasks (agent/git-snapshot.ts). */
 let gitSnapshot: HostGitSnapshot | null = null;
 const hostLog = createLogger('host');
@@ -1855,6 +1857,12 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     // delete, shutdown): the Maker emits it from the session's own close, as the desktop's per-session
     // status listener finalizes it (sessionBindingLifecycle.ts).
     offMakerSessionClosed = runtimeSelection.attachMaker(agentGraph.maker);
+    // The dispatch-claim ledger dies with the session: Host's every session close funnels through the
+    // Maker event above, so wire the shared team teardown here (desktop finalizes it via
+    // register.ts's clearTurnState — both sides call team.forgetSessionMemoryState).
+    offOrcaLedgerSessionClosed = agentGraph.maker.on(event => {
+      if (event.type === 'session:closed') ownerOrca.team.forgetSessionMemoryState(event.sessionId);
+    });
     gitSnapshot = createHostGitSnapshot(agentGraph.maker);
     agentAuth = createHostAgentAuth({ maker: agentGraph.maker, readApiKey: () => gateway?.credential ?? null,
       publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }) });
@@ -3787,6 +3795,8 @@ async function disposeOwnerRuntime(): Promise<void> {
     hostConfirmations = null;
     offMakerSessionClosed?.();
     offMakerSessionClosed = null;
+    offOrcaLedgerSessionClosed?.();
+    offOrcaLedgerSessionClosed = null;
     agentGraph = null;
     currentMcpProviders = [];
     gitSnapshot = null;

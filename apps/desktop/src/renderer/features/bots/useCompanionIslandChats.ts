@@ -30,7 +30,7 @@ export function buildCompanionIslandChats(
       visible: visibleIds.has(bot.id) && !bot.hiddenAt && bot.status !== 'archived' && bot.status !== 'deleting',
       unread: (unread[bot.id] ?? 0) > 0,
       lastMessageAt: bot.lastMessageAt ?? bot.createdAt,
-      // 岛卡片只引用伙伴的回复,不引用主人自己刚发的那句;没有可用内容时落回同一套第二行。
+      // 岛卡片只引用伙伴的回复,不引用用户自己刚发的那句;没有可用内容时落回同一套第二行。
       preview: botListSubtitleText({
         id: bot.id,
         lastMessagePreview: bot.lastMessageRole === 'assistant' ? bot.lastMessagePreview : null,

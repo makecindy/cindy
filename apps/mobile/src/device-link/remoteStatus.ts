@@ -47,7 +47,7 @@ const CONNECTION_ISSUE_COPY_KEYS: Record<
 };
 
 /**
- * 自建中转下,鉴权失败与 4410 只说明中转凭证失效(被主人移出或中转已停用),与 Cindy 登录无关:
+ * 自建中转下,鉴权失败与 4410 只说明中转凭证失效(被用户移出或中转已停用),与 Cindy 登录无关:
  * 不能沿用「请重新登录」,改为指向设置里的「切回官方中转」。
  */
 function isSelfHostedRelayRemoval(kind: DeviceLinkConnectionIssueKind): boolean {
