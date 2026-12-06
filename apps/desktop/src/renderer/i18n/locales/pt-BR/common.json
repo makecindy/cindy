@@ -46,6 +46,13 @@
     }
   },
   "providerAccountUsage": {
+    "qianfan": {
+      "title": "Baidu Qianfan Token Plan",
+      "note": "Mostra a cota da conta Baidu conectada, sem verificar se ela corresponde à chave do modelo. A conexão termina ao fechar a Cindy.",
+      "connect": "Conectar cota do Qianfan",
+      "disconnect": "Desconectar cota do Qianfan",
+      "tokensLine": "Restam {{remaining}} de {{total}} tokens"
+    },
     "bailianCodingConfirm": "Confirmar vínculo da conta",
     "bailianCodingNote": "Confirme que esta conexão usa o Coding Plan da conta Bailian em que você entrou. A cota vem da conta vinculada nesta sessão.",
     "stepFunPlan": {
@@ -2483,6 +2490,8 @@
         "failed": "Falha ao instalar {{agent}} em {{hostId}}: {{message}}. Abra Configurações → Máquinas remotas → expanda {{hostId}} para ver o log completo."
       },
       "hostKey": {
+        "firstCheck": "Antes de conectar, confira esta impressão digital com o administrador do servidor ou outra fonte confiável.",
+        "trustFingerprint": "Confiar na impressão digital",
         "title": "Chave do host SSH alterada",
         "review": "Revisar chave do host",
         "explanation": "A chave de identidade de {{host}} não corresponde mais à chave salva pelo Cindy. Confirme a nova impressão digital com o administrador do servidor antes de atualizar a confiança.",

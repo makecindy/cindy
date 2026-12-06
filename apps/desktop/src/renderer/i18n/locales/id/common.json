@@ -46,6 +46,13 @@
     }
   },
   "providerAccountUsage": {
+    "qianfan": {
+      "title": "Baidu Qianfan Token Plan",
+      "note": "Menampilkan sisa kuota akun Baidu yang Anda gunakan untuk masuk, tanpa memeriksa kecocokan dengan kunci model. Koneksi berakhir saat Cindy ditutup.",
+      "connect": "Hubungkan kuota Qianfan",
+      "disconnect": "Putuskan kuota Qianfan",
+      "tokensLine": "Tersisa {{remaining}} dari {{total}} token"
+    },
     "bailianCodingConfirm": "Konfirmasi penautan akun",
     "bailianCodingNote": "Pastikan koneksi ini menggunakan Coding Plan dari akun Bailian yang baru saja digunakan untuk masuk. Kuota berasal dari akun yang ditautkan selama sesi ini.",
     "stepFunPlan": {
@@ -2432,6 +2439,8 @@
         "failed": "Gagal memasang {{agent}} di {{hostId}}: {{message}}. Buka Pengaturan → Komputer jarak jauh → bentangkan {{hostId}} untuk melihat log lengkap."
       },
       "hostKey": {
+        "firstCheck": "Sebelum terhubung, cocokkan sidik jari ini dengan administrator server atau sumber tepercaya lainnya.",
+        "trustFingerprint": "Percayai sidik jari",
         "title": "Kunci host SSH berubah",
         "review": "Periksa kunci host",
         "explanation": "Kunci identitas {{host}} tidak lagi cocok dengan catatan yang disimpan Cindy. Verifikasi fingerprint baru dengan admin server sebelum memperbarui catatan kepercayaan.",

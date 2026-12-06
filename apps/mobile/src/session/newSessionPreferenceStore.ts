@@ -124,6 +124,37 @@ async function loadNewSessionPreferences(accountId: string): Promise<NewSessionS
 // 与首页偏好存储一致：连续选择不同字段时，读改写必须按操作顺序执行。
 let writeChain: Promise<void> = Promise.resolve();
 
+/**
+ * 将页内写入的远程模型 / 插件引擎偏好同步到内存快照，确保同页切换电脑（如 A→B→A）
+ * 重新触发恢复 effect 时看到最新选择，不会把本页已取消的旧选择恢复回来。
+ */
+export function applyNewSessionModelPreferencePatch(
+  current: NewSessionStoredPreferences,
+  patch: Pick<NewSessionPreferencePatch, 'remoteAgentForDevice' | 'pluginEngineForDevice'>,
+): NewSessionStoredPreferences {
+  const remoteAgentPatch = patch.remoteAgentForDevice;
+  const remoteAgentDeviceId = remoteAgentPatch?.deviceId.trim() ?? '';
+  const pluginEnginePatch = patch.pluginEngineForDevice;
+  const pluginEngineDeviceId = pluginEnginePatch?.deviceId.trim() ?? '';
+  const nextRemoteAgentByDevice = remoteAgentPatch && remoteAgentDeviceId
+    ? withRemoteAgentPick(current.remoteAgentByDevice, remoteAgentDeviceId, remoteAgentPatch.agentKind, remoteAgentPatch.pick)
+    : current.remoteAgentByDevice;
+  const nextPluginEngineByDevice = pluginEnginePatch && pluginEngineDeviceId
+    ? withPluginEngineSelection(current.pluginEngineByDevice ?? {}, pluginEngineDeviceId, pluginEnginePatch.selection)
+    : (current.pluginEngineByDevice ?? {});
+  if (
+    nextRemoteAgentByDevice === current.remoteAgentByDevice
+    && nextPluginEngineByDevice === current.pluginEngineByDevice
+  ) {
+    return current;
+  }
+  return {
+    ...current,
+    remoteAgentByDevice: nextRemoteAgentByDevice,
+    pluginEngineByDevice: nextPluginEngineByDevice,
+  };
+}
+
 export function saveNewSessionPreferences(patch: NewSessionPreferencePatch): Promise<void> {
   const owner = getMobileAuthOwner();
   const relayGeneration = getSelfHostedRelayRouteGeneration();
