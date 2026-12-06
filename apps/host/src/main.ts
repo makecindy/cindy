@@ -2818,7 +2818,7 @@ const ipcRoute = createHostIpcRoute({
       getRuntime: () => runtime.state === 'ready' ? agentGraph ?? null : null,
       hasMemoryManager: () => Boolean(makerMemory),
     }),
-    readSession: (providerId, query) => readDefaultSubscriptionSessionAccount(providerId, query, { includeApiKeyMembers: true }),
+    readSession: (providerId, query) => readDefaultSubscriptionSessionAccount(providerId, query, { localView: true }),
     readPluginEngineSession: readPluginEngineSessionAccountSnapshot,
     readUsage: readDefaultSubscriptionUsage,
     readPool: (providerId, options) => readDefaultSubscriptionPoolView(providerId, {

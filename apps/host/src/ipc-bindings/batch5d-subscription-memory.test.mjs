@@ -130,7 +130,7 @@ async function createHarness(t) {
       }),
     }),
     'maker-subscription-accounts': makerSubscriptionAccountsIpcBindings({
-      readSession: (provider, query) => readDefaultSubscriptionSessionAccount(provider, query, { includeApiKeyMembers: true }),
+      readSession: (provider, query) => readDefaultSubscriptionSessionAccount(provider, query, { localView: true }),
       readPluginEngineSession: readPluginEngineSessionAccountSnapshot,
       readUsage: readDefaultSubscriptionUsage,
       readPool: async (providerId, options) => {
@@ -595,6 +595,39 @@ test('Codex preview only suppresses the shortcut for the same workspace or an al
   assert.deepEqual(destination.accounts.map(account => account.id), ['default']);
   assert.equal(destination.defaultAdded, true);
   assert.deepEqual(h.fingerprint(), before);
+});
+
+test('local sessions follow native account placement without lending it to other routes or remote views', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  for (const kind of ['anthropic', 'openai']) {
+    const accountId = `cindy-${accountOwnerPrefix()}-${crypto.randomUUID()}`;
+    await updatePool(kind, pool => ({ ...pool, disconnected: true, accounts: [...pool.accounts, {
+      id: accountId, paused: false, limit: 4, weight: 1,
+      linkedLogin: { directory: h.profileDir, identity: 'moved@example.test', accountKey: 'a'.repeat(64) },
+    }] }));
+    const destination = await createSubscriptionProvider(kind, accountId, 'Moved account', () => '12345678');
+    const unrelated = await createSubscriptionProvider(kind, 'default', 'Other account', () => '87654321');
+    await writeAccountBindings(['task:fixture-moved-task', 'native:fixture-moved-native'], kind, accountId);
+    const query = { action: 'session', providerId: kind, sessionId: 'fixture-moved-task', routeProviderId: kind };
+    const before = h.fingerprint();
+    const original = await h.invokeSubscription(query);
+    assert.equal(original.state, 'bound');
+    assert.equal(original.account.ownerProviderId, destination);
+    assert.equal(original.account.status, 'ready');
+    if (kind === 'openai') assert.equal(original.account.kind, 'subscription');
+    const atDestination = await h.invokeSubscription({ ...query, routeProviderId: destination });
+    assert.equal(atDestination.state, 'bound');
+    assert.equal(atDestination.account.ownerProviderId, undefined);
+    const wrongRoute = await h.invokeSubscription({ ...query, routeProviderId: unrelated });
+    assert.equal(wrongRoute.state, 'unavailable');
+    assert.equal(wrongRoute.account, undefined);
+    const fromNative = await h.invokeSubscription({ ...query, sessionId: undefined, nativeSessionId: 'fixture-moved-native' });
+    assert.equal(fromNative.account.ownerProviderId, destination);
+    const remote = await readDefaultSubscriptionSessionAccount(kind, query);
+    assert.equal(remote.state, 'bound');
+    assert.equal(remote.account.ownerProviderId, undefined);
+    assert.deepEqual(h.fingerprint(), before);
+  }
 });
 
 test('all subscription projections stop at the first usage read after an owner switch', { timeout: TEST_TIMEOUT_MS }, async t => {

@@ -613,17 +613,19 @@ export async function readDefaultSubscriptionUsage(providerId?: string): Promise
 export async function readDefaultSubscriptionSessionAccount(
   provider: SubscriptionProvider,
   keys: SubscriptionSessionAccountQuery,
-  { includeApiKeyMembers = false }: { includeApiKeyMembers?: boolean } = {},
+  { localView = false }: { localView?: boolean } = {},
 ): Promise<SubscriptionSessionAccountView> {
   const assertCurrent = captureSubscriptionReadOwner();
   const pool = readPool(provider);
-  if (!pool && !includeApiKeyMembers) return { providerId: provider, state: 'legacy' };
+  if (!pool && !localView) return { providerId: provider, state: 'legacy' };
   const requestedRoute = keys.routeProviderId ?? keys.legacyProviderId ?? provider;
   const requestedRef = resolveSubscriptionPoolProvider(requestedRoute);
   if (!requestedRef || requestedRef.kind !== provider) return { providerId: provider, state: 'unavailable' };
   const routeEcho = keys.routeProviderId || keys.legacyProviderId ? { routeProviderId: requestedRoute } : {};
   const legacyAccountId = provider === 'openai' && keys.legacyProviderId
     ? readLegacyCodexAccountId(keys.legacyProviderId) : undefined;
+  const routeAccountId = legacyAccountId ?? ((requestedRef.providerId !== provider || keys.nativeSessionId)
+    ? pinnedOwnAccount(requestedRef) : undefined);
   const binding = [
     keys.sessionId ? `task:${keys.sessionId}` : '',
     keys.nativeSessionId ? `native:${keys.nativeSessionId}` : '',
@@ -631,15 +633,16 @@ export async function readDefaultSubscriptionSessionAccount(
     .filter(Boolean)
     .map(key => readAccountBinding(key, provider))
     .find(Boolean)
-    ?? (legacyAccountId ? { accountId: legacyAccountId } : undefined)
-    ?? ((requestedRef.providerId !== provider || keys.nativeSessionId) && pinnedOwnAccount(requestedRef)
-      ? { accountId: pinnedOwnAccount(requestedRef)! }
-      : undefined);
-  if (provider === 'openai' && includeApiKeyMembers && binding) {
+    ?? (routeAccountId ? { accountId: routeAccountId } : undefined);
+  const bindingRoute = binding && 'via' in binding ? binding.via ?? provider : provider;
+  const explicitRoute = Boolean(keys.routeProviderId || keys.legacyProviderId);
+  const admitsBoundAccount = (destination: string) => !localView || !explicitRoute
+    || requestedRoute === bindingRoute || requestedRoute === destination
+    || (!!routeAccountId && binding?.accountId === routeAccountId);
+  if (provider === 'openai' && localView && binding) {
     const api = apiKeyPoolMember(binding.accountId);
     if (api) {
-      const via = ('via' in binding ? binding.via : undefined) ?? provider;
-      if ((keys.routeProviderId || keys.legacyProviderId) && requestedRef.providerId !== via && requestedRef.providerId !== api.providerId) {
+      if (!admitsBoundAccount(api.providerId)) {
         return { providerId: provider, ...routeEcho, state: 'unavailable' };
       }
       const connection = getActiveCatalog().providers.find(row => row.id === api.connectionId);
@@ -661,29 +664,41 @@ export async function readDefaultSubscriptionSessionAccount(
       state: onlyDefault || keys.nativeSessionId ? 'legacy' : 'unassigned',
     };
   }
-  const index = members.findIndex(account => account.id === binding.accountId);
-  const member = index >= 0 ? members[index] : pool.accounts.find(account => account.id === binding.accountId);
-  const memberDisconnected = Boolean(member && pool.disconnected && accountProviderId(provider, member.id) === provider);
-  if (!member || memberDisconnected) {
+  const member = pool.accounts.find(account => account.id === binding.accountId);
+  if (!member) {
+    return { providerId: provider, ...routeEcho, state: 'unavailable' };
+  }
+  const destination = accountProviderId(provider, member.id);
+  if ((pool.disconnected && destination === provider) || !admitsBoundAccount(destination)) {
     return { providerId: provider, ...routeEcho, state: 'unavailable' };
   }
   const stored = await readSubscriptionUsageSnapshot(provider, member.id, assertCurrent);
   assertCurrent();
+  const currentDestination = localView ? accountProviderId(provider, member.id) : destination;
+  const currentPool = localView ? readPool(provider) : pool;
+  const currentMember = currentPool?.accounts.find(account => account.id === member.id);
+  if (!currentMember || (currentPool?.disconnected && currentDestination === provider) || !admitsBoundAccount(currentDestination)) {
+    return { providerId: provider, ...routeEcho, state: 'unavailable' };
+  }
+  const accountRows = localView && currentPool ? providerAccounts(provider, currentPool.accounts, currentDestination) : members;
+  const index = accountRows.findIndex(account => account.id === currentMember.id);
   const usage = storedUsageToAccountUsage(provider, stored);
-  const authenticated = member.id === 'default'
+  const authenticated = currentMember.id === 'default'
     ? isNativeProviderAuthBound(provider, { repair: false })
-    : Boolean(member.linkedLogin || member.lastConfirmedIdentity || usage);
+    : Boolean(currentMember.linkedLogin || currentMember.lastConfirmedIdentity || usage);
   return {
     providerId: provider,
     ...routeEcho,
     state: 'bound',
     account: {
-      isDefault: member.id === 'default',
+      ...(localView && provider === 'openai' ? { kind: 'subscription' as const } : {}),
+      isDefault: currentMember.id === 'default',
       number: index >= 0 ? index + 1 : 1,
-      ...(member.lastConfirmedIdentity ? { identity: member.lastConfirmedIdentity } : {}),
-      paused: member.paused,
+      ...(currentMember.lastConfirmedIdentity ? { identity: currentMember.lastConfirmedIdentity } : {}),
+      paused: currentMember.paused,
       status: authenticated ? 'ready' : 'signed-out',
       ...(usage ? { usage } : {}),
+      ...(localView && currentDestination !== requestedRoute ? { ownerProviderId: currentDestination } : {}),
     },
   };
 }
