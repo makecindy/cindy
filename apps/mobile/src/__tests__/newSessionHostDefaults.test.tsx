@@ -43,6 +43,8 @@ function usePageDefaults(bindings: Parameters<typeof useNewSessionHostDefaults>[
   });
   return {
     settled: defaults.hostDefaultsSettled, runtime: defaults.hostRuntimeFor('codex'),
+    liveModelGroup: defaults.hostLiveModelGroup,
+    writeModelGroup: defaults.writeHostModelGroupChoice,
     runtimeFor: defaults.hostRuntimeFor, draft, wait: defaults.waitHostDraftDefaults,
     pending: isNewSessionRuntimePending({
       settled: settledDeviceId === bindings.selectedDeviceId,
@@ -252,4 +254,62 @@ it.each([null, 'pi'] as const)('旧号池没有模型行时按完整目录跟随
   await act(async () => page.read.resolve({ worktreeEnabled: false, model: auto, providerId: 'pool-old', effort: '' }));
   expect(page.state.draft.model).toBe(auto);
   expect(page.state.draft.providerId).toBe('pool-new');
+});
+
+// 依据：手机端与新主机经 maker:get-new-maker-defaults / apply-new-maker-draft-pref 双向同步自定义路由默认，
+// 同时兼容不带 selectedModelGroup 的旧主机（protocol-compatibility.md）。
+// 覆盖缺口：useNewSessionHostDefaults 此前只同步 per-agent 内置模型，不读/写 selectedModelGroup。
+// 最小失败输入（unit）：分别返回带路由、显式 null、旧端缺字段，以及在途读取晚于本页 writeHostModelGroupChoice 返回。
+it('syncs selectedModelGroup from live host reads, preserves old-host undefined, and fences stale reads after writes', async () => {
+  // 1) 新主机返回本机自定义路由 → hostLiveModelGroup 暴露该路由；显式切内置模型附带 modelGroup: null，仅调档不附带。
+  const page = mount('route-desktop', 'codex');
+  await act(async () => page.read.resolve({
+    worktreeEnabled: false,
+    model: 'gpt-5.4',
+    providerId: 'openai',
+    effort: 'high',
+    selectedModelGroup: { type: 'route', id: 'route-fast' },
+  }));
+  expect(page.state.liveModelGroup).toEqual({
+    deviceId: 'route-desktop',
+    selection: { type: 'route', id: 'route-fast' },
+  });
+
+  act(() => page.state.choose(false));
+  expect(page.bindings.maker.applyNewMakerDraftPref).toHaveBeenLastCalledWith(
+    expect.not.objectContaining({ modelGroup: null }),
+  );
+
+  act(() => page.state.choose(true));
+  expect(page.bindings.maker.applyNewMakerDraftPref).toHaveBeenLastCalledWith(
+    expect.objectContaining({ active: true, markModelChoice: true, modelGroup: null }),
+  );
+  expect(page.state.liveModelGroup).toEqual({ deviceId: 'route-desktop', selection: null });
+
+  // 2) 旧主机不返回 selectedModelGroup（undefined）→ hostLiveModelGroup 保持 null（不误清本地记忆）。
+  const legacy = mount('legacy-desktop', 'codex');
+  await act(async () => legacy.read.resolve({ worktreeEnabled: false, model: 'gpt-5.4', providerId: 'openai' }));
+  expect(legacy.state.liveModelGroup).toBeNull();
+
+  // 3) 读取在途期间用户在手机端选中自定义路由 → 发出独立写穿且迟到的旧 null 读回不得覆盖新选择。
+  const racing = mount('racing-desktop', 'codex');
+  act(() => racing.state.writeModelGroup('route-custom'));
+  expect(racing.bindings.maker.applyNewMakerDraftPref).toHaveBeenLastCalledWith({
+    active: true,
+    modelGroup: { type: 'route', id: 'route-custom' },
+  });
+  await act(async () => racing.read.resolve({
+    worktreeEnabled: false,
+    model: 'gpt-5.4',
+    providerId: 'openai',
+    selectedModelGroup: null,
+  }));
+  expect(racing.state.liveModelGroup).toEqual({
+    deviceId: 'racing-desktop',
+    selection: { type: 'route', id: 'route-custom' },
+  });
+  expect(getNewSessionHostDefaults('racing-desktop')?.selectedModelGroup).toEqual({
+    type: 'route',
+    id: 'route-custom',
+  });
 });

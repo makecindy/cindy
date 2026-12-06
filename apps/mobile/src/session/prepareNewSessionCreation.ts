@@ -286,6 +286,7 @@ export async function reserveNewSessionCreation(
       effectiveDraft.workspaceKind === "dialogue" &&
       !effectiveDraft.agentDeviceId &&
       !effectiveDraft.pluginEngine &&
+      !effectiveDraft.modelGroup &&
       !input.attachmentEntry && !pendingSources.length && sendAttachments.length === 0
     ) {
       persistSubmittedDialogue = (draft) =>
