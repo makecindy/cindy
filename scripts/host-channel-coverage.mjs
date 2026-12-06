@@ -15,7 +15,7 @@
  *   client    — registered by client mode itself (connection status, retry)
  *   A         — must be served by the backend (reads or writes data or runtime
  *               state the backend owns)
- *   B         — stays in the window for good (only Electron/GUI can do it)
+ *   B         — stays in Desktop, including explicitly retained transitional channels
  *   C         — undecided, with the reason (usually it touches both sides)
  *
  * Ownership comes from OWNERSHIP_RULES (file / prefix) plus a dependency check:
@@ -48,6 +48,8 @@ const ts = createRequire(path.join(desktopRoot, 'package.json'))('typescript');
 export const DOC_REL_PATH = 'docs/host/channel-coverage.md';
 export const USAGE_REL_PATH = 'docs/host/evidence/channel-usage-mock-tour.json';
 export const CLIENT_USAGE_REL_PATH = 'docs/host/evidence/channel-usage-client-login.json';
+
+const DEVICE_LINK_DESKTOP_REASON = '过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端';
 
 /**
  * Ownership rules, first match wins. A channel matches on its name or on its
@@ -93,9 +95,24 @@ export const OWNERSHIP_RULES = [
     module: /^(updateService|crash-diagnosis|log-upload|performance-trace)\b/,
   },
   {
+    owner: 'B',
+    reason: `${DEVICE_LINK_DESKTOP_REASON}。远控派发的安全边界待专项设计`,
+    channel: /^device-link:invoke$/,
+  },
+  {
+    owner: 'A',
+    reason: 'Desktop 入口过渡期保留；客户端模式下缺 Host 鉴权转发（委托模式下 Desktop 清空本地 accessToken，请求不带 Authorization，返回 401），待 Host 代发',
+    channel: /^device-link:cloud-computer-(entry|list|power|reconnect)$/,
+  },
+  {
+    owner: 'B',
+    reason: DEVICE_LINK_DESKTOP_REASON,
+    channel: /^device-link:/,
+  },
+  {
     owner: 'C', sub: 'special',
-    reason: '安全边界待专项设计：用户填写的值只交给宿主执行（input-handoff），远程控制派发；方案出来前不动',
-    channel: /^(input-handoff:|device-link:invoke$)/,
+    reason: '安全边界待专项设计：用户填写的值只交给宿主执行（input-handoff）；方案出来前不动',
+    channel: /^input-handoff:/,
   },
   {
     owner: 'C', sub: 'backend',
@@ -1284,7 +1301,7 @@ export function renderMarkdown(summary, { usageSource, clientSource } = {}) {
   push(`| contract | 已在 Host 通道合同或通用路由登记表里，窗口做客户端时转发给 Host | ${totals.contract}${used('contract')} |`);
   push(`| client | 客户端模式自己的通道（连接状态、重连） | ${totals.client}${used('client')} |`);
   push(`| **A** | 必须由后台处理：读写后台持有的数据或运行状态 | ${totals.A}${used('A')} |`);
-  push(`| **B** | 永久留在窗口：只能在 Electron／图形界面里做 | ${totals.B}${used('B')} |`);
+  push(`| **B** | 由 Desktop 承担：窗口能力及明确保留的过渡期通道 | ${totals.B}${used('B')} |`);
   push(`| **W** | 窗口本地设置：窗口直接读写同一份 profile，不经 Host | ${totals.W}${used('W')} |`);
   push(`| **S** | 同步通道（给 \`event.returnValue\` 赋值）：不能转发给 Host | ${totals.S}${used('S')} |`);
   push(`| 　S·本地 | ${SUB_LABELS['S:local']} | ${subs['S:local']}${used('S:local')} |`);

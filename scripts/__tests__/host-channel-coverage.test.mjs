@@ -77,7 +77,29 @@ test('C buckets: backend, window-local, two-phase and special design', () => {
   assert.equal(owner({ channel: 'projects-root:choose', file: main('bootstrap-electron.ts') }), 'C:two-phase');
   assert.equal(owner({ channel: 'worktree:reveal', file: main('worktree/index.ts') }), 'C:two-phase');
   assert.equal(owner({ channel: 'input-handoff:submit', file: main('maker-ipc/x.ts') }), 'C:special');
-  assert.equal(owner({ channel: 'device-link:invoke', file: main('device-link/ipc.ts'), gui: ['dialog'] }), 'C:special');
+});
+
+// Unit: the production classifier retains Desktop Device Link during the transition.
+// A GUI-backed entry tests rule priority and a sibling prefix tests exact matching.
+test('Desktop owns device-link channels during the transition and records the invoke boundary', () => {
+  const file = main('device-link/ipc.ts');
+  assert.equal(owner({ channel: 'device-link:list-devices', file }), 'B');
+  assert.equal(owner({ channel: 'device-link:pick-plugin-package', file, gui: ['dialog'] }), 'B');
+  assert.equal(owner({ channel: 'device-link-other:status', file }), 'A');
+  const invoke = classify({ channel: 'device-link:invoke', file }, contract);
+  assert.equal(invoke.category, 'B');
+  assert.match(invoke.reason, /远控派发的安全边界待专项设计/);
+});
+
+// Unit: the production classifier must keep cloud computer requests in Host work
+// even though Desktop registers them. The device-link prefix used to hide all four.
+test('cloud computer requests remain Host work pending owner authorization forwarding', () => {
+  for (const action of ['entry', 'list', 'power', 'reconnect']) {
+    const row = classify({ channel: `device-link:cloud-computer-${action}`, file: main('device-link/ipc.ts') }, contract);
+    assert.equal(row.category, 'A', action);
+    assert.ok(isHostWork(row), action);
+    assert.match(row.reason, /401.*待 Host 代发/, action);
+  }
 });
 
 test('sync channels form their own class: local settings or Host data behind a window mirror', () => {
