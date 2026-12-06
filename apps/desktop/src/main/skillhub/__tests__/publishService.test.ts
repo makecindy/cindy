@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 const TEST_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-publish-service-test-'));
 afterAll(() => fs.rmSync(TEST_ROOT, { recursive: true, force: true }));
@@ -107,6 +107,15 @@ function writeApiKeyFile() {
   );
 }
 
+function createTestPublishService(
+  Service: typeof import('../publishService.desktop').SkillPublishService,
+  options?: ConstructorParameters<typeof Service>[0],
+) {
+  const service = new Service(options);
+  onTestFinished(() => service.stopScanPoll());
+  return service;
+}
+
 describe('SkillPublishService', () => {
   beforeEach(() => {
     authState.ownerId = 'user-1';
@@ -131,7 +140,7 @@ describe('SkillPublishService', () => {
     serverPolicy.allowedVisibilities = [];
     serverPolicy.readOnlyReason = 'signed-out';
     const { SkillPublishService } = await import('../publishService.desktop');
-    const service = new SkillPublishService();
+    const service = createTestPublishService(SkillPublishService);
 
     await expect(service.publish({
       absolutePath: '/tmp/skill',
@@ -147,7 +156,7 @@ describe('SkillPublishService', () => {
     serverPolicy.ownerType = 'organization';
     serverPolicy.allowedVisibilities = ['PUBLIC', 'DEPARTMENT_SCOPED'];
     const { SkillPublishService } = await import('../publishService.desktop');
-    const service = new SkillPublishService();
+    const service = createTestPublishService(SkillPublishService);
     const onProgress = vi.fn();
 
     await expect(service.publish({
@@ -219,7 +228,7 @@ describe('SkillPublishService', () => {
       },
     );
 
-    const service = new SkillPublishService();
+    const service = createTestPublishService(SkillPublishService);
     const scanPollSpy = vi.spyOn(service, 'startScanPoll').mockImplementation(() => {});
     const result = await service.publish(
       {
@@ -304,7 +313,7 @@ describe('SkillPublishService', () => {
       },
     );
 
-    const service = new SkillPublishService();
+    const service = createTestPublishService(SkillPublishService);
     const result = await service.publish(
       {
         absolutePath: skillPath,
@@ -387,7 +396,7 @@ describe('SkillPublishService', () => {
       },
     );
 
-    const service = new SkillPublishService();
+    const service = createTestPublishService(SkillPublishService);
     const result = await service.publish(
       {
         absolutePath: path.join(TEST_ROOT, 'skill'),
@@ -475,7 +484,7 @@ describe('SkillPublishService', () => {
       },
     );
 
-    const service = new SkillPublishService();
+    const service = createTestPublishService(SkillPublishService);
     const result = await service.publish(
       {
         absolutePath: path.join(TEST_ROOT, 'skill'),
@@ -557,7 +566,7 @@ describe('SkillPublishService', () => {
       },
     );
 
-    const service = new SkillPublishService();
+    const service = createTestPublishService(SkillPublishService);
     const result = await service.publish(
       {
         absolutePath: path.join(TEST_ROOT, 'skill'),
@@ -643,7 +652,7 @@ describe('SkillPublishService', () => {
       },
     );
 
-    const service = new SkillPublishService();
+    const service = createTestPublishService(SkillPublishService);
     const result = await service.publish(
       {
         absolutePath: skillPath,
@@ -737,7 +746,7 @@ describe('SkillPublishService', () => {
     });
 
     const events: Array<{ phase: string; errorCode?: string }> = [];
-    const service = new SkillPublishService();
+    const service = createTestPublishService(SkillPublishService);
     const publishing = service.publish(
       {
         absolutePath: skillPath,
@@ -832,7 +841,7 @@ describe('SkillPublishService', () => {
     });
 
     const events: Array<{ phase: string; errorCode?: string }> = [];
-    const service = new SkillPublishService();
+    const service = createTestPublishService(SkillPublishService);
     const result = await service.publish(
       {
         absolutePath: path.join(TEST_ROOT, 'skill'),
@@ -873,7 +882,7 @@ describe('SkillPublishService', () => {
     vi.mocked(pack).mockRejectedValue(new Error('zip failed'));
 
     const events: Array<{ phase: string; errorCode?: string; message?: string }> = [];
-    const service = new SkillPublishService();
+    const service = createTestPublishService(SkillPublishService);
     const result = await service.publish(
       {
         absolutePath: path.join(TEST_ROOT, 'skill'),
@@ -919,7 +928,7 @@ describe('SkillPublishService', () => {
     vi.mocked(pack).mockRejectedValue(new Error('打包超过 45 秒未完成，请重试'));
 
     const events: Array<{ phase: string; errorCode?: string; message?: string }> = [];
-    const service = new SkillPublishService();
+    const service = createTestPublishService(SkillPublishService);
     const result = await service.publish(
       {
         absolutePath: path.join(TEST_ROOT, 'skill'),
@@ -974,7 +983,7 @@ describe('SkillPublishService', () => {
     );
 
     const events: Array<{ phase: string; errorCode?: string; message?: string }> = [];
-    const service = new SkillPublishService();
+    const service = createTestPublishService(SkillPublishService);
     const publishPromise = service.publish(
       {
         absolutePath: path.join(TEST_ROOT, 'skill'),
@@ -1015,7 +1024,7 @@ describe('SkillPublishService', () => {
       };
     });
 
-    const service = new SkillPublishService();
+    const service = createTestPublishService(SkillPublishService);
     const result = await service.publish({
       absolutePath: path.join(TEST_ROOT, 'skill'),
       name: 'lark-task',
@@ -1037,7 +1046,7 @@ describe('SkillPublishService', () => {
       });
 
       const events: Array<{ phase: string; status?: string; gates?: unknown[] }> = [];
-      const service = new SkillPublishService({
+      const service = createTestPublishService(SkillPublishService, {
         scanPollIntervalMs: 10,
         onProgress: (event) => events.push(event),
       });
@@ -1076,7 +1085,7 @@ describe('SkillPublishService', () => {
         gates: [{ name: 'security-scan', status: 'passed' }],
       });
       const onProgress = vi.fn();
-      const service = new SkillPublishService({ scanPollIntervalMs: 10, onProgress });
+      const service = createTestPublishService(SkillPublishService, { scanPollIntervalMs: 10, onProgress });
       service.startScanPoll('review-helper', '1.0.1');
       await vi.advanceTimersByTimeAsync(30);
       expect(onProgress).toHaveBeenCalledWith({
@@ -1102,7 +1111,7 @@ describe('SkillPublishService', () => {
       });
 
       const events: Array<{ phase: string; status?: string; gates?: unknown[] }> = [];
-      const service = new SkillPublishService({
+      const service = createTestPublishService(SkillPublishService, {
         scanPollIntervalMs: 10,
         onProgress: (event) => events.push(event),
       });
@@ -1140,7 +1149,7 @@ describe('SkillPublishService', () => {
       vi.mocked(serverApiFetch).mockResolvedValue({ status: 'pending', gates: [] });
 
       const events: Array<{ phase: string; status?: string }> = [];
-      const service = new SkillPublishService({
+      const service = createTestPublishService(SkillPublishService, {
         scanPollIntervalMs: 10,
         onProgress: (event) => events.push(event),
       });
@@ -1167,7 +1176,7 @@ describe('SkillPublishService', () => {
         let resolvePoll!: (value: unknown) => void;
         vi.mocked(serverApiFetch).mockImplementationOnce(() => new Promise((resolve) => { resolvePoll = resolve; }));
         const onProgress = vi.fn();
-        const service = new SkillPublishService({ scanPollIntervalMs: 10, onProgress });
+        const service = createTestPublishService(SkillPublishService, { scanPollIntervalMs: 10, onProgress });
         service.startScanPoll('review-helper', '1.0.1');
         await vi.advanceTimersByTimeAsync(10);
         expect(serverApiFetch).toHaveBeenCalledTimes(1);
@@ -1192,7 +1201,7 @@ describe('SkillPublishService', () => {
     try {
       const { serverApiFetch } = await import('../../serverApiClient.desktop');
       const { SkillPublishService } = await import('../publishService.desktop');
-      const service = new SkillPublishService({ scanPollIntervalMs: 10 });
+      const service = createTestPublishService(SkillPublishService, { scanPollIntervalMs: 10 });
       service.startScanPoll('review-helper', '1.0.1');
       authState.ownerId = 'user-2';
       await vi.advanceTimersByTimeAsync(100);
@@ -1210,7 +1219,7 @@ describe('SkillPublishService', () => {
       const { SkillPublishService } = await import('../publishService.desktop');
       if (state === 'signed-out') authState.ownerId = null;
       if (state === 'boundary-pending') authState.boundaryPending = true;
-      const service = new SkillPublishService({ scanPollIntervalMs: 10 });
+      const service = createTestPublishService(SkillPublishService, { scanPollIntervalMs: 10 });
       service.startScanPoll('review-helper', '1.0.1');
       expect(vi.getTimerCount()).toBe(0);
       expect(serverApiFetch).not.toHaveBeenCalled();
@@ -1249,7 +1258,7 @@ describe('SkillPublishService', () => {
         status?: string;
         gates?: unknown[];
       }> = [];
-      const service = new SkillPublishService({
+      const service = createTestPublishService(SkillPublishService, {
         scanPollIntervalMs: 10,
         onProgress: (event) => events.push(event),
       });
