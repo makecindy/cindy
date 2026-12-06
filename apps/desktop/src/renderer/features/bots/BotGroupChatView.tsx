@@ -174,6 +174,7 @@ import {
   type BotGroupUnreadBoundary,
 } from './botGroupPresentation';
 import { botGroupApi, editBotGroupPlanStep, getBotGroupListSnapshot, runBotGroupPlanAction, setBotGroupAutoContinue, syncBotGroupSummaryFromDetail, useBotGroupSummary } from './botGroupStore';
+import { nonRetryableChatAuthErrorCode } from './chatError';
 import { preloadBotGroupSettingsDrawer } from './botRoutePreload';
 import { botGroupReadKey, getBotLastReadAt, markBotRead } from './botReadState';
 import { useGroupMentionHistory, useReadLocatedMention, type GroupMaskMention } from './groupMaskPresentation';
@@ -685,10 +686,12 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             retryRead(owner, additionalSources, changedIds, result.retryAt);
           }
         }
-      } catch {
+      } catch (error) {
         if (isApplicable()) {
           setState((previous) => (previous.kind === 'ready' ? previous : { kind: 'error' }));
-          retryRead(owner, additionalSources, changedIds);
+          if (!nonRetryableChatAuthErrorCode(error)) {
+            retryRead(owner, additionalSources, changedIds);
+          }
         }
       } finally {
         inFlight = false;
