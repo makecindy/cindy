@@ -143,6 +143,50 @@ describe('remote invoke policy boundaries', () => {
     expect(resolveInvokePriority('local-db:sessions:list')).toBe('foreground');
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：isBackgroundInvoke / resolveInvokePriority(REMOTE_DESKTOP_CHANNEL, ...)。
+  //   仅 { op: 'screens' } 与 { op: 'capabilities' } 归入后台优先级，不与交互对话读写争槽，且允许显式
+  //   viewer 打开以 backgroundHint=false 保持前台；offer / answer / start / stop / input / heartbeat /
+  //   credential 等活跃远程桌面操作及畸形参数一律保持非后台，不放开自动重试或合并。
+  // - Bug／规则依据：弱网航班实测 2.8h 内 remote-desktop:v1 { op: 'screens' } 慢请求 143 次、9 次进入
+  //   backlog top culprits（q2a_p95=361.9s）；server-channel-review.md 共享连接容量审查。
+  // - 现有覆盖缺口：此前 invokePolicy 未对 REMOTE_DESKTOP_CHANNEL 按 op 区分后台探测与活跃操作。
+  // - 最小失败输入：REMOTE_DESKTOP_CHANNEL 搭配 [{ op: 'screens' }] / [{ op: 'capabilities' }] vs [{ op: 'offer' }] / [{ op: 'heartbeat' }] / [{ op: 'input' }] / [{ op: 'credential' }]。
+  // - tier：unit（纯函数，<5ms）。
+  it('classifies remote-desktop screens and capabilities probes as background while keeping active viewer ops foreground', () => {
+    for (const op of ['screens', 'capabilities'] as const) {
+      expect(isBackgroundInvoke(REMOTE_DESKTOP_CHANNEL, [{ op }])).toBe(true);
+      expect(resolveInvokePriority(REMOTE_DESKTOP_CHANNEL, undefined, [{ op }])).toBe('background');
+      expect(resolveInvokePriority(REMOTE_DESKTOP_CHANNEL, false, [{ op }])).toBe('foreground');
+      expect(isInteractiveInvoke(REMOTE_DESKTOP_CHANNEL, [{ op }])).toBe(false);
+      expect(isPeerResetRetryableInvoke(REMOTE_DESKTOP_CHANNEL, [{ op }])).toBe(false);
+      expect(canCoalesceRemoteListing({ channel: REMOTE_DESKTOP_CHANNEL, args: [{ op }] })).toBe(false);
+    }
+    for (const args of [
+      [{ op: 'offer' }],
+      [{ op: 'answer' }],
+      [{ op: 'start' }],
+      [{ op: 'stop' }],
+      [{ op: 'input' }],
+      [{ op: 'heartbeat' }],
+      [{ op: 'credential', version: 1, kind: 'status' }],
+      [{ op: 'ice' }],
+      [{ op: 'frame' }],
+      [{ op: 'permissions', action: 'check' }],
+      [{ op: 'screenShape' }],
+      [{ op: 'windowAction', action: 'list' }],
+      [{ op: 'clipboard', action: 'copy' }],
+      undefined,
+      [],
+      [null],
+      [['screens']],
+      ['screens'],
+    ]) {
+      expect(isBackgroundInvoke(REMOTE_DESKTOP_CHANNEL, args)).toBe(false);
+      expect(resolveInvokePriority(REMOTE_DESKTOP_CHANNEL, undefined, args)).toBe('foreground');
+    }
+  });
+
   it('keeps mobile execution budgets and desktop defaults separate', () => {
     expect(resolveRemoteInvokeTimeoutMs('maker:send', [], 'mobile')).toBe(30_000);
     expect(resolveRemoteInvokeTimeoutMs('maker:send', [], 'desktop')).toBeUndefined();
@@ -301,7 +345,7 @@ describe('properties from fix history', () => {
       {
         op: fc.oneof(
           fc.constantFrom('poll', 'call', 'reply', 'close', 'open', 'push', 'upload', 'start', 'audio', 'ping',
-            'end', 'interrupt', 'heartbeat', 'ice', 'open-session', 'set-muted'),
+            'end', 'interrupt', 'heartbeat', 'ice', 'open-session', 'set-muted', 'screens', 'capabilities'),
           weird,
         ),
         action: fc.oneof(

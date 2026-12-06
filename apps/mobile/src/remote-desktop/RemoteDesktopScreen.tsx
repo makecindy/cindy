@@ -859,6 +859,7 @@ export function RemoteDesktopSession({
       const relay = () =>
         linkRef.current.invoke<T>(deviceId, REMOTE_DESKTOP_CHANNEL, [message], {
           preSend,
+          ...(message.op === "capabilities" ? { background: false } : {}),
         });
       const lease = active.current;
       const hostCaps = capsRef.current;

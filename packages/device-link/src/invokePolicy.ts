@@ -72,6 +72,15 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
 
 export function isBackgroundInvoke(channel: string, args?: readonly unknown[]): boolean {
   if (BACKGROUND_INVOKE_CHANNELS.has(channel)) return true;
+  if (channel === REMOTE_DESKTOP_CHANNEL) {
+    const request = args?.[0];
+    if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
+    const op = (request as { op?: unknown }).op;
+    // Live-screen discovery and capability probes run in the background on task pages and
+    // device pickers; active viewer operations (start, offer, ice, input, heartbeat, stop,
+    // credential, etc.) stay foreground, and an explicit viewer open can pass background: false.
+    return op === 'screens' || op === 'capabilities';
+  }
   if (channel !== PROVIDER_GROUP_REMOTE_CHANNEL) return false;
   const request = args?.[0];
   if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
