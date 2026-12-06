@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useProviderWeeklyQuota } from '@/components/new-chat/useProviderWeeklyQuota';
 import React from 'react';
 import en from '../i18n/locales/en/common.json';
 import zhCN from '../i18n/locales/zh-CN/common.json';
@@ -271,6 +272,150 @@ describe('model source second line', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  // Unit/jsdom: model details and the rail both use the local official route, never
+  // its remote namesake, and the rail falls back to the next live limit after reset.
+  it('shows Command Code plan and all windows locally and excludes expired windows from the rail', async () => {
+    const commandCode: ProviderView = {
+      ...provider('command-code'), auth: { method: 'apiKey' }, agents: ['pi', 'codex'],
+      routing: {
+        pi: { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' },
+        codex: { upstream: 'https://example.test/v1', authStrategy: 'api-key-header' },
+      },
+      access: { kind: 'api' },
+    };
+    const fetchProviderAccountUsage = vi.fn(async () => ({
+      status: 'ready', stale: false, agent: 'pi', snapshot: {
+        kind: 'command-code-quota', planId: 'goat', fetchedAt: now,
+        monthlyCredits: 30, monthlyCreditsGranted: 100,
+        windows: [
+          { id: 'fiveHour', usedPercent: 90, resetsAt: now + 20_000 },
+          { id: 'weekly', usedPercent: 40, resetsAt: null },
+          { id: 'monthly', usedPercent: 70, resetsAt: now + 15 * 86_400_000 },
+        ],
+      },
+    }));
+    const invoke = vi.fn();
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage }, deviceLink: { invoke } });
+    function RailQuota({ deviceId }: { deviceId: string | null }) {
+      const quota = useProviderWeeklyQuota(commandCode, { deviceId });
+      return <output>{quota ? 100 - quota.usedPercent : '—'}</output>;
+    }
+    try {
+      const view = render(<>
+        <ModelSourceUsageProvider providers={[commandCode]} scope={local}>
+          <ModelSourceDetails providerId={commandCode.id} label="Command Pi" modelId="command" agent="pi" />
+          <ModelSourceDetails providerId={commandCode.id} label="Other Codex" modelId="other" agent="codex" />
+        </ModelSourceUsageProvider>
+        <RailQuota deviceId={null} />
+      </>);
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledWith({ providerId: commandCode.id, agent: 'pi', forceRefresh: false });
+      const source = view.container.querySelector('[data-model-source-details]');
+      expect(source?.textContent).toContain('GOAT');
+      expect(screen.getByText('Other Codex').closest('[data-model-source-details]')?.getAttribute('title')).toBe('Other Codex');
+      expect(source?.getAttribute('title')).toContain('providerAccountUsage.kimi.limit_5h · 20秒 · 剩余 10%');
+      expect(source?.getAttribute('title')).toContain('providerAccountUsage.kimi.limit_7d · 剩余 60%');
+      expect(source?.getAttribute('title')).toContain('providerAccountUsage.kimi.limit_month_total · 15天 · 剩余 30%');
+      expect(screen.getByRole('status').textContent).toBe('10');
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(screen.getByRole('status').textContent).toBe('30');
+
+      fetchProviderAccountUsage.mockClear();
+      view.rerender(<>
+        <ModelSourceUsageProvider providers={[commandCode]} scope={{ deviceId: 'another-device' }}>
+          <ModelSourceDetails providerId={commandCode.id} label="Command Pi" modelId="command" agent="pi" />
+          <ModelSourceDetails providerId={commandCode.id} label="Other Codex" modelId="other" agent="codex" />
+        </ModelSourceUsageProvider>
+        <RailQuota deviceId="another-device" />
+      </>);
+      await act(async () => {});
+      expect(view.container.textContent).not.toContain('GOAT');
+      expect(screen.getByRole('status').textContent).toBe('—');
+      expect(fetchProviderAccountUsage).not.toHaveBeenCalled();
+      expect(invoke).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('shows separate Command Code accounts per runtime beside a different plan family', async () => {
+    const connection: ProviderView = {
+      ...provider('mixed-plan'), auth: { method: 'apiKey' }, agents: ['pi', 'codex', 'claude-code'],
+      routing: {
+        pi: { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' },
+        'claude-code': { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' },
+        codex: { upstream: 'https://api.deepseek.com', authStrategy: 'api-key-header' },
+      },
+      access: { kind: 'api' },
+    };
+    const fetchProviderAccountUsage = vi.fn(async ({ agent }: { agent: string }) => ({
+      status: 'ready', stale: false, agent, snapshot: {
+        kind: 'command-code-quota', planId: agent === 'pi' ? 'goat' : 'pro', fetchedAt: now,
+        windows: [{ id: 'weekly', usedPercent: agent === 'pi' ? 25 : 60, resetsAt: null }],
+      },
+    }));
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage } });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[connection]} scope={local}>
+          <ModelSourceDetails providerId={connection.id} label="Pi model" modelId="pi" agent="pi" />
+          <ModelSourceDetails providerId={connection.id} label="Claude model" modelId="claude" agent="claude-code" />
+          <ModelSourceDetails providerId={connection.id} label="Codex model" modelId="codex" agent="codex" />
+        </ModelSourceUsageProvider>,
+      );
+      await act(async () => {});
+      const rows = view.container.querySelectorAll('[data-model-source-details]');
+      expect(rows[0].textContent).toContain('GOAT');
+      expect(rows[0].textContent).toContain('75%');
+      expect(rows[1].textContent).toContain('PRO');
+      expect(rows[1].textContent).toContain('40%');
+      expect(rows[2].textContent).toBe('Codex model');
+      expect(fetchProviderAccountUsage.mock.calls.map(([input]) => input.agent).sort()).toEqual(['claude-code', 'pi']);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(['no-credentials', 'auth'] as const)(
+    'falls through mixed Command Code rail routes only when the first runtime reports %s',
+    async (error) => {
+      const connection: ProviderView = {
+        ...provider('mixed-rail'), auth: { method: 'apiKey' }, agents: ['claude-code', 'codex', 'pi'],
+        routing: {
+          'claude-code': { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' },
+          codex: { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' },
+          pi: { upstream: 'https://api.deepseek.com', authStrategy: 'api-key-header' },
+        },
+        access: { kind: 'api' },
+      };
+      const fetchProviderAccountUsage = vi.fn(async ({ agent }: { agent: string }) => agent === 'codex' ? {
+        status: 'ready', stale: false, agent,
+        snapshot: {
+          kind: 'command-code-quota', fetchedAt: now, planId: null, monthlyCredits: 75, monthlyCreditsGranted: 100,
+          windows: [{ id: 'weekly', usedPercent: 25, resetsAt: null }],
+        },
+      } : { status: 'unavailable', error });
+      vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage } });
+      function RailQuota() {
+        const quota = useProviderWeeklyQuota(connection, local);
+        return <output>{quota ? 100 - quota.usedPercent : 'unknown'}</output>;
+      }
+      try {
+        render(<RailQuota />);
+        await act(async () => {});
+        expect(screen.getByRole('status').textContent).toBe(error === 'no-credentials' ? '75' : 'unknown');
+        expect(fetchProviderAccountUsage.mock.calls.map(([input]) => input.agent)).toEqual(
+          error === 'no-credentials' ? ['claude-code', 'codex'] : ['claude-code'],
+        );
+      } finally {
+        cleanup();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 
   it('labels Step Plan allowance expiry without a reset and hides the expired quota', async () => {
     const stepPlan: ProviderView = {

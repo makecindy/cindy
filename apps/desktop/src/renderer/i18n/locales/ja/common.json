@@ -113,6 +113,9 @@
       "throttled": "残高は更新されたばかりです。少し待ってから再試行してください。",
       "unknown": "プロバイダーの残高を読み込めませんでした。後でもう一度お試しください。"
     },
+    "commandCode": {
+      "creditsLine": "残り {{remaining}} / {{total}} credits"
+    },
     "mimo": {
       "usage": "MiMo Token Plan の使用量を表示",
       "period": "現在の周期",

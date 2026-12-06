@@ -1,3 +1,7 @@
+import { isCommandCodeProviderView } from '../../../shared/commandCodeUsage';
+import type { CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
+import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
+import { COMMAND_CODE_WINDOW_LABELS } from '../status/usageCardModel';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
 import { currentMimoTokenPlanSnapshot, isMimoTokenPlanUsageProviderView } from '../../../shared/mimoTokenPlanUsage';
 import { kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
@@ -40,13 +44,21 @@ import { isBailianCodingProviderView, isBailianPersonalProviderView } from '@/li
 import { ModelPickerAccountProvider, useModelPickerAccount } from './ModelPickerAccount';
 
 type SourceUsage = ProviderUsageSnapshots & {
-  source: NonNullable<ProviderUsageSnapshots['source']>;
+  commandCodeByRuntime: Partial<Record<AgentKind, CommandCodeUsageSnapshot | null>>;
 };
 const NO_USAGE: ReadonlyMap<string, SourceUsage> = new Map();
 const UsageContext = createContext<ReadonlyMap<string, SourceUsage>>(NO_USAGE);
 const ClockContext = createContext(0);
 
-/** One reader per connection, shared by all model/favorite/sizing rows. Existing
+function useCommandCodeRuntimeQuota(provider: ProviderView, local: boolean, agent: AgentKind) {
+  const enabled = local && isCommandCodeProviderView(provider, agent);
+  const { result } = useProviderAccountUsage(enabled ? provider : undefined, agent);
+  if (!enabled) return undefined;
+  return result?.status === 'ready' && !result.stale && result.snapshot.kind === 'command-code-quota'
+    ? result.snapshot : null;
+}
+
+/** Readers are shared by all model/favorite/sizing rows. Existing
  * account-scoped hooks own fetching and invalidation; this context only composes views. */
 function SourceUsageProvider({
   usageKey,
@@ -66,15 +78,22 @@ function SourceUsageProvider({
   const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, bailianCoding } = useProviderUsageSnapshots(
     provider,
     scope,
-    { web: true, zhipuPerRuntime: true },
+    { web: true, zhipuPerRuntime: true, readCommandCode: false },
   );
   const zhipuByAgent = useZhipuQuotaByRuntime(readZhipu ? provider : undefined);
+  const selfDeviceId = useOptionalAuthDeviceId();
+  const local = scope.deviceId === null || scope.deviceId === selfDeviceId;
+  const claudeCodeQuota = useCommandCodeRuntimeQuota(provider, local, 'claude-code');
+  const codexQuota = useCommandCodeRuntimeQuota(provider, local, 'codex');
+  const piQuota = useCommandCodeRuntimeQuota(provider, local, 'pi');
   const value = useMemo(() => {
-    if (!source) return parent;
+    if (!source && claudeCodeQuota === undefined && codexQuota === undefined && piQuota === undefined) return parent;
     const next = new Map(parent);
-    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, bailianCoding, zhipuByAgent });
+    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, bailianCoding, zhipuByAgent,
+      commandCodeByRuntime: { 'claude-code': claudeCodeQuota, codex: codexQuota, pi: piQuota },
+    });
     return next;
-  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, bailianCoding, zhipuByAgent]);
+  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, bailianCoding, zhipuByAgent, claudeCodeQuota, codexQuota, piQuota]);
   return <UsageContext.Provider value={value}>{children}</UsageContext.Provider>;
 }
 
@@ -137,9 +156,10 @@ export function ModelSourceUsageProvider({
         const zhipu = (readerDeviceId === null || readerDeviceId === selfDeviceId) && isZhipuPickerPlan(provider);
         const bailian = (readerDeviceId === null || readerDeviceId === selfDeviceId) &&
           (isBailianPersonalProviderView(provider) || isBailianCodingProviderView(provider));
-        if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go' && !stepFun && !mimo && !bailian && !zhipu)
+        const commandCode = (readerDeviceId === null || readerDeviceId === selfDeviceId) && isCommandCodeProviderView(provider);
+        if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go' && !stepFun && !mimo && !bailian && !zhipu && !commandCode)
           return content;
-        if ((!source && !stepFun && !mimo && !bailian && !zhipu) || provider.subscriptionAccount?.reconnectRequired) return content;
+        if ((!source && !stepFun && !mimo && !bailian && !zhipu && !commandCode) || provider.subscriptionAccount?.reconnectRequired) return content;
         return (
           <SourceUsageProvider
             key={`${readerDeviceId ?? ''}:${provider.id}:${row.id}`}
@@ -173,6 +193,7 @@ export function ModelSourceUsageProvider({
 
 interface QuotaWindow {
   labelKey?: string;
+  titleIncludesLabel?: boolean;
   usedPercent: number;
   resetsAt?: number | null;
   expiresAt?: number;
@@ -180,7 +201,7 @@ interface QuotaWindow {
 }
 
 function modelSourceQuota(
-  usage: SourceUsage | undefined,
+  usage: ProviderUsageSnapshots | undefined,
   modelId: string,
   nowMs: number,
 ): {
@@ -388,7 +409,18 @@ export function ModelSourceDetails({
     : sourceUsage?.source === 'zhipu-coding-plan' && !agent
       ? { ...sourceUsage, zhipuCodingPlan: Object.values(zhipuByAgent ?? {}).find(snapshot => snapshot != null) }
       : sourceUsage;
-  const quota = modelSourceQuota(usage, modelId, nowMs);
+  const commandCode = agent ? sourceUsage?.commandCodeByRuntime[agent] : undefined;
+  const quota: ReturnType<typeof modelSourceQuota> = commandCode === undefined
+    ? modelSourceQuota(usage, modelId, nowMs)
+    : {
+        plan: commandCode?.planId?.toUpperCase() ?? null,
+        windows: commandCode?.windows.map(window => ({
+          labelKey: COMMAND_CODE_WINDOW_LABELS[window.id],
+          titleIncludesLabel: true,
+          usedPercent: window.usedPercent,
+          resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000,
+        })) ?? [],
+      };
   const { windows } = quota;
   const plan = pickerAccount
     ? codex
@@ -417,7 +449,7 @@ export function ModelSourceDetails({
         percentage: expired ? null : `${remaining}%`,
         remaining: expired ? null : remaining,
         title: [
-          titleLabel,
+          !expired && window.titleIncludesLabel && reset ? label : titleLabel,
           expired
             ? pending ? t('quotaCard.resetPending') : '—'
             : titleLabel ? reset : countdown,

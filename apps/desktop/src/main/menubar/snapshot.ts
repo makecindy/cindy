@@ -1379,7 +1379,7 @@ class Builder {
    */
   private quotaVerdict(cells: readonly MenubarSourceCell[]): MenubarQuotaVerdict {
     // A display-only account (Bailian's console quota) is listed, but Cindy never runs on it.
-    const displayOnly = new Set(this.visibleSubscriptions().filter((source) => source.family === 'bailian-personal').map((source) => source.id));
+    const displayOnly = new Set(this.visibleSubscriptions().filter((source) => isDisplayOnlyQuota(source.family)).map((source) => source.id));
     const measured = cells.filter((cell) => cell.fill !== null && !displayOnly.has(cell.id));
     const count = measured.length > 1 ? this.t('verdict.count', { n: measured.length }) : null;
     // A reading from a computer that cannot be reached stays listed but says nothing about now.

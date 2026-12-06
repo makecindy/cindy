@@ -113,6 +113,9 @@
       "throttled": "The balance was just refreshed. Retry a bit later.",
       "unknown": "Cindy cannot load the provider balance. Retry later."
     },
+    "commandCode": {
+      "creditsLine": "{{remaining}} / {{total}} credits remaining"
+    },
     "mimo": {
       "usage": "View MiMo Token Plan usage",
       "period": "Current cycle",

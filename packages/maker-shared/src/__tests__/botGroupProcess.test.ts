@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { projectWorkActivities, summarizeTeammateWork, teammateWorkSummaryText } from '../workActivityProjection.js';
-import { botGroupProcessCard, readBotGroupProcessCard, readBotGroupProcessNotes, type BotGroupProcessMessage } from '../botGroupChat.js';
+import { compactAcpToolInput } from '../toolUseDescriptor.js';
+import { projectBotGroupProcess, botGroupProcessCard, readBotGroupProcessCard, readBotGroupProcessNotes, type BotGroupProcessMessage } from '../botGroupChat.js';
 const ref = { groupId: 'group', executionId: 'execution', sessionId: 'lane', clientId: 'bot-group:group:execution:bot' };
 const row = (clientId: string, role: string, content: unknown, agentMeta?: BotGroupProcessMessage['agentMeta']): BotGroupProcessMessage => ({ clientId, role, content, agentMeta });
 const progress = (id: string, text: unknown) => row(id, 'assistant', text, { assistantPhase: 'commentary' });
@@ -90,6 +91,25 @@ describe('group process record', () => {
     expect(await readBotGroupProcessNotes(ref, async () => rows, () => false)).toEqual([{ id: 'note', text: 'Partial result' }]);
     expect(await readBotGroupProcessNotes(ref, async () => rows, () => true)).toEqual([]);
   });
+});
+
+it.each(['Write', 'Edit', 'Change file'])('keeps the compacted ACP %s target in group work summaries', toolName => {
+  const path = '/repo/review.ts';
+  const acp = { kind: 'edit', path };
+  const input = compactAcpToolInput(toolName, { path: 'stale', content: 'x'.repeat(8192) }, acp);
+  const content = { toolName, input, acpKind: acp.kind, acpLocations: [{ path }] };
+  for (const running of [false, true]) {
+    const summary = (data: typeof content & { mcpToolName?: string }) => {
+      const segment = projectBotGroupProcess([row('edit', 'tool_use', data)], running).segments[0];
+      if (segment.kind !== 'work') throw new Error('expected work segment');
+      return summarizeTeammateWork(projectWorkActivities(segment.items, running).activities);
+    };
+    expect(summary(content)).toMatchObject({ kinds: ['edit'], running,
+      latestTool: { kind: 'file', fileName: 'review.ts', filePath: path } });
+    expect(summary({ ...content, mcpToolName: 'mcp:server:lookup' })).toMatchObject({
+      kinds: ['tools'], latestTool: { kind: 'mcp', tool: 'lookup' },
+    });
+  }
 });
 
 // Unit regression: stage prose used to be separated from one bottom activity log.

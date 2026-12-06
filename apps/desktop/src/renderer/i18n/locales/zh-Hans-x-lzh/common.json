@@ -113,6 +113,9 @@
       "throttled": "余资方才已重察，请稍后再试。",
       "unknown": "Cindy 不能载供方余资，请稍后再试。"
     },
+    "commandCode": {
+      "creditsLine": "余筹 {{remaining}} / {{total}}"
+    },
     "mimo": {
       "usage": "察 MiMo Token Plan 耗用",
       "period": "当期",
