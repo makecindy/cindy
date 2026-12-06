@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { useProviderShareWeeklyQuota } from '@/features/provider-share/useProviderShareWeeklyQuota';
 import { History, LayoutGrid, Star } from 'lucide-react';
@@ -76,6 +77,7 @@ export function UnifiedModelRail({
   };
 }) {
   const { t } = useTranslation();
+  const selfDeviceId = useOptionalAuthDeviceId();
   // rail 常驻,不做「项数少就整条隐藏」——设计稿的分类栏在单来源时也在(★/全部/来源),
   // 隐藏会让收藏与快速切换不可发现(Chris 2026-08-13 实测反馈)。
   const activeKey = railItemKey(active);
@@ -124,15 +126,17 @@ export function UnifiedModelRail({
                 item.providerId,
               ) ?? null)
             : null;
-        const isLocalProvider = item.kind === 'provider';
+        // Pool attribution belongs to the computer that owns this provider
+        // row. A remote task's provider item can still be kind='provider'.
+        const isLocalSource = usageDeviceId === null || usageDeviceId === selfDeviceId;
         const suppressAttribution =
-          isLocalProvider &&
+          isLocalSource &&
           !!provider &&
           (suppressProviderAccountAttribution?.(provider.id) ?? false) &&
           !groupUsage;
         const accountStatusNote =
-          isLocalProvider && provider && !groupUsage
-            ? providerAccountStatusLabel?.(provider.id, item.kind === 'remote-provider' ? item.deviceId : null)
+          isLocalSource && provider && !groupUsage
+            ? providerAccountStatusLabel?.(provider.id, usageDeviceId)
             : undefined;
         const usageProvider = groupUsage
           ? groupUsage.kind === 'running'
