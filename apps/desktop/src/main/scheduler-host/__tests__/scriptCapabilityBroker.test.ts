@@ -1441,6 +1441,55 @@ describe('SchedulerScriptCapabilityBroker', () => {
     }
   });
 
+  it('同一 runId 下旧调用收尾不误删新登记:取消后 B 仍可被回收(复查 P1)', async () => {
+    const tmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'broker-bucket-'));
+    const { cardService, fsSlot } = wireRealChannel(tmp);
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => { releaseA = resolve; });
+    let releaseB!: () => void;
+    const gateB = new Promise<void>((resolve) => { releaseB = resolve; });
+    callGhostToolMock
+      .mockImplementationOnce(async () => { await gateA; return { ok: true, result: {} }; })
+      .mockImplementationOnce(async () => { await gateB; return { ok: true, result: {} }; });
+    const broker = new SchedulerScriptCapabilityBroker();
+    const granted = new Set(['jira.read'] as const);
+    // resident 代次键:执行体在事件取消后仍存活,同一键下会继续发新调用。
+    const runId = 'resident:sched-1:g1';
+    const pA = broker.call(
+      { method: 'jira.get', params: { issue_key: 'DING-1', out_file: 'a.json' } },
+      granted,
+      { schedule: schedule({ workingDir: tmp }), runId },
+    );
+    const callIdA = registerCallMock.mock.calls[0][0] as string;
+    try {
+      // 事件取消:清掉 A 的登记集合,但 A 自己还挂在派发器里没返回。
+      broker.finalizeActiveCalls(runId);
+      expect(cardService.inFlightCallInfoOf(callIdA)).toBeNull();
+      // 同一代次里脚本继续跑,发起新调用 B,以同一 runId 建一份新集合。
+      const pB = broker.call(
+        { method: 'jira.get', params: { issue_key: 'DING-2', out_file: 'b.json' } },
+        granted,
+        { schedule: schedule({ workingDir: tmp }), runId },
+      );
+      const callIdB = registerCallMock.mock.calls[1][0] as string;
+      // A 现在才返回:它的 finally 必须只清自己那份桶,不能把 B 的集合一起删掉。
+      releaseA();
+      await pA;
+      // B 仍可被回收——否则带 out_file 的 B 在事件结束后还能写盘。
+      broker.finalizeActiveCalls(runId);
+      expect(cardService.inFlightCallInfoOf(callIdB)).toBeNull();
+      expect(await fsSlot.handleFsRequest('xd-atlassian', {
+        op: 'write', root: 'workdir', callId: callIdB, path: 'b-late.json', content: 'x',
+      })).toMatchObject({ ok: false });
+      releaseB();
+      await pB;
+    } finally {
+      releaseA?.();
+      releaseB?.();
+      await fs.promises.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('并发调用:两个 callId 各自独立,一个 finalize 不误伤另一个的在途写权', async () => {
     const tmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'broker-conc-'));
     try {

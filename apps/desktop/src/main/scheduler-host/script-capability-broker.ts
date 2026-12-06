@@ -173,7 +173,11 @@ async function callGhostForScript(
     return await runtime.getGhostPipeDispatcher().callGhostTool({ ...request, ghostId, callId });
   } finally {
     bucket.delete(callId);
-    if (bucket.size === 0) active.delete(runId);
+    // 只删自己那一份:同一代次的执行体在取消后仍存活,新调用 B 会以同一
+    // runId 建新集合;旧调用 A 收尾时若无条件 delete(runId),会把 B 的
+    // 集合一起删掉,B 就再也收不回来(带 out_file 的 B 能在事件结束后
+    // 继续写文件)。比较后删除让 A 只清理自己的桶(review P1)。
+    if (bucket.size === 0 && active.get(runId) === bucket) active.delete(runId);
     cardService.finalizeCall(callId);
   }
 }
@@ -345,7 +349,9 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
     if (!bucket || bucket.size === 0) return;
     const cardService = this.runtime.getGhostCardService();
     for (const callId of bucket) cardService.finalizeCall(callId);
-    this.activeScriptCallIds.delete(runId);
+    // 与 callGhostForScript 的收尾同一口径:只移除本次读到的桶,别把同一
+    // runId 下后来新建的登记集合一起丢掉。
+    if (this.activeScriptCallIds.get(runId) === bucket) this.activeScriptCallIds.delete(runId);
   }
 
   async call(
