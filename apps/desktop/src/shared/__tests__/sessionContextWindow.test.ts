@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Catalog, CatalogModel, Provider } from '@cindy/model-providers';
 import { projectSessionContextWindow, resolveRouteContextWindowBounds, resolveSessionContextWindow, resolveVerifiedContextWindow } from '../sessionContextWindow';
 import { shouldRebuildForModelWindowSwitch } from '../../main/maker-ipc/contextOverflowRollover';
+import { MANAGED_OLLAMA_PROVIDER_ID } from '../localModelRuntime';
 
 const model: CatalogModel = {
   id: 'gpt-6-astra',
@@ -140,6 +141,23 @@ describe('route context window bounds', () => {
     expect(boundsFor({ ...model, contextWindow: 1_000_000 })).toEqual({
       providerId: 'openai', defaultWindow: 1_000_000, maxWindow: 1_000_000,
     });
+  });
+
+  it('caps managed Ollama work budgets at num_ctx, below model capability', () => {
+    const row = { ...model, contextWindow: 4_096, contextWindowMax: 128_000 };
+    const catalog = { providers: [provider(MANAGED_OLLAMA_PROVIDER_ID, row)] };
+    expect(resolveRouteContextWindowBounds(
+      catalog, 'pi', MANAGED_OLLAMA_PROVIDER_ID, row.id,
+    )).toEqual({
+      providerId: MANAGED_OLLAMA_PROVIDER_ID,
+      defaultWindow: 4_096,
+      maxWindow: 4_096,
+    });
+    for (const agent of ['pi', 'claude-code', 'codex'] as const) {
+      expect(resolveVerifiedContextWindow(
+        catalog, agent, MANAGED_OLLAMA_PROVIDER_ID, row.id, 128_000,
+      )).toBe(4_096);
+    }
   });
 
   it('prefers a declared max over the verified context window', () => {
