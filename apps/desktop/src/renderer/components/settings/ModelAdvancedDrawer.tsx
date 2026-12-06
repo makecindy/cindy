@@ -225,6 +225,17 @@ export function ModelAdvancedDrawer({
   const drawerSavingRef = useRef(false);
   /** 上一次成功写回的 config 与它派生自的 provider 快照；快照换了对象就丢弃基线。 */
   const pendingConfigRef = useRef<{ base: ProviderView; config: ReturnType<typeof providerViewToCustomProviderConfig> } | null>(null);
+  const piCatalogBaselineRef = useRef<{
+    providerId: string;
+    runtime: NonNullable<ReturnType<typeof providerViewToCustomProviderConfig>['runtimes']['pi']>;
+  } | null>(null);
+  useEffect(() => {
+    if (piCatalogBaselineRef.current?.providerId !== provider.id) piCatalogBaselineRef.current = null;
+    const pi = providerViewToCustomProviderConfig(provider).runtimes.pi;
+    if (pi?.piCatalogProviderId) {
+      piCatalogBaselineRef.current = { providerId: provider.id, runtime: structuredClone(pi) };
+    }
+  }, [provider]);
   /**
    * 抽屉内所有整份写回的统一出口：`mutate` 返回 false 表示这次改动无需落盘（直接放弃，
    * 不占用锁）。锁在请求期间保持，成功后把本次写回的 config 记成下一次的基线，
@@ -461,6 +472,15 @@ export function ModelAdvancedDrawer({
    */
   const setImageInput = async (value: string) => {
     if (drawerSavingRef.current || !['supported', 'unsupported', 'undeclared'].includes(value)) return;
+    const baseline = pendingConfigRef.current?.base === provider
+      ? pendingConfigRef.current.config
+      : providerViewToCustomProviderConfig(provider);
+    if (baseline.runtimes.pi?.piCatalogProviderId && !piCatalogBaselineRef.current) {
+      piCatalogBaselineRef.current = {
+        providerId: provider.id,
+        runtime: structuredClone(baseline.runtimes.pi),
+      };
+    }
     const saved = await saveProviderConfig((config) => {
       let touched = false;
       for (const runtime of Object.values(config.runtimes)) {
@@ -470,6 +490,19 @@ export function ModelAdvancedDrawer({
         else if (value === 'unsupported') model.supportsImageInput = false;
         else delete model.supportsImageInput;
         touched = true;
+      }
+      if (value === 'undeclared') {
+        const original = piCatalogBaselineRef.current;
+        const currentPi = config.runtimes.pi;
+        if (original?.providerId === provider.id && currentPi
+          && original.runtime.baseUrl.trim().replace(/\\/+$/, '') === currentPi.baseUrl.trim().replace(/\\/+$/, '')
+          && original.runtime.wireProtocol === currentPi.wireProtocol) {
+          const withoutDeclaration = (models: typeof currentPi.models) => models.map(({ supportsImageInput: _declared, ...model }) => model);
+          if (JSON.stringify(withoutDeclaration(original.runtime.models))
+            === JSON.stringify(withoutDeclaration(currentPi.models))) {
+            currentPi.piCatalogProviderId = original.runtime.piCatalogProviderId;
+          }
+        }
       }
       return touched;
     });
