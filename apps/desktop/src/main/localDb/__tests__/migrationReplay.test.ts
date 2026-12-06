@@ -92,6 +92,13 @@ function maxMigrationSeq(): number {
   return Math.max(...listMigrations(drizzleDir()).map((migration) => migration.seq));
 }
 
+// 迁移清单驱动的期望：新增迁移后这里必须自动跟上，不能写死序号。
+function expectedSeqAfter(currentVersion: number): number[] {
+  return listMigrations(drizzleDir())
+    .filter((migration) => migration.seq > currentVersion)
+    .map((migration) => migration.seq);
+}
+
 // Migration tier: exercise the production terminal transaction and its search indexes
 // against the full schema, including an older deleted task with surviving messages.
 describeMigrationReplay('deleted task history', () => {
@@ -339,10 +346,15 @@ describeMigrationReplay('existing side-chat teams', () => {
         '0174_spicy_secret_warriors.sql',
         '0175_yummy_ozymandias.sql',
         '0176_schedule_group_delivery.sql',
+        '0177_schedule_resident_lifecycle.sql',
       ]);
       expect(columnNames(db, 'schedules')).toContain('model_group');
       expect(columnNames(db, 'schedules')).toContain('schedule_revision');
       expect(columnNames(db, 'schedules')).toContain('primary_host_key');
+      // 0177：resident 生命周期两列就位（引擎与 mapper 的生产读写依赖）。
+      expect(columnNames(db, 'schedules')).toEqual(
+        expect.arrayContaining(['lifecycle', 'resident_config']),
+      );
       expect(columnNames(db, 'schedules')).toContain('group_delivery');
       const reopened = createBetterSqliteDatabase(db.name);
       try {
@@ -571,10 +583,7 @@ describeMigrationReplay('migration replay', () => {
         db.exec(readFileSync(path.join(drizzleDir(), '0088_thankful_captain_midlands.sql'), 'utf-8'));
         db.exec(readFileSync(path.join(drizzleDir(), '0045_living_namor.sql'), 'utf-8'));
         const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 124 });
-        expect(result.applied.map((migration) => migration.seq)).toEqual([
-          125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142,
-          143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176,
-        ]);
+        expect(result.applied.map((migration) => migration.seq)).toEqual(expectedSeqAfter(124));
         expect(columnNames(db, 'chat_cache_rooms')).toEqual(['namespace', 'room_id', 'state', 'version']);
         expect(columnNames(db, 'sessions')).toContain('scheduled_model_baseline');
         expect(columnNames(db, 'auxiliary_usage_receipts')).toContain('receipt_id');
@@ -752,9 +761,7 @@ describeMigrationReplay('migration replay', () => {
       db.exec(readFileSync(path.join(drizzleDir(), '0088_thankful_captain_midlands.sql'), 'utf-8'));
       db.exec(readFileSync(path.join(drizzleDir(), '0045_living_namor.sql'), 'utf-8'));
       const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 129 });
-      expect(result.applied.map((migration) => migration.seq)).toEqual([
-        130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176,
-      ]);
+      expect(result.applied.map((migration) => migration.seq)).toEqual(expectedSeqAfter(129));
       expect(columnNames(db, 'sessions')).toContain('notifications_muted');
       // 存量任务全部回填为「未静音」：升级不能替用户少发提醒。
       expect(db.prepare('SELECT id, notifications_muted FROM sessions ORDER BY id').all()).toEqual([
@@ -1271,7 +1278,7 @@ describeMigrationReplay('migration replay', () => {
         INSERT INTO daily_model_usage VALUES (12, 0.75${alreadyPresent ? ', 1' : ''});
       `);
       const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 164 });
-      expect(replay.applied.map((migration) => migration.seq)).toEqual([165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176]);
+      expect(replay.applied.map((migration) => migration.seq)).toEqual(expectedSeqAfter(164));
       expect(columnNames(db, 'sessions')).toContain('title_source');
       expect(columnNames(db, 'session_goals')).toContain('network_first_failed_at');
       expect(columnNames(db, 'session_goals')).toContain('network_online_attempts');
@@ -1389,7 +1396,7 @@ describeMigrationReplay('migration replay', () => {
       insertMsg.run('m5', 'deleted-slack', 'user', JSON.stringify({ hookSource: { im: 'slack' } }), 10);
 
       const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 171 });
-      expect(replay.applied.map((migration) => migration.seq)).toEqual([172, 173, 174, 175, 176]);
+      expect(replay.applied.map((migration) => migration.seq)).toEqual(expectedSeqAfter(171));
       expect(columnNames(db, 'sessions')).toContain('im_channel');
 
       const readChannels = () =>
@@ -1442,7 +1449,7 @@ describeMigrationReplay('migration replay', () => {
           db.exec("INSERT INTO sessions VALUES ('followed', 'active')");
         }
         const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 174 });
-        expect(replay.applied.map((migration) => migration.seq)).toEqual([175, 176]);
+        expect(replay.applied.map((migration) => migration.seq)).toEqual(expectedSeqAfter(174));
         expect(Object.fromEntries((db.prepare('SELECT id, inbox_handled_at FROM sessions ORDER BY id').all() as
           Array<{ id: string; inbox_handled_at: number | null }>).map(row => [row.id, row.inbox_handled_at])))
           .toEqual(full

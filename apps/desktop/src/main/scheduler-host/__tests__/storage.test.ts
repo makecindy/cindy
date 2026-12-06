@@ -75,6 +75,8 @@ function baseSchedule(overrides: Partial<Schedule> = {}): Schedule {
     intervalMs: undefined,
     agentKind: 'claude-code',
     executionMode: 'agent',
+    lifecycle: 'oneshot',
+    residentConfig: null,
     scriptConfig: undefined,
     // 布尔列默认值要显式写入 fixture，避免 round-trip 断言混入默认值差异。
     fastMode: false,

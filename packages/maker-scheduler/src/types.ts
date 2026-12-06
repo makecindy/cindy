@@ -142,6 +142,134 @@ export interface ScriptExecutionConfig {
   timeoutMs?: number;
   capabilities: ScriptCapability[];
 }
+
+/**
+ * 运行方式。
+ * - 'oneshot'（缺省）：到点冷启动跑一轮，跑完即止，既有行为；
+ * - 'resident'：持续运行 —— 到点 / Webhook / 手动运行都变成「给常驻执行体投递
+ *   一个事件」，执行体由运行器保活，跨触发保持内存状态。第一期仅限脚本执行
+ *   （spec「准入条件」；AI 任务的执行体保活等对话型保温立项后再放开）。
+ */
+export type ScheduleLifecycle = 'oneshot' | 'resident';
+
+/** 持续运行阈值配置；全部可省，生效值按 {@link RESIDENT_CONFIG_DEFAULTS} 补齐。 */
+export interface ScheduleResidentConfig {
+  /** 心跳间隔（执行体 → 宿主）。 */
+  heartbeatIntervalMs?: number;
+  /** 心跳超时：连续缺席超过它即判失活。必须 ≥ heartbeatIntervalMs。 */
+  heartbeatTimeoutMs?: number;
+  /** 启动硬上限：握手 + 首个 ready 在它之内未完成即启动失败。 */
+  startTimeoutMs?: number;
+  /** 事件硬上限：单个事件的处理（含保证已启动）在它之内未完成即失败收尾。 */
+  eventHardCapMs?: number;
+  /** 停止宽限：放掉执行体时给它自行收尾的时间，超时后按进程树强杀。 */
+  stopGraceMs?: number;
+  /** 每小时自动重启上限，超过即熔断。 */
+  maxRestartsPerHour?: number;
+  /** 熔断冷却：熔断后至少等多久才允许再次自动拉起。 */
+  breakerCooldownMs?: number;
+  /** 常驻进程内存上限（RSS，MB），超限按失活处置。 */
+  memoryLimitMb?: number;
+}
+
+/** 持续运行阈值默认值 —— 唯一事实来源；界面与 Agent 工具的「有效值」展示从这里读。 */
+export const RESIDENT_CONFIG_DEFAULTS: Required<ScheduleResidentConfig> = {
+  heartbeatIntervalMs: 10_000,
+  heartbeatTimeoutMs: 60_000,
+  startTimeoutMs: 15_000,
+  eventHardCapMs: 300_000,
+  stopGraceMs: 10_000,
+  maxRestartsPerHour: 5,
+  breakerCooldownMs: 1_800_000,
+  memoryLimitMb: 256,
+} as const;
+
+/** 阈值字段清单与各自合法区间 —— 归一化与界面/工具校验共用同一份。 */
+export const RESIDENT_CONFIG_KEYS = [
+  'heartbeatIntervalMs',
+  'heartbeatTimeoutMs',
+  'startTimeoutMs',
+  'eventHardCapMs',
+  'stopGraceMs',
+  'maxRestartsPerHour',
+  'breakerCooldownMs',
+  'memoryLimitMb',
+] as const;
+
+export type ScheduleResidentConfigKey = (typeof RESIDENT_CONFIG_KEYS)[number];
+
+const RESIDENT_CONFIG_RANGES: Record<ScheduleResidentConfigKey, { min: number; max: number; integer?: true }> = {
+  heartbeatIntervalMs: { min: 1_000, max: 600_000 },
+  heartbeatTimeoutMs: { min: 5_000, max: 3_600_000 },
+  startTimeoutMs: { min: 1_000, max: 600_000 },
+  eventHardCapMs: { min: 5_000, max: 3_600_000 },
+  stopGraceMs: { min: 1_000, max: 120_000 },
+  maxRestartsPerHour: { min: 1, max: 60, integer: true },
+  breakerCooldownMs: { min: 10_000, max: 86_400_000 },
+  memoryLimitMb: { min: 32, max: 4_096, integer: true },
+};
+
+/** 按默认值补齐为生效配置 —— 所有消费方（引擎 / 界面 / Agent 工具）统一从这里读。 */
+export function resolveResidentConfig(config?: ScheduleResidentConfig | null): Required<ScheduleResidentConfig> {
+  return { ...RESIDENT_CONFIG_DEFAULTS, ...(config ?? {}) };
+}
+
+/** 两份生效配置是否完全一致（修改路径判断「阈值变了」用）。 */
+export function residentConfigEquals(
+  a: Required<ScheduleResidentConfig>,
+  b: Required<ScheduleResidentConfig>,
+): boolean {
+  return RESIDENT_CONFIG_KEYS.every((key) => a[key] === b[key]);
+}
+
+/**
+ * 归一化阈值配置：undefined = 未提供；null = 清空（JSON 边界）；对象逐键校验
+ * 范围与相互约束，非法值抛错并指出字段，未知键忽略。与 normalizePreRunPlugin
+ * 同风格（spec「阈值配置与默认值」）。
+ */
+export function normalizeScheduleResidentConfig(value: unknown): ScheduleResidentConfig | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Invalid resident config: expected an object');
+  }
+  const input = value as Record<string, unknown>;
+  const result: ScheduleResidentConfig = {};
+  for (const key of RESIDENT_CONFIG_KEYS) {
+    const raw = input[key];
+    if (raw === undefined || raw === null) continue;
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+      throw new Error(`Invalid resident config: ${key} must be a finite number`);
+    }
+    const range = RESIDENT_CONFIG_RANGES[key];
+    if (raw < range.min || raw > range.max || (range.integer && !Number.isInteger(raw))) {
+      throw new Error(
+        `Invalid resident config: ${key} must be between ${range.min} and ${range.max}${range.integer ? ' (integer)' : ''}`,
+      );
+    }
+    (result as Record<string, number>)[key] = raw;
+  }
+  const resolved = resolveResidentConfig(result);
+  if (resolved.heartbeatTimeoutMs < resolved.heartbeatIntervalMs) {
+    throw new Error('Invalid resident config: heartbeatTimeoutMs must be >= heartbeatIntervalMs');
+  }
+  if (resolved.eventHardCapMs < resolved.startTimeoutMs) {
+    // 相互约束（review P2-7 采纳）：启动等待预算必须落在单个事件硬上限之内，两类等待口径不能倒挂。
+    throw new Error('Invalid resident config: eventHardCapMs must be >= startTimeoutMs');
+  }
+  return result;
+}
+
+/**
+ * 归一化运行方式：undefined / null → 'oneshot'（既有行为不变）；只认两个合法
+ * 值，其余抛错并指出字段（spec「运行方式与缺省」）。
+ */
+export function normalizeScheduleLifecycle(value: unknown): ScheduleLifecycle {
+  if (value === undefined || value === null) return 'oneshot';
+  if (value === 'oneshot' || value === 'resident') return value;
+  throw new Error(`Invalid schedule lifecycle: ${String(value)}`);
+}
+
 /**
  * 'aborted': 用户暂停/删除计划，或调度器 stop（切账号/退出）主动中断。
  * 视为终态；落库时自带 readAt（不是用户要处理的失败，不产生未读红点）。
@@ -467,6 +595,10 @@ export interface Schedule {
   executionMode?: ScheduleExecutionMode;
   /** Required when executionMode is 'script'. */
   scriptConfig?: ScriptExecutionConfig;
+  /** 运行方式；缺省 = 'oneshot'（跑完即止，既有行为）。详见 ScheduleLifecycle。 */
+  lifecycle?: ScheduleLifecycle;
+  /** 持续运行阈值配置；undefined/null = 全部用默认值。详见 ScheduleResidentConfig。 */
+  residentConfig?: ScheduleResidentConfig | null;
   /**
    * 前置检查脚本。undefined = 未配置，完全走原有流程（零行为变化）。
    * 详见 PreRunHookConfig。
@@ -645,6 +777,10 @@ export interface CreateScheduleInput {
   executionMode?: ScheduleExecutionMode;
   /** Required when executionMode is 'script'. */
   scriptConfig?: ScriptExecutionConfig | null;
+  /** 运行方式；缺省 = 'oneshot'。详见 Schedule.lifecycle。 */
+  lifecycle?: ScheduleLifecycle;
+  /** 持续运行阈值配置；null/缺省 = 全部用默认值。详见 ScheduleResidentConfig。 */
+  residentConfig?: ScheduleResidentConfig | null;
   /**
    * 前置检查脚本；undefined = 不启用。详见 PreRunHookConfig。
    * update patch 里允许显式传 null = 关闭并清空（跨 JSON 边界的调用方——MCP /
