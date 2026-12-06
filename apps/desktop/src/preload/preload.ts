@@ -7344,7 +7344,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       snapshot: (input?: { previewName: string }) => ipcRenderer.invoke('sidebar-settings:get-project-aliases', ...(input ? [input] : [])),
       autoIcon: (input: unknown) => ipcRenderer.invoke('sidebar-settings:get-project-auto-icon', input),
       iconImage: (input: unknown) => ipcRenderer.invoke('sidebar-settings:get-project-icon-image', input),
-      cachedAutoIcon: (input: { deviceId?: string | null; projectKey: string; fetch?: boolean }): Promise<import('@cindy/maker-shared/project-alias-sync').AutomaticProjectIcon | null> =>
+      cachedAutoIcon: (input: { deviceId?: string | null; projectKey: string; fetch?: boolean }): Promise<import('../shared/deviceLinkIpc').CachedAutomaticProjectIcon | null> =>
         ipcRenderer.invoke('sidebar-settings:resolve-cached-project-auto-icon', input),
       cachedIconImage: (input: { deviceId?: string | null; projectKey: string; icon: string; fetch?: boolean }): Promise<string | null> =>
         ipcRenderer.invoke('sidebar-settings:resolve-cached-project-icon-image', input),

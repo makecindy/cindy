@@ -14,6 +14,7 @@
  */
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
+import { decodeBase64Url } from '@cindy/device-link';
 import { isStrictBase64Chars, parseBase64DataUrl } from '@cindy/maker-shared';
 import {
   PROJECT_ICON_UPLOAD_LIMIT,
@@ -76,6 +77,7 @@ interface IndexShape {
 export interface AutoIconDiskHit {
   result: AutomaticProjectIcon;
   fresh: boolean;
+  expiresAt: number;
 }
 
 export interface ProjectIconDiskCache {
@@ -98,6 +100,13 @@ function parseImageDraft(dataUrl: string): { ext: string; base64: string } | nul
   const subtype = parsed.header[1];
   const ext = subtype === 'jpeg' ? 'jpg' : subtype === 'webp' ? 'webp' : 'png';
   return { ext, base64: parsed.payload };
+}
+
+export function matchesManualProjectIconHash(dataUrl: string, blobSha256: string): boolean {
+  const parsed = parseImageDraft(dataUrl);
+  if (!parsed) return false;
+  const bytes = decodeBase64Url(parsed.base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
+  return Boolean(bytes?.length && bytesToHex(sha256(bytes)) === blobSha256);
 }
 
 function parseIndex(text: string | null): Record<string, IndexEntry> {
@@ -257,7 +266,7 @@ export function createProjectIconDiskCache(
     async storeManual(deviceId: string, blobSha256: string, dataUrl: string): Promise<string | null> {
       if (!deviceId || !SHA256_RE.test(blobSha256)) return null;
       const parsed = parseImageDraft(dataUrl);
-      if (!parsed) return null;
+      if (!parsed || !matchesManualProjectIconHash(dataUrl, blobSha256)) return null;
       const startEpoch = clearEpoch;
       return serialize(async () => {
         if (clearEpoch !== startEpoch) return null;
@@ -315,6 +324,7 @@ export function createProjectIconDiskCache(
           candidate: entry.candidate,
         },
         fresh: now() - entry.checkedAt < ttl,
+        expiresAt: entry.checkedAt + ttl,
       };
     },
 
@@ -337,7 +347,7 @@ export function createProjectIconDiskCache(
         if (icon.image) {
           const parsed = parseImageDraft(icon.image);
           if (parsed) {
-            const candidateName = `a-${hashHex(key).slice(0, 32)}.${parsed.ext}`;
+            const candidateName = `a-${hashHex(key + '\n' + parsed.base64).slice(0, 32)}.${parsed.ext}`;
             const size = await Promise.resolve(io.writeFileBase64(candidateName, parsed.base64)).catch(() => null);
             if (clearEpoch !== startEpoch) {
               await Promise.resolve(io.deleteFile(candidateName)).catch(() => undefined);
@@ -350,6 +360,7 @@ export function createProjectIconDiskCache(
             }
           }
         }
+        if (icon.image && !fileName) return icon;
         if (prev?.fileName && prev.fileName !== fileName) {
           await Promise.resolve(io.deleteFile(prev.fileName)).catch(() => undefined);
         }

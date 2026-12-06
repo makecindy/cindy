@@ -399,10 +399,10 @@ function reportDecodeSuccess(request: PluginMarketLocalIconRequest): void {
 
 const SERVER_ICON_CACHE_LIMIT = 256;
 let serverIconOwnerKey = '';
-const serverIconResolved = new Map<string, string | null>();
+const serverIconResolved = new Map<string, string>();
 const serverIconPending = new Map<string, Promise<string | null>>();
 
-function scopedServerIconMap(): Map<string, string | null> {
+function scopedServerIconMap(): Map<string, string> {
   const owner = getDataOwnerGeneration();
   const key = `${owner.dataOwnerId ?? ''}:${owner.generation}`;
   if (key !== serverIconOwnerKey) {
@@ -413,7 +413,7 @@ function scopedServerIconMap(): Map<string, string | null> {
   return serverIconResolved;
 }
 
-function setServerIconResolved(map: Map<string, string | null>, key: string, value: string | null): void {
+function setServerIconResolved(map: Map<string, string>, key: string, value: string): void {
   map.delete(key);
   map.set(key, value);
   while (map.size > SERVER_ICON_CACHE_LIMIT) map.delete(map.keys().next().value!);
@@ -429,31 +429,21 @@ function lookupServerMarketIcon(
   const owner = getDataOwnerGeneration();
   const map = scopedServerIconMap();
   const key = `${variant}:${sha256}`;
-  const inFlight = serverIconPending.get(key);
+  const pendingKey = JSON.stringify([key, url]);
+  const inFlight = serverIconPending.get(pendingKey);
   if (inFlight) return inFlight;
-  const run = Promise.resolve(resolver({ sha256, variant, url: url ?? null, fetch: false }))
+  const run = Promise.resolve(resolver({ sha256, variant, url: url ?? null, fetch: Boolean(url) }))
     .catch(() => null)
     .then((hit) => {
       if (!isDataOwnerGenerationCurrent(owner)) return null;
       const currentMap = scopedServerIconMap();
-      if (currentMap === map) setServerIconResolved(map, key, hit);
-      if (!hit && url) {
-        void Promise.resolve(resolver({ sha256, variant, url, fetch: true }))
-          .catch(() => null)
-          .then((saved) => {
-            if (!isDataOwnerGenerationCurrent(owner)) return;
-            const liveMap = scopedServerIconMap();
-            if (liveMap !== map) return;
-            if (saved) setServerIconResolved(map, key, saved);
-            else map.delete(key);
-          });
-      }
+      if (hit && currentMap === map) setServerIconResolved(map, key, hit);
       return hit;
     })
     .finally(() => {
-      if (serverIconPending.get(key) === run) serverIconPending.delete(key);
+      if (serverIconPending.get(pendingKey) === run) serverIconPending.delete(pendingKey);
     });
-  serverIconPending.set(key, run);
+  serverIconPending.set(pendingKey, run);
   return run;
 }
 
@@ -527,22 +517,18 @@ export function usePluginMarketIcon(
   const hasServerCacheApi =
     typeof window !== 'undefined' &&
     typeof window.electronAPI?.pluginMarket?.cachedServerIcon === 'function';
-  const [cachedServer, setCachedServer] = useState<{ key: string; url: string | null } | null>(() => {
-    if (!serverCacheKey || !hasServerCacheApi) return null;
-    const hit = scopedServerIconMap().get(serverCacheKey);
-    return hit !== undefined ? { key: serverCacheKey, url: hit } : null;
-  });
+  const [cachedServer, setCachedServer] = useState<{ key: string; requestUrl: string | undefined; url: string | null } | null>(null);
 
   useEffect(() => {
     if (!serverSha256 || !serverCacheKey || !remoteReady || !hasServerCacheApi) return;
     const existing = scopedServerIconMap().get(serverCacheKey);
     if (existing !== undefined) {
-      setCachedServer({ key: serverCacheKey, url: existing });
+      setCachedServer({ key: serverCacheKey, requestUrl: serverRemoteUrl, url: existing });
       return;
     }
     let live = true;
     void lookupServerMarketIcon(serverSha256, serverVariant, serverRemoteUrl).then((url) => {
-      if (live) setCachedServer({ key: serverCacheKey, url });
+      if (live) setCachedServer({ key: serverCacheKey, requestUrl: serverRemoteUrl, url });
     });
     return () => {
       live = false;
@@ -559,6 +545,9 @@ export function usePluginMarketIcon(
     resolvedCachedServerUrl && resolvedCachedServerUrl !== failedCachedUrl
       ? resolvedCachedServerUrl
       : undefined;
+  const serverLookupPending = serverCacheKey && hasServerCacheApi &&
+    !(cachedServer?.key === serverCacheKey && cachedServer.requestUrl === serverRemoteUrl) &&
+    !scopedServerIconMap().has(serverCacheKey);
 
   const onIconLoadError = useCallback(
     (fallback?: () => void) => {
@@ -582,7 +571,7 @@ export function usePluginMarketIcon(
         ? current.dataUrl
         : request
           ? undefined
-          : remoteReady
+          : remoteReady && !serverLookupPending
             ? activeCachedServerUrl ?? activeThumbnail ?? item.icon?.url
             : undefined,
       request ? undefined : item.icon?.sha256,

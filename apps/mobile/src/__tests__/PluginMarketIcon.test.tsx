@@ -3,17 +3,15 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const captured = vi.hoisted(() => ({ props: null as Record<string, unknown> | null }));
+const captured = vi.hoisted(() => ({ cachePath: vi.fn() }));
 
 vi.mock('expo-image', () => ({
-  Image: (props: Record<string, unknown>) => {
-    captured.props = props;
-    return createElement('img', {
+  Image: Object.assign((props: Record<string, unknown>) =>
+    createElement('img', {
       src: (props.source as { uri?: string } | undefined)?.uri,
       'data-cache-key': (props.source as { cacheKey?: string } | undefined)?.cacheKey,
       'data-cache-policy': props.cachePolicy,
-    });
-  },
+    }), { getCachePathAsync: captured.cachePath }),
 }));
 vi.mock('react-native', () => ({
   View: ({ children }: { children?: unknown }) => createElement('div', null, children as any),
@@ -38,7 +36,7 @@ describe('PluginMarketIcon disk caching', () => {
       await act(async () => root!.unmount());
       root = null;
     }
-    captured.props = null;
+    captured.cachePath.mockReset();
   });
 
   it('keys expo-image memory-disk cache by content sha256 across signed URL rotations', async () => {
@@ -63,5 +61,20 @@ describe('PluginMarketIcon disk caching', () => {
     expect(img?.getAttribute('data-cache-key')).toBe(pluginMarketIconCacheKey(item, 'row'));
     expect(img?.getAttribute('data-cache-key')).toBe(`plugin-market-icon:row:${sha256}`);
     expect(img?.getAttribute('data-cache-policy')).toBe('memory-disk');
+  });
+
+  it('uses the native fallback on a miss and renders a cached image without an unexpired link', async () => {
+    const host = document.createElement('div');
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(PluginMarketIcon, { item: { icon: null }, variant: 'row' })));
+    expect(host.querySelector('[data-testid="fallback"]')).not.toBeNull();
+    const item = { icon: {
+      mimeType: 'image/png', sha256: 'a'.repeat(64), sizeBytes: 1024,
+      url: 'https://cdn.example.test/expired.png', expiresAt: '2000-01-01T00:00:00.000Z',
+    } };
+    captured.cachePath.mockResolvedValue('/cache/icon.png');
+    await act(async () => root!.render(createElement(PluginMarketIcon, { item, variant: 'row' })));
+    expect(captured.cachePath).toHaveBeenCalledWith(pluginMarketIconCacheKey(item, 'row'));
+    expect(host.querySelector('img')?.getAttribute('src')).toBe('file:///cache/icon.png');
   });
 });

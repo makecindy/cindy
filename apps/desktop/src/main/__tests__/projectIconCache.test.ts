@@ -101,7 +101,7 @@ describe('createProjectIconCache', () => {
 
   it('caches remote manual project icons permanently by blob hash without TTL re-fetches', async () => {
     const h = createHarness();
-    const remoteBlob = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const remoteBlob = `cindy-media://blobs/${createHash('sha256').update(PNG_BYTES).digest('hex')}.png`;
     h.fetchRemoteImage.mockResolvedValue(PNG_DATA_URL);
 
     const [first, second] = await Promise.all([
@@ -124,7 +124,11 @@ describe('createProjectIconCache', () => {
     expect(h.fetchRemoteImage).toHaveBeenCalledTimes(1);
 
     // A new hash fetches the updated icon once.
-    const nextBlob = `cindy-media://blobs/${'b'.repeat(64)}.png`;
+    const nextBlob = `cindy-media://blobs/${createHash('sha256').update(PNG_BYTES_2).digest('hex')}.png`;
+    const nextRequest = { deviceId: 'mac-1', projectKey: 'local:/repo', icon: nextBlob, fetch: true };
+    expect(await h.cache.resolveImage(nextRequest)).toBeNull();
+    expect(await h.cache.resolveImage({ ...nextRequest, fetch: false })).toBeNull();
+    h.advance(PROJECT_ICON_FAILURE_BACKOFF_MS + 1);
     h.fetchRemoteImage.mockResolvedValue(PNG_DATA_URL_2);
     const updated = await h.cache.resolveImage({
       deviceId: 'mac-1',
@@ -132,8 +136,8 @@ describe('createProjectIconCache', () => {
       icon: nextBlob,
       fetch: true,
     });
-    expect(updated).not.toBe(first);
-    expect(h.fetchRemoteImage).toHaveBeenCalledTimes(2);
+    expect(updated).toBe(nextBlob);
+    expect(h.fetchRemoteImage).toHaveBeenCalledTimes(3);
   });
 
   it('persists remote automatic icons for 24h and uses SWR while retaining old art on offline refresh', async () => {
@@ -169,10 +173,10 @@ describe('createProjectIconCache', () => {
     const staleWhileOffline = await h.cache.resolveAutoIcon({
       deviceId: 'mac-1',
       projectKey: 'local:/app',
-      fetch: true,
+      fetch: false,
     });
     expect(staleWhileOffline?.image).toBe(first?.image);
-    await Promise.resolve();
+    expect(await h.cache.resolveAutoIcon({ deviceId: 'mac-1', projectKey: 'local:/app' })).toBeNull();
     expect(h.fetchRemoteAutoIcon).toHaveBeenCalledTimes(2);
 
     // Still backed off for 60s, then succeeds and updates disk cache.
@@ -181,7 +185,7 @@ describe('createProjectIconCache', () => {
       projectKey: 'local:/app',
       fetch: true,
     });
-    expect(duringBackoff?.image).toBe(first?.image);
+    expect(duringBackoff).toBeNull();
     expect(h.fetchRemoteAutoIcon).toHaveBeenCalledTimes(2);
 
     h.advance(PROJECT_ICON_FAILURE_BACKOFF_MS + 1);
@@ -191,18 +195,12 @@ describe('createProjectIconCache', () => {
       kind: 'website',
       candidate: false,
     });
-    const staleBeforeRefresh = await h.cache.resolveAutoIcon({
+    const refreshed = await h.cache.resolveAutoIcon({
       deviceId: 'mac-1',
       projectKey: 'local:/app',
       fetch: true,
     });
-    expect(staleBeforeRefresh?.image).toBe(first?.image);
-    await vi.waitFor(() => expect(h.fetchRemoteAutoIcon).toHaveBeenCalledTimes(3));
-    const refreshed = await h.cache.resolveAutoIcon({
-      deviceId: 'mac-1',
-      projectKey: 'local:/app',
-      fetch: false,
-    });
+    expect(h.fetchRemoteAutoIcon).toHaveBeenCalledTimes(3);
     expect(refreshed?.image).not.toBe(first?.image);
     expect(refreshed?.source).toBe('website');
   });

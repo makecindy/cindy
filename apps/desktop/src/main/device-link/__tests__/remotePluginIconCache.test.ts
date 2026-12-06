@@ -53,4 +53,14 @@ describe('createRemotePluginIconCache', () => {
     await cache.clearAll();
     expect(cache.getForDevice('mac-2')).toEqual({ refs: [], icons: {} });
   });
+
+  it('remembers icon refs from different project catalogs on the same device', async () => {
+    const store = createMemoryStore();
+    const cache = createRemotePluginIconCache(store, () => 1_000);
+    await cache.putForDevice('mac-1', [refA], { [refA]: iconA });
+    await cache.putForDevice('mac-1', [refB], { [refB]: iconB });
+    expect(createRemotePluginIconCache(store).getForDevice('mac-1')).toEqual({
+      refs: [refB, refA], icons: { [refA]: iconA, [refB]: iconB },
+    });
+  });
 });

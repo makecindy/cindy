@@ -203,6 +203,7 @@ export function RemoteCompanionAvatar({ avatar, imageUrl, deviceId, name, online
   const value = avatar?.value || '';
   const { uri, binding, invalidateMemory } = useCachedRemoteAvatarUri({ avatar, imageUrl, deviceId, online });
   const [failedBinding, setFailedBinding] = useState<string | null>(null);
+  useEffect(() => { setFailedBinding(null); }, [binding, online, uri]);
   const failed = failedBinding === binding;
   const source = (!imageUrl && presets[value]) || (uri ? { uri } : null);
   if (source && !failed) {

@@ -772,13 +772,11 @@ describe('usePluginMarketIcon', () => {
     );
   });
 
-  it('prefers local Main cachedServerIcon across signed URL rotations and warms cache in background on miss', async () => {
+  it('waits for the local cache before using a URL and reuses the hit across link rotations', async () => {
     const sha256 = 'c'.repeat(64);
     const localBlobUrl = `cindy-media://blobs/${sha256}.png`;
-    const cachedServerIcon = vi
-      .fn()
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(localBlobUrl);
+    let finish!: (url: string) => void;
+    const cachedServerIcon = vi.fn(() => new Promise<string>((resolve) => { finish = resolve; }));
     (
       window as unknown as {
         electronAPI: {
@@ -800,20 +798,15 @@ describe('usePluginMarketIcon', () => {
     };
 
     const first = renderHook(() => usePluginMarketIcon(itemV1, { deferUntilVisible: false }));
-    expect(first.result.current.iconDataUrl).toBe(itemV1.icon!.url);
-    await waitFor(() => expect(cachedServerIcon).toHaveBeenCalledTimes(2));
+    expect(first.result.current.iconDataUrl).toBeUndefined();
     expect(cachedServerIcon).toHaveBeenNthCalledWith(1, {
-      sha256,
-      variant: 'full',
-      url: itemV1.icon!.url,
-      fetch: false,
-    });
-    expect(cachedServerIcon).toHaveBeenNthCalledWith(2, {
       sha256,
       variant: 'full',
       url: itemV1.icon!.url,
       fetch: true,
     });
+    await act(async () => finish(localBlobUrl));
+    expect(first.result.current.iconDataUrl).toBe(localBlobUrl);
     first.unmount();
 
     // Next mount with a rotated presigned URL serves local cindy-media:// immediately with zero extra IPC.
@@ -823,6 +816,6 @@ describe('usePluginMarketIcon', () => {
     };
     const second = renderHook(() => usePluginMarketIcon(itemV2, { deferUntilVisible: false }));
     expect(second.result.current.iconDataUrl).toBe(localBlobUrl);
-    expect(cachedServerIcon).toHaveBeenCalledTimes(2);
+    expect(cachedServerIcon).toHaveBeenCalledTimes(1);
   });
 });

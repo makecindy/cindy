@@ -136,6 +136,23 @@ it('keeps computer local media avatars on the existing resolver', async () => {
   expect(host.querySelector('img')?.getAttribute('src')).toBe('https://media.example.invalid/thumbnail.png');
 });
 
+it('can display the same avatar again after a decode failure and reconnect', async () => {
+  const url = 'https://media.example.invalid/reconnected.png';
+  h.remoteMedia.mockResolvedValue({ url, previewable: true, mimeType: 'image/png' });
+  const host = document.createElement('div'); root = createRoot(host);
+  const render = (online: boolean) => act(async () => root!.render(createElement(BotGroupAvatar, {
+    deviceId: 'mac', identity: { botId: 'bot', name: 'Teammate', avatar: { kind: 'media', value: 'cindy-media://avatar/reconnect.png', fallbackText: 'T' } }, size: 28, online,
+  })));
+  await render(true);
+  expect(host.querySelector('img')?.getAttribute('src')).toBe(url);
+  await act(async () => h.failImage?.());
+  expect(host.querySelector('img')).toBeNull();
+  await render(false);
+  await render(true);
+  expect(host.querySelector('img')?.getAttribute('src')).toBe(url);
+  expect(h.remoteMedia).toHaveBeenCalledTimes(2);
+});
+
 it.each(['https://avatars.example.invalid/bot.png', 'cindy://avatar/preset/cindy', '🦊'])('preserves %s in the actual direct group roster avatar', async (avatar) => {
   const snapshot: ChatSnapshot = { room: { id: 'group', name: 'Discussion', kind: 'group', archived: false, revision: 1,
     created_at: '', updated_at: '', response_mode: 'all', speaking_mode: 'auto' }, cursor: '1', messages: [], members: [

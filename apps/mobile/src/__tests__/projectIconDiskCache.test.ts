@@ -1,13 +1,25 @@
-import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
+import { describe, expect, it, vi } from 'vitest';
 import {
   createProjectIconDiskCache,
   MOBILE_PROJECT_ICON_AUTO_EMPTY_TTL_MS,
   MOBILE_PROJECT_ICON_AUTO_HIT_TTL_MS,
   type ProjectIconDiskCacheIO,
 } from '@/session/projectIconDiskCache';
+import { openMobileProjectIconDiskCache } from '@/session/projectIconDiskCacheExpo';
+
+vi.mock('expo-file-system', () => ({
+  Directory: class {},
+  File: class {},
+  Paths: { cache: 'file:///cache' },
+}));
 
 const PNG_A = 'data:image/png;base64,iVBORw0KGgo=';
 const PNG_B = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==';
+
+function imageHash(dataUrl: string): string {
+  return createHash('sha256').update(Buffer.from(dataUrl.split(',')[1], 'base64')).digest('hex');
+}
 
 function createMemoryDiskIO(): { io: ProjectIconDiskCacheIO; files: Map<string, string>; index: () => string | null } {
   const files = new Map<string, string>();
@@ -33,12 +45,25 @@ function createMemoryDiskIO(): { io: ProjectIconDiskCacheIO; files: Map<string, 
 }
 
 describe('createProjectIconDiskCache', () => {
+  it('shares one Expo disk cache instance across concurrent opens for each account', async () => {
+    const [first, second, other] = await Promise.all([
+      openMobileProjectIconDiskCache({ accountKey: 'same' }),
+      openMobileProjectIconDiskCache({ accountKey: 'same' }),
+      openMobileProjectIconDiskCache({ accountKey: 'other' }),
+    ]);
+    expect(first).not.toBeNull();
+    expect(second).toBe(first);
+    expect(other).not.toBe(first);
+  });
+
   it('persists manual blob icons across restarts with no TTL expiry and self-heals missing files', async () => {
     const disk = createMemoryDiskIO();
     let nowMs = 1_000;
-    const sha = 'a'.repeat(64);
+    const sha = imageHash(PNG_A);
     const cache1 = createProjectIconDiskCache(disk.io, { now: () => nowMs });
 
+    expect(await cache1.storeManual('mac-1', sha, PNG_B)).toBeNull();
+    expect(disk.files.size).toBe(0);
     const uri = await cache1.storeManual('mac-1', sha, PNG_A);
     expect(uri).toMatch(/^file:\/\/\/cache\/project-icons\/m-[0-9a-f]{32}\.png$/);
 
@@ -99,9 +124,9 @@ describe('createProjectIconDiskCache', () => {
       maxEntries: 2,
       now: () => nowMs,
     });
-    const sha1 = '1'.repeat(64);
-    const sha2 = '2'.repeat(64);
-    const sha3 = '3'.repeat(64);
+    const sha1 = imageHash(PNG_A);
+    const sha2 = imageHash(PNG_B);
+    const sha3 = sha1;
 
     await cache.storeManual('mac-1', sha1, PNG_A);
     nowMs += 100;
@@ -128,8 +153,10 @@ describe('createProjectIconDiskCache', () => {
   it('preserves file extensions for jpeg and webp data URLs', async () => {
     const disk = createMemoryDiskIO();
     const cache = createProjectIconDiskCache(disk.io);
-    const jpeg = await cache.storeManual('mac-1', '4'.repeat(64), 'data:image/jpeg;base64,/9j/4AAQ');
-    const webp = await cache.storeManual('mac-1', '5'.repeat(64), 'data:image/webp;base64,UklGRg==');
+    const jpegData = 'data:image/jpeg;base64,/9j/4AAQ';
+    const webpData = 'data:image/webp;base64,UklGRg==';
+    const jpeg = await cache.storeManual('mac-1', imageHash(jpegData), jpegData);
+    const webp = await cache.storeManual('mac-1', imageHash(webpData), webpData);
     expect(jpeg).toMatch(/\.jpg$/);
     expect(webp).toMatch(/\.webp$/);
   });

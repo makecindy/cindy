@@ -34,6 +34,7 @@ import {
   iconStroke,
 } from "@/theme";
 import {
+  matchesManualProjectIconHash,
   MOBILE_PROJECT_ICON_AUTO_EMPTY_TTL_MS,
   MOBILE_PROJECT_ICON_AUTO_HIT_TTL_MS,
 } from "./projectIconDiskCache";
@@ -152,7 +153,7 @@ function resolveManualIcon(
     }
     const raw = await readRemote().catch(() => null);
     if (!isStillValid()) return null;
-    if (typeof raw === "string" && raw.length > 0) {
+    if (typeof raw === "string" && matchesManualProjectIconHash(raw, blobSha256)) {
       const persisted = disk
         ? await disk.storeManual(deviceId, blobSha256, raw).catch(() => null)
         : null;
@@ -180,7 +181,6 @@ function resolveAutoIcon(
   deviceId: string,
   projectKey: string,
   readRemote: () => Promise<AutomaticProjectIcon | null>,
-  onBackgroundUpdate?: (next: AutomaticProjectIcon) => void,
 ): Promise<AutomaticProjectIcon | null> {
   const now = Date.now();
   const existing = autoCache.get(identity);
@@ -236,19 +236,11 @@ function resolveAutoIcon(
       if (hit) {
         entry.value = hit.result;
         if (hit.fresh) {
-          entry.until =
-            Date.now() +
-            (hit.result.image
-              ? MOBILE_PROJECT_ICON_AUTO_HIT_TTL_MS
-              : MOBILE_PROJECT_ICON_AUTO_EMPTY_TTL_MS);
+          entry.until = hit.expiresAt;
           return hit.result;
         }
         // Stale disk hit: return cached icon immediately and refresh quietly in background.
         const refreshTask = fetchAndStore(disk, hit.result)
-          .then((updated) => {
-            if (updated && isStillValid()) onBackgroundUpdate?.(updated);
-            return updated;
-          })
           .finally(() => {
             if (autoCache.get(identity) === entry && entry.promise === refreshTask) {
               entry.promise = undefined;
@@ -502,7 +494,12 @@ export function useAutomaticProjectIcon(
     if (cached === undefined) {
       setState({ identity, result: null, loading: true });
     }
-    void resolveAutoIcon(
+    const publish = (result: AutomaticProjectIcon | null) => {
+      if (live && isMobileAuthOwnerCurrent(owner)) {
+        setState({ identity, result, loading: false });
+      }
+    };
+    const initial = resolveAutoIcon(
       identity,
       owner,
       deviceId,
@@ -511,15 +508,13 @@ export function useAutomaticProjectIcon(
         Promise.resolve(
           invoke(deviceId, PROJECT_AUTO_ICON_CHANNEL, [{ projectKey }]),
         ).then(parseAutomaticProjectIcon),
-      (updated) => {
-        if (live && isMobileAuthOwnerCurrent(owner)) {
-          setState({ identity, result: updated, loading: false });
-        }
-      },
-    ).then((result) => {
-      if (live && isMobileAuthOwnerCurrent(owner)) {
-        setState({ identity, result, loading: false });
-      }
+    );
+    const entry = autoCache.get(identity);
+    void initial.then((result) => {
+      if (autoCache.get(identity) !== entry) return;
+      publish(entry?.value ?? result);
+      const refresh = entry?.promise;
+      if (refresh && refresh !== initial) void refresh.then(publish);
     });
     return () => {
       live = false;

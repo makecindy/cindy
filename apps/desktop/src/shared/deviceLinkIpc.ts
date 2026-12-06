@@ -3,6 +3,9 @@
  * main / preload / renderer 共用,禁止 hardcode 字符串。
  */
 
+export type CachedAutomaticProjectIcon =
+  import('@cindy/maker-shared/project-alias-sync').AutomaticProjectIcon & { cacheExpiresAt?: number };
+
 /** renderer → main invoke */
 export const DEVICE_LINK_INVOKE = {
   /** 本机状态:{ remoteControlEnabled, linkStatus } */

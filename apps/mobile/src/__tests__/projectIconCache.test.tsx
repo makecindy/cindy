@@ -7,6 +7,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { createHash } from 'node:crypto';
 import {
   PROJECT_AUTO_ICON_CHANNEL,
   PROJECT_ICON_IMAGE_CHANNEL,
@@ -139,17 +140,20 @@ describe('ProjectIcon persistent disk & memory caching', () => {
     // After 24 hours: SWR returns cached local icon and triggers one background refresh.
     vi.advanceTimersByTime(MOBILE_PROJECT_ICON_AUTO_HIT_TTL_MS);
     clearProjectIconCache();
-    invokeMock.mockResolvedValueOnce({
-      image: 'data:image/png;base64,BBBB',
-      source: 'website',
-      kind: 'website',
-      candidate: false,
-    });
+    let finish!: (value: AutomaticProjectIcon) => void;
+    invokeMock.mockImplementationOnce(() => new Promise<AutomaticProjectIcon>((resolve) => { finish = resolve; }));
     const third = mountHook();
     await third.render();
+    const sibling = mountHook();
+    await sibling.render();
     expect(invokeMock).toHaveBeenCalledTimes(2);
-    expect(third.latest()?.result?.source).toBe('website');
+    expect(third.latest()?.result?.image).toBe(savedFileUri);
+    expect(sibling.latest()?.result?.image).toBe(savedFileUri);
+    await act(async () => finish({ ...icon, image: 'data:image/png;base64,BBBB', source: 'website', kind: 'website' }));
+    expect(third.latest()?.result?.image).not.toBe(savedFileUri);
+    expect(sibling.latest()?.result).toEqual(third.latest()?.result);
     await third.unmount();
+    await sibling.unmount();
 
     // Switching auth owner uses an isolated disk namespace and never reads account-a's cached icon.
     setMobileAuthOwner('account-b', 'global');
@@ -159,7 +163,8 @@ describe('ProjectIcon persistent disk & memory caching', () => {
   });
 
   it('persists manual blob project icons permanently across restarts with zero TTL re-fetches', async () => {
-    const blobIcon = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+    const hash = createHash('sha256').update(Buffer.from('iVBORw0KGgo=', 'base64')).digest('hex');
+    const blobIcon = `cindy-media://blobs/${hash}.png`;
     invokeMock.mockResolvedValue('data:image/png;base64,iVBORw0KGgo=');
     const host = document.createElement('div');
     const root = createRoot(host);

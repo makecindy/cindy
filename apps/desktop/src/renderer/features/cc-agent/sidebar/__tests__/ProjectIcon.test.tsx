@@ -83,6 +83,7 @@ it('uses persistent Main cachedIconImage and cachedAutoIcon without 60-second re
     source: 'local',
     kind: 'local',
     candidate: false,
+    cacheExpiresAt: Date.now() + 24 * 60 * 60_000,
   }));
   const invoke = vi.fn();
   Object.assign(window, {
@@ -144,6 +145,36 @@ it('uses persistent Main cachedIconImage and cachedAutoIcon without 60-second re
     now.mockRestore();
     __resetProjectIconCacheForTests();
     await act(async () => root.unmount());
+  }
+});
+
+it('shows a stale disk icon while one shared refresh publishes the new image', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  __resetProjectIconCacheForTests();
+  h.owner = { id: 'stale-desktop' };
+  const stale = {
+    image: `cindy-media://blobs/${'a'.repeat(64)}.png`,
+    source: 'local', kind: 'local', candidate: false, cacheExpiresAt: Date.now() - 1,
+  };
+  const fresh = { ...stale, image: `cindy-media://blobs/${'b'.repeat(64)}.png`, cacheExpiresAt: Date.now() + 60_000 };
+  let finish!: (value: typeof fresh) => void;
+  const cachedAutoIcon = vi.fn(({ fetch }: { fetch: boolean }) => fetch
+    ? new Promise<typeof fresh>((resolve) => { finish = resolve; })
+    : Promise.resolve(stale));
+  Object.assign(window, { electronAPI: { localDb: { projectAliases: { cachedAutoIcon } } } });
+  const element = document.createElement('div');
+  const root = createRoot(element);
+  const props = { value: null, projectKey: '/repo', projectName: 'Repo', deviceId: 'pc' };
+  const images = () => Array.from(element.querySelectorAll('img'), (image) => image.getAttribute('src'));
+  try {
+    await act(async () => root.render(<><ProjectIcon {...props} /><ProjectIcon {...props} /></>));
+    expect(images()).toEqual([stale.image, stale.image]);
+    expect(cachedAutoIcon.mock.calls.map(([arg]) => arg.fetch)).toEqual([false, true]);
+    await act(async () => finish(fresh));
+    expect(images()).toEqual([fresh.image, fresh.image]);
+  } finally {
+    await act(async () => root.unmount());
+    __resetProjectIconCacheForTests();
   }
 });
 

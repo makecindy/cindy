@@ -123,7 +123,9 @@ export function createRemotePluginIconCache(store: RemotePluginIconCacheStore, n
         }
         const pruned = prunePluginIcons(nextIcons);
         const nextDeviceRefs: Record<string, string[]> = { ...current.deviceRefs };
-        const heldRefs = validRefs.filter((ref) => Object.hasOwn(pruned, ref));
+        const heldRefs = [...new Set([...validRefs, ...(current.deviceRefs[trimmed] ?? [])])]
+          .filter((ref) => Object.hasOwn(pruned, ref))
+          .slice(0, MAX_COMPOSER_KNOWN_ICONS);
         if (heldRefs.length > 0) nextDeviceRefs[trimmed] = heldRefs;
         else delete nextDeviceRefs[trimmed];
         // Drop icons no longer referenced by any device if needed only through LRU above.

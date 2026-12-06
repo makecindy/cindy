@@ -19,7 +19,8 @@ const INDEX_TMP_NAME = 'index.json.tmp';
 
 type DiskCacheFactory = (ownerKey: string) => ProjectIconDiskCache | null;
 
-const caches = new Map<string, ProjectIconDiskCache>();
+const caches = new Map<string, Promise<ProjectIconDiskCache | null>>();
+let clearing: Promise<void> | null = null;
 let customFactory: DiskCacheFactory | null = null;
 const deviceEvictListeners = new Set<(deviceId: string) => void>();
 
@@ -120,18 +121,21 @@ export async function openMobileProjectIconDiskCache(
 ): Promise<ProjectIconDiskCache | null> {
   const ownerKey = extractMobileProjectIconOwnerKey(owner);
   if (!ownerKey) return null;
+  if (clearing) return null;
   const existing = caches.get(ownerKey);
   if (existing) return existing;
-  if (customFactory) {
-    const created = customFactory(ownerKey);
-    if (created) caches.set(ownerKey, created);
-    return created;
-  }
-  const io = await createExpoIO(ownerKey);
-  if (!io) return null;
-  const created = createProjectIconDiskCache(io);
-  caches.set(ownerKey, created);
-  return created;
+  const factory = customFactory;
+  const pending = Promise.resolve().then(async () => {
+    if (factory) return factory(ownerKey);
+    const io = await createExpoIO(ownerKey);
+    return io ? createProjectIconDiskCache(io) : null;
+  }).catch(() => null).then((cache) => {
+    if (caches.get(ownerKey) !== pending) return null;
+    if (!cache) caches.delete(ownerKey);
+    return cache;
+  });
+  caches.set(ownerKey, pending);
+  return pending;
 }
 
 export async function evictMobileProjectIconDiskCacheForDevice(
@@ -147,23 +151,34 @@ export async function evictMobileProjectIconDiskCacheForDevice(
     }
   }
   await Promise.all(
-    [...caches.values()].map((cache) => cache.clearDevice(trimmed).catch(() => undefined)),
+    [...caches.values()].map(async (pending) => {
+      const cache = await pending;
+      await cache?.clearDevice(trimmed).catch(() => undefined);
+    }),
   );
 }
 
-export async function clearProjectIconDiskCache(): Promise<void> {
+export function clearProjectIconDiskCache(): Promise<void> {
+  if (clearing) return clearing;
   const activeCaches = [...caches.values()];
   caches.clear();
-  await Promise.all(activeCaches.map((cache) => cache.clearAll().catch(() => undefined)));
-  if (customFactory) return;
-  try {
-    const { Directory, Paths } = await import('expo-file-system');
-    if (!Directory || !Paths?.cache) return;
-    const root = new Directory(Paths.cache, ROOT_DIR_NAME);
-    if (root.exists) root.delete();
-  } catch {
-    /* best-effort directory cleanup */
-  }
+  const factory = customFactory;
+  clearing = (async () => {
+    await Promise.all(activeCaches.map(async (pending) => {
+      const cache = await pending;
+      await cache?.clearAll().catch(() => undefined);
+    }));
+    if (factory) return;
+    try {
+      const { Directory, Paths } = await import('expo-file-system');
+      if (!Directory || !Paths?.cache) return;
+      const root = new Directory(Paths.cache, ROOT_DIR_NAME);
+      if (root.exists) root.delete();
+    } catch {
+      return;
+    }
+  })().finally(() => { clearing = null; });
+  return clearing;
 }
 
 export function setProjectIconDiskCacheFactoryForTests(

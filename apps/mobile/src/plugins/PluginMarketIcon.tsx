@@ -1,7 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { Image as ExpoImage } from "expo-image";
-import { Puzzle } from "lucide-react";
+import { Puzzle } from "lucide-react-native";
 import { iconSize, radius, useTheme } from "@/theme";
 import type { ManagedMarketItem } from "./pluginManagementTypes";
 import { pluginMarketIconUri } from "./pluginMarketCatalog";
@@ -33,13 +33,24 @@ export function PluginMarketIcon({
   variant: keyof typeof EDGE;
 }) {
   const { colors } = useTheme();
-  const uri = pluginMarketIconUri(item);
+  const remoteUri = pluginMarketIconUri(item);
   const cacheKey = pluginMarketIconCacheKey(item, variant);
+  const [local, setLocal] = useState<{ key: string; uri: string }>();
+  useEffect(() => {
+    if (remoteUri || !cacheKey) return;
+    let live = true;
+    void Promise.resolve(ExpoImage.getCachePathAsync?.(cacheKey)).then((path) => {
+      if (path && live) setLocal({ key: cacheKey, uri: path.startsWith("file://") ? path : `file://${path}` });
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [cacheKey, remoteUri]);
+  const localUri = local && local.key === cacheKey ? local.uri : undefined;
+  const uri = remoteUri ?? localUri;
   const [failed, setFailed] = useState<string>();
   const box = { width: EDGE[variant], height: EDGE[variant], borderRadius: radius.container };
   const source = useMemo(
-    () => (uri ? (cacheKey ? { uri, cacheKey } : { uri }) : null),
-    [cacheKey, uri],
+    () => (uri ? (remoteUri && cacheKey ? { uri, cacheKey } : { uri }) : null),
+    [cacheKey, remoteUri, uri],
   );
   return source && failed !== uri ? (
     <ExpoImage

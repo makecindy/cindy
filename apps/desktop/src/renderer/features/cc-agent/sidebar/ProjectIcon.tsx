@@ -20,6 +20,7 @@ import {
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import { projectSymbolIcon } from './projectSymbolIcons';
+import type { CachedAutomaticProjectIcon } from '../../../../shared/deviceLinkIpc';
 export function ProjectIcon({
   value,
   projectKey,
@@ -192,11 +193,12 @@ const FAILURE_TTL_MS = 60_000;
 const AUTO_ICON_HIT_TTL_MS = 24 * 60 * 60_000;
 const AUTO_ICON_MISS_TTL_MS = 60 * 60_000;
 
-type IconValue = AutomaticProjectIcon | string | null;
+type IconValue = CachedAutomaticProjectIcon | string | null;
 interface IconEntry {
   until: number;
   value?: IconValue;
   promise: Promise<IconValue>;
+  preview?: Promise<CachedAutomaticProjectIcon | null>;
 }
 interface IconCachePolicy {
   successTtlMs: number;
@@ -205,11 +207,11 @@ interface IconCachePolicy {
 }
 const iconCache = new Map<string, IconEntry>();
 
-function parseCachedAutoIcon(value: unknown): AutomaticProjectIcon | null {
+function parseCachedAutoIcon(value: CachedAutomaticProjectIcon | null): CachedAutomaticProjectIcon | null {
   const draft = parseAutomaticProjectIcon(value);
-  if (draft) return draft;
+  if (draft) return { ...draft, cacheExpiresAt: value?.cacheExpiresAt };
   if (!value || typeof value !== 'object') return null;
-  const v = value as AutomaticProjectIcon;
+  const v = value;
   return (v.image === null || isProjectImage(v.image) || isProjectImageDraft(v.image)) &&
     typeof v.source === 'string' &&
     v.source.length <= 2048 &&
@@ -239,13 +241,13 @@ export function useAutomaticProjectIcon(
     if (!enabled) return;
     let live = true;
     const cachedAutoApi = window.electronAPI?.localDb?.projectAliases?.cachedAutoIcon;
+    const request = { deviceId: deviceId ?? null, projectKey };
     const item = sharedIconRequest(
       identity,
-      () =>
-        Promise.resolve(
-          typeof cachedAutoApi === 'function'
-            ? cachedAutoApi({ deviceId: deviceId ?? null, projectKey, fetch: true })
-            : deviceId
+      () => typeof cachedAutoApi === 'function'
+        ? cachedAutoApi({ ...request, fetch: true }).then(parseCachedAutoIcon)
+        : Promise.resolve(
+            deviceId
               ? window.electronAPI.deviceLink.invoke(
                   deviceId,
                   PROJECT_AUTO_ICON_CHANNEL,
@@ -253,7 +255,7 @@ export function useAutomaticProjectIcon(
                   { background: true },
                 )
               : window.electronAPI.localDb.projectAliases.autoIcon({ projectKey }),
-        ).then(typeof cachedAutoApi === 'function' ? parseCachedAutoIcon : parseAutomaticProjectIcon),
+          ).then(parseAutomaticProjectIcon),
       typeof cachedAutoApi === 'function'
         ? {
             successTtlMs: AUTO_ICON_HIT_TTL_MS,
@@ -261,7 +263,14 @@ export function useAutomaticProjectIcon(
             failureTtlMs: FAILURE_TTL_MS,
           }
         : undefined,
+      deviceId && typeof cachedAutoApi === 'function'
+        ? () => cachedAutoApi({ ...request, fetch: false }).then(parseCachedAutoIcon)
+        : undefined,
     );
+    void item.preview?.then((result) => {
+      if (result && live && isDataOwnerGenerationCurrent(owner))
+        setState({ identity, result, loading: false });
+    });
     void item.promise.then((result) => {
       if (live && isDataOwnerGenerationCurrent(owner))
         setState({ identity, result: typeof result === 'string' ? null : result, loading: false });
@@ -279,6 +288,7 @@ function sharedIconRequest(
   identity: string,
   read: () => Promise<AutomaticProjectIcon | string | null>,
   policy?: IconCachePolicy,
+  probe?: () => Promise<CachedAutomaticProjectIcon | null>,
 ) {
   let item = iconCache.get(identity);
   if (!item || item.until < Date.now()) {
@@ -288,24 +298,38 @@ function sharedIconRequest(
       if (!oldest.done) iconCache.delete(oldest.value);
     }
     let failed = false;
+    const preview = probe ? Promise.resolve().then(probe).catch(() => null) : undefined;
     const entry: IconEntry = {
       until: Infinity,
       value: previous,
+      preview,
       promise: Promise.resolve()
-        .then(read)
+        .then(async () => {
+          const cached = await preview;
+          if (cached) {
+            entry.value = cached;
+            if (typeof cached.cacheExpiresAt === 'number' && cached.cacheExpiresAt > Date.now()) return cached;
+          }
+          return read();
+        })
         .then((value) => {
+          if (probe && !value) {
+            failed = true;
+            return entry.value ?? null;
+          }
           entry.value = value;
           return value;
         })
         .catch((error: unknown) => {
           failed = true;
-          entry.value =
+          entry.value = probe ? entry.value :
             isTransientRemoteError(error) || isDeviceUnresponsiveRemoteError(error)
               ? previous
               : null;
           return entry.value ?? null;
         })
         .finally(() => {
+          entry.preview = undefined;
           if (!policy) {
             entry.until = Date.now() + FAILURE_TTL_MS;
             return;
@@ -315,6 +339,10 @@ function sharedIconRequest(
             return;
           }
           const value = entry.value;
+          if (value && typeof value === 'object' && typeof value.cacheExpiresAt === 'number') {
+            entry.until = value.cacheExpiresAt;
+            return;
+          }
           const hasImage =
             typeof value === 'string' ? value.length > 0 : Boolean(value && value.image);
           if (hasImage) {
