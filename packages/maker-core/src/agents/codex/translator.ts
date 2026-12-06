@@ -163,6 +163,8 @@ export interface CodexRuntimeState {
   pendingWebSearchInput: Map<string, WebSearchInput>;
   /** 已 emit 的 Web Search 输入，用于判断 completed 是否带来权威参数更新。 */
   emittedWebSearchInput: Map<string, WebSearchInput>;
+  /** 已 emit 的 sleep 等待时长，用于判断 updated / completed 是否补齐或更新时长。 */
+  emittedSleepDurationMs: Map<string, number | undefined>;
   /** Bounded fallback map of child threadId -> human subagent name for collab:* target resolution. */
   subagentNamesByThreadId: Map<string, string>;
   /** Bounded fallback set of currently active child threadIds for empty-receiver collab:wait calls. */
@@ -213,6 +215,7 @@ export function newCodexRuntimeState(): CodexRuntimeState {
     emittedToolUse: new Set(),
     pendingWebSearchInput: new Map(),
     emittedWebSearchInput: new Map(),
+    emittedSleepDurationMs: new Map(),
     subagentNamesByThreadId: new Map(),
     activeSubagentThreadIds: new Set(),
     lastAuthErrorKey: null,
@@ -802,6 +805,7 @@ export function translateOmittedItem(
     ctx.rt.reasoningSpeedParts,
     ctx.rt.pendingWebSearchInput,
     ctx.rt.emittedWebSearchInput,
+    ctx.rt.emittedSleepDurationMs,
   ]) {
     byItem.delete(id);
   }
@@ -3035,8 +3039,8 @@ function sleepItemDurationMs(item: SleepItem): number | undefined {
 }
 
 /**
- * Codex clock.sleep 等待步骤:started 发出 tool_use 供 UI/任务胶囊展示当前正在等待，
- * completed 补齐 tool_result 收口。缺失 started 时在 completed 补发 tool_use 保持配对。
+ * Codex clock.sleep 等待步骤:started/updated 发出 tool_use 供 UI/任务胶囊展示当前正在等待，
+ * 后续阶段若首次带出或更新 durationMs 则沿用同一 toolUseId 原位刷新，completed 补齐 tool_result 收口。
  */
 function handleSleep(
   phase: ItemPhase,
@@ -3046,27 +3050,41 @@ function handleSleep(
 ): void {
   const durationMs = sleepItemDurationMs(item);
   const input = durationMs !== undefined ? { durationMs } : {};
-  if (phase === 'started') {
-    if (ctx.rt.emittedToolUse.has(item.id)) return;
-    ctx.rt.emittedToolUse.add(item.id);
-    queue.push({
-      type: 'tool_use',
-      source: 'codex',
-      data: { toolUseId: item.id, toolName: 'sleep', input },
-    });
+  if (phase === 'started' || phase === 'updated') {
+    if (!ctx.rt.emittedToolUse.has(item.id)) {
+      ctx.rt.emittedToolUse.add(item.id);
+      ctx.rt.emittedSleepDurationMs.set(item.id, durationMs);
+      queue.push({
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: item.id, toolName: 'sleep', input },
+      });
+      return;
+    }
+    if (durationMs !== undefined && ctx.rt.emittedSleepDurationMs.get(item.id) !== durationMs) {
+      ctx.rt.emittedSleepDurationMs.set(item.id, durationMs);
+      queue.push({
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: item.id, toolName: 'sleep', input },
+      });
+    }
     return;
   }
-  if (phase === 'updated') return;
 
   const toolUseEmitted = ctx.rt.emittedToolUse.delete(item.id);
-  if (!toolUseEmitted) {
+  const prevDurationMs = ctx.rt.emittedSleepDurationMs.get(item.id);
+  ctx.rt.emittedSleepDurationMs.delete(item.id);
+  const effectiveDurationMs = durationMs ?? prevDurationMs;
+  const effectiveInput = effectiveDurationMs !== undefined ? { durationMs: effectiveDurationMs } : {};
+  if (!toolUseEmitted || (effectiveDurationMs !== undefined && effectiveDurationMs !== prevDurationMs)) {
     queue.push({
       type: 'tool_use',
       source: 'codex',
-      data: { toolUseId: item.id, toolName: 'sleep', input },
+      data: { toolUseId: item.id, toolName: 'sleep', input: effectiveInput },
     });
   }
-  const summary = durationMs !== undefined ? formatWaitDuration(durationMs) : 'done';
+  const summary = effectiveDurationMs !== undefined ? formatWaitDuration(effectiveDurationMs) : 'done';
   queue.push({
     type: 'tool_result_full',
     source: 'codex',

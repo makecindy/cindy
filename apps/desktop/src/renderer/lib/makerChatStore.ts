@@ -7372,7 +7372,7 @@ export function handleStreamEvent(
       const clientId = event.persistId ?? crypto.randomUUID();
 
       const existingUpdatableToolIdx =
-        toolName === 'update_plan' || toolName === 'web_search'
+        toolName === 'update_plan' || toolName === 'web_search' || toolName === 'sleep'
           ? finalized.messages.findIndex(
               (m) => m.role === 'tool_use' && m.toolName === toolName && m.toolUseId === toolUseId,
             )

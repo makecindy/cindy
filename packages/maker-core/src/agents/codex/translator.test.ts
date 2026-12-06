@@ -3644,6 +3644,33 @@ describe('translateItemNotification clock.sleep', () => {
       turnId: 'turn-a',
       item: { type: 'sleep', id: 'sleep-2' },
     } as never, q, ctx);
+    // Updated-first sleep surfaces immediately; later duration refreshes the same toolUseId in-place.
+    translateItemNotification('updated', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-3' },
+    } as never, q, ctx);
+    translateItemNotification('updated', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-3', durationMs: 30_000 },
+    } as never, q, ctx);
+    translateItemNotification('completed', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-3' },
+    } as never, q, ctx);
+    // Bare started followed by duration arriving only on completed refreshes tool_use before tool_result.
+    translateItemNotification('started', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-4' },
+    } as never, q, ctx);
+    translateItemNotification('completed', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-4', durationMs: 15_000 },
+    } as never, q, ctx);
 
     expect(warnings).toEqual([]);
     expect(await collect(q)).toEqual([
@@ -3676,6 +3703,46 @@ describe('translateItemNotification clock.sleep', () => {
         type: 'tool_result',
         source: 'codex',
         data: { toolUseIds: ['sleep-2'], summary: 'done' },
+      },
+      {
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: 'sleep-3', toolName: 'sleep', input: {} },
+      },
+      {
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: 'sleep-3', toolName: 'sleep', input: { durationMs: 30_000 } },
+      },
+      {
+        type: 'tool_result_full',
+        source: 'codex',
+        data: { toolUseId: 'sleep-3', fullText: '', isError: false },
+      },
+      {
+        type: 'tool_result',
+        source: 'codex',
+        data: { toolUseIds: ['sleep-3'], summary: '30s' },
+      },
+      {
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: 'sleep-4', toolName: 'sleep', input: {} },
+      },
+      {
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: 'sleep-4', toolName: 'sleep', input: { durationMs: 15_000 } },
+      },
+      {
+        type: 'tool_result_full',
+        source: 'codex',
+        data: { toolUseId: 'sleep-4', fullText: '', isError: false },
+      },
+      {
+        type: 'tool_result',
+        source: 'codex',
+        data: { toolUseIds: ['sleep-4'], summary: '15s' },
       },
     ]);
 

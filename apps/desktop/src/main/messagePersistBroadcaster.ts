@@ -1514,7 +1514,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   }
 
   function isUpdatableToolUse(toolName: string): boolean {
-    return toolName === 'update_plan' || toolName === 'web_search';
+    return toolName === 'update_plan' || toolName === 'web_search' || toolName === 'sleep';
   }
 
   /**
