@@ -2,7 +2,7 @@ import { sessionAllowsProjectMove, useSessionProjectMoveSheet } from './SessionP
 import { useEffect, useState } from 'react';
 import { Platform, useWindowDimensions } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { Button, HStack, Image, Rectangle, Text, ZStack } from '@expo/ui/swift-ui';
+import { Button, HStack, Image, Rectangle, RNHostView, Text, ZStack } from '@expo/ui/swift-ui';
 import {
   accessibilityAddTraits,
   accessibilityLabel,
@@ -21,6 +21,7 @@ import { TaskTagsPanel, type TaskTagsCompactState } from './TaskTags';
 import { NativeTagSwatch, NativeTaskTagsExpanded } from './TaskTagsNative';
 import { TAG_SWATCH, taskTagsPageTitle, useTaskTagsNativePage } from './taskTagsNativePage';
 import { SessionActionSheet } from './SessionActionSheet';
+import { SessionContextHeader } from './SessionContextHeader';
 import type { RemoteSession } from './types';
 import { buildSessionActionMenu, type SessionSwipeAction } from './swipeRowRegistry';
 import { useTheme, iconSize } from '@/theme';
@@ -182,6 +183,13 @@ function SessionOptionsExpoSheet({
       nativeEditMode={page === 'list' && tagPage.sorting}
       testID="home.sessionActions"
     >
+      {!tagsExpanded && session ? (
+        <Section>
+          <RNHostView matchContents={{ vertical: true }}>
+            <SessionContextHeader session={session} compact />
+          </RNHostView>
+        </Section>
+      ) : null}
       {!tagsExpanded ? (
         <Section>
           {regular.map((item) => (

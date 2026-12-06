@@ -8,6 +8,8 @@
  * - 现有覆盖缺口：既有 `RightSidebar` 测试不含 `group-thread` / `group-thread-list` / `dm-thread` 三类页签与
  *   `bot-group:` 虚拟桶的菜单过滤与弹出窗口聚焦分支。
  * - 最小失败输入：向群聊桶连续打开同一 `rootId` 话题、对已弹出 tab 再次打开、在群聊桶与任务桶下分别拉取创建菜单。
+ * - #15651：用已保存的私聊话题挂载独立窗口的实际页签体和任务工作树读取，
+ *   验证在没有工作树上下文和读权限时仍能显示回复框。
  * - tier：unit（jsdom，纯内存 store 与 mock IPC，无真实等待）。
  */
 import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
@@ -15,7 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: mocks.t }),
 }));
 
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
@@ -24,6 +26,7 @@ vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
 
 vi.mock('@/features/bots/botStore', () => ({
   useBotProfiles: () => [],
+  hasLoadedBotProfiles: () => true,
 }));
 
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
@@ -43,6 +46,24 @@ vi.mock('@/features/bots/ChatThreadPanel', async () => {
   };
 });
 
+vi.mock('@/features/bots/botDmThreads', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/features/bots/botDmThreads')>()),
+  useBotDmThreadList: () => mocks.dmThreads,
+}));
+
+vi.mock('@/features/cc-agent/CCAgentSessionView', async () => {
+  const { useTaskInfoWorktree } = await import('@/features/cc-agent/sidebar/sessionWorktreeInfo');
+  return {
+    CCAgentSessionView: ({ sessionIdProp, messageStreamHeader }: {
+      sessionIdProp: string;
+      messageStreamHeader: import('react').ReactNode;
+    }) => {
+      useTaskInfoWorktree({ id: sessionIdProp, workingDir: null }, true, { observeTelemetry: true });
+      return <>{messageStreamHeader}<textarea aria-label="Topic reply" /></>;
+    },
+  };
+});
+
 vi.mock('@/lib/sessionsStore', () => ({
   sessionsStore: {
     subscribe: () => () => {},
@@ -55,6 +76,8 @@ vi.mock('@/hooks/useAppShortcut', () => ({
 }));
 
 const mocks = vi.hoisted(() => ({
+  t: (key: string) => key,
+  dmThreads: { threads: new Map(), reload: vi.fn() },
   poppedOutIds: new Set<string>(),
   poppedOutByTopicKey: new Map<string, string>(),
   focusTabWindow: vi.fn(async () => undefined),
@@ -109,6 +132,7 @@ import {
   __testing as dataOwnerTesting,
   setDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { DmThreadTabBody } from '../plugins/dm-thread/DmThreadTabBody';
 import { GroupThreadTabBody } from '../plugins/group-thread/GroupThreadTabBody';
 
 let offVisibility: (() => void) | null = null;
@@ -156,6 +180,31 @@ afterEach(() => {
 });
 
 describe('RightSidebar topic tabs (group & companion DM)', () => {
+  // #15651: a persisted private topic opens directly in a detached renderer with no worktree IPC.
+  it('shows the companion topic reply box in a detached sidebar window', () => {
+    mocks.inSidebarWindow = true;
+    mocks.inSidebarTabWindow = true;
+    const listWorktrees = vi.fn(async () => []);
+    Object.assign(window.electronAPI, { worktreeListAll: listWorktrees });
+    render(
+      <DmThreadTabBody
+        active={false}
+        state={{ botId: 'companion', rootSessionId: 'dm', rootClientId: 'root', threadSessionId: 'topic' }}
+        ctx={{
+          sessionId: 'dm',
+          tabId: 'topic-tab',
+          workdir: '',
+          remoteHostId: null,
+          patchState: vi.fn(),
+          onVisibilityChange: () => () => {},
+          setCloseInterceptor: () => () => {},
+        }}
+      />,
+    );
+    expect(screen.getByRole('textbox', { name: 'Topic reply' })).toBeInstanceOf(HTMLTextAreaElement);
+    expect(listWorktrees).not.toHaveBeenCalled();
+  });
+
   it('uses the same group topic identity when the detached list has an older renderer snapshot', async () => {
     const topic = { groupId: 'g-stale', rootId: 'root-stale' };
     const mainTab = await openGroupThreadTab(topic);

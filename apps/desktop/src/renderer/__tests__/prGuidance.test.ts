@@ -36,9 +36,10 @@ const ok: PrStatusResult = {
 };
 
 describe('prGuidanceFor', () => {
-  it('gh 未安装 → install;gh 未登录 → login', () => {
+  it('gh 未安装 → install;gh 未登录 → login;组织需要 SAML SSO → refresh', () => {
     expect(prGuidanceFor(failed('gh-missing'))).toBe('install');
     expect(prGuidanceFor(failed('gh-not-logged-in'))).toBe('login');
+    expect(prGuidanceFor(failed('gh-sso-required'))).toBe('refresh');
   });
 
   it('用户做不了什么的失败、成功态与加载中都不引导(点击仍是打开 PR)', () => {
@@ -52,15 +53,21 @@ describe('prGuidanceFor', () => {
   it('点击无法兑现引导时退回打开 PR:远端 Agent 或只读输入框', () => {
     expect(prGuidanceFor(failed('gh-missing'), { remoteHostId: 'host-1' })).toBeNull();
     expect(prGuidanceFor(failed('gh-not-logged-in'), { remoteHostId: 'host-1' })).toBeNull();
+    expect(prGuidanceFor(failed('gh-sso-required'), { remoteHostId: 'host-1' })).toBeNull();
     expect(prGuidanceFor(failed('gh-missing'), { deviceLinkDeviceId: 'dev-1' })).toBeNull();
     expect(prGuidanceFor(failed('gh-not-logged-in'), { deviceLinkDeviceId: 'dev-1' })).toBeNull();
+    expect(prGuidanceFor(failed('gh-sso-required'), { deviceLinkDeviceId: 'dev-1' })).toBeNull();
     expect(prGuidanceFor(failed('gh-missing'), { readOnly: true })).toBeNull();
     expect(prGuidanceFor(failed('gh-not-logged-in'), { readOnly: true })).toBeNull();
+    expect(prGuidanceFor(failed('gh-sso-required'), { readOnly: true })).toBeNull();
     expect(prGuidanceFor(failed('gh-missing'), { remoteHostId: null, readOnly: false })).toBe(
       'install',
     );
     expect(prGuidanceFor(failed('gh-not-logged-in'), { deviceLinkDeviceId: undefined })).toBe(
       'login',
+    );
+    expect(prGuidanceFor(failed('gh-sso-required'), { deviceLinkDeviceId: undefined })).toBe(
+      'refresh',
     );
   });
 });
@@ -70,6 +77,9 @@ describe('prFailureCopyKey', () => {
     expect(prFailureCopyKey(failed('gh-missing'))).toBe('ccAgent.gitContext.pr.ghMissing');
     expect(prFailureCopyKey(failed('gh-not-logged-in'))).toBe(
       'ccAgent.gitContext.pr.ghNotLoggedIn',
+    );
+    expect(prFailureCopyKey(failed('gh-sso-required'))).toBe(
+      'ccAgent.gitContext.pr.ghSsoRequired',
     );
     expect(prFailureCopyKey(failed('not-found'))).toBe('ccAgent.gitContext.pr.notFound');
     expect(prFailureCopyKey(failed('no-token'))).toBe('ccAgent.gitContext.pr.statusUnknown');

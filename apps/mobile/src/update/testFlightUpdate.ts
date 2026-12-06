@@ -22,11 +22,14 @@ const DIGITS_ONLY_PATTERN = /^\d+$/;
 const ALLOWED_TESTFLIGHT_JOIN_URL_PATTERN = /^https:\/\/testflight\.apple\.com\/join\/[A-Za-z0-9_-]+(?:[/?#].*)?$/;
 const ALLOWED_TESTFLIGHT_SCHEME_PATTERN = /^itms-beta:\/\//i;
 
-export interface TestFlightGateInput {
+export interface DedicatedTestFlightIdentityInput {
   platform: string;
   isTestFlightBuild: boolean;
   isReviewMode: boolean;
   appBinaryVersion: string;
+}
+
+export interface TestFlightGateInput extends DedicatedTestFlightIdentityInput {
   cdnBaseUrl: string;
 }
 
@@ -34,6 +37,7 @@ export interface TestFlightReleaseRecord {
   tfVersion: string;
   buildNumber: string;
   formalVersion?: string;
+  noticeVersion?: string;
   testflightUrl: string;
   releaseNotes?: string;
   releaseNotesByLocale?: Record<string, string>;
@@ -43,6 +47,7 @@ export interface TestFlightUpdateTarget {
   tfVersion: string;
   buildNumber: string;
   formalVersion?: string;
+  noticeVersion?: string;
   testflightUrl: string;
   releaseNotes?: string;
 }
@@ -58,10 +63,25 @@ const NO_TF_UPDATE: TestFlightUpdateEvaluation = {
 };
 
 /**
- * 仅对专用 0.999.0 TestFlight 构建放行。
+ * 仅对专用 0.999.0 iOS TestFlight 构建放行。
  * Apple 正式包送审时 StoreKit 也会返回 sandbox(isTestFlightBuild=true),
- * 必须额外校验 appBinaryVersion === '0.999.0' 才能彻底隔离正式包与苹果审核机。
+ * 必须额外校验 platform === 'ios'、!isReviewMode 与 appBinaryVersion === '0.999.0'
+ * 才能彻底隔离 CN / Global 正式包与苹果审核机。
  */
+export function isDedicatedTestFlightBinary({
+  platform,
+  isTestFlightBuild,
+  isReviewMode,
+  appBinaryVersion,
+}: DedicatedTestFlightIdentityInput): boolean {
+  return (
+    platform === 'ios'
+    && isTestFlightBuild === true
+    && !isReviewMode
+    && String(appBinaryVersion ?? '').trim() === DEDICATED_TESTFLIGHT_VERSION
+  );
+}
+
 export function shouldCheckTestFlightUpdate({
   platform,
   isTestFlightBuild,
@@ -70,10 +90,12 @@ export function shouldCheckTestFlightUpdate({
   cdnBaseUrl,
 }: TestFlightGateInput): boolean {
   return (
-    platform === 'ios'
-    && isTestFlightBuild === true
-    && !isReviewMode
-    && String(appBinaryVersion ?? '').trim() === DEDICATED_TESTFLIGHT_VERSION
+    isDedicatedTestFlightBinary({
+      platform,
+      isTestFlightBuild,
+      isReviewMode,
+      appBinaryVersion,
+    })
     && String(cdnBaseUrl ?? '').trim() !== ''
   );
 }
@@ -106,6 +128,9 @@ export function parseTestFlightRelease(raw: unknown): TestFlightReleaseRecord | 
   };
   if (typeof v.formalVersion === 'string' && v.formalVersion.trim()) {
     record.formalVersion = v.formalVersion.trim();
+  }
+  if (typeof v.noticeVersion === 'string' && SEMVER_PATTERN.test(v.noticeVersion.trim())) {
+    record.noticeVersion = v.noticeVersion.trim();
   }
   if (typeof v.releaseNotes === 'string' && v.releaseNotes.trim()) {
     record.releaseNotes = v.releaseNotes.trim();
@@ -235,6 +260,7 @@ export function evaluateTestFlightUpdate({
       tfVersion: record.tfVersion,
       buildNumber: record.buildNumber,
       ...(record.formalVersion ? { formalVersion: record.formalVersion } : {}),
+      ...(record.noticeVersion ? { noticeVersion: record.noticeVersion } : {}),
       testflightUrl: record.testflightUrl,
       ...(releaseNotes ? { releaseNotes } : {}),
     },

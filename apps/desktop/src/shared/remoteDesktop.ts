@@ -8,7 +8,9 @@ import type {
   RemoteDesktopIceCandidate,
   RemoteDesktopIceReply,
   DesktopIceServer,
+  DesktopIceTransportPolicy,
 } from '@cindy/device-link';
+import type { DesktopHostDiagnostic } from './remoteDesktopDiagnostics';
 // Initial capture plus three lease-scoped audio retries; also bounds Main's grant.
 export const DESKTOP_AUDIO_RETRY_MS = [3_000, 10_000, 30_000] as const;
 export const DESKTOP_LOCAL = {
@@ -22,6 +24,7 @@ export const DESKTOP_LOCAL = {
   INPUT: 'remote-desktop:host-input',
   CHANNEL_REQUEST: 'remote-desktop:channel-request',
   VIEW_HEARTBEAT: 'remote-desktop:view-heartbeat',
+  DIAGNOSTIC: 'remote-desktop:host-diagnostic',
   NATIVE_FRAME: 'remote-desktop:native-frame',
   NATIVE_AUDIO: 'remote-desktop:native-audio',
   LIVE_SCREEN_FRAMES: 'remote-desktop:live-screen-frames',
@@ -34,6 +37,7 @@ export const DESKTOP_LOCAL = {
 } as const;
 export interface DesktopHostCommand {
   iceServers?: DesktopIceServer[];
+  iceTransportPolicy?: DesktopIceTransportPolicy;
   id: string;
   op:
     | 'offer'
@@ -74,6 +78,7 @@ export interface DesktopLocalState {
   enabled: boolean;
   permissionGuide?: boolean;
   windowsSupport?: WindowsDesktopSupport;
+  daemonSession?: 'viewing' | 'controlling';
 }
 export type DesktopHostReply =
   | string
@@ -125,6 +130,8 @@ export interface DesktopCaptureApi {
   onCommand(listener: (command: DesktopHostCommand) => void): () => void;
   reply(id: string, result: DesktopHostReply): Promise<void>;
   viewHeartbeat(lease: string): Promise<void>;
+  /** Privacy-safe ICE/route diagnostics projected by Main before logging. */
+  diagnostic?(lease: string, entry: DesktopHostDiagnostic): Promise<void>;
   /** `keyframe` asks for the full picture even when it has not changed, after
    * the caller cleared or lost what it drew. */
   nativeFrame(

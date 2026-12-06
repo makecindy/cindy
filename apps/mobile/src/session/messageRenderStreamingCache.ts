@@ -3,7 +3,7 @@ import {
   type AgentTaskUpdate,
 } from '@cindy/maker-shared/agent-task';
 import type { MessageRenderOptions } from '@cindy/maker-shared/message-render';
-import { isPlanUserBoundary } from '@cindy/maker-shared/message-render';
+import { isDeliveryProseText, isPlanUserBoundary } from '@cindy/maker-shared/message-render';
 import {
   answeredAsyncQuestionRequestId,
   isAnsweredAsyncQuestionClientId,
@@ -173,7 +173,7 @@ export function buildMobileStreamingRenderWindow(
         : undefined,
     )
   ) {
-    return buildTruncatedActiveTurnWindow({
+    const truncated = buildTruncatedActiveTurnWindow({
       boundaryIndex: stableAssistantBoundary,
       cacheKey,
       messages,
@@ -185,6 +185,9 @@ export function buildMobileStreamingRenderWindow(
       sessionId,
       taskUpdates,
     });
+    // The boundary sits inside the turn's process fold: keep the turn whole behind a history
+    // prefix instead of rebuilding the entire window for every delta.
+    if (truncated.prefix !== null || activeTurnStart <= 0) return truncated;
   }
   const cachedHistoryAsyncQuestionMeta = trustedPreviousBoundary?.mode === 'history'
     && trustedPreviousBoundary.messages.length === activeTurnStart
@@ -453,6 +456,7 @@ function buildTruncatedTurnPrefix(input: {
   const boundaryMessage = input.messages[boundaryIndex];
   const boundaryItemIndex = findTopLevelMessageItemIndex(input.items, boundaryMessage);
   if (boundaryItemIndex < 0) return null;
+  if (!input.items.slice(boundaryItemIndex + 1).some((item) => item.type === 'work_group')) return null;
   const prefixMessages = input.messages.slice(0, boundaryIndex + 1);
   return {
     asyncQuestionMeta: collectPrefixAsyncQuestionMetadata(prefixMessages, prefixMessages.length),
@@ -560,12 +564,14 @@ function stableAssistantBoundaryCanSplit(
   cachedPrefixMarkdownImageUrls?: ReadonlySet<string>,
   cachedPrefixAsyncQuestionMeta?: PrefixAsyncQuestionMetadata,
 ): boolean {
+  const boundaryText = contentToPreview(messages[boundaryIndex]?.content);
+  if (!isDeliveryProseText(boundaryText)) return false;
   // The boundary assistant is rebuilt with the active tail and then discarded as a duplicate.
   // If it contains an inline image, however, full-turn normalization may use it to remove an
   // earlier tool-media row. Keep that boundary in the full build so cross-boundary image dedupe
   // cannot diverge when the completed assistant and its following delta arrive in one batch.
   if (
-    collectMobileMarkdownImages(contentToPreview(messages[boundaryIndex]?.content)).length > 0
+    collectMobileMarkdownImages(boundaryText).length > 0
     || prefixHasRelocatedAsyncQuestion(messages, boundaryIndex + 1, cachedPrefixAsyncQuestionMeta)
   ) {
     return false;

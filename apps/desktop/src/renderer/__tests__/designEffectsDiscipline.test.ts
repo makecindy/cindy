@@ -40,6 +40,7 @@ const SHADOW_REGISTRY: Registry = {
 };
 
 const GRADIENT_REGISTRY: Record<string, { count: number; reason: string }> = {
+  'components/chat/AgentMessage.tsx': { count: 1, reason: 'Agent 汇报折叠正文的边缘渐隐遮罩（§2 collapsed-body masks）' },
   'components/chat/ChatAudioCard.tsx': { count: 1, reason: '没有封面的音频占位（2026-11-07 用户裁决保留）' },
   'components/chat/GhostToolCard.tsx': { count: 1, reason: 'GhostTool 闪光（exceptions/color.md §15.4）' },
   'components/chat/JumpToBottomChip.tsx': { count: 1, reason: '单色叠加悬停，不是视觉渐变' },
@@ -47,7 +48,10 @@ const GRADIENT_REGISTRY: Record<string, { count: number; reason: string }> = {
   'components/chat/PlanReviewBubble.tsx': { count: 1, reason: '折叠正文的边缘渐隐遮罩' },
   'components/login/LoginControls.tsx': { count: 1, reason: '单色叠加悬停，不是视觉渐变' },
   'components/new-chat/PickerSubTabs.tsx': { count: 1, reason: '模型选择器二级标签单行横滑的左右边缘渐隐遮罩（§2；2026-12-01 用户裁决方案 B）' },
+  'components/settings/SubscriptionCapacityStrip.tsx': { count: 1, reason: '「恢复到多少」的斜纹：单色硬边斜线图案，不是视觉渐变（§2 Recovery hatch，2026-12-05 用户裁决）' },
   'components/settings/WorkLouderCodexKeyboardLayout.tsx': { count: 1, reason: '硬件示意图的旋钮高光' },
+  'components/status/MixedBalanceCard.tsx': { count: 1, reason: '「恢复到多少」的斜纹：单色硬边斜线图案，不是视觉渐变（§2 Recovery hatch，2026-12-05 用户裁决）' },
+  'components/status/QuotaBar.tsx': { count: 1, reason: '「恢复到多少」的斜纹：单色硬边斜线图案，不是视觉渐变（§2 Recovery hatch，2026-12-05 用户裁决）' },
   'features/cc-agent/CCAgentSessionView.tsx': { count: 1, reason: '输入框上方的边缘渐隐' },
   'features/cc-agent/CCAgentSidebarUpper.tsx': { count: 2, reason: '侧栏列表的边缘渐隐遮罩' },
   'features/cc-agent/RolePillDropdown.tsx': { count: 2, reason: '横向滚动两端的边缘渐隐' },
@@ -55,8 +59,8 @@ const GRADIENT_REGISTRY: Record<string, { count: number; reason: string }> = {
   'features/cc-agent/lib/runningIndicatorPalette.ts': { count: 1, reason: '设置里光球颜色色块的流光预览（§2 Orb / Pixel Cat status palette，2026-12-01 负责人要求可自定义）' },
   'features/right-sidebar/TabBar.tsx': { count: 1, reason: '标签栏横向滚动的边缘渐隐遮罩' },
   'features/right-sidebar/plugins/review/DiffViewer/ImageDiffPreview.tsx': { count: 4, reason: '透明底棋盘格，不是视觉渐变' },
-  'styles/quota-tray.css': { count: 4, reason: 'Windows 托盘额度卡片：与 macOS 菜单栏面板相同的液柱玻璃槽，以及代替系统模糊材质的卡片背景（§2；2026-11-18 负责人裁决保留，PR #11277）' },
-  'styles/globals.css': { count: 26, reason: '字标扫光、折扣模型名的预算渐变（§2、exceptions/color.md §15.4）、列表与输入框的边缘渐隐遮罩（含评价列表顶部和桌面背景下消息列表底部）、单色叠层、输入框停止按钮的 AI 工作发光（composer.md、exceptions/motion.md；2026-11-18 负责人确认，2026-12-02 合简为单层无模糊流光）、选光球时状态文字的扫光（§2 Orb / Pixel Cat status palette）、状态动画取色浮层的色相滑条轨道、运行中工具活动组标题微光的透明度遮罩（§2、exceptions/motion.md）' },
+  'styles/quota-tray.css': { count: 5, reason: 'Windows 托盘额度卡片：与 macOS 菜单栏面板相同的液柱玻璃槽，以及代替系统模糊材质的卡片背景（§2；2026-11-18 负责人裁决保留，PR #11277）；另有液柱「恢复到多少」的斜纹：单色硬边斜线图案，不是视觉渐变（§2 Recovery hatch，2026-12-05 用户裁决）' },
+  'styles/globals.css': { count: 27, reason: '字标扫光、折扣模型名的预算渐变（§2、exceptions/color.md §15.4）、列表与输入框的边缘渐隐遮罩（含评价列表顶部和桌面背景下消息列表底部）、用户附图横向溢出的透明度遮罩（DESIGN.md 用户消息附图）、单色叠层、输入框停止按钮的 AI 工作发光（composer.md、exceptions/motion.md；2026-11-18 负责人确认，2026-12-02 合简为单层无模糊流光）、选光球时状态文字的扫光（§2 Orb / Pixel Cat status palette）、状态动画取色浮层的色相滑条轨道、运行中工具活动组标题微光的透明度遮罩（§2、exceptions/motion.md）' },
 };
 
 /** 这些是没有 Button 变体的裸按钮框，`enabled:hover:` 不会输给变体。 */

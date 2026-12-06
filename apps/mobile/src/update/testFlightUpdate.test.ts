@@ -7,6 +7,7 @@ import {
   evaluateTestFlightUpdate,
   fetchTestFlightRelease,
   isAllowedTestFlightUrl,
+  isDedicatedTestFlightBinary,
   parseTestFlightRelease,
   reconcileTestFlightManualOutcome,
   shouldCheckTestFlightUpdate,
@@ -24,6 +25,7 @@ describe('shouldCheckTestFlightUpdate — strict isolation from CN/Global formal
   };
 
   it('enables only for dedicated 0.999.0 iOS TestFlight builds', () => {
+    expect(isDedicatedTestFlightBinary(baseValid)).toBe(true);
     expect(shouldCheckTestFlightUpdate(baseValid)).toBe(true);
     expect(shouldCheckTestFlightUpdate({
       ...baseValid,
@@ -33,6 +35,11 @@ describe('shouldCheckTestFlightUpdate — strict isolation from CN/Global formal
 
   it('stays strictly disabled on formal App Store builds (including Apple App Store Review sandbox)', () => {
     // Production App Store build
+    expect(isDedicatedTestFlightBinary({
+      ...baseValid,
+      isTestFlightBuild: false,
+      appBinaryVersion: '0.1.47',
+    })).toBe(false);
     expect(shouldCheckTestFlightUpdate({
       ...baseValid,
       isTestFlightBuild: false,
@@ -40,6 +47,11 @@ describe('shouldCheckTestFlightUpdate — strict isolation from CN/Global formal
     })).toBe(false);
 
     // CRITICAL: Apple App Store Review runs formal 0.1.xx builds in StoreKit sandbox (isTestFlightBuild=true)
+    expect(isDedicatedTestFlightBinary({
+      ...baseValid,
+      isTestFlightBuild: true,
+      appBinaryVersion: '0.1.47',
+    })).toBe(false);
     expect(shouldCheckTestFlightUpdate({
       ...baseValid,
       isTestFlightBuild: true,
@@ -48,6 +60,9 @@ describe('shouldCheckTestFlightUpdate — strict isolation from CN/Global formal
   });
 
   it('stays disabled on Android, non-TestFlight iOS, review mode, or missing CDN base', () => {
+    expect(isDedicatedTestFlightBinary({ ...baseValid, platform: 'android' })).toBe(false);
+    expect(isDedicatedTestFlightBinary({ ...baseValid, isTestFlightBuild: false })).toBe(false);
+    expect(isDedicatedTestFlightBinary({ ...baseValid, isReviewMode: true })).toBe(false);
     expect(shouldCheckTestFlightUpdate({ ...baseValid, platform: 'android' })).toBe(false);
     expect(shouldCheckTestFlightUpdate({ ...baseValid, isTestFlightBuild: false })).toBe(false);
     expect(shouldCheckTestFlightUpdate({ ...baseValid, isReviewMode: true })).toBe(false);

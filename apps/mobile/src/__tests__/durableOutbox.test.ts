@@ -12,6 +12,7 @@ import {
   hasUncreatedHostSession,
   isDurableOutboxUnsent,
   observeDurableOutboxSending,
+  type DurableHistoryAnchor,
   type DurableOutboxRecord,
   type OutboxStorage,
 } from "../session/durableOutbox";
@@ -180,7 +181,7 @@ async function setup(storage = disk()) {
     })),
     enqueue: vi.fn(async (_r: DurableOutboxRecord) => projection()),
     cancel: vi.fn(async () => true),
-    history: vi.fn(async () => false),
+    history: vi.fn(async (): Promise<boolean | DurableHistoryAnchor> => false),
     bindProjection: () => () => {},
     cleanup: vi.fn(async () => {}),
     discardUploads: vi.fn(),
@@ -1523,6 +1524,95 @@ describe("app-owned delivery and reconciliation", () => {
     await createDurableOutboxDelivery({ ...deps, cacheHistory: async () => false }).run();
     expect(deps.enqueue.mock.calls.map(([record]) => record.item.clientId)).toEqual(['id-2']);
     expect(store.getSnapshot().find(record => record.item.clientId === 'id-1')?.historyConfirmed).toBe(true);
+  });
+  // Unit regression: when caching lags after history confirmation and the app later
+  // restarts after newer messages push the send out of the latest page, persisting
+  // historyAnchor lets cacheHistory settle the aged-out send without contacting the host.
+  it.each([true, false])('persists historyAnchor on caching lag and settles after restart without remote reads (durable=%s)', async (durable) => {
+    const anchor = { createdAt: '2026-12-05T07:44:36.000Z', rowid: 3929971 };
+    const first = await setup();
+    await first.store.add({ ...message(), state: durable ? 'host-owned' : 'confirming',
+      retrySafe: durable, prepared: { clientId: 'id-1' } as QueuedRemoteMessage });
+    first.deps.history.mockResolvedValue(anchor);
+    first.deps.projection.mockResolvedValue(durable ? projection('id-1', 'accepted')
+      : { pendingQueue: [] } as unknown as DeliveryProjection);
+    await createDurableOutboxDelivery({ ...first.deps, cacheHistory: async () => false }).run();
+    expect(first.store.getSnapshot()[0]).toMatchObject({
+      state: 'host-owned', historyConfirmed: true, historyAnchor: anchor,
+    });
+
+    const restarted = await setup(first.storage);
+    restarted.deps.projection.mockRejectedValue(new Error('offline'));
+    restarted.deps.history.mockRejectedValue(new Error('offline'));
+    const cacheRestored = vi.fn(async (record, passedAnchor) => {
+      expect(restarted.store.getSnapshot().includes(record)).toBe(true);
+      return (passedAnchor ?? record.historyAnchor)?.rowid === anchor.rowid;
+    });
+    await createDurableOutboxDelivery({ ...restarted.deps, cacheHistory: cacheRestored }).run();
+    expect(restarted.store.getSnapshot()).toEqual([]);
+    expect(restarted.deps.projection).not.toHaveBeenCalled();
+    expect(restarted.deps.history).not.toHaveBeenCalled();
+    expect(restarted.deps.cleanup).toHaveBeenCalledOnce();
+  });
+  // Unit regression: pre-fix persisted rows already have { state: 'host-owned',
+  // retrySafe: true, historyConfirmed: true } without historyAnchor. On modern v1
+  // hosts they must self-heal via around-client-id (or retire on removed receipt)
+  // instead of returning early forever, and never downgrade to state='failed'.
+  it('self-heals pre-fix historyConfirmed durable rows without historyAnchor on age-out, bridging, removal, and read errors', async () => {
+    const anchor = { createdAt: '2026-12-05T07:44:36.000Z', rowid: 3929971 };
+    // 1. Aged-out pre-fix row recovers anchor and retires immediately.
+    const agedOut = await setup();
+    await agedOut.store.add({ ...message('aged'), state: 'host-owned', retrySafe: true, historyConfirmed: true });
+    agedOut.deps.projection.mockResolvedValue(projection('aged', 'accepted'));
+    agedOut.deps.history.mockResolvedValue(anchor);
+    const cacheWithAnchor = vi.fn(async (record, passedAnchor) => {
+      expect(agedOut.store.getSnapshot().includes(record)).toBe(true);
+      return (passedAnchor ?? record.historyAnchor)?.rowid === anchor.rowid;
+    });
+    await createDurableOutboxDelivery({ ...agedOut.deps, cacheHistory: cacheWithAnchor }).run();
+    expect(agedOut.store.getSnapshot()).toEqual([]);
+    expect(agedOut.deps.history).toHaveBeenCalledOnce();
+    expect(agedOut.deps.cleanup).toHaveBeenCalledOnce();
+
+    // 2. While local view is still lagging/bridging, anchor is persisted once and not re-fetched.
+    const bridging = await setup();
+    await bridging.store.add({ ...message('bridge'), state: 'host-owned', retrySafe: true, historyConfirmed: true });
+    bridging.deps.projection.mockResolvedValue(projection('bridge', 'accepted'));
+    bridging.deps.history.mockResolvedValue(anchor);
+    const runner = createDurableOutboxDelivery({ ...bridging.deps, cacheHistory: async () => false });
+    await runner.run();
+    expect(bridging.store.getSnapshot()[0]?.historyAnchor).toEqual(anchor);
+    expect(bridging.deps.history).toHaveBeenCalledOnce();
+    runner.wake();
+    await runner.run();
+    expect(bridging.deps.history).toHaveBeenCalledOnce();
+
+    // 3. Row deleted/rewound/cleared on host retires via removed receipt.
+    const removed = await setup();
+    await removed.store.add({ ...message('gone'), state: 'host-owned', retrySafe: true, historyConfirmed: true });
+    removed.deps.projection.mockResolvedValue(projection('gone', 'removed'));
+    await createDurableOutboxDelivery({ ...removed.deps, cacheHistory: async () => false }).run();
+    expect(removed.store.getSnapshot()).toEqual([]);
+    expect(removed.deps.history).not.toHaveBeenCalled();
+    expect(removed.deps.cleanup).toHaveBeenCalledOnce();
+
+    // 4. Non-retryable reconciliation read failure never downgrades host-owned to failed.
+    const downgraded = await setup();
+    await downgraded.store.add({ ...message('keep'), state: 'host-owned', retrySafe: true, historyConfirmed: true });
+    downgraded.deps.projection.mockRejectedValue(Object.assign(new Error('denied'), { code: 'CHANNEL_NOT_ALLOWED' }));
+    await createDurableOutboxDelivery({
+      ...downgraded.deps, cacheHistory: async () => false, retryable: () => false,
+    }).run();
+    expect(downgraded.store.getSnapshot()[0]).toMatchObject({ state: 'host-owned', historyConfirmed: true });
+  });
+  it('skips a ledger row with a corrupt persisted historyAnchor', async () => {
+    const first = await setup();
+    await first.store.add({
+      ...message(), state: 'host-owned', historyConfirmed: true,
+      historyAnchor: { createdAt: 'not-a-date', rowid: 1 },
+    });
+    const reloaded = await setup(first.storage);
+    expect(reloaded.store.getSnapshot()).toEqual([]);
   });
   it('does not release a send if its owner changes while history is being cached', async () => {
     const { store, deps, deactivate } = await setup();

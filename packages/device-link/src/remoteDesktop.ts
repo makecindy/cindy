@@ -8,7 +8,11 @@ import {
   parseDesktopIceCandidates,
   type RemoteDesktopIceRequest,
 } from "./remoteDesktopIce";
-import { isDesktopIceRegion } from "./remoteDesktopIceConfig";
+import {
+  isDesktopIceRegion,
+  isDesktopIceRouteOverride,
+  type DesktopIceRouteOverride,
+} from "./remoteDesktopIceConfig";
 /** Additive, same-account business channel. Never broadcast screen data or input. */
 export const REMOTE_DESKTOP_CHANNEL = "device-link:remote-desktop:v1";
 export const REMOTE_DESKTOP_LEASE_MS = 12_000;
@@ -243,6 +247,8 @@ export interface RemoteDesktopCapabilities {
   trickleIce?: boolean;
   /** Accepts a locally selected TURN region on the existing media offer. */
   iceRegion?: boolean;
+  /** Accepts an explicit ICE route override (`all` / `direct` / `relay`) on the media offer. */
+  iceTransportPolicy?: boolean;
   systemAudio?: boolean;
   displayModes?: boolean;
   /** System mode changes can keep the lease and restore on disconnect. */
@@ -493,6 +499,7 @@ export type RemoteDesktopRequest =
       sdp: string;
       attemptId?: string;
       iceRegion?: string;
+      iceRoute?: DesktopIceRouteOverride;
       cursorOverlay?: boolean;
       settings?: RemoteDesktopVideoSettings;
     }
@@ -774,10 +781,13 @@ export function parseRemoteDesktopRequest(
       throw new Error("INVALID_REQUEST");
     if (v.iceRegion !== undefined && (!v.attemptId || !isDesktopIceRegion(v.iceRegion)))
       throw new Error("INVALID_REQUEST");
+    if (v.iceRoute !== undefined && !isDesktopIceRouteOverride(v.iceRoute))
+      throw new Error("INVALID_REQUEST");
     const overlay = {
       ...(v.cursorOverlay === true ? { cursorOverlay: true } : {}),
       ...(v.attemptId === undefined ? {} : { attemptId: v.attemptId }),
       ...(v.iceRegion === undefined ? {} : { iceRegion: v.iceRegion }),
+      ...(v.iceRoute === undefined ? {} : { iceRoute: v.iceRoute }),
     };
     if (v.settings === undefined)
       return { op: v.op, lease, sdp: v.sdp, ...overlay };

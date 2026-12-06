@@ -67,6 +67,35 @@ it('caps encoding at two jobs even when a running caller aborts', async () => {
   await Promise.all(jobs);
 });
 
+// Unit: preview encoding can stall without a caller abort. An oversized JPEG
+// signature and a deferred encoder expose the timeout and late cache behavior.
+it('falls back within five seconds and shares the still-running preview', async () => {
+  const bytes = Buffer.alloc(300_001);
+  bytes.set([0xff, 0xd8, 0xff]);
+  const preview = { bytes: bytes.subarray(0, 3), mimeType: 'image/jpeg', width: 1, height: 1, changed: true, cacheKey: 'test' };
+  let finish!: () => void;
+  const encode = vi.fn(async () => {
+    await new Promise<void>(resolve => { finish = resolve; });
+    return preview;
+  });
+  const processor = createInlineImagePreprocessor(() => true, encode);
+  const input = { bytes, mimeType: 'image/jpeg', route: {}, signal: new AbortController().signal };
+  vi.useFakeTimers();
+  try {
+    const first = processor.prepare(input);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await first).toBeNull();
+
+    const second = processor.prepare(input);
+    expect(encode).toHaveBeenCalledOnce();
+    finish();
+    expect(await second).toBe(preview);
+    expect(await processor.prepare(input)).toBe(preview);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 // Unit regression: resizer and proxy used separate provenance registries, causing
 // two lossy JPEG encodes. Real resizer output must bypass the proxy encoder.
 it('does not encode a JPEG again after the user-attachment resizer', async () => {

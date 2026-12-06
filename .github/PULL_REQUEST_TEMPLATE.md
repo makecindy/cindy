@@ -123,3 +123,4 @@ docs/dev-rules/mobile-development.md 的「冷更边界」。 -->
   和每次通知触发几次 list/扫描/IPC/写事务（读远程数据再写远程调用次数和回包字节），以及隐藏或
   卸载后是否停止（见 `docs/dev-rules/engineering-conventions.md` §8；远程读取同时见
   `docs/dev-rules/server-channel-review.md`）
+- [ ] 如用户操作、界面入口或报错发生变化，已同步 `apps/docs` 或说明自动同步会从哪些来源更新。

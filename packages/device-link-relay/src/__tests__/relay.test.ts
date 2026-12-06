@@ -4,11 +4,11 @@
  *   用真实 ws 客户端与 fetch 断言设备能看到的协议结果(hello-ack、转发帧、relay-error、关闭码、
  *   REST 状态码与响应体、持久化后的凭证与名字)。
  * - Bug/规则依据:docs/self-hosted-relay-plan.md §5.2、§6(线协议必须与官方 relay 对齐,客户端才能
- *   不改协议直接连);§8 安全(凭证认证、加入码一次性、主人才能管理、媒体签名地址)。
+ *   不改协议直接连);§8 安全(凭证认证、加入码一次性、用户才能管理、媒体签名地址)。
  * - 现有覆盖缺口:新包,此前没有中转服务端实现;scripts/device-link/relayFixture.ts 只是测试用假中转。
  *   agent-net 数据报转发(docs/agent-net-plan.md 第 7 步)默认关闭,关闭时 `/relay/info` 与升级路径必须和以前一样。
  * - 最小失败输入:每条用例各对应一个结果分支,例如伪造 src、重复使用加入码、成员调用管理接口、
- *   篡改媒体签名、上传超过声明大小、同意时附的证书不是发给申请里那把公钥、加入链接里的主人公钥与中转不符。
+ *   篡改媒体签名、上传超过声明大小、同意时附的证书不是发给申请里那把公钥、加入链接里的所有者公钥与中转不符。
  * - tier:unit。只用本机回环端口与临时目录,无外部服务;过期用注入时钟,不做真实等待。
  * - 实测耗时:见 PR 描述(单文件本机运行)。
  */
@@ -30,6 +30,7 @@ import {
   fetchRelayInfo,
   issueRelayDeviceCert,
   parseRelayJoinLink,
+  parseDesktopIceConfig,
   RelayJoinError,
   remoteDesktopVideoIcePath,
   resolveDesktopVideoIceConfig,
@@ -44,6 +45,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { createDeviceCredential, initializeRelay, startRelayServer, type RelayServerHandle } from '../index';
 import { startChallengeServer } from '../certificates';
+import { turnIceConfig } from '../turn';
 import { DEFAULT_MEDIA_LIMITS, MediaStore } from '../media';
 
 const OWNER_USER = 'user-owner';
@@ -68,7 +70,8 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function setup(options: { publicUrl?: string; trustProxyHeaders?: boolean; agentNet?: boolean } = {}): Promise<Harness> {
+async function setup(options: { publicUrl?: string; trustProxyHeaders?: boolean; agentNet?: boolean;
+  turnUrl?: string; turnReady?: (relayId: string) => Promise<boolean> } = {}): Promise<Harness> {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'cindy-relay-test-'));
   const owner = createDeviceCredential();
   const ownerKey = createRelaySigningKey(crypto);
@@ -139,7 +142,7 @@ function deviceKeys(h: Harness, deviceId: string) {
   return { publicKey: key.publicKey, proof };
 }
 
-/** 主人为申请里的公钥签发成员证书。 */
+/** 用户为申请里的公钥签发成员证书。 */
 function memberCert(h: Harness, deviceId: string, publicKey: string) {
   return issueRelayDeviceCert(crypto, h.ownerKey.seed, { relayId: h.relayId, deviceId, publicKey, role: 'member', issuedAt: 2 });
 }
@@ -247,6 +250,40 @@ function rawRequest(port: number, upgrade = false): Promise<string> {
 }
 
 describe('device-link relay wire contract', () => {
+  // Unit: the real eturnal 1.12.3 'password' command produced this vector
+  // for a public fixture key. API-shape tests cannot detect an incompatible MAC.
+  it('issues the password accepted by the pinned eturnal TURN REST verifier', () => {
+    const result = turnIceConfig('turns:relay.example.test:443?transport=tcp',
+      'interop-fixture-key', 'test-device', Date.UTC(2030, 0, 1));
+    expect(result.iceServers[0]).toMatchObject({
+      username: '1893459600:d2c0f957e8a9d9ff5cb17ea8',
+      credential: 'e601L2VheqM4W5GgQvXRAnhtXfg=',
+    });
+  });
+  // V1 media used to return 404 even for an authenticated owner. Exercise the
+  // real HTTP route and client parser, including readiness and device removal.
+  // Unit, same disposable relay fixture as the other wire-contract tests.
+  it('issues scoped ICE tickets to paired devices only after media is ready', async () => {
+    let ready = false;
+    const endpoint = 'turns:relay.example.test:443?transport=tcp';
+    const h = await setup({ turnUrl: endpoint, turnReady: async () => ready });
+    const get = (credential?: string) => api(h.base, 'GET', '/api/device-link/ice-servers', { credential });
+    expect((await get(h.ownerCredential)).status).toBe(404);
+    ready = true;
+    expect((await get()).status).toBe(401);
+    const member = await pair(h, 'media-viewer');
+    const owner = await get(h.ownerCredential), viewer = await get(member);
+    const entries = parseDesktopIceConfig(viewer.json, h.clock.now);
+    expect(entries[0].urls).toContain(endpoint);
+    expect(entries[0].urls.some(url => url.startsWith('stun:'))).toBe(true);
+    expect(entries[0].credential).not.toBe(owner.json.iceServers[0].credential);
+    expect((await get(member)).json).toEqual(viewer.json);
+    // Main's per-peer video lookup adds a query to the same route; it must get the same ticket.
+    expect((await api(h.base, 'GET', remoteDesktopVideoIcePath('test-device'), { credential: member })).json)
+      .toEqual(viewer.json);
+    await api(h.base, 'DELETE', '/api/device-link/devices/media-viewer', { credential: h.ownerCredential });
+    expect((await get(member)).status).toBe(401);
+  });
   // Loopback: the peer query is part of the existing authenticated ICE route. The
   // ungrouped relay has no TURN provisioning or reason to change its wire.
   it('authenticates the peer-scoped ICE route and retains its deliberate 404 fallback', async () => {
@@ -259,6 +296,12 @@ describe('device-link relay wire contract', () => {
       throw Object.assign(new Error('API response'), { status: response.status });
     });
     expect(selectDesktopAnswerIce(configured).kind).toBe('stun');
+    // Self-hosted relay has no TURN; even a manual 'relay' request stays on 'all' instead of deadlocking.
+    expect(selectDesktopAnswerIce(configured, undefined, 'relay')).toMatchObject({
+      kind: 'stun',
+      iceTransportPolicy: 'all',
+      hasTurn: false,
+    });
   });
   // 上传开始时签名 URL 被消费,但流仍持有声明大小的配额;过期也不能让并发上传绕过总量。
   // 生产 MediaStore 入口 + 真实文件/流,仅响应对象为桩,无网络与真实等待。tier: unit。
@@ -478,7 +521,7 @@ describe('pairing and administration', () => {
 
     const pending = await api(h.base, 'GET', '/api/device-link/relay/admin/pair-requests', { credential: h.ownerCredential });
     expect(pending.json.requests).toMatchObject([{ deviceId: 'laptop-2', verifyCode: submitted.json.verifyCode, ...keys }]);
-    // 同意必须附主人为申请里这把公钥签发的证书:没有证书、证书发给别的公钥都不算同意。
+    // 同意必须附用户为申请里这把公钥签发的证书:没有证书、证书发给别的公钥都不算同意。
     const approvePath = `/api/device-link/relay/admin/pair-requests/${submitted.json.requestId}/approve`;
     expect((await api(h.base, 'POST', approvePath, { credential: h.ownerCredential, body: {} })).status).toBe(400);
     const otherKey = createRelaySigningKey(crypto).publicKey;
@@ -566,7 +609,7 @@ describe('joining through the shared client helpers (Desktop / Mobile path)', ()
     return parseRelayJoinLink(buildRelayJoinLink({ baseUrl: h.base, code, ownerPublicKey, pairSecret, app: 'cindycn' }))!;
   }
 
-  /** 主人电脑的同意动作:签发证书并同意。 */
+  /** 所有者电脑的同意动作:签发证书并同意。 */
   async function approveAsOwner(h: Harness, requestId: string, deviceId: string) {
     const pending = await api(h.base, 'GET', '/api/device-link/relay/admin/pair-requests', { credential: h.ownerCredential });
     const request = pending.json.requests.find((r: { requestId: string }) => r.requestId === requestId);
@@ -604,14 +647,14 @@ describe('joining through the shared client helpers (Desktop / Mobile path)', ()
     await expect(declinedWait).rejects.toBeInstanceOf(RelayJoinError);
     await expect(declinedWait).rejects.toMatchObject({ code: 'REJECTED' });
 
-    // 主人停用中转:成员收到 4410(客户端据此停止重连并提示「中转已停用」)。
+    // 用户停用中转:成员收到 4410(客户端据此停止重连并提示「中转已停用」)。
     const member = await connect(h, result.credential, false);
     await h.handle.close({ retire: true });
     expect((await member.closed).code).toBe(4410);
   });
 
   it('refuses a certificate from an owner other than the one in the join link', async () => {
-    // 链接里的主人公钥与中转实际的主人不符(例如中转被换成别人的):证书核对失败,不能加入。
+    // 链接里的所有者公钥与中转实际的用户不符(例如中转被换成别人的):证书核对失败,不能加入。
     const h = await setup();
     const info = await fetchRelayInfo(relayFetch, h.base);
     const link = await joinLink(h, createRelaySigningKey(crypto).publicKey);

@@ -1,5 +1,42 @@
 import type { InteractionDecision } from '@cindy/maker-core';
 
+export interface SessionExecutionPauseInteractions {
+  pending: ReadonlyMap<string, { sessionId: string; deferredDecision?: InteractionDecision;
+    timeoutId?: ReturnType<typeof setTimeout>; timeoutDeadlineAt?: number; timeoutRemainingMs?: number }>;
+  resolve(requestId: string, decision: InteractionDecision): void;
+  resumeTimeout(requestId: string): void;
+}
+
+/** Toggle owner execution pause and sync pending interaction timers/deferred decisions. */
+export function applySessionExecutionPause(
+  id: string,
+  paused: boolean,
+  deps: {
+    coordinator: {
+      setExecutionPaused(id: string, paused: boolean): void;
+      isExecutionPaused?(id: string): boolean;
+    };
+    interactions?: SessionExecutionPauseInteractions;
+  },
+): void {
+  deps.coordinator.setExecutionPaused(id, paused);
+  for (const [requestId, entry] of deps.interactions?.pending ?? []) {
+    if (entry.sessionId !== id) continue;
+    if (paused) {
+      if (entry.timeoutId !== undefined) clearTimeout(entry.timeoutId);
+      entry.timeoutId = undefined;
+      if (entry.timeoutDeadlineAt !== undefined) entry.timeoutRemainingMs = Math.max(0, entry.timeoutDeadlineAt - Date.now());
+      entry.timeoutDeadlineAt = undefined;
+    } else if (!deps.coordinator.isExecutionPaused?.(id)) {
+      if (entry.deferredDecision) {
+        const decision = entry.deferredDecision;
+        entry.deferredDecision = undefined;
+        deps.interactions!.resolve(requestId, decision);
+      } else deps.interactions!.resumeTimeout(requestId);
+    }
+  }
+}
+
 /** Agent and plugin calls share the input owner and native compact transaction. */
 export async function runSessionExecutionAction(params: {
   targetSessionId: string;
@@ -13,7 +50,7 @@ export async function runSessionExecutionAction(params: {
     setExecutionPaused(id: string, paused: boolean): void;
     isExecutionPaused(id: string): boolean;
     isQueuePaused(id: string): boolean;
-    getWorkdirBlockedQueueHead(id: string): string | undefined;
+    getQueueBlockAfterResume(id: string): { code: string; queuedMessageId: string; nextAction: string; message: string } | undefined;
     resume(id: string): unknown;
     retryLastErrorWithOutcome(id: string, expectedQueueHeadClientId?: string, expectedSwitchRevision?: number,
       guards?: { beforeMutation?: () => Promise<void>; beforeDelivery?: () => Promise<void>; ownerConfirmed?: boolean }): Promise<{
@@ -22,12 +59,7 @@ export async function runSessionExecutionAction(params: {
   };
   persist(id: string): Promise<void>;
   compact(id: string, instructions: string | undefined, beforeMutation: () => Promise<void>, beforeDelivery: () => Promise<void>): Promise<unknown>;
-  interactions?: {
-    pending: ReadonlyMap<string, { sessionId: string; deferredDecision?: InteractionDecision;
-      timeoutId?: ReturnType<typeof setTimeout>; timeoutDeadlineAt?: number; timeoutRemainingMs?: number }>;
-    resolve(requestId: string, decision: InteractionDecision): void;
-    resumeTimeout(requestId: string): void;
-  };
+  interactions?: SessionExecutionPauseInteractions;
 }) {
   const { targetSessionId: id, action, beforeMutation } = params;
   const { coordinator } = deps;
@@ -47,20 +79,7 @@ export async function runSessionExecutionAction(params: {
   }
   if (action === 'pause' || action === 'resume') {
     const paused = action === 'pause';
-    coordinator.setExecutionPaused(id, paused);
-    for (const [requestId, entry] of deps.interactions?.pending ?? []) {
-      if (entry.sessionId !== id) continue;
-      if (paused) {
-        if (entry.timeoutId !== undefined) clearTimeout(entry.timeoutId);
-        entry.timeoutId = undefined;
-        if (entry.timeoutDeadlineAt !== undefined) entry.timeoutRemainingMs = Math.max(0, entry.timeoutDeadlineAt - Date.now());
-        entry.timeoutDeadlineAt = undefined;
-      } else if (entry.deferredDecision) {
-        const decision = entry.deferredDecision;
-        entry.deferredDecision = undefined;
-        deps.interactions!.resolve(requestId, decision);
-      } else deps.interactions!.resumeTimeout(requestId);
-    }
+    applySessionExecutionPause(id, paused, { coordinator, interactions: deps.interactions });
     if (!paused) coordinator.resume(id);
   } else {
     const { outcome } = await coordinator.retryLastErrorWithOutcome(id, undefined, undefined,
@@ -73,17 +92,12 @@ export async function runSessionExecutionAction(params: {
   }
   await deps.persist(id);
   await beforeMutation();
-  const blockedHead = action === 'resume' ? coordinator.getWorkdirBlockedQueueHead(id) : undefined;
+  const queueBlock = action === 'resume' ? coordinator.getQueueBlockAfterResume(id) : undefined;
   return { ok: true as const, result: {
     // Recovery has entered the queue; dispatch may still be paused or waiting.
     ...(action === 'retry' ? { status: 'requested' as const } : {}),
     executionPaused: coordinator.isExecutionPaused(id),
     queuePaused: coordinator.isQueuePaused(id),
-    ...(blockedHead ? { queueBlock: {
-      code: 'WORKDIR_MISSING',
-      queuedMessageId: blockedHead,
-      nextAction: 'retry',
-      message: 'Restore the working directory, then retry the queued message.',
-    } } : {}),
+    ...(queueBlock ? { queueBlock } : {}),
   } };
 }

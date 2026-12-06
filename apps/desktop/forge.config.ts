@@ -24,6 +24,11 @@ import { prunePackagedRuntime, prunePackagedMigrationSnapshots } from './forge-p
 import { copyRuntimeDependencyTrees as copyRuntimeTrees } from './forge-runtime-deps';
 import { packagedResourcesPath, stagePackagedThirdPartyNotices } from './forge-third-party-notices';
 import { stageMacPermissionLocales } from './forge-mac-locales';
+import { stageRemoteDaemonExtraResource } from './forge-remote-daemon';
+import {
+  signOneWindowsPeWithExternalCommand,
+  signPackagedWindowsBinaries,
+} from './forge-windows-signing';
 import {
   swiftTargetTriple,
   swiftTargetTriplesForForgeArch,
@@ -38,6 +43,14 @@ import {
 const _require = createRequire(__filename);
 const DESKTOP_PACKAGE_VERSION = (_require('./package.json') as { version: string }).version;
 const CINDY_SOURCE_METADATA_PATH = path.join(__dirname, 'resources', 'cindy-source.json');
+const REMOTE_DAEMON_RELEASE_DIR = process.env.CINDY_REMOTE_DAEMON_RELEASE_DIR?.trim();
+const REMOTE_DAEMON_STAGE = REMOTE_DAEMON_RELEASE_DIR
+  ? fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-packaged-remote-daemon-'))
+  : undefined;
+const REMOTE_DAEMON_RESOURCE = REMOTE_DAEMON_STAGE ? path.join(REMOTE_DAEMON_STAGE, 'remote-daemon') : undefined;
+if (REMOTE_DAEMON_STAGE) {
+  process.once('exit', () => fs.rmSync(REMOTE_DAEMON_STAGE, { recursive: true, force: true }));
+}
 
 function resolveSourceCommit(): string {
   try {
@@ -566,114 +579,8 @@ function patchUpdaterManifest(exePath: string): void {
 }
 
 /**
- * 递归收集目录下所有 .exe 的绝对路径（目录不存在返回空数组）。用于给 node-pty
- * 这类内部布局随重编 / 版本变化的原生依赖做"按需签名"，不硬编码易漂的子路径。
- */
-function collectExeFilesRecursively(dir: string): string[] {
-  const out: string[] = [];
-  try {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) out.push(...collectExeFilesRecursively(full));
-      else if (entry.isFile() && entry.name.toLowerCase().endsWith('.exe')) out.push(full);
-    }
-  } catch {
-    // 目录不存在（非 Windows 包 / node-pty 未解包）——返回空
-  }
-  return out;
-}
-
-/**
- * 用外部签名命令签单个 exe。命令模板来自 CINDY_WIN_SIGN_CMD 环境变量,其中的
- * `{file}` 占位符会被替换为目标 exe 的绝对路径(发布方在自己的构建环境注入,
- * 例如接 signtool 或自建签名服务;仓库本身不绑定任何签名实现)。
- * postPackage 的包内 exe 循环 与 NSIS maker 的 customSign
- * (installer + uninstaller) 共用这一处,签名逻辑单点、不 fork。
- * 失败即抛（调用方 postPackage / customSign 会让整个 make 失败,避免发出漏签包）。
- */
-function signOneExeWithExternalCommand(exePath: string, commandTemplate: string): void {
-  const command = commandTemplate.replaceAll('{file}', `"${exePath}"`);
-  console.log(`[forge:sign] signing ${path.basename(exePath)}...`);
-  const r = spawnSync(command, { stdio: 'inherit', shell: true });
-  if (r.error) throw new Error(`[forge:sign] sign command spawn failed: ${r.error.message}`);
-  if (r.status !== 0)
-    throw new Error(`[forge:sign] sign command exited ${r.status} for ${exePath}`);
-}
-
-/**
- * 把 packaged 目录内的所有 .exe 都用外部签名命令签一遍。
- * 触发时机：electron-forge 的 postPackage（package 完、makers 跑前），所以
- * NSIS Setup.exe 拿到的、以及 publish 阶段从 packagedDir 打的热更 ZIP 拿到的，
- * 都是已签名版本——彻底解决 hot-update 后 spawn updater EACCES 的问题
- * (Win 严格策略机器拒绝从 %TEMP% 启动未签名 exe)。
- *
- * NSIS 安装器自身(Setup.exe)与卸载器(Uninstall <App>.exe)不在这里签——它们由
- * makers 阶段生成,由 getAppBuilderConfig 的 win.sign(customSign)统一签,同样走
- * signOneExeWithExternalCommand。见 makers 定义处注释。
- *
- * 没有 CINDY_WIN_SIGN_CMD 时静默跳过，不影响本地 dev / 无签名环境的 packaging。
- */
-function signPackagedExes(buildPath: string): void {
-  if (process.platform !== 'win32') return;
-  const signCmd = process.env.CINDY_WIN_SIGN_CMD;
-  if (!signCmd) {
-    console.log('[forge:postPackage] CINDY_WIN_SIGN_CMD not set — skipping exe signing');
-    return;
-  }
-
-  // 路径写死：跟 forge 的 packagerConfig.extraResource + Electron 输出布局对齐。
-  // 新增第三方 exe 时往这里加一行即可。
-  //
-  // postPackage 时 buildPath 是 packaged 后的最终目录(asar 已经打完),所以
-  // 第三方 exe 通过 asar.unpack 释放的路径前缀是 resources/app.asar.unpacked/...
-  // 跟 extraResource 注入的(resources/...)不一样,别搞混。
-  // loudness 自带的 .exe 也在这里签:不签的话企业 EDR / Smart App Control 可能
-  // 把它当未知未签名第三方进程拦下,影响"录音时静音"功能。
-  const exes = [
-    path.join(buildPath, `${CINDY_EXE}.exe`),
-    path.join(buildPath, 'resources', UPDATER_EXE),
-    path.join(
-      buildPath,
-      'resources',
-      'app.asar.unpacked',
-      'node_modules',
-      'loudness',
-      'impl',
-      'windows',
-      'adjust_get_current_system_volume_vista_plus.exe',
-    ),
-  ];
-
-  // node-pty 在 Windows 上通过 spawn winpty-agent.exe / conpty/OpenConsole.exe 驱动
-  // PTY。自本次把 node-pty 纳入 asar.unpack 后，这些非 .node 的 PE 可执行文件会被释放
-  // 到 app.asar.unpacked，但和上面的 loudness.exe 一样需要签名——否则企业 EDR / Smart
-  // App Control 会把未签名第三方进程拦下，导致终端启动失败。node-pty 内部布局
-  // （build/Release vs prebuilds、conpty 子目录）随重编 / 版本变化，这里递归扫描按需
-  // 签，避免硬编码易漂的子路径。
-  exes.push(
-    ...collectExeFilesRecursively(
-      path.join(buildPath, 'resources', 'app.asar.unpacked', 'node_modules', 'node-pty'),
-    ),
-    // 递归整个 resources/tools（extraResource 注入的第三方 CLI）：覆盖
-    // android-platform-tools/adb.exe + ripgrep/rg.exe + 未来新增的 tool exe。
-    // 之前只递归了 android-platform-tools,漏了 ripgrep/rg.exe——rg 与 adb 同为
-    // 未签名第三方 exe,会被运行时 spawn(项目内 grep/search),未签同样被严格策略 /
-    // EDR 拦。扩到整个 tools/ 一次覆盖,新增工具免维护。
-    ...collectExeFilesRecursively(path.join(buildPath, 'resources', 'tools')),
-  );
-
-  for (const exe of exes) {
-    if (!fs.existsSync(exe)) {
-      console.warn(`[forge:postPackage] skip (missing): ${exe}`);
-      continue;
-    }
-    signOneExeWithExternalCommand(exe, signCmd);
-  }
-}
-
-/**
  * macOS 打包显示名(与 win32metadata 同构):packaged 后把
- * .app 的 Info.plist 里 CFBundleDisplayName 改成 Cindy——Dock 名、Cmd+Tab、
+ * .app 的 Info.plist 里 CFBundleDisplayName 写成 BRAND_IDENTITY.displayName——Dock 名、Cmd+Tab、
  * Finder、系统通知读的都是它(显示优先级 CFBundleDisplayName > CFBundleName)。
  *
  * ⚠️ 绝不能改 CFBundleName:Electron 启动时用主 app 的 CFBundleName 拼
@@ -695,7 +602,7 @@ function signPackagedExes(buildPath: string): void {
  * cn 构建的 packager 本身就会把 CFBundleName/CFBundleDisplayName 写成 Cindy,
  * 对 cn 是冗余兜底;2026-07-26 global exe 名与 cn 统一为 'Cindy' 后 global
  * 同样只是冗余兜底;dev 构建的 packager name 仍是 'CindyDev',本步骤把
- * Dock 名、Cmd+Tab、系统通知的**显示层**拉回 Cindy(BRAND_NAME 各区共用),
+ * Dock 名、Cmd+Tab、系统通知的**显示层**统一为各区共用的品牌显示名,
  * 对 dev 是显示名的唯一来源。正式签名/公证(外部发布流程)发生在
  * postPackage 之后,本改动会被签名一起封印,不存在破坏签名问题。
  */
@@ -710,19 +617,25 @@ function applyMacPackagedDisplayName(buildPath: string, platform: string): void 
     // 只改 CFBundleDisplayName;CFBundleName 必须保持 packager name 原值,
     // 否则 Electron 找不到 Helper app(见函数头 ⚠️)。
     const key = 'CFBundleDisplayName';
-    // packager 必写该键,Set 即可;Add 兜底防未来 packager 行为变化。
-    const set = spawnSync('/usr/libexec/PlistBuddy', ['-c', `Set :${key} Cindy`, plistPath]);
-    if (set.status !== 0) {
-      const add = spawnSync('/usr/libexec/PlistBuddy', [
-        '-c',
-        `Add :${key} string Cindy`,
-        plistPath,
-      ]);
-      if (add.status !== 0) {
-        throw new Error(`[forge:postPackage] PlistBuddy failed to set ${key} in ${plistPath}`);
-      }
+    const displayName = BRAND_IDENTITY.displayName;
+    const plutil = '/usr/bin/plutil';
+    const keyType = spawnSync(plutil, ['-type', key, '--', plistPath], { encoding: 'utf8' });
+    if (keyType.status !== 0 && keyType.status !== 1) {
+      const detail = keyType.error?.message || keyType.signal || `exit ${keyType.status}`;
+      throw new Error(`[forge:postPackage] plutil could not check ${key} in ${plistPath}: ${detail}`);
     }
-    console.log(`[forge:postPackage] mac display name → Cindy (${appDir}/Contents/Info.plist)`);
+    // 缺键时显式插入。损坏或不可读的 plist 会在写入时报错。
+    const operation = keyType.status === 0 ? '-replace' : '-insert';
+    const result = spawnSync(plutil, [operation, key, '-string', displayName, '--', plistPath], {
+      encoding: 'utf8',
+    });
+    if (result.status !== 0) {
+      const detail =
+        result.error?.message || result.stderr?.trim() || result.stdout?.trim() ||
+        result.signal || `exit ${result.status}`;
+      throw new Error(`[forge:postPackage] plutil ${operation} failed for ${key} in ${plistPath}: ${detail}`);
+    }
+    console.log(`[forge:postPackage] mac display name → ${displayName} (${appDir}/Contents/Info.plist)`);
   }
 }
 
@@ -936,6 +849,7 @@ function extraResourcesForTarget(targetPlatform: string): string[] {
     // 非开源 / source-available / 商业条款组件单列,避免与开源包数量混淆。
     'resources/THIRD-PARTY-RESTRICTED.txt',
   ];
+  if (REMOTE_DAEMON_RESOURCE) base.push(REMOTE_DAEMON_RESOURCE);
 
   const windowsUpdaterRuntimeResource = windowsUpdaterRuntimeExtraResourceForTarget(targetPlatform);
   if (windowsUpdaterRuntimeResource) {
@@ -1141,6 +1055,7 @@ function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void
   const destDir = path.join(__dirname, 'resources', 'tools', 'remote-desktop');
   fs.mkdirSync(destDir, { recursive: true });
   if (platform === 'linux') {
+    fs.copyFileSync(path.join(__dirname, 'native', 'wayland-idle', 'monitor.cjs'), path.join(destDir, 'wayland-idle.cjs'));
     fs.copyFileSync(path.join(__dirname, 'native', 'remote-desktop', 'linux-input-guard.py'), path.join(destDir, 'linux-input-guard.py'));
     fs.copyFileSync(path.join(__dirname, 'native', 'remote-desktop', 'linux-x11-privacy-input.py'), path.join(destDir, 'linux-x11-privacy-input.py'));
     fs.copyFileSync(path.join(__dirname, 'native', 'remote-desktop', 'linux-gnome-display.py'), path.join(destDir, 'linux-gnome-display.py'));
@@ -1601,6 +1516,31 @@ function buildRegionScreenshotHelper(platform: ForgePlatform, arch: ForgeArch): 
     fs.chmodSync(output, 0o755);
     return;
   }
+  if (process.platform === 'linux' && platform === 'linux') {
+    if (arch !== process.arch) {
+      throw new Error('Linux region screenshot helper requires a native architecture build');
+    }
+    const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-linux-screenshot-'));
+    try {
+      const result = spawnSync(
+        process.execPath,
+        [path.join(__dirname, 'native', 'region-screenshot', 'linux-x11-snapshot', 'build.mjs'), temporary],
+        { stdio: 'inherit' },
+      );
+      if (result.error || result.status !== 0) {
+        throw new Error(
+          `[forge] Linux region screenshot helper build failed: ${result.error?.message ?? result.status}`,
+        );
+      }
+      fs.mkdirSync(dest, { recursive: true });
+      const output = path.join(dest, 'cindy-linux-screenshot-snapshot');
+      fs.copyFileSync(path.join(temporary, 'cindy-linux-screenshot-snapshot'), output);
+      fs.chmodSync(output, 0o755);
+    } finally {
+      fs.rmSync(temporary, { recursive: true, force: true });
+    }
+    return;
+  }
   if (process.platform !== 'win32' || platform !== 'win32') return;
   const target =
     arch === 'arm64' ? 'aarch64-pc-windows-msvc' : arch === 'x64' ? 'x86_64-pc-windows-msvc' : null;
@@ -1996,7 +1936,7 @@ if (isWin) {
         // 这是签卸载器的唯一入口(Issue #998):uninstaller 由 NSIS 编译期两遍生成后
         // 嵌入 installer,postPackage 阶段还不存在、也没有独立成品文件可事后补签,
         // 只能让 electron-builder 在生成时对 installer + uninstaller 都回调 win.sign。
-        // 复用包内 exe 同一条外部签名通道(signOneExeWithExternalCommand),逻辑单点;
+        // 复用包内 PE 同一条外部签名通道(signOneWindowsPeWithExternalCommand),逻辑单点;
         // 无 CINDY_WIN_SIGN_CMD(dev / 无签名环境)时跳过,与 postPackage 一致。
         win: {
           // 只用 sha256:不设时 electron-builder 默认 ['sha1','sha256'],会对 installer +
@@ -2013,7 +1953,7 @@ if (isWin) {
               );
               return;
             }
-            signOneExeWithExternalCommand(cfg.path, signCmd);
+            signOneWindowsPeWithExternalCommand(cfg.path, signCmd);
           },
         },
         // appId 决定 NSIS 写到 Start Menu 快捷方式上的 System.AppUserModel.ID 属性。
@@ -2095,7 +2035,7 @@ const config: ForgeConfig = {
     // 互覆已被 owner 接受)/ dev 'CindyDev'(显式设值防 packager 回落
     // package.json productName 让 dev 与正式包撞名)。mac 的 Dock/Cmd+Tab/
     // 通知**显示名**由 postPackage 的 applyMacPackagedDisplayName 经
-    // CFBundleDisplayName 统一拉回 Cindy(对 dev 是唯一显示名来源;
+    // CFBundleDisplayName 使用 BRAND_IDENTITY.displayName(对 dev 是唯一显示名来源;
     // CFBundleName 不可动,Electron 靠它找 Helper,见该函数注释)。
     name: CINDY_EXE,
     executableName: CINDY_EXE,
@@ -2273,6 +2213,12 @@ const config: ForgeConfig = {
     prePackage: async (_forgeConfig, platform, arch) => {
       const targetPlatform = requestedTargetPlatform();
       const targetArch = requestedTargetArch();
+      if (REMOTE_DAEMON_RELEASE_DIR && REMOTE_DAEMON_RESOURCE) {
+        await stageRemoteDaemonExtraResource(REMOTE_DAEMON_RELEASE_DIR, REMOTE_DAEMON_RESOURCE, {
+          platform: targetPlatform,
+          arch: targetArch,
+        });
+      }
       stageCindySourceMetadata();
       if (targetPlatform === 'win32') {
         if (targetArch !== 'x64') {
@@ -2344,9 +2290,10 @@ const config: ForgeConfig = {
       buildRemoteDesktopInput(platform, arch);
       buildRegionScreenshotHelper(platform, arch);
     },
-    // packaged dir 产出后、makers 跑之前签内部 .exe。这样 NSIS 包出来的
-    // Setup.exe 内嵌的、和 publish 阶段从同一 packagedDir 打的热更 ZIP 内嵌的，
-    // 都是已签名版本。详见 signPackagedExes() 注释。
+    // packaged dir 产出后、makers 跑之前签主程序及 resources 下全部第三方 PE
+    // (.exe / .dll / .node，含 app.asar.unpacked)。这样 NSIS 包出来的 Setup.exe
+    // 内嵌的、和 package-desktop 从同一 packagedDir 打的热更 ZIP 内嵌的，都是
+    // 同一份已签名产物。详见 forge-windows-signing.ts。
     postPackage: async (_forgeConfig, opts) => {
       try {
         for (const buildPath of opts.outputPaths) {
@@ -2359,7 +2306,10 @@ const config: ForgeConfig = {
           );
           const noticeName = stagePackagedThirdPartyNotices(buildPath, opts.platform);
           console.log(`[forge:postPackage] staged ${noticeName} + restricted component disclosure`);
-          signPackagedExes(buildPath);
+          signPackagedWindowsBinaries(buildPath, {
+            executableName: CINDY_EXE,
+            platform: opts.platform,
+          });
           applyMacPackagedDisplayName(buildPath, opts.platform);
           await applyMacUniqueExecutableUuid(buildPath, opts.platform);
           installMacAgentActivityExtension(buildPath, opts.platform, opts.arch);
@@ -2580,6 +2530,12 @@ const config: ForgeConfig = {
           target: 'preload',
         },
         {
+          // 全局语音输入浮窗与词典提示 toast：只暴露语音浮窗、外观、本地主题与恢复链路，不加载完整主 preload。
+          entry: 'src/preload/voiceInputOverlayPreload.ts',
+          config: 'vite.preload.config.ts',
+          target: 'preload',
+        },
+        {
           // 设备终端窗口：只有窗口外观与本窗口 SSH 会话的读写。
           entry: 'src/preload/deviceTerminalPreload.ts',
           config: 'vite.preload.config.ts',
@@ -2597,6 +2553,11 @@ const config: ForgeConfig = {
           // `path.join(__dirname, 'browserCommentPreload.js')` 强制注入,
           // renderer 端 `<webview preload>` 写什么都不认。
           entry: 'src/preload/browserCommentPreload.ts',
+          config: 'vite.preload.config.ts',
+          target: 'preload',
+        },
+        {
+          entry: 'src/preload/browserPopupSwipePreload.ts',
           config: 'vite.preload.config.ts',
           target: 'preload',
         },

@@ -1,10 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describeToolUse } from '../toolUseDescriptor.js';
+import { formatToolRowText } from '../messagePresentation.js';
+import { parseMessageToolUse } from '../messageNormalize.js';
 import { HistoryViewController } from '../historyViewController.js';
 import type { HistoryDetailPage, HistoryMessageSource, HistoryViewPage, HistoryWorkPatch, HistoryWorkSummary } from '../historyView.js';
 import { renderHistoryView } from '../historyViewRender.js';
 import { HISTORY_WORK_LINE_LIMIT, HISTORY_WORK_LINE_MAX_BYTES, HISTORY_WORK_LINES_MAX_BYTES, projectHistoryWorkLines } from '../historyWorkLines.js';
 
-import { pickLiveWorkPreview, projectLiveWorkPreview, projectWorkTimeline } from '../workActivityProjection.js';
+import {
+  buildWorkRhythm, mergeWorkPhaseSummaries, pickLiveWorkPreview, projectLiveWorkPreview, projectWorkActivities,
+  projectWorkTimeline, summarizeWorkPhase, workBeatForStep, WORK_RHYTHM_MAX_BEATS, type WorkActivityMessageLike,
+} from '../workActivityProjection.js';
 
 let n = 0;
 function row(role: string, content: unknown, extra: Partial<HistoryMessageSource> = {}): HistoryMessageSource {
@@ -20,6 +26,84 @@ function result(use: HistoryMessageSource, content: string) {
 }
 
 describe('projectHistoryWorkLines', () => {
+  // #15870 review: kind can arrive without any structured target. A readable
+  // title is display text only; no edit artifact or command can be inferred from it.
+  it('keeps opaque ACP titles and beat levels without inventing file paths or command input', () => {
+    const title = 'File ../../fixtures/example.js';
+    const kinds = ['read', 'edit', 'search', 'execute'];
+    const rows = kinds.map(acpKind => row('tool_use', { acpKind, toolName: title, input: {} }));
+    const lines = projectHistoryWorkLines(rows, false, 4);
+    expect(lines.map(line => line.kind === 'tool' && formatToolRowText(line.descriptor).label))
+      .toEqual(['读取 ' + title, '编辑 ' + title, '搜索 ' + title, title]);
+    expect(summarizeWorkPhase(lines)).toMatchObject({ counts: { 1: 0, 2: 2, 3: 1, 4: 1 }, editedFiles: [] });
+    expect(lines[0]).toMatchObject({ descriptor: { kind: 'file', filePath: '' } });
+    expect(lines[3]).toMatchObject({ descriptor: { kind: 'command', command: '' } });
+  });
+
+  // #15870: opaque ACP titles used to turn every step into a command and a read
+  // containing a nonzero exit code into a failure. Compare live rows with stored history.
+  it('classifies ACP steps and outcomes consistently while running and after reopening', () => {
+    const title = 'File ../../fixtures/example.js';
+    const uses = [
+      row('tool_use', { toolName: title, toolUseId: 'r', acpKind: 'read',
+        acpLocations: [{ path: '../../fixtures/example.js' }], input: { path: 'ignored.js' } }),
+      row('tool_use', { toolName: 'Find matches', toolUseId: 's', acpKind: 'search', input: { query: 'example' } }),
+      row('tool_use', { toolName: 'Change file', toolUseId: 'e', acpKind: 'edit', input: { TargetFile: '../fixtures/example.js' } }),
+      row('tool_use', { toolName: 'Run command', toolUseId: 'x', acpKind: 'execute', input: { CommandLine: 'false' } }),
+    ];
+    const outputs = ['test fixture\nExit code 1', 'match', 'ok', '<tool_use_error>Exit code 1</tool_use_error>'];
+    const activities = projectWorkActivities([{
+      kind: 'tools', key: 'acp', resultMap: new Map(uses.map((use, i) => [use.clientId, outputs[i]])),
+      toolCalls: uses.map(use => {
+        const tool = parseMessageToolUse(use);
+        return { clientId: use.clientId, content: '', toolName: tool.toolName, toolInput: tool.input, acp: tool.acp };
+      }),
+    }], true).activities;
+    const reopened = projectHistoryWorkLines(uses.flatMap((use, i) => [use, result(use, outputs[i])]), false, 4);
+    for (const steps of [activities, reopened]) {
+      const phase = summarizeWorkPhase(steps);
+      expect(phase.counts).toEqual({ 1: 0, 2: 2, 3: 1, 4: 1 });
+      expect(phase.firstFailure?.stepId).toBe(uses[3].clientId);
+      expect(phase.failedCount).toBe(1);
+    }
+    const labels = reopened.map(line => line.kind === 'tool' && formatToolRowText(line.descriptor).label);
+    expect(labels[0]).toBe('读取 example.js');
+    expect(labels[2]).toBe('编辑 example.js');
+    const legacy = projectHistoryWorkLines([tool(title, { path: 'example.js' })], false);
+    expect(legacy[0]).toMatchObject({ descriptor: { kind: 'generic', toolName: title } });
+  });
+
+  it('counts literal ACP read targets and keeps the first failure', () => {
+    const read = (id: string, path: string) => row('tool_use', {
+      toolUseId: id, toolName: 'Open', acpKind: 'read', acpLocations: [{ path }], input: {},
+    });
+    const first = read('first', '/repo/report.txt');
+    for (const same of [false, true]) {
+      const next = read('second', same ? '/repo/report.txt' : '/repo/report.txt ');
+      const phase = summarizeWorkPhase(projectHistoryWorkLines([
+        first, result(first, '<tool_use_error>missing</tool_use_error>'), next, result(next, 'ok'),
+      ], false));
+      expect(phase.counts[2]).toBe(same ? 1 : 2);
+      expect(phase.firstFailure?.stepId).toBe(same ? undefined : first.clientId);
+    }
+  });
+
+  it('keeps native file_change diffs and the full edited file list with ACP hints', () => {
+    const changes = ['a.ts', 'b.ts'].map(path => ({ path, kind: { type: 'update' }, diff: '+' + path }));
+    for (const locations of [[], [{ path: 'a.ts' }]]) {
+      const use = row('tool_use', { toolName: 'file_change', toolUseId: 'patch', input: { changes },
+        acpKind: 'edit', acpLocations: locations });
+      const parsed = parseMessageToolUse(use);
+      expect(describeToolUse(parsed.toolName, parsed.input, parsed)).toMatchObject({
+        kind: 'fileChange', changes: changes.map(({ path, diff }) => ({ path, diff })),
+      });
+      const summary = summarizeWorkPhase(projectHistoryWorkLines([use, result(use, 'ok')], false));
+      expect(summary.editedFiles.map(file => file.path)).toEqual(['a.ts', 'b.ts']);
+    }
+    expect(describeToolUse('file_change', {}, { acp: { kind: 'edit', path: 'only.ts' } }))
+      .toMatchObject({ kind: 'file', filePath: 'only.ts' });
+  });
+
   it('uses the shared latest-three projection: Codex split actions and repeated reads', () => {
     const codex = tool('exec', {
       command: 'cat a.ts && rg needle && ls src',
@@ -39,6 +123,9 @@ describe('projectHistoryWorkLines', () => {
     ]);
     expect(lines.at(-1)).toMatchObject({ kind: 'tool', status: 'running' });
     expect(lines[0]).toMatchObject({ kind: 'tool', status: 'done', descriptor: { intent: { action: 'search' } } });
+    expect(summarizeWorkPhase(lines).firstStepId).toBe(codex.clientId);
+    const failed = projectHistoryWorkLines([codex, result(codex, 'Exit code 2')], false);
+    expect(summarizeWorkPhase(failed).firstFailure?.stepId).toBe(codex.clientId);
   });
 
   // Basis: both renderers use the same nodes for full tool rows and compact Host lines, and the
@@ -208,6 +295,78 @@ describe('projectHistoryWorkLines', () => {
       false,
     );
     expect(distinctLegacy.map((line) => line.key)).toEqual([legacyA.clientId, legacyB.clientId]);
+  });
+});
+
+// P4-2 rhythm bar: the tick heights and error marks a fold header draws for its steps. The same
+// classification serves expanded projections and Host-projected running lines.
+describe('work rhythm bar', () => {
+  it('grades thinking, looking, acting and editing, and marks failed Host steps', () => {
+    const thought = row('thinking', 'plan the change');
+    const read = tool('Read', { file_path: '/repo/a.ts' });
+    const build = tool('Bash', { command: 'pnpm build' });
+    const edit = tool('Edit', { file_path: '/repo/a.ts', old_string: 'a', new_string: 'b' });
+    const rows = [read, result(read, 'x'), build, result(build, 'Error: exit code 2'), edit, result(edit, 'ok')];
+    const lineBeats = [...projectHistoryWorkLines([thought], false), ...projectHistoryWorkLines(rows, false)].map(workBeatForStep);
+    expect(lineBeats).toEqual([
+      { level: 1, error: false },
+      { level: 2, error: false },
+      { level: 3, error: true },
+      { level: 4, error: false },
+    ]);
+  });
+
+  it('caps the strip at 40 ticks per fold and keeps a merged tick red when any merged step failed', () => {
+    const ok = { level: 2 as const, error: false };
+    const groups = [Array.from({ length: 60 }, (_, index) => index === 7 ? { level: 3 as const, error: true } : ok), [ok, ok]];
+    const rhythm = buildWorkRhythm(groups);
+    expect(rhythm.flat()).toHaveLength(WORK_RHYTHM_MAX_BEATS);
+    expect(rhythm.map((cluster) => cluster.length)).toEqual([38, 2]);
+    expect(rhythm[0].filter((beat) => beat.error)).toEqual([{ level: 3, error: true }]);
+    // At or under the cap every step keeps its own tick; empty groups draw nothing.
+    expect(buildWorkRhythm([[ok], [], [ok, ok]]).map((cluster) => cluster.length)).toEqual([1, 2]);
+    // More groups than ticks: neighbouring steps share ticks in one cluster.
+    expect(buildWorkRhythm(Array.from({ length: 50 }, () => [ok]))).toEqual([Array.from({ length: 40 }, () => ok)]);
+  });
+
+  // 测试价值：summarizeWorkPhase / mergeWorkPhaseSummaries 是节奏条悬停卡片与展开后总览行的数据来源（Desktop、Mobile 共用）。
+  // 依据：卡片与总览必须和竖条出自同一批步骤、同一条失败判定，否则数字与竖条互相矛盾；现有用例只覆盖竖条分级。
+  // 最小输入：一段含思考、读取、失败命令、同一文件两次编辑和一次失败编辑的步骤。unit tier。
+  it('summarises a phase from the same steps as its ticks: counts, edited files and the first failure', () => {
+    const call = (clientId: string, toolName: string, toolInput: unknown): WorkActivityMessageLike => ({ clientId, content: '', toolName, toolInput });
+    const editOf = (clientId: string, file_path: string) => call(clientId, 'Edit', { file_path, old_string: 'a', new_string: 'b' });
+    const steps = projectWorkActivities([
+      { kind: 'thinking', key: 'th', message: { clientId: 'th', content: 'plan the\n change' } },
+      { kind: 'tools', key: 'seg', toolCalls: [
+        call('read', 'Read', { file_path: '/repo/src/a.ts' }), call('build', 'Bash', { command: 'pnpm build' }),
+        editOf('edit', '/repo/src/a.ts'), editOf('again', '/repo/src/a.ts'), editOf('missed', '/repo/src/b.ts'),
+      ], resultMap: new Map([['read', 'x'], ['build', 'Exit code 2\nTS2304'], ['edit', 'ok'], ['again', 'ok'],
+        ['missed', '<tool_use_error>String to replace not found</tool_use_error>']]) },
+    ], false).activities;
+    const phase = summarizeWorkPhase(steps);
+    expect(phase.beats).toEqual(steps.map(workBeatForStep));
+    expect(phase).toMatchObject({
+      counts: { 1: 1, 2: 1, 3: 1, 4: 3 },
+      failedCount: 2,
+      firstFailure: { stepId: 'build', descriptor: { kind: 'command', command: 'pnpm build' } },
+      firstStepId: 'th',
+      // One name per file, and the edit that failed changed nothing.
+      editedFiles: [{ fileName: 'a.ts', path: '/repo/src/a.ts' }],
+      firstThought: 'plan the change',
+    });
+
+    const later = summarizeWorkPhase(projectWorkActivities([{ kind: 'tools', key: 'seg-2', toolCalls: [
+      call('write', 'Write', { file_path: '/repo/test/a.ts', content: 'c' }), editOf('third', '/repo/src/a.ts'),
+      editOf('empty', '/repo/src/empty.ts'), editOf('pending', '/repo/src/pending.ts'),
+    ], resultMap: new Map([['write', 'ok'], ['third', 'ok'], ['empty', '']]) }], true).activities);
+    expect(mergeWorkPhaseSummaries([phase, later])).toMatchObject({
+      counts: { 1: 1, 2: 1, 3: 1, 4: 7 },
+      failedCount: 2,
+      firstFailure: { stepId: 'build' },
+      firstStepId: 'th',
+      editedFiles: [{ fileName: 'a.ts', path: '/repo/src/a.ts' }, { fileName: 'a.ts', path: '/repo/test/a.ts' }],
+    });
+    expect(mergeWorkPhaseSummaries([phase, later]).beats).toHaveLength(10);
   });
 });
 

@@ -10,11 +10,13 @@ import * as Application from 'expo-application';
 import { i18n } from '@/i18n';
 import {
   APP_BINARY_VERSION,
+  DESKTOP_PACKAGE_VERSION,
   ENDPOINT_MANIFEST_BASE_URL,
   IS_TESTFLIGHT_BUILD,
   REVIEW_MODE,
 } from '@/config/env';
 import type { BundleUpdateCheckOutcome } from './manualUpdateCheck';
+import { mobileUpdateNoticeStore } from './mobileUpdateNoticeStore';
 import {
   createTestFlightUpdateCoordinator,
   fetchTestFlightRelease,
@@ -65,30 +67,22 @@ export function promptTestFlightUpdate(
   target: TestFlightUpdateTarget,
   onDismiss?: () => void,
 ): void {
-  const versionLabel = target.formalVersion
-    ? `${target.formalVersion} (${target.buildNumber})`
-    : target.buildNumber;
-  const notes = target.releaseNotes?.trim();
-  const message = [
-    i18n.t('update.testFlightAvailableBody', { version: versionLabel }),
-    notes ? i18n.t('update.releaseNotes', { notes }) : '',
-  ].join('');
-
-  Alert.alert(i18n.t('update.newVersionTitle'), message, [
-    {
-      text: i18n.t('update.later'),
-      style: 'cancel',
-      onPress: () => {
-        onDismiss?.();
-      },
+  mobileUpdateNoticeStore.showTestFlightUpdate({
+    tfVersion: target.tfVersion,
+    buildNumber: target.buildNumber,
+    formalVersion: target.formalVersion,
+    currentBuildNumber: Application.nativeBuildVersion ?? undefined,
+    testflightUrl: target.testflightUrl,
+    fallbackNotes: target.releaseNotes?.trim(),
+    noticeVersion: target.noticeVersion,
+    cdnBaseUrl: ENDPOINT_MANIFEST_BASE_URL || '',
+    currentDesktopVersion: DESKTOP_PACKAGE_VERSION || '',
+    locale: i18n.language || '',
+    onUpdate: () => {
+      void openTestFlightUpdate(target);
     },
-    {
-      text: i18n.t('update.openTestFlight'),
-      onPress: () => {
-        void openTestFlightUpdate(target);
-      },
-    },
-  ]);
+    onDismiss,
+  });
 }
 
 interface Options {

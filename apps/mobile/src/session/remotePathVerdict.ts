@@ -30,6 +30,7 @@
 import type { RemotePathStatResult } from '@/device-link/mobileMakerTransport';
 
 export type RemotePathVerdict = 'file' | 'directory' | 'nonfile' | 'unknown';
+type RemotePathVerdictOrigin = string | { deviceId: string; remoteHostId?: string; sessionId: string };
 
 /** stat 执行体:被控端 `fs:stat-path`(dir / file / missing 三态)。 */
 export type RemotePathStatFn = (absPath: string) => Promise<RemotePathStatResult>;
@@ -70,8 +71,13 @@ function releaseStatSlot(): void {
   statActive -= 1;
 }
 
-function verdictKey(deviceId: string, workdir: string, absPath: string): string {
-  return `${deviceId}|${workdir}|${absPath}`;
+function verdictKey(origin: RemotePathVerdictOrigin, workdir: string, absPath: string): string {
+  const endpoint = typeof origin === 'string'
+    ? ['device', origin]
+    : origin.remoteHostId
+      ? ['device-ssh', origin.deviceId, origin.remoteHostId, origin.sessionId]
+      : ['device', origin.deviceId];
+  return JSON.stringify([endpoint, workdir, absPath]);
 }
 
 function capMapSize(map: Map<string, unknown>, cap: number): void {
@@ -113,8 +119,8 @@ function notifyVerdictChange(key: string): void {
 }
 
 /** 缓存 key(供订阅方按 key 过滤变化通知)。 */
-export function remotePathVerdictKey(deviceId: string, workdir: string, absPath: string): string {
-  return verdictKey(deviceId, workdir, absPath);
+export function remotePathVerdictKey(origin: RemotePathVerdictOrigin, workdir: string, absPath: string): string {
+  return verdictKey(origin, workdir, absPath);
 }
 
 /**
@@ -123,11 +129,11 @@ export function remotePathVerdictKey(deviceId: string, workdir: string, absPath:
  * 存一份(自存的那份收不到缓存变化,就会变陈旧)。
  */
 export function peekRemotePathVerdictForRender(
-  deviceId: string,
+  origin: RemotePathVerdictOrigin,
   workdir: string,
   absPath: string,
 ): RemotePathVerdict | undefined {
-  const key = verdictKey(deviceId, workdir, absPath);
+  const key = verdictKey(origin, workdir, absPath);
   const definitive = verdictCache.get(key);
   if (definitive) return definitive;
   const until = unknownUntil.get(key);
@@ -154,21 +160,21 @@ function scheduleStaleSweep(delayMs: number): void {
 
 /** 同步读已验证结论(未验证 / 仅负缓存 unknown → undefined,调用方走异步验证)。 */
 export function peekRemotePathVerdict(
-  deviceId: string,
+  origin: RemotePathVerdictOrigin,
   workdir: string,
   absPath: string,
 ): RemotePathVerdict | undefined {
-  return verdictCache.get(verdictKey(deviceId, workdir, absPath));
+  return verdictCache.get(verdictKey(origin, workdir, absPath));
 }
 
 /** 异步验证(并发去重 + 限流 + 落缓存)。stat 异常按 unknown 处理,绝不 throw。 */
 export function verifyRemotePathCached(
-  deviceId: string,
+  origin: RemotePathVerdictOrigin,
   workdir: string,
   absPath: string,
   stat: RemotePathStatFn,
 ): Promise<RemotePathVerdict> {
-  const key = verdictKey(deviceId, workdir, absPath);
+  const key = verdictKey(origin, workdir, absPath);
   const hit = verdictCache.get(key);
   if (hit) return Promise.resolve(hit);
   const pending = verdictInflight.get(key);

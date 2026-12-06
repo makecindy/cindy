@@ -32,7 +32,7 @@ function thinking(n: number, text: string): HistoryMessageSource {
 }
 
 /** Outline reads omit bodies like the real Host; every write bumps the DB-wide revision. */
-function host(source: HistoryMessageSource[]) {
+function host(source: HistoryMessageSource[], options: { failHydrate?: ReadonlySet<string> } = {}) {
   let writes = 0;
   const list = async (_sid: string, opts: { before?: string; after?: string; limit: number }) => {
     const start = opts.after ? source.findIndex((r) => r.id === opts.after) + 1 : 0;
@@ -56,7 +56,10 @@ function host(source: HistoryMessageSource[]) {
       }
       return stamped;
     }),
-    hydrate: async (_sid, ids) => source.filter((row) => ids.includes(row.id)),
+    hydrate: async (_sid, ids) => {
+      if (ids.some((id) => options.failHydrate?.has(id))) throw new Error('HYDRATE_FAILED');
+      return source.filter((row) => ids.includes(row.id));
+    },
     revision: async () => `db:${writes}`,
     anchor: async (_sid, id) => {
       const found = source.find((row) => row.id === id);
@@ -128,6 +131,23 @@ describe('running work lines', () => {
     if (running?.type !== 'work') throw new Error('missing running item');
     expect(running.summary.lines!.map((line) => line.kind === 'tool' ? [line.key, line.status] : [line.key]))
       .toEqual([['c1', 'running'], [`c${n - 4}`, 'done'], [`c${n - 2}`, 'done']]);
+  });
+
+  // Basis: P4-1 previews are a display hint; the extra older row is optional. Gap: a failed
+  // hydration of that row used to discard the complete three-row tail. Minimum: the pending
+  // row cannot be read while fifteen settled calls still produce a preview. Tier: unit.
+  it('keeps the complete tail when the older slow call cannot be hydrated', async () => {
+    const source = [user(0), toolUse(1, 'Bash', { command: 'pnpm test' })];
+    let n = 2;
+    for (let step = 0; step < 15; step += 1) {
+      source.push(toolUse(n, 'Read', { file_path: '/repo/file-' + step + '.ts' }), toolResult(n + 1, n, 'contents'));
+      n += 2;
+    }
+    const { page } = await host(source, { failHydrate: new Set(['m1']) }).page();
+    const running = page.items.at(-1);
+    if (running?.type !== 'work') throw new Error('missing running item');
+    expect(running.summary.lines!.map((line) => line.key))
+      .toEqual(['c' + (n - 6), 'c' + (n - 4), 'c' + (n - 2)]);
   });
 
   it('resolves intent from the full command before cutting it, so a long command keeps its intent', async () => {

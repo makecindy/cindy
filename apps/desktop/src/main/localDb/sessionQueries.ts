@@ -5,6 +5,7 @@ import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql, type SQL } from
 import type { DbClient } from './client/DbClient';
 import { imBindings, sessions } from './schema';
 import { ordinaryTaskSourceFilter } from './sessionVisibility.js';
+import { SESSION_LIST_IM_CHANNEL_SQL } from './sessionListProjection.sql';
 import { LIST_PREVIEW_EXTRACT_SQL, LATEST_VISIBLE_PREVIEW_FILTER_SQL } from './sessionListProjection';
 import { sessionToCamel, type SessionRowWithCount } from './mapper';
 import { projectSessionContextWindow, type ContextWindowSession } from '../../shared/sessionContextWindow';
@@ -99,6 +100,7 @@ export interface SessionListRow {
   latestMessageRole: string | null;
   orcaLeadSessionId?: string | null;
   pluginSessionJson?: string | null;
+  imChannel?: string | null;
   tagsJson?: string;
   companionJson?: string | null;
 }
@@ -113,10 +115,13 @@ export const PLUGIN_SESSION_SOURCE_SQL = sql<string | null>`CASE WHEN sessions.s
   FROM plugin_task_requests r WHERE r.id = sessions.id AND r.operation = 'createPage'
 ) END`.as('plugin_session_json');
 
+export const IM_SESSION_CHANNEL_SQL = sql<string | null>`${sql.raw(SESSION_LIST_IM_CHANNEL_SQL)}`.as('resolved_im_channel');
+
 function sessionReadSelection(includePluginSession: boolean) {
   return {
     session: sessions,
     ...(includePluginSession ? { pluginSessionJson: PLUGIN_SESSION_SOURCE_SQL } : {}),
+    imChannel: IM_SESSION_CHANNEL_SQL,
     companionJson: historyCompanionJson(OUTER_SESSION_ID_SQL).as('companion_json'),
     tagsJson:
       sql<string>`(SELECT coalesce(json_group_array(json_object('id',t.id,'name',t.name,'nameCustomized',json(CASE WHEN t.name_customized THEN 'true' ELSE 'false' END),'color',t.color,'favoriteOrder',t.favorite_order,'sortOrder',t.sort_order,'revision',t.revision)), '[]') FROM task_tags t JOIN session_task_tags st ON st.tag_id=t.id WHERE st.session_id=${OUTER_SESSION_ID_SQL})`.as(
@@ -130,6 +135,7 @@ function sessionReadSelection(includePluginSession: boolean) {
 
 export function flattenSessionReadRow(row: SessionListRow): SessionRowWithCount {
   return { ...row.session, pluginSessionJson: row.pluginSessionJson,
+    ...(row.imChannel ? { imChannel: row.imChannel } : {}),
     ...(row.orcaLeadSessionId ? { orcaLeadSessionId: row.orcaLeadSessionId } : {}),
     companion: parseHistoryCompanion(row.companionJson),
     tags: normalizeTaskTags(JSON.parse(row.tagsJson ?? '[]')), messageCount: row.messageCount,
@@ -176,6 +182,15 @@ export async function selectSessionWithCount(
   db: DbClient['drizzle'], id: string, includePluginSession = false,
 ): Promise<SessionRowWithCount | undefined> {
   return (await selectSessionsByIds(db, [id], includePluginSession))[0];
+}
+
+export async function selectOrdinarySessionWithCount(
+  db: DbClient['drizzle'], id: string,
+): Promise<SessionRowWithCount | undefined> {
+  const [row] = await db.select(sessionReadSelection(false)).from(sessions)
+    .where(and(eq(sessions.id, id), ne(sessions.status, 'deleted'), ordinaryTaskListFilter()))
+    .limit(1);
+  return row && flattenSessionReadRow(row);
 }
 
 /**

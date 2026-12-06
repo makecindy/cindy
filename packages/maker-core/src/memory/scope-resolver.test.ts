@@ -86,34 +86,34 @@ describe('resolveMemoryScopeKey — SSH 与空输入旁路', () => {
   });
 });
 
+/**
+ * resolver 的两种探测: rev-parse 单次返回 toplevel/git-dir/common-dir/
+ * superproject 四行 (无 superproject 时第四行为空);
+ * 仅在真 linked worktree 或 worktree 内 submodule 时再调
+ * `worktree list --porcelain` 取主仓根。不传 mainRoot 表示该用例不允许
+ * 出现第二次 spawn (在更早的分支就已回落)。
+ */
+const probeFor =
+  (
+    toplevel: string,
+    gitDir: string,
+    commonDir: string,
+    mainRoot?: string,
+    superproject = '',
+  ): GitProbe =>
+  async (args) => {
+    if (args.includes('worktree')) {
+      if (mainRoot === undefined) throw new Error('worktree list should not be spawned');
+      return `worktree ${mainRoot}\n`;
+    }
+    return `${toplevel}\n${gitDir}\n${commonDir}\n${superproject}\n`;
+  };
+
 describe('resolveMemoryScopeKey — fake probe 回落与缓存', () => {
   const failingProbe =
     (makeErr: () => Error): GitProbe =>
     async () => {
       throw makeErr();
-    };
-
-  /**
-   * resolver 的两种探测: rev-parse 单次返回 toplevel/git-dir/common-dir/
-   * superproject 四行 (无 superproject 时第四行为空);
-   * 仅在真 linked worktree 或 worktree 内 submodule 时再调
-   * `worktree list --porcelain` 取主仓根。不传 mainRoot 表示该用例不允许
-   * 出现第二次 spawn (在更早的分支就已回落)。
-   */
-  const probeFor =
-    (
-      toplevel: string,
-      gitDir: string,
-      commonDir: string,
-      mainRoot?: string,
-      superproject = '',
-    ): GitProbe =>
-    async (args) => {
-      if (args.includes('worktree')) {
-        if (mainRoot === undefined) throw new Error('worktree list should not be spawned');
-        return `worktree ${mainRoot}\n`;
-      }
-      return `${toplevel}\n${gitDir}\n${commonDir}\n${superproject}\n`;
     };
 
   it('git 不存在 (ENOENT) → 原样返回', async () => {
@@ -354,6 +354,74 @@ describe('resolveMemoryScopeKey — Windows 探测超时', () => {
     } finally {
       Object.defineProperty(process, 'platform', platform);
       vi.useRealTimers();
+      childProcess.execFile = null;
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  // PR #15451 Codex P2: aborting a cancelled startup must stop the Windows git tree immediately
+  // via taskkill instead of waiting for the 3s timeout, and must not cache the fallback cwd.
+  // Unit tier (replaced execFile, no real git process or wall-clock wait).
+  it('signal 中止时立即 taskkill 探测树、不缓存回落 cwd，且不影响仍有活跃等待者的共享探测', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'scope-abort-'));
+    await fs.mkdir(path.join(dir, '.git'));
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    let taskkillPids: string[] = [];
+    let gitCallback: ((error: Error | null, stdout: string) => void) | null = null;
+    childProcess.execFile = (file, args, _options, callback) => {
+      if (file === 'taskkill') {
+        taskkillPids.push(args[1] ?? '');
+        queueMicrotask(() => {
+          (callback as (error: Error | null) => void)(null);
+          gitCallback?.(new Error('killed'), '');
+          gitCallback = null;
+        });
+        return {};
+      }
+      gitCallback = callback as (error: Error | null, stdout: string) => void;
+      return { pid: 5151, exitCode: null, stdout: { destroy() {} }, stderr: { destroy() {} }, kill() {} };
+    };
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      const controller = new AbortController();
+      const abortedProbe = resolveMemoryScopeKey(dir, null, { signal: controller.signal });
+      await vi.waitFor(() => expect(gitCallback).not.toBeNull());
+      controller.abort();
+      expect(await abortedProbe).toBe(dir);
+      expect(taskkillPids).toEqual(['5151']);
+
+      // Aborted fallback must not poison scopeKeyCache: a fresh call for the SAME dir re-runs git probe.
+      let reProbeCalls = 0;
+      const reProbe = probeFor(dir, `${dir}/.git/worktrees/x`, `${dir}/../main/.git`, `${dir}/../main`);
+      const freshKey = await resolveMemoryScopeKey(dir, null, {
+        execGit: async (args, cwd) => {
+          reProbeCalls += 1;
+          return reProbe(args, cwd);
+        },
+      });
+      expect(reProbeCalls).toBeGreaterThan(0);
+      expect(freshKey).toBe(path.normalize(`${dir}/../main`));
+
+      // Concurrent callers sharing an in-flight probe: aborting one must not cancel the other.
+      const sharedAbort = new AbortController();
+      let sharedSignalAborted = false;
+      let releaseShared!: () => void;
+      const sharedGate = new Promise<void>((resolve) => { releaseShared = resolve; });
+      const base = probeFor('/repo/.wt/x', '/repo/.git/worktrees/x', '/repo/.git', '/repo');
+      const sharedProbe: GitProbe = async (args, cwd, sig) => {
+        sig?.addEventListener('abort', () => { sharedSignalAborted = true; });
+        await sharedGate;
+        return base(args, cwd);
+      };
+      const first = resolveMemoryScopeKey('/repo/.wt/x', null, { execGit: sharedProbe, signal: sharedAbort.signal });
+      const second = resolveMemoryScopeKey('/repo/.wt/x', null, { execGit: sharedProbe });
+      sharedAbort.abort();
+      expect(sharedSignalAborted).toBe(false);
+      releaseShared();
+      expect(await second).toBe(path.resolve('/repo'));
+      expect(await first).toBe(path.resolve('/repo'));
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
       childProcess.execFile = null;
       await fs.rm(dir, { recursive: true, force: true });
     }

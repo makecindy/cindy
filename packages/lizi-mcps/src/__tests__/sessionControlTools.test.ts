@@ -246,6 +246,86 @@ describe('cindy_helper session control tools', () => {
     });
   });
 
+  // 2026-12-02 回归：set_session_runtime 支持按 model_group 切路由（可组合 effort/fast/permission_mode），
+  // 拒绝与具体路线参数混传，并在 get_session_runtime 中回传 route_source.model_group。
+  it('supports model_group on set_session_runtime, enforces mutual exclusion, and exposes route_source.model_group', async () => {
+    const { deps, registry } = setup();
+    vi.mocked(deps.setSessionRuntime).mockResolvedValueOnce({
+      ok: true,
+      status: 'applied',
+      generation: 3,
+      modelGroup: 'expert',
+      effectiveProfile: {
+        agentKind: 'claude-code',
+        model: 'claude-opus-4-6',
+        providerId: 'anthropic',
+        effort: 'high',
+        fastMode: false,
+      },
+      pendingMutation: null,
+    });
+    const ok = parse(await registry.call('set_session_runtime', {
+      model_group: 'expert',
+      effort: 'high',
+      expected_generation: 2,
+    }));
+    expect(ok).toMatchObject({
+      ok: true,
+      model_group: 'expert',
+      effective: { harness: 'claude-code', model: 'claude-opus-4-6', effort: 'high' },
+    });
+    expect(deps.setSessionRuntime).toHaveBeenCalledWith({
+      targetSessionId: 'caller-session',
+      expectedGeneration: 2,
+      patch: { modelGroup: 'expert', effort: 'high' },
+    });
+
+    for (const conflict of [
+      { model_group: 'expert', model: 'gpt-5.4', expected_generation: 2 },
+      { model_group: 'expert', harness: 'codex', expected_generation: 2 },
+      { model_group: 'expert', provider_id: 'openai', expected_generation: 2 },
+      { model_group: 'expert', provider_device_id: 'mac-2', expected_generation: 2 },
+    ]) {
+      const bad = await registry.call('set_session_runtime', conflict);
+      expect(bad.isError).toBe(true);
+      expect(parse(bad)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    }
+    expect(deps.setSessionRuntime).toHaveBeenCalledTimes(1);
+
+    vi.mocked(deps.getSessionRuntime).mockResolvedValueOnce({
+      ok: true,
+      runtime: {
+        sessionId: 'caller-session',
+        phase: 'idle',
+        recordStatus: 'active',
+        attention: false,
+        workflow: null,
+        source: 'live',
+        turnGeneration: 3,
+        startedAtMs: null,
+        lastActivityAtMs: null,
+        currentActionSummary: null,
+        gracefulStopState: 'none',
+        routeSource: {
+          kind: 'local',
+          providerDeviceId: 'local',
+          providerDeviceName: 'MacBook',
+          accountId: null,
+          managedBy: 'model-group',
+          modelGroup: { id: 'expert', name: '专家' },
+        },
+      },
+    });
+    const runtime = parse(await registry.call('get_session_runtime', {}));
+    expect(runtime).toMatchObject({
+      ok: true,
+      route_source: {
+        managed_by: 'model-group',
+        model_group: { id: 'expert', name: '专家' },
+      },
+    });
+  });
+
   it('requires a bound current session when session_id is omitted', async () => {
     // expected_generation 已是 schema 必填(#3535):带上合法值,隔离验证
     // 会话上下文缺失的分支。
@@ -398,6 +478,23 @@ describe('cindy_helper session control tools', () => {
       position: -1,
     }))).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
     expect(deps.moveQueuedMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('steers a task that moved to another computer where it continues, and says so', async () => {
+    const { deps, registry } = setup();
+    vi.mocked(deps.steerSession).mockResolvedValueOnce({
+      ok: true, queuedMessageId: 'steer-2', movedTo: { targetSessionId: 'studio::continued', deviceName: 'Studio' },
+    } as never);
+    expect(parse(await registry.call('steer_session', { session_id: 'old-task', message: 'look' }))).toMatchObject({
+      ok: true, session_id: 'studio::continued', steered: true, moved_to: 'studio::continued',
+      moved_note: expect.stringContaining('以后请直接发给 studio::continued'),
+    });
+    vi.mocked(deps.steerSession).mockResolvedValueOnce({
+      ok: false, errorCode: 'REMOTE_DEVICE_OFFLINE', message: 'offline', movedTo: { targetSessionId: 'studio::continued' },
+    } as never);
+    expect(parse(await registry.call('steer_session', { session_id: 'old-task', message: 'look' }))).toMatchObject({
+      ok: false, errorCode: 'REMOTE_DEVICE_OFFLINE', data: { moved_to: 'studio::continued' },
+    });
   });
 
   it('steers, requests graceful stop and projects bounded runtime metadata', async () => {

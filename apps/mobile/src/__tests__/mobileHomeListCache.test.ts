@@ -517,6 +517,19 @@ describe('mobileHomeListCache', () => {
     expect(remoteSessionStore.getSessions()[0].cacheSeeded).toBeUndefined();
     remoteSessionStore.clear();
   });
+
+  // Unit: cold-start home snapshot preserves imChannel so Hide -> IM stays accurate before live sync.
+  it('preserves imChannel in cold-start cache', async () => {
+    const { cacheHomeListSnapshot, getCachedHomeListSnapshot } = await import('@/session/mobileHomeListCache');
+    await cacheHomeListSnapshot(USER_ID, [
+      makeSession('wx-group', 'mac', { source: 'plugin', imChannel: 'wechat' }),
+      makeSession('ordinary', 'mac', { source: 'desktop' }),
+    ]);
+    const [cached] = await getCachedHomeListSnapshot(USER_ID);
+    const byId = new Map(cached.sessions.map((row) => [row.id, row]));
+    expect(byId.get('wx-group')?.imChannel).toBe('wechat');
+    expect(byId.get('ordinary')?.imChannel).toBeUndefined();
+  });
 });
 
 describe('utf8ByteLength', () => {
@@ -622,5 +635,33 @@ describe('cached Home display order', () => {
     } finally {
       getItemSpy.mockRestore();
     }
+  });
+
+  it('preserves confirmed ordinary source: null while keeping unknown source undefined', async () => {
+    await cacheHomeListSnapshot(USER_ID, [
+      makeSession('confirmed-null', 'mac', { source: null }),
+      makeSession('confirmed-desktop', 'mac', { source: 'desktop' }),
+      makeSession('unknown-source', 'mac', { source: undefined }),
+    ]);
+    const [cached] = await getCachedHomeListSnapshot(USER_ID);
+    const byId = new Map(cached.sessions.map((row) => [row.id, row]));
+    expect(byId.get('confirmed-null')?.source).toBeNull();
+    expect(byId.get('confirmed-desktop')?.source).toBe('desktop');
+    expect(byId.get('unknown-source')?.source).toBeUndefined();
+  });
+
+  it('flushes a pending debounced snapshot immediately when flushHomeListSnapshotPersist is called', async () => {
+    const {
+      clearCachedHomeListSnapshot,
+      flushHomeListSnapshotPersist,
+      getCachedHomeListSnapshot,
+      scheduleHomeListSnapshotPersist,
+    } = await import('@/session/mobileHomeListCache');
+    await clearCachedHomeListSnapshot();
+    scheduleHomeListSnapshotPersist(USER_ID, () => [makeSession('s-flush', 'dev-a', { title: 'Flushed' })], 60_000);
+    expect(await getCachedHomeListSnapshot(USER_ID)).toEqual([]);
+    await flushHomeListSnapshotPersist();
+    const restored = await getCachedHomeListSnapshot(USER_ID);
+    expect(restored[0]?.sessions[0]?.title).toBe('Flushed');
   });
 });

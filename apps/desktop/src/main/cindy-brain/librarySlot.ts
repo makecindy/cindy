@@ -33,7 +33,13 @@ import {
   type GhostPipeLibraryResult,
   type InstalledGhost,
 } from '../../shared/ghost.js';
-import { LibraryVault, validateLibraryRelPath, DEFAULT_LIBRARY_LIMITS, type LibraryVaultDeps } from './libraryVault.js';
+import {
+  LibraryVault,
+  validateLibraryRelPath,
+  DEFAULT_LIBRARY_LIMITS,
+  type LibraryOverviewSnapshot,
+  type LibraryVaultDeps,
+} from './libraryVault.js';
 import { LibraryBindingStore, type LibraryLocationResolution } from './libraryBinding.js';
 import { LibrarySqlService, type LibrarySqlServiceDeps } from './librarySqlService.js';
 import type { LibraryDbResult } from './libraryDbCore.js';
@@ -245,13 +251,24 @@ const fail = (
   errorCode: string,
   message: string,
   reason?: GhostLibraryErrorReason,
-): GhostPipeLibraryResult => (reason ? { ok: false, errorCode, message, reason } : { ok: false, errorCode, message });
+  retryable?: boolean,
+): GhostPipeLibraryResult => ({
+  ok: false,
+  errorCode,
+  message,
+  ...(reason !== undefined ? { reason } : {}),
+  ...(retryable !== undefined ? { retryable } : {}),
+});
 
-const vaultFail = (r: { errorCode: string; message: string }): GhostPipeLibraryResult => (
-  r.errorCode === 'LIBRARY_UNAVAILABLE'
-    ? fail(r.errorCode, r.message, 'LIBRARY_UNAVAILABLE')
-    : { ok: false, errorCode: r.errorCode, message: r.message }
-);
+const vaultFail = (r: {
+  errorCode: string;
+  message: string;
+  reason?: GhostLibraryErrorReason;
+  retryable?: boolean;
+}): GhostPipeLibraryResult => {
+  const reason = r.reason ?? (r.errorCode === 'LIBRARY_UNAVAILABLE' ? 'LIBRARY_UNAVAILABLE' : undefined);
+  return fail(r.errorCode, r.message, reason, r.retryable);
+};
 
 export function registerLibraryQuit(
   register: (name: string, dispose: () => Promise<void>, phase: 'async') => void,
@@ -501,7 +518,7 @@ export class GhostLibrarySlot {
       const session = await this.getOrCreateSession(ghostId, target.ownerScopeKey, target, checkedGhostTarget);
       this.assertRequestCurrent(ghostId, target, session);
       this.assertRequestCurrent(ghostId, session.requestTarget, session, target.ghostTarget);
-      const result = await this.runOp(ghostId, session, op, req);
+      const result = await this.runOp(ghostId, session, op, req, target);
       this.assertRequestCurrent(ghostId, target, session);
       return result;
     };
@@ -715,9 +732,17 @@ export class GhostLibrarySlot {
     const root = resolution.kind === 'custom' && resolution.root !== null
       ? resolution.root
       : this.deps.getDefaultRoot(ghostId);
+    let createdSession: GhostLibrarySession | undefined;
     const vault = this.deps.createVault({
       rootDir: () => root,
       onStreamClosed: (streamId) => { this.writeEpochByStream.delete(streamId); },
+      assertCurrent: () => {
+        if (createdSession) {
+          this.assertRequestCurrent(ghostId, createdSession.requestTarget, createdSession);
+        } else {
+          this.assertRequestCurrent(ghostId, requestTarget);
+        }
+      },
       ghostId,
       getDiskFreeBytes: this.deps.getDiskFreeBytes,
       locationKind: resolution.kind,
@@ -726,7 +751,8 @@ export class GhostLibrarySlot {
         : undefined,
       allowCustomInit: resolution.kind === 'custom' && resolution.root !== null
         ? resolution.record.libraryReady === false
-        : undefined,      log: this.deps.log,
+        : undefined,
+      log: this.deps.log,
     });
     const sql = this.deps.createSqlService({
       workerScriptPath: this.deps.workerScriptPath,
@@ -743,7 +769,7 @@ export class GhostLibrarySlot {
       rootDir: root,
       grantedAt: record?.grantedAt ?? 0,
     });
-    return {
+    createdSession = {
       ghostId,
       requestTarget,
       vault,
@@ -754,6 +780,7 @@ export class GhostLibrarySlot {
       generation,
       identity,
     };
+    return createdSession;
   }
 
   private isExtraDirGrantedFor(ghostId: string, root: string | null): boolean {
@@ -857,9 +884,8 @@ export class GhostLibrarySlot {
   }
 
   private stagingFail(r: LibraryStagingFailure): GhostPipeLibraryResult {
-    return r.errorCode === 'LIBRARY_UNAVAILABLE'
-      ? fail(r.errorCode, r.message, 'LIBRARY_UNAVAILABLE')
-      : { ok: false, errorCode: r.errorCode, message: r.message };
+    const reason = r.reason ?? (r.errorCode === 'LIBRARY_UNAVAILABLE' ? 'LIBRARY_UNAVAILABLE' : undefined);
+    return fail(r.errorCode, r.message, reason, r.retryable);
   }
 
   private async verifyLibraryAck(
@@ -1105,6 +1131,23 @@ export class GhostLibrarySlot {
     return session.vault.getLiveUsageSnapshot();
   }
 
+  async readOverviewSnapshot(ghostId: string, root: string): Promise<LibraryOverviewSnapshot | null> {
+    const session = this.sessions.get(ghostId);
+    if (
+      !session
+      || session.drift !== null
+      || session.vault.getRootDir() !== root
+      || !this.isRequestCurrent(ghostId, session.requestTarget)
+    ) {
+      return null;
+    }
+    const snapshot = await session.vault.readOverviewSnapshot();
+    if (this.sessions.get(ghostId) !== session || !this.isRequestCurrent(ghostId, session.requestTarget)) {
+      return null;
+    }
+    return snapshot;
+  }
+
   private async disposeStagingStores(ghostId?: string): Promise<void> {
     const entries = [...this.stagingStores.entries()].filter(([key]) => {
       if (!ghostId) return true;
@@ -1140,12 +1183,16 @@ export class GhostLibrarySlot {
   }
 
   /** dbPath 相对键 → 库内绝对路径;经 vault 收敛校验(库内 symlink 指根外拒)。 */
-  private async resolveDbPath(session: GhostLibrarySession, dbPath: unknown): Promise<{ abs: string } | GhostPipeLibraryResult> {
+  private async resolveDbPath(
+    session: GhostLibrarySession,
+    dbPath: unknown,
+    assertCurrent?: () => void,
+  ): Promise<{ abs: string } | GhostPipeLibraryResult> {
     const reason = validateLibraryRelPath(dbPath);
     if (reason) return fail('PATH_INVALID', `dbPath 非法:${reason}`, 'INVALID_REQUEST');
     const abs = await session.vault.resolveDbTarget(dbPath as string);
     if (abs === null) return fail('PATH_INVALID', 'dbPath 越界或目标不可用作数据库', 'INVALID_REQUEST');
-    const gate = await session.vault.prepareExternalMutation(abs);
+    const gate = await session.vault.prepareExternalMutation(abs, assertCurrent, dbPath as string);
     if (gate) return vaultFail(gate);
     return { abs };
   }
@@ -1181,6 +1228,7 @@ export class GhostLibrarySlot {
     session: GhostLibrarySession,
     op: string,
     req: Record<string, unknown>,
+    requestTarget: GhostLibraryRequestTarget = session.requestTarget,
   ): Promise<GhostPipeLibraryResult> {
     // 漂移占位会话:open/status 如实报 unavailable+reason,其余操作全拒
     // (绝不当空库、绝不落默认根冒充)。
@@ -1199,6 +1247,10 @@ export class GhostLibrarySlot {
       return { ...drifted, ...this.handshakeFields(session, 'unavailable') } as GhostPipeLibraryResult;
     }
     const vault = session.vault;
+    const assertCurrent = () => {
+      this.assertRequestCurrent(ghostId, requestTarget, session);
+      this.assertRequestCurrent(ghostId, session.requestTarget, session);
+    };
     switch (op) {
       case 'open': {
         const r = await vault.open();
@@ -1259,7 +1311,13 @@ export class GhostLibrarySlot {
       }
       case 'write': {
         const epoch = this.epochFields(session);
-        const r = await vault.write({ path: req.path, content: req.content, encoding: req.encoding, ifNotExists: req.ifNotExists });
+        const r = await vault.write({
+          path: req.path,
+          content: req.content,
+          encoding: req.encoding,
+          ifNotExists: req.ifNotExists,
+          assertCurrent,
+        });
         if (!r.ok) return vaultFail(r);
         return { ok: true, op: 'write', path: r.path, bytes: r.bytes, sha256: r.sha256, ...epoch };
       }
@@ -1285,8 +1343,10 @@ export class GhostLibrarySlot {
           libraryGeneration: captured.libraryGeneration,
           libraryIdentity: captured.libraryIdentity,
         };
-        const r = await vault.writeCommit({ streamId: req.streamId });
-        this.writeEpochByStream.delete(streamId);
+        const r = await vault.writeCommit({ streamId: req.streamId, assertCurrent });
+        // 可重试失败（如 usage-checkpoint-io）不会中止流；仅在成功或非可重试失败时兜底移除 epoch，
+        // 若流已在 vault 侧中止则 onStreamClosed 回调已先移除，避免破坏后续 writeCommit 重试。
+        if (r.ok || r.retryable !== true) this.writeEpochByStream.delete(streamId);
         if (!r.ok) return vaultFail(r);
         return { ok: true, op: 'writeCommit', path: r.path, bytes: r.bytes, sha256: r.sha256, ...epoch };
       }
@@ -1307,17 +1367,17 @@ export class GhostLibrarySlot {
         return { ok: true, op: 'stat', path: r.path, kind: r.kind, bytes: r.bytes, mtime: r.mtime };
       }
       case 'mkdir': {
-        const r = await vault.mkdir({ path: req.path });
+        const r = await vault.mkdir({ path: req.path, assertCurrent });
         if (!r.ok) return vaultFail(r);
         return { ok: true, op: 'mkdir', path: r.path, existed: r.existed };
       }
       case 'delete': {
-        const r = await vault.delete({ path: req.path, recursive: req.recursiveDelete });
+        const r = await vault.delete({ path: req.path, recursive: req.recursiveDelete, assertCurrent });
         if (!r.ok) return vaultFail(r);
         return { ok: true, op: 'delete', path: r.path, existed: r.existed };
       }
       case 'rename': {
-        const r = await vault.rename({ from: req.from, to: req.to, overwrite: req.overwrite });
+        const r = await vault.rename({ from: req.from, to: req.to, overwrite: req.overwrite, assertCurrent });
         if (!r.ok) return vaultFail(r);
         return { ok: true, op: 'rename', from: r.from, to: r.to };
       }
@@ -1504,7 +1564,7 @@ export class GhostLibrarySlot {
         return { ok: true, op: 'clipboardWrite', bytes: pngBytes.byteLength };
       }
       case 'db.open': {
-        const resolved = await this.resolveDbPath(session, req.dbPath);
+        const resolved = await this.resolveDbPath(session, req.dbPath, assertCurrent);
         this.assertRequestCurrent(ghostId, session.requestTarget, session);
         if (!('abs' in resolved)) return resolved;
         // 父目录由宿主建好(better-sqlite3 只建文件不建目录)。
@@ -1516,7 +1576,7 @@ export class GhostLibrarySlot {
       case 'db.exec': {
         const diskGate = await this.dbDiskGate(session);
         if (diskGate) return diskGate;
-        const resolved = await this.resolveDbPath(session, req.dbPath);
+        const resolved = await this.resolveDbPath(session, req.dbPath, assertCurrent);
         this.assertRequestCurrent(ghostId, session.requestTarget, session);
         if (!('abs' in resolved)) return resolved;
         const r = await session.sql.exec(resolved.abs, req.sql as string, req.params);
@@ -1525,7 +1585,7 @@ export class GhostLibrarySlot {
       case 'db.batch': {
         const diskGate = await this.dbDiskGate(session);
         if (diskGate) return diskGate;
-        const resolved = await this.resolveDbPath(session, req.dbPath);
+        const resolved = await this.resolveDbPath(session, req.dbPath, assertCurrent);
         this.assertRequestCurrent(ghostId, session.requestTarget, session);
         if (!('abs' in resolved)) return resolved;
         const r = await session.sql.batch(resolved.abs, (req.statements as Array<{ sql: string; params?: unknown }>) ?? []);
@@ -1534,7 +1594,7 @@ export class GhostLibrarySlot {
       case 'db.migrate': {
         const diskGate = await this.dbDiskGate(session);
         if (diskGate) return diskGate;
-        const resolved = await this.resolveDbPath(session, req.dbPath);
+        const resolved = await this.resolveDbPath(session, req.dbPath, assertCurrent);
         this.assertRequestCurrent(ghostId, session.requestTarget, session);
         if (!('abs' in resolved)) return resolved;
         // 迁移前自动在线备份(宿主命名空间,插件路径语法写不进);备份失败
@@ -1556,7 +1616,7 @@ export class GhostLibrarySlot {
         return this.dbResultToPipe(op, r);
       }
       case 'db.backup': {
-        const resolved = await this.resolveDbPath(session, req.dbPath);
+        const resolved = await this.resolveDbPath(session, req.dbPath, assertCurrent);
         this.assertRequestCurrent(ghostId, session.requestTarget, session);
         if (!('abs' in resolved)) return resolved;
         const label = typeof req.label === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(req.label) ? req.label : 'manual';
@@ -1567,14 +1627,14 @@ export class GhostLibrarySlot {
         return this.dbResultToPipe(op, r);
       }
       case 'db.check': {
-        const resolved = await this.resolveDbPath(session, req.dbPath);
+        const resolved = await this.resolveDbPath(session, req.dbPath, assertCurrent);
         this.assertRequestCurrent(ghostId, session.requestTarget, session);
         if (!('abs' in resolved)) return resolved;
         const r = await session.sql.check(resolved.abs);
         return this.dbResultToPipe(op, r);
       }
       case 'db.userVersion': {
-        const resolved = await this.resolveDbPath(session, req.dbPath);
+        const resolved = await this.resolveDbPath(session, req.dbPath, assertCurrent);
         this.assertRequestCurrent(ghostId, session.requestTarget, session);
         if (!('abs' in resolved)) return resolved;
         const r = await session.sql.userVersion(resolved.abs);

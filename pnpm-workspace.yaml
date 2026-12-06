@@ -1,5 +1,6 @@
 packages:
   - apps/*
+  - '!apps/docs'
   - packages/*
 nodeLinker: hoisted
 frozenLockfile: true

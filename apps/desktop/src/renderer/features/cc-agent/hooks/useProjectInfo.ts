@@ -1,5 +1,9 @@
 import { useSyncExternalStore } from 'react';
-import type { HostProjectAliasesSnapshot } from '@cindy/maker-shared/project-alias-sync';
+import {
+  PROJECT_SETTINGS_SET_CHANNEL,
+  type HostProjectAliasesSnapshot,
+  type ProjectAliasesByDevice,
+} from '@cindy/maker-shared/project-alias-sync';
 import { remoteProjectAliases } from '../../device-link/remoteProjectAliases';
 import {
   getDataOwnerGeneration,
@@ -10,25 +14,43 @@ let snapshot: HostProjectAliasesSnapshot | undefined;
 const listeners = new Set<() => void>();
 let unsubscribe: (() => void) | undefined;
 let revision = 0;
+
+function notifyListeners() {
+  listeners.forEach((fn) => fn());
+}
+
+export function applyLocalProjectInfoSnapshot(next: HostProjectAliasesSnapshot): void {
+  if (next.ownerStamp?.dataOwnerId !== getDataOwnerGeneration().dataOwnerId) return;
+  revision++;
+  snapshot = next;
+  notifyListeners();
+}
+
 async function refresh() {
+  const api = window.electronAPI?.localDb?.projectAliases;
+  if (!api?.snapshot) return;
   const currentRevision = ++revision;
   const owner = getDataOwnerGeneration();
   try {
-    const next = await window.electronAPI.localDb.projectAliases.snapshot();
+    const next = await api.snapshot();
     if (currentRevision !== revision || !isDataOwnerGenerationCurrent(owner)) return;
     snapshot = next;
-    listeners.forEach((fn) => fn());
+    notifyListeners();
   } catch {
     /* The editor reports unavailable; a list keeps its last accepted image. */
   }
 }
+
 function subscribe(fn: () => void) {
   listeners.add(fn);
   if (listeners.size === 1) {
-    unsubscribe = window.electronAPI.localDb.projectAliases.onChanged(() => {
+    const api = window.electronAPI?.localDb?.projectAliases;
+    if (api?.onChanged) {
+      unsubscribe = api.onChanged(() => {
+        void refresh();
+      });
       void refresh();
-    });
-    void refresh();
+    }
   }
   return () => {
     listeners.delete(fn);
@@ -40,15 +62,66 @@ function subscribe(fn: () => void) {
     }
   };
 }
+const NOOP_SUBSCRIBE = () => () => {};
+
+function getLocalSnapshot(): HostProjectAliasesSnapshot | undefined {
+  return snapshot?.ownerStamp?.dataOwnerId === getDataOwnerGeneration().dataOwnerId
+    ? snapshot
+    : undefined;
+}
+
 export function useProjectInfo(deviceId: string | null) {
-  const local = useSyncExternalStore(subscribe, () =>
-    snapshot?.ownerStamp?.dataOwnerId === getDataOwnerGeneration().dataOwnerId
-      ? snapshot
-      : undefined,
+  const local = useSyncExternalStore(
+    deviceId ? NOOP_SUBSCRIBE : subscribe,
+    () => (deviceId ? undefined : getLocalSnapshot()),
   );
+  const remote = useSyncExternalStore(
+    deviceId ? remoteProjectAliases.subscribe : NOOP_SUBSCRIBE,
+    () => (deviceId ? remoteProjectAliases.getSnapshot().get(deviceId) : undefined),
+  );
+  return deviceId ? remote : local;
+}
+
+export function useAllProjectInfo(): {
+  local: HostProjectAliasesSnapshot | undefined;
+  remote: ProjectAliasesByDevice;
+} {
+  const local = useSyncExternalStore(subscribe, getLocalSnapshot);
   const remote = useSyncExternalStore(
     remoteProjectAliases.subscribe,
     remoteProjectAliases.getSnapshot,
   );
-  return deviceId ? remote.get(deviceId) : local;
+  return { local, remote };
+}
+
+export async function toggleProjectNotificationsMuted(
+  input: { hostKey: string; deviceId: string | null },
+  muted: boolean,
+  currentSnapshot: HostProjectAliasesSnapshot,
+): Promise<void> {
+  if (!input.hostKey || !currentSnapshot.ownerStamp) {
+    throw new Error('Project settings unavailable');
+  }
+  const owner = getDataOwnerGeneration();
+  const request = {
+    projectKey: input.hostKey,
+    field: 'notificationsMuted' as const,
+    value: muted,
+    ...currentSnapshot.ownerStamp,
+  };
+  if (input.deviceId) {
+    await window.electronAPI.deviceLink.invoke(
+      input.deviceId,
+      PROJECT_SETTINGS_SET_CHANNEL,
+      [request],
+    );
+    if (isDataOwnerGenerationCurrent(owner)) {
+      await remoteProjectAliases.refresh(input.deviceId, () => true, true);
+    }
+    return;
+  }
+  const next = await window.electronAPI.localDb.projectAliases.updateInfo(request);
+  if (next && isDataOwnerGenerationCurrent(owner)) {
+    applyLocalProjectInfoSnapshot(next);
+  }
 }

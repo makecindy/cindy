@@ -9,6 +9,7 @@
   "forcedTitle": "Update Required",
   "goUpdate": "Update",
   "openTestFlight": "Open TestFlight",
+  "openAppStore": "Open App Store",
   "newVersionTitle": "New Version Available",
   "later": "Later",
   "upToDateTitle": "You're Up to Date",
@@ -38,5 +39,17 @@
     "cancel": "Cancel Update",
     "browser": "Download in Browser Instead",
     "browserFailed": "Could not open the download link. Try again later."
+  },
+  "notice": {
+    "updatedTitle": "Updated to New Version",
+    "changelogTitle": "Release Notes",
+    "gotIt": "Got It",
+    "expand": "Expand",
+    "collapse": "Collapse",
+    "loading": "Loading release notes…",
+    "empty": "No release notes yet",
+    "loadFailedTitle": "Couldn’t Load Release Notes",
+    "loadFailedBody": "Check your connection and try again.",
+    "retry": "Retry"
   }
 }

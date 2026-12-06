@@ -3,7 +3,9 @@ import { useEffect } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GithubSetupDialog } from '../features/cc-agent/GithubSetupDialog';
+import { GithubSetupRequestHost } from '../features/cc-agent/GithubSetupRequestHost';
 import { GitContextBadge } from '../features/cc-agent/GitContextBadge';
+import { prFailureCopyKey, prGuidanceFor } from '../features/cc-agent/gitContextPrVisuals';
 import { Tooltip } from '../components/ui/tooltip';
 import { PrRefsProvider, usePrActions, usePrStatus } from '../contexts/PrRefsContext';
 import { initialDownloadProgress } from '../../shared/downloadProgress';
@@ -245,5 +247,71 @@ describe('GitHub setup UI', () => {
     expect(await screen.findByText('merged')).toBeTruthy();
     await act(async () => finishOld([{ ...ref, ok: false, reason: 'gh-missing' }]));
     expect(screen.getByText('merged')).toBeTruthy();
+  });
+
+  it('keeps refresh available after observing an unrelated login complete', async () => {
+    const onConnected = vi.fn();
+    const status = vi.fn()
+      .mockResolvedValueOnce({ phase: 'authorizing', userCode: 'ABCD-1234' })
+      .mockResolvedValue({ phase: 'connected' });
+    window.electronAPI = { gitContext: { githubSetupStatus: status } } as any;
+    render(<GithubSetupDialog initialAction="refresh" organization="acme" onConnected={onConnected} onClose={() => {}} />);
+    expect(await screen.findByText('ABCD-1234')).toBeTruthy();
+    expect(screen.queryByText(`${key}.ssoHintOrg`)).toBeNull();
+    expect(await screen.findByText(`${key}.refresh`, {}, { timeout: 2000 })).toBeTruthy();
+    expect(onConnected).not.toHaveBeenCalled();
+  });
+
+  // Production entry: GithubSetupDialog(initialAction="refresh", organization), GithubSetupRequestHost,
+  // and PR SAML guidance helpers. Coverage gap: prior UI tests only covered login/install stages and did
+  // not verify refresh options, SAML org hints, one-click copy+open, or gh-sso-required PR guidance (tier: unit).
+  it('supports refresh mode with SAML org guidance, auto-copies device code on open, and maps gh-sso-required', async () => {
+    const start = vi.fn(async () => ({
+      phase: 'authorizing' as const,
+      mode: 'refresh' as const,
+      organization: 'acme',
+      userCode: 'QRST-9876',
+      verificationUrl: 'https://github.com/login/device' as const,
+    }));
+    const status = vi.fn(async () => ({ phase: 'idle' as const }));
+    const openExternal = vi.fn(async () => ({ success: true }));
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    let openHandler: ((req?: { mode?: 'login' | 'refresh'; organization?: string }) => void) | undefined;
+    window.electronAPI = {
+      gitContext: {
+        githubSetupStatus: status,
+        startGithubSetup: start,
+        onGithubSetupOpen: (cb: typeof openHandler) => {
+          openHandler = cb;
+          return () => {};
+        },
+      },
+      openExternal,
+    } as any;
+
+    render(<GithubSetupRequestHost />);
+    act(() => openHandler?.({ mode: 'refresh', organization: 'acme' }));
+    expect(await screen.findByText(`${key}.stages.refresh.title`)).toBeTruthy();
+    status.mockResolvedValue({
+      phase: 'authorizing',
+      mode: 'refresh',
+      organization: 'acme',
+      userCode: 'QRST-9876',
+    } as any);
+    fireEvent.click(screen.getByText(`${key}.refresh`));
+    expect(start).toHaveBeenCalledWith({ mode: 'refresh', organization: 'acme' });
+    expect(await screen.findByText('QRST-9876')).toBeTruthy();
+    expect(screen.getByText(`${key}.ssoHintOrg`)).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(screen.getByText(`${key}.openBrowser`));
+    });
+    expect(writeText).toHaveBeenCalledWith('QRST-9876');
+    expect(openExternal).toHaveBeenCalledWith('https://github.com/login/device');
+
+    const ssoStatus = { ok: false as const, owner: 'acme', repo: 'ios', prNumber: 7, reason: 'gh-sso-required' as const };
+    expect(prGuidanceFor(ssoStatus)).toBe('refresh');
+    expect(prFailureCopyKey(ssoStatus)).toBe('ccAgent.gitContext.pr.ghSsoRequired');
   });
 });

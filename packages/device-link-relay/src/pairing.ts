@@ -1,12 +1,12 @@
 /**
- * 加入流程:主人生成一次性加入码 → 新设备凭加入码提交申请 → 主人在自己的电脑上核对并同意 →
+ * 加入流程:用户生成一次性加入码 → 新设备凭加入码提交申请 → 用户在自己的电脑上核对并同意 →
  * 新设备凭申请时拿到的轮询口令取回凭证(只给一次)。
  *
  * - 加入码 256 位随机,只存哈希,10 分钟有效,提交一次即作废。
- * - 账号不一致直接拒绝(跨账号走共享任务 / 供应商分享);这只防误操作,准入关口是主人同意。
+ * - 账号不一致直接拒绝(跨账号走共享任务 / 供应商分享);这只防误操作,准入关口是用户同意。
  * - 设备在取回凭证的那一刻才写入设备档案:同意后没人来取,就不会留下一个没人持有凭证的设备。
- * - 申请带新设备的签名公钥与配对证明(用加入链接里的配对秘密算出,中转拿不到秘密);主人电脑核对证明后
- *   签发证书随同意一起交给中转,中转只核对证书确实出自主人、发给的就是申请里这把公钥。
+ * - 申请带新设备的签名公钥与配对证明(用加入链接里的配对秘密算出,中转拿不到秘密);所有者电脑核对证明后
+ *   签发证书随同意一起交给中转,中转只核对证书确实出自用户、发给的就是申请里这把公钥。
  * - 全部状态在内存里;中转重启后未完成的申请作废,重新生成加入码即可。
  */
 import { randomUUID } from 'node:crypto';
@@ -54,7 +54,7 @@ export interface PairRequestView {
   deviceName: string;
   platform: string | null;
   appVersion: string | null;
-  /** 新设备的签名公钥与配对证明:主人电脑用加入链接里的配对秘密核对,通过才签发证书。 */
+  /** 新设备的签名公钥与配对证明:所有者电脑用加入链接里的配对秘密核对,通过才签发证书。 */
   publicKey: string;
   proof: string;
   verifyCode: string;
@@ -167,7 +167,7 @@ export class Pairing {
       }));
   }
 
-  /** 同意时必须附主人为申请里这把公钥签发的证书。 */
+  /** 同意时必须附用户为申请里这把公钥签发的证书。 */
   decide(requestId: string, approve: boolean, rawCert?: unknown): void {
     this.expire();
     const request = this.requests.get(requestId);
@@ -180,12 +180,12 @@ export class Pairing {
       request.cert = cert;
     }
     request.status = approve ? 'approved' : 'rejected';
-    // 同意后给取回留一个完整的有效期,避免主人刚好在快过期时点同意。
+    // 同意后给取回留一个完整的有效期,避免用户刚好在快过期时点同意。
     request.expiresAt = this.now() + PAIR_REQUEST_TTL_MS;
     this.wake(requestId);
   }
 
-  /** 长轮询:等到主人决定或超时。凭证只返回一次,随后申请即被删除。 */
+  /** 长轮询:等到用户决定或超时。凭证只返回一次,随后申请即被删除。 */
   async poll(requestId: string, pollToken: unknown, waitMs: number): Promise<PollResult> {
     const request = this.authorizePoll(requestId, pollToken);
     if (!request) return { status: 'expired' };

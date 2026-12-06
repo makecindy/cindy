@@ -105,7 +105,8 @@ describe("iOS chrome presenters stay on the system menu path", () => {
     expect(messageRenderer).toContain("<NativePullDownMenu");
     expect(sessionScreen).toContain("usesSystemActionMenu()");
     expect(settings).toContain("<NativePullDownMenu");
-    expect(home).toContain("<NativePullDownMenu");
+    expect(home).toContain("onOpenDeviceMenu={openDeviceMenu}");
+    expect(home).toContain("<DeviceMenuModal");
     expect(home).toContain('testID="devices.title"');
     expect(home).toContain("<HomeNativeStackHeader");
     expect(home).toContain("filterActions={searchFilterMenu.filterActions}");

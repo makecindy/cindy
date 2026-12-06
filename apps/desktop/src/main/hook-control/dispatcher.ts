@@ -1,3 +1,4 @@
+import type { CardCaller } from '../im/feishu/taskCards.js';
 import { withSessionRouteLock } from '../localDb/sessionRouteLock';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
@@ -91,11 +92,12 @@ import {
   type StreamingProcessRecord,
   type TelegramMessageLifecycle,
 } from '@cindy/im';
-import type { SendOrigin } from '@cindy/maker-core';
+import type { AgentEvent, SendOrigin } from '@cindy/maker-core';
 import type { ChannelTurnSource } from '../maker-ipc/channelTurnSignal.js';
 import type { AutoReviewQuotedMessage } from '@cindy/maker-shared/auto-review-intent';
 
 import { HOOK_CHAT_WORKSPACE_ALIAS } from '../../shared/hookControlIpc.js';
+import { officialCompanionLane } from './officialCompanionLane.js';
 import { captureImContext, type ImContextSnapshot } from '../../shared/imMessageSource.js';
 import type { GroupHistoryAccessScope } from '../im/shared/groupHistoryAccess.js';
 import type { GroupContextAssembly } from '../im/shared/groupWindowCore.js';
@@ -200,10 +202,9 @@ export interface HookContinuationWatchRequest {
    * 挂在表上, 排在后面的桌面消息一 dispatch 就会被误判成顶替
    * (review: "附件收集期间误判顶替")。发帧的闭包不受影响, 迟到的 onEnd 照样如实收口。
    *
-   * 轮次真正收口时附这一轮的来源(此刻 scheduler run 仍在跑, 可同步读静默态);
-   * 停止观察等其它路径不带。
+   * 轮次真正收口时附来源；正常完成另带原终态事件，供渠道读取已确定的静默决定。
    */
-  onSettling?: (origin?: SendOrigin) => void;
+  onSettling?: (origin?: SendOrigin, completion?: AgentEvent) => void;
   /** 收口(仅 onClaim 之后)。 */
   onEnd: (outcome: HookRunOutcome) => void;
   /** 一个事件都没等到就放弃(onClaim 未发生)。 */
@@ -211,6 +212,8 @@ export interface HookContinuationWatchRequest {
 }
 
 export interface HookRunRequest {
+  sendQuestionReply?: (text: string, key: string) => Promise<void>;
+  feishuCardCaller?: CardCaller;
   /** Host-resolved companion channel lane; never accepted from the wire. */
   companionBotId?: string;
   /** Only the execution host can prove that this input created the title it may replace. */
@@ -507,7 +510,7 @@ export interface HookDispatcherDeps {
    */
   telegramCommandMenus?: () => TelegramCommandMenu[];
   /**
-   * 可选: 解析官方共享 Bot 某条群 lane 当前已确认绑定的主人显示名(用于本端直发群聊消息署名)。
+   * 可选: 解析官方共享 Bot 某条群 lane 当前已确认绑定的用户显示名(用于本端直发群聊消息署名)。
    * 省略或未匹配到已确认绑定时返回 null，安全降级为不拼署名。
    */
   resolveOwnerDisplayName?: (connectionId: string, externalKey: string) => string | null;
@@ -517,11 +520,15 @@ export interface HookDispatcherDeps {
 }
 
 export interface HookDispatcher {
+  hasBoundFeishuTask?(connectionId: string, sessionId: string): boolean;
+  boundFeishuConversation?(connectionId: string, sessionId: string, dir: string, link?: { botId: string; routeKey: string | null }): { key: string; generation: number } | undefined;
   /** transport 收到 task.dispatch 时调用。send 为该连接当前的发送函数。 */
   handleDispatch(
     connectionId: string,
     payload: TaskDispatchPayload,
     send: (m: HookMessage) => boolean,
+    feishuCardCaller?: CardCaller,
+    sendQuestionReply?: HookRunRequest['sendQuestionReply'],
   ): void;
   /**
    * 连接握手完成(welcome)后调用: 更新发送函数并补发离线期间积压的 turn.end。
@@ -1882,7 +1889,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     if (!isCurrentGeneration(entry.accountGeneration)) return;
     if (Date.now() > entry.expiresAt) return;
     // 本模块正跑这个 session 的 hook turn / 已有在观察的续跑: 那一轮才是这条消息线
-    // 的主人, 不能被另一条意图顶掉。
+    // 的用户, 不能被另一条意图顶掉。
     if (running.has(sessionId) || activeContinuations.has(sessionId)) return;
     if (!supportsReopen(entry.connectionId)) return;
     // 刻意**不**动 pendingReopens: 记账要留到渠道消息真被改写才作废(见它的注释)。
@@ -2646,7 +2653,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       externalKey: payload.externalKey,
     };
     if (config.companionBotId) {
-      // 交给伙伴的只接来源与这条连接同一渠道的派发(官方机器人只派主人本人的消息到这台电脑)。
+      // 交给伙伴的只接来源与这条连接同一渠道的派发(官方机器人只派用户本人的消息到这台电脑)。
       const provider = connectionId.split(':').at(-1) ?? '';
       if (!COMPANION_PROVIDERS.has(provider) || payload.source?.im !== provider || !deps.resolveCompanionTarget) {
         return { reject: 'disabled' };
@@ -2658,7 +2665,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         return { reject: 'disabled' };
       }
       companionTargets.set(target.sessionId, { connectionId, botId: config.companionBotId, workingDir: target.workingDir });
-      bindings.set(connectionId, payload.externalKey, target.sessionId);
+      if (provider !== 'feishu' || bindings.get(connectionId, payload.externalKey) !== target.sessionId)
+        bindings.set(connectionId, payload.externalKey, target.sessionId);
       return { run: {
         sessionId: target.sessionId, workingDir: target.workingDir, companionBotId: config.companionBotId, isNew: false,
         ...(target.initialTopicTitle ? { topicNaming: { initialTitle: target.initialTopicTitle, channel: COMPANION_TOPIC_CHANNEL[provider] ?? provider } } : {}),
@@ -3153,6 +3161,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     connectionId: string,
     payload: TaskDispatchPayload,
     send: (m: HookMessage) => boolean,
+    feishuCardCaller?: CardCaller,
+    sendQuestionReply?: HookRunRequest['sendQuestionReply'],
   ): void {
     if (!accountActive) return;
     const admittedGeneration = accountGeneration;
@@ -3380,6 +3390,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             }),
             ...(source ? { source } : {}),
             ...(payload.source?.userText !== undefined ? { userText: payload.source.userText } : {}),
+            ...(feishuCardCaller ? { feishuCardCaller } : {}),
+            ...(sendQuestionReply ? { sendQuestionReply } : {}),
             ...(autoReviewReplyTarget ? { autoReviewReplyTarget } : {}),
             ...(groupHistoryAccess ? { groupHistoryAccess } : {}),
           },
@@ -3499,6 +3511,23 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   }
 
   return {
+    hasBoundFeishuTask(connectionId, sessionId) {
+      return !!bindings.findBySession?.(sessionId).some(row => row.connectionId === connectionId);
+    },
+    boundFeishuConversation(connectionId, sessionId, dir, link) {
+      if (!accountActive) return;
+      const matches = bindings.findBySession?.(sessionId, true).filter(row => row.connectionId === connectionId) ?? [];
+      if (matches.length !== 1) return;
+      const key = matches[0].externalKey;
+      const config = getConnection(connectionId);
+      if (!config?.enabled) return;
+      if (config.companionBotId) {
+        // A scheduled run can be the first activity after restart. Verify the durable lane link.
+        if (link?.botId !== config.companionBotId || link.routeKey !== officialCompanionLane('feishu', key).routeKey) return;
+      } else if (link || !dirStillAllowed(connectionId, dir, sessionId)) return;
+      const generation = matches[0].generation;
+      if (generation !== undefined) return { key, generation };
+    },
     handleDispatch,
     activateAccount() {
       if (accountActive) return;
@@ -3561,7 +3590,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         entry.cancelAbort?.abort();
       }
       // ack 的待补发与可回落表随账号走 —— 换账号后它们指向的连接与消息都不再
-      // 属于当前主人, 留着既补不出去也是一份只涨不落的内存。
+      // 属于当前用户, 留着既补不出去也是一份只涨不落的内存。
       ackReactions.reset();
       // 续跑记账与在观察的续跑轮都属于上一个账号, 一并清掉(记账里带
       // accountGeneration 只是第二道防线, 表本身不该跨账号留存)。

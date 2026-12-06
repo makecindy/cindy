@@ -115,6 +115,14 @@ export async function listGhostCardsBySession(
     .where(eq(ghostCards.sessionId, sessionId));
 }
 
+/** Only cards declaring automatic archive can participate, including unmounted history. */
+export async function listTaskArchiveCards(sessionId: string, db: GhostCardDb = defaultDb()) {
+  return db.select({ html: ghostCards.html }).from(ghostCards).where(and(
+    eq(ghostCards.sessionId, sessionId),
+    sql`instr(${ghostCards.html}, 'data-ghost-task-archive-auto') > 0`,
+  ));
+}
+
 /** Lightweight keyset discovery; never ships stored HTML in a catalog response. */
 export async function listGhostSpawnCallIds(
   sessionId: string, rootCallId: string, ghostId: string,

@@ -1,3 +1,5 @@
+import { unicodeListMarkerAtStart } from './remarkUnicodeListMarkers';
+
 export interface StreamingMarkdownChunk {
   /** 原文中的稳定起点，可直接作为 React key 与淡入状态分片 key。 */
   start: number;
@@ -8,6 +10,7 @@ function isTopLevelContinuation(line: string): boolean {
   return (
     /^[\t ]/.test(line) ||
     /^[-+*][\t ]+/.test(line) ||
+    unicodeListMarkerAtStart.test(line) ||
     /^\d{1,9}[.)][\t ]+/.test(line) ||
     line.startsWith('>')
   );

@@ -4303,26 +4303,33 @@ describe('统一面板 · 合并行与 wire id', () => {
   it.each([
     { providerId: 'openai', modelName: 'GPT-5.6', accountField: 'openAiAccount', named: false },
     { providerId: 'openai', modelName: 'GPT-5.6', accountField: 'openAiAccount', named: true },
+    { providerId: 'openai', modelName: 'GPT-5.6', accountField: 'openAiAccount', named: false, customName: true },
     { providerId: 'anthropic', modelName: 'Opus 5', accountField: 'subscriptionAccount', named: false },
     { providerId: 'anthropic', modelName: 'Opus 5', accountField: 'subscriptionAccount', named: true },
-  ])('全部和收藏显示识别出的账号，不重复已有账号名：$providerId / $named', async ({ providerId, modelName, accountField, named }) => {
+  ])('显示识别出的账号，保留手动改的连接名且不重复已有账号名：$providerId / $named / $customName', async ({ providerId, modelName, accountField, named, customName }) => {
     const original = providersRef.providers;
     const identity = 'recognized@example.test';
+    const connectionName = customName ? 'OpenAI · team@example.test' : '工作账号';
+    const expected = `${connectionName} · ${identity}`;
     providersRef.providers = original.map((value) => {
       const provider = value as Record<string, unknown>;
       return provider.id === providerId ? {
         ...provider,
-        name: named ? `工作账号 · ${identity}` : '工作账号',
+        name: named ? expected : connectionName,
+        ...(customName ? { customName } : {}),
         [accountField]: { source: 'oauth', identity },
       } : provider;
     });
     try {
       renderPanel();
       await act(async () => {});
-      expect(rowFor(modelName).querySelector('[data-model-source-details]')?.textContent).toBe(`工作账号 · ${identity}`);
+      expect(rowFor(modelName).querySelector('[data-model-source-details]')?.textContent).toBe(expected);
+      if (customName) {
+        expect(document.querySelector(`[data-rail-item="provider:${providerId}"]`)?.getAttribute('aria-label')).toBe(expected);
+      }
       fireEvent.click(within(rowFor(modelName)).getByRole('button', { name: '存为收藏' }));
       fireEvent.click(document.querySelector('[data-picker-sub-tab=":favorites"]')!);
-      expect(rowFor(modelName).querySelector('[data-model-source-details]')?.textContent).toBe(`工作账号 · ${identity}`);
+      expect(rowFor(modelName).querySelector('[data-model-source-details]')?.textContent).toBe(expected);
     } finally {
       providersRef.providers = original;
     }
@@ -6212,7 +6219,8 @@ it('shows one account-pool overview and opens reset details without changing the
   expect(summary.textContent).not.toContain('subscriptionAccounts.quotaAverage');
   expect(view.container.querySelector('[data-weekly-remaining="57"]')).not.toBeNull();
   expect(summary.textContent).toMatch(/80%.*6h/);
-  expect(summary.querySelector('[data-pool-reset-time]')?.className).toContain('quota-bar-warn');
+  // 2026-12-05：到重置时用不完是「尽情用」的邀请，时间用青绿，不用黄红。
+  expect(summary.querySelector('[data-pool-reset-time]')?.className).toContain('quota-bar-spare');
   expect(summary.getAttribute('aria-label')).toContain('后重置');
   expect(summary.textContent).not.toContain('subscriptionAccounts.quotaResetSoon');
   expect(summary.getAttribute('aria-label')).toContain('subscriptionAccounts.quotaResetSoon');
@@ -6552,6 +6560,55 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
     expect(label.getAttribute('title')).toBe('newChat.modelSelector.unified.deviceCatalog');
     expect(label.textContent?.includes('taskMove.offline')).toBe(!online);
     expect(footer()!.textContent).not.toContain('newChat.modelSelector.source.connect');
+  });
+
+  // 2026-12-06 用户反馈：远程控制时改那台电脑的供应商只能开远程桌面；底栏给直达那台远程设置的入口。
+  // 同日用户裁决：入口与本机同一个「＋ 配置模型」按钮，紧跟电脑名成一组，悬停/读屏说清是哪台。
+  it.each([true, false])('远程控制:电脑名旁的「配置模型」打开那台电脑的远程设置,离线置灰(在线=%s)', (online) => {
+    remoteProvidersRef.providers = providersRef.providers;
+    linkedDevices.list = [{ deviceId: 'device-b', name: 'Studio Mac', online }];
+    onTestFinished(() => { remoteProvidersRef.providers = []; linkedDevices.list = null; });
+    const onManageDeviceProviders = vi.fn();
+    renderPanel({
+      deviceId: 'device-b',
+      onNavigateToProviders: vi.fn(),
+      quickConfig: { device: { deviceId: 'device-b', name: null }, onManageDeviceProviders },
+    });
+    const manage = footer()!.querySelector('[data-quick-config-manage-providers]') as HTMLButtonElement;
+    expect(manage.textContent).toBe('newChat.modelSelector.source.connect');
+    expect(manage.getAttribute('aria-label')).toBe('newChat.modelSelector.unified.manageDeviceProvidersAria');
+    expect(manage.closest('[data-quick-config-device-group]')?.querySelector('[data-quick-config-device]')).toBeTruthy();
+    expect(manage.disabled).toBe(!online);
+    fireEvent.click(manage);
+    expect(onManageDeviceProviders.mock.calls).toEqual(online ? [['device-b']] : []);
+  });
+
+  it('不传 onManageDeviceProviders 时电脑名旁不显示「配置模型」', () => {
+    remoteProvidersRef.providers = providersRef.providers;
+    linkedDevices.list = [{ deviceId: 'device-b', name: 'Studio Mac', online: true }];
+    onTestFinished(() => { remoteProvidersRef.providers = []; linkedDevices.list = null; });
+    renderPanel({ deviceId: 'device-b', quickConfig: { device: { deviceId: 'device-b', name: null } } });
+    expect(footer()!.querySelector('[data-quick-config-manage-providers]')).toBeNull();
+  });
+
+  // PR #16085 评审:遥控 B 时浏览第三台 C 的目录,底栏仍写 B;入口若还在,点进去改的是 B 而不是眼前的 C。
+  it.each([
+    ['被控电脑自己的目录', null, true],
+    ['第三台电脑的目录', 'desk-3', false],
+  ] as const)('遥控时浏览%s:「配置模型」只在列表就是底栏那台时出现', async (_label, selectedDeviceId, shown) => {
+    remoteProvidersRef.providers = providersRef.providers.map((provider) => ({ ...provider as object, remoteInvocationEnabled: true }));
+    linkedDevices.list = [
+      { deviceId: 'device-b', name: 'Studio Mac', online: true },
+      { deviceId: 'desk-3', name: 'Mini', online: true },
+    ];
+    onTestFinished(() => { remoteProvidersRef.providers = []; linkedDevices.list = null; });
+    renderPanel({
+      remoteAgent: { homeDeviceId: 'device-b', devices: [{ deviceId: 'desk-3', name: 'Mini' }], selectedDeviceId },
+      onUnifiedSelect: vi.fn(),
+      quickConfig: { device: { deviceId: 'device-b', name: 'Studio Mac' }, onManageDeviceProviders: vi.fn() },
+    });
+    await waitFor(() => expect(footer()!.querySelector('[data-quick-config-device]')?.textContent).toContain('Studio Mac'));
+    expect(!!footer()!.querySelector('[data-quick-config-manage-providers]')).toBe(shown);
   });
 
   // 2026-11-30 实机核对：Agent 在自己另一台电脑上(不是远程控制)时，底栏左侧原来留空；和远程控制一样写那台的名字。

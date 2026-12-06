@@ -33,12 +33,17 @@ export function registerSyncStoreSetters(setters: SyncSetters): void {
   storeSetters = setters;
 }
 
+function isSyncableSlug(slug: string): boolean {
+  return slug.length > 0 && slug.length <= 128;
+}
+
 function uniqueSkillRefs(skills: SkillhubSkill[]): Array<{ slug: string; catalogScope?: 'market' | 'team' }> {
   const byKey = new Map<string, { slug: string; catalogScope?: 'market' | 'team' }>();
   for (const skill of skills) {
     if (skill.kind !== 'skill') continue;
     const catalogScope = skill.registryEntry?.catalogScope;
     const slug = skill.registrySkillName ?? skill.name;
+    if (!isSyncableSlug(slug)) continue;
     byKey.set(skillhubCatalogKey(slug, catalogScope), {
       slug,
       ...(catalogScope ? { catalogScope } : {}),
@@ -103,7 +108,7 @@ export async function triggerIncrementalSync(
   const requestId = ++incrementalSyncRequestId;
   try {
     const res = await window.electronAPI.skillhub.sync({
-      skills: [...new Set(slugs)].map((slug) => ({ slug })),
+      skills: [...new Set(slugs)].filter(isSyncableSlug).map((slug) => ({ slug })),
     });
     if (requestId !== incrementalSyncRequestId) return;
     if (res.success && res.results) {

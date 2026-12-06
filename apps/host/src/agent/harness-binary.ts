@@ -71,6 +71,7 @@ export function bundledHarnessBinary(kind: AgentBinaryKind, harnessRoot: string)
 export interface HostHarnessBinaries {
   /** Choose every engine binary (resolveHarnessBinaryPath); status() reports this choice from then on. */
   resolve(): Promise<Record<AgentBinaryKind, string | null>>;
+  selectedPath(kind: AgentBinaryKind): string | null;
   /**
    * Whether each engine can start. Once resolve() has run, an engine is ready only when its chosen
    * binary is still executable: an invalid Pi selection is not ready even with a higher install left.
@@ -88,6 +89,7 @@ export function createHostHarnessBinaries(ports: {
 }): HostHarnessBinaries {
   let chosen: Record<AgentBinaryKind, HarnessBinary> | null = null;
   return {
+    selectedPath: kind => chosen?.[kind].binaryPath ?? null,
     async resolve() {
       const entries = await Promise.all(HOST_HARNESS_KINDS.map(async (kind) => {
         const resolved = await resolveHarnessBinaryPath(kind, {

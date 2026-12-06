@@ -9,6 +9,7 @@ import { Platform } from 'react-native';
 import { ComposerRichInput, type ComposerRichInputHandle, type ComposerRichInputProps } from '@/session/ComposerRichInput';
 import { composerDocumentProjectedText, composerDocumentQuotes, composerDocumentsEqual, composerDocumentHasContent, normalizeComposerDocument, textComposerDocument, type ComposerDocument } from '@/session/composerDocument';
 import { createComposerDraftSource } from '@/session/composerDraftSource';
+import { createGhostCardTaskAutoArchive } from '@cindy/maker-shared/ghost-card-task-archive';
 
 // Execute the page's real cancellation/persistence callbacks with the mounted
 // editor below, without importing the unrelated native/network page UI.
@@ -789,6 +790,11 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
     finishHandoff = () => reject(new Error('abort-after-check'));
   });
   const currentSession = { id: 's1', workingDir: '/repo', permissionMode: 'ask', planModeEnabled: false };
+  // #14888: execute the actual send before history or outbox handoff and
+  // observe the state that controls the task's pending archive hint.
+  const taskAutoArchive = createGhostCardTaskAutoArchive();
+  taskAutoArchive.enable(currentSession.id);
+  taskAutoArchive.setArmed(currentSession.id, 'card', true);
   const sendFn = pageCallback('send', {
     messageEditSubmittingRef: { current: editorKind === 'message-edit-resend' },
     composerDraftHydrated: true,
@@ -799,6 +805,7 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
     setSending: vi.fn(),
     remoteSessionStore: { acquireSessionMessageWork: () => ({ release: () => {} }) },
     sessionId: 's1',
+    taskAutoArchive,
     deviceId: 'd1',
     deviceIdRef: { current: 'd1' },
     outboxSessionAliveRef: { current: 's1' },
@@ -840,6 +847,7 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
     remotePendingCatalog: null,
     commandNeedsRemoteSession: () => false,
     extractMobileSessionReferences: () => [],
+    selectMobileSessionRefsForHydration: () => [],
     runtimeOptions: { planModeSupported: true },
     permissionModeOrAsk: () => 'ask',
     createOutboxClientId: () => 'cid-1',
@@ -876,6 +884,7 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
     else expect(nativeBlur).toHaveBeenCalledOnce();
     expect(dismiss).toHaveBeenCalledOnce();
   }
+  expect(taskAutoArchive.getState(currentSession.id)).toBe('cancelled');
   finishHandoff();
   await running;
 });

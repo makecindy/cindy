@@ -560,10 +560,13 @@ describe("mobile maker transport", () => {
       "maker:session:enable-orca",
       "maker:session:disable-orca",
       "maker:worker:create",
+      "maker:worker:dispatch-ui-assignment",
       "maker:orca:execution-devices",
       "maker:worker:switch-focus",
+      "maker:worker:idle",
       "maker:worker:acknowledge-done",
       "maker:worker:archive",
+      "maker:worker:update",
       "maker:collaboration-settings:get",
       "maker:worker-roles:get",
       "maker:worker-roles:apply",
@@ -656,11 +659,14 @@ describe("mobile maker transport", () => {
     await maker.orca.getCollabPolicy("/repo", "project");
     await maker.orca.enable("lead-1", options);
     await maker.orca.createWorker({ leadSessionId: "lead-1", role: "reviewer", label: "reviewer", agent: "pi", workerPermissionMode: "auto" });
+    await maker.orca.dispatchUiAssignment("lead-1", "worker-1", "Run tests", 1234, false);
     await maker.orca.listWorkers("lead-1");
     await maker.orca.getTeamByWorkerSession("worker-1");
     await maker.orca.switchFocus("lead-1", "w-1");
+    await maker.orca.idleWorker("lead-1", "w-1");
     await maker.orca.acknowledgeDone("lead-1", "w-1");
     await maker.orca.archiveWorker("lead-1", "w-1");
+    await maker.orca.updateWorker({ leadSessionId: "lead-1", workerId: "w-1", role: "tester", label: "win-e2e" });
     await maker.orca.getCollaborationSettings();
     await maker.orca.getWorkerRoles();
     await maker.orca.applyWorkerRoles({ kind: "forget", role: "tester" });
@@ -671,11 +677,14 @@ describe("mobile maker transport", () => {
       { channel: "maker:plugins:get-state", args: ["collab", "/repo", "project"] },
       { channel: "maker:session:enable-orca", args: ["lead-1", options] },
       { channel: "maker:worker:create", args: [{ leadSessionId: "lead-1", role: "reviewer", label: "reviewer", agent: "pi", workerPermissionMode: "auto" }] },
+      { channel: "maker:worker:dispatch-ui-assignment", args: ["lead-1", "worker-1", "Run tests", 1234, false] },
       { channel: "local-db:orca-workflows:list-workers-by-lead", args: ["lead-1"] },
       { channel: "local-db:orca-workflows:get-by-worker-session", args: ["worker-1"] },
       { channel: "maker:worker:switch-focus", args: [{ leadSessionId: "lead-1", workerIdOrLabel: "w-1" }] },
+      { channel: "maker:worker:idle", args: [{ leadSessionId: "lead-1", workerId: "w-1" }] },
       { channel: "maker:worker:acknowledge-done", args: [{ leadSessionId: "lead-1", workerId: "w-1" }] },
       { channel: "maker:worker:archive", args: [{ leadSessionId: "lead-1", workerId: "w-1" }] },
+      { channel: "maker:worker:update", args: [{ leadSessionId: "lead-1", workerId: "w-1", role: "tester", label: "win-e2e" }] },
       { channel: "maker:collaboration-settings:get", args: [] },
       { channel: "maker:worker-roles:get", args: [] },
       { channel: "maker:worker-roles:apply", args: [{ kind: "forget", role: "tester" }] },
@@ -1258,6 +1267,18 @@ describe("mobile maker transport", () => {
         channel: "maker:input:update-text",
         args: ["target", "queued-1", "edited", refs, contexts],
       },
+    ]);
+  });
+
+  it("passes the existing device map option for legacy text edits, including an explicit empty map", async () => {
+    const { calls, maker } = harness();
+    const text = "cindy://session/source";
+    await maker.input.updateText("target", "queued-1", text, undefined, undefined, undefined, { source: "dev-source" });
+    await maker.input.updateText("target", "queued-1", text, undefined, undefined, undefined, {});
+
+    expect(calls.map((call) => [call.channel, call.args])).toEqual([
+      ["maker:input:update-text", ["target", "queued-1", text, [], [], { sessionRefDevices: { source: "dev-source" } }]],
+      ["maker:input:update-text", ["target", "queued-1", text, [], [], { sessionRefDevices: {} }]],
     ]);
   });
 

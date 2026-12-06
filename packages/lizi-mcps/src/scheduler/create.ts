@@ -16,7 +16,7 @@
 import { z } from 'zod';
 
 import { EFFORT, EXECUTION_MODE, SCHEDULE_AGENT_KIND, SCRIPT_CAPABILITY } from './_enums.js';
-import { assertCronAndTimezoneValid, buildJsonResult, withScheduler } from './_shared.js';
+import { assertCronAndTimezoneValid, buildJsonResult, resolveGroupDeliveryInput, withScheduler } from './_shared.js';
 import { classifySchedulerError } from './errors.js';
 import { isLocalDevice, runOnDevice } from './_devices.js';
 import { schedulePrTriggerSchema, assertWebhookReceiverAvailable, webhookSourceSchema } from './_webhook.js';
@@ -143,7 +143,7 @@ export function registerScheduleCreateTool(
         .min(1)
         .max(64)
         .optional()
-        .describe('可选：用户的模型组(模式) id，取 schedule_list_models 返回的 modelGroups[].id。设了时每次新建任务（含带 sessions.dispatch 的脚本自动化新建任务）按模式的规则选一个来源并持续托管(发到已有任务时按那个任务自己的模式)；同时传的 model / providerId 是模式里都用不了时沿用的模型。用户要求「用某个模式」时才设'),
+        .describe('可选：自定义路由 / 模型组 id，取 schedule_list_models 返回的 customRoutes[].id（或 mergedProviderRoutes[].id）。当用户提及路由名/用途或未指定具体模型且存在匹配的自定义路由时，优先按 customRoutes[].name 与 note 选用；设了时每次新建任务（含带 sessions.dispatch 的脚本自动化新建任务）按路由规则选源并持续托管（发到已有任务时按那个任务自己的模式）；同时传的 model / providerId 是路由里都用不了时沿用的模型。'),
       workingDir: z
         .string()
         .optional()
@@ -248,6 +248,20 @@ export function registerScheduleCreateTool(
         })
         .optional()
         .describe('通知开关。省略时由执行设备的能力决定默认值'),
+      groupDelivery: z
+        .strictObject({
+          groupId: z.string().uuid().describe('目标 Cindy 群聊 ID（UUID，可先用 cindy_helper list_groups 查询）'),
+          threadRootId: z.string().uuid().optional().describe('可选：目标群内话题根消息 ID（UUID）；省略则发到主群时间线'),
+          sender: z
+            .enum(['assistant', 'bot'])
+            .optional()
+            .describe('群内发送身份：assistant=群里 @Cindy，bot=已入群伙伴（伙伴会话里省略时默认 bot 并取当前伙伴，否则默认 assistant）'),
+          botId: z.string().min(1).max(128).optional().describe('sender=bot 时的伙伴 ID；伙伴会话内省略时自动取当前伙伴'),
+          groupName: z.string().min(1).max(128).optional().describe('可选：目标群名称（仅用于离线展示）'),
+        })
+        .nullable()
+        .optional()
+        .describe('可选：将自动化结果自动投递到指定 Cindy 群聊（以群 @Cindy 或已入群伙伴身份发，不借用人类账号）。绑定在群内会话上时即使省略也会自动识别回投原群。'),
       expireAt: z
         .number()
         .int()
@@ -263,11 +277,18 @@ export function registerScheduleCreateTool(
       const { bindToCurrentSession, dedicatedSession, device, ...rest } = args as Omit<CreateScheduleInput, 'notify'> & {
         notify?: Partial<CreateScheduleInput['notify']>;
         bindToCurrentSession?: boolean;
-        dedicatedSession?: Omit<DedicatedScheduleSessionRequest, 'sourceSessionId'> & {
+        dedicatedSession?: Pick<DedicatedScheduleSessionRequest, 'title' | 'useWorktree' | 'workingDir' | 'baseRef'> & {
           sourceSessionId?: string;
         };
         device?: string;
       };
+      if (rest.groupDelivery) {
+        try {
+          rest.groupDelivery = await resolveGroupDeliveryInput(rest.groupDelivery, deps, getSessionContext?.());
+        } catch (err) {
+          return buildJsonResult({ ok: false, ...classifySchedulerError(err) }, true);
+        }
+      }
       if (!isLocalDevice(device)) {
         try {
         if (bindToCurrentSession) {
@@ -414,16 +435,37 @@ export function registerScheduleCreateTool(
               '[UNSUPPORTED_CAPABILITY] 当前运行环境不支持 schedule_create 的 dedicatedSession',
             );
           }
+          const scheduleModelGroup = input.modelGroup?.trim() || undefined;
+          const scheduleModelRoute = scheduleModelGroup
+            ? {
+                ...(input.modelAgentKind
+                  ? { agentKind: input.modelAgentKind }
+                  : input.agentKind
+                    ? { agentKind: input.agentKind }
+                    : {}),
+                ...(input.model?.trim() ? { model: input.model.trim() } : {}),
+                ...(input.providerId?.trim() ? { providerId: input.providerId.trim() } : {}),
+                ...(input.effort ? { effort: input.effort } : {}),
+                ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
+                ...(input.modelAgentDeviceId !== undefined ? { agentDeviceId: input.modelAgentDeviceId } : {}),
+                ...(input.primaryHostKey?.trim() ? { localOnly: true } : {}),
+              }
+            : undefined;
           provisioned = await deps.provisionDedicatedSession({
             sourceSessionId,
             title: dedicatedSession.title?.trim() || input.name,
             useWorktree: dedicatedSession.useWorktree ?? 'auto',
             ...(dedicatedSession.workingDir ? { workingDir: dedicatedSession.workingDir } : {}),
             ...(dedicatedSession.baseRef ? { baseRef: dedicatedSession.baseRef } : {}),
+            ...(scheduleModelGroup ? { modelGroup: scheduleModelGroup, modelRoute: scheduleModelRoute } : {}),
           });
           const { workingDir: _ignoredDir, ...withoutDir } = input;
           input = { ...withoutDir, useWorktree: false, targetSessionId: provisioned.sessionId };
         }
+        const authorizeDelivery = getSessionContext ? deps.captureFeishuDeliveryOwner?.(getSessionContext()) : undefined;
+        const authorizeGroupDelivery = getSessionContext
+          ? deps.captureCindyGroupDeliveryOwner?.(getSessionContext())
+          : undefined;
         let created;
         try {
           if (input.preRunHook?.command?.trim()) {
@@ -448,6 +490,8 @@ export function registerScheduleCreateTool(
         if (provisioned?.commit) {
           await provisioned.commit();
         }
+        await authorizeDelivery?.(created);
+        await authorizeGroupDelivery?.(created);
         const withWarning = await attachMultiPrSessionWarning(scheduler, created);
         if (!provisioned) return withWarning;
         return {

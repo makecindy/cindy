@@ -19,7 +19,11 @@ export function pluginNodeEnvironment(
   // 这里只是在“无意泄露宿主秘密”和“系统运行必需变量”之间取最小集合。
   const inheritedKeys = [
     'PATH',
+    'PATHEXT',
+    'ComSpec',
     'SystemRoot',
+    'SystemDrive',
+    'ProgramData',
     'WINDIR',
     'TMPDIR',
     'TEMP',

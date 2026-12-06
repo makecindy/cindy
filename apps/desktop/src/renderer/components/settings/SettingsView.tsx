@@ -258,40 +258,61 @@ function SettingsViewContent() {
     if (contentScrollRef.current) contentScrollRef.current.scrollTop = 0;
   }, [activeTab, selectedPluginPage?.id]);
 
-  const handleSelectTab = useCallback(
+  const pendingTabRef = useRef<SettingsTab | null>(null);
+  useEffect(() => {
+    if (!isTabPending) pendingTabRef.current = null;
+  }, [isTabPending]);
+
+  const navigateToTab = useCallback(
     (tab: SettingsTab) => {
-      if (tab === activeTab && !piExtensionsPanelOpen && !isTabPending && !searchParams.has('plugin')) return;
-      const targetTab: SettingsTab =
-        tab === 'providers' && activeTab !== 'providers' && activeTab !== 'model-groups' && hasCachedSmartRoutes()
-          ? 'model-groups'
-          : tab;
+      const staysOnTab = tab === activeTab && !piExtensionsPanelOpen && !searchParams.has('plugin');
+      if (staysOnTab && !isTabPending) return;
       const next = new URLSearchParams(searchParams);
-      next.delete('openPanel');
-      next.delete('ghost');
-      next.delete('panel');
-      next.delete('imGroup');
-      next.delete('section');
-      next.delete('plugin');
-      next.delete('pluginView');
-      // providers 页深链参数(connect/wizard)与计费页深链参数(intent):切走 tab 即
-      // 作废,防再切回来被误消费。
-      next.delete('connect');
-      next.delete('wizard');
-      next.delete('intent');
-      next.delete('route');
-      if (targetTab === 'general') {
-        next.delete('tab');
-      } else {
-        next.set('tab', targetTab);
+      if (!staysOnTab) {
+        next.delete('openPanel');
+        next.delete('ghost');
+        next.delete('panel');
+        next.delete('imGroup');
+        next.delete('section');
+        next.delete('plugin');
+        next.delete('pluginView');
+        // providers 页深链参数(connect/wizard)与计费页深链参数(intent):切走 tab 即
+        // 作废,防再切回来被误消费。
+        next.delete('connect');
+        next.delete('wizard');
+        next.delete('intent');
+        next.delete('route');
+        if (tab === 'general') {
+          next.delete('tab');
+        } else {
+          next.set('tab', tab);
+        }
       }
+      pendingTabRef.current = tab;
       startTransition(() => setSearchParams(next, { replace: true }));
     },
     [activeTab, isTabPending, piExtensionsPanelOpen, searchParams, setSearchParams],
   );
 
+  const handleSelectSidebarTab = useCallback(
+    (tab: SettingsTab) => {
+      // 左侧「供应商」同时承载智能路由(tab=model-groups)与各供应商(tab=providers)：
+      // 已在（或正切向）智能路由时再次点左侧「供应商」保持留在智能路由，不切回首个供应商；
+      // 从其它设置页进入且智能路由已有缓存时直达智能路由，免去先落首个供应商再跳。
+      const onSmartRouting =
+        activeTab === 'model-groups' || (isTabPending && pendingTabRef.current === 'model-groups');
+      const targetTab: SettingsTab =
+        tab === 'providers' && (onSmartRouting || (activeTab !== 'providers' && hasCachedSmartRoutes()))
+          ? 'model-groups'
+          : tab;
+      navigateToTab(targetTab);
+    },
+    [activeTab, isTabPending, navigateToTab],
+  );
+
   const handleProviderRoutingChange = useCallback(
-    (next: boolean) => handleSelectTab(next ? 'model-groups' : 'providers'),
-    [handleSelectTab],
+    (next: boolean) => navigateToTab(next ? 'model-groups' : 'providers'),
+    [navigateToTab],
   );
 
   const selectPluginPage = useCallback((page: PluginSettingsPage, sectionId?: string) => {
@@ -373,6 +394,7 @@ function SettingsViewContent() {
     platform: window.electronAPI?.platform ?? '',
     linuxX11: getAppShortcutLinuxX11(),
     supportsBetaUpdateChannel: window.electronAPI?.supportsBetaUpdateChannel,
+    hostClientMode: window.electronAPI?.hostClientMode,
     linuxTrayCardAvailable: linuxTrayCard.available,
     voiceRefinementEnabled,
     voiceGlobalShortcutSupported: window.electronAPI?.voiceInput?.supportsGlobalShortcut,
@@ -426,7 +448,7 @@ function SettingsViewContent() {
             searchContext={searchContext}
             activeTab={activeTab === 'model-groups' ? 'providers' : activeTab}
             activePanelId={piExtensionsPanelOpen ? piPanelId : undefined}
-            onSelectTab={handleSelectTab}
+            onSelectTab={handleSelectSidebarTab}
             onSelectSearchResult={handleSelectSearchResult}
             pluginPages={pluginPages}
             pluginSearchDocuments={pluginSearchDocuments}
@@ -622,6 +644,7 @@ function SettingsViewContent() {
                     key={`billing:${dataOwnerId ?? 'none'}`}
                     accountId={dataOwnerId}
                     accountName={user?.name ?? null}
+                    accountEmail={user?.email ?? null}
                   />
                 </section>
               </div>
@@ -709,7 +732,7 @@ function SettingsViewContent() {
                 <section aria-label={t(keyboardShortcutsSettings.shortcuts.sectionKey)}>
                   <KeyboardShortcutsSection
                     scrollRef={contentScrollRef}
-                    onSelectTab={(tab) => handleSelectTab(tab)}
+                    onSelectTab={(tab) => navigateToTab(tab)}
                   />
                 </section>
               </div>

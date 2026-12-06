@@ -1,4 +1,13 @@
 {
+  "routeRecovery": {
+    "retrying": "正自重试",
+    "retryCurrentSource": "正重试此来源",
+    "sourceSwitched": "已易其源",
+    "tryAnotherSource": "正试他源…",
+    "retryRecord": "自动重试",
+    "retrySucceeded": "自试已成",
+    "retryFailed": "自试未成"
+  },
   "teammateProcess": {
     "retry": "再试",
     "empty": "此番无可示之处理记录",
@@ -63,6 +72,7 @@
       "searched": "寻",
       "fetched": "访",
       "used": "调",
+      "waited": "候",
       "updateTodos": "更待办",
       "listed": "列",
       "inspect": "阅内容",
@@ -205,7 +215,18 @@
   "workGroup": {
     "working": "方劳作…",
     "worked": "已劳作 {{duration}}",
-    "workDetails": "劳作之程"
+    "workDetails": "劳作之程",
+    "rhythm": {
+      "steps_one": "凡 {{count}} 步",
+      "steps_other": "凡 {{count}} 步",
+      "kind": {
+        "thinking": "思",
+        "looking": "阅",
+        "acting": "行",
+        "editing": "改",
+        "failed": "谬"
+      }
+    }
   },
   "geminiRateLimit": {
     "retried": "依 Gemini 所请，已自试",

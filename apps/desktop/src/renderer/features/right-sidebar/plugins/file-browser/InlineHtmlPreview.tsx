@@ -1,6 +1,8 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useBrowserWebview } from '../../hooks/useBrowserWebview';
+import { useBrowserWebviewSwipe } from '../../hooks/useBrowserWebviewSwipe';
+import { SwipeNavigationIndicator } from '@/components/layout/SwipeNavigationIndicator';
 import { browserWebviewPool } from '../../lib/browserWebviewPool';
 import { pathToFileUrl } from '@/features/right-sidebar/lib/openInSidebarBrowser';
 import { resolveSessionFileOrigin } from '@/lib/sessionFileOrigin';
@@ -34,6 +36,14 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
   // and visibility are reported to main, outside the browser automation registry.
   const browser = useBrowserWebview(tabId, undefined, active, !!origin);
   const { wrapper, webview } = browser;
+  const swipeIndicator = useBrowserWebviewSwipe({
+    webview,
+    enabled: active,
+    canGoBack: browser.canGoBack,
+    canGoForward: browser.canGoForward,
+    goBack: browser.goBack,
+    goForward: browser.goForward,
+  });
   useLayoutEffect(() => {
     if (!host.current || !wrapper) return;
     host.current.appendChild(wrapper);
@@ -147,6 +157,7 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
   }, [absPath, localUrl, origin, relPath, sessionId, tabId, webview, workdir]);
   return <div className="relative min-h-0 flex-1">
     <div ref={host} className="absolute inset-0" />
+    <SwipeNavigationIndicator state={swipeIndicator} scope="local" />
     {!browser.crash && status !== 'ready' && <div role="status" className="absolute inset-0 grid place-items-center bg-content-area p-3 text-sm text-muted-foreground">
       {t(status === 'failed' ? 'ccAgent.common.openFailed' : 'ccAgent.workdirBrowse.treeLoading')}
     </div>}

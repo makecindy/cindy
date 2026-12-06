@@ -22,8 +22,12 @@ import {
 import { observeHookTurn } from '../turnObserver';
 import {
   onChannelTurn,
+  captureHostWakeRoute,
+  channelTurnReservation,
   createChannelTurnObserver,
-  withChannelTurnSource,
+  hostWakeRouteFor,
+  runHostWake,
+  type HostWakeRoute,
 } from '../../maker-ipc/channelTurnSignal';
 import { bindRuntimeRecoveryNotice } from '../../im/shared/runtimeRecoveryNotice';
 import { setMainLocale } from '../../i18n.desktop';
@@ -637,7 +641,7 @@ describe('harness wake-ups of an IM-bound task (real Session)', () => {
       expect(turnEnds()).toHaveLength(3);
 
       // An actual new other-task request changes the destination again, including later wakes.
-      await withChannelTurnSource(h.session.id, 'other-task', () => h.session.send('other task request'));
+      await h.session.send('other task request', { onTurnReserved: channelTurnReservation(h.session, 'other-task') });
       await h.emit({ type: 'text', data: { text: 'Other task result.', isFinal: true } });
       await h.emit({ type: 'done' });
       await h.emit({ type: 'text', data: { text: 'Other task background result.', isFinal: true } });
@@ -647,6 +651,104 @@ describe('harness wake-ups of an IM-bound task (real Session)', () => {
       expect(c.ofType('turn.end').filter((frame) => frame.payload.background).every(
         (frame) => frame.payload.externalKey === externalKey && frame.payload.sessionId === h.session.id,
       )).toBe(true);
+    } finally {
+      d.dispose();
+      await live?.session.close();
+    }
+  });
+
+  // Regression (2026-12-05, official Telegram group): the turn asked the owner to sign in through an
+  // input handoff and ended; the continuation Cindy sent after sign-in produced the result, which
+  // stayed in Cindy. The route is captured as the handoff starts and outlives the runtime (the
+  // continuation may cold-resume the task). It holds only while no app turn was dispatched since,
+  // and only the host's own dispatch carries it: the same clientId typed elsewhere is an app turn.
+  it('returns an input handoff continuation to the chat whose turn asked for it, and nothing else', async () => {
+    const externalKey = 'telegram:group:bot:-100200:user-7:g1';
+    let live: ReturnType<typeof wakeableSession> | undefined;
+    const run = vi.fn(async (req: HookRunRequest): Promise<HookRunOutcome> => {
+      live = wakeableSession(req.sessionId);
+      const observer = hookSessionObserver(live.session, req.onTurnTerminal);
+      await live.session.send(req.prompt, { origin: { kind: 'user', surface: 'im' } });
+      await observer.finished;
+      return { status: 'ok', finalText: observer.finalText(), errorMessage: null, durationMs: 1 };
+    });
+    let watchedEnds = 0;
+    const watchContinuation = vi.fn((req: HookContinuationWatchRequest) => {
+      const observer = hookSessionObserver(live!.session, () => req.onSettling?.());
+      req.onClaim();
+      void observer.finished.then(
+        () => req.onEnd({ status: 'ok', finalText: observer.finalText(), errorMessage: null, durationMs: 1 }),
+        (error: unknown) => req.onEnd({ status: 'error', finalText: '', errorMessage: String(error), durationMs: 1 }),
+      ).finally(() => { watchedEnds += 1; });
+      return () => observer.stop();
+    });
+    const bindings = memoryBindings();
+    bindings.findBySession = (sessionId) => bindings.get('conn-1', externalKey) === sessionId
+      ? [{ connectionId: 'conn-1', externalKey }] : [];
+    const { d } = makeDispatcher({
+      runner: { isBusy: () => false, inspect: async () => null, run, watchContinuation },
+      bindings,
+      subscribeChannelTurn: (listener) =>
+        onChannelTurn((session, phase, source) => listener(session.id, session.workDir, phase, source)),
+    });
+    const c = collector();
+    d.onConnected('conn-1', c.send, [HOOK_FEATURE_SESSION_RESULT]);
+    const turnEnds = () => c.ofType('turn.end').map((frame) => [frame.payload.background ?? false, frame.payload.finalText]);
+    // Production send boundary (idle direct send in register.ts; the queued path resolves the
+    // same route from the item's receipt in makerSendTransaction).
+    const send = (clientId: string, text: string, opts?: { origin: { kind: 'user'; surface: 'im' } }) =>
+      live!.session.send(text, {
+        ...opts,
+        onTurnReserved: channelTurnReservation(live!.session, hostWakeRouteFor(live!.session.id, clientId)),
+      });
+    // register.ts inputHandoffContinuation: the host dispatch of the handoff's own input.
+    const continueHandoff = (route: HostWakeRoute | undefined, requestId: string) => {
+      const clientId = `input-handoff-result:${requestId}`;
+      return runHostWake(route, live!.session.id, clientId, () => send(clientId, '[Input handoff ended] status=succeeded'));
+    };
+    const answer = async (text: string) => {
+      await live!.emit({ type: 'text', data: { text, isFinal: true } }, { keepRunning: true });
+      await live!.emit({ type: 'done' });
+    };
+    try {
+      d.handleDispatch('conn-1', dispatch({ externalKey }), c.send);
+      await vi.waitFor(() => expect(live).toBeDefined());
+      const sessionId = live!.session.id;
+      // The agent asks for the handoff during the chat's turn (input-handoff service launch).
+      await live!.emit({ type: 'text', data: { text: 'Sign-in handoff started; I will continue once you are in.', isFinal: true } },
+        { keepRunning: true });
+      const asked = captureHostWakeRoute(sessionId);
+      await live!.emit({ type: 'done' });
+      await vi.waitFor(() => expect(turnEnds()).toEqual([[false, 'Sign-in handoff started; I will continue once you are in.']]));
+
+      // The task's runtime was closed while the owner signed in; the continuation cold-resumes it.
+      await live!.session.close();
+      live = wakeableSession(sessionId);
+      await continueHandoff(asked, 'r1');
+      await answer('Juice-1 results.');
+      await vi.waitFor(() => expect(turnEnds().at(-1)).toEqual([true, 'Juice-1 results.']));
+
+      // The same id typed in the app is not the host's dispatch: it stays in Cindy, and as an
+      // app turn it also keeps a later continuation there.
+      const beforeAppTurn = captureHostWakeRoute(sessionId);
+      await send('input-handoff-result:r2', 'typed in the app');
+      await answer('app answer');
+      await continueHandoff(beforeAppTurn, 'r2');
+      await answer('after app turn');
+
+      // A handoff asked for in an app turn stays there even if a chat turn came in meanwhile.
+      const askedInApp = captureHostWakeRoute(sessionId);
+      await send('chat-input', 'meanwhile in the chat', { origin: { kind: 'user', surface: 'im' } });
+      await answer('chat answer');
+      await continueHandoff(askedInApp, 'r3');
+      await answer('desktop handoff result');
+
+      await vi.waitFor(() => expect(watchedEnds).toBe(5));
+      expect(turnEnds()).toEqual([
+        [false, 'Sign-in handoff started; I will continue once you are in.'],
+        [true, 'Juice-1 results.'],
+      ]);
+      expect(run).toHaveBeenCalledOnce();
     } finally {
       d.dispose();
       await live?.session.close();
@@ -5876,7 +5978,7 @@ describe('官方 bot ack 表情(msg.op)', () => {
     expect(reactionEmojis(c.sent)).toEqual(['👀', expect.stringMatching(/^(🤔|🤓|✍)$/)]);
   });
 
-  it('账号切换后档位打回未知 —— 不拿上一位主人的选择顶上', async () => {
+  it('账号切换后档位打回未知 —— 不拿上一位用户的选择顶上', async () => {
     const fr = fakeRunner();
     const { d } = makeDispatcher({ runner: fr.runner });
     const c = collector();
@@ -5889,7 +5991,7 @@ describe('官方 bot ack 表情(msg.op)', () => {
     const draining = d.deactivateAccount();
     fr.finish({ status: 'ok' });
     await draining;
-    // manager 在停用时 reset 成未知(null); 新主人的值到达前一帧不发。
+    // manager 在停用时 reset 成未知(null); 新用户的值到达前一帧不发。
     d.setEmojiReactionsMode(null);
     d.activateAccount();
     const next = collector();
@@ -6251,7 +6353,7 @@ describe('官方 Telegram 终稿 / 交互卡 / 命令菜单由客户端发布', 
     expect(end.clientFinal).toEqual({ complete: true });
   });
 
-  // 规则: 共享官方 Bot 群聊由客户端经 msg.op 直发时附带主人署名（私聊不加），且交回服务端的
+  // 规则: 共享官方 Bot 群聊由客户端经 msg.op 直发时附带所属用户署名（私聊不加），且交回服务端的
   // turn.end.finalText 保持无署名原文防双署名。入口: createHookDispatcher → handleDispatch；unit。
   it.each([
     ['telegram-group', 'telegram:group:bot:-100:42:g1', 'telegram', true],

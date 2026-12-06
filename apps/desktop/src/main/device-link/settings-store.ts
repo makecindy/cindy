@@ -47,6 +47,8 @@ export interface DeviceLinkSettings {
   agentNetRemoved?: boolean;
   /** Full desktop viewing/input is a separate, local opt-in. */
   remoteDesktopEnabled: boolean;
+  /** Interactive remote terminal (CLI) over Device Link is a separate, local opt-in (default false). */
+  remoteTerminalEnabled?: boolean;
   remoteControlEnabled: boolean;
   /**
    * 「保持电脑唤醒」:开启后 main 用 powerSaveBlocker('prevent-app-suspension')
@@ -54,6 +56,17 @@ export interface DeviceLinkSettings {
    * 本机本地偏好,与被控授权无关。
    */
   keepAwake: boolean;
+  /**
+   * 「允许同账号设备远程休眠/重启本机」:默认关闭（省略或 false），防止意外断电或中断任务。
+   * 仅由本机用户在设置中显式开启；唤醒（WOL）始终无需此开关。
+   */
+  remotePowerControlEnabled?: boolean;
+  /**
+   * 获本机显式授权接收原始 WOL 网卡档案（MAC/私网子网）的同账号代理设备 ID 映射：
+   * 按账号哈希（hashWolAccountScope）隔离，绑定到账号与已认证设备身份（而非客户端自报 platform）；
+   * 默认空（fail-closed）；为空时省略。
+   */
+  wolTrustedProxyDeviceIdsByAccount?: Record<string, string[]>;
   /** 被撤销访问权限的控制端 deviceId 列表(逐设备黑名单)。 */
   revokedControllers: string[];
   /** 本机主动关闭控制的目标设备 deviceId 列表(控制端本地偏好)。 */
@@ -82,7 +95,10 @@ const log = createLogger('device-link-settings');
 function inspectDeviceLinkSettings() {
   return inspectSettingsFile({ filePath: settingsFilePath, defaults: DEFAULTS, normalize, savedSource: 'unknown',
     validate: (raw) => validateOptionalSettingsFields(raw, {
-      remoteDesktopEnabled: isSettingBoolean, remoteControlEnabled: isSettingBoolean, keepAwake: isSettingBoolean,
+      remoteDesktopEnabled: isSettingBoolean, remoteTerminalEnabled: isSettingBoolean, remoteControlEnabled: isSettingBoolean, keepAwake: isSettingBoolean,
+      remotePowerControlEnabled: isSettingBoolean,
+      wolTrustedProxyDeviceIdsByAccount: (value) =>
+        isSettingsObject(value) && Object.values(value).every((list) => isSettingStringList(list)),
       sshAccessEnabled: isSettingBoolean,
       revokedControllers: isSettingStringList, disabledControlDeviceIds: isSettingStringList,
       lastKnownDeviceNames: (value) => isSettingsObject(value) && Object.values(value).every((name) => typeof name === 'string'),
@@ -94,6 +110,7 @@ const DEFAULTS: DeviceLinkSettings = {
   agentNetEnabled: true,
   agentNetOnlyEncrypted: false,
   remoteDesktopEnabled: false,
+  remoteTerminalEnabled: false,
   remoteControlEnabled: false,
   keepAwake: false,
   revokedControllers: [],
@@ -116,8 +133,11 @@ function normalize(raw: unknown): DeviceLinkSettings {
     ...optional('agentNetPendingSwitch', normalizeAgentNetPendingSwitch(r.agentNetPendingSwitch)),
     ...(r.agentNetRemoved === true ? { agentNetRemoved: true } : {}),
     remoteDesktopEnabled: r.remoteDesktopEnabled === true,
+    remoteTerminalEnabled: r.remoteTerminalEnabled === true,
     remoteControlEnabled: r.remoteControlEnabled === true,
     keepAwake: r.keepAwake === true,
+    ...(r.remotePowerControlEnabled === true ? { remotePowerControlEnabled: true } : {}),
+    ...optional('wolTrustedProxyDeviceIdsByAccount', normalizeAccountScopedDeviceIdLists(r.wolTrustedProxyDeviceIdsByAccount)),
     revokedControllers: Array.isArray(r.revokedControllers)
       ? r.revokedControllers.filter((x): x is string => typeof x === 'string')
       : [],
@@ -128,8 +148,24 @@ function normalize(raw: unknown): DeviceLinkSettings {
   };
 }
 
-function optional<K extends 'agentNetChangedBy' | 'agentNetPendingSwitch' | 'peerPathPreferences'>(key: K, value: DeviceLinkSettings[K]): Partial<Pick<DeviceLinkSettings, K>> {
+function optional<K extends 'agentNetChangedBy' | 'agentNetPendingSwitch' | 'peerPathPreferences' | 'wolTrustedProxyDeviceIdsByAccount'>(key: K, value: DeviceLinkSettings[K]): Partial<Pick<DeviceLinkSettings, K>> {
   return value ? { [key]: value } as Partial<Pick<DeviceLinkSettings, K>> : {};
+}
+
+function normalizeAccountScopedDeviceIdLists(raw: unknown): Record<string, string[]> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, string[]> = {};
+  let count = 0;
+  for (const [accountHash, list] of Object.entries(raw as Record<string, unknown>)) {
+    const key = accountHash.trim();
+    if (!key) continue;
+    const normalized = normalizeStringList(list);
+    if (normalized.length === 0) continue;
+    out[key] = normalized;
+    count += 1;
+    if (count >= 64) break;
+  }
+  return count > 0 ? out : undefined;
 }
 
 function normalizePeerPathPreferences(raw: unknown): Record<string, 'direct' | 'relay'> | undefined {
@@ -411,7 +447,7 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
     }
     return written;
   };
-  const task = writeChain.then(() => ['remoteControlEnabled', 'disabledControlDeviceIds', 'revokedControllers'].includes(key)
+  const task = writeChain.then(() => ['remoteControlEnabled', 'disabledControlDeviceIds', 'revokedControllers', 'wolTrustedProxyDeviceIdsByAccount'].includes(key)
     ? withAvailabilityPolicyMutation(undefined, write) : write());
   writeChain = task.catch(() => undefined); // 队列不因单次失败断链
   return task;

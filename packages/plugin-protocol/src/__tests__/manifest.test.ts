@@ -186,6 +186,31 @@ describe('Ghost manifest contract', () => {
       expect(validateGhostManifest(v3({ harnesses: declared }))).toMatchObject({ ok: true, manifest: { harnesses: declared } });
     });
 
+    it('parses static hostModelRouting on manifest harnesses, skips unknown protocols, and rejects malformed shapes', () => {
+      const valid = validateGhostManifest(v3({
+        harnesses: [
+          { ...harness, id: 'grok', hostModelRouting: { protocols: ['openai-responses', 'future-proto-v9'], providers: ['xai'] } },
+          { ...harness, id: 'future-only', hostModelRouting: { protocols: ['future-proto-v9'] } },
+          { ...harness, id: 'hybrid', standaloneProvider: true, hostModelRouting: { protocols: ['openai-responses'] } },
+        ],
+      }));
+      expect(valid.ok).toBe(true);
+      if (valid.ok) {
+        expect(valid.manifest.harnesses?.[0]?.hostModelRouting).toEqual({
+          protocols: ['openai-responses'],
+          providers: ['xai'],
+        });
+        expect(valid.manifest.harnesses?.[1]).not.toHaveProperty('hostModelRouting');
+        expect(valid.manifest.harnesses?.[2]).toMatchObject({ standaloneProvider: true });
+      }
+      expect(validateGhostManifest(v3({
+        harnesses: [{ ...harness, id: 'bad-empty', hostModelRouting: { protocols: [] } }],
+      })).ok).toBe(false);
+      expect(validateGhostManifest(v3({
+        harnesses: [{ ...harness, id: 'bad-slug', hostModelRouting: { protocols: ['openai-responses'], providers: ['Bad Slug!'] } }],
+      })).ok).toBe(false);
+    });
+
     it.each([
       ['not an array', { harnesses: harness }],
       ['empty', { harnesses: [] }],
@@ -218,21 +243,65 @@ describe('Ghost manifest contract', () => {
       expect(GHOST_HARNESS_GUEST_WORKSPACE_ARG).toBe('--cindy-guest-workspace');
       const parsed = parseGhostHarnessAvailability({
         harnesses: [
-          { id: 'both', available: true, remoteWorkspace: true, guestWorkspace: true },
-          { id: 'remote-only', available: true, remoteWorkspace: true, guestWorkspace: 'yes' },
-          { id: 'guest-without-remote', available: true, guestWorkspace: true },
-          { id: 'offline', available: false, remoteWorkspace: true, guestWorkspace: true },
+          { id: 'both', available: true, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true },
+          { id: 'remote-only', available: true, remoteWorkspace: true, guestWorkspace: 'yes', hostToolsOnly: 'yes' },
+          { id: 'guest-without-remote', available: true, guestWorkspace: true, hostToolsOnly: true },
+          { id: 'offline', available: false, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true },
         ],
       }, ['both', 'remote-only', 'guest-without-remote', 'offline']);
       expect(parsed).toEqual({
         ok: true,
         harnesses: [
-          { id: 'both', available: true, remoteWorkspace: true, guestWorkspace: true },
+          { id: 'both', available: true, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true },
           { id: 'remote-only', available: true, remoteWorkspace: true },
           { id: 'guest-without-remote', available: true },
           { id: 'offline', available: false },
         ],
       });
+    });
+
+    it('parses hostModelRouting when available, skips unknown protocols, and rejects malformed shapes', () => {
+      const parsed = parseGhostHarnessAvailability({
+        harnesses: [
+          {
+            id: 'grok',
+            available: true,
+            remoteWorkspace: true,
+            guestWorkspace: true,
+            hostModelRouting: { protocols: ['openai-responses', 'future-proto-v9'], providers: ['xai'] },
+          },
+          {
+            id: 'offline',
+            available: false,
+            hostModelRouting: { protocols: ['openai-responses'] },
+          },
+          {
+            id: 'future-only',
+            available: true,
+            hostModelRouting: { protocols: ['future-proto-v9'] },
+          },
+        ],
+      }, ['grok', 'offline', 'future-only']);
+      expect(parsed).toEqual({
+        ok: true,
+        harnesses: [
+          {
+            id: 'grok',
+            available: true,
+            remoteWorkspace: true,
+            guestWorkspace: true,
+            hostModelRouting: { protocols: ['openai-responses'], providers: ['xai'] },
+          },
+          { id: 'offline', available: false },
+          { id: 'future-only', available: true },
+        ],
+      });
+      expect(parseGhostHarnessAvailability({
+        harnesses: [{ id: 'grok', available: true, hostModelRouting: { protocols: [] } }],
+      }, ['grok']).ok).toBe(false);
+      expect(parseGhostHarnessAvailability({
+        harnesses: [{ id: 'grok', available: true, hostModelRouting: { protocols: ['openai-responses'], providers: ['Bad Slug!'] } }],
+      }, ['grok']).ok).toBe(false);
     });
   });
 

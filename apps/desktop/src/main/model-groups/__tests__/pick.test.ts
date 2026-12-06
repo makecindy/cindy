@@ -1177,7 +1177,7 @@ it('resolves flattened per-account candidates with individual quotas without inv
     candidates: [
       { agentKind: 'codex', providerId: 'openai', accountId: 'default', model: 'gpt-6.2' },
       { agentKind: 'codex', providerId: 'openai', accountId: 'second', model: 'gpt-6.2' },
-      { agentKind: 'codex', providerId: 'byok-1', model: 'gpt-6.2' },
+      { agentKind: 'codex', providerId: 'byok-1', model: 'gpt-6.2', tier: 'secondary' },
     ],
   };
   const resolver = createModelGroupResolver({
@@ -1436,6 +1436,70 @@ describe('flattened multi-account plugin engine candidates', () => {
       { accountId: 'a1', sourceName: 'Antigravity · a1@example.test', state: 'skipped' },
       { accountId: 'a2', sourceName: 'Antigravity · a2@example.test', state: 'standby' },
       { accountId: 'a3', sourceName: 'Antigravity · a3@example.test', state: 'picked' },
+    ]);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：createModelGroupResolver 解析多账号供应商拆平候选时，若供应商仍带自动生成单账号名
+  //   ("OpenAI · sub1@huang.co")，trace 与 sourceName 剥掉旧邮箱，绝不输出重复或双邮箱；用户自定义名则保留。
+  // - Bug／规则依据：docs/product-rules/model-groups.md §3.5（2026-12-05 命名清洗规则）。
+  // - 现有覆盖缺口：此前用例中多账号池名称均为干净的 "OpenAI"，未覆盖带邮箱后缀的存量名称。
+  // - 最小失败输入：view.name="OpenAI · sub1@huang.co" 搭配 accountFact.label="dashhuang@gmail.com"。
+  // - tier：unit（内存 resolver 桩，无磁盘与网络）。
+  it('strips stale auto-generated single-account emails from flattened pool sourceName while preserving custom provider names', async () => {
+    const stalePool = {
+      id: 'openai-sub-12345678',
+      name: 'OpenAI · sub1@huang.co',
+      source: 'builtin',
+      connected: true,
+      agents: ['codex'],
+      routing: { codex: { enabled: true } },
+      subscriptionPool: 'openai',
+      subscriptionAccountPool: 'openai',
+      models: { codex: [{ id: 'gpt-6.2', name: 'GPT-6.2' }] },
+    } as unknown as ProviderView;
+    const customPool = {
+      id: 'openai-sub-custom01',
+      name: '工作池',
+      source: 'builtin',
+      customName: true,
+      connected: true,
+      agents: ['codex'],
+      routing: { codex: { enabled: true } },
+      subscriptionPool: 'openai',
+      subscriptionAccountPool: 'openai',
+      models: { codex: [{ id: 'gpt-6.2', name: 'GPT-6.2' }] },
+    } as unknown as ProviderView;
+    const flatRoute: ModelGroupRoute = {
+      id: 'r-stale-names',
+      name: 'GPT-6.2',
+      strategy: 'order',
+      candidates: [
+        { agentKind: 'codex', providerId: stalePool.id, accountId: 'a1', model: 'gpt-6.2' },
+        { agentKind: 'codex', providerId: stalePool.id, accountId: 'a2', model: 'gpt-6.2' },
+        { agentKind: 'codex', providerId: customPool.id, accountId: 'c1', model: 'gpt-6.2' },
+      ],
+    };
+    const resolver = createModelGroupResolver({
+      config: () => ({ version: 1, routes: [flatRoute] }),
+      views: async () => [stalePool, customPool],
+      agents: () => ['codex'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      localAccount: (_providerId, accountId) => ({
+        available: true,
+        label: accountId === 'a1' ? 'sub1@huang.co' : accountId === 'a2' ? 'dashhuang@gmail.com' : 'work@example.test',
+        running: 0,
+      }),
+      scope: () => 'owner',
+      now: () => NOW,
+    });
+    const resolved = await resolver.resolve({ selection: { type: 'route', id: flatRoute.id }, dryRun: true });
+    expect(resolved.outcome).toBe('routed');
+    expect(resolved.trace.map((entry) => entry.sourceName)).toEqual([
+      'OpenAI · sub1@huang.co',
+      'OpenAI · dashhuang@gmail.com',
+      '工作池 · work@example.test',
     ]);
   });
 });

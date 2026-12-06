@@ -38,6 +38,7 @@ import { SUPPORTED_LOCALES, type LocalePreference } from '@/i18n';
 import { isClassicalLocale, type ClassicalLocale } from '@/i18n/locale';
 import { useLocale } from '@/i18n/useLocale';
 import { goBackGuarded } from '@/utils/backGuard';
+import { dismissStackToRoot } from '@/utils/navigationReset';
 import {
   MainWindowActionGroup,
   StatusDot,
@@ -56,6 +57,7 @@ import {
   AUTH_API_BASE_URL,
   AUTH_REGION,
   DESKTOP_PACKAGE_VERSION,
+  ENDPOINT_MANIFEST_BASE_URL,
   IS_OTA_SELFHOST,
   IS_TESTFLIGHT_BUILD,
   REVIEW_MODE,
@@ -96,6 +98,7 @@ import {
   type ManualUpdateCheckOutcome,
 } from '@/update/manualUpdateCheck';
 import { runSelfHostedOtaRequest } from '@/update/otaRequestCoordinator';
+import { mobileUpdateNoticeStore } from '@/update/mobileUpdateNoticeStore';
 import { useBundleUpdatePrompt } from '@/update/useBundleUpdatePrompt';
 import {
   reconcileTestFlightManualOutcome,
@@ -458,16 +461,23 @@ export default function SettingsScreen() {
     push('/settings/device-name');
   }, [push]);
 
+  const logoutMountedRef = useRef(true);
+  useEffect(() => () => { logoutMountedRef.current = false; }, []);
+
   const logout = useCallback(async () => {
     if (loggingOut) return;
     setLoggingOut(true);
     try {
       await auth.logout();
+      if (!logoutMountedRef.current) return;
+      dismissStackToRoot(router);
       router.replace('/login');
     } catch (error) {
-      Alert.alert(t('devices.list.alert.actionFailed'), formatRemoteError(error));
+      if (logoutMountedRef.current) {
+        Alert.alert(t('devices.list.alert.actionFailed'), formatRemoteError(error));
+      }
     } finally {
-      setLoggingOut(false);
+      if (logoutMountedRef.current) setLoggingOut(false);
     }
   }, [auth, loggingOut, router, t]);
 
@@ -530,7 +540,7 @@ export default function SettingsScreen() {
     );
   }, [relaySwitching, router, selfHostedRelay, t]);
 
-  // 自建中转下:被主人移出 / 中转停用(4410)或中转凭证被拒(401),以及本机凭证缺失,
+  // 自建中转下:被用户移出 / 中转停用(4410)或中转凭证被拒(401),以及本机凭证缺失,
   // 都要在这里给出原因,并配「切回官方中转」。
   // 只走 V2 的网络(别人分享来的中转)本来就没有旧版凭证。
   const relayIssueMessage = !selfHostedRelay
@@ -701,6 +711,14 @@ export default function SettingsScreen() {
             : t('settings.version.updateMethodUnavailable');
   const showUpdateCheck = !REVIEW_MODE && updateCheckEnabled;
   const showManualUpdateCheck = showUpdateCheck || (!REVIEW_MODE && tfUpdateCheckEnabled);
+  const showReleaseNotes = !REVIEW_MODE && IS_OTA_SELFHOST && Boolean(ENDPOINT_MANIFEST_BASE_URL);
+  const openReleaseNotes = useCallback(() => {
+    if (!showReleaseNotes) return;
+    mobileUpdateNoticeStore.openChangelog({
+      cdnBaseUrl: ENDPOINT_MANIFEST_BASE_URL,
+      locale: effectiveLocale,
+    });
+  }, [effectiveLocale, showReleaseNotes]);
   const showIosBetaWebsiteHint = shouldShowIosBetaWebsiteHint({
     platform: Platform.OS,
     isReviewMode: REVIEW_MODE,
@@ -856,6 +874,15 @@ export default function SettingsScreen() {
               onPress={() => void checkForUpdate()}
               testID="settings.checkUpdateButton"
               value={updateBusy ? t('settings.version.checking') : ''}
+            />
+          ) : null}
+          {showReleaseNotes ? (
+            <ActionInfoRow
+              accessibilityLabel={t('settings.version.releaseNotesAction')}
+              key="release-notes"
+              label={t('settings.version.releaseNotesAction')}
+              onPress={openReleaseNotes}
+              testID="settings.releaseNotesButton"
             />
           ) : null}
         </SettingsGroup>

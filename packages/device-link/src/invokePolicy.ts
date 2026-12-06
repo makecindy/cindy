@@ -14,8 +14,14 @@ import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
 import {
   DL_VOICE_CALL_CHANNEL,
   REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS,
+  REMOTE_REPLY_SEGMENT_TIMEOUT_MS,
   REMOTE_VOICE_CALL_START_TIMEOUT_MS,
 } from './voiceCall.js';
+import {
+  DL_REMOTE_TERMINAL_CHANNEL,
+  REMOTE_TERMINAL_OPEN_TIMEOUT_MS,
+  REMOTE_TERMINAL_OP_TIMEOUT_MS,
+} from './remoteTerminal.js';
 
 /** These reads may wait behind current-task work. Not a retry or authorization policy.
  * sessions:list also serves initial loading and recovery probes, so it stays foreground.
@@ -40,6 +46,8 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
   'git-context:pr-refs:list',
   'git-context:pr-status',
   'git-context:mr-status',
+  'maker:remote-resources:manifest',
+  'maker:remote-resources:list',
   'maker:schedule:list-sidebar-index-runs',
   'maker:usage:device-rows',
   'maker:usage:zhipu-coding-plan',
@@ -54,6 +62,8 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
   // ~2 s. Nobody waits on it, so it must not hold a foreground slot while the user sends.
   'maker:predict-prompt',
   'sidebar-settings:get-project-order',
+  'sidebar-settings:get-project-auto-icon',
+  'sidebar-settings:get-project-icon-image',
   // 打字时的 Agent 预热是尽力而为的提示，排在用户正在等待的请求之后。
   'maker:session:prewarm',
   // SSH access status reads and key enrolment run in the background after an announce; nobody waits on them.
@@ -105,6 +115,13 @@ export function isInteractiveInvoke(channel: string, args?: readonly unknown[]):
       || op === 'finish-utterance' || op === 'set-muted'
       || op === 'interrupt' || op === 'set-question' || op === 'ping' || op === 'end';
   }
+  if (channel === DL_REMOTE_TERMINAL_CHANNEL) {
+    const request = args?.[0];
+    if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
+    const op = (request as { op?: unknown }).op;
+    return op === 'open' || op === 'write' || op === 'resize'
+      || op === 'read' || op === 'ping' || op === 'restart' || op === 'close';
+  }
   if (channel !== REMOTE_AGENT_CHANNEL) return false;
   const request = args?.[0];
   if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
@@ -136,6 +153,10 @@ export function bypassInvokeScheduling(payload: InvokePayload): boolean {
   const request = payload.args?.[0];
   if (payload.channel === DL_VOICE_CALL_CHANNEL && !!request &&
     typeof request === 'object' && 'op' in request && (request.op === 'ping' || request.op === 'interrupt' || request.op === 'end')) {
+    return true;
+  }
+  if (payload.channel === DL_REMOTE_TERMINAL_CHANNEL && !!request &&
+    typeof request === 'object' && 'op' in request && (request.op === 'ping' || request.op === 'close')) {
     return true;
   }
   return payload.channel === 'device-link:remote-desktop:v1' && !!request &&
@@ -193,6 +214,8 @@ export const MOBILE_INVOKE_TIMEOUT_OVERRIDES_MS: Record<string, number> = {
   // Even a small row count can contain one large message: the Android weak-link
   // regression took ~18s to deliver 200KB. Do not enqueue another copy at 15s.
   'local-db:messages:list': 30_000,
+  'local-db:messages:view': 30_000,
+  'local-db:messages:work-details': 30_000,
   'device-link:media:fetch': 30_000,
   'device-link:voice:dictionary-learning': 30_000,
   'device-link:voice:transcribe': 30_000,
@@ -212,6 +235,7 @@ export const MOBILE_INVOKE_TIMEOUT_OVERRIDES_MS: Record<string, number> = {
   'maker:worker:acknowledge-done': 65_000,
   'maker:worker:archive': 65_000,
   'maker:worker:create': 65_000,
+  'maker:worker:idle': 65_000,
   'maker:worker:switch-focus': 65_000,
   'maker:send': 30_000,
   'maker:usage:codex-rate-limit-reset': 30_000,
@@ -285,8 +309,17 @@ export function resolveRemoteInvokeTimeoutMs(
   if (platform === 'desktop') return INVOKE_TIMEOUT_OVERRIDES_MS[channel];
   if (channel === DL_VOICE_CALL_CHANNEL && request && typeof request === 'object' && 'op' in request) {
     const op = (request as { op?: unknown }).op;
+    if (op === 'read-segment') return REMOTE_REPLY_SEGMENT_TIMEOUT_MS;
     if (op === 'start') return REMOTE_VOICE_CALL_START_TIMEOUT_MS;
     if (op === 'audio' || op === 'ping') return REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS;
+    return undefined;
+  }
+  if (channel === DL_REMOTE_TERMINAL_CHANNEL && request && typeof request === 'object' && 'op' in request) {
+    const op = (request as { op?: unknown }).op;
+    if (op === 'open' || op === 'restart') return REMOTE_TERMINAL_OPEN_TIMEOUT_MS;
+    if (op === 'write' || op === 'resize' || op === 'ping' || op === 'close' || op === 'read') {
+      return REMOTE_TERMINAL_OP_TIMEOUT_MS;
+    }
     return undefined;
   }
   const exact = MOBILE_INVOKE_TIMEOUT_OVERRIDES_MS[channel];

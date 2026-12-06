@@ -231,40 +231,68 @@ export async function readRemoteTextFilePreview(
   },
   path: string,
   signal: AbortSignal = new AbortController().signal,
+  ssh?: RemoteMediaSshContext | null,
 ): Promise<RemoteTextFilePreviewResult> {
   const assertActive = () => {
     if (signal?.aborted || !deps.isCurrent()) throw new Error('PREVIEW_CANCELLED');
   };
   assertActive();
+  const effSsh = effectiveRemoteMediaSshContext(ssh);
   let preview: RemoteTextFilePreviewResult | undefined;
-  try {
-    preview = await deps.readPreview(path);
-  } catch (error) {
-    // Older Hosts ignore the opt-in and return their existing compact error.
-    // Permission, missing-file and connection failures must never bypass the text reader.
-    if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'PAYLOAD_TOO_LARGE') throw error;
+  if (!effSsh) {
+    try {
+      preview = await deps.readPreview(path);
+    } catch (error) {
+      // Older Hosts ignore the opt-in and return their existing compact error.
+      // Permission, missing-file and connection failures must never bypass the text reader.
+      if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'PAYLOAD_TOO_LARGE') throw error;
+    }
+    assertActive();
+    if (preview && (!preview.success || !preview.transferRequired)) return preview;
   }
-  assertActive();
-  if (preview && (!preview.success || !preview.transferRequired)) return preview;
   const maxBytes = 10 * 1024 * 1024;
   const uploaded = new Set<string>();
   let localUri: string | undefined;
   try {
-    const media = await resolveMobileRemoteMedia(
-      { kind: 'image', url: remoteFileMediaUrl(path, undefined, undefined, { maxBytes }) },
-      { fetchRemoteMedia: deps.maker.fetchRemoteMedia, presignGet: deps.presignGet },
-      // The visible text cache already provides the stale snapshot. This read
-      // must validate the Host version before updating that snapshot again.
-      { signal, stream: false, revalidate: true, beforeFetch: async () => {
-        assertActive();
-        await deps.openLink(deps.deviceId);
-        assertActive();
-      }, onOssKey: (key) => uploaded.add(key) },
-    );
+    let media: MobileResolvedRemoteMedia;
+    try {
+      media = await resolveMobileRemoteMedia(
+        { kind: 'image', url: remoteFileMediaUrl(path, undefined, effSsh, { maxBytes }) },
+        { fetchRemoteMedia: deps.maker.fetchRemoteMedia, presignGet: deps.presignGet },
+        // The visible text cache already provides the stale snapshot. This read
+        // must validate the Host version before updating that snapshot again.
+        { signal, stream: false, revalidate: true, beforeFetch: async () => {
+          assertActive();
+          await deps.openLink(deps.deviceId);
+          assertActive();
+        }, onOssKey: (key) => uploaded.add(key) },
+      );
+    } catch (error) {
+      if (effSsh) {
+        const msg = error instanceof Error ? error.message : String(error);
+        if (/\[MEDIA_SOURCE_MISSING\]|ENOENT|NOT_FOUND/i.test(msg)) {
+          return { success: false, reason: 'not_found', size: 0, limitMb: 10 };
+        }
+        if (/超出取件大小上限|REMOTE_FILE_TOO_LARGE|FILE_TOO_LARGE/i.test(msg)) {
+          return { success: false, reason: 'oversize', size: maxBytes + 1, limitMb: 10 };
+        }
+        if (/\[PERMISSION_DENIED\]|\bFORBIDDEN\b/i.test(msg)) {
+          return { success: false, reason: 'forbidden', size: 0, limitMb: 10 };
+        }
+      }
+      throw error;
+    }
     if (media.url.startsWith('file://')) localUri = media.url;
     assertActive();
     if (!Number.isSafeInteger(media.size) || media.size < 0) throw new Error('PREVIEW_CHANGED');
     if (media.size > maxBytes) return { success: false, reason: 'oversize', size: media.size, limitMb: 10 };
+    if (media.inlineBase64 !== undefined) {
+      const bytes = Uint8Array.from(atob(media.inlineBase64), (c) => c.charCodeAt(0));
+      if (bytes.byteLength !== media.size) throw new Error('PREVIEW_CHANGED');
+      const data = new TextDecoder('utf-8').decode(bytes);
+      assertActive();
+      return { success: true, data, size: media.size, limitMb: 10 };
+    }
     const { withDownloadedRemoteMediaFile } = await import('./remoteMediaDiskCacheExpo');
     const result = await withDownloadedRemoteMediaFile(media.url, media.mimeType, maxBytes, async (file) => {
       assertActive();

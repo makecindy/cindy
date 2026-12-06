@@ -2,8 +2,14 @@ import { isTerminalAgentErrorEvent, type AgentEvent, type Session } from '@cindy
 import type { RegionalMoney } from '../../shared/regionalMoney.js';
 import { buildTurnUsageDetails } from '../../shared/turnUsageDetails.js';
 import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
+import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { mayRecordTurnUsage } from '../usage/turnUsageAdmission.js';
-import { rebroadcastTodaySpend, recordModelTurnUsage, recordTurnUsageOnMessage } from './turnUsagePorts.js';
+import {
+  rebroadcastTodaySpend,
+  recordModelTurnUsage,
+  recordSubscriptionCapacityTurn,
+  recordTurnUsageOnMessage,
+} from './turnUsagePorts.js';
 import type { UsageAttribution } from '../localDb/worker/opHandlers/modelUsageTx.js';
 import { takeCompanyTurn } from '../usage/companyTokenFacts.js';
 import { OTHER_PLUGIN } from '../product-token-usage/dimensions.js';
@@ -99,6 +105,7 @@ export function recordSessionAcpTurnUsage(
   const scope = captureDataOwnerBroadcastScope();
   // ACP has already separated cache tokens from input in the prompt response.
   if (!mayRecordTurnUsage()) return;
+  const recordedAt = Date.now();
   const recordCompanyUsage = isPromptEnd && !session.agentDeviceId ? takeCompanyTurn(session, generation) : undefined;
   recordCompanyUsage?.(deltas.filter(delta => delta.model !== 'unknown').map(delta => ({
     model: delta.model,
@@ -114,10 +121,35 @@ export function recordSessionAcpTurnUsage(
   }))).then(() => {
     if (mayRecordTurnUsage()) return rebroadcastTodaySpend(scope);
   });
+  if (!session.agentDeviceId) {
+    const providerId = getSessionProvider(session.id) ?? null;
+    for (const delta of deltas) {
+      recordSubscriptionCapacityTurn({
+        sessionId: session.id,
+        agentKind: 'acp',
+        providerId,
+        model: delta.model,
+        billingRoute: 'subscription',
+        money: delta.money,
+        tokens: {
+          inputTokens: delta.inputTokensDelta,
+          outputTokens: delta.outputTokensDelta,
+          cacheReadTokens: delta.cacheReadTokensDelta,
+          cacheCreateTokens: delta.cacheCreateTokensDelta,
+        },
+        atMs: recordedAt,
+      });
+    }
+  }
 
   if (!isPromptEnd || !turnAssistantPersistId) return;
   const models = deltas.map(delta => delta.model).filter(model => model !== 'unknown');
+  const acpProviderId = pluginEngine?.providerId ?? getSessionProvider(session.id) ?? undefined;
+  const acpProviderName = pluginEngine?.engineName?.trim() || undefined;
   const turnUsageDetails = buildTurnUsageDetails({
+    ...(acpProviderId ? { providerId: acpProviderId } : {}),
+    ...(acpProviderName ? { providerName: acpProviderName } : {}),
+    billingSource: 'subscription',
     inputTokens: total.inputTokensDelta,
     outputTokens: total.outputTokensDelta,
     cacheReadTokens: total.cacheReadTokensDelta,

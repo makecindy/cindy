@@ -12,6 +12,7 @@ import {
   loadScheduleSidebarIndexRuns,
   type ScheduleSidebarIndexRun,
 } from '@/features/scheduler/lib/scheduleSidebarIndexRuns';
+import { openAutomationAiResolve } from '@/features/scheduler/lib/automationAiResolve';
 import { scheduleFocusPath } from '@/features/scheduler/lib/scheduleSessionBinding';
 import { GithubAccountCard } from '@/features/cc-agent/GithubAccountCard';
 import type { Session } from '@/lib/ccAgent.types';
@@ -66,7 +67,8 @@ export function useEnvironmentHealthAlerts({
   scheduleSessions?: readonly Session[];
   errorSessionIds?: ReadonlySet<string>;
 }): UseEnvironmentHealthAlertsResult {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage ?? i18n.language;
   const navigate = useNavigate();
   const { dataOwnerId, dataOwnerGeneration } = useAuth();
   const { providers } = useProviders();
@@ -300,6 +302,7 @@ export function useEnvironmentHealthAlerts({
       scheduleSessions: scheduleSessionInputs,
       scheduleFocusPath,
       worktreeRecycles,
+      locale,
     });
   }, [
     enabled,
@@ -310,6 +313,7 @@ export function useEnvironmentHealthAlerts({
     scheduleRuns,
     scheduleSessionInputs,
     worktreeRecycles,
+    locale,
   ]);
 
   const previousAlertFingerprints = useRef<ReadonlyMap<string, EnvironmentHealthAlert['kind']>>(new Map());
@@ -351,12 +355,24 @@ export function useEnvironmentHealthAlerts({
         setGithubConnectOpen(true);
         return;
       }
+      if (action.type === 'resolve-automations-with-ai') {
+        const opened = openAutomationAiResolve({
+          failures: action.failures,
+          t,
+          locale,
+          navigate,
+        });
+        if (opened && shouldDismissEnvironmentHealthAlertOnAction(alert)) {
+          onDismiss(alert.fingerprint);
+        }
+        return;
+      }
       if (shouldDismissEnvironmentHealthAlertOnAction(alert)) {
         onDismiss(alert.fingerprint);
       }
       navigate(action.path);
     },
-    [navigate, onDismiss],
+    [locale, navigate, onDismiss, t],
   );
 
   // Plugin-first GitHub connection dialog: surfaces Cindy's GitHub App / plugin connection

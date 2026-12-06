@@ -1878,7 +1878,7 @@ describe('groupWorkRuns — work-group collapsing', () => {
     expect(group.children.map((c) => c.type)).toEqual(['agent_task']);
   });
 
-  it('keeps assistant progress visible and uses it to close the preceding live group', () => {
+  it('folds the finished phase under a running summary and keeps the current text below it', () => {
     const items = build(
       [
         mkUser('u1'),
@@ -1888,9 +1888,12 @@ describe('groupWorkRuns — work-group collapsing', () => {
       ],
       true,
     );
-    expect(items.map((it) => it.type)).toEqual(['message', 'message', 'work_group', 'message']);
-    const group = items[2] as Extract<RenderItem, { type: 'work_group' }>;
-    expect(group.key).toBe('work-t1');
+    expect(items.map((it) => it.key)).toEqual(['msg-u1', 'work-summary-t1', 'msg-a-final']);
+    const fold = items[1] as Extract<RenderItem, { type: 'work_group' }>;
+    expect(fold.isStreaming).toBe(true);
+    expect(fold.children.map((c) => c.key)).toEqual(['msg-a-draft', 'work-t1']);
+    // The text that closed the live group still closes it inside the fold.
+    const group = fold.children[1] as Extract<RenderItem, { type: 'work_group' }>;
     expect(group.children.map((c) => c.type)).toEqual(['tool_segment']);
     expect(group.isStreaming).toBe(false);
   });
@@ -1905,14 +1908,17 @@ describe('groupWorkRuns — work-group collapsing', () => {
       mkTool('t2', 'Read'),
     ];
     const active = build(activeMessages, true);
-    expect(active.map((it) => it.type)).toEqual([
-      'message',
-      'message',
-      'work_group',
-      'message',
-      'work_group',
+    // Running: finished phases fold at once; the current text and live group stay open below.
+    expect(active.map((it) => it.key)).toEqual(['msg-u1', 'work-summary-t1']);
+    const activeFold = active[1] as Extract<RenderItem, { type: 'work_group' }>;
+    expect([activeFold.isStreaming, activeFold.openTail]).toEqual([true, 2]);
+    expect(activeFold.children.map((child) => child.key)).toEqual([
+      'msg-a-progress-1',
+      'work-t1',
+      'msg-a-progress-2',
+      'work-th2',
     ]);
-    const activeGroups = active.filter(
+    const activeGroups = activeFold.children.filter(
       (it): it is Extract<RenderItem, { type: 'work_group' }> => it.type === 'work_group',
     );
     expect(activeGroups.map((group) => [group.key, group.isStreaming])).toEqual([
@@ -2105,7 +2111,7 @@ describe('groupWorkRuns — work-group collapsing', () => {
     expect(group.children.map((c) => c.key)).toEqual(['msg-a-draft']);
   });
 
-  it('keeps trailing work separate when no final answer follows it', () => {
+  it('keeps the last text and trailing work open when no final answer follows it', () => {
     const items = build(
       [
         mkUser('u1'),
@@ -2115,16 +2121,11 @@ describe('groupWorkRuns — work-group collapsing', () => {
       ],
       false,
     );
-    expect(items.map((it) => it.type)).toEqual([
-      'message',
-      'work_group',
-      'message',
-      'work_group',
-    ]);
-    const groups = items.filter(
-      (it): it is Extract<RenderItem, { type: 'work_group' }> => it.type === 'work_group',
-    );
-    expect(groups.map((group) => group.key)).toEqual(['work-t1', 'work-t2']);
+    expect(items.map((it) => it.key)).toEqual(['msg-u1', 'work-summary-t1']);
+    const fold = items[1] as Extract<RenderItem, { type: 'work_group' }>;
+    expect(fold.children.map((child) => child.key)).toEqual(['work-t1', 'msg-a-progress', 'work-t2']);
+    // Stopped, not running: the last text and group stay visible below the closed summary.
+    expect([fold.isStreaming, fold.openTail]).toEqual([false, 2]);
   });
 
   it('tool_media stays outside the group and does not trigger collapse by itself while streaming', () => {
@@ -2280,7 +2281,9 @@ describe('groupWorkRuns — work-group collapsing', () => {
     const beforeGroup = before.find((it) => it.type === 'work_group');
     const afterGroup = after.find((it) => it.type === 'work_group');
     expect(beforeGroup?.key).toBe('work-t1');
-    expect(afterGroup?.key).toBe('work-t1'); // 尾部新 run 不影响已折叠组的 key
+    // 尾部新 run 把前一阶段折进摘要;内层组 key 不变,摘要 key 与完成态同源
+    expect(afterGroup?.key).toBe('work-summary-t1');
+    expect(afterGroup?.type === 'work_group' && afterGroup.children[0]?.key).toBe('work-t1');
   });
 
   // ── 关键结论保护:最后一段 thinking 之后的 assistant 正文留可见,thinking 仍折 ──

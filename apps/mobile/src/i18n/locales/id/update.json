@@ -9,6 +9,7 @@
   "forcedTitle": "Perlu pembaruan",
   "goUpdate": "Perbarui",
   "openTestFlight": "Buka TestFlight",
+  "openAppStore": "Buka App Store",
   "newVersionTitle": "Versi baru tersedia",
   "later": "Nanti",
   "upToDateTitle": "Sudah versi terbaru",
@@ -38,5 +39,17 @@
     "cancel": "Batalkan pembaruan",
     "browser": "Unduh lewat browser saja",
     "browserFailed": "Tidak bisa membuka tautan unduhan. Coba lagi nanti."
+  },
+  "notice": {
+    "updatedTitle": "Diperbarui ke Versi Baru",
+    "changelogTitle": "Catatan Rilis",
+    "gotIt": "Mengerti",
+    "expand": "Buka",
+    "collapse": "Tutup",
+    "loading": "Memuat catatan rilis…",
+    "empty": "Belum ada catatan rilis",
+    "loadFailedTitle": "Gagal Memuat Catatan Rilis",
+    "loadFailedBody": "Periksa koneksi Anda lalu coba lagi.",
+    "retry": "Coba Lagi"
   }
 }

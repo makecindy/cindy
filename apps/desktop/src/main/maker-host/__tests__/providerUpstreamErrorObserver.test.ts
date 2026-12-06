@@ -250,32 +250,87 @@ describe('createProviderUpstreamErrorObserver', () => {
     ]);
   });
 
-  it('同 (providerId, code) 30s 内节流；不同 code / 不同 provider 不压制', () => {
+  it('同 (sessionId, providerId, code) 30s 内节流；不同会话 / 不同 code / 不同 provider 不互相压制', () => {
     const events: ProviderUpstreamErrorEvent[] = [];
     setProviderUpstreamErrorBroadcaster((e) => events.push(e));
     let t = 1_000;
     const observer = createProviderUpstreamErrorObserver({
       agent: 'codex',
+      resolveSessionId: (h) => h['x-session'] ?? null,
       resolveUserProviderId: (h) => h['x-provider'] ?? null,
       now: () => t,
     });
-    const c = (provider: string, status: number) =>
-      ctx({ status, requestHeaders: { 'x-provider': provider } });
+    const c = (provider: string, status: number, session?: string) =>
+      ctx({ status, requestHeaders: { 'x-provider': provider, ...(session ? { 'x-session': session } : {}) } });
 
-    drive(observer, c('p1', 401), Buffer.from(''));
+    drive(observer, c('p1', 401, 'bg-session'), Buffer.from(''));
     t += 1_000;
-    drive(observer, c('p1', 401), Buffer.from('')); // 节流
+    drive(observer, c('p1', 401, 'bg-session'), Buffer.from('')); // 同会话节流
     t += 1_000;
-    drive(observer, c('p1', 429), Buffer.from('')); // 不同 code → 放行
-    drive(observer, c('p2', 401), Buffer.from('')); // 不同 provider → 放行
+    drive(observer, c('p1', 401, 'fg-session'), Buffer.from('')); // 不同会话（前台）不被后台会话压制
+    t += 1_000;
+    drive(observer, c('p1', 429, 'bg-session'), Buffer.from('')); // 不同 code → 放行
+    drive(observer, c('p2', 401, 'bg-session'), Buffer.from('')); // 不同 provider → 放行
     t += 31_000;
-    drive(observer, c('p1', 401), Buffer.from('')); // 窗口过 → 放行
+    drive(observer, c('p1', 401, 'bg-session'), Buffer.from('')); // 窗口过 → 放行
 
-    expect(events.map((e) => `${e.providerId}:${e.code}`)).toEqual([
-      'p1:AUTH_INVALID',
-      'p1:RATE_LIMITED',
-      'p2:AUTH_INVALID',
-      'p1:AUTH_INVALID',
+    expect(events.map((e) => `${e.sessionId ?? ''}:${e.providerId}:${e.code}`)).toEqual([
+      'bg-session:p1:AUTH_INVALID',
+      'fg-session:p1:AUTH_INVALID',
+      'bg-session:p1:RATE_LIMITED',
+      'bg-session:p2:AUTH_INVALID',
+      'bg-session:p1:AUTH_INVALID',
+    ]);
+  });
+
+  // Unit through createProviderUpstreamErrorObserver. Codex separates resolveUserSessionId
+  // (null for subagent turns) from resolveSessionId (still attributes errors to the parent session).
+  it('resolveSessionId 优先归属事件会话，缺省时回退到 resolveUserSessionId', () => {
+    const events: ProviderUpstreamErrorEvent[] = [];
+    setProviderUpstreamErrorBroadcaster((e) => events.push(e));
+
+    const explicitObserver = createProviderUpstreamErrorObserver({
+      agent: 'codex',
+      resolveSessionId: () => 'parent-session',
+      resolveUserSessionId: () => null,
+      resolveUserProviderId: () => 'byok-openai',
+    });
+    drive(explicitObserver, ctx({ status: 401 }), Buffer.from(''));
+
+    const fallbackObserver = createProviderUpstreamErrorObserver({
+      agent: 'codex',
+      resolveUserSessionId: () => 'direct-session',
+      resolveUserProviderId: () => 'byok-openai',
+    });
+    drive(fallbackObserver, ctx({ status: 401 }), Buffer.from(''));
+
+    expect(events.map((e) => e.sessionId)).toEqual(['parent-session', 'direct-session']);
+  });
+
+  // Unit through createProviderUpstreamErrorObserver. HTTP 529 and 429 both classify
+  // as RATE_LIMITED, but renderer suppresses retryable 5xx (529); 529 must not starve 429.
+  it('529 与 429 分桶节流：同一会话 30s 内先 529 后 429 时不压制 429', () => {
+    const events: ProviderUpstreamErrorEvent[] = [];
+    setProviderUpstreamErrorBroadcaster((e) => events.push(e));
+    let t = 1_000;
+    const observer = createProviderUpstreamErrorObserver({
+      agent: 'claude-code',
+      resolveSessionId: () => 'fg-session',
+      resolveUserProviderId: () => 'p1',
+      now: () => t,
+    });
+
+    drive(observer, ctx({ status: 529 }), Buffer.from('{"error":{"type":"overloaded_error"}}'));
+    t += 1_000;
+    drive(observer, ctx({ status: 529 }), Buffer.from('{"error":{"type":"overloaded_error"}}')); // 同桶节流
+    t += 1_000;
+    drive(observer, ctx({ status: 429 }), Buffer.from('{"error":{"type":"rate_limit_error"}}')); // 非 5xx 桶放行
+    t += 1_000;
+    drive(observer, ctx({ status: 429 }), Buffer.from('{"error":{"type":"rate_limit_error"}}')); // 同桶节流
+
+    expect(events.map((e) => `${e.status}:${e.code}`)).toEqual([
+      '529:RATE_LIMITED',
+      '429:RATE_LIMITED',
     ]);
   });
 
@@ -348,13 +403,14 @@ describe('reportProviderUpstreamError (localHandler 桥接路径)', () => {
     expect(events[0]?.status).toBe(502);
   });
 
-  it('同 (agent, providerId, code) 30s 内节流；节流期间保留首次已广播事件', () => {
+  it('同 (agent, sessionId, providerId, code) 30s 内节流；不同会话不互相压制并透传 sessionId', () => {
     const events: ProviderUpstreamErrorEvent[] = [];
     setProviderUpstreamErrorBroadcaster((e) => events.push(e));
     let t = 1_000;
     reportProviderUpstreamError({
       agent: 'codex',
       providerId: 'p1',
+      sessionId: 'bg-session',
       status: 400,
       bodyText: '{"error":{"type":"api_error"}}',
       now: () => t,
@@ -363,11 +419,50 @@ describe('reportProviderUpstreamError (localHandler 桥接路径)', () => {
     reportProviderUpstreamError({
       agent: 'codex',
       providerId: 'p1',
+      sessionId: 'bg-session',
       status: 400,
       bodyText: '{"error":{"type":"timeout_error"}}',
       now: () => t,
     });
-    expect(events).toHaveLength(1);
-    expect(events[0]?.errorType).toBe('api_error');
+    t += 1_000;
+    reportProviderUpstreamError({
+      agent: 'codex',
+      providerId: 'p1',
+      sessionId: 'fg-session',
+      status: 400,
+      bodyText: '{"error":{"type":"invalid_request_error"}}',
+      now: () => t,
+    });
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatchObject({ sessionId: 'bg-session', errorType: 'api_error' });
+    expect(events[1]).toMatchObject({ sessionId: 'fg-session', errorType: 'invalid_request_error' });
+  });
+
+  // Unit through reportProviderUpstreamError. Keeps bridge 529 from starving a 429 toast.
+  it('桥接路径 529 不压制同一会话 30s 内的 429', () => {
+    const events: ProviderUpstreamErrorEvent[] = [];
+    setProviderUpstreamErrorBroadcaster((e) => events.push(e));
+    let t = 1_000;
+    reportProviderUpstreamError({
+      agent: 'codex',
+      providerId: 'p-529-429',
+      sessionId: 'fg-session',
+      status: 529,
+      bodyText: '{"error":{"type":"overloaded_error"}}',
+      now: () => t,
+    });
+    t += 1_000;
+    reportProviderUpstreamError({
+      agent: 'codex',
+      providerId: 'p-529-429',
+      sessionId: 'fg-session',
+      status: 429,
+      bodyText: '{"error":{"type":"rate_limit_error"}}',
+      now: () => t,
+    });
+    expect(events.map((e) => `${e.status}:${e.code}`)).toEqual([
+      '529:RATE_LIMITED',
+      '429:RATE_LIMITED',
+    ]);
   });
 });

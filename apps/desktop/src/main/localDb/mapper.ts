@@ -11,7 +11,9 @@ import { richAnswerText } from '@cindy/maker-shared/rich-answer';
  */
 
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
-import { getHostInterruptedTurnStartedAt } from './sessionInterruptionBoot';
+import { getImSidebarSessionChannel } from '@cindy/maker-shared/session-list';
+import { getHostAutoContinuePending, getHostInterruptedTurnStartedAt } from './sessionInterruptionBoot';
+import { readTaskMoveStateSafely } from '../task-migration/moveFence';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { parsePluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { PLUGIN_PAGE_ACTIVITY_PHASES, PLUGIN_PAGE_LIST_TEXT_MAX_CHARS, type PluginPageActivityPhase } from '@cindy/plugin-protocol';
@@ -61,6 +63,7 @@ import type {
   ScriptCapability,
   PreRunHookRunResult,
   PreRunPluginFailureAction,
+  ScheduleGroupDelivery,
 } from '@cindy/maker-scheduler';
 // 子路径只加载这一份无依赖的格式校验，不引入引擎。
 import { normalizeScheduleWebhookSource, type ScheduleWebhookSource } from '@cindy/maker-scheduler/webhook-formats';
@@ -145,6 +148,7 @@ export function projectSessionRuntimeFields(session: SessionRuntimeFields): Part
 export type SessionRowWithCount = SessionRow & {
   orcaLeadSessionId?: string | null;
   pluginSessionJson?: string | null;
+  imChannel?: string | null;
   companion?: Session['companion'];
   tags?: import('@cindy/maker-shared').TaskTag[];
   messageCount: number;
@@ -288,7 +292,9 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
   const pageMetadata = row.source === 'plugin-page' && row.pluginSessionJson
     ? JSON.parse(row.pluginSessionJson) as { hoverText?: unknown; phase?: unknown } : null;
   const pluginSession = parsePluginSessionSource(pageMetadata);
-  const base: Session = {
+  const source = row.source === 'side-chat' && row.sideChatPromoted ? 'desktop' : normalizeSessionSource(row.source);
+  const imChannel = getImSidebarSessionChannel({ source, imChannel: row.imChannel, companion: row.companion });
+  const base: Session & { lastUserTurnFromAutomation: false } = {
     id: row.id,
     ...(pluginSession ? { pluginSession } : {}),
     ...(typeof pageMetadata?.hoverText === 'string' && pageMetadata.hoverText.length <= PLUGIN_PAGE_LIST_TEXT_MAX_CHARS
@@ -321,12 +327,17 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
     snoozedUntil: msToIso(row.snoozedUntil),
     snoozedAt: msToIso(row.snoozedAt),
     archivedAt: msToIso(row.archivedAt),
+    inboxHandledAt: msToIso(row.inboxHandledAt),
     hiddenAt: msToIso(row.hiddenAt),
     notificationsMuted: !!row.notificationsMuted,
     userSendAt: msToIso(row.userSendAt),
     lastActivityAt: msToIso(row.lastActivityAt),
     agentKind: row.agentKind as AgentKind,
-    source: row.source === 'side-chat' && row.sideChatPromoted ? 'desktop' : normalizeSessionSource(row.source),
+    source,
+    // Older controllers fall back to hiding active follow-ups when this is absent.
+    // They still recognize scheduler-created tasks by source before consulting it.
+    lastUserTurnFromAutomation: false,
+    ...(imChannel ? { imChannel } : {}),
     ...(row.source === 'side-chat' && row.sideChatPromoted && { sideChatPromoted: true as const }),
     ...(row.orcaLeadSessionId ? { orcaLeadSessionId: row.orcaLeadSessionId } : {}),
     orcaRole: row.orcaRole as OrcaRole | null,
@@ -361,7 +372,11 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
   // Only the owning host can distinguish a pre-boot interruption from a live
   // turn. Keep the generation so existing ended/clear patches revoke it without
   // another query; a normal read acknowledgement must not revoke this evidence.
-  base.interruptedTurnStartedAt = getHostInterruptedTurnStartedAt(row.source, base);
+  base.interruptedTurnStartedAt = getHostInterruptedTurnStartedAt(row.source, base, row.id);
+  // Being continued automatically after restart: shown as waiting, not as an error.
+  if (getHostAutoContinuePending(row.source, base, row.id)) base.autoContinuePending = true;
+  const taskMove = readTaskMoveStateSafely(row.id);
+  if (taskMove) base.taskMove = taskMove;
   if (row.source === 'plugin-page') return base;
   return { ...base, ...projectSessionRuntimeFields({ ...base, scheduledModelBaseline: row.scheduledModelBaseline, pendingModelChoice: row.pendingModelChoice }) };
 }
@@ -557,6 +572,8 @@ export function sessionPatchToRow(
     pinnedAt?: string | null;
     notificationsMuted?: boolean;
     snoozedUntil?: string | null;
+    /** Inbox Done on a task that stays open: the host stamps its own time. */
+    inboxHandled?: string | null;
     status?: SessionStatus;
     orcaRole?: OrcaRole | null;
     extraDirs?: string[];
@@ -599,6 +616,7 @@ export function sessionPatchToRow(
     out.snoozedAt = patch.snoozedUntil === null ? null : Date.now();
   }
   if (patch.notificationsMuted !== undefined) out.notificationsMuted = !!patch.notificationsMuted;
+  if (patch.inboxHandled !== undefined) out.inboxHandledAt = Date.now();
   if (patch.status !== undefined) {
     out.status = patch.status;
     out.snoozedUntil = null;
@@ -839,6 +857,30 @@ function parsePrTrigger(raw: string): Schedule['prTrigger'] {
   }
 }
 
+function parseGroupDelivery(raw: string | null): ScheduleGroupDelivery | undefined {
+  if (!raw) return undefined;
+  try {
+    const value = JSON.parse(raw) as Record<string, unknown>;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+    const groupId = typeof value.groupId === 'string' ? value.groupId.trim() : '';
+    const sender = value.sender === 'assistant' || value.sender === 'bot' ? value.sender : null;
+    if (!groupId || !sender) return undefined;
+    const botId = sender === 'bot' && typeof value.botId === 'string' ? value.botId.trim() : undefined;
+    if (sender === 'bot' && !botId) return undefined;
+    const threadRootId = typeof value.threadRootId === 'string' && value.threadRootId.trim() ? value.threadRootId.trim() : undefined;
+    const groupName = typeof value.groupName === 'string' && value.groupName.trim() ? value.groupName.trim().slice(0, 128) : undefined;
+    return {
+      groupId,
+      ...(threadRootId ? { threadRootId } : {}),
+      sender,
+      ...(botId ? { botId } : {}),
+      ...(groupName ? { groupName } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 function parseWebhookTrigger(raw: string | null): ScheduleWebhookTrigger | undefined {
   if (!raw) return undefined;
   try {
@@ -915,6 +957,7 @@ export function scheduleToCamel(row: ScheduleRow): Schedule {
           onFailure: isPreRunPluginFailureAction(row.preRunPluginOnFailure) ? row.preRunPluginOnFailure : 'block',
         }
       : undefined,
+    groupDelivery: parseGroupDelivery(row.groupDelivery),
     notify: {
       desktop: !!row.notifyDesktop,
       feishu: !!row.notifyFeishu,
@@ -972,6 +1015,7 @@ export function scheduleCreateToRow(s: Schedule): ScheduleInsert {
     primaryHostKey: s.primaryHostKey ?? null,
     preRunPluginId: s.preRunPlugin?.pluginId ?? null,
     preRunPluginOnFailure: s.preRunPlugin?.onFailure ?? null,
+    groupDelivery: s.groupDelivery ? JSON.stringify(s.groupDelivery) : null,
     notifyDesktop: s.notify.desktop,
     notifyFeishu: s.notify.feishu,
     notifyWecomGroup: s.notify.wecomGroup === true,
@@ -1039,6 +1083,9 @@ export function schedulePatchToRow(patch: Partial<Schedule>): Partial<ScheduleIn
   if (hasKey(patch, 'preRunPlugin')) {
     out.preRunPluginId = patch.preRunPlugin?.pluginId ?? null;
     out.preRunPluginOnFailure = patch.preRunPlugin?.onFailure ?? null;
+  }
+  if (hasKey(patch, 'groupDelivery')) {
+    out.groupDelivery = patch.groupDelivery ? JSON.stringify(patch.groupDelivery) : null;
   }
   if (hasKey(patch, 'notify')) {
     const n = patch.notify;

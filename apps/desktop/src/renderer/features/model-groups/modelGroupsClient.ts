@@ -46,7 +46,7 @@ import {
   type ModelGroupSwitchOffer,
   type ModelGroupTraceEntry,
 } from '../../../shared/modelGroups';
-import { getDeviceModelGroupSwitchOffer } from './remoteModelGroups';
+import { getDeviceModelGroupSwitchOffer, type ModelGroupStageOutcome } from './remoteModelGroups';
 
 const log = createLogger('model-groups');
 
@@ -312,7 +312,8 @@ export async function resolveModelGroup(
   context?: ModelGroupResolveRequest['context'],
   /** 显式指定位置过滤；省略则按路由自身候选(含跨位置)。 */
   location?: ModelGroupResolveRequest['location'],
-  options?: { sshHostId?: string; existingSession?: true },
+  /** throwOnError: the caller tells the user why routing failed instead of treating it as "no source". */
+  options?: { sshHostId?: string; existingSession?: true; throwOnError?: true },
 ): Promise<ModelGroupResolveResult | null> {
   try {
     return await window.electronAPI.modelGroups.resolve({
@@ -324,14 +325,24 @@ export async function resolveModelGroup(
     });
   } catch (err) {
     log.warn('model group resolve failed', err);
+    if (options?.throwOnError) throw err;
     return null;
   }
 }
 
 /** 只看此刻会选谁：不推进「轮流」，也没有选路凭据(伙伴等保存设置时用，实际选路在主进程)。 */
-export async function previewModelGroup(selection: ModelGroupSelection): Promise<ModelGroupResolveResult | null> {
+export async function previewModelGroup(
+  selection: ModelGroupSelection,
+  context?: ModelGroupResolveRequest['context'],
+  location?: ModelGroupResolveRequest['location'],
+): Promise<ModelGroupResolveResult | null> {
   try {
-    return await window.electronAPI.modelGroups.resolve({ selection, dryRun: true });
+    return await window.electronAPI.modelGroups.resolve({
+      selection,
+      ...(context ? { context } : {}),
+      ...(location ? { location } : {}),
+      dryRun: true,
+    });
   } catch (err) {
     log.warn('model group preview failed', err);
     return null;
@@ -376,14 +387,15 @@ export async function stageSessionModelGroup(
   sessionId: string,
   selection: ModelGroupSelection,
   deferSelection: ModelGroupDeferredChoice,
-): Promise<boolean> {
+): Promise<ModelGroupStageOutcome> {
   try {
     const response = await window.electronAPI.modelGroups.bindSession({
       sessionId, selection, deferSelection,
     });
-    return response?.deferred === true;
-  } catch {
-    return false;
+    return response?.deferred === true ? { staged: true } : { staged: false };
+  } catch (error) {
+    log.warn('model group session stage failed', { sessionId, error });
+    return { staged: false, error };
   }
 }
 
@@ -472,10 +484,13 @@ export function useModelGroupCandidateNames(
       const shareId = providerShareIdOfAgentDeviceId(candidate.agentDeviceId);
       const sharedLabel = shareId ? receivedShares.find((share) => share.shareId === shareId)?.providerLabel : undefined;
       const modelEntry = (exactEngine ?? anyEngine)?.models.find((item) => item.id === candidate.model);
-      const sourceName = exactEngine?.name
-        ?? (fallback?.sourceName && fallback.sourceName !== candidate.providerId
-          ? fallback.sourceName
-          : anyEngine?.name ?? sharedLabel ?? fallback?.sourceName ?? t('newChat.pluginEngines.genericName'));
+      const hasAccountSourceName = !!candidate.accountId && !!fallback?.sourceName && fallback.sourceName !== candidate.providerId;
+      const sourceName = hasAccountSourceName
+        ? fallback!.sourceName!
+        : exactEngine?.name
+          ?? (fallback?.sourceName && fallback.sourceName !== candidate.providerId
+            ? fallback.sourceName
+            : anyEngine?.name ?? sharedLabel ?? fallback?.sourceName ?? t('newChat.pluginEngines.genericName'));
       const modelName = candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL
         ? t('newChat.pluginEngines.defaultModel')
         : modelEntry?.displayName ?? (fallback?.modelName && fallback.modelName !== candidate.model ? fallback.modelName : candidate.model);

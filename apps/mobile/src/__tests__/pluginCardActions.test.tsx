@@ -29,16 +29,13 @@ vi.mock('@/components/FileTypeIcon', () => ({ FileTypeIcon: () => null }));
 vi.mock('lucide-react-native', async () => {
   const { createElement: el } = await import('react');
   const icon = (name: string) => () => el('i', { 'data-icon': name });
-  return Object.fromEntries(['Settings', 'RotateCcw', 'ChevronDown', 'ExternalLink', 'GitBranch', 'GitPullRequest', 'GitMerge', 'GitPullRequestClosed', 'GitPullRequestDraft', 'Check', 'CircleMinus', 'CircleX', 'Clock'].map((name) => [name, icon(name)]));
+  return Object.fromEntries(['Settings', 'RotateCcw', 'ChevronDown', 'ExternalLink', 'GitBranch', 'GitPullRequest', 'GitMerge', 'GitPullRequestClosed', 'GitPullRequestDraft', 'Check', 'CircleMinus', 'CircleX', 'Clock', 'Bell', 'ChevronRight', 'CircleCheck', 'CircleDashed', 'CirclePause', 'CircleSlash', 'Copy', 'FileText', 'LoaderCircle', 'RefreshCw'].map((name) => [name, icon(name)]));
 });
 
-const h = vi.hoisted(() => ({ noticeFrame: { y: 400, height: 24 }, invoke: vi.fn(), pick: vi.fn(), resolve: vi.fn(), inject: vi.fn(), web: {} as any, preview: {} as any, mode: 'light', focused: true, status: 'online', appStateChange: (_state: string) => {} }));
+const h = vi.hoisted(() => ({ invoke: vi.fn(), pick: vi.fn(), resolve: vi.fn(), inject: vi.fn(), web: {} as any, preview: {} as any, mode: 'light', focused: true, status: 'online', appStateChange: (_state: string) => {} }));
 vi.mock("react-native", () => {
-  // The notice's frame comes from h.noticeFrame; every other View ignores its ref.
-  const View = ({ children, ref }: { children?: ReactNode; ref?: { current: unknown } }) =>
-    createElement("div", { ref: (el: HTMLElement | null) => {
-      if (ref) ref.current = el && Object.assign(el, { measureInWindow: (cb: (x: number, y: number, w: number, h: number) => void) => cb(0, h.noticeFrame.y, 300, h.noticeFrame.height) });
-    } }, children);
+  const View = ({ children, accessibilityLabel, accessibilityRole }: { children?: ReactNode; accessibilityLabel?: string; accessibilityRole?: string }) =>
+    createElement("div", { 'aria-label': accessibilityLabel, role: accessibilityRole }, children);
   return {
     View,
     KeyboardAvoidingView: View,
@@ -49,6 +46,7 @@ vi.mock("react-native", () => {
       disabled,
       style,
       accessibilityLabel,
+      accessibilityHint,
       accessibilityRole,
       accessibilityState,
     }: {
@@ -57,6 +55,7 @@ vi.mock("react-native", () => {
       disabled: boolean;
       style?: unknown;
       accessibilityLabel?: string;
+      accessibilityHint?: string;
       accessibilityRole?: string;
       accessibilityState?: { checked?: boolean; expanded?: boolean; busy?: boolean; disabled?: boolean };
     }) => {
@@ -67,7 +66,7 @@ vi.mock("react-native", () => {
       );
       const inlineStyle = typeof flattened.opacity === 'number' ? { opacity: String(flattened.opacity) } : undefined;
       return createElement("button", { onClick: onPress, disabled, style: inlineStyle, 'aria-label': accessibilityLabel,
-        role: accessibilityRole, 'aria-busy': accessibilityState?.busy, 'aria-checked': accessibilityState?.checked,
+        'aria-description': accessibilityHint, role: accessibilityRole, 'aria-busy': accessibilityState?.busy, 'aria-checked': accessibilityState?.checked,
         'aria-expanded': accessibilityState?.expanded, 'aria-disabled': accessibilityState?.disabled }, children);
     },
     Modal: ({
@@ -152,7 +151,6 @@ afterEach(() => {
   h.mode = 'light';
   h.focused = true;
   h.status = 'online';
-  h.noticeFrame = { y: 400, height: 24 };
   vi.clearAllMocks();
 });
 // Unit: the phone used to show the PR card as a raw URL, identical grey buttons and "开启「…」"
@@ -499,12 +497,12 @@ describe("rich plugin card hints", () => {
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="plugins.taskArchive.now"]')!.click());
     expect(requested).toHaveBeenCalledWith('s-archive');
     // Shown in the focused task page: leaving would archive. Cancelling keeps the result visible and the button usable.
-    expect(taskAutoArchive.takeSeen('s-archive')).toBe(true);
+    expect(taskAutoArchive.isPending('s-archive')).toBe(true);
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="plugins.taskArchive.cancel"]')!.click());
     expect(container.textContent).toContain('plugins.taskArchive.cancelled');
     expect(container.querySelector('[aria-label="plugins.taskArchive.cancel"]')).toBeNull();
     expect(container.querySelector('[aria-label="plugins.taskArchive.now"]')).not.toBeNull();
-    expect(taskAutoArchive.takeSeen('s-archive')).toBe(false);
+    expect(taskAutoArchive.isPending('s-archive')).toBe(false);
     // The host no longer says done (e.g. a PR reopened): no button, and the cancellation is forgotten.
     await card();
     expect(container.querySelector('[aria-label="plugins.taskArchive.now"]')).toBeNull();
@@ -529,32 +527,6 @@ describe("rich plugin card hints", () => {
 
   // Bug (review of #9325): a row passes the list's 5% visibility with a tall neighbour card on screen, so an armed card
   // below the window was marked "seen" and archived without its notice or Cancel ever being shown.
-  it('marks the task seen only when the notice itself is inside the window', async () => {
-    const { taskAutoArchive } = await import('../plugins/taskAutoArchive');
-    const disable = taskAutoArchive.enable('s-seen');
-    const container = document.createElement('div'), root = createRoot(container);
-    unmount = () => { act(() => root.unmount()); disable(); taskAutoArchive.setArmed('s-seen', 'c', false); };
-    const card = () => act(async () => root.render(createElement(PluginCardActions, {
-      deviceId: 'device', sessionId: 's-seen', callId: 'c', text: '#9 Fix login',
-      data: { pluginId: 'cindy-github', revision: '1', items: [], taskArchive: { auto: true } } })));
-    h.noticeFrame = { y: 1200, height: 24 };
-    await card();
-    expect(container.textContent).toContain('plugins.taskArchive.pending');
-    expect(taskAutoArchive.takeSeen('s-seen')).toBe(false);
-    h.noticeFrame = { y: -60, height: 24 };
-    await card();
-    expect(taskAutoArchive.takeSeen('s-seen')).toBe(false);
-    // Back on screen (a fresh mount measures again): now the notice is really seen.
-    act(() => root.unmount());
-    h.noticeFrame = { y: 300, height: 24 };
-    const again = createRoot(container);
-    unmount = () => { act(() => again.unmount()); disable(); taskAutoArchive.setArmed('s-seen', 'c', false); };
-    await act(async () => again.render(createElement(PluginCardActions, {
-      deviceId: 'device', sessionId: 's-seen', callId: 'c', text: '#9 Fix login',
-      data: { pluginId: 'cindy-github', revision: '1', items: [], taskArchive: { auto: true } } })));
-    expect(taskAutoArchive.takeSeen('s-seen')).toBe(true);
-  });
-
   it('draws PR checks, a live state, a primary action, a link by its host and settings as switches', async () => {
     const dispatch = vi.fn(async (_input: unknown) => ({ effects: [] }));
     h.invoke.mockImplementation(async (_d: string, _c: string, args: any[]) => {
@@ -583,6 +555,63 @@ describe("rich plugin card hints", () => {
     expect(toggle.checked).toBe(true);
     await act(async () => { toggle.click(); });
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ actionId: 'prset:rename' }));
+  });
+
+  // Rule (2026-12-05): the PR card reads like the native Actions card. Before, its PR icon sat inside the
+  // title link (no external-link mark) and the live state trailed after the buttons.
+  it('lays out the PR card like the Actions card: state icon column, link mark, follow-up state before the buttons', async () => {
+    h.invoke.mockResolvedValue({ result: { confirms: [] } });
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    await act(async () => root.render(createElement(PluginCardActions, { deviceId: 'device', sessionId: 's', callId: 'c',
+      text: '#42 Fix login\nocto/repo\nfix/login → main', data: {
+        pluginId: 'cindy-github', revision: '1', form: null, live: '跟进中',
+        prStatus: [{ key: 'octo/repo#42', fallback: [], status: { ok: true, status: 'open' } }],
+        items: [
+          { id: 'link:0', label: '#42 Fix login', url: 'https://github.com/octo/repo/pull/42', disabled: false },
+          { id: 'prui:settings', label: 'PR 设置', disabled: false },
+          { id: 'pr:stop', label: '停止', disabled: false },
+        ],
+      } })));
+    const title = container.querySelector('[role=link]')!;
+    expect(title.querySelector('[data-icon=ExternalLink]')).not.toBeNull();
+    expect(title.querySelector('[data-icon=GitPullRequest]')).toBeNull();
+    expect(container.querySelector('[data-icon=GitPullRequest]')).not.toBeNull();
+    const text = container.textContent ?? '';
+    expect(text.indexOf('跟进中')).toBeGreaterThan(-1);
+    expect(text.indexOf('跟进中')).toBeLessThan(text.indexOf('停止'));
+  });
+
+  // #14888, unit: the first merged projection alone must not erase a reply
+  // that arrived before the card loaded. An observed open-to-merged change can.
+  it.each([false, true])('shows the right archive hint after a reply (saw open PR=%s)', async (sawOpen) => {
+    const { taskAutoArchive } = await import('../plugins/taskAutoArchive');
+    const sessionId = `archive-merge-evidence-${sawOpen}`;
+    let disable = taskAutoArchive.enable(sessionId);
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => { act(() => root.unmount()); taskAutoArchive.setArmed(sessionId, 'c', false); disable(); };
+    const render = (status: 'open' | 'merged') => act(async () => root.render(createElement(PluginCardActions, {
+      deviceId: 'device', sessionId, callId: 'c', data: {
+        pluginId: 'cindy-github', revision: status, items: [],
+        prStatus: [{ key: 'o/r#9', fallback: [], status: { ok: true, status } }],
+        ...(status === 'merged' ? { taskArchive: { auto: true } } : {}),
+      },
+    })));
+    if (sawOpen) await render('open');
+    taskAutoArchive.noteUserMessage(sessionId, null);
+    taskAutoArchive.noteUserMessage(sessionId, 'reply');
+    await render('merged');
+    expect(container.textContent).toContain(sawOpen ? 'plugins.taskArchive.pending' : 'plugins.taskArchive.cancelled');
+    await act(async () => {
+      disable();
+      disable = taskAutoArchive.enable(sessionId);
+    });
+    expect(container.textContent).toContain(sawOpen ? 'plugins.taskArchive.pending' : 'plugins.taskArchive.cancelled');
+    if (!sawOpen) {
+      await render('open');
+      await render('merged');
+      expect(container.textContent).toContain('plugins.taskArchive.pending');
+    }
   });
 
   it('draws a PR link with its own status, never another PR\'s', async () => {
@@ -648,6 +677,131 @@ describe("rich plugin card hints", () => {
     await act(async () => { button.click(); });
     expect(Linking.openURL).toHaveBeenCalledExactlyOnceWith('https://powder-holiday.workers.xd-sites.com/');
     expect(Alert.alert).not.toHaveBeenCalled();
+  });
+
+  it('shows and labels the status when a structured card has nothing else in its header', async () => {
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    await act(async () => root.render(createElement(PluginCardActions, {
+      deviceId: 'device', sessionId: 's', callId: 'c', text: '',
+      data: { pluginId: 'any-plugin', revision: '1', items: [], structured: { status: 'success' } },
+    })));
+    const status = container.querySelector('[role="image"][aria-label="plugins.structuredStatusSuccess"]');
++    expect(status?.querySelector('[data-icon="CircleCheck"]')).toBeTruthy();
+  });
+
+  // Production entry: PluginCardActions with the host's `structured` hints (plugin-card-structured).
+  // Rule (2026-12-05 approved phone design): a run card shows its status, a segmented progress row
+  // that opens the details, a callout, job rows, a settings group and one primary action, all as
+  // native controls that still send the card's own actions. Gap: the phone glued the card's inline
+  // spans into one line ("plan · Initialize containers第 1/7 步"), and no test covered the hints.
+  // Minimal failing input: one card with status, progress, callout and details. Tier: unit.
+  it('draws structure hints natively and keeps every control on its card action', async () => {
+    h.invoke.mockImplementation(async (_device: string, _channel: string, [action]: any[]) => {
+      if (action.actionId === 'open-interaction') return { result: { pageId: 'page' } };
+      if (action.actionId === 'poll') return { result: { confirms: [] } };
+      return { effects: [] };
+    });
+    const items = [
+      { id: 'link:0', label: 'Release', url: 'https://github.com/o/r/actions/runs/1', disabled: false },
+      { id: 'x:settings', label: '设置', disabled: false, icon: 'settings', iconOnly: true },
+      { id: 'x:more', label: '收起详情', disabled: false, disclosure: 'open' },
+      { id: 'x:job:1', label: 'build', disabled: false, zone: 'details' },
+      { id: 'x:refresh', label: '刷新', disabled: false, icon: 'refresh-cw', zone: 'details' },
+      { id: 'x:scope:repo', label: 'o/r', disabled: false, selected: true, zone: 'details' },
+      { id: 'x:scope:all', label: '所有仓库', disabled: false, zone: 'details' },
+      { id: 'x:notify', label: '发版时自动开通知', disabled: false, zone: 'details', toggle: { on: false, title: '发版时自动开通知' } },
+      { id: 'x:model', label: '选择模型', disabled: false, zone: 'details', modelSelect: true,
+        clearAction: { id: 'x:model:clear', label: '跟随当前任务', selected: false } },
+      { id: 'x:model-default', label: '选择总结模型', disabled: false, zone: 'details', modelSelect: true,
+        clearAction: { id: 'x:model-default:clear', label: '跟随默认模型', selected: true } },
+      { id: 'x:poll', label: '刷新运行', disabled: false, icon: 'refresh-cw', iconOnly: true },
+      { id: 'link:9', label: '查看失败日志', url: 'https://github.com/o/r/actions/runs/1/job/2', disabled: false, icon: 'file-text', primary: true },
+      { id: 'x:follow', label: '开启通知', disabled: false, icon: 'bell', bogus: true, zone: 'elsewhere' },
+      // A details control no block places (e.g. one inside a row) still shows; an in-app link has no "opens elsewhere" mark.
+      { id: 'x:rerun', label: '重新运行', disabled: false, zone: 'details' },
+      { id: 'link:11', label: '打开任务', url: 'cindy://sessions/abc', disabled: false },
+      { id: 'link:12', label: '打开构建产物', url: 'https://example.com/artifact', disabled: false, zone: 'details', displayParts: ['构建产物'] },
+    ];
+    const structured = {
+      status: 'failure',
+      progress: { segments: ['success', 'failure', 'queued'], lines: ['失败 · 3 个作业中 1 个失败'], end: '用时 8 分' },
+      callout: ['build 失败', '卡在「Compile」'],
+      details: [
+        { row: { status: 'failure', lines: ['build', '第 2/3 步 · Compile'], end: '2 分', level: 1, action: 'x:job:1', open: true } },
+        { row: { status: 'success', lines: ['Checkout'], end: '18 秒', level: 2 } },
+        { text: '#1 · 16:05 检查' },
+        { action: 'link:12' },
+        { text: '下次更新前保留' },
+        { action: 'x:refresh' },
+        { action: 'x:scope:repo' },
+        { action: 'x:scope:all' },
+        { action: 'x:notify' },
+        { action: 'x:model' },
+        { action: 'x:model-default' },
+      ],
+    };
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    const render = (data: Record<string, unknown>) => act(async () => root.render(createElement(PluginCardActions, {
+      deviceId: 'device', sessionId: 's', callId: 'c', text: 'Release\no/r · main',
+      data: { pluginId: 'any-plugin', revision: '1', items, ...data },
+    })));
+    await render({ structured });
+    const byLabel = (label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+    const text = container.textContent ?? '';
+    for (const part of ['o/r · main', '失败 · 3 个作业中 1 个失败', '用时 8 分', 'build 失败', '卡在「Compile」', '第 2/3 步 · Compile', 'Checkout', '18 秒', '#1 · 16:05 检查']) expect(text).toContain(part);
+    expect(byLabel('Release: plugins.openLinkHost').getAttribute('role')).toBe('link');
+    // The progress row is the disclosure: it reads as the progress, with the disclosure as its hint.
+    const progressRow = byLabel('失败 · 3 个作业中 1 个失败, 用时 8 分');
+    expect(progressRow.getAttribute('aria-description')).toBe('收起详情');
+    expect(progressRow.getAttribute('aria-expanded')).toBe('true');
+    // The card's state and a plain row's state are named for screen readers; a control row names its own.
+    expect(container.querySelector('[role="image"][aria-label="plugins.structuredStatusFailure"]')).not.toBeNull();
+    expect(container.querySelector('[role="image"][aria-label="plugins.structuredStatusSuccess"]')).not.toBeNull();
+    expect(byLabel('重新运行')).not.toBeNull();
+    expect(byLabel('打开任务').querySelector('[data-icon="ExternalLink"]')).toBeNull();
+    expect(byLabel('查看失败日志').querySelector('[data-icon="FileText"]')).not.toBeNull();
+    expect(byLabel('打开构建产物').textContent).toBe('构建产物');
+    expect(text.indexOf('构建产物')).toBeLessThan(text.indexOf('下次更新前保留'));
+    expect(byLabel('build').getAttribute('aria-expanded')).toBe('true');
+    expect(byLabel('o/r').getAttribute('aria-checked')).toBe('true');
+    expect(container.querySelector('input[aria-label="发版时自动开通知"]')).not.toBeNull();
+    expect(byLabel('跟随当前任务')).not.toBeNull();
+    expect(byLabel('选择模型').compareDocumentPosition(byLabel('跟随当前任务')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(byLabel('跟随默认模型')).toBeNull();
+    // Icon-only controls keep their label as their accessible name; unknown hints are dropped.
+    expect(byLabel('刷新运行').textContent).toBe('');
+    expect(byLabel('开启通知').textContent).toBe('开启通知');
+    // Footer order: the one primary action comes last.
+    const footer = [...container.querySelectorAll('button')].map(button => button.getAttribute('aria-label'));
+    expect(footer.indexOf('查看失败日志')).toBeGreaterThan(footer.indexOf('开启通知'));
+
+    await act(async () => byLabel('build').click());
+    expect(h.invoke).toHaveBeenCalledWith('device', expect.any(String), [expect.objectContaining({ actionId: 'x:job:1' })], expect.anything());
+    await render({ structured, revision: 'after-job' });
+    await act(async () => byLabel('跟随当前任务').click());
+    expect(h.invoke).toHaveBeenCalledWith('device', expect.any(String), [expect.objectContaining({ actionId: 'x:model:clear' })], expect.anything());
+
+    // While the desktop is away card actions wait, but links still open.
+    h.status = 'offline';
+    await render({ structured, revision: '2' });
+    expect(byLabel('build').disabled).toBe(true);
+    expect(byLabel('设置').disabled).toBe(true);
+    expect(byLabel('跟随当前任务').disabled).toBe(true);
+    expect(byLabel('查看失败日志').disabled).toBe(false);
+    // The progress stays readable: only its press waits.
+    expect(byLabel('失败 · 3 个作业中 1 个失败, 用时 8 分').disabled).toBe(true);
+    expect(byLabel('失败 · 3 个作业中 1 个失败, 用时 8 分').style.opacity).toBe('');
+    const { Linking } = await import('react-native');
+    await act(async () => byLabel('查看失败日志').click());
+    expect(Linking.openURL).toHaveBeenCalledWith('https://github.com/o/r/actions/runs/1/job/2');
+
+    // Malformed hints are dropped whole and the card falls back to the regular layout.
+    h.status = 'online';
+    await render({ structured: { ...structured, details: [...structured.details, { row: { lines: [false], level: 1 } }] }, revision: '3' });
+    expect(container.textContent).not.toContain('build 失败');
+    expect(byLabel('收起详情')).not.toBeNull();
   });
 });
 
@@ -1317,13 +1471,14 @@ it.each(['background', 'blur', 'offline'])('waits for a fresh preview receipt af
   expect(!!container.querySelector('[data-testid="plugin-preview"]')).toBe(reason === 'offline');
 });
 
-it('opens in-card task links through task navigation without a browser or plugin action', async () => {
+it.each([false, true])('opens a task link that matches the card title in app (structured: %s)', async structured => {
   h.invoke.mockImplementation(async () => ({ result: { confirms: [] } }));
   const onOpenSessionLink = vi.fn();
   const container = document.createElement('div'), root = createRoot(container);
   unmount = () => act(() => root.unmount());
-  await act(async () => root.render(createElement(PluginCardActions, { deviceId: 'device', sessionId: 's', callId: 'c', onOpenSessionLink,
+  await act(async () => root.render(createElement(PluginCardActions, { deviceId: 'device', sessionId: 's', callId: 'c', onOpenSessionLink, text: '打开原任务',
     data: { pluginId: 'github', revision: '1', form: null,
+      ...(structured ? { structured: { status: 'success' } } : {}),
       items: [{ id: 'link:0', label: '打开原任务', url: 'cindy://session/original-task', disabled: false }] } })));
   const { Alert, Linking } = await import('react-native');
   vi.mocked(Linking.openURL).mockClear();
