@@ -17,6 +17,7 @@ import { computeAgentIslandWindowBounds, type AgentIslandLayoutPreference } from
 import {
   AGENT_ISLAND_CONSUME_ENTRY_ALERT_CHANNEL,
   AGENT_ISLAND_GET_DISPLAY_OPTIONS_CHANNEL,
+  AGENT_ISLAND_SET_HIDE_IN_FULLSCREEN_CHANNEL,
   AGENT_ISLAND_PREVIEW_SOUND_CHANNEL,
   AGENT_ISLAND_SET_DISPLAY_TARGET_CHANNEL,
   AGENT_ISLAND_SET_MASCOT_SKIN_CHANNEL,
@@ -6080,6 +6081,30 @@ describe('AgentIslandService native publishing', () => {
     displayEvents.get('display-removed')!();
     expect(ownsTaskAlerts()).toEqual([liveOwnsAlerts, liveOwnsAlerts, false]);
     expect(service.notifyGroupChat('group')).toBe(false);
+  });
+
+  // Unit: the existing display-connection regression never hides a connected panel.
+  // Full-screen hiding must release ownership for all three local task events.
+  it('arbitrates full-screen alerts using the panel and Live Activity', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    let panelVisible = false;
+    let liveOwnsAlerts = false;
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish: vi.fn(() => true), isPanelVisible: () => panelVisible },
+      liveActivity: { sync: vi.fn(), ownsAlerts: () => liveOwnsAlerts } as unknown as AgentIslandLiveActivity,
+    });
+    service.registerIpc();
+    service.setEnabled(true);
+    const ownership = () => (['done', 'needs-reply', 'error'] as const).map(kind => service.ownsTaskAlert(kind));
+    expect(ownership()).toEqual([true, true, true]);
+
+    await registeredIpcHandler(AGENT_ISLAND_SET_HIDE_IN_FULLSCREEN_CHANNEL)(null, true);
+    expect(ownership()).toEqual([false, false, false]);
+    liveOwnsAlerts = true;
+    expect(ownership()).toEqual([true, true, false]);
+    panelVisible = true;
+    expect(ownership()).toEqual([true, true, true]);
   });
 
   it('remaps by persisted identity before trusting a reused display id', async () => {

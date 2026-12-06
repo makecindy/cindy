@@ -565,6 +565,15 @@ describe('notificationService — channels 分发', () => {
     });
     expect(notificationCtor).toHaveBeenCalledTimes(3);
 
+    // A panel becoming visible again must not replay a full-screen fallback.
+    ownedElsewhere = true;
+    await invokeHandler({
+      sessionId: 'fallback-2', title: 'Task', kind: 'needs-reply', alertEventId: 'turn:2:ask',
+      channels: { desktop: true, feishu: false, mobile: false },
+    });
+    expect(notificationCtor).toHaveBeenCalledTimes(3);
+
+    ownedElsewhere = false;
     await invokeHandler({
       sessionId: 'pref-off', title: 'Task', kind: 'done',
       channels: { desktop: false, feishu: false, mobile: false },

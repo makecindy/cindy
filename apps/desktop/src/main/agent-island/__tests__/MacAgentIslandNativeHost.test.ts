@@ -70,6 +70,27 @@ afterEach(() => {
 });
 
 describe('MacAgentIslandNativeHost', () => {
+  // Unit: a helper panel leaving the active Space must remove only its own display.
+  it('tracks panel visibility per display and forgets it when the helper stops', async () => {
+    const child = createFakeChild();
+    h.spawn.mockReturnValue(child);
+    const { MacAgentIslandNativeHost } = await import('../MacAgentIslandNativeHost.js');
+    const host = new MacAgentIslandNativeHost(createOptions());
+    const frame = createFrame();
+    host.publish({ ...createDisplayState(), hideInFullScreen: true }, [frame, { ...frame, displayId: 29 }]);
+    await vi.advanceTimersByTimeAsync(0);
+    const send = (data: object) => child.stdout.emit('data', Buffer.from(JSON.stringify(data) + '\n'));
+    send({ type: 'ready' });
+    send({ type: 'panel-visibility', displayId: frame.displayId, visible: true });
+    send({ type: 'panel-visibility', displayId: 29, visible: true });
+    expect(host.isPanelVisible(frame.displayId)).toBe(true);
+    send({ type: 'panel-visibility', displayId: frame.displayId, visible: false });
+    expect(host.isPanelVisible(frame.displayId)).toBe(false);
+    expect(host.isPanelVisible(29)).toBe(true);
+    host.suspend();
+    expect(host.isPanelVisible(29)).toBe(false);
+  });
+
   it('restarts the helper when it exits before ready', async () => {
     const children: FakeNativeProcess[] = [];
     h.spawn.mockImplementation(() => {

@@ -307,6 +307,7 @@ interface AgentIslandNativeRenderer {
   readonly available?: boolean;
   readonly headless?: boolean;
   prepare?(): void;
+  isPanelVisible?(displayId: number): boolean;
   publish(
     state: AgentIslandDisplayState,
     frameOrFrames: AgentIslandNativeFrame | AgentIslandNativeFrame[],
@@ -3138,7 +3139,9 @@ export class AgentIslandService {
 
   /** Notification ownership requires a connected display that can show the island. */
   private hasIslandDisplay(): boolean {
-    return this.isEnabled() && this.getTargetDisplays().length > 0;
+    return this.isEnabled() && this.getTargetDisplays().some(display =>
+      !this.hideInFullScreen || this.nativeHost.isPanelVisible?.(display.id) === true,
+    );
   }
 
   private getTargetDisplays(displays = this.getAvailableDisplays()): Display[] {
