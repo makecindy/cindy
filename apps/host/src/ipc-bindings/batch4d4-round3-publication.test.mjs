@@ -120,6 +120,10 @@ async function fixture(context, controls = {}) {
     const bytes = Buffer.concat(chunks);
     const reply = (value, status = 200) => res.writeHead(status, {'content-type':'application/json'}).end(JSON.stringify(value));
     if (route.endsWith('/publish/init') && controls.bInit) {controls.bInit.resolve(); await controls.bRelease.promise;}
+    if (route.endsWith('/publish/init') && commits.length === 1 && controls.pauseRetry) {
+      controls.pauseRetry.started.resolve();
+      await controls.pauseRetry.release.promise;
+    }
     if (route.endsWith('/publish/init')) return reply({nextVersion:controls.nextVersion ?? '1.1.0', ossKey:'fixture-oss', uploadUrl:hubUrl + '/oss'});
     if (route === '/oss') {
       ossBytes.push(bytes.length);
@@ -132,6 +136,9 @@ async function fixture(context, controls = {}) {
     }
     if (route.endsWith('/publish/commit')) {
       commits.push(JSON.parse(bytes));
+      if (controls.versionRace && commits.length === 1) {
+        return reply({error:{code:'VERSION_RACE',message:'Synthetic competing release'}},409);
+      }
       if (controls.dropCommit) return res.destroy();
       if (controls.holdCommit) enterHold();
       return reply({});
@@ -547,6 +554,35 @@ test('pre-commit writes run before the receipt exists and the publication still 
   assert.equal(result.success,true);
   assert.equal(f.commits.length,1,'uploads before beforeCommit do not need a receipt');
 });
+
+for (const restart of [false, true]) {
+  test('a rejected commit is terminal before retry init, restart=' + restart, { timeout: 5000 }, async t => {
+    const pauseRetry = { started: Promise.withResolvers(), release: Promise.withResolvers() };
+    const controls = { versionRace: true, pauseRetry, historyMismatch: true };
+    const fixtureState = await fixture(t, controls);
+    const publishing = capture(fixtureState.publish());
+    let result;
+    try {
+      await Promise.race([pauseRetry.started.promise, publishing.then(value => assert.fail(JSON.stringify(value)))]);
+      assert.equal(fixtureState.commits.length, 1);
+      const [stage] = fixtureState.stages();
+      const receipt = JSON.parse(fs.readFileSync(path.join(fixtureState.work, stage, 'publication.json'), 'utf8'));
+      assert.equal(receipt.terminal, 'rejected');
+      if (restart) {
+        assert.equal((await fixtureState.resetRoute()).success, true);
+        assert.deepEqual(fixtureState.stages(), []);
+        assert.equal(fixtureState.requestsOf('GET', '/files?version=1.1.0&includeHashes=1'), 0);
+      }
+    } finally {
+      pauseRetry.release.resolve();
+      result = await publishing;
+    }
+    assert.equal(result.success === true, !restart);
+    assert.equal(fixtureState.commits.length, restart ? 1 : 2);
+    assert.deepEqual(fixtureState.stages(), []);
+  });
+}
+
 test('commit is not dispatched when the receipt disappears after beforeCommit',async t=>{
   const f=await fixture(t,{});
   const rename=fs.renameSync;
@@ -818,7 +854,9 @@ for (const [result, remote, recorded] of [
   ['rejected pending', { hubVersion: '1.0.0', pendingVersion: { version: '1.1.0', status: 'rejected' } }, false],
   ['rejected latest', { moderationStatus: 'blocked' }, false],
   ['rejected latest with a newer active review', { moderationStatus: 'blocked', pendingVersion: { version: '1.2.0', status: 'scanning' } }, false],
-  ['rejected latest with the same active review version', { moderationStatus: 'blocked', pendingVersion: { version: '1.1.0', status: 'pending' } }, false],
+  ['rejected latest with the same active review version', { moderationStatus: 'blocked', pendingVersion: { version: '1.1.0', status: 'pending' } }, true],
+  ['rejected latest with no explicit status for the same pending version', { moderationStatus: 'blocked', pendingVersion: { version: '1.1.0' } }, false],
+  ['rejected same-version review above a published latest', { moderationStatus: 'published', pendingVersion: { version: '1.1.0', status: 'rejected' } }, false],
   ['different rejected pending version', { pendingVersion: { version: '1.2.0', status: 'rejected' } }, true],
   ['active pending above a rejected latest', { hubVersion: '1.0.0', moderationStatus: 'blocked', pendingVersion: { version: '1.1.0' } }, true],
 ]) {

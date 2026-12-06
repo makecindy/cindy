@@ -5,7 +5,7 @@ import matter from 'gray-matter';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { activeOwnerScopeKey, onAppSessionInvalidated } from '../../../desktop/src/main/appSessionState.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
-import { isActivePublishedReview, normalizePublishedStatus } from '../../../desktop/src/shared/skillhubPublishedStatus.js';
+import { isActivePublishedReview, normalizePublishedStatus, type PublishedStatusSource } from '../../../desktop/src/shared/skillhubPublishedStatus.js';
 import { physicalIdentity } from '../../../desktop/src/main/skillhub/skillScanGrants.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -81,6 +81,21 @@ function isLaterRelease(current: string | null | undefined, previous: string): b
   const previousParts = previous.split('.').map(part => BigInt(part));
   const firstDifference = currentParts.findIndex((part, index) => part !== previousParts[index]);
   return firstDifference !== -1 && currentParts[firstDifference]! > previousParts[firstDifference]!;
+}
+
+function publicationProofMode(info: PublishedStatusSource, version: string): PublicationProof['mode'] | null {
+  const latestVersion = info.latestVersion?.trim();
+  const pendingVersion = info.pendingVersion?.version?.trim();
+  const moderationStatus = info.moderationStatus?.trim();
+  const pendingStatus = info.pendingVersion?.status?.trim();
+  const latest = normalizePublishedStatus(moderationStatus || 'published');
+  const sameVersion = Boolean(pendingVersion) && pendingVersion === latestVersion;
+  const pending = pendingStatus ? normalizePublishedStatus(pendingStatus) : sameVersion && moderationStatus ? latest : 'pending';
+  const exact = pendingVersion === version ? pending : latestVersion === version ? latest : null;
+  const released = latest === 'published' && (!sameVersion || pending === 'published') ? latestVersion : null;
+  if (exact === 'rejected' || isLaterRelease(released, version)) return 'repair-only';
+  if (released === version || isActivePublishedReview(exact)) return 'apply';
+  return null;
 }
 
 function directory(dir: string, create: boolean, check: () => void): boolean {
@@ -188,6 +203,13 @@ export function createSkillhubPublication(
     fs.rmSync(dir, { recursive: true, force: true });
     rejected.delete(dir);
     attemptedRecovery.delete(dir);
+  }
+
+  function rejectReceipt(dir: string, check: () => void): void {
+    rejected.add(dir);
+    check();
+    const receipt = readReceipt(dir);
+    if (receipt) writeReceipt(dir, { ...receipt, terminal: 'rejected' }, check);
   }
 
   onAppSessionInvalidated(() => {
@@ -333,14 +355,7 @@ export function createSkillhubPublication(
     const input = { name: receipt.name, catalogScope: receipt.catalogScope ?? undefined };
     const info = await market.info(input.name, input.catalogScope);
     if (!('info' in info) || !(info.info?.isMine || info.info?.canManage) || !info.info.authorId) return null;
-    const { latestVersion, moderationStatus, pendingVersion } = info.info;
-    const latest = { version: latestVersion?.trim(), status: normalizePublishedStatus(moderationStatus?.trim() || 'published') };
-    const pending = { version: pendingVersion?.version?.trim(), status: normalizePublishedStatus(pendingVersion?.status?.trim() || 'pending') };
-    const matching = [latest, pending].filter(entry => entry.version === receipt.version);
-    const releasedVersion = latest.status === 'published'
-      && (latest.version !== pending.version || pending.status === 'published') ? latest.version : null;
-    const mode = matching.some(entry => entry.status === 'rejected') || isLaterRelease(releasedVersion, receipt.version) ? 'repair-only'
-      : releasedVersion === receipt.version || matching.some(entry => isActivePublishedReview(entry.status)) ? 'apply' : null;
+    const mode = publicationProofMode(info.info, receipt.version);
     if (!mode) return null;
     const response = await market.getPublishedFiles({ ...input, version: receipt.version, includeHashes: true });
     return response.version === receipt.version
@@ -462,16 +477,10 @@ export function createSkillhubPublication(
       const ownerCtx = detached(ctx);
       let current: PendingPublication;
       const writable = () => { try { check(); return true; } catch { return false; } };
-      // The upload and other pre-commit writes legitimately run before beforeCommit
-      // writes the receipt; only a lost receipt after that point must block dispatch.
-      let receiptWritten = false;
       const markDispatched = () => {
         check();
         const receipt = readReceipt(dir);
-        if (!receipt || 'kind' in receipt) {
-          if (!receiptWritten) return;
-          throw new Error('Publication receipt missing before dispatch');
-        }
+        if (!receipt || 'kind' in receipt || receipt.terminal) throw new Error('Publication receipt missing before dispatch');
         if (receipt.dispatched !== true) {
           writeReceipt(dir, { ...receipt, dispatched: true }, check);
         }
@@ -484,7 +493,7 @@ export function createSkillhubPublication(
           return ownerFetch(ownerCtx)(route, {
             ...options,
             beforeHop: check,
-            beforeDispatch: String(options?.method ?? 'GET').toUpperCase() !== 'GET' ? markDispatched : check,
+            beforeDispatch: route === '/api/skills-hub/skills/publish/commit' && options?.method === 'POST' ? markDispatched : check,
           });
         },
         checkWrite: check,
@@ -501,13 +510,12 @@ export function createSkillhubPublication(
             ...(ports.memberId?.() ? { memberId: ports.memberId!()! } : {}),
             ...(ports.ownerType?.() ? { ownerType: ports.ownerType!()! } : {}) };
           writeReceipt(dir, current, check);
-          receiptWritten = true;
           rejected.delete(dir);
           durable = true;
         },
         onCommitRejected() {
           durable = false;
-          rejected.add(dir);
+          rejectReceipt(dir, checkStage!);
         },
         async afterCommit() {
           rejected.delete(dir);
@@ -594,11 +602,8 @@ export function createSkillhubPublication(
     } catch (err) {
       if (!dispatched && err instanceof RequestNotSentError && err.cause instanceof Error) throw err.cause;
       if (operation.dir && err instanceof ServerApiError && err.statusCode >= 400 && err.statusCode < 500 && err.statusCode !== 408) {
-        try {
-          const receipt = readReceipt(operation.dir);
-          if (receipt) writeReceipt(operation.dir, { ...receipt, terminal: 'rejected' }, operation.check!);
-        } catch { /* Keep the in-memory rejection if the journal is unavailable. */ }
-        rejected.add(operation.dir);
+        try { rejectReceipt(operation.dir, operation.check!); }
+        catch { /* Keep the in-memory rejection if the journal is unavailable. */ }
       }
       throw err;
     } finally { operations.delete(ownerId); }
