@@ -7,6 +7,7 @@ import { invalidateBailianCodingSession, invalidateChangedBailianCodingBinding, 
 import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice, type SessionModelChoice, type SessionModelChoiceCommit, type StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
 import { bindFeishuCardInput } from '../im/feishu/taskCards.js';
 import { companionMergeIds, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
+import { contentMirrorSettingsStore } from '../companion-cloud/contentMirrorSettings.js';
 import { getPluginModelPickerAgents, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
 import { captureManualPiBillingRecovery, scheduledBillingHold } from '../scheduler-host/billingHolds.js';
 import { assertSessionTreeOwner, navigateAndRehydrateSessionTree } from './sessionTreeNavigation.js';
@@ -17786,6 +17787,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const id = companionBotId(botId);
     currentCompanionHomes();
     activeCompanionCloud()?.dismissArrivalNotices(id);
+  });
+  // "Cloud can't read" mode (issue #15885): read/write the owner-scoped mirror setting.
+  ipcMain.handle(MAKER_INVOKE.COMPANION_CLOUD_CONTENT_MIRROR, async (event) => {
+    assertTrustedAppRendererEvent(event);
+    return contentMirrorSettingsStore().read();
+  });
+  ipcMain.handle(MAKER_INVOKE.COMPANION_CLOUD_CONTENT_MIRROR_SET, async (event, settings: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const enabled = (settings as { contentMirrorEnabled?: unknown } | null)?.contentMirrorEnabled;
+    if (typeof enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'contentMirrorEnabled must be a boolean');
+    return contentMirrorSettingsStore().write({ contentMirrorEnabled: enabled });
   });
   const companionBotId = (value: unknown) => {
     if (typeof value !== 'string' || !value.trim() || value.length > 200) throwIpcError('INVALID_PARAMS', 'botId required');

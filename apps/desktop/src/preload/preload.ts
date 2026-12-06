@@ -7798,6 +7798,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:companion-cloud:attachment', botId, mediaId),
     dismissCompanionArrivalNotices: (botId: string): Promise<void> =>
       ipcRenderer.invoke('maker:companion-cloud:dismiss-notices', botId),
+    getCompanionContentMirror: (): Promise<import('../shared/companionCloud').CompanionContentMirrorSettings> =>
+      ipcRenderer.invoke('maker:companion-cloud:content-mirror'),
+    setCompanionContentMirror: (
+      settings: import('../shared/companionCloud').CompanionContentMirrorSettings,
+    ): Promise<import('../shared/companionCloud').CompanionContentMirrorSettings> =>
+      ipcRenderer.invoke('maker:companion-cloud:content-mirror:set', settings),
     resolveCompanionAvatar: (request: { avatar: string; deviceId?: string | null; fetch?: boolean }): Promise<string | null> =>
       ipcRenderer.invoke('maker:companion-avatar:resolve', request),
     onBotProfileChanged: fanOutBotProfileChanged,

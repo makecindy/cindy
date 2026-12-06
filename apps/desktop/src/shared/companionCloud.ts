@@ -161,3 +161,12 @@ export interface CompanionHomeChoices {
   /** Why this computer is not among the targets of a remote home: it has not allowed same-account control. */
   thisComputer?: 'REMOTE_CONTROL_OFF';
 }
+
+/**
+ * "Cloud can't read" mode (issue #15885): whether the companion mirror uploads chat content
+ * (message text, attachments, history backfill) to the cloud room. Profile, memories and skills
+ * sync either way. Default true (the cloud can read mirrored chats).
+ */
+export interface CompanionContentMirrorSettings {
+  contentMirrorEnabled: boolean;
+}

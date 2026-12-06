@@ -258,6 +258,11 @@ export function startCompanionCloud(input: {
   bots: () => CompanionCloudBot[];
   /** A local companion the owner paused: not synced or moved, and a merge asks to resume it first. */
   paused?: (botId: string) => boolean;
+  /**
+   * "Cloud can't read" mode (issue #15885): false keeps chat text, attachments and backfill
+   * out of the cloud room; preferences (profile, memories, skills) still sync. Default true.
+   */
+  contentMirror?: () => boolean;
   /** The account's actors as last read by register(). */
   actors?: () => CompanionRuntimeActor[];
   /** Re-read actors for passive reconciliation (forced register). */
@@ -326,7 +331,7 @@ export function startCompanionCloud(input: {
     },
     onLostHome: () => { void input.refresh?.().catch(() => undefined); },
   });
-  const mirrorDeps = { state, humanActorId: () => input.humanActorId,
+  const mirrorDeps = { state, humanActorId: () => input.humanActorId, contentSync: input.contentMirror,
     canonicalSession: input.host.canonicalSession, rowsAfter: input.host.rowsAfter, latestRows: input.host.latestRows,
     ...(input.media ? { uploadMedia: input.media.upload } : {}),
     ...(input.host.replyAttachments ? { replyAttachments: input.host.replyAttachments } : {}), ...(input.log ? { log: input.log } : {}) };
