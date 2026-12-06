@@ -8326,11 +8326,11 @@
         },
         "commands": {
           "session.selectPrevious": {
-            "name": "前のタスク",
+            "name": "前のセッション",
             "description": "サイドバーで現在のタスクの上にあるタスクを開きます"
           },
           "session.selectNext": {
-            "name": "次のタスク",
+            "name": "次のセッション",
             "description": "サイドバーで現在のタスクの下にあるタスクを開きます"
           },
           "toggleRightSidebar": {
@@ -8459,14 +8459,6 @@
           "conversation.scrollBottom": {
             "name": "最新へ移動",
             "description": "最新のメッセージまでスクロールします"
-          },
-          "session": {
-            "selectPrevious": {
-              "name": "前のセッション"
-            },
-            "selectNext": {
-              "name": "次のセッション"
-            }
           }
         },
         "title": "Work Louder Codex Micro",
