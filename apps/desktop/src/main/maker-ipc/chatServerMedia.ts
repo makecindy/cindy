@@ -1,4 +1,4 @@
-import { net } from 'electron';
+import { cookielessNetFetch } from '../cookielessNetFetch.js';
 import { readFile as readMedia, supportedMime } from '../cindy-media/blobStore.desktop.js';
 import { captureRemoteMediaCacheValidity, chatMediaPersistentCache, remoteMediaCacheGeneration } from '../device-link/remoteMediaPersistentCache.js';
 import { isTransientGetTransportReset } from './chatServerTransport.js';
@@ -8,7 +8,7 @@ export type { ChatUploadAttachment } from './chatServerMediaCore.js';
 
 export function createChatMedia(...args: Parameters<typeof createChatMediaCore> extends [unknown, ...infer Args] ? Args : never) {
   return createChatMediaCore({
-    fetch: (url, init) => net.fetch(url, init),
+    fetch: cookielessNetFetch,
     readMedia, supportedMime,
     cacheGeneration: remoteMediaCacheGeneration,
     captureCacheValidity: captureRemoteMediaCacheValidity,
