@@ -396,7 +396,20 @@ export class AcpSessionSetupError extends Error {
 function readFailedMcpServer(data: unknown, sent: readonly string[]): string | undefined {
   const details = asRecord(data).details;
   if (typeof details !== 'string' || details.length > 2000) return undefined;
-  return [...sent].sort((a, b) => b.length - a.length).find((name) => name.length >= 3 && details.includes(name));
+  if (!/\bmcp\b/i.test(details)) return undefined;
+  return [...sent]
+    .sort((a, b) => b.length - a.length)
+    .find((name) => name.length >= 3 && new RegExp(`(^|[^A-Za-z0-9_-])${escapeRegExp(name)}($|[^A-Za-z0-9_-])`).test(details));
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function redactPeerDiagnostic(text: string): string {
+  return redactSensitiveText(text)
+    .replace(/([?&][^=&#\s]+=)[^\s&#]*/g, '$1[REDACTED]')
+    .replace(/#[^\s]*/g, '');
 }
 
 function authAware(error: unknown, init: AcpInitializeResult): unknown {
@@ -609,7 +622,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
           opts.logger?.warn('acp: agent refused session/new naming an MCP server Cindy sent', {
             code: error.code,
             failedServer,
-            detail: redactSensitiveText(error.peerMessage ?? ''),
+            detail: redactPeerDiagnostic(error.peerMessage ?? ''),
           });
         }
         if (!failedServer || isNetworkishErrorMessage(error.peerMessage ?? '')) throw error;

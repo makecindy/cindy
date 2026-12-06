@@ -528,6 +528,35 @@ describe('openAcpSession handshake', () => {
     expect(agent.closedByClient).toBe(true);
   });
 
+  it.each([
+    { name: 'a server name that only appears inside a word', details: 'Unable to initialize API client', server: 'client', peerMessage: 'Unable to initialize API client', rewritten: false },
+    { name: 'a name with no MCP marker next to it', details: 'cindy_bridge: failed', server: 'cindy_bridge', peerMessage: 'cindy_bridge: failed', rewritten: false },
+    { name: 'a presigned S3 URL in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://b.s3.amazonaws.com/x?X-Amz-Credential=AKIA1&X-Amz-Signature=deadbeefcafe1234 failed', rewritten: true },
+    { name: 'an Azure SAS signature in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://acct.blob.core.windows.net/c/b?sv=2021&sig=SuperSecretSig123 failed', rewritten: true },
+  ])('keeps attribution and credentials out of the failure report: $name', async ({ details, server, peerMessage, rewritten }) => {
+    const agent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error(peerMessage), { code: -32603, data: { details } }); } },
+    });
+    const warn = vi.fn();
+    const logger: Logger = {
+      trace: () => {}, debug: () => {}, info: () => {}, warn, error: () => {}, fatal: () => {}, child: () => logger,
+    };
+    const failure = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, logger,
+      mcpServers: [{ type: 'http', name: server, url: 'http://127.0.0.1:1/mcp', headers: [] }],
+    }).catch((error: unknown) => error);
+    if (rewritten) expect(failure).toBeInstanceOf(AcpSessionSetupError);
+    else {
+      expect(failure).not.toBeInstanceOf(AcpSessionSetupError);
+      expect((failure as Error).name).toBe('AcpRpcError');
+    }
+    const logged = JSON.stringify(warn.mock.calls);
+    expect(logged).not.toContain('deadbeefcafe1234');
+    expect(logged).not.toContain('SuperSecretSig123');
+    expect(agent.closedByClient).toBe(true);
+  });
+
   it('maps auth-required to a typed error and closes the endpoint', async () => {
     const agent = createFakeAgent({
       authMethods: [{ id: 'login', name: 'Sign in' }],
