@@ -196,6 +196,8 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
   function createHarness(
     opts: {
       supportsMessageSearch?: boolean;
+      ensureAssistantSessionsReady?: () => Promise<void>;
+      assistantSessions?: () => Record<string, { sessionId: string }>;
       extraRooms?: Room[];
       onSnapshot?: (roomId: string) => void;
       onSharePost?: () => void;
@@ -433,9 +435,10 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
         isAssistant: projection.isAssistant,
       },
       localBot: actor => (actor === BOT_ACTOR_ID ? { id: 'bot-nova', status: 'active' } : undefined),
-      assistantSessions: () => ({
+      ensureAssistantSessionsReady: opts.ensureAssistantSessionsReady ?? (async () => undefined),
+      assistantSessions: opts.assistantSessions ?? (() => ({
         [`${ROOM_ALPHA}:thread:${MSG_MAIN_USER}`]: { sessionId: 'cindy-group-session' },
-      }),
+      })),
       taskCards: () => ({
         card1: { roomId: ROOM_BETA, taskId: 'card-opened-task', deviceId: null },
       }),
@@ -461,6 +464,20 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       },
     };
   }
+
+  it('reads the persisted assistant session after the identity port resolves', async () => {
+    const assistantSessions = vi.fn(() => ({
+      [`${ROOM_ALPHA}:thread:${MSG_MAIN_USER}`]: { sessionId: 'cindy-group-session' },
+    }));
+    let releaseIdentity!: () => void;
+    const identity = new Promise<void>(resolve => { releaseIdentity = resolve; });
+    const h = createHarness({ ensureAssistantSessionsReady: () => identity, assistantSessions });
+    const route = h.service.resolveScheduledAssistantBinding('cindy-group-session');
+    expect(assistantSessions).not.toHaveBeenCalled();
+    releaseIdentity();
+    await expect(route).resolves.toEqual({ groupId: ROOM_ALPHA, threadRootId: MSG_MAIN_USER, sender: 'assistant' });
+    expect(h.requests).toEqual([]);
+  });
 
   it('lists joined groups in a single /conversations call and resolves group names & session defaults across Cindy, cards, lanes, and Orca workers', async () => {
     const h = createHarness();

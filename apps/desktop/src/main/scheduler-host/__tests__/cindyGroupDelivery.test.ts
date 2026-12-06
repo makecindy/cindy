@@ -14,6 +14,7 @@ import {
   confirmCindyGroupDelivery,
   parseBotGroupRouteKey,
   resolveScheduledCindyGroupRoute,
+  scheduledCindyGroupTarget,
 } from '../cindyGroupDelivery';
 import { readGroupRunDeliveries, readGroupScheduleGrant } from '../cindyGroupDeliveryStore';
 
@@ -76,6 +77,7 @@ function mockService(): GroupChatAgentService {
   return {
     defaultGroupForSession: () => undefined,
     resolveSessionGroupBinding,
+    resolveScheduledAssistantBinding: async sessionId => resolveSessionGroupBinding(sessionId),
     resolveGroupActorTarget,
     postScheduledGroupMessage,
     listGroups: vi.fn(),
@@ -202,6 +204,43 @@ describe('scheduled Cindy group delivery', () => {
       }),
     );
     expect(readGroupRunDeliveries()('run-ok')).toEqual({ text: 'sent' });
+  });
+
+  it('waits for the actor-scoped binding on cold startup before deciding whether to deliver', async () => {
+    const schedule = baseSchedule();
+    const service = mockService();
+    let readBinding!: () => void;
+    let releaseIdentity!: () => void;
+    const readStarted = new Promise<void>(resolve => { readBinding = resolve; });
+    const identityReady = new Promise<void>(resolve => { releaseIdentity = resolve; });
+    const binding = { groupId: GROUP_ID, threadRootId: THREAD_ID, sender: 'assistant' } as const;
+    resolveSessionGroupBinding.mockReturnValue(binding);
+    await authorizeSavedCindyGroupSchedule(schedule, 'desktop', () => service);
+
+    // Identity has not loaded yet on the next startup, so the synchronous view is empty.
+    resolveSessionGroupBinding.mockReturnValue(undefined);
+    service.resolveScheduledAssistantBinding = async sessionId => {
+      readBinding();
+      await identityReady;
+      return resolveSessionGroupBinding(sessionId);
+    };
+    const probe = scheduledCindyGroupTarget(schedule, () => service);
+    // If the old synchronous path skips readiness, the probe settles before the read starts.
+    expect(await Promise.race([probe.then(() => 'skipped'), readStarted.then(() => 'waiting')])).toBe('waiting');
+    resolveSessionGroupBinding.mockReturnValue(binding);
+    releaseIdentity();
+    expect(await probe).toMatchObject(binding);
+
+    const run = await beginScheduledCindyGroupDelivery(
+      schedule, 'run-cold', new AbortController().signal, async () => schedule, () => service,
+    );
+    await run.finish('每日汇总');
+    expect(postScheduledGroupMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      actorId: ASSISTANT_ACTOR_ID,
+      threadRootId: THREAD_ID,
+      operationId: 'schedule-group:run-cold',
+    }));
+    expect(readGroupRunDeliveries()('run-cold')).toEqual({ text: 'sent' });
   });
 
   it('resolves implicit companion group thread lanes and delivers with the companion actor', async () => {

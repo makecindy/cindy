@@ -94,6 +94,7 @@ export interface ChatServerAgentToolsPorts {
   assistantActorId?(): string | null;
   /** Returns true when this installation is the active home host able to post as `actorId`. */
   canPostAsBot?(actorId: string): boolean;
+  ensureAssistantSessionsReady(): Promise<void>;
   assistantSessions?(): Record<string, { sessionId: string }>;
   taskCards?(): Record<string, { roomId: string; taskId: string; deviceId: string | null }>;
 }
@@ -127,6 +128,7 @@ export interface GroupChatAgentService {
   defaultGroupForSession(sessionId: string): string | undefined;
   canPostAsGroupBuddy?(actorId: string, botId: string): boolean;
   resolveSessionGroupBinding(sessionId: string): { groupId: string; threadRootId?: string; sender: 'assistant' } | undefined;
+  resolveScheduledAssistantBinding(sessionId: string): Promise<ReturnType<GroupChatAgentService['resolveSessionGroupBinding']>>;
   resolveGroupActorTarget(input: {
     groupId: string;
     threadRootId?: string;
@@ -642,6 +644,10 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     defaultGroupForSession,
     canPostAsGroupBuddy,
     resolveSessionGroupBinding,
+    async resolveScheduledAssistantBinding(sessionId) {
+      await ports.ensureAssistantSessionsReady();
+      return resolveSessionGroupBinding(sessionId);
+    },
 
     async resolveGroupActorTarget(input) {
       try {

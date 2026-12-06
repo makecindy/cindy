@@ -118,7 +118,17 @@ export async function resolveScheduledCindyGroupRoute(
   const targetId = schedule.targetSessionId?.trim();
   if (!targetId) return null;
 
-  const assistantBinding = getService()?.resolveSessionGroupBinding(targetId);
+  const snapshot = getCurrentDbClientSnapshot();
+  if (!snapshot || isAppSessionBoundaryPending()) return null;
+  const assertCurrent = () => {
+    if (snapshot !== getCurrentDbClientSnapshot() || isAppSessionBoundaryPending()) {
+      throw new Error('GROUP_ACCOUNT_CHANGED');
+    }
+  };
+  // Do not interpret an unopened actor-scoped binding store as an unbound task.
+  // An unavailable Chat Server must not prevent the local companion fallback.
+  const assistantBinding = await getService()?.resolveScheduledAssistantBinding(targetId).catch(() => undefined);
+  assertCurrent();
   if (assistantBinding) {
     return {
       groupId: assistantBinding.groupId,
@@ -129,8 +139,6 @@ export async function resolveScheduledCindyGroupRoute(
     };
   }
 
-  const snapshot = getCurrentDbClientSnapshot();
-  if (!snapshot || isAppSessionBoundaryPending()) return null;
   const [link] = await snapshot.client.drizzle
     .select({
       botId: botSessionLinks.botId,
@@ -144,6 +152,7 @@ export async function resolveScheduledCindyGroupRoute(
     .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
     .where(and(eq(botSessionLinks.sessionId, targetId), isNull(botSessionLinks.archivedAt)))
     .limit(1);
+  assertCurrent();
   if (!link || link.role !== 'group' || link.sessionStatus === 'deleted' || link.botStatus !== 'active') {
     return null;
   }

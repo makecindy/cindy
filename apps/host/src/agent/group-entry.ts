@@ -784,6 +784,11 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       return !!deviceId && actor.homeDeviceId === deviceId
         && ports.execution?.companionCanClaim?.(profile.id) === true;
     },
+    async ensureAssistantSessionsReady() {
+      if (execution?.current()) return;
+      if (!starting) refreshExecution();
+      await starting;
+    },
     assistantSessions: () => (execution?.current() ? execution.assistantSessions() : {}),
     taskCards: () => ({}),
   });

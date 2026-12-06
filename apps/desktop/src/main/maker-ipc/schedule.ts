@@ -423,21 +423,18 @@ export function registerScheduleHandlers(
         }
         return saved;
       }
-      if (channel === MAKER_INVOKE.SCHEDULE_UPDATE && !isDeviceLinkInvoke() && isTrustedAppRendererEvent(_event)) {
-        const owner = captureDataOwnerBroadcastScope();
-        const patch = args[1] && typeof args[1] === 'object' ? (args[1] as Record<string, unknown>) : null;
-        const touchedGroupDelivery =
-          Boolean(patch && Object.prototype.hasOwnProperty.call(patch, 'groupDelivery') && patch.groupDelivery);
-        const saved = await run() as Schedule;
-        if (saved && touchedGroupDelivery && isDataOwnerBroadcastScopeCurrent(owner)) {
-          await authorizeSavedCindyGroupSchedule(saved, 'desktop', getGroupService);
-        }
-        return saved;
-      }
       if (channel === MAKER_INVOKE.SCHEDULE_UPDATE && !isDeviceLinkInvoke()) {
         const started = performance.now();
         try {
-          const saved = await run();
+          const patch = args[1] && typeof args[1] === 'object' ? (args[1] as Record<string, unknown>) : null;
+          const requestedGroupDelivery =
+            patch && Object.prototype.hasOwnProperty.call(patch, 'groupDelivery') && patch.groupDelivery;
+          const owner = requestedGroupDelivery && isTrustedAppRendererEvent(_event)
+            ? captureDataOwnerBroadcastScope() : undefined;
+          const saved = await run() as Schedule;
+          if (saved && owner && isDataOwnerBroadcastScopeCurrent(owner)) {
+            await authorizeSavedCindyGroupSchedule(saved, 'desktop', getGroupService);
+          }
           log.info(channel, { outcome: 'resolved', durationMs: Math.round(performance.now() - started) });
           return saved;
         } catch (error) {

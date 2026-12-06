@@ -3279,6 +3279,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const botActor = actors.find(a => a.id === actorId);
       return !!botActor && claimable(botActor);
     },
+    // The on-disk binding store is keyed by the Chat Server actor, not just the local account.
+    async ensureAssistantSessionsReady() {
+      if (!selfId) await ensureRegistered();
+    },
     assistantSessions: () => executionPorts.assistantSessionStore().read(),
     taskCards: () => executionPorts.taskCardStore().read(),
   });
