@@ -47,9 +47,21 @@ if (typeof window !== 'undefined') {
     if (typeof window.BroadcastChannel === 'function') {
       preferenceChannel = new window.BroadcastChannel('usage-chip-collapsed');
       preferenceChannel.addEventListener('message', (event: MessageEvent) => {
-        if (event.data !== 'persisted') return;
-        adoptExternalPreferenceWrite();
-        window.dispatchEvent(new Event(CHANGE_EVENT));
+        if (event.data === 'persisted') {
+          adoptExternalPreferenceWrite();
+          window.dispatchEvent(new Event(CHANGE_EVENT));
+          return;
+        }
+        if (
+          typeof event.data === 'object'
+          && event.data !== null
+          && event.data.type === 'memory'
+          && typeof event.data.value === 'boolean'
+        ) {
+          canPersistPreference = false;
+          memoryPreference = event.data.value;
+          window.dispatchEvent(new CustomEvent<boolean>(CHANGE_EVENT, { detail: event.data.value }));
+        }
       });
     }
   } catch {
@@ -87,6 +99,12 @@ export function useUsageChipCollapsed() {
         preferenceChannel?.postMessage('persisted');
       } catch {
         // A successful preference write still applies in this window.
+      }
+    } else {
+      try {
+        preferenceChannel?.postMessage({ type: 'memory', value: next });
+      } catch {
+        // Keep this window's fallback even when cross-window messaging is unavailable.
       }
     }
     window.dispatchEvent(new CustomEvent<boolean>(CHANGE_EVENT, { detail: next }));

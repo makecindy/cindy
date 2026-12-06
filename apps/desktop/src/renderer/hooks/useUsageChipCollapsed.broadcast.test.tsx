@@ -36,10 +36,18 @@ it('announces and adopts a persisted preference when revision storage is full', 
   });
   act(() => view.result.current.setCollapsed(false));
   expect(view.result.current.collapsed).toBe(false);
+  expect(received).toHaveBeenCalledWith(expect.objectContaining({
+    data: { type: 'memory', value: false },
+  }));
   view.unmount();
-  // Another renderer persisted the same shared value while this chip was absent.
-  act(() => receiver.postMessage('persisted'));
+  // Another renderer reports its in-memory choice while this chip is absent.
+  localStorage.setItem('usageChip.collapsed', 'true');
+  act(() => receiver.postMessage({ type: 'memory', value: false }));
   const remounted = renderHook(() => useUsageChipCollapsed());
+  expect(remounted.result.current.collapsed).toBe(false);
+  // A later persisted value supersedes the fallback and restores storage writes.
+  localStorage.setItem('usageChip.collapsed', 'true');
+  act(() => receiver.postMessage('persisted'));
   expect(remounted.result.current.collapsed).toBe(true);
   act(() => remounted.result.current.setCollapsed(true));
   expect(writes).toHaveBeenCalledWith('usageChip.collapsed.rev', expect.any(String));
