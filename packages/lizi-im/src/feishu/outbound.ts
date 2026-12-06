@@ -27,7 +27,8 @@ import * as Lark from '@larksuiteoapi/node-sdk';
 
 import { getLog, getScope, scopeSlot } from './moduleScope.js';
 import { createFeishuTenantRest, createRedactedFeishuRestHttp, missingCardWritePermission } from './restHttp.js';
-import { buildInteractiveCardV1, buildMarkdownCardV2 } from './cards.js';
+import { buildInteractiveCardV1, buildMarkdownCardV2, fitMentionPayload } from './cards.js';
+import { MEMBER_PAGE_SIZE, resolveOutboundMentions } from './outboundMentions.js';
 import { decodeLaneUserId } from './codec.js';
 import * as ownerGuard from './ownerGuard.js';
 import { parseIncoming } from './incomingContent.js';
@@ -734,6 +735,7 @@ async function createMessage(
   msgType: string,
   content: string,
   uuid?: string,
+  originalBody?: () => unknown,
 ): Promise<{ messageId: string; chatId?: string }> {
   const c = ensureClient();
   if (target.kind === 'reply') {
@@ -741,12 +743,12 @@ async function createMessage(
     // 发到旧 bot(#9313 review)。
     const sendReply = (inThread: boolean) => ensureClient().im.v1.message.reply({
       path: { message_id: target.messageId },
-      data: {
+      data: fitMentionPayload({
         content,
         msg_type: msgType,
         // 回拨到群主流触发消息的锚点: 必须 reply_in_thread 才落回话题。
         ...(inThread ? { reply_in_thread: true } : {}),
-      },
+      }, originalBody),
     });
     const inThread = target.replyInThread === true;
     let res: { code?: number; data?: { message_id?: string } };
@@ -778,7 +780,7 @@ async function createMessage(
   }
   const res = await c.im.v1.message.create({
     params: { receive_id_type: target.kind },
-    data: { receive_id: target.id, msg_type: msgType, content, ...(uuid ? { uuid } : {}) },
+    data: fitMentionPayload({ receive_id: target.id, msg_type: msgType, content, ...(uuid ? { uuid } : {}) }, originalBody),
   });
   const id = res.data?.message_id ?? '';
   if (!id) throw new Error('[feishu/outbound] create: no message_id in response');
@@ -883,8 +885,25 @@ function ensureClient(): Lark.Client {
 
 // ── basic text ────────────────────────────────────────────────────────────────
 
+/** Keep name lookup and delivery on one account, including explicit replies. */
+export async function withLaneMentions<T>(
+  userId: string | undefined,
+  body: string,
+  format: 'text' | 'markdown',
+  send: (resolved: string) => Promise<T>,
+): Promise<T> {
+  const lane = userId && decodeLaneUserId(userId);
+  if (!lane || !body.includes('@')) return send(body);
+  return runWithPinnedAccount({ client: ensureClient(), epoch: getAccountEpoch() }, async () => {
+    const resolved = await resolveOutboundMentions(body, format, pageToken =>
+      listChatMembers(lane.chatId, { pageToken, requireCompletePage: true }));
+    return send(resolved);
+  });
+}
+
 export async function sendText(userId: string, text: string, opts?: { threadTs?: string }): Promise<{ messageId: string }> {
-  return withSendTarget(userId, opts, (target) => createMessage(target, 'text', JSON.stringify({ text })));
+  return withSendTarget(userId, opts, target => withLaneMentions(userId, text, 'text', resolved =>
+    createMessage(target, 'text', JSON.stringify({ text: resolved }), undefined, resolved === text ? undefined : () => ({ text }))));
 }
 
 export function sendDirectText(userId: string, text: string): Promise<{ messageId: string }> {
@@ -895,12 +914,15 @@ export function sendDirectText(userId: string, text: string): Promise<{ messageI
 export async function replyText(
   replyToMessageId: string,
   text: string,
+  laneUserId?: string,
 ): Promise<{ messageId: string }> {
-  return createMessage(
+  return withLaneMentions(laneUserId, text, 'text', resolved => createMessage(
     { kind: 'reply', messageId: replyToMessageId },
     'text',
-    JSON.stringify({ text }),
-  );
+    JSON.stringify({ text: resolved }),
+    undefined,
+    resolved === text ? undefined : () => ({ text }),
+  ));
 }
 
 // ── openThread (群主流 @ 开话题) ────────────────────────────────────────────
@@ -1274,6 +1296,7 @@ export async function sendInteractive(
   userId: string,
   spec: InteractiveCardSpec,
   opts?: { deliverToOwnerDm?: boolean; ownerDmNote?: string; threadTs?: string },
+  originalMarkdown?: string,
 ): Promise<{ messageId: string }> {
   // 授权卡改投宿主私聊(群 lane 专用语义): 群里的授权卡只有 owner 能答且
   // 消不掉。owner 未知时保持原 lane 投递, 不吞掉这次交互(telegram 同口径)。
@@ -1290,6 +1313,8 @@ export async function sendInteractive(
     target,
     'interactive',
     JSON.stringify(card),
+    undefined,
+    originalMarkdown === undefined ? undefined : () => buildInteractiveCardV1({ ...spec, body: originalMarkdown }),
   ));
   registerCardLane(userId, result.messageId);
   return result;
@@ -2220,14 +2245,14 @@ export interface FeishuChatMembersPage {
 /** 群成员一页(open_id + 名字), 需「获取群成员列表」权限。 */
 export async function listChatMembers(
   chatId: string,
-  opts?: { pageToken?: string; pageSize?: number },
+  opts?: { pageToken?: string; pageSize?: number; requireCompletePage?: boolean },
 ): Promise<FeishuChatMembersPage> {
   const res = await callApi({
     method: 'GET',
     path: `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}/members`,
     params: {
       member_id_type: 'open_id',
-      page_size: String(Math.min(Math.max(opts?.pageSize ?? 100, 1), 100)),
+      page_size: String(Math.min(Math.max(opts?.pageSize ?? MEMBER_PAGE_SIZE, 1), MEMBER_PAGE_SIZE)),
       ...(opts?.pageToken ? { page_token: opts.pageToken } : {}),
     },
   });
@@ -2236,7 +2261,12 @@ export async function listChatMembers(
     member_total?: number;
     has_more?: boolean;
     page_token?: string;
+    trigger_security_conf_limit?: boolean;
   };
+  if (opts?.requireCompletePage && (!Array.isArray(data.items) || typeof data.has_more !== 'boolean'
+    || data.trigger_security_conf_limit || (data.has_more && !data.page_token) || data.items.some(m => !m.member_id || !m.name))) {
+    throw new Error('INCOMPLETE_MEMBER_PAGE');
+  }
   return {
     items: (data.items ?? [])
       .filter((m) => typeof m.member_id === 'string')
@@ -2271,12 +2301,15 @@ export async function recallMessage(messageId: string): Promise<void> {
 export async function replyMarkdownText(
   replyToMessageId: string,
   markdown: string,
+  laneUserId?: string,
 ): Promise<{ messageId: string }> {
-  return createMessage(
+  return withLaneMentions(laneUserId, markdown, 'markdown', resolved => createMessage(
     { kind: 'reply', messageId: replyToMessageId },
     'interactive',
-    JSON.stringify(buildMarkdownCardV2(markdown)),
-  );
+    JSON.stringify(buildMarkdownCardV2(resolved)),
+    undefined,
+    resolved === markdown ? undefined : () => buildMarkdownCardV2(markdown),
+  ));
 }
 
 async function sendImageMessage(

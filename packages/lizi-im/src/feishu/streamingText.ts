@@ -31,6 +31,7 @@
  */
 
 import {
+  withLaneMentions,
   sendCardRaw,
   patchCardRaw,
   uploadImage,
@@ -41,7 +42,7 @@ import {
   getAccountEpoch,
   rearmAnchorToTrigger,
 } from './outbound.js';
-import { buildMarkdownCardV2, buildReplyCardV2 } from './cards.js';
+import { buildMarkdownCardV2, buildReplyCardV2, cardPayloadBytes, FEISHU_CARD_REQUEST_MAX_BYTES } from './cards.js';
 import {
   FEISHU_MARKDOWN_MAX_TABLES,
   countMarkdownTables,
@@ -64,14 +65,14 @@ import {
   collectXdtFileLinks,
   collectXdtImageUrls,
 } from '../xdtRefs.js';
+import { decodeLaneUserId } from './codec.js';
 import { hasTrailingSharedBotSignature } from '../sharedBotAttribution.js';
 
 const PATCH_THROTTLE_MS = 1500;
-/** Feishu caps serialized card request bodies at 30 KB. */
-export const FEISHU_CARD_REQUEST_MAX_BYTES = 30 * 1024;
+export { FEISHU_CARD_REQUEST_MAX_BYTES } from './cards.js';
 
 function cardRequestBytes(card: unknown): number {
-  return Buffer.byteLength(JSON.stringify({ content: JSON.stringify(card) }), 'utf8');
+  return cardPayloadBytes({ content: JSON.stringify(card) });
 }
 
 /**
@@ -81,9 +82,9 @@ function cardRequestBytes(card: unknown): number {
 const EXTRA_IMAGES_PER_CARD = 50;
 
 /** 飞书两条硬上限都满足才算装得下: 请求体字节数、富文本里的表格个数。 */
-function fitsOneCard(card: unknown, markdown: string): boolean {
+function fitsOneCard(card: unknown, markdown: string, byteLimit = FEISHU_CARD_REQUEST_MAX_BYTES): boolean {
   return (
-    cardRequestBytes(card) <= FEISHU_CARD_REQUEST_MAX_BYTES &&
+    cardRequestBytes(card) <= byteLimit &&
     countMarkdownTables(markdown) <= FEISHU_MARKDOWN_MAX_TABLES
   );
 }
@@ -119,7 +120,7 @@ function buildFinalCards(
   imageMap: Map<string, string> | null,
   extraImageKeys: readonly string[],
   process: StreamingProcessRecord | undefined,
-  footerNote?: string,
+  { footerNote, finalCardByteLimit = FEISHU_CARD_REQUEST_MAX_BYTES }: Pick<FeishuStreamingDeps, 'footerNote' | 'finalCardByteLimit'>,
 ): unknown[] {
   const effectiveFooter = footerNote && !hasTrailingSharedBotSignature(text) ? footerNote : undefined;
   const cardOf = (part: FinalPart, first: boolean, partNote?: string, cardFooter?: string): unknown =>
@@ -132,13 +133,13 @@ function buildFinalCards(
       ...(cardFooter ? { footerNote: cardFooter } : {}),
     });
   const whole = cardOf({ text, extras: extraImageKeys }, true, undefined, effectiveFooter);
-  if (fitsOneCard(whole, text)) return [whole];
+  if (fitsOneCard(whole, text, finalCardByteLimit)) return [whole];
 
   // 页码与末卡署名要等分完才知道总数: 先按最长的页码与署名占位, 保证填上后仍装得下。
   const reserve = transportMessages.streaming.partNote(98, 99);
   const parts: FinalPart[] = text.trim()
     ? splitMarkdownForCards(text, (chunk, index) =>
-        fitsOneCard(cardOf({ text: chunk, extras: [] }, index === 0, reserve, effectiveFooter), chunk),
+        fitsOneCard(cardOf({ text: chunk, extras: [] }, index === 0, reserve, effectiveFooter), chunk, finalCardByteLimit),
       ).map((chunk) => ({ text: chunk, extras: [] }))
     : [];
 
@@ -146,7 +147,7 @@ function buildFinalCards(
   const last = parts[parts.length - 1];
   if (last && pending.length > 0 && pending.length <= EXTRA_IMAGES_PER_CARD) {
     const withImages: FinalPart = { text: last.text, extras: pending };
-    if (fitsOneCard(cardOf(withImages, parts.length === 1, reserve, effectiveFooter), last.text)) {
+    if (fitsOneCard(cardOf(withImages, parts.length === 1, reserve, effectiveFooter), last.text, finalCardByteLimit)) {
       parts[parts.length - 1] = withImages;
       pending = [];
     }
@@ -158,6 +159,7 @@ function buildFinalCards(
       !fitsOneCard(
         cardOf({ text: '', extras: pending.slice(0, take) }, parts.length === 0, reserve, effectiveFooter),
         '',
+        finalCardByteLimit,
       )
     ) {
       take = Math.floor(take / 2);
@@ -176,7 +178,7 @@ function buildFinalCards(
       isLast ? effectiveFooter : undefined,
     );
     // 切不动的极端内容(单个不可再分的片段就超限)仍给一句明确说明, 不发会被拒的卡。
-    return cardRequestBytes(card) <= FEISHU_CARD_REQUEST_MAX_BYTES
+    return cardRequestBytes(card) <= finalCardByteLimit
       ? card
       : buildMarkdownCardV2(transportMessages.streaming.deliveryFailed, isLast ? effectiveFooter : undefined);
   });
@@ -190,6 +192,9 @@ function buildFinalCards(
 export interface FeishuStreamingDeps {
   /** 这份载体是否仍然有效(换账号 / 断线隔离后为 false: 不再出站)。 */
   isCurrent(): boolean;
+  /** Bytes available to the serialized patch body after reserving final send routing fields. */
+  finalCardByteLimit?: number;
+  resolveFinalMentions?(text: string): Promise<string>;
   /** 新建这一轮的卡片, 返回消息号。 */
   createCard(card: unknown): Promise<string>;
   /** 原地更新这一轮的卡片(中间帧)。 */
@@ -383,8 +388,8 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
   private async doFinalize(): Promise<boolean> {
     const { deps } = this;
     const log = deps.log;
-    const text = this.buffer;
     if (!deps.isCurrent()) return false;
+    const text = this.buffer;
     if (!text.trim() && this.extraImageAbsPaths.length === 0) {
       // A claimed opener is also the topic's reply anchor. Only its owning
       // account/round may restore that anchor after a successful recall.
@@ -481,7 +486,11 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     if (!deps.isCurrent()) return false;
 
     // 3. Strip xdt-file from card text (delivered separately, no placeholder).
-    const cardText = media ? stripXdtFileLinks(text) : text;
+    let cardText = media ? stripXdtFileLinks(text) : text;
+    if (cardText.includes('@') && deps.resolveFinalMentions) {
+      cardText = await deps.resolveFinalMentions(cardText);
+      if (!deps.isCurrent()) return false;
+    }
     const cardTextTrimmed = cardText.trim();
 
     // 4. Update the original card without a recall notice. Terminal shapes:
@@ -501,13 +510,13 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
         null,
         [],
         this.process,
-        deps.footerNote,
+        deps,
       );
     } else if (hasAnyImage) {
       // 文本空但有图(画完图没说话) — 不要在图上面塞 "(空回复)" 占位, 让图自己说话。
-      cards = buildFinalCards(cardText, imageMap, extraImageKeys, this.process, deps.footerNote);
+      cards = buildFinalCards(cardText, imageMap, extraImageKeys, this.process, deps);
     } else if (cardTextTrimmed.length > 0) {
-      cards = buildFinalCards(cardText, null, [], this.process, deps.footerNote);
+      cards = buildFinalCards(cardText, null, [], this.process, deps);
     } else {
       cards = [buildMarkdownCardV2(transportMessages.streaming.deliveryFailed, deps.footerNote)];
       answered = false;
@@ -572,8 +581,18 @@ function personalDeps(
   const log = getLog();
   const isCurrent = (): boolean => getAccountEpoch() === accountEpoch;
   const stay = { ...opts, advanceRound: false };
+  // The head may fall back from patch to send, and every continuation is sent.
+  // A group main lane can switch from a quoted reply to create mid-turn.
+  const lane = decodeLaneUserId(openId);
+  const route = lane?.threadId || (!lane && opts?.threadTs)
+    ? { reply_in_thread: true }
+    : { receive_id: lane?.chatId ?? openId };
+  const routedBody = { msg_type: 'interactive', ...route, content: '' };
+  const routingBytes = cardPayloadBytes(routedBody) - cardPayloadBytes({ content: '' });
   return {
     isCurrent,
+    finalCardByteLimit: FEISHU_CARD_REQUEST_MAX_BYTES - routingBytes,
+    resolveFinalMentions: text => withLaneMentions(openId, text, 'markdown', async resolved => resolved),
     createCard: async (card) => (await sendCardRaw(openId, card, opts)).messageId,
     updateCard: (messageId, card) => patchCardRaw(messageId, card),
     async putFinalHead(messageId, card) {
@@ -649,10 +668,15 @@ export function startFeishuTurnCarrier(deps: FeishuStreamingDeps): FeishuTurnCar
  * 一次性把已有 card patch 成 v2 markdown 内容 (不流式)。/ctr 接管路径用这个
  * 把 picker card 直接转成"已接管 + 总结"视图, 替代发两张独立消息。
  */
-export async function patchMarkdown(messageId: string, markdown: string): Promise<void> {
+export async function patchMarkdown(messageId: string, markdown: string, originalMarkdown?: string): Promise<void> {
   if (!markdown.trim()) {
     await recallMessage(messageId);
     return;
   }
-  await patchCardRaw(messageId, buildMarkdownCardV2(markdown));
+  const card = buildMarkdownCardV2(markdown);
+  if (originalMarkdown !== undefined && cardRequestBytes(card) > FEISHU_CARD_REQUEST_MAX_BYTES) {
+    await patchCardRaw(messageId, buildMarkdownCardV2(originalMarkdown));
+  } else {
+    await patchCardRaw(messageId, card);
+  }
 }

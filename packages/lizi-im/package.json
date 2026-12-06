@@ -25,9 +25,15 @@
     "dingtalk-stream": "^2.1.5",
     "@wecom/aibot-node-sdk": "1.0.7",
     "discord.js": "^14.16.0",
+    "mdast-util-from-markdown": "2.0.3",
+    "mdast-util-gfm-strikethrough": "2.0.0",
+    "mdast-util-gfm-table": "2.0.0",
     "micromark": "4.0.2",
     "micromark-extension-cjk-friendly": "2.0.1",
-    "micromark-extension-gfm-autolink-literal": "2.1.0"
+    "micromark-extension-gfm-autolink-literal": "2.1.0",
+    "micromark-extension-gfm-strikethrough": "2.1.0",
+    "micromark-extension-gfm-table": "2.1.1",
+    "micromark-util-decode-string": "2.0.1"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",

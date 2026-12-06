@@ -19,54 +19,59 @@ import { collectXdtImageRefs } from '../xdtRefs.js';
 import { messages as transportMessages } from './messages.js';
 import { spaceReplyEmphasis } from './replyEmphasis.js';
 
+/** Feishu caps serialized card request bodies at 30 KB. */
+export const FEISHU_CARD_REQUEST_MAX_BYTES = 30 * 1024;
+
+const FEISHU_TEXT_REQUEST_MAX_BYTES = 150 * 1024;
+
+export function cardPayloadBytes(payload: { content: string }): number {
+  return Buffer.byteLength(JSON.stringify(payload), 'utf8');
+}
+
+/** Keep a previously deliverable one-off send intact if expanding names would exceed the limit. */
+export function fitMentionPayload<T extends { content: string; msg_type: string }>(data: T, originalBody?: () => unknown): T {
+  const limit = data.msg_type === 'text' ? FEISHU_TEXT_REQUEST_MAX_BYTES : FEISHU_CARD_REQUEST_MAX_BYTES;
+  if (originalBody && cardPayloadBytes(data) > limit) {
+    return { ...data, content: JSON.stringify(originalBody()) };
+  }
+  return data;
+}
+
 /**
  * 去掉 markdown inline code 的反引号，保留 fenced code block（```）不动。
  * 飞书深色主题下 inline code 渲染为高对比黑底色块，大量使用时视觉噪音很重。
  */
 function stripInlineCode(text: string): string {
-  const parts: string[] = [];
-  // 按 fenced code block 切分，奇数段是代码块内容（保持原样）
-  const segments = text.split(/(```[\s\S]*?```)/g);
-  for (let i = 0; i < segments.length; i++) {
-    if (i % 2 === 1) {
-      parts.push(segments[i]);
-    } else {
-      // 非代码块区域：去掉 inline code 反引号（支持 `` `code` `` 和 ``` ``code`` ```）
-      parts.push(stripSegmentInlineCode(segments[i]));
-    }
+  let output = '';
+  let cursor = 0;
+  for (const [start, end] of cardBacktickDelimiters(text)) {
+    output += text.slice(cursor, start);
+    cursor = end;
   }
-  return parts.join('');
+  return output + text.slice(cursor);
 }
 
-/**
- * `seg.replace(/`+([^`]+)`+/g, '$1')` 的线性扫描等价实现：
- * 「反引号串 + 非反引号内容 + 反引号串」只留内容。原正则在长反引号串上
- * 会 O(n²) 回溯（CodeQL js/polynomial-redos）。
- */
-function stripSegmentInlineCode(seg: string): string {
-  let out = '';
-  let i = 0;
-  while (i < seg.length) {
-    const open = seg.indexOf('`', i);
-    if (open === -1) {
-      out += seg.slice(i);
-      break;
+// Both the card and address recognition use these original-source offsets.
+// Outside fenced blocks the card pairs consecutive runs, regardless of length.
+export function* cardBacktickDelimiters(text: string): Generator<[number, number]> {
+  if (!text.includes('`')) return;
+  let offset = 0;
+  const segments = text.split(/(```[\s\S]*?```)/g);
+  for (const [index, segment] of segments.entries()) {
+    if (index % 2 === 0) {
+      let open: [number, number] | undefined;
+      for (const run of segment.matchAll(/`+/g)) {
+        const start = offset + run.index;
+        const delimiter: [number, number] = [start, start + run[0].length];
+        if (open) {
+          yield open;
+          yield delimiter;
+          open = undefined;
+        } else open = delimiter;
+      }
     }
-    out += seg.slice(i, open);
-    let openEnd = open + 1;
-    while (openEnd < seg.length && seg.charCodeAt(openEnd) === 0x60) openEnd += 1;
-    const close = seg.indexOf('`', openEnd);
-    if (close === -1) {
-      // 后面再无反引号，闭合不了，剩余部分原样保留
-      out += seg.slice(open);
-      break;
-    }
-    out += seg.slice(openEnd, close);
-    let closeEnd = close + 1;
-    while (closeEnd < seg.length && seg.charCodeAt(closeEnd) === 0x60) closeEnd += 1;
-    i = closeEnd;
+    offset += segment.length;
   }
-  return out;
 }
 
 // ── interactive (with buttons) — schema v1 ─────────────────────────────────────

@@ -233,7 +233,7 @@ export function registerFeishuLaneTools(
         if (reply_to_message_id) {
           const checked = await resolveMessageId(scope, reply_to_message_id);
           if (!checked.ok) return checked.result;
-          const sent = await scope.im.replyText(checked.messageId, text);
+          const sent = await scope.im.replyText(checked.messageId, text, scope.laneUserId);
           return result({ ok: true, messageId: sent.messageId, replyTo: checked.messageId });
         }
         const sent = await scope.im.sendText(scope.laneUserId, text);
@@ -259,7 +259,7 @@ export function registerFeishuLaneTools(
         if (reply_to_message_id) {
           const checked = await resolveMessageId(scope, reply_to_message_id);
           if (!checked.ok) return checked.result;
-          const sent = await scope.im.replyMarkdownText(checked.messageId, markdown);
+          const sent = await scope.im.replyMarkdownText(checked.messageId, markdown, scope.laneUserId);
           return result({ ok: true, messageId: sent.messageId, replyTo: checked.messageId });
         }
         const sent = await scope.im.sendMarkdownText(scope.laneUserId, markdown);

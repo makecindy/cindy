@@ -120,8 +120,8 @@ export interface FeishuBotLaneTransport {
   getBotAppId(): string | null;
   sendText(userId: string, text: string): Promise<{ messageId: string }>;
   sendMarkdownText(userId: string, markdown: string): Promise<{ messageId: string }>;
-  replyText(replyToMessageId: string, text: string): Promise<{ messageId: string }>;
-  replyMarkdownText(replyToMessageId: string, markdown: string): Promise<{ messageId: string }>;
+  replyText(replyToMessageId: string, text: string, laneUserId?: string): Promise<{ messageId: string }>;
+  replyMarkdownText(replyToMessageId: string, markdown: string, laneUserId?: string): Promise<{ messageId: string }>;
   sendFile(userId: string, absPath: string, displayName?: string): Promise<FeishuBotSendFileResult & { messageId?: string }>;
   reactToMessage(messageId: string, emojiType: string): Promise<string | null>;
   removeMessageReaction(messageId: string, reactionId: string): Promise<void>;
