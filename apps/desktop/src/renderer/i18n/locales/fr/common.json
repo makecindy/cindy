@@ -21421,7 +21421,10 @@
           "sessions_dispatch": "Répartir des sessions",
           "feishu_read": "Lire les messages Feishu",
           "settings_read": "Lire les membres des partages",
-          "usage_read": "Lire l’utilisation et l’état des groupes d'ordinateurs"
+          "usage_read": "Lire l’utilisation et l’état des groupes d'ordinateurs",
+          "state_get": "Lire l'état",
+          "state_set": "Écrire l'état",
+          "notify": "Envoyer une notification"
         },
         "project": "Répertoire du projet",
         "capabilitiesLabel": "Capacités autorisées",
@@ -21435,7 +21438,10 @@
           "sessions_dispatch": "Créer ou réveiller des sessions {{appName}} et leur transmettre des messages",
           "feishu_read": "Lister les conversations récemment actives ; récupérer les messages récents d'une conversation (groupe ou message privé)",
           "settings_read": "Lire les membres de vos partages et leurs modèles autorisés sur cet ordinateur ou d’autres ordinateurs autorisés du même compte ; aucune modification",
-          "usage_read": "Lire les identifiants, offres, périodes de quota et dates de mise à jour des comptes Claude/Codex locaux connectés à votre compte Cindy. Lire l’utilisation enregistrée par jour et par modèle, les coûts estimés, la configuration et l’état des groupes d'ordinateurs, ainsi que les identifiants, noms et avatars visibles des membres et appareils sur cet ordinateur ou d’autres ordinateurs autorisés du même compte. Ne permet pas de lire les adresses e-mail de connexion aux abonnements, les dossiers de comptes, les empreintes d’identité internes, les identifiants de connexion ou les fichiers, ni de modifier les comptes ou réglages."
+          "usage_read": "Lire les identifiants, offres, périodes de quota et dates de mise à jour des comptes Claude/Codex locaux connectés à votre compte Cindy. Lire l’utilisation enregistrée par jour et par modèle, les coûts estimés, la configuration et l’état des groupes d'ordinateurs, ainsi que les identifiants, noms et avatars visibles des membres et appareils sur cet ordinateur ou d’autres ordinateurs autorisés du même compte. Ne permet pas de lire les adresses e-mail de connexion aux abonnements, les dossiers de comptes, les empreintes d’identité internes, les identifiants de connexion ou les fichiers, ni de modifier les comptes ou réglages.",
+          "state_get": "Lit une valeur dans le fichier d'état propre à cette automatisation (found:false si la clé est absente).",
+          "state_set": "Écrit une clé/valeur dans le fichier d'état propre à cette automatisation (écriture atomique ; limite de 256 Ko).",
+          "notify": "Envoie une notification à l’utilisateur via le canal de notifications du bureau ; le titre indique cette automatisation. Au plus 10 par exécuteur et par heure."
         },
         "capabilityWarn": {
           "ghostMissing": "Nécessite le plugin « {{name}} », qui n'est pas installé : cette capacité échouera à l'exécution",

@@ -686,6 +686,7 @@ import {
 } from '@cindy/maker-core/pi-subagent-runs';
 
 import { onQuit, installQuitHandler, trackMainWindow } from './lifecycle';
+import { QUIT_RESWEEP_BUDGET_MS, QUIT_RESWEEP_INTERVAL_MS } from './quit-budget';
 import { initStartupDiagnostics, noteSystemResume, noteSystemSuspend } from './startup-diagnostics';
 import { isRunningUnderArm64Translation } from './arm64Translation';
 import { createStartupGateStallReporter } from './startupGateStallReport';
@@ -1555,6 +1556,7 @@ import {
   getScheduleStorage,
   getScheduleStorageIfInitialized,
   getProjectAutomationLoader,
+  shutdownResidentExecutors,
 } from './scheduler-host/index.desktop.js';
 import { voiceCallCoordinator } from './voice-conversation/callCoordinator.js';
 import { hasVoiceConversationLease } from './voice-conversation/lease.js';
@@ -12617,6 +12619,11 @@ onQuit(
   },
   'sync',
 );
+onQuit(
+  'resident-executor-stop',
+  () => shutdownResidentExecutors(QUIT_RESWEEP_BUDGET_MS),
+  'async',
+);
 let schedulerQuit: Promise<void> | undefined;
 onQuit(
   'session-active-turn-freeze',
@@ -12731,8 +12738,8 @@ let quitLaunchFenceRaised = false;
  * window in which a surviving parent could publish, not to wait out any one
  * runner.
  */
-const FENCELESS_QUIT_RESWEEP_BUDGET_MS = 2_500;
-const FENCELESS_QUIT_RESWEEP_INTERVAL_MS = 400;
+const FENCELESS_QUIT_RESWEEP_BUDGET_MS = QUIT_RESWEEP_BUDGET_MS;
+const FENCELESS_QUIT_RESWEEP_INTERVAL_MS = QUIT_RESWEEP_INTERVAL_MS;
 
 /**
  * Did `shutdownMaker()` run all the way through?

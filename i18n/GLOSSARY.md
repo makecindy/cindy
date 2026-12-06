@@ -982,6 +982,10 @@ Explicit user action that replaces the current remote desktop viewer; never used
 
 Git 等版本库（GitHub / GitLab 仓库、Hugging Face 仓库）。插件安装确认里自定义市场的来源行写「仓库 host/owner/repo」。现有文案以表中译法为主；zh-TW 与 zh-Hant-x-lzh 的插件市场来源说明里另有「倉庫」，ko 的插件市场说明里另有「리포지토리」。先按现有多数译法登记为 proposed，待术语评审后统一。
 
+### Resident
+
+自动化的运行方式（Schedule.lifecycle）：'resident' 表示触发变成给常驻执行体投递事件，执行体由宿主监督器保活；'oneshot'（缺省）表示到点冷启动跑一轮。与远程桌面的「后台运行」不是同一概念。其他语言译名登记为 proposed。
+
 ### Activity Monitor
 
 独立窗口/兼容页签,展示本机进程 CPU/内存并可终止 Agent 进程。不可叫「任务管理器」——Session→任务 已 decided,会被读成管理左侧任务列表。不叫「用量」——会和 token / 账号 Usage→用量 混淆(#3183)。「资源监视器」是窗口标题,看的是本机资源占用,不是输入监控;输入监控权限仍用「监听权限」。

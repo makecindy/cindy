@@ -47,3 +47,28 @@ it('skips the automations of a paused or deleted teammate', async () => {
   expect(runner.fire).not.toHaveBeenCalled();
   expect(await guarded.fire(schedule(project('bot_leo')), ctx)).toEqual({ sessionId: 'task-1' });
 });
+
+// PR #15827 review (P1): a resident executor kept running on the computer that had just handed
+// the teammate over, because only fire() consulted the hand-over state.
+it('does not start or keep a resident executor for a teammate that lives elsewhere', async () => {
+  const runner = {
+    fire: vi.fn(async () => ({ sessionId: 'task-1' })),
+    ensureResidentExecutor: vi.fn(async () => {}),
+    releaseResidentExecutor: vi.fn(async () => {}),
+  };
+  let demoted = ['bot_mia'];
+  const guarded = withTeammateHomeGuard(runner, () => demoted);
+  const signal = new AbortController().signal;
+  const input = (dir: string) => ({ schedule: schedule(dir), config: {} as never, signal });
+
+  await guarded.ensureResidentExecutor!(input(project('bot_mia')));
+  expect(runner.ensureResidentExecutor).not.toHaveBeenCalled();
+  expect(runner.releaseResidentExecutor).toHaveBeenCalledOnce();
+
+  await guarded.ensureResidentExecutor!(input(project('bot_leo')));
+  expect(runner.ensureResidentExecutor).toHaveBeenCalledOnce();
+
+  demoted = [];
+  await guarded.ensureResidentExecutor!(input(project('bot_mia')));
+  expect(runner.ensureResidentExecutor).toHaveBeenCalledTimes(2);
+});

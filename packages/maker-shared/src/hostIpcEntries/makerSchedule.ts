@@ -103,6 +103,10 @@ const SCHEDULE = {
     nextFireAt: { type: 'number', optional: true },
     expireAt: { type: 'number', optional: true, nullable: true },
     scheduleRevision: { type: 'number', optional: true },
+    // 运行方式与阈值的 wire 形状。lifecycle 缺省即 'oneshot'（老客户端忽略不认的
+    // 字段，行为不变）；residentConfig 是可选阈值补丁，引擎写入时已做范围校验。
+    lifecycle: { type: 'string', enum: ['oneshot', 'resident'], optional: true },
+    residentConfig: OPTIONAL_OPAQUE,
   },
 } as const satisfies HostIpcSchema;
 
@@ -275,6 +279,9 @@ const CREATE_PROPERTIES = {
   preRunPlugin: OPTIONAL_OPAQUE,
   notify: NOTIFY,
   expireAt: { type: 'number', optional: true, nullable: true },
+  // 持续运行：创建/修改时都允许带上运行方式与阈值补丁；缺省即 'oneshot'。
+  lifecycle: { type: 'string', enum: ['oneshot', 'resident'], optional: true },
+  residentConfig: OPTIONAL_OPAQUE,
 } as const satisfies Readonly<Record<string, HostIpcSchema>>;
 
 const CREATE_INPUT = { type: 'object', properties: CREATE_PROPERTIES } as const satisfies HostIpcSchema;

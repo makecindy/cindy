@@ -199,8 +199,39 @@ describe('ScriptScheduleRunner', () => {
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
+  // Resident deliveries go to the executor, so the same move fence must run before them: the
+  // events belong to wherever the task lands, not to the copy that stayed on this computer.
+  it.each([
+    ['moving', { deferred: true, deferReason: 'task-moving' }],
+    ['moved', { skipped: true, resultText: expect.stringMatching(/^TASK_MOVED: /) }],
+  ] as const)('hands no resident event to the executor for a bound task that turns %s during the hook', async (state, outcome) => {
+    const move = { state, deviceId: 'other', sessionId: 'moved-copy' };
+    let movedNow = false;
+    readTaskMoveStateSafely.mockImplementation((id) => (id === 'owner' && movedNow ? move : null));
+    executePreRunHookMock.mockImplementation(async () => {
+      movedNow = true;
+      return { decision: 'allow', exitCode: 0, durationMs: 1, stdout: '', stderr: '', timedOut: false };
+    });
+    const deliver = vi.fn(async () => ({ sessionId: '', resultText: 'delivered' }));
+    const db = { select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ status: 'active' }] }) }) }) };
+    const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {},
+      getDb: () => db as never, scheduler: { pause: vi.fn() } as never,
+      residentSupervisor: { deliver } });
+    try {
+      await expect(runner.fire({ ...schedule(), lifecycle: 'resident' as const, targetSessionId: 'owner',
+        preRunHook: { command: 'check' } }, {
+        runId: 'run-owner', firedAt: 1, signal: new AbortController().signal,
+      })).resolves.toMatchObject(outcome);
+    } finally {
+      readTaskMoveStateSafely.mockReturnValue(null);
+    }
+    expect(executePreRunHookMock).toHaveBeenCalledTimes(1);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
   // Same lifecycle boundary as the Agent runner: archived managed owners retain
-  // their previous pause behavior, including remote workers without orcaRole.
+  // their previous pause behavior, including remote workers without orcaRole., including remote workers without orcaRole.
   it.each([
     { source: 'bot' },
     { orcaRole: 'worker' },

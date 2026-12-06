@@ -855,16 +855,16 @@ describe('runDbSlimmingMaintenance', () => {
     });
     writeDbSlimmingRequest(tmpDir, pending);
 
+    // atomicWriteFileSync opens its staging file by path and then writes through the fd,
+    // so the failure has to be injected at open time; matching writeFileSync can no
+    // longer see the target path.
     const requestPathPrefix = `${dbSlimmingRequestPath(tmpDir)}.`;
-    const originalWriteFileSync = fs.writeFileSync.bind(fs);
-    const writeSpy = vi.spyOn(fs, 'writeFileSync').mockImplementation((candidate, data, options) => {
-      if (
-        String(candidate).startsWith(requestPathPrefix) &&
-        String(data).includes('"phase":"rollback-completed"')
-      ) {
+    const originalOpenSync = fs.openSync.bind(fs);
+    const writeSpy = vi.spyOn(fs, 'openSync').mockImplementation((candidate, flags, mode) => {
+      if (String(candidate).startsWith(requestPathPrefix)) {
         throw Object.assign(new Error('rollback marker is unavailable'), { code: 'EACCES' });
       }
-      return originalWriteFileSync(candidate, data, options);
+      return originalOpenSync(candidate, flags, mode);
     });
 
     const firstOutcome = await runDbSlimmingMaintenance({

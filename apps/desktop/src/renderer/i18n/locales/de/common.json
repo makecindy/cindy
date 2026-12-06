@@ -21178,7 +21178,10 @@
           "sessions_dispatch": "Sitzungen zuweisen",
           "feishu_read": "Feishu-Nachrichten lesen",
           "settings_read": "Freigabemitglieder lesen",
-          "usage_read": "Nutzung und Computergruppenstatus lesen"
+          "usage_read": "Nutzung und Computergruppenstatus lesen",
+          "state_get": "Status lesen",
+          "state_set": "Status schreiben",
+          "notify": "Benachrichtigung senden"
         },
         "project": "Projektverzeichnis",
         "capabilitiesLabel": "Erlaubte Funktionen",
@@ -21192,7 +21195,10 @@
           "sessions_dispatch": "{{appName}}-Sitzungen erstellen oder aktivieren und Nachrichten zustellen",
           "feishu_read": "Zuletzt aktive Chats auflisten; aktuelle Nachrichten aus einem Chat abrufen (Gruppe oder Direktnachricht)",
           "settings_read": "Liest Mitglieder deiner Freigaben und deren erlaubte Modelle auf diesem Computer oder anderen autorisierten Computern desselben Kontos; keine Änderungen",
-          "usage_read": "Liest IDs, Tarife, Kontingentzeiträume und Aktualisierungszeiten lokaler Claude/Codex-Konten, die mit deinem Cindy-Konto verbunden sind. Liest erfasste Nutzung nach Tag und Modell, geschätzte Kosten, Konfiguration und Status von Computergruppen sowie sichtbare IDs, Namen und Avatare von Mitgliedern und Geräten auf diesem Computer oder anderen autorisierten Computern desselben Kontos. Kein Zugriff auf Anmelde-E-Mail-Adressen von Abonnements, Kontoverzeichnisse, interne Identitätsfingerabdrücke, Zugangsdaten oder Dateien; keine Änderung von Konten oder Einstellungen."
+          "usage_read": "Liest IDs, Tarife, Kontingentzeiträume und Aktualisierungszeiten lokaler Claude/Codex-Konten, die mit deinem Cindy-Konto verbunden sind. Liest erfasste Nutzung nach Tag und Modell, geschätzte Kosten, Konfiguration und Status von Computergruppen sowie sichtbare IDs, Namen und Avatare von Mitgliedern und Geräten auf diesem Computer oder anderen autorisierten Computern desselben Kontos. Kein Zugriff auf Anmelde-E-Mail-Adressen von Abonnements, Kontoverzeichnisse, interne Identitätsfingerabdrücke, Zugangsdaten oder Dateien; keine Änderung von Konten oder Einstellungen.",
+          "state_get": "Liest einen Wert aus der eigenen Statusdatei dieser Automatisierung (found:false, wenn der Schlüssel fehlt).",
+          "state_set": "Schreibt einen Schlüssel/Wert in die eigene Statusdatei dieser Automatisierung (atomares Schreiben; Limit 256 KB).",
+          "notify": "Sendet eine Benutzernachricht über den Desktop-Benachrichtigungskanal; der Titel nennt diese Automatisierung. Höchstens 10 pro Ausführer und Stunde."
         },
         "capabilityWarn": {
           "ghostMissing": "Erfordert das Plugin „{{name}}“, das nicht installiert ist — diese Funktion wird zur Laufzeit fehlschlagen",

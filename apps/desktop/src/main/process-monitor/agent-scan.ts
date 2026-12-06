@@ -27,7 +27,7 @@ import { runWindowsProcessScanWorker } from './windowsProcessScanWorkerClient.js
 
 const execFileAsync = promisify(execFile);
 
-export type MonitoredAgentKind = 'claude' | 'codex' | 'pi' | 'acp';
+export type MonitoredAgentKind = 'claude' | 'codex' | 'pi' | 'acp' | 'script';
 
 export interface OsProcessRow {
   pid: number;

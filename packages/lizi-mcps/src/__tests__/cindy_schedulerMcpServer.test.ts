@@ -52,7 +52,6 @@ import type { HostToolRuntime } from '../host-tool-runtime.js';
 class InMemoryStorage implements ScheduleStorage {
   schedules = new Map<string, Schedule>();
   runs = new Map<string, ScheduleRun>();
-
   async list(filter?: ListFilter): Promise<Schedule[]> {
     const all = [...this.schedules.values()];
     return filter?.status ? all.filter((s) => s.status === filter.status) : all;

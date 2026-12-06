@@ -22,18 +22,24 @@ import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from 
 import { remapMissingPluginSkillProjection, type PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
 import { capAppend, killProcessTree } from './proc-util';
+import {
+  SCRIPT_FRAME_CAP,
+  SCRIPT_MAX_INFLIGHT_CALLS,
+  SCRIPT_PROTOCOL_LEGACY,
+  SCRIPT_RESULT_CAP,
+  parseScriptFrame,
+  serializeScriptFrame,
+  type CallFrame,
+  type CompleteFrame,
+  type ScriptFrame,
+  type ScriptProtocolName,
+} from './script-protocol';
 import { skippedInvalidatedProjectFire } from './fireAdmissionCore';
 import type { SchedulerDrizzleDb } from './storage.desktop';
 import type { isManagedScheduledTarget, restoreScheduledTarget } from './restore-target.desktop';
-
-const PROTOCOL = 'cindy-script/1' as const;
-const LEGACY_PROTOCOL = 'xdt-maker-script/1' as const;
-type ScriptProtocol = typeof PROTOCOL | typeof LEGACY_PROTOCOL;
+import type { ResidentSupervisor } from './resident-supervisor';
 
 const OUTPUT_CAP = 64 * 1024;
-const FRAME_CAP = 256 * 1024;
-const RESULT_CAP = 8 * 1024;
-const MAX_INFLIGHT_CALLS = 16;
 // 子进程已退出、还在等在途 broker 调用落地时的宿主截止时间。这段等待只为给
 // 本轮 run 定成败(脚本已收不到 call_result),不该被一个卡死的 broker 调用
 // 拖成"schedule 锁占到重启"——与 scriptConfig.timeoutMs(整轮、可不配)独立,
@@ -95,7 +101,7 @@ export interface ScriptCapabilityBroker {
   call(
     request: ScriptCapabilityCall,
     granted: ReadonlySet<ScriptCapability>,
-    context: { schedule: Schedule; runId?: string },
+    context: { schedule: Schedule; runId?: string; generation?: number },
   ): Promise<unknown>;
   /**
    * 本轮 fire 终结(成功/失败/放弃等待在途调用)的统一收口:让残留的脚本
@@ -118,24 +124,9 @@ export interface ScriptScheduleRunnerDeps {
   resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
   /** Node Host injects a per-fire environment without its service credentials. */
   hookEnv?: () => NodeJS.ProcessEnv;
+  /** Resident lifecycle: event delivery and executor supervision. */
+  residentSupervisor?: Pick<ResidentSupervisor, 'deliver'>;
 }
-
-interface CompleteFrame {
-  protocol: ScriptProtocol;
-  type: 'complete';
-  resultText?: string;
-  primarySessionId?: string | null;
-}
-
-interface CallFrame {
-  protocol: ScriptProtocol;
-  type: 'call';
-  id: string;
-  method: string;
-  params?: Record<string, unknown>;
-}
-
-type ScriptFrame = CompleteFrame | CallFrame;
 
 function safeError(error: unknown): { code: string; message: string } {
   const value = error as { errorCode?: unknown; code?: unknown; message?: unknown };
@@ -347,8 +338,16 @@ export class ScriptScheduleRunner {
     if ((ctx.confirmDispatch && !await ctx.confirmDispatch()) || ctx.canDispatch?.() === false) {
       return skippedInvalidatedProjectFire(schedule, ctx, '') ?? { sessionId: '', deferred: true };
     }
+    // A bound task that started moving must not be handed to the resident executor
+    // either: the events belong to wherever the task lands, not to this computer.
     const movedBeforeSpawn = taskMoveOutcome(schedule);
     if (movedBeforeSpawn) return movedBeforeSpawn;
+    // 持续运行：不再为每次触发起进程，事件交给常驻执行体（spec「触发是投递」）。
+    if (schedule.lifecycle === 'resident') {
+      const supervisor = this.deps.residentSupervisor;
+      if (!supervisor) throw new Error('resident executor supervisor is not wired');
+      return supervisor.deliver(schedule, ctx);
+    }
     const granted = new Set(config.capabilities);
     const startedAt = Date.now();
     let child: ChildProcess;
@@ -431,11 +430,11 @@ export class ScriptScheduleRunner {
     // 首帧必须让只认识旧协议名的已部署脚本也能启动。客户端首次回帧后锁定
     // 它实际使用的协议，后续 call_result 再按同一版本返回。新客户端会接受旧
     // start 帧、主动用 cindy-script/1 回帧，因此双方可无停机迁移。
-    let peerProtocol: ScriptProtocol | null = null;
+    let peerProtocol: ScriptProtocolName | null = null;
 
     const writeFrame = (frame: Record<string, unknown>): void => {
       if (!child.stdin?.writable) return;
-      child.stdin.write(`${JSON.stringify({ protocol: peerProtocol ?? LEGACY_PROTOCOL, ...frame })}\n`);
+      child.stdin.write(serializeScriptFrame(frame, peerProtocol ?? SCRIPT_PROTOCOL_LEGACY));
     };
 
     const finalizeCompletion = (frame: CompleteFrame): void => {
@@ -456,7 +455,7 @@ export class ScriptScheduleRunner {
         return;
       }
       seenIds.add(frame.id);
-      if (inflight >= MAX_INFLIGHT_CALLS) {
+      if (inflight >= SCRIPT_MAX_INFLIGHT_CALLS) {
         writeFrame({
           type: 'call_result',
           id: frame.id,
@@ -515,53 +514,14 @@ export class ScriptScheduleRunner {
 
     const handleLine = (line: string): void => {
       if (!line.trim()) return;
-      if (line.length > FRAME_CAP) {
-        protocolError = new Error('script protocol frame too large');
+      const parsedFrame = parseScriptFrame(line, peerProtocol);
+      if (!parsedFrame.ok) {
+        protocolError = parsedFrame.error;
         killTree();
         return;
       }
-      let frame: ScriptFrame;
-      try {
-        const parsed = JSON.parse(line) as unknown;
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          protocolError = new Error(
-            'script stdout must contain JSONL protocol frames only; each line must be a complete cindy-script/1 JSON object, and logs belong on stderr',
-          );
-          killTree();
-          return;
-        }
-        const record = parsed as Record<string, unknown>;
-        if (record.protocol !== PROTOCOL && record.protocol !== LEGACY_PROTOCOL) {
-          protocolError = new Error(
-            `script stdout frame has an unsupported protocol; expected "${PROTOCOL}" or "${LEGACY_PROTOCOL}"`,
-          );
-          killTree();
-          return;
-        }
-        if (peerProtocol !== null && record.protocol !== peerProtocol) {
-          protocolError = new Error('script changed protocol versions within one run');
-          killTree();
-          return;
-        }
-        peerProtocol = record.protocol;
-        if (record.type === 'call') {
-          frame = record as unknown as CallFrame;
-        } else if (record.type === 'complete') {
-          frame = record as unknown as CompleteFrame;
-        } else {
-          protocolError = new Error(
-            'script stdout frame has an invalid or missing type; expected "call" or "complete"',
-          );
-          killTree();
-          return;
-        }
-      } catch {
-        protocolError = new Error(
-          'script stdout must contain JSONL protocol frames only; each line must be valid JSON for a cindy-script/1 frame, and logs belong on stderr',
-        );
-        killTree();
-        return;
-      }
+      peerProtocol = parsedFrame.protocol;
+      const frame: ScriptFrame = parsedFrame.frame;
       if (frame.type === 'call') {
         const callPromise = handleCall(frame);
         inflightCalls.add(callPromise);
@@ -598,7 +558,7 @@ export class ScriptScheduleRunner {
       }
       // 上限只约束"没有换行的残行"(它再长也不可能是合法帧);先消费完整帧再查,
       // 避免同一 chunk 里的合法多帧突发被整体误杀(review Angle A 发现)。
-      if (stdoutBuffer.length > FRAME_CAP) {
+      if (stdoutBuffer.length > SCRIPT_FRAME_CAP) {
         protocolError = new Error('script protocol frame too large');
         killTree();
       }
@@ -823,7 +783,7 @@ export class ScriptScheduleRunner {
     });
     const result: FireResult = {
       sessionId: primarySessionId,
-      resultText: finished.resultText?.slice(0, RESULT_CAP),
+      resultText: finished.resultText?.slice(0, SCRIPT_RESULT_CAP),
     };
     if (this.deps.notifier) {
       const finalRun: ScheduleRun = {

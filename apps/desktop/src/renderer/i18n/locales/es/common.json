@@ -21421,7 +21421,10 @@
           "sessions_dispatch": "Enviar sesiones",
           "feishu_read": "Leer mensajes de Feishu",
           "settings_read": "Leer miembros con acceso compartido",
-          "usage_read": "Leer el uso y el estado de los grupos de equipos"
+          "usage_read": "Leer el uso y el estado de los grupos de equipos",
+          "state_get": "Leer estado",
+          "state_set": "Escribir estado",
+          "notify": "Enviar notificación"
         },
         "project": "Directorio del proyecto",
         "capabilitiesLabel": "Capacidades permitidas",
@@ -21435,7 +21438,10 @@
           "sessions_dispatch": "Crear o reactivar sesiones de {{appName}} y entregar mensajes",
           "feishu_read": "Listar chats con actividad reciente; obtener mensajes recientes de un chat (grupal o directo)",
           "settings_read": "Lee los miembros con los que compartes y sus modelos permitidos en este equipo u otros equipos autorizados de la misma cuenta; no realiza cambios",
-          "usage_read": "Lee los ID, planes, períodos de cuota y horas de actualización de las cuentas locales de Claude/Codex conectadas a tu cuenta de Cindy. Lee el uso diario y por modelo registrado, los costes estimados, la configuración y el estado de los grupos de equipos y los ID, nombres y avatares visibles de miembros y dispositivos, tanto en este equipo como en otros equipos autorizados de la misma cuenta. No permite leer correos de inicio de sesión de las suscripciones, directorios de cuentas, huellas de identidad internas, credenciales ni archivos, ni modificar cuentas o ajustes."
+          "usage_read": "Lee los ID, planes, períodos de cuota y horas de actualización de las cuentas locales de Claude/Codex conectadas a tu cuenta de Cindy. Lee el uso diario y por modelo registrado, los costes estimados, la configuración y el estado de los grupos de equipos y los ID, nombres y avatares visibles de miembros y dispositivos, tanto en este equipo como en otros equipos autorizados de la misma cuenta. No permite leer correos de inicio de sesión de las suscripciones, directorios de cuentas, huellas de identidad internas, credenciales ni archivos, ni modificar cuentas o ajustes.",
+          "state_get": "Lee un valor del archivo de estado propio de esta automatización (found:false si la clave no existe).",
+          "state_set": "Escribe una clave/valor en el archivo de estado propio de esta automatización (escritura atómica; límite de 256 KB).",
+          "notify": "Envía una notificación al usuario por el canal de notificaciones del escritorio; el título identifica esta automatización. Máximo 10 por ejecutor y hora."
         },
         "capabilityWarn": {
           "ghostMissing": "Requiere el complemento “{{name}}”, que no está instalado; esta capacidad fallará al ejecutarse",

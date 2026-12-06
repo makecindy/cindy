@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -15,6 +15,7 @@ import type { GhostPipeToolCall, InstalledGhost } from '../../../shared/ghost.js
 import { installedGhostStoragePart, resolveInstalledGhost } from '../../../shared/pluginIdentity.js';
 import { SchedulerScriptCapabilityBroker } from '../script-capability-broker.desktop';
 import { SchedulerScriptCapabilityBroker as SharedBroker } from '../script-capability-broker';
+import { ResidentStateStore } from '../resident-state-store';
 import { ScriptScheduleRunner } from '../script-runner';
 
 const spawnMock = vi.hoisted(() => vi.fn());
@@ -720,8 +721,12 @@ describe('SchedulerScriptCapabilityBroker', () => {
     expect(byMethod.get('feishu.recent_chats')).toBe(false);
     expect(byMethod.get('feishu.recent_messages')).toBe(false);
     expect(byMethod.get('sessions.dispatch')).toBe(false);
+    // state 两项能力:未装配 store 时不可用(桌面装配在 index.desktop 注入)
+    expect(byMethod.get('state.get')).toBe(false);
+    expect(byMethod.get('state.set')).toBe(false);
+    expect(byMethod.get('notify')).toBe(false);
     expect(byMethod.get('jira.search_jql')).toBe(true);
-    expect(result.methods).toHaveLength(15);
+    expect(result.methods).toHaveLength(18);
     expect(byMethod.get('usage.get_provider_usage_history')).toBe(false);
     expect(byMethod.get('github.get_pr_status')).toBe(false);
   });
@@ -1436,6 +1441,55 @@ describe('SchedulerScriptCapabilityBroker', () => {
     }
   });
 
+  it('同一 runId 下旧调用收尾不误删新登记:取消后 B 仍可被回收(复查 P1)', async () => {
+    const tmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'broker-bucket-'));
+    const { cardService, fsSlot } = wireRealChannel(tmp);
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => { releaseA = resolve; });
+    let releaseB!: () => void;
+    const gateB = new Promise<void>((resolve) => { releaseB = resolve; });
+    callGhostToolMock
+      .mockImplementationOnce(async () => { await gateA; return { ok: true, result: {} }; })
+      .mockImplementationOnce(async () => { await gateB; return { ok: true, result: {} }; });
+    const broker = new SchedulerScriptCapabilityBroker();
+    const granted = new Set(['jira.read'] as const);
+    // resident 代次键:执行体在事件取消后仍存活,同一键下会继续发新调用。
+    const runId = 'resident:sched-1:g1';
+    const pA = broker.call(
+      { method: 'jira.get', params: { issue_key: 'DING-1', out_file: 'a.json' } },
+      granted,
+      { schedule: schedule({ workingDir: tmp }), runId },
+    );
+    const callIdA = registerCallMock.mock.calls[0][0] as string;
+    try {
+      // 事件取消:清掉 A 的登记集合,但 A 自己还挂在派发器里没返回。
+      broker.finalizeActiveCalls(runId);
+      expect(cardService.inFlightCallInfoOf(callIdA)).toBeNull();
+      // 同一代次里脚本继续跑,发起新调用 B,以同一 runId 建一份新集合。
+      const pB = broker.call(
+        { method: 'jira.get', params: { issue_key: 'DING-2', out_file: 'b.json' } },
+        granted,
+        { schedule: schedule({ workingDir: tmp }), runId },
+      );
+      const callIdB = registerCallMock.mock.calls[1][0] as string;
+      // A 现在才返回:它的 finally 必须只清自己那份桶,不能把 B 的集合一起删掉。
+      releaseA();
+      await pA;
+      // B 仍可被回收——否则带 out_file 的 B 在事件结束后还能写盘。
+      broker.finalizeActiveCalls(runId);
+      expect(cardService.inFlightCallInfoOf(callIdB)).toBeNull();
+      expect(await fsSlot.handleFsRequest('xd-atlassian', {
+        op: 'write', root: 'workdir', callId: callIdB, path: 'b-late.json', content: 'x',
+      })).toMatchObject({ ok: false });
+      releaseB();
+      await pB;
+    } finally {
+      releaseA?.();
+      releaseB?.();
+      await fs.promises.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('并发调用:两个 callId 各自独立,一个 finalize 不误伤另一个的在途写权', async () => {
     const tmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'broker-conc-'));
     try {
@@ -1552,4 +1606,158 @@ it('keeps dispatch retry keys stable and separates different schedules', async (
   expect(a).toMatchObject({ delivery_id: expect.stringMatching(/^schedule-delivery:/) });
   expect(b).toEqual(a); expect(c).not.toEqual(a);
   expect(sendToSessionMock.mock.calls.at(-1)?.[0]).toMatchObject({ targetSessionId: 'owner', deliveryClientId: (c as { delivery_id: string }).delivery_id });
+});
+
+// state.get / state.set:授权与其余脚本能力同路径;store 未装配时报 UNSUPPORTED_CAPABILITY,
+// 装配后走真实 ResidentStateStore(临时目录)。
+describe("SchedulerScriptCapabilityBroker state capabilities", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "broker-state-"));
+  });
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  function stateBroker(): SharedBroker {
+    return new SharedBroker({} as never, { residentStateStore: new ResidentStateStore(dir) } as never);
+  }
+
+  it("state.set/state.get round-trips through the per-schedule state file", async () => {
+    const broker = stateBroker();
+    await broker.call({ method: "state.set", params: { key: "cursor", value: 7 } }, new Set(["state.set"]), { schedule: schedule() });
+    const got = (await broker.call({ method: "state.get", params: { key: "cursor" } }, new Set(["state.get"]), { schedule: schedule() })) as { key: string; found: boolean; value: unknown };
+    expect(got).toEqual({ key: "cursor", found: true, value: 7 });
+  });
+
+  it("reads back a state value above the one-shot summary cap but within the frame cap", async () => {
+    // PR #15827 review (P1)：16 KB 远低于状态文件 256 KB 上限，get 不能按 8 KB 摘要上限截断。
+    const broker = stateBroker();
+    const value = "x".repeat(16 * 1024);
+    await broker.call({ method: "state.set", params: { key: "blob", value } }, new Set(["state.set"]), { schedule: schedule() });
+    const got = (await broker.call({ method: "state.get", params: { key: "blob" } }, new Set(["state.get"]), { schedule: schedule() })) as { found: boolean; value: unknown };
+    expect(got.found).toBe(true);
+    expect(got.value).toBe(value);
+  });
+
+  it("missing keys report found=false; null-valued keys report found=true", async () => {
+    const broker = stateBroker();
+    const missing = (await broker.call({ method: "state.get", params: { key: "nope" } }, new Set(["state.get"]), { schedule: schedule() })) as { found: boolean };
+    expect(missing.found).toBe(false);
+    await broker.call({ method: "state.set", params: { key: "n", value: null } }, new Set(["state.set"]), { schedule: schedule() });
+    const nulled = (await broker.call({ method: "state.get", params: { key: "n" } }, new Set(["state.get"]), { schedule: schedule() })) as { found: boolean; value: unknown };
+    expect(nulled.found).toBe(true);
+    expect(nulled.value).toBeNull();
+  });
+
+  it("one automation cannot read another automation state (file-per-schedule isolation)", async () => {
+    const broker = stateBroker();
+    await broker.call({ method: "state.set", params: { key: "k", value: "mine" } }, new Set(["state.set"]), { schedule: schedule({ id: "sched-a" }) });
+    const other = (await broker.call({ method: "state.get", params: { key: "k" } }, new Set(["state.get"]), { schedule: schedule({ id: "sched-b" }) })) as { found: boolean };
+    expect(other.found).toBe(false);
+  });
+
+  it("state writes without the state.set grant are denied; unavailable store reports UNSUPPORTED_CAPABILITY", async () => {
+    const broker = stateBroker();
+    await expect(broker.call({ method: "state.set", params: { key: "k", value: 1 } }, new Set([]), { schedule: schedule() }))
+      .rejects.toMatchObject({ code: "CAPABILITY_DENIED" });
+    const bare = new SchedulerScriptCapabilityBroker();
+    await expect(bare.call({ method: "state.get", params: { key: "k" } }, new Set(["state.get"]), { schedule: schedule() }))
+      .rejects.toMatchObject({ code: "UNSUPPORTED_CAPABILITY" });
+    await expect(bare.call({ method: "state.set", params: { key: "k", value: 1 } }, new Set(["state.set"]), { schedule: schedule() }))
+      .rejects.toMatchObject({ code: "UNSUPPORTED_CAPABILITY" });
+  });
+
+  it("desktop constructor passes the lease store so stale generations are rejected", async () => {
+    // 桌面构造器曾经只把租约存储取出来、没转给 SharedBroker：代次门卫因存储缺失
+    // 直接返回，旧执行体仍可能写状态/发通知（review P1 Security）。
+    const broker = new SchedulerScriptCapabilityBroker({
+      residentStateStore: new ResidentStateStore(dir),
+      residentLeaseStore: {
+        read: async () => ({ scheduleId: "sched-1", generation: 2 }),
+      } as never,
+    });
+    await expect(broker.call(
+      { method: "state.get", params: { key: "k" } },
+      new Set(["state.get"]),
+      { schedule: schedule({ id: "sched-1" }), generation: 1 },
+    )).rejects.toMatchObject({ code: "STALE_GENERATION" });
+  });
+
+  it("stale resident generations cannot read or write state", async () => {
+    const broker = new SharedBroker({} as never, {
+      residentStateStore: new ResidentStateStore(dir),
+      residentLeaseStore: {
+        read: async () => ({ scheduleId: "sched-1", generation: 2 }),
+      },
+    } as never);
+    await expect(broker.call({ method: "state.set", params: { key: "k", value: 1 } }, new Set(["state.set"]), { schedule: schedule({ id: "sched-1" }), generation: 1 }))
+      .rejects.toMatchObject({ code: "STALE_GENERATION" });
+    await expect(broker.call({ method: "state.get", params: { key: "k" } }, new Set(["state.get"]), { schedule: schedule({ id: "sched-1" }), generation: 1 }))
+      .rejects.toMatchObject({ code: "STALE_GENERATION" });
+    await expect(broker.call({ method: "host.capabilities", params: {} }, new Set([]), { schedule: schedule({ id: "sched-1" }), generation: 1 }))
+      .rejects.toMatchObject({ code: "STALE_GENERATION" });
+    await expect(broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set(["notify"]), { schedule: schedule({ id: "sched-1" }), generation: 1 }))
+      .rejects.toMatchObject({ code: "STALE_GENERATION" });
+    const fresh = new SharedBroker({} as never, {
+      residentStateStore: new ResidentStateStore(dir),
+      residentLeaseStore: {
+        read: async () => ({ scheduleId: "sched-1", generation: 2 }),
+      },
+    } as never);
+    await fresh.call({ method: "state.set", params: { key: "k", value: 1 } }, new Set(["state.set"]), { schedule: schedule({ id: "sched-1" }), generation: 2 });
+    expect(((await fresh.call({ method: "state.get", params: { key: "k" } }, new Set(["state.get"]), { schedule: schedule({ id: "sched-1" }), generation: 2 })) as { value: unknown }).value).toBe(1);
+  });
+
+  it("notify sends through the host channel and identifies the automation", async () => {
+    const sent: Array<{ title: string; body: string }> = [];
+    const broker = new SchedulerScriptCapabilityBroker({
+      notifyUser: ({ schedule: target, title, body }: { schedule: { name: string }; title: string; body: string }) => {
+        sent.push({ title: `${target.name} · ${title}`, body });
+      },
+    } as never);
+    const result = (await broker.call(
+      { method: "notify", params: { title: "构建完成", body: "全部通过" } },
+      new Set(["notify"]),
+      { schedule: schedule({ name: "夜间构建" }) },
+    )) as { delivered: boolean; remaining: number };
+    expect(sent).toEqual([{ title: "夜间构建 · 构建完成", body: "全部通过" }]);
+    expect(result).toEqual({ delivered: true, remaining: 9 });
+  });
+
+  it("notify is limited to 10 per executor per hour and denies without the grant", async () => {
+    const notifyUser = vi.fn();
+    const broker = new SchedulerScriptCapabilityBroker({ notifyUser } as never);
+    for (let i = 0; i < 10; i += 1) {
+      await broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set(["notify"]), { schedule: schedule(), generation: 2 });
+    }
+    await expect(
+      broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set(["notify"]), { schedule: schedule(), generation: 2 }),
+    ).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    expect(notifyUser).toHaveBeenCalledTimes(10);
+    // 另一个执行体代次有独立额度
+    await expect(
+      broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set(["notify"]), { schedule: schedule(), generation: 3 }),
+    ).resolves.toBeTruthy();
+    await expect(
+      broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set([]), { schedule: schedule() }),
+    ).rejects.toMatchObject({ code: "CAPABILITY_DENIED" });
+    const bare = new SchedulerScriptCapabilityBroker();
+    await expect(
+      bare.call({ method: "notify", params: { title: "t", body: "b" } }, new Set(["notify"]), { schedule: schedule() }),
+    ).rejects.toMatchObject({ code: "UNSUPPORTED_CAPABILITY" });
+  });
+
+  it("factory runtimes resolve the store lazily and exactly once", async () => {
+    let built = 0;
+    const factory = () => {
+      built += 1;
+      return new ResidentStateStore(dir);
+    };
+    const broker = new SchedulerScriptCapabilityBroker(
+      { residentStateStoreFactory: factory } as never,
+    );
+    await broker.call({ method: "state.set", params: { key: "k", value: 1 } }, new Set(["state.set"]), { schedule: schedule() });
+    await broker.call({ method: "state.get", params: { key: "k" } }, new Set(["state.get"]), { schedule: schedule() });
+    expect(built).toBe(1);
+  });
 });

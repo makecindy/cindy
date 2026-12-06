@@ -21421,7 +21421,10 @@
           "sessions_dispatch": "Encaminhar sessões",
           "feishu_read": "Ler mensagens do Feishu",
           "settings_read": "Ler membros das partilhas",
-          "usage_read": "Ler a utilização e o estado dos grupos de computadores"
+          "usage_read": "Ler a utilização e o estado dos grupos de computadores",
+          "state_get": "Ler estado",
+          "state_set": "Escrever estado",
+          "notify": "Enviar notificação"
         },
         "project": "Diretório do projeto",
         "capabilitiesLabel": "Capacidades permitidas",
@@ -21435,7 +21438,10 @@
           "sessions_dispatch": "Criar ou reativar sessões de {{appName}} e entregar mensagens",
           "feishu_read": "Listar conversas com atividade recente; obter mensagens recentes de uma conversa (grupo ou mensagem direta)",
           "settings_read": "Lê os membros das tuas partilhas e os modelos permitidos neste computador ou noutros computadores autorizados da mesma conta; não faz alterações",
-          "usage_read": "Lê os identificadores, planos, períodos de quota e horas de atualização das contas locais de Claude/Codex ligadas à tua conta Cindy. Lê a utilização registada por dia e modelo, os custos estimados, a configuração e o estado dos grupos de computadores e os identificadores, nomes e avatares visíveis de membros e dispositivos neste computador ou noutros computadores autorizados da mesma conta. Não permite ler e-mails de início de sessão das subscrições, diretórios de contas, impressões de identidade internas, credenciais ou ficheiros, nem alterar contas ou definições."
+          "usage_read": "Lê os identificadores, planos, períodos de quota e horas de atualização das contas locais de Claude/Codex ligadas à tua conta Cindy. Lê a utilização registada por dia e modelo, os custos estimados, a configuração e o estado dos grupos de computadores e os identificadores, nomes e avatares visíveis de membros e dispositivos neste computador ou noutros computadores autorizados da mesma conta. Não permite ler e-mails de início de sessão das subscrições, diretórios de contas, impressões de identidade internas, credenciais ou ficheiros, nem alterar contas ou definições.",
+          "state_get": "Lê um valor do ficheiro de estado desta própria automação (found:false se a chave não existir).",
+          "state_set": "Escreve uma chave/valor no ficheiro de estado desta própria automação (escrita atómica; limite de 256 KB).",
+          "notify": "Envia uma notificação ao utilizador pelo canal de notificações do ambiente de trabalho; o título identifica esta automatização. No máximo 10 por executor por hora."
         },
         "capabilityWarn": {
           "ghostMissing": "Requer o plugin «{{name}}», que não está instalado — esta capacidade irá falhar durante a execução",

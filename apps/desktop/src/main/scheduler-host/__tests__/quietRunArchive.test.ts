@@ -37,6 +37,26 @@ function setup(
   return { wrapped, archiveIfUntouched, deleteUnusedIfUntouched, warn };
 }
 
+it('keeps resident executor hooks when wrapping the runner', async () => {
+  const ensureResidentExecutor = vi.fn(async () => {});
+  const releaseResidentExecutor = vi.fn(async () => {});
+  const wrapped = withQuietRunArchive({
+    fire: vi.fn(async () => ({ sessionId: 'task' })),
+    ensureResidentExecutor,
+    releaseResidentExecutor,
+  }, {
+    targetStatus: async () => null,
+    targetArchivedAt: async () => null,
+    isRunSilenced: () => false,
+    isRunQuietFailure: () => false,
+    archiveIfUntouched: vi.fn(async () => {}),
+    deleteUnusedIfUntouched: vi.fn(async () => {}),
+    warn: vi.fn(),
+  });
+  expect(wrapped.ensureResidentExecutor).toBe(ensureResidentExecutor);
+  expect(wrapped.releaseResidentExecutor).toBe(releaseResidentExecutor);
+});
+
 it('returns an archived target to archived only after a skipped or silenced round', async () => {
   const skipped = setup('archived', { sessionId: '', skipped: true }, false, 500);
   expect(await skipped.wrapped.fire(schedule, ctx())).toEqual({ sessionId: '', skipped: true });

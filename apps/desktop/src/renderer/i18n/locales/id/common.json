@@ -21146,7 +21146,10 @@
           "sessions_dispatch": "Kirim tugas",
           "feishu_read": "Baca pesan Feishu",
           "settings_read": "Membaca anggota yang dibagikan",
-          "usage_read": "Membaca pemakaian dan status grup penyedia"
+          "usage_read": "Membaca pemakaian dan status grup penyedia",
+          "state_get": "Baca status",
+          "state_set": "Tulis status",
+          "notify": "Kirim notifikasi"
         },
         "project": "Direktori proyek",
         "capabilitiesLabel": "Kemampuan yang diizinkan",
@@ -21160,7 +21163,10 @@
           "sessions_dispatch": "Buat atau bangunkan sesi {{appName}} dan kirim pesan",
           "feishu_read": "Daftar obrolan yang terakhir aktif; ambil pesan terbaru dari obrolan tertentu (grup atau DM)",
           "settings_read": "Membaca anggota yang kamu bagikan beserta cakupan modelnya, termasuk komputer berizin pada akun yang sama; hanya membaca",
-          "usage_read": "Membaca identitas akun Claude/Codex yang terhubung di komputer ini untuk akun Cindy saat ini, paket, jendela kuota, dan waktu pembaruan, serta pemakaian harian/per model yang tercatat di komputer ini atau komputer berizin lain pada akun yang sama, konfigurasi dan status grup penyedia, anggota dan identitas perangkat yang terlihat, nama, serta avatar. Tidak dapat membaca email login langganan, direktori akun, fingerprint internal, kredensial, atau berkas; tidak dapat mengubah akun atau pengaturan"
+          "usage_read": "Membaca identitas akun Claude/Codex yang terhubung di komputer ini untuk akun Cindy saat ini, paket, jendela kuota, dan waktu pembaruan, serta pemakaian harian/per model yang tercatat di komputer ini atau komputer berizin lain pada akun yang sama, konfigurasi dan status grup penyedia, anggota dan identitas perangkat yang terlihat, nama, serta avatar. Tidak dapat membaca email login langganan, direktori akun, fingerprint internal, kredensial, atau berkas; tidak dapat mengubah akun atau pengaturan",
+          "state_get": "Membaca nilai dari file status milik otomatisasi ini (found:false jika kunci tidak ada).",
+          "state_set": "Menulis pasangan kunci/nilai ke file status milik otomatisasi ini (penulisan atomik; batas 256 KB).",
+          "notify": "Mengirim satu notifikasi pengguna lewat kanal notifikasi desktop; judul menyebutkan otomatisasi ini. Maksimal 10 per eksekutor per jam."
         },
         "capabilityWarn": {
           "ghostMissing": "Memerlukan Plugin “{{name}}”, tetapi Plugin itu belum terpasang — kemampuan ini akan gagal saat dijalankan",

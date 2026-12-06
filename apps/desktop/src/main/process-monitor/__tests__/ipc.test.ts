@@ -613,6 +613,34 @@ describe('terminate ownership validation', () => {
     );
   });
 
+  it('terminates a resident script registered by the control plane', () => {
+    const rows = [osRow({ pid: 975, ppid: SELF_PID, cmdLineLower: 'sh -c python resident.py' })];
+    const signal = vi.fn();
+    let scanCount = 0;
+    register({
+      scanOsProcessesSync: vi.fn(() => {
+        scanCount += 1;
+        const current = scanCount === 1 ? rows : rows.map((row) => ({ ...row, state: 'T' }));
+        return { rows: current, childrenByParent: buildChildrenByParent(current) };
+      }),
+      classify: () => null,
+      resolveAgentProcessRegistration: (pid) => ({
+        kind: 'script',
+        role: 'control-plane-service',
+        sessionId: null,
+        label: '夜间巡检',
+        instanceId: `gen:${pid}`,
+      }),
+      signalProcess: signal,
+    });
+    const result = handlerFor(PROCESS_MONITOR_TERMINATE_CHANNEL)(
+      { sender: fakeSender() },
+      terminateRequest(975, 'gen:975'),
+    );
+    expect(result).toEqual({ pid: 975, kind: 'script' });
+    expect(signal).toHaveBeenCalledWith(975, 'SIGSTOP');
+  });
+
   it.each([
     ['控制面服务', 'control-plane-service' as const],
     ['角色未知', null],
