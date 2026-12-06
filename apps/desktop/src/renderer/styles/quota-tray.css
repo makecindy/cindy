@@ -76,8 +76,10 @@ button:disabled { opacity: .3; cursor: default; }
 .tube-stage { position: relative; margin: 8px auto 7px; height: var(--tube-height); width: 100%; max-width: 40px; }
 .tube-echoes { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 0; }
 .tube-echo-shape { fill: var(--wellTop); stroke: var(--ink4); stroke-width: .75px; }
-.tube-echo-1 { fill-opacity: .9; stroke-opacity: .95; transform: translateX(5px); }
-.tube-echo-2 { fill-opacity: .65; stroke-opacity: .65; transform: translateX(9px); }
+.tube-echo-shape.tube-echo-1 { fill-opacity: .9; stroke-opacity: .95; }
+.tube-echo-shape.tube-echo-2 { fill-opacity: .65; stroke-opacity: .65; }
+.tube-echo-1 { transform: translateX(5px); }
+.tube-echo-2 { transform: translateX(9px); }
 .tube-glow { position: absolute; left: 50%; bottom: -4px; width: 34px; height: 12px; translate: -50% 0; border-radius: 50%; filter: blur(4px); opacity: .45; pointer-events: none; z-index: 0; }
 .tube-stage[data-level=warn] .tube-glow { background: var(--warn); }
 .tube-stage[data-level=error] .tube-glow { background: var(--error); }
@@ -347,7 +349,7 @@ select { max-width: 100%; background: var(--tile); padding: 5px; border: 1px sol
 @media (prefers-reduced-motion: no-preference) {
   .panel[data-visible=true] { --quota-ease: cubic-bezier(.22, 1, .36, 1); --quota-spring: cubic-bezier(.3, 1.5, .5, 1); }
   .panel[data-visible=true] :is(.tube-stage, .tube, .well) { animation-delay: inherit; }
-  .panel[data-visible=true] .tube-echo-shape { transition: transform 250ms var(--quota-ease); }
+  .panel[data-visible=true] :is(.tube-echo-1, .tube-echo-2) { transition: transform 250ms var(--quota-ease); }
   .source:hover .tube-echo-1 { transform: translateX(6.5px); }
   .source:hover .tube-echo-2 { transform: translateX(11.5px); }
   .panel[data-visible=true] .source-chevron { transition: transform 200ms ease-out, color 200ms ease-out; }

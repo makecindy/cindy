@@ -10,6 +10,7 @@ import {
   ALL_MODELS_SCOPE,
   QuotaSection,
   isAllModelsShown,
+  layerExpiringItems,
   reconcileRoutingState,
   resolveRouteLayer,
   type RoutingUiState,
@@ -84,9 +85,7 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
         ? (view.expiringItems ?? [])
         : (() => {
             const layer = resolveRouteLayer(routing, routingState.routeScope, routingState.routePath);
-            if (!layer) return [];
-            const parent = layer.crumbs.length > 0 ? layer.crumbs[layer.crumbs.length - 1] : null;
-            return parent?.expiringItems ?? layer.scope.expiringItems ?? [];
+            return layer ? layerExpiringItems(layer) : [];
           })())
       : (view.expiringItems ?? []);
     if (activeExpiring.length === 0) setShowingExpiring(false);

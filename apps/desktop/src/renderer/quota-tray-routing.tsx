@@ -146,7 +146,13 @@ export function buildAllModelsRows(
 }
 
 export function isCellDrained(cell: MenubarSourceCell): boolean {
-  return cell.fill === 0 && !cell.reserve && cell.kind !== 'balance';
+  return cell.low === true && cell.fill === 0;
+}
+
+/** Expiring items scoped strictly to the active layer; a drilled-down node never falls back to its scope. */
+export function layerExpiringItems(layer: RouteLayer): MenubarExpiringItem[] {
+  const parent = layer.crumbs.length > 0 ? layer.crumbs[layer.crumbs.length - 1] : null;
+  return parent ? (parent.expiringItems ?? []) : (layer.scope.expiringItems ?? []);
 }
 
 function crumbLabel(scopeLabel: string, crumbs: readonly MenubarRouteNode[], index: number): string {
@@ -544,7 +550,7 @@ export function QuotaSection({
     const tabs = scopeTabs(routing);
     const allModels = isAllModelsShown(routing, routeScope);
     const parent = layer.crumbs.length > 0 ? layer.crumbs[layer.crumbs.length - 1] : null;
-    const activeExpiring = allModels ? (view.expiringItems ?? []) : (parent?.expiringItems ?? layer.scope.expiringItems ?? []);
+    const activeExpiring = allModels ? (view.expiringItems ?? []) : layerExpiringItems(layer);
     const expiringOpen = showingExpiring && activeExpiring.length > 0;
 
     let header: ReactNode;

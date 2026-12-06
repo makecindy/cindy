@@ -102,7 +102,7 @@ function TubeStackEchoes({ layers, width, height }: { layers: 1 | 2; width: numb
       </mask>
       {layers >= 2 && <mask id={echo1MaskId} maskUnits="userSpaceOnUse" {...maskBox}>
         <rect {...maskBox} fill="white"/>
-        <rect className="tube-echo-shape tube-echo-1" x={x1} y={y1} width={w1} height={h1} rx={r1} ry={r1} fill="black"/>
+        <rect className="tube-echo-1" x={x1} y={y1} width={w1} height={h1} rx={r1} ry={r1} fill="black"/>
       </mask>}
     </defs>
     <g mask={`url(#${frontMaskId})`}>

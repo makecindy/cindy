@@ -11,7 +11,7 @@ import {
 } from '../../shared/menubarQuota';
 import type { QuotaTrayBridge } from '../../shared/quotaTray';
 import { QuotaTray } from '../quota-tray-panel';
-import { buildAllModelsRows, reconcileRoutingState, type RoutingUiState } from '../quota-tray-routing';
+import { buildAllModelsRows, isCellDrained, layerExpiringItems, reconcileRoutingState, resolveRouteLayer, type RoutingUiState } from '../quota-tray-routing';
 
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>';
 
@@ -243,6 +243,21 @@ describe('quota-tray routing helpers', () => {
       'account:grok',
     ]);
   });
+
+  it('marks a cell drained only when main flags it low at 0 fill', () => {
+    expect(isCellDrained(makeCell({ id: 'a', name: 'A', fill: 0, low: true }))).toBe(true);
+    expect(isCellDrained(makeCell({ id: 'b', name: 'B', fill: 0, low: false }))).toBe(false);
+    expect(isCellDrained(makeCell({ id: 'c', name: 'C', fill: 0 }))).toBe(false);
+    expect(isCellDrained(makeCell({ id: 'd', name: 'D', fill: 0.1, low: true }))).toBe(false);
+  });
+
+  it('keeps drilled-down expiring items scoped to the opened node instead of falling back to the scope', () => {
+    const routing = makeRoutingFixture();
+    const top = resolveRouteLayer(routing, 'merged', [])!;
+    const drilled = resolveRouteLayer(routing, 'merged', ['anthropic'])!;
+    expect(layerExpiringItems(top)).toHaveLength(1);
+    expect(layerExpiringItems(drilled)).toEqual([]);
+  });
 });
 
 describe('QuotaTray routing UI parity with macOS', () => {
@@ -316,6 +331,10 @@ describe('QuotaTray routing UI parity with macOS', () => {
     // Stack echoes: 0 for 1 account, 1 for 2 accounts, 2 for 3+ accounts.
     const stages = [...container.querySelectorAll('.tube-stage')];
     expect(stages.map(el => el.getAttribute('data-stack'))).toEqual(['0', '2', '1', '2']);
+    // Outer echo mask rect must stay solid black (no .tube-echo-shape fill/opacity override).
+    const echo1MaskRect = stages[1]?.querySelector('mask rect.tube-echo-1');
+    expect(echo1MaskRect?.getAttribute('fill')).toBe('black');
+    expect(echo1MaskRect?.classList.contains('tube-echo-shape')).toBe(false);
     // Error tube shows ambient bottom glow.
     expect(stages[3]?.querySelector('.tube-glow')).toBeTruthy();
 
