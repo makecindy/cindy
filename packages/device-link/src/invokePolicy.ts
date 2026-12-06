@@ -95,6 +95,7 @@ export function isBackgroundInvoke(channel: string, args?: readonly unknown[]): 
 const INTERACTIVE_INVOKE_CHANNELS = new Set([
   'maker:send',
   'maker:abort-session',
+  'maker:worker:switch-focus',
   'maker:input:enqueue',
   'maker:input:steer',
   'maker:input:stop',

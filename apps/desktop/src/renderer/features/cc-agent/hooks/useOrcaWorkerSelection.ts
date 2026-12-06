@@ -71,6 +71,16 @@ export function useOrcaWorkerSelection({
   const [focusWorkerPinnedSessionId, setFocusWorkerPinnedSessionId] = useState<string | null>(null);
   const activeFocusWorkerHintRevisionRef = useRef(0);
   const selectionIntentGenerationRef = useRef(0);
+  const [clickedWorker, setClickedWorker] = useState<{
+    leadSessionId: string;
+    workerId: string;
+    generation: number;
+    urlAtClick: string | null;
+  } | null>(null);
+  const focusWrite = useRef<Promise<void> | null>(null);
+  // Writes may resolve before their focus broadcasts arrive. Keep the latest
+  // unobserved generation for each target across the whole burst of clicks.
+  const unobservedWrites = useRef(new Map<string, number>());
   const pendingFocusTimeoutRef = useRef<number | null>(null);
   const acknowledgingDoneWorkerIdsRef = useRef<Set<string>>(new Set());
   const focusWorkerSessionIdRef = useRef(focusWorkerSessionId);
@@ -83,7 +93,31 @@ export function useOrcaWorkerSelection({
     null,
   );
 
+  const clickedWorkerId = clickedWorker?.leadSessionId === leadSessionId &&
+    clickedWorker.generation === selectionIntentGenerationRef.current ? clickedWorker.workerId : null;
   const urlWorkerSessionId = searchParams.get('worker');
+  const confirmedFocus = focusedWorker?.focused ? focusedWorker.workerId : null;
+  const lastObservedFocus = useRef(confirmedFocus);
+  useEffect(() => {
+    const changed = lastObservedFocus.current !== confirmedFocus;
+    lastObservedFocus.current = confirmedFocus;
+    const localGeneration = confirmedFocus ? unobservedWrites.current.get(confirmedFocus) : undefined;
+    if (changed && confirmedFocus) unobservedWrites.current.delete(confirmedFocus);
+    if (!clickedWorker || !clickedWorkerId) return;
+    if (urlWorkerSessionId && urlWorkerSessionId !== clickedWorker.urlAtClick) {
+      selectionIntentGenerationRef.current += 1;
+      unobservedWrites.current.clear();
+      setFocusWorkerPinnedSessionId(urlWorkerSessionId);
+      setClickedWorker(null);
+    } else if (changed && confirmedFocus &&
+        (localGeneration === undefined || localGeneration === clickedWorker.generation)) {
+      // Ignore the echo of an older local write. Once our own focus (or a newer
+      // external focus) is observed, let the authoritative projection drive the pane.
+      if (confirmedFocus !== clickedWorkerId) selectionIntentGenerationRef.current += 1;
+      unobservedWrites.current.clear();
+      setClickedWorker(null);
+    }
+  }, [clickedWorker, clickedWorkerId, confirmedFocus, urlWorkerSessionId]);
   const focusWorkerHintSessionId = focusWorkerSessionId || focusWorkerPinnedSessionId;
   const explicitWorkerSessionId = focusWorkerHintSessionId || urlWorkerSessionId;
   const locationSearchJump = useMemo(() => parseSearchJump(location.state), [location.state]);
@@ -98,11 +132,13 @@ export function useOrcaWorkerSelection({
       window.clearTimeout(pendingFocusTimeoutRef.current);
       pendingFocusTimeoutRef.current = null;
     }
+    unobservedWrites.current.clear();
     activeFocusWorkerHintRevisionRef.current = 0;
     setSearchJumpPinnedWorkerSessionId(null);
     setFocusWorkerPinnedSessionId(null);
     setPendingFocusWorkerSessionId(null);
     setEditWorkerId(null);
+    return () => { selectionIntentGenerationRef.current += 1; };
   }, [leadSessionId]);
 
   const searchJumpWorkerSessionId = useMemo(
@@ -234,6 +270,10 @@ export function useOrcaWorkerSelection({
         pendingFocusWorkerSessionId === focusWorkerHintSessionId;
       if (shouldWaitForPendingFocusWorker) return null;
     }
+    if (clickedWorkerId) {
+      const target = workers.find((worker) => worker.workerId === clickedWorkerId);
+      if (target) return target;
+    }
     if (focusedWorker) return focusedWorker;
     if (urlWorkerSessionId) {
       const explicitWorkerRecord = workers.find((w) => w.sessionId === urlWorkerSessionId);
@@ -241,6 +281,7 @@ export function useOrcaWorkerSelection({
     }
     return workers[0] ?? null;
   }, [
+    clickedWorkerId,
     effectiveSearchJumpWorkerSessionId,
     focusWorkerHintSessionId,
     focusedWorker,
@@ -249,6 +290,8 @@ export function useOrcaWorkerSelection({
     workers,
   ]);
   const selectedWorkerId = selectedWorkerRecord?.workerId ?? null;
+  const visibleSelection = useRef<string | null>(null);
+  visibleSelection.current = viewVisible ? selectedWorkerId : null;
   const workerSessionId = selectedWorkerRecord?.sessionId ?? null;
   const editWorker = useMemo(
     () => (editWorkerId ? workers.find((w) => w.workerId === editWorkerId) ?? null : null),
@@ -267,9 +310,19 @@ export function useOrcaWorkerSelection({
     onSelectionIntentCleared?.(normalizedFocusWorkerHintRevision);
   }, [normalizedFocusWorkerHintRevision, onSelectionIntentCleared]);
 
+  // Both broadcast and click completion can reveal the same done worker.
+  // Attempt the acknowledgement once per continuous view, even if it fails.
+  const doneAttempt = useRef<string | null>(null);
+  const visibleDoneWorkerId = viewVisible && selectedWorkerRecord?.status === 'done'
+    ? selectedWorkerRecord.workerId : null;
+  useEffect(() => {
+    if (doneAttempt.current !== visibleDoneWorkerId) doneAttempt.current = null;
+  }, [visibleDoneWorkerId]);
+
   const acknowledgeDoneWorker = useCallback(
     async (workerId: string): Promise<boolean> => {
-      if (acknowledgingDoneWorkerIdsRef.current.has(workerId)) return false;
+      if (doneAttempt.current === workerId || acknowledgingDoneWorkerIdsRef.current.has(workerId)) return false;
+      doneAttempt.current = workerId;
       acknowledgingDoneWorkerIdsRef.current.add(workerId);
       try {
         await orcaWorkflowsFor(leadSessionId).idleWorker(leadSessionId, workerId, 'done');
@@ -289,11 +342,8 @@ export function useOrcaWorkerSelection({
     [leadSessionId],
   );
 
-  const visibleDoneWorkerId =
-    viewVisible && selectedWorkerRecord?.status === 'done' ? selectedWorkerRecord.workerId : null;
-
   useEffect(() => {
-    if (!visibleDoneWorkerId) return;
+    if (!visibleDoneWorkerId || clickedWorkerId === visibleDoneWorkerId) return;
     void acknowledgeDoneWorker(visibleDoneWorkerId)
       .then((acknowledged) => {
         if (acknowledged) return refresh();
@@ -303,7 +353,7 @@ export function useOrcaWorkerSelection({
         const msg = err instanceof Error ? err.message : String(err);
         toast.error(msg);
       });
-  }, [acknowledgeDoneWorker, refresh, visibleDoneWorkerId]);
+  }, [acknowledgeDoneWorker, clickedWorkerId, refresh, visibleDoneWorkerId]);
 
   const handleCreateWorker = useCallback(
     async (form: CreateWorkerForm) => {
@@ -373,36 +423,54 @@ export function useOrcaWorkerSelection({
   const handleSwitchFocus = useCallback(
     (workerId: string) => {
       clearSelectionHints();
-      const worker = workersRef.current.find((item) => item.workerId === workerId);
-      const isDone = worker?.status === 'done';
-      // 只有对话真的可见才算看过结果；看不到对话(如分离窗只显示占位)时选中不确认、
-      // 不清提醒，等对话可见后由 visibleDoneWorkerId 的 effect 确认。
-      const acknowledgeDone = isDone && viewVisible;
+      const generation = selectionIntentGenerationRef.current;
+      const isCurrent = () => selectionIntentGenerationRef.current === generation;
+      setClickedWorker({
+        leadSessionId, workerId, generation,
+        urlAtClick: urlWorkerSessionId,
+      });
+
+      // Serialize writes but drop intermediate clicks that haven't left this window.
+      const persist = async () => {
+        if (!isCurrent()) return;
+        unobservedWrites.current.set(workerId, generation);
+        try {
+          await orcaWorkflowsFor(leadSessionId).switchFocus({ leadSessionId, workerIdOrLabel: workerId });
+        } catch (error) {
+          if (unobservedWrites.current.get(workerId) === generation) unobservedWrites.current.delete(workerId);
+          throw error;
+        }
+      };
+      const previous = focusWrite.current;
+      const write = previous ? previous.then(persist, persist) : persist();
+      focusWrite.current = write;
       void (async () => {
         try {
-          const workflows = orcaWorkflowsFor(leadSessionId);
-          await workflows.switchFocus({
-            leadSessionId,
-            workerIdOrLabel: workerId,
-          });
-          let acknowledged = false;
-          if (acknowledgeDone) {
-            try {
-              acknowledged = await acknowledgeDoneWorker(workerId);
-            } catch (err: unknown) {
-              const msg = err instanceof Error ? err.message : String(err);
-              toast.error(msg);
-            }
+          await write;
+          if (!isCurrent()) return;
+          const target = workersRef.current.find((w) => w.workerId === workerId);
+          const done = target?.status === 'done';
+          try {
+            if (done && visibleSelection.current === workerId) await acknowledgeDoneWorker(workerId);
+            if (!done) clearWorkerAttention(workerId);
+          } catch (err: unknown) {
+            if (isCurrent()) toast.error(err instanceof Error ? err.message : String(err));
           }
-          if (!isDone || acknowledged) clearWorkerAttention(workerId);
-          await refresh();
+          // The worker-changed broadcast can publish the confirmed focus before
+          // the invoke returns. Only reconcile if we still need fresh state.
+          if (isCurrent() && (done || !target?.focused)) await refresh();
         } catch (err: unknown) {
-          const msg = err instanceof Error ? err.message : String(err);
-          toast.error(msg);
+          if (isCurrent()) toast.error(err instanceof Error ? err.message : String(err));
+        } finally {
+          if (focusWrite.current === write) focusWrite.current = null;
+          if (isCurrent()) {
+            unobservedWrites.current.clear();
+            setClickedWorker(null);
+          }
         }
       })();
     },
-    [acknowledgeDoneWorker, clearSelectionHints, leadSessionId, refresh, viewVisible],
+    [acknowledgeDoneWorker, clearSelectionHints, leadSessionId, refresh, urlWorkerSessionId],
   );
 
   const handleArchiveWorker = useCallback(
