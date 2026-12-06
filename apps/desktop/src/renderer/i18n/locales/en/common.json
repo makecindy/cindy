@@ -19386,7 +19386,19 @@
       "costHint": "A larger window holds more content and may cost more.",
       "technical": "Technical details",
       "auto": "Automatic compaction",
-      "autoHelp": "Codex automatically compacts context near its compaction threshold."
+      "autoHelp": "Codex automatically compacts context near its compaction threshold.",
+      "breakdownTitle": "Breakdown",
+      "breakdownEstimated": "Estimated",
+      "breakdownTopItems": "Top Items",
+      "breakdownNote": "Categories and top items are estimated from local history. Total tokens are reported by the model runtime.",
+      "breakdownCategoryUser": "User",
+      "breakdownCategoryAssistant": "Assistant",
+      "breakdownCategoryTools": "Tools",
+      "breakdownCategoryMedia": "Media",
+      "breakdownCategoryUnattributed": "Unattributed",
+      "breakdownTruncatedBadge": "Truncated",
+      "breakdownTruncatedNote": "Some persisted tool outputs were truncated and are partially estimated; remaining runtime usage is shown under Unattributed.",
+      "breakdownJumpHint": "Jump to message in chat"
     },
     "contextWindowBudget": {
       "menuTitle": "Task context window",

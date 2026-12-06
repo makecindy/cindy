@@ -19285,7 +19285,19 @@
       "costHint": "視窗愈大，所容愈多，費用或亦增。",
       "technical": "技術細目",
       "auto": "自縮",
-      "autoHelp": "Codex 將於近壓縮門檻時自理上下文。"
+      "autoHelp": "Codex 將於近壓縮門檻時自理上下文。",
+      "breakdownTitle": "上下文布列",
+      "breakdownEstimated": "推步",
+      "breakdownTopItems": "佔費尤甚者",
+      "breakdownNote": "諸類與要項耗費乃依本處載錄推得，通計數仍以機軸回報為準。",
+      "breakdownCategoryUser": "主命",
+      "breakdownCategoryAssistant": "伴佐",
+      "breakdownCategoryTools": "百工",
+      "breakdownCategoryMedia": "丹青圖影",
+      "breakdownCategoryUnattributed": "未歸因",
+      "breakdownTruncatedBadge": "已截斷",
+      "breakdownTruncatedNote": "部分器械輸出錄存時已截斷，僅依所留斷片估量；未計入者歸於「未歸因」。",
+      "breakdownJumpHint": "詣此條消息"
     },
     "contextWindowBudget": {
       "menuTitle": "差事上下文視窗",

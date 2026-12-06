@@ -7261,6 +7261,11 @@ interface ElectronAPI {
       },
     ) => Promise<import('@cindy/maker-core').ContextUsageData>;
 
+    getContextBreakdown: (
+      sessionId: string,
+      opts?: { reportedContextTokens?: number; reportedContextWindow?: number },
+    ) => Promise<import('../shared/contextBreakdown').ContextBreakdownResult | null>;
+
     /** main 侧权威运行态回填(#4513):该会话是否真的在 turn 中(tracker + live isTurnRunning)。 */
     getSessionTurnActive: (sessionId: string) => Promise<{ inTurn: boolean }>;
 

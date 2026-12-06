@@ -8752,6 +8752,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ): Promise<import('@cindy/maker-core').ContextUsageData> =>
       ipcRenderer.invoke('maker:get-context-usage', sessionId, createOpts),
 
+    getContextBreakdown: (
+      sessionId: string,
+      opts?: { reportedContextTokens?: number; reportedContextWindow?: number },
+    ): Promise<import('../shared/contextBreakdown.js').ContextBreakdownResult | null> =>
+      ipcRenderer.invoke('maker:get-context-breakdown', sessionId, opts),
+
     getSessionTurnActive: (sessionId: string): Promise<{ inTurn: boolean }> =>
       ipcRenderer.invoke('maker:session:turn-active', sessionId),
 
