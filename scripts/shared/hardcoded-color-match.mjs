@@ -49,6 +49,8 @@ const MAX_DECLARATION_CONTEXT = 65536;
 function markdownLinkLabels(source) {
   const ranges = [];
   const opens = [];
+  let destinationCursor = 0;
+  let destinationEnd = -1;
   for (let i = 0; i < source.length; i++) {
     const ch = source[i];
     if (ch === '\n') {
@@ -65,9 +67,13 @@ function markdownLinkLabels(source) {
     // A closing destination boundary distinguishes a Markdown link from
     // `palette[resolveColor('#fff')]()`. Empty destinations remain valid
     // Markdown, while empty labels need no scan and cannot contain a color.
-    const destinationEnd = source.indexOf(')', i + 2);
+    if (i < destinationEnd) continue;
+    destinationCursor = Math.max(destinationCursor, i + 2);
+    while (destinationCursor < source.length && source[destinationCursor] !== ')') destinationCursor++;
+    if (destinationCursor >= source.length) continue;
+    destinationEnd = destinationCursor;
     const previous = source[open - 1] ?? '';
-    if (destinationEnd < i + 2 || /[\w$.)\]]/.test(previous)) continue;
+    if (/[\w$.\]]/.test(previous)) continue;
     ranges.push([open + 1, i]);
   }
   ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
