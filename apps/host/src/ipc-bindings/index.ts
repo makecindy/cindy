@@ -16,6 +16,7 @@ import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registr
 import { MAKER_BINARY_VERSION_RESULT_FIELDS, makerBinaryVersionIpcBindings, type MakerBinaryVersionDeps } from './maker-binary-version.js';
 import { AGENT_RESOURCE_SETTINGS_RESULT_FIELDS, agentResourceSettingsIpcBindings, type AgentResourceSettingsIpcDeps } from './agent-resource-settings.js';
 import { GIT_WORKTREE_RESULT_FIELDS, gitWorktreeIpcBindings, type GitWorktreeDeps } from './git-worktree.js';
+import { providerCatalogIpcBindings, type ProviderCatalogIpcDeps } from './provider-catalog.js';
 import { BOT_DIRECTORY_RESULT_FIELDS, botDirectoryIpcBindings, type BotDirectoryDeps } from './bot-directory.js';
 import { BOT_PROFILES_RESULT_FIELDS, botProfilesIpcBindings, type BotProfilesDeps } from './bot-profiles.js';
 import {
@@ -210,6 +211,7 @@ export type HostIpcBindingsDeps =
   & MakerUsageDeps
   & PluginAuthorIpcDeps
   & PluginMarketIpcDeps
+  & ProviderCatalogIpcDeps
   & RemoteSshDeps
   & SkillhubIpcDeps
   & SubscriptionPoolQuotaIpcDeps;
@@ -248,6 +250,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'maker-usage': makerUsageIpcBindings(deps),
     'plugin-author': pluginAuthorIpcBindings(deps),
     'plugin-market': pluginMarketIpcBindings(deps),
+    'provider-catalog': providerCatalogIpcBindings(deps),
     'remote-ssh': remoteSshIpcBindings(deps),
     skillhub: skillhubIpcBindings(deps),
   };

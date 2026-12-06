@@ -116,6 +116,7 @@ import { createDefaultLayout } from '../../desktop/src/shared/layoutTree.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { hostRuntimeLayout } from './runtime-layout.mjs';
 import { createHostServerApi } from './server-api.js';
+import { hostCindyCodexHome, scanHostLocalCli } from './agent/local-cli-scan.js';
 import { createHostEnterpriseQuotaReader, HOST_USAGE_CLAUDE_ACCOUNT_CHANGED } from './agent/enterprise-quota.js';
 import {
   CODEX_POOL_RESET_PREFIX,
@@ -2995,6 +2996,18 @@ const ipcRoute = createSkillhubHostIpcRoute({
         if (!user || user.membershipKind !== 'org' || !user.orgId) return null;
         return JSON.stringify([activeOwnerScopeKey(), account.realm ?? resolveHostRegion(), user.id, user.orgId]);
       },
+      isOwnerCurrent: ingress => {
+        if (isAppSessionBoundaryPending()) return false;
+        const now = getActiveDataOwnerPushStamp();
+        return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
+      },
+      isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    },
+    providerCatalog: {
+      listPresets: () => getActiveCatalog().presets ?? [],
+      getModelRegistry: () => getActiveCatalog().modelRegistry,
+      // The scan only stats the machine CLI files; failures degrade to an empty list.
+      scanLocalCli: () => scanHostLocalCli(hostCindyCodexHome(profileDir)),
       isOwnerCurrent: ingress => {
         if (isAppSessionBoundaryPending()) return false;
         const now = getActiveDataOwnerPushStamp();
