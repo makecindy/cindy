@@ -1697,6 +1697,7 @@ export async function performSessionAgentSwitch(
     replay = buildHandoff(deltaMessages, {
       ...handoffOptsBase,
       mode: 'delta',
+      deltaWatermarkCreatedAt: parked.watermarkCreatedAt,
       workStateMessages: fullSourceMessages,
     });
   } else {

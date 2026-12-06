@@ -59,6 +59,33 @@ describe('visible handoff decisions and inputs', () => {
     expect(text).toContain('Ascending');
     expect(text.length).toBeLessThanOrEqual(16_000);
   });
+  // #16191: a plan decision updates the original card in place. A parked
+  // engine may know the proposal but still need the later restriction.
+  it.each(['full', 'delta', 'condensed'] as const)('retains only the revised plan feedback (%s)', mode => {
+    const review = { ...msg('plan_review', { status: 'revised', feedback: 'Keep the CSV read-only.',
+      plan: 'private plan', planFilePath: '/private/plan' }, 1), clientId: 'plan-card',
+      agentMeta: { autoReviewUserText: { acceptedAt: 30, text: 'private receipt' } } };
+    const earlier = mode === 'condensed' ? Array.from({ length: 102 }, () => msg('assistant', 'Checking a sample '.repeat(12), 10)) : [];
+    const history = [review, ...earlier, msg('assistant', 'Proposed editing the CSV.', 20)];
+    const text = buildHandoffText(mode === 'delta' ? history.slice(1) : history, { ...opts, mode: mode === 'delta' ? 'delta' : 'full',
+      workStateMessages: history, deltaWatermarkCreatedAt: 15 });
+    expect(text).toContain('Keep the CSV read-only.');
+    expect(text).not.toContain('private');
+    if (mode !== 'condensed') expect(text.indexOf('Keep the CSV read-only.')).toBeGreaterThan(text.indexOf('Proposed editing the CSV.'));
+    else expect(text).toContain('Some records omitted');
+    const refused = [...history, msg('error', { reason: 'provider-safety-refusal' }, 25)];
+    expect(buildHandoffText(refused, opts)).not.toContain('Keep the CSV read-only.');
+    expect(buildHandoffText([], { ...opts, mode: 'delta', workStateMessages: refused, deltaWatermarkCreatedAt: 26 })).not.toContain('CSV');
+  });
+  it('preserves settled review status without transmitting approvals or expired feedback as instructions', () => {
+    const rows = ['approved', 'cancelled', 'expired', 'pending', 'unknown'].map(status =>
+      msg('plan_review', { status, plan: 'private plan', feedback: 'private feedback' }));
+    const text = buildHandoffText(rows, opts);
+    expect(text).toContain('Plan review: approved');
+    expect(text).toContain('Plan review: cancelled');
+    expect(text).toContain('historical decision only');
+    expect(text).not.toContain('private');
+  });
   it('does not resurrect an earlier decision via a late reply after a refusal', () => {
     const full = [card, msg('error', { reason: 'provider-safety-refusal' }), reply];
     const text = buildHandoffText([reply], { ...opts, mode: 'delta', workStateMessages: full });

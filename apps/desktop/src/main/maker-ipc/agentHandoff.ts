@@ -88,6 +88,8 @@ export interface BuildHandoffOptions {
   includeToolResults?: boolean;
   /** Ordinary tasks switching engines transfer only their visible conversation. */
   visibleProgressOnly?: boolean;
+  /** Parked engine's departure time, for review cards resolved in place after departure. */
+  deltaWatermarkCreatedAt?: number;
   /**
    * 交接触发原因。message-deletion 表示同一引擎因本地消息被删除而重建原生
    * 上下文；message-rewind 表示回退/编辑的目标之前没有可续接的 Claude 回复，
@@ -670,9 +672,39 @@ function visibleQuestionTimeline(messages: HandoffSourceMessage[], history: Hand
   });
 }
 
+function visiblePlanReviewTimeline(messages: HandoffSourceMessage[], history: HandoffSourceMessage[], watermark?: number) {
+  // The original card and its eventual feedback belong to the same turn.
+  // Never move a pre-refusal card across a terminal boundary.
+  const reviews = new Map<string, HandoffSourceMessage>();
+  for (const row of history) {
+    if (isHandoffSafetyRefusal(row)) reviews.clear();
+    if (row.role === 'plan_review' && row.clientId) reviews.set(row.clientId, row);
+  }
+  const updated = new Map<string, HandoffSourceMessage>();
+  for (const [id, row] of reviews) {
+    const receipt = asRecord(asRecord(parseJsonObjectString(row.agentMeta))?.autoReviewUserText);
+    const acceptedAt = receipt?.acceptedAt;
+    if (typeof acceptedAt !== 'number' || !Number.isFinite(acceptedAt) || acceptedAt <= row.createdAt) continue;
+    // Resolution updates the row without a new rowid. Include the time tie
+    // so a decision recorded in the departure millisecond cannot disappear.
+    if (watermark !== undefined && acceptedAt < watermark) continue;
+    updated.set(id, { ...row, createdAt: acceptedAt });
+  }
+  if (!updated.size) return messages;
+  return [...messages.filter(row => !row.clientId || !updated.has(row.clientId)), ...updated.values()]
+    .sort((a, b) => a.createdAt - b.createdAt);
+}
+
 function visibleProgressRecord(msg: HandoffSourceMessage): ReplayRecord | undefined {
   const meta = asRecord(parseJsonObjectString(msg.agentMeta));
   if (hasSubagentParent({ agentMeta: meta })) return;
+  if (msg.role === 'plan_review') {
+    const card = asRecord(msg.content);
+    const status = card?.status;
+    if (status !== 'approved' && status !== 'revised' && status !== 'cancelled') return;
+    return { label: `[Plan review: ${status}; historical decision only, no permission to execute]`,
+      text: status === 'revised' && typeof card?.feedback === 'string' ? card.feedback : '' };
+  }
   if (msg.role === 'ask_user') {
     const card = asRecord(msg.content);
     if (card?.status !== 'answered') return;
@@ -1044,7 +1076,11 @@ export function buildHandoff(
     ? '== Conversation while you were away =='
     : '== Conversation replay ==';
   const entries: ReplayEntry[] = [];
-  const timeline = opts.visibleProgressOnly ? visibleQuestionTimeline(messages, options.workStateMessages ?? messages) : messages;
+  const history = options.workStateMessages ?? messages;
+  const timeline = opts.visibleProgressOnly ? visibleQuestionTimeline(
+    visiblePlanReviewTimeline(messages, opts.mode === 'delta' && opts.deltaWatermarkCreatedAt !== undefined ? history : messages,
+      opts.mode === 'delta' ? opts.deltaWatermarkCreatedAt : undefined), history,
+  ) : messages;
   for (const message of timeline) {
     if (opts.visibleProgressOnly && isHandoffSafetyRefusal(message)) {
       entries.length = 0;
@@ -1061,8 +1097,8 @@ export function buildHandoff(
       record.text = 'Original text (JSON string): ' + JSON.stringify(record.text).replace(/@/g, '\\u0040');
     }
     if (record || (message.role === 'tool_result' && opts.includeToolResults === false)) {
-      // The resolved card represents the human answer in the visible timeline.
-      const role = opts.visibleProgressOnly && message.role === 'ask_user' ? 'user' : message.role;
+      // Human answers and review decisions receive the same budget priority as typed input.
+      const role = opts.visibleProgressOnly && (message.role === 'ask_user' || message.role === 'plan_review') ? 'user' : message.role;
       entries.push({ role, record });
     }
   }
