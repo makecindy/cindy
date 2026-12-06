@@ -493,6 +493,8 @@ interface MessageStreamProps {
   onAskInSideChat?: (quote: string) => Promise<boolean>;
   /** Active session id — used to reset scroll state on session switch. */
   sessionId?: string;
+  /** Whether the containing task view is shown, including embedded workdir rails. */
+  viewVisible?: boolean;
   /** Optional draft key when the session composer is still using its preview draft. */
   quoteDraftKey?: string;
   /** Active session title, forwarded to handoff cards for return navigation. */
@@ -3457,6 +3459,7 @@ export function MessageStream({
   onAskInSideChat,
   historyVisibleAfter,
   sessionId,
+  viewVisible = true,
   quoteDraftKey,
   sessionTitle,
   agentKind,
@@ -3562,6 +3565,7 @@ export function MessageStream({
   const pluginRecommendationContext = useTaskPluginRecommendations(
     readOnly || remoteHostId || (ownerDeviceId && !recommendationDevice) ? undefined : sessionId,
     recommendationDevice,
+    viewVisible,
   );
 
   /** 分享选择模式:只驱动整列缩进(低频)。逐条的选中态由每个复选框自己订阅。 */

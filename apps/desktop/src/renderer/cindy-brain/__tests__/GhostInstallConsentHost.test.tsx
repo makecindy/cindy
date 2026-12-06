@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __testing as ownerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { initialDownloadProgress } from '../../../shared/downloadProgress';
 import type { ReactNode } from 'react';
+import { REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 import { HOST_UI_POSITIONS, type GhostHostUi, type GhostHostUiSetting } from '@cindy/plugin-protocol';
 
 import { evaluateGhostInstallConsent, type GhostInstallConsentRequest } from '../../../shared/ghostInstallConsent';
@@ -12,7 +13,7 @@ import { GhostConfirmDialogHost } from '../GhostConfirmDialogHost';
 import {
   TaskPluginRecommendationCard, TaskPluginRecommendationContext, TaskPluginRecommendationSlot, useTaskPluginRecommendations,
 } from '@/components/chat/TaskPluginRecommendationCard';
-import type { TaskPluginRecommendationBatch } from '../../../shared/pluginMarket';
+import { PLUGIN_TASK_RECOMMENDATIONS_COLLECTION, type TaskPluginRecommendationBatch } from '../../../shared/pluginMarket';
 import { ghostPermissionProjectionKey, ghostHostUiPermissionItems, ghostPermissionItems, type GhostManifest } from '../../../shared/ghost';
 
 const mocks = vi.hoisted(() => ({ confirm: vi.fn(), confirmThree: vi.fn(), toastError: vi.fn() }));
@@ -246,6 +247,73 @@ describe('GhostInstallConsentHost', () => {
       expect(screen.getByText('Recovered Board')).toBeTruthy();
       await act(async () => { presence?.({ ...connected, busy: true }); });
       expect(invoke.mock.calls.map(([device]) => device)).toEqual(['task-host', 'task-host']);
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(null);
+    }
+  });
+
+  // Mounted hidden tasks share the Device Link channel. Keep their card invalidations
+  // pending until both visibility gates are open (engineering conventions §8.3).
+  it('coalesces remote recommendation invalidations while the task view or window is hidden', async () => {
+    setDataOwnerGeneration('local');
+    let windowHidden: ((hidden: boolean) => void) | undefined;
+    let push: Parameters<typeof window.electronAPI.deviceLink.onRemotePush>[0] | undefined;
+    let reopened: ((event: { deviceId: string }) => void) | undefined;
+    const invoke = vi.fn().mockResolvedValue({ effects: [], result: null });
+    const collectionId = PLUGIN_TASK_RECOMMENDATIONS_COLLECTION;
+    const change = {
+      deviceId: 'task-host', channel: REMOTE_RESOURCE_CHANGED_CHANNEL,
+      payload: { collectionId, resourceRefs: [{ collectionId, kind: 'task', id: 'task' }] },
+    };
+    Object.assign(window.electronAPI, {
+      onWindowHiddenChange: (callback: typeof windowHidden) => { windowHidden = callback; return () => {}; },
+      deviceLink: {
+        invoke,
+        onRemotePush: (callback: typeof push) => { push = callback; return () => {}; },
+        onPeerLinkReopened: (callback: typeof reopened) => { reopened = callback; return () => {}; },
+        onPresenceChanged: () => () => {},
+        onStatusChanged: () => () => {},
+      },
+    });
+    function Task({ viewVisible }: { viewVisible: boolean }) {
+      const { batch } = useTaskPluginRecommendations('task', 'task-host', viewVisible);
+      return batch?.items[0]?.name ?? null;
+    }
+    try {
+      const view = render(<Task viewVisible={false} />);
+      expect(invoke).not.toHaveBeenCalled();
+      act(() => windowHidden?.(true));
+      view.rerender(<Task viewVisible />);
+      expect(invoke).not.toHaveBeenCalled();
+      await act(async () => windowHidden?.(false));
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      view.rerender(<Task viewVisible={false} />);
+      await act(async () => {
+        push?.(change);
+        push?.(change);
+        reopened?.({ deviceId: 'task-host' });
+      });
+      expect(invoke).toHaveBeenCalledTimes(1);
+      act(() => windowHidden?.(true));
+      view.rerender(<Task viewVisible />);
+      await act(async () => push?.(change));
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      invoke.mockResolvedValue({ effects: [], result: {
+        taskId: 'task', messageClientId: 'message',
+        items: [{ pluginId: `c${'a'.repeat(24)}`, name: 'Recovered Board', releaseId: 'release' }],
+      } });
+      await act(async () => windowHidden?.(false));
+      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(screen.getByText('Recovered Board')).toBeTruthy();
+
+      await act(async () => push?.(change));
+      expect(invoke).toHaveBeenCalledTimes(3);
+      act(() => windowHidden?.(true));
+      await act(async () => windowHidden?.(false));
+      expect(invoke).toHaveBeenCalledTimes(3);
     } finally {
       cleanup();
       setDataOwnerGeneration(null);
