@@ -17,7 +17,8 @@
       "fr": "./locales/fr.json",
       "de": "./locales/de.json",
       "pt-PT": "./locales/pt-PT.json",
-      "pt-BR": "./locales/pt-BR.json"
+      "pt-BR": "./locales/pt-BR.json",
+      "id": "./locales/id.json"
     },
     "runtimeVersion": {
       "policy": "fingerprint"
@@ -113,6 +114,7 @@
       "./plugins/with-communication-notifications",
       "./plugins/with-notification-content",
       "./plugins/with-usage-widgets",
+      "./plugins/with-shortcuts",
       "expo-secure-store",
       "expo-web-browser",
       "./plugins/with-incoming-share-files",
@@ -175,8 +177,17 @@
         "expo-image-picker",
         {
           "photosPermission": "Cindy needs photo library access to attach images to remote sessions.",
-          "cameraPermission": "Cindy needs camera access to attach photos to remote sessions.",
+          "cameraPermission": "Cindy needs camera access to take photos for remote sessions and to scan sign-in QR codes.",
           "microphonePermission": "Cindy needs microphone access for voice input in remote sessions."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Cindy needs camera access to take photos for remote sessions and to scan sign-in QR codes.",
+          "microphonePermission": "Cindy needs microphone access for voice input in remote sessions.",
+          "recordAudioAndroid": false,
+          "barcodeScannerEnabled": true
         }
       ],
       [

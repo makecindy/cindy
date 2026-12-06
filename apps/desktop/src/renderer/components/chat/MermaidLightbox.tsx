@@ -1,4 +1,4 @@
-import { isLightboxCovered } from '@/lib/lightboxLayer';
+import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { usePreviewFocusReturn } from './PreviewChrome';
 import { PlaintextEditor } from '@/components/markdown/PlaintextEditor';
 /**
@@ -75,6 +75,7 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
   const isWheelingRef = useRef(false);
   const wheelIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
+  useLightboxLayerPresence();
   const stageRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<LightboxViewport>({ scale: 1, tx: 0, ty: 0 });

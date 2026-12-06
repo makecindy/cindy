@@ -8,7 +8,8 @@ import { RichContentRuntime } from '@/session/richContentRuntime';
 import { SelectionQuoteContext } from '@/session/selectionQuote';
 import { parseMobileMarkdown } from '@/session/messageMarkdown';
 import { buildMessageContentLayout } from '@/session/messageContentLayout';
-import { lightColors } from '@/theme/tokens';
+import { ReadingScaleContext } from '@/theme/ReadingScaleContext';
+import { type ReadingScale, lightColors } from '@/theme/tokens';
 import { buildTableMessageContent, parseTableMessageObservation, supportsTableMessageDocument, tableMessageCss,
   TABLE_MESSAGE_SHELL, tableMessageUpdateScript, type TableMessageDocument } from '@/session/tableMessageHtml';
 
@@ -227,13 +228,14 @@ describe('actual message carrier lifecycle', () => {
     runtime = new RichContentRuntime(); root = createRoot(document.createElement('div'));
   });
   afterEach(() => { act(() => root.unmount()); runtime.clear(); vi.useRealTimers(); });
-  const draw = (text = source, visible = true, advance = 250) => {
-    act(() => root.render(createElement(RichContentContext.Provider, { value: runtime },
+  const draw = (text = source, visible = true, advance = 250, step: ReadingScale = 'md') => {
+    act(() => root.render(createElement(ReadingScaleContext.Provider, { value: step },
+      createElement(RichContentContext.Provider, { value: runtime },
       createElement(TableDocumentRowContext.Provider, { value: { key: 'row', visible, pin: native.pin } },
         createElement(SelectionQuoteContext.Provider, { value: context },
           createElement(TableView, { text, blocks: parseMobileMarkdown(text), layout,
             documentKey: 'one-message', selectable: true, initialHeight: 120,
-            onReadyChange: ready, onFailure: fail }))))));
+            onReadyChange: ready, onFailure: fail })))))));
     act(() => native.layout({ nativeEvent: { layout: { width: 360 } } }));
     act(() => vi.advanceTimersByTime(advance));
   };
@@ -267,6 +269,25 @@ describe('actual message carrier lifecycle', () => {
     send({ kind: 'height', revision: oldRevision, height: 800, width: 360, slots: [] });
     expect(native.height).not.toBe(800);
   });
+  // Changing only the reading setting must issue a new CSS/height revision
+  // for the same Android document, even when Dynamic Type is already capped.
+  it('reflows and remeasures the same message after a reading size change', () => {
+    native.fontScale = 1.6;
+    draw();
+    const old = load();
+    draw(source, true, 250, 'xl');
+    const current = payload();
+    expect(current.revision).not.toBe(old.revision);
+    const css = document.createElement('style');
+    css.textContent = current.css;
+    document.head.append(css);
+    expect(getComputedStyle(document.body).fontSize).toBe('25.5px');
+    expect(getComputedStyle(document.body).lineHeight).toBe('39px');
+    css.remove();
+    send({ kind: 'height', revision: old.revision, height: 900, width: 360, slots: [] });
+    expect(native.height).not.toBe(900);
+  });
+
   it('keeps the new carrier pinned when an old carrier in the same message releases its range', () => {
     let list!: ReturnType<typeof useTableDocumentList>;
     function Probe() { list = useTableDocumentList(runtime); return null; }

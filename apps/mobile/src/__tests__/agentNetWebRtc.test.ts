@@ -1,0 +1,182 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import {
+  AgentNetWebRtcOverlay, AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY,
+  DEFAULT_CLOUDFLARE_STUN_SERVERS,
+} from '@cindy/agent-net/portable';
+import type { NativeRtcEvent } from '../../modules/cindy-remote-presentation/src';
+import { createMobileAgentNetWebRtc } from '@/device-link/agentNetWebRtc';
+
+const fake = vi.hoisted(() => ({
+  module: {} as Record<string, unknown>, relay: false, request: vi.fn(),
+  listeners: new Set<(event: NativeRtcEvent) => void>(),
+  state: { currentState: 'active', listeners: new Set<(state: string) => void>() },
+}));
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => fake.module }));
+vi.mock('react-native', () => ({ AppState: {
+  get currentState() { return fake.state.currentState; },
+  addEventListener: (_type: string, listener: (state: string) => void) => {
+    fake.state.listeners.add(listener); return { remove: () => fake.state.listeners.delete(listener) };
+  },
+} }));
+vi.mock('@/api/client', () => ({ apiFetchRaw: fake.request }));
+vi.mock('@/config/env', () => ({ getOfficialDeviceLinkApiBaseUrl: () => 'https://official.example.test' }));
+vi.mock('@/device-link/selfHostedRelayRouting', () => ({ getActiveSelfHostedRelay: () => fake.relay ? {} : null }));
+
+const native = {
+  rtcOffer: vi.fn(async (_id: string, _servers: unknown) => 'unit-offer'),
+  rtcAnswer: vi.fn(async () => {}), rtcSend: vi.fn(() => true), rtcClose: vi.fn(), rtcSuspend: vi.fn(),
+  addListener: (_name: string, listener: (event: NativeRtcEvent) => void) => {
+    fake.listeners.add(listener); return { remove: () => fake.listeners.delete(listener) };
+  },
+};
+const getAccessToken = vi.fn(async () => 'unit-only');
+const credentials = (label: string, urls = ['turns:turn.cloudflare.com:443?transport=tcp']) =>
+  ({ urls, username: label, credential: 'unit-only' });
+const config = (label: string, urls?: string[]) =>
+  ({ iceServers: [credentials(label, urls)], expiresAt: new Date(Date.now() + 180_000).toISOString() });
+const runtime = (getToken: () => Promise<string | null> = getAccessToken, guard = () => {}) =>
+  createMobileAgentNetWebRtc(getToken, guard, async () => true)!;
+const events = () => ({ open: vi.fn(), routeChanged: vi.fn(), writable: vi.fn(), datagram: vi.fn(), closed: vi.fn() });
+const emit = (event: NativeRtcEvent) => { for (const listener of fake.listeners) listener(event); };
+
+beforeEach(() => {
+  vi.useFakeTimers(); vi.clearAllMocks();
+  fake.request.mockReset(); fake.relay = false; fake.state.currentState = 'active';
+  Object.assign(fake.module, native);
+});
+afterEach(() => {
+  fake.state.listeners.clear(); fake.listeners.clear(); vi.useRealTimers();
+});
+
+it('leaves old binaries, partial native upgrades and self-hosted routes on the original transport', () => {
+  for (const method of ['rtcOffer', 'rtcSend', 'rtcSuspend']) {
+    delete fake.module[method];
+    expect(runtime()).toBeUndefined();
+    Object.assign(fake.module, native);
+  }
+  fake.relay = true;
+  expect(runtime()).toBeUndefined();
+  expect(fake.listeners.size).toBe(0);
+  expect(getAccessToken).not.toHaveBeenCalled();
+  expect(fake.request).not.toHaveBeenCalled();
+});
+
+it('shares one lazy official credential request across peers and renews before expiry', async () => {
+  const rtc = runtime();
+  fake.request.mockResolvedValueOnce(config('first')).mockImplementation(async () => config('renewed'));
+  expect(fake.request).not.toHaveBeenCalled();
+  const both = await Promise.all([rtc.loadIceServers(), rtc.loadIceServers()]);
+  expect(both).toEqual([[credentials('first')], [credentials('first')]]);
+  expect(fake.request).toHaveBeenCalledExactlyOnceWith('/api/device-link/ice-servers', expect.objectContaining({
+    baseUrl: 'https://official.example.test', token: 'unit-only', cache: 'no-store', redirect: 'error',
+  }));
+  await vi.advanceTimersByTimeAsync(59_999);
+  expect(await rtc.loadIceServers()).toEqual(both[0]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await rtc.loadIceServers()).toEqual([credentials('renewed')]);
+  expect(getAccessToken).toHaveBeenCalledTimes(2);
+  rtc.dispose();
+});
+
+it.each(['empty', 'expired', 'unknown-host', 'unavailable'] as const)(
+  'offers only Cloudflare STUN when official TURN is %s, without a per-peer request storm', async mode => {
+    const rtc = runtime();
+    if (mode === 'unavailable') fake.request.mockRejectedValue(new Error('unavailable'));
+    else fake.request.mockResolvedValue(mode === 'empty' ? { iceServers: [], expiresAt: null }
+      : mode === 'expired' ? { ...config('old'), expiresAt: new Date(Date.now()).toISOString() }
+      : config('bad', ['turns:unknown.example.test:443?transport=tcp']));
+    const session = rtc.create('peer', events());
+    await session.offer(await rtc.loadIceServers());
+    expect(await rtc.loadIceServers()).toEqual(DEFAULT_CLOUDFLARE_STUN_SERVERS);
+    expect(native.rtcOffer).toHaveBeenCalledWith(expect.any(String), DEFAULT_CLOUDFLARE_STUN_SERVERS);
+    expect(fake.request).toHaveBeenCalledOnce();
+    rtc.dispose();
+  });
+
+it('never allocates STUN or TURN when the official route becomes self-hosted while acquiring a token', async () => {
+  let release!: (token: string) => void;
+  const token = new Promise<string>(resolve => { release = resolve; });
+  const requestToken = vi.fn(() => token);
+  const rtc = runtime(requestToken);
+  const overlay = new AgentNetWebRtcOverlay({ role: 'initiator', runtime: rtc });
+  const sendControl = vi.fn();
+  let directUdp = true;
+  overlay.attachPeer('desktop', { sendControl, deliverDatagram() {}, relayRttMs: () => 20, isDirectUdp: () => directUdp });
+  overlay.onControl('desktop', { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(requestToken).not.toHaveBeenCalled();
+  directUdp = false;
+  overlay.setDirectUdp('desktop', false);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(requestToken).toHaveBeenCalledOnce();
+  fake.relay = true;
+  release('stale-token');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fake.request).not.toHaveBeenCalled();
+  expect(native.rtcOffer).not.toHaveBeenCalled();
+  expect(sendControl.mock.calls.some(([message]) => message.rtcSignal?.action === 'offer')).toBe(false);
+  expect(overlay.isActive('desktop')).toBe(false);
+  overlay.close(); rtc.dispose();
+});
+
+it('blocks the shared STUN fallback too when the primary endpoint identifies itself as self-hosted', async () => {
+  const rtc = createMobileAgentNetWebRtc(getAccessToken, () => {}, async () => false)!;
+  const session = rtc.create('desktop', events());
+  await expect(rtc.loadIceServers()).rejects.toThrow('RTC_UNAVAILABLE');
+  await expect(session.offer(DEFAULT_CLOUDFLARE_STUN_SERVERS)).rejects.toThrow('RTC_UNAVAILABLE');
+  expect(getAccessToken).not.toHaveBeenCalled();
+  expect(native.rtcOffer).not.toHaveBeenCalled();
+  rtc.dispose();
+});
+
+it('discards a late ICE response without poisoning the next generation or leaking its token', async () => {
+  let finish!: (value: ReturnType<typeof config>) => void;
+  fake.request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const old = runtime();
+  const stale = expect(old.loadIceServers()).rejects.toThrow('RTC_UNAVAILABLE');
+  await vi.advanceTimersByTimeAsync(0);
+  const oldSignal = fake.request.mock.calls[0][1].signal;
+  old.dispose();
+  expect(oldSignal.aborted).toBe(true);
+  const fresh = runtime(async () => 'new-unit-token');
+  fake.request.mockResolvedValue(config('new'));
+  expect(await fresh.loadIceServers()).toEqual([credentials('new')]);
+  finish(config('stale'));
+  await stale;
+  expect(await fresh.loadIceServers()).toEqual([credentials('new')]);
+  expect(fake.request.mock.calls.map(([, options]) => options.token)).toEqual(['unit-only', 'new-unit-token']);
+  fresh.dispose();
+});
+
+it('passes binary frames, backpressure and route changes; background release fences stale native events', async () => {
+  const rtc = runtime(), peer = events();
+  const session = rtc.create('desktop', peer);
+  await session.offer(DEFAULT_CLOUDFLARE_STUN_SERVERS);
+  const id = native.rtcOffer.mock.calls[0][0], frame = Uint8Array.of(0, 220);
+  emit({ id, type: 'open', route: 'turn' });
+  emit({ id, type: 'route', route: 'direct' });
+  emit({ id, type: 'writable', ok: false });
+  emit({ id, type: 'datagram', frame });
+  expect(peer.open).toHaveBeenCalledWith({ route: 'turn' });
+  expect(peer.routeChanged).toHaveBeenCalledWith('direct');
+  expect(peer.writable).toHaveBeenCalledWith(false);
+  expect(peer.datagram).toHaveBeenCalledWith(frame);
+  expect(session.send(frame)).toBe(false);
+  emit({ id, type: 'writable', ok: true });
+  expect(session.send(new Uint8Array(16_385))).toBe(false);
+  expect(session.send(frame)).toBe(true);
+  expect(native.rtcSend).toHaveBeenCalledExactlyOnceWith(id, frame);
+  fake.state.currentState = 'background';
+  for (const listener of fake.state.listeners) listener('background');
+  expect(peer.closed).toHaveBeenCalledOnce();
+  expect(session.send(frame)).toBe(false);
+  emit({ id, type: 'datagram', frame });
+  expect(peer.datagram).toHaveBeenCalledOnce();
+  expect(() => rtc.create('background', events())).toThrow('RTC_UNAVAILABLE');
+  fake.state.currentState = 'active';
+  const next = rtc.create('desktop', events());
+  await next.offer(DEFAULT_CLOUDFLARE_STUN_SERVERS);
+  expect(native.rtcOffer.mock.calls[1][0]).not.toBe(id);
+  rtc.dispose();
+  expect(fake.listeners.size).toBe(0);
+});

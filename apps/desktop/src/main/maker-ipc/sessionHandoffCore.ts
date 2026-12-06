@@ -1,4 +1,6 @@
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import type { AgentKind, Effort, EngineKind, PermissionMode } from '@cindy/maker-core';
+import type { SessionRuntimeSnapshot } from '@cindy/mcps';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { z } from 'zod';
 import { remoteSessionCreationSchema, creationOperation, type RemoteSessionCreated } from '../../shared/remoteSessionCreation.js';
@@ -6,13 +8,31 @@ import type { createRemoteSessionOpener } from './remoteSessionCreation.js';
 import { matchesForwardedRequest, readForwardedRequestSource, type AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import { DL_SESSION_HANDOFF_CHANNEL } from '@cindy/device-link';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
-import { sanitizeSourceName } from '@cindy/maker-shared/message-source';
-import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
+import { sanitizeSourceMessageClientId, sanitizeSourceName } from '@cindy/maker-shared/message-source';
+import { buildSessionCreatedBy } from '../../shared/sessionOrigin.js';
+import type { AgentInputQueuedMessage, QuietTurnArchiveInput } from '../../shared/agentInputQueue.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { hasRemoteBotSessionLookup } from '../device-link/remoteBotSessionBoundary.js';
 import { requireObject, throwIpcError } from '../utils/ipcValidate.js';
-import type { TaskActionDeliveryGuard } from './taskActionAuthorization.js';
-import { validateRemoteTaskActionReceipt } from './remoteTaskActionReceipt.js';
+import { taskActionRevocationCode, type TaskActionDeliveryGuard } from './taskActionAuthorization.js';
+import { RemoteTaskActionSourceControlDisabled, validateRemoteTaskActionReceipt } from './remoteTaskActionReceipt.js';
+import { PluginFollowUpLookupError } from './pluginFollowUpLookupError.js';
+import { uiText } from '../uiText.js';
+import type { SessionContextWindowResult, SessionContextWindowSetResult } from './sessionControlService.js';
+import type { SessionContextWindowRequest } from './sessionContextWindowControl.js';
+import type {
+  SessionControlRemotePluginCaller,
+  SessionControlRemoteSteerSender,
+  SessionQueuedMessageControlResult,
+  SessionRuntimeResult,
+  SessionRuntimeSetResult,
+  SessionSteerResult,
+  SessionStopResult,
+} from './sessionControlService.js';
+import type {
+  SessionQueueMoveResult,
+  SessionQueueSteerResult,
+} from './sessionQueueControl.js';
 
 /**
  * `maker:session:handoff` 的被控端业务体：同账号另一台电脑上的任务，把一条消息发给
@@ -25,7 +45,17 @@ import { validateRemoteTaskActionReceipt } from './remoteTaskActionReceipt.js';
  */
 const MAX_MESSAGE_CHARS = 200_000;
 
+function initialTaskActionReceiptRejection(error: unknown) {
+  const message = error instanceof RemoteTaskActionSourceControlDisabled
+    ? uiText('ipcError.taskActionSourceControlOff',
+      'Remote control is off on the computer that started this action. To continue, open the target task and perform the action there.')
+    : 'Task action authorization expired; no message was sent.';
+  return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message } as const;
+}
+
 export interface SessionHandoffSendParams {
+  /** Host-only: runs synchronously immediately before the forced queue admission. */
+  assertDispatchCurrent?: () => void;
   autoReviewUserText: AgentRequestReceipt | string;
   clientId?: string;
   forceQueue?: boolean;
@@ -36,6 +66,8 @@ export interface SessionHandoffSendParams {
   sourcePlugin?: AgentInputQueuedMessage['sourcePlugin'];
   inheritTargetPlanMode?: true;
   resumeWithStoredPermissionMode: true;
+  silent?: boolean;
+  quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
 }
 
 export type SessionHandoffSendResult =
@@ -48,6 +80,143 @@ export type SessionHandoffSendResult =
     } & Partial<Omit<RemoteSessionCreated, 'agentKind'>>)
   | { ok: false; errorCode: string; message: string };
 
+type SessionHandoffHostFailure = {
+  ok: false;
+  errorCode: 'HOST_NOT_READY' | 'INTERNAL';
+  message: string;
+};
+
+export interface SessionHandoffControlDeps {
+  getSessionRuntime(params: { targetSessionId: string }): Promise<
+    | SessionRuntimeResult
+    | { ok: true; runtime: SessionRuntimeSnapshot<EngineKind> }
+    | SessionHandoffHostFailure
+  >;
+  setSessionRuntime(params: {
+    targetSessionId: string;
+    expectedGeneration?: number;
+    beforeMutation?: () => Promise<void>;
+    patch: {
+      harness?: AgentKind;
+      agentDeviceId?: string | null;
+      model?: string;
+      modelGroup?: string | null;
+      providerId?: string | null;
+      effort?: Effort | null;
+      fastMode?: boolean | 'ultrafast';
+      permissionMode?: PermissionMode;
+    };
+  }): Promise<SessionRuntimeSetResult<EngineKind> | SessionHandoffHostFailure>;
+  stopSessionTurn(params: {
+    targetSessionId: string;
+    beforeMutation?: () => Promise<void>;
+  }): Promise<SessionStopResult | SessionHandoffHostFailure>;
+  controlSession(params: {
+    targetSessionId: string;
+    action: 'pause' | 'resume' | 'retry' | 'compact';
+    instructions?: string;
+    beforeMutation?: () => Promise<void>;
+    remotePluginCaller?: SessionControlRemotePluginCaller;
+  }): Promise<{ ok: true; result: unknown } | { ok: false; errorCode: string; message: string; data?: Record<string, unknown> }>;
+  listSessionQueue(sessionId: string): Promise<
+    | { ok: true; messages: unknown[] }
+    | { ok: false; errorCode: string; message: string }
+  >;
+  steerSession(params: {
+    targetSessionId: string;
+    message: string;
+    queuedMessageId?: string;
+    remoteSender?: SessionControlRemoteSteerSender;
+    taskActionDeliveryGuard?: TaskActionDeliveryGuard;
+    beforeMutation?: () => Promise<void>;
+  }): Promise<SessionSteerResult | SessionHandoffHostFailure>;
+  updateQueuedMessage(params: {
+    callerSessionId?: string;
+    targetSessionId: string;
+    queuedMessageId: string;
+    message: string;
+    remotePluginCaller?: SessionControlRemotePluginCaller;
+    remoteCapturedRequest?: AgentRequestReceipt;
+    taskActionDeliveryGuard?: TaskActionDeliveryGuard;
+    beforeMutation?: () => Promise<void>;
+  }): Promise<SessionQueuedMessageControlResult | SessionHandoffHostFailure>;
+  cancelQueuedMessage(params: {
+    callerSessionId?: string;
+    targetSessionId: string;
+    queuedMessageId: string;
+    remotePluginCaller?: SessionControlRemotePluginCaller;
+    beforeMutation?: () => Promise<void>;
+  }): Promise<SessionQueuedMessageControlResult | SessionHandoffHostFailure>;
+  steerQueuedMessage(params: {
+    callerSessionId?: string;
+    targetSessionId: string;
+    queuedMessageId: string;
+    remotePluginCaller?: SessionControlRemotePluginCaller;
+    beforeMutation?: () => Promise<void>;
+  }): Promise<SessionQueueSteerResult | { ok: false; errorCode: 'NOT_FOUND'; message: string } | SessionHandoffHostFailure>;
+  moveQueuedMessage(params: {
+    callerSessionId?: string;
+    targetSessionId: string;
+    queuedMessageId: string;
+    position: number;
+    remotePluginCaller?: SessionControlRemotePluginCaller;
+    beforeMutation?: () => Promise<void>;
+  }): Promise<SessionQueueMoveResult | { ok: false; errorCode: 'NOT_FOUND'; message: string } | SessionHandoffHostFailure>;
+  holdQueuedMessage(params: {
+    callerSessionId?: string;
+    targetSessionId: string;
+    queuedMessageId: string;
+    remotePluginCaller?: SessionControlRemotePluginCaller;
+    beforeMutation?: () => Promise<void>;
+  }): Promise<SessionQueuedMessageControlResult | SessionHandoffHostFailure>;
+  isSelfDeviceId?(deviceId: string): boolean;
+  /** set-runtime 接受 modelGroup=null（退出智能路由托管）。 */
+  supportsModelGroupDetach?: boolean;
+  /** 任务窗口档位（与上下文圆环浮层同一条链路）。缺省 = 不支持，不申报 sessionControlContextWindow。 */
+  getSessionContextWindow?(params: { targetSessionId: string }): Promise<SessionContextWindowResult | SessionHandoffHostFailure>;
+  setSessionContextWindow?(params: {
+    targetSessionId: string;
+    window: SessionContextWindowRequest;
+    beforeMutation?: () => Promise<void>;
+  }): Promise<SessionContextWindowSetResult | SessionHandoffHostFailure>;
+}
+
+const SESSION_CONTROL_ACTIONS = new Set([
+  'get-context-window',
+  'set-context-window',
+  'get-runtime',
+  'set-runtime',
+  'stop-turn',
+  'control-session',
+  'list-queue',
+  'steer',
+  'queue-update',
+  'queue-cancel',
+  'queue-steer',
+  'queue-move',
+  'queue-hold',
+]);
+
+const EFFORT_VALUES = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+const PERMISSION_MODES = ['ask', 'default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'] as const;
+
+const sessionControlRuntimePatchSchema = z.object({
+  harness: z.enum(['claude-code', 'codex', 'pi']).optional(),
+  agentDeviceId: z.string().min(1).max(256).nullable().optional(),
+  model: z.string().min(1).max(256).optional(),
+  // null = 退出智能路由托管（2026-12-06，发送方先看 sessionControlModelGroupDetach）。
+  modelGroup: z.string().trim().min(1).max(64).nullable().optional(),
+  providerId: z.string().min(1).max(256).nullable().optional(),
+  effort: z.enum(EFFORT_VALUES).nullable().optional(),
+  fastMode: z.union([z.boolean(), z.literal('ultrafast')]).optional(),
+  permissionMode: z.enum(PERMISSION_MODES).optional(),
+}).strict();
+
+const sessionControlActionSchema = z.object({
+  action: z.enum(['pause', 'resume', 'retry', 'compact']),
+  instructions: z.string().max(32768).optional(),
+}).strict();
+
 function boundedString(value: unknown, name: string, max: number): string {
   if (typeof value !== 'string' || !value.trim() || value.length > max) {
     throwIpcError('INVALID_PARAMS', `Invalid ${name}`);
@@ -55,19 +224,69 @@ function boundedString(value: unknown, name: string, max: number): string {
   return value as string;
 }
 
+function parseHandoffSender(raw: unknown, hasRequestSource: boolean) {
+  const sender = requireObject(raw, 'sender');
+  // 任务 id 是不透明字符串（IM 任务的 id 可以很长）；只拒绝会伪造设备前缀或说明结构的写法。
+  const plugin = sender.kind === 'plugin';
+  const senderPluginId = plugin ? boundedString(sender.pluginId, 'sender.pluginId', 512) : undefined;
+  const senderSessionId = plugin ? undefined : boundedString(sender.sessionId, 'sender.sessionId', 512);
+  const actorId = senderPluginId ?? senderSessionId!;
+  if (actorId.includes('::') || /[\s()「」]/.test(actorId) || (plugin && (sender.sessionId !== undefined || hasRequestSource))) {
+    throwIpcError('INVALID_PARAMS', 'Invalid sender.sessionId');
+  }
+  return {
+    plugin,
+    senderPluginId,
+    senderSessionId,
+    senderSessionTitle: sanitizeSourceName(sender.title),
+    senderMessageClientId: plugin ? undefined : sanitizeSourceMessageClientId(sender.messageClientId),
+    senderPluginName: plugin ? sanitizeSourceName(sender.name) : undefined,
+    actor: plugin ? { pluginId: senderPluginId! } : { sessionId: senderSessionId! },
+  };
+}
+
+export interface SessionHandoffHostDiagnosticsDeps {
+  getPluginRuntimeStatus(pluginId?: string): Promise<unknown>;
+  readHostLogs(options: {
+    date?: string;
+    lines?: number;
+    query?: string;
+    scope?: string;
+    level?: 'debug' | 'info' | 'warn' | 'error';
+  }): Promise<unknown>;
+}
+
+const hostDiagnosticsLogsOptionsSchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  lines: z.number().int().min(1).max(200).optional(),
+  query: z.string().min(1).max(200).optional(),
+  scope: z.string().min(1).max(100).optional(),
+  level: z.enum(['debug', 'info', 'warn', 'error']).optional(),
+}).strict();
+
 export function createSessionHandoffHandler(deps: {
   send(params: SessionHandoffSendParams): Promise<SessionHandoffSendResult>;
+  /** Host-only, after authenticating an existing task's inbound message. */
+  sendTaskReturn?(params: SessionHandoffSendParams, assertAccess: () => void): Promise<SessionHandoffSendResult>;
   create?: ReturnType<typeof createRemoteSessionOpener>;
   supportsPluginEngineCreate?: boolean;
+  supportsModelGroupCreate?: boolean;
+  supportsAsyncWorktreeCreate?: boolean;
   refineTitle?(sessionId: string, subject: string, initialTitle: string): void;
   listProjects?(options: { includeHidden: boolean; offset: number; limit: number }): Promise<unknown>;
-  captureAccess?(controllerDeviceId: string): () => void;
-  validate?(controllerDeviceId: string, input: { receiptId: string; sessionId?: string; pluginId?: string; targetSessionId: string; message: string; release?: boolean; operation?: string }, assertAccess?: () => void): Promise<boolean>;
-}) {
+  sessionControl?: SessionHandoffControlDeps;
+  hostDiagnostics?: SessionHandoffHostDiagnosticsDeps;
+  captureAccess?(controllerDeviceId: string, write?: boolean): () => void;
+  validate?(controllerDeviceId: string, input: { receiptId: string; sessionId?: string; pluginId?: string; targetSessionId: string; message: string; release?: boolean; operation?: string }, assertAccess?: () => void, explainSourceControlDisabled?: boolean): Promise<boolean>;
+}, sharedClaimed?: Map<string, number>) {
   // Claim before the first await. The sender receipt expires after one hour; retain
   // claims longer so transport replay cannot enqueue a second copy in that lifetime.
-  const claimed = new Map<string, number>();
-  return async (controllerDeviceId: string, value: unknown): Promise<SessionHandoffSendResult> => {
+  const claimed = sharedClaimed ?? new Map<string, number>();
+  return async (
+    controllerDeviceId: string,
+    value: unknown,
+    controllerDeviceName?: string,
+  ): Promise<SessionHandoffSendResult> => {
     const request = requireObject(value, 'request');
     const targetSessionId = boundedString(request.sessionId, 'sessionId', 512);
     const creation = request.action === 'create' ? remoteSessionCreationSchema.parse(request.create) : undefined;
@@ -84,31 +303,31 @@ export function createSessionHandoffHandler(deps: {
     if (request.requestSource !== undefined && (!requestSource || !matchesForwardedRequest(requestSource, body)))
       throwIpcError('INVALID_PARAMS', 'Request source does not match the forwarded body');
     const message = body;
-    const sender = requireObject(request.sender, 'sender');
-    // 任务 id 是不透明字符串（IM 任务的 id 可以很长）；只拒绝会伪造设备前缀或说明结构的写法。
-    const plugin = sender.kind === 'plugin';
-    const senderPluginId = plugin ? boundedString(sender.pluginId, 'sender.pluginId', 512) : undefined;
-    const senderSessionId = plugin ? undefined : boundedString(sender.sessionId, 'sender.sessionId', 512);
-    const actorId = senderPluginId ?? senderSessionId!;
-    if (actorId.includes('::') || /[\s()「」]/.test(actorId) || (plugin && (sender.sessionId !== undefined || request.requestSource !== undefined))) {
-      throwIpcError('INVALID_PARAMS', 'Invalid sender.sessionId');
+    if (request.silent !== undefined && typeof request.silent !== 'boolean') {
+      throwIpcError('INVALID_PARAMS', 'silent must be a boolean');
     }
-    const senderSessionTitle = sanitizeSourceName(sender.title);
-    const senderPluginName = plugin ? sanitizeSourceName(sender.name) : undefined;
-    const actor = plugin ? { pluginId: senderPluginId! } : { sessionId: senderSessionId! };
+    const silent = request.silent === true;
+    const { plugin, senderPluginId, senderSessionId, senderSessionTitle, senderMessageClientId, senderPluginName, actor } =
+      parseHandoffSender(request.sender, request.requestSource !== undefined);
     if (typeof request.taskActionReceipt !== 'string' || !deps.validate) {
       return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization is required; update the sending computer.' };
     }
     const receiptId = boundedString(request.taskActionReceipt, 'taskActionReceipt', 128);
     for (const [key, expires] of claimed) if (expires <= Date.now()) claimed.delete(key);
     const claimKey = JSON.stringify([controllerDeviceId, receiptId]);
-    if (claimed.has(claimKey) || claimed.size >= 1024)
-      return { ok: false, errorCode: creation ? 'DELIVERY_UNKNOWN' : 'UNSUPPORTED_CAPABILITY', message: 'Task action already claimed or pending limit reached; inspect the target before retrying.' };
+    if (claimed.has(claimKey))
+      return { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'Task action already claimed; inspect the target before retrying.' };
+    if (claimed.size >= 1024)
+      return { ok: false, errorCode: creation ? 'DELIVERY_UNKNOWN' : 'UNSUPPORTED_CAPABILITY', message: 'Pending task action limit reached; inspect the target before retrying.' };
     const assertAccess = deps.captureAccess?.(controllerDeviceId);
-    claimed.set(claimKey, Date.now() + 2 * 60 * 60_000);
-    const taskActionDeliveryGuard: TaskActionDeliveryGuard = async () => {
+    const claimUntil = Date.now() + 2 * 60 * 60_000;
+    claimed.set(claimKey, claimUntil);
+    const releaseLocalClaim = () => {
+      if (claimed.get(claimKey) === claimUntil) claimed.delete(claimKey);
+    };
+    const taskActionDeliveryGuard = async (explainSourceControlDisabled = false) => {
       assertAccess?.();
-      if (!await deps.validate!(controllerDeviceId, { receiptId, ...actor, targetSessionId, message: body, ...(operation ? { operation } : {}) }, assertAccess))
+      if (!await deps.validate!(controllerDeviceId, { receiptId, ...actor, targetSessionId, message: body, ...(operation ? { operation } : {}) }, assertAccess, explainSourceControlDisabled))
         throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
       assertAccess?.();
     };
@@ -117,23 +336,41 @@ export function createSessionHandoffHandler(deps: {
       // Once the sender forgets the receipt, a replay fails validation even after
       // removing our claim. Failed release keeps the original expiry as fallback.
       if (await deps.validate!(controllerDeviceId, { receiptId, ...actor,
-        targetSessionId, message: body, release: true, ...(operation ? { operation } : {}) }, assertAccess)) claimed.delete(claimKey);
+        targetSessionId, message: body, release: true, ...(operation ? { operation } : {}) }, assertAccess)) releaseLocalClaim();
     };
-    try { await taskActionDeliveryGuard(); } catch {
-      return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization expired; no message was sent.' };
+    try { await taskActionDeliveryGuard(true); } catch (error) {
+      return initialTaskActionReceiptRejection(error);
     }
     const titleOwner = deps.refineTitle && creation && !plugin && !creation.title?.trim() ? getCurrentDbClientSnapshot() : null;
     let created: RemoteSessionCreated | undefined;
     if (creation) {
       const initial = !plugin && !creation.title?.trim() ? { ...creation, title: normalizeAutoTitle(body) } : creation;
-      const opened = await deps.create!(targetSessionId, initial, taskActionDeliveryGuard);
+      const createdBySession = !plugin
+        ? buildSessionCreatedBy({
+            sessionId: `${controllerDeviceId}::${senderSessionId}`,
+            title: senderSessionTitle,
+            deviceId: controllerDeviceId,
+            deviceName: controllerDeviceName,
+            messageClientId: senderMessageClientId,
+          })
+        : null;
+      const createOptions = {
+        ...(createdBySession ? { createdBySession } : {}),
+        ...(silent ? { silentPendingArchive: true } : {}),
+      };
+      const opened = await deps.create!(
+        targetSessionId,
+        initial,
+        taskActionDeliveryGuard,
+        Object.keys(createOptions).length > 0 ? createOptions : undefined,
+      );
       if (!opened.ok) {
         if (opened.errorCode !== 'DELIVERY_UNKNOWN') await taskActionDeliveryGuard.onSettled().catch(() => undefined);
         return opened;
       }
       created = opened;
     }
-    const result = await deps.send({
+    const sendParams: SessionHandoffSendParams = {
       autoReviewUserText: plugin ? body : { kind: 'agent-request', request: requestSource ?? { userText: null } },
       clientId: `remote-task-action:${receiptId}`,
       forceQueue: true,
@@ -144,13 +381,41 @@ export function createSessionHandoffHandler(deps: {
         ...(senderPluginName ? { name: senderPluginName } : {}) } } : { origin: {
         kind: 'session',
         senderSessionId: `${controllerDeviceId}::${senderSessionId}`,
+        ...(senderMessageClientId ? { senderMessageClientId } : {}),
         displayText: message,
         ...(senderSessionTitle ? { senderSessionTitle } : {}),
       } as NonNullable<AgentInputQueuedMessage['origin']> }),
       resumeWithStoredPermissionMode: true,
-    });
+      ...(silent
+        ? {
+            silent: true,
+            ...(creation
+              ? {
+                  quietArchiveOnSilentComplete: {
+                    startedAtMs: Date.now(),
+                    createdForSilentDispatch: true,
+                  },
+                }
+              : {}),
+          }
+        : {}),
+    };
+    let result: SessionHandoffSendResult;
+    if (!creation && !plugin && deps.sendTaskReturn) {
+      try {
+        result = await deps.sendTaskReturn(sendParams, () => assertAccess?.());
+      } catch (error) {
+        if (!(error instanceof PluginFollowUpLookupError)) throw error;
+        // Only this read attempt is known unsent. Leave the sender's receipt intact for revalidation.
+        releaseLocalClaim();
+        return { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'Could not check the existing delivery. The same receipt can be checked again.' };
+      }
+    } else {
+      result = await deps.send(sendParams);
+    }
     if (!result.ok) {
-      await taskActionDeliveryGuard.onSettled().catch(() => undefined);
+      // An uncertain existing-task delivery may still need its receipt at queue dispatch.
+      if (created || result.errorCode !== 'DELIVERY_UNKNOWN') await taskActionDeliveryGuard.onSettled().catch(() => undefined);
       return { ok: false, errorCode: created ? 'CREATED_NOT_DELIVERED' : result.errorCode,
         message: created ? `Task ${targetSessionId} was created; inspect its queue/history before sending again. ${result.message}` : result.message };
     }
@@ -169,17 +434,353 @@ export function createSessionHandoffHandler(deps: {
 }
 
 /**
+ * 同账号跨电脑任务运行控制与队列管理（sessionControlVersion: 1）。
+ * 目标任务 ID 必须位于顶层 `request.sessionId`，由 dispatch 层的隐藏伙伴边界统一拦截。
+ */
+async function handleRemoteSessionControlAction(
+  deps: Pick<Parameters<typeof createSessionHandoffHandler>[0], 'sessionControl' | 'captureAccess' | 'validate'>,
+  claimed: Map<string, number>,
+  controllerDeviceId: string,
+  request: Record<string, unknown>,
+): Promise<unknown> {
+  const control = deps.sessionControl;
+  if (!control) throwIpcError('UNSUPPORTED_CAPABILITY', 'Session control is unavailable');
+  const action = String(request.action);
+  const targetSessionId = boundedString(request.sessionId, 'sessionId', 512);
+  if (targetSessionId.includes('::')) {
+    throwIpcError('INVALID_PARAMS', 'Session control cannot forward to another device');
+  }
+  let assertAccess: (() => void) | undefined;
+  try {
+    assertAccess = deps.captureAccess?.(controllerDeviceId, action !== 'get-runtime' && action !== 'list-queue' && action !== 'get-context-window');
+  } catch {
+    return { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: 'Task action authorization expired.' };
+  }
+  const beforeMutation = async () => {
+    assertAccess?.();
+  };
+  const mapControlError = (error: unknown): { ok: false; errorCode: string; message: string } | null => {
+    const revoked = taskActionRevocationCode(error);
+    if (revoked) return { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: 'Task action authorization expired.' };
+    const code = (error as { code?: unknown } | null)?.code;
+    if (typeof code === 'string' && ['NOT_FOUND', 'UNSUPPORTED_CAPABILITY', 'PRECONDITION_FAILED', 'INVALID_PARAMS', 'HOST_NOT_READY'].includes(code)) {
+      return {
+        ok: false,
+        errorCode: code === 'INVALID_PARAMS' ? 'INVALID_ARGS' : code,
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
+    return null;
+  };
+
+  if (action === 'get-runtime' || action === 'list-queue') {
+    let result;
+    try {
+      result = action === 'get-runtime'
+        ? await control.getSessionRuntime({ targetSessionId })
+        : await control.listSessionQueue(targetSessionId);
+    } catch (error) {
+      const mapped = mapControlError(error);
+      if (!mapped) throw error;
+      result = mapped;
+    }
+    try { assertAccess?.(); } catch {
+      return { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: 'Task action authorization expired.' };
+    }
+    return result;
+  }
+
+  if (action === 'get-context-window' || action === 'set-context-window') {
+    if (!control.getSessionContextWindow || !control.setSessionContextWindow) {
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'Task context window control is unavailable');
+    }
+    const window = action === 'set-context-window' ? request.window : undefined;
+    if (action === 'set-context-window' && window !== 'default' && window !== 'max'
+      && (typeof window !== 'number' || !Number.isInteger(window) || window <= 0)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid context window');
+    }
+    let result;
+    try {
+      result = action === 'get-context-window'
+        ? await control.getSessionContextWindow({ targetSessionId })
+        : await control.setSessionContextWindow({ targetSessionId, window: window as SessionContextWindowRequest, beforeMutation });
+    } catch (error) {
+      const mapped = mapControlError(error);
+      if (!mapped) throw error;
+      result = mapped;
+    }
+    if (action === 'get-context-window') {
+      try { assertAccess?.(); } catch {
+        return { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: 'Task action authorization expired.' };
+      }
+    }
+    return result;
+  }
+
+  if (action === 'stop-turn') {
+    try {
+      return await control.stopSessionTurn({ targetSessionId, beforeMutation });
+    } catch (error) {
+      const mapped = mapControlError(error);
+      if (mapped) return mapped;
+      throw error;
+    }
+  }
+
+  if (action === 'control-session') {
+    const parsedControl = sessionControlActionSchema.safeParse(request.control);
+    if (!parsedControl.success) throwIpcError('INVALID_PARAMS', 'Invalid control_session action');
+    if (parsedControl.data.instructions !== undefined && parsedControl.data.action !== 'compact') {
+      throwIpcError('INVALID_PARAMS', 'instructions is only supported for compact');
+    }
+    let remotePluginCaller: SessionControlRemotePluginCaller | undefined;
+    if (request.sender !== undefined) {
+      const parsed = parseHandoffSender(request.sender, false);
+      if (parsed.plugin) {
+        remotePluginCaller = {
+          source: {
+            pluginId: `${controllerDeviceId}::${parsed.senderPluginId}`,
+            ...(parsed.senderPluginName ? { name: parsed.senderPluginName } : {}),
+          },
+          assertCurrent: () => { assertAccess?.(); },
+        };
+      }
+    }
+    try {
+      return await control.controlSession({
+        targetSessionId,
+        action: parsedControl.data.action,
+        ...(parsedControl.data.instructions !== undefined ? { instructions: parsedControl.data.instructions } : {}),
+        beforeMutation,
+        ...(remotePluginCaller ? { remotePluginCaller } : {}),
+      });
+    } catch (error) {
+      const mapped = mapControlError(error);
+      if (mapped) return mapped;
+      throw error;
+    }
+  }
+
+  if (action === 'set-runtime') {
+    const expectedGeneration = request.expectedGeneration;
+    if (expectedGeneration !== undefined && (typeof expectedGeneration !== 'number' || !Number.isInteger(expectedGeneration) || expectedGeneration < 0)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid expectedGeneration');
+    }
+    const parsedPatch = sessionControlRuntimePatchSchema.safeParse(request.patch);
+    if (!parsedPatch.success || Object.keys(parsedPatch.data).length === 0) {
+      throwIpcError('INVALID_PARAMS', 'Invalid runtime patch');
+    }
+    if (parsedPatch.data.modelGroup === null && Object.keys(parsedPatch.data).length !== 1) {
+      throwIpcError('INVALID_PARAMS', 'modelGroup=null must be sent on its own');
+    }
+    if (
+      parsedPatch.data.modelGroup !== undefined
+      && (
+        parsedPatch.data.harness !== undefined
+        || parsedPatch.data.agentDeviceId !== undefined
+        || parsedPatch.data.model !== undefined
+        || parsedPatch.data.providerId !== undefined
+      )
+    ) {
+      throwIpcError('INVALID_PARAMS', 'modelGroup cannot be combined with harness, model, providerId, or agentDeviceId');
+    }
+    if (parsedPatch.data.harness !== undefined && !parsedPatch.data.model?.trim()) {
+      throwIpcError('INVALID_PARAMS', 'harness requires a target model');
+    }
+    const rawAgentDeviceId = parsedPatch.data.agentDeviceId;
+    const normalizedPatch = {
+      ...parsedPatch.data,
+      ...(rawAgentDeviceId !== undefined
+        ? {
+            agentDeviceId:
+              rawAgentDeviceId === null || rawAgentDeviceId === 'local' || control.isSelfDeviceId?.(rawAgentDeviceId)
+                ? null
+                : rawAgentDeviceId,
+          }
+        : {}),
+    };
+    try {
+      return await control.setSessionRuntime({
+        targetSessionId,
+        ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+        beforeMutation,
+        patch: normalizedPatch,
+      });
+    } catch (error) {
+      const mapped = mapControlError(error);
+      if (mapped) return mapped;
+      throw error;
+    }
+  }
+
+  if (action === 'queue-cancel' || action === 'queue-steer' || action === 'queue-move' || action === 'queue-hold') {
+    const queuedMessageId = boundedString(request.queuedMessageId, 'queuedMessageId', 256);
+    const parsed = parseHandoffSender(request.sender, false);
+    const remotePluginCaller: SessionControlRemotePluginCaller | undefined = parsed.plugin
+      ? {
+          source: {
+            pluginId: `${controllerDeviceId}::${parsed.senderPluginId}`,
+            ...(parsed.senderPluginName ? { name: parsed.senderPluginName } : {}),
+          },
+          assertCurrent: () => { assertAccess?.(); },
+        }
+      : undefined;
+    const callerSessionId = parsed.plugin ? undefined : `${controllerDeviceId}::${parsed.senderSessionId}`;
+    try {
+      if (action === 'queue-cancel') {
+        return await control.cancelQueuedMessage({ callerSessionId, targetSessionId, queuedMessageId, remotePluginCaller, beforeMutation });
+      }
+      if (action === 'queue-steer') {
+        return await control.steerQueuedMessage({ callerSessionId, targetSessionId, queuedMessageId, remotePluginCaller, beforeMutation });
+      }
+      if (action === 'queue-hold') {
+        return await control.holdQueuedMessage({ callerSessionId, targetSessionId, queuedMessageId, remotePluginCaller, beforeMutation });
+      }
+      const position = request.position;
+      if (typeof position !== 'number' || !Number.isInteger(position) || position < 0) {
+        throwIpcError('INVALID_PARAMS', 'Invalid queue position');
+      }
+      return await control.moveQueuedMessage({ callerSessionId, targetSessionId, queuedMessageId, position, remotePluginCaller, beforeMutation });
+    } catch (error) {
+      const mapped = mapControlError(error);
+      if (mapped) return mapped;
+      throw error;
+    }
+  }
+
+  // action === 'steer' | 'queue-update': carry user/agent text and require a sender-verified receipt.
+  const body = boundedString(request.message, 'message', MAX_MESSAGE_CHARS);
+  const queuedMessageId = action === 'queue-update' ? boundedString(request.queuedMessageId, 'queuedMessageId', 256) : undefined;
+  const requestSource = readForwardedRequestSource(request.requestSource);
+  if (request.requestSource !== undefined && (!requestSource || !matchesForwardedRequest(requestSource, body))) {
+    throwIpcError('INVALID_PARAMS', 'Request source does not match the forwarded body');
+  }
+  const parsed = parseHandoffSender(request.sender, request.requestSource !== undefined);
+  if (typeof request.taskActionReceipt !== 'string' || !deps.validate) {
+    return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization is required; update the sending computer.' };
+  }
+  const receiptId = boundedString(request.taskActionReceipt, 'taskActionReceipt', 128);
+  const operation = action === 'steer' ? 'steer' : `queue-update:${queuedMessageId!}`;
+  for (const [key, expires] of claimed) if (expires <= Date.now()) claimed.delete(key);
+  const claimKey = JSON.stringify([controllerDeviceId, receiptId]);
+  if (claimed.has(claimKey) || claimed.size >= 1024) {
+    return {
+      ok: false,
+      errorCode: 'UNSUPPORTED_CAPABILITY',
+      message: 'Task action already claimed or pending limit reached; inspect the target before retrying.',
+    };
+  }
+  claimed.set(claimKey, Date.now() + 2 * 60 * 60_000);
+  const taskActionDeliveryGuard = async (explainSourceControlDisabled = false) => {
+    assertAccess?.();
+    if (!await deps.validate!(controllerDeviceId, { receiptId, ...parsed.actor, targetSessionId, message: body, operation }, assertAccess, explainSourceControlDisabled)) {
+      throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
+    }
+    assertAccess?.();
+  };
+  taskActionDeliveryGuard.onSettled = async () => {
+    assertAccess?.();
+    if (await deps.validate!(controllerDeviceId, { receiptId, ...parsed.actor, targetSessionId, message: body, release: true, operation }, assertAccess)) {
+      claimed.delete(claimKey);
+    }
+  };
+  try {
+    await taskActionDeliveryGuard(true);
+  } catch (error) {
+    return initialTaskActionReceiptRejection(error);
+  }
+
+  if (action === 'steer') {
+    const remoteSender: SessionControlRemoteSteerSender = parsed.plugin
+      ? {
+          kind: 'plugin',
+          sourcePlugin: {
+            pluginId: `${controllerDeviceId}::${parsed.senderPluginId}`,
+            ...(parsed.senderPluginName ? { name: parsed.senderPluginName } : {}),
+          },
+          autoReviewUserText: body,
+        }
+      : {
+          kind: 'session',
+          senderSessionId: `${controllerDeviceId}::${parsed.senderSessionId}`,
+          ...(parsed.senderSessionTitle ? { senderSessionTitle: parsed.senderSessionTitle } : {}),
+          ...(parsed.senderMessageClientId ? { senderMessageClientId: parsed.senderMessageClientId } : {}),
+          autoReviewUserText: { kind: 'agent-request', request: requestSource ?? { userText: null } },
+        };
+    try {
+      return await control.steerSession({
+        targetSessionId,
+        message: body,
+        queuedMessageId: `remote-task-action:${receiptId}`,
+        remoteSender,
+        taskActionDeliveryGuard,
+        beforeMutation: taskActionDeliveryGuard,
+      });
+    } catch (error) {
+      const mapped = mapControlError(error);
+      if (mapped) return mapped;
+      throw error;
+    } finally {
+      // Same-turn steer never lingers in the queue; release the receipt once settled.
+      await taskActionDeliveryGuard.onSettled?.().catch(() => undefined);
+    }
+  }
+
+  // action === 'queue-update'
+  const remotePluginCaller: SessionControlRemotePluginCaller | undefined = parsed.plugin
+    ? {
+        source: {
+          pluginId: `${controllerDeviceId}::${parsed.senderPluginId}`,
+          ...(parsed.senderPluginName ? { name: parsed.senderPluginName } : {}),
+        },
+        assertCurrent: () => { assertAccess?.(); },
+      }
+    : undefined;
+  let result: SessionQueuedMessageControlResult | SessionHandoffHostFailure;
+  try {
+    result = await control.updateQueuedMessage({
+      callerSessionId: parsed.plugin ? undefined : `${controllerDeviceId}::${parsed.senderSessionId}`,
+      targetSessionId,
+      queuedMessageId: queuedMessageId!,
+      message: body,
+      remotePluginCaller,
+      remoteCapturedRequest: !parsed.plugin && requestSource ? { kind: 'agent-request', request: requestSource } : undefined,
+      taskActionDeliveryGuard,
+      beforeMutation: taskActionDeliveryGuard,
+    });
+  } catch (error) {
+    await taskActionDeliveryGuard.onSettled?.().catch(() => undefined);
+    const mapped = mapControlError(error);
+    if (mapped) return mapped;
+    throw error;
+  }
+  if (!result.ok) {
+    await taskActionDeliveryGuard.onSettled?.().catch(() => undefined);
+  }
+  return result;
+}
+
+/**
  * 不经 preload 暴露。只有已认证的同账号 device-link 隧道能派发；共享任务对端不可用。
  * 隐藏伙伴任务的可见性检查由 dispatch 在可见性查询就绪后执行，未就绪时这里直接拒绝。
  */
-/** plainRequestBody: this host accepts the agent's own text with a checked hand-off receipt (2026-11-05). */
-export const SESSION_HANDOFF_CAPABILITY = { taskActionVersion: 1, plainRequestBody: 1, pluginCaller: 1 } as const;
+/**
+ * plainRequestBody: this host accepts the agent's own text with a checked hand-off receipt (2026-11-05).
+ * silentDelivery: this host honors `request.silent === true` (turn-level silence + quiet auto-archive for remote silent creates).
+ */
+export const SESSION_HANDOFF_CAPABILITY = {
+  taskActionVersion: 1,
+  plainRequestBody: 1,
+  pluginCaller: 1,
+  silentDelivery: 1,
+} as const;
 
 export function registerSessionHandoffHandlers(
   registry: IpcHandlerRegistry,
   deps: Parameters<typeof createSessionHandoffHandler>[0],
 ): void {
-  const handle = createSessionHandoffHandler(deps);
+  const claimed = new Map<string, number>();
+  const handle = createSessionHandoffHandler(deps, claimed);
   registry.handle(DL_SESSION_HANDOFF_CHANNEL, async (_event, value: unknown) => {
     const context = getDeviceLinkInvokeContext();
     if (!context || context.sharedTask || context.channel !== DL_SESSION_HANDOFF_CHANNEL) {
@@ -190,11 +791,38 @@ export function registerSessionHandoffHandlers(
     const request = requireObject(value, 'request');
     if (request.action === 'task-action-capability') return {
       ...SESSION_HANDOFF_CAPABILITY,
-      ...(deps.create ? { ordinaryCreateVersion: 1 } : {}),
+      // ordinaryCreateBaseRef: `create.baseRef` is understood (2026-11-28). The opener is shared, so
+      // every host that can create accepts it; senders must not send the key without this bit.
+      ...(deps.create ? { ordinaryCreateVersion: 1, ordinaryCreateBaseRef: 1 } : {}),
       ...(deps.create && deps.supportsPluginEngineCreate ? { ordinaryCreatePluginEngine: 1 } : {}),
+      ...(deps.create && deps.supportsModelGroupCreate ? { ordinaryCreateModelGroup: 1 } : {}),
+      ...(deps.create && deps.supportsAsyncWorktreeCreate ? { ordinaryCreateAsyncWorktree: 1 } : {}),
       ...(deps.create && deps.refineTitle ? { ordinaryCreateAutoTitle: 1 } : {}),
       ...(deps.listProjects ? { projectCatalogVersion: 1 } : {}),
+      ...(deps.sessionControl ? { sessionControlVersion: 1, sessionControlModelGroup: 1 } : {}),
+      // 2026-12-06：任务窗口档位 get/set-context-window。旧端不认识这两个动作，发送方先看这一位。
+      ...(deps.sessionControl?.getSessionContextWindow && deps.sessionControl.setSessionContextWindow
+        ? { sessionControlContextWindow: 1 } : {}),
+      ...(deps.sessionControl?.supportsModelGroupDetach ? { sessionControlModelGroupDetach: 1 } : {}),
+      ...(deps.hostDiagnostics ? { hostDiagnosticsVersion: 1 } : {}),
     };
+    if (request.action === 'host-diagnostics-plugins') {
+      if (!deps.hostDiagnostics) throwIpcError('UNSUPPORTED_CAPABILITY', 'Host diagnostics are unavailable');
+      const assertAccess = deps.captureAccess?.(context!.controllerDeviceId, false);
+      const pluginId = request.pluginId === undefined ? undefined : boundedString(request.pluginId, 'pluginId', 256);
+      const result = await deps.hostDiagnostics.getPluginRuntimeStatus(pluginId);
+      assertAccess?.();
+      return result;
+    }
+    if (request.action === 'host-diagnostics-logs') {
+      if (!deps.hostDiagnostics) throwIpcError('UNSUPPORTED_CAPABILITY', 'Host diagnostics are unavailable');
+      const assertAccess = deps.captureAccess?.(context!.controllerDeviceId, false);
+      const parsed = hostDiagnosticsLogsOptionsSchema.safeParse(request.options ?? {});
+      if (!parsed.success) throwIpcError('INVALID_PARAMS', 'Invalid host diagnostics log options');
+      const result = await deps.hostDiagnostics.readHostLogs(parsed.data);
+      assertAccess?.();
+      return result;
+    }
     if (request.action === 'list-projects') {
       if (!deps.listProjects) throwIpcError('UNSUPPORTED_CAPABILITY', 'Project catalog is unavailable');
       const options = z.object({ includeHidden: z.boolean().default(true), offset: z.number().int().min(0).default(0),
@@ -215,6 +843,9 @@ export function registerSessionHandoffHandlers(
       });
       return { valid, ...(request.release === true ? { released: valid } : {}) };
     }
-    return handle(context!.controllerDeviceId, value);
+    if (typeof request.action === 'string' && SESSION_CONTROL_ACTIONS.has(request.action)) {
+      return handleRemoteSessionControlAction(deps, claimed, context!.controllerDeviceId, request);
+    }
+    return handle(context!.controllerDeviceId, value, context!.controllerName);
   });
 }

@@ -1,3 +1,4 @@
+import { conversationShareRows } from "./conversationShareSequence";
 import {
   splitRichAnswer,
   type RichValues,
@@ -21,9 +22,29 @@ import { buildMobileReadableViewportLayout } from "@/session/responsiveViewportL
 import { collectMobileMarkdownImages } from "@/session/messageMarkdown";
 import { lineHeight, radius, spacing, typeScale } from "@/theme/tokens";
 
-/** 分享图只含消息内容：不带任何消息来源（自动化 / 任务 / 设备 / 插件 / 作者）。 */
+export type ConversationShareAvatarPreset = "cindy" | "dash" | "lizi";
+
+/** Optional group-chat speaker identity rendered beside messages in group share images. */
+export interface ConversationShareAuthor {
+  /** Stable speaker key for grouping adjacent messages from the same author without a gap. */
+  key: string;
+  /** Speaker display name shown above the message. */
+  name: string;
+  isBuddy?: boolean;
+  /** Optional avatar image URI prepared into `message.images`. */
+  avatarUri?: string;
+  /** Bundled preset avatar (`cindy://avatar/preset/*`). */
+  avatarPreset?: ConversationShareAvatarPreset;
+  /** Single emoji or initial grapheme used when no image is available or decoding fails. */
+  avatarText: string;
+  /** Optional circular tint background color for text/emoji fallback. */
+  avatarBackground?: string;
+}
+
+/** 分享图只含消息内容：1:1 会话不带消息来源；群聊可携带发言人头像与名字以区分角色。 */
 export interface ConversationShareMessage {
   attachments?: readonly ConversationShareAttachment[];
+  author?: ConversationShareAuthor;
   clientId: string;
   kind: "user" | "assistant";
   body: string;
@@ -31,10 +52,16 @@ export interface ConversationShareMessage {
   secondaryBody?: string;
   /** 自己发的消息:聊天里按「我的消息气泡颜色」着色,分享图同样着色。 */
   ownUserBubble?: boolean;
-  /** Export-only decoded images, keyed by attachment/Markdown source. */
+  /** Export-only decoded images, keyed by attachment/Markdown/avatar source. */
   images?: ReadonlyMap<string, ConversationShareImage>;
   richStateKey?: string;
   richValues?: Readonly<Record<number, RichValues>>;
+}
+
+/** In a group, only the viewer's messages use the right-hand bubble. */
+export function conversationShareBubbleKind(message: ConversationShareMessage): ConversationShareMessage["kind"] {
+  if (message.author) return message.ownUserBubble ? "user" : "assistant";
+  return message.kind;
 }
 
 export interface ConversationShareImage {
@@ -111,18 +138,11 @@ export function buildConversationShareHtml({
   logoSrc,
   selectedMessages,
 }: BuildConversationShareHtmlOptions): string {
-  const messageIndex = new Map(allShareableIds.map((id, index) => [id, index]));
   const markdownOptions = buildConversationShareMarkdownOptions(colors);
   const messagesHtml: string[] = [];
-  let previousIndex: number | null = null;
 
-  for (const message of selectedMessages) {
-    const currentIndex = messageIndex.get(message.clientId) ?? null;
-    if (
-      previousIndex !== null &&
-      currentIndex !== null &&
-      currentIndex - previousIndex > 1
-    ) {
+  for (const { message, hadGap } of conversationShareRows(selectedMessages, allShareableIds)) {
+    if (hadGap) {
       messagesHtml.push('<div class="share-gap" aria-hidden="true">⋯</div>');
     }
     messagesHtml.push(
@@ -133,7 +153,6 @@ export function buildConversationShareHtml({
         contentWidth - CONVERSATION_SHARE_PADDING_X * 2,
       ),
     );
-    previousIndex = currentIndex;
   }
 
   const messagesMarkup = messagesHtml.join("");
@@ -264,18 +283,19 @@ function buildMessageHtml(
     message.images,
   );
   // 与聊天气泡同一套疏密档:短消息上下更紧凑,带附件 / 补充说明时间距更大。
+  const bubbleKind = conversationShareBubbleKind(message);
   const density = summarizeMessageBubblePresentation({
     attachmentCount: message.attachments?.length ?? 0,
     body: message.body,
-    kind: message.kind,
+    kind: bubbleKind,
     secondaryBody: message.secondaryBody,
   }).density;
   const ownBubbleClass =
-    message.kind === "user" && message.ownUserBubble ? " share-bubble-own" : "";
+    bubbleKind === "user" && message.ownUserBubble ? " share-bubble-own" : "";
   const bubbleHtml =
     bodyHtml || secondaryHtml
       ? [
-          `<div class="share-bubble share-bubble-${message.kind} share-bubble-${density}${ownBubbleClass}">`,
+          `<div class="share-bubble share-bubble-${bubbleKind} share-bubble-${density}${ownBubbleClass}">`,
           bodyHtml ? `<div class="share-bubble-body">${bodyHtml}</div>` : "",
           secondaryHtml
             ? `<div class="share-secondary">${secondaryHtml}</div>`
@@ -284,7 +304,7 @@ function buildMessageHtml(
         ].join("")
       : "";
   return [
-    `<article class="share-message share-message-${message.kind}" data-share-message-id="${escapeAttribute(message.clientId)}">`,
+    `<article class="share-message share-message-${bubbleKind}" data-share-message-id="${escapeAttribute(message.clientId)}">`,
     attachmentsHtml,
     bubbleHtml,
     "</article>",

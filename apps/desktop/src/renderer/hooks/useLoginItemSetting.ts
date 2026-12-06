@@ -12,7 +12,11 @@ export function useLoginItemSetting() {
   const generation = useRef(0);
   const saving = useRef(false);
   const platform = window.electronAPI?.platform;
-  const supported = platform === 'win32' || platform === 'darwin';
+  // Managed cloud instances are started by their own supervisor.
+  const supported =
+    platform === 'win32' ||
+    platform === 'darwin' ||
+    (platform === 'linux' && window.electronAPI?.hostSettings?.hostOwned !== true);
 
   const refresh = useCallback(async () => {
     if (saving.current) return;

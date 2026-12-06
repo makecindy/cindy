@@ -207,6 +207,7 @@ export interface RoutingDescriptor {
    * 未声明表示没有足够能力信息，调用方不得按模型名猜测。
    */
   supportsResponsesCustomTools?: boolean;
+  supportsDeferredTools?: boolean;
   /**
    * 该自定义 Provider 的 Codex Responses runtime 是否支持原生图片生成与编辑。
    * 缺省按 false 处理；它与模型图片输入能力独立，也不得从模型名推断。
@@ -341,6 +342,8 @@ export interface CatalogModel {
   nativeApis?: import("./modelAccessBean.js").ModelNativeApi[] | null;
   /** Catalog-recommended engine for this source and model (Registry `recommendedAgents`). */
   recommendedAgent?: AgentKind;
+  /** This engine is the silent switch target in the current Cindy AI model directory. */
+  silentSwitch?: true;
   /** Same-provider display-only pricing; never inherited through public model metadata. */
   displayPricing?: ModelDisplayPricing;
   currency?: 'USD' | 'CNY';
@@ -368,6 +371,13 @@ export interface CatalogModel {
   id: string;
   /** Server entitlement state. Paid-locked models remain present for UI but are never routable. */
   availability?: "available" | "requires_payment";
+  /**
+   * Organization supplier lock (BYOK directory v3 `upstreamAccess`): the member must apply with
+   * the supplier's upstream first. Always paired with `availability: 'requires_payment'`, so every
+   * existing lock path (route guard, defaults, device-link projection) applies unchanged; only the
+   * copy and the click action differ — apply upstream instead of paying.
+   */
+  upstreamAccess?: import("./byok.js").ByokUpstreamAccess;
   /** Explicit Pi serializer; missing fields may use the matching native transport fallback. */
   /** Upstream execution API, shared by Claude Code, Codex and Pi. */
   api?: PiModelApi;
@@ -855,6 +865,7 @@ export interface Catalog {
  * 两种端点，则两个 runtime 各有独立的 baseURL / 模型 / headers（见 CustomProviderConfig.runtimes）。
  */
 export interface CustomProviderRuntimeConfig {
+  supportsDeferredTools?: boolean;
   /** Follow current model defaults from this preset while its endpoint/protocol still match. */
   catalogPresetId?: string;
   /** 上游 wire protocol；缺省由 runtime agent 推导（Codex=Responses，Claude=Messages）。 */

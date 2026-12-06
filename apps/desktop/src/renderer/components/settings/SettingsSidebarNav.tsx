@@ -19,18 +19,18 @@ import {
   Plug,
   Settings2,
   Sparkles,
-  Waypoints,
   Wrench,
   Users,
 } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
+import { THEME_DECOR_PANE_PROPS, themeDecorRowProps } from '@/themes/decorationHooks';
 import { TAB_LABEL_KEY, type SettingsTab, type VisibleSettingsTab } from '@/lib/tabLabels';
 import { SettingsSearchBox } from './SettingsSearchBox';
 import type { SettingsSearchDocument } from './settingsSearchCatalog';
 import type { PluginSettingsPage } from './pluginSettingsNavigation';
 
-const NAV_ITEM_CLASS = 'flex h-9 items-center gap-2.5 rounded-full px-3 text-sm transition-colors';
+const NAV_ITEM_CLASS = 'relative flex h-9 items-center gap-2.5 rounded-full px-3 text-sm transition-colors';
 const NAV_ITEM_IDLE_CLASS =
   'border border-transparent text-[var(--settings-menu-text)] hover:bg-sidebar-item-hover';
 const NAV_ITEM_ACTIVE_CLASS =
@@ -72,7 +72,7 @@ const TAB_ICON: Record<VisibleSettingsTab, SettingsNavIcon> = {
   usage: ChartColumn,
   personalization: Sparkles,
   providers: Boxes,
-  'model-groups': Waypoints,
+  'model-groups': Sparkles,
   'voice-input': Mic,
   shortcuts: Keyboard,
   'agent-island': AgentIslandNavIcon,
@@ -107,6 +107,7 @@ interface SettingsSidebarNavProps {
   activeTab: SettingsTab | null;
   activePanelId?: string;
   leadingTab?: SettingsNavExtraTab;
+  extraTabs?: readonly SettingsNavExtraTab[];
   trailingTab?: SettingsNavExtraTab;
   onSelectTab: (tab: SettingsTab) => void;
   onSelectSearchResult?: (result: { tab: SettingsTab; sectionId: string }) => void;
@@ -132,6 +133,7 @@ export function SettingsSidebarNav({
   selectedPluginPage,
   onSelectPluginPage,
   leadingTab,
+  extraTabs,
   trailingTab,
 }: SettingsSidebarNavProps) {
   const { t } = useTranslation();
@@ -145,6 +147,7 @@ export function SettingsSidebarNav({
       selected: activeTab === tabId && !selectedPluginPage,
       onSelect: () => onSelectTab(tabId),
     })),
+    ...(extraTabs ?? []),
     ...(trailingTab ? [trailingTab] : []),
   ];
 
@@ -158,7 +161,7 @@ export function SettingsSidebarNav({
         additionalDocuments={pluginSearchDocuments}
         onSelect={onSelectSearchResult}
       />
-      <nav role="tablist" aria-label={t('settings.title')} className="flex flex-col gap-0.5">
+      <nav role="tablist" aria-label={t('settings.title')} className="flex flex-col gap-0.5" {...THEME_DECOR_PANE_PROPS}>
         {items.map(({ id: tabId, label, icon: Icon, selected, onSelect }) => {
           return (
             <button
@@ -171,6 +174,7 @@ export function SettingsSidebarNav({
               aria-controls={selected && activePanelId ? activePanelId : `settings-panel-${tabId}`}
               onClick={onSelect}
               className={cn(NAV_ITEM_CLASS, selected ? NAV_ITEM_ACTIVE_CLASS : NAV_ITEM_IDLE_CLASS)}
+              {...themeDecorRowProps(selected)}
             >
               <Icon
                 size={15}
@@ -192,7 +196,8 @@ export function SettingsSidebarNav({
           {pluginPages.map(page => <button data-settings-search-action="Open plugin settings indexed from the approved manifest" key={page.id} type="button" role="tab"
             id={`settings-tab-${page.id}`} aria-selected={selectedPluginPage === page.id}
             aria-controls={page.id} onClick={() => onSelectPluginPage?.(page)}
-            className={cn(NAV_ITEM_CLASS, selectedPluginPage === page.id ? NAV_ITEM_ACTIVE_CLASS : NAV_ITEM_IDLE_CLASS)}>
+            className={cn(NAV_ITEM_CLASS, selectedPluginPage === page.id ? NAV_ITEM_ACTIVE_CLASS : NAV_ITEM_IDLE_CLASS)}
+            {...themeDecorRowProps(selectedPluginPage === page.id)}>
             <Plug size={15} strokeWidth={1.8} className="shrink-0" aria-hidden="true" />
             <span className="truncate leading-none" title={page.title}>{page.title}</span>
           </button>)}

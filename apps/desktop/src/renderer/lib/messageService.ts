@@ -6,6 +6,7 @@
 
 import type { AgentMeta, Message, MessageRole } from '@/lib/ccAgent.types';
 import { ApiError } from '@/lib/httpClient';
+import { invalidateLocalSessionReadFlight } from '@/lib/localSessionReadFlight';
 import { extractIpcError } from '@/utils/ipcError';
 import type { RegionalMoney } from '../../shared/regionalMoney';
 
@@ -79,7 +80,12 @@ export async function create(
     agentMeta?: AgentMeta | null;
   },
 ): Promise<Message> {
-  return wrap(window.electronAPI.localDb.messages.create(sessionId, body));
+  invalidateLocalSessionReadFlight(sessionId);
+  try {
+    return await wrap(window.electronAPI.localDb.messages.create(sessionId, body));
+  } finally {
+    invalidateLocalSessionReadFlight(sessionId);
+  }
 }
 
 export async function updateContent(
@@ -87,13 +93,18 @@ export async function updateContent(
   clientId: string,
   content: unknown,
 ): Promise<Message> {
-  return wrap(
-    window.electronAPI.localDb.messages.updateContent(
-      sessionId,
-      clientId,
-      content,
-    ),
-  );
+  invalidateLocalSessionReadFlight(sessionId);
+  try {
+    return await wrap(
+      window.electronAPI.localDb.messages.updateContent(
+        sessionId,
+        clientId,
+        content,
+      ),
+    );
+  } finally {
+    invalidateLocalSessionReadFlight(sessionId);
+  }
 }
 
 /**
@@ -105,5 +116,10 @@ export async function dismissError(
   sessionId: string,
   clientId: string,
 ): Promise<Message> {
-  return wrap(window.electronAPI.localDb.messages.dismissError(sessionId, clientId));
+  invalidateLocalSessionReadFlight(sessionId);
+  try {
+    return await wrap(window.electronAPI.localDb.messages.dismissError(sessionId, clientId));
+  } finally {
+    invalidateLocalSessionReadFlight(sessionId);
+  }
 }

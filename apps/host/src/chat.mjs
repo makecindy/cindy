@@ -116,6 +116,11 @@ export function createChatHandler(deps) {
       unsubscribe = deps.events.subscribe(event => {
         if (event.type === 'auth_changed' && event.canEnterApp === false) { end(); return; }
         if (event.sessionId !== sessionId) return;
+        if (event.type === 'session_changed' && event.status === 'deleted') {
+          write({ type: 'input_receipt', sessionId, inputClientId: clientId, clientId, status: 'interrupted' });
+          end();
+          return;
+        }
         // Queue projections and questions remain task-wide; model events must
         // belong to this exact input, not the turn ahead of it in the queue.
         const own = event.inputClientId === clientId || (followingResume && event.autoResumeOf === clientId);

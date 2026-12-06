@@ -58,12 +58,18 @@ import { writeStartupBinaryUpdateMarker } from './agent-binaries/startup-update'
 import { prefetch as prefetchAgentBinary } from './agent-binaries/index.js';
 import { getVendorAsset } from './agent-binaries/manifest.js';
 
+import {
+  isHourInAutoUpdateWindow,
+  parseAutoUpdateWindow,
+  type AutoUpdateWindow,
+} from '@cindy/device-link';
 import { createLogger, maskPath } from './logger';
 import {
   readAutoUpdateSettings,
   readAutoUpdateSettingsState,
   resetAutoUpdateSettings,
   writeAutoRelaunchOnIdle,
+  writeAutoUpdateSettings,
 } from './auto-update-settings-store';
 import {
   isEnableBetaUserCustomized,
@@ -72,7 +78,10 @@ import {
   tryEnableUncustomizedBetaAtomic,
   writeEnableBeta,
 } from './updateChannelStore';
-import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer';
+import {
+  assertTrustedAppRendererEvent,
+  guardTrustedAppRendererIpcOnEvent,
+} from './security/trustedAppRenderer';
 import {
   AUTO_UPDATE_IDLE_THRESHOLD_SECONDS,
   getAutoRelaunchBlockReason,
@@ -80,6 +89,7 @@ import {
 } from './updateAutoRelaunchPolicy';
 import { throwIpcError } from './utils/ipcValidate';
 import { noteExpectedExit } from './startup-diagnostics';
+import { requestStartupInterruptedResumeMarker } from './maker-host/startupInterruptedResume.js';
 import { buildMacOSUpdateScript } from './updateScriptMacOS';
 import { buildLinuxUpdateScript, linuxRelaunchDisplayArgs, normalizeLinuxDebSha256 } from './updateScriptLinux';
 import {
@@ -95,6 +105,7 @@ import { linuxPasswordStoreRelaunchArgs } from './linuxPasswordStore';
 import { CURRENT_CINDY_REGION } from '../shared/brandRegion';
 import { disposeAndroidAdb } from './mcp-integrations/android';
 import { getGhostNodeRuntimeBroker } from './cindy-brain/index';
+import { prepareRemoteDaemonForDesktopUpgrade } from './remote-daemon-bridge/index.desktop.js';
 import { cleanOldUpdateFiles } from './updateArtifacts';
 import {
   checkWindowsUpdaterPrerequisites,
@@ -105,6 +116,14 @@ import {
 
 const log = createLogger('updateService');
 let cancelStartupBinaryUpdateCheck: (() => void) | undefined;
+let cancelStartupInterruptedResume: (() => void) | undefined;
+
+function cancelStartupUpdateMarkers(): void {
+  cancelStartupBinaryUpdateCheck?.();
+  cancelStartupBinaryUpdateCheck = undefined;
+  cancelStartupInterruptedResume?.();
+  cancelStartupInterruptedResume = undefined;
+}
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -412,13 +431,26 @@ function hasUserActionInstallBlocker(): boolean {
     || lastErrorCode === LINUX_INSTALLATION_UNSUPPORTED_ERROR_CODE;
 }
 
+function readLocalTimeZone(): string | undefined {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return typeof tz === 'string' && tz.trim() ? tz.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function autoUpdateSettingsWire() {
   const state = readAutoUpdateSettingsState();
+  const timeZone = readLocalTimeZone();
   return {
     autoRelaunchOnIdle: state.value.autoRelaunchOnIdle,
+    autoUpdateWindow: state.value.autoUpdateWindow,
     isCustomized: state.isCustomized,
     defaultAutoRelaunchOnIdle: state.defaults.autoRelaunchOnIdle,
+    defaultAutoUpdateWindow: state.defaults.autoUpdateWindow,
     unattendedInstallSupported: supportsUnattendedAppUpdate(),
+    ...(timeZone ? { timeZone } : {}),
   };
 }
 
@@ -450,17 +482,25 @@ async function hasBusyTasks(): Promise<boolean> {
 }
 
 async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunchBlockReason | null> {
-  if (!readAutoUpdateSettings().autoRelaunchOnIdle) return 'disabled';
+  const initialSettings = readAutoUpdateSettings();
+  if (!initialSettings.autoRelaunchOnIdle) return 'disabled';
   if (isDev()) return 'dev';
   if (currentStatus !== 'ready') return 'not-ready';
   if (hasUserActionInstallBlocker()) return 'not-ready';
   if (isRelaunching || autoRelaunchInProgress) return 'relaunching';
+  if (
+    initialSettings.autoUpdateWindow
+    && !isHourInAutoUpdateWindow(new Date().getHours(), initialSettings.autoUpdateWindow)
+  ) {
+    return 'outside-update-window';
+  }
   const hasBusyTasksNow = await hasBusyTasks();
 
   // The busy probe can await SQLite. Re-snapshot every mutable gate after it
   // settles so settings/status/relaunch changes during that window cannot be
   // bypassed by stale values at the final apply boundary.
-  const enabled = readAutoUpdateSettings().autoRelaunchOnIdle;
+  const currentSettings = readAutoUpdateSettings();
+  const enabled = currentSettings.autoRelaunchOnIdle;
   const dev = isDev();
   const status = currentStatus;
   const relaunching = isRelaunching || autoRelaunchInProgress;
@@ -484,6 +524,7 @@ async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunch
     lastBusyAtMs,
     lastResumeAtMs,
     requiresInteractiveAuth: !supportsUnattendedAppUpdate(),
+    autoUpdateWindow: currentSettings.autoUpdateWindow,
   });
 }
 
@@ -588,7 +629,11 @@ async function requestAutoRelaunch(
     lastAutoRelaunchBlockReason = null;
     autoRelaunchInProgress = true;
     log.info('auto relaunch conditions met (%s), applying update v%s', reason, readyVersion ?? '<unknown>');
-    void executeRelaunch(theme);
+    if (useStartupPolicy) {
+      void executeRelaunch(theme);
+    } else {
+      void executeRelaunch(theme, { deferIfSubagentActive: true });
+    }
     return { accepted: true };
   } finally {
     autoRelaunchDecisionDepth = Math.max(0, autoRelaunchDecisionDepth - 1);
@@ -1578,8 +1623,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
 // ── Spawn failure handler ─────────────────────────────────────────────────
 
 function handleApplyFailure(reason: string): void {
-  cancelStartupBinaryUpdateCheck?.();
-  cancelStartupBinaryUpdateCheck = undefined;
+  cancelStartupUpdateMarkers();
   log.error('Update apply failed (reason=%s), clearing patch and notifying renderer', reason);
   removePatchInfo();
   readyVersion = undefined;
@@ -1858,7 +1902,11 @@ async function reclaimSubagentRunnersOnce(agentHome: string): Promise<boolean> {
  * another round, up to a hard ceiling. Failing to reach it cancels the
  * relaunch, which is the same verdict as failing to reclaim.
  */
-async function reclaimSubagentRunnersForRelaunch(): Promise<boolean> {
+type SubagentRelaunchGateResult = 'reclaimed' | 'deferred' | 'unconfirmed';
+
+async function reclaimSubagentRunnersForRelaunch(
+  options: { deferIfActive?: boolean } = {},
+): Promise<SubagentRelaunchGateResult> {
   const agentHome = path.join(app.getPath('userData'), 'pi-agent-home');
   // Close the door before the first sweep, not after the last one. The spawn
   // that has to be prevented happens inside the Pi process, in an extension the
@@ -1869,23 +1917,40 @@ async function reclaimSubagentRunnersForRelaunch(): Promise<boolean> {
     log.error('Could not raise the Subagent launch fence: %s', String(err));
     return null;
   });
-  if (!releaseSubagentLaunchFence) return false;
+  if (!releaseSubagentLaunchFence) return 'unconfirmed';
+  if (options.deferIfActive) {
+    // Unattended auto-relaunch must yield instead of sending stop/kill signals
+    // if a durable Pi Subagent started in the window between the idle busy
+    // probe and raising the launch fence above.
+    let activeAfterFence: boolean;
+    try {
+      activeAfterFence = hasActivePiSubagentRunsSync(agentHome, { hostPid: process.pid });
+    } catch (err) {
+      log.warn(
+        'Subagent activity re-check after launch fence failed; deferring unattended relaunch: %s',
+        String(err),
+      );
+      return 'deferred';
+    }
+    if (activeAfterFence) return 'deferred';
+  }
   const deadline = Date.now() + SUBAGENT_RECLAIM_TOTAL_MS;
   for (let round = 1; round <= SUBAGENT_RECLAIM_MAX_ROUNDS; round += 1) {
-    if (!await reclaimSubagentRunnersOnce(agentHome)) return false;
+    if (!await reclaimSubagentRunnersOnce(agentHome)) return 'unconfirmed';
     let stillActive: boolean;
     try {
       stillActive = hasActivePiSubagentRunsSync(agentHome, { hostPid: process.pid });
     } catch (err) {
       // An unreadable agent home cannot be called stable.
       log.error('Subagent stability re-check failed: %s', String(err));
-      return false;
+      return 'unconfirmed';
     }
-    if (!stillActive) return true;
+    if (!stillActive) return 'reclaimed';
+    if (options.deferIfActive) return 'deferred';
     log.warn('A durable Subagent run appeared after reclaim round %d; retrying', round);
     if (Date.now() >= deadline) break;
   }
-  return false;
+  return 'unconfirmed';
 }
 
 /**
@@ -2068,6 +2133,12 @@ interface RelaunchOptions {
    * spawns. Returning false keeps the patch staged and does not restart.
    */
   shouldProceed?: () => boolean;
+  /**
+   * Unattended idle auto-relaunch only: once the Pi Subagent launch fence is
+   * raised, re-check for active runners before sending stop signals and defer
+   * with the staged patch intact if any are found.
+   */
+  deferIfSubagentActive?: boolean;
 }
 
 async function executeRelaunch(theme: 'light' | 'dark', options?: RelaunchOptions): Promise<void> {
@@ -2086,9 +2157,11 @@ async function executeRelaunch(theme: 'light' | 'dark', options?: RelaunchOption
     // not happen, so the fence must come down — including the early returns
     // inside the guarded body.
     if (!isRelaunching) {
-      cancelStartupBinaryUpdateCheck?.();
-      cancelStartupBinaryUpdateCheck = undefined;
+      cancelStartupUpdateMarkers();
       await clearSubagentLaunchFence();
+      if (autoRelaunchDecisionDepth === 0 && !autoRelaunchInProgress) {
+        flushDeferredStagedPatchClear();
+      }
     }
   }
 }
@@ -2207,7 +2280,20 @@ async function executeRelaunchUnguarded(
   //
   // A runner we cannot confirm stopped holds direct BYOM credentials inherited
   // through its spawn env, and the relaunched app has no handle to it.
-  if (!await reclaimSubagentRunnersForRelaunch()) {
+  const subagentGate = await reclaimSubagentRunnersForRelaunch({
+    deferIfActive: options?.deferIfSubagentActive,
+  });
+  if (subagentGate === 'deferred') {
+    log.info(
+      'executeRelaunch() deferred — active PI Subagent run detected after launch fence; patch remains staged',
+    );
+    isRelaunching = false;
+    autoRelaunchInProgress = false;
+    lastAutoRelaunchBlockReason = 'busy';
+    markRecentBusyActivity();
+    return;
+  }
+  if (subagentGate !== 'reclaimed') {
     log.error(
       'executeRelaunch() cancelled — PI Subagent runners could not be confirmed stopped; '
       + 'update relaunch aborted rather than leaving them running unsupervised',
@@ -2231,12 +2317,23 @@ async function executeRelaunchUnguarded(
     maskPath(readyFilePath), fs.statSync(readyFilePath).size,
   );
 
+  // Ask the next startup to continue every task this update may interrupt.
+  // Write it only after all relaunch gates pass and immediately before the
+  // platform updater starts, so cancelled updates do not consume the request.
+  cancelStartupInterruptedResume = requestStartupInterruptedResumeMarker(app.getPath('userData'));
+  if (!cancelStartupInterruptedResume) {
+    log.warn('could not write startup interrupted-task resume marker');
+  }
+
   // Keep the legacy marker for rollback compatibility. New startups adopt only
   // completed binary downloads and reuse usable local runtimes otherwise;
   // application-update readiness never waits for optional binary preparation.
   if (readyVersion) {
     cancelStartupBinaryUpdateCheck = writeStartupBinaryUpdateMarker(app.getPath('userData'), readyVersion);
   }
+  // Notify the independent Cindy Remote Daemon (if attached) that Desktop is
+  // restarting for an upgrade so active remote desktop sessions stay untouched.
+  prepareRemoteDaemonForDesktopUpgrade(readyVersion ?? app.getVersion());
 
   switch (process.platform) {
     case 'win32':
@@ -2479,6 +2576,32 @@ export function setAutoRelaunchOnIdleForAgent(enabled: boolean): boolean {
   return readAutoUpdateSettings().autoRelaunchOnIdle;
 }
 
+/** Auto-update policy snapshot shared with same-account peer app-update requests. */
+export function readAutoUpdatePolicyForPeer(): {
+  autoRelaunchOnIdle: boolean;
+  autoUpdateWindow: AutoUpdateWindow | null;
+  unattendedInstallSupported: boolean;
+  timeZone?: string;
+} {
+  const settings = readAutoUpdateSettings();
+  const timeZone = readLocalTimeZone();
+  return {
+    autoRelaunchOnIdle: settings.autoRelaunchOnIdle,
+    autoUpdateWindow: settings.autoUpdateWindow,
+    unattendedInstallSupported: supportsUnattendedAppUpdate(),
+    ...(timeZone ? { timeZone } : {}),
+  };
+}
+
+/** Applies a validated auto-update policy patch requested by an authorized same-account peer. */
+export function writeAutoUpdatePolicyForPeer(patch: {
+  autoRelaunchOnIdle?: boolean;
+  autoUpdateWindow?: AutoUpdateWindow | null;
+}): void {
+  writeAutoUpdateSettings(patch);
+  void evaluateAutoRelaunch('peer-settings-set');
+}
+
 export function initUpdateService(): void {
   // Observe the successful old-updater receipt before existing cleanup removes
   // it. Async and metadata-only; no effect on download/apply/rollback decisions.
@@ -2503,7 +2626,7 @@ export function initUpdateService(): void {
     // Linux 分支会退出应用并触发 pkexec 系统授权,属于特权操作;
     // 按仓库规则先校验 sender 是 Cindy 顶层 frame,不给未来可能拿到
     // 该 channel 的副窗口 renderer 留强制退出/弹授权的口子。
-    assertTrustedAppRendererEvent(event);
+    if (!guardTrustedAppRendererIpcOnEvent(event, 'update-relaunch')) return;
     // Defensive default: if an old preload is somehow loaded (or theme is
     // missing), fall back to dark — matches the renderer's getStoredTheme()
     // default and the .env'd-out look most users have.
@@ -2542,14 +2665,34 @@ export function initUpdateService(): void {
   });
 
   ipcMain.handle('update-auto-settings-set', (_event, payload: unknown) => {
-    if (!payload || typeof payload !== 'object') {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
       throwIpcError('INVALID_PARAMS', 'auto update settings payload required');
     }
-    const next = (payload as { autoRelaunchOnIdle?: unknown }).autoRelaunchOnIdle;
-    if (typeof next !== 'boolean') {
-      throwIpcError('INVALID_PARAMS', 'autoRelaunchOnIdle required (boolean)');
+    const raw = payload as Record<string, unknown>;
+    const hasAutoRelaunch = Object.prototype.hasOwnProperty.call(raw, 'autoRelaunchOnIdle');
+    const hasWindow = Object.prototype.hasOwnProperty.call(raw, 'autoUpdateWindow');
+    if (!hasAutoRelaunch && !hasWindow) {
+      throwIpcError('INVALID_PARAMS', 'autoRelaunchOnIdle or autoUpdateWindow required');
     }
-    writeAutoRelaunchOnIdle(next);
+    const patch: { autoRelaunchOnIdle?: boolean; autoUpdateWindow?: AutoUpdateWindow | null } = {};
+    if (hasAutoRelaunch) {
+      if (typeof raw.autoRelaunchOnIdle !== 'boolean') {
+        throwIpcError('INVALID_PARAMS', 'autoRelaunchOnIdle required (boolean)');
+      }
+      patch.autoRelaunchOnIdle = raw.autoRelaunchOnIdle;
+    }
+    if (hasWindow) {
+      if (raw.autoUpdateWindow === null) {
+        patch.autoUpdateWindow = null;
+      } else {
+        const parsed = parseAutoUpdateWindow(raw.autoUpdateWindow);
+        if (!parsed) {
+          throwIpcError('INVALID_PARAMS', 'autoUpdateWindow must be null or { startHour, durationHours }');
+        }
+        patch.autoUpdateWindow = parsed;
+      }
+    }
+    writeAutoUpdateSettings(patch);
     void evaluateAutoRelaunch('settings-set');
     return autoUpdateSettingsWire();
   });

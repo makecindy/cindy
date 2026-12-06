@@ -22,8 +22,9 @@ describe('Bot avatar selection', () => {
     ).toBe('image/png');
     expect(validateBotAvatarBuffer(Buffer.from([0xff, 0xd8, 0xff, 0xe0]))).toBe('image/jpeg');
     expect(
+      // A 1 × 1 lossless WebP, with a RIFF length and a VP8L chunk.
       validateBotAvatarBuffer(
-        Buffer.from([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50]),
+        Buffer.from('524946461e000000574542505650384c110000002f0000000007d0fffef7bfff8188e87f0000', 'hex'),
       ),
     ).toBe('image/webp');
   });
@@ -36,6 +37,7 @@ describe('Bot avatar selection', () => {
     expect(() => validateBotAvatarBuffer(Buffer.from('not really a png'))).toThrow(
       /INVALID_PARAMS/,
     );
+    expect(() => validateBotAvatarBuffer(Buffer.from('524946460000000057454250', 'hex'))).toThrow(/INVALID_PARAMS/);
   });
   it('decodes bounded creation image bytes and still validates their actual signature', () => {
     const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]);

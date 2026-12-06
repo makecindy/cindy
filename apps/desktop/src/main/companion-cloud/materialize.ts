@@ -9,6 +9,7 @@
 import type { CompanionMirrorCursor, CompanionMirrorRow } from './mirror.js';
 import { correctedProfile, CompanionProfileRepairError, type ProfileCorrection } from './profileRepair.js';
 import { validateCompanionProfileSources } from '../../shared/botProfileSources.js';
+import { missingBotModelError } from '../../shared/ipc-errors.js';
 import { BOT_TEMPLATE_PRESET_AVATARS, CINDY_DEFAULT_IDENTITY } from '../../shared/botTemplatePreset.js';
 import { COMPANION_HISTORY_CLIENT_PREFIX } from './mirror.js';
 import { parseCompanionCapabilities, type CompanionArrivalNotice, type CompanionCapabilitiesValue } from './capabilities.js';
@@ -19,7 +20,7 @@ import type { BotSkillFile } from '../maker-ipc/botSkillFiles.js';
 import { companionSkillFileFetch, parseCompanionSkillFiles } from './skillFiles.js';
 import type { CompanionBotState, CompanionCloudState } from './state.js';
 import { readCompanionRows, storedValueHash, type CompanionStore } from './store.js';
-import { errorCode, isTransientAttachmentFailure, type CompanionApi, type CompanionLog } from './types.js';
+import { errorCode, isTransientAttachmentFailure, type CompanionApi, type CompanionAutomationRestoreIssue, type CompanionLog } from './types.js';
 import {
   COMPANION_AUTOMATION_PREFIX, COMPANION_CAPABILITIES_KEY, COMPANION_MEMORY_PREFIX, COMPANION_PROFILE_KEY, COMPANION_PROJECT_CARRYOVER_KEY,
   COMPANION_PROJECT_RULES_KEY, COMPANION_ROUTINE_PREFIX, COMPANION_SKILL_FILES_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_TODO_PREFIX,
@@ -99,7 +100,9 @@ export interface CompanionMaterializeHost {
    * The project's automations (`companion.automation.v1:<configId>`): each value is upserted by its
    * config id with its paused state, a tombstone (`value: null`) removes it.
    */
-  applyAutomations?: (botId: string, rows: Array<{ id: string; value: unknown }>, fence: CompanionWriteFence) => Promise<void>;
+  /** IDs and safe reason codes for definitions that could not restore here. */
+  applyAutomations?: (botId: string, rows: Array<{ id: string; value: unknown }>, fence: CompanionWriteFence) =>
+    Promise<ReadonlyMap<string, CompanionAutomationRestoreIssue> | void>;
   /**
    * Merging a copy: its project rules are added to this teammate's own under a heading naming
    * where they came from; rules already included write nothing.
@@ -287,6 +290,7 @@ export async function materializeCompanion(input: {
   const profileRow = prefs.get(COMPANION_PROFILE_KEY);
   if (profileRow && profile) applied.set(COMPANION_PROFILE_KEY, { hash: valueHash(profileRow.value), revision: profileRow.revision });
   const failedKeys = new Set<string>();
+  const skippedAutomationKeys = new Map<string, CompanionAutomationRestoreIssue>();
   const apply = async (kind: string, keys: readonly string[], run: () => Promise<void>) => {
     try { await run(); } catch (error) {
       if (errorCode(error) === 'OWNER_CHANGED') throw error;
@@ -363,9 +367,14 @@ export async function materializeCompanion(input: {
   if (!local && !notices.includes('permissions')) notices.push('permissions');
   const capabilitiesRow = prefs.get(COMPANION_CAPABILITIES_KEY);
   const capabilities = capabilitiesRow ? parseCompanionCapabilities(capabilitiesRow.value) : null;
+  let waitingForDefaultModel = false;
   if (capabilitiesRow && capabilities && host.applyCapabilities) {
     await apply('capabilities', [COMPANION_CAPABILITIES_KEY], async () => {
       for (const notice of await step(() => host.applyCapabilities!(botId, capabilities, fence))) {
+        if (notice === 'model_setup' && !input.resilient) {
+          waitingForDefaultModel = true;
+          continue;
+        }
         if (!notices.includes(notice)) notices.push(notice);
       }
       applied.set(COMPANION_CAPABILITIES_KEY, { hash: valueHash(capabilitiesRow.value), revision: capabilitiesRow.revision });
@@ -413,8 +422,16 @@ export async function materializeCompanion(input: {
   const automationRows = [...prefs].filter(([key]) => key.startsWith(COMPANION_AUTOMATION_PREFIX));
   if (automationRows.length && host.applyAutomations) {
     await apply('automation', automationRows.map(([key]) => key), async () => {
-      await step(() => host.applyAutomations!(botId, automationRows.map(([key, row]) => ({ id: key.slice(COMPANION_AUTOMATION_PREFIX.length), value: row.value })), fence));
-      for (const [key, row] of automationRows) applied.set(key, { hash: row.value === null ? TOMBSTONE_HASH : valueHash(row.value), revision: row.revision });
+      const skipped = await step(() => host.applyAutomations!(botId,
+        automationRows.map(([key, row]) => ({ id: key.slice(COMPANION_AUTOMATION_PREFIX.length), value: row.value })), fence));
+      for (const [key, row] of automationRows) {
+        const issue = skipped?.get(key.slice(COMPANION_AUTOMATION_PREFIX.length));
+        if (issue) {
+          skippedAutomationKeys.set(key, issue);
+        } else {
+          applied.set(key, { hash: row.value === null ? TOMBSTONE_HASH : valueHash(row.value), revision: row.revision });
+        }
+      }
     });
   }
   // A workbench this computer synced before is the cloud's from back then: the cloud replaces it, so
@@ -442,6 +459,10 @@ export async function materializeCompanion(input: {
     if (!notices.includes('partial_content')) notices.push('partial_content');
   }
 
+  if (waitingForDefaultModel) {
+    fence.assertCurrent();
+    throw missingBotModelError();
+  }
   const ensured = await step(() => host.ensureCanonicalSession(botId, fence,
     input.resilient ? { allowMissingModel: true } : undefined));
   const sessionId = typeof ensured === 'string' ? ensured : ensured.sessionId;
@@ -469,6 +490,11 @@ export async function materializeCompanion(input: {
     const blocked = new Set(entry.restoreBlockedKeys);
     for (const key of applied.keys()) blocked.delete(key);
     for (const key of failedKeys) blocked.add(key);
+    // A well-formed automation can be unsupported on the new main. Retain its
+    // cloud value for hand-back, even when the rest of the take-over succeeds.
+    for (const key of skippedAutomationKeys.keys()) blocked.add(key);
+    if (skippedAutomationKeys.size) entry.automationRestoreIssues = Object.fromEntries(skippedAutomationKeys);
+    else delete entry.automationRestoreIssues;
     if (blocked.size) entry.restoreBlockedKeys = [...blocked]; else delete entry.restoreBlockedKeys;
     if (!keepCursor) entry.mirror = { sessionId, ...cursor };
     if (needsRebuild) entry.pendingRebuild = true;

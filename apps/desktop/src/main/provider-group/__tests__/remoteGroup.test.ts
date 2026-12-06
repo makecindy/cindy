@@ -654,6 +654,35 @@ describe('switching computers within a group on another computer', () => {
     expect(h.deps.fallback).not.toHaveBeenCalled();
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：经由 service.onTurnError 触发远程供应商组过载切换时，remote.cool 携带故障模型，鉴权失败则不带模型。
+  // - Bug／规则依据：PR #14829 review P1 — remoteSource.cool 仅在 usage-limit 时传 model，导致同账号远程电脑上报 overload 时误冷整台成员。
+  // - 现有覆盖缺口：remoteHandler.test.ts 直接调用 client.cool，未经过 service.ts 的 remoteSource.cool 上报入口。
+  // - 最小失败输入：远程组绑定成员在 onTurnError 收到 upstream-overload / serverOverloaded 信号。
+  // - tier：unit；纯内存 fixture，毫秒级完成。
+  it('reports the affected model to the group computer on overload, while keeping auth cooldowns account-wide', async () => {
+    const overload = bound({ picks: [OWNER_LOCAL] });
+    overload.service.onTurnError('s1', { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' }, 3);
+    await flush();
+    expect(overload.remote.cool).toHaveBeenCalledWith(OWNER, {
+      providerId: 'anthropic',
+      memberKey: STUDIO.key,
+      cause: 'overload',
+      resetAt: 5_000,
+      model: MODEL,
+    });
+
+    const auth = bound({ picks: [OWNER_LOCAL] });
+    auth.service.onTurnError('s1', { sdkError: 'authentication_failed' }, 4);
+    await flush();
+    expect(auth.remote.cool).toHaveBeenCalledWith(OWNER, {
+      providerId: 'anthropic',
+      memberKey: STUDIO.key,
+      cause: 'auth',
+      resetAt: 5_000,
+    });
+  });
+
   it('tells the model list which group the task is in only while it runs on the bound computer', async () => {
     const h = bound();
     expect(await h.service.sessionGroup('s1')).toEqual({ groupDeviceId: OWNER, providerId: 'anthropic' });
@@ -873,6 +902,41 @@ describe('switching computers within a group on another computer', () => {
     const h = bound();
     await h.service.beforeSend('s1');
     expect(h.remote.view).toHaveBeenCalledWith(OWNER, 'anthropic', MODEL, 'claude-code');
+  });
+
+  // Unit, 2026-12-04 incident (provider-groups.md §5/§9): pausing the group owner's local member
+  // ("暂停对外分配") or any member on a remote group must immediately move or block tasks on other own computers.
+  it('moves or blocks a remote-group task before send when the owner pauses its local member', async () => {
+    const pausedConfig: ProviderGroupConfig = {
+      strategy: 'expiring',
+      autoSwitch: true,
+      members: [{ ...OWNER_LOCAL, paused: true }, STUDIO],
+    };
+    const movable = bound({
+      config: pausedConfig,
+      picks: [STUDIO],
+      row: { agentDeviceId: OWNER, providerId: 'anthropic', sdkSessionId: 'native-1' },
+    });
+    movable.bindings.set('s1', { providerId: 'anthropic', groupDeviceId: OWNER, memberKey: OWNER_LOCAL.key, at: 1 });
+    await movable.service.beforeSend('s1');
+    expect(movable.deps.switchAgentLocation).toHaveBeenCalledWith(
+      's1',
+      expect.objectContaining({ agentDeviceId: 'studio', providerId: STUDIO.providerId }),
+      { beforeSend: true, isCurrent: expect.any(Function) },
+    );
+
+    const blocked = bound({
+      config: pausedConfig,
+      picks: [],
+      row: { agentDeviceId: OWNER, providerId: 'anthropic', sdkSessionId: 'native-1' },
+    });
+    blocked.bindings.set('s1', { providerId: 'anthropic', groupDeviceId: OWNER, memberKey: OWNER_LOCAL.key, at: 1 });
+    await expect(blocked.service.beforeSend('s1')).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+    expect(blocked.deps.switchAgentLocation).not.toHaveBeenCalled();
+    blocked.remote.pick.mockRejectedValueOnce(new Error('group computer disconnected during replacement selection'));
+    await expect(blocked.service.beforeSend('s1')).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+    expect(blocked.bindings.get('s1')?.memberKey).toBe(OWNER_LOCAL.key);
+    expect(blocked.deps.switchAgentLocation).not.toHaveBeenCalled();
   });
 });
 

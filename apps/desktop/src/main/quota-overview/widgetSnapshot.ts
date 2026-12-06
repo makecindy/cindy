@@ -25,11 +25,19 @@ const UI_KEYS = [
 ];
 const DURATION_KEYS = ['daysHours', 'days', 'hoursMinutes', 'hours', 'minutes'];
 
+/** Keeps older mobile widgets on colors they already know (`fill2`/`fill3` → `ink3`, `codex2` → `codex`). */
+function widgetColor(color: string): string {
+  if (color === 'fill2' || color === 'fill3') return 'ink3';
+  if (color === 'codex2') return 'codex';
+  return color;
+}
+
 export function buildUsageWidgetSnapshot(
   view: MenubarView,
   nowMs: number,
   raw: (key: string) => string | null,
   series?: MenubarModelSeries,
+  target: 'mobile' | 'desktop' = 'mobile',
 ): MobileUsageWidgetSnapshot | null {
   if (view.gate) return null;
   const logoOf = new Map<string, MobileUsageWidgetSource['logo']>(
@@ -41,6 +49,12 @@ export function buildUsageWidgetSnapshot(
     // Pay-as-you-go and unread sources have no level; the panel lists them as rows, not tubes.
     if (cell.kind === 'payg' || cell.fill === null) continue;
     const detail = view.details[cell.id];
+    const defaultGroup = detail?.groups && detail.groups.length >= 2
+      ? (detail.groups.find(group => group.id === detail.defaultGroupId) ?? detail.groups[0])
+      : undefined;
+    const widgetPlan = detail
+      ? (defaultGroup ? (detail.plan ? `${detail.plan} · ${defaultGroup.label}` : defaultGroup.label) : detail.plan)
+      : '';
     sources.push({
       id: cell.id,
       kind: cell.kind,
@@ -52,23 +66,26 @@ export function buildUsageWidgetSnapshot(
       label: cell.valueLabel,
       level: cell.level,
       fill: cell.fill,
+      ...(typeof cell.cycleFill === 'number' && Number.isFinite(cell.cycleFill) ? { cycleFill: cell.cycleFill } : {}),
       reserve: cell.reserve,
       emphasized: cell.emphasized,
-      when: cell.when,
+      // The iPhone lock-screen accessibility label treats nonempty timing text as a reset.
+      when: target === 'mobile' && cell.resetsAtMs == null && !cell.stale
+        && cell.logoSvg === familyLogo('stepfun-plan') ? '' : cell.when,
       resetsAtMs: cell.resetsAtMs ?? null,
       ...(cell.stale ? { stale: true } : {}),
       ...(cell.unusedAtReset ? { unusedAtReset: true } : {}),
       ...(detail ? {
         detail: {
           title: detail.title,
-          plan: detail.plan,
-          rings: detail.rings,
+          plan: widgetPlan,
+          rings: detail.rings.map(ring => ({ fraction: ring.fraction, color: widgetColor(ring.color) })),
           bigValue: detail.bigValue,
           bigUnit: detail.bigUnit,
-          bigColor: detail.bigColor,
+          bigColor: detail.bigColor ? widgetColor(detail.bigColor) : null,
           bigCompact: detail.bigCompact,
           bigCaption: detail.bigCaption,
-          legend: detail.legend,
+          legend: detail.legend.map(item => ({ label: item.label, color: widgetColor(item.color) })),
         },
       } : {}),
     });
@@ -104,7 +121,7 @@ export function buildUsageWidgetSnapshot(
       daily: count > 0 && data ? data.daily.slice(-count).map((day, i) => {
         const models = seriesDaily?.[i];
         const modelTokens = seriesTokens?.[i];
-        return { money: day.money, paid: day.paid, tokens: day.tokens, ...(models && modelTokens ? { models, modelTokens } : {}) };
+        return { ...day, ...(models && modelTokens ? { models, modelTokens } : {}) };
       }) : [],
       ...(seriesDaily ? { models: series!.models } : {}),
     },

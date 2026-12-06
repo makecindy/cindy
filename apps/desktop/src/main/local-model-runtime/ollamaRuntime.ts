@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs';
+import { constants as fsConstants, existsSync } from 'node:fs';
+import { access, stat } from 'node:fs/promises';
 import { execFile, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -86,19 +87,77 @@ export function windowsOfficialOllamaBinary(
   return windowsOfficialOllamaBinaries(env).find((filePath) => appExists(filePath)) ?? null;
 }
 
-function officialRuntimeInstalled(deps: OllamaRuntimeDeps): boolean {
+const LINUX_STANDARD_OLLAMA_DIRS = ['/usr/local/bin', '/usr/bin', '/bin'] as const;
+const MAX_LINUX_PATH_ENTRIES = 64;
+
+export function linuxOfficialOllamaBinaries(env: NodeJS.ProcessEnv = process.env): string[] {
+  const dirs: string[] = [];
+  if (env.HOME && path.posix.isAbsolute(env.HOME)) {
+    dirs.push(path.posix.join(env.HOME, '.local', 'bin'));
+  }
+  dirs.push(...LINUX_STANDARD_OLLAMA_DIRS);
+  if (env.PATH) {
+    let added = 0;
+    for (const entry of env.PATH.split(':')) {
+      const trimmed = entry.trim();
+      if (!trimmed || !path.posix.isAbsolute(trimmed)) continue;
+      dirs.push(trimmed);
+      added += 1;
+      if (added >= MAX_LINUX_PATH_ENTRIES) break;
+    }
+  }
+  const seen = new Set<string>();
+  const binaries: string[] = [];
+  for (const dir of dirs) {
+    const candidate = path.posix.join(dir, 'ollama');
+    if (seen.has(candidate)) continue;
+    seen.add(candidate);
+    binaries.push(candidate);
+  }
+  return binaries;
+}
+
+async function isExecutableFile(filePath: string): Promise<boolean> {
+  try {
+    const info = await stat(filePath);
+    if (!info.isFile()) return false;
+    await access(filePath, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function findLinuxOfficialOllamaBinary(
+  env: NodeJS.ProcessEnv = process.env,
+  appExists?: (filePath: string) => boolean,
+): Promise<string | null> {
+  const candidates = linuxOfficialOllamaBinaries(env);
+  if (appExists) {
+    return candidates.find((filePath) => appExists(filePath)) ?? null;
+  }
+  for (const filePath of candidates) {
+    if (await isExecutableFile(filePath)) return filePath;
+  }
+  return null;
+}
+
+async function officialRuntimeInstalled(deps: OllamaRuntimeDeps): Promise<boolean> {
   const appExists = deps.appExists ?? existsSync;
   if (macOllamaAppInstalled(deps.platform, appExists)) return true;
   if (deps.platform === 'win32') {
     return windowsOfficialOllamaBinary(deps.env ?? process.env, appExists) !== null;
   }
+  if (deps.platform === 'linux') {
+    return (await findLinuxOfficialOllamaBinary(deps.env ?? process.env, deps.appExists)) !== null;
+  }
   return false;
 }
 
-function canInstall(deps: OllamaRuntimeDeps): boolean {
+async function canInstall(deps: OllamaRuntimeDeps): Promise<boolean> {
   return (
     supportsManagedOllamaInstall(deps.platform, deps.arch ?? process.arch) &&
-    !officialRuntimeInstalled(deps)
+    !(await officialRuntimeInstalled(deps))
   );
 }
 
@@ -108,15 +167,14 @@ export async function defaultOpenOfficialOllamaApp(): Promise<void> {
   });
 }
 
-function localRuntimeAvailable(deps: OllamaRuntimeDeps): boolean {
-  if (officialRuntimeInstalled(deps)) return true;
-  return Boolean(deps.userDataDir && findInstalledSidecarBinary(deps.userDataDir));
-}
-
 export async function probeOllamaStatus(deps: OllamaRuntimeDeps): Promise<LocalRuntimeStatus> {
   deps.signal?.throwIfAborted();
-  const appInstalled = localRuntimeAvailable(deps);
-  const canInstallRuntime = canInstall(deps);
+  const officialInstalled = await officialRuntimeInstalled(deps);
+  deps.signal?.throwIfAborted();
+  const appInstalled =
+    officialInstalled || Boolean(deps.userDataDir && findInstalledSidecarBinary(deps.userDataDir));
+  const canInstallRuntime =
+    supportsManagedOllamaInstall(deps.platform, deps.arch ?? process.arch) && !officialInstalled;
   try {
     const info = await fetchOllamaVersion((url, init) => deps.fetchImpl(url, {
       ...init,
@@ -201,18 +259,21 @@ export async function startOfficialOllamaApp(deps: OllamaRuntimeDeps): Promise<L
       };
     }
   } else {
-    const officialWindows =
+    const officialBinary =
       deps.platform === 'win32'
         ? windowsOfficialOllamaBinary(deps.env ?? process.env, deps.appExists ?? existsSync)
-        : null;
+        : deps.platform === 'linux'
+          ? await findLinuxOfficialOllamaBinary(deps.env ?? process.env, deps.appExists)
+          : null;
+    deps.signal?.throwIfAborted();
     const binary =
-      officialWindows ?? (deps.userDataDir ? findInstalledSidecarBinary(deps.userDataDir) : null);
+      officialBinary ?? (deps.userDataDir ? findInstalledSidecarBinary(deps.userDataDir) : null);
     if (!binary) {
       return {
         runtime: 'ollama',
         kind: 'absent',
         appInstalled: false,
-        canInstallRuntime: canInstall(deps),
+        canInstallRuntime: await canInstall(deps),
       };
     }
     try {
@@ -223,7 +284,7 @@ export async function startOfficialOllamaApp(deps: OllamaRuntimeDeps): Promise<L
         runtime: 'ollama',
         kind: 'error',
         appInstalled: true,
-        canInstallRuntime: canInstall(deps),
+        canInstallRuntime: await canInstall(deps),
         message: error instanceof Error ? error.message : String(error),
       };
     }
@@ -252,7 +313,7 @@ export async function startOfficialOllamaApp(deps: OllamaRuntimeDeps): Promise<L
       } catch (error) {
         return {
           runtime: 'ollama', kind: 'error', appInstalled: true,
-          canInstallRuntime: canInstall(deps),
+          canInstallRuntime: await canInstall(deps),
           message: error instanceof Error ? error.message : String(error),
         };
       }

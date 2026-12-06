@@ -14,6 +14,7 @@ import { MANAGED_LLAMACPP_PROVIDER_ID } from '../../../desktop/src/shared/llamaC
 import {
   createPiNativeProviderResolver,
   createPiSubscriptionConnectionReader,
+  readPiBundledModels,
   type PiNativeProviderPorts,
 } from '../../../desktop/src/main/maker-host/piNativeProvidersCore.js';
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
@@ -39,6 +40,7 @@ export async function hostManagedLocalModelNotReady(input: { providerId: string;
 export function createHostPiNativeProviders(options: {
   userDataDir: string;
   piBinaryPath: string | null;
+  getCatalog: PiNativeProviderPorts['getCatalog'];
   /** Endpoint snapshot; the resolver checks readiness before using it for local proxy routes. */
   endpoint: () => string;
   claudeProxy: { isReady(): boolean; ready?(): Promise<void> } | null | undefined;
@@ -56,6 +58,7 @@ export function createHostPiNativeProviders(options: {
 }) {
   const config = options.providerConfig;
   const resolver = createPiNativeProviderResolver({
+    getCatalog: () => options.getCatalog(),
     getClaudeEndpoint: () => options.endpoint(),
     isAnthropicCompatProxyHandleReady: () => options.claudeProxy?.isReady() ?? false,
     ensureAnthropicCompatProxyReady: () => options.claudeProxy?.ready?.() ?? Promise.resolve(),
@@ -66,6 +69,7 @@ export function createHostPiNativeProviders(options: {
     readCustomProviderKey: (...args) => config.readKey(...args),
     ensureSharedGlobalSkills: () => options.ensureSharedGlobalSkills?.() ?? Promise.resolve(),
     ensureManagedOllamaReadyForSession: input => hostManagedLocalModelNotReady(input),
+    readPiBundledModels: (...args) => readPiBundledModels(...args),
     getUserDataDir: () => options.userDataDir,
   });
   /**

@@ -360,8 +360,9 @@ export async function openLocalAgentRuntime(
     };
     resumed = Boolean(resume);
     // The hidden local path bypasses prepareStartOptions. Bind the actual
-    // execution provider before starting Claude, including local group picks.
-    const providerBinding = !visibleHost && !route.agentDeviceId && input.model.engine === 'claude-code'
+    // execution provider before either local proxy can receive a request.
+    const isClaude = input.model.engine === 'claude-code';
+    const providerBinding = !visibleHost && !route.agentDeviceId && (isClaude || input.model.engine === 'codex')
       ? bindHostedSessionProvider(sessionId, route.providerId)
       : undefined;
     let next: Session;
@@ -385,7 +386,7 @@ export async function openLocalAgentRuntime(
         if (localClaudeSessions.get(sessionId) === next) localClaudeSessions.delete(sessionId);
         providerBinding.release();
       };
-      localClaudeSessions.set(sessionId, next);
+      if (isClaude) localClaudeSessions.set(sessionId, next);
       if (next.getStatus() === 'closed') release();
       else next.onStatusChange((status) => { if (status === 'closed') release(); });
     }

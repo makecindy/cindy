@@ -154,7 +154,7 @@ describe('host history view', () => {
   // cancelled, a mid-read DB write invalidates the key anyway, and a page older
   // than the TTL rereads so transient degradation (e.g. image restore failures)
   // self-heals instead of being pinned forever.
-  it('never caches pages with live-projected rows or a moved revision, and expires settled pages by TTL', async () => {
+  it('never reuses pages with live-projected rows or a moved revision', async () => {
     const source = [row(0, 'user'), row(1, 'assistant')];
     const base = reader(source);
     const list = vi.fn(base.list);
@@ -178,14 +178,35 @@ describe('host history view', () => {
     await api.page('s', undefined, true);
     await api.page('s', undefined, true);
     expect(list).toHaveBeenCalledTimes(4); // stale key not cached
-    // A clean page caches, but only for the TTL window.
+  });
+
+  // Unit (#15056): two revisions settle five seconds apart. A read-only TTL
+  // misses idle cleanup, and resetting the deadline on hits pins hot pages.
+  it('expires idle revisions independently without reading history or extending TTL on hits', async () => {
     vi.useFakeTimers();
     try {
+      const source = [row(0, 'user'), row(1, 'assistant')];
+      const list = vi.fn(reader(source).list);
+      let version = 'one';
+      const revision = vi.fn(async () => version);
+      const api = createHistoryViewReader({ list, outline: list, hydrate: async (_sid, ids) => source.filter(r => ids.includes(r.id)),
+        revision, anchor: async (_sid, id) => source.find(r => r.id === id)!, running: () => false });
+      expect(vi.getTimerCount()).toBe(0);
       await api.page('s', undefined, true);
-      expect(list).toHaveBeenCalledTimes(4); // clean page from the segment above still cached
-      vi.advanceTimersByTime(31_000);
+      vi.advanceTimersByTime(5_000);
+      version = 'two';
+      const second = await api.page('s', undefined, true);
+      vi.setSystemTime(Date.now() + 86_400_000);
+      expect(await api.page('s', undefined, true)).toBe(second);
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(25_000);
+      expect(await api.page('s', undefined, true)).toBe(second);
+      vi.advanceTimersByTime(5_000);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(revision).toHaveBeenCalledTimes(4);
       await api.page('s', undefined, true);
-      expect(list).toHaveBeenCalledTimes(5); // TTL expiry rereads
+      expect(list).toHaveBeenCalledTimes(3);
     } finally {
       vi.useRealTimers();
     }

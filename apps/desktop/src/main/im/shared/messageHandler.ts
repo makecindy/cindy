@@ -1,4 +1,4 @@
-import { findImQuestionReply } from './questionPresentation';
+import { findImQuestionReply, imQuestionRespondent } from './questionPresentation';
 /**
  * main/im/shared/messageHandler.ts
  * ---------------------------------------------------------------------------
@@ -30,12 +30,14 @@ import {
   type ImAccountGeneration,
 } from '../accountBoundary';
 
-import { getControlScope, isInControl } from './controlState';
+import { exitControl, getDirectPicker, getControlScope, isInControl } from './controlState';
 import { isCommandAuthorized, isStopCommand } from './controlCommands';
 import type { ImSlashHandlers } from './slashCommands';
 import { looksLikeSlashCommand } from './slashCommands';
+import { tokenizeBotCommand } from './botCommands';
 import type { ImRunAgentTurnArgs, ImTurnRunner } from './turnRunner';
 import type { ImChannelAdapter } from './types';
+import type { PersonalGuestGate } from './guestGate';
 import { describeInteractionSource } from './interactionSource';
 import { buildImReplyContextBlock } from './replyContext';
 import { captureImContext } from '../../../shared/imMessageSource';
@@ -49,10 +51,24 @@ import { isLaneTurnScopeChannel, type ChannelToolScope } from './channelToolScop
  */
 export { isStopCommand } from './controlCommands';
 
+/**
+ * Whether the message was sent inside a thread/topic. A message that opens a new topic from
+ * the main stream reads its context from the main stream, so it is not "in" that topic yet.
+ */
+function messageIsInThread(adapter: ImChannelAdapter, event: IMMessageEvent): boolean {
+  if (event.groupContextLane) return event.groupContextLane.threadId !== '';
+  const lane = adapter.companionLane?.(event.senderId);
+  return lane?.kind === 'group' && lane.threadId !== '';
+}
+
 export function createMessageHandler(
   adapter: ImChannelAdapter,
   slash: ImSlashHandlers,
   turnRunner: ImTurnRunner,
+  options: {
+    /** 设置页那份个人机器人的「群成员也能提问」(见 guestGate.ts); 伙伴连接不传。 */
+    guestGate?: PersonalGuestGate;
+  } = {},
 ): (im: TextChannelIM) => () => void {
   const { ui, channel, threadScoped } = adapter;
   // 富卡渠道(仅 feishu 实现这两个能力): 群主流 @ 开话题的「思考中」开场白卡
@@ -110,20 +126,20 @@ export function createMessageHandler(
         `textLen=${event.text.length} att=${event.attachments.length} unsupported=${event.unsupported.length}`,
     );
 
-    // ── 控制命令的主人门: 群成员的 !stop / slash 静默丢弃 ────────────────────
+    // ── 控制命令的本人校验门: 群成员的 !stop / slash 静默丢弃 ────────────────────
     // 群消息的 senderId 是**群 lane**(telegram g/<chatId>、钉钉
     // encodeLaneUserId(conversationId)), 所以群成员发的 !stop 会解析到同一个群
-    // 会话 —— 等于掐掉主人正在跑的那一轮; slash 则会去动主人的目录/会话。
+    // 会话 —— 等于掐掉用户正在跑的那一轮; slash 则会去动用户的目录/会话。
     // 静默(不回提示)与 telegram 入站层同口径: 群里不可被探测。也不落到 agent,
     // 否则命令会变成一句普通 prompt。
     //
-    // 放在 /ctr 拦截**之前**: 否则主人正走 /ctr 时, 群成员发命令会收到一句
-    // "控制流程中" —— 等于把主人的状态回给了没有权限的人。
+    // 放在 /ctr 拦截**之前**: 否则用户正走 /ctr 时, 群成员发命令会收到一句
+    // "控制流程中" —— 等于把用户的状态回给了没有权限的人。
     //
     // 只有**纯文本**才算控制命令: 附件与 unsupported(音视频/超限/未知类型等)都要
     // 让消息走 unsupportedNotice / unsupportedOnly / agent 的原有路径, 不能被当成
     // 一句裸命令吞掉 —— 那会连"你那个音频我处理不了"的反馈一起吃掉。
-    // 这个判据必须与下面两条命令分支**逐字一致**: 门比分支窄一点, 非主人的
+    // 这个判据必须与下面两条命令分支**逐字一致**: 门比分支窄一点, 非本人的
     // `!stop` + unsupported 就会穿过门再被分支执行, 洞等于没堵。
     const pureTextCommandInput =
       event.text.length > 0 && event.attachments.length === 0 && event.unsupported.length === 0;
@@ -135,6 +151,22 @@ export function createMessageHandler(
           `speaker=...${(event.speaker?.id ?? '').slice(-8)}`,
       );
       return;
+    }
+
+    // ── 个人机器人的「群成员也能提问」: 群里非本人的消息先过这道门 ────────────
+    // 交给伙伴回复时按伙伴的规则, 不经过这里。用户在群里说话清零群成员的连续提问计数。
+    if (options.guestGate && event.speaker && !turnRunner.companionBotIdFor?.(event.contextId)) {
+      if (event.speaker.isOwner === true) {
+        options.guestGate.ownerSpoke(event);
+      } else if (!(await options.guestGate.admit(event, async (text) => {
+        await im.sendMarkdownText(event.senderId, text, { threadTs: event.scopeKey });
+      }))) {
+        log.info(
+          `dropped group member message sender=...${event.senderId.slice(-8)} ` +
+            `speaker=...${event.speaker.id.slice(-8)}`,
+        );
+        return;
+      }
     }
 
     let notificationSessionId: string | undefined;
@@ -159,9 +191,8 @@ export function createMessageHandler(
     }
 
     // ── /ctr 原子化拦截 ────────────────────────────────────────────────
-    // 该 (bot, owner) 处于 /ctr 流程中 → 任何消息都不路由到 slash/agent,
-    // 直接回提示让用户走卡片按钮 (back/exit/session-pick) 退出。包括重复
-    // /ctr 命令本身: 已经有一张卡片在了, 多发只会徒增混乱, 也被吞掉。
+    // 选择期间普通消息不送给 agent。飞书本人私聊允许重开菜单或显式退出；
+    // 终态按钮正在提交接管时仍须等待本次操作完成。
     // 卡片按钮事件走 cardAction 通道, 不进 processOne, 不受影响。
     // threadScoped 渠道只拦: ① 顶层消息(含重复 /xdmaker ctr)② 控制锚点
     // thread 里的消息(选完之前别跟还不存在的 agent 说话)— 其它 thread 路由
@@ -170,7 +201,15 @@ export function createMessageHandler(
       ? isInControl(event.contextId, event.senderId) &&
         (!event.threadTs || event.threadTs === getControlScope(event.contextId, event.senderId))
       : isInControl(event.contextId, event.senderId);
-    if (blockedByControl && !notificationSessionId) {
+    const directChat = channel === 'feishu' && event.senderId.startsWith('ou_') && !event.speaker;
+    const command = blockedByControl && directChat && !notificationSessionId &&
+      pureTextCommandInput && looksLikeSlashCommand(event.text)
+      ? tokenizeBotCommand(event.text).definition?.command
+      : undefined;
+    const recovery = (command === 'ctr' || command === 'exctr') &&
+      !getDirectPicker(event.contextId, event.senderId)?.finishing;
+    if (recovery) exitControl(event.contextId, event.senderId);
+    if (blockedByControl && !notificationSessionId && !recovery) {
       log.info(
         `dropped (in /ctr) sender=...${event.senderId.slice(-8)} bot=...${event.contextId.slice(-8)}`,
       );
@@ -280,6 +319,7 @@ export function createMessageHandler(
         await slash.handleSlashCommand(event.text, {
           botContextId: event.contextId,
           userId: event.senderId,
+          ...(directChat ? { directChat: { chatId: event.chatId, generation: accountGeneration } } : {}),
           consumePendingOpener: sink,
         });
       } catch (err) {
@@ -440,10 +480,16 @@ export function createMessageHandler(
         chatName: event.interactionSource?.chatName,
       }).catch(() => log.warn('received image history indexing failed'));
     }
+    // Resolve the sender once so early persistence and dispatch use the same authority.
+    const turnPermissionPolicy = adapter.turnPermissionPolicyFor?.(event);
+    const requesterIsOwner = turnPermissionPolicy?.autoReviewContext
+      ? turnPermissionPolicy.autoReviewContext.requesterAuthority === 'owner'
+      : isCommandAuthorized(event);
     if (adapter.prepareAgentTurnText) {
       handedOverAck = event.messageId ? ackProcessingEarly(im, event.messageId) : null;
       try {
         if (!notificationSessionId && !event.delivery) {
+          event.assertCurrent?.();
           prePersisted =
             (await turnRunner.persistInboundUserMessageEarly?.({
               botContextId: event.contextId,
@@ -451,6 +497,7 @@ export function createMessageHandler(
               scopeKey: threadScoped ? event.scopeKey : undefined,
               text: event.text,
               attachments: event.attachments,
+              requesterIsOwner,
               ...(event.protectedContent === true ? { protectedContent: true } : {}),
               // 群 / 私聊此刻还没算出来(渠道说明在拼), 先把发言人存上; 派发时补齐。
               ...(() => {
@@ -472,15 +519,8 @@ export function createMessageHandler(
     }
     const channelNoteSource = await channelNoteSourcePromise;
     const messageOrigin = imMessageOriginFor(event, channelNoteSource);
-    // 按事件挂 per-turn 权限策略(telegram 群成员触发 → 破坏性调用强确认)。
-    const turnPermissionPolicy = adapter.turnPermissionPolicyFor?.(event);
-    // A channel policy's own identity verdict wins (personal WeChat is always
-    // `unknown`); otherwise the control-command owner check applies.
-    const requesterIsOwner = turnPermissionPolicy?.autoReviewContext
-      ? turnPermissionPolicy.autoReviewContext.requesterAuthority === 'owner'
-      : isCommandAuthorized(event);
     // Telegram / 飞书由渠道自己登记带 transport 的作用域; 企业微信 / 钉钉 / Discord 的伙伴专线
-    // 轮次登记一份不带 transport 的, 让伙伴技能等能按本轮触发者授权(否则主人也只读)。
+    // 轮次登记一份不带 transport 的, 让伙伴技能等能按本轮触发者授权(否则用户也只读)。
     try {
       // A context failure may degrade, but it cannot renew an invalidated ingress grant.
       event.assertCurrent?.();
@@ -498,7 +538,7 @@ export function createMessageHandler(
             }
           : undefined);
       const fallbackReplyPrefix = !adapter.prepareAgentTurnText && event.replyContext
-        ? buildImReplyContextBlock(event.replyContext)
+        ? buildImReplyContextBlock(event.replyContext, event.text)
         : '';
       const deliveredReply = prepared?.replyContext ??
         (!adapter.prepareAgentTurnText ? event.replyContext : undefined);
@@ -517,7 +557,7 @@ export function createMessageHandler(
         userMessageId: event.messageId,
         sourceDescription: describeInteractionSource(event),
         requesterIsOwner,
-        questionRespondentId: event.speaker?.id ?? event.senderId,
+        questionRespondentId: imQuestionRespondent(event),
         ...(channelNoteSource ? { channelNoteSource } : {}),
         ...(messageOrigin ? { messageOrigin } : {}),
         text: event.text,
@@ -543,6 +583,7 @@ export function createMessageHandler(
           text: event.text,
           invoked: event.invoked,
           hasReply: !!deliveredReply,
+          inThread: messageIsInThread(adapter, event),
           attachmentCount: event.attachments.length + (prepared?.contextAttachments?.length ?? 0),
           unavailable: [
             ...event.unsupported.map((entry) => `${entry.type}：${entry.label}`),

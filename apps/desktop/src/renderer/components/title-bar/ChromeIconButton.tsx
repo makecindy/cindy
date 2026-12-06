@@ -22,6 +22,7 @@ export function ChromeIconButton({
   children,
   className,
   tooltip,
+  tooltipShortcut,
   disabledTooltip,
   tooltipSide,
   tooltipDelay,
@@ -30,12 +31,15 @@ export function ChromeIconButton({
 }: ButtonHTMLAttributes<HTMLButtonElement> & {
   children?: ReactNode;
   tooltip?: ReactNode;
+  /** 可选快捷键提示（来自 useAppShortcutDisplay）；disabled 且展示 disabledTooltip 时自动隐藏。 */
+  tooltipShortcut?: string;
   /** 置灰时的 tooltip：说明为什么不可用（DESIGN §14.6），不传则沿用 tooltip。 */
   disabledTooltip?: ReactNode;
   tooltipSide?: TipProps['side'];
   tooltipDelay?: number;
 }) {
   const accessibleLabel = rest['aria-label'];
+  const effectiveShortcut = rest.disabled ? undefined : tooltipShortcut;
   const tooltipText =
     (rest.disabled ? disabledTooltip : undefined) ??
     tooltip ??
@@ -59,7 +63,7 @@ export function ChromeIconButton({
   );
 
   return (
-    <Tip text={tooltipText} side={tooltipSide} delay={tooltipDelay}>
+    <Tip text={tooltipText} shortcut={effectiveShortcut} side={tooltipSide} delay={tooltipDelay}>
       {rest.disabled ? (
         <span
           role="button"

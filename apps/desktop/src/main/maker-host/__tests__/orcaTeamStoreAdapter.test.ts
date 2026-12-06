@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  createDesktopOrcaTeamStoreAdapter,
-  type DesktopOrcaTeamStoreAdapterDeps,
+  createOrcaTeamStoreAdapter,
+  type OrcaTeamStoreAdapterDeps,
 } from '../orcaTeamStoreAdapter.js';
 import type { OrcaWorkerLinkRecord } from '../../localDb/orcaTeamStore.js';
 
@@ -28,7 +28,7 @@ const workerLink: OrcaWorkerLinkRecord = {
 
 function createDeps(
   link: typeof workerLink | null = workerLink,
-): DesktopOrcaTeamStoreAdapterDeps {
+): OrcaTeamStoreAdapterDeps {
   return {
     getWorkerLink: vi.fn(async () => link),
     updateWorkerStatus: vi.fn(async () => undefined),
@@ -45,7 +45,7 @@ beforeEach(() => {
 describe('maker host orca team store adapter', () => {
   it('maps DB worker links for orca bridge and registers known worker sessions', async () => {
     const deps = createDeps();
-    const adapter = createDesktopOrcaTeamStoreAdapter(deps);
+    const adapter = createOrcaTeamStoreAdapter(deps);
 
     await expect(adapter.getWorkerLink({ workerId: 'worker-1' })).resolves.toEqual({
       workerId: 'worker-1',
@@ -73,7 +73,7 @@ describe('maker host orca team store adapter', () => {
 
   it('broadcasts ORCA_WORKER_CHANGED after worker status updates with a live link', async () => {
     const deps = createDeps();
-    const adapter = createDesktopOrcaTeamStoreAdapter(deps);
+    const adapter = createOrcaTeamStoreAdapter(deps);
 
     await adapter.updateWorkerStatus('worker-1', 'running');
 
@@ -85,7 +85,7 @@ describe('maker host orca team store adapter', () => {
 
   it('logs and skips ORCA_WORKER_CHANGED when the worker link is gone', async () => {
     const deps = createDeps(null);
-    const adapter = createDesktopOrcaTeamStoreAdapter(deps);
+    const adapter = createOrcaTeamStoreAdapter(deps);
 
     await adapter.updateWorkerStatus('worker-missing', 'idle');
 

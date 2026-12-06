@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
-import { readTeammatesViewMode, writeTeammatesViewMode } from '../teammatesSectionPrefs';
+import { readPinnedBotGroups, readTeammatesViewMode, writePinnedBotGroups, writeTeammatesViewMode } from '../teammatesSectionPrefs';
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { toast } from '@/lib/toast';
 import type { BotGroupOpenPlanSummary, BotGroupSummary } from '../../../../shared/botGroupChat';
 import { botGroupReadKey, markBotRead, resetBotReadStateForTests } from '../botReadState';
+import { clearBotGroupDetails } from '../botGroupDetailCache';
 
 vi.mock('@/hooks/useProviderOnboarding', () => ({
   useProviderOnboarding: () => ({ visible: false }),
@@ -45,6 +47,8 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
   getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: mocks.ownerGeneration }),
   isDataOwnerGenerationCurrent: (owner: { generation: number }) => owner.generation === mocks.ownerGeneration,
+  isDataOwnerPushCurrent: () => true,
+  subscribeDataOwnerGeneration: () => () => {},
 }));
 
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [] }));
@@ -75,6 +79,9 @@ vi.mock('../botStore', () => ({
 vi.mock('../botGroupStore', () => ({
   useBotGroupList: () => ({ groups: mocks.groups, loaded: true }),
   refreshBotGroups: mocks.refreshGroups,
+}));
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: { ensureInitialMessages: vi.fn() },
 }));
 vi.mock('../BotDeleteDialog', () => ({ BotDeleteDialog: () => null }));
 vi.mock('../BotGroupCreateDialog', () => ({
@@ -177,6 +184,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearBotGroupDetails();
   vi.restoreAllMocks();
 });
 
@@ -457,6 +465,30 @@ describe('TeammatesSection group chats', () => {
     expect(order()).toEqual(['小满', '周末出游', '咪咪']);
   });
 
+  // #10535 · unit: render the real sidebar and check the visible row order.
+  // The single-pin case above cannot expose reordering between two pins.
+  it.each([
+    { case: 'most recent pin', mimiPin: 1, xiaomanPin: 2, first: '小满', second: '咪咪' },
+    { case: 'teammate ID on a tie', mimiPin: 2, xiaomanPin: 2, first: '咪咪', second: '小满' },
+  ])('keeps two pinned teammates ordered by $case when activity changes', async ({ mimiPin, xiaomanPin, first, second }) => {
+    const mimi = { ...bot('mimi', '咪咪'), pinnedAt: mimiPin, lastMessageAt: second === '咪咪' ? 20 : 10 };
+    const xiaoman = { ...bot('xiaoman', '小满'), pinnedAt: xiaomanPin, lastMessageAt: second === '小满' ? 20 : 10 };
+    mocks.profiles = [xiaoman, mimi];
+    const view = await renderSidebar();
+    const expectPinnedOrder = () => {
+      const firstRow = screen.getByRole('button', { name: new RegExp(first) });
+      const secondRow = screen.getByRole('button', { name: new RegExp(second) });
+      expect(firstRow.compareDocumentPosition(secondRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    };
+    expectPinnedOrder();
+
+    mocks.profiles = [xiaoman, mimi].map(profile =>
+      profile.name === second ? { ...profile, lastMessageAt: 30, lastMessagePreview: 'New reply' } : profile);
+    view.rerender(<TeammatesSection />);
+    expect(screen.getByText('New reply')).toBeTruthy();
+    expectPinnedOrder();
+  });
+
   it('keeps joined groups visible when the account has no local teammates', async () => {
     mocks.profiles = [];
     mocks.groups = [group()];
@@ -465,18 +497,17 @@ describe('TeammatesSection group chats', () => {
     expect(screen.queryByRole('button', { name: 'bots.add' })).toBeNull();
   });
 
-  it('shows the running mark on the group, not on the speaking teammate’s own row', async () => {
-    mocks.groups = [group({ speakingBotIds: ['mimi'] })];
+  it('keeps showing the latest message on the group while a teammate executes, without leaking onto the teammate’s own row', async () => {
+    mocks.groups = [group({ speakingBotIds: ['mimi', 'xiaoman'], lastMessage: { authorKind: 'bot', authorName: '咪咪', preview: '周六去莫干山', createdAt: 10 } })];
     mocks.islandActivity = new Map([
       ['lane-mimi', { sessionId: 'lane-mimi', phase: 'running', workingPhase: 'searching' }],
     ]);
     await renderSidebar();
-    const running = screen.getByTestId('bot-group-running');
-    expect(running.textContent).toContain('咪咪');
-    expect(running.textContent).toContain('generation:lane-mimi');
+    expect(screen.queryByTestId('bot-group-running')).toBeNull();
+    expect(screen.getByText('bots.groupChat.sidebar.preview:{"name":"咪咪","text":"周六去莫干山"}')).toBeTruthy();
+    expect(screen.queryByText('generation:lane-mimi')).toBeNull();
     // The teammate row keeps its private-chat preview.
     expect(screen.getByText('咪咪 private preview')).toBeTruthy();
-    expect(screen.getAllByText('generation:lane-mimi')).toHaveLength(1);
   });
 
   it('previews a plan waiting for 开始 or for 继续 / 重试 instead of the latest message', async () => {
@@ -506,30 +537,31 @@ describe('TeammatesSection group chats', () => {
     expect(screen.queryByTestId('bot-group-running')).toBeNull();
   });
 
-  it('shows the step in progress as 分工 k/n in the running style', async () => {
+  it('keeps showing the latest message when a plan step or planning is in progress', async () => {
     mocks.groups = [
       group({
+        id: 'g1',
+        name: '官网',
         speakingBotIds: ['mimi'],
         openPlan: openPlan({ status: 'running', currentStep: 1, currentStepStatus: 'running' }),
+      }),
+      group({
+        id: 'g2',
+        name: '周报',
+        updatedAt: 9,
+        speakingBotIds: ['xiaoman'],
+        planningBotId: 'xiaoman',
+        lastMessage: { authorKind: 'bot', authorName: '小满', preview: '开始整理', createdAt: 9 },
       }),
     ];
     mocks.islandActivity = new Map([
       ['lane-mimi', { sessionId: 'lane-mimi', phase: 'running', workingPhase: 'editing' }],
     ]);
     await renderSidebar();
-    const running = screen.getByTestId('bot-group-running');
-    expect(running.textContent).toBe('bots.groupChat.sidebar.planRunning:{"step":2,"total":3,"name":"咪咪"}');
-    expect(running.className).toContain('text-[var(--status-bar-accent)]');
+    expect(screen.queryByTestId('bot-group-running')).toBeNull();
     expect(document.querySelector('[data-teammate-row-status] [data-teammate-status="running"]')).toBeNull();
-    expect(running.querySelector('.session-status-breathing')).not.toBeNull();
-  });
-
-  it('shows the organizer working out a plan in the running style', async () => {
-    mocks.groups = [group({ speakingBotIds: ['xiaoman'], planningBotId: 'xiaoman' })];
-    await renderSidebar();
-    expect(screen.getByTestId('bot-group-running').textContent).toBe(
-      'bots.groupChat.sidebar.planPlanning:{"name":"小满"}',
-    );
+    expect(screen.getByText('bots.groupChat.sidebar.preview:{"name":"阿布","text":"下午 有小概率阵雨"}')).toBeTruthy();
+    expect(screen.getByText('bots.groupChat.sidebar.preview:{"name":"小满","text":"开始整理"}')).toBeTruthy();
   });
 
   it('keeps the confirmation hint when the teammate doing a step waits for the user', async () => {
@@ -582,8 +614,9 @@ it.each([[false, 'bots.groupChat.sidebar.sharedReply:{"name":"Alice"}'], [true, 
     expect(screen.queryByText(/冒充|卡片文字/)).toBeNull();
   });
 
-// #8047: list summaries carry the execution snapshot, even before a lane starts.
-it.each(['reply', 'step'] as const)('shows a queued %s in the sidebar without stale generation activity', async activity => {
+// #8047: list summaries carry the execution snapshot, even before a lane starts;
+// the sidebar keeps showing the latest message instead of queued/running status.
+it.each(['reply', 'step'] as const)('keeps showing the latest message when a %s is queued in the group', async activity => {
   mocks.groups = [group({ speakingBotIds: ['mimi'],
     ...(activity === 'step' ? { openPlan: openPlan({ status: 'running', currentStepStatus: 'running' }) } : {}),
     round: { status: 'running', canContinue: false, speakers: [{ botId: 'mimi', activity,
@@ -591,23 +624,26 @@ it.each(['reply', 'step'] as const)('shows a queued %s in the sidebar without st
   })];
   mocks.islandActivity = new Map([['lane-mimi', { sessionId: 'lane-mimi', phase: 'running', workingPhase: 'searching' }]]);
   await renderSidebar();
-  expect(screen.getByTestId('bot-group-running').textContent).toBe('bots.groupChat.header.queued:{"name":"咪咪"}');
+  expect(screen.queryByTestId('bot-group-running')).toBeNull();
+  expect(screen.getByText('bots.groupChat.sidebar.preview:{"name":"阿布","text":"下午 有小概率阵雨"}')).toBeTruthy();
   expect(screen.queryByText('generation:lane-mimi')).toBeNull();
 });
 
-it.each([false, true])('shows the executing teammate rather than a queued teammate in the sidebar (plan: %s)', async hasPlan => {
+it.each([false, true])('keeps showing the latest message and real message timestamp while teammates execute (plan: %s)', async hasPlan => {
+  const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000;
   mocks.groups = [group({ speakingBotIds: ['mimi', 'xiaoman'],
+    lastMessage: { authorKind: 'bot', authorName: '咪咪', preview: '周六去莫干山', createdAt: twoHoursAgo },
     ...(hasPlan ? { openPlan: openPlan({ status: 'running', currentStepStatus: 'running' }) } : {}),
     round: { status: 'running', canContinue: false, speakers: [
       { botId: 'mimi', activity: hasPlan ? 'step' : 'reply', executionStatus: 'queued', sessionId: null },
       { botId: 'xiaoman', activity: 'reply', executionStatus: 'running', sessionId: 'lane-xiaoman' },
     ] },
   })];
-  await renderSidebar();
-  const row = screen.getByTestId('bot-group-running');
-  expect(row.textContent).toContain('小满');
-  expect(row.textContent).not.toContain('咪咪');
-  expect(row.textContent).not.toContain('bots.groupChat.header.queued');
+  const view = await renderSidebar();
+  expect(screen.queryByTestId('bot-group-running')).toBeNull();
+  expect(screen.getByText('bots.groupChat.sidebar.preview:{"name":"咪咪","text":"周六去莫干山"}')).toBeTruthy();
+  const row = view.container.querySelector('[data-bot-group-id="g1"]')!;
+  expect(row.querySelector('[data-teammate-timestamp]')?.textContent).not.toBe('bots.list.justNow');
 });
 
 describe('icon strip mentions', () => {
@@ -620,43 +656,48 @@ describe('icon strip mentions', () => {
   };
   afterEach(() => window.localStorage.clear());
 
-  it('keeps one orange running point for mentions without an @ glyph', async () => {
+  it('keeps the blue group unread point for mentions even while a teammate executes in the group', async () => {
     mocks.groups = [
       group({ speakingBotIds: ['mimi'], serverUnread: { count: 2, mentioned: true } }),
       group({ id: 'g2', name: '读书会', teammateActivity: { phase: 'idle' }, serverUnread: { count: 1, mentioned: false } }),
     ];
     mocks.islandActivity = new Map([['lane-mimi', { sessionId: 'lane-mimi', phase: 'running' }]]);
-    const view = await renderSidebar();
+    await renderSidebar();
     switchView();
-    // The running point itself carries the @: one indicator, status color kept.
-    const marked = screen.getByRole('button', { name: `周末出游 · bots.avatarStatus.running · ${mentionLabel}` });
+    // Executing inside a group never replaces unread with an orange running point.
+    const marked = screen.getByRole('button', { name: new RegExp(`^周末出游 · bots\\.avatarStatus\\.(done|unread) · ${mentionLabel}$`) });
     expect(marked.querySelectorAll('[data-teammate-status]')).toHaveLength(1);
     const point = marked.querySelector<HTMLElement>('[data-teammate-mention]');
-    expect(point?.getAttribute('data-teammate-status')).toBe('running');
-    expect((point?.firstElementChild as HTMLElement)?.style.backgroundColor).toBe('var(--warning-accent)');
+    expect(point?.getAttribute('data-teammate-status')).not.toBe('running');
+    expect((point?.firstElementChild as HTMLElement)?.style.backgroundColor).toBe('var(--bot-unread-bg)');
     // Ordinary group unread uses blue in icon mode.
     const plain = screen.getByRole('button', { name: /^读书会 · / });
     expect(plain.getAttribute('aria-label')).not.toContain(mentionLabel);
     expect(plain.querySelector<HTMLElement>('[data-teammate-status] > span')?.style.backgroundColor).toBe('var(--bot-unread-bg)');
-    expect(view.container.querySelectorAll('[data-teammate-mention]')).toHaveLength(1);
+    expect(marked.querySelectorAll('[data-teammate-mention]')).toHaveLength(1);
+    expect(plain.querySelectorAll('[data-teammate-mention]')).toHaveLength(0);
   });
 
-  it.each([false, true])('keeps a gray unread count alongside running progress (mentioned: %s)', async mentioned => {
+  it.each([false, true])('keeps normal unread styling without running progress or dot while executing (mentioned: %s)', async mentioned => {
     mocks.profiles = [];
-    mocks.groups = [group({ speakingBotIds: ['mimi'], serverUnread: { count: 2, mentioned } })];
+    mocks.groups = [group({ speakingBotIds: ['mimi'], teammateActivity: { phase: 'idle' }, serverUnread: { count: 2, mentioned } })];
     mocks.islandActivity = new Map([['lane-mimi', { sessionId: 'lane-mimi', phase: 'running' }]]);
     const view = await renderSidebar();
     const row = view.container.querySelector('[data-bot-group-id="g1"]')!;
-    expect(screen.getByTestId('bot-group-running')).toBeTruthy();
+    expect(screen.queryByTestId('bot-group-running')).toBeNull();
     expect(row.querySelector('[data-teammate-unread-count]')?.textContent).toBe('2');
-    expect(row.querySelector('[data-teammate-unread-count] > span')?.className).not.toContain('bg-[var(--bot-unread-bg)]');
+    if (mentioned) {
+      expect(row.querySelector('[data-teammate-unread-count] > span')?.className).toContain('bg-[var(--bot-unread-bg)]');
+    } else {
+      expect(row.querySelector('[data-teammate-unread-count] > span')?.className).not.toContain('bg-[var(--bot-unread-bg)]');
+    }
     expect(row.querySelector('[data-teammate-status]')).toBeNull();
-    mocks.groups = [group({ speakingBotIds: ['mimi'], serverUnread: { count: 0, mentioned: false } })];
+    mocks.groups = [group({ speakingBotIds: ['mimi'], teammateActivity: { phase: 'idle' }, serverUnread: { count: 0, mentioned: false } })];
     view.rerender(<TeammatesSection />);
     expect(row.querySelector('[data-teammate-unread-count]')).toBeNull();
-    expect(screen.getByTestId('bot-group-running')).toBeTruthy();
+    expect(screen.queryByTestId('bot-group-running')).toBeNull();
     switchView();
-    expect(view.container.querySelector<HTMLElement>('[data-teammate-status="running"] > span')?.style.backgroundColor).toBe('var(--warning-accent)');
+    expect(view.container.querySelector('[data-teammate-status="running"]')).toBeNull();
   });
 
   it.each(['completed', 'idle'] as const)('uses a blue count for list group mentions and a blue point in icon mode (%s)', async phase => {
@@ -771,40 +812,34 @@ describe('icon strip mentions', () => {
 });
 
 
-describe('topic reply sidebar entry', () => {
-  const messageId = '40000000-0000-4000-8000-000000000002';
-  const threadRootId = '40000000-0000-4000-8000-000000000001';
-  it('opens the exact reply separately from the group row, including repeated activation', async () => {
-    mocks.groups = [group({ lastMessage: { ...group().lastMessage!, messageId, threadRootId } })];
+// Rule: bot-group-chat.md「群里显示什么」第 2 条 (2026-12-01). The host never sends a topic reply as the
+// row's message any more, so the old 「话题回复」 label is gone; a task card names its teammate and title,
+// never the progress line the teammate wrote.
+describe('group row line', () => {
+  const preview = (name: string, text: string) => `bots.groupChat.sidebar.preview:${JSON.stringify({ name, text })}`;
+  it('quotes a task card as its speaker and 「[任务] 标题」, inside the one row button', async () => {
+    mocks.groups = [group({ lastMessage: { authorKind: 'bot', authorName: '阿布', preview: '修登录', createdAt: 10, task: true } })];
     const view = await renderSidebar();
-    const topic = screen.getByRole('button', { name: /bots.groupChat.server.thread.viewThread/ });
-    expect(topic.textContent).toContain('bots.groupChat.sidebar.threadReply');
-    expect(view.container.querySelector('button button')).toBeNull();
-    fireEvent.click(topic);
-    fireEvent.click(topic);
-    const route = `/bots/groups/g1?messageId=${messageId}&threadRootId=${threadRootId}`;
-    expect(mocks.navigate.mock.calls).toEqual([[route], [route]]);
-    fireEvent.click(screen.getByRole('button', { name: '周末出游' }));
+    const line = screen.getByText(preview('阿布', '[bots.groupChat.task.label] 修登录'));
+    expect(view.container.querySelectorAll('[data-bot-group-id="g1"] button')).toHaveLength(1);
+    fireEvent.click(line);
     expect(mocks.navigate).toHaveBeenLastCalledWith('/bots/groups/g1');
   });
 
-  it.each([undefined, null])('leaves main-chat and old-host previews unlabelled (root: %s)', async threadRootId => {
-    mocks.groups = [group({ lastMessage: { ...group().lastMessage!, messageId, threadRootId, threadShare: true } })];
-    await renderSidebar();
-    expect(screen.queryByText('bots.groupChat.sidebar.threadReply')).toBeNull();
-    expect(screen.queryByRole('button', { name: /bots.groupChat.server.thread.viewThread/ })).toBeNull();
-  });
-
-  it('does not turn the running status into a stale reply link', async () => {
-    mocks.groups = [group({ speakingBotIds: ['mimi'], lastMessage: { ...group().lastMessage!, messageId, threadRootId } })];
-    await renderSidebar();
+  it('keeps the line while a teammate works and gives way only to a confirmation hint', async () => {
+    mocks.groups = [group({ speakingBotIds: ['mimi'] })];
+    const view = await renderSidebar();
+    expect(screen.queryByTestId('bot-group-running')).toBeNull();
+    expect(screen.getByText(preview('阿布', '下午 有小概率阵雨'))).toBeTruthy();
+    mocks.islandActivity = new Map([['lane-mimi', { sessionId: 'lane-mimi', phase: 'needs-interaction' }]]);
+    view.rerender(<TeammatesSection />);
     expect(screen.getByTestId('bot-group-running')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /bots.groupChat.server.thread.viewThread/ })).toBeNull();
+    expect(screen.queryByText(preview('阿布', '下午 有小概率阵雨'))).toBeNull();
   });
 });
 
 // Unit: in multi-user server groups, neither list view nor icon strip may show "working" when
-// only another user's Cindy or companion is active; only this account's own agent shows running.
+// a peer or this account's own companion is active.
 describe('server group own-agent working status', () => {
   const members = [
     { botId: 'cindy', actorKind: 'bot' as const, assistant: true, isOwned: false, name: 'Cindy', avatar: '', avatarColor: 'violet', status: 'active' as const },
@@ -840,9 +875,9 @@ describe('server group own-agent working status', () => {
   });
 
   it.each([
-    { label: 'self-requested Cindy', expectedName: 'Cindy', speaker: { botId: 'cindy', executionId: 'e1', isSelfRequested: true, executionStatus: 'running' as const, sessionId: null, activity: 'reply' as const } },
-    { label: 'own companion alongside peer Cindy', expectedName: '咪咪', speaker: { botId: 'mimi', executionId: 'e2', isSelfRequested: false, executionStatus: 'running' as const, sessionId: 'lane-mimi', activity: 'reply' as const } },
-  ])('shows working indicator only for own agent ($label)', async ({ expectedName, speaker }) => {
+    { label: 'self-requested Cindy', speaker: { botId: 'cindy', executionId: 'e1', isSelfRequested: true, executionStatus: 'running' as const, sessionId: null, activity: 'reply' as const } },
+    { label: 'own companion alongside peer Cindy', speaker: { botId: 'mimi', executionId: 'e2', isSelfRequested: false, executionStatus: 'running' as const, sessionId: 'lane-mimi', activity: 'reply' as const } },
+  ])('keeps the group preview for own agents ($label)', async ({ speaker }) => {
     mocks.profiles = [];
     mocks.groups = [group({
       serverBacked: true,
@@ -855,11 +890,206 @@ describe('server group own-agent working status', () => {
       ] },
     })];
     const view = await renderSidebar();
-    const runningRow = screen.getByTestId('bot-group-running');
-    expect(runningRow.textContent).toContain(expectedName);
-    expect(runningRow.textContent).not.toContain('别人伙伴');
+    expect(screen.queryByTestId('bot-group-running')).toBeNull();
     switchView();
-    expect(screen.getByRole('button', { name: '周末出游 · bots.avatarStatus.running' })).toBeTruthy();
-    expect(view.container.querySelector('[data-teammate-status="running"]')).not.toBeNull();
+    expect(screen.getByRole('button', { name: '周末出游' })).toBeTruthy();
+    expect(view.container.querySelector('[data-teammate-status="running"]')).toBeNull();
+  });
+
+  it('opens a group chat in a new window on primary-mod click, middle click, and context menu', async () => {
+    const openSessionInNewWindow = vi.fn(async () => undefined);
+    const prevApi = window.electronAPI;
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      ...(prevApi as unknown as Record<string, unknown>),
+      platform: 'darwin',
+      maker: {
+        ...((prevApi as { maker?: Record<string, unknown> } | undefined)?.maker ?? {}),
+        openSessionInNewWindow,
+      },
+    };
+    try {
+      mocks.groups = [group()];
+      await renderSidebar();
+      const row = screen.getByRole('button', { name: '周末出游' });
+      const line = screen.getByText('bots.groupChat.sidebar.preview:{"name":"阿布","text":"下午 有小概率阵雨"}');
+
+      fireEvent.click(row, { metaKey: true });
+      fireEvent(line, new MouseEvent('auxclick', { bubbles: true, button: 1 }));
+      expect(openSessionInNewWindow).toHaveBeenNthCalledWith(1, '/bots/groups/g1', undefined, undefined);
+      expect(openSessionInNewWindow).toHaveBeenNthCalledWith(2, '/bots/groups/g1', undefined, undefined);
+      expect(mocks.navigate).not.toHaveBeenCalled();
+
+      fireEvent.contextMenu(row);
+      const menuItem = await screen.findByRole('menuitem', { name: 'rightSidebar.tabs.contextMenu.openInWindow' });
+      fireEvent.click(menuItem);
+      expect(openSessionInNewWindow).toHaveBeenNthCalledWith(3, '/bots/groups/g1');
+    } finally {
+      (window as unknown as { electronAPI: unknown }).electronAPI = prevApi;
+    }
+  });
+});
+
+// Unit: groups share the teammate sidebar's pin/unpin lifecycle in both list and icon
+// modes, stay ordered by pin timestamp alongside pinned bots, sync via storage events,
+// and clear their pin when archived.
+describe('group pinning and unpinning', () => {
+  beforeEach(() => window.localStorage.clear());
+  afterEach(() => window.localStorage.clear());
+
+  const visibleOrder = (container: HTMLElement, names: readonly string[]) =>
+    Array.from(container.querySelectorAll('button'))
+      .map((row) => names.find((name) => {
+        const label = row.getAttribute('aria-label');
+        if (label === name) return true;
+        return Array.from(row.querySelectorAll('span')).some((node) => node.textContent === name);
+      }))
+      .filter((name): name is string => Boolean(name));
+
+  it('pins and unpins a group from the context menu, persists across remount, and keeps pin order with bots', async () => {
+    mocks.profiles = [
+      { ...bot('mimi', '咪咪'), lastMessageAt: 500 },
+      { ...bot('xiaoman', '小满'), pinnedAt: 100, lastMessageAt: 10 },
+    ];
+    mocks.groups = [
+      group({ id: 'g1', name: '周末出游', lastMessage: { ...group().lastMessage!, createdAt: 20 } }),
+      group({ id: 'g2', name: '读书会', lastMessage: { ...group().lastMessage!, createdAt: 300 } }),
+    ];
+
+    const view = await renderSidebar();
+    const names = ['咪咪', '小满', '周末出游', '读书会'];
+    expect(visibleOrder(view.container, names)).toEqual(['小满', '咪咪', '读书会', '周末出游']);
+    expect(view.container.querySelector('[data-bot-group-id="g1"] [aria-label="bots.list.pinned"]')).toBeNull();
+
+    // Pin the oldest group: it jumps above the earlier-pinned bot and shows the pin icon.
+    fireEvent.contextMenu(screen.getByRole('button', { name: '周末出游' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+
+    expect(visibleOrder(view.container, names)).toEqual(['周末出游', '小满', '咪咪', '读书会']);
+    expect(view.container.querySelector('[data-bot-group-id="g1"] [aria-label="bots.list.pinned"]')).not.toBeNull();
+    expect(readPinnedBotGroups('owner').g1).toBeGreaterThan(100);
+
+    // New activity on the earlier-pinned bot does not displace the more recently pinned group.
+    mocks.profiles = [
+      { ...bot('mimi', '咪咪'), lastMessageAt: 500 },
+      { ...bot('xiaoman', '小满'), pinnedAt: 100, lastMessageAt: 999 },
+    ];
+    view.rerender(<TeammatesSection />);
+    expect(visibleOrder(view.container, names)).toEqual(['周末出游', '小满', '咪咪', '读书会']);
+
+    // Remount restores persisted group pin.
+    view.unmount();
+    const remounted = await renderSidebar();
+    expect(visibleOrder(remounted.container, names)).toEqual(['周末出游', '小满', '咪咪', '读书会']);
+    expect(remounted.container.querySelector('[data-bot-group-id="g1"] [aria-label="bots.list.pinned"]')).not.toBeNull();
+
+    // Unpin restores natural activity order and removes the pin indicator.
+    fireEvent.contextMenu(screen.getByRole('button', { name: '周末出游' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.unpin' }));
+
+    expect(visibleOrder(remounted.container, names)).toEqual(['小满', '咪咪', '读书会', '周末出游']);
+    expect(remounted.container.querySelector('[data-bot-group-id="g1"] [aria-label="bots.list.pinned"]')).toBeNull();
+    expect(readPinnedBotGroups('owner')).toEqual({});
+  });
+
+  it('supports pinning/unpinning groups in icon strip mode and syncs cross-window storage updates', async () => {
+    writeTeammatesViewMode('owner', 'icons');
+    mocks.profiles = [{ ...bot('mimi', '咪咪'), lastMessageAt: 500 }];
+    mocks.groups = [group({ id: 'g1', name: '周末出游', lastMessage: { ...group().lastMessage!, createdAt: 10 } })];
+
+    const view = await renderSidebar();
+    const stripOrder = () => Array.from(view.container.querySelectorAll('button[aria-label]'))
+      .map((btn) => btn.getAttribute('aria-label'))
+      .filter((label): label is string => label === '咪咪' || label === '周末出游');
+
+    expect(stripOrder()).toEqual(['咪咪', '周末出游']);
+    fireEvent.contextMenu(screen.getByRole('button', { name: '周末出游' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+    expect(stripOrder()).toEqual(['周末出游', '咪咪']);
+
+    // Another window unpins the group and fires a storage event.
+    act(() => {
+      writePinnedBotGroups('owner', {});
+      window.dispatchEvent(new StorageEvent('storage', { key: 'sidebar.pinnedBotGroups.v1.owner.owner' }));
+    });
+    expect(stripOrder()).toEqual(['咪咪', '周末出游']);
+  });
+
+  it('keeps the group unpinned and lets the user retry after a failed preference write', async () => {
+    mocks.groups = [group()];
+    const view = await renderSidebar();
+    const row = screen.getByRole('button', { name: '周末出游' });
+    const error = vi.spyOn(toast, 'error').mockReturnValue('toast');
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new DOMException('Storage full', 'QuotaExceededError');
+    });
+
+    fireEvent.contextMenu(row);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+    expect(error).toHaveBeenCalledWith('bots.list.pinFailed');
+    expect(view.container.querySelector('[aria-label="bots.list.pinned"]')).toBeNull();
+
+    fireEvent.contextMenu(row);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+    expect(readPinnedBotGroups('owner').g1).toBeGreaterThan(0);
+  });
+
+  it('clears a group pin when the group is archived from the context menu', async () => {
+    writePinnedBotGroups('owner', { g1: 200 });
+    mocks.groups = [group({
+      id: 'g1',
+      name: '周末出游',
+      serverBacked: true,
+      archived: false,
+      revision: 3,
+      members: [{ ...group().members[0]!, isOwned: true, role: 'owner' }],
+    })];
+
+    await renderSidebar();
+    expect(readPinnedBotGroups('owner')).toEqual({ g1: 200 });
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: '周末出游' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.groupChat.server.settings.archive' }));
+    await waitFor(() => expect(mocks.manage).toHaveBeenCalledOnce());
+    expect(readPinnedBotGroups('owner')).toEqual({});
+  });
+});
+
+describe('group pointerDown prefetch', () => {
+  it('only reads the server-group disk snapshot on pointerDown before a click commits navigation', async () => {
+    const getBotGroup = vi.fn(async () => ({ ok: false as const, errorCode: 'NOT_FOUND' as const, message: 'pending' }));
+    window.electronAPI.maker.getBotGroup = getBotGroup;
+    window.electronAPI.maker.onBotGroupChanged = () => () => {};
+    mocks.groups = [
+      group({ id: 'g-active', name: '当前群聊' }),
+      group({ id: 'g-local', name: '本地群聊' }),
+      group({ id: 'g-server', name: '云端群聊', serverBacked: true }),
+    ];
+    mocks.params = { groupId: 'g-active' };
+    mocks.pathname = '/bots/groups/g-active';
+
+    const view = await renderSidebar();
+    const activeRow = view.container.querySelector('[data-bot-group-id="g-active"]')!;
+    const localRow = view.container.querySelector('[data-bot-group-id="g-local"]')!;
+    const serverRow = view.container.querySelector('[data-bot-group-id="g-server"]')!;
+
+    fireEvent.pointerDown(activeRow, { button: 0 });
+    fireEvent.pointerDown(serverRow, { button: 2 });
+    fireEvent.pointerDown(serverRow, { button: 0, metaKey: true });
+    fireEvent.pointerDown(serverRow, { button: 0, shiftKey: true });
+    fireEvent.pointerDown(localRow, { button: 0 });
+    expect(getBotGroup).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(serverRow, { button: 0 });
+    expect(getBotGroup.mock.calls).toEqual([['g-server', { cacheOnly: true }]]);
+
+    clearBotGroupDetails();
+    getBotGroup.mockClear();
+    writeTeammatesViewMode('owner', 'icons');
+    view.unmount();
+    await renderSidebar();
+    fireEvent.pointerDown(screen.getByRole('button', { name: '本地群聊' }), { button: 0 });
+    expect(getBotGroup).not.toHaveBeenCalled();
+    fireEvent.pointerDown(screen.getByRole('button', { name: '云端群聊' }), { button: 0 });
+    expect(getBotGroup.mock.calls).toEqual([['g-server', { cacheOnly: true }]]);
   });
 });

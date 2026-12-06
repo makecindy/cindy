@@ -32,7 +32,7 @@ function createDeps(overrides: Partial<PiIdleReleaseWatcherDeps> = {}) {
     isTurnRunning: vi.fn<() => boolean>(() => false),
     listBackgroundTasks: vi.fn<() => readonly unknown[]>(() => []),
     countPendingWakeContinuations: vi.fn<() => number>(() => 0),
-    manageAsyncUserQuestions: vi.fn(() => ({ questions: [] })),
+    manageAsyncUserQuestions: vi.fn<() => { questions: Array<{ request_id: string; question: string; status: 'pending' | 'answer_in_flight' }> }>(() => ({ questions: [] })),
     closeIfIdle: vi.fn<() => Promise<boolean>>(async () => true),
   };
   const deps: PiIdleReleaseWatcherDeps = {
@@ -428,5 +428,43 @@ describe('createPiIdleReleaseWatcher', () => {
     watcher.stop();
     await vi.advanceTimersByTimeAsync(50);
     expect(listCandidates).toHaveBeenCalledOnce();
+  });
+
+  // Regression: unanswered pending async questions must extend Pi idle release to a bounded cap
+  // (120m min) rather than blocking indefinitely, while answer_in_flight remains strictly blocked.
+  // Entry: createPiIdleReleaseWatcher; tier: unit.
+  it('releases Pi sessions with pending async questions at the bounded cap while protecting answer_in_flight', async () => {
+    let nowMs = 30 * 60_000;
+    const { deps, session, watcher } = createDeps({
+      readIdleReleaseMinutes: vi.fn(() => 15),
+      now: vi.fn(() => nowMs),
+    });
+    session.manageAsyncUserQuestions.mockReturnValue({
+      questions: [{ request_id: 'q-pi', question: 'Pick?', status: 'pending' }],
+    });
+
+    // At 30m (< 120m bounded cap) and 119m, session stays alive.
+    await watcher.scanNow();
+    nowMs = 119 * 60_000;
+    await watcher.scanNow();
+    expect(session.closeIfIdle).not.toHaveBeenCalled();
+
+    // At 120m, pending async question hits the bounded cap and releases.
+    nowMs = 120 * 60_000;
+    await watcher.scanNow();
+    expect(session.closeIfIdle).toHaveBeenCalledOnce();
+    expect(deps.log.info).toHaveBeenCalledWith(
+      'piIdleWatcher: released idle session',
+      expect.objectContaining({ sessionId: 'session-1', idleThresholdMin: 120 }),
+    );
+
+    // answer_in_flight remains protected even well past 120m.
+    session.closeIfIdle.mockClear();
+    session.manageAsyncUserQuestions.mockReturnValue({
+      questions: [{ request_id: 'q-flight', question: 'Sending', status: 'answer_in_flight' }],
+    });
+    nowMs = 240 * 60_000;
+    await watcher.scanNow();
+    expect(session.closeIfIdle).not.toHaveBeenCalled();
   });
 });

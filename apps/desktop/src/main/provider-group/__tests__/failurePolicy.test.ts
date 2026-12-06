@@ -13,6 +13,7 @@ import type { AgentEvent } from '../../../../../../packages/maker-core/src/types
 import {
   decideProviderGroupFailure,
   describeProviderGroupFailure,
+  mixedPoolRecoveryDisposition,
   PROVIDER_GROUP_SUPERSEDED_ERROR,
   PROVIDER_GROUP_UNAVAILABLE_ERROR,
   providerGroupFailureSignals,
@@ -81,6 +82,12 @@ describe('decideProviderGroupFailure — the account on that computer', () => {
     // #11484 unit: the new explicit account rejection uses the existing account
     // fallback/cooling policy, never generic transport failure or same-source retry.
     ['upstream account denied', { reason: 'account_access_denied', message: 'Access denied' }, switchTo('auth')],
+    // 2026-11-27: a Claude account on hold fell through to `failed` (cool: false), so the group kept
+    // handing tasks back to that computer. It is an account denial like the row above.
+    ['Claude account on hold', {
+      sdkError: 'account_on_hold',
+      message: "Your account is on hold and can't use Claude Code. View details or appeal: https://claude.ai/restricted",
+    }, switchTo('auth')],
     ['signed out (Codex)', { codexErrorInfo: 'unauthorized' }, switchTo('auth')],
     ['invalid API key text', { message: 'Invalid API key provided' }, switchTo('auth')],
     ['agent not authenticated at start', { message: 'Claude Code is not authenticated' }, switchTo('auth')],
@@ -297,5 +304,28 @@ describe('describeProviderGroupFailure', () => {
       code: 'REMOTE_AGENT_BUSY', reason: 'remote_agent_closed', errorStatus: 503,
     });
     expect(JSON.stringify(described)).not.toContain('secret');
+  });
+});
+
+describe('mixedPoolRecoveryDisposition', () => {
+  // 测试价值：验证混合 OpenAI 账号池在容量过载（upstream-overload / serverOverloaded / 529）时允许立即换号恢复：
+  // 零产出时返回 retry，Orca Worker 有产出时返回 continue（避免重放原任务），普通任务有产出或无证据时返回 null；
+  // 依据 subscription-account-pools.md；此前仅放行 401/402/429/billing/usageLimitExceeded；
+  // 生产入口 mixedPoolRecoveryDisposition；最小失败输入为 upstream-overload；tier: unit。
+  it.each([
+    ['upstream-overload', { reason: 'upstream-overload', message: 'Selected model is at capacity.' }],
+    ['serverOverloaded', { codexErrorInfo: 'serverOverloaded', message: 'capacity' }],
+    ['HTTP 529', { errorStatus: 529, message: 'Overloaded' }],
+  ] as const)('allows immediate mixed-pool failover for %s', (_label, signals) => {
+    expect(mixedPoolRecoveryDisposition(signals, false, false)).toBe('retry');
+    expect(mixedPoolRecoveryDisposition(signals, false, true)).toBe('retry');
+    expect(mixedPoolRecoveryDisposition(signals, true, true)).toBe('continue');
+    expect(mixedPoolRecoveryDisposition(signals, true, false)).toBeNull();
+    expect(mixedPoolRecoveryDisposition(signals, undefined, true)).toBeNull();
+  });
+
+  it('keeps non-overload, non-rejection failures out of mixed-pool immediate retry', () => {
+    expect(mixedPoolRecoveryDisposition({ errorStatus: 503, message: 'Service Unavailable' }, false, false)).toBeNull();
+    expect(mixedPoolRecoveryDisposition({ errorStatus: 400, sdkError: 'invalid_request', message: 'bad' }, false, true)).toBeNull();
   });
 });

@@ -10,11 +10,15 @@ export function InlineReferenceChip({
   icon,
   label,
   onPress,
+  maxWidth,
+  underline = false,
   testID,
 }: {
   accessibilityLabel?: string;
   icon?: ReactNode;
   label: string;
+  maxWidth?: number;
+  underline?: boolean;
   onPress?: () => void;
   testID?: string;
 }) {
@@ -22,17 +26,17 @@ export function InlineReferenceChip({
   const content = (
     <>
       {icon ? <View style={styles.icon}>{icon}</View> : null}
-      <Text numberOfLines={1} style={styles.label}>{label}</Text>
+      <Text numberOfLines={1} style={[styles.label, underline && onPress && styles.underline]}>{label}</Text>
     </>
   );
-  if (!onPress) return <View style={styles.pill} testID={testID}>{content}</View>;
+  if (!onPress) return <View style={[styles.pill, maxWidth !== undefined && { maxWidth }]} testID={testID}>{content}</View>;
   return (
     <Pressable
       accessibilityLabel={accessibilityLabel ?? label}
       accessibilityRole="button"
       hitSlop={8}
       onPress={onPress}
-      style={({ pressed }) => [styles.pill, pressed && styles.pressed]}
+      style={({ pressed }) => [styles.pill, maxWidth !== undefined && { maxWidth }, pressed && styles.pressed]}
       testID={testID}
     >
       {content}
@@ -54,6 +58,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingHorizontal: spacing.sm,
     paddingVertical: 2,
   },
+  underline: { textDecorationLine: 'underline' },
   icon: { alignItems: 'center', justifyContent: 'center' },
   label: {
     color: colors.textPrimary,

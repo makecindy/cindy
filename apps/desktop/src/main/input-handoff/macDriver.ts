@@ -24,8 +24,8 @@ const exec = promisify(execFile);
 export interface HandoffDriver {
   permission(): Promise<'granted' | 'missing' | 'unknown'>;
   requestPermission(): Promise<void>;
-  /** Apps with a window on screen; `background` also lists apps whose only windows are minimized (slower). */
-  windows(options?: { background?: boolean }): Promise<NativeWindowList>;
+  /** Apps with a window on screen; background lookups may be narrowed to the already-bound process. */
+  windows(options?: { background?: boolean; targetPid?: number }): Promise<NativeWindowList>;
   snapshot(pid: number, window?: NativeWindowRef): Promise<NativeAxSnapshot | { error: string }>;
   act(request: NativeActRequest): Promise<NativeActResult>;
   /**
@@ -187,8 +187,8 @@ function captureError(error: unknown): WindowCaptureError {
 }
 
 /** The window-server id of the window at this frame, left where it is (watching a code already shown). */
-async function windowIdAt(pid: number, frame: number[]): Promise<number | { error: WindowCaptureError }> {
-  const found = (await runHelper({ op: 'windowid', pid, frame }, 3000)) as { windowId?: unknown; error?: string };
+async function windowIdAt(pid: number, frame: number[], windowId?: number): Promise<number | { error: WindowCaptureError }> {
+  const found = (await runHelper({ op: 'windowid', pid, frame, windowId }, 3000)) as { windowId?: unknown; error?: string };
   const id = found.windowId;
   return typeof id === 'number' && Number.isSafeInteger(id) && id > 0 && id <= 0xffff_ffff ? id : { error: captureError(found.error) };
 }
@@ -224,7 +224,9 @@ export function createMacHandoffDriver(): HandoffDriver {
       await exec(binary, ['--request-permission'], { timeout: 5000, maxBuffer: 1024 }).catch(() => undefined);
     },
     async windows(options) {
-      const result = (await runHelper({ op: 'windows', ...(options?.background ? { background: true } : {}) }, 8000)) as NativeWindowList & { error?: string };
+      const result = (await runHelper({
+        op: 'windows', background: options?.background, targetPid: options?.targetPid,
+      }, 8000)) as NativeWindowList & { error?: string };
       if (result.error || !Array.isArray(result.apps)) throw new Error(result.error ?? 'unavailable');
       return result;
     },
@@ -252,7 +254,7 @@ export function createMacHandoffDriver(): HandoffDriver {
     },
     async qr(target, frame) {
       if (frame) {
-        const id = await windowIdAt(target.pid, frame);
+        const id = await windowIdAt(target.pid, frame, target.window.windowId);
         return typeof id === 'number' ? captureWindowQr(frame, id, detectHandoffQr) : id;
       }
       const raised = await raiseWindow(target);

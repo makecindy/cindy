@@ -3,7 +3,7 @@
  * 路径与显示名共用 @cindy/maker-shared/import-source-marks；全部 currentColor，跟随主题与父级染色。
  */
 
-import { IMPORT_SOURCE_MARKS, IMPORT_SOURCE_NAMES } from '@cindy/maker-shared/import-source-marks';
+import { FALLBACK_IMPORT_SOURCE_MARK, IMPORT_SOURCE_MARKS, IMPORT_SOURCE_NAMES } from '@cindy/maker-shared/import-source-marks';
 import { PROVIDER_LOGO_PATHS } from '@cindy/model-providers/branding';
 
 import type { ImportSourceId } from '../../../shared/sessionImport';
@@ -25,7 +25,7 @@ export function ImportSourceMark({ source, size = 16, className }: Props) {
   if (source === 'pi') return <PiMark size={size} className={className} />;
   const mark = source === 'opencode' || source === 'deepseek'
     ? { viewBox: '0 0 24 24', paths: [PROVIDER_LOGO_PATHS[source]] }
-    : IMPORT_SOURCE_MARKS[source];
+    : (IMPORT_SOURCE_MARKS[source] ?? FALLBACK_IMPORT_SOURCE_MARK);
   return (
     <svg
       width={size}

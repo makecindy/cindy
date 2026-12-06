@@ -1,5 +1,6 @@
-import { INVOKE_TIMEOUT_OVERRIDES_MS } from './allowlist.js';
-import { REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS } from './remoteDesktop.js';
+import { DL_SESSION_HANDOFF_CHANNEL, INVOKE_TIMEOUT_OVERRIDES_MS } from './allowlist.js';
+import { REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS } from './remoteDesktop.js';
+import { REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS } from './remoteDesktopIce.js';
 import {
   TASK_MIGRATION_CHANNEL,
   TASK_MIGRATION_ESTIMATE_TIMEOUT_MS,
@@ -9,6 +10,18 @@ import type { InvokePayload } from './protocol.js';
 import { REMOTE_AGENT_CHANNEL, isRemoteAgentReadInvoke, remoteAgentInvokeHoldMs } from './remoteAgent.js';
 import { FILE_PEER_CHANNEL, FILE_PEER_STREAM_RPC_MAX_TIMEOUT_MS } from './filePeer.js';
 import { PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
+import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
+import {
+  DL_VOICE_CALL_CHANNEL,
+  REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS,
+  REMOTE_REPLY_SEGMENT_TIMEOUT_MS,
+  REMOTE_VOICE_CALL_START_TIMEOUT_MS,
+} from './voiceCall.js';
+import {
+  DL_REMOTE_TERMINAL_CHANNEL,
+  REMOTE_TERMINAL_OPEN_TIMEOUT_MS,
+  REMOTE_TERMINAL_OP_TIMEOUT_MS,
+} from './remoteTerminal.js';
 
 /** These reads may wait behind current-task work. Not a retry or authorization policy.
  * sessions:list also serves initial loading and recovery probes, so it stays foreground.
@@ -21,8 +34,10 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
   'maker:get-capabilities',
   // 同一批模型选择器预读：插件引擎列表与刷新请求。
   'maker:list-plugin-engines',
-  // 同一批预读：被控电脑的模型组列表(只读)。
+  // 同一批预读：被控电脑的模型组列表与任务托管状态/换源提议(只读)。
   'model-groups:get',
+  'model-groups:get-session-binding',
+  'model-groups:switch-offer',
   'maker:refresh-plugin-engines',
   'maker:get-plugin-engine-usage',
   'maker:list-available-agents',
@@ -47,6 +62,8 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
   'sidebar-settings:get-project-order',
   // 打字时的 Agent 预热是尽力而为的提示，排在用户正在等待的请求之后。
   'maker:session:prewarm',
+  // SSH access status reads and key enrolment run in the background after an announce; nobody waits on them.
+  SSH_ACCESS_CHANNEL,
 ]);
 
 export function isBackgroundInvoke(channel: string, args?: readonly unknown[]): boolean {
@@ -86,6 +103,21 @@ const INTERACTIVE_INVOKE_CHANNELS = new Set([
 
 export function isInteractiveInvoke(channel: string, args?: readonly unknown[]): boolean {
   if (INTERACTIVE_INVOKE_CHANNELS.has(channel)) return true;
+  if (channel === DL_VOICE_CALL_CHANNEL) {
+    const request = args?.[0];
+    if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
+    const op = (request as { op?: unknown }).op;
+    return op === 'start' || op === 'play-opening-greeting' || op === 'audio'
+      || op === 'finish-utterance' || op === 'set-muted'
+      || op === 'interrupt' || op === 'set-question' || op === 'ping' || op === 'end';
+  }
+  if (channel === DL_REMOTE_TERMINAL_CHANNEL) {
+    const request = args?.[0];
+    if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
+    const op = (request as { op?: unknown }).op;
+    return op === 'open' || op === 'write' || op === 'resize'
+      || op === 'read' || op === 'ping' || op === 'restart' || op === 'close';
+  }
   if (channel !== REMOTE_AGENT_CHANNEL) return false;
   const request = args?.[0];
   if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
@@ -115,6 +147,14 @@ export function resolveInvokePriority(channel: string, backgroundHint?: boolean,
 export function bypassInvokeScheduling(payload: InvokePayload): boolean {
   if (payload.channel === 'device-link:subscribe' || payload.channel === 'device-link:unsubscribe') return true;
   const request = payload.args?.[0];
+  if (payload.channel === DL_VOICE_CALL_CHANNEL && !!request &&
+    typeof request === 'object' && 'op' in request && (request.op === 'ping' || request.op === 'interrupt' || request.op === 'end')) {
+    return true;
+  }
+  if (payload.channel === DL_REMOTE_TERMINAL_CHANNEL && !!request &&
+    typeof request === 'object' && 'op' in request && (request.op === 'ping' || request.op === 'close')) {
+    return true;
+  }
   return payload.channel === 'device-link:remote-desktop:v1' && !!request &&
     typeof request === 'object' && 'op' in request && request.op === 'heartbeat';
 }
@@ -170,6 +210,8 @@ export const MOBILE_INVOKE_TIMEOUT_OVERRIDES_MS: Record<string, number> = {
   // Even a small row count can contain one large message: the Android weak-link
   // regression took ~18s to deliver 200KB. Do not enqueue another copy at 15s.
   'local-db:messages:list': 30_000,
+  'local-db:messages:view': 30_000,
+  'local-db:messages:work-details': 30_000,
   'device-link:media:fetch': 30_000,
   'device-link:voice:dictionary-learning': 30_000,
   'device-link:voice:transcribe': 30_000,
@@ -189,6 +231,7 @@ export const MOBILE_INVOKE_TIMEOUT_OVERRIDES_MS: Record<string, number> = {
   'maker:worker:acknowledge-done': 65_000,
   'maker:worker:archive': 65_000,
   'maker:worker:create': 65_000,
+  'maker:worker:idle': 65_000,
   'maker:worker:switch-focus': 65_000,
   'maker:send': 30_000,
   'maker:usage:codex-rate-limit-reset': 30_000,
@@ -198,9 +241,12 @@ export const MOBILE_INVOKE_TIMEOUT_OVERRIDES_MS: Record<string, number> = {
 export const MOBILE_SCHEDULE_CHANNEL_TIMEOUT_MS = 40_000;
 
 export const BOT_GROUP_SEND_TIMEOUT_MS = 180_000;
+export const PI_KERNEL_INSTALL_TIMEOUT_MS = 210_000;
 // MCP Apps Host bounds loading at 90s (connection + discovery + HTML). Leave
 // room for response delivery without changing other MCP App operation budgets.
 export const MCP_APP_OPEN_TIMEOUT_MS = 120_000;
+
+const PROJECT_CLONE_INVOKE_TIMEOUT_MS = 61 * 60_000; // Full clone plus profile persistence.
 
 /**
  * Every action-specific desktop budget `resolveRemoteInvokeTimeoutMs` can return beyond
@@ -208,7 +254,7 @@ export const MCP_APP_OPEN_TIMEOUT_MS = 120_000;
  * so a host never gives up before the controller stops waiting.
  */
 export const ACTION_INVOKE_TIMEOUTS_MS: readonly number[] = [
-  6 * 60_000, // Project cloning (five-minute Git budget plus profile persistence).
+  PROJECT_CLONE_INVOKE_TIMEOUT_MS,
   BOT_GROUP_SEND_TIMEOUT_MS,
   MCP_APP_OPEN_TIMEOUT_MS,
   TASK_MIGRATION_ESTIMATE_TIMEOUT_MS,
@@ -221,9 +267,9 @@ export function resolveRemoteInvokeTimeoutMs(
   platform: 'desktop' | 'mobile' = 'desktop',
 ): number | undefined {
   const projectRequest = args?.[0] as { create?: unknown; repositoryUrl?: unknown } | undefined;
-  if (channel === 'sidebar-settings:set-project-info' && projectRequest?.create === true && projectRequest.repositoryUrl) return 6 * 60_000;
+  if (channel === 'sidebar-settings:set-project-info' && projectRequest?.create === true && projectRequest.repositoryUrl) return PROJECT_CLONE_INVOKE_TIMEOUT_MS;
   const appRequest = args?.[1] as { op?: unknown } | undefined;
-  if (channel === 'maker:mcp-apps:v1' && appRequest?.op === 'open') return MCP_APP_OPEN_TIMEOUT_MS;
+  if (channel === 'maker:mcp-apps:v1' && (appRequest?.op === 'open' || appRequest?.op === 'open-session')) return MCP_APP_OPEN_TIMEOUT_MS;
   // A file connection's RPC on the invoke channel waits as long as it did on the data channel (up to 1 hour for a
   // large attachment's finish); the request names its own wait, bounded here.
   const fileRequest = args?.[0] as { action?: unknown; timeoutMs?: unknown } | undefined;
@@ -234,6 +280,8 @@ export function resolveRemoteInvokeTimeoutMs(
   const groupRequest = args?.[0] as { collectionId?: unknown; actionId?: unknown } | undefined;
   if (channel === 'maker:remote-resources:invoke' && groupRequest?.collectionId === 'bot-groups' && groupRequest.actionId === 'send')
     return BOT_GROUP_SEND_TIMEOUT_MS;
+  if (channel === 'maker:remote-resources:invoke' && groupRequest?.collectionId === 'pi-kernel' && groupRequest.actionId === 'install')
+    return PI_KERNEL_INSTALL_TIMEOUT_MS;
   if (channel === TASK_MIGRATION_CHANNEL) {
     const request = args?.[0];
     const action = request && typeof request === 'object' && 'action' in request ? request.action : undefined;
@@ -242,11 +290,34 @@ export function resolveRemoteInvokeTimeoutMs(
     if (action === 'estimate') return TASK_MIGRATION_ESTIMATE_TIMEOUT_MS;
     return 30_000;
   }
-  if (platform === 'desktop') return INVOKE_TIMEOUT_OVERRIDES_MS[channel];
-  // Renewals must settle before the 12s lease, independently of slow media offers.
+  const handoffRequest = args?.[0] as { action?: unknown; control?: { action?: unknown } } | undefined;
+  if (channel === DL_SESSION_HANDOFF_CHANNEL && handoffRequest?.action === 'control-session'
+    && handoffRequest.control?.action === 'compact') {
+    return INVOKE_TIMEOUT_OVERRIDES_MS['maker:compact-session'];
+  }
   const request = args?.[0];
-  if (channel === 'device-link:remote-desktop:v1' && request &&
-      typeof request === 'object' && 'op' in request && request.op === 'heartbeat') return REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS;
+  if (channel === REMOTE_DESKTOP_CHANNEL && request && typeof request === 'object' && 'op' in request) {
+    if (request.op === 'ice' && 'retire' in request && request.retire === true)
+      return REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS;
+    // Renewals must settle before the 12s lease, independently of slow media offers.
+    if (platform === 'mobile' && request.op === 'heartbeat') return REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS;
+  }
+  if (platform === 'desktop') return INVOKE_TIMEOUT_OVERRIDES_MS[channel];
+  if (channel === DL_VOICE_CALL_CHANNEL && request && typeof request === 'object' && 'op' in request) {
+    const op = (request as { op?: unknown }).op;
+    if (op === 'read-segment') return REMOTE_REPLY_SEGMENT_TIMEOUT_MS;
+    if (op === 'start') return REMOTE_VOICE_CALL_START_TIMEOUT_MS;
+    if (op === 'audio' || op === 'ping') return REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS;
+    return undefined;
+  }
+  if (channel === DL_REMOTE_TERMINAL_CHANNEL && request && typeof request === 'object' && 'op' in request) {
+    const op = (request as { op?: unknown }).op;
+    if (op === 'open' || op === 'restart') return REMOTE_TERMINAL_OPEN_TIMEOUT_MS;
+    if (op === 'write' || op === 'resize' || op === 'ping' || op === 'close' || op === 'read') {
+      return REMOTE_TERMINAL_OP_TIMEOUT_MS;
+    }
+    return undefined;
+  }
   const exact = MOBILE_INVOKE_TIMEOUT_OVERRIDES_MS[channel];
   if (exact !== undefined) return exact;
   if (channel.startsWith('maker:schedule:')) return MOBILE_SCHEDULE_CHANNEL_TIMEOUT_MS;
@@ -329,11 +400,18 @@ const COALESCIBLE_LISTING_CHANNELS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Controller-side single-flight coalescing targets session and schedule index
- * reads. Provider/capability reads already go through MetadataContinuityReader.
+ * Controller-side single-flight coalescing targets idempotent listing,
+ * capability and catalog reads (`local-db:sessions:list`, `maker:get-capabilities`,
+ * `maker:provider:list`, `maker:schedule:list-sidebar-index-runs`).
+ * Multi-window Desktop renderers, Mobile views, and live-only / non-cached paths
+ * all converge at `DeviceLinkClient.invoke` / `AgentNetSessionLinks.invoke`,
+ * where `RemoteListingReadCoalescer` deduplicates concurrent identical in-flight
+ * reads without introducing a completed-result cache.
  */
 export const CONTROLLER_COALESCIBLE_LISTING_CHANNELS: ReadonlySet<string> = new Set([
   'local-db:sessions:list',
+  'maker:get-capabilities',
+  'maker:provider:list',
   'maker:schedule:list-sidebar-index-runs',
 ]);
 

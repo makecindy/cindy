@@ -21,9 +21,12 @@ import {
   type PluginEngineChoice,
   type PluginEngineSelection,
 } from '@/lib/pluginEngineSelection';
+import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import { providerAccountLabel, providerDisplayName } from '@/lib/providerDisplayName';
 import { toast } from '@/lib/toast';
 import { ModelRouteSelector } from '@/components/new-chat/ModelRouteSelector';
+import { MODEL_FIELD_MIN_WIDTH_CLASS } from '@/components/new-chat/modelFieldWidth';
+import { cn } from '@/lib/utils';
 import type { MakerVendor } from '@/lib/ccAgent.types';
 import { previewModelGroup, useModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
@@ -42,7 +45,7 @@ function vendorFor(harness: BotHarness): 'cc' | 'codex' | 'pi' {
   return harness === 'claude' ? 'cc' : harness === 'acp' ? 'pi' : harness;
 }
 
-function harnessFor(vendor: 'cc' | 'codex' | 'pi'): BotHarness {
+function harnessFor(vendor: 'cc' | 'codex' | 'pi' | 'acp'): BotHarness {
   return vendor === 'cc' ? 'claude' : vendor;
 }
 
@@ -169,6 +172,7 @@ export function BotModelChainEditor({
     for (const id of rememberedPluginEngineDevicesKey.split('\n')) readDevicePluginEngines(id);
   }, [rememberedPluginEngineDevicesKey, readDevicePluginEngines]);
 
+  const remoteDisable = useRemoteProviderDisable();
   const pluginEngineChoices = useMemo<readonly PluginEngineChoice[]>(() => {
     if (!pluginEnginesAllowed) return [];
     if (deviceId) {
@@ -188,7 +192,13 @@ export function BotModelChainEditor({
       }
       return base;
     }
-    const remoteChoices = remotePluginEngineChoices(pluginEngineDevices, devicePluginEngines, deviceDisplayName, localPluginEngines);
+    const remoteChoices = remotePluginEngineChoices(
+      pluginEngineDevices,
+      devicePluginEngines,
+      deviceDisplayName,
+      localPluginEngines,
+      deviceId ? undefined : remoteDisable,
+    );
     return remoteChoices.length ? [...localPluginEngines, ...remoteChoices] : localPluginEngines;
   }, [
     pluginEnginesAllowed,
@@ -201,6 +211,7 @@ export function BotModelChainEditor({
     selectableDevices,
     providerShareDeviceName,
     pluginEngineDevices,
+    remoteDisable,
   ]);
   const hasLocalPluginEnginesRef = useRef(false);
   hasLocalPluginEnginesRef.current = localPluginEngines.length > 0;
@@ -214,8 +225,8 @@ export function BotModelChainEditor({
     readDevicePluginEngines();
   }, [deviceId, refreshRemoteHostPluginEngines, readDevicePluginEngines]);
 
-  // 模型组属于伙伴所在的电脑：本机伙伴读本机的组；远程控制另一台电脑时用那台随设置带来的组；SSH 不提供。
-  const localGroups = !remote && !deviceId;
+  // 模型组属于伙伴所在的电脑：本机伙伴读本机的组(含 SSH 伙伴)；远程控制另一台电脑时用那台随设置带来的组。
+  const localGroups = !deviceId;
   const { config: localGroupsConfig } = useModelGroups(localGroups);
   const groupsAllowed = localGroups || (!!deviceId && !!hostModelGroups);
   const groupsConfig = localGroups ? localGroupsConfig : hostModelGroups ?? MODEL_GROUPS_DEFAULTS;
@@ -261,9 +272,11 @@ export function BotModelChainEditor({
     const previousGroup = before?.modelGroup;
     // 另一台电脑的组在那台选来源：这里只记下组，保存时那台补全具体模型。
     // 新加的备用项还没有模型、不会进入要提交的链，先用组里第一个能用的来源占位，那台保存时再换成组的选择。
+    const canUseGroupKind = (kind: 'cc' | 'codex' | 'pi' | 'acp'): boolean =>
+      kind === 'acp' ? pluginEnginesAllowed : visibleVendors.includes(kind);
     if (!localGroups) {
       const source = chosenFrom ? undefined
-        : group?.candidates.find((candidate) => !candidate.off && visibleVendors.includes(candidate.agentKind));
+        : group?.candidates.find((candidate) => !candidate.off && canUseGroupKind(candidate.agentKind));
       if (!chosenFrom && !source) {
         toast.warning(t('modelGroups.picker.chooseUnavailable', { name }));
         return;
@@ -286,7 +299,7 @@ export function BotModelChainEditor({
     const stillChosen = entry ? entry.modelGroup === selection.id && entry.model === chosenFrom : !chosenFrom;
     if (seq !== pickSeq.current || !stillChosen) return;
     // 与选普通模型同一条限制：这个伙伴不能用的引擎不收。
-    if (result?.outcome !== 'routed' || !visibleVendors.includes(result.route.agentKind)) {
+    if (result?.outcome !== 'routed' || !canUseGroupKind(result.route.agentKind)) {
       toast.warning(t('modelGroups.picker.chooseUnavailable', { name }));
       latest.current.replace(index, { modelGroup: previousGroup });
       return;
@@ -303,13 +316,15 @@ export function BotModelChainEditor({
       modelGroup: selection.id,
     });
   };
-  const picker = (route: BotModelRoute, index: number, wrapperClassName = 'min-w-0 flex-1', triggerVariant: 'settings' | 'field' = 'settings') => {
+  // 选择框最窄 200px(MODEL_FIELD_MIN_WIDTH_CLASS)：和改回默认挤不下时换到下一行，不被压窄。
+  const picker = (route: BotModelRoute, index: number, wrapperClassName = cn('flex-[1_1_200px]', MODEL_FIELD_MIN_WIDTH_CLASS)) => {
     const routeIsPluginEngine = route.harness === 'acp' && !!route.providerId;
     const showPluginEngines = pluginEnginesAllowed
       && (pluginEngineChoices.length > 0 || pluginEngineDevices.length > 0 || routeIsPluginEngine);
     return (
       <div className={wrapperClassName}>
         <ModelRouteSelector
+          purpose="task-config"
           disabled={disabled}
           deviceId={deviceId}
           agentDeviceId={routeIsPluginEngine ? undefined : route.agentDeviceId}
@@ -318,8 +333,9 @@ export function BotModelChainEditor({
           modelId={route.model}
           effort={route.effort}
           currentProviderId={routeIsPluginEngine ? null : route.providerId}
+          checkSavedSource={!!route.model && !remote && !deviceId && !route.agentDeviceId && !routeIsPluginEngine && !route.modelGroup}
           agentIdentity={{ vendorKey: vendorFor(route.harness), state: 'current' }}
-          triggerVariant={triggerVariant}
+          triggerVariant="field"
           popoverSide="bottom"
           ariaContext={t('bots.modelChain.routeLabel', { index: index + 1 })}
           excludeSubscriptionDirect={remote && !deviceId}
@@ -373,12 +389,14 @@ export function BotModelChainEditor({
           {...(groupsAllowed ? {
             modelGroups: {
               config: groupsConfig,
+              // A saved companion source only delegates when the owner explicitly chose a route.
+              memberPinned: !!route.providerId && !route.modelGroup,
               active: route.modelGroup && groupsConfig.routes.some((item) => item.id === route.modelGroup)
                 ? { type: 'route' as const, id: route.modelGroup }
                 : null,
               onSelect: (selection: ModelGroupSelection) => { void pickGroup(index, selection); },
-              // 本机伙伴：合并整个供应商的路由像一个供应商列出来，选其中的模型 = 记下这个模型，由路由决定每次用哪个成员。
-              ...(localGroups ? {
+              // 合并整个供应商的路由像一个供应商列出来，选其中的模型 = 记下这个模型，由路由决定每次用哪个成员(SSH 不合并跨机供应商路由)。
+              ...(!remote ? {
                 onAttach: (selection: ModelGroupSelection) => {
                   const last = lastUnified.current;
                   lastUnified.current = null;
@@ -402,6 +420,8 @@ export function BotModelChainEditor({
                     providerDisplayName(provider, t),
                     provider.openAiAccount?.identity?.trim() ||
                       provider.subscriptionAccount?.identity?.trim(),
+                    t,
+                    provider.customName,
                   )}
                 </p>
               ) : null;
@@ -429,7 +449,7 @@ export function BotModelChainEditor({
           trailing={
             // 与同页 Subagent、辅助模型的选择框同一种带框字段，同一层级的控件长得一样。
             // 基础宽度 16rem：放不下时整行换到标题下面，不把模型名挤成两个字。
-            <div className="flex min-w-0 flex-[1_1_16rem] items-center gap-2">
+            <div className={cn('flex flex-[1_1_16rem] flex-wrap items-center gap-2', MODEL_FIELD_MIN_WIDTH_CLASS)}>
               {onRestoreDefault ? (
                 <DefaultOverrideControls
                   isCustomized
@@ -441,7 +461,7 @@ export function BotModelChainEditor({
                   }}
                 />
               ) : null}
-              {picker(primaryRoute, 0, 'min-w-0 flex-1', 'field')}
+              {picker(primaryRoute, 0)}
             </div>
           }
         />
@@ -451,7 +471,7 @@ export function BotModelChainEditor({
 
   return (
     <div className="min-w-0" data-testid="bot-model-chain-editor" data-setting-id={settingId}>
-      <div className="flex min-w-0 items-start gap-3">
+      <div className="flex min-w-0 flex-wrap items-start gap-3">
         {label ? (
           <span className="shrink-0 pt-1 text-12 leading-5 text-[var(--text-secondary)]">{label}</span>
         ) : null}

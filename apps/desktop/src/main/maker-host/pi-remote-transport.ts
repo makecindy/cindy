@@ -581,6 +581,19 @@ function createSshPiChannelTransport(
   // 跨 chunk 的多字节 UTF-8 字符会被切成 U+FFFD。改用 onStdoutBytes +
   // StringDecoder(与 attachJsonlReader 同款), 保证 JSONL 帧内中文/emoji 不损坏。
   let stdoutDecoder = new StringDecoder('utf8');
+  // 还没拼进 stdoutBuffer 的无换行文本块。大帧被 SSH channel 切成几十 KB 的块,
+  // 每块都 `stdoutBuffer += text; indexOf('\n')` 会把整行反复拍平、从头扫描,
+  // 一帧 O(长度²/块大小)。无换行、未超限、未在丢帧的块先记下,出现换行、超限
+  // 或 flush 时一次拼接,再走原分帧逻辑(与本地 attachJsonlReader 同款)。
+  let stdoutPendingParts: string[] = [];
+  let stdoutPendingChars = 0;
+  const takeStdoutPending = (text: string): string => {
+    if (stdoutPendingParts.length === 0) return stdoutBuffer + text;
+    const joined = `${stdoutBuffer}${stdoutPendingParts.join('')}${text}`;
+    stdoutPendingParts = [];
+    stdoutPendingChars = 0;
+    return joined;
+  };
 
   /** stdout 尾部 flush(幂等):channel 关闭/主动 close 前把 stdoutBuffer 里
    *  残留的未换行尾帧(pi 崩溃前输出半行 / 最后一行无 \n)吐给 lineHandlers,
@@ -591,7 +604,7 @@ function createSshPiChannelTransport(
   const flushStdoutTail = (): void => {
     if (flushedTail) return;
     flushedTail = true;
-    const tail = stdoutBuffer + stdoutDecoder.end();
+    const tail = takeStdoutPending(stdoutDecoder.end());
     stdoutBuffer = '';
     if (!skippingOversizedLine && tail.trim().length > 0 && tail.length <= SSH_JSONL_MAX_BUFFER_CHARS) {
       fireLine(tail.endsWith('\r') ? tail.slice(0, -1) : tail);
@@ -793,7 +806,21 @@ function createSshPiChannelTransport(
       ch.onStdoutBytes((chunk: Buffer) => {
         if (closed) return;
         if (handshakeTimer) { clearTimeout(handshakeTimer); handshakeTimer = null; }
-        stdoutBuffer += stdoutDecoder.write(chunk);
+        const text = stdoutDecoder.write(chunk);
+        if (
+          !skippingOversizedLine &&
+          !text.includes('\n') &&
+          stdoutBuffer.length + stdoutPendingChars + text.length <= SSH_JSONL_MAX_BUFFER_CHARS
+        ) {
+          // 与下方循环等价:无换行且未超限时循环不产出任何行。
+          if (text.length > 0) {
+            stdoutPendingParts.push(text);
+            stdoutPendingChars += text.length;
+          }
+          drainPending();
+          return;
+        }
+        stdoutBuffer = takeStdoutPending(text);
         // 与本地 attachJsonlReader 对齐:超限丢掉当前行并resync 到下一个 \n。
         // 合法 get_entries 带图历史可以超过 16MB;关 transport 会把整段会话打死。
         while (true) {

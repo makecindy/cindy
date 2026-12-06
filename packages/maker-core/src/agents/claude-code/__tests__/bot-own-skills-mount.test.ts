@@ -366,13 +366,15 @@ describe('Claude Code mounts the Bot\'s own learned Skills', () => {
   );
   // 伙伴 V2(项目模式):就是普通项目任务加一层伙伴身份。SDK 选项与普通任务一致(用户/项目设置、
   // 宿主提示词、不收窄 MCP),伙伴身份与自有技能照常挂上。依据:伙伴 = 包装过的项目 + session
-  // (主人 2026-11-06)。最小输入:projectContext 开关;unit,无进程。
+  // (用户 2026-11-06)。最小输入:projectContext 开关;unit,无进程。
   it('runs a V2 teammate as an ordinary task with its identity on top', async () => {
     const ordinary = await startBotSession({ ordinary: true });
     const v2 = await startBotSession({ projectContext: true, ownSkillPluginRoots: [OWN_SKILL_ROOT] });
     expect(v2.settingSources).toEqual(ordinary.settingSources);
     expect(v2.strictMcpConfig).toBeUndefined();
-    expect(v2.settings?.autoMemoryEnabled).toBe(ordinary.settings?.autoMemoryEnabled);
+    // V2 teammates store memory in workspace/.cindy/memory/ and disable Claude native auto-memory.
+    expect(v2.settings?.autoMemoryEnabled).toBe(false);
+    expect(v2.settings?.autoDreamEnabled).toBe(false);
     expect(v2.plugins).toEqual([{ type: 'local', path: OWN_SKILL_ROOT }]);
     expect(v2.systemPrompt?.append).toContain('GLOBAL USER PROMPT');
     expect(v2.systemPrompt?.append).toContain('BOT SOUL');

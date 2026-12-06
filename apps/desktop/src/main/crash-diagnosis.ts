@@ -1,4 +1,4 @@
-import { ipcMain } from 'electron';
+import { app, ipcMain } from 'electron';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import type { CrashDiagnosisEvidence, CrashDiagnosisSummary } from '../shared/crashDiagnosis';
 import { getPreviousRunReports, type PreviousRunReport } from './startup-diagnostics';
@@ -7,6 +7,7 @@ import { collectLogsFromDisk } from './log-upload/collectRuntime';
 import type { CollectRequest } from './log-upload/collect';
 import type { CollectResult } from './log-upload/types';
 import { isFatalCrashReason } from './log-upload/crashTriggers';
+import { consumeStartupInterruptedResumeMarker } from './maker-host/startupInterruptedResume.js';
 
 /** Reuse the startup verdict; expected shutdowns and live sibling processes never prompt. */
 export function createCrashDiagnosisService(deps: {
@@ -29,10 +30,13 @@ export function createCrashDiagnosisService(deps: {
     return {
       count: rows.length,
       // Do not return marker paths, PIDs, or arbitrary additional marker fields.
-      details: rows.slice(-10).map(({ kind, marker: m }) => redactSensitiveText(JSON.stringify({
+      details: rows.slice(-10).map(({ kind, marker: m, aliveAtLeastSec }) => redactSensitiveText(JSON.stringify({
         kind, version: m?.version, startedAt: m?.startedAt,
         lastHeartbeatAt: m?.heartbeatAt, shutdownAt: m?.shutdownAt,
         exitedAt: m?.exitedAt, reason: m?.shutdownReason, exitCode: m?.exitCode,
+        // 末次心跳只证明那一刻还活着:给出存活下界与心跳间隔,不臆断退出时刻。
+        aliveAtLeastSec,
+        heartbeatIntervalSec: m?.heartbeatIntervalMs ? Math.round(m.heartbeatIntervalMs / 1000) : null,
       }))).join('\n'),
     };
   }
@@ -93,5 +97,9 @@ export function initCrashDiagnosisService(): void {
   ipcMain.handle('crash-diagnosis:dismiss', (event) => {
     assertTrustedAppRendererEvent(event);
     service.dismiss();
+  });
+  ipcMain.handle('startup:consume-resume-interrupted-tasks', (event) => {
+    assertTrustedAppRendererEvent(event);
+    return consumeStartupInterruptedResumeMarker(app.getPath('userData'));
   });
 }

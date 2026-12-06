@@ -7,6 +7,8 @@ import { useAppShellCover } from '@/contexts/AppShellCoverContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { LocalDbFatalScreen } from '@/components/error/LocalDbFatalScreen';
 import { createLogger } from '@/lib/logger';
+import { isSecondaryWindow } from '@/lib/secondaryWindow';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { toast } from '@/lib/toast';
 import { formatBytes } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
 
@@ -111,43 +113,48 @@ export function LocalDbGate() {
         rendererUptimeMs: Math.round(performance.now()),
       });
 
-      try {
-        const maintenanceResult = await window.electronAPI.localDb.maintenance.getLastResult();
-        if (cancelled || runtimeCorrupted) return;
-        if (
-          maintenanceResult &&
-          !shownDbSlimmingResultIds.has(maintenanceResult.id)
-        ) {
-          shownDbSlimmingResultIds.add(maintenanceResult.id);
-          if (maintenanceResult.status === 'completed') {
-            toast.success(
-              t('settings.about.storage.dbSlimmingToastCompleted', {
-                size: formatBytes(maintenanceResult.reclaimedBytes),
-              }),
-            );
-          } else {
-            toast.error(
-              t(`settings.about.storage.dbSlimmingFailure.${maintenanceResult.reason}`, {
-                defaultValue: t('settings.about.storage.dbSlimmingFailure.unknown'),
-              }),
-            );
-          }
-        }
-      } catch (error) {
-        log.warn('database slimming result read failed (non-fatal)', error);
-      }
-      if (cancelled || runtimeCorrupted) return;
-
-      // Signal main "user logged in + localDb is open" so account integrations can
-      // come online after provider discovery. Gated and idempotent in main — re-mounts
-      // and account switches are no-ops after the first call.
-      // Fire-and-forget: the gate decision below MUST NOT block on bot startup.
-      void window.electronAPI.appReadyForBot().catch((err) => {
-        log.warn('appReadyForBot signal failed (non-fatal)', err);
-      });
-
       retryCountRef.current = 0;
       setDecision({ phase: 'ready' });
+
+      // 副窗与侧栏独立窗不重复触发全局瘦身 toast 与 IM bot 上线信号，且非致命
+      // maintenance 查询不得串行阻塞主内容挂载。
+      if (!isSecondaryWindow() && !isSidebarWindow()) {
+        void window.electronAPI.localDb.maintenance
+          ?.getLastResult()
+          .then((maintenanceResult) => {
+            if (cancelled || runtimeCorrupted) return;
+            if (
+              maintenanceResult &&
+              !shownDbSlimmingResultIds.has(maintenanceResult.id)
+            ) {
+              shownDbSlimmingResultIds.add(maintenanceResult.id);
+              if (maintenanceResult.status === 'completed') {
+                toast.success(
+                  t('settings.about.storage.dbSlimmingToastCompleted', {
+                    size: formatBytes(maintenanceResult.reclaimedBytes),
+                  }),
+                );
+              } else {
+                toast.error(
+                  t(`settings.about.storage.dbSlimmingFailure.${maintenanceResult.reason}`, {
+                    defaultValue: t('settings.about.storage.dbSlimmingFailure.unknown'),
+                  }),
+                );
+              }
+            }
+          })
+          .catch((error) => {
+            log.warn('database slimming result read failed (non-fatal)', error);
+          });
+
+        // Signal main "user logged in + localDb is open" so account integrations can
+        // come online after provider discovery. Gated and idempotent in main — re-mounts
+        // and account switches are no-ops after the first call.
+        // Fire-and-forget: the gate decision above MUST NOT block on bot startup.
+        void window.electronAPI.appReadyForBot().catch((err) => {
+          log.warn('appReadyForBot signal failed (non-fatal)', err);
+        });
+      }
      } catch (err) {
        // ensureReady IPC reject（典型：DbClient 未就绪）不能让 async 异常静默
        // 冒泡、decision 永远停在 'checking' → 永久黑屏。但一次挫折也不能直接

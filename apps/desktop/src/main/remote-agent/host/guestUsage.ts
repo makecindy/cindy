@@ -108,18 +108,27 @@ export function createGuestUsageMeter(kind: string) {
         }));
         // Native Claude streams can precede the process-cumulative SDK receipt.
         // Settle only the unreported remainder, including child models absent from the stream.
+        const settledModels = new Set(settlement.map(row => row.model));
         for (const settled of settlement) {
-          const pending = claudePending.get(settled.model);
-          if (!pending) continue;
+          // The SDK may add or omit the context-window suffix. Keep raw ledger
+          // keys, and reserve a sibling's pending tokens for its own SDK row.
+          const alternate = settled.model.endsWith('[1m]')
+            ? settled.model.slice(0, -4) : settled.model + '[1m]';
+          const keys = settledModels.has(alternate) ? [settled.model] : [settled.model, alternate];
           const sample = samples.find(item => item.model === settled.model);
           const coverage = { inputTokens: settled.inputTokensDelta, outputTokens: settled.outputTokensDelta,
             cacheReadTokens: settled.cacheReadTokensDelta, cacheCreateTokens: settled.cacheCreateTokensDelta };
-          for (const key of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreateTokens'] as const) {
-            const covered = Math.min(coverage[key], pending[key]);
-            if (sample) sample[key] = Math.max(0, sample[key] - covered);
-            pending[key] -= covered;
+          for (const model of keys) {
+            const pending = claudePending.get(model);
+            if (!pending) continue;
+            for (const key of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreateTokens'] as const) {
+              const covered = Math.min(coverage[key], pending[key]);
+              if (sample) sample[key] = Math.max(0, sample[key] - covered);
+              coverage[key] -= covered;
+              pending[key] -= covered;
+            }
+            if (!(pending.inputTokens || pending.outputTokens || pending.cacheReadTokens || pending.cacheCreateTokens)) claudePending.delete(model);
           }
-          if (!(pending.inputTokens || pending.outputTokens || pending.cacheReadTokens || pending.cacheCreateTokens)) claudePending.delete(settled.model);
         }
         // 一轮只算一次，记在输出最多的模型上(子 Agent 用的小模型不重复计轮次)。
         const primary = samples.reduce<GuestUsageSample | null>(

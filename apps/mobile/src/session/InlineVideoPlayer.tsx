@@ -8,6 +8,7 @@ import { useTheme } from '@/theme';
 import { iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { VideoDownloadButton } from './VideoDownloadButton';
 import { NativeVideoPlayer } from './NativeVideoPlayer';
+import { ChatMediaTint } from './ChatMediaTint';
 import { useMessageHistoryActive } from './messageHistoryActivity';
 import { isDirectPreviewableMediaUrl, type ResolveRemoteMediaFn } from './remoteMedia';
 
@@ -95,6 +96,7 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
         style={[frame, { flex: 0, backgroundColor: colors.surface }]} testID="message.inlineVideo"
         onError={() => { releaseSource.current?.(); releaseSource.current = undefined; setSource(null); setFailed(true); }} />
     </View> : null}
+    {source && !started ? <ChatMediaTint /> : null}
     {!started || !source ? <Pressable accessibilityRole="button"
       accessibilityLabel={`${t('message.richAnswer.playVideo')} ${label}`}
       testID="message.inlineVideoPlay" onPress={() => {

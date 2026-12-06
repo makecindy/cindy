@@ -53,6 +53,172 @@
       "memory": "Memória",
       "lastSeen": "Última vez online",
       "deviceId": "ID do dispositivo"
+    },
+    "platform": {
+      "macos": "macOS",
+      "linux": "Linux",
+      "windows": "Windows",
+      "cloud": "Computador cloud",
+      "unknown": "Computador"
+    },
+    "connection": {
+      "direct": "E2EE direto",
+      "relay": "E2EE por retransmissor",
+      "deviceLink": "Device Link",
+      "offline": "Offline",
+      "pending": "Percurso desconhecido"
+    },
+    "signal": {
+      "excellent": "Excelente",
+      "good": "Boa",
+      "fair": "Média",
+      "slow": "Lenta",
+      "unavailable": "Latência indisponível",
+      "rttUnavailable": "—",
+      "rtt": "{{value}} ms"
+    },
+    "transport": {
+      "udp": "UDP",
+      "webrtc": "WebRTC",
+      "websocket": "WebSocket",
+      "peerRelay": "Remoto · {{transport}}",
+      "turn": "WebRTC (TURN)"
+    },
+    "quickActionsSection": "Ações rápidas",
+    "infoSection": "Informações do dispositivo",
+    "manageSection": "Gerir",
+    "liveStatus": {
+      "sectionTitle": "Estado em tempo real",
+      "refreshA11y": "Atualizar estado em tempo real",
+      "loading": "A ler estado em tempo real…",
+      "updateRequired": "Atualize o Cindy neste computador para ver o estado em tempo real.",
+      "unavailable": "Não é possível ler o estado em tempo real de momento.",
+      "cpuLabel": "CPU",
+      "memoryLabel": "Memória",
+      "diskLabel": "Disco",
+      "cpuValue": "{{percent}}% · {{cores}} núcleos",
+      "cpuCoresOnly": "{{cores}} núcleos",
+      "memoryValue": "{{available}} livres / {{total}}",
+      "diskValue": "{{free}} livres / {{total}}",
+      "activeNow": "Em utilização",
+      "idleMinutes": "Inativo há {{count}} min",
+      "idleHours": "Inativo há {{count}} h",
+      "onBattery": "Em bateria",
+      "onBatteryShort": "Bateria",
+      "pluggedIn": "Ligado à corrente",
+      "noRunningTasks": "Inativo",
+      "runningTasksCount": "{{count}} em execução",
+      "compactCpu": "CPU {{percent}}%",
+      "compactMemoryFree": "RAM {{size}} livre",
+      "compactDiskFree": "Disco {{size}} livre",
+      "availableShort": "livre",
+      "freeShort": "livre",
+      "totalAndUsed": "{{total}} total · {{percent}}% em uso",
+      "totalOnly": "{{total}} total",
+      "coresMeta": "{{cores}} núcleos",
+      "loadMeta": "Carga {{load}}",
+      "refreshShort": "Atualizar"
+    },
+    "peerUpdate": {
+      "sectionTitle": "Atualização do Cindy",
+      "checking": "A procurar atualizações…",
+      "availableTitle": "Versão {{version}} disponível",
+      "currentVersion": "Versão atual {{version}}",
+      "action": "Atualizar",
+      "actionA11y": "Atualizar Cindy para {{version}}",
+      "downloading": "A transferir {{version}}…",
+      "relaunching": "A reiniciar para instalar {{version}}…",
+      "updatingShort": "A atualizar",
+      "updatingFooter": "O Cindy voltará a ligar-se automaticamente após reiniciar. Pode sair deste ecrã.",
+      "upToDate": "Atualizado",
+      "recheckA11y": "Voltar a procurar atualizações",
+      "checkFailed": "Não foi possível procurar atualizações.",
+      "listBadgeA11y": "Atualizar Cindy em {{name}} para {{version}}",
+      "confirm": {
+        "title": "Atualizar o Cindy em «{{name}}»?",
+        "description": "O Cindy será atualizado de {{from}} para {{to}} e reiniciado nesse dispositivo. A ligação remota cairá brevemente.",
+        "busyWarning": "As tarefas em execução ou em segundo plano nesse dispositivo serão interrompidas ao reiniciar.",
+        "linuxPermissionHint": "Instalações geridas de Linux podem pedir palavra-passe do sistema no computador de destino.",
+        "windowsPermissionHint": "Instalações numa pasta protegida podem pedir permissão do sistema no computador de destino.",
+        "action": "Atualizar agora"
+      },
+      "feedback": {
+        "started": "A atualizar «{{name}}» para {{version}}",
+        "relaunching": "«{{name}}» está a reiniciar para instalar {{version}}",
+        "versionChanged": "A versão disponível em «{{name}}» mudou. Verifique novamente.",
+        "noUpdate": "Não há atualizações instaláveis em «{{name}}».",
+        "busy": "«{{name}}» já está a executar uma atualização. Tente novamente em breve.",
+        "failed": "Não foi possível atualizar o Cindy em «{{name}}»."
+      }
+    },
+    "systemSection": "Sistema e versão",
+    "wol": {
+      "wakeButton": "Acordar",
+      "wakeA11y": "Acordar {{name}} por LAN",
+      "wakingShort": "A acordar…",
+      "waitingShort": "A aguardar…",
+      "feedback": {
+        "alreadyOnline": "“{{name}}” já está online.",
+        "proxyUpdateRequired": "Atualize o Cindy num computador online na mesma LAN para usar Wake-on-LAN.",
+        "rateLimited": "Demasiados pedidos de ativação. Aguarde um momento e tente novamente.",
+        "noLanProxy": "Nenhum computador Cindy online na mesma LAN consegue acordar este dispositivo.",
+        "failed": "Não foi possível acordar “{{name}}”."
+      }
+    },
+    "iconEditor": {
+      "title": "Editar ícone do dispositivo",
+      "edit": "Editar ícone",
+      "sectionLabel": "Ícone",
+      "default": "Repor predefinição",
+      "defaultPlatformHint": "Predefinição (sistema)",
+      "defaultCloudHint": "Predefinição (Cindy Cloud)",
+      "ownImage": "Imagem personalizada",
+      "saveError": "Não foi possível guardar o ícone do dispositivo. Tente novamente.",
+      "imageError": "Não foi possível ler essa imagem. Experimente um ficheiro PNG, JPG ou WebP.",
+      "cancel": "Cancelar",
+      "save": "Guardar",
+      "presets": {
+        "cindy": "Cindy Cloud",
+        "laptop": "Portátil",
+        "desktop": "Computador de secretária",
+        "pc-case": "Estação de trabalho",
+        "server": "Servidor",
+        "cloud": "Nuvem",
+        "smartphone": "Telemóvel",
+        "tablet": "Tablet",
+        "terminal": "Terminal",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "Casa",
+        "building": "Escritório",
+        "briefcase": "Trabalho",
+        "globe": "Região remota",
+        "sparkles": "Principal",
+        "rocket": "Compilação e publicação",
+        "wrench": "Desenvolvimento",
+        "shield": "Seguro",
+        "bot": "Anfitrião de IA",
+        "gamepad": "Dispositivo de teste",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "Raspberry Pi",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "Mini PC",
+        "handheld": "Portátil"
+      },
+      "defaultDetectedHint": "Predefinido · {{label}} detetado"
     }
   },
   "common": {
@@ -272,7 +438,9 @@
     "projectActions": {
       "newTask": "Nova tarefa",
       "allTasks": "Todas as tarefas",
-      "search": "Pesquisar"
+      "search": "Pesquisar",
+      "archiveAll": "Arquivar todas as tarefas",
+      "unarchiveAll": "Restaurar todas as tarefas arquivadas"
     },
     "taskSuggestions": {
       "connected": "Computador ligado",
@@ -338,7 +506,7 @@
       "actionFailed": "A ação falhou",
       "renameFailed": "Não foi possível mudar o nome",
       "deleteTitle": "Eliminar sessão?",
-      "deleteMessage": "Esta ação elimina \"{{title}}\" e não pode ser anulada."
+      "deleteMessage": "Esta ação elimina «{{title}}» e não pode ser anulada."
     },
     "a11y": {
       "selectScope": "Selecionar o âmbito das sessões",
@@ -369,7 +537,12 @@
       "close": "Fechar",
       "cancelRename": "Cancelar alteração de nome",
       "createdBy": "Criado por {{name}}",
-      "ownedBy": "Pertence a {{name}}"
+      "ownedBy": "Pertence a {{name}}",
+      "orcaRemoteLead": "Colaboração a partir de {{device}}",
+      "createdByTask": "Aberta por outra tarefa",
+      "createdByTaskNamed": "Aberta pela tarefa «{{title}}»",
+      "unknownDevice": "outro computador",
+      "im": "Grupo de IM"
     },
     "accounts": {
       "title": "Mudar de conta",
@@ -392,6 +565,7 @@
       "sortHeading": "Ordenação de tarefas",
       "projectOrderHeading": "Ordenação de projetos",
       "projectOrderManualTip": "Toque sem soltar numa linha de projeto e arraste para reordenar. As tarefas no interior continuam a seguir a ordenação acima.",
+      "pinnedOrderManualTip": "Toque sem soltar numa tarefa fixada e arraste para reordenar.",
       "statusHeading": "Estado da tarefa",
       "showDeviceTasks": "Mostrar tarefas",
       "openDevice": "Abrir",
@@ -441,13 +615,17 @@
       "view": {
         "card": "Cartões",
         "text": "Texto",
-        "list": "Lista"
+        "list": "Lista",
+        "avatars": "Avatares"
       },
       "taskInfoHeading": "Informações da tarefa",
       "taskInfo": {
-        "teammate": "Avatar do amigo",
-        "project": "Ícone e nome do projeto",
+        "project": "Ícone do projeto",
+        "projectName": "Nome do projeto",
         "harness": "Ícone do harness",
+        "automation": "Ícone de automatização",
+        "teammate": "Avatar do amigo",
+        "remote": "Ícone de dispositivo remoto",
         "time": "Tempo",
         "pr": "Estado do PR",
         "tokens": "Tokens",
@@ -472,6 +650,32 @@
         "restore": "Restaurar tarefa",
         "process": "Marcar como tratada (arquivar)",
         "empty": "A caixa de entrada está vazia",
+        "cleared": {
+          "coffee": {
+            "title": "Tudo feito",
+            "body": "Nada pendente. Tome um café e descanse um pouco."
+          },
+          "sun": {
+            "title": "Bom trabalho hoje",
+            "body": "Tudo o que precisava de si está tratado. Saia e apanhe um pouco de sol."
+          },
+          "moon": {
+            "title": "Desfrute de um momento calmo",
+            "body": "Nada está à sua espera. Os novos resultados aparecerão aqui."
+          },
+          "sprout": {
+            "title": "Tudo limpo",
+            "body": "Respire fundo, espreguice-se e reserve um pouco de espaço para si."
+          },
+          "armchair": {
+            "title": "Caixa vazia",
+            "body": "Ponha-se à vontade e relaxe. Merece-o."
+          },
+          "music": {
+            "title": "Ofereça-se uma música",
+            "body": "O seu trabalho está concluído por agora. Ponha os auscultadores e aproveite."
+          }
+        },
         "snoozeFailed": "Não foi possível guardar a hora. Verifique a ligação e atualize o computador onde está a tarefa.",
         "hours": "Daqui a {{count}} horas",
         "hours_one": "Daqui a {{count}} hora",
@@ -494,7 +698,39 @@
       "taskListMode": {
         "enterInbox": "Caixa de entrada",
         "leaveInbox": "Lista de tarefas"
-      }
+      },
+      "sortByHeading": "Ordenar por",
+      "groupHint": {
+        "device": "Nível exterior",
+        "dialogue": "Sessões sem projeto",
+        "automation": "Execuções de automatizações",
+        "im": "Tarefas de canais de IM"
+      },
+      "sortByHint": {
+        "priority": "Primeiro as que aguardam por si",
+        "recency": "Atividade mais recente primeiro",
+        "created": "Criadas mais recentemente primeiro"
+      },
+      "projectOrderHint": {
+        "custom": "Prima e arraste as linhas"
+      },
+      "filterSelectedHarnesses": "{{count}} selecionados",
+      "filterVendorPluginHeading": "De plugins",
+      "hideHeading": "Ocultar",
+      "hideOptions": {
+        "automations": "Tarefas automatizadas",
+        "taskCreated": "Tarefas criadas por outras tarefas",
+        "teammates": "Tarefas de amigos",
+        "im": "Tarefas de IM"
+      },
+      "taskInfoSection": {
+        "identity": "Identificadores da sessão",
+        "meta": "Detalhes à direita · pela ordem de seleção"
+      },
+      "groupIm": "IM",
+      "imFolder": "IM",
+      "manageDevices": "Gerir dispositivos",
+      "automationGenerated": "Criada por automatização"
     },
     "search": {
       "placeholder": "Pesquisar títulos ou conteúdo…",
@@ -524,7 +760,8 @@
           "all": "Todas",
           "cc": "Claude Code",
           "codex": "Codex",
-          "pi": "Pi"
+          "pi": "Pi",
+          "acp": "Motor de plugin"
         },
         "lastActivity": {
           "1d": "1d",
@@ -543,6 +780,8 @@
       "saveA11y": "Guardar nome do dispositivo"
     },
     "renameSession": {
+      "aiAction": "Mudar nome com IA",
+      "aiGenerate": "Gerar com IA",
       "title": "Mudar o nome da sessão",
       "placeholder": "Título da sessão",
       "savingA11y": "A guardar o título da sessão",
@@ -550,7 +789,7 @@
     },
     "revoked": {
       "title": "Acesso revogado",
-      "body": "\"{{deviceName}}\" revogou o acesso remoto deste dispositivo. Volte a autorizar este dispositivo nas definições de {{appName}} nesse computador e toque em \"Tentar acesso novamente\".",
+      "body": "«{{deviceName}}» revogou o acesso remoto deste dispositivo. Volte a autorizar este dispositivo nas definições de {{appName}} nesse computador e toque em «Tentar acesso novamente».",
       "retry": "Tentar aceder novamente"
     },
     "viewAllConversations": "Ver as {{count}} sessões",
@@ -566,6 +805,32 @@
       "nextRunDays": "Executa dentro de {{count}} d",
       "imminent": "Executa em breve",
       "stopped": "Parada"
+    },
+    "projectArchive": {
+      "manageSection": "Gestão do projeto",
+      "projectTitle": "Arquivar todas as tarefas de «{{name}}»?",
+      "archiveTitle": "Arquivar todas as tarefas?",
+      "unarchiveTitle": "Restaurar todas as sessões arquivadas",
+      "archiveConfirm": "Arquivar todas",
+      "unarchiveConfirm": "Restaurar todas",
+      "archiveDescription": "Arquivar {{count}} tarefas em «{{name}}».",
+      "archiveDescriptionWithSkip": "Arquivar {{count}} tarefas em «{{name}}» ({{skip}} serão mantidas).",
+      "unarchiveDescription": "Restaurar {{count}} sessões arquivadas deste projeto? Sairão da lista Arquivadas e voltarão a Ativas.",
+      "skipRunning": "{{count}} em execução",
+      "skipPinned": "{{count}} fixadas",
+      "skipAttached": "{{count}} ligadas a IM",
+      "skipSeparator": ", ",
+      "dirtyWorktreeWarning": "{{count}} worktree(s) têm alterações por submeter que serão guardadas como instantâneo ao arquivar.",
+      "allPinnedOrRunning": "Todas as sessões deste projeto estão fixadas ou em execução. Nada para arquivar.",
+      "allPinned": "Todas as sessões deste projeto estão fixadas. Nenhuma será arquivada.",
+      "allRunning": "Todas as sessões deste projeto estão em execução. Pare-as antes de arquivar.",
+      "archiveEmpty": "Não há sessões para arquivar neste projeto",
+      "unarchiveEmpty": "Não há sessões arquivadas para restaurar neste projeto",
+      "archivePartialFailure": "{{ok}} arquivadas, {{fail}} falharam. Tente novamente.",
+      "unarchivePartialFailure": "{{ok}} restauradas, {{fail}} falharam. Tente novamente.",
+      "previewFailed": "Falha ao consultar as tarefas do projeto. Tente novamente.",
+      "unsupported": "Este computador precisa de uma versão mais recente do Cindy para arquivar projetos inteiros.",
+      "skippedNotice": "Sessões ignoradas: {{skip}}"
     }
   },
   "detail": {
@@ -832,7 +1097,11 @@
     "offline": "Volte a ligar-se a {{deviceName}} para continuar. As suas edições foram mantidas.",
     "hostUpgrade": "Atualize o Cindy em {{deviceName}} e tente novamente, ou edite as definições deste amigo nesse dispositivo.",
     "readFailed": "Não foi possível confirmar o estado mais recente. Atualize antes de tentar novamente; a ação pode já ter sido concluída. As suas alterações foram mantidas.",
-    "deleteFailed": "O amigo não foi eliminado.",
+    "deleteFailed": "Não foi possível eliminar o amigo",
+    "deleteUnconfirmed": "Eliminação não confirmada",
+    "deleteSucceeded": "Companheiro eliminado",
+    "deleteReceiptMissing": "A confirmação da eliminação não chegou. O amigo pode já ter sido eliminado.",
+    "deleteCheckList": "Volte à lista e atualize-a. Verifique se o companheiro ainda aparece antes de tentar novamente.",
     "artifactsEmpty": "Ainda não há artefactos. Peça ao seu amigo para criar algo.",
     "openSourceTask": "Abrir sessão de origem",
     "modelFollowsDefault": "Seguir a cadeia de modelos predefinida",
@@ -865,12 +1134,14 @@
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
       "discord": "Discord"
-    }
+    },
+    "voice": "Chamada de voz",
+    "wallpaper": "Imagem de fundo"
   },
   "companionImport": {
     "title": "Importar um amigo",
     "entry": "Importar um Agent",
-    "description": "Escolha o que pretende trazer do Hermes ou do OpenClaw.",
+    "description": "Escolha o que trazer do Hermes, OpenClaw ou Grok Bot.",
     "empty": "Não foi encontrado nenhum Agent instalado neste computador.",
     "personality": "Personalidade e hábitos",
     "memory": "Memórias",
@@ -934,7 +1205,12 @@
     "bots": "Bots de mensagens",
     "botsNote": "Após a importação, estes bots param em {{source}} e o amigo assume o controlo.",
     "sourceDisabled": "Já desligado",
-    "botOwner": "ID do proprietário {{id}}"
+    "botOwner": "ID do proprietário {{id}}",
+    "grokBotExportInvalid": "Não foi possível ler uma exportação válida do Grok Bot. Copie a resposta JSON completa do Bot ou escolha um ficheiro (.json / .zip).",
+    "grokBotExportSecrets": "Esta exportação parece conter chaves ou tokens e foi bloqueada. Remova os dados sensíveis e volte a exportar.",
+    "grokBotReviewNote": "As memórias e automações não selecionadas não são gravadas cegamente—o seu novo amigo ajuda-o a rever e adaptar o contexto na conversa.",
+    "grokBotPausedNote": "As automações importadas diretamente começam em pausa. Desative as originais no Grok Bot antes de as ativar aqui.",
+    "loading": "A verificar Agents instalados…"
   },
   "glance": {
     "open": "{{name}} em resumo",
@@ -973,16 +1249,22 @@
     "timeout": "«{{device}}» ainda não está pronto. Certifique-se de que o Cindy está aberto e online nesse computador e tente novamente.",
     "conflict": "{{name}} já foi transferido para «{{device}}».",
     "switchFailed": "Não é possível alterar o computador principal neste momento. Tente mais tarde.",
-    "skillTargetOutdated": "Uma Skill de {{name}} tem um corpo de texto superior a 64 KB que a versão antiga do Cindy em «{{device}}» não consegue receber. Atualize o Cindy nesse computador antes de mover o seu amigo. O amigo permanece no computador original",
-    "skillTargetOutdated_skill": "A versão antiga do Cindy em «{{device}}» não consegue receber a Skill «{{slug}}». O texto tem {{bodyBytes, number}} bytes e excede o limite de 64 KB. {{name}} continua no computador original. Atualize o Cindy no computador de destino e tente novamente.",
+    "skillTargetOutdated": "«{{device}}» não pode receber Skills com conteúdo superior a 64 KB. {{name}} continua a funcionar no computador original. Escolha outro computador.",
+    "skillTargetOutdated_skill": "«{{device}}» não pode receber o Skill «{{slug}}». O conteúdo tem {{bodyBytes, number}} bytes e excede o limite de 64 KB. {{name}} continua a funcionar no computador original. Escolha outro computador.",
     "unknownDevice": "outro computador",
     "runsOn": "Em execução em «{{device}}»",
     "homeTitle": "Computador principal",
     "moveTo": "Mover para «{{device}}»",
     "moveTitle": "Executar {{name}} em «{{device}}»?",
     "moveDescription": "A partir de agora, {{name}} é executado em «{{device}}» e o histórico da conversa vai junto. Os diretórios de trabalho, as ligações e os ficheiros locais permanecem no computador onde estão.",
-    "olderTarget": "Cindy antigo",
-    "olderTargetNote": "«{{device}}» tem uma versão antiga do Cindy, por isso {{name}} funcionará aí como antes: o histórico da conversa continua sincronizado, mas as regras e automatizações do projeto não se aplicam aí.",
+    "projectMoveRefused": "«{{device}}» ainda não pode receber {{name}}. Escolha outro computador.",
+    "projectUnavailable": "Funcionalidades de projeto limitadas",
+    "projectUnavailableNote": "O histórico da conversa continua sincronizado. As regras e automatizações do projeto não se aplicam em «{{device}}».",
+    "olderTarget": "Versão anterior do Cindy",
+    "olderTargetNote": "O histórico da conversa continua sincronizado. As regras e automatizações do projeto ficam disponíveis quando atualizar o Cindy em «{{device}}».",
+    "targetOutdated": "«{{device}}» ainda não pode receber {{name}}. Atualize o Cindy nesse computador ou escolha outro.",
+    "desktopSkillTargetOutdated": "«{{device}}» não pode receber Skills com conteúdo superior a 64 KB. {{name}} continua a funcionar no computador original. Atualize o Cindy nesse computador ou escolha outro.",
+    "desktopSkillTargetOutdated_skill": "«{{device}}» não pode receber o Skill «{{slug}}». O conteúdo tem {{bodyBytes, number}} bytes e excede o limite de 64 KB. {{name}} continua a funcionar no computador original. Atualize o Cindy nesse computador ou escolha outro.",
     "moveAction": "Mover para «{{device}}»",
     "moving": "A mover {{name}} para «{{device}}»…",
     "busyTitle": "{{name}} ainda está a responder",

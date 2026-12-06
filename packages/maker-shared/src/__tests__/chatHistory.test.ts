@@ -267,6 +267,73 @@ describe('durable chat history', () => {
     expect(await cache.snapshot('room')).toMatchObject({ reads: [{ read_seq: '10' }] });
   });
 
+  // Unit, #13325: in-order pushes exercise shifted cursors but miss a late row inside saved coverage.
+  it('retains late messages in exact and stitched history pages across restart', async () => {
+    const f = fixture();
+    const cache = f.open();
+    const latest = new URLSearchParams('limit=3');
+    f.api.mockResolvedValueOnce({ room: { id: 'room' }, messages: [], cursor: '10' })
+      .mockResolvedValueOnce(['20', '18', '16'].map(id => f.message(id)));
+    await cache.page('room', latest);
+    for (const [index, id] of ['22', '24', '19', '26'].entries()) {
+      await cache.receive('room', { cursor: String(11 + index), changes: [
+        { type: 'message.created', data: { message: f.message(id) } },
+      ] }, String(10 + index));
+    }
+    const reopened = f.open();
+    f.api.mockReset().mockResolvedValueOnce({ cursor: '14', changes: [] });
+    const read = async (query: string) => (await reopened.page('room', new URLSearchParams(query))).map(m => m.id);
+    expect(await read('limit=3')).toEqual(['26', '24', '22']);
+    expect(await read('limit=3&before=22')).toEqual(['20', '19', '18']);
+    expect(await read('limit=3&before=21')).toEqual(['20', '19', '18']);
+    expect(f.api).toHaveBeenCalledTimes(1); // Only the restart cursor check.
+  });
+
+  // Unit: newer pushes must leave a full unread page reusable in server (ascending) order.
+  it('reopens the unread page from cache after a new tail message and a late insert', async () => {
+    const f = fixture();
+    const cache = f.open();
+    const query = new URLSearchParams('limit=3&after=200');
+    await cache.snapshot('room');
+    f.api.mockResolvedValueOnce(['201', '203', '204'].map(id => f.message(id)));
+    await cache.page('room', query);
+    f.api.mockClear();
+    for (const [i, id] of ['1200', '202'].entries()) {
+      await cache.receive('room', { cursor: String(11 + i), changes: [
+        { type: 'message.created', data: { message: f.message(id) } },
+      ] }, String(10 + i));
+    }
+    expect((await cache.page('room', query)).map(m => m.id)).toEqual(['201', '202', '203']);
+    expect(f.api).not.toHaveBeenCalled();
+  });
+
+  it('inserts late replies only into matching bounded windows', async () => {
+    const f = fixture();
+    const cache = f.open();
+    await cache.snapshot('room');
+    const windows = [
+      ['before=20', []],
+      ['before=20&threadRootId=other', []],
+      ['before=19&all=true', []],
+      ['before=20&all=true&after=19', []],
+      ['before=20&threadRootId=topic', ['19']],
+      ['before=20&all=true', ['19']],
+    ] as const;
+    for (const [key] of windows) {
+      f.api.mockResolvedValueOnce([]);
+      await cache.page('room', new URLSearchParams(key));
+    }
+    f.api.mockClear();
+    for (const cursor of ['11', '12']) {
+      await cache.receive('room', { cursor, changes: [{ type: 'message.created',
+        data: { message: { ...f.message('19'), threadRootId: 'topic' } } }] }, String(Number(cursor) - 1));
+    }
+    for (const [key, expected] of windows) {
+      expect((await cache.page('room', new URLSearchParams(key))).map(m => m.id)).toEqual(expected);
+    }
+    expect(f.api).not.toHaveBeenCalled();
+  });
+
   it('stitches known ranges when a new message shifts all older pagination boundaries', async () => {
     const f = fixture(); const cache = f.open();
     let newest = 6;
@@ -467,5 +534,35 @@ describe('durable chat history', () => {
     f.api.mockImplementationOnce(async () => { f.leave(); return { room: { id: 'room' }, messages: [], cursor: '20' }; });
     await expect(cache.snapshot('room')).rejects.toThrow('OWNER_CHANGED');
     expect(f.disk.has('room')).toBe(false);
+  });
+
+  it('bounds /changes catch-up to maxCatchUpPages before falling back to a fresh snapshot bootstrap', async () => {
+    const f = fixture();
+    let gen = 0;
+    const cache = createChatHistory({
+      api: f.api as <T>(route: string) => Promise<T>,
+      store: f.store,
+      current: () => true,
+      newGeneration: () => String(++gen),
+      maxCatchUpPages: 4,
+    });
+    await cache.snapshot('room');
+    f.api.mockClear();
+    let cursor = 10;
+    f.api.mockImplementation(async (route: string) => {
+      if (route.startsWith('/changes?')) {
+        cursor += 1;
+        return { cursor: String(cursor), changes: [], hasMore: true };
+      }
+      if (route.endsWith('/snapshot')) {
+        return { room: { id: 'room', kind: 'group' }, messages: [f.message('999')], cursor: '999' };
+      }
+      return [];
+    });
+    cache.reconnect();
+    const snap = await cache.snapshot('room');
+    expect(f.api.mock.calls.filter(([route]) => route.startsWith('/changes?'))).toHaveLength(4);
+    expect(f.api.mock.calls.filter(([route]) => route.endsWith('/snapshot'))).toHaveLength(1);
+    expect(snap.cursor).toBe('999');
   });
 });

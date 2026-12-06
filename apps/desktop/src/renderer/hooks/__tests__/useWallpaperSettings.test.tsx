@@ -2,7 +2,14 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { WallpaperSettingsProvider, useWallpaperSettings } from '../useWallpaperSettings';
+import {
+  WallpaperSettingsProvider,
+  useWallpaperSettings,
+  useSetRouteCompanionWallpaper,
+  usePreviewCompanionWallpaper,
+  useCompanionWallpaperSettings,
+} from '../useWallpaperSettings';
+import type { CompanionWallpaperMap } from '@/../shared/companionWallpapers';
 import { DEFAULT_APPEARANCE_SETTINGS } from '@/../shared/appearanceSettings';
 import type { WallpaperDownloadProgress } from '@/../shared/appearanceSettings';
 import manifest from '@/../shared/wallpaper-video-manifest.json';
@@ -620,5 +627,170 @@ describe('application wallpaper lifecycle', () => {
     expect(document.documentElement.style.getPropertyValue('--app-wallpaper-image')).toBe(getBuiltinWallpaperBackground('cindy-studio'));
     expect(document.documentElement.style.getPropertyValue('--app-wallpaper-blur')).toBe('6px');
     expect(screen.getByTestId('visibility').textContent).toBe('0.8');
+  });
+
+  // Per-buddy independent wallpaper lifecycle: entering a customized buddy overrides
+  // the whole window's wallpaper; switching buddies swaps independently; leaving or
+  // entering an uncustomized buddy restores the app's global wallpaper.
+  it('switches the whole window wallpaper per buddy and restores the app wallpaper when leaving', async () => {
+    let map: CompanionWallpaperMap = {
+      'bot-a': { wallpaperId: 'cindy-neon', wallpaperVisibility: 0.72, wallpaperBlur: 6 },
+      'bot-b': { wallpaperId: 'ocean-clouds', wallpaperVisibility: 0.5 },
+      'bot-plain': { wallpaperId: 'none' },
+    };
+    const setPatch = vi.fn(async (key: string, patch: Record<string, unknown>) => {
+      map = { ...map, [key]: { ...map[key], ...patch } };
+      return map;
+    });
+    const reset = vi.fn(async (key: string) => {
+      const next = { ...map };
+      delete next[key];
+      map = next;
+      return map;
+    });
+    vi.stubGlobal('electronAPI', {
+      appearanceSettings: {
+        getSync: () => ({
+          ...DEFAULT_APPEARANCE_SETTINGS,
+          wallpaperId: 'cindy-whisper',
+          wallpaperVisibility: 0.4,
+          wallpaperBlur: 2,
+        }),
+        onChanged: () => () => {},
+      },
+      companionWallpapers: {
+        getSync: () => map,
+        get: async () => map,
+        onChanged: () => () => {},
+        setPatch,
+        reset,
+      },
+    });
+
+    function PreviewPanel({ buddyKey }: { buddyKey: string }) {
+      usePreviewCompanionWallpaper(buddyKey);
+      const buddy = useCompanionWallpaperSettings(buddyKey);
+      return (
+        <button type="button" onClick={() => buddy.setWallpaper('dune-dawn')}>
+          Set Preview Buddy
+        </button>
+      );
+    }
+
+    function Harness({ routeKey, previewKey }: { routeKey: string | null; previewKey?: string | null }) {
+      useSetRouteCompanionWallpaper(routeKey);
+      return previewKey ? <PreviewPanel buddyKey={previewKey} /> : null;
+    }
+
+    const root = document.documentElement;
+    const { rerender } = render(
+      <WallpaperSettingsProvider>
+        <Harness routeKey={null} />
+      </WallpaperSettingsProvider>,
+    );
+    expect(root.style.getPropertyValue('--app-wallpaper-image')).toBe(
+      getBuiltinWallpaperBackground('cindy-whisper'),
+    );
+    expect(root.style.getPropertyValue('--app-wallpaper-blur')).toBe('2px');
+
+    // Enter Buddy A -> whole window becomes Buddy A's wallpaper + blur + visibility.
+    rerender(
+      <WallpaperSettingsProvider>
+        <Harness routeKey="bot-a" />
+      </WallpaperSettingsProvider>,
+    );
+    expect(root.style.getPropertyValue('--app-wallpaper-image')).toBe(
+      getBuiltinWallpaperBackground('cindy-neon'),
+    );
+    expect(root.style.getPropertyValue('--app-wallpaper-blur')).toBe('6px');
+    expect(root.style.getPropertyValue('--background-visibility')).toBe('0.72');
+
+    // Switch to Buddy B -> independent wallpaper, default blur cleared.
+    rerender(
+      <WallpaperSettingsProvider>
+        <Harness routeKey="bot-b" />
+      </WallpaperSettingsProvider>,
+    );
+    expect(root.style.getPropertyValue('--app-wallpaper-image')).toBe(
+      getBuiltinWallpaperBackground('ocean-clouds'),
+    );
+    expect(root.style.getPropertyValue('--app-wallpaper-blur')).toBe('');
+
+    // Enter Buddy explicitly configured to 'none' -> hides app wallpaper while inside.
+    rerender(
+      <WallpaperSettingsProvider>
+        <Harness routeKey="bot-plain" />
+      </WallpaperSettingsProvider>,
+    );
+    expect(root.dataset.wallpaperActive).toBeUndefined();
+    expect(root.style.getPropertyValue('--app-wallpaper-image')).toBe('');
+
+    // Enter Buddy without override -> follows App wallpaper.
+    rerender(
+      <WallpaperSettingsProvider>
+        <Harness routeKey="bot-c" />
+      </WallpaperSettingsProvider>,
+    );
+    expect(root.style.getPropertyValue('--app-wallpaper-image')).toBe(
+      getBuiltinWallpaperBackground('cindy-whisper'),
+    );
+    expect(root.style.getPropertyValue('--app-wallpaper-blur')).toBe('2px');
+
+    // Live preview for another buddy (e.g. opened from a group chat) overrides route wallpaper
+    // and reverts once the preview panel unmounts.
+    rerender(
+      <WallpaperSettingsProvider>
+        <Harness routeKey={null} previewKey="bot-c" />
+      </WallpaperSettingsProvider>,
+    );
+    fireEvent.click(screen.getByText('Set Preview Buddy'));
+    expect(root.style.getPropertyValue('--app-wallpaper-image')).toBe(
+      getBuiltinWallpaperBackground('dune-dawn'),
+    );
+    await waitFor(() =>
+      expect(setPatch).toHaveBeenCalledWith('bot-c', { wallpaperId: 'dune-dawn' }),
+    );
+    rerender(
+      <WallpaperSettingsProvider>
+        <Harness routeKey={null} previewKey={null} />
+      </WallpaperSettingsProvider>,
+    );
+    expect(root.style.getPropertyValue('--app-wallpaper-image')).toBe(
+      getBuiltinWallpaperBackground('cindy-whisper'),
+    );
+  });
+
+  it('rolls back a buddy wallpaper change when persistence fails', async () => {
+    const setPatch = vi.fn().mockRejectedValue(new Error('disk full'));
+    vi.stubGlobal('electronAPI', {
+      appearanceSettings: {
+        getSync: () => ({ ...DEFAULT_APPEARANCE_SETTINGS, wallpaperId: 'none' }),
+        onChanged: () => () => {},
+      },
+      companionWallpapers: {
+        getSync: () => ({}),
+        get: async () => ({}),
+        onChanged: () => () => {},
+        setPatch,
+      },
+    });
+    function BuddyControls() {
+      useSetRouteCompanionWallpaper('bot-err');
+      const buddy = useCompanionWallpaperSettings('bot-err');
+      return (
+        <button type="button" onClick={() => buddy.setWallpaper('cindy-neon')}>
+          Pick Neon
+        </button>
+      );
+    }
+    render(
+      <WallpaperSettingsProvider>
+        <BuddyControls />
+      </WallpaperSettingsProvider>,
+    );
+    fireEvent.click(screen.getByText('Pick Neon'));
+    expect(document.documentElement.dataset.wallpaperActive).toBe('true');
+    await waitFor(() => expect(setPatch).toHaveBeenCalledOnce());
+    await waitFor(() => expect(document.documentElement.dataset.wallpaperActive).toBeUndefined());
   });
 });

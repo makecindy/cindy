@@ -91,12 +91,6 @@ export async function findLatestUserMessageForRebuild(sessionId: string): Promis
     .orderBy(desc(messages.createdAt), desc(messageRowid))
     .limit(30);
   for (const r of rows) {
-    let content: unknown = r.content;
-    try {
-      content = JSON.parse(r.content);
-    } catch {
-      // 与 messageToCamel 同口径
-    }
     let agentMeta: Record<string, unknown> | null = null;
     if (r.agentMeta) {
       try {
@@ -106,6 +100,17 @@ export async function findLatestUserMessageForRebuild(sessionId: string): Promis
         }
       } catch {
         // 非法 JSON 视为无 meta
+      }
+    }
+    let content: unknown = r.content;
+    const isVerbatimReceiptText =
+      typeof agentMeta?.autoReviewUserText === 'string' && r.content === agentMeta.autoReviewUserText;
+    const trimmedContent = typeof r.content === 'string' ? r.content.trimStart() : '';
+    if (!isVerbatimReceiptText && (trimmedContent.startsWith('{') || trimmedContent.startsWith('['))) {
+      try {
+        content = JSON.parse(r.content);
+      } catch {
+        // 与 messageToCamel 同口径
       }
     }
     const text =

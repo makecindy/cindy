@@ -7,6 +7,7 @@ import {
 } from '../git-snapshot/gitSnapshotCoordinator';
 import { enqueueGitRepoWrite } from '../git-snapshot/gitRepoWriteQueue';
 import { SnapshotCaptureBudgetExceededError } from '../git-snapshot/snapshotFileFilter';
+import { GitExecError } from '../worktree/gitExec';
 import type {
   CreateShadowSavepointInput,
   ShadowSavepointResult,
@@ -1056,5 +1057,172 @@ describe('GitSnapshotCoordinator', () => {
 
     expect(deps.detectRepoRoot).toHaveBeenCalledTimes(2);
     expect(deps.getSessionContext).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('per-repo snapshot timeout backoff', () => {
+  function timeoutGitError(): GitExecError {
+    return new GitExecError({
+      args: ['status', '--porcelain=v1', '-z'],
+      exitCode: null,
+      stderr: '',
+      stdout: '',
+      timedOut: true,
+    });
+  }
+
+  it.each([
+    ['GitExecError(timedOut)', () => timeoutGitError()],
+    ['SnapshotCaptureBudgetExceededError(deadline)', () => new SnapshotCaptureBudgetExceededError('deadline')],
+    ['SnapshotOperationDeadlineError', () => new SnapshotOperationDeadlineError()],
+  ] as const)(
+    'backs off the timed-out repo on %s while preserving rewind-blocked markers and isolating other repos',
+    async (_label, makeError) => {
+      vi.useFakeTimers();
+      const deps = makeDeps({
+        getSessionContext: vi.fn().mockImplementation(async (sid: string) => ({
+          workingDir: sid === 'other' ? '/other-repo' : '/huge-repo',
+          agentKind: 'codex',
+        })),
+        detectRepoRoot: vi.fn().mockImplementation(async (dir: string) => dir),
+        createShadowSavepoint: vi.fn().mockImplementation(async (repo: string) => {
+          if (repo === '/huge-repo') throw makeError();
+          return savepointResult('other-ok');
+        }),
+      });
+      const coordinator = new GitSnapshotCoordinator(deps);
+
+      // Turn 1 on /huge-repo times out → triggers 60s backoff.
+      await coordinator.onTurnStart('s1');
+      await coordinator.onTurnEnd('s1');
+      expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(1);
+
+      // Turn 2 on /huge-repo 10s later skips createShadowSavepoint completely,
+      // yet still writes a rewind-blocked marker for codex.
+      await vi.advanceTimersByTimeAsync(10_000);
+      vi.mocked(deps.createShadowMarker).mockClear();
+      await coordinator.onTurnStart('s1');
+      await coordinator.onTurnEnd('s1');
+      expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(1);
+      expect(deps.createShadowMarker).toHaveBeenCalledOnce();
+      expect(vi.mocked(deps.createShadowMarker).mock.calls[0][1].meta.kind).toBe('rewind-blocked');
+
+      // A different repo is completely unaffected by /huge-repo's backoff.
+      await coordinator.onTurnStart('other');
+      await coordinator.onTurnEnd('other');
+      expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it('does not trigger timeout backoff for non-timeout failures', async () => {
+    vi.useFakeTimers();
+    const deps = makeDeps({
+      createShadowSavepoint: vi.fn()
+        .mockRejectedValueOnce(new SnapshotCaptureBudgetExceededError('file-count'))
+        .mockRejectedValueOnce(new GitExecError({ args: ['status'], exitCode: 128, stderr: 'bad', stdout: '', timedOut: false }))
+        .mockResolvedValue(savepointResult('ok')),
+    });
+    const coordinator = new GitSnapshotCoordinator(deps);
+
+    await coordinator.onTurnStart('s1');
+    await coordinator.onTurnEnd('s1');
+    await coordinator.onTurnStart('s1');
+    await coordinator.onTurnEnd('s1');
+    await coordinator.onTurnStart('s1');
+    await coordinator.onTurnEnd('s1');
+
+    // Every turn attempted createShadowSavepoint immediately (turn 3 succeeded for both start + after-edit).
+    expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(4);
+  });
+
+  it('escalates backoff exponentially up to 10 minutes and resets after a successful savepoint', async () => {
+    vi.useFakeTimers();
+    let shouldTimeout = true;
+    const deps = makeDeps({
+      createShadowSavepoint: vi.fn().mockImplementation(async () => {
+        if (shouldTimeout) throw timeoutGitError();
+        return savepointResult('recovered');
+      }),
+    });
+    const coordinator = new GitSnapshotCoordinator(deps);
+
+    // Timeout #1 → 1 min backoff.
+    await coordinator.onTurnStart('s1');
+    await coordinator.onTurnEnd('s1');
+    expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(1);
+
+    // 59s later → still backed off.
+    await vi.advanceTimersByTimeAsync(59_000);
+    await coordinator.onTurnStart('s1');
+    await coordinator.onTurnEnd('s1');
+    expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(1);
+
+    // +1s (60s total) → probe runs and times out (#2) → 2 min backoff.
+    await vi.advanceTimersByTimeAsync(1_000);
+    await coordinator.onTurnStart('s1');
+    await coordinator.onTurnEnd('s1');
+    expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(2);
+
+    // 119s later → still backed off.
+    await vi.advanceTimersByTimeAsync(119_000);
+    await coordinator.onTurnStart('s1');
+    await coordinator.onTurnEnd('s1');
+    expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(2);
+
+    // +1s → probe #3 times out (4 min), #4 times out (8 min), #5 times out (10 min cap).
+    await vi.advanceTimersByTimeAsync(1_000);
+    await coordinator.onTurnStart('s1');
+    await coordinator.onTurnEnd('s1');
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    await coordinator.onTurnStart('s1');
+    await coordinator.onTurnEnd('s1');
+    await vi.advanceTimersByTimeAsync(8 * 60_000);
+    await coordinator.onTurnStart('s1');
+    await coordinator.onTurnEnd('s1');
+    expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(5);
+
+    // Still backed off at 9m59s, probes right at 10m cap and succeeds → resets backoff.
+    await vi.advanceTimersByTimeAsync(10 * 60_000 - 1_000);
+    await coordinator.onTurnStart('s1');
+    await coordinator.onTurnEnd('s1');
+    expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(5);
+
+    shouldTimeout = false;
+    await vi.advanceTimersByTimeAsync(1_000);
+    await coordinator.onTurnStart('s1');
+    await coordinator.onTurnEnd('s1');
+    expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(7);
+
+    // Next timeout starts fresh at 1 min (not 10 min).
+    shouldTimeout = true;
+    await coordinator.onTurnStart('s1');
+    await coordinator.onTurnEnd('s1');
+    expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(8);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    await coordinator.onTurnStart('s1');
+    await coordinator.onTurnEnd('s1');
+    expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(9);
+  });
+
+  it('enters repo backoff when an after-edit savepoint times out', async () => {
+    vi.useFakeTimers();
+    const deps = makeDeps({
+      getSessionContext: vi.fn().mockResolvedValue({ workingDir: '/repo', agentKind: 'codex' }),
+      createShadowSavepoint: vi.fn()
+        .mockResolvedValueOnce(savepointResult('hash-t1'))
+        .mockRejectedValueOnce(timeoutGitError()),
+    });
+    const coordinator = new GitSnapshotCoordinator(deps);
+
+    await coordinator.onTurnStart('s1');
+    await coordinator.onTurnEnd('s1');
+    expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(2);
+
+    // Next turn immediately skips turn-start savepoint during backoff.
+    await coordinator.onTurnStart('s1');
+    await coordinator.onTurnEnd('s1');
+    expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(2);
+    expect(deps.createShadowMarker).toHaveBeenCalledTimes(2);
   });
 });

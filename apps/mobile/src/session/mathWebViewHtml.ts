@@ -10,7 +10,7 @@
 // 1. 静态文档零外链资源,公式源码作为首屏内容立即绘制;
 // 2. KaTeX 的 CSS/JS 全部由内联脚本动态注入,带超时;
 // 3. 固定版本资源随 Mobile 包分发,加载失败就停留在源码展示,永不白屏。
-import { lightColors } from '@/theme/tokens';
+import { lightColors, typeScale } from '@/theme/tokens';
 import {
   MOBILE_KATEX_CSS,
   MOBILE_KATEX_JS,
@@ -170,6 +170,7 @@ export function buildMathWebViewHtml(
   theme: MathWebViewColors = {},
   cachedMarkup?: string,
   captureMarkup = false,
+  readingMultiplier = 1,
 ): string {
   const background = safeCssColor(theme.background, lightColors.surface);
   const textPrimary = safeCssColor(theme.textPrimary, lightColors.textPrimary);
@@ -191,7 +192,7 @@ export function buildMathWebViewHtml(
       padding: 0;
       background: ${background};
       color: ${textPrimary};
-      font-size: 15px;
+      font-size: ${typeScale.bodySmall * readingMultiplier}px;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
     #root {
@@ -226,7 +227,7 @@ export function buildMathWebViewHtml(
       white-space: pre-wrap;
       word-break: break-word;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 13px;
+      font-size: ${typeScale.footnote * readingMultiplier}px;
       line-height: 1.45;
       color: ${textSecondary};
     }

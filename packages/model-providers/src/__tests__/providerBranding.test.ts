@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { BUNDLED_CATALOG } from '../catalog.js';
+import { isKnownModelBrand, modelBrand } from '../modelBrand.js';
 import {
   hasProviderLogo,
   isProviderLogoKind,
@@ -140,5 +141,26 @@ describe('provider branding', () => {
         codex: { upstream: 'https://api.openai.com/v1' },
       }),
     ).toBe(false);
+  });
+
+  it('resolves Xiaomi, Meta, and StepFun model brands with official SVG logo marks', () => {
+    const cases = [
+      ['xiaomi/mimo-v2.6-pro', 'xiaomi', 'Xiaomi', 'xiaomimimo'],
+      ['mimo-v2.6-pro', 'xiaomi', 'Xiaomi', 'xiaomimimo'],
+      ['meta/muse-spark-1.2', 'meta', 'Meta', 'meta'],
+      ['meta-llama/llama-4-maverick', 'meta', 'Meta', 'meta'],
+      ['llama-4-scout', 'meta', 'Meta', 'meta'],
+      ['stepfun/step-3.7-flash', 'stepfun', 'StepFun', 'stepfun'],
+      ['step-5-preview', 'stepfun', 'StepFun', 'stepfun'],
+    ] as const;
+    for (const [id, key, label, logoKind] of cases) {
+      expect(modelBrand({ id }), id).toEqual({ key, label, logoKind });
+      expect(isKnownModelBrand(key), key).toBe(true);
+      expect(isProviderLogoKind(logoKind), logoKind).toBe(true);
+      expect(PROVIDER_LOGO_PATHS[logoKind]).toBeTruthy();
+    }
+    expect(resolveProviderLogoKind('meta')).toBe('meta');
+    expect(resolveProviderLogoKind('stepfun')).toBe('stepfun');
+    expect(resolveProviderLogoKind('renamed-stepfun', { pi: { upstream: 'https://api.stepfun.com/v1' } })).toBe('stepfun');
   });
 });

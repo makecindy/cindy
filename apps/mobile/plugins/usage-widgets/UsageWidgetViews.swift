@@ -56,10 +56,15 @@ struct UsageBreakdown {
     return isOther ? WidgetPalette.otherModel : WidgetPalette.model(key)
   }
 
-  /// Non-zero parts of `total(key)`, largest first; beyond `limit` the smallest merge into one
-  /// "other" row (key -1).
+  /// Rank individual series first. The last model slot is already an aggregate from the host.
   func ranked(limit: Int, total: (Int) -> Double) -> [(key: Int, value: Double)] {
-    let rows = keys.map { (key: $0, value: total($0)) }.filter { $0.value > 0 }.sorted { $0.value > $1.value }
+    let otherKey = models?.count
+    var rows = keys.filter { $0 != otherKey }
+      .map { (key: $0, value: total($0)) }.filter { $0.value > 0 }.sorted { $0.value > $1.value }
+    if let otherKey {
+      let other = total(otherKey)
+      if other > 0 { rows.append((otherKey, other)) }
+    }
     guard rows.count > limit else { return rows }
     let kept = rows.prefix(limit - 1)
     return Array(kept) + [(key: -1, value: rows.dropFirst(limit - 1).reduce(0) { $0 + $1.value })]
@@ -276,7 +281,7 @@ struct UsageWidgetView: View {
     let todayLabel = isCurrent ? format.s("today") : format.monthDay(days[days.count - 1])
     let accented = renderingMode == .accented
     let averageLabel = "\(format.s("dailyAverage")) \(format.tokens(average)) \(format.s("tokenUnit"))"
-    let todayValue = "\(WidgetText.text("valueBasis", locale: format.locale)) \(format.money(today.total))"
+    let todayValue = "\(WidgetText.text("valueBasis", locale: format.locale)) \(format.referenceValue(today.total, missing: today.hasMissingEstimate, hasQuote: today.acpEstimate != nil))"
     switch family {
     case .systemSmall:
       VStack(alignment: .leading, spacing: 0) {
@@ -317,11 +322,11 @@ struct UsageWidgetView: View {
         }
         .font(.system(size: 11)).foregroundStyle(WidgetPalette.ink3).lineLimit(1)
         TokenFigure(tokens: today.totalTokens, size: 46, format: format).padding(.top, 5)
-        Text("\(WidgetText.text("valueBasisLong", locale: format.locale)) \(format.money(today.total))")
+        Text("\(WidgetText.text("valueBasisLong", locale: format.locale)) \(format.referenceValue(today.total, missing: today.hasMissingEstimate, hasQuote: today.acpEstimate != nil))")
           .font(.system(size: 11)).foregroundStyle(WidgetPalette.ink3).padding(.top, 3)
         Spacer(minLength: 6)
         AverageLegend(text: averageLabel).padding(.bottom, 5)
-        DailyBars(daily: daily, gap: 3, breakdown: breakdown, average: average).frame(height: 100)
+        DailyBars(daily: daily, gap: 3, breakdown: breakdown, average: average).frame(minHeight: 54, maxHeight: 100)
         HStack {
           Text(format.monthDay(days[0]))
           Spacer()
@@ -335,7 +340,7 @@ struct UsageWidgetView: View {
           Text(format.tokens(tokens)).font(WidgetNumFont.font(18)).foregroundStyle(WidgetPalette.ink)
           Text(format.s("tokenUnit")).font(.system(size: 11)).foregroundStyle(WidgetPalette.ink3)
           Spacer(minLength: 4)
-          Text("\(WidgetText.text("valueBasis", locale: format.locale)) \(format.money(total)) · \(format.s("paid")) \(format.money(paid))")
+          Text("\(WidgetText.text("valueBasis", locale: format.locale)) \(format.referenceValue(total, missing: daily.contains { $0.hasMissingEstimate }, hasQuote: daily.contains { $0.acpEstimate != nil })) · \(format.s("paid")) \(format.money(paid))")
             .font(.system(size: 11)).foregroundStyle(WidgetPalette.ink3).lineLimit(1)
         }
         BreakdownSplit(rows: breakdown.ranked(limit: 4) { key in daily.reduce(0) { $0 + breakdown.value($1, key) } },
@@ -358,7 +363,7 @@ struct UsageWidgetView: View {
                 HStack(spacing: 5) {
                   BreakdownDot(color: breakdown.rowColor(row.key, accented: accented))
                   Text(breakdown.rowLabel(row.key, format: format)).font(.system(size: 10.5)).foregroundStyle(WidgetPalette.ink2)
-                    .lineLimit(1).truncationMode(.tail)
+                    .lineLimit(1).truncationMode(.middle)
                   Spacer(minLength: 2)
                   Text(breakdown.amount(row.value, format: format)).font(WidgetNumFont.font(14)).foregroundStyle(WidgetPalette.ink)
                     .fixedSize()
@@ -385,7 +390,7 @@ struct UsageWidgetView: View {
   }
 }
 
-/// One thin bar, then the parts in two columns: dot, name and share, amount on the right.
+/// The legend gives each model the full row so its version and variant fit alongside its usage.
 struct BreakdownSplit: View {
   let rows: [(key: Int, value: Double)]
   let total: Double
@@ -408,11 +413,11 @@ struct BreakdownSplit: View {
         }
       }
       .frame(height: 4)
-      LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], alignment: .leading, spacing: 5) {
+      VStack(alignment: .leading, spacing: 3) {
         ForEach(rows, id: \.key) { row in
           HStack(spacing: 5) {
             BreakdownDot(color: breakdown.rowColor(row.key, accented: accented))
-            Text(breakdown.rowLabel(row.key, format: format)).foregroundStyle(WidgetPalette.ink2).lineLimit(1).truncationMode(.tail)
+            Text(breakdown.rowLabel(row.key, format: format)).foregroundStyle(WidgetPalette.ink2).lineLimit(1).truncationMode(.middle)
             Text("\(Int((row.value / sum * 100).rounded()))%").foregroundStyle(WidgetPalette.ink3).fixedSize()
             Spacer(minLength: 2)
             Text(breakdown.amount(row.value, format: format)).font(WidgetNumFont.font(14)).foregroundStyle(WidgetPalette.ink).fixedSize()

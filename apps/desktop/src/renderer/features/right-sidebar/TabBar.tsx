@@ -28,11 +28,13 @@ import { RightSidebarToggle } from '@/components/layout/RightSidebarToggle';
 import { Tip } from '@/components/ui/tooltip';
 import { SortableList } from '@/components/sidebar/SortableList';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
+import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { cn } from '@/lib/utils';
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { AddTabDropdown } from './AddTabDropdown';
@@ -151,6 +153,9 @@ const KIND_ICON: Record<BuiltinTabKindId, LucideIcon> = {
   'orca-workers': UsersRound,
   subagents: Bot,
   'side-chat': MessagesSquare,
+  'group-thread': MessagesSquare,
+  'group-thread-list': MessagesSquare,
+  'dm-thread': MessagesSquare,
   'background-tasks': ListTodo,
   'resource-usage': Activity,
   'cindy-make': Wrench,
@@ -168,6 +173,9 @@ const KIND_LABEL_KEY: Record<BuiltinTabKindId, string> = {
   'orca-workers': 'rightSidebar.tabs.kinds.collaboration',
   subagents: 'rightSidebar.tabs.kinds.subagents',
   'side-chat': 'chat.sideChat.title',
+  'group-thread': 'bots.groupChat.server.topic',
+  'group-thread-list': 'bots.groupChat.server.thread.indexTitle',
+  'dm-thread': 'bots.groupChat.server.topic',
   'background-tasks': 'rightSidebar.tabs.kinds.backgroundTasks',
   'resource-usage': 'rightSidebar.tabs.kinds.resourceUsage',
   'cindy-make': 'settings.cindyMake.title',
@@ -349,6 +357,7 @@ export function TabStrip({
 }: TabStripProps) {
   const { t } = useTranslation();
   const reducedMotion = useReducedMotion();
+  const closeTabShortcut = useAppShortcutDisplay('close-tab-or-window');
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const closeDropdown = useCallback(() => setDropdownOpen(false), []);
   const tabsScrollRef = useRef<HTMLDivElement | null>(null);
@@ -486,6 +495,7 @@ export function TabStrip({
                 }}
                 scrollContainerRef={tabsScrollRef}
                 closeAriaLabel={t('rightSidebar.tabs.tabCloseAria')}
+                closeShortcut={tab.id === activeTabId ? closeTabShortcut : undefined}
               />
             ))}
           </div>
@@ -518,6 +528,7 @@ export function TabStrip({
               }}
               scrollContainerRef={tabsScrollRef}
               closeAriaLabel={t('rightSidebar.tabs.tabCloseAria')}
+              closeShortcut={tab.id === activeTabId ? closeTabShortcut : undefined}
             />
           )}
         />
@@ -595,6 +606,9 @@ export function TabStrip({
                 }}
               >
                 {t('rightSidebar.tabs.contextMenu.close')}
+                {contextMenu.tabId === activeTabId && closeTabShortcut ? (
+                  <DropdownMenuShortcut aria-hidden>{closeTabShortcut}</DropdownMenuShortcut>
+                ) : null}
               </DropdownMenuItem>
               {!contextMenu.pinned && (
                 <DropdownMenuItem
@@ -715,6 +729,7 @@ function TabPill({
   onContextMenu,
   scrollContainerRef,
   closeAriaLabel,
+  closeShortcut,
 }: {
   tab: TabState;
   peerStates?: readonly unknown[];
@@ -731,6 +746,7 @@ function TabPill({
   onContextMenu: (e: React.MouseEvent) => void;
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
   closeAriaLabel: string;
+  closeShortcut?: string;
 }) {
   const plugin = getTabKind(tab.kind);
   const FallbackIcon = iconForTabKind(tab.kind);
@@ -812,7 +828,7 @@ function TabPill({
           )}
         </span>
       </button>
-      <Tip text={closeAriaLabel}>
+      <Tip text={closeAriaLabel} shortcut={closeShortcut}>
         <button
           type="button"
           data-no-drag

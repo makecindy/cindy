@@ -138,6 +138,13 @@ export interface ThemeColors {
   ctaText: string;
   /** 就绪 / 在线状态点(品牌 teal,语义不变) */
   statusReady: string;
+  statusConnecting: string;
+  statusOffline: string;
+  statusUnavailable: string;
+  toolRunning: string;
+  toolDone: string;
+  taskDone: string;
+  toolError: string;
   /**
    * 录音中状态指示红(#D91F37,与 statusError 同值、对齐桌面;区分「停止录音」与中性色的
    * 「停止任务」)。红色系分工:状态指示(点/波形)用 statusError / statusRecording;
@@ -154,6 +161,12 @@ export interface ThemeColors {
   quotaWidgetPlenty: string;
   /** 额度红（剩余不超过 10%）#EF4444，与 Desktop --quota-bar-crit、Mac 面板、iPhone 组件同值。 */
   quotaBarCrit: string;
+  /**
+   * 「尽情用」青绿（2026-12-05 用户裁决）：配额到重置时用不完，是请用户放开用的邀请，不是警告。
+   * 小饼图与「多久后回满」的时间各处同一种颜色，不随剩余时间变黄变红；
+   * 与 Desktop --quota-bar-spare、Mac 面板 spare、组件 plenty 同值。
+   */
+  quotaBarSpare: string;
   /** 会话状态点 — 等待用户回复/选择(TapTap 蓝,对齐桌面 --card-status-awaiting 与灵动岛 needs-interaction) */
   statusAwaiting: string;
   /**
@@ -168,11 +181,9 @@ export interface ThemeColors {
   permAutoAccent: string;
   /**
    * 伙伴列表未读点(信息蓝 #417CDD,L=D 同值)。对齐桌面 `--bot-unread-bg`(DESIGN.md「Bot Unread Badge」):
-   * 表示 IM 未读语义,用于伙伴列表行(伙伴与群聊)及群内话题入口的未读提示,不是 CTA、不是状态色,不得挪作他用。
+   * 表示 IM 未读语义,用于伙伴列表行(伙伴与群聊)、群内话题入口的未读提示和时间线未读分割线,不是 CTA、不是状态色,不得挪作他用。
    */
   botUnread: string;
-  /** 话题内新回复分界线及标签；列表与摘要继续使用 botUnread。 */
-  threadUnreadDivider: string;
   /**
    * PR 已合并图标色(焦点蓝 #417CDD,L=D 同值)。对齐桌面 PR_STATUS_COLOR.merged = `--focus-ring`;
    * 只用于 PR 状态图标,不得挪作他用。其余 PR 状态复用 statusDone / statusError / textTertiary。
@@ -484,18 +495,25 @@ export const lightColors: ThemeColors = {
   cta: '#0F0F0F',
   ctaText: '#FFFFFF',
   statusReady: '#19D2C1',
+  statusConnecting: '#4D4D4A',
+  statusOffline: '#CCCCC8',
+  statusUnavailable: '#858581',
+  toolRunning: '#686864',
+  toolDone: '#686864',
+  taskDone: '#0F0F0F',
+  toolError: '#0F0F0F',
   statusRecording: '#D91F37',
   statusAccent: '#EA6B17',
   warningFg: '#F3A115',
   quotaBarWarn: '#F3A115',
   quotaWidgetPlenty: '#14B8A6',
   quotaBarCrit: '#EF4444',
+  quotaBarSpare: '#14B8A6',
   statusAwaiting: '#19D2C1',
   statusError: '#D91F37',
   statusDone: '#2AAE5B',
   permAutoAccent: '#417CDD',
   botUnread: '#417CDD',
-  threadUnreadDivider: '#D91F37',
   prMerged: '#417CDD',
   errorText: '#0F0F0F',
   destructive: '#f43d3f',
@@ -586,18 +604,25 @@ export const darkColors: ThemeColors = {
   cta: '#EDEDED',
   ctaText: '#121212',
   statusReady: '#19D2C1',
+  statusConnecting: '#BDBDBD',
+  statusOffline: '#383838',
+  statusUnavailable: '#8A8A8A',
+  toolRunning: '#999999',
+  toolDone: '#999999',
+  taskDone: '#EDEDED',
+  toolError: '#EDEDED',
   statusRecording: '#D91F37',
   statusAccent: '#EA6B17',
   warningFg: '#F3A115',
   quotaBarWarn: '#F3A115',
   quotaWidgetPlenty: '#2DD4BF',
   quotaBarCrit: '#EF4444',
+  quotaBarSpare: '#2DD4BF',
   statusAwaiting: '#19D2C1',
   statusError: '#D91F37',
   statusDone: '#2AAE5B',
   permAutoAccent: '#417CDD',
   botUnread: '#417CDD',
-  threadUnreadDivider: '#FF667A',
   prMerged: '#417CDD',
   errorText: '#EDEDED',
   destructive: '#f43d3f',
@@ -622,6 +647,117 @@ export const palettes: Record<ThemeMode, ThemeColors> = {
   light: lightColors,
   dark: darkColors,
 };
+
+const accessibleStatusInks = {
+  light: { positive: '#00689E', attention: '#865300', error: '#973966', awaiting: '#00685D' },
+  dark: { positive: '#56B4E9', attention: '#F0AD49', error: '#EC91BF', awaiting: '#8BD6CA' },
+} as const;
+
+function accessiblePalette(mode: ThemeMode): ThemeColors {
+  const { positive, attention, error, awaiting } = accessibleStatusInks[mode];
+  return {
+    ...palettes[mode],
+    statusReady: positive,
+    statusDone: positive,
+    statusAccent: attention,
+    warningFg: attention,
+    statusAwaiting: awaiting,
+    statusError: error,
+    statusRecording: error,
+    statusConnecting: attention,
+    statusOffline: error,
+    statusUnavailable: error,
+    toolRunning: attention,
+    toolDone: positive,
+    taskDone: positive,
+    toolError: error,
+  };
+}
+
+const accessiblePalettes = { light: accessiblePalette('light'), dark: accessiblePalette('dark') };
+
+export function resolveThemeColors(mode: ThemeMode, colorBlindFriendly: boolean): ThemeColors {
+  return (colorBlindFriendly ? accessiblePalettes : palettes)[mode];
+}
+
+/**
+ * 首页账号头像光环配色（DESIGN.md §2 Gradient System 登记例外，2026-12-05 负责人裁决 A2-Full，
+ * 只服务 `HomeConnectionAvatar`）。
+ * - 连接中（`comet`）：复用桌面端 Stop 工作中光环 `.composer-send-beam`（composer.md）同款 8 色彗星谱
+ *   与 3.4s 慢速旋转工艺；辨色友好色板收敛为橙金族（25°–55°），core 锚定 `warningFg`。
+ * - 已连接：彗星边转边淡出后彻底退场，不再保留常驻绿圈、内沿柔晕或高光层。
+ * - 离线照片态（`offlinePhoto`）：在满幅照片外沿用柔和暗衬 + 亮虚线保可读性，无图首字母或图加载失败态仍用 `textTertiary`。
+ * 几何见下方 `homeAvatarRingGeometry`。
+ */
+export interface HomeAvatarCometPalette {
+  /** 从尾端渐入到彗星头部的色停列表（标准色板为桌面 `.composer-send-beam` 同款 8 色；辨色友好为橙金族）。 */
+  spectrum: readonly string[];
+  headRim: string;
+  headBloom: string;
+  rimOpacity: number;
+  washOpacity: number;
+  headRimOpacity: number;
+  headBloomOpacity: number;
+}
+
+export interface HomeAvatarRingPalette {
+  comet: HomeAvatarCometPalette;
+  /** 满幅照片离线时的双层虚线色（柔和暗底衬 + 高对比亮虚线）。 */
+  offlinePhoto: { dash: string; halo: string };
+}
+
+/** 桌面端 `.composer-send-beam` 登记的 8 色彗星光谱（尾端绿 → 青 → 蓝 → 紫 → 粉 → 红 → 头部暖橙）。 */
+const HOME_AVATAR_BEAM_SPECTRUM = [
+  '#32C850', '#1EB9AA', '#288CFF', '#6446FF', '#B428F0', '#F032B4', '#FF3264', '#FF7828',
+] as const;
+
+const homeAvatarRingPalettes: Record<'standard' | 'friendly', Record<ThemeMode, HomeAvatarRingPalette>> = {
+  standard: {
+    light: {
+      comet: {
+        spectrum: HOME_AVATAR_BEAM_SPECTRUM,
+        headRim: '#FFFFFF', headBloom: '#FF7828',
+        rimOpacity: 0.90, washOpacity: 0.56, headRimOpacity: 0.62, headBloomOpacity: 0.40,
+      },
+      offlinePhoto: { dash: '#FFFFFF', halo: 'rgba(0, 0, 0, 0.34)' },
+    },
+    dark: {
+      comet: {
+        spectrum: HOME_AVATAR_BEAM_SPECTRUM,
+        headRim: '#FFFFFF', headBloom: '#FF7828',
+        rimOpacity: 0.94, washOpacity: 0.64, headRimOpacity: 0.68, headBloomOpacity: 0.44,
+      },
+      offlinePhoto: { dash: '#FFFFFF', halo: 'rgba(0, 0, 0, 0.40)' },
+    },
+  },
+  friendly: {
+    light: {
+      comet: {
+        spectrum: ['#7A480A', accessibleStatusInks.light.attention, '#9B5304', '#995E05'],
+        headRim: '#FFFFFF', headBloom: accessibleStatusInks.light.attention,
+        rimOpacity: 0.90, washOpacity: 0.54, headRimOpacity: 0.60, headBloomOpacity: 0.38,
+      },
+      offlinePhoto: { dash: '#FFFFFF', halo: 'rgba(0, 0, 0, 0.34)' },
+    },
+    dark: {
+      comet: {
+        spectrum: ['#D98B31', accessibleStatusInks.dark.attention, '#F6B734', '#FCEDAF'],
+        headRim: '#FFFFFF', headBloom: accessibleStatusInks.dark.attention,
+        rimOpacity: 0.94, washOpacity: 0.62, headRimOpacity: 0.66, headBloomOpacity: 0.42,
+      },
+      offlinePhoto: { dash: '#FFFFFF', halo: 'rgba(0, 0, 0, 0.40)' },
+    },
+  },
+};
+
+export function resolveHomeAvatarRingPalette(mode: ThemeMode, colorBlindFriendly: boolean): HomeAvatarRingPalette {
+  return homeAvatarRingPalettes[colorBlindFriendly ? 'friendly' : 'standard'][mode];
+}
+
+export const READING_SCALE_VALUES = { xs: 0.88, sm: 0.94, md: 1, lg: 1.12, xl: 1.25 } as const;
+export type ReadingScale = keyof typeof READING_SCALE_VALUES;
+export const READING_SCALES = Object.keys(READING_SCALE_VALUES) as ReadingScale[];
+export const DEFAULT_READING_SCALE: ReadingScale = 'md';
 
 // —— 以下为主题无关(light / dark 一致)的不变量阶梯 ——
 
@@ -813,6 +949,7 @@ export const fontWeight = {
  * 非标准配对(如 subtitle 字号 + listTitle 行高)手动组合两个 token,但禁止字面量。
  */
 export const textStyles = {
+  unreadDivider: { fontSize: typeScale.micro, lineHeight: lineHeight.micro, fontWeight: fontWeight.medium, letterSpacing: typeScale.micro * 0.08 },
   micro: { fontSize: typeScale.micro, lineHeight: lineHeight.micro },
   caption: { fontSize: typeScale.caption, lineHeight: lineHeight.caption },
   footnote: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
@@ -862,6 +999,34 @@ export const iconStroke = {
   regular: 2,
   medium: 2.2,
   bold: 2.5,
+} as const;
+
+/**
+ * 首页账号头像满幅光环几何（Android 顶栏 compact 32pt、iOS 顶栏与抽屉 regular 44pt；
+ * 2026-12-05 负责人裁决 A2-Full）。`inset = 0` 使照片直接铺满圆形外沿、消除白缝套娃；
+ * 连接中彗星细边 `cometRim` 贴齐外沿向内晕染，不越界裁切；已连接后完全退场，不保留常驻光环。
+ */
+export const homeAvatarRingGeometry = {
+  compact: {
+    inset: 0,
+    cometRim: 1.75,
+    washInnerOffset: 2.2,
+    washInnerStroke: 2.4,
+    washOuterOffset: 4.0,
+    washOuterStroke: 2.6,
+    offlineStroke: 1.4,
+    offlineHaloStroke: 2.6,
+  },
+  regular: {
+    inset: 0,
+    cometRim: 2.0,
+    washInnerOffset: 2.8,
+    washInnerStroke: 3.0,
+    washOuterOffset: 5.2,
+    washOuterStroke: 3.4,
+    offlineStroke: 1.6,
+    offlineHaloStroke: 3.0,
+  },
 } as const;
 
 /**
@@ -924,8 +1089,7 @@ export const loginSizes = {
 /**
  * Motion token(全局动效档位,ms)——与桌面端 DESIGN.md §14.4 的 --motion-* 同名
  * 同值,双端同构。新增动效一律引用这些档位,不要在组件里硬编码时长。
- * spinnerCycle 与 sidebarTitleMarqueePerViewport 是 §14.4 登记的语义例外,
- * 不是额外交互时长档位。
+ * 功能性循环的独立周期登记在设计规范「动效例外」，仅供对应组件使用。
  */
 export const motionDuration = {
   /** hover / 即时反馈、轻浮层退场 */
@@ -940,6 +1104,13 @@ export const motionDuration = {
   exit: 150,
   /** 功能性 loading spinner 完整一圈(§14.4 窄例外) */
   spinnerCycle: 1000,
+  /** 首页账号头像连接中彩虹彗星完整一圈（对齐桌面 `.composer-send-beam-spin` 3.4s，exceptions/motion.md 登记例外） */
+  homeAvatarBeamCycle: 3400,
+  /** 工具活动组细环、当前步骤文字扫光的完整周期（含静止段）。 */
+  workGroupOrbit: 1100,
+  workStepSweep: 2400,
+  /** 计划进行中步骤圆环内光点的一次完整呼吸（对齐桌面 `.plan-step-light-breathing` 2.4s）。 */
+  planStepBreath: 2400,
   /** Desktop 流式正文逐词淡入时长(§14.4 窄例外;双端 token 同构,移动端不消费) */
   streamWord: 500,
   /** Desktop 侧栏溢出标题每个可视宽度的阅读时长(双端 token 同构,移动端不消费) */
@@ -967,6 +1138,18 @@ export const motionEasing = {
  */
 export const listDisclosureMotion = {
   duration: 225,
+} as const;
+
+/**
+ * 移动端抽屉与直接操纵手势的临界阻尼物理弹簧（零过冲，符合 DESIGN.md §14.4）。
+ * 用于承接手势松手时的真实初速度（velocity handoff），消除固定时长 timing 导致的
+ * 速度断层感，同时保持克制无回弹。
+ */
+export const mobileDrawerSpring = {
+  mass: 1,
+  stiffness: 320,
+  damping: 36,
+  overshootClamping: true,
 } as const;
 
 /** Shared size for floating iOS navigation/menu controls (points). */

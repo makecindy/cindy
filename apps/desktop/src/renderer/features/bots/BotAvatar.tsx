@@ -128,7 +128,8 @@ export function BotAvatar({ bot, size = 'md', className }: BotAvatarProps) {
   // Anything that is not one grapheme (an unresolved sentinel, an address whose image failed)
   // falls through to the initial rather than painting the raw string.
   const glyph = !visibleArtwork && isSingleBotAvatarGrapheme(emoji) ? emoji : '';
-  const initial = waiting ? '' : botAvatarInitial(bot.name);
+  const fallbackInitial = botAvatarInitial(bot.name);
+  const initial = waiting ? '' : fallbackInitial;
   return (
     <span
       aria-hidden
@@ -148,6 +149,7 @@ export function BotAvatar({ bot, size = 'md', className }: BotAvatarProps) {
           src={visibleArtwork}
           alt=""
           draggable={false}
+          data-share-avatar-fallback={fallbackInitial || undefined}
           onError={() => setFailed((previous) => [...previous, visibleArtwork])}
           className="pointer-events-none h-full w-full select-none rounded-full object-cover"
         />

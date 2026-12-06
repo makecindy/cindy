@@ -152,7 +152,10 @@ mountPage({
       },
       recentWorkdirs: { list: async () => [] },
       projectAliases: {
-        snapshot: async () => ({
+        snapshot: async (input?: { previewName?: string }) => ({
+          ...(input?.previewName && { folderAvailability: {
+            requestedPath: '/Projects/Demo', existingKind: 'directory', availablePath: '/Projects/Demo-3',
+          } }),
           aliases: [{ projectKey: 'local:/Projects/Cindy', alias: 'Cindy' }],
           icons: ctx.data.automatic ? {} : { 'local:/Projects/Cindy': '🚀' },
           platform: 'darwin',

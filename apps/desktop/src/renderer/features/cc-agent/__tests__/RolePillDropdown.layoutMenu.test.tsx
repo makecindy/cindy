@@ -272,10 +272,11 @@ describe('Worker list task attention', () => {
       expect(screen.getByLabelText('orca.rolePill.errorBadgeAria')).toBeTruthy();
       openList();
       const row = screen.getAllByRole('button', { name: /reviewer.*gpt-5.4/ })[0];
-      expect(row.className).toContain('border-[var(--error-fg)]');
-      expect(
-        within(row.parentElement!).getByLabelText('orca.rolePill.errorBadgeAria'),
-      ).toBeTruthy();
+      const ordinaryRow = screen.getByRole('button', { name: /developer.*gpt-5.4/ });
+      expect(row.className).toBe(ordinaryRow.className);
+      const errorDot = within(row).getByRole('img', { name: 'orca.rolePill.errorBadgeAria' });
+      expect(errorDot.textContent).toBe('');
+      expect(errorDot.firstElementChild?.className).toContain('var(--card-status-error)');
 
       act(() => {
         clearSessionAttention(hidden.sessionId, { intent: 'explicit' });
@@ -294,9 +295,8 @@ describe('Worker list task attention', () => {
         layout === 'tabs' ? 2 : 1,
       );
       act(() => addSessionAttention(current.sessionId, 'error'));
-      expect(screen.getByRole('button', { name: /^developer/ }).className).toContain(
-        'border-[var(--error-',
-      );
+      const currentButton = screen.getByRole('button', { name: /^developer/ });
+      expect(within(currentButton).getByRole('img', { name: 'orca.rolePill.errorBadgeAria' })).toBeTruthy();
       if (layout === 'dropdown')
         expect(screen.queryByLabelText('orca.rolePill.awaitingBadgeAria')).toBeNull();
       act(() => {
@@ -305,8 +305,16 @@ describe('Worker list task attention', () => {
       });
       expect(screen.queryByLabelText('orca.rolePill.errorBadgeAria')).toBeNull();
       expect(screen.queryByLabelText('orca.rolePill.awaitingBadgeAria')).toBeNull();
+      const unreadDot = { name: 'orca.rolePill.unread' };
+      if (layout === 'dropdown') {
+        const trigger = screen.getByRole('button', { name: /^developer/ });
+        expect(within(trigger).queryByRole('img', unreadDot)).toBeNull();
+      } else {
+        expect(screen.getByRole('img', unreadDot).textContent).toBe('');
+      }
       openList();
-      expect(screen.getAllByLabelText('orca.rolePill.unread').length).toBeGreaterThan(0);
+      const unreadRow = screen.getByRole('button', { name: /reviewer.*gpt-5.4/ });
+      expect(within(unreadRow).getByRole('img', unreadDot).textContent).toBe('');
       // 选中完成 Worker 后绿点隐藏，原来的「完成未读」语义不变。
       view.rerender(
         <WorkerListToolbar
@@ -328,6 +336,30 @@ describe('Worker list task attention', () => {
       expect(screen.queryByLabelText('orca.rolePill.unread')).toBeNull();
     },
   );
+
+  // A selected row with an error still exposes its sibling actions. Focusing or
+  // activating Edit must not act like selecting that Worker (unit/DOM).
+  it('keeps the current error row distinct from its focusable actions', () => {
+    localStorage.setItem('orca-worker-list-layout-v1', 'dropdown');
+    const selected = worker();
+    const onEditWorker = vi.fn();
+    const onSwitchFocus = vi.fn();
+    addSessionAttention(selected.sessionId, 'error');
+    renderToolbar({ onEditWorker, onSwitchFocus });
+    fireEvent.click(screen.getByRole('button', { name: /^(?!.*gpt-5\.4)developer/ }));
+    const row = screen.getByRole('button', { name: /^developer.*gpt-5\.4/ });
+    expect(row.getAttribute('aria-current')).toBe('true');
+    expect(within(row).getByRole('img', { name: 'orca.rolePill.errorBadgeAria' })).toBeTruthy();
+    const edit = screen.getByRole('button', { name: 'orca.rolePill.editWorkerAria' });
+    const archive = screen.getByRole('button', { name: 'orca.rolePill.archiveWorkerAria' });
+    expect(row.contains(edit)).toBe(false);
+    expect(row.contains(archive)).toBe(false);
+    edit.focus();
+    expect(document.activeElement).toBe(edit);
+    fireEvent.click(edit);
+    expect(onEditWorker).toHaveBeenCalledWith(selected.workerId);
+    expect(onSwitchFocus).not.toHaveBeenCalled();
+  });
 
   it.each(['execution-device', 'remote-worker', 'remote-lead'] as const)('%s 不读本机同 id 的任务提醒，仍保留运行态 error；错误压过完成未读', (location) => {
     const remote = worker({

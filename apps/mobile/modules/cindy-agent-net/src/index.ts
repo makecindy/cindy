@@ -24,6 +24,10 @@ export interface AgentNetNativeModule {
   startLan?(port: number, txt: string): Promise<string>;
   updateLan?(id: string, txt: string): Promise<void>;
   stopLan?(id: string): Promise<void>;
+  /** Enumerates usable local IPv4/IPv6 addresses across all active interfaces (Wi-Fi, cellular, VPN/Tailscale). Optional for OTA compatibility with older binaries. */
+  localIpAddresses?(): Promise<string[]>;
+  /** Resolves a hostname's first IPv4 via OS DNS on a background thread (used to detect transparent-proxy Fake-IP 198.18.0.0/15). Optional for OTA compatibility. */
+  resolveHost?(host: string): Promise<string | null>;
   addListener(event: 'onLanService', listener: (event: { id: string; port: number; addresses: string[]; txt: Record<string, string> }) => void): { remove(): void };
 }
 // Existing installations keep their current V1 behavior. They cannot advertise

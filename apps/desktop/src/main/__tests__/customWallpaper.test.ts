@@ -35,8 +35,13 @@ vi.mock('../appSessionState.js', () => ({
   },
 }));
 import {
+  changeWallpaperPlaylist,
+  advanceAutomaticWallpaper,
   importCustomWallpaper,
   removeCustomWallpaper,
+  importCompanionCustomWallpaper,
+  removeCompanionCustomWallpaper,
+  deleteCompanionWallpaper,
   prepareWallpaperImage,
   savePluginWallpaper,
 } from '../custom-wallpaper';
@@ -45,6 +50,7 @@ import {
   readCustomWallpaperUrl,
   readReferencedClientWallpaperUrls,
 } from '../custom-wallpaper-settings';
+import { readCompanionWallpapers } from '../companion-wallpaper-settings';
 import {
   writeBlob,
   readFile,
@@ -79,6 +85,50 @@ async function selectImage(color = 'blue') {
 const parent = {} as never;
 
 describe('client-owned custom wallpaper lifecycle', () => {
+  // #15794: exercise the native picker, durable profile files and the real recycler.
+  // A mixed batch, a later image and a built-in must survive cycling and restarting. Tier: unit.
+  it('keeps mixed batches across disk reads and removes only the last reference', async () => {
+    await selectImage('blue');
+    const movie = path.join(h.dir, 'night.mp4');
+    fs.writeFileSync(movie, Buffer.from('000000186674797069736f6d0000000069736f6d6d703432', 'hex'));
+    h.picker.mockResolvedValue({ canceled: false, filePaths: [path.join(h.dir, 'blue.png'), movie] });
+    const first = await changeWallpaperPlaylist({ type: 'import' }, parent);
+    expect(h.picker.mock.calls[0][1].properties).toContain('multiSelections');
+    const [image, video] = first.entries;
+    expect(video.key).toMatch(/\.mp4$/);
+    await selectImage('green');
+    await changeWallpaperPlaylist({ type: 'import' }, parent);
+    await changeWallpaperPlaylist({ type: 'add', id: 'dune-dawn' });
+    const saved = await changeWallpaperPlaylist({ type: 'get' });
+    expect(saved.entries.map(entry => entry.name)).toEqual(['blue.png', 'night.mp4', 'green.png', '']);
+    await changeWallpaperPlaylist({ type: 'order', value: 'sequence' });
+    expect((await changeWallpaperPlaylist({ type: 'next' })).current).toBe(image.key);
+    expect((await changeWallpaperPlaylist({ type: 'next' })).current).toBe(video.key);
+    expect((await changeWallpaperPlaylist({ type: 'get' })).current).toBe(video.key);
+    await expect(readClientWallpaperFile(image.key)).resolves.toBeDefined();
+    await changeWallpaperPlaylist({ type: 'trigger', value: 'interval' });
+    expect((await advanceAutomaticWallpaper('startup')).current).toBe(video.key);
+    expect((await advanceAutomaticWallpaper('interval')).current).toBe(saved.entries[2].key);
+    await changeWallpaperPlaylist({ type: 'order', value: 'random' });
+    await changeWallpaperPlaylist({ type: 'trigger', value: 'startup' });
+    expect((await advanceAutomaticWallpaper('startup')).current).not.toBe(saved.entries[2].key);
+    await selectImage('blue');
+    await importCustomWallpaper(parent);
+    await changeWallpaperPlaylist({ type: 'remove', key: image.key });
+    await expect(readClientWallpaperFile(image.key)).resolves.toBeDefined();
+    await removeCustomWallpaper();
+    await expect(readClientWallpaperFile(image.key)).rejects.toThrow();
+    await changeWallpaperPlaylist({ type: 'remove', key: video.key });
+    await expect(readClientWallpaperFile(video.key)).rejects.toThrow();
+  });
+
+  it('keeps the previous playlist after a later file in a batch fails', async () => {
+    await changeWallpaperPlaylist({ type: 'add', id: 'dune-dawn' });
+    await selectImage('blue');
+    h.picker.mockResolvedValue({ canceled: false, filePaths: [path.join(h.dir, 'blue.png'), path.join(h.dir, 'missing')] });
+    await expect(changeWallpaperPlaylist({ type: 'import' }, parent)).rejects.toThrow();
+    expect((await changeWallpaperPlaylist({ type: 'get' })).entries).toEqual([{ key: 'dune-dawn', name: '' }]);
+  });
   // PR #9496: media publication preceded the appearance CAS. Use real stores,
   // media and recycler; failed commits must retain the original reference/bytes. tier: unit.
   it.each([false, true])('retains the old wallpaper when the combined appearance commit fails (published=%s)', async published => {
@@ -359,5 +409,64 @@ describe('client-owned custom wallpaper lifecycle', () => {
     expect(readCustomWallpaperUrl()).toBe(original);
     await expect(prepareWallpaperImage(Buffer.from('<svg/>'))).rejects.toThrow('INVALID_PARAMS');
     await expect(prepareWallpaperImage(Buffer.alloc(0))).rejects.toThrow('INVALID_PARAMS');
+  });
+
+  // Per-buddy custom wallpapers share client-wallpaper blob storage with the global
+  // wallpaper. Replacing/removing/deleting one must never recycle another's blob,
+  // and a corrupt companion-wallpapers.json must fail closed before recycling.
+  it('isolates global and per-buddy custom wallpaper lifecycles and recycles only unreferenced blobs', async () => {
+    await selectImage('blue');
+    await importCustomWallpaper(parent);
+    const globalUrl = readCustomWallpaperUrl();
+
+    await selectImage('red');
+    const afterA = await importCompanionCustomWallpaper(parent, 'bot-a');
+    const urlA = afterA?.['bot-a']?.customWallpaperUrl ?? '';
+    expect(urlA).toMatch(/^cindy-media:\/\/client-wallpaper\/[a-f0-9]{64}\.webp$/);
+    expect(afterA?.['bot-a']?.wallpaperId).toBe('custom');
+
+    await selectImage('green');
+    const afterB = await importCompanionCustomWallpaper(parent, 'bot-b');
+    const urlB = afterB?.['bot-b']?.customWallpaperUrl ?? '';
+    expect(urlB).not.toBe(urlA);
+    expect(urlB).not.toBe(globalUrl);
+    expect((await listBlobFiles('client-wallpaper')).entries).toHaveLength(3);
+
+    // Removing global custom wallpaper must keep both buddies' blobs intact.
+    await removeCustomWallpaper();
+    expect(readCustomWallpaperUrl()).toBe('');
+    await expect(readClientWallpaperFile(globalUrl)).rejects.toThrow();
+    await expect(readClientWallpaperFile(urlA)).resolves.toBeDefined();
+    await expect(readClientWallpaperFile(urlB)).resolves.toBeDefined();
+    expect((await listBlobFiles('client-wallpaper')).entries).toHaveLength(2);
+
+    // Removing bot-a's custom wallpaper while wallpaperId === 'custom' reverts bot-a
+    // to follow-app (entry deleted) and recycles bot-a's blob while keeping bot-b's.
+    const afterRemoveA = await removeCompanionCustomWallpaper('bot-a');
+    expect(afterRemoveA['bot-a']).toBeUndefined();
+    expect(readCompanionWallpapers()['bot-a']).toBeUndefined();
+    await expect(readClientWallpaperFile(urlA)).rejects.toThrow();
+    await expect(readClientWallpaperFile(urlB)).resolves.toBeDefined();
+    expect((await listBlobFiles('client-wallpaper')).entries).toHaveLength(1);
+
+    // Deleting bot-b permanently cleans its entry and recycles its custom blob.
+    const afterDeleteB = await deleteCompanionWallpaper('bot-b');
+    expect(afterDeleteB?.['bot-b']).toBeUndefined();
+    await expect(readClientWallpaperFile(urlB)).rejects.toThrow();
+    expect((await listBlobFiles('client-wallpaper')).entries).toHaveLength(0);
+  });
+
+  it('refuses recycling when companion-wallpapers.json is unreadable or contains unsafe URLs', () => {
+    const file = path.join(h.dir, 'companion-wallpapers.json');
+    for (const content of [
+      '{broken',
+      '[]',
+      'null',
+      '{"bot-a":{"wallpaperId":"custom"}}',
+      '{"entries":{"bot-a":{"wallpaperId":"custom","customWallpaperUrl":"file:///private.png"}}}',
+    ]) {
+      fs.writeFileSync(file, content);
+      expect(() => readReferencedClientWallpaperUrls()).toThrow();
+    }
   });
 });

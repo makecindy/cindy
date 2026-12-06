@@ -40,8 +40,27 @@ export interface WorktreeMeta {
    * 进程崩溃后可从该字段继续回收 quarantine 目录。
    */
   quarantinePath?: string;
+  /**
+   * Set while a staged `createWorktree` still has an unfinished background full checkout
+   * (`git worktree add --no-checkout` followed by async `git checkout HEAD -- .`).
+   * Cleared once that background checkout succeeds.
+   */
+  backgroundCheckoutPending?: boolean;
   /** true = scheduler 创建的临时 worktree，session 关闭时可池化复用而非销毁。 */
   ephemeral?: boolean;
+  /** true = 该 worktree 由 Multibox 创建或恢复（用于卸载/清理决策）。 */
+  multibox?: boolean;
+  /** Multibox 返回的引擎环境变量（如 Unity 的 `UNITY_PROJECT_PATH`），供终端等子进程注入。 */
+  multiboxEnv?: Record<string, string>;
+  /** Multibox 创建或恢复时返回的告警（例如跨 Unity 主版本跳过 `Client/Library/`）。 */
+  multiboxWarnings?: string[];
+
+  /**
+   * Stable account that created this registration. Written at creation so a registry shared by
+   * every account on this Host can be projected back onto one owner; the generation is not
+   * stored because a re-login on the same device keeps the same account.
+   */
+  ownerStamp?: { dataOwnerId: string };
 }
 
 export type WorktreeErrorKind =
@@ -77,7 +96,13 @@ export interface CreateWorktreeReq {
 }
 
 export type CreateWorktreeResp =
-  { ok: true; meta: WorktreeMeta } | { ok: false; error: WorktreeError };
+  | {
+    ok: true;
+    meta: WorktreeMeta;
+    /** The repository sits in a folder the system purges; only `worktree:create` reports it. */
+    temporaryLocation?: true;
+  }
+  | { ok: false; error: WorktreeError };
 
 export interface DetectCwdReq {
   cwd: string;

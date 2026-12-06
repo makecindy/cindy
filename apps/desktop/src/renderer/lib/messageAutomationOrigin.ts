@@ -3,7 +3,12 @@ import type {
   MessageSchedulerOrigin,
   StoredMessageOrigin,
 } from '@/lib/ccAgent.types';
-import { readMessageSourceGroupRequest, readMessageSourceGroupThread } from '@cindy/maker-shared/message-source';
+import {
+  readMessageSourceGroupRequest,
+  readMessageSourceGroupThread,
+  sanitizeSourceMessageClientId,
+} from '@cindy/maker-shared/message-source';
+import { isOrcaMessageSender, readMessageSender, type MessageSender } from '@cindy/maker-shared/message-sender';
 
 /**
  * 把落库的 agentMeta.origin 投影成气泡来源标签。
@@ -24,14 +29,20 @@ export function toMessageAutomationOrigin(origin: unknown): MessageAutomationOri
   if (value.kind === 'scheduler') return value as MessageAutomationOrigin;
   if (value.kind !== 'session' && value.kind !== 'orca') return undefined;
   const senderSessionId = readNonEmptyString(value.senderSessionId);
+  const senderMessageClientId = senderSessionId
+    ? sanitizeSourceMessageClientId(value.senderMessageClientId)
+    : undefined;
   if (value.kind === 'orca') {
     const orcaSenderLabel = readNonEmptyString(value.senderLabel);
-    if (!senderSessionId && !orcaSenderLabel) return undefined;
+    const orcaAutoBridge = value.autoBridge === true;
+    if (!senderSessionId && !orcaSenderLabel && !orcaAutoBridge) return undefined;
     return {
       kind: 'session',
       orca: true,
       ...(senderSessionId ? { senderSessionId } : {}),
+      ...(senderMessageClientId ? { senderMessageClientId } : {}),
       ...(orcaSenderLabel ? { orcaSenderLabel } : {}),
+      ...(orcaAutoBridge ? { orcaAutoBridge: true } : {}),
     };
   }
   const senderBotId = readNonEmptyString(value.senderBotId);
@@ -50,6 +61,7 @@ export function toMessageAutomationOrigin(origin: unknown): MessageAutomationOri
   return {
     kind: 'session',
     senderSessionId,
+    ...(senderMessageClientId ? { senderMessageClientId } : {}),
     ...(senderSessionTitle ? { senderSessionTitle } : {}),
     ...(senderBotId ? { senderBotId, ...(senderBotName ? { senderBotName } : {}) } : {}),
   };
@@ -81,6 +93,31 @@ export function hookConnectionNameFromOrigin(origin: MessageSchedulerOrigin): st
   const name = readNonEmptyString(origin.scheduleName);
   if (!name) return undefined;
   return readNonEmptyString(name.replace(HOOK_SCHEDULE_NAME_PREFIX, ''));
+}
+
+/**
+ * Orca 消息的发送方（Lead / Worker / 合批）。只认宿主盖章的 origin 投影；正文信封只用来区分方向，
+ * 手打同格式文本或没有来源的旧记录返回 null（继续按既有展示）。规则见 maker-shared messageSender。
+ */
+export function orcaMessageSender(
+  orcaSource: 'lead' | 'worker' | undefined,
+  origin: MessageAutomationOrigin | undefined,
+): MessageSender | null {
+  if (origin?.kind !== 'session' || !origin.orca) return null;
+  const sender = readMessageSender(
+    orcaSource ? { orcaSource, content: '' } : null,
+    {
+      origin: {
+        kind: 'orca',
+        ...(origin.orcaSenderLabel ? { senderLabel: origin.orcaSenderLabel } : {}),
+        ...(origin.senderSessionId ? { senderSessionId: origin.senderSessionId } : {}),
+        ...(origin.senderMessageClientId ? { senderMessageClientId: origin.senderMessageClientId } : {}),
+        ...(origin.orcaAutoBridge || origin.orcaAutoBridgeBatchCount ? { autoBridge: true } : {}),
+        ...(origin.orcaAutoBridgeBatchCount ? { autoBridgeBatchCount: origin.orcaAutoBridgeBatchCount } : {}),
+      },
+    },
+  );
+  return isOrcaMessageSender(sender) ? sender : null;
 }
 
 /** 只有宿主盖章的系统合批才具有批次数量；单条和旧记录继续显示原发送方。 */

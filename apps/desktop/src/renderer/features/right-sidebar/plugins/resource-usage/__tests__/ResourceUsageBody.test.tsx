@@ -259,4 +259,56 @@ describe('ResourceUsageBody local-only gate', () => {
       screen.getAllByText(/^rightSidebar\.resourceUsage\.sessionDetail:/),
     ).toHaveLength(1);
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：ResourceUsageBody 对 kind='agent-acp' 渲染插件引擎展示名(label,缺省
+  //   回退 ACP)并归入 Agent Processes 分区,展示任务标题与进程树规模。
+  // - Bug／规则依据：活动监视器新增 agent-acp 展示项,避免 ACP 引擎回退成未知/裸 utility 名。
+  // - 现有覆盖缺口：此前仅测试 agent-pi。
+  // - 最小失败输入：带 label 的 agent-acp 与 label=null 的 agent-acp 条目。
+  // - tier：unit(jsdom 组件单测)。
+  it('renders agent-acp entries with plugin engine label or ACP fallback', () => {
+    render(
+      <ResourceUsageBody
+        state={{}}
+        ctx={makeContext({ deviceLinkDeviceId: null })}
+        active
+        shellVisible
+      />,
+    );
+    act(() => {
+      sampleListener?.({
+        capturedAtMs: 1,
+        entries: [
+          {
+            pid: 31,
+            kind: 'agent-acp',
+            label: 'Antigravity',
+            cpuPercent: 85,
+            memoryKb: 512 * 1024,
+            processCount: 3,
+            terminable: true,
+            processInstanceId: 'acp-1',
+            sessionLabel: '优化进程降档',
+          },
+          {
+            pid: 32,
+            kind: 'agent-acp',
+            label: null,
+            cpuPercent: 1,
+            memoryKb: 100 * 1024,
+            processCount: 1,
+            terminable: false,
+          },
+        ],
+      });
+    });
+    expect(screen.getByText('Antigravity')).toBeTruthy();
+    expect(screen.getByText('ACP')).toBeTruthy();
+    expect(
+      screen.getByText(
+        'rightSidebar.resourceUsage.sessionDetail:优化进程降档 · rightSidebar.resourceUsage.processCount',
+      ),
+    ).toBeTruthy();
+  });
 });

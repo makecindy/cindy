@@ -44,7 +44,7 @@ import {
 export function withSubscriptionDisplayModels(provider: ProviderView): ProviderView {
   const models = provider.subscriptionDisplayModels;
   return !provider.removed && models && Object.values(models).some(entries => entries?.length)
-    ? { ...provider, models, connected: true }
+    ? { ...provider, models, connected: true, subscriptionReadUnavailable: true }
     : provider;
 }
 

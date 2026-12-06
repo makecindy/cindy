@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process';
+import { constants } from 'node:fs';
+import { access } from 'node:fs/promises';
 import { promisify } from 'node:util';
 
 import type { ChildProcess } from 'node:child_process';
@@ -25,6 +27,22 @@ const DEFAULT_COMMAND_TIMEOUT_MS = 4_000;
 const HOLD_SCROLL_TICK_MS = 16;
 /** Windows wheel events are counted in 120-unit notches. */
 export const WINDOWS_WHEEL_DELTA = 120;
+const LINUX_XDOTOOL_PATHS = ['/usr/bin/xdotool', '/bin/xdotool'] as const;
+
+export async function resolveLinuxXdotoolBin(): Promise<string> {
+  for (const candidate of LINUX_XDOTOOL_PATHS) {
+    try {
+      await access(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+      // Try next fixed system path.
+    }
+  }
+  // Never fall back to a PATH lookup: external programs must only run from fixed system paths.
+  throw new Error(
+    `System xdotool is unavailable (not executable at ${LINUX_XDOTOOL_PATHS.join(' or ')}).`,
+  );
+}
 
 export function accumulateScrollNotches(
   remainder: number,
@@ -82,9 +100,11 @@ async function postKeyFallback(key: 'return'): Promise<void> {
         { timeout: DEFAULT_COMMAND_TIMEOUT_MS, windowsHide: true },
       );
       return;
-    case 'linux':
-      await execFilePromise('xdotool', ['key', 'Return'], { timeout: DEFAULT_COMMAND_TIMEOUT_MS });
+    case 'linux': {
+      const xdotool = await resolveLinuxXdotoolBin();
+      await execFilePromise(xdotool, ['key', 'Return'], { timeout: DEFAULT_COMMAND_TIMEOUT_MS });
       return;
+    }
     default:
       throw new Error(`System frontmost ${key} is not supported on ${process.platform}.`);
   }
@@ -107,13 +127,15 @@ async function postScrollFallback(deltaY: number): Promise<void> {
       );
       return;
     }
-    case 'linux':
+    case 'linux': {
+      const xdotool = await resolveLinuxXdotoolBin();
       await execFilePromise(
-        'xdotool',
+        xdotool,
         ['click', '--repeat', String(Math.max(1, Math.abs(Math.round(deltaY / 40)))), deltaY > 0 ? '4' : '5'],
         { timeout: DEFAULT_COMMAND_TIMEOUT_MS },
       );
       return;
+    }
     default:
       throw new Error(`System frontmost scroll is not supported on ${process.platform}.`);
   }

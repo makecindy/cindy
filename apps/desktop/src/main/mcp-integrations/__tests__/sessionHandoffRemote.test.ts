@@ -185,6 +185,62 @@ describe('cross-device send_to_session sender', () => {
     })).toMatchObject({ ok: true, wakeKind: 'queued', agentKind: 'acp' });
   });
 
+  // Unit/protocol (2026-11-28): `create.baseRef` is a new key in a strict schema. A destination
+  // without `ordinaryCreateBaseRef` must be refused before anything is sent, never left to cut
+  // the worktree from its default branch. The receipt carries the base and provider computer
+  // that took effect; a destination that reports no provider stays unknown instead of "local".
+  // No earlier case sends a base or reads these fields. Minimal input: one create per capability.
+  it.each([
+    ['older destination', false],
+    ['current destination', true],
+  ] as const)('sends a worktree base only to a destination that understands it (%s)', async (_case, supported) => {
+    const create = { permissionMode: 'ask' as const, useWorktree: true, baseRef: 'origin/release/2.x' };
+    const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      const wire = args[0] as { action?: string; taskActionReceipt: string; create?: unknown };
+      if (wire.action === 'task-action-capability') return { ok: true, result: {
+        taskActionVersion: 1, ordinaryCreateVersion: 1, ordinaryCreateAutoTitle: 1,
+        ...(supported ? { ordinaryCreateBaseRef: 1 } : {}),
+      } };
+      issued.push(wire.taskActionReceipt);
+      expect(wire.create).toEqual(create);
+      return { ok: true, result: { ...accepted, wakeKind: 'created', targetSessionId: 'new-id', model: 'selected',
+        workingDir: '/remote/repo/.cindy-worktrees/task', worktreePath: '/remote/repo/.cindy-worktrees/task',
+        worktreeBaseRef: 'refs/remotes/origin/release/2.x', worktreeBaseStaleReason: 'fetch-failed', agentDeviceId: null } };
+    });
+    const send = createRemoteSessionHandoff({ invoke, captureAccess: () => () => {} });
+    const result = await send({ deviceId: 'mbp', sessionId: 'new-id' }, {
+      message: 'Fix login', sender: async () => ({ sessionId: 'me' }), create: async () => create,
+    });
+    if (!supported) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'REMOTE_UNSUPPORTED' });
+      expect(invoke).toHaveBeenCalledOnce();
+      return;
+    }
+    expect(result).toMatchObject({ ok: true, wakeKind: 'created', worktreeBaseRef: 'refs/remotes/origin/release/2.x',
+      worktreeBaseStaleReason: 'fetch-failed', agentDeviceId: null });
+    // The base is part of the operation the destination rechecks against this computer.
+    const receipt = { receiptId: issued.at(-1)!, sessionId: 'me', targetSessionId: 'new-id', message: 'Fix login' };
+    expect(await validateRemoteTaskActionReceipt('mbp', { ...receipt, operation: creationOperation(create) })).toBe(true);
+    expect(await validateRemoteTaskActionReceipt('mbp', { ...receipt, operation: creationOperation({ ...create, baseRef: 'main' }) })).toBe(false);
+  });
+
+  it('leaves the provider computer unknown when an older destination does not report it', async () => {
+    const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      const wire = args[0] as { action?: string; taskActionReceipt: string };
+      if (wire.action === 'task-action-capability') return { ok: true, result: {
+        taskActionVersion: 1, ordinaryCreateVersion: 1, ordinaryCreateAutoTitle: 1 } };
+      issued.push(wire.taskActionReceipt);
+      return { ok: true, result: { ...accepted, wakeKind: 'created', targetSessionId: 'new-id', model: 'selected',
+        workingDir: '/remote/project' } };
+    });
+    const result = await createRemoteSessionHandoff({ invoke, captureAccess: () => () => {} })(
+      { deviceId: 'mbp', sessionId: 'new-id' },
+      { message: 'Fix login', sender: async () => ({ sessionId: 'me' }), create: async () => ({ permissionMode: 'ask' as const }) });
+    expect(result).toMatchObject({ ok: true, wakeKind: 'created' });
+    expect(result).not.toHaveProperty('agentDeviceId');
+    expect(result).not.toHaveProperty('worktreeBaseRef');
+  });
+
   // 2026-11-05: a newer receiver takes the agent's own text with a checked hand-off; an older one
   // still verifies the quoted envelope, so it keeps receiving exactly what it received before.
   // Unit: real capture and sender against both capability answers.
@@ -381,5 +437,75 @@ describe('cross-device send_to_session sender', () => {
     });
     expect(late).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
     expect(JSON.stringify(late)).not.toContain('old account task');
+  });
+
+  // Unit/protocol: silent=true must fail closed with REMOTE_UNSUPPORTED against older peers lacking
+  // silentDelivery: 1 (without sending the message) and send silent: true when supported.
+  it('gates silent=true behind silentDelivery capability and forwards it when supported', async () => {
+    const oldPeer = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      if ((args[0] as { action?: string }).action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, plainRequestBody: 1 } };
+      }
+      return { ok: true, result: accepted };
+    });
+    const sendOld = createRemoteSessionHandoff({ invoke: oldPeer, captureAccess: () => () => {} });
+    const refused = await sendOld(
+      { deviceId: 'mbp', sessionId: 's9' },
+      { message: 'quiet ping', sender: async () => ({ sessionId: 'me' }), silent: true },
+    );
+    expect(refused).toMatchObject({ ok: false, errorCode: 'REMOTE_UNSUPPORTED' });
+    expect(oldPeer).toHaveBeenCalledTimes(1);
+
+    const newPeer = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      if ((args[0] as { action?: string }).action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, plainRequestBody: 1, silentDelivery: 1 } };
+      }
+      issued.push((args[0] as { taskActionReceipt: string }).taskActionReceipt);
+      return { ok: true, result: accepted };
+    });
+    const sendNew = createRemoteSessionHandoff({ invoke: newPeer, captureAccess: () => () => {} });
+    expect(await sendNew(
+      { deviceId: 'mbp', sessionId: 's9' },
+      { message: 'quiet ping', sender: async () => ({ sessionId: 'me' }), silent: true },
+    )).toEqual(accepted);
+    expect(newPeer.mock.calls[1]?.[2][0]).toMatchObject({ sessionId: 's9', message: 'quiet ping', silent: true });
+  });
+
+  // 2026-12-02 回归：跨电脑 send_to_session(device, model_group) 由 ordinaryCreateModelGroup: 1 门控；
+  // 旧接收端返回 REMOTE_UNSUPPORTED 不发创建请求，新接收端按 modelGroup 创建并透传回执中的 modelGroup。
+  it('gates remote creation with modelGroup on ordinaryCreateModelGroup capability', async () => {
+    const oldInvoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      if ((args[0] as { action?: string }).action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, ordinaryCreateVersion: 1 } };
+      }
+      throw new Error('old peer should not receive create with modelGroup');
+    });
+    const oldSend = createRemoteSessionHandoff({ invoke: oldInvoke, captureAccess: () => () => {} });
+    expect(await oldSend({ deviceId: 'old-mac', sessionId: 'new-1' }, {
+      message: '请用专家处理',
+      sender: async () => ({ sessionId: 'me' }),
+      create: async () => ({ permissionMode: 'ask', modelGroup: 'expert' }),
+    })).toMatchObject({ ok: false, errorCode: 'REMOTE_UNSUPPORTED' });
+    expect(oldInvoke).toHaveBeenCalledTimes(1);
+
+    const newInvoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      const req = args[0] as { action?: string; create?: { modelGroup?: string }; taskActionReceipt?: string };
+      if (req.action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, ordinaryCreateVersion: 1, ordinaryCreateModelGroup: 1 } };
+      }
+      issued.push(req.taskActionReceipt!);
+      expect(req.create?.modelGroup).toBe('expert');
+      return {
+        ok: true,
+        result: { ...accepted, targetSessionId: 'new-2', wakeKind: 'created', modelGroup: 'expert' },
+      };
+    });
+    const newSend = createRemoteSessionHandoff({ invoke: newInvoke, captureAccess: () => () => {} });
+    expect(await newSend({ deviceId: 'new-mac', sessionId: 'new-2' }, {
+      message: '请用专家处理',
+      sender: async () => ({ sessionId: 'me' }),
+      create: async () => ({ permissionMode: 'ask', modelGroup: 'expert' }),
+    })).toMatchObject({ ok: true, wakeKind: 'created', modelGroup: 'expert' });
+    expect(newInvoke).toHaveBeenCalledTimes(2);
   });
 });

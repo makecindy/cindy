@@ -4,7 +4,7 @@ import {
   hslTripletLightness,
   prIconSurface,
   prStatusIconColor,
-  shouldShowPrUnresolvedDot,
+  shouldShowPrAttentionDot,
 } from '../features/cc-agent/gitContextPrVisuals';
 
 describe('prIconSurface', () => {
@@ -55,14 +55,22 @@ describe('prStatusIconColor', () => {
   });
 });
 
-describe('shouldShowPrUnresolvedDot', () => {
-  it('只在 open/draft 且 count>0 时打点', () => {
-    expect(shouldShowPrUnresolvedDot('open', 3)).toBe(true);
-    expect(shouldShowPrUnresolvedDot('draft', 1)).toBe(true);
-    expect(shouldShowPrUnresolvedDot('open', 0)).toBe(false);
-    expect(shouldShowPrUnresolvedDot('open', null)).toBe(false);
-    expect(shouldShowPrUnresolvedDot('merged', 4)).toBe(false);
-    expect(shouldShowPrUnresolvedDot('closed', 2)).toBe(false);
-    expect(shouldShowPrUnresolvedDot(null, 5)).toBe(false);
+// Unit: shared PR corner dot predicate (shouldShowPrAttentionDot in maker-shared).
+// Covers DESIGN.md / exceptions/color.md rule: open/draft PRs with unresolved threads
+// or failed checks show one unified accent dot; merged/closed/unknown never do.
+describe('shouldShowPrAttentionDot', () => {
+  it.each([
+    ['open with unresolved threads', 'open', 3, 0, true],
+    ['draft with unresolved threads', 'draft', 1, null, true],
+    ['open with failed checks only', 'open', 0, 2, true],
+    ['draft with failed checks only', 'draft', null, 1, true],
+    ['open with both unresolved threads and failed checks', 'open', 2, 1, true],
+    ['open with neither', 'open', 0, 0, false],
+    ['open with unknown counts', 'open', null, null, false],
+    ['merged with unresolved threads and failed checks', 'merged', 4, 2, false],
+    ['closed with unresolved threads and failed checks', 'closed', 2, 3, false],
+    ['unknown status with counts', null, 5, 1, false],
+  ] as const)('%s', (_label, kind, unresolvedCount, failedChecksCount, expected) => {
+    expect(shouldShowPrAttentionDot(kind, unresolvedCount, failedChecksCount)).toBe(expected);
   });
 });

@@ -157,6 +157,7 @@ function fillPrHeaderTiles(doc: Document, lookup: (key: string) => PrStatusResul
     }
     if (snapshot?.state === status.status) continue;
     const liveTile = tile.cloneNode(false) as HTMLElement;
+    liveTile.dataset.xdtPrTile = status.status;
     const color = PR_STATUS_COLOR[status.status];
     liveTile.style.color = color;
     liveTile.style.background = `color-mix(in srgb, ${color} 16%, transparent)`;
@@ -249,7 +250,10 @@ export function fillGhostCardPrStatus(
       }
       continue;
     }
-    if (!slotFallbacks.has(slot)) slotFallbacks.set(slot, Array.from(slot.childNodes));
+    if (!slotFallbacks.has(slot)) {
+      slot.dataset.xdtPrSlotSource = slot.innerHTML;
+      slotFallbacks.set(slot, Array.from(slot.childNodes));
+    }
     const row = doc.createElement('div');
     row.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;color:var(--text-secondary)';
     for (const item of items) {

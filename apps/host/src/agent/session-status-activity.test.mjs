@@ -1,0 +1,585 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHostSessionActivityTracker } from './session-status-activity.ts';
+import { setSilencedRunProbe } from '../../../desktop/src/main/scheduler-host/silent-output.ts';
+import { SILENCED_RELAY_HOLD_MAX_MS } from '../../../desktop/src/main/agent-island/silencedRelayHold.ts';
+
+test('Host session activity tracker emits running, interaction, completed, and read-clear transitions', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const emitted = [];
+  let now = 1_000;
+  let fgChanges = 0;
+  const tracker = createHostSessionActivityTracker({
+    emit: payload => emitted.push(payload),
+    onForegroundActivityChanged: () => { fgChanges += 1; },
+    sessionExists: async id => id === 'existing-cold',
+    minIntervalMs: 0,
+    now: () => now,
+  });
+
+  try {
+    tracker.handleEvent({ type: 'session_changed', sessionId: 's1', patch: { title: 'Build feature', workingDir: '/repo', agentKind: 'cc' } });
+    tracker.handleEvent({ sessionId: 's1', event: { type: 'status', data: { isRunning: true } } });
+    assert.equal(emitted.at(-1)?.sessionId, 's1');
+    assert.equal(emitted.at(-1)?.phase, 'running');
+    assert.equal(emitted.at(-1)?.attention, false);
+
+    now += 100;
+    tracker.handleEvent({
+      type: 'interaction_request',
+      sessionId: 's1',
+      request: { kind: 'permission', requestId: 'req-1', toolName: 'Bash', input: { command: 'ls' } },
+    });
+    assert.equal(emitted.at(-1)?.phase, 'needs-interaction');
+    assert.equal(emitted.at(-1)?.interactionKind, 'permission');
+    assert.equal(emitted.at(-1)?.attention, true);
+
+    const waitingFg = tracker.getForegroundTaskActivity();
+    assert.equal(waitingFg.waitingCount, 1);
+    assert.equal(waitingFg.selected?.sessionId, 's1');
+    assert.equal(waitingFg.selected?.status, 'attention');
+    assert.notEqual(tracker.getForegroundTaskActivity(true), null);
+    assert.equal(tracker.getForegroundTaskActivity(true), null);
+
+    now += 100;
+    tracker.handleEvent({ type: 'interaction_dismissed', sessionId: 's1', requestId: 'req-1', reason: 'resolved' });
+    assert.equal(emitted.at(-1)?.phase, 'running');
+
+    now += 100;
+    tracker.handleEvent({ sessionId: 's1', event: { type: 'done', data: {} } });
+    assert.equal(emitted.at(-1)?.phase, 'completed');
+    assert.equal(emitted.at(-1)?.attention, true);
+
+    const replayed = [];
+    tracker.replay(payload => replayed.push(payload));
+    assert.equal(replayed.length, 1);
+    assert.equal(replayed[0].sessionId, 's1');
+    assert.equal(replayed[0].phase, 'completed');
+    assert.equal(replayed[0].attention, true);
+
+    await tracker.acknowledgeRead('s1', 'explicit');
+    assert.equal(emitted.at(-1)?.sessionId, 's1');
+    assert.equal(emitted.at(-1)?.attention, false);
+
+    const beforeCold = emitted.length;
+    await tracker.acknowledgeRead('missing-cold', 'explicit');
+    assert.equal(emitted.length, beforeCold);
+    await tracker.acknowledgeRead('existing-cold', 'explicit');
+    assert.equal(emitted.at(-1)?.sessionId, 'existing-cold');
+    assert.equal(emitted.at(-1)?.attention, false);
+
+    t.mock.timers.tick(100);
+    assert.ok(fgChanges >= 1);
+  } finally {
+    tracker.dispose();
+  }
+});
+
+test('Host session activity tracker clears interrupted runs without unread completion and removes deleted sessions', async () => {
+  const emitted = [];
+  let now = 2_000;
+  const tracker = createHostSessionActivityTracker({
+    emit: payload => emitted.push(payload),
+    minIntervalMs: 0,
+    now: () => now,
+  });
+
+  try {
+    tracker.handleEvent({ sessionId: 's-stop', event: { type: 'status', data: { isRunning: true } } });
+    assert.equal(emitted.at(-1)?.phase, 'running');
+
+    now += 50;
+    tracker.handleEvent({ type: 'input_receipt', sessionId: 's-stop', status: 'interrupted' });
+    assert.equal(emitted.at(-1)?.sessionId, 's-stop');
+    assert.equal(emitted.at(-1)?.phase, 'completed');
+    assert.equal(emitted.at(-1)?.attention, false);
+
+    const countAfterStop = emitted.length;
+    tracker.handleEvent({ sessionId: 's-stop', event: { type: 'done', data: {} } });
+    assert.equal(emitted.length, countAfterStop);
+
+    now += 50;
+    tracker.handleEvent({ sessionId: 's-stop', event: { type: 'status', data: { isRunning: true } } });
+    assert.equal(emitted.at(-1)?.phase, 'running');
+
+    now += 50;
+    tracker.handleEvent({ sessionId: 's-stop', event: { type: 'error', data: { message: 'boom', isTerminal: true } } });
+    assert.equal(emitted.at(-1)?.phase, 'error');
+    assert.equal(emitted.at(-1)?.attention, true);
+
+    const countAfterError = emitted.length;
+    await tracker.acknowledgeRead('s-stop', 'passive');
+    assert.equal(emitted.length, countAfterError);
+
+    await tracker.acknowledgeRead('s-stop', 'explicit');
+    assert.equal(emitted.at(-1)?.attention, false);
+
+    now += 50;
+    tracker.handleEvent({ sessionId: 's-del', event: { type: 'status', data: { isRunning: true } } });
+    assert.equal(emitted.at(-1)?.phase, 'running');
+    tracker.handleEvent({ type: 'session_changed', sessionId: 's-del', action: 'delete', status: 'deleted' });
+    assert.equal(emitted.at(-1)?.sessionId, 's-del');
+    assert.equal(emitted.at(-1)?.attention, false);
+    const replayAfterDelete = [];
+    tracker.replay(payload => replayAfterDelete.push(payload), 's-del');
+    assert.equal(replayAfterDelete.every(p => p.attention === false), true);
+  } finally {
+    tracker.dispose();
+  }
+});
+
+test('Host session activity tracker keeps silent-stop continuation open, suppresses muted/worker summaries, and prunes expired entries', () => {
+  const emitted = [];
+  let now = 10_000;
+  let fgChanges = 0;
+  const timers = new Map();
+  let nextTimerId = 1;
+  const muted = new Set(['s-muted']);
+  const workers = new Set(['s-worker']);
+  const tracker = createHostSessionActivityTracker({
+    emit: payload => emitted.push(payload),
+    onForegroundActivityChanged: () => { fgChanges += 1; },
+    isSessionMuted: id => muted.has(id),
+    isOrcaWorker: id => workers.has(id),
+    minIntervalMs: 0,
+    now: () => now,
+    setTimer: (fn, ms) => {
+      const id = nextTimerId++;
+      timers.set(id, { fn, at: now + ms });
+      return id;
+    },
+    clearTimer: id => { timers.delete(id); },
+  });
+
+  try {
+    // Silent-stop continuation must not drop a subsequent exhausted terminal error.
+    tracker.handleEvent({ sessionId: 's-cont', event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({ sessionId: 's-cont', event: { type: 'done', data: { silentStop: true } } });
+    tracker.handleEvent({ sessionId: 's-cont', event: { type: 'error', data: { message: 'exhausted', isTerminal: true } } });
+    assert.equal(emitted.at(-1)?.sessionId, 's-cont');
+    assert.equal(emitted.at(-1)?.phase, 'error');
+    assert.equal(emitted.at(-1)?.attention, true);
+
+    // Muted task stays on sidebar activity push but is excluded from foreground summary; worker excluded from both.
+    tracker.handleEvent({ sessionId: 's-muted', event: { type: 'status', data: { isRunning: true } } });
+    assert.equal(emitted.at(-1)?.sessionId, 's-muted');
+    assert.equal(emitted.at(-1)?.phase, 'running');
+
+    const beforeWorker = emitted.length;
+    tracker.handleEvent({ sessionId: 's-worker', event: { type: 'status', data: { isRunning: true } } });
+    assert.equal(emitted.length, beforeWorker);
+
+    const fg = tracker.getForegroundTaskActivity();
+    assert.equal(fg.runningCount, 0);
+    assert.equal(fg.unreadCount, 1);
+    assert.equal(fg.selected?.sessionId, 's-cont');
+
+    // Advancing past retention TTL fires the prune timer and updates foreground summary.
+    now += 25 * 60 * 60 * 1_000;
+    const due = [...timers.entries()].sort((a, b) => a[1].at - b[1].at);
+    for (const [id, entry] of due) {
+      if (entry.at <= now) {
+        timers.delete(id);
+        entry.fn();
+      }
+    }
+    const fgAfterPrune = tracker.getForegroundTaskActivity();
+    assert.equal(fgAfterPrune.unreadCount, 0);
+    assert.equal(fgAfterPrune.selected, null);
+    assert.ok(fgChanges >= 1);
+  } finally {
+    tracker.dispose();
+  }
+});
+
+test('Host session activity tracker handles silent-stop pending, turn_stopped, post-TTL archive, hydration, and stream coalescing', async () => {
+  const emitted = [];
+  let now = 20_000;
+  const timers = new Map();
+  let nextTimerId = 1;
+  const runTimers = (maxAt = Infinity) => {
+    while (true) {
+      const due = [...timers.entries()].filter(([, entry]) => entry.at <= maxAt).sort((a, b) => a[1].at - b[1].at);
+      if (!due.length) break;
+      const [id, entry] = due[0];
+      timers.delete(id);
+      entry.fn();
+    }
+  };
+  let resolveMeta;
+  const metaReads = [];
+  const tracker = createHostSessionActivityTracker({
+    emit: payload => emitted.push(payload),
+    readSessionMeta: id => {
+      metaReads.push(id);
+      return new Promise(resolve => { resolveMeta = resolve; });
+    },
+    minIntervalMs: 0,
+    streamCoalesceMs: 250,
+    now: () => now,
+    setTimer: (fn, ms) => {
+      const id = nextTimerId++;
+      timers.set(id, { fn, at: now + ms });
+      return id;
+    },
+    clearTimer: id => { timers.delete(id); },
+  });
+
+  try {
+    // 1. Silent-stop pending holds completion across status:Done + done(silentStopPending), settles on recorded receipt.
+    tracker.handleEvent({ sessionId: 's-ss', event: { type: 'status', data: { isRunning: true } } });
+    assert.equal(tracker.getSessionActivity('s-ss')?.phase, 'running');
+    assert.deepEqual(metaReads, ['s-ss']);
+    resolveMeta({ title: 'Hydrated Title', workingDir: '/repo', agentKind: 'cc' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(tracker.getForegroundTaskActivity().selected?.title, 'Hydrated Title');
+
+    tracker.handleEvent({ sessionId: 's-ss', event: { type: 'status', data: { isRunning: false, status: 'Done' } } });
+    assert.equal(tracker.getSessionActivity('s-ss')?.phase, 'running');
+    tracker.handleEvent({ sessionId: 's-ss', silentStopPending: true, event: { type: 'done', data: { silentStop: true } } });
+    assert.equal(tracker.getSessionActivity('s-ss')?.phase, 'running');
+
+    tracker.handleEvent({ type: 'input_receipt', sessionId: 's-ss', status: 'recorded' });
+    assert.equal(tracker.getSessionActivity('s-ss')?.phase, 'completed');
+    assert.equal(tracker.getSessionActivity('s-ss')?.attention, true);
+
+    // 2. Post-TTL archive clears remoteUnreadTerminals so replay stays empty.
+    now += 25 * 60 * 60 * 1_000;
+    runTimers(now);
+    assert.equal(tracker.getSessionActivity('s-ss')?.attention, true);
+    tracker.handleEvent({ type: 'session_changed', sessionId: 's-ss', patch: { status: 'archived' } });
+    assert.equal(tracker.getSessionActivity('s-ss'), null);
+    const replayedArchived = [];
+    tracker.replay(payload => replayedArchived.push(payload), 's-ss');
+    assert.equal(replayedArchived.every(item => item.attention === false), true);
+
+    // 3. Explicit Host turn_stopped suppresses trailing status:Done and done{}, and status:cancelled never marks unread.
+    tracker.handleEvent({ sessionId: 's-abort', event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({ type: 'turn_stopped', sessionId: 's-abort' });
+    const countAfterAbort = emitted.length;
+    tracker.handleEvent({ sessionId: 's-abort', event: { type: 'status', data: { isRunning: false, status: 'Done' } } });
+    tracker.handleEvent({ sessionId: 's-abort', event: { type: 'done', data: {} } });
+    assert.equal(emitted.length, countAfterAbort);
+    assert.equal(tracker.getSessionActivity('s-abort'), null);
+
+    tracker.handleEvent({ sessionId: 's-cancel', event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({ sessionId: 's-cancel', event: { type: 'done', data: { status: 'cancelled' } } });
+    assert.equal(tracker.getSessionActivity('s-cancel'), null);
+
+    // 4. Streaming text chunks coalesce until the 250ms timer fires.
+    tracker.handleEvent({ sessionId: 's-stream', event: { type: 'status', data: { isRunning: true } } });
+    const countBeforeChunks = emitted.length;
+    tracker.handleEvent({ sessionId: 's-stream', event: { type: 'text', data: { text: 'hello ' } } });
+    tracker.handleEvent({ sessionId: 's-stream', event: { type: 'text', data: { text: 'world' } } });
+    assert.equal(emitted.length, countBeforeChunks);
+    now += 250;
+    runTimers(now);
+    assert.ok(emitted.length > countBeforeChunks);
+  } finally {
+    tracker.dispose();
+  }
+});
+
+test('Host session activity tracker suppresses autoResumePending errors, retains failed aborts, cleans standalone approvals, and defers queued completions', () => {
+  const emitted = [];
+  let now = 50_000;
+  let queued = false;
+  const tracker = createHostSessionActivityTracker({
+    emit: payload => emitted.push(payload),
+    hasPendingQueuedWork: id => id === 's-queue' && queued,
+    minIntervalMs: 0,
+    streamCoalesceMs: 0,
+    now: () => now,
+  });
+
+  try {
+    tracker.handleEvent({ sessionId: 's-ar', event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({ sessionId: 's-ar', autoResumePending: { reason: 'rate_limit' }, event: { type: 'error', data: { message: 'retry', isTerminal: true } } });
+    assert.equal(tracker.getSessionActivity('s-ar')?.phase, 'running');
+    assert.equal(tracker.getSessionActivity('s-ar')?.attention, false);
+    tracker.handleEvent({ sessionId: 's-ar', event: { type: 'done', data: {} } });
+    assert.equal(tracker.getSessionActivity('s-ar')?.phase, 'completed');
+
+    tracker.handleEvent({ sessionId: 's-fa', event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({ type: 'turn_stop_requested', sessionId: 's-fa' });
+    assert.equal(tracker.getSessionActivity('s-fa')?.phase, 'running');
+    tracker.handleEvent({ type: 'turn_stop_failed', sessionId: 's-fa' });
+    assert.equal(tracker.getSessionActivity('s-fa')?.phase, 'running');
+    tracker.handleEvent({ sessionId: 's-fa', event: { type: 'done', data: {} } });
+    assert.equal(tracker.getSessionActivity('s-fa')?.phase, 'completed');
+    assert.equal(tracker.getSessionActivity('s-fa')?.attention, true);
+
+    tracker.handleEvent({
+      type: 'interaction_request',
+      sessionId: 's-mcp',
+      request: { kind: 'permission', requestId: 'mcp-1', toolName: 'Bash', input: {} },
+    });
+    assert.equal(tracker.getSessionActivity('s-mcp')?.phase, 'needs-interaction');
+    tracker.handleEvent({ type: 'interaction_dismissed', sessionId: 's-mcp', requestId: 'mcp-1', reason: 'denied' });
+    assert.equal(tracker.getSessionActivity('s-mcp'), null);
+    assert.equal(tracker.getForegroundTaskActivity().runningCount, 0);
+
+    queued = true;
+    tracker.handleEvent({ sessionId: 's-queue', event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({ sessionId: 's-queue', event: { type: 'done', data: {} } });
+    assert.equal(tracker.getSessionActivity('s-queue')?.phase, 'running');
+    // The next queued turn starts before a late empty notification for the previous one.
+    tracker.handleEvent({ sessionId: 's-queue', event: { type: 'status', data: { isRunning: true } } });
+    queued = false;
+    tracker.handleEvent({ type: 'queue_emptied', sessionId: 's-queue' });
+    assert.equal(tracker.getSessionActivity('s-queue')?.phase, 'running');
+
+    // Removing the last pending input during persistence must settle this turn's completion.
+    queued = true;
+    tracker.handleEvent({ sessionId: 's-queue', event: { type: 'done', data: {} } });
+    queued = false;
+    tracker.handleEvent({ type: 'input_projection', sessionId: 's-queue', projection: { sessionId: 's-queue', turnInProgress: true, pendingQueue: [] } });
+    assert.equal(tracker.getSessionActivity('s-queue')?.phase, 'running');
+    tracker.handleEvent({ type: 'queue_emptied', sessionId: 's-queue' });
+    assert.equal(tracker.getSessionActivity('s-queue')?.phase, 'completed');
+    assert.equal(tracker.getSessionActivity('s-queue')?.attention, true);
+
+    tracker.handleEvent({ sessionId: 's-bg', event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({ sessionId: 's-bg', event: { type: 'done', turnScope: 'background', data: {} } });
+    tracker.handleEvent({ sessionId: 's-bg', event: { type: 'error', turnScope: 'background', data: { message: 'bg fail', isTerminal: true } } });
+    assert.equal(tracker.getSessionActivity('s-bg')?.phase, 'running');
+
+    tracker.handleEvent({ sessionId: 's-ar-fail', event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({ sessionId: 's-ar-fail', autoResumePending: { reason: 'rate_limit' }, event: { type: 'error', data: { message: 'rate limited', isTerminal: true } } });
+    tracker.handleEvent({ type: 'auto_resume_error_surfaced', sessionId: 's-ar-fail', detail: { message: 'rate limited' } });
+    tracker.handleEvent({ type: 'input_receipt', sessionId: 's-ar-fail', status: 'interrupted', autoResumeErrorSurfaced: true });
+    assert.equal(tracker.getSessionActivity('s-ar-fail')?.phase, 'error');
+    assert.equal(tracker.getSessionActivity('s-ar-fail')?.attention, true);
+
+    const map = tracker.getSessionActivityMap();
+    assert.equal(map.get('s-queue')?.phase, 'completed');
+    assert.equal(map.get('s-ar-fail')?.phase, 'error');
+    assert.equal(map.get('s-mcp'), undefined);
+  } finally {
+    tracker.dispose();
+  }
+});
+
+test('Host session activity tracker suppresses silenced completions and holds relay running until archive or scheduler terminal', () => {
+  const emitted = [];
+  let now = 80_000;
+  const timers = new Map();
+  let nextTimerId = 1;
+  const runTimers = (maxAt = Infinity) => {
+    while (true) {
+      const due = [...timers.entries()].filter(([, entry]) => entry.at <= maxAt).sort((a, b) => a[1].at - b[1].at);
+      if (!due.length) break;
+      const [id, entry] = due[0];
+      timers.delete(id);
+      entry.fn();
+    }
+  };
+  const tracker = createHostSessionActivityTracker({
+    emit: payload => emitted.push(payload),
+    minIntervalMs: 0,
+    streamCoalesceMs: 0,
+    now: () => now,
+    setTimer: (fn, ms) => {
+      const id = nextTimerId++;
+      timers.set(id, { fn, at: now + ms });
+      return id;
+    },
+    clearTimer: id => { timers.delete(id); },
+  });
+
+  try {
+    // 1. Per-round silenced run: startup create emits running before provider status, done holds running across settlement,
+    // and archive releases cleanly without ever emitting attention=true.
+    tracker.handleEvent({ type: 'schedule_event', event: { type: 'session-bound', scheduleId: 'sched-1', runId: 'run-1', sessionId: 's-quiet' } });
+    tracker.handleEvent({ type: 'schedule_event', event: { type: 'silenced', scheduleId: 'sched-1', runId: 'run-1', sessionId: 's-quiet' } });
+    tracker.handleEvent({ type: 'session_changed', action: 'create', sessionId: 's-quiet' });
+    assert.equal(emitted.at(-1)?.sessionId, 's-quiet');
+    assert.equal(emitted.at(-1)?.phase, 'running');
+    assert.equal(emitted.at(-1)?.attention, false);
+
+    now += 50;
+    tracker.handleEvent({ sessionId: 's-quiet', event: { type: 'status', data: { isRunning: true } } });
+    const countBeforeDone = emitted.length;
+    now += 50;
+    tracker.handleEvent({ sessionId: 's-quiet', event: { type: 'done', data: { result: 'quiet' } } });
+    // Local foreground summary drops immediately, while relay holds running with zero attention frames.
+    assert.equal(tracker.getForegroundTaskActivity().runningCount, 0);
+    assert.equal(tracker.getForegroundTaskActivity().unreadCount, 0);
+    assert.equal(emitted.slice(countBeforeDone).some(p => p.sessionId === 's-quiet' && p.attention === true), false);
+    assert.equal(emitted.slice(countBeforeDone).some(p => p.sessionId === 's-quiet' && p.phase === 'completed'), false);
+    const replayDuringSettle = [];
+    tracker.replay(payload => replayDuringSettle.push(payload), 's-quiet');
+    assert.equal(replayDuringSettle.at(-1)?.phase, 'running');
+
+    // Archive commits before scheduler completed: releases relay hold cleanly.
+    now += 50;
+    tracker.handleEvent({ type: 'session_changed', sessionId: 's-quiet', patch: { status: 'archived' } });
+    assert.equal(emitted.at(-1)?.sessionId, 's-quiet');
+    assert.equal(emitted.at(-1)?.phase, 'completed');
+    assert.equal(emitted.at(-1)?.attention, false);
+    tracker.handleEvent({ type: 'schedule_event', event: { type: 'completed', scheduleId: 'sched-1', runId: 'run-1', sessionId: 's-quiet', silenced: true } });
+
+    // 2. Silenced run kept active releases when scheduler emits completed(silenced: true).
+    now += 50;
+    tracker.handleEvent({ type: 'schedule_event', event: { type: 'silenced', scheduleId: 'sched-2', runId: 'run-2', sessionId: 's-kept' } });
+    tracker.handleEvent({ sessionId: 's-kept', event: { type: 'status', data: { isRunning: true } } });
+    const countBeforeKeptDone = emitted.length;
+    tracker.handleEvent({ sessionId: 's-kept', event: { type: 'done', data: {} } });
+    assert.equal(emitted.slice(countBeforeKeptDone).some(p => p.sessionId === 's-kept' && p.phase === 'completed'), false);
+    tracker.handleEvent({ type: 'schedule_event', event: { type: 'completed', scheduleId: 'sched-2', runId: 'run-2', sessionId: 's-kept', silenced: true } });
+    assert.equal(emitted.at(-1)?.sessionId, 's-kept');
+    assert.equal(emitted.at(-1)?.phase, 'completed');
+    assert.equal(emitted.at(-1)?.attention, false);
+
+    // 3. Lost terminal event releases after SILENCED_RELAY_HOLD_MAX_MS safety bound.
+    now += 50;
+    tracker.handleEvent({ type: 'schedule_event', event: { type: 'silenced', scheduleId: 'sched-3', runId: 'run-3', sessionId: 's-lost' } });
+    tracker.handleEvent({ sessionId: 's-lost', event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({ sessionId: 's-lost', event: { type: 'done', data: {} } });
+    now += SILENCED_RELAY_HOLD_MAX_MS;
+    runTimers(now);
+    assert.equal(emitted.at(-1)?.sessionId, 's-lost');
+    assert.equal(emitted.at(-1)?.phase, 'completed');
+    assert.equal(emitted.at(-1)?.attention, false);
+
+    // 4. Prior unread attention is preserved silently without playing as a fresh alert or holding running.
+    now += 50;
+    tracker.handleEvent({ sessionId: 's-prior', event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({ sessionId: 's-prior', event: { type: 'done', data: {} } });
+    assert.equal(emitted.at(-1)?.attention, true);
+    tracker.handleEvent({ type: 'schedule_event', event: { type: 'silenced', scheduleId: 'sched-4', runId: 'run-4', sessionId: 's-prior' } });
+    tracker.handleEvent({ sessionId: 's-prior', event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({ sessionId: 's-prior', event: { type: 'done', data: {} } });
+    assert.equal(emitted.at(-1)?.sessionId, 's-prior');
+    assert.equal(emitted.at(-1)?.phase, 'completed');
+    assert.equal(emitted.at(-1)?.attention, true);
+    assert.equal(emitted.at(-1)?.completionNotification, 'silent');
+
+    // 5. Silent-stop pending preserves turnOrigin across input_receipt recorded; internal completions stay quiet immediately.
+    setSilencedRunProbe(runId => runId === 'run-probe');
+    now += 50;
+    tracker.handleEvent({ sessionId: 's-probe', event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({
+      sessionId: 's-probe',
+      silentStopPending: true,
+      event: { type: 'done', data: { silentStop: true }, turnOrigin: { kind: 'scheduler', scheduleId: 'sched-p', runId: 'run-probe' } },
+    });
+    const beforeRecorded = emitted.length;
+    tracker.handleEvent({ type: 'input_receipt', sessionId: 's-probe', status: 'recorded' });
+    assert.equal(emitted.slice(beforeRecorded).some(p => p.sessionId === 's-probe' && p.attention === true), false);
+    tracker.handleEvent({ type: 'session_changed', sessionId: 's-probe', patch: { status: 'archived' } });
+    assert.equal(emitted.at(-1)?.sessionId, 's-probe');
+    assert.equal(emitted.at(-1)?.attention, false);
+
+    now += 50;
+    tracker.handleEvent({ sessionId: 's-internal', event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({ sessionId: 's-internal', event: { type: 'done', data: {}, agentMeta: { botPrivateReply: true } } });
+    assert.equal(emitted.at(-1)?.sessionId, 's-internal');
+    assert.equal(emitted.at(-1)?.phase, 'completed');
+    assert.equal(emitted.at(-1)?.attention, false);
+
+    // 6. Non-scheduler turn-level silent completion (`agentMeta.silentCompletion` + `quietArchivePending`)
+    // suppresses attention and holds relay in running until archive or `releaseSilentTurnHold`.
+    now += 50;
+    tracker.handleEvent({ sessionId: 's-turn-silent', event: { type: 'status', data: { isRunning: true } } });
+    const countBeforeTurnSilentDone = emitted.length;
+    tracker.handleEvent({
+      sessionId: 's-turn-silent',
+      event: { type: 'done', data: {}, agentMeta: { silentCompletion: true, quietArchivePending: true } },
+    });
+    assert.equal(emitted.slice(countBeforeTurnSilentDone).some(p => p.sessionId === 's-turn-silent' && p.attention === true), false);
+    assert.equal(emitted.slice(countBeforeTurnSilentDone).some(p => p.sessionId === 's-turn-silent' && p.phase === 'completed'), false);
+    tracker.releaseSilentTurnHold('s-turn-silent');
+    assert.equal(emitted.at(-1)?.sessionId, 's-turn-silent');
+    assert.equal(emitted.at(-1)?.phase, 'completed');
+    assert.equal(emitted.at(-1)?.attention, false);
+  } finally {
+    setSilencedRunProbe(null);
+    tracker.dispose();
+  }
+});
+
+// 测试价值
+// - 生产入口与可观察结果：createHostSessionActivityTracker.handleEvent 消费 session_background_work 后，
+//   relay 发出的 local-db:sessions:activity（供手机与远端桌面展示）在后台命令运行期保持 running，
+//   并在结束后静默还原原未读终态，且不复活已归档任务。
+// - Bug 依据：本机/Node Host 后台工作命令在回合结束后未同步至远端活动流，手机误归为待处理。
+// - 现有覆盖缺口：原 session-status-activity.test.mjs 仅覆盖主回合与静默调度，未覆盖 session_background_work。
+// - 最小失败输入：主回合 done 后收到 session_background_work(active: true)，或 done 前置到达后再收 done；tier=unit。
+test('Host session activity tracker projects post-turn background work as running and settles silently', () => {
+  const emitted = [];
+  let now = 80_000;
+  const tracker = createHostSessionActivityTracker({
+    emit: payload => emitted.push(payload),
+    minIntervalMs: 0,
+    streamCoalesceMs: 0,
+    now: () => now,
+  });
+
+  try {
+    // 1. Background work activates after turn done -> running -> settles silently preserving unread attention.
+    tracker.handleEvent({ sessionId: 's-bg-work', event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({ sessionId: 's-bg-work', event: { type: 'done', data: {} } });
+    assert.equal(tracker.getSessionActivity('s-bg-work')?.phase, 'completed');
+    assert.equal(tracker.getSessionActivity('s-bg-work')?.attention, true);
+
+    now += 100;
+    tracker.handleEvent({ type: 'session_background_work', sessionId: 's-bg-work', active: true, turnStarting: false });
+    assert.equal(tracker.getSessionActivity('s-bg-work')?.phase, 'running');
+    assert.equal(emitted.at(-1)?.phase, 'running');
+
+    now += 5_000;
+    tracker.handleEvent({ type: 'session_background_work', sessionId: 's-bg-work', active: false, turnStarting: false });
+    assert.equal(tracker.getSessionActivity('s-bg-work')?.phase, 'completed');
+    assert.equal(tracker.getSessionActivity('s-bg-work')?.attention, true);
+    assert.equal(emitted.at(-1)?.completionNotification, 'silent');
+
+    // 2. Background work signalled before turn done resumes running once the turn settles, then hands off cleanly to a new turn.
+    now += 100;
+    tracker.handleEvent({ sessionId: 's-bg-defer', event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({ type: 'session_background_work', sessionId: 's-bg-defer', active: true, turnStarting: false });
+    tracker.handleEvent({ sessionId: 's-bg-defer', event: { type: 'done', data: {} } });
+    assert.equal(tracker.getSessionActivity('s-bg-defer')?.phase, 'running');
+    assert.equal(emitted.at(-1)?.phase, 'running');
+
+    tracker.handleEvent({ type: 'session_background_work', sessionId: 's-bg-defer', active: false, turnStarting: true });
+    tracker.handleEvent({ sessionId: 's-bg-defer', event: { type: 'status', data: { isRunning: true } } });
+    assert.equal(tracker.getSessionActivity('s-bg-defer')?.phase, 'running');
+  } finally {
+    tracker.dispose();
+  }
+});
+
+test('Host session activity stays absent after archive until the task is restored', () => {
+  const emitted = [];
+  const tracker = createHostSessionActivityTracker({ emit: payload => emitted.push(payload), minIntervalMs: 0, streamCoalesceMs: 0 });
+  const sessionId = 's-archived-work';
+  const running = { sessionId, event: { type: 'status', data: { isRunning: true } } };
+  const backgroundWork = { type: 'session_background_work', sessionId, active: true };
+
+  try {
+    tracker.handleEvent(running);
+    tracker.handleEvent({ type: 'session_changed', sessionId, patch: { status: 'archived' } });
+    assert.equal(tracker.getSessionActivity(sessionId), null);
+    const afterArchive = emitted.length;
+
+    for (const lateEvent of [
+      backgroundWork,
+      running,
+      { sessionId, event: { type: 'tool_use', data: { toolUseId: 'tool-1', name: 'Bash' } } },
+      { type: 'session_changed', action: 'create', sessionId, includeArchived: true },
+    ]) {
+      tracker.handleEvent(lateEvent);
+      tracker.handleEvent(backgroundWork);
+      assert.equal(tracker.getSessionActivity(sessionId), null, lateEvent.event?.type ?? lateEvent.type);
+    }
+    assert.deepEqual(emitted.slice(afterArchive).filter(payload => payload.sessionId === sessionId), []);
+
+    tracker.handleEvent({ type: 'session_changed', sessionId, patch: { status: 'active' } });
+    tracker.handleEvent(backgroundWork);
+    assert.equal(tracker.getSessionActivity(sessionId)?.phase, 'running');
+    assert.equal(emitted.at(-1)?.phase, 'running');
+  } finally {
+    tracker.dispose();
+  }
+});

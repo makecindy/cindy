@@ -9,6 +9,7 @@ import { AddRemoteProjectDialog } from '@/components/new-chat/AddRemoteProjectDi
 import type { RemotePluginSettingsDirectory } from '../../shared/remotePluginSettings';
 
 import { useAuth } from '@/contexts/AuthContext';
+import { useWindowShown } from '@/hooks/useWindowVisible';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -119,6 +120,31 @@ function AsleepHint({ appearance }: { appearance: 'settings' | 'plugin' }): Reac
 
 type SettingsFailure = 'crashed' | 'unavailable';
 
+/**
+ * 远程设置页读取失效后的自动重开(2026-12-03 现场:控制端到目标电脑的链路在中继／直连间
+ * 频繁切换,保活 2 秒内连败两次或对端纪元因瞬时重置而递增,设置页即被永久判死,每隔
+ * 几分钟就要手动「刷新设置」)。每次重开都是一份全新的只读租约(settings:open),
+ * 不重放任何已提交写入;有未确认的保存时不自动重开,仍交给用户核对。
+ * 次数有上限,页面连续正常显示满 REMOTE_HEALTHY_RESET_MS 后才重新计次;
+ * 窗口隐藏期间暂停计时,重新可见后再继续重开;对端真的不可达时最多多发三轮
+ * 打开请求就停下,改为显示原有报错与按钮。
+ */
+const REMOTE_AUTO_REOPEN_DELAYS_MS = [1_000, 3_000, 10_000] as const;
+const REMOTE_HEALTHY_RESET_MS = 60_000;
+
+function RemoteReopening(): ReactNode {
+  const { t } = useTranslation();
+  return (
+    <div
+      role="status"
+      className="flex items-center justify-center gap-2 px-6 py-9 text-13 text-[var(--text-tertiary)]"
+    >
+      <Spinner size={15} />
+      <span>{t('settings.ghosts.remote.configurationLoading')}</span>
+    </div>
+  );
+}
+
 function SettingsIssue({
   failure,
   writeUnconfirmed,
@@ -163,8 +189,10 @@ function SettingsWebviewBody({
   const [failure, setFailure] = useState<SettingsFailure | null>(null);
   const [writeUnconfirmed, setWriteUnconfirmed] = useState(false);
   const [generation, setGeneration] = useState(0);
+  const [autoReopens, setAutoReopens] = useState(0);
   const [showLoading, setShowLoading] = useState(false);
   const [directory, setDirectory] = useState<RemotePluginSettingsDirectory | null>(null);
+  const windowShown = useWindowShown();
   const remoteView = useRef<string | null>(null);
   const answeredDirectory = useRef<string | null>(null);
   const { t } = useTranslation();
@@ -202,6 +230,8 @@ function SettingsWebviewBody({
     let remoteViewId: string | undefined;
     let themeTimer: ReturnType<typeof setTimeout> | null = null;
     const measureTimers: Array<ReturnType<typeof setTimeout>> = [];
+    // 远程页正常显示满一段时间才归还自动重开次数;页面在此之前失效则继续消耗剩余次数。
+    let healthyTimer: ReturnType<typeof setTimeout> | undefined;
     // 状态机见 createGhostThemeInjector:换肤误触发去重、dom-ready 无条件重灌。
     // 基线用设置卡片色(buildGhostSettingsThemeCss),与宿主卡片无缝。
     const injector = createGhostThemeInjector(webview, buildSettingsThemeCss);
@@ -221,6 +251,10 @@ function SettingsWebviewBody({
       clearTimeout(loadingTimer);
       setShowLoading(false);
       webview.style.opacity = '1';
+      if (remoteDeviceId && healthyTimer === undefined)
+        healthyTimer = setTimeout(() => {
+          if (!disposed) setAutoReopens(0);
+        }, REMOTE_HEALTHY_RESET_MS);
     };
     // 自适应量高:宿主主动 executeJavaScript 读 guest 文档高度(零桥模型
     // 不破——是嵌入方读,不是 guest 上行);返回值不受信,非数字丢弃、
@@ -363,6 +397,7 @@ function SettingsWebviewBody({
       clearTimeout(loadingTimer);
       if (themeTimer !== null) clearTimeout(themeTimer);
       for (const timer of measureTimers) clearTimeout(timer);
+      clearTimeout(healthyTimer);
       unobserveTheme();
       if (resizeDebounce !== null) clearTimeout(resizeDebounce);
       webview.removeEventListener('dom-ready', onDomReady);
@@ -398,19 +433,34 @@ function SettingsWebviewBody({
     );
     return () => clearTimeout(timer);
   }, [directory]);
+  const autoReopening =
+    failure === 'unavailable' &&
+    !!remoteDeviceId &&
+    !writeUnconfirmed &&
+    autoReopens < REMOTE_AUTO_REOPEN_DELAYS_MS.length;
+  useEffect(() => {
+    if (!autoReopening || !windowShown) return;
+    const timer = setTimeout(() => {
+      setAutoReopens((count) => count + 1);
+      setGeneration((g) => g + 1);
+      setFailure(null);
+    }, REMOTE_AUTO_REOPEN_DELAYS_MS[autoReopens]);
+    return () => clearTimeout(timer);
+  }, [autoReopening, autoReopens, windowShown]);
 
   const issue = (failure || writeUnconfirmed) && (
     <SettingsIssue
       failure={failure}
       writeUnconfirmed={writeUnconfirmed}
       onReload={() => {
+        setAutoReopens(0);
         setGeneration((g) => g + 1);
         setFailure(null);
         setWriteUnconfirmed(false);
       }}
     />
   );
-  if (failure) return issue;
+  if (failure) return autoReopening ? <RemoteReopening /> : issue;
   const answerDirectory = async (path: string | null) => {
     if (directory?.request.id === answeredDirectory.current) return;
     if (!directory || remoteView.current !== directory.viewId)
@@ -495,12 +545,7 @@ export function GhostSettingsWebview({
   const releaseRepository = getGhostGithubReleaseRepository(manifest);
   return (
     <div
-      className={cn(
-        'flex min-w-0 max-w-full flex-col gap-3 rounded-xl border px-5 py-4',
-        appearance === 'plugin'
-          ? 'border-[color-mix(in_srgb,var(--border-default)_72%,transparent)] bg-[color-mix(in_srgb,var(--surface-elevated)_82%,var(--surface))]'
-          : 'border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]',
-      )}
+      className="flex min-w-0 max-w-full flex-col gap-3 rounded-xl border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)] px-5 py-4"
     >
       {!account && (
         <div className="flex items-center gap-2">

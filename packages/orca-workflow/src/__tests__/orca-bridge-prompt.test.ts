@@ -10,7 +10,7 @@ describe('renderOrcaLeadSystemPrompt', () => {
   const channelDisclosureRule =
     'label every delegated task with its actual execution channel: Orca Worker or native subagent.';
   const toolSurfaceRule =
-    'Tools: get_workspace_info, create_worker, create_workers, send_to_worker, interrupt_worker, get_worker_queue_status, update_queued_message, cancel_queued_message, merge_queued_messages, steer_queued_message, move_queued_message, update_worker.';
+    'Tools: get_workspace_info, list_available_models, create_worker, create_workers, send_to_worker, set_worker_runtime, interrupt_worker, get_worker_queue_status, update_queued_message, cancel_queued_message, merge_queued_messages, steer_queued_message, move_queued_message, update_worker.';
   const queueOrderRule =
     'Queue order: the worker queue is FIFO, so a later order runs after the earlier ones. To run an order sooner: steer_queued_message inserts a queued message into the worker\'s current turn, move_queued_message moves it to position 0 (front), and a more urgent order you send while the worker is busy should go out with delivery=steer instead of queueing. A send_to_worker reply carrying steer_fallback_reason was queued, not steered — it is not prioritized yet: promote it with move_queued_message to position 0 before you end the turn. merge_queued_messages combines related messages but keeps the earliest position and never reorders. QUEUE_CHANGED from merge_queued_messages means the queue moved under you: re-read get_worker_queue_status and retry.';
   const explicitCreationBoundary =
@@ -176,7 +176,7 @@ describe('renderOrcaLeadSystemPrompt', () => {
     const prompt = renderOrcaLeadSystemPrompt(null);
 
     expect(prompt).toContain(
-      'Use interrupt_worker only when the active task must not continue and the new instruction must replace it. To correct or add to a running order, use send_to_worker with delivery=steer plus an explicit "supersedes <what>" note; a steered message cannot be recalled — make it complete. For later work on an idle worker, plain send_to_worker.',
+      'Use interrupt_worker only when the active task must not continue and the new instruction must replace it. To correct or add to a running order, use send_to_worker with delivery=steer plus an explicit "supersedes <what>" note; a steered message cannot be recalled — make it complete. A worker is idle for this purpose only when its own queue is empty and the terminal state you are acting on belongs to the order you mean to change; a worker that already moved on to a later queued order has no report for it yet, so treat that order as still open and correct it with delivery=steer (or revise the queued message), never as plain send_to_worker on the strength of the previous order\'s ready state.',
     );
     expect(prompt).toContain(
       'If get_workspace_info shows queued_count > 0 or queue_paused=true, call get_worker_queue_status first, then revise or withdraw one pending message, merge related messages, or send a separate task.',
@@ -213,6 +213,15 @@ describe('renderOrcaLeadSystemPrompt', () => {
     expect(prompt).toContain('send it directly with send_to_worker on server cindy_orca');
     expect(prompt).toContain('use send_to_worker with target_session_id=session-1');
     expect(prompt).not.toContain('target_session_id=worker-1');
+  });
+
+  // 2026-12-02 回归：Lead 系统提示词需指引其按用户意图优先查看 custom_routes 并通过 model_group 派活/换模型。
+  it('guides the Lead to discover custom_routes via list_available_models and pass model_group', () => {
+    const prompt = renderOrcaLeadSystemPrompt(null);
+    expect(prompt).toContain('list_available_models');
+    expect(prompt).toContain('custom_routes');
+    expect(prompt).toContain('model_group');
+    expect(prompt).toContain('set_worker_runtime');
   });
 });
 

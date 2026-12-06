@@ -1,10 +1,19 @@
 // @vitest-environment jsdom
 // #8998: exercise the real preview + production sidebar listener; existing gesture
 // tests do not cover document -> window propagation. Fake time covers preview exit.
-import React, { useState } from 'react';
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import {
+  __resetGlobalTabsForTest,
+  addGlobalPluginTab,
+  isPluginMaximizedPlacement,
+  rememberPluginMaximized,
+} from '@/features/right-sidebar/globalTabs';
+import { _resetStore, getBucket, importTabSnapshot, subscribe as subscribeTabStore } from '@/features/right-sidebar/store';
 import { MermaidLightbox } from '../../chat/MermaidLightbox';
+import { useRememberedPluginMaximize } from '../useRememberedPluginMaximize';
 import { useRightSidebarMaximizeEscape } from '../useRightSidebarMaximizeEscape';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -117,5 +126,114 @@ describe('right sidebar Escape ownership', () => {
       act(() => { vi.advanceTimersByTime(200); });
       expect(onClose).not.toHaveBeenCalled();
     } finally { foreground.remove(); }
+  });
+});
+
+// 测试价值
+// - 生产入口与可观察结果:useRememberedPluginMaximize + useRightSidebarMaximizeEscape(MainLayout
+//   同款组合)与真实 globalTabs localStorage;可观察的是插件页签被用户最大化后,换任务 / 重启再成为
+//   当前页签时自动最大化,侧栏收起期间不抢,用户按 Esc 还原后不再自动最大化。
+// - Bug / 规则依据:用户反馈插件右侧页签每次换任务都要重新点全屏(2026-11-30)。
+// - 现有覆盖缺口:原最大化态只在内存,上方用例只覆盖 Esc 归属,不覆盖跨任务记忆。
+// - 最小失败输入:插件全局页签 g_castle,点最大化 → 卸载重挂(读回存档)→ 再选中该页签。
+// - tier:unit(jsdom localStorage)。
+describe('plugin tab maximize memory', () => {
+  // 与 RightSidebarShell 相同的上报时序:当前页签在子组件 effect 里上报(早于父级 effect);
+  // 任务页签未加载完时先落在全局页签上,加载完换成任务自己的激活页签。
+  function ActiveTabReporter({ sessionId, tabId, onChange }: {
+    sessionId: string | null;
+    tabId: string | null;
+    onChange: (tabId: string | null) => void;
+  }) {
+    const bucket = useSyncExternalStore(subscribeTabStore, () => getBucket(sessionId));
+    const active = bucket.hydrated && bucket.activeTabId ? bucket.activeTabId : tabId;
+    useEffect(() => { onChange(active); }, [active, onChange]);
+    return null;
+  }
+  function Harness({ tabId, canMaximize, sessionId = null }: {
+    tabId: string | null;
+    canMaximize: boolean;
+    sessionId?: string | null;
+  }) {
+    const [maximized, setMaximized] = useState(false);
+    const memory = useRememberedPluginMaximize({ sessionId, maximized, setMaximized, canMaximize });
+    useRightSidebarMaximizeEscape(maximized, memory.exitMaximize);
+    return <>
+      <ActiveTabReporter sessionId={sessionId} tabId={tabId} onChange={memory.onActiveTabChange} />
+      <output data-testid="plugin-maximized">{String(maximized)}</output>
+      <button type="button" onClick={memory.toggleMaximize}>toggle</button>
+    </>;
+  }
+  const shown = () => screen.getByTestId('plugin-maximized').textContent;
+
+  // PR #14107 review:任务页签加载期间 Shell 暂把全局插件页当当前页签,不能据此最大化,
+  // 否则加载出的内置页签被留在最大化里。最小输入:有记忆的全局页 + 未加载的任务桶。
+  it('waits for the task tabs to load before restoring a remembered maximize', () => {
+    window.localStorage.clear();
+    __resetGlobalTabsForTest();
+    _resetStore();
+    setDataOwnerGeneration('owner-a', 1);
+    const tabId = addGlobalPluginTab('castle')!.id;
+    rememberPluginMaximized('castle', true);
+
+    const view = render(<Harness tabId={tabId} sessionId="s1" canMaximize />);
+    expect(shown()).toBe('false');
+    act(() => {
+      importTabSnapshot({
+        sessionId: 's1',
+        tabs: [{ id: 'files-1', kind: 'file-browser', state: {} }],
+        activeTabId: 'files-1',
+        persistable: false,
+      });
+    });
+    expect(shown()).toBe('false');
+    view.unmount();
+
+    // 任务没有自己的页签时全局插件页仍是当前页签:加载完成后照常恢复。
+    render(<Harness tabId={tabId} sessionId="s2" canMaximize />);
+    expect(shown()).toBe('false');
+    act(() => {
+      importTabSnapshot({ sessionId: 's2', tabs: [], activeTabId: null, persistable: false });
+    });
+    expect(shown()).toBe('true');
+    _resetStore();
+    __resetGlobalTabsForTest();
+    window.localStorage.clear();
+  });
+
+  it('restores a user-maximized plugin tab after remount and forgets it on Escape', () => {
+    window.localStorage.clear();
+    __resetGlobalTabsForTest();
+    setDataOwnerGeneration('owner-a', 1);
+    const tabId = addGlobalPluginTab('castle')!.id;
+
+    const first = render(<Harness tabId={tabId} canMaximize />);
+    expect(shown()).toBe('false');
+    fireEvent.click(screen.getByText('toggle'));
+    expect(shown()).toBe('true');
+    first.unmount();
+
+    // 换任务 / 重启:内存态丢失,只剩存档;侧栏收起时不自动最大化,展开后恢复。
+    __resetGlobalTabsForTest();
+    const second = render(<Harness tabId={tabId} canMaximize={false} />);
+    expect(shown()).toBe('false');
+    second.rerender(<Harness tabId={tabId} canMaximize />);
+    expect(shown()).toBe('true');
+
+    // 用户亲手还原(Esc)= 忘掉;切走再切回不再自动最大化。
+    escape();
+    expect(shown()).toBe('false');
+    expect(isPluginMaximizedPlacement('castle')).toBe(false);
+    second.rerender(<Harness tabId={null} canMaximize />);
+    second.rerender(<Harness tabId={tabId} canMaximize />);
+    expect(shown()).toBe('false');
+
+    // 非插件页签上点最大化不写任何插件记忆。
+    second.rerender(<Harness tabId="file-browser-1" canMaximize />);
+    fireEvent.click(screen.getByText('toggle'));
+    expect(shown()).toBe('true');
+    expect(isPluginMaximizedPlacement('castle')).toBe(false);
+    __resetGlobalTabsForTest();
+    window.localStorage.clear();
   });
 });

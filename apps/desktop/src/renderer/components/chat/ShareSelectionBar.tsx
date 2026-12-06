@@ -217,7 +217,7 @@ export function ShareSelectionBar({
         onClick={toggleAll}
         disabled={busy !== null || shareableMessageIds.length === 0}
         className={cn(
-          'inline-flex h-8 shrink-0 items-center gap-2 rounded-full border px-3 text-13 font-medium transition-colors',
+          'inline-flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-full border px-3 text-13 font-medium transition-colors',
           'outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
           'border-[var(--border-default)] bg-[var(--surface-chip)] text-[var(--text-primary)]',
           'hover:bg-[var(--surface-hover)] disabled:cursor-default disabled:opacity-50',

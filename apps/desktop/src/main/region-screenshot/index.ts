@@ -29,6 +29,7 @@ import {
   REGION_SCREENSHOT_CHANNEL as C,
   type RegionRect,
   type RegionScreenshotAction,
+  type RegionScreenshotComposeTarget,
 } from '../../shared/regionScreenshot';
 import { handOffScreenshotToTask, registerScreenshotComposeIpc } from './compose';
 import { OverlayPool } from './overlays';
@@ -48,9 +49,11 @@ import { registerRecordingAudioIpc } from './recordingAudio';
 /**
  * 全局框选截图: 用户在「键盘快捷键」里可改的 region-screenshot 快捷键 →
  * 定格所有显示器 (同时拍下窗口列表) → 每块屏一个按需创建、隐藏复用的框选浮层 → 选区、标注后
- * 复制 / 保存 / 贴图, 或交给 Cindy 新任务 (问 / 翻译 / 解释 / 提取文字)。
+ * 复制 / 保存 / 贴图, 或交给 Cindy 新任务 (问 / 翻译 / 解释 / 提取文字)、添加到输入框。
+ * 主窗口输入框「+」菜单也能发起截图, 完成 (✓) 时除复制外还添加到发起的输入框。
  *
- * 只在 macOS / Windows 启用 (registry 的 platforms 决定)。快捷键在设置页录制
+ * 快捷键仅在 macOS / Windows / Linux X11 启用; 输入框「+」入口只认 macOS / Windows
+ * (Linux 没有窗口识别 helper, 该入口也未在 Linux 验证)。快捷键在设置页录制
  * 期间暂时注销, 让录制能收到当前组合; 注册失败 (多为被其它应用占用) 上报给
  * app-shortcuts, 设置页在该行提示。
  */
@@ -87,7 +90,7 @@ export function initRegionScreenshot(): void {
   editor.registerIpc();
   recordingPreview.registerIpc();
   registerPinIpc();
-  registerScreenshotComposeIpc();
+  registerScreenshotComposeIpc(startFromComposer);
   pool.setGoneHandler((overlay) => {
     if (active?.owns(overlay)) active.close();
   });
@@ -215,7 +218,14 @@ function registerIpc(): void {
     active?.setTranslationLanguage(event.sender, event.senderFrame, token, value) ?? false);
 }
 
-async function startRegionScreenshot(): Promise<void> {
+function startFromComposer(target: RegionScreenshotComposeTarget): boolean {
+  if (process.platform !== 'darwin' && process.platform !== 'win32') return false;
+  if (isAppSessionBoundaryPending() || active || starting) return false;
+  void startRegionScreenshot(target);
+  return true;
+}
+
+async function startRegionScreenshot(composerTarget: RegionScreenshotComposeTarget | null = null): Promise<void> {
   if (isAppSessionBoundaryPending()) return;
   const ownerScope = activeOwnerScopeKey();
   if (active || starting) return;
@@ -290,19 +300,19 @@ async function startRegionScreenshot(): Promise<void> {
         totalMs: Date.now() - startedAt, captureMs, snapshotMs, backend, fallbackReason,
         displayCount: captures.length,
       }),
-      openEditor: (image, display, selection) => editor.open(image, display, selection, ownerScope),
+      openEditor: (image, display, selection) => editor.open(image, display, selection, ownerScope, composerTarget),
       openRecording: (bytes, format, display) => recordingPreview.open(bytes, format, display, ownerScope),
       onResult: (value) => {
         result = value;
         lastRegions.set(value.display.id, value.selection);
-        void runAction({ ...value, ownerScope });
+        void runAction({ ...value, ownerScope, composerTarget });
       },
       onClosed: () => {
         if (active === session) active = null;
         // export() 先结束会话再回传结果, 等这一轮同步代码走完再决定焦点去向。
         queueMicrotask(() => {
           const action = (result as RegionScreenshotResult | null)?.action ?? null;
-          if (snap.frontmostPid !== null && !session.hasEditor && !takesFocus(action)) {
+          if (snap.frontmostPid !== null && !session.hasEditor && !takesFocus(action, composerTarget)) {
             void sessionHelper.activate(snap.frontmostPid).finally(() => sessionHelper.dispose());
           } else {
             sessionHelper.dispose();
@@ -335,14 +345,16 @@ async function startRegionScreenshot(): Promise<void> {
 }
 
 /** 这些动作之后焦点本该留在 Cindy (主窗口 / 保存框), 不还给截图前的应用。 */
-function takesFocus(action: RegionScreenshotAction | null): boolean {
-  return action === 'save' || isRegionScreenshotAiAction(action);
+function takesFocus(action: RegionScreenshotAction | null, composerTarget: RegionScreenshotComposeTarget | null): boolean {
+  return action === 'save' || isRegionScreenshotAiAction(action) || (action === 'copy' && !!composerTarget);
 }
 
-async function runAction({ action, image, display, selection, ownerScope, translationLanguage }: RegionScreenshotResult) {
+async function runAction({ action, image, display, selection, ownerScope, translationLanguage, composerTarget }: RegionScreenshotResult) {
   try {
     if (action === 'copy') {
       clipboard.writeImage(image);
+      // 从输入框发起的截图: 完成时同时添加回该输入框。
+      if (composerTarget) await handOffScreenshotToTask(image, 'attach', ownerScope, undefined, composerTarget);
     } else if (action === 'save') {
       await saveScreenshotImage(image);
     } else if (action === 'pin') {
@@ -353,7 +365,7 @@ async function runAction({ action, image, display, selection, ownerScope, transl
         height: Math.max(1, Math.round(selection.height)),
       }, ownerScope);
     } else {
-      await handOffScreenshotToTask(image, action, ownerScope, translationLanguage);
+      await handOffScreenshotToTask(image, action, ownerScope, translationLanguage, action === 'attach' ? composerTarget : null);
     }
   } catch (error) {
     log.warn('screenshot action failed', { action, error });

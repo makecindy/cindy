@@ -1,3 +1,4 @@
+import Darwin
 import ExpoModulesCore
 import CindyAgentNetNative
 
@@ -77,6 +78,12 @@ public final class CindyAgentNetModule: Module {
     }.runOnQueue(.main)
     AsyncFunction("updateLan") { (id: String, raw: String) throws in self.lan[id]?.update(try self.lanText(raw)) }.runOnQueue(.main)
     AsyncFunction("stopLan") { (id: String) in self.lan.removeValue(forKey: id)?.close() }.runOnQueue(.main)
+    AsyncFunction("localIpAddresses") { () -> [String] in
+      Self.enumerateLocalIpAddresses()
+    }.runOnQueue(waitQueue)
+    AsyncFunction("resolveHost") { (host: String, promise: Promise) in
+      self.waitQueue.async { promise.resolve(Self.resolveIpv4Host(host)) }
+    }
     AsyncFunction("create") { (options: String) throws -> String in
       guard !self.destroyed, self.handles.count < 16 else { throw self.failure("AGENT_NET_ENGINE_LIMIT") }
       let data = try self.input(options)
@@ -200,5 +207,62 @@ public final class CindyAgentNetModule: Module {
   }
   private func failure(_ code: String) -> NSError {
     NSError(domain: "CindyAgentNet", code: 1, userInfo: [NSLocalizedDescriptionKey: code])
+  }
+  /// 枚举所有已启用非回环网卡（含 Wi-Fi `en*`、蜂窝 `pdp_ip*`、VPN/Tailscale `utun*`）的可用 IPv4/IPv6 地址。
+  /// `expo-network` 的 `getIpAddressAsync()` 仅读取 `AF_INET && en*`，会漏掉蜂窝、Tailscale 及全部 IPv6 候选。
+  private static func enumerateLocalIpAddresses() -> [String] {
+    var ifaddr: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return [] }
+    defer { freeifaddrs(first) }
+    var results: [String] = []
+    var seen = Set<String>()
+    var ptr: UnsafeMutablePointer<ifaddrs>? = first
+    while let current = ptr {
+      defer { ptr = current.pointee.ifa_next }
+      let flags = current.pointee.ifa_flags
+      guard (flags & UInt32(IFF_UP)) != 0, (flags & UInt32(IFF_LOOPBACK)) == 0,
+            let sa = current.pointee.ifa_addr else { continue }
+      let family = Int32(sa.pointee.sa_family)
+      guard family == AF_INET || family == AF_INET6 else { continue }
+      var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+      guard getnameinfo(sa, socklen_t(sa.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+      let raw = String(cString: host)
+      let ip = raw.split(separator: "%", maxSplits: 1).first.map(String.init) ?? raw
+      guard isUsableLocalCandidate(ip, ipv6: family == AF_INET6), seen.insert(ip).inserted else { continue }
+      results.append(ip)
+      if results.count >= 16 { break }
+    }
+    return results
+  }
+  private static func isUsableLocalCandidate(_ ip: String, ipv6: Bool) -> Bool {
+    if ip.isEmpty { return false }
+    if !ipv6 {
+      return ip != "0.0.0.0" && !ip.hasPrefix("127.") && !ip.hasPrefix("169.254.")
+    }
+    let lower = ip.lowercased()
+    if lower == "::" || lower == "::1" || lower.hasPrefix("::ffff:") || lower.hasPrefix("ff") { return false }
+    if lower.hasPrefix("fe8") || lower.hasPrefix("fe9") || lower.hasPrefix("fea") || lower.hasPrefix("feb") { return false }
+    return true
+  }
+  /// 非阻塞系统 IPv4 解析（用于检测透明代理 Fake-IP `198.18.0.0/15`，普通网络与局域网域名不受影响）。
+  private static func resolveIpv4Host(_ host: String) -> String? {
+    guard !host.isEmpty, host.utf8.count <= 253 else { return nil }
+    var hints = addrinfo()
+    hints.ai_family = AF_INET
+    hints.ai_socktype = SOCK_DGRAM
+    var res: UnsafeMutablePointer<addrinfo>?
+    guard getaddrinfo(host, nil, &hints, &res) == 0, let first = res else { return nil }
+    defer { freeaddrinfo(first) }
+    var ptr: UnsafeMutablePointer<addrinfo>? = first
+    while let current = ptr {
+      defer { ptr = current.pointee.ai_next }
+      guard let sa = current.pointee.ai_addr, Int32(sa.pointee.sa_family) == AF_INET else { continue }
+      var buf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+      if getnameinfo(sa, socklen_t(sa.pointee.sa_len), &buf, socklen_t(buf.count), nil, 0, NI_NUMERICHOST) == 0 {
+        let resolved = String(cString: buf)
+        if !resolved.isEmpty { return resolved }
+      }
+    }
+    return nil
   }
 }

@@ -49,6 +49,9 @@ async function revokePluginAppServers(): Promise<void> { await host?.revokePlugi
 async function stopPluginAppInstance(instance: string): Promise<void> {
   await host?.revokePluginConnections(instance);
 }
+function hasActivePluginAppInstance(instance: string): boolean {
+  return host?.hasActivePluginViews(instance) ?? false;
+}
 
 function resetAppServers(): void {
   pagePermissionGrants.clearServers(new Set(configs.keys()));
@@ -66,5 +69,5 @@ async function mcpAppModelContext(sessionId: string): Promise<McpAppModelContext
   );
 }
 
-return { setMcpAppsHost, getMcpAppsHost, registerAppServer, clearAppServerConfigs, readAppServer, appServerIds, replacePluginAppServers, revokePluginAppServers, stopPluginAppInstance, resetAppServers, mcpAppModelContext };
+return { setMcpAppsHost, getMcpAppsHost, registerAppServer, clearAppServerConfigs, readAppServer, appServerIds, replacePluginAppServers, revokePluginAppServers, stopPluginAppInstance, hasActivePluginAppInstance, resetAppServers, mcpAppModelContext };
 }

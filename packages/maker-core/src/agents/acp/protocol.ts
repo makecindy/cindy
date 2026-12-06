@@ -9,6 +9,9 @@
  * agent (DSH, Gemini, ...) or about plugins.
  */
 
+import { isIP } from 'node:net';
+import type { GenerationTrace } from '@cindy/maker-shared/usage-format';
+
 export const ACP_PROTOCOL_VERSION = 1;
 
 /** JSON-RPC error codes defined by ACP v1 on top of the JSON-RPC 2.0 reserved range. */
@@ -58,35 +61,84 @@ export const ACP_PERMISSION_GATE_SCOPE = 'all-tool-calls';
 /**
  * Cindy extension (docs/dev-rules/protocol-compatibility/plugin-harnesses.md 引擎账号): an entry may
  * classify a JSON-RPC error of `session/new|load|resume|prompt` as
- * `error.data._meta.cindy = { kind, resetsAt?, model? }` so Cindy can cool the account and move the
- * task to another one. Unknown kinds are ordinary errors.
+ * `error.data._meta.cindy = { kind, resetsAt?, model?, proxy? }` so Cindy can distinguish account
+ * limits, sign-in failures, service overload and upstream/proxy connectivity failures. Unknown kinds
+ * are ordinary errors.
  */
-export type AcpCindyErrorKind = 'usage-limit' | 'auth-required' | 'overloaded';
+export type AcpCindyErrorKind = 'usage-limit' | 'auth-required' | 'overloaded' | 'network-error';
 export interface AcpCindyError {
   kind: AcpCindyErrorKind;
   /** Unix epoch milliseconds at which the usage limit resets. */
   resetsAt?: number;
   model?: string;
+  /** Sanitized outbound proxy endpoint (`host:port` or `scheme://host:port`, never userinfo). */
+  proxy?: string;
+}
+
+const ACP_PROXY_HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+const ACP_PROXY_PORT_RE = /^[1-9]\d{0,4}$/;
+const ACP_PROXY_PROTOCOLS = new Set(['http:', 'https:', 'socks5:', 'socks5h:', 'socks:']);
+
+function isValidAcpProxyHost(host: string): boolean {
+  if (!host || host.length > 255) return false;
+  if (host.startsWith('[') && host.endsWith(']')) {
+    return isIP(host.slice(1, -1)) === 6;
+  }
+  return isIP(host) === 4 || ACP_PROXY_HOSTNAME_RE.test(host);
+}
+
+function isValidAcpProxyPort(rawPort: string): boolean {
+  if (!ACP_PROXY_PORT_RE.test(rawPort)) return false;
+  const port = Number(rawPort);
+  return port >= 1 && port <= 65535;
+}
+
+function sanitizeAcpProxy(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  // eslint-disable-next-line no-control-regex
+  if (!trimmed || trimmed.length > 256 || /[\u0000-\u001f\u007f\s]/.test(trimmed)) return undefined;
+  const colonIdx = trimmed.lastIndexOf(':');
+  if (colonIdx > 0 && !trimmed.includes('://')) {
+    const host = trimmed.slice(0, colonIdx);
+    const port = trimmed.slice(colonIdx + 1);
+    if (isValidAcpProxyHost(host) && isValidAcpProxyPort(port)) return `${host}:${port}`;
+    return undefined;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (!ACP_PROXY_PROTOCOLS.has(parsed.protocol)) return undefined;
+    if (!isValidAcpProxyHost(parsed.hostname)) return undefined;
+    if (parsed.port !== '' && !isValidAcpProxyPort(parsed.port)) return undefined;
+    // Reject explicit port 0 (WHATWG URL clears default ports but keeps ":0" as port "0").
+    const hostAuthority = parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
+    return `${parsed.protocol}//${hostAuthority}`;
+  } catch {
+    return undefined;
+  }
 }
 
 export function readAcpCindyError(data: unknown): AcpCindyError | null {
   const meta = asRecord(asRecord(asRecord(data)._meta).cindy);
   const kind = meta.kind;
-  if (kind !== 'usage-limit' && kind !== 'auth-required' && kind !== 'overloaded') return null;
+  if (kind !== 'usage-limit' && kind !== 'auth-required' && kind !== 'overloaded' && kind !== 'network-error') return null;
   const resetsAt = meta.resetsAt;
   const model = meta.model;
+  const proxy = kind === 'network-error' ? sanitizeAcpProxy(meta.proxy) : undefined;
   return {
     kind,
     ...(kind === 'usage-limit' && typeof resetsAt === 'number' && Number.isSafeInteger(resetsAt) && resetsAt > 0
       ? { resetsAt } : {}),
     ...(typeof model === 'string' && model.length > 0 && model.length <= 256 ? { model } : {}),
+    ...(proxy ? { proxy } : {}),
   };
 }
 
 /**
  * Turn-error fields Cindy's failure policy already understands (usage limit with its reset time,
  * overloaded service) for a classified agent error. A failed sign-in is carried by the turn's
- * `acp-auth-required` reason instead, so it never enters the built-in engines' login retries.
+ * `acp-auth-required` reason instead, so it never enters the built-in engines' login retries;
+ * connectivity failures stay out of account quota/overload cooling.
  */
 export function acpCindyErrorSignals(error: AcpCindyError): Record<string, unknown> {
   switch (error.kind) {
@@ -95,6 +147,7 @@ export function acpCindyErrorSignals(error: AcpCindyError): Record<string, unkno
     case 'overloaded':
       return { errorStatus: 529 };
     case 'auth-required':
+    case 'network-error':
       return {};
   }
 }
@@ -118,7 +171,7 @@ export interface AcpAgentCapabilities {
   loadSession: boolean;
   promptCapabilities: { image: boolean; audio: boolean; embeddedContext: boolean };
   mcpCapabilities: { http: boolean; sse: boolean };
-  sessionCapabilities: { resume: boolean; close: boolean; list: boolean; additionalDirectories: boolean };
+  sessionCapabilities: { resume: boolean; close: boolean; list: boolean; additionalDirectories: boolean; systemPrompt: boolean };
 }
 
 export interface AcpAuthMethod { id: string; name: string; type?: string }
@@ -136,7 +189,30 @@ export interface AcpInitializeResult {
   permissionGate: boolean;
 }
 
+export interface AcpReferencePrice {
+  currency: 'USD' | 'CNY';
+  inputPerMtok?: number;
+  outputPerMtok?: number;
+  cacheReadPerMtok?: number;
+  cacheWritePerMtok?: number;
+}
+
+/** An ACP endpoint may quote this exact select value in currency units per million tokens. */
+function parseReferencePrice(raw: unknown): AcpReferencePrice | undefined {
+  const price = asRecord(raw);
+  if (price.currency !== 'USD' && price.currency !== 'CNY') return undefined;
+  const result: AcpReferencePrice = { currency: price.currency };
+  for (const key of ['inputPerMtok', 'outputPerMtok', 'cacheReadPerMtok', 'cacheWritePerMtok'] as const) {
+    const rate = price[key];
+    if (rate === undefined) continue;
+    if (typeof rate !== 'number' || !Number.isFinite(rate) || rate < 0) return undefined;
+    result[key] = rate;
+  }
+  return result;
+}
+
 export interface AcpConfigSelectOption {
+  referencePrice?: AcpReferencePrice;
   value: string;
   name: string;
   description?: string;
@@ -166,6 +242,35 @@ export interface AcpTurnUsage {
   outputTokens: number;
   cacheReadTokens: number;
   cacheCreationTokens: number;
+}
+
+export interface AcpPromptUsageReceipt {
+  usage: AcpTurnUsage;
+  usageModel: string;
+  usagePrice?: AcpReferencePrice;
+}
+
+/**
+ * Display-only generation timing emitted alongside `acp/prompt_end` so message-level
+ * `turnUsageDetails` can render post-turn tok/s and the speed curve without altering
+ * the pure token counts in `usage`.
+ */
+export interface AcpTurnTiming {
+  durationMs?: number;
+  turnDurationMs?: number;
+  generationTrace?: GenerationTrace;
+}
+
+/**
+ * Optional Cindy extension (`usage_update._meta.cindy.requestUsage`): per-LLM-request
+ * output reported mid-turn by a plugin engine that can observe individual model calls.
+ * Display/speed calibration only; billing and usage ledgers continue to settle on
+ * `PromptResponse.usage`.
+ */
+export interface AcpCindyRequestUsage {
+  outputTokens: number;
+  thoughtTokens?: number;
+  durationMs?: number;
 }
 
 export type AcpToolCallStatus = 'pending' | 'in_progress' | 'completed' | 'failed';
@@ -245,6 +350,7 @@ export function normalizeInitializeResult(raw: unknown): AcpInitializeResult {
         additionalDirectories: capabilityPresent(session.additionalDirectories)
           || capabilityPresent(sessionSnake.additionalDirectories)
           || capabilityPresent(sessionSnake.additional_directories),
+        systemPrompt: capabilityPresent(session.systemPrompt),
       },
     },
     ...(typeof prompt.image === 'boolean' ? { reportedImageInput: prompt.image } : {}),
@@ -272,7 +378,8 @@ function normalizeSelectOption(raw: unknown, group?: string): AcpConfigSelectOpt
   const name = asNonEmptyString(option.name);
   if (!value || !name) return null;
   const description = asNonEmptyString(option.description);
-  return { value, name, ...(description ? { description } : {}), ...(group ? { group } : {}) };
+  const price = parseReferencePrice(asRecord(asRecord(option._meta).cindy).referencePrice);
+  return { value, name, ...(price ? { referencePrice: price } : {}), ...(description ? { description } : {}), ...(group ? { group } : {}) };
 }
 
 /** Flattens grouped select options and drops invalid entries (schema: skip-invalid-items). */
@@ -392,11 +499,48 @@ export function normalizeTurnUsage(raw: unknown): AcpTurnUsage | undefined {
   const cacheReadTokens = tokenCount(usage.cachedReadTokens) ?? 0;
   const cacheCreationTokens = tokenCount(usage.cachedWriteTokens) ?? 0;
   const cached = cacheReadTokens + cacheCreationTokens;
-  const inputIncludesCache = cached > 0 && tokenCount(usage.totalTokens) === input + outputTokens;
+  const thoughtTokens = tokenCount(usage.thoughtTokens) ?? tokenCount(usage.reasoningTokens) ?? 0;
+  const totalTokens = tokenCount(usage.totalTokens);
+  const inputIncludesCache =
+    cached > 0 &&
+    totalTokens !== null &&
+    (totalTokens === input + outputTokens ||
+      (thoughtTokens > 0 && totalTokens === input + outputTokens + thoughtTokens));
   return {
     inputTokens: inputIncludesCache ? Math.max(0, input - cached) : input,
     outputTokens,
     cacheReadTokens,
     cacheCreationTokens,
+  };
+}
+
+/**
+ * Reasoning/thinking token share of a `session/prompt` result (`PromptResponse.usage.thoughtTokens`),
+ * kept separate from `AcpTurnUsage` so existing ledger shapes stay unchanged while the speed meter
+ * calibrates thinking summaries against real counts.
+ */
+export function normalizeTurnThoughtTokens(raw: unknown): number | undefined {
+  const usage = asRecord(asRecord(raw).usage);
+  const thought = tokenCount(usage.thoughtTokens) ?? tokenCount(usage.reasoningTokens);
+  if (thought === null) return undefined;
+  const output = tokenCount(usage.outputTokens);
+  return output !== null ? Math.min(output, thought) : thought;
+}
+
+/** Reads optional `usage_update._meta.cindy.requestUsage` emitted by compatible ACP plugins. */
+export function readAcpCindyRequestUsage(update: unknown): AcpCindyRequestUsage | null {
+  const raw = asRecord(asRecord(asRecord(asRecord(update)._meta).cindy).requestUsage);
+  const output = tokenCount(raw.outputTokens);
+  if (output === null || output <= 0) return null;
+  const outputTokens = Math.floor(output);
+  if (outputTokens <= 0) return null;
+  const thought = tokenCount(raw.thoughtTokens) ?? tokenCount(raw.reasoningTokens);
+  const duration = typeof raw.durationMs === 'number' && Number.isFinite(raw.durationMs) && raw.durationMs > 0
+    ? raw.durationMs
+    : undefined;
+  return {
+    outputTokens,
+    ...(thought !== null ? { thoughtTokens: Math.min(outputTokens, Math.floor(thought)) } : {}),
+    ...(duration !== undefined ? { durationMs: duration } : {}),
   };
 }

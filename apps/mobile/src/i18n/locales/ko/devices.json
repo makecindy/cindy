@@ -53,6 +53,172 @@
       "memory": "메모리",
       "lastSeen": "최근 접속",
       "deviceId": "기기 ID"
+    },
+    "platform": {
+      "macos": "macOS",
+      "linux": "Linux",
+      "windows": "Windows",
+      "cloud": "클라우드 컴퓨터",
+      "unknown": "컴퓨터"
+    },
+    "connection": {
+      "direct": "E2EE 직접 연결",
+      "relay": "E2EE 릴레이",
+      "deviceLink": "Device Link",
+      "offline": "오프라인",
+      "pending": "경로 미확인"
+    },
+    "signal": {
+      "excellent": "매우 좋음",
+      "good": "좋음",
+      "fair": "보통",
+      "slow": "느림",
+      "unavailable": "지연 시간 미측정",
+      "rttUnavailable": "—",
+      "rtt": "{{value}} ms"
+    },
+    "transport": {
+      "udp": "UDP",
+      "webrtc": "WebRTC",
+      "websocket": "WebSocket",
+      "peerRelay": "상대 측 {{transport}}",
+      "turn": "WebRTC (TURN)"
+    },
+    "quickActionsSection": "빠른 작업",
+    "infoSection": "기기 정보",
+    "manageSection": "관리",
+    "liveStatus": {
+      "sectionTitle": "실시간 상태",
+      "refreshA11y": "실시간 상태 새로고침",
+      "loading": "실시간 상태를 불러오는 중…",
+      "updateRequired": "실시간 상태를 보려면 이 컴퓨터의 Cindy를 업데이트하세요.",
+      "unavailable": "지금은 실시간 상태를 불러올 수 없습니다.",
+      "cpuLabel": "CPU",
+      "memoryLabel": "메모리",
+      "diskLabel": "디스크",
+      "cpuValue": "{{percent}}% · {{cores}}코어",
+      "cpuCoresOnly": "{{cores}}코어",
+      "memoryValue": "여유 {{available}} / {{total}}",
+      "diskValue": "여유 {{free}} / {{total}}",
+      "activeNow": "사용 중",
+      "idleMinutes": "{{count}}분 유휴",
+      "idleHours": "{{count}}시간 유휴",
+      "onBattery": "배터리",
+      "onBatteryShort": "배터리",
+      "pluggedIn": "전원 연결됨",
+      "noRunningTasks": "유휴",
+      "runningTasksCount": "{{count}}개 실행 중",
+      "compactCpu": "CPU {{percent}}%",
+      "compactMemoryFree": "메모리 여유 {{size}}",
+      "compactDiskFree": "디스크 여유 {{size}}",
+      "availableShort": "여유",
+      "freeShort": "여유",
+      "totalAndUsed": "총 {{total}} · 사용 {{percent}}%",
+      "totalOnly": "총 {{total}}",
+      "coresMeta": "{{cores}}코어",
+      "loadMeta": "부하 {{load}}",
+      "refreshShort": "새로고침"
+    },
+    "peerUpdate": {
+      "sectionTitle": "Cindy 업데이트",
+      "checking": "업데이트 확인 중…",
+      "availableTitle": "버전 {{version}} 사용 가능",
+      "currentVersion": "현재 버전 {{version}}",
+      "action": "업데이트",
+      "actionA11y": "Cindy를 {{version}}(으)로 업데이트",
+      "downloading": "{{version}} 다운로드 중…",
+      "relaunching": "{{version}} 설치를 위해 재시작 중…",
+      "updatingShort": "업데이트 중",
+      "updatingFooter": "재시작 후 자동으로 다시 연결됩니다. 이 화면을 나가도 됩니다.",
+      "upToDate": "최신 버전입니다",
+      "recheckA11y": "업데이트 다시 확인",
+      "checkFailed": "업데이트를 확인할 수 없습니다.",
+      "listBadgeA11y": "{{name}}의 Cindy를 {{version}}(으)로 업데이트",
+      "confirm": {
+        "title": "“{{name}}”의 Cindy를 업데이트할까요?",
+        "description": "Cindy가 {{from}}에서 {{to}}(으)로 업데이트되고 해당 기기에서 재시작됩니다. 원격 연결이 잠시 끊깁니다.",
+        "busyWarning": "해당 기기에서 실행 중인 작업이나 백그라운드 작업이 재시작으로 중단됩니다.",
+        "linuxPermissionHint": "관리형 Linux 설치에서는 대상 컴퓨터에서 시스템 비밀번호를 요구할 수 있습니다.",
+        "windowsPermissionHint": "보호된 폴더에 설치된 경우 대상 컴퓨터에서 시스템 권한 확인이 필요할 수 있습니다.",
+        "action": "지금 업데이트"
+      },
+      "feedback": {
+        "started": "“{{name}}”을(를) {{version}}(으)로 업데이트하는 중입니다",
+        "relaunching": "“{{name}}”이(가) {{version}} 설치를 위해 재시작 중입니다",
+        "versionChanged": "“{{name}}”의 사용 가능한 버전이 변경되었습니다. 다시 확인하세요.",
+        "noUpdate": "“{{name}}”에 설치할 수 있는 업데이트가 없습니다.",
+        "busy": "“{{name}}”에서 이미 업데이트가 진행 중입니다. 잠시 후 다시 시도하세요.",
+        "failed": "“{{name}}”의 Cindy를 업데이트하지 못했습니다."
+      }
+    },
+    "systemSection": "시스템 및 버전",
+    "wol": {
+      "wakeButton": "원격 깨우기",
+      "wakeA11y": "LAN으로 {{name}} 깨우기",
+      "wakingShort": "깨우는 중…",
+      "waitingShort": "연결 대기 중…",
+      "feedback": {
+        "alreadyOnline": "“{{name}}”이(가) 이미 온라인 상태입니다.",
+        "proxyUpdateRequired": "Wake-on-LAN을 사용하려면 같은 LAN의 온라인 컴퓨터에서 Cindy를 업데이트하세요.",
+        "rateLimited": "요청이 너무 많습니다. 잠시 후 다시 시도하세요.",
+        "noLanProxy": "같은 LAN에서 이 기기를 깨울 수 있는 온라인 Cindy 컴퓨터가 없습니다.",
+        "failed": "“{{name}}”을(를) 깨우지 못했습니다."
+      }
+    },
+    "iconEditor": {
+      "title": "기기 아이콘 편집",
+      "edit": "아이콘 편집",
+      "sectionLabel": "아이콘",
+      "default": "기본값으로 복원",
+      "defaultPlatformHint": "기본값(OS 플랫폼)",
+      "defaultCloudHint": "기본값(Cindy 클라우드)",
+      "ownImage": "사용자 지정 이미지",
+      "saveError": "기기 아이콘을 저장하지 못했습니다. 다시 시도하세요.",
+      "imageError": "이미지를 읽을 수 없습니다. PNG, JPG 또는 WebP 파일을 선택하세요.",
+      "cancel": "취소",
+      "save": "저장",
+      "presets": {
+        "cindy": "Cindy 클라우드",
+        "laptop": "노트북",
+        "desktop": "데스크톱",
+        "pc-case": "워크스테이션",
+        "server": "서버",
+        "cloud": "클라우드",
+        "smartphone": "휴대폰",
+        "tablet": "태블릿",
+        "terminal": "터미널",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "집",
+        "building": "사무실",
+        "briefcase": "업무",
+        "globe": "해외 리전",
+        "sparkles": "주 기기",
+        "rocket": "빌드 및 배포",
+        "wrench": "개발 및 디버그",
+        "shield": "보안 전용",
+        "bot": "AI 호스트",
+        "gamepad": "테스트 기기",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "Raspberry Pi",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "미니 PC",
+        "handheld": "핸드헬드"
+      },
+      "defaultDetectedHint": "기본값 · {{label}} 자동 인식"
     }
   },
   "common": {
@@ -269,7 +435,9 @@
     "projectActions": {
       "newTask": "새 작업",
       "allTasks": "모든 작업",
-      "search": "검색"
+      "search": "검색",
+      "archiveAll": "모든 작업 보관",
+      "unarchiveAll": "보관된 작업 모두 복원"
     },
     "taskSuggestions": {
       "connected": "컴퓨터에 연결됨",
@@ -366,7 +534,12 @@
       "close": "닫기",
       "cancelRename": "이름 변경 취소",
       "createdBy": "{{name}}이(가) 생성",
-      "ownedBy": "{{name}} 소속"
+      "ownedBy": "{{name}} 소속",
+      "orcaRemoteLead": "{{device}}에서 온 협업",
+      "createdByTask": "다른 작업에서 생성됨",
+      "createdByTaskNamed": "「{{title}}」 작업에서 생성됨",
+      "unknownDevice": "다른 컴퓨터",
+      "im": "IM 그룹"
     },
     "accounts": {
       "title": "계정 전환",
@@ -389,6 +562,7 @@
       "sortHeading": "작업 정렬",
       "projectOrderHeading": "프로젝트 정렬",
       "projectOrderManualTip": "프로젝트 행을 길게 누른 뒤 드래그하면 순서를 바꿀 수 있습니다. 그룹 안 작업은 위 정렬을 따릅니다.",
+      "pinnedOrderManualTip": "고정된 작업을 길게 누른 뒤 드래그하면 순서를 바꿀 수 있습니다.",
       "statusHeading": "작업 상태",
       "showDeviceTasks": "작업 보기",
       "openDevice": "열기",
@@ -438,13 +612,17 @@
       "view": {
         "card": "카드",
         "text": "텍스트",
-        "list": "리스트"
+        "list": "리스트",
+        "avatars": "아바타"
       },
       "taskInfoHeading": "작업 정보",
       "taskInfo": {
-        "teammate": "동반자 아바타",
-        "project": "프로젝트 아이콘 및 이름",
+        "project": "프로젝트 아이콘",
+        "projectName": "프로젝트 이름",
         "harness": "Harness 아이콘",
+        "automation": "자동화 아이콘",
+        "teammate": "동반자 아바타",
+        "remote": "원격 기기 아이콘",
         "time": "시간",
         "pr": "PR 상태",
         "tokens": "토큰",
@@ -469,6 +647,32 @@
         "restore": "작업 복원",
         "process": "처리됨으로 표시(보관)",
         "empty": "받은 편지함이 비었습니다",
+        "cleared": {
+          "coffee": {
+            "title": "모두 끝냈어요",
+            "body": "대기 중인 일이 없어요. 커피 한 잔 하며 잠시 쉬어 가세요."
+          },
+          "sun": {
+            "title": "오늘도 수고했어요",
+            "body": "직접 처리할 일은 모두 끝났어요. 잠깐 나가서 햇볕을 쬐어 보세요."
+          },
+          "moon": {
+            "title": "잠시 고요함을 즐겨요",
+            "body": "기다리는 작업이 없어요. 새 결과가 생기면 여기에 표시돼요."
+          },
+          "sprout": {
+            "title": "깔끔하게 비웠어요",
+            "body": "심호흡하고 기지개를 켜며 잠시 여유를 가져 보세요."
+          },
+          "armchair": {
+            "title": "받은 편지함이 비었어요",
+            "body": "편한 자세로 쉬어 가세요. 충분히 그럴 자격이 있어요."
+          },
+          "music": {
+            "title": "나를 위한 노래 한 곡",
+            "body": "하던 일이 일단락됐어요. 헤드폰을 쓰고 잠시 즐겨 보세요."
+          }
+        },
         "snoozeFailed": "나중에 처리할 시간을 저장하지 못했습니다. 연결을 확인하고 작업이 있는 컴퓨터를 업데이트하세요.",
         "hours": "{{count}}시간 후",
         "hours_one": "{{count}}시간 후",
@@ -490,7 +694,39 @@
       "taskListMode": {
         "enterInbox": "받은 편지함으로 전환",
         "leaveInbox": "작업 목록으로 전환"
-      }
+      },
+      "sortByHeading": "정렬",
+      "groupHint": {
+        "device": "최상위",
+        "dialogue": "프로젝트가 없는 세션",
+        "automation": "자동화 실행",
+        "im": "IM 채널의 작업"
+      },
+      "sortByHint": {
+        "priority": "확인이 필요한 항목 먼저",
+        "recency": "최근 활동 먼저",
+        "created": "새로 만든 항목 먼저"
+      },
+      "projectOrderHint": {
+        "custom": "프로젝트 행 길게 눌러 끌기"
+      },
+      "filterSelectedHarnesses": "{{count}}개 선택됨",
+      "filterVendorPluginHeading": "플러그인 제공",
+      "hideHeading": "숨기기",
+      "hideOptions": {
+        "automations": "자동화 작업",
+        "taskCreated": "다른 작업에서 만든 작업",
+        "teammates": "동반자의 작업",
+        "im": "IM 작업"
+      },
+      "taskInfoSection": {
+        "identity": "세션 표시",
+        "meta": "오른쪽 정보 · 선택한 순서대로 표시"
+      },
+      "groupIm": "IM",
+      "imFolder": "IM",
+      "manageDevices": "기기 관리",
+      "automationGenerated": "자동화로 생성됨"
     },
     "search": {
       "placeholder": "제목 또는 내용 검색…",
@@ -520,7 +756,8 @@
           "all": "전체",
           "cc": "Claude Code",
           "codex": "Codex",
-          "pi": "Pi"
+          "pi": "Pi",
+          "acp": "플러그인 엔진"
         },
         "lastActivity": {
           "1d": "1일",
@@ -539,6 +776,8 @@
       "saveA11y": "기기 이름 저장"
     },
     "renameSession": {
+      "aiAction": "AI로 이름 바꾸기",
+      "aiGenerate": "AI로 생성",
       "title": "세션 이름 변경",
       "placeholder": "세션 제목",
       "savingA11y": "세션 제목 저장 중",
@@ -562,6 +801,32 @@
       "nextRunDays": "{{count}}일 후 실행",
       "imminent": "곧 실행",
       "stopped": "중지됨"
+    },
+    "projectArchive": {
+      "manageSection": "프로젝트 관리",
+      "projectTitle": "‘{{name}}’의 모든 작업을 보관할까요?",
+      "archiveTitle": "모든 작업을 보관할까요?",
+      "unarchiveTitle": "모든 세션 보관 해제",
+      "archiveConfirm": "모두 보관",
+      "unarchiveConfirm": "모두 보관 해제",
+      "archiveDescription": "‘{{name}}’의 작업 {{count}}개를 보관합니다.",
+      "archiveDescriptionWithSkip": "‘{{name}}’의 작업 {{count}}개를 보관합니다({{skip}} 제외).",
+      "unarchiveDescription": "이 프로젝트의 보관된 세션 {{count}}개를 복원합니다. 복원 후에는 '보관됨' 목록에서 사라지고 '활성' 목록으로 돌아갑니다.",
+      "skipRunning": "{{count}}개 실행 중",
+      "skipPinned": "{{count}}개 고정됨",
+      "skipAttached": "IM 연결됨 {{count}}개",
+      "skipSeparator": ", ",
+      "dirtyWorktreeWarning": "worktree {{count}}개에 커밋되지 않은 변경 사항이 있습니다. 보관 시 스냅샷으로 저장됩니다.",
+      "allPinnedOrRunning": "이 프로젝트의 모든 세션이 고정되었거나 실행 중이라 보관할 항목이 없습니다",
+      "allPinned": "이 프로젝트의 모든 세션이 고정되어 보관되지 않습니다",
+      "allRunning": "이 프로젝트의 모든 세션이 실행 중입니다. 중지한 뒤 보관하세요",
+      "archiveEmpty": "이 프로젝트에 보관할 수 있는 세션이 없습니다",
+      "unarchiveEmpty": "이 프로젝트에 보관을 해제할 세션이 없습니다",
+      "archivePartialFailure": "{{ok}}개 보관, {{fail}}개 실패. 다시 시도하세요",
+      "unarchivePartialFailure": "{{ok}}개 복원, {{fail}}개 실패. 다시 시도하세요",
+      "previewFailed": "프로젝트 작업을 불러오지 못했습니다. 다시 시도해 주세요.",
+      "unsupported": "이 컴퓨터의 Cindy 버전에서는 프로젝트 일괄 보관을 지원하지 않습니다.",
+      "skippedNotice": "{{skip}} 세션을 건너뛰었습니다"
     }
   },
   "detail": {
@@ -824,7 +1089,11 @@
     "offline": "계속하려면 {{deviceName}}에 다시 연결하세요. 편집 내용은 유지됩니다.",
     "hostUpgrade": "{{deviceName}}의 Cindy를 업데이트하고 다시 시도하거나 해당 컴퓨터에서 동반자 설정을 편집하세요.",
     "readFailed": "최신 상태를 확인하지 못했습니다. 새로 고친 후 다시 시도하세요. 작업이 이미 완료되었을 수 있습니다. 편집 내용은 유지됩니다.",
-    "deleteFailed": "삭제가 완료되지 않았습니다.",
+    "deleteFailed": "동반자를 삭제하지 못했어요",
+    "deleteUnconfirmed": "삭제를 확인하지 못했어요",
+    "deleteSucceeded": "동반자를 삭제했어요",
+    "deleteReceiptMissing": "삭제 결과가 도착하지 않았어요. 동반자가 이미 삭제되었을 수 있어요.",
+    "deleteCheckList": "목록으로 돌아가 새로고침하세요. 다시 시도하기 전에 동반자가 여전히 표시되는지 확인하세요.",
     "artifactsEmpty": "아직 결과물이 없습니다. 동반자에게 만들어 달라고 요청하세요.",
     "openSourceTask": "원본 세션 열기",
     "modelFollowsDefault": "현재 기본 모델 후보 사용",
@@ -857,12 +1126,14 @@
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
       "discord": "Discord"
-    }
+    },
+    "voice": "음성 통화",
+    "wallpaper": "배경화면"
   },
   "companionImport": {
     "title": "동반자 가져오기",
     "entry": "Agent에서 가져오기",
-    "description": "Hermes 또는 OpenClaw에서 가져올 내용을 선택하세요.",
+    "description": "Hermes, OpenClaw 또는 Grok Bot에서 가져올 항목을 선택하세요.",
     "empty": "이 컴퓨터에서 설치된 Agent를 찾지 못했습니다.",
     "personality": "성격과 업무 습관",
     "memory": "기억",
@@ -926,7 +1197,12 @@
     "bots": "메시지 봇",
     "botsNote": "가져온 후 {{source}}의 이 봇들은 중지되고 동반자가 이어받습니다.",
     "sourceDisabled": "이미 사용 중지됨",
-    "botOwner": "소유자 ID {{id}}"
+    "botOwner": "소유자 ID {{id}}",
+    "grokBotExportInvalid": "유효한 Grok Bot 내보내기 데이터를 읽지 못했습니다. Bot의 전체 JSON 답변을 복사하거나 내보내기 파일(.json / .zip)을 선택하세요.",
+    "grokBotExportSecrets": "내보내기 데이터에 키 또는 토큰이 포함되어 있어 차단되었습니다. 민감한 정보를 제거한 뒤 다시 내보내세요.",
+    "grokBotReviewNote": "선택하지 않은 기억과 자동화는 바로 기록되지 않으며, 생성 후 대화에서 동반자가 맥락을 함께 검토해 정리합니다.",
+    "grokBotPausedNote": "직접 가져온 자동화는 일시 중지 상태로 생성됩니다. 여기에서 켜기 전에 Grok Bot의 기존 작업을 먼저 꺼 주세요.",
+    "loading": "설치된 Agent 확인 중…"
   },
   "glance": {
     "open": "{{name}}의 근황",
@@ -963,16 +1239,22 @@
     "timeout": "“{{device}}”이(가) 아직 준비되지 않았습니다. 그 컴퓨터에서 Cindy가 열려 있고 온라인인지 확인한 뒤 다시 시도하세요.",
     "conflict": "{{name}}은(는) 이미 “{{device}}”(으)로 옮겨졌습니다.",
     "switchFailed": "지금은 주 컴퓨터를 바꿀 수 없습니다. 잠시 후 다시 시도하세요.",
-    "skillTargetOutdated": "“{{name}}”에 본문이 64 KB를 초과하는 스킬이 있어 “{{device}}”의 이전 버전 Cindy가 받을 수 없습니다. 해당 컴퓨터의 Cindy를 업데이트한 후 동반자를 옮기세요. 동반자는 기존 컴퓨터에 그대로 있습니다",
-    "skillTargetOutdated_skill": "“{{device}}”의 이전 버전 Cindy는 “{{slug}}” 스킬을 받을 수 없습니다. 본문이 {{bodyBytes, number}}바이트로 64 KB 제한을 초과합니다. “{{name}}”은 기존 컴퓨터에서 계속 실행 중입니다. 대상 컴퓨터에서 Cindy를 업데이트한 후 다시 시도하세요.",
+    "skillTargetOutdated": "“{{device}}”에서는 본문이 64 KB를 넘는 스킬을 받아올 수 없습니다. “{{name}}”은(는) 기존 컴퓨터에서 계속 실행됩니다. 다른 컴퓨터를 선택하세요.",
+    "skillTargetOutdated_skill": "“{{device}}”에서는 스킬 “{{slug}}”을(를) 받아올 수 없습니다. 본문이 {{bodyBytes, number}}바이트로, 64 KB 한도를 초과합니다. “{{name}}”은(는) 기존 컴퓨터에서 계속 실행됩니다. 다른 컴퓨터를 선택하세요.",
     "unknownDevice": "다른 컴퓨터",
     "runsOn": "“{{device}}”에서 실행 중",
     "homeTitle": "주 컴퓨터",
     "moveTo": "“{{device}}”(으)로 옮기기",
     "moveTitle": "{{name}}을(를) “{{device}}”에서 실행할까요?",
     "moveDescription": "이제부터 {{name}}은(는) “{{device}}”에서 실행되며 채팅 기록도 함께 옮겨집니다. 작업 디렉터리, 연결, 로컬 파일은 원래 컴퓨터에 남습니다.",
-    "olderTarget": "이전 버전 Cindy",
-    "olderTargetNote": "“{{device}}”의 Cindy가 이전 버전이라 {{name}}은(는) 그곳에서 기존 방식으로 동작합니다. 채팅 기록은 계속 동기화되지만 프로젝트 규칙과 자동화는 그곳에서 적용되지 않습니다.",
+    "projectMoveRefused": "“{{device}}”에서는 아직 “{{name}}”을(를) 받아올 수 없습니다. 다른 컴퓨터를 선택하세요.",
+    "projectUnavailable": "프로젝트 기능 제한",
+    "projectUnavailableNote": "채팅 기록은 계속 동기화됩니다. “{{device}}”에서는 프로젝트 규칙과 자동화가 적용되지 않습니다.",
+    "olderTarget": "이전 버전의 Cindy",
+    "olderTargetNote": "채팅 기록은 계속 동기화됩니다. “{{device}}”에서 Cindy를 업데이트하면 프로젝트 규칙과 자동화가 적용됩니다.",
+    "targetOutdated": "“{{device}}”에서는 아직 “{{name}}”을(를) 받아올 수 없습니다. 해당 컴퓨터에서 Cindy를 업데이트하거나 다른 컴퓨터를 선택하세요.",
+    "desktopSkillTargetOutdated": "“{{device}}”에서는 본문이 64 KB를 넘는 스킬을 받아올 수 없습니다. “{{name}}”은(는) 기존 컴퓨터에서 계속 실행됩니다. 해당 컴퓨터에서 Cindy를 업데이트하거나 다른 컴퓨터를 선택하세요.",
+    "desktopSkillTargetOutdated_skill": "“{{device}}”에서는 스킬 “{{slug}}”을(를) 받아올 수 없습니다. 본문이 {{bodyBytes, number}}바이트로, 64 KB 한도를 초과합니다. “{{name}}”은(는) 기존 컴퓨터에서 계속 실행됩니다. 해당 컴퓨터에서 Cindy를 업데이트하거나 다른 컴퓨터를 선택하세요.",
     "moveAction": "“{{device}}”(으)로 옮기기",
     "moving": "{{name}}을(를) “{{device}}”(으)로 옮기는 중…",
     "busyTitle": "{{name}}이(가) 아직 답장 중입니다",

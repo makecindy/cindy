@@ -14,6 +14,7 @@ const fixture = vi.hoisted(() => ({ handle: vi.fn(), latencyMs: 100, profiles: [
   timing: null as null | ((route: string) => { serve: number; deliver: number }),
   offline: false, onFrame: null as null | ((socket: unknown, frame: Record<string, unknown>) => void),
   /** This computer's saved settings for every room; null means none, as for a history never imported. */
+  companionSettings: null as null | string,
   workspace: { projectDir: '/group/project', plans: {} } as Record<string, unknown> | null }));
 vi.mock('../../authManager.js', () => ({ getAccessToken: () => 'isolated-test-token', refresh: vi.fn(async () => true) }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://chat.cindy.app' }));
@@ -21,12 +22,27 @@ vi.mock('../chatServerMedia.js', () => ({ createChatMedia: () => ({ upload: vi.f
   get cacheGeneration() { return fixture.cacheGeneration; } }) }));
 vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({ read: () => fixture.workspace, save: vi.fn() }) }));
 vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({ read: () => null, save: vi.fn(), confirm: vi.fn(), forgetRoom: vi.fn() }) }));
-vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn() }) }));
+vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ canDisplay: () => true, read: () => null, save: vi.fn(), forget: vi.fn() }) }));
+vi.mock('../chatThreadIndexCache.js', () => ({ createChatThreadIndexCache: () => ({ peek: () => undefined, load: async () => null, save: vi.fn(), forget: vi.fn(), flush: async () => undefined, dispose: vi.fn() }), THREAD_INDEX_CACHE_MAX_ENTRIES: 120 }));
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: () => null, save: vi.fn() }) }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => '/isolated' } }));
-vi.mock('node:fs', () => ({ existsSync: () => true, readFileSync: () => '{"baseUrl":"http://127.0.0.1:3018","auth":"cindy"}' }));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    default: {
+      ...actual,
+      readFileSync: (file: string) => {
+        if (fixture.companionSettings && file.includes('chat-group-bot-settings')) return fixture.companionSettings;
+        throw Object.assign(new Error('No owner-local settings in fixture'), { code: 'ENOENT' });
+      },
+      existsSync: () => false,
+    },
+    existsSync: () => true, readFileSync: () => '{"baseUrl":"http://127.0.0.1:3018","auth":"cindy"}'
+  };
+});
 vi.mock('../botGroupChatService.js', () => ({ readPersistedReplyText: vi.fn() }));
-vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: {
+vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => null, getDbClient: () => ({ drizzle: {
   select: () => ({ from: () => ({ where: () => Object.assign(Promise.resolve(fixture.profiles), {
     limit: async () => fixture.localGroupIds.map(id => ({ id })),
   }) }) }),
@@ -478,7 +494,79 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect(everyone.routes).toHaveLength(4);
   });
 
-  it('starts a claimed turn after context, scoped failures and the final lease check', async () => {
+  // Unit: a server claim must honor this companion's local guest settings
+  // before creating a lane or invoking the model. Silent means no public content.
+  it.each([
+    { scenario: 'an untrusted requester', who: 'trusted', trusted: false, limit: false, count: 0, paused: false, blocked: true },
+    { scenario: 'a trusted requester', who: 'trusted', trusted: true, limit: false, count: 0, paused: false, blocked: false },
+    { scenario: 'a paused guest below the limit', who: 'all', trusted: false, limit: true, count: 0, paused: true, blocked: true },
+    { scenario: 'a guest exactly at the limit without the pause flag', who: 'all', trusted: false, limit: true, count: 3, paused: false, blocked: true },
+    { scenario: 'an unrestricted guest with an old pause', who: 'all', trusted: false, limit: false, count: 3, paused: true, blocked: false },
+  ])('applies the guest admission policy to $scenario', async ({ who, trusted, limit, count, paused, blocked }) => {
+    service.dispose();
+    const botActor = '20000000-0000-4000-8000-000000000001';
+    const requester = '30000000-0000-4000-8000-000000000001';
+    const otherMember = '30000000-0000-4000-8000-000000000002';
+    const request = { ...message, authorId: requester, author: { kind: 'human', name: 'Guest' }, origin: 'user' };
+    fixture.page = [request];
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    fixture.companionSettings = JSON.stringify({
+      bots: { 'local-bot': {
+        settings: {
+          whoCanAsk: who, trustedMemberIds: [trusted ? requester : otherMember],
+          idleGuestLimitEnabled: limit, idleGuestLimitMax: 3,
+        },
+        runtime: { consecutiveGuestReplies: count, guestPaused: paused, lastOwnerSeq: request.seq },
+      } },
+    });
+    const execution = {
+      id: '40000000-0000-4000-8000-000000000002', conversation_id: rooms[0],
+      source_message_id: request.id, bot_id: botActor, requester_id: requester,
+      context_seq: request.seq, epoch: 1, status: 'running', access_mode: 'chat', access_revision: 1,
+    };
+    const members = [{ id: requester, kind: 'human', name: 'Guest', state: 'joined' },
+      { id: otherMember, kind: 'human', name: 'Other', state: 'joined' }];
+    let queued = true;
+    fixture.handle.mockImplementation((route) => {
+      if (route === '/actors') return { body: [{ id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Bot' }] };
+      if (route.endsWith('/snapshot')) return { body: { room: room(rooms[0]), members, messages: [request], cursor: '57' } };
+      if (route.endsWith(`/messages/${request.id}`)) return { body: request };
+      if (route === '/executions/claim' && queued) {
+        queued = false;
+        return { body: { execution } };
+      }
+      return response(route);
+    });
+    const ensureLane = vi.fn(async () => ({ ok: true as const, sessionId: 'guest-lane' }));
+    const dispatch = vi.fn(async () => ({ ok: true as const }));
+    service = withChatServer(local as unknown as BotGroupChatService, {
+      onChanged, validateProjectDir: async (dir: string) => ({ ok: true as const, dir }),
+      ensureLane, dispatch, abortLane: async () => {},
+    } as unknown as BotGroupChatServiceDeps);
+    try {
+      await vi.advanceTimersByTimeAsync(3000);
+    } finally {
+      fixture.companionSettings = null;
+    }
+    const updates = fixture.handle.mock.calls.filter(([route, method]) => route === `/conversations/${rooms[0]}/executions/${execution.id}` && method === 'POST');
+    const completions = updates.filter(([, , body]) => body?.action === 'complete');
+    expect(updates.filter(([, , body]) => body?.action === 'fail')).toEqual([]);
+    if (blocked) {
+      expect(ensureLane).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(completions).toHaveLength(1);
+      expect(completions[0]![2]).not.toHaveProperty('content');
+    } else {
+      expect(ensureLane).toHaveBeenCalledOnce();
+      expect(dispatch).toHaveBeenCalledOnce();
+      expect(completions).toEqual([]);
+    }
+  });
+
+  it.each([
+    { mode: 'follow', expectedDir: '/group/project' },
+    { mode: 'none', expectedDir: undefined },
+  ])('starts a claimed $mode turn after context, scoped failures and the final lease check', async ({ mode, expectedDir }) => {
     service.dispose();
     const botActor = '20000000-0000-4000-8000-000000000001';
     fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
@@ -500,11 +588,23 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
       }
       return response(route);
     });
-    service = withChatServer(local as unknown as BotGroupChatService, { onChanged,
-      validateProjectDir: async (dir: string) => ({ ok: true as const, dir }),
-      ensureLane: async () => ({ ok: true, sessionId: 'lane' }), abortLane: async () => {},
+    // The old group project is unavailable after explicitly choosing no project.
+    fixture.companionSettings = mode === 'none' ? JSON.stringify({
+      bots: { 'local-bot': { settings: { projectMode: 'none' }, runtime: { lastOwnerSeq: '1000' } } },
+    }) : null;
+    const validateProjectDir = vi.fn(async (dir: string) => mode === 'follow' ? { ok: true as const, dir } : { ok: false as const });
+    const ensureLane = vi.fn(async (_input: Parameters<BotGroupChatServiceDeps['ensureLane']>[0]) => ({ ok: true, sessionId: 'lane' }));
+    service = withChatServer(local as unknown as BotGroupChatService, { onChanged, validateProjectDir, ensureLane,
+      abortLane: async () => {},
       dispatch: async () => { order.push('dispatch'); dispatchedAt = Date.now(); return { ok: true }; } } as unknown as BotGroupChatServiceDeps);
-    await vi.advanceTimersByTimeAsync(3000);
+    try {
+      await vi.advanceTimersByTimeAsync(3000);
+    } finally {
+      fixture.companionSettings = null;
+    }
+    expect(ensureLane).toHaveBeenCalledWith(expect.objectContaining({ botId: 'local-bot' }));
+    expect(ensureLane.mock.calls[0]?.[0].projectDir).toBe(expectedDir);
+    expect(validateProjectDir).toHaveBeenCalledTimes(mode === 'follow' ? 1 : 0);
     // #11097 / unit: source-scoped failures depend on authorized history. The final
     // lease check follows that read to catch a stop while it was in flight.
     // This adds one necessary round (100ms here), not redundant snapshot/list reads.
@@ -702,6 +802,223 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect(onChanged.mock.calls.filter(([payload]) => payload.groupId === rooms[0])).toHaveLength(2);
     const read = await timed(() => service.getGroup(rooms[0]));
     expect(read.value.ok && read.value.group.messages[0].attachments.map(item => item.id)).toEqual(ids);
+  });
+
+  it('pushes incremental attachment updates, backs off from 2s, and supports manual retryAttachment', async () => {
+    const mediaId = '60000000-0000-4000-8000-000000000399';
+    const ready = { id: mediaId, name: 'clip.png', category: 'image' as const, mimeType: 'image/png', size: 4, url: 'cindy-media://blobs/clip.png', path: null };
+    fixture.page = [{ ...message, content: [{ type: 'media', mediaId, caption: 'clip.png' }] }];
+    fixture.download
+      .mockRejectedValueOnce(new Error('OBJECT_STORE_UNAVAILABLE'))
+      .mockResolvedValueOnce(ready);
+    await timed(() => service.getGroup(rooms[0]));
+    onChanged.mockClear();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(onChanged).toHaveBeenCalledWith(expect.objectContaining({
+      groupId: rooms[0],
+      change: 'attachments',
+      attachments: [expect.objectContaining({ id: mediaId, state: 'unavailable' })],
+    }), undefined);
+    // Manual retry bypasses the 2s backoff immediately, flips state to loading, then delivers ready.
+    onChanged.mockClear();
+    const retried = await timed(() => service.chatServer!.manage({
+      groupId: rooms[0],
+      action: { type: 'retryAttachment', mediaId, name: 'clip.png' },
+    }));
+    expect(retried.value.ok).toBe(true);
+    expect(fixture.download).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(300);
+    const pushes = onChanged.mock.calls.map(([payload]) => payload).filter(p => p.groupId === rooms[0]);
+    expect(pushes[0]).toMatchObject({ change: 'attachments', attachments: [expect.objectContaining({ id: mediaId, state: 'loading' })] });
+    expect(pushes.at(-1)).toMatchObject({ change: 'attachments', attachments: [ready] });
+  });
+
+  it('stops auto-retrying permanent attachment failures after 30s while keeping manual retryAttachment working', async () => {
+    const mediaId = '60000000-0000-4000-8000-00000000039a';
+    fixture.page = [{ ...message, content: [{ type: 'media', mediaId, caption: 'gone.png' }] }];
+    fixture.download.mockRejectedValue(Object.assign(new Error('MEDIA_DOWNLOAD_FAILED'), { status: 404 }));
+    await timed(() => service.getGroup(rooms[0]));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(fixture.download).toHaveBeenCalledTimes(1);
+
+    // Even after 60s and another room open, a permanent 404 is not auto-retried and stays unavailable (not loading).
+    await vi.advanceTimersByTimeAsync(60_000);
+    const reopened = await timed(() => service.getGroup(rooms[0]));
+    expect(reopened.value.ok && reopened.value.group.messages[0].attachments[0]).toMatchObject({ id: mediaId, state: 'unavailable' });
+    expect(fixture.download).toHaveBeenCalledTimes(1);
+
+    // Explicit manual retryAttachment still re-probes once with forceRetry.
+    const retried = await timed(() => service.chatServer!.manage({
+      groupId: rooms[0],
+      action: { type: 'retryAttachment', mediaId, name: 'gone.png' },
+    }));
+    expect(retried.value.ok).toBe(true);
+    expect(fixture.download).toHaveBeenCalledTimes(2);
+    expect(fixture.download).toHaveBeenLastCalledWith(rooms[0], mediaId, { forceRetry: true });
+  });
+
+  // Unit: opening an unread sidebar room needs its authorized body even after network loss.
+  // The existing round-trip tests only measure completed online detail reads.
+  it('opens the message already shown in the sidebar without another request', async () => {
+    const states = new Map<string, ChatHistoryState>();
+    const store: ChatHistoryStore = { read: async key => states.get(key), write: async (key, state) => {
+      if (state) states.set(key, structuredClone(state)); else states.delete(key);
+    } };
+    service.dispose();
+    service = withChatServer(local as unknown as BotGroupChatService,
+      { onChanged, chatHistoryStore: () => store } as unknown as BotGroupChatServiceDeps);
+    fixture.handle.mockImplementation(route => {
+      if (route.startsWith('/conversations?')) return { body: [room(rooms[0])] };
+      if (route.endsWith('/snapshot')) return { body: { room: room(rooms[0]), members: [], messages: [message], cursor: '1' } };
+      return response(route);
+    });
+    const list = await timed(() => service.listGroups());
+    expect(list.value).toMatchObject({ ok: true, groups: [{ lastMessage: { messageId: message.id } }] });
+    fixture.offline = true;
+    const start = fixture.routes.length;
+    const result = await service.getGroup(rooms[0], { cacheOnly: true });
+    expect(result).toMatchObject({ ok: true, group: { messages: [{ id: message.id, content: 'hello' }] } });
+    expect(fixture.routes.slice(start)).toEqual([]);
+  });
+
+  it('overlaps media prefetch and execution-failures with /executions when history page is cached', async () => {
+    const disk = new Map<string, ChatHistoryState>();
+    const store: ChatHistoryStore = { read: async key => structuredClone(disk.get(key)), write: async (key, state) => {
+      if (state) disk.set(key, structuredClone(state)); else disk.delete(key);
+    } };
+    service.dispose();
+    service = withChatServer(local as unknown as BotGroupChatService,
+      { onChanged, chatHistoryStore: () => store } as unknown as BotGroupChatServiceDeps);
+    const mediaId = '60000000-0000-4000-8000-000000000398';
+    const imageAttachment = { id: mediaId, name: 'fast.png', category: 'image' as const, mimeType: 'image/png', size: 4, url: 'cindy-media://blobs/fast.png', path: null };
+    fixture.page = [{ ...message, content: [{ type: 'media', mediaId, caption: 'fast.png' }] }];
+    fixture.download.mockResolvedValue(imageAttachment);
+    fixture.handle.mockImplementation(route => route.startsWith('/changes?')
+      ? { body: { cursor: '57', changes: [], hasMore: false } } : response(route));
+    await timed(() => service.getGroup(rooms[0]));
+    // Re-open after cache settles with slow /executions (400ms) and fast /execution-failures (100ms).
+    let downloadStartedWhileExecutionsInFlight = false;
+    let executionsFinished = false;
+    fixture.cacheGeneration++;
+    fixture.download.mockImplementation(() => {
+      if (!executionsFinished) downloadStartedWhileExecutionsInFlight = true;
+      return Promise.resolve(imageAttachment);
+    });
+    fixture.timing = route => route.endsWith('/executions') ? { serve: 400, deliver: 400 } : { serve: 100, deliver: 100 };
+    fixture.handle.mockImplementation(route => {
+      if (route.endsWith('/executions')) executionsFinished = true;
+      return route.startsWith('/changes?') ? { body: { cursor: '57', changes: [], hasMore: false } } : response(route);
+    });
+    const reopen = await timed(() => service.getGroup(rooms[0]));
+    expect(reopen.value.ok).toBe(true);
+    expect(downloadStartedWhileExecutionsInFlight).toBe(true);
+    // Cached page: execution-failures overlapped /executions (400ms) + /plans (100ms) = 500ms instead of 600ms.
+    expect(reopen.ms).toBeLessThanOrEqual(500);
+  });
+
+  it('recovers legacy execution failures after /executions 429 cooldown even when /execution-failures 404s first', async () => {
+    await warm();
+    let executionsAttempt = 0;
+    const legacyFailure = {
+      id: 'exec-legacy-1',
+      epoch: 1,
+      status: 'failed',
+      source_message_id: message.id,
+      bot_id: 'actor-mimi',
+      failure_code: 'MODEL_UNAVAILABLE',
+      failure_reason: 'temporary failure',
+      updated_at: '2026-04-01T00:01:00.000Z',
+    };
+    fixture.timing = route => route.endsWith('/executions') ? { serve: 200, deliver: 200 } : { serve: 50, deliver: 50 };
+    fixture.handle.mockImplementation(route => {
+      if (route.includes('/execution-failures')) return { status: 404, body: { error: { code: 'NOT_FOUND' } } };
+      if (route.endsWith('/executions')) {
+        executionsAttempt += 1;
+        if (executionsAttempt === 1) return { status: 429, headers: { 'retry-after': '1' }, body: { error: { code: 'RATE_LIMITED' } } };
+        return { body: [legacyFailure] };
+      }
+      return response(route);
+    });
+
+    const rateLimited = await timed(() => service.getGroup(rooms[0]));
+    expect(rateLimited.value.ok).toBe(true);
+    if (!rateLimited.value.ok) throw new Error('expected ok');
+    expect(rateLimited.value.group.executionFailures).toEqual([]);
+    expect(rateLimited.value.group.metadataRetryAt).toBeGreaterThan(Date.now());
+
+    // After the rate-limit cooldown expires, the re-read must recover the legacy failure (not reuse cached []).
+    await vi.advanceTimersByTimeAsync(Math.max(0, (rateLimited.value.group.metadataRetryAt ?? 0) - Date.now()) + 100);
+    const recovered = await timed(() => service.getGroup(rooms[0]));
+    expect(recovered.value.ok).toBe(true);
+    if (!recovered.value.ok) throw new Error('expected ok');
+    expect(recovered.value.group.executionFailures).toHaveLength(1);
+    expect(recovered.value.group.executionFailures?.[0]).toMatchObject({
+      executionId: 'exec-legacy-1',
+      sourceMessageId: message.id,
+    });
+  });
+
+  it('retries idempotent GET once on transient ECONNRESET but never auto-retries POST', async () => {
+    await warm();
+    let getFailures = 1;
+    let postCalls = 0;
+    fixture.handle.mockImplementation((route, method) => {
+      if (method === 'GET' && route.endsWith('/executions') && getFailures > 0) {
+        getFailures -= 1;
+        return Promise.reject(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }));
+      }
+      if (method === 'POST' && route.endsWith('/messages')) {
+        postCalls += 1;
+        return Promise.reject(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }));
+      }
+      return response(route);
+    });
+    const opened = await timed(() => service.getGroup(rooms[0]));
+    expect(opened.value.ok).toBe(true);
+    expect(getFailures).toBe(0);
+    const sent = await timed(() => service.sendMessage({ groupId: rooms[0], text: 'no-retry', clientId: 'post-reset-1', mentions: { all: false, botIds: [] } }));
+    expect(sent.value.ok).toBe(false);
+    expect(postCalls).toBe(1);
+  });
+
+  it('auto-retries an image interrupted by cache cleanup without another getGroup read, and falls back to unavailable once bounded retries exhaust', async () => {
+    const mediaId = '60000000-0000-4000-8000-000000000299';
+    const staleImage = { id: mediaId, name: 'photo.png', category: 'image', path: null, url: `cindy-media://blobs/${'c'.repeat(64)}.png` };
+    const freshImage = { id: mediaId, name: 'photo.png', category: 'image', path: null, url: `cindy-media://blobs/${'d'.repeat(64)}.png` };
+    let resolveFirst!: (value: typeof staleImage) => void;
+    fixture.download
+      .mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }))
+      .mockResolvedValueOnce(freshImage);
+    fixture.page = [{ ...message, content: [{ type: 'media', mediaId }] }];
+    const pushed: Array<{ change?: string; attachments?: Array<{ id: string; url: string | null; state?: string }> }> = [];
+    onChanged.mockImplementation((payload: { groupId: string; change?: string; attachments?: Array<{ id: string; url: string | null; state?: string }> }) => {
+      if (payload.groupId === rooms[0]) pushed.push(payload);
+    });
+
+    const first = await timed(() => service.getGroup(rooms[0]));
+    expect(first.value.ok && first.value.group.messages[0].attachments[0].state).toBe('loading');
+    // Cleanup invalidates the in-flight image before it settles; no second getGroup() is called.
+    fixture.cacheGeneration++;
+    resolveFirst(staleImage);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fixture.download).toHaveBeenCalledTimes(2);
+    const settledPush = pushed.findLast(item => item.change === 'attachments');
+    expect(settledPush?.attachments?.[0]).toMatchObject({ id: mediaId, url: freshImage.url });
+
+    // When cleanups repeatedly interrupt all bounded retries, the UI receives `unavailable` (retryable) instead of stuck `loading`.
+    const exhaustedId = '60000000-0000-4000-8000-000000000300';
+    fixture.page = [{ ...message, content: [{ type: 'media', mediaId: exhaustedId }] }];
+    fixture.download.mockImplementation(() => {
+      fixture.cacheGeneration++;
+      return Promise.reject(new Error('REMOTE_MEDIA_CACHE_CLEARED'));
+    });
+    pushed.length = 0;
+    await timed(() => service.getGroup(rooms[0]));
+    await vi.advanceTimersByTimeAsync(2000);
+    // Initial attempt + 2 bounded cleanup retries = 3 total attempts, then stops and emits `unavailable`.
+    expect(fixture.download).toHaveBeenCalledTimes(5);
+    const finalPush = pushed.findLast(item => item.change === 'attachments');
+    expect(finalPush?.attachments?.[0]).toMatchObject({ id: exhaustedId, state: 'unavailable' });
   });
 
   describe('attachment notices across the coalescing window', () => {

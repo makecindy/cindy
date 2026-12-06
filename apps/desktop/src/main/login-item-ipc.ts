@@ -1,6 +1,7 @@
 import { app, ipcMain } from 'electron';
 
 import { LOGIN_ITEM_GET_CHANNEL, LOGIN_ITEM_SET_CHANNEL } from '../shared/loginItem.js';
+import { isManagedCloudInstance } from './host-settings/personalization.js';
 import { createLoginItemSettings } from './login-item-settings.js';
 import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer.js';
 
@@ -10,6 +11,7 @@ export function registerLoginItemIpc(): void {
     app,
     platform: process.platform,
     execPath: process.execPath,
+    managedCloudInstance: isManagedCloudInstance,
   });
   ipcMain.handle(LOGIN_ITEM_GET_CHANNEL, (event) => {
     assertTrustedAppRendererEvent(event);

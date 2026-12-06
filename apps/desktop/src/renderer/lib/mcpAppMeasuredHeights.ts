@@ -27,8 +27,22 @@ function openCache(dataOwnerId: string | null): McpAppMeasuredHeights {
   return cache;
 }
 
+// Sidebar sections reuse their measured height only within this renderer.
+function openSidebarCache() {
+  const heights = new Map<string, number>();
+  return {
+    get: (key: string) => heights.get(key),
+    remember(key: string, height: number) {
+      heights.delete(key);
+      heights.set(key, height);
+      if (heights.size > 100) heights.delete(heights.keys().next().value!);
+    },
+  };
+}
+
 let ownerId = getDataOwnerGeneration().dataOwnerId;
 export let desktopMcpAppHeights = openCache(ownerId);
+export let desktopSidebarMcpAppHeights = openSidebarCache();
 if (typeof window !== 'undefined') {
   subscribeDataOwnerGeneration(() => {
     const nextOwnerId = getDataOwnerGeneration().dataOwnerId;
@@ -36,6 +50,7 @@ if (typeof window !== 'undefined') {
     desktopMcpAppHeights.dispose();
     ownerId = nextOwnerId;
     desktopMcpAppHeights = openCache(ownerId);
+    desktopSidebarMcpAppHeights = openSidebarCache();
   });
   window.addEventListener('pagehide', () => { void desktopMcpAppHeights.flush(); });
 }

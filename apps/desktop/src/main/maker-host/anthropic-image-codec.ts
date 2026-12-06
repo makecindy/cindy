@@ -1,10 +1,11 @@
+import { isStrictBase64Chars } from '@cindy/maker-shared';
 import type {
   AnthropicImageCodec,
   AnthropicImageCodecInput,
   AnthropicImageCodecOutput,
 } from '@cindy/responses-anthropic-bridge';
 import { Buffer } from 'node:buffer';
-import sharp from 'sharp';
+import { getSharp } from '../utils/lazySharp.js';
 
 const MAX_INPUT_PIXELS = 100_000_000;
 const PASSTHROUGH_MEDIA_TYPES = new Set([
@@ -25,7 +26,7 @@ function strictBase64Bytes(data: string): Buffer | null {
   if (
     compact.length === 0
     || compact.length % 4 === 1
-    || !/^[A-Za-z0-9+/]*={0,2}$/.test(compact)
+    || !isStrictBase64Chars(compact, { allowEmpty: true })
   ) return null;
   try {
     return Buffer.from(compact, 'base64');
@@ -43,7 +44,7 @@ class DesktopAnthropicImageCodec implements AnthropicImageCodec {
     const bytes = strictBase64Bytes(input.data);
     if (!bytes) return null;
     try {
-      const source = sharp(bytes, {
+      const source = getSharp()(bytes, {
         failOn: 'error',
         limitInputPixels: MAX_INPUT_PIXELS,
         animated: false,

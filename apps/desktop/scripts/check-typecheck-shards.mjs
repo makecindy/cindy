@@ -1,5 +1,5 @@
-// CI guard: desktop 的 typecheck 拆成 tsconfig.main.json + tsconfig.renderer.json 两片
-// （全量单片实测堆 11.6 GiB / RSS 12.4 GB，已贴近 tsc 的 heap limit）。
+// CI guard: desktop 的 typecheck 拆成 tsconfig.main.json + tsconfig.main-tests.json +
+// tsconfig.renderer.json 三片（全量单片 2026-11-13 实测堆已 11.6 GiB，单片跑不下）。
 // 拆片的代价是「漏掉一个目录就静默少检查一片代码」，所以这里在跑 tsc 之前断言：
 // 两片实际会检查到的文件并集，覆盖原单片 tsconfig.json 会检查到的全部文件。
 //
@@ -25,7 +25,7 @@ try {
 
 const DESKTOP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASE = 'tsconfig.json';
-const SHARDS = ['tsconfig.main.json', 'tsconfig.renderer.json'];
+const SHARDS = ['tsconfig.main.json', 'tsconfig.main-tests.json', 'tsconfig.main-tests-b.json', 'tsconfig.renderer.json'];
 
 const host = {
   ...ts.sys,
@@ -80,7 +80,7 @@ if (missing.length > 0) {
   );
   for (const file of missing) console.error(`      ${file}`);
   console.error(
-    '    Fix: 把它加进 tsconfig.main.json 或 tsconfig.renderer.json 的 include（或别在那里 exclude 它）。',
+    `    Fix: 把它加进 ${SHARDS.join(' / ')} 之一的 include（或别在那里 exclude 它）。`,
   );
   process.exit(1);
 }

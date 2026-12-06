@@ -7,6 +7,7 @@ import type { GlobalVoiceInputIpcDeps } from '../global.js';
 
 const mocks = vi.hoisted(() => {
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const onHandlers = new Map<string, (...args: unknown[]) => unknown>();
   const registeredShortcuts = new Map<string, () => void>();
   // 录制/挂起那两条 IPC 的合法发起方,同时也是 keys 转发的收件人 —— 建模成一个任务副窗口
   // （设置页在副窗口里照样打得开）。所以它要有顶层 frame 与 once,好过得了那道授权闸。
@@ -20,7 +21,9 @@ const mocks = vi.hoisted(() => {
       id: 42,
       isDestroyed: vi.fn(() => false),
       send: vi.fn(),
+      sendInputEvent: vi.fn(),
       mainFrame: focusedWindowMainFrame,
+      on: vi.fn(),
       once: vi.fn(),
     },
   };
@@ -101,6 +104,7 @@ const mocks = vi.hoisted(() => {
     quitDisposers.push({ name, fn });
   });
   const assertTrustedAppRenderer = vi.fn();
+  const guardTrustedAppRendererIpcOn = vi.fn(() => true);
   const updateSettings = vi.fn();
   // 存盘里的快捷键。global-shortcut:set 只负责「让运行期对上存盘」,所以非 null 的同步
   // 必须与它一致 —— 用例要先声明存盘状态,再同步,跟 renderer 的真实用法一致。
@@ -145,6 +149,8 @@ const mocks = vi.hoisted(() => {
       once: vi.fn(),
       setOpacity: vi.fn(),
       hide: vi.fn(),
+      showInactive: vi.fn(),
+      getBounds: vi.fn(() => ({ x: 0, y: 0, width: 320, height: 100 })),
       setBounds: vi.fn(),
       setAlwaysOnTop: vi.fn(),
       setSkipTaskbar: vi.fn(),
@@ -163,6 +169,7 @@ const mocks = vi.hoisted(() => {
 
   return {
     handlers,
+    onHandlers,
     registeredShortcuts,
     createdOverlayWindows,
     createOverlayWindowMock,
@@ -198,6 +205,7 @@ const mocks = vi.hoisted(() => {
     quitDisposers,
     onQuit,
     assertTrustedAppRenderer,
+    guardTrustedAppRendererIpcOn,
     getMainWindow,
     ipcDeps,
     listenerOptions,
@@ -252,12 +260,16 @@ vi.mock('electron', () => ({
     handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
       mocks.handlers.set(channel, handler);
     }),
-    on: vi.fn(),
+    on: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
+      mocks.onHandlers.set(channel, handler);
+    }),
   },
   screen: {
-    getPrimaryDisplay: vi.fn(() => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } })),
-    getDisplayNearestPoint: vi.fn(() => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } })),
+    getAllDisplays: vi.fn(() => [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 0, width: 1440, height: 900 } }]),
     getCursorScreenPoint: vi.fn(() => ({ x: 0, y: 0 })),
+    getDisplayMatching: vi.fn(() => ({ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 0, width: 1440, height: 900 } })),
+    getPrimaryDisplay: vi.fn(() => ({ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 0, width: 1440, height: 900 } })),
+    getDisplayNearestPoint: vi.fn(() => ({ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 0, width: 1440, height: 900 } })),
   },
   shell: {
     openExternal: vi.fn(),
@@ -332,6 +344,7 @@ vi.mock('../VoiceInputDataStore.js', () => ({
 
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: mocks.assertTrustedAppRenderer,
+  guardTrustedAppRendererIpcOnEvent: mocks.guardTrustedAppRendererIpcOn,
 }));
 
 vi.mock('../../lifecycle.js', () => ({
@@ -352,8 +365,12 @@ describe('voice input global shortcut registration', () => {
       .spyOn(globalThis, 'setTimeout')
       .mockImplementation(() => 0 as unknown as ReturnType<typeof setTimeout>);
     mocks.handlers.clear();
+    mocks.onHandlers.clear();
     mocks.registeredShortcuts.clear();
     mocks.focusedWindow.webContents.send.mockClear();
+    mocks.focusedWindow.webContents.sendInputEvent.mockClear();
+    mocks.focusedWindow.webContents.on.mockClear();
+    mocks.focusedWindow.webContents.once.mockClear();
     mocks.ghostPanelWindow.webContents.send.mockClear();
     mocks.modifierSetShortcut.mockReset();
     mocks.modifierSetShortcut.mockResolvedValue({ ok: true });
@@ -386,6 +403,8 @@ describe('voice input global shortcut registration', () => {
     mocks.windowsIsReady.mockReturnValue(true);
     // 默认放行通用 sender 闸；需要验证它本身时在用例里让它抛。
     mocks.assertTrustedAppRenderer.mockReset();
+    mocks.guardTrustedAppRendererIpcOn.mockReset();
+    mocks.guardTrustedAppRendererIpcOn.mockReturnValue(true);
     mocks.mainWindowIsDestroyed.mockReset();
     mocks.mainWindowIsDestroyed.mockReturnValue(false);
     mocks.mainWindowIsFocused.mockReset();
@@ -2387,6 +2406,212 @@ describe('voice input global shortcut registration', () => {
     it('没有待取锚点时返回 null', async () => {
       const { takeOverlayDictionaryToastAnchor } = await import('../global.js');
       expect(takeOverlayDictionaryToastAnchor()).toBeNull();
+    });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果:真实 registerGlobalVoiceInputIpc + acquireOverlayEscape +
+  //   voice-input:foreground-lightbox-state IPC；当全局语音浮层开启后 Cindy 聚焦窗口又打开预览浮层，
+  //   系统级 Escape 转发给该窗口(sendInputEvent)而不向语音浮层发送 cancel；预览关闭后再次 Escape 才取消语音；
+  //   若预览先于语音浮层打开、聚焦在外部应用或来源未过可信 renderer 校验，Escape 仍直接取消语音。
+  // - Bug / 规则依据:用户反馈在 Cindy 里打开语音输入后再打开图片，按 Esc 应关闭图片而非取消语音输入。
+  // - 现有覆盖缺口:原 globalShortcut.test.ts 未覆盖系统级 Escape 与应用内预览浮层的优先级仲裁。
+  // - 最小失败输入:语音浮层显示注册 Escape → 聚焦 Cindy 窗口上报 lightbox open:true → 触发 Escape。
+  // - tier:unit (node)。
+  describe('global overlay Escape handoff to Cindy foreground lightboxes', () => {
+    beforeEach(() => {
+      setPlatform('darwin');
+      vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173');
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('forwards Escape to a newer nested lightbox, then cancels voice before closing the older lightbox', async () => {
+      const { BrowserWindow } = await import('electron');
+      const { registerGlobalVoiceInputIpc } = await import('../global.js');
+      registerGlobalVoiceInputIpc(mocks.ipcDeps);
+
+      // 让全局快捷键在非 Cindy 聚焦态唤起全局语音浮层并就绪，注册系统级 Escape。
+      const getFocusedWindowMock = vi.mocked(BrowserWindow.getFocusedWindow);
+      const reportLightbox = mocks.onHandlers.get('voice-input:foreground-lightbox-state');
+      reportLightbox?.(mocks.recordingEvent, { layerId: 1, open: true });
+      getFocusedWindowMock.mockReturnValue(null);
+      const combo: VoiceInputShortcut = {
+        trigger: 'keyboard',
+        code: 'Space',
+        key: ' ',
+        modifiers: { meta: false, ctrl: false, alt: true, shift: false, fn: false },
+      };
+      mocks.setStoredShortcut(combo);
+      await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, combo);
+      mocks.registeredShortcuts.get('Alt+Space')?.();
+
+      const overlay = mocks.createdOverlayWindows[0] as {
+        webContents: { id: number; send: ReturnType<typeof vi.fn>; once: ReturnType<typeof vi.fn> };
+      };
+      expect(overlay).toBeDefined();
+      mocks.onHandlers.get('voice-input:global-overlay-ready')?.({ sender: overlay.webContents });
+
+      const onEscape = mocks.registeredShortcuts.get('Escape');
+      expect(onEscape).toBeTypeOf('function');
+      overlay.webContents.send.mockClear();
+
+      // 切回 Cindy 窗口并在语音浮层之后打开图片预览。
+      getFocusedWindowMock.mockReturnValue(mocks.focusedWindow as unknown as BrowserWindow);
+      reportLightbox?.(mocks.recordingEvent, { layerId: 2, open: true });
+
+      onEscape?.();
+      expect(mocks.focusedWindow.webContents.sendInputEvent).toHaveBeenNthCalledWith(1, {
+        type: 'keyDown',
+        keyCode: 'Escape',
+      });
+      expect(mocks.focusedWindow.webContents.sendInputEvent).toHaveBeenNthCalledWith(2, {
+        type: 'keyUp',
+        keyCode: 'Escape',
+      });
+      expect(overlay.webContents.send).not.toHaveBeenCalledWith('voice-input:global-overlay-command', {
+        type: 'cancel',
+      });
+
+      // 图片预览关闭后，再次按 Escape 取消全局语音浮层。
+      mocks.focusedWindow.webContents.sendInputEvent.mockClear();
+      reportLightbox?.(mocks.recordingEvent, { layerId: 2, open: false });
+
+      onEscape?.();
+      expect(mocks.focusedWindow.webContents.sendInputEvent).not.toHaveBeenCalled();
+      expect(overlay.webContents.send).toHaveBeenCalledWith('voice-input:global-overlay-command', {
+        type: 'cancel',
+      });
+    });
+
+    it('cancels the voice overlay when the lightbox opened before voice, when another app is focused, or when sender is untrusted', async () => {
+      const { BrowserWindow } = await import('electron');
+      const { registerGlobalVoiceInputIpc } = await import('../global.js');
+      registerGlobalVoiceInputIpc(mocks.ipcDeps);
+
+      const getFocusedWindowMock = vi.mocked(BrowserWindow.getFocusedWindow);
+      getFocusedWindowMock.mockReturnValue(mocks.focusedWindow as unknown as BrowserWindow);
+
+      // 场景 1: 图片先于语音浮层打开 → 语音浮层后起，Escape 取消语音浮层。
+      mocks.onHandlers.get('voice-input:foreground-lightbox-state')?.(mocks.recordingEvent, { layerId: 1, open: true });
+
+      getFocusedWindowMock.mockReturnValue(null);
+      const combo: VoiceInputShortcut = {
+        trigger: 'keyboard',
+        code: 'Space',
+        key: ' ',
+        modifiers: { meta: false, ctrl: false, alt: true, shift: false, fn: false },
+      };
+      mocks.setStoredShortcut(combo);
+      await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, combo);
+      mocks.registeredShortcuts.get('Alt+Space')?.();
+
+      const overlay = mocks.createdOverlayWindows[0] as {
+        webContents: { id: number; send: ReturnType<typeof vi.fn> };
+      };
+      mocks.onHandlers.get('voice-input:global-overlay-ready')?.({ sender: overlay.webContents });
+      const onEscape = mocks.registeredShortcuts.get('Escape');
+      overlay.webContents.send.mockClear();
+
+      getFocusedWindowMock.mockReturnValue(mocks.focusedWindow as unknown as BrowserWindow);
+      onEscape?.();
+      expect(mocks.focusedWindow.webContents.sendInputEvent).not.toHaveBeenCalled();
+      expect(overlay.webContents.send).toHaveBeenCalledWith('voice-input:global-overlay-command', {
+        type: 'cancel',
+      });
+
+      // 场景 2: 非可信 renderer 上报必须被忽略，不能劫持 Escape，也不得抛 uncaughtException。
+      overlay.webContents.send.mockClear();
+      mocks.guardTrustedAppRendererIpcOn.mockReturnValueOnce(false);
+      expect(() =>
+        mocks.onHandlers.get('voice-input:foreground-lightbox-state')?.(mocks.recordingEvent, {
+          layerId: 2,
+          open: true,
+        }),
+      ).not.toThrow();
+      mocks.onHandlers.get('voice-input:foreground-lightbox-state')?.(mocks.recordingEvent, { layerId: -1, open: true });
+      onEscape?.();
+      expect(mocks.focusedWindow.webContents.sendInputEvent).not.toHaveBeenCalled();
+      expect(overlay.webContents.send).toHaveBeenCalledWith('voice-input:global-overlay-command', {
+        type: 'cancel',
+      });
+
+      // 场景 3: 即使在语音之后打开了图片，只要焦点切到外部应用，Escape 仍取消语音浮层。
+      overlay.webContents.send.mockClear();
+      mocks.onHandlers.get('voice-input:foreground-lightbox-state')?.(mocks.recordingEvent, { layerId: 2, open: true });
+      getFocusedWindowMock.mockReturnValue(null);
+      onEscape?.();
+      expect(mocks.focusedWindow.webContents.sendInputEvent).not.toHaveBeenCalled();
+      expect(overlay.webContents.send).toHaveBeenCalledWith('voice-input:global-overlay-command', {
+        type: 'cancel',
+      });
+    });
+  });
+
+  // Production entry: registerGlobalVoiceInputIpc -> voice-input:global-shortcut:set on Linux.
+  // Basis: Linux X11 desktop parity enables Electron globalShortcut combo registration on X11
+  // while rejecting Wayland/XWayland/headless sessions with errorCode: 'unavailable'.
+  // Gap: global.ts previously rejected every Linux shortcut unconditionally.
+  // Minimal failing input: process.platform='linux', DISPLAY=':0', XDG_SESSION_TYPE='x11', Ctrl+Shift+Space.
+  // Tier: unit.
+  describe('Linux global voice shortcut session gating', () => {
+    const originalDisplay = process.env.DISPLAY;
+    const originalWayland = process.env.WAYLAND_DISPLAY;
+    const originalSessionType = process.env.XDG_SESSION_TYPE;
+
+    afterEach(() => {
+      if (originalDisplay === undefined) delete process.env.DISPLAY;
+      else process.env.DISPLAY = originalDisplay;
+      if (originalWayland === undefined) delete process.env.WAYLAND_DISPLAY;
+      else process.env.WAYLAND_DISPLAY = originalWayland;
+      if (originalSessionType === undefined) delete process.env.XDG_SESSION_TYPE;
+      else process.env.XDG_SESSION_TYPE = originalSessionType;
+    });
+
+    const ctrlShiftSpace: VoiceInputShortcut = {
+      trigger: 'keyboard',
+      code: 'Space',
+      key: ' ',
+      modifiers: { meta: false, ctrl: true, alt: false, shift: true, fn: false },
+    };
+
+    it('registers Electron globalShortcut on Linux X11 sessions', async () => {
+      setPlatform('linux');
+      process.env.DISPLAY = ':0';
+      process.env.XDG_SESSION_TYPE = 'x11';
+      delete process.env.WAYLAND_DISPLAY;
+
+      const { registerGlobalVoiceInputIpc } = await import('../global.js');
+      registerGlobalVoiceInputIpc(mocks.ipcDeps);
+      mocks.setStoredShortcut(ctrlShiftSpace);
+
+      const result = await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, ctrlShiftSpace);
+
+      expect(result).toEqual({ ok: true });
+      expect(mocks.registeredShortcuts.has('Ctrl+Shift+Space')).toBe(true);
+    });
+
+    it.each([
+      { label: 'Wayland session', env: { DISPLAY: ':0', XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0' } },
+      { label: 'XWayland session', env: { DISPLAY: ':0', XDG_SESSION_TYPE: 'x11', WAYLAND_DISPLAY: 'wayland-0' } },
+      { label: 'headless session', env: {} },
+    ])('rejects global voice shortcut on Linux $label with unavailable', async ({ env }) => {
+      setPlatform('linux');
+      delete process.env.DISPLAY;
+      delete process.env.WAYLAND_DISPLAY;
+      delete process.env.XDG_SESSION_TYPE;
+      Object.assign(process.env, env);
+
+      const { registerGlobalVoiceInputIpc } = await import('../global.js');
+      registerGlobalVoiceInputIpc(mocks.ipcDeps);
+      mocks.setStoredShortcut(ctrlShiftSpace);
+
+      const result = await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, ctrlShiftSpace);
+
+      expect(result).toMatchObject({ ok: false, errorCode: 'unavailable' });
+      expect(mocks.registeredShortcuts.size).toBe(0);
     });
   });
 });

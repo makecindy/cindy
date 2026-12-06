@@ -3,11 +3,12 @@ import { primaryHostTargetIsRemote, withPluginAutomationHost } from './pluginAut
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { and, eq, or } from 'drizzle-orm';
-import { Scheduler, type Logger, type FireContext, type PreRunPluginConfig, type Schedule, type ScheduleRunner, type Notifier } from '@cindy/maker-scheduler';
+import { Scheduler, type Logger, type FireContext, type PreRunPluginConfig, type Schedule, type ScheduleRunner, type SchedulerOptions, type Notifier } from '@cindy/maker-scheduler';
 import { isGitlabMrTriggerUrl } from '@cindy/maker-scheduler/pr-trigger';
 import type { Maker } from '@cindy/maker-core';
 import type { GhostControlPointResult, GhostScheduleRunPointData } from '../../shared/ghost.js';
 import type { DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
+import type { PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { schedules, sessions } from '../localDb/schema.js';
 import { isReviewSessionSource } from '../../shared/sessionSource.js';
 import { dbToMakerEngineKind, isPluginEngineKind } from '../../shared/agentKindConversion.js';
@@ -19,14 +20,19 @@ import type { TeammateProjectState } from './ownTeammateProject';
 import type { MakerScheduleRunner, SchedulerQueueDeps } from './runner';
 import type { ScriptScheduleRunner } from './script-runner';
 import { setSilencedRunProbe } from './silent-output';
-import { buildForcedFailureRun } from './forcedFailureRun';
+import { deliverForcedFailureNotification, deliverScheduleRunNotification } from './forcedFailureRun';
 import { screenScheduleRun } from '../cindy-brain/scheduleControlPointGate.js';
 import { withScheduleLock } from './scheduleLock';
+import { endMergedPrFollow } from './prFollowEnd';
 import { runSchedulerStartup } from './scheduler-startup-lifecycle';
 
 export interface SchedulerHostStartDeps {
   /** Reconcile a timed PR check through this host’s status observer. */
-  refreshSchedulePr?(url: string, schedule?: Schedule): Promise<void>;
+  refreshSchedulePr?(url: string, schedule?: Schedule): Promise<number | null>;
+  /** Merge time of a followed PR/MR from the shared status cache; null while open or unknown. */
+  readPrMergedAt?(url: string): Promise<number | null>;
+  /** Zero-network cache-only merge time check used to retire already-merged PR watch wakeups. */
+  readCachedPrMergedAt?(url: string): Promise<number | null>;
   maker: Maker;
   getDb: () => SchedulerDrizzleDb;
   logger: Logger;
@@ -38,10 +44,13 @@ export interface SchedulerHostStartDeps {
     data: GhostScheduleRunPointData,
     target: PreRunPluginConfig,
   ) => Promise<GhostControlPointResult>;
+  onPluginControlApplied?: Parameters<typeof screenScheduleRun>[4];
   /** 保存插件前置检查时把插件解析为实例 id;插件不可选时抛错。 */
   resolvePreRunPlugin?: (pluginId: string) => string;
   /** 检查脚本失败时识别「所属插件未安装或未启用」，让失败提示能指向安装。 */
   diagnosePreRunHookFailure?: DiagnosePreRunHookFailure;
+  /** 当前 owner 的插件技能投影目标（目录 + 已确认实例注册表查找）；用于按同 owner 与已确认逻辑身份重映射跨实例缺失的插件技能 hook 路径。 */
+  resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
 }
 
 export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
@@ -49,17 +58,36 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   createRunners(deps: Deps, storage: DrizzleScheduleStorage): {
     notifier: Notifier;
     promptRunner: MakerScheduleRunner;
-    scriptRunner: ScriptScheduleRunner;
+    scriptRunner: Pick<ScriptScheduleRunner, 'attachScheduler' | 'fire'>;
   };
   isPassive(): boolean;
   dialogueWorkspaceRoots(): string[];
   onStarted(scheduler: Scheduler, deps: Deps, passive: boolean): void;
   /** Wraps the runner, e.g. to skip a teammate project's automations on a computer it was handed away from. */
   wrapRunner?(runner: ScheduleRunner): ScheduleRunner;
+  wrapInterruptedRunner?(runner: ScheduleRunner): ScheduleRunner;
   automationAccount?: Parameters<typeof withPluginAutomationHost>[1];
   captureFireContext?: () => () => void;
+  createBackgroundInterval?: SchedulerOptions['createBackgroundInterval'];
+  canTick?: () => boolean;
+  assertScheduleAvailable?: (schedule: Schedule) => void;
+  /**
+   * Host-only: admission re-check before pause/delete persists or cancels
+   * anything (a withdrawn or held request must stop nothing).
+   */
+  assertMutationAdmitted?: () => void;
+  /** Host-only: the paused decision is durable; the caller may now disconnect. */
+  noteMutationCommitted?: () => void;
+  validateScheduleModel?: (schedule: Schedule) => Promise<void>;
+  beforeAutomaticTimers?: (active: Iterable<Schedule>, deps: Deps) => Promise<void>;
+  canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
+  projectAutomations?: boolean | 'explicit';
   /** Existing teammate projects sync directly; deleted ones cannot be recreated by late writes. */
   getTeammateProjectState?(workingDir: string): Promise<TeammateProjectState | null>;
+  supportsProjectDesktopNotification?: boolean;
+  validateProjectSchedule?: ConstructorParameters<typeof ProjectAutomationLoader>[0]['validateSchedule'];
+  /** Advances task activity & wakes snooze on host-level failure notifications (plugin stops and stall-guard forced failures). */
+  touchUserSendInDb?: (sessionId: string, atMs?: number) => Promise<void>;
   beforeReset(): Promise<void>;
 }
 
@@ -93,30 +121,77 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     const storage = runtime.createStorage(deps.getDb);
     _storage = storage;
     const { notifier, promptRunner, scriptRunner } = runtime.createRunners(deps, storage);
-    // 与检查脚本拦下时同一条失败通知：先认领，避免卡死守卫再投第二条。
+    // 与检查脚本拦下时同一条失败通知：先认领，避免卡死守卫再投第二条；同时按统一口径补记活动时间。
     const notifyPluginStop = async (schedule: Schedule, ctx: FireContext, errorMsg: string) => {
       if (_scheduler?.isRunAbandoned(ctx.runId)) return;
       ctx.onRunnerNotified?.('failure');
-      await notifier.notify(schedule, {
-        id: ctx.runId, scheduleId: schedule.id, firedAt: ctx.firedAt, finishedAt: Date.now(), status: 'failed', errorMsg,
-      }).catch(() => {});
+      const now = Date.now();
+      await deliverScheduleRunNotification({
+        schedule,
+        run: {
+          id: ctx.runId,
+          scheduleId: schedule.id,
+          firedAt: ctx.firedAt,
+          finishedAt: now,
+          status: 'failed',
+          errorMsg,
+        },
+        now,
+        notifier,
+        touchUserSendInDb: runtime.touchUserSendInDb,
+        logger: deps.logger,
+        logTag: '[scheduler-host] touchUserSend on plugin stop failed',
+        swallowNotifyError: true,
+      });
     };
     const baseRunner: ScheduleRunner = {
       fire: (schedule, ctx) =>
         withScheduleLock(schedule.id, ctx.signal, async () => {
           ctx.assertFireContext?.();
-          // A timed reconciliation samples the same observer as App and foreground updates.
-          // GitHub follow scripts already do their own polling. MR timers sample status
-          // even with a pre-run hook; the hook runs when the observer dispatches work.
+          runtime.assertScheduleAvailable?.(schedule);
+          // Reconciliation and the merge decision share the same fresh response.
+          // GitHub follow scripts with an 'any' trigger still run their own gate.
           const trigger = schedule.prTrigger;
-          if (ctx.timed && trigger && (isGitlabMrTriggerUrl(trigger.url) || trigger.change !== 'any' || !schedule.preRunHook)) {
+          const reconciliation = ctx.timed && trigger &&
+            (isGitlabMrTriggerUrl(trigger.url) || trigger.change !== 'any' || !schedule.preRunHook);
+          let refreshedMergedAt: number | null = null;
+          if (reconciliation) {
             if (!deps.refreshSchedulePr) throw new Error('PR status lookup is unavailable on this host');
-            await deps.refreshSchedulePr(trigger.url, schedule);
-            return { sessionId: '', skipped: true };
+            refreshedMergedAt = await deps.refreshSchedulePr(trigger.url, schedule);
           }
+          const readPrMergedAt = deps.readPrMergedAt;
+          const isPrStatusWatch = ctx.trigger?.source === 'pr-status';
+          const readMergedForEnd =
+            ctx.timed && (reconciliation || readPrMergedAt)
+              ? (url: string) =>
+                  reconciliation && url === trigger?.url
+                    ? Promise.resolve(refreshedMergedAt)
+                    : (readPrMergedAt?.(url).catch(() => null) ?? Promise.resolve(null))
+              : isPrStatusWatch && deps.readCachedPrMergedAt
+                ? (url: string) => deps.readCachedPrMergedAt!(url).catch(() => null)
+                : null;
+          if (readMergedForEnd) {
+            const ended = await endMergedPrFollow(schedule, {
+              readPrMergedAt: readMergedForEnd,
+              hasSuccessfulRunSince: (id, since) => storage.hasSuccessfulRunSince(id, since),
+              get: (id) => storage.get(id),
+              expire: (id, expireAt, expected) => {
+                ctx.signal.throwIfAborted();
+                ctx.assertFireContext?.();
+                return storage.update(id, { expireAt }, expected, 'pr-follow-expiry');
+              },
+            });
+            if (ended) {
+              deps.logger.info?.('[scheduler-host] PR follow-up ended after merge', { scheduleId: schedule.id, runId: ctx.runId });
+              return { sessionId: '', skipped: true, resultText: ended };
+            }
+            ctx.assertFireContext?.();
+          }
+          if (reconciliation) return { sessionId: '', skipped: true };
           // 所有定时任务(Agent / 脚本)的唯一入口：插件前置检查放在检查脚本、建任务之前。
           const stopped = deps.screenControlPoint
-            ? await screenScheduleRun(deps.screenControlPoint, schedule, ctx, (errorMsg) => notifyPluginStop(schedule, ctx, errorMsg))
+            ? await screenScheduleRun(deps.screenControlPoint, schedule, ctx,
+              (errorMsg) => notifyPluginStop(schedule, ctx, errorMsg), deps.onPluginControlApplied)
             : null;
           ctx.assertFireContext?.();
           if (stopped) return stopped;
@@ -143,6 +218,13 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       storage,
       runner,
       captureFireContext: runtime.captureFireContext,
+      createBackgroundInterval: runtime.createBackgroundInterval,
+      canTick: runtime.canTick,
+      assertScheduleAvailable: runtime.assertScheduleAvailable,
+      assertMutationAdmitted: runtime.assertMutationAdmitted,
+      noteMutationCommitted: runtime.noteMutationCommitted,
+      beforeAutomaticTimers: runtime.beforeAutomaticTimers && (active => runtime.beforeAutomaticTimers!(active, deps)),
+      canManageAutomaticSchedule: runtime.canManageAutomaticSchedule,
       logger: deps.logger,
       passive,
       instanceId: `${process.pid}:${randomUUID()}`,
@@ -151,7 +233,10 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       // agent 在对话里建任务时常把自己的 cwd 当 workingDir 传入 —— 引擎据此归一成
       // 对话任务,避免任务/会话错误归入项目分组。path.relative 同时兼容两端分隔符。
       resolvePreRunPlugin: deps.resolvePreRunPlugin,
-      validateModelSelection: (schedule, previous) => promptRunner.validateModelSelection(schedule, previous),
+      async validateModelSelection(schedule, previous) {
+        if (runtime.validateScheduleModel) await runtime.validateScheduleModel(schedule);
+        return promptRunner.validateModelSelection(schedule, previous);
+      },
       isManagedWorkspaceDir: (dir) => {
         return runtime.dialogueWorkspaceRoots().some((root) => {
           const rel = path.relative(root, dir);
@@ -177,60 +262,24 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
         if (isReviewSessionSource(row?.source)) {
           throw new Error('Review tasks cannot be targets of scheduled automations');
         }
-        // 绑定普通桌面任务或独立自动任务产出的会话允许在内置与插件引擎(含另一台电脑)之间临时切换(scheduledModelScope)，其余形态明确拒绝。
+        // 绑定非 SSH、非复核任务允许在内置与插件引擎(含另一台电脑与分享)之间运行与临时切换。
         if (selection.modelAgentKind === 'acp') {
-          if (selection.persistentSession) {
-            throw new Error('A plugin engine schedule cannot use a persistent session');
-          }
-          if (selection.source === 'bot' || row?.source === 'bot') {
-            throw new Error('Teammate routines cannot switch to or from a plugin engine');
-          }
           if (row?.remoteHostId) {
             throw new Error('SSH automation targets must keep their current Harness');
-          }
-          if (row?.orcaRole || row?.orcaRemoteLead) {
-            throw new Error('Collaborative tasks cannot switch to or from a plugin engine');
-          }
-          if (row?.source && row.source !== 'desktop' && row.source !== 'scheduler') {
-            throw new Error('This task cannot switch to or from a plugin engine');
           }
           if (isDisallowedPluginEngineDeviceId(selection.modelAgentDeviceId)) {
             throw new Error('This plugin engine location cannot be used for scheduled tasks');
           }
-          const [persistentOrRoutineOwner] = await deps
-            .getDb()
-            .select({ id: schedules.id })
-            .from(schedules)
-            .where(and(
-              eq(schedules.targetSessionId, targetSessionId),
-              or(eq(schedules.persistentSession, true), eq(schedules.source, 'bot')),
-            ))
-            .limit(1);
-          if (persistentOrRoutineOwner) {
-            throw new Error('A plugin engine schedule cannot use a persistent session');
-          }
         }
         if (isPluginEngineKind(row?.agentKind)) {
-          if (selection.persistentSession) {
-            throw new Error('A plugin engine schedule cannot use a persistent session');
-          }
-          if (selection.source === 'bot' || row?.source === 'bot') {
-            throw new Error('Teammate routines cannot run on a plugin engine yet');
-          }
           if (row?.remoteHostId) {
             throw new Error('SSH automation targets must keep their current Harness');
           }
           if (isDisallowedPluginEngineDeviceId(row?.agentDeviceId)) {
             throw new Error('This plugin engine task location cannot be used for scheduled tasks');
           }
-          if (selection.modelAgentKind && selection.model?.trim()) {
-            if (row?.orcaRole || row?.orcaRemoteLead) {
-              throw new Error('Collaborative tasks cannot switch to or from a plugin engine');
-            }
-            if (row?.source && row.source !== 'desktop' && row.source !== 'scheduler') {
-              throw new Error('This task cannot switch to or from a plugin engine');
-            }
-          } else if (selection.modelAgentKind || selection.model?.trim() || selection.providerId?.trim() || selection.effort) {
+          if (!(selection.modelAgentKind && selection.model?.trim())
+            && (selection.modelAgentKind || selection.model?.trim() || selection.providerId?.trim() || selection.effort)) {
             throw new Error('An automation linked to a plugin engine task uses the task\'s own model; save it without choosing a model');
           }
         }
@@ -248,19 +297,27 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
         if (!schedule) return;
         const run = (await storage.listRuns(scheduleId, 20)).find((r) => r.id === runId);
         // 读回的行**不一定是终态**(落库失败时它还停在 'running'),判据与理由见
-        // buildForcedFailureRun。
-        await notifier.notify(
+        // buildForcedFailureRun。强制失败绕过 runner，这里同步补记任务活动时间。
+        await deliverForcedFailureNotification({
           schedule,
-          buildForcedFailureRun({ scheduleId, runId, errorMsg, run, now: Date.now() }),
-        );
+          runId,
+          errorMsg,
+          run,
+          now: Date.now(),
+          notifier,
+          touchUserSendInDb: runtime.touchUserSendInDb,
+          logger: deps.logger,
+        });
       },
     });
-    const loader = new ProjectAutomationLoader({
+    const loader = runtime.projectAutomations === false ? null : new ProjectAutomationLoader({
       scheduler,
       storage,
       getDb: deps.getDb,
       logger: deps.logger,
       ...(runtime.getTeammateProjectState ? { getTeammateProjectState: runtime.getTeammateProjectState } : {}),
+      supportsDesktopNotification: runtime.supportsProjectDesktopNotification,
+      validateSchedule: runtime.validateProjectSchedule,
     });
     // archived 兜底要 scheduler.pause/update，runner 反向持有 scheduler
     promptRunner.attachScheduler(scheduler);
@@ -283,7 +340,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     _loader = loader;
     runtime.onStarted(scheduler, deps, passive);
     deps.logger.info?.(`[scheduler-host] started${passive ? ' (passive: auto-fire disabled)' : ''}`);
-    void loader.reconcileAll().catch((err) => {
+    if (runtime.projectAutomations !== 'explicit') void loader?.reconcileAll().catch((err) => {
       deps.logger.warn?.(
         `[project-automation] reconcileAll failed (non-fatal): ${String(err)}`,
       );
@@ -298,9 +355,10 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
   ) {
     const runner = _promptRunner;
     if (!_scheduler || !runner) return null;
-    return _scheduler.resumeInterruptedRun(sessionId, withPluginAutomationHost({
+    const continuation = withPluginAutomationHost({
       fire: (schedule, ctx) => runner.fireManualContinuation(schedule, ctx, enqueuePrompt),
-    }, runtime.automationAccount));
+    }, runtime.automationAccount);
+    return _scheduler.resumeInterruptedRun(sessionId, runtime.wrapInterruptedRunner?.(continuation) ?? continuation);
   }
 
   /** Cold-start probe for callers that own a durable deferred queue. */
@@ -342,7 +400,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
    * Phase 4+ 切账号时调；Phase 3 不接入 bootstrap 流程。
    * 当前 resetMaker（maker-host:131）也不会调本函数。
    */
-  async function resetScheduler(): Promise<void> {
+  async function resetScheduler(options?: { interrupted?: boolean }): Promise<void> {
     await runtime.beforeReset();
     _startupGeneration++;
     const pendingStartup = _startupPromise;
@@ -355,7 +413,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     }
     setSilencedRunProbe(null);
     if (_scheduler) {
-      await _scheduler.stop();
+      await _scheduler.stop(options);
     }
     _scheduler = null;
     _promptRunner = null;

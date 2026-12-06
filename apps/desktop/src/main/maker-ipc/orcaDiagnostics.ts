@@ -1,6 +1,9 @@
-import type { WorkerOwnedWorktree } from '../../shared/orca-worker-project';
+import type { OrcaExecutionDirectory } from './orcaRemoteWorkers.js';
 import type { EngineKind } from '@cindy/maker-core';
+import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import type { WorkerOwnedWorktree } from '../../shared/orca-worker-project';
+import type { OrcaRemoteWorkerRuntime } from './orcaRemoteWorkerRuntime.js';
 
 export interface OrcaDiagnosticTeamSnapshot {
   id: string;
@@ -118,6 +121,8 @@ export interface OrcaDiagnosticsDeps {
   readActiveTeam(leadSessionId: string): Promise<OrcaDiagnosticTeamSnapshot | null>;
   listWorkersByLead(leadSessionId: string): Promise<OrcaDiagnosticWorkerSnapshot[]>;
   getSessionStatus(sessionId: string): string;
+  /** Read the existing authority; never expose request text, inputs or answer handles. */
+  readSessionActivity?(sessionId: string): Promise<Pick<SessionActivitySnapshot, 'phase' | 'interactionKind'> | null>;
   getWorkerFlowStatus(sessionId: string): Promise<{
     isWorking: boolean;
     willQueue: boolean;
@@ -136,7 +141,39 @@ export interface OrcaDiagnosticsDeps {
    * 可能。readOrcaWorkerOutputReadOnly 出网前会对每个字符串字段再兜一层。
    */
   readLatestTurnError?(workerSessionId: string): Promise<OrcaTurnErrorSummary | null>;
-  getWorkerWorktree?(sessionId: string): WorkerOwnedWorktree | undefined;}
+  getWorkerWorktree?(sessionId: string): WorkerOwnedWorktree | undefined;
+}
+
+/** Proxy sessions never run a local Agent. Use the execution computer's projection. */
+export function withRemoteWorkerDiagnostics(
+  local: OrcaDiagnosticsDeps,
+  remote?: Pick<OrcaRemoteWorkerRuntime, 'isRemote' | 'isReachable' | 'isTurnRunning' | 'latestReply'>,
+): OrcaDiagnosticsDeps {
+  if (!remote) return local;
+  return {
+    ...local,
+    async readSessionActivity(id) {
+      // A proxy has no local Agent activity. Do not report its local idle state
+      // as evidence that the execution computer has no pending interaction.
+      return remote.isRemote(id) ? null : (local.readSessionActivity?.(id) ?? null);
+    },
+    getSessionStatus(id) {
+      if (!remote.isRemote(id)) return local.getSessionStatus(id);
+      if (!remote.isReachable(id)) return 'unreachable';
+      return remote.isTurnRunning(id) ? 'running' : 'idle';
+    },
+    async getWorkerFlowStatus(id) {
+      if (!remote.isRemote(id)) return local.getWorkerFlowStatus(id);
+      const running = remote.isTurnRunning(id);
+      return { isWorking: running, willQueue: running, queuedCount: 0, queuePaused: false };
+    },
+    readLatestAssistantMessage: id => remote.isRemote(id) ? remote.latestReply(id) : local.readLatestAssistantMessage(id),
+    // Remote terminal error rows are not in the proxy's local history.
+    async readLatestTurnError(id) {
+      return remote.isRemote(id) ? null : (local.readLatestTurnError?.(id) ?? null);
+    },
+  };
+}
 
 export type OrcaDiagnosticResult<T extends object> =
   | ({ ok: true } & T)
@@ -154,11 +191,18 @@ async function toWorkerSummary(deps: OrcaDiagnosticsDeps, worker: OrcaDiagnostic
   const worktree = worker.executionDevice ? undefined : deps.getWorkerWorktree?.(worker.sessionId);
   const sessionStatus = deps.getSessionStatus(worker.sessionId);
   const flow = await deps.getWorkerFlowStatus(worker.sessionId);
+  // The persisted device identity is available even while remote runtime
+  // restoration is pending or failed; proxy-local activity is never evidence.
+  const activity = worker.executionDevice ? null : await deps.readSessionActivity?.(worker.sessionId);
+  const waitingForUser = activity ? activity.phase === 'needs-interaction' : null;
   return {
     worker_id: worker.id,
     session_id: worker.sessionId,
     status: worker.status,
     session_status: sessionStatus,
+    activity_phase: activity?.phase ?? null,
+    waiting_for_user: waitingForUser,
+    interaction_kind: waitingForUser ? activity?.interactionKind ?? null : null,
     idle_ms: idleMs(worker),
     restored_from_storage: sessionStatus === 'not_running',
     is_working: flow.isWorking,
@@ -210,7 +254,9 @@ async function findDiagnosticWorker(
 export async function getOrcaWorkspaceInfoReadOnly(
   deps: OrcaDiagnosticsDeps,
   leadSessionId: string,
-): Promise<OrcaDiagnosticResult<{
+  listExecutionDirectory?: () => Promise<OrcaExecutionDirectory>,
+): Promise<{
+  ok: true;
   workflow: {
     workflow_id: string;
     lead_session_id: string;
@@ -219,28 +265,33 @@ export async function getOrcaWorkspaceInfoReadOnly(
   ui_capacity: number;
   worker_count: number;
   workers: OrcaWorkerSummary[];
-}>> {
+  executionDirectoryAuthoritative?: true;
+  execution_devices?: Array<{ device_id: string; name: string; platform: string | null; supported: boolean }>;
+}> {
   const active = await deps.readActiveTeam(leadSessionId);
-  if (!active) {
-    return {
-      ok: true,
-      workflow: null,
-      ui_capacity: 1,
-      worker_count: 0,
-      workers: [],
-    };
-  }
-  const workers = await readDiagnosticWorkers(deps, leadSessionId);
+  const workers = active ? await readDiagnosticWorkers(deps, leadSessionId) : [];
+  // The directory is only used to choose an execution device. A failed probe
+  // does not hide the team or its diagnostic state.
+  const directory = listExecutionDirectory
+    ? await listExecutionDirectory().catch(() => ({ devices: [], authoritative: false }))
+    : undefined;
   return {
     ok: true,
-    workflow: {
+    workflow: active ? {
       workflow_id: active.id,
       lead_session_id: active.leadSessionId,
       status: active.status,
-    },
+    } : null,
     ui_capacity: 1,
     worker_count: workers.length,
     workers,
+    ...(directory?.authoritative ? { executionDirectoryAuthoritative: true } : {}),
+    ...(directory ? { execution_devices: directory.devices.map(device => ({
+      device_id: device.deviceId,
+      name: device.name,
+      platform: device.platform,
+      supported: device.supported,
+    })) } : {}),
   };
 }
 
@@ -255,6 +306,9 @@ export async function getOrcaWorkerDiagnosticStatusReadOnly(
   session_status: string;
   idle_ms: number | null;
   restored_from_storage: boolean;
+  activity_phase: string | null;
+  waiting_for_user: boolean | null;
+  interaction_kind: string | null;
 }>> {
   const worker = await findDiagnosticWorker(deps, leadSessionId, workerId);
   if (!worker) {
@@ -268,6 +322,9 @@ export async function getOrcaWorkerDiagnosticStatusReadOnly(
     session_status: worker.session_status,
     idle_ms: worker.idle_ms,
     restored_from_storage: worker.restored_from_storage,
+    activity_phase: worker.activity_phase,
+    waiting_for_user: worker.waiting_for_user,
+    interaction_kind: worker.interaction_kind,
   };
 }
 
@@ -282,6 +339,9 @@ export async function readOrcaWorkerOutputReadOnly(
   session_status: string;
   idle_ms: number | null;
   restored_from_storage: boolean;
+  activity_phase: string | null;
+  waiting_for_user: boolean | null;
+  interaction_kind: string | null;
   result: string;
   turnError: {
     message: string;
@@ -310,6 +370,9 @@ export async function readOrcaWorkerOutputReadOnly(
     session_status: worker.session_status,
     idle_ms: worker.idle_ms,
     restored_from_storage: worker.restored_from_storage,
+    activity_phase: worker.activity_phase,
+    waiting_for_user: worker.waiting_for_user,
+    interaction_kind: worker.interaction_kind,
     result: await deps.readLatestAssistantMessage(worker.session_id),
     turnError: safe
       ? {

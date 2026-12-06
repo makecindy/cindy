@@ -35,6 +35,7 @@ export function createHostMcpRuntime(ports: { appServerIds(): string[]; getRemot
     codexDeps,
     piDeps,
     prepareCodexMcp: codex.getCodexExtraSpawnConfig,
+    shutdownCodexEnvironment: codex.shutdownCodexEnvironment,
     /** Server names of the applied Codex MCP bridge (desktop capability routing reads the same). */
     getActiveCodexBridgeServerNames: codex.getActiveCodexBridgeServerNames,
     /** Auth boundaries drop the Pi bridge built with the previous credentials (desktop: maker-host/index.ts). */

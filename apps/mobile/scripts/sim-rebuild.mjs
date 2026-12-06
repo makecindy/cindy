@@ -69,7 +69,7 @@ import {
   ensureMobileLocalRegionConfig,
   formatMobileLocalConfigStatus,
 } from './lib/mobile-local-config.mjs';
-import { podInstallBounded, inspectIOSBuildTools, withUserGemPodOnPath, COCOAPODS_SETUP_HINT } from './sim-pod-install.mjs';
+import { podInstallBounded, inspectIOSBuildTools, withUserGemPodOnPath, withUserCargoOnPath, COCOAPODS_SETUP_HINT } from './sim-pod-install.mjs';
 import { computeSimulatorNativeFingerprint, inspectSimulatorNativeIdentity } from './lib/sim-native-identity.mjs';
 import { ensureWindowsAndroidEmulator, resolveAndroidSdkTools } from './lib/android-simulator.mjs';
 import { resolveJavaRuntimeEnv } from './java-runtime-env.mjs';
@@ -319,6 +319,11 @@ if (!app) {
     devProcessEnv.PATH = podEnv.PATH;
     console.log('  pod 不在 PATH，使用用户 gem 目录中的 CocoaPods（仅本次构建）。');
   }
+  const cargoEnv = withUserCargoOnPath({ env: devProcessEnv });
+  if (cargoEnv !== devProcessEnv) {
+    devProcessEnv.PATH = cargoEnv.PATH;
+    console.log('  cargo 不在 PATH，使用用户 Cargo 目录中的工具链（仅本次构建）。');
+  }
   const preflight = inspectIOSBuildTools({ env: devProcessEnv });
   console.log(`SIM_BUILD_PREFLIGHT=${JSON.stringify(preflight)}`);
   if (!preflight.healthy) {
@@ -382,7 +387,25 @@ if (!app) {
   // never label an old artifact with a newly computed hash.
   expectedNativeFingerprint = computeSimulatorNativeFingerprint(mobileDir, devProcessEnv);
   assertNativeIdentity(app);
-  if (cacheDir) storeAppCacheEntry(cacheDir, scheme, app, readAppBundleIdentifier(app));
+  let storeCacheDir = cacheDir;
+  if (cacheDir) {
+    try {
+      const postBuildFingerprint = computeFingerprintReport(mobileDir, {
+        platforms: ['ios'],
+        run: runFingerprintWithCurrentEnv,
+      }).platforms.ios;
+      if (postBuildFingerprint && postBuildFingerprint !== fingerprintHash) {
+        console.warn(
+          `  prebuild 后 native fingerprint 变化(${fingerprintHash.slice(0, 12)}… → ${postBuildFingerprint.slice(0, 12)}…),按实际产物指纹写入缓存。`,
+        );
+        storeCacheDir = join(appCacheRoot, `ios-${simArch}-${postBuildFingerprint}`);
+      }
+    } catch (error) {
+      console.warn(`  构建后 fingerprint 复核失败(${error.message}),跳过写入产物缓存。`);
+      storeCacheDir = null;
+    }
+  }
+  if (storeCacheDir) storeAppCacheEntry(storeCacheDir, scheme, app, readAppBundleIdentifier(app));
 }
 
 assertAppSupportsArchitecture(app, simArch);

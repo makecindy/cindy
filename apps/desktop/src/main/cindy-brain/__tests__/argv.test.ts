@@ -28,4 +28,41 @@ describe('findCindyFileInArgv · 双击 .cindy 的启动参数识别', () => {
   it('多个候选取最后一个(OS 追加语义,最后者为本次双击目标)', () => {
     expect(findCindyFileInArgv(['app.exe', 'a.cindy', 'b.cindy'])).toBe('b.cindy');
   });
+
+  // Production entry: findCindyFileInArgv called by bootstrap-electron cold-start and second-instance handlers.
+  // Basis: Linux .desktop Exec=... %U passes local file:// URIs (often percent-encoded) on double-click.
+  // Gap: existing tests only passed raw filesystem paths; file:///home/.../foo.cindy failed fs.stat in handleIncomingCindyFile.
+  // Minimal failing input: ['cindy', 'file:///home/user/my%20plugin.cindy'].
+  // Tier: unit.
+  // POSIX file:// URIs only come from Linux .desktop launches; on Windows they
+  // have no drive letter and fileURLToPath rejects them by design.
+  it.runIf(process.platform !== 'win32').each([
+    {
+      label: 'local file:/// URI with percent-encoded spaces',
+      argv: ['cindy', 'file:///home/user/my%20plugin.cindy'],
+      expected: '/home/user/my plugin.cindy',
+    },
+    {
+      label: 'file://localhost URI',
+      argv: ['cindy', 'file://localhost/tmp/Demo.CINDY'],
+      expected: '/tmp/Demo.CINDY',
+    },
+  ])('handles Linux desktop URI input: $label', ({ argv, expected }) => {
+    expect(findCindyFileInArgv(argv)).toBe(expected);
+  });
+
+  it.each([
+    {
+      label: 'remote host file:// URI is rejected',
+      argv: ['cindy', 'file://evil.example/share/bad.cindy'],
+      expected: null,
+    },
+    {
+      label: 'malformed percent-encoding in file:// URI is rejected',
+      argv: ['cindy', 'file:///tmp/%ZZbad.cindy'],
+      expected: null,
+    },
+  ])('rejects unusable desktop URI input: $label', ({ argv, expected }) => {
+    expect(findCindyFileInArgv(argv)).toBe(expected);
+  });
 });

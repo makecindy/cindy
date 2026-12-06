@@ -32,7 +32,7 @@ void mountPage({
     getCapabilities: async () => ({ hasFastMode: false, availableModels: [], effortLevels: [{ id: 'high', displayName: 'High' }], permissionModes: [] }),
   } },
   render: () => <main className="flex h-screen items-end justify-end p-8">
-    <div data-repro-trigger><ModelSelector modelId="gpt-6-astra" currentProviderId={ctx.case === 'remote-current' ? 'openai-old' : 'openai'} agentKind="codex"
+    <div data-repro-trigger><ModelSelector purpose="chat" modelId="gpt-6-astra" currentProviderId={ctx.case === 'remote-current' ? 'openai-old' : 'openai'} agentKind="codex"
       effort="high" onModelChange={() => {}} onEffortChange={() => {}} actualRoute={!savedDraft} useMorphPopover
       preserveDraftModel={savedDraft}
       onProviderChange={savedDraft ? () => {} : undefined}

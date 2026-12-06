@@ -28,6 +28,8 @@ import { installSelectionContextMenu } from '../selection-context-menu.js';
 import { applyAppearanceToWindow } from '../appearance-settings-ipc.js';
 import { markRsbWindowWebContentsId } from './registry.js';
 import { installWindowHiddenBroadcast } from '../windowHiddenBroadcast.js';
+import { installWindowNavigationGestures } from '../windowNavigationGestures.js';
+import { installMacFullscreenDesyncRecovery } from '../macFullscreenRecovery.js';
 
 const log = createLogger('right-sidebar-window');
 
@@ -113,9 +115,15 @@ export function createSidebarHostWindow(options: SidebarHostWindowOptions): Brow
   win.on('leave-full-screen', () => {
     if (!win.isDestroyed()) win.webContents.send('fullscreen-change', false);
   });
+  installMacFullscreenDesyncRecovery(win, {
+    windowLabel: options.logLabel,
+    trafficLightPosition: { x: 12, y: 16 },
+    minSize: { width: options.minWidth, height: options.minHeight },
+  });
   markRsbWindowWebContentsId(win.webContents.id);
   markAppContentWindow(win);
   installWindowHiddenBroadcast(win);
+  installWindowNavigationGestures(win, { role: 'sidebar' });
   applyAppearanceToWindow(win);
   win.webContents.on('did-finish-load', () => {
     if (win.isDestroyed()) return;

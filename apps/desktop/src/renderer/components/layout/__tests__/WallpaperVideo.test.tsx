@@ -563,4 +563,73 @@ describe('dynamic wallpaper lifecycle', () => {
     expect(video.load).not.toHaveBeenCalled();
     expect(video.play).not.toHaveBeenCalled();
   });
+  // Regression (GLOBAL-YA75-YENM / GLOBAL-JD9E-3YD5): macOS canvas frame pump
+  // must stay disarmed in static/hidden states and skip duplicate presentedFrames.
+  it('disarms requestVideoFrameCallback when static or hidden and skips duplicate presentedFrames', async () => {
+    vi.stubGlobal('electronAPI', { ...window.electronAPI, platform: 'darwin' });
+    const drawImage = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage,
+    } as unknown as CanvasRenderingContext2D);
+    const videoPrototype = HTMLVideoElement.prototype;
+    const originalRequest = Object.getOwnPropertyDescriptor(videoPrototype, 'requestVideoFrameCallback');
+    const originalCancel = Object.getOwnPropertyDescriptor(videoPrototype, 'cancelVideoFrameCallback');
+    let nextId = 0;
+    const requestFrame = vi.fn<(callback: VideoFrameRequestCallback) => number>(() => ++nextId);
+    const cancelFrame = vi.fn();
+    Object.defineProperties(videoPrototype, {
+      requestVideoFrameCallback: { configurable: true, value: requestFrame },
+      cancelVideoFrameCallback: { configurable: true, value: cancelFrame },
+    });
+    try {
+      const src = `cindy-media://client-wallpaper/${'a'.repeat(64)}.mp4`;
+      const { rerender, unmount } = render(
+        <WallpaperVideo wallpaperId="custom" motion="static" customWallpaperUrl={src} />,
+      );
+      const video = document.querySelector('video')!;
+      Object.defineProperties(video, {
+        readyState: { configurable: true, value: HTMLMediaElement.HAVE_CURRENT_DATA },
+        videoWidth: { configurable: true, value: 1920 },
+        videoHeight: { configurable: true, value: 1080 },
+      });
+
+      // Static custom video paints once on loadeddata and never arms rVFC.
+      expect(requestFrame).not.toHaveBeenCalled();
+      fireEvent.loadedData(video);
+      expect(drawImage).toHaveBeenCalledTimes(1);
+      expect(requestFrame).not.toHaveBeenCalled();
+
+      // Switching to dynamic arms rVFC and deduplicates identical presentedFrames.
+      rerender(<WallpaperVideo wallpaperId="custom" motion="dynamic" customWallpaperUrl={src} />);
+      expect(requestFrame).toHaveBeenCalledTimes(1);
+      const cb = requestFrame.mock.calls[0]![0];
+      cb(16, { presentedFrames: 10 } as VideoFrameCallbackMetadata);
+      expect(drawImage).toHaveBeenCalledTimes(2);
+      cb(32, { presentedFrames: 10 } as VideoFrameCallbackMetadata);
+      expect(drawImage).toHaveBeenCalledTimes(2);
+      cb(48, { presentedFrames: 11 } as VideoFrameCallbackMetadata);
+      expect(drawImage).toHaveBeenCalledTimes(3);
+
+      // Hiding the window immediately cancels the armed rVFC pump.
+      await act(async () => document.documentElement.setAttribute(HIDDEN_ANIMATION_ATTR, 'true'));
+      expect(cancelFrame).toHaveBeenCalledWith(nextId);
+      const callsBeforeHide = requestFrame.mock.calls.length;
+      cb(64, { presentedFrames: 12 } as VideoFrameCallbackMetadata);
+      expect(drawImage).toHaveBeenCalledTimes(3);
+      expect(requestFrame).toHaveBeenCalledTimes(callsBeforeHide);
+
+      // Showing the window re-arms rVFC.
+      await act(async () => document.documentElement.removeAttribute(HIDDEN_ANIMATION_ATTR));
+      expect(requestFrame).toHaveBeenCalledTimes(callsBeforeHide + 1);
+      unmount();
+    } finally {
+      cleanup();
+      if (originalRequest)
+        Object.defineProperty(videoPrototype, 'requestVideoFrameCallback', originalRequest);
+      else Reflect.deleteProperty(videoPrototype, 'requestVideoFrameCallback');
+      if (originalCancel)
+        Object.defineProperty(videoPrototype, 'cancelVideoFrameCallback', originalCancel);
+      else Reflect.deleteProperty(videoPrototype, 'cancelVideoFrameCallback');
+    }
+  });
 });

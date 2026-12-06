@@ -96,7 +96,20 @@ async function deleteLocalUris(uris: readonly string[]): Promise<void> {
   )));
 }
 
+/** Expo creates fresh files in these cache subdirectories; never delete provider/original URIs. */
+async function deletePickerCacheCopies(uris: readonly string[], directory: 'DocumentPicker' | 'ImagePicker'): Promise<void> {
+  if (!FileSystem.cacheDirectory) return;
+  const prefix = `${FileSystem.cacheDirectory}${directory}/`;
+  await deleteLocalUris(uris.filter((uri) => {
+    if (!uri.startsWith(prefix)) return false;
+    const file = uri.slice(prefix.length);
+    // Native copies have generated leaf names. Reject directories and encoded/path traversal.
+    return file !== '.' && file !== '..' && /^[^/\\%?#]+$/.test(file);
+  }));
+}
+
 export interface UseMobileLocalAttachmentsResult {
+  getUploadPreview: MobileLocalAttachmentUploadController['claimableTasks'];
   beginOutboxAttachmentHandoff: () => Promise<ReturnType<MobileLocalAttachmentUploadController['beginHandoff']>>;
   insertUploadedAttachment: (current: RemoteSerializedAttachment[], attachment: RemoteSerializedAttachment) => RemoteSerializedAttachment[];
   getUploadedSource: (id: string) => MobileLocalAttachmentUploadCandidate | undefined;
@@ -184,6 +197,11 @@ export function useMobileLocalAttachments(
   const disposedRef = useRef(false);
   /** 本 hook 拥有的 WebView 粘贴缓存；注册持久缩略图后或卸载时统一回收。 */
   const pastedImageLocalUrisRef = useRef(new Set<string>());
+  /** 预览仍引用原 URI 的已上传候选(按 attachmentId 索引):预览移除/发出或卸载时经各自 cleanupLocalUris 回收。 */
+  const deferredCleanupEntriesRef = useRef(new Map<string, {
+    uris: readonly string[];
+    cleanup: (uris: readonly string[]) => Promise<void>;
+  }>());
   const cleanupPastedImageLocalUris = async (uris: readonly string[]): Promise<void> => {
     await deleteLocalUris(uris);
     for (const uri of uris) pastedImageLocalUrisRef.current.delete(uri);
@@ -323,12 +341,10 @@ export function useMobileLocalAttachments(
         const durablePreviewUri = ossRef ? getSentAttachmentThumbUri(ossRef) : null;
         if (durablePreviewUri) deliveredCandidate = { ...candidate, uri: durablePreviewUri };
       }
-      if (candidate.cleanupLocalUris) {
-        for (const uri of localUris) {
-          if (uri.startsWith('file://')) pastedImageLocalUrisRef.current.add(uri);
-        }
+      if (!isActive()) {
+        if (candidate.cleanupLocalUris) void candidate.cleanupLocalUris(localUris).catch(() => undefined);
+        return;
       }
-      if (!isActive()) return;
       // Keep the actual PUT bytes for all file kinds until the composer hands them off.
       // Thumbnail caches are evictable and cannot be the only source of an unsent attachment.
       const stageUri = await retainComposerAttachmentFile(stagingOwnerRef.current, attachment.id, uploadedUri, attachment.size);
@@ -336,6 +352,7 @@ export function useMobileLocalAttachments(
       if (!isActive()) {
         await FileSystem.deleteAsync(stageUri, { idempotent: true });
         stagingUrisRef.current.delete(stageUri);
+        if (candidate.cleanupLocalUris) void candidate.cleanupLocalUris(localUris).catch(() => undefined);
         return;
       }
       uploadedSourcesRef.current.set(attachment.id, {
@@ -344,10 +361,14 @@ export function useMobileLocalAttachments(
         onAbandoned: undefined, onConsumed: undefined,
       });
       optionsRef.current.onUploaded(attachment, deliveredCandidate, localId);
-      if (candidate.cleanupLocalUris && (candidate.kind === 'file' || deliveredCandidate.uri !== candidate.uri)) {
-        // Staging owns retry/send bytes. Images additionally require a replacement
-        // preview before deleting their source; ordinary files have no URI preview.
-        void candidate.cleanupLocalUris(localUris).catch(() => undefined);
+      if (candidate.cleanupLocalUris) {
+        if (candidate.kind === 'file' || deliveredCandidate.uri !== candidate.uri) {
+          // Staging owns retry/send bytes. Images additionally require a replacement
+          // preview before deleting their source; ordinary files have no URI preview.
+          void candidate.cleanupLocalUris(localUris).catch(() => undefined);
+        } else {
+          deferredCleanupEntriesRef.current.set(attachment.id, { uris: localUris, cleanup: candidate.cleanupLocalUris });
+        }
       }
     },
     onFailed: (err, localId, candidate) => {
@@ -424,6 +445,12 @@ export function useMobileLocalAttachments(
   useEffect(() => () => {
     disposedRef.current = true;
     controller.dispose();
+    const deferredCleanups = [...deferredCleanupEntriesRef.current.values()];
+    deferredCleanupEntriesRef.current.clear();
+    for (const entry of deferredCleanups) {
+      const releasable = entry.uris.filter((uri) => !controller.isRetainingUri(uri));
+      if (releasable.length > 0) void entry.cleanup(releasable).catch(() => undefined);
+    }
     const pastedUris = [...pastedImageLocalUrisRef.current].filter((uri) => !controller.isRetainingUri(uri));
     void deleteLocalUris([...stagingUrisRef.current]);
     stagingUrisRef.current.clear();
@@ -449,28 +476,41 @@ export function useMobileLocalAttachments(
   /** 限额口径的在途占坑数(见接口 doc):上传中任务 + 粘贴占位。 */
   const getPendingSlotCount = () => controller.pendingCount() + getPastePlaceholderTotal();
 
-  /** 限额检查 + 防重入的公共前奏;返回 null 表示不能继续。 */
-  const beginPick = (): { remainingSlots: number } | null => {
+  /** 当前同步剩余附件槽位(可为负,调用方按 <= 0 截断)。 */
+  const getRemainingSlots = () => (
+    MOBILE_MAX_ATTACHMENTS
+    - optionsRef.current.getAttachmentCount()
+    - getPendingSlotCount()
+  );
+
+  /** 限额检查的公共前奏(不触碰系统选择器互斥锁);返回 null 表示不能继续。 */
+  const claimAttachmentSlots = (): { remainingSlots: number } | null => {
     if (!isAttachmentScopeActive()) return null;
-    if (pickerBusyRef.current) return null;
     // 占坑数读同步真源 getPendingSlotCount(上传中 + 粘贴占位),不读 React state:
     // 连续入队场景不受 state commit 滞后影响(review P1);占位期间从相册再加图
     // 不能超限,addPastedImages 自己会在进本函数前出列本批占位,不会双扣。
-    const remainingSlots = MOBILE_MAX_ATTACHMENTS
-      - optionsRef.current.getAttachmentCount()
-      - getPendingSlotCount();
+    const remainingSlots = getRemainingSlots();
     if (remainingSlots <= 0) {
       optionsRef.current.onError(t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
       return null;
     }
-    pickerBusyRef.current = true;
     optionsRef.current.onError(null);
     return { remainingSlots };
+  };
+
+  /** 限额检查 + 系统选择器防重入的公共前奏;返回 null 表示不能继续。 */
+  const beginPick = (): { remainingSlots: number } | null => {
+    if (pickerBusyRef.current) return null;
+    const claimed = claimAttachmentSlots();
+    if (!claimed) return null;
+    pickerBusyRef.current = true;
+    return claimed;
   };
 
   const addImages = async (source: 'library' | 'camera'): Promise<void> => {
     const begun = beginPick();
     if (!begun) return;
+    let unclaimedPickerUris: string[] = [];
     try {
       // iOS 模拟器无相机:不拦截会在原生层直接崩进程(见 isCameraUnavailableOnSimulator)。
       if (source === 'camera'
@@ -496,8 +536,13 @@ export function useMobileLocalAttachments(
           }
           // 原图尚未从 iCloud 取回也能立即入队、claim 到乐观消息。
           // 读取与上传共用既有取消/重试/作用域生命周期，不另建下载队列。
-          for (const candidate of candidates.slice(begun.remainingSlots)) candidate.onAbandoned?.();
-          const accepted = candidates.slice(0, begun.remainingSlots);
+          // 选择器打开期间可能有粘贴图入队占掉槽位,按实时剩余槽位再截断一次防超限。
+          const limit = Math.max(0, Math.min(begun.remainingSlots, getRemainingSlots()));
+          for (const candidate of candidates.slice(limit)) candidate.onAbandoned?.();
+          const accepted = candidates.slice(0, limit);
+          if (candidates.length > limit) {
+            optionsRef.current.onError(t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
+          }
           if (accepted.length === 0) return;
           enqueueUploads(accepted, { token: optionsRef.current.getAccessToken() });
           optionsRef.current.onPicked?.();
@@ -519,11 +564,17 @@ export function useMobileLocalAttachments(
           quality: 1,
           selectionLimit: begun.remainingSlots,
         });
-      if (!isAttachmentScopeActive()) return;
       if (picked.canceled) return;
+      unclaimedPickerUris = picked.assets.map((asset) => asset.uri.trim());
+      if (!isAttachmentScopeActive()) return;
 
+      const limit = Math.max(0, Math.min(begun.remainingSlots, getRemainingSlots()));
+      if (picked.assets.length > limit) {
+        optionsRef.current.onError(t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
+      }
+      if (limit <= 0) return;
       const candidates: MobileLocalAttachmentUploadCandidate[] = picked.assets
-        .slice(0, begun.remainingSlots)
+        .slice(0, limit)
         .map((asset, index) => {
           if (asset.type !== 'video') return { kind: 'image', ...buildMobileImageAttachmentCandidate(asset, index) };
           const uri = asset.uri.trim();
@@ -536,10 +587,12 @@ export function useMobileLocalAttachments(
       // 立即入 pending 托盘(不先 await token):token 等待窗里任务已可被 waitForIdle 看到,
       // composer 抢发会等它落定而不是丢图;token 由任务开跑时自行等待(拿不到→该任务失败报错)。
       enqueueUploads(candidates, { token: optionsRef.current.getAccessToken() });
+      unclaimedPickerUris = unclaimedPickerUris.slice(limit);
       optionsRef.current.onPicked?.();
     } catch (err) {
       if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
     } finally {
+      void deletePickerCacheCopies(unclaimedPickerUris, 'ImagePicker');
       pickerBusyRef.current = false;
     }
   };
@@ -547,13 +600,15 @@ export function useMobileLocalAttachments(
   const addDocument = async (): Promise<void> => {
     const begun = beginPick();
     if (!begun) return;
+    let unclaimedPickerUris: string[] = [];
     try {
       const picked = await DocumentPicker.getDocumentAsync({
         copyToCacheDirectory: true,
         multiple: false,
       });
-      if (!isAttachmentScopeActive()) return;
       if (picked.canceled) return;
+      unclaimedPickerUris = picked.assets.map((asset) => asset.uri.trim());
+      if (!isAttachmentScopeActive()) return;
 
       const asset = picked.assets?.[0];
       const uri = asset?.uri?.trim();
@@ -566,6 +621,10 @@ export function useMobileLocalAttachments(
         ? asset.size
         : 0;
       if (!isAttachmentScopeActive()) return;
+      if (getRemainingSlots() <= 0) {
+        optionsRef.current.onError(t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
+        return;
+      }
       // 立即入 pending 托盘(带文件名 chip,不先 await token,同 addImages):大 PDF 不再卡住托盘。
       enqueueUploads([{
         kind: 'file',
@@ -574,10 +633,12 @@ export function useMobileLocalAttachments(
         size,
         mimeType: asset.mimeType || undefined,
       }], { token: optionsRef.current.getAccessToken() });
+      unclaimedPickerUris = unclaimedPickerUris.slice(1);
       optionsRef.current.onPicked?.();
     } catch (err) {
       if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
     } finally {
+      void deletePickerCacheCopies(unclaimedPickerUris, 'DocumentPicker');
       pickerBusyRef.current = false;
     }
   };
@@ -600,8 +661,11 @@ export function useMobileLocalAttachments(
     // 同一同步段,React 批处理保证占位卡 → pending 卡之间没有空帧。
     const replacesPastePlaceholder = getPastePlaceholderTotal() > 0;
     shiftPastePlaceholderBatch();
-    const begun = beginPick();
-    if (!begun) {
+    // 粘贴不弹出系统选择器,不能复用 pickerBusyRef:慢粘贴(如跨设备通用剪贴板)期间
+    // 用户打开相册/文件选择器时,占位兑现若被 pickerBusyRef 拦截会静默删掉临时文件,
+    // 且若误清该锁会破坏打开中选择器的防重入与 hasAttachmentInput。
+    const claimed = claimAttachmentSlots();
+    if (!claimed) {
       void cleanupPastedImageLocalUris(ownedUris);
       return;
     }
@@ -609,9 +673,12 @@ export function useMobileLocalAttachments(
       // 同步段就入队,绝不先 await token:粘贴没有 picker modal 遮挡,token 走网络 refresh
       // 的等待窗里用户可直接点发送——任务不在队里的话 waitForIdle 立即返回,刚粘贴的图
       // 会被静默丢弃(#589 用 attachmentBusy 门堵的就是这个,乐观管线用「先入队」替代)。
-      const acceptedUris = uris.slice(0, begun.remainingSlots);
-      const rejectedUris = uris.slice(begun.remainingSlots).filter(isComposerPastedImageUri);
+      const acceptedUris = uris.slice(0, claimed.remainingSlots);
+      const rejectedUris = uris.slice(claimed.remainingSlots).filter(isComposerPastedImageUri);
       if (rejectedUris.length > 0) void cleanupPastedImageLocalUris(rejectedUris);
+      if (uris.length > claimed.remainingSlots) {
+        optionsRef.current.onError(t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
+      }
       enqueueUploads(acceptedUris.map((uri, index) => {
         const classified = classifyPastedImageUri(uri);
         const ownsLocalFile = isComposerPastedImageUri(uri);
@@ -632,12 +699,11 @@ export function useMobileLocalAttachments(
       }), { token: optionsRef.current.getAccessToken() }, replacesPastePlaceholder);
     } catch (err) {
       if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
-    } finally {
-      pickerBusyRef.current = false;
     }
   };
 
   return {
+    getUploadPreview: controller.claimableTasks,
     beginOutboxAttachmentHandoff: async () => {
       for (;;) {
         await controller.waitForDelivering();
@@ -663,6 +729,12 @@ export function useMobileLocalAttachments(
     getUploadedAttachmentId: (localId) => [...uploadedSourcesRef.current].find(([, source]) => source.localId === localId)?.[0],
     releaseUploadedSources: (ids) => {
       for (const id of ids) {
+        const deferred = deferredCleanupEntriesRef.current.get(id);
+        if (deferred) {
+          deferredCleanupEntriesRef.current.delete(id);
+          const releasable = deferred.uris.filter((uri) => !controller.isRetainingUri(uri));
+          if (releasable.length > 0) void deferred.cleanup(releasable).catch(() => undefined);
+        }
         const source = uploadedSourcesRef.current.get(id);
         if (!source) continue;
         uploadedSourcesRef.current.delete(id);

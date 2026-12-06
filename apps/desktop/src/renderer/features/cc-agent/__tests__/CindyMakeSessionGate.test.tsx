@@ -7,6 +7,7 @@ import { SessionRouteOriginGate } from '../SessionRouteOriginGate';
 import { sideChatTaskRoute } from '../../right-sidebar/plugins/side-chat/state';
 import { __resetStickySessionOriginForTest } from '../../device-link/stickySessionOrigin';
 import { StrictMode, useEffect } from 'react';
+import { useViewedSessionSource } from '@/lib/sessionAttentionStore';
 
 vi.mock('@/lib/sessionService', async (original) => ({
   ...await original<typeof import('@/lib/sessionService')>(),
@@ -62,6 +63,45 @@ it('opens a legacy cached task with null source instead of waiting forever', () 
   render(<MemoryRouter><CindyMakeSessionGate sessionId="legacy"><div>Legacy task</div></CindyMakeSessionGate></MemoryRouter>);
   expect(screen.getByText('Legacy task')).toBeTruthy();
   expect(state.getSession).not.toHaveBeenCalled();
+});
+
+// User decision (2026-11-27): a direct task address opens the primary plugin page.
+// Unit entrypoint: clear the mirror and navigate between two title-identical page tasks.
+it('restores each primary page from its own address without mounting the composer', async () => {
+  state.getSession.mockImplementation(async (id: string) => ({
+    id, title: 'Work', source: 'plugin-page', pluginSession: { instanceId: 'editor', name: 'Editor' },
+  }));
+  const route = (id: string) => <MemoryRouter><CindyMakeSessionGate sessionId={id}
+    renderPage={session => <div>Page {session.id}</div>}>
+    <input aria-label="Agent composer" />
+  </CindyMakeSessionGate></MemoryRouter>;
+  const view = render(route('first'));
+  expect(await screen.findByText('Page first')).toBeTruthy();
+  view.rerender(route('second'));
+  expect(await screen.findByText('Page second')).toBeTruthy();
+  expect(screen.queryByText('Page first')).toBeNull();
+  expect(screen.queryByRole('textbox', { name: 'Agent composer' })).toBeNull();
+});
+
+// Review P1, unit: the read gate consumes the same cold route detail as the page.
+it.each(['plugin-page', null])('publishes the source of an unlisted address after the detail resolves: %s', async source => {
+  let resolveDetail!: (value: unknown) => void;
+  state.getSession.mockImplementationOnce(() => new Promise(resolve => { resolveDetail = resolve; }));
+  function SidebarProbe() {
+    const confirmed = useViewedSessionSource('cold');
+    return <div>{confirmed === undefined ? 'Unconfirmed' : confirmed ?? 'Ordinary'}</div>;
+  }
+  render(<MemoryRouter>
+    <SidebarProbe />
+    <CindyMakeSessionGate sessionId="cold" renderPage={() => <div>Plugin page</div>}>
+      <div>Conversation</div>
+    </CindyMakeSessionGate>
+  </MemoryRouter>);
+  expect(screen.getByText('Unconfirmed')).toBeTruthy();
+  await act(async () => resolveDetail({ id: 'cold', title: 'Task', source }));
+  expect(screen.getByText(source ?? 'Ordinary')).toBeTruthy();
+  expect(screen.getByText(source ? 'Plugin page' : 'Conversation')).toBeTruthy();
+  expect(state.getSession).toHaveBeenCalledExactlyOnceWith('cold');
 });
 
 // Unit, #12799: neither the provisional id nor the hidden child is listed.

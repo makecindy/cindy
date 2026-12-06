@@ -12,8 +12,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const tmp = vi.hoisted(() => ({ dir: '' }));
 
 // owner-scoped 路径打桩到临时目录(真实实现依赖 electron app 与登录态)。
-vi.mock('../../im/ownerScopedStorage.js', () => ({
-  ownerScopedImUserDataPath: (...parts: string[]) => path.join(tmp.dir, ...parts),
+vi.mock('../../appSessionState.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../appSessionState.js')>(),
+  ownerScopedUserDataPath: (...parts: string[]) => path.join(tmp.dir, ...parts),
 }));
 
 import {

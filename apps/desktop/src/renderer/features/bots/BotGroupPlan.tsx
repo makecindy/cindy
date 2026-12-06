@@ -10,7 +10,7 @@
  * 交接文件相对安排的工作目录；点开交给系统默认方式，路径越出工作目录的一律不打开。
  */
 import { useState, type ReactNode } from 'react';
-import { Check, ChevronDown, ChevronUp, Circle, CircleAlert, CircleCheck, CircleDashed, CircleMinus, Minus, Sparkles } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Circle, CircleAlert, CircleCheck, CircleDashed, CircleMinus, Minus } from 'lucide-react';
 import { botGroupPlanStepState, botGroupQueueWindow, canSkipBotGroupPlanStep } from '@cindy/maker-shared/botGroupPresentation';
 import { useTranslation } from 'react-i18next';
 
@@ -29,6 +29,7 @@ import { Switch } from '@/components/ui/switch';
 import { Tip } from '@/components/ui/tooltip';
 import { MENU_ITEM_CLASS } from '@/features/cc-agent/sidebar/menuStyles';
 import { toast } from '@/lib/toast';
+import { RunningSparkle } from '@/components/icons/RunningSparkle';
 import { cn } from '@/lib/utils';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import type {
@@ -85,7 +86,7 @@ function StepLead({ plan, step, index }: { plan: BotGroupPlanView; step: BotGrou
   }
   if (state === 'running') {
     // Same running mark as the group speaking row (DESIGN.md §2 Thinking Orange).
-    return <Sparkles size={15} aria-hidden className="text-[var(--status-bar-accent)]" />;
+    return <RunningSparkle size={15} aria-hidden className="text-[var(--status-bar-accent)]" />;
   }
   if (step.status === 'failed') {
     return <CircleAlert size={16} aria-hidden className="text-[var(--error-fg)]" />;
@@ -350,7 +351,7 @@ export function BotGroupPlanCard({
             <span className="bot-group-talk-tail col-start-2 flex min-w-0 items-center justify-between gap-2.5">
               <span className="inline-flex items-center gap-1 text-12 leading-5 text-[var(--text-tertiary)]">
                 {state === 'done' ? <Check size={14} aria-hidden className="text-[var(--card-status-done)]" />
-                  : state === 'running' ? <Sparkles size={14} aria-hidden className="text-[var(--status-bar-accent)]" />
+                  : state === 'running' ? <RunningSparkle size={14} aria-hidden className="text-[var(--status-bar-accent)]" />
                   : state === 'skipped' || state === 'stopped' ? <Minus size={14} aria-hidden />
                   : state === 'failed' ? <CircleAlert size={14} aria-hidden className="text-[var(--error-fg)]" /> : null}
                 {t(TALK_STATUS_KEYS[state] ?? 'bots.groupChat.plan.talkPending')}

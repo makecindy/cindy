@@ -18,7 +18,7 @@ import { excludeOrcaWorkerSessions, selectVisibleDeviceSessions } from '@/sessio
 import { normalizeRemoteMessages } from '@/session/messageNormalize';
 import type { RemoteMessage, RemoteSession } from '@/session/types';
 import { __test_internals as expansion } from '@/session/expandedBlockMemory';
-import { buildRemoteSessionSections, summarizeRemoteSessionOverview } from '@/session/sessionList';
+import { buildRemoteSessionSections } from '@/session/sessionList';
 import { collaborationRenderer } from './fixtures/messageRendererComponents';
 
 function executeDetail<T>(code: string, globals: Record<string, unknown>): T {
@@ -352,7 +352,7 @@ describe('selectVisibleDeviceSessions', () => {
 
   it('feeds the derived rows into the device/project list sections', () => {
     const detail = ts.createSourceFile('device.tsx', readFileSync(resolve(process.cwd(), 'app/devices/[deviceId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-    const names = new Set(['sessions', 'filterCounts', 'effectiveScheduleIndex', 'sections']);
+    const names = new Set(['sessions', 'effectiveScheduleIndex', 'sections']);
     const declarations: string[] = [];
     // Only the component's derived rows feed its sections. A nested sync read
     // also calls its response `sessions`; it must not enter this lexical scope.
@@ -373,10 +373,10 @@ describe('selectVisibleDeviceSessions', () => {
       session({ id: 'other-device', orcaRole: null, deviceLinkDeviceId: 'dev-b', workingDir: '/repo/cindy' }),
       session({ id: 'normal', orcaRole: null, deviceLinkDeviceId: 'dev-a', workingDir: '/repo/cindy' }),
     ];
-    const result = executeDetail<{ filterCounts: { all: number }; sections: ReturnType<typeof buildRemoteSessionSections> }>(
-      declarations.join(String.fromCharCode(10)) + '; return { filterCounts, sections };', {
+    const result = executeDetail<{ sections: ReturnType<typeof buildRemoteSessionSections> }>(
+      declarations.join(String.fromCharCode(10)) + '; return { sections };', {
         useMemo: (compute: () => unknown) => compute(), selectVisibleDeviceSessions,
-        buildRemoteSessionSections, summarizeRemoteSessionOverview,
+        buildRemoteSessionSections,
         // The real detail sections now also consume alias metadata; worker filtering remains unchanged.
         visibleWorkerIds: new Set(), projectAliases: new Map(), allSessions, deviceId: 'dev-a', projectWorkingDir: '/repo/cindy',
         messagePreviewIndex: new Map(), pendingInteractionIndex: new Map(), scheduleIndex: new Map(),
@@ -385,7 +385,6 @@ describe('selectVisibleDeviceSessions', () => {
         i18nInstance: i18n, t: i18n.t.bind(i18n),
       });
     expect(result.sections.flatMap(section => section.data.map(row => row.session.id)).sort()).toEqual(['lead', 'normal']);
-    expect(result.filterCounts.all).toBe(2);
   });
 });
 

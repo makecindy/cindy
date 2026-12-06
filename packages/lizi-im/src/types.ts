@@ -101,6 +101,9 @@ export interface IMHost {
 
   httpPostForm(url: string, form: URLSearchParams): Promise<{ status: number; body: unknown }>;
 
+  /** Optional JSON GET helper (uses Electron net.fetch in Desktop to respect proxy settings). */
+  httpGetJson?(url: string): Promise<{ status: number; body: unknown }>;
+
   /** Optional logger factory; default is a console logger. */
   createLogger?(scope: string): Logger;
 }

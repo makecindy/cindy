@@ -1,13 +1,16 @@
 import { useContext, useRef, useState, useSyncExternalStore } from 'react';
 import { MAIN_VIEW_ICONS, mainViewIconName } from '@/cindy-brain/mainViewIcons';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
+import { acceptPluginViewIntent, capturePluginViewIntent } from '@/cindy-brain/pluginViewUsage';
 import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
 import { useBotProfiles } from '@/features/bots/botStore';
+import { isBotGroupSidebarSessionId } from '@/features/bots/botGroupSidebarSession';
 import { findBotProfileForSession } from '@/features/bots/botSessionOwners';
 import { DetachedBotMenuOwnerContext } from '../botMenuOwnerContext';
 import { useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
 import { isRemoteSessionWriteBlocked } from '@/features/cc-agent/lib/remoteSessionWriteGuard';
 import { sessionsStore } from '@/lib/sessionsStore';
+import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { listTabKindMenuMetas, useTabKindRegistryVersion } from '../registry';
 import type { TabKindId, TabKindMenuMeta } from '../types';
 import { canOpenSideChat, openSideChatTab, type SideChatTabPlacement } from './openSideChatTab';
@@ -24,6 +27,11 @@ const BOT_SECONDARY_KINDS = new Set<TabKindId>([
   'terminal',
 ]);
 
+const GROUP_CHAT_ALLOWED_KINDS = new Set<TabKindId>([
+  'group-thread-list',
+  'web-browser',
+]);
+
 export interface TabCreationSelectionOptions {
   groupId?: TabGroupId;
   onGlobalTabSelected?: (tabId: string, existed: boolean) => void;
@@ -31,7 +39,7 @@ export interface TabCreationSelectionOptions {
 
 export interface TabCreationMenu {
   items: Array<TabKindMenuMeta & {
-    disabled: boolean; busy: boolean; group?: 'plugins'; alreadyOpen?: boolean;
+    disabled: boolean; busy: boolean; group?: 'plugins'; alreadyOpen?: boolean; shortcut?: string;
   }>;
   select: (kind: TabKindId, options?: TabCreationSelectionOptions) => void;
 }
@@ -43,14 +51,26 @@ export function useTabCreationMenu({
   reviewAvailable = true,
   onSelect,
   sideChatPlacement,
+  showCreationShortcuts = false,
+  existingTabs,
 }: {
   sessionId: string | null | undefined;
   subagentsAvailable: boolean;
   reviewAvailable?: boolean;
   onSelect: (kind: TabKindId) => void;
   sideChatPlacement?: SideChatTabPlacement;
+  showCreationShortcuts?: boolean;
+  existingTabs?: ReadonlyArray<{ kind: TabKindId }>;
 }): TabCreationMenu {
   useTabKindRegistryVersion();
+  const terminalShortcut = useAppShortcutDisplay('open-terminal');
+  const reviewShortcut = useAppShortcutDisplay('toggle-review-tab');
+  const browserShortcut = useAppShortcutDisplay('open-browser-tab');
+  const creationShortcuts: Partial<Record<TabKindId, string>> = showCreationShortcuts ? {
+    terminal: existingTabs?.some(tab => tab.kind === 'terminal') ? undefined : terminalShortcut,
+    review: existingTabs?.some(tab => tab.kind === 'review') ? undefined : reviewShortcut,
+    'web-browser': browserShortcut,
+  } : {};
   const installedGhosts = useInstalledGhosts();
   const globalTabs = useGlobalTabs();
   const pluginEntries = installedGhosts.filter(isGlobalTabCapableGhost).map(ghost => {
@@ -77,19 +97,24 @@ export function useTabCreationMenu({
   const session = remoteSessions.find(row => row.id === sessionId) ?? localSession;
   const [openingSessionId, setOpeningSessionId] = useState<string | null>(null);
   const pending = useRef<string | null>(null);
+  const isGroupSession = isBotGroupSidebarSessionId(sessionId);
   const items = listTabKindMenuMetas().filter(item => {
     if (item.kind.startsWith('ghost:')) return false;
+    if (isGroupSession) return GROUP_CHAT_ALLOWED_KINDS.has(item.kind);
+    if (item.kind === 'group-thread-list') return false;
     if (item.kind === 'subagents' && !subagentsAvailable) return false;
     if (item.kind === 'review' && !reviewAvailable) return false;
     if (item.kind === 'side-chat' && (isBotSession || !canOpenSideChat(session))) return false;
     return !isBotSession || !BOT_SECONDARY_KINDS.has(item.kind);
   }).map(item => {
     const busy = item.kind === 'side-chat' && !!sessionId && openingSessionId === sessionId;
+    const disabled = !sessionId || !item.enabled || busy
+      || (item.kind === 'side-chat' && isRemoteSessionWriteBlocked(session));
     return {
       ...item,
       busy,
-      disabled: !sessionId || !item.enabled || busy
-        || (item.kind === 'side-chat' && isRemoteSessionWriteBlocked(session)),
+      disabled,
+      shortcut: disabled ? undefined : creationShortcuts[item.kind],
     };
   });
 
@@ -103,6 +128,7 @@ export function useTabCreationMenu({
       if (tab) {
         options?.onGlobalTabSelected?.(tab.id, plugin.open);
         setActiveGlobalTabId(tab.id);
+        acceptPluginViewIntent(capturePluginViewIntent(plugin.instanceId, 'panel'), plugin.ghost);
       }
       return;
     }

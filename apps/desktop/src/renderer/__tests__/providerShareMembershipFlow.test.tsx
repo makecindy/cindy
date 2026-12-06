@@ -40,6 +40,8 @@ vi.mock('../../main/authManager.js', () => ({
   getDeviceId: () => 'guest-device',
 }));
 vi.mock('../../main/appSessionState.js', () => ({
+  activeOwnerScopeKey: () => 'recipient:1',
+  getDataOwnerLifetime: () => 0,
   isAppSessionBoundaryPending: () => false,
   getActiveDataOwnerPushStamp: () => ownerStamp,
 }));

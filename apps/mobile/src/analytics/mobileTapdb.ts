@@ -107,36 +107,19 @@ async function ensureReportingAllowed(): Promise<boolean> {
   return status.ok && isAnalyticsAllowed();
 }
 
-// A native call only hands registration to the SDK. Keep the retry window short
-// so a later foreground visit can recover a registration that never arrived.
-const CHARGE_REGISTRATION_RETRY_MS = 60_000;
-type ChargeRegistration = { alias: string; retryAt?: number };
-let chargeRegistration: ChargeRegistration | undefined;
+// 手机端只登记回访假名(use1_)。充值假名(pay1_)每次 user_login 都会计入 TapDB
+// 当天活跃人数,而手机没有结算入口,由桌面端在发起结算时登记一次(2026-12-02)。
 let identityRevision = 0;
 let identityWrite: Promise<void> = Promise.resolve();
 
-export function setTapdbUser(chargeAlias?: string, usageAlias?: string): Promise<void> {
-  if (chargeRegistration?.alias !== chargeAlias) {
-    chargeRegistration = chargeAlias && /^pay1_[a-f0-9]{48}$/.test(chargeAlias) ? { alias: chargeAlias } : undefined;
-  }
-  const registration = chargeRegistration;
+export function setTapdbUser(usageAlias?: string): Promise<void> {
   const revision = ++identityRevision;
-  identityWrite = identityWrite.catch(() => undefined).then(() => applyIdentity(revision, registration, usageAlias));
+  identityWrite = identityWrite.catch(() => undefined).then(() => applyIdentity(revision, usageAlias));
   return identityWrite;
 }
 
-async function applyIdentity(revision: number, registration?: ChargeRegistration, usageAlias?: string): Promise<void> {
+async function applyIdentity(revision: number, usageAlias?: string): Promise<void> {
   if (!(await ensureReportingAllowed()) || identityRevision !== revision) return;
-  if (registration && (registration.retryAt === undefined || performance.now() >= registration.retryAt)) {
-    try {
-      await setTapdbUserId(registration.alias);
-      // Queued binds for this alias share the result. Clearing or changing the
-      // alias detaches this record even if the native write is still in flight.
-      registration.retryAt = performance.now() + CHARGE_REGISTRATION_RETRY_MS;
-    } catch {
-      // SDK failure must not block login.
-    }
-  }
   await clearNativeTapdbUser().catch(() => undefined);
   if (usageAlias && /^use1_[a-f0-9]{48}$/.test(usageAlias) && isAnalyticsAllowed() && identityRevision === revision) {
     try {
@@ -148,7 +131,6 @@ async function applyIdentity(revision: number, registration?: ChargeRegistration
 }
 
 export async function clearTapdbUser(): Promise<void> {
-  chargeRegistration = undefined;
   const revision = ++identityRevision;
   await identityWrite.catch(() => undefined);
   if (revision !== identityRevision) return;

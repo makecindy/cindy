@@ -150,4 +150,80 @@ describe('agentDeviceModelMemory', () => {
     m.setAgentDeviceModelEffort('dev-a', 'claude-code', 'anthropic', 'claude-opus-5', 'high');
     expect(m.getAgentDeviceModelEffort('dev-a', 'claude-code', 'anthropic', 'claude-opus-5')).toBe('high');
   });
+
+  // 依据：PR #14634 复审 P2 回归（单窗口改档时 persist 先落盘再 emit，同步订阅回调里快照必须立即看到新档位）。
+  // 覆盖缺口：此前 persist 在 localStorage.setItem 前调用 emit，同步订阅经 freshMap 读回磁盘旧值。
+  // 最小失败输入（unit）：同一远程模型先设 medium，再订阅并改为 high，断言回调内快照为 high（含落盘抛错兜底）。
+  it('delivers the newly written effort to synchronous subscribers immediately', async () => {
+    const m = await loadModule();
+    m.setAgentDeviceModelMemoryOwner('owner-1');
+    m.setAgentDeviceModelEffort('dev-a', 'claude-code', 'anthropic', 'claude-opus-5', 'medium');
+
+    const seenInCallback: Array<string | undefined> = [];
+    const off = m.subscribeAgentDeviceModelMemory(() => {
+      const snap = m.snapshotAllAgentDeviceModelMemoryForOwner('owner-1');
+      seenInCallback.push(snap?.['dev-a']?.['claude-code:anthropic']?.effortByModel['claude-opus-5']);
+    });
+
+    m.setAgentDeviceModelEffort('dev-a', 'claude-code', 'anthropic', 'claude-opus-5', 'high');
+    expect(seenInCallback).toEqual(['high']);
+
+    // Even when localStorage.setItem throws, synchronous subscribers still see the in-memory new effort.
+    const spy = vi.spyOn(memStorage, 'setItem').mockImplementation(() => {
+      throw new Error('quota exceeded');
+    });
+    m.setAgentDeviceModelEffort('dev-a', 'claude-code', 'anthropic', 'claude-opus-5', 'max');
+    expect(seenInCallback).toEqual(['high', 'max']);
+    spy.mockRestore();
+    off();
+  });
+
+  // 依据：PR #14634 第三轮复审 P2 回归（清空档位落盘抛错后紧接着成功写入 Fast，不得从旧盘面复活旧档位）。
+  // 覆盖缺口：此前仅快照读取内存状态，下一次写入仍以旧磁盘为底表并丢失尚未落盘的删除。
+  // 最小失败输入（unit）：先落盘 high，使 clearEffort 的 setItem 抛错，再恢复可写并 setFast(true)，校验两次订阅快照与最终落盘内容。
+  it('replays an unpersisted effort delete when a subsequent Fast write succeeds', async () => {
+    const m = await loadModule();
+    m.setAgentDeviceModelMemoryOwner('owner-1');
+    m.setAgentDeviceModelEffort('dev-a', 'claude-code', 'anthropic', 'claude-opus-5', 'high');
+
+    const snapshots: Array<{ effort: string | undefined; fast: boolean | 'ultrafast' | undefined }> = [];
+    const off = m.subscribeAgentDeviceModelMemory(() => {
+      const slot = m.snapshotAllAgentDeviceModelMemoryForOwner('owner-1')?.['dev-a']?.['claude-code:anthropic'];
+      snapshots.push({
+        effort: slot?.effortByModel['claude-opus-5'],
+        fast: slot?.fastByModel['claude-opus-5'],
+      });
+    });
+
+    const spy = vi.spyOn(memStorage, 'setItem').mockImplementationOnce(() => {
+      throw new Error('quota exceeded');
+    });
+    m.clearAgentDeviceModelEffort('dev-a', 'claude-code', 'anthropic', 'claude-opus-5');
+    expect(snapshots).toEqual([{ effort: undefined, fast: undefined }]);
+
+    // Storage becomes writable again; next Fast write must merge the pending effort delete instead of resurrecting 'high'.
+    spy.mockRestore();
+    m.setAgentDeviceModelFast('dev-a', 'claude-code', 'anthropic', 'claude-opus-5', true);
+    expect(snapshots).toEqual([
+      { effort: undefined, fast: undefined },
+      { effort: undefined, fast: true },
+    ]);
+    expect(JSON.parse(memStorage.getItem(`${m.__STORAGE_KEY}:owner-1`) ?? '{}')).toEqual({
+      'dev-a': {
+        'claude-code:anthropic': {
+          effortByModel: {},
+          fastByModel: { 'claude-opus-5': true },
+          thinkingByModel: {},
+        },
+      },
+    });
+
+    // reset-modules: 模拟重启清空内存缓存与待重放队列，验证合并后的最终落盘状态。
+    vi.resetModules();
+    const reloaded = await loadModule();
+    reloaded.setAgentDeviceModelMemoryOwner('owner-1');
+    expect(reloaded.getAgentDeviceModelEffort('dev-a', 'claude-code', 'anthropic', 'claude-opus-5')).toBeUndefined();
+    expect(reloaded.getAgentDeviceModelFast('dev-a', 'claude-code', 'anthropic', 'claude-opus-5')).toBe(true);
+    off();
+  });
 });

@@ -55,7 +55,7 @@ export interface ImLaneProjectDefaults {
   /** 项目设置的权限档; 路由键自己没单独设置权限时用它。null = 项目的档位不可用, 回到渠道设置。 */
   permissionMode: PermissionMode | null;
   /** 按这一行解析新任务的路由; 模型不可用时抛错(同插件与官方机器人)。 */
-  resolve(providerSnapshot?: ProviderView[] | null): Promise<ResolvedImSessionDefaults>;
+  resolve(providerSnapshot?: ProviderView[] | null, options?: { dryRun?: boolean }): Promise<ResolvedImSessionDefaults>;
 }
 
 /** 按路由键覆写的新任务模型路由(见 ImSessionNamespace.routeOverrideFor)。 */
@@ -64,7 +64,8 @@ export interface ImLaneRouteOverride {
   model: string;
   providerId: string | null;
   agentDeviceId: string | null;
-  effort: ImDefaultEffort;
+  effort: ImDefaultEffort | '';
+  modelGroup?: string | null;
 }
 
 /**
@@ -130,8 +131,13 @@ export interface ImSessionNamespace {
    * 已存在行的权限归 owner 管(`/permission`)。
    * `projectPermissionMode`: 新任务落在路由键绑定的项目里时, 那个项目设置的权限档
    * (laneProjectDefaultsFor); 渠道按自己的优先级决定是否采用。
+   * `botContextId`: 这一行所属的机器人(按群设置按机器人分组)。
    */
-  permissionModeFor?(userId: string, projectPermissionMode?: PermissionMode | null): PermissionMode | null;
+  permissionModeFor?(
+    userId: string,
+    projectPermissionMode?: PermissionMode | null,
+    botContextId?: string,
+  ): PermissionMode | null;
   /**
    * 按路由键覆写新任务的模型路由(个人飞书 bot 的按群设置: 群 / 话题 lane → 该群固定的
    * Agent、模型、来源、执行位置与推理强度)。返回 null/缺省 = 用渠道「新对话配置」。
@@ -186,9 +192,9 @@ export interface ImSessionNamespace {
 
 /**
  * 连接交给伙伴后, 一个入站 userId 落在伙伴的哪条任务上:
- *   - owner-dm: 已验证的主人私聊 → 伙伴主任务(canonical);
+ *   - owner-dm: 已验证的本人私聊 → 伙伴主任务(canonical);
  *   - group: 群 / 话题 → 伙伴的 `channel` 专线(按 chat + topic 一条);
- *   - guest-dm: 获准的非主人私聊 → 伙伴的 `channel` 专线(按 userId 一条)。
+ *   - guest-dm: 获准的非本人私聊 → 伙伴的 `channel` 专线(按 userId 一条)。
  */
 export type ImCompanionLane =
   | { kind: 'owner-dm' }
@@ -209,7 +215,7 @@ export interface ImChannelAdapter {
   requiresCompanionLane?(userId: string): boolean;
   /**
    * 公共对话(服务器频道 / thread)不接入本机桌面任务与项目: /ctr /exctr /session /project 及其卡片
-   * 按钮对这个 userId 一律不执行。接管会把主人私人桌面任务挂到公共场合, 与频道隔离的承诺冲突。
+   * 按钮对这个 userId 一律不执行。接管会把用户私人桌面任务挂到公共场合, 与频道隔离的承诺冲突。
    */
   blocksLocalTaskAccess?: (userId: string) => boolean;
   /** Resolve an authenticated private notification topic before any default-session or command routing. */
@@ -415,7 +421,7 @@ export interface ImUiTextPack {
     detachedBySlash: string;
     detachedByRevoke: string;
     notAttached: string;
-    /** 连接已交给伙伴时, 主人私聊里 `/new` 的提示(伙伴主任务不轮换)。缺省回 `new`。 */
+    /** 连接已交给伙伴时, 本人私聊里 `/new` 的提示(伙伴主任务不轮换)。缺省回 `new`。 */
     companionDmNew?: string;
     /** 连接已交给伙伴时, 群 / 话题里 `/new` 换了一条新专线后的提示。缺省回 `new`。 */
     companionLaneNew?: string;

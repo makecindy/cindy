@@ -136,7 +136,7 @@ export default function ListPerfHarness() {
         ) : null}
         {markdownMetrics ? (
           <Text style={styles.statText}>
-            markdown full={markdownMetrics.fullParseCount} incremental={markdownMetrics.incrementalParseCount} reusedBlocks={markdownMetrics.reusedBlockCount} parsedUtf16={markdownMetrics.parsedSourceUtf16Length} parseMs={markdownMetrics.parseDurationMsTotal.toFixed(1)} maxMs={markdownMetrics.parseDurationMsMax.toFixed(1)} renderItems={markdownMetrics.renderItemRebuildCount}
+            markdown full={markdownMetrics.fullParseCount} incremental={markdownMetrics.incrementalParseCount} cached={markdownMetrics.cacheHitCount} reusedBlocks={markdownMetrics.reusedBlockCount} parsedUtf16={markdownMetrics.parsedSourceUtf16Length} parseMs={markdownMetrics.parseDurationMsTotal.toFixed(1)} maxMs={markdownMetrics.parseDurationMsMax.toFixed(1)} renderItems={markdownMetrics.renderItemRebuildCount}
           </Text>
         ) : null}
       </View>

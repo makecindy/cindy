@@ -20,9 +20,11 @@ import {
   getRemoteSshHostKeyStore,
   getRemoteSshPool,
   getRemoteSshPoolHydrated,
+  removeRemoteSshHost,
 } from './index.js';
 import { getSshHostDisplayName } from './ssh-host-prefs-store.js';
 import { AUTHORIZE_SCRIPT, isLoopbackSshHostname, shellQuote } from './setupMigrationSshScript.js';
+import { isDeviceHostKeyAlias } from '../ssh-access/deviceHostNames.js';
 
 const log = createLogger('setup-migration-ssh');
 const AUTHORIZE_TIMEOUT_MS = 20_000;
@@ -30,17 +32,14 @@ const CONCURRENCY = 4;
 
 export async function listSetupSshHosts(): Promise<SetupSnapshotSshHost[]> {
   const pool = await getRemoteSshPoolHydrated();
-  const store = getRemoteSshHostKeyStore();
+  const trust = await getRemoteSshHostKeyStore().readSnapshot().catch(() => null);
   const out: SetupSnapshotSshHost[] = [];
   for (const snapshot of pool.list()) {
     const config = snapshot.config;
     if (isLoopbackSshHostname(config.hostname)) continue;
-    let hostKey: string | null = null;
-    try {
-      hostKey = await store.get(hostKeyId(config.hostname, config.port));
-    } catch {
-      hostKey = null;
-    }
+    // Hosts of the person's own devices are not copied: the new computer enrolls its own key and gets its own.
+    if (config.managedByCindy && isDeviceHostKeyAlias(config.hostKeyAlias)) continue;
+    const hostKey = trust?.get(hostKeyId(config.hostname, config.port)) ?? null;
     out.push({
       id: config.id,
       displayName: getSshHostDisplayName(config.id),
@@ -105,11 +104,15 @@ export async function authorizeSetupSshKey(
   });
 }
 
-export type SetupSshAddOutcome = { outcome: 'done' } | { outcome: 'failed'; code: string };
+export type SetupSshAddOutcome =
+  | { outcome: 'done' }
+  | { outcome: 'failed'; code: string; addedUnverified?: true };
 
 /**
  * This computer: adds one server with the new key, trusts the fingerprint the other computer
  * already trusted (only when this computer has none for it), then checks it connects.
+ * If the connectivity check fails, removes the unverified alias so the checklist stays pending
+ * and a later setup run can retry cleanly.
  */
 export async function addAndCheckSetupSshHost(
   host: SetupSnapshotSshHost,
@@ -119,7 +122,7 @@ export async function addAndCheckSetupSshHost(
     if (host.hostKey) {
       const store = getRemoteSshHostKeyStore();
       const id = hostKeyId(host.hostname, host.port);
-      if ((await store.get(id)) === null) await store.set(id, host.hostKey);
+      if (!(await store.readSnapshot()).has(id)) await store.set(id, host.hostKey);
     }
     await addRemoteSshHost({
       id: host.id,
@@ -137,7 +140,20 @@ export async function addAndCheckSetupSshHost(
     await ensureRemoteHostReady(host.id);
     return { outcome: 'done' };
   } catch (error) {
-    return { outcome: 'failed', code: failureCode(error) };
+    const code = failureCode(error);
+    let addedUnverified: true | undefined;
+    try {
+      await getRemoteSshPool().disconnect(host.id).catch(() => {});
+      await removeRemoteSshHost({ id: host.id });
+    } catch (rollbackError) {
+      addedUnverified = true;
+      log.warn('setup ssh rollback failed after connectivity check error', {
+        host: host.id,
+        code,
+        rollbackCode: failureCode(rollbackError),
+      });
+    }
+    return { outcome: 'failed', code, ...(addedUnverified ? { addedUnverified } : {}) };
   } finally {
     // Only a check: leave the connection to the user's own auto-connect choice.
     await getRemoteSshPool().disconnect(host.id).catch(() => {});

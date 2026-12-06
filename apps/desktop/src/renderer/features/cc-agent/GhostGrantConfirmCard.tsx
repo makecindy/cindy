@@ -20,21 +20,39 @@ import { Kbd } from '@/components/ui/kbd';
  *   Esc            → 拒绝
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Folder, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { shouldCardShortcutYield } from '@/lib/editableKeyboardTarget';
+import { useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import { cn } from '@/lib/utils';
 import type { PendingGhostGrantConfirm } from '@/lib/makerChatStore';
 import { Checkbox } from '@/components/ui/checkbox';
 
 interface GhostGrantConfirmCardProps {
   pending: PendingGhostGrantConfirm;
-  onRespond: (result: { confirmed: true; allowDirs?: boolean } | { confirmed: false }) => void;
+  onRespond: (
+    requestId: string,
+    result: { confirmed: true; allowDirs?: boolean } | { confirmed: false },
+  ) => void;
+  /** SplitGroup / 非可见窗格传入 false，避免后台窗格响应 window 快捷键。 */
+  shortcutsEnabled?: boolean;
+  /** 只读任务视图禁止点击或快捷键提交宿主文件授权。 */
+  readOnly?: boolean;
 }
 
-export function GhostGrantConfirmCard({ pending, onRespond }: GhostGrantConfirmCardProps) {
+export function GhostGrantConfirmCard({
+  pending,
+  onRespond,
+  shortcutsEnabled = true,
+  readOnly = false,
+}: GhostGrantConfirmCardProps) {
   const { t } = useTranslation();
+  const isPaneFocused = useSplitPaneFocus();
+  const cardRef = useRef<HTMLFieldSetElement>(null);
+  const actionsDisabled = readOnly || Boolean(pending.submitting);
+  const showShortcutHint = !readOnly && shortcutsEnabled && isPaneFocused;
   // 目录级授权勾选(仅 attachments 通道展示):允许的同时把文件所在目录记入
   // 会话级记忆,同目录后续媒体文件免弹——跨调用批量任务只点一次。
   const [allowDirs, setAllowDirs] = useState(false);
@@ -45,26 +63,30 @@ export function GhostGrantConfirmCard({ pending, onRespond }: GhostGrantConfirmC
   }, [pending.requestId]);
 
   const handleAllow = useCallback(() => {
-    onRespond({ confirmed: true, ...(allowDirs ? { allowDirs: true } : {}) });
-  }, [onRespond, allowDirs]);
+    if (actionsDisabled) return;
+    onRespond(pending.requestId, { confirmed: true, ...(allowDirs ? { allowDirs: true } : {}) });
+  }, [onRespond, pending.requestId, allowDirs, actionsDisabled]);
 
   const handleDeny = useCallback(() => {
-    onRespond({ confirmed: false });
-  }, [onRespond]);
+    if (actionsDisabled) return;
+    onRespond(pending.requestId, { confirmed: false });
+  }, [onRespond, pending.requestId, actionsDisabled]);
 
   useEffect(() => {
+    if (!showShortcutHint || actionsDisabled) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-        e.preventDefault();
-        handleAllow();
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        handleDeny();
-      }
+      if (e.repeat) return;
+      if (e.key !== 'Enter' && e.key !== 'Escape') return;
+      if (e.key === 'Enter' && !(e.ctrlKey || e.metaKey)) return;
+      const shortcutKind = e.key === 'Escape' ? 'dismiss' : 'modifiedActivate';
+      if (shouldCardShortcutYield(e, shortcutKind, cardRef.current)) return;
+      e.preventDefault();
+      if (e.key === 'Escape') handleDeny();
+      else handleAllow();
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [handleAllow, handleDeny]);
+  }, [showShortcutHint, actionsDisabled, handleAllow, handleDeny]);
 
   const descriptionKey =
     pending.lane === 'attachments'
@@ -96,7 +118,10 @@ export function GhostGrantConfirmCard({ pending, onRespond }: GhostGrantConfirmC
                     : 'ghostGrant.confirm.descriptionSaveDir';
 
   return (
-    <div
+    <fieldset
+      ref={cardRef}
+      disabled={actionsDisabled}
+      aria-busy={pending.submitting}
       className={cn(
         'w-full max-w-[914px] rounded-xl border p-4',
         'border-[var(--chat-input-border)] bg-[var(--chat-input-bg)]',
@@ -165,6 +190,7 @@ export function GhostGrantConfirmCard({ pending, onRespond }: GhostGrantConfirmC
         <label className="mt-3 flex cursor-pointer items-center gap-2 text-12 text-[var(--status-bar-meta)]">
           <Checkbox
             checked={allowDirs}
+            disabled={actionsDisabled}
             onChange={(e) => setAllowDirs(e.target.checked)}
           />
           <span>{t('ghostGrant.confirm.allowDirs')}</span>
@@ -172,20 +198,41 @@ export function GhostGrantConfirmCard({ pending, onRespond }: GhostGrantConfirmC
       ) : null}
 
       <div className="mt-4 flex items-center justify-end gap-2">
-        <Button variant="secondary" size="md" compact type="button" onClick={handleDeny}>
+        <Button
+          variant="secondary"
+          size="md"
+          compact
+          type="button"
+          disabled={actionsDisabled}
+          onClick={handleDeny}
+        >
           <X className="size-4" />
           <span>{t('ghostGrant.confirm.deny')}</span>
         </Button>
-        <Button variant="cta"
-          palette="permission" size="md" compact type="button" onClick={handleAllow}>
+        <Button
+          variant="cta"
+          palette="permission"
+          size="md"
+          compact
+          type="button"
+          disabled={actionsDisabled}
+          aria-busy={pending.submitting}
+          onClick={handleAllow}
+        >
           <Check className="size-4" />
-          <span>{t('ghostGrant.confirm.allow')}</span>
-          <Kbd tone="onSolid">
-            {window.electronAPI?.platform === 'darwin' ? '⌘↵' : 'Ctrl+Enter'}
-          </Kbd>
+          <span>
+            {pending.submitting
+              ? t('newChat.permissionPrompt.submitting')
+              : t('ghostGrant.confirm.allow')}
+          </span>
+          {showShortcutHint ? (
+            <Kbd tone="onSolid">
+              {window.electronAPI?.platform === 'darwin' ? '⌘↵' : 'Ctrl+Enter'}
+            </Kbd>
+          ) : null}
         </Button>
       </div>
-    </div>
+    </fieldset>
   );
 }
 

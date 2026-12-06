@@ -102,7 +102,7 @@ describe('SessionInfoMeta PR 徽标', () => {
     expect(container.querySelector('[aria-hidden].rounded-full')).toBeNull();
   });
 
-  it('merged 即使还有 thread 也不打点', () => {
+  it('merged 即使还有 thread 或失败检查也不打点', () => {
     status = {
       ok: true,
       owner: prRef.owner,
@@ -113,6 +113,7 @@ describe('SessionInfoMeta PR 徽标', () => {
       htmlUrl: prRef.url,
       branch: 'feat/demo',
       unresolvedCount: 2,
+      checks: { total: 3, passed: 1, failed: 2, pending: 0, skipped: 0 },
     };
 
     const { container } = render(
@@ -123,6 +124,62 @@ describe('SessionInfoMeta PR 徽标', () => {
     );
 
     expect(container.querySelector('[aria-hidden].rounded-full')).toBeNull();
+  });
+
+  // Unit: SessionInfoMeta PR badge lights the same accent corner dot for failed CI checks
+  // and exposes failed-check counts in hover title (both standalone and alongside unresolved threads).
+  it('open/draft 仅有 CI 检查失败时打同款角点并在 hover title 显示失败数', () => {
+    status = {
+      ok: true,
+      owner: prRef.owner,
+      repo: prRef.repo,
+      prNumber: prRef.prNumber,
+      status: 'open',
+      title: 'demo',
+      htmlUrl: prRef.url,
+      branch: 'feat/demo',
+      unresolvedCount: 0,
+      checks: { total: 4, passed: 2, failed: 2, pending: 0, skipped: 0 },
+    };
+
+    const { container } = render(
+      createElement(SessionInfoMeta, {
+        pieces: [{ key: 'pr', text: '' }],
+        prRef,
+        isActive: false,
+      }),
+    );
+
+    const badge = screen.getByTitle(/checksFailed:2/);
+    expect(badge.getAttribute('title')).not.toContain('unresolved');
+    expect(container.querySelector('[aria-hidden].rounded-full')).toBeTruthy();
+  });
+
+  it('同时存在未解决评论和 CI 检查失败时 hover title 两项并列且共用单一角点', () => {
+    status = {
+      ok: true,
+      owner: prRef.owner,
+      repo: prRef.repo,
+      prNumber: prRef.prNumber,
+      status: 'draft',
+      title: 'demo',
+      htmlUrl: prRef.url,
+      branch: 'feat/demo',
+      unresolvedCount: 1,
+      checks: { total: 3, passed: 0, failed: 3, pending: 0, skipped: 0 },
+    };
+
+    const { container } = render(
+      createElement(SessionInfoMeta, {
+        pieces: [{ key: 'pr', text: '' }],
+        prRef,
+        isActive: false,
+      }),
+    );
+
+    const badge = screen.getByTitle(/unresolved:1.*checksFailed:3/);
+    expect(badge).toBeTruthy();
+    expect(container.querySelectorAll('[aria-hidden].rounded-full')).toHaveLength(1);
   });
 
   it('同模式切主题只改 data-theme 时重读选中表面', async () => {

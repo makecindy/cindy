@@ -28,8 +28,8 @@ void mountPage({
       },
       computer: {
         status: async () => {
-          // driver-rate-limited 需要一个已安装的 macOS driver:更新行只在装上后渲染。
-          if (ctx.case === 'driver-rate-limited' || ctx.case === 'mac-control-permission') {
+          // driver-rate-limited / driver-auto-updated 需要一个已安装的 macOS driver:更新行只在装上后渲染。
+          if (['driver-rate-limited', 'driver-auto-updated', 'mac-control-permission'].includes(ctx.case)) {
             const control = ctx.case === 'mac-control-permission' ? 'missing' : 'granted';
             return {
               installed: true,
@@ -58,8 +58,20 @@ void mountPage({
         },
         grantPermissions: async () => ({ ok: false, status: await window.electronAPI.maker.computer.status() }),
         // issue #8916:GitHub 匿名限额打满时 main 下发 checkError,面板要说「限流」而不是「检查失败」。
-        checkUpdate: async () =>
-          ctx.case === 'driver-rate-limited'
+        checkUpdate: async () => {
+          // 后台已静默装上镜像放行的版本:状态行说明是自动更新的,而不是普通的「已是最新」。
+          if (ctx.case === 'driver-auto-updated') {
+            return {
+              currentVersion: '0.28.2',
+              latestVersion: '0.28.2',
+              updateAvailable: false,
+              updating: false,
+              checkStatus: 'ok',
+              checkedAt: Date.now(),
+              autoUpdated: { fromVersion: '0.27.0', version: '0.28.2', at: Date.now(), permissionsNeedAttention: false },
+            };
+          }
+          return ctx.case === 'driver-rate-limited'
             ? {
                 currentVersion: '0.28.2',
                 latestVersion: null,
@@ -74,7 +86,8 @@ void mountPage({
                 latestVersion: null,
                 updateAvailable: false,
                 updating: false,
-              },
+              };
+        },
         updateDriver: async () => {
           throw new Error('updateDriver is not wired in the automation-settings fixture');
         },

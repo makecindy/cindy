@@ -26,6 +26,8 @@ const mocks = vi.hoisted(() => ({
   loadURL: vi.fn(),
   loadFile: vi.fn(),
   installWindowZoomRestoration: vi.fn(),
+  browserWindowOptions: [] as Array<Record<string, unknown>>,
+  readWindowThemeSnapshot: vi.fn<() => { mode: string; needsTransparentWindow?: boolean } | null>(() => null),
   createdWindows: [] as MockSecondaryWindowInstance[],
 }));
 vi.mock('electron', () => ({
@@ -43,6 +45,8 @@ vi.mock('electron', () => ({
         this.webContentsListeners.set(event, list);
       }),
       once: vi.fn(),
+      isDestroyed: () => this.destroyed,
+      send: vi.fn(),
       setWindowOpenHandler: vi.fn(),
       getURL: () => this.currentUrl,
     };
@@ -59,6 +63,7 @@ vi.mock('electron', () => ({
     isDestroyed = () => this.destroyed;
     isFocused = () => this.focused;
     isMinimized = () => this.minimized;
+    isVisible = () => false;
     emit = (event: string, ...args: unknown[]) => {
       if (event === 'closed') this.destroyed = true;
       for (const listener of [...(this.listeners.get(event) ?? [])]) listener(...args);
@@ -69,7 +74,8 @@ vi.mock('electron', () => ({
     hookWindowMessage = vi.fn();
     loadURL = mocks.loadURL;
     loadFile = mocks.loadFile;
-    constructor() {
+    constructor(options: Record<string, unknown>) {
+      mocks.browserWindowOptions.push(options);
       mocks.createdWindows.push(this);
     }
   },
@@ -97,7 +103,12 @@ vi.mock('../appearance-settings-ipc.js', () => ({
 vi.mock('../mainWindowFullscreenStartup.js', () => ({
   installWindowFullscreenStateBroadcast: vi.fn(),
 }));
-vi.mock('../window-theme-mode-store.js', () => ({ readWindowThemeSnapshot: () => null }));
+vi.mock('../macFullscreenRecovery.js', () => ({
+  installMacFullscreenDesyncRecovery: vi.fn(),
+}));
+vi.mock('../window-theme-mode-store.js', () => ({
+  readWindowThemeSnapshot: () => mocks.readWindowThemeSnapshot(),
+}));
 
 import {
   findSecondaryWindowForGroupChat,
@@ -105,10 +116,19 @@ import {
   openSessionInNewWindow,
   updateSecondaryWindowVisibleSessions,
 } from '../secondary-windows';
+import { sidebarWindowExpansion } from '../sidebarWindowExpansion';
+import {
+  configureGpuRenderingPolicy,
+  resetActiveGpuRenderingPolicyForTest,
+} from '../gpuRenderingPolicy';
+import { createGpuFallbackArgument } from '../../shared/windowBackdrop';
+import { createVoiceGlobalShortcutSupportedArgument } from '../../shared/voiceInputData';
 import type { BrowserWindow } from 'electron';
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.browserWindowOptions.length = 0;
+  mocks.readWindowThemeSnapshot.mockReturnValue(null);
   mocks.createdWindows.length = 0;
   vi.stubGlobal('MAIN_WINDOW_VITE_NAME', 'main_window');
 });
@@ -117,6 +137,8 @@ afterEach(() => {
     if (!win.destroyed) win.emit('closed');
   }
   mocks.createdWindows.length = 0;
+  resetActiveGpuRenderingPolicyForTest();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -158,6 +180,161 @@ describe('session window link targets', () => {
     vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', undefined);
     openSessionInNewWindow('task', null);
     expect(mocks.installWindowZoomRestoration).toHaveBeenCalledOnce();
+  });
+
+  // 拖出/新开的会话副窗定位为窄陪伴窗（DESIGN.md §8），不能沿用主窗 800×600 下限。
+  it('allows dragged-out secondary windows to shrink to a compact 360x420 floor', () => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', undefined);
+    openSessionInNewWindow('task', null);
+    expect(mocks.browserWindowOptions[0]).toMatchObject({
+      minWidth: 360,
+      minHeight: 420,
+    });
+  });
+
+  // Regression (#11670): macOS secondary windows previously passed `transparent: true` unconditionally
+  // (causing WindowServer GPU overhead) and omitted initial `vibrancy: 'hud'`, which left
+  // `contentOpaque = 1` when switched to `transparent: false`. Existing tests only checked URL/zoom.
+  it('uses a non-transparent macOS window with hud vibrancy by default and respects persisted transparent hint', () => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', undefined);
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+
+    openSessionInNewWindow('task-default', null);
+    expect(mocks.browserWindowOptions[0]).toMatchObject({
+      transparent: false,
+      backgroundColor: '#00000000',
+      vibrancy: 'hud',
+    });
+
+    mocks.readWindowThemeSnapshot.mockReturnValue({ mode: 'dark', needsTransparentWindow: true });
+    openSessionInNewWindow('task-transparent', null);
+    expect(mocks.browserWindowOptions[1]).toMatchObject({
+      transparent: true,
+      backgroundColor: '#00000000',
+      vibrancy: 'hud',
+    });
+  });
+
+  // 回归（P0-4 × #13221）：软件渲染 GPU 回退启用时，即使持久化了 macOS needsTransparentWindow=true，
+  // 副窗口也必须关闭 transparent 与 hud vibrancy 并使用不透明底色，同时传递 gpuFallback 启动参数。
+  // 覆盖缺口：上方用例仅验证正常硬件加速路径，未覆盖 gpuFallback 与 #13221 macOS 透明/vibrancy 选项的叠加。
+  // 最小失败输入与 tier：unit，darwin + needsTransparentWindow=true + XDT_DISABLE_HARDWARE_ACCELERATION=1。
+  it('disables macOS transparency and hud vibrancy for secondary windows when GPU fallback is active', () => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', undefined);
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+    mocks.readWindowThemeSnapshot.mockReturnValue({ mode: 'light', needsTransparentWindow: true });
+    configureGpuRenderingPolicy({
+      platform: 'darwin',
+      env: { XDT_DISABLE_HARDWARE_ACCELERATION: '1' },
+      commandLine: { appendSwitch: vi.fn() },
+      disableHardwareAcceleration: vi.fn(),
+    });
+
+    openSessionInNewWindow('task-gpu-fallback', null);
+    const options = mocks.browserWindowOptions[0]!;
+    expect(options).toMatchObject({
+      transparent: false,
+      backgroundColor: '#f8f8f6',
+    });
+    expect(options.vibrancy).toBeUndefined();
+    expect((options.webPreferences as { additionalArguments?: string[] }).additionalArguments).toContain(
+      createGpuFallbackArgument(),
+    );
+  });
+
+  // 测试价值:
+  // - 生产入口与可观察结果: openSessionInNewWindow 的 BrowserWindow webPreferences；验证会话副窗具备完整
+  //   Electron 安全边界（sandbox/contextIsolation/webSecurity/navigateOnDragDrop:false）且开启 webviewTag，
+  //   使新窗口内嵌右侧栏的内置浏览器/预览/插件 webview 可正常挂载。
+  // - Bug／规则依据: docs/dev-rules/electron-security-and-process-boundaries.md §3；此前副窗遗漏 webviewTag:true
+  //   导致带右侧栏浏览器页签的任务在新窗口打开后无法渲染 webview。
+  // - 现有覆盖缺口: 此前仅测 URL 与 macOS 外观选项，未断言副窗 webPreferences 安全基线与 webviewTag。
+  // - 最小失败输入: openSessionInNewWindow('task-rsb', null) 读取 BrowserWindow 构造选项。
+  // - tier: unit（纯内存 Electron mock）。
+  it('enables webviewTag with explicit Electron security webPreferences on secondary windows', () => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', undefined);
+    openSessionInNewWindow('task-rsb', null);
+    expect(mocks.browserWindowOptions[0]?.webPreferences).toMatchObject({
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      nodeIntegrationInSubFrames: false,
+      nodeIntegrationInWorker: false,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      experimentalFeatures: false,
+      plugins: false,
+      webviewTag: true,
+      navigateOnDragDrop: false,
+    });
+  });
+
+  // 测试价值:
+  // - 生产入口与可观察结果: openSessionInNewWindow + sidebarWindowExpansion；验证当来源窗口因打开右侧栏处于
+  //   扩宽态时，新窗口初始宽度取来源窗口未扩宽的 standalone 尺寸，而非复制已扩宽尺寸导致新窗再扩宽一次。
+  // - Bug／规则依据: 带右侧栏任务在新窗口打开时应避免窗口双重扩宽。
+  // - 现有覆盖缺口: 此前未覆盖 sourceWindow 处于 sidebarWindowExpansion 扩宽态时开副窗的初始 bounds。
+  // - 最小失败输入: sourceWindow 原始宽 1000，因右栏扩宽 400 至 1400 后调 openSessionInNewWindow('task-rsb', sourceWin)。
+  // - tier: unit（纯内存 Electron mock）。
+  it('uses standalone bounds when source window is expanded for its right sidebar', () => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', undefined);
+    let bounds = { x: 100, y: 80, width: 1000, height: 760 };
+    const sourceWin = {
+      isDestroyed: () => false,
+      isMaximized: () => false,
+      isFullScreen: () => false,
+      isSimpleFullScreen: () => false,
+      getBounds: () => ({ ...bounds }),
+      setBounds: (next: typeof bounds) => {
+        bounds = { ...next };
+      },
+      once: vi.fn(),
+    } as unknown as BrowserWindow;
+    const workArea = { x: 0, y: 0, width: 2560, height: 1440 };
+
+    sidebarWindowExpansion.update(sourceWin, 400, workArea);
+    expect(bounds.width).toBe(1400);
+
+    try {
+      openSessionInNewWindow('task-rsb', sourceWin);
+      expect(mocks.browserWindowOptions[0]).toMatchObject({
+        x: 130,
+        y: 110,
+        width: 1000,
+        height: 760,
+      });
+    } finally {
+      sidebarWindowExpansion.update(sourceWin, 0, workArea);
+    }
+  });
+
+  // 依据：沙箱 preload 拿不到 process.env，副窗口同样可打开设置页，必须由 main 通过 additionalArguments
+  // 下发全局语音快捷键会话能力（Linux X11 为 1、Wayland 为 0）。
+  // 覆盖缺口：secondary-windows.test.ts 此前只检查了 gpuFallback 参数，未检查语音快捷键能力参数。
+  // 最小失败输入：linux + DISPLAY=:160/XDG_SESSION_TYPE=x11 与 WAYLAND_DISPLAY=wayland-0 下打开副窗口。
+  // tier: unit。
+  it('passes computed voice global shortcut support via additionalArguments for Linux X11 and Wayland secondary windows', () => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', undefined);
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+
+    vi.stubEnv('DISPLAY', ':160');
+    vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+    vi.stubEnv('WAYLAND_DISPLAY', '');
+    try {
+      openSessionInNewWindow('task-linux-x11', null);
+      const x11Args = (mocks.browserWindowOptions[0]!.webPreferences as { additionalArguments?: string[] })
+        .additionalArguments;
+      expect(x11Args).toContain(createVoiceGlobalShortcutSupportedArgument(true));
+
+      vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+      vi.stubEnv('WAYLAND_DISPLAY', 'wayland-0');
+      openSessionInNewWindow('task-linux-wayland', null);
+      const waylandArgs = (mocks.browserWindowOptions[1]!.webPreferences as { additionalArguments?: string[] })
+        .additionalArguments;
+      expect(waylandArgs).toContain(createVoiceGlobalShortcutSupportedArgument(false));
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 
@@ -426,5 +603,52 @@ describe('secondary window target matching', () => {
     expect(
       findSecondaryWindowForSession({ sessionId: 'worker-remote', deviceId: 'other-mac' }),
     ).toBeNull();
+  });
+
+  // 测试价值:
+  // - 生产入口与可观察结果: openSessionInNewWindow('/cc-agent/new', ...) + findSecondaryWindowForSession;
+  //   验证从左侧导航「新建」开出的副窗在启动期和停留在 /cc-agent/new 时不会误匹配任何任务，创建并导航到真实任务后可正常命中。
+  // - Bug／规则依据: 左侧导航新建按钮支持在新窗口打开；parseBootTarget 此前把非 /bots/ 路径一律当 sessionId 索引。
+  // - 现有覆盖缺口: 此前仅覆盖会话、伙伴与群聊副窗，未覆盖 /cc-agent/new 空白新建副窗的登记与导航后匹配。
+  // - 最小失败输入: openSessionInNewWindow('/cc-agent/new', null) 后在启动期查询 sessionId '/cc-agent/new'。
+  // - tier: unit（纯内存 Electron mock）。
+  it('treats /cc-agent/new boot windows as unbound until they navigate to a created session', () => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173/');
+
+    openSessionInNewWindow('/cc-agent/new', null);
+    const newTaskWin = mocks.createdWindows.at(-1)!;
+    const loadedUrl = new URL(mocks.loadURL.mock.calls.at(-1)![0]);
+    expect(loadedUrl.hash).toBe('#/cc-agent/boot');
+    expect(loadedUrl.searchParams.get('bootSession')).toBe('/cc-agent/new');
+    expect(findSecondaryWindowForSession({ sessionId: '/cc-agent/new' })).toBeNull();
+    expect(findSecondaryWindowForSession({ sessionId: 'new' })).toBeNull();
+
+    newTaskWin.currentUrl =
+      'http://localhost:5173/?secondaryWindow=1&bootSession=%2Fcc-agent%2Fnew#/cc-agent/new';
+    expect(findSecondaryWindowForSession({ sessionId: '/cc-agent/new' })).toBeNull();
+    expect(findSecondaryWindowForSession({ sessionId: 'new' })).toBeNull();
+
+    newTaskWin.currentUrl =
+      'http://localhost:5173/?secondaryWindow=1&bootSession=%2Fcc-agent%2Fnew#/cc-agent/created-1';
+    expect(findSecondaryWindowForSession({ sessionId: 'created-1' })).toEqual({
+      window: newTaskWin,
+      matchKind: 'direct',
+    });
+
+    const remoteDraftBootSession = '/cc-agent/new?workingDir=%2Fremote%2Fapp&deviceName=Remote+Mac';
+    openSessionInNewWindow(remoteDraftBootSession, null, 'remote-mac');
+    const remoteDraftWin = mocks.createdWindows.at(-1)!;
+    const remoteLoadedUrl = new URL(mocks.loadURL.mock.calls.at(-1)![0]);
+    expect(remoteLoadedUrl.searchParams.get('bootSession')).toBe(remoteDraftBootSession);
+    expect(remoteLoadedUrl.searchParams.get('bootDevice')).toBe('remote-mac');
+    expect(findSecondaryWindowForSession({ sessionId: remoteDraftBootSession, deviceId: 'remote-mac' })).toBeNull();
+    expect(findSecondaryWindowForSession({ sessionId: 'new', deviceId: 'remote-mac' })).toBeNull();
+
+    remoteDraftWin.currentUrl =
+      'http://localhost:5173/?secondaryWindow=1&bootSession=%2Fcc-agent%2Fnew%3FworkingDir%3D%252Fremote%252Fapp&bootDevice=remote-mac#/cc-agent/remote-created-1?device=remote-mac';
+    expect(findSecondaryWindowForSession({ sessionId: 'remote-created-1', deviceId: 'remote-mac' })).toEqual({
+      window: remoteDraftWin,
+      matchKind: 'direct',
+    });
   });
 });

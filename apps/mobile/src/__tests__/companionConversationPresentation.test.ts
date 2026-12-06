@@ -2,7 +2,8 @@ import { redactMessageRowForSharedGuest } from '../../../desktop/src/main/device
 import { HISTORY_GAP_SPLIT_MS } from '@cindy/maker-shared/history-gap';
 import { expect, it } from 'vitest';
 import { buildMobileMessageRenderItems } from '../session/messageRenderModel';
-import { companionConversationItems, companionProcessItems } from '../session/companionConversationPresentation';
+import { attachCompanionStartedTasks, companionConversationItems, companionProcessItems } from '../session/companionConversationPresentation';
+import { projectLargeSettledToolInputs } from '../session/messageToolPayloadProjection';
 import { findMobileRenderItemKeyByClientId } from '../session/messageScroll';
 import type { RemoteMessage } from '../session/types';
 const row = (id: string, role: RemoteMessage['role'], content: unknown, agentMeta: RemoteMessage['agentMeta'] = null): RemoteMessage => ({
@@ -67,6 +68,18 @@ it('keeps working prose through streaming metadata and tools, folding only after
   const completed = bodies([base[0], marked, ...base.slice(2), row('a4', 'assistant', 'Done', { turnCompleted: true })], false);
   expect(completed.filter(item => item.type === 'message').map(item => item.message.body)).toEqual(['Help', 'Done']);
   expect(JSON.stringify(completed.find(item => item.type === 'work_group'))).toContain('Checking the refresh');
+});
+// P4-2: the main timeline now folds a running turn's finished phases into a summary. Companion
+// chats keep their own journal, so it must hold the same rows as before, not a nested summary.
+it('keeps the companion journal flat while the main timeline folds a running turn', () => {
+  const source = [...base, row('a4', 'assistant', 'Second progress'),
+    row('t5', 'tool_use', { toolName: 'Read', toolUseId: 't5', input: { path: 'next' } })];
+  const main = buildMobileMessageRenderItems(source, { isSessionStreaming: true });
+  expect(main.some(item => item.type === 'work_group' && item.openTail !== undefined)).toBe(true);
+  const visible = companionProcessItems(main, true);
+  const journal = visible.find(item => item.type === 'work_group' && item.teammateJournal);
+  expect(journal?.type === 'work_group' && journal.children.map(child => child.key))
+    .toEqual(['message-a1', 'work-t2', 'message-a4', 'work-t5']);
 });
 // #6351: this consumer expands work groups and infers contiguous sealed runs,
 // so grouping alone cannot prevent a failed sample becoming another reply.
@@ -308,4 +321,80 @@ it('retains the first thinking-only work before any progress text', async () => 
     expect(JSON.stringify(items.find(item => item.type === 'work_group'))).toContain('Initial work');
     expect(items.filter(item => item.type === 'message').map(item => item.message.body)).toEqual(['Help', 'Result']);
   }
+});
+
+// Unit regression (companion started tasks): real normalize → group → companionProcessItems
+// pipeline surfaces send_to_session receipts on the announcing reply, keeps standalone rows
+// when no reply exists yet, isolates separate sealed turns, and survives large-input projection.
+it('attaches send_to_session started tasks to companion replies and keeps standalone rows without a reply', () => {
+  const sendTool = (id: string, toolUseId: string, toolName: string, input: unknown, receipt: Record<string, unknown>): RemoteMessage[] => [
+    row(id, 'tool_use', { toolName, toolUseId, input }),
+    { ...row(`${id}-res`, 'tool_result', JSON.stringify(receipt)), toolUseId },
+  ];
+
+  const turnWithReply: RemoteMessage[] = [
+    row('u1', 'user', '盘点模型配置入口'),
+    ...sendTool('t2', 'send-1', 'mcp__cindy_helper__call_tool', { name: 'send_to_session', args: { message: 'x'.repeat(35_000) } },
+      { ok: true, target_session_id: 's-a', target_title: '模型入口盘点', wake_kind: 'created' }),
+    ...sendTool('t3', 'send-2', 'mcp:cindy_helper:call_tool', JSON.stringify({ name: 'send_to_session', args: {} }),
+      { ok: true, target_session_id: 's-a', target_title: '模型入口盘点（更新）', wake_kind: 'woken' }),
+    ...sendTool('t4', 'send-3', 'send_to_session', {},
+      { ok: true, target_session_id: 's-b', target_title: '跟进检查', wake_kind: 'woken' }),
+    row('a5', 'assistant', '已在 Cindy 项目启动任务。', { turnCompleted: true }),
+    row('u6', 'user', '再来一个'),
+    ...sendTool('t7', 'send-4', 'mcp__cindy_helper__call_tool', null,
+      { ok: true, target_session_id: 's-c', target_title: '后台排查', wake_kind: 'provisioning' }),
+  ];
+
+  const projected = projectLargeSettledToolInputs(turnWithReply);
+  const items = companionProcessItems(buildMobileMessageRenderItems(projected, { isSessionStreaming: true }), true);
+  const reply = items.find((item) => item.type === 'message' && item.message.source.clientId === 'a5');
+  expect(reply?.type === 'message' ? reply.message.botStartedTasks : null).toEqual([
+    { sessionId: 's-a', title: '模型入口盘点（更新）', created: true },
+    { sessionId: 's-b', title: '跟进检查', created: false },
+  ]);
+  const standalone = items.filter((item) => item.type === 'bot_started_tasks');
+  expect(standalone).toEqual([
+    {
+      type: 'bot_started_tasks',
+      key: 'started-tasks-u6',
+      tasks: [{ sessionId: 's-c', title: '后台排查', created: true }],
+    },
+  ]);
+});
+
+it.each([HISTORY_GAP_SPLIT_MS, HISTORY_GAP_SPLIT_MS + 1])('places task receipts on the correct side of a %i ms history gap', gap => {
+  const tool = row('t1', 'tool_use', { toolName: 'send_to_session', toolUseId: 'send', input: {} });
+  const receipt = { ...row('r2', 'tool_result', JSON.stringify({ ok: true, target_session_id: 'old-task' })), toolUseId: 'send' };
+  const reply = { ...row('a3', 'assistant', 'Answer', { turnCompleted: true }),
+    createdAt: new Date(Date.parse(receipt.createdAt) + gap).toISOString() };
+  const items = companionProcessItems(buildMobileMessageRenderItems([tool, receipt, reply]), false);
+  const replyIndex = items.findIndex(item => item.type === 'message' && item.message.body === 'Answer');
+  const answer = items[replyIndex];
+  if (gap > HISTORY_GAP_SPLIT_MS) {
+    expect(items[replyIndex - 1]).toMatchObject({ type: 'bot_started_tasks', tasks: [{ sessionId: 'old-task' }] });
+    expect(answer).not.toHaveProperty('message.botStartedTasks');
+  } else {
+    expect(answer).toMatchObject({ message: { botStartedTasks: [{ sessionId: 'old-task' }] } });
+  }
+});
+
+// Unit regression (ordinary task send_to_session receipts): ordinary tasks bypass companionProcessItems
+// but still attach queued/created send_to_session receipts (including shared task_link) to the reply.
+it('attaches send_to_session receipts directly on ordinary task timelines and preserves shared task_link', () => {
+  const sharedLink = 'cindy://session/s-shared?device=shared:host-1';
+  const ordinaryTurn: RemoteMessage[] = [
+    row('u1', 'user', '回传结果'),
+    row('t2', 'tool_use', { toolName: 'mcp__cindy_helper__call_tool', toolUseId: 'send-q', input: { name: 'send_to_session', args: {} } }),
+    { ...row('r2', 'tool_result', JSON.stringify({ ok: true, target_session_id: 'origin-task', target_title: '原任务标题', wake_kind: 'queued' })), toolUseId: 'send-q' },
+    row('t3', 'tool_use', { toolName: 'send_to_session', toolUseId: 'send-s', input: {} }),
+    { ...row('r3', 'tool_result', JSON.stringify({ ok: true, target_session_id: 's-shared', task_link: sharedLink, target_title: '共享原任务', wake_kind: 'queued' })), toolUseId: 'send-s' },
+    row('a4', 'assistant', '完成，结果已发送至原任务，目前已入队。', { turnCompleted: true }),
+  ];
+  const items = attachCompanionStartedTasks(buildMobileMessageRenderItems(ordinaryTurn, { isSessionStreaming: false }));
+  const reply = items.find((item) => item.type === 'message' && item.message.source.clientId === 'a4');
+  expect(reply?.type === 'message' ? reply.message.botStartedTasks : null).toEqual([
+    { sessionId: 'origin-task', title: '原任务标题', created: false },
+    { sessionId: sharedLink, title: '共享原任务', created: false },
+  ]);
 });
