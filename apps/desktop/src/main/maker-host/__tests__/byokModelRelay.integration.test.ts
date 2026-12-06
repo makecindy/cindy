@@ -264,6 +264,32 @@ describe('BYOK Messages relay over loopback', () => {
     });
   });
 
+  // Production Fetch can receive valid headers, then fail while decoding
+  // the error body. The wrapper still needs the status and rate-limit hint.
+  it.each([
+    { status: 429, encoding: 'gzip', retryAfter: '30' },
+    { status: 404, encoding: 'br', retryAfter: undefined },
+  ])('keeps $status on a corrupt $encoding upstream error body', async ({ status, encoding, retryAfter }) => {
+    await withGateway(res => {
+      res.writeHead(status, {
+        'content-type': 'application/json', 'content-encoding': encoding,
+        'request-id': 'fixture-error', ...(retryAfter ? { 'retry-after': retryAfter } : {}),
+      });
+      res.end(Buffer.alloc(24, 0xff));
+    }, async proxy => {
+      const response = await request(proxy);
+      expect(response.status).toBe(status);
+      expect(response.headers.get('retry-after')).toBe(retryAfter ?? null);
+      expect(response.headers.get('request-id')).toBe('fixture-error');
+      expect(response.headers.get('content-encoding')).toBeNull();
+      expect(await response.json()).toEqual(status === 429 ? {
+        type: 'error', error: {
+          type: 'rate_limit_error', message: 'The enterprise BYOK model supplier is rate limiting requests.',
+        },
+      } : genericUpstreamError);
+    });
+  });
+
   const uninspectableCodings = ['x-fixture', 'gzip, x-fixture', 'gzip, , br', 'gzip, br'];
   it.each(uninspectableCodings)('does not relay an ambiguous HTTP error coding (%s)', async encoding => {
     await withGateway(res => {
@@ -305,6 +331,27 @@ describe('BYOK Messages relay over loopback', () => {
         type: 'error', error: { type: 'api_error', message: 'The enterprise BYOK model stream was interrupted.' },
       });
     });
+  });
+
+  it('accepts an empty trailing media parameter without allowing a second type', async () => {
+    const contentType = 'text/event-stream; charset=utf-8;';
+    const frames = ': fixture\n\ndata: {"type":"message_stop"}\n\n';
+    for (const hasSecondType of [false, true]) {
+      await withGateway(res => {
+        res.writeHead(200, { 'content-type': contentType + (hasSecondType ? ', application/json' : '') });
+        res.end(frames);
+      }, async proxy => {
+        const response = await request(proxy);
+        if (hasSecondType) {
+          expect(response.status).toBe(502);
+          expect(await response.json()).toMatchObject({ type: 'error', error: { type: 'api_error' } });
+        } else {
+          expect(response.status).toBe(200);
+          expect(response.headers.get('content-type')).toBe(contentType);
+          expect(await response.text()).toBe(frames);
+        }
+      });
+    }
   });
 
   it('retains the upstream status but not a non-2xx body with conflicting media types', async () => {

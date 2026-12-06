@@ -114,7 +114,8 @@ function upstreamCredentialRedactor(key: string) {
 
 // Content-Type is a single media type, not a list. MIMEType alone
 // accepts some malformed parameters, including parts of a joined header.
-const SINGLE_MEDIA_TYPE = /^[!#$%&'*+.^_\x60|~0-9a-z-]+\/[!#$%&'*+.^_\x60|~0-9a-z-]+(?:[ \t]*;[ \t]*([!#$%&'*+.^_\x60|~0-9a-z-]+)=(?:[!#$%&'*+.^_\x60|~0-9a-z-]+|"(?:[^"\\\r\n]|\\[^\r\n])*"))*[ \t]*$/i;
+// RFC 9110 allows empty parameter segments, including a trailing semicolon.
+const SINGLE_MEDIA_TYPE = /^[!#$%&'*+.^_\x60|~0-9a-z-]+\/[!#$%&'*+.^_\x60|~0-9a-z-]+(?:[ \t]*;(?:[ \t]*[!#$%&'*+.^_\x60|~0-9a-z-]+=(?:[!#$%&'*+.^_\x60|~0-9a-z-]+|"(?:[^"\\\r\n]|\\[^\r\n])*"))?)*[ \t]*$/i;
 const MEDIA_TYPE_PARAMETER = /;[ \t]*([!#$%&'*+.^_\x60|~0-9a-z-]+)=(?:[!#$%&'*+.^_\x60|~0-9a-z-]+|"(?:[^"\\\r\n]|\\[^\r\n])*")/gi;
 
 function parseRelayMediaType(contentType: string | null): { sse: boolean; inspectableCharset: boolean } | null {
@@ -458,7 +459,10 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
             if (!response.ok) {
               const { status } = response;
               const readable = coding !== 'unsupported' && media?.inspectableCharset === true;
-              const body = readable ? await readBoundedErrorBody(response.body) : undefined;
+              // Fetch may deliver headers before a failed body read (for
+              // example a bad gzip stream). Keep the status and safe headers;
+              // the authorization check below still takes precedence.
+              const body = readable ? await readBoundedErrorBody(response.body).catch(() => undefined) : undefined;
               if (!readable) await response.body?.cancel();
               authorizeForward(signal);
               const outgoing = body && inspectedErrorBody(body, redact);
