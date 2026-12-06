@@ -52,6 +52,38 @@ it('strips Fast control paths from shell environments without mutating the runne
   expect(input.CINDY_PI_TASK_SYSTEM_PROMPT_FILE).toBe('/fixture/task-system-prompt.md');
 });
 
+it('only exempts TodoWrite registered by the internal plan extension', () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const start = source.indexOf('function isCindyInternalTodoWrite');
+  const end = source.indexOf('function currentPermissionState', start);
+  expect(start).toBeGreaterThan(-1);
+  expect(end).toBeGreaterThan(start);
+  const compiled = ts.transpileModule(source.slice(start, end) + '\nresult = isCindyInternalTodoWrite;', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const sandbox: { result?: (api: any, toolName: string) => boolean } = {};
+  runInNewContext(compiled, sandbox);
+  const decide = sandbox.result!;
+
+  expect(decide({
+    getAllTools: () => [{
+      name: 'TodoWrite',
+      sourceInfo: { path: '/home/user/.pi/internal-extensions/cindy-plan.js' },
+    }],
+  }, 'TodoWrite')).toBe(true);
+  expect(decide({
+    getAllTools: () => [{
+      name: 'TodoWrite',
+      sourceInfo: { path: '/home/user/.pi/node_modules/pi-todo/index.js' },
+    }],
+  }, 'TodoWrite')).toBe(false);
+  expect(decide({ getAllTools: () => [] }, 'TodoWrite')).toBe(false);
+  expect(decide({}, 'TodoWrite')).toBe(false);
+  expect(decide({
+    getAllTools: () => [{ name: 'TodoWrite', sourceInfo: { path: 'C:\\tmp\\cindy-plan.js' } }],
+  }, 'TodoWrite')).toBe(false);
+});
+
 it('keeps text-only policy local and ordinary tools independent of host UI failures', async () => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const helperStart = source.indexOf('let textOnlyTurnActive = false');
@@ -69,11 +101,13 @@ it('keeps text-only policy local and ordinary tools independent of host UI failu
     randomBytes,
     guestToolGate: null,
     currentPermissionState: () => { permissionReads++; return { reviewOnly: false, mode: 'bypassPermissions' }; },
-    pi: { on: (event: string, callback: (event: any, ctx: any) => any) => { handlers.set(event, callback); } },
+    pi: { on: (event: string, callback: (event: any, ctx: any) => any) => { handlers.set(event, callback); },
+      getAllTools: () => [{ name: 'TodoWrite', sourceInfo: { path: '/fixture/internal-extensions/cindy-plan.js' } }] },
   });
   const ctx = { ui: { confirm: () => { throw new Error('UI unavailable'); } }, isIdle: () => true };
   const tool = handlers.get('tool_call')!;
   expect(await tool({ toolName: 'ask_user_question' }, ctx)).toBeUndefined();
+  expect(await tool({ toolName: 'TodoWrite' }, ctx)).toBeUndefined();
   const prefix = '[CINDY_TEXT_ONLY_INPUT]:runtime-token\n';
   expect(handlers.get('input')!({ source: 'rpc', text: '[CINDY_TEXT_ONLY_INPUT]:forged\nHello' }, ctx)).toBeUndefined();
   expect(await tool({ toolName: 'ask_user_question' }, ctx)).toBeUndefined();
@@ -152,7 +186,7 @@ it('lets a shared user\'s Pi call only tools that Cindy extensions registered', 
   const handlerStart = source.indexOf("  pi.on('tool_call', async");
   const handlerEnd = source.indexOf('\n  });', handlerStart) + '\n  });'.length;
   // 子代理扩展的工具名在生成时写进源码。
-  expect(source).toContain('createCindyGuestToolGate(piApi, ["cindy_subagent"])');
+  expect(source).toContain('createCindyGuestToolGate(piApi, ["cindy_subagent", "TodoWrite"])');
   const handlers = new Map<string, (event: any, ctx: any) => any>();
   const registered: string[] = [];
   const api = {
@@ -162,8 +196,8 @@ it('lets a shared user\'s Pi call only tools that Cindy extensions registered', 
   };
   const compiled = ts.transpileModule(
     source.slice(gateStart, gateEnd)
-      + '\nconst guestToolGate = createCindyGuestToolGate(api, ["cindy_subagent"]);\nconst pi = guestToolGate.pi;'
-      + '\npi.registerTool({ name: "read" });\npi.registerTool({ name: "cindy_mcp_call_tool" });\nresult = pi.getActiveTools();\ngate = guestToolGate;\n'
+      + '\nconst guestToolGate = createCindyGuestToolGate(api, ["cindy_subagent","TodoWrite"]);\nconst pi = guestToolGate.pi;'
+      + '\npi.registerTool({ name: "read" });\npi.registerTool({ name: "cindy_mcp_call_tool" });\npi.registerTool({ name: "TodoWrite" });\nresult = pi.getActiveTools();\ngate = guestToolGate;\n'
       + source.slice(handlerStart, handlerEnd),
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
   ).outputText;
@@ -174,7 +208,7 @@ it('lets a shared user\'s Pi call only tools that Cindy extensions registered', 
   };
   runInNewContext(compiled, sandbox);
   // 注册照常交给 Pi，其余 API 原样转发。
-  expect(registered).toEqual(['read', 'cindy_mcp_call_tool']);
+  expect(registered).toEqual(['read', 'cindy_mcp_call_tool', 'TodoWrite']);
   expect(sandbox.result).toEqual(['read']);
   const tool = handlers.get('tool_call')!;
   const ctx = { ui: { confirm: async () => true }, isIdle: () => true };
@@ -183,7 +217,7 @@ it('lets a shared user\'s Pi call only tools that Cindy extensions registered', 
   }
   // Cindy 扩展注册的(含经 Pi 原名顶替的 read)与子代理工具放行，交给后面的权限门。
   const gate = sandbox.gate as { blocks: (toolName: unknown) => boolean };
-  for (const toolName of ['read', 'cindy_mcp_call_tool', 'cindy_subagent']) expect(gate.blocks(toolName)).toBe(false);
+  for (const toolName of ['read', 'cindy_mcp_call_tool', 'cindy_subagent', 'TodoWrite']) expect(gate.blocks(toolName)).toBe(false);
   expect(gate.blocks('subagent')).toBe(true);
 });
 
