@@ -10,8 +10,8 @@ sources:
   - "apps/desktop/src/renderer/components/chat/MessageSourceLabels.tsx"
   - "apps/mobile/src/session/MessageRenderer.tsx"
   - "docs/faq.md"
-verified: 2026-12-05
-verifiedRevision: 75820bf157dedb0e7c233e129d507a0e0e1e6076
+verified: 2026-12-06
+verifiedRevision: e20b7c95ff798f491b67f21442afdd068a284ad8
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
