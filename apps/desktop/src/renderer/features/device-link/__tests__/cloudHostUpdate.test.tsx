@@ -5,6 +5,7 @@ import type { CloudHostUpdateStatusResult } from '../../../../shared/cloudComput
 import { peerUpdateStore } from '../../remote-connection-v2/peerAppUpdate';
 import { DeviceUpdateDialog } from '../DeviceUpdateDialog';
 import {
+  CLOUD_HOST_UPDATE_ACCEPTED_WAIT_MS,
   CLOUD_HOST_UPDATE_POLL_MS,
   describeCloudHostUpdate,
   isAtLeastVersion,
@@ -215,6 +216,51 @@ describe('useCloudHostUpdate', () => {
     });
     expect(statusSpy).toHaveBeenCalledTimes(4);
     expect(result.current.status).toMatchObject({ operation: { status: 'updated' } });
+  });
+
+  it('keeps an accepted update in progress until the service reports it, for a minute at most', async () => {
+    vi.useFakeTimers();
+    let reported: CloudHostUpdateStatusResult = statusResult();
+    const { statusSpy } = installApi({
+      status: async () => reported,
+      update: async () => ({ id: 'op-new', status: 'queued' }),
+    });
+    const { result } = renderHook(() => useCloudHostUpdate({ open: true, computerId: COMPUTER_ID }));
+    await act(async () => {});
+    await act(async () => {
+      await result.current.request(false);
+    });
+    expect(statusSpy).toHaveBeenCalledTimes(2);
+    expect(result.current.status).toMatchObject({ operation: { id: 'op-new', status: 'queued' } });
+
+    reported = statusResult({ operation: operation('running', { id: 'op-new' }) });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CLOUD_HOST_UPDATE_POLL_MS);
+    });
+    expect(result.current.status).toMatchObject({ operation: { id: 'op-new', status: 'running' } });
+
+    reported = statusResult();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CLOUD_HOST_UPDATE_POLL_MS);
+    });
+    expect(result.current.status).toMatchObject({ operation: null });
+  });
+
+  it('gives an accepted update up once the service has not shown it for a minute', async () => {
+    vi.useFakeTimers();
+    installApi({ status: async () => statusResult(), update: async () => ({ id: 'op-new', status: 'queued' }) });
+    const { result } = renderHook(() => useCloudHostUpdate({ open: true, computerId: COMPUTER_ID }));
+    await act(async () => {});
+    await act(async () => {
+      await result.current.request(false);
+    });
+    expect(result.current.status).toMatchObject({ operation: { id: 'op-new' } });
+    for (let elapsed = 0; elapsed <= CLOUD_HOST_UPDATE_ACCEPTED_WAIT_MS; elapsed += CLOUD_HOST_UPDATE_POLL_MS) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(CLOUD_HOST_UPDATE_POLL_MS);
+      });
+    }
+    expect(result.current.status).toMatchObject({ operation: null });
   });
 
   it('stops asking while the window is hidden and reads at once when it is shown again', async () => {

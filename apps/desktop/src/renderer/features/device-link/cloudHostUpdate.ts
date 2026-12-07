@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import {
   CLOUD_HOST_UPDATE_UNSUPPORTED,
   isCloudHostUpdateInProgress,
@@ -11,6 +11,7 @@ import { extractIpcError } from '@/utils/ipcError';
 import { useWindowShown } from '@/hooks/useWindowVisible';
 
 export const CLOUD_HOST_UPDATE_POLL_MS = 5_000;
+export const CLOUD_HOST_UPDATE_ACCEPTED_WAIT_MS = 60_000;
 export const CLOUD_HOST_UPDATE_RESULT_TTL_MS = 30 * 60_000;
 
 export type CloudHostUpdateOutcome = Exclude<CloudHostUpdateStatus, 'queued' | 'running'>;
@@ -98,6 +99,7 @@ export function useCloudHostUpdate(options: { open: boolean; computerId: string 
   const [startedHere, setStartedHere] = useState<ReadonlySet<string>>(() => new Set());
   const [reads, setReads] = useState(0);
   const generation = useRef(0);
+  const acceptedAwaitingStatus = useRef<AcceptedOperation | null>(null);
   const shown = useWindowShown();
 
   const read = useCallback(async () => {
@@ -110,7 +112,7 @@ export function useCloudHostUpdate(options: { open: boolean; computerId: string 
     }
     try {
       const next = await api(computerId);
-      if (generation.current === current) setStatus(next);
+      if (generation.current === current) setStatus(withAcceptedOperation(acceptedAwaitingStatus, next));
     } catch (error) {
       if (generation.current !== current) return;
       const code = extractIpcError(error)?.code;
@@ -123,6 +125,7 @@ export function useCloudHostUpdate(options: { open: boolean; computerId: string 
 
   useEffect(() => {
     generation.current += 1;
+    acceptedAwaitingStatus.current = null;
     setStatus('loading');
     setStartedHere(new Set());
     if (!open || !computerId) return;
@@ -152,21 +155,21 @@ export function useCloudHostUpdate(options: { open: boolean; computerId: string 
       try {
         const accepted = await api({ computerId, operationId, force });
         if (accepted.id !== operationId) setStartedHere((prev) => new Set(prev).add(accepted.id));
+        const acceptedAt = Date.now();
+        const operation: CloudHostUpdateOperation = {
+          id: accepted.id,
+          status: accepted.status,
+          fromVersion: null,
+          toVersion: null,
+          message: null,
+          requestedAt: new Date(acceptedAt).toISOString(),
+          finishedAt: null,
+        };
+        if (isCloudHostUpdateInProgress(accepted.status)) acceptedAwaitingStatus.current = { operation, acceptedAt };
         setStatus((prev) =>
           prev === 'loading' || prev === 'error'
             ? prev
-            : {
-                ...prev,
-                operation: {
-                  id: accepted.id,
-                  status: accepted.status,
-                  fromVersion: null,
-                  toVersion: prev.latest?.version ?? null,
-                  message: null,
-                  requestedAt: new Date().toISOString(),
-                  finishedAt: null,
-                },
-              },
+            : { ...prev, operation: { ...operation, toVersion: prev.latest?.version ?? null } },
         );
         void read();
         return { ok: true };
@@ -184,6 +187,24 @@ export function useCloudHostUpdate(options: { open: boolean; computerId: string 
   );
 
   return { status, startedHere, submitting, request, refresh: read };
+}
+
+type AcceptedOperation = { operation: CloudHostUpdateOperation; acceptedAt: number };
+
+function withAcceptedOperation(
+  awaitingRef: MutableRefObject<AcceptedOperation | null>,
+  next: CloudHostUpdateStatusResult,
+): CloudHostUpdateStatusResult {
+  const awaiting = awaitingRef.current;
+  if (!awaiting) return next;
+  const notVisibleYet =
+    next.operation?.id !== awaiting.operation.id &&
+    Date.now() - awaiting.acceptedAt < CLOUD_HOST_UPDATE_ACCEPTED_WAIT_MS;
+  if (notVisibleYet) {
+    return { ...next, operation: { ...awaiting.operation, toVersion: next.latest?.version ?? null } };
+  }
+  awaitingRef.current = null;
+  return next;
 }
 
 function isTracking(status: CloudHostUpdateStatusResult | 'loading' | 'error'): boolean {
