@@ -8,7 +8,6 @@ const samePath = (a: string, b: string) =>
   process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 const cleanupError = () => Object.assign(new Error('cleanupFailed'), { code: 'cleanupFailed' });
 
-/** Only known generated paths in the managed checkout; never a blanket Git clean/reset. */
 export async function createPersonalBuildCleanup(
   userData: string,
   region: string,
@@ -20,7 +19,6 @@ export async function createPersonalBuildCleanup(
     if (!samePath(await realpath(source), canonicalSource)) throw cleanupError();
     const relative = path.relative(source, file);
     if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw cleanupError();
-    // Check every existing ancestor, including junctions on Windows.
     let current = source;
     for (const part of relative.split(path.sep)) {
       current = path.join(current, part);
@@ -51,7 +49,6 @@ export async function createPersonalBuildCleanup(
       try {
         const file = path.join(source, relative);
         await assertPath(file);
-        // Personal source may have changed these paths into tracked content. Preserve it.
         if ((await git(['ls-files', '--', relative], source)).trim()) throw cleanupError();
         await assertPath(file);
         await originalFs.promises.rm(file, {
@@ -82,7 +79,6 @@ export async function createPersonalBuildCleanup(
     if (current === original) return;
     const before = JSON.parse(original);
     const after = JSON.parse(current);
-    // The packaging script rewrites only version/formatting. Never overwrite other edits.
     after.version = before.version;
     if (JSON.stringify(before) !== JSON.stringify(after)) throw cleanupError();
     await writeFile(manifest, original, 'utf8');

@@ -1,15 +1,3 @@
-/**
- * Per-model resolvers the engines read at session start and on model switch:
- * context limit, output cap, compaction threshold, verified window, efforts and
- * the Codex thread window. Desktop and the Node Host build them from this one
- * factory so both resolve a model the same way.
- *
- * Electron-free on purpose. The catalog and the context-provider resolver are
- * ports: the desktop passes its account-selectable catalog, the Host passes its
- * own. Each resolver reads the catalog when it is called, never at creation,
- * because the catalog changes with the account and every catalog refresh.
- */
-
 import type { AgentDeps } from '@cindy/maker-core';
 import { isClaudeSubscriptionProvider, type Catalog } from '@cindy/model-providers';
 
@@ -27,7 +15,6 @@ import { resolveRouteModelEfforts, type ModelContextProviderResolver } from './r
 export type { ModelContextProviderResolver };
 
 export interface EngineModelResolverPorts {
-  /** Read on every call. */
   getCatalog(): Catalog;
   resolveContextProviderId: ModelContextProviderResolver;
 }
@@ -84,7 +71,6 @@ export function createClaudeModelResolvers(ports: EngineModelResolverPorts): Cla
 }
 
 export interface CodexModelResolverPorts extends EngineModelResolverPorts {
-  /** Default Codex home for the native context-window probe. */
   getCodexHome(): string;
   getCodexBinaryPath(): string;
 }
@@ -103,8 +89,6 @@ export type CodexModelResolvers = Required<Pick<AgentDeps,
 export function createCodexModelResolvers(ports: CodexModelResolverPorts): CodexModelResolvers {
   const { getCatalog, resolveContextProviderId } = ports;
   return {
-    // Resolve settings by the actual provider route. Model specifications never
-    // overwrite a native usage report; explicit settings configure the CLI itself.
     resolveModelContextLimit: (providerId, modelId) => {
       const source = resolveContextProviderId(getCatalog(), 'codex', providerId, modelId);
       return source ? readModelContextLimit('codex', source, modelId) : null;
@@ -138,7 +122,6 @@ export function createCodexModelResolvers(ports: CodexModelResolverPorts): Codex
 
 export type PiModelResolvers = Required<Pick<AgentDeps, 'resolveModelContextLimit' | 'resolveModelCompactionPct'>>;
 
-/** Pi resolves against the full active catalog with the plain route resolver, unlike Claude and Codex. */
 export function createPiModelResolvers(ports: EngineModelResolverPorts): PiModelResolvers {
   const { getCatalog, resolveContextProviderId } = ports;
   return {

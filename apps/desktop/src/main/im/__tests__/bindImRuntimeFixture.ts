@@ -4,7 +4,6 @@ import { IM_DEFAULT_SETTINGS } from '../../../shared/imDefaultSettings.js';
 import { getModelVisibilityOverride, waitForModelVisibilityMirror } from '../../maker-host/model-visibility-mirror.js';
 import { bindImRuntimePorts, type ImRuntimePorts } from '../shared/runtimePorts.js';
 
-/** Bind the fixture's existing platform doubles at the IM execution boundary. */
 export function bindImRuntimeFixture(
   overrides: Partial<Omit<ImRuntimePorts, 'sessionControl'>> & {
     sessionControl?: Partial<ImRuntimePorts['sessionControl']>;
@@ -17,6 +16,7 @@ export function bindImRuntimeFixture(
       return getModelVisibilityOverride;
     },
     getTaskDefaults: () => undefined,
+    resolveDeviceName: () => null,
     translate: key => t(key),
     enqueueDurableWrite: (_id, _label, write) => write(),
     redactToolInputForUntrustedBoundary,

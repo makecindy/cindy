@@ -3,8 +3,6 @@ package android.util
 import java.io.File
 import java.io.FileOutputStream
 
-// Boundary double only; the actual journal serializes/validates its own state
-// and performs real temporary-file writes, fsync and rename in these tests.
 class AtomicFile(private val file: File) {
   private val pending = File(file.path + ".new")
   fun readFully(): ByteArray = file.readBytes()

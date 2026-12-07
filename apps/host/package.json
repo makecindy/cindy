@@ -10,7 +10,8 @@
   "scripts": {
     "typecheck": "node ../../scripts/run-ts7-typecheck.mjs --mem-limit-mb 8192 --label host -- --noEmit -p tsconfig.json",
     "start": "node --import tsx --import ./src/loaders/register-raw.mjs src/main.ts",
-    "test": "node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs --test \"src/**/*.test.mjs\"",
+    "test": "node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs --test \"src/**/*.test.mjs\" \"src/**/*.test.ts\"",
+    "test:shard": "node --import tsx scripts/test-regressions.ts --test-shard",
     "test:git-integration": "node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs --test scripts/worktree-lifecycle.git-integration.mjs",
     "test:companion-integration": "node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs --test scripts/companion-runtime.integration.mjs",
     "build": "node scripts/build.mjs",
@@ -30,6 +31,7 @@
     "@cindy/browser-control-runtime": "workspace:*",
     "@cindy/device-link": "workspace:*",
     "@cindy/maker-core": "workspace:*",
+    "@cindy/maker-remote-ssh": "workspace:*",
     "@cindy/maker-shared": "workspace:*",
     "@cindy/mcps": "workspace:*",
     "@cindy/model-providers": "workspace:*",

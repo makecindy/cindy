@@ -49,17 +49,8 @@ export async function executeConversationSearch(payload: unknown) {
       : searchConversations(request);
 }
 
-/** i18n 文案不可能有这么长;超限说明调用方拼错了,宁可报错也不静默截断(见下)。 */
 const UNNAMED_LABEL_MAX_LENGTH = 120;
 
-/**
- * 「尚未起名」会话的显示文案(renderer 已解析的 i18n 值)。
- *
- * 必须原样转发,不能截断也不能替换:main 用它算标题匹配与 `titleMatchIndices`、
- * renderer 用同一个串渲染结果行,两端逐字一致才能保证高亮下标对齐。这里一旦悄悄改动
- * 或漏传,表现就是「搜界面上看得见的文案搜不到、搜内部哨兵反而命中」——
- * 本轮 review 抓到的正是漏传(PR #1031)。
- */
 function parseUnnamedLabel(value: unknown): string | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== 'string') {
@@ -72,8 +63,6 @@ function parseUnnamedLabel(value: unknown): string | undefined {
       `unnamedLabel must be at most ${UNNAMED_LABEL_MAX_LENGTH} characters`,
     );
   }
-  // 刻意**不 trim**:renderer 渲染时用的是 t() 的原串,这里改一个字符就会让两端的
-  // 命中下标错位。只用 trim 判空,转发的仍是原值。
   return value;
 }
 

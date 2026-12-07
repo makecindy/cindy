@@ -1,8 +1,3 @@
-/**
- * 「用量」块里分享的人那一行的分享部分(2026-10-16 用户要求：「已分享的人」并进「用量」，同一个人只占一行)：
- * 分享状态、关闭／恢复与删除(收进行内 `···`，与组内电脑一行的「移出组」同一模式)，以及经这个人的供应商组
- * 转给别人用、已处理过的人(provider-sharing.md §4.3)。操作由「远程与分享」页执行，结果以 toast 说明。
- */
 import { CirclePause, CirclePlay, MoreHorizontal, Pencil, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -17,9 +12,7 @@ import { providerShareMemberName } from '../../../shared/providerShareMemberNote
 import { ShareAvatar } from './ShareAvatar';
 
 export interface ProviderShareMemberActions {
-  /** 这个成员(或转分享记录)的操作正在进行，或分享没读出来：不能再点。 */
   busy: (id: string) => boolean;
-  /** 供应商目录确认之前不能同意转分享。 */
   canApproveReshare: boolean;
   onTogglePause: (member: ProviderShareMemberView) => void;
   onRemove: (member: ProviderShareMemberView) => void;
@@ -28,7 +21,6 @@ export interface ProviderShareMemberActions {
   onReshare: (member: ProviderShareMemberView, reshare: ProviderShareReshareView, decision: 'approve' | 'reject') => void;
 }
 
-/** 名字旁的分享状态：正常(有任务在跑时带上几个)、已暂停。 */
 export function ShareMemberStatus({ member }: { member: ProviderShareMemberView }) {
   const { t } = useTranslation();
   const paused = member.status === 'paused';
@@ -50,7 +42,6 @@ export function ShareMemberStatus({ member }: { member: ProviderShareMemberView 
   );
 }
 
-/** 行尾 `···`：关闭／恢复分享、删除(删除前由页面二次确认)。 */
 export function ShareMemberMenu({
   member,
   disabled,
@@ -107,10 +98,6 @@ export function ShareMemberMenu({
   );
 }
 
-/**
- * 经这个人的供应商组转给别人用、已处理过的人(待处理的在页面标题下的「待处理」里)：已同意的可以撤回，
- * 拒绝的可以改为同意。缩进到昵称一列，看得出属于上面这个人。
- */
 export function ShareMemberReshares({
   member,
   actions,

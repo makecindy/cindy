@@ -17,7 +17,6 @@ interface HighlightEntry {
   bytes: number;
 }
 
-// Bound retained message content independently of the number of mounted bubbles.
 const MAX_CACHE_BYTES = 2 * 1024 * 1024;
 const MAX_CACHE_ENTRIES = 128;
 const cache = new Map<string, HighlightEntry>();
@@ -35,9 +34,6 @@ function remember(key: string, classesKey: string, codeText: string, node: Eleme
     cacheBytes -= previous.bytes;
     cache.delete(key);
   } else {
-    // Replace an earlier streaming prefix of the same growing code block in-place
-    // so unfinished blocks occupy at most one LRU slot instead of evicting
-    // completed code blocks from earlier in the same reply.
     for (const [existingKey, existing] of cache) {
       if (
         existing.classesKey === classesKey &&
@@ -59,11 +55,6 @@ function remember(key: string, classesKey: string, codeText: string, node: Eleme
   }
 }
 
-/**
- * Share the language registry and bounded results for unchanged fenced code.
- * Full-document parsing still handles heading IDs and reference links. Cached
- * children are deserialized afresh so downstream plugins cannot mutate them.
- */
 export function rehypeHighlightShared(): HighlightTransformer {
   if (sharedTransformer) return sharedTransformer;
   const highlight = rehypeHighlight({ languages: { ...common, protobuf, powershell, fsharp, http, solidity } });
@@ -81,7 +72,6 @@ export function rehypeHighlightShared(): HighlightTransformer {
         return;
       if (!classes.some((value) => typeof value === 'string' && /^(lang|language)-./.test(value)))
         return;
-      // Already transformed trees and large, unfinished blocks use the upstream path.
       if (
         node.children.length !== 1 ||
         node.children[0].type !== 'text' ||
@@ -99,21 +89,17 @@ export function rehypeHighlightShared(): HighlightTransformer {
       cache.delete(key);
       cache.set(key, entry);
       hits.push({ node, entry });
-      // Skip just this node during the upstream walk; remove the marker afterward.
       node.properties.className = [...entry.classes, 'no-highlight'];
     });
     const messagesBefore = file.messages.length;
     try {
       highlight(tree, file);
     } finally {
-      // Restore after the walk: traversing cached token spans would cost almost
-      // as much as highlighting them again for long code blocks.
       for (const { node, entry } of hits) {
         node.children = JSON.parse(entry.children) as Element['children'];
         node.properties.className = [...entry.classes];
       }
     }
-    // Preserve upstream diagnostics (e.g. unknown languages) on every document.
     if (file.messages.length === messagesBefore) {
       for (const { key, classesKey, codeText, node } of misses) remember(key, classesKey, codeText, node);
     }

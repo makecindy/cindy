@@ -68,7 +68,6 @@ function compactionWire(): CompactionStateWire {
 }
 
 function piCompactionWire(): CompactionStateWire {
-  // Passive store read: NEVER trigger legacy migration file writes on access:'read' (safe under profileHold).
   const store = getPiCompactionSettingsStore();
   store.invalidateIfChanged();
   const state = store.readState();
@@ -91,7 +90,6 @@ function assertCompactionMutationOwner(
   }
 }
 
-/** Registry family `maker-compaction`. */
 export function makerCompactionIpcBindings(deps: MakerCompactionDeps): Record<string, HostIpcBinding> {
   return {
     'maker:codex-compaction:get': () => codexCompactionWire(),

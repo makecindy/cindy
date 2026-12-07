@@ -23,8 +23,6 @@ beforeEach(() => {
 afterEach(cleanup);
 const session = { id: 'task', agentKind: 'pi', status: 'active' } as Session;
 
-// Unit, production dialog: empty controls must not turn into five placeholder
-// sections. Existing coverage gave every control a candidate and missed this case.
 it('does not render empty runtime control groups', async () => {
   candidates.mockImplementation(async (point: string) => point === 'will-compose-context'
     ? [{ pluginId: 'reference', name: 'Reference provider' }] : []);
@@ -33,8 +31,6 @@ it('does not render empty runtime control groups', async () => {
   expect(screen.getAllByRole('group')).toHaveLength(1);
 });
 
-// Unit, real dialog/checkbox/save path: installation does not opt tasks in.
-// The saved IPC payload must contain only explicit choices, with no extra calls.
 it('starts unselected and saves only explicit task choices', async () => {
   render(<TaskRuntimePluginsDialog session={session} onDismiss={dismiss} />);
   const router = await screen.findByRole('checkbox', { name: 'will-start-turn' });
@@ -63,9 +59,6 @@ it('enables request control on local codex, disables it on remote or acp tasks, 
   expect(dismiss).not.toHaveBeenCalled();
 });
 
-// Unit, production control-point spec vs real English locale: every failureAction rendered by
-// TaskRuntimePluginsDialog (including `skip-optimization` on optimizing points) must have a
-// translated label so the dropdown never leaks an internal i18n key.
 it('provides localized labels for every control point failureAction', () => {
   const labels = enCommon.scheduler.editor.preRunPlugin.onFailure as Record<string, string>;
   for (const spec of Object.values(GHOST_CONTROL_POINTS)) {

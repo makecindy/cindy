@@ -1,13 +1,3 @@
-/**
- * Custom marketplace icon loader.
- *
- * Main owns discovery and filesystem access. Renderer batches visible requests, keeps bytes in a
- * bounded shared LRU, and treats customIconKey as a snapshot cache generation rather than a byte
- * content hash. Main verifies every materialized read; a refreshed projection gets a new key.
- * Historical scaffold assets resolve to the same presentation as missing icons.
- * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
- */
-
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 
 import type {
@@ -15,6 +5,10 @@ import type {
   PluginMarketLocalIconRequest,
   PluginMarketLocalIconResult,
 } from '../../../../shared/pluginMarket';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+} from '@/contexts/dataOwnerGeneration';
 import { ghostPluginIconSource } from './ghostPluginViewModel';
 import {
   isPluginMarketCustomIconKey,
@@ -227,8 +221,6 @@ function localIconsWithinTimeoutFromPromise(
       LOCAL_ICON_REQUEST_TIMEOUT_MS,
     );
   });
-  // Electron invoke cannot be cancelled from Renderer. Promise.race only releases this batch;
-  // loadAttempt below prevents a late response from overwriting a retried record.
   return Promise.race([request, timeout]).finally(() => {
     if (timer !== undefined) clearTimeout(timer);
   }) as Promise<PluginMarketLocalIconResult[]>;
@@ -274,8 +266,6 @@ async function flushQueue(): Promise<void> {
       queuedKeys.delete(key);
       const record = records.get(key);
       if (!record || record.snapshot.status !== 'queued') continue;
-      // 这批还没有发出 IPC，不能消耗内容读取的重试预算。旧请求
-      // settle 释放槽位后会唤醒仍在可视区的记录。
       parkForTransportCapacity(record);
     }
     pruneRecords();
@@ -326,8 +316,6 @@ async function flushQueue(): Promise<void> {
     return;
   }
 
-  // Raw Electron invoke 是不可取消的 transport 资源：全局最多 2 个，且同一不透明
-  // 来源身份最多占 1 个槽；同名但不同来源不会被旧请求误阻塞。
   trackUnsettledLocalIconRequest(ipcRequest, batchSource);
   flushInFlight = true;
   try {
@@ -344,9 +332,6 @@ async function flushQueue(): Promise<void> {
       if (record.loadAttempt === attempt) markRetryable(record);
     }
   } finally {
-    // Timeout 只释放逻辑批次（flushInFlight），不会释放不可取消 raw invoke 的 transport
-    // 槽位；后者必须等真实 settle，才能维持“底层未完成请求严格 <= 2”的硬上界。
-    // 迟到结果由 loadAttempt 隔离，不能覆盖新尝试。
     flushInFlight = false;
     pruneRecords();
     if (queuedKeys.size > 0) scheduleFlush();
@@ -391,6 +376,56 @@ function reportDecodeFailure(request: PluginMarketLocalIconRequest): void {
 function reportDecodeSuccess(request: PluginMarketLocalIconRequest): void {
   const record = recordFor(request);
   record.retryCount = 0;
+}
+
+const SERVER_ICON_CACHE_LIMIT = 256;
+let serverIconOwnerKey = '';
+const serverIconResolved = new Map<string, string>();
+const serverIconPending = new Map<string, Promise<string | null>>();
+
+function scopedServerIconMap(): Map<string, string> {
+  const owner = getDataOwnerGeneration();
+  const key = `${owner.dataOwnerId ?? ''}:${owner.generation}`;
+  if (key !== serverIconOwnerKey) {
+    serverIconOwnerKey = key;
+    serverIconResolved.clear();
+    serverIconPending.clear();
+  }
+  return serverIconResolved;
+}
+
+function setServerIconResolved(map: Map<string, string>, key: string, value: string): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > SERVER_ICON_CACHE_LIMIT) map.delete(map.keys().next().value!);
+}
+
+function lookupServerMarketIcon(
+  sha256: string,
+  variant: 'thumb' | 'full',
+  url: string | undefined,
+): Promise<string | null> {
+  const resolver = window.electronAPI?.pluginMarket?.cachedServerIcon;
+  if (typeof resolver !== 'function') return Promise.resolve(null);
+  const owner = getDataOwnerGeneration();
+  const map = scopedServerIconMap();
+  const key = `${variant}:${sha256}`;
+  const pendingKey = JSON.stringify([key, url]);
+  const inFlight = serverIconPending.get(pendingKey);
+  if (inFlight) return inFlight;
+  const run = Promise.resolve(resolver({ sha256, variant, url: url ?? null, fetch: Boolean(url) }))
+    .catch(() => null)
+    .then((hit) => {
+      if (!isDataOwnerGenerationCurrent(owner)) return null;
+      const currentMap = scopedServerIconMap();
+      if (hit && currentMap === map) setServerIconResolved(map, key, hit);
+      return hit;
+    })
+    .finally(() => {
+      if (serverIconPending.get(pendingKey) === run) serverIconPending.delete(pendingKey);
+    });
+  serverIconPending.set(pendingKey, run);
+  return run;
 }
 
 export function usePluginMarketIcon(
@@ -451,16 +486,60 @@ export function usePluginMarketIcon(
   }, [nearViewport, request]);
 
   const [failedThumbnail, setFailedThumbnail] = useState<string>();
+  const [failedCachedUrl, setFailedCachedUrl] = useState<string>();
   const thumbnail = deferUntilVisible && !request ? item.icon?.thumbnailUrl : undefined;
   const activeThumbnail = thumbnail === failedThumbnail ? undefined : thumbnail;
   const remoteReady = !deferUntilVisible || seenRemoteIcon || typeof IntersectionObserver === 'undefined';
+  const serverSha256 =
+    !request && item.sourceType === 'server' && item.icon?.sha256 ? item.icon.sha256 : null;
+  const serverVariant: 'thumb' | 'full' = activeThumbnail ? 'thumb' : 'full';
+  const serverRemoteUrl = activeThumbnail ?? item.icon?.url;
+  const serverCacheKey = serverSha256 ? `${serverVariant}:${serverSha256}` : null;
+  const hasServerCacheApi =
+    typeof window !== 'undefined' &&
+    typeof window.electronAPI?.pluginMarket?.cachedServerIcon === 'function';
+  const [cachedServer, setCachedServer] = useState<{ key: string; requestUrl: string | undefined; url: string | null } | null>(null);
+
+  useEffect(() => {
+    if (!serverSha256 || !serverCacheKey || !remoteReady || !hasServerCacheApi) return;
+    const existing = scopedServerIconMap().get(serverCacheKey);
+    if (existing !== undefined) {
+      setCachedServer({ key: serverCacheKey, requestUrl: serverRemoteUrl, url: existing });
+      return;
+    }
+    let live = true;
+    void lookupServerMarketIcon(serverSha256, serverVariant, serverRemoteUrl).then((url) => {
+      if (live) setCachedServer({ key: serverCacheKey, requestUrl: serverRemoteUrl, url });
+    });
+    return () => {
+      live = false;
+    };
+  }, [hasServerCacheApi, remoteReady, serverCacheKey, serverRemoteUrl, serverSha256, serverVariant]);
+
+  const resolvedCachedServerUrl =
+    serverCacheKey && hasServerCacheApi
+      ? cachedServer?.key === serverCacheKey
+        ? cachedServer.url
+        : (scopedServerIconMap().get(serverCacheKey) ?? null)
+      : null;
+  const activeCachedServerUrl =
+    resolvedCachedServerUrl && resolvedCachedServerUrl !== failedCachedUrl
+      ? resolvedCachedServerUrl
+      : undefined;
+  const serverLookupPending = serverCacheKey && hasServerCacheApi &&
+    !(cachedServer?.key === serverCacheKey && cachedServer.requestUrl === serverRemoteUrl) &&
+    !scopedServerIconMap().has(serverCacheKey);
+
   const onIconLoadError = useCallback(
     (fallback?: () => void) => {
       if (request) reportDecodeFailure(request);
-      else if (activeThumbnail) setFailedThumbnail(activeThumbnail);
+      else if (activeCachedServerUrl) {
+        if (serverCacheKey) scopedServerIconMap().delete(serverCacheKey);
+        setFailedCachedUrl(activeCachedServerUrl);
+      } else if (activeThumbnail) setFailedThumbnail(activeThumbnail);
       else fallback?.();
     },
-    [request, activeThumbnail],
+    [request, activeCachedServerUrl, serverCacheKey, activeThumbnail],
   );
   const onIconLoad = useCallback(() => {
     if (request) reportDecodeSuccess(request);
@@ -473,7 +552,9 @@ export function usePluginMarketIcon(
         ? current.dataUrl
         : request
           ? undefined
-          : remoteReady ? activeThumbnail ?? item.icon?.url : undefined,
+          : remoteReady && !serverLookupPending
+            ? activeCachedServerUrl ?? activeThumbnail ?? item.icon?.url
+            : undefined,
       request ? undefined : item.icon?.sha256,
     ),
     onIconLoad,
@@ -489,6 +570,9 @@ export function __resetPluginMarketIconStoreForTest(): void {
   queuedKeys.clear();
   transportBlockedKeys.clear();
   unsettledLocalIconRequests.clear();
+  serverIconOwnerKey = '';
+  serverIconResolved.clear();
+  serverIconPending.clear();
 
   flushScheduled = false;
   flushInFlight = false;

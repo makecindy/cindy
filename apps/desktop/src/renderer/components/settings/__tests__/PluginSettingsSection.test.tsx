@@ -8,9 +8,6 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-// Unit, real settings form + IPC boundary. New registered fields must save through
-// the shared namespace, reject invalid edits and reset; existing settings tests
-// exercise only built-in sections. Minimal input: one bounded number and a switch.
 it('edits declared fields, preserves invalid input locally and restores defaults', async () => {
   const fields: GhostHostUiSetting[] = [
     { id: 'size', title: 'Size', type: 'number', default: 12, min: 10, max: 20 },

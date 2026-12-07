@@ -1,10 +1,3 @@
-/**
- * Regression: a secondary socket shutting down falsely reports the shared bot
- * offline. Exercises real FeishuIM init/dispose/inbound/reply with an SDK fake;
- * existing conflict tests use one scope and cannot observe two instances.
- * Minimal input: two scopes with the same bot credentials, then secondary exit.
- * Unit tier, no network or disk; standalone wall time: 407ms.
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IMHost } from '../../types.js';
 import { createFeishuIM, type FeishuIM } from '../index.js';
@@ -16,7 +9,7 @@ type Handlers = Record<string, (data: unknown) => Promise<unknown>>;
 
 const sdk = vi.hoisted(() => ({
   sockets: [] as Array<{ handlers: Handlers; close: ReturnType<typeof vi.fn> }>,
-  create: vi.fn<(request: { data: { content: string } }) => Promise<{ data: { message_id: string } }>>(async () => ({
+  create: vi.fn<(request: { data: { content: string; receive_id: string } }, appId: string) => Promise<{ data: { message_id: string } }>>(async () => ({
     data: { message_id: 'om_sent' },
   })),
 }));
@@ -25,7 +18,8 @@ vi.mock('@larksuiteoapi/node-sdk', () => ({
   Domain: { Feishu: 'feishu', Lark: 'lark' },
   LoggerLevel: { info: 'info' },
   Client: class {
-    im = { v1: { message: { create: sdk.create } } };
+    constructor(private options: { appId: string }) {}
+    im = { v1: { message: { create: (request: Parameters<typeof sdk.create>[0]) => sdk.create(request, this.options.appId) } } };
   },
   EventDispatcher: class {
     handlers: Handlers = {};
@@ -63,7 +57,7 @@ function makeHost(prefix: string, enabled = true): IMHost {
         values.set(key, value);
         return true;
       }),
-      remove: vi.fn(),
+      remove: vi.fn((key) => { values.delete(key); }),
       isAvailable: () => true,
     },
     ipc: {
@@ -92,9 +86,9 @@ function sentTexts() {
   return sdk.create.mock.calls.map(([request]) => JSON.parse(request.data.content).text);
 }
 
-async function receive(socket: number, messageId: string) {
+async function receive(socket: number, messageId: string, sender = 'ou_owner') {
   await sdk.sockets[socket].handlers['im.message.receive_v1']({
-    sender: { sender_id: { open_id: 'ou_owner' } },
+    sender: { sender_id: { open_id: sender } },
     message: {
       message_id: messageId,
       chat_id: 'oc_dm',
@@ -112,12 +106,36 @@ afterEach(async () => {
 });
 
 describe('Feishu lifecycle announcements across shared-profile instances', () => {
-  /**
-   * Host profile holds must close ingress without an offline notice, while
-   * retaining credentials so the same instance can reconnect after release.
-   * Smallest input: one configured socket, a pause, then a reconnect.
-   * Tier: transport unit test with the production FeishuIM and an SDK fake.
-   */
+  it('announces a committed clear, but not a clear rejected by admission', async () => {
+    const host = makeHost('');
+    const im = await connect(host, { ipc: false });
+    const refusal = new Error('fixture hold');
+    await expect(im.clearCredentials(() => { throw refusal; })).rejects.toBe(refusal);
+    expect(sdk.sockets[0].close).not.toHaveBeenCalled();
+    expect(sentTexts()).toEqual([messages.lifecycle.online]);
+    await im.clearCredentials(() => undefined);
+    expect(sdk.sockets[0].close).toHaveBeenCalledOnce();
+    expect(host.secrets.read('feishu_bot_app_id')).toBeNull();
+    expect(sentTexts()).toEqual([messages.lifecycle.online, messages.lifecycle.offline]);
+  });
+
+  it.each(['cli_replacement', 'cli_shared_bot'])('sends replacement offline text only via the old client (app=%s)', async (appId) => {
+    const host = makeHost('');
+    const im = await connect(host, { ipc: false });
+    const notice = Promise.withResolvers<{ data: { message_id: string } }>();
+    sdk.create.mockReturnValueOnce(notice.promise);
+    await expect(im.saveCredentials({
+      appId, appSecret: 'fixture-replacement-secret', service: 'feishu', ownerOpenId: 'ou_replacement',
+    }, () => undefined)).resolves.toEqual({ verdict: 'connected' });
+    expect(sdk.sockets[0].close).toHaveBeenCalledOnce();
+    expect(sdk.create).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      data: expect.objectContaining({ receive_id: 'ou_owner', content: JSON.stringify({ text: messages.lifecycle.offline }) }),
+    }), 'cli_shared_bot');
+    notice.reject(new Error('fixture offline delivery failed'));
+    await receive(1, 'om_new_owner', 'ou_replacement');
+    expect(sentTexts()).toEqual([messages.lifecycle.online, messages.lifecycle.offline, messages.lifecycle.online]);
+  });
+
   it('pauses a configured connection without an offline notice and resumes it', async () => {
     const host = makeHost('', true);
     const im = await connect(host, { ipc: false, shouldAnnounceLifecycle: () => true });
@@ -161,7 +179,6 @@ describe('Feishu lifecycle announcements across shared-profile instances', () =>
     secondary.onMessage(onMessage);
     await receive(0, 'om_secondary');
     await secondary.sendText('ou_owner', 'secondary reply');
-    // A logical stop reaches announceLifecycle('offline'); reconnect alone does not.
     await runInScope(secondary.scope, () => stop({ reason: 'test-logical-stop' }));
     expect(sdk.sockets[0].close).toHaveBeenCalledOnce();
     expect(secondary.getStatus().kind).toBe('idle');
@@ -174,8 +191,6 @@ describe('Feishu lifecycle announcements across shared-profile instances', () =>
     expect(host.secrets.write).not.toHaveBeenCalled();
   });
 
-  // 关闭生命周期通知后，停止再重连不应在下一条私聊里补发「我之前离线过」提醒；
-  // 停止时还开着、随后才关闭的情况也一样。
   it.each([
     ['disabled before stop', false],
     ['disabled after stop', true],

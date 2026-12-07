@@ -42,26 +42,12 @@ export function buildMobileMessageCopyText(message: NormalizedRemoteMessage): st
 
 export interface MobileMessageActionBarInput {
   role: NormalizedRemoteMessage['role'];
-  /** 归一化 kind(「user 行渲染系统卡」形态在渲染层已降级为 'system')。 */
   kind: NormalizedRemoteMessage['kind'];
-  /** 该行渲染成系统边界卡(agent-switch / auto-resume / goal / slash 命令卡)。 */
   hasSystemCard: boolean;
-  /** assistant 消息仍在流式输出。 */
   isStreamingAssistant: boolean;
-  /** assistant 消息是本轮收尾正文(messageRenderModel 标注)。 */
   isTurnFinalAssistant: boolean;
 }
 
-/**
- * 消息行是否挂完成态操作条(复制 / 新任务 / 时间 / 花费 / More)。规则对齐桌面:
- * - 错误通知不挂操作条(桌面独立渲染 ErrorMessageCard);
- * - 流式 assistant 不挂操作行或状态占位;
- * - assistant 只有每轮收尾正文挂(桌面 AssistantMessage 的 showActionBar,#456);
- * - 系统边界卡整行不挂:它不是任何人的发言,没有复制 / 分叉 / 消息锚点 / 发送时间
- *   语义(桌面 MessageStream 对 systemCardType 提前 return SystemCard,卡片下方
- *   不存在操作行)。漏掉这条时,手机版跨 Agent 切换的分隔线药丸下会多出一行
- *   「··· 刚刚」。
- */
 export function mobileMessageShowsActionBar(input: MobileMessageActionBarInput): boolean {
   if (input.role === 'error') return false;
   if (input.isStreamingAssistant) return false;
@@ -153,10 +139,6 @@ export function formatMessageTurnCost(money: RemoteMoney | undefined): string {
   return value;
 }
 
-/**
- * 金额缺席时操作行显示的本轮 token 总量(桌面算不出模型报价的轮次)。
- * 紧凑口径由 @cindy/maker-shared 提供,与桌面同一个函数,同一轮两端读到同一个数。
- */
 export function formatMessageTurnTokens(totalTokens: number | undefined): string {
   if (typeof totalTokens !== 'number' || !Number.isFinite(totalTokens) || totalTokens <= 0) {
     return '';
@@ -166,11 +148,6 @@ export function formatMessageTurnTokens(totalTokens: number | undefined): string
   });
 }
 
-/**
- * raw model id → 短品牌标签(与桌面 renderer/lib/modelShortLabel.ts 同口径的
- * 精简版:去 [1m] / 日期尾缀 / vendor 前缀,Claude 家族折成「Family major.minor」)。
- * 用于模型降级提示行;未知形态兜底原样返回清洗后的 id。
- */
 export function formatModelShortLabel(modelId: string | undefined | null): string {
   if (typeof modelId !== 'string') return '';
   let id = modelId.trim();

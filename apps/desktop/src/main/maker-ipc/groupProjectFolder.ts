@@ -4,7 +4,6 @@ import { groupRepositoryKey, parseGroupRepository, readGroupRepository, type Gro
 export interface GroupProjectRoom { id: string; name?: string; project?: GroupRepository | null }
 export interface GroupProjectFolder { dir: string | null; auto: boolean }
 
-/** Only explicit URLs in the request can identify a repository. Never fetch one here. */
 export function requestRepository(text: string): GroupRepository | null {
   const repositories = new Map<string, GroupRepository>();
   for (const match of text.matchAll(/https?:\/\/[^\s<>`（）「」，。]+/gi)) {
@@ -20,7 +19,6 @@ export function createGroupProjectFolders(deps: {
   executorProject?: (botId: string) => Promise<string | null>;
   validate?: (dir: string) => Promise<{ ok: true; dir: string } | { ok: false }>;
 }) {
-  // Group snapshots refresh often. Cache presentation only; every dispatch resolves current membership.
   const previews = new Map<string, { roomRepository: string; until: number; result: Promise<GroupProjectFolder> }>();
   async function resolve(room: GroupProjectRoom, request?: GroupRepository | null): Promise<GroupProjectFolder> {
     const chosen = deps.chosen(room.id);
@@ -76,11 +74,6 @@ export function createGroupProjectFolders(deps: {
 }
 export type GroupProjectFolders = ReturnType<typeof createGroupProjectFolders>;
 
-/**
- * Registered project folders that are checkouts of `repo`: any of their git remotes is it, so a
- * fork whose `upstream` is the repository counts. Main checkouts only: a linked worktree (`.git` is
- * a file) or a folder inside another match is the same project. Keeps the order of `dirs`.
- */
 export async function findRepositoryFolders(dirs: readonly string[], repo: GroupRepository, read: {
   remotes(dir: string): Promise<string[]>;
   isMainCheckout(dir: string): Promise<boolean>;
@@ -100,12 +93,6 @@ export async function findRepositoryFolders(dirs: readonly string[], repo: Group
   return unique.filter(dir => !unique.some(other => other !== dir && dir.startsWith(other + path.sep)));
 }
 
-/**
- * The repositories a folder's git remotes point at (GitHub, GitLab, CNB or any git host), the group's
- * best guess first: `upstream` (a fork's source, the repository the group shares), then `origin`,
- * then the rest by name. Remotes that are no repository address are left out; the same repository
- * written differently is listed once.
- */
 export function folderRepositories(remotes: readonly { name: string; url: string }[]): GroupRepository[] {
   const rank = (name: string) => name === 'upstream' ? 0 : name === 'origin' ? 1 : 2;
   const ordered = [...remotes].sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name));

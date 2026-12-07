@@ -1,11 +1,3 @@
-/**
- * Cloud Computer (云主机) client-side shared types & runtime validators.
- *
- * Matches the existing `cindy-server` endpoints under
- * `/api/model-access/personal/cloud-computer/*` (requests, computers/:id/power,
- * computers/:id/reconnect) with zero new server contract requirements.
- */
-
 export type CloudComputerPowerAction = 'start' | 'stop' | 'reboot';
 
 export type CloudComputerRuntime = 'desktop' | 'host';
@@ -52,7 +44,6 @@ export interface CloudComputerLocation {
 }
 
 export interface CloudComputerReconnect {
-  /** ISO timestamp while an active reconnect window is open, or null when idle. */
   expiresAt: string | null;
 }
 
@@ -74,7 +65,6 @@ export interface CloudComputerMachine {
   power?: CloudComputerPower;
   billing?: CloudComputerBilling;
   reinstallActions?: string[];
-  /** Present only when this computer is eligible for owner-initiated reconnect. */
   reconnect?: CloudComputerReconnect;
 }
 
@@ -347,11 +337,6 @@ export function isCloudComputerTransitioning(
   return false;
 }
 
-/**
- * Heuristic for likely lost-auth on a Tencent desktop Cloud Computer:
- * server reports `status === 'linked'` and `power.state === 'running'`,
- * Device Link reports offline, and the computer supports reconnect.
- */
 export function isLikelyLostAuth(
   machine: Pick<CloudComputerMachine, 'status' | 'power' | 'reconnect'>,
   deviceOnline: boolean,

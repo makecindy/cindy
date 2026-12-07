@@ -5,7 +5,6 @@ import { spacing, useTheme } from '@/theme';
 import type { FormSheetProps } from './FormSheet';
 import { useNativeSheetPresentation } from './nativeModalPresentation';
 
-/** A single native stack owns presentation and touch handling. */
 export function FormSheet({
   visible, title, onClose, onClosed, onShow, preventDismiss = false,
   leadingAction, trailingAction, children, testID,
@@ -76,7 +75,6 @@ export function FormSheet({
             headerRightBarButtonItems: [{
               type: 'button',
               title: trailingAction.label,
-              // iOS 26 aliases `done` to `prominent`, which fills the glass.
               variant: 'plain',
               accessibilityLabel: trailingAction.accessibilityLabel ?? trailingAction.label,
               identifier: trailingAction.testID,

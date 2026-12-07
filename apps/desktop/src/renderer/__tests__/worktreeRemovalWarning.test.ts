@@ -1,4 +1,3 @@
-/** worktree 删除/归档预检的本机与 device-link 路由回归。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -121,8 +120,6 @@ describe('fetchDirtyWorktreeForRemoval', () => {
     ).resolves.toEqual({ dirtyCount: 1, gitOperationCount: 1, unverifiedCount: 1 });
   });
 
-  // Protects fail-closed preflight parsing: empty/null/undefined/malformed responses must never
-  // fall through to 'clean' and bypass archive confirmation; only explicit hasWorktree === false does.
   it.each([
     ['null', null],
     ['undefined', undefined],

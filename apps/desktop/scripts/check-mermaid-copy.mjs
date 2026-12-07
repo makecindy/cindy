@@ -1,8 +1,5 @@
 #!/usr/bin/env node
 /* global process, URL, window, Image, Blob, document, Buffer, console */
-// Real production components + Mermaid + browser decoding/canvas. Only the
-// native clipboard sink is replaced. No Electron, account, disk media or network.
-// node apps/desktop/scripts/check-mermaid-copy.mjs [Chromium path] [source file] [evidence directory]
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
@@ -70,8 +67,6 @@ try {
   const page = await browser.newPage({ viewport: { width: 1100, height: 1000 } });
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
-  // This is stricter than production network policy; same data: image allowance,
-  // no inline scripts and no bypassCSP / disable-web-security / clipboard grants.
   await page.route('**/*', (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== 'http://fixture.local') return route.abort();
@@ -126,8 +121,6 @@ try {
           ctx.drawImage(image, 0, 0);
           const svg = document.querySelector(selector);
           const svgRect = svg.getBoundingClientRect();
-          // Each HTML label's interior must contain actual rendered glyphs, not
-          // just an empty rectangle. Compare pixel variation inside its bounds.
           const labelPixels = [...svg.querySelectorAll('.nodes foreignObject')].map((node) => {
             const r = node.getBoundingClientRect();
             const x = Math.max(
@@ -182,8 +175,6 @@ try {
   for (const simplified of [false, true]) {
     for (const dark of [false, true]) {
       await mount(simplified, dark);
-      // Independent control: the old raw HTML-as-SVG algorithm fails before
-      // clipboard access. No mocked Mermaid/image/canvas success path.
       const oldFailure = await page.evaluate(async (selector) => {
         const rawSvg = document.querySelector(selector).outerHTML;
         const image = new Image();
@@ -237,7 +228,6 @@ try {
       await page.waitForFunction(() => document.body.style.overflow !== 'hidden');
     }
   }
-  // Native failures remain localized, never become false copied feedback.
   for (const locale of ['zh-CN', 'zh-TW', 'en', 'ja', 'ko']) {
     await mount(true, false, locale);
     await page.evaluate(() => window.fixture.setRejectCopy(true));
@@ -279,7 +269,6 @@ try {
     ),
   );
   await page.evaluate(() => window.fixture.setDecodeFailure(false));
-  // The third shared consumer: actual CodeMirror Mermaid preview toolbar.
   await mount();
   await page.evaluate((raw) => window.fixture.renderEditor(raw), raw);
   await page.waitForSelector('#editor svg .nodes foreignObject');

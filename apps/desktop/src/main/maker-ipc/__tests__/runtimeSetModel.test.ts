@@ -4,8 +4,6 @@ import { setCustomProviders } from '../../maker-host/active-catalog.js';
 import { bindPoolExecutionRoute } from '../../subscription-accounts/session.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-// The route helper reaches worktree preferences transitively. Keep this unit
-// test in Node without loading electron-store's native Electron entrypoint.
 vi.mock('electron-store', () => ({
   default: class {
     private readonly values = new Map<string, unknown>();
@@ -325,9 +323,6 @@ describe('applyRuntimeSetModelChange', () => {
     });
   });
 
-  // Unit: the live Codex thread runs on the API member of a subscription pool,
-  // while the persisted task and user selection keep the logical pool source.
-  // Prior ordinary route cases lacked a reservation and rebuilt that valid thread.
   it.each(['same-pool', 'invalid-reservation', 'independent-source'] as const)(
     'preserves only a valid mixed-pool model switch (%s)', async mode => {
       const sessionId = rememberSession(`mixed-pool-${mode}`);
@@ -534,13 +529,11 @@ describe('applyRuntimeSetModelChange', () => {
       providerId: 'native-a',
     });
 
-    // 严格匹配：无意图时不得给 runtime 添加 thinkingEnabled 键（保持旧行为）。
     expect(setModel).toHaveBeenCalledWith('target-model', { providerId: 'native-a' });
   });
 
   it('hot-applies a same-provider Claude model change while the turn is running',
     async () => {
-      // 闸门 fail-open 之后走这条:Opus → Fable / Cindy 同凭证热切,不关会话、不丢 effort。
       const sessionId = rememberSession('runtime-set-model-claude-hot-in-turn');
       setSessionProvider(sessionId, 'cindy');
       const setModel = vi.fn(async () => {});
@@ -804,8 +797,6 @@ describe('applyRuntimeSetModelChange', () => {
   });
 
   it('closes an idle proxy-active Codex session when switching from subscription to XD (远端压缩身份边界)', async () => {
-    // 订阅直连 thread 以 OpenAI 身份 provider 创建(远端压缩,thread 级冻结);
-    // 切到网关路由必须关会话、下一次发送按新路由重建,不能热切。
     const sessionId = rememberSession('runtime-set-model-idle-oauth-to-xd-superset');
     setSessionProvider(sessionId, 'openai');
     const setModel = vi.fn(async () => {});
@@ -995,7 +986,6 @@ describe('applyRuntimeSetModelChange', () => {
 
     expect(getSessionProvider(sessionId)).toBeNull();
 
-    // env-key spawn:隐式来源解析为 gateway 家族,不涉及远端压缩身份,保持热切。
     await applyRuntimeSetModelChange({
       maker,
       sessionId,
@@ -1032,7 +1022,6 @@ describe('applyRuntimeSetModelChange', () => {
       closeSession,
     };
 
-    // oauth spawn:隐式来源解析为订阅家族(thread 是 OpenAI 远端压缩身份)→ 关会话重建。
     await applyRuntimeSetModelChange({
       maker,
       sessionId,
@@ -1047,8 +1036,6 @@ describe('applyRuntimeSetModelChange', () => {
   });
 
   it('closes only the switching session; other local Codex sessions keep running', async () => {
-    // 2026-07-04 语义:set-model 只关本会话。其它 codex 会话继续跑旧凭证形态,
-    // 共享 host 的重启延迟到下一次发送的 getHost 仲裁(配合发送侧可见等待)。
     const sessionId = rememberSession('runtime-set-model-close-self-only');
     setSessionProvider(sessionId, 'openai');
     const closeSession = vi.fn(async () => {});
@@ -1082,8 +1069,6 @@ describe('applyRuntimeSetModelChange', () => {
   });
 
   it('defers the credential switch when the session itself is running a turn', async () => {
-    // 2026-07-04 实报根因:会话自己在跑时切来源被整体拒绝,选择被静默丢弃。
-    // 新语义:登记 pending(turn 结束自动生效),route 暂不动、会话不关。
     const sessionId = rememberSession('runtime-set-model-defer');
     setSessionProvider(sessionId, 'openai');
     const closeSession = vi.fn(async () => {});
@@ -1116,13 +1101,10 @@ describe('applyRuntimeSetModelChange', () => {
       forceSessionRebuild: true,
     });
     expect(closeSession).not.toHaveBeenCalled();
-    // route 保持旧值:运行中的 turn 继续用原来源,pending 兑现时才写新值。
     expect(getSessionProvider(sessionId)).toBe('openai');
   });
 
   it('clears a stale pending switch when an explicit same-family provider lands without a switch', async () => {
-    // deferred 登记后 renderer 回滚 / 用户改选回同族来源:显式 providerId 落在
-    // 「无需切换」分支必须清 pending,否则被放弃的目标在 turn 结束时照样生效。
     const sessionId = rememberSession('runtime-set-model-clear-pending');
     setSessionProvider(sessionId, 'openai');
     const clearPendingCredentialSwitch = vi.fn();
@@ -1153,9 +1135,6 @@ describe('applyRuntimeSetModelChange', () => {
   });
 
   it('cancels a stale pending switch when a model-only change no longer crosses families', async () => {
-    // review P1(2026-07-04 第二轮):折扣模型(codex/ 前缀)登记 pending 后,用户
-    // 通过模型选择器切回普通模型 —— model-only 调用不带 providerId,必须以 pending
-    // 的 providerId 为基准重评估;不再跨族 → 取消 pending。
     const sessionId = rememberSession('runtime-set-model-cancel-pending-model-only');
     setSessionProvider(sessionId, null);
     const clearPendingCredentialSwitch = vi.fn();
@@ -1190,8 +1169,6 @@ describe('applyRuntimeSetModelChange', () => {
   });
 
   it('updates the pending model and keeps its provider on a model-only change under a deferred source', async () => {
-    // 用户先 deferred 选了 xd 来源,turn 未结束又换了个模型:pending 的来源意图必须
-    // 保留,只把目标模型更新为最新选择(model-only 调用回落 store 旧值会把 xd 丢掉)。
     const sessionId = rememberSession('runtime-set-model-update-pending-model-only');
     setSessionProvider(sessionId, 'openai');
     const registerPendingCredentialSwitch = vi.fn();
@@ -1222,13 +1199,10 @@ describe('applyRuntimeSetModelChange', () => {
       providerId: 'xd',
       forceSessionRebuild: true,
     });
-    // route 保持旧值,等 pending 兑现。
     expect(getSessionProvider(sessionId)).toBe('openai');
   });
 
   it('clears a stale pending before closing the session on an idle explicit switch', async () => {
-    // review P1(第三轮):close 会触发宿主 onSessionClosed,stale pending 若未先清,
-    // 会被它以旧目标抢先 finalize 并广播,与本次显式选择打架。clear 必须先于 close。
     const sessionId = rememberSession('runtime-set-model-clear-before-close');
     setSessionProvider(sessionId, 'openai');
     const order: string[] = [];
@@ -1261,8 +1235,6 @@ describe('applyRuntimeSetModelChange', () => {
     });
 
     expect(result).toEqual({ status: 'applied', retiredRuntime: true });
-    // clear 必须不带唤醒(否则 drain 趁 close 窗口把队首派发到旧会话),
-    // 唤醒在 close + 写路由完成之后。
     expect(order).toEqual(['clear-no-wake', 'close', 'wake']);
     expect(getSessionProvider(sessionId)).toBe('xd');
   });
@@ -1394,9 +1366,10 @@ describe('applyRuntimeSetModelChange', () => {
     },
   );
 
-  it('passes the target budget to the Pi preview, same as the setModel call', async () => {
-    // 预演决定要不要重建，而 switchModel 会先把预算写成新值再预演。外层预演拿旧预算
-    // 就会判「可热切」，内层按新预算发现保留量不匹配便抛错 —— 首次发送必失败。
+  it.each([
+    { model: 'grok-4.5', budget: 500_000 },
+    { model: 'grok-4.6', budget: null },
+  ])('keeps Pi preview and apply in sync for $model with budget $budget', async ({ model, budget }) => {
     const sessionId = rememberSession('runtime-set-model-pi-preview-budget');
     setSessionProvider(sessionId, 'xai');
     const previewModelSwitch = vi.fn(async () => ({ action: 'hot' as const,
@@ -1419,19 +1392,39 @@ describe('applyRuntimeSetModelChange', () => {
     await applyRuntimeSetModelChange({
       maker,
       sessionId,
-      model: 'grok-4.5',
+      model,
       providerId: 'xai',
-      contextWindowBudget: 500_000,
+      contextWindowBudget: budget,
     });
 
-    expect(previewModelSwitch).toHaveBeenCalledWith('grok-4.5', {
+    expect(previewModelSwitch).toHaveBeenCalledWith(model, {
       providerId: 'xai',
-      contextWindowBudget: 500_000,
+      contextWindowBudget: budget,
     });
-    expect(setModel).toHaveBeenCalledWith('grok-4.5', {
+    expect(setModel).toHaveBeenCalledWith(model, {
       providerId: 'xai',
-      contextWindowBudget: 500_000,
+      contextWindowBudget: budget,
     });
+  });
+
+  it.each(['claude-code', 'codex'] as const)('rebuilds %s when the remote probe sees the replacement budget', async (agentKind) => {
+    const sessionId = rememberSession('runtime-set-model-remote-window');
+    const liveBudget = 800_000;
+    const requiresModelSwitchRebuild = vi.fn((_model: string, opts?: { contextWindowBudget?: number | null }) =>
+      (opts?.contextWindowBudget ?? liveBudget) !== liveBudget);
+    const setModel = vi.fn(async () => { throw new Error('the executor cannot hot-switch this window'); });
+    const closeSession = vi.fn(async () => {});
+    const maker: RuntimeSetModelMaker = {
+      getSession: () => ({ agentKind, model: 'large-model', setModel, requiresModelSwitchRebuild }),
+      listActiveSessions: () => [{ id: sessionId, agentKind, isTurnRunning: () => false }],
+      closeSession,
+    };
+
+    await expect(applyRuntimeSetModelChange({ maker, sessionId, model: 'small-model', contextWindowBudget: 200_000 }))
+      .resolves.toEqual({ status: 'applied', retiredRuntime: true });
+    expect(requiresModelSwitchRebuild).toHaveBeenCalledWith('small-model', { contextWindowBudget: 200_000 });
+    expect(closeSession).toHaveBeenCalledWith(sessionId, 'runtime-refresh');
+    expect(setModel).not.toHaveBeenCalled();
   });
 
   it('hot-switches idle Pi inside the same proxy identity without closing', async () => {
@@ -1710,7 +1703,6 @@ describe('applyRuntimeSetModelChange', () => {
   });
 
   it('falls back to the busy throw when no pending channel is injected', async () => {
-    // 老调用方(未注入 registerPendingCredentialSwitch)保持旧 fail-closed 语义。
     const sessionId = rememberSession('runtime-set-model-defer-no-channel');
     setSessionProvider(sessionId, 'openai');
     const maker: RuntimeSetModelMaker = {

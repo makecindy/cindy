@@ -54,7 +54,6 @@ const EMPTY_FORM: FormState = {
 };
 
 function savedEstimateCurrency(view: ModelPriceOverrideView | null): FormState['currency'] | undefined {
-  // Same-currency estimates store only numeric differences from the reference.
   return view?.override ? view.override.currency ?? view.effective?.currency : undefined;
 }
 
@@ -109,19 +108,15 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
     }
   };
   const pendingRef = useRef(false);
-  // The currency list renders in a portal outside the editor; while it is open, focus moving into
-  // it is not leaving the editor, so blur must not save with the previous currency.
   const currencyOpenRef = useRef(false);
   const setPending = (pending: boolean) => {
     pendingRef.current = pending;
     setSaving(pending);
     onPendingChange?.(pending);
   };
-  // Another device's settings (cloud instance page) answer instead of this device.
   const source = useModelSettingsSource();
   const sourceRef = useRef(source);
   sourceRef.current = source;
-  // Resolved when a request runs, like a direct preload call.
   const maker = () => sourceRef.current?.maker ?? window.electronAPI.maker;
 
   const model = row.byAgent[agent];
@@ -130,23 +125,17 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
     [agent, model, provider.id],
   );
 
-  // DESIGN.md §4:弹窗打开时焦点落主输入,而不是 Radix 默认的首个可聚焦元素(关闭按钮)。
   const primaryInputRef = useRef<HTMLInputElement | null>(null);
   const resetButtonRef = useRef<HTMLButtonElement | null>(null);
   const restoreResetFocus = () => {
     if (inline && document.activeElement === resetButtonRef.current) primaryInputRef.current?.focus();
   };
 
-  // 弹窗关闭或目标切换后,在途 save/reset 的迟到响应必须整体作废:旧实例捕获的
-  // setView/onOpenChange(false) 会覆盖新目标的表单、甚至直接关掉刚打开的弹窗。
   const mutationEpochRef = useRef(0);
   useEffect(() => {
     mutationEpochRef.current += 1;
     if (inline) setPending(false);
   }, [open, target, manualOnly]);
-  // UnifiedModelList 按行条件渲染本弹窗:换行会卸载重挂、换新实例,但旧实例的
-  // 在途 save/reset 闭包仍握着共享的 onOpenChange。卸载时同样作废 epoch,
-  // 迟到响应不得关掉新实例的弹窗或触发任何副作用。
   useEffect(
     () => () => {
       mutationEpochRef.current += 1;
@@ -186,8 +175,6 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
 
   const save = async () => {
     if (!target || !view || !canWriteCurrency || loading || (inline && (pendingRef.current || !view.editable))) return false;
-    // The host stores sparse differences. Keep an existing estimate's unchanged
-    // fields when editing it, without displaying API reference values as prices.
     const inherited = manualOnly && view.override && view.effective?.currency === form.currency
       ? view.effective : undefined;
     const untouched = (field: keyof FormState) => form[field] === formFromView(view, manualOnly)[field];
@@ -311,7 +298,6 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
           }} options={row.avail.map(candidate => ({ value: candidate, label: AGENT_LABEL[candidate] }))} />}
         {currencies.length > 1 && <div className="mt-2 flex items-center justify-between gap-4 text-12 text-[var(--text-secondary)]">
           {t('settings.providers.models.priceOverride.currency')}
-          {/* Changes are ignored while a save is pending (the trigger keeps focus). */}
           <Select {...pricingSetting.controlProps} label={t('settings.providers.models.priceOverride.currency')}
             size="compact" value={form.currency} disabled={unavailable}
             onOpenChange={(open) => { currencyOpenRef.current = open; }}

@@ -1,14 +1,8 @@
-/**
- * Integration: the real Host group resource, account feed, SQLite lane writer and AgentInputCoordinator
- * run together. Only the Chat Server transport and vendor Session are fixtures. The Desktop service and
- * G1 relay tests do not cover this assembly. The smallest regressions are a single announced group
- * request that never reaches the vendor, a lost lease/result receipt that sends the same turn twice,
- * and a stopped ordinary task that aborts its later input (bot-group-chat.md §§4, 7, 9–10).
- */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -38,6 +32,16 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createHostMessageStore } from '../message-store.ts';
 import { createHostGroupEntry } from './group-entry.ts';
+import { createHostGroupChatRequest } from './group-chat-request.ts';
+import { createHostServerApi } from '../server-api.ts';
+import { createHostServer } from '../server.mjs';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { createHostBotGroupOutboxRuntime } from '../ipc-bindings/maker-bot-group-outbox-runtime.ts';
+import { makerBotGroupOutboxIpcBindings } from '../ipc-bindings/maker-bot-group-outbox.ts';
+import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
+import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
+import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostGroupToolAuthority } from './group-execution-local.ts';
 import { installTaskTitleWriter } from '../../../desktop/src/main/maker-ipc/createdTaskTitles.ts';
 import { createHostAutoTitle } from './auto-title.ts';
@@ -72,7 +76,8 @@ async function until(predicate, label) {
   throw new Error(`Did not observe ${label}`);
 }
 
-async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, startupLosses, extraRooms = 0 } = {}) {
+async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, startupLosses, extraRooms = 0,
+  loopback = false, roomKind = 'group', upload } = {}) {
   const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-g2-host-'));
   const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
   delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
@@ -85,7 +90,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   const database = createDbClientForHandle({ db: db.db, drizzle: db.drizzle, dispose: async () => db.db.close() });
   setCurrentDbClient(database, ownerId);
   setSessionOpeningModelAdmission(async body => ({ model: 'stored-model', agentKind: 'cc', providerId: 'xd', ...body }));
-  const scope = { id: randomUUID(), kind: 'group', name: 'Design review', state: 'joined', response_mode: 'mentioned',
+  const scope = { id: randomUUID(), kind: roomKind, name: 'Design review', state: 'joined', response_mode: 'mentioned',
     revision: 1, created_at: new Date(t0).toISOString(), updated_at: new Date(t0).toISOString() };
   const rooms = [scope, ...Array.from({ length: extraRooms }, (_, index) => ({ ...scope, id: randomUUID(), name: `Review ${index + 1}` }))];
   const [humanId, botActor, assistantId, guestId, peerActor] = Array.from({ length: 5 }, () => randomUUID());
@@ -147,7 +152,8 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
     notice([value]);
     return value;
   }
-  async function request(route, _signal, method = 'GET', body, actorId, beforeHop) {
+  async function request(route, _signal, method = 'GET', body, actorId, beforeHop, _readOnly, prepareHop) {
+    if (prepareHop) await prepareHop();
     beforeHop?.();
     requests.push({ route, method, body, actorId, at: Date.now() });
     if (route === '/me') {
@@ -197,7 +203,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
     if (endpoint.startsWith('/execution-failures?')) return [...executions.values()].filter(e => e.status === 'failed' && e.conversation_id === room.id);
     if (endpoint === '/executions') {
       lose('scan');
-      return [...executions.values()].filter(e => e.conversation_id === room.id).map(e => ({ ...e }));
+      return [...executions.values()].filter(e => e.conversation_id === room.id).map(({ conversation_id: _omitted, ...e }) => ({ ...e }));
     }
     if (endpoint === '/plans' && method === 'POST') {
       const plan = { id: randomUUID(), kind: 'work', status: 'proposed', creator_id: humanId, revision: 1,
@@ -284,8 +290,62 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
     }
     throw new Error(`Unexpected fixture route ${method} ${route}`);
   }
-  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: t0 });
-  const advance = async (ms = 250) => { t.mock.timers.tick(ms); await tick(); };
+  let endpoint = 'https://chat.test';
+  let chatServer;
+  let networkRequest = request;
+  let nextMessageFence;
+  let dropReceipt;
+  let afterMessagePost;
+  const messagePost = (route, method) => method === 'POST' && route.endsWith('/messages');
+  if (loopback) {
+    chatServer = createServer(async (req, res) => {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      try {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
+        const route = req.url.slice(3);
+        const result = await request(route, undefined, req.method, body, req.headers['x-chat-actor']);
+        if (messagePost(route, req.method)) {
+          await afterMessagePost?.(result.id);
+          if (dropReceipt) {
+            dropReceipt();
+            req.socket.destroy();
+            return;
+          }
+        }
+        res.end(JSON.stringify(result));
+      } catch (error) {
+        res.writeHead(error instanceof ChatResponseError ? error.status : 500);
+        res.end('{"code":"FIXTURE_REQUEST_FAILED"}');
+      }
+    });
+    await new Promise(resolve => chatServer.listen(0, '127.0.0.1', resolve));
+    endpoint = `http://127.0.0.1:${chatServer.address().port}`;
+    let beforeNetwork;
+    const serverApi = createHostServerApi({
+      token() {
+        if (beforeNetwork) queueMicrotask(beforeNetwork);
+        beforeNetwork = undefined;
+        return 'test-account-token';
+      },
+      refresh: async () => false, invalidate: async () => {}, locale: () => 'en',
+    });
+    const chatRequest = createHostGroupChatRequest({ endpoint: () => endpoint, serverApi });
+    networkRequest = (route, signal, method, body, actorId, beforeHop, readOnly, prepareHop, beforeDispatch) => chatRequest(
+      endpoint, route, signal, method, body, actorId,
+      () => {
+        beforeHop?.();
+        if (messagePost(route, method)) {
+          beforeNetwork = nextMessageFence;
+          nextMessageFence = undefined;
+        }
+      }, readOnly, prepareHop, beforeDispatch,
+    );
+  }
+  if (!loopback) t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: t0 });
+  const advance = async (ms = 250) => { if (!loopback) t.mock.timers.tick(ms); await tick(); };
   let bound;
   let queue;
   let maker;
@@ -294,6 +354,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   let pausedCardActivity;
   let failCardRegistration = false;
   let profileGeneration = 0;
+  let profileHeld = false;
   let profileGenerationReads = 0;
   function launch() {
     maker = createFakeMaker();
@@ -338,13 +399,13 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       taskActions: { input: id => queue.taskActionInput(id) },
     });
     bound = createHostGroupEntry({
-      endpoint: () => 'https://chat.test', token: () => 'test-account-token', profileHeld: () => false,
+      endpoint: () => endpoint, token: () => 'test-account-token', profileHeld: () => profileHeld,
       profileHoldGeneration() {
         profileGenerationReads++;
         lose('profile-generation');
         return profileGeneration;
       },
-      request, captureAccess: () => () => { if (!authority) throw new Error('NO_CONTROL'); },
+      request: networkRequest, captureAccess: () => () => { if (!authority) throw new Error('NO_CONTROL'); },
       openSocket: async () => {
         const socket = Object.assign(new EventEmitter(), {
           OPEN: 1, readyState: 1, sent: [],
@@ -378,6 +439,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
               ...(crossDevicePlan ? [{ botId: botActor, task: 'Apply the review' }] : []),
             ] }), log: { warn: (message, fields) => failures.push({ message, fields }) },
           });
+          if (upload) bindings.local.media.upload = upload;
           if (failCardRegistration) {
             failCardRegistration = false;
             lostReceipts.set('profile-generation', 1);
@@ -398,6 +460,10 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   }
   t.after(async () => {
     await closeRuntime();
+    if (chatServer) {
+      chatServer.closeAllConnections();
+      await new Promise(resolve => chatServer.close(resolve));
+    }
     try { assert.deepEqual(failures.filter(f => f instanceof Error), []); }
     finally { clearCurrentDbClient(); await database.dispose(); rmSync(profile, { recursive: true, force: true }); }
   });
@@ -414,8 +480,23 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       await advance();
     }
   } else await get();
-  return { scope, rooms, human, botActor, actor, assistantId, guest, peerActor, actors, database, requests, sockets, messages, members, failures, executions, plans, waiting,
+  return { scope, rooms, human, botActor, actor, assistantId, guest, peerActor, actors, database, requests, sockets, messages, members, failures, executions, plans, waiting, chatEndpoint: endpoint,
     get, act, send, say, enqueue, notice, push, advance, tools, launch,
+    listScheduleGroupRooms: () => bound.listScheduleGroupRooms(),
+    listReadOnlyGroups: () => bound.list(context, { client: client(false), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID }),
+    groupEntry: () => bound,
+    sqlite: db.db,
+    profileHoldGeneration: () => profileGeneration,
+    isProfileHeld: () => profileHeld,
+    assertWritable() { if (profileHeld) throwIpcError('PRECONDITION_FAILED', 'Fixture profile is held'); },
+    hold(value) { if (value && !profileHeld) profileGeneration++; profileHeld = value; },
+    switchOwner(next = 'outbox-next-owner') {
+      configureHostOwner({ userDataDir: profile, ownerId: next });
+      setCurrentDbClient(database, next);
+    },
+    beforeMessageDispatch(action) { nextMessageFence = action; },
+    afterMessagePost(action) { afterMessagePost = action; },
+    dropMessageReceipt(afterPost = () => {}) { dropReceipt = afterPost; },
     async sendToSession(sessionId, args) {
       const provider = toolService.providers.find(p => p.name === 'cindy_helper');
       const agent = provider.toHostTools({ sessionId, agentKind: 'claude-code', workingDir: profile });
@@ -446,6 +527,335 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
     revoke: () => { authority = false; },
   };
 }
+
+for (const legacy of [false, true]) {
+  test(`Host schedule picker projects advertised assistant capability (legacy=${legacy})`, async t => {
+    const f = await fixture(t, { legacy, extraRooms: 1 });
+    f.rooms[1].assistant = false;
+    const expected = legacy ? undefined : true;
+    const rooms = await f.listScheduleGroupRooms();
+    assert.equal(rooms.find(group => group.id === f.scope.id)?.assistantEnabled, expected);
+    assert.equal(rooms.find(group => group.id === f.rooms[1].id)?.assistantEnabled, legacy ? undefined : false);
+    assert.equal(rooms.find(group => group.id === f.scope.id)?.supportsGroupAssistant, expected);
+    const snapshots = f.requests.filter(({ route }) => route.endsWith('/snapshot')).length;
+    const listed = await f.listReadOnlyGroups();
+    assert.equal(listed.items.length, 2);
+    assert.equal(f.requests.filter(({ route }) => route.endsWith('/snapshot')).length, snapshots);
+    const detail = (await f.get(false)).blocks[0].data;
+    assert.notEqual(detail.supportsGroupAssistant, true);
+  });
+}
+
+async function outboxFixture(t, afterService, options = {}) {
+  const f = await fixture(t, { ...options, loopback: true });
+  const owner = () => {
+    const stamp = getActiveDataOwnerPushStamp();
+    return { dataOwnerId: stamp.dataOwnerId, generation: stamp.ownerGeneration };
+  };
+  const createRuntime = () => createHostBotGroupOutboxRuntime({
+    currentOwner: owner, boundaryPending: () => false,
+    holdGeneration: f.profileHoldGeneration, isProfileHeld: f.isProfileHeld, assertWritable: f.assertWritable,
+    ownerRoot: () => ownerScopedUserDataPath('bot-group-outbox'), db: () => f.database, parseBlobUrl: () => null,
+    groupEntry: () => {
+      const group = f.groupEntry();
+      if (!afterService) return group;
+      return { ...group, async sendOutboxMessage(...args) {
+        const result = await group.sendOutboxMessage(...args);
+        afterService(result);
+        return result;
+      } };
+    },
+    publish() {},
+  });
+  let runtime = createRuntime();
+  const command = findHostIpcEntry('maker:bot-group:outbox-command');
+  const send = findHostIpcEntry('maker:bot-group:send');
+  const entries = [findHostIpcEntry('maker:bot-group:outbox'), command, send];
+  const getAuthState = () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true });
+  const route = createHostIpcRoute({ instanceId: 'outbox-live', entries,
+    bindings: Object.fromEntries(entries.map(({ channel }) => [channel, (args, ctx) =>
+      makerBotGroupOutboxIpcBindings(runtime)[channel](args, ctx)])),
+    readOwnerStamp: getActiveDataOwnerPushStamp,
+    assertWritable: f.assertWritable,
+  });
+  const server = createHostServer({
+    token: 'fixture', instanceId: 'outbox-live', ipcRoute: route, getAuthState,
+    probe: () => ({ runtime: { state: 'ready' } }), isOwnerReady: () => true,
+    serverLog: { info() {}, debug() {}, warn() {}, error() {} },
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    runtime.dispose();
+  });
+  const proxy = createHostIpcProxy({ baseUrl: `http://127.0.0.1:${server.address().port}`, token: 'fixture',
+    instanceId: 'outbox-live', readOwner: getAuthState, applyAuthState() {} });
+  const windowAbort = new AbortController();
+  let document = { id: 'window-1', signal: windowAbort.signal };
+  const cmd = (action, fields, caller = document) => proxy.invoke(command, [{ owner: owner(), action, ...fields }], caller);
+  const input = { groupId: f.scope.id, clientId: 'outbox-live-message', text: 'Fixture', mentions: { all: false, botIds: [] },
+    ...(options.conversationKind ? { conversationKind: options.conversationKind } : {}),
+    ...(options.division ? { division: true } : {}) };
+  async function submit(input, enqueueOperationId, createdAt, files = []) {
+    const { entry } = await cmd('enqueue', { enqueueOperationId, entry: {
+      input, status: 'sending', createdAt, after: 0, draft: input.text, tracked: [], attachments: [],
+      files, attachmentScope: input.groupId, signature: 'fixture',
+    } });
+    const claim = () => cmd('claim', { groupId: input.groupId, clientId: input.clientId, entryRevision: entry.entryRevision });
+    const { execution } = await claim();
+    const attachments = files.map(file => ({ ...file, originalName: file.name }));
+    if (files.length) await cmd('prepared', { execution, prepared: files, attachments });
+    return {
+      claim,
+      send: () => proxy.invoke(send, [files.length ? { ...input, attachments } : input, execution], document),
+      posts: () => f.requests.filter(req => req.method === 'POST' && req.body?.operationId === input.clientId).length,
+    };
+  }
+  const { claim, send: sendFirst, posts } = await submit(input, 'submitted', 1);
+  const root = ownerScopedUserDataPath();
+  const files = name => {
+    const dir = path.join(root, name);
+    return existsSync(dir) ? readdirSync(dir, { recursive: true }).sort()
+      .filter(file => file.endsWith('.json') || file.endsWith('.bak'))
+      .map(file => path.join(dir, file)) : [];
+  };
+  return {
+    f, claim, root, cmd,
+    send: sendFirst, posts,
+    async closeDocument() {
+      const closing = document;
+      windowAbort.abort();
+      document = { id: 'window-2', signal: new AbortController().signal };
+      await cmd('release', {}, { ...closing, signal: document.signal });
+    },
+    submitWithFiles: files => submit({ ...input, clientId: 'outbox-with-files' }, 'submitted-with-files', 2, files),
+    submitSuccessor: () => submit({ ...input, clientId: 'outbox-successor-message', text: 'Next message' }, 'submitted-successor', 2),
+    restart() { runtime.dispose(); runtime = createRuntime(); },
+    recover: () => runtime.recoverReceipts(),
+    files,
+    facts: () => ({
+      files: ['bot-group-outbox', 'chat-send-journal'].flatMap(name => files(name)
+        .map(file => [file, readFileSync(file, 'utf8'), statSync(file).mtimeMs])),
+      dbWrites: f.sqlite.prepare('SELECT total_changes() AS count').get().count,
+    }),
+  };
+}
+
+test('outbox dispatch uses the real group service and fences the last hop', async t => {
+  for (const scenario of ['normal', 'hold', 'hold cycle', 'owner switch', 'lost receipt', 'lost receipt while held']) {
+    await t.test(scenario, async t => {
+      const h = await outboxFixture(t);
+      const { f, claim, cmd, posts } = h;
+      if (scenario === 'owner switch') f.beforeMessageDispatch(f.switchOwner);
+      if (scenario === 'hold') f.beforeMessageDispatch(() => f.hold(true));
+      if (scenario === 'hold cycle') f.beforeMessageDispatch(() => { f.hold(true); f.hold(false); });
+      if (scenario === 'lost receipt') f.dropMessageReceipt();
+      if (scenario === 'lost receipt while held') f.dropMessageReceipt(() => f.hold(true));
+
+      const delivery = h.send();
+      if (scenario === 'normal') {
+        assert.equal((await delivery).ok, true);
+        assert.equal(posts(), 1);
+      } else {
+        const lost = scenario.startsWith('lost receipt');
+        const code = scenario === 'owner switch' ? 'OWNER_CHANGED' : lost ? 'RESULT_UNKNOWN' : 'PRECONDITION_FAILED';
+        await assert.rejects(delivery, { code });
+        assert.equal(posts(), lost ? 1 : 0);
+        if (scenario === 'lost receipt while held') {
+          h.restart();
+          f.hold(false);
+        }
+        if (lost) {
+          const { entries: [failed] } = await cmd('snapshot');
+          assert.equal(failed.status, 'failed');
+          await assert.rejects(claim(), /OUTBOX_NOT_CLAIMABLE/);
+          assert.equal(posts(), 1);
+        }
+      }
+    });
+  }
+});
+
+test('outbox Chat Server fixture returns a fixed JSON error for unknown routes', async t => {
+  const { f } = await outboxFixture(t);
+  const response = await fetch(new URL('/api/unknown-fixture-route', f.chatEndpoint));
+  assert.equal(response.status, 500);
+  assert.equal(response.headers.get('content-type'), 'application/json; charset=utf-8');
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+  assert.deepEqual(await response.json(), { code: 'FIXTURE_REQUEST_FAILED' });
+});
+
+test('outbox sends to a direct room only with the direct conversation kind', async t => {
+  for (const conversationKind of ['direct', 'group']) await t.test(conversationKind, async t => {
+    const h = await outboxFixture(t, undefined, { roomKind: 'direct',
+      conversationKind: conversationKind === 'direct' ? 'direct' : undefined });
+    const result = await h.send();
+    assert.equal(result.ok, conversationKind === 'direct');
+    assert.equal(h.posts(), conversationKind === 'direct' ? 1 : 0);
+  });
+});
+
+test('outbox commits its receipt after the submitting window closes', { timeout: 10_000 }, async t => {
+  const receipt = Promise.withResolvers();
+  const posted = Promise.withResolvers();
+  const settled = Promise.withResolvers();
+  const h = await outboxFixture(t, settled.resolve);
+  h.f.afterMessagePost(async messageId => { posted.resolve(messageId); await receipt.promise; });
+  const delivery = assert.rejects(h.send());
+  try {
+    const messageId = await posted.promise;
+    await h.closeDocument();
+    await delivery;
+    receipt.resolve();
+    assert.deepEqual(await settled.promise, { ok: true, messageId });
+    const { entries: [sent] } = await h.cmd('snapshot');
+    assert.equal(sent.status, 'sent');
+    assert.equal(sent.messageId, messageId);
+    assert.equal(h.posts(), 1);
+  } finally { receipt.resolve(); }
+});
+
+test('outbox prepares a local file before passing it to the media uploader', async t => {
+  const uploads = [];
+  const h = await outboxFixture(t, undefined, { upload: async (roomId, source, attachments) => {
+    if (!attachments.length) return [];
+    uploads.push({ roomId, source, attachment: attachments[0], text: readFileSync(attachments[0].path, 'utf8') });
+    return [{ type: 'media', mediaId: 'fixture-media', caption: attachments[0].name }];
+  } });
+  assert.equal((await h.send()).ok, true);
+  const file = path.join(h.root, 'picked.txt');
+  writeFileSync(file, 'picked file');
+  const send = await h.submitWithFiles([{ id: 'file-id', name: 'picked.txt', path: file, category: 'text', mimeType: 'text/plain' }]);
+  assert.equal((await send.send()).ok, true);
+  assert.equal(send.posts(), 1);
+  assert.deepEqual(uploads, [{ roomId: h.f.scope.id, source: 'outbox-with-files', text: 'picked file',
+    attachment: { id: 'file-id', name: 'picked.txt', path: file, category: 'text', mimeType: 'text/plain', size: 11, url: null } }]);
+});
+
+test('outbox arranges an acknowledged request only under its original profile lease', async t => {
+  for (const scenario of ['unchanged lease', 'hold and release']) await t.test(scenario, async t => {
+    const h = await outboxFixture(t, undefined, { division: true });
+    const { f } = h;
+    const queue = { id: randomUUID(), kind: 'talk', status: 'waiting', creator_id: f.human.id, revision: 1 };
+    f.plans.push(queue);
+    if (scenario === 'hold and release') f.afterMessagePost(() => {
+      f.hold(true);
+      f.hold(false);
+    });
+    const result = await h.send();
+    assert.equal(result.ok, true);
+    assert.equal(h.posts(), 1);
+    assert.equal(f.requests.find(({ body }) => body?.operationId === 'outbox-live-message').body.deferExecution, true);
+    if (scenario === 'unchanged lease') {
+      await until(() => f.plans.some(plan => plan.source_message_id === result.messageId), 'the acknowledged request arrangement');
+      assert.equal(queue.status, 'stopped');
+    } else {
+      await h.recover();
+      const { entries: [pending] } = await h.cmd('snapshot');
+      assert.equal(pending.errorKey, 'newChat.remoteOutbox.deliveryUnconfirmed');
+      await assert.rejects(h.claim(), /OUTBOX_NOT_CLAIMABLE/);
+      assert.equal(queue.status, 'waiting');
+      assert.equal(f.plans.length, 1);
+      assert.deepEqual(f.failures.filter(item => item.message === 'Waiting queue could not be ended'), []);
+      assert.equal(h.posts(), 1);
+    }
+  });
+});
+
+test('outbox recovers only durable group receipts across hold boundaries', async t => {
+  for (const scenario of ['200 during hold', 'journal committed before release', 'journal committed before restart', 'owner switch',
+    'process memory lost', 'outbox row replaced', 'journal intent replaced']) {
+    await t.test(scenario, async t => {
+      let upstreamId;
+      let beforeHold;
+      const onDisk = scenario === 'journal committed before release' || scenario === 'journal committed before restart';
+      const enterHold = () => {
+        beforeHold = h.facts();
+        h.f.hold(true);
+        h.f.stopExecution();
+      };
+      const h = await outboxFixture(t, result => {
+        if (onDisk && result.ok) enterHold();
+      });
+      const { f, cmd, posts } = h;
+      f.afterMessagePost(id => {
+        upstreamId = id;
+        if (!onDisk) enterHold();
+      });
+      assert.deepEqual(await h.send(), { ok: true, messageId: upstreamId });
+      assert.equal(posts(), 1);
+      const [journal] = h.files('chat-send-journal');
+      const [outbox] = h.files('bot-group-outbox');
+      const savedJournal = () => JSON.parse(readFileSync(journal, 'utf8'));
+      const savedOutbox = () => JSON.parse(readFileSync(outbox, 'utf8'));
+      assert.equal(savedJournal().receipt, onDisk ? upstreamId : undefined);
+      assert.equal(savedOutbox().deliveryPending, true);
+
+      if (scenario === 'journal committed before restart') h.restart();
+      const read = async () => (await cmd('snapshot')).entries[0];
+      const duringHold = await read();
+      if (onDisk) assert.equal(duringHold.messageId, upstreamId);
+      else assert.equal(duringHold.errorKey, 'newChat.remoteOutbox.deliveryUnconfirmed');
+      await h.recover();
+      assert.deepEqual(h.facts(), beforeHold, 'hold permits no receipt file or SQLite writes');
+
+      if (scenario === 'owner switch') {
+        f.switchOwner();
+        assert.deepEqual((await cmd('snapshot')).entries, []);
+        f.hold(false);
+        await h.recover();
+        assert.deepEqual((await cmd('snapshot')).entries, []);
+        f.switchOwner(ownerId);
+        assert.deepEqual(h.facts(), beforeHold, 'the other owner cannot settle the original files');
+      }
+      if (scenario === 'process memory lost') {
+        h.restart();
+        f.hold(false);
+        await f.restart();
+      }
+      if (scenario === 'outbox row replaced') {
+        writeFileSync(outbox, JSON.stringify({ ...savedOutbox(), entryRevision: 2, status: 'failed', deliveryPending: undefined }));
+      }
+      if (scenario === 'journal intent replaced') {
+        const row = savedJournal();
+        writeFileSync(journal, JSON.stringify({ ...row, intent: { ...row.intent, body: { replacement: true } } }));
+      }
+      const beforeResume = h.facts();
+      f.hold(false);
+      await h.recover();
+      const recovered = await read();
+      if (scenario === 'owner switch' || scenario === 'process memory lost' || scenario === '200 during hold'
+        || scenario === 'journal intent replaced') {
+        assert.equal(recovered.errorKey, 'newChat.remoteOutbox.deliveryUnconfirmed');
+        await assert.rejects(h.claim(), /OUTBOX_NOT_CLAIMABLE/);
+        assert.deepEqual(h.facts(), beforeResume);
+      } else if (scenario === 'outbox row replaced') {
+        assert.equal(recovered.entryRevision, 2);
+        assert.equal(recovered.status, 'failed');
+        assert.deepEqual(h.facts(), beforeResume);
+      } else {
+        assert.equal(recovered.status, 'sent');
+        assert.equal(savedOutbox().messageId, upstreamId);
+        assert.equal(savedOutbox().status, 'sent');
+        assert.equal(savedOutbox().deliveryPending, undefined);
+        assert.equal(savedJournal().receipt, upstreamId);
+      }
+      if (scenario === 'journal intent replaced' || scenario === '200 during hold') {
+        const replacement = readFileSync(journal, 'utf8');
+        const pending = readFileSync(outbox, 'utf8');
+        f.afterMessagePost(undefined);
+        await f.restart();
+        const successor = await h.submitSuccessor();
+        assert.equal((await successor.send()).ok, true);
+        assert.equal(successor.posts(), 1);
+        assert.equal(readFileSync(journal, 'utf8'), replacement);
+        assert.equal(readFileSync(outbox, 'utf8'), pending);
+      }
+      assert.equal(posts(), 1);
+    });
+  }
+});
 
 test('uses the account socket and same claim and result receipts on loss and reconnect', async t => {
   const f = await fixture(t);
@@ -522,7 +932,6 @@ test('retries the directory and availability after reconnect with no new work no
   assert.equal(reads('/executions/claim'), 1);
 });
 
-// A signed-in Host has to recover work already waiting even when no client has opened a group (§4.4).
 test('recovers group executor startup after identity and directory failures', async t => {
   const f = await fixture(t, { startupLosses: { identity: 1, directory: 2 } });
   const reads = route => f.requests.filter(request => request.route === route).length;
@@ -559,7 +968,6 @@ test('cancels a pending startup retry when the Host stops group execution', asyn
   assert.equal(f.sockets.length, 0);
 });
 
-// An announced request for another lane must survive a failed scan without a fresh socket event (§4.4).
 test('retries a busy companion scan with the first turn still running', async t => {
   const f = await fixture(t);
   const root = f.say(f.human, 'Work in the main timeline');
@@ -608,7 +1016,6 @@ test('wakes work deferred while resolving the active companion lane', async t =>
   assert.equal(next.status, 'running');
 });
 
-// Five other rooms exceed the four-read batch. An open first turn must not strand the last reminder (§4.4).
 test('drains every advertised room in bounded batches while the first room stays busy', async t => {
   const f = await fixture(t, { extraRooms: 5 });
   const first = f.enqueue(f.say(f.human, 'Keep this first room running'));
@@ -666,7 +1073,6 @@ test('stops new claims at a home move, and settles the already leased input once
   assert.equal(session.sent.length, 1);
 });
 
-// #15489 / Host integration: a mention-only opening must still accept the first topic on reuse.
 test('names the existing group Cindy task from the first later request with text', async t => {
   const f = await fixture(t);
   const patches = [];
@@ -711,6 +1117,30 @@ test('routes group Cindy into a visible task, and stops only its leased input', 
   assert.equal(f.requests.filter(req => req.body?.action === 'cancel').length, 1);
 });
 
+test('claims busy group Cindy requests across same-group thread and another group when /executions omits conversation_id', async t => {
+  const f = await fixture(t, { extraRooms: 1 });
+  const otherRoom = f.rooms[1];
+  const root = f.say(f.human, 'Main group long work for Cindy');
+  const first = f.enqueue(root, { bot_id: f.assistantId });
+  await f.advance();
+  const mainSession = await until(() => f.maker().listActiveSessions().find(routeActor), 'the running group Cindy main turn');
+  assert.equal(first.status, 'running');
+
+  const inThread = f.enqueue(f.say(f.human, 'Thread follow-up for Cindy', { threadRootId: root.id }), { bot_id: f.assistantId });
+  const inOtherRoom = f.enqueue(f.say(f.human, 'Another group request for Cindy', { conversationId: otherRoom.id }), { bot_id: f.assistantId });
+  await f.advance();
+  await until(() => inThread.status === 'running' && inOtherRoom.status === 'running', 'both concurrent group Cindy claims');
+  assert.equal(first.status, 'running');
+  assert.ok(f.requests.some(req => req.route === '/executions/claim' && req.body?.executionId === inThread.id));
+  assert.ok(f.requests.some(req => req.route === '/executions/claim' && req.body?.executionId === inOtherRoom.id));
+  const sessions = await until(() => {
+    const active = f.maker().listActiveSessions().filter(routeActor);
+    return active.length === 3 && active.includes(mainSession) ? active : undefined;
+  }, 'all three concurrently dispatched group Cindy turns');
+  for (const session of sessions) done(session);
+  await until(() => [first, inThread, inOtherRoom].every(row => row.status === 'succeeded'), 'all three group Cindy settlements');
+});
+
 test('denies revoked group tools and keeps failures and continue in the same group', async t => {
   const f = await fixture(t);
   const row = f.enqueue(f.say(f.human, 'A task with owner tools'));
@@ -734,8 +1164,6 @@ async function startDetachedReview(t, f) {
   const row = f.enqueue(f.say(f.human, 'Make a separate task for the review'));
   await f.advance();
   const source = await until(() => f.maker().listActiveSessions().find(routeActor), 'asking the model for a task');
-  // §10 production handoff: a cold child used to lose its first input if the tool returned
-  // success and the group turn ended before the child runtime was ready.
   const startup = Promise.withResolvers();
   const allowStart = Promise.withResolvers();
   const maker = f.maker();
@@ -767,15 +1195,12 @@ async function startDetachedReview(t, f) {
   assert.deepEqual(card.body.mentions, []);
   await until(() => row.status === 'succeeded', 'the initiating group reply');
   assert.equal(f.queue().activeGroupInput(target.id), undefined);
-  // Like Desktop, a child task cannot send to a hidden partner lane (§3). Its card still follows it.
   const hidden = await f.sendToSession(target.id, { target_session_id: source.id, message: 'Return directly to the group lane' });
   assert.equal(hidden.ok, false);
   assert.equal(source.sent.length, 1);
   return target;
 }
 
-// Integration regression for #14792: a card saved by the original executor must still follow its task
-// after a failed owner read during registration, even if no feed event arrives after reactivation.
 test('runs an authorized group handoff and retries task card updates after the last lease ends', async t => {
   const f = await fixture(t);
   const emptyProfileReads = f.profileGenerationReads();
@@ -792,7 +1217,6 @@ test('runs an authorized group handoff and retries task card updates after the l
   const cardWarnings = () => f.failures.filter(failure => failure.fields?.phase === 'task cards')
     .map(warning => warning.fields.code);
   assert.deepEqual(cardWarnings(), ['REQUEST_TIMEOUT']);
-  // Let startup reconciliation finish before faulting the card timer's own scope checks.
   await f.advance(1_000);
   f.loss('profile-generation', 2);
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -826,8 +1250,6 @@ test('runs an authorized group handoff and retries task card updates after the l
   assert.equal(f.profileGenerationReads(), retiredProfileReads, 'a stale executor stops checking cards');
 });
 
-// Integration regression for #14792: a terminal queues a second pass while the first pass reads
-// activity. One failing owner check in each pass must leave the reply available for the next tick.
 test('recovers the queued task card refresh after a terminal overlaps the Host timer', async t => {
   const f = await fixture(t);
   const target = await startDetachedReview(t, f);
@@ -852,7 +1274,6 @@ test('recovers the queued task card refresh after a terminal overlaps the Host t
   await until(() => replies().some(req => req.body.operationId === operation), 'the saved task reply on the next tick');
   await until(() => f.messages.some(message => readBotGroupLiveTaskCard(message.content[0])?.state === 'idle'), 'the idle task card');
 
-  // Disposing an executor during a read must suppress later writes and timer work for its old scope.
   const disposedRead = f.pauseCardActivity(target.id);
   f.waiting.add(target.id);
   await f.advance(60_000);
@@ -867,8 +1288,6 @@ test('recovers the queued task card refresh after a terminal overlaps the Host t
   assert.equal(f.messages.filter(message => message.content.some(block => block.text === 'Review complete')).length, 1);
 });
 
-// §10 retains live authorization through dispatch. Stopping the group before the cold
-// child can persist its first input must not leave a success receipt or a group card.
 test('reports a stopped group handoff as undelivered when the child has not recorded its input', async t => {
   const f = await fixture(t);
   f.enqueue(f.say(f.human, 'Make a separate task for the review'));
@@ -899,9 +1318,6 @@ test('reports a stopped group handoff as undelivered when the child has not reco
   assert.equal(f.requests.some(req => req.body?.operationId?.startsWith('task-card:')), false);
 });
 
-// §10, #14831: the real Host handoff must report a definitive vendor refusal after
-// SQLite acceptance. The cold-start success and pre-persistence stop cases cannot
-// distinguish this outcome. Only the child Session's native send result is substituted.
 test('reports the recorded first group input when the provider refuses dispatch', async t => {
   const f = await fixture(t);
   const row = f.enqueue(f.say(f.human, 'Open a review task'));
@@ -951,8 +1367,6 @@ test('reports the recorded first group input when the provider refuses dispatch'
   assert.equal((await f.database.queryOne("SELECT count(*) AS count FROM messages WHERE session_id = ? AND role = 'user'", [child.id])).count, 1);
 });
 
-// Group Cindy is an ordinary visible opener. A child may answer it while the task card receipt
-// is pending; the opener's later result still quotes the original group request (§10).
 test('returns a child task result to group Cindy after the group lease ends', async t => {
   const f = await fixture(t);
   await f.send('Cindy, ask a task to check the proposal', [f.assistantId]);
@@ -1138,7 +1552,6 @@ test('automatically hands off Host → Desktop → Host after failed plan reads 
   assert.ok(f.sockets[0].sent.some(message => message.type === 'subscribe' && message.scope === scope));
   assert.ok(!f.sockets[0].sent.some(message => message.type === 'unsubscribe' && message.scope === scope));
   await f.restart();
-  // The Host currently has no lease or controller. Only the persisted plan keeps this scope alive.
   await until(() => f.sockets[1]?.sent.some(message => message.type === 'subscribe' && message.scope.startsWith('actor:')), 'the restarted account feed');
   await f.advance(1_000);
   await until(() => f.sockets[1]?.sent.some(message => message.type === 'subscribe' && message.scope === scope), 'the plan watch after restart');
@@ -1185,10 +1598,6 @@ test('keeps old Chat Server capabilities at G1 without idle probes', async t => 
   assert.equal(f.requests.filter(req => req.route.startsWith('/executions/')).length, 0);
 });
 
-// Integration (G2 live-acceptance P1 #1): during a WAN companion move, actor.changed
-// reaches group-executor before materializeCompanion inserts the bot_profiles row.
-// When materialization later finishes and calls refreshExecution(), the companion must
-// become mentionable by local botId and claimable without waiting for another actor.changed.
 test('refreshes local bot_profiles on companion materialization after actor.changed', async t => {
   const f = await fixture(t);
   const lateActorId = randomUUID();
@@ -1196,34 +1605,27 @@ test('refreshes local bot_profiles on companion materialization after actor.chan
   const lateActor = { id: lateActorId, kind: 'bot', externalId: lateBotId, name: 'Late buddy', homeDeviceId: hostId };
   f.actors.push(lateActor);
   f.members.push({ ...lateActor, state: 'joined', role: 'member', ownerActorId: f.human.id, guestAccess: 'chat', accessRevision: 1 });
-  // actor.changed arrives while bot_profiles does not yet contain lateBotId.
   f.push(f.sockets[0], null, [{ type: 'actor.changed', entityId: lateActorId }]);
   await f.advance(500);
-  // Before materialization, mentioning by local botId fails because bot_profiles has no row yet.
   await assert.rejects(f.send('Too early by botId', [lateBotId]), /MENTION_UNAVAILABLE/);
-  // Queue work directly by actorId before materialization completes, mirroring a mention sent mid-move.
   await f.send('Wait for materialize', [lateActorId]);
   await f.advance(500);
   const queued = [...f.executions.values()].find(row => row.bot_id === lateActorId);
   assert.equal(queued?.status, 'queued', 'unmaterialized companion must stay unclaimed');
-  // Materialize completes and companionAssembly fires changed() -> refreshExecution().
   await f.database.drizzle.insert(botProfiles).values({ id: lateBotId, displayName: 'Late buddy', createdAt: t0, updatedAt: t0 }).run();
   await f.database.drizzle.insert(botProfileVersions).values({ id: randomUUID(), botId: lateBotId, version: 1, createdAt: t0 }).run();
   f.refreshExecution();
-  // Mentioning by local botId must resolve immediately (no MENTION_UNAVAILABLE) without another actor.changed.
   await f.send('Mention by local botId', [lateBotId]);
   await f.advance(250);
   await f.advance(250);
   const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'late companion claims work after refreshExecution');
   done(session, 'Claimed after materialize');
   await until(() => queued.status === 'succeeded', 'queued execution settles after materialize');
-  // Settle the second message triggered by the botId mention.
   await f.advance(250);
   await f.advance(250);
   const second = await until(() => [...f.executions.values()].find(row => row.bot_id === lateActorId && row.id !== queued.id && row.status === 'running'), 'second execution claimed');
   done(session, 'Second reply after materialize');
   await until(() => second.status === 'succeeded', 'second execution completes');
-  // Drain post-turn claim check, then verify a no-op refreshExecution() triggers no Chat Server reads.
   await f.advance(500);
   const reqsBefore = f.requests.length;
   f.refreshExecution();
@@ -1231,8 +1633,6 @@ test('refreshes local bot_profiles on companion materialization after actor.chan
   assert.equal(f.requests.length, reqsBefore, 'no-op refreshExecution must not re-fetch /actors or /availability');
 });
 
-// Integration (reverse race): local bot_profiles materializes before actor.changed arrives
-// on the group socket. A single refreshExecution() discovers the new actor from /actors.
 test('discovers newly materialized local companion even before actor.changed arrives', async t => {
   const f = await fixture(t);
   const earlyActorId = randomUUID();
@@ -1251,9 +1651,6 @@ test('discovers newly materialized local companion even before actor.changed arr
   await until(() => [...f.executions.values()].some(row => row.bot_id === earlyActorId && row.status === 'succeeded'), 'early execution completes');
 });
 
-// Regression (Host agentTools hidden-room priority): when supportsListRemoval is enabled,
-// Host must sync personal hidden state so a hidden group never causes AMBIGUOUS_GROUP_NAME
-// or preempts a visible group during name resolution.
 test('host agentTools prioritizes visible groups over personally hidden groups during name resolution', async t => {
   await fixture(t);
   const selfId = randomUUID();
@@ -1302,20 +1699,16 @@ test('host agentTools prioritizes visible groups over personally hidden groups d
     },
   });
 
-  // Same-name hidden group must not cause AMBIGUOUS_GROUP_NAME.
   const sameName = await entry.agentTools.getGroup({ groupId: '产品讨论' });
   assert.equal(sameName.ok, true, JSON.stringify(sameName));
   assert.equal(sameName.group_id, visibleId);
 
-  // Exact-name hidden group must not preempt a visible partial match.
   const partialMatch = await entry.agentTools.getGroup({ groupId: '产品' });
   assert.equal(partialMatch.ok, true, JSON.stringify(partialMatch));
   assert.equal(partialMatch.group_id, visibleId);
 
-  // Within LIST_TTL_MS, personal list state is reused without extra requests.
   assert.equal(listStateReads, 1);
 
-  // Default list_groups excludes hidden rooms; includeArchived returns all.
   const active = await entry.agentTools.listGroups({});
   assert.equal(active.ok, true);
   assert.deepEqual(active.groups.map(g => g.group_id), [visibleId]);

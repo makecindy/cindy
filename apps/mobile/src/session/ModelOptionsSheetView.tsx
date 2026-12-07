@@ -1,14 +1,3 @@
-/**
- * ModelOptionsSheetView —— 模型浮窗二级「模型选项」视图的内容(SheetSurface 的 children)。
- *
- * 承接原先行内 accordion 的配置区语义:顶部元信息行(供应商全名 · 上下文 · 极速)+
- * 价格块(折后价 + 可选折扣说明,对齐桌面 ModelConfigFlyout)+
- * 「快速模式」Switch + 「推理强度」竖排单选(顺序与 iOS 版一致:元信息/价格 → Fast → 强度;
- * 选中档只用勾号表达,不铺整行底色)。
- * 读写语义与桌面完全一致:目标行是**选中行** → 改 live(onChangeSelectedEffort/FastMode);
- * **非选中行** → 写注入记忆(草稿 = draftModelMemory / 会话 = sessionModelMirror 写穿被控端)。
- * effort 点击后停留(可连续调 Fast),返回/把手下拉由浮窗层负责。
- */
 import { Pressable, StyleSheet, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { Text } from "@/components/AppText";
@@ -41,15 +30,11 @@ import {
 import { fontWeight, lineHeight, spacing, typeScale } from "@/theme/tokens";
 
 export interface ModelOptionsSheetViewProps {
-  /** 目标行模型(SheetSurface 标题已是 displayName,这里只消费元数据)。 */
   model: PickerRowModel;
-  /** 目标行来源(flat 回退为 null → 元信息省略供应商名)。 */
   provider: ProviderView | null;
   providerId: string | null;
   displayName: string;
-  /** 上下文窗口(flat 回退无数据传 0,元信息自动省略)。 */
   contextWindow: number;
-  /** 目标行是否为当前选中行(live vs 记忆的分界)。 */
   selected: boolean;
   selectedEffort: string;
   selectedFastMode: boolean | 'ultrafast';
@@ -58,7 +43,6 @@ export interface ModelOptionsSheetViewProps {
   modelMemory?: MobileModelMemoryAccessors;
   agentKind: AgentKind;
   capabilities: MobileAgentCapabilities | null;
-  /** 调用方用 rowFastEditable 算好传入(agent gate × 该 (来源, 模型) supportsFastMode)。 */
   fastEditable: boolean;
   pricing?: MobileModelPricingMap | null;
   disabled?: boolean;
@@ -85,7 +69,6 @@ const makeStyles = (c: ThemeColors) =>
       fontSize: typeScale.footnote,
       lineHeight: lineHeight.caption,
     },
-    // 折扣说明用 statusDone(#2AAE5B),与桌面 EFFORT_TIER_COLORS.low / «省 X%» 绿色加粗同源。
     priceDiscount: {
       color: c.statusDone,
       fontWeight: fontWeight.semibold,
@@ -96,8 +79,6 @@ const makeStyles = (c: ThemeColors) =>
       fontWeight: fontWeight.medium,
       lineHeight: lineHeight.caption,
     },
-    // 与推理强度选项行同一水平内边距:
-    // label 与选项文字左对齐,Switch 与选项行的 Check 右对齐。
     fastRow: {
       alignItems: "center",
       flexDirection: "row",
@@ -161,7 +142,6 @@ export function ModelOptionsSheetView({
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
-  // 非选中行的写入落在记忆 store(不回流 props)—— 订阅版本号即时刷新当前值显示。
   const storeVersion =
     useDraftModelMemoryVersion() + useSessionModelMirrorVersion();
   void storeVersion;

@@ -1,10 +1,3 @@
-/**
- * slack-hook-protocol 阶段 10(执行中交互)帧测试:
- *   1. interaction.request / decision / cancel 构造 -> 序列化 -> 解析 round-trip
- *   2. request 的按钮约束(非空 / 上限 / id 唯一 / id 不含 '|' / style 枚举)
- *   3. progress 复活语义不在此测(payload 形状未变, 见 protocol.test.ts)
- */
-
 import { describe, it, expect } from 'vitest';
 
 import {
@@ -100,7 +93,7 @@ describe('interaction.* 帧', () => {
       'buttonId',
     );
     const c = makeInteractionCancel({ requestId: 'r', interactionId: 'i', reason: '' });
-    roundTrip(c); // reason 允许空串(字符串即可)
+    roundTrip(c);
     expectReject({ ...c, payload: { requestId: 'r', reason: 'x' } }, 'interactionId');
   });
 });
@@ -117,7 +110,7 @@ describe('turn.end 出站附件', () => {
       errorMessage: null,
       usage: { durationMs: 100 },
     };
-    roundTrip(makeTurnEnd(base)); // 缺省
+    roundTrip(makeTurnEnd(base));
     roundTrip(
       makeTurnEnd({
         ...base,

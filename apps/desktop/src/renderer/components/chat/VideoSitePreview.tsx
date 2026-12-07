@@ -4,7 +4,6 @@ import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
 import { BROWSER_PARTITION } from '@/../shared/webviewPartition';
 import { CURRENT_APP_ID } from '@/../shared/brandRegion';
 
-/** Click-to-load site player using the built-in browser’s persistent login session. */
 export function VideoSitePreview({ src, title }: { src: string; title: string }) {
   const video = youtubeVideo(src);
   return video ? <YoutubePreview key={video.embed} video={video} title={title} /> : null;
@@ -18,7 +17,6 @@ function YoutubePreview({ video, title }: { video: NonNullable<ReturnType<typeof
     const target = host.current;
     const guest = document.createElement('webview');
     guest.setAttribute('partition', BROWSER_PARTITION);
-    // Reuse the browser's session and popup flow so login can return to this player.
     guest.setAttribute('allowpopups', '');
     guest.setAttribute('httpreferrer', `https://${CURRENT_APP_ID}/`);
     guest.setAttribute('src', video.embed);

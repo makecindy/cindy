@@ -501,7 +501,12 @@
     "learnBusyBody": "Sudah ada satu tugas pembelajaran yang sedang berjalan. Coba lagi setelah selesai.",
     "learnFailedBody": "Gagal memulai: {{detail}}",
     "unknownError": "Error tidak dikenal",
-    "goalNetworkResumed": "Jaringan pulih — melanjutkan target"
+    "goalNetworkResumed": "Jaringan pulih — melanjutkan target",
+    "taskMove": {
+      "moved": "Dipindahkan dari {{from}} ke {{to}}",
+      "modelChanged": "{{from}} tidak tersedia di sini, jadi dilanjutkan dengan {{to}}",
+      "anotherComputer": "komputer lain"
+    }
   },
   "queuePresentation": {
     "panel": {
