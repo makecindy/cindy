@@ -536,7 +536,7 @@ describe('durable chat history', () => {
     expect(f.disk.has('room')).toBe(false);
   });
 
-  // Unit, PR #15099 Codex P2 (track out-of-window historical edits and deleted roots without firing on in-window edits):
+  // Unit, PR #15099 Codex P2 (track historical edits and deleted roots without firing on in-window top-level edits):
   // Existing ChatHistory tests did not verify historicalMutationCursor / deletedRootIds after save() drops out-of-window bodies.
   // Minimal input: in-window edit (no cursor bump) -> out-of-window edit (cursor advances) -> out-of-window root delete (deletedRootIds + cursor).
   it('tracks out-of-window edits and deleted roots while ignoring in-window streaming edits', async () => {
@@ -582,6 +582,18 @@ describe('durable chat history', () => {
     expect(afterBurst?.messages.some(m => m.id === 'evicted-reply')).toBe(false);
     expect(afterBurst?.historicalMutationCursor).toBe('115');
     expect(afterBurst?.historicalTailCursor).toBe('14');
+
+    // A reply may still be in the live window even when its topic is on a retained server page.
+    const reply = { id: 'recent-reply', seq: '116', threadRootId: 'root-older', revision: 1 };
+    await cache.receive('room', { cursor: '116', changes: [{ type: 'message.created', data: { message: reply } }] }, '115');
+    expect(cache.committedSnapshot('room')?.messages).toContainEqual(reply);
+    await cache.receive('room', {
+      cursor: '117', changes: [{ type: 'message.updated', data: { message: { ...reply, revision: 2 } } }],
+    }, '116');
+    expect(cache.committedSnapshot('room')).toMatchObject({
+      historicalMutationCursor: '117',
+      historicalTailCursor: '117',
+    });
   });
 
   it('bounds /changes catch-up to maxCatchUpPages before falling back to a fresh snapshot bootstrap', async () => {

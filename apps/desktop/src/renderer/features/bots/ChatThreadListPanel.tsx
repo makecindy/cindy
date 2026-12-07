@@ -354,8 +354,9 @@ export function ChatThreadListPanel({
   const { t } = useTranslation();
   const isDark = useIsDarkMode();
   const windowShown = useWindowShown();
-  const windowShownRef = useRef(windowShown);
-  windowShownRef.current = windowShown;
+  const panelShown = windowShown && visible;
+  const panelShownRef = useRef(panelShown);
+  panelShownRef.current = panelShown;
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [olderExpandedOverride, setOlderExpandedOverride] = useState<boolean | null>(null);
@@ -431,7 +432,7 @@ export function ChatThreadListPanel({
   }, []);
 
   const scheduleAfterRateLimit = useCallback(() => {
-    if (!mountedRef.current || !windowShownRef.current || !pendingLiveRefreshRef.current) return;
+    if (!mountedRef.current || !panelShownRef.current || !pendingLiveRefreshRef.current) return;
     if (rateLimitRetriesRef.current > MAX_RATE_LIMIT_LIVE_RETRIES) return;
     const remaining = rateLimitUntilRef.current - Date.now();
     if (remaining <= 0) {
@@ -444,7 +445,7 @@ export function ChatThreadListPanel({
     if (rateLimitTimerRef.current) return;
     rateLimitTimerRef.current = setTimeout(() => {
       rateLimitTimerRef.current = null;
-      if (!mountedRef.current || !windowShownRef.current || !pendingLiveRefreshRef.current) return;
+      if (!mountedRef.current || !panelShownRef.current || !pendingLiveRefreshRef.current) return;
       if (rateLimitRetriesRef.current > MAX_RATE_LIMIT_LIVE_RETRIES) return;
       if (headInFlightRef.current) return;
       if (Date.now() < rateLimitUntilRef.current) {
@@ -469,7 +470,7 @@ export function ChatThreadListPanel({
     const listThreads = window.electronAPI?.maker?.chatServer?.listThreads;
     if (!listThreads) return;
     if (mode === 'live') {
-      if (!windowShownRef.current || headInFlightRef.current) {
+      if (!panelShownRef.current || headInFlightRef.current) {
         pendingLiveRefreshRef.current = true;
         return;
       }
@@ -478,7 +479,7 @@ export function ChatThreadListPanel({
         scheduleAfterRateLimit();
         return;
       }
-    } else if (!windowShownRef.current) {
+    } else if (!panelShownRef.current) {
       pendingQueryRef.current = true;
       return;
     }
@@ -594,7 +595,7 @@ export function ChatThreadListPanel({
             });
           }
         }
-        if (pendingLiveRefreshRef.current && windowShownRef.current) {
+        if (pendingLiveRefreshRef.current && panelShownRef.current) {
           scheduleAfterRateLimit();
         }
       } catch {
@@ -603,7 +604,7 @@ export function ChatThreadListPanel({
         setServerState(previous => (mode === 'live' && previous.items.length > 0
           ? previous
           : { ...previous, status: 'error', refreshing: false, loadingMore: false }));
-        if (pendingLiveRefreshRef.current && windowShownRef.current) {
+        if (pendingLiveRefreshRef.current && panelShownRef.current) {
           scheduleAfterRateLimit();
         }
       }
@@ -612,7 +613,7 @@ export function ChatThreadListPanel({
 
   useEffect(() => {
     if (!serverIndexEnabled) return;
-    if (!windowShown) {
+    if (!panelShown) {
       if (liveRefreshTimerRef.current) {
         clearTimeout(liveRefreshTimerRef.current);
         liveRefreshTimerRef.current = null;
@@ -631,7 +632,7 @@ export function ChatThreadListPanel({
     if (pendingLiveRefreshRef.current && !headInFlightRef.current) {
       scheduleAfterRateLimit();
     }
-  }, [scheduleAfterRateLimit, serverIndexEnabled, windowShown]);
+  }, [panelShown, scheduleAfterRateLimit, serverIndexEnabled]);
 
   useEffect(() => {
     if (!serverIndexEnabled) return;
@@ -647,7 +648,7 @@ export function ChatThreadListPanel({
     if (lastLiveSignatureRef.current === liveInvalidationKey) return;
     lastLiveSignatureRef.current = liveInvalidationKey;
     rateLimitRetriesRef.current = 0;
-    if (!windowShownRef.current || headInFlightRef.current) {
+    if (!panelShownRef.current || headInFlightRef.current) {
       pendingLiveRefreshRef.current = true;
       return;
     }
@@ -691,6 +692,7 @@ export function ChatThreadListPanel({
   }, [clearScheduledLiveTimers, debouncedQuery, filter, groupId, historyRevision, pageCache, reloadNonce, serverIndexEnabled]);
 
   const handleLoadMore = useCallback(async () => {
+    if (!panelShownRef.current) return;
     if (!serverIndexEnabled || serverState.refreshing || !serverState.hasMore || !serverState.nextBefore || serverState.loadingMore) return;
     const listThreads = window.electronAPI?.maker?.chatServer?.listThreads;
     if (!listThreads) return;
