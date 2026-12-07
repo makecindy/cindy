@@ -35,6 +35,15 @@ export const MOBILE_REMOTE_RESOURCE_PRIMITIVES = [
   'session-controls',
 ] as const;
 
+export const SESSION_IMPORT_REMOTE_COLLECTION = 'session-import';
+export const SESSION_IMPORT_REMOTE_PRIMITIVES = ['session-import', 'session-import-sources-v2'] as const;
+
+/**
+ * Matches Desktop's legacy plugin icon receipt ceiling (768 KiB data URL for up to 512 KiB icons)
+ * so newer phones still render oversized icons from un-updated Desktop hosts without silently falling back.
+ */
+export const MAX_REMOTE_ICON_DATA_URL_CHARS = 768 * 1024;
+
 /**
  * Primitives whose whole block data is kept for a dedicated screen that asked for them
  * (`getRemoteResource(..., supportedPrimitives)`); ordinary resource views never get it.
@@ -164,7 +173,7 @@ function normalizeRemoteStatus(value: unknown): RemoteResourceStatus | null {
 function normalizeRemoteAvatar(value: unknown): RemoteResourceAvatar | null {
   const record = recordOf(value);
   const kind = boundedString(record?.kind, 64);
-  const avatarValue = boundedString(record?.value, 256_000, true);
+  const avatarValue = boundedString(record?.value, MAX_REMOTE_ICON_DATA_URL_CHARS, true);
   const fallbackText = boundedString(record?.fallbackText, 64, true);
   if (!record || !kind || avatarValue === null || fallbackText === null) return null;
   const color = boundedString(record.color, 64);
@@ -352,7 +361,9 @@ export async function discoverRemoteHomeCollections(
   targets: readonly RemoteResourceDiscoveryTarget[],
   locale?: string,
   previous: readonly RemoteHomeCollection[] = [],
-  onProgress?: (collections: RemoteHomeCollection[]) => void,
+  onProgress?: (collections: RemoteHomeCollection[], reply: {
+    target: RemoteResourceHostTarget; manifest: RemoteResourceManifestResponse | null;
+  } | null) => void,
   retrySignal?: AbortSignal,
 ): Promise<RemoteHomeCollection[]> {
   const cachedManifest = (target: RemoteResourceHostTarget): RemoteResourceManifestResponse => ({
@@ -395,7 +406,7 @@ export async function discoverRemoteHomeCollections(
     const manifest = offline ? cachedManifest(target) : await loadHomeManifest(invoke, target, locale, retrySignal);
     if (retrySignal?.aborted) throw new Error('Remote discovery superseded');
     discovered[index] = { target, manifest };
-    onProgress?.(merge(discovered));
+    onProgress?.(merge(discovered), offline ? null : { target, manifest });
     return { target, manifest };
   }));
   if (retrySignal?.aborted) throw new Error('Remote discovery superseded');
@@ -421,8 +432,11 @@ export async function invokeRemoteResourceAction(
 ): Promise<RemoteActionInvokeResponse> {
   assertMobileRemoteCollectionSupported(request.collectionId);
   if (request.resourceRef) assertMobileRemoteCollectionSupported(request.resourceRef.collectionId);
+  const client = clientDescriptor(locale, request.collectionId === BOT_GROUP_REMOTE_COLLECTION_ID);
   return invoke<RemoteActionInvokeResponse>(target.deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, [{
-    client: clientDescriptor(locale, request.collectionId === BOT_GROUP_REMOTE_COLLECTION_ID),
+    client: request.collectionId === SESSION_IMPORT_REMOTE_COLLECTION
+      ? { ...client, primitives: [...client.primitives, ...SESSION_IMPORT_REMOTE_PRIMITIVES] }
+      : client,
     ...request,
   }]);
 }
@@ -485,7 +499,7 @@ export async function getRemoteResource(
     if (primitive === 'session-controls') return [{ id, primitive, fallbackMarkdown,
       data: { input: data?.input === 'available' ? 'available' : 'blocked', busy: data?.busy === true } }];
     const inlineIcon = ref.collectionId === 'plugin-identities' && id === 'icon' && primitive === 'image';
-    const url = boundedString(data?.url, inlineIcon ? 256_000 : 4096);
+    const url = boundedString(data?.url, inlineIcon ? MAX_REMOTE_ICON_DATA_URL_CHARS : 4096);
     return [{ id, primitive, fallbackMarkdown, ...(url ? { data: { url } } : {}) }];
   }) : undefined;
   return { ...normalized, ...(actions.length ? { actions } : {}), ...(blocks ? { blocks } : {}) };
@@ -562,6 +576,7 @@ export async function listRemoteCollection(
   collectionId: string,
   locale?: string,
   query?: string,
+  cursor?: string,
 ): Promise<RemoteCollectionListResponse> {
   assertMobileRemoteCollectionSupported(collectionId);
   return invoke<RemoteCollectionListResponse>(target.deviceId, REMOTE_RESOURCE_LIST_CHANNEL, [{
@@ -569,6 +584,7 @@ export async function listRemoteCollection(
     collectionId,
     limit: 200,
     ...(query ? { query } : {}),
+    ...(cursor ? { cursor } : {}),
   }]);
 }
 

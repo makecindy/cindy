@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -23,6 +24,7 @@ vi.mock('../moduleScope.js', async (importOriginal) => ({
   }),
 }));
 
+import { splitMarkdownForCards } from '../cardSplit.js';
 import { messages } from '../messages.js';
 import { FEISHU_CARD_REQUEST_MAX_BYTES, start, patchMarkdown } from '../streamingText.js';
 
@@ -403,5 +405,150 @@ describe('feishu streaming text', () => {
     expect(mocks.sendCardRaw).toHaveBeenCalledTimes(1);
     expect(markdownContent(mocks.patchCardRaw.mock.calls[0][1])).toContain('终态正文');
     expect(mocks.recallMessage).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Properties from fix history
+//
+// 测试价值
+// - 生产入口与可观察结果：splitMarkdownForCards（终稿分条的纯切分器）与 start→append/finalize
+//   →patchCardRaw/sendCardRaw（用户在飞书里实际收到的卡片）。
+// - Bug／规则依据：e9866cbfab7（#1160 超长终稿超过 30 KB 被飞书拒收、回复静默丢失）、
+//   39702d88def（中间流式帧绕过 30 KB 上限）、28cff6222aa（#9746 代码块分条时 trim 掉行尾空格与
+//   空行；单行超长的表格续卡丢表头）。
+// - 现有覆盖缺口：上面的样例各钉一种形状（1500 行代码 / 1200 行表格 / 单个超长单元格）；这里对
+//   任意「段落 × 代码块（含行尾空格、空行、缩进围栏、~~~）× 表格」组合断言切分定律：每段装得下、
+//   代码块逐行原样、表格行不丢且每张续卡都带表头、正文词序不变、每段围栏配平。
+// - 最小失败输入（revert 验证得到）：见各 it 上方注释。
+// - tier：unit；outbound 全部 mock，中间帧用 fake timers，无真实等待；固定 seed。
+// - 实测耗时：整文件定向运行约 2s。
+// ---------------------------------------------------------------------------
+
+const propWord = fc.constantFrom('alpha', 'beta', '代码', '说明', 'x', 'yy', '数据', 'ok');
+const propLine = (max: number) => fc.array(propWord, { minLength: 1, maxLength: max }).map((ws) => ws.join(' '));
+const codeLineArb = fc.oneof(
+  propLine(4),
+  propLine(3).map((l) => `${l}  `), // trailing spaces are content inside code
+  fc.constant(''), // blank lines are content inside code
+  propLine(3).map((l) => `    ${l}`),
+);
+type PropBlock =
+  | { kind: 'para'; lines: string[] }
+  | { kind: 'code'; opener: string; closer: string; lines: string[] }
+  | { kind: 'table'; header: string; separator: string; rows: string[] };
+const blockArb: fc.Arbitrary<PropBlock> = fc.oneof(
+  fc.array(propLine(5), { minLength: 1, maxLength: 4 }).map((lines) => ({ kind: 'para' as const, lines })),
+  fc
+    .tuple(
+      fc.constantFrom(['```py', '```'], ['```', '```'], ['~~~', '~~~'], ['    ```ts', '    ```']),
+      fc.array(codeLineArb, { minLength: 1, maxLength: 60 }),
+    )
+    .map(([[opener, closer], lines]) => ({ kind: 'code' as const, opener, closer, lines })),
+  fc
+    .array(fc.tuple(propLine(2), propLine(2)), { minLength: 1, maxLength: 20 })
+    .map((cells) => ({
+      kind: 'table' as const,
+      header: '| 列一 | 列二 |',
+      separator: '| --- | --- |',
+      rows: cells.map(([a, b]) => `| ${a} | ${b} |`),
+    })),
+);
+const renderBlock = (b: PropBlock) =>
+  b.kind === 'para'
+    ? b.lines.join('\n')
+    : b.kind === 'code'
+      ? [b.opener, ...b.lines, b.closer].join('\n')
+      : [b.header, b.separator, ...b.rows].join('\n');
+
+/** Reference reader: code content lines, table data rows (with whether a header precedes them), prose words. */
+function readMarkdown(text: string) {
+  const code: string[] = [];
+  const rows: string[] = [];
+  const words: string[] = [];
+  let headerSeen = false;
+  let rowsWithoutHeader = 0;
+  let fence: string | null = null;
+  for (const line of text.split('\n')) {
+    const marker = /^\s*(`{3,}|~{3,})/.exec(line)?.[1] ?? null;
+    if (fence !== null) {
+      if (marker !== null && line.trim() === fence) fence = null;
+      else code.push(line);
+    } else if (marker !== null) {
+      fence = marker;
+    } else if (line === '| 列一 | 列二 |' || line === '| --- | --- |') {
+      headerSeen = true;
+    } else if (line.startsWith('|')) {
+      rows.push(line);
+      if (!headerSeen) rowsWithoutHeader += 1;
+    } else {
+      headerSeen = false;
+      words.push(...line.split(/\s+/).filter(Boolean));
+    }
+  }
+  return { code, rows, words, rowsWithoutHeader, fenceOpenAtEnd: fence !== null };
+}
+
+describe('properties from fix history (feishu card split)', () => {
+  // Law: with line-sized content, every part fits, and splitting loses nothing a reader sees:
+  // code lines byte-for-byte (trailing spaces and blank lines included), every table row under a
+  // header, prose words in order, and every part closes the fences it opens.
+  // Revert of 28cff6222aa → fails: a code line "x  " comes back as "x" (cut-side trim).
+  it('splitMarkdownForCards preserves code, table rows and prose across parts that each fit', () => {
+    fc.assert(
+      fc.property(fc.array(blockArb, { minLength: 1, maxLength: 8 }), fc.integer({ min: 100, max: 400 }), (blocks, limit) => {
+        const text = blocks.map(renderBlock).join('\n\n');
+        const parts = splitMarkdownForCards(text, (chunk) => chunk.length <= limit);
+        for (const part of parts) expect(part.length).toBeLessThanOrEqual(limit);
+        const original = readMarkdown(text);
+        const read = parts.map(readMarkdown);
+        expect(read.flatMap((r) => r.code)).toEqual(original.code);
+        expect(read.flatMap((r) => r.rows)).toEqual(original.rows);
+        expect(read.flatMap((r) => r.words)).toEqual(original.words);
+        for (const r of read) {
+          expect(r.rowsWithoutHeader).toBe(0);
+          expect(r.fenceOpenAtEnd).toBe(false);
+        }
+      }),
+      { seed: 0x9746, numRuns: 300 },
+    );
+  });
+
+  // Law (end to end): whatever the answer, every card the user receives — the intermediate
+  // streaming frame and every final card — stays within Feishu's 30 KB request body and 4-table
+  // limit, and the final cards together still carry every code line and table row.
+  // Revert of 39702d88def → fails: the intermediate frame is patched uncapped (> 30 KB).
+  it('every streamed and final card fits Feishu limits and the finals carry the whole answer', async () => {
+    const bigAnswerArb = fc
+      .tuple(fc.array(blockArb, { minLength: 1, maxLength: 6 }), fc.integer({ min: 1, max: 160 }))
+      .map(([blocks, repeat]) => Array.from({ length: repeat }, () => blocks.map(renderBlock).join('\n\n')).join('\n\n'));
+    vi.useFakeTimers();
+    try {
+      await fc.assert(
+        fc.asyncProperty(bigAnswerArb, async (answer) => {
+          vi.clearAllMocks();
+          mocks.sendCardRaw.mockReset();
+          mocks.sendCardRaw.mockResolvedValueOnce({ messageId: 'om_stream' }).mockResolvedValue({ messageId: 'om_final' });
+          const handle = await start('ou_owner');
+          handle.append(answer);
+          await vi.advanceTimersByTimeAsync(1500);
+          await handle.finalize(answer);
+          const all = [...mocks.patchCardRaw.mock.calls.map((c) => c[1]), ...mocks.sendCardRaw.mock.calls.slice(1).map((c) => c[1])];
+          for (const card of all) {
+            expect(requestBytes(card)).toBeLessThanOrEqual(FEISHU_CARD_REQUEST_MAX_BYTES);
+            expect(cardMarkdown(card).split('\n').filter((l) => l === '| --- | --- |').length).toBeLessThanOrEqual(4);
+          }
+          const finals = deliveredCards().slice(mocks.patchCardRaw.mock.calls.length - 1);
+          const received = readMarkdown(finals.map(cardMarkdown).join('\n'));
+          const original = readMarkdown(answer);
+          expect(received.code).toEqual(original.code);
+          expect(received.rows).toEqual(original.rows);
+          expect(mocks.sendText).not.toHaveBeenCalled();
+        }),
+        { seed: 0x1160, numRuns: 25 },
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

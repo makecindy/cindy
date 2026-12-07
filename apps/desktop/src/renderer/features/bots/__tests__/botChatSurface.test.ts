@@ -80,9 +80,12 @@ describe('消息流的头像挂载', () => {
 describe('伙伴输入框只保留对话动作', () => {
   it('语音对话入口接入输入框，并传递可用与通话状态', () => {
     expect(sessionView).toContain('onStartVoiceConversation={voiceModeAvailable ? startVoiceMode : undefined}');
-    expect(sessionView).toContain('readVoiceCallConfiguration(voice, bot.id)');
+    expect(sessionView).toContain('readVoiceCallConfiguration(voice, bot?.id)');
     expect(sessionView).toContain('voiceConversationDisabled={voiceModeBlocked || voiceCall.open}');
     expect(sessionView).toContain('voiceConversationActive={voiceModeOpen}');
+    // 通话期间不锁定或隐藏输入框，允许用户正常打字、附带文件、发送与调节运行时控件。
+    expect(sessionView).not.toContain('inert={voiceModeOpen && voiceSurfaceAvailable}');
+    expect(sessionView).not.toContain("t('bots.voiceMode.composerPaused')");
     const voiceGate = sessionView.match(/const voiceModeBlocked = Boolean\([\s\S]*?\);/)?.[0];
     expect(voiceGate).toContain('pendingInputHandoff');
   });

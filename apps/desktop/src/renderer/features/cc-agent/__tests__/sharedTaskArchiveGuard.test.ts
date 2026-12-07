@@ -4,7 +4,6 @@ import ts from 'typescript';
 import { pickSessionIdAfterRemoval } from '../lib/sessionRemovalNavigation';
 import { describe, expect, it, vi } from 'vitest';
 import { shouldKeepCompletedTaskActive } from '../lib/taskInboxCompletion';
-import { sessionRowKey } from '../sidebar/sessionRowKey';
 import { loadActiveBoundScheduleNames } from '@/features/scheduler/lib/archiveScheduleWarning';
 import {
   deleteWorktreeWarningKey,
@@ -203,16 +202,18 @@ describe('sidebar inbox Done with a bound automation', () => {
     const handleSessionClick = vi.fn();
     const navigate = vi.fn();
     const markSessionsRead = vi.fn(async () => true);
+    const markCompletedTaskHandled = vi.fn(async (_id: string, _session: unknown) => true);
+    const toast = { warning: vi.fn(), error: vi.fn() };
     const session = { id: 'task', deviceLinkDeviceId: undefined, pinnedAt: null as string | null };
     const targets = (ids: string[]) => new Map<string, { sessionId: string }>(
       ids.map(id => [`session:${id}`, { sessionId: id }] as const),
     );
     const handler = callback('handleActionClick', {
       window: { electronAPI: { binding: { resolveSession: async () => ({ attached: false }) } } },
-      toast: { warning: vi.fn() }, t: (key: string) => key,
+      toast, t: (key: string) => key,
       sessionsByIdRef: { current: new Map([['task', session]]) }, attachedSessionIdsRef: { current: new Set() },
       isRemoteSessionWriteBlocked: () => false, archiveBlockedByRunning: () => false,
-      shouldKeepCompletedTaskActive, markSessionsRead,
+      shouldKeepCompletedTaskActive, markSessionsRead, markCompletedTaskHandled,
       viewedSessionIdRef: { current: 'task' }, handleSessionClick, navigate, pickSessionIdAfterRemoval,
       sidebarScrollRef: { current: { querySelector: () => ({ isConnected: true }) } },
       getVisibleInboxTargets: vi.fn(() => targets(remaining)).mockReturnValueOnce(targets(rows)),
@@ -222,14 +223,26 @@ describe('sidebar inbox Done with a bound automation', () => {
     return { session, run: () => {
       vi.mocked(loadActiveBoundScheduleNames).mockResolvedValue(names);
       return handler('task', 'complete');
-    }, runSessionAction, markSessionsRead, handleSessionClick, navigate };
+    }, runSessionAction, markSessionsRead, markCompletedTaskHandled, toast, handleSessionClick, navigate };
   }
   it('marks the task read and keeps it when an active automation is bound', async () => {
     const h = done(new Map([['task', ['Nightly check']]]));
     expect(await h.run()).toBe('marked-read');
     expect(h.markSessionsRead).toHaveBeenCalledWith(['task'], undefined, { announce: false });
+    expect(h.markCompletedTaskHandled).toHaveBeenCalledWith('task', h.session);
     expect(h.runSessionAction).not.toHaveBeenCalled();
     expect(h.handleSessionClick).toHaveBeenCalledWith('after');
+  });
+  // 2026-12-05 user decision: reading never settles a task, so Done that could not record the
+  // handled time on the task's computer must leave it in Pending and say so, not advance silently.
+  it('keeps Done pending and reports it when the handled time could not be recorded', async () => {
+    const h = done(new Map([['task', ['PR follow-up']]]));
+    h.markCompletedTaskHandled.mockResolvedValue(false);
+    expect(await h.run()).toBeUndefined();
+    expect(h.markSessionsRead).toHaveBeenCalledOnce();
+    expect(h.toast.error).toHaveBeenCalledWith('ccAgent.sidebar.inbox.completeFailed');
+    expect(h.runSessionAction).not.toHaveBeenCalled();
+    expect(h.handleSessionClick).not.toHaveBeenCalled();
   });
   it('keeps an individually pinned task active when Done is clicked without a bound automation', async () => {
     const h = done(new Map());
@@ -409,9 +422,6 @@ describe('archive preserves the current task until preflight and confirmation fi
       session, sessionId: session.id, deviceLinkDeviceId: session.deviceLinkDeviceId, orcaRole: undefined,
       confirmDialog,
       taskListMode: 'inbox',
-      sessionRowKey,
-      markInboxDisposition: vi.fn(() => ({ at: 0, originAt: 0, status: 'pending', origin: null })),
-      settleInboxDisposition: vi.fn(),
     };
     return {
       preflight, resolvePreflight, decision, runSessionAction, beginRemoteArchive, confirmDialog,
@@ -427,11 +437,19 @@ describe('archive preserves the current task until preflight and confirmation fi
         ));
         const handleArchive = vi.fn(callback(entry.handler, bindings, entrySource));
         const listener = callback('unsubFallback', {
-          sharedGuest: false, isArchived: false, isEmpty: false, taskListMode: 'inbox', handleArchive,
+          sharedGuest: false, isArchived: false, isEmpty: false, isInboxWorking: false, taskListMode: 'inbox', handleArchive,
         }, entrySource);
         expect(listener({ type: 'archive-or-complete-task' })).toBe(true);
         expect(handleArchive).toHaveBeenCalledWith('complete');
         await handleArchive.mock.results[0]?.value;
+      },
+      completeInHeaderWhileWorking: () => {
+        const handleArchive = vi.fn();
+        const listener = callback('unsubFallback', {
+          sharedGuest: false, isArchived: false, isEmpty: false, isInboxWorking: true, taskListMode: 'inbox', handleArchive,
+        }, entrySource);
+        expect(listener({ type: 'archive-or-complete-task' })).toBe(false);
+        expect(handleArchive).not.toHaveBeenCalled();
       },
       finish: async (confirmed: boolean) => { decision.resolve(confirmed); },
     };
@@ -456,6 +474,13 @@ describe('archive preserves the current task until preflight and confirmation fi
     await completing;
     expect(h.markSessionsRead).not.toHaveBeenCalled();
     expect(h.runSessionAction).not.toHaveBeenCalled();
+  });
+
+  // Unit regression (docs/product-rules/task-inbox.md, 2026-12-03):
+  // In Inbox mode, pressing Cmd+E on an open Working task must not trigger complete/archive.
+  it('ignores archive-or-complete-task in the window header while the task is in Inbox Working', () => {
+    const h = archiveHarness(entrypoints[1]!);
+    h.completeInHeaderWhileWorking();
   });
 
   // Unit: replaces the stale sidebar source-order assertions (CI #6863).

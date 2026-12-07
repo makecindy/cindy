@@ -3,6 +3,7 @@ vi.mock('../cardStoreDb.js', () => ({ getGhostCard: vi.fn(), upsertGhostCard: vi
 vi.mock('../../device-link/broadcast-tap.js', () => ({ captureDataOwnerBroadcastScope: vi.fn(), isDataOwnerBroadcastScopeCurrent: vi.fn(), tapWindowBroadcast: vi.fn(), getSafeDataOwnerPushStamp: vi.fn() }));
 import { createPluginIdentityRemoteProvider, createGhostCardRemoteProvider, projectGhostCardBlocks, projectRichCardParts, omitEndedPrOpenOnly, projectGhostCardActions, persistGhostCardWithRemoteChange, findGhostForRemotePluginIdentity } from '../cardRemoteResource.js';
 import { upsertGhostCard } from '../cardStoreDb.js';
+import { sanitizeGhostCardHtml } from '../cardSanitizer.js';
 import { isDataOwnerBroadcastScopeCurrent, tapWindowBroadcast } from '../../device-link/broadcast-tap.js';
 import { buildAttachmentOssRef } from '@cindy/device-link';
 import { renderMailCard } from '../mailCards';
@@ -12,11 +13,58 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
 const uploadFixture = vi.hoisted(() => ({ materialize: vi.fn() }));
 const image = `cindy-media://blobs/${'b'.repeat(64)}.png`;
 const audio = `cindy-media://blobs/${'c'.repeat(64)}.mp3`;
 const request = { ref: { collectionId: 'plugin-results', kind: 'card', id: JSON.stringify(['s', 'c']) }, client: { protocolVersion: 1, primitives: [] } };
 const context = { controllerDeviceId: 'phone' };
+
+// #14888, unit: a phone that never loaded the card needs the host decision. A later
+// owner change must invalidate the response even if the first permission check passed.
+it('reads only the task archive decision and rechecks access before returning it', async () => {
+  let current = true;
+  const authorize = vi.fn(async () => {});
+  const archiveStatus = vi.fn(async (): Promise<TaskArchiveSnapshot> => ({ status: 'ready', humanRevision: 'rev1' }));
+  const readCard = vi.fn();
+  const provider = createGhostCardRemoteProvider({ readCard, authorize, archiveStatus, captureScope: () => () => current });
+  const query = { ...request, query: 'task-auto-archive', ref: { ...request.ref, id: 's' } };
+  const response = await provider.get!(context, query);
+  expect(response.blocks?.map(block => block.data)).toEqual([{ archiveStatus: 'ready', humanRevision: 'rev1' }]);
+  expect(authorize.mock.calls).toEqual([['s'], ['s']]);
+  expect(readCard).not.toHaveBeenCalled();
+  // Only an explicit opt-out may reset the phone's archived-task cancellation cycle.
+  archiveStatus.mockResolvedValueOnce({ status: 'disabled' }).mockResolvedValueOnce({ status: 'disabled', optedOut: true });
+  const blocked = await provider.get!(context, query);
+  const optedOut = await provider.get!(context, query);
+  expect(blocked.blocks?.[0]?.data).toEqual({ archiveStatus: 'disabled', humanRevision: undefined });
+  expect(optedOut.blocks?.[0]?.data).toEqual({ archiveStatus: 'disabled', humanRevision: undefined, optedOut: true });
+  expect(optedOut.revision).not.toBe(blocked.revision);
+  archiveStatus.mockImplementationOnce(async () => { current = false; return { status: 'ready', humanRevision: 'rev1' }; });
+  await expect(provider.get!(context, query)).rejects.toThrow('Task unavailable');
+});
+
+// #14908, unit: list the persisted children of an authorized root without
+// exporting markup or another task/plugin's cards. Existing get tests cannot
+// detect an unmounted child; the smallest failure is one root and one child.
+it('discovers persisted spawned cards through the scoped resource list', async () => {
+  let current = true;
+  const list = vi.fn(async () => ['c::sp1', 'c::sp2']);
+  const authorize = vi.fn(async () => {});
+  const provider = createGhostCardRemoteProvider({
+    readCard: async () => ({ sessionId: 's', callId: 'c', ghostId: 'plugin', html: '<p>root</p>', height: 80, v: 1 }),
+    listSpawnCallIds: list,
+    authorize, captureScope: () => () => current,
+  });
+  const query = { client: request.client, collectionId: 'plugin-results', query: '["s","c"]', limit: 1 };
+  const page = await provider.list(context, query);
+  expect(page.items.map(item => item.ref.id)).toEqual(['["s","c::sp1"]']);
+  expect(page.items[0]).not.toHaveProperty('blocks');
+  expect(list).toHaveBeenCalledWith('s', 'c', 'plugin', undefined, 2);
+  expect(authorize).toHaveBeenCalledWith('s');
+  current = false;
+  await expect(provider.list(context, query)).rejects.toThrow('Card does not exist');
+});
 
 // Unit: the same card viewed by old and new phones must expose exactly one usable
 // entry. Host version alone cannot establish the viewing phone's navigation support.
@@ -387,6 +435,168 @@ describe('plugin-card-rich projection', () => {
       { id: 'prset:modelTask', label: '跟随当前任务', disabled: false },
       { id: 'prui:settings', label: 'PR 设置', disabled: false },
     ]);
+  });
+
+  // Protocol `plugin-card-structured` (2026-12-05): the Actions run card read on the phone as
+  // 「Release merged site已通过」「…已通过已结束 12/12 个步骤1 分 0 秒」, because status, progress and the
+  // job list were inline text. Phones that declare the primitive get those parts as structure; rich
+  // phones without it keep every line. Minimal input: one status mark, progress, callout and details.
+  it('moves generic structure hints out of the text block only for structured readers', async () => {
+    const card = '<div><div><span data-ghost-status="failure"><span></span></span><div><a data-ghost-link="https://github.com/o/r/actions/runs/1">Release</a></div>'
+      + '<div>o/r · main</div>'
+      + '<button data-ghost-action="x:settings" aria-label="设置"><span data-ghost-icon="settings"></span></button></div>'
+      + '<div data-ghost-progress="success,failure,queued"><div><span>失败 · 3 个作业中 1 个失败</span><span data-ghost-row-end=""><span> · </span>用时 8 分</span></div></div>'
+      + '<button data-ghost-action="x:more" data-ghost-disclosure="open" aria-label="详情"><span aria-hidden="true"></span></button>'
+      + '<div data-ghost-callout=""><div>build 失败</div><div>卡在「Compile」</div></div>'
+      + '<div data-ghost-details="">'
+      + '<button data-ghost-action="x:job:1" data-ghost-row="" data-ghost-disclosure="open" aria-label="build"><span data-ghost-status="failure"></span><span>build</span><span data-ghost-row-end="">2 分</span></button>'
+      + '<div data-ghost-row="2"><span data-ghost-status="success"></span>Checkout</div>'
+      + '<div>#1 · 最后检查 16:05</div>'
+      + '<button data-ghost-action="x:refresh" aria-label="刷新"><span data-ghost-icon="refresh-cw"></span>刷新</button></div>'
+      + '<button data-ghost-link="https://github.com/o/r/actions/runs/1/job/2" data-ghost-primary="" aria-label="查看失败日志"><span data-ghost-icon="file-text"></span>查看失败日志</button></div>';
+    const sanitized = sanitizeGhostCardHtml(card);
+    if (!sanitized.ok) throw new Error(sanitized.reason);
+    const stored = sanitized.html;
+    const readAs = async (primitives: string[]) => {
+      const resource = await createGhostCardRemoteProvider({
+        // Stored cards are sanitizer output, so read the same: plugin-written ARIA does not survive it.
+        readCard: async () => ({ sessionId: 's', callId: 'c', ghostId: 'github', html: stored, v: 2, height: 100 }),
+        authorize: async () => {}, captureScope: () => () => true,
+        interactions: { externalLinks: () => true, dispatch: vi.fn(async () => true) },
+      }).get!(context, { ...request, client: { protocolVersion: 1, primitives } });
+      const data = resource.blocks?.find(block => block.id === 'actions')?.data as Record<string, unknown>;
+      const text = resource.blocks?.find(block => block.id === 'text')?.fallbackMarkdown.replace(/\\(.)/g, '$1');
+      return { lines: text?.split('\n').filter(Boolean), data };
+    };
+    const rich = ['plugin-card-actions', 'plugin-card-forms', 'plugin-card-rich'];
+    const older = await readAs(rich);
+    // Older readers keep the progress and its end on one line; the separator is the plugin's.
+    expect(older.lines).toEqual(['Release', 'o/r · main', '失败 · 3 个作业中 1 个失败 · 用时 8 分', 'build 失败', '卡在「Compile」', 'Checkout', '#1 · 最后检查 16:05', '查看失败日志']);
+    expect(older.data).not.toHaveProperty('structured');
+    expect((older.data.items as Array<Record<string, unknown>>).find(item => item.id === 'x:more')).toEqual({ id: 'x:more', label: '详情', disabled: false });
+
+    const structured = await readAs([...rich, 'plugin-card-structured']);
+    // The labelled log link is drawn as a control from its label, so its inner text leaves the text too.
+    expect(structured.lines).toEqual(['Release', 'o/r · main']);
+    expect(structured.data.structured).toEqual({
+      status: 'failure',
+      progress: { segments: ['success', 'failure', 'queued'], lines: ['失败 · 3 个作业中 1 个失败'], end: '用时 8 分' },
+      callout: ['build 失败', '卡在「Compile」'],
+      details: [
+        { row: { status: 'failure', lines: ['build'], end: '2 分', level: 1, action: 'x:job:1', open: true } },
+        { row: { status: 'success', lines: ['Checkout'], level: 2 } },
+        { text: '#1 · 最后检查 16:05' },
+        { action: 'x:refresh' },
+      ],
+    });
+    expect(structured.data.items).toEqual([
+      { id: 'link:0', label: 'Release', url: 'https://github.com/o/r/actions/runs/1', disabled: false },
+      { id: 'x:settings', label: '设置', disabled: false, icon: 'settings', iconOnly: true },
+      { id: 'x:more', label: '详情', disabled: false, disclosure: 'open' },
+      { id: 'x:job:1', label: 'build', disabled: false, displayParts: ['build', '2 分'], disclosure: 'open', zone: 'details' },
+      { id: 'x:refresh', label: '刷新', disabled: false, icon: 'refresh-cw', zone: 'details' },
+      { id: 'link:5', label: '查看失败日志', url: 'https://github.com/o/r/actions/runs/1/job/2', disabled: false, icon: 'file-text', primary: true },
+    ]);
+  });
+
+  // Review of the structured projection (2026-12-05): whatever leaves the text block must reach the phone
+  // as structure or a control, and nothing the phone would not draw may leave. Minimal inputs, one per rule.
+  it('cuts text only for parts the structured phone draws', () => {
+    const status = '<span data-ghost-status="success"></span><div>Release</div>';
+    // A control inside a row stays a control (in the details zone), not part of the row's text.
+    const rowHtml = status + '<div data-ghost-details=""><div data-ghost-row=""><span data-ghost-status="failure"></span><span>deploy</span>'
+      + '<button data-ghost-action="x:retry" aria-label="重试">重试</button></div></div>';
+    const row = projectRichCardParts(rowHtml, { structured: true });
+    expect(row.structured?.details).toEqual([{ row: { status: 'failure', lines: ['deploy'], level: 1 } }]);
+    expect(projectGhostCardActions(rowHtml, false, row, false, true)).toEqual([{ id: 'x:retry', label: '重试', disabled: false, zone: 'details' }]);
+    // A row end inside the status mark is not the row's end.
+    expect(projectRichCardParts(status + '<div data-ghost-details=""><div data-ghost-row=""><span data-ghost-status="running"><span data-ghost-row-end="">x</span></span>'
+      + '<span>build</span><span data-ghost-row-end="">3 分</span></div></div>', { structured: true }).structured?.details)
+      .toEqual([{ row: { status: 'running', lines: ['build'], end: '3 分', level: 1 } }]);
+    // The progress caption keeps up to four lines on both sides.
+    expect(projectRichCardParts('<div data-ghost-progress="success"><div>a</div><div>b</div><div>c</div><div>d</div><div>e</div></div>', { structured: true })
+      .structured?.progress?.lines).toEqual(['a', 'b', 'c', 'd']);
+    // Empty details are not sent, so nothing is cut for them.
+    const empty = projectRichCardParts(status + '<div data-ghost-details=""><span></span></div>', { structured: true });
+    expect(empty.structured).toEqual({ status: 'success' });
+    // A link button's text stays when links do not reach the phone.
+    const link = status + '<button data-ghost-link="https://github.com/o/r" aria-label="打开">打开</button>';
+    expect(projectRichCardParts(link, { structured: true, externalLinks: false }).textHtml).toContain('打开</button>');
+    expect(projectRichCardParts(link, { structured: true, externalLinks: true }).textHtml).not.toContain('打开</button>');
+    // PR status slots keep the card on the regular layout.
+    expect(projectRichCardParts(status + '<div data-ghost-pr-status="o/r#1"><div>CI</div></div>', { structured: true }).structured).toBeUndefined();
+    // PR settings inside cut details leave the text once, without the panel title coming back.
+    const settings = projectRichCardParts(status + '<div data-ghost-details=""><div>说明</div><div data-ghost-pr-settings="PR 设置"><div>行</div></div></div><div>尾</div>', { structured: true });
+    expect(settings.textHtml).toBe('<span data-ghost-status="success"></span><div>Release</div><div>尾</div>');
+  });
+
+  it.each([false, true])('keeps only non-projected control text in structured regions (external links: %s)', externalLinks => {
+    const link = '<a data-ghost-link="https://example.com/">文档</a>';
+    const button = '<button data-ghost-action="x:retry">重试</button>';
+    const html = '<div data-ghost-progress="success">进度 <span data-ghost-row-end="">3 分 ' + button + '</span></div>'
+      + '<div data-ghost-callout="">说明 ' + link + ' ' + button + '</div>'
+      + '<div data-ghost-details=""><div data-ghost-row="">详情 ' + link + '</div></div>';
+    const rich = projectRichCardParts(html, { structured: true, externalLinks });
+    expect(rich.structured).toEqual({
+      progress: { segments: ['success'], lines: ['进度'], end: '3 分' },
+      callout: [externalLinks ? '说明' : '说明 文档'],
+      details: [{ row: { lines: [externalLinks ? '详情' : '详情 文档'], level: 1 } }],
+    });
+    expect(projectGhostCardActions(html, externalLinks, rich, false, true).filter(item => item.url).map(item => item.label))
+      .toEqual(externalLinks ? ['文档', '文档'] : []);
+  });
+
+  it('keeps the label of a detail control beyond the projected control limit', () => {
+    const html = Array.from({ length: 64 }, (_, index) => '<button data-ghost-action="x:' + index + '">操作</button>').join('')
+      + '<div data-ghost-details=""><div data-ghost-row="">详情 <button data-ghost-action="x:more">后续步骤</button></div></div>';
+    const rich = projectRichCardParts(html, { structured: true });
+    expect(rich.structured?.details).toEqual([{ row: { lines: ['详情 后续步骤'], level: 1 } }]);
+    expect(projectGhostCardActions(html, false, rich, false, true)).toHaveLength(64);
+  });
+
+  it.each([false, true])('preserves link labels and detail order (native task links: %s)', sessionLinks => {
+    const html = '<div data-ghost-progress="success">状态 <a data-ghost-link="https://example.com/log" aria-label="打开日志"><span data-ghost-icon="file-text">↗</span>日志</a></div>'
+      + '<div data-ghost-details=""><div>开始</div><a data-ghost-link="https://example.com/docs" aria-label="访问文档"><span>使用</span><span>说明</span></a>'
+      + '<div>中间</div><button data-ghost-action="x:session" data-ghost-session-link="cindy://session/target" aria-label="打开任务"><span data-ghost-icon="external-link">↗</span><span>原</span><span>任务</span></button><div>末尾</div></div>'
+      + '<button data-ghost-action="link:1">插件按钮</button>';
+    const rich = projectRichCardParts(html, { structured: true, externalLinks: true, sessionLinks });
+    const items = projectGhostCardActions(html, true, rich, sessionLinks, true);
+    expect(rich.structured?.progress?.lines).toEqual(['状态']);
+    expect(rich.structured?.details).toEqual([
+      { text: '开始' }, { action: 'link:1:1' }, { text: '中间' },
+      { action: sessionLinks ? 'link:2' : 'x:session' }, { text: '末尾' },
+    ]);
+    expect(items).toMatchObject([
+      { id: 'link:0', label: '打开日志', icon: 'file-text', displayParts: ['日志'] },
+      { id: 'link:1:1', label: '访问文档', displayParts: ['使用说明'] },
+      { id: sessionLinks ? 'link:2' : 'x:session', label: '打开任务', icon: 'external-link', displayParts: sessionLinks ? ['原任务'] : ['原', '任务'] },
+      { id: 'link:1', label: '插件按钮' },
+    ]);
+  });
+
+  it('projects managed media independently of structured text cuts, after card visibility filters', async () => {
+    const model = 'cindy-media://blobs/' + 'd'.repeat(64) + '.glb';
+    const closedOnly = 'cindy-media://blobs/' + 'e'.repeat(64) + '.png';
+    const sanitized = sanitizeGhostCardHtml('<h2>结果</h2>'
+      + '<div data-ghost-progress="success">进度<img src="' + image + '"></div>'
+      + '<div data-ghost-callout="">说明<div data-ghost-audio="' + audio + '"></div></div>'
+      + '<div data-ghost-details="">详情<img src="' + image + '" data-ghost-model="' + model + '"></div>'
+      + '<div data-ghost-pr-open-only="o/r#1"><img src="' + closedOnly + '"></div>');
+    if (!sanitized.ok) throw new Error(sanitized.reason);
+    const provider = createGhostCardRemoteProvider({
+      readCard: async () => ({ sessionId: 's', callId: 'c', ghostId: 'example', html: sanitized.html, v: 2, height: 80 }),
+      authorize: async () => {}, captureScope: () => () => true,
+      interactions: { externalLinks: () => false, dispatch: async () => true },
+      prStatus: async () => ({ ok: true, status: 'merged' } as never),
+    });
+    for (const structured of [false, true]) {
+      const result = await provider.get!(context, { ...request, client: { protocolVersion: 1,
+        primitives: ['plugin-card-actions', 'plugin-card-forms', 'plugin-card-rich', ...(structured ? ['plugin-card-structured'] : [])] } });
+      expect(result.blocks?.filter(block => block.id.startsWith('asset-')).map(block => [block.primitive, block.data]))
+        .toEqual([['image', { url: image }], ['audio', { url: audio }], ['file', { url: model }]]);
+      const text = result.blocks?.find(block => block.id === 'text')?.fallbackMarkdown;
+      expect(text?.split(/\n+/)).toEqual(structured ? ['结果'] : ['结果', '进度', '说明', '详情']);
+    }
   });
 
   // Rule (2026-11-06): parts that only hold while the PR is open leave the phone card once the title

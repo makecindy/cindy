@@ -246,6 +246,20 @@ describe('codexAccountUsageLimit', () => {
 });
 
 describe('claudeAccountUsageLimit', () => {
+  it('expires overage at its own plan reset without ignoring another exhausted window', () => {
+    const snapshot = {
+      fiveHour: { utilization: 92, resetsAt: RESET_5H },
+      usingOverage: true,
+      representativeClaim: 'five_hour',
+    };
+    expect(claudeAccountUsageLimit(snapshot, null, RESET_5H * 1000 - 1))
+      .toEqual({ limited: true, resetAtMs: RESET_5H * 1000 });
+    expect(claudeAccountUsageLimit(snapshot, null, RESET_5H * 1000))
+      .toEqual({ limited: false, resetAtMs: null });
+    expect(claudeAccountUsageLimit({ ...snapshot, sevenDay: { utilization: 100, resetsAt: RESET_WEEK } }, null, RESET_5H * 1000))
+      .toEqual({ limited: true, resetAtMs: RESET_WEEK * 1000 });
+  });
+
   it('treats the rejected headers window as exhausted', () => {
     expect(
       claudeAccountUsageLimit({

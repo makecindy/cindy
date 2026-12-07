@@ -20,7 +20,7 @@ export interface BotGroupMentionMember {
   /** Chat Server's undecorated name, so an existing @name still resolves. */
   displayName?: string;
   nickname?: string | null;
-  /** Alternate full names (not short aliases), e.g. 「伙伴名 (主人)」 from earlier messages. */
+  /** Alternate full names (not short aliases), e.g. 「伙伴名 (所属用户)」 from earlier messages. */
   aliases?: readonly string[];
 }
 
@@ -359,6 +359,65 @@ export function botGroupReplyMention(
   return { ...next, tracked: picks };
 }
 
+/**
+ * Insert a manual `@member ` at the current selection/caret (preserving the draft and adding a
+ * leading space when needed so the mention boundary stays valid). Skips inserting a duplicate
+ * immediately after an identical mention of the same member, while still allowing sequential
+ * mentions of distinct namesakes.
+ */
+export function insertBotGroupMemberMention(
+  text: string,
+  tracked: readonly BotGroupTrackedMention[],
+  selection: { start: number; end: number },
+  member: BotGroupMentionMember | undefined,
+): { text: string; caret: number; tracked: BotGroupTrackedMention[]; duplicated: boolean } | null {
+  const label = member?.name.trim();
+  if (!member || !label) return null;
+  const start = Math.max(0, Math.min(selection.start, text.length));
+  const end = Math.max(start, Math.min(selection.end, text.length));
+  if (start === end) {
+    const probeEnd = start > 0 && text[start - 1] === ' ' ? start - 1 : start;
+    const endingPick = tracked.find(
+      pick => pick.start + 1 + pick.label.trim().length === probeEnd && validPickedLabel(text, pick),
+    );
+    if (endingPick) {
+      if (endingPick.botId === member.botId) {
+        return { text, caret: start, tracked: [...tracked], duplicated: true };
+      }
+    } else {
+      const tokenStart = probeEnd - 1 - label.length;
+      if (
+        tokenStart >= 0
+        && isMentionStart(text, tokenStart)
+        && text.slice(tokenStart, probeEnd) === `@${label}`
+        && endsAtBoundary(label, text[probeEnd])
+      ) {
+        // The text is already present, but a typed namesake still needs the selected identity.
+        return { text, caret: start, tracked: [...tracked, { botId: member.botId, label, start: tokenStart }], duplicated: false };
+      }
+    }
+  }
+  const needsLeadSpace = start > 0 && !/\s$/.test(text.slice(0, start));
+  const mentionStart = start + (needsLeadSpace ? 1 : 0);
+  const before = text.slice(0, start) + (needsLeadSpace ? ' ' : '');
+  const after = text.slice(end);
+  const hasTrailingSpace = after.startsWith(' ');
+  const inserted = hasTrailingSpace ? `@${label}` : `@${label} `;
+  const nextText = before + inserted + after;
+  const caret = mentionStart + inserted.length + (hasTrailingSpace ? 1 : 0);
+  const delta = nextText.length - text.length;
+  const nextTracked = tracked
+    .flatMap(pick => {
+      const pickEnd = pick.start + 1 + pick.label.trim().length;
+      if (pickEnd <= start) return [pick];
+      if (pick.start >= end) return [{ ...pick, start: pick.start + delta }];
+      return [];
+    })
+    .filter(pick => validPickedLabel(nextText, pick));
+  nextTracked.push({ botId: member.botId, label, start: mentionStart });
+  return { text: nextText, caret, tracked: nextTracked, duplicated: false };
+}
+
 export interface BotGroupTextSegment {
   text: string;
   mention: boolean;
@@ -375,6 +434,47 @@ export function botGroupMentionRanges(text: string, rawLabel: string): { start: 
     if (isMentionStart(text, start) && endsAtBoundary(label, text[end])) ranges.push({ start, end });
   }
   return ranges;
+}
+
+/** Localized broadcast mention labels the composer can insert, plus common typed forms. */
+export const BOT_GROUP_BROADCAST_MENTION_LABELS = [
+  '所有人', '所有伙伴', '所有夥伴', '诸人', '诸同伴', '众人', '諸人', '諸同伴', '眾人',
+  '全員', 'すべての仲間', '모두', '모든 동반자', 'Everyone', 'All buddies',
+  'Alle', 'Alle Freunde', 'Todos', 'Todos los amigos', 'Todos os amigos',
+  'Tout le monde', 'Tous les amis', 'Semua orang', 'Semua Rekan',
+  'all', 'all bots', 'bots',
+] as const;
+
+const LEADING_MENTION_SEPARATORS = /^[\s,，:：、]+/;
+
+/**
+ * Strip leading `@member` / broadcast mentions from a group message before using it as a
+ * task title seed (e.g. `@小助理 排查 429` -> `排查 429`), while leaving mid-sentence
+ * mentions and arbitrary `@scope/pkg` or `@decorator` tokens untouched.
+ */
+export function stripLeadingBotGroupMentions(
+  text: string,
+  input: {
+    members: readonly BotGroupMentionMember[];
+    allLabels?: readonly string[];
+    allBotLabels?: readonly string[];
+  },
+): string {
+  const entries = buildLabelEntries(input.members, input.allLabels ?? [], input.allBotLabels);
+  let rest = text.trim();
+  while (rest.startsWith('@') || rest.startsWith('＠')) {
+    const entry = entries.find((candidate) => {
+      const len = candidate.label.length;
+      const next = rest[1 + len];
+      if (next === '/' || !endsAtBoundary(candidate.label, next)) return false;
+      return candidate.all || candidate.allBots
+        ? rest.slice(1, 1 + len).toLocaleLowerCase() === candidate.label.toLocaleLowerCase()
+        : rest.startsWith(candidate.label, 1);
+    });
+    if (!entry) break;
+    rest = rest.slice(1 + entry.label.length).replace(LEADING_MENTION_SEPARATORS, '');
+  }
+  return rest;
 }
 
 /** Split message text so `@name` tokens can be shown as mention chips. */

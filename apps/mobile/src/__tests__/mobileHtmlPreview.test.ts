@@ -684,14 +684,18 @@ describe("on-demand mobile HTML previews", () => {
     expect(deps.deleteOssObject).toHaveBeenCalledOnce();
   });
 
-  it("keeps SSH identity and rejects an entry outside its workdir", async () => {
+  it.each([
+    ["/project/site/index.html", "/project/site"],
+    ["/other/index.html", "/other"],
+  ])("keeps SSH identity and enforces baseDir for %s in on-demand mode", async (entryPath, expectedBaseDir) => {
     const { deps } = setup();
     const ssh = { workdir: "/project", remoteHostId: "ssh-a", sessionId: "session-a" };
-    await expect(prepareMobileHtmlPreview("/other/index.html", { ...deps, ssh }, new AbortController().signal)).rejects.toThrow("OUTSIDE_WORKDIR");
-    const preview = await prepareMobileHtmlPreview("/project/site/index.html", { ...deps, ssh }, new AbortController().signal);
+    const preview = await prepareMobileHtmlPreview(entryPath, { ...deps, ssh }, new AbortController().signal);
     request("ssh", "index.html");
     await vi.waitFor(() => expect(mocks.resolveRequest).toHaveBeenCalledOnce());
+    expect(mocks.remote.mock.calls[0][1]).toBe(entryPath);
     expect(mocks.remote.mock.calls[0][2]).toEqual(ssh);
+    expect(mocks.remote.mock.calls[0][4]).toMatchObject({ baseDir: expectedBaseDir });
     await preview.close();
   });
 });

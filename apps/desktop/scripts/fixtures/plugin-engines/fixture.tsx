@@ -2,6 +2,8 @@ import { ANTIGRAVITY_MARK_DATA_URL } from '@cindy/maker-shared/branding';
 import { useState } from 'react';
 import type { ProviderView } from '@cindy/model-providers';
 import { mountPage, subscription } from '../../ui-page/harness';
+import { getDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
+import { beginProvidersRefresh, commitProvidersSnapshot } from '../../../src/renderer/lib/providersSnapshotStore';
 import { ModelSelector, ModelSelectorContent } from '../../../src/renderer/components/new-chat/ModelSelector';
 import type { PluginEngineView } from '../../../src/shared/pluginEngines';
 import type { PluginEngineSelection } from '../../../src/renderer/lib/pluginEngineSelection';
@@ -211,8 +213,6 @@ function AntigravityQuotaPicker({ quick = false }: { quick?: boolean }) {
     <main className="mx-auto w-full max-w-[720px] p-3">
       <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-primary)] p-2">
         <ModelSelectorContent purpose="chat"
-          providersOverride={providers}
-          providersOverrideState={{ status: 'ready', refresh: () => {} }}
           modelId="claude-opus-5"
           effort="medium"
           currentProviderId="anthropic"
@@ -259,9 +259,21 @@ function AntigravityTask() {
   );
 }
 
+const owner = getDataOwnerGeneration();
+const providerSnapshot = {
+  dataOwnerId: owner.dataOwnerId,
+  ownerGeneration: owner.generation,
+  providers,
+  providerOrder: providers.map((provider) => provider.id),
+};
+commitProvidersSnapshot(beginProvidersRefresh(), providerSnapshot);
+
 void mountPage({
   host: {
     maker: {
+      listProviders: async () => providerSnapshot,
+      requestProviderModelsAutoRefresh: async () => undefined,
+      listAvailableAgents: async () => ['claude-code'],
       getModelContextLimit: async () => ({ limit: 200000, isCustomized: false }),
       onProvidersChanged: subscription('providersChanged'),
       getPluginEngineUsage: async (engineKey: string) => {
@@ -270,10 +282,10 @@ void mountPage({
           return {
             updatedAt: now,
             windows: [
-              { label: 'Gemini Models · weekly', remainingPercent: 89.23, resetsAt: now + 6 * 86_400_000, windowMinutes: 10080 },
-              { label: 'Gemini Models · 5h', remainingPercent: 56.93, resetsAt: now + 75 * 60_000, windowMinutes: 300 },
-              { label: 'Claude and GPT models · weekly', remainingPercent: 24.4, resetsAt: now + 4 * 86_400_000, windowMinutes: 10080 },
-              { label: 'Claude and GPT models · 5h', remainingPercent: 100, windowMinutes: 300 },
+              { label: 'Gemini Models · weekly', remainingPercent: 19, resetsAt: now + 93 * 3_600_000, windowMinutes: 10080 },
+              { label: 'Gemini Models · 5h', remainingPercent: 97, resetsAt: now + 184 * 60_000, windowMinutes: 300 },
+              { label: 'Claude and GPT models · weekly', remainingPercent: 50, resetsAt: now + 164 * 3_600_000, windowMinutes: 10080 },
+              { label: 'Claude and GPT models · 5h', remainingPercent: 0, resetsAt: now + 92 * 60_000, windowMinutes: 300 },
             ],
           };
         }

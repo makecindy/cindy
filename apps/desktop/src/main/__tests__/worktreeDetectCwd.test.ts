@@ -217,10 +217,15 @@ describe('detectCwd → isInsideWorktree (I-1 fix)', () => {
     }
   });
 
-  // #13175, unit tier: realpath ENOENT used to launch Git in the missing cwd
+  // #13175, unit tier: realpath ENOENT/ENOTDIR used to launch Git in the invalid cwd
   // despite returning the correct status. Only the installation check can succeed.
-  it.each([true, false])('preserves missing-directory results when gitInstalled=%s', async (gitInstalled) => {
-    realpathMock.mockRejectedValueOnce(Object.assign(new Error('missing directory'), { code: 'ENOENT' }));
+  it.each([
+    { code: 'ENOENT', gitInstalled: true },
+    { code: 'ENOENT', gitInstalled: false },
+    { code: 'ENOTDIR', gitInstalled: true },
+    { code: 'ENOTDIR', gitInstalled: false },
+  ])('preserves invalid-directory results on $code when gitInstalled=$gitInstalled', async ({ code, gitInstalled }) => {
+    realpathMock.mockRejectedValueOnce(Object.assign(new Error(`invalid directory (${code})`), { code }));
     gitExecMock.mockImplementation(async (args: readonly string[]) => {
       if (gitInstalled && args[0] === '--version') return { stdout: 'git version 2.45.0\n', stderr: '' };
       throw new GitExecError({ args, exitCode: null, stderr: '', stdout: '',
@@ -842,10 +847,12 @@ describe('detectCwd → isInsideWorktree (I-1 fix)', () => {
       expect(await detectCwd(nonGitDir)).toMatchObject({ isGitRepo: true, repoRoot: nonGitDir });
       expect(gitExecMock).toHaveBeenCalledTimes(callsBeforeNonGit + 2);
 
-      // Within TTL: hits cache (0 spawns); after TTL (5s) expires, probe refreshes.
+      // Within stat-validated 60s TTL (e.g. composing a prompt for 30s): hits cache (0 spawns);
+      // after TTL expires, probe refreshes.
+      await vi.advanceTimersByTimeAsync(30_000);
       expect(await detectCwd(nonGitDir)).toMatchObject({ isGitRepo: true, repoRoot: nonGitDir });
       expect(gitExecMock).toHaveBeenCalledTimes(callsBeforeNonGit + 2);
-      await vi.advanceTimersByTimeAsync(5_001);
+      await vi.advanceTimersByTimeAsync(30_001);
       gitExecMock.mockResolvedValueOnce({ stdout: `${nonGitDir}\nmain\n.git\n.git\n`, stderr: '' });
       await detectCwd(nonGitDir);
       expect(gitExecMock).toHaveBeenCalledTimes(callsBeforeNonGit + 3);

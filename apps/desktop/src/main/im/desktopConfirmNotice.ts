@@ -13,7 +13,7 @@
  * 本文件只放纯逻辑(零 db 依赖,electron 仅经界面语言模块间接引入且单测有桩,单测直接引);生产接线在
  * desktopConfirmNoticeWiring.ts(按 architecture-invariants §2 顶层静态 import)。
  *
- * 提示文案跟随主人的 Cindy 界面语言(`imBot.text.shared.desktopConfirm.*`),发送时现取。
+ * 提示文案跟随用户的 Cindy 界面语言(`imBot.text.shared.desktopConfirm.*`),发送时现取。
  */
 
 import type { GhostGrantLane } from '../cindy-brain/ghostGrantConfirmBridge';
@@ -31,7 +31,7 @@ export function desktopConfirmSubject(subject: DesktopConfirmSubject): string {
 
 /**
  * 文件授权确认桥的卡片称呼按 lane 区分:reveal_path 是 Agent 想知道媒体文件在电脑上的
- * 位置,不涉及插件拿文件,叫「插件文件授权」主人看不懂。
+ * 位置,不涉及插件拿文件,叫「插件文件授权」用户看不懂。
  */
 export function ghostGrantConfirmSubject(lane: GhostGrantLane): DesktopConfirmSubject {
   return lane === 'reveal_path' ? 'mediaPathReveal' : 'pluginFileGrant';

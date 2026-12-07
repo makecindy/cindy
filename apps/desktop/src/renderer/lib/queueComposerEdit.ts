@@ -159,15 +159,16 @@ function agentReferenceNode(reference: AgentInputReference, sourceText: string):
   };
 }
 
-function mentionWireText(mention: AgentInputMention): string {
-  if (mention.type === 'dir') return `@${formatMentionRef(`${mention.path}/`)}`;
+function mentionWireText(mention: AgentInputMention, forceQuote = false): string {
+  const format = (path: string) => `@${formatMentionRef(path, { forceQuote })}`;
+  if (mention.type === 'dir') return format(`${mention.path}/`);
   if (mention.type === 'agent') {
     const path = mention.path.includes('/')
       ? mention.path
       : mention.path.replace(/\.md$/, '');
-    return `@${formatMentionRef(path)}`;
+    return format(path);
   }
-  return `@${formatMentionRef(mention.path)}`;
+  return format(mention.path);
 }
 
 function collectInlineReplacements(entry: QueuedMessage, text: string): InlineReplacement[] {
@@ -210,7 +211,13 @@ function collectInlineReplacements(entry: QueuedMessage, text: string): InlineRe
   }
 
   const mentionsByWireText = new Map<string, AgentInputMention>();
-  for (const mention of entry.mentions ?? []) mentionsByWireText.set(mentionWireText(mention), mention);
+  for (const mention of entry.mentions ?? []) {
+    // Inline serialization force-quotes an otherwise simple path when prose
+    // punctuation immediately follows it. Accept both current wire spellings
+    // when rebuilding a queued message so editing does not discard the chip.
+    mentionsByWireText.set(mentionWireText(mention), mention);
+    mentionsByWireText.set(mentionWireText(mention, true), mention);
+  }
   for (const [wireText, mention] of mentionsByWireText) {
     let start = text.indexOf(wireText);
     while (start >= 0) {

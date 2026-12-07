@@ -62,6 +62,61 @@ interface InFlightRead {
   deviceEpoch: number;
   version: number;
   promise: Promise<PluginResourceSnapshot>;
+  activeConsumers: Set<() => boolean>;
+}
+
+// Child discovery can mount hundreds of cold cards. Keep those GETs out of the
+// transport's 12-active/128-queued admission burst; ordinary roots keep their
+// existing path. Pending work is bounded by the execution card-store ceiling.
+const MAX_ACTIVE_SPAWN_READS = 4;
+const MAX_QUEUED_SPAWN_READS = 5000;
+interface QueuedSpawnRead {
+  current(): boolean;
+  run(): Promise<PluginResourceSnapshot>;
+  resolve(value: PluginResourceSnapshot): void;
+  reject(error: Error): void;
+}
+interface SpawnReadQueue { active: number; pending: Map<string, QueuedSpawnRead> }
+const spawnReadQueues = new Map<string, SpawnReadQueue>();
+
+function drainSpawnReads(deviceId: string, queue: SpawnReadQueue): void {
+  while (queue.active < MAX_ACTIVE_SPAWN_READS && queue.pending.size) {
+    const [binding, job] = queue.pending.entries().next().value!;
+    queue.pending.delete(binding);
+    if (!job.current()) { job.reject(new Error(PLUGIN_RESOURCE_SUPERSEDED_ERROR)); continue; }
+    queue.active += 1;
+    void Promise.resolve().then(() => {
+      if (!job.current()) throw new Error(PLUGIN_RESOURCE_SUPERSEDED_ERROR);
+      return job.run();
+    }).then(job.resolve, job.reject).finally(() => {
+      queue.active -= 1;
+      drainSpawnReads(deviceId, queue);
+    });
+  }
+  if (!queue.active && !queue.pending.size && spawnReadQueues.get(deviceId) === queue) spawnReadQueues.delete(deviceId);
+}
+
+function readSpawnCard(
+  meta: PluginResourceCacheMeta, current: () => boolean, run: () => Promise<PluginResourceSnapshot>,
+): Promise<PluginResourceSnapshot> {
+  if (meta.collectionId !== 'plugin-results' || meta.kind !== 'card' || !meta.initialCallId.includes('::sp')) return run();
+  return new Promise((resolve, reject) => {
+    const queue = spawnReadQueues.get(meta.deviceId) ?? { active: 0, pending: new Map<string, QueuedSpawnRead>() };
+    const previous = queue.pending.get(meta.binding);
+    if (previous) { queue.pending.delete(meta.binding); previous.reject(new Error(PLUGIN_RESOURCE_SUPERSEDED_ERROR)); }
+    if (queue.pending.size >= MAX_QUEUED_SPAWN_READS) {
+      for (const [key, job] of queue.pending) {
+        if (!job.current()) {
+          queue.pending.delete(key);
+          job.reject(new Error(PLUGIN_RESOURCE_SUPERSEDED_ERROR));
+        }
+      }
+    }
+    if (queue.pending.size >= MAX_QUEUED_SPAWN_READS) { reject(new Error('Too many pending plugin cards')); return; }
+    spawnReadQueues.set(meta.deviceId, queue);
+    queue.pending.set(meta.binding, { current, run, resolve, reject });
+    drainSpawnReads(meta.deviceId, queue);
+  });
 }
 
 const entries = new Map<string, CachedPluginResource>();
@@ -280,6 +335,7 @@ export function beginPluginResourceRead(
   options: {
     force: boolean;
     connectionEpoch: number;
+    isActive?: () => boolean;
     loader: (isStillCurrent: () => boolean) => Promise<PluginResourceSnapshot>;
   },
 ): PluginResourceReadHandle {
@@ -296,6 +352,7 @@ export function beginPluginResourceRead(
       pending.deviceEpoch === currentDeviceEpoch &&
       pending.version === (requestVersions.get(meta.binding) ?? 0)
     ) {
+      pending.activeConsumers.add(options.isActive ?? (() => true));
       return {
         promise: pending.promise,
         joined: true,
@@ -311,6 +368,7 @@ export function beginPluginResourceRead(
   activeReads.count += 1;
   activeReadCounts.set(meta.binding, activeReads);
   const handleRef = { clearEpoch: epoch, deviceEpoch: currentDeviceEpoch, version };
+  const activeConsumers = new Set([options.isActive ?? (() => true)]);
   const isStillCurrent = () =>
     isPluginResourceReadCurrent(
       meta.binding,
@@ -321,7 +379,9 @@ export function beginPluginResourceRead(
       version,
     );
   const promise = Promise.resolve()
-    .then(() => options.loader(isStillCurrent))
+    .then(() => readSpawnCard(meta,
+      () => isStillCurrent() && [...activeConsumers].some(isActive => isActive()),
+      () => options.loader(isStillCurrent)))
     .then(
       (snapshot) => {
         commitPluginResourceCache(meta, snapshot, handleRef, options.connectionEpoch);
@@ -342,6 +402,7 @@ export function beginPluginResourceRead(
     deviceEpoch: currentDeviceEpoch,
     version,
     promise,
+    activeConsumers,
   });
   void promise
     .finally(() => {

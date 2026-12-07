@@ -1062,3 +1062,66 @@ it('keeps a pending local uninstall valid after reporting-root backfill without 
   expect(ledger.markRemovedRecordIfUnchanged(captured, 'user-1')).toBe(true);
   expect(ledger.installationForPlugin(captured)).toMatchObject({ installed: false, serverRoot: 'https://original' });
 });
+
+/* 测试价值（PR 2 性能报告 CN-PWJZ-9JN8 / CN-KYEH-YGRJ：账本内容验正解析复用，不跳过读盘且立即感知外部篡改/损坏/删除）
+ * - 生产入口与可观察结果：PluginMarketLedger.lookupInstallationForAuthorization 重复读同一账本时仍新鲜读盘、但复用已验正的解析结果
+ *   （JSON.parse 次数不再增长）；同长度原地篡改、写坏 JSON 或删除文件时立即失效并反映最新磁盘状态；返回记录深度冻结不可被外部污染。
+ * - 规则依据：docs/dev-rules/plugin-security-and-authoring.md §3（绝不凭 mtime/inode/时间窗口跳过验盘）。
+ * - 现有覆盖缺口：此前无账本解析复用与同长度篡改即时失效断言。
+ * - 最小失败输入：连续读取同一账本两次，随后执行冻结后写路径、同长度改写 releaseId、写坏 JSON、删除账本文件。
+ * - tier：unit（临时目录，毫秒级）。
+ * - 实测耗时：~1.2s（整个 ledger.test.ts 墙钟，单条用例 < 20ms）。
+ */
+it('reuses content-verified parsed ledger files without skipping disk reads and invalidates on same-length tamper, corruption, or deletion', () => {
+  const { ledger, filePath } = harness();
+  ledger.upsertInstallation(record({ ghostId: 'helper', namespace: null, releaseId: 'rel-1000' }));
+
+  const first = ledger.lookupInstallationForAuthorization({ ghostId: 'helper', namespace: null });
+  expect(first.kind).toBe('found');
+  if (first.kind !== 'found') throw new Error('expected found');
+  expect(Object.isFrozen(first.record)).toBe(true);
+
+  const parseSpy = vi.spyOn(JSON, 'parse');
+  const readSpy = vi.spyOn(fs, 'readFileSync');
+  try {
+    for (let index = 0; index < 5; index += 1) {
+      const hit = ledger.lookupInstallationForAuthorization({ ghostId: 'helper', namespace: null });
+      expect(hit.kind).toBe('found');
+      if (hit.kind === 'found') expect(hit.record.releaseId).toBe('rel-1000');
+    }
+    expect(readSpy).toHaveBeenCalled();
+    expect(parseSpy).not.toHaveBeenCalled();
+
+    // 缓存命中返回深度冻结记录后，紧接着执行真实写路径不能因冻结对象抛出 TypeError。
+    expect(ledger.backfillServerRoot(first.record, 'https://market.example')).toBe(true);
+    const afterBackfill = ledger.lookupInstallationForAuthorization({ ghostId: 'helper', namespace: null });
+    expect(afterBackfill.kind).toBe('found');
+    if (afterBackfill.kind !== 'found') throw new Error('expected found after backfill');
+    expect(afterBackfill.record.serverRoot).toBe('https://market.example');
+    expect(ledger.markRemovedRecordIfUnchanged(afterBackfill.record, 'user-1')).toBe(true);
+    ledger.upsertInstallation(record({ ghostId: 'helper', namespace: null, releaseId: 'rel-1000' }));
+    parseSpy.mockClear();
+
+    // 同长度原地改写文件（保持字节长度不变）：必须立即感知并重新解析。
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const tampered = raw.replace('rel-1000', 'rel-2000');
+    expect(tampered.length).toBe(raw.length);
+    fs.writeFileSync(filePath, tampered, 'utf8');
+
+    const afterTamper = ledger.lookupInstallationForAuthorization({ ghostId: 'helper', namespace: null });
+    expect(afterTamper.kind).toBe('found');
+    if (afterTamper.kind === 'found') expect(afterTamper.record.releaseId).toBe('rel-2000');
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+
+    // 写坏文件：必须立即返回 invalid，不得沿用旧缓存。
+    fs.writeFileSync(filePath, '{corrupt', 'utf8');
+    expect(ledger.lookupInstallationForAuthorization({ ghostId: 'helper', namespace: null })).toEqual({ kind: 'invalid' });
+
+    // 删除文件：必须立即返回 absent。
+    fs.rmSync(filePath, { force: true });
+    expect(ledger.lookupInstallationForAuthorization({ ghostId: 'helper', namespace: null })).toEqual({ kind: 'absent' });
+  } finally {
+    parseSpy.mockRestore();
+    readSpy.mockRestore();
+  }
+});

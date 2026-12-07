@@ -64,6 +64,7 @@ const ENTRY_PURPOSES: Record<string, string[]> = {
   'components/settings/ImDefaultSettingsSection.tsx': ['im-config'],
   'components/settings/ModelGroupsSection.tsx': ['route-source'],
   'components/settings/SubagentModelSection.tsx': ['model-only'],
+  'features/bots/ChatGroupBotControls.tsx': ['im-config'],
   'features/bots/BotModelChainEditor.tsx': ['task-config'],
   'features/cc-agent/CreateWorkerPopover.tsx': ['task-config'],
   'features/cloud-settings/CloudImSettings.tsx': ['im-config'],

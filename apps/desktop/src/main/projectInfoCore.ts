@@ -1,4 +1,4 @@
-import { prepareNewProject, projectCreationRoot } from './projectCreation.js';
+import { inspectProjectFolder, prepareNewProject, projectCreationRoot } from './projectCreation.js';
 import {
   validateLocalProjectDirectory,
   validateExistingLocalProjectDirectory,
@@ -32,6 +32,11 @@ import {
   resolveProjectIcon,
 } from '@cindy/maker-shared/project-alias-sync';
 import { readProjectIcons, setProjectIcon } from './projectIconStore.js';
+import {
+  isProjectKeyMutedSync,
+  readMutedProjects,
+  setProjectNotificationsMuted,
+} from './projectNotificationMuteStore.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from './appSessionState.js';
 import { normalizeProjectKey } from '../shared/projectKeys.js';
 import {
@@ -48,12 +53,13 @@ import {
   type ProjectInfoAuthorization,
 } from './projectInfoAuthorization.js';
 
-export async function readProjectInfo(): Promise<HostProjectAliasesSnapshot> {
+export async function readProjectInfo(previewName?: unknown): Promise<HostProjectAliasesSnapshot> {
   const ownerStamp = getActiveDataOwnerPushStamp();
   if (!ownerStamp.dataOwnerId || isAppSessionBoundaryPending())
     throwIpcError('PRECONDITION_FAILED', 'No active account');
   const aliases = await core.listProjectAliases();
   const creationRoot = await projectCreationRoot();
+  const folderAvailability = previewName === undefined ? undefined : await inspectProjectFolder(previewName, creationRoot);
   const current = getActiveDataOwnerPushStamp();
   if (
     isAppSessionBoundaryPending() ||
@@ -61,6 +67,7 @@ export async function readProjectInfo(): Promise<HostProjectAliasesSnapshot> {
     current.ownerGeneration !== ownerStamp.ownerGeneration
   )
     throwIpcError('PRECONDITION_FAILED', 'Project account changed');
+  const mutedProjects = readMutedProjects();
   return {
     aliases: aliases
       .filter((row) => !row.projectKey.startsWith('device:'))
@@ -71,7 +78,9 @@ export async function readProjectInfo(): Promise<HostProjectAliasesSnapshot> {
     settingsSupported: true,
     settingsVersion: HOST_PROJECT_SETTINGS_VERSION,
     creationRoot,
+    ...(folderAvailability && { folderAvailability }),
     directories: readProjectDirectories(),
+    ...(mutedProjects.length > 0 ? { mutedProjects } : {}),
     platform: process.platform,
     ownerStamp,
   };
@@ -129,12 +138,22 @@ async function writeProjectInfo(
         ? { icon: body.value }
         : body.field === 'name'
           ? { name: body.value }
-          : null;
+          : body.field === 'notificationsMuted'
+            ? { notificationsMuted: body.value }
+            : null;
   if (
     !changes ||
-    Object.keys(changes).some((key) => key !== 'name' && key !== 'icon' && key !== 'directories')
+    Object.keys(changes).some(
+      (key) =>
+        key !== 'name' &&
+        key !== 'icon' &&
+        key !== 'directories' &&
+        key !== 'notificationsMuted',
+    )
   )
     throwIpcError('INVALID_PARAMS', 'Invalid project setting');
+  if ('notificationsMuted' in changes && typeof changes.notificationsMuted !== 'boolean')
+    throwIpcError('INVALID_PARAMS', 'Invalid project notificationsMuted');
   if ('name' in changes && (typeof changes.name !== 'string' || changes.name.trim().length > 80))
     throwIpcError('INVALID_PARAMS', 'Invalid project name');
   if (
@@ -298,14 +317,20 @@ async function writeProjectInfo(
             projectAliasComparisonKey(projectKey, process.platform),
         )?.alias ?? '';
       assertCurrent();
+      const previousMuted = isProjectKeyMutedSync(projectKey);
       let nameWritten = false;
       let registered = false;
       let directoriesWritten = false;
       let iconWritten = false;
+      let mutedWritten = false;
       try {
         if ('icon' in changes) {
           await setProjectIcon(projectKey, icon, assertCurrent);
           iconWritten = true;
+        }
+        if ('notificationsMuted' in changes) {
+          await setProjectNotificationsMuted(projectKey, changes.notificationsMuted, assertCurrent);
+          mutedWritten = true;
         }
         if (directories) {
           // A directory or ancestor may have changed during a picker, sheet or lock wait.
@@ -358,6 +383,7 @@ async function writeProjectInfo(
         if (directoriesWritten)
           await setProjectDirectories(projectKey, previousDirectories, assertCurrent);
         if (iconWritten) await setProjectIcon(projectKey, previousIcon, assertCurrent);
+        if (mutedWritten) await setProjectNotificationsMuted(projectKey, previousMuted, assertCurrent);
         if ('icon' in changes)
           await releasePreviousProjectImages(projectKey, previousIcon, assertCurrent, ...dispatchGuard).catch(
             () => {},

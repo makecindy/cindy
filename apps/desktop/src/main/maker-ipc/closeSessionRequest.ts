@@ -14,20 +14,28 @@ export interface CloseSessionRequestDeps {
   withRehydrateCloseSuppressed<T>(sessionId: string, fn: () => Promise<T>): Promise<T>;
   /** close 完成后的挂起交互清理（本地 IPC 附带动作，与 workspace 无关，恒执行）。 */
   cleanupPendingInteractions(sessionId: string): void;
+  /** onlyIfIdle=true 时（如归档后关闭），用于判断会话是否已有新轮次/待处理输入在运行。 */
+  isBusyForIdleClose?: (sessionId: string) => boolean;
 }
 
 export interface CloseSessionRequestOptions {
   preserveWorkspace?: boolean;
+  /** 仅在会话空闲时关闭；归档后延迟到达的 close 不得掐断刚刚拉活的新轮次。 */
+  onlyIfIdle?: boolean;
 }
 
 /**
- * 解析 IPC 传来的 opts（跨进程边界，形状不可信）：只认 `{ preserveWorkspace: true }`，
- * 其余一律当普通 close。老版本 renderer / 老被控端不传第二参 → undefined → 旧行为。
+ * 解析 IPC 传来的 opts（跨进程边界，形状不可信）：只认 `{ preserveWorkspace: true }`
+ * 与 `{ onlyIfIdle: true }`，其余一律当普通 close。老版本 renderer / 老被控端不传第二参 → undefined → 旧行为。
  */
 export function parseCloseSessionOptions(raw: unknown): CloseSessionRequestOptions {
   if (typeof raw !== 'object' || raw === null) return {};
-  const preserveWorkspace = (raw as { preserveWorkspace?: unknown }).preserveWorkspace;
-  return { preserveWorkspace: preserveWorkspace === true };
+  const record = raw as { preserveWorkspace?: unknown; onlyIfIdle?: unknown };
+  const preserveWorkspace = record.preserveWorkspace;
+  return {
+    preserveWorkspace: preserveWorkspace === true,
+    ...(record.onlyIfIdle === true ? { onlyIfIdle: true } : {}),
+  };
 }
 
 export async function handleCloseSessionRequest(
@@ -36,6 +44,9 @@ export async function handleCloseSessionRequest(
   rawOpts: unknown,
 ): Promise<void> {
   const opts = parseCloseSessionOptions(rawOpts);
+  if (opts.onlyIfIdle && deps.isBusyForIdleClose?.(sessionId)) {
+    return;
+  }
   if (opts.preserveWorkspace) {
     await deps.withRehydrateCloseSuppressed(sessionId, () => deps.closeSession(sessionId));
   } else {

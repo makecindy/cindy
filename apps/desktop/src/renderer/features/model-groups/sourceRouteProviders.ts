@@ -14,7 +14,9 @@ import { CONNECTION_BRANDS, CONNECTION_BRAND_OPTIONS, resolveProviderLogoKind } 
 import { isPluginEngineSelectable, type PluginEngineChoice } from '@/lib/pluginEngineSelection';
 import {
   MODEL_GROUP_AUTO_PREFIX,
+  SOURCE_ROUTE_PROVIDER_PREFIX,
   isMergedRouteSource,
+  isSourceRouteProviderId,
   modelGroupSourceKey,
   type ModelGroupCandidate,
   type ModelGroupRoute,
@@ -24,12 +26,7 @@ import {
 } from '../../../shared/modelGroups';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, pluginEngineKeyFromProviderId, type PluginEngineModel } from '../../../shared/pluginEngines';
 
-export const SOURCE_ROUTE_PROVIDER_PREFIX = 'sroute:';
-
-/** 面板里这一格是不是合并了整个供应商的路由(不是一个真实的供应商)。 */
-export function isSourceRouteProviderId(providerId: string | null | undefined): boolean {
-  return !!providerId && providerId.startsWith(SOURCE_ROUTE_PROVIDER_PREFIX);
-}
+export { SOURCE_ROUTE_PROVIDER_PREFIX, isSourceRouteProviderId };
 
 export interface SourceRouteHit {
   /** 这个模型对应的那条展开的路由：选中后记到草稿的 modelGroup。 */
@@ -282,6 +279,7 @@ export function withSourceRouteProviders(
         removed: undefined,
         // 这些说的是某一个成员自己的账号、状态、组与远程设置，不属于合并后的条目。
         subscriptionAccountKeys: undefined,
+        subscriptionPool: undefined,
         subscriptionPoolAlias: undefined,
         subscriptionPoolTarget: undefined,
         subscriptionAccountPool: undefined,

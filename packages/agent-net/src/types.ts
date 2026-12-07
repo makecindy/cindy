@@ -1,5 +1,6 @@
 import type { KeyObject } from 'node:crypto';
 import type { AgentNetUplink } from '@cindy/agent-net-relay/client';
+import type { PathRouteEvent } from './pathRouter.js';
 import type { AgentNetRtcRuntime } from './webrtcOverlay.js';
 export type PathPreference = 'auto' | 'direct' | 'relay';
 export type PeerRelayVia = RelayRoute['via'] | 'webrtc';
@@ -20,14 +21,34 @@ export interface PeerPathMetrics {
   webrtcRttMs?: number | null;
 }
 
+export interface PeerChannelSendGuard {
+  /** Checked synchronously right before handing bytes to the underlying native/WASM engine. */
+  isAuthorized(): boolean;
+  /** Framed replacement bytes (including 4-byte length prefix) if revoked, or null to drop. */
+  replacement: Uint8Array | null;
+  /** Original wire guard preserved if a partial-write stream reset re-queues a still-authorized item. */
+  wireGuard?: import('@cindy/device-link').WsWireGuard;
+}
+
+export interface PeerChannelResetItem {
+  bytes: Uint8Array;
+  guard?: PeerChannelSendGuard;
+  resend?: boolean;
+  handoffOnClose?: boolean;
+}
+
 export interface RosterEntry { id: string; dial: unknown; }
 export interface PeerChannel {
   readonly remoteId: string;
   /** Bytes waiting for admission to the bounded core send buffer. */
   readonly bufferedAmount?: number;
-  send(bytes: Uint8Array): void;
-  onData(handler: (bytes: Uint8Array) => void): void;
+  send(bytes: Uint8Array, guard?: PeerChannelSendGuard, resend?: boolean, handoffOnClose?: boolean): void;
+  onData(handler: (bytes: Uint8Array, streamId?: number) => void): void;
   onClose(handler: () => void): void;
+  /** Fires before closing a channel whose data stream was reset mid-frame due to guard revocation. */
+  onStreamReset?(handler: (surviving: PeerChannelResetItem[]) => void): void;
+  /** Proactively scrubs revoked guarded frames held before peer capability negotiation, emitting replacements on primary DATA. */
+  scrubPendingGuarded?(): void;
   /** `bufferedAmount` went down because the core took queued bytes. Optional: channels without it never call back. */
   onDrain?(handler: () => void): void;
   close(options?: { drain?: boolean }): void;
@@ -201,9 +222,18 @@ export function candidatePriorityRank(address: string): number {
   if (priv && !v6) return 2;
   return 3;
 }
-/** Short non-sensitive peer reference matching workerSocket.ts log formatting. */
+/**
+ * Short non-sensitive peer reference matching workerSocket.ts log formatting (device-link `shortDeviceRef`): eight identifying
+ * characters, after a readable prefix such as `dev-dev-` that development computers share (2026-12-03: every development peer
+ * logged as `dev-dev-`, so the stay-on-relay lines could not be told apart).
+ */
 export function shortPeerLogRef(deviceId: string): string {
-  return deviceId.startsWith('guest:') ? deviceId.slice(0, 8) : deviceId.slice(0, 8);
+  const split = deviceId.lastIndexOf('-');
+  if (split > 0 && split <= 48) {
+    const tail = deviceId.slice(split + 1);
+    if (/^[a-f\d]{16,}$/i.test(tail)) return deviceId.slice(0, split + 1) + tail.slice(0, 8);
+  }
+  return deviceId.slice(0, 8);
 }
 /**
  * Classifies NAT mapping behavior from STUN responses observed on a single local UDP socket.
@@ -239,6 +269,19 @@ export function formatTransportDiagnosticsLog(diagnostics: TransportDiagnostics)
     + ` stun=${diagnostics.stunResponses}`
     + ` portMap=${diagnostics.portMapped ?? 'none'}`
     + ` candidates=public:${diagnostics.publicCandidates},local:${diagnostics.localCandidates}`;
+}
+export function formatPeerRouteEventLog(peer: string, event: PathRouteEvent): string {
+  const action = event.kind === 'auto-switch'
+    ? `auto-switch to=${event.to}`
+    : `return-to-relay attempt=${event.attempt} offRelayMs=${Math.round(event.offRelayMs)}`;
+  const parts = [`agent-net peer ${shortPeerLogRef(peer)} ${action}`];
+  if (event.directRttMs !== null && Number.isFinite(event.directRttMs)) {
+    parts.push(`directRtt=${Math.round(event.directRttMs)}ms`);
+  }
+  if (event.relayRttMs !== null && Number.isFinite(event.relayRttMs)) {
+    parts.push(`relayRtt=${Math.round(event.relayRttMs)}ms`);
+  }
+  return parts.join(' ');
 }
 /** Formats non-sensitive per-peer stay-on-relay diagnostics for `onLog` (never IPs, ports, or keys). */
 export function formatPeerRelayDiagnosticsLog(info: PeerRelayDiagnostics): string {
@@ -331,22 +374,22 @@ export interface TransportOptions {
 }
 /** Early stream events are bounded by the core's receive credit; do not lose them during admission. */
 export class ChannelEvents {
-  private dataHandler: ((bytes: Uint8Array) => void) | null = null;
+  private dataHandler: ((bytes: Uint8Array, streamId?: number) => void) | null = null;
   private closeHandler: (() => void) | null = null;
-  private readonly early: Uint8Array[] = [];
+  private readonly early: Array<[Uint8Array, number | undefined]> = [];
   private closedEarly = false;
   closed = false;
-  onData(handler: (bytes: Uint8Array) => void): void {
+  onData(handler: (bytes: Uint8Array, streamId?: number) => void): void {
     this.dataHandler = handler;
-    for (const bytes of this.early.splice(0)) handler(bytes);
+    for (const [bytes, streamId] of this.early.splice(0)) handler(bytes, streamId);
   }
   onClose(handler: () => void): void {
     this.closeHandler = handler;
     if (this.closedEarly) handler();
   }
-  data(bytes: Uint8Array): void {
-    if (this.dataHandler) this.dataHandler(bytes);
-    else this.early.push(bytes);
+  data(bytes: Uint8Array, streamId?: number): void {
+    if (this.dataHandler) this.dataHandler(bytes, streamId);
+    else this.early.push([bytes, streamId]);
   }
   close(): void {
     if (this.closed) return;

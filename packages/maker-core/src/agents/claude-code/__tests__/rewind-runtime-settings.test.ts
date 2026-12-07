@@ -21,7 +21,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { AgentDeps, StartSessionOptions } from '../../base-agent.js';
 import { Session } from '../../../session.js';
-import type { AuthAdapter } from '../../../interfaces/auth-adapter.js';
+import { NATIVE_SUBSCRIPTION_ACCOUNT, type AuthAdapter } from '../../../interfaces/auth-adapter.js';
 import type { AgentEvent } from '../../../types/events.js';
 import type { Logger } from '../../../interfaces/logger.js';
 import type { ModelDescriptor } from '../../../types/capabilities.js';
@@ -206,11 +206,13 @@ async function startRewindableSession(
     autoCompactThresholdPct?: number;
     idleTimeoutMs?: number;
     remoteHostId?: string;
+    resolveClaudeToolSearch?: () => Promise<string>;
     fastMode?: boolean;
     fastModePolicy?: StartSessionOptions['fastModePolicy'];
     model?: string;
     effort?: Effort;
     availableModels?: ModelDescriptor[];
+    contextProviderId?: string;
     resolveModelContextLimit?: AgentDeps['resolveModelContextLimit'];
     resolveModelMaxOutputTokens?: AgentDeps['resolveModelMaxOutputTokens'];
     resolveLocalMcpDuplicateChoices?: AgentDeps['resolveLocalMcpDuplicateChoices'];
@@ -244,6 +246,7 @@ async function startRewindableSession(
     ...createDeps(
       {
         autoCompactThresholdPct: options.autoCompactThresholdPct,
+        resolveClaudeToolSearch: options.resolveClaudeToolSearch,
         needsClaudeMidConversationSystemFallback: options.needsClaudeMidConversationSystemFallback,
         shouldHandoffAfterContextAssessment: options.shouldHandoffAfterContextAssessment,
       },
@@ -261,6 +264,10 @@ async function startRewindableSession(
   });
   const handle = await agent.startSession({
     sessionId: 'session-rewind',
+    ...(options.contextProviderId ? { [NATIVE_SUBSCRIPTION_ACCOUNT]: {
+      id: 'test-account', configDir, contextProviderId: options.contextProviderId,
+      assertCurrent() {}, readState: async () => ({ authenticated: true }),
+    } } : {}),
     model: options.model ?? 'claude-opus-4-6',
     ...(options.providerId ? { providerId: options.providerId } : {}),
     ...(options.effort ? { effort: options.effort } : {}),
@@ -294,6 +301,38 @@ afterEach(async () => {
 });
 
 describe('ClaudeCodeAgent runtime settings during rewind window', () => {
+  it.each([undefined, 'ssh-test'])('checks the frozen Tool Search value even for unchanged route IDs (%s)', async remoteHostId => {
+    const resolveClaudeToolSearch = vi.fn(async () => 'true');
+    const model = 'claude-opus-4-6';
+    const target = { providerId: 'messages' };
+    const { handle, firstQuery } = await startRewindableSession({ model, ...target, remoteHostId, resolveClaudeToolSearch });
+    try {
+      expect(await handle.requiresModelSwitchRebuild?.(model, target)).toBe(false);
+      await handle.setModel?.(model, target);
+      firstQuery.setModel.mockClear();
+      resolveClaudeToolSearch.mockResolvedValue('false');
+      expect(await handle.requiresModelSwitchRebuild?.(model, target)).toBe(true);
+      await expect(handle.setModel?.(model, { providerId: 'other' })).rejects.toThrow(/requires.*rebuild|REMOTE_MODEL_SWITCH_ROUTE_CHANGE/i);
+      expect(firstQuery.setModel).not.toHaveBeenCalled();
+      resolveClaudeToolSearch.mockResolvedValue('true');
+      expect(await handle.requiresModelSwitchRebuild?.(model, { providerId: 'other' })).toBe(false);
+    } finally { await handle.close(); }
+  });
+  it('exposes the local child Tool Search value independently of later environment changes', async () => {
+    vi.stubEnv('ENABLE_TOOL_SEARCH', 'auto:10');
+    try {
+      const { handle } = await startRewindableSession({});
+      try {
+        expect(sdkMock.query.mock.calls[0]?.[0]?.options?.env?.ENABLE_TOOL_SEARCH).toBe('auto:10');
+        vi.stubEnv('ENABLE_TOOL_SEARCH', 'false');
+        expect(handle.appliedClaudeToolSearch).toBe('auto:10');
+      } finally {
+        await handle.close();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
   // Unit, #14219: inspect the SDK spawn options from real ClaudeCodeAgent startup.
   // Existing rewind cases did not cover a resumed task on a route that rejects system turns.
   it.each([undefined, '00000000-0000-4000-8000-000000000001'])(
@@ -556,6 +595,25 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
       });
       await vi.waitFor(() => expect(handle.getUsageSnapshot().contextTokens).toBeGreaterThan(0));
       expect(handle.getUsageSnapshot().contextWindow).toBe(1_000);
+      expect(await handle.requiresModelSwitchRebuild?.('claude-opus-4-6')).toBe(true);
+    } finally { await handle.close(); }
+  });
+
+  it('uses the selected Claude subscription pool for the CLI budget, usage and rebuild decision', async () => {
+    const pool = 'anthropic-sub-12345678';
+    let window = 400_000;
+    const { handle } = await startRewindableSession({
+      providerId: 'anthropic', contextProviderId: pool,
+      resolveModelContextLimit: provider => provider === pool ? window : null,
+      resolveModelCompactionPct: provider => provider === pool ? 90 : 75,
+    });
+    try {
+      expect(sdkMock.query.mock.calls[0]?.[0]?.options?.env).toMatchObject({
+        CLAUDE_CODE_AUTO_COMPACT_WINDOW: '400000', CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '90',
+      });
+      expect(handle.getUsageSnapshot().contextWindow).toBe(400_000);
+      expect(await handle.requiresModelSwitchRebuild?.('claude-opus-4-6')).toBe(false);
+      window = 1_000_000;
       expect(await handle.requiresModelSwitchRebuild?.('claude-opus-4-6')).toBe(true);
     } finally { await handle.close(); }
   });

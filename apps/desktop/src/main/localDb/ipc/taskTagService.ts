@@ -4,6 +4,7 @@ import { getDbClient } from '../client/current.js';
 import type { DbTxArgsByName } from '../client/tx/types.js';
 import { createLogger } from '../../logger.js';
 import type { broadcastSessionPatched } from '../ipc/sessions.js';
+import { invalidateSessionGetFlight } from './sessionGetSingleFlight.js';
 import type * as BroadcastTap from '../../device-link/broadcast-tap.js';
 import type { DataOwnerPushStamp } from '../../../shared/dataOwnerPush.js';
 
@@ -49,12 +50,19 @@ async function executeTaskTags(
     newId: preset?.id ?? randomUUID(),
     toolCaller,
   };
-  const result = assertToolCurrent
-    ? await client.tx('taskTags.execute', args, undefined, () => {
-        assertToolCurrent();
-        assertCurrent();
-      })
-    : await client.tx('taskTags.execute', args);
+  const mutatesTags = request.action !== 'list';
+  if (mutatesTags) invalidateSessionGetFlight();
+  let result: TaskTagResult;
+  try {
+    result = assertToolCurrent
+      ? await client.tx('taskTags.execute', args, undefined, () => {
+          assertToolCurrent();
+          assertCurrent();
+        })
+      : await client.tx('taskTags.execute', args);
+  } finally {
+    if (mutatesTags) invalidateSessionGetFlight();
+  }
   assertCurrent();
   if (['create', 'update', 'delete', 'attach', 'detach'].includes(request.action)) {
     for (const row of result.sessions)

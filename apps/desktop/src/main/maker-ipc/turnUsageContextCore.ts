@@ -92,6 +92,8 @@ export function tokenAttribution(billing: UsageBillingSource, context: TurnUsage
   return { provider: provider ?? '', billingSource: billing.billingSource ?? 'unknown' };
 }
 
+export const sshTokenAttribution = { provider: 'unknown', billingSource: 'unknown' } as const;
+
 export function piModelBilling(context: TurnUsageContext, model: string) {
   const direct = !context.isUserProviderRoute && isSubscriptionDirectRoute(model);
   const subscription = direct || context.subscriptionKind !== null || context.accessKind === 'subscription';

@@ -18,6 +18,7 @@ import {
 } from '@cindy/maker-shared/offline-inbox-intent';
 import {
   isDeviceUnresponsiveRemoteError,
+  isTaskBusyArchiveBlockedError,
   isTransientRemoteError,
 } from '@cindy/maker-shared/device-link-contract';
 import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
@@ -431,13 +432,22 @@ export function replayMobileOfflineInboxIntentsForDevice(
       if (automationStatus === 'active') {
         try {
           await deps.markAutomationTaskRead(deviceId, freshSession);
+          // Reading never settles a task: record the Done on a host that keeps the handled time
+          // (an older host reports no field and still settles on read).
+          if (freshSession.inboxHandledAt !== undefined && isIntentCurrent(intent)) {
+            const updated = await deps.patchMeta(deviceId, intent.sessionId, {
+              inboxHandled: freshSession.lastActivityAt ?? freshSession.userSendAt ?? null,
+            });
+            if (typeof updated?.inboxHandledAt !== 'string') throw new Error('UNSUPPORTED_CAPABILITY');
+            deps.applyPatchedSession(deviceId, intent.sessionId, { inboxHandledAt: updated.inboxHandledAt });
+          }
           if (isIntentCurrent(intent)) {
             await safeRemoveIntent(intent.sessionId);
           }
         } catch (err) {
-          if (isTransientReplayError(err)) continue;
+          if (!isIntentCurrent(intent) || isTransientReplayError(err)) continue;
           await safeRemoveIntent(intent.sessionId);
-          deps.notifyRejected(intent, 'preflight-unknown');
+          deps.notifyRejected(intent, 'complete-failed');
         }
         continue;
       }
@@ -485,7 +495,7 @@ export function replayMobileOfflineInboxIntentsForDevice(
         if (isTransientReplayError(err)) continue;
         await safeRemoveIntent(intent.sessionId);
         if (!isExplicitRemoteNotFoundError(err)) {
-          deps.notifyRejected(intent, 'preflight-unknown');
+          deps.notifyRejected(intent, isTaskBusyArchiveBlockedError(err) ? 'running' : 'preflight-unknown');
         }
       }
     }

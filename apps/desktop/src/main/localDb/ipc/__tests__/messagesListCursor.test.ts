@@ -1,7 +1,9 @@
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BrowserWindow } from 'electron';
 
+import { buildHandoffText } from '../../../maker-ipc/agentHandoff';
 import { messages, sessions } from '../../schema';
 import * as taskImages from '../../../cindy-media/taskImageDelivery';
 import * as currentDb from '../../client/current';
@@ -11,6 +13,7 @@ import { historyViewLeaves, type HistoryViewPage, type HistoryDetailPage, type H
 import type { DbClient } from '../../client/DbClient';
 import { captureMediaUserTurn, refreshMediaUserTurnCost } from '../../../usage/mediaTurnCost';
 import { readSessionCostDetails } from '../../../usage/sessionCostDetails';
+import { markAppContentWindow } from '../../../windowFocusClassifier';
 
 const h = vi.hoisted(() => ({
   db: null as ReturnType<typeof drizzle> | null,
@@ -100,7 +103,11 @@ vi.mock('../../client/current', () => ({
   getCurrentDbClientSnapshot: () => ({ client: { drizzle: h.db, query: h.query, tx: h.tx }, clientEpoch: 1 }),
 }));
 
-import { readLatestAgentSwitchAttribution } from '../../agentSwitchRows';
+import { installHistorySessionWriteCounters } from '../../historySessionWrites';
+import {
+  invalidateAgentSwitchAttributionCache,
+  readLatestAgentSwitchAttribution,
+} from '../../agentSwitchRows';
 import {
   findParkedEngineSession,
   findPendingAgentHandoff,
@@ -384,6 +391,63 @@ describe('local-db:messages:list cursor', () => {
       expect(rows).toHaveLength(109);expect(rows[0]?.clientId).toBe('human-20');expect(rows.at(-1)?.clientId).toBe('human-128');
       expect(await listMessagesForAgentHandoff('s1',100,undefined,'authorization')).toHaveLength(100);
     } finally { sqlite.close(); }
+  });
+
+  // PR #16191: exercise the Desktop/Host SQL and the actual full and delta formatter.
+  it.each([2000, null])('pairs a decision across 2001 tool rows (window %s)', async limit => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      const opts = { visibleProgressOnly: true, fromLabel: 'A', toLabel: 'B' };
+      const card = { status: 'answered', requestId: 'colors', question: 'Sort colors?', reply: 'Alphabetically.' };
+      const delivery = 'question-reply:answered:colors:';
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1'), ('other')").run();
+      add.run('other-card', 'card', 'other', 'ask_user', JSON.stringify({ ...card, reply: 'foreign answer' }), 1);
+      add.run('card', 'card', 's1', 'ask_user', JSON.stringify(card), 1);
+      add.run('old', 'old', 's1', 'assistant', '"Earlier progress"', 2);
+      for (let i = 0; i < 2001; i++) add.run('t' + i, 't' + i, 's1', 'tool_result', '"private tool"', i + 3);
+      add.run('first', delivery + 'a', 's1', 'user', 'private delivery', 2020);
+      add.run('duplicate', delivery + 'b', 's1', 'user', 'private duplicate', 2021);
+      const legacy = await listMessagesForAgentHandoff('s1', limit, undefined, 'replay');
+      expect(legacy.length).toBe(limit ?? 2005);
+      expect(buildHandoffText(legacy, opts).includes('Alphabetically.')).toBe(limit === null);
+      const read = () => listMessagesForAgentHandoff('s1', limit, undefined, 'visible-progress');
+      const rows = await read();
+      expect(rows.map(r => r.role)).not.toContain('tool_result');
+      expect(rows.filter(r => r.role === 'user').map(r => r.content)).toEqual(['', '']);
+      expect(rows.some(r => r.clientId === 'old')).toBe(limit === null);
+      const deltaAt = (time: number) => buildHandoffText(rows.filter(r => r.createdAt > time), {
+        ...opts, mode: 'delta', deltaWatermarkCreatedAt: time, workStateMessages: rows,
+      });
+      for (const text of [buildHandoffText(rows, opts), deltaAt(2019)]) {
+        expect(text.match(/Alphabetically[.]/g)).toHaveLength(1);
+        expect(text).not.toMatch(/private|foreign answer/);
+      }
+      expect(deltaAt(2020)).not.toContain('Alphabetically.');
+      sqlite.prepare("UPDATE messages SET rewind_at = 3000 WHERE id = 'card'").run();
+      expect(buildHandoffText(await read(), opts)).not.toMatch(/Alphabetically|foreign answer|private/);
+      sqlite.prepare("UPDATE messages SET rewind_at = NULL WHERE id = 'card'").run();
+      sqlite.prepare("UPDATE sessions SET cleared_at = 1 WHERE id = 's1'").run();
+      expect(buildHandoffText(await read(), opts)).not.toMatch(/Alphabetically|foreign answer|private/);
+      sqlite.prepare("UPDATE sessions SET cleared_at = NULL WHERE id = 's1'").run();
+      add.run('stop', 'stop', 's1', 'error', '{"reason":"provider-safety-refusal"}', 2);
+      add.run('new-card', 'new-card', 's1', 'ask_user', JSON.stringify({
+        ...card, requestId: 'new-colors', reply: 'Keep original order.',
+      }), 2022);
+      add.run('new-delivery', delivery.replace('colors:', 'new-colors:') + 'a', 's1', 'user', 'private copy', 2023);
+      const afterStop = await read();
+      for (const text of [
+        buildHandoffText(afterStop, opts),
+        buildHandoffText(afterStop.filter(row => row.createdAt > 2019), {
+          ...opts, mode: 'delta', deltaWatermarkCreatedAt: 2019, workStateMessages: afterStop,
+        }),
+      ]) {
+        expect(text.match(/Keep original order[.]/g)).toHaveLength(1);
+        expect(text).not.toMatch(/Alphabetically|foreign answer|private/);
+      }
+    } finally {
+      sqlite.close();
+    }
   });
 
   it('detects omitted authority before filtering markers and pages replay before the rewind target', async () => {
@@ -1312,7 +1376,12 @@ describe('markLatestAgentHandoffConsumed boundary broadcast', () => {
       .run(role, JSON.stringify(content));
     const sends: Array<{ args: unknown[]; storedAtSend: unknown }> = [];
     const stored = () => JSON.parse((sqlite.prepare('SELECT content FROM messages WHERE id = ?').get('sw') as { content: string }).content);
-    h.windows = [{ isDestroyed: () => false, webContents: { send: (...args) => sends.push({ args, storedAtSend: stored() }) } }];
+    const window: (typeof h.windows)[number] = {
+      isDestroyed: () => false,
+      webContents: { send: (...args) => sends.push({ args, storedAtSend: stored() }) },
+    };
+    markAppContentWindow(window as unknown as BrowserWindow);
+    h.windows = [window];
     h.ownerGeneration = 1;
     // The database worker's content update (client/tx), on this file's in-memory database.
     h.tx.mockImplementation(async (name: string, input: Record<string, unknown>) => {
@@ -1610,6 +1679,105 @@ describe('findParkedEngineSession context rebuild boundary', () => {
       from: { agentKind: 'claude-code', model: 'claude-sonnet', providerId: null, agentDeviceId: 'dev-a' },
       to: { agentKind: 'codex', model: 'gpt-5', providerId: null, agentDeviceId: 'dev-a' },
     });
+  });
+
+  // Value: readLatestAgentSwitchAttribution caches per session revision via temp.history_session_writes
+  // so repeated sessions:get calls on long tasks skip scanning messages, while message writes, rewind,
+  // and /clear immediately invalidate the cache and caller mutations cannot poison cached values.
+  // Gap: verifies cache hit skips messages scan, mutation isolation, and invalidation on write/clear.
+  // Minimal input: in-memory SQLite with history_session_writes triggers, spy on prepare; tier: unit.
+  it('caches agent_switch attribution per session revision and invalidates on write or clear', async () => {
+    const sqlite = createDb();
+    installHistorySessionWriteCounters(sqlite);
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('attr-cache');
+    const prepareSpy = vi.spyOn(sqlite, 'prepare');
+    const countMessageScans = () =>
+      prepareSpy.mock.calls.filter(([sqlText]) => String(sqlText).includes('from "messages"')).length;
+
+    // First read scans messages once and caches null.
+    await expect(readLatestAgentSwitchAttribution('attr-cache', { clearedAt: null })).resolves.toBeNull();
+    expect(countMessageScans()).toBe(1);
+
+    // Repeated read at unchanged session revision hits the cache with zero messages scans.
+    await expect(readLatestAgentSwitchAttribution('attr-cache', { clearedAt: null })).resolves.toBeNull();
+    expect(countMessageScans()).toBe(1);
+
+    // Writing an agent_switch row bumps temp.history_session_writes and invalidates immediately.
+    sqlite.prepare(
+      `INSERT INTO messages (
+        id, client_id, session_id, role, content, tool_use_id, agent_meta,
+        agent_kind, created_at, rewind_at
+      ) VALUES ('sw-1', 'sw-1', 'attr-cache', 'agent_switch', ?, NULL, NULL, 'codex', 2000, NULL)`,
+    ).run(JSON.stringify({
+      fromAgentKind: 'cc',
+      toAgentKind: 'codex',
+      fromModel: 'claude-opus-4-6',
+      toModel: 'gpt-5.6',
+      attribution: { at: '2026-12-01T00:00:00.000Z', by: 'user', reason: 'explicit' },
+    }));
+    const firstHit = await readLatestAgentSwitchAttribution('attr-cache', { clearedAt: null });
+    expect(firstHit?.to.agentKind).toBe('codex');
+    expect(countMessageScans()).toBe(2);
+
+    // Mutating returned object must not poison the cached attribution.
+    firstHit!.to.model = 'poisoned';
+    const secondHit = await readLatestAgentSwitchAttribution('attr-cache', { clearedAt: null });
+    expect(secondHit?.to.model).toBe('gpt-5.6');
+    expect(countMessageScans()).toBe(2);
+
+    // Clearing the session invalidates the cached attribution immediately.
+    sqlite.prepare('UPDATE sessions SET cleared_at = 3000 WHERE id = ?').run('attr-cache');
+    await expect(readLatestAgentSwitchAttribution('attr-cache', { clearedAt: 3000 })).resolves.toBeNull();
+    expect(countMessageScans()).toBe(3);
+
+    // Explicit DB-level invalidation (used on worker restart) forces a fresh scan even at the same revision.
+    invalidateAgentSwitchAttributionCache(h.db!);
+    await expect(readLatestAgentSwitchAttribution('attr-cache', { clearedAt: 3000 })).resolves.toBeNull();
+    expect(countMessageScans()).toBe(4);
+  });
+
+  // Value: a late in-flight readLatestAgentSwitchAttribution started before a DB worker restart
+  // must not backfill stale null results into the fresh cache once invalidateAgentSwitchAttributionCache runs.
+  // Gap: verifies the monotonic invalidation epoch prevents worker-restart cache poisoning at reset revision 1:s0.
+  // Minimal input: paused in-flight revision query + concurrent invalidation + post-restart write at reset revision; tier: unit.
+  it('does not backfill agent_switch attribution cache when invalidated mid-flight', async () => {
+    const sqlite = createDb();
+    installHistorySessionWriteCounters(sqlite);
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('attr-inflight');
+
+    let releaseRevision!: (rows: Array<Record<string, unknown>>) => void;
+    const revisionGate = new Promise<Array<Record<string, unknown>>>((resolve) => {
+      releaseRevision = resolve;
+    });
+    h.query.mockImplementationOnce(async () => revisionGate);
+
+    const staleRead = readLatestAgentSwitchAttribution('attr-inflight', { clearedAt: null });
+
+    // Worker restarts and invalidates the attribution cache while the old read is still in flight.
+    invalidateAgentSwitchAttributionCache(h.db!);
+
+    // The stale read finishes with the pre-restart revision and observes zero rows.
+    releaseRevision([{ version: 1, changes: 0, sessionVersion: 0 }]);
+    await expect(staleRead).resolves.toBeNull();
+
+    // Simulate a committed switch on the restarted worker whose temp counter reset to s0 (same revision string).
+    sqlite.prepare(
+      `INSERT INTO messages (
+        id, client_id, session_id, role, content, tool_use_id, agent_meta,
+        agent_kind, created_at, rewind_at
+      ) VALUES ('sw-post-restart', 'sw-post-restart', 'attr-inflight', 'agent_switch', ?, NULL, NULL, 'codex', 2000, NULL)`,
+    ).run(JSON.stringify({
+      fromAgentKind: 'cc',
+      toAgentKind: 'codex',
+      fromModel: 'claude-opus-4-6',
+      toModel: 'gpt-5.6',
+      attribution: { at: '2026-12-01T00:00:00.000Z', by: 'user', reason: 'explicit' },
+    }));
+    sqlite.prepare('DELETE FROM temp.history_session_writes').run();
+
+    // Because the stale read was blocked from backfilling, the fresh read scans messages and sees the new row.
+    const fresh = await readLatestAgentSwitchAttribution('attr-inflight', { clearedAt: null });
+    expect(fresh?.to.agentKind).toBe('codex');
   });
 });
 
@@ -2090,6 +2258,23 @@ describe('media user-round costs', () => {
     expect(result.costBreakdown.map(row => row.money.amount)).toEqual([.75, 1]);
     expect(select).not.toHaveBeenCalled();
     select.mockRestore();
+  });
+
+  it('returns the recorded task token total only for the task breakdown', async () => {
+    const { sqlite } = fixture();
+    sqlite.exec(`
+      CREATE TABLE daily_session_usage(
+        day TEXT NOT NULL, session_id TEXT NOT NULL, tokens INTEGER NOT NULL,
+        PRIMARY KEY(day, session_id)
+      );
+      INSERT INTO daily_session_usage(day, session_id, tokens) VALUES
+        ('2026-12-05', 's1', 1000), ('2026-12-06', 's1', 99000),
+        ('2026-12-06', 'other-session', 123);
+    `);
+    registerMessageIpc();
+    const read = h.handlers.get('local-db:messages:estimatedSessionValue')!;
+    expect(await read({}, 's1', { includeBreakdown: true })).toMatchObject({ recordedTaskTokens: 100_000 });
+    expect(await read({}, 's1')).not.toHaveProperty('recordedTaskTokens');
   });
 
   // A committed media fee must survive a missing follow-up patch. The older

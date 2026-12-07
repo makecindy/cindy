@@ -131,7 +131,7 @@ async function readLocalLeadWorkersOnce(
   }
 }
 
-async function readRemoteLeadWorkersOnce(
+export async function readRemoteLeadWorkersOnce(
   deviceId: string,
   leadSessionId: string,
   selfDeviceId: string | null,
@@ -147,9 +147,12 @@ async function readRemoteLeadWorkersOnce(
       }),
     ]);
     if (!Array.isArray(raw)) return { workers: [], ok: false };
+    const workers = parseOrcaTeamWorkers(raw);
     return {
-      ok: true,
-      workers: parseOrcaTeamWorkers(raw).map((worker) =>
+      ok: workers.length === raw.length && workers.every((worker, index) =>
+        raw[index].executionDevice == null || worker.executionDevice != null,
+      ),
+      workers: workers.map((worker) =>
         worker.executionDevice
           ? {
               sessionId: worker.executionDevice.remoteSessionId,

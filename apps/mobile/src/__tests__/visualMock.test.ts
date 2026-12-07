@@ -4,7 +4,9 @@ import { getRemoteResource, listRemoteCollection, normalizeRemoteCollectionItems
 import { invokePlugin } from '@/plugins/pluginClient';
 import { createPluginManagementClient } from '@/plugins/pluginManagementClient';
 import { pluginConsentPresentation } from '@/plugins/pluginConsentPresentation';
-import { projectHistoryView } from '@cindy/maker-shared/message-window';
+import { projectHistoryView, historyViewLeaves, type HistoryViewPage } from '@cindy/maker-shared/message-window';
+import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
+import { deriveMyQuestions } from '@/session/myQuestions';
 import type { RemoteMessage, RemoteSession } from '@/session/types';
 import { UI_MOCK_PROJECTS } from '@cindy/maker-shared/ui-mock';
 import { toDeviceListItems } from '@cindy/maker-shared/device-list';
@@ -17,6 +19,7 @@ vi.mock('@/config/env', () => config);
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: {
   setDeviceIdentity: vi.fn(), setDeviceSessions: vi.fn(), setMessages: vi.fn(),
   setInputProjection: vi.fn(), setPendingInteractions: vi.fn(), setActiveSessionSnapshots: vi.fn(),
+  applySessionPatch: vi.fn(),
 } }));
 beforeEach(() => { vi.resetModules(); config.MOBILE_VISUAL_MOCK_REALDATA_URL = ''; });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.clearAllMocks(); });
@@ -219,6 +222,33 @@ it('generates a rename draft without changing the demo task title', async () => 
   expect((await readSession()).title).toBe(original.title);
 });
 
+// Unit / my-questions visual verification: the actual mock transport must
+// expose a cursor and distinct older rows, with real source metadata and attachment-only inputs.
+it('pages the my-questions fixture and excludes messages from other senders', async () => {
+  const mock = await import('@/debug/visualMock');
+  const link = mock.createVisualMockDeviceLinkContext();
+  const load = (before?: string) => link.invoke<HistoryViewPage<RemoteMessage>>(
+    mock.VISUAL_MOCK_DEVICE_ID, 'local-db:messages:view', ['ui-mock-my-questions', { before }]);
+  const latest = await load();
+  expect(latest.hasMore).toBe(true);
+  expect(latest.nextCursor).toBeTruthy();
+  const older = await load(latest.nextCursor!);
+  expect(older.hasMore).toBe(false);
+  const rows = (page: HistoryViewPage<RemoteMessage>) => historyViewLeaves(page.items)
+    .flatMap(item => item.type === 'messages' ? item.messages : []);
+  const allCurrent = deriveMyQuestions(buildMobileMessageRenderItems(rows(latest)));
+  const currentQuestions = allCurrent.filter(q => q.isOwn);
+  expect(allCurrent.filter(q => !q.isOwn)).toHaveLength(3);
+  const allQuestions = deriveMyQuestions(buildMobileMessageRenderItems([...rows(older), ...rows(latest)])).filter(q => q.isOwn);
+  expect(currentQuestions).toEqual(expect.arrayContaining([
+    expect.objectContaining({ preview: '白屏截图.png', attachmentKind: 'image' }),
+    expect.objectContaining({ preview: '登录页排查记录.md', attachmentKind: 'file' }),
+  ]));
+  expect(currentQuestions.some(q => /Worker 的回报|插件来信|已完成桌面侧回归/.test(q.preview))).toBe(false);
+  expect(allQuestions.length).toBeGreaterThan(currentQuestions.length);
+  expect(allQuestions.slice(-currentQuestions.length).map(q => q.clientId)).toEqual(currentQuestions.map(q => q.clientId));
+});
+
 it('projects imported history rows without falling back to synthetic messages', async () => {
   config.MOBILE_VISUAL_MOCK_REALDATA_URL = 'https://fixture.invalid/snapshot.json';
   const rows: RemoteMessage[] = [{ id: 'real-message', clientId: 'real-message',
@@ -351,6 +381,31 @@ it('allows preview deep links only for explicit development visual mock fixtures
   expect(pluginVisualPreview('1')).toBeUndefined();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
+});
+
+// Regression: visualMock previously fell through to `{}` for worktree default and
+// source-branch preference channels, causing New Task sync to fail after toggle/select.
+it('persists worktree default and repo-scoped source branch preferences across mock reads', async () => {
+  const mock = await import('@/debug/visualMock');
+  const link = mock.createVisualMockDeviceLinkContext();
+  const baseRepo = '/Users/demo/Projects/orbit-garden-zh';
+  expect(await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:get-new-maker-defaults', ['claude-code'])).toEqual({
+    worktreeEnabled: false,
+  });
+  await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:apply-new-maker-worktree-pref', [{ worktreeEnabled: true }]);
+  expect(await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:get-new-maker-defaults', ['claude-code'])).toEqual({
+    worktreeEnabled: true,
+  });
+  expect(await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:get-new-maker-worktree-branch-pref', [{ baseRepo }])).toBeNull();
+  const first = await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:apply-new-maker-worktree-branch-pref', [
+    { baseRepo, sourceBranch: 'feat/mobile-worktree' },
+  ]);
+  expect(first).toEqual({ baseRepo, sourceBranch: 'feat/mobile-worktree', revision: 1 });
+  expect(await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:get-new-maker-worktree-branch-pref', [{ baseRepo }])).toEqual(first);
+  const second = await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:apply-new-maker-worktree-branch-pref', [
+    { baseRepo, sourceBranch: 'main' },
+  ]);
+  expect(second).toEqual({ baseRepo, sourceBranch: 'main', revision: 2 });
 });
 
 // Regression: --mock had no sidebar group; deep links alone missed task → group navigation.
@@ -641,11 +696,14 @@ it('advertises current desktop capabilities and protocol versions across mock ch
   // Capability-probed remote channels do not fall through to legacy/unsupported defaults.
   expect(await invoke(DL_SESSION_REFERENCE_CAPABILITY_CHANNEL)).toEqual({ supported: true, version: 1 });
   expect(await invoke('maker:fork', [{ action: 'capabilities' }])).toEqual({ forkRequestVersion: 1, historyHandoff: true });
+  const history = await invoke<RemoteMessage[]>('local-db:messages:list', ['ui-mock-rich-answer', { limit: 100 }]);
+  const anchor = history.findIndex(row => row.role === 'assistant' && !!row.clientId);
+  expect(anchor).toBeGreaterThanOrEqual(0);
   const forkReq = {
     version: 1 as const,
     requestId: '11111111-1111-4111-8111-111111111111',
     sourceSessionId: 'ui-mock-rich-answer',
-    messageClientId: 'msg-anchor-1',
+    messageClientId: history[anchor]!.clientId,
   };
   expect(await invoke('maker:fork', [{ ...forkReq, action: 'status' }])).toEqual({ state: 'not-sent' });
   const forkCreated = await invoke<import('@cindy/maker-shared/fork-request').ForkReceipt<import('@/session/types').RemoteSession>>(
@@ -655,7 +713,7 @@ it('advertises current desktop capabilities and protocol versions across mock ch
   expect(forkCreated).toMatchObject({
     state: 'complete',
     outcome: 'native',
-    session: { parentSessionId: 'ui-mock-rich-answer', forkedAtMessageId: 'msg-anchor-1' },
+    session: { parentSessionId: 'ui-mock-rich-answer', forkedAtMessageId: forkReq.messageClientId },
   });
   expect(await invoke('maker:fork', [{ ...forkReq, action: 'status' }])).toEqual(forkCreated);
   expect(await invoke('maker:fork', [{ ...forkReq, action: 'create' }])).toEqual(forkCreated);
@@ -663,6 +721,12 @@ it('advertises current desktop capabilities and protocol versions across mock ch
     id: forkCreated.session!.id,
     parentSessionId: 'ui-mock-rich-answer',
   });
+  const childId = forkCreated.session!.id;
+  expect((await invoke<RemoteSession[]>('local-db:sessions:list', ['active'])).some(row => row.id === childId)).toBe(true);
+  const childHistory = await invoke<RemoteMessage[]>('local-db:messages:list', [childId, { limit: 100 }]);
+  expect(childHistory.map(row => [row.sessionId, row.clientId])).toEqual(
+    history.slice(0, anchor + 1).map(row => [childId, row.clientId]),
+  );
   const handoffReceipt = await invoke<import('@cindy/maker-shared/fork-request').ForkReceipt<import('@/session/types').RemoteSession>>(
     'maker:fork',
     [{
@@ -670,7 +734,7 @@ it('advertises current desktop capabilities and protocol versions across mock ch
       action: 'create',
       requestId: '22222222-2222-4222-8222-222222222222',
       sourceSessionId: 'ui-mock-rich-answer',
-      messageClientId: 'msg-anchor-2',
+      messageClientId: forkReq.messageClientId,
       target: { agentKind: 'codex', model: 'gpt-5.4', providerId: 'openai', agentDeviceId: null },
     }],
   );
@@ -744,4 +808,92 @@ it('advertises current desktop capabilities and protocol versions across mock ch
     [{ path: '/Users/demo/Projects' }],
   );
   expect(projectsDir.entries.some((entry) => entry.name === 'new-project')).toBe(true);
+});
+
+it('switches a task onto a smart route the way the Host does: resolve, stage for the next send, then read it back', async () => {
+  const mock = await import('@/debug/visualMock');
+  const { remoteSessionStore } = await import('@/session/remoteSessionStore');
+  const link = mock.createVisualMockDeviceLinkContext();
+  const invoke = <T>(channel: string, args: unknown[] = []) => link.invoke<T>(mock.VISUAL_MOCK_DEVICE_ID, channel, args);
+  const sessionId = 'ui-mock-rich-answer';
+  const selection = { type: 'route', id: 'auto:anthropic::claude-opus-5-5' };
+
+  // The quota trial stays a read-only reading; a real pick lands on a member and echoes the requested effort.
+  expect(await invoke('model-groups:resolve', [{ selection, dryRun: true }])).not.toHaveProperty('outcome');
+  expect(await invoke('model-groups:resolve', [{ selection, existingSession: true, context: { effort: 'xhigh' } }])).toMatchObject({
+    outcome: 'routed',
+    groupName: 'Anthropic',
+    route: { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', effort: 'xhigh' },
+    modelName: 'Opus 5.5',
+    supportsDeferredSessionSelection: true,
+  });
+  expect(await invoke('model-groups:resolve', [{ selection: { type: 'route', id: 'gone' } }])).toMatchObject({ outcome: 'missing' });
+
+  expect(await invoke('model-groups:get-session-binding', [{ sessionId }])).toBeNull();
+  expect(await invoke('model-groups:bind-session', [{ sessionId, selection, deferSelection: { effort: 'high', taskEffort: true } }]))
+    .toEqual({ deferred: true });
+  const staged = {
+    selection, routeName: 'Anthropic', parentId: 'auto:anthropic', parentName: 'Anthropic',
+    isSourceRoute: true, autoSwitch: true, pendingSwitch: true, deferredEffort: 'high',
+  };
+  expect(await invoke('model-groups:get-session-binding', [{ sessionId }])).toEqual(staged);
+  expect(remoteSessionStore.applySessionPatch).toHaveBeenLastCalledWith(
+    mock.VISUAL_MOCK_DEVICE_ID, sessionId, { modelGroupBinding: staged, agentSwitchIntent: null, pluginEngineSwitchIntent: null });
+  expect(await invoke<RemoteSession>('local-db:sessions:get', [sessionId])).toMatchObject({ modelGroupBinding: staged });
+
+  // Changing only this task's effort while the switch is pending is kept on the staged route.
+  await invoke('maker:set-effort', [sessionId, 'low', { taskChoice: true }]);
+  expect(await invoke('model-groups:get-session-binding', [{ sessionId }])).toMatchObject({ pendingSwitch: true, deferredEffort: 'low' });
+  await invoke('maker:set-effort', [sessionId, '', { taskChoice: true }]);
+  const { deferredEffort: _effort, ...route } = staged;
+  expect(await invoke('model-groups:get-session-binding', [{ sessionId }])).toEqual(route);
+
+  // Picking a concrete model by hand leaves the route; so does an explicit unbind (also for the bundled binding).
+  await invoke('maker:set-model', [sessionId, 'claude-haiku-5-5', 'anthropic']);
+  expect(await invoke('model-groups:get-session-binding', [{ sessionId }])).toBeNull();
+  expect(remoteSessionStore.applySessionPatch).toHaveBeenLastCalledWith(
+    mock.VISUAL_MOCK_DEVICE_ID, sessionId, { modelGroupBinding: null, agentSwitchIntent: null, pluginEngineSwitchIntent: null });
+  expect(await invoke('model-groups:get-session-binding', [{ sessionId: 'visual-pending' }])).toMatchObject({ isSourceRoute: true });
+  expect(await invoke('model-groups:unbind-session', [{ sessionId: 'visual-pending' }])).toEqual({ ok: true, unbound: true });
+  expect(await invoke('model-groups:unbind-session', [{ sessionId: 'visual-pending' }])).toEqual({ ok: true, unbound: false });
+  expect(await invoke<RemoteSession>('local-db:sessions:get', ['visual-pending'])).toMatchObject({ modelGroupBinding: null });
+});
+
+it('keeps a model picked for the next message, as the Host does when it advertises window rebuilds', async () => {
+  const mock = await import('@/debug/visualMock');
+  const { remoteSessionStore } = await import('@/session/remoteSessionStore');
+  const link = mock.createVisualMockDeviceLinkContext();
+  const invoke = <T>(channel: string, args: unknown[] = []) => link.invoke<T>(mock.VISUAL_MOCK_DEVICE_ID, channel, args);
+  const sessionId = 'ui-mock-rich-answer';
+  const running = await invoke<RemoteSession>('local-db:sessions:get', [sessionId]);
+  expect(await invoke('maker:get-session-agent-switch-intent', [sessionId])).toBeNull();
+
+  const intent = { targetAgentKind: 'codex', model: 'gpt-5.5', providerId: 'aggregator', effort: 'high' };
+  expect(await invoke('maker:switch-session-agent', [sessionId, 'codex', 'gpt-5.5', 'aggregator', 'high', false])).toEqual({ deferred: true });
+  expect(await invoke('maker:get-session-agent-switch-intent', [sessionId])).toEqual(intent);
+  expect(await invoke<RemoteSession>('local-db:sessions:get', [sessionId])).toMatchObject({ agentSwitchIntent: intent, model: running.model });
+  expect(remoteSessionStore.applySessionPatch).toHaveBeenLastCalledWith(
+    mock.VISUAL_MOCK_DEVICE_ID, sessionId, { modelGroupBinding: null, agentSwitchIntent: intent, pluginEngineSwitchIntent: null });
+
+  // A plugin engine is the same pending switch on the wire; the task carries it in its own field.
+  const engineId = 'acp-plugin:visual-antigravity:agy';
+  expect(await invoke('maker:switch-session-agent', [sessionId, 'acp', 'gemini-4-neon', engineId, 'high', null])).toEqual({ deferred: true });
+  expect(await invoke('maker:get-session-agent-switch-intent', [sessionId]))
+    .toEqual({ targetAgentKind: 'acp', model: 'gemini-4-neon', providerId: engineId, effort: 'high' });
+  expect(await invoke<RemoteSession>('local-db:sessions:get', [sessionId])).toMatchObject({
+    agentSwitchIntent: null,
+    pluginEngineSwitchIntent: { providerId: engineId, model: 'gemini-4-neon', effort: 'high' },
+  });
+
+  // A smart route taking over replaces the pending model; a pending model replaces a staged route.
+  const selection = { type: 'route', id: 'auto:openai::gpt-6-sol' };
+  await invoke('model-groups:bind-session', [{ sessionId, selection, deferSelection: {} }]);
+  expect(await invoke('maker:get-session-agent-switch-intent', [sessionId])).toBeNull();
+  await invoke('maker:switch-session-agent', [sessionId, 'codex', 'gpt-5.5', 'aggregator', 'high', false]);
+  expect(await invoke('model-groups:get-session-binding', [{ sessionId }])).toBeNull();
+
+  // Picking the model the task is already running on withdraws the pending switch.
+  const runningAgent = running.agentKind === 'cc' ? 'claude-code' : running.agentKind;
+  expect(await invoke('maker:switch-session-agent', [sessionId, runningAgent, running.model, running.providerId ?? null, null, false])).toEqual({});
+  expect(await invoke('maker:get-session-agent-switch-intent', [sessionId])).toBeNull();
 });

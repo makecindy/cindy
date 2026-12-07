@@ -1,4 +1,11 @@
-"""Stage the official installer and publish each region's entry points last."""
+"""Stage the official installer and publish each region's entry points last.
+
+`published-version` names the newest mirrored release and drives manual updates.
+`auto-update-version` drives Cindy's background updates; `--promote` advances it
+only after the public install test passed and the release has been public for a
+full soak period.
+"""
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -14,10 +21,18 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 PREFIX = "cindy/dependencies/cua-driver"
 AGENT = {"User-Agent": "Cindy-CuaDriver-mirror"}
+AUTO_UPDATE = "auto-update-version"
+SOAK = timedelta(hours=24)
+ENTRY_HEADERS = {"Cache-Control": "no-cache", "Content-Type": "text/plain; charset=utf-8"}
 
 
 def fetch(url):
-    return urlopen(Request(url, headers=AGENT), timeout=120)
+    headers = dict(AGENT)
+    token = os.environ.get("GH_TOKEN")
+    # Only the GitHub API sees the workflow token; CDN and download hosts do not.
+    if token and url.startswith("https://api.github.com/"):
+        headers["Authorization"] = f"Bearer {token}"
+    return urlopen(Request(url, headers=headers), timeout=120)
 
 
 def read(url):
@@ -98,6 +113,64 @@ def entries_match(base, entries):
     return True
 
 
+def served_text(base, name):
+    try:
+        with fetch(f"{base}/{name}") as response:
+            return response.read().decode().strip()
+    except HTTPError as error:
+        if error.code == 404:
+            return None
+        raise
+
+
+def auto_update_due(repo, version, targets):
+    """Whether background updates should move to `version` once it passes the install test."""
+    if os.environ.get("AUTO_UPDATE_HOLD", "").strip():
+        print("Background updates are on hold; auto-update-version stays unchanged", flush=True)
+        return False
+    if all(served_text(base, AUTO_UPDATE) == version for base in targets.values()):
+        return False
+    tag = f"cua-driver-rs-v{version}"
+    release = json.loads(read(f"https://api.github.com/repos/{repo}/releases/tags/{tag}"))
+    published = datetime.fromisoformat(release["published_at"].replace("Z", "+00:00"))
+    age = datetime.now(timezone.utc) - published
+    if age < SOAK:
+        print(f"{version} has been public for {age}; background updates wait {SOAK}", flush=True)
+        return False
+    return True
+
+
+def open_buckets(targets):
+    import oss2
+    env = os.environ
+    auth = oss2.StsAuth(env["KEY_ID"], env["KEY_SECRET"], env["TOKEN"], auth_version=oss2.AUTH_VERSION_4)
+    buckets = {}
+    for area in targets:
+        region = env[f"{area}_REGION"]
+        buckets[area] = oss2.Bucket(auth, f"https://oss-{region}.aliyuncs.com", env[f"{area}_BUCKET"], region=region)
+    return buckets
+
+
+def promote(repo, version, expected, targets):
+    """Point background updates at the release the install test just verified."""
+    if version != expected:
+        print(f"Upstream moved from {expected} to {version} during the install test; not promoting", flush=True)
+        return
+    published = {"published-version": (version + "\n").encode()}
+    if not all(entries_match(base, published) for base in targets.values()):
+        raise ValueError(f"The mirror no longer serves {version}; not promoting")
+    if not auto_update_due(repo, version, targets):
+        return
+    entry = {AUTO_UPDATE: (version + "\n").encode()}
+    buckets = open_buckets(targets)
+    for area, base in targets.items():
+        buckets[area].put_object(f"{PREFIX}/{AUTO_UPDATE}", entry[AUTO_UPDATE],
+                                 headers={**ENTRY_HEADERS, "x-oss-meta-source": repo})
+        if not entries_match(base, entry):
+            raise ValueError(f"Public auto-update entry mismatch: {area}")
+        print(f"{area}: background updates now target {version}", flush=True)
+
+
 def publish(bucket, base, tag, dest):
     import oss2
     for path in sorted(dest.iterdir()):
@@ -131,35 +204,47 @@ def main():
     for area, manifest in [("CN", "endpoint.json"), ("GLOBAL", "endpoint.global.json")]:
         cdn = json.loads((ROOT / "config" / manifest).read_text())["cdnBaseUrl"].rstrip("/")
         targets[area] = f"{cdn}/dependencies/cua-driver"
-    if os.environ.get("GITHUB_EVENT_NAME") == "schedule":
-        if all(entries_match(base, entry_points(repo, version, base)) for base in targets.values()):
-            print(f"Both regions already serve {repo} {version}")
-            return
-    with tempfile.TemporaryDirectory() as tmp:
-        dest = Path(tmp)
-        tag = stage(repo, version, dest)
-        print(f"Verified {len(list(dest.iterdir()))} files from {repo} {tag}", flush=True)
-        if sys.argv[1:] == ["--verify-only"]:
-            return
-        import oss2
-        env = os.environ
-        auth = oss2.StsAuth(env["KEY_ID"], env["KEY_SECRET"], env["TOKEN"], auth_version=oss2.AUTH_VERSION_4)
-        buckets = {}
-        for area, base in targets.items():
-            region = env[f"{area}_REGION"]
-            buckets[area] = oss2.Bucket(auth, f"https://oss-{region}.aliyuncs.com", env[f"{area}_BUCKET"], region=region)
-            publish(buckets[area], base, tag, dest)
-        for area, base in targets.items():
-            headers = {"Cache-Control": "no-cache", "Content-Type": "text/plain; charset=utf-8", "x-oss-meta-source": repo}
-            entries = entry_points(repo, version, base)
-            for name, body in entries.items():
-                buckets[area].put_object(f"{PREFIX}/{name}", body, headers=headers)
-            if not entries_match(base, entries):
-                raise ValueError(f"Public entry point mismatch: {area}")
-            print(f"{area}: published {base}/published-version", flush=True)
-        if "GITHUB_OUTPUT" in env:
-            with open(env["GITHUB_OUTPUT"], "a") as output:
-                print(f"version={version}", file=output)
+    args = sys.argv[1:]
+    if args[:1] == ["--promote"]:
+        if len(args) != 2 or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", args[1]):
+            raise ValueError("--promote needs the version the install test verified")
+        promote(repo, version, args[1], targets)
+        return
+    served = os.environ.get("GITHUB_EVENT_NAME") == "schedule" and all(
+        entries_match(base, entry_points(repo, version, base)) for base in targets.values())
+    if served:
+        print(f"Both regions already serve {repo} {version}", flush=True)
+    else:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            tag = stage(repo, version, dest)
+            print(f"Verified {len(list(dest.iterdir()))} files from {repo} {tag}", flush=True)
+            if args == ["--verify-only"]:
+                return
+            buckets = open_buckets(targets)
+            for area, base in targets.items():
+                publish(buckets[area], base, tag, dest)
+            for area, base in targets.items():
+                entries = entry_points(repo, version, base)
+                for name, body in entries.items():
+                    buckets[area].put_object(f"{PREFIX}/{name}", body, headers={**ENTRY_HEADERS, "x-oss-meta-source": repo})
+                if not entries_match(base, entries):
+                    raise ValueError(f"Public entry point mismatch: {area}")
+                print(f"{area}: published {base}/published-version", flush=True)
+    # A newly published release is tested right away; background updates follow
+    # once a later run finds the soak period over and the install test passes again.
+    try:
+        due = auto_update_due(repo, version, targets)
+    except Exception as err:
+        if served:
+            raise
+        # The release is already public; its install test must still run. Promotion waits for a later run.
+        print(f"::warning::Could not check auto-update promotion: {err}", flush=True)
+        due = False
+    if "GITHUB_OUTPUT" in os.environ and (due or not served):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            print(f"version={version}", file=output)
+            print(f"promote={'true' if due else 'false'}", file=output)
 
 
 if __name__ == "__main__":

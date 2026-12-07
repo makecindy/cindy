@@ -1,4 +1,5 @@
 import type { FireContext, FireResult, PreRunPluginConfig, Schedule } from '@cindy/maker-scheduler';
+import type { PluginUsageSource } from '@cindy/plugin-protocol';
 import type { GhostControlPointResult, GhostScheduleRunPointData } from '../../shared/ghost.js';
 
 /**
@@ -22,6 +23,7 @@ export async function screenScheduleRun(
   schedule: Schedule,
   ctx: FireContext,
   notifyStopped: (errorMsg: string) => Promise<void>,
+  onApplied?: (pluginId: string, source: PluginUsageSource) => void,
 ): Promise<FireResult | null> {
   const target = schedule.preRunPlugin;
   if (!target || ctx.resumeSessionId || isRoutineBackingSchedule(schedule)) return null;
@@ -37,6 +39,12 @@ export async function screenScheduleRun(
   if (ctx.signal.aborted) throw new DOMException('aborted', 'AbortError');
   // route 只属于开新任务时，运行前不会出现，按不反对处理。
   if (gate.action === 'allow' || gate.action === 'route') return null;
+  if (!gate.failure && onApplied) {
+    try {
+      ctx.assertFireContext?.();
+      onApplied(target.pluginId, ctx.timed || ctx.trigger || ctx.webhook ? 'automatic' : 'unspecified');
+    } catch { /* An obsolete run or telemetry failure does not alter its verdict. */ }
+  }
   const who = gate.failure
     ? `Plugin "${gate.ghostName}" was unavailable or did not answer; handled by this task's failure setting`
     : gate.reason ? `Stopped by plugin "${gate.ghostName}": ${gate.reason}` : `Stopped by plugin "${gate.ghostName}"`;

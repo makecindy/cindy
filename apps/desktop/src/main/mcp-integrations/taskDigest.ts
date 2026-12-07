@@ -327,9 +327,9 @@ function assemble(input: {
       ? (activity?.startedAtMs ?? activity?.lastActivityAtMs)
       : activity?.lastActivityAtMs;
   const rawRoute = activity?.route ?? input.facts.route;
-  const currentRoute = rawRoute && input.facts.shared && 'provider_device_name' in rawRoute
+  const currentRoute = rawRoute && input.facts.shared && ('provider_device_name' in rawRoute || 'model_group' in rawRoute)
     ? (() => {
-        const { provider_device_name: _omitted, ...safeRoute } = rawRoute;
+        const { provider_device_name: _omitted, model_group: _omittedGroup, ...safeRoute } = rawRoute;
         return safeRoute;
       })()
     : rawRoute;

@@ -34,24 +34,32 @@ describe('isStreamInterruptedErrorMessage', () => {
     ).toBe(true);
   });
 
-  it('matches Codex premature SSE close for legacy rows without stealing reconnect progress', () => {
+  it('matches Codex premature SSE close and in-stream failure for legacy rows without stealing reconnect progress', () => {
     expect(
       isStreamInterruptedErrorMessage(
         'stream disconnected before completion: stream closed before response.completed',
       ),
     ).toBe(true);
+    expect(isStreamInterruptedErrorMessage('The request failed during streaming.')).toBe(true);
     expect(
       isStreamInterruptedErrorMessage(
         'Reconnecting... 2/5 (stream disconnected before completion: stream closed before response.completed)',
       ),
     ).toBe(false);
+    expect(
+      isStreamInterruptedErrorMessage('Reconnecting... 2/5 (The request failed during streaming.)'),
+    ).toBe(false);
     expect(isStreamInterruptedErrorMessage('stream disconnected before completion: timeout')).toBe(false);
   });
 
-  it.each([502, 503, 504])('does not classify the HTTP %i suffix as Codex premature close', status => {
-    const message = 'stream disconnected before completion: stream closed before response.completed';
+  it.each([
+    'stream disconnected before completion: stream closed before response.completed',
+    'The request failed during streaming.',
+  ])('does not classify HTTP 502/503/504 suffix as stream interrupt for %s', message => {
     expect(isStreamInterruptedErrorMessage(`  ${message}  \n`)).toBe(true);
-    expect(isStreamInterruptedErrorMessage(`${message} (HTTP ${status})`)).toBe(false);
+    for (const status of [502, 503, 504]) {
+      expect(isStreamInterruptedErrorMessage(`${message} (HTTP ${status})`)).toBe(false);
+    }
   });
 });
 

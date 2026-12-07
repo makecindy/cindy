@@ -110,6 +110,34 @@ describe('collectMobileProviderGroups', () => {
     expect(groups.sizes.has(providerGroupEntryKey('mini', 'closed'))).toBe(false);
     expect(groups.sizes.has(providerGroupEntryKey('mini', 'broken'))).toBe(false);
   });
+
+  it('keeps online members visible when the group host catalog is offline or the group provider is disconnected/suspended', () => {
+    const groups = collectMobileProviderGroups({
+      hostDeviceId: 'host',
+      hostProviders: [
+        provider('host-off', { connected: false, ...summary('host-off', [{ kind: 'device', agentDeviceId: 'vm', providerId: 'm1' }]) }),
+        provider('host-sus', { suspended: true, ...summary('host-sus', [{ kind: 'device', agentDeviceId: 'vm', providerId: 'm2' }]) }),
+      ],
+      catalogs: [
+        {
+          deviceId: 'offline-mini',
+          offline: true,
+          providers: [provider('anthropic', summary('anthropic', [{ kind: 'device', agentDeviceId: 'vm', providerId: 'm3' }]))],
+        },
+        {
+          deviceId: 'online-mini',
+          providers: [
+            provider('disc', { connected: false, ...summary('disc', [{ kind: 'device', agentDeviceId: 'vm', providerId: 'm4' }]) }),
+            provider('susp', { suspended: true, ...summary('susp', [{ kind: 'device', agentDeviceId: 'vm', providerId: 'm5' }]) }),
+          ],
+        },
+        { deviceId: 'vm', providers: [provider('m1'), provider('m2'), provider('m3'), provider('m4'), provider('m5')] },
+      ],
+    });
+    expect(groups.hidden.size).toBe(0);
+    expect(groups.sizes.size).toBe(0);
+    expect(groups.memberOf.size).toBe(0);
+  });
 });
 
 describe('parseSessionProviderGroup', () => {

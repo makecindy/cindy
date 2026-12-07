@@ -44,7 +44,7 @@
     }
   },
   "upload": {
-    "shareReceiveFailed": "Gagal menyelesaikan penerimaan berkas yang dibagikan. Periksa ruang penyimpanan, lalu buka lagi halaman ini untuk mencoba.",
+    "shareReceiveFailed": "Gagal menyelesaikan penerimaan konten yang dibagikan. Buka lagi halaman ini untuk mencoba.",
     "emptyFile": "Berkas ini kosong dan tidak bisa dikirim sebagai lampiran.",
     "fileTooLarge": "Berkas melebihi {{limit}}, jadi hanya bisa dikirim lewat koneksi langsung ke komputer, yang saat ini tidak tersedia. Pastikan Cindy di komputer sudah diperbarui, biarkan aplikasi ini tetap di latar depan, lalu coba lagi.",
     "cancelled": "Unggahan lampiran dibatalkan.",
@@ -103,7 +103,6 @@
     "missingRefinerTargetProvider": "Penyempurnaan suara sementara tidak tersedia. Masuk lagi ke {{appName}} lalu coba lagi.",
     "emptyTranscript": "Pengenalan suara tidak mengembalikan teks. Rekam lagi.",
     "speakerFiltered": "Suara orang lain diabaikan",
-    "undoRefinement": "Pulihkan asli",
     "connectionInterrupted": "Koneksi suara terputus. Periksa jaringan, lalu coba lagi.",
     "recognitionStalled": "Pengenalan suara berhenti mengembalikan hasil. Coba lagi.",
     "transcriptKept": "{{message}} Teks yang sudah dikenali tetap disimpan; bisa langsung diubah.",

@@ -2,7 +2,7 @@ import type { ModelImageInputCatalogModel } from '../../shared/modelImageInputOv
 import { effectiveGatewayModelCost } from '../../shared/modelPriceQuote.js';
 import { projectCurrentModelSources } from './model-source-snapshots.js';
 import { subscriptionImageModelId } from '../cindy-media/sharedSubscriptionImage.js';
-import type { ModelDisplayPricing } from '@cindy/model-providers';
+import type { ModelDisplayPricing, RealtimeVoiceDefaults } from '@cindy/model-providers';
 import {
   projectProviderMediaModels, projectSelectionAliases,
   isCustomRoutedProvider,
@@ -81,6 +81,7 @@ import { selectDefaultModels } from './model-default-selection.js';
 import { codexApiModelMetadata } from './codex-api-model-capabilities.js';
 
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
+import { isCindyRealtimeAlias } from '../../shared/realtimeVoice.js';
 import {
   MANAGED_OLLAMA_PROVIDER_ID,
   ollamaModelRefsEqual,
@@ -220,6 +221,13 @@ export interface XdGatewayModelInfo {
   /** AIGateway 缓存 token 单价(per token);参与「免费」判定与价格展示。 */
   cacheReadInputTokenCost?: number;
   cacheCreationInputTokenCost?: number;
+  /** AIGateway 实时语音音频 token / 时长单价，供 Settings → Voice 实时估算每分钟费用。 */
+  inputCostPerAudioToken?: number;
+  outputCostPerAudioToken?: number;
+  inputCostPerAudioPerSecond?: number;
+  outputCostPerAudioPerSecond?: number;
+  inputCostPerSecond?: number;
+  outputCostPerSecond?: number;
   /** 进哪些 runtime tab；v3 由服务端完整下发。 */
   agents?: AgentKind[];
   name?: string;
@@ -261,6 +269,8 @@ export function isXdGatewaySilentSwitchTarget(model: XdGatewayModelInfo, agent: 
  * v3 必需字段在协议边界严格校验；这里不读取公共 Catalog，也不按模型 id 或固定常量补值。
  */
 let xdGatewayModels: XdGatewayModelInfo[] = [];
+/** 服务端 `/models` (V5 + `realtime_guides`) 下发的推荐实时语音两档默认目标；缺省或无权限时为 null。 */
+let xdRealtimeVoiceDefaults: RealtimeVoiceDefaults | null = null;
 /** 当前账号最近一次 `/models` 成功响应；false 时清单缺席不能作为模型不存在的 deny 证据。 */
 let xdGatewayModelsAuthoritative = false;
 /**
@@ -1194,6 +1204,9 @@ function projectXdGatewayMediaModels(
     }));
   const audioModels = gatewayModels
     .filter((model) =>
+      // Keep the dedicated voice aliases (including qualified variants) in the
+      // raw catalog for Settings → Voice, not in the provider's model list.
+      !isCindyRealtimeAlias(model.id.split(':', 1)[0]) &&
       ['audio_speech', 'audio_transcription', 'audio_generation', 'realtime'].includes(
         model.mode ?? '',
       ),
@@ -2508,9 +2521,31 @@ export function setXdGatewayModels(
     authoritative?: boolean;
     preservePaymentRequiredRoutes?: boolean;
     suppressEmbeddingFallback?: boolean;
+    realtimeVoiceDefaults?: RealtimeVoiceDefaults | null;
   },
 ): void {
   xdGatewayModels = [...models];
+  if (options && 'realtimeVoiceDefaults' in options) {
+    xdRealtimeVoiceDefaults = options.realtimeVoiceDefaults
+      ? { ...options.realtimeVoiceDefaults }
+      : null;
+  } else if (models.length === 0) {
+    xdRealtimeVoiceDefaults = null;
+  } else if (xdRealtimeVoiceDefaults) {
+    const availableRealtime = new Set(
+      models
+        .filter((model) => model.mode === 'realtime' && model.availability === 'available')
+        .map((model) => model.id),
+    );
+    const pruned: RealtimeVoiceDefaults = {};
+    if (xdRealtimeVoiceDefaults.standard && availableRealtime.has(xdRealtimeVoiceDefaults.standard)) {
+      pruned.standard = xdRealtimeVoiceDefaults.standard;
+    }
+    if (xdRealtimeVoiceDefaults.pro && availableRealtime.has(xdRealtimeVoiceDefaults.pro)) {
+      pruned.pro = xdRealtimeVoiceDefaults.pro;
+    }
+    xdRealtimeVoiceDefaults = pruned.standard || pruned.pro ? pruned : null;
+  }
   if (options?.authoritative !== undefined) {
     xdGatewayModelsAuthoritative = options.authoritative;
   }
@@ -2535,6 +2570,11 @@ export function setXdGatewayModels(
 /** 同步读取最近一次完整 `/models` 快照，供 sendSync 配置面只读投影。 */
 export function getXdGatewayModels(): readonly XdGatewayModelInfo[] {
   return xdGatewayModels;
+}
+
+/** 同步读取服务端下发的实时语音两档推荐目标（仅 V5 + `realtime_guides` 携带）。 */
+export function getXdRealtimeVoiceDefaults(): RealtimeVoiceDefaults | null {
+  return xdRealtimeVoiceDefaults;
 }
 
 /** Main 派发边界查询最近一次明确的付费拒绝；不用于 Renderer 营销展示。 */

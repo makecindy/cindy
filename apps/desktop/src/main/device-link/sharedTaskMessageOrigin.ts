@@ -18,9 +18,10 @@ function redactOriginForSharedGuest(origin: Record<string, unknown>): Record<str
     }
     return Object.keys(origin).some((key) => key !== 'kind') ? { kind: 'scheduler' } : null;
   }
-  if (origin.kind === 'orca' && 'senderSessionId' in origin) {
+  if (origin.kind === 'orca' && ('senderSessionId' in origin || 'senderMessageClientId' in origin)) {
     const orcaRest = { ...origin };
     delete orcaRest.senderSessionId;
+    delete orcaRest.senderMessageClientId;
     return orcaRest;
   }
   return null;

@@ -84,8 +84,9 @@ export default {
     'src/renderer/contexts/AuthContext': {
       partial: 'export const useAuth=()=>({mode:"cloud",isAuthenticated:true,isInitializing:false,canEnterApp:true,dataOwnerId:"fixture-owner",dataOwnerGeneration:1});',
     },
+    // deviceSeenRegistry (the device cards' new-device notice) also asks whether the list is authoritative.
     'src/renderer/features/device-link/useDeviceLinkDeviceList':
-      'export const useDeviceLinkDeviceList=()=>[];',
+      'export const useDeviceLinkDeviceList=()=>[];export const useDeviceLinkDeviceListAuthoritative=()=>true;',
     // The device directory as the device-link service reports it: this Mac, the cloud
     // instance (a Linux device) and an ordinary computer.
     'src/renderer/hooks/useDeviceLinkSettings': `const d=(deviceId,name,platform,appVersion,online,isSelf=false)=>({deviceId,name,platform,appVersion,lastSeenAt:Date.now()-3600e3,online,busy:false,remoteControlEnabled:true,controlEnabled:true,isSelf,deviceInfo:null});
@@ -213,6 +214,13 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
     'menu-open': menuCase('update', 900, { menuOpen: true }),
     'menu-upgrading-open': menuCase('upgrading', 900, { menuOpen: true }),
     denied: { about: 'Rejected membership: the device list is unchanged and CIS is never read', data: { access: 'hidden', section: 'remoteControl.devices' } },
+    terminal: {
+      about: 'An online computer whose ssh alias is ready: its details offer 终端 beside 远程桌面',
+      data: {
+        access: 'allowed', instances: [], section: 'remoteControl.devices', terminal: true,
+        sshHosts: [{ deviceId: CLOUD, alias: 'cindy-studio-cloud', hostId: 'cindy-studio-cloud', state: 'ready', reason: null, blocked: null }],
+      },
+    },
     pending: {
       about: 'Pending admission never flashes cloud controls',
       data: { access: 'checking', section: 'remoteControl.devices' },
@@ -224,10 +232,22 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
         document.querySelector('[data-access]')?.getAttribute('data-access') ===
         window.__uiPage.ctx.data.access,
     );
-    await page.locator(`li[data-device-id="${CLOUD}"]`).waitFor();
+    // A row (older list) or a card (device cards): either marks the device as shown.
+    await page.locator(`[data-device-id="${CLOUD}"]`).first().waitFor();
   },
   async check(page, ui) {
     const allowed = ui.data.access === 'allowed';
+    if (ui.data.terminal) {
+      await page.locator(`[role="button"][data-device-id="${CLOUD}"]`).click();
+      const dialog = page.getByRole('dialog');
+      const terminal = dialog.getByRole('button', { name: await ui.t('deviceTerminal.title'), exact: true });
+      await terminal.waitFor();
+      await dialog.getByRole('button', { name: await ui.t('remoteDesktop.title'), exact: true }).waitFor();
+      // The dialog opens with an animation: capture where it comes to rest.
+      await dialog.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)));
+      await ui.capture('terminal', { locator: dialog });
+      return;
+    }
     // A release page: no dev options box takes space in the page.
     assert.equal(await page.locator('main .border-dashed').count(), 0);
     if (ui.data.several) {

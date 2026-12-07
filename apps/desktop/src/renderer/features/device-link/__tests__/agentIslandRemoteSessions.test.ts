@@ -460,6 +460,7 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
       knownSessionIds: ['l-normal', 'l-auto'],
       fallbackRules: {
         hideAutomations: true,
+        hideIm: false,
         hideTaskCreated: true,
         hideTeammates: false,
       },

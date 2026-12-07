@@ -10,7 +10,10 @@ import {
   type GroupRepository,
 } from '@cindy/maker-shared/botGroupChat';
 import {
-  chatGroupInvitationActor, chatGroupManagementActor, chatGroupMemberName, chatGroupOwnerName,
+  BOT_GROUP_BROADCAST_MENTION_LABELS, stripLeadingBotGroupMentions, type BotGroupMentionMember,
+} from '@cindy/maker-shared/botGroupMentions';
+import {
+  chatGroupHumanDisplayName, chatGroupInvitationActor, chatGroupManagementActor, chatGroupMemberName, chatGroupOwnerName,
   chatGroupOwnCompanionRemoval, botGroupListMessage, botGroupListTaskTitle,
 } from '@cindy/maker-shared/botGroupPresentation';
 import { notificationPreview } from '../notificationPreview.js';
@@ -109,6 +112,31 @@ const contentText = (m: Message, forModel: boolean) => m.deleted ? '（消息已
 export const bodyText = (m: Message) => readBotGroupThreadShareCard(m) ? '' : contentText(m, true);
 export const titleWords = (m?: Message) => m && !m.deleted && m.origin !== 'system'
   ? m.content.filter(block => block.type === 'text').map(block => block.text).join(' ').trim() : '';
+
+function titleMentionMembers(members: readonly Member[], labelOf: (member: Member, all: readonly Member[]) => string): BotGroupMentionMember[] {
+  const list: BotGroupMentionMember[] = members.map(member => ({
+    botId: member.id,
+    name: member.kind === 'human' ? chatGroupHumanDisplayName(member) : labelOf(member, members),
+    aliases: [member.name],
+    displayName: member.displayName || member.name,
+    nickname: member.nickname,
+  }));
+  list.push({ botId: 'cindy-assistant', name: BOT_GROUP_ASSISTANT_NAME });
+  return list;
+}
+
+/** Strip leading `@member` / broadcast mentions from group task title text. */
+export function stripGroupTitleMentions(
+  text: string,
+  members: readonly Member[],
+  labelOf: (member: Member, all: readonly Member[]) => string,
+): string {
+  return stripLeadingBotGroupMentions(text, {
+    members: titleMentionMembers(members, labelOf),
+    allLabels: BOT_GROUP_BROADCAST_MENTION_LABELS,
+  });
+}
+
 /** What people read: attachments render from the media blocks (`messageViews`), not as text. */
 export const displayText = (m: Message) => contentText(m, false);
 // The server makes a caption optional; an unnamed attachment still needs a visible name.
@@ -307,7 +335,7 @@ export function createChatGroupProjection(ports: {
    */
   function summary(s: Snapshot, direct: boolean, capabilities: GroupCapabilities, mainChat: readonly Message[] = []) {
     const { supportsListRemoval, supportsDissolve, supportsMemberAvatar, supportsMessageReaders, supportsNotificationSettings,
-      supportsMemberInvites, supportsMemberMentionAll, supportsMentionAudiences, independentReplies, supportsPersonalMentionHistory, supportsPublicAddress, supportsGroupThreadIndex } = capabilities;
+      supportsMemberInvites, supportsMemberMentionAll, supportsMentionAudiences, independentReplies, supportsPersonalMentionHistory, supportsPublicAddress } = capabilities;
     // Every member may share a group's public address; personal links keep their own permission.
     const publicAddress = direct ? null : chatGroupPublicAddress(s.room, supportsPublicAddress);
     const selfId = ports.selfId();
@@ -328,7 +356,6 @@ export function createChatGroupProjection(ports: {
     return {
       conversationKind: direct ? 'direct' as const : 'group' as const,
       serverBacked: true, supportsPersonalMentionHistory: !direct && supportsPersonalMentionHistory,
-      ...(!direct && supportsGroupThreadIndex ? { supportsGroupThreadIndex: true } : {}),
       supportsGroupLeave: !direct, supportsDissolve: !direct && supportsDissolve, supportsListRemoval,
       supportsMemberAvatar: !direct && supportsMemberAvatar, ...(!direct && supportsMessageReaders ? { supportsMessageReaders: true } : {}),
       supportsNotificationSettings: !direct && supportsNotificationSettings,

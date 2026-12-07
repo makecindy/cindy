@@ -95,7 +95,10 @@ function contentKey(store: DesktopWidgetStore): string {
   return JSON.stringify({
     name: state.deviceName,
     ...snapshot,
-    sources: snapshot.sources.map(({ when: _when, ...source }) => source),
+    sources: snapshot.sources.map(({ when, ...source }) =>
+      // A live subscription without a reset can carry a fixed expiry label.
+      source.kind === 'subscription' && source.resetsAtMs === null && !source.stale
+        ? { ...source, when } : source),
   });
 }
 
@@ -257,7 +260,7 @@ export function startDesktopWidgets(overview: DesktopWidgetsDeps['overview']): (
     snapshot: (build, nowMs) => {
       const series = build.usage.scopes[build.view.settings.scope]?.modelSeries;
       const locale = getResolvedMainLocale();
-      return buildUsageWidgetSnapshot(build.view, nowMs, (key) => rawMainString(key, locale), series);
+      return buildUsageWidgetSnapshot(build.view, nowMs, (key) => rawMainString(key, locale), series, 'desktop');
     },
     deviceName,
     write: atomicWriteFileSync,

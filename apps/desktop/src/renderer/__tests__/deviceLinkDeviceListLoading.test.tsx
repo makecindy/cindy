@@ -70,28 +70,35 @@ describe('useDeviceLinkDeviceList initial request', () => {
   // PR #11991 review: a stale fallback (e.g. a read that timed out right after waking) or a
   // one-leg read is still `ready`, but its online flags are not current evidence, so it must
   // not settle the first-connection window. Only a complete read is authoritative.
-  it.each([['stale', { stale: true }], ['partial', { partial: true }]] as const)(
-    'marks a %s directory ready but not authoritative until a complete read', async (_source, flag) => {
+  it.each([
+    ['stale', { stale: true }, false],
+    ['partial', { partial: true }, false],
+    ['relay-scoped', {}, true],
+  ] as const)(
+    'keeps %s results usable without treating missing devices as unregistered', async (_source, flag, complete) => {
       const target: DeviceLinkDeviceView = { deviceId: 'peer', name: 'Mac', platform: 'darwin', appVersion: '1',
         online: false, busy: false, remoteControlEnabled: false, controlEnabled: true, isSelf: false, lastSeenAt: null };
       let status!: (payload: { status: 'stopped' | 'connecting' | 'online' }) => void;
       const listDevices = vi.fn().mockResolvedValueOnce({ devices: [target], ...flag })
-        .mockResolvedValue({ devices: [target] });
+        .mockResolvedValue({ devices: [target], accountDirectory: true });
       vi.stubGlobal('electronAPI', { deviceLink: { listDevices, getState: vi.fn().mockResolvedValue({ linkStatus: 'online' }),
         onPresenceChanged: vi.fn(), onStatusChanged: (callback: typeof status) => { status = callback; }, onControlTargetChanged: vi.fn(),
       } });
-      const { useDeviceLinkDeviceListAuthoritative, useDeviceLinkDeviceListRequestState } =
+      const { useAccountRegisteredDeviceIds, useDeviceLinkDeviceListAuthoritative, useDeviceLinkDeviceListRequestState } =
         await import('@/features/device-link/useDeviceLinkDeviceList');
       const { result, unmount } = renderHook(() => ({
         authoritative: useDeviceLinkDeviceListAuthoritative(), request: useDeviceLinkDeviceListRequestState(),
+        accountIds: useAccountRegisteredDeviceIds(),
       }));
       await waitFor(() => expect(result.current.request.status).toBe('ready'));
-      expect(result.current.authoritative).toBe(false);
+      expect(result.current.authoritative).toBe(complete);
+      expect(result.current.accountIds).toBeNull();
       act(() => status({ status: 'online' }));
-      await waitFor(() => expect(result.current.authoritative).toBe(true));
+      await waitFor(() => expect(result.current.accountIds).toEqual(new Set(['peer'])));
       // Relay stop clears the directory: no authority survives into the next connection.
       act(() => status({ status: 'stopped' }));
       expect(result.current.authoritative).toBe(false);
+      expect(result.current.accountIds).toBeNull();
       unmount();
     });
   it('silently retries a failed directory request without a later push event', async () => {
@@ -1519,19 +1526,21 @@ it('removes an offline device immediately and ignores a directory reply started 
   } satisfies DeviceLinkDeviceView;
   let resolveStale!: (value: { devices: DeviceLinkDeviceView[] }) => void;
   const stale = new Promise<{ devices: DeviceLinkDeviceView[] }>(resolve => { resolveStale = resolve; });
-  const listDevices = vi.fn().mockResolvedValueOnce({ devices: [target] }).mockReturnValueOnce(stale).mockResolvedValue({ devices: [] });
+  const listDevices = vi.fn().mockResolvedValueOnce({ devices: [target], accountDirectory: true })
+    .mockReturnValueOnce(stale).mockResolvedValue({ devices: [] });
   vi.stubGlobal('electronAPI', { deviceLink: { listDevices, getState: vi.fn().mockResolvedValue({ linkStatus: 'online' }),
     onPresenceChanged: vi.fn(), onStatusChanged: vi.fn(), onControlTargetChanged: vi.fn(),
   } });
-  const { useDeviceLinkDeviceList, retryDeviceLinkDeviceList, removeDeviceLinkDevice } = await import('@/features/device-link/useDeviceLinkDeviceList');
-  const { result, unmount } = renderHook(() => useDeviceLinkDeviceList());
-  await waitFor(() => expect(result.current?.[0]?.deviceId).toBe(target.deviceId));
+  const { useDeviceLinkDeviceList, useAccountRegisteredDeviceIds, retryDeviceLinkDeviceList, removeDeviceLinkDevice } =
+    await import('@/features/device-link/useDeviceLinkDeviceList');
+  const { result, unmount } = renderHook(() => ({ devices: useDeviceLinkDeviceList(), accountIds: useAccountRegisteredDeviceIds() }));
+  await waitFor(() => expect(result.current.accountIds).toEqual(new Set([target.deviceId])));
   act(() => retryDeviceLinkDeviceList());
   await waitFor(() => expect(listDevices).toHaveBeenCalledTimes(2));
   await act(async () => { removeDeviceLinkDevice(target.deviceId); });
-  expect(result.current).toEqual([]);
+  expect(result.current).toEqual({ devices: [], accountIds: null });
   await act(async () => { resolveStale({ devices: [target] }); });
-  expect(result.current).toEqual([]);
+  expect(result.current).toEqual({ devices: [], accountIds: null });
   unmount();
 });
 

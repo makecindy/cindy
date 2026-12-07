@@ -15,6 +15,7 @@ import {
   parseRemoteDesktopChannelReply,
   remoteDesktopChannelTimeoutMs,
   type RemoteDesktopCapabilities,
+  type RemoteDesktopConnectionRoute,
   type RemoteDesktopLease,
   type RemoteDesktopDisplayMode,
   type RemoteDesktopVideoSettings,
@@ -67,6 +68,7 @@ export interface ViewerSnapshot {
   safety: RemoteViewerSafety;
   receiveRate: number | null;
   videoQuality: VideoReceiveQuality | null;
+  turnAvailable: boolean | null;
   closing: boolean;
   credential: RemoteViewerCredentialState | null;
   credentialBusy: boolean;
@@ -180,6 +182,7 @@ export class DesktopViewerController {
     safety: { privacyActive: false, notice: null, clipboardProgress: null },
     receiveRate: null,
     videoQuality: null,
+    turnAvailable: null,
     closing: false,
     credential: null,
     credentialBusy: false,
@@ -213,6 +216,7 @@ export class DesktopViewerController {
   private pasteWait = 0;
   private copyTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingSettings = false;
+  private preferenceRevision = 0;
   private offers = new Map<RemoteDesktopLease, number>();
   private mediaChanging = false;
   private settingsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -225,7 +229,8 @@ export class DesktopViewerController {
   private videoStream = 0;
   private videoHidden = false;
   private unlockAttempted = false;
-  private unlockAttempt: Promise<void> = Promise.resolve();
+  private credentialSettings: Promise<void> | null = null;
+  private unlockAttempt: Promise<void> | null = null;
   private channelRequests = new Map<
     string,
     { op: RemoteDesktopRequest['op']; settle(outcome: ChannelOutcome): void }
@@ -258,6 +263,7 @@ export class DesktopViewerController {
       request: this.request,
       send: (message) => this.runtime.receive(message),
       loadIce: (attempt) => api.ice(this.scope.generation, attempt),
+      beginDirect: (attempt) => api.ice(this.scope.generation, attempt, true),
       current: () =>
         this.session.lease && this.state.caps
           ? {
@@ -267,8 +273,10 @@ export class DesktopViewerController {
                 ...this.state.settings,
                 audio: this.state.settings.audio && this.state.caps.systemAudio === true,
               },
+              route: this.state.preferences.connectionRoute,
             }
           : null,
+      onIceAvailability: (turnAvailable) => this.publish({ turnAvailable }),
       onAttempt: () => this.clearVideoQuality(),
       onOfferStart: (lease) => {
         this.offers.set(lease, (this.offers.get(lease) ?? 0) + 1);
@@ -409,7 +417,13 @@ export class DesktopViewerController {
   };
   private updateScope(scope: RemoteViewerState): void {
     if (this.disposed || scope.generation < this.scope.generation) return;
-    if (scope.generation === this.scope.generation && scope.active === this.scope.active) return;
+    if (scope.generation === this.scope.generation && scope.active === this.scope.active) {
+      const target = this.state.target;
+      if (target && scope.target && target.name !== scope.target.name) {
+        this.publish({ target: { ...target, name: scope.target.name } });
+      }
+      return;
+    }
     this.cancel();
     if (this.connectionTimer !== null) clearTimeout(this.connectionTimer);
     this.connectionTimer = null;
@@ -427,12 +441,14 @@ export class DesktopViewerController {
       credentialBusy: false,
       credentialNotice: null,
       preferences: { ...DEFAULT_VIEWER_PREFERENCES },
+      turnAvailable: null,
       window: null,
       screen: null,
       screenSize: null,
     });
     this.unlockAttempted = false;
     this.credentialRetry = null;
+    this.credentialSettings = null;
     this.rememberedGaveUp = false;
     if (scope.active)
       void (async () => {
@@ -452,6 +468,7 @@ export class DesktopViewerController {
   }
   private cancel(preserveFrame = false, preserveLease = false): void {
     this.epoch++;
+    this.unlockAttempt = null;
     this.heartbeats = new DesktopHeartbeatHistory();
     this.lastRequestFailure = null;
     if (this.settingsTimer) clearTimeout(this.settingsTimer);
@@ -517,7 +534,11 @@ export class DesktopViewerController {
         // Desktop always operates; a host with `autoControl` grants it with the lease.
         control: true,
         isCurrent: () => this.epoch === epoch && !this.disposed && this.scope.active,
-        onCapabilities: (caps) => this.publish({ caps }),
+        onCapabilities: (caps) => {
+          this.publish({ caps });
+          if (caps.platform === 'darwin' && !this.scope.target?.screen && !this.scope.target?.handoff && !this.credentialSettings)
+            this.credentialSettings = this.credential('settings');
+        },
         onStart: () => {
           this.resuming = true;
         },
@@ -754,12 +775,28 @@ export class DesktopViewerController {
       audio: this.state.settings.audio && this.state.caps?.systemAudio === true,
     });
   }
+  connectionRoute(route: RemoteDesktopConnectionRoute): void {
+    if (route === this.state.preferences.connectionRoute) return;
+    this.publish({
+      preferences: { ...this.state.preferences, connectionRoute: route },
+      ...(route === 'direct' ? { turnAvailable: null } : {}),
+    });
+    this.media.resetPlan();
+    void this.preference({ connectionRoute: route });
+    this.pendingSettings = true;
+    if (this.settingsTimer) clearTimeout(this.settingsTimer);
+    this.settingsTimer = setTimeout(() => {
+      this.settingsTimer = null;
+      this.applySettings();
+    }, 0);
+  }
   async preference(patch: Partial<RemoteViewerPreferences>): Promise<void> {
     const scope = this.scope;
+    const revision = ++this.preferenceRevision;
     try {
       const preferences = await this.api.preferences?.(scope.generation, patch);
       if (this.scope !== scope || this.disposed || !preferences) return;
-      this.publish({ preferences });
+      if (revision === this.preferenceRevision) this.publish({ preferences });
       void this.refreshSafety();
     } catch {
       if (this.scope === scope)
@@ -795,7 +832,7 @@ export class DesktopViewerController {
     if (
       !this.api.credential ||
       this.state.credentialBusy ||
-      !this.state.ready ||
+      (!this.state.ready && action !== 'settings') ||
       this.state.closing
     )
       return;
@@ -1485,11 +1522,27 @@ export class DesktopViewerController {
     // A device screen is not the computer: nothing there to unlock.
     if (
       !this.unlockAttempted &&
+      !this.unlockAttempt &&
       this.state.caps?.platform === 'darwin' &&
+      !this.scope.target?.handoff &&
       !this.session.lease?.screen
     ) {
-      this.unlockAttempted = true;
-      this.unlockAttempt = this.credential('unlock').catch(() => {});
+      const scope = this.scope;
+      const epoch = this.epoch;
+      this.unlockAttempt = (this.credentialSettings ?? this.credential('settings')).then(async () => {
+        if (
+          this.scope !== scope ||
+          this.epoch !== epoch ||
+          this.disposed ||
+          !this.state.ready ||
+          this.state.closing ||
+          this.state.credentialBusy ||
+          !this.state.credential?.autoUnlock
+        )
+          return;
+        this.unlockAttempted = true;
+        await this.credential('unlock');
+      });
     }
     this.syncControl();
     this.applySettings();

@@ -3,7 +3,7 @@
  * 测试价值
  * - 生产入口与可观察结果：UnderlineTabs 组件；读屏看到的 tablist / tab / aria-selected /
  *   aria-controls，键盘 Tab 进入点，方向键 / Home / End 移动焦点并切换，禁用项被跳过。
- * - 规则依据：主人裁决 #9（2026-11-23）把下划线标签条入库，替换插件详情和共享任务两处手写
+ * - 规则依据：产品裁决 #9（2026-11-23）把下划线标签条入库，替换插件详情和共享任务两处手写
  *   实现；DESIGN.md §4 Tabs 要求 tablist 语义和方向键完整。手写版本之一（插件详情）没有方向键。
  * - 现有覆盖缺口：GhostPluginCard / JoinSharedTaskDialog 的用例只点选标签，不覆盖键盘、
  *   RTL、禁用和读屏关联。

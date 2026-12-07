@@ -96,12 +96,12 @@ describe("incoming share native file ownership", () => {
     expect(patched).toContain("func didSelectCancel()");
     // Invalid input, an empty parsed payload and a failed persistent write all
     // report reception failure, not "received" or silent completeRequest.
-    expect(patched.match(/showShareFeedback\(received: false\)/g)).toHaveLength(
+    expect(patched.match(/showShareFeedback\(received: false, messageKey:/g)).toHaveLength(
       3,
     );
     expect(patched.match(/completeRequest\(returningItems:/g)).toHaveLength(1);
     expect(patched).toContain(
-      "guard saveToUserDefaults(payload) else {\n          cleanupSharedPayloads(payload)\n          showShareFeedback(received: false)",
+      "guard saveToUserDefaults(payload) else {\n          cleanupSharedPayloads(payload)\n          showShareFeedback(received: false, messageKey: \"storageMessage\")",
     );
     expect(patched).toContain("NSFileCoordinator().coordinate(readingItemAt: url, options: []");
     expect(patched).toContain("streamCopyFile(from: resolved, to: destinationURL)");
@@ -142,8 +142,10 @@ describe("incoming share native file ownership", () => {
         "receivedMessage",
         "receivedTitle",
         "receiving",
+        "storageMessage",
         "tooManyMessage",
         "tooManyTitle",
+        "unreadableMessage",
       ]);
       expect(
         Object.values(values).every((value) => value.trim().length > 0),

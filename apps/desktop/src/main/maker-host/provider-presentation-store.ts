@@ -75,8 +75,13 @@ export function readProviderConnectionIcons(): Readonly<Record<string, Connectio
   return store.read().connectionIcons ?? {};
 }
 
-export async function setProviderConnectionIcon(providerId: string, icon: ConnectionArtwork | null): Promise<void> {
+export async function setProviderConnectionIcon(
+  providerId: string,
+  icon: ConnectionArtwork | null,
+  options?: { assertWritable?: () => void },
+): Promise<void> {
   await store.updateAtomic(({ value }) => {
+    options?.assertWritable?.();
     if (icon !== null) return { connectionIcons: { ...value.connectionIcons, [providerId]: icon } };
     if (!value.connectionIcons || !Object.hasOwn(value.connectionIcons, providerId)) return null;
     const { [providerId]: _removed, ...remaining } = value.connectionIcons;
@@ -96,7 +101,11 @@ export function readProviderPresentation(providerId: string, options?: { allowSi
     ? { ...(name ? { name } : {}), ...(removed !== undefined ? { removed } : {}) }
     : (providers?.[providerId] ?? {});
 }
-export async function setProviderPresentation(providerId: string, patch: ProviderPresentationPatch): Promise<void> {
+export async function setProviderPresentation(
+  providerId: string,
+  patch: ProviderPresentationPatch,
+  options?: { assertWritable?: () => void },
+): Promise<void> {
   if (!/^[a-zA-Z0-9._-]{1,128}$/.test(providerId)) throw new Error('Invalid provider id');
   if (patch.name !== undefined && patch.name !== null && (!patch.name.trim() || patch.name.length > 128))
     throw new Error('Invalid provider name');
@@ -114,7 +123,7 @@ export async function setProviderPresentation(providerId: string, patch: Provide
     if (Object.keys(nextEntry).length > 0) providers[providerId] = nextEntry;
     else delete providers[providerId];
     return { providers };
-  });
+  }, options);
 }
 export const onProviderPresentationChanged = (listener: () => void): (() => void) =>
   store.onChanged(listener);

@@ -1,5 +1,4 @@
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
-import { autoBridgeReportCount } from './orcaAutoBridgeBatch.js';
 import { rebuildQueuedOrcaWorkerMessage } from './orcaInterAgentDispatcher.js';
 import { isOrcaCollaborationMessage } from './orcaQueueNote.js';
 import type { WorkerReportWithdrawalStanding } from './orcaTeamService.js';
@@ -7,6 +6,14 @@ import {
   createSessionQueueControlService,
   type SessionQueueControlDeps,
 } from './sessionQueueControl.js';
+
+/** Old Hosts wrote several reports as one row; those rows retain their count
+ * and cannot be mistaken for a single withdrawable Worker report. */
+function autoBridgeReportCount(item: AgentInputQueuedMessage): number {
+  if (item.origin?.kind !== 'orca') return 1;
+  const count = item.origin.autoBridgeBatchCount;
+  return count !== undefined && Number.isSafeInteger(count) && count > 0 ? count : 1;
+}
 
 /**
  * Worker 管理「自己发给 Lead、还排在 Lead 队列里没被读到」的回报：查看、改写、撤回、合并。

@@ -380,4 +380,53 @@ describe('optimization regressions: loopback MCP, same-platform settings, plugin
       'notifications.agentIslandLiveActivity': 'true',
     });
   });
+
+  it('emits provider-sign-in for unconnected builtinOAuthProviders, routes legacy xai to sign-in, and separates android-automation', () => {
+    const plan = buildSetupPlan(
+      planInputs({
+        snapshot: snapshot({
+          builtinTools: [
+            { id: 'computer', enabled: true },
+            { id: 'android', enabled: true },
+          ],
+          hints: {
+            builtinKeys: ['xai', 'gemini'],
+            builtinOAuthProviders: [
+              { id: 'anthropic', name: 'Claude' },
+              { id: 'openai', name: 'OpenAI' },
+            ],
+            imChannels: [],
+            sshHostCount: 0,
+          },
+        }),
+        connectedBuiltinOAuthIds: new Set(['openai']),
+      }),
+    );
+    expect(plan.checklist).toContainEqual({
+      id: 'android-automation',
+      kind: 'android-automation',
+      label: 'android',
+      ref: 'android',
+    });
+    expect(plan.checklist).toContainEqual({
+      id: 'computer-use',
+      kind: 'computer-use',
+      label: 'computer',
+      ref: 'computer',
+    });
+    expect(plan.checklist).toContainEqual({
+      id: 'provider-sign-in:anthropic',
+      kind: 'provider-sign-in',
+      label: 'Claude',
+      ref: 'anthropic',
+    });
+    expect(plan.checklist).toContainEqual({
+      id: 'provider-sign-in:xai',
+      kind: 'provider-sign-in',
+      label: 'xAI',
+      ref: 'xai',
+    });
+    expect(plan.checklist.some((item) => item.id === 'provider-sign-in:openai')).toBe(false);
+    expect(plan.checklist.some((item) => item.id === 'builtin-key:xai')).toBe(false);
+  });
 });

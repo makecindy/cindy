@@ -114,6 +114,7 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     getForSession?: (id: string) => WorktreeMeta | null;
     projectDir?: string | null;
     createWorktree?: () => Promise<CreateWorktreeResp>;
+    modelGroupStart?: NonNullable<Parameters<typeof createDedicatedScheduleSessionProvisioner>[0]['modelGroupStart']>;
   } = {}) {
     const broadcastCreated = vi.fn();
     const discardedWorktrees = new Set<string>();
@@ -157,6 +158,7 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
       },
       discardWorktree,
       removeEmptyDialogueDir,
+      ...(opts.modelGroupStart ? { modelGroupStart: opts.modelGroupStart } : {}),
       broadcastCreated,
       createId: () => `dedicated-${++seq}`,
     });
@@ -401,6 +403,110 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
 
     await res.rollback();
     expect(h.removeEmptyDialogueDir).toHaveBeenCalledWith(res.sessionId, row!.workingDir);
+    const [after] = await db.select().from(sessions).where(eq(sessions.id, res.sessionId)).limit(1);
+    expect(after).toBeUndefined();
+  });
+
+  // 回归依据：schedule_create({ dedicatedSession, modelGroup }) 此前建出的独立任务照抄来源会话模型且不绑 modelGroup，
+  // 导致触发时 runner 按既有会话跳过 modelGroup 选路；须在建行前 prepare、写入解析出的路由，并仅在 commit 时 attach（rollback 不留脏绑定）。tier: unit。
+  it('resolves modelGroup onto the dedicated session row and attaches only on commit', async () => {
+    await seedSourceSession('src-mg', {
+      agentKind: 'cc',
+      model: 'claude-sonnet-4-6',
+      providerId: 'anthropic',
+      agentDeviceId: 'dev-old',
+    });
+    const prepare = vi.fn(async () => ({
+      route: {
+        agentKind: 'codex' as const,
+        model: 'gpt-6.2-sol',
+        providerId: 'openai-b',
+        effort: 'xhigh',
+        fastMode: 'ultrafast' as const,
+        agentDeviceId: null,
+      },
+      token: 'tok-dedicated-1',
+    }));
+    const attach = vi.fn();
+    const h = makeHarness({ modelGroupStart: { prepare, attach } });
+
+    const res = await h.provision({
+      sourceSessionId: 'src-mg',
+      title: 'PR #700 follow',
+      useWorktree: false,
+      modelGroup: 'src:auto:openai:gpt-6.2-sol',
+      modelRoute: {
+        agentKind: 'codex',
+        model: 'gpt-6.2-sol',
+        providerId: 'openai-a',
+        effort: 'xhigh',
+        fastMode: 'ultrafast',
+        agentDeviceId: '',
+        localOnly: true,
+      },
+    });
+    expect(prepare).toHaveBeenCalledWith('src:auto:openai:gpt-6.2-sol', {
+      scheduled: true,
+      keptModelName: 'gpt-6.2-sol',
+      localOnly: true,
+      context: { effort: 'xhigh', fastMode: 'ultrafast' },
+    });
+    // Must not attach before scheduler.create commits.
+    expect(attach).not.toHaveBeenCalled();
+
+    const db = drizzle(sqlite!, { schema });
+    const [row] = await db.select().from(sessions).where(eq(sessions.id, res.sessionId)).limit(1);
+    expect(row).toMatchObject({
+      agentKind: 'codex',
+      model: 'gpt-6.2-sol',
+      providerId: 'openai-b',
+      effort: 'xhigh',
+      fastMode: 'ultrafast',
+      agentDeviceId: null,
+    });
+
+    await res.commit?.();
+    expect(attach).toHaveBeenCalledExactlyOnceWith(res.sessionId, 'tok-dedicated-1');
+    expect(h.broadcastCreated).toHaveBeenCalledExactlyOnceWith(res.sessionId);
+  });
+
+  it('falls back to schedule modelRoute when modelGroup has no route, and never attaches on rollback', async () => {
+    await seedSourceSession('src-mg-fallback', {
+      agentKind: 'cc',
+      model: 'claude-sonnet-4-6',
+      providerId: 'anthropic',
+    });
+    const prepare = vi.fn(async () => ({ token: 'tok-unavailable' }));
+    const attach = vi.fn();
+    const h = makeHarness({ modelGroupStart: { prepare, attach } });
+
+    const res = await h.provision({
+      sourceSessionId: 'src-mg-fallback',
+      title: 'PR #701 follow',
+      useWorktree: false,
+      modelGroup: 'daily',
+      modelRoute: {
+        agentKind: 'codex',
+        model: 'gpt-fallback',
+        providerId: 'openai-fallback',
+        effort: 'high',
+        fastMode: true,
+        agentDeviceId: '',
+      },
+    });
+    const db = drizzle(sqlite!, { schema });
+    const [row] = await db.select().from(sessions).where(eq(sessions.id, res.sessionId)).limit(1);
+    expect(row).toMatchObject({
+      agentKind: 'codex',
+      model: 'gpt-fallback',
+      providerId: 'openai-fallback',
+      effort: 'high',
+      fastMode: true,
+      agentDeviceId: null,
+    });
+
+    await res.rollback();
+    expect(attach).not.toHaveBeenCalled();
     const [after] = await db.select().from(sessions).where(eq(sessions.id, res.sessionId)).limit(1);
     expect(after).toBeUndefined();
   });

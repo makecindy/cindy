@@ -43,6 +43,7 @@ export const VENDOR_KEY = 'cc-agent.sidebar.filter.vendor';
 export const GROUP_BY_KEY = 'cc-agent.sidebar.filter.groupBy';
 export const GROUP_DIALOGUE_KEY = 'cc-agent.sidebar.filter.groupDialogue';
 export const GROUP_AUTOMATION_KEY = 'cc-agent.sidebar.filter.groupAutomation';
+export const GROUP_IM_KEY = 'cc-agent.sidebar.filter.groupIm';
 export const GROUP_PLUGIN_KEY = 'cc-agent.sidebar.filter.groupPlugin';
 export const GROUP_DEVICE_KEY = 'cc-agent.sidebar.filter.groupDevice';
 export const DEVICE_GROUP_COLLAPSED_KEY = 'cc-agent.sidebar.deviceGroupCollapsed';
@@ -95,7 +96,18 @@ export type FilterProjectOrder = 'activity' | 'custom';
  * 任务行右侧信息项（复选）。存储数组的顺序 = 用户勾选先后(nextTaskInfoAfterToggle
  * 按序追加),列表行据此渲染(2026-08-12 用户裁决);菜单里选项的排列另有固定顺序。
  */
-export type TaskInfoField = 'time' | 'pr' | 'worktree' | 'tokens' | 'cost' | 'harness' | 'project' | 'teammate';
+export type TaskInfoField =
+  | 'time'
+  | 'pr'
+  | 'worktree'
+  | 'tokens'
+  | 'cost'
+  | 'harness'
+  | 'project'
+  | 'projectName'
+  | 'automation'
+  | 'teammate'
+  | 'remote';
 export type ManualProjectDropPosition = 'before' | 'after';
 
 const STATUS_VALUES: ReadonlySet<string> = new Set<FilterStatus>(['active', 'archived', 'all']);
@@ -122,6 +134,8 @@ const SIDEBAR_CONTENT_FILTER_KEY_FRAGMENTS = [
   LAST_ACTIVITY_KEY,
   'cc-agent.sidebar.filter.hideAutomations',
   'cc-agent.sidebar.filter.inbox.hideAutomations',
+  'cc-agent.sidebar.filter.hideIm',
+  'cc-agent.sidebar.filter.inbox.hideIm',
   'cc-agent.sidebar.filter.hideTaskCreated',
   'cc-agent.sidebar.filter.inbox.hideTaskCreated',
 ] as const;
@@ -552,6 +566,28 @@ export function persistGroupAutomation(groupAutomation: boolean): void {
   }
 }
 
+/** 「IM 归为一组」开关：true = 来自 IM 的任务收进「IM」组；默认开启，与自动化/对话同约定。 */
+export function loadGroupIm(): boolean {
+  const storage = safeStorage();
+  if (!storage) return true;
+  try {
+    return storage.getItem(GROUP_IM_KEY) !== 'false';
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to read groupIm:', err);
+    return true;
+  }
+}
+
+export function persistGroupIm(groupIm: boolean): void {
+  const storage = safeStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(GROUP_IM_KEY, String(groupIm));
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to persist groupIm:', err);
+  }
+}
+
 /** 默认开启，与其它任务分组使用相同的显示偏好约定。 */
 export function loadGroupPlugin(): boolean {
   try {
@@ -570,7 +606,7 @@ export function persistGroupPlugin(groupPlugin: boolean): void {
   }
 }
 
-const HIDE_AUTOMATIONS_KEYS: Record<TaskListMode, string> = {
+export const HIDE_AUTOMATIONS_KEYS: Record<TaskListMode, string> = {
   tasks: 'cc-agent.sidebar.filter.hideAutomations',
   inbox: 'cc-agent.sidebar.filter.inbox.hideAutomations',
 };
@@ -589,7 +625,26 @@ export function persistHideAutomations(hide: boolean, mode: TaskListMode): void 
   }
 }
 
-const HIDE_TASK_CREATED_KEYS: Record<TaskListMode, string> = {
+export const HIDE_IM_KEYS: Record<TaskListMode, string> = {
+  tasks: 'cc-agent.sidebar.filter.hideIm',
+  inbox: 'cc-agent.sidebar.filter.inbox.hideIm',
+};
+
+export function loadHideIm(mode: TaskListMode): boolean {
+  try { return safeStorage()?.getItem(HIDE_IM_KEYS[mode]) === 'true'; } catch { return false; }
+}
+
+export function persistHideIm(hide: boolean, mode: TaskListMode): void {
+  try {
+    if (hide) safeStorage()?.setItem(HIDE_IM_KEYS[mode], 'true');
+    else safeStorage()?.removeItem(HIDE_IM_KEYS[mode]);
+    notifySidebarFilterChange();
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to persist im hide filter:', err);
+  }
+}
+
+export const HIDE_TASK_CREATED_KEYS: Record<TaskListMode, string> = {
   tasks: 'cc-agent.sidebar.filter.hideTaskCreated',
   inbox: 'cc-agent.sidebar.filter.inbox.hideTaskCreated',
 };
@@ -608,7 +663,7 @@ export function persistHideTaskCreated(hide: boolean, mode: TaskListMode): void 
   }
 }
 
-/** 「筛选」一级行计数：只数「只看哪些」的维度，不含「隐藏」开关（自动化 / 由其他任务创建 / 伙伴的任务）。 */
+/** 「筛选」一级行计数：只数「只看哪些」的维度，不含「隐藏」开关（自动化 / IM / 由其他任务创建 / 伙伴的任务）。 */
 export function sidebarNarrowFilterCount(filter: {
   projects: FilterProjects;
   vendor: FilterVendor;
@@ -623,13 +678,15 @@ export function sidebarNarrowFilterCount(filter: {
     + Number(Array.isArray(filter.creators) && filter.creators.length > 0);
 }
 
-/** 「隐藏」一级行生效项数：自动化任务 / 由其他任务创建的任务 / 伙伴的任务（creators === 'none'）。 */
+/** 「隐藏」一级行生效项数：自动化任务 / IM 任务 / 由其他任务创建的任务 / 伙伴的任务（creators === 'none'）。 */
 export function sidebarHideCount(filter: {
   creators: FilterCreators;
   hideAutomations: boolean;
+  hideIm?: boolean;
   hideTaskCreated?: boolean;
 }): number {
   return (filter.hideAutomations ? 1 : 0)
+    + (filter.hideIm ? 1 : 0)
     + (filter.hideTaskCreated ? 1 : 0)
     + (filter.creators === 'none' ? 1 : 0);
 }
@@ -640,6 +697,7 @@ export function sidebarContentFilterCount(filter: {
   lastActivity: FilterLastActivity;
   creators: FilterCreators;
   hideAutomations: boolean;
+  hideIm?: boolean;
   pluginSources?: import('@cindy/maker-shared/mcp-apps').PluginSessionFilter;
   hideTaskCreated?: boolean;
 }): number {
@@ -919,8 +977,22 @@ export function migrateLegacyManualSort(): void {
 
 /* ============================== taskInfo load/persist ============================== */
 
-// These identifiers were always visible before version 2 of the preference.
-const ROW_IDENTITY_FIELDS = ['harness', 'project', 'teammate'] as const;
+// Version 3 elegant defaults: only project icon (left anchor in ungrouped / pinned / inbox rows)
+// and activity time are enabled by default. Other row identifiers remain opt-in.
+const ROW_IDENTITY_FIELDS = [
+  'project',
+  'projectName',
+  'harness',
+  'automation',
+  'teammate',
+  'remote',
+] as const;
+const LEGACY_V2_DEFAULT_SET: ReadonlySet<string> = new Set([
+  'time',
+  'harness',
+  'project',
+  'teammate',
+]);
 const TASK_INFO_VALUES: ReadonlySet<string> = new Set<TaskInfoField>([
   'time',
   'pr',
@@ -929,12 +1001,14 @@ const TASK_INFO_VALUES: ReadonlySet<string> = new Set<TaskInfoField>([
   'cost',
   ...ROW_IDENTITY_FIELDS,
 ]);
-/** 默认显示最近活动时间与行身份标识。任务标签不属于可选信息项，始终跟在标题后显示。 */
-export const DEFAULT_TASK_INFO_FIELDS: readonly TaskInfoField[] = ['time', ...ROW_IDENTITY_FIELDS];
+/** 默认仅显示最近活动时间与左锚点项目图标。任务标签不属于可选信息项，始终跟在标题后显示。 */
+export const DEFAULT_TASK_INFO_FIELDS: readonly TaskInfoField[] = ['time', 'project'];
 
 /**
  * 兼容旧 string[] 与带版本号的字段列表，保留字段及顺序（全不选合法）。
  * 旧版本存下的 'tags' 已不是信息项，按未知值静默丢弃。
+ * v2 未改动的旧默认组合（time + harness + project + teammate）自动迁至 v3 精简默认（time + project）；
+ * 用户显式定制过的选择保持原样。
  */
 export function loadTaskInfoFields(mode: TaskListMode = 'tasks'): TaskInfoField[] {
   const storage = safeStorage();
@@ -950,7 +1024,9 @@ export function loadTaskInfoFields(mode: TaskListMode = 'tasks'): TaskInfoField[
   try {
     const parsed = JSON.parse(raw);
     const legacy = Array.isArray(parsed);
-    if (!legacy && parsed?.version !== 1 && parsed?.version !== 2) return [...DEFAULT_TASK_INFO_FIELDS];
+    if (!legacy && parsed?.version !== 1 && parsed?.version !== 2 && parsed?.version !== 3) {
+      return [...DEFAULT_TASK_INFO_FIELDS];
+    }
     const values = legacy ? parsed : parsed.fields;
     if (!Array.isArray(values)) return [...DEFAULT_TASK_INFO_FIELDS];
     const seen = new Set<string>();
@@ -961,9 +1037,13 @@ export function loadTaskInfoFields(mode: TaskListMode = 'tasks'): TaskInfoField[
       cleaned.push(value as TaskInfoField);
     }
     if (legacy || parsed.version === 1) {
-      for (const field of ROW_IDENTITY_FIELDS) {
-        if (!seen.has(field)) cleaned.push(field);
-      }
+      if (!seen.has('project')) cleaned.push('project');
+    } else if (
+      parsed.version === 2 &&
+      cleaned.length === LEGACY_V2_DEFAULT_SET.size &&
+      cleaned.every((field) => LEGACY_V2_DEFAULT_SET.has(field))
+    ) {
+      return [...DEFAULT_TASK_INFO_FIELDS];
     }
     return cleaned;
   } catch (err) {
@@ -976,7 +1056,7 @@ export function persistTaskInfoFields(fields: readonly TaskInfoField[], mode: Ta
   const storage = safeStorage();
   if (!storage) return;
   try {
-    storage.setItem(sidebarModeKey(TASK_INFO_KEY, mode), JSON.stringify({ version: 2, fields }));
+    storage.setItem(sidebarModeKey(TASK_INFO_KEY, mode), JSON.stringify({ version: 3, fields }));
   } catch (err) {
     log.warn('[useSidebarFilter] failed to persist taskInfo:', err);
   }

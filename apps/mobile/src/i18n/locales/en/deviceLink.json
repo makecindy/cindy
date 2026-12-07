@@ -102,6 +102,7 @@
     "linkNotOpen": "The control link to the computer was disconnected and is reconnecting.",
     "accountChanged": "The Codex account or workspace changed. Refresh the quota and confirm again.",
     "offerExpired": "The Codex reset offer expired. Refresh the quota and confirm again.",
+    "taskBusyArchiveBlocked": "This task is still running or has background work in progress. Stop it before archiving.",
     "preconditionFailed": "The operation conditions changed. Refresh and confirm again.",
     "transient": "The network or remote computer is temporarily unavailable. Sync again later.",
     "callFailed": "The remote call did not finish. Try again in a moment.",

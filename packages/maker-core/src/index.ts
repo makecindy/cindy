@@ -58,7 +58,10 @@ export type {
   CloseHandler as CodexAppServerCloseHandler,
   TransportCloseInfo as CodexAppServerCloseInfo,
 } from './agents/codex/app-server/transport.js';
+export { AppServerClient as CodexAppServerClient, AppServerResponseError } from './agents/codex/app-server/client.js';
+export { listCodexModels } from './agents/codex/app-server/list-models.js';
 export type {
+  CodexModelListResponse,
   CodexModelListItem,
   DynamicToolCallResponse,
 } from './agents/codex/app-server/protocol.js';
@@ -72,11 +75,12 @@ export type {
   PiOversizedFrameHandler,
 } from './agents/pi/transport.js';
 // pi 远端 agentHome 文件操作原语(host 经 SSH 实现)。
-export type { PiRemoteFileOps } from './agents/base-agent.js';
+export type { ClaudeSubagentTaskRegistration, ClaudeSubagentTaskUsage, PiRemoteFileOps } from './agents/base-agent.js';
 // 设备托管会话的链路往来快照(host 的任务隧道记录)。
 export type { AppliedRemoteRuntimeSelection, DeviceHostedLinkActivity } from './agents/base-agent.js';
 
 // core
+export { withAsyncQuestionChannelReply, type AsyncQuestionChannelReply } from './agents/shared/async-user-questions.js';
 export * from './session.js';
 export * from './session-send-outcome.js';
 export * from './maker.js';
@@ -140,13 +144,24 @@ export { LIBRARY_READ_ROOT, parseLibraryAssetRef, resolveLibraryAssetPath } from
 export {
   VoiceCallContext,
   nativeVoiceCallInstructions,
+  buildVoiceOpeningGreeting,
   formatVoiceCallHandoffMessage,
   buildRealtimeTranscriptionPrompt,
   sanitizeVoiceCallResultForSpeech,
   summarizeVoiceCallTaskProgress,
+  inlineUntrusted,
+  fenceQuotedText,
+  buildCompactActiveTasksSummary,
+  formatVoiceCallErrorResult,
   type NativeVoiceCallReference,
   type VoiceCallActiveTaskSummary,
+  type VoiceCallHandoffDelivery,
+  type VoiceCallInFlightHandoff,
+  type VoiceCallLiveQueueItem,
+  type VoiceCallLiveSessionState,
   type VoiceCallMainChatTurn,
+  type VoiceCallPendingInteractionSummary,
+  type VoiceCallTaskErrorKind,
   type VoiceCallTaskProgress,
   type VoiceCallTaskProgressEvent,
   type VoiceCallRecord,

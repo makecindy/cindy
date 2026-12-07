@@ -6,7 +6,7 @@ import { createRoot } from 'react-dom/client';
 import { MediaScrubber } from '@/components/ui/media-scrubber';
 import { GhostMailHistory } from './GhostMailHistory';
 import { GhostCardForm } from './GhostCardForm';
-import { readGhostCardForm, readGhostCardSupersededBy, readMailCard, mailCardStatus, mailSendRemainingFraction, isLegacyMailCard, readGhostCardFormChange, mergeGhostCardFormValues, trackGhostCardFormDelivery, releaseGhostCardFormDelivery, pendingGhostCardFormDelivery, ghostCardLinkOpensDirectly, visibleMailAttachments } from '@cindy/maker-shared/ghost-card-form';
+import { readGhostCardForm, readGhostCardSupersededBy, readMailCard, mailCardStatus, mailSendRemainingFraction, isLegacyMailCard, readGhostCardFormChange, mergeGhostCardFormValues, trackGhostCardFormDelivery, releaseGhostCardFormDelivery, pendingGhostCardFormDelivery, visibleMailAttachments } from '@cindy/maker-shared/ghost-card-form';
 import { openMailCard } from '@/features/right-sidebar/lib/mailPreview';
 import sliderCss from '@/components/ui/slider.css?inline';
 /**
@@ -27,7 +27,7 @@ import sliderCss from '@/components/ui/slider.css?inline';
  *   contentDocument 给 cindy-media 图片挂 click → 弹标准 ImageLightbox;
  *   data-ghost-action 元素挂 click → card-action 回传意识(交互卡 v2);
  *   data-ghost-prompt 类动作先弹宿主输入框收文字;data-ghost-link 元素挂
- *   click → 宿主确认框(真实域名 + 全串链接)→ openExternal(外链 v3)。
+ *   click → openExternal 直接在系统浏览器打开(外链 v3)。
  *   组件不向 iframe 注入脚本。
  * - 衍生卡(spawnCallId,`<根>::sp<序>`):card-action 触发的新结果卡,
  *   渲染在母卡下方——母卡(如 MJ 四宫格+按钮)原封不动,抽卡式反复点。
@@ -40,22 +40,22 @@ import sliderCss from '@/components/ui/slider.css?inline';
  * 历史卡片纯静态(净化器已剥 CSS 动画之外的一切动源,iframe 无脚本)。
  */
 
-import { useCallback, useEffect, useLayoutEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, ChevronDown, Copy, FolderOpen, Ghost, Loader2 } from 'lucide-react';
 
 import { ImageLightbox } from './ImageLightbox';
 import { mailCardFooterHtml, updateGhostCardDocument } from './mailCardFooter';
 import { ModelLightbox } from './ModelLightbox';
-import { GhostCardLinkConfirm, GhostCardPromptPanel } from './GhostCardHostPrompts';
+import { GhostCardPromptPanel } from './GhostCardHostPrompts';
 import { GhostCardModelSelect } from './GhostCardModelSelect';
 import { toast } from '@/lib/toast';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuFixedAnchor,
   DropdownMenuItem,
-  DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { findInstalledGhostByInstanceId } from '../../../shared/pluginIdentity';
@@ -68,11 +68,7 @@ import {
   subscribeGhostCards,
   type GhostRemoteCardSource,
 } from '@/cindy-brain/ghostCardStore';
-import {
-  dispatchGhostCardAction,
-  prepareRemoteModelRoutes,
-  routeForPicker,
-} from '@/cindy-brain/ghostCardActions';
+import { dispatchGhostCardAction } from '@/cindy-brain/ghostCardActions';
 import { useRemoteCardIdentity } from '@/cindy-brain/useRemoteCardIdentity';
 import { useRemoteMailImages } from '@/cindy-brain/useRemoteMailImages';
 import { RemoteCardModelRequest, useRemoteCardPromptFor } from './RemoteCardPrompt';
@@ -84,7 +80,6 @@ import {
   cancelGhostCardTaskAutoArchive,
   getGhostCardTaskAutoArchiveState,
   type GhostCardTaskAutoArchiveState,
-  markGhostCardTaskSeen,
   onGhostCardTaskAutoArchiveChange,
   requestGhostCardTaskArchive,
   setGhostCardTaskAutoArchiveArmed,
@@ -285,7 +280,6 @@ function GhostCardCanvas({
   remoteRef.current = remote;
   useEffect(() => {
     if (!remote) return;
-    prepareRemoteModelRoutes();
     return retainRemoteCardSession(remote.deviceId, remote.sessionId);
   }, [remote?.deviceId, remote?.sessionId]);
   const remotePrompt = useRemoteCardPromptFor(callId);
@@ -393,11 +387,8 @@ function GhostCardCanvas({
   } | null>(null);
   // 弹面板那颗按钮的引用:发送时对它上锁(防连点),与普通按钮同一套锁。
   const promptSourceElRef = useRef<HTMLElement | null>(null);
-  // data-ghost-link 外链确认框(卡片交互 v3):卡内声明式外链点击后先弹宿主
-  // 确认框(展示真实域名 + 完整链接,防"文案写 A 链到 B"),用户确认才
-  // openExternal。链接文案归意识,跳转链路由宿主独占——与 action/prompt 同一
-  // 信任模型。值 = 待确认的 URL。
-  const [linkAsk, setLinkAsk] = useState<string | null>(null);
+  // data-ghost-link 外链(卡片交互 v3):卡内声明式外链点击后经既有受信通道
+  // openExternal 在系统浏览器直接打开(main 再验协议)。
   const [sessionLinks, setSessionLinks] = useState<HTMLElement[]>([]);
   const openCardLink = (url: string): void => {
     void window.electronAPI.openExternal(url).then((res) => {
@@ -440,7 +431,6 @@ function GhostCardCanvas({
   const [taskAutoArchive, setTaskAutoArchive] = useState(false);
   // 待生效与已取消分别展示；只有待生效时记为「看过」。
   const [autoArchiveState, setAutoArchiveState] = useState<GhostCardTaskAutoArchiveState>('inactive');
-  const autoArchivePending = autoArchiveState === 'pending';
   const autoArchiveStateRef = useRef(autoArchiveState);
   autoArchiveStateRef.current = autoArchiveState;
   const fillPrStatus = useCallback((doc: Document) => {
@@ -471,11 +461,23 @@ function GhostCardCanvas({
   // 同一任务里可能有好几张卡:只在这张卡变成(或不再是)可自动归档时改登记,卸载不撤销
   // (离开任务会卸载卡片,那正是要归档的时候)。
   const taskAutoArchiveRef = useRef(false);
+  const unmergedArchivePr = useRef<string | null>(null);
   useEffect(() => {
     const was = taskAutoArchiveRef.current;
     taskAutoArchiveRef.current = taskAutoArchive;
-    if (sessionId && taskAutoArchive !== was) setGhostCardTaskAutoArchiveArmed(sessionId, callId, taskAutoArchive);
-  }, [sessionId, callId, taskAutoArchive]);
+    if (!sessionId || !prSlotKey) {
+      unmergedArchivePr.current = null;
+      if (sessionId && was) setGhostCardTaskAutoArchiveArmed(sessionId, callId, false);
+      return;
+    }
+    const key = JSON.stringify([sessionId, callId, prSlotKey]);
+    const pr = prStatuses.get(qualifiedCardPrKey(prSlotKey)!) ?? prStatuses.get(prSlotKey);
+    if (pr?.ok && (pr.status === 'open' || pr.status === 'draft')) unmergedArchivePr.current = key;
+    if (taskAutoArchive === was) return;
+    const observedMerge = taskAutoArchive && pr?.ok && pr.status === 'merged' && unmergedArchivePr.current === key;
+    if (taskAutoArchive) unmergedArchivePr.current = null;
+    setGhostCardTaskAutoArchiveArmed(sessionId, callId, taskAutoArchive, observedMerge === true);
+  }, [sessionId, callId, taskAutoArchive, prSlotKey, prStatuses]);
   useEffect(() => {
     if (!sessionId) return;
     const sync = (id: string) => {
@@ -484,29 +486,6 @@ function GhostCardCanvas({
     sync(sessionId);
     return onGhostCardTaskAutoArchiveChange(sync);
   }, [sessionId]);
-  // 「看过」= 这张符合条件、待生效的卡片在可见、聚焦的窗口里进入视野(别的卡片进入视野不算:
-  // 用户没看到已合并那张卡及其取消提示);用户离开任务时任务页据此决定是否归档。
-  useEffect(() => {
-    if (!sessionId || !autoArchivePending || !taskAutoArchive || !taskArchiveEligible) return;
-    const el = anchorRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined') return;
-    let inView = false;
-    const check = () => {
-      if (inView && document.visibilityState === 'visible' && document.hasFocus()) markGhostCardTaskSeen(sessionId);
-    };
-    const observer = new IntersectionObserver((entries) => {
-      inView = entries.some((entry) => entry.isIntersecting);
-      check();
-    });
-    observer.observe(el);
-    window.addEventListener('focus', check);
-    document.addEventListener('visibilitychange', check);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener('focus', check);
-      document.removeEventListener('visibilitychange', check);
-    };
-  }, [sessionId, autoArchivePending, taskAutoArchive, taskArchiveEligible]);
   const gallerySrcs = useMemo(
     () => extractGhostCardGallerySrcs(renderedCardHtml),
     [renderedCardHtml],
@@ -847,8 +826,8 @@ function GhostCardCanvas({
           const clearLabel = el.dataset.ghostModelClearLabel || undefined;
           setModelAsk({
             actionId,
-            // The card states its model relative to the computer it runs on.
-            initial: routeForPicker(initial, remoteRef.current),
+            // GhostCardModelSelect runs in the card host's own coordinate frame via `deviceId`.
+            initial,
             ...(clearAction && clearLabel ? { clearAction, clearLabel } : {}),
             rect: { top: f.top - o.top + r.top, left: f.left - o.left + r.left, width: r.width, height: r.height },
           });
@@ -911,7 +890,7 @@ function GhostCardCanvas({
         );
       });
     });
-    // 卡内外链(v3):data-ghost-link 元素点击 → 宿主确认框 → openExternal。
+    // 卡内外链(v3):data-ghost-link 元素点击 → openExternal 直接在系统浏览器打开。
     // 净化器已白名单校验(整串 http/https 或导航专用任务链接);此处再验协议一次作纵深,并让
     // 动作声明优先(净化器已互斥,同为纵深)。
     // 须声明 card.externalLinks 才激活(未声明的插件属性保留但不挂桥)。
@@ -935,8 +914,7 @@ function GhostCardCanvas({
       el.dataset.xdtLinkBridged = '1';
       const activateLink = (): void => {
         iframeRef.current?.blur();
-        if (ghostCardLinkOpensDirectly(url)) openCardLink(url);
-        else setLinkAsk(url);
+        openCardLink(url);
       };
       el.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -1024,7 +1002,6 @@ function GhostCardCanvas({
     setPromptAsk(null);
     setImgMenu(null);
     setAudioMenu(null);
-    setLinkAsk(null);
     setModelAsk(null);
   }, [html]);
 
@@ -1043,24 +1020,6 @@ function GhostCardCanvas({
     if (!src) return;
     const res = await window.electronAPI.showItemInFolder({ url: src });
     if (!res.success) toast.error(res.error ?? t('chat.media.openFolderFailed'));
-  };
-
-  /** 外链确认框的醒目域名(URL 已过净化器白名单;解析失败显示空,正文仍有全串)。 */
-  const linkAskHost = useMemo(() => {
-    if (!linkAsk) return '';
-    try {
-      return new URL(linkAsk).host;
-    } catch {
-      return '';
-    }
-  }, [linkAsk]);
-
-  /** 外链确认:用户点了「打开」→ 经既有受信通道 openExternal(main 再验协议)。 */
-  const confirmOpenLink = (): void => {
-    const url = linkAsk;
-    setLinkAsk(null);
-    if (!url) return;
-    openCardLink(url);
   };
 
   /** 输入面板发送:非空文字 → 锁源按钮 + 派发带 prompt 的 card-action。 */
@@ -1173,8 +1132,7 @@ function GhostCardCanvas({
         />
       ))}
 
-      {/* ── data-ghost-prompt 输入面板 / data-ghost-link 外链确认框(宿主交互面,
-          点外部不关闭,见 GhostCardHostPrompts)。 */}
+      {/* ── data-ghost-prompt 输入面板(宿主交互面,点外部不关闭,见 GhostCardHostPrompts)。 */}
       {promptAsk ? (
         <GhostCardPromptPanel
           top={promptAsk.top}
@@ -1192,6 +1150,7 @@ function GhostCardCanvas({
       {modelAsk ? (
         <GhostCardModelSelect
           rect={modelAsk.rect}
+          deviceId={remote?.deviceId}
           initial={modelAsk.initial}
           clearOption={modelAsk.clearAction && modelAsk.clearLabel ? {
             label: modelAsk.clearLabel,
@@ -1208,32 +1167,11 @@ function GhostCardCanvas({
           onClose={() => setModelAsk(null)}
         />
       ) : null}
-      {linkAsk ? (
-        <GhostCardLinkConfirm
-          url={linkAsk}
-          host={linkAskHost}
-          onConfirm={confirmOpenLink}
-          onCancel={() => setLinkAsk(null)}
-        />
-      ) : null}
 
       {/* ── 卡内图片右键菜单(宿主交互面;fixed 定位到换算后的视口坐标)── */}
       {imgMenu ? (
         <DropdownMenu open onOpenChange={(open) => { if (!open) setImgMenu(null); }}>
-          <DropdownMenuTrigger asChild>
-            <span
-              aria-hidden
-              data-fixed-menu-anchor
-              style={{
-                position: 'fixed',
-                left: imgMenu.x,
-                top: imgMenu.y,
-                width: 0,
-                height: 0,
-                pointerEvents: 'none',
-              }}
-            />
-          </DropdownMenuTrigger>
+          <DropdownMenuFixedAnchor x={imgMenu.x} y={imgMenu.y} />
           <DropdownMenuContent align="start" sideOffset={2}>
             <DownloadImageMenuItem src={imgMenu.src} />
             <DropdownMenuItem onClick={() => void copyMenuImage()}>
@@ -1251,20 +1189,7 @@ function GhostCardCanvas({
       {/* ── 卡内音频插槽右键菜单(打开音频所在目录;cindy-media 地址直用)── */}
       {audioMenu ? (
         <DropdownMenu open onOpenChange={(open) => { if (!open) setAudioMenu(null); }}>
-          <DropdownMenuTrigger asChild>
-            <span
-              aria-hidden
-              data-fixed-menu-anchor
-              style={{
-                position: 'fixed',
-                left: audioMenu.x,
-                top: audioMenu.y,
-                width: 0,
-                height: 0,
-                pointerEvents: 'none',
-              }}
-            />
-          </DropdownMenuTrigger>
+          <DropdownMenuFixedAnchor x={audioMenu.x} y={audioMenu.y} />
           <DropdownMenuContent align="start" sideOffset={2}>
             <DropdownMenuItem
               onClick={() => {
@@ -1301,7 +1226,7 @@ function GhostCardCanvas({
   );
 }
 
-export function GhostToolCard({
+export const GhostToolCard = memo(function GhostToolCard({
   callId,
   ghostId,
   toolName,
@@ -1530,4 +1455,4 @@ export function GhostToolCard({
       })}
     </div>
   );
-}
+});

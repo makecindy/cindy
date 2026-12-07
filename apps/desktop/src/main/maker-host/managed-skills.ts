@@ -4,7 +4,14 @@ import {
 } from '../appSessionState.js';
 import { withSharedGlobalSkillProjectionMutation } from '../authBoundaryQuarantine.js';
 import { prepareCodexGlobalSkillsLinks } from './codex-global-skills.js';
-import { createManagedSkills, type ManagedSkill } from './managedSkillsCore.js';
+import {
+  createManagedSkills,
+  readBuiltInSkillDescriptorsInRequestScope,
+  runWithManagedSkillsRequestScope,
+  type ManagedSkill,
+} from './managedSkillsCore.js';
+
+export { readBuiltInSkillDescriptorsInRequestScope, runWithManagedSkillsRequestScope };
 
 // The listing lives in managedSkillsCore.ts (shared with the Node Host); this
 // module binds the desktop plugin registry and keeps the Codex projection.

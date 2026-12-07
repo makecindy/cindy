@@ -63,6 +63,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   preferredSystemLocale: readPreferredSystemLocale(),
   windowMinimize: (): void => ipcRenderer.send('window-minimize'),
   windowMaximize: (): void => ipcRenderer.send('window-maximize'),
+  onWindowMaximizedChange: (cb: (isMaximized: boolean) => void): (() => void) =>
+    onPayload('window-maximized-change', cb),
+  getWindowMaximizedState: (): Promise<boolean> =>
+    ipcRenderer.invoke('get-window-maximized-state'),
   windowClose: (): void => ipcRenderer.send('window-close'),
   logToMain: (
     level: 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal',

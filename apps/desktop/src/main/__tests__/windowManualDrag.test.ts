@@ -132,6 +132,26 @@ describe('WindowManualDragController', () => {
     expect(bounds).not.toHaveBeenCalled();
   });
 
+  // #14857, unit tier: start is the production entry. The existing native test
+  // only covered cursor polling, which cannot trigger Windows Snap. A system
+  // move must own the gesture without a bounds timer overwriting its result.
+  it('hands a system move to the OS without polling or overwriting its snapped bounds', () => {
+    const { screen, cursor } = makeScreen();
+    const win = makeWindow();
+    const bounds = vi.spyOn(win, 'setBounds');
+    const controller = new WindowManualDragController(screen, 16, 1000, () => 'system');
+    controller.start(win);
+    win.position = [0, 0];
+    win.size = [960, 1040];
+    cursor.x = 0;
+    vi.advanceTimersByTime(1100);
+    controller.stop(win);
+    expect(bounds).not.toHaveBeenCalled();
+    expect(win.getBounds()).toEqual({ x: 0, y: 0, width: 960, height: 1040 });
+    expect(controller.isDragging()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   // #7898 review: a native offset read can throw during a Windows desktop
   // switch. Unit tier: start must still move with fixed bounds and stop normally;
   // prior native coverage only exercised a follower returning false after start.

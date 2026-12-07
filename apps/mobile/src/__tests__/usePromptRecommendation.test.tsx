@@ -233,7 +233,7 @@ it('does not turn unread preferences into paid requests when storage fails', asy
   expect(value.prompt).toBeNull();
 });
 
-it('historical navigation only requests a cached host result', async () => {
+it('opening with no confirmed reply only requests a cached host result', async () => {
   await render(); await advance();
   expect(request).toHaveBeenCalledWith(expect.objectContaining({ cacheOnly: true, completionRevision: 10 }));
   expect(value.prompt).toBe('Suggested next step');
@@ -276,7 +276,7 @@ it('waits for the new completion revision even when stopped arrives first', asyn
   expect(request).toHaveBeenLastCalledWith(expect.objectContaining({ cacheOnly: false, completionRevision: 20 }));
 });
 
-it('metadata refresh after opening cached history stays cache-only, including retries', async () => {
+it('metadata refresh without a confirmed reply stays cache-only, including retries', async () => {
   request.mockResolvedValue({ prompt: null });
   await render(); await advance();
   await render({ revision: 20 }); await advance();
@@ -601,4 +601,35 @@ it('retains a prediction arriving during editing without dispatching it twice', 
   expect(request).toHaveBeenCalledTimes(1);
   await act(async () => resolve({ prompt: 'Still relevant' }));
   expect(value.prompt).toBe('Still relevant');
+});
+
+it('recovers the settled assistant reply on cold open after draft hydration', async () => {
+  const composerSource = createComposerDraftSource(textComposerDocument('my draft'));
+  await render({ completedReply: true, composerSource });
+  await advance();
+  expect(request).not.toHaveBeenCalled();
+  await render({ composerSource: createComposerDraftSource(textComposerDocument('')) });
+  await advance();
+  expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    completionRevision: 10, cacheOnly: false,
+  }));
+  expect(value.prompt).toBe('Suggested next step');
+});
+
+it('retries the same recovered revision when the host is still sealing its reply', async () => {
+  request.mockResolvedValueOnce({ prompt: null, retryable: true });
+  await render({ completedReply: true }); await advance();
+  expect(value.prompt).toBeNull();
+  await act(async () => vi.advanceTimersByTimeAsync(1_000));
+  expect(value.prompt).toBe('Suggested next step');
+  expect(request.mock.calls.map(([args]) => args.completionRevision)).toEqual([10, 10]);
+});
+
+it('hides a late restored result after the latest message becomes a user message', async () => {
+  let resolve!: (result: { prompt: string }) => void;
+  request.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  await render({ completedReply: true }); await advance();
+  await render({ completedReply: false });
+  await act(async () => resolve({ prompt: 'stale' }));
+  expect(value.prompt).toBeNull();
 });

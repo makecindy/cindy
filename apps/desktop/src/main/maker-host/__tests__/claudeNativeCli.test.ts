@@ -192,6 +192,7 @@ describe('claudeCliNetworkEnv', () => {
     await expect(claudeCliNetworkEnv()).resolves.toEqual({
       HTTPS_PROXY: 'http://127.0.0.1:5555',
       https_proxy: 'http://127.0.0.1:5555',
+      CINDY_CLI_PROXY_BRIDGE_URL: 'http://127.0.0.1:5555',
       NO_PROXY: 'localhost,127.0.0.1,::1',
       no_proxy: 'localhost,127.0.0.1,::1',
     });
@@ -205,6 +206,7 @@ describe('claudeCliNetworkEnv', () => {
     await expect(claudeCliNetworkEnv()).resolves.toEqual({
       HTTPS_PROXY: 'http://127.0.0.1:5555',
       https_proxy: 'http://127.0.0.1:5555',
+      CINDY_CLI_PROXY_BRIDGE_URL: 'http://127.0.0.1:5555',
     });
   });
 

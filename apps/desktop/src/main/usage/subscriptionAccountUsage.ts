@@ -13,6 +13,10 @@ import {
 } from './xaiSubscriptionUsage.js';
 import type { ClaudeSubscriptionUsageSnapshot } from '../../shared/claudeSubscriptionUsage.js';
 import type { XaiSubscriptionUsageSnapshot } from '../../shared/xaiSubscriptionUsage.js';
+import {
+  clearXaiAccountCapacity,
+  observeXaiCapacityQuota,
+} from './subscriptionCapacityQuota.js';
 
 type Snapshot = ClaudeSubscriptionUsageSnapshot | XaiSubscriptionUsageSnapshot;
 let broadcast: (providerId: string, snapshot: Snapshot | null) => void = () => {};
@@ -36,6 +40,11 @@ function createReader(providerId: string) {
   const record = async (value: Snapshot | null) => {
     if (!current()) return;
     snapshot = value;
+    if (value && 'creditUsagePercent' in value) {
+      observeXaiCapacityQuota(providerId, value, value.updatedAt ?? Date.now());
+    } else if (value === null) {
+      clearXaiAccountCapacity(providerId);
+    }
     broadcast(providerId, value);
   };
   const common = {

@@ -22,7 +22,7 @@ parentPort?.once('message', async ({ data: request }) => {
     } catch {
       parentPort.postMessage({ kind: 'result', id: request.id, result: request.kind === 'project'
         ? { skills: [], sources: [{ kind: 'skill', scope: 'global', path: '', status: { state: 'error', message: 'Skill list projection failed' } }] }
-        : { entries: [], records: [], error: 'Skill grant inspection failed' } });
+        : { entries: [], records: [], files: [], error: 'Skill grant inspection failed' } });
     }
     return;
   }

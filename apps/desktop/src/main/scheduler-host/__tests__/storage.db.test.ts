@@ -13,7 +13,7 @@ import { Worker } from 'node:worker_threads';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
-import { sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { describe, expect, it, vi } from 'vitest';
 import * as schema from '../../localDb/schema';
@@ -26,6 +26,7 @@ import { applyAgentSwitchToSessionRowWithPorts } from '../../localDb/agentSwitch
 import { recordScheduleRunCostDirect, applyScheduleRunCostMetaChange } from '../runCostLedger';
 import { DrizzleScheduleStorage as CoreDrizzleScheduleStorage, type ScheduleSidebarIndexRun } from '../storage';
 import { DrizzleScheduleStorage, type SchedulerDrizzleDb } from '../storage.desktop';
+import { scheduleUnreadSessionStatus } from '../scheduleUnread.js';
 
 function actualMoneyFromLegacyUsd(amountUsd: number) {
   return {
@@ -187,6 +188,7 @@ const SCHEDULER_DDL = [
       notify_desktop INTEGER NOT NULL DEFAULT 1,
       notify_feishu INTEGER NOT NULL DEFAULT 0,
       notify_wecom_group INTEGER NOT NULL DEFAULT 0,
+      group_delivery TEXT,
       status TEXT NOT NULL DEFAULT 'active',
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
@@ -225,6 +227,7 @@ const SCHEDULER_DDL = [
     )
   `,
   'CREATE INDEX idx_schedule_runs_schedule ON schedule_runs(schedule_id, fired_at)',
+  'CREATE INDEX idx_schedule_runs_session_latest ON schedule_runs(session_id, fired_at, id) WHERE session_id IS NOT NULL',
   `CREATE INDEX idx_schedule_runs_unread_terminal ON schedule_runs(schedule_id, status, fired_at)
     WHERE read_at IS NULL AND status IN ('success', 'failed', 'aborted', 'interrupted')`,
   `
@@ -952,6 +955,54 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
     }
   });
 
+  // DB tier: direct status reads must share the native 200-row window for historical unread runs.
+  // One unrelated schedule makes a global window read observable without depending on a query plan string.
+  it('opens the native unread window only for historical candidates and only once per batch', async () => {
+    const { sqlite, db, storage, close } = createStorageHarness();
+    try {
+      for (const id of ['result', 'failure', 'noise']) await storage.insert(baseSchedule({ id }));
+      sqlite.exec(`INSERT INTO sessions (id, title) VALUES ('plain',''), ('latest',''), ('failed',''), ('a',''), ('b','');
+        INSERT INTO schedule_runs (id, schedule_id, session_id, fired_at, status, read_at) VALUES
+          ('old-success', 'result', 'latest', 1, 'success', 0),
+          ('old-failure', 'failure', 'failed', 1, 'failed', NULL),
+          ('new-skip', 'failure', 'failed', 2, 'skipped', NULL),
+          ('tie-a', 'failure', 'a', 3, 'interrupted', NULL),
+          ('read-failure', 'failure', 'a', 4, 'failed', 5),
+          ('tie-b', 'result', 'b', 3, 'success', NULL),
+          ('read-success', 'result', 'b', 4, 'success', 5);
+        WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 199)
+        INSERT INTO schedule_runs (id, schedule_id, fired_at, status)
+        SELECT 'noise-' || x, 'noise', 10 + x, 'aborted' FROM n;`);
+      let windowReads = 0;
+      sqlite.function('observe_source', (id, source) => {
+        if (id === 'noise') windowReads++;
+        return source;
+      });
+      sqlite.exec('CREATE TEMP VIEW schedules AS SELECT id, observe_source(id, source) AS source FROM main.schedules');
+      const read = (ids: string[]) => db.select({ status: scheduleUnreadSessionStatus }).from(schema.sessions)
+        .where(inArray(schema.sessions.id, ids)).orderBy(schema.sessions.id);
+      expect(await read(['failed', 'latest', 'plain'])).toEqual([{ status: 'error' }, { status: 'done' }, { status: null }]);
+      expect(windowReads).toBe(0);
+      expect(await read(['b'])).toEqual([{ status: 'done' }]);
+      const oneScan = windowReads;
+      expect(oneScan).toBeGreaterThan(0);
+      windowReads = 0;
+      expect(await read(['a', 'b'])).toEqual([{ status: null }, { status: 'done' }]);
+      expect(windowReads).toBe(oneScan);
+      sqlite.exec("UPDATE schedule_runs SET read_at = 1000 WHERE id = 'noise-1'");
+      expect(await read(['a'])).toEqual([{ status: 'error' }]);
+
+      // The native index retains the last real failure outside the window even after a newer interruption is read.
+      sqlite.exec(`DROP VIEW temp.schedules;
+        UPDATE schedule_runs SET status = 'interrupted', read_at = 1000 WHERE id = 'new-skip'`);
+      const nativeRuns = await storage.listSidebarIndexRuns();
+      expect(nativeRuns.filter(run => run.sessionId === 'failed').map(run => run.runId)).toEqual(['old-failure', 'new-skip']);
+      expect(await read(['failed'])).toEqual([{ status: 'error' }]);
+      sqlite.exec("UPDATE schedule_runs SET read_at = 1000 WHERE id = 'old-failure'");
+      expect(await read(['failed'])).toEqual([{ status: null }]);
+    } finally { close(); }
+  });
+
   // #10011, DB tier: the existing cap test only checks returned rows. One extra
   // eligible row must not have its hook parsed by listSidebarIndexRuns. Delegate
   // the instrumented function to native SQLite so JSON semantics stay unchanged.
@@ -1327,6 +1378,37 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       expect(readRows.some((r) => r.runId === 'legacy-check')).toBe(false);
       expect(readRows.some((r) => r.runId === 'execution')).toBe(true);
       expect((await harness.storage.listRuns('sch-1', 50)).some((r) => r.id === 'legacy-check')).toBe(true);
+    } finally { harness.close(); }
+  });
+
+  // DB tier: the full sidebar snapshot cannot catch an uncorrelated single-table projection.
+  // This reads one known ID through error, recovered legacy check, success and read receipt.
+  it('projects public unread runs for the requested session and observes recovery on the same automation', async () => {
+    const harness = createStorageHarness();
+    try {
+      harness.sqlite.exec("INSERT INTO sessions (id, title) VALUES ('task', 'Task'), ('other', 'Other')");
+      await harness.storage.insert(baseSchedule({ id: 'public' }));
+      await harness.storage.insert(baseSchedule({ id: 'legacy' }));
+      await harness.storage.insert(baseSchedule({ id: 'routine', source: 'bot' }));
+      harness.sqlite.exec(`UPDATE schedules SET source = NULL WHERE id = 'legacy';
+        INSERT INTO schedule_runs (id, schedule_id, session_id, fired_at, status, error_msg, pre_run_hook_result) VALUES
+          ('result', 'public', 'task', 1, 'success', NULL, NULL),
+          ('check', 'legacy', 'task', 2, 'failed', 'pre-run hook failed: old format', '{broken'),
+          ('aborted', 'public', 'task', 3, 'aborted', NULL, NULL),
+          ('private', 'routine', 'task', 4, 'failed', NULL, NULL),
+          ('unrelated', 'public', 'other', 5, 'interrupted', NULL, NULL)`);
+      const read = async () => {
+        const [row] = await harness.db.select({ status: scheduleUnreadSessionStatus }).from(schema.sessions)
+          .where(eq(schema.sessions.id, 'task'));
+        return row.status;
+      };
+      expect(await read()).toBe('error');
+      // Same timestamp, later run ID. The check can recover a failure in another session.
+      harness.sqlite.exec(`INSERT INTO schedule_runs (id, schedule_id, session_id, fired_at, status, pre_run_hook_result)
+        VALUES ('recheck', 'legacy', 'other', 2, 'skipped', '{"checkSucceeded":true}')`);
+      expect(await read()).toBe('done');
+      await harness.storage.markRunRead('result');
+      expect(await read()).toBeNull();
     } finally { harness.close(); }
   });
 
@@ -2934,6 +3016,8 @@ it('tracks transient precheck outage duration in SQLite, skips session bump for 
       )
       .run('sess-pr', 'PR #1', 'claude-code', '/tmp/proj', 1_000, 1_000);
     await storage.insert(baseSchedule({ targetSessionId: 'sess-pr' }));
+    const sessionUnread = h.db.select({ status: scheduleUnreadSessionStatus }).from(schema.sessions)
+      .where(eq(schema.sessions.id, 'sess-pr'));
 
     const rateLimitHook = {
       status: 'failed' as const,
@@ -2965,6 +3049,7 @@ it('tracks transient precheck outage duration in SQLite, skips session bump for 
     expect(sessionAfterQuiet.updated_at).toBe(1_000);
     expect(broadcastSessionPatched).not.toHaveBeenCalled();
     expect(await storage.getUnreadRunCount()).toBe(0);
+    expect(sessionUnread.get()).toEqual({ status: null });
     const indexAfterQuiet = await storage.listSidebarIndexRuns();
     expect(indexAfterQuiet.find((r) => r.runId === 'rl-1')).toMatchObject({
       runId: 'rl-1',
@@ -3024,6 +3109,7 @@ it('tracks transient precheck outage duration in SQLite, skips session bump for 
       updatedAt: new Date(escalatedAt + 500).toISOString(),
     });
     expect(await storage.getUnreadRunCount()).toBe(1);
+    expect(sessionUnread.get()).toEqual({ status: 'error' });
     const indexAfterEscalation = await storage.listSidebarIndexRuns();
     const escalatedRow = indexAfterEscalation.find((r) => r.runId === 'rl-24h');
     expect(escalatedRow).toMatchObject({
@@ -3059,6 +3145,13 @@ it('tracks transient precheck outage duration in SQLite, skips session bump for 
         preRunHookResult: rateLimitHook,
       }),
     ).toBe(false);
+    // A newer born-read retry leaves the earlier unread escalation visible for this session.
+    await storage.insertRun({
+      id: 'rl-quiet-retry', scheduleId: 'sch-1', sessionId: 'sess-pr', status: 'failed',
+      firedAt: escalatedAt + 2_000, finishedAt: escalatedAt + 2_500, readAt: escalatedAt + 2_500,
+      preRunHookResult: quietHook,
+    });
+    expect(sessionUnread.get()).toEqual({ status: 'error' });
     // Non-transient failures (e.g. auth) keep full unrecovered dedup even beyond 24h.
     const authHook = {
       ...rateLimitHook,
@@ -3098,6 +3191,7 @@ it('tracks transient precheck outage duration in SQLite, skips session bump for 
       firstUnrecoveredFiredAt: null,
       lastEscalatedFiredAt: null,
     });
+    expect(sessionUnread.get()).toEqual({ status: null });
 
     // 6) Non-PR transient stderr tokens (truncated JSON / EAI_AGAIN) track outages in SQL
     //    identically to JS without SQLite LIKE wildcard false positives on `_`.
@@ -3164,5 +3258,109 @@ it('tracks transient precheck outage duration in SQLite, skips session bump for 
         lastEscalatedFiredAt: null,
       });
     }
+
+    // 7) PR checks downgraded to wire kind='unknown' for TCP/route outages still track as transient
+    //    outages in SQL, while unknown permanent errors and auth errors with network stderr do not.
+    const routeOutageAt = escalatedAt + 60_000;
+    await storage.insertRun({
+      id: 'pr-unknown-no-route',
+      scheduleId: 'sch-1',
+      firedAt: routeOutageAt,
+      finishedAt: routeOutageAt + 500,
+      readAt: routeOutageAt + 500,
+      status: 'failed',
+      errorMsg: 'pre-run hook failed with exit code 1: [pr-heartbeat-gate] Network error reaching GitHub: dial tcp 4.237.22.34:443: connect: no route to host',
+      preRunHookResult: {
+        status: 'failed',
+        decision: 'block',
+        exitCode: 1,
+        durationMs: 30,
+        stdout: '',
+        stderr: '[pr-heartbeat-gate] Network error reaching GitHub: dial tcp 4.237.22.34:443: connect: no route to host; PR snapshot failed 3 consecutive rounds.',
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        timedOut: false,
+        aborted: false,
+        transientQuiet: true,
+        prCheckDiagnosis: { kind: 'unknown' as const, device: 'Dash的MacBook Pro', failures: 3, retryAt: routeOutageAt + 1_800_000 },
+      },
+    });
+    expect(await storage.getTransientPrecheckOutageState('sch-1', 'pr-unknown-next')).toEqual({
+      firstUnrecoveredFiredAt: routeOutageAt,
+      lastEscalatedFiredAt: null,
+    });
+    await storage.insertRun({
+      id: 'skip-ok-3',
+      scheduleId: 'sch-1',
+      firedAt: routeOutageAt + 5_000,
+      status: 'skipped',
+      readAt: routeOutageAt + 5_000,
+      preRunHookResult: { ...rateLimitHook, status: 'skipped', decision: 'skip', exitCode: 2, checkSucceeded: true },
+    });
+    for (const [id, diagnosisKind, stderr, offset] of [
+      ['pr-unknown-404', 'unknown', '[pr-heartbeat-gate] HTTP 404 Not Found', 10_000],
+      ['pr-auth-with-route-stderr', 'auth', 'dial tcp 4.237.22.34:443: connect: no route to host', 20_000],
+    ] as const) {
+      await storage.insertRun({
+        id,
+        scheduleId: 'sch-1',
+        firedAt: routeOutageAt + offset,
+        finishedAt: routeOutageAt + offset + 500,
+        status: 'failed',
+        errorMsg: 'pre-run hook failed',
+        preRunHookResult: {
+          status: 'failed',
+          decision: 'block',
+          exitCode: 1,
+          durationMs: 10,
+          stdout: '',
+          stderr,
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+          prCheckDiagnosis: { kind: diagnosisKind, device: 'Dash的MacBook Pro', failures: 1, retryAt: routeOutageAt + offset + 1_800_000 },
+        },
+      });
+      expect(await storage.getTransientPrecheckOutageState('sch-1', 'next-run')).toEqual({
+        firstUnrecoveredFiredAt: null,
+        lastEscalatedFiredAt: null,
+      });
+    }
   } finally { h.close(); }
+});
+
+it('round-trips schedule groupDelivery through SQLite and clears it on update', async () => {
+  const h = createStorageHarness();
+  try {
+    const storage = h.storage;
+    const roomA = '20000000-0000-4000-8000-000000000001';
+    const roomB = '20000000-0000-4000-8000-000000000002';
+    const threadRoot = '30000000-0000-4000-8000-000000000001';
+    const created = baseSchedule({
+      id: 'sch-group-1',
+      groupDelivery: {
+        groupId: roomA,
+        threadRootId: threadRoot,
+        sender: 'bot',
+        botId: 'bot-1',
+        groupName: 'Feedback',
+      },
+    });
+    await storage.insert(created);
+    expect((await storage.get('sch-group-1'))?.groupDelivery).toEqual(created.groupDelivery);
+
+    await storage.update('sch-group-1', {
+      groupDelivery: { groupId: roomB, sender: 'assistant' },
+    });
+    expect((await storage.get('sch-group-1'))?.groupDelivery).toEqual({
+      groupId: roomB,
+      sender: 'assistant',
+    });
+
+    await storage.update('sch-group-1', { groupDelivery: undefined });
+    expect((await storage.get('sch-group-1'))?.groupDelivery).toBeUndefined();
+  } finally {
+    h.close();
+  }
 });

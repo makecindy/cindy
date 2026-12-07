@@ -21,7 +21,8 @@ import { Button } from '@/components/ui/button';
 import { SegmentedControl, type SegmentedOption } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
-import { useRelativeTime, formatAbsolute } from '@/hooks/useRelativeTime';
+import { MessageRelativeTimeText } from '@/components/chat/MessageRelativeTimeText';
+import { formatAbsolute } from '@/hooks/useRelativeTime';
 import { useWindowShown } from '@/hooks/useWindowVisible';
 import type { PrStatusResult } from '@/lib/gitContext.types';
 import { MAX_STATUS_BATCH, MAX_TASK_STATUS_QUERIES } from '@/lib/prStatus';
@@ -109,7 +110,7 @@ function ThreadCodeRefChip({
           void window.electronAPI?.openExternal?.(codeRef.url);
         }}
         className={cn(
-          'inline-flex shrink-0 items-center gap-0.5 rounded px-1 -mx-1 py-0.5 font-mono text-11 leading-[1.455] tabular-nums text-[var(--text-tertiary)] transition-colors duration-[var(--motion-fast)] hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)]',
+          'inline-flex shrink-0 items-center gap-0.5 rounded px-1 -mx-1 py-0.5 font-mono text-11 leading-[1.455] text-[var(--text-tertiary)] transition-colors duration-[var(--motion-fast)] hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)]',
           FOCUS,
         )}
       >
@@ -154,12 +155,10 @@ function ThreadIndexRow({
   onLocateRoot?: () => void;
 }) {
   const { t } = useTranslation();
-  const [hovered, setHovered] = useState(false);
   const rootMember = memberFor(members, thread.rootAuthorBotId);
   const actionable = isBotGroupThreadActionable(thread);
   const activityMs = botGroupThreadActivityAt(thread);
   const activityIso = activityMs > 0 ? new Date(activityMs).toISOString() : undefined;
-  const relative = useRelativeTime(activityIso, { hovered });
   const { issue, pr } = pickBotGroupThreadDisplayRefs(thread.refs);
   const prStatus = pr ? prStatuses.get(prStatusKey(toPrIdentity(pr))) : undefined;
   const rootTitle = formatBotGroupThreadRootTitle(thread, {
@@ -178,8 +177,6 @@ function ThreadIndexRow({
   return (
     <div
       data-thread-index-row={thread.rootId}
-      onPointerEnter={() => setHovered(true)}
-      onPointerLeave={() => setHovered(false)}
       className="group/row relative rounded-lg transition-colors duration-[var(--motion-fast)] hover:bg-[var(--surface-hover)]"
     >
       <button
@@ -210,12 +207,12 @@ function ThreadIndexRow({
           >
             {rootTitle}
           </span>
-          {relative ? (
+          {activityIso ? (
             <span
               title={formatAbsolute(activityIso)}
               className="shrink-0 whitespace-nowrap text-11 leading-[1.455] tabular-nums text-[var(--text-tertiary)] group-hover/row:opacity-0 group-focus-within/row:opacity-0"
             >
-              {relative}
+              <MessageRelativeTimeText createdAt={activityIso} />
             </span>
           ) : null}
         </span>
@@ -332,6 +329,8 @@ export function ChatThreadListPanel({
   onRefresh,
   onClose,
   resize,
+  embedded = false,
+  visible = true,
 }: {
   groupId: string;
   threads: readonly BotGroupThreadSummary[];
@@ -349,6 +348,8 @@ export function ChatThreadListPanel({
   onRefresh?: () => void;
   onClose: () => void;
   resize?: ThreadPanelResize;
+  embedded?: boolean;
+  visible?: boolean;
 }) {
   const { t } = useTranslation();
   const isDark = useIsDarkMode();
@@ -414,6 +415,8 @@ export function ChatThreadListPanel({
   const fetchedPrKeysRef = useRef<Set<string>>(new Set());
   const inFlightPrKeysRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const clearScheduledLiveTimers = useCallback(() => {
@@ -834,7 +837,7 @@ export function ChatThreadListPanel({
   useEffect(() => {
     const getPrStatuses = window.electronAPI?.gitContext?.getPrStatuses;
     const currentPrs = visiblePrsRef.current;
-    if (!getPrStatuses || currentPrs.size === 0) return;
+    if (!visible || !getPrStatuses || currentPrs.size === 0) return;
     const pending: Array<{ key: string; identity: PrIdentity }> = [];
     for (const [statusKey, identity] of currentPrs) {
       if (fetchedPrKeysRef.current.has(statusKey) || inFlightPrKeysRef.current.has(statusKey)) continue;
@@ -845,6 +848,10 @@ export function ChatThreadListPanel({
     void (async () => {
       for (let i = 0; i < pending.length; i += MAX_STATUS_BATCH) {
         if (!mountedRef.current) return;
+        if (!visibleRef.current) {
+          for (const item of pending.slice(i)) inFlightPrKeysRef.current.delete(item.key);
+          return;
+        }
         const batch = pending.slice(i, i + MAX_STATUS_BATCH);
         try {
           const raw = await getPrStatuses(batch.map(item => prStatusQuery(item.identity)));
@@ -868,7 +875,7 @@ export function ChatThreadListPanel({
         }
       }
     })();
-  }, [visiblePrKey]);
+  }, [visible, visiblePrKey]);
 
   const toggleFollow = async (thread: BotGroupThreadSummary) => {
     if (thread.following === undefined || togglingIds.has(thread.rootId)) return;
@@ -940,6 +947,7 @@ export function ChatThreadListPanel({
   return (
     <ThreadPanel
       inlineActions={false}
+      embedded={embedded}
       title={t(key('indexTitle'))}
       resize={resize}
       onClose={onClose}

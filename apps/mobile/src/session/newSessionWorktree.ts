@@ -56,6 +56,8 @@ export interface NewSessionWorktreeProbeSnapshot {
   eligibility: NewSessionWorktreeEligibility;
   /** Raw host capability, independent from the current cwd's eligibility. */
   supportsRecoveryKeyDiscard?: boolean;
+  /** Explicit opt-in for switching the main checkout; old hosts omit this. */
+  supportsCheckout?: boolean;
 }
 
 /** 用户显式选择的源分支只属于发起选择时的设备 + 工作目录，不得跨目标复用。 */
@@ -179,6 +181,11 @@ export async function isExactRemoteSessionClaimed(
     if (isExplicitRemoteNotFoundError(error)) return false;
     throw error;
   }
+}
+
+/** Exact local-db session read/write error; hidden resources can also report NOT_FOUND. */
+export function isMissingRemoteSessionRow(error: unknown): error is Error {
+  return error instanceof Error && error.message === '[NOT_FOUND] Session 不存在';
 }
 
 /**

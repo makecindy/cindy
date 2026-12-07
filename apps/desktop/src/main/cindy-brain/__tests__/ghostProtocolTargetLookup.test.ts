@@ -7,11 +7,13 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi, type TestContext } from 'vitest';
 
 import { ghostPartition, ghostWebviewEntryPaths, type InstalledGhost } from '../../../shared/ghost.js';
 import { installedGhostMutationTargetToken } from '../../../shared/pluginIdentity.js';
 import { GhostManager, type GhostManagerOptions } from '../GhostManager.js';
+import { isGhostAvailableForSessionIn } from '../ghostAvailability.js';
 import { runGhostSnapshotWorkerRequest } from '../ghostSnapshotWorkerProcess.js';
 import { ownerScopedGhostPartitionForInstalledGhost, resolveGhostWebviewPartitionClaim } from '../ghostWebviewPartition.js';
 import { writeTestCindyPackage } from './cindyPackageFixture.js';
@@ -212,6 +214,181 @@ describe('cindy-ghost:// target lookup', () => {
     const list = vi.spyOn(manager, 'list');
     expect(store.captureTarget('other-0')).not.toBeNull();
     expect(list).toHaveBeenCalled();
+  });
+
+  /* 测试价值（PR 2 性能报告 CN-PWJZ-9JN8 / CN-KYEH-YGRJ：单实例目标校验不得触发完整实例投影与市场账本读盘）
+   * - 生产入口与可观察结果：生产接线 ghostInstallMutationTargetFor / setGhostKvStore(isTargetCurrent/read) + 真实 GhostManager；
+   *   命中精确实例键时跳过 sourcesForInstance、isTrustedBundledId 与完整投影，同时对 receipt 篡改/删除、会话不可用立即拒绝。
+   * - 规则依据：docs/dev-rules/plugin-security-and-authoring.md §3/§5（绝不凭时间/mtime 跳过批准验盘，安全边界零退化）。
+   * - 现有覆盖缺口：原用例仅断言不调用 list()/readdirSync()，未挂接 sourcesForInstance/isTrustedBundledId 与 receipt 篡改回归。
+   * - 最小失败输入：安装带 sourcesForInstance/isTrustedBundledId 的目标插件并连续复核目标，随后同长度篡改 receipt、删除 receipt、测试 isConnectTargetCurrent 与登出态账号门禁。
+   * - tier：unit（临时目录、真实 GhostManager 与生产回调提取）。
+   * - 实测耗时：~4.5s（整个 ghostProtocolTargetLookup.test.ts 墙钟，本用例 ~1.1s）。
+   */
+  it('checks target, oauth connect target, kv guard, and logged-out availability without projecting sources or seed roots', async (context) => {
+    const fixture = fixtures.get(context)!;
+    let sourceCalls = 0;
+    let seedChecks = 0;
+    let sessionAvailable = true;
+    const instrumentedManager = new GhostManager({
+      getRootDir: () => path.join(fixture.workDir, 'ghosts'),
+      mutateSnapshot,
+      sourcesForInstance: () => {
+        sourceCalls += 1;
+        return {};
+      },
+      isTrustedBundledId: () => {
+        seedChecks += 1;
+        return false;
+      },
+    });
+    try {
+      const oauthDecl = {
+        authorizeUrl: 'https://accounts.example.test/authorize',
+        tokenUrl: 'https://accounts.example.test/token',
+        clientId: 'client-1',
+        scopes: ['email'],
+        redirectPort: 14567,
+      };
+      const oauthPkg = await writeTestCindyPackage(path.join(fixture.workDir, 'oauth-account-plugin.cindy'), {
+        schemaVersion: 3,
+        minCindyVersion: '0.1.0',
+        id: 'oauth-account',
+        name: 'OAuth Account Plugin',
+        version: '1.0.0',
+        kind: 'chip',
+        entry: 'main.js',
+        settingsHtml: 'settings.html',
+        tools: [{ name: 'ping', description: 'ping' }],
+        cindy: { image: ['generate'] },
+        network: {
+          hosts: ['accounts.example.test'],
+          secrets: [{
+            key: 'account',
+            label: 'Account',
+            source: 'oauth',
+            inject: { header: 'Authorization', format: 'Bearer {value}' },
+            oauth: oauthDecl,
+          }],
+        },
+      }, { 'main.js': '// ok\n', 'settings.html': '<!doctype html>' });
+      const installedOauth = await instrumentedManager.install(oauthPkg);
+      expect(installedOauth).toMatchObject({ ghost: { instanceKey: expect.any(String) } });
+      if (!('ghost' in installedOauth)) throw new Error('expected oauth install');
+      const oauthKey = installedOauth.ghost.instanceKey!;
+
+      instrumentedManager.list();
+      const kvRead = vi.fn(() => ({ theme: 'dark' }));
+      let capturedOauthOpts: {
+        isConnectTargetCurrent: (ghostId: string, secretKey: string, decl: unknown, expected?: string | null) => boolean;
+      } | null = null;
+      const callbacks = createGhostProductionCallbacks<{
+        store: TargetStore & { read(ghostId: string): Record<string, unknown> };
+        getGhostOauthAccountManager: () => unknown;
+      }>({
+        functions: ['availableGhosts', 'findGhostForInstanceId', 'ghostInstallMutationTargetFor', 'getGhostOauthAccountManager'],
+        variables: ['ghostInstalled'],
+        initialize: 'let ghostOauthManagerSingleton = null;',
+        callbacks: { store: ['setGhostKvStore'] },
+      })({
+        getGhostManager: () => instrumentedManager,
+        isAppSessionBoundaryPending: () => false,
+        getAppCapabilities: () => ({ canUseCindyAccountServices: true }),
+        isGhostAvailableForActiveSession: () => sessionAvailable,
+        activeOwnerScopeKey: () => fixture.owner,
+        installedGhostMutationTargetToken,
+        isDeepStrictEqual,
+        ghostKv: { read: kvRead, write: vi.fn() },
+        getGhostSetupChangeBus: () => ({ emit: vi.fn() }),
+        GhostOauthAccountManager: class {
+          constructor(opts: typeof capturedOauthOpts) { capturedOauthOpts = opts; }
+        },
+        ghostReusableConnectionSources: () => [],
+        ghostReusableConnectionSource: () => null,
+        ownerScopedUserDataPath: (...parts: string[]) => path.join(fixture.workDir, ...parts),
+        readGhostSecret: () => null,
+        readGhostSecretStrict: () => null,
+        storeGhostSecret: () => true,
+        removeGhostSecret: () => {},
+        createGhostOauthBrokerClient: () => ({}),
+        hasLoginToken: () => false,
+        serverApiFetch: async () => ({}),
+        getClientEndpoint: () => 'https://api.example.test',
+        shell: { openExternal: async () => {} },
+        guardedOutboundFetch: async () => new Response(),
+        withActiveOwnerGhostOauthMutationLock: async (_id: string, fn: () => unknown) => fn(),
+        isGhostTokenBrokerAuthorized: () => false,
+        broadcastGhostsChanged: () => {},
+        broadcastGhostHostNotice: () => {},
+        log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      });
+      callbacks.getGhostOauthAccountManager();
+      expect(capturedOauthOpts).not.toBeNull();
+
+      const rootKey = instrumentedManager.list().find((ghost) => ghost.manifest.id === 'canvas' && ghost.instanceKey !== TARGET)?.instanceKey;
+      expect(rootKey).toBeDefined();
+      const fullToken = installedGhostMutationTargetToken(
+        instrumentedManager.findInstalledInstance(TARGET)!,
+        fixture.owner,
+      );
+      sourceCalls = 0;
+      seedChecks = 0;
+
+      const captured = callbacks.store.captureTarget(TARGET);
+      expect(captured).toBe(fullToken);
+      for (let index = 0; index < 10; index += 1) {
+        expect(callbacks.store.isTargetCurrent(TARGET, captured)).toBe(true);
+        expect(callbacks.store.read(TARGET)).toEqual({ theme: 'dark' });
+      }
+      expect(callbacks.store.captureTarget(rootKey!)).not.toBe(captured);
+
+      // isConnectTargetCurrent：校验精确 OAuth 声明、expectedConnectTarget 缺失与变更拒绝，零完整投影。
+      const oauthToken = callbacks.store.captureTarget(oauthKey);
+      expect(oauthToken).not.toBeNull();
+      expect(capturedOauthOpts!.isConnectTargetCurrent(oauthKey, 'account', oauthDecl, oauthToken)).toBe(true);
+      expect(capturedOauthOpts!.isConnectTargetCurrent(oauthKey, 'account', oauthDecl, undefined)).toBe(true);
+      expect(capturedOauthOpts!.isConnectTargetCurrent(oauthKey, 'account', { ...oauthDecl, clientId: 'other' }, oauthToken)).toBe(false);
+      expect(capturedOauthOpts!.isConnectTargetCurrent(oauthKey, 'account', oauthDecl, 'stale-token')).toBe(false);
+
+      // 登出态（默认 canUseCindyAccountServices === false）：经 readInstalledInstanceApproval 拦截需账号插件，不走 findInstalledInstance 完整投影。
+      const findSpy = vi.spyOn(instrumentedManager, 'findInstalledInstance');
+      try {
+        expect(isGhostAvailableForSessionIn(instrumentedManager, oauthKey)).toBe(false);
+        expect(isGhostAvailableForSessionIn(instrumentedManager, TARGET)).toBe(true);
+        expect(findSpy).not.toHaveBeenCalled();
+      } finally {
+        findSpy.mockRestore();
+      }
+
+      expect(sourceCalls).toBe(0);
+      expect(seedChecks).toBe(0);
+
+      // 会话不可用时必须立即拒绝目标、OAuth 连接目标与 KV 读取。
+      sessionAvailable = false;
+      expect(callbacks.store.isTargetCurrent(TARGET, captured)).toBe(false);
+      expect(capturedOauthOpts!.isConnectTargetCurrent(oauthKey, 'account', oauthDecl, oauthToken)).toBe(false);
+      expect(callbacks.store.read(TARGET)).toEqual({});
+      sessionAvailable = true;
+      expect(callbacks.store.isTargetCurrent(TARGET, captured)).toBe(true);
+
+      // 篡改批准 receipt（同长度替换 revision 字符）必须立即失效，不复用旧目标。
+      const receiptPath = path.join(fixture.workDir, 'ghosts-install-state', '_ns', 'acme', 'canvas.json');
+      const rawReceipt = fs.readFileSync(receiptPath, 'utf8');
+      const parsed = JSON.parse(rawReceipt) as { revision: string };
+      const flipped = `${parsed.revision.slice(0, -1)}${parsed.revision.endsWith('a') ? 'b' : 'a'}`;
+      const tampered = rawReceipt.replace(parsed.revision, flipped);
+      expect(tampered.length).toBe(rawReceipt.length);
+      fs.writeFileSync(receiptPath, tampered, 'utf8');
+      expect(callbacks.store.isTargetCurrent(TARGET, captured)).toBe(false);
+
+      // 删除 receipt 降级为 legacy-unapproved：captureTarget 必须返回 null，而 ghostInstalled 回退原路径仍识别在装目录。
+      fs.rmSync(receiptPath, { force: true });
+      expect(callbacks.store.captureTarget(TARGET)).toBeNull();
+      expect(callbacks.store.isTargetCurrent(TARGET, captured)).toBe(false);
+      expect(callbacks.store.read(TARGET)).toEqual({ theme: 'dark' });
+    } finally {
+      instrumentedManager.disposeNotificationIndex();
+    }
   });
 });
 

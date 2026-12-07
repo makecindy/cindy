@@ -19,6 +19,7 @@ import {
 import { dbToMakerEngineKind } from '../../../shared/agentKindConversion.js';
 import type { ImDefaultSettingsChannel } from '../../../shared/imDefaultSettings.js';
 import { getDbClient } from '../../localDb/client/current';
+import { drizzleForWrite } from '../../localDb/client/drizzleProxy';
 import { sessions } from '../../localDb/schema';
 import { parseSessionModelChoice } from '../../localDb/sessionModelChoice.js';
 import { createLogger } from '../../logger';
@@ -562,7 +563,10 @@ export async function backfillLegacyImDefaultRoutes(
   config: ImOrchestratorConfig,
   /** 进入时捕获的客户端: 读写全程复用, 不在 await 间隙重读全局(owner 切换后指向新账号)。 */
   dbClient: ReturnType<typeof getDbClient> = getDbClient(),
+  /** Last-moment write admission (owner / desktop hold / abort) for a backfill that spans awaits. */
+  options: { assertWrite?: () => void } = {},
 ): Promise<number> {
+  const assertWrite = options.assertWrite;
   const rows = await dbClient
     .drizzle.select({
       id: sessions.id,
@@ -589,10 +593,13 @@ export async function backfillLegacyImDefaultRoutes(
         isNull(sessions.imDefaultRoute),
       ),
     );
+  // The read itself is an await: a desktop may have taken the profile while it ran.
+  assertWrite?.();
   const legacyRows = rows.filter((row) => isChannelOwnedRow(row, source, { includeRevivable: true }));
   // 没有要补的就不碰供应商目录 —— 目录不可用也挡不住用户的设置保存。
   if (legacyRows.length === 0) return 0;
   const providers = await listProviders();
+  assertWrite?.();
   if (!providers) {
     throw new Error(
       `provider catalog unavailable; cannot backfill ${source} default-route records`,
@@ -618,6 +625,8 @@ export async function backfillLegacyImDefaultRoutes(
         (err instanceof Error ? err.message : String(err)),
     );
   }
+  // Resolving defaults crosses awaits too; refuse before any row is touched.
+  assertWrite?.();
   const normalize = providerNormalizer(providers);
   let count = 0;
   for (const row of legacyRows) {
@@ -629,10 +638,21 @@ export async function backfillLegacyImDefaultRoutes(
       (!!resolvedDefault && sameImDefaultRoute(current, resolvedDefault, normalize)) ||
       sameImDefaultRoute(current, rawDefault, normalize);
     if (!matches) continue;
-    await dbClient
-      .drizzle.update(sessions)
+    // drizzleForWrite binds the guard as the worker transport's dispatch-time preSend: an UPDATE
+    // that is still queued when the profile is handed over refuses before its SQL is sent, while
+    // an in-process client simply executes it right after the synchronous check below.
+    const statement = drizzleForWrite(dbClient, assertWrite)
+      .update(sessions)
       .set({ imDefaultRoute: buildImDefaultRouteRecord(fingerprint, current) })
       .where(and(eq(sessions.id, row.id), isNull(sessions.imDefaultRoute)));
+    // The guard and the statement run in one turn: better-sqlite3 executes run() synchronously, so
+    // a desktop handover cannot slip in through a microtask between the check and the UPDATE. The
+    // desktop's drizzleProxy returns a Promise from the same run(), so await it: a worker RPC
+    // failure must fail the save instead of becoming fire-and-forget.
+    assertWrite?.();
+    const runnable = statement as unknown as { run?: () => unknown };
+    if (typeof runnable.run === 'function') await runnable.run();
+    else await statement;
     count += 1;
   }
   if (count > 0) log.info(`backfilled default route records for ${count} legacy ${source} task(s)`);

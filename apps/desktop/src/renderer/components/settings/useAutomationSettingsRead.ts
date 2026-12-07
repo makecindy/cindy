@@ -18,6 +18,9 @@ export function useAutomationSettingsRead<T>(name: string, load: () => Promise<T
   }>({ owner: load, value: null, status: 'loading' });
   const [revision, setRevision] = useState(0);
   const cancelRef = useRef<{ owner: typeof load; cancel: () => void } | null>(null);
+  const generationRef = useRef(0);
+  const inFlightRef = useRef(false);
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => {
     let cancelled = false;
@@ -25,17 +28,24 @@ export function useAutomationSettingsRead<T>(name: string, load: () => Promise<T
     let timer: ReturnType<typeof setTimeout> | undefined;
     const cancel = () => {
       cancelled = true;
+      generationRef.current += 1;
+      inFlightRef.current = false;
       clearTimeout(timer);
+      clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = undefined;
     };
     cancelRef.current = { owner: load, cancel };
+    generationRef.current += 1;
     setState({ owner: load, value: null, status: 'loading' });
 
     const run = (isRetry: boolean) => {
       if (cancelled) return;
       const currentAttempt = ++attempt;
+      inFlightRef.current = true;
       const fail = (error: unknown) => {
         if (cancelled || currentAttempt !== attempt) return;
         ++attempt;
+        inFlightRef.current = false;
         clearTimeout(timer);
         log.warn('initial configuration read failed', { name, isRetry, error });
         setState({ owner: load, value: null, status: isRetry ? 'error' : 'retrying' });
@@ -47,6 +57,7 @@ export function useAutomationSettingsRead<T>(name: string, load: () => Promise<T
         .then(() => (cancelled ? null : load()))
         .then((value) => {
           if (cancelled || currentAttempt !== attempt) return;
+          inFlightRef.current = false;
           clearTimeout(timer);
           setState({ owner: load, value, status: 'ready' });
         }, fail);
@@ -64,6 +75,48 @@ export function useAutomationSettingsRead<T>(name: string, load: () => Promise<T
     setState({ owner: load, value: null, status: 'loading' });
     setRevision((current) => current + 1);
   }, [load]);
+
+  // Silent background re-read (e.g. on window focus) that preserves the current
+  // value while in flight, deduplicates overlapping calls, and yields to any
+  // explicit retry / setValue / unmount.
+  const refresh = useCallback(() => {
+    if (cancelRef.current?.owner !== load || inFlightRef.current) return;
+    const gen = ++generationRef.current;
+    inFlightRef.current = true;
+    let timedOut = false;
+    clearTimeout(refreshTimerRef.current);
+    refreshTimerRef.current = setTimeout(() => {
+      timedOut = true;
+      refreshTimerRef.current = undefined;
+      if (generationRef.current === gen) {
+        inFlightRef.current = false;
+      }
+    }, READ_TIMEOUT_MS);
+
+    let pending: Promise<T>;
+    try {
+      pending = Promise.resolve(load());
+    } catch (error) {
+      pending = Promise.reject(error);
+    }
+
+    void pending.then(
+      (value) => {
+        if (generationRef.current !== gen || timedOut) return;
+        clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = undefined;
+        inFlightRef.current = false;
+        setState({ owner: load, value, status: 'ready' });
+      },
+      (error) => {
+        if (generationRef.current !== gen || timedOut) return;
+        clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = undefined;
+        inFlightRef.current = false;
+        log.warn('background configuration refresh failed', { name, error });
+      },
+    );
+  }, [load, name]);
 
   // A successful user action owns the value from here; an older initial read
   // or scheduled retry must not revert it.
@@ -94,5 +147,6 @@ export function useAutomationSettingsRead<T>(name: string, load: () => Promise<T
     status: state.owner === load ? state.status : ('loading' as ReadStatus),
     setValue,
     retry,
+    refresh,
   };
 }

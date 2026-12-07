@@ -118,11 +118,36 @@ function renameWithRetry(tmp, file) {
   }
 }
 
+function fsyncTempFd(fd) {
+  try {
+    fs.fsyncSync(fd);
+  } catch (error) {
+    const code = error && error.code;
+    if (code !== 'EINVAL' && code !== 'ENOTSUP' && code !== 'ENOSYS' && code !== 'EROFS') throw error;
+  }
+}
+
 function atomicWriteJson(file, value) {
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tmp = file + '.tmp-' + process.pid + '-' + randomUUID();
-  fs.writeFileSync(tmp, JSON.stringify(value) + '\n', { mode: 0o600 });
+  const payload = JSON.stringify(value) + '\n';
+  let fd = null;
+  try {
+    fd = fs.openSync(tmp, 'w', 0o600);
+    fs.writeFileSync(fd, payload, 'utf8');
+    // Flush file data before rename so a sudden OS crash/power loss cannot
+    // journal the new size/entry while leaving zero-filled data extents.
+    fsyncTempFd(fd);
+    fs.closeSync(fd);
+    fd = null;
+  } catch (error) {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch (_) {}
+    }
+    try { fs.unlinkSync(tmp); } catch (_) {}
+    throw error;
+  }
   renameWithRetry(tmp, file);
   try { fs.chmodSync(file, 0o600); } catch (_) {}
 }
@@ -1331,8 +1356,32 @@ function main() {
     writeResultArtifact(terminalResultPayload('failed', { error: String(error) }));
     flushTerminalStatus();
     fail(String(error));
+  }).then(exitRunner, function (error) {
+    fail('terminal publication failed: ' + String(error));
+    exitRunner();
   });
 }
 
-try { main(); } catch (error) { fail(error && error.stack ? error.stack : String(error)); }
+// The terminal status is the handover, and nothing of this run is left to do
+// once it is published. Exit explicitly instead of waiting for the event loop
+// to drain: Desktop runs this file in an Electron utilityProcess, which does
+// not end when its loop goes idle, so every finished run used to stay resident
+// (~50 MB each) until Cindy quit. A Node fork (Host) would exit either way.
+function exitRunner() {
+  const exit = function () { process.exit(); };
+  let pendingStderr = 0;
+  try { pendingStderr = process.stderr.writableLength || 0; } catch (_) {}
+  if (pendingStderr > 0) {
+    // Let the last diagnostic line reach a piped stderr, bounded.
+    process.stderr.once('drain', exit);
+    setTimeout(exit, 1000);
+    return;
+  }
+  exit();
+}
+
+try { main(); } catch (error) {
+  fail(error && error.stack ? error.stack : String(error));
+  exitRunner();
+}
 `;

@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { parseRemoteCredentialRequest } from '@cindy/device-link';
+import { withCrossProcessLock } from '../device-link/crossProcessLock';
 import {
   credentialSigningIdentity,
   credentialSigningArguments,
@@ -16,15 +17,29 @@ import { linuxCredentialCommand, readLinuxUnlockState } from './linuxCredentials
 const exec = promisify(execFile);
 const diagnostic = createLogger('remote-credentials');
 const binaryName = 'cindy-macos-remote-credentials';
+const resourceBundle = 'CindyRemoteCredentials_CindyRemoteCredentials.bundle';
 let build: Promise<string> | undefined;
 async function resolveBinary(): Promise<string> {
   if (app.isPackaged) return path.join(process.resourcesPath, 'tools/remote-desktop', binaryName);
   if (build) return build;
   build = (async () => {
-    const root = path.resolve(app.getAppPath(), '../../packages/remote-credentials-native');
+    const receipt = await fs
+      .readFile(path.join(app.getAppPath(), 'resources/personal-native.json'), 'utf8')
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+        return '{}';
+      });
     const signingIdentity = credentialSigningIdentity(
       process.env.CINDY_REMOTE_CREDENTIALS_SIGNING_IDENTITY,
     );
+    if (JSON.parse(receipt).capabilities?.remoteCredentials === true) {
+      const directory = path.join(process.resourcesPath, 'tools', 'remote-desktop');
+      const binary = path.join(directory, binaryName);
+      await fs.access(path.join(directory, resourceBundle));
+      await exec('/usr/bin/codesign', credentialVerificationArguments(binary, signingIdentity), { timeout: 15_000 });
+      return binary;
+    }
+    const root = path.resolve(app.getAppPath(), '../../packages/remote-credentials-native');
     const hash = createHash('sha256')
       .update(process.execPath)
       .update(process.arch)
@@ -43,16 +58,13 @@ async function resolveBinary(): Promise<string> {
     await digest(path.join(root, 'Sources'));
     for (const file of ['Package.swift', 'Package.resolved'])
       hash.update(await fs.readFile(path.join(root, file)));
-    const directory = path.join(
-      app.getPath('userData'),
-      'remote-desktop/native-credentials',
-      hash.digest('hex'),
-    );
+    const cache = path.join(app.getPath('userData'), 'remote-desktop/native-credentials');
+    const directory = path.join(cache, hash.digest('hex'));
     const binary = path.join(directory, binaryName);
     try {
       await fs.access(binary);
-      await fs.access(path.join(directory, 'CindyRemoteCredentials_CindyRemoteCredentials.bundle'));
-      await exec('/usr/bin/codesign', credentialVerificationArguments(binary, signingIdentity));
+      await fs.access(path.join(directory, resourceBundle));
+      await exec('/usr/bin/codesign', credentialVerificationArguments(binary, signingIdentity), { timeout: 15_000 });
       return binary;
     } catch {
       /* Build and sign this exact native source; never run an ad-hoc cache. */
@@ -71,39 +83,19 @@ async function resolveBinary(): Promise<string> {
           JSON.stringify(Buffer.from(process.execPath).toString('base64')),
         ),
       );
-      await exec(
-        'swift',
-        [
-          'build',
-          '--package-path',
-          source,
-          '-c',
-          'release',
-          '--product',
-          binaryName,
-          '-Xswiftc',
-          '-D',
-          '-Xswiftc',
-          'DESKTOP_INPUT_DEVELOPMENT',
-        ],
-        { timeout: 240_000, maxBuffer: 1024 * 1024 },
-      );
       const temporary = `${binary}.${process.pid}.tmp`;
-      const location = await exec('swift', [
-        'build',
-        '--package-path',
-        source,
-        '-c',
-        'release',
-        '--show-bin-path',
-      ]);
-      const outputDirectory = location.stdout.trim();
-      await fs.copyFile(path.join(outputDirectory, binaryName), temporary);
-      await fs.cp(
-        path.join(outputDirectory, 'CindyRemoteCredentials_CindyRemoteCredentials.bundle'),
-        path.join(directory, 'CindyRemoteCredentials_CindyRemoteCredentials.bundle'),
-        { recursive: true },
-      );
+      // Keep dependency checkouts and compiler modules across source revisions. Hold the
+      // lock through the copy so another process cannot replace this build's product.
+      await withCrossProcessLock(path.join(cache, 'swiftpm.lock'), { label: 'credential build', waitMs: 0 }, async ({ held }) => {
+        const scratch = held ? path.join(cache, 'swiftpm', process.arch) : path.join(source, '.build');
+        const args = ['build', '--package-path', source, '--scratch-path', scratch, '-c', 'release'];
+        await exec('swift', [...args, '--disable-automatic-resolution', '--product', binaryName,
+          '-Xswiftc', '-DDESKTOP_INPUT_DEVELOPMENT'], { timeout: 240_000, maxBuffer: 1024 * 1024 });
+        const location = await exec('swift', [...args, '--show-bin-path'], { timeout: 15_000 });
+        const output = location.stdout.trim();
+        await fs.copyFile(path.join(output, binaryName), temporary);
+        await fs.cp(path.join(output, resourceBundle), path.join(directory, resourceBundle), { recursive: true });
+      });
       await fs.chmod(temporary, 0o755);
       await exec('/usr/bin/codesign', credentialSigningArguments(signingIdentity, temporary));
       await exec('/usr/bin/codesign', credentialVerificationArguments(temporary, signingIdentity));
@@ -132,16 +124,15 @@ export class RemoteCredentialHost {
   private validUntil = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
   private polling: Promise<void> | null = null;
-  private authorizing = 0;
+  private authorizations = new Set<Promise<unknown>>();
   private epoch = 0;
   private configuredOwner = '';
   private configuredRealm: 'global' | 'cn' | null = null;
-  currentToken:
+  currentIdentity:
     | (() => {
         realm: 'global' | 'cn';
         membership: string;
         authDevice: string;
-        token: string;
       } | null)
     | undefined;
   onInvalidated: (() => void) | undefined;
@@ -169,11 +160,14 @@ export class RemoteCredentialHost {
   authenticationSession(peer: string): string | null {
     return performance.now() < this.validUntil ? (this.sessions[peer] ?? null) : null;
   }
+  async resetViewer(realm: 'global' | 'cn'): Promise<void> {
+    if (this.child) await this.viewerCall(realm, 'viewerReset');
+  }
   async configure(
     realm: 'global' | 'cn',
     membership: string,
     authDevice: string,
-    token: string,
+    token = '',
   ): Promise<string> {
     const owner = JSON.stringify([realm, membership, authDevice]);
     if (owner !== this.configuredOwner) {
@@ -183,13 +177,6 @@ export class RemoteCredentialHost {
     this.configuredRealm = realm;
     const result = await this.authorizeCall('configure', { realm, membership, authDevice, token });
     if (typeof result !== 'string') throw new Error('CREDENTIAL_INVALID_IDENTITY');
-    if (!this.timer)
-      this.timer = setInterval(() => {
-        const epoch = this.epoch;
-        void this.refresh().catch(() => {
-          if (this.epoch === epoch) this.invalidate();
-        });
-      }, 1000);
     return result;
   }
   async relayHeaders(): Promise<Record<string, string>> {
@@ -226,6 +213,7 @@ export class RemoteCredentialHost {
       return { ciphertext: received.ciphertext };
     if (
       received.kind !== 'command' ||
+      typeof received.authenticationSession !== 'string' ||
       received.authenticationSession !== this.authenticationSession(peer) ||
       typeof received.id !== 'string' ||
       typeof received.body !== 'string'
@@ -257,6 +245,7 @@ export class RemoteCredentialHost {
   async close(peer: string): Promise<void> {
     this.epoch += 1;
     delete this.sessions[peer];
+    this.updatePolling();
     if (this.child) await this.call('close', { peer });
   }
   async closeAll(): Promise<void> {
@@ -269,8 +258,9 @@ export class RemoteCredentialHost {
     this.configuredOwner = '';
     this.configuredRealm = null;
     this.invalidate();
-    if (this.timer) clearInterval(this.timer);
-    this.timer = null;
+    this.starting = null;
+    this.polling = null;
+    this.authorizations.clear();
     const child = this.child;
     this.child = null;
     child?.kill();
@@ -283,20 +273,37 @@ export class RemoteCredentialHost {
   private invalidate(): void {
     this.validUntil = 0;
     this.sessions = {};
+    this.updatePolling();
     this.onInvalidated?.();
   }
+  private updatePolling(): void {
+    if (!Object.keys(this.sessions).length) {
+      if (this.timer) clearInterval(this.timer);
+      this.timer = null;
+    } else if (!this.timer) {
+      this.timer = setInterval(() => {
+        const epoch = this.epoch;
+        void this.refresh().catch(() => {
+          if (this.epoch === epoch) this.invalidate();
+        });
+      }, 1000);
+    }
+  }
   private async refresh(afterCommand = false): Promise<void> {
+    const epoch = this.epoch;
     // Security.framework can block the helper while macOS asks for Keychain
     // approval. Never queue a shorter-lived poll behind that system dialog.
-    if (this.authorizing) return;
-    if (this.polling) {
-      await this.polling;
-      if (!afterCommand || this.authorizing) return;
+    while (this.authorizations.size || this.polling) {
+      if (!afterCommand) return;
+      await Promise.allSettled([...this.authorizations, this.polling]);
+      if (this.epoch !== epoch) throw new Error('CREDENTIAL_CANCELLED');
     }
-    const epoch = this.epoch;
     const refresh = (async () => {
-      const credentials = this.currentToken?.();
-      if (credentials) await this.call('updateToken', credentials);
+      if (this.currentIdentity) {
+        const identity = this.currentIdentity();
+        if (!identity || JSON.stringify([identity.realm, identity.membership, identity.authDevice]) !== this.configuredOwner)
+          throw new Error('CREDENTIAL_INVALID_IDENTITY');
+      }
       const result = await this.call('status');
       if (epoch !== this.epoch) return;
       if (
@@ -307,6 +314,7 @@ export class RemoteCredentialHost {
         throw new Error('CREDENTIAL_INVALID_MESSAGE');
       this.sessions = result as Record<string, string>;
       this.validUntil = performance.now() + 2500;
+      this.updatePolling();
     })();
     this.polling = refresh;
     try {
@@ -319,7 +327,7 @@ export class RemoteCredentialHost {
     if (this.child) return;
     if (this.starting) return this.starting;
     const epoch = this.epoch;
-    this.starting = (async () => {
+    const starting = (async () => {
       const realm = this.configuredRealm;
       if (!realm) throw new Error('CREDENTIAL_INVALID_IDENTITY');
       const directory = path.join(app.getPath('userData'), 'remote-desktop/credential-identity');
@@ -371,23 +379,29 @@ export class RemoteCredentialHost {
       child.on('exit', () => {
         if (this.child === child) this.dispose();
       });
-    })().finally(() => {
-      this.starting = null;
-    });
-    return this.starting;
+    })();
+    this.starting = starting;
+    try {
+      await starting;
+    } finally {
+      if (this.starting === starting) this.starting = null;
+    }
   }
   private async authorizeCall(
     method: 'configure' | 'begin',
     args: Record<string, unknown>,
   ): Promise<unknown> {
-    const deadline = performance.now() + 50_000;
-    this.authorizing++;
-    try {
-      // Drain a poll already sent before starting a potentially interactive call.
+    const epoch = this.epoch;
+    const authorization = (async () => {
       await this.polling;
-      return await this.call(method, args, deadline - performance.now());
+      if (epoch !== this.epoch) throw new Error('CREDENTIAL_CANCELLED');
+      return this.call(method, args, 50_000);
+    })();
+    this.authorizations.add(authorization);
+    try {
+      return await authorization;
     } finally {
-      this.authorizing--;
+      this.authorizations.delete(authorization);
     }
   }
   private async call(
@@ -397,27 +411,22 @@ export class RemoteCredentialHost {
   ): Promise<unknown> {
     if (process.platform !== 'darwin' && process.platform !== 'linux')
       throw new Error('CREDENTIAL_UNAVAILABLE');
-    if (timeout <= 0) throw new Error('CREDENTIAL_EXPIRED');
+    const epoch = this.epoch;
+    await this.start();
+    const child = this.child;
+    if (epoch !== this.epoch) throw new Error('CREDENTIAL_CANCELLED');
+    if (!child || this.pending.size >= 128) throw new Error('CREDENTIAL_UNAVAILABLE');
     const id = randomUUID();
-    let timer: ReturnType<typeof setTimeout>;
     return new Promise((resolve, reject) => {
-      // Include cold native build/start time; a late build must not open a
-      // Keychain prompt after the remote request has already failed.
-      timer = setTimeout(() => {
+      const timer = setTimeout(() => {
         this.dispose();
         reject(new Error('CREDENTIAL_UNAVAILABLE'));
       }, timeout);
-      void (async () => {
-        await this.start();
-        const child = this.child;
-        if (!child || this.pending.size >= 128) throw new Error('CREDENTIAL_UNAVAILABLE');
-        this.pending.set(id, { resolve, reject, timer });
-        child.stdin.write(JSON.stringify({ id, method, ...args }) + '\n', (error) => {
-          if (error) this.dispose();
-        });
-      })().catch(reject);
+      this.pending.set(id, { resolve, reject, timer });
+      child.stdin.write(JSON.stringify({ id, method, ...args }) + '\n', (error) => {
+        if (error && this.child === child) this.dispose();
+      });
     })
-      .finally(() => clearTimeout(timer))
       .then(
         (result) => {
           if (['configure', 'begin', 'receive'].includes(method))

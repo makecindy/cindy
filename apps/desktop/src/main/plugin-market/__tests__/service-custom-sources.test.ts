@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { trackPluginEngineSession } from '../../cindy-brain/pluginHarnesses.js';
 import { createGhostBackgroundRefresh } from '../../cindy-brain/ghostBackgroundRefresh.js';
 import { emptyPluginInstanceRegistry } from '../../cindy-brain/pluginInstanceRegistry.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
@@ -424,6 +425,208 @@ function harness(items: VisiblePluginSummary[], marketDirs: Array<{ name: string
 }
 
 describe('PluginMarketService 自定义市场聚合', () => {
+  function gitSource(h: ReturnType<typeof harness>, name: string, addedAt = '2026-07-30T00:00:00.000Z') {
+    h.sourceStore.add({ name, addedAt, lastSyncedAt: null, lastRevision: null,
+      source: { type: 'git', url: `https://example.invalid/${name}.git`, sparsePaths: [] } });
+  }
+
+  it('refreshes due Git sources once across overlapping background syncs, then reconciles new contents', async () => {
+    const h = harness([], []);
+    gitSource(h, 'team');
+    h.sourceStore.add({ name: 'local', addedAt: '2026-07-30T00:00:00.000Z',
+      lastSyncedAt: null, lastRevision: null, source: { type: 'local', path: '/unused-fixture' } });
+    const snapshot = vi.spyOn(h.service, 'snapshot').mockResolvedValue({ items: [], unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [] });
+    const refresh = vi.spyOn(MarketSourceManager.prototype, 'refreshSource').mockImplementation(async name => {
+      h.sourceStore.update(name, { lastSyncedAt: new Date().toISOString(), lastRevision: 'new-revision' });
+      return {} as never;
+    });
+    try {
+      await Promise.all([h.service.refreshCustomGitSourcesForBackground(), h.service.refreshCustomGitSourcesForBackground()]);
+      expect(refresh).toHaveBeenCalledExactlyOnceWith('team');
+      expect(snapshot).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ customSourcesOnly: true }));
+      expect(snapshot.mock.invocationCallOrder[0]).toBeGreaterThan(refresh.mock.invocationCallOrder[0]!);
+      expect(h.sourceStore.get('team')?.lastRevision).toBe('new-revision');
+      await h.service.refreshCustomGitSourcesForBackground();
+      expect(refresh).toHaveBeenCalledOnce();
+    } finally { refresh.mockRestore(); snapshot.mockRestore(); }
+  });
+
+  it('backs off a failed source while refreshing healthy sources and keeps manual retries available', async () => {
+    const h = harness([], []);
+    gitSource(h, 'broken'); gitSource(h, 'healthy');
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const snapshot = vi.spyOn(h.service, 'snapshot').mockResolvedValue({ items: [], unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [] });
+    const refresh = vi.spyOn(MarketSourceManager.prototype, 'refreshSource').mockImplementation(async name => {
+      if (name === 'broken') throw new Error('fixture network failure');
+      h.sourceStore.update(name, { lastSyncedAt: new Date(now).toISOString() });
+      return {} as never;
+    });
+    try {
+      await h.service.refreshCustomGitSourcesForBackground();
+      expect(refresh.mock.calls.map(call => call[0])).toEqual(['broken', 'healthy']);
+      expect(h.sourceStore.get('broken')?.lastSyncedAt).toBeNull();
+      expect(snapshot).toHaveBeenCalledOnce();
+      await h.service.refreshCustomGitSourcesForBackground();
+      expect(refresh).toHaveBeenCalledTimes(2);
+      await expect(h.service.refreshSource('broken')).rejects.toThrow('fixture network failure');
+      expect(refresh).toHaveBeenCalledTimes(3);
+      now += 30 * 60 * 1000;
+      await h.service.refreshCustomGitSourcesForBackground();
+      expect(refresh.mock.calls.filter(call => call[0] === 'broken')).toHaveLength(3);
+      now += 30 * 60 * 1000;
+      await h.service.refreshCustomGitSourcesForBackground();
+      expect(refresh.mock.calls.filter(call => call[0] === 'broken')).toHaveLength(3);
+      // Removing/re-adding is a new source incarnation, not the failed attempt.
+      gitSource(h, 'broken', new Date(now).toISOString());
+      await h.service.refreshCustomGitSourcesForBackground();
+      expect(refresh.mock.calls.filter(call => call[0] === 'broken')).toHaveLength(4);
+    } finally { refresh.mockRestore(); snapshot.mockRestore(); clock.mockRestore(); }
+  });
+
+  it('resumes the normal interval after a successful manual retry clears a long backoff', async () => {
+    const h = harness([], []);
+    gitSource(h, 'team');
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const snapshot = vi.spyOn(h.service, 'snapshot').mockResolvedValue({ items: [], unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [] });
+    const refresh = vi.spyOn(MarketSourceManager.prototype, 'refreshSource').mockRejectedValue(new Error('offline'));
+    try {
+      await h.service.refreshCustomGitSourcesForBackground();
+      now += 30 * 60 * 1000;
+      await h.service.refreshCustomGitSourcesForBackground(); // retry now waits 60 minutes
+      refresh.mockImplementation(async () => {
+        h.sourceStore.update('team', { lastSyncedAt: new Date(now).toISOString() });
+        return {} as never;
+      });
+      await h.service.refreshSource('team');
+      await h.service.refreshCustomGitSourcesForBackground();
+      expect(refresh).toHaveBeenCalledTimes(3);
+      now += 30 * 60 * 1000;
+      await h.service.refreshCustomGitSourcesForBackground();
+      expect(refresh).toHaveBeenCalledTimes(4);
+    } finally { refresh.mockRestore(); snapshot.mockRestore(); clock.mockRestore(); }
+  });
+
+  it('prunes retry entries across source replacement, owner generations and removal', async () => {
+    const h = harness([], []);
+    gitSource(h, 'team');
+    const retries = (h.service as unknown as { customGitRefreshRetries: Map<string, unknown> }).customGitRefreshRetries;
+    const refresh = vi.spyOn(MarketSourceManager.prototype, 'refreshSource').mockRejectedValue(new Error('offline'));
+    const remove = vi.spyOn(MarketSourceManager.prototype, 'removeSource').mockImplementation(async name => {
+      h.sourceStore.remove(name); return { ok: true };
+    });
+    try {
+      for (let generation = 1; generation <= 8; generation += 1) {
+        runtime.session = { ...runtime.session, generation };
+        gitSource(h, 'team', `2026-09-15T12:00:0${generation}.000Z`);
+        await h.service.refreshCustomGitSourcesForBackground();
+        expect(retries.size).toBe(1);
+      }
+      expect(refresh).toHaveBeenCalledTimes(8);
+      await h.service.removeSource('team');
+      expect(retries.size).toBe(0);
+      await h.service.refreshCustomGitSourcesForBackground();
+      expect(refresh).toHaveBeenCalledTimes(8);
+    } finally { refresh.mockRestore(); remove.mockRestore(); }
+  });
+
+  it('does not reconcile or start another source after the owner changes during refresh', async () => {
+    const h = harness([], []);
+    gitSource(h, 'first'); gitSource(h, 'second');
+    const snapshot = vi.spyOn(h.service, 'snapshot');
+    const refresh = vi.spyOn(MarketSourceManager.prototype, 'refreshSource').mockImplementation(async () => {
+      runtime.session = { mode: 'cloud', dataOwnerId: 'user-2', generation: 2 };
+      return {} as never;
+    });
+    try {
+      await expect(h.service.refreshCustomGitSourcesForBackground()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(refresh).toHaveBeenCalledExactlyOnceWith('first');
+      expect(snapshot).not.toHaveBeenCalled();
+    } finally { refresh.mockRestore(); snapshot.mockRestore(); }
+  });
+
+  it('does not refresh a removed/replaced source captured before waiting for the mutation lock', async () => {
+    const h = harness([], []);
+    gitSource(h, 'team');
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const refresh = vi.spyOn(MarketSourceManager.prototype, 'refreshSource').mockImplementation(async () => {
+      await blocked;
+      return {} as never;
+    });
+    try {
+      const manual = h.service.refreshSource('team');
+      await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+      const background = h.service.refreshCustomGitSourcesForBackground();
+      h.sourceStore.remove('team');
+      gitSource(h, 'team', '2026-09-15T12:00:00.000Z');
+      release();
+      await manual;
+      expect(await background).toBeNull();
+      expect(refresh).toHaveBeenCalledOnce();
+    } finally { release(); refresh.mockRestore(); }
+  });
+
+  // Unit, PR #4498 review r4783152135: the post-refresh pass re-requested the official
+  // defaults/resolve batches already fetched by the same maintenance cycle. Entry:
+  // snapshot() then refreshCustomGitSourcesForBackground(); observable: the tracked custom
+  // plugin is upgraded while the official API sees no second request. Neighbouring tests
+  // replace snapshot() with a spy, so they could not count official requests.
+  it('upgrades refreshed custom contents without requesting the official catalog again', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-custom-refresh-requests-'));
+    roots.push(root);
+    const dir = writeLocalMarket(root, 'team-lib', [{ rel: 'plugins/alpha', id: 'alpha', version: '1.0.0' }]);
+    const h = harness([serverSummary()], [{ name: 'team-lib', dir }]);
+    gitSource(h, 'team');
+    const installedDir = path.join(root, 'installed-alpha');
+    fs.mkdirSync(installedDir, { recursive: true });
+    fs.writeFileSync(path.join(installedDir, 'ghost.json'), JSON.stringify(ghostManifest('alpha', '1.0.0')));
+    runtime.ghosts = [{ manifest: ghostManifest('alpha', '1.0.0'), dir: installedDir, enabled: true }];
+    h.ledger.upsertInstallation({
+      pluginId: customMarketPluginId('team-lib', 'alpha'), ghostId: 'alpha',
+      releaseId: customMarketReleaseId('team-lib', 'alpha', '1.0.0'), version: '1.0.0',
+      sha256: 'custom-unverified', scope: 'public', organizationId: null, source: 'local-market',
+      installed: true, updatedAt: '2026-07-30T02:00:00.000Z',
+      sourceKey: marketSourceKey({ type: 'local', path: dir }),
+      manifestDigest: ghostManifestDigest(ghostManifest('alpha', '1.0.0')),
+    });
+    const refresh = vi.spyOn(MarketSourceManager.prototype, 'refreshSource').mockImplementation(async name => {
+      // The refreshed contents advance the tracked plugin version.
+      writeLocalMarket(root, 'team-lib', [{ rel: 'plugins/alpha', id: 'alpha', version: '2.0.0' }]);
+      h.sourceStore.update(name, { lastSyncedAt: new Date().toISOString() });
+      return {} as never;
+    });
+    runtime.install.mockImplementation(async () => {
+      const upgraded = installedGhost(root, 'alpha', '2.0.0');
+      runtime.ghosts = [upgraded];
+      return upgraded;
+    });
+    try {
+      await h.service.snapshot();
+      const official = () => h.api.defaults.mock.calls.length + h.api.resolve.mock.calls.length
+        + h.api.catalog.mock.calls.length + h.api.listAll.mock.calls.length;
+      const officialAfterFullPass = official();
+      expect(officialAfterFullPass).toBeGreaterThan(0);
+      runtime.install.mockClear();
+      await h.service.refreshCustomGitSourcesForBackground();
+      expect(refresh).toHaveBeenCalledExactlyOnceWith('team');
+      expect(runtime.install).toHaveBeenCalledOnce();
+      expect(h.ledger.installationForGhost('alpha')?.version).toBe('2.0.0');
+      expect(official()).toBe(officialAfterFullPass);
+    } finally { refresh.mockRestore(); }
+  });
+
+  it('never starts Git refresh from ordinary or discovery-only snapshots', async () => {
+    const h = harness([], []);
+    const refresh = vi.spyOn(MarketSourceManager.prototype, 'refreshSource');
+    try {
+      await h.service.snapshot();
+      await h.service.snapshot({ discoveryOnly: true });
+      expect(refresh).not.toHaveBeenCalled();
+    } finally { refresh.mockRestore(); }
+  });
+
   // Unit, #9487: registered namespace errors also satisfy isIpcError. Both the
   // combined page and custom-only count read must retain independently readable plugins.
   it.each(
@@ -2442,6 +2645,81 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
     });
     return { h, pluginId, sourceKey };
   }
+
+  it.each(['installed', 'failed', 'superseded'] as const)(
+    'keeps the reviewed custom archive until the delayed attempt is %s',
+    async (outcome) => {
+      const { h, pluginId } = await installedAlphaWithUpdate({});
+      const detail = await h.service.detail(pluginId);
+      const onProgress = vi.fn();
+      const prompt = Object.assign(vi.fn(async () => true), {
+        requestOutcome: vi.fn(async () => 'defer' as const),
+      });
+      let turnRunning = true;
+      const untrack = trackPluginEngineSession('alpha', { isTurnRunning: () => turnRunning });
+      const schedule = () => h.service.install(pluginId, {
+        expectedManifest: detail.manifest,
+        expectedReleaseId: detail.releaseId,
+        expectedInstalledApproval: APPROVED_INSTALL_TOKEN,
+      }, { consent: { prompt, initiator: 'user' }, onProgress });
+      try {
+        expect((await schedule()).deferred).toBe(true);
+        const reviewed = runtime.inspect.mock.lastCall?.[0] as string;
+        expect(fs.existsSync(reviewed)).toBe(true);
+        const bytes = fs.readFileSync(reviewed);
+        expect(runtime.install).not.toHaveBeenCalled();
+        onProgress.mockClear();
+
+        const install = runtime.install.getMockImplementation()!;
+        let finishStarted: (() => void) | undefined;
+        const started = new Promise<void>(resolve => { finishStarted = resolve; });
+        let unblock: (() => void) | undefined;
+        const blocked = new Promise<void>(resolve => { unblock = resolve; });
+        runtime.install.mockImplementationOnce(async (archive, options) => {
+          if (outcome === 'superseded') finishStarted?.();
+          expect(archive).toBe(reviewed);
+          expect(fs.readFileSync(archive)).toEqual(bytes);
+          if (outcome === 'failed') throw new Error('local installation rejected');
+          if (outcome === 'superseded') {
+            await blocked;
+          }
+          options.beforeRuntimeStopInLock?.();
+          return install(archive, options);
+        });
+
+        turnRunning = false;
+        const drain = h.service.drainDeferredManualUpgrades('alpha');
+        if (outcome === 'superseded') {
+          await Promise.race([started, drain]);
+          try {
+            turnRunning = true;
+            expect((await schedule()).deferred).toBe(true);
+            const replacement = runtime.inspect.mock.lastCall?.[0] as string;
+            expect(replacement).not.toBe(reviewed);
+            expect(fs.existsSync(reviewed)).toBe(true);
+          } finally {
+            turnRunning = false;
+            unblock?.();
+            await drain;
+          }
+          expect(h.ledger.installationForGhost('alpha')?.version).toBe('1.0.0');
+          expect(h.service.pendingManualUpgradeCount()).toBe(1);
+          await h.service.drainDeferredManualUpgrades('alpha');
+        } else {
+          await drain;
+          expect(runtime.inspect).toHaveBeenCalledTimes(1);
+        }
+        expect(fs.existsSync(reviewed)).toBe(false);
+        expect(h.service.pendingManualUpgradeCount()).toBe(0);
+        expect(h.ledger.installationForGhost('alpha')?.version).toBe(outcome === 'failed' ? '1.0.0' : '2.0.0');
+        const failed = onProgress.mock.calls.some(([progress]) => progress.download.phase === 'failed');
+        expect(failed).toBe(outcome === 'failed');
+      } finally {
+        untrack();
+        h.service.disposeIdleUpgradeGate();
+      }
+    },
+  );
 
   /* 测试价值（PR #12731 维护者评审 06:33 第 2 条：已知实际来源变化时，后台不能沿用旧来源的批准装入新来源）
    * - 生产入口与可观察结果：PluginMarketService.snapshot（后台自动更新）与 install（显式更新）；runtime.install

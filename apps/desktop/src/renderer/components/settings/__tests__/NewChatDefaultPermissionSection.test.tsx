@@ -40,6 +40,7 @@ function select(mode: 'auto' | 'bypassPermissions') {
 // Direct selection is the user's authorization; no second dialog delays saving.
 it('saves full access immediately without opening a confirmation', () => {
   render(<NewChatDefaultPermissionSection />);
+  expect(screen.getByText('settings.newChatDefaults.followLast')).toBeTruthy();
   select('bypassPermissions');
   expect(state.save).toHaveBeenCalledExactlyOnceWith('bypassPermissions');
   expect(state.confirm).not.toHaveBeenCalled();
@@ -50,6 +51,9 @@ it('saves a downgrade and reset without an upgrade confirmation', () => {
   render(<NewChatDefaultPermissionSection />);
   select('auto');
   expect(state.save).toHaveBeenCalledWith('auto');
+  fireEvent.click(screen.getByRole('button', { name: /settings.newChatDefaults.title/ }));
+  fireEvent.click(screen.getByRole('option', { name: 'settings.newChatDefaults.followLast' }));
+  expect(state.save).toHaveBeenLastCalledWith(null);
   fireEvent.click(screen.getByRole('button', { name: 'settings.defaults.restore' }));
   expect(state.save).toHaveBeenLastCalledWith(null);
   expect(state.confirm).not.toHaveBeenCalled();
