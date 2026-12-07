@@ -25,3 +25,9 @@ export function compositeColor(front: string, back: string, opacity: number): st
   return '#' + hexToRgb(front).map((value, i) =>
     Math.round(value * opacity + underneath[i]! * (1 - opacity)).toString(16).padStart(2, '0')).join('');
 }
+
+export function compositeFill(fill: string | undefined, background: string): string {
+  if (!fill) return background;
+  const alpha = fill.length === 9 ? parseInt(fill.slice(7), 16) / 255 : 1;
+  return compositeColor(fill.slice(0, 7), background, alpha);
+}

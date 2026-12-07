@@ -1,5 +1,5 @@
 import { useRef, useState, type ComponentRef } from 'react';
-import { Image, Platform, StyleSheet, View, type ImageSourcePropType } from 'react-native';
+import { Image, StyleSheet, View, type ImageSourcePropType } from 'react-native';
 import { useTheme } from './ThemeProvider';
 import { defaultWallpaperAppearance, useWallpaper, wallpaperSources, wallpaperVisibility, type WallpaperScope, type WallpaperChoice, type WallpaperAppearance } from './wallpaper';
 
@@ -16,11 +16,6 @@ function Scene({ image, video, aspect, focus, appearance = defaultWallpaperAppea
   const height = width / aspect;
   const left = Math.min(0, Math.max(size.width - width, size.width / 2 - width * focus));
   const Motion = video !== undefined ? (require('./WallpaperMotion') as typeof import('./WallpaperMotion')).WallpaperMotion : null;
-  // Maximum artwork contribution that preserves 4.5:1 for the tertiary text
-  // against black (light theme) or white (dark theme), including video frames.
-  const maxArtwork = mode === 'dark' ? 0.13 : 0.07;
-  const visibility = wallpaperVisibility(appearance.visibility, mode) / 100;
-  const artwork = Platform.OS === 'android' ? maxArtwork * Math.sqrt(visibility) : visibility;
   return <View accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" pointerEvents="none"
     style={[StyleSheet.absoluteFill, { overflow: 'hidden', backgroundColor: colors.surface }]}
     onLayout={({ nativeEvent: { layout } }) => setSize(previous =>
@@ -34,7 +29,7 @@ function Scene({ image, video, aspect, focus, appearance = defaultWallpaperAppea
     </BlurTargetView>
     {appearance.blur > 0 && <BlurView intensity={appearance.blur * 5} blurMethod="dimezisBlurView" blurTarget={blurTarget}
       tint={mode} style={StyleSheet.absoluteFill} />}
-    <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.surface, opacity: 1 - artwork }]} />
+    <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.surface, opacity: 1 - wallpaperVisibility(appearance.visibility, mode) / 100 }]} />
   </View>;
 }
 

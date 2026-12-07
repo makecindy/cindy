@@ -183,9 +183,12 @@ describe('resident five-task message lists outside route lifetimes', () => {
     const plain = clip('a');
     expect(plain).toMatch(/^#/);
     paper.selected = 'custom';
-    await show('b');
-    expect(clip('b')).toBe('transparent');
-    expect(clip('a')).toBe(plain);
+    for (const visibility of [50, 100]) {
+      paper.appearance.visibility = visibility;
+      await show('b');
+      expect(clip('b')).toBe('transparent');
+      expect(clip('a')).toBe(plain);
+    }
     paper.appearance.visibility = 0;
     await show('b');
     expect(clip('b')).toBe(plain);

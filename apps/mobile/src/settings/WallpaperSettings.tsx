@@ -17,6 +17,7 @@ import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpap
 import {
   defaultWallpaperAppearance,
   wallpaperVisibility,
+  wallpaperReadingFill,
   useAppWallpaper,
   useCompanionWallpaper,
   wallpaperRaisedFill,
@@ -130,9 +131,9 @@ export function WallpaperSettings({
 
   return <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={[styles.screen, { backgroundColor: colors.surface }]}>
     <WallpaperBackdrop choice={previewChoice} />
-    <SimpleStackHeader scrollEdge title={title} onBack={() => goBackGuarded(router, isBuddyMode ? '/' : '/settings')} />
+    <SimpleStackHeader wallpaper={previewChoice} scrollEdge title={title} onBack={() => goBackGuarded(router, isBuddyMode ? '/' : '/settings')} />
     <ScrollView {...simpleScrollInsetProps} contentContainerStyle={styles.content} testID="settings.wallpaper.screen">
-      <SettingsCardFill.Provider value={!backdropActive ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode)}>
+      <SettingsCardFill.Provider value={!backdropActive ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode, previewChoice.appearance)}>
         <SettingsGroup footer={buddyFooter}>
           {custom ? (
             <View style={styles.customRow}>
@@ -186,7 +187,7 @@ export function WallpaperSettings({
                   <Check size={iconSize.sm} color={colors.ctaText} />
                 </View>}
               </View>
-              <Text style={[row.rowLabel, styles.caption]}>{tileLabel}</Text>
+              <Text style={[row.rowLabel, styles.caption, backdropActive && { backgroundColor: wallpaperReadingFill(colors.surface, mode, previewChoice.appearance) }]}>{tileLabel}</Text>
             </Pressable>;
           })}
         </View>

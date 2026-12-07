@@ -7,6 +7,7 @@ import type { ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { BlurBackdrop } from '@/session/BlurBackdrop';
 import { useTheme } from '@/theme';
+import { useWallpaperNavigationSurface } from '@/platform/chrome/useWallpaperNavigationSurface';
 import { useWallpaper, type WallpaperScope } from '@/theme/wallpaper';
 
 export function HomeChromeFrost({
@@ -22,6 +23,8 @@ export function HomeChromeFrost({
 }) {
   const { colors } = useTheme();
   const wallpaper = useWallpaper(scope);
+  const readingSurface = useWallpaperNavigationSurface(wallpaper);
+  const restingSurface = wallpaper.selected === 'none' ? { backgroundColor: colors.surface } : readingSurface;
 
   if (disabled) return children;
 
@@ -30,8 +33,8 @@ export function HomeChromeFrost({
       <View pointerEvents="none" style={StyleSheet.absoluteFill}>
         {visible ? (
           <BlurBackdrop intensity={50} overlayColor={colors.surfaceTranslucent} />
-        ) : wallpaper.selected === 'none' ? (
-          <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.surface }]} />
+        ) : restingSurface ? (
+          <View style={[StyleSheet.absoluteFill, restingSurface]} />
         ) : null}
       </View>
       <View style={styles.body}>{children}</View>

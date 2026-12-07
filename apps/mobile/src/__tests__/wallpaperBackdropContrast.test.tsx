@@ -2,6 +2,8 @@
 import Module from 'node:module';
 import { render } from '@testing-library/react';
 import { type ReactNode, useEffect } from 'react';
+import { useWallpaperNavigationSurface } from '@/platform/chrome/useWallpaperNavigationSurface';
+import { NewSessionSelector } from '@/session/NewSessionSelector';
 import { ScreenBackButton } from '@/components/MobilePrimitives';
 import { NewSessionLayout } from '@/session/NewSessionLayout';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -9,18 +11,24 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { palettes, type ThemeMode } from '@/theme/tokens';
 import { type WallpaperChoice, useWallpaper, WallpaperContext, wallpaperRaisedFill } from '@/theme/wallpaper';
-import { contrastRatio, compositeColor } from './wallpaperContrast';
+import { contrastRatio, compositeColor, compositeFill } from './wallpaperContrast';
 
-const theme = vi.hoisted(() => ({ mode: 'dark' as ThemeMode, os: 'android' }));
+const theme = vi.hoisted(() => ({ mode: 'dark' as ThemeMode, os: 'android', pressed: false }));
 vi.mock('@/theme/ThemeProvider', () => ({ useTheme: () => ({ mode: theme.mode, colors: palettes[theme.mode] }) }));
 vi.mock('@/theme', async () => ({
   ...await import('@/theme/tokens'),
-  useTheme: () => ({ colors: palettes[theme.mode] }),
+  useTheme: () => ({ colors: palettes[theme.mode], mode: theme.mode }),
   useThemedStyles: (make: (colors: typeof palettes.light) => unknown) => make(palettes[theme.mode]),
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock('lucide-react-native', () => ({ ChevronLeft: ({ color }: { color: string }) => <i data-back-ink={color} /> }));
-vi.mock('@/components/AppText', () => ({ Text: 'span' }));
+vi.mock('lucide-react-native', () => ({
+  ChevronLeft: ({ color }: { color: string }) => <i data-ink={color} data-control="back" />,
+  Laptop: ({ color }: { color: string }) => <i data-ink={color} data-control="laptop" />,
+  ChevronsUpDown: ({ color }: { color: string }) => <i data-ink={color} data-control="disclosure" />,
+}));
+vi.mock('@/components/AppText', () => ({
+  Text: ({ style, children }: any) => <span data-control="label" data-ink={Object.assign({}, ...style).color}>{children}</span>,
+}));
 vi.mock('@/components/QuietSyncIndicator', () => ({ QuietSyncIndicator: () => null }));
 vi.mock('@/hooks/useLoopingAnimation', () => ({ useLoopingAnimation: () => {} }));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({
@@ -33,7 +41,10 @@ vi.mock('@/session/ResidentHomeList', () => ({
 vi.mock('@/session/RecentMessageHistories', () => ({ MessageHistoryOverlay: () => null }));
 vi.mock('@/session/SessionListDrawer', () => ({ SessionListDrawer: () => null }));
 vi.mock('react-native', () => ({
-  Pressable: ({ children }: { children: ReactNode }) => <button>{children}</button>,
+  Pressable: ({ children, style }: any) => {
+    const styles = typeof style === 'function' ? style({ pressed: theme.pressed }) : style;
+    return <button data-color={Object.assign({}, ...[styles].flat(2)).backgroundColor}>{typeof children === 'function' ? children({ pressed: theme.pressed }) : children}</button>;
+  },
   Platform: { get OS() { return theme.os; } },
   StyleSheet: { absoluteFill: {}, create: (styles: object) => styles }, Image: () => <div data-image />,
   View: ({ style, children, onLayout }: any) => {
@@ -56,11 +67,19 @@ afterAll(() => { vi.restoreAllMocks(); });
 
 const photo = { id: 'photo', imageUri: 'file:///photo.jpg', width: 390, height: 844, video: null, videoUri: null };
 
+function Controls() {
+  const surface = useWallpaperNavigationSurface(useWallpaper());
+  return <>
+    <ScreenBackButton testID="newSession.backButton" onPress={() => {}} style={surface} />
+    <NewSessionSelector label="QA device" />
+  </>;
+}
+
 function NewTask({ choice }: { choice: WallpaperChoice }) {
   const defaults = useWallpaper();
   return <WallpaperContext.Provider value={{ ...defaults, ...choice }}>
     <NewSessionLayout creatingRef={{ current: false }}>
-      <ScreenBackButton testID="newSession.backButton" onPress={() => {}} />
+      <Controls />
     </NewSessionLayout>
   </WallpaperContext.Provider>;
 }
@@ -71,41 +90,68 @@ function paint(choice: WallpaperChoice) {
   return host;
 }
 
-// New Task's transparent top bar and device selector expose the final media backdrop.
-// ScreenBackButton uses primary ink; the label, laptop and disclosure use the colors below.
-it.each(['light', 'dark'] as const)('keeps new-task controls readable across the visibility range in %s mode', mode => {
+// The picker supplies a draft, while ordinary tasks read the effective choice.
+it.each(['light', 'dark'] as const)('renders the requested artwork contribution on the open canvas in %s mode', mode => {
+  theme.mode = mode;
+  const surface = palettes[mode].surface;
+  const frame = mode === 'dark' ? '#ffffff' : '#000000';
+  for (const dynamic of [false, true]) {
+    for (const visibility of [0, 22, 50, 75, 100]) {
+      const custom = { ...photo, videoUri: 'file:///movie.mp4', video: 'mp4' as const };
+      const choice: WallpaperChoice = { selected: 'custom', custom, dynamic, appearance: { visibility, blur: 0 } };
+      for (const scene of [<WallpaperBackdrop choice={choice} />, <NewTask choice={choice} />]) {
+        const view = render(scene);
+        const veil = view.container.querySelector<HTMLElement>('[data-opacity]');
+        expect(Boolean(view.container.querySelector('[data-image]'))).toBe(visibility > 0);
+        expect(Boolean(view.container.querySelector('[data-video]'))).toBe(dynamic && visibility > 0);
+        const pixel = veil ? compositeColor(veil.dataset.color!, frame, Number(veil.dataset.opacity)) : surface;
+        expect.soft(pixel.toLowerCase(), `${mode} visibility ${visibility}%`).toBe(compositeColor(frame, surface, visibility / 100));
+        view.unmount();
+      }
+    }
+  }
+});
+
+it.each(['light', 'dark'] as const)('measures foreground contrast independently from the open pixel in %s mode', mode => {
   theme.mode = mode;
   const colors = palettes[mode];
   const frame = mode === 'dark' ? '#ffffff' : '#000000';
-  for (const blur of [0, 20]) {
-    let previousMedia = 0;
-    for (const visibility of [1, 22, 50, 75, 100]) {
-      const choice: WallpaperChoice = { selected: 'custom', custom: photo, dynamic: false, appearance: { visibility, blur } };
-      const host = paint(choice);
-      const veil = host.querySelector<HTMLElement>('[data-opacity]')!;
-      const back = host.querySelector<HTMLElement>('[data-back-ink]')!;
-      expect(veil.compareDocumentPosition(back) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      const opacity = Number(veil.dataset.opacity);
-      expect(1 - opacity).toBeGreaterThan(previousMedia);
-      previousMedia = 1 - opacity;
-      const background = compositeColor(veil.dataset.color!, frame, opacity);
-      expect(contrastRatio(back.dataset.backInk!, background)).toBeGreaterThanOrEqual(4.5); // Back
-      expect(contrastRatio(colors.textSecondary, background)).toBeGreaterThanOrEqual(4.5); // Device name
-      expect(contrastRatio(colors.textTertiary, background)).toBeGreaterThanOrEqual(4.5); // Laptop / build label
-      expect(contrastRatio(colors.borderStrong, background)).toBeGreaterThanOrEqual(3); // Disclosure
-      for (const surface of [colors.surfaceElevated, colors.surfaceChip]) {
-        const fill = wallpaperRaisedFill(surface, mode);
-        const card = compositeColor(surface, background, parseInt(fill.slice(7), 16) / 255);
-        expect(contrastRatio(colors.textTertiary, card)).toBeGreaterThanOrEqual(4.5);
-      }
-      expect(Boolean(host.querySelector('[data-blur]'))).toBe(blur > 0);
+  for (const visibility of [0, 22, 50, 75, 100]) {
+    const host = paint({ selected: 'custom', custom: photo, dynamic: false, appearance: { visibility, blur: 0 } });
+    const open = compositeColor(frame, colors.surface, visibility / 100);
+    for (const name of ['back', 'label', 'laptop', 'disclosure']) {
+      const control = host.querySelector<HTMLElement>(`[data-control="${name}"]`)!;
+      const pixel = compositeFill(control.parentElement!.dataset.color, open);
+      expect(contrastRatio(control.dataset.ink!, pixel)).toBeGreaterThanOrEqual(name === 'disclosure' ? 3 : 4.5);
+    }
+    for (const surface of [colors.surfaceElevated, colors.surfaceChip]) {
+      const fill = wallpaperRaisedFill(surface, mode, { visibility, blur: 0 });
+      const card = compositeFill(fill, open);
+      expect(contrastRatio(colors.textTertiary, card)).toBeGreaterThanOrEqual(4.5);
     }
   }
-  expect(paint({ selected: 'none', custom: photo, dynamic: false }).querySelector('[data-opacity]')).toBeNull();
-  expect(paint({ selected: 'custom', custom: photo, dynamic: false, appearance: { visibility: 0, blur: 12 } }).querySelector('[data-opacity]')).toBeNull();
+  const plain = paint({ selected: 'none', custom: photo, dynamic: false });
+  expect(plain.querySelector('[data-opacity]')).toBeNull();
+  expect(plain.querySelector('[data-control="label"]')?.parentElement?.dataset.color).toBeUndefined();
 });
 
-it.each([false, true])('paints the reading veil after the media and blur (motion=%s)', dynamic => {
+it.each(['light', 'dark'] as const)('keeps the pressed device selector readable over full artwork in %s mode', mode => {
+  theme.mode = mode;
+  theme.pressed = true;
+  try {
+    const host = paint({ selected: 'custom', custom: photo, dynamic: false, appearance: { visibility: 100, blur: 0 } });
+    for (const name of ['laptop', 'label', 'disclosure']) {
+      const control = host.querySelector<HTMLElement>(`[data-control="${name}"]`)!;
+      const backing = control.parentElement!;
+      expect(backing.parentElement?.dataset.color).toBeUndefined(); // Outside the label, the hit area is clear.
+      expect(contrastRatio(control.dataset.ink!, backing.dataset.color!)).toBeGreaterThanOrEqual(name === 'disclosure' ? 3 : 4.5);
+    }
+  } finally {
+    theme.pressed = false;
+  }
+});
+
+it.each([false, true])('paints the visibility adjustment after the media and blur (motion=%s)', dynamic => {
   const custom = { ...photo, videoUri: 'file:///movie.mp4', video: 'mp4' as const };
   const choice: WallpaperChoice = { selected: 'custom', custom, dynamic, appearance: { visibility: 100, blur: 20 } };
   const view = render(<WallpaperBackdrop choice={choice} />);

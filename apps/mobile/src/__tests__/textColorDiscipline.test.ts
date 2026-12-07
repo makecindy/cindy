@@ -347,13 +347,10 @@ describe('text color discipline', () => {
   });
 });
 
-// The rendered backdrop contrast suite measures these inks. Keep it tied to
-// the device selector in the shipping route when its label or icons change.
-it('uses the contrast-tested inks for the new-task device row', () => {
+// The contrast test mounts the actual selector label and back button. Also check
+// their wiring in the routed form, where the asynchronous device name is resolved.
+it('connects the new-task wallpaper controls to the active device and wallpaper', () => {
   const route = readFileSync(join(ROOT, 'app/sessions/new.tsx'), 'utf8');
-  const device = route.match(/testID="newSession\.deviceSelector"[^>]*>([\s\S]*?)<\/Pressable>/)?.[1];
-  expect(device).toMatch(/<Laptop\s+color=\{colors\.textTertiary\}/);
-  expect(device).toMatch(/<Text\s+style=\{styles\.selectorText\}[^>]*>\{selectedDeviceLabel\}/);
-  expect(device).toMatch(/<ChevronsUpDown\s+color=\{colors\.borderStrong\}/);
-  expect(route).toMatch(/selectorText:\s*\{[^}]*color:\s*colors\.textSecondary/);
+  expect(route).toMatch(/testID="newSession\.deviceSelector"\s+label=\{selectedDeviceLabel\}\s+disclosure=\{deviceHasChoices\}/);
+  expect(route).toMatch(/<ScreenBackButton[^>]*style=\{\[styles\.backButton, readingSurface\]\}[^>]*testID="newSession\.backButton"/);
 });

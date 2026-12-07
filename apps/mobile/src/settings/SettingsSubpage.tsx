@@ -1,3 +1,4 @@
+import { useWallpaperNavigationSurface } from '@/platform/chrome/useWallpaperNavigationSurface';
 import { useRouter } from 'expo-router';
 import { createContext, useContext, type ReactNode } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
@@ -46,8 +47,9 @@ export function SettingsPaneHeader({
 }) {
   const styles = useThemedStyles(makeStyles);
   const { t } = useTranslation();
+  const navigationSurface = useWallpaperNavigationSurface(useAppWallpaper());
   return (
-    <View style={styles.paneHeader}>
+    <View style={[styles.paneHeader, navigationSurface]}>
       <View style={styles.paneHeaderSide}>
         {onBack ? <NativeChromeBackButton label={t('shared.back')} onPress={onBack} testID={backTestID ?? 'settings.pane.back'} /> : null}
       </View>
@@ -117,12 +119,14 @@ function SettingsSubpageScreen({ children, headerRight, overlays, testID, title 
   const router = useRouter();
   const styles = useThemedStyles(makeStyles);
   const { colors, mode } = useTheme();
-  const { selected: wallpaper } = useAppWallpaper();
+  const appWallpaper = useAppWallpaper();
+  const { selected: wallpaper, appearance } = appWallpaper;
   const headerHeight = useOptionalHeaderHeight();
   return (
     <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.safeArea} testID={`${testID}.screen`}>
       <WallpaperBackdrop scope="app" />
       <SimpleStackHeader
+        wallpaper={appWallpaper}
         scrollEdge
         backTestID={`${testID}.backButton`}
         onBack={() => goBackGuarded(router)}
@@ -130,7 +134,7 @@ function SettingsSubpageScreen({ children, headerRight, overlays, testID, title 
         title={title}
         titleTestID={`${testID}.title`}
       />
-      <SettingsCardFill.Provider value={wallpaper === 'none' ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode)}>
+      <SettingsCardFill.Provider value={wallpaper === 'none' ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode, appearance)}>
         {children}
       </SettingsCardFill.Provider>
       {wallpaper !== 'none' && headerHeight > 0 && <SessionHeaderNativeBlur height={headerHeight} />}

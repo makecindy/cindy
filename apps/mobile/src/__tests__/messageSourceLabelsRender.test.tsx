@@ -3,6 +3,9 @@
  * 消息来源标签渲染:设备(查看者自己发的不标)、插件、共享任务作者(气泡上方)、
  * 脱敏自动化、本机 IM 卡片(保留普通用户操作)。沿用 pluginAttachmentBubble 的 RN 替身。
  */
+import { compositeFill, contrastRatio } from './wallpaperContrast';
+import { WallpaperContext } from '@/theme/wallpaper';
+import { palettes, type ThemeMode } from '@/theme/tokens';
 import { act, createElement, useContext, useImperativeHandle, useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { Platform } from "react-native";
@@ -93,6 +96,7 @@ vi.mock("react-native", async () => {
         "data-native-text": nativeText,
         "data-font-size": layoutStyle.fontSize,
         "data-line-height": layoutStyle.lineHeight,
+        "data-reading-fill": wall.mode ? layoutStyle.backgroundColor : undefined,
         "data-min-height": layoutStyle.minHeight,
         "data-padding-left": layoutStyle.paddingLeft,
         ...(testID === "message.audioAttachmentCard" ? {
@@ -303,14 +307,15 @@ vi.mock("@/device-link/DeviceLinkContext", () => ({
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
+const wall = vi.hoisted(() => ({ mode: null as ThemeMode | null }));
 vi.mock("@/theme", async () => {
   const tokens = await import("@/theme/tokens");
   const colors = new Proxy({}, { get: () => "#777777" });
   return {
     ...tokens,
     monoFont: "monospace",
-    useTheme: () => ({ colors, mode: "light" }),
-    useThemedStyles: (make: any) => make(colors),
+    useTheme: () => ({ colors: wall.mode ? tokens.palettes[wall.mode] : colors, mode: wall.mode ?? "light" }),
+    useThemedStyles: (make: any) => make(wall.mode ? tokens.palettes[wall.mode] : colors),
   };
 });
 vi.mock("@/components/AppText", async () => ({
@@ -453,6 +458,34 @@ function mount(messages: RemoteMessage[], props: Record<string, unknown> = {}) {
 
 beforeAll(async () => {
   await i18n.changeLanguage("zh-CN");
+});
+
+it.each(['light', 'dark'] as const)('protects the ordinary Android assistant reply on full artwork in %s mode', mode => {
+  wall.mode = mode;
+  const previousPlatform = Platform.OS;
+  Platform.OS = 'android';
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const items = buildMobileMessageRenderItems([{ ...msg('answer', 'Ordinary answer', null), role: 'assistant' }], {});
+  function Conversation() {
+    const defaults = useContext(WallpaperContext);
+    return <WallpaperContext.Provider value={{ ...defaults, selected: 'custom', appearance: { visibility: 100, blur: 0 } }}>
+      <MessageRenderer items={items} />
+    </WallpaperContext.Provider>;
+  }
+  try {
+    act(() => root.render(<Conversation />));
+    const bubble = host.querySelector<HTMLElement>('[data-testid="message.agentBubble"]')!;
+    expect(bubble.textContent).toContain('Ordinary answer');
+    const fill = bubble.closest<HTMLElement>('[data-reading-fill^="#"]')?.dataset.readingFill;
+    const frame = mode === 'dark' ? '#ffffff' : '#000000';
+    expect(contrastRatio(palettes[mode].textPrimary, compositeFill(fill, frame))).toBeGreaterThanOrEqual(4.5);
+  } finally {
+    act(() => root.unmount());
+    Platform.OS = previousPlatform;
+    wall.mode = null;
+  }
 });
 
 // P1-6: the native renderer and its Markdown marks each have their own style.
