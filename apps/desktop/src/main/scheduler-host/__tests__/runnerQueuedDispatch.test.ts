@@ -692,8 +692,8 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const snapshots = new GitSnapshotCoordinator({
       snapshotTimeoutMs: 50, recordTurnAttempt, readAutoSnapshotEnabled: () => false,
       detectRepoRoot: vi.fn(), getSessionContext: vi.fn(), resolveAnchor: vi.fn(),
-      getLastUserPrompt: vi.fn(), createShadowSavepoint: vi.fn(), createShadowMarker: vi.fn(),
-      oneShot: vi.fn(), logger: { ...createLogger(), debug: vi.fn() },
+      createShadowSavepoint: vi.fn(), createShadowMarker: vi.fn(),
+      logger: { ...createLogger(), debug: vi.fn() },
     });
     const vendorSend = vi.fn();
     const persisted = vi.fn();

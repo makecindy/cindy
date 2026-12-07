@@ -13,6 +13,7 @@ import type {
   LocalProviderImportScan,
 } from '../../../shared/localProviderImport';
 import { Checkbox } from '@/components/ui/checkbox';
+import { useProvidersPageApi } from './providersPageApi';
 
 const SOURCE_NAMES = {
   alma: 'Alma',
@@ -30,6 +31,7 @@ const WIRES = [
 
 /** Only source selection and non-secret edits. Review/commit reuse the existing batch dialog. */
 export function LocalProviderImportButton({ onImported }: { onImported: (ids: string[]) => void }) {
+  const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
   const localImportSetting = useSettingDefinition(providersSettings.localImport);
   const [open, setOpen] = useState(false);
@@ -47,7 +49,7 @@ export function LocalProviderImportButton({ onImported }: { onImported: (ids: st
   const owned = useRef<string[]>([]);
   const cancelDrafts = (ids: string[]) => {
     for (const id of ids)
-      void window.electronAPI.maker.cancelProviderImport(id).catch(() => undefined);
+      void pageApi.maker.cancelProviderImport(id).catch(() => undefined);
   };
   useEffect(() => {
     alive.current = true;
@@ -83,7 +85,7 @@ export function LocalProviderImportButton({ onImported }: { onImported: (ids: st
     setScan(null);
     setSelected(new Set());
     try {
-      const result = await window.electronAPI.maker.scanLocalProviderImports();
+      const result = await pageApi.maker.scanLocalProviderImports();
       if (!alive.current || current !== generation.current) {
         cancelDrafts(result.items.map((i) => i.importId));
         return;
@@ -107,7 +109,7 @@ export function LocalProviderImportButton({ onImported }: { onImported: (ids: st
     setBusy(true);
     const current = generation.current;
     try {
-      const item = await window.electronAPI.maker.editLocalProviderImport(editing.importId, {
+      const item = await pageApi.maker.editLocalProviderImport(editing.importId, {
         name,
         endpoints: endpoints.map((e) => ({
           baseUrl: e.baseUrl,

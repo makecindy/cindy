@@ -1,7 +1,7 @@
 /**
  * Delivers a Host plugin push to the windows that may take it.
  *
- * A `ghosts:` push updates plugin stores inside the window, so it may only land while
+ * Plugin and companion invalidations may only land while
  * the owner generation it was produced for is still the one the window shows and no
  * account switch is pending. A push from a previous owner or generation would settle
  * in the next account's stores. Confirmation requests carry no stamp and are addressed
@@ -44,7 +44,8 @@ export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
   boundaryPending: boolean;
   applyMirrorPush?: (channel: string, payload: unknown, ownerStamp: unknown) => true | void;
 }): number {
-  if ((input.channel.startsWith('ghosts:') || input.channel === 'maker:bot-group:changed')
+  if ((input.channel.startsWith('ghosts:') || input.channel === 'maker:bot-group:changed'
+    || input.channel === 'maker:bot-profile:changed')
     && (input.boundaryPending || !matchesHostIpcOwnerStamp(input.ownerStamp, input.activeOwner))) return 0;
   if (input.applyMirrorPush?.(input.channel, input.payload, input.ownerStamp)) return 0;
   let payload = input.payload;

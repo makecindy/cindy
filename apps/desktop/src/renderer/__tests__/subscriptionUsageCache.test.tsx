@@ -79,6 +79,27 @@ it('reads each remote task account when viewing a host task or borrowing its eng
   ]);
 });
 
+it('uses the bound local engine account when viewing projects hosted for different computers', async () => {
+  setDataOwnerGeneration('local-hosted-quota');
+  const getPluginEngineUsage = vi.fn(async (_key: string, task: { hostedForDeviceId?: string }) => ({
+    updatedAt: 1, windows: [{ label: 'Quota', remainingPercent: task.hostedForDeviceId === 'a' ? 73 : 42 }],
+  }));
+  vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage } });
+  const i18n = createInstance();
+  await i18n.init({ lng: 'en', resources: { en: { translation: {} } } });
+  const mount = (device: string) => render(<I18nextProvider i18n={i18n}>
+    <PluginEngineUsageChip engineKey="demo:acp" deviceId={null} sessionId="s1" hosted hostedForDeviceId={device} running={false} />
+  </I18nextProvider>);
+  const first = mount('a');
+  expect((await first.findByRole('button')).textContent).toContain('73%');
+  first.unmount();
+  expect((await mount('c').findByRole('button')).textContent).toContain('42%');
+  expect(getPluginEngineUsage.mock.calls).toEqual([
+    ['demo:acp', { sessionId: 's1', hosted: true, hostedForDeviceId: 'a' }],
+    ['demo:acp', { sessionId: 's1', hosted: true, hostedForDeviceId: 'c' }],
+  ]);
+});
+
 // Unit, #13748: two tasks on one remote engine have different bindings. An engine-only
 // request returns the paused original account, and an engine-only cache mixes their results.
 it('reads and caches each remote task quota on its host', async () => {
@@ -87,7 +108,7 @@ it('reads and caches each remote task quota on its host', async () => {
     updatedAt: 1, windows: [{ label: 'Quota', remainingPercent: task?.sessionId === 'a' ? 98 : task?.sessionId === 'b' ? 37 : 66 }],
   }));
   vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
-  const read = (id?: string) => readPluginEngineUsage(getDataOwnerGeneration(), 'host', 'demo:acp', id).result;
+  const read = (id?: string) => readPluginEngineUsage(getDataOwnerGeneration(), 'host', 'demo:acp', id ? { sessionId: id } : undefined).result;
   for (const [id, remainingPercent] of [['a', 98], ['b', 37], [undefined, 66], ['a', 98]] as const) {
     expect(await read(id)).toMatchObject({ windows: [{ remainingPercent }] });
   }

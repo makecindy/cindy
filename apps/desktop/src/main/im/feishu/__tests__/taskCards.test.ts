@@ -20,6 +20,14 @@ const events = new EventEmitter();
 const liveSession = { getTurnGeneration: () => 1, onStatusChange: () => () => {},
   onEvent: (fn: () => void) => { events.on('event', fn); return () => { events.off('event', fn); }; },
   id: 'card-sender', instanceId: 'card-sender-instance', setInteractionListener() {} };
+const cardWarning = vi.hoisted(() => vi.fn());
+vi.mock('../../../logger.js', async importOriginal => {
+  const logger = await importOriginal<typeof import('../../../logger.js')>();
+  return { ...logger, createLogger: (scope: string) => {
+    const scoped = logger.createLogger(scope);
+    return scope === 'feishu-card-reply' ? { ...scoped, warn: cardWarning } : scoped;
+  } };
+});
 vi.mock('../../shared/runtimePorts.js', () => ({
   readImRuntimePorts: () => ({ maker: () => ({ getSession: () => liveSession }) }),
 }));
@@ -234,10 +242,17 @@ it.each(['wecom', 'adopted-telegram', 'desktop', 'feishu'] as const)(
 it('preserves only official permission failures from a matching card result', async () => {
   const requests = createOfficialCardRequests();
   const req = { requestId: 'turn', operationId: 'operation', cardId: 'card', revision: 1, op: 'update' as const, card: {} };
-  for (const error of ['CARD_PERMISSION_MISSING_ORG_APP', 'CARD_PERMISSION_MISSING_STORE_APP', 'FEISHU_99991672', 'OTHER']) {
+  for (const error of ['CARD_PERMISSION_MISSING_ORG_APP', 'CARD_PERMISSION_MISSING_STORE_APP', 'FEISHU_99991672', 'FEISHU_300301', 'CARD_UNAVAILABLE', 'OUTCOME_UNKNOWN', 'CARD_SEND_UNKNOWN', 'private error text']) {
     const pending = requests.send(req, () => true);
     requests.result({ ...req, ok: false, error });
-    await expect(pending).rejects.toThrow(error === 'OTHER' ? 'CARD_OPERATION_REJECTED' : error);
+    await expect(pending).rejects.toThrow(['CARD_PERMISSION_MISSING_ORG_APP', 'CARD_PERMISSION_MISSING_STORE_APP', 'FEISHU_99991672'].includes(error) ? error : 'CARD_OPERATION_REJECTED');
+    if (['OUTCOME_UNKNOWN', 'CARD_SEND_UNKNOWN', 'CARD_UNAVAILABLE'].includes(error)) {
+      await expect(pending).rejects.toMatchObject({ message: 'CARD_OPERATION_REJECTED', cause: 'CARD_DELIVERY_UNKNOWN' });
+    }
+    expect(cardWarning).toHaveBeenLastCalledWith('Official Feishu card request failed', {
+      op: 'update', operationSuffix: req.operationId.slice(-8),
+      errorCode: error === 'private error text' ? 'UNRECOGNIZED_CODE' : error,
+    });
   }
 });
 
