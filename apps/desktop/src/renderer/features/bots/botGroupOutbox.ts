@@ -467,8 +467,10 @@ export async function enqueueBotGroupSend(draft: BotGroupOutboxDraft): Promise<v
     createdAt: Date.now(),
     after: group.latestSequence,
   };
-  const previous = group.entries.find((existing) => existing.input.clientId === clientId);
-  group.entries = [...group.entries.filter((existing) => existing.input.clientId !== clientId), entry];
+  const previous = group.entries.find(existing => existing.input.clientId === clientId);
+  group.entries = previous && coordinator()
+    ? group.entries.map(row => row === previous ? entry : row)
+    : [...group.entries.filter(row => row !== previous), entry];
   preparing.delete(entryKey(groupId, clientId));
   emit();
   if (coordinator()) {
@@ -670,7 +672,7 @@ async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry,
     const mainScope = entry.slowmodeScope ?? (getBotGroupListSnapshot().groups.find(item => item.id === groupId)?.chatMode === 'topic' ? 'topic_post' : 'message');
     if (result.ok) {
       recordBotGroupSlowmodeSent(groupId, mainScope);
-      confirmSent(group, entry, result.messageId);
+      if (!hostOwnsOutbox || current.status !== 'failed') confirmSent(group, entry, result.messageId);
       resumeAuthControls();
     } else if (result.retryAt !== undefined && result.errorCode !== 'SLOWMODE_LIMITED' && !isRecoverableOnAuthStateChange(result.errorCode)) {
       resumeAuthControls();
