@@ -5,7 +5,6 @@ import { createServer, type RequestListener } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
 import {
   HOST_INSTANCE_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_FAMILIES, findHostIpcEntry, hostIpcFingerprint, hostIpcPath,
 } from '@cindy/maker-shared/host-ipc-registry';
@@ -129,7 +128,7 @@ test('Host startup restores the installed gh directory after existing PATH entri
     else process.env[pathKey] = originalPath;
   });
   let binaryDir = '';
-  await fixture(t, {
+  const { github } = await fixture(t, {
     async prepareProfile(profile) {
       const record = toolInstallRecordPath(path.join(profile, 'managed-tools'), artifact);
       const generation = '00000000-0000-0000-0000-000000000001';
@@ -141,7 +140,7 @@ test('Host startup restores the installed gh directory after existing PATH entri
     },
   });
   const expected = [originalPath, binaryDir].filter(Boolean).join(path.delimiter);
-  while (process.env[pathKey] === originalPath) await delay(10, undefined, { signal: t.signal });
+  await github.managedGhReady;
   assert.equal(process.env[pathKey], expected);
 });
 

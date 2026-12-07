@@ -89,10 +89,8 @@ export function createHostGithubService(deps: GithubHostDeps) {
     userDataDir: deps.profileDir,
     keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
   }).catch(error => { opening = undefined; throw error; }));
-  if (!deps.setup) {
-    configureManagedGhRoot(root);
-    void exposeInstalledManagedGh().catch(() => undefined);
-  }
+  if (!deps.setup) configureManagedGhRoot(root);
+  const managedGhReady = deps.setup ? Promise.resolve() : exposeInstalledManagedGh().catch(() => undefined);
   let appAccessGeneration = 0;
   let setupOwner: Stamp | undefined;
   let pending: { close(): void } | undefined;
@@ -300,6 +298,7 @@ export function createHostGithubService(deps: GithubHostDeps) {
   }
 
   return {
+    managedGhReady,
     // The generic route supplies the owner check when it finalizes the HTTP reply.
     captureReplyScope(channel: string) {
       const base = webhookBaseUrl();
