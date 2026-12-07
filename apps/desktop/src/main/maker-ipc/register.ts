@@ -21748,8 +21748,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       stage: (sessionId, route, current) => stageSessionRouteSelection(
         sessionId, { ...route, agentDeviceId: route.agentDeviceId ?? null }, current.agentKind, current.providerId),
       isIdle: isSessionIdleForRouteApply,
-      applyPendingSwitch: (sessionId) => applyPendingAgentSwitchIfIdle(
-        agentSwitchDeps, sessionId, { bootstrapAfterSwitch: true }),
+      applyPendingSwitch: async (sessionId) => {
+        const staged = agentSwitchPending.get(sessionId);
+        try {
+          await applyPendingAgentSwitchIfIdle(
+            agentSwitchDeps, sessionId, { bootstrapAfterSwitch: true },
+          );
+        } catch (error) {
+          // 系统配置对齐失败时撤回本轮登记的 configStaged 意图，避免阻塞后续受授权故障接替。
+          if (staged?.configStaged && agentSwitchPending.get(sessionId) === staged) {
+            await cancelPendingAgentSwitchHolder?.(sessionId);
+          }
+          throw error;
+        }
+      },
       hasPendingSwitch: (sessionId) => !!agentSwitchPending.get(sessionId),
       onApplied: async (sessionId) => { await updateScheduledPreference(sessionId, null); },
     }),
@@ -22347,6 +22359,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     isSessionBusy: (sessionId) => isSessionInTurn(sessionId) || maker.getSession(sessionId)?.isTurnRunning() === true,
     maybeApplySessionRuntimeFallback,
     pendingSessionRuntimeFallbackRebuilds,
+    onSwitched: async (sessionId) => {
+      if (agentSwitchPending.get(sessionId)?.configStaged) {
+        await cancelPendingAgentSwitchHolder?.(sessionId);
+      }
+      await reconcileBotModelRoute.acceptTaskChoice(sessionId).catch(() => undefined);
+    },
     log,
   });
 

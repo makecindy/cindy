@@ -1024,6 +1024,11 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     isSessionBusy: (sessionId) => deps.inputQueue.isTurnRunning(sessionId) || maker().getSession(sessionId)?.isTurnRunning() === true,
     maybeApplySessionRuntimeFallback,
     pendingSessionRuntimeFallbackRebuilds,
+    onSwitched: async (sessionId) => {
+      if (pendingSwitches.get(sessionId)?.configStaged) {
+        pendingSwitches.clear(sessionId);
+      }
+    },
     log: deps.log,
   });
 

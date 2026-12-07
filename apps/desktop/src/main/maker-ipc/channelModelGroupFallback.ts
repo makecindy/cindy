@@ -43,6 +43,12 @@ export interface ChannelModelGroupOverloadFallbackPorts<RuntimeSession> {
     retryClientId?: string,
   ): Promise<RuntimeFallbackResult<RuntimeSession>>;
   pendingSessionRuntimeFallbackRebuilds: { delete(session: RuntimeSession): unknown };
+  /**
+   * Called once after a fallback switch commits (`outcome === 'switched'`) so the host can
+   * acknowledge the current companion route configuration and clear any stale config-staged
+   * switch intent before the immediate follow-up send guard / lock runs.
+   */
+  onSwitched?(sessionId: string): Promise<void>;
   log: { warn(message: string, meta?: Record<string, unknown>): void };
   /**
    * 终态 error 事件可能比底层 `Session` 的 drain grace（250ms）早到一步：
@@ -129,6 +135,9 @@ export function createChannelModelGroupOverloadFallback<RuntimeSession>(
         options.retryClientId,
       );
       fallbackSession = fallback.session;
+      if (fallback.outcome === 'switched') {
+        await ports.onSwitched?.(sessionId).catch(() => undefined);
+      }
       return {
         outcome: fallback.outcome,
         ...(fallback.sourceSwitch ? { sourceSwitch: fallback.sourceSwitch } : {}),
