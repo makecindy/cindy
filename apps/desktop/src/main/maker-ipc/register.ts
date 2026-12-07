@@ -23228,8 +23228,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     consumePendingHandoff: (sessionId) => agentHandoffPending.consume(sessionId),
     peekPlanReconcileNote: (sessionId) =>
       enqueueDurableWrite(`plan-reconcile-read:${sessionId}`, async () => {
-        const snapshot = await readCodexPlanState(sessionId);
-        if (snapshot) {
+        const [row] = await getDbClient()
+          .drizzle.select({ agentKind: sessions.agentKind })
+          .from(sessions)
+          .where(eq(sessions.id, sessionId))
+          .limit(1);
+        // Codex 快照只对当前引擎仍是 codex 的会话生效：agent-switch 只翻
+        // agent_kind、不清 codexPlanJson，引擎切走后旧快照必须让位给新引擎的
+        // 计划来源，否则 pi 会话在自己已有 TodoWrite 清单后还会继续对账切走前
+        // 的旧 codex 步骤。反向切换（pi→codex）下的旧快照不自愈，但 codex 第一
+        // 次 update_plan 落库即刷新，不在对账层做跨引擎新旧比较。
+        if (row?.agentKind === 'codex') {
+          const snapshot = await readCodexPlanState(sessionId);
+          if (!snapshot) return null;
           if (snapshot.state === 'sealed') {
             return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };
           }
@@ -23241,14 +23252,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         // Pi harness 没有引擎计划快照管道(TodoWrite 不写 codexPlanState),退回
         // 通用扫描兜底,与 IM/hook runner 同一条 summarizeOpenPlan 路径(maker-shared
-        // 本来就认 TodoWrite)。只服务 pi 会话:claude 引擎自带 TodoWrite 使用间隔
-        // 提醒,codex 走上面的快照,都不必承担每次发送的扫描成本。扫描与快照读
-        // 同一个 FIFO key,不会读到上一条回复尚未落库的行。
-        const [row] = await getDbClient()
-          .drizzle.select({ agentKind: sessions.agentKind })
-          .from(sessions)
-          .where(eq(sessions.id, sessionId))
-          .limit(1);
+        // 本来就认 TodoWrite)。只服务 pi 会话：claude 引擎自带 TodoWrite 使用间隔
+        // 提醒,不必承担每次发送的扫描成本。扫描与快照读同一个 FIFO key,不会读到
+        // 上一条回复尚未落库的行。
         if (row?.agentKind !== 'pi') return null;
         const summary = summarizeOpenPlan(await listMessagesForAgentHandoff(sessionId, 1000));
         return summary ? { note: buildPlanReconcileNote(summary) } : null;
