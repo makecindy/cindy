@@ -164,6 +164,15 @@ async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, a
       ipcLog(entry);
     },
   });
+  let windowAttachment;
+  const platformClient = {
+    ...bridge,
+    accept(socket) {
+      const accepted = bridge.accept(socket);
+      windowAttachment.resolve(accepted);
+      return accepted;
+    },
+  };
   const server = createHostServer({
     token: TOKEN, instanceId: INSTANCE, probe: () => ({ runtime: { state: 'ready' } }),
     isOwnerReady: () => true,
@@ -172,7 +181,7 @@ async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, a
       await afterRoute(request.channel, reply);
       return reply;
     } } : ipcRoute,
-    platformClient: () => bridge, events: hub,
+    platformClient: () => platformClient, events: hub,
   });
   let rpc;
   let windowSocket;
@@ -227,16 +236,15 @@ async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, a
       }
       // Real bearer+instance WebSocket and RPC. The window adapter has its own
       // Desktop test with Electron dialog stand-ins.
+      const attachment = windowAttachment = Promise.withResolvers();
       const socket = windowSocket = new WebSocket(`ws://${url}/control/platform/socket`, {
         headers: { authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': INSTANCE },
       });
-      const identified = Promise.withResolvers();
       rpc = createHostPlatformRpc(socket, {
         assertCurrent() {},
         async execute(operation, signal) {
           if (operation.method === 'identity') {
             assert.equal(operation.ownerId, OWNER.dataOwnerId);
-            identified.resolve();
             return { id: 'fixture-window', pid: process.pid, protocol: 1, frozen: false,
               ...(supportsConfirmation && { sshWindowRegistrationId: registrationId }) };
           }
@@ -248,14 +256,10 @@ async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, a
             answer: await answer(operation.request, signal) });
         },
       });
-      await identified.promise;
-      // The server finishes attaching on receipt of the identity reply. An
-      // authenticated status probe provides the same transport boundary as Desktop.
-      for (let remaining = 20; remaining > 0; remaining--) {
-        await fetch(`http://${url}/control/attachment`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` } });
-        if (bridge.status().attached) return;
-      }
-      assert.fail('platform client did not attach');
+      // accept() resolves after the server has checked the registration and
+      // installed the platform executor for this socket.
+      await attachment.promise;
+      assert.equal(bridge.status().attached, true);
     },
     async closeWindow() {
       const detached = once(windowSocket, 'close');
