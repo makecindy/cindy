@@ -1864,11 +1864,14 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const snapshot = await readCodexPlanState(sessionId);
     if (!snapshot || snapshot.plan.length === 0) return false;
     if (snapshot.state === terminal) return false;
-    if (
-      terminal === 'sealed' &&
-      !snapshot.plan.every((entry) => entry.status === 'completed')
-    ) {
-      return false;
+    if (terminal === 'sealed') {
+      // 失败印记优先:同轮内 terminal error 已把快照记成 interrupted 时(典型:
+      // Claude 纯工具轮 + 无 is_error 的合成 done),后续再干净样子的 done 也不得
+      // 改写成 sealed——全部完成的计划要保留失败后的确认提醒(Greptile P1)。
+      if (snapshot.state === 'interrupted') return false;
+      if (!snapshot.plan.every((entry) => entry.status === 'completed')) {
+        return false;
+      }
     }
     await writeCodexPlanUpdate(
       sessionId,

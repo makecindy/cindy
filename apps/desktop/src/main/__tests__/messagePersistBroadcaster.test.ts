@@ -257,6 +257,7 @@ import {
   persistCodexPlanOnTerminalError,
   persistSessionPlanOnDone,
   persistSessionPlanOnTerminalError,
+  persistSessionPlanOnTurnEnd,
   onToolResultEvent,
   onToolResultFullEvent,
   prepareSyntheticToolEventForBroadcast,
@@ -1045,6 +1046,29 @@ describe('update_plan tool_use persistence', () => {
       await flushWrites();
 
       expect(writeCodexPlanUpdate).not.toHaveBeenCalled();
+    });
+
+    it('keeps the interrupted state when a clean-looking claude done follows a terminal error', async () => {
+      // 失败轮(纯工具轮,无 is_error 的合成 done):error 先写 interrupted,
+      // 随后干净样子的 done 不得把全部完成的快照改写成 sealed——否则切到 Pi
+      // 后模型会收到「已全部完成并收口」,而非失败后的确认提醒。(Greptile P1)
+      vi.mocked(readCodexPlanState).mockResolvedValueOnce(completedSnapshot);
+      persistSessionPlanOnTerminalError(SESSION);
+      await flushWrites();
+      expect(writeCodexPlanUpdate).toHaveBeenCalledWith(
+        SESSION,
+        { turnId: 'todo-1', plan: completedSnapshot.plan },
+        'interrupted',
+      );
+
+      vi.mocked(readCodexPlanState).mockResolvedValueOnce({
+        ...completedSnapshot,
+        state: 'interrupted' as const,
+      });
+      persistSessionPlanOnTurnEnd(SESSION, true);
+      await flushWrites();
+
+      expect(writeCodexPlanUpdate).toHaveBeenCalledTimes(1);
     });
   });
 
