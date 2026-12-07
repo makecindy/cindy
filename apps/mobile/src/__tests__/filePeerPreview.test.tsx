@@ -278,15 +278,20 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
 
   function installDesktopPeerMock(mode: 'modern' | 'legacy') {
     const opens: Array<Record<string, unknown>> = [];
+    const metadataReads: Array<Record<string, unknown>> = [];
     let ticketSeq = 0;
+    let version = SOURCE_VERSION;
+    let originalBytes: Uint8Array = PNG_BYTES;
+    let previewBytes: Uint8Array = WEBP_PREVIEW_BYTES;
     h.rpc.mockImplementation(async (_device: string, channel: string, [request]: any[]) => {
       if (channel === DEVICE_LINK_MEDIA_FETCH_CHANNEL) {
+        metadataReads.push(request);
         const isDoc = String(request.url).endsWith('.pdf');
         return {
           ossKey: '',
-          size: isDoc ? DOC_BYTES.length : PNG_BYTES.length,
+          size: isDoc ? DOC_BYTES.length : originalBytes.length,
           mimeType: isDoc ? 'application/pdf' : 'image/png',
-          version: isDoc ? DOC_VERSION : SOURCE_VERSION,
+          version: isDoc ? DOC_VERSION : version,
           transferRequired: true,
         };
       }
@@ -302,29 +307,118 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
           const ticket = `bbbbbbbb-bbbb-bbbb-bbbb-${String(++ticketSeq).padStart(12, '0')}`;
           const isDoc = String(request.url).endsWith('.pdf');
           if (!isDoc && mode === 'modern' && request.preview?.format === 'webp') {
-            h.payloadsByTicket.set(ticket, WEBP_PREVIEW_BYTES);
+            h.payloadsByTicket.set(ticket, previewBytes);
             return {
               ticket,
-              size: WEBP_PREVIEW_BYTES.length,
+              size: previewBytes.length,
               mimeType: 'image/webp',
               preview: true,
             };
           }
-          const bytes = isDoc ? DOC_BYTES : PNG_BYTES;
+          const bytes = isDoc ? DOC_BYTES : originalBytes;
           h.payloadsByTicket.set(ticket, bytes);
           return {
             ticket,
             size: bytes.length,
             mimeType: isDoc ? 'application/pdf' : 'image/png',
-            version: isDoc ? DOC_VERSION : SOURCE_VERSION,
+            version: isDoc ? DOC_VERSION : version,
           };
         }
         if (request.action === 'close') return { ok: true };
       }
       throw new Error(`Unexpected RPC: ${channel}`);
     });
-    return { opens };
+    return {
+      opens,
+      metadataReads,
+      replaceImage(nextOriginal: Uint8Array, nextPreview: Uint8Array) {
+        originalBytes = nextOriginal;
+        previewBytes = nextPreview;
+        version = createHash('sha256').update(nextOriginal).digest('hex');
+      },
+    };
   }
+
+  it('refreshes both cached renditions when the workspace file changes at the same URL', async () => {
+    const peer = installDesktopPeerMock('modern');
+    const url = 'xdt-file://open?path=%2Fworkspace%2Fmutable.png';
+    const maker = createMobileMakerTransport({ deviceId: 'desktop-1', invoke: h.rpc as RemoteInvoke });
+    const openChat = () => createCachedRemoteMediaQueue(() => ({
+      fetchRemoteMedia: maker.fetchRemoteMedia,
+      apiFetch: (async () => ({})) as unknown as AuthContextValue['apiFetch'],
+      diskSource: (u) => remoteMediaDiskSource(h.userId, 'desktop-1', u),
+    }));
+    const original = { kind: 'image' as const, url };
+    const thumbnail = { ...original, thumbnail: true };
+    const firstChat = openChat();
+    const oldThumbnail = await firstChat.queue.request(thumbnail);
+    expect(h.fsFiles.get(oldThumbnail.url)).toEqual(WEBP_PREVIEW_BYTES);
+    expect(h.fsFiles.get((await firstChat.queue.request(original)).url)).toEqual(PNG_BYTES);
+    firstChat.releaseAll();
+
+    const nextOriginal = PNG_BYTES.map((byte, index) => index === 4 ? byte + 1 : byte);
+    const nextPreview = WEBP_PREVIEW_BYTES.map((byte, index) => index === 12 ? byte + 1 : byte);
+    peer.replaceImage(nextOriginal, nextPreview);
+    const reopened = openChat();
+    try {
+      const refreshed = await reopened.queue.request(thumbnail);
+      expect(h.fsFiles.get(refreshed.url)).toEqual(nextPreview);
+      expect(refreshed.url).not.toBe(oldThumbnail.url);
+      expect(h.fsFiles.get((await reopened.queue.request(original)).url)).toEqual(nextOriginal);
+      expect(peer.opens).toHaveLength(4);
+    } finally {
+      reopened.releaseAll();
+    }
+
+    const reopenedAgain = openChat();
+    try {
+      const metadataBefore = peer.metadataReads.length;
+      expect(h.fsFiles.get((await reopenedAgain.queue.request(thumbnail)).url)).toEqual(nextPreview);
+      expect(h.fsFiles.get((await reopenedAgain.queue.request(original)).url)).toEqual(nextOriginal);
+      expect(peer.metadataReads.length).toBeGreaterThan(metadataBefore);
+      expect(peer.metadataReads.slice(metadataBefore)).not.toContainEqual(expect.objectContaining({ mediaStart: 'image' }));
+      expect(peer.opens).toHaveLength(4);
+    } finally {
+      reopenedAgain.releaseAll();
+    }
+  });
+
+  it('revalidates the selected workspace image when the transfer queue is full', async () => {
+    const peer = installDesktopPeerMock('modern');
+    const maker = createMobileMakerTransport({ deviceId: 'desktop-1', invoke: h.rpc as RemoteInvoke });
+    const image = { kind: 'image' as const, url: 'xdt-file://open?path=%2Fworkspace%2Fqueued.png' };
+    const busy = { kind: 'file' as const, url: 'xdt-file://open?path=%2Fworkspace%2Fbusy.pdf' };
+    const releaseSlot = Promise.withResolvers<void>();
+    const openChat = () => createCachedRemoteMediaQueue(() => ({
+      fetchRemoteMedia: async (url, options) => {
+        if (url !== busy.url) return maker.fetchRemoteMedia(url, options);
+        await releaseSlot.promise;
+        return { ossKey: '', mimeType: 'application/pdf', size: DOC_BYTES.length, inlineBase64: Buffer.from(DOC_BYTES).toString('base64') };
+      },
+      apiFetch: (async () => ({})) as unknown as AuthContextValue['apiFetch'],
+      diskSource: (url) => remoteMediaDiskSource(h.userId, 'desktop-1', url),
+    }), { maxConcurrent: 1 });
+    const initial = openChat();
+    const previous = await initial.queue.request(image);
+    expect(h.fsFiles.get(previous.url)).toEqual(PNG_BYTES);
+    initial.releaseAll();
+
+    const next = PNG_BYTES.map((byte, index) => index === 4 ? byte + 1 : byte);
+    peer.replaceImage(next, WEBP_PREVIEW_BYTES);
+    const reopened = openChat();
+    const occupying = reopened.queue.request(busy);
+    try {
+      expect(reopened.queue.stats()).toEqual({ inFlight: 1, queued: 0 });
+      const requested = reopened.queue.request(image, { front: true });
+      releaseSlot.resolve();
+      const [current] = await Promise.all([requested, occupying]);
+      expect(current.url).not.toBe(previous.url);
+      expect(h.fsFiles.get(current.url)).toEqual(next);
+    } finally {
+      releaseSlot.resolve();
+      reopened.releaseAll();
+    }
+  });
 
   it('requests WebP preview for inline chat thumbnails, never sends preview for original/file reads, and isolates caches', async () => {
     const { opens } = installDesktopPeerMock('modern');
