@@ -340,6 +340,28 @@ describe('orca_worker_bridge MCP helpers', () => {
     expect(Object.keys(server._registeredTools)).toEqual(WORKER_BRIDGE_TOOLS);
   });
 
+  // Cross-device: the receiving host may run a build whose send_to_lead schema predates
+  // `report` and strips it before rendering. The block therefore has to travel as text.
+  it('folds completion effects into the forwarded text so an older Lead still reads them', async () => {
+    const { maker } = makeProvider({});
+    const forward = vi.fn(async (
+      _ctx: unknown, _tool: string, _args: Record<string, unknown>,
+    ) => ({ content: [{ type: 'text' as const, text: JSON.stringify({ ok: true }) }], isError: false }));
+    const provider = createOrcaWorkerBridgeMcpProvider({ getMaker: () => maker as unknown as Maker,
+      logger: makeLogger(), persistUserMessage: vi.fn(), wireSession: vi.fn(), forwardRemoteWorkerTool: forward });
+    const server = getServer(provider, { agentKind: 'codex', workingDir: '/worker',
+      sessionId: 'remote-worker', mcpCallerAttested: true, mcpCallerKind: 'root' });
+    await server._registeredTools.send_to_lead.handler({ worker_id: 'worker-on-pc', message: 'result',
+      report: { effects: [
+        { outcome: 'level 2 unlocks', observed: null },
+        { outcome: 'save writes a record', observed: 'smoke 356/0' },
+      ] } });
+    const forwarded = forward.mock.calls[0][2] as Record<string, unknown>;
+    expect(forwarded.report).toBeUndefined();
+    expect(forwarded.message).toBe('result\n\n[Completion effects]\n'
+      + '- level 2 unlocks — not verified\n- save writes a record — observed: smoke 356/0');
+  });
+
   it('keeps the caller policy and model-only report contract concise', () => {
     expect(authorizeSendToLeadCaller({
       agentKind: 'codex',
@@ -2016,7 +2038,7 @@ describe('orca_worker_bridge MCP helpers', () => {
         verification: 'smoke 356/0',
       },
     });
-    const dispatched = dispatchInterAgentMessage.mock.calls[0]?.[0] as unknown as {
+    const dispatched = (dispatchInterAgentMessage.mock.calls as unknown as unknown[][])[0]?.[0] as {
       rawContent: string;
     };
     expect(dispatched.rawContent).toContain('教学关链路做完了。');

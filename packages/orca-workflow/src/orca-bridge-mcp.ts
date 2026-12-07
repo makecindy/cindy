@@ -379,6 +379,24 @@ export function formatWorkerReportForLead(report: OrcaStructuredWorkerReport): s
   return lines.join('\n');
 }
 
+/**
+ * Execution-device Workers forward raw tool arguments to the host that owns the Lead,
+ * so an older Lead build would drop `report` (its schema predates the field) before any
+ * build renders the block. Fold the effects into the text at the routing boundary and
+ * stop forwarding the structured field: the remote side then has nothing to lose, and
+ * no build renders the block twice.
+ */
+function withCompletionEffectsText(args: Record<string, unknown>): Record<string, unknown> {
+  if (!args.report || typeof args.report !== 'object') return args;
+  try {
+    const rendered = formatWorkerReportForLead(args.report as OrcaStructuredWorkerReport);
+    const message = typeof args.message === 'string' && args.message ? args.message : '';
+    return { ...args, message: `${message}\n\n${rendered}`, report: undefined };
+  } catch {
+    return args;
+  }
+}
+
 export const SEND_TO_LEAD_TOOL_DESCRIPTION = [
   'Pass the worker_id from the latest Lead message.',
   'This tool is the assigned Orca Worker\'s direct reporting channel to the Lead.',
@@ -1473,7 +1491,8 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
           const authorization = authorizeSendToLeadCaller(runtime);
           if (!authorization.ok) { options.onReportRejected?.(); return text(authorization.error, true); }
         }
-        const forwarded = await deps.forwardRemoteWorkerTool?.(runtime, name, args);
+        const forwardArgs = name === 'send_to_lead' ? withCompletionEffectsText(args) : args;
+        const forwarded = await deps.forwardRemoteWorkerTool?.(runtime, name, forwardArgs);
         return forwarded ?? handler(args);
       });
     }, options);
