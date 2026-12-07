@@ -3264,7 +3264,7 @@
       "autoUpdateDisabledToast": "Instalación de actualizaciones en inactividad deshabilitada",
       "autoUpdateSaveFailed": "No se pudo guardar la configuración de actualización automática",
       "analyticsLabel": "Estadísticas de uso",
-      "analyticsDescription": "Si activas esta opción, usaremos alias en lugar de los identificadores de tu cuenta y tu dispositivo para conocer las visitas recurrentes y los totales de uso de los modelos y mejorar el producto. Se excluyen tus conversaciones, archivos e instrucciones, y nunca se suben nombres de modelos, canales ni direcciones de servicio que no sean públicos.",
+      "analyticsDescription": "Si activas esta opción, usaremos alias en lugar de los identificadores de tu cuenta y tu dispositivo para conocer las visitas recurrentes y los totales de uso de los modelos y mejorar el producto. También recopilamos cifras agregadas sobre el origen de las instalaciones de complementos, las desinstalaciones, las desactivaciones, los complementos activados, su uso y los errores en las llamadas. Usamos alias temporales de cuenta para evitar contar dos veces a una misma persona. Estas estadísticas no incluyen tus conversaciones, archivos, instrucciones, términos de búsqueda, detalles de errores ni nombres de modelos, canales o direcciones de servicio que no sean públicos.",
       "analyticsEnabledToast": "Estadísticas de uso habilitadas",
       "analyticsDisabledToast": "Estadísticas de uso deshabilitadas",
       "analyticsSaveFailed": "No se pudo guardar la configuración de estadísticas de uso",

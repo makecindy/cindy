@@ -3264,7 +3264,7 @@
       "autoUpdateDisabledToast": "Instalação de atualizações durante a inatividade desativada",
       "autoUpdateSaveFailed": "Não foi possível guardar as definições de atualização automática",
       "analyticsLabel": "Estatísticas de utilização",
-      "analyticsDescription": "Se ativar esta opção, usaremos pseudónimos em vez dos identificadores da sua conta e do seu dispositivo para compreender as visitas recorrentes e os totais de utilização de modelos e melhorar o produto. As suas conversas, ficheiros e instruções ficam excluídos, e os nomes de modelos, fornecedores e endereços de serviço não públicos nunca são carregados.",
+      "analyticsDescription": "Se ativar esta opção, usaremos pseudónimos em vez dos identificadores da sua conta e do seu dispositivo para compreender as visitas recorrentes e os totais de utilização de modelos e melhorar o produto. Também agregamos a origem das instalações de plugins, desinstalações, desativações, plugins ativos, utilização e falhas nas chamadas. Usamos pseudónimos temporários de conta para evitar contagens duplicadas. Estas estatísticas não incluem conversas, ficheiros, instruções, termos de pesquisa, detalhes de erros nem nomes de modelos, fornecedores ou endereços de serviço não públicos.",
       "analyticsEnabledToast": "Estatísticas de utilização ativadas",
       "analyticsDisabledToast": "Estatísticas de utilização desativadas",
       "analyticsSaveFailed": "Não foi possível guardar as definições das estatísticas de utilização",

@@ -3178,7 +3178,7 @@
       "autoUpdateDisabledToast": "已關閉空閒時自動安裝更新",
       "autoUpdateSaveFailed": "儲存自動更新設定失敗",
       "analyticsLabel": "使用統計",
-      "analyticsDescription": "開啟後，我們會用匿名代號取代你的帳號和裝置 ID，了解回訪情形和模型的用量彙總，幫助我們改善產品。你的對話、檔案和提示詞都不在統計範圍內，未公開的模型名稱、管道名稱和服務位址也不會上傳。",
+      "analyticsDescription": "開啟後，我們會用匿名代號取代你的帳號和裝置 ID，了解回訪情形和模型的用量彙總，幫助我們改善產品。我們也會彙總插件的安裝來源、解除安裝、停用、啟用、使用及呼叫失敗情形，僅使用短期帳號代號避免重複計數。統計不會上傳你的對話、檔案、提示詞、搜尋字詞、錯誤詳細資訊，也不會上傳未公開的模型名稱、管道名稱和服務位址。",
       "analyticsEnabledToast": "已開啟使用統計",
       "analyticsDisabledToast": "已關閉使用統計",
       "analyticsSaveFailed": "儲存使用統計設定失敗",

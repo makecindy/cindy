@@ -115,7 +115,8 @@ export function createPluginMarketAgentTools(deps: PluginMarketAgentDeps) {
             ...(previous ? { expectedInstalledApproval: ghostInstallApprovalToken(previous.approval) } : {}),
             allowSourceReplacement: false,
           },
-          { consent: { prompt: authority.consentPrompt(detail.author), initiator: 'agent' }, assertCurrent },
+          { consent: { prompt: authority.consentPrompt(detail.author), initiator: 'agent' }, assertCurrent,
+            installSource: 'agent_recommendation' },
         );
         const loadedVersion = previous ? await deps.loadedVersion?.(result.ghost, () => {
           try { authority.assertCurrent(); return true; } catch { return false; }

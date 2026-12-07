@@ -41,6 +41,8 @@ export interface PluginManagementSnapshot {
   settingsPage?: true;
   /** Older targets omitted this field while supporting file installation. */
   installFile?: boolean;
+  /** Host accepts a surface enum in market install requests. */
+  installSource?: true;
   /** The Host can install an authenticated immutable local-package share. */
   localShares?: true;
   uiCapabilityApproval?: true;
