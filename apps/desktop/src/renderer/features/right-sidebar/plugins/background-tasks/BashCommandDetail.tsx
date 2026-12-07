@@ -216,7 +216,7 @@ export function BashCommandDetail({
         <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)] text-[var(--text-secondary)]">
           {service ? <Server size={12} aria-hidden="true" /> : <SquareTerminal size={12} aria-hidden="true" />}
         </span>
-        <span className="min-w-0 flex-1 truncate text-13 font-medium leading-5 text-[var(--text-primary)]">{title}</span>
+        <span className="min-w-0 flex-1 truncate text-13 font-medium leading-[1.54] text-[var(--text-primary)]">{title}</span>
         {canStop && sessionId && taskId ? (
           <BackgroundCommandStopButton
             sessionId={sessionId}
@@ -249,8 +249,8 @@ export function BashCommandDetail({
         <dl className="grid grid-cols-3 gap-x-4 gap-y-2">
           {facts.map((fact) => (
             <div key={fact.label} className="min-w-0">
-              <dt className="text-11 leading-4 text-[var(--text-tertiary)]">{fact.label}</dt>
-              <dd className="truncate text-13 leading-[18px] tabular-nums text-[var(--text-primary)]">{fact.value}</dd>
+              <dt className="text-11 leading-[1.455] text-[var(--text-tertiary)]">{fact.label}</dt>
+              <dd className="truncate text-13 leading-[1.385] tabular-nums text-[var(--text-primary)]">{fact.value}</dd>
             </div>
           ))}
         </dl>
@@ -260,7 +260,7 @@ export function BashCommandDetail({
             <Globe size={16} className="shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
             <div className="min-w-0 flex-1">
               <div className="truncate font-mono text-12 text-[var(--text-primary)]">{serviceUrl}</div>
-              <div className="text-11 leading-4 text-[var(--text-tertiary)]">{t('rightSidebar.backgroundTasks.serviceUrlHint')}</div>
+              <div className="text-11 leading-[1.455] text-[var(--text-tertiary)]">{t('rightSidebar.backgroundTasks.serviceUrlHint')}</div>
             </div>
             <Button variant="cta" size="sm" compact onClick={() => void openUrlInSidebarBrowser(sessionId, serviceUrl)}>
               <ExternalLink size={12} aria-hidden="true" />
@@ -271,7 +271,7 @@ export function BashCommandDetail({
 
         {command && (
           <section>
-            <div className="mb-1.5 flex items-center gap-1.5 text-12 leading-4">
+            <div className="mb-1.5 flex items-center gap-1.5 text-12 leading-[1.333]">
               <span className="font-medium text-[var(--text-secondary)]">{t('rightSidebar.backgroundTasks.command')}</span>
               <span className="flex-1" />
               <CopyTextButton text={command} label={t('chat.backgroundCommands.copyCommand')} />
@@ -291,7 +291,7 @@ export function BashCommandDetail({
       </div>
 
       {(hint || (canLocate && running)) && (
-        <div className="flex shrink-0 items-center gap-2 px-3.5 pb-3 pt-2.5 text-12 leading-4 text-[var(--text-tertiary)]">
+        <div className="flex shrink-0 items-center gap-2 px-3.5 pb-3 pt-2.5 text-12 leading-[1.333] text-[var(--text-tertiary)]">
           {hint && (
             <>
               <Info size={13} className="shrink-0" aria-hidden="true" />
@@ -361,7 +361,7 @@ function OutputSection({
 
   return (
     <section className="flex min-h-0 flex-1 flex-col">
-      <div className="mb-1.5 flex items-center gap-1.5 text-12 leading-4">
+      <div className="mb-1.5 flex items-center gap-1.5 text-12 leading-[1.333]">
         <span className="font-medium text-[var(--text-secondary)]">{t('rightSidebar.backgroundTasks.output')}</span>
         {header && <span className="min-w-0 truncate tabular-nums text-[var(--text-tertiary)]">· {header}</span>}
         <span className="flex-1" />
@@ -406,7 +406,7 @@ function OutputSection({
               className="min-h-0 flex-1 overflow-auto px-2.5 py-2"
             >
               {result.truncated && (
-                <div className="mb-1.5 border-b border-dashed border-[var(--border-default)] pb-1.5 text-11 leading-4 text-[var(--text-tertiary)]">
+                <div className="mb-1.5 border-b border-dashed border-[var(--border-default)] pb-1.5 text-11 leading-[1.455] text-[var(--text-tertiary)]">
                   {t('rightSidebar.backgroundTasks.truncated', {
                     limit: formatBytes(BACKGROUND_TASK_OUTPUT_TAIL_MAX_BYTES),
                     size: formatBytes(result.size),
@@ -415,7 +415,7 @@ function OutputSection({
               )}
               <pre
                 className={cn(
-                  'm-0 font-mono text-11 leading-[17px] text-[var(--text-primary)]',
+                  'm-0 font-mono text-11 leading-[1.545] text-[var(--text-primary)]',
                   wrap ? 'whitespace-pre-wrap break-all' : 'whitespace-pre',
                 )}
               >
@@ -428,7 +428,7 @@ function OutputSection({
             <div className="text-13 font-medium text-[var(--text-primary)]">
               {t('rightSidebar.backgroundTasks.outputUnavailableTitle')}
             </div>
-            <div className="max-w-[280px] text-12 leading-[18px] text-[var(--text-secondary)]">
+            <div className="max-w-[280px] text-12 leading-[1.5] text-[var(--text-secondary)]">
               {t(outputUnavailableMessageKey(result, { remote, running }))}
             </div>
           </div>

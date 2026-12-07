@@ -180,7 +180,7 @@ function BackgroundCommandsList({
   return (
     <div data-background-commands-popover="true" className="flex max-h-[min(520px,70vh)] flex-col">
       <div className="flex h-11 shrink-0 items-center gap-2 pl-4 pr-2">
-        <span className="text-13 font-semibold leading-5">{t('chat.backgroundCommands.title')}</span>
+        <span className="text-13 font-semibold leading-[1.54]">{t('chat.backgroundCommands.title')}</span>
         <span className="min-w-0 truncate text-12 tabular-nums text-[var(--text-tertiary)]">
           {counts.join(' · ')}
         </span>
@@ -212,7 +212,7 @@ function BackgroundCommandsList({
           entries.map(renderRow)
         )}
       </div>
-      <div className="flex shrink-0 items-start gap-1.5 border-t border-[var(--border-default)] px-4 py-2.5 text-12 leading-4 text-[var(--text-tertiary)]">
+      <div className="flex shrink-0 items-start gap-1.5 border-t border-[var(--border-default)] px-4 py-2.5 text-12 leading-[1.333] text-[var(--text-tertiary)]">
         <Info size={13} className="mt-px shrink-0" aria-hidden="true" />
         <span>{t(footerKey)}</span>
       </div>
@@ -222,7 +222,7 @@ function BackgroundCommandsList({
 
 function GroupHeader({ label }: { label: string }) {
   return (
-    <div className="px-2.5 pb-1 pt-2 text-11 font-medium leading-4 text-[var(--text-tertiary)]">{label}</div>
+    <div className="px-2.5 pb-1 pt-2 text-11 font-medium leading-[1.455] text-[var(--text-tertiary)]">{label}</div>
   );
 }
 
@@ -290,10 +290,10 @@ function BackgroundCommandRow({
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate text-13 leading-5 text-[var(--text-primary)]">{title}</span>
+            <span className="truncate text-13 leading-[1.54] text-[var(--text-primary)]">{title}</span>
             {serviceUrl && <ServiceUrlChip sessionId={sessionId} url={serviceUrl} />}
           </div>
-          <div className="mt-px flex min-w-0 items-center gap-1.5 whitespace-nowrap text-12 leading-4 text-[var(--text-tertiary)]">
+          <div className="mt-px flex min-w-0 items-center gap-1.5 whitespace-nowrap text-12 leading-[1.333] text-[var(--text-tertiary)]">
             {entry.service && <span>{t('chat.backgroundCommands.service')}</span>}
             {entry.service && elapsed && <span aria-hidden="true">·</span>}
             {elapsed && <span className="tabular-nums">{elapsed}</span>}
@@ -316,7 +316,7 @@ function BackgroundCommandRow({
             )}
           </div>
           {!expanded && lastLine && (
-            <div title={lastLine} className="mt-1 truncate font-mono text-11 leading-4 text-[var(--text-secondary)]">
+            <div title={lastLine} className="mt-1 truncate font-mono text-11 leading-[1.455] text-[var(--text-secondary)]">
               {lastLine}
             </div>
           )}
@@ -357,7 +357,7 @@ function BackgroundCommandRow({
           )}
           {result === undefined ? null : result.ok ? (
             <>
-              <div className="flex items-center gap-1 text-12 leading-4 text-[var(--text-tertiary)]">
+              <div className="flex items-center gap-1 text-12 leading-[1.333] text-[var(--text-tertiary)]">
                 <span className="min-w-0 flex-1 truncate tabular-nums">
                   {lines.length === 0
                     ? t('chat.agentTask.noOutputYet')
@@ -370,7 +370,7 @@ function BackgroundCommandRow({
               {lines.length > 0 && <OutputLinesBlock lines={lines} />}
             </>
           ) : (
-            <p className="text-12 leading-4 text-[var(--text-tertiary)]">
+            <p className="text-12 leading-[1.333] text-[var(--text-tertiary)]">
               {t(outputUnavailableMessageKey(result, { remote, running: true }))}
             </p>
           )}

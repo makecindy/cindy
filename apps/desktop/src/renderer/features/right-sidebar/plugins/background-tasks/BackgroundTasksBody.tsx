@@ -435,11 +435,11 @@ function BashTaskRow({
                 )}
               />
             )}
-            <span className="truncate text-13 leading-5 text-[var(--text-primary)]">
+            <span className="truncate text-13 leading-[1.54] text-[var(--text-primary)]">
               {item.title || t(fallbackTitleKey(item.kind))}
             </span>
           </span>
-          <span className="mt-0.5 flex min-w-0 items-center gap-1 whitespace-nowrap text-11 leading-4 text-[var(--text-tertiary)]">
+          <span className="mt-0.5 flex min-w-0 items-center gap-1 whitespace-nowrap text-11 leading-[1.455] text-[var(--text-tertiary)]">
             <span className="truncate tabular-nums">{metaParts.join(' · ')}</span>
             {stalled && ageMs !== undefined && (
               <span className="inline-flex shrink-0 items-center gap-1 text-[var(--text-secondary)]">
@@ -454,7 +454,7 @@ function BashTaskRow({
           {lastLine && (
             <span
               title={lastLine}
-              className="mt-0.5 block truncate font-mono text-11 leading-4 text-[var(--text-secondary)]"
+              className="mt-0.5 block truncate font-mono text-11 leading-[1.455] text-[var(--text-secondary)]"
             >
               {lastLine}
             </span>

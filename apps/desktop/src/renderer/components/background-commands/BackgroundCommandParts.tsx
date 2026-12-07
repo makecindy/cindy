@@ -136,7 +136,7 @@ export function CommandBlock({ command, className }: { command: string; classNam
     <pre
       data-background-command-text="true"
       className={cn(
-        'max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-[var(--surface-chip)] px-2 py-1.5 font-mono text-12 leading-4 text-[var(--text-primary)]',
+        'max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-[var(--surface-chip)] px-2 py-1.5 font-mono text-12 leading-[1.333] text-[var(--text-primary)]',
         className,
       )}
     >
@@ -150,7 +150,7 @@ export function OutputLinesBlock({ lines }: { lines: readonly string[] }) {
   return (
     <div
       data-background-command-output="true"
-      className="overflow-hidden rounded-lg bg-[var(--surface-chip)] px-2 py-1.5 font-mono text-11 leading-4 text-[var(--text-secondary)]"
+      className="overflow-hidden rounded-lg bg-[var(--surface-chip)] px-2 py-1.5 font-mono text-11 leading-[1.455] text-[var(--text-secondary)]"
     >
       {lines.map((line, index) => (
         <div key={index} title={line} className="min-h-4 truncate whitespace-pre">
