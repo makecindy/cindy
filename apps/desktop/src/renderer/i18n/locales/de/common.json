@@ -16143,6 +16143,7 @@
         },
         "agent": {
           "completedNoText": "✅ Fertig (der Agent hat in dieser Runde nichts gesagt)",
+          "deliveryUnconfirmed": "Die Zustellung in Feishu konnte nicht bestätigt werden. Das Ergebnis bleibt in dieser Aufgabe. Prüfe vor einem erneuten Senden den ursprünglichen Chat und den Nachrichtenbeleg.",
           "runtimeError": "⚠️ Beim Agent ist etwas schiefgelaufen: {{error}}",
           "sendInternalError": "❌ Interner Fehler: {{error}}",
           "apiKeyMissing": "⚠️ Der Cindy AI Key ist noch nicht eingerichtet~\nVerbinde Cindy AI in der Desktop-App unter Einstellungen → Anbieter und melde dich dann wieder",

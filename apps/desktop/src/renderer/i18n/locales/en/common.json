@@ -16142,6 +16142,7 @@
         },
         "agent": {
           "completedNoText": "✅ Done (the Agent didn't say anything this turn)",
+          "deliveryUnconfirmed": "Feishu delivery could not be confirmed. The result remains in this task. Check the original chat and message receipt before resending.",
           "runtimeError": "⚠️ The Agent ran into a problem: {{error}}",
           "sendInternalError": "❌ Internal error: {{error}}",
           "apiKeyMissing": "⚠️ Cindy AI Key isn't set up yet~\nConnect Cindy AI in the desktop app under Settings → Providers, then ping me again",

@@ -16065,6 +16065,7 @@
         },
         "agent": {
           "completedNoText": "✅ 畢矣（此輪 Agent 未發一言）",
+          "deliveryUnconfirmed": "飛書送達未明，結果存於此任務。請先核原言談及訊息回執，再議補發。",
           "runtimeError": "⚠️ Agent 失手：{{error}}",
           "sendInternalError": "❌ 內裡生謬：{{error}}",
           "apiKeyMissing": "⚠️ Cindy AI Key 尚未設~\n請至桌面端「規制 → 模型供方」連接 Cindy AI，再來喚吾",

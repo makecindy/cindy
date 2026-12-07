@@ -16065,6 +16065,7 @@
         },
         "agent": {
           "completedNoText": "✅ 跑完囉（這一輪 Agent 沒說話）",
+          "deliveryUnconfirmed": "尚未確認飛書送達。結果保留在本任務中，請核對原對話和訊息回執後再決定是否補發。",
           "runtimeError": "⚠️ Agent 出狀況了：{{error}}",
           "sendInternalError": "❌ 內部出 bug 了：{{error}}",
           "apiKeyMissing": "⚠️ Cindy AI Key 還沒設定喔~\n到桌面端的「設定 → 模型供應商」連接 Cindy AI，再來 ping 我",

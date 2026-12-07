@@ -16065,6 +16065,7 @@
         },
         "agent": {
           "completedNoText": "✅ 끝났어요 (이번 턴에서 Agent가 아무 말도 하지 않았어요)",
+          "deliveryUnconfirmed": "Feishu 전달 여부를 확인하지 못했습니다. 결과는 이 작업에 남아 있습니다. 다시 보내기 전에 원래 채팅과 메시지 수신 기록을 확인하세요.",
           "runtimeError": "⚠️ Agent에 문제가 생겼어요: {{error}}",
           "sendInternalError": "❌ 내부 오류가 발생했어요: {{error}}",
           "apiKeyMissing": "⚠️ Cindy AI Key가 아직 설정되지 않았어요~\n데스크톱 앱의 설정 → 제공자에서 Cindy AI를 연결한 뒤 다시 불러 주세요",
