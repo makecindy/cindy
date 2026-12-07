@@ -12,6 +12,7 @@ import { isTransientRemoteError } from '@/device-link/remoteRetry';
 import { isWorktreeChannelNotAllowedError } from '@/session/newSessionWorktree';
 import { isOfflineInboxTransientError } from '@/session/offlineInboxIntents';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import type { RemoteSession } from '@/session/types';
 
 export interface MobileScheduleIndexEntryLike {
   scheduleId: string;
@@ -29,11 +30,14 @@ const remoteReadQueue = createPendingRemoteReadQueue({
 const trackedDevices = new Set<string>();
 const activeReplaysByDevice = new Map<string, Promise<void>>();
 const replayNeededByDevice = new Set<string>();
+const recoveryCallbacksByDevice = new Map<string, () => void>();
+const queuedReadListeners = new Set<(deviceId: string) => void>();
 
 subscribeMobileAuthOwner(() => {
   trackedDevices.clear();
   activeReplaysByDevice.clear();
   replayNeededByDevice.clear();
+  recoveryCallbacksByDevice.clear();
   remoteReadQueue.reset();
 });
 
@@ -71,6 +75,7 @@ export function enqueueMobileRemoteAttentionReplay(
   trackedDevices.add(deviceId);
   if (activeReplaysByDevice.has(deviceId)) replayNeededByDevice.add(deviceId);
   remoteReadQueue.enqueueAttention(deviceId, sessionId, intent, currentEpoch, receiptVersion);
+  for (const listener of queuedReadListeners) listener(deviceId);
 }
 
 export function clearMobileRemoteAttentionReplay(deviceId: string, sessionId: string, intent: RemoteAttentionReadIntent, incomingEpoch?: number, receiptVersion?: number): void {
@@ -92,7 +97,11 @@ export function markMobileScheduleRunsReadOptimistically(
   if ((options?.pendingReplay || options?.needsIndexScan) && activeReplaysByDevice.has(deviceId)) {
     replayNeededByDevice.add(deviceId);
   }
-  return remoteReadQueue.markScheduleRunsRead(deviceId, sessionId, runIds, options);
+  const changed = remoteReadQueue.markScheduleRunsRead(deviceId, sessionId, runIds, options);
+  if (changed && (options?.pendingReplay || options?.needsIndexScan)) {
+    for (const listener of queuedReadListeners) listener(deviceId);
+  }
+  return changed;
 }
 
 export function confirmMobileScheduleRunRead(deviceId: string, runId: string): void {
@@ -167,6 +176,15 @@ export function hasMobilePendingRemoteReadsForDevice(deviceId: string): boolean 
   return remoteReadQueue.hasPendingForDevice(deviceId);
 }
 
+export function getMobilePendingRemoteReadDevices(): string[] {
+  return [...trackedDevices].filter(hasMobilePendingRemoteReadsForDevice);
+}
+
+export function subscribeMobileRemoteReadsQueued(listener: (deviceId: string) => void): () => void {
+  queuedReadListeners.add(listener);
+  return () => { queuedReadListeners.delete(listener); };
+}
+
 export function subscribeMobileRemoteReadReplay(listener: () => void): () => void {
   return remoteReadQueue.subscribe(listener);
 }
@@ -179,10 +197,11 @@ export function resetMobileRemoteReadReplayForTests(): void {
   trackedDevices.clear();
   activeReplaysByDevice.clear();
   replayNeededByDevice.clear();
+  recoveryCallbacksByDevice.clear();
   remoteReadQueue.reset();
 }
 
-export function replayMobilePendingRemoteReadsForDevice(params: {
+type RemoteReadReplayParams = {
   deviceId: string;
   invoke: <T = unknown>(
     deviceId: string,
@@ -191,6 +210,7 @@ export function replayMobilePendingRemoteReadsForDevice(params: {
     options?: { preSend?: () => void },
   ) => Promise<T>;
   isStillCurrent: () => boolean;
+  reconcileActivity?: boolean;
   loadScheduleIndex?: (
     deviceId: string,
     maker: Pick<MobileMakerTransport, 'schedule'>,
@@ -198,18 +218,51 @@ export function replayMobilePendingRemoteReadsForDevice(params: {
   ) => Promise<ReadonlyMap<string, Pick<MobileScheduleIndexEntryLike, 'scheduleId' | 'unreadRunIds'>>>;
   onScheduleRunConfirmed?: (deviceId: string, scheduleId: string) => void;
   onScheduleReadProgressed?: (deviceId: string) => void;
-}): Promise<void> {
+};
+
+export function replayMobilePendingRemoteReadsForDevice(params: RemoteReadReplayParams): Promise<void> {
   const { deviceId, invoke, isStillCurrent, loadScheduleIndex, onScheduleRunConfirmed, onScheduleReadProgressed } = params;
   if (!deviceId || !remoteReadQueue.hasPendingForDevice(deviceId)) return Promise.resolve();
   const existing = activeReplaysByDevice.get(deviceId);
-  if (existing) return existing;
+  if (existing) {
+    if (params.reconcileActivity) {
+      recoveryCallbacksByDevice.set(deviceId, () => {
+        if (isStillCurrent()) void replayMobilePendingRemoteReadsForDevice(params);
+      });
+    }
+    return existing;
+  }
   const owner = getMobileAuthOwner();
   const valid = () => isMobileAuthOwnerCurrent(owner) && isStillCurrent();
   const maker = createMobileMakerTransport({ deviceId, invoke, isCurrent: valid });
 
   const run = (async () => {
-    let scheduleProgressed = false;
     const scheduleEntries = remoteReadQueue.getPendingScheduleReads(deviceId);
+    const attentionEntries = remoteReadQueue.getPendingAttention(deviceId);
+    const scanSessions = scheduleEntries.filter(entry => entry.needsIndexScan).map(entry => entry.sessionId);
+    if (params.reconcileActivity && (attentionEntries.length > 0 || scanSessions.length > 0)) {
+      try {
+        const snapshotEpoch = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+        const snapshot = await maker.listActiveSessions();
+        if (!valid()) return;
+        const rows = Array.isArray(snapshot) ? snapshot : snapshot?.sessions;
+        if (!Array.isArray(rows)) return;
+        const byId = new Map(rows.map(row => [row.sessionId, row]));
+        const freshSessions = new Map<string, RemoteSession>();
+        const sessionIds = new Set([...attentionEntries.map(entry => entry.sessionId), ...scanSessions]);
+        for (const sessionId of sessionIds) {
+          const row = byId.get(sessionId);
+          if (row?.isTurnRunning || (row && 'activityCompletionToken' in row && row.activityCompletionToken)) continue;
+          const session = await maker.getSession(sessionId);
+          if (!valid()) return;
+          if (session?.id === sessionId) freshSessions.set(sessionId, session);
+        }
+        remoteSessionStore.setActiveSessionSnapshots(deviceId, snapshot, snapshotEpoch, { sessionIds, freshSessions });
+      } catch {
+        return;
+      }
+    }
+    let scheduleProgressed = false;
     for (const entry of scheduleEntries) {
       if (!valid()) return;
       const runIdsToSend = new Set(entry.runIds);
@@ -269,7 +322,6 @@ export function replayMobilePendingRemoteReadsForDevice(params: {
       }
     }
 
-    const attentionEntries = remoteReadQueue.getPendingAttention(deviceId);
     for (const entry of attentionEntries) {
       if (!valid()) return;
       const { sessionId, receiptId } = entry;
@@ -317,7 +369,11 @@ export function replayMobilePendingRemoteReadsForDevice(params: {
   })().finally(() => {
     if (activeReplaysByDevice.get(deviceId) === run) {
       activeReplaysByDevice.delete(deviceId);
-      if (replayNeededByDevice.delete(deviceId) && valid() && remoteReadQueue.hasPendingForDevice(deviceId)) {
+      const recover = recoveryCallbacksByDevice.get(deviceId);
+      recoveryCallbacksByDevice.delete(deviceId);
+      const repeat = replayNeededByDevice.delete(deviceId);
+      if (recover) recover();
+      else if (repeat && valid() && remoteReadQueue.hasPendingForDevice(deviceId)) {
         void replayMobilePendingRemoteReadsForDevice(params);
       }
     }

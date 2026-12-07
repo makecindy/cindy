@@ -193,6 +193,7 @@ import {
   invalidateScheduleIndexesAfterLinkRecovery,
 } from '@/session/scheduleIndex';
 import { isTransientRemoteError } from '@/device-link/remoteRetry';
+import { useMobileRemoteReadRecovery } from '@/session/useMobileRemoteReadRecovery';
 import {
   runSessionMessagesSnapshotSingleFlight,
   runSessionPendingInteractionsSnapshotSingleFlight,
@@ -3151,6 +3152,15 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   const getDevicePresenceEpoch = useCallback((deviceId: string): number => (
     capturePresenceAvailabilityEpoch(deviceAvailabilityEpochsRef.current, deviceId)
   ), []);
+
+  const getReadRecoveryGeneration = useCallback((deviceId: string) => {
+    const client = clientRef.current;
+    if (!client || !canUsePeerData(client, deviceId) || revokedDevicesStore.has(deviceId)
+      || client.isOutboundExplicitlyClosed(deviceId) || presenceAvailableByDeviceRef.current.get(deviceId) === false) return undefined;
+    return JSON.stringify([connectionEpochFor(deviceId), getDevicePresenceEpoch(deviceId)]);
+  }, [connectionEpochFor, getDevicePresenceEpoch]);
+  useMobileRemoteReadRecovery(invoke, getReadRecoveryGeneration,
+    JSON.stringify([status, connectionEpoch, crossAccountState.status, crossAccountState.connectionEpoch, availabilityVersion]));
 
   const sharedTaskConnection = useMemo<DeviceLinkConnectionState>(() => (
     clientRef.current && clientRef.current.crossAccountConnection() !== clientRef.current

@@ -206,7 +206,6 @@ const attentionEraBySession = new Map<string, number>();
 const inflightReceiptSessions = new Map<string, {
   deviceId: string;
   era: number;
-  receiptClass: RemoteReceiptClass;
   ownsSuppression: boolean;
 }>();
 
@@ -356,7 +355,7 @@ function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass):
   const owner = getDataOwnerGeneration();
   const active = inflightReceiptSessions.get(sessionId);
   if (active?.ownsSuppression && active.deviceId === deviceId && active.era === attentionEraOf(sessionId)
-    && RECEIPT_CLASS_RANK[active.receiptClass] > RECEIPT_CLASS_RANK[receiptClass]) return;
+    && !getRemoteSessionActivity(sessionId, deviceId)) return;
   const wireIntent: AttentionClearIntent = receiptClass === 'passive' ? 'passive' : 'explicit';
   // Optimistically clear the remote terminal dot locally right away (0ms) so the sidebar
   // does not wait for the tunnel round-trip; stale host replays are suppressed by fingerprint
@@ -365,7 +364,7 @@ function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass):
   // 在飞登记 + era 快照:退避重试期间若被控端产生新未读(era 变化),下一次尝试前
   // 中止本回执(旧回执不得清掉重试窗口内新产生的未读),按降级语义重新入队。
   const eraAtSend = attentionEraOf(sessionId);
-  const attempt = { deviceId, era: eraAtSend, receiptClass, ownsSuppression: settleActivity !== undefined };
+  const attempt = { deviceId, era: eraAtSend, ownsSuppression: settleActivity !== undefined };
   inflightReceiptSessions.set(sessionId, attempt);
   pendingActivitySigSeen.set(sessionId, remoteActivitySigOf(sessionId, deviceId));
   const isCurrentAttempt = (): boolean => isDataOwnerGenerationCurrent(owner)

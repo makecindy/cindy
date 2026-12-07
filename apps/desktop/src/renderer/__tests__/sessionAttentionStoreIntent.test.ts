@@ -554,27 +554,28 @@ describe('clearSystemSessionAttention 的远程路由', () => {
     }
   });
 
-  it('ignores a late permanent rejection after a second clear of the same completion', async () => {
+  it.each(['explicit', 'passive'] as const)('coalesces repeated clears of the same completion (%s first)', async intent => {
     seedRemote();
     const completed = { sessionId: 'rs1', phase: 'completed', attention: true, compactDetail: 'Done', completionToken: 'overlap' };
     applyRemoteSessionActivity('dev1', completed);
-    let rejectFirst!: (error: Error) => void;
-    let resolveSecond!: () => void;
+    let resolveFirst!: () => void;
     deviceLinkInvokeMock
-      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectFirst = reject; }))
-      .mockImplementationOnce(() => new Promise(resolve => { resolveSecond = resolve; }));
+      .mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }))
+      .mockRejectedValueOnce(new Error('PERMISSION_DENIED'));
     try {
+      setRemoteReceiptDisplayReady('rs1', true);
+      clearSystemSessionAttention('rs1', intent);
+      noteRemoteSessionSyncCompleted('rs1', noteRemoteSessionSyncStarted('rs1'));
       clearSystemSessionAttention('rs1', 'explicit');
-      clearSystemSessionAttention('rs1', 'explicit');
-      rejectFirst(new Error('PERMISSION_DENIED'));
-      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(deviceLinkInvokeMock).toHaveBeenCalledExactlyOnceWith('dev1', 'notification:clear-session-attention', ['rs1', intent]);
       expect(getRemoteSessionActivity('rs1', 'dev1')).toBeUndefined();
-      resolveSecond();
+      resolveFirst();
       await new Promise(resolve => setTimeout(resolve, 0));
       applyRemoteSessionActivity('dev1', completed);
       expect(getRemoteSessionActivity('rs1', 'dev1')).toBeUndefined();
     } finally {
-      resolveSecond?.();
+      resolveFirst?.();
+      deviceLinkInvokeMock.mockReset().mockResolvedValue(undefined);
       removeRemoteSessionActivityEntry('rs1', 'dev1');
     }
   });

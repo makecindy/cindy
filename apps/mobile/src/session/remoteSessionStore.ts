@@ -786,7 +786,10 @@ let nextSessionAttentionReceiptVersion = 0;
 function readSessionActivityMarker(sessionId: string): string | undefined {
   const deviceId = sessionDeviceIndex.get(sessionId);
   const shard = deviceId ? shards.get(deviceId) : undefined;
-  const session = shard?.sessions.find((item) => item.id === sessionId);
+  return sessionActivityMarker(shard?.sessions.find((item) => item.id === sessionId));
+}
+
+function sessionActivityMarker(session: RemoteSession | undefined): string | undefined {
   if (!session || !session.updatedAt) return undefined;
   return `${session.updatedAt}\u0000${session._count?.messages ?? ''}`;
 }
@@ -5364,6 +5367,7 @@ export const remoteSessionStore = {
     deviceId: string,
     response: unknown,
     activityEpochAtFetchStart = makerActivityEpoch,
+    scope?: { sessionIds: ReadonlySet<string>; freshSessions: ReadonlyMap<string, RemoteSession> },
   ): void {
     // Only the opted-in v2 envelope asserts a complete runtime list. Legacy
     // arrays can come from old hosts, where absence must retain its old meaning.
@@ -5381,6 +5385,7 @@ export const remoteSessionStore = {
     for (const item of list) {
       if (!isRecord(item)) continue;
       const sessionId = readString(item, 'sessionId');
+      if (scope && (!sessionId || !scope.sessionIds.has(sessionId))) continue;
       if (sessionId && typeof item.isTurnRunning === 'boolean') {
         if (!sessionStateWriteAllowed(sessionId, deviceId)) continue;
         snapshotStates.set(sessionId, {
@@ -5441,7 +5446,7 @@ export const remoteSessionStore = {
                 suppression,
               );
             } else if (!suppression.confirmed && suppression.phase === activityPhase && suppression.sessionMarker) {
-              const liveMarker = readSessionActivityMarker(sessionId);
+              const liveMarker = scope ? sessionActivityMarker(scope.freshSessions.get(sessionId)) : readSessionActivityMarker(sessionId);
               shouldSuppress = liveMarker !== undefined && liveMarker === suppression.sessionMarker;
             }
           }
@@ -5478,7 +5483,7 @@ export const remoteSessionStore = {
       }
     }
     if (completeResponse) {
-      for (const sessionId of sessionDeviceIndex.keys()) {
+      for (const sessionId of scope?.sessionIds ?? sessionDeviceIndex.keys()) {
         if (!sessionStateWriteAllowed(sessionId, deviceId) || snapshotStates.has(sessionId)
           || (sessionMakerActivityEpochs.get(sessionId) ?? 0) > activityEpochAtFetchStart) continue;
         // A runtime absent from a complete host snapshot has ended. Do not

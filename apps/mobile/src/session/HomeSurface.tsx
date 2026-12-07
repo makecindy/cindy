@@ -413,14 +413,13 @@ import {
 import { normalizeScheduleList } from '@/scheduler/scheduleModel';
 import { isWorktreeChannelNotAllowedError } from '@/session/newSessionWorktree';
 import { markSessionScheduleRunsRead } from '@/session/scheduleRunRead';
-import { loadSharedSessionScheduleIndex, sessionMayHaveScheduleRuns } from '@/session/scheduleIndex';
+import { sessionMayHaveScheduleRuns } from '@/session/scheduleIndex';
 import {
   clearMobilePendingRemoteReadsForDevice,
   filterMobileScheduleIndexWithOptimisticReads,
   getAllOptimisticallyReadMobileRunIds,
   getMobileRemoteReadReplayVersion,
   reconcileMobileScheduleUnreadRuns,
-  replayMobilePendingRemoteReadsForDevice,
   subscribeMobileRemoteReadReplay,
 } from '@/session/remoteReadReplay';
 import type { OfflineInboxReplayRejectReason } from '@cindy/maker-shared/offline-inbox-intent';
@@ -1271,28 +1270,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     expectedAccountGeneration: number,
     expectedHomeSyncGeneration: number,
   ) => {
-    void replayMobilePendingRemoteReadsForDevice({
-      deviceId,
-      invoke,
-      isStillCurrent: () =>
-        homeAccountGenerationRef.current === expectedAccountGeneration &&
-        isCurrentHomeSyncTarget(deviceId, expectedHomeSyncGeneration),
-      loadScheduleIndex: (targetDeviceId, maker, isActive) =>
-        loadSharedSessionScheduleIndex(targetDeviceId, maker, isActive),
-      onScheduleRunConfirmed: (targetDeviceId, scheduleId) => {
-        remoteScheduleEventStore.apply(targetDeviceId, { type: 'read', scheduleId });
-      },
-      onScheduleReadProgressed: (targetDeviceId) => {
-        const deviceSessionIds = remoteSessionStore
-          .getSessions()
-          .filter((session) => session.deviceLinkDeviceId === targetDeviceId || session.canonicalDeviceId === targetDeviceId)
-          .map((session) => session.id);
-        refreshDeviceScheduleIndexRef.current?.(targetDeviceId, deviceSessionIds, {
-          accountGeneration: expectedAccountGeneration,
-          homeSyncGeneration: expectedHomeSyncGeneration,
-        });
-      },
-    });
     if (getMobileOfflineInboxIntentsForDevice(deviceId).length === 0) return;
     let scheduleLookupPromise:
       | Promise<{ ok: true; activeSessionIds: Set<string> } | { ok: false; transient: boolean }>
@@ -1429,11 +1406,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     });
   }, [homeCacheUserId, invoke, isCurrentHomeSyncTarget, t]);
 
-  const refreshDeviceScheduleIndexRef = useRef<((
-    deviceId: string,
-    sessionIds: readonly string[],
-    options?: { accountGeneration?: number; homeSyncGeneration?: number },
-  ) => void) | null>(null);
   const refreshDeviceScheduleIndex = useCallback((
     deviceId: string,
     sessionIds: readonly string[],
@@ -1488,7 +1460,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         // 网络失败时保留旧数据,不清零已有徽标——数据清零只应由明确的"已读"事件触发。
       });
   }, [accountGeneration, invoke, isCurrentHomeSyncTarget, markHomeScheduleIndexDirty]);
-  refreshDeviceScheduleIndexRef.current = refreshDeviceScheduleIndex;
 
   const hydrateDeviceSessionsOnce = useCallback((
     device: DeviceView,

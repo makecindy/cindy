@@ -20,6 +20,7 @@ import {
 } from '@/session/remoteReadReplay';
 import { markDeviceAccessRevoked, clearDeviceAccessRevoked } from '@/device-link/accessRevoked';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { useMobileRemoteReadRecovery } from '@/session/useMobileRemoteReadRecovery';
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -39,7 +40,10 @@ vi.mock('@react-native-async-storage/async-storage', () => {
     removeItem: async (key: string) => { values.delete(key); },
   } };
 });
-vi.mock('react-native', () => ({ Alert: { alert: vi.fn() }, Platform: { OS: 'ios' } }));
+vi.mock('react-native', () => ({
+  Alert: { alert: vi.fn() }, Platform: { OS: 'ios' },
+  AppState: { currentState: 'active', addEventListener: () => ({ remove: () => undefined }) },
+}));
 vi.mock('react-i18next', async (original) => ({
   ...await original<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (key: string) => key }),
@@ -536,23 +540,25 @@ describe('task list mark-read', () => {
     });
     expect(remoteSessionStore.getSessionLiveActivity('task')).toBeNull();
 
-    // Reconnect replays both the schedule run read and the attention clear.
-    offline = false;
+    const getReadyGeneration = () => offline ? undefined : 'reconnected';
+    function ConnectionOnly({ version }: { version: string }) {
+      useMobileRemoteReadRecovery(mocks.invoke as RemoteInvoke, getReadyGeneration, version);
+      return null;
+    }
+    act(() => root.render(createElement(ConnectionOnly, { version: 'offline' })));
+    expect(mocks.invoke).not.toHaveBeenCalled();
     mocks.invoke.mockImplementation(async (_device: string, channel: string) => {
-      if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
+      if (channel === 'maker:list-active') return {
+        format: 'active-sessions-v2', sessions: [{ sessionId: 'task', isTurnRunning: false,
+          activityPhase: 'completed', activityAttention: true, activityCompletionToken: 'tok-offline-1' }],
+      };
       return [];
     });
-    const onScheduleReadProgressed = vi.fn();
-    await replayMobilePendingRemoteReadsForDevice({
-      deviceId: 'host',
-      invoke: mocks.invoke as RemoteInvoke,
-      isStillCurrent: () => true,
-      loadScheduleIndex: (deviceId, maker, isActive) => loadSharedSessionScheduleIndex(deviceId, maker, isActive),
-      onScheduleReadProgressed,
-    });
-    expect(mocks.invoke).toHaveBeenCalledWith('host', 'maker:schedule:mark-run-read', ['run-offline-1']);
+    offline = false;
+    await act(async () => root.render(createElement(ConnectionOnly, { version: 'reconnected' })));
+    expect(mocks.invoke).toHaveBeenCalledWith('host', 'maker:schedule:mark-run-read', ['run-offline-1'], { preSend: expect.any(Function) });
     expect(mocks.invoke).toHaveBeenCalledWith('host', 'notification:clear-session-attention', ['task', 'explicit'], { preSend: expect.any(Function) });
-    expect(onScheduleReadProgressed).toHaveBeenCalledWith('host');
+    expect(hasMobilePendingRemoteReadsForDevice('host')).toBe(false);
   });
 
   it('cancels queued offline attention replay when a genuinely new completion arrives before reconnect', async () => {
@@ -592,6 +598,35 @@ describe('task list mark-read', () => {
       isStillCurrent: () => true,
     });
     expect(mocks.invoke).not.toHaveBeenCalled();
+  });
+
+  it('does not clear a newer tokenless completion discovered during reconnect with no home screen', async () => {
+    const original = { ...task, deviceLinkDeviceId: 'host', updatedAt: '2026-12-07T00:01:00Z', _count: { messages: 2 } } as RemoteSession;
+    remoteSessionStore.setDeviceSessions('host', 'Host', [original]);
+    remoteSessionStore.applySessionActivity('host', { sessionId: 'task', phase: 'completed', attention: true });
+    function Probe() {
+      actions = useSessionListActions({ isDeviceOffline: () => true });
+      return null;
+    }
+    act(() => root.render(createElement(Probe)));
+    await markRead(original);
+    expect(remoteSessionStore.getSessionLiveActivity('task')).toBeNull();
+
+    mocks.invoke.mockImplementation(async (_device: string, channel: string) => {
+      if (channel === 'maker:list-active') return { format: 'active-sessions-v2', sessions: [
+        { sessionId: 'task', isTurnRunning: false, activityPhase: 'completed', activityAttention: true },
+      ] };
+      if (channel === 'local-db:sessions:get') return { ...original, updatedAt: '2026-12-07T00:02:00Z', _count: { messages: 4 } };
+      throw new Error('Unexpected replay write');
+    });
+    function ConnectionOnly() {
+      useMobileRemoteReadRecovery(mocks.invoke as RemoteInvoke, () => 'reconnected', 'reconnected');
+      return null;
+    }
+    await act(async () => root.render(createElement(ConnectionOnly)));
+    expect(mocks.invoke.mock.calls.map(call => call[1])).toEqual(['maker:list-active', 'local-db:sessions:get']);
+    expect(remoteSessionStore.getSessionLiveActivity('task')).toMatchObject({ attention: true });
+    expect(hasMobilePendingRemoteReadsForDevice('host')).toBe(false);
   });
 
   it.each([false, true])('rolls back a permanently rejected replay only while its unread activity is still suppressed (host read: %s)', async hostRead => {
