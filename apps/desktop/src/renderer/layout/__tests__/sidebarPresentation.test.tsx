@@ -385,6 +385,34 @@ it('treats a redirect-to-task gateway as a task frame for retraction', () => {
   }
 });
 
+// Codex P1：伙伴首页 /bots/:botId 当帧就把 URL 换成 /bots/:botId/session/:id，
+// 中间帧按无侧栏页面处理会让窗口先收窄、目的地再按被动落地跳过恢复展开。
+it('treats the bot home as a handoff gateway unless it stays on the page', () => {
+  expect(isTaskSessionHandoffRoute('/bots/bot-a')).toBe(true);
+  // 结尾斜杠同样会匹配路由，归一后仍算网关。
+  expect(isTaskSessionHandoffRoute('/bots/bot-a/')).toBe(true);
+  // 设置抽屉与新建弹窗留在本页，是真的没有侧栏的页面。
+  expect(isTaskSessionHandoffRoute('/bots/bot-a', '?settings=1')).toBe(false);
+  expect(isTaskSessionHandoffRoute('/bots/bot-a', '?add=1')).toBe(false);
+  // /bots 下的静态段不是某位伙伴的首页。
+  for (const pathname of ['/bots', '/bots/list', '/bots/roster', '/bots/market',
+    '/bots/groups', '/bots/remote', '/bots/groups/group-a', '/bots/remote/dev-a/bot-a']) {
+    expect(isTaskSessionHandoffRoute(pathname)).toBe(false);
+  }
+  expect(isTasklessPageRoute('/bots/bot-a')).toBe(false);
+  expect(isTasklessPageRoute('/bots/bot-a', '?settings=1')).toBe(true);
+  expect(isTasklessPageRoute('/bots/bot-a', '?add=1')).toBe(true);
+});
+
+// Codex P2：`#/cc-agent/<id>/` 结尾斜杠仍然匹配 :sessionId 路由，切分后却把 nested
+// 当成空串，任务路由被判成无侧栏页面，启动恢复的右栏于是跳过原生展开。
+it('normalizes a trailing slash before classifying the route', () => {
+  expect(isTaskSessionRoute('/cc-agent/session-a/')).toBe(true);
+  expect(isTasklessPageRoute('/cc-agent/session-a/')).toBe(false);
+  expect(isTaskSessionRoute('/bots/bot-a/session/session-a/')).toBe(true);
+  expect(isTasklessPageRoute('/')).toBe(false);
+});
+
 it('keeps the reveal marker while a task route is still loading', () => {
   for (const pathname of ['/cc-agent/session-b', '/bots/bot-a/session/session-b',
     '/bots/remote/dev-a/bot-a', '/bots/remote/dev-a/bot-a/session/session-b']) {

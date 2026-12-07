@@ -45,6 +45,7 @@ const NON_SESSION_SEGMENTS = new Set(['new', 'new-dialogue', 'scheduled', 'files
  * 的判据。启动恢复与从无侧栏路由落地是两条不同的路，见 `useSidebarPresentation`。
  */
 export function isTaskSessionRoute(pathname: string, search = ''): boolean {
+  pathname = normalizePathname(pathname);
   if (BOT_SESSION_ROUTE.test(pathname)) return true;
   // 服务器群聊 `/bots/groups/:id` 自己声明右栏宿主（虚拟任务 `bot-group:<id>`），
   // 冷开或从列表进入时跟任务会话一样有可恢复的右栏记忆。私聊形态
@@ -76,7 +77,8 @@ export function keepsRevealMarkerOnEmptySession(pathname: string, search = ''): 
  * 伙伴聊天的任务路由：`/bots/:botId/session/:sessionId` 与
  * `/bots/remote/:deviceId/:botId/session/:sessionId`。两个视图都渲染带右栏的
  * `CCAgentSessionView`，所以冷启动落在这里时跟任务会话一样有可恢复的右栏记忆；
- * `/bots/:botId`、`/bots/:botId/history/:id` 等不是。
+ * `/bots/:botId`（伙伴首页）、`/bots/:botId/history/:id` 等不是任务路由；
+ * 伙伴首页是「马上换成 /bots/:botId/session/:id」的网关，见 `isTaskSessionHandoffRoute`。
  */
 const BOT_SESSION_ROUTE = /^\/bots\/(?:[^/]+\/session\/[^/]+|remote\/[^/]+\/[^/]+\/session\/[^/]+)$/;
 
@@ -85,6 +87,17 @@ const REMOTE_BOT_HOME_ROUTE = /^\/bots\/remote\/[^/]+\/[^/]+$/;
 
 /** 服务器群聊：`/bots/groups/:groupId`，`BotGroupChatView` 用 `bot-group:<id>` 声明右栏宿主。 */
 const BOT_GROUP_CHAT_ROUTE = /^\/bots\/groups\/[^/]+$/;
+
+/** `/bots/:botId` 这类单段路由；静态段由 `BOT_STATIC_SEGMENTS` 排掉。 */
+const BOT_SINGLE_SEGMENT_ROUTE = /^\/bots\/([^/]+)$/;
+
+/** `/bots` 下的静态页面段：伙伴列表、阵容、市场、群聊、远程伙伴都不是某位伙伴的首页。 */
+const BOT_STATIC_SEGMENTS = new Set(['list', 'roster', 'market', 'groups', 'remote']);
+
+/** 结尾斜杠（`#/cc-agent/<id>/`）不影响路由匹配，判断前先归一。 */
+function normalizePathname(pathname: string): string {
+  return pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+}
 
 /** 群聊里的私聊形态：同一个路由，但视图不声明右栏宿主(`BotGroupChatView` 的 `direct`)。 */
 function isDirectConversationSearch(search: string): boolean {
@@ -119,14 +132,24 @@ const TRANSIENT_STARTUP_PATTERNS = [
  * 它们本身不是任务会话，但挂载当帧就 navigate 到 `/cc-agent/:sessionId`；把这一帧按
  * 无侧栏页面处理，会让刚展开的窗口在换页前被收窄（审查 P1）。
  */
-export function isTaskSessionHandoffRoute(pathname: string): boolean {
-  return TRANSIENT_STARTUP_PATTERNS.some((pattern) => pattern.test(pathname));
+export function isTaskSessionHandoffRoute(pathname: string, search = ''): boolean {
+  pathname = normalizePathname(pathname);
+  if (TRANSIENT_STARTUP_PATTERNS.some((pattern) => pattern.test(pathname))) return true;
+  // 伙伴首页 `/bots/:botId` 在激活且没开设置/新建弹窗时，当帧就把 URL 换成
+  // `/bots/:botId/session/:id`（BotsHomeView）。把这一帧当无侧栏页面，切换时窗口
+  // 会先收窄、目的地再按「被动落地」处理，存档开着的右栏就挤在窄窗里。
+  // `?settings=1`（设置抽屉）与 `?add=1`（新建弹窗）留在本页，是真的无侧栏页面。
+  const single = BOT_SINGLE_SEGMENT_ROUTE.exec(pathname);
+  if (!single || BOT_STATIC_SEGMENTS.has(single[1])) return false;
+  const params = new URLSearchParams(search);
+  return params.get('settings') !== '1' && params.get('add') !== '1';
 }
 
 export function isTasklessPageRoute(pathname: string, search = ''): boolean {
-  if (!pathname || TRANSIENT_STARTUP_PATHS.has(pathname)) return false;
-  if (TRANSIENT_STARTUP_PATTERNS.some((pattern) => pattern.test(pathname))) return false;
-  return !isTaskSessionRoute(pathname, search);
+  const normalized = normalizePathname(pathname);
+  if (!normalized || TRANSIENT_STARTUP_PATHS.has(normalized)) return false;
+  if (isTaskSessionHandoffRoute(normalized, search)) return false;
+  return !isTaskSessionRoute(normalized, search);
 }
 
 /** Hold the old layout while native geometry crosses the IPC/compositor boundary. */
