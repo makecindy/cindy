@@ -1670,6 +1670,115 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     expect(ends).toHaveLength(1);
   });
 
+  it('Pi 结算双快照：error 与 done 带同一份 usage 时只计一次，不重复求和不重复行（Codex P2）', () => {
+    const nowRef = { t: 100 };
+    const { tr, starts, ends } = makeTranslator(nowRef);
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    nowRef.t = 2_600;
+    const settleSnapshot = {
+      input_tokens: 100,
+      output_tokens: 50,
+      segments: [
+        { id: 'seg1', model: 'm', inputTokens: 60, outputTokens: 30 },
+        { id: 'seg2', model: 'm', inputTokens: 40, outputTokens: 20 },
+      ],
+    };
+    tr.handleEvent({ type: 'error', data: { isTerminal: true, usage: settleSnapshot } });
+    nowRef.t = 2_610;
+    tr.handleEvent({ type: 'done', data: { usage: settleSnapshot } });
+    expect(ends).toEqual([
+      {
+        sessionId: 's1',
+        agent: 'claude-code',
+        model: 'opus',
+        durationMs: 2_500,
+        endReason: 'error',
+        usage: {
+          inputTokens: 100,
+          outputTokens: 50,
+          requests: [
+            { id: 'seg1', model: 'm', inputTokens: 60, outputTokens: 30 },
+            { id: 'seg2', model: 'm', inputTokens: 40, outputTokens: 20 },
+          ],
+        },
+      },
+    ]);
+  });
+
+  it('挂起 error 后随无用量的 done：保留 error 自带用量，不丢快照', () => {
+    const nowRef = { t: 100 };
+    const { tr, starts, ends } = makeTranslator(nowRef);
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    nowRef.t = 2_600;
+    tr.handleEvent({
+      type: 'error',
+      data: {
+        isTerminal: true,
+        usage: { inputTokens: 7, outputTokens: 3, segments: [{ id: 'seg9', model: 'm', inputTokens: 7, outputTokens: 3 }] },
+      },
+    });
+    nowRef.t = 2_610;
+    tr.handleEvent({ type: 'done', data: { status: 'failed' } });
+    expect(ends).toEqual([
+      {
+        sessionId: 's1',
+        agent: 'claude-code',
+        model: 'opus',
+        durationMs: 2_500,
+        endReason: 'error',
+        usage: {
+          inputTokens: 7,
+          outputTokens: 3,
+          requests: [{ id: 'seg9', model: 'm', inputTokens: 7, outputTokens: 3 }],
+        },
+      },
+    ]);
+  });
+
+  it('mergeTurnUsage 行拼接：跨续发边界两侧分段原样拼接，聚合按增量求和', () => {
+    const nowRef = { t: 100 };
+    const { tr, starts, ends } = makeTranslator(nowRef);
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    tr.handleEvent({
+      type: 'done',
+      turnContinuationId: 0,
+      data: {
+        usage: {
+          inputTokens: 100,
+          outputTokens: 40,
+          segments: [{ id: 'req-a', model: 'm', inputTokens: 100, outputTokens: 40 }],
+        },
+      },
+    });
+    tr.handleEvent({
+      type: 'done',
+      data: {
+        usage: {
+          inputTokens: 150,
+          outputTokens: 90,
+          segments: [{ id: 'req-b', model: 'm', inputTokens: 150, outputTokens: 90 }],
+        },
+      },
+    });
+    expect(ends).toEqual([
+      {
+        sessionId: 's1',
+        agent: 'claude-code',
+        model: 'opus',
+        durationMs: 0,
+        endReason: 'completed',
+        usage: {
+          inputTokens: 250,
+          outputTokens: 130,
+          requests: [
+            { id: 'req-a', model: 'm', inputTokens: 100, outputTokens: 40 },
+            { id: 'req-b', model: 'm', inputTokens: 150, outputTokens: 90 },
+          ],
+        },
+      },
+    ]);
+  });
+
   it('终态 error 后无 done:grace 超时按 error 无用量收尾,迟到 done 不再开尾', () => {
     const nowRef = { t: 100 };
     const { tr, starts, ends } = makeTranslator(nowRef);

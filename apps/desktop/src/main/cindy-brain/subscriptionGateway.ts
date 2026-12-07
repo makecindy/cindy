@@ -1361,7 +1361,10 @@ function mergeTurnUsage(
   right = compact(right);
   if (!left) return right;
   if (!right) return left;
-  const requests = [...(left.requests ?? []), ...(right.requests ?? [])];
+  const requests: NonNullable<GhostEventTurnEndData['usage']>['requests'] = [
+    ...(left.requests ?? []),
+    ...(right.requests ?? []),
+  ];
   const merged = {
     inputTokens: (left.inputTokens ?? 0) + (right.inputTokens ?? 0),
     outputTokens: (left.outputTokens ?? 0) + (right.outputTokens ?? 0),
@@ -1452,7 +1455,7 @@ export class GhostTurnTranslator {
         this.finish(
           base,
           this.pendingEndReason ?? 'completed',
-          mergeTurnUsage(mergeTurnUsage(this.continuationUsage, this.pendingUsage), usage),
+          mergeTurnUsage(this.continuationUsage, usage ?? this.pendingUsage),
         );
         return;
       }
