@@ -9,7 +9,7 @@ import path from 'node:path';
 import { getSupportedThinkingLevels, type Model } from '@earendil-works/pi-ai';
 import { streamSimple } from '@earendil-works/pi-ai/api/anthropic-messages';
 
-import { BUNDLED_CATALOG, PROVIDER_MODEL_CATALOG, providerModelRecord, buildUserProvider, providerPresetOAuth, parseModelsListResponse, mergeDiscoveredRuntimeModels, type Catalog } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, PROVIDER_MODEL_CATALOG, providerModelRecord, buildUserProvider, providerPresetOAuth, providerPresetOAuthRuntimes, parseModelsListResponse, mergeDiscoveredRuntimeModels, type Catalog } from '@cindy/model-providers';
 
 // Skill discovery is covered by managed-skills.test.ts, not this runtime/auth fixture.
 vi.mock('../managed-skills.js', () => ({
@@ -72,14 +72,21 @@ type Cfg = Parameters<typeof buildPiNativeProvidersFromConfigs>[0][number];
 
 // The Desktop Messages SDK and the separately shipped Pi executable serialize
 // requests independently. Verify the actual bytes from both regional presets.
-it.each(['minimax-cn', 'minimax-global'])('serializes every declared M4 effort on %s', async id => {
+it.each([
+  ['minimax-cn', 'apiKey'], ['minimax-global', 'apiKey'],
+  ['minimax-cn', 'oauth'], ['minimax-global', 'oauth'],
+] as const)('serializes every declared M4 effort on %s with %s', async (id, method) => {
   const preset = BUNDLED_CATALOG.presets!.find(item => item.id === id)!;
-  const runtime = preset.runtimes.pi!;
-  const config = { id: 'saved', name: preset.name, runtimes: { pi: { ...runtime, catalogPresetId: id } } };
+  const runtime = (method === 'oauth' ? providerPresetOAuthRuntimes(preset) : preset.runtimes).pi!;
+  const auth = method === 'oauth' ? { method, oauth: providerPresetOAuth(id)! } : { method };
+  const config = { id: 'saved', name: preset.name, auth, runtimes: { pi: { ...runtime, catalogPresetId: id } } };
+  const proxy = 'http://127.0.0.1:18765';
   const projected = buildUserProvider(config, BUNDLED_CATALOG);
   const provider = buildPiNativeProvidersFromConfigs([config], () => 'fixture', undefined, undefined,
-    { ...BUNDLED_CATALOG, providers: [projected] }).providers[0];
+    { ...BUNDLED_CATALOG, providers: [projected] }, proxy).providers[0];
   const native = provider.models.find(row => row.id === 'MiniMax-M4')!;
+  expect(native.requiredThinkingDefault).toBe('max');
+  expect(native.baseUrl ?? provider.baseUrl).toBe(method === 'oauth' ? proxy : runtime.baseUrl);
   const flash = provider.models.find(row => row.id === 'MiniMax-M3.1-Flash')!;
   expect(flash.compat?.forceAdaptiveThinking).toBe(true);
   expect(flash.requiredThinkingDefault).toBeUndefined();

@@ -601,7 +601,7 @@ export function buildPiNativeProvidersFromConfigs(
             !explicitRoute?.requestPath && !rt.requestPath) {
           const upstream = modelBaseUrl ?? rt.baseUrl;
           const mainland = officialPiRouteMatches('minimax-cn', upstream, 'anthropic-messages');
-          if (authMethod !== 'oauth' && (mainland || officialPiRouteMatches('minimax', upstream, 'anthropic-messages'))) {
+          if (mainland || officialPiRouteMatches('minimax', upstream, 'anthropic-messages')) {
             const selectedLevels = m.reasoningEfforts?.filter(level => level !== 'minimal');
             const levels = selectedLevels?.length ? selectedLevels : ['low', 'medium', 'high', 'xhigh', 'max'] as const;
             spec.reasoning = true;
