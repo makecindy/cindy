@@ -119,6 +119,24 @@ describe('remoteLampOf', () => {
       remoteProjectsStore.removeDevice('orca-host');
     }
   });
+  it('rolls running Worker activity into its Lead even when the source is absent from visible rows', () => {
+    const host = 'hidden-worker-host';
+    const worker = {
+      id: 'hidden-worker', status: 'active', title: 'Worker', orcaRole: 'worker', orcaLeadSessionId: 'lead',
+      source: 'cindy-make', workspaceKind: 'project', workingDir: '/project',
+    } as Session;
+    remoteProjectsStore.setDeviceSessions(host, 'Host', [worker], 'active');
+    try {
+      expect(remoteProjectsStore.getVisibleMergedRemoteSessions().some(row => row.id === worker.id)).toBe(false);
+      expect(remoteProjectsStore.getMergedRemoteSessions().some(row => row.id === worker.id)).toBe(true);
+      applyRemoteSessionActivity(host, { sessionId: worker.id, phase: 'running', compactDetail: '', attention: false });
+      expect(remoteLampOf('lead', host)).toEqual({ running: true, tone: null });
+      applyRemoteSessionActivity(host, { sessionId: worker.id, phase: 'completed', compactDetail: '', attention: false });
+      expect(remoteLampOf('lead', host)).toBeNull();
+    } finally {
+      remoteProjectsStore.removeDevice(host);
+    }
+  });
   it('无镜像条目 → null;error phase → error tone', () => {
     expect(remoteLampOf('nope', undefined)).toBeNull();
     applyRemoteSessionActivity('device-1', {

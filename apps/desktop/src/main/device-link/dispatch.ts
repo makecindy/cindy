@@ -542,7 +542,7 @@ interface MakerEventBatchFlushOutcome {
 }
 interface SessionActivityStage {
   /** sessionId → 最新 payload + source owner;Map 插入序即更新序。 */
-  queue: Map<string, { payload: unknown; ownerStamp?: PushOwnerStamp }>;
+  queue: Map<string, { payload: unknown; ownerStamp?: PushOwnerStamp; requiresOrcaWorkerActivity?: true }>;
   retryTimer: ReturnType<typeof setTimeout> | null;
   draining: boolean;
 }
@@ -2651,7 +2651,7 @@ function drainOfflinePushQueueTo(src: string, topics: readonly string[]): void {
     CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   );
   for (const queued of offlinePushQueue.drain(src, topics)) {
-    if (queued.channel === SESSION_ACTIVITY_CHANNEL && !canReceiveSessionActivity(src, queued.payload)) continue;
+    if (queued.channel === SESSION_ACTIVITY_CHANNEL && !canReceiveSessionActivity(src, queued.payload, queued.requiresOrcaWorkerActivity)) continue;
     const replayPayload = stripGhostGrantPreviewsForPeer(
       src,
       queued.channel,
@@ -2669,8 +2669,8 @@ function drainOfflinePushQueueTo(src: string, topics: readonly string[]): void {
     }
     flushMakerEventBatchesForSessionPush(src, queued.channel, replayPayload);
     sendPushBestEffort(src, queued.channel, replayPayload, queued.ownerStamp,
-      queued.channel === SESSION_ACTIVITY_CHANNEL && isOrcaWorkerActivityPayload(queued.payload)
-        ? () => canReceiveSessionActivity(src, queued.payload) : undefined);
+      queued.channel === SESSION_ACTIVITY_CHANNEL && (queued.requiresOrcaWorkerActivity || isOrcaWorkerActivityPayload(queued.payload))
+        ? () => canReceiveSessionActivity(src, queued.payload, queued.requiresOrcaWorkerActivity) : undefined);
   }
   flushMakerEventBatchesFor(src);
 }
@@ -3045,8 +3045,8 @@ function sessionActivityKey(payload: unknown): string | null {
   return typeof sessionId === 'string' && sessionId ? sessionId : null;
 }
 
-function canReceiveSessionActivity(dst: string, payload: unknown): boolean {
-  return !isOrcaWorkerActivityPayload(payload)
+function canReceiveSessionActivity(dst: string, payload: unknown, requiresWorker = false): boolean {
+  return !(requiresWorker || isOrcaWorkerActivityPayload(payload))
     || subscriptions.controllerSupports(dst, CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1);
 }
 
@@ -3054,11 +3054,12 @@ function stageSessionActivityPush(
   dst: string,
   payload: unknown,
   ownerStamp?: PushOwnerStamp,
+  requiresOrcaWorkerActivity = isOrcaWorkerActivityPayload(payload),
 ): void {
   const key = sessionActivityKey(payload);
   // 无 sessionId 的活动帧无法键控(契约上不存在);丢弃而不是绕行,避免未知
   // 形状绕过整流重新制造窗口竞争。
-  if (!key || !canReceiveSessionActivity(dst, payload)) return;
+  if (!key || !canReceiveSessionActivity(dst, payload, requiresOrcaWorkerActivity)) return;
   let stage = sessionActivityStages.get(dst);
   if (!stage) {
     stage = { queue: new Map(), retryTimer: null, draining: false };
@@ -3068,7 +3069,10 @@ function stageSessionActivityPush(
     sessionActivityStages.set(dst, stage);
   }
   stage.queue.delete(key);
-  stage.queue.set(key, { payload, ...(ownerStamp ? { ownerStamp } : {}) });
+  stage.queue.set(key, {
+    payload, ...(ownerStamp ? { ownerStamp } : {}),
+    ...(requiresOrcaWorkerActivity ? { requiresOrcaWorkerActivity: true } : {}),
+  });
   while (stage.queue.size > SESSION_ACTIVITY_STAGE_MAX_KEYS) {
     const oldest = stage.queue.keys().next().value as string | undefined;
     if (oldest === undefined) break;
@@ -3101,11 +3105,11 @@ async function drainSessionActivityStage(dst: string, stage: SessionActivityStag
         return;
       }
       const next = stage.queue.entries().next().value as
-        [string, { payload: unknown; ownerStamp?: PushOwnerStamp }]
+        [string, { payload: unknown; ownerStamp?: PushOwnerStamp; requiresOrcaWorkerActivity?: true }]
         | undefined;
       if (!next) return;
       const [key, item] = next;
-      if (!canReceiveSessionActivity(dst, item.payload)
+      if (!canReceiveSessionActivity(dst, item.payload, item.requiresOrcaWorkerActivity)
         || (isSharedTaskPeer(dst) && !subscriptions.getControllersForTopic(`session:${key}`).includes(dst))) {
         stage.queue.delete(key);
         continue;
@@ -3114,7 +3118,7 @@ async function drainSessionActivityStage(dst: string, stage: SessionActivityStag
         let failure: unknown;
         const pending = sendBotCheckedPush(dst, SESSION_ACTIVITY_CHANNEL, item.payload, (projected) => {
           if (sessionActivityStages.get(dst) !== stage || stage.queue.get(key) !== item
-            || !canReceiveSessionActivity(dst, item.payload)) return;
+            || !canReceiveSessionActivity(dst, item.payload, item.requiresOrcaWorkerActivity)) return;
           sendSessionState(dst, SESSION_ACTIVITY_CHANNEL, projected, item.ownerStamp);
         }, (error) => { failure = error; });
         // Keep the latest value in the stage while authorization is pending, rather
@@ -3454,8 +3458,10 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     }
     return;
   }
+  // Preserve the admission fact before any per-peer projection can copy the frame.
+  const requiresOrcaWorkerActivity = channel === SESSION_ACTIVITY_CHANNEL && isOrcaWorkerActivityPayload(payload);
   // Worker sidebar mirrors must not change the existing execution-owner tracking.
-  if (channel !== SESSION_ACTIVITY_CHANNEL || !isOrcaWorkerActivityPayload(payload)) {
+  if (!requiresOrcaWorkerActivity) {
     remoteExecutionTracker.observeBroadcast(channel, payload);
   }
   if (
@@ -3528,12 +3534,12 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
       if (sourceIndex !== -1) ordinary.splice(sourceIndex, 1);
     }
     if (!sharedTaskTopic) return channel === SESSION_ACTIVITY_CHANNEL
-      ? ordinary.filter(dst => canReceiveSessionActivity(dst, remotePayload)) : ordinary;
+      ? ordinary.filter(dst => canReceiveSessionActivity(dst, remotePayload, requiresOrcaWorkerActivity)) : ordinary;
     const shared = lookup(sharedTaskTopic).filter((dst) => isSharedTaskPeer(dst)
       && captureSharedTaskPush(dst, channel, remotePayload)?.() === true);
     const targets = [...new Set([...ordinary, ...shared])];
     return channel === SESSION_ACTIVITY_CHANNEL
-      ? targets.filter(dst => canReceiveSessionActivity(dst, remotePayload)) : targets;
+      ? targets.filter(dst => canReceiveSessionActivity(dst, remotePayload, requiresOrcaWorkerActivity)) : targets;
   };
   const dsts = targetsFor(false);
   // Background catalog readers have no sessions subscription and must not
@@ -3664,6 +3670,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
       offlinePushQueue.enqueue(dst, {
         channel,
         payload: payloadFor(dst, true),
+        ...(requiresOrcaWorkerActivity ? { requiresOrcaWorkerActivity: true } : {}),
         topic: sharedMetadata ? sharedTaskTopic : listMessage && receivesListMessages(dst)
           && !subscriptions.controllerHasTopic(dst, `session:${historySessionId}`) ? 'sessions' : topic,
         ...(ownerStamp ? { ownerStamp } : {}),
@@ -3707,7 +3714,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     }
     // 会话活动是高频状态镜像:走 latest-wins 暂存整流,不直接冲可靠传输窗口。
     if (channel === SESSION_ACTIVITY_CHANNEL) {
-      stageSessionActivityPush(dst, targetPayload, ownerStamp);
+      stageSessionActivityPush(dst, targetPayload, ownerStamp, requiresOrcaWorkerActivity);
       continue;
     }
     if (channel === 'local-db:sessions:patched') {

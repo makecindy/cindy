@@ -33,7 +33,7 @@ const TONE_RANK: Record<AttentionKind, number> = { error: 3, awaiting: 2, done: 
 // Workers are deliberately absent from ordinary sidebar rows. Project their
 // running state onto the corresponding remote Lead, so all collapsed groups
 // aggregate the same visible row. Keep device identity to avoid ID collisions.
-let cachedWorkerRows: ReturnType<typeof remoteProjectsStore.getVisibleMergedRemoteSessions> | undefined;
+let cachedWorkerRows: ReturnType<typeof remoteProjectsStore.getMergedRemoteSessions> | undefined;
 let cachedWorkerActivityRevision = -1;
 let runningRemoteLeads = new Set<string>();
 
@@ -42,7 +42,8 @@ function remoteLeadKey(id: string, deviceId: string): string {
 }
 
 function remoteLeadHasRunningWorker(id: string, deviceId: string): boolean {
-  const rows = remoteProjectsStore.getVisibleMergedRemoteSessions();
+  // Use the authoritative rows: a hidden Worker can still run under a visible Lead.
+  const rows = remoteProjectsStore.getMergedRemoteSessions();
   const revision = getRemoteSessionActivityRevision();
   if (rows !== cachedWorkerRows || revision !== cachedWorkerActivityRevision) {
     cachedWorkerRows = rows;

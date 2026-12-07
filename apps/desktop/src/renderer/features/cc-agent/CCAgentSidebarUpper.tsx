@@ -1434,7 +1434,6 @@ function ExpandedView({
       // Orca Worker 的完成不发独立通知 —— 等 Lead 接到 worker_report 处理完再以 Lead
       // 名义统一推一条。出错与需要确认要用户本人处理,单独通知,标题带上所属 Lead;
       // 点击按 Worker id 走 resolveSessionRoute,落到 Lead 并打开该 Worker。
-      if (session?.deviceLinkDeviceId && (isOrcaWorkerSession(session) || session.orcaLeadSessionId)) return;
       if (session && isOrcaWorkerSession(session)) {
         if (!shouldNotifyOrcaWorkerEvent(kind, session)) return;
         const leadSessionId = findOrcaLeadSessionIdForWorker(sessionId);

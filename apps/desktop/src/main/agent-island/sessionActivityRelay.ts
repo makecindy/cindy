@@ -1,20 +1,34 @@
 import type { SessionActivityPayload } from '@cindy/device-link';
+import { isKnownOrcaWorkerSession } from '../maker-ipc/orcaManualInterrupt.js';
 import type { AgentIslandSessionActivity } from '../../shared/agentIsland.js';
 
 const DEFAULT_MIN_INTERVAL_MS = 1_500;
 const MAX_REPLAY_TERMINAL_PAYLOADS = 200;
+const MAX_RECENT_WORKER_ACTIVITY_SESSIONS = 4_096;
 
 type Timer = ReturnType<typeof setTimeout>;
 
-// Identity stays in this process, including terminal replay after the Worker is
-// removed from the role index. The wire payload remains unchanged.
+// The role index covers live Workers. Retain recent activity IDs for copied
+// terminal payloads after a Worker is removed from that index. Original frames
+// held by replay are also marked, even if the bounded recent-ID cache rotates.
+const recentWorkerActivitySessionIds = new Set<string>();
 const workerPayloads = new WeakSet<object>();
 export function isOrcaWorkerActivityPayload(payload: unknown): boolean {
-  return typeof payload === 'object' && payload !== null && workerPayloads.has(payload);
+  if (typeof payload !== 'object' || payload === null) return false;
+  if (workerPayloads.has(payload)) return true;
+  const sessionId = (payload as { sessionId?: unknown }).sessionId;
+  return typeof sessionId === 'string'
+    && (isKnownOrcaWorkerSession(sessionId) || recentWorkerActivitySessionIds.has(sessionId));
 }
 
 function markWorkerPayload(payload: SessionActivityPayload): SessionActivityPayload {
   workerPayloads.add(payload);
+  const id = payload.sessionId;
+  recentWorkerActivitySessionIds.delete(id);
+  recentWorkerActivitySessionIds.add(id);
+  if (recentWorkerActivitySessionIds.size > MAX_RECENT_WORKER_ACTIVITY_SESSIONS) {
+    recentWorkerActivitySessionIds.delete(recentWorkerActivitySessionIds.values().next().value!);
+  }
   return payload;
 }
 
@@ -148,13 +162,20 @@ export class SessionActivityRelay {
     }
     for (const replayPayloads of [this.terminalReplayPayloads, this.workerTerminalReplayPayloads]) {
       for (const [sessionId, payload] of replayPayloads) {
-        if (!seenSessionIds.has(sessionId)) emit(payload);
+        if (!seenSessionIds.has(sessionId)) {
+          emit(replayPayloads === this.workerTerminalReplayPayloads ? markWorkerPayload(payload) : payload);
+        }
       }
     }
   }
 
   private toPayload(activity: AgentIslandSessionActivity): SessionActivityPayload {
-    if (!this.isOrcaWorker(activity.sessionId)) return toSessionActivityPayload(activity);
+    if (!this.isOrcaWorker(activity.sessionId)) {
+      // A new authoritative ordinary activity may follow a role change; do not
+      // classify it solely by an earlier Worker turn using the same session ID.
+      recentWorkerActivitySessionIds.delete(activity.sessionId);
+      return toSessionActivityPayload(activity);
+    }
     if (activity.phase !== 'running' && activity.phase !== 'needs-interaction') {
       return markWorkerPayload(toTerminalActivityPayload(activity.sessionId));
     }
