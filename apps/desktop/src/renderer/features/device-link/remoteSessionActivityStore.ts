@@ -301,10 +301,9 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown): 
   if (typeof payload !== 'object' || payload === null) return;
   const p = payload as Record<string, unknown>;
   const sessionId = typeof p.sessionId === 'string' ? p.sessionId : '';
-  if (!deviceId || !sessionId || !isPhase(p.phase)) return;
-  // 任何一条推送都算「来过一条活动」——内容相同也要计数：新一轮的运行中推送可能和上一轮
-  // 一模一样（同样的文案），不计数就分不出「这条还是刚才那条」。
+  if (!deviceId || !sessionId) return;
   bumpActivityPushSeq(deviceId, sessionId);
+  if (!isPhase(p.phase)) return;
   const attention = p.attention === true;
   const turnInboxPolicy = p.phase === 'completed' && (p.turnInboxPolicy === 'silent' || p.turnInboxPolicy === 'notify')
     ? p.turnInboxPolicy : undefined;
@@ -440,7 +439,16 @@ export function reconcileRemoteSessionActivityWithHostPhase(
     // 请求在飞期间又来过一条推送 → 这份相位快照已过期,不动。
     if (pushSeqsAtRequest && pushSeqsAtRequest.get(sessionId) !== currentSeqs?.get(sessionId)) continue;
     const hostActive = host.phase === 'running' || host.phase === 'needs-interaction';
-    if (hostActive) continue;
+    if (hostActive) {
+      if (!activity.recovered) continue;
+      writeRemoteSessionActivityEntry(sessionId, deviceId, {
+        sessionId,
+        phase: host.phase === 'needs-interaction' ? 'needs-interaction' : 'running',
+        compactDetail: '',
+        attention: host.attention,
+      });
+      continue;
+    }
     const mirrorActive = activity.phase === 'running' || activity.phase === 'needs-interaction';
     if (!mirrorActive) {
       // 镜像里已经是未读终态,被控端说不用再提醒 → 删掉(和收到 attention=false 的收尾包同义)。
@@ -484,8 +492,10 @@ export function removeRemoteSessionActivityEntry(
   if (!deviceId) return;
   clearSuppressionEntry(deviceId, sessionId);
   const activityMap = activityByDevice.get(deviceId);
-  if (!activityMap?.delete(sessionId)) return;
-  if (activityMap.size === 0) activityByDevice.delete(deviceId);
+  const hadEntry = activityMap?.delete(sessionId) === true;
+  if (activityMap?.size === 0) activityByDevice.delete(deviceId);
+  activityPushSeqByDevice.get(deviceId)?.delete(sessionId);
+  if (!hadEntry) return;
   emit(deviceId, sessionId);
 }
 

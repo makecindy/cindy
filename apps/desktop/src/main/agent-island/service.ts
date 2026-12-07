@@ -437,6 +437,7 @@ export class AgentIslandService {
   private readonly silencedRunHadAttention = new Map<string, boolean>();
   private readonly silencedRunClearTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly mutedCompletionSoundSessionIds = new Set<string>();
+  private readonly recoveredCompletionSoundSessionIds = new Set<string>();
   private readonly baselineSoundSessionIds = new Set<string>();
   private readonly stoppedSessionIds = new Set<string>();
   private readonly archivedSessionIds = new Set<string>();
@@ -823,6 +824,7 @@ export class AgentIslandService {
     this.hiddenPublished = false;
     if (!wasSynced && !enabled) {
       this.mutedCompletionSoundSessionIds.clear();
+      this.recoveredCompletionSoundSessionIds.clear();
       this.hiddenPublished = true;
       this.publish();
       this.notifyEnabledChange();
@@ -925,9 +927,13 @@ export class AgentIslandService {
     for (const key of this.remoteCompanions.keys()) {
       if (!this.remoteCompanionKeysInUse.has(key)) this.remoteCompanions.delete(key);
     }
+    this.recoveredCompletionSoundSessionIds.clear();
     for (const input of inputs) {
       if (input.phase === 'completed' && input.completionNotification === 'silent') {
         this.mutedCompletionSoundSessionIds.add(input.sessionId);
+      }
+      if (input.phase === 'completed' && input.recovered) {
+        this.recoveredCompletionSoundSessionIds.add(input.sessionId);
       }
     }
     for (const sessionId of result.baselineSessionIds) this.baselineSoundSessionIds.add(sessionId);
@@ -1109,6 +1115,7 @@ export class AgentIslandService {
     this.silencedSessionRunIds.clear();
     this.silencedRunHadAttention.clear();
     this.mutedCompletionSoundSessionIds.clear();
+    this.recoveredCompletionSoundSessionIds.clear();
     this.baselineSoundSessionIds.clear();
     this.stoppedSessionIds.clear();
     this.archivedSessionIds.clear();
@@ -1911,11 +1918,18 @@ export class AgentIslandService {
       baseline.size > 0
         ? { ...next, sessions: next.sessions.filter((session) => !baseline.has(session.sessionId)) }
         : next,
-      this.mutedCompletionSoundSessionIds,
+      this.completionSoundMuteSet(),
       new Set(this.silencedSessionRunIds.keys()),
     );
     if (!event) return;
     this.playConfiguredSound(event, now);
+  }
+
+  private completionSoundMuteSet(): ReadonlySet<string> {
+    if (this.recoveredCompletionSoundSessionIds.size === 0) return this.mutedCompletionSoundSessionIds;
+    const muted = new Set(this.mutedCompletionSoundSessionIds);
+    for (const sessionId of this.recoveredCompletionSoundSessionIds) muted.add(sessionId);
+    return muted;
   }
 
   private playConfiguredSound(event: AgentIslandSoundEvent, now: number): void {
@@ -2419,6 +2433,7 @@ export class AgentIslandService {
     const now = Date.now();
     if (!this.enabledSynced) {
       this.mutedCompletionSoundSessionIds.clear();
+      this.recoveredCompletionSoundSessionIds.clear();
       this.clearStreamingPreviewPublishTimer();
       this.clearPublishTimer();
       return;

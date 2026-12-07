@@ -7959,6 +7959,23 @@ describe('Agent Island device sessions', () => {
     );
   });
 
+  it('keeps recovered remote completions off the completion sound', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn(() => true);
+    const playSound = vi.fn<(sound: AgentIslandSoundChoice) => boolean>(() => true);
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish, playSound },
+    });
+    syncEnabledForTest(service, publish);
+
+    service.setDeviceSessions([deviceSession('running')]);
+    expect(playSound).not.toHaveBeenCalled();
+
+    service.setDeviceSessions([{ ...deviceSession('completed'), recovered: true }]);
+    expect(playSound).not.toHaveBeenCalled();
+  });
+
   it('本机同 id 任务被静音时不吞掉其它设备投影来的任务', async () => {
     const { AgentIslandService } = await import('../service.js');
     const published: AgentIslandDisplayState[] = [];

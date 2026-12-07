@@ -14,6 +14,8 @@ import {
   applyRemoteSessionActivity,
   clearRemoteSessionActivity,
   getRemoteSessionActivity,
+  removeRemoteSessionActivityEntry,
+  snapshotRemoteSessionActivityPushSeqs,
 } from '@/features/device-link/remoteSessionActivityStore';
 import {
   projectSidebarSessionActivity,
@@ -398,5 +400,105 @@ describe('远程活动镜像按被控端相位对账(#16374)', () => {
 
     expect(getRemoteSessionActivity('remote-task', DEVICE)?.phase).toBe('running');
     expect(remoteRowRightStatus('remote-task')).toBe('running');
+  });
+
+  it('相位读在飞时收到我们不认识的相位推送，旧相位不能把运行中条目清掉', async () => {
+    let releasePhaseRead: ((value: unknown) => void) | undefined;
+    let phaseReadStarted: (() => void) | undefined;
+    const phaseReadStartedPromise = new Promise<void>((resolve) => {
+      phaseReadStarted = resolve;
+    });
+    invoke.mockImplementation((_device: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return Promise.resolve([session('remote-task')]);
+      if (channel === 'local-db:history:query') return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+      if (channel === 'maker:list-active') {
+        phaseReadStarted?.();
+        return new Promise((resolve) => {
+          releasePhaseRead = resolve;
+        });
+      }
+      return Promise.resolve([]);
+    });
+    applyRemoteSessionActivity(DEVICE, {
+      sessionId: 'remote-task',
+      phase: 'running',
+      attention: false,
+      compactDetail: '',
+    });
+
+    const refresh = refreshRemoteDeviceSessions(DEVICE);
+    await phaseReadStartedPromise;
+    applyRemoteSessionActivity(DEVICE, {
+      sessionId: 'remote-task',
+      phase: 'streaming',
+      attention: false,
+      compactDetail: '',
+    });
+    releasePhaseRead?.({
+      format: 'active-sessions-v2',
+      sessions: [hostActiveRow('remote-task', 'completed')],
+    });
+    await refresh;
+
+    expect(getRemoteSessionActivity('remote-task', DEVICE)?.phase).toBe('running');
+    expect(remoteRowRightStatus('remote-task')).toBe('running');
+  });
+
+  it('被控端又报运行中时把补出来的未读终态改回运行中', async () => {
+    let phaseReads = 0;
+    invoke.mockImplementation((_device: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return Promise.resolve([session('remote-task')]);
+      if (channel === 'local-db:history:query') return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+      if (channel === 'maker:list-active') {
+        phaseReads += 1;
+        return Promise.resolve({
+          format: 'active-sessions-v2',
+          sessions: [hostActiveRow('remote-task', phaseReads === 1 ? 'completed' : 'running', phaseReads === 1)],
+        });
+      }
+      return Promise.resolve([]);
+    });
+    applyRemoteSessionActivity(DEVICE, {
+      sessionId: 'remote-task',
+      phase: 'running',
+      attention: false,
+      compactDetail: '',
+    });
+
+    await refreshRemoteDeviceSessions(DEVICE);
+    expect(getRemoteSessionActivity('remote-task', DEVICE)?.phase).toBe('completed');
+    expect(getRemoteSessionActivity('remote-task', DEVICE)?.recovered).toBe(true);
+
+    await refreshRemoteDeviceSessions(DEVICE);
+    const activity = getRemoteSessionActivity('remote-task', DEVICE);
+    expect(activity?.phase).toBe('running');
+    expect(activity?.recovered).toBeUndefined();
+    expect(remoteRowRightStatus('remote-task')).toBe('running');
+  });
+
+  it('活动条目清掉后不再留下历史序号', () => {
+    applyRemoteSessionActivity(DEVICE, {
+      sessionId: 'remote-task',
+      phase: 'running',
+      attention: false,
+      compactDetail: '',
+    });
+    expect(snapshotRemoteSessionActivityPushSeqs(DEVICE).has('remote-task')).toBe(true);
+
+    removeRemoteSessionActivityEntry('remote-task', DEVICE);
+
+    expect(snapshotRemoteSessionActivityPushSeqs(DEVICE).has('remote-task')).toBe(false);
+
+    applyRemoteSessionActivity(DEVICE, {
+      sessionId: 'other-task',
+      phase: 'streaming',
+      attention: false,
+      compactDetail: '',
+    });
+    expect(snapshotRemoteSessionActivityPushSeqs(DEVICE).has('other-task')).toBe(true);
+
+    removeRemoteSessionActivityEntry('other-task', DEVICE);
+
+    expect(snapshotRemoteSessionActivityPushSeqs(DEVICE).has('other-task')).toBe(false);
   });
 });
