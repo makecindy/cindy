@@ -19,6 +19,7 @@ import { homeNavigationOwner } from '@/session/useHomeMode';
 import type { RemoteSession } from '@/session/types';
 import type { AgentActivityNative, ActivityPushRegistration } from '@/widgets/agentActivityPush';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { resetLiveActivityPreferenceForTests, saveLiveActivityPreference } from '@/widgets/liveActivityPreference';
 
 const mock = vi.hoisted(() => ({
   storage: new Map<string, string>(),
@@ -71,6 +72,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
   mock.storage.clear();
+  resetLiveActivityPreferenceForTests();
   mock.appState.currentState = "active";
   mock.t = key => key;
   mock.appStateListeners.clear();
@@ -1092,4 +1094,64 @@ it.each(['startup', 'after save'] as const)('keeps unfiltered cloud updates off 
 
   await act(() => saveHomeViewPreferences({ hideAutomations: false }, 'tasks'));
   expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['DELETE', 'PUT']);
+});
+
+// Unit (real bridge + preference store): Settings > Notifications turns the Lock Screen /
+// Dynamic Island activity off on this phone. It stays separate from notifications: the
+// service is told to stop (DELETE), nothing is mirrored locally, and any shown activity ends.
+function liveActivityFixture() {
+  const scope = JSON.stringify(['https://example.test', 'account-a']);
+  setMobileAuthOwner('account-a', 'global');
+  vi.stubGlobal('__DEV__', true);
+  const fetchMock = vi.fn<typeof fetch>(async () => ({ ok: true, status: 200 } as Response));
+  vi.stubGlobal('fetch', fetchMock);
+  mock.native.configureAccount = vi.fn(async () => {});
+  mock.native.getPushRegistration = vi.fn(async () => ({
+    accountScope: scope, enabled: true, startToken: 'start', updateToken: null,
+    activityId: null, dismissed: false, supportsInputPushToken: true,
+  }));
+  const row: RemoteSession = {
+    id: 'host-task', userId: '', title: 'Host task', workingDir: '/example', workspaceKind: 'project',
+    model: 'claude', effort: 'medium', permissionMode: 'default', fastMode: false,
+    status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  remoteSessionStore.setDeviceSessions('desktop', 'Example Mac', [row]);
+  remoteSessionStore.applyRemotePush('desktop', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: row.id, phase: 'running', attention: false,
+  });
+  return fetchMock;
+}
+
+it('keeps the task activity off when this phone has turned it off', async () => {
+  mock.storage.set('cindy.mobile.live-activity.v1', '0');
+  const fetchMock = liveActivityFixture();
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  await act(() => vi.advanceTimersByTime(1000));
+  expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['DELETE']);
+  expect(mock.native.setState.mock.calls.length).toBeGreaterThan(0);
+  expect(mock.native.setState.mock.calls.every(([json]) => json === null)).toBe(true);
+});
+
+it('ends the shown activity and unregisters as soon as it is turned off, then resumes when turned on', async () => {
+  const fetchMock = liveActivityFixture();
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ method: 'PUT' });
+  // A start token alone does not prove the service created one; the phone mirrors locally.
+  expect(JSON.parse(mock.native.setState.mock.calls.at(-1)![0]).state.status).toBe('running');
+
+  await act(() => saveLiveActivityPreference(false));
+  expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ method: 'DELETE' });
+  expect(mock.native.setState).toHaveBeenLastCalledWith(null);
+  expect(mock.storage.get('cindy.mobile.live-activity.v1')).toBe('0');
+  mock.native.setState.mockClear();
+  remoteSessionStore.applyRemotePush('desktop', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: 'host-task', phase: 'needs-interaction', attention: true,
+  });
+  await act(() => vi.advanceTimersByTime(61_000));
+  expect(mock.native.setState.mock.calls.every(([json]) => json === null)).toBe(true);
+
+  await act(() => saveLiveActivityPreference(true));
+  expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ method: 'PUT' });
+  expect(JSON.parse(mock.native.setState.mock.calls.at(-1)![0]).state.status).toBe('attention');
 });

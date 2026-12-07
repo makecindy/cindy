@@ -198,15 +198,18 @@ describe("iOS chrome presenters stay on the system menu path", () => {
     );
     expect(nativeSwitch).toContain("Switch as RNSwitch");
     expect(nativeSwitch).toContain("if (!usesExpoNativeSwitch())");
-    expect(settings).toContain(
+    expect(readTextLf(resolve(process.cwd(), "app/settings/notifications.tsx"), "utf8")).toContain(
       "accessibilityLabel={t('settings.notifications.taskDone')}",
     );
     // Beta 渠道开关在二级页「开发者」。
     expect(readTextLf(resolve(process.cwd(), "app/settings/developer.tsx"), "utf8")).toContain(
       "accessibilityLabel={t('settings.betaChannel.title')}",
     );
-    expect(settings).toContain(
+    expect(readTextLf(resolve(process.cwd(), "app/settings/about.tsx"), "utf8")).toContain(
       "accessibilityLabel={t('settings.legal.analytics')}",
     );
+    // Second-level settings pages share one frame with the same header anchors.
+    expect(readTextLf(resolve(process.cwd(), "src/settings/SettingsSubpage.tsx"), "utf8"))
+      .toContain("backTestID={`${testID}.backButton`}");
   });
 });

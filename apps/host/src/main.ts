@@ -288,6 +288,8 @@ import { createHostChromiumProbe, resolveHostChromiumExecutable, type HostChromi
 import { createHostPluginEngines } from './plugins/plugin-engines.js';
 import { createHostPluginGateway } from './plugins/gateway.js';
 import { assertGhostComposerOwner, createHostGhostsIpcService } from './plugins/ghosts-ipc-service.js';
+import { assertSavedRemotePluginTaskRouteUnchanged } from './agent/plugin-task-route.js';
+import { isPluginTaskAgentDeviceId } from '../../desktop/src/shared/pluginTasks.js';
 import { createHostAuxiliaryModelChain } from './agent/auxiliary-model-chain.js';
 import { createHostPluginMarketFetcher, createHostPluginMarketReads } from './plugins/plugin-market-reads.js';
 import { PluginMarketApi } from '../../desktop/src/main/plugin-market/api.js';
@@ -2860,6 +2862,44 @@ const ghostsIpcService = createHostGhostsIpcService({
     : null),
   getBuiltinGhostsDir: () => layout.builtinGhostsDir,
   getAuxiliaryModelLabel: () => hostAuxiliaryModelChain.chain.getEffectiveAuxiliaryModelLabel(),
+  assertWritable: assertHostIpcWritable,
+  isOwnerCurrent: ingress => {
+    const now = getActiveDataOwnerPushStamp();
+    return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
+  },
+  isOwnerBoundaryPending: isAppSessionBoundaryPending,
+  validateTaskConfig: async (config, previous) => {
+    if (isPluginTaskAgentDeviceId(config.agentDeviceId)) {
+      assertSavedRemotePluginTaskRouteUnchanged(previous, config);
+      return;
+    }
+    if (!config.agentKind) return;
+    if (config.agentKind === 'acp') {
+      if (!config.providerId) return;
+      admitPluginEngineSession(
+        config,
+        getPluginHarnessRegistry().list(),
+        pluginEngineModelsOf,
+        pluginEngineSettingsOf,
+        undefined,
+        readModelDisableOverrides(),
+      );
+      return;
+    }
+    if (!config.model) return;
+    const kind = config.agentKind === 'cc' ? 'claude-code' : config.agentKind;
+    const snapshot = await listProviders({ gateway: currentGateway(), ownerId: runtime.owner });
+    resolveSessionExecutionSelection({
+      selection: config,
+      availableAgents: agentGraph?.agents ?? [],
+      availableModels: snapshot.providers.flatMap(provider => provider.models[kind] ?? []),
+      providerRouting: buildLocalProviderRoutingContext(snapshot.providers),
+      hasCindyAiApiKey: currentGateway() !== null,
+    });
+  },
+  publishPush: (channel, payload, ownerStamp) => {
+    eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp });
+  },
 });
 
 const taskWriteAdmission = {
@@ -3001,6 +3041,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
       preparePiSkillRuntime: inputQueue.preparePiSkillRuntime,
     },
     goal: hostGoal,
+    getGhostsIpcService: () => ghostsIpcService,
     botDirectory,
     botGroupOutbox: hostBotGroupOutbox.botGroupOutbox,
     skillhub: {
@@ -4055,6 +4096,7 @@ function projectAuthState() {
 
 /** Ordered disposal also runs after partial startup or a failed sign-out. */
 async function disposeOwnerRuntime(): Promise<void> {
+  ghostsIpcService.onOwnerChanged();
   refreshCompanionRuntime = undefined;
   unsubscribeCompanionAuth?.();
   unsubscribeCompanionAuth = undefined;
