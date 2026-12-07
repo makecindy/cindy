@@ -83,7 +83,6 @@ try {
       )
       [Console]::Out.Flush()
       if ($env:CINDY_SINGLETON_CHECK_CLIENT -eq '1') {
-        # The Host verifies provenance without opening a gap in the startup mutex.
         [void][Console]::In.ReadLine()
       }
       exit 3

@@ -9,11 +9,11 @@ import {
 } from '../../../desktop/src/main/maker-ipc/dialogueRecoveryWorkspace.ts';
 import { dialogueWorkspaceRoots } from '../../../desktop/src/main/dialogue-workspace-settings.ts';
 import {
-  findSimilarWorkingDirectory, mkdirWorkingDirectory, realpathWorkingDirectory, statWorkingDirectory,
+  findSimilarWorkingDirectory, mkdirWorkingDirectory, realpathWorkingDirectory, runBoundedWorkdirOperation, statWorkingDirectory,
 } from '../../../desktop/src/main/workdir-probe-host/index.ts';
 import { getManagedWorktreeBasePath } from '../../../desktop/src/shared/managedWorktreePaths.ts';
-import { readRecycleRecordById } from '../../../desktop/src/main/worktree/recycleJournal.js';
-import { physicalWorktreeKey, worktreeResourceId } from '../../../desktop/src/main/worktree/resourceLock.js';
+import { physicalWorktreeKey } from '../../../desktop/src/main/worktree/resourceLock.js';
+import { readHostWorktreeRecycleRecords } from './worktree-restore-status.js';
 import { isCindyMakeWorktreePath } from '../../../desktop/src/main/cindy-make/sourcePaths.ts';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
@@ -53,10 +53,12 @@ export function createHostWorkingDirectory(deps: {
       const [container, name] = path.relative(baseRepo, normalized).split(path.sep);
       try {
         if (!(await fs.stat(workingDir)).isDirectory()) return 'retry';
-        const key = await physicalWorktreeKey(path.join(baseRepo, container, name));
-        const record = await readRecycleRecordById(worktreeResourceId(key));
-        if (record?.phase === 'removing' || record?.phase === 'restoring'
-          || (record?.phase === 'removed' && record.meta.sessionId === sessionId)) return 'retry';
+        const { current, record } = await runBoundedWorkdirOperation(workingDir, Symbol('worktree-send-journal'), 5000, async () => {
+          const profile = await fs.realpath(getUserDataDir());
+          const key = await physicalWorktreeKey(path.join(baseRepo, container, name));
+          return readHostWorktreeRecycleRecords(profile, key, sessionId);
+        });
+        if (current?.phase === 'removing' || current?.phase === 'restoring' || record?.phase === 'removed') return 'retry';
         return 'ready';
       } catch {
         return 'retry';

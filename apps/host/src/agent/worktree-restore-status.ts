@@ -7,7 +7,7 @@ import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-pr
 import { getRestorableAutoStashSha, getRestorableSnapshotSha } from '../../../desktop/src/main/worktree/dirty.js';
 import type { gitExec } from '../../../desktop/src/main/worktree/gitExec.js';
 import { assertReadOnlyGitReady, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
-import { InvalidRecycleRecordError, readRecycleRecordFrom } from '../../../desktop/src/main/worktree/recycleJournal.js';
+import { InvalidRecycleRecordError, readRecycleRecordFrom, type WorktreeRecycleRecord } from '../../../desktop/src/main/worktree/recycleJournal.js';
 import { physicalWorktreeKey, worktreeResourceId } from '../../../desktop/src/main/worktree/resourceLock.js';
 import {
   getWorktreeRestorePlan, parseManagedWorktreePath, type WorktreeRestoreStatus,
@@ -74,12 +74,12 @@ async function readRestoreRegistry(profile: string): Promise<WorktreeMeta[]> {
   return [];
 }
 
-async function readJournal(profile: string, checkoutKey: string, sessionId: string) {
+export async function readHostWorktreeRecycleRecords(profile: string, checkoutKey: string, sessionId: string) {
   const journal = path.join(profile, 'worktree-recycle');
-  if (!(await directoryExists(journal))) return { record: null, blockedByCurrent: false };
+  if (!(await directoryExists(journal))) return { record: null, current: null };
   const id = worktreeResourceId(checkoutKey);
   let remaining = MAX_JOURNAL_BYTES;
-  let blockedByCurrent = false;
+  let otherCurrent: WorktreeRecycleRecord | null = null;
   const record = await readRecycleRecordFrom(id, sessionId, {
     async read(name) {
       const file = path.join(journal, name);
@@ -100,7 +100,7 @@ async function readJournal(profile: string, checkoutKey: string, sessionId: stri
       return data.toString('utf8');
     },
     async history(current) {
-      blockedByCurrent = current.phase !== 'removed' && current.phase !== 'restored';
+      otherCurrent = current;
       const history = path.join(journal, 'history');
       if (!(await directoryExists(history))) return [];
       const names: string[] = [];
@@ -112,7 +112,7 @@ async function readJournal(profile: string, checkoutKey: string, sessionId: stri
       return names;
     },
   });
-  return { record, blockedByCurrent };
+  return { record, current: otherCurrent ?? record };
 }
 
 interface RestoreReadScope {
@@ -131,7 +131,7 @@ export async function readHostWorktreeRestoreStatus(
 export async function readHostWorktreeRestorePlan(
   profileDir: string, sessionId: string, { scope, owner, budget, checkoutAdmission }: RestoreReadScope,
   forWrite = false,
-): Promise<{ status: WorktreeRestoreStatus; record?: Awaited<ReturnType<typeof readJournal>>['record']; blockedByCurrent?: boolean }> {
+): Promise<{ status: WorktreeRestoreStatus; record?: WorktreeRecycleRecord | null; blockedByCurrent?: boolean }> {
   const row = scope.sessions.get(sessionId);
   if (!row) return { status: { state: 'no-worktree' } };
   const profile = await boundProbe(profileDir, budget, () => realpath(profileDir));
@@ -221,7 +221,7 @@ export async function readHostWorktreeRestorePlan(
     return readOnlyGitExec(args, repo, budget, { maxBuffer: 4 * 1024 * 1024 });
   };
 
-  let record: Awaited<ReturnType<typeof readJournal>>['record'] = null;
+  let record: WorktreeRecycleRecord | null = null;
   let blockedByCurrent = false;
   const plan = await getWorktreeRestorePlan(sessionId, {
     getRegisteredWorktree: () => registered,
@@ -230,7 +230,11 @@ export async function readHostWorktreeRestorePlan(
     pathExists: async value => value === worktree ? exists : true,
     pathIsDirectory: async () => exists,
     async readRecycleRecord() {
-      ({ record, blockedByCurrent } = await boundProbe(profile, budget, () => readJournal(profile, checkout, sessionId)));
+      const records = await boundProbe(profile, budget, () => readHostWorktreeRecycleRecords(profile, checkout, sessionId));
+      record = records.record;
+      const { current } = records;
+      blockedByCurrent = !!current && current.meta.sessionId !== sessionId
+        && current.phase !== 'removed' && current.phase !== 'restored';
       if (record && (!ownsWorktreeMeta(record.meta, scope, owner) ||
           (path.relative(record.meta.path, worktree) !== '' && path.relative(record.meta.path, checkout) !== ''))) denied();
       if (forWrite && record) {

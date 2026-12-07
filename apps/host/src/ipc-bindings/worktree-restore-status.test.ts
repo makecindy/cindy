@@ -237,6 +237,17 @@ test('Host restores a historical snapshot without replacing a newer occupant or 
   assert.equal(fs.readFileSync(draft, 'utf8'), 'previous draft');
   assert.equal(f.git('rev-parse', '--verify', nextRef), nextSnapshot.commit);
   assert.deepEqual(await f.invoke('successor'), { state: 'restorable', worktreePath: f.live, hasSnapshot: true });
+  const borrowerDir = path.join(f.live, 'nested');
+  fs.mkdirSync(borrowerDir);
+  const { checkWorkDirExists } = createHostWorkingDirectory({
+    readBoundWorkingDir: async id => [id === 'borrower' ? borrowerDir : f.live],
+    listActiveSessions: () => [],
+    log: { debug() {}, info() {}, warn() {} },
+  });
+  assert.equal(await checkWorkDirExists('live', f.live, 'codex'), true);
+  assert.equal(await checkWorkDirExists('borrower', borrowerDir, 'codex'), true);
+  assert.equal(await checkWorkDirExists('successor', f.live, 'codex'), false);
+  assert.equal(f.git('rev-parse', '--verify', nextRef), nextSnapshot.commit);
 });
 
 test('Host preflight holds borrower tasks while a managed directory is being removed or restored', async t => {
