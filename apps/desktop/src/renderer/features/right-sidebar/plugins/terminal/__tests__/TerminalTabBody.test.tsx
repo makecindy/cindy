@@ -1195,22 +1195,28 @@ describe('TerminalTabBody remote ownership', () => {
     expect(window.electronAPI.terminal.create).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps receiving SSH output while a returned tab prepares and hands off to the mounted body', async () => {
+  it.each(['running', 'exit-before-success', 'exit-before-error'] as const)('hands off a returned SSH tab after preparation (%s)', async outcome => {
     const pool = await useRealPool();
     const api = window.electronAPI.terminal;
     const ctx = makeContext({ deviceLinkDeviceId: 'device-1' });
     const state = { created: false, exited: null, title: '', shellId: '', shellDisplayName: '' };
     const dataListeners = new Set<Parameters<typeof api.onData>[0]>();
+    const exitListeners = new Set<Parameters<typeof api.onExit>[0]>();
     vi.mocked(api.onData).mockImplementation(listener => {
       dataListeners.add(listener);
       return () => { dataListeners.delete(listener); };
+    });
+    vi.mocked(api.onExit).mockImplementation(listener => {
+      exitListeners.add(listener);
+      return () => { exitListeners.delete(listener); };
     });
     const result = { shellId: 'sh' as const, shellDisplayName: 'SSH · chosen-host', pid: 1 };
     const description = { context: { sessionId: ctx.sessionId }, target: { key: 'target', label: 'Host', cwd: '/remote' }, connection: { host: 'chosen-host' }, candidates: [], ticket: 'new-ticket' };
     let finishCreate!: (value: typeof result) => void;
     let finishPreparation!: (value: typeof description) => void;
+    let failPreparation!: (err: Error) => void;
     vi.mocked(api.create).mockImplementationOnce(() => new Promise(resolve => { finishCreate = resolve; })).mockResolvedValueOnce(result);
-    vi.mocked(api.describeRemote).mockImplementationOnce(() => new Promise(resolve => { finishPreparation = resolve; }));
+    vi.mocked(api.describeRemote).mockImplementationOnce(() => new Promise((resolve, reject) => { finishPreparation = resolve; failPreparation = reject; }));
     const current = pool.getOrCreateXterm(ctx.tabId);
     current.remoteDraft = { contextKey: JSON.stringify([ctx.sessionId, ctx.deviceLinkDeviceId, ctx.remoteHostId]), connection: description.connection, submitted: true };
     const origin = render(<TerminalSessionBody state={state} ctx={ctx} active remote={{ sessionId: ctx.sessionId, deviceId: 'device-1', ticket: 'first-ticket' }} />);
@@ -1224,6 +1230,20 @@ describe('TerminalTabBody remote ownership', () => {
     write.mockClear();
     act(() => dataListeners.forEach(listener => listener({ id: ctx.tabId, chunk: 'Password: ' })));
     expect(write).toHaveBeenCalledExactlyOnceWith('Password: ');
+    if (outcome !== 'running') {
+      vi.mocked(api.create).mockReset().mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] missing PTY'));
+      act(() => exitListeners.forEach(listener => listener({ id: ctx.tabId, exit: { code: 255, signal: null } })));
+      expect(pool.getXterm(ctx.tabId)).toBe(current);
+      await act(async () => {
+        if (outcome === 'exit-before-error') failPreparation(new Error('offline'));
+        else finishPreparation(description);
+      });
+      expect(await screen.findByText('rightSidebar.terminal.processExited {"code":255}')).toBeTruthy();
+      expect(screen.getByText('rightSidebar.terminal.restart')).toBeTruthy();
+      expect(api.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ remote: { sessionId: ctx.sessionId, deviceId: 'device-1' } }));
+      expect(api.describeRemote).toHaveBeenCalledOnce();
+      return;
+    }
     await act(async () => finishPreparation(description));
     expect(api.create).toHaveBeenCalledTimes(2);
     expect(dataListeners.size).toBe(1);

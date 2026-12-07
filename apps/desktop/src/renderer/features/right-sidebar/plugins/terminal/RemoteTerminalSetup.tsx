@@ -8,7 +8,7 @@ import type { RemoteTerminalConnection, RemoteTerminalDescription } from '../../
 import type { TabKindBodyProps } from '../../types';
 import type { TerminalState } from './index';
 import { TerminalSessionBody } from './TerminalTabBody';
-import { getOrCreateXterm, getXterm, releaseXtermConnection, type XtermEntry } from './lib/xtermPool';
+import { getOrCreateXterm, getXterm, getXtermExit, releaseXtermConnection, retainXtermEntry, type XtermEntry } from './lib/xtermPool';
 import { markPtyDetached, onTerminalDraftHandoff } from './lib/xtermEntries';
 
 const prefix = 'rightSidebar.terminal.remote.';
@@ -40,7 +40,7 @@ export function RemoteTerminalSetup(props: TabKindBodyProps<TerminalState>) {
     | { phase: 'error'; connection?: RemoteTerminalConnection; editing?: boolean; userInitiated?: boolean; handoff?: boolean }
   >(() => {
     const preparation = prepareState();
-    return preparation.editing || preparation.connection ? preparation : { phase: 'terminal' };
+    return preparation.editing || (preparation.connection && !getXtermExit(ctx.tabId)) ? preparation : { phase: 'terminal' };
   });
 
   useLayoutEffect(() => onTerminalDraftHandoff(ctx.tabId, draft => {
@@ -60,7 +60,9 @@ export function RemoteTerminalSetup(props: TabKindBodyProps<TerminalState>) {
     // Child cleanup precedes this effect: restore an already serialized entry
     // or cancel its pending suspension before registering close cancellation.
     const preparingEntry = getOrCreateXterm(ctx.tabId);
+    const releaseEntry = retainXtermEntry(ctx.tabId, preparingEntry);
     const revision = preparingEntry.ptyAttachmentRevision;
+    const previousExit = getXtermExit(ctx.tabId);
     let cancelled = false;
     const retryAfterClose = () => {
       // Invalidate the old request synchronously, before React runs cleanup.
@@ -71,6 +73,11 @@ export function RemoteTerminalSetup(props: TabKindBodyProps<TerminalState>) {
     preparingEntry.closeCancelledListeners.add(retryAfterClose);
     const isCurrent = () => !cancelled && !preparingEntry.closing && getXterm(ctx.tabId) === preparingEntry
       && (setup.phase === 'handoff' || preparingEntry.ptyAttachmentRevision === revision);
+    const didExitWhileRestoring = () => {
+      if (setup.phase !== 'prepare' || !setup.connection || setup.userInitiated) return false;
+      const exit = getXtermExit(ctx.tabId);
+      return exit !== null && exit !== previousExit;
+    };
     const prepare = async () => {
       if (setup.phase === 'handoff') {
         await releaseXtermConnection(ctx.tabId, () => undefined);
@@ -80,18 +87,22 @@ export function RemoteTerminalSetup(props: TabKindBodyProps<TerminalState>) {
       const result = await window.electronAPI.terminal.describeRemote({ id: ctx.tabId, ...context, ...(setup.connection ? { connection: setup.connection } : {}) });
       if (!isCurrent()) return;
       // Release may confirm editing while this description is in flight.
-      if (result.ticket && !setup.editing && !prepareState().editing) {
+      if (didExitWhileRestoring()) {
+        setSetup({ phase: 'terminal' });
+      } else if (result.ticket && !setup.editing && !prepareState().editing) {
         setSetup({ phase: 'terminal', ticket: result.ticket, userInitiated: setup.userInitiated });
       } else {
         setSetup({ phase: 'form', description: result });
       }
     };
     if (!preparingEntry.closing) void prepare().catch(() => {
-      if (isCurrent()) setSetup({ ...setup, phase: 'error', handoff: setup.phase === 'handoff' });
+      if (!isCurrent()) return;
+      setSetup(didExitWhileRestoring() ? { phase: 'terminal' } : { ...setup, phase: 'error', handoff: setup.phase === 'handoff' });
     });
     return () => {
       cancelled = true;
       preparingEntry.closeCancelledListeners.delete(retryAfterClose);
+      releaseEntry();
     };
   }, [canPrepare, context, ctx.tabId, setup, prepareState]);
 

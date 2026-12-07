@@ -126,6 +126,17 @@ export function stopDetachedXtermStream(tabId: string): void {
   detachedStreams.get(tabId)?.();
 }
 
+export function retainXtermEntry(tabId: string, entry: XtermEntry): () => void {
+  entry.pendingTransitions = (entry.pendingTransitions ?? 0) + 1;
+  pendingSuspensions.get(tabId)?.cancel();
+  return () => {
+    entry.pendingTransitions = (entry.pendingTransitions ?? 1) - 1;
+    if (pool.get(tabId) === entry && entry.pendingTransitions === 0 && detachedStreams.has(tabId) && getXtermExit(tabId)) {
+      detachXterm(tabId);
+    }
+  };
+}
+
 /** Exit state belongs to this renderer lifetime, not hydrated/persisted tab state. */
 export function getXtermExit(tabId: string): TerminalExitInfo | null {
   return exits.get(tabId) ?? null;
@@ -198,8 +209,7 @@ async function transitionXterm<T>(
     candidate !== undefined && pool.get(tabId) === candidate
     && candidate.ptyAttachmentRevision === attachmentRevision;
   const previousExit = getXtermExit(tabId);
-  if (entry) entry.pendingTransitions = (entry.pendingTransitions ?? 0) + 1;
-  pendingSuspensions.get(tabId)?.cancel();
+  const release = entry && retainXtermEntry(tabId, entry);
   setXtermExit(tabId, null);
   try {
     const result = await invoke();
@@ -214,12 +224,7 @@ async function transitionXterm<T>(
     }
     throw error;
   } finally {
-    if (entry) {
-      entry.pendingTransitions = (entry.pendingTransitions ?? 1) - 1;
-      if (pool.get(tabId) === entry && entry.pendingTransitions === 0 && detachedStreams.has(tabId) && getXtermExit(tabId)) {
-        detachXterm(tabId);
-      }
-    }
+    release?.();
   }
 }
 

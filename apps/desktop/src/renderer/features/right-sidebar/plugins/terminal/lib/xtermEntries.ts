@@ -32,7 +32,7 @@ export interface XtermEntry {
   remoteContext?: RemoteTerminalContext;
   /** SSH form values and submission intent live only as long as this pooled tab. */
   remoteDraft?: { contextKey: string; connection?: RemoteTerminalConnection; submitted: boolean };
-  /** Keep entry identity until in-flight attach/restart/edit IPC has settled. */
+  /** Keep entry identity while a prepare/attach/restart/edit operation is pending. */
   pendingTransitions?: number;
   /** A handoff invalidates even a native attachment whose reply is still pending. */
   ptyAttachmentRevision?: number;
