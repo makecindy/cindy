@@ -75,6 +75,21 @@ export function createHostSessionUpdate(deps: {
     assertSessionWorkspaceKindPatch(patch);
     assertSessionContextWindowBudgetPatch(patch);
     normalizeSessionWorkingDirPatch(patch);
+    // Saved SSH task directories anchor new task admission. The generic update
+    // has no trusted remote directory selection and cannot move that anchor.
+    if (patch.workingDir !== undefined || patch.workspaceKind === 'project') {
+      const [stored] = await db.select({
+        remoteHostId: sessionTable.remoteHostId,
+        workingDir: sessionTable.workingDir,
+        workspaceKind: sessionTable.workspaceKind,
+      }).from(sessionTable).where(eq(sessionTable.id, sessionId)).limit(1);
+      if (stored?.remoteHostId && (
+        (patch.workingDir !== undefined && patch.workingDir !== stored.workingDir) ||
+        (patch.workspaceKind === 'project' && stored.workspaceKind !== 'project')
+      )) {
+        throwIpcError('PERMISSION_DENIED', 'Changing a saved SSH project requires a confirmed remote directory');
+      }
+    }
     await assertReviewSessionPatchAllowed({ db, sid: sessionId, p: patch });
     if (patch.status === 'archived') assertTaskNotBusyForArchive(sessionId, deps.isBusyForArchive);
     const beforeMove = await prepareSessionWorkingDirMove(explicitPorts<Parameters<typeof prepareSessionWorkingDirMove>[0]>({

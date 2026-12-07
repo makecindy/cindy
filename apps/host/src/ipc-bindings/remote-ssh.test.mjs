@@ -23,9 +23,14 @@ import { checkSshDispatch } from '../ssh/task-dispatch.ts';
 import { createUserInputEnqueue } from '../agent/user-input.ts';
 import { createHostSessionReader } from '../agent/companion-assembly.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
+import { readHostSession } from '../session-reads.ts';
+import { createUserSession } from '../../../desktop/src/main/localDb/ipc/createUserSession.ts';
+import { createDrizzleProxy } from '../../../desktop/src/main/localDb/client/drizzleProxy.ts';
+import { sessionCreateToRow } from '../../../desktop/src/main/localDb/mapper.ts';
+import { projectIdentityKey } from '../../../desktop/src/shared/projectKeys.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
-import { projectAliases } from '../../../desktop/src/main/localDb/schema.ts';
+import { projectAliases, sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { setSessionOpeningModelAdmission } from '../../../desktop/src/main/localDb/sessionOpening.ts';
 import { saveAgentInputQueueSnapshot } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { assertHostSshTaskUnsupported } from '../agent/create-runtime-session.ts';
@@ -1948,12 +1953,15 @@ esac
  * shell and the Codex harness answer with synthetic directory and turn data.
  */
 const SSH_PROJECT = '/tmp';
+const SAVED_TASK_ID = 'fixture-saved-project';
 const TASK_DRAFT = {
   remoteHostId: 'fixture', agentKind: 'codex', workingDir: SSH_PROJECT,
   model: 'fixture-default', providerId: 'openai',
 };
 
-async function sshTaskFixture(t, { closedGate = false, beforeDirectory, physicalDirectory = SSH_PROJECT, afterReply, beforeDispatch } = {}) {
+async function sshTaskFixture(t, {
+  closedGate = false, beforeDirectory, physicalDirectory = SSH_PROJECT, afterReply, beforeDispatch, localEnqueue,
+} = {}) {
   const events = [];
   const created = Promise.withResolvers();
   const sent = Promise.withResolvers();
@@ -1968,6 +1976,7 @@ async function sshTaskFixture(t, { closedGate = false, beforeDirectory, physical
   const f = await fixture(t, {
     async onRemoteExec(channel, command) {
       if (command.startsWith("bash -c 'cd -P")) {
+        events.push({ type: 'fixture_directory_check' });
         await beforeDirectory?.();
         channel.exit(0);
         channel.end(physicalDirectory + '\n');
@@ -2033,16 +2042,21 @@ async function sshTaskFixture(t, { closedGate = false, beforeDirectory, physical
             const enqueue = createUserInputEnqueue({ getOwner: getCurrentDbClientSnapshot,
               enqueue: (id, item, options) => queue.enqueue(id, item, undefined, options) });
             return {
-              ...(closedGate ? {} : { sshTaskPort: createHostSshTaskPort({ runtime: () => runtime,
-                profileDir, enqueue, isProvisional: () => false, publishCreated: created.resolve }) }),
+              ...(closedGate ? {} : { sshTaskPort: createHostSshTaskPort({ runtime: () => localEnqueue ? null : runtime,
+                profileDir, enqueue: localEnqueue ?? enqueue, isProvisional: () => false, publishCreated: created.resolve }) }),
               createSession(input) { assertHostSshTaskUnsupported(input); assert.fail('unexpected local create'); },
               input: { enqueue },
+              getSession: (id, ordinaryOnly) => readHostSession(database.drizzle, id, ordinaryOnly),
               events: hub,
             };
           },
           addProject(id) {
+            // Legacy Desktop SSH project rows store the selected directory as workingDir.
+            database.drizzle.insert(sessions).values(sessionCreateToRow(SAVED_TASK_ID, {
+              ...TASK_DRAFT, remoteHostId: id, workspaceKind: 'project',
+            }, Date.now())).run();
             database.drizzle.insert(projectAliases).values({
-              projectKey: 'remote:' + id + ':' + SSH_PROJECT, alias: 'Saved project', updatedAt: 1,
+              projectKey: projectIdentityKey('remote', SSH_PROJECT, id), alias: 'Saved project', updatedAt: 1,
             }).run();
           },
           close() { clearCurrentDbClient(); db.db.close(); },
@@ -2051,7 +2065,7 @@ async function sshTaskFixture(t, { closedGate = false, beforeDirectory, physical
     },
   });
   const handlers = new Map();
-  registerHostDelegatedIpc({ client: f.legacyProxy, ipcMain: {
+  registerHostDelegatedIpc({ client: f.legacyProxy, assertTrusted() {}, readOwnerStamp: () => OWNER, ipcMain: {
     handle(channel, handler) { handlers.set(channel, handler); },
     removeHandler(channel) { handlers.delete(channel); },
   } });
@@ -2059,9 +2073,12 @@ async function sshTaskFixture(t, { closedGate = false, beforeDirectory, physical
   const send = (id, item = {}) => handlers.get('maker:input:enqueue')({}, id, {
     clientId: 'fixture-input', text: 'hello from SSH', ...item,
   });
-  const rows = () => f.taskOptions.db.prepare('select id, remote_host_id, working_dir from sessions').all();
+  const get = id => handlers.get('local-db:sessions:get')({}, id, OWNER);
+  const rows = () => f.taskOptions.db.prepare(
+    'select id, remote_host_id, working_dir from sessions where id != ?',
+  ).all(SAVED_TASK_ID);
   const connectSaved = async () => { f.taskOptions.addProject('fixture'); await f.pinHost(); await f.connect(); };
-  return { ...f, create, send, rows, connectSaved, created: created.promise, sent: sent.promise, remote, maker, events };
+  return { ...f, create, send, get, rows, connectSaved, created: created.promise, sent: sent.promise, remote, maker, events };
 }
 
 test('Host SSH create/send: uses the saved alias, remote cwd and persisted model', { timeout: 25_000 }, async t => {
@@ -2192,3 +2209,108 @@ for (const boundary of ['stored alias', 'hold', 'owner']) {
     assert.equal(f.connects.length, 1);
   });
 }
+
+
+/*
+ * Review regressions through the same Desktop worker proxy or authenticated
+ * loopback task paths. All writes target disposable SQLite files. Latches
+ * control the worker receipt and the exact transition after INSERT.
+ */
+function workerSessionCreator(f, runInsert) {
+  const { db } = f.taskOptions;
+  const proxy = createDrizzleProxy({
+    async send(op, { sql, params }) {
+      const statement = db.prepare(sql);
+      if (op === 'run') return runInsert(() => statement.run(...params));
+      if (op === 'rawAll') return statement.raw().all(...params);
+      throw new Error('Unexpected worker operation: ' + op);
+    },
+  });
+  const { client, userId } = getCurrentDbClientSnapshot();
+  setCurrentDbClient({ ...client, drizzle: proxy }, userId);
+  setSessionOpeningModelAdmission(async body => body);
+  return ({ title = 'original', id = 'worker-proxy-fixture' } = {}) => createUserSession({
+    id, title, agentKind: 'codex', model: 'fixture', workspaceKind: 'dialogue', workingDir: f.profileDir,
+  }, { userDataDir: f.profileDir, senderId: 0, notifyPluginSessionCreated() {} });
+}
+
+test('Host SSH create/send: Desktop worker creation waits for the insert receipt', { timeout: 25_000 }, async t => {
+  const f = await sshTaskFixture(t);
+  const started = Promise.withResolvers();
+  const released = Promise.withResolvers();
+  const create = workerSessionCreator(f, async run => {
+    const result = run();
+    started.resolve();
+    await released.promise;
+    return result;
+  });
+  const created = create();
+  try {
+    await started.promise;
+    const result = await Promise.race([
+      created.then(() => 'completed'),
+      new Promise(resolve => setImmediate(() => resolve('pending'))),
+    ]);
+    assert.equal(result, 'pending');
+  } finally {
+    released.resolve();
+    await created;
+  }
+});
+
+test('Host SSH create/send: Desktop worker rejects a duplicate ID and keeps the original row', { timeout: 25_000 }, async t => {
+  const f = await sshTaskFixture(t);
+  const failure = Promise.withResolvers();
+  const create = workerSessionCreator(f, run => {
+    try { return run(); }
+    catch (error) { failure.resolve(error); throw error; }
+  });
+  const first = await create();
+  await assert.rejects(create({ id: first.id, title: 'duplicate' }), { code: 'SQLITE_CONSTRAINT_PRIMARYKEY' });
+  assert.equal((await failure.promise).code, 'SQLITE_CONSTRAINT_PRIMARYKEY');
+  assert.equal(f.taskOptions.db.prepare('select title from sessions where id = ?').get(first.id).title, 'original');
+});
+
+test('Host SSH create/send: Desktop worker surfaces a failed insert', { timeout: 25_000 }, async t => {
+  const f = await sshTaskFixture(t);
+  const rejected = new Error('fixture worker insert failed');
+  const create = workerSessionCreator(f, () => { throw rejected; });
+  await assert.rejects(create(), error => error === rejected);
+  assert.deepEqual(f.rows(), []);
+});
+
+test('Host SSH create/send: hold after INSERT preserves the creation receipt and the scoped read', { timeout: 25_000 }, async t => {
+  const f = await sshTaskFixture(t);
+  await f.connectSaved();
+  const { db } = f.taskOptions;
+  db.function('enter_hold_after_insert', () => { queueMicrotask(() => f.hold()); return 0; });
+  db.exec('CREATE TEMP TRIGGER observe_insert AFTER INSERT ON sessions BEGIN SELECT enter_hold_after_insert(); END');
+  const row = await f.create();
+  assert.deepEqual(f.rows(), [{ id: row.id, remote_host_id: 'fixture', working_dir: SSH_PROJECT }]);
+  assert.equal((await f.get(row.id)).id, row.id);
+  assert.equal((await f.created).id, row.id);
+});
+
+test('Host SSH create/send: another worktree cannot use a saved project grouping key', { timeout: 25_000 }, async t => {
+  const otherWorktree = SSH_PROJECT + '/.worktrees/topic';
+  const f = await sshTaskFixture(t, { physicalDirectory: otherWorktree });
+  await f.connectSaved();
+  assert.equal(projectIdentityKey('remote', otherWorktree, 'fixture'), projectIdentityKey('remote', SSH_PROJECT, 'fixture'));
+  await assert.rejects(f.create({ workingDir: otherWorktree }), { code: 'PERMISSION_DENIED' });
+  assert.deepEqual(f.rows(), []);
+  assert.equal(f.events.filter(event => event.type === 'fixture_directory_check').length, 0);
+});
+
+test('Host SSH create/send: local send still forwards while SSH runtime is unavailable', { timeout: 25_000 }, async t => {
+  const calls = [];
+  const f = await sshTaskFixture(t, {
+    localEnqueue: async (id, item) => { calls.push({ id, item }); return { accepted: true }; },
+  });
+  setSessionOpeningModelAdmission(async body => body);
+  const local = await createUserSession({
+    agentKind: 'codex', model: 'fixture', workspaceKind: 'dialogue', workingDir: f.profileDir,
+  }, { userDataDir: f.profileDir, senderId: 0, notifyPluginSessionCreated() {} });
+  assert.deepEqual(await f.send(local.id, { text: 'local fixture' }), { accepted: true });
+  assert.deepEqual(calls, [{ id: local.id, item: { text: 'local fixture', clientId: 'fixture-input' } }]);
+  assert.equal(f.connects.length, 0);
+});

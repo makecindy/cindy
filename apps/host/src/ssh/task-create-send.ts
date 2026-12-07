@@ -1,11 +1,10 @@
 import { posix } from 'node:path';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull, or } from 'drizzle-orm';
 import type { RemoteHost } from '@cindy/maker-remote-ssh';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
-import { projectIdentityKey } from '../../../desktop/src/shared/projectKeys.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { createUserSession } from '../../../desktop/src/main/localDb/ipc/createUserSession.js';
-import { projectAliases, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { assertSshCodexModel } from '../../../desktop/src/main/remote-ssh/codex-model-list.js';
 import { shellQuote } from '../../../desktop/src/main/maker-host/remote-agent-file-ops.js';
 import { captureSshActionTarget } from './explicit-action.js';
@@ -40,8 +39,22 @@ const CREATE_FIELDS = new Set([
 const directoryError = () => createIpcError('PERMISSION_DENIED', 'Choose a saved project on this SSH host');
 
 function assertSavedProject(db: Db, { remoteHostId, workingDir }: Selection) {
-  const key = projectIdentityKey('remote', workingDir, remoteHostId);
-  if (!db.select({ key: projectAliases.projectKey }).from(projectAliases).where(eq(projectAliases.projectKey, key)).get()) {
+  // Desktop's saved SSH projects come from active task directories. The legacy
+  // rows can omit projectDir. A row with a different projectDir is a different
+  // execution checkout and cannot grant either directory through its grouping.
+  const saved = db.select({ id: sessions.id }).from(sessions).where(and(
+    eq(sessions.remoteHostId, remoteHostId),
+    eq(sessions.workingDir, workingDir),
+    or(isNull(sessions.projectDir), eq(sessions.projectDir, workingDir)),
+    eq(sessions.workspaceKind, 'project'),
+    eq(sessions.status, 'active'),
+    eq(sessions.source, 'desktop'),
+    isNull(sessions.hiddenAt),
+    isNull(sessions.agentDeviceId),
+    isNull(sessions.orcaRole),
+    isNull(sessions.orcaRemoteLead),
+  )).limit(1).get();
+  if (!saved) {
     throw directoryError();
   }
 }
@@ -90,13 +103,15 @@ export function createHostSshTaskPort(ports: {
     const owner = getCurrentDbClientSnapshot();
     if (!runtime || !owner) throw createIpcError('PRECONDITION_FAILED', 'Host SSH runtime is not ready');
     const admitted = runtime.pool.captureAdmission();
-    const check = () => {
-      admitted();
-      if (getCurrentDbClientSnapshot() !== owner || ports.runtime() !== runtime) {
-        throw createIpcError('OWNER_CHANGED', 'Active account changed');
-      }
+    const assertOwner = () => {
+      if (getCurrentDbClientSnapshot() !== owner) throw createIpcError('OWNER_CHANGED', 'Active account changed');
     };
-    return { runtime, db: owner.client.drizzle, check };
+    const check = () => {
+      assertOwner();
+      admitted();
+      if (ports.runtime() !== runtime) throw createIpcError('OWNER_CHANGED', 'Active account changed');
+    };
+    return { runtime, db: owner.client.drizzle, check, assertOwner };
   };
 
   async function authorize(target: Selection, scope: ReturnType<typeof capture>, check: () => void) {
@@ -134,21 +149,25 @@ export function createHostSshTaskPort(ports: {
       const target = selection(input);
       const scope = capture();
       const assertTarget = await authorize(target, scope, assertRequest);
-      const assertCurrent = () => { assertRequest(); assertTarget(); };
+      const assertCurrent = () => { assertRequest(); scope.assertOwner(); };
       const row = await createUserSession({
         id: input.id, title: input.title, workspaceKind: 'project', projectDir: target.workingDir,
         agentKind: 'codex', effort: input.effort, permissionMode: input.permissionMode,
         planModeEnabled: input.planModeEnabled, fastMode: input.fastMode, ...target,
-      }, { senderId: 0, userDataDir: ports.profileDir, assertCurrent, notifyPluginSessionCreated() {} });
+      }, {
+        senderId: 0, userDataDir: ports.profileDir, assertCurrent, assertBeforeInsert: assertTarget,
+        notifyPluginSessionCreated() {},
+      });
       assertCurrent();
       ports.publishCreated(row);
       return row;
     },
 
     async enqueue(id: string, item: Record<string, unknown>, options: unknown, assertRequest: () => void) {
-      const scope = capture();
-      const row = readSshTask(scope.db, id);
+      const owner = getCurrentDbClientSnapshot();
+      const row = owner && readSshTask(owner.client.drizzle, id);
       if (!row?.remoteHostId) return ports.enqueue(id, item, options);
+      const scope = capture();
       assertRequest();
       assertOrdinaryTask(row, ports.isProvisional);
       assertPlainInput(item);

@@ -655,6 +655,26 @@ test('move: an idle Codex task moves to a project; its runtime is closed, and th
   assert.ok((await listRecentWorkdirs()).find(entry => entry.path === storedDir(to))?.lastUsedAt > new Date(1_000).toISOString());
 });
 
+// L338, unit: preserve the executor cleanup for cold Pi/Codex tasks even when Maker
+// has already released its live session but executor bindings can still exist.
+test('move: a legacy SSH project cannot mint a saved directory through the generic update', async t => {
+  const f = await fixture(t);
+  const id = 'legacy-ssh-project';
+  await f.task(id, { agentKind: 'codex', workDir: '/project' });
+  await f.database.drizzle.update(sessions).set({
+    remoteHostId: 'fixture', workspaceKind: 'project', projectDir: null,
+  }).where(eq(sessions.id, id));
+  const service = createHostService({ updateSession: f.update });
+  await assert.rejects(service('/api/sessions/update', {
+    sessionId: id, patch: { workingDir: '/project/.worktrees/topic', workspaceKind: 'project' },
+  }), { code: 'PERMISSION_DENIED' });
+  const row = await f.row(id);
+  assert.deepEqual([row.remoteHostId, row.workingDir, row.projectDir], ['fixture', '/project', null]);
+  assert.equal(movedEvents(f, id).length, 0);
+  await f.update(id, { title: 'Still editable' });
+  assert.equal((await f.row(id)).title, 'Still editable');
+});
+
 test('move: cold Pi and Codex tasks still release their executor state', async t => {
   const f = await fixture(t);
   for (const agentKind of ['pi', 'codex']) {
