@@ -226,7 +226,7 @@ import { bindOrcaTeamStoreOutput, getRemoteOrcaSession } from '../../desktop/src
 import { createOrcaRemoteWorkerForwarder } from '../../desktop/src/main/maker-ipc/orcaRemoteWorkerBridge.js';
 import { compactSessionToolResults } from '../../desktop/src/main/localDb/toolResultCompactionCore.js';
 import { createHostAgentAuth } from './agent/auth-service.js';
-import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth, initLogger, setCcDebugTailingEnabled } from '../../desktop/src/main/logger.js';
+import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth, initLogger, maskPath, setCcDebugTailingEnabled } from '../../desktop/src/main/logger.js';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../../desktop/src/main/diagnostics/hostDiagnosticsCore.js';
 import { reapCodexToolTreesSync } from '../../desktop/src/main/codex-tool-tree-reaper.js';
 import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
@@ -243,6 +243,11 @@ import { createHostAssemblyContext } from './assembly/context.js';
 import { createHostReplyScopes } from './assembly/manifest.js';
 import { createProviderSettingsQueues } from './ipc-bindings/provider-custom.js';
 import { createHostCompanionCloudReadPort } from './ipc-bindings/companion-cloud.js';
+import { createHostLearnRuntime } from './agent/learn-runtime.js';
+import { isCindyLearnSkillEnabled } from '../../desktop/src/main/skillhub/activationPreferences.js';
+import { getNewTaskDraftSelection } from '../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
+import { admitPluginEngineSwitchTarget } from '../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
+import { invokeHostLearnFromDevice, isHostLearnEvent } from './assembly/learn.js';
 import { createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { hostClaudeOAuthPorts } from './ipc-bindings/maker-provider-auth.js';
@@ -707,6 +712,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
             companionAssembly?.hold();
           })) {
           hostWorktreeProvisioning?.onOwnerChanged();
+          void hostLearn.retire();
         }
       },
       holds: profileHolds,
@@ -724,6 +730,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
     getPlugins: () => plugins, refreshPlugins: () => pluginGateway?.refresh(),
     setState: state => { runtime.coexistence = state; },
     onInputReleased() {
+      hostLearn.recover();
       publishMemorySettingsChanged();
       void agentGraph?.refreshNativeMemoryAfterHold().catch(error => hostLog.warn('native memory reapply postponed', { error }));
       refreshCompanionRuntime?.();
@@ -1454,7 +1461,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     files: () => { if (!plugins) throw new Error('UNSUPPORTED_CAPABILITY'); return plugins.fsSlot; },
     storage: () => { if (!plugins) throw new Error('UNSUPPORTED_CAPABILITY'); return plugins.storage; },
     getSession: id => agentGraph?.maker.getSession(id), confirmations: hostConfirmations, t: i18n.t,
-    scheduler: hostScheduler.mcp,
+    scheduler: hostScheduler.mcp, learn: hostLearn.tools,
     turnNotification: {
       setCurrentTurnNotification: ({ sessionId, mode }) => inputQueue.setCurrentTurnNotification(sessionId, mode),
     },
@@ -1981,6 +1988,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     });
   });
   runtime.state = 'ready';
+  hostLearn.recover();
   recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
   recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
   runtime.unavailable = null;
@@ -2501,6 +2509,7 @@ const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
   hostScheduler.beginStop();
   telegram?.stopIngress();
   inputQueue.beginStop();
+  void hostLearn.retire();
 } });
 const hostHistoryReader = createHostHistoryReader({
   running: id => inputQueue.isTurnRunning(id),
@@ -2777,6 +2786,39 @@ const taskWriteAdmission = {
   profileHoldGeneration: inputQueue.profileHoldGeneration,
   assertWritable: assertHostIpcWritable,
 };
+const skillhubMarketFetch = createSkillhubMarketFetcher(serverApi, () =>
+  readAuthEndpoints(account.realm === 'cn' || account.realm === 'global' ? account.realm : resolveHostRegion()).cindySkillHubApiBaseUrl);
+const hostLearn = createHostLearnRuntime({
+  ...taskWriteAdmission, profileDir, getDatabase: getCurrentDbClientSnapshot,
+  input: {
+    withLearnTurn: inputQueue.withLearnTurn,
+    drainLearnTurn: inputQueue.drainLearnTurn,
+    learnRevisionActive: inputQueue.learnRevisionActive,
+    learnRevisionSettled: inputQueue.learnRevisionSettled,
+    discardLearnRevision: inputQueue.discardLearnRevision,
+    profileRouteStartupSignal: inputQueue.profileRouteStartupSignal,
+  },
+  maker: () => agentGraph?.maker ?? null,
+  isReady: () => runtime.state === 'ready' && !!agentGraph,
+  isEnabled: isCindyLearnSkillEnabled,
+  ports: {
+    listProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+    draft: agent => getNewTaskDraftSelection(activeOwnerScopeKey(), agent),
+    admitPluginEngine: target => admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides()),
+    market: skillhubMarketFetch, pendingHandoff, insertMessage: insertSessionMessage,
+    sessionCreated: (id, workDir) => {
+      sessionDraftPorts.emitSessionCreated(id);
+      sessionDraftPorts.notifyPluginSessionCreated({ sessionId: id, workdir: workDir });
+    },
+    getAppLocale: () => Intl.DateTimeFormat().resolvedOptions().locale,
+    recoverInstalls: owner => recoverSkillInstalls?.(owner),
+  },
+  log: createLogger('learn-host'), maskPath,
+  publish: (payload, ownerStamp) => {
+    eventHub.publish({ type: 'plugin_push', channel: 'learn:event', payload, ownerStamp });
+    tapWindowBroadcast('learn:event', payload, ownerStamp);
+  },
+});
 const commitClientProvisionalSession = createHostProvisionalSessionCommit({
   ...taskWriteAdmission,
   drafts: sessionDraftPorts,
@@ -2879,6 +2921,7 @@ const hostAssemblyContext = createHostAssemblyContext({
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable, goal: hostGoal,
   canPublishSkillhub,
   companionCloudReads: () => companionCloudReads,
+  learn: () => hostLearn,
   imBindings: {
     readOwner: readSessionOwnerStamp,
     readDisplayName: () => projectAuthState().user?.name ?? null,
@@ -3047,8 +3090,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
       },
       onUsageRefreshed: ownerStamp => eventHub.publish({ type: 'plugin_push',
         channel: 'skillhub:usage-analytics-refreshed', payload: {}, ownerStamp }),
-      fetch: createSkillhubMarketFetcher(serverApi, () =>
-        readAuthEndpoints(account.realm === 'cn' || account.realm === 'global' ? account.realm : resolveHostRegion()).cindySkillHubApiBaseUrl),
+      fetch: skillhubMarketFetch,
     },
     pluginMarket: {
       reads: pluginMarketReads,
@@ -3932,6 +3974,7 @@ async function disposeOwnerRuntime(): Promise<void> {
     startupQueuedResumeRunner?.cancel();
     startupQueuedResumeRunner = null;
     await attempt(() => hostScheduler.stop());
+    await attempt(() => hostLearn.retire());
     const drainingOrca = orca?.close();
     orca = null;
     fileConfirmation.cleanupAll('session_closed');
@@ -4103,6 +4146,7 @@ const accountSwitcher = createHostAccountSwitcher({
     } finally {
       releaseBoundary();
       if (!isAppSessionBoundaryPending() && runtime.state === 'ready') {
+        hostLearn.recover();
         recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
         recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
       }
@@ -4115,6 +4159,7 @@ const accountSwitcher = createHostAccountSwitcher({
     } finally {
       releaseBoundary();
       if (!isAppSessionBoundaryPending() && runtime.state === 'ready') {
+        hostLearn.recover();
         recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
         recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
       }
@@ -4995,6 +5040,7 @@ function startDeviceLink(): void {
   groupTaskHandoff = sessionHandoff(id => id === currentDeviceId);
   const hostCompanionCanClaim = (botId: string) => companionAssembly?.runtime()?.canRun(botId) === true;
   deviceLink = createHostDeviceLink({
+    invokeLearn: (channel, args) => invokeHostLearnFromDevice(ipcRoute, instanceId, getActiveDataOwnerPushStamp(), channel, args),
     companionEntry,
     groupEntry: (captureAccess, hasViewer) => (groupEntry = createHostGroupEntry({
       captureAccess,

@@ -2072,6 +2072,16 @@ function installHostClientMode(): boolean {
         skillInstallProgress.forward(payload, ownerStamp);
         return;
       }
+      if (channel === 'learn:event') {
+        const current = projectWindowOwnerStamp();
+        if (current?.dataOwnerId && !isAppSessionBoundaryPending() && !authManager.getAuthState().ownerBoundaryPending
+          && matchesHostIpcOwnerStamp(ownerStamp, current)) {
+          for (const win of BrowserWindow.getAllWindows()) {
+            if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, payload);
+          }
+        }
+        return;
+      }
       if (channel === MAKER_PUSH.GOAL_STATUS_CHANGED) {
         const current = projectWindowOwnerStamp();
         const stamp = ownerStamp as Partial<typeof current> | undefined;

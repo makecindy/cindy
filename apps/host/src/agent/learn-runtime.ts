@@ -1,0 +1,210 @@
+import { isTerminalAgentErrorEvent, type AgentEvent, type Maker } from '@cindy/maker-core';
+import type { XdtHelperMcpDeps } from '@cindy/mcps';
+import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { LearnController, LearnError } from '../../../desktop/src/main/learn-host/controllerCore.js';
+import { createLearnOperations } from '../../../desktop/src/main/learn-host/operationsCore.js';
+import { bindLearnInvocationGrantConsumer } from '../../../desktop/src/main/learn-host/invocationGrant.js';
+import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { getSkillInstallLockOwner, tryAcquireSkillInstallLock } from '../../../desktop/src/main/skillhub/installLock.js';
+import { acquireSharedSkillMutationLease } from '../../../desktop/src/main/skillhub/sharedMutationLease.js';
+import { createHostLearnApply } from '../skills/learn-apply.js';
+import type { LearnCall } from '../assembly/learn.js';
+import { createHostLearnStorage, type HostLearnStorageDeps } from './learn-storage.js';
+import { createHostLearnTurnDriver } from './learn-turn.js';
+import { createLearnPorts, type LearnPorts } from './learn-ports.js';
+
+type AuthorizeSkillLearningCallback = NonNullable<XdtHelperMcpDeps['authorizeSkillLearning']>;
+type StartSkillLearningCallback = NonNullable<XdtHelperMcpDeps['skillLearning']>;
+type Scope = ReturnType<ReturnType<typeof createHostLearnStorage>['writer']>;
+type Active = {
+  scope: Scope;
+  controller: LearnController;
+  startup: Promise<unknown>;
+  off(): void;
+  starting: boolean;
+};
+
+export interface HostLearnRuntimeDeps extends HostLearnStorageDeps {
+  log: HostLearnStorageDeps['log'] & { error(...args: unknown[]): void };
+  input: Parameters<typeof createHostLearnTurnDriver>[0] & { profileRouteStartupSignal(): AbortSignal };
+  maker(): Maker | null;
+  isEnabled(): boolean;
+  isReady(): boolean;
+  ports: LearnPorts;
+  publish: (payload: import('../../../desktop/src/shared/learnTypes.js').LearnEventPayload, owner: LearnCall['owner']) => void;
+}
+
+export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
+  const storage = createHostLearnStorage(deps);
+  let active: Active | undefined;
+  let draining: Promise<void> | undefined;
+  function retire() {
+    storage.retire();
+    if (!active) return draining;
+    const previous = active;
+    active = undefined;
+    previous.off();
+    const task = previous.controller.dispose({ persist: false })
+      .catch(() => deps.log.warn('Learn runtime retirement did not complete cleanly'))
+      .finally(() => { if (draining === task) draining = undefined; });
+    draining = task;
+    return task;
+  }
+
+  async function writer(owner: LearnCall['owner'], signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    if (deps.isOwnerBoundaryPending() || !matchesHostIpcOwnerStamp(owner, deps.readOwnerStamp())) {
+      throwIpcError('OWNER_CHANGED', 'Active Learn account changed');
+    }
+    const maker = deps.maker();
+    if (!maker || !deps.isReady()) throwIpcError('PRECONDITION_FAILED', 'Learn runtime is not ready');
+    if (active && !active.scope.isCurrentWriter(owner)) retire();
+    // Capture before waiting. A whole hold cycle or owner transition also invalidates this request.
+    const scope = storage.writer(owner);
+    if (draining) await draining;
+    signal?.throwIfAborted();
+    scope.assertWrite();
+    if (!active) {
+      const ports = createLearnPorts(deps.ports, maker, scope, deps.input.profileRouteStartupSignal(), deps.log);
+      const controller = new LearnController({
+        ...ports,
+        isTerminalErrorEvent: event => isTerminalAgentErrorEvent(event as AgentEvent),
+        store: scope.store,
+        applyProposal: createHostLearnApply(scope, scope.ownerId),
+        getCurrentDataOwnerId: () => scope.ownerId,
+        broadcast(payload) {
+          if (!scope.isCurrentWriter(owner)) return;
+          scope.assertWrite();
+          deps.publish(payload, owner);
+        },
+      }, {
+        tryAcquire: name => { scope.assertWrite(); return tryAcquireSkillInstallLock(name, 'learn-apply'); },
+        getOwner: getSkillInstallLockOwner,
+        acquireShared: name => acquireSharedSkillMutationLease([name], undefined, { beforeAttempt: scope.assertWrite }),
+      }, createHostLearnTurnDriver(deps.input, scope.assertWrite));
+      const started: Active = {
+        scope, controller, starting: false,
+        startup: Promise.resolve(deps.ports.recoverInstalls(owner)).then(() => {
+          scope.assertWrite();
+          return controller.resume();
+        }).then(keep => scope.staging.sweepOrphans(keep)),
+        off: maker.on(event => { if (event.type === 'session:created') controller.notifySessionAlive(event.session); }),
+      };
+      active = started;
+      void started.startup.catch(() => {
+        // A failed disk load must be retried on the next admitted operation.
+        if (active === started) retire();
+      });
+    }
+    const current = active;
+    await current.startup;
+    signal?.throwIfAborted();
+    scope.assertWrite();
+    return current;
+  }
+
+  const captureReplyScope = (channel: string) => {
+    if (!channel.startsWith('learn:')) return undefined;
+    const db = deps.getDatabase();
+    return () => db === deps.getDatabase();
+  };
+
+  function operations({ owner, signal }: LearnCall) {
+    return createLearnOperations({
+      isEnabled: deps.isEnabled,
+      getController: async () => {
+        const current = await writer(owner, signal);
+        return {
+          startLearn: request => start(current, request, () => signal.throwIfAborted()),
+          listRuns: () => current.controller.listRuns(),
+          getProposalDiff: id => current.controller.getProposalDiff(id),
+          apply: id => current.controller.apply(id),
+          discard: id => current.controller.discard(id),
+          cancel: id => current.controller.cancel(id),
+        };
+      },
+      readRuns: () => deps.isReady() ? storage.list(owner) : Promise.resolve({ runs: [], ready: false }),
+      preserveError: isIpcError,
+      warn: () => deps.log.warn('Learn history is not ready'),
+    });
+  }
+
+  async function start(current: Active, request: Parameters<LearnController['startLearn']>[0], beforeAccept: () => void) {
+    const check = () => {
+      current.scope.assertWrite();
+      if (!deps.isEnabled()) throwIpcError('PERMISSION_DENIED', 'Cindy Learn is disabled in Local Skills.');
+      beforeAccept();
+    };
+    check();
+    if (current.starting) throwIpcError('LEARN_BUSY', 'A Learn run is being accepted');
+    current.starting = true;
+    try { return await current.controller.startLearn(request, check); }
+    finally { current.starting = false; }
+  }
+
+  type Authorization = { instance: string; current: Active };
+  const receipts = new WeakMap<Parameters<AuthorizeSkillLearningCallback>[0], Authorization>();
+  const currentInstance = (id: string, instance: string) => deps.maker()?.getSession(id)?.instanceId === instance;
+  const disabled = { ok: false, errorCode: 'SKILL_DISABLED', message: 'Cindy Learn is disabled in Local Skills.' } as const;
+  const unauthorized = { ok: false, errorCode: 'USER_REQUEST_REQUIRED', message: 'Learn is not authorized for this task instance.' } as const;
+  const toolFailure = (error: unknown) => ({
+    ok: false as const,
+    errorCode: isIpcError(error) || error instanceof LearnError ? error.code : 'INTERNAL',
+    message: isIpcError(error) || error instanceof LearnError ? error.message : 'Failed to start Cindy Learn.',
+  });
+  const authorizeSkillLearning: AuthorizeSkillLearningCallback = async (request, context) => {
+    const instance = context.sessionInstanceId;
+    if (!instance || !currentInstance(request.callerSessionId, instance)) return unauthorized;
+    try {
+      const current = await writer(deps.readOwnerStamp());
+      const { scope } = current;
+      if (!deps.isEnabled()) return disabled;
+      const assertCurrent = () => {
+        scope.assertWrite();
+        if (!currentInstance(request.callerSessionId, instance)) {
+          throwIpcError('PRECONDITION_FAILED', 'The Learn task instance changed');
+        }
+      };
+      const result = await bindLearnInvocationGrantConsumer(scope.database.client, assertCurrent)(request, instance);
+      if (!result.ok) return result;
+      assertCurrent();
+      receipts.set(request, { current, instance });
+      return { ok: true, sessionInstanceId: instance };
+    } catch (error) {
+      return toolFailure(error);
+    }
+  };
+  const skillLearning: StartSkillLearningCallback = async (request, authorization) => {
+    const receipt = receipts.get(request);
+    receipts.delete(request);
+    if (!receipt || receipt.instance !== authorization.sessionInstanceId
+      || !currentInstance(request.callerSessionId, receipt.instance)) return unauthorized;
+    try {
+      receipt.current.scope.assertWrite();
+      if (!deps.isEnabled()) return disabled;
+      const { callerSessionId, ...input } = request;
+      return { ok: true, ...await start(receipt.current, { ...input, originSessionId: callerSessionId }, () => {
+        if (!currentInstance(callerSessionId, receipt.instance)) {
+          throwIpcError('PRECONDITION_FAILED', 'The Learn task instance changed');
+        }
+      }) };
+    } catch (error) {
+      return toolFailure(error);
+    }
+  };
+
+  return {
+    captureReplyScope, operations, retire,
+    tools: { authorizeSkillLearning, skillLearning },
+    recover() {
+      if (!deps.isReady() || deps.isOwnerBoundaryPending()) return;
+      const owner = deps.readOwnerStamp();
+      return writer(owner).then(() => undefined, error => {
+        if (matchesHostIpcOwnerStamp(owner, deps.readOwnerStamp()) && !isIpcError(error)) {
+          deps.log.warn('Learn recovery is pending');
+        }
+      });
+    },
+  };
+}

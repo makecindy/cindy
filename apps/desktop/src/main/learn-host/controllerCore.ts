@@ -39,7 +39,7 @@ export interface LearnRunStoreLike {
   load(): Promise<void>;
   list(): LearnRunPublic[];
   get(runId: string): LearnRunPublic | undefined;
-  put(run: LearnRunPublic): Promise<void>;
+  put(run: LearnRunPublic, beforeCommit?: () => void): Promise<void>;
 }
 
 const DEFAULT_TURN_TIMEOUT_MS = 15 * 60 * 1000;
@@ -144,6 +144,7 @@ export interface LearnControllerDeps {
   getAppLocale(): string;
   getCurrentDataOwnerId(): string | null;
   waitForStartupSweep?(): Promise<void>;
+  wasProposalInstalled?(run: LearnRunPublic): Promise<boolean>;
   collectProfile(originWorkdir: string | null): Promise<{ block: string; used: boolean }>;
   getSessionWorkdir(sessionId: string): Promise<string | null>;
   getConversationBlock(sessionId: string): Promise<string>;
@@ -229,11 +230,16 @@ export class LearnController {
     await this.deps.store.load();
     const keep = new Set<string>();
     for (const run of this.deps.store.list()) {
+      if (!this.ownedByCurrentDataOwner(run)) continue;
       if (run.status === 'collecting' || run.status === 'distilling') {
         await this.update(run, { status: 'failed', error: 'interrupted by app restart' });
         continue;
       }
       if (run.status === 'awaiting-review') {
+        if (await this.deps.wasProposalInstalled?.(run)) {
+          await this.update(run, { status: 'applied' });
+          continue;
+        }
         const tooOld = this.now() - run.updatedAt > AWAITING_REVIEW_MAX_AGE_MS;
         const proposalDir = this.proposalDirOf(run);
         const alive = proposalDir ? await this.deps.dirExists(proposalDir) : false;
@@ -271,7 +277,7 @@ export class LearnController {
     return path.join(this.deps.staging.dirForRun(run.runId), run.skillName);
   }
 
-  async startLearn(req: LearnStartRequest): Promise<{ runId: string }> {
+  async startLearn(req: LearnStartRequest, beforeAccept?: () => void): Promise<{ runId: string }> {
     await this.deps.waitForStartupSweep?.();
     if (this.disposed) {
       throw new LearnError('INTERNAL', 'learn controller is disposed (account switching?)');
@@ -336,7 +342,7 @@ export class LearnController {
       createdAt: this.now(),
       updatedAt: this.now(),
     };
-    await this.deps.store.put(run);
+    await this.deps.store.put(run, beforeAccept);
     this.deps.broadcast({ type: 'state-changed', run });
 
     void this.runPipeline(runId).catch(async (err) => {
@@ -810,13 +816,14 @@ export class LearnController {
   }
 
   notifySessionAlive(session: LearnSessionLike): void {
-    void this.deps.store.load().then(() => {
+    const attach = this.deps.store.load().then(() => {
       if (this.disposed) return;
       const run = this.deps.store
         .list()
-        .find((r) => r.sessionId === session.id && r.status === 'awaiting-review');
+        .find((r) => r.sessionId === session.id && r.status === 'awaiting-review' && this.ownedByCurrentDataOwner(r));
       if (run) this.attachRevisionWatcher(run.runId, session);
     });
+    void attach.catch(() => this.deps.logger.warn('Learn revision history is unavailable'));
   }
 
   async getProposalDiff(runId: string): Promise<{ targetExists: boolean; targetPath?: string; changes: FileChange[] }> {
@@ -1077,7 +1084,7 @@ export class LearnController {
     await this.deps.staging.cleanup(runId);
   }
 
-  async dispose(): Promise<void> {
+  async dispose({ persist = true }: { persist?: boolean } = {}): Promise<void> {
     this.disposed = true;
     const aborts: Array<Promise<void>> = [];
     let rejectActiveTurn: ((err: Error) => void) | undefined;
@@ -1105,11 +1112,11 @@ export class LearnController {
       if (closed.every(result => result.status === 'fulfilled')) {
         if (active?.stopAndDrain) {
           this.clearActive(active.runId);
-          if (this.deps.store.get(active.runId)?.status === 'cancelled') {
+          if (persist && this.deps.store.get(active.runId)?.status === 'cancelled') {
             await this.deps.staging.cleanup(active.runId);
           }
         }
-        await this.cancelInFlightRunsForDispose();
+        if (persist) await this.cancelInFlightRunsForDispose();
       }
     } else {
       await Promise.allSettled([this.cancelInFlightRunsForDispose(), ...aborts, ...pendingReviewWork]);

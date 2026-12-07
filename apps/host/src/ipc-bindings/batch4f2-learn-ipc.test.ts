@@ -1,0 +1,355 @@
+/*
+ * Host regression tier. The Desktop proxy, HTTP server, assembly manifest and
+ * Learn runtime share an owner fixture. The fake engine and reply/storage latches
+ * expose behavior the lower-layer Learn storage and turn tests cannot observe.
+ */
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { findHostIpcEntry, HOST_IPC_FAMILIES, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
+import type { Maker } from '@cindy/maker-core';
+import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
+import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import type { LearnEventPayload, LearnRunPublic } from '../../../desktop/src/shared/learnTypes.js';
+import { createHostLearnRuntime } from '../agent/learn-runtime.js';
+import { holdError } from '../agent/profile-hold.js';
+import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.js';
+import { invokeHostLearnFromDevice, isHostLearnEvent } from '../assembly/learn.js';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { createHostServer } from '../server.mjs';
+import { createEventHub } from '../events.mjs';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
+import { createWebAuth } from '../web-auth.mjs';
+import { createHostMessageStore } from '../message-store.js';
+
+const instanceId = 'learn-ipc-fixture';
+const token = 'synthetic-learn-fixture-token';
+const quiet = { info() {}, error() {}, warn() {} };
+const ownerId = 'fixture-a';
+const seedRun = (runId: string, status: LearnRunPublic['status']): LearnRunPublic => ({
+  runId, status, sourceKind: 'freetext', dataOwnerId: ownerId,
+  input: 'Release workflow', usedSessionEvidence: false, createdAt: 1, updatedAt: Date.now(),
+});
+
+async function fixture(context: TestContext) {
+  const t = lifoCleanup(context);
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-learn-ipc-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const home = path.join(root, 'home');
+  const profile = path.join(root, 'profile');
+  fs.mkdirSync(home);
+  fs.mkdirSync(profile);
+  t.mock.method(os, 'homedir', () => home);
+  configureUserDataDir(profile);
+  configureAppDataDir(path.join(root, 'app-data'));
+  const layout = hostRuntimeLayout();
+  const opened = await openOwnerDatabase({
+    userDataDir: profile, ownerId, isPackaged: false,
+    drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath,
+  });
+  const raw = opened.db;
+  const client = createDbClientForHandle({ db: raw, drizzle: opened.drizzle, dispose: async () => { raw.close(); } });
+  t.after(() => client.dispose());
+  let owner = { dataOwnerId: ownerId, ownerGeneration: 1, canEnterApp: true };
+  let database = { client, clientEpoch: 1, userId: ownerId };
+  let held = false;
+  let generation = 0;
+  let enabled = true;
+  let ready = true;
+  let creations = 0;
+  const fake = createFakeMaker();
+  const maker = {
+    ...fake,
+    on: () => () => {},
+    async createSession(opts: Parameters<Maker['createSession']>[0]) {
+      creations++;
+      raw.prepare(`INSERT INTO sessions(id, status, title, agent_kind, working_dir, created_at, updated_at)
+        VALUES (?, 'active', 'Learn fixture', 'cc', ?, 1, 1)`).run(opts.id, opts.workingDir);
+      return fake.createSession(opts);
+    },
+  } as unknown as Maker;
+  const events = createEventHub();
+  const observed: LearnEventPayload[] = [];
+  const states = new Map<LearnRunPublic['status'], ReturnType<typeof Promise.withResolvers<LearnRunPublic>>>();
+  const when = (status: LearnRunPublic['status']) => {
+    let state = states.get(status);
+    if (!state) { state = Promise.withResolvers<LearnRunPublic>(); states.set(status, state); }
+    return state;
+  };
+  const provider = Promise.withResolvers<{ cwd: string }>();
+  const acceptTurn = Promise.withResolvers<void>();
+  const stop = Promise.withResolvers<void>();
+  const gate = () => { if (held) throw holdError('Desktop is using the profile'); };
+  const learn = createHostLearnRuntime({
+    profileDir: profile, getDatabase: () => database, readOwnerStamp: () => owner,
+    profileHoldGeneration: () => generation, assertWritable: gate,
+    isOwnerBoundaryPending: () => false, isReady: () => ready, isEnabled: () => enabled, maker: () => maker,
+    log: quiet, maskPath: value => value,
+    input: {
+      async withLearnTurn(id, signal, check, dispatch) {
+        const session = fake.getSession(id);
+        return dispatch(session, signal, check, () => {}, (_generation, observe) => {
+          void acceptTurn.promise.then(() => {
+            if (!signal.aborted) observe({ type: 'done', data: {} });
+            stop.resolve();
+          });
+          return { session, generation: _generation, settled: stop.promise, drained: stop.promise };
+        }).then(receipt => { provider.resolve({ cwd: session.workDir }); return receipt; });
+      },
+      async drainLearnTurn() { acceptTurn.resolve(); },
+      learnRevisionActive: () => false,
+      learnRevisionSettled: async () => true,
+      discardLearnRevision: async (_session, check, discard) => { check(); await discard(); },
+      profileRouteStartupSignal: () => new AbortController().signal,
+    },
+    ports: {
+      listProviders: async () => { throw new Error('fixture: use the stored route'); },
+      draft: () => undefined, admitPluginEngine: () => assert.fail('unexpected plugin engine'),
+      market: () => async () => assert.fail('unexpected network call'),
+      pendingHandoff: { peek: async () => null, consume() {} },
+      insertMessage: createHostMessageStore({ getOwner: () => database, publish() {}, commitMediaRefs: async () => null }),
+      sessionCreated() {}, getAppLocale: () => 'zh-CN', recoverInstalls: () => undefined,
+    },
+    publish(payload, ownerStamp) {
+      observed.push(payload);
+      events.publish({ type: 'plugin_push', channel: 'learn:event', payload, ownerStamp });
+      when(payload.run.status).resolve(payload.run);
+      if (payload.run.status === 'failed') provider.reject(new Error(payload.run.error));
+    },
+  });
+  void provider.promise.catch(() => {});
+  t.after(async () => { acceptTurn.resolve(); await learn.retire(); });
+  const bindings = assembleHostFamilies(HOST_FAMILY_ASSEMBLY, testAssemblyContext({ learn: () => learn })).learn;
+  let beforeReply: (() => Promise<void>) | undefined;
+  const route = createHostIpcRoute({
+    entries: HOST_IPC_FAMILIES.learn, bindings, instanceId, readOwnerStamp: () => owner, assertWritable: gate,
+    captureReplyScope: learn.captureReplyScope,
+  });
+  const server = createHostServer({
+    instanceId, token, probe: () => ({}), isOwnerReady: () => true, webAuth: createWebAuth(), events,
+    getAuthState: () => owner, readSessionOwnerStamp: () => owner,
+    requiresNativeOwnerEvent: isHostLearnEvent,
+    ipcRoute: { ...route, async handle(request: Parameters<typeof route.handle>[0]) {
+      const reply = await route.handle(request);
+      if (request.channel === 'learn:list-runs') await beforeReply?.();
+      return reply;
+    } },
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    const closed = once(server, 'close');
+    server.close();
+    server.closeAllConnections();
+    await closed;
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const url = 'http://127.0.0.1:' + address.port;
+  let status: number | undefined;
+  const proxy = createHostIpcProxy({
+    instanceId, token, baseUrl: url, readOwner: () => owner, applyAuthState() {},
+    async fetch(input, init) {
+      const response = await fetch(input, init);
+      if (String(input).includes(hostIpcPath('learn:'))) status = response.status;
+      return response;
+    },
+  });
+  const invoke = <T = unknown>(name: string, ...args: unknown[]) =>
+    proxy.invoke(findHostIpcEntry('learn:' + name)!, args) as Promise<T>;
+  const history = ownerScopedPath(profile, ownerId, 'learn', 'runs.json');
+  const seed = (...runs: LearnRunPublic[]) => {
+    fs.mkdirSync(path.dirname(history), { recursive: true });
+    fs.writeFileSync(history, JSON.stringify({ schemaVersion: 1, runs }));
+  };
+  const proposal = (runId: string, name: string) => {
+    const dir = path.join(path.dirname(history), 'staging', runId, name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: Release checks.\n---\nVerify the build.\n`);
+    return dir;
+  };
+  return {
+    root, home, raw, owner: () => owner, url, eventRuntime: events.replay({}).runtime, learn, observed, when, invoke, seed, proposal, history, fake,
+    invokeFromDevice: (channel: string, args: unknown[]) => invokeHostLearnFromDevice(route, instanceId, owner, channel, args),
+    status: () => status, creations: () => creations, provider: provider.promise,
+    end: () => acceptTurn.resolve(), detach: () => proxy.invalidate(),
+    hold() { held = true; generation++; return learn.retire(); },
+    release() { held = false; return learn.recover(); },
+    setReady(value: boolean) { ready = value; },
+    disable() { enabled = false; },
+    switchOwner(dataOwnerId: string) {
+      owner = { dataOwnerId, ownerGeneration: owner.ownerGeneration + 1, canEnterApp: true };
+      database = { client, userId: dataOwnerId, clientEpoch: database.clientEpoch + 1 };
+      return learn.retire();
+    },
+    pauseReply() {
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      beforeReply = () => { entered.resolve(); return release.promise; };
+      t.after(() => release.resolve());
+      return { reached: entered.promise, release: release.resolve };
+    },
+  };
+}
+
+const list = (f: Awaited<ReturnType<typeof fixture>>) =>
+  f.invoke<{ ready: boolean; runs: LearnRunPublic[] }>('list-runs');
+
+test('Learn history is read-only during hold and cold recovery never dispatches interrupted work', async t => {
+  const f = await fixture(t);
+  f.setReady(false);
+  assert.deepEqual(await list(f), { ready: false, runs: [] });
+  f.setReady(true);
+  await f.hold();
+  assert.deepEqual(await list(f), { ready: true, runs: [] });
+  assert.equal(fs.existsSync(f.history), false);
+  f.seed(seedRun('interrupted', 'distilling'));
+  const filesBefore = fs.readdirSync(f.root, { recursive: true }).sort();
+  const before = fs.readFileSync(f.history);
+  assert.equal((await list(f)).runs[0]?.status, 'distilling');
+  await assert.rejects(f.invoke('get-proposal-diff', { runId: 'interrupted' }), /PRECONDITION_FAILED/);
+  await assert.rejects(f.invoke('start', { input: 'learn this', sourceKind: 'freetext' }), /PRECONDITION_FAILED/);
+  assert.deepEqual(fs.readFileSync(f.history), before);
+  assert.deepEqual(fs.readdirSync(f.root, { recursive: true }).sort(), filesBefore);
+  assert.deepEqual(f.raw.prepare('SELECT * FROM sessions').all(), []);
+  await f.release();
+  assert.equal((await list(f)).runs[0]?.status, 'failed');
+  assert.equal(f.creations(), 0);
+});
+
+test('Learn finalizes a list reply against the owner generation after the handler resolves', async t => {
+  const f = await fixture(t);
+  f.seed(seedRun('private', 'failed'));
+  const gate = f.pauseReply();
+  const pending = list(f);
+  await gate.reached;
+  await f.switchOwner('fixture-b');
+  await f.switchOwner(ownerId);
+  gate.release();
+  await assert.rejects(pending, /OWNER_CHANGED|owner_scope_changed/i);
+  assert.equal(f.status(), 409);
+});
+
+test('Learn serves review, install and discard through the same runtime and saves diff review silently', async t => {
+  const f = await fixture(t);
+  const applyDir = f.proposal('apply', 'fixture-apply');
+  f.proposal('discard', 'fixture-discard');
+  const { collectLearnProposalFiles } = await import('../../../desktop/src/main/learn-host/stagingCore.js');
+  const { computeProposalFingerprint } = await import('../../../desktop/src/main/learn-host/stagingValidation.pure.js');
+  const fingerprint = computeProposalFingerprint((await collectLearnProposalFiles(applyDir)).files);
+  f.seed(
+    { ...seedRun('apply', 'awaiting-review'), skillName: 'fixture-apply', proposalFingerprint: fingerprint },
+    { ...seedRun('discard', 'awaiting-review'), skillName: 'fixture-discard' },
+  );
+  const diff = await f.invoke<{ changes: { path: string }[] }>('get-proposal-diff', { runId: 'apply' });
+  assert.deepEqual(diff.changes.map(value => value.path), ['SKILL.md']);
+  assert.equal(f.observed.length, 0);
+  const reviewed = (await list(f)).runs.find(run => run.runId === 'apply');
+  assert.equal(reviewed?.reviewedProposalFingerprint, fingerprint);
+  assert.equal(reviewed?.reviewTargetFingerprint, null);
+  const applied = await f.invoke<{ absolutePath: string }>('apply', { runId: 'apply' });
+  assert.equal(applied.absolutePath, path.join(f.home, '.agents', 'skills', 'fixture-apply'));
+  assert.match(fs.readFileSync(path.join(applied.absolutePath, 'SKILL.md'), 'utf8'), /Release checks/);
+  assert.deepEqual(await f.invoke('discard', { runId: 'discard' }), { ok: true });
+  assert.deepEqual((await list(f)).runs.map(run => run.status).sort(), ['applied', 'discarded']);
+});
+
+test('an accepted Learn run reaches review after proxy detachment without automatically installing', async t => {
+  const f = await fixture(t);
+  const origin = await f.fake.createSession({ id: 'origin', agentKind: 'claude-code', workingDir: f.root });
+  await assert.rejects(f.invoke('start', { input: 'bad', sourceKind: 'unknown' }), /INVALID_PARAMS/);
+  assert.equal(f.creations(), 0);
+  const { runId } = await f.invoke<{ runId: string }>('start',
+    { input: 'Release workflow', sourceKind: 'freetext', originSessionId: origin.id });
+  f.detach();
+  await f.provider;
+  assert.equal((await list(f)).runs[0]?.status, 'distilling');
+  f.proposal(runId, 'workflow');
+  f.end();
+  assert.equal((await f.when('awaiting-review').promise).runId, runId);
+  assert.equal((await list(f)).runs[0]?.status, 'awaiting-review');
+  assert.equal(fs.existsSync(path.join(f.home, '.agents', 'skills', 'workflow')), false);
+  f.disable();
+  await assert.rejects(f.invoke('start', { input: 'Release workflow', sourceKind: 'freetext' }), /PERMISSION_DENIED/);
+  assert.equal(f.creations(), 1);
+});
+
+test('an attested /learn grant is consumed once and its receipt cannot start a replaced task', async t => {
+  const f = await fixture(t);
+  const spawn = () => f.fake.createSession({ id: 'origin', agentKind: 'claude-code', workingDir: f.root });
+  const origin = await spawn();
+  f.raw.prepare(`INSERT INTO sessions(id, status, title, agent_kind, working_dir, created_at, updated_at)
+    VALUES ('origin', 'active', 'Origin', 'cc', ?, 1, 1)`).run(f.root);
+  const request = { callerSessionId: origin.id, input: 'release steps', sourceKind: 'freetext' as const };
+  const { authorizeSkillLearning, skillLearning } = f.learn.tools;
+  const context = { sessionId: origin.id, sessionInstanceId: origin.instanceId, agentKind: 'claude-code', workingDir: f.root };
+  assert.equal((await authorizeSkillLearning(request, context)).ok, false);
+  const grant = (id: string, sessionInstanceId: string) => f.raw.prepare(
+    'INSERT INTO messages(id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  ).run(id, id, origin.id, 'user', JSON.stringify({ type: 'text', text: '/learn release steps' }),
+    JSON.stringify({ cindyLearnInvocation: { version: 1, sessionInstanceId, resolvedSkillPath: '/fixture/learn/SKILL.md' } }),
+    id === 'latest' ? 20 : 10);
+  grant('first', origin.instanceId);
+  const authorization = await authorizeSkillLearning(request, context);
+  assert.equal(authorization.ok, true);
+  const duplicate = await authorizeSkillLearning({ ...request }, context);
+  assert.equal(!duplicate.ok && duplicate.errorCode, 'USER_REQUEST_REQUIRED');
+  const replacement = await spawn();
+  assert.equal(authorization.ok && (await skillLearning(request, authorization)).ok, false);
+  assert.equal(f.creations(), 0);
+  grant('latest', replacement.instanceId);
+  const freshRequest = { ...request };
+  const fresh = await authorizeSkillLearning(freshRequest, { ...context, sessionInstanceId: replacement.instanceId });
+  assert.ok(fresh.ok);
+  const started = await skillLearning(freshRequest, fresh);
+  assert.ok(started.ok);
+  await f.provider;
+  await f.invoke('cancel', { runId: started.runId });
+  assert.equal(f.creations(), 1);
+});
+
+test('Learn Device Link uses the same account routes and native-only replay hides old-owner events', async t => {
+  const f = await fixture(t);
+  f.seed(seedRun('waiting', 'collecting'));
+  await f.learn.recover();
+  assert.equal((await list(f)).runs[0]?.status, 'failed');
+  assert.deepEqual(await f.invokeFromDevice('learn:list-runs', []), await list(f));
+  await f.hold();
+  await assert.rejects(f.invokeFromDevice('learn:start', [{ input: 'run', sourceKind: 'freetext' }]), /PRECONDITION_FAILED/);
+  async function replay(native: boolean) {
+    const stamp = f.owner();
+    const response = await fetch(f.url + '/events?protocol=2&since=0&runtime=' + encodeURIComponent(f.eventRuntime), { headers: {
+      authorization: 'Bearer ' + token,
+      ...(native && {
+        'x-cindy-host-instance': instanceId,
+        'x-cindy-host-owner': stamp.dataOwnerId,
+        'x-cindy-host-owner-generation': String(stamp.ownerGeneration),
+      }),
+    } });
+    const stream = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let data = '';
+    try {
+      while (!data.includes('"phase":"ready"')) {
+        const chunk = await stream.read();
+        assert.equal(chunk.done, false);
+        data += decoder.decode(chunk.value, { stream: true });
+      }
+      return data;
+    } finally { await stream.cancel(); }
+  }
+  assert.match(await replay(true), /"channel":"learn:event"/);
+  assert.doesNotMatch(await replay(false), /"channel":"learn:event"|Release workflow/);
+  await f.switchOwner('fixture-b');
+  await f.switchOwner(ownerId);
+  assert.doesNotMatch(await replay(true), /"channel":"learn:event"|Release workflow/);
+});

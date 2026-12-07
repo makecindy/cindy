@@ -6,6 +6,7 @@ import { companionCloudAssembly } from './companion-cloud.js';
 import { gitGithubFamily } from './git-github.js';
 import type { HostAssemblyContext, HostAssemblyEvent, HostFamilyAssembly, HostReplyScopeClaim } from './context.js';
 import { imBindingsAssembly } from './im-bindings.js';
+import { learnAssembly } from './learn.js';
 import { makerAgentBinariesFamily } from './maker-agent-binaries.js';
 import { makerAgentResourceSettingsFamily } from './maker-agent-resource-settings.js';
 import { makerAuxiliaryModelsFamily } from './maker-auxiliary-models.js';
@@ -20,7 +21,7 @@ import { remoteSshAssembly } from './remote-ssh.js';
 
 export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [
   companionCloudAssembly,
-  gitGithubFamily, imBindingsAssembly, makerAgentBinariesFamily, makerAgentResourceSettingsFamily, makerAuxiliaryModelsFamily,
+  gitGithubFamily, imBindingsAssembly, learnAssembly, makerAgentBinariesFamily, makerAgentResourceSettingsFamily, makerAuxiliaryModelsFamily,
   makerGoalAssembly, makerProviderAuthFamily, makerSubscriptionPoolFamily, ownerLocationResetAssembly, pluginAuthorFamily,
   providerCatalogFamily, providerCustomFamily, remoteSshAssembly,
 ];
