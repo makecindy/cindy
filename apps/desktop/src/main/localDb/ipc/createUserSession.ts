@@ -269,7 +269,10 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
         }
         const resource = !prepared.remoteHostId && prepared.workingDir
           ? managedWorktreeRoot(prepared.workingDir) : null;
-        const insert = async () => { assertCurrent(); await db.insert(sessions).values(prepared); };
+        const insert = async () => {
+          assertCurrent();
+          db.insert(sessions).values(prepared).run();
+        };
         if (resource) await withWorktreeMutation([resource], insert);
         else await insert();
       }));

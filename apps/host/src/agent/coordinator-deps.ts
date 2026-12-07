@@ -88,6 +88,7 @@ export interface HostCoordinatorContext {
   coordinator(): AgentInputCoordinator;
   scheduleBridge(): Pick<ReturnType<typeof createSchedulerQueueBridge>, 'onPersistedSendRejected' | 'recoverySourceClientId'>;
   assertCurrent(): void;
+  withSshDispatch?(createOpts: unknown, send: () => ReturnType<Deps['sendToAgent']>): ReturnType<Deps['sendToAgent']>;
   withGroupDispatch?(id: string, clientId: string | undefined, autoResume: boolean, send: () => ReturnType<Deps['sendToAgent']>): ReturnType<Deps['sendToAgent']>;
   onGroupDispatchRejected?(id: string, item: AgentInputQueuedMessage): void;
   mayStartQueuedDispatch(id: string): boolean;
@@ -150,7 +151,8 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
             ctx.markModelGroupInput?.(createOpts, mode);
           }
         }
-        const send = () => executor.send(id, message, createOpts, sendOpts);
+        const dispatch = () => executor.send(id, message, createOpts, sendOpts);
+        const send = () => ctx.withSshDispatch ? ctx.withSshDispatch(createOpts, dispatch) : dispatch();
         let result = await (ctx.withGroupDispatch ? ctx.withGroupDispatch(id, clientId, sendOpts.persistUserMessage?.autoResume === true, send) : send());
         if (
           scheduledRemoteDeviceId

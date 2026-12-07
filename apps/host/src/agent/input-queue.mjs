@@ -1,3 +1,4 @@
+import { currentSshEnqueue, runWithSshDispatch } from '../ssh/task-dispatch.ts';
 import { dispatchExclusiveTurn } from './exclusive-turn-dispatch.js';
 import { markManualInterrupt, isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
 import { holdError, releaseFailure } from './profile-hold.ts';
@@ -367,6 +368,7 @@ export function createInputQueue(deps) {
       getOrcaTeam: () => deps.getOrca?.()?.team,
       touchActivity: deps.touchSessionActivity, log });
     const modelGroupInputs = new WeakMap();
+    const sshInputs = new WeakMap();
     const workerInputs = new WeakSet();
     const autoResume = createHostAutoResume({
       productTurn: () => productTurn,
@@ -493,6 +495,11 @@ export function createInputQueue(deps) {
       : undefined;
     const coordinatorDeps = hostCoordinatorDeps({
       deps, executor, coordinator: () => coordinator, scheduleBridge: () => scheduleBridge, assertCurrent,
+      withSshDispatch(createOpts, send) {
+        const authority = sshInputs.get(createOpts);
+        sshInputs.delete(createOpts);
+        return runWithSshDispatch(authority, send);
+      },
       withGroupDispatch(id, clientId, autoResume, send) {
         const run = groupInput(id, autoResume ? resumeOrigins.get(id) ?? clientId : clientId);
         return run ? withGroupInput(id, run, send) : send();
@@ -1125,6 +1132,11 @@ export function createInputQueue(deps) {
         const admission = stateFor(id).admission;
         const caller = getDeviceLinkInvokeContext();
         const assertDeliveryAccess = caller?.assertInputDeliveryAccess;
+        const ssh = handoff || schedulerContinuation || caller ? undefined : currentSshEnqueue(id, item?.clientId);
+        const assertSshAcceptance = () => {
+          ssh?.assertBeforeAcceptance();
+          ssh?.authority.assertCurrent();
+        };
         const ordinaryInput = !handoff && userInputOptions !== undefined && !caller?.sharedTask;
         const claimsRemoteAssignment = !handoff && item?.origin?.kind === 'orca';
         const generation = ordinaryInput || handoff ? coordinator.getGeneration(id) : undefined;
@@ -1206,6 +1218,7 @@ export function createInputQueue(deps) {
           if ((handoff || ordinaryInput || assertCompanionInput) && (stored.botId || stored.source === 'bot')) {
             checkCompanion(stored);
           }
+          assertSshAcceptance();
           const restore = ordinaryInput && stored.status === 'archived';
           if (restore) {
             if (!routeSignal) return NEEDS_ARCHIVE_RESTORE_LOCK;
@@ -1220,6 +1233,7 @@ export function createInputQueue(deps) {
             queued.durableDelivery = true;
           }
           if (handoff) bindTaskActionInput(id, queued, handoff.taskActionDeliveryGuard);
+          if (ssh) queued.createOpts.remoteHostId = ssh.authority.remoteHostId;
           const prepared = await prepareAttachments(id, queued, admission);
           if (schedulerContinuation) {
             prepared.item.origin = schedulerContinuation.origin;
@@ -1263,6 +1277,8 @@ export function createInputQueue(deps) {
             if (handoff?.onFirstGroupInputAccepted) {
               releaseFirstGroupInput = acceptedCallbacks.registerOwned(item.clientId, handoff.onFirstGroupInputAccepted);
             }
+            assertSshAcceptance();
+            if (ssh) sshInputs.set(prepared.item.createOpts, ssh.authority);
             coordinator.enqueue(id, prepared.item, { resumeRestorePausedQueue: !!assertCompanionInput && !schedulerContinuation });
             accepted = true;
             if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
