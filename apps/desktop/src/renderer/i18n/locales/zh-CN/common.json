@@ -22638,6 +22638,7 @@
       "notFound": "这个 Skill 已不存在，请返回列表刷新",
       "managementApiUnavailable": "Hub 管理接口暂未就绪，请稍后再试",
       "unsupportedCapability": "连接到这台电脑时暂不支持该操作。",
+      "resultUnknown": "操作结果尚未确认，请先刷新确认后再重试。",
       "invalidVisibility": "当前组织暂不支持该可见范围，请选择公开发布",
       "default": "操作失败，请稍后重试"
     },

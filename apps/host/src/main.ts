@@ -3047,8 +3047,10 @@ const imBindingReads = createHostImBindingReads({
 });
 
 /** Ports for the families in assembly/manifest.ts; each forwards to the state below when called. */
+const canPublishSkillhub = () => account.authenticated && !!accountUser && !!currentSessionToken;
 const hostAssemblyContext = createHostAssemblyContext({
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable,
+  canPublishSkillhub,
   imBindings: { getImBindingReads: () => imBindingReads },
   github: {
     owner: taskWriteAdmission.readOwnerStamp, isBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,
@@ -3168,7 +3170,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
         }),
         memberId: () => accountUser?.id ?? null,
         ownerType: () => accountUser?.membershipKind === 'org' ? 'organization' : 'personal',
-        canPublish: () => account.authenticated && !!accountUser && !!currentSessionToken,
+        canPublish: canPublishSkillhub,
         policy: () => deriveSkillhubIdentityPolicy(accountUser),
         upload: createSkillhubPackageUpload(hostOutbound.guardedOutboundFetch, assertHostIpcWritable),
         onProfileHold: profileHolds.subscribe,

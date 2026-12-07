@@ -22639,6 +22639,7 @@
       "managementApiUnavailable": "Hub 管理介面尚未就緒，請稍後再試",
       "invalidVisibility": "今之組織暫不支此可見之範圍，請擇公開發布",
       "unsupportedCapability": "連此機時暫不支此操作。",
+      "resultUnknown": "此操之果尚未可驗，請先刷新覆核，然後再試。",
       "default": "操作未成，請稍後再試"
     },
     "installPicker": {

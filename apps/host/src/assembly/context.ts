@@ -32,6 +32,7 @@ export interface HostAssemblyContext {
   readonly profileDir: string;
   readonly github: HostGithubAssemblyPorts;
   readonly imBindings: ImBindingsDeps;
+  readonly canPublishSkillhub: () => boolean;
   /** The signed-in owner at call time; null before sign-in. */
   readonly ownerId: () => string | null;
   /** Refuses a write while the desktop holds the profile (main.ts assertHostIpcWritable). */
@@ -47,6 +48,7 @@ export interface HostAssemblySources {
   readonly profileDir: string;
   readonly github: HostGithubAssemblyPorts;
   readonly imBindings?: ImBindingsDeps;
+  readonly canPublishSkillhub?: () => boolean;
   readonly runtime: { readonly owner: string | null };
   readonly eventHub: { publish(event: HostAssemblyEvent): unknown };
   readonly assertWritable: () => void;
@@ -58,6 +60,7 @@ export function createHostAssemblyContext(sources: HostAssemblySources): HostAss
     profileDir: sources.profileDir,
     github: sources.github,
     imBindings: { getImBindingReads: () => sources.imBindings?.getImBindingReads?.() },
+    canPublishSkillhub: () => sources.canPublishSkillhub?.() ?? false,
     ownerId: () => sources.runtime.owner ?? null,
     assertWritable: () => sources.assertWritable(),
     publish: (event) => {
