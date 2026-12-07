@@ -50,7 +50,11 @@ export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
   async function retire() {
     storage.retire();
     if (!active) {
-      await Promise.allSettled([...retiring.values()].map(previous => previous.draining));
+      const owner = deps.readOwnerStamp();
+      const previous = owner.dataOwnerId ? retiring.get(owner.dataOwnerId) : undefined;
+      if (previous && matchesHostIpcOwnerStamp(previous.scope.owner, owner)) {
+        await previous.draining?.catch(() => undefined);
+      }
       return;
     }
     const previous = active;

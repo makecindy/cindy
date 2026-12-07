@@ -387,6 +387,75 @@ test('Learn retries a failed old-owner drain during recovery without reopening t
   assert.equal(fs.existsSync(cwd), false);
 });
 
+test('a hung Learn revision close does not block a later owner boundary or release its staging', async t => {
+  const f = await fixture(t);
+  const origin = await f.fake.createSession({ id: 'origin', agentKind: 'claude-code', workingDir: f.root });
+  const { runId } = await f.invoke<{ runId: string }>('start',
+    { input: 'learn this', sourceKind: 'freetext', originSessionId: origin.id });
+  await f.provider;
+  const proposal = f.proposal(runId, 'workflow');
+  f.end();
+  await f.when('awaiting-review').promise;
+  const run = (await list(f)).runs[0];
+  assert.ok(run?.sessionId);
+  const session = f.fake.getSession(run.sessionId);
+  assert.ok(session);
+  await session.send('Continue revision');
+  const workingCopy = path.join(path.dirname(proposal), 'revision-in-progress');
+  fs.renameSync(proposal, workingCopy);
+  const skill = path.join(workingCopy, 'SKILL.md');
+  const originalSkill = fs.readFileSync(skill);
+  const originalHistory = fs.readFileSync(f.history);
+
+  const retryStarted = Promise.withResolvers<void>();
+  const confirmClose = Promise.withResolvers<void>();
+  let attempts = 0;
+  Object.assign(session, { async close() {
+    if (++attempts === 1) throw new Error('close failed');
+    retryStarted.resolve();
+    await confirmClose.promise;
+    session.running = false;
+    session.emitStatus('closed');
+  } });
+
+  try {
+    await f.learn.retire();
+    assert.equal(attempts, 1);
+    await f.switchOwner('fixture-b');
+    await f.learn.recover();
+    await retryStarted.promise;
+    assert.deepEqual((await list(f)).runs, []);
+
+    await f.learn.retire();
+    const boundary = f.learn.retire();
+    const nextTurn = new Promise<boolean>(resolve => setImmediate(resolve, false));
+    assert.equal(await Promise.race([boundary.then(() => true), nextTurn]), true,
+      'the second retirement on B must not wait for A');
+    await f.switchOwner('fixture-c');
+    await f.learn.recover();
+    assert.equal(f.owner().dataOwnerId, 'fixture-c');
+    assert.deepEqual((await list(f)).runs, []);
+    assert.equal(session.running, true);
+    assert.deepEqual(fs.readFileSync(skill), originalSkill);
+    assert.deepEqual(fs.readFileSync(f.history), originalHistory);
+
+    await f.switchOwner(ownerId);
+    const recovery = f.learn.recover();
+    assert.equal((await list(f)).runs[0]?.status, 'awaiting-review');
+    assert.deepEqual(fs.readFileSync(skill), originalSkill);
+    assert.deepEqual(fs.readFileSync(f.history), originalHistory);
+    confirmClose.resolve();
+    await recovery;
+    assert.equal(f.fake.getSession(run.sessionId), null);
+    assert.equal((await list(f)).runs[0]?.status, 'expired');
+    assert.equal(fs.existsSync(workingCopy), false);
+    await f.learn.recover();
+    assert.equal(attempts, 2);
+  } finally {
+    confirmClose.resolve();
+  }
+});
+
 test('Learn discard returns its durable receipt when staging cleanup fails afterward', async t => {
   const f = await fixture(t);
   const runId = 'discard-cleanup-retry';
