@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
 
-import { renderHook } from '@testing-library/react';
+import { createElement } from 'react';
+import { render, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { DatabaseStackIcon } from '../DatabaseStackIcon';
+import { FolderOpenMotionIcon } from '../FolderOpenMotionIcon';
+import { ImageSunriseIcon } from '../ImageSunriseIcon';
 import { useSidebarIconMotion } from '../sidebarIconMotion';
 
 /** Minimal CSSAnimation stand-in whose `finished` the test settles by hand. */
@@ -136,5 +140,41 @@ describe('useSidebarIconMotion', () => {
     second.unmount();
     pointerOver(el('nav'), el('outside'));
     expect(el('nav').hasAttribute('data-icon-motion')).toBe(false);
+  });
+});
+
+describe('custom motion icons resting parity with Lucide', () => {
+  it('matches Lucide default size, strokeWidth, and 24x24 viewBox across all three icons', () => {
+    for (const Icon of [DatabaseStackIcon, FolderOpenMotionIcon, ImageSunriseIcon]) {
+      const { container, unmount } = render(createElement(Icon));
+      const svg = container.querySelector('svg');
+      expect(svg?.getAttribute('width')).toBe('24');
+      expect(svg?.getAttribute('height')).toBe('24');
+      expect(svg?.getAttribute('viewBox')).toBe('0 0 24 24');
+      expect(svg?.getAttribute('stroke-width')).toBe('2');
+      unmount();
+    }
+  });
+
+  it('keeps DatabaseStackIcon resting geometry and strokeWidth aligned with Lucide Database', () => {
+    const { container } = render(createElement(DatabaseStackIcon, { size: 15, strokeWidth: 1.8 }));
+    const svg = container.querySelector('svg');
+    expect(svg?.getAttribute('width')).toBe('15');
+    expect(svg?.getAttribute('height')).toBe('15');
+    expect(svg?.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(svg?.getAttribute('stroke-width')).toBe('1.8');
+
+    // Top ellipse and visible walls/arcs match Lucide Database (rx=9, ry=3, cy=5, mid y=12, bottom y=19).
+    const topEllipse = container.querySelector('.db-tier-1 ellipse');
+    expect(topEllipse?.getAttribute('cx')).toBe('12');
+    expect(topEllipse?.getAttribute('cy')).toBe('5');
+    expect(topEllipse?.getAttribute('rx')).toBe('9');
+    expect(topEllipse?.getAttribute('ry')).toBe('3');
+    expect(container.querySelector('.db-tier-1 path')?.getAttribute('d')).toBe('M3 5V12A9 3 0 0 0 21 12V5');
+    expect(container.querySelector('.db-tier-2 path')?.getAttribute('d')).toBe('M3 12V19A9 3 0 0 0 21 19V12');
+
+    // Inner rim stays hidden at rest via inline SVG opacity and no clip-path is attached outside motion.
+    expect(container.querySelector('.db-inner-rim')?.getAttribute('opacity')).toBe('0');
+    expect(container.querySelector('.db-tier-2-layer')?.getAttribute('clip-path')).toBeNull();
   });
 });

@@ -15,8 +15,8 @@ import { cn } from '@/lib/utils';
 export const FolderOpenMotionIcon: LucideIcon = forwardRef<SVGSVGElement, LucideProps>(
   function FolderOpenMotionIcon(
     {
-      size = 15,
-      strokeWidth = 1.8,
+      size = 24,
+      strokeWidth = 2,
       absoluteStrokeWidth,
       color = 'currentColor',
       className,

@@ -267,10 +267,9 @@
       animation: sb-image-sunrise calc(var(--motion-base) * 3.8) 1;
     }
     & .lucide-database {
-      & .db-tier-1 { --dy: -4.4px; animation: sb-db-hop calc(var(--motion-base) * 2.1) 1; }
-      & .db-tier-2 { --dy: -2.2px; animation: sb-db-hop calc(var(--motion-base) * 1.7) calc(var(--motion-instant) * 0.65) 1; }
+      & .db-tier-2-layer { clip-path: var(--db-tier-1-clip); }
+      & .db-tier-1 { --dy: -3.2px; animation: sb-db-hop calc(var(--motion-base) * 2.1) 1; }
       & .db-tier-2 .db-inner-rim { animation: sb-db-rim calc(var(--motion-base) * 2.1) 1; }
-      & .db-tier-3 .db-inner-rim { animation: sb-db-rim calc(var(--motion-base) * 1.7) calc(var(--motion-instant) * 0.65) 1; }
     }
     & .lucide-folder-open-motion {
       & .folder-back-layer { mask: var(--folder-front-mask); }
