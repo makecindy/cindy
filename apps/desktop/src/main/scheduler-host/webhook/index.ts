@@ -203,7 +203,7 @@ export class ScheduleWebhookHost {
           // /endpoints/released; skip per-run management refreshes to avoid amplifying rate limits.
           if (!isManagedWebhookSource(schedule?.webhookTrigger?.source)) {
             // Offline disk backlog must observe account release before starting a new run.
-            const refreshed = await this.remote.refresh({ passive: true });
+            const refreshed = await this.remote.refresh({ passive: true, target: 'endpoints' });
             if (this.remote.problem(id) === 'released') return {};
             if (!refreshed || !this.remote.canDeliver(id)) return { deferred: true };
           } else if (!this.remote.canDeliver(id)) {
@@ -371,8 +371,11 @@ export class ScheduleWebhookHost {
     await this.remote.restoreEndpoint(schedule.id);
   }
 
-  async refreshStatus(): Promise<void> {
-    if (this.receiver() === 'cloud') await this.remote?.refresh();
+  async refreshStatus(options?: {
+    respectRateLimit?: boolean;
+    target?: 'all' | 'endpoints' | 'github';
+  }): Promise<void> {
+    if (this.receiver() === 'cloud') await this.remote?.refresh(options);
   }
 
   status(schedule: Schedule): ScheduleWebhookStatus | null {

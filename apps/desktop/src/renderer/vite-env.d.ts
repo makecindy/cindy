@@ -8251,7 +8251,7 @@ interface ElectronAPI {
       runNow: (id: string) => Promise<{ runId: string }>;
       /** Webhook 触发的接收地址与最近投递情况;未开启时返回 null。 */
       webhookReceiver: () => Promise<'cloud' | 'local' | 'signed-out' | 'unavailable'>;
-      webhookStatus: (id: string) => Promise<{
+      webhookStatus: (id: string, options?: { background?: boolean }) => Promise<{
         receiver: 'cloud' | 'local' | 'signed-out' | 'unavailable';
         url?: string;
         hasSecret: boolean;

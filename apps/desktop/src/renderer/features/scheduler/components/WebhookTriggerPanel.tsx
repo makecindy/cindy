@@ -103,6 +103,7 @@ export function WebhookTriggerPanel({ schedule, connectionSetupVisible = true }:
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
   const statusRequest = useRef<Promise<void> | null>(null);
+  const lastExplicitTrigger = useRef<{ scheduleId: string; revision: number } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState<boolean | null>(() =>
     hasSeenSetup(schedule.id) ? false : null,
   );
@@ -127,12 +128,20 @@ export function WebhookTriggerPanel({ schedule, connectionSetupVisible = true }:
   useEffect(() => {
     let current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const load = async () => {
+    const isExplicit =
+      lastExplicitTrigger.current?.scheduleId !== scheduleId
+      || lastExplicitTrigger.current?.revision !== revision;
+    lastExplicitTrigger.current = { scheduleId, revision };
+    const load = async (background: boolean) => {
       // A new revision waits for the existing read; disposed effects never queue
       // another IPC request when that read eventually finishes.
       if (statusRequest.current) await statusRequest.current;
       if (!current) return;
-      const request = window.electronAPI.maker.schedule.webhookStatus(scheduleId).then(
+      const request = (
+        background
+          ? window.electronAPI.maker.schedule.webhookStatus(scheduleId, { background: true })
+          : window.electronAPI.maker.schedule.webhookStatus(scheduleId)
+      ).then(
         (next) => {
           if (current) setStatus(next);
         },
@@ -143,9 +152,9 @@ export function WebhookTriggerPanel({ schedule, connectionSetupVisible = true }:
       statusRequest.current = request;
       await request;
       if (statusRequest.current === request) statusRequest.current = null;
-      if (current) timer = setTimeout(() => void load(), STATUS_REFRESH_MS);
+      if (current) timer = setTimeout(() => void load(true), STATUS_REFRESH_MS);
     };
-    void load();
+    void load(!isExplicit);
     return () => {
       current = false;
       clearTimeout(timer);

@@ -75,7 +75,7 @@ import {
 } from '../scheduler-host/cindyGroupDelivery.js';
 import { resolveScriptCapabilityStatuses } from '../scheduler-host/script-capability-status.js';
 import { getActiveOwnerPluginSkillProjection, getGhostManager } from '../cindy-brain/index.js';
-import { throwIpcError, requireString, requireObject } from '../utils/ipcValidate.js';
+import { throwIpcError, requireString, requireObject, requireBoolean } from '../utils/ipcValidate.js';
 import {
   captureDataOwnerBroadcastScope,
   isDataOwnerBroadcastScopeCurrent,
@@ -693,11 +693,28 @@ export function registerScheduleHandlers(
     });
   });
 
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_STATUS, async (_e, id: unknown) => {
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_STATUS, async (_e, id: unknown, rawOptions?: unknown) => {
     const scheduleId = requireString(id, 'id');
+    let background = false;
+    if (rawOptions !== undefined) {
+      const options = requireObject(rawOptions, 'options');
+      const proto = Object.getPrototypeOf(options);
+      if (proto !== Object.prototype && proto !== null) {
+        throwIpcError('INVALID_PARAMS', 'options must be a plain object');
+      }
+      if (options.background !== undefined) {
+        background = requireBoolean(options.background, 'options.background');
+      }
+    }
     return withScheduler(async ({ scheduler }) => {
       const schedule = await scheduler.get(scheduleId);
-      await getScheduleWebhookHost()?.refreshStatus();
+      const source = schedule?.webhookTrigger?.source;
+      if (schedule?.webhookTrigger && source?.preset !== 'plugin') {
+        await getScheduleWebhookHost()?.refreshStatus({
+          respectRateLimit: background,
+          target: source?.preset === 'github-app' ? 'github' : 'endpoints',
+        });
+      }
       return schedule ? getScheduleWebhookHost()?.status(schedule) ?? null : null;
     });
   });

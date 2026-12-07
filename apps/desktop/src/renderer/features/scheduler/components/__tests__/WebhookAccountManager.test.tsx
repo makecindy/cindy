@@ -123,11 +123,18 @@ it('keeps one status read in flight across timer ticks and schedule revisions', 
   expect(readStatus).toHaveBeenCalledTimes(1);
   await act(async () => { finish(null); });
   expect(readStatus).toHaveBeenCalledTimes(2);
+  expect(readStatus).toHaveBeenNthCalledWith(1, 'fixture');
+  expect(readStatus).toHaveBeenNthCalledWith(2, 'fixture', { background: true });
   await act(() => vi.advanceTimersByTimeAsync(30_000));
   expect(readStatus).toHaveBeenCalledTimes(3);
+  expect(readStatus).toHaveBeenNthCalledWith(3, 'fixture', { background: true });
+  view.rerender(<MemoryRouter><WebhookTriggerPanel schedule={{ ...c.schedule, id: 'other', updatedAt: 2 }} /></MemoryRouter>);
+  await act(async () => {});
+  expect(readStatus).toHaveBeenCalledTimes(4);
+  expect(readStatus).toHaveBeenNthCalledWith(4, 'other');
   view.unmount();
   await act(() => vi.advanceTimersByTimeAsync(60_000));
-  expect(readStatus).toHaveBeenCalledTimes(3);
+  expect(readStatus).toHaveBeenCalledTimes(4);
 });
 
 it('已配置时只显示摘要，展开后仍可复制地址和管理账号名额', async () => {

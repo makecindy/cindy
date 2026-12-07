@@ -9838,7 +9838,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       webhookReceiver: (): Promise<'cloud' | 'local' | 'signed-out' | 'unavailable'> =>
         ipcRenderer.invoke('maker:schedule:webhook-receiver'),
       /** Webhook 触发的接收地址与最近投递情况;未开启时返回 null。 */
-      webhookStatus: (id: string): Promise<{
+      webhookStatus: (id: string, options?: { background?: boolean }): Promise<{
         receiver: 'cloud' | 'local' | 'signed-out' | 'unavailable';
         url?: string;
         hasSecret: boolean;
@@ -9854,7 +9854,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         quotaResetAt?: number;
         /** 插件事件来源：每个选中插件的监听状态。 */
         plugins?: Array<{ plugin: string; state: 'listening' | 'disconnected' | 'error' | 'stopped' | 'unknown'; reportedAt?: number; lastEventAt?: number }>;
-      } | null> => ipcRenderer.invoke('maker:schedule:webhook-status', id),
+      } | null> =>
+        options === undefined
+          ? ipcRenderer.invoke('maker:schedule:webhook-status', id)
+          : ipcRenderer.invoke('maker:schedule:webhook-status', id, options),
       /** 设置签名密钥:传入时保存从发送方复制的密钥;不传时生成新密钥,明文只在这次返回。仅任务所在电脑可用。 */
       setWebhookSecret: (id: string, secret?: string): Promise<{ secret?: string }> =>
         ipcRenderer.invoke('maker:schedule:webhook-set-secret', id, secret),

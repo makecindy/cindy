@@ -79,6 +79,10 @@ class FakeServer {
   readonly endpoints = new Map<string, FakeEndpoint>();
   readonly frames: Record<string, unknown>[] = [];
   readonly sockets: WebSocket[] = [];
+  private readonly frameWaiters: Array<{
+    predicate: (frame: Record<string, unknown>) => boolean;
+    resolve: () => void;
+  }> = [];
   upgrades = 0;
   rejectUpgrades = 0;
   endpointLimit = Infinity;
@@ -105,7 +109,16 @@ class FakeServer {
       }
       this.wss.handleUpgrade(req, socket, head, (ws) => {
         this.sockets.push(ws);
-        ws.on('message', (raw) => this.frames.push(JSON.parse(String(raw)) as Record<string, unknown>));
+        ws.on('message', (raw) => {
+          const frame = JSON.parse(String(raw)) as Record<string, unknown>;
+          this.frames.push(frame);
+          for (let i = this.frameWaiters.length - 1; i >= 0; i -= 1) {
+            if (this.frameWaiters[i]!.predicate(frame)) {
+              const [waiter] = this.frameWaiters.splice(i, 1);
+              waiter!.resolve();
+            }
+          }
+        });
         ws.send(JSON.stringify({ type: 'welcome', version: 1 }));
       });
     });
@@ -124,6 +137,18 @@ class FakeServer {
 
   push(batch: Record<string, unknown>): void {
     this.sockets.at(-1)?.send(JSON.stringify({ type: 'events', ...batch }));
+  }
+
+  waitForAck(batchId: string): Promise<void> {
+    if (this.frames.some((frame) => frame.type === 'ack' && frame.batchId === batchId)) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      this.frameWaiters.push({
+        predicate: (frame) => frame.type === 'ack' && frame.batchId === batchId,
+        resolve,
+      });
+    });
   }
 
   private handle(req: IncomingMessage, res: ServerResponse): void {
@@ -1534,6 +1559,26 @@ it.each(['add', 'remove', 'pause', 'stop', 'account', 'endpoint', 'connection'] 
   }
 });
 
+function createConditionWaiter() {
+  const waiters: Array<{ check: () => boolean; resolve: () => void }> = [];
+  return {
+    notify(): void {
+      for (let i = waiters.length - 1; i >= 0; i -= 1) {
+        if (waiters[i]!.check()) {
+          const [waiter] = waiters.splice(i, 1);
+          waiter!.resolve();
+        }
+      }
+    },
+    waitUntil(check: () => boolean): Promise<void> {
+      if (check()) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        waiters.push({ check, resolve });
+      });
+    },
+  };
+}
+
 // 测试价值：
 // - 防退化点：在途 reconcile 期间堆积的 sync/refresh/WS 通知不合并且绕过 backingOff，成功时制造冗余轮次、
 //   首条命中 429 后会在 250ms 内连撞多次 429 并忽略服务端 Retry-After；且 PUT 批量创建遇到 429 时不中断循环继续撞墙。
@@ -1541,12 +1586,13 @@ it.each(['add', 'remove', 'pause', 'stop', 'account', 'endpoint', 'connection'] 
 //   2) 429 路径下卡住 GET /endpoints 并用显式 onChanged barrier 确认 WS endpoints-changed/welcome 已收帧后再释放 429 + Retry-After；
 //   3) 多条 webhook 首次 PUT 命中 429。
 // - 生产入口与可观察结果：ScheduleWebhookRemote.sync / refresh / onFrame -> 假服务器请求计数与 logger.warn 失败次数。
-// - 依赖策略：真实 loopback FakeServer + 显式 Promise barrier + vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })。
+// - 依赖策略：真实 loopback FakeServer + 显式 Promise barrier + vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })（零 vi.waitFor 轮询）。
 // - 对应规则或根因：docs/dev-rules/server-channel-review.md & RFC 9110 §10.2.3（单飞合并 + 队列前闸门 + Retry-After 退避）。
 it('coalesces burst reconciles, gates queued retries after 429, and honors RFC 9110 Retry-After', async () => {
   const server = new FakeServer();
   const baseUrl = await server.listen();
-  const warn = vi.fn();
+  const signals = createConditionWaiter();
+  const warn = vi.fn<(message: string, meta?: Record<string, unknown>) => void>(() => { signals.notify(); });
   let holdList = false;
   let listEntered!: () => void;
   let releaseList!: () => void;
@@ -1581,16 +1627,21 @@ it('coalesces burst reconciles, gates queued retries after 429, and honors RFC 9
     socketOptions: async () => ({}),
     logger: { warn },
     onBatch: async () => {},
-    onChanged: () => { onWelcomeChanged?.(); },
+    onChanged: () => {
+      onWelcomeChanged?.();
+      signals.notify();
+    },
   });
   const listCalls = () => server.requests.filter(route => route === 'GET /api/v1/endpoints').length;
   const upsertCalls = () => server.requests.filter(route => route.startsWith('PUT /api/v1/endpoints/by-schedule/')).length;
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   try {
-    // 1. Prime an active connection so WS frames (welcome / endpoints-changed) can arrive during a burst.
+    // 1. Prime an active connection under real timers before switching to fake timers.
+    const connected = signals.waitUntil(() => remote.isConnected());
     await remote.sync([schedule('s1')]);
-    await vi.waitFor(() => expect(remote.isConnected()).toBe(true));
+    await connected;
     await remote.refresh();
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
 
     // 2. Successful burst coalescing (200 OK): 5 concurrent sync/refresh calls behind 1 in-flight reload
     // must collapse into exactly 1 trailing reload (+2 total GET /endpoints, not +6) and converge to latest state.
@@ -1665,9 +1716,11 @@ it('coalesces burst reconciles, gates queued retries after 429, and honors RFC 9
 
     // 5. After Retry-After (+ upward jitter <= 12s) elapses, scheduled retry recovers and converges.
     server.rateLimit = null;
+    const recovered = signals.waitUntil(() => listCalls() === callsBefore429Burst + 2 && server.endpoints.has('s3b'));
     await vi.advanceTimersByTimeAsync(20_000);
-    await vi.waitFor(() => expect(listCalls()).toBe(callsBefore429Burst + 2));
-    await vi.waitFor(() => expect(server.endpoints.has('s3b')).toBe(true));
+    await recovered;
+    expect(listCalls()).toBe(callsBefore429Burst + 2);
+    expect(server.endpoints.has('s3b')).toBe(true);
 
     // 6. Upsert hitting 429 aborts the remaining schedules immediately and honors Retry-After.
     const upsertsBefore = upsertCalls();
@@ -1788,7 +1841,7 @@ it('parses HTTP-date Retry-After headers and caps oversized values at the max re
 // - 触发条件：已对账状态下分别触发 /endpoints 429、/github 429、普通 webhook 释放+429、普通 webhook 改格式+PUT 503 后 setSecret/rotateUrl，
 //   以及 403 封停、pause 切账号与冷启动离线积压 429。
 // - 生产入口与可观察结果：ScheduleWebhookHost 全链路（真实 HTTP/WS + 落盘队列），断言 ACK、runNow、管理请求数与 fail-closed 行为。
-// - 依赖策略：真实 loopback FakeServer + 临时目录 + vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })。
+// - 依赖策略：真实 loopback FakeServer + 临时目录 + 显式 Promise barrier + vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })（零 vi.waitFor 轮询）。
 // - 对应规则或根因：docs/dev-rules/server-channel-review.md（非破坏性重拉 + 保留已对账状态 + 安全不变量）。
 it('preserves reconciled GitHub automation delivery across transient 429s without breaking fail-closed invariants', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-schedule-webhook-429-'));
@@ -1805,12 +1858,14 @@ it('preserves reconciled GitHub automation delivery across transient 429s withou
     dailyQuotaExempt: true,
     automationSubscriptions: true,
   };
+  const signals = createConditionWaiter();
   const scheduler = new FakeScheduler();
   scheduler.runNow.mockImplementation(async (...[, opts]) => {
     await opts?.onRunCreated?.();
+    signals.notify();
     return { runId: 'r1' };
   });
-  const warn = vi.fn();
+  const warn = vi.fn<(message: string, meta?: Record<string, unknown>) => void>(() => { signals.notify(); });
   let signedIn = true;
   const githubTask = {
     ...schedule('app-auto', ['issue_comment.created'], { preset: 'github-app', repositories: ['example/project'] }),
@@ -1822,6 +1877,7 @@ it('preserves reconciled GitHub automation delivery across transient 429s withou
   scheduler.schedules = [githubTask, ordinaryTask, ordinaryFormatTask];
   const baseUrl = await server.listen();
   const makeHost = () => new ScheduleWebhookHost(scheduler as unknown as Scheduler, { warn }, {
+    onStatusChanged: () => { signals.notify(); },
     remote: {
       isSignedIn: () => signedIn,
       baseUrl: () => baseUrl,
@@ -1835,11 +1891,14 @@ it('preserves reconciled GitHub automation delivery across transient 429s withou
   let host = makeHost();
   const listCalls = () => server.requests.filter(route => route === 'GET /api/v1/endpoints').length;
   try {
-    // 1. Reconcile healthy baseline for GitHub App automation and ordinary webhooks.
+    // 1. Reconcile healthy baseline for GitHub App automation and ordinary webhooks under real timers.
+    const baselineReady = signals.waitUntil(() =>
+      host.status(githubTask)?.connected === true
+      && Boolean(host.status(ordinaryTask)?.url)
+      && Boolean(host.status(ordinaryFormatTask)?.url),
+    );
     await host.start();
-    await vi.waitFor(() => expect(host.status(githubTask)?.connected).toBe(true));
-    await vi.waitFor(() => expect(host.status(ordinaryTask)?.url).toBeTruthy());
-    await vi.waitFor(() => expect(host.status(ordinaryFormatTask)?.url).toBeTruthy());
+    await baselineReady;
     await host.refreshStatus();
     warn.mockClear();
 
@@ -1865,17 +1924,20 @@ it('preserves reconciled GitHub automation delivery across transient 429s withou
       omitted: 0,
       events: [comment],
     });
-    await vi.waitFor(() => expect(server.frames).toContainEqual({ type: 'ack', batchId: 'batch-during-429' }));
+    await server.waitForAck('batch-during-429');
     expect(warn).not.toHaveBeenCalledWith('[schedule-webhook] batch not stored', expect.anything());
     expect(host.status(githubTask)?.received).toBe(1);
 
     // 3. After exiting 429 backoff, firing a github-app automation must still issue 0 management refreshes.
+    const firstRun = signals.waitUntil(() => scheduler.runNow.mock.calls.length === 1);
     await vi.advanceTimersByTimeAsync(15_000);
-    await vi.waitFor(() => expect(scheduler.runNow).toHaveBeenCalledTimes(1));
+    await firstRun;
     server.rateLimit = null;
     const listBeforeRetry = listCalls();
-    await vi.advanceTimersByTimeAsync(100_000);
-    await vi.waitFor(() => expect(listCalls()).toBeGreaterThan(listBeforeRetry));
+    const retried = signals.waitUntil(() => listCalls() > listBeforeRetry);
+    // 90s Retry-After + <=12s upward jitter -> 105s guarantees timer expiry without polling.
+    await vi.advanceTimersByTimeAsync(105_000);
+    await retried;
 
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     server.push({
@@ -1885,11 +1947,12 @@ it('preserves reconciled GitHub automation delivery across transient 429s withou
       omitted: 0,
       events: [{ ...comment, deliveryId: 'app-post-recovery-event', receivedAt: Date.now() }],
     });
-    await vi.waitFor(() => expect(server.frames).toContainEqual({ type: 'ack', batchId: 'batch-after-recovery' }));
+    await server.waitForAck('batch-after-recovery');
     const listBeforeFire = listCalls();
     const githubCallsBeforeFire = server.requests.filter(route => route === 'GET /api/v1/github').length;
+    const secondRun = signals.waitUntil(() => scheduler.runNow.mock.calls.length === 2);
     await vi.advanceTimersByTimeAsync(15_000);
-    await vi.waitFor(() => expect(scheduler.runNow).toHaveBeenCalledTimes(2));
+    await secondRun;
     expect(listCalls()).toBe(listBeforeFire);
     expect(server.requests.filter(route => route === 'GET /api/v1/github').length).toBe(githubCallsBeforeFire);
 
@@ -1905,7 +1968,7 @@ it('preserves reconciled GitHub automation delivery across transient 429s withou
       omitted: 0,
       events: [{ ...comment, deliveryId: 'app-github-429-event', receivedAt: Date.now() }],
     });
-    await vi.waitFor(() => expect(server.frames).toContainEqual({ type: 'ack', batchId: 'batch-during-github-429' }));
+    await server.waitForAck('batch-during-github-429');
     expect(warn).not.toHaveBeenCalledWith('[schedule-webhook] batch not stored', expect.anything());
     // When the desired GitHub subscription itself changed (not yet synced), a /github 429 must fail closed.
     const widenedGithubTask = {
@@ -1922,8 +1985,9 @@ it('preserves reconciled GitHub automation delivery across transient 429s withou
     expect(host.status(widenedGithubTask)?.problem).toBe('failed');
     scheduler.schedules = [githubTask, ordinaryTask, ordinaryFormatTask];
     server.rateLimit = null;
+    const restoredGithub = signals.waitUntil(() => host.status(githubTask)?.connected === true);
     await host.refreshStatus();
-    await vi.waitFor(() => expect(host.status(githubTask)?.connected).toBe(true));
+    await restoredGithub;
 
     // 4. Warm-cache ordinary webhook MUST NOT fire when its release check fails (/endpoints/released 503 or 429
     //    backoff skip); once recovered, server-side release drops it without ever running.
@@ -1935,16 +1999,20 @@ it('preserves reconciled GitHub automation delivery across transient 429s withou
       omitted: 0,
       events: [ordEvent],
     });
-    await vi.waitFor(() => expect(server.frames).toContainEqual({ type: 'ack', batchId: 'ord-batch-1' }));
+    await server.waitForAck('ord-batch-1');
     // Release ordinary-1 on the server without WS notice AND fail only /endpoints/released with 503 first.
     server.endpoints.delete('ordinary-1');
     server.releases.set('ordinary-1', 'rel-99');
     warn.mockClear();
     server.failRoutes.set('GET /api/v1/endpoints/released', 503);
     const listBeforeOrdFire = listCalls();
+    const releaseCheckFailed = signals.waitUntil(() =>
+      warn.mock.calls.some(
+        ([msg, meta]) => msg === '[schedule-webhook] sync failed' && (meta as { failures?: number })?.failures === 1,
+      ),
+    );
     await vi.advanceTimersByTimeAsync(15_000);
-    // Explicit barrier: wait until the failed /endpoints/released check actually completes over loopback HTTP.
-    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith('[schedule-webhook] sync failed', expect.objectContaining({ failures: 1 })));
+    await releaseCheckFailed;
     expect(listCalls()).toBeGreaterThan(listBeforeOrdFire);
     expect(scheduler.runNow).toHaveBeenCalledTimes(2);
     // Subsequent queue retry while still in backoff skips passive refresh (returns false) and still stays deferred.
@@ -1954,8 +2022,9 @@ it('preserves reconciled GitHub automation delivery across transient 429s withou
     expect(scheduler.runNow).toHaveBeenCalledTimes(2);
     // Once fault clears and scheduled retry completes, ordinary-1 is observed as released and never runs.
     server.failRoutes.clear();
-    await vi.advanceTimersByTimeAsync(40_000);
-    await vi.waitFor(() => expect(host.status(ordinaryTask)?.problem).toBe('released'));
+    const observedReleased = signals.waitUntil(() => host.status(ordinaryTask)?.problem === 'released');
+    await vi.advanceTimersByTimeAsync(35_000);
+    await observedReleased;
     expect(scheduler.runNow).toHaveBeenCalledTimes(2);
 
     // 4a. restoreEndpoint MUST reject without calling POST /restore when its prerequisite reload fails.
@@ -1970,11 +2039,14 @@ it('preserves reconciled GitHub automation delivery across transient 429s withou
     const gitlabFormatTask = schedule('ordinary-2', ['issues'], { preset: 'gitlab' });
     scheduler.schedules = [githubTask, ordinaryTask, gitlabFormatTask];
     const ord2PutsBefore = server.requests.filter(route => route === 'PUT /api/v1/endpoints/by-schedule/ordinary-2').length;
+    const warnsBeforeOrd2 = warn.mock.calls.length;
     server.failRoutes.set('PUT /api/v1/endpoints/by-schedule/ordinary-2', 503);
+    const ord2PutFailed = signals.waitUntil(() =>
+      server.requests.filter(route => route === 'PUT /api/v1/endpoints/by-schedule/ordinary-2').length > ord2PutsBefore
+      && warn.mock.calls.length > warnsBeforeOrd2,
+    );
     scheduler.emit('changed');
-    await vi.waitFor(() => expect(
-      server.requests.filter(route => route === 'PUT /api/v1/endpoints/by-schedule/ordinary-2').length,
-    ).toBeGreaterThan(ord2PutsBefore));
+    await ord2PutFailed;
     const secretRequestsBefore = server.requests.filter(route => route.endsWith('/secret')).length;
     const rotateRequestsBefore = server.requests.filter(route => route.endsWith('/rotate')).length;
     await expect(host.setSecret(gitlabFormatTask)).rejects.toThrow('Webhook endpoint is not available');
@@ -1993,8 +2065,9 @@ it('preserves reconciled GitHub automation delivery across transient 429s withou
     server.suspended = false;
 
     // 6. Account switch (pause) clears loaded state and previous account's 429 cooldown immediately.
+    const reconnectedAfterResume = signals.waitUntil(() => host.status(githubTask)?.connected === true);
     await host.refreshStatus();
-    await vi.waitFor(() => expect(host.status(githubTask)?.connected).toBe(true));
+    await reconnectedAfterResume;
     server.rateLimit = { retryAfter: '120' };
     await host.refreshStatus();
     signedIn = false;
@@ -2002,9 +2075,10 @@ it('preserves reconciled GitHub automation delivery across transient 429s withou
     expect(host.status(githubTask)?.receiver).toBe('signed-out');
     server.rateLimit = null;
     const listBeforeNewAccount = listCalls();
+    const newAccountListed = signals.waitUntil(() => listCalls() > listBeforeNewAccount);
     signedIn = true;
     host.authChanged(true);
-    await vi.waitFor(() => expect(listCalls()).toBeGreaterThan(listBeforeNewAccount));
+    await newAccountListed;
 
     // 7. Cold-start offline disk backlog stays fail-closed when initial load fails with 429.
     await host.stop();
@@ -2031,10 +2105,584 @@ it('preserves reconciled GitHub automation delivery across transient 429s withou
     expect(scheduler.runNow).not.toHaveBeenCalled();
     // Once 429 clears, initial load observes ordinary-1 is released and never runs the offline backlog.
     server.rateLimit = null;
+    const coldObservedReleased = signals.waitUntil(() => host.status(ordinaryTask)?.problem === 'released');
     await vi.advanceTimersByTimeAsync(60_000);
-    await vi.waitFor(() => expect(host.status(ordinaryTask)?.problem).toBe('released'));
+    await coldObservedReleased;
     expect(scheduler.runNow).not.toHaveBeenCalled();
   } finally {
+    await host.stop();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    await server.close();
+    dirs.root = previousRoot;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// 测试价值：
+// - 防退化点：/api/v1/github（30 req/min 桶）独立返回 503 或 429 时，不得污染普通端点的退避状态而永久阻断普通 Webhook 投递，
+//   也不得让后台 GitHub 重试反复重拉未变更的 /endpoints 与 /endpoints/released。
+// - 触发条件：普通 Webhook 端点与 GitHub App 均已对账后，连续三轮让 /github 独立返回 503 -> 429(Retry-After:90) -> 503，
+//   每轮投递一条普通 Webhook，并在退避期间新建一条普通 Webhook。
+// - 生产入口与可观察结果：ScheduleWebhookHost 全链路，断言三轮普通 Webhook 全部正常核对执行、GitHub 后台重试 0 次重拉 /endpoints。
+// - 依赖策略：真实 loopback FakeServer + 显式 Promise barrier + vi.useFakeTimers（零 vi.waitFor 轮询）。
+// - 对应规则或根因：docs/dev-rules/server-channel-review.md（端点管理与 GitHub App 桶退避隔离）。
+it('isolates /github 503/429 backoff from ordinary webhook delivery and avoids redundant /endpoints fetches', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-schedule-webhook-iso-'));
+  const previousRoot = dirs.root;
+  dirs.root = root;
+  const server = new FakeServer();
+  server.accountManagement = true;
+  server.github = {
+    available: true,
+    login: 'example-user',
+    endpointId: 'whk-github',
+    repositories: [],
+    prSubscriptions: true,
+    dailyQuotaExempt: true,
+    automationSubscriptions: true,
+  };
+  const signals = createConditionWaiter();
+  const scheduler = new FakeScheduler();
+  scheduler.runNow.mockImplementation(async (...[, opts]) => {
+    await opts?.onRunCreated?.();
+    signals.notify();
+    return { runId: 'r1' };
+  });
+  const warn = vi.fn<(message: string, meta?: Record<string, unknown>) => void>(() => { signals.notify(); });
+  const githubTask = {
+    ...schedule('app-iso', ['issue_comment.created'], { preset: 'github-app', repositories: ['example/project'] }),
+    executionMode: 'script',
+    scriptConfig: { command: 'node report.mjs', capabilities: [] },
+  } as Schedule;
+  const ord1 = schedule('ord-r1', ['issues']);
+  const ord2 = schedule('ord-r2', ['issues']);
+  const ord3 = schedule('ord-r3', ['issues']);
+  scheduler.schedules = [githubTask, ord1, ord2, ord3];
+  const baseUrl = await server.listen();
+  const host = new ScheduleWebhookHost(scheduler as unknown as Scheduler, { warn }, {
+    onStatusChanged: () => { signals.notify(); },
+    remote: {
+      isSignedIn: () => true,
+      baseUrl: () => baseUrl,
+      getAccessToken: async () => 'token-1',
+      refreshAccessToken: async () => false,
+      fetch,
+      socketOptions: async () => ({}),
+      logger: { warn },
+    },
+  });
+  const endpointListCalls = () => server.requests.filter(route => route === 'GET /api/v1/endpoints').length;
+  const releasedCalls = () => server.requests.filter(route => route === 'GET /api/v1/endpoints/released').length;
+  const githubCalls = () => server.requests.filter(route => route === 'GET /api/v1/github').length;
+  try {
+    const ready = signals.waitUntil(() =>
+      host.status(githubTask)?.connected === true
+      && Boolean(host.status(ord1)?.url)
+      && Boolean(host.status(ord2)?.url)
+      && Boolean(host.status(ord3)?.url),
+    );
+    await host.start();
+    await ready;
+    // Drain welcome's initial reconcile under real timers before injecting faults.
+    await host.refreshStatus();
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+
+    // Round 1: /github returns 503 independently while /endpoints + /endpoints/released stay healthy.
+    server.failRoutes.set('GET /api/v1/github', 503);
+    await host.refreshStatus();
+    expect(host.status(githubTask)?.problem).toBe('failed');
+    expect(host.status(ord1)?.problem).toBeUndefined();
+
+    server.push({
+      batchId: 'iso-round-1',
+      endpointId: server.endpoints.get('ord-r1')!.id,
+      scheduleId: 'ord-r1',
+      omitted: 0,
+      events: [{ deliveryId: 'iso-ev-1', event: 'issues', receivedAt: Date.now() }],
+    });
+    await server.waitForAck('iso-round-1');
+    const run1 = signals.waitUntil(() => scheduler.runNow.mock.calls.length === 1);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await run1;
+    expect(scheduler.runNow).toHaveBeenNthCalledWith(1, 'ord-r1', expect.anything());
+
+    // Background GitHub retry #1 hits 429 Retry-After: 90 and MUST NOT re-fetch /endpoints or /endpoints/released.
+    server.failRoutes.clear();
+    server.rateLimit = { retryAfter: '90', routes: ['GET /api/v1/github'] };
+    const listsBeforeRetry1 = endpointListCalls();
+    const releasedBeforeRetry1 = releasedCalls();
+    const ghBeforeRetry1 = githubCalls();
+    const ghRetry1Done = signals.waitUntil(() => githubCalls() === ghBeforeRetry1 + 1);
+    await vi.advanceTimersByTimeAsync(50_000);
+    await ghRetry1Done;
+    expect(endpointListCalls()).toBe(listsBeforeRetry1);
+    expect(releasedCalls()).toBe(releasedBeforeRetry1);
+
+    // Round 2: Inside /github's 429 Retry-After: 90 window, ordinary webhook #2 still reconciles and runs immediately.
+    server.push({
+      batchId: 'iso-round-2',
+      endpointId: server.endpoints.get('ord-r2')!.id,
+      scheduleId: 'ord-r2',
+      omitted: 0,
+      events: [{ deliveryId: 'iso-ev-2', event: 'issues', receivedAt: Date.now() }],
+    });
+    await server.waitForAck('iso-round-2');
+    const run2 = signals.waitUntil(() => scheduler.runNow.mock.calls.length === 2);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await run2;
+    expect(scheduler.runNow).toHaveBeenNthCalledWith(2, 'ord-r2', expect.anything());
+
+    // Background GitHub retry #2 (failures=2 -> up to 120s backoff, > Retry-After: 90) hits 503 again — still 0 /endpoints fetches.
+    server.rateLimit = null;
+    server.failRoutes.set('GET /api/v1/github', 503);
+    const listsBeforeRetry2 = endpointListCalls();
+    const releasedBeforeRetry2 = releasedCalls();
+    const ghBeforeRetry2 = githubCalls();
+    const ghRetry2Done = signals.waitUntil(() => githubCalls() === ghBeforeRetry2 + 1);
+    await vi.advanceTimersByTimeAsync(110_000);
+    await ghRetry2Done;
+    expect(endpointListCalls()).toBe(listsBeforeRetry2);
+    expect(releasedCalls()).toBe(releasedBeforeRetry2);
+
+    // Round 3: Inside /github's 3rd failure backoff window, ordinary webhook #3 still reconciles and runs immediately.
+    server.push({
+      batchId: 'iso-round-3',
+      endpointId: server.endpoints.get('ord-r3')!.id,
+      scheduleId: 'ord-r3',
+      omitted: 0,
+      events: [{ deliveryId: 'iso-ev-3', event: 'issues', receivedAt: Date.now() }],
+    });
+    await server.waitForAck('iso-round-3');
+    const run3 = signals.waitUntil(() => scheduler.runNow.mock.calls.length === 3);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await run3;
+    expect(scheduler.runNow).toHaveBeenNthCalledWith(3, 'ord-r3', expect.anything());
+
+    // Adding a new ordinary webhook during /github backoff still provisions immediately without calling /github.
+    const ord4 = schedule('ord-r4', ['issues']);
+    const ghBeforeOrd4 = githubCalls();
+    scheduler.schedules = [githubTask, ord1, ord2, ord3, ord4];
+    const ord4Synced = signals.waitUntil(() => Boolean(host.status(ord4)?.url));
+    scheduler.emit('changed');
+    await ord4Synced;
+    expect(server.endpoints.has('ord-r4')).toBe(true);
+    expect(githubCalls()).toBe(ghBeforeOrd4);
+  } finally {
+    await host.stop();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    await server.close();
+    dirs.root = previousRoot;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// 测试价值：
+// - 防退化点：429 限流窗口内在途显式 refresh() 拿到旧快照后，若期间另一设备释放端点并推 WS endpoints-changed，
+//   旧实现无条件 reloadPending=false 并清 retryTimer，导致释放通知永久丢失。
+// - 触发条件：在 429 Retry-After:90 窗口内发起显式 refresh()，分别卡住 GET /endpoints/released 与 GET /github，
+//   期间在服务端释放端点并送达 WS endpoints-changed，随后放行旧快照响应。
+// - 生产入口与可观察结果：ScheduleWebhookRemote.refresh + WS onFrame -> 自动触发补刷、problem='released'、canDeliver=false、onInvalidated 调用且不循环。
+// - 依赖策略：真实 loopback FakeServer + 显式 Promise barrier + vi.useFakeTimers（零 vi.waitFor 轮询）。
+// - 对应规则或根因：单调递增 reloadRequestedSeq / reloadAppliedSeq 防并发交错丢通知。
+it('does not lose WS endpoints-changed release notice arriving mid-flight during explicit refresh under 429 backoff', async () => {
+  const server = new FakeServer();
+  server.accountManagement = true;
+  server.github = { available: true, login: 'example-user', endpointId: 'whk-github', repositories: [] };
+  const baseUrl = await server.listen();
+  const signals = createConditionWaiter();
+  const invalidated: string[] = [];
+  let holdPath: string | null = null;
+  let gateEntered!: () => void;
+  let releaseGate!: () => void;
+  const armGate = (pathSuffix: string) => {
+    holdPath = pathSuffix;
+    const entered = new Promise<void>((resolve) => { gateEntered = resolve; });
+    const gate = new Promise<void>((resolve) => { releaseGate = resolve; });
+    return { entered, gate };
+  };
+  let activeGate: { entered: Promise<void>; gate: Promise<void> } | null = null;
+  let onWelcomeFrame: (() => void) | undefined;
+  const remote = new ScheduleWebhookRemote({
+    baseUrl: () => baseUrl,
+    getAccessToken: async () => 'token-1',
+    refreshAccessToken: async () => false,
+    fetch: async (input, init) => {
+      const url = String(input);
+      if (holdPath && url.endsWith(holdPath)) {
+        // Fetch the pre-release response BEFORE pausing so the first refresh truly returns stale data.
+        const response = await fetch(input, init);
+        holdPath = null;
+        gateEntered();
+        await activeGate!.gate;
+        return response;
+      }
+      return fetch(input, init);
+    },
+    socketOptions: async () => ({}),
+    logger: {},
+    onBatch: async () => {},
+    onInvalidated: async (id) => {
+      invalidated.push(id);
+      signals.notify();
+    },
+    onChanged: () => {
+      onWelcomeFrame?.();
+      signals.notify();
+    },
+  });
+  const listCalls = () => server.requests.filter(route => route === 'GET /api/v1/endpoints').length;
+  const deliverEndpointsChanged = async () => {
+    const received = new Promise<void>((resolve) => {
+      onWelcomeFrame = () => {
+        onWelcomeFrame = undefined;
+        resolve();
+      };
+    });
+    server.sockets.at(-1)!.send(JSON.stringify({ type: 'endpoints-changed' }));
+    server.sockets.at(-1)!.send(JSON.stringify({ type: 'welcome', version: 1 }));
+    await received;
+  };
+  try {
+    const s1 = schedule('s-rel-1', ['issues']);
+    const s2 = schedule('s-rel-2', ['issues']);
+    const connected = signals.waitUntil(() => remote.isConnected() && remote.canDeliver('s-rel-1') && remote.canDeliver('s-rel-2'));
+    await remote.sync([s1, s2]);
+    await connected;
+    // Drain welcome's initial reconcile under real timers before switching to fake timers.
+    await remote.refresh();
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+
+    // Interleaving A: WS endpoints-changed arrives while GET /endpoints/released is in flight (rate limit still active).
+    server.rateLimit = { retryAfter: '90', routes: ['GET /api/v1/endpoints'] };
+    expect(await remote.refresh()).toBe(false);
+    server.rateLimit = null;
+
+    activeGate = armGate('/api/v1/endpoints/released');
+    const explicit1 = remote.refresh();
+    await activeGate.entered;
+    const listsWhileHeld = listCalls();
+    server.endpoints.delete('s-rel-1');
+    server.releases.set('s-rel-1', 'rel-interleave-a');
+    await deliverEndpointsChanged();
+    // During active 429 window, WS notice did not fire a parallel HTTP read yet.
+    expect(listCalls()).toBe(listsWhileHeld);
+
+    const followUpA = signals.waitUntil(() => remote.problem('s-rel-1') === 'released');
+    releaseGate();
+    await explicit1;
+    await followUpA;
+    expect(remote.problem('s-rel-1')).toBe('released');
+    expect(remote.canDeliver('s-rel-1')).toBe(false);
+    expect(invalidated).toContain('s-rel-1');
+
+    // No spurious follow-up loop after convergence.
+    const listsAfterA = listCalls();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(listCalls()).toBe(listsAfterA);
+
+    // Interleaving B: WS endpoints-changed arrives while GET /github is in flight (after stale /endpoints/released applied).
+    server.rateLimit = { retryAfter: '90', routes: ['GET /api/v1/endpoints'] };
+    expect(await remote.refresh()).toBe(false);
+    server.rateLimit = null;
+
+    activeGate = armGate('/api/v1/github');
+    const explicit2 = remote.refresh();
+    await activeGate.entered;
+    server.endpoints.delete('s-rel-2');
+    server.releases.set('s-rel-2', 'rel-interleave-b');
+    await deliverEndpointsChanged();
+
+    const followUpB = signals.waitUntil(() => remote.problem('s-rel-2') === 'released');
+    releaseGate();
+    await explicit2;
+    await followUpB;
+    expect(remote.problem('s-rel-2')).toBe('released');
+    expect(remote.canDeliver('s-rel-2')).toBe(false);
+    expect(invalidated).toContain('s-rel-2');
+  } finally {
+    onWelcomeFrame = undefined;
+    releaseGate?.();
+    remote.stop();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    await server.close();
+  }
+});
+
+// 测试价值：
+// - 防退化点：WebhookTriggerPanel 每 30 秒自动轮询状态若走显式 refresh，在收到 Retry-After:120 后仍会在 30/60/90s 强打服务器把限流窗口越推越远。
+// - 触发条件：分别对 /endpoints（普通端点）与 /github（GitHub App）注入 429 Retry-After:120，随后在第 30/60/90s 调用后台自动刷新
+//   refreshStatus({ respectRateLimit: true, target })，最后验证到期恢复与显式刷新不受阻塞。
+// - 生产入口与可观察结果：ScheduleWebhookHost.refreshStatus -> 假服务器请求计数。
+// - 依赖策略：真实 loopback FakeServer + 显式 Promise barrier + vi.useFakeTimers（零 vi.waitFor 轮询）。
+// - 对应规则或根因：docs/dev-rules/server-channel-review.md（自动周期轮询遵守服务端 Retry-After，用户主动刷新立即重试）。
+it('respects server Retry-After on background panel status refreshes while keeping explicit refreshes immediate', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-schedule-webhook-poll-'));
+  const previousRoot = dirs.root;
+  dirs.root = root;
+  const server = new FakeServer();
+  server.accountManagement = true;
+  server.github = {
+    available: true,
+    login: 'example-user',
+    endpointId: 'whk-github',
+    repositories: [],
+    automationSubscriptions: true,
+  };
+  const signals = createConditionWaiter();
+  const scheduler = new FakeScheduler();
+  const githubTask = schedule('app-poll', ['issue_comment.created'], { preset: 'github-app', repositories: ['example/project'] });
+  const ordinaryTask = schedule('ord-poll', ['issues']);
+  scheduler.schedules = [githubTask, ordinaryTask];
+  const baseUrl = await server.listen();
+  const host = new ScheduleWebhookHost(scheduler as unknown as Scheduler, {}, {
+    onStatusChanged: () => { signals.notify(); },
+    remote: {
+      isSignedIn: () => true,
+      baseUrl: () => baseUrl,
+      getAccessToken: async () => 'token-1',
+      refreshAccessToken: async () => false,
+      fetch,
+      socketOptions: async () => ({}),
+      logger: {},
+    },
+  });
+  const listCalls = () => server.requests.filter(route => route === 'GET /api/v1/endpoints').length;
+  const githubCalls = () => server.requests.filter(route => route === 'GET /api/v1/github').length;
+  try {
+    const ready = signals.waitUntil(() =>
+      host.status(githubTask)?.connected === true && Boolean(host.status(ordinaryTask)?.url),
+    );
+    await host.start();
+    await ready;
+    // Drain welcome's initial reconcile under real timers before switching to fake timers.
+    await host.refreshStatus();
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+
+    // A. Ordinary endpoint 429 Retry-After: 120 -> 30s / 60s / 90s background panel polls issue 0 HTTP requests.
+    server.rateLimit = { retryAfter: '120', routes: ['GET /api/v1/endpoints'] };
+    await host.refreshStatus({ target: 'endpoints' });
+    const listAfter429 = listCalls();
+    for (let tick = 0; tick < 3; tick += 1) {
+      await vi.advanceTimersByTimeAsync(30_000);
+      await host.refreshStatus({ respectRateLimit: true, target: 'endpoints' });
+    }
+    expect(listCalls()).toBe(listAfter429);
+
+    // After Retry-After (120s + <=12s jitter) expires, background status poll resumes normally.
+    server.rateLimit = null;
+    const endpointRecovered = signals.waitUntil(() => listCalls() > listAfter429);
+    await vi.advanceTimersByTimeAsync(45_000);
+    await endpointRecovered;
+    const listAfterRecovery = listCalls();
+    await host.refreshStatus({ respectRateLimit: true, target: 'endpoints' });
+    expect(listCalls()).toBe(listAfterRecovery + 1);
+
+    // B. GitHub App 429 Retry-After: 120 -> 30s / 60s / 90s background panel polls issue 0 /github and 0 /endpoints requests.
+    server.rateLimit = { retryAfter: '120', routes: ['GET /api/v1/github'] };
+    await host.refreshStatus({ target: 'github' });
+    const ghAfter429 = githubCalls();
+    const listBeforeGhPolls = listCalls();
+    for (let tick = 0; tick < 3; tick += 1) {
+      await vi.advanceTimersByTimeAsync(30_000);
+      await host.refreshStatus({ respectRateLimit: true, target: 'github' });
+    }
+    expect(githubCalls()).toBe(ghAfter429);
+    expect(listCalls()).toBe(listBeforeGhPolls);
+
+    // Explicit user refresh still retries immediately even before the 120s window ends.
+    server.rateLimit = null;
+    await host.refreshStatus({ target: 'github' });
+    expect(githubCalls()).toBe(ghAfter429 + 1);
+    expect(host.status(githubTask)?.connected).toBe(true);
+  } finally {
+    await host.stop();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    await server.close();
+    dirs.root = previousRoot;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// 测试价值：
+// - 防退化点：1) 普通 Webhook 投递前核对（fire -> passive refresh）在途拿到旧快照时，若期间另一设备释放地址并推送 WS endpoints-changed，
+//   在补刷完成前首轮 refresh 不得返回 ok=true 放行 scheduler.runNow；
+//   2) 在途请求期间把后台 GitHub 刷新与显式普通端点刷新合并到同一队列项时，显式权限不得跨桶污染 GitHub 绕过 Retry-After。
+// - 触发条件：1) 生产 ScheduleWebhookHost 投递前卡住首轮 GET /endpoints/released 与次轮补刷 GET /endpoints，期间释放端点并推 WS endpoints-changed；
+//   2) ScheduleWebhookRemote 卡住在途 GET /github（返回 429 Retry-After:120），同时排队后台 GitHub 刷新与显式端点刷新。
+// - 生产入口与可观察结果：ScheduleWebhookHost fire() 与 ScheduleWebhookRemote.refresh()，断言 0 次误执行与 0 次跨桶限流绕过。
+// - 依赖策略：真实 loopback FakeServer + 显式 Promise barrier + vi.useFakeTimers（零 vi.waitFor 轮询）。
+// - 对应规则或根因：docs/dev-rules/server-channel-review.md（fail-closed 投递核对 + 桶间权限隔离）。
+it('defers ordinary webhook fire while mid-flight invalidation reload is pending and prevents cross-bucket mode promotion', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-schedule-webhook-race-'));
+  const previousRoot = dirs.root;
+  dirs.root = root;
+  const server = new FakeServer();
+  server.accountManagement = true;
+  server.github = { available: true, login: 'example-user', endpointId: 'whk-github', repositories: [] };
+  const baseUrl = await server.listen();
+  const signals = createConditionWaiter();
+  const scheduler = new FakeScheduler();
+  scheduler.runNow.mockImplementation(async (...[, opts]) => {
+    await opts?.onRunCreated?.();
+    signals.notify();
+    return { runId: 'r1' };
+  });
+  const ordTask = schedule('ord-race', ['issues']);
+  scheduler.schedules = [ordTask];
+
+  let holdFirstReleased = false;
+  let holdFollowupEndpoints = false;
+  let firstReleasedEntered!: () => void;
+  let releaseFirstReleased!: () => void;
+  let followupEntered!: () => void;
+  let releaseFollowup!: () => void;
+  const firstReleasedEnteredP = new Promise<void>((resolve) => { firstReleasedEntered = resolve; });
+  const firstReleasedGateP = new Promise<void>((resolve) => { releaseFirstReleased = resolve; });
+  const followupEnteredP = new Promise<void>((resolve) => { followupEntered = resolve; });
+  const followupGateP = new Promise<void>((resolve) => { releaseFollowup = resolve; });
+  let onStatusFrame: (() => void) | undefined;
+
+  const host = new ScheduleWebhookHost(scheduler as unknown as Scheduler, {}, {
+    onStatusChanged: () => {
+      onStatusFrame?.();
+      signals.notify();
+    },
+    remote: {
+      isSignedIn: () => true,
+      baseUrl: () => baseUrl,
+      getAccessToken: async () => 'token-1',
+      refreshAccessToken: async () => false,
+      fetch: async (input, init) => {
+        const url = String(input);
+        if (holdFirstReleased && url.endsWith('/api/v1/endpoints/released')) {
+          // Fetch stale pre-release snapshot BEFORE pausing so the first fire() refresh receives stale data.
+          const response = await fetch(input, init);
+          holdFirstReleased = false;
+          holdFollowupEndpoints = true;
+          firstReleasedEntered();
+          await firstReleasedGateP;
+          return response;
+        }
+        if (holdFollowupEndpoints && url.endsWith('/api/v1/endpoints') && (!init?.method || init.method === 'GET')) {
+          holdFollowupEndpoints = false;
+          followupEntered();
+          await followupGateP;
+        }
+        return fetch(input, init);
+      },
+      socketOptions: async () => ({}),
+      logger: {},
+    },
+  });
+
+  // Separate ScheduleWebhookRemote instance for Part 2 (cross-bucket coalescing mode promotion).
+  let holdGithub429 = false;
+  let github429Entered!: () => void;
+  let releaseGithub429!: () => void;
+  const github429EnteredP = new Promise<void>((resolve) => { github429Entered = resolve; });
+  const github429GateP = new Promise<void>((resolve) => { releaseGithub429 = resolve; });
+  const remoteSignals = createConditionWaiter();
+  const remote = new ScheduleWebhookRemote({
+    baseUrl: () => baseUrl,
+    getAccessToken: async () => 'token-1',
+    refreshAccessToken: async () => false,
+    fetch: async (input, init) => {
+      const url = String(input);
+      if (holdGithub429 && url.endsWith('/api/v1/github')) {
+        holdGithub429 = false;
+        github429Entered();
+        await github429GateP;
+      }
+      return fetch(input, init);
+    },
+    socketOptions: async () => ({}),
+    logger: {},
+    onBatch: async () => {},
+    onChanged: () => { remoteSignals.notify(); },
+  });
+
+  try {
+    // Part 1: Ordinary webhook fire() MUST defer when WS endpoints-changed arrives mid-flight before follow-up completes.
+    const ready = signals.waitUntil(() => Boolean(host.status(ordTask)?.url) && host.status(ordTask)?.connected === true);
+    await host.start();
+    await ready;
+    await host.refreshStatus();
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+
+    server.push({
+      batchId: 'race-ord-batch',
+      endpointId: server.endpoints.get('ord-race')!.id,
+      scheduleId: 'ord-race',
+      omitted: 0,
+      events: [{ deliveryId: 'race-ev-1', event: 'issues', receivedAt: Date.now() }],
+    });
+    await server.waitForAck('race-ord-batch');
+
+    holdFirstReleased = true;
+    await vi.advanceTimersByTimeAsync(15_000);
+    await firstReleasedEnteredP;
+
+    // Release endpoint on server and deliver WS endpoints-changed while first refresh is still in flight.
+    server.endpoints.delete('ord-race');
+    server.releases.set('ord-race', 'rel-midflight-fire');
+    const noticeReceived = new Promise<void>((resolve) => {
+      onStatusFrame = () => {
+        onStatusFrame = undefined;
+        resolve();
+      };
+    });
+    server.sockets.at(-1)!.send(JSON.stringify({ type: 'endpoints-changed' }));
+    server.sockets.at(-1)!.send(JSON.stringify({ type: 'welcome', version: 1 }));
+    await noticeReceived;
+
+    // Release stale first response while holding the owed follow-up GET /endpoints.
+    releaseFirstReleased();
+    await followupEnteredP;
+    // Critical invariant: fire() MUST have deferred instead of running the released webhook.
+    expect(scheduler.runNow).not.toHaveBeenCalled();
+
+    // Release follow-up reload -> observes released and forgets queued event so it never executes later either.
+    const observedReleased = signals.waitUntil(() => host.status(ordTask)?.problem === 'released');
+    releaseFollowup();
+    await observedReleased;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(scheduler.runNow).not.toHaveBeenCalled();
+
+    // Part 2: Coalescing background GitHub refresh with explicit endpoint refresh must NOT promote GitHub to explicit.
+    const remoteConnected = remoteSignals.waitUntil(() => remote.isConnected());
+    await remote.sync([schedule('s-coal', ['issues'])]);
+    await remoteConnected;
+    await remote.refresh();
+    const ghCountBefore = server.requests.filter(route => route === 'GET /api/v1/github').length;
+    const epCountBefore = server.requests.filter(route => route === 'GET /api/v1/endpoints').length;
+    server.rateLimit = { retryAfter: '120', routes: ['GET /api/v1/github'] };
+    holdGithub429 = true;
+    const activeGh = remote.refresh({ respectRateLimit: true, target: 'github' });
+    await github429EnteredP;
+    const queuedBgGh = remote.refresh({ respectRateLimit: true, target: 'github' });
+    const queuedExplicitEp = remote.refresh({ target: 'endpoints' });
+    releaseGithub429();
+    const [activeOk, bgGhOk, explicitEpOk] = await Promise.all([activeGh, queuedBgGh, queuedExplicitEp]);
+    expect(activeOk).toBe(false);
+    expect(bgGhOk).toBe(false);
+    expect(explicitEpOk).toBe(true);
+    // Explicit endpoint refresh ran cleanly, while /github was hit ONLY ONCE (no 2nd call bypassing Retry-After: 120).
+    expect(server.requests.filter(route => route === 'GET /api/v1/endpoints').length).toBe(epCountBefore + 1);
+    expect(server.requests.filter(route => route === 'GET /api/v1/github').length).toBe(ghCountBefore + 1);
+  } finally {
+    onStatusFrame = undefined;
+    releaseFirstReleased();
+    releaseFollowup();
+    releaseGithub429();
+    remote.stop();
     await host.stop();
     vi.clearAllTimers();
     vi.useRealTimers();
