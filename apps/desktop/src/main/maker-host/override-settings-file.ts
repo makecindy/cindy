@@ -26,6 +26,8 @@ export interface OverrideSettingsCommitOptions {
   assertCurrent?: () => void;
   /** Profile-writability guard checked before mkdir, every lock/recovery attempt, and commit. */
   assertWritable?: () => void;
+  /** Prepare the caller's receipt under the settings lock, before publishing the write. */
+  beforePublish?: () => Promise<void>;
 }
 
 /** Deliberately contains no path, raw contents or parser detail. */
@@ -346,6 +348,7 @@ export function createOverrideSettingsFile<T>(options: {
         const prepared = prepareState(overrides, before.defaults);
         const receipt = { ...clone(toPublicState(prepared)), status: 'ready' as const,
           revision: createHmac('sha256', revisionKey).update(stableStringify({ file, scope, defaults: before.defaults, overrides })).digest('base64url') };
+        if (commitOptions.beforePublish) await commitOptions.beforePublish();
         checkWritable();
         commitOptions.assertCurrent?.();
         writeOverrides(overrides, prepared, maxBytes);

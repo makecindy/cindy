@@ -148,12 +148,18 @@ export const ownerLocationResetAssembly: HostFamilyAssembly = {
             });
             return { directory, isCustomized: true };
           }
-          const result = await readers.projectReset(call, config.kind);
           if (config.kind) {
+            const result = await readers.projectReset(call, config.kind);
             await resetWorkspaceDirectory(createWorkspaceDirectoryStore(storePorts, config.kind), assertCommit);
-          } else {
-            await createProjectsRootStore(storePorts).commitAtomic({ clear: ['directory'] }, { assertWritable: assertCommit });
+            return result;
           }
+          let result!: Awaited<ReturnType<typeof readers.projectReset>>;
+          await createProjectsRootStore(storePorts).commitAtomic({ clear: ['directory'] }, {
+            assertWritable: assertCommit,
+            async beforePublish() {
+              result = await readers.projectReset(call, null);
+            },
+          });
           return result;
         } catch (error) {
           if (error instanceof OverrideSettingsError) {

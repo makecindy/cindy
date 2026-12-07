@@ -3,6 +3,7 @@
  * 最小失败输入是被更换的软链接、跨账号路径和读取中切号。tier: 无窗口联调。
  */
 import assert from 'node:assert/strict';
+import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
@@ -627,6 +628,65 @@ test('reset drops its committed reply if the same owner gets a new database befo
   gate.release();
   assert.equal((await pending).status, 409);
   assert.equal(fs.existsSync(path.join(f.ownerRoot, 'projects-root-settings.json')), false);
+});
+
+// The settings lock is real: the other process owns it until Host observes EEXIST.
+// One registered project before that boundary and two afterwards distinguish the receipts.
+test('projects-root reset uses the projects registered while a second process holds the settings lock', { timeout: 20_000 }, async context => {
+  const t = lifoCleanup(context);
+  const f = await fixture(t);
+  f.release();
+  const file = 'projects-root-settings.json';
+  const explicit = f.mkdir(path.join(f.root, 'explicit'));
+  const inferred = f.mkdir(path.join(f.root, 'work'));
+  f.put(file, { directory: explicit });
+  const add = f.sqlite.prepare('INSERT INTO recent_workdirs(path, last_used_at) VALUES (?, ?)');
+  add.run(f.mkdir(path.join(inferred, 'first')), 1);
+  const second = f.mkdir(path.join(inferred, 'second'));
+
+  const lockPath = path.join(f.ownerRoot, file + '.lock');
+  const holder = fork(new URL('../test-support/owner-location-lock-holder.ts', import.meta.url), [lockPath], {
+    execArgv: ['--import', 'tsx'], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+  });
+  const exited = once(holder, 'exit');
+  let pending: ReturnType<typeof f.invoke> | undefined;
+  t.after(async () => {
+    if (holder.connected) holder.disconnect();
+    await exited;
+    await pending?.catch(() => undefined);
+  });
+  const [ready] = await Promise.race([
+    once(holder, 'message'), exited.then(() => assert.fail('The lock holder exited before acquiring the lock')),
+  ]);
+  assert.equal(ready, 'held');
+
+  const contended = Promise.withResolvers<void>();
+  const open = fsPromises.open;
+  t.mock.method(fsPromises, 'open', async (...args: Parameters<typeof open>) => {
+    try {
+      return await open(...args);
+    } catch (error) {
+      if (args[0] === lockPath && args[1] === 'wx' && (error as NodeJS.ErrnoException).code === 'EEXIST') {
+        contended.resolve();
+      }
+      throw error;
+    }
+  });
+  pending = f.invoke('projects-root:reset');
+  await Promise.race([
+    contended.promise, pending.then(() => assert.fail('The Host did not contend on the settings lock')),
+  ]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.ownerRoot, file), 'utf8')), { directory: explicit });
+  add.run(second, 2);
+  holder.send('release');
+  assert.deepEqual(await exited, [0, null]);
+  const reset = await pending;
+  const current = await f.invoke(PROJECTS);
+  assert.equal(reset.status, 200);
+  assert.equal(current.status, 200);
+  assert.deepEqual(current.body.result, { path: inferred, source: 'inferred', exists: true });
+  assert.deepEqual(reset.body.result, current.body.result);
+  assert.equal(fs.existsSync(path.join(f.ownerRoot, file)), false);
 });
 
 test('same-owner hold after reset commits keeps all three receipts', async t => {
