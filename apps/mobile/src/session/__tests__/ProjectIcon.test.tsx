@@ -21,6 +21,10 @@ vi.mock("lucide-react-native", () => ({
       {nodes.map(([tag, attrs], index) => React.createElement(tag, { ...attrs, key: index }))}
       {children}
     </svg>,
+  Icon: ({ children, color, fill, iconNode }: any) => <svg stroke={color} fill={fill}>
+    {iconNode.map(([tag, attrs]: [string, Record<string, string>], index: number) => React.createElement(tag, { ...attrs, key: index }))}
+    {children}
+  </svg>,
 }));
 vi.mock("@/components/AppText", () => ({
   Text: ({ children }: any) => <span>{children}</span>,

@@ -31,7 +31,7 @@ vi.mock('react-native', () => ({
   View: ({ children }: { children?: unknown }) => createElement('div', null, children as any),
   Text: ({ children }: { children?: unknown }) => createElement('span', null, children as any),
 }));
-vi.mock('lucide-react-native', () => ({ Folder: () => null }));
+vi.mock('lucide-react-native', () => ({ Folder: () => null, Icon: () => null }));
 vi.mock('react-native-svg', () => ({
   Defs: () => null,
   LinearGradient: () => null,
