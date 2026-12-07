@@ -2234,6 +2234,56 @@ describe('pi translator', () => {
     }
   });
 
+  it('does not resurrect a short tool label after the tool ends', () => {
+    vi.useFakeTimers();
+    try {
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      const statuses = () => events
+        .filter((e) => e.type === 'status')
+        .map((e) => (e.data as { status: string }).status);
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '先说一句话' } }), queue, ctx);
+      // 驻留窗过了才落到正文阶段文案上。
+      vi.advanceTimersByTime(300);
+      expect(statuses().at(-1)).toBe('Generating...');
+      // 20ms 后就开始并结束一个短工具: 它的运行文案被驻留窗排进了补发队列。
+      vi.advanceTimersByTime(20);
+      translatePiEvent(ev({ type: 'tool_execution_start', toolCallId: 't-short', toolName: 'bash', args: {} }), queue, ctx);
+      translatePiEvent(ev({ type: 'tool_execution_end', toolCallId: 't-short', toolName: 'bash', result: 'done', isError: false }), queue, ctx);
+      // 补发到点后不能把已经结束的工具点亮成「正在运行 bash…」。
+      vi.advanceTimersByTime(500);
+      expect(statuses().filter((s) => s.includes('bash'))).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not republish a finished tool label on the next request', () => {
+    vi.useFakeTimers();
+    try {
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      const statuses = () => events
+        .filter((e) => e.type === 'status')
+        .map((e) => (e.data as { status: string }).status);
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
+      vi.advanceTimersByTime(400);
+      translatePiEvent(ev({ type: 'tool_execution_start', toolCallId: 't-long', toolName: 'bash', args: {} }), queue, ctx);
+      expect(statuses().at(-1)).toContain('bash');
+      translatePiEvent(ev({ type: 'tool_execution_end', toolCallId: 't-long', toolName: 'bash', result: 'done', isError: false }), queue, ctx);
+      // 工具跑完后的下一轮请求只重推 lastRunningStatus: 它若还停在工具文案,
+      // 等首字节的十几秒就会一直显示「正在运行 bash…」。
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
+      expect(statuses().at(-1)).not.toContain('bash');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('reads Pi v0.83 generation duration from timestamp with a live heartbeat', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();

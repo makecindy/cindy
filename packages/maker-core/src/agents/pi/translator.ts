@@ -267,6 +267,8 @@ export interface PiTranslateContext {
   /** 驻留窗内被推迟的阶段文案; 窗口结束后补发。 */
   deferredStatusText: string | null;
   deferredStatusTimer: ReturnType<typeof setTimeout> | null;
+  /** 进行中工具各自占用的状态文案: 结束后才能判断它是否还能再出现。 */
+  activeToolStatusById: Map<string, string>;
   generationDurationMs: number;
   /** Open generation interval start; 0 while tools/user waits own the turn. */
   generationOpenAt: number;
@@ -420,6 +422,7 @@ export function createPiTranslateContext(
     streamPhase: null,
     deferredStatusText: null,
     deferredStatusTimer: null,
+    activeToolStatusById: new Map(),
     generationDurationMs: 0,
     generationOpenAt: 0,
     generationTimingReliable: true,
@@ -526,12 +529,14 @@ function settlePiRun(ctx: PiTranslateContext): void {
   ctx.tokenSpeed.stop(ctx.turnMainOutput + ctx.unreportedEstimatedOutput);
   stopPiGenerationHeartbeat(ctx);
   clearDeferredPhaseStatus(ctx);
+  ctx.activeToolStatusById.clear();
 }
 
 /** Release translator-owned resources when a Pi session ends outside a normal turn boundary. */
 export function disposePiTranslateContext(ctx: PiTranslateContext): void {
   stopPiGenerationHeartbeat(ctx);
   clearDeferredPhaseStatus(ctx);
+  ctx.activeToolStatusById.clear();
   ctx.isStreaming = false;
   ctx.pendingHostTurnStartToken = null;
   clearPiHostAbortRequests(ctx);
@@ -1195,6 +1200,9 @@ function translatePiEventInternal(
       // the first byte is not generation.
       // Activity may advance before usage; the rate retains the last completed sample.
       ctx.streamPhase = null;
+      // 新请求开始: 上一请求挂着的阶段补发已过期。留着它会在等首字节时
+      // 把状态条闪回一个早已结束的旧阶段 (例如刚跑完的工具)。
+      clearDeferredPhaseStatus(ctx);
       // 文案不变 (保留 turn-start 短语或上一阶段), 但要把 generationActive 推给 UI:
       // 分级计时 / 采样都靠这条 status 判断“这一轮模型请求已开始”。
       pushStatus(queue, ctx, ctx.lastRunningStatus, true);
@@ -1410,7 +1418,9 @@ function translatePiEventInternal(
         ctx.subagentToolCalls.set(toolUseId, update);
         queue.push({ type: 'agent_task_update', data: update, source: 'pi' });
       }
-      pushPiPhaseStatus(queue, ctx, piToolStatusText(toolName));
+      const toolStatusText = piToolStatusText(toolName);
+      if (toolUseId) ctx.activeToolStatusById.set(toolUseId, toolStatusText);
+      pushPiPhaseStatus(queue, ctx, toolStatusText);
       ctx.streamPhase = null;
       return;
     }
@@ -1451,6 +1461,14 @@ function translatePiEventInternal(
 
     case 'tool_execution_end': {
       const toolUseId = String(event.toolCallId ?? '');
+      // 工具已结束, 它的运行文案不能再出现: 驻留窗里挂着的补发要撤销, 让下一次请求
+      // 重推的 lastRunningStatus 也不能还停在这句「正在运行 X…」上。
+      const finishedToolStatus = toolUseId ? ctx.activeToolStatusById.get(toolUseId) : undefined;
+      if (toolUseId) ctx.activeToolStatusById.delete(toolUseId);
+      if (finishedToolStatus && ![...ctx.activeToolStatusById.values()].includes(finishedToolStatus)) {
+        if (ctx.deferredStatusText === finishedToolStatus) clearDeferredPhaseStatus(ctx);
+        if (ctx.lastRunningStatus === finishedToolStatus) ctx.lastRunningStatus = PI_STATUS_THINKING;
+      }
       const isError = event.isError === true;
       const rawText = toolResultFullText(event.result);
       const toolName = String(
