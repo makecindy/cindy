@@ -1478,6 +1478,7 @@ function ModelSelectorContentView({
   interactionDisabled = false,
   pickerOpen = true,
   pendingSelection = false,
+  remoteAgentCatalogOnly = false,
   activeRouteEffort,
   gatewayPricing,
   referencePricing,
@@ -1485,6 +1486,8 @@ function ModelSelectorContentView({
 }: ModelSelectorContentProps & {
   pickerOpen?: boolean;
   pendingSelection?: boolean;
+  /** 单设备/降级路径下 deviceId 仍指向远程 Agent 设备（非被控任务管理目录）时为 true，必须继续过滤 remoteInvocationEnabled。 */
+  remoteAgentCatalogOnly?: boolean;
   activeRouteEffort?: ModelGroupQuickEffortConfig | null;
   gatewayPricing: ModelPricingCatalog | null;
   referencePricing: ModelPricingCatalog | null;
@@ -1677,16 +1680,17 @@ function ModelSelectorContentView({
   const homeDeviceProviders = useDeviceProviders(homeDeviceId);
   const remoteDisable = useRemoteProviderDisable();
   // 远程 Agent 只能用那台电脑「允许被远程调用」的供应商(远程控制照常列全部,被控电脑上的任务
-  // 浏览被控电脑自己的目录时也一样)。
+  // 浏览被控电脑自己的目录时也一样)；即使退化到单设备路径，远程 Agent 目录也必须继续过滤。
   const remoteAgentBrowsing = remoteAgent !== undefined && remoteBrowse !== null;
+  const filterRemoteInvocationOnly = remoteAgentBrowsing || remoteAgentCatalogOnly;
   const remoteCatalogProviders = useMemo(
     () =>
-      remoteAgentBrowsing
+      filterRemoteInvocationOnly
         ? remoteAgentProviders(remoteProviders.providers).filter(provider =>
           !catalogDeviceId || !remoteDisable.isDisabled(catalogDeviceId, provider.id)
             || (remoteAgentDeviceId === catalogDeviceId && currentProviderIdProp === provider.id))
         : remoteProviders.providers.map(withEffectiveModelContextWindows),
-    [remoteAgentBrowsing, remoteProviders.providers, catalogDeviceId, remoteDisable, remoteAgentDeviceId, currentProviderIdProp],
+    [filterRemoteInvocationOnly, remoteProviders.providers, catalogDeviceId, remoteDisable, remoteAgentDeviceId, currentProviderIdProp],
   );
   const sshCodexProviders = sshCodex?.providers;
   const sshCatalogProviders = useMemo(
@@ -1780,7 +1784,7 @@ function ModelSelectorContentView({
     [deviceId, mixedCatalog, subscriptionTaskId, remoteAgent, remoteBrowse],
   );
   // Old device-link hosts expose capabilities only. Never substitute local routes.
-  const unifiedPanel = useUnifiedPanel && (configurationEnabled === 'harness' || !(deviceId && remoteProviders.unsupported));
+  const unifiedPanel = useUnifiedPanel && (configurationEnabled === 'harness' || remoteAgent !== undefined || !(deviceId && remoteProviders.unsupported));
   const providersLoading = deviceId ? remoteProviders.loading : !providersOverride && localProviders.loading;
   const remoteModelListStatus = resolveRemoteModelListStatus({
     deviceId,
@@ -2194,6 +2198,22 @@ function ModelSelectorContentView({
     });
   }, [remoteAgentDevices, remoteDeviceCatalogs, remoteProviderGroups, runLocationFold, remoteDisable, remoteAgentDeviceId, currentProviderIdProp,
     receivedShares, homeSourceRoutes]);
+  // 老会话初始停留在已停用远程调用/无可用远程供应商的旧设备上时，在目录明确结算后自动回退浏览本机，
+  // 避免面板钉死在空目录；loading / 临时错误 / unsupported 保持现状可重试；仅改浏览态，绝不写回会话。
+  useEffect(() => {
+    if (!remoteAgent || !remoteBrowse || remoteBrowseTouched) return;
+    if (remoteProviders.loading || remoteProviders.error || remoteProviders.unsupported) return;
+    if (remoteAgentGroups.some((group) => group.deviceId === remoteBrowse.deviceId)) return;
+    setRemoteBrowse(null);
+  }, [
+    remoteAgent,
+    remoteBrowse,
+    remoteBrowseTouched,
+    remoteProviders.loading,
+    remoteProviders.error,
+    remoteProviders.unsupported,
+    remoteAgentGroups,
+  ]);
   // 面板展开后，凡是左栏已经拿到可选模型的远程/共享来源，立刻在后台预取其 capabilities，
   // 避免用户点击该来源图标时再经历第二段「加载远程模型…」转圈。
   const warmCapabilityKeysKey = useMemo(
@@ -5160,7 +5180,7 @@ export function ModelSelector({
   // 当前是 SSH Codex 时 trigger 的加载 / 失败 / 来源都以远端清单为准;其余引擎仍看本机目录。
   const sshCodexCurrent = sshCodex !== undefined && agentKind === 'codex';
   // Old device-link hosts expose capabilities only. Never substitute local routes.
-  const unifiedPanel = useUnifiedPanel && !(deviceId && remoteProviders.unsupported);
+  const unifiedPanel = useUnifiedPanel && (remoteAgent !== undefined || !(deviceId && remoteProviders.unsupported));
   const remoteModelListStatus = resolveRemoteModelListStatus({
     deviceId,
     agentKind,
@@ -6966,6 +6986,7 @@ export function ModelSelector({
       vendorKey={vendorKey}
       deviceId={deviceId}
       {...(remoteAgent ? { remoteAgent } : { remoteAgent: undefined })}
+      remoteAgentCatalogOnly={!remoteAgent && Boolean(deviceId && agentDevice?.deviceId === deviceId)}
       excludeSubscriptionDirect={excludeSubscriptionDirect}
       excludeChatBridgedCodex={excludeChatBridgedCodex}
       onDismiss={() => setOpenWithoutAutoRefresh(false)}

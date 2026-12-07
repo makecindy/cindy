@@ -146,6 +146,32 @@ describe('被控电脑上的任务:换 Agent 所在电脑', () => {
     expect(selectorSource).toContain(
       'const remoteAgentBrowsing = remoteAgent !== undefined && remoteBrowse !== null;',
     );
+    // 退化到单设备路径但 deviceId 仍指向远程 Agent 设备时，同样必须过滤 remoteInvocationEnabled。
+    expect(selectorSource).toContain(
+      'const filterRemoteInvocationOnly = remoteAgentBrowsing || remoteAgentCatalogOnly;',
+    );
+    expect(selectorSource).toContain(
+      'remoteAgentCatalogOnly={!remoteAgent && Boolean(deviceId && agentDevice?.deviceId === deviceId)}',
+    );
+  });
+
+  it('老会话远程设备失权或目录不支持时：保留多设备 rail 且目录结算后回退浏览本机', () => {
+    expect(selectorSource).toContain(
+      "const unifiedPanel = useUnifiedPanel && (configurationEnabled === 'harness' || remoteAgent !== undefined || !(deviceId && remoteProviders.unsupported));",
+    );
+    expect(selectorSource).toContain(
+      'const unifiedPanel = useUnifiedPanel && (remoteAgent !== undefined || !(deviceId && remoteProviders.unsupported));',
+    );
+    expect(selectorSource).toContain(
+      'if (!remoteAgent || !remoteBrowse || remoteBrowseTouched) return;',
+    );
+    expect(selectorSource).toContain(
+      'if (remoteProviders.loading || remoteProviders.error || remoteProviders.unsupported) return;',
+    );
+    expect(selectorSource).toContain(
+      'if (remoteAgentGroups.some((group) => group.deviceId === remoteBrowse.deviceId)) return;',
+    );
+    expect(selectorSource).toContain('setRemoteBrowse(null);');
   });
 
   it('会话视图:候选电脑去掉被控电脑本身,并入全部可用分享;目录跟随 Agent 所在电脑', () => {
