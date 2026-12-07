@@ -1175,6 +1175,153 @@ describe('AiVirtualDisplayService', () => {
     expect(destroySpy).not.toHaveBeenCalled();
   });
 
+  it('re-checks authorization inside HelperRpcClient send queue before stdin.write for both window and browser routing on macOS and Hyprland', async () => {
+    const displays = [
+      { id: 1, label: 'Built-in', bounds: { x: 0, y: 0, width: 1512, height: 982 }, size: { width: 1512, height: 982 }, scaleFactor: 2 },
+    ];
+    let macHelper!: ReturnType<typeof createFakeHelper>;
+    const macBackend = new MacOsAiVirtualDisplayBackend({
+      platform: 'darwin',
+      isPackaged: true,
+      resourcesPath: () => path.join('resources'),
+      access: async () => undefined,
+      exec: async () => ({ stdout: JSON.stringify({ available: true }), stderr: '' }),
+      spawnHelper: () => {
+        macHelper = createFakeHelper((line, emitOut) => {
+          const msg = JSON.parse(line) as { op: string; reqId: number };
+          if (msg.op === 'create') {
+            displays.push({ id: 91, label: 'Cindy AI Canvas', bounds: { x: 1512, y: 0, width: 1920, height: 1080 }, size: { width: 1920, height: 1080 }, scaleFactor: 1 });
+            emitOut({ ok: true, reqId: msg.reqId, id: 91, x: 1512, y: 0, width: 1920, height: 1080, scaleFactor: 1 });
+          } else {
+            emitOut({ ok: true, reqId: msg.reqId, focusPreserved: true });
+          }
+        });
+        return macHelper.proc;
+      },
+      getAllDisplays: () => displays,
+      sleep: async () => undefined,
+      now: () => 1_700_000_000_000,
+    });
+    const macService = new AiVirtualDisplayService(macBackend, {
+      routeBrowserToDisplay: (display, launchEnv, assertAuth) =>
+        routeManagedBrowserToVirtualDisplay(
+          display,
+          launchEnv,
+          macBackend,
+          {
+            getManagedBrowserIdentity: () => ({
+              cdpPort: 18800,
+              cdpHttpUrl: 'http://127.0.0.1:18800',
+              managedUserDataDir: path.join('profile-dir'),
+              useRealProfile: false,
+            }),
+            readProfileOwnerPid: () => 4321,
+            verifyManagedChromePid: () => true,
+          },
+          assertAuth,
+        ),
+    });
+
+    await macService.create({ width: 1920, height: 1080 });
+    macHelper.writes.length = 0;
+
+    let macWindowChecks = 0;
+    let macWindowAuthorized = true;
+    const assertMacWindow = () => {
+      if (!macWindowAuthorized) {
+        throw new AiVirtualDisplayError('VIRTUAL_DISPLAY_PERMISSION_REQUIRED', 'Revoked before write');
+      }
+      macWindowChecks += 1;
+      if (macWindowChecks === 4) {
+        queueMicrotask(() => {
+          macWindowAuthorized = false;
+        });
+      }
+    };
+    const macWindowRes = await macService.handleRequest(
+      { op: 'route-window', target: 'window', pid: 4321 },
+      { assertAuthorized: assertMacWindow },
+    );
+    expect(macWindowRes).toMatchObject({
+      ok: false,
+      errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+    });
+    expect(macHelper.writes.some((w) => w.includes('move-window'))).toBe(false);
+
+    let macBrowserChecks = 0;
+    let macBrowserAuthorized = true;
+    const assertMacBrowser = () => {
+      if (!macBrowserAuthorized) {
+        throw new AiVirtualDisplayError('VIRTUAL_DISPLAY_PERMISSION_REQUIRED', 'Revoked before browser write');
+      }
+      macBrowserChecks += 1;
+      if (macBrowserChecks === 7) {
+        queueMicrotask(() => {
+          macBrowserAuthorized = false;
+        });
+      }
+    };
+    const macBrowserRes = await macService.handleRequest(
+      { op: 'route-window', target: 'browser' },
+      { assertAuthorized: assertMacBrowser },
+    );
+    expect(macBrowserRes).toMatchObject({
+      ok: false,
+      errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+    });
+    expect(macHelper.writes.some((w) => w.includes('move-window'))).toBe(false);
+    await macService.destroy();
+
+    let hyprHelper!: ReturnType<typeof createFakeHelper>;
+    const hyprBackend = new LinuxAiVirtualDisplayBackend({
+      platform: 'linux',
+      env: { HYPRLAND_INSTANCE_SIGNATURE: 'sig-1' },
+      isPackaged: true,
+      resourcesPath: () => path.join('resources'),
+      findExecutable: async (name) => (name === 'hyprctl' || name === 'python3' ? path.join('bin', name) : null),
+      isReadable: async () => true,
+      spawnProcess: () => {
+        hyprHelper = createFakeHelper((line, emitOut) => {
+          const msg = JSON.parse(line) as { op: string; reqId: number };
+          if (msg.op === 'create') {
+            emitOut({ ok: true, reqId: msg.reqId, id: 'hyprland:HEADLESS-9', x: 1920, y: 0, width: 1920, height: 1080, scaleFactor: 1 });
+          } else {
+            emitOut({ ok: true, reqId: msg.reqId, focusPreserved: true });
+          }
+        });
+        return hyprHelper.proc;
+      },
+      now: () => 1_700_000_000_000,
+    });
+    const hyprService = new AiVirtualDisplayService(hyprBackend);
+    await hyprService.create({ width: 1920, height: 1080 });
+    hyprHelper.writes.length = 0;
+
+    let hyprChecks = 0;
+    let hyprAuthorized = true;
+    const assertHypr = () => {
+      if (!hyprAuthorized) {
+        throw new AiVirtualDisplayError('VIRTUAL_DISPLAY_PERMISSION_REQUIRED', 'Revoked before hyprland write');
+      }
+      hyprChecks += 1;
+      if (hyprChecks === 4) {
+        queueMicrotask(() => {
+          hyprAuthorized = false;
+        });
+      }
+    };
+    const hyprRes = await hyprService.handleRequest(
+      { op: 'route-window', target: 'window', pid: 4321 },
+      { assertAuthorized: assertHypr },
+    );
+    expect(hyprRes).toMatchObject({
+      ok: false,
+      errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+    });
+    expect(hyprHelper.writes.some((w) => w.includes('move-window'))).toBe(false);
+    await hyprService.destroy();
+  });
+
   it('aborts and cleans up Xvfb, Hyprland, and macOS display creation when authorization is revoked mid-startup', async () => {
     const writeStarted = Promise.withResolvers<void>();
     const writeGate = Promise.withResolvers<void>();
@@ -1388,7 +1535,7 @@ describe('AiVirtualDisplayService', () => {
         verifyManagedChromePid: ({ pid, cdpPort }) => pid === 8002 && cdpPort === 18801,
       },
     );
-    expect(nativeRouteWindow).toHaveBeenCalledExactlyOnceWith({ pid: 8002 });
+    expect(nativeRouteWindow).toHaveBeenCalledExactlyOnceWith({ pid: 8002 }, undefined);
     expect(nativeMoved).toMatchObject({ moved: true, target: 'browser', displayId: '42' });
 
     const xvfbDisplay = {
@@ -2071,11 +2218,14 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       op: 'route-window',
       result: { moved: true, displayId: 'vd-1' },
     });
-    expect(h.routeWindowSpy).toHaveBeenCalledExactlyOnceWith({
-      pid: 4243,
-      windowId: undefined,
-      title: undefined,
-    });
+    expect(h.routeWindowSpy).toHaveBeenCalledExactlyOnceWith(
+      {
+        pid: 4243,
+        windowId: undefined,
+        title: undefined,
+      },
+      expect.any(Function),
+    );
 
     const freshDestroy = await h.handleRemote('peer-a', { op: 'destroy' });
     expect(freshDestroy).toMatchObject({ ok: true, op: 'destroy', destroyed: true });
@@ -2126,11 +2276,14 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       op: 'route-window',
       result: { moved: true, displayId: 'vd-1' },
     });
-    expect(h.routeWindowSpy).toHaveBeenCalledExactlyOnceWith({
-      pid: 6161,
-      windowId: undefined,
-      title: undefined,
-    });
+    expect(h.routeWindowSpy).toHaveBeenCalledExactlyOnceWith(
+      {
+        pid: 6161,
+        windowId: undefined,
+        title: undefined,
+      },
+      expect.any(Function),
+    );
     expect(h.destroySpy).not.toHaveBeenCalled();
 
     const freshPeerARoute = await h.handleRemote('peer-a', {
@@ -2143,11 +2296,14 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       op: 'route-window',
       result: { moved: true, displayId: 'vd-1' },
     });
-    expect(h.routeWindowSpy).toHaveBeenLastCalledWith({
-      pid: 5152,
-      windowId: undefined,
-      title: undefined,
-    });
+    expect(h.routeWindowSpy).toHaveBeenLastCalledWith(
+      {
+        pid: 5152,
+        windowId: undefined,
+        title: undefined,
+      },
+      expect.any(Function),
+    );
 
     const freshPeerADestroy = await h.handleRemote('peer-a', { op: 'destroy' });
     expect(freshPeerADestroy).toMatchObject({ ok: true, op: 'destroy', destroyed: true });
@@ -2264,11 +2420,14 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         op: 'route-window',
         result: { moved: true, displayId: 'vd-1' },
       });
-      expect(h.routeWindowSpy).toHaveBeenCalledExactlyOnceWith({
-        pid: 7002,
-        windowId: undefined,
-        title: undefined,
-      });
+      expect(h.routeWindowSpy).toHaveBeenCalledExactlyOnceWith(
+        {
+          pid: 7002,
+          windowId: undefined,
+          title: undefined,
+        },
+        expect.any(Function),
+      );
 
       const freshDestroy = await handleRemoteHolder('peer-a', { op: 'destroy' });
       expect(freshDestroy).toMatchObject({ ok: true, op: 'destroy', destroyed: true });
@@ -2352,11 +2511,14 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         op: 'route-window',
         result: { moved: true, displayId: 'vd-1' },
       });
-      expect(h.routeWindowSpy).toHaveBeenCalledExactlyOnceWith({
-        pid: 9001,
-        windowId: undefined,
-        title: undefined,
-      });
+      expect(h.routeWindowSpy).toHaveBeenCalledExactlyOnceWith(
+        {
+          pid: 9001,
+          windowId: undefined,
+          title: undefined,
+        },
+        expect.any(Function),
+      );
       expect(h.destroySpy).not.toHaveBeenCalled();
 
       const freshPeerARoute = await handleRemoteHolder('peer-a', {
@@ -2369,11 +2531,14 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         op: 'route-window',
         result: { moved: true, displayId: 'vd-1' },
       });
-      expect(h.routeWindowSpy).toHaveBeenLastCalledWith({
-        pid: 8002,
-        windowId: undefined,
-        title: undefined,
-      });
+      expect(h.routeWindowSpy).toHaveBeenLastCalledWith(
+        {
+          pid: 8002,
+          windowId: undefined,
+          title: undefined,
+        },
+        expect.any(Function),
+      );
 
       const freshPeerADestroy = await handleRemoteHolder('peer-a', { op: 'destroy' });
       expect(freshPeerADestroy).toMatchObject({ ok: true, op: 'destroy', destroyed: true });
@@ -2573,11 +2738,14 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
           ok: true,
           result: { ok: true, op: 'route-window', result: { moved: true, displayId: 'vd-1' } },
         });
-        expect(h.routeWindowSpy).toHaveBeenCalledExactlyOnceWith({
-          pid: 1002,
-          windowId: undefined,
-          title: undefined,
-        });
+        expect(h.routeWindowSpy).toHaveBeenCalledExactlyOnceWith(
+          {
+            pid: 1002,
+            windowId: undefined,
+            title: undefined,
+          },
+          expect.any(Function),
+        );
       } finally {
         unwire();
       }
@@ -2671,11 +2839,14 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
           ok: true,
           result: { ok: true, op: 'route-window', result: { moved: true, displayId: 'vd-1' } },
         });
-        expect(h.routeWindowSpy).toHaveBeenCalledExactlyOnceWith({
-          pid: 2002,
-          windowId: undefined,
-          title: undefined,
-        });
+        expect(h.routeWindowSpy).toHaveBeenCalledExactlyOnceWith(
+          {
+            pid: 2002,
+            windowId: undefined,
+            title: undefined,
+          },
+          expect.any(Function),
+        );
 
         const freshPeerAWork = await dispatch.runInvoke('peer-a', {
           channel: AI_VIRTUAL_DISPLAY_CHANNEL,
@@ -2685,11 +2856,14 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
           ok: true,
           result: { ok: true, op: 'route-window', result: { moved: true, displayId: 'vd-1' } },
         });
-        expect(h.routeWindowSpy).toHaveBeenLastCalledWith({
-          pid: 2003,
-          windowId: undefined,
-          title: undefined,
-        });
+        expect(h.routeWindowSpy).toHaveBeenLastCalledWith(
+          {
+            pid: 2003,
+            windowId: undefined,
+            title: undefined,
+          },
+          expect.any(Function),
+        );
       } finally {
         unwire();
       }
@@ -2806,11 +2980,14 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         op: 'route-window',
         result: { moved: true, displayId: 'vd-1' },
       });
-      expect(h.routeWindowSpy).toHaveBeenLastCalledWith({
-        pid: 3004,
-        windowId: undefined,
-        title: undefined,
-      });
+      expect(h.routeWindowSpy).toHaveBeenLastCalledWith(
+        {
+          pid: 3004,
+          windowId: undefined,
+          title: undefined,
+        },
+        expect.any(Function),
+      );
     } finally {
       await fs.rm(sharedDir, { recursive: true, force: true });
     }

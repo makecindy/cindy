@@ -238,7 +238,7 @@ export async function routeManagedBrowserToVirtualDisplay(
   }
 
   assertAuthorized?.();
-  const moved = await backend.routeWindow({ pid });
+  const moved = await backend.routeWindow({ pid }, assertAuthorized);
   return {
     ...moved,
     target: 'browser',

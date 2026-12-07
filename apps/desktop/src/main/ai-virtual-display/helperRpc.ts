@@ -146,9 +146,20 @@ export class HelperRpcClient {
     }
   }
 
-  send(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  send(
+    payload: Record<string, unknown>,
+    assertAuthorized?: () => void,
+  ): Promise<Record<string, unknown>> {
     const run = (): Promise<Record<string, unknown>> =>
       new Promise<Record<string, unknown>>((resolve, reject) => {
+        if (assertAuthorized) {
+          try {
+            assertAuthorized();
+          } catch (error) {
+            reject(error instanceof Error ? error : new Error(String(error)));
+            return;
+          }
+        }
         if (this.closed) {
           reject(
             new AiVirtualDisplayError(

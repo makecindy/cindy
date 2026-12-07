@@ -371,11 +371,14 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     child.stdin.on('error', handleExit);
 
     try {
-      const reply = await rpc.send({
-        op: 'create',
-        width: options.width,
-        height: options.height,
-      });
+      const reply = await rpc.send(
+        {
+          op: 'create',
+          width: options.width,
+          height: options.height,
+        },
+        assertAuthorized,
+      );
       assertAuthorized?.();
       if (exitedEarly || this.closing || this.child !== child || this.helperRpc !== rpc) {
         throw new AiVirtualDisplayError(
@@ -596,7 +599,11 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     }
   }
 
-  async routeWindow(options: AiVirtualDisplayRouteWindowOptions): Promise<AiVirtualDisplayRouteResult> {
+  async routeWindow(
+    options: AiVirtualDisplayRouteWindowOptions,
+    assertAuthorized?: () => void,
+  ): Promise<AiVirtualDisplayRouteResult> {
+    assertAuthorized?.();
     const active = this.activeDisplay;
     if (!active || !this.child) {
       throw new AiVirtualDisplayError(
@@ -612,12 +619,15 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
           'Start the AI virtual display before moving a window onto it.',
         );
       }
-      const reply = await rpc.send({
-        op: 'move-window',
-        ...(options.pid ? { pid: options.pid } : {}),
-        ...(options.windowId ? { windowId: options.windowId } : {}),
-        ...(options.title ? { title: options.title } : {}),
-      });
+      const reply = await rpc.send(
+        {
+          op: 'move-window',
+          ...(options.pid ? { pid: options.pid } : {}),
+          ...(options.windowId ? { windowId: options.windowId } : {}),
+          ...(options.title ? { title: options.title } : {}),
+        },
+        assertAuthorized,
+      );
       if (reply.ok !== true) {
         const code = isAiVirtualDisplayErrorCode(reply.error)
           ? reply.error

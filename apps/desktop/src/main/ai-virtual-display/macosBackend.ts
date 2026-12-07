@@ -301,12 +301,15 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     child.stdin.on('error', handleExit);
 
     try {
-      const reply = await rpc.send({
-        op: 'create',
-        width: options.width,
-        height: options.height,
-        label: options.label,
-      });
+      const reply = await rpc.send(
+        {
+          op: 'create',
+          width: options.width,
+          height: options.height,
+          label: options.label,
+        },
+        assertAuthorized,
+      );
       assertAuthorized?.();
       if (exitedEarly || this.closing || this.child !== child || this.helperRpc !== rpc) {
         throw new AiVirtualDisplayError(
@@ -392,7 +395,11 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     }
   }
 
-  async routeWindow(options: AiVirtualDisplayRouteWindowOptions): Promise<AiVirtualDisplayRouteResult> {
+  async routeWindow(
+    options: AiVirtualDisplayRouteWindowOptions,
+    assertAuthorized?: () => void,
+  ): Promise<AiVirtualDisplayRouteResult> {
+    assertAuthorized?.();
     const rpc = this.helperRpc;
     const active = this.activeDisplay;
     if (!rpc || !this.child || !active) {
@@ -419,12 +426,15 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
       }
       parsedWindowId = numeric;
     }
-    const reply = await rpc.send({
-      op: 'move-window',
-      pid: options.pid,
-      ...(parsedWindowId !== undefined ? { windowId: parsedWindowId } : {}),
-      ...(options.title ? { title: options.title } : {}),
-    });
+    const reply = await rpc.send(
+      {
+        op: 'move-window',
+        pid: options.pid,
+        ...(parsedWindowId !== undefined ? { windowId: parsedWindowId } : {}),
+        ...(options.title ? { title: options.title } : {}),
+      },
+      assertAuthorized,
+    );
     if (reply.ok !== true) {
       const code = isAiVirtualDisplayErrorCode(reply.error)
         ? reply.error

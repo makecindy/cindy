@@ -230,11 +230,14 @@ export class AiVirtualDisplayService {
       }
 
       context?.assertAuthorized?.();
-      return this.backend.routeWindow({
-        pid: request.pid,
-        windowId: request.windowId,
-        title: request.title,
-      });
+      return this.backend.routeWindow(
+        {
+          pid: request.pid,
+          windowId: request.windowId,
+          title: request.title,
+        },
+        context?.assertAuthorized,
+      );
     }, context);
   }
 

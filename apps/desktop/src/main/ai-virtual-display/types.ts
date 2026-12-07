@@ -56,6 +56,9 @@ export interface AiVirtualDisplayBackend {
   ): Promise<AiVirtualDisplayInfo>;
   getActiveDisplay(): AiVirtualDisplayInfo | null;
   getLaunchDisplayEnv?(): AiVirtualDisplayLaunchEnv | null;
-  routeWindow?(options: AiVirtualDisplayRouteWindowOptions): Promise<AiVirtualDisplayRouteResult>;
+  routeWindow?(
+    options: AiVirtualDisplayRouteWindowOptions,
+    assertAuthorized?: () => void,
+  ): Promise<AiVirtualDisplayRouteResult>;
   destroy(): Promise<void>;
 }

@@ -15,6 +15,8 @@ export function AiVirtualDisplaySetting() {
   const [busy, setBusy] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const mounted = useRef(true);
+  const busyRef = useRef(false);
+  busyRef.current = busy;
   const inFlight = useRef(false);
   const pendingRefresh = useRef(false);
   const tRef = useRef(t);
@@ -62,9 +64,17 @@ export function AiVirtualDisplaySetting() {
         setErrorMessage(null);
       }
     });
+    const refreshOnForeground = () => {
+      if (document.visibilityState === 'hidden' || busyRef.current) return;
+      void refresh();
+    };
+    window.addEventListener('focus', refreshOnForeground);
+    document.addEventListener('visibilitychange', refreshOnForeground);
     return () => {
       mounted.current = false;
       unsubscribe();
+      window.removeEventListener('focus', refreshOnForeground);
+      document.removeEventListener('visibilitychange', refreshOnForeground);
     };
   }, [refresh]);
 

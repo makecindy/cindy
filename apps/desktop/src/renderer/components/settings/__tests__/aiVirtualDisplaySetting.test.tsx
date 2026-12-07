@@ -163,4 +163,75 @@ describe('AiVirtualDisplaySetting', () => {
     expect(screen.getByText('aiVirtualDisplay.linuxDependencyHint')).toBeTruthy();
     expect((screen.getByRole('button', { name: 'aiVirtualDisplay.start' }) as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it('silently re-probes virtual display availability when the window regains focus or becomes visible', async () => {
+    const linuxMissing: AiVirtualDisplayStatus = {
+      supported: false,
+      platform: 'linux',
+      backend: 'unsupported',
+      active: false,
+      display: null,
+      unsupportedCode: 'VIRTUAL_DISPLAY_DEPENDENCY_MISSING',
+      unsupportedReason: 'Install Xvfb',
+      capabilities: {
+        create: false,
+        routeWindow: false,
+        routeBrowser: false,
+        remoteDesktopView: false,
+        nonFocusStealing: false,
+      },
+    };
+    const linuxReady: AiVirtualDisplayStatus = {
+      supported: true,
+      platform: 'linux',
+      backend: 'linux-xvfb',
+      active: false,
+      display: null,
+      capabilities: {
+        create: true,
+        routeWindow: false,
+        routeBrowser: true,
+        remoteDesktopView: false,
+        nonFocusStealing: true,
+      },
+    };
+
+    let current = linuxMissing;
+    const status = vi.fn(async () => current);
+    Object.assign(window, {
+      electronAPI: {
+        aiVirtualDisplay: {
+          status,
+          create: vi.fn(),
+          destroy: vi.fn(),
+          routeWindow: vi.fn(),
+          onChanged: () => () => {},
+        },
+      },
+    });
+
+    const view = render(<AiVirtualDisplaySetting />);
+    await act(async () => {});
+    expect(status).toHaveBeenCalledTimes(1);
+    expect((screen.getByRole('button', { name: 'aiVirtualDisplay.start' }) as HTMLButtonElement).disabled).toBe(true);
+
+    current = linuxReady;
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(status).toHaveBeenCalledTimes(2);
+    expect((screen.getByRole('button', { name: 'aiVirtualDisplay.start' }) as HTMLButtonElement).disabled).toBe(false);
+
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(status).toHaveBeenCalledTimes(3);
+
+    view.unmount();
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(status).toHaveBeenCalledTimes(3);
+  });
 });
