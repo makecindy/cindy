@@ -157,7 +157,7 @@ export function ResidentExecutorPanel({
           ) : (
             <pre
               className={cn(
-                'max-h-[320px] overflow-auto whitespace-pre-wrap break-all rounded-md px-2 py-1.5',
+                'max-h-[320px] overflow-auto whitespace-pre-wrap break-all rounded-lg px-2 py-1.5',
                 'bg-[var(--chat-input-chip-bg)] text-11 leading-relaxed text-[var(--msg-assistant-text)]',
               )}
             >

@@ -109,7 +109,7 @@ const GROUP_RUN_FIELDS = { ...RUN_FIELDS, groupNeedsConfirmation: 'optional' } a
 
 export const MAKER_SCHEDULE_RESULT_FIELDS = {
   'maker:schedule:create': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS, 'result.residentExecutor': RESIDENT_EXECUTOR_FIELDS },
-  'maker:schedule:create:v2': { result: GROUP_SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
+  'maker:schedule:create:v2': { result: GROUP_SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS, 'result.residentExecutor': RESIDENT_EXECUTOR_FIELDS },
   'maker:schedule:get': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS, 'result.residentExecutor': RESIDENT_EXECUTOR_FIELDS },
   'maker:schedule:get:v2': { result: GROUP_SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS, 'result.residentExecutor': RESIDENT_EXECUTOR_FIELDS },
   'maker:schedule:get-runtime-state': {
@@ -134,11 +134,11 @@ export const MAKER_SCHEDULE_RESULT_FIELDS = {
     'result.runs[]': SIDEBAR_RUN_FIELDS,
     'result.inflightPolicies[]': POLICY_FIELDS,
   },
-  'maker:schedule:pause': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
-  'maker:schedule:resume': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
+  'maker:schedule:pause': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS, 'result.residentExecutor': RESIDENT_EXECUTOR_FIELDS },
+  'maker:schedule:resume': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS, 'result.residentExecutor': RESIDENT_EXECUTOR_FIELDS },
   'maker:schedule:run-now': { result: RUN_NOW_FIELDS },
-  'maker:schedule:update': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
-  'maker:schedule:update:v2': { result: GROUP_SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
+  'maker:schedule:update': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS, 'result.residentExecutor': RESIDENT_EXECUTOR_FIELDS },
+  'maker:schedule:update:v2': { result: GROUP_SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS, 'result.residentExecutor': RESIDENT_EXECUTOR_FIELDS },
 } as const satisfies HostIpcResultFields;
 
 /** Owner/boundary checks shared by every channel; the route already pinned the ingress stamp. */

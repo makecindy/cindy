@@ -147,12 +147,15 @@ describe('direct Session.send guard', () => {
     expect(coveredFiles).toContain('packages/orca-workflow/src/orca-bridge-mcp.ts');
   });
 
+  // 该用例为一个 TypeScript Program 建 checker，扫描 src/main 与 orca-workflow 的每个
+  // runtime 文件。范围随代码增长，CI 上的余量比本机小得多：真花括 ~13s 时 15s 预算已
+  // 多次超时，而失败只报 timeout、看不出是守卫本身坏了。
   it('has no unexpected direct Session.send outcome gaps in runtime code', () => {
     const program = createProgramWithSources(new Map(), collectRuntimeSessionSendGuardFiles());
     const violations = findDirectSendViolations(program);
 
     expect(violations).toEqual([]);
-  }, 15_000);
+  }, 30_000);
 });
 
 function findDirectSendViolations(program: ts.Program): SendViolation[] {

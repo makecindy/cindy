@@ -21436,7 +21436,7 @@
       },
       "script": {
         "protocolSummary": "stdout muss pro Zeile ein vollständiges cindy-script/1-JSON-Objekt ausgeben (JSONL); type muss call oder complete sein. Schreibe normale Logs nach stderr und schließe immer mit einem complete-Frame ab.",
-        "residentProtocolSummary": "Ein dauerhaft laufendes Skript startet einmal und bleibt aktiv: sende ein ready-Frame mit lifecycle resident, danach im angegebenen Intervall ein heartbeat-Frame, beantworte jedes event-Frame mit event_result und beende dich erst, nachdem der Host stop sendet und du complete zurückgibst. Reguläre Logs gehen nach stderr.",
+        "residentProtocolSummary": "Ein dauerhaft laufendes Skript startet einmal und bleibt aktiv: sende ein ready-Frame mit lifecycle resident, danach im angegebenen Intervall ein heartbeat-Frame, beantworte jedes event-Frame mit event_result und beende dich erst, nachdem der Cindy-Hintergrunddienst stop sendet und du complete zurückgibst. Reguläre Logs gehen nach stderr.",
         "protocolCapabilities": "Wenn das Skript freigegebene Funktionen nutzt, muss es auch die start- und call_result-JSONL-Frames des Hosts aus stdin lesen und dann auf jedes Aufrufergebnis warten, bevor es fortfährt oder complete ausgibt.",
         "protocolExample": "Minimales Python-Beispiel ohne Funktionen ansehen",
         "command": "Skriptbefehl",

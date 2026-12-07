@@ -45,6 +45,22 @@ const NOTIFY: HostIpcSchema = {
 /** Opaque scheduler-owned JSON; the scheduler validates it on write. */
 const OPAQUE_OBJECT: HostIpcSchema = { type: 'json' };
 const OPTIONAL_OPAQUE: HostIpcSchema = { type: 'json', optional: true, nullable: true };
+/**
+ * 持续运行执行体的读数。只有带监督器的桌面端会填；不跑执行体的 Host 省略该字段，
+ * 控制端据此显示「此电脑版本不支持查看」，而不是把缺字段当成运行中。
+ */
+const RESIDENT_EXECUTOR: HostIpcSchema = {
+  type: 'object',
+  optional: true,
+  properties: {
+    state: {
+      type: 'string',
+      enum: ['starting', 'running', 'restarting', 'unresponsive', 'circuit_open', 'ended', 'stopping', 'stopped', 'unknown'],
+    },
+    startedAt: { type: 'number', optional: true },
+    restartCount: { type: 'number', optional: true },
+  },
+};
 const FAST_MODE: HostIpcSchema = {
   type: 'oneOf',
   optional: true,
@@ -107,6 +123,7 @@ const SCHEDULE = {
     // 字段，行为不变）；residentConfig 是可选阈值补丁，引擎写入时已做范围校验。
     lifecycle: { type: 'string', enum: ['oneshot', 'resident'], optional: true },
     residentConfig: OPTIONAL_OPAQUE,
+    residentExecutor: RESIDENT_EXECUTOR,
   },
 } as const satisfies HostIpcSchema;
 

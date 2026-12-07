@@ -21003,9 +21003,9 @@
         "restarting": "Keluar abnormal dan sedang memulai ulang otomatis.",
         "unresponsive": "Eksekutor telah keluar dan belum pulih.",
         "circuit_open": "Terlalu banyak keluar abnormal. Tunggu jeda atau mulai ulang secara manual.",
-        "ended": "Skrip selesai sendiri, jadi otomatisasi kedaluwarsa.",
+        "ended": "Otomasi kedaluwarsa karena skripnya selesai sendiri.",
         "stopping": "Eksekutor sedang dihentikan.",
-        "stopped": "Otomatisasi dinonaktifkan.",
+        "stopped": "Otomasi dinonaktifkan.",
         "unknown": "Status eksekutor tidak tersedia."
       }
     },
@@ -21392,7 +21392,7 @@
         "oneshot": "Sekali jalan",
         "resident": "Menetap",
         "residentTitle": "Biarkan skrip tetap berjalan dan pantau detaknya",
-        "residentRequiresScript": "Hanya untuk otomatisasi skrip (rilis pertama)",
+        "residentRequiresScript": "Hanya untuk otomasi skrip (rilis pertama)",
         "oneshotHint": "Sekali jalan dimulai saat dipicu dan berakhir setelah selesai.",
         "residentHint": "Mode menetap menjaga skrip tetap berjalan dan memulainya ulang saat detak berhenti.",
         "heartbeatHint": "Kolom kosong memakai nilai bawaan (interval 10 dtk, batas 60 dtk). Batas harus lebih lama dari interval.",
@@ -21436,9 +21436,9 @@
           "feishu_read": "Daftar obrolan yang terakhir aktif; ambil pesan terbaru dari obrolan tertentu (grup atau DM)",
           "settings_read": "Membaca anggota yang kamu bagikan beserta cakupan modelnya, termasuk komputer berizin pada akun yang sama; hanya membaca",
           "usage_read": "Membaca identitas akun Claude/Codex yang terhubung di komputer ini untuk akun Cindy saat ini, paket, jendela kuota, dan waktu pembaruan, serta pemakaian harian/per model yang tercatat di komputer ini atau komputer berizin lain pada akun yang sama, konfigurasi dan status grup penyedia, anggota dan identitas perangkat yang terlihat, nama, serta avatar. Tidak dapat membaca email login langganan, direktori akun, fingerprint internal, kredensial, atau berkas; tidak dapat mengubah akun atau pengaturan",
-          "state_get": "Membaca nilai dari file status milik otomatisasi ini (found:false jika kunci tidak ada).",
-          "state_set": "Menulis pasangan kunci/nilai ke file status milik otomatisasi ini (penulisan atomik; batas 256 KB).",
-          "notify": "Mengirim satu notifikasi pengguna lewat kanal notifikasi desktop; judul menyebutkan otomatisasi ini. Maksimal 10 per eksekutor per jam."
+          "state_get": "Membaca nilai dari file status milik otomasi ini (found:false jika kunci tidak ada).",
+          "state_set": "Menulis pasangan kunci/nilai ke file status milik otomasi ini (penulisan atomik; batas 256 KB).",
+          "notify": "Mengirim satu notifikasi pengguna lewat kanal notifikasi desktop; judul menyebutkan otomasi ini. Maksimal 10 per eksekutor per jam."
         },
         "capabilityWarn": {
           "ghostMissing": "Memerlukan Plugin “{{name}}”, tetapi Plugin itu belum terpasang — kemampuan ini akan gagal saat dijalankan",
