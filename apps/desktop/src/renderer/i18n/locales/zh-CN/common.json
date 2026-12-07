@@ -3178,7 +3178,7 @@
       "autoUpdateDisabledToast": "已关闭空闲时自动安装更新",
       "autoUpdateSaveFailed": "保存自动更新设置失败",
       "analyticsLabel": "使用统计",
-      "analyticsDescription": "开启后，我们会用匿名代号代替你的账号和设备 ID，了解回访情况和模型的用量汇总，帮助我们优化产品。你的对话、文件和提示词都不在统计范围内，未公开的模型名、渠道名和服务地址也不会被上传。",
+      "analyticsDescription": "开启后，我们会用匿名代号代替你的账号和设备 ID，了解回访情况和模型的用量汇总，帮助我们优化产品。我们也会汇总插件的安装来源、卸载、停用、启用、使用及调用失败情况，仅用短期账号代号避免重复计数。统计不会上传你的对话、文件、提示词、搜索词、错误详情，也不会上传未公开的模型名、渠道名和服务地址。",
       "analyticsEnabledToast": "已开启使用统计",
       "analyticsDisabledToast": "已关闭使用统计",
       "analyticsSaveFailed": "保存使用统计设置失败",
@@ -15711,6 +15711,14 @@
           "recoveryOpenTask": "在 Cindy 里打开这个任务，更换供应商或模型，再回到这里重发这条消息。",
           "taskLabel": "{{title}}（{{id}}）",
           "untitledTask": "任务"
+        },
+        "remoteAgent": {
+          "offlineNamed": "运行 Agent 的电脑「{{device}}」当前离线，这个任务暂时无法继续。",
+          "accessDeniedNamed": "未获准远程访问电脑「{{device}}」，这个任务暂时无法继续。",
+          "unresponsiveNamed": "运行 Agent 的电脑「{{device}}」多次未响应，调用已暂时暂停。",
+          "recoveryModelCommand": "发 /model 为当前任务更换模型，再重发这条消息。",
+          "recoveryOpenTaskOrNew": "在 Cindy 里打开这个任务更换模型，或发 /new 开启新任务。",
+          "recoveryOpenTask": "在 Cindy 里打开这个任务更换模型，再回到这里重发这条消息。"
         },
         "outputLimit": {
           "usage": "本次模型请求已输出 {{outputTokens}} tokens。",
