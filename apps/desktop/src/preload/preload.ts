@@ -7513,6 +7513,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
       owner: import('../shared/modelContextLimit').ModelContextLimitOwner,
     ): Promise<import('../shared/modelContextLimit').ModelContextLimitView> =>
       ipcRenderer.invoke('maker:model-compaction:set', target, pct, owner),
+    getGlobalModelCompaction: (): Promise<{
+      pct: number;
+      source: 'global' | 'default';
+    }> => ipcRenderer.invoke('maker:model-compaction:global:get'),
+    setGlobalModelCompaction: (
+      pct: number | null,
+      owner: import('../shared/modelContextLimit').ModelContextLimitOwner,
+    ): Promise<void> => ipcRenderer.invoke('maker:model-compaction:global:set', pct, owner),
     getSessionContextWindowBounds: (
       sessionId: string,
       route?: import('../shared/sessionContextWindowBounds').SessionContextWindowBoundsRoute,

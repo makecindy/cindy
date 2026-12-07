@@ -53,6 +53,7 @@ const MODEL_CONTEXT_LIMIT_VIEW_RESULT: HostIpcSchema = {
       properties: {
         isCustomized: { type: 'boolean' },
         pct: { type: 'number', integer: true },
+        source: { type: 'string', enum: ['custom', 'global', 'default'], optional: true },
       },
     },
     isCustomized: { type: 'boolean' },
@@ -77,6 +78,14 @@ const SESSION_CONTEXT_WINDOW_BOUNDS_RESULT: HostIpcSchema = {
   },
 };
 
+const GLOBAL_COMPACTION_RESULT: HostIpcSchema = {
+  type: 'object',
+  properties: {
+    pct: { type: 'number', integer: true },
+    source: { type: 'string', enum: ['global', 'default'] },
+  },
+};
+
 export const MAKER_CONTEXT_WINDOW_IPC: readonly HostIpcEntry[] = [
   {
     channel: 'maker:get-context-window-bounds',
@@ -98,6 +107,24 @@ export const MAKER_CONTEXT_WINDOW_IPC: readonly HostIpcEntry[] = [
       },
     ],
     result: SESSION_CONTEXT_WINDOW_BOUNDS_RESULT,
+  },
+  {
+    channel: 'maker:model-compaction:global:get',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'read',
+    sender: 'trusted-app-renderer',
+    params: [],
+    result: GLOBAL_COMPACTION_RESULT,
+  },
+  {
+    channel: 'maker:model-compaction:global:set',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [{ type: 'number', integer: true, nullable: true }, OWNER_STAMP_PARAM],
+    result: { type: 'void' },
   },
   {
     channel: 'maker:model-compaction:set',

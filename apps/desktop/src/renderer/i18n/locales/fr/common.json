@@ -4993,7 +4993,8 @@
             "timing": "S'applique à tous les moteurs disponibles pour ce modèle et cette source lors des exécutions suivantes, sans interrompre une réponse.",
             "defaultBadge": "Par défaut",
             "sliderAria": "Ajuster le seuil de compactage automatique",
-            "restoreAria": "Rétablir le ratio de compactage automatique par défaut"
+            "restoreAria": "Rétablir le ratio de compactage automatique par défaut",
+            "inheritedBadge": "Hérite du global ({{pct}}%)"
           },
           "antigravityHydrogenDescription": "Conçu pour le développement au quotidien et l’exécution rapide.",
           "contextLimitRoute": "Actuellement {{tokens}} jetons",
@@ -5539,6 +5540,14 @@
         "custom": "Continuez avec des paramètres personnalisés. Vous pouvez récupérer les modèles ou les ajouter manuellement.",
         "configure": "Configurer le fournisseur",
         "keepCustom": "Continuer avec des paramètres personnalisés"
+      },
+      "globalCompaction": {
+        "title": "Compactage automatique global",
+        "hint": "Les modèles sans ratio de compactage propre suivent cette valeur. Chaque modèle peut la remplacer dans ses réglages avancés ; s'applique aux exécutions suivantes.",
+        "sliderAria": "Ajuster le seuil global de compactage automatique",
+        "restoreAria": "Rétablir le ratio global de compactage automatique par défaut",
+        "saveFailed": "Impossible d'enregistrer le ratio global de compactage automatique",
+        "defaultBadge": "Par défaut"
       }
     },
     "experimental": {
@@ -20224,7 +20233,11 @@
       "breakdownCategoryUnattributed": "Non attribué",
       "breakdownTruncatedBadge": "Tronqué",
       "breakdownTruncatedNote": "Certaines sorties d'outils enregistrées ont été tronquées et sont partiellement estimées; l'utilisation restante à l'exécution est indiquée sous Non attribué.",
-      "breakdownJumpHint": "Aller au message dans la discussion"
+      "breakdownJumpHint": "Aller au message dans la discussion",      "compactionSource": {
+        "custom": "Le contexte se compacte automatiquement à {{pct}} % d’utilisation (personnalisé pour ce modèle).",
+        "global": "Le contexte se compacte automatiquement à {{pct}} % d’utilisation (suit le réglage global).",
+        "default": "Le contexte se compacte automatiquement à {{pct}} % d’utilisation (valeur intégrée par défaut)."
+      }
     },
     "contextWindowBudget": {
       "menuTitle": "Fenêtre de contexte de la tâche",

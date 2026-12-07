@@ -5639,11 +5639,11 @@ describe('model context limit IPC', () => {
       listProviders: async () => [catalogView('openai', { codex: ['gpt-6'], 'claude-code': ['chatgpt/gpt-6'] })],
       readModelContextLimit: () => ({ limit: null, isCustomized: false }),
       writeModelContextLimit: vi.fn(), writeModelCompaction,
-      readModelCompaction: () => ({ pct: 90, isCustomized: false }),
+      readModelCompaction: () => ({ pct: 90, isCustomized: false, source: 'default' as const }),
     }));
     const target = { ...primary, relatedTargets: [related] };
     await expect(harness.invoke(MAKER_INVOKE.MODEL_CONTEXT_LIMIT_GET, target)).resolves.toMatchObject({
-      compaction: { pct: 90, isCustomized: false },
+      compaction: { pct: 90, isCustomized: false, source: 'default' },
     });
     await harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_SET, target, 80, stamp);
     expect(writeModelCompaction).toHaveBeenCalledExactlyOnceWith([primary, related], 80);
@@ -5657,6 +5657,48 @@ describe('model context limit IPC', () => {
     }
     await expect(harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_SET, target, 70, { ...stamp, ownerGeneration: 0 })).rejects.toThrow();
     expect(writeModelCompaction).toHaveBeenCalledTimes(3);
+  });
+
+  // Unit: the global compaction channels (#12517) went through no prior IPC coverage; a stale
+  // owner, an out-of-range value, or a missing dep wiring must never reach the store writer.
+  // The global ceiling is 90 (also the built-in default), lower than the per-model 95.
+  it('reads and saves the global compaction pct with owner, range and wiring validation', async () => {
+    const harness = new IpcHarness();
+    const writeGlobalModelCompaction = vi.fn(async () => {});
+    const broadcastChanged = vi.fn(() => {});
+    let stored: { pct: number; source: 'global' | 'default' } = { pct: 90, source: 'default' };
+    registerProviderHandlers(harness, makeDeps({
+      currentOwnerSession: () => ({ dataOwnerId: 'owner-a', generation: 1 }),
+      broadcastChanged,
+      readGlobalModelCompaction: () => stored,
+      writeGlobalModelCompaction: writeGlobalModelCompaction,
+    }));
+    await expect(harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_GET))
+      .resolves.toEqual({ pct: 90, source: 'default' });
+    stored = { pct: 80, source: 'global' };
+    await expect(harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_SET, 80, stamp))
+      .resolves.toBeUndefined();
+    await expect(harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_GET))
+      .resolves.toEqual({ pct: 80, source: 'global' });
+    expect(writeGlobalModelCompaction).toHaveBeenCalledExactlyOnceWith(80);
+    expect(broadcastChanged).toHaveBeenCalledExactlyOnceWith();
+    // null resets to the built-in default; 90 stays legal (= the default itself).
+    await harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_SET, null, stamp);
+    await harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_SET, 90, stamp);
+    expect(writeGlobalModelCompaction).toHaveBeenNthCalledWith(2, null);
+    expect(writeGlobalModelCompaction).toHaveBeenNthCalledWith(3, 90);
+    expect(writeGlobalModelCompaction).toHaveBeenCalledTimes(3);
+    for (const invalid of [49, 91, 95, 80.5, '80', NaN]) {
+      await expect(harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_SET, invalid, stamp)).rejects.toThrow();
+    }
+    await expect(harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_SET, 70, { ...stamp, ownerGeneration: 0 })).rejects.toThrow();
+    await expect(harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_SET, 70, null)).rejects.toThrow();
+    expect(writeGlobalModelCompaction).toHaveBeenCalledTimes(3);
+    // Missing deps report INTERNAL instead of silently succeeding.
+    const bare = new IpcHarness();
+    registerProviderHandlers(bare, makeDeps({}));
+    await expect(bare.invoke(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_GET)).rejects.toThrow('INTERNAL');
+    await expect(bare.invoke(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_SET, 70, stamp)).rejects.toThrow('INTERNAL');
   });
 
   it('returns native facts separately from model preferences without writing or launching a task', async () => {

@@ -126,6 +126,16 @@ export const providersSettings = defineSettings({
     sectionKey: 'settings.tabs.providers',
     aliases: ['compaction', '上下文压缩', '压缩比例'],
   },
+  globalCompaction: {
+    id: 'global-compaction',
+    tab: 'providers',
+    targetId: 'settings-global-compaction',
+    fallbackTargetId: 'settings-panel-providers',
+    titleKey: 'settings.providers.globalCompaction.title',
+    descriptionKey: 'settings.providers.globalCompaction.hint',
+    sectionKey: 'settings.tabs.providers',
+    aliases: ['compaction', 'auto compact', '全局压缩', '全局自动压缩', '压缩比例', '默认压缩'],
+  },
   providers: {
     id: 'providers',
     tab: 'providers',

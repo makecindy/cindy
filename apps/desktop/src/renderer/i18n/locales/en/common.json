@@ -4918,7 +4918,8 @@
             "defaultBadge": "Default",
             "sliderAria": "Adjust the automatic compaction threshold",
             "restoreAria": "Restore the default automatic compaction ratio",
-            "timing": "Applies to all available engines for this model and source on subsequent runs, without interrupting a response."
+            "timing": "Applies to all available engines for this model and source on subsequent runs, without interrupting a response.",
+            "inheritedBadge": "Follows global ({{pct}}%)"
           },
           "antigravityHydrogenDescription": "Designed for everyday coding and fast execution.",
           "contextLimitRoute": "Current {{tokens}} tokens",
@@ -5462,6 +5463,14 @@
         "custom": "Continue with custom settings. You can fetch models or add them manually.",
         "configure": "Configure provider",
         "keepCustom": "Continue with custom settings"
+      },
+      "globalCompaction": {
+        "title": "Global automatic compaction",
+        "hint": "Models without their own compaction ratio follow this value. Individual models can override it in their advanced settings; applies on subsequent runs.",
+        "sliderAria": "Adjust the global automatic compaction threshold",
+        "restoreAria": "Restore the default global automatic compaction ratio",
+        "saveFailed": "Could not save the global automatic compaction ratio",
+        "defaultBadge": "Default"
       }
     },
     "experimental": {
@@ -20007,7 +20016,11 @@
       "breakdownCategoryUnattributed": "Unattributed",
       "breakdownTruncatedBadge": "Truncated",
       "breakdownTruncatedNote": "Some persisted tool outputs were truncated and are partially estimated; remaining runtime usage is shown under Unattributed.",
-      "breakdownJumpHint": "Jump to message in chat"
+      "breakdownJumpHint": "Jump to message in chat",      "compactionSource": {
+        "custom": "Context auto-compacts at {{pct}}% usage (custom for this model).",
+        "global": "Context auto-compacts at {{pct}}% usage (following the global setting).",
+        "default": "Context auto-compacts at {{pct}}% usage (built-in default)."
+      }
     },
     "contextWindowBudget": {
       "menuTitle": "Session context window",

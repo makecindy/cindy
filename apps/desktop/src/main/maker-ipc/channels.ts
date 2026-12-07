@@ -106,6 +106,14 @@ export const MAKER_INVOKE = {
   MODEL_IMAGE_INPUT_GET: 'maker:model-image-input:get',
   MODEL_IMAGE_INPUT_SET: 'maker:model-image-input:set',
   MODEL_COMPACTION_SET: 'maker:model-compaction:set',
+  /**
+   * 全局自动压缩比例（#12517）：无逐模型 override 的模型继承它，缺省 = 内置 90%。
+   * GET 返回 { pct, source }（source: 'global' | 'default'）；SET 传 null = 恢复默认。
+   * 设置类读/写：仅本机可信 renderer 可调，**不进 device-link allowlist**（远程改被控端
+   * 全局设置越权，判据同 MODEL_COMPACTION_SET）。
+   */
+  MODEL_COMPACTION_GLOBAL_GET: 'maker:model-compaction:global:get',
+  MODEL_COMPACTION_GLOBAL_SET: 'maker:model-compaction:global:set',
   MODEL_CONTEXT_LIMIT_SET: 'maker:model-context-limit:set',
   MODEL_CONTEXT_LIMIT_RESET: 'maker:model-context-limit:reset',
   SET_EXTRA_DIRS: 'maker:set-extra-dirs',

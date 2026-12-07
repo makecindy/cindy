@@ -4857,7 +4857,8 @@
             "timing": "施於此來源下該模型諸可用引擎。後續執行生效，不斷方生之內容。",
             "defaultBadge": "預設",
             "sliderAria": "調整自動壓縮門檻",
-            "restoreAria": "還原自動壓縮的預設比例"
+            "restoreAria": "還原自動壓縮的預設比例",
+            "inheritedBadge": "承全局 {{pct}}%"
           },
           "antigravityHydrogenDescription": "宜日常編程，執行迅捷。",
           "contextLimitRoute": "今 {{tokens}} tokens",
@@ -5400,6 +5401,14 @@
         "custom": "續自訂之設，可取模型清單或親增之。",
         "configure": "往設之",
         "keepCustom": "續自訂"
+      },
+      "globalCompaction": {
+        "title": "全局自縮",
+        "hint": "凡未自設比例之模型，皆依此比例自縮。單模型可於其進階設定自覆；後續執行生效。",
+        "sliderAria": "調整全局自縮閾值",
+        "restoreAria": "還原全局自縮之預設比例",
+        "saveFailed": "全局自縮比例未得保存",
+        "defaultBadge": "預設"
       }
     },
     "experimental": {
@@ -19898,7 +19907,12 @@
       "breakdownCategoryUnattributed": "未歸因",
       "breakdownTruncatedBadge": "已截斷",
       "breakdownTruncatedNote": "部分器械輸出錄存時已截斷，僅依所留斷片估量；未計入者歸於「未歸因」。",
-      "breakdownJumpHint": "詣此條消息"
+      "breakdownJumpHint": "詣此條消息",
+      "compactionSource": {
+        "custom": "占用達 {{pct}}% 時自縮（此模型自訂）。",
+        "global": "占用達 {{pct}}% 時自縮（承全局之設）。",
+        "default": "占用達 {{pct}}% 時自縮（內建預設）。"
+      }
     },
     "contextWindowBudget": {
       "menuTitle": "差事上下文視窗",

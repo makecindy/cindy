@@ -18,6 +18,7 @@ import {
 
 import { cn } from '@/lib/utils';
 import { handOffTabFromCard } from '@/lib/focusTraversal';
+import { compactionSourceOf } from '@/lib/modelCompactionSource';
 import { extractIpcError } from '@/utils/ipcError';
 import { useGatewayModelPricing, useReferenceModelPricing } from '@/hooks/useModelPricing';
 import { useModelContextLimit } from '@/hooks/useModelContextLimit';
@@ -410,6 +411,20 @@ export function ContextWindowBudgetChip({
             {details}
           </div>
         )}
+        {(() => {
+          // 自动压缩的最终比例与来源（#12517）：设置页、模型覆盖、圆环面板同一口径。
+          // 本会话的路由解不出来（远程任务/路由未知）时不显示 —— 不拿本机的全局值冒充。
+          const compaction = modelLimitView.compaction;
+          const source = compactionSourceOf(compaction);
+          if (!compaction || source === null) return null;
+          return (
+            <div className="mt-4 border-t border-[var(--border-default)] pt-3" data-context-compaction-source>
+              <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">
+                {t(`ccAgent.contextRingPanel.compactionSource.${source}`, { pct: compaction.pct })}
+              </p>
+            </div>
+          );
+        })()}
         {onCompact && (
           <div className="mt-4 border-t border-[var(--border-default)] pt-3">
             <button

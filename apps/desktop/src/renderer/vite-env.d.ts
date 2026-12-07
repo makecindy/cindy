@@ -7010,6 +7010,16 @@ interface ElectronAPI {
       pct: number | null,
       owner: import('../shared/modelContextLimit').ModelContextLimitOwner,
     ) => Promise<import('../shared/modelContextLimit').ModelContextLimitView>;
+    /**
+     * 全局自动压缩比例（#12517）：无逐模型 override 的模型继承它，缺省 = 内置 90%。
+     * get 返回 { pct, source }（source: 'global' | 'default'）；set 传 null = 恢复默认，
+     * 写入成功后刷新全部活跃会话并广播 PROVIDER_CHANGED。
+     */
+    getGlobalModelCompaction: () => Promise<{ pct: number; source: 'global' | 'default' }>;
+    setGlobalModelCompaction: (
+      pct: number | null,
+      owner: import('../shared/modelContextLimit').ModelContextLimitOwner,
+    ) => Promise<void>;
     /** 任务窗口档位表的权威边界（与 device-link 的 maker:get-context-window-bounds 同一 handler）。 */
     getSessionContextWindowBounds: (
       sessionId: string,

@@ -5,6 +5,7 @@ import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
+import { compactionSourceOf } from '@/lib/modelCompactionSource';
 import { Slider } from '@/components/ui/slider';
 import {
   MAX_MODEL_COMPACTION_PCT,
@@ -28,6 +29,7 @@ export function ModelCompactionSettings({
 }) {
   const { t } = useTranslation();
   const key = 'settings.providers.models.advanced.compaction';
+  const source = compactionSourceOf(policy);
   const setting = useSettingDefinition(providersSettings.modelCompaction);
   const [draft, setDraft] = useState<number | null>(null);
   const pending = useRef<{
@@ -101,7 +103,11 @@ export function ModelCompactionSettings({
       <summary className="cursor-pointer text-12 font-medium text-[var(--text-secondary)]">
         {t(`${key}.title`)}
         <span className="ml-2 inline-flex items-center rounded-full bg-[var(--surface-chip)] px-2 py-0.5 align-middle text-11 font-medium leading-none text-[var(--text-secondary)]">
-          {policy.isCustomized ? t('settings.defaults.customizedBadge') : t(`${key}.defaultBadge`)}
+          {policy.isCustomized
+            ? t('settings.defaults.customizedBadge')
+            : source === 'global'
+              ? t(`${key}.inheritedBadge`, { pct: policy.pct })
+              : t(`${key}.defaultBadge`)}
         </span>
       </summary>
       <p className="mt-2 text-12 leading-relaxed text-[var(--text-secondary)]">

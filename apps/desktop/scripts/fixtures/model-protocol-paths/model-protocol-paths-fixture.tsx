@@ -83,8 +83,8 @@ void mountPage({
   host: () => ({ maker: {
     getModelImageInputOverride: async () => ({ value: null, mixed: false }),
     setModelImageInputOverride: async (_target: unknown, value: boolean | null) => ({ value, mixed: false }),
-    getModelContextLimit: async () => ({ limit: null, isCustomized: false, compaction: { pct: 90, isCustomized: false } }),
-    setModelCompaction: async () => ({ limit: null, isCustomized: false, compaction: { pct: 90, isCustomized: false } }),
+    getModelContextLimit: async () => ({ limit: null, isCustomized: false, compaction: { pct: 90, isCustomized: false, source: 'default' } }),
+    setModelCompaction: async () => ({ limit: null, isCustomized: false, compaction: { pct: 90, isCustomized: false, source: 'default' } }),
     onProvidersChanged: subscription('providersChanged'),
   } }),
   render: ctx => {

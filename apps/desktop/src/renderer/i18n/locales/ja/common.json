@@ -4857,7 +4857,8 @@
             "defaultBadge": "既定",
             "sliderAria": "自動圧縮のトリガー閾値を調整",
             "restoreAria": "自動圧縮の比率を既定値に戻す",
-            "timing": "この提供元のモデルで利用可能なすべてのエンジンに適用します。以降の実行で有効になり、生成中の応答は中断しません。"
+            "timing": "この提供元のモデルで利用可能なすべてのエンジンに適用します。以降の実行で有効になり、生成中の応答は中断しません。",
+            "inheritedBadge": "グローバルを継承（{{pct}}%）"
           },
           "antigravityHydrogenDescription": "日常のコーディングや素早い実行向け。",
           "contextLimitRoute": "現在 {{tokens}} tokens",
@@ -5400,6 +5401,14 @@
         "custom": "カスタム設定を続けます。モデル一覧を取得するか、手動で追加できます。",
         "configure": "設定に進む",
         "keepCustom": "カスタム設定を続ける"
+      },
+      "globalCompaction": {
+        "title": "グローバル自動圧縮",
+        "hint": "個別に設定されていないモデルはこの比率で圧縮されます。モデルごとの詳細設定で上書きできます。以降の実行で有効になります。",
+        "sliderAria": "グローバル自動圧縮のトリガー閾値を調整",
+        "restoreAria": "グローバル自動圧縮の比率を既定値に戻す",
+        "saveFailed": "グローバル自動圧縮の比率を保存できませんでした",
+        "defaultBadge": "既定"
       }
     },
     "experimental": {
@@ -19898,7 +19907,11 @@
       "breakdownCategoryUnattributed": "未分類",
       "breakdownTruncatedBadge": "切り詰め済み",
       "breakdownTruncatedNote": "保存時に一部のツール出力が切り詰められたため、保存された断片のみで推定されています。未計上分は「未分類」に含まれます。",
-      "breakdownJumpHint": "チャット内のメッセージへ移動"
+      "breakdownJumpHint": "チャット内のメッセージへ移動",      "compactionSource": {
+        "custom": "使用量が {{pct}}% に達すると自動圧縮（このモデルのカスタム）。",
+        "global": "使用量が {{pct}}% に達すると自動圧縮（グローバル設定に従う）。",
+        "default": "使用量が {{pct}}% に達すると自動圧縮（組み込みの既定）。"
+      }
     },
     "contextWindowBudget": {
       "menuTitle": "このタスクのコンテキストウィンドウ",

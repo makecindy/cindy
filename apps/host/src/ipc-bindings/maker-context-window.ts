@@ -18,9 +18,11 @@ import {
 import { prepareCodexCustomContextCatalog } from '../../../desktop/src/main/maker-host/codex-custom-context-catalog.js';
 import {
   isModelContextLimitCustomized,
-  readModelCompactionPct,
+  readGlobalModelCompactionPolicy,
+  readModelCompactionPolicy,
   readModelContextLimit,
   resolveModelCompactionPct,
+  writeGlobalModelCompactionWithRefresh,
   writeModelCompactionWithRefresh,
   writeModelContextLimitsWithRefresh,
 } from '../../../desktop/src/main/maker-host/model-context-limit-store.js';
@@ -34,7 +36,7 @@ import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { dbToMakerAgentKind } from '../../../desktop/src/shared/agentKindConversion.js';
 import { MANAGED_LLAMACPP_PROVIDER_ID } from '../../../desktop/src/shared/llamaCpp.js';
 import {
-  DEFAULT_MODEL_COMPACTION_PCT,
+  MAX_GLOBAL_COMPACTION_PCT,
   MAX_MODEL_COMPACTION_PCT,
   MIN_MODEL_COMPACTION_PCT,
   modelCompactionTarget,
@@ -107,7 +109,15 @@ const MODEL_CONTEXT_VIEW_FIELDS = {
 const MODEL_COMPACTION_FIELDS = {
   isCustomized: 'required',
   pct: 'required',
-} as const satisfies ResultFields<NonNullable<ModelContextLimitView['compaction']>>;
+  // Older Hosts omit source; current Host always supplies it.
+  source: 'optional',
+} as const satisfies ResultFields<Omit<NonNullable<ModelContextLimitView['compaction']>, 'source'> & { source?: NonNullable<ModelContextLimitView['compaction']>['source'] }>;
+
+/** #12517: the global compaction view answers { pct, source } with source ∈ global | default. */
+const GLOBAL_COMPACTION_FIELDS = {
+  pct: 'required',
+  source: 'required',
+} as const satisfies ResultFields<{ pct: number; source: 'global' | 'default' }>;
 
 const CODEX_CONTEXT_FIELDS = {
   autoCompactTokenLimit: 'required',
@@ -125,8 +135,14 @@ const MODEL_CONTEXT_VIEW_TABLES = {
   'result.compaction': MODEL_COMPACTION_FIELDS,
 } as const;
 
+/** #12517: the global compaction view answers { pct, source } with source ∈ global | default. */
+const GLOBAL_COMPACTION_VIEW_TABLES = {
+  result: GLOBAL_COMPACTION_FIELDS,
+} as const satisfies HostIpcResultFields;
+
 export const MAKER_CONTEXT_WINDOW_RESULT_FIELDS = {
   'maker:get-context-window-bounds': { result: SESSION_BOUNDS_FIELDS },
+  'maker:model-compaction:global:get': GLOBAL_COMPACTION_VIEW_TABLES,
   'maker:model-compaction:set': MODEL_CONTEXT_VIEW_TABLES,
   'maker:model-context-limit:get': MODEL_CONTEXT_VIEW_TABLES,
   'maker:model-context-limit:reset': MODEL_CONTEXT_VIEW_TABLES,
@@ -193,9 +209,8 @@ function readContextTargets(targets: readonly ModelPriceOverrideTarget[]): Model
   const first = targets[0]!;
   const provider = getActiveCatalog().providers.find((entry) => entry.id === first.providerId);
   const identity = provider ? modelCompactionTarget(provider, first.agent, first.modelId) : first;
-  const pct = readModelCompactionPct(identity.providerId, identity.modelId);
   return {
-    compaction: { pct: pct ?? DEFAULT_MODEL_COMPACTION_PCT, isCustomized: pct !== null },
+    compaction: readModelCompactionPolicy(identity),
     limit: views.find((view) => view.limit !== null)?.limit ?? null,
     isCustomized: views.some((view) => view.isCustomized),
     mixed: views.some((view) => view.limit !== views[0]!.limit),
@@ -290,6 +305,44 @@ export function makerContextWindowIpcBindings(deps: MakerContextWindowDeps): Rec
       }
       const requestedRoute = normalizeSessionContextWindowBoundsRoute(rawRoute);
       return (await readHostSessionContextWindowRoute(rawSessionId, requestedRoute, deps.resolveContextWindowBounds))?.bounds ?? null;
+    },
+
+    'maker:model-compaction:global:get': async () => {
+      return readGlobalModelCompactionPolicy();
+    },
+
+    'maker:model-compaction:global:set': async ([pctInput, ownerInput], ctx) => {
+      assertContextOwner(ownerInput, ctx, deps.isOwnerBoundaryPending);
+      // The global tier shares the per-model floor of 50; its ceiling of 90 is also the
+      // built-in default (#12517: sliding to the top means following the default).
+      if (
+        pctInput !== null &&
+        (typeof pctInput !== 'number' ||
+          !Number.isInteger(pctInput) ||
+          pctInput < MIN_MODEL_COMPACTION_PCT ||
+          pctInput > MAX_GLOBAL_COMPACTION_PCT)
+      ) {
+        throwIpcError(
+          'INVALID_PARAMS',
+          `global compaction percentage must be ${MIN_MODEL_COMPACTION_PCT}–${MAX_GLOBAL_COMPACTION_PCT} or null`,
+        );
+      }
+      return enqueueMutation(async () => {
+        assertCanWrite(ctx, 'active account changed before setting global compaction');
+        try {
+          await writeGlobalModelCompactionWithRefresh(
+            pctInput as number | null,
+            // The global value affects every model without a per-model override, so the
+            // refresh must converge all active sessions, not only matching targets.
+            () => deps.refreshContextSettings(),
+            () => deps.refreshContextSettings(),
+          );
+        } catch (error) {
+          rethrowContextMutationError(error, ctx, 'failed to persist global model compaction');
+        }
+        assertStillCurrent(ctx, 'active account changed after setting global compaction');
+        deps.broadcastProviderChanged();
+      });
     },
 
     'maker:model-compaction:set': async ([input, pctInput, ownerInput], ctx) => {

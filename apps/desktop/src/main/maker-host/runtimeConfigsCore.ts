@@ -24,6 +24,7 @@ import businessOwnershipPrompt from './business-ownership-prompt.md?raw';
 import skillSourcePrecedencePrompt from './skill-source-precedence-prompt.md?raw';
 import piSystemPrompt from './pi-system-prompt.md?raw';
 import { DEFAULT_MODEL_COMPACTION_PCT } from '../../shared/modelContextLimit.js';
+import { readGlobalModelCompactionPct } from './model-context-limit-store.js';
 import type { MemorySettings } from './memory-settings-store.js';
 import { readSubagentModelSettings } from './subagent-model-settings-store.js';
 import { auxiliaryRouteRefId } from '../../shared/auxiliaryModelChain.js';
@@ -137,6 +138,17 @@ export interface PiRuntimeConfigHost {
   remoteEndpoint(): string;
 }
 
+/**
+ * 全局自动压缩比例(#12517)。模型级覆盖由引擎侧的 resolveModelCompactionPct
+ * (engineModelResolvers / codexSpawnConfigCore,链:模型 > 全局 > 内置 90)解析;
+ * 这里只供 runtimeConfig 里没有模型上下文的读取 —— Pi settings.json 的顶层
+ * reserveTokens 与 Claude 的 runtimeConfig 兜底。getter 每次判断时现读,
+ * 改设置不需要重启;切小窗口的换模型预检仍固定走 90,不跟日常压缩比例。
+ */
+function globalCompactionPct(): number {
+  return readGlobalModelCompactionPct() ?? DEFAULT_MODEL_COMPACTION_PCT;
+}
+
 export function buildPiRuntimeConfig(host: PiRuntimeConfigHost): AgentRuntimeConfig {
   const ripgrepPath = host.ripgrepPath;
   const config: AgentRuntimeConfig = {
@@ -148,7 +160,7 @@ export function buildPiRuntimeConfig(host: PiRuntimeConfigHost): AgentRuntimeCon
     userDataPath: host.userDataPath,
   };
   Object.defineProperty(config, 'piAutoCompactThresholdPct', {
-    get: () => DEFAULT_MODEL_COMPACTION_PCT,
+    get: () => globalCompactionPct(),
     enumerable: true,
     configurable: false,
   });
@@ -246,7 +258,7 @@ export function createAgentRuntimeConfigs(ports: AgentRuntimeConfigPorts) {
       configurable: false,
     });
     Object.defineProperty(config, 'autoCompactThresholdPct', {
-      get: () => DEFAULT_MODEL_COMPACTION_PCT,
+      get: () => globalCompactionPct(),
       enumerable: true,
       configurable: false,
     });

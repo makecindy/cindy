@@ -4857,7 +4857,8 @@
             "defaultBadge": "預設",
             "sliderAria": "調整自動壓縮觸發閾值",
             "restoreAria": "恢復自動壓縮比例的預設設定",
-            "timing": "套用至此來源下該模型的所有可用引擎。後續執行生效，不中斷正在產生的內容。"
+            "timing": "套用至此來源下該模型的所有可用引擎。後續執行生效，不中斷正在產生的內容。",
+            "inheritedBadge": "繼承全域 {{pct}}%"
           },
           "antigravityHydrogenDescription": "專為日常程式開發與快速執行設計。",
           "contextLimitRoute": "目前 {{tokens}} tokens",
@@ -5400,6 +5401,14 @@
         "custom": "繼續自訂設定，可取得模型清單或手動新增。",
         "configure": "前往設定",
         "keepCustom": "繼續自訂"
+      },
+      "globalCompaction": {
+        "title": "全域自動壓縮",
+        "hint": "未個別設定壓縮比例的模型都依此比例壓縮。個別模型可在其進階設定裡覆蓋；後續執行生效。",
+        "sliderAria": "調整全域自動壓縮觸發閾值",
+        "restoreAria": "恢復全域自動壓縮比例的預設設定",
+        "saveFailed": "無法儲存全域自動壓縮比例",
+        "defaultBadge": "預設"
       }
     },
     "experimental": {
@@ -19898,7 +19907,12 @@
       "breakdownCategoryUnattributed": "未歸因",
       "breakdownTruncatedBadge": "已截斷",
       "breakdownTruncatedNote": "部分工具輸出在儲存時已截斷，僅按已保存片段估算；未計入部分歸入「未歸因」。",
-      "breakdownJumpHint": "前往對話中的對應訊息"
+      "breakdownJumpHint": "前往對話中的對應訊息",
+      "compactionSource": {
+        "custom": "上下文占用達 {{pct}}% 時自動壓縮（此模型自訂）。",
+        "global": "上下文占用達 {{pct}}% 時自動壓縮（跟隨全域設定）。",
+        "default": "上下文占用達 {{pct}}% 時自動壓縮（內建預設）。"
+      }
     },
     "contextWindowBudget": {
       "menuTitle": "任務上下文視窗",

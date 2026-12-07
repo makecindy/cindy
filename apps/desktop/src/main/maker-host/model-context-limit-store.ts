@@ -3,9 +3,11 @@ import path from 'node:path';
 import type { AgentKind, Catalog } from '@cindy/model-providers';
 import {
   DEFAULT_MODEL_COMPACTION_PCT,
+  MAX_GLOBAL_COMPACTION_PCT,
   MAX_MODEL_COMPACTION_PCT,
   MIN_MODEL_COMPACTION_PCT,
   modelCompactionTarget,
+  type ModelContextLimitView,
 } from '../../shared/modelContextLimit.js';
 
 import { desktopMakerLogger } from './logger-adapter.js';
@@ -22,6 +24,9 @@ const MAX_ENTRIES = 4096;
 export interface ModelContextLimitPrefs {
   limits: Record<string, number>;
   compactionPcts?: Record<string, number>;
+  /** Marks explicit model 90% entries; unmarked legacy 90% meant inherit. */
+  explicitDefaultCompaction?: Record<string, true>;
+  globalCompactionPct?: number;
 }
 
 const DEFAULTS: ModelContextLimitPrefs = { limits: {} };
@@ -63,6 +68,7 @@ function sanitizeLimits(raw: unknown): Record<string, number> {
 function normalize(raw: unknown): ModelContextLimitPrefs {
   if (!raw || typeof raw !== 'object') return { limits: {} };
   const input = raw as ModelContextLimitPrefs;
+  const explicitDefaults = isSettingsRecord(input.explicitDefaultCompaction) ? input.explicitDefaultCompaction : {};
   const compactionPcts = Object.fromEntries(
     Object.entries(input.compactionPcts ?? {})
       .filter(
@@ -70,14 +76,37 @@ function normalize(raw: unknown): ModelContextLimitPrefs {
           key &&
           Number.isInteger(value) &&
           value >= MIN_MODEL_COMPACTION_PCT &&
-          value <= MAX_MODEL_COMPACTION_PCT,
+          value <= MAX_MODEL_COMPACTION_PCT &&
+          (value !== DEFAULT_MODEL_COMPACTION_PCT || explicitDefaults[key] === true),
       )
       .slice(0, MAX_ENTRIES),
   );
+  const explicitDefaultCompaction = markExplicitDefaultCompaction(compactionPcts);
+  const global = input.globalCompactionPct;
+  const hasGlobalOverride = typeof global === 'number'
+    && Number.isInteger(global)
+    && global >= MIN_MODEL_COMPACTION_PCT
+    && global <= MAX_GLOBAL_COMPACTION_PCT
+    && global !== DEFAULT_MODEL_COMPACTION_PCT;
   return {
     limits: sanitizeLimits(input.limits),
     ...(Object.keys(compactionPcts).length ? { compactionPcts } : {}),
+    ...(Object.keys(explicitDefaultCompaction).length ? { explicitDefaultCompaction } : {}),
+    ...(hasGlobalOverride ? { globalCompactionPct: global } : {}),
   };
+}
+
+function markExplicitDefaultCompaction(compactionPcts: Record<string, number>): Record<string, true> {
+  return Object.fromEntries(
+    Object.entries(compactionPcts)
+      .filter(([, value]) => value === DEFAULT_MODEL_COMPACTION_PCT)
+      .map(([key]) => [key, true as const]),
+  );
+}
+
+/** Persist explicit 90 markers with their values in the same atomic patch. */
+function compactionPatch(compactionPcts: Record<string, number>) {
+  return { compactionPcts, explicitDefaultCompaction: markExplicitDefaultCompaction(compactionPcts) };
 }
 
 const createStore = (filePath: () => string) =>
@@ -113,8 +142,33 @@ export function readModelContextLimits(): Record<string, number> {
 }
 
 export function readModelCompactionPct(providerId: string, modelId: string): number | null {
+export function readModelCompactionPct(providerId: string, modelId: string): number | null {
   const pct = readPrefs().compactionPcts?.[JSON.stringify([providerId, modelId])] ?? null;
   return pct === DEFAULT_MODEL_COMPACTION_PCT ? null : pct;
+}
+
+export function readGlobalModelCompactionPct(): number | null {
+  return readPrefs().globalCompactionPct ?? null;
+}
+
+function globalCompactionPolicy(pct: number | undefined): { pct: number; source: 'global' | 'default' } {
+  return pct === undefined
+    ? { pct: DEFAULT_MODEL_COMPACTION_PCT, source: 'default' }
+    : { pct, source: 'global' };
+}
+
+export function readGlobalModelCompactionPolicy() {
+  return globalCompactionPolicy(readPrefs().globalCompactionPct);
+}
+
+export function readModelCompactionPolicy(
+  target: { providerId: string; modelId: string } | null,
+): NonNullable<ModelContextLimitView['compaction']> {
+  const prefs = readPrefs();
+  const custom = target ? prefs.compactionPcts?.[JSON.stringify([target.providerId, target.modelId])] : undefined;
+  return custom === undefined
+    ? { ...globalCompactionPolicy(prefs.globalCompactionPct), isCustomized: false }
+    : { pct: custom, source: 'custom', isCustomized: true };
 }
 
 function dropCachedStore(): void {
@@ -128,16 +182,16 @@ export function stageProviderModelCompactionClear(providerId: string): () => boo
   const prefix = `[${JSON.stringify(providerId)},`;
   const removed = Object.fromEntries(Object.entries(previous).filter(([key]) => key.startsWith(prefix)));
   if (Object.keys(removed).length === 0) return () => true;
-  ownerStore.writePatch({
-    compactionPcts: Object.fromEntries(Object.entries(previous).filter(([key]) => !key.startsWith(prefix))),
-  });
+  ownerStore.writePatch(compactionPatch(
+    Object.fromEntries(Object.entries(previous).filter(([key]) => !key.startsWith(prefix))),
+  ));
   dropCachedStore();
   return () => {
     try {
       const rollbackStore = createStore(() => filePath);
       const current = { ...rollbackStore.read().compactionPcts };
       for (const [key, value] of Object.entries(removed)) current[key] ??= value;
-      rollbackStore.writePatch({ compactionPcts: current });
+      rollbackStore.writePatch(compactionPatch(current));
       dropCachedStore();
       return true;
     } catch (error) {
@@ -158,10 +212,41 @@ export function resolveModelCompactionPct(
 ): number {
   const provider = catalog.providers.find((entry) => entry.id === providerId);
   const target = provider ? modelCompactionTarget(provider, agent, modelId) : null;
-  return (
-    (target ? readModelCompactionPct(target.providerId, target.modelId) : null) ??
-    DEFAULT_MODEL_COMPACTION_PCT
-  );
+  return readModelCompactionPolicy(target).pct;
+}
+
+export async function writeGlobalModelCompactionWithRefresh(
+  pct: number | null,
+  refresh: () => Promise<void>,
+  refreshAfterRollback: () => Promise<void>,
+): Promise<void> {
+  if (
+    pct !== null &&
+    (!Number.isInteger(pct) || pct < MIN_MODEL_COMPACTION_PCT || pct > MAX_GLOBAL_COMPACTION_PCT)
+  ) throw new Error('invalid global compaction percentage');
+  const filePath = ownerScopedUserDataPath('model-context-limit-prefs.json');
+  const previous = readGlobalModelCompactionPct();
+  const desired = pct === DEFAULT_MODEL_COMPACTION_PCT ? null : pct;
+  store.writePatch({ globalCompactionPct: desired ?? undefined });
+  try {
+    await refresh();
+  } catch (error) {
+    const originalStore = createStore(() => filePath);
+    try {
+      if ((originalStore.read().globalCompactionPct ?? null) === desired)
+        originalStore.writePatch({ globalCompactionPct: previous ?? undefined });
+    } finally {
+      dropCachedStore();
+    }
+    if (ownerScopedUserDataPath('model-context-limit-prefs.json') === filePath) {
+      try {
+        await refreshAfterRollback();
+      } catch {
+        /* The saved policy is restored; surface the original failure. */
+      }
+    }
+    throw error;
+  }
 }
 
 export async function writeModelCompactionWithRefresh(
@@ -178,7 +263,7 @@ export async function writeModelCompactionWithRefresh(
   )
     throw new Error('invalid compaction percentage');
   const filePath = ownerScopedUserDataPath('model-context-limit-prefs.json');
-  const desired = pct === DEFAULT_MODEL_COMPACTION_PCT ? null : pct;
+  const desired = pct;
   const previous = { ...readPrefs().compactionPcts };
   const next = { ...previous };
   for (const target of targets) {
@@ -189,7 +274,7 @@ export async function writeModelCompactionWithRefresh(
   }
   if (Object.keys(next).length > MAX_ENTRIES)
     throw new Error('compaction preference capacity exceeded');
-  store.writePatch({ compactionPcts: next });
+  store.writePatch(compactionPatch(next));
   try {
     await refresh();
   } catch (error) {
@@ -201,7 +286,7 @@ export async function writeModelCompactionWithRefresh(
       if (previous[key] === undefined) delete restored[key];
       else restored[key] = previous[key];
     }
-    originalStore.writePatch({ compactionPcts: restored });
+    originalStore.writePatch(compactionPatch(restored));
     store = createStore(() => ownerScopedUserDataPath('model-context-limit-prefs.json'));
     if (ownerScopedUserDataPath('model-context-limit-prefs.json') === filePath) {
       try {

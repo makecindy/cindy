@@ -127,20 +127,23 @@ mountPage({
       setContextWindowBudget: async (_sessionId: string, budget: number | null) => {
         sessionBudget = budget;
       },
-      getModelContextLimit: async () => ({
-        limit: null,
-        isCustomized: false,
-        ...(ctx.data.claude
-          ? { compaction: { pct: 90, isCustomized: false } }
-          : {
-              codexContext: {
-                contextWindow: 272_000,
-                usableContextWindow: 258_400,
-                autoCompactTokenLimit: 244_800,
-                pendingApply: false,
-              },
-            }),
-      }),
+      getModelContextLimit: async () => {
+        const source = ctx.data.compactionSource === 'global' ? 'global' : 'default';
+        const pct = ctx.data.compactionSource === 'global' ? 70 : 90;
+        return {
+          limit: null,
+          isCustomized: false,
+          compaction: { pct, isCustomized: false, source },
+          ...(ctx.data.claude ? {} : {
+            codexContext: {
+              contextWindow: 272_000,
+              usableContextWindow: 258_400,
+              autoCompactTokenLimit: Math.floor(272_000 * pct / 100),
+              pendingApply: false,
+            },
+          }),
+        };
+      },
       onProvidersChanged: subscription('providersChanged'),
       usage: {
         getModelPricing: async () => ({

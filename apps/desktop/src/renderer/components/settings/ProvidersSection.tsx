@@ -166,6 +166,7 @@ import {
 
 import { isBuiltinRefreshableProviderId } from '../../../shared/providerModelRefresh';
 import { SettingsPageHeader } from '@/components/ui/settings-rows';
+import { GlobalCompactionSettings } from './GlobalCompactionSettings';
 import { LocalProviderImportButton } from './LocalProviderImportButton';
 import { providerGroupDeviceCount } from '../../../shared/providerGroup';
 import { applyProviderOrder } from '../../../shared/providerOrder';
@@ -3745,6 +3746,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         />
       </div>
 
+      {!loading && target.kind === 'local' && <GlobalCompactionSettings />}
       {catalogError && <LocalModelCatalogNotice failure={catalogError} onRetry={refetch} />}
       {!loading && (
         <div

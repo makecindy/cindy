@@ -5,6 +5,10 @@ import type { AgentKind, ProviderView } from '@cindy/model-providers';
 export const DEFAULT_MODEL_COMPACTION_PCT = 90;
 export const MIN_MODEL_COMPACTION_PCT = 50;
 export const MAX_MODEL_COMPACTION_PCT = 95;
+/** 全局自动压缩比例（#12517）的可选上限；下限与模型层同为 50，缺省 = 内置 90。 */
+export const MAX_GLOBAL_COMPACTION_PCT = 90;
+/** 压缩比例生效来源：模型自定义 > 继承全局 > 内置默认（解析序同此）。 */
+export type ModelCompactionSource = 'custom' | 'global' | 'default';
 
 export function parseContextTokenInput(input: string): number | null {
   const match = input.trim().match(/^(\d+(?:\.\d+)?)\s*(k|m|万|萬|tokens?)?$/i);
@@ -38,6 +42,8 @@ export interface ModelContextLimitView {
   compaction?: {
     pct: number;
     isCustomized: boolean;
+    /** 生效来源；UI（设置页/上下文圆环）以同一口径展示。 */
+    source: ModelCompactionSource;
   };
   codexContext?: CodexContextWindowInfo | null;
   limit: number | null;

@@ -338,7 +338,7 @@ test('maker-context-window family handles bounds, session budgets, model context
   assert.equal(h.refreshedTargets.length, 1);
 
   const setCompaction = await h.invoke('maker:model-compaction:set', target, 75, owner);
-  assert.deepEqual(setCompaction.compaction, { pct: 75, isCustomized: true });
+  assert.deepEqual(setCompaction.compaction, { pct: 75, isCustomized: true, source: 'custom' });
   assert.equal(h.getProviderChangedCount(), 2);
 
   await assert.rejects(
@@ -359,6 +359,22 @@ test('maker-context-window family handles bounds, session budgets, model context
   const resetLimit = await h.invoke('maker:model-context-limit:reset', target, owner);
   assert.equal(resetLimit.limit, null);
   assert.equal(resetLimit.isCustomized, false);
+
+  assert.deepEqual(await h.invoke('maker:model-compaction:global:get'), { pct: 90, source: 'default' });
+  assert.equal(await h.invoke('maker:model-compaction:global:set', 70, owner), undefined);
+  assert.equal(h.refreshedTargets.at(-1), 'all');
+  assert.deepEqual(await h.invoke('maker:model-compaction:global:get'), { pct: 70, source: 'global' });
+  assert.deepEqual((await h.invoke('maker:model-context-limit:get', target)).compaction,
+    { pct: 70, isCustomized: false, source: 'global' });
+  assert.deepEqual((await h.invoke('maker:model-compaction:set', target, 75, owner)).compaction,
+    { pct: 75, isCustomized: true, source: 'custom' });
+  assert.deepEqual((await h.invoke('maker:model-compaction:set', target, null, owner)).compaction,
+    { pct: 70, isCustomized: false, source: 'global' });
+  await assert.rejects(h.invoke('maker:model-compaction:global:set', 91, owner), { code: 'INVALID_PARAMS' });
+  await assert.rejects(h.invoke('maker:model-compaction:global:set', 65, { ...owner, ownerGeneration: -1 }), { code: 'INVALID_PARAMS' });
+  await h.invoke('maker:model-compaction:global:set', null, owner);
+  assert.deepEqual((await h.invoke('maker:model-context-limit:get', target)).compaction,
+    { pct: 90, isCustomized: false, source: 'default' });
 
   h.setHeld(true);
   await assert.rejects(h.invoke('maker:set-context-window-budget', 'sess-ctx', 128_000), { code: 'PRECONDITION_FAILED' });
@@ -487,6 +503,16 @@ test('context-window mutations report an owner change during refresh, roll back 
   configureHostOwner({ userDataDir: h.profileDir, ownerId: 'owner-batch2-race-a' });
   h.syncProxyOwner();
   assert.equal((await h.invoke('maker:model-context-limit:get', target)).compaction.isCustomized, false);
+
+  // Integration: a global write must also roll back to the original owner on a refresh
+  // failure during an account switch, without broadcasting to the new owner.
+  const ownerA3 = h.ownerStamp();
+  switchDuringRefresh = true;
+  await assert.rejects(h.invoke('maker:model-compaction:global:set', 65, ownerA3), { code: 'OWNER_CHANGED' });
+  assert.equal(h.getProviderChangedCount(), 0);
+  configureHostOwner({ userDataDir: h.profileDir, ownerId: 'owner-batch2-race-a' });
+  h.syncProxyOwner();
+  assert.deepEqual(await h.invoke('maker:model-compaction:global:get'), { pct: 90, source: 'default' });
 });
 
 test('queued context-window mutations refuse writes when profileHold activates before dequeue', { timeout: TEST_TIMEOUT_MS }, async t => {

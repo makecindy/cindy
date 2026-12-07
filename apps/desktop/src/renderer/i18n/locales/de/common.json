@@ -4918,7 +4918,8 @@
             "timing": "Gilt für alle verfügbaren Engines für dieses Modell und diese Quelle bei nachfolgenden Durchläufen, ohne eine Antwort zu unterbrechen.",
             "defaultBadge": "Standard",
             "sliderAria": "Schwelle für die automatische Komprimierung anpassen",
-            "restoreAria": "Standardmäßiges Verhältnis der automatischen Komprimierung wiederherstellen"
+            "restoreAria": "Standardmäßiges Verhältnis der automatischen Komprimierung wiederherstellen",
+            "inheritedBadge": "Folgt global ({{pct}}%)"
           },
           "antigravityHydrogenDescription": "Für alltägliche Programmieraufgaben und schnelle Ausführung.",
           "contextLimitRoute": "Aktuell {{tokens}} Tokens",
@@ -5462,6 +5463,14 @@
         "custom": "Fahre mit benutzerdefinierten Einstellungen fort. Du kannst Modelle abrufen oder manuell hinzufügen.",
         "configure": "Anbieter konfigurieren",
         "keepCustom": "Mit benutzerdefinierten Einstellungen fortfahren"
+      },
+      "globalCompaction": {
+        "title": "Globale automatische Komprimierung",
+        "hint": "Alle Modelle ohne eigene Komprimierungsrate folgen diesem Wert. Einzelne Modelle können ihn in ihren erweiterten Einstellungen überschreiben; gilt für künftige Läufe.",
+        "sliderAria": "Globalen Schwellenwert für automatische Komprimierung anpassen",
+        "restoreAria": "Globale automatische Komprimierungsrate auf Standard zurücksetzen",
+        "saveFailed": "Die globale automatische Komprimierungsrate konnte nicht gespeichert werden",
+        "defaultBadge": "Standard"
       }
     },
     "experimental": {
@@ -20009,7 +20018,11 @@
       "breakdownCategoryUnattributed": "Nicht zugeordnet",
       "breakdownTruncatedBadge": "Gekürzt",
       "breakdownTruncatedNote": "Einige gespeicherte Tool-Ausgaben wurden gekürzt und sind teilweise geschätzt; die verbleibende Laufzeitnutzung wird unter Nicht zugeordnet aufgeführt.",
-      "breakdownJumpHint": "Zur Nachricht im Chat springen"
+      "breakdownJumpHint": "Zur Nachricht im Chat springen",      "compactionSource": {
+        "custom": "Kontext wird bei {{pct}} % Auslastung automatisch komprimiert (benutzerdefiniert für dieses Modell).",
+        "global": "Kontext wird bei {{pct}} % Auslastung automatisch komprimiert (folgt der globalen Einstellung).",
+        "default": "Kontext wird bei {{pct}} % Auslastung automatisch komprimiert (eingebauter Standard)."
+      }
     },
     "contextWindowBudget": {
       "menuTitle": "Kontextfenster der Aufgabe",
