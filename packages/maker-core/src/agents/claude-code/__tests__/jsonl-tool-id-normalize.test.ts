@@ -932,6 +932,60 @@ describe('normalizeClaudeSessionJsonlToolIds', () => {
     expect((await readdir(tmpDir)).filter((f) => f.includes('.bak.'))).toHaveLength(0);
   });
 
+  it('中断重试复用字节与模式匹配的旧备份，每个原始版本只保留一份', async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'jsonl-retry-'));
+    const filePath = path.join(tmpDir, 'session.jsonl');
+    const prefix = Buffer.from(assistantEntry('a1', [toolUse('Bash_210')]) + '\n{"tail":"');
+    // Both tails decode to the same replacement character. Each needs its own recoverable bytes.
+    const versions = [0xe2, 0xe3].map(byte => Buffer.concat([prefix, Buffer.from([byte])]));
+    const legacy = filePath + '.bak.20261207-101500000';
+    await writeFile(legacy, versions[0], { mode: 0o600 });
+    const fs = (await import('node:fs')).promises;
+    const write = fs.writeFile.bind(fs);
+    const stop = vi.spyOn(fs, 'writeFile').mockImplementation(async (target, data, options) => {
+      if (String(target).startsWith(filePath + '.normalize-')) throw new Error('interrupted');
+      return write(target, data, options);
+    });
+    try {
+      for (const [index, original] of versions.entries()) {
+        await writeFile(filePath, original, { mode: 0o600 });
+        for (let attempt = 0; attempt < 3; attempt++) {
+          await expect(normalizeClaudeSessionJsonlToolIds(filePath)).rejects.toThrow('interrupted');
+          expect(await readFile(filePath)).toEqual(original);
+          const backups = (await readdir(tmpDir)).filter(name => name.includes('.bak.'));
+          const bytes = await Promise.all(backups.map(name => readFile(path.join(path.dirname(filePath), name))));
+          expect(bytes).toHaveLength(index + 1);
+          for (const version of versions.slice(0, index + 1)) expect(bytes).toContainEqual(version);
+        }
+      }
+      expect(await readFile(legacy)).toEqual(versions[0]);
+    } finally {
+      stop.mockRestore();
+    }
+  });
+
+  it('并发整理复用同一份完整备份，并保留同名但内容不匹配的恢复素材', async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'jsonl-race-'));
+    const filePath = path.join(tmpDir, 'session.jsonl');
+    const original = assistantEntry('a1', [toolUse('Bash_210')]);
+    await writeFile(filePath, original);
+    const normalize = () => normalizeClaudeSessionJsonlToolIds(filePath);
+    const [left, right] = await Promise.all([normalize(), normalize()]);
+    expect(left.backupPath).toBeDefined();
+    expect(left.backupPath).toBe(right.backupPath);
+    const candidate = left.backupPath!;
+    const different = original.replace('210', '211');
+    await writeFile(candidate, different);
+    await writeFile(filePath, original);
+    const replacement = await normalize();
+    expect(replacement.backupPath).not.toBe(candidate);
+    expect(await readFile(replacement.backupPath!, 'utf8')).toBe(original);
+    await writeFile(filePath, original);
+    expect((await normalize()).backupPath).toBe(replacement.backupPath);
+    expect(await readFile(candidate, 'utf8')).toBe(different);
+    expect((await readdir(tmpDir)).filter(name => name.includes('.bak.'))).toHaveLength(2);
+  });
+
   it('权限保留: 重写文件与 .bak 备份沿用原文件权限(不默认 0644 放宽)', async () => {
     const fsPromises = await import('node:fs/promises');
     tmpDir = await mkdtemp(path.join(os.tmpdir(), 'jsonl-normalize-'));
@@ -966,10 +1020,11 @@ describe('normalizeClaudeSessionJsonlToolIds', () => {
     const fsMod = await import('node:fs');
     const realRename = fsMod.promises.rename.bind(fsMod.promises);
     // 第一次 rename 模拟 Windows/exFAT 拒绝覆盖已存在目标; 第二次(删除后)成功。
+    let replacements = 0;
     const renameSpy = vi
       .spyOn(fsMod.promises, 'rename')
-      .mockImplementation(async (oldPath: any, newPath: any) => {
-        if (renameSpy.mock.calls.length === 1) {
+      .mockImplementation(async (oldPath, newPath) => {
+        if (newPath === filePath && ++replacements === 1) {
           const err = new Error('EEXIST: file already exists') as NodeJS.ErrnoException;
           err.code = 'EEXIST';
           throw err;
@@ -981,7 +1036,7 @@ describe('normalizeClaudeSessionJsonlToolIds', () => {
       const result = await normalizeClaudeSessionJsonlToolIds(filePath);
       expect(result.changed).toBe(true);
       // 降级成功: rename 被调用两次(首次失败 + 删除后重试)
-      expect(renameSpy).toHaveBeenCalledTimes(2);
+      expect(replacements).toBe(2);
       // 归一化已生效,无 tmp 残留
       const rewritten = await readFile(filePath, 'utf8');
       expect(rewritten).toContain('Bash_x210');
@@ -1001,9 +1056,11 @@ describe('normalizeClaudeSessionJsonlToolIds', () => {
     await writeFile(filePath, original, 'utf8');
 
     const fsMod = await import('node:fs');
+    const realRename = fsMod.promises.rename.bind(fsMod.promises);
     const renameSpy = vi
       .spyOn(fsMod.promises, 'rename')
-      .mockImplementation(async () => {
+      .mockImplementation(async (source, destination) => {
+        if (destination !== filePath) return realRename(source, destination);
         const err = new Error('EPERM: operation not permitted') as NodeJS.ErrnoException;
         err.code = 'EPERM';
         throw err;
