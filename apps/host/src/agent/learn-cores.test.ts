@@ -1,8 +1,8 @@
 /*
  * Production load path: Host's tsx and raw loader plus check-e2e-imports' Electron guard.
  * The shared Learn code must be loadable in Node before Host can assemble it. A single
- * transitive Electron import is enough to fail. Small ESM and CommonJS fixtures are
- * the negative controls. Tier: isolated load-only child processes.
+ * transitive Electron import is enough to fail. The Desktop IPC shell and a fixture's
+ * transitive CommonJS require are the negative controls. Tier: isolated load-only child processes.
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -32,18 +32,15 @@ test('the shared Learn cores load and the guard refuses ESM and CommonJS Electro
     '../src/agent/exclusive-turn-dispatch.ts',
   );
   assert.equal(cores.status, 0, cores.error?.message ?? cores.stderr);
+  const shell = load(`${learn}/registerIpc.ts`);
+  assert.equal(shell.status, 1, shell.error?.message ?? shell.stderr);
+  assert.match(shell.stderr, /ELECTRON_IMPORT: .*registerIpc\.ts -> electron/);
+
   const fixture = path.join(home, 'fixture');
   const electronStub = path.join(fixture, 'node_modules', 'electron');
   fs.mkdirSync(electronStub, { recursive: true });
   fs.writeFileSync(path.join(electronStub, 'index.js'), 'module.exports = {};');
   fs.writeFileSync(path.join(fixture, 'package.json'), '{"type":"module"}');
-  // Exercise the same Electron edge as the Desktop shell without also resolving
-  // the shell's other imports, which can starve this negative control on Windows.
-  fs.writeFileSync(path.join(fixture, 'electron-esm.ts'), 'import "electron";');
-  const esm = load(pathToFileURL(path.join(fixture, 'electron-esm.ts')).href);
-  assert.equal(esm.status, 1, esm.error?.message ?? esm.stderr);
-  assert.match(esm.stderr, /ELECTRON_IMPORT: .*electron-esm\.ts -> electron/);
-
   fs.writeFileSync(path.join(fixture, 'core.ts'), 'import "./dependency.ts";');
   fs.writeFileSync(path.join(fixture, 'dependency.ts'),
     'import { createRequire } from "node:module"; createRequire(import.meta.url)("electron");');
