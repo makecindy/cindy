@@ -255,6 +255,46 @@ describe('FileBodyView Markdown outline', () => {
     expect(screen.queryByTestId('markdown-outline-panel')).toBeNull();
   });
 
+  it('yields Escape capture to foreground dialogs while visible and resumes after dialog closes', () => {
+    mockClientWidth = 480;
+    render(
+      <FileBodyView
+        workdir="/repo"
+        relPath="docs/guide.md"
+        content={{ kind: 'text', relPath: 'docs/guide.md', content: THREE_HEADINGS_MD, size: 120, mtimeMs: 1, truncated: false }}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('markdown-outline-toggle'));
+    expect(screen.getByTestId('markdown-outline-panel')).toBeTruthy();
+
+    // 模拟前景模态弹窗（如 Cmd/Ctrl+K 命令面板）打开且 FileBodyView 仍保持 visible。
+    const foregroundDialog = document.createElement('div');
+    foregroundDialog.setAttribute('role', 'dialog');
+    foregroundDialog.setAttribute('aria-modal', 'true');
+    document.body.appendChild(foregroundDialog);
+
+    const dialogEscapeSpy = vi.fn();
+    document.addEventListener('keydown', dialogEscapeSpy);
+    try {
+      const escapeEvent = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      foregroundDialog.dispatchEvent(escapeEvent);
+      expect(escapeEvent.defaultPrevented).toBe(false);
+      expect(dialogEscapeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      document.removeEventListener('keydown', dialogEscapeSpy);
+      foregroundDialog.remove();
+    }
+
+    // 前景弹窗关闭后，Escape 恢复关闭大纲浮层。
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('markdown-outline-panel')).toBeNull();
+  });
+
   it('gates auto-dock on heading count, updates live on debounced edits, and hides for non-markdown', () => {
     vi.useFakeTimers();
     const twoHeadings = '# Alpha\ntext\n## Beta\n';

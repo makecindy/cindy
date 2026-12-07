@@ -75,6 +75,7 @@ import { MermaidLightboxHost } from '@/components/markdown/MermaidLightboxHost';
 import { MermaidSourceEditorHost } from '@/components/markdown/MermaidSourceEditor';
 import { MarkdownImageLightboxHost } from '@/components/markdown/MarkdownImageLightboxHost';
 import { SelectionQuoteButton } from '@/components/chat/SelectionQuoteButton';
+import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { resolveLocalPath, toLocalFileUrl } from '@/lib/localPathResolver';
 import type { RemoteMediaOrigin } from '../../../../shared/remoteMediaUrl';
 import { detectRenderable } from '@/lib/textPreview';
@@ -490,12 +491,25 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       if (outlineToggleRef.current?.contains(target)) return;
       setOutlinePopoverOpen(false);
     };
+    const hasForegroundModalAbove = () => {
+      const root = bodyRootRef.current;
+      if (hasOpenLightboxLayer(root)) return true;
+      const modals = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]');
+      for (const modal of modals) {
+        if (modal.hasAttribute('hidden') || modal.getAttribute('aria-hidden') === 'true') continue;
+        if (!root || !modal.contains(root)) return true;
+      }
+      return false;
+    };
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        event.isComposing ||
         barVisible ||
         document.body.dataset.mermaidEditorOpen === '1' ||
-        getTextPreviewHost()
+        getTextPreviewHost() ||
+        hasForegroundModalAbove()
       ) {
         return;
       }
