@@ -716,6 +716,22 @@ describe('thumbnail inline 回包', () => {
     });
     expect(out.inlineBase64).toBe(Buffer.from([9]).toString('base64'));
   });
+
+  it('prepareOnly:true + thumbnail:true 缩略图超内联上限时返回 transferRequired 供 filePeer 预览传输而不提前上传 OSS', async () => {
+    imageResolve.mockReturnValue({ absPath: '/cache/huge-thumb.png', mimeType: 'image/png' });
+    statMock.mockResolvedValue({ isFile: () => true, size: 500_000, mtimeMs: 1000 });
+    __testing.setThumbnailRenderer(async () => Buffer.alloc(__testing.THUMB_INLINE_MAX_BYTES + 1));
+    const out = await fetchLocalMediaToOss({
+      url: 'xdt-image://sess/huge-thumb.png',
+      prepareOnly: true,
+      thumbnail: true,
+    });
+    expect(out.transferRequired).toBe(true);
+    expect(out.ossKey).toBe('');
+    expect(out.size).toBe(500_000);
+    expect(out.version).toMatch(/^[a-f0-9]{64}$/);
+    expect(uploadLocalFile).not.toHaveBeenCalled();
+  });
 });
 
 describe('thumbnail 护栏(输入体量 + 渲染超时)', () => {

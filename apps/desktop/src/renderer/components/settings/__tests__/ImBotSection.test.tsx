@@ -23,6 +23,7 @@ import imBotSearch from '../ImBotSection.settings-search';
 
 const authState = vi.hoisted(() => ({ mode: 'cloud' as 'signed-out' | 'local' | 'cloud' }));
 const officialShows = vi.hoisted(() => [] as unknown[]);
+const wechatState = vi.hoisted(() => ({ configured: false }));
 const telegramState = vi.hoisted(() => ({ configured: true }));
 const registrationBegin = vi.hoisted(() =>
   vi.fn(async () => ({
@@ -63,7 +64,9 @@ vi.mock('../HookConnectionsSection', () => ({
 const offStatus = { configured: false, tone: 'off', labelKey: 'off' };
 vi.mock('../WechatBotSection', () => ({
   WechatBotSettings: () => <div data-testid="personal-wechat" />,
-  useWechatListStatus: () => ({ ...offStatus, companionBotId: null }),
+  useWechatListStatus: () => wechatState.configured
+    ? { configured: true, tone: 'connected', labelKey: 'settings.wechatBot.status.connected', companionBotId: 'fixture-companion' }
+    : { ...offStatus, companionBotId: null },
 }));
 vi.mock('../WecomBotSection', () => ({ WecomBotSettings: () => null, useWecomListStatus: () => offStatus }));
 vi.mock('../DingTalkBotSection', () => ({ DingTalkBotSettings: () => null, useDingTalkListStatus: () => offStatus }));
@@ -121,8 +124,20 @@ describe('ImBotSection', () => {
     authState.mode = 'cloud';
     officialShows.length = 0;
     telegramState.configured = true;
+    wechatState.configured = false;
     registrationBegin.mockClear();
     Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+  });
+
+  it('keeps the personal connection and reply target alongside the client takeover restriction', () => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    wechatState.configured = true;
+    renderWithSearch();
+
+    const row = document.querySelector('[data-im-bot-app="wechat"]')!;
+    expect(row.textContent).toContain('settings.wechatBot.status.connected');
+    expect(row.textContent).toContain('settings.imBot.replyTarget.summary');
+    expect(row.textContent).toContain('newChat.takeoverMask.desktopOnly');
   });
 
   it('lists every chat app once, connected ones first; an app page lists its bots and each bot opens its own page', () => {

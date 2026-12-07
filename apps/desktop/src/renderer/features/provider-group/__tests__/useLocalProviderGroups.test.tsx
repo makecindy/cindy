@@ -133,6 +133,26 @@ describe('useLocalProviderGroups', () => {
     expect(reopened.result.current.groups.anthropic?.members[0].label).toBe('A');
   });
 
+  it('shares a read across group and provider notifications and refreshes once after an in-flight change', async () => {
+    let groupsChanged!: () => void;
+    let providersChanged!: () => void;
+    Object.assign(window, { electronAPI: {
+      providerGroup: { command, onChanged: (fn: () => void) => { groupsChanged = fn; return () => {}; } },
+      maker: { onProvidersChanged: (fn: () => void) => { providersChanged = fn; return () => {}; } },
+    } });
+    const pending = deferred<Record<string, ProviderGroupConfig>>();
+    command.mockResolvedValueOnce(group('initial')).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(group('latest'));
+    const view = renderHook(() => useLocalProviderGroupsState());
+    await waitFor(() => expect(view.result.current.ready).toBe(true));
+    await act(async () => { groupsChanged(); providersChanged(); });
+    expect(command).toHaveBeenCalledTimes(2);
+    await act(async () => { providersChanged(); groupsChanged(); providersChanged(); });
+    expect(command).toHaveBeenCalledTimes(2);
+    await act(async () => { pending.resolve(group('intermediate')); });
+    expect(command).toHaveBeenCalledTimes(3);
+    expect(view.result.current.groups.anthropic?.members[0].label).toBe('latest');
+  });
+
   it('forgets readiness after switching accounts', async () => {
     command.mockResolvedValueOnce(group('A'));
     const first = renderHook(() => useLocalProviderGroupsState());

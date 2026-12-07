@@ -15,8 +15,10 @@ import { Tip } from '@/components/ui/tooltip';
 import {
   addRecentFolder,
   FolderPickerPopover,
+  type FolderPickerDeviceScope,
   type FolderPickerOption,
 } from '@/components/new-chat/FolderPickerPopover';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { useDetectCwd } from '@/hooks/useWorktreeQueries';
 import { useAgentCapabilities, type ModelDescriptor } from '@/hooks/useAgentCapabilities';
 import { useProviders } from '@/hooks/useProviders';
@@ -134,6 +136,8 @@ export function ProjectChip({
   projectOptions,
   disabled,
   onChangeDestination,
+  deviceScope,
+  onRemoveRemoteProject,
   allowDialogue = true,
 }: {
   value: string;
@@ -143,6 +147,8 @@ export function ProjectChip({
   projectOptions: readonly FolderPickerOption[];
   disabled?: boolean;
   onChangeDestination?: (v: Destination) => void;
+  deviceScope?: FolderPickerDeviceScope;
+  onRemoveRemoteProject?: (option: FolderPickerOption) => void | Promise<void>;
   /** false → 不提供「对话工作区」入口（常驻脚本必须有目录当 cwd）。 */
   allowDialogue?: boolean;
 }) {
@@ -150,8 +156,11 @@ export function ProjectChip({
   const [open, setOpen] = useState(false);
   const display = useMemo(() => {
     if (workspaceKind === 'dialogue') return t(getProjectPickerEmptyLabelKey('generic'));
-    return getProjectPickerDisplayName(value, projectOptions) ?? t('newChat.folderPicker.selectProject');
-  }, [projectOptions, t, value, workspaceKind]);
+    return (
+      getProjectPickerDisplayName(value, projectOptions, deviceScope?.deviceId ?? null) ??
+      t('newChat.folderPicker.selectProject')
+    );
+  }, [deviceScope?.deviceId, projectOptions, t, value, workspaceKind]);
 
   const handleSelect = (path: string, source: 'project' | 'recent' | 'browse' | 'dialogue') => {
     if (source === 'dialogue') {
@@ -160,7 +169,7 @@ export function ProjectChip({
       onChangeDestination?.('local');
       return;
     }
-    if (source !== 'project') addRecentFolder(path);
+    if (!deviceScope && source !== 'project') addRecentFolder(path);
     onChangeWorkspaceKind('project');
     onChange(path);
     onChangeDestination?.('local');
@@ -172,6 +181,8 @@ export function ProjectChip({
       onOpenChange={(v) => !disabled && setOpen(v)}
       onSelect={handleSelect}
       projectOptions={projectOptions}
+      deviceScope={deviceScope}
+      onRemoveRemoteProject={onRemoveRemoteProject}
       allowDialogue={allowDialogue}
       align="start"
       sideOffset={6}
@@ -1064,6 +1075,7 @@ export function ModelEffortChip({
   onSelect,
   onFollowSession,
   hostOnly,
+  hostDeviceId,
   agentKind,
   agentDeviceId,
   modelValue,
@@ -1084,6 +1096,8 @@ export function ModelEffortChip({
   onSelect: NonNullable<React.ComponentProps<typeof ModelRouteSelectorContent>['onUnifiedSelect']>;
   onFollowSession: () => void;
   hostOnly?: boolean;
+  /** 任务执行宿主设备 ID；省略/null 为本机。 */
+  hostDeviceId?: string | null;
   agentKind: AgentKind;
   agentDeviceId?: string;
   modelValue: string;
@@ -1129,23 +1143,26 @@ export function ModelEffortChip({
       openRef.current = nextOpen;
       if (nextOpen && !wasOpen) {
         readPluginEngineCatalogue?.();
-        discovery.begin(() =>
-          window.electronAPI.maker.requestProviderModelsAutoRefresh('model-selector-open'),
-        );
+        if (!hostDeviceId) {
+          discovery.begin(() =>
+            window.electronAPI.maker.requestProviderModelsAutoRefresh('model-selector-open'),
+          );
+        }
       }
       if (!nextOpen) discovery.reset();
       setOpen(nextOpen);
     },
-    [disabled, discovery, readPluginEngineCatalogue],
+    [disabled, discovery, hostDeviceId, readPluginEngineCatalogue],
   );
-  const pickerAgents = useModelPickerAgents(agentKind, agentDeviceId || undefined);
-  const caps = useAgentCapabilities(agentKind, agentDeviceId || undefined);
+  const catalogDeviceId = (agentDeviceId || hostDeviceId) || undefined;
+  const pickerAgents = useModelPickerAgents(agentKind, catalogDeviceId);
+  const caps = useAgentCapabilities(agentKind, catalogDeviceId);
   // 触发器(trigger)展示用:仍按 openai-codex/ 与 codex/ 折扣模型的 XD 网关来源可见性过滤,算出当前
   // 选中模型名。下拉内容本体改用聊天的 ModelSelectorContent(它内部按来源/api-key 自行
   // 过滤 + 分组),这里只为 trigger 文案保留最小化 model 解析。
   const localProviders = useProviders();
-  const remoteProviders = useDeviceProviders(agentDeviceId || undefined);
-  const { providers } = agentDeviceId ? remoteProviders : localProviders;
+  const remoteProviders = useDeviceProviders(catalogDeviceId);
+  const { providers } = catalogDeviceId ? remoteProviders : localProviders;
   // 触发器的位置说明与统一选择器使用相同候选，沿用设备名称的统一回退规则。
   const routeDevices = useModelRouteDevices({
     controlledDeviceId: null,
@@ -1294,6 +1311,7 @@ export function ModelEffortChip({
             来源轨 / 模型分组 / 搜索 / effort / 空态全套自带;followSession 行为 opt-in。 */}
         <ModelRouteSelectorContent
           purpose="task-config"
+          deviceId={hostDeviceId || undefined}
           hostOnly={hostOnly}
           agentDeviceId={agentDeviceId || null}
           fastModeConfigurable={['codex', 'pi']}
@@ -1340,7 +1358,13 @@ export function ModelEffortChip({
   );
 }
 
-export function ThreadPickerInline({ value, onSelect, onOpen, reference }: {
+export function ThreadPickerInline({
+  value,
+  onSelect,
+  onOpen,
+  reference,
+  deviceId = null,
+}: {
   /** 当前 form.targetSessionId;'__pending__' 占位在组件内映射为空选。 */
   value: string;
   /**
@@ -1352,6 +1376,8 @@ export function ThreadPickerInline({ value, onSelect, onOpen, reference }: {
   onOpen?: (sessionId: string) => void;
   /** 当前绑定由 main 层解析出的生命周期状态。 */
   reference?: SessionReference;
+  /** 远程目标设备 ID；省略/null 为本机。 */
+  deviceId?: string | null;
 }) {
   const { t } = useTranslation();
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -1359,7 +1385,20 @@ export function ThreadPickerInline({ value, onSelect, onOpen, reference }: {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (deviceId) {
+      const sync = () => {
+        const remote = remoteProjectsStore
+          .getDeviceSessions(deviceId, 'active')
+          .filter((session) => !isReviewSessionSource(session.source));
+        setSessions(remote);
+        setError(null);
+        setLoading(false);
+      };
+      sync();
+      return remoteProjectsStore.subscribe(sync);
+    }
     let alive = true;
+    setLoading(true);
     void sessionService
       .list(50, 'active')
       .then((list) => {
@@ -1374,7 +1413,7 @@ export function ThreadPickerInline({ value, onSelect, onOpen, reference }: {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [deviceId]);
 
   const hasRealValue = !!value && value !== PENDING_SESSION_ID;
   const referenceUnavailable =

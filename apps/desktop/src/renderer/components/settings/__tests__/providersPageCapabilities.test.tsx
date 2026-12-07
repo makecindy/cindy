@@ -1,0 +1,367 @@
+// @vitest-environment jsdom
+
+// 测试价值
+// - 生产入口与可观察结果：ProvidersSection 在一个 can() 全部为 false 的数据来源下渲染，这台电脑的
+//   hook 与 window.electronAPI 一次都不被调用；同一来源 can() 为 true 时同样的读取确实发生。
+// - Bug 依据：另一台设备的设置页会复用这一页(PR2)，没被来源接管的本机读取会把这台电脑的数据显示成那台的。
+// - 现有覆盖缺口：PR1 只把调用换成来源，没有测试证明关掉的区块不再读本机。
+// - 最小失败输入与 tier：Cindy AI、OpenAI 订阅、本机 Ollama、带用量的 API key 供应商各选中一次；unit。
+
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import React from 'react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { ProviderView } from '@cindy/model-providers';
+
+function spyModule(names: readonly string[]) {
+  return async (importOriginal: () => Promise<Record<string, unknown>>) => {
+    const actual = await importOriginal();
+    const spies = Object.fromEntries(names.map((name) => [name, vi.fn(actual[name] as (...args: unknown[]) => unknown)]));
+    return { ...actual, ...spies };
+  };
+}
+
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  Trans: ({ i18nKey }: { i18nKey: string }) => i18nKey,
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh-CN', resolvedLanguage: 'zh-CN' } }),
+}));
+vi.mock('@/contexts/AuthContext', () => ({
+  useAuth: () => ({ mode: 'cloud', user: { membershipKind: 'personal' }, dataOwnerId: 'account-1', exitLocalMode: vi.fn() }),
+}));
+vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: vi.fn(async () => false) }) }));
+vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+
+// The page's own subscriptions, and the reads its parts make on this computer.
+vi.mock('@/hooks/useProviders', spyModule(['useProviders']));
+vi.mock('@/hooks/useCodexAuth', spyModule(['useCodexAuth']));
+vi.mock('@/hooks/useApiKey', spyModule(['useApiKey']));
+vi.mock('@/hooks/useModelAccessStatus', spyModule(['useModelAccessStatus']));
+vi.mock('@/features/model-groups/modelGroupsClient', spyModule(['useModelGroups']));
+vi.mock('@/hooks/useProviderBorrow', spyModule(['useProviderBorrow']));
+vi.mock('@/features/provider-group/useLocalProviderGroups', spyModule(['useLocalProviderGroupsState']));
+vi.mock('@/hooks/usePluginEngines', spyModule(['usePluginEngines', 'usePluginEnginesSettled', 'useDevicesPluginEngines']));
+vi.mock('@/components/settings/useProviderTasksInUse', spyModule(['useProviderTasksInUse']));
+vi.mock('@/hooks/useRemoteControlEnabled', spyModule(['useRemoteControlEnabled']));
+vi.mock('@/hooks/useCodexRateLimits', spyModule(['useCodexRateLimits']));
+vi.mock('@/hooks/useCodexRateLimitReset', spyModule(['useCodexRateLimitReset']));
+vi.mock('@/components/settings/useProviderSubscriptionCard', spyModule(['useProviderSubscriptionCard']));
+vi.mock('@/components/settings/OpenAiAccountGroupSection', spyModule(['useOpenAiAccountGroup']));
+vi.mock('@/features/provider-share/providerShareStore', spyModule([
+  'useProviderSharePendingRequests', 'useProviderSharePendingReshares', 'useProviderShareReceived',
+]));
+vi.mock('@/lib/remoteProviderDisable', spyModule(['useRemoteProviderDisable']));
+vi.mock('@/hooks/useProviderOAuthDeviceCode', spyModule(['useProviderOAuthDeviceCode']));
+vi.mock('@/components/settings/OwnRemoteProviders', spyModule(['useOwnRemoteProviderList']));
+vi.mock('@/components/settings/OwnRemotePluginEngines', spyModule(['useOwnRemotePluginEngines']));
+vi.mock('@/hooks/useModelAccessCreditUsage', spyModule(['useModelAccessCreditUsageResult']));
+vi.mock('@/hooks/useClaudeAccountUsage', spyModule(['useClaudeAccountUsageResult']));
+vi.mock('@/hooks/useXdAssetPrimaryAction', spyModule(['useXdAssetPrimaryAction']));
+vi.mock('@/hooks/useProviderAccountUsage', spyModule(['useProviderAccountUsage']));
+vi.mock('@/hooks/useControllableDevices', spyModule(['useControllableDevices']));
+vi.mock('@/hooks/useDevicesProviders', spyModule(['useDevicesProviders']));
+vi.mock('@/components/settings/SubscriptionPlacement', spyModule(['useSubscriptionPlacementTargets']));
+
+import { ProvidersSection } from '@/components/settings/ProvidersSection';
+import {
+  LOCAL_ONLY_PROVIDERS_PAGE_FEATURES,
+  ProvidersPageSourceProvider,
+  SOURCE_PROVIDERS_PAGE_FEATURES,
+  type ProvidersPageFeature,
+  type ProvidersPageHooks,
+  type ProvidersPageSource,
+  type ProvidersPageSourceApi,
+} from '@/components/settings/providersPageSource';
+import * as useProvidersModule from '@/hooks/useProviders';
+import * as useCodexAuthModule from '@/hooks/useCodexAuth';
+import * as useApiKeyModule from '@/hooks/useApiKey';
+import * as useModelAccessStatusModule from '@/hooks/useModelAccessStatus';
+import * as modelGroupsClient from '@/features/model-groups/modelGroupsClient';
+import * as useProviderBorrowModule from '@/hooks/useProviderBorrow';
+import * as useLocalProviderGroupsModule from '@/features/provider-group/useLocalProviderGroups';
+import * as usePluginEnginesModule from '@/hooks/usePluginEngines';
+import * as useProviderTasksInUseModule from '@/components/settings/useProviderTasksInUse';
+import * as useRemoteControlEnabledModule from '@/hooks/useRemoteControlEnabled';
+import * as useCodexRateLimitsModule from '@/hooks/useCodexRateLimits';
+import * as useCodexRateLimitResetModule from '@/hooks/useCodexRateLimitReset';
+import * as useProviderSubscriptionCardModule from '@/components/settings/useProviderSubscriptionCard';
+import * as openAiAccountGroupModule from '@/components/settings/OpenAiAccountGroupSection';
+import * as providerShareStore from '@/features/provider-share/providerShareStore';
+import * as remoteProviderDisableModule from '@/lib/remoteProviderDisable';
+import * as useProviderOAuthDeviceCodeModule from '@/hooks/useProviderOAuthDeviceCode';
+import * as ownRemoteProvidersModule from '@/components/settings/OwnRemoteProviders';
+import * as ownRemotePluginEnginesModule from '@/components/settings/OwnRemotePluginEngines';
+import * as creditUsageModule from '@/hooks/useModelAccessCreditUsage';
+import * as claudeUsageModule from '@/hooks/useClaudeAccountUsage';
+import * as xdAssetPrimaryActionModule from '@/hooks/useXdAssetPrimaryAction';
+import * as providerAccountUsageModule from '@/hooks/useProviderAccountUsage';
+import * as controllableDevicesModule from '@/hooks/useControllableDevices';
+import * as devicesProvidersModule from '@/hooks/useDevicesProviders';
+import * as subscriptionPlacementModule from '@/components/settings/SubscriptionPlacement';
+import { ModelSettingsSourceContext, type ModelSettingsSource } from '@/components/settings/modelSettingsSource';
+import { MANAGED_OLLAMA_PROVIDER_ID } from '../../../../shared/localModelRuntime';
+
+// Model prices come from the price catalog, the same whichever device's page shows them.
+const SHARED_READS = new Set([
+  'maker.usage.onModelPricingChanged',
+  'maker.usage.getModelPricing',
+  'maker.usage.onReferenceModelPricingChanged',
+  'maker.usage.getReferenceModelPricing',
+]);
+
+const localReads = {
+  useProviders: useProvidersModule.useProviders,
+  useCodexAuth: useCodexAuthModule.useCodexAuth,
+  useApiKey: useApiKeyModule.useApiKey,
+  useModelAccessStatus: useModelAccessStatusModule.useModelAccessStatus,
+  useModelGroups: modelGroupsClient.useModelGroups,
+  useProviderBorrow: useProviderBorrowModule.useProviderBorrow,
+  useLocalProviderGroupsState: useLocalProviderGroupsModule.useLocalProviderGroupsState,
+  usePluginEngines: usePluginEnginesModule.usePluginEngines,
+  usePluginEnginesSettled: usePluginEnginesModule.usePluginEnginesSettled,
+  useDevicesPluginEngines: usePluginEnginesModule.useDevicesPluginEngines,
+  useProviderTasksInUse: useProviderTasksInUseModule.useProviderTasksInUse,
+  useRemoteControlEnabled: useRemoteControlEnabledModule.useRemoteControlEnabled,
+  useCodexRateLimits: useCodexRateLimitsModule.useCodexRateLimits,
+  useCodexRateLimitReset: useCodexRateLimitResetModule.useCodexRateLimitReset,
+  useProviderSubscriptionCard: useProviderSubscriptionCardModule.useProviderSubscriptionCard,
+  useOpenAiAccountGroup: openAiAccountGroupModule.useOpenAiAccountGroup,
+  useProviderSharePendingRequests: providerShareStore.useProviderSharePendingRequests,
+  useProviderSharePendingReshares: providerShareStore.useProviderSharePendingReshares,
+  useProviderShareReceived: providerShareStore.useProviderShareReceived,
+  useRemoteProviderDisable: remoteProviderDisableModule.useRemoteProviderDisable,
+  useProviderOAuthDeviceCode: useProviderOAuthDeviceCodeModule.useProviderOAuthDeviceCode,
+  useOwnRemoteProviderList: ownRemoteProvidersModule.useOwnRemoteProviderList,
+  useOwnRemotePluginEngines: ownRemotePluginEnginesModule.useOwnRemotePluginEngines,
+  useModelAccessCreditUsageResult: creditUsageModule.useModelAccessCreditUsageResult,
+  useClaudeAccountUsageResult: claudeUsageModule.useClaudeAccountUsageResult,
+  useXdAssetPrimaryAction: xdAssetPrimaryActionModule.useXdAssetPrimaryAction,
+  useProviderAccountUsage: providerAccountUsageModule.useProviderAccountUsage,
+  useControllableDevices: controllableDevicesModule.useControllableDevices,
+  useDevicesProviders: devicesProvidersModule.useDevicesProviders,
+  useSubscriptionPlacementTargets: subscriptionPlacementModule.useSubscriptionPlacementTargets,
+};
+
+function calledLocalReads(): string[] {
+  return Object.entries(localReads)
+    .filter(([, hook]) => vi.mocked(hook).mock.calls.length > 0)
+    .map(([name]) => name);
+}
+
+// Every call through it is recorded by its path. What a call returns is callable (unsubscribe), awaitable
+// without ever settling, and reads as more of the same, so no caller crashes and no result arrives.
+function recordingApi(calls: string[]): unknown {
+  const inert: unknown = new Proxy(function inert() {}, {
+    get: (_target, prop) => (prop === Symbol.toPrimitive ? () => '' : inert),
+    apply: () => inert,
+  });
+  const at = (path: string): unknown =>
+    new Proxy(function api() {}, {
+      get: (_target, prop) => (typeof prop === 'symbol' || prop === 'then' ? undefined : at(path ? `${path}.${prop}` : prop)),
+      apply: () => {
+        calls.push(path.replace(/\.(call|apply)$/, ''));
+        return inert;
+      },
+    });
+  return at('');
+}
+
+const providerRows = (providers: ProviderView[]) => ({
+  providers,
+  providerOrder: providers.map((provider) => provider.id),
+  ownerGeneration: 1,
+  loading: false,
+  error: null,
+  refetch: vi.fn(async () => undefined),
+  disabledProviders: {},
+  hiddenProviders: {},
+});
+
+function sourceHooks(providers: ProviderView[]): ProvidersPageHooks {
+  const rows = providerRows(providers);
+  const hooks = {
+    useProviders: () => rows,
+    useCodexAuth: () => ({
+      state: { kind: 'unauthenticated' },
+      reconnectCredentialScope: undefined,
+      recoveryCheck: 'idle',
+      refresh: vi.fn(async () => undefined),
+      triggerLogin: vi.fn(async () => 'authenticated'),
+      cancelLogin: vi.fn(async () => undefined),
+      logout: vi.fn(async () => undefined),
+    }),
+    useApiKey: () => ({ key: '', hasSavedKey: false, clearKey: vi.fn(async () => true) }),
+    useModelAccessStatus: () => ({ state: 'ok', source: 'server', accountTier: null, endpoint: null }),
+    useModelGroups: () => ({ config: {}, loaded: false, loadFailed: false }),
+    useProviderBorrow: () => ({ candidates: [], location: null, borrowed: null, borrowedCatalog: null }),
+    useLocalProviderGroupsState: () => ({ groups: {}, ready: true, failed: false, loading: false }),
+    usePluginEngines: vi.fn(() => []),
+    usePluginEnginesSettled: vi.fn(() => true),
+    useProviderTasksInUse: () => ({
+      rows: [],
+      summary: { counts: { running: 0, awaiting: 0, error: 0, idle: 0 }, total: 0, truncated: false, status: 'idle', count: 0 },
+    }),
+    useRemoteControlEnabled: () => true,
+    useCodexRateLimits: () => ({ snapshot: null, refresh: vi.fn() }),
+    useCodexRateLimitReset: () => ({ busy: false, canReset: false, canRetry: false, reset: vi.fn() }),
+    useProviderSubscriptionCard: () => null,
+    useOpenAiAccountGroup: () => ({ accounts: undefined, allocation: undefined, targets: undefined, readFailed: false, loading: false, refresh: vi.fn() }),
+    useProviderSharePendingRequests: () => [],
+    useProviderSharePendingReshares: () => [],
+    useProviderShareReceived: () => ({ received: [], loaded: true }),
+    useRemoteProviderDisable: () => ({
+      available: true, isDisabled: () => false, isHidden: () => false, setDisabled: vi.fn(), setHidden: vi.fn(),
+    }),
+    useProviderOAuthDeviceCode: () => ({
+      deviceCode: null, browserUrl: null, clearDeviceCode: vi.fn(), beginOwnedLogin: vi.fn(), cancelOwnedLogin: vi.fn(),
+    }),
+    useOwnRemoteProviderList: () => ({
+      entries: [], catalogs: new Map(), groups: { hidden: new Set(), groups: new Map(), memberOf: new Map() },
+      ownedShares: new Map(), hiddenShareIds: new Set(), devices: [],
+    }),
+    useOwnRemotePluginEngines: () => [],
+    useModelAccessCreditUsageResult: vi.fn(() => ({ usage: null, loading: false, refresh: vi.fn() })),
+    useClaudeAccountUsageResult: vi.fn(() => ({ usage: null, unlimited: false, loading: false, refresh: vi.fn() })),
+    useXdAssetPrimaryAction: vi.fn(() => null),
+    useProviderLoginPrompt: () => null,
+  };
+  return hooks as unknown as ProvidersPageHooks;
+}
+
+function testSource(providers: ProviderView[], allowed: boolean, apiCalls: string[]): ProvidersPageSource {
+  return {
+    target: { kind: 'local' },
+    api: recordingApi(apiCalls) as ProvidersPageSourceApi,
+    hooks: sourceHooks(providers),
+    can: () => allowed,
+  };
+}
+
+const xd = {
+  id: 'xd', name: 'Cindy AI', source: 'builtin', agents: ['claude-code'], auth: { method: 'managed' },
+  routing: {}, models: { 'claude-code': [] }, connected: true,
+} as unknown as ProviderView;
+const openai = {
+  id: 'openai', name: 'OpenAI', source: 'builtin', agents: ['codex'], auth: { method: 'oauth', native: 'codex' },
+  routing: {}, models: { codex: [] }, connected: true,
+} as unknown as ProviderView;
+const ollama = {
+  id: MANAGED_OLLAMA_PROVIDER_ID, name: 'Ollama', source: 'user', agents: ['pi'], auth: { method: 'none' },
+  routing: {}, models: { pi: [] }, connected: true,
+} as unknown as ProviderView;
+const usageReader = {
+  id: 'opencode-go', name: 'OpenCode Go', source: 'builtin', agents: ['codex'], auth: { method: 'apiKey' },
+  routing: { codex: { upstream: 'https://opencode.ai/zen/go/v1', authStrategy: 'api-key-header' } },
+  models: { codex: [] }, connected: true,
+} as unknown as ProviderView;
+
+const scenarios = [
+  ['Cindy AI', xd],
+  ['an OpenAI subscription', openai],
+  ['the local Ollama runtime', ollama],
+  ['a provider with account usage', usageReader],
+] as const;
+
+let electronCalls: string[];
+
+// The model list and panel already read another device's settings through this context.
+function modelSettings(apiCalls: string[]): ModelSettingsSource {
+  return {
+    visibilityVersion: 0,
+    isModelEnabled: () => true,
+    isModelVisibilityCustomized: () => false,
+    setModelVisibilities: vi.fn(),
+    resetModelVisibilities: vi.fn(),
+    setModelDisable: vi.fn(async () => undefined),
+    getEffort: () => undefined,
+    setEffort: vi.fn(),
+    editModel: vi.fn(async () => false),
+    maker: recordingApi(apiCalls) as ModelSettingsSource['maker'],
+  };
+}
+
+function renderPage(provider: ProviderView, allowed: boolean, apiCalls: string[]) {
+  const source = testSource([provider], allowed, apiCalls);
+  render(
+    <MemoryRouter initialEntries={[`/settings?tab=providers&connect=${provider.id}`]}>
+      <ModelSettingsSourceContext.Provider value={modelSettings(apiCalls)}>
+        <ProvidersPageSourceProvider source={source}>
+          <ProvidersSection onRoutingChange={vi.fn()} />
+        </ProvidersPageSourceProvider>
+      </ModelSettingsSourceContext.Provider>
+    </MemoryRouter>,
+  );
+  return source;
+}
+
+beforeEach(() => {
+  electronCalls = [];
+  (window as unknown as { electronAPI: unknown }).electronAPI = recordingApi(electronCalls);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+describe('providers page capabilities', () => {
+  it('names each feature once', () => {
+    const features: readonly ProvidersPageFeature[] = [...LOCAL_ONLY_PROVIDERS_PAGE_FEATURES, ...SOURCE_PROVIDERS_PAGE_FEATURES];
+    expect(new Set(features).size).toBe(features.length);
+  });
+
+  it.each(scenarios)('reads nothing on this computer for %s when the source offers no feature', async (_name, provider) => {
+    const apiCalls: string[] = [];
+    const source = renderPage(provider, false, apiCalls);
+    await screen.findByTestId('provider-detail-scroll');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(calledLocalReads()).toEqual([]);
+    expect(electronCalls.filter((call) => !SHARED_READS.has(call))).toEqual([]);
+    for (const gated of ['maker.scanLocalCli', 'maker.requestProviderModelsAutoRefresh', 'maker.llamaCppStatus',
+      'maker.localModelStatus', 'maker.onLocalModelStatus', 'modelAccess.getByokStatus']) {
+      expect(apiCalls).not.toContain(gated);
+    }
+    expect(source.hooks.useModelAccessCreditUsageResult).not.toHaveBeenCalledWith(true);
+    expect(source.hooks.useClaudeAccountUsageResult).not.toHaveBeenCalledWith(true);
+    expect(source.hooks.useXdAssetPrimaryAction).not.toHaveBeenCalledWith(true);
+    // Both plugin-engine hooks subscribe to this computer's engines unless told not to (default true).
+    for (const hook of [source.hooks.usePluginEngines, source.hooks.usePluginEnginesSettled]) {
+      const calls = vi.mocked(hook).mock.calls as unknown[][];
+      expect(calls.length).toBeGreaterThan(0);
+      expect(calls.filter(([enabled]) => enabled !== false)).toEqual([]);
+    }
+    expect(screen.queryByTestId('provider-routing-bar')).toBeNull();
+    expect(screen.queryByTestId('provider-usage-module')).toBeNull();
+  });
+
+  it.each([false, true])('offers turning a suspended provider back on only when the source can disable: %s', async (allowed) => {
+    renderPage({ ...openai, suspended: true } as ProviderView, allowed, []);
+    await screen.findByTestId('provider-detail-scroll');
+    expect(!!screen.queryByRole('button', { name: 'settings.providers.button.enableProvider' })).toBe(allowed);
+  });
+
+  // Without this the assertions above could pass because nothing was rendered at all.
+  it('makes the same reads once the source offers every feature', async () => {
+    const reads: Record<string, string[]> = {};
+    for (const [name, provider] of scenarios) {
+      const apiCalls: string[] = [];
+      const source = renderPage(provider, true, apiCalls);
+      await screen.findByTestId('provider-detail-scroll');
+      await waitFor(() => expect(apiCalls).toContain('maker.requestProviderModelsAutoRefresh'));
+      expect(apiCalls).not.toContain('maker.scanLocalCli');
+      if (provider === xd) expect(source.hooks.useModelAccessCreditUsageResult).toHaveBeenCalledWith(true);
+      reads[name] = [...calledLocalReads(), ...apiCalls.filter((call) => call === 'maker.localModelStatus')];
+      expect(screen.getByTestId('provider-routing-bar')).toBeTruthy();
+      cleanup();
+      vi.clearAllMocks();
+    }
+    // Subscription accounts, the run location and the received-shares group.
+    expect(reads['an OpenAI subscription']).toEqual(expect.arrayContaining([
+      'useSubscriptionPlacementTargets', 'useProviderBorrow', 'useProviderShareReceived',
+    ]));
+    expect(reads['the local Ollama runtime']).toContain('maker.localModelStatus');
+    expect(reads['a provider with account usage']).toContain('useProviderAccountUsage');
+  });
+});

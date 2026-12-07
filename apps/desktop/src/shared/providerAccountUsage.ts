@@ -1,4 +1,4 @@
-import { COPILOT_USAGE_DASHBOARD, COPILOT_USAGE_ENDPOINT, type CopilotUsageSnapshot } from './copilotUsage';
+import { copilotUsageDashboard, type CopilotUsageSnapshot } from './copilotUsage';
 import type { BailianPersonalUsageSnapshot } from './bailianPersonalUsage';
 import type { QianfanPersonalUsageSnapshot } from './qianfanPersonalUsage';
 import type { BailianCodingUsageSnapshot } from './bailianCodingUsage';
@@ -145,7 +145,8 @@ export const ZHIPU_CODING_PLAN_USAGE_URL = 'https://www.bigmodel.cn/coding-plan/
 
 /** 按官方端点选择看板，不从界面语言或 Cindy 区域推断账号所属网站。 */
 export function getProviderAccountUsageDashboardUrl(upstream: string): string | undefined {
-  if (upstream === COPILOT_USAGE_ENDPOINT) return COPILOT_USAGE_DASHBOARD;
+  const copilotDashboard = copilotUsageDashboard(upstream);
+  if (copilotDashboard) return copilotDashboard;
   try {
     switch (new URL(upstream).origin) {
       case 'https://api.kimi.com':

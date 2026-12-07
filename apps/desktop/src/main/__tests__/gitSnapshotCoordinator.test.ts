@@ -6,6 +6,7 @@ import {
   type GitSnapshotCoordinatorDeps,
 } from '../git-snapshot/gitSnapshotCoordinator';
 import { enqueueGitRepoWrite } from '../git-snapshot/gitRepoWriteQueue';
+import { SnapshotGitIsolationError } from '../git-snapshot/isolatedGitExec';
 import { SnapshotCaptureBudgetExceededError } from '../git-snapshot/snapshotFileFilter';
 import { GitExecError } from '../worktree/gitExec';
 import type {
@@ -406,6 +407,7 @@ describe('GitSnapshotCoordinator', () => {
       sessionId: 's1',
       label: 'File rewind gap: turn-start baseline unavailable',
       meta: { kind: 'rewind-blocked', anchor: 'msg-1' },
+      deadlineAtMs: expect.any(Number),
     });
     expect(deps.logger.debug).toHaveBeenCalledWith(
       '[git-snapshot] missing turn-start baseline, skip',
@@ -432,6 +434,7 @@ describe('GitSnapshotCoordinator', () => {
       sessionId: 's1',
       label: 'File rewind gap: turn-start baseline unavailable',
       meta: { kind: 'rewind-blocked', anchor: 'msg-1' },
+      deadlineAtMs: expect.any(Number),
     });
   });
 
@@ -472,6 +475,7 @@ describe('GitSnapshotCoordinator', () => {
       sessionId: 's1',
       label: 'File rewind gap: turn changes were partially filtered',
       meta: { kind: 'rewind-blocked', anchor: 'msg-1' },
+      deadlineAtMs: expect.any(Number),
     });
   });
 
@@ -493,6 +497,7 @@ describe('GitSnapshotCoordinator', () => {
       sessionId: 's1',
       label: 'File rewind gap: turn changes were partially filtered',
       meta: { kind: 'rewind-blocked', anchor: 'msg-1' },
+      deadlineAtMs: expect.any(Number),
     });
   });
 
@@ -531,6 +536,7 @@ describe('GitSnapshotCoordinator', () => {
       sessionId: 's1',
       label: 'File rewind gap: turn changes were partially filtered',
       meta: { kind: 'rewind-blocked', anchor: 'msg-1' },
+      deadlineAtMs: expect.any(Number),
     });
   });
 
@@ -566,6 +572,7 @@ describe('GitSnapshotCoordinator', () => {
       sessionId: 's1',
       label: 'File rewind gap: turn changes were partially filtered',
       meta: { kind: 'rewind-blocked', anchor: 'msg-1' },
+      deadlineAtMs: expect.any(Number),
     });
   });
 
@@ -590,6 +597,7 @@ describe('GitSnapshotCoordinator', () => {
         sessionId: sid,
         label: 'File rewind gap: concurrent session activity in the same repository',
         meta: { kind: 'rewind-blocked', anchor: 'msg-1' },
+        deadlineAtMs: expect.any(Number),
       });
     }
   });
@@ -667,6 +675,7 @@ describe('GitSnapshotCoordinator', () => {
       sessionId: 's1',
       label: 'File rewind gap: after-edit savepoint failed',
       meta: { kind: 'rewind-blocked', anchor: 'msg-1' },
+      deadlineAtMs: expect.any(Number),
     });
     expect(deps.logger.warn).toHaveBeenCalledWith(
       '[git-snapshot] after-edit savepoint failed',
@@ -700,6 +709,7 @@ describe('GitSnapshotCoordinator', () => {
       sessionId: 's1',
       label: 'File rewind gap: turn-start baseline unavailable',
       meta: { kind: 'rewind-blocked' },
+      deadlineAtMs: expect.any(Number),
     });
     expect(deps.resolveAnchor).not.toHaveBeenCalled();
     expect(deps.logger.debug).toHaveBeenCalledWith(
@@ -724,6 +734,7 @@ describe('GitSnapshotCoordinator', () => {
       sessionId: 's1',
       label: 'File rewind gap: turn-start baseline unavailable',
       meta: { kind: 'rewind-blocked' },
+      deadlineAtMs: expect.any(Number),
     });
   });
 
@@ -744,6 +755,7 @@ describe('GitSnapshotCoordinator', () => {
       sessionId: 's1',
       label: 'File rewind gap: after-edit savepoint failed',
       meta: { kind: 'rewind-blocked', anchor: 'msg-1' },
+      deadlineAtMs: expect.any(Number),
     });
   });
 
@@ -1217,6 +1229,50 @@ describe('per-repo snapshot timeout backoff', () => {
     await coordinator.onTurnStart('s1');
     await coordinator.onTurnEnd('s1');
     expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(2);
+    expect(deps.createShadowMarker).toHaveBeenCalledTimes(2);
+  });
+
+  it('forwards the active OperationBudget deadlineAtMs into createShadowMarker', async () => {
+    let observedBudgetDeadline: number | undefined;
+    let observedInputDeadline: number | undefined;
+    const deps = makeDeps({
+      snapshotTimeoutMs: 4_321,
+      getSessionContext: vi.fn().mockResolvedValue({ workingDir: '/repo', agentKind: 'codex' }),
+      createShadowSavepoint: vi.fn().mockRejectedValueOnce(timeoutGitError()),
+      createShadowMarker: vi.fn().mockImplementation(async (_repo, input) => {
+        observedBudgetDeadline = currentOperationBudget()?.deadlineAtMs;
+        observedInputDeadline = input.deadlineAtMs;
+        return 'marker-deadline';
+      }),
+    });
+    const coordinator = new GitSnapshotCoordinator(deps);
+
+    await coordinator.onTurnStart('s1');
+
+    expect(observedBudgetDeadline).toEqual(expect.any(Number));
+    expect(observedInputDeadline).toBe(observedBudgetDeadline);
+  });
+
+  it('enters repo backoff when config enumeration times out inside SnapshotGitIsolationError', async () => {
+    vi.useFakeTimers();
+    const isolationTimeout = new SnapshotGitIsolationError(
+      'snapshot git isolation could not read repository config; aborting automatic snapshot',
+      { cause: timeoutGitError() },
+    );
+    const deps = makeDeps({
+      getSessionContext: vi.fn().mockResolvedValue({ workingDir: '/repo', agentKind: 'codex' }),
+      createShadowSavepoint: vi.fn().mockRejectedValueOnce(isolationTimeout),
+    });
+    const coordinator = new GitSnapshotCoordinator(deps);
+
+    await coordinator.onTurnStart('s1');
+    await coordinator.onTurnEnd('s1');
+    expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    await coordinator.onTurnStart('s1');
+    await coordinator.onTurnEnd('s1');
+    expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(1);
     expect(deps.createShadowMarker).toHaveBeenCalledTimes(2);
   });
 });

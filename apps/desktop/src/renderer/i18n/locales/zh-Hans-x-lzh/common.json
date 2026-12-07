@@ -266,9 +266,12 @@
     "retry": "加载未成，再试",
     "moved": "差事已移",
     "failed": "不能移差事。请止差事，察目标目录而后再试。",
-    "menuItem": "于他机续之…",
     "otherComputers": "于他机续之",
     "toComputer": "{{name}}…",
+    "running": {
+      "wait": "待此轮毕而后移",
+      "description": "此轮毕后方可移至 {{name}}。可待其毕，亦可即止。"
+    },
     "dialog": {
       "title": "于他机续之",
       "description": "差事携言谈与案中文件移至彼机，于彼续行。此机所存者，唯可阅之。",
@@ -1786,6 +1789,8 @@
     },
     "detail": {
       "balanceCaption": "余资",
+      "allowanceCredits": "{{remaining}} / {{total}} 积分",
+      "allowanceTokens": "{{remaining}} / {{total}} Token",
       "quotaCaption": "本期限额所余",
       "apiKey": "API Key",
       "subscription": "订阅",
@@ -3176,7 +3181,7 @@
       "autoUpdateDisabledToast": "已阖闲时自装更新",
       "autoUpdateSaveFailed": "自更新之设未能存",
       "analyticsLabel": "使用统计",
-      "analyticsDescription": "启此项，则以匿名代号代账号与设备 ID，察回访之况，汇模型之用量，以改进本品。君之言谈、卷册与提示词皆不在统计之列，未公开之模型名、渠道名与服务地址亦不上传。",
+      "analyticsDescription": "启此项，则以匿名代号代账号与设备 ID，察回访之况，汇模型之用量，以改进本品。亦汇法器装入之来源、卸除、停用、启用、使用与调用失利之数，惟以短期账号代号去重。言谈、卷册、提示词、所搜之词与错误详情皆不上传，未公开之模型名、渠道名与服务地址亦然。",
       "analyticsEnabledToast": "已启使用统计",
       "analyticsDisabledToast": "已阖使用统计",
       "analyticsSaveFailed": "使用统计之设未能存",
@@ -3235,6 +3240,9 @@
         "databaseSectionTitle": "数据库",
         "overviewTitle": "此机储存",
         "overviewDescription": "数据库与媒体缓存皆存于此机，Cindy 不自删历史记录。",
+        "locationsSectionTitle": "存储之所",
+        "locationsSectionHint": "更改唯及嗣后新建之物",
+        "databaseThresholdStatus": "库容已及警阈之 {{percent}}%（阈 {{threshold}} G）",
         "mediaSectionHint": "另行管理；清理前请先核其内容",
         "databaseUsage": "占 {{size}}",
         "databaseWarningNote": "请先扫描，再择所欲清理者。扫描不即删卷。",
@@ -3383,7 +3391,13 @@
         "busy": "已有 Pi 更新方行。",
         "installFailed": "Pi 安装未成，仍用原版。请察网络与磁盘空间后再试。",
         "openFailed": "未能启更新说明。",
-        "restartRequired": "Pi {{version}} 已装，重启 Cindy 后可用。"
+        "restartRequired": "Pi {{version}} 已装，重启 Cindy 后可用。",
+        "verifying": "正核安装之果…",
+        "selectedRestart": "已择 {{version}}，重启 Cindy 乃行",
+        "notApplied": "Pi {{version}} 未装，仍用原版，可再试。",
+        "notNewer": "已用此版或更新之 Pi，毋庸升级。",
+        "versionUnknown": "今未能明 Pi 之版，少顷再试。",
+        "selectionInvalid": "所选 Pi 版本不可用，请安装一版以恢复。"
       },
       "autoUpdateWindowLabel": "自动更新之时辰",
       "autoUpdateWindowDescription": "唯于所定时段内，且机闲无方行差事时，方自重启更新。",
@@ -4066,6 +4080,7 @@
       }
     },
     "providers": {
+      "imagesOnly": "唯生图",
       "tasksInUse": {
         "count": {
           "running_other": "{{count}} 件方行",
@@ -4499,7 +4514,8 @@
           "updated": "已更供方",
           "saveFailed": "存之未成",
           "deleted": "已删供方",
-          "deleteFailed": "删之未成"
+          "deleteFailed": "删之未成",
+          "credentialsNotWritten": "Cindy 桌面方用其设，此连未尽存，或阙其钥。少顷启而察之，复填其钥。"
         },
         "deleteConfirm": {
           "title": "删供方乎？",
@@ -4957,6 +4973,13 @@
         "deviceOAuthDesc": "以一次性设备码，于供方验证页完成授权",
         "authorizeInBrowser": "于浏览器授权",
         "authorizeWithDeviceCode": "用设备码",
+        "copilot": {
+          "hostLabel": "GitHub 账号之类",
+          "enterpriseDomain": "公司 GitHub Enterprise 之域",
+          "enterpriseDomainHint": "公司 GitHub 之址，如 company.ghe.com。",
+          "enterpriseDomainInvalid": "请书 GitHub Enterprise 之域，如 company.ghe.com。",
+          "notEntitled": "此 GitHub 账号无 Copilot。请先订 Copilot，或请所属组织分席。"
+        },
         "preparingDeviceCode": "方生设备码…",
         "deviceCodePrompt": "请于验证页输下列一次性设备码：",
         "deviceCodeWaiting": "授权未竟之前，请勿阖此窗口。",
@@ -6025,6 +6048,7 @@
       },
       "emptySlot": "未择",
       "customHint": "轻简文字依所择之序试之；内置审核不可用时，亦充自动审核之备。所择供方将收审核上下文，含讯与引用内容、Agent 之公开文字（仅作参考）、差事与操作详情及拦截之录、身分与权柄、卷之路径及操作系统。",
+      "compatibilityHint": "此列兼容之文字模型。唯生图之来源及未支持之协议（含 Google 原生协议）不列。欲用 Gemini 文字模型，可添采用 OpenAI Chat 之 Google Gemini API 连接。",
       "claudeSubscriptionHint": "Claude 订阅供内建 Claude Code 引擎之用。欲于此用 Claude 模型，请择已设 API 金钥之相容供方。API 用量与订阅分计。",
       "signInHint": "登门 Cindy 后方可用自荐；未登门时，请于自拟中择已设之他供方模型。",
       "chooseAgent": "择 Agent",
@@ -9442,7 +9466,8 @@
         "composer": "书牍与模型",
         "workspace": "案头与诸栏",
         "document": "文书与编修",
-        "browser": "内置览器"
+        "browser": "内置览器",
+        "companions": "直赴同伴"
       },
       "conflictBar": {
         "message": "「{{combo}}」现已系于「{{name}}」",
@@ -9482,6 +9507,30 @@
           "label": "遣讯捷径",
           "description": "于通例规制中择 Enter 或合键遣讯"
         }
+      },
+      "cheatsheetButton": "捷览表",
+      "clearBinding": "解绑",
+      "customizedBadge": "已自定",
+      "recordingHint": "Esc 止 · ⌫ 除",
+      "recordingHintUnset": "Esc 止",
+      "recordingWaitKey": "续按其键…",
+      "emptyFilterReset": "尽去所筛",
+      "captureSearch": {
+        "enable": "按键以寻：按组合键直筛",
+        "active": "候听按键（按 Esc 止）",
+        "placeholder": "按任意组合键直寻（Esc 止）…"
+      },
+      "unsetGroup": {
+        "expand": "尚有 {{count}} 项未设之令",
+        "collapse": "收起未设之令",
+        "optionalTag": "随需而设"
+      },
+      "jumpNav": {
+        "aria": "速赴各捷径分组"
+      },
+      "resetAllConfirm": {
+        "heading": "尽复常例捷径乎？",
+        "message": "此举将还原已自定之 {{count}} 项捷径，悉复初设。"
       }
     },
     "ghosts": {
@@ -9511,6 +9560,18 @@
         "recommendedSection": "所荐",
         "allPlugins": "诸法器",
         "searchResults": "检索所获",
+        "categories": {
+          "label": "以类择器",
+          "all": "诸类",
+          "productivity": "文事",
+          "communication": "通信",
+          "creative": "创作",
+          "knowledge": "博闻",
+          "development": "工器",
+          "assistant": "智辅",
+          "lifestyle": "起居",
+          "other": "余类"
+        },
         "marketSort": {
           "label": "次第"
         },
@@ -10698,27 +10759,7 @@
         "downloadExplanation": "累计下载请求次数：每成功取得安装包下载地址，计一次，含更新、重新安装及重取地址之重试；非成功安装之数。",
         "downloadsValue": "取下 {{value}}",
         "usesValue": "用 {{value}}",
-        "usesExplanation": "今共享范围内各版本累计之工具调用次数。",
-        "author": {
-          "title": "活跃装置",
-          "average": "近 7 日均数",
-          "caption": "以 UTC 计日。一装置可见于数项，总数每日仅计每装置一次。",
-          "kind": "分项",
-          "below_minimum": "少于 5",
-          "suppressed": "已隐",
-          "unavailable": "尚无资料",
-          "kinds": {
-            "total": "总数",
-            "tool": "工具调用",
-            "execution": "执行",
-            "main-view": "法器页",
-            "panel": "侧栏面板",
-            "task-view": "任务页",
-            "card-action": "卡片操作",
-            "control-point": "控制点",
-            "engine-turn": "引擎回合"
-          }
-        }
+        "usesExplanation": "今共享范围内各版本累计之工具调用次数。"
       },
       "contribution": {
         "unreadReview": "有新处置之果",
@@ -11231,11 +11272,17 @@
     "worktreeRecycle": {
       "title": "worktree 收拾",
       "refresh": "重整",
-      "empty": "无 worktree 待回收，庭除已净。",
       "loadFailed": "回收之状无从读取",
       "actionFailed": "回收之状未能更新，请重整后再试",
       "retry": "再回收",
       "keep": "留目录",
+      "attentionTitle": "待理之回收项",
+      "attentionSummary": "有 {{count}} 项未克自收，可悉数重试或展视分理。",
+      "attentionKeptSummary": "有 {{count}} 所已留之录，可按需展视复收。",
+      "retryAll": "悉数重试",
+      "showDetails": "展视明细",
+      "hideDetails": "收合明细",
+      "openDirectory": "启录",
       "state": {
         "retrying": "待回收",
         "waiting": "待释放",
@@ -11381,7 +11428,8 @@
       "lastRun": "前行 {{time}}",
       "expired": "已逾时",
       "resumed": "已复定刻之役「{{name}}」",
-      "paused": "已暂息定刻之役「{{name}}」"
+      "paused": "已暂息定刻之役「{{name}}」",
+      "manageInAutomations": "赴自动页理之"
     },
     "menu": {
       "devicesStatus": "状态与设备"
@@ -12441,6 +12489,7 @@
       "restart": "复启",
       "shellNotFound": "未得可用之 shell：{{detail}}",
       "spawnFailed": "终端不能启：{{detail}}",
+      "restoreFailed": "终端所出未能复。",
       "remoteUnavailableTitle": "远程差事暂不可用",
       "remoteUnavailableDescription": "终端今仅适于此设备上所行之本机差事。"
     },
@@ -12884,7 +12933,32 @@
       "back": "归",
       "progressSummary": "{{done}}/{{total}} Agent",
       "tokens": "{{value}} tokens",
-      "noProgress": "尚无进度详情"
+      "noProgress": "尚无进度详情",
+      "serviceRunning": "常役 · 方行",
+      "exitCode": "终码 {{code}}",
+      "duration": "历时 {{duration}}",
+      "startedAt": "始于",
+      "endedAt": "终于",
+      "lastOutput": "近出",
+      "ago": "{{time}} 前",
+      "outputSize": "所出之量",
+      "runsOn": "行于 {{name}}",
+      "serviceUrlHint": "自所出中所识之本机址",
+      "openInSidebar": "于侧栏启之",
+      "command": "令",
+      "output": "所出",
+      "outputUpdated": "{{time}} 前更",
+      "finalOutput": "终果",
+      "wrap": "自折行",
+      "revealOutput": "于卷夹中示全出",
+      "truncated": "唯示末 {{limit}} · 全出 {{size}}",
+      "jumpToLatest": "归于最新",
+      "locateInChat": "于言谈中定之",
+      "viewInChat": "于言谈中观之",
+      "hintWork": "毕则 {{appName}} 自续此差事",
+      "hintService": "常役长行，不自止",
+      "hintEnded": "{{appName}} 已得此果",
+      "outputUnavailableTitle": "暂不可见所出"
     },
     "resourceUsage": {
       "sections": {
@@ -14107,6 +14181,9 @@
           "indexEmptySearch": "无相合之话题",
           "viewAllThreads": "览全部话题",
           "syncingHistory": "方溯旧话…",
+          "loadMore": "载更多旧话",
+          "loadingMore": "方载旧话…",
+          "loadFailed": "载入未成，重试",
           "rootKind": {
             "task": "差事",
             "image": "图画",
@@ -15674,6 +15751,14 @@
           "taskLabel": "{{title}}（{{id}}）",
           "untitledTask": "差事"
         },
+        "remoteAgent": {
+          "offlineNamed": "行 Agent 之机「{{device}}」已离线，此差事暂难续行。",
+          "accessDeniedNamed": "未获准远程访问「{{device}}」，此差事暂难续行。",
+          "unresponsiveNamed": "行 Agent 之机「{{device}}」屡未回应，已暂停呼叫。",
+          "recoveryModelCommand": "遣 /model 为此差事易模型，再重发此讯。",
+          "recoveryOpenTaskOrNew": "于 Cindy 启此差事以易模型，或遣 /new 另起新差。",
+          "recoveryOpenTask": "于 Cindy 启此差事以易模型，再归此处重发此讯。"
+        },
         "outputLimit": {
           "usage": "此番模型请求已出 {{outputTokens}} tokens。",
           "usageWithReasoning": "此番模型请求已出 {{outputTokens}} tokens，其中 {{reasoningTokens}} tokens 用于思。",
@@ -16896,6 +16981,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "此窗暂不可收回接管。",
+      "desktopOnly": "接管与收回，惟桌面运行模式可用。",
+      "bindingUnavailable": "暂无法得知接管状态。",
       "remoteUser": "远方之人",
       "channels": {
         "feishu": "飞书"
@@ -18122,6 +18210,35 @@
       "remoteStopUnsupported": "远方之机所装 {{appName}} 版本过旧，暂不能于此止后台差事，请升级后再试",
       "remoteStopUnreachable": "远方之机暂无回应，后台差事未止，请稍后再试"
     },
+    "backgroundCommands": {
+      "title": "后台指令",
+      "viewTooltip": "观后台指令",
+      "workingCount_one": "{{count}} 道方作",
+      "workingCount_other": "{{count}} 道方作",
+      "serviceCount_one": "常役 {{count}} 件",
+      "serviceCount_other": "常役 {{count}} 件",
+      "openInPanel": "于栏中观之",
+      "groupWork": "方作",
+      "groupService": "常役",
+      "service": "常役",
+      "outputAgo": "{{time}} 前有所出",
+      "stalled": "{{time}} 无新出",
+      "expand": "展其详",
+      "collapse": "敛其详",
+      "stop": "止此令",
+      "copyCommand": "录其令",
+      "copyOutput": "录其所出",
+      "copied": "已录",
+      "openService": "于侧栏览器启 {{url}}",
+      "serviceOnOtherComputer": "此址在行令之机上，此处不可启",
+      "footerWork": "令毕，{{appName}} 自续此差事",
+      "footerMixed": "作令毕则 {{appName}} 自续；常役长行，不用可止之",
+      "footerService": "差事已毕，常役犹行。不用则止之，以释其端口与资",
+      "outputUnavailable": "今未能读此令之所出",
+      "outputUnavailableRemote": "彼机之所出暂不可见，彼处 {{appName}} 或旧，更之则可见",
+      "outputUnavailableEnded": "令已毕，此番所出已不可读",
+      "outputCleaned": "所出之卷已除"
+    },
     "interruptedBanner": {
       "text": "差事行至半途，应用退出，已被中断。",
       "continueAction": "续差事",
@@ -18175,6 +18292,7 @@
     },
     "worktreeRestoreBanner": {
       "text": "此差事之 worktree「{{name}}」已被收回（目录不存）。",
+      "textAutoRestoreFailed": "发言之时，worktree「{{name}}」未能自复：{{message}}。",
       "textPendingSnapshot": "此差事之 worktree「{{name}}」有一份未施之更改快照。",
       "restoreAction": "复 worktree",
       "applySnapshotAction": "复更改",
@@ -19436,6 +19554,11 @@
       "markedAsRead_one": "已标 {{count}} 次运行为已读",
       "markedAsRead_other": "已标 {{count}} 次运行为已读",
       "markAllReadFailed": "尽标已读未成：{{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "远端连系有变，请再试之",
+        "gaveUp": "远机暂不可达，请核连系后再试",
+        "revoked": "此机之访问权柄已撤"
+      },
       "apiKeyDialog": {
         "title": "须连 Cindy AI",
         "description": "遣讯之前，须先于「模型供方」连 Cindy AI，点下方往设之",
@@ -19981,7 +20104,6 @@
         "moveToProjectFailed": "移至案未成",
         "moveToDialogueDone": "已移至言谈",
         "moveToDialogueFailed": "移至言谈未成",
-        "moveToProjectRunningBlocked": "差事方行，毕后再移",
         "moveToProjectAttachedBlocked": "差事方被接管，接管毕后再移",
         "moveToProjectRemoteUnsupported": "暂不支持移远程差事",
         "moveToProjectWorktreeBlocked": "此差事之工作目录乃 worktree，暂不支持移至他案",
@@ -20650,6 +20772,13 @@
           "truncatedNotice": "仅呈前 {{shownRows}} 行、前 {{shownCols}} 列（凡 {{totalRows}} 行、{{totalCols}} 列）",
           "truncatedRowsNotice": "仅呈前 {{shownRows}} 行（凡 {{totalRows}} 行）",
           "truncatedColsNotice": "仅呈前 {{shownCols}} 列（凡 {{totalCols}} 列）"
+        },
+        "outline": {
+          "title": "纲目",
+          "ariaLabel": "文稿纲目",
+          "toggleAria": "启闭文稿纲目",
+          "showTooltip": "展纲目",
+          "hideTooltip": "敛纲目"
         }
       },
       "sessionTabs": {
@@ -20897,7 +21026,8 @@
     },
     "empty": {
       "promptHeading": "尚无自运",
-      "promptDescription": "立一 cron 自运，依期行君之 Prompt，如更漏不爽。"
+      "promptDescription": "立一 cron 自运，依期行君之 Prompt，如更漏不爽。",
+      "remoteHeading": "{{device}} 尚未设自动之务"
     },
     "template": {
       "useTemplate": "初学指南",
@@ -20914,7 +21044,8 @@
         "pr": "PR 自运",
         "web": "Web 寻",
         "params": "可自订"
-      }
+      },
+      "dialogTitle": "依式新建自动化"
     },
     "projectAutomation": {
       "import": {
@@ -20943,7 +21074,10 @@
       "edit": "修",
       "enable": "启",
       "disable": "停",
-      "delete": "删"
+      "delete": "删",
+      "moreCreateOptionsAria": "余法新建",
+      "newBlankAutomation": "新建素规",
+      "createFromTemplate": "依式新建…"
     },
     "list": {
       "filterAria": "筛（状态：{{status}}）",
@@ -20962,7 +21096,9 @@
         "openConfigFailed": "启卷未成",
         "reload": "重载",
         "reloadAria": "重载案之自运设置",
-        "teammate": "{{name}} · 同伴"
+        "teammate": "{{name}} · 同伴",
+        "copyConfigPath": "录配置之径",
+        "copyConfigPathAria": "录自动配置之径"
       },
       "promote": {
         "menu": "升为案之自运",
@@ -20986,7 +21122,15 @@
         "demote": "去而留私本",
         "demoteSuccess": "已去案之自运，留为私差"
       },
-      "resizeAria": "调差事录之宽"
+      "resizeAria": "调差事录之宽",
+      "deviceOfflineCached": "{{device}} 今方离席 · 仅览旧录",
+      "searchPlaceholder": "检索自动化…",
+      "searchAria": "检索自动化",
+      "clearSearchAria": "清检索",
+      "clearSearch": "清检索",
+      "noSearchResults": "无相契之自动化",
+      "markAllRead": "皆阅",
+      "markAllReadTitle": "尽标此列未阅之绩为已阅"
     },
     "cell": {
       "subtitlePaused": "已暂止",
@@ -21004,7 +21148,8 @@
         "rename": "易名",
         "resume": "复行",
         "pause": "暂止",
-        "deleteAutomation": "删自运"
+        "deleteAutomation": "删自运",
+        "duplicate": "誊录至他器…"
       },
       "tagWebhook": "Webhook",
       "tagPluginEvent": "法器之事"
@@ -21021,7 +21166,22 @@
         "pause": "暂止",
         "deleteAutomation": "删自运"
       },
-      "openWorkdirFailed": "启卷匣未成"
+      "openWorkdirFailed": "启卷匣未成",
+      "deviceOfflineBanner": "{{device}} 今方离席，俟复联乃可行、改、止、删。",
+      "copyRemotePathTitle": "录远机之径：{{path}}",
+      "remotePathCopied": "径已录",
+      "remotePathCopyFailed": "录径未成",
+      "selectPrompt": "择左列自动化以览详录",
+      "moreActionsAria": "余务",
+      "brief": {
+        "promptLabel": "敕令",
+        "scriptLabel": "脚本",
+        "precheckOnly": "已设前验",
+        "hasPrecheck": "前验",
+        "modelLabel": "模型：",
+        "precheckCommandLabel": "前验脚本：",
+        "workdirLabel": "目录："
+      }
     },
     "runs": {
       "boundPluginEngineRecovery": "自运未能用法器引擎而行。展开错误详情，可察其故。",
@@ -21091,7 +21251,21 @@
         "stderr": "stderr",
         "truncated": "所出已截",
         "noOutput": "无所出"
-      }
+      },
+      "sparkbarAria": "近次行迹",
+      "filterAria": "筛录行迹",
+      "filter": {
+        "all": "全录",
+        "actionable": "有成",
+        "actionableCount": "有成 ({{count}})",
+        "failed": "失利",
+        "failedCount": "失利 ({{count}})",
+        "showAll": "览全录"
+      },
+      "filterEmpty": "此筛下无行迹",
+      "skippedGroupSummary": "连略 {{count}} 次（{{start}} – {{end}}）",
+      "expandSkippedGroup": "展卷",
+      "collapseSkippedGroup": "合卷"
     },
     "editor": {
       "reviewModelReadFailed": "未能读取自动化模型设置，请关闭编辑器后重开再试。",
@@ -21192,7 +21366,8 @@
         "configFeishu": "设飞书机器人",
         "finishSendToGroup": "发到群聊",
         "groupPickerPlaceholder": "选择群聊",
-        "groupSenderAssistant": "@Cindy"
+        "groupSenderAssistant": "@Cindy",
+        "device": "行机"
       },
       "runSession": {
         "label": "行之差事",
@@ -21259,7 +21434,8 @@
             "requestFailed": "请之未成"
           }
         },
-        "browse": "择脚本之卷（亦可径拖入输入框）"
+        "browse": "择脚本之卷（亦可径拖入输入框）",
+        "remoteTestDisabled": "前置之试与 AI 撰术，须于彼机本处行之。"
       },
       "validation": {
         "nameRequired": "请填名",
@@ -21508,7 +21684,9 @@
         "timed": "定时",
         "event": "事"
       },
-      "runSettings": "运行设置"
+      "runSettings": "运行设置",
+      "deviceOfflineWarning": "{{device}} 今方离席，草稿已存，俟复联即可落定。",
+      "remoteWorkingDirPlaceholder": "书或贴彼机目录之径"
     },
     "chips": {
       "selectProject": "择案",
@@ -21600,7 +21778,11 @@
       "renameFailed": "易名未成：{{error}}",
       "deleteFailed": "删之未成：{{error}}",
       "restartFailed": "重启未成：{{error}}",
-      "pluginDraftIgnoredFormOpen": "「{{name}}」请君立自运，然今有自运之表方修。君所填者已留；存之或阖之后，请再点一次。"
+      "pluginDraftIgnoredFormOpen": "「{{name}}」请君立自运，然今有自运之表方修。君所填者已留；存之或阖之后，请再点一次。",
+      "markedAllRead": "已尽标未阅之绩为已阅",
+      "markAllReadFailed": "标阅未遂",
+      "markAllReadPartial": "已标 {{processed}} 条为阅，{{failed}} 项未遂",
+      "hydrateFailed": "取自动化详录未遂：{{error}}"
     },
     "deleteDialog": {
       "title": "删自运「{{name}}」？",
@@ -21799,7 +21981,8 @@
         "reconnectConfirmHint": "此举将占一名额并生新受信之址。请以新址与密钥更设发信方。",
         "reconnectFailed": "暂未能重连，请察所余名额后再试。"
       },
-      "pluginTitle": "法器之事触发"
+      "pluginTitle": "法器之事触发",
+      "remoteManageHint": "Webhook 密钥与更址诸事，须于彼机亲理。"
     },
     "pause": {
       "prBarTitle": "暂歇之 PR 循察凡 {{count}} 条",
@@ -21848,6 +22031,31 @@
       "RATE_LIMITED": "发得太频繁。",
       "UNKNOWN": "未能确认是否已送达群聊。",
       "FAILED": "群聊服务未接受本次发送。"
+    },
+    "devicePicker": {
+      "heading": "行机之择",
+      "ariaLabel": "择机之域：{{device}}",
+      "allDevices": "诸机咸列",
+      "thisComputer": "本机",
+      "thisComputerNamed": "本机（{{name}}）",
+      "offline": "离席",
+      "revoked": "无权控之",
+      "revokedHint": "{{name}} 已闭远控之权。",
+      "loadFailedShort": "取之未成",
+      "deviceLoadFailed": "此机自动之务未能得览。",
+      "deviceEmptyInFilter": "此筛无务",
+      "retry": "重试",
+      "offlineActionHint": "此机离席，俟其复联乃可施为。",
+      "offlineStateTitle": "{{device}} 今方离席",
+      "offlineStateDesc": "俟此机复联，自动之务将自同。",
+      "errorStateTitle": "未能取 {{device}} 之自动务",
+      "loadingDevice": "方取 {{device}} 之自动务…",
+      "backToThisComputer": "归本机",
+      "onlineSection": "在席诸机",
+      "offlineSection": "离席诸机"
+    },
+    "duplicate": {
+      "nameCopy": "{{name}}（副本）"
     }
   },
   "issueTracker": {
@@ -22611,6 +22819,7 @@
       "managementApiUnavailable": "Hub 管理界面尚未就绪，请稍后再试",
       "invalidVisibility": "今之组织暂不支此可见之范围，请择公开发布",
       "unsupportedCapability": "连此机时暂不支此操作。",
+      "resultUnknown": "此操之果尚未可驗，請先刷新覆核，然後再試。",
       "default": "操作未成，请稍后再试"
     },
     "installPicker": {
@@ -23234,6 +23443,7 @@
       "moreSettings": "其余规制",
       "executionDeviceLabel": "行于何机",
       "thisComputer": "此机",
+      "leadComputer": "Lead 所在之机",
       "deviceOnline": "在线",
       "deviceNeedsUpdate": "版旧须更",
       "executionDeviceHint": "唯列同名籍、在线且已启远程控制之机。",
@@ -23241,7 +23451,8 @@
       "remoteDirLabel": "{{device}} 之工作目录",
       "remoteDirChat": "言谈",
       "remoteDirPath": "择目录",
-      "remoteDirChatHint": "于 {{device}} 立言谈差事，不系于案。",
+      "remoteDirChatHint": "Worker 于 {{device}} 自用新目录，不改诸案。",
+      "remoteDirProjectHint": "径改 {{device}} 之 {{project}}。他机暂不支持为 Worker 新立 worktree。",
       "remoteDirPathHint": "于 {{device}} 查验；不存则报谬，不以此机之目录代之。",
       "remoteDirInvalid": "请书 {{device}} 上之绝对路径。",
       "errors": {
@@ -23337,7 +23548,10 @@
       "emptyRepo": "仓库尚无任何提交，无从新立 worktree。Worker 将于 {{directory}} 作业。",
       "detachedHead": "分离 HEAD · {{sha}}",
       "directDetached": "将径于 {{project}} 之 {{branch}} 修之",
-      "loadFailed": "无从读案之目录。"
+      "loadFailed": "无从读案之目录。",
+      "remoteUnsupported": "未能核实远机支持 Worker 项目之设，未建 Worker。",
+      "fallbackDefault": "仍可于 Lead 默认目录建 Worker。",
+      "useDefault": "改用 Lead 默认目录"
     },
     "editWorker": {
       "title": "修 Worker",
@@ -23788,9 +24002,42 @@
         "emailSubject": "Cindy 退款之请 - {{orderId}}",
         "sendAction": "寄退款之请",
         "gmailFallbackDescription": "退款之请含订单信息。开 Gmail 则此信息将分享予 Google，续乎？",
-        "emailBody": "您好，欲请退还下列订单款项，烦请协助。\n\n订单号：{{orderId}}\n渠道交易号：{{providerTransactionId}}\n应用：{{application}}\n支付方式：{{paymentMethod}}\n实付金额：{{amount}}\n\n所遇之事：\n（请略述所遇之情）\n\n谨谢。",
+        "emailBody": "您好，欲请退还下列订单款项，烦请协助。\n\n订单号：{{orderId}}\n渠道交易号：{{providerTransactionId}}\n应用：{{application}}\n支付方式：{{paymentMethod}}\n实付金额：{{amount}}\n\n所遇之事：\n{{reason}}\n\n谨谢。",
         "fields": {
           "amount": "实付金额"
+        }
+      },
+      "refundRequest": {
+        "title": "请退款",
+        "progressTitle": "退款之进",
+        "viewAction": "观其进",
+        "description": "请略陈退款之由。核验既毕，款循原途而返，其果以书函告之。",
+        "reasonLabel": "退款之由",
+        "reasonPlaceholder": "如：误购、重付、功用不合所期",
+        "submit": "呈请",
+        "submitted": "退款之请已呈",
+        "submitFailed": "呈请未成，稍后再试",
+        "notAvailable": "此单今不可请退款",
+        "cancelAction": "撤其请",
+        "canceled": "退款之请已撤",
+        "cancelFailed": "撤请未成，稍后再试",
+        "status": {
+          "SUBMITTED": "退款审核中",
+          "WAITING_INVOICE_VOID": "待废发票",
+          "REFUNDING": "退款办理中",
+          "REFUNDED": "已退款",
+          "REJECTED": "退款未准",
+          "ESCALATED": "人工复核中",
+          "CANCELED": "已撤"
+        },
+        "statusHint": {
+          "SUBMITTED": "请已收，方核验，其果以书函告之。",
+          "WAITING_INVOICE_VOID": "此单已开发票，须先废之，事毕自当退款。",
+          "REFUNDING": "退款已发，待付款之途入账。",
+          "REFUNDED": "款已循原途而返。",
+          "REJECTED": "此请未准。若有疑，可补陈其由再请。",
+          "ESCALATED": "须人工再核，其果以书函告之。",
+          "CANCELED": "此请已撤。"
         }
       },
       "invoice": {

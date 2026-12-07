@@ -18,6 +18,11 @@ import {
   type OrcaWorkerRolesMutation,
 } from '@cindy/device-link';
 import { orcaWorkflowsForDevice } from '@/lib/makerTransport';
+import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { toast } from '@/lib/toast';
+import { remoteWorkerProjectFailure } from './collaborationErrors';
 import type { WorkerWorktreeRequest } from '../../../shared/orca-worker-project';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import * as Dialog from '@radix-ui/react-dialog';
@@ -27,13 +32,18 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 import { Select } from '@/components/ui/select';
 import { useModelPickerAgents } from '@/hooks/useAvailableAgents';
 import { usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
+import { useModelRouteDevices, type ModelRouteDevices } from '@/hooks/useModelRouteDevices';
+import { useSelectableDevices, type SelectableDevice } from '@/hooks/useControllableDevices';
 import { resolveActivePluginEngine, type PluginEngineSelection } from '@/lib/pluginEngineSelection';
 import type { PluginEngineEffort } from '../../../shared/pluginEngines';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { Check, ChevronDown, CircleAlert, Folder, Plus, TriangleAlert, X } from 'lucide-react';
+import { Check, ChevronDown, CircleAlert, Folder, MessageCircle, Plus, TriangleAlert, X } from 'lucide-react';
 import { AddRemoteProjectDialog } from '@/components/new-chat/AddRemoteProjectDialog';
+import { FolderPickerPopover, type FolderPickerOption, type FolderPickerDeviceScope } from '@/components/new-chat/FolderPickerPopover';
+import { useDeviceLinkProjects } from '@/hooks/useDeviceLinkProjects';
+import { getProjectPickerDisplayName, useProjectPickerOptions } from '@/hooks/useProjectPickerOptions';
 import {
   connectedProvidersForAgent,
   effectiveSourceIdForModel,
@@ -243,6 +253,8 @@ export interface CreateWorkerPopoverProps {
   requireWorkerPermissionModeSupport?: boolean;
   /** 允许把 Worker 放到同账号另一台电脑运行(SSH Lead 除外)。 */
   executionDevicesEnabled?: boolean;
+  /** Lead 所在电脑已解析；草稿没有 leadSessionId，不提供项目选择。 */
+  projectSelectionEnabled?: boolean;
   /**
    * Lead 的 Agent 所在电脑(远程供应商)：string = 那台电脑或分享，null / 缺省 = 任务所在电脑。
    * Worker 默认跟它，模型目录也先按它读(主进程不指定位置时同样让 Worker 跟 Lead)。
@@ -283,7 +295,21 @@ export interface CreateWorkerPopoverProps {
   } | null;
 }
 
-export function CreateWorkerPopover({
+export function CreateWorkerPopover(props: CreateWorkerPopoverProps) {
+  // A form belongs to one Lead, even if its parent keeps the popover mounted.
+  // Reset before rendering any model/directory hooks for a different Lead.
+  const key = JSON.stringify([props.deviceId ?? null, props.leadSessionId ?? null]);
+  return props.deviceId
+    ? <ControlledLeadWorkerForm key={key} {...props} />
+    : <CreateWorkerPopoverForm key={key} {...props} />;
+}
+
+function ControlledLeadWorkerForm(props: CreateWorkerPopoverProps) {
+  const { devices } = useSelectableDevices();
+  return <CreateWorkerPopoverForm {...props} controllerDevices={devices} />;
+}
+
+function CreateWorkerPopoverForm({
   leadSessionId,
   open,
   onClose,
@@ -296,6 +322,7 @@ export function CreateWorkerPopover({
   sshRemote,
   requireWorkerPermissionModeSupport = false,
   executionDevicesEnabled = false,
+  projectSelectionEnabled = true,
   leadAgentDeviceId,
   actualLeadAgentDeviceId,
   remoteAgentDevices,
@@ -306,7 +333,8 @@ export function CreateWorkerPopover({
   excludeBotId,
   excludeBotIds,
   companionLaunchContext,
-}: CreateWorkerPopoverProps) {
+  controllerDevices,
+}: CreateWorkerPopoverProps & { controllerDevices?: readonly SelectableDevice[] }) {
   const { t } = useTranslation();
   const { confirm: confirmDialog } = useConfirmDialog();
   const navigate = useNavigate();
@@ -368,6 +396,7 @@ export function CreateWorkerPopover({
   const leadFullAccess = isFullAccessLeadPermissionMode(leadPermissionMode);
   const [prefsRestored, setPrefsRestored] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [animateDismissal, setAnimateDismissal] = useState(false);
   const [submittingVoice, setSubmittingVoice] = useState(false);
   const submittingRef = useRef(false);
   const roleInputRef = useRef<HTMLInputElement>(null);
@@ -377,28 +406,55 @@ export function CreateWorkerPopover({
   const [executionAgentDevices, setExecutionAgentDevices] = useState<{
     deviceId: string; devices: Array<{ deviceId: string; name: string }>;
   } | null>(null);
-  const [remoteDirMode, setRemoteDirMode] = useState<'dialogue' | 'path'>('dialogue');
+  const [localExecutionAgentDevices, setLocalExecutionAgentDevices] = useState<ModelRouteDevices['devices']>();
+  const [requestedRemoteDirMode, setRemoteDirMode] = useState<'dialogue' | 'path'>('dialogue');
   const [remoteDir, setRemoteDir] = useState('');
   const [directoryPickerOpen, setDirectoryPickerOpen] = useState(false);
+  const [directoryPickerInitialMode, setDirectoryPickerInitialMode] = useState<'existing' | 'browse'>('existing');
+  const [executionProjectSnapshot, setExecutionProjectSnapshot] = useState<ExecutionProjectSnapshot>();
   const directoryTargetRef = useRef<{ deviceId: string | null; open: boolean; pickerOpen: boolean }>({ deviceId: null, open, pickerOpen: false });
-  directoryTargetRef.current = { deviceId: executionDeviceId, open, pickerOpen: directoryPickerOpen };
-  useEffect(() => { setDirectoryPickerOpen(false); }, [executionDeviceId, open]);
   // Worker 的 Agent 所在电脑(远程供应商)；null = 任务所在电脑。没有手动记忆时跟 Lead。
   const [agentDeviceId, setAgentDeviceId] = useState<string | null>(null);
   const dataOwnerId = getDataOwnerGeneration().dataOwnerId;
   const modelSelectionScope = workerModelSelectionScope(dataOwnerId, leadDeviceId ?? 'local');
   // 模型、供应商与能力按 Worker 的 Agent 实际运行的电脑读取：选了远程供应商读那台(或分享)，
   // 远程控制的 Lead 读它所在的电脑，选了运行设备则读运行设备。权限档始终跟 Lead 所在电脑走。
-  const workerHostDeviceId = executionDeviceId ?? leadDeviceId;
+  const controllerDeviceId = useCurrentAuthDeviceId();
+  // The selected execution id remains relative to the Lead, even for this controller.
+  // Read this computer's catalog locally instead of trying to open a link to itself.
+  const executionRunsHere = !!leadDeviceId && !!executionDeviceId && executionDeviceId === controllerDeviceId;
+  const executionDirectoryPathAllowed = !executionRunsHere || !isSidebarWindow();
+  const remoteDirMode = executionDirectoryPathAllowed ? requestedRemoteDirMode : 'dialogue';
+  const workerHostDeviceId = executionRunsHere ? undefined : (executionDeviceId ?? leadDeviceId);
   const deviceId = agentDeviceId ?? workerHostDeviceId ?? undefined;
   const catalogDeviceId = modelCatalogKey(deviceId, executionDeviceId ? undefined : catalogHostDeviceId);
   const executionDevice = executionDevices.find((d) => d.deviceId === executionDeviceId) ?? null;
-  const agentDevices = executionDeviceId
-    ? executionAgentDevices?.deviceId === executionDeviceId ? executionAgentDevices.devices : []
-    : remoteAgentDevices;
-  const localProjectEnabled =
-    !!leadSessionId && !leadDeviceId && !sshRemote && !executionDeviceId && !isSidebarWindow();
-  const project = useWorkerProjectSelection(open, leadSessionId, localProjectEnabled);
+  // The Lead supplies the execution candidates, but model and directory reads
+  // come from this controller. A third computer must also be reachable from here.
+  const canReadExecutionDevice = (id: string) =>
+    !leadDeviceId || id === controllerDeviceId || controllerDevices?.some((device) => device.deviceId === id && device.online) === true;
+  const executionDeviceUnavailable = !!executionDeviceId
+    && (!executionDevice?.supported || !canReadExecutionDevice(executionDeviceId));
+  // Keep the selection and its route, but detach every catalogue/directory reader
+  // until that execution computer becomes readable again. Never read the Lead as a fallback.
+  directoryTargetRef.current = { deviceId: executionDeviceId, open: open && !executionDeviceUnavailable, pickerOpen: directoryPickerOpen && !executionDeviceUnavailable };
+  // Only the selected readable computer participates in the recent-project read.
+  const executionProjectScope = JSON.stringify([owner, executionDeviceId]);
+  const readExecutionProjects = open && !!executionDeviceId && !executionRunsHere && !executionDeviceUnavailable;
+  const executionProjects = readExecutionProjects && executionProjectSnapshot?.scope === executionProjectScope
+    ? executionProjectSnapshot
+    : { projects: [], status: readExecutionProjects ? 'loading' as const : 'idle' as const, loading: readExecutionProjects };
+  const executionProjectRows = useMemo(() => executionProjects.status === 'error' ? [] : executionProjects.projects.map(project => ({
+    path: project.path,
+    name: project.name,
+    exists: !project.missing,
+  })), [executionProjects.projects, executionProjects.status]);
+  useEffect(() => { setDirectoryPickerOpen(false); }, [executionDeviceId, executionDeviceUnavailable, open]);
+  const agentDevices = executionRunsHere
+    ? localExecutionAgentDevices ?? []
+    : executionDeviceId
+      ? executionAgentDevices?.deviceId === executionDeviceId ? executionAgentDevices.devices : []
+      : remoteAgentDevices;
   const companionPickerEnabled = !leadDeviceId && !sshRemote;
   useEffect(() => {
     if (!open || !companionPickerEnabled || hasLoadedBotProfiles()) return;
@@ -521,7 +577,7 @@ export function CreateWorkerPopover({
   );
   // 面板常驻挂载：只在打开期间订阅引擎列表，关闭即停止。
   const pickerPluginEngines = usePickerPluginEngines({
-    enabled: open && pluginEnginesAllowed,
+    enabled: open && pluginEnginesAllowed && !executionDeviceUnavailable,
     hostDeviceId: workerHostDeviceId,
     rememberedDeviceIds: rememberedPluginDeviceIds,
   });
@@ -529,12 +585,12 @@ export function CreateWorkerPopover({
   const remoteDirInvalid =
     !!executionDevice && remoteDirMode === 'path' && !isAbsoluteRemoteDir(trimmedRemoteDir);
 
-  const ccCaps = useAgentCapabilities('claude-code', catalogDeviceId);
-  const codexCaps = useAgentCapabilities('codex', catalogDeviceId);
-  const piCaps = useAgentCapabilities('pi', catalogDeviceId);
-  const pickerAgents = useModelPickerAgents(agent, catalogDeviceId);
+  const ccCaps = useAgentCapabilities(executionDeviceUnavailable ? null : 'claude-code', catalogDeviceId);
+  const codexCaps = useAgentCapabilities(executionDeviceUnavailable ? null : 'codex', catalogDeviceId);
+  const piCaps = useAgentCapabilities(executionDeviceUnavailable ? null : 'pi', catalogDeviceId);
+  const pickerAgents = useModelPickerAgents(agent, catalogDeviceId, !executionDeviceUnavailable);
   const localProviders = useProviders();
-  const remoteProviders = useDeviceProviders(catalogDeviceId);
+  const remoteProviders = useDeviceProviders(executionDeviceUnavailable ? undefined : catalogDeviceId);
   // Agent 在另一台电脑运行时只能用那台允许被远程调用的供应商(那台是最终裁决方)。
   const providers = useMemo(
     () =>
@@ -555,6 +611,18 @@ export function CreateWorkerPopover({
   // 不跟着模型目录换到 Agent 所在电脑。这两位是整台电脑的协议位，用那台一定注册的 Claude Code
   // 读(Worker 选的 Agent 可能只装在 Agent 所在电脑上，按它读会读不到)。
   const hostCaps = useAgentCapabilities(leadDeviceId ? 'claude-code' : null, leadDeviceId);
+  const leadComputer = useDeviceLinkDeviceList()?.find(device => device.deviceId === leadDeviceId);
+  const projectTargetEnabled = projectSelectionEnabled && !!leadSessionId
+    && !sshRemote && !executionDeviceId && !isSidebarWindow() && !isSharedTaskPeer(leadDeviceId ?? '');
+  const projectEnabled = projectTargetEnabled && (!leadDeviceId
+    || (!hostCaps.loading && !hostCaps.error && hostCaps.capabilities?.supportsOrcaWorkerProject === true));
+  const project = useWorkerProjectSelection(open, leadSessionId, projectEnabled, {
+    deviceId: leadDeviceId,
+    active: projectTargetEnabled,
+    windows: leadComputer?.platform === 'win32',
+  });
+  // If a selected project loses its host capability, don't silently create in a different directory.
+  const projectCapabilityBlocked = !!leadDeviceId && projectTargetEnabled && !projectEnabled && project.explicitSelection;
   const taskHostCaps = leadDeviceId ? hostCaps.capabilities : activeCaps;
   const supportsWorkerPermissionModeSelection =
     !leadDeviceId || taskHostCaps?.supportsOrcaWorkerPermissionMode === true;
@@ -578,7 +646,8 @@ export function CreateWorkerPopover({
   // 能否给 Worker 单独选 Agent 所在电脑：本机任务恒可以；远程控制的任务要那台声明支持(老端会把
   // 字段静默丢掉)。跨设备 Worker 还要工作电脑声明独立 Agent 能力。
   const agentLocationSelectable =
-    agentDevices !== undefined
+    !executionDeviceUnavailable
+    && agentDevices !== undefined
     && sshRemote !== true
     && (!executionDeviceId || executionDevice?.supportsAgentDevice === true)
     && (!leadDeviceId || hostCaps.capabilities?.supportsOrcaWorkerAgentDevice === true);
@@ -646,7 +715,7 @@ export function CreateWorkerPopover({
       : undefined,
     [pluginEnginesAllowed, visiblePluginEngines, agentLocationSelectable, pickerPluginEngines.hasSources, pickerPluginEngines.readCatalogue, activePluginEngine],
   );
-  const modelGroupsAllowed = open
+  const modelGroupsAllowed = open && !executionDeviceUnavailable
     && (!leadDeviceId || taskHostCaps?.supportsOrcaWorkerModelGroup === true)
     && (!executionDeviceId || executionDevice?.supportsModelGroup === true);
   const localModelGroups = useModelGroups(modelGroupsAllowed && !workerHostDeviceId);
@@ -710,7 +779,7 @@ export function CreateWorkerPopover({
     visibilityVersion,
   ]);
   const currentModel = activeModels.find((m) => m.id === model);
-  const modelCatalogLoading = activeCapabilitiesState.loading || providersLoading;
+  const modelCatalogLoading = executionDeviceUnavailable || activeCapabilitiesState.loading || providersLoading;
   const remoteModelListBlocked =
     !!deviceId &&
     (activeCapabilitiesState.loading ||
@@ -1025,6 +1094,7 @@ export function CreateWorkerPopover({
       appliedLeadModelKeyRef.current = null;
       return;
     }
+    setAnimateDismissal(false);
     interactedRef.current = false;
     setPermissionChosen(false);
     setPermissionResetError(null);
@@ -1037,6 +1107,7 @@ export function CreateWorkerPopover({
     }
     setMoreSettingsOpen(false);
     setExecutionDeviceId(null);
+    setExecutionProjectSnapshot(undefined);
     setRemoteDirMode('dialogue');
     setRemoteDir('');
     setPrefsRestored(true);
@@ -1096,7 +1167,7 @@ export function CreateWorkerPopover({
     }
   }, [leadAgentDeviceId, executionDeviceId, modelGroup, open, pluginEngine, pluginEngineOrigin]);
 
-  // 可选运行设备：每次打开读一次；读不到就只有这台电脑，不提示错误。
+  // 可选运行设备：每次打开从 Lead 所在电脑读一次；读不到就沿用默认运行位置。
   useEffect(() => {
     if (!open || !executionDevicesEnabled) {
       setExecutionDevices([]);
@@ -1117,7 +1188,7 @@ export function CreateWorkerPopover({
   }, [executionDevicesEnabled, leadDeviceId, open]);
 
   useEffect(() => {
-    if (!open || !executionDeviceId || !executionDevice?.supportsAgentDevice) return;
+    if (!open || !executionDeviceId || executionDeviceUnavailable || executionRunsHere || !executionDevice?.supportsAgentDevice) return;
     let disposed = false;
     void window.electronAPI.deviceLink.invoke(executionDeviceId, ORCA_REMOTE_WORKER_MODELS_CHANNEL, [{}])
       .then((value) => {
@@ -1128,7 +1199,7 @@ export function CreateWorkerPopover({
       })
       .catch(() => { if (!disposed) setExecutionAgentDevices({ deviceId: executionDeviceId, devices: [] }); });
     return () => { disposed = true; };
-  }, [executionDevice?.supportsAgentDevice, executionDeviceId, open, remoteAgentDevices]);
+  }, [executionDevice?.supportsAgentDevice, executionDeviceId, executionDeviceUnavailable, executionRunsHere, open, remoteAgentDevices]);
 
   // 当前这份「上次选择」是不是任务所在的电脑自己记的(本机任务，或已读到被控端的记忆)。
   const hostPrefs =
@@ -1143,6 +1214,7 @@ export function CreateWorkerPopover({
       setModelGroup(null);
       setModelGroupOrigin(null);
       setExecutionDeviceId(next);
+      setExecutionProjectSnapshot(undefined);
       setSelectedBotKey((prev) => {
         if (!prev) return null;
         const expectedPrefix = next ? `${next}:` : 'local:';
@@ -1171,7 +1243,7 @@ export function CreateWorkerPopover({
   // 远程控制任务上 hostCaps 尚在读取时，先不要把 modelGroupsAllowed === false 当作已就绪/不支持，
   // 避免把刚恢复或跟随 Lead 的 modelGroup 立即清空或闪出「上次选择的模型不可用」。
   const hostCapsPending = Boolean(leadDeviceId && taskHostCaps === null && !hostCaps.error);
-  const modelGroupsLoaded = !hostCapsPending && (
+  const modelGroupsLoaded = !executionDeviceUnavailable && !hostCapsPending && (
     !modelGroupsAllowed
     || (workerHostDeviceId
       ? (remoteModelGroups.config !== null || remoteModelGroups.unsupported)
@@ -1181,8 +1253,8 @@ export function CreateWorkerPopover({
     && !!findModelGroupRoute(modelGroupsConfig, { type: 'route', id: modelGroup });
   const pluginEngineLoading = Boolean(
     pluginEngine && !activePluginEngine && pluginEnginesAllowed
-    && pickerPluginEngines.isDeviceSettled
-    && !pickerPluginEngines.isDeviceSettled(pluginEngine.deviceId ?? null),
+    && (executionDeviceUnavailable || (pickerPluginEngines.isDeviceSettled
+      && !pickerPluginEngines.isDeviceSettled(pluginEngine.deviceId ?? null))),
   );
   const restoredPluginEngineUnavailable =
     pluginEngineOrigin === 'restored'
@@ -1778,12 +1850,13 @@ export function CreateWorkerPopover({
   const canCreate =
     !resettingPermission &&
     (!selectedBotKey || !!selectedCompanion) &&
-    (!localProjectEnabled || project.ready) &&
+    (!projectEnabled || project.ready) && !projectCapabilityBlocked &&
     !isSubmitting &&
     companionGoalSatisfied &&
     activeRole.length >= 1 &&
     activeRole.length <= 32 &&
     !remoteDirInvalid &&
+    !executionDeviceUnavailable &&
     (!requireWorkerPermissionModeSupport || !remoteWorkerPermissionModeUnsupported) &&
     // 远端伙伴未显式改模型时由目标电脑按该伙伴自己的模型配置启动，不阻塞于远端通用目录。
     (usingCompanionDefaults
@@ -1874,6 +1947,20 @@ export function CreateWorkerPopover({
       }
     }
     setIsSubmitting(true);
+    const submitWorker = async (form: CreateWorkerForm) => {
+      try {
+        await onCreate(form);
+      } catch (error) {
+        const failure = leadDeviceId && projectEnabled && remoteWorkerProjectFailure(error, form);
+        if (!failure) throw error;
+        if (failure === 'directory') {
+          toast.error(t('orca.createWorker.errors.dirRejected', { device: leadComputer?.name || t('orca.createWorker.leadComputer') }));
+          await project.refreshRejectedDirectory();
+        } else {
+          toast.error(t('newChat.checkout.errors.missing'));
+        }
+      }
+    };
     const starterTaskKey = workerStarterTaskKey(activeRole);
     const rememberedTask =
       starterTaskKey && submittedTask === t(starterTaskKey) ? undefined : submittedTask;
@@ -2011,8 +2098,8 @@ export function CreateWorkerPopover({
           : undefined;
       persistSubmittedMemory(rememberedPluginRoute);
       try {
-        await onCreate({
-          ...(localProjectEnabled ? project.fields : {}),
+        await submitWorker({
+          ...(projectEnabled ? project.fields : {}),
           role: activeRole,
           ...(selectedCompanion ? { botId: selectedCompanion.id } : {}),
           ...(companionLaunchContext ? { carrySourceContext: effectiveCarrySourceContext } : {}),
@@ -2079,8 +2166,8 @@ export function CreateWorkerPopover({
         : (submitEffortMeta?.defaultEffort ?? undefined);
     try {
       const deferModelToCompanion = usingCompanionDefaults;
-      await onCreate({
-        ...(localProjectEnabled ? project.fields : {}),
+      await submitWorker({
+        ...(projectEnabled ? project.fields : {}),
         role: activeRole,
         ...(selectedCompanion ? { botId: selectedCompanion.id } : {}),
         agent,
@@ -2114,9 +2201,10 @@ export function CreateWorkerPopover({
     activePluginEngine,
     attachedSourceRoute,
     customModelGroup,
-    localProjectEnabled,
+    projectEnabled,
     modelGroupsAllowed,
     project.fields,
+    project.refreshRejectedDirectory,
     canCreate,
     prefs,
     modelSelectionScope,
@@ -2146,6 +2234,7 @@ export function CreateWorkerPopover({
     dataOwnerId,
     t,
     leadDeviceId,
+    leadComputer?.name,
     remoteRoles,
     selectedCompanion,
     usingCompanionDefaults,
@@ -2164,21 +2253,60 @@ export function CreateWorkerPopover({
     roleInputRef.current?.focus();
   }, [customTemplate]);
 
-  const hasMoreSettings = localProjectEnabled || executionDevices.length > 0;
+  const leadComputerLabel = leadDeviceId ? t('orca.createWorker.leadComputer') : t('orca.createWorker.thisComputer');
+  const thisComputerLabel = t('settings.remoteControl.v2.node.thisComputer');
+  const executionDeviceLabel = (device: ExecutionDeviceOption) =>
+    leadDeviceId && device.deviceId === controllerDeviceId ? `${device.name} · ${thisComputerLabel}` : device.name;
+  const pickExecutionDirectory = async (initialMode: 'existing' | 'browse' = 'existing') => {
+    if (executionDeviceUnavailable) return;
+    if (!executionRunsHere) {
+      setDirectoryPickerInitialMode(initialMode);
+      setDirectoryPickerOpen(true);
+      return;
+    }
+    const owner = getDataOwnerGeneration();
+    try {
+      const result = await window.electronAPI.showOpenDirectoryDialog();
+      const current = directoryTargetRef.current;
+      if (!isDataOwnerGenerationCurrent(owner) || !current.open || current.deviceId !== executionDeviceId) return;
+      if (!result.canceled && result.path) {
+        setRemoteDir(result.path);
+        setRemoteDirMode('path');
+      }
+    } catch {
+      if (isDataOwnerGenerationCurrent(owner) && directoryTargetRef.current.open
+        && directoryTargetRef.current.deviceId === executionDeviceId) {
+        toast.error(t('ccAgent.sidebar.selectFolderFailed'));
+      }
+    }
+  };
+  const selectExecutionProject = (path: string, option?: FolderPickerOption) => {
+    const current = directoryTargetRef.current;
+    if (!isDataOwnerGenerationCurrent(owner) || !current.open || current.deviceId !== executionDeviceId) return;
+    if (option && (executionRunsHere ? option.remoteDevice !== undefined : option.remoteDevice?.deviceId !== executionDeviceId)) return;
+    setRemoteDir(path);
+    setRemoteDirMode(path ? 'path' : 'dialogue');
+  };
+
+  const hasMoreSettings = projectEnabled || executionDevices.length > 0;
   // 需要用户处理的问题(项目目录读不到 / 已不存在、其他电脑上的目录无效)不能藏在收起的分区里。
   const moreSettingsNeedsAttention =
-    (localProjectEnabled
+    (projectEnabled
       && (project.failed === true || (!!project.context && !project.context.selected.exists)))
-    || remoteDirInvalid;
+    || remoteDirInvalid || executionDeviceUnavailable;
   const moreSettingsExpanded = moreSettingsOpen || moreSettingsNeedsAttention;
   const moreSettingsSummary = [
-    localProjectEnabled && project.context
+    projectEnabled && project.context
       ? project.sameProject
         ? t('orca.workerProject.current')
         : workerProjectName(project.context)
-      : null,
+      : executionDevice
+        ? remoteDirMode === 'dialogue'
+          ? t('newChat.folderPicker.dialogue')
+          : getProjectPickerDisplayName(remoteDir, executionProjects.projects, executionDevice.deviceId)
+        : null,
     executionDevices.length > 0
-      ? (executionDevice?.name ?? t('orca.createWorker.thisComputer'))
+      ? (executionDevice ? executionDeviceLabel(executionDevice) : leadComputerLabel)
       : null,
   ]
     .filter((part): part is string => !!part)
@@ -2186,12 +2314,16 @@ export function CreateWorkerPopover({
   const handleClose = useCallback(() => {
     if (submittingRef.current) return;
     if (taskVoiceRef.current.isBusy) void taskVoiceRef.current.cancel();
+    setAnimateDismissal(true);
     onClose();
   }, [onClose]);
 
   return (
     <><Dialog.Root open={open} onOpenChange={(next) => { if (!next) handleClose(); }}>
-      <Dialog.Portal>
+      {/* A successful create closes via the controlled open prop. Release the
+          overlay immediately, rather than depending on a background renderer
+          delivering animationend. Keep the normal dismissal animation. */}
+      {(open || animateDismissal) && <Dialog.Portal>
       <Dialog.Overlay
         className={cn('modal-scrim fixed inset-0 z-modal flex items-center justify-center', className)}
         // 遮罩不是拖拽区:标 drag 会把整块视口变成拖拽命中区,只给 500px 的 Content 挖洞,
@@ -2524,7 +2656,11 @@ export function CreateWorkerPopover({
               {savedModelUnavailable ? (
                 <CircleAlert size={14} className="shrink-0 text-[var(--error-fg)]" aria-hidden />
               ) : null}
-              <ModelSelector
+              {executionDeviceUnavailable ? (
+                <Button type="button" size="sm" variant="secondary" disabled>
+                  {t('settings.remote.deviceUnavailable')}
+                </Button>
+              ) : <ModelSelector
                 purpose="task-config"
                 openRequest={modelPickerOpenRequest}
                 onOpenRequestConsumed={(request) => setModelPickerOpenRequest((pending) => pending === request ? 0 : pending)}
@@ -2612,7 +2748,7 @@ export function CreateWorkerPopover({
                 onFastModeChange={
                   !(agent === 'codex' || agent === 'pi') ? undefined : updateFast
                 }
-              />
+              />}
               <VoiceInputButton
                 {...taskVoice.buttonProps}
                 disabled={isSubmitting || submittingVoice}
@@ -2626,6 +2762,11 @@ export function CreateWorkerPopover({
           className="-mt-2 mb-4"
         />
         {permissionResetError && <ErrorNotice message={t(permissionResetError)} />}
+        {projectCapabilityBlocked && <ErrorNotice
+          role="status"
+          message={t('orca.workerProject.remoteUnsupported')}
+          actions={<Button size="sm" variant="secondary" tone="quiet" onClick={project.useDefault}>{t('orca.workerProject.useDefault')}</Button>}
+        />}
         {!restoredPluginEngineUnavailable && !restoredModelGroupUnavailable && !activePluginEngine && !customModelGroup && !pluginEngineLoading && !customModelGroupLoading && noAvailableLocalModels ? (
           <p className="-mt-2 mb-4 text-12 leading-snug text-[var(--error-fg)]" role="status">
             {t('orca.createWorker.noAvailableModels', {
@@ -2681,18 +2822,29 @@ export function CreateWorkerPopover({
             </button>
             {moreSettingsExpanded ? (
               <div id={moreSettingsId} className="pl-5 pt-2">
-                {localProjectEnabled && <WorkerProjectField selection={project} disabled={isSubmitting} />}
+                {projectEnabled && <WorkerProjectField
+                  selection={project}
+                  disabled={isSubmitting}
+                  remoteDevice={leadDeviceId ? { deviceId: leadDeviceId, deviceName: leadComputer?.name ?? leadDeviceId } : undefined}
+                />}
 
                 {/* 工作电脑与 Agent 所在电脑独立选择。 */}
                 {executionDevices.length > 0 ? (
                   <ExecutionDeviceField
                     devices={executionDevices}
+                    leadComputerLabel={leadComputerLabel}
+                    deviceLabel={executionDeviceLabel}
+                    canReadDevice={canReadExecutionDevice}
                     selectedId={executionDevice?.deviceId ?? null}
                     onSelect={selectExecutionDevice}
                     dirMode={remoteDirMode}
+                    executionRunsHere={executionRunsHere}
+                    allowDirectoryPath={executionDirectoryPathAllowed}
                     onDirModeChange={setRemoteDirMode}
                     dir={remoteDir}
-                    onPickDirectory={() => setDirectoryPickerOpen(true)}
+                    onPickDirectory={(initialMode) => void pickExecutionDirectory(initialMode)}
+                    onSelectProject={selectExecutionProject}
+                    projects={executionProjects}
                     dirInvalid={remoteDirInvalid && trimmedRemoteDir.length > 0}
                   />
                 ) : null}
@@ -2716,24 +2868,54 @@ export function CreateWorkerPopover({
         </Button>
       </Dialog.Content>
       </Dialog.Overlay>
-      </Dialog.Portal>
+      </Dialog.Portal>}
     </Dialog.Root>
-    {executionDeviceId ? <AddRemoteProjectDialog
+    {readExecutionProjects && executionDeviceId && (
+      <RemoteExecutionProjectReader
+        key={executionProjectScope}
+        scope={executionProjectScope}
+        deviceId={executionDeviceId}
+        deviceName={executionDevice?.name ?? null}
+        onChange={setExecutionProjectSnapshot}
+      />
+    )}
+    {open && executionRunsHere && agentLocationSelectable
+      ? <LocalExecutionAgentDevices onChange={setLocalExecutionAgentDevices} />
+      : null}
+    {open && directoryPickerOpen && executionDeviceId && !executionRunsHere && !executionDeviceUnavailable ? <AddRemoteProjectDialog
       open={open && directoryPickerOpen}
       onOpenChange={setDirectoryPickerOpen}
       initialDeviceId={executionDeviceId}
       fixedDeviceId={executionDeviceId}
+      initialMode={directoryPickerInitialMode}
+      existingDeviceProjects={{
+        deviceId: executionDeviceId,
+        loading: executionProjects.loading,
+        rows: executionProjectRows,
+      }}
       title={t('orca.createWorker.remoteDirLabel', { device: executionDevice?.name })}
       confirmText={t('newChat.folderPicker.selectFolder')}
       onProjectAdded={(target) => {
         const current = directoryTargetRef.current;
-        if (!current.open || !current.pickerOpen || target.kind !== 'device-link' || target.deviceId !== current.deviceId) return;
+        if (!isDataOwnerGenerationCurrent(owner) || !current.open || !current.pickerOpen || target.kind !== 'device-link' || target.deviceId !== current.deviceId) return;
         setRemoteDir(target.path);
         setRemoteDirMode('path');
       }}
     /> : null}</>
   );
 }
+
+/** 选中控制端本机时才订阅这台电脑的来源名单；不用 B 的目录，也不向自己开远程连接。 */
+const LocalExecutionAgentDevices = memo(function LocalExecutionAgentDevices({
+  onChange,
+}: {
+  onChange: (devices: ModelRouteDevices['devices']) => void;
+}) {
+  const { devices } = useModelRouteDevices({ controlledDeviceId: null, leadAgentDeviceId: null });
+  useEffect(() => { onChange(devices); }, [devices, onChange]);
+  useEffect(() => () => onChange(undefined), [onChange]);
+  return null;
+});
 
 const FIELD_LABEL_CLASS =
   'mb-2 text-12 font-medium uppercase tracking-[0.5px] text-[var(--text-tertiary)]';
@@ -2753,58 +2935,64 @@ function choiceChipClass(checked: boolean): string {
 /** 运行设备下拉选择 + 选了其他电脑时的工作目录(对话 / 指定目录)。 */
 function ExecutionDeviceField({
   devices,
+  leadComputerLabel,
+  deviceLabel,
+  canReadDevice,
   selectedId,
   onSelect,
   dirMode,
+  executionRunsHere,
+  allowDirectoryPath,
   onDirModeChange,
   dir,
   onPickDirectory,
+  onSelectProject,
+  projects,
   dirInvalid,
 }: {
   devices: ExecutionDeviceOption[];
+  leadComputerLabel: string;
+  deviceLabel: (device: ExecutionDeviceOption) => string;
+  canReadDevice: (id: string) => boolean;
   selectedId: string | null;
   onSelect: (deviceId: string | null) => void;
   dirMode: 'dialogue' | 'path';
+  executionRunsHere: boolean;
+  allowDirectoryPath: boolean;
   onDirModeChange: (mode: 'dialogue' | 'path') => void;
   dir: string;
-  onPickDirectory: () => void;
+  onPickDirectory: (initialMode?: 'existing' | 'browse') => void;
+  onSelectProject: (path: string, option?: FolderPickerOption) => void;
+  projects: ExecutionProjectRead;
   dirInvalid: boolean;
 }) {
   const { t } = useTranslation();
   const selected = devices.find((d) => d.deviceId === selectedId) ?? null;
+  const pathAllowed = selected?.supported && canReadDevice(selected.deviceId) && allowDirectoryPath;
+  const localProjectsAvailable = pathAllowed && executionRunsHere
+    && !!window.electronAPI.localDb?.recentWorkdirs?.list
+    && !!window.electronAPI.localDb?.projectAliases?.list
+    && !!window.electronAPI.localDb?.projectAliases?.onChanged;
+  const remoteProjectsAvailable = pathAllowed && !executionRunsHere
+    && (projects.status === 'loading' || projects.status === 'ready');
+  const pickerProps = { dir, dirMode, dirInvalid, onSelectProject, deviceName: selected?.name ?? '' };
   return (
     <div className="mb-4 grid gap-3" data-testid="worker-execution-device">
-      <div>
-        <div className={FIELD_LABEL_CLASS}>{t('orca.createWorker.executionDeviceLabel')}</div>
-        <Select
-          className="w-full"
-          label={t('orca.createWorker.executionDeviceLabel')}
-          value={selected?.deviceId ?? '__this_computer__'}
-          truncateOptions
-          options={[
-            { value: '__this_computer__', label: t('orca.createWorker.thisComputer') },
-            ...devices.map((device) => ({
-              value: device.deviceId,
-              label: device.name,
-              disabled: !device.supported,
-              endAdornment: (
-                <span className="text-11 font-normal text-[var(--text-secondary)]">
-                  {device.supported
-                    ? t('orca.createWorker.deviceOnline')
-                    : t('orca.createWorker.deviceNeedsUpdate')}
-                </span>
-              ),
-            })),
-          ]}
-          onValueChange={(value) => onSelect(value === '__this_computer__' ? null : value)}
+      {selected && localProjectsAvailable ? (
+        <LocalExecutionProjectPicker key={selected.deviceId} {...pickerProps} />
+      ) : selected && remoteProjectsAvailable ? (
+        <ExecutionProjectPicker
+          key={selected.deviceId}
+          {...pickerProps}
+          options={projects.projects}
+          deviceScope={{
+            deviceId: selected.deviceId,
+            deviceName: selected.name,
+            status: projects.status === 'loading' ? 'loading' : 'ready',
+          }}
+          onBrowse={() => onPickDirectory('browse')}
         />
-        <p className="mt-1.5 text-11 leading-snug text-[var(--text-secondary)]">
-          {selected
-            ? t('orca.createWorker.executionDeviceRemoteHint', { device: selected.name })
-            : t('orca.createWorker.executionDeviceHint')}
-        </p>
-      </div>
-      {selected ? (
+      ) : selected ? (
         <div>
           <div className={NAMED_FIELD_LABEL_CLASS}>
             {t('orca.createWorker.remoteDirLabel', { device: selected.name })}
@@ -2817,23 +3005,25 @@ function ExecutionDeviceField({
             <button
               type="button"
               role="radio"
+              disabled={!canReadDevice(selected.deviceId)}
               aria-checked={dirMode === 'dialogue'}
               className={choiceChipClass(dirMode === 'dialogue')}
               onClick={() => onDirModeChange('dialogue')}
             >
               {t('orca.createWorker.remoteDirChat')}
             </button>
-            <button
+            {allowDirectoryPath ? <button
               type="button"
               role="radio"
+              disabled={!canReadDevice(selected.deviceId)}
               aria-checked={dirMode === 'path'}
               className={choiceChipClass(dirMode === 'path')}
               onClick={() => onDirModeChange('path')}
             >
               {t('orca.createWorker.remoteDirPath')}
-            </button>
+            </button> : null}
           </div>
-          {dirMode === 'path' ? (
+          {allowDirectoryPath && dirMode === 'path' ? (
             <button
               type="button"
               className={cn(
@@ -2843,14 +3033,15 @@ function ExecutionDeviceField({
                   : 'border-[var(--border-default)] focus:border-[var(--text-secondary)]',
               )}
               aria-label={t('orca.createWorker.remoteDirLabel', { device: selected.name })}
+              disabled={!canReadDevice(selected.deviceId)}
               aria-invalid={dirInvalid}
-              onClick={onPickDirectory}
+              onClick={() => onPickDirectory()}
             >
               <Folder size={16} className="shrink-0 text-[var(--text-secondary)]" />
               <span className="min-w-0 truncate">{dir || t('newChat.folderPicker.selectFolder')}</span>
             </button>
           ) : null}
-          <p
+          {(!executionRunsHere || dirMode !== 'path' || dirInvalid) && <p
             className={cn(
               'mt-1.5 text-11 leading-snug',
               dirInvalid ? 'text-[var(--error-fg)]' : 'text-[var(--text-secondary)]',
@@ -2862,9 +3053,136 @@ function ExecutionDeviceField({
               : dirMode === 'dialogue'
                 ? t('orca.createWorker.remoteDirChatHint', { device: selected.name })
                 : t('orca.createWorker.remoteDirPathHint', { device: selected.name })}
-          </p>
+          </p>}
         </div>
       ) : null}
+      <div>
+        <div className={FIELD_LABEL_CLASS}>{t('orca.createWorker.executionDeviceLabel')}</div>
+        <Select
+          className="w-full"
+          label={t('orca.createWorker.executionDeviceLabel')}
+          value={selected?.deviceId ?? '__this_computer__'}
+          truncateOptions
+          options={[
+            { value: '__this_computer__', label: leadComputerLabel },
+            ...devices.map((device) => ({
+              value: device.deviceId,
+              label: deviceLabel(device),
+              disabled: !device.supported || !canReadDevice(device.deviceId),
+              endAdornment: (
+                <span className="text-11 font-normal text-[var(--text-secondary)]">
+                  {!device.supported
+                    ? t('orca.createWorker.deviceNeedsUpdate')
+                    : canReadDevice(device.deviceId)
+                      ? t('orca.createWorker.deviceOnline')
+                      : t('settings.remote.deviceUnavailable')}
+                </span>
+              ),
+            })),
+          ]}
+          onValueChange={(value) => onSelect(value === '__this_computer__' ? null : value)}
+        />
+        <p className="mt-1.5 text-11 leading-snug text-[var(--text-secondary)]">
+          {selected
+            ? !canReadDevice(selected.deviceId)
+              ? t('settings.remote.deviceUnavailable')
+              : t('orca.createWorker.executionDeviceRemoteHint', { device: selected.name })
+            : t('orca.createWorker.executionDeviceHint')}
+        </p>
+      </div>
     </div>
   );
+}
+
+type ExecutionProjectPickerProps = {
+  dir: string;
+  deviceName: string;
+  dirMode: 'dialogue' | 'path';
+  dirInvalid: boolean;
+  onSelectProject: (path: string, option?: FolderPickerOption) => void;
+  options: readonly FolderPickerOption[];
+  deviceScope?: FolderPickerDeviceScope;
+  onBrowse?: () => void;
+};
+
+function LocalExecutionProjectPicker(props: Omit<ExecutionProjectPickerProps, 'options'>) {
+  const options = useProjectPickerOptions();
+  return <ExecutionProjectPicker {...props} options={options} />;
+}
+
+function ExecutionProjectPicker({
+  dir, deviceName, dirMode, dirInvalid, onSelectProject, options, deviceScope, onBrowse,
+}: ExecutionProjectPickerProps) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const Icon = dirMode === 'dialogue' ? MessageCircle : Folder;
+  const label = dirMode === 'dialogue'
+    ? t('newChat.folderPicker.dialogue')
+    : getProjectPickerDisplayName(dir, options, deviceScope?.deviceId) ?? t('newChat.folderPicker.selectFolder');
+  return (
+    <div>
+      <div className={NAMED_FIELD_LABEL_CLASS}>{t('orca.workerProject.label')}</div>
+      <FolderPickerPopover
+        open={open}
+        onOpenChange={setOpen}
+        onSelect={(path, _source, option) => onSelectProject(path, option)}
+        projectOptions={options}
+        deviceScope={deviceScope}
+        allowDialogue
+        allowRemove={false}
+        staticProjectIcons
+        alwaysShowProjectSearch
+        onAddRemoteProject={onBrowse}
+        align="start"
+      >
+        <button
+          type="button"
+          aria-label={t('orca.workerProject.label')}
+          aria-invalid={dirInvalid}
+          className={cn(
+            'flex min-h-8 max-w-full items-center gap-2 rounded-full border px-3 text-13 text-[var(--text-primary)] hover:bg-[var(--surface-hover)]',
+            dirInvalid ? 'border-[var(--error-fg)]' : 'border-[var(--border-default)]',
+          )}
+        >
+          <Icon size={14} className="shrink-0" />
+          <span className="truncate">{label}</span>
+          <ChevronDown size={12} className="shrink-0" />
+        </button>
+      </FolderPickerPopover>
+      <p role={dirInvalid ? 'status' : undefined} className={cn('mt-1.5 text-12 leading-snug', dirInvalid ? 'text-[var(--error-fg)]' : 'text-[var(--text-secondary)]')}>
+        {dirInvalid
+          ? t('orca.createWorker.remoteDirInvalid', { device: deviceName })
+          : dirMode === 'dialogue'
+            ? t('orca.createWorker.remoteDirChatHint', { device: deviceName })
+            : t('orca.createWorker.remoteDirProjectHint', { device: deviceName, project: label })}
+      </p>
+    </div>
+  );
+}
+
+type ExecutionProjectRead = Pick<ReturnType<typeof useDeviceLinkProjects>, 'projects' | 'status' | 'loading'>;
+type ExecutionProjectSnapshot = ExecutionProjectRead & { scope: string };
+
+// Stay mounted while the selected computer is readable, even if More Settings
+// or the project dropdown closes. Neither ordinary local Workers nor unavailable
+// devices mount this reader.
+function RemoteExecutionProjectReader({
+  scope, deviceId, deviceName, onChange,
+}: {
+  scope: string;
+  deviceId: string;
+  deviceName: string | null;
+  onChange: (snapshot: ExecutionProjectSnapshot) => void;
+}) {
+  // Control revocation removes the mirror before the shared device directory's
+  // asynchronous refresh settles. Do not treat that invalidation as a reconnect.
+  const controlRemoved = useSyncExternalStore(
+    remoteProjectsStore.subscribe,
+    () => remoteProjectsStore.wasDeviceExplicitlyRemoved(deviceId),
+  );
+  const { projects, status, loading } = useDeviceLinkProjects(deviceId, deviceName, !controlRemoved);
+  useEffect(() => {
+    onChange({ scope, projects, status, loading });
+  }, [scope, projects, status, loading, onChange]);
+  return null;
 }

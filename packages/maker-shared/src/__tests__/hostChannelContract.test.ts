@@ -2,6 +2,10 @@ import { describe, it, expect } from 'vitest';
 import { HOST_CONTRACT_CHANNELS, createHostChannelHandlers } from '../hostChannelContract';
 
 describe('HOST_CONTRACT_CHANNELS', () => {
+  it('keeps dedicated terminal channels out of the generic contract', () => {
+    expect(HOST_CONTRACT_CHANNELS.some(channel => channel.desktopChannel.startsWith('terminal:'))).toBe(false);
+  });
+
   it('has unique desktop channels and web paths', () => {
     const desktopChannels = HOST_CONTRACT_CHANNELS.map(c => c.desktopChannel);
     const webPaths = HOST_CONTRACT_CHANNELS.map(c => c.webPath);

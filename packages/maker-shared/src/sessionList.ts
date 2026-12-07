@@ -1073,6 +1073,15 @@ export function isImSidebarSession(
   return getImSidebarSessionChannel(session) !== null;
 }
 
+/** A personal WeCom task with a selected project stays in that project's visible group. */
+export function belongsInImSidebarGroup(
+  session: Pick<RemoteSessionListSessionLike, 'source' | 'imChannel' | 'companion' | 'workspaceKind'>,
+  inProjectGroup: boolean,
+): boolean {
+  if (inProjectGroup && session.source === 'wecom' && session.workspaceKind === 'project') return false;
+  return isImSidebarSession(session);
+}
+
 /**
  * 旧伙伴例行任务专线(`source='bot'`、`companion.role='routine'`)按例行规则归组,与桌面
  * getAutomationSidebarGroupInfo 同口径;旧主机不带 routineId 时返回 null,维持逐条显示。

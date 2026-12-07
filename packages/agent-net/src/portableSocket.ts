@@ -60,6 +60,12 @@ const EARLY_DATAGRAMS = 32;
  * instead of waiting out the full 3 s handshake deadline.
  */
 const REMEMBERED_CANDIDATE_DIAL_MS = 350;
+/**
+ * Relayed peer Noise handshake timeout ladder: stays at the transport default (3 s) on normal networks,
+ * widening to 6 s and 10 s across redials or when relay RTT is already >= 500 ms (e.g. flight/satellite Wi-Fi).
+ */
+const RELAY_DIAL_TIMEOUT_LADDER_MS = [3_000, 6_000, 10_000] as const;
+const RELAY_DIAL_HIGH_RTT_MS = 500;
 /** Declared with session support between devices of one account: presence travels on the session (`presence` message). */
 const SESSION_PRESENCE_FEATURE = 'presence-v1';
 /**
@@ -189,6 +195,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private reconnect: ReturnType<typeof setTimeout> | null = null;
   private generation = 0;
   private retryMs = 500;
+  private relayConnectAttempts = 0;
   private duplicateIdentityCooldown = false;
   private replacementStreak = 0;
   private replacedReconnectUntil = 0;
@@ -550,6 +557,13 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     else this.peerPathPreferences.set(deviceId, preference);
     this.peers.get(deviceId)?.channel.setPathPreference?.(preference);
   }
+  private relayDialTimeoutMs(deviceId: string): number | undefined {
+    const step = this.redialSteps.get(deviceId) ?? 0;
+    const rtt = this.transport?.relayUdpRttMs?.() ?? this.transport?.relayRoute?.()?.rttMs;
+    const highRtt = typeof rtt === 'number' && rtt >= RELAY_DIAL_HIGH_RTT_MS;
+    const tier = Math.min(RELAY_DIAL_TIMEOUT_LADDER_MS.length - 1, step + (highRtt ? 1 : 0));
+    return tier === 0 ? undefined : RELAY_DIAL_TIMEOUT_LADDER_MS[tier];
+  }
   async dial(deviceId: string): Promise<void> {
     if (this.closed || this.peers.has(deviceId)) return;
     const existing = this.dialing.get(deviceId); if (existing) return existing;
@@ -560,8 +574,11 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     }
     const lan = this.lanCandidates.get(deviceId);
     const remembered = lan !== undefined && this.rememberedCandidates.has(deviceId);
+    const relayTimeoutMs = this.relayDialTimeoutMs(deviceId);
     const entry: RosterEntry = { id: keyHex(key), dial: { relayId: deviceId,
-      ...(lan ? { udp: lan, preferUdp: true, ...(remembered ? { timeoutMs: REMEMBERED_CANDIDATE_DIAL_MS } : {}) } : {}) } };
+      ...(lan
+        ? { udp: lan, preferUdp: true, ...(remembered ? { timeoutMs: REMEMBERED_CANDIDATE_DIAL_MS } : {}) }
+        : (relayTimeoutMs !== undefined ? { timeoutMs: relayTimeoutMs } : {})) } };
     const connect = async () => {
       try { return await this.transport.connect(entry); }
       catch (error) {
@@ -573,7 +590,8 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         if (!lan || !this.uplink || !this.authorized(deviceId) || keyHex(this.transportKey(deviceId)!) !== entry.id) throw error;
         // A remembered LAN address may belong to the previous network. Retire
         // only that candidate and retry this peer through its authenticated relay.
-        return this.transport.connect({ id: entry.id, dial: { relayId: deviceId } });
+        return this.transport.connect({ id: entry.id, dial: { relayId: deviceId,
+          ...(relayTimeoutMs !== undefined ? { timeoutMs: relayTimeoutMs } : {}) } });
       }
     };
     const uplink = this.uplink;
@@ -872,6 +890,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (this.closed) return;
     this.transport?.networkChanged?.();
     if (!this.uplink) this.reconnectRelayNow(false);
+    else this.uplink.probeRelay?.();
   }
   /** Updates the STUN server list (e.g. peer official region STUN discovered asynchronously). */
   setStunServers(servers: readonly string[]): void {
@@ -897,6 +916,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
    */
   replaceRelayConnection(): void {
     if (this.closed) return;
+    this.retryMs = 500;
     this.transport?.networkChanged?.();
     const old = this.uplink;
     if (old) {
@@ -964,8 +984,16 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.dropUnauthorizedPeers();
     this.dialRoster();
   }
+  private sanitizeRelayError(error: unknown): string {
+    const code = (error as { code?: unknown } | null)?.code;
+    if (typeof code === 'string' && /^[A-Z0-9_]{1,80}$/.test(code)) return code;
+    const message = error instanceof Error ? error.message : '';
+    if (/^[A-Z][A-Z0-9_]{2,80}$/.test(message)) return message;
+    return 'RELAY_CONNECT_FAILED';
+  }
   private async connectRelay(): Promise<void> {
     const generation = ++this.generation;
+    const attempt = ++this.relayConnectAttempts;
     let finishConnecting!: () => void;
     const pending = new Promise<void>((resolve) => { finishConnecting = resolve; });
     this.connectingRelay = pending;
@@ -975,14 +1003,22 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       catch (error) {
         if (this.closed || generation !== this.generation) return;
         const message = error instanceof Error ? error.message : '';
-        if (/^AGENT_NET_UPGRADE_(401|403)$/.test(message)) this.closeOnIdentityRefusal(message);
+        if (/^AGENT_NET_UPGRADE_(401|403)$/.test(message)) {
+          this.options.onRelayConnectFailed?.(message, attempt, 0);
+          this.closeOnIdentityRefusal(message);
+        } else {
+          const nextRetryMs = this.roster.size > 0 ? Math.max(this.retryMs, this.replacedReconnectUntil - Date.now()) : 0;
+          this.options.onRelayConnectFailed?.(this.sanitizeRelayError(error), attempt, nextRetryMs);
+        }
         throw error;
       }
       if (this.closed || generation !== this.generation) { uplink.close(); return; }
       this.openingRelay = null;
       this.uplink = uplink;
+      this.relayConnectAttempts = 0;
       this.replacedReconnectUntil = 0;
       const connectedAt = Date.now();
+      this.options.onRelayConnected?.(attempt);
       if (this.resendWhenRelayBack) { this.resendWhenRelayBack = false; this.transport?.networkChanged?.(); }
       this.updateDirectory(uplink.devices, true, uplink.delegations ?? []);
       this.options.onDelegationRequests?.(uplink.delegationRequests ?? []);
@@ -1596,7 +1632,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.lan?.close(); this.lan = null; this.lanCandidates.clear(); this.rememberedCandidates.clear(); this.openingRelay = null; this.connectingRelay = null;
     if (this.directoryRefresh) clearInterval(this.directoryRefresh); this.directoryRefresh = undefined;
     if (this.reconnect) clearTimeout(this.reconnect);
-    this.reconnect = null; this.uplink?.close(); this.uplink = null;
+    this.reconnect = null; this.relayConnectAttempts = 0; this.uplink?.close(); this.uplink = null;
     for (const peer of this.peers.values()) { if (peer.presenceWait) clearTimeout(peer.presenceWait); peer.channel.close(); }
     this.peers.clear(); this.drainingChannels.clear(); this.pending.clear(); this.pendingRedialAttempts.clear(); this.pendingRecoveryPeers.clear(); this.pendingBytes = 0; this.sentRequests.clear();
     // 关闭包发出去以后才报告关闭：worker 里的连接收到关闭事件后线程就会被结束，早了包就发不出去，直连的对端要等约 30 秒才知道。

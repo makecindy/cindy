@@ -339,11 +339,15 @@ export function getDesktopMcpToolApprovalPolicy(
       }
     }
   }
-  if (serverName === 'cindy' && (toolName === 'ghost_market_install' || toolName === 'ghost_market_update')) return 'prompt-each-time';
+  if (serverName === 'cindy' && (toolName === 'ghost_market_install' || toolName === 'ghost_market_update' ||
+      toolName === 'ghost_plugin_uninstall')) return 'prompt-each-time';
   if (serverName === 'cindy' && !toolName) {
     const input = readJsonObject(toolParams);
     if (input && (('plugin_id' in input && 'release_id' in input) ||
-        ('ghost_id' in input && 'operation' in input))) return 'prompt-each-time';
+        ('ghost_id' in input && ('operation' in input ||
+          Object.keys(input).every(key => ['ghost_id', 'namespace', 'instance_id', 'device'].includes(key)))))) {
+      return 'prompt-each-time';
+    }
   }
   if (serverName === 'cindy' && (toolName === 'ghost_plugin_settings' || toolName === 'ghost_automation_host')) {
     const operation = readJsonObject(readJsonObject(toolParams)?.operation);

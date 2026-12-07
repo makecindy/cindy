@@ -35,6 +35,10 @@ describe('Orca model discovery failure mapping', () => {
 });
 
 describe('orca service failure IPC mapping', () => {
+  it('preserves model access revocation through the Worker IPC adapter', () => {
+    expect(() => throwOrcaServiceFailure({ ok: false, errorCode: 'DEVICE_LINK_ACCESS_REVOKED', message: 'denied' }))
+      .toThrow(expect.objectContaining({ code: 'DEVICE_LINK_ACCESS_REVOKED' }));
+  });
   it('maps Orca BUSY failures to SESSION_RUNNING instead of INTERNAL', () => {
     expect(() =>
       throwOrcaServiceFailure({

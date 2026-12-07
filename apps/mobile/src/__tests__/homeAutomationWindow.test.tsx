@@ -197,7 +197,7 @@ function renderChildren(count: number, anchor: number, old = false) {
     PROJECT_CHILD_WINDOW_THRESHOLD: 20, PROJECT_CHILD_WINDOW_OVERSCAN: 4, PROJECT_CHILD_WINDOW_SIZE: 15,
     Reanimated: { View: 'animated-view' }, View: 'view', HomeProjectWindowAnchorTracker: 'tracker',
     HomeSessionRow: 'row', SwipeableSessionRow: 'swipe', Fragment,
-    Pressable: 'button', Text: 'text', ChevronRight: 'chevron', iconSize: {}, iconStroke: {},
+    HomeReadingRow: 'button', Pressable: 'button', Text: 'text', ChevronRight: 'chevron', iconSize: {}, iconStroke: {},
   };
   const render = new Function(...Object.keys(dependencies), `${compiled}; return AutomationGroupChildren;`)(...Object.values(dependencies));
   const tree = render({ group: { key: 'group', items, sessionCount: count }, testID: 'fixture',

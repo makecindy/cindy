@@ -1,3 +1,4 @@
+import { readBindingActionState } from './lib/sessionBindingAction';
 import { projectKeyForDeepLink } from '../../../shared/projectKeys';
 import { isUnknownRunNowOutcome } from '@/features/scheduler/lib/runNowOutcome';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
@@ -177,7 +178,7 @@ import { useOrcaWorkerAttentionWatcher } from './hooks/useOrcaWorkerAttentionWat
 import { useMarkSessionsRead } from './hooks/useMarkSessionsRead';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
 import { markCompletedTaskHandled, shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
-import { scrollProjectGroupIntoView } from './lib/scrollIntoNearestView';
+import { scrollProjectGroupIntoView, useMarkActiveTaskUnpinned } from './lib/scrollIntoNearestView';
 import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
 import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
 import { useSidebarFilter, useSidebarFilterGc, type UseSidebarFilterReturn } from './hooks/useSidebarFilter';
@@ -312,6 +313,14 @@ import {
 import { sessionMoveFailureFeedback } from '../../../shared/worktreeMoveGuardError';
 import type { CreateProjectFromTaskResult } from '../../../shared/projectsRoot';
 import { NewProjectFromTaskDialog } from './sidebar/NewProjectFromTaskDialog';
+import {
+  askRunningTaskMove,
+  isTaskTurnRunning,
+  moveTaskAfterTurn,
+  taskMoveMembers,
+  taskMoveTargetName,
+} from './sidebar/runningTaskMove';
+import { moveTaskNow } from './sidebar/taskMoveDispatch';
 import type { SessionMoveTarget } from './sidebar/sessionMoveTarget';
 import {
   sidebarContentFilterCount,
@@ -1196,7 +1205,7 @@ function ExpandedView({
     });
   });
   // 归档和批量菜单共用可等待的确认弹窗；删除保留受控 ConfirmDialog。
-  const { confirm: confirmDialog, confirmWithCheckbox } = useConfirmDialog();
+  const { confirm: confirmDialog, confirmThree, confirmWithCheckbox } = useConfirmDialog();
   const confirmTaskArchive = useConfirmTaskArchive();
   const handleScheduleDeleted = useStableCallback(
     async ({ disposition, affectedSessionIds }: DeletedScheduleGeneratedSessionResult) => {
@@ -1552,7 +1561,7 @@ function ExpandedView({
       // 通道的话,这里的过期未读快照永远等不到事件、红点无法自愈。
       void markScheduleRunsReadAndSync(successUnreadRunIds, getSessionDeviceId(sessionId));
     });
-  const { effectiveRunningSessionIds, displayRunningSessionIds } = useSessionDisplayRunningState(
+  const { displayRunningSessionIds } = useSessionDisplayRunningState(
     sessions,
     runningSessionIds,
   );
@@ -1846,6 +1855,11 @@ function ExpandedView({
   /* ---- Grouping & collapse ---- */
   const { mode: taskListMode } = useTaskListMode();
   const pinnedSourceSessions = taskListMode === 'inbox' ? statusIndependentSidebarSessions : sidebarSessions;
+  // 取消置顶会让打开中的任务换到别处重新挂载,告诉那一行别滚动侧栏(置顶区收起时也成立)。
+  useMarkActiveTaskUnpinned(
+    activeSessionId,
+    pinnedSourceSessions.some((session) => session.id === activeSessionId && session.pinnedAt != null),
+  );
   const allGroups = useProjectGroups(
     pinnedSourceSessions,
     projectAliases.aliases,
@@ -3268,13 +3282,9 @@ function ExpandedView({
 
   // Event-only state: metadata updates recreate the collapsed Set even when
   // membership is unchanged. Do not propagate that identity to every task row.
-  const collapsedProjectsForMoveRef = useRef(collapse.collapsed);
-  useLayoutEffect(() => {
-    collapsedProjectsForMoveRef.current = collapse.collapsed;
-  }, [collapse.collapsed]);
-  const [newProjectSessionId, setNewProjectSessionId] = useState<string | null>(null);
+  const [newProjectTask, setNewProjectTask] = useState<Pick<Session, 'id' | 'orcaRole'> | null>(null);
   const closeNewProjectDialog = useStableCallback((open: boolean) => {
-    if (!open) setNewProjectSessionId(null);
+    if (!open) setNewProjectTask(null);
   });
   const handleProjectCreated = useStableCallback(
     (sessionId: string, result: CreateProjectFromTaskResult) => {
@@ -3293,22 +3303,16 @@ function ExpandedView({
         toast.warning(t('ccAgent.sidebar.sessionMenu.moveToProjectRemoteUnsupported'));
         return;
       }
-      if (effectiveRunningSessionIds.has(sessionId)) {
-        toast.warning(t('ccAgent.sidebar.sessionMenu.moveToProjectRunningBlocked'));
+      const bindingState = await readBindingActionState(sessionId, session);
+      if (bindingState !== 'unbound') {
+        toast.warning(t(bindingState === 'attached'
+          ? 'ccAgent.sidebar.sessionMenu.moveToProjectAttachedBlocked'
+          : 'newChat.takeoverMask.bindingUnavailable'));
         return;
-      }
-      try {
-        const binding = await window.electronAPI.binding.resolveSession(sessionId);
-        if (binding.attached) {
-          toast.warning(t('ccAgent.sidebar.sessionMenu.moveToProjectAttachedBlocked'));
-          return;
-        }
-      } catch {
-        // resolveSession 失败时不阻断移动；它只是 IM 接管保护的额外检查。
       }
 
       if (target.kind === 'newProject') {
-        setNewProjectSessionId(sessionId);
+        setNewProjectTask({ id: sessionId, orcaRole: session.orcaRole });
         return;
       }
 
@@ -3325,29 +3329,15 @@ function ExpandedView({
         }
       }
 
-      const oldPatch = {
-        workingDir: session.workingDir,
-        projectDir: session.projectDir,
-        workspaceKind: session.workspaceKind,
-      };
       if (target.kind !== 'dialogue' && !targetWorkingDir) return;
       const request = target.kind === 'dialogue'
         ? { workspaceKind: 'dialogue' as const }
         : { workspaceKind: 'project' as const, workingDir: targetWorkingDir };
-      patchLocal(sessionId, { workspaceKind: request.workspaceKind, projectDir: targetWorkingDir ?? null });
-      let expandedProjectKey: string | null = null;
-      let wasExpandedProjectCollapsed = false;
-      if (targetWorkingDir) {
-        const normalized = normalizeWorkingDir(targetWorkingDir);
-        if (normalized) {
-          expandedProjectKey = projectIdentityKey('local', normalized, null);
-          wasExpandedProjectCollapsed = collapsedProjectsForMoveRef.current.has(expandedProjectKey);
-          collapse.expand(expandedProjectKey);
-        }
-      }
-      try {
+      const move = async () => {
         const moved = await sessionService.update(sessionId, request);
         patchLocal(sessionId, { workingDir: moved.workingDir, projectDir: moved.projectDir, workspaceKind: moved.workspaceKind });
+        const normalized = targetWorkingDir ? normalizeWorkingDir(targetWorkingDir) : null;
+        if (normalized) collapse.expand(projectIdentityKey('local', normalized, null));
         if (target.kind !== 'dialogue') {
           void recentWorkdirsStore.forceRefresh().catch(() => undefined);
         }
@@ -3358,19 +3348,38 @@ function ExpandedView({
               : 'ccAgent.sidebar.sessionMenu.moveToProjectDone',
           ),
         );
-      } catch (err) {
+      };
+      const reportFailure = (err: unknown) => {
         log.error('[session move]', err);
-        patchLocal(sessionId, oldPatch);
-        if (expandedProjectKey && wasExpandedProjectCollapsed) {
-          collapse.setCollapsed(expandedProjectKey, true);
-        }
         // 归属守卫在主进程唯一权威地拒绝跨根移动（在关 runtime / 写库 / 转录迁移之前，
         // 不留部分写入）；被它拒绝时给产品既定的「暂不支持移出 worktree」说明，其它
         // 失败照旧用通用报错文案。
         const feedback = sessionMoveFailureFeedback(target.kind, err);
         if (feedback.level === 'warning') toast.warning(t(feedback.key));
         else toast.error(t(feedback.key));
+      };
+
+      // 运行中的任务（含 Orca lead 的任一 worker 在跑）先问「这一轮结束后再移 / 立即停止并
+      // 移走」，再按选择移动；worker 列表在动作时查，不依赖可能尚未加载完的订阅。
+      const members = await taskMoveMembers(session);
+      if (isTaskTurnRunning(members)) {
+        const name = taskMoveTargetName(t, targetWorkingDir, projectPickerOptions);
+        const choice = await askRunningTaskMove(confirmThree, t, name);
+        if (!choice) return;
+        moveTaskAfterTurn({
+          sessionId,
+          memberIds: members,
+          localTask: session,
+          choice,
+          name,
+          t,
+          move,
+          onFailed: reportFailure,
+        });
+        return;
       }
+
+      await moveTaskNow(sessionId, null, move).catch(reportFailure);
     },
   );
 
@@ -3463,7 +3472,7 @@ function ExpandedView({
         const key = pickSessionIdAfterRemoval(queue, removed, anchor) ?? remaining[0];
         const next = key ? available.get(key) : undefined;
         if (next) void handleSessionClick(next.sessionId);
-        else navigate('/cc-agent/new', { state: { workspacePrompt: 'generic' } });
+        else navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState('/cc-agent/new') });
       };
       if (action === 'complete' && canHandleOfflineInbox && offlineDeviceId && session) {
         const rawHostSession =
@@ -3503,16 +3512,11 @@ function ExpandedView({
       // 时不能漏拦)。**先发不 await**:它与下面的 dirty 预检互不依赖,让两次 IPC
       // 在链路上重叠,归档前的等待从 sum(两次往返) 降到 max —— dirty 预检要在
       // main 侧跑 git status,串行叠加会明显拖长"点了归档、列表还没反应"的时间。
-      // 失败降级为「未接管」(与改造前 catch 后继续归档同口径)。
-      const attachedPromise = isArchiveLike
-        ? window.electronAPI.binding
-            .resolveSession(sessionId)
-            .then((binding) => binding.attached)
-            .catch(() => false)
-        : null;
+      const bindingState = isArchiveLike ? readBindingActionState(sessionId, session) : null;
       const blockedByAttachment = async (): Promise<boolean> => {
-        if (!(await attachedPromise)) return false;
-        toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
+        const state = await bindingState;
+        if (!state || state === 'unbound') return false;
+        toast.warning(t(state === 'attached' ? 'ccAgent.sidebar.archiveBlocked.attached' : 'newChat.takeoverMask.bindingUnavailable'));
         return true;
       };
       // For a pinned task or an active automation, Done settles this round without archiving.
@@ -4103,6 +4107,10 @@ function ExpandedView({
           style={
             {
               scrollbarGutter: 'stable',
+              // 按最近活动排序时，刚对话的任务（连同所在项目）会被提到顶部。浏览器默认的
+              // 滚动锚定会跟着这一行把列表滚走，打断「接着处理下一条」；这里关掉，与手机端
+              // 一致：排序变化只换行序，滚动位置不动。
+              overflowAnchor: 'none',
               // 顶部溢出渐隐:滚动后首行不再紧贴「新建」被硬切(见 topFade 注释)。
               // 24px 与右栏 TabBar 的横向 fade 同幅度,保持同一套视觉语言;
               // 改动时同步 SIDEBAR_TOP_FADE_PX(定位项目时为标题留出的顶部空白)。
@@ -4372,11 +4380,11 @@ function ExpandedView({
       />
 
       {inboxEnvironmentHealth.githubSetupDialog}
-      {newProjectSessionId && (
+      {newProjectTask && (
         <NewProjectFromTaskDialog
-          sessionId={newProjectSessionId}
+          task={newProjectTask}
           onOpenChange={closeNewProjectDialog}
-          onCreated={(result) => handleProjectCreated(newProjectSessionId, result)}
+          onCreated={(result) => handleProjectCreated(newProjectTask.id, result)}
         />
       )}
 

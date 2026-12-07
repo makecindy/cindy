@@ -21,6 +21,7 @@ import codexLatest from '../../../../tools/codex-package/latest.json';
 import piLatest from '../../../../tools/pi/latest.json';
 import {
   BOOTSTRAP_SH,
+  CHECK_EXISTING_CODEX_SH,
   SELECT_DOWNLOADER_SH,
   BUNDLED_NODE_VERSION,
   NODE_DIST_BASE_URL_DEFAULT,
@@ -55,6 +56,31 @@ export interface ProbeResult {
 export interface InstallResult extends ProbeResult {
   /** true = bootstrap ran to completion (or sentinel was already valid). */
   ready: boolean;
+  codexCompletionMarkerFailed?: true;
+}
+
+export interface RemoteAgentInstallOptions {
+  /** Embedded Desktop preserves the existing default. Host explicitly opts out. */
+  copyCodexLogin?: boolean;
+  /** Refuse repair or replacement of an existing managed Codex installation. */
+  missingCodexOnly?: boolean;
+}
+
+export class RemoteCodexInstallPreflightError extends Error {
+  constructor(readonly reason: 'incompatible' | 'busy' | 'probe-failed') {
+    super(reason);
+    this.name = 'RemoteCodexInstallPreflightError';
+  }
+}
+
+function checkCodexPreflightExit(exitCode: number | null, stdout: string) {
+  const lines = stdout.split(/\r?\n/);
+  if (exitCode === 11 && lines.includes('CODEX_INSTALL_INCOMPATIBLE')) {
+    throw new RemoteCodexInstallPreflightError('incompatible');
+  }
+  if (exitCode === 12 && lines.includes('CODEX_INSTALL_BUSY')) {
+    throw new RemoteCodexInstallPreflightError('busy');
+  }
 }
 
 export type InstallProgressEvent =
@@ -184,8 +210,9 @@ exit 0
  * downloads Node, never runs npm install.
  */
 export async function probeRemoteAgent(
-  host: RemoteHost,
+  host: Pick<RemoteHost, 'exec'>,
   agentKind: RemoteAgentKind,
+  options?: Pick<RemoteAgentInstallOptions, 'missingCodexOnly'>,
 ): Promise<ProbeResult> {
   if (agentKind === 'pi') return probeRemotePi(host);
   const probeScript = String.raw`#!/usr/bin/env bash
@@ -194,6 +221,7 @@ AGENT_KIND="${'$'}{1:-}"
 SERVER_VER="${'$'}{2:-v1}"
 CLAUDE_RELEASE="${'$'}{3:-}"
 CODEX_RELEASE="${'$'}{4:-}"
+MISSING_CODEX_ONLY="${'$'}{5:-0}"
 case "$AGENT_KIND" in
   claude-code) BIN_NAME="claude" ;;
   codex)       BIN_NAME="codex"  ;;
@@ -208,7 +236,8 @@ SENTINEL="$INSTALL_DIR/.installed-$AGENT_KIND"
 # legacy standalone installs use the same entrypoint. claude-code: npm install
 #        -> node_modules/.bin/claude. Stay in sync with bootstrap-script.ts.
 if [ "$AGENT_KIND" = "codex" ]; then
-  BIN_PATH="$INSTALL_DIR/codex-home/packages/standalone/current/codex"
+  CODEX_HOME_DIR="$INSTALL_DIR/codex-home"
+  BIN_PATH="$CODEX_HOME_DIR/packages/standalone/current/codex"
 else
   BIN_PATH="$INSTALL_DIR/node_modules/.bin/$BIN_NAME"
 fi
@@ -219,6 +248,16 @@ ${PROBE_BUNDLED_NODE_SH}
 # silently fail and we'll report NOT_INSTALLED, which is the right outcome.
 export PATH="$NODE_DIR/bin:$PATH"
 ${VERIFY_CODEX_LAYOUT_SH}
+if [ "$AGENT_KIND" = "codex" ] && [ "$MISSING_CODEX_ONLY" = "1" ]; then
+  emit() { printf '%s\n' "$*"; }
+  if [ -e "$INSTALL_DIR/.codex-install-lock" ] || [ -L "$INSTALL_DIR/.codex-install-lock" ]; then
+    emit "CODEX_INSTALL_BUSY"
+    exit 12
+  fi
+  ${CHECK_EXISTING_CODEX_SH}
+  emit "NOT_INSTALLED"
+  exit 0
+fi
 if [ -f "$SENTINEL" ] && { [ -x "$BIN_PATH" ] || [ -f "$BIN_PATH" ]; }; then
   if [ "$AGENT_KIND" = "codex" ] && ! verify_codex_layout; then
     printf 'NOT_INSTALLED\n'; exit 0
@@ -243,8 +282,10 @@ printf 'NOT_INSTALLED\n'; exit 0
     REMOTE_SERVER_SCHEMA_VERSION,
     PINNED_CLAUDE_CODE_VERSION,
     PINNED_CODEX_RELEASE_VERSION,
+    ...(options?.missingCodexOnly ? ['1'] : []),
   ].map(shellQuoteArg).join(' ');
-  const result = await host.exec(`bash -l -s -- ${args}`, {
+  const shell = options?.missingCodexOnly ? 'bash -s' : 'bash -l -s';
+  const result = await host.exec(`${shell} -- ${args}`, {
     input: probeScript,
     timeoutMs: PROBE_TIMEOUT_MS,
   });
@@ -253,6 +294,15 @@ printf 'NOT_INSTALLED\n'; exit 0
   for (const line of result.stdout.split(/\r?\n/)) {
     if (!line) continue;
     parseProbeLine(line, state, agentKind);
+  }
+  if (options?.missingCodexOnly) {
+    checkCodexPreflightExit(result.exitCode, result.stdout);
+    const decisions = result.stdout.split(/\r?\n/).filter(line => line === 'NOT_INSTALLED' || line.startsWith('READY '));
+    if (result.exitCode !== 0 || result.truncated || state.error
+        || decisions.length !== 1
+        || (decisions[0] !== 'NOT_INSTALLED' && decisions[0] !== `READY ${PINNED_CODEX_RELEASE_VERSION}`)) {
+      throw new RemoteCodexInstallPreflightError('probe-failed');
+    }
   }
   if (result.exitCode !== 0 && !state.error) {
     state.error = result.stderr.trim() || `probe exited ${result.exitCode}`;
@@ -266,10 +316,11 @@ printf 'NOT_INSTALLED\n'; exit 0
  * agent are already installed and runnable, it short-circuits to READY.
  */
 export async function installRemoteAgent(
-  host: RemoteHost,
+  host: Pick<RemoteHost, 'exec'>,
   agentKind: RemoteAgentKind,
   onEvent: (event: InstallProgressEvent) => void = () => {},
   getProxySetup?: () => Promise<string>,
+  options?: RemoteAgentInstallOptions,
 ): Promise<InstallResult> {
   if (getProxySetup) {
     const probe = await probeRemoteAgent(host, agentKind);
@@ -290,12 +341,15 @@ export async function installRemoteAgent(
     NODE_DIST_BASE_URL_DEFAULT,
     PINNED_CODEX_RELEASE_VERSION,
     PINNED_CLAUDE_CODE_VERSION,
+    ...(options ? [options.copyCodexLogin === false ? '0' : '1', options.missingCodexOnly ? '1' : '0'] : []),
   ].map(shellQuoteArg).join(' ');
 
-  const result = await host.exec(`bash -l -s -- ${args}`, {
+  const shell = options?.missingCodexOnly ? 'bash -s' : 'bash -l -s';
+  const result = await host.exec(`${shell} -- ${args}`, {
     input: proxySetup + BOOTSTRAP_SH,
     timeoutMs: INSTALL_TIMEOUT_MS,
   });
+  if (options?.missingCodexOnly) checkCodexPreflightExit(result.exitCode, result.stdout);
 
   for (const line of result.stdout.split(/\r?\n/)) {
     if (!line) continue;
@@ -308,7 +362,10 @@ export async function installRemoteAgent(
     state.error = result.stderr.trim() || `install exited ${result.exitCode}`;
     onEvent({ kind: 'error', message: state.error });
   }
-  return { ...state, ready };
+  return {
+    ...state, ready,
+    ...(agentKind === 'codex' && result.exitCode === 13 ? { codexCompletionMarkerFailed: true } : {}),
+  };
 }
 
 /**
@@ -417,7 +474,7 @@ export async function uninstallRemoteAgent(
 /**
  * pi 专用 probe:检查 $INSTALL_DIR/pi/pi 存在且版本匹配 pin。
  */
-async function probeRemotePi(host: RemoteHost): Promise<ProbeResult> {
+async function probeRemotePi(host: Pick<RemoteHost, 'exec'>): Promise<ProbeResult> {
   const state = blankState('pi');
   const args = [
     REMOTE_SERVER_SCHEMA_VERSION,
@@ -441,7 +498,7 @@ async function probeRemotePi(host: RemoteHost): Promise<ProbeResult> {
  * pi 专用安装:下载官方 release tar.gz(SHA256 校验)→ 解压到 $INSTALL_DIR/pi/。
  */
 async function installRemotePi(
-  host: RemoteHost,
+  host: Pick<RemoteHost, 'exec'>,
   onEvent: (event: InstallProgressEvent) => void,
   proxySetup: string,
 ): Promise<InstallResult> {

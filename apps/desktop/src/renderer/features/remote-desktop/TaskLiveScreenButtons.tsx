@@ -132,6 +132,7 @@ function useEntrySetup(sessionId: string) {
       void run(
         {
           ghostId: identity.ghostId,
+          installSource: 'live_screen_guide',
           namespace: identity.namespace,
           update: entry.need === 'unsupported',
           requireRemoteTaskView: true,

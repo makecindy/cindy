@@ -6,7 +6,9 @@ import type { OrcaRemotePendingReport } from '../../../shared/orcaRemoteWorker.j
 import { createOrcaTeamService, type OrcaTeamService, type OrcaTeamServiceDeps, type OrcaWorkerRecordSnapshot, type WorkerTerminalTurnCapture } from '../orcaTeamService.js';
 import { withSendToSessionLock } from '../sendToSessionLock.js';
 import { createOrcaRemoteWorkerHost, type OrcaRemoteWorkerExistingSession } from '../orcaRemoteWorkerHost.js';
-import { orcaModelDiscoveryFailure } from '../orcaServiceFailure.js';
+import { orcaModelDiscoveryFailure, throwOrcaServiceFailure } from '../orcaServiceFailure.js';
+import { getWorkerCreationErrorMessage } from '../../../renderer/features/cc-agent/collaborationErrors';
+import type { TFunction } from 'i18next';
 
 const store = vi.hoisted(() => ({
   readInputDeliveryReceipts: vi.fn(async (_lead: string, ids: string[]) => ids.map(clientId => ({ clientId, state: 'pending' as const }))),
@@ -251,6 +253,8 @@ describe('openRemoteWorker', () => {
   it.each([
     ['REMOTE_AGENT_SHARE_PAUSED', 'REMOTE_AGENT_SHARE_PAUSED'],
     ['REMOTE_AGENT_SHARE_REMOVED', 'REMOTE_AGENT_SHARE_REMOVED'],
+    ['PROVIDER_ROUTE_UNAVAILABLE', 'PROVIDER_ROUTE_UNAVAILABLE'],
+    ['DEVICE_LINK_ACCESS_REVOKED', 'DEVICE_LINK_ACCESS_REVOKED'],
     ['REMOTE_AGENT_SHARE_UNAVAILABLE', 'REMOTE_AGENT_SHARE_UNAVAILABLE'],
     ['DEVICE_LINK_DEVICE_OFFLINE', 'REMOTE_AGENT_DEVICE_UNREACHABLE'],
     ['REMOTE_AGENT_DEVICE_UNREACHABLE', 'REMOTE_AGENT_DEVICE_UNREACHABLE'],
@@ -262,7 +266,9 @@ describe('openRemoteWorker', () => {
     } });
     try {
       await expect(workers.openRemoteWorker({ ...openInput, agentDeviceId: 'provider-pc' }))
-        .resolves.toMatchObject({ ok: false, errorCode: expected, message: expect.stringContaining(code) });
+        .resolves.toMatchObject({ ok: false, errorCode: expected,
+          message: code === 'DEVICE_LINK_ACCESS_REVOKED'
+            ? 'The model computer has revoked access from the task computer.' : expect.stringContaining(code) });
       expect(remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:orca:remote-worker:open')).toHaveLength(1);
       expect(store.addRemoteWorker).not.toHaveBeenCalled();
       expect(store.removeRemoteWorkerOpen).not.toHaveBeenCalled();
@@ -1864,6 +1870,30 @@ describe('remote open recovery', () => {
       workers.stop();
     },
   );
+
+  it.each([
+    ['REMOTE_WORKDIR_NOT_FOUND', 'Remote working directory does not exist.', 'dirRejected'],
+    ['REMOTE_WORKDIR_NOT_DIRECTORY', 'Remote working directory is not a directory.', 'dirRejected'],
+    ['REMOTE_WORKDIR_INVALID', 'Remote working directory is invalid.', 'dirRejected'],
+    ['REMOTE_WORKDIR_UNAVAILABLE', 'Remote working directory is unavailable. Reconnect the network drive and try again.', 'dirUnavailable'],
+  ])('preserves the old execution computer IPC_ERROR %s through the creation error toast', async (code, message, key) => {
+    // 6b927b849a dispatch.ts wraps remoteWorkingDirRejectionToIpcError in IPC_ERROR.
+    const { workers } = setup({ handle: (_device, channel) =>
+      channel === 'maker:orca:remote-worker:open' ? fail('IPC_ERROR', `[${code}] ${message}`) : undefined });
+    try {
+      const result = await workers.openRemoteWorker({ ...openInput, workingDir: '/remote/gone' });
+      expect(result).toMatchObject({ ok: false, errorCode: code });
+      if (result.ok) throw new Error('Expected directory rejection');
+      let ipcError: unknown;
+      try { throwOrcaServiceFailure(result); } catch (error) { ipcError = error; }
+      const t = ((key: string, options?: { device?: string }) => `${key}:${options?.device ?? ''}`) as unknown as TFunction;
+      expect(getWorkerCreationErrorMessage(ipcError, t, {
+        executionDeviceId: 'mac-mini', executionDeviceName: 'Mac mini', workingDir: '/remote/gone',
+      }, false)).toBe(`orca.createWorker.errors.${key}:Mac mini`);
+    } finally {
+      workers.stop();
+    }
+  });
 
   it('fails closed when inviting a remote companion from a peer without companionWorker cap', async () => {
     const { workers, remoteInvoke } = setup();

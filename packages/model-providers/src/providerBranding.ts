@@ -363,7 +363,7 @@ const PROVIDER_LOGO_KIND_BY_HOST: readonly (readonly [string, ProviderLogoKind])
 function hostMatches(hostname: string, brandHost: string): boolean {
   if (brandHost === 'aiplatform.googleapis.com') {
     return hostname === brandHost
-      || hostname.endsWith('-aiplatform.googleapis.com')
+      || /^[a-z0-9-]+-aiplatform\.googleapis\.com$/.test(hostname)
       || /^aiplatform\.(us|eu)\.rep\.googleapis\.com$/.test(hostname);
   }
   if (brandHost === 'openai.azure.com') {

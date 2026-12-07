@@ -27,7 +27,7 @@ import {
   SettingsRowIcon,
   SettingsSection,
 } from '@/components/ui/settings-rows';
-import { useLocalProviderGroups } from '@/features/provider-group/useLocalProviderGroups';
+import { useLocalProviderGroups, useLocalProviderGroupsState } from '@/features/provider-group/useLocalProviderGroups';
 import { providerShareAgentDeviceId } from '@/features/provider-share/providerShareFormat';
 import { useProviderShareReceived } from '@/features/provider-share/providerShareStore';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
@@ -69,6 +69,7 @@ import { ModelGroupRoutePreview } from './ModelGroupRoutePreview';
 import {
   providerGroupDeviceCount,
   withLocalProviderGroupAccounts,
+  type LocalProviderKeyChecks,
   type ProviderGroupConfig,
 } from '../../../shared/providerGroup';
 import type { RouteStrategy } from '../../../shared/routeStrategy';
@@ -264,6 +265,7 @@ export interface SourceOption {
   /** 本机多账号供应商已拆平为多个单账号项时，原整供应商项仅作历史回退显示，不再放进「添加来源」下拉（避免嵌套两层自动）。 */
   fallbackOnly?: boolean;
   pool?: SubscriptionPoolView;
+  keyChecks?: LocalProviderKeyChecks['checks'];
   retained?: boolean;
   /** 不在本机的来源：那台电脑自己的模型显示开关(随它的供应商目录带来)；读不到时没有。 */
   visibility?: Record<string, boolean>;
@@ -280,6 +282,7 @@ export function useSourceOptions(rememberedDeviceIds: readonly (string | null | 
   const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
   const { providers, loading, loadFailed, error } = useProviders();
+  const { keyChecks } = useLocalProviderGroupsState();
   const { devices } = useModelRouteDevices({ controlledDeviceId: null, leadAgentDeviceId: null });
   const deviceIds = useMemo(() => (devices ?? []).map((device) => device.deviceId), [devices]);
   const catalogs = useDevicesProviders(deviceIds, { retainDisplaySnapshot: true });
@@ -432,6 +435,7 @@ export function useSourceOptions(rememberedDeviceIds: readonly (string | null | 
           key: optionKey({ providerId: provider.id }),
           providerId: provider.id,
           ...singleDisplay,
+          keyChecks: !provider.subscriptionPool && !mayHaveAccounts(provider) && usableProvider(provider) ? keyChecks?.find(item => item.providerId === provider.id)?.checks : undefined,
           pool,
           provider,
           usable: usableProvider(provider),
@@ -592,7 +596,7 @@ export function useSourceOptions(rememberedDeviceIds: readonly (string | null | 
         label: device.name ? `${baseName} · ${device.name}` : baseName,
       }];
     }),
-  ], [providers, poolViews, localPluginEngines, devices, catalogs, pluginDeviceList, remotePluginCatalogues, receivedShares, t]);
+  ], [providers, poolViews, keyChecks, localPluginEngines, devices, catalogs, pluginDeviceList, remotePluginCatalogues, receivedShares, t]);
   return { options, localProvidersLoaded: loading === false && !loadFailed && !error };
 }
 

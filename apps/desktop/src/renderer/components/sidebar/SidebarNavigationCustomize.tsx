@@ -23,6 +23,7 @@ import {
   type SidebarNavigationAppEntryId,
   type SidebarNavigationEntryId,
   type SidebarNavigationItemId,
+  type SidebarNavigationPrefs,
   useSidebarNavigationPrefs,
 } from './sidebarNavigationPrefs';
 import { SortableList } from './SortableList';
@@ -34,12 +35,16 @@ interface SidebarNavigationCustomizeProps {
 }
 
 interface CustomizeDraft {
-  order: SidebarNavigationEntryId[];
-  /** Built-in entries shown at the top level. */
-  visible: ReadonlySet<SidebarNavigationItemId>;
-  /** Plugin main views placed at the top level; the rest sit in More (their default). */
-  appsAtTop: ReadonlySet<SidebarNavigationAppEntryId>;
+  order: SidebarNavigationEntryId[] | null;
+  toggled: ReadonlyMap<SidebarNavigationEntryId, boolean>;
+  resetting: boolean;
 }
+
+const newDraft = (resetting = false): CustomizeDraft => ({
+  order: null,
+  toggled: new Map(),
+  resetting,
+});
 
 /**
  * 管理一级入口(含带主视图的插件)的勾选与顺序；草稿在“完成”时一次性提交，
@@ -49,26 +54,31 @@ interface CustomizeDraft {
 export function SidebarNavigationCustomize({ onDone }: SidebarNavigationCustomizeProps) {
   const { t } = useTranslation();
   const { dataOwnerId } = useAuth();
-  const prefs = useSidebarNavigationPrefs(dataOwnerId);
-  const { sidebarVisible } = useGhostMainViews();
+  const { declared, sidebarVisible } = useGhostMainViews();
+  const defaultTopAppIds = [
+    ...new Set(
+      [...declared, ...sidebarVisible]
+        .filter((item) => item.defaultAtTop)
+        .map((item) => appEntryId(item.instanceId)),
+    ),
+  ];
+  const prefs = useSidebarNavigationPrefs(dataOwnerId, defaultTopAppIds);
   const appIds = sidebarVisible.map((item) => item.instanceId);
   const apps = new Map(sidebarVisible.map((item) => [item.instanceId, item]));
-  const [initial] = useState<CustomizeDraft>(() => ({
-    order: resolveSidebarNavigationOrder(prefs.order, appIds),
-    visible: new Set(prefs.visible),
-    appsAtTop: new Set(prefs.appsAtTop),
-  }));
-  const [draft, setDraft] = useState<CustomizeDraft>(initial);
+  const [draft, setDraft] = useState(() => newDraft());
   const reducedMotion = useReducedMotion();
-  const [resetting, setResetting] = useState(false);
 
-  // Plugins switched on or off while the panel is open join or leave the list.
-  const orderedItems = resolveSidebarNavigationOrder(draft.order, appIds);
-  const checkedIn = (state: CustomizeDraft, id: SidebarNavigationEntryId) =>
-    isBuiltInEntry(id)
-      ? state.visible.has(id)
-      : state.appsAtTop.has(id as SidebarNavigationAppEntryId);
-  const isChecked = (id: SidebarNavigationEntryId) => checkedIn(draft, id);
+  // Untouched rows follow the live policy or the latest saved preferences.
+  const orderedItems = resolveSidebarNavigationOrder(
+    draft.order ?? (draft.resetting ? SIDEBAR_NAVIGATION_ITEMS : prefs.order),
+    appIds,
+  );
+  const isChecked = (id: SidebarNavigationEntryId, state = draft, saved: SidebarNavigationPrefs = prefs): boolean => {
+    const baseline = isBuiltInEntry(id)
+      ? (state.resetting ? DEFAULT_SIDEBAR_NAVIGATION_VISIBLE : saved.visible).includes(id)
+      : (state.resetting ? defaultTopAppIds : saved.appsAtTop).includes(id as SidebarNavigationAppEntryId);
+    return state.toggled.get(id) ?? baseline;
+  };
   const labelFor = (id: SidebarNavigationEntryId) => {
     const ghostId = ghostIdOfEntry(id);
     return ghostId === null
@@ -84,31 +94,20 @@ export function SidebarNavigationCustomize({ onDone }: SidebarNavigationCustomiz
   };
   const toggle = (id: SidebarNavigationEntryId) => {
     setDraft((current) => {
-      if (isBuiltInEntry(id)) {
-        const visible = new Set(current.visible);
-        if (visible.has(id)) visible.delete(id);
-        else visible.add(id);
-        return { ...current, visible };
-      }
-      const appId = id as SidebarNavigationAppEntryId;
-      const appsAtTop = new Set(current.appsAtTop);
-      if (appsAtTop.has(appId)) appsAtTop.delete(appId);
-      else appsAtTop.add(appId);
-      return { ...current, appsAtTop };
+      const toggled = new Map(current.toggled);
+      toggled.set(id, !isChecked(id, current));
+      return { ...current, toggled };
     });
   };
   const move = (source: SidebarNavigationEntryId, target: SidebarNavigationEntryId) => {
     if (source === target) return;
-    setDraft((current) => {
-      const order = resolveSidebarNavigationOrder(current.order, appIds);
-      const sourceIndex = order.indexOf(source);
-      const targetIndex = order.indexOf(target);
-      if (sourceIndex < 0 || targetIndex < 0) return current;
-      const next = order.filter((id) => id !== source);
-      // Downward drops go after the target; upward drops go before it.
-      next.splice(targetIndex, 0, source);
-      return { ...current, order: next };
-    });
+    const sourceIndex = orderedItems.indexOf(source);
+    const targetIndex = orderedItems.indexOf(target);
+    if (sourceIndex < 0 || targetIndex < 0) return;
+    const next = orderedItems.filter((id) => id !== source);
+    // Downward drops go after the target; upward drops go before it.
+    next.splice(targetIndex, 0, source);
+    setDraft((current) => ({ ...current, order: next }));
   };
   const moveBy = (id: SidebarNavigationEntryId, direction: -1 | 1) => {
     const index = orderedItems.indexOf(id);
@@ -116,47 +115,27 @@ export function SidebarNavigationCustomize({ onDone }: SidebarNavigationCustomiz
     if (target) move(id, target);
   };
   const save = () => {
-    if (resetting) {
-      // Resetting drops every override, so future defaults keep applying: plugins fall
-      // back to More, including ones whose own sidebar switch is off right now. Only
-      // entries checked again after resetting are kept at the top level.
-      // A reorder made after resetting is kept; an untouched reset stores the bare default.
-      const resetOrder = resolveSidebarNavigationOrder(SIDEBAR_NAVIGATION_ITEMS, appIds);
-      const reordered = orderedItems.some((id, index) => id !== resetOrder[index]);
-      setSidebarNavigationPrefs(dataOwnerId, {
-        order: reordered ? orderedItems : [...SIDEBAR_NAVIGATION_ITEMS],
-        visible: SIDEBAR_NAVIGATION_ITEMS.filter((id) => draft.visible.has(id)),
-        appsAtTop: [...draft.appsAtTop],
-      });
-      onDone();
-      return;
-    }
-    // Preserve edits made in another window while this draft was open: only entries
-    // toggled here override the latest saved state.
-    const latest = getSidebarNavigationPrefs(dataOwnerId);
-    const latestState: CustomizeDraft = {
-      order: latest.order,
-      visible: new Set(latest.visible),
-      appsAtTop: new Set(latest.appsAtTop),
-    };
-    const resolve = (id: SidebarNavigationEntryId) =>
-      checkedIn(draft, id) !== checkedIn(initial, id)
-        ? checkedIn(draft, id)
-        : checkedIn(latestState, id);
-    // Only a drag or arrow move replaces the order; plugins switching on or off in the
-    // meantime merely change which entries are listed.
-    const orderChanged = draft.order !== initial.order;
-    // Plugins absent from the panel (sidebar switch off) keep whatever was saved for them.
-    const appEntries = new Set<SidebarNavigationAppEntryId>([
-      ...latest.appsAtTop,
-      ...appIds.map(appEntryId),
-    ]);
-    setSidebarNavigationPrefs(dataOwnerId, {
+    const latest = getSidebarNavigationPrefs(dataOwnerId, defaultTopAppIds);
+    const resolve = (id: SidebarNavigationEntryId) => isChecked(id, draft, latest);
+    const toggledAppIds = [...draft.toggled.keys()].filter(
+      (id): id is SidebarNavigationAppEntryId => !isBuiltInEntry(id),
+    );
+    const appEntries = [...new Set([...appIds.map(appEntryId), ...toggledAppIds])];
+    let order = latest.order;
+    if (draft.resetting) {
+      // Keep a reorder made after Reset. Otherwise let future default order apply.
+      const defaultOrder = resolveSidebarNavigationOrder(SIDEBAR_NAVIGATION_ITEMS, appIds);
+      order = orderedItems.some((id, index) => id !== defaultOrder[index])
+        ? orderedItems : [...SIDEBAR_NAVIGATION_ITEMS];
+    } else if (draft.order) {
       // Plugins missing from the panel keep their saved place inside the new order.
-      order: orderChanged ? mergeAbsentOrderEntries(orderedItems, latest.order) : latest.order,
+      order = mergeAbsentOrderEntries(orderedItems, latest.order);
+    }
+    setSidebarNavigationPrefs(dataOwnerId, {
+      order,
       visible: SIDEBAR_NAVIGATION_ITEMS.filter(resolve),
-      appsAtTop: [...appEntries].filter(resolve),
-    });
+      appsAtTop: appEntries.filter(resolve),
+    }, defaultTopAppIds, { editedAppIds: appEntries, reset: draft.resetting });
     onDone();
   };
 
@@ -243,15 +222,7 @@ export function SidebarNavigationCustomize({ onDone }: SidebarNavigationCustomiz
       />
       <ResetGroupButton
         className="mt-2"
-        onClick={() => {
-          setDraft({
-            order: resolveSidebarNavigationOrder(SIDEBAR_NAVIGATION_ITEMS, appIds),
-            visible: new Set(DEFAULT_SIDEBAR_NAVIGATION_VISIBLE),
-            // Plugins default to More, the same place a newly arrived plugin starts.
-            appsAtTop: new Set(),
-          });
-          setResetting(true);
-        }}
+        onClick={() => setDraft(newDraft(true))}
         label={t('sidebar.navigation.customize.reset')}
       />
     </div>
