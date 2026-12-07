@@ -32,6 +32,7 @@ export interface AgentIslandSessionSnapshot {
   groupChat?: { avatars: AgentIslandCompanionSnapshot[]; mentionLabel?: string };
   completionToken?: string;
   completionNotification?: 'silent';
+  recovered?: boolean;
   turnInboxPolicy?: 'silent' | 'notify';
   sessionId: string;
   title: string;

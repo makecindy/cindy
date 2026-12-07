@@ -476,6 +476,48 @@ describe('远程活动镜像按被控端相位对账(#16374)', () => {
     expect(remoteRowRightStatus('remote-task')).toBe('running');
   });
 
+  it('相位读在飞时又排了一轮刷新，旧相位读回来不能清掉运行中条目', async () => {
+    let phaseReads = 0;
+    let releaseFirstPhaseRead: ((value: unknown) => void) | undefined;
+    let phaseReadStarted: (() => void) | undefined;
+    const phaseReadStartedPromise = new Promise<void>((resolve) => {
+      phaseReadStarted = resolve;
+    });
+    invoke.mockImplementation((_device: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return Promise.resolve([session('remote-task')]);
+      if (channel === 'local-db:history:query') return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+      if (channel === 'maker:list-active') {
+        phaseReads += 1;
+        if (phaseReads > 1) {
+          return Promise.resolve({ format: 'active-sessions-v2', sessions: [hostActiveRow('remote-task', 'running')] });
+        }
+        phaseReadStarted?.();
+        return new Promise((resolve) => {
+          releaseFirstPhaseRead = resolve;
+        });
+      }
+      return Promise.resolve([]);
+    });
+    applyRemoteSessionActivity(DEVICE, {
+      sessionId: 'remote-task',
+      phase: 'running',
+      attention: false,
+      compactDetail: '',
+    });
+
+    const first = refreshRemoteDeviceSessions(DEVICE);
+    await phaseReadStartedPromise;
+    const queued = refreshRemoteDeviceSessions(DEVICE);
+    releaseFirstPhaseRead?.({
+      format: 'active-sessions-v2',
+      sessions: [hostActiveRow('remote-task', 'completed')],
+    });
+    await Promise.all([first, queued]);
+
+    expect(getRemoteSessionActivity('remote-task', DEVICE)?.phase).toBe('running');
+    expect(remoteRowRightStatus('remote-task')).toBe('running');
+  });
+
   it('活动条目清掉后不再留下历史序号', () => {
     applyRemoteSessionActivity(DEVICE, {
       sessionId: 'remote-task',

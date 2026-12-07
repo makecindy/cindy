@@ -534,7 +534,7 @@ async function probeMissingSessionStatuses(
   }
 }
 
-async function reconcileRemoteSessionActivity(deviceId: string): Promise<void> {
+async function reconcileRemoteSessionActivity(deviceId: string, isCurrent: () => boolean): Promise<void> {
   if (!hasRemoteSessionActivityToReconcile(deviceId)) return;
   const pushSeqsAtRequest = snapshotRemoteSessionActivityPushSeqs(deviceId);
   let rows: unknown;
@@ -549,6 +549,7 @@ async function reconcileRemoteSessionActivity(deviceId: string): Promise<void> {
     if (String(error).includes(ACCESS_REVOKED_MARKER)) throw error;
     return;
   }
+  if (!isCurrent()) return;
   const sessions = Array.isArray(rows)
     ? rows
     : rows && typeof rows === 'object' && Array.isArray((rows as { sessions?: unknown }).sessions)
@@ -647,7 +648,8 @@ async function runRefreshRemoteDeviceSessions(
           remoteProjectsStore.setDeviceSessions(deviceId, deviceName, sessions, status, ordinary.length < listLimit);
           await probeMissingSessionStatuses(deviceId, epoch, missingCompanionIds, status);
         }
-        await reconcileRemoteSessionActivity(deviceId);
+        await reconcileRemoteSessionActivity(deviceId, () =>
+          remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status));
       }
       return remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)
         ? 'ok'

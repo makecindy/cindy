@@ -3682,7 +3682,7 @@ function getAgentIslandSoundEventForTransition(
     if (session.groupChat) continue;
     if (mutedCompletionSessionIds.has(session.sessionId)) continue;
     const prev = previousById.get(session.sessionId);
-    if (prev?.phase !== 'completed') return 'complete';
+    if (prev?.phase !== 'completed' || (prev.recovered === true && session.recovered !== true)) return 'complete';
   }
   for (const session of next.sessions) {
     if (session.phase !== 'running') continue;

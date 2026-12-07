@@ -268,6 +268,42 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
     clearRemoteSessionActivity();
   });
 
+  it('alerts once when the authoritative completion replaces the recovered one', () => {
+    clearRemoteSessionActivity();
+    const state = createAgentIslandState();
+    const events: string[] = [];
+    const sync = () => {
+      const inputs = buildAgentIslandRemoteSessionInputs([remoteSession('a-1', 'device-a')], MACHINE_ALL, getRemoteSessionActivity);
+      const parsed = parseAgentIslandRemoteSessions(inputs);
+      expect(parsed).not.toBeNull();
+      events.push(...syncAgentIslandDeviceSessions(state, parsed!, 2_000).events.map(event => event.kind));
+    };
+    applyRemoteSessionActivity('device-a', {
+      sessionId: 'a-1',
+      phase: 'running',
+      compactDetail: 'Working',
+      attention: false,
+    });
+    sync();
+    reconcileRemoteSessionActivityWithHostPhase(
+      'device-a',
+      new Map([['a-1', { phase: 'completed', attention: true }]]),
+    );
+    sync();
+    expect(events).toEqual([]);
+
+    applyRemoteSessionActivity('device-a', {
+      sessionId: 'a-1',
+      phase: 'completed',
+      compactDetail: 'Done',
+      attention: true,
+    });
+    sync();
+
+    expect(events).toEqual(['done']);
+    clearRemoteSessionActivity();
+  });
+
   it('includes every remote task with live activity under the "all" scope', () => {
     expect(buildAgentIslandRemoteSessionInputs(sessions, MACHINE_ALL, readActivity)).toEqual([
       {
