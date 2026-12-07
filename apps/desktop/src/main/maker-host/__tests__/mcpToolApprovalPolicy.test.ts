@@ -43,6 +43,7 @@ describe('desktop Claude read-only allowlist', () => {
     expect(getDesktopClaudeReadOnlyAllowedTools()).toContain('mcp__cindy_feishu_local__status');
     expect(getDesktopClaudeReadOnlyAllowedTools()).toContain('mcp__cindy_feishu_local__read_cells');
   });
+
   it('reviews project access for every tool envelope while leaving metadata and reads alone', () => {
     for (const [name, input] of [
       ['create_project', { repository_url: 'https://gitlab.com/team/private', device: 'computer' }],

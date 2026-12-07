@@ -38,7 +38,11 @@ function okJson(payload: unknown) {
   };
 }
 
-function makeFakePort(): { port: FeishuLocalHostPort; state: FakeState } {
+function indexedCells(rows: number[], columns: string[], cells: unknown[][], hasMore = false) {
+  return { ok: true, data: { ranges: [{ row_indices: rows, col_indices: columns, cells }], has_more: hasMore } };
+}
+
+function makeFakePort(readPayload?: (range: string, include: string) => unknown): { port: FeishuLocalHostPort; state: FakeState } {
   const state: FakeState = {
     probe: { installed: true, binary_source: 'fixed-path', version: '1.0.57', version_supported: true },
     auth: { state: 'ready', identity_alias: 'Fixture User', scopes: [...FEISHU_LOCAL_REQUIRED_SCOPES] },
@@ -77,6 +81,7 @@ function makeFakePort(): { port: FeishuLocalHostPort; state: FakeState } {
         const range = index >= 0 ? argv[index + 1] : '';
         const includeIndex = argv.indexOf('--include');
         const include = includeIndex >= 0 ? argv[includeIndex + 1] ?? '' : '';
+        if (readPayload) return okJson(readPayload(range, include));
         if (state.styleProjection && include.includes('style')) {
           return okJson({ values: [[{ value: 'identity', style: { bold: true } }]] });
         }
@@ -203,6 +208,110 @@ describe('cindy_feishu_local MCP server', () => {
     expect(result.values).toEqual([['identity']]);
     expect(result.row_hash).toBe(rowHash([['identity']]));
     noRawOutput(result);
+  });
+
+  describe('lark-cli 1.0.57 indexed cell replies', () => {
+    const sheet = { spreadsheet: 'fixture-token', sheet: { sheet_id: 'sheet-fixture' } };
+    const rowRange = 'H92:I92';
+    const target = 'I92';
+    const imageRef = 'cindy-media://blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png';
+
+    it('uses the same row fingerprint for a styled read and a verified image write', async () => {
+      const style = { bold: true };
+      const image = { type: 'embed-image', file_token: 'fixture-image-token' };
+      const { port } = makeFakePort((range, include) => {
+        if (range === target) return indexedCells([92], ['I'], [[{ value: image }]]);
+        return indexedCells([92], ['H', 'I'], [[{ value: 'identity', ...(include ? { style } : {}) }, { value: null }]]);
+      });
+      const read = await callTool(port, 'read_cells', { ...sheet, range: rowRange, include: ['style'] });
+      expect(read.values).toEqual([[{ value: 'identity', style }, { value: null }]]);
+      expect(read.row_hash).toBe(rowHash([['identity', null]]));
+
+      const args = { ...sheet, cell: target, row_range: rowRange, expected_row_hash: read.row_hash, image_ref: imageRef };
+      const preview = await callTool(port, 'set_cell_image', args);
+      expect(preview.ok).toBe(true);
+      const written = await callTool(port, 'set_cell_image', {
+        ...args, dry_run: false, confirmation_token: preview.confirmation_token,
+      });
+      expect(written).toMatchObject({ ok: true, verified: true });
+    });
+
+    it.each([
+      ['content', { value: '', style: { bold: true } }],
+      ['formats', { value: 'kept text', style: {} }],
+      ['all', { value: '', style: {} }],
+    ] as const)('verifies a %s clear without confusing values and styles', async (scope, clearedCell) => {
+      const { port, state } = makeFakePort(range => range === target
+        ? indexedCells([92], ['I'], [[clearedCell]])
+        : indexedCells([92], ['H', 'I'], [[{ value: 'identity' }, { value: 'original' }]]));
+      const read = await callTool(port, 'read_cells', { ...sheet, range: rowRange });
+      expect(read.ok).toBe(true);
+
+      const args = { ...sheet, range: target, row_range: rowRange, expected_row_hash: read.row_hash, scope };
+      const preview = await callTool(port, 'clear_cells', args);
+      expect(preview).toMatchObject({ ok: true, preview: { scope } });
+      const cleared = await callTool(port, 'clear_cells', {
+        ...args, dry_run: false, confirm: true, confirmation_token: preview.confirmation_token,
+      });
+      expect(cleared).toMatchObject({ ok: true, verified: true });
+      const verifyArgs = state.calls.at(-1)?.argv;
+      expect(verifyArgs?.includes('--include')).toBe(scope !== 'content');
+    });
+
+    it.each([
+      ['clipped before the target', indexedCells([92], ['H'], [[{ value: 'identity' }]])],
+      ['shifted to another row', indexedCells([93], ['H', 'I'], [[{ value: 'identity' }, null]])],
+      ['missing indexed data', indexedCells([92], ['H', 'I'], [[{ value: 'identity' }]])],
+      ['marked partial', indexedCells([92], ['H', 'I'], [[{ value: 'identity' }, null]], true)],
+      ['marked truncated', { ranges: [{ row_indices: [92], col_indices: ['H', 'I'],
+        cells: [[{ value: 'identity' }, null]], truncated: true }] }],
+      ['inconsistent with actual_range', { ranges: [{ actual_range: 'Sheet1!H92', row_indices: [92],
+        col_indices: ['H', 'I'], cells: [[{ value: 'identity' }, null]] }] }],
+    ])('stops both write previews when the row is %s', async (_reason, payload) => {
+      const { port, state } = makeFakePort(() => payload);
+      const args = { ...sheet, row_range: rowRange, expected_row_hash: rowHash([['identity', null]]) };
+      const image = await callTool(port, 'set_cell_image', { ...args, cell: target, image_ref: imageRef });
+      const clear = await callTool(port, 'clear_cells', { ...args, range: target });
+      expect(image.reason_code).toBe('CLI_FAILED');
+      expect(clear.reason_code).toBe('CLI_FAILED');
+      expect(state.calls.map(call => call.argv[1])).toEqual(['+cells-get', '+cells-get']);
+    });
+
+    it('does not treat a clipped whole-axis read as covering a target outside its returned bounds', async () => {
+      const { port, state } = makeFakePort(() => indexedCells([92], ['A'], [[{ value: 'identity' }]]));
+      const args = { ...sheet, row_range: '92:92', expected_row_hash: rowHash([['identity']]) };
+      const read = await callTool(port, 'read_cells', { ...sheet, range: args.row_range });
+      expect(read.ok).toBe(true);
+      const image = await callTool(port, 'set_cell_image', { ...args, cell: target, image_ref: imageRef });
+      const clear = await callTool(port, 'clear_cells', { ...args, range: target });
+      expect(image.reason_code).toBe('CLI_FAILED');
+      expect(clear.reason_code).toBe('CLI_FAILED');
+      expect(state.calls.map(call => call.argv[1])).toEqual(['+cells-get', '+cells-get', '+cells-get']);
+    });
+
+    it.each([
+      { axis: '92:92', bounded: 'A92:B92', rows: [92], columns: ['A', 'B'], cells: [['identity', 'clear me']] },
+      { axis: 'B:B', bounded: 'B1:B2', rows: [1, 2], columns: ['B'], cells: [['identity'], ['clear me']] },
+    ])('rejects a clear of $axis before probing but allows a bounded target', async ({ axis, bounded, rows, columns, cells }) => {
+      const { port, state } = makeFakePort(() => indexedCells(rows, columns, cells));
+      const read = await callTool(port, 'read_cells', { ...sheet, range: axis });
+      expect(read.row_hash).toBe(rowHash(cells));
+      const probe = vi.spyOn(port, 'probeBinary');
+      const args = { ...sheet, range: axis, row_range: axis, expected_row_hash: read.row_hash };
+
+      for (const dryRun of [true, false]) {
+        const result = await callTool(port, 'clear_cells', {
+          ...args, dry_run: dryRun, confirm: !dryRun, verify: false,
+        });
+        expect(result).toMatchObject({ ok: false, reason_code: 'INVALID_ARGS', message: expect.stringContaining('bounded A1 range') });
+      }
+      expect(probe).not.toHaveBeenCalled();
+      expect(state.calls.map(call => call.argv[1])).toEqual(['+cells-get']);
+
+      const preview = await callTool(port, 'clear_cells', { ...args, range: bounded });
+      expect(preview).toMatchObject({ ok: true, preview: { range: bounded, row_range: axis } });
+      expect(state.calls.at(-1)?.argv).toContain('--dry-run');
+    });
   });
 
   it('requires a dry-run token, uses a relative managed image, and verifies the embedded image', async () => {

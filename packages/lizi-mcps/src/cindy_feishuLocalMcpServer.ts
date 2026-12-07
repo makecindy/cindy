@@ -152,7 +152,7 @@ export function createFeishuLocalMcpServer(deps: FeishuLocalMcpDeps): HostToolMc
     {
       name: 'clear_cells',
       category: 'sheets',
-      description: 'Clear Feishu spreadsheet cell content/formats with the CLI +cells-clear semantics, never by writing an empty string. This is an irreversible high-risk write: row_range must cover every target cell; it requires a whole-row expected_row_hash, a dry_run confirmation_token, confirm=true, and readback verify. Use scope=content to clear embedded cell images; floating objects require their own object API.' + REASON_TAIL,
+      description: 'Clear Feishu spreadsheet cell content/formats with the CLI +cells-clear semantics, never by writing an empty string. This is an irreversible high-risk write: use a bounded A1 range such as A85:K85, not a whole row or column. row_range must cover every target cell; it requires a whole-row expected_row_hash, a dry_run confirmation_token, confirm=true, and readback verify. Use scope=content to clear embedded cell images; floating objects require their own object API.' + REASON_TAIL,
       inputShape: {
         spreadsheet,
         sheet: sheetShape,
