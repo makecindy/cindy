@@ -28,7 +28,6 @@ interface WorkerProjectHandlerDeps<Event, Owner> {
   log: { warn(message: string, meta: Record<string, unknown>): void };
 }
 
-/** Project IPC adapters on the Lead computer. Legacy requests retain their wire semantics. */
 export function createOrcaWorkerProjectHandlers<Event, Owner extends { userId: string }>(
   deps: WorkerProjectHandlerDeps<Event, Owner>,
 ) {
@@ -57,7 +56,6 @@ export function createOrcaWorkerProjectHandlers<Event, Owner extends { userId: s
     ) {
       throwIpcError('INVALID_PARAMS', 'Absolute project directory required');
     }
-    // A project change reads only its target; the renderer retains this opening's list.
     const context =
       typeof directory === 'string'
         ? await deps.probe(directory, true)
@@ -69,7 +67,6 @@ export function createOrcaWorkerProjectHandlers<Event, Owner extends { userId: s
   async function label(event: Event, workerSessionId: unknown) {
     if (deps.isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Local project UI required');
     const { lead: worker, owner } = await workerProjectLead(event, workerSessionId);
-    // Independent dialogues have no project badge (their directory is an internal session ID).
     if (worker.orcaRole !== 'worker' || worker.workspaceKind === 'dialogue') return null;
     const team = await deps.getTeamByWorkerSession(worker.id);
     if (!team) return null;
@@ -89,8 +86,6 @@ export function createOrcaWorkerProjectHandlers<Event, Owner extends { userId: s
     return sameProject ? null : { name: path.basename(workerBase), path: workerBase };
   }
 
-  // Parse only the local project extension; callers retain legacy request parsing and
-  // lifecycle dispatch, and invoke remember only after successful Worker creation.
   async function workerProjectOptions(
     event: Event,
     id: string,

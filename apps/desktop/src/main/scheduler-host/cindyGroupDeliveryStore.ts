@@ -93,7 +93,6 @@ function stripDisplayOnlyGroupFields(gd: ScheduleGroupDelivery | undefined): Omi
   return rest;
 }
 
-/** Same delivery target, ignoring display-only fields such as the group name. */
 export function sameGroupDelivery(a: ScheduleGroupDelivery | undefined, b: ScheduleGroupDelivery | undefined): boolean {
   return JSON.stringify(canonical(stripDisplayOnlyGroupFields(a) ?? null))
     === JSON.stringify(canonical(stripDisplayOnlyGroupFields(b) ?? null));
@@ -256,7 +255,6 @@ export async function writeGroupScheduleGrant(
   cachedGrants = null;
 }
 
-/** Transfer the same grant only if it has not been changed or revoked. */
 export async function advanceGroupGrantFingerprint(
   id: string,
   expected: GroupScheduleGrant,

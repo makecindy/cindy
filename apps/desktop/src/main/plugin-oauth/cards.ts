@@ -19,7 +19,6 @@ import { initializePluginOauthHost, type OauthKeyLoader } from './runtime.js';
 import type { OauthIdentityScope } from './identityStore.js';
 import type { OauthCardBinding } from './transactions.js';
 
-/** Bind existing Host cards; no new plugin manifest or generic setup permission. */
 export function initializePluginOauthCards(deps: {
   bridge: GhostSetupInteractionBridge;
   bots(): BotAuthorizationService | null;
@@ -69,7 +68,6 @@ export function initializePluginOauthCards(deps: {
     };
     return { snapshot: found.request, step, binding };
   };
-  // 代输入: one signed exchange per step, bound to the exact pending revision.
   const findHandoffStep = (action: PluginOauthAction) => {
     const service = deps.inputHandoff?.();
     if (!service || action.actionId !== INPUT_HANDOFF_ACTION_ID) return null;
@@ -77,10 +75,6 @@ export function initializePluginOauthCards(deps: {
     if (!snapshot) return null;
     const binding: OauthCardBinding = {
       ghostId: INPUT_HANDOFF_GHOST_ID,
-      // A newer step is rejected by the revision check on submit. The exchange
-      // stays valid while the handoff runs, and after an answer that completed
-      // it (a terminal password, a last sign-in step) so it can report success;
-      // a cancelled, timed-out or failed handoff is no longer current.
       current: () => service.isCurrent(action.requestId) || service.succeeded(action.requestId),
     };
     return { service, snapshot, binding };
@@ -90,7 +84,6 @@ export function initializePluginOauthCards(deps: {
     const remote = getRemoteOauthContext();
     if (!step || !remote?.submitInput) return false;
     const presentation = inputHandoffPresentation(step.snapshot);
-    // A screenshot step travels only inside this sealed offer, to the device that asked for it.
     const picture = presentation.picture
       ? step.service.picture(action.requestId, action.expectedRevision)
       : null;
@@ -187,8 +180,6 @@ export function initializePluginOauthCards(deps: {
                   presentation,
                 });
                 remote.assertCurrent();
-                // No optimistic write: the same card/revision/action must still be
-                // pending, then the ordinary executor re-resolves its actual vault key.
                 if (!findCardAction(action)) throw new Error('PLUGIN_SECRET_UNAVAILABLE');
                 const accepted = deps.bridge.submitInline(action.requestId, {
                   actionId: action.actionId,

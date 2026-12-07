@@ -2,7 +2,6 @@ import { createContext, useCallback, useRef, useState } from 'react';
 
 export const ProcessDisclosureViewport = createContext<((shrinkingBy: number) => void) | null>(null);
 
-/** Manual inspection owns the viewport until a scroll or explicit jump returns to the tail. */
 export function useProcessDisclosureViewport(read: () => {
   offsetY: number; contentHeight: number; viewportHeight: number;
 }, suspendFollow: () => void, onResume?: () => void) {
@@ -19,7 +18,6 @@ export function useProcessDisclosureViewport(read: () => {
     inspecting.current = true;
     callbacks.current.suspendFollow();
     const { offsetY, contentHeight, viewportHeight } = callbacks.current.read();
-    // Reserve before the collapse starts: a later scroll correction cannot undo native clamping.
     if (shrinkingBy > 0) setReserve(Math.max(reserve.current, offsetY + viewportHeight - contentHeight + reserve.current + shrinkingBy));
   }, [setReserve]);
   const resume = useCallback(() => {

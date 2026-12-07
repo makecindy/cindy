@@ -11,7 +11,6 @@ import {
   type DisclosureLevel,
 } from '@/session/listDisclosureController';
 
-/** 模拟 ListDisclosureScope:setLevel 记录请求的档位,登记由测试手动触发。 */
 function mountScope() {
   const controller = createDisclosureController();
   const levels: DisclosureLevel[] = [];
@@ -131,7 +130,6 @@ describe('list disclosure controller', () => {
     const release = holdDisclosureWindow(controller, 2, true);
     commitRegisteredLevel(controller, 2);
     expect(levels).toEqual([2]);
-    // Slow long swipe lasting longer than the normal tail must not expire the window.
     vi.advanceTimersByTime(DISCLOSURE_WINDOW_TAIL_MS * 3);
     expect(levels).toEqual([2]);
     expect(controller.registered).toBe(2);
@@ -142,7 +140,6 @@ describe('list disclosure controller', () => {
     expect(controller.pending).toEqual([]);
 
     release();
-    // Repeated release is idempotent.
     release();
     vi.advanceTimersByTime(DISCLOSURE_WINDOW_TAIL_MS - 10);
     expect(levels).toEqual([2]);
@@ -165,7 +162,6 @@ describe('list disclosure controller', () => {
     controller.setLevel = (level) => { remountLevels.push(level); };
     const releaseNew = holdDisclosureWindow(controller, 2, true);
     commitRegisteredLevel(controller, 2);
-    // Stale release from prior mount must not affect the new scope's active hold.
     releaseB();
     vi.advanceTimersByTime(DISCLOSURE_WINDOW_TAIL_MS * 2);
     expect(remountLevels).toEqual([2]);

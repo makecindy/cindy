@@ -1,8 +1,3 @@
-/**
- * fsSlot 单测:资格审 / 路径纪律 / data 三件套往返 / workdir 权限三档与
- * 确认记忆 / save 票据透传 / 远程工作区拒绝。全部走注入 deps + os.tmpdir
- * 临时目录(规则 23:凭证与生成物不落仓库工作区),零 Electron。
- */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -40,13 +35,9 @@ interface HarnessOverrides {
   saveWrite?: FsSlotDeps['writeSaveDeposit'];
   callSessionId?: string | null;
   callGhostId?: string;
-  /** 脚本通道条目的落盘根(schedule.workingDir);undefined = 会话调用不带。 */
   callScriptWorkdir?: string | null;
-  /** 脚本声明的唯一可写相对路径(out_file);非 null 时只放行该路径。 */
   callScriptWritePath?: string | null;
-  /** 条目通道;缺省按 callSessionId 推导(null ⇒ script,否则 session)。 */
   callChannel?: 'session' | 'script';
-  /** 严格在途查询结果:false = 模拟已交卷/已清扫(返回 null)。缺省 true。 */
   inFlight?: boolean | (() => boolean);
 }
 
@@ -95,7 +86,6 @@ function deferredSignal() {
   return { promise, resolve };
 }
 
-/** Real Session authority with an in-memory provider, so the production resolver is exercised. */
 function makeLiveSession(workDir: string, permissionMode: 'auto' | 'ask' | 'bypassPermissions') {
   let planMode: boolean | null = false;
   let close!: () => void;
@@ -125,7 +115,6 @@ describe('workdirWriteVerdict(权限映射表)', () => {
     expect(workdirWriteVerdict('default', false)).toBe('confirm');
     expect(workdirWriteVerdict('plan', false)).toBe('deny');
     expect(workdirWriteVerdict('future-unknown-mode', false)).toBe('confirm');
-    // plan 开关正交:任何模式下开着都拒。
     expect(workdirWriteVerdict('bypassPermissions', true)).toBe('deny');
   });
 });
@@ -145,7 +134,6 @@ describe('validateFsRelPath(路径纪律)', () => {
     expect(validateFsRelPath(`a/${'x'.repeat(300)}.txt`)).not.toBeNull();
     expect(validateFsRelPath('')).not.toBeNull();
     expect(validateFsRelPath(undefined)).not.toBeNull();
-    // 尾点段(Windows 静默剥尾点,回执名与真身不一致)与深链(配额扫描攻击向量)拒。
     expect(validateFsRelPath('report./a.txt')).not.toBeNull();
     expect(validateFsRelPath('a.txt.')).not.toBeNull();
     expect(validateFsRelPath(Array.from({ length: 17 }, (_v, i) => `d${i}`).join('/'))).not.toBeNull();
@@ -170,10 +158,6 @@ describe('GhostFsSlot', () => {
     await fs.promises.rm(tmpRoot, { recursive: true, force: true });
   });
 
-  // §21 unit: existing workdir tests require a live Agent call. A fresh Host
-  // picker reference instead enables autonomous IO, but never a different
-  // plugin, revoked group, stale inode or escaped symlink. The production slot
-  // and shared file-browser core perform the actual operations.
   it('亲选引用可自主读写列删监听，撤权与根替换立即失效', async () => {
     const ghost = makeGhost(false);
     ghost.manifest.agent = { hostTools: ['files'] };
@@ -214,8 +198,6 @@ describe('GhostFsSlot', () => {
     slot.disposeAll();
   });
 
-  // §21: the additional MCP surface must use a real task snapshot rather than
-  // borrow a plugin picker reference, and must retain the live Plan boundary.
   it('同一文件服务读取真实任务目录，并拒绝计划模式写入或借用插件目录引用', async () => {
     const session = { workingDir: workdir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null };
     const { slot, deps } = makeHarness(dataRoot, { session });
@@ -459,7 +441,6 @@ describe('GhostFsSlot', () => {
       type: 'fs-request', op: 'write', root: 'data', path: 'reports/result.json', content: '{"n":1}',
     });
     expect(w).toMatchObject({ ok: true, op: 'write', path: 'reports/result.json', bytes: 7 });
-    // 字节真身落在 <dataRoot>/<ghostId>/ 下
     const onDisk = await fs.promises.readFile(path.join(dataRoot, GHOST_ID, 'reports', 'result.json'), 'utf8');
     expect(onDisk).toBe('{"n":1}');
 
@@ -485,10 +466,8 @@ describe('GhostFsSlot', () => {
       type: 'fs-request', op: 'delete', root: 'data', path: 'bin/blob.bin',
     });
     expect(d).toMatchObject({ ok: true, op: 'delete', existed: true });
-    // 空目录剪枝:bin/ 独占目录随最后一个文件删除被回收(reports/ 仍有文件,保留)。
     expect(fs.existsSync(path.join(dataRoot, GHOST_ID, 'bin'))).toBe(false);
     expect(fs.existsSync(path.join(dataRoot, GHOST_ID, 'reports'))).toBe(true);
-    // 幂等:再删同名回 existed:false,不报错。
     const d2 = await slot.handleFsRequest(GHOST_ID, {
       type: 'fs-request', op: 'delete', root: 'data', path: 'bin/blob.bin',
     });
@@ -517,7 +496,6 @@ describe('GhostFsSlot', () => {
     expect(l).toMatchObject({ ok: true, entries: [] });
   });
 
-  // Integration: the task plugin must distinguish a fresh ledger from unreadable storage.
   it('data:missing ledger returns NOT_FOUND but permission errors never indicate an empty ledger', async () => {
     const { slot } = makeHarness(dataRoot);
     const request = { type: 'fs-request', op: 'read', root: 'data', path: 'ledger/r000000.json' };
@@ -538,7 +516,6 @@ describe('GhostFsSlot', () => {
     } finally { lstat.mockRestore(); }
   });
 
-  // Unit: a file may disappear after lstat; only ENOENT permits ledger initialization.
   it.each(['ENOENT', 'EACCES', 'EIO'])('data:readFile %s preserves the missing-versus-unreadable distinction', async code => {
     const { slot } = makeHarness(dataRoot);
     const request = { type: 'fs-request', op: 'read', root: 'data', path: 'ledger.json' };
@@ -564,8 +541,6 @@ describe('GhostFsSlot', () => {
     expect((r as { message: string }).message).toContain('超限');
   });
 
-  // Unit: allowing a page tool must not allow its workdir write. Existing cases
-  // had no page grant; minimum input is one remembered page call then a denied write.
   it('still confirms workdir writes after the page tool was allowed for the task', async () => {
     const grant = { sessionId: 'sess-1', serverId: 'plugin-test', tool: 'write', revision: 'one', clearedAt: null };
     const owner = {}; pagePermissionGrants.allow(owner, grant);
@@ -605,13 +580,11 @@ describe('GhostFsSlot', () => {
     });
     expect(w1).toMatchObject({ ok: true });
     expect(confirmCalls).toHaveLength(1);
-    // 同目录第二笔:免弹。
     const w2 = await slot.handleFsRequest(GHOST_ID, {
       type: 'fs-request', op: 'write', root: 'workdir', path: 'docs/b.md', content: 'b', callId: 'call-1',
     });
     expect(w2).toMatchObject({ ok: true });
     expect(confirmCalls).toHaveLength(1);
-    // 换目录:再弹;用户拒 → 不写盘。
     allow = false;
     const w3 = await slot.handleFsRequest(GHOST_ID, {
       type: 'fs-request', op: 'write', root: 'workdir', path: 'other/c.md', content: 'c', callId: 'call-1',
@@ -619,7 +592,6 @@ describe('GhostFsSlot', () => {
     expect(w3).toMatchObject({ ok: false });
     expect(confirmCalls).toHaveLength(2);
     expect(fs.existsSync(path.join(workdir, 'other', 'c.md'))).toBe(false);
-    // 会话清理后记忆失效:同 docs/ 目录重新弹。
     allow = true;
     slot.cleanupForSession('sess-1');
     const w4 = await slot.handleFsRequest(GHOST_ID, {
@@ -778,8 +750,6 @@ describe('GhostFsSlot', () => {
     }
   });
 
-  // 测试价值：第21项经真实 fs-request 读取、列举、删除已授权工作目录。
-  // 原覆盖只验证拒绝三种操作；最小输入为在途 call-1 与一个普通文件，tier=unit。
   it('workdir:read/list/delete 共用已授权工作目录，列表不暴露隐藏文件与链接', async () => {
     await fs.promises.writeFile(path.join(workdir, 'x.md'), 'hello');
     await fs.promises.writeFile(path.join(workdir, '.env'), 'private');
@@ -950,8 +920,6 @@ describe('GhostFsSlot', () => {
     })).toMatchObject({ ok: false });
   });
 
-  // symlink 逃逸:Windows 上普通用户建 symlink 需要开发者模式,建不出来就跳过
-  //(路径纪律与 realpath 收敛在两端共用同一段代码,POSIX 端覆盖即可)。
   it('workdir:经 symlink 目录逃逸拒', async () => {
     const outside = path.join(tmpRoot, 'outside');
     await fs.promises.mkdir(outside, { recursive: true });
@@ -959,7 +927,7 @@ describe('GhostFsSlot', () => {
     try {
       await fs.promises.symlink(outside, linkPath, 'dir');
     } catch {
-      return; // 无权限建 symlink(Windows 非开发者模式),跳过
+      return;
     }
     const { slot } = makeHarness(dataRoot, {
       session: { workingDir: workdir, permissionMode: 'bypassPermissions', planModeEnabled: false, remoteHostId: null },
@@ -980,7 +948,6 @@ describe('GhostFsSlot', () => {
       type: 'fs-request', op: 'write', root: 'workdir', path: 'reports/result.json', content: '{"n":1}', callId: 'call-1',
     });
     expect(r).toMatchObject({ ok: true, op: 'write', path: 'reports/result.json' });
-    // 脚本通道无会话可弹确认卡:直写,确认桥零调用。
     expect(confirmCalls).toHaveLength(0);
     expect(await fs.promises.readFile(path.join(workdir, 'reports', 'result.json'), 'utf8')).toBe('{"n":1}');
   });
@@ -995,8 +962,6 @@ describe('GhostFsSlot', () => {
   });
 
   it('workdir:会话通道的无会话调用(sessionId null)报「无会话上下文」,不冒名脚本通道(review nit)', async () => {
-    // resolveSessionContext 查无时会登记 channel:'session' + sessionId:null——
-    // 照拒,但话术必须保住「无会话上下文」,不能误报「脚本通道」。
     const { slot } = makeHarness(dataRoot, { callSessionId: null, callChannel: 'session' });
     const r = await slot.handleFsRequest(GHOST_ID, {
       type: 'fs-request', op: 'write', root: 'workdir', path: 'x.md', content: 'x', callId: 'call-1',
@@ -1006,8 +971,6 @@ describe('GhostFsSlot', () => {
   });
 
   it('workdir(脚本通道):已交卷/已清扫的 callId 立即失效(用完即废,review M1)', async () => {
-    // inFlight:false 模拟条目已 settle/回收——即使归属账(宽限窗)里还查得到,
-    // 目录授权也必须在交卷时点失效,不等懒清扫。
     const { slot } = makeHarness(dataRoot, {
       callSessionId: null,
       callScriptWorkdir: workdir,
@@ -1023,12 +986,10 @@ describe('GhostFsSlot', () => {
 
   it('workdir(脚本通道):越界路径/不存在的根/非绝对根都拒', async () => {
     const { slot } = makeHarness(dataRoot, { callSessionId: null, callScriptWorkdir: workdir });
-    // 越界相对路径:全套路径纪律对脚本通道同样生效。
     expect(await slot.handleFsRequest(GHOST_ID, {
       type: 'fs-request', op: 'write', root: 'workdir', path: '../escape.txt', content: 'x', callId: 'call-1',
     })).toMatchObject({ ok: false });
     expect(fs.existsSync(path.join(tmpRoot, 'escape.txt'))).toBe(false);
-    // 根不存在:fail-closed,不为脚本通道自动 mkdir 根目录。
     const missing = makeHarness(dataRoot, {
       callSessionId: null,
       callScriptWorkdir: path.join(tmpRoot, 'no-such-dir'),
@@ -1038,9 +999,7 @@ describe('GhostFsSlot', () => {
     });
     expect(rMissing).toMatchObject({ ok: false });
     expect((rMissing as { message: string }).message).toContain('脚本工作目录不存在');
-    // 失败必须无副作用:根目录没有被顺手建出来。
     expect(fs.existsSync(path.join(tmpRoot, 'no-such-dir'))).toBe(false);
-    // 非绝对根:登记侧只应放绝对路径,这里防御性拒。
     const relative = makeHarness(dataRoot, { callSessionId: null, callScriptWorkdir: 'relative/dir' });
     expect(await relative.slot.handleFsRequest(GHOST_ID, {
       type: 'fs-request', op: 'write', root: 'workdir', path: 'x.md', content: 'x', callId: 'call-1',
@@ -1066,12 +1025,10 @@ describe('GhostFsSlot', () => {
       callScriptWorkdir: workdir,
       callScriptWritePath: 'reports/result.json',
     });
-    // 声明路径:放行。
     const ok = await slot.handleFsRequest(GHOST_ID, {
       type: 'fs-request', op: 'write', root: 'workdir', path: 'reports/result.json', content: '{}', callId: 'call-1',
     });
     expect(ok).toMatchObject({ ok: true });
-    // 根内其它路径(合法相对路径但未声明):拒——在途插件写不了 src/ 等无关文件。
     const denied = await slot.handleFsRequest(GHOST_ID, {
       type: 'fs-request', op: 'write', root: 'workdir', path: 'src/evil.ts', content: 'x', callId: 'call-1',
     });

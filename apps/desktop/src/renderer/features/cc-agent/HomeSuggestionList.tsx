@@ -83,9 +83,7 @@ export function HomeSuggestionList({
   narrow: boolean;
   onSelect: (id: HomeSuggestionId) => void;
   onPluginSelect?: (suggestion: HomeTaskSuggestion) => void;
-  /** 鼠标悬停某条建议时报告该条目,离开时报告 null;由调用方算出与点击填入一致的预览文字。 */
   onPreviewChange?: (suggestion: HomeTaskSuggestion | null) => void;
-  /** 点击该条建议后实际填入输入框的文字(与视觉预览同源),用作读屏描述;缺省为建议 prompt。 */
   composerTextFor?: (suggestion: HomeTaskSuggestion) => string;
   includePlugins?: boolean;
 }) {
@@ -107,12 +105,9 @@ export function HomeSuggestionList({
   };
   const [batch, setBatch] = useState(() => draw(null));
   const [hidden, setHidden] = useState(isHomeSuggestionsHidden);
-  // 行在悬停中被卸载(隐藏、换批、整块被替换)时收不到 mouseleave,由这里兜底清掉预览。
   const onPreviewChangeRef = useRef(onPreviewChange);
   onPreviewChangeRef.current = onPreviewChange;
   useEffect(() => () => onPreviewChangeRef.current?.(null), []);
-  // 预览只跟随鼠标悬停:移入报告该条,移出清空;点击(填入)视为本次悬停结束,直到再次移入。
-  // 键盘 / 读屏用户通过按钮描述得到同样的文字,且点击只填入不发送,可在输入框里再看再改。
   const hoveredRef = useRef<HomeTaskSuggestion | null>(null);
   const setHovered = (item: HomeTaskSuggestion | null) => {
     hoveredRef.current = item;
@@ -124,8 +119,6 @@ export function HomeSuggestionList({
     setBatch({ ...batch, displayedCount: batchSize });
   }
   const visible = batch.items.slice(0, batchSize);
-  // 预览只能指向当前仍显示的条目:窄屏裁掉行、换一批等让行离开 DOM 时收不到可靠的
-  // mouseleave,这里按可见集合统一清掉失效的悬停项。
   const visibleKey = visible.map((item) => item.id).join('\n');
   useEffect(() => {
     const hovered = hoveredRef.current;
@@ -146,7 +139,6 @@ export function HomeSuggestionList({
               <button
                 type="button"
                 data-testid={`home-suggestion-${id}`}
-                // 输入框里的视觉预览对读屏隐藏;点击后实际填入的文字通过描述关联到按钮本身。
                 aria-describedby={`${descriptionIdPrefix}-${id}`}
                 onClick={() => {
                   setHovered(null);
@@ -164,7 +156,6 @@ export function HomeSuggestionList({
                 <Icon size={16} strokeWidth={2} className="shrink-0 text-current" />
                 <span className="min-w-0 truncate">{item.label}</span>
               </button>
-              {/* 放在按钮外,只作描述,不并入按钮名称。 */}
               <span id={`${descriptionIdPrefix}-${id}`} className="sr-only">
                 {composerTextFor ? composerTextFor(item) : item.prompt}
               </span>

@@ -1,13 +1,3 @@
-/*
- * 测试价值
- * - 生产入口：窗口 IPC 代理 → 回环 Host 路由 → provider-group:command 只读绑定 → 与 main.ts 同样装配的
- *   组设置与任务绑定文件、真实的任务库。
- * - 依据／缺口：4G-6b 让 Host 只读回答组列表、任务归组、账号目录与账号详情。桌面在资料移交期间仍是唯一
- *   写入方，Host 读路径不能顺带修复、迁移或删除任何文件，也不能缓存住桌面刚替换过的文件。
- * - 最小失败输入：资料暂停期间的读动作；坏掉的绑定文件；另一个进程原子替换(rename 换 inode)后的
- *   组文件与远端绑定文件；未登记的动作名。
- * - tier：进程内集成，临时资料目录与真实 SQLite，只走回环，不读凭证、不启动 Electron。
- */
 import '../boot-settings.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -56,7 +46,6 @@ const apiKey = (id: string) => ({ id, name: id, source: 'user', auth: { method: 
     upstream: 'https://api.openai.com/v1', authStrategy: 'api-key-header', wireProtocol: 'openai-responses',
   } } }) as unknown as ProviderView;
 
-/** 组文件与绑定文件的身份：设备、inode、修改时间、大小与内容。 */
 function identity(file: string) {
   if (!fs.existsSync(file)) return null;
   const stat = fs.statSync(file, { bigint: true });
@@ -64,7 +53,6 @@ function identity(file: string) {
     + ':' + createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
-/** 另一个进程(桌面)写文件的方式：同目录临时文件再 rename，换 inode。 */
 function replaceAtomically(file: string, value: unknown) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = file + '.desktop-tmp';
@@ -130,7 +118,6 @@ async function fixture(context: TestContext) {
     's-remote': { providerId: 'openai', memberKey: `device:${self}:openai`, groupDeviceId: 'desk', at: 1 },
   } });
 
-  // main.ts 的同一套组设置与绑定读取；变更端口在 Host 上不可用。
   const groups = createProviderGroupStore({
     withAvailabilityPolicyMutation: async () => { throw new Error('[UNSUPPORTED_CAPABILITY] Host cannot change provider groups'); },
   });
@@ -198,7 +185,6 @@ async function fixture(context: TestContext) {
   const snapshot = () => Object.fromEntries(Object.entries(files).map(([name, file]) => [name, identity(file)]));
   return {
     files, writes, statuses, snapshot, listProviderViews,
-    /** 桌面进程的写入：不算 Host 的写。 */
     desktopReplace(file: string, value: unknown) {
       desktopWriting = true;
       try { replaceAtomically(file, value); } finally { desktopWriting = false; }
@@ -209,7 +195,6 @@ async function fixture(context: TestContext) {
 }
 
 test('provider-group:command stays out of the production Host registry: 读写须在同一个切换包里一起切换（6d 之后）', () => {
-  // Host 只读绑定先落地、只在测试里装配；6c 的组写入同样如此。窗口的读写在 6d 之后的切换包里一起切到 Host。
   assert.equal(findHostIpcEntry(PROVIDER_GROUP_COMMAND_CHANNEL), undefined);
   assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === PROVIDER_GROUP_COMMAND_CHANNEL), false);
   const hostSrc = path.join(import.meta.dirname, '..');
@@ -227,16 +212,13 @@ test('every Host read action answers during a profile hold and writes nothing', 
   assert.deepEqual(Object.keys(await f.command({ action: 'list' }) as object).sort(), ['anthropic', 'work-key']);
   assert.deepEqual(await f.command({ action: 'session-group', sessionId: 's-local' }), { groupDeviceId: null, providerId: 'anthropic' });
   assert.deepEqual(await f.command({ action: 'session-group', sessionId: 's-remote' }), { groupDeviceId: 'desk', providerId: 'openai' });
-  // 组里的本机其他账号按账号键比对。
   assert.deepEqual(await f.command({ action: 'session-group', sessionId: 's-account' }), { groupDeviceId: null, providerId: 'work-key' });
-  // 绑定对不上任务记录里的实际位置(用户手动挪走)、审查任务、没有绑定的任务都不归组。
   for (const sessionId of ['s-moved', 's-review', 's-unbound']) {
     assert.equal(await f.command({ action: 'session-group', sessionId }), null, sessionId);
   }
   assert.equal(await f.command({ action: 'rebalance-suggestion', sessionId: 's-local' }), null);
   const accounts = await f.command({ action: 'account-list', providerId: 'work-key' }) as { id: string; included: boolean }[];
   assert.deepEqual(accounts.map(({ id, included }) => [id, included]), [['work-key', true], ['lab-key', true]]);
-  // 旧版账号组：桌面读详情时会顺带迁移；Host 不迁移，按现有记录作答。
   const detail = await f.command({ action: 'account-detail', providerId: 'lab-key' }) as { group?: { providerId: string } };
   assert.equal(detail.group?.providerId, 'work-key');
   assert.ok(f.statuses.length === 10 && f.statuses.every(status => status === 200), String(f.statuses));
@@ -259,8 +241,6 @@ test('a corrupt group or binding file reads as nothing and stays on disk', async
   assert.deepEqual(f.snapshot(), before);
 });
 
-// 4G-6b r2 P1：已读过的远端绑定被换成内容相同、暂时读不了的新文件时，Host 按「无」回答、
-// 不删不改，权限恢复后读回原绑定。
 test('a warmed remote binding file replaced by a temporarily unreadable copy stays on disk and reads back', async t => {
   const f = await fixture(t);
   assert.deepEqual(await f.command({ action: 'session-group', sessionId: 's-remote' }), { groupDeviceId: 'desk', providerId: 'openai' });
@@ -285,8 +265,6 @@ test('a warmed remote binding file replaced by a temporarily unreadable copy sta
   assert.deepEqual(f.writes, []);
 });
 
-// 4G-6b r2 P2：与桌面 store.ts 同一个可见组投影。迁入账号池前照常显示本机账号组；迁入后只有本机成员的组
-// 不再显示，带别的电脑成员的组只去掉本机账号。
 test('groups migrated to the account pool read like on the desktop, before and after the migration', async t => {
   const f = await fixture(t);
   f.desktopReplace(f.files.groups, { groups: {
@@ -311,13 +289,11 @@ test('the next read sees group and binding files the desktop replaced atomically
   assert.deepEqual(Object.keys(await f.command({ action: 'list' }) as object).sort(), ['anthropic', 'work-key']);
   assert.deepEqual(await f.command({ action: 'session-group', sessionId: 's-remote' }), { groupDeviceId: 'desk', providerId: 'openai' });
   assert.deepEqual(await f.command({ action: 'session-group', sessionId: 's-local' }), { groupDeviceId: null, providerId: 'anthropic' });
-  // 同样长度、同一修改时间刻度内的替换也要看见：只有 inode 变了。
   const remote = fs.statSync(f.files.remoteBindings);
   f.desktopReplace(f.files.remoteBindings, fs.readFileSync(f.files.remoteBindings, 'utf8').replace('"desk"', '"dusk"'));
   fs.utimesSync(f.files.remoteBindings, remote.atime, remote.mtime);
   f.desktopReplace(f.files.groups, { groups: { anthropic: { members: [MINI] } } });
   f.desktopReplace(f.files.bindings, { sessions: {} });
-  // 先读列表：任务归组的读取也会核对组文件，放在后面就看不出列表自己有没有核对。
   assert.deepEqual(Object.keys(await f.command({ action: 'list' }) as object), ['anthropic']);
   assert.deepEqual(await f.command({ action: 'session-group', sessionId: 's-remote' }), { groupDeviceId: 'dusk', providerId: 'openai' });
   assert.equal(await f.command({ action: 'session-group', sessionId: 's-local' }), null);
@@ -353,8 +329,6 @@ test('write and unknown actions are refused: by the hold first, then as unsuppor
   assert.deepEqual(f.snapshot(), before);
 });
 
-// get、candidates、remote-view 在 6d 才有 Host 实现：此前按写处理(不列入 readActions)，资料暂停期间被拒、零写。
-// 6d 接上时把这三条改成正向用例。
 for (const command of [
   { action: 'get', providerId: 'anthropic' },
   { action: 'candidates', providerId: 'anthropic' },

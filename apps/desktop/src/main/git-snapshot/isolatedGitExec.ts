@@ -1,13 +1,3 @@
-/**
- * Snapshot Git invocations must not honor repository-local executable config.
- *
- * Turn-start snapshots now run by default on existing Git directories. A
- * complete attacker-supplied `.git/config` can set hooks, fsmonitor, filter
- * drivers, or diff textconv. Every snapshot `git` call overrides those keys.
- * Config enumeration is fail-closed: if drivers cannot be listed, the
- * snapshot is aborted instead of running unisolated Git.
- */
-
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,11 +15,6 @@ import {
 
 let emptyHooksDir: Promise<string> | null = null;
 
-/**
- * Canonicalize a Git config key according to git-config(1) syntax:
- * section and variable names are case-insensitive, while subsection names
- * (between the first and last '.') are case-sensitive.
- */
 function canonicalGitConfigKey(key: string): string {
   const firstDot = key.indexOf('.');
   if (firstDot === -1) return key.toLowerCase();
@@ -90,11 +75,6 @@ async function getEmptyHooksDir(): Promise<string> {
   return emptyHooksDir;
 }
 
-/**
- * Returns `-c core.hooksPath=<emptyDir>` args to disable repository hooks
- * (including `reference-transaction` during `git update-ref`) without spawning
- * extra Git config queries or creating a temp directory per call.
- */
 export async function snapshotNoHooksArgs(): Promise<string[]> {
   operationCheckpoint();
   const hooksPath = await operationWait(getEmptyHooksDir());
@@ -152,15 +132,6 @@ async function discoveredDriverIsolationArgs(
   return gitDriverIsolationArgs(stdout);
 }
 
-/**
- * Convert a NUL-separated list of Git config keys into inert driver overrides,
- * excluding keys already statically overridden by `snapshotGitIsolationArgs`.
- *
- * Fails closed when an executable driver key contains `=`, line breaks, or
- * U+FFFD (produced by lossy UTF-8 decoding of non-UTF-8 raw subsection bytes),
- * because Git's `-c name=value` parser splits at the first `=` and matches
- * subsection names byte-for-byte.
- */
 export function gitDriverIsolationArgs(stdout: string): string[] {
   const overrides = new Map<string, string>();
   for (const key of stdout.split('\0')) {

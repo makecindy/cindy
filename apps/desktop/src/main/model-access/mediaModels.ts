@@ -47,7 +47,6 @@ async function readPublicGuide(modelId: string, protocol: string) {
   }
 }
 
-/** Shared by management get and prepare; public lookup never changes the target. */
 export async function getMediaGuide(target: MediaGuideTarget, source: MediaGuideSource = 'auto') {
   target = providerMediaGuideTarget(target);
   const connectionScope = providerMediaGuideScope(target);
@@ -195,10 +194,6 @@ function mergeMediaModels(
   return models;
 }
 
-/**
- * Gateway mode 决定媒体类型；客户端沿用既有 provider/model 停用准入。
- * `defaultEnabled` 是聊天选择器的默认展示轴，不参与媒体能力准入。
- */
 export function filterEnabledGatewayMediaModels<
   T extends {
     id: string;
@@ -232,11 +227,6 @@ export function filterEnabledGatewayMediaModels<
   });
 }
 
-/**
- * Cindy Core 的媒体模型发现入口。模型仍来自 Model Access 对 Gateway model-groups
- * 的实时投影；Gateway mode 决定图片/视频模型类型。Guide 独立按 modelId
- * 懒取，不参与模型发现。
- */
 async function fetchGatewayMediaModels(): Promise<GatewayMediaCatalogEntry[]> {
   const payload = await serverApiFetch<unknown>(MEDIA_MODELS_PATH, {
     baseUrl: () => getClientEndpoint('modelAccessApiBaseUrl'),
@@ -424,9 +414,6 @@ function unavailableFromGuideError(modelId: string, error: unknown): Unavailable
 }
 
 async function buildExecutableMediaSnapshot(): Promise<ExecutableMediaSnapshot> {
-  // The snapshot is itself an execution authorization source for legacy media
-  // paths, not just a cache behind listExecutableMediaModels. Never record a
-  // v5 paid-only model as executable even when it has a valid invocation Guide.
   const models = (await fetchGatewayMediaModels()).filter(
     (model) => model.availability !== 'requires_payment',
   );
@@ -526,10 +513,6 @@ async function getExecutableMediaSnapshot(forceRefresh = false): Promise<Executa
   }
 }
 
-/**
- * Gateway 沿用批量协议预检。自定义连接按声明呈现，准备调用时再按需
- * 获取 Guide；目录查询不尝试调用，不提前替 Agent 判定接口是否适配。
- */
 export async function listExecutableMediaModels(
   capabilities: readonly MediaCapability[] = [],
   options: { includeDisabled?: boolean; forceRefresh?: boolean; skipGateway?: boolean; includeSharedImages?: boolean } = {},

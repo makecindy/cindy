@@ -13,7 +13,6 @@ describe('edge blur mask', () => {
     expect(EDGE_BLUR_FADE_INSIDE).toBe(24);
     expect(EDGE_BLUR_FADE_OUTSIDE).toBe(16);
     expect(mask.height).toBe(116);
-    // The fade starts 24pt inside the chrome and ends at the backdrop edge, 16pt past it.
     expect(mask.startPoint.y * mask.height).toBeCloseTo(100 - 24);
     expect(mask.endPoint.y).toBe(1);
     expect(alpha(mask.colors[0])).toBe(1);
@@ -33,7 +32,6 @@ describe('edge blur mask', () => {
     const alphas = edgeBlurMask(100, 'top').colors.map(alpha);
     expect(alphas).toHaveLength(9);
     for (let index = 1; index < alphas.length; index += 1) expect(alphas[index]).toBeLessThan(alphas[index - 1]);
-    // Smoothstep: shallow steps at both ends, steep in the middle.
     expect(alphas[0] - alphas[1]).toBeLessThan(alphas[4] - alphas[5]);
     expect(alphas[7] - alphas[8]).toBeLessThan(alphas[4] - alphas[5]);
   });
@@ -51,7 +49,6 @@ describe('edge blur mask', () => {
     expect(layers).toHaveLength(3);
     for (const layer of layers) {
       expect(layer.height).toBe(124);
-      // Every layer is solid over the chrome until 24pt above its edge.
       expect(layer.startPoint.y * layer.height).toBeCloseTo(100 - 24);
     }
     expect(layers.map(layer => layer.endPoint.y * layer.height)).toEqual([76 + 16, 76 + 32, 124].map(value => expect.closeTo(value)));
@@ -93,7 +90,6 @@ describe('composer edge backdrop placement', () => {
     const pill = readTextLf('src/session/ComposerActivityPill.tsx');
     expect(pill).toContain("return Platform.OS === 'ios' ? 'transparent' : colors.surfaceTranslucent;");
     const glass = /<BlurBackdrop intensity=\{FLOATING_CHROME_BLUR_INTENSITY\} overlayColor=\{composerActivityPillOverlayColor\(colors\)\}/g;
-    // Status pill (shared with the slow-send notice) and the elapsed/rate pill.
     expect(pill.match(glass)).toHaveLength(1);
     expect(source.match(glass)).toHaveLength(1);
   });

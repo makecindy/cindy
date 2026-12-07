@@ -48,15 +48,11 @@ const oidcManifest = {
 } as const;
 
 describe('plugin delivery contract', () => {
-  // unit：新读取契约不能把页长当总数、信任自称官方的条目或接受错目标的清理通告。
-  // 旧 list/detail parser 覆盖不到这些新增边界；最小输入为一页、一条候选或一个目标。
   const candidate = { id: pluginId, ghostId: validManifest.id, name: validManifest.name,
     description: null, author: 'Cindy', publisherKind: 'official', scope: 'public', namespace: null,
     organizationId: null, defaultInstall: false,
     currentRelease: { id: 'release-1', version: '1.0.0', sha256: 'a'.repeat(64), sizeBytes: 42,
       publishedAt: '2026-07-19T00:00:00.000Z', icon: null } };
-  // Unit: a filtered catalogue must explicitly acknowledge its contract and contain only official public rows.
-  // One unacknowledged page or one community row distinguishes the compatibility/security branches.
   it('validates the optional official model filter acknowledgement', () => {
     const page = { schemaVersion: 2, plugins: [candidate], nextCursor: null, counts: null };
     expect(parsePluginCatalogPage(page)).not.toHaveProperty('filterApplied');
@@ -76,8 +72,6 @@ describe('plugin delivery contract', () => {
     expect(() => parsePluginCatalogPage({ ...page, removals: [] })).toThrow();
     expect(() => parsePluginCatalogPage({ ...page, counts: { ...page.counts, all: 1 } })).toThrow();
   });
-  // Unit: the recommendation response parser must keep old requests official-only
-  // and accept public community and older, unattributed rows only with opt-in.
   it('reads all eligible public recommendations only with public publisher opt-in', () => {
     const response = { schemaVersion: 2, windowStart: '2026-11-08T08:35:00.000Z', windowEnd: '2026-11-09T08:35:00.000Z', plugins: [candidate] };
     const community = { ...candidate, id: `c${'q'.repeat(24)}`, ghostId: 'community-helper', publisherKind: 'personal' };
@@ -122,8 +116,6 @@ describe('plugin delivery contract', () => {
     expect(() => parsePluginResolveResponse(response, [{ key: 'wanted', pluginId }])).toThrow();
   });
 
-  // #7408 P1: published schemas can exceed UTF-8 16KB while satisfying the old
-  // UTF-16 limit. Unit: read through the real release parser, retaining old bounds.
   it('reads historical parameter sizes without accepting invalid release manifests', () => {
     const schema = (description: string) => ({ type: 'object', description });
     const overhead = JSON.stringify(schema('')).length;
@@ -672,9 +664,7 @@ describe('plugin delivery contract', () => {
     expect(withRemovals([{ ...removal, organizationId: null }])).toThrow(PluginProtocolError);
     expect(withRemovals([{ ...removal, scope: 'public' }])).toThrow(PluginProtocolError);
     expect(withRemovals([{ ...removal, action: 42 }])).toThrow(PluginProtocolError);
-    // action 的结构形状是 1–64 字符:超长按坏帧拒绝,不落入"未知取值跳过"分支。
     expect(withRemovals([{ ...removal, action: 'x'.repeat(65) }])).toThrow(PluginProtocolError);
-    // 动作未知但其余字段不合法的通告仍然整体拒绝:跳过只发生在结构校验通过之后。
     expect(withRemovals([{ ...removal, action: 'disable', removedAt: 'soon' }])).toThrow(
       PluginProtocolError,
     );
@@ -944,8 +934,6 @@ describe('plugin delivery contract', () => {
   });
 });
 
-// Unit: an immutable historical Release may carry formerly unknown mcpApps.
-// Real delivery parsing must preserve its tools/data; unrelated errors still fail.
 it.each([null, 'legacy', [], { ui: { resources: [{ uri: 'ui://help', file: '../page.html' }], tools: { help: {} } } }])(
   'reads historical release mcpApps without granting UI: %j', mcpApps => {
     const plugin = { id: pluginId, ghostId: validManifest.id, name: validManifest.name, description: null, author: null,
@@ -962,8 +950,6 @@ it.each([null, 'legacy', [], { ui: { resources: [{ uri: 'ui://help', file: '../p
 );
 
 describe('Plugin detail readme', () => {
-  // 协议(PluginReadmeDelivery):详细介绍只用于展示,格式不合法时整体丢弃,详情其余部分照常可用;
-  // 若改成抛错,一个作者写坏的介绍会让整个插件详情打不开。
   const manifest = { ...validManifest, readme: { en: 'README.md' } };
   const detail = (readme: unknown) =>
     parseGetPluginResponse({

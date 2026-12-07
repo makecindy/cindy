@@ -13,14 +13,12 @@ export function trimPluginPages<T>(pages: Map<number, T>, limit: number, range?:
   const keys = [...pages.keys()];
   if (range) {
     const distance = (index: number) => Math.max(range.first - index, index - range.last, 0);
-    // Match the rebuild policy: drop the earlier insertion first on ties.
     keys.reverse().sort((a, b) => distance(a) - distance(b));
   } else {
     keys.reverse();
   }
   for (const key of keys.slice(limit)) pages.delete(key);
 }
-// Browse All with the same bounded batch as the publisher tabs; searches stay compact.
 export function pluginCatalogPageLimit(scope: string, query: string) {
   return (scope === 'public' || scope === 'all') && !query.trim() ? 100 : PLUGIN_PAGE_SIZE;
 }
@@ -84,7 +82,6 @@ export function pluginBrowserKey(ownerKey: string, catalogKey: string, query = '
   return JSON.stringify([pluginCatalogPageLimit(scope, query), ownerKey, catalogKey, query.trim(), scope]);
 }
 
-/** Plain IPC values only; keep unchanged projections referentially stable. */
 export function samePluginValue(a: unknown, b: unknown): boolean {
   const content = (key: string, value: unknown) => {
     if (!value || typeof value !== 'object') return value;
@@ -136,7 +133,6 @@ export function mergePluginItems(previous: PluginMarketItem[], next: PluginMarke
     const existing = old.get(item.pluginId);
     const previousIcon = existing?.icon;
     const icon = item.icon;
-    // Retain the signed address so Chromium can reuse the same image cache key.
     const reusable = (!iconCache || item.sourceType !== 'server') && !renewIcons && previousIcon && icon &&
       samePluginValue(previousIcon, icon) && Date.parse(previousIcon.expiresAt) > Date.now();
     if (!existing || !samePluginValue(existing, item)) return reusable ? { ...item, icon: previousIcon } : item;

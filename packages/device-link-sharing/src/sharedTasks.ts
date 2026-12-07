@@ -5,7 +5,6 @@ const MAX_SHARED_TASKS = 5;
 const MAX_JOINED_SHARED_TASKS = 5;
 const MAX_GUESTS = 2;
 
-/** Identity supplied exclusively by the verified access-token adapter. */
 export interface SharedTaskActor { accountId: string; deviceId: string }
 export interface SharedTaskGuest {
   memberId: string;
@@ -47,7 +46,6 @@ export interface SharedTaskRepository {
   find(sharedTaskId: string): Promise<StoredSharedTask | null>;
   findInvitation(digest: string): Promise<StoredSharedTaskInvitation | null>;
   listForActor(actor: SharedTaskActor): Promise<StoredSharedTask[]>;
-  /** Serializes every mutation for an owner across all server instances. */
   transaction<T>(ownerAccountId: string, work: (tx: SharedTaskTransaction) => Promise<T>, guestAccountId?: string): Promise<T>;
 }
 
@@ -61,18 +59,12 @@ const label = (value: unknown): string => {
 };
 function validateActor(actor: SharedTaskActor): void {
   id(actor.accountId);
-  // Device claims follow auth-server's 1..128 string contract, not internal IDs.
   if (typeof actor.deviceId !== 'string' || actor.deviceId.length < 1 || actor.deviceId.length > 128) {
     throw invalidParams('Invalid device identifier');
   }
 }
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
 
-/**
- * SharedTask lifecycle and account-scoped membership. The transport stays disabled
- * until the host can enforce task/tool boundaries; CRUD never grants full-device
- * access. Tokens are returned once, only their digest is stored.
- */
 export function createSharedTaskService(repo: SharedTaskRepository, now: () => number = Date.now) {
   async function modify<T>(actor: SharedTaskActor, sharedTaskId: string, work: (sharedTask: StoredSharedTask, tx: SharedTaskTransaction) => Promise<T>, guestAccountId?: string): Promise<T> {
     validateActor(actor);
@@ -193,19 +185,11 @@ export function createSharedTaskService(repo: SharedTaskRepository, now: () => n
         return { sharedTaskId, status: sharedTask.status };
       });
     },
-    /** Close every active sharedTask hosted by one physical device.
-     *
-     * This is used by the relay when a host device connection is gone. The
-     * owner-scoped transaction keeps the operation serialized with create,
-     * join, and explicit close, so guest capacity is released atomically.
-     */
     async closeHostedByDevice(actor: SharedTaskActor, isOffline: () => Promise<boolean> = async () => true, sharedTaskIds?: readonly string[]) {
       validateActor(actor);
       return repo.transaction(actor.accountId, async (tx) => {
         const hosted = (await tx.listActive()).filter((sharedTask) => sharedTask.hostDeviceId === actor.deviceId
           && (!sharedTaskIds || sharedTaskIds.includes(sharedTask.sharedTaskId)));
-        // Recheck after waiting for the owner lock. A reconnect or new share
-        // must not be closed by a delayed cleanup of an older connection.
         if (hosted.length === 0 || !await isOffline()) return [];
         for (const sharedTask of hosted) {
           sharedTask.status = 'closed';
@@ -231,9 +215,6 @@ export function createSharedTaskService(repo: SharedTaskRepository, now: () => n
         })),
       };
     },
-    /** First-hop link-open only. Account membership grants admission; device
-     * bindings remain the transport allowlist. Never revive a departed member
-     * or attach an old request to a replacement membership after rejoining. */
     async connectDevice(actor: SharedTaskActor, sharedTaskId: string, memberId: string, hostDeviceId: string) {
       validateActor(actor);
       const located = await repo.find(id(sharedTaskId));

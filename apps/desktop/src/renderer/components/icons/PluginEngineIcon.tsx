@@ -7,7 +7,6 @@ import {
 import { Puzzle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
-/** The plugin's own artwork, or a puzzle coloured to match its surrounding controls. */
 export function PluginEngineIcon({
   size,
   className,

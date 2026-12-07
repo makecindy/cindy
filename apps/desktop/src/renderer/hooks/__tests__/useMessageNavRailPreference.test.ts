@@ -1,12 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * useMessageNavRailPreference — 覆盖 override 语义(规则 20):
- *  - 默认开启;localStorage 只存 override
- *  - 关闭 → 写入;开回默认 → 删除 key(清 override)
- *  - 非法存储值回落默认
- */
-
 import { beforeEach, describe, expect, it } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 

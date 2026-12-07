@@ -13,27 +13,10 @@ import {
   withWin32TransientRetry,
 } from '../renameWithTransientRetry.js';
 
-/**
- * 测试价值（engineering-conventions.md §3.2）
- * - 生产入口与可观察结果：renameWithTransientRetry / withWin32TransientRetry；
- *   验证 Win32 瞬时锁退避恢复、耗尽附带 retryable:true、非 win32 与 ENOENT 零重试、assertCurrent 失效即中止。
- * - Bug / 规则依据：makecindy/cindy#14943（Windows Defender / 索引器占句柄导致作品库 rename 偶发 EPERM/EBUSY/EACCES）。
- * - 现有覆盖缺口：replaceFile.test.ts 仅测单次回退，不含 Win32 退避序列、assertCurrent 闸与 retryable 标记。
- * - 最小失败输入：win32 下 rename 前 N 次抛 EPERM；移除重试后 N=2 用例立即变红。
- * - 源身份复验：退避期间源文件被原子替换（dev/ino 变）、改写（大小变）、原地同长度改写（mtime 变）或删除时，重试与耗尽放弃前都抛
- *   TransientRetrySourceChangedError 且不再执行 rename；移除复验后对应用例变红。
- * - tier：unit（fake timers + spy，零真实等待，定时器推进由「已排定时器 / 已结算」信号驱动；源文件为 os.tmpdir 下的小文件，仅 lstat/写入）。
- */
-
 function errnoError(code: string, message = code): NodeJS.ErrnoException {
   return Object.assign(new Error(message), { code });
 }
 
-/**
- * 信号驱动推进退避定时器（与 libraryVault.test.ts 的 driveFakeRetryTimers 同一写法）：
- * 有已排定时器就推进；没有就挂起，直到被测函数排下一个定时器或已结算才醒来。
- * 源身份复验做的真实 lstat 再慢也只是推迟唤醒，不靠固定轮数赌 IO 跑完（engineering-conventions.md §3.4）。
- */
 async function runWithRecordedBackoff<T>(
   work: () => Promise<T>,
 ): Promise<{ outcome: { ok: true; value: T } | { ok: false; error: unknown }; delays: number[] }> {
@@ -243,7 +226,6 @@ describe('renameWithTransientRetry (#14943)', () => {
         if (from === source && to === src('target.json')) {
           calls += 1;
           if (mode === 'swap') {
-            // 同大小、不同对象：只有 dev/ino 能看出来
             await fs.promises.writeFile(src('evil.tmp'), 'evil!!');
             await realRename(src('evil.tmp'), source);
           } else if (mode === 'rewrite') {
@@ -281,7 +263,6 @@ describe('renameWithTransientRetry (#14943)', () => {
     const source = src('tmp.part');
     const target = src('target.json');
     await fs.promises.writeFile(source, 'GOOD!!');
-    // 把修改时间拨到过去，保证原地改写后的 mtime 必然不同（不依赖文件系统时间精度）
     const past = new Date('2020-01-01T00:00:00Z');
     await fs.promises.utimes(source, past, past);
     await fs.promises.writeFile(target, 'old!!');
@@ -290,7 +271,6 @@ describe('renameWithTransientRetry (#14943)', () => {
     const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
       if (from === source && to === target) {
         calls += 1;
-        // 原地覆盖内容：inode、长度都不变
         const fh = await fs.promises.open(source, 'r+');
         try {
           await fh.write('EVIL!!', 0);
@@ -371,9 +351,6 @@ describe('renameWithTransientRetry (#14943)', () => {
     expect(attempts).toBe(1);
   });
 
-  // Anchor chain: directories are pinned (dev/ino/kind) before the first attempt and re-checked before
-  // each retry, so a swap of the target directory or of any ancestor during backoff stops the retry.
-  // tier: unit; minimum failure is one EPERM plus one directory swap inside the op.
   it.each(['target-dir', 'ancestor-link'] as const)(
     '退避期间锚定目录被替换（%s）时重试前抛 TransientRetryAbortedError，不再执行操作',
     async (mode) => {
@@ -390,8 +367,6 @@ describe('renameWithTransientRetry (#14943)', () => {
               await fs.promises.rename(leaf, src('meta-old'));
               await fs.promises.mkdir(leaf);
             } else {
-              // Ancestor becomes a link to the moved original: lstat(leaf) still sees the same
-              // inode through it, so only the ancestor anchor can notice the swap.
               await fs.promises.rename(parent, src('lib-old'));
               await fs.promises.symlink(src('lib-old'), parent, 'junction');
             }
@@ -407,8 +382,6 @@ describe('renameWithTransientRetry (#14943)', () => {
     },
   );
 
-  // Unanchorable means main's behavior: fail on the first transient error, marked retryable, no backoff.
-  // tier: unit; minimum failure is one EPERM with a missing anchor or a missing source.
   it.each(['missing-anchor', 'missing-source'] as const)(
     '锚定不了身份（%s）时不重试：首个瞬时错误立即失败并标 retryable，与 main 一致',
     async (mode) => {

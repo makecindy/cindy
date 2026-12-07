@@ -25,8 +25,6 @@ function fixture(hostClientMode: boolean) {
   return { resolveSession, unsubscribe, invalidate: (...args: Parameters<OnChanged>) => invalidate!(...args) };
 }
 
-// Unit through the renderer hook. Resolve an old request after the new reply to
-// show it cannot unlock a currently attached task. A rejected read is unknown.
 it('refreshes once per binding invalidation, keeping the newer state and treating errors as unavailable', async () => {
   const f = fixture(true);
   const older = Promise.withResolvers<Reply>();

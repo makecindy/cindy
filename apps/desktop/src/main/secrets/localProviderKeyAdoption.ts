@@ -45,8 +45,6 @@ function ordinaryDirectory(file: string): boolean {
   return fs.lstatSync(file, { throwIfNoEntry: false })?.isDirectory() === true;
 }
 
-// The provider row and its ciphertext become one private snapshot before the
-// database is published. Only the winning publication receipt identifies this batch.
 export function freezeLocalProviderKeys(
   snapshot: string,
   target: string,
@@ -99,9 +97,6 @@ export function freezeLocalProviderKeys(
           try {
             bytes = readBoundedFileNoFollowSync(source, 1024 * 1024);
           } catch {
-            // Freeze through an independent filesystem operation if reading the
-            // source failed. Pin the checked inode before copying; a path swap
-            // cannot turn a symlink or another owner's file into the snapshot.
             const anchor = slot + '.anchor';
             fs.linkSync(source, anchor);
             try {
@@ -135,8 +130,6 @@ export function freezeLocalProviderKeys(
             fs.writeFileSync(temp, bytes, { mode: 0o600, flush: true });
             fs.renameSync(temp, slot);
           } catch {
-            // A failed ciphertext copy can still leave a small, durable proof.
-            // Recovery accepts only bytes with this originally observed digest.
             fs.writeFileSync(slot + '.sha256', createHash('sha256').update(bytes).digest('hex'), {
               mode: 0o600,
               flush: true,
@@ -155,7 +148,6 @@ export function freezeLocalProviderKeys(
   }
 }
 
-// Called only by the holder that lost the no-replace database publication.
 export function discardUnpublishedProviderKeys(target: string, owner: string, batch: string): void {
   fs.rmSync(stage(target, owner, batch), { recursive: true, force: true });
 }
@@ -207,7 +199,6 @@ export function finishLocalProviderKeys(target: string, owner: string): void {
               continue;
             }
             fs.writeFileSync(slot + '.tmp', original, { mode: 0o600, flush: true });
-            // Never leave two active authorizations for the same slot across a crash.
             const consumed = slot + '.consumed';
             fs.renameSync(proof, consumed);
             try {
@@ -220,8 +211,6 @@ export function finishLocalProviderKeys(target: string, owner: string): void {
           }
           const bytes = readBoundedFileNoFollowSync(slot, 1024 * 1024);
           if (!bytes?.length) continue;
-          // Retire the authorization before publishing. On a crash an ambiguous
-          // slot cannot recreate a key subsequently removed by the account.
           fs.renameSync(slot, publishing);
           try {
             fs.linkSync(publishing, destination);

@@ -1,16 +1,3 @@
-/**
- * SpreadsheetTable — shared read-only tabular viewer for CSV / TSV and XLSX files.
- *
- * Visual rules (DESIGN.md):
- *   - Strictly semantic tokens (`--surface`, `--surface-elevated`, `--surface-hover`,
- *     `--surface-chip`, `--border-default`, `--text-primary/secondary/tertiary`,
- *     `--focus-ring`) so Light, Dark, and every built-in / imported theme stay legible.
- *   - Hairline 1px grid (`border-separate border-spacing-0`) keeps sticky headers and
- *     row numbers crisp while scrolling both axes.
- *   - Tabular numerals (`tabular-nums`) with right-alignment for plain numeric values.
- *   - Virtualizes vertical rows via `@tanstack/react-virtual` above 200 rows.
- */
-
 import { useMemo, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { observeElementRect, useVirtualizer } from '@tanstack/react-virtual';
 import { useTranslation } from 'react-i18next';
@@ -45,24 +32,14 @@ export interface SpreadsheetTableProps {
   totalColumns: number;
   truncatedRows?: boolean;
   truncatedColumns?: boolean;
-  /**
-   * 'first-row' — row 0 is the sticky table header (CSV / TSV).
-   * 'letters'   — sticky Excel-style A / B / C column headers, rows numbered from 1 (XLSX).
-   */
   headerMode: 'first-row' | 'letters';
-  /** Retain virtual row geometry while a mounted sidebar tab is hidden. */
   visible?: boolean;
-  /** Optional top-left toolbar control (e.g. CSV Table / Source SegmentedControl). */
   toolbarLeft?: ReactNode;
-  /** Optional bottom worksheet tabs (XLSX workbooks). */
   sheetNames?: readonly string[];
   activeSheetIndex?: number;
   onSelectSheet?: (index: number) => void;
-  /** Subtle loading indicator while switching sheets without hiding the sheet tab strip. */
   sheetLoading?: boolean;
-  /** Override for empty table message. */
   emptyMessage?: string;
-  /** Marks the scrollable viewport as a Lightbox DOM search root when inside TextLightbox. */
   searchRoot?: boolean;
 }
 
@@ -116,8 +93,6 @@ export function SpreadsheetTable({
     overscan: 20,
     enabled: shouldVirtualize,
     useCachedMeasurements: !visible,
-    // display:none is not a change to the logical viewport. Keep the last
-    // measured window so the browser can restore the same scroll offset.
     observeElementRect: (instance, onChange) =>
       observeElementRect(instance, (rect) => {
         if (rect.height > 0) onChange(rect);

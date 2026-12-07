@@ -1,6 +1,3 @@
-/** Read only minidump exception/module metadata; no memory/string dump or upload.
- * This checks the reported build+RVA signature. It does NOT unwind/symbolize a stack.
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
