@@ -345,6 +345,7 @@ import {
   type AtResourceItem,
 } from '@/lib/atResourceService';
 import {
+  buildComposerPluginSuggestions,
   buildComposerSuggestionEntries,
   firstEnabledSuggestionIndex,
   isComposerSuggestionEntryDisabled,
@@ -3584,43 +3585,13 @@ export function ChatInput({
       ),
     [ghostsForCommand],
   );
-  // 统一建议面板的插件条目(旧 `+` 菜单口径的并集):可用项可选,无指令或
-  // Host 入口或未生效项保留展示但置灰(entry 级 disabled + 原因)。
-  const pluginSuggestions = useMemo<ComposerPluginSuggestion[]>(() => {
-    return pluginsForMenu.map((ghost) => {
-      const hasCommand = !!ghost.manifest.command;
-      const hasComposerEntry = hasCommand;
-      const instanceId = installedGhostStoragePart(ghost);
-      const selectable = pluginAvailableIds.has(instanceId) && hasComposerEntry;
-      const entryKey = ghost.manifest.command ?? '';
-      return {
-        item: {
-          type: 'plugin-command' as const,
-          name: ghost.manifest.name,
-          relPath:
-            ghost.manifest.command ??
-            `cindy://plugin/${instanceId}`,
-          pluginId: instanceId,
-          ...(ghost.iconDataUrl ? { iconDataUrl: ghost.iconDataUrl } : {}),
-          sourceLabel: entryKey,
-          _nameLower: `${ghost.manifest.name} ${entryKey}`.toLowerCase(),
-          _relPathLower: `${entryKey} ${instanceId}`.toLowerCase(),
-        },
-        ...(selectable
-          ? {}
-          : {
-              disabled: true,
-              disabledReason: t(
-                !pluginAvailableIds.has(instanceId)
-                  ? 'extraDirs.pluginDisabled'
-                  : ghost.hasSkill
-                    ? 'extraDirs.pluginAgentInvoked'
-                    : 'extraDirs.pluginNoCommand',
-              ),
-            }),
-      };
-    });
-  }, [deviceLinkDeviceId, pluginsForMenu, pluginAvailableIds, remoteHostId, t]);
+  // 统一建议面板的插件条目：仅展示声明了 `manifest.command` 的插件。
+  // 纯后台、状态栏、引擎或仅靠工具/Skill 召回的插件没有输入框直接入口，
+  // 不再作为不可点击的灰色条目占位；已停用的命令插件仍置灰并提示原因。
+  const pluginSuggestions = useMemo<ComposerPluginSuggestion[]>(
+    () => buildComposerPluginSuggestions(pluginsForMenu, pluginAvailableIds, t('extraDirs.pluginDisabled')),
+    [deviceLinkDeviceId, pluginsForMenu, pluginAvailableIds, remoteHostId, t],
+  );
   const ghostSourceLabels = useMemo<GhostSourceLabels>(
     () => ({ team: t('settings.ghosts.commandPaletteSource.team') }),
     [t],
