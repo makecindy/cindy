@@ -29,6 +29,7 @@ describe('stripInlineMarkdown', () => {
     ['nested image in link', '[![badge](b.png)](https://example.com)', 'badge'],
     ['inline code preserves symbols', 'Use `foo_bar * baz` safely', 'Use foo_bar * baz safely'],
     ['bold italic strikethrough and html', '***Bold Italic*** ~~old~~ <span>tag</span>', 'Bold Italic old tag'],
+    ['inline html comment stripped', 'Before <!-- hidden --> After', 'Before After'],
     ['escaped punctuation and backticks', 'Step \\#1 \\*important\\* \\`raw\\`', 'Step #1 *important* `raw`'],
     ['escaped backtick before trailing backtick', 'Trailing \\``', 'Trailing ``'],
     ['escaped backtick before inline code', 'Mix \\``a_b` and `c_d`', 'Mix `a_b and c_d'],
@@ -146,6 +147,49 @@ describe('extractMarkdownHeadings', () => {
       { id: 'h-1', level: 1, text: 'Guide', line: 1 },
       { id: 'h-8', level: 2, text: 'Installation', line: 8 },
       { id: 'h-18', level: 2, text: 'Usage', line: 18 },
+    ]);
+  });
+
+  it('skips HTML comments before recognizing fences and ignores comment markers inside real fences', () => {
+    const md = [
+      '# Guide',
+      '',
+      '<!--',
+      '```md',
+      '# commented heading',
+      '-->',
+      '',
+      '<!-- ```sh -->',
+      '## Installation',
+      '',
+      '```html',
+      '<!-- unclosed comment inside code block',
+      '```',
+      '',
+      '## Usage',
+    ].join('\n');
+
+    expect(extractMarkdownHeadings(md)).toEqual([
+      { id: 'h-1', level: 1, text: 'Guide', line: 1 },
+      { id: 'h-9', level: 2, text: 'Installation', line: 9 },
+      { id: 'h-15', level: 2, text: 'Usage', line: 15 },
+    ]);
+  });
+
+  it('scans adversarial fence-like lines with U+2028/U+2029 in linear time', () => {
+    const crafted = [
+      '# Start',
+      `- ${'`'.repeat(64_000)}\u2028x`,
+      `- ${'~'.repeat(64_000)}\u2029x`,
+      '## After',
+    ].join('\n');
+
+    const startedAt = performance.now();
+    const result = extractMarkdownHeadings(crafted);
+    expect(performance.now() - startedAt).toBeLessThan(300);
+    expect(result).toEqual([
+      { id: 'h-1', level: 1, text: 'Start', line: 1 },
+      { id: 'h-4', level: 2, text: 'After', line: 4 },
     ]);
   });
 

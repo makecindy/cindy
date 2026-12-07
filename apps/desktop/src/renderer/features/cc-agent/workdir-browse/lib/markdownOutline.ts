@@ -36,19 +36,31 @@ const FRONTMATTER_OPEN_RE = /^---\s*$/;
 const FRONTMATTER_CLOSE_RE = /^(?:---|\.\.\.)\s*$/;
 const BLOCKQUOTE_PREFIX_RE = /^ {0,3}>[ \t]?/;
 const LIST_MARKER_PREFIX_RE = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/;
-const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const ATX_HEADING_PREFIX_RE = /^ {0,3}(#{1,6})(?:[ \t]+|[ \t]*$)/;
 const ESCAPABLE_PUNCT = new Set('\\`*_{}[]()#+-.!~|<>');
 
 interface ActiveFence {
-  closeRe: RegExp;
+  ch: '`' | '~';
+  minLen: number;
   blockquoteDepth: number;
   listContentIndent: number;
 }
 
-function buildFenceCloseRe(opener: string): RegExp {
-  const ch = opener[0] === '`' ? '`' : '~';
-  return new RegExp(`^ {0,3}${ch}{${opener.length},}[ \\t]*$`);
+interface ActiveHtmlComment {
+  blockquoteDepth: number;
+}
+
+function isFenceCloseLine(text: string, ch: '`' | '~', minLen: number): boolean {
+  let p = 0;
+  while (p < 3 && p < text.length && text[p] === ' ') p++;
+  let q = p;
+  while (q < text.length && text[q] === ch) q++;
+  if (q - p < minLen) return false;
+  while (q < text.length) {
+    if (text[q] !== ' ' && text[q] !== '\t') return false;
+    q++;
+  }
+  return true;
 }
 
 function stripLeadingColumns(text: string, maxCols: number): { consumed: number; rest: string } {
@@ -69,7 +81,11 @@ function stripLeadingColumns(text: string, maxCols: number): { consumed: number;
   return { consumed: cols, rest: text.slice(idx) };
 }
 
-function matchFenceOpen(lineText: string): ActiveFence | null {
+function peelContainerPrefix(lineText: string): {
+  rest: string;
+  blockquoteDepth: number;
+  listContentIndent: number;
+} {
   let rest = lineText;
   let blockquoteDepth = 0;
   let listContentIndent = 0;
@@ -91,16 +107,41 @@ function matchFenceOpen(lineText: string): ActiveFence | null {
     break;
   }
 
-  const fenceOpen = FENCE_OPEN_RE.exec(rest);
-  if (!fenceOpen) return null;
+  return { rest, blockquoteDepth, listContentIndent };
+}
 
-  const opener = fenceOpen[1];
-  const info = fenceOpen[2] ?? '';
+function matchHtmlCommentOpen(
+  rest: string,
+  blockquoteDepth: number,
+): { closedOnLine: boolean; comment: ActiveHtmlComment } | null {
+  let p = 0;
+  while (p < 3 && p < rest.length && rest[p] === ' ') p++;
+  if (!rest.startsWith('<!--', p)) return null;
+  // CommonMark §4.6 Type 2：以 ≤3 空格 + `<!--` 开启，包含 `-->`（含 `<!-->`/`<!--->`）即闭合。
+  const closedOnLine = rest.indexOf('-->', p + 2) !== -1;
+  return { closedOnLine, comment: { blockquoteDepth } };
+}
+
+function matchFenceOpen(
+  rest: string,
+  blockquoteDepth: number,
+  listContentIndent: number,
+): ActiveFence | null {
+  // 线性扫描围栏字符与 info string，避免 `(.+)(.*)` 类正则在 U+2028/U+2029 下触发二次回溯。
+  let p = 0;
+  while (p < 3 && p < rest.length && rest[p] === ' ') p++;
+  const ch = rest[p];
+  if (ch !== '`' && ch !== '~') return null;
+  let q = p;
+  while (q < rest.length && rest[q] === ch) q++;
+  const minLen = q - p;
+  if (minLen < 3) return null;
   // CommonMark: 反引号围栏的 info string 不能包含反引号（否则不是围栏，而是行内代码）
-  if (opener[0] === '`' && info.includes('`')) return null;
+  if (ch === '`' && rest.indexOf('`', q) !== -1) return null;
 
   return {
-    closeRe: buildFenceCloseRe(opener),
+    ch,
+    minLen,
     blockquoteDepth,
     listContentIndent,
   };
@@ -333,6 +374,16 @@ function stripHtmlTags(input: string): string {
       continue;
     }
 
+    if (input.startsWith('<!--', i)) {
+      const close = input.indexOf('-->', i + 2);
+      if (close !== -1) {
+        i = close + 3;
+        continue;
+      }
+      out += input.slice(i);
+      break;
+    }
+
     let p = i + 1;
     if (p < input.length && input[p] === '/') p++;
     if (p >= input.length || !isAsciiAlpha(input[p])) {
@@ -486,6 +537,7 @@ export function extractMarkdownHeadings(source: string): MarkdownHeading[] {
   }
 
   let activeFence: ActiveFence | null = null;
+  let activeHtmlComment: ActiveHtmlComment | null = null;
 
   for (; i < lines.length; i++) {
     const lineText = lines[i];
@@ -512,24 +564,54 @@ export function extractMarkdownHeadings(source: string): MarkdownHeading[] {
           activeFence.listContentIndent,
         );
         if (consumed < activeFence.listContentIndent) {
-          const isUnindentedCloser = activeFence.closeRe.test(rest);
+          const isUnindentedCloser = isFenceCloseLine(rest, activeFence.ch, activeFence.minLen);
           activeFence = null;
           if (isUnindentedCloser) continue;
         } else {
-          if (activeFence.closeRe.test(afterIndent)) {
+          if (isFenceCloseLine(afterIndent, activeFence.ch, activeFence.minLen)) {
             activeFence = null;
           }
           continue;
         }
       } else {
-        if (activeFence.closeRe.test(rest)) {
+        if (isFenceCloseLine(rest, activeFence.ch, activeFence.minLen)) {
           activeFence = null;
         }
         continue;
       }
     }
 
-    const openedFence = matchFenceOpen(lineText);
+    if (activeHtmlComment) {
+      let rest = lineText;
+      let bqMatched = 0;
+      while (bqMatched < activeHtmlComment.blockquoteDepth) {
+        const bq = BLOCKQUOTE_PREFIX_RE.exec(rest);
+        if (!bq) break;
+        bqMatched++;
+        rest = rest.slice(bq[0].length);
+      }
+
+      if (bqMatched < activeHtmlComment.blockquoteDepth) {
+        activeHtmlComment = null;
+      } else {
+        if (rest.includes('-->')) {
+          activeHtmlComment = null;
+        }
+        continue;
+      }
+    }
+
+    const { rest, blockquoteDepth, listContentIndent } = peelContainerPrefix(lineText);
+
+    const htmlCommentOpen = matchHtmlCommentOpen(rest, blockquoteDepth);
+    if (htmlCommentOpen) {
+      if (!htmlCommentOpen.closedOnLine) {
+        activeHtmlComment = htmlCommentOpen.comment;
+      }
+      continue;
+    }
+
+    const openedFence = matchFenceOpen(rest, blockquoteDepth, listContentIndent);
     if (openedFence) {
       activeFence = openedFence;
       continue;
