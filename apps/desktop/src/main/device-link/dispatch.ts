@@ -7467,9 +7467,12 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
           },
         };
       }
-      if (guardResult !== true && guardResult.allowed && guardResult.source === 'ssh'
-        && payload.channel === 'maker:create-session') {
-        args = [{ ...options, remoteHostId: guardResult.remoteHostId, workingDir: guardResult.workingDir }, ...args.slice(1)];
+      if (guardResult !== true && guardResult.allowed) {
+        if (guardResult.source === 'ssh' && payload.channel === 'maker:create-session') {
+          args = [{ ...options, remoteHostId: guardResult.remoteHostId, workingDir: guardResult.workingDir }, ...args.slice(1)];
+        } else if (guardResult.source === 'filesystem' && guardResult.workingDir) {
+          args = [{ ...options, [guardedField]: guardResult.workingDir }, ...args.slice(1)];
+        }
       }
       if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner)
         || !readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) {
