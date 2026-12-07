@@ -133,7 +133,7 @@ describe('countUnreadAdded', () => {
   });
 
   // #2194 / Codex P2：外部注入的 user 消息不再抢视口 → 计入未读；
-  // 本端发送（会强制回底）不计。该规则需要基线（prevIds 非空）才生效。
+  // 本端发送（会强制回底）不计。该规则在初始历史建立基线后生效。
   it('非本端发送的 user 消息计数，本端发送不计', () => {
     expect(
       countUnreadAdded({
@@ -145,13 +145,25 @@ describe('countUnreadAdded', () => {
     ).toBe(1);
   });
 
-  // Codex P2（第六轮）：会话重开 / 还原离底时首轮 diff 的 prevIds 为空，
-  // 内存态登记对整批历史 user 行一律返回 false——计入会把历史误报成新消息。
-  it('prevIds 为空（首渲染基线未建立）时 user 行不计数，assistant 行保持既有行为', () => {
+  // #15264：恢复浏览位置时，第一批历史用来建立基线。已有测试覆盖分页，
+  // 但分页前已经有基线；这里最小输入是一条已经存在的回复（unit）。
+  it('首次载入的历史回复不显示为新消息，随后追加的回复仍会提示', () => {
+    const history = [msg('old', 'assistant')];
+    expect(countUnreadAdded({ prevIds: null, messages: history, nearBottom: false })).toBe(0);
+    expect(
+      countUnreadAdded({
+        prevIds: new Set(history.map((message) => message.clientId)),
+        messages: [...history, msg('new', 'assistant')],
+        nearBottom: false,
+      }),
+    ).toBe(1);
+  });
+
+  it('基线为空的已加载会话会提示随后到达的外部消息', () => {
     expect(
       countUnreadAdded({
         prevIds: new Set(),
-        messages: [msg('u1', 'user'), msg('u2', 'user'), msg('a1', 'assistant')],
+        messages: [msg('external', 'user')],
         nearBottom: false,
         isLocalUserSend: () => false,
       }),
