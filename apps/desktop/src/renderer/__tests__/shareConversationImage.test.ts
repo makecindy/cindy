@@ -158,6 +158,7 @@ describe('prepareShareMessageClone', () => {
         <img class="ok" ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}="cindy-media://blobs/a.png" style="display: none;" />
         <img class="remote" ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}="cindy-remote-media://dev-1/blobs/a.png" style="display: none;" />
         <img class="legacy" ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}="xdt-image://session/shot.png" style="display: none;" />
+        <img class="meta" ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}='https://example.com/a"<b>.png?x=1&amp;y=2' style="display: none;" />
         <img class="bad" ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}="javascript:alert(1)" style="display: none;" />
         <iframe ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}="https://example.com/frame"></iframe>
       </div>
@@ -166,6 +167,9 @@ describe('prepareShareMessageClone', () => {
     expect(clone?.querySelector('img.ok')?.getAttribute('src')).toBe('cindy-media://blobs/a.png');
     expect(clone?.querySelector('img.remote')?.getAttribute('src')).toBe('cindy-remote-media://dev-1/blobs/a.png');
     expect(clone?.querySelector('img.legacy')?.getAttribute('src')).toBe('xdt-image://session/shot.png');
+    expect(clone?.querySelector('img.meta')?.getAttribute('src')).toBe(
+      'https://example.com/a%22%3Cb%3E.png?x=1&y=2',
+    );
     expect(clone?.querySelector('img.bad')?.hasAttribute('src')).toBe(false);
     expect(clone?.querySelector('iframe')?.hasAttribute('src')).toBe(false);
   });

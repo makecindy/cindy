@@ -184,6 +184,18 @@ function isSafeDeferredImageSrc(value: string): boolean {
   }
 }
 
+const DEFERRED_IMAGE_SRC_META_MAP: Record<string, string> = {
+  '<': '%3C',
+  '>': '%3E',
+  '"': '%22',
+};
+
+function sanitizeDeferredImageSrc(value: string): string | null {
+  const trimmed = value.trim();
+  if (!isSafeDeferredImageSrc(trimmed)) return null;
+  return trimmed.replace(/[<">]/g, (ch) => DEFERRED_IMAGE_SRC_META_MAP[ch] ?? ch);
+}
+
 /** 恢复流里仍在加载、被隐藏的图片(见 SHARE_PENDING_IMAGE_ATTR)。 */
 export function revealPendingImages(root: HTMLElement): void {
   root.querySelectorAll<HTMLImageElement>(`img[${SHARE_PENDING_IMAGE_ATTR}]`).forEach((el) => {
@@ -192,7 +204,8 @@ export function revealPendingImages(root: HTMLElement): void {
     const deferredSrc = el.getAttribute(SHARE_DEFERRED_IMAGE_SRC_ATTR);
     if (deferredSrc) {
       el.removeAttribute(SHARE_DEFERRED_IMAGE_SRC_ATTR);
-      if (isSafeDeferredImageSrc(deferredSrc)) el.setAttribute('src', deferredSrc);
+      const safeSrc = sanitizeDeferredImageSrc(deferredSrc);
+      if (safeSrc) el.setAttribute('src', safeSrc);
     }
   });
 }
