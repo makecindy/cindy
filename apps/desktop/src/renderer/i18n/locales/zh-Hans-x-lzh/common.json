@@ -23262,7 +23262,8 @@
       "remoteDirLabel": "{{device}} 之工作目录",
       "remoteDirChat": "言谈",
       "remoteDirPath": "择目录",
-      "remoteDirChatHint": "于 {{device}} 立言谈差事，不系于案。",
+      "remoteDirChatHint": "Worker 于 {{device}} 自用新目录，不改诸案。",
+      "remoteDirProjectHint": "径改 {{device}} 之 {{project}}。他机暂不支持为 Worker 新立 worktree。",
       "remoteDirPathHint": "于 {{device}} 查验；不存则报谬，不以此机之目录代之。",
       "remoteDirInvalid": "请书 {{device}} 上之绝对路径。",
       "errors": {

@@ -2300,7 +2300,11 @@ function CreateWorkerPopoverForm({
       ? project.sameProject
         ? t('orca.workerProject.current')
         : workerProjectName(project.context)
-      : null,
+      : executionDevice
+        ? remoteDirMode === 'dialogue'
+          ? t('newChat.folderPicker.dialogue')
+          : getProjectPickerDisplayName(remoteDir, executionProjects.projects, executionDevice.deviceId)
+        : null,
     executionDevices.length > 0
       ? (executionDevice ? executionDeviceLabel(executionDevice) : leadComputerLabel)
       : null,
@@ -2971,43 +2975,9 @@ function ExecutionDeviceField({
     && !!window.electronAPI.localDb?.projectAliases?.onChanged;
   const remoteProjectsAvailable = pathAllowed && !executionRunsHere
     && (projects.status === 'loading' || projects.status === 'ready');
-  const pickerProps = { dir, dirMode, dirInvalid, onSelectProject };
+  const pickerProps = { dir, dirMode, dirInvalid, onSelectProject, deviceName: selected?.name ?? '' };
   return (
     <div className="mb-4 grid gap-3" data-testid="worker-execution-device">
-      <div>
-        <div className={FIELD_LABEL_CLASS}>{t('orca.createWorker.executionDeviceLabel')}</div>
-        <Select
-          className="w-full"
-          label={t('orca.createWorker.executionDeviceLabel')}
-          value={selected?.deviceId ?? '__this_computer__'}
-          truncateOptions
-          options={[
-            { value: '__this_computer__', label: leadComputerLabel },
-            ...devices.map((device) => ({
-              value: device.deviceId,
-              label: deviceLabel(device),
-              disabled: !device.supported || !canReadDevice(device.deviceId),
-              endAdornment: (
-                <span className="text-11 font-normal text-[var(--text-secondary)]">
-                  {!device.supported
-                    ? t('orca.createWorker.deviceNeedsUpdate')
-                    : canReadDevice(device.deviceId)
-                      ? t('orca.createWorker.deviceOnline')
-                      : t('settings.remote.deviceUnavailable')}
-                </span>
-              ),
-            })),
-          ]}
-          onValueChange={(value) => onSelect(value === '__this_computer__' ? null : value)}
-        />
-        <p className="mt-1.5 text-11 leading-snug text-[var(--text-secondary)]">
-          {selected
-            ? !canReadDevice(selected.deviceId)
-              ? t('settings.remote.deviceUnavailable')
-              : t('orca.createWorker.executionDeviceRemoteHint', { device: selected.name })
-            : t('orca.createWorker.executionDeviceHint')}
-        </p>
-      </div>
       {selected && localProjectsAvailable ? (
         <LocalExecutionProjectPicker key={selected.deviceId} {...pickerProps} />
       ) : selected && remoteProjectsAvailable ? (
@@ -3086,12 +3056,47 @@ function ExecutionDeviceField({
           </p>}
         </div>
       ) : null}
+      <div>
+        <div className={FIELD_LABEL_CLASS}>{t('orca.createWorker.executionDeviceLabel')}</div>
+        <Select
+          className="w-full"
+          label={t('orca.createWorker.executionDeviceLabel')}
+          value={selected?.deviceId ?? '__this_computer__'}
+          truncateOptions
+          options={[
+            { value: '__this_computer__', label: leadComputerLabel },
+            ...devices.map((device) => ({
+              value: device.deviceId,
+              label: deviceLabel(device),
+              disabled: !device.supported || !canReadDevice(device.deviceId),
+              endAdornment: (
+                <span className="text-11 font-normal text-[var(--text-secondary)]">
+                  {!device.supported
+                    ? t('orca.createWorker.deviceNeedsUpdate')
+                    : canReadDevice(device.deviceId)
+                      ? t('orca.createWorker.deviceOnline')
+                      : t('settings.remote.deviceUnavailable')}
+                </span>
+              ),
+            })),
+          ]}
+          onValueChange={(value) => onSelect(value === '__this_computer__' ? null : value)}
+        />
+        <p className="mt-1.5 text-11 leading-snug text-[var(--text-secondary)]">
+          {selected
+            ? !canReadDevice(selected.deviceId)
+              ? t('settings.remote.deviceUnavailable')
+              : t('orca.createWorker.executionDeviceRemoteHint', { device: selected.name })
+            : t('orca.createWorker.executionDeviceHint')}
+        </p>
+      </div>
     </div>
   );
 }
 
 type ExecutionProjectPickerProps = {
   dir: string;
+  deviceName: string;
   dirMode: 'dialogue' | 'path';
   dirInvalid: boolean;
   onSelectProject: (path: string, option?: FolderPickerOption) => void;
@@ -3106,7 +3111,7 @@ function LocalExecutionProjectPicker(props: Omit<ExecutionProjectPickerProps, 'o
 }
 
 function ExecutionProjectPicker({
-  dir, dirMode, dirInvalid, onSelectProject, options, deviceScope, onBrowse,
+  dir, deviceName, dirMode, dirInvalid, onSelectProject, options, deviceScope, onBrowse,
 }: ExecutionProjectPickerProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -3126,7 +3131,7 @@ function ExecutionProjectPicker({
         allowDialogue
         allowRemove={false}
         staticProjectIcons
-        browseLabel={t('orca.createWorker.remoteDirPath') + '…'}
+        alwaysShowProjectSearch
         onAddRemoteProject={onBrowse}
         align="start"
       >
@@ -3144,11 +3149,13 @@ function ExecutionProjectPicker({
           <ChevronDown size={12} className="shrink-0" />
         </button>
       </FolderPickerPopover>
-      {dirInvalid && (
-        <p role="status" className="mt-1.5 text-11 leading-snug text-[var(--error-fg)]">
-          {t('orca.createWorker.remoteDirInvalid', { device: deviceScope?.deviceName ?? t('orca.createWorker.thisComputer') })}
-        </p>
-      )}
+      <p role={dirInvalid ? 'status' : undefined} className={cn('mt-1.5 text-12 leading-snug', dirInvalid ? 'text-[var(--error-fg)]' : 'text-[var(--text-secondary)]')}>
+        {dirInvalid
+          ? t('orca.createWorker.remoteDirInvalid', { device: deviceName })
+          : dirMode === 'dialogue'
+            ? t('orca.createWorker.remoteDirChatHint', { device: deviceName })
+            : t('orca.createWorker.remoteDirProjectHint', { device: deviceName, project: label })}
+      </p>
     </div>
   );
 }

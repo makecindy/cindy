@@ -3028,12 +3028,16 @@ describe('CreateWorkerPopover execution device', () => {
     await act(async () => {});
     const picker = screen.getByRole('button', { name: 'orca.workerProject.label' });
     expect(picker.textContent).toContain('newChat.folderPicker.dialogue');
+    expect(picker.compareDocumentPosition(device) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText('orca.createWorker.remoteDirChatHint')).toBeTruthy();
     fireEvent.click(picker);
+    expect(screen.getByRole('textbox', { name: 'newChat.folderPicker.searchProjects' })).toBeTruthy();
     const alpha = await screen.findByRole('button', { name: /alpha/ });
     expect(screen.getByRole('button', { name: /beta/ })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'orca.createWorker.remoteDirPath…' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'newChat.folderPicker.browseProjectFolder' })).toBeTruthy();
     fireEvent.click(alpha);
     await waitFor(() => expect(picker.textContent).toContain('alpha'));
+    expect(screen.getByText('orca.createWorker.remoteDirProjectHint')).toBeTruthy();
     await waitFor(() => expect(picker.getAttribute('aria-expanded')).toBe('false'));
     fireEvent.click(picker);
     fireEvent.click(await screen.findByRole('button', { name: /beta/ }));
@@ -3071,7 +3075,7 @@ describe('CreateWorkerPopover execution device', () => {
     await act(async () => {});
     fireEvent.click(screen.getByRole('button', { name: 'orca.workerProject.label' }));
     await screen.findByRole('button', { name: /recent/ });
-    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.remoteDirPath…' }));
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.folderPicker.browseProjectFolder' }));
     const browser = await screen.findByTestId('choose-worker-folder');
     expect(browser.dataset.device).toBe('mac-mini');
     expect(browser.dataset.initialMode).toBe('browse');

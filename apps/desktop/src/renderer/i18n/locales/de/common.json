@@ -23392,7 +23392,8 @@
       "remoteDirLabel": "Ordner auf {{device}}",
       "remoteDirChat": "Chat",
       "remoteDirPath": "Ordner angeben",
-      "remoteDirChatHint": "Erstelle eine Chatsitzung auf {{device}}, ohne sie mit einem Projekt zu verknüpfen.",
+      "remoteDirChatHint": "Der Worker verwendet auf {{device}} ein eigenes neues Verzeichnis, ohne ein Projekt zu ändern.",
+      "remoteDirProjectHint": "Der Worker nimmt Änderungen direkt in {{project}} auf {{device}} vor. Auf anderen Computern kann noch kein neuer worktree für den Worker erstellt werden.",
       "remoteDirPathHint": "Wird auf {{device}} geprüft. Falls der Ordner nicht existiert, schlägt die Erstellung fehl; es wird niemals stattdessen ein Ordner auf diesem Computer verwendet.",
       "remoteDirInvalid": "Gib einen absoluten Pfad auf {{device}} ein.",
       "errors": {
