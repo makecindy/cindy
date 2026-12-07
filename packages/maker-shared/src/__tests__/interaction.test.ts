@@ -344,17 +344,22 @@ describe('interaction shared model', () => {
       { path: '/repo/old.ts', kind: { type: 'delete' } },
     ] }).preview).toBe('update /repo/a.ts \u2192 /repo/b.ts\n@@ -1 +1 @@\ndelete /repo/old.ts');
 
-    // Unavailable handoffs keep a concrete reason (for example quota exhaustion);
-    // dropping it would force every surface back to the generic "Full access" copy.
-    expect(buildPermissionReviewPresentation({
+    const quotaHandoff = buildPermissionReviewPresentation({
       kind: 'permission',
       requestId: 'p-down',
       toolName: 'Bash',
+      description: 'Automatic review could not finish. Gateway quota exhausted.',
       metadata: {
         autoReviewUnavailable: true,
+        autoReviewUnavailableReason: 'quota_exhausted',
         autoReviewReason: 'The review gateway quota is exhausted.',
       },
-    }).autoReviewReason).toBe('The review gateway quota is exhausted.');
+    });
+    expect(quotaHandoff).toMatchObject({
+      autoReviewUnavailable: true,
+      autoReviewQuotaExhausted: true,
+      autoReviewReason: null,
+    });
   });
 
   // Regression: ordinary MCP servers were labeled plugins and hid the Host's own title.
