@@ -35,6 +35,7 @@ vi.mock('../../shared/workingDir', () => ({
 }));
 import {
   checkRemoteWorkingDir,
+  createRemoteWorkingDirGuard,
   expandLocalHomeWorkingDir,
   isRemoteWorkingDirAllowed,
   probeRemoteDirectory,
@@ -198,5 +199,36 @@ describe('isRemoteWorkingDirAllowed', () => {
       allowed: true,
       source: 'filesystem',
     });
+  });
+
+  // Unit: implicit maker:create-session with ~/repo must check expanded absolute path for SSH ownership ambiguity while preserving explicit SSH requests.
+  it('createRemoteWorkingDirGuard 隐式端点用展开后绝对路径反查 SSH 归属防歧义，显式 SSH 仍保留原始 ~', async () => {
+    h.setStat(asDir);
+    const findSshHosts = vi.fn(async (dir: string) =>
+      dir === '/Users/alice/repo' ? ['host-a'] : [],
+    );
+    const probeSshWorkingDirectory = vi.fn(async (_hostId: string, dir: string) => dir);
+    const guard = createRemoteWorkingDirGuard(
+      { findSshHosts, probeSshWorkingDirectory },
+      { stat: h.statSpy, homeDir: '/Users/alice', pathApi: path.posix },
+    );
+
+    await expect(
+      guard('~/repo', { channel: 'maker:create-session' }),
+    ).resolves.toEqual({ allowed: false, reason: 'ambiguous' });
+    expect(findSshHosts).toHaveBeenCalledWith('/Users/alice/repo');
+    expect(probeSshWorkingDirectory).not.toHaveBeenCalled();
+
+    findSshHosts.mockClear();
+    await expect(
+      guard('~/repo', { channel: 'maker:create-session', remoteHostId: 'host-a' }),
+    ).resolves.toEqual({
+      allowed: true,
+      source: 'ssh',
+      remoteHostId: 'host-a',
+      workingDir: '~/repo',
+    });
+    expect(findSshHosts).not.toHaveBeenCalled();
+    expect(probeSshWorkingDirectory).toHaveBeenCalledWith('host-a', '~/repo');
   });
 });

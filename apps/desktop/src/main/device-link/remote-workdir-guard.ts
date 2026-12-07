@@ -114,12 +114,15 @@ export function createRemoteWorkingDirGuard(
     if (explicitHost != null && (typeof explicitHost !== 'string' || !explicitHost.trim())) {
       return { allowed: false, reason: 'invalid' };
     }
-    const checkSsh = async (hostId: string): Promise<RemoteWorkingDirGuardValue> => {
-      if (context.agentDeviceId != null || /[\r\n\0]/.test(dir)) {
+    const checkSsh = async (
+      hostId: string,
+      targetDir: string = dir,
+    ): Promise<RemoteWorkingDirGuardValue> => {
+      if (context.agentDeviceId != null || /[\r\n\0]/.test(targetDir)) {
         return { allowed: false, reason: 'invalid' };
       }
       try {
-        const workingDir = await deps.probeSshWorkingDirectory(hostId, dir);
+        const workingDir = await deps.probeSshWorkingDirectory(hostId, targetDir);
         return { allowed: true, source: 'ssh', remoteHostId: hostId, workingDir };
       } catch (error) {
         // SSH readiness errors already use the public IPC protocol and redact local paths.
@@ -133,17 +136,28 @@ export function createRemoteWorkingDirGuard(
     if (explicitHost === null || context.agentDeviceId != null || (!local.allowed && local.reason === 'invalid')) {
       return local;
     }
-    let hosts: string[];
+    const expandedDir = expandLocalHomeWorkingDir(dir, probeOptions);
+    const expandedNormalized = normalizeWorkingDirForStorage(expandedDir);
+    let origHosts: string[];
+    let expandedHosts: string[] = [];
     try {
-      hosts = [...new Set(await deps.findSshHosts(normalized))];
+      origHosts = [...new Set(await deps.findSshHosts(normalized))];
+      if (expandedNormalized && expandedNormalized !== normalized) {
+        expandedHosts = [...new Set(await deps.findSshHosts(expandedNormalized))];
+      }
     } catch {
       // Without the lookup we cannot tell a local path from an ambiguous SSH workspace.
       return { allowed: false, reason: 'unavailable' };
     }
+    const hosts = [...new Set([...origHosts, ...expandedHosts])];
     if (hosts.length > 1 || (hosts.length > 0 && local.allowed)) {
       return { allowed: false, reason: 'ambiguous' };
     }
-    return hosts.length === 1 ? checkSsh(hosts[0]) : local;
+    if (hosts.length === 1) {
+      const targetDir = origHosts.includes(hosts[0]) ? dir : expandedDir;
+      return checkSsh(hosts[0], targetDir);
+    }
+    return local;
   };
 }
 
