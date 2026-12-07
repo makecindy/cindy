@@ -58,7 +58,7 @@ describe("file cache identity", () => {
     const make = (scope: string) => ({
       fileBrowser: {
         cacheScope: scope,
-        listAllFiles: vi.fn(async () => ({ files: [scope], truncated: scope === "a" })),
+        listAllFiles: vi.fn(async () => ({ files: [scope], truncated: scope === "a", elapsedMs: 1 })),
       },
     });
     const a = make("a"),
@@ -68,7 +68,7 @@ describe("file cache identity", () => {
         loadAllFilesIndex(
           maker as unknown as MobileMakerTransport,
           "/real",
-          10,
+          1,
         ),
       ),
     );
@@ -76,8 +76,10 @@ describe("file cache identity", () => {
       { files: ["a"], truncated: true },
       { files: ["b"], truncated: false },
     ]);
-    expect(a.fileBrowser.listAllFiles).toHaveBeenCalledWith("/real", 10);
-    expect(b.fileBrowser.listAllFiles).toHaveBeenCalledWith("/real", 10);
+    expect(await loadAllFilesIndex(a as unknown as MobileMakerTransport, "/real", 1)).toEqual(results[0]);
+    expect(a.fileBrowser.listAllFiles).toHaveBeenCalledTimes(1);
+    expect(a.fileBrowser.listAllFiles).toHaveBeenCalledWith("/real", 1);
+    expect(b.fileBrowser.listAllFiles).toHaveBeenCalledWith("/real", 1);
   });
   it("retains host coverage on cold, concurrent and cached searches, including an exact cap", async () => {
     // Exercise the Node host at test runtime without importing its timer/OS types into React Native.

@@ -78,7 +78,6 @@ import { mergePathIntoComposerDraft, shareMimeForFileName } from '@/session/file
 import { exportRemoteFileToUrl } from '@/session/fileBrowserExport';
 import { FileTransferBusyNotice } from '@/session/FileTransferBusyNotice';
 import {
-  type FileNameIndex,
   getCachedListingSync,
   loadAllFilesIndex,
   readCachedListing,
@@ -199,7 +198,7 @@ function RemoteFileBrowserContent() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchMode, setSearchMode] = useState<'name' | 'content'>('name');
   const [query, setQuery] = useState('');
-  const [fileIndex, setFileIndex] = useState<FileNameIndex | null>(null);
+  const [fileIndex, setFileIndex] = useState<Awaited<ReturnType<typeof loadAllFilesIndex>> | null>(null);
   const [nameSearchFailed, setNameSearchFailed] = useState(false);
   const [contentSearch, setContentSearch] = useState<{
     key: string;
@@ -712,6 +711,7 @@ function RemoteFileBrowserContent() {
   // (60s TTL + storeCachedListing 时失效),否则首次装载后 fs-watch 刷新
   // 对文件名搜索永远无效——agent 刚建的文件搜不到、已删的还在结果里。
   const hasFileIndex = fileIndex !== null;
+  const partialIndexSize = fileIndex?.truncated ? fileIndex.files.length.toLocaleString(i18nInstance.language) : null;
 
   // 打开搜索:无索引时带 loading 拉取;已有索引改静默复核(TTL 命中零网络
   // 开销,规则 7:界面不闪 loading,结果原位更新)。目录刷新(lastSyncedAt
@@ -976,13 +976,13 @@ function RemoteFileBrowserContent() {
           data={searchMatches}
           keyboardShouldPersistTaps="handled"
           keyExtractor={(match) => match.relPath}
-          ListHeaderComponent={searchMatches.length > 0 && fileIndex?.truncated ? (
-            <Text style={styles.searchHint}>{t('files.browser.nameSearchLimited', { n: fileIndex.files.length })}</Text>
+          ListHeaderComponent={partialIndexSize && searchMatches.length > 0 ? (
+            <Text style={styles.searchHint}>{t('files.browser.partialNameSearch', { n: partialIndexSize })}</Text>
           ) : undefined}
           ListEmptyComponent={searchReady || hasFileIndex || !searchQuery ? (
             <Text style={styles.searchHint} testID="files.searchHint">
               {!searchQuery ? t('files.browser.nameSearchPrompt')
-                : fileIndex?.truncated ? t('files.browser.noNameMatchInIndex', { n: fileIndex.files.length })
+                : partialIndexSize ? t('files.browser.noPartialNameMatch', { n: partialIndexSize })
                 : hasFileIndex ? t('files.browser.noNameMatch')
                 : nameSearchFailed ? t('devices.resources.loadFailed')
                 : t('files.browser.indexing')}

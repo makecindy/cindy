@@ -355,7 +355,7 @@ export function storeCachedExportUrl(
 /* --------------------------- 全量文件索引 --------------------------- */
 
 /** listAllFiles 结果按 workdir 缓存(搜索页每次进入不重拉),60s TTL + inflight 去重。 */
-export type FileNameIndex = Pick<FileBrowserListAllFilesResult, "files" | "truncated">;
+type FileNameIndex = Pick<FileBrowserListAllFilesResult, "files" | "truncated">;
 const allFilesMemory = new Map<string, {
   cap: number;
   result: FileNameIndex;
@@ -388,7 +388,7 @@ export function loadAllFilesIndex(
     invalidated: false,
     result: maker.fileBrowser.listAllFiles(workdir, cap).then(({ files, truncated, error }) => {
       if (error) throw new Error(error);
-      const result = { files, truncated };
+      const result = { files: files ?? [], truncated: truncated === true };
       if (!scan.invalidated) {
         allFilesMemory.set(key, { cap, result, expiresAt: Date.now() + ALL_FILES_TTL_MS });
       }
