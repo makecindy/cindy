@@ -77,7 +77,7 @@ const windowsPackaged = process.platform === 'win32' && app.isPackaged;
 const windowsTaskbarLaunch = windowsPackaged && process.argv.length === 1;
 const personalActivationHelper = windowsPackaged && process.argv.length === 2 &&
   process.argv[1] === WINDOWS_PERSONAL_ACTIVATION_FLAG;
-prepareCindyVersionStartup();
+prepareCindyVersionStartup(personalActivationHelper);
 
 function forwardTaskbarActivation(): boolean {
   return forwardWindowsLaunchActivation({

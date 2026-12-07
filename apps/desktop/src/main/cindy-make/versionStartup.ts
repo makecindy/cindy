@@ -214,7 +214,21 @@ function targetExecutable(item: VersionLaunchRequest): string {
   const target = readPersonalVersion(item.profile.userData, item.targetId);
   return path.join(versionDirectory(item.profile.userData, target.id), target.executable);
 }
-export function prepareCindyVersionStartup(): void {
+function resolveTaskbarRelayProfile(executableProfile: string, versionDir: string): string {
+  assertVersionDirectory(executableProfile, versionDir);
+  const record = readVersionJson<{ profile?: { userData?: unknown } }>(
+    path.join(versionDir, 'version.json'),
+  );
+  const recordedProfile = record?.profile?.userData;
+  if (
+    typeof recordedProfile !== 'string' ||
+    !path.isAbsolute(recordedProfile) ||
+    !sameVersionPath(fs.realpathSync(recordedProfile), fs.realpathSync(executableProfile))
+  )
+    throw versionError('unavailable');
+  return recordedProfile;
+}
+export function prepareCindyVersionStartup(taskbarActivationRelay = false): void {
   const profilePath = argvValue(FLAGS.profile) ?? process.env.CINDY_VERSION_PROFILE;
   const id =
     argvValue(FLAGS.helper) ?? argvValue(FLAGS.request) ?? process.env.CINDY_VERSION_LAUNCH;
@@ -272,7 +286,10 @@ export function prepareCindyVersionStartup(): void {
         path.basename(path.dirname(path.dirname(directory))) !== 'cindy-versions'
       )
         continue;
-      const profile = path.dirname(path.dirname(path.dirname(directory)));
+      const executableProfile = path.dirname(path.dirname(path.dirname(directory)));
+      const profile = taskbarActivationRelay
+        ? resolveTaskbarRelayProfile(executableProfile, directory)
+        : executableProfile;
       const item = readPersonalVersion(profile, id);
       if (!sameVersionPath(path.join(directory, item.executable), process.execPath))
         throw versionError('unavailable');

@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
@@ -376,6 +376,39 @@ describe('one original version type for Dev and installed Cindy', () => {
       expect(launch).toHaveBeenCalledOnce();
       expect(h.exit).toHaveBeenCalledExactlyOnceWith(0);
       expect(h.spawn).not.toHaveBeenCalled();
+    },
+  );
+  it.each(['same directory', 'different directory'])(
+    'uses the recorded taskbar relay profile only for the %s',
+    async (target) => {
+      const physicalProfile = h.profile;
+      const profileAlias = path.join(root, 'profile-alias');
+      await symlink(physicalProfile, profileAlias, process.platform === 'win32' ? 'junction' : 'dir');
+      h.profile = profileAlias;
+      original.profile.userData = profileAlias;
+      h.packaged = true;
+      delete original.development;
+      saveOriginal();
+      const personal = await savePersonalVersion();
+      const executable = fs.realpathSync(personal.executable);
+      if (target === 'different directory') {
+        const otherProfile = path.join(root, 'other-profile');
+        await mkdir(otherProfile);
+        const file = path.join(store.versionDirectory(profileAlias, personal.id), 'version.json');
+        const record = store.readPersonalVersion(profileAlias, personal.id);
+        store.writeVersionJson(file, { ...record, profile: { ...record.profile, userData: otherProfile } });
+      }
+      h.profile = path.join(root, 'default-profile');
+      process.execPath = executable;
+      process.argv = [executable, '--cindy-version-taskbar-activation'];
+      if (target === 'different directory') {
+        expect(() => startup.prepareCindyVersionStartup(true)).toThrow('unavailable');
+        expect(h.profile).toBe(path.join(root, 'default-profile'));
+      } else {
+        startup.prepareCindyVersionStartup(true);
+        expect(startup.getCurrentCindyVersionId()).toBe(personal.id);
+        expect(h.profile).toBe(profileAlias);
+      }
     },
   );
   it.each(['older version', 'argument', 'explicit restore', 'no acknowledgement', 'bad digest'])(
