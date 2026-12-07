@@ -44,7 +44,7 @@ export function createHostSshCodex(pool: Pool) {
       createTransport: () => transport(host, assertCurrent, socketPath, quiet), logger: quiet,
     });
     const close = () => { void client.close(); };
-    let initializing = true;
+    let initializing = false;
     signal?.addEventListener('abort', close, { once: true });
     try {
       assertCurrent();
@@ -56,6 +56,7 @@ export function createHostSshCodex(pool: Pool) {
         if (timeoutMs <= 0) throw createIpcError('SSH_EXEC_FAILED', 'SSH Codex daemon check timed out; try again');
         return client.request<R>(method, params, { timeoutMs });
       };
+      initializing = true;
       await request('initialize', { clientInfo: { name: 'cindy', version: '0.0.0' } });
       initializing = false;
       const status = await request<{ account?: { type?: string } | null }>('account/read', { refreshToken: false });

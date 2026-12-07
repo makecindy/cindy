@@ -11,6 +11,7 @@ import test from 'node:test';
 import Database from 'better-sqlite3';
 import ssh2 from 'ssh2';
 import { WebSocket, WebSocketServer } from 'ws';
+import { CodexAppServerClient } from '@cindy/maker-core';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import { hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
 import { MANAGED_CONFIG_MARKER, PINNED_CODEX_RELEASE_VERSION, REMOTE_SERVER_SCHEMA_VERSION } from '@cindy/maker-remote-ssh';
@@ -746,6 +747,18 @@ test('Host SSH Codex catalog reads a ready daemon and the embedded model project
   assert.deepEqual(await profileFingerprint(f.profileDir), before);
   assert.equal(f.connects.length, 1);
   assert.ok(!f.logs.some(item => item.outcome === 'result_mismatch'));
+});
+
+test('SSH catalog reports a client start failure as an execution error', { timeout: 20_000 }, async t => {
+  const remote = await codexFixture(t);
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  await f.pinHost();
+  const start = t.mock.method(CodexAppServerClient.prototype, 'start', () => {
+    throw new Error('fixture client startup failed');
+  });
+  await assert.rejects(f.listCodexModels(), { code: 'SSH_EXEC_FAILED' });
+  assert.equal(start.mock.callCount(), 1);
+  assert.equal(remote.starts, 0);
 });
 
 test('a catalog read does not replace a scheduled SSH reconnect', { timeout: 20_000 }, async t => {
