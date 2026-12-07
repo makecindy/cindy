@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 export default {
   name: 'message-annotations', entry: './fixture.tsx', viewport: { width: 780, height: 560 },
   real: 'SelectionQuoteButton, MessageAnnotations, rendered text anchors and CSS highlights',
-  notCovered: 'SQLite persistence, real plugin installation, model sending, remote tasks and fork/export',
+  notCovered: 'SQLite persistence, model sending, remote tasks and fork/export',
   cases: { default: { about: 'Select a repeated phrase, write a reply and reopen its numbered highlight' } },
   async ready(page) { await page.locator('[data-annotation-message]').waitFor(); },
   async check(page, ui) {
