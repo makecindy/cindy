@@ -1,7 +1,3 @@
-/**
- * 底部用量 chip 读哪台电脑的账号余量(场景:2026-10-09 用户反馈远程供应商的任务一直显示
- * 「等待配额数据更新」—— chip 拿任务所在电脑的同名账号去读,Agent 实际在另一台电脑)。
- */
 import { describe, expect, it } from 'vitest';
 
 import { resolveUsageAccountLocation } from '../usageAccountLocation';
@@ -20,7 +16,6 @@ describe('resolveUsageAccountLocation', () => {
         }),
       ).toEqual({ kind: 'task' });
     }
-    // 旧版被控电脑不投影 agentDeviceId(undefined),同样按被控电脑本身。
     expect(
       resolveUsageAccountLocation({
         taskDeviceId: 'device-controlled',
@@ -123,7 +118,6 @@ describe('resolveUsageAccountLocation', () => {
         selfDeviceId: SELF,
       }),
     ).toEqual({ kind: 'unreadable' });
-    // 空白来源与手机端同口径,按没指定来源处理。
     expect(
       resolveUsageAccountLocation({
         taskDeviceId: null,

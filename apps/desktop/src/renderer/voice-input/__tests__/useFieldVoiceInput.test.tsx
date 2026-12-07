@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-// Unified non-composer voice input regression: covers the shared VoiceInputButton
-// visual/accessibility contract, single-owner arbitration across multiple mounted
-// fields, Escape-to-cancel inside Radix AlertDialog without dismissing the dialog,
-// and submit-while-recording returning the finalized transcript.
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useRef, useState } from 'react';
@@ -226,7 +222,6 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     expect(button.getAttribute('aria-pressed')).toBe('false');
     expect(button.getAttribute('aria-busy')).toBe('false');
 
-    // Submitting keeps full strength (no opacity-40) and delays spinner by 150ms.
     rerender(
       <Tooltip.Provider>
         <VoiceInputButton
@@ -245,7 +240,6 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     });
     expect(button.className).not.toContain('opacity-40');
 
-    // Truly disabled control dims with opacity-40.
     rerender(
       <Tooltip.Provider>
         <VoiceInputButton
@@ -274,28 +268,24 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     });
     expect(screen.getByTestId('first-voice').getAttribute('aria-pressed')).toBe('true');
 
-    // Live PCM samples reach ComposerRecordingBars while listening.
     expect(mocks.onSamples).not.toBeNull();
     const loudPcm = new Int16Array(640).fill(12000).buffer;
     act(() => {
       mocks.onSamples?.(loudPcm);
     });
 
-    // Second field cannot hijack recording while first owns it.
     await act(async () => {
       fireEvent.click(screen.getByTestId('second-voice'));
     });
     expect(screen.getByTestId('second-voice').getAttribute('aria-pressed')).toBe('false');
     expect(voiceApi.start).toHaveBeenCalledTimes(1);
 
-    // Submitting while recording awaits stop() and receives the refined text.
     await act(async () => {
       fireEvent.click(screen.getByText('submit-first'));
     });
     expect(onSubmittedA).toHaveBeenCalledWith('Hello world.');
     expect((screen.getByRole('textbox', { name: 'first' }) as HTMLTextAreaElement).value).toBe('Hello world.');
 
-    // Once first is idle, second field can claim voice ownership.
     await act(async () => {
       fireEvent.click(screen.getByTestId('second-voice'));
     });
@@ -350,7 +340,6 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     });
     expect(screen.getByTestId('dialog-voice').getAttribute('aria-pressed')).toBe('true');
 
-    // First Escape cancels dictation and keeps the dialog open.
     await act(async () => {
       fireEvent.keyDown(screen.getByRole('textbox', { name: 'goal-input' }), { key: 'Escape' });
     });
@@ -373,14 +362,12 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     const input = screen.getByRole('textbox') as HTMLTextAreaElement;
     expect(screen.getByTestId('plan-feedback-voice').getAttribute('aria-pressed')).toBe('true');
 
-    // Escape cancels dictation without collapsing the feedback editor.
     await act(async () => {
       fireEvent.keyDown(input, { key: 'Escape' });
     });
     expect(voiceApi.cancel).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('textbox')).toBeTruthy();
 
-    // Start again and press Enter while recording -> stops dictation and submits finalized text.
     await act(async () => {
       fireEvent.click(screen.getByTestId('plan-feedback-voice'));
     });
@@ -475,8 +462,6 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     });
     expect(screen.getByTestId('switch-voice').getAttribute('aria-pressed')).toBe('true');
 
-    // Click submit for A so stop() reaches IPC and blocks awaiting refinement,
-    // then switch to B before stop resolves.
     await act(async () => {
       fireEvent.click(screen.getByText('submit-active'));
     });
@@ -502,14 +487,12 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     await act(async () => {
       fireEvent.pointerDown(buttonBefore, { button: 0, pointerId: 1, clientX: 10, clientY: 10 });
     });
-    // Expanded editor mounted while preserving the exact same VoiceInputButton node.
     expect(screen.getByRole('textbox')).toBeTruthy();
     expect(screen.getByTestId('plan-feedback-voice')).toBe(buttonBefore);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(500);
     });
-    // Release away from SendButton (jsdom default rect is 0,0,0,0 with 10px hit padding): stops without sending.
     await act(async () => {
       fireEvent.pointerUp(buttonBefore, { button: 0, pointerId: 1, clientX: 100, clientY: 100 });
     });
@@ -570,7 +553,6 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     });
     expect(screen.getByTestId('expandable-voice').getAttribute('aria-pressed')).toBe('true');
 
-    // Expanding swaps the textarea DOM node without cancelling dictation.
     await act(async () => {
       fireEvent.click(screen.getByText('toggle-expand'));
     });
@@ -604,7 +586,6 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     });
     expect(textarea.value).toBe('前文：Hello world.');
 
-    // User fixes a misrecognized word inside the voice-inserted range.
     await act(async () => {
       fireEvent.change(textarea, { target: { value: '前文：Hello Notion.' } });
     });
@@ -643,7 +624,6 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     });
     expect(textarea.value).toBe('Hello world.');
 
-    // Edit then undo back to baseline -> must not publish on timeout or clear.
     await act(async () => {
       fireEvent.change(textarea, { target: { value: 'Hello Notion.' } });
     });
@@ -655,7 +635,6 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     });
     expect(mocks.adviseDictionaryLearning).not.toHaveBeenCalled();
 
-    // Edit again after a fresh utterance and clear input (as when submitting a form) -> flushes immediately.
     await act(async () => {
       fireEvent.change(textarea, { target: { value: '' } });
     });
@@ -678,7 +657,6 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
       afterText: 'Hello PostgreSQL.',
     }));
 
-    // Owner switch before timeout must discard pending evidence without leaking across accounts.
     mocks.adviseDictionaryLearning.mockClear();
     await act(async () => {
       fireEvent.click(screen.getByTestId('dict-undo-voice'));
@@ -754,7 +732,6 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     expect(screen.getByText('connect failed')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'voiceInputOverlay.retryRecognition' })).toBeNull();
 
-    // Explicit cancel on a voiced recording must not leave retry audio behind.
     mocks.captureVoiced = true;
     await act(async () => {
       fireEvent.click(screen.getByTestId('silent-field-voice'));
@@ -765,13 +742,6 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     expect(screen.queryByRole('button', { name: 'voiceInputOverlay.retryRecognition' })).toBeNull();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果:真实 useFieldVoiceInput 宿主与真实 ImageLightbox 同屏渲染；
-  //   打开图片后首次 Escape 关闭图片而保持听写，图片卸载后再次 Escape 才取消听写。
-  // - Bug / 规则依据:用户反馈打开语音输入后再打开图片，按 Esc 应关闭图片而非取消语音输入。
-  // - 现有覆盖缺口:原测试仅覆盖 AlertDialog 内听写与 text/mermaid 标记，未覆盖真实 ImageLightbox。
-  // - 最小失败输入:FieldHarness 启动听写后挂载 ImageLightbox，依次触发两次 Escape。
-  // - tier:unit (jsdom)。
   it('closes an open ImageLightbox on Escape before cancelling field dictation', async () => {
     const onClose = vi.fn();
     function FieldWithImageLightbox() {
@@ -821,11 +791,6 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     expect(screen.getByTestId('with-image-voice').getAttribute('aria-pressed')).toBe('false');
   });
 
-  // 回归测试：挂载带提示音开关的输入框不得提前构造 AudioContext，实际点击录音后才按需创建。
-  // 依据：CN-AWGZ-B4NP 视图切换期同步 new AudioContext() 阻塞主线程 20ms。
-  // 缺口：既有 useFieldVoiceInput 用例 playInteractionSound 为 false，未校验 AudioContext 构造时机。
-  // 最小输入：playInteractionSound=true 挂载 Host（0 次构造）→ 点击麦克风触发录音（按需构造播放提示音）。
-  // tier: unit（jsdom）。
   it('defers cue AudioContext creation until voice input actually starts', async () => {
     const previousPlaySound = mocks.settings.playInteractionSound;
     mocks.settings.playInteractionSound = true;
@@ -875,7 +840,6 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
       expect(audioContextCtor).toHaveBeenCalledTimes(1);
       expect(createdOscillators).toHaveLength(1);
 
-      // 确定性结束提示音播放，清理 startCue 内部的 310ms fallback 定时器与音频节点。
       const timersBeforeCueEnd = vi.getTimerCount();
       await act(async () => {
         createdOscillators[0].onended?.();

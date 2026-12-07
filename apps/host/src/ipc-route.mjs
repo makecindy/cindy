@@ -1,28 +1,3 @@
-/**
- * Generic route for registered desktop IPC channels: `POST /api/ipc/<channel>`.
- *
- * The registry (`@cindy/maker-shared/host-ipc-registry`) is the contract; this
- * module binds it to Node handlers and enforces admission in a fixed order:
- * caller audience, Host instance, registration, contract fingerprint, owner,
- * arguments. Results are dropped when the owner changes while a handler runs.
- * A result that does not match the registered shape is still returned but
- * logged as `result_mismatch`, so a handler that quietly grows a field shows up.
- * The log detail is the checker's position string, which names object property
- * keys (`result[0].title is not part of the contract`) but never values. That
- * is safe only while no registered schema has an object keyed by user data
- * (ids, paths, names as keys); an entry that adds one must log the position
- * without those keys.
- *
- * Handlers receive `(args, ctx)` where `ctx` holds the verified caller audience,
- * the ingress owner stamp, and a request-scoped `AbortSignal`. Write entries
- * additionally run `deps.assertWritable` before invoking the handler and bail
- * out before executing if the client already disconnected.
- *
- * Deliberately served by the HTTP server only. Device Link dispatches through
- * `service.mjs` and never reaches this table, so remote callers stay out of it
- * until remote admission exists on the Host.
- */
-
 import {
   HOST_INSTANCE_HEADER,
   HOST_IPC_CONTRACT_HEADER,
@@ -38,17 +13,16 @@ import {
 } from '@cindy/maker-shared/host-ipc-registry';
 import { HostIpcOwnerScopeChangedError, parseTypedError, typedErrorStatus } from './typed-error.mjs';
 import { readGhostDisplayLocale, usesGhostDisplayLocale } from '../../desktop/src/shared/ghostDisplayLocale.js';
+import { getHostIpcReplyChecks } from './ipc-reply-checks.ts';
 
 const reject = (status, code, message) => ({ status, body: { ok: false, error: { code, message } } });
 
-/** Caller category from the credential, never from the request. */
 function callerAudience(caller) {
   return typeof caller === 'string' && caller.startsWith('local-api:') ? 'local' : 'other';
 }
 
 const sameOwner = (a, b) => a.dataOwnerId === b.dataOwnerId && a.ownerGeneration === b.ownerGeneration;
 
-/** Typed `[CODE] message` errors keep their contract; anything else is not serialised. */
 function handlerFailure(error, signal) {
   const typed = parseTypedError(error);
   if (typed) return { status: typedErrorStatus(typed.code) ?? 500, body: { ok: false, error: typed } };
@@ -57,6 +31,10 @@ function handlerFailure(error, signal) {
 }
 
 /**
+ * `captureReplyScope` is the registry from assembly/manifest.ts createHostReplyScopes: the scope a
+ * family registered for the channel, captured on admission and checked with the owner right before
+ * the reply is written (finalizeReply).
+ *
  * @param {{
  *   instanceId?: string,
  *   bindings: Record<string, import('./ipc-bindings/index.js').HostIpcBinding>,
@@ -76,8 +54,6 @@ export function createHostIpcRoute(deps) {
   const byChannel = new Map(entries.map(entry => [entry.channel, entry]));
   const unsupported = new Set(deps.unsupported ?? []);
   const silentChannels = new Set(deps.silentChannels ?? []);
-  // Every registered entry is either bound here or declared unsupported (and
-  // answers UNSUPPORTED); an empty success is never an option.
   for (const entry of entries) {
     const bound = Object.prototype.hasOwnProperty.call(deps.bindings, entry.channel);
     if (bound === unsupported.has(entry.channel)) {
@@ -100,8 +76,6 @@ export function createHostIpcRoute(deps) {
   };
 
   async function admit({ channel, caller, headers, body, signal: callerSignal, trustedNativeClient }) {
-    // Before any lookup: a caller outside every audience learns nothing about
-    // which channels exist.
     const audience = callerAudience(caller);
     if (audience !== 'local') return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
     const instance = headers[HOST_INSTANCE_HEADER];
@@ -131,6 +105,7 @@ export function createHostIpcRoute(deps) {
     if (callerDocument !== undefined && (typeof callerDocument !== 'string' || !/^[0-9A-Za-z_-]{1,64}$/.test(callerDocument))) {
       return reject(400, 'INVALID_PARAMS', 'Invalid caller document');
     }
+    let checkReply;
     const uiLocale = trustedNativeClient && usesGhostDisplayLocale(channel)
       ? readGhostDisplayLocale(headers['accept-language']) : undefined;
     const ctx = Object.freeze({
@@ -139,6 +114,7 @@ export function createHostIpcRoute(deps) {
       ...(uiLocale !== undefined ? { uiLocale } : {}),
       owner: Object.freeze({ dataOwnerId: ingress.dataOwnerId, ownerGeneration: ingress.ownerGeneration }),
       signal,
+      checkBeforeReply: check => { checkReply = check; },
     });
     let result;
     let isReplyCurrent;
@@ -147,26 +123,35 @@ export function createHostIpcRoute(deps) {
       isReplyCurrent = deps.captureReplyScope?.(channel);
       result = await deps.bindings[channel](body.args, ctx);
     } catch (error) {
-      // A failure that straddled an account switch must not deliver the previous owner's
-      // business code either: the desktop proxy refreshes only on owner_scope_changed.
       if (!signal.aborted && (!ownerIsCurrent(ctx.owner) || error instanceof HostIpcOwnerScopeChangedError)) {
         return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
       }
-      return handlerFailure(error, signal);
+      return {
+        ...handlerFailure(error, signal),
+        ...(isReplyCurrent ? { replyOwnerIsCurrent: () => ownerIsCurrent(ctx.owner) } : {}),
+      };
     }
     if (signal.aborted) return reject(499, 'ABORTED', 'Request aborted');
-    // A call that straddled an account switch must never return data across accounts.
     if (!ownerIsCurrent(ctx.owner)) {
       return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
     }
-    // Names the field, never the value.
     const mismatch = checkHostIpcValue(entry.result, result, 'result');
-    const replyScopeIsCurrent = isReplyCurrent && (() => ownerIsCurrent(ctx.owner) && isReplyCurrent());
-    return { status: 200, body: { ok: true, result }, mismatch, replyScopeIsCurrent };
+    const replyChecks = getHostIpcReplyChecks(ctx);
+    const replyScopeIsCurrent = (isReplyCurrent || replyChecks) && (() => {
+      try {
+        return ownerIsCurrent(ctx.owner) && (!isReplyCurrent || isReplyCurrent())
+          && (!replyChecks || [...replyChecks].every(check => check()));
+      } catch {
+        return false;
+      }
+    });
+    return {
+      status: 200, body: { ok: true, result }, mismatch, replyScopeIsCurrent, checkReply,
+      ...(checkReply ? { replyOwnerIsCurrent: () => ownerIsCurrent(ctx.owner) } : {}),
+    };
   }
 
   return {
-    /** Negotiation only: Host-side admission still applies to every call. */
     manifest() {
       return {
         protocol: HOST_IPC_PROTOCOL,
@@ -176,21 +161,25 @@ export function createHostIpcRoute(deps) {
           .map(entry => ({ channel: entry.channel, fingerprint: fingerprints.get(entry.channel) })),
       };
     },
-    /**
-     * Never logs arguments or results.
-     */
     async handle(request) {
       const started = now();
-      const { mismatch, replyScopeIsCurrent, ...admitted } = await admit(request);
-      const finalizeReply = replyScopeIsCurrent && (() => {
+      const { mismatch, replyScopeIsCurrent, replyOwnerIsCurrent, checkReply, ...admitted } = await admit(request);
+      const finalizeReply = (replyScopeIsCurrent || replyOwnerIsCurrent) && (check => {
         if (request.ownerRuntimeIsCurrent?.() === false) {
           return reject(409, 'owner_runtime_unavailable', 'The Host account is not ready');
         }
-        return replyScopeIsCurrent()
-          ? admitted
-          : reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
+        if ((replyOwnerIsCurrent && !replyOwnerIsCurrent()) || (replyScopeIsCurrent && !replyScopeIsCurrent())) {
+          return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
+        }
+        try { check?.(); } catch (error) { return handlerFailure(error, request.signal); }
+        return admitted;
       });
-      const response = finalizeReply?.() ?? admitted;
+      const prepareReply = finalizeReply && (async () => {
+        let check;
+        try { check = await checkReply?.(); } catch (error) { check = () => { throw error; }; }
+        return () => finalizeReply(check);
+      });
+      const response = prepareReply ? (await prepareReply())() : admitted;
       if (!silentChannels.has(request.channel)) deps.log?.({
         channel: byChannel.has(request.channel) ? request.channel : '(unregistered)',
         caller: callerAudience(request.caller),
@@ -198,9 +187,7 @@ export function createHostIpcRoute(deps) {
         ms: now() - started,
         ...(response.body.ok && mismatch ? { detail: mismatch } : {}),
       });
-      // Scope-sensitive results must be rechecked after the HTTP server awaits
-      // this route (including any wrappers), immediately before writing bytes.
-      return finalizeReply && response.body.ok ? { ...response, finalizeReply } : response;
+      return prepareReply && (response.body.ok || replyOwnerIsCurrent) ? { ...response, prepareReply } : response;
     },
   };
 }

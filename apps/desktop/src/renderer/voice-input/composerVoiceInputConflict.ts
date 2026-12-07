@@ -4,11 +4,6 @@ import type { VoiceInputShortcut } from './shortcut';
 
 export type ShortcutConflict = 'composer-voice-input' | null;
 
-/**
- * Return a conflict only when Voice Input owns the platform's complete
- * modifier+Enter combination used by Composer's modifier-send modes
- * (`modifier-enter` and `smart`).
- */
 export function findComposerVoiceInputConflict(
   preference: ComposerSendShortcutPreference,
   voiceShortcut: VoiceInputShortcut | null,

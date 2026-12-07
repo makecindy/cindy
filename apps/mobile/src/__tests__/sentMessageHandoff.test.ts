@@ -82,7 +82,6 @@ describe('sent message handoff', () => {
     const raw = [firstSwitch, echo, secondSwitch, ...(echoed ? [nextEcho] : [])];
     const expected = ['switch-first', 'sent', 'switch-next', 'next'];
     expect(projectOptimisticUserMessages(raw, slots).map((message) => message.clientId)).toEqual(expected);
-    // A stale history page can still omit the first echo held by its reservation.
     expect(projectOptimisticUserMessages(raw.filter((message) => message.clientId !== 'sent'), slots)
       .map((message) => message.clientId)).toEqual(expected);
     const history = [firstSwitch, echo, secondSwitch, nextEcho];
@@ -107,7 +106,6 @@ describe('sent message handoff', () => {
     const snapshot = view.getSnapshot();
     const displayed = handoff.reconcile(snapshot, []).messages;
     let slots = appendOptimisticUserMessage([], [], queued, 's', displayed);
-    // A fresh push received before React renders must also precede the send.
     const freshSlots = appendOptimisticUserMessage([], [freshReply], queued, 's', displayed);
     expect(projectOptimisticUserMessages([...displayed, freshReply, nextReply], freshSlots)
       .map((row) => row.clientId)).toEqual(['previous-user', 'previous-reply', 'fresh-reply', 'sent', 'next-reply']);
@@ -125,7 +123,7 @@ describe('sent message handoff', () => {
       'message-previous-user', 'message-previous-reply', 'message-sent', 'message-next-reply',
     ];
     expect(render()).toEqual(expected);
-    await view.refresh(); // A stale history refresh must retain the same position.
+    await view.refresh();
     expect(render()).toEqual(expected);
     history = [previousUser, previousReply, echo, nextReply];
     await view.refresh();
@@ -157,7 +155,7 @@ describe('sent message handoff', () => {
     };
     expect(render([], new Set(['sent'])).map((item) => item.key)).toEqual(['message-sent']);
     expect(render([echo]).map((item) => item.key)).toEqual(['message-sent']);
-    await view.refresh(); // A page requested before enqueue finishes after the push.
+    await view.refresh();
     const stale = render([echo]);
     expect(stale.map((item) => item.key)).toEqual(['message-sent']);
     expect(JSON.stringify(stale)).toContain('authoritative hello');
@@ -166,7 +164,6 @@ describe('sent message handoff', () => {
     await view.refresh();
     expect(render([echo]).map((item) => item.key)).toEqual(['message-sent']);
     expect(slots).toHaveLength(0);
-    // After ownership transfers, clear/rewind must not resurrect a local copy.
     history = [];
     await view.refresh();
     expect(render([])).toEqual([]);
@@ -175,7 +172,6 @@ describe('sent message handoff', () => {
 
   it.each([false, true])('covers drain before the queued frame commits (reserved=%s)', (reserved) => {
     let slots = reserved ? appendOptimisticUserMessage([], [], queued, 's') : [];
-    // React never observed pendingQueue=[queued]. Completion still owns the bubble.
     const settling = settleEnqueueResult([], queued, true, queueInput());
     slots = [...reconcileOptimisticUserMessages(slots, [], new Set(settling.map((item) => item.clientId)), none)];
     const pending = buildPendingSendItems({ queue: [], settling, outbox: [], hiddenClientIds: none,
@@ -284,9 +280,7 @@ describe('sent message handoff', () => {
       expanded: async () => undefined,
     });
     await view.refresh();
-    // 权威历史已落库用户行、实时推送还停在上一条回复:派发前钩子期间,不算跑过。
     expect(repliedHistoryUserClientIds(view.getSnapshot(), [previousReply])).toEqual(new Set());
-    // 实时推送先到回复(快速 turn),权威历史还没刷新:算跑过。
     expect(repliedHistoryUserClientIds(view.getSnapshot(), [echo, reply])).toEqual(new Set(['sent']));
     history = [previousReply, echo, reply];
     await view.refresh();

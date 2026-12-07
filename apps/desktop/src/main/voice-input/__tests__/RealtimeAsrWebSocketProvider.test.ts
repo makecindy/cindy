@@ -39,9 +39,6 @@ import {
 } from '../../../shared/voiceInputRefinerProfiles.js';
 
 describe('RealtimeAsrWebSocketProvider helpers', () => {
-  // Protocol regression: final text is not semantic completion. Qwen's explicit
-  // VAD stop supplies audio timing; manual OpenAI commit supplies no such clock.
-  // Existing loopback fixture verifies both without real ASR or microphone use.
   it.each(['openai-transcription-manual', 'qwen-asr-server-vad'] as const)(
     'preserves ordered segments and distinct endpoint evidence for %s', async (protocolProfile) => {
     const server = new WebSocketServer({ port: 0 });
@@ -362,8 +359,6 @@ describe('RealtimeAsrWebSocketProvider helpers', () => {
       });
       provider.onEvent(() => {});
 
-      // The dialed host/path must ride along so a route-level 404/403 can be
-      // attributed to the exact gateway address (issue #220 diagnosability).
       await expect(provider.start()).rejects.toThrow(
         `Realtime ASR handshake failed: HTTP 403 Forbidden (127.0.0.1:${address.port}/v1/realtime)`,
       );
@@ -529,9 +524,6 @@ describe('RealtimeAsrWebSocketProvider helpers', () => {
     }
   });
 
-  // #10094 / PR #8505: existing tests start after upgrade, missing ws's
-  // asynchronous CONNECTING abort error. Keep real loopback I/O but advance
-  // only the prewarm timer; both paths must settle and release the transport.
   it.each(['timeout', 'invalidation'] as const)('safely closes a connecting prewarm on %s', async (reason) => {
     let pendingSocket: import('node:net').Socket | undefined;
     let signalHandshake!: () => void;
@@ -548,7 +540,6 @@ describe('RealtimeAsrWebSocketProvider helpers', () => {
           pendingSocket?.destroy();
           signalClosed();
         });
-        // Withhold the upgrade response until production abandons the socket.
         signalHandshake();
       },
     });
@@ -566,7 +557,6 @@ describe('RealtimeAsrWebSocketProvider helpers', () => {
       if (reason === 'timeout') await vi.advanceTimersByTimeAsync(8_000);
       else invalidatePrewarmedRealtimeAsrWebSocketSession();
       await prewarm;
-      // Keep ws's real nextTick error delivery visible to Vitest.
       await new Promise<void>((resolve) => setImmediate(resolve));
       await closed;
       expect(pendingSocket?.destroyed).toBe(true);
@@ -885,7 +875,6 @@ describe('RealtimeAsrWebSocketProvider helpers', () => {
       expect(events.filter((event) => event.type === 'error')).toEqual([]);
       expect(events.some((event) => event.type === 'connected')).toBe(true);
 
-      // Recovery reconnects without re-sending the rejected prompt.
       await provider.recover();
       expect(connections).toHaveLength(2);
       expect(receivedUpdates).toHaveLength(3);
@@ -991,7 +980,6 @@ describe('RealtimeAsrWebSocketProvider helpers', () => {
         (receivedUpdates[1].session as { audio: { input: { transcription: Record<string, unknown> } } }).audio.input.transcription,
       ).not.toHaveProperty('prompt');
 
-      // Reusing the warm socket with a different language sends a session.update that already omits prompt.
       provider = new RealtimeAsrWebSocketProvider({
         accessTokenProvider: async () => 'test-key',
         realtimeUrl,

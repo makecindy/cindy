@@ -1,14 +1,3 @@
-/**
- * Host adapter for automatic Git snapshots.
- *
- * This file wires the pure GitSnapshotCoordinator to host main-process
- * dependencies: maker session metadata, repo detection, and local message
- * anchor lookup.
- *
- * Shared by Desktop (git-snapshot-host.ts) and the Node Host; it loads without
- * Electron.
- */
-
 import type { AgentKind, Maker } from '@cindy/maker-core';
 import path from 'node:path';
 import { operationCheckpoint, operationWait } from '../utils/operationBudget';
@@ -36,7 +25,6 @@ interface LatestUserMessage {
   clientId: string;
 }
 
-/** Optional dependency overrides used by focused main-process unit tests. */
 export interface GitSnapshotCoordinatorHostDeps {
   recordTurnAttempt?: ConstructorParameters<typeof GitSnapshotCoordinator>[0]['recordTurnAttempt'];
   readAutoSnapshotEnabled?: () => boolean;
@@ -80,9 +68,6 @@ async function defaultGetLatestUserMessage(sessionId: string): Promise<LatestUse
   return { clientId: row.clientId };
 }
 
-/**
- * Constructs the automatic snapshot coordinator from real host deps.
- */
 export function createGitSnapshotCoordinator(
   maker: MakerForGitSnapshot,
   deps: GitSnapshotCoordinatorHostDeps = {},
@@ -92,8 +77,6 @@ export function createGitSnapshotCoordinator(
 
   return new GitSnapshotCoordinator({
     recordTurnAttempt: deps.recordTurnAttempt ?? (async (sessionId) => {
-      // Capture the owner before any await; late work must not write to the next
-      // account's journal. The send boundary also rechecks the session lifetime.
       const owner = getActiveAppSession();
       if (!owner.dataOwnerId) throw new Error('Snapshot dispatch intent requires an active data owner');
       const store = new SnapshotAttemptStore(ownerScopedUserDataPath());
@@ -129,7 +112,6 @@ export function createGitSnapshotCoordinator(
     getSessionContext: async (sessionId) => {
       const meta = await maker.getSessionMeta(sessionId);
       if (!meta?.workDir || meta.remoteHostId) return null;
-      // Cindy Make stores file trees itself. Generic savepoints create commit objects.
       const userData = getUserDataDir();
       const samePath = (a: string, b: string) =>
         process.platform === 'win32'
@@ -145,7 +127,6 @@ export function createGitSnapshotCoordinator(
         agentKind: meta.agentKind as AgentKind,
         workspaceKind: meta.workspaceKind,
         remoteHostId: meta.remoteHostId,
-        // Agent 在另一台电脑运行：文件回退统一走本机保存点链(含 Claude Code)。
         ...(meta.agentDeviceId ? { savepointRewind: true } : {}),
       };
     },

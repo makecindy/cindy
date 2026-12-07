@@ -6,7 +6,6 @@ import { getSensitiveMediaBlocklist, isPathAllowedAgainst } from '../filePathPol
 
 const previews = new WeakMap<BrowserWindow, ChildProcess>();
 
-/** Accept only a local regular file. Remote paths must never reach a local shell provider. */
 export async function openSystemPreview(
   owner: BrowserWindow | null,
   input: unknown,
@@ -22,7 +21,6 @@ export async function openSystemPreview(
       return true;
     }
     if (process.platform !== 'win32') return false;
-    // Shell manages its own preview handlers and security policy in a separate process.
     const root = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources');
     const executable = path.join(root, 'tools', 'file-preview', 'cindy-file-preview.exe');
     const hwnd = owner.getNativeWindowHandle().readBigUInt64LE().toString();

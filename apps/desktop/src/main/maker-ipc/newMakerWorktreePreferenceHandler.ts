@@ -1,9 +1,3 @@
-/**
- * 新建会话 worktree 偏好写穿 IPC。
- *
- * device-link 调用由主进程内的 invoke context + allowlist 证明来源；本机调用必须额外
- * 校验 Cindy 自有顶层 Renderer，避免 WebView / Ghost 修改后续会话创建偏好。
- */
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { MAKER_INVOKE, MAKER_PUSH } from './channels.js';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';

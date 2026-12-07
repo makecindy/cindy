@@ -24,7 +24,6 @@ test('an import placed before the module\'s own imports is rejected', () => {
   assert.throws(() => assertImportOrderKept(source, source.replace("export { b } from './b.js';\n", ''), 'x.ts'), /import order/);
 });
 
-// The overlays in the order stage-cloud-overlays.mjs applies them.
 const overlays = [[guidanceTargets, transformCloudSource], [windowTargets, transformCloudWindowSource],
   [updateTargets, transformCloudUpdateSource], [identityTargets, transformCloudIdentitySource],
   [activityTargets, transformCloudActivitySource], [maintenanceTargets, transformMaintenanceSource]];

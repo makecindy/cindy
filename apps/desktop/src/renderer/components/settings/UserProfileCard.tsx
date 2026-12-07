@@ -28,7 +28,6 @@ function getOrganizationRoleI18nKey(role: string) {
   return ORGANIZATION_ROLE_I18N_KEYS[isOrganizationRole(role) ? role : 'member'];
 }
 
-// ID 只是邮箱旁的辅助标识:只露末 4 位,点击复制的仍是完整值。
 function abbreviateUserId(id: string): string {
   return id.length > 4 ? `…${id.slice(-4)}` : id;
 }
@@ -43,12 +42,8 @@ export function UserProfileCard() {
   const [orgLogoError, setOrgLogoError] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const { t } = useTranslation();
-  // aria-label(动作)会覆盖子文本作为可访问名称;可见的 ID 文本经 aria-describedby
-  // 暴露给辅助技术,让读屏用户复制前也能核对 ID。
   const userIdDescriptionId = useId();
 
-  // 换头像(服务端资料更新)后给新地址重试的机会,
-  // 不让一次历史加载失败永远钉死在首字母兜底上。
   const avatarUrl = user?.avatar ?? null;
   useEffect(() => {
     setAvatarError(false);
@@ -63,8 +58,6 @@ export function UserProfileCard() {
     try {
       await exitLocalMode();
     } catch {
-      // Continue to the login recovery surface; main remains fail closed while
-      // the durable owner transition is incomplete.
     }
     navigate('/login');
   };
@@ -78,8 +71,6 @@ export function UserProfileCard() {
           'border border-[var(--settings-profile-card-border)]',
         )}
       >
-        {/* 未登录态没有身份可展示:用中性人形图标,不取文案首字(会渲染成「未」/「N」
-            这类无意义字符,且四语各不相同)。 */}
         <div className="flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-full border border-[var(--settings-profile-card-border)] bg-[var(--settings-profile-avatar-bg)] text-[var(--settings-profile-avatar-text)]">
           <UserRound aria-hidden="true" size={22} strokeWidth={1.75} />
         </div>
@@ -160,7 +151,6 @@ export function UserProfileCard() {
         'border border-[var(--settings-profile-card-border)]',
       )}
     >
-      {/* Avatar — 52×52 pill;点击与右侧铅笔一样打开编辑弹窗 */}
       <button
         type="button"
         onClick={() => setEditOpen(true)}
@@ -186,7 +176,6 @@ export function UserProfileCard() {
             className={cn(
               'flex h-[52px] w-[52px] items-center justify-center rounded-full',
               'bg-[var(--settings-profile-avatar-bg)]',
-              // 无头像的首字母兜底加一圈细描边,与卡片边框同 token,避免圆盘悬空
               'border border-[var(--settings-profile-card-border)]',
               'text-18 font-medium text-[var(--settings-profile-avatar-text)]',
               'transition-colors group-hover:bg-[var(--settings-profile-card-border)]',
@@ -202,7 +191,6 @@ export function UserProfileCard() {
           <p className="min-w-0 truncate text-18 font-medium leading-[1.2] text-[var(--settings-profile-name)]">
             {displayName}
           </p>
-          {/* 编辑名字 / 头像(直写服务端,弹窗见 ProfileEditDialog) */}
           <button
             type="button"
             onClick={() => setEditOpen(true)}
@@ -224,7 +212,6 @@ export function UserProfileCard() {
               {user.email}
             </p>
           ) : null}
-          {/* User ID 仅作辅助核对:只显示末 4 位,点击仍复制完整值。 */}
           <button
             type="button"
             onClick={() => void handleCopyUserId()}
@@ -243,7 +230,6 @@ export function UserProfileCard() {
             </span>
             <Copy aria-hidden="true" size={10} className="shrink-0" />
           </button>
-          {/* 换绑登录手机号 / 邮箱:ID 行后的小号文字入口,不可换绑时自身不渲染。 */}
           <ContactChangeAction />
         </div>
         {organizationName && organizationRole && (

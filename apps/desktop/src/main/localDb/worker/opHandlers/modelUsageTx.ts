@@ -24,7 +24,6 @@ export interface ModelUsageWrite extends UsagePluginEngine {
   attribution?: UsageAttribution;
 }
 
-/** Called inside the same transaction as the session or request ledger. */
 export function writeModelUsage(db: Database.Database, row: ModelUsageWrite) {
   const counts = [row.inputTokens, row.outputTokens, row.cacheReadTokens, row.cacheCreateTokens];
   const storedModel = row.agentKind === 'acp' ? encodePluginUsageModel(row.model, row) : row.model;

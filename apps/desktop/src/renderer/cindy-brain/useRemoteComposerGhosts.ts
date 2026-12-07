@@ -19,19 +19,10 @@ import {
 
 const EMPTY: GhostComposerEntry[] = [];
 
-/**
- * The remote catalog used to carry every plugin icon inline (~1 MB) on every read.
- * New hosts tag each icon (`iconRef`) and skip the icons this controller reports
- * holding, so after the first read a catalog is a few KB; old hosts ignore the
- * request option and keep sending icons inline, which are used as before.
- * Icons are content-tagged, so a cached copy never goes stale.
- */
 const MAX_CACHED_ICONS = 256;
 let iconOwnerId: string | null = null;
 const iconsByRef = new Map<string, string>();
-/** Icon tags each host's latest catalog referenced; reported back as already held. */
 const iconRefsByDevice = new Map<string, string[]>();
-/** Devices whose persisted plugin icon cache has been hydrated for the current account. */
 const hydratedIconDevices = new Set<string>();
 const hydratingIconDevices = new Map<string, Promise<void>>();
 
@@ -96,7 +87,6 @@ function catalogOptions(deviceId: string): GhostComposerListOptions {
   return { iconRefs: 1, ...(knownIcons.length ? { knownIcons } : {}) };
 }
 
-/** Fills omitted icons from the cache; an icon the host could not fit stays generic. */
 function resolveCatalogIcons(deviceId: string, ghosts: GhostComposerEntry[]): GhostComposerEntry[] {
   const refs: string[] = [];
   const newlyReceived: Record<string, string> = {};
@@ -131,30 +121,17 @@ export function __resetRemoteComposerGhostsCacheForTests(): void {
   deviceGenerations.clear();
 }
 
-/**
- * Every remote composer mount used to read the catalog again (twice: the mount and
- * its first "connected" epoch).
- * Composers share one copy per device and directory. Mounting reuses a copy younger
- * than CATALOG_REUSE_MS; opening the menu or reconnecting re-reads one older than
- * CATALOG_SOFT_REFRESH_MS; a host plugin change ("plugins" push) or a retry always
- * re-reads.
- */
 const CATALOG_REUSE_MS = 5 * 60_000;
 const CATALOG_SOFT_REFRESH_MS = 60_000;
 const MAX_CACHED_CATALOGS = 8;
 
 const catalogs = new Map<string, { ghosts: GhostComposerEntry[]; at: number }>();
 const inflight = new Map<string, { generation: number; request: Promise<GhostComposerEntry[]> }>();
-/** Bumped by a host plugin change; reads started before it neither return nor cache. */
 const deviceGenerations = new Map<string, number>();
 const invalidationListeners = new Set<(deviceId: string) => void>();
 let invalidationInstalled = false;
 const STALE_CATALOG = new Error('Stale remote plugin catalog');
 
-/**
- * One listener for the cache's lifetime, not per composer: a copy kept after its
- * composer unmounted must still be dropped when that computer's plugins change.
- */
 function ensureInvalidationListener(): void {
   if (invalidationInstalled) return;
   const subscribe = window.electronAPI.deviceLink.onRemotePush;
@@ -168,7 +145,6 @@ function ensureInvalidationListener(): void {
     )
       return;
     deviceGenerations.set(push.deviceId, (deviceGenerations.get(push.deviceId) ?? 0) + 1);
-    // Every directory's copy for this device is stale.
     for (const cachedKey of [...catalogs.keys()]) {
       if ((JSON.parse(cachedKey) as unknown[])[2] === push.deviceId) catalogs.delete(cachedKey);
     }
@@ -201,7 +177,6 @@ function loadCatalog(key: string, deviceId: string, workingDir: string | null | 
     .then((raw) => {
       const result = ghostComposerListSchema.safeParse(raw);
       if (!result.success) throw new Error('Invalid remote plugin catalog');
-      // A plugin change after this read started: a newer read replaces it.
       if ((deviceGenerations.get(deviceId) ?? 0) !== generation) throw STALE_CATALOG;
       if (!isDataOwnerGenerationCurrent(capturedOwner)) return result.data;
       ensureIconOwnerScope(capturedOwner.dataOwnerId);
@@ -218,7 +193,6 @@ function loadCatalog(key: string, deviceId: string, workingDir: string | null | 
   return request;
 }
 
-/** Async device/workdir-scoped catalog; opening the menu never awaits this read. */
 export function useRemoteComposerGhosts(
   deviceId: string | null | undefined,
   workingDir: string | null | undefined,
@@ -234,8 +208,6 @@ export function useRemoteComposerGhosts(
     ghosts: GhostComposerEntry[];
     failed: boolean;
   }>();
-  // `force` re-reads regardless of age (retry, host plugin change); otherwise a menu
-  // open only re-reads a copy older than CATALOG_SOFT_REFRESH_MS.
   const [refresh, setRefresh] = useState({ count: 0, force: false });
   const reload = useCallback(() => setRefresh((value) => ({ count: value.count + 1, force: true })), []);
 
@@ -281,9 +253,7 @@ export function useRemoteComposerGhosts(
         if (current()) setSnapshot({ key, ghosts, failed: false });
       })
       .catch((error: unknown) => {
-        // The plugin change that made it stale already started a fresh read.
         if (error === STALE_CATALOG) return;
-        // Old hosts may reject the channel. Never substitute the controller's catalog.
         if (current()) setSnapshot({ key, ghosts: EMPTY, failed: true });
       });
     return () => {

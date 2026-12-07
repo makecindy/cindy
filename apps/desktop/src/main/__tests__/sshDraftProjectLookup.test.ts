@@ -1,11 +1,3 @@
-/**
- * #14965 P1 regression: these tests execute the production Drizzle query against
- * SQLite. Existing SSH draft-reader tests stub `findProjects`, so they cannot
- * catch a broken saved-session ownership/eligibility lookup.
- * Minimum failing input: a saved matching row is omitted or an ineligible row
- * authorizes the selected SSH project. Unit tier; two cases passed in 10 ms
- * (focused Vitest invocation, 1.27 s including startup and collection).
- */
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';

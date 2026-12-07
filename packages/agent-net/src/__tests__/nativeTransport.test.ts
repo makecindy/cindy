@@ -35,12 +35,6 @@ it('does not offer TURN on an older relay-UDP engine before late relay discovery
   } finally { await transport.close(); }
 });
 
-// Unit at the production NativeTransport IO boundary: a poll is still initializing
-// an existing peer when another peer starts dialing. The old snapshot cannot
-// declare that newer connection missing. The handover tests below never dial
-// while a native command is suspended, so they cannot cover this ordering.
-// Expiry remains independent of that snapshot, including a late established
-// reply or initialization completing beyond the existing three-second deadline.
 it.each(['ready', 'old-poll-timeout', 'late-established', 'slow-initialize'] as const)(
   'keeps newer native dials snapshot-safe and deadline-bounded: %s', async mode => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
@@ -84,10 +78,10 @@ it.each(['ready', 'old-poll-timeout', 'late-established', 'slow-initialize'] as 
     const result = transport.connect({ id: key, dial: { relayId: remote.deviceId } })
       .then(channel => ({ channel }), error => ({ error })).then(value => { outcome = value; return value; });
     await dialCreated;
-    await vi.advanceTimersByTimeAsync(0); // Register the waiter after the bridge command returned.
+    await vi.advanceTimersByTimeAsync(0);
     if (mode === 'old-poll-timeout') vi.advanceTimersByTime(3001);
     release(); await poll;
-    await vi.advanceTimersByTimeAsync(0); // Finish this poll without starting the next eight-ms poll.
+    await vi.advanceTimersByTimeAsync(0);
     if (mode === 'old-poll-timeout') {
       expect(outcome).toMatchObject({ error: new Error('NATIVE_CONNECT_TIMEOUT') });
       expect(closed).toContain(2);
@@ -106,8 +100,6 @@ it.each(['ready', 'old-poll-timeout', 'late-established', 'slow-initialize'] as 
   } finally { release?.(); await transport?.close(); vi.useRealTimers(); }
 });
 
-// Unit at the native engine IO boundary: real NativeTransport/NativeChannel and
-// PortableSocket admission, framing and replies; no fake PeerChannel.close.
 it.each(['late-frame', 'late-response', 'revoked', 'rotated', 'abort', 'deadline'] as const)(
   'keeps native retired receive bounded and authorized: %s', async mode => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
@@ -160,8 +152,6 @@ it.each(['late-frame', 'late-response', 'revoked', 'rotated', 'abort', 'deadline
       await vi.advanceTimersByTimeAsync(8);
       if (mode === 'late-response') socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'invoke',
         id: 'old-in-flight', dst: remote.deviceId, payload: { channel: 'test:echo', args: [] } }));
-      // New authenticated inbound is admitted before an already-written old
-      // request arrives. Both endpoints have the same direction and identity.
       states = [state(2, [Buffer.from([0x44]).toString('base64url')], true), state(1)];
       await vi.advanceTimersByTimeAsync(8);
       expect(channels).toHaveLength(2);
@@ -169,14 +159,12 @@ it.each(['late-frame', 'late-response', 'revoked', 'rotated', 'abort', 'deadline
       if (mode === 'revoked') { uplink.devices = []; uplink.emit('directory'); }
       if (mode === 'rotated') { uplink.devices = [member(generateIdentity(remote.deviceId))]; uplink.emit('directory'); }
       if (mode === 'abort') channels[0].close({ drain: false });
-      // Outgoing ACK completion must not cut off receive before the deadline.
       await vi.advanceTimersByTimeAsync(mode === 'deadline' ? 2000 : 24);
       states = [state(2), state(1, [frame('old-in-flight', mode === 'late-response' ? 'invoke-result' : 'link-open')])];
       await vi.advanceTimersByTimeAsync(16);
       if (mode === 'late-frame' || mode === 'late-response') {
         expect(received).toContain('old-in-flight');
         if (mode === 'late-frame') expect(writes.some(w => w.id === 2 && w.bytes.length > 4 && w.bytes.subarray(4).toString().includes('old-in-flight'))).toBe(true);
-        // Late old close must leave the selected native channel usable.
         channels[0].close({ drain: false });
         states = [state(2, [frame('new-request')])];
         await vi.advanceTimersByTimeAsync(16);
@@ -186,15 +174,6 @@ it.each(['late-frame', 'late-response', 'revoked', 'rotated', 'abort', 'deadline
     } finally { socket?.close(); await Promise.resolve(); vi.useRealTimers(); }
   });
 
-/** 测试价值
- * - 生产入口与可观察结果：手机的 NativeTransport 向原生引擎发 poll 的频率。连接空闲时每 50 毫秒一次，不再每 8 毫秒一次；
- *   空闲时要发数据，当场写进引擎，不等下一次轮询、也不经过计时器（2026-11-21：React Native 的零延时计时器要等下一帧，
- *   真机上晚 7–20 毫秒）；数据在动时回到每 8 毫秒一次。
- * - Bug 依据：2026-11-20 真机，开着 Agent-Net 什么都不做时 JS 线程占 51%（关掉 1%）；没有东西要收发时，每 8 毫秒轮询
- *   一次仍占 22–33%，每 50 毫秒一次 7–18%，不轮询 0–4%。
- * - 现有覆盖缺口：上面的测试都在数据流动时推进 8 毫秒，没有覆盖空闲时的频率和空闲后第一次发送。
- * - 最小失败输入：一条已建立、没有数据的连接，空闲两秒，再发一次数据。tier：unit，真实 NativeTransport/NativeChannel，引擎用替身。
- */
 it('polls the engine slowly while idle and at once when there is something to send', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   const local = generateIdentity('native'), remote = generateIdentity('remote');
@@ -228,24 +207,14 @@ it('polls the engine slowly while idle and at once when there is something to se
     const writes = ops.filter(op => op === 'write').length;
     sending = true;
     channels[0].send(Uint8Array.of(1, 2, 3));
-    // No timer runs here, not even a zero one: on a phone those wait for the next display frame (7–20 ms measured, 2026-11-21).
     for (let turn = 0; turn < 20; turn++) await Promise.resolve();
     expect(ops.filter(op => op === 'write').length).toBe(writes + 1);
-    // Unacknowledged data: fast again.
     const busyStart = polls();
     await vi.advanceTimersByTimeAsync(100);
     expect(polls() - busyStart).toBeGreaterThanOrEqual(10);
   } finally { await transport?.close(); vi.useRealTimers(); }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：手机的 NativeTransport 把准入名册镜像给原生引擎（`admit` 命令）。名册没变时不再每次 poll 都重算一遍；
- *   socket 的准入版本一变，下一次 poll 就把新名册交给引擎；版本不变也每秒重算一次，覆盖证书、授权到期这类随时间失效的情况。
- * - Bug 依据：2026-11-21 真机，账号里 28 台设备时每次 poll 重算名册约占 JS 线程 8 毫秒，比 poll 本身（约 2 毫秒）还多；
- *   每 8 毫秒轮询时 JS 线程因此接近占满，请求比 Device Link 慢 30–60 毫秒。
- * - 现有覆盖缺口：现有用例只验证名册变化后会镜像，不看没变化时算了多少次。
- * - 最小失败输入：一台已准入的对端，连续轮询半秒；改名册并改版本；再让版本不变过一秒。tier：unit，引擎用替身。
- */
 it('works out the admitted peers again only when the roster changed or a second passed', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   const local = generateIdentity('native'), first = generateIdentity('first'), second = generateIdentity('second');
@@ -268,13 +237,11 @@ it('works out the admitted peers again only when the roster changed or a second 
     expect(admitted).toEqual([1]);
     const afterCreate = computed;
     await vi.advanceTimersByTimeAsync(500);
-    // Dozens of polls, the roster untouched.
     expect(computed).toBe(afterCreate);
     roster = [...roster, { id: hex(second.transportKey), relayId: second.deviceId }];
     version = 2;
     await vi.advanceTimersByTimeAsync(60);
     expect(admitted).toEqual([1, 2]);
-    // Nothing the socket reports changes, but admission can lapse with time: looked at again within a second.
     const settled = computed;
     await vi.advanceTimersByTimeAsync(1_100);
     expect(computed).toBeGreaterThan(settled);
@@ -283,16 +250,6 @@ it('works out the admitted peers again only when the roster changed or a second 
   } finally { await transport?.close(); vi.useRealTimers(); }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：手机的 NativeTransport 在原生库带 `native-wait` 时怎么驱动引擎。不再用计时器轮询：引擎说有东西可读时
- *   才 poll；要发数据时立刻 poll，不等引擎；引擎空手回来时只在它镜像的东西（准入版本）变了、或距上次 poll 满 1 秒时才 poll；
- *   等待失败时退回计时器，连接照常。
- * - Bug 依据：2026-11-20 真机，手机每个请求比 Device Link 慢 30–60 毫秒、空闲时 JS 线程占 9–22%：React Native 的计时器按屏幕帧走，
- *   请求交给引擎、取回应答各等一帧，空闲时每 50 毫秒仍要过一次桥。
- * - 现有覆盖缺口：上面的用例都是没有 `wait` 的引擎，靠推进计时器驱动。
- * - 最小失败输入：一条已建立的连接；等待先后以「没东西」「有东西」返回，中间发一次数据、改一次准入版本，最后等待失败一次。
- * - tier：unit，真实 NativeTransport/NativeChannel，引擎用替身；等待由用例手动放行。
- */
 it('lets a native-wait engine wake it instead of polling on timers', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   const local = generateIdentity('native'), remote = generateIdentity('remote');
@@ -318,48 +275,38 @@ it('lets a native-wait engine wake it instead of polling on timers', async () =>
   let transport: NativeTransport | undefined;
   const polls = () => ops.filter(op => op === 'poll').length;
   const settle = () => vi.advanceTimersByTimeAsync(0);
-  /** Let the engine's current wait return; the transport then issues the next one. */
   const finishWait = async (work: boolean) => { waits.shift()!.resolve(work); await settle(); };
   try {
     transport = await NativeTransport.create(engine, { admit: () => true, admissionVersion: () => version,
       admittedPeers: () => [{ id: key, relayId: remote.deviceId }], relayIdOf: () => remote.deviceId,
       onIncoming: channel => { channels.push(channel); } });
     await settle();
-    // The new channel's first bytes go to the engine over a few polls; then it only waits.
     for (let i = 0; i < 8 && waits[0]?.maxMs === 8; i++) await finishWait(false);
     expect(channels).toHaveLength(1);
     expect(waits).toHaveLength(1);
     expect(waits[0].maxMs).toBe(250);
-    // No timer polls: time passing alone does nothing.
     const idle = polls();
     await vi.advanceTimersByTimeAsync(600);
     expect(polls()).toBe(idle);
-    // The engine comes back empty and nothing changed: no bridge round trip, it just waits again.
     await finishWait(false);
     expect(polls()).toBe(idle);
     expect(waits).toHaveLength(1);
-    // The engine has something to read.
     await finishWait(true);
     expect(polls()).toBe(idle + 1);
-    // Something to send goes to the engine at once, without the engine waking JS.
     const writes = ops.filter(op => op === 'write').length;
     channels[0].send(Uint8Array.of(1, 2, 3));
     await settle();
     expect(ops.filter(op => op === 'write').length).toBe(writes + 1);
     const afterWrite = polls();
     expect(afterWrite).toBeGreaterThan(idle + 1);
-    // The wait the write superseded returns empty and is ignored; the current one decides.
     while (waits.length > 1) await finishWait(false);
     expect(polls()).toBe(afterWrite);
-    // What JS mirrors into the engine changed: poll, so the engine gets the new admission.
     version = 2;
     await finishWait(false);
     expect(polls()).toBe(afterWrite + 1);
-    // A second without a poll: one full poll for paths, round trips and admission that lapses with time.
     await vi.advanceTimersByTimeAsync(1_000);
     await finishWait(false);
     expect(polls()).toBe(afterWrite + 2);
-    // The binary cannot wait after all: the timers take over.
     waits.shift()!.reject(new Error('AGENT_NET_COMMAND_FAILED'));
     await settle();
     const onTimers = polls();
@@ -369,16 +316,6 @@ it('lets a native-wait engine wake it instead of polling on timers', async () =>
   } finally { await transport?.close(); vi.useRealTimers(); }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：手机的 NativeTransport 在原生库带 `binary-io`（与 `native-wait`）时怎么驱动引擎。等待的那次 `io` 调用把引擎
- *   随后读到的东西一并带回，连接收到的就是对端发来的原始字节；等待调用在外时，要发的数据走另一次不读的 `io`（带 `kick`），同一时刻
- *   只有一次调用在读，读到的东西不会乱序；引擎只收下一部分时，剩下的字节下一轮接着发、顺序不变。
- * - Bug／规则依据：2026-11-21 真机（Redmi K40，CPU 降频时）每次异步过桥 3–4 毫秒、2 KB 回包 base64 解码 3.8 毫秒，一个应答要过三次桥
- *   （remote-and-mobile-adaptation.md，会话层方案 10.2 v2-4 的二进制桥）。两次调用同时读，流数据会乱序；部分写入若从头重发，对端收到重复字节。
- * - 现有覆盖缺口：其余用例的引擎替身都没有 `io`；真实 C ABI 的集成用例走通了整条路，但等待调用与写入同时在外的先后不受控。
- * - 最小失败输入：一条已建立的连接；等待调用在外时发 5 个字节、引擎只收 2 个；随后等待调用带回对端一条新流上的 3 个字节；最后一次等待调用失败。
- * - tier：unit，真实 NativeTransport/NativeChannel，引擎用替身，等待调用由用例手动放行；约 10 毫秒。
- */
 it('reads in the call that waited and writes beside it on a binary-io engine', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   const local = generateIdentity('native'), remote = generateIdentity('remote');
@@ -431,28 +368,23 @@ it('reads in the call that waited and writes beside it on a binary-io engine', a
       admittedPeers: () => [{ id: key, relayId: remote.deviceId }], relayIdOf: () => remote.deviceId,
       onIncoming: channel => { channels.push(channel); channel.onData(bytes => received.push([...bytes])); } });
     await settle();
-    // The first turn read the established connection; then one call waits in the engine.
     expect(channels).toHaveLength(1);
     expect(waiting).toHaveLength(1);
     expect(waiting[0].maxMs).toBe(250);
-    // Something to send while that call waits: written beside it, without reading.
     accept = 2;
     channels[0].send(Uint8Array.of(1, 2, 3, 4, 5));
     await settle();
     expect(written).toEqual([[1, 2, 3, 4, 5]]);
     expect(kicks).toEqual([true]);
     expect(waiting).toHaveLength(1);
-    // The waiting call comes back with the peer's bytes; the three the engine did not take follow, in order.
     waiting.shift()!.answer([9, Uint8Array.of(0x44, 7, 8, 9)]);
     await settle();
     expect(received).toEqual([[7, 8, 9]]);
     expect(written).toEqual([[1, 2, 3, 4, 5], [3, 4, 5]]);
     expect(mostReaders).toBe(1);
     expect(waiting).toHaveLength(1);
-    // Nothing went through the base64 commands after the connection's first bytes.
     expect(ops.filter(op => op === 'poll' || op === 'datagram')).toEqual([]);
     expect(ops.filter(op => op === 'write')).toHaveLength(2);
-    // A waiting call fails: what it read may be lost to JS, so the transport closes rather than go on with a gap.
     let closed = false;
     channels[0].onClose(() => { closed = true; });
     waiting.shift()!.fail(new Error('AGENT_NET_COMMAND_FAILED'));
@@ -462,15 +394,6 @@ it('reads in the call that waited and writes beside it on a binary-io engine', a
   } finally { await transport?.close(); vi.useRealTimers(); }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：手机的 NativeTransport 在原生库带 `binary-io` 时，一轮要写的条数超过原生 `io` 一次收的上限（1024 条）时
- *   分几轮写完，连接一条都不断。
- * - Bug／规则依据：PR #12036 审阅。原来一轮只按字节数限，129 条连接各排 8 条小消息就是 1032 条写入，原生拒收整帧，传输层随之关掉，
- *   所有连接一起断。
- * - 现有覆盖缺口：上面的 `binary-io` 用例只有一条连接、几次写入。
- * - 最小失败输入：130 条已建立的连接各排 8 条 1 字节的消息；引擎替身照原生的规矩拒收超过 1024 条写入的调用。
- * - tier：unit，真实 NativeTransport/NativeChannel，引擎用替身（没有 `native-wait`，按计时器驱动）；约 0.3 秒。
- */
 it('splits a turn of many small writes across io calls instead of losing every connection', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   const local = generateIdentity('native');
@@ -490,7 +413,6 @@ it('splits a turn of many small writes across io calls instead of losing every c
       const length = new DataView(input.buffer, input.byteOffset, input.byteLength).getUint32(0, true);
       const header = JSON.parse(Buffer.from(input.subarray(4, 4 + length)).toString()) as { writes?: number[][]; poll: boolean };
       const writes = header.writes ?? [];
-      // As engine.rs `io`: a call with more than MAX_IO_WRITES is refused whole.
       if (writes.length > 1024) return encodeNativeIo({ ok: false, code: 'INVALID_NATIVE_IO' });
       writesPerCall.push(writes.length);
       dataBytes += writes.reduce((sum, [, , size]) => sum + size, 0);
@@ -519,17 +441,6 @@ it('splits a turn of many small writes across io calls instead of losing every c
   } finally { await transport?.close(); vi.useRealTimers(); }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：手机的 NativeTransport 把要发的字节交给原生引擎的顺序（引擎收到的命令序列）。socket 没有报告准入变化时，
- *   写入排在轮询前面；每秒一次的「按时间复查准入」到期也不拦写入；socket 报告准入变了，先把新名单交给引擎再写；
- *   对端此刻已不被准入，一个字节也不写。
- * - Bug／规则依据：2026-11-21 真机（Redmi K40，连着 7 台电脑）。引擎收到写入就发包，而请求原来要先等一次轮询往返（约 2.6 毫秒）
- *   和轮询后把每条连接过一遍（约 6 毫秒）才写；撞上每秒一次的准入复查时再多等 8–17 毫秒。线路往返只有 4 毫秒。
- *   同时「准入变化先于任何写入交给引擎」这条原有规则不能因此松动。
- * - 现有覆盖缺口：现有用例只断言「发数据后有一次写入、有一次轮询」，不看先后，也没有准入在发数据前变化的情形。
- * - 最小失败输入：一条已建立的连接，发 3 个字节；发之前分别：什么都不变、过 1.1 秒、换名单并改版本、把对端判为不准入。
- * - tier：unit，真实 NativeTransport/NativeChannel，引擎用替身，等待由用例手动放行；四行合计约 20 毫秒。
- */
 it.each(['nothing changed', 'the timed recheck is due', 'the admitted peers changed', 'the peer is no longer admitted'] as const)(
   'writes before it polls unless the engine must hear of an admission change first: %s', async (mode) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
@@ -562,7 +473,6 @@ it.each(['nothing changed', 'the timed recheck is due', 'the admitted peers chan
         admittedPeers: () => { computed += 1; return roster; }, relayIdOf: (id) => roster.find(peer => peer.id === id)?.relayId,
         onIncoming: channel => { channels.push(channel); } });
       await settle();
-      // The new channel's first bytes go to the engine over a few polls; then the engine is left waiting.
       for (let i = 0; i < 8 && waits[0]?.maxMs === 8; i++) { waits.shift()!.resolve(false); await settle(); }
       expect(channels).toHaveLength(1);
       let closed = false;
@@ -578,7 +488,6 @@ it.each(['nothing changed', 'the timed recheck is due', 'the admitted peers chan
       if (mode === 'nothing changed' || mode === 'the timed recheck is due') {
         expect(after.indexOf('write')).toBeGreaterThanOrEqual(0);
         expect(after.indexOf('write')).toBeLessThan(after.indexOf('poll'));
-        // Written before the admitted peers were worked out again.
         expect(computedAtWrite[writesBefore]).toBe(computedBefore);
         expect(closed).toBe(false);
       } else if (mode === 'the admitted peers changed') {
@@ -593,14 +502,6 @@ it.each(['nothing changed', 'the timed recheck is due', 'the admitted peers chan
     } finally { await transport?.close(); vi.useRealTimers(); }
   });
 
-/** 测试价值
- * - 生产入口与可观察结果：手机的 NativeTransport.connect 经中转拨号。中转发了 UDP 凭据、UDP 通道还没就绪时，
- *   拨号命令等到就绪才交给引擎；一直不就绪也只等 RELAY_UDP_DIAL_WAIT_MS；中转没发凭据时不等。
- * - Bug／规则依据：2026-11-21 真机，手机每次启动、每次重连的第一批拨号在 UDP 通道就绪前经 WebSocket 发出握手，
- *   收不到回应，等核心 200 毫秒后重发，拨号 230–240 毫秒；通道就绪后发出的同一个握手 30–45 毫秒就有回应。
- * - 现有覆盖缺口：现有用例的引擎替身没有 UDP 端口，也没有中转凭据，走不到中转 UDP 这段。
- * - 最小失败输入：一个带 `relay-udp-v2` 的引擎替身、一份中转凭据、一次经中转的拨号，以及就绪／不就绪／没有凭据三种情况。
- * - tier：unit，引擎用替身，计时器用替身推进；三行合计约 30 毫秒。 */
 it.each(['comes up', 'never comes up', 'was not offered', 'was up for the previous credentials'] as const)(
   'holds a relay dial while the relay UDP path is coming up: the path %s', async (mode) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
@@ -628,7 +529,6 @@ it.each(['comes up', 'never comes up', 'was not offered', 'was up for the previo
         relayIdOf: () => remote.deviceId, onIncoming: () => undefined,
         relay: { deviceId: local.deviceId, uplink: uplink as never, udpCredentials: () => credentials as never }, relayUdpServer: 'relay.example.test:3478' }, undefined, true);
       if (mode === 'was up for the previous credentials') {
-        // The relay reconnected after its UDP path had been up for a while: new credentials, whose path is not up yet.
         up = true;
         await vi.advanceTimersByTimeAsync(1_100);
         credentials = { session: Uint8Array.of(3), key: Uint8Array.of(4) };
@@ -636,7 +536,6 @@ it.each(['comes up', 'never comes up', 'was not offered', 'was up for the previo
       }
       const dial = transport.connect({ id: key, dial: { relayId: remote.deviceId } });
       await vi.advanceTimersByTimeAsync(20);
-      // The engine has the credentials; the dial itself has not gone to it unless there was nothing to wait for.
       if (mode !== 'was not offered') expect(ops.includes('relayUdp')).toBe(true);
       expect(ops.includes('connect')).toBe(mode === 'was not offered');
       if (mode === 'comes up' || mode === 'was up for the previous credentials') { up = true; await vi.advanceTimersByTimeAsync(60); }
@@ -647,14 +546,6 @@ it.each(['comes up', 'never comes up', 'was not offered', 'was up for the previo
     } finally { await transport?.close(); vi.useRealTimers(); }
   });
 
-/** 测试价值
- * - 生产入口与可观察结果：手机 `NativeTransport.connect` 自定义 `timeoutMs` 与 `NativeChannel.directAddress` / `onPathChange`。
- *   ① 记忆的局域网候选拨号按传入的 `timeoutMs`（350 ms）超时结束，不等满默认 3 秒；
- *   ② 连接先经中转建立、随后打洞切到 UDP 直连时，触发 `onPathChange('direct')` 并返回验证后的 `{ address, port }`。
- * - Bug／规则依据：手机前台快恢复要求失效记忆地址在 350 ms 内回退中转，且打洞成功后必须记录直连地址供下次前台恢复复用。
- * - 现有覆盖缺口：已有测试只覆盖默认 3 秒拨号超时与初次建立路径，未覆盖自定义短预算与运行中路径切换通知。
- * - 最小失败输入：1 次带 `timeoutMs: 350` 的未完成 UDP 拨号 + 1 条由 `{ link: 1 }` 切到 `{ address, port }` 的连接。
- * - tier：unit，内存引擎桩 + 假计时器；约 15 毫秒。 */
 it('honors a custom dial timeoutMs budget and reports directAddress updates when a channel switches paths', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   const local = generateIdentity('native-fast'), remote = generateIdentity('remote-fast');
@@ -717,20 +608,6 @@ it('honors a custom dial timeoutMs budget and reports directAddress updates when
   }
 });
 
-/** 测试价值（会话 v2 在手机上）
- * - 生产入口与可观察结果：手机 NativeChannel 的会话 v2 流（`sessionWire().openBody` / `onBody`），引擎收到的命令。一条大消息开一条
- *   自己的流，先写 0x33 和键，写完就结束；调用方放弃时这里排着的不再写，流随即结束（`abandon`，连已经交给核心、还没发出的
- *   也不发），已经结束的流补一个 `abandon`；引擎暂时开不出流
- *   （`STREAM_LIMIT`）时这条连接照常，下一轮再开。还没交给引擎的字节算在会话积压里。对端的流：键分在两片里到也认得出，
- *   流结束时报 `null`。引擎没有 `probe-grants`（核心回探测只带两条流的额度）时不用正文流，照 v1 走通道。
- * - Bug／规则依据：docs/agent-net-session-plan.md 第 7 节 v2-2；开流失败原来会关掉整条连接（plan 里的异常）；2026-11-22 CI：
- *   没有 `probe-grants` 的核心上正文流（第 6 条流）停在 128 个分片。
- * - 现有覆盖缺口：原生集成测试只走正常写完的流，不覆盖放弃、开流失败和分片的键。
- * - 最小失败输入：200 KB 的消息写完；写之前就放弃；结束后再放弃；第一次开流报 `STREAM_LIMIT`；
- *   对端一条流的头五个字节分成 3 + 2 到达；本端没宣告 v2 时对端开正文流（同旧节点，关连接）；本端会话还没挂上时对端开 200 条
- *   只有键和结束的流，再来一条正好让「字节 + 每个事件 64」超过 16 MiB 的（审查 #12063：结束事件原来不计，可以无限堆）；
- *   引擎只少 `probe-grants` 时开正文流。
- * - tier：unit，真实 NativeTransport/NativeChannel，引擎用替身，假计时器。 */
 it.each(['finish', 'abandon-first', 'abandon-after-end', 'stream-limit', 'undeclared', 'early-budget', 'without-probe-grants'] as const)(
   'opens, ends and gives up session v2 body streams on the native engine: %s', async mode => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
@@ -752,7 +629,6 @@ it.each(['finish', 'abandon-first', 'abandon-after-end', 'stream-limit', 'undecl
         inbound = { events: [], data: [] };
       }
       if (command.op === 'openStream') {
-        // Data, control, then the control and normal lanes; the fifth open is the body's (the background lane's comes after).
         if (limited && nextStream === 4) { limited = false; throw new Error('STREAM_LIMIT'); }
         value = ++nextStream;
       }
@@ -808,7 +684,6 @@ it.each(['finish', 'abandon-first', 'abandon-after-end', 'stream-limit', 'undecl
     if (mode === 'abandon-first') body.abandon();
     body.write(new Uint8Array(content));
     body.finish();
-    // Counted in the session's backlog until the engine took it (this stand-in reports nothing left in the core).
     if (mode !== 'abandon-first') expect(wire.bufferedAmount).toBeGreaterThanOrEqual(content.length);
     await vi.advanceTimersByTimeAsync(100);
     expect(wire.bufferedAmount).toBe(0);
@@ -817,14 +692,12 @@ it.each(['finish', 'abandon-first', 'abandon-after-end', 'stream-limit', 'undecl
     const ends = () => ops.filter(op => op.op === 'finish' || op.op === 'abandon').map(op => [op.op, op.stream]);
     expect(ops.filter(op => op.op === 'close')).toEqual([]);
     if (mode === 'abandon-first') {
-      // Given up before its stream opened: nothing of it reaches the engine.
       expect(stream).toBeUndefined();
       expect(ends()).toEqual([]);
       expect(opened).toBe(5);
     } else {
       expect(Buffer.concat(written.get(stream!)!)).toEqual(Buffer.concat([Buffer.from([0x33, 1, 2, 3, 4]), content]));
       expect(ends()).toEqual([['finish', stream]]);
-      // Data, control, three lanes, the body's refused open, then its open on the next turn.
       expect(opened).toBe(mode === 'stream-limit' ? 7 : 6);
     }
     if (mode === 'abandon-after-end') {
@@ -832,7 +705,6 @@ it.each(['finish', 'abandon-first', 'abandon-after-end', 'stream-limit', 'undecl
       await vi.advanceTimersByTimeAsync(100);
       expect(ends()).toEqual([['finish', stream], ['abandon', stream]]);
     }
-    // The peer's body stream, its kind and key split over two chunks.
     inbound = { events: [{ kind: 'open', stream: 72 }], data: [{ stream: 72, data: Buffer.from([0x33, 0, 0]).toString('base64url') },
       { stream: 72, data: Buffer.from([0, 9, 0x7b, 0x7d]).toString('base64url') }] };
     await vi.advanceTimersByTimeAsync(20);
@@ -842,15 +714,6 @@ it.each(['finish', 'abandon-first', 'abandon-after-end', 'stream-limit', 'undecl
   } finally { await transport?.close(); vi.useRealTimers(); }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：电脑端改用原生引擎后，远程连接页读 `relayRoute()`（经中转的数据报走 UDP 还是 WebSocket、往返、为什么停用
- *   UDP），会话超时经 `relayStalled()` 交给引擎判断中转 UDP 是否只通登记，UDP 流量表读 `udpTraffic` 计数。
- * - Bug 依据：2026-11-23 迁移前审计，NativeTransport 没有 `relayRoute`/`relayStalled`，引擎也不报 UDP 字节：电脑端会显示走
- *   WebSocket（实际走 UDP）、请求超时不再触发退回、UDP 流量一直为 0。
- * - 现有覆盖缺口：手机端从不读这三项；Rust 单测（udp_paths.rs tests）只覆盖引擎内的判断，不覆盖 JS 怎么读、怎么报。
- * - 最小失败输入：引擎报 `relayRoute` 与 `udpTraffic` 的一次 poll；一次 `relayStalled()`；没有 `relay-udp-health` 的旧引擎。
- *   tier：unit，引擎用替身。
- */
 it.each([true, false])('reports the relay route, request timeouts and UDP traffic from an engine with relay-udp-health: %s', async (health) => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   const local = generateIdentity('native');
@@ -893,8 +756,6 @@ it.each([true, false])('reports the relay route, request timeouts and UDP traffi
   } finally { await transport.close(); vi.useRealTimers(); }
 });
 
-// P1-1 / unit: reading the topology of a newly direct peer used to send a measurement
-// packet. A UI sample must show the RTT and leave the transport's first standby probe intact.
 it('reads a newly direct route without probing the relay or consuming its route change', () => {
   const measure = vi.fn();
   const router = new PathRouter({
@@ -907,14 +768,6 @@ it('reads a newly direct route without probing the relay or consuming its route 
   expect(measure).toHaveBeenCalledExactlyOnceWith('relay');
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：设备管理通过 AgentNetSocket.peerSnapshot 读取当前路径的 RTT 和信号质量。
- * - Bug 依据：PR #14689 的 P1 评审发现 WebRTC 接管后，卡片显示的仍是原生中转腿的延迟。
- * - 现有覆盖缺口：PathRouter 的被动读取测试只覆盖原生 UDP。设备卡片的测试直接注入已计算的 RTT。
- * - 最小失败输入：一个原生中转腿的 180 ms 样本和同一对端 WebRTC 的 24 ms 样本。
- * - tier：unit，真实 NativeTransport 和 AgentNetSocket，原生引擎与 WebRTC 测量输入用替身。
- * - 实测耗时：该文件单独运行 1.51 秒（Vitest）。
- */
 it('reports the active carrier RTT in the passive native peer snapshot', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
   const local = generateIdentity('native'), remote = generateIdentity('remote');
@@ -983,15 +836,6 @@ it('reports the active carrier RTT in the passive native peer snapshot', async (
   }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：经中转时 NativeChannel 在控制流上告诉对方自己到中转走 UDP 还是 WebSocket（`{"relayVia":…}`），
- *   变了再说一次；对方说的进 `pathMetrics().peerRelayVia`，远程连接拓扑据此在经中转的线上写对方那一段。
- * - Bug／规则依据：2026-11-27 用户反馈经中转的设备线重复标注本机的传输方式。协议约定见 docs/dev-rules/protocol-compatibility/agent-net-udp-relay.md「告诉对方自己那一段」。
- * - 现有覆盖缺口：控制流此前只有候选、会话宣告与选路偏好，没有这一项。
- * - 最小失败输入：带 `path-routing` 的引擎替身、一条经中转的连接；本机中转 UDP 先通后断；对方先发旧节点也发的候选，
- *   再发 `{"relayVia":"websocket"}`，再发一行不认识的值。
- * - tier：unit，真实 NativeTransport/NativeChannel，引擎用替身，假计时器。
- */
 it('tells the peer how this side reaches the relay, again when that changes, and keeps what the peer says about its own leg', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
   const local = generateIdentity('native'), remote = generateIdentity('remote');
@@ -1027,7 +871,6 @@ it('tells the peer how this side reaches the relay, again when that changes, and
     relayIdOf: () => remote.deviceId, onIncoming: (channel) => { channels.push(channel); },
     relay: { deviceId: local.deviceId, uplink: uplink as never, udpCredentials: () => credentials as never }, relayUdpServer: 'relay.example.test:3478' },
   undefined, true);
-  // What this side wrote on its control stream after the kind byte, one JSON value per line.
   const sentRelayLegs = () => {
     const control = [...written].find(([, chunks]) => chunks[0]?.[0] === 0x43)?.[1] ?? [];
     return Buffer.concat(control).subarray(1).toString().split('\n').filter(Boolean)
@@ -1047,7 +890,6 @@ it('tells the peer how this side reaches the relay, again when that changes, and
     await vi.advanceTimersByTimeAsync(20);
     expect(channel.pathMetrics!().peerRelayVia).toBe('websocket');
 
-    // This side's relay UDP stopped carrying data: the next reprobe round says so, once.
     relayUp = false;
     await vi.advanceTimersByTimeAsync(20_000);
     expect(transport.relayRoute()?.via).toBe('websocket');
@@ -1055,14 +897,6 @@ it('tells the peer how this side reaches the relay, again when that changes, and
   } finally { await transport.close(); vi.useRealTimers(); }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：NativeTransport 的连接在引擎收走排队字节时调 `onDrain`；PortableSocket 据此在整体积压回落到 128 KB
- *   以下时发 drain，电脑端 Main 的 Device Link 马上发下一大帧（worker.ts `reportBuffered`）。
- * - Bug 依据：2026-11-23 迁移前审计：原生连接只在自己的积压从 128 KB 以上落到以下时才调；几条连接各自不到 128 KB、加起来超过时，
- *   哪条都不会越线，socket 一直不发 drain，Main 要等每秒一次的状态快照。WASM 连接在核心每次收走字节时都调。
- * - 现有覆盖缺口：portableSocket.test.ts 用替身连接测 socket 的判断，不测原生连接什么时候调。
- * - 最小失败输入：一条连接排了 100 KB（低于水位），引擎全部收下。tier：unit，引擎用替身。
- */
 it('tells the socket whenever the engine takes queued bytes, also from a connection below the low watermark', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   const local = generateIdentity('native'), remote = generateIdentity('remote');
@@ -1095,14 +929,6 @@ it('tells the socket whenever the engine takes queued bytes, also from a connect
   } finally { await transport.close(); vi.useRealTimers(); }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：电脑端原生引擎的 NativeTransport 把 STUN 与中转 UDP 的 `host:port` 先经 `resolveUdpServer` 解析再交给引擎
- *   （`stun`、`relayUdp` 命令里的地址），换网后重新解析，地址变了就让引擎改到新地址。
- * - Bug 依据：#12175（2026-11-22）给 WASM 传输加了透明代理 Fake-IP（198.18.0.0/15）避让：往 Fake-IP 发 STUN 和中转 UDP 会走代理的分流，
- *   端口和真实 IP 不同，对端端口受限时永远打不通。原生引擎自己用系统 DNS 解析，电脑改跑原生引擎后会回到这个问题。
- * - 现有覆盖缺口：stun.ts 的单测只测解析函数本身；没有测原生传输把解析结果交给引擎、并在换网后更新。
- * - 最小失败输入：中转 UDP 主机名解析成一个地址；换网后解析成另一个（凭据不变）；解析迟迟不回。tier：unit，引擎用替身。
- */
 it('hands the engine the STUN and relay UDP addresses resolveUdpServer gives, without waiting for them, and the new one after a network change', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
   const local = generateIdentity('native');
@@ -1116,7 +942,6 @@ it('hands the engine the STUN and relay UDP addresses resolveUdpServer gives, wi
       return value as T;
     }, async destroy() {},
   };
-  // One relay WebSocket session: the same credentials throughout (review of #12184: a new address went nowhere while they stayed).
   const credentials = { session: new Uint8Array(8), key: new Uint8Array(32) };
   let answer = '203.0.113.9', answered!: () => void;
   const firstAnswer = new Promise<void>(resolve => { answered = resolve; });
@@ -1126,7 +951,6 @@ it('hands the engine the STUN and relay UDP addresses resolveUdpServer gives, wi
     relay: { deviceId: local.deviceId, udpCredentials: () => credentials,
       uplink: { kind: 'agent-net', send: () => undefined, onDatagram: () => undefined, close: () => undefined } } });
   try {
-    // The transport is there before the name is resolved, and the engine is not handed the name meanwhile.
     await vi.advanceTimersByTimeAsync(100);
     expect(commands.filter(c => c.op === 'stun' || c.op === 'relayUdp')).toEqual([]);
     answered();
@@ -1141,15 +965,6 @@ it('hands the engine the STUN and relay UDP addresses resolveUdpServer gives, wi
   } finally { await transport.close(); vi.useRealTimers(); }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：电脑端原生引擎（`udp-rebind`）在换网/发送错误/UDP 黑洞后重绑了新的本地 UDP 端口，
- *   `NativeTransport` 从 `poll` 的 `udpRebind` 读取新端口并同步 `dial.udp.port`、清空旧 STUN `mapped` 候选并向现有连接重报、
- *   对同一代 `gen` 仅触发一次 `onLocalPortChanged(port, reason)`，随后新一轮 STUN 映射回到 `candidates()`。
- * - Bug 依据：PR #12887 审计发现桌面默认改走 Rust 原生引擎（#12184）后，原生端不会重绑 UDP socket，`NativeTransport` 也未同步
- *   `udpPort` / `onLocalPortChanged`，导致网络切换或休眠唤醒后继续对外宣告旧端口且无法回调发现层/日志。
- * - 现有覆盖缺口：已有原生测试的 `udpPort` 全程不变，未覆盖 `poll` 返回 `udpRebind` 时的端口更新、去重和候选重报。
- * - 最小失败输入：1 条已建立通道 + 旧 STUN 映射；引擎连续两轮 `poll` 上报同一 `udpRebind`（`gen: 1, port: 41001, reason: 'udp-blackhole'`），随后上报新映射。
- * - tier：unit，真实 `NativeTransport`/`NativeChannel`，内存引擎桩 + 假计时器；约 15 毫秒。 */
 it('syncs dial port, re-announces candidates, and notifies onLocalPortChanged once per udpRebind generation', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   const local = generateIdentity('native-rebind'), remote = generateIdentity('remote-rebind');
@@ -1204,7 +1019,6 @@ it('syncs dial port, re-announces candidates, and notifies onLocalPortChanged on
       { address: '192.168.1.5', port: 40000 },
     ]);
 
-    // Engine rebounds UDP socket on silent blackhole; repeated polls with the same gen notify once.
     udpPort = 41001;
     mapped = [];
     udpRebind = { gen: 1, port: 41001, reason: 'udp-blackhole' };
@@ -1214,7 +1028,6 @@ it('syncs dial port, re-announces candidates, and notifies onLocalPortChanged on
     expect(portChanges).toEqual([{ port: 41001, reason: 'udp-blackhole' }]);
     expect(writes.some(w => w.includes('"192.168.1.5"') && w.includes('41001'))).toBe(true);
 
-    // Fresh STUN mapping arrives for the rebound port.
     mapped = [{ address: '203.0.113.1', port: 51001 }];
     await vi.advanceTimersByTimeAsync(120);
     expect(transport.candidates()).toEqual([
@@ -1228,17 +1041,6 @@ it('syncs dial port, re-announces candidates, and notifies onLocalPortChanged on
   }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：`NativeTransport.networkChanged()` 与 `applyPoll()` 的 `udpRebind`（换网与黑洞重绑）
- *   必须清掉旧端口的 NAT-PMP/UPnP 候选，并以新绑定的本地 UDP 端口刷新 `portMapper`；当 `migrate` 处于冷却未重绑时
- *   仍按当前端口刷新网关映射。
- * - Bug 依据：2026-12-01 实机日志（Mac Studio `20:35:29` `rebound UDP socket (reason=network-changed)` 后
- *   `portPreserving=true -> false`、`candidates=public:1 -> public:2` 且手机 4G/5G 无法再直连），根因为
- *   `networkChanged()` 在 `migrate` 之前用旧端口刷 `portMapper`，而 `udpRebind` 收到新端口后漏清 `portMapped` 且漏刷 `portMapper`。
- * - 现有覆盖缺口：已有 `udpRebind` 用例未挂载 `createPortMap`，`portMap.test.ts` 的引擎桩未开启 `udp-rebind`。
- * - 最小失败输入：1 个启用 `udp-rebind` + `createPortMap` 的 `NativeTransport`，初始端口 40000 已完成 NAT-PMP，
- *   随后触发 `networkChanged()` 重绑至 41001，再经历无 `networkChanged()` 的黑洞重绑至 42002。
- * - tier：unit，内存引擎桩 + 假计时器；< 50ms。 */
 it('clears stale NAT-PMP mapping and refreshes portMapper with the rebound port on migrate and auto-rebind', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   const local = generateIdentity('native-portmap-rebind'), remote = generateIdentity('remote-portmap-rebind');
@@ -1319,14 +1121,12 @@ it('clears stale NAT-PMP mapping and refreshes portMapper with the rebound port 
       publicCandidates: 1,
     });
 
-    // 1. Explicit networkChanged() rebounds 40000 -> 41001: must NOT renew 40000, must clear stale mapping and refresh 41001.
     transport.networkChanged();
     await vi.advanceTimersByTimeAsync(120);
     expect(refreshed).toEqual([40000, 41001]);
     expect(transport.candidates()).toEqual([{ address: '192.168.68.59', port: 41001 }]);
     expect(transport.diagnostics().portMapped).toBeNull();
 
-    // New NAT-PMP + STUN recover on 41001 -> back to single port-preserving public candidate.
     pushMapping({ address: '203.0.113.1', port: 41001, lifetimeSec: 3600, protocol: 'nat-pmp' });
     mapped = [{ address: '203.0.113.1', port: 41001 }];
     stunObservations = [{ address: '203.0.113.1', port: 41001 }, { address: '203.0.113.1', port: 41001 }];
@@ -1344,13 +1144,11 @@ it('clears stale NAT-PMP mapping and refreshes portMapper with the rebound port 
       publicCandidates: 1,
     });
 
-    // 2. Cooldown networkChanged() without rebind (e.g. Wi-Fi A -> B keeping port 41001): still forces gateway refresh on 41001.
     nextMigrateRebound = false;
     transport.networkChanged();
     await vi.advanceTimersByTimeAsync(120);
     expect(refreshed).toEqual([40000, 41001, 41001]);
 
-    // 3. Background udp-blackhole rebind (no networkChanged call) 41001 -> 42002: clears old NAT-PMP and refreshes 42002.
     udpPort = 42002;
     mapped = [];
     stunObservations = [];
@@ -1365,14 +1163,6 @@ it('clears stale NAT-PMP mapping and refreshes portMapper with the rebound port 
   }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：`NativeTransport` 结合引擎上报的 `udpPortV6` 与本地网卡地址生成候选列表，
- *   过滤链路本地/回环 IPv6、限制本地 IPv6 数量防止挤占前 4 个首轮探测槽位、按「公网 IPv4 → 公网 IPv6 → 内网 IPv4 → 内网 IPv6」排序，
- *   且在 `udpRebind` 携带 `portV6` 时同步更新；同时验证 `PathRouter` 长期停留在中转时经 `onLog` 仅输出脱敏原因与计数（不泄露 IP/端口）。
- * - 规则依据：2026-12-01 直连增强（IPv6 直连 + 脱敏中转原因诊断 + `log-upload-and-redaction.md` 零 IP/端口泄露）。
- * - 现有覆盖缺口：此前无测试覆盖 `udpPortV6` 候选配对/上限/排序及 `staying on relay` 脱敏诊断。
- * - 最小失败输入：含多个全局 IPv6、ULA、fe80 链路本地与 IPv4 的本机地址列表 + 停留在 relay 且探测无回包的通道。
- * - tier：unit，内存引擎桩 + 假计时器；< 50ms。 */
 it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and emits sanitized stay-on-relay diagnostics', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
   const local = generateIdentity('native-v6-diag'), remote = generateIdentity('remote-v6-diag');
@@ -1435,7 +1225,6 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
       'fd7a:115c:a1e0::2',
     ], true);
     await vi.advanceTimersByTimeAsync(100);
-    // Ordering: public IPv4 -> up to 2 global IPv6 -> private IPv4 -> 1 private ULA IPv6; fe80/::1 excluded.
     expect(transport.candidates()).toEqual([
       { address: '203.0.113.1', port: 40000 },
       { address: '2400:cb00:2048:1::1', port: 40006 },
@@ -1444,7 +1233,6 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
       { address: 'fd7a:115c:a1e0::1', port: 40006 },
     ]);
 
-    // Peer announces no candidates -> after 2 reprobe rounds (~20s) emits sanitized `no-peer-candidates` once.
     await vi.advanceTimersByTimeAsync(21_000);
     const noCandLogs = logs.filter((l) => l.message.includes('staying on relay'));
     expect(noCandLogs).toHaveLength(1);
@@ -1452,7 +1240,6 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
     expect(noCandLogs[0].message).toContain('reason=no-peer-candidates');
     expect(noCandLogs[0].message).toContain('peerCandidates=public:0,local:0');
 
-    // Peer announces 1 public + 1 local candidate whose probes go unanswered -> emits `probes-unanswered` once, no raw IPs.
     const controlLine = Buffer.concat([
       Buffer.from([0x43]),
       Buffer.from(`${JSON.stringify({ candidates: [{ address: '198.51.100.9', port: 50000 }, { address: '10.0.0.2', port: 50000 }] })}\n`),
@@ -1464,7 +1251,6 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
     expect(unanswered[0].message).toContain('peerCandidates=public:1,local:1');
     expect(logs.every((l) => !/\d+\.\d+\.\d+\.\d+/.test(l.message) && !/2400:|fd7a:/.test(l.message))).toBe(true);
 
-    // udpRebind updates both v4 and v6 ports.
     udpPort = 41001;
     udpPortV6 = 41006;
     udpRebind = { gen: 1, port: 41001, portV6: 41006, reason: 'network-changed' };
@@ -1477,17 +1263,6 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
   }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：经正式加密 Device Link（DeviceLinkClient -> AgentNetSocket.sendGuarded -> NativeTransport binary-io），
- *   终端 read 回包与 data 推送已被加密 socket 接纳并排入 NativeChannel.data、尚未提交原生引擎时，关闭再开启远程终端开关，
- *   验证提交给原生引擎的流字节中不包含任何旧终端输出，旧 read 被原位替换为 REMOTE_TERMINAL_DISABLED、旧 data 变为 transport-skip，
- *   而 write 回包与 closed(disabled) 通知完整送达。
- * - Bug 依据：PR #15381 评审（#6183993461），帧离开 DeviceLinkClient.peer.pending 进入下层加密 socket 异步队列后，
- *   旧实现无法在原生引擎提交前拦截。
- * - 现有覆盖缺口：packages/device-link 单测仅使用同步内存 socket，不经过 AgentNetSocket 与 NativeTransport Outgoing 队列。
- * - 最小失败输入：暂停原生引擎一次 binary-io 回合，在队列积压期间注入 read/data/write/closed 四帧，开关 OFF->ON 后放行。
- * - tier：unit，使用真实 DeviceLinkClient、AgentNetSocket 与 NativeTransport，仅原生引擎口由确定性替身驱动。
- */
 it('revokes queued remote-terminal frames inside encrypted AgentNetSocket + NativeTransport before native engine submission across toggle OFF->ON', async () => {
   const host = generateIdentity('z-host');
   const phone = generateIdentity('a-phone');
@@ -1670,7 +1445,6 @@ it('revokes queued remote-terminal frames inside encrypted AgentNetSocket + Nati
       expect(client.getStatus()).toBe('online');
     });
 
-    // Deliver inbound reliable link-open from `phone` over NativeTransport poll.
     inboundArmed = true;
     transport.wake();
     await linkOpenReceived;
@@ -1681,8 +1455,6 @@ it('revokes queued remote-terminal frames inside encrypted AgentNetSocket + Nati
     });
     submittedStreamChunks.length = 0;
 
-    // Hold native engine on a barrier write so all subsequent terminal frames sit in NativeChannel.data
-    // BEFORE NativeChannel.plan() submits them to the engine.
     holdNativeWriteGate = true;
     client.sendPush(phone.deviceId, 'device-link:test-barrier', { marker: 'barrier' });
     await gateEnteredPromise;
@@ -1733,7 +1505,6 @@ it('revokes queued remote-terminal frames inside encrypted AgentNetSocket + Nati
     expect(socket.bufferedAmount).toBeGreaterThan(0);
     expect(submittedStreamChunks).toHaveLength(0);
 
-    // Toggle OFF then immediately BACK ON before the native engine takes the next turn.
     terminalEnabled = false;
     Atomics.add(wireEpoch, 0, 1);
     client.scrubUnauthorizedPending();
@@ -1804,16 +1575,6 @@ it('revokes queued remote-terminal frames inside encrypted AgentNetSocket + Nati
   }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：经真实 `DeviceLinkClient` -> `AgentNetSocket.sendGuarded` -> `NativeTransport`（`binary-io`），
- *   原生引擎对受保护的终端 `read` 回包发生短写（只接收前 40 字节、`offset > 0`），随后发生撤权并重开；
- *   验证旧连接立即放弃/关闭且绝不提交剩余后缀字节或排队中的旧 `data` 推送，随后 `PortableSocket` 拨出新连接并在干净流上
- *   交付可完整解码的 `REMOTE_TERMINAL_DISABLED`、`transport-skip`、`write` 回包与 `closed(disabled)` 通知。
- * - Bug 依据：PR #15381 评审（#6184555863 第 2 项），引擎短写后若只检查 `offset === 0`，撤权后下一轮仍会提交后缀。
- * - 现有覆盖缺口：前一用例在首字节提交前拦住整帧，未覆盖 `0 < offset < length` 短写后的流重置与恢复。
- * - 最小失败输入：首轮 `io()` 仅返回 `written = [40]` 截断受保护 `read` 帧，暂停后触发撤权，放行后拨通新连接并交付恢复帧。
- * - tier：unit，真实 `DeviceLinkClient`、`AgentNetSocket` 与 `NativeTransport`，原生引擎替身可控短写。
- */
 it('resets stream and recovers cleanly without submitting suffix when revocation happens after an engine short write', async () => {
   const host = generateIdentity('z-host-short');
   const phone = generateIdentity('a-phone-short');
@@ -2092,7 +1853,6 @@ it('resets stream and recovers cleanly without submitting suffix when revocation
     expect(conn1BeforeRevoke.length).toBe(40);
     expect(conn1BeforeRevoke.toString('utf8')).not.toContain('SHORT_SUFFIX_MUST_NEVER_SUBMIT');
 
-    // Revoke (toggle OFF -> ON) while offset === 40 > 0.
     revokeTriggered = true;
     terminalEnabled = false;
     Atomics.add(wireEpoch, 0, 1);
@@ -2109,12 +1869,10 @@ it('resets stream and recovers cleanly without submitting suffix when revocation
       expect(socket.bufferedAmount).toBe(0);
     });
 
-    // Conn 1 received ZERO bytes after the 40-byte short write, and its data stream was abandoned.
     const conn1Total = Buffer.concat(chunksByConn.get(1) ?? []);
     expect(conn1Total.length).toBe(40);
     expect(abandonedStreams.some((entry) => entry.connId === 1)).toBe(true);
 
-    // Neither conn 1 nor the recovered connection ever received the revoked suffix or trailing push secret.
     const allBytesUtf8 = [...chunksByConn.values()]
       .flat()
       .map((b) => Buffer.from(b).toString('utf8'))
@@ -2122,7 +1880,6 @@ it('resets stream and recovers cleanly without submitting suffix when revocation
     expect(allBytesUtf8).not.toContain('SHORT_SUFFIX_MUST_NEVER_SUBMIT');
     expect(allBytesUtf8).not.toContain('TRAILING_PUSH_SECRET');
 
-    // Every frame submitted on the recovered connection decodes cleanly with strict 4-byte framing.
     const recoveredStream = Buffer.concat(chunksByConn.get(recoveredConnId!) ?? []);
     const recoveredEnvelopes: Envelope[] = [];
     let pos = 0;
@@ -2175,16 +1932,6 @@ it('resets stream and recovers cleanly without submitting suffix when revocation
   }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：当对端支持 `dataReset` 并在同一条 Agent-Net 加密连接上同时运行无关的 Session RPC 与
- *   Session v2 正文流（`SESSION_BODY_KIND`）时，受保护的终端 `read` 回包触发原生引擎短写后被撤权；
- *   验证仅废弃并重建受影响的 `DATA` 流（不关闭整条连接、不中断已挂接 `SessionPeer`），同连接上的无关会话 RPC 与正文流
- *   继续完整写出，且新 `DATA` 流以完整 4 字节长度前缀交付 `REMOTE_TERMINAL_DISABLED`、`write` 回包与 `closed(disabled)`。
- * - Bug 依据：PR #15381 评审（#6185010398 第 2 项），短写撤权关闭整条连接会打断同设备上的 Agent-Net 会话与正文流。
- * - 现有覆盖缺口：前一短写撤权单测未挂接 Agent-Net 会话，且测试的是旧端整连接重建回退路径。
- * - 最小失败输入：对端在 CONTROL 流声明 `dataReset: true` 与 `agent-net-session-v1`/`v2`，在会话 RPC + body 流活跃期间触发 DATA 流短写撤权。
- * - tier：unit，真实 `DeviceLinkClient`、`AgentNetSocket`、`NativeTransport` 与 `SessionPeer`。
- */
 it('scopes short-write revocation reset to the DATA stream without disrupting concurrent Agent-Net session RPCs or body streams', async () => {
   const host = generateIdentity('z-host-scoped-reset');
   const phone = generateIdentity('a-phone-scoped-reset');
@@ -2432,7 +2179,6 @@ it('scopes short-write revocation reset to the DATA stream without disrupting co
     });
     chunksByStream.set(initialDataStreamId!, []);
 
-    // Access the live channel's SessionWire to write an unrelated Session RPC lane message & Session v2 body stream!
     const peerChannel = (transport as unknown as { channels: Map<number, { sessionWire(): { write(lane: 'normal', b: Uint8Array): void; openBody?(lane: 'normal', key: number): { write(b: Uint8Array): void; finish(): void } | null } | null }> }).channels.get(1)!;
     const wire = peerChannel.sessionWire()!;
     expect(wire).not.toBeNull();
@@ -2453,10 +2199,8 @@ it('scopes short-write revocation reset to the DATA stream without disrupting co
       wireEpochs: [{ buffer: wireEpoch.buffer as SharedArrayBuffer, expected: capturedEpoch }],
     };
 
-    // Send an ordinary unguarded RPC reply BEFORE the guarded read reply so it sits in `this.data`'s core send buffer.
     client.sendInvokeResult(phone.deviceId, 'req-prior-normal', { ok: true, result: { normal: 'MUST_SURVIVE_CORE_BUF' } });
 
-    // Trigger short write on the dedicated guarded DATA stream while concurrently running Session RPC + v2 body stream.
     armShortWrite = true;
     const secretPayload = `SCOPED_PREFIX_${'Y'.repeat(512)}_SCOPED_SUFFIX_NEVER_SENT`;
     client.sendInvokeResult(
@@ -2474,7 +2218,6 @@ it('scopes short-write revocation reset to the DATA stream without disrupting co
 
     await shortWriteDonePromise;
 
-    // Enqueue unrelated Agent-Net Session RPC & Session v2 body on the SAME connection before revoking terminal!
     const sessionRpcBytes = Buffer.from('UNRELATED_SESSION_RPC_PAYLOAD_OK', 'utf8');
     wire.write('normal', sessionRpcBytes);
     const bodyWriter = wire.openBody!('normal', 42)!;
@@ -2482,7 +2225,6 @@ it('scopes short-write revocation reset to the DATA stream without disrupting co
     bodyWriter.write(Buffer.from('UNRELATED_SESSION_BODY_STREAM_OK', 'utf8'));
     bodyWriter.finish();
 
-    // Revoke terminal authorization (OFF -> ON) while guarded DATA stream has offset === 40 > 0.
     terminalEnabled = false;
     Atomics.add(wireEpoch, 0, 1);
     client.scrubUnauthorizedPending();
@@ -2500,18 +2242,15 @@ it('scopes short-write revocation reset to the DATA stream without disrupting co
       expect(allUtf8).toContain('REMOTE_TERMINAL_DISABLED');
     });
 
-    // Connection 1 NEVER closed and the attached Agent-Net Session was NEVER broken/disposed!
     expect(closedConns.size).toBe(0);
     expect(sessionBroken).toBeNull();
 
-    // ONLY the dedicated guarded DATA stream was abandoned (with 0 suffix bytes); `this.data` (stream 1) was NEVER abandoned!
     expect(abandonedStreams).toContainEqual({ connId: 1, stream: replacementDataStreamId! });
     expect(abandonedStreams.some((entry) => entry.stream === initialDataStreamId)).toBe(false);
-    expect(Buffer.concat(chunksByStream.get(replacementDataStreamId!) ?? []).length).toBe(41); // 1-byte DATA prefix + 40-byte short write
+    expect(Buffer.concat(chunksByStream.get(replacementDataStreamId!) ?? []).length).toBe(41);
     const allUtf8 = [...chunksByStream.values()].flat().map((b) => Buffer.from(b).toString('utf8')).join('');
     expect(allUtf8).not.toContain('SCOPED_SUFFIX_NEVER_SENT');
 
-    // Untouched `this.data` stream decodes cleanly with prior normal RPC + DISABLED replacement + write + closed(disabled)!
     const primaryDataRaw = Buffer.concat(chunksByStream.get(initialDataStreamId!) ?? []);
     const frames: Envelope[] = [];
     let pos = 0;
@@ -2536,14 +2275,6 @@ it('scopes short-write revocation reset to the DATA stream without disrupting co
   }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：Native 标量桥（不含 `binary-io`，走 `flushStream()` 异步 `op: 'write'` 循环）发生短写后在循环内触发撤权，
- *   验证 `flushStream()` 绝不以 `stream: null` 调用 `op: 'write'`，能干净放弃旧流、重开流并提交替代帧与后续普通回包。
- * - Bug 依据：PR #15381 评审（#6185377616 第 3 项），标量写循环此前仅在入口开流，循环内重置后写入了空流号。
- * - 现有覆盖缺口：既有短写单测全部走 `binary-io`（`engine.io()`），未覆盖标量 `flushStream()` 路径。
- * - 最小失败输入：不宣告 `binary-io`，首轮 `op: 'write'` 返回 `40` 后在微任务内撤权，核对所有 `write` 调用均携带合法整数流号。
- * - tier：unit，真实 `NativeTransport` 标量写循环 + 确定性引擎替身。
- */
 it('reopens stream cleanly inside scalar NativeChannel.flushStream without writing to a null stream after short-write revocation', async () => {
   const host = generateIdentity('z-host-scalar');
   const phone = generateIdentity('a-phone-scalar');
@@ -2581,7 +2312,6 @@ it('reopens stream cleanly inside scalar NativeChannel.flushStream without writi
         }
         if (armShortWrite && command.stream === guardedStreamId && bytes.length > 40) {
           armShortWrite = false;
-          // Record ONLY the 40 bytes actually accepted by the engine, and revoke before the next flushStream loop turn!
           writeCalls.push({ stream: command.stream, bytes: bytes.subarray(0, 40) });
           authorized = false;
           return 40 as T;
@@ -2629,7 +2359,6 @@ it('reopens stream cleanly inside scalar NativeChannel.flushStream without writi
     await vi.waitFor(() => {
       expect(incomingChannel).not.toBeNull();
     });
-    // Wait deterministically for the poll turn that delivers peer CONTROL `{ dataReset: true }`.
     transport.wake();
     await vi.waitFor(() => {
       expect(controlDelivered).toBe(true);
@@ -2650,7 +2379,6 @@ it('reopens stream cleanly inside scalar NativeChannel.flushStream without writi
       expect(incomingChannel!.bufferedAmount).toBe(0);
     });
 
-    // Every single scalar write call MUST have a valid positive integer stream id (NEVER null/undefined!).
     for (const call of writeCalls) {
       expect(typeof call.stream).toBe('number');
       expect(Number.isInteger(call.stream)).toBe(true);
@@ -2665,17 +2393,7 @@ it('reopens stream cleanly inside scalar NativeChannel.flushStream without writi
   }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：支持 `dataReset: true` 的优雅关闭在慢链路上出现高优先级 `CONTROL` FIN 先于 `DATA` 尾部到达时，
- *   分别验证 Native (`NativeChannel`) 与 WASM (`CoreChannel`) 均保留通道接收、完整交付迟到的 `DATA` 尾部帧，待最终 `DATA` 流
- *   结束（FIN）后再关闭通道。
- * - Bug 依据：PR #15381 评审（#6185377616 第 2 项），收到 `CONTROL` FIN 立即关链会丢弃慢链路尾部 `DATA` 帧。
- * - 现有覆盖缺口：此前缺少 `CONTROL FIN` 先于 `DATA` 尾部到达的双向顺序单测。
- * - 最小失败输入：先注入 `CONTROL`（`dataReset: true`）与 `DATA` 打开事件，随后先发 `CONTROL finish`，再发 `DATA` 尾部字节与 `DATA finish`。
- * - tier：unit，真实 `NativeChannel` 与 `CoreChannel` 接收状态机。
- */
 it('delivers trailing DATA frames when CONTROL FIN arrives before DATA FIN on both NativeChannel and WASM CoreChannel', async () => {
-  // 1) NativeChannel path
   const host = generateIdentity('z-host-fin');
   const phone = generateIdentity('a-phone-fin');
   const peerKeyHex = Buffer.from(phone.transportKey, 'base64url').toString('hex');
@@ -2703,11 +2421,9 @@ it('delivers trailing DATA frames when CONTROL FIN arrives before DATA FIN on bo
             { stream: 71, data: dataInit.toString('base64url') },
           ];
         } else if (step === 3) {
-          // CONTROL FIN arrives BEFORE trailing DATA bytes!
           step = 4;
           events = [{ kind: 'finish', stream: 70 }];
         } else if (step === 5) {
-          // Trailing DATA bytes arrive AFTER CONTROL FIN, followed by DATA FIN.
           step = 6;
           data = [{ stream: 71, data: dataTail.toString('base64url') }];
           events = [{ kind: 'finish', stream: 71 }];
@@ -2757,13 +2473,11 @@ it('delivers trailing DATA frames when CONTROL FIN arrives before DATA FIN on bo
       expect(Buffer.concat(nativeChunks).toString('utf8')).toBe('HEAD_FRAME');
     });
 
-    // Step 3: CONTROL FIN arrives first -> channel MUST remain open waiting for active DATA stream!
     step = 3;
     transport.wake();
     await vi.waitFor(() => { expect(step).toBe(4); });
     expect(nativeClosed).toBe(false);
 
-    // Step 5: trailing DATA bytes + DATA FIN arrive -> tail delivered intact, THEN channel closes!
     step = 5;
     transport.wake();
     await vi.waitFor(() => {
@@ -2774,7 +2488,6 @@ it('delivers trailing DATA frames when CONTROL FIN arrives before DATA FIN on bo
     await transport.close();
   }
 
-  // 2) WASM CoreChannel path
   const makeFakeSendStream = () => ({
     write() {},
     finish() {},
@@ -2814,33 +2527,20 @@ it('delivers trailing DATA frames when CONTROL FIN arrives before DATA FIN on bo
   dataRecv.emit('data', dataInit);
   expect(Buffer.concat(wasmChunks).toString('utf8')).toBe('HEAD_FRAME');
 
-  // CONTROL ends BEFORE DATA tail arrives -> channel must stay open!
   ctrlRecv.emit('end');
   expect(wasmClosed).toBe(false);
 
-  // DATA tail arrives AFTER CONTROL FIN, then DATA ends -> tail delivered intact and channel closes!
   dataRecv.emit('data', dataTail);
   expect(Buffer.concat(wasmChunks).toString('utf8')).toBe('HEAD_FRAME_FINAL_TAIL_BYTES');
   dataRecv.emit('end');
   expect(wasmClosed).toBe(true);
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：连接建立后在远端 `CONTROL` 的 `dataReset: true` 能力声明到达之前，
- *   先提交普通帧再提交受保护终端帧，随后才收到能力声明并触发短写撤权；分别验证 Native (`NativeChannel`) 与
- *   WASM (`CoreChannel`) 均不在能力未定时将受保护帧混入主 `DATA` 流，撤权仅废弃隔离后的受保护流，
- *   普通帧与禁用替代帧均可完整送达。
- * - Bug 依据：PR #15381 评审（#6185725419 第 2 项），能力声明迟到时混流会导致短写撤权废弃主 `DATA` 流。
- * - 现有覆盖缺口：此前测试均先收到 `dataReset: true` 再提交受保护帧。
- * - 最小失败输入：先 `send(normal)` + `send(guarded, guard)`，再投递 `CONTROL { dataReset: true }`，随后在受保护流短写并撤权。
- * - tier：unit，真实 `NativeChannel` 与 `CoreChannel`。
- */
 it('does not mix guarded frames into primary DATA stream when dataReset capability arrives late, on both NativeChannel and CoreChannel', async () => {
   const host = generateIdentity('z-host-late-cap');
   const phone = generateIdentity('a-phone-late-cap');
   const peerKeyHex = Buffer.from(phone.transportKey, 'base64url').toString('hex');
 
-  // 1) NativeChannel
   const writesByStream = new Map<number, Uint8Array[]>();
   const abandoned: number[] = [];
   let nextStream = 0;
@@ -2914,7 +2614,6 @@ it('does not mix guarded frames into primary DATA stream when dataReset capabili
   try {
     await vi.waitFor(() => { expect(nativeCh).not.toBeNull(); });
 
-    // Submit normal frame AND guarded frame BEFORE peer CONTROL { dataReset: true } arrives!
     nativeCh!.send(Buffer.from('NORMAL_BEFORE_CAP', 'utf8'));
     nativeCh!.send(
       Buffer.from(`LATE_CAP_PREFIX_${'Z'.repeat(120)}_LATE_CAP_SUFFIX_NEVER_SENT`, 'utf8'),
@@ -2925,10 +2624,8 @@ it('does not mix guarded frames into primary DATA stream when dataReset capabili
       const s1 = Buffer.concat(writesByStream.get(1) ?? []).toString('utf8');
       expect(s1).toContain('NORMAL_BEFORE_CAP');
     }, { interval: 5 });
-    // Guarded frame MUST NOT have mixed into stream 1 while capability was undecided!
     expect(Buffer.concat(writesByStream.get(1) ?? []).toString('utf8')).not.toContain('LATE_CAP_PREFIX_');
 
-    // Now deliver peer CONTROL { dataReset: true } -> guarded frame opens isolated stream, short-writes, and revokes!
     armShortWrite = true;
     deliverCap = true;
     transport.wake();
@@ -2947,7 +2644,6 @@ it('does not mix guarded frames into primary DATA stream when dataReset capabili
     await transport.close();
   }
 
-  // 2) WASM CoreChannel
   const streamWrites = new Map<number, Uint8Array[]>();
   let wasmStreamSeq = 0;
   let wasmPartialRevoke: ((items: Array<{ bytes: Uint8Array; guard?: unknown; resend?: boolean }>) => void) | null = null;
@@ -2987,37 +2683,24 @@ it('does not mix guarded frames into primary DATA stream when dataReset capabili
     60_000,
     () => false,
   );
-  // Send normal + guarded BEFORE peer CONTROL { dataReset: true } arrives.
   coreCh.send(Buffer.from('WASM_NORMAL_BEFORE_CAP', 'utf8'));
   coreCh.send(Buffer.from('WASM_GUARDED_SECRET', 'utf8'), {
     isAuthorized: () => true,
     replacement: Buffer.from('WASM_DISABLED', 'utf8'),
   });
-  // Primary DATA stream (id=1) got normal frame only — guarded frame was NOT mixed into stream 1!
   expect(Buffer.concat(streamWrites.get(1) ?? []).toString('utf8')).toContain('WASM_NORMAL_BEFORE_CAP');
   expect(Buffer.concat(streamWrites.get(1) ?? []).toString('utf8')).not.toContain('WASM_GUARDED_SECRET');
 
-  // Deliver peer CONTROL { dataReset: true } -> guarded frame routes to isolated stream (id=3)!
   const ctrlRecv = Object.assign(new EventEmitter(), { id: 90 });
   fakeConn.emit('stream', ctrlRecv);
   ctrlRecv.emit('data', ctrlCap);
   expect(Buffer.concat(streamWrites.get(3) ?? []).toString('utf8')).toContain('WASM_GUARDED_SECRET');
   expect(wasmPartialRevoke).not.toBeNull();
-  // Trigger partial-write revoke on stream 3 -> replacement goes onto untouched stream 1!
   wasmPartialRevoke!([{ bytes: Buffer.from('WASM_DISABLED', 'utf8') }]);
   expect(Buffer.concat(streamWrites.get(1) ?? []).toString('utf8')).toContain('WASM_DISABLED');
   coreCh.close({ drain: false });
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：发送端优雅关闭前在 `CONTROL` 写出 `{ closeDataStreams: [71, 72] }` 再发 `CONTROL FIN`，
- *   即使新开的受保护 `DATA` 流（`72`）的首包尚未到达，Native (`NativeChannel`) 与 WASM (`CoreChannel`) 均保持连接开启，
- *   完整接收迟到流 `72` 的首包、载荷与 FIN 后才关闭连接。
- * - Bug 依据：PR #15381 评审（#6185725419 第 3 项），新开 `DATA` 流首包晚于 `CONTROL FIN` 到达时此前会提前关链丢帧。
- * - 现有覆盖缺口：既有 `CONTROL FIN` 测试预先打开了 `DATA` 流，未覆盖首包晚于 `CONTROL FIN` 的情形。
- * - 最小失败输入：先结束已知流 `71` 并发送 `{ closeDataStreams: [71, 72] }` + `CONTROL FIN`，之后才投递流 `72` 的 `open`、`data`、`finish`。
- * - tier：unit，真实 `NativeChannel` 与 `CoreChannel`。
- */
 it('waits for an unopened DATA stream declared in closeDataStreams when CONTROL FIN arrives before its first packet on both NativeChannel and CoreChannel', async () => {
   const host = generateIdentity('z-host-unopened');
   const phone = generateIdentity('a-phone-unopened');
@@ -3028,7 +2711,6 @@ it('waits for an unopened DATA stream declared in closeDataStreams when CONTROL 
   const data71 = Buffer.concat([Buffer.from([0x44]), Buffer.from('STREAM_71_OK')]);
   const data72 = Buffer.concat([Buffer.from([0x44]), Buffer.from('LATE_FIRST_PACKET_72_OK')]);
 
-  // 1) NativeChannel
   let step = 0;
   const engine: NativeEnginePort = {
     async command<T>(command: Record<string, unknown>) {
@@ -3048,12 +2730,10 @@ it('waits for an unopened DATA stream declared in closeDataStreams when CONTROL 
             { stream: 71, data: data71.toString('base64url') },
           ];
         } else if (step === 3) {
-          // CONTROL declares closeDataStreams=[71, 72] and sends FIN BEFORE stream 72 has even opened!
           step = 4;
           data = [{ stream: 70, data: ctrlBoundary.toString('base64url') }];
           events = [{ kind: 'finish', stream: 70 }];
         } else if (step === 5) {
-          // Stream 72's VERY FIRST packet (open + data + finish) arrives AFTER CONTROL FIN!
           step = 6;
           events = [{ kind: 'open', stream: 72 }, { kind: 'finish', stream: 72 }];
           data = [{ stream: 72, data: data72.toString('base64url') }];
@@ -3104,7 +2784,6 @@ it('waits for an unopened DATA stream declared in closeDataStreams when CONTROL 
     step = 3;
     transport.wake();
     await vi.waitFor(() => { expect(step).toBe(4); });
-    // Stream 72 hasn't opened yet, so channel MUST remain open waiting for it!
     expect(closed).toBe(false);
 
     step = 5;
@@ -3117,7 +2796,6 @@ it('waits for an unopened DATA stream declared in closeDataStreams when CONTROL 
     await transport.close();
   }
 
-  // 2) WASM CoreChannel
   const makeFakeSendStream = () => ({
     id: 1,
     write() {},
@@ -3158,12 +2836,10 @@ it('waits for an unopened DATA stream declared in closeDataStreams when CONTROL 
   data71Recv.emit('data', data71);
   data71Recv.emit('end');
 
-  // CONTROL announces closeDataStreams=[71, 72] and ends BEFORE stream 72 opens!
   ctrlRecv.emit('data', ctrlBoundary);
   ctrlRecv.emit('end');
   expect(wasmClosed).toBe(false);
 
-  // Stream 72 opens and delivers its first packet + end AFTER CONTROL FIN -> delivered intact, then closes!
   const data72Recv = Object.assign(new EventEmitter(), { id: 72 });
   fakeConn.emit('stream', data72Recv);
   data72Recv.emit('data', data72);
@@ -3172,26 +2848,12 @@ it('waits for an unopened DATA stream declared in closeDataStreams when CONTROL 
   expect(wasmClosed).toBe(true);
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：覆盖评审第 14 轮两项边界修复（NativeChannel 与 CoreChannel 双端）：
- *   1) 对端 `CONTROL { dataReset: true }` 延迟超过 250ms（350ms 后才到达）时，受保护帧始终隔离在 `pendingGuarded`
- *      不落入主 `DATA` 流；迟到声明到达后路由到独立受保护流并短写撤权，主 `DATA` 上的普通 RPC 与撤权替代帧均完整送达。
- *   2) 真实双端单向能力声明场景：发送端尚未收到对端 `CONTROL`（`peerDataReset === false`），接收端已收到发送端的
- *      `dataReset: true`；发送端优雅关闭时仍无条件在 `CONTROL FIN` 前写出 `{ closeDataStreams: [...] }`，
- *      即使 `CONTROL FIN` 先于最后 `DATA` 流首包到达接收端，接收端也完整接收该 `DATA` 后再关闭。
- * - Bug 依据：PR #15381 评审（#6186128900 第 1、2 项）。
- * - 现有覆盖缺口：此前测试在 250ms 内投递能力声明，且关闭边界测试向接收端手工注入清单、未验证实际发送端单向声明行为。
- * - 最小失败输入：350ms 后投递 `dataReset: true` 并短写撤权；真实发送端在未收对端 CONTROL 时 `close({ drain: true })` 并将 CONTROL 先于 DATA 投给真实接收端。
- * - tier：unit，真实 `NativeChannel` 与 `CoreChannel` 双端交互。
- */
 it('keeps guarded frames isolated even when dataReset arrives after 350ms and emits closeDataStreams under one-way capability on both NativeChannel and CoreChannel', async () => {
   const host = generateIdentity('z-host-r14');
   const phone = generateIdentity('a-phone-r14');
   const hostKeyHex = Buffer.from(host.transportKey, 'base64url').toString('hex');
   const phoneKeyHex = Buffer.from(phone.transportKey, 'base64url').toString('hex');
 
-  // --- Part 1: >250ms delayed dataReset capability on BOTH NativeChannel and CoreChannel ---
-  // 1A) NativeChannel with fake timers advancing 350ms before CONTROL { dataReset: true } arrives
   vi.useFakeTimers();
   try {
     const writesByStream = new Map<number, Buffer[]>();
@@ -3266,13 +2928,11 @@ it('keeps guarded frames isolated even when dataReset arrives after 350ms and em
         isAuthorized: () => authorized,
         replacement: Buffer.from('NATIVE_GUARDED_DISABLED_REPLY', 'utf8'),
       });
-      // Advance 350ms (> old 250ms timer): guarded frame MUST STILL NOT enter primary DATA stream (id=1)!
       await vi.advanceTimersByTimeAsync(350);
       const s1Before = Buffer.concat(writesByStream.get(1) ?? []).toString('utf8');
       expect(s1Before).toContain('NATIVE_NORMAL_RPC_1');
       expect(s1Before).not.toContain('NATIVE_GUARDED_350MS_');
 
-      // Deliver late CONTROL { dataReset: true } at t=350ms -> isolated guarded stream short-writes & revokes!
       armShortWrite = true;
       deliverCap = true;
       nativeTransport.wake();
@@ -3289,7 +2949,6 @@ it('keeps guarded frames isolated even when dataReset arrives after 350ms and em
       await nativeTransport.close();
     }
 
-    // 1B) WASM CoreChannel with fake timers advancing 350ms before CONTROL { dataReset: true } arrives
     const streamWrites = new Map<number, Uint8Array[]>();
     let seq = 0;
     let guardedRevoke: ((items: Array<{ bytes: Uint8Array; guard?: unknown; resend?: boolean }>) => void) | null = null;
@@ -3335,12 +2994,10 @@ it('keeps guarded frames isolated even when dataReset arrives after 350ms and em
       replacement: Buffer.from('CORE_GUARDED_DISABLED_REPLY', 'utf8'),
     });
 
-    // Advance 350ms (> old 250ms timer): guarded frame MUST STILL NOT leak into primary DATA stream (id=1)!
     await vi.advanceTimersByTimeAsync(350);
     expect(Buffer.concat(streamWrites.get(1) ?? []).toString('utf8')).toContain('CORE_NORMAL_RPC_1');
     expect(Buffer.concat(streamWrites.get(1) ?? []).toString('utf8')).not.toContain('CORE_GUARDED_AFTER_350MS_SECRET');
 
-    // Late CONTROL { dataReset: true } arrives at t=350ms -> routes guarded frame to isolated stream 3!
     const ctrlRecv = Object.assign(new EventEmitter(), { id: 90 });
     fakeConn.emit('stream', ctrlRecv);
     ctrlRecv.emit('data', Buffer.from(`C${JSON.stringify({ candidates: [], dataReset: true })}\n`, 'utf8'));
@@ -3356,8 +3013,6 @@ it('keeps guarded frames isolated even when dataReset arrives after 350ms and em
     vi.useRealTimers();
   }
 
-  // --- Part 2: Two-endpoint one-way capability close boundary (Actual Sender -> Actual Receiver) ---
-  // 2A) WASM CoreChannel Sender (never received Receiver's CONTROL!) -> CoreChannel Receiver (received Sender's dataReset: true)
   {
     const senderStreams = new Map<number, { chunks: Uint8Array[]; finished: boolean }>();
     let senderSeq = 0;
@@ -3424,11 +3079,9 @@ it('keeps guarded frames isolated even when dataReset arrives after 350ms and em
     receiverCh.onData((b) => recvData.push(b.slice()));
     receiverCh.onClose(() => { recvClosed = true; });
 
-    // Sender NEVER receives Receiver's CONTROL! Sender writes final DATA and calls graceful close().
     senderCh.send(Buffer.from('ONE_WAY_WASM_FINAL_DATA', 'utf8'));
     senderCh.close({ drain: true });
 
-    // Sender's CONTROL (stream 2) contains initial dataReset:true + closeDataStreams:[1] + FIN!
     const senderCtrl = senderStreams.get(2)!;
     const senderData = senderStreams.get(1)!;
     expect(senderCtrl.finished).toBe(true);
@@ -3436,15 +3089,12 @@ it('keeps guarded frames isolated even when dataReset arrives after 350ms and em
     const ctrlAll = Buffer.concat(senderCtrl.chunks);
     expect(ctrlAll.toString('utf8')).toContain('"closeDataStreams":[1]');
 
-    // Deliver Sender's ENTIRE CONTROL (including FIN) to Receiver BEFORE Sender's DATA stream 1 even opens!
     const recvCtrlStream = Object.assign(new EventEmitter(), { id: 2 });
     receiverConn.emit('stream', recvCtrlStream);
     recvCtrlStream.emit('data', ctrlAll);
     recvCtrlStream.emit('end');
-    // Receiver MUST stay open waiting for stream 1 declared in closeDataStreams!
     expect(recvClosed).toBe(false);
 
-    // Now deliver Sender's DATA stream 1 -> full payload delivered, then Receiver closes cleanly!
     const recvDataStream = Object.assign(new EventEmitter(), { id: 1 });
     receiverConn.emit('stream', recvDataStream);
     recvDataStream.emit('data', Buffer.concat(senderData.chunks));
@@ -3454,7 +3104,6 @@ it('keeps guarded frames isolated even when dataReset arrives after 350ms and em
     senderCh.close({ drain: false });
   }
 
-  // 2B) NativeChannel Sender (never received Receiver's CONTROL!) -> NativeChannel Receiver
   {
     const senderWrites = new Map<number, Buffer[]>();
     const senderFinished = new Set<number>();
@@ -3552,7 +3201,6 @@ it('keeps guarded frames isolated even when dataReset arrives after 350ms and em
       receiverNativeCh!.onData((b) => recvChunks.push(b.slice()));
       receiverNativeCh!.onClose(() => { recvClosed = true; });
 
-      // Sender has NEVER received Receiver's CONTROL; writes final DATA and closes gracefully!
       senderNativeCh!.send(Buffer.from('ONE_WAY_NATIVE_FINAL_DATA', 'utf8'));
       senderNativeCh!.close({ drain: true });
 
@@ -3564,13 +3212,11 @@ it('keeps guarded frames isolated even when dataReset arrives after 350ms and em
       dataPayload = Buffer.concat(senderWrites.get(1) ?? []);
       expect(ctrlPayload.toString('utf8')).toContain('"closeDataStreams":[1]');
 
-      // Deliver Sender's CONTROL (dataReset:true + closeDataStreams:[1] + FIN) BEFORE DATA stream 1 opens!
       recvStep = 1;
       receiverTransport.wake();
       await vi.waitFor(() => { expect(recvStep).toBe(2); });
       expect(recvClosed).toBe(false);
 
-      // Deliver Sender's DATA stream 1 -> complete payload received, then Receiver closes!
       recvStep = 3;
       receiverTransport.wake();
       await vi.waitFor(() => {
@@ -3584,28 +3230,11 @@ it('keeps guarded frames isolated even when dataReset arrives after 350ms and em
   }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：覆盖评审第 15 轮两项传输边界修复（NativeChannel 与 CoreChannel 双端）：
- *   1) 收到对端反向 `CONTROL` 能力声明前发生连接替换（`AgentNetSocket.adopt` 触发旧连接 `close()` 优雅排空），
- *      旧连接主 `DATA` 流已有在途普通 RPC、同时待协商 `pendingGuarded` 持有受保护帧：
- *      - `close()` 不再按 legacy 把受保护帧混入主 `DATA` 流；
- *      - 无论在排空期内直接撤权（经 `AgentNetSocket.scrubUnauthorizedPending()` 路由到 `drainingChannels`），
- *        还是排空期内迟到收到 `CONTROL { dataReset: true }` 后于隔离流短写撤权，主 `DATA` 流均绝不被废弃，
- *        在途普通 RPC 与撤权替代回包均完整交付。
- *   2) WASM `CoreChannel` 持续扣住反向 `CONTROL` 时，经 `DeviceLinkClient.scrubUnauthorizedPending()` →
- *      `AgentNetSocket.scrubUnauthorizedPending()` → `CoreChannel.scrubPendingGuarded()` 立即释放 `bufferedAmount`
- *      并经主 `DATA` 流发出撤权替代回包，不被迟到 `CONTROL` 卡死。
- * - Bug 依据：PR #15381 评审（#6186574808 第 1、2 项）。
- * - 现有覆盖缺口：此前 `close()` 把未协商受保护帧转入主 `DATA` 流，且 WASM 未在撤权时主动清理 `pendingGuarded`。
- * - 最小失败输入：延迟反向 CONTROL，入队普通 RPC + 受保护帧，触发连接替换关闭并撤权；以及扣住 CONTROL 直接调用 `scrubUnauthorizedPending()`。
- * - tier：unit，真实 `DeviceLinkClient` + `AgentNetSocket` + `NativeChannel` / `CoreChannel`。
- */
 it('preserves primary DATA normal RPCs during connection-replacement close before CONTROL and scrubs WASM pendingGuarded while CONTROL is still withheld', async () => {
   const host = generateIdentity('z-host-r15');
   const phone = generateIdentity('a-phone-r15');
   const phoneKeyHex = Buffer.from(phone.transportKey, 'base64url').toString('hex');
 
-  // --- 1) WASM CoreChannel: (A) scrub while CONTROL is withheld; (B) connection-replacement close before CONTROL ---
   {
     const makeCorePair = () => {
       const streamWrites = new Map<number, Uint8Array[]>();
@@ -3658,7 +3287,6 @@ it('preserves primary DATA normal RPCs during connection-replacement close befor
       };
     };
 
-    // 1A) WASM scrub while reverse CONTROL is STILL withheld via real DeviceLinkClient -> AgentNetSocket -> CoreChannel!
     const { root, bootstrap } = createPrivateNetwork('R15 WASM scrub', host);
     const phoneView = {
       certificate: issueCertificate(root, {
@@ -3728,10 +3356,8 @@ it('preserves primary DATA normal RPCs during connection-replacement close befor
     try {
       client.start();
       await vi.waitFor(() => { expect(client.getStatus()).toBe('online'); });
-      // Adopt `first.ch` (reverse CONTROL is withheld -> peerDataResetState === 'unknown')
       await vi.waitFor(() => { expect(first.streamWrites.get(1)).toBeDefined(); });
 
-      // Send a normal RPC and a guarded remote-terminal read reply BEFORE reverse CONTROL arrives.
       const wireEpoch = new Int32Array(new SharedArrayBuffer(4));
       const capturedEpoch = Atomics.load(wireEpoch, 0);
       let enabled = true;
@@ -3751,13 +3377,11 @@ it('preserves primary DATA normal RPCs during connection-replacement close befor
         },
       );
 
-      // Guarded frame waits in pendingGuarded (counted in bufferedAmount) and NEVER enters primary DATA stream 1.
       expect(first.ch.bufferedAmount).toBeGreaterThan(0);
       const s1BeforeScrub = Buffer.concat(first.streamWrites.get(1) ?? []).toString('utf8');
       expect(s1BeforeScrub).toContain('WASM_NORMAL_RPC_OK');
       expect(s1BeforeScrub).not.toContain('WASM_WITHHELD_SECRET_1');
 
-      // Revoke WHILE reverse CONTROL is STILL withheld -> scrubUnauthorizedPending releases quota & emits replacement immediately!
       enabled = false;
       Atomics.add(wireEpoch, 0, 1);
       client.scrubUnauthorizedPending();
@@ -3766,7 +3390,6 @@ it('preserves primary DATA normal RPCs during connection-replacement close befor
       expect(s1AfterScrub).toContain('REMOTE_TERMINAL_DISABLED');
       expect(s1AfterScrub).not.toContain('WASM_WITHHELD_SECRET_1');
 
-      // 1B) Now queue another normal RPC + guarded frame BEFORE reverse CONTROL arrives, then trigger CONNECTION REPLACEMENT!
       const epoch2 = Atomics.load(wireEpoch, 0);
       enabled = true;
       client.sendInvokeResult(phone.deviceId, 'req-wasm-normal-2', { ok: true, result: 'WASM_REPLACE_NORMAL_OK' });
@@ -3781,15 +3404,12 @@ it('preserves primary DATA normal RPCs during connection-replacement close befor
         },
       );
 
-      // Simulate incoming replacement connection adopting `second.ch` -> triggers `first.ch.close()` (graceful drain)!
       incomingHandler!(second.ch);
-      // `first.ch` MUST NOT have dumped `WASM_REPLACE_SECRET_2` into primary DATA stream 1!
       const s1DuringDrain = Buffer.concat(first.streamWrites.get(1) ?? []).toString('utf8');
       expect(s1DuringDrain).toContain('WASM_REPLACE_NORMAL_OK');
       expect(s1DuringDrain).not.toContain('WASM_REPLACE_SECRET_2');
       expect(first.finishedStreams.has(1)).toBe(false);
 
-      // Revoke during replacement drain -> drainingChannels routes scrub to `first.ch`, emitting replacement & finishing cleanly!
       enabled = false;
       Atomics.add(wireEpoch, 0, 1);
       client.scrubUnauthorizedPending();
@@ -3807,7 +3427,6 @@ it('preserves primary DATA normal RPCs during connection-replacement close befor
     }
   }
 
-  // --- 2) NativeChannel: connection-replacement close before reverse CONTROL arrives, late CONTROL + short-write revoke ---
   {
     const writesByStream = new Map<number, Buffer[]>();
     const abandoned: number[] = [];
@@ -3892,12 +3511,9 @@ it('preserves primary DATA normal RPCs during connection-replacement close befor
         expect(Buffer.concat(writesByStream.get(1) ?? []).toString('utf8')).toContain('NATIVE_REPLACE_NORMAL_RPC');
       });
 
-      // Connection replacement triggers graceful `close()` BEFORE reverse CONTROL arrives!
       nativeCh!.close({ drain: true });
-      // Primary DATA stream 1 MUST NOT receive the guarded frame!
       expect(Buffer.concat(writesByStream.get(1) ?? []).toString('utf8')).not.toContain('NATIVE_REPLACE_SECRET_');
 
-      // Reverse CONTROL { dataReset: true } arrives during drain -> guarded frame opens isolated stream, short-writes & revokes!
       armShortWrite = true;
       deliverCap = true;
       transport.wake();
@@ -3919,21 +3535,6 @@ it('preserves primary DATA normal RPCs during connection-replacement close befor
   }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：覆盖评审第 16 轮三处关闭排空交付回归：
- *   1) WASM `CoreChannel` 排空期收到迟到 `CONTROL { dataReset: true }`，隔离流实际短写（`pendingBytes > 0`）并随后撤权：
- *      主 `DATA` 流在隔离流尚未交接完期间保持可写（模拟真实 `SendStream.write()` 对已 `finish()` 流抛 `stream finished`），
- *      替代回包成功写入主流且不触发强制关链，普通 RPC 与替代回包均完整送达后再发出最终 `closeDataStreams` 与 `finish()`。
- *   2) 替换连接触发排空后收到旧端首个 `CONTROL`（无 `dataReset`）：Native 与 WASM 双端均不静默丢弃仍获授权的待发回包，
- *      而是连同原授权 `wireGuard` 移交给新连接发送，同时旧连接主 `DATA` 正常排空。
- *   3) WASM 尚未收到反向 `CONTROL` 时先收到对端 `DATA FIN` 自行进入排空并移出活动 `peers` 表：
- *      期间没有任何额外 `drain` 事件，调用 `DeviceLinkClient.scrubUnauthorizedPending()` 仍能经 `drainingChannels` 命中该通道，
- *      在截止定时器前立即将撤权替代回包写入主 `DATA` 并清零额度完成关闭。
- * - Bug 依据：PR #15381 评审（#6186915045 第 1、2、3 项）。
- * - 现有覆盖缺口：此前 WASM mock 未模拟 `SendStream` `finish()` 后抛错与短写回调，未覆盖旧端 `CONTROL` 移交，也未覆盖 `DATA FIN` 自关闭通道的撤权清理。
- * - 最小失败输入：三路分别注入迟到 `dataReset`+短写撤权、旧端 `CONTROL` 到达排空通道、以及 `DATA FIN` 自关闭后零 `drain` 撤权。
- * - tier：unit，真实 `DeviceLinkClient` + `AgentNetSocket` + `CoreChannel` / `NativeChannel`。
- */
 it('keeps WASM outbound writable until guardedOutbound drains, hands off legacy pendingGuarded on replacement, and scrubs self-closed draining channels on DATA FIN', async () => {
   const host = generateIdentity('z-host-r16');
   const phone = generateIdentity('a-phone-r16');
@@ -3966,7 +3567,6 @@ it('keeps WASM outbound writable until guardedOutbound drains, hands off legacy 
             if (finishedStreams.has(id)) throw new Error('stream finished');
             const list = streamWrites.get(id) ?? [];
             if (opts?.shortWriteGuarded && id >= 3 && bytes.length > 16) {
-              // Simulate real WASM SendStream short write: prefix handed to core, suffix remains pending.
               list.push(Buffer.from(bytes.subarray(0, 16)));
               streamWrites.set(id, list);
               stream.pendingBytes = bytes.length - 16;
@@ -4018,7 +3618,6 @@ it('keeps WASM outbound writable until guardedOutbound drains, hands off legacy 
     };
   };
 
-  // --- Scenario 1: WASM late dataReset during draining close + REAL short write on guardedOutbound + strict SendStream ---
   {
     const pair = makeStrictCorePair({ shortWriteGuarded: true });
     pair.ch.send(Buffer.from('WASM_DRAIN_NORMAL_RPC', 'utf8'));
@@ -4027,13 +3626,10 @@ it('keeps WASM outbound writable until guardedOutbound drains, hands off legacy 
       replacement: Buffer.from('WASM_DRAIN_REVOKED_REPLACEMENT', 'utf8'),
     });
 
-    // Connection replacement enters graceful drain BEFORE reverse CONTROL arrives.
     pair.ch.close({ drain: true });
     expect(pair.finishedStreams.has(1)).toBe(false);
     expect(pair.isForceClosed()).toBe(false);
 
-    // Late CONTROL { dataReset: true } arrives -> guarded frame short-writes onto stream 3 (pendingBytes > 0).
-    // Primary outbound (stream 1) MUST remain open/writable (not finished yet) while guardedOutbound has pendingBytes > 0!
     const ctrlRecv = Object.assign(new EventEmitter(), { id: 70 });
     pair.conn.emit('stream', ctrlRecv);
     ctrlRecv.emit('data', Buffer.from(`C${JSON.stringify({ candidates: [], dataReset: true })}\n`, 'utf8'));
@@ -4042,7 +3638,6 @@ it('keeps WASM outbound writable until guardedOutbound drains, hands off legacy 
     expect(pair.finishedStreams.has(1)).toBe(false);
     expect(pair.finishedStreams.has(2)).toBe(false);
 
-    // Now guardedOutbound short-write revokes -> writes replacement to still-open stream 1 (NO 'stream finished' error, NO force close!)
     pair.getGuardedStream()!.triggerPartialRevoke([{ bytes: Buffer.from('WASM_DRAIN_REVOKED_REPLACEMENT', 'utf8') }]);
     expect(pair.isForceClosed()).toBe(false);
     expect(pair.finishedStreams.has(1)).toBe(true);
@@ -4056,7 +3651,6 @@ it('keeps WASM outbound writable until guardedOutbound drains, hands off legacy 
     pair.ch.close({ drain: false });
   }
 
-  // --- Scenario 2 & 3: Real DeviceLinkClient + AgentNetSocket + strict CoreChannel ---
   {
     const { root, bootstrap } = createPrivateNetwork('R16 legacy handoff and fin drain', host);
     const phoneView = {
@@ -4137,8 +3731,6 @@ it('keeps WASM outbound writable until guardedOutbound drains, hands off legacy 
         error: { code: 'IPC_ERROR' as const, message: '[REMOTE_TERMINAL_DISABLED] disabled' },
       };
 
-      // Scenario 2A (WASM): queue normal RPC + still-authorized guarded reply on `first`, replace with `second`,
-      // then legacy CONTROL (no dataReset) arrives on `first` -> hands guarded reply (with original guard) to `second`!
       client.sendInvokeResult(phone.deviceId, 'req-legacy-normal', { ok: true, result: 'LEGACY_DRAIN_NORMAL_OK' });
       client.sendInvokeResult(
         phone.deviceId,
@@ -4151,18 +3743,15 @@ it('keeps WASM outbound writable until guardedOutbound drains, hands off legacy 
         },
       );
 
-      // Replace `first` with `second`; deliver legacy CONTROL to `second` first so it accepts handed-off guarded frame.
       incomingHandler!(second.ch);
       const secondCtrl = Object.assign(new EventEmitter(), { id: 80 });
       second.conn.emit('stream', secondCtrl);
       secondCtrl.emit('data', Buffer.from(`C${JSON.stringify({ candidates: [], dataReset: true })}\n`, 'utf8'));
 
-      // Now legacy peer's first CONTROL (NO dataReset!) arrives on draining `first`:
       const firstCtrl = Object.assign(new EventEmitter(), { id: 70 });
       first.conn.emit('stream', firstCtrl);
       firstCtrl.emit('data', Buffer.from(`C${JSON.stringify({ candidates: [] })}\n`, 'utf8'));
 
-      // `first` kept its primary DATA untouched & finished cleanly; `second` received the handed-off guarded frame!
       const firstS1 = Buffer.concat(first.streamWrites.get(1) ?? []).toString('utf8');
       expect(firstS1).toContain('LEGACY_DRAIN_NORMAL_OK');
       expect(firstS1).not.toContain('LEGACY_HANDOFF_PAYLOAD');
@@ -4170,7 +3759,6 @@ it('keeps WASM outbound writable until guardedOutbound drains, hands off legacy 
       const secondGuarded = Buffer.concat(second.streamWrites.get(3) ?? []).toString('utf8');
       expect(secondGuarded).toContain('LEGACY_HANDOFF_PAYLOAD');
 
-      // Scenario 3 (WASM self-close on peer DATA FIN before reverse CONTROL, ZERO extra drain events!):
       const third = makeStrictCorePair();
       incomingHandler!(third.ch);
       const epoch2 = Atomics.load(wireEpoch, 0);
@@ -4186,7 +3774,6 @@ it('keeps WASM outbound writable until guardedOutbound drains, hands off legacy 
       );
       expect(third.ch.bufferedAmount).toBeGreaterThan(0);
 
-      // Peer sends DATA FIN BEFORE sending reverse CONTROL -> `third` self-closes (removed from active peers, ZERO drain events)!
       const peerData = Object.assign(new EventEmitter(), { id: 91 });
       third.conn.emit('stream', peerData);
       peerData.emit('data', Buffer.from([0x44]));
@@ -4194,7 +3781,6 @@ it('keeps WASM outbound writable until guardedOutbound drains, hands off legacy 
       expect(third.finishedStreams.has(1)).toBe(false);
       expect(third.isForceClosed()).toBe(false);
 
-      // Revoke immediately with NO drain event and BEFORE the 2s closeTimer -> drainingChannels delivers scrub to `third`!
       enabled = false;
       Atomics.add(wireEpoch, 0, 1);
       client.scrubUnauthorizedPending();
@@ -4212,7 +3798,6 @@ it('keeps WASM outbound writable until guardedOutbound drains, hands off legacy 
     }
   }
 
-  // --- Scenario 2B (NativeChannel): legacy CONTROL arriving during draining close hands off guarded frame cleanly ---
   {
     const writesByStream = new Map<number, Buffer[]>();
     const finished = new Set<number>();
@@ -4277,7 +3862,6 @@ it('keeps WASM outbound writable until guardedOutbound drains, hands off legacy 
         expect(Buffer.concat(writesByStream.get(1) ?? []).toString('utf8')).toContain('NATIVE_LEGACY_DRAIN_NORMAL');
       });
 
-      // Replacement triggers graceful drain BEFORE peer CONTROL arrives.
       nativeCh!.close({ drain: true });
       deliverLegacyCtrl = true;
       transport.wake();
@@ -4295,19 +3879,6 @@ it('keeps WASM outbound writable until guardedOutbound drains, hands off legacy 
   }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：覆盖评审第 17 轮两条收尾交付路径（WASM `CoreChannel` 与 Native `NativeChannel` 双端）：
- *   1) 排空期间底层提前关链（WASM `connection.emit('close')` / Native `state.dead`）发生在反向 CONTROL 与本地截止之前：
- *      保留原 `guard` 移交仍获授权的未起写回包，并将已撤权帧的 `REMOTE_TERMINAL_DISABLED` 替代回包一并移交给新连接，
- *      且整个关闭生命周期内严格只结算一次、旧终端密文零送达。
- *   2) 到排空截止（WASM 2s `closeTimer` / Native 2s `closeDeadline`）才发现撤权：
- *      不再把替代回包写入即将关闭的旧流队列（也不因 `disposed = true` 跳过），而是直接把编码好的替代回包与仍获授权的
- *      未起写帧移交给新连接交付，普通 RPC 与替代回包均完整送达、旧输出零送达。
- * - Bug 依据：PR #15381 评审（#6187276076 第 1、2 项）。
- * - 现有覆盖缺口：此前仅测试了排空期收到 `CONTROL` 或主动 `scrubUnauthorizedPending()`，未覆盖底层提前关链与截止瞬间发现撤权。
- * - 最小失败输入：替换连接后不发反向 CONTROL，分别触发底层提前 `close`/`dead` 与推进 2s 截止定时器并核对新连接收到的替代回包与移交帧。
- * - tier：unit，真实 `DeviceLinkClient` + `AgentNetSocket` + `CoreChannel` / `NativeChannel`。
- */
 it('hands off both authorized pendingGuarded and revoked replacements once on early underlying close and drain deadline for CoreChannel and NativeChannel', async () => {
   const host = generateIdentity('z-host-r17');
   const phone = generateIdentity('a-phone-r17');
@@ -4356,7 +3927,6 @@ it('hands off both authorized pendingGuarded and revoked replacements once on ea
     return { conn, ch, streamWrites };
   };
 
-  // --- 1) WASM CoreChannel via real DeviceLinkClient + AgentNetSocket (early underlying close + deadline revocation) ---
   vi.useFakeTimers();
   try {
     const { root, bootstrap } = createPrivateNetwork('R17 WASM close handoff', host);
@@ -4436,7 +4006,6 @@ it('hands off both authorized pendingGuarded and revoked replacements once on ea
         error: { code: 'IPC_ERROR' as const, message: '[REMOTE_TERMINAL_DISABLED] disabled' },
       };
 
-      // Case 1A: Early underlying `dead` / `close` during draining close BEFORE reverse CONTROL & BEFORE 2s deadline!
       client.sendInvokeResult(phone.deviceId, 'req-early-normal', { ok: true, result: 'EARLY_CLOSE_NORMAL_OK' });
       client.sendInvokeResult(
         phone.deviceId,
@@ -4449,23 +4018,19 @@ it('hands off both authorized pendingGuarded and revoked replacements once on ea
         },
       );
 
-      // Replace `first` with `second` (which receives dataReset:true so it writes handed-off frames immediately).
       incomingHandler!(second.ch);
       const secondCtrl = Object.assign(new EventEmitter(), { id: 80 });
       second.conn.emit('stream', secondCtrl);
       secondCtrl.emit('data', Buffer.from(`C${JSON.stringify({ candidates: [], dataReset: true })}\n`, 'utf8'));
 
-      // Underlying `first.conn` dies early (before 2s closeTimer, before reverse CONTROL)!
       let resetCount = 0;
       first.ch.onStreamReset(() => { resetCount += 1; });
       first.conn.close();
-      // Even if timers advance past 2s later, settlement MUST happen strictly ONCE!
       await vi.advanceTimersByTimeAsync(2_500);
       expect(resetCount).toBe(1);
       expect(Buffer.concat(first.streamWrites.get(1) ?? []).toString('utf8')).toContain('EARLY_CLOSE_NORMAL_OK');
       expect(Buffer.concat(second.streamWrites.get(3) ?? []).toString('utf8')).toContain('EARLY_AUTH_HANDOFF_OK');
 
-      // Case 1B: Revocation discovered AT the 2s drain deadline (without calling scrubUnauthorizedPending first)!
       const epoch2 = Atomics.load(wireEpoch, 0);
       let enabled2 = true;
       const fourth = makeCorePair();
@@ -4481,12 +4046,10 @@ it('hands off both authorized pendingGuarded and revoked replacements once on ea
           wireEpochs: [{ buffer: wireEpoch.buffer as SharedArrayBuffer, expected: epoch2 }],
         },
       );
-      // Replace `third` with `fourth` (active live connection); revoke WITHOUT calling scrubUnauthorizedPending!
       incomingHandler!(fourth.ch);
       enabled2 = false;
       Atomics.add(wireEpoch, 0, 1);
 
-      // Advance to the 2s drain deadline -> `third` hands the encoded REMOTE_TERMINAL_DISABLED replacement to `fourth`!
       let thirdResetCount = 0;
       third.ch.onStreamReset(() => { thirdResetCount += 1; });
       await vi.advanceTimersByTimeAsync(2_100);
@@ -4509,7 +4072,6 @@ it('hands off both authorized pendingGuarded and revoked replacements once on ea
     vi.useRealTimers();
   }
 
-  // --- 2) NativeChannel: early dead AND drain-deadline revocation both hand off replacement + authorized frames ONCE ---
   for (const mode of ['early-dead', 'drain-deadline'] as const) {
     vi.useFakeTimers();
     try {
@@ -4568,7 +4130,6 @@ it('hands off both authorized pendingGuarded and revoked replacements once on ea
         await vi.advanceTimersByTimeAsync(20);
         expect(Buffer.concat(writesByStream.get(1) ?? []).toString('utf8')).toContain('NATIVE_NORMAL_RPC');
 
-        // Enter graceful drain before reverse CONTROL arrives.
         nativeCh!.close({ drain: true });
 
         if (mode === 'early-dead') {
@@ -4577,8 +4138,6 @@ it('hands off both authorized pendingGuarded and revoked replacements once on ea
           transport.wake();
           await vi.advanceTimersByTimeAsync(30);
         } else {
-          // Keep item authorized until right before the 2s closeDeadline so revocation is first
-          // discovered AT the deadline when `dispose(true)` runs!
           await vi.advanceTimersByTimeAsync(1_999);
           authRevoked = false;
           await vi.advanceTimersByTimeAsync(50);
@@ -4586,11 +4145,6 @@ it('hands off both authorized pendingGuarded and revoked replacements once on ea
           await vi.advanceTimersByTimeAsync(30);
         }
 
-        // Settled strictly ONCE:
-        // - In `drain-deadline` mode, deadline expires before flush writes, so BOTH the sanitized replacement
-        //   (unguarded) AND the still-authorized item (original guard) are handed off directly.
-        // - In `early-dead` mode, `flush()` may have already written the replacement to stream 1 before `poll()`
-        //   reported `dead`, OR handed it off; either way it is delivered with ZERO secret leakage.
         expect(handedOff).toHaveLength(1);
         const flat = handedOff[0]!;
         const texts = flat.map((entry) => Buffer.from(entry.bytes).toString('utf8'));
@@ -4614,22 +4168,9 @@ it('hands off both authorized pendingGuarded and revoked replacements once on ea
   }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：在启用 `binary-io` 的 `NativeTransport` + `AgentNetSocket` 路径上：
- *   1) 已准入通道（正处于优雅排空且仍有主 `DATA` 待写与 `pendingGuarded`）在 `io()` 同回合返回 `written: [-1]` 且同回合 `poll` 报连接消失时，
- *      仍授权的 `pendingGuarded` 帧经新通道严格移交一次、已撤权帧的 `REMOTE_TERMINAL_DISABLED` 替换帧实际送达且旧敏感内容绝不发出；
- *   2) 未准入对端（`admit=false`）返回 `written: [-1]` 或非法写回执（`written: [-2]`）仍直接 `dispose(false)` 丢弃、绝不触发移交。
- * - Bug 依据：PR #15381 第 18 轮评审（#6187510861 第 1 项），此前 `NativeChannel.consume()` 对所有 `written < 0`（含 Rust 明确表示连接已消失的 `-1`）
- *   一律调 `close({ drain: false })`，在同回合 `poll` 前就销毁并丢弃了 `pendingGuarded`。
- * - 现有覆盖缺口：此前早期断连与排空超时单测走标量 `op: 'poll'`/`op: 'write'`，未覆盖 `binary-io` 下 `written: [-1]` 抢先于 `poll` 触发的场景。
- * - 最小失败输入：启用 `binary-io`，让排水中通道在 `io()` 中带主 `DATA` 写入同时挂着 2 条 `pendingGuarded`（1 授权 + 1 已撤权），
- *   返回 `written: [-1]` 并附带同回合 `poll`，对照 `written: [-2]` 与未准入 `-1` 两条拒绝分支。
- * - tier：unit，真实 `AgentNetSocket` + `NativeTransport`（`binary-io`）+ 可控原生引擎替身。
- */
 it('hands off pendingGuarded once on binary-io written=-1 for admitted peer and drops on invalid or unauthorized write', async () => {
   vi.useFakeTimers();
   try {
-    // 1) Admitted draining channel: written=[-1] + same-turn poll hands off once onto replacement channel.
     const host = generateIdentity('a-host-bio-neg1');
     const phone = generateIdentity('z-phone-bio-neg1');
     const { root, bootstrap } = createPrivateNetwork('Binary-io neg1 handoff', host);
@@ -4667,7 +4208,6 @@ it('hands off pendingGuarded once on binary-io written=-1 for admitted peer and 
     let conn2ControlSent = false;
 
     const buildControlData = (connId: number) => {
-      // Only send reverse CONTROL on conn 2 (so conn 1 keeps pendingGuarded unnegotiated, while conn 2 flushes handed-off frames!)
       if (connId === 2 && !conn2ControlSent) {
         conn2ControlSent = true;
         const payload = Buffer.concat([Buffer.of(0x43), Buffer.from('{"dataReset":true}\n', 'utf8')]);
@@ -4784,7 +4324,6 @@ it('hands off pendingGuarded once on binary-io written=-1 for admitted peer and 
       }));
       await vi.advanceTimersByTimeAsync(50);
 
-      // Pause conn 1 writes so a primary DATA frame stays queued when conn 1 drains and dies.
       holdConn1Write = true;
       let revokedAllowed = true;
       const keepReply = JSON.stringify({
@@ -4828,14 +4367,11 @@ it('hands off pendingGuarded once on binary-io written=-1 for admitted peer and 
       await vi.advanceTimersByTimeAsync(30);
       expect(conn1BlockedOnce).toBe(true);
 
-      // Bring up replacement connection 2 past REDIAL_TAKEOVER_MS -> AgentNetSocket adopts conn 2 and calls conn 1 close({ drain: true }).
       await vi.advanceTimersByTimeAsync(11_000);
       conn2Open = true;
       transport.wake();
       await vi.advanceTimersByTimeAsync(50);
 
-      // Revoke the first guarded item and make conn 1 vanish right as its planned primary DATA write runs in io()!
-      // io() will return written=[-1] for conn 1 alongside the same turn's poll (conn 1 gone, conn 2 alive).
       revokedAllowed = false;
       conn1Gone = true;
       transport.wake();
@@ -4852,7 +4388,6 @@ it('hands off pendingGuarded once on binary-io written=-1 for admitted peer and 
       await transport.close();
     }
 
-    // 2) Invalid write result (written=[-2]) AND unadmitted peer (admit=false with written=[-1]) must drop without handoff.
     for (const rejectMode of ['invalid-written-neg2', 'unadmitted-neg1'] as const) {
       let streamSeq = 0;
       let admitted = true;
@@ -4916,7 +4451,6 @@ it('hands off pendingGuarded once on binary-io written=-1 for admitted peer and 
         await vi.advanceTimersByTimeAsync(20);
         failWrite = true;
         if (rejectMode === 'unadmitted-neg1') {
-          // Flip admit() to false right after exchange() planned the write (simulate revocation between plan and consume).
           let checks = 0;
           const origAdmits = rejectTransport.admits.bind(rejectTransport);
           vi.spyOn(rejectTransport, 'admits').mockImplementation((id) => {
@@ -4936,19 +4470,6 @@ it('hands off pendingGuarded once on binary-io written=-1 for admitted peer and 
   }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：经真实 `AgentNetSocket` + WASM `CoreChannel`/`SendStream` 及 Native `NativeTransport`（`binary-io`），
- *   先撤权触发主动 `scrubUnauthorizedPending()` 将 `REMOTE_TERMINAL_DISABLED` 替代回包迁入主 `DATA` 发送队列，再在背压下分别经历：
- *   1) 核心接纳 0 字节（`zero-bytes`）后旧连接断链；
- *   2) 核心只接纳前缀（`prefix-short-write`，如 48 B）后旧连接断链；
- *   随后在新路由接收端按完整长度前缀协议解码每一帧，核验同请求 ID 的 `REMOTE_TERMINAL_DISABLED` 完整回包恰好送达 1 次且旧终端内容零送达。
- * - Bug 依据：PR #15381 第 19 轮评审（#6187777081 第 1 项），此前 WASM 恢复仅取 `pendingGuarded`、Native 仅移交 `offset === 0`，
- *   导致已进入发送队列但尚未整帧交完（0 字节或短写前缀）的脱敏替代回包随旧连接丢失。
- * - 现有覆盖缺口：此前用例未覆盖先 `scrubUnauthorizedPending()` 入队再断链的 WASM `SendStream` 与 Native 短写前缀两条路径，
- *   且未在新路由接收端完整解析长度前缀帧。
- * - 最小失败输入：1 条待发受保护终端回包先撤权入队，在核心接纳 0 字节与 48 字节前缀后关闭旧连接，解析新连接接收到的完整帧序列。
- * - tier：unit，真实 `AgentNetSocket` + 真实 `CoreChannel`/`SendStream` + 真实 `NativeTransport`（`binary-io`）。
- */
 it.each(['zero-bytes', 'prefix-short-write'] as const)(
   'hands off incomplete scrubbed replacement frames across WASM SendStream and Native binary-io (%s)',
   async (mode) => {
@@ -4974,7 +4495,6 @@ it.each(['zero-bytes', 'prefix-short-write'] as const)(
     };
 
     try {
-      // --- Part A: WASM CoreChannel + REAL SendStream + AgentNetSocket ---
       {
         const host = generateIdentity(`a-host-wasm-rep-${mode}`);
         const phone = generateIdentity(`z-phone-wasm-rep-${mode}`);
@@ -5152,7 +4672,6 @@ it.each(['zero-bytes', 'prefix-short-write'] as const)(
         }
       }
 
-      // --- Part B: NativeTransport (binary-io) + AgentNetSocket ---
       {
         const host = generateIdentity(`a-host-nat-rep-${mode}`);
         const phone = generateIdentity(`z-phone-nat-rep-${mode}`);
@@ -5370,16 +4889,6 @@ it.each(['zero-bytes', 'prefix-short-write'] as const)(
   },
 );
 
-/** 测试价值
- * - 生产入口与可观察结果：在启用 `binary-io` 的 `NativeTransport` 上同时建立两个活动对端（Peer A 与 Peer B）；
- *   当 Peer A 在 `exchange()` 收尾阶段（`afterWrites()` -> `op: 'finish'`）因连接已消失被 Rust 返回 `CONNECTION_CLOSED` 时，
- *   仅按逐通道错误结算关闭 Peer A，不触发传输层全局 `close()`，Peer B 仍可继续正常收发帧。
- * - Bug 依据：PR #15381 第 19 轮评审（#6187777081 第 2 项），此前 `exchange()` 中 `for (const channel of planned) await channel.afterWrites()`
- *   未包裹 `try/catch`，单个对端收尾抛 `CONNECTION_CLOSED` 会逃逸到 `drive()` 全局关闭分支并连坐全部健康对端。
- * - 现有覆盖缺口：此前单测仅在单连接场景测试 `prepareStreams`/`consume` 失败，未覆盖双活动对端下 `afterWrites()` 抛 `CONNECTION_CLOSED` 的隔离。
- * - 最小失败输入：2 个已建立对端，Peer A 优雅关闭触发 `finish` 时对 conn 1 抛 `CONNECTION_CLOSED`，断言 Peer A 关闭而 Peer B 随后仍能双向收发。
- * - tier：unit，真实 `NativeTransport`（`binary-io`）+ 双连接引擎替身。
- */
 it('isolates afterWrites CONNECTION_CLOSED on one peer without tearing down other healthy peers in binary-io', async () => {
   vi.useFakeTimers();
   try {
@@ -5513,17 +5022,6 @@ it('isolates afterWrites CONNECTION_CLOSED on one peer without tearing down othe
   }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：从 `AgentNetSocket` 待拨 `pending` 队列出发，验证在拨号在途期间：
- *   1) 受保护的终端 `read` 回包进入 `socket.pending`，随后关闭远程终端触发 `scrubUnauthorizedPending()` 在 `pending` 内提前脱敏为同请求 ID 的 `REMOTE_TERMINAL_DISABLED`；
- *   2) 首条通道接通后 `adopt()` 将其写入 WASM `CoreChannel`/`SendStream` 或 Native `NativeTransport`（`binary-io`），并保留 `handoffOnClose` 标记；
- *   3) 首条通道仅接纳 0 字节或 48 字节前缀即断开后，经恢复重拨在新路由接收端按完整长度前缀协议解码，确认同请求 ID 的完整禁用回包恰好送达 1 次且旧终端内容零送达。
- * - Bug 依据：PR #15381 第 20 轮评审（#6188058418），此前 `scrubUnauthorizedPending()` 在 `socket.pending` 脱敏时丢弃来源标记，`adopt()` 当普通 DATA 发出，
- *   导致首条通道 0 字节或短写前缀断链后禁用回包无法移交到下一条通道。
- * - 现有覆盖缺口：第 19 轮回归让替代帧在传输层生成，未覆盖从 `socket.pending` 队列先脱敏再经 `adopt()` 落入两套传输的完整链路。
- * - 最小失败输入：挂起首次拨号，经 `socket.sendGuarded` 入队 1 条终端回包后撤权并调 `scrubUnauthorizedPending()`，放行首通道后在 0 B / 48 B 处断链，检查重拨通道解码结果。
- * - tier：unit，真实 `AgentNetSocket` + 真实 WASM `CoreChannel`/`SendStream` + 真实 `NativeTransport`（`binary-io`）。
- */
 it.each(['zero-bytes', 'prefix-short-write'] as const)(
   'preserves handoffOnClose from socket.pending scrub through adopt and redial across WASM and Native (%s)',
   async (mode) => {
@@ -5549,7 +5047,6 @@ it.each(['zero-bytes', 'prefix-short-write'] as const)(
     };
 
     try {
-      // --- Part A: WASM CoreChannel + REAL SendStream starting from socket.pending ---
       {
         const host = generateIdentity(`a-host-pend-wasm-${mode}`);
         const phone = generateIdentity(`z-phone-pend-wasm-${mode}`);
@@ -5616,7 +5113,6 @@ it.each(['zero-bytes', 'prefix-short-write'] as const)(
               conn_send(_cid: number, _now: number, streamId: number, len: number) {
                 const data = ioBuf.subarray(0, len);
                 if (streamId === 1 && limitReplacementTo !== null) {
-                  // Allow 1-byte DATA header and initial presence frame, then cap replacement frame to 0 or 48 bytes.
                   const text = Buffer.from(data).toString('utf8');
                   if ((len === 1 && data[0] === 0x44) || (!seenPresence && text.includes('presence-changed'))) {
                     if (text.includes('presence-changed')) seenPresence = true;
@@ -5690,7 +5186,6 @@ it.each(['zero-bytes', 'prefix-short-write'] as const)(
           await vi.advanceTimersByTimeAsync(10);
           expect(resolveFirstDial).not.toBeNull();
 
-          // 1) Guarded read reply queues into socket.pending while dial #1 is still in flight.
           let allowed = true;
           const reqId = `req-pend-wasm-${mode}`;
           const secret = JSON.stringify({
@@ -5709,15 +5204,12 @@ it.each(['zero-bytes', 'prefix-short-write'] as const)(
           });
           socket.sendGuarded(secret, { isAuthorized: () => allowed, replacement: disabled });
 
-          // 2) Toggle OFF while STILL in socket.pending -> scrubbed to REMOTE_TERMINAL_DISABLED with handoffOnClose=true!
           allowed = false;
           socket.scrubUnauthorizedPending();
 
-          // 3) Dial #1 resolves -> adopt() flushes scrubbed replacement into ch1 (SendStream).
           resolveFirstDial!(ch1);
           await vi.advanceTimersByTimeAsync(10);
 
-          // 4) conn1 core accepts 0 bytes or only 48-byte prefix, then conn1 drops -> auto-redial connects conn2!
           conn1.drainCore();
           conn1.conn.close();
           await vi.advanceTimersByTimeAsync(20);
@@ -5739,7 +5231,6 @@ it.each(['zero-bytes', 'prefix-short-write'] as const)(
         }
       }
 
-      // --- Part B: NativeTransport (binary-io) starting from socket.pending ---
       {
         const host = generateIdentity(`a-host-pend-nat-${mode}`);
         const phone = generateIdentity(`z-phone-pend-nat-${mode}`);
@@ -5905,7 +5396,6 @@ it.each(['zero-bytes', 'prefix-short-write'] as const)(
           await vi.advanceTimersByTimeAsync(50);
           expect(nextConnId).toBe(1);
 
-          // 1) Dial #1 is still unestablished -> guarded read reply queues into socket.pending.
           let allowed = true;
           const reqId = `req-pend-nat-${mode}`;
           const secret = JSON.stringify({
@@ -5924,16 +5414,13 @@ it.each(['zero-bytes', 'prefix-short-write'] as const)(
           });
           socket.sendGuarded(secret, { isAuthorized: () => allowed, replacement: disabled });
 
-          // 2) Toggle OFF while STILL in socket.pending -> scrubbed to REMOTE_TERMINAL_DISABLED with handoffOnClose=true!
           allowed = false;
           socket.scrubUnauthorizedPending();
 
-          // 3) conn1 finishes handshake -> adopt() flushes scrubbed replacement onto conn1; io() accepts 0 or 48 bytes.
           conn1Established = true;
           transport.wake();
           await vi.advanceTimersByTimeAsync(40);
 
-          // 4) conn1 vanishes (written=-1 + gone in poll) -> hands off complete replacement, redials conn2, delivers once!
           conn1Gone = true;
           transport.wake();
           await vi.advanceTimersByTimeAsync(80);
@@ -5955,7 +5442,6 @@ it.each(['zero-bytes', 'prefix-short-write'] as const)(
         }
       }
 
-      // --- Part C: DeviceLinkClient (!peer.reliable) pre-sanitized sendInvokeResult(..., { isAuthorized: () => true, handoffOnClose: true }) over WASM CoreChannel/SendStream ---
       {
         const host = generateIdentity(`a-host-nonrel-wasm-${mode}`);
         const phone = generateIdentity(`z-phone-nonrel-wasm-${mode}`);
@@ -6104,8 +5590,6 @@ it.each(['zero-bytes', 'prefix-short-write'] as const)(
           expect(dialCount).toBe(1);
           conn1.drainCore();
 
-          // Peer has NOT negotiated reliable transport (peer.reliable === false); Desktop already pre-sanitized
-          // the in-flight read reply to REMOTE_TERMINAL_DISABLED and passes { isAuthorized: () => true, handoffOnClose: true }.
           const reqId = `req-nonrel-wasm-${mode}`;
           client.sendInvokeResult(
             phone.deviceId,
@@ -6117,7 +5601,6 @@ it.each(['zero-bytes', 'prefix-short-write'] as const)(
           expect(conn1.stats().attemptedReplacement).toBe(true);
           expect(conn1.stats().acceptedOnReplacement).toBe(mode === 'zero-bytes' ? 0 : 48);
 
-          // Conn1 drops -> hands off complete replacement -> auto-redials conn2 -> delivered once!
           conn1.conn.close();
           await vi.advanceTimersByTimeAsync(20);
           expect(dialCount).toBe(2);

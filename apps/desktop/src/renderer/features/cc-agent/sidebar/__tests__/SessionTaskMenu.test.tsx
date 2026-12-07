@@ -59,6 +59,9 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   getSessionDeviceId: () => undefined,
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'owner', isAuthenticated: true }) }));
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: { getRunningSnapshot: () => new Map(), subscribeAll: () => () => {}, stopSession: vi.fn() },
+}));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock('@/features/device-link/JoinSharedTaskDialog', () => ({
   JoinSharedTaskDialog: ({ onOpenChange }: { onOpenChange: (open: boolean) => void }) => (
@@ -152,8 +155,6 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-// Unit: an unavailable plugin page still has native task management, including
-// explicit acknowledgement by Session ID. Its unused Agent entries stay hidden.
 it('marks an archived plugin task read through the native Session receipt', async () => {
   render(<Harness target={{ ...session, source: 'plugin-page', status: 'archived' }} />);
   await act(async () => openMenu());
@@ -164,15 +165,13 @@ it('marks an archived plugin task read through the native Session receipt', asyn
   expect(state.markRead).toHaveBeenCalledExactlyOnceWith('task', 'explicit');
 });
 
-// Unit, production menu/dialog: #9803 added an entry to every local task even
-// without a relevant plugin. A saved selection must remain clearable after uninstall.
 it('hides runtime plugins when no installed plugin declares a runtime control', () => {
   state.installed = [];
   render(<Harness />);
   openMenu();
   expect(screen.queryByRole('menuitem', { name: 'taskPlugins' })).toBeNull();
   expect(labels()).toEqual(['pin', 'rename', 'muteNotifications', 'tags', 'copy', 'title',
-    'moveToProject', 'menuItem', 'export', 'openInNewWindow', 'archived', 'delete']);
+    'moveToProject', 'export', 'openInNewWindow', 'archived', 'delete']);
 });
 
 it('shows runtime plugins for a declared static fragment without runtime hooks', () => {
@@ -197,8 +196,6 @@ it('keeps an uninstalled runtime plugin selection visible and clearable', async 
   await waitFor(() => expect(state.runtimePlugins).toHaveBeenLastCalledWith('task', { 'will-compose-context': [] }));
 });
 
-// Unit/performance: use the real window store and production closed menus. An
-// installed-list push must not create subscriptions or commits for 100 idle rows.
 it('does not subscribe or rerender closed menus when the installed list changes', () => {
   state.installed = [];
   const committed = vi.fn();
@@ -236,7 +233,6 @@ it('loads only on open and groups task organization, sharing, viewing and remova
     'copy',
     'title',
     'moveToProject',
-    'menuItem',
     'export',
     'openInNewWindow',
     'archived',
@@ -301,7 +297,6 @@ it('shows unpin without a branch entry even for a forked Pi task', () => {
     'copy',
     'title',
     'moveToProject',
-    'menuItem',
     'export',
     'openInNewWindow',
     'archived',
@@ -315,7 +310,6 @@ it('keeps restore and delete last for archived tasks and does not expose sharing
   expect(labels()).toEqual(['rename', 'tags', 'taskPlugins', 'copy', 'export', 'unarchive', 'delete']);
 });
 
-// Unit regression for #13968: an archived pin must be removable without restoring the task.
 it.each([false, true])('respects writeBlocked=%s when unpinning an archived task', (blocked) => {
   render(<Harness target={{ ...session, status: 'archived', pinnedAt: '2026-09-23' }} blocked={blocked} />);
   openMenu();
@@ -384,7 +378,7 @@ it('shows stop sharing for an active host and closes only after confirmation', a
   state.host.mockResolvedValue({ available: true, detail: { sharedTaskId: 'share', status: 'active' } });
   render(<Harness />); openMenu();
   await screen.findByRole('menuitem', { name: 'manageSharing' });
-  expect(labels()).toEqual(['pin', 'rename', 'muteNotifications', 'tags', 'taskPlugins', 'copy', 'manageSharing', 'moveToProject', 'menuItem', 'export', 'openInNewWindow', 'archived', 'delete']);
+  expect(labels()).toEqual(['pin', 'rename', 'muteNotifications', 'tags', 'taskPlugins', 'copy', 'manageSharing', 'moveToProject', 'export', 'openInNewWindow', 'archived', 'delete']);
   expect(screen.queryByRole('menuitem', { name: 'cancelSharing' })).toBeNull();
   await openSharingSubmenu();
   fireEvent.click(screen.getByRole('menuitem', { name: 'cancelSharing' }));
@@ -547,9 +541,6 @@ it('does not submit a confirmation from an old account', async () => {
 });
 
 
-// Unit regression for review r4614436358. The real task menu previously reopened
-// its custom-time dialog after write access recovered. Existing tests cover
-// static permission gates, but not permission loss while a dialog is open.
 it('does not reopen custom snooze after remote write access recovers', async () => {
   const target = { ...session, deviceLinkDeviceId: 'device-b' } as Session;
   const view = render(<Harness target={target} snooze />);
@@ -563,9 +554,6 @@ it('does not reopen custom snooze after remote write access recovers', async () 
   expect(screen.queryByRole('alertdialog')).toBeNull();
 });
 
-// Unit regression for offline inbox task context menu (docs/product-rules/task-inbox.md):
-// disconnected own-account remote tasks in Inbox mode allow queuing snooze and undoing
-// offline completion from the task menu while keeping other write actions and guest tasks blocked.
 it('allows snooze when writeBlocked with offline inbox opt-in, while keeping other owner actions disabled', async () => {
   const target = { ...session, deviceLinkDeviceId: 'device-offline', deviceLinkConnectionStatus: 'disconnected' } as Session;
   render(<Harness target={target} blocked snooze allowSnoozeWhenWriteBlocked />);
@@ -603,10 +591,6 @@ it('enables unarchive when writeBlocked for an offline-completed task while keep
   expect(state.unarchive).toHaveBeenCalledTimes(1);
 });
 
-// Unit regression: overflow-y-auto alone on data-task-menu-scroll computes overflow-x:auto,
-// so -mx-1 DropdownMenuSeparators inside it triggered a 16px transparent horizontal scrollbar
-// below the last scroll item (openInNewWindow) and clipped separator edges.
-// Also verifies active-task shortcut hints appear only when enabled and follow live appShortcuts.
 it('prevents horizontal scrollbar bleed in the scroll region and shows active-task shortcuts', () => {
   const { rerender } = render(<Harness />);
   openMenu();
@@ -616,8 +600,6 @@ it('prevents horizontal scrollbar bleed in the scroll region and shows active-ta
   expect(scroller.className).toContain('-mx-1');
   expect(scroller.className).toContain('px-1');
 
-  // With showActiveTaskShortcuts enabled, archive & delete receive live default shortcuts
-  // and the tags slot callback receives the edit-task-tags shortcut.
   const tagsSlot = vi.fn((shortcut: string | undefined) => (
     <DropdownMenuItem>{shortcut ? `tags:${shortcut}` : 'tags'}</DropdownMenuItem>
   ));
@@ -656,8 +638,6 @@ const projectSnapshot = (settingsVersion: number): HostProjectAliasesSnapshot =>
 });
 const projectTask = { ...session, workspaceKind: 'project', workingDir: '/repo' } as Session;
 
-// Unit, production menu: pinned, flat and inbox rows sit outside their project group,
-// so the task menu itself has to reach the owning project's settings.
 it('opens project settings from its own group above archive and delete', async () => {
   projectInfo.local = projectSnapshot(6);
   render(<Harness target={projectTask} />);

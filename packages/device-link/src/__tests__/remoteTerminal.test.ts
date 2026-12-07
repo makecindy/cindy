@@ -1,12 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：验证 `@cindy/device-link` 的远程终端协议契约（allowlist、调度策略、超时解析、
- *   请求严格校验、回包/推送容错解析与错误码提取）。
- * - Bug／规则依据：docs/dev-rules/protocol-compatibility/device-link-remote-terminal.md。
- * - 现有覆盖缺口：新增远程终端通道，尚无任何协议与白名单回归覆盖。
- * - 最小失败输入：未登记 allowlist、或非法 sessionId/cols/rows/NUL cwd/push payload 绕过校验。
- * - tier：unit（纯内存同步单测，毫秒级完成）。
- */
 import { describe, expect, it } from 'vitest';
 import {
   bypassInvokeScheduling,

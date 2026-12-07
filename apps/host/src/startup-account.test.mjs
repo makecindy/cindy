@@ -34,8 +34,6 @@ import { retainDbClient, waitForRetainedDbClient } from '../../desktop/src/main/
 import { isPluginTaskAgentDeviceId } from '../../desktop/src/shared/pluginTasks.ts';
 import { assertSavedRemotePluginTaskRouteUnchanged } from './agent/plugin-task-route.ts';
 
-// Unit regression: run the real startup/auth functions with in-memory network,
-// credentials and storage. A valid login for B must never open A's database.
 const source = ts.createSourceFile('main.ts', readFileSync(new URL('./main.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 test('owner storage closes only after retained auxiliary usage has settled', async () => {
   const events = [];
@@ -89,10 +87,8 @@ function setup(overrides = {}) {
     resolveHostDataDir: () => 'isolated-test-profile',
     syncHostRemoteDaemonEdgeConfig: async () => {},
     configureHostOwner: ({ ownerId }) => { steps.push(`owner:${ownerId}`); },
-    // Row 25 (25a): the Host reads the Skill projection boundary for the owner it just configured.
     observeSkillProjectionBoundary: (ownerId) => { steps.push(`boundary:${ownerId}`); return 'stable'; },
     acquireHostRuntimeLease: () => ({ held: true, release() {} }),
-    // No desktop on the profile (coexistence plan A); the refusal below scans a real one.
     createDesktopScanner: () => async () => [], hostLog: { info() {} }, OwnerDatabaseError, HostProfileInUseError,
     HostAccountMismatchError, HostSignInRequiredError,
     readAdoptedSessionState: async () => ({ authenticated: true, realm: 'global' }),
@@ -102,15 +98,12 @@ function setup(overrides = {}) {
     createCredentialStore: async () => ({ read: () => null }), createRequire: () => () => ({ machineIdSync: () => 'test-device' }),
     CindyAuthClient: class { async getMe() { return { membership: { id: 'account-b' } }; } },
     refreshHostSession: async () => ({ sessionToken: 'synthetic-test-value' }),
-    // The account-vault lock of the profile (auth/refresh.mjs); the cases here hold no other process.
     hostAccountVaultLock: () => task => task(),
     ACCOUNT_DEFAULT_MODEL: 'test-model', ACCOUNT_DEFAULT_EFFORT: 'medium',
-    // The former startup refresh swallowed mismatch errors and still opened storage.
     refreshAuthSession: async () => false,
     assertHostSessionRegion, hostPackageRegion: () => 'global', hostAuthFetch: () => { throw new Error('no network in this harness'); },
     ...overrides,
   };
-  // import.meta.url is only passed to the injected createRequire stub.
   const code = compiled.replaceAll('import.meta.url', "'file:///test/main.ts'");
   return { ...new Function(...Object.keys(deps), code)(...Object.values(deps)), opens, steps };
 }
@@ -171,7 +164,6 @@ test('matching owner authentication proceeds to its own database', async () => {
   await assert.rejects(h.start('account-b'), /database opened/);
   assert.equal(h.opens.length, 1);
   assert.equal(h.opens[0].ownerId, 'account-b');
-  // Read after the owner is configured (the boundary path follows that profile), before storage.
   assert.deepEqual(h.steps, ['owner:account-b', 'boundary:account-b', 'open']);
 });
 
@@ -182,15 +174,6 @@ test('an explicit owner cannot open private data without a verified login', asyn
   assert.equal(h.token(), null);
 });
 
-/*
- * H-2 (release table; user decision 2026-11-17 “和桌面版一致”): adopting a stored session (a
- * Desktop profile's `AUTH_SESSION_KEY` record) applies the Desktop's cold-start and runtime-refresh
- * rule. Production entry: main.ts's ensureRuntime and resolveAccountUser, with the real
- * CindyAuthClient, refreshHostSession and session projection against two fake auth servers.
- * Gap: the cases above stub the auth client and never carry an account kind or a realm.
- * Minimal failure: global package, stored cn personal session → must stay signed out, no database.
- * Tier: unit (loopback HTTP only).
- */
 async function adoptStoredSession(packageRegion, sessionRealm, kind) {
   const hits = [];
   const servers = {};
@@ -208,7 +191,6 @@ async function adoptStoredSession(packageRegion, sessionRealm, kind) {
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     servers[region] = { server, url: `http://127.0.0.1:${server.address().port}` };
   }
-  // The record exactly as the Desktop writes it (no Host device binding).
   const records = new Map([[AUTH_SESSION_KEY, serializeAuthSessionRecord(sessionRealm, 'fixture-desktop-refresh')]]);
   const store = { read: (key) => records.get(key) ?? null, write: (key, value) => records.set(key, value) };
   const h = setup({
@@ -242,11 +224,8 @@ test('an adopted cross-region personal session stays signed out; an organization
         await assert.rejects(run.h.start(run.memberId), (error) => error.code === 'HOST_CROSS_REGION_PERSONAL_ACCOUNT', label);
         assert.deepEqual(run.h.opens, [], `${label}: no account database is opened`);
         assert.equal(run.h.token(), null, `${label}: the session is not adopted`);
-        // Cleared, as the Desktop resets to its build realm; an empty realm is what makes the web
-        // shim block every statistics collector (甲 21).
         assert.deepEqual(run.h.account(), { authenticated: false, realm: null }, label);
       }
-      // As the Desktop: the rotated token stays in the record of its own region either way.
       assert.deepEqual([run.stored()?.realm, run.stored()?.refreshToken], [sessionRealm, `fixture-rotated-${sessionRealm}`], label);
       assert.ok(run.hits.length > 0 && run.hits.every((hit) => hit.startsWith(`${sessionRealm} `)), label);
     } finally {
@@ -255,14 +234,6 @@ test('an adopted cross-region personal session stays signed out; an organization
   }
 });
 
-// 测试价值
-// - 生产入口：main.ts 的 ensureRuntime（本文件按源码取出并注入端口），用真的 createDesktopScanner 扫一个
-//   临时 profile 的 `.dev-instances`；登记的是一个活着的子进程。
-// - 规则：并存方案 A（审核方 2026-11-17 定）。运行时租约只挡第二个 Host；同一 profile 上有开库的桌面时，
-//   Host 启动被拒：释放租约、停在 blocked、不读账号、不开库，也不自动重试。没有 `runtime` 字段的记录（旧版桌面）
-//   按开库处理；`runtime: 'client'` 的记录（Host 的客户端）不挡。
-// - 现有覆盖缺口：上面的用例只覆盖账号核对；之前 Host 看不到桌面。
-// - 最小失败输入：一份没有 runtime 字段、PID 活着的登记记录。tier：unit（一个空转子进程，按 PID 结束）。
 test('a desktop that opens the profile refuses the start: lease released, blocked, nothing read or opened', async t => {
   const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-coexistence-start-'));
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)'], { stdio: 'ignore' });
@@ -292,15 +263,12 @@ test('a desktop that opens the profile refuses the start: lease released, blocke
   assert.equal(refused.runtime.state, 'blocked');
   assert.deepEqual(refused.runtime.coexistence, { state: 'desktop-running', desktops: [child.pid] });
 
-  // A client of a Host (runtime: 'client') on the same profile never opens its database: the start goes on.
   writeFileSync(recordFile, JSON.stringify({ ...record, runtime: 'client' }));
   const allowed = setup(ports);
   await assert.rejects(allowed.start('account-b'), /database opened/);
   assert.equal(allowed.opens.length, 1);
 });
 
-// A slow OS lookup is distinguishable from a live desktop only at startup. Run the real
-// startup/lease path against changing profile records with an injected OS and clock.
 function uncertainDesktopStart(t, betweenRounds, duringLookup) {
   const profile = mkdtempSync(path.join(os.tmpdir(), 'host-startup-identity-'));
   t.after(() => rmSync(profile, { recursive: true, force: true }));
@@ -312,7 +280,6 @@ function uncertainDesktopStart(t, betweenRounds, duringLookup) {
   write(41);
   const waits = [], queries = [], rounds = [];
   let elapsed = 0, releases = 0;
-  // Advance both clocks so a wall-clock watchdog racing the scan also fires in these tests.
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const advance = ms => { elapsed += ms; t.mock.timers.tick(ms); };
   const fixture = { alive, identities, write, registry, advance };
@@ -396,8 +363,6 @@ test('startup refuses without another lookup when a delayed wake exhausts the ti
   assert.equal(f.releases(), 1);
 });
 
-// A suspend or a slow OS lookup can finish after the retry budget. A completed
-// scan still decides whether the real startup path opens storage or releases its lease.
 test('startup opens after a slow first scan finds no desktop', async t => {
   const f = uncertainDesktopStart(t, undefined, ({ advance, alive }) => {
     advance(12_000);
@@ -440,16 +405,6 @@ test('startup refuses an unknown identity before sleeping past the retry budget'
   assert.equal(f.releases(), 1);
 });
 
-/*
- * 测试价值（C，审核方 2026-11-17 定的第 6 步与“四个入口走同一个函数”）
- * - 生产入口：main.ts 的 refreshAuthSession / performAuthRefresh / scheduleAuthRefresh / deferAuthRefresh
- *   与 resolveAccountUser（按源码取出），用真的 refreshHostSession、AuthRefreshBackoff 与
- *   accessTokenRefreshDelayMs，内存里的凭据记录，假的账号服务。
- * - 规则：续期排在 access token 的 exp 减 300 秒（与桌面 scheduleRefresh 同一个函数），不再是固定 30 分钟；
- *   暂时失败按桌面的退避重试；只有确定失败才结束会话、不再排；同时到来的调用方共用一次续期。
- * - 现有覆盖缺口：之前每 30 分钟一次，失败后不重排；没有用例看排期。
- * - 最小失败输入：exp 在一小时后的 access token。tier：unit（node:test 的假时钟）。
- */
 const renewalSource = ['refreshAuthSession', 'clearAuthRefreshTimer', 'scheduleAuthRefresh', 'deferAuthRefresh',
   'armAuthRefreshTimer', 'performAuthRefresh', 'endAuthRefreshes', 'resolveAccountUser'];
 const renewalConstants = ['MAX_TIMER_DELAY_MS', 'DUE_ACCESS_TOKEN_RENEWAL_DELAY_MS'];
@@ -460,7 +415,6 @@ const renewalParts = [];
     renewalParts.push(node.getText(source));
   else ts.forEachChild(node, visitRenewal);
 })(source);
-// The source is only compiled and run, never asserted on; a renamed function fails the harness here.
 if (renewalParts.length !== renewalSource.length + renewalConstants.length) throw new Error('a renewal function is missing from main.ts');
 const renewalCompiled = ts.transpileModule(`
 let currentSessionToken = null, accountUser = null, currentDeviceId = null, remoteIdentityReady = false;
@@ -499,7 +453,6 @@ function renewalHarness(t, server) {
   return { ...h, invalidated, settle, stored: () => parseAuthSessionRecord(records.get(AUTH_SESSION_KEY))?.refreshToken };
 }
 
-/** A fake auth server: each renewal rotates the refresh token and issues an access token valid for an hour. */
 function renewalServer() {
   let current = 'fixture-r0';
   let next = 0;
@@ -532,17 +485,13 @@ test('the next renewal is armed at the access token\'s exp minus 300 s and goes 
   await h.settle();
   assert.deepEqual(server.requests, [start + 3300_000]);
   assert.equal(h.stored(), 'fixture-r1');
-  // The new access token arms the next one, again at its exp minus 300 s.
   t.mock.timers.tick(3300_000);
   await h.settle();
   assert.deepEqual(server.requests, [start + 3300_000, start + 6600_000]);
-  // Callers at the same moment (the 401 retry, Device Link, /api/auth/refresh) share one renewal.
   await Promise.all([h.refresh(), h.refresh(), h.refresh()]);
   assert.equal(server.requests.length, 3);
 });
 
-// d (reviewer, 2026-11-17): a token without a numeric exp arms nothing, as on the desktop; the server
-// API's 401 path still renews it.
 test('a token without a numeric exp arms no renewal; the server API\'s 401 still renews', async (t) => {
   const server = renewalServer();
   const h = renewalHarness(t, server);
@@ -568,7 +517,6 @@ test('a renewal failing for now retries with the desktop\'s backoff; a definitiv
   t.mock.timers.tick(60_000);
   await h.settle();
   assert.equal(server.requests.length, 2, 'retried after the first backoff step (1 minute here)');
-  // As the desktop: after a network failure, the server API's 401 brings one attempt forward.
   assert.equal(await h.refresh({ serverRejectedToken: true }), false, 'the network is still down');
   assert.equal(server.requests.length, 3, 'the 401 evidence sent one attempt at once');
   assert.equal(await h.refresh(), false, 'without new evidence, the wait holds');
@@ -582,22 +530,12 @@ test('a renewal failing for now retries with the desktop\'s backoff; a definitiv
 
   server.fail(new AuthApiError('INVALID_REFRESH_TOKEN', 401, 'revoked'));
   const pending = h.refresh();
-  // The desktop's re-reads of the stored sources before a rejection counts (250 ms, then 1 s).
   for (const step of [250, 1000]) { await h.settle(); t.mock.timers.tick(step); }
   assert.equal(await pending, false);
   assert.deepEqual(h.invalidated, ['account-unavailable']);
   assert.equal(h.timer(), null, 'nothing is armed after a definitive failure');
 });
 
-/*
- * 甲 (2026-11-17): a failed or refused start now tells the windows why, as one fixed code in the auth state
- * (`hostUnavailable`), so a window does not offer its own sign-in beside a Host that stays down.
- * Production entry: the real errors of ensureRuntime / resolveAccountUser (this harness), the real
- * classification (start-failure.ts, what main.ts's startup catch stores), the real projection
- * (auth-state.ts) and the real `/api/auth/state` route (server.mjs + service.mjs). Gap: before, every
- * failed start projected the same signed-out state as "no session". Minimal input: one failing start per
- * reason, with a sentinel in the error text; an ordinary signed-out start. Tier: unit (loopback HTTP only).
- */
 const SENTINEL = 'sentinel-detail-/Users/someone/pid-4242';
 const TOKEN = 'start-failure-test-token';
 
@@ -633,14 +571,12 @@ for (const [reason, start] of [
   ['HOST_PROFILE_IN_USE_BY_DESKTOP', () => failedStart({ createDesktopScanner: () => async () => [4242] })],
   ['HOST_DATABASE_LOCKED', () => failedStart({ acquireHostRuntimeLease: () => ({ held: false, reason: SENTINEL }) })],
   ['HOST_DATABASE_UNAVAILABLE', () => failedStart({ openOwnerDatabase: async () => { throw new OwnerDatabaseError('MIGRATE_FAILED', SENTINEL); } })],
-  // The auth client's own transport failures, typed: a renewal that got no response, and /me without one.
   ['HOST_SIGN_IN_SERVICE_UNREACHABLE', () => failedStart({ refreshHostSession: async () => {
     throw new HostRefreshDeferredError(`the renewal failed for now: ${SENTINEL}`, { networkFailure: true });
   } })],
   ['HOST_SIGN_IN_SERVICE_UNREACHABLE', () => failedStart({
     CindyAuthClient: class { async getMe() { throw new AuthApiError('NETWORK_ERROR', 0, SENTINEL); } },
   })],
-  // A renewal deferred for another reason is not "unreachable", whatever its text says.
   ['HOST_START_FAILED', () => failedStart({ refreshHostSession: async () => {
     throw new HostRefreshDeferredError('the network of the vault lock is busy', { networkFailure: false });
   } })],
@@ -675,13 +611,6 @@ for (const [name, start] of [
   });
 }
 
-/**
- * The environment of a test's `cindy-host serve` child, so that it reaches no real profile, sign-in or setting
- * whatever terminal runs the test (a Cindy task terminal carries XDT_* and CINDY_* variables such as
- * XDT_OFFICIAL_SHARED_PROFILE). Drops every XDT_ / CINDY_ variable and NODE_OPTIONS / NODE_PATH (any case: Windows
- * keys are case-insensitive), points every home, application-data and temporary directory into `root`, then sets
- * back only what the test passes. `bin` goes first on PATH (stand-in programs).
- */
 function isolatedServeEnv(root, bin, set) {
   const env = {};
   for (const [key, value] of Object.entries(process.env)) {
@@ -707,7 +636,6 @@ function isolatedServeEnv(root, bin, set) {
   return env;
 }
 
-// Allow cold source-mode startup the same 90 seconds as the lifecycle acceptance.
 const SOURCE_SERVE_ENDPOINT_TIMEOUT_MS = 90_000;
 
 function serveTimeoutMessage(what, stderr) {
@@ -715,8 +643,6 @@ function serveTimeoutMessage(what, stderr) {
   return `timed out waiting for ${what}\ncindy-host stderr tail:\n${stderrTail}`;
 }
 
-// Integration: unlike tests with injected binaries, run the default source
-// workers against the installed JS package with no dist executable.
 test('source proxy and power workers report unavailable without an Electron binary', async t => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-workers-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -732,9 +658,6 @@ test('source proxy and power workers report unavailable without an Electron bina
   } finally { await proxy.close(); }
 });
 
-// Source serve e2e: an empty native vault used to run Electron's npm installer
-// synchronously after publishing the endpoint. Start the real CLI, time the
-// first client request, and observe all child-process launches up to refresh.
 test('source serve keeps health responsive and refreshes an empty native profile without child processes', {
   skip: !['darwin', 'win32'].includes(process.platform) && 'Linux uses Secret Service instead of Electron',
   timeout: 120_000,
@@ -751,8 +674,6 @@ test('source serve keeps health responsive and refreshes an empty native profile
     HTTP_PROXY: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://127.0.0.1:9', NO_PROXY: '127.0.0.1,localhost',
   });
   const preload = path.join(host, 'monitor.mjs');
-  // Initialize tsx's compiler before observing the application, even with a
-  // cold cache. Block and record attempts before they can start any process.
   writeFileSync(path.join(host, 'warm.ts'), 'export const n: number = 1;');
   writeFileSync(preload, `
     import './warm.ts';
@@ -807,7 +728,6 @@ test('source serve keeps health responsive and refreshes an empty native profile
   assert.equal(existsSync(path.join(electron, 'entry-ran')), false);
   assert.equal(refresh.status, 200);
   assert.equal((await refresh.json()).ok, false);
-  // The missing-session callback completes asynchronously after the response.
   const teardown = AbortSignal.timeout(5000);
   while (true) {
     const { runtime } = await (await fetch(baseUrl + '/health', { headers, signal: teardown })).json();
@@ -816,11 +736,6 @@ test('source serve keeps health responsive and refreshes an empty native profile
   }
 });
 
-/*
- * Test value (reviewer 2026-11-18): the serve child of the next test cannot reach real data from any terminal.
- * Production entry: the environment isolatedServeEnv builds, as a real child process reads it. Minimal input:
- * variables a Cindy task terminal carries. Tier: unit (one short child process).
- */
 test('the serve child environment carries no XDT_ or CINDY_ variable of the terminal and no real directory', async t => {
   const planted = { XDT_OFFICIAL_SHARED_PROFILE: '/should/not/leak', CINDY_SOMETHING: 'leak', CINDY_HOST_DATA_DIR: '/should/not/leak' };
   const before = Object.fromEntries(Object.keys(planted).map(key => [key, process.env[key]]));
@@ -847,25 +762,6 @@ test('the serve child environment carries no XDT_ or CINDY_ variable of the term
   assert.ok(upper.PATH.startsWith(path.join(root, 'bin') + path.delimiter));
 });
 
-/*
- * Test value (甲, reviewer 2026-11-18): the reason of a failed start survives a refresh.
- * - Bug: a window in client mode calls /api/auth/refresh as it starts (authManager initialize). With no
- *   saved session that refresh ends the session (HostSessionMissingError), and the session's teardown
- *   disposed the runtime again and cleared the reason: the window was given a sign-in form while the Host
- *   stayed down (walked through on 2026-11-18). A session the server rejects takes the same branch of
- *   performAuthRefresh (the renewal case above asserts it reaches invalidateHostSession).
- * - Production entry: the real `cindy-host serve` (main.ts) in a child process on a temporary profile, its
- *   runtime lease held by this process, so the start is refused as HOST_DATABASE_LOCKED.
- * - Gap: the cases above build the state from a classified error; none runs a refresh after a failed start.
- * - Not covered: a rejected saved session end to end. A saved session needs the system credential store
- *   (keychain or keyring) and the auth endpoint must be https; neither belongs in a unit run.
- * - Credentials: no saved session, so no record is ever decrypted. On macOS and Windows the store only checks
- *   that a record file exists (credentials/store.mjs read; the native codec runs only to decrypt). On Linux
- *   building the store looks up the keyring at once (store.mjs createCredentialStore, secret-tool); a stand-in
- *   `secret-tool` first on PATH answers instead, so no real keyring is read and the session ends as elsewhere.
- * - Environment: isolatedServeEnv (asserted by the test above).
- * - Tier: unit (loopback HTTP and one child process; no network, nothing outside the temporary directory).
- */
 test('a refresh after a failed start keeps the start-failure reason (no saved session)', async t => {
   const { acquireHostRuntimeLease } = await import('./runtime-lock.ts');
   const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-start-reason-'));
@@ -882,7 +778,6 @@ test('a refresh after a failed start keeps the start-failure reason (no saved se
     cwd: hostDir, stdio: ['ignore', 'ignore', 'pipe'],
     env: isolatedServeEnv(root, bin, { CINDY_HOST_DATA_DIR: profile, CINDY_HOST_APP_DATA_DIR: path.join(root, 'app-data'),
       CINDY_HOST_OWNER: 'owner-locked', CINDY_HOST_PORT: '0', XDT_DEVICE_ID_OVERRIDE: 'synthetic-host', CINDY_HOST_KEYRING_APPLICATION: 'cindy-host-start-reason-test',
-      // Anything that leaves the machine fails at once.
       HTTP_PROXY: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://127.0.0.1:9', NO_PROXY: '127.0.0.1,localhost', NODE_USE_ENV_PROXY: '1' }),
   });
   let stderr = '';
@@ -915,7 +810,6 @@ test('a refresh after a failed start keeps the start-failure reason (no saved se
   const refreshed = await call('POST', '/api/auth/refresh');
   assert.equal(refreshed.status, 200);
   assert.equal(refreshed.body.ok, false);
-  // The refresh ends the session in the background: wait until its teardown has finished.
   await until(async () => /^Sign-in expired/.test((await call('GET', '/health')).body.runtime?.detail ?? ''), 'the session teardown');
   const state = await call('POST', '/api/auth/state');
   assert.deepEqual(state.body.hostUnavailable, { reason: 'HOST_DATABASE_LOCKED' });

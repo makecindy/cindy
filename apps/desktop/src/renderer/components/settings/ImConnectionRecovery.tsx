@@ -11,7 +11,6 @@ type ImConnectionErrorProps = Partial<
   >
 >;
 
-/** All bot settings use the same quiet error surface and redacted, collapsed details. */
 export function ImConnectionError({ message, role = 'alert', ...props }: ImConnectionErrorProps) {
   const { t } = useTranslation();
   return (
@@ -28,7 +27,6 @@ type ImReconnectButtonProps = Omit<ButtonProps, 'onClick'> & {
   onReconnect: () => unknown;
 };
 
-/** Credential lookup and channel-specific recovery remain with each hook. */
 export function ImReconnectButton({
   onReconnect,
   loading,

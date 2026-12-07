@@ -11,14 +11,11 @@ export const EMPTY_APP_DEFAULT_MODEL_OVERLAY: AppDefaultModelOverlay = {
   pluginModel: null,
 };
 
-/** Host-only write-through request; existing remote preference payloads remain unchanged. */
 export interface AppDefaultModelSelection {
   requestId: string;
   route: CompanionModelRoute;
   expectedRoute: CompanionModelRoute | null;
-  /** Mutually exclusive draft overlays (model group / plugin model) observed before dispatch; CAS rejects concurrent changes. */
   expectedOverlay?: AppDefaultModelOverlay;
-  /** Display name of the remote computer or share when route.agentDeviceId is set. */
   deviceName?: string | null;
   ownerStamp: DataOwnerPushStamp;
   expiresAt: number;

@@ -48,12 +48,6 @@ type ActiveWatchAudioSession = {
 
 const WATCH_DOWNLINK_ADPCM_SAMPLE_RATE = 16_000;
 
-/**
- * Bridges Apple Watch binary audio frames (over WatchConnectivity) into
- * `MobileVoiceCallController`'s `MobileVoiceCallAudioHandle` interface so Watch
- * voice calls reuse 100% of Cindy's Device-Link / Agent-Net / Desktop
- * `RemoteVoiceCallBridge` pipeline without duplicating transport or call logic.
- */
 class WatchVoiceAudioBridge {
   private sink: WatchAudioTransportSink | null = null;
   private active: ActiveWatchAudioSession | null = null;
@@ -134,8 +128,7 @@ class WatchVoiceAudioBridge {
           pcm = aligned;
         }
         stream.carry = pcm.length % 2 ? pcm[pcm.length - 1] : undefined;
-        // A final error flush may leave one byte unpaired. Send its complete
-        // samples and DONE; only a continuing stream will reuse the carry.
+
         if (stream.carry !== undefined) pcm = pcm.subarray(0, -1);
         const sourceFrames = pcm.length / 2;
         if (sourceRate !== outRate)
@@ -144,9 +137,6 @@ class WatchVoiceAudioBridge {
         if (done) stream = undefined;
         if (!pcm.length && !done) return true;
 
-        // A provider chunk can be larger than one WatchConnectivity packet.
-        // Each ADPCM packet carries a four-byte header, one initial sample,
-        // then two samples per byte.
         const maxPcmBytes = codec === 'pcm16' ? WATCH_AUDIO_MAX_PAYLOAD_BYTES
           : (1 + (WATCH_AUDIO_MAX_PAYLOAD_BYTES - 4) * 2) * 2;
         const sends: Promise<boolean>[] = [];
@@ -229,7 +219,6 @@ class WatchVoiceAudioBridge {
     return handle;
   }
 
-  /** Accepts an uplink binary frame from Apple Watch and feeds PCM16 into MobileVoiceCallController. */
   handleUplinkFrameBase64(base64Frame: string): boolean {
     const session = this.active;
     if (!session || session.stopped || session.muted) return false;
@@ -269,7 +258,6 @@ class WatchVoiceAudioBridge {
     return true;
   }
 
-  /** Accepts Watch playback progress / completion telemetry to drive controller speaking state. */
   handlePlaybackProgress(progress: {
     itemId: string;
     playbackGeneration: number;
@@ -293,7 +281,6 @@ class WatchVoiceAudioBridge {
     }
   }
 
-  /** Records Watch-side barge-in playback position right before calling controller.interrupt(). */
   stageWatchInterruptPosition(
     playbackGeneration: number,
     position?: { itemId: string; playedMs: number },
