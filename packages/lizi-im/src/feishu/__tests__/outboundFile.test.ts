@@ -340,6 +340,39 @@ describe('Feishu parent-chat file reuse', () => {
     });
   });
 
+  it.each(['response', 'throw', 'ambiguous', 'receipt'].flatMap(outcome => ['md', 'png'].map(ext => ({ outcome, ext }))))('preserves definitive topic rejection without replaying unknown sends (%j)', async ({ outcome, ext }) => {
+    const secrets = new Map<string, string>();
+    const host = { secrets: {
+      readResult: (key: string) => secrets.has(key) ? { kind: 'value', value: secrets.get(key)! } : { kind: 'missing' },
+      write: (key: string, value: string) => { secrets.set(key, value); return true; },
+    } } as IMHost;
+    const file = await fileFixture('rejected.' + ext, 'attachment');
+    const definitive = outcome === 'response' || outcome === 'throw';
+    mocks.createFile.mockResolvedValue({ file_key: 'file-key' });
+    mocks.createImage.mockResolvedValue({ image_key: 'image-key' });
+    mocks.replyMessage.mockResolvedValue({ code: 0, data: { message_id: 'om_sent', chat_id: 'oc_original', thread_id: 'omt_topic' } });
+    if (outcome === 'throw') mocks.replyMessage.mockRejectedValueOnce({ response: { data: { code: 230072 } } });
+    else if (outcome === 'ambiguous') mocks.replyMessage.mockRejectedValueOnce(new Error('socket lost'));
+    else mocks.replyMessage.mockResolvedValueOnce({ code: 230072, data: outcome === 'receipt' ? { message_id: 'om_sent' } : {} });
+    await runInScope(createFeishuScope({ host }), async () => {
+      outbound.bindClient({ appId: 'cli_rejection', appSecret: 'test', service: 'feishu' });
+      const send = () => outbound.sendReplyFile('feishu-topic:om_root:omt_topic:oc_original', file, path.dirname(file), 'task', undefined, () => true);
+      try {
+        expect(await send()).toMatchObject({ ok: false, reason: definitive ? 'SEND_REJECTED:230072' : 'DELIVERY_UNKNOWN' });
+        const raw = [...secrets.entries()].find(([key]) => key.endsWith('feishu_reply_file_deliveries_v1'))![1];
+        expect(JSON.parse(raw).entries[0].state).toBe(definitive ? 'pending' : 'uncertain');
+        mocks.getMessage.mockResolvedValue({ code: 0, data: { items: [{ message_id: 'om_sent', chat_id: 'oc_original', thread_id: 'omt_topic', msg_type: ext === 'png' ? 'image' : 'file' }] } });
+        if (definitive) {
+          expect(await send()).toMatchObject({ ok: true });
+          expect(mocks.replyMessage).toHaveBeenCalledTimes(2);
+        } else {
+          expect(await send()).toMatchObject({ reason: 'DELIVERY_UNKNOWN' });
+          expect(mocks.replyMessage).toHaveBeenCalledTimes(1);
+        }
+      } finally { outbound.unbindClient(); }
+    });
+  }, 15_000);
+
   it('recovers a renewed explicit resend after its old pending snapshot expired', async () => {
     const secrets = new Map<string, string>();
     const host = { secrets: {

@@ -582,6 +582,17 @@ function thrownBusinessCode(err: unknown): number | undefined {
   return typeof nested === 'number' ? nested : undefined;
 }
 
+class RejectedMessagePost extends Error {
+  constructor(readonly code: number, message = '[feishu/outbound] message rejected: ' + code) { super(message); }
+}
+
+function rejectedMessagePost(err: unknown): RejectedMessagePost | undefined {
+  const code = thrownBusinessCode(err);
+  const data = err as { data?: { message_id?: string }; response?: { data?: { data?: { message_id?: string } } } } | null;
+  return code && !data?.data?.message_id && !data?.response?.data?.data?.message_id
+    ? new RejectedMessagePost(code) : undefined;
+}
+
 class UnverifiedMessageReceipt extends Error {
   constructor(readonly messageId: string) {
     super('[feishu/outbound] topic delivery requires reconciliation; do not resend automatically');
@@ -636,7 +647,7 @@ async function createMessage(
     try {
       res = await sendReply(inThread);
     } catch (err) {
-      if (topicKey && thrownBusinessCode(err) !== undefined) {
+      if (topicKey && rejectedMessagePost(err)) {
         ensureClient();
         topicReceipts!.remove(receiptKey!);
       }
@@ -662,7 +673,8 @@ async function createMessage(
         ensureClient();
         topicReceipts!.remove(receiptKey!);
       }
-      throw new Error('[feishu/outbound] reply failed: ' + res.code);
+      if (!res.data?.message_id) throw new RejectedMessagePost(res.code);
+      throw new UnverifiedMessageReceipt(res.data.message_id);
     }
     const id = res.data?.message_id ?? '';
     if (!id) throw new Error('[feishu/outbound] reply: no message_id in response');
@@ -690,6 +702,10 @@ async function createMessage(
     params: { receive_id_type: target.kind },
     data: { receive_id: target.id, msg_type: msgType, content, ...(uuid ? { uuid } : {}) },
   });
+  if (res.code && res.code !== 0) {
+    if (!res.data?.message_id) throw new RejectedMessagePost(res.code, '[feishu/outbound] create: no message_id in response');
+    throw new UnverifiedMessageReceipt(res.data.message_id);
+  }
   const id = res.data?.message_id ?? '';
   if (!id) throw new Error('[feishu/outbound] create: no message_id in response');
   return { messageId: id, chatId: res.data?.chat_id };
@@ -1798,7 +1814,8 @@ async function sendFileSourceToTarget(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     log.error(`[feishu/outbound] sendFile SEND_FAIL: ${msg}`);
-    return { ok: false, reason: 'SEND_FAIL', ...(err instanceof UnverifiedMessageReceipt ? { messageId: err.messageId } : {}) };
+    const rejected = rejectedMessagePost(err);
+    return { ok: false, reason: rejected ? `SEND_REJECTED:${rejected.code}` : 'SEND_FAIL', ...(err instanceof UnverifiedMessageReceipt ? { messageId: err.messageId } : {}) };
   }
 }
 
@@ -2217,6 +2234,7 @@ async function sendImageMessage(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     log.error(`[feishu/outbound] sendImageMessage failed: ${msg}`);
-    return { ok: false, reason: posting ? 'SEND_FAIL' : 'UPLOAD_FAIL', ...(err instanceof UnverifiedMessageReceipt ? { messageId: err.messageId } : {}) };
+    const rejected = rejectedMessagePost(err);
+    return { ok: false, reason: rejected ? `SEND_REJECTED:${rejected.code}` : posting ? 'SEND_FAIL' : 'UPLOAD_FAIL', ...(err instanceof UnverifiedMessageReceipt ? { messageId: err.messageId } : {}) };
   }
 }

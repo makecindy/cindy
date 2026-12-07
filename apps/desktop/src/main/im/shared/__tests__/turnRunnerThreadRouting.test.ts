@@ -966,26 +966,34 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     }, 'other-task')).toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
   });
 
-  it.each(['exact', 'other-input', 'changed-account'])('binds provider wake output to its original input (%s)', async mode => {
+  it.each(['attached', 'native', 'companion'].flatMap(routeKind => ['exact', 'other-input', 'missing-input', 'local-wake', 'changed-account'].map(mode => ({ routeKind, mode }))))('binds provider wake output to its original input (%j)', async ({ routeKind, mode }) => {
     activateImAccountBoundary();
     try {
       const notice = vi.fn(async () => {});
-      runner = createTurnRunner({ ...fakeAdapter, reportDeliveryFailure: notice }, fakeRepo, fakeCards);
+      runner = createTurnRunner({ ...fakeAdapter, reportDeliveryFailure: notice,
+        im: { ...fakeAdapter.im, getStatus: () => ({ kind: 'connected' as const, appId: 'bot' }) },
+        replyFileTransport: () => ({ getBotAppId: () => 'bot', getOwnerOpenId: () => 'owner', sendReplyFile: vi.fn() }),
+      }, fakeRepo, fakeCards);
       const h = makeSessionHarness('wake-input');
       const stub = streamingHandleStub();
       mocks.slackIm.startStreamingText.mockResolvedValue(stub);
       const request = { sessionId: h.session.id, clientId: 'input-A' };
-      runner.attachSessionOutput(h.session, 'U1', { attached: true, scopeKey: 'topic-A', replyInputBound: true, replyRequest: request }, 'other-task');
+      runner.attachSessionOutput(h.session, 'U1', { attached: routeKind === 'attached', nativeChannel: routeKind === 'native', companionChannel: routeKind === 'companion' }, 'other-task');
+      runner.attachSessionOutput(h.session, 'U1', { attached: routeKind === 'attached', scopeKey: 'topic-A', replyInputBound: true, replyRequest: request }, 'other-task');
+      runner.noteChannelTurnSource(h.session, undefined);
       if (mode === 'changed-account') { deactivateImAccountBoundary(); activateImAccountBoundary(); }
-      runner.noteChannelTurnSource(h.session, 'provider-wake', { ...request,
+      runner.noteChannelTurnSource(h.session, mode === 'local-wake' ? 'provider-wake-local' : 'provider-wake', mode === 'missing-input' ? undefined : { ...request,
         clientId: mode === 'other-input' ? 'input-B' : request.clientId });
+      const lease = readFeishuReplyFileScope({ sessionId: h.session.id, sessionInstanceId: h.session.instanceId });
+      if (mode === 'exact') expect(lease).not.toBeNull();
+      else expect(lease).toBeNull();
       h.emit({ type: 'text', data: { text: 'wake result', isFinal: true } });
       h.emit({ type: 'done', data: {} });
       if (mode === 'exact') {
         await vi.waitFor(() => expect(stub.finalize).toHaveBeenCalledWith('wake result'));
         expect(mocks.slackIm.startStreamingText).toHaveBeenCalledWith('U1', undefined, { threadTs: 'topic-A' });
       } else expect(mocks.slackIm.startStreamingText).not.toHaveBeenCalled();
-      if (mode === 'other-input') expect(notice).toHaveBeenCalledExactlyOnceWith(h.session.id);
+      if (mode === 'other-input' || mode === 'missing-input') expect(notice).toHaveBeenCalledExactlyOnceWith(h.session.id);
       else expect(notice).not.toHaveBeenCalled();
     } finally { activateImAccountBoundary(); }
   });

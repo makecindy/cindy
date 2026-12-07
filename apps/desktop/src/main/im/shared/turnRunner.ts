@@ -5773,6 +5773,8 @@ export function createTurnRunner(
         request.sessionId === session.id && request.sessionId === state.replyInputRequest?.sessionId &&
         request.clientId === state.replyInputRequest?.clientId &&
         state.replyInputGeneration != null && isImAccountGenerationCurrent(state.replyInputGeneration);
+      if ((source === 'provider-wake' || source === 'provider-wake-local') && state.replyInputRequest && !state.replyInputBound)
+        state.suppressChannelOutput = true;
       if (source === 'provider-wake' && state.replyInputRequest && !state.replyInputBound &&
           state.replyInputGeneration != null && isImAccountGenerationCurrent(state.replyInputGeneration)) {
         void adapter.reportDeliveryFailure?.(session.id)

@@ -157,7 +157,7 @@ export class FileDeliveryLedger {
         entry.state = 'sent'; entry.messageId = receipt.messageId; delete entry.reason; delete entry.payload;
       } else {
         if (receipt.messageId) entry.messageId = receipt.messageId;
-        const safeToRetry = !receipt.messageId && ['UPLOAD_FAIL', 'NOT_FOUND', 'EMPTY', 'TOO_LARGE', 'PERMISSION_DENIED', 'NO_ACTIVE_FEISHU_SCOPE'].includes(receipt.reason ?? '');
+        const safeToRetry = !receipt.messageId && (/^SEND_REJECTED:[1-9][0-9]*$/.test(receipt.reason ?? '') || ['UPLOAD_FAIL', 'NOT_FOUND', 'EMPTY', 'TOO_LARGE', 'PERMISSION_DENIED', 'NO_ACTIVE_FEISHU_SCOPE'].includes(receipt.reason ?? ''));
         entry.state = safeToRetry ? 'pending' : 'uncertain';
         entry.reason = safeToRetry ? receipt.reason : 'DELIVERY_UNKNOWN';
         receipt = { ok: false, reason: entry.reason };
