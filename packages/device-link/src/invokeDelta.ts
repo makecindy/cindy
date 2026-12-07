@@ -32,8 +32,12 @@ export type InvokeResultPatch =
   | { a: Array<number | [unknown]> }
   | { o: Record<string, InvokeResultPatch> };
 
-/** 只用于侧栏任务列表；其它只读列表要逐个确认适用后再加入。 */
-export const INVOKE_DELTA_CHANNELS: ReadonlySet<string> = new Set(['local-db:sessions:list']);
+/** 只对确认返回结构适合行级增量的只读列表启用；新增通道须逐个核对返回形状与参数缓存键。 */
+export const INVOKE_DELTA_CHANNELS: ReadonlySet<string> = new Set([
+  'local-db:sessions:list',
+  'maker:remote-resources:list',
+  'maker:schedule:list-sidebar-index-runs',
+]);
 
 export function isInvokeDeltaChannel(channel: string | undefined): boolean {
   return typeof channel === 'string' && INVOKE_DELTA_CHANNELS.has(channel);
@@ -184,11 +188,9 @@ export function computeInvokeResultPatch(baseText: string, nextText: string, max
   return patch;
 }
 
-const MAX_BASE_ENTRIES = 32;
-/** 同一控制端最多占几份（active / all / archived 等参数各一份），不能挤掉其它控制端。 */
-const MAX_BASE_ENTRIES_PER_PEER = 4;
-/** JS 字符串按 UTF-16 计，约 8MB 内存；与控制端结果缓存同量级。 */
-const MAX_BASE_CHARS = 4 * 1024 * 1024;
+const MAX_BASE_ENTRIES = 64;
+const MAX_BASE_ENTRIES_PER_PEER = 10;
+const MAX_BASE_CHARS = 8 * 1024 * 1024;
 /** 同一控制端最多占总预算的一半。 */
 const MAX_BASE_CHARS_PER_PEER = MAX_BASE_CHARS / 2;
 

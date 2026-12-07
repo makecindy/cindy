@@ -3,6 +3,10 @@ import { stabilizePreRunHookForCreate, stabilizePreRunHookForUpdate } from '@cin
 import type { DrizzleScheduleStorage } from '../scheduler-host/storage.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { MAKER_INVOKE } from './channels.js';
+import {
+  cindyGroupDeliveryPreview, confirmCindyGroupDelivery, projectCindyGroupDeliveryTargets, type GroupServiceGetter,
+} from '../scheduler-host/cindyGroupDelivery.js';
+import type { BotGroupSummary } from '../../shared/botGroupChat.js';
 import { remoteCreateWorkingDirError } from './remoteScheduleWorkingDir.js';
 import { captureScheduledOwnerGuard } from './scheduledSessionBootstrap.js';
 import { readOwnTeammateProject } from '../scheduler-host/ownTeammateProject.js';
@@ -124,13 +128,79 @@ export function normalizeLegacyDeviceLinkModelSelection(
     model, providerId: patch.providerId, effort: patch.effort, fastMode: patch.fastMode ?? false };
 }
 
-export function createScheduleOperations(options: ScheduleOperationEvents & {
+/** Only registered on authenticated local windows, never on the Device Link operation map. */
+export function createScheduleGroupDeliveryWindowOperations(options: {
+  withScheduler: WithScheduler;
+  getService: GroupServiceGetter;
+  listRooms(): Promise<readonly BotGroupSummary[]>;
+  assertWritable?(): void;
+  broadcast(event: SchedulerEvent): void;
+}) {
+  return {
+    [MAKER_INVOKE.SCHEDULE_GROUP_DELIVERY_TARGETS]: async () => {
+      const assertOwner = captureScheduledOwnerGuard();
+      const rooms = await options.listRooms();
+      assertOwner();
+      return projectCindyGroupDeliveryTargets(rooms, options.getService());
+    },
+    [MAKER_INVOKE.SCHEDULE_GROUP_DELIVERY]: async (id: unknown, token?: unknown) => {
+      const assertOwner = captureScheduledOwnerGuard();
+      return options.withScheduler(async ({ scheduler, broadcast = options.broadcast }) => {
+        const schedule = await scheduler.get(requireString(id, 'id'));
+        if (!schedule) throwIpcError('NOT_FOUND', 'Schedule not found');
+        assertOwner();
+        if (token !== undefined) {
+          await confirmCindyGroupDelivery(schedule, requireString(token, 'token'), options.getService, () => {
+            assertOwner();
+            options.assertWritable?.();
+          });
+          broadcast({ type: 'changed', scheduleId: schedule.id });
+        }
+        const preview = await cindyGroupDeliveryPreview(schedule, options.getService);
+        assertOwner();
+        return preview;
+      });
+    },
+  };
+}
+
+interface ScheduleCreateContext {
   withScheduler: WithScheduler;
   isRemoteInvoke(): boolean;
   captureRequestGuard?(): () => void;
+  onGroupDeliverySaved?(schedule: Schedule): Promise<void>;
   hookPathDeps: Parameters<typeof stabilizePreRunHookForCreate>[1];
-}) {
-  const { withScheduler, isRemoteInvoke, captureRequestGuard, hookPathDeps, ...events } = options;
+}
+
+export async function createSchedule(
+  { withScheduler, isRemoteInvoke, captureRequestGuard, onGroupDeliverySaved, hookPathDeps }: ScheduleCreateContext,
+  input: unknown,
+  move?: Parameters<Scheduler['restoreMovedSchedule']>[1],
+): Promise<Schedule> {
+  requireObject(input, 'input');
+  const assertCurrent = captureRequestGuard?.();
+  if (isRemoteInvoke()) {
+    const workingDirError = await remoteCreateWorkingDirError((input as { workingDir?: unknown }).workingDir);
+    assertCurrent?.();
+    if (workingDirError) throwIpcError('INVALID_PARAMS', workingDirError);
+  }
+  return withScheduler(async ({ scheduler }) => {
+    const normalized = await stabilizePreRunHookForCreate(
+      normalizeNullableIntervalMs(input as CreateScheduleInput & { intervalMs?: number | null }),
+      hookPathDeps,
+    );
+    if (move) {
+      assertCurrent?.();
+      return scheduler.restoreMovedSchedule(normalized, move);
+    }
+    const saved = await scheduler.create(normalized);
+    if (saved.groupDelivery || saved.targetSessionId) await onGroupDeliverySaved?.(saved);
+    return saved;
+  });
+}
+
+export function createScheduleOperations(options: ScheduleOperationEvents & ScheduleCreateContext) {
+  const { withScheduler, isRemoteInvoke, hookPathDeps, ...events } = options;
   return {
     [MAKER_INVOKE.SCHEDULE_LIST]: async (filter: unknown) =>
       withScheduler(({ scheduler }) =>
@@ -142,22 +212,7 @@ export function createScheduleOperations(options: ScheduleOperationEvents & {
       return withScheduler(({ scheduler }) => scheduler.get(scheduleId));
     },
 
-    [MAKER_INVOKE.SCHEDULE_CREATE]: async (input: unknown) => {
-      requireObject(input, 'input');
-      const assertCurrent = captureRequestGuard?.();
-      if (isRemoteInvoke()) {
-        const workingDirError = await remoteCreateWorkingDirError((input as { workingDir?: unknown }).workingDir);
-        assertCurrent?.();
-        if (workingDirError) throwIpcError('INVALID_PARAMS', workingDirError);
-      }
-      return withScheduler(async ({ scheduler }) => {
-        const normalized = await stabilizePreRunHookForCreate(
-          normalizeNullableIntervalMs(input as CreateScheduleInput & { intervalMs?: number | null }),
-          hookPathDeps,
-        );
-        return scheduler.create(normalized);
-      });
-    },
+    [MAKER_INVOKE.SCHEDULE_CREATE]: (input: unknown) => createSchedule(options, input),
 
     [MAKER_INVOKE.SCHEDULE_UPDATE]: async (id: unknown, patch: unknown, expectedRaw?: unknown) => {
       const scheduleId = requireString(id, 'id');
@@ -169,8 +224,8 @@ export function createScheduleOperations(options: ScheduleOperationEvents & {
       for (const key of ['modelAgentDeviceId', 'modelAgentKind', 'model', 'providerId', 'effort', 'modelGroup']) {
         if (normalizedPatch[key] === null) normalizedPatch[key] = undefined;
       }
-      return withScheduler(({ scheduler }) =>
-        scheduler.updateFromCurrent(
+      return withScheduler(async ({ scheduler }) => {
+        const saved = await scheduler.updateFromCurrent(
           scheduleId,
           (existing) => stabilizePreRunHookForUpdate(
             existing,
@@ -187,26 +242,25 @@ export function createScheduleOperations(options: ScheduleOperationEvents & {
             hookPathDeps,
           ),
           expected,
-        ),
-      );
+        );
+        if (normalizedPatch.groupDelivery && saved.groupDelivery) await options.onGroupDeliverySaved?.(saved);
+        return saved;
+      });
     },
 
     [MAKER_INVOKE.SCHEDULE_DELETE]: async (id: unknown) => {
       const scheduleId = requireString(id, 'id');
-      return withScheduler(async ({ scheduler, storage, broadcast = events.broadcast }) => {
-        // Authorize before touching history; internal routine schedules are not public CRUD.
+      return withScheduler(async ({ scheduler, broadcast = events.broadcast }) => {
+        // Authorize before touching anything; internal routine schedules are not public CRUD.
         if (!await scheduler.get(scheduleId)) throw new Error(`Schedule not found: ${scheduleId}`);
-        // 删 automation 前先把它名下所有未读历史标记为已读 —— 用户都决定删了,
-        // 残留 unread badge 没意义。失败仅记日志,不阻断 delete 主流程。
-        try {
-          const updated = await storage.markAllRunsRead(scheduleId);
-          if (updated > 0) {
-            broadcast({ type: 'read', scheduleId });
-          }
-        } catch (readErr) {
-          events.warn(`[delete] mark-all-runs-read failed (non-fatal): ${String(readErr)}`);
-        }
+        // 未读历史随 schedule 一起删除（ON DELETE CASCADE）:先清已读再删会让被拒绝的
+        // delete 留下已清空角标、却还在的历史。删除成功后再通知刷新，通知失败不影响结果。
         await scheduler.delete(scheduleId);
+        try {
+          broadcast({ type: 'read', scheduleId });
+        } catch (readErr) {
+          events.warn(`[delete] unread refresh failed (non-fatal): ${String(readErr)}`);
+        }
       });
     },
 
@@ -241,12 +295,17 @@ export function createScheduleOperations(options: ScheduleOperationEvents & {
     // 注意这**不是**原子快照:两次读之间隔着 DB 查询的 await,run 恰好在那个窗口内结束时
     // 会出现「行还是 running、controller 已注销」。消费方(reconcileRunMarkers)能识别这种
     // 不一致并安排一次重查,所以这里不为它忙等重采样。
-    [MAKER_INVOKE.SCHEDULE_LIST_SIDEBAR_INDEX_RUNS]: async () =>
-      withScheduler(async ({ storage, scheduler }) => ({
-        runs: await storage.listSidebarIndexRuns(),
-        inflightRunIds: scheduler.listInflightRunIds(),
+    [MAKER_INVOKE.SCHEDULE_LIST_SIDEBAR_INDEX_RUNS]: async (optionsRaw?: unknown) => {
+      const compact = Boolean(
+        optionsRaw && typeof optionsRaw === 'object' && !Array.isArray(optionsRaw)
+        && (optionsRaw as { compact?: unknown }).compact === true,
+      );
+      return withScheduler(async ({ storage, scheduler }) => ({
+        runs: await storage.listSidebarIndexRuns(compact ? { compact: true } : undefined),
+        inflightRunIds: compact ? [] : scheduler.listInflightRunIds(),
         inflightPolicies: scheduler.listInflightRunPolicies(),
-      })),
+      }));
+    },
 
     // Renderer 在 delete/pause 前查 in-flight 数量 —— >0 时弹合并文案的二次确认
     // ("该自动化有 N 次执行正在进行,...是否继续?")。本接口同步返回内存 Map 大小,

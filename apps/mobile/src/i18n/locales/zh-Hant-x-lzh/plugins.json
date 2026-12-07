@@ -430,6 +430,18 @@
   "market": {
     "title": "法器市集",
     "installDestination": "納於：{{device}}",
+    "categories": {
+      "label": "以類擇器",
+      "all": "諸類",
+      "productivity": "文事",
+      "communication": "通信",
+      "creative": "創作",
+      "knowledge": "博聞",
+      "development": "工器",
+      "assistant": "智輔",
+      "lifestyle": "起居",
+      "other": "餘類"
+    },
     "filterLabel": "依來源篩法器",
     "filter": {
       "all": "皆",

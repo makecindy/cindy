@@ -15,6 +15,7 @@ import type {
   MobileWorktreeCreateResult,
   MobileWorktreeDetectCwdResult,
 } from '@/device-link/mobileMakerTransport';
+import { isDeviceUnresponsiveRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { isTransientRemoteError } from '@/device-link/remoteRetry';
 
 /** 资格不满足的原因(语义对齐桌面 newChat.worktree.{gitMissing,notGitRepo,alreadyInWorktree})。 */
@@ -166,6 +167,13 @@ export async function isExactRemoteSessionClaimed(
   sessionId: string,
   getSession: (sessionId: string) => Promise<unknown>,
 ): Promise<boolean> {
+  return await probeExactRemoteSessionClaim(sessionId, getSession) !== 'absent';
+}
+
+export async function probeExactRemoteSessionClaim(
+  sessionId: string,
+  getSession: (sessionId: string) => Promise<unknown>,
+): Promise<'absent' | 'claimed' | 'deleted'> {
   try {
     const session = await getSession(sessionId);
     if (
@@ -176,9 +184,9 @@ export async function isExactRemoteSessionClaimed(
     ) {
       throw new Error('Invalid remote session ownership response');
     }
-    return true;
+    return (session as { status?: unknown }).status === 'deleted' ? 'deleted' : 'claimed';
   } catch (error) {
-    if (isExplicitRemoteNotFoundError(error)) return false;
+    if (isExplicitRemoteNotFoundError(error)) return 'absent';
     throw error;
   }
 }
@@ -249,13 +257,48 @@ export function resolveWorktreeEligibility(
  * 所以必须先读结构化 code(对齐 sessionReferences 既有惯例),message 匹配只作
  * 字符串错误的兜底;同时容忍 relay 包装的 DEVICE_LINK_CHANNEL_NOT_ALLOWED 变体。
  */
+const RETRYABLE_WORKTREE_ERROR_CODES = new Set([
+  'REQUEST_TIMEOUT',
+  'NETWORK_UNAVAILABLE',
+  'PEER_RESET',
+  'FILE_PEER_TIMEOUT',
+  'FILE_PEER_UNAVAILABLE',
+  'FILE_PEER_CLOSED',
+  'FILE_PEER_CHANGED',
+]);
+
+function isRecoverableWorktreeRemoteError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 3 && current; depth += 1) {
+    if (isTransientRemoteError(current) || isDeviceUnresponsiveRemoteError(current)) return true;
+    if (typeof current === 'object') {
+      const obj = current as { code?: unknown; retryable?: unknown };
+      if (obj.retryable === true) return true;
+      if (typeof obj.code === 'string' && RETRYABLE_WORKTREE_ERROR_CODES.has(obj.code)) return true;
+    }
+    const message = current instanceof Error ? current.message : typeof current === 'string' ? current : '';
+    if (
+      message.includes('FILE_PEER_TIMEOUT')
+      || message.includes('FILE_PEER_UNAVAILABLE')
+      || message.includes('FILE_PEER_CLOSED')
+      || message.includes('FILE_PEER_CHANGED')
+    ) {
+      return true;
+    }
+    if (typeof current !== 'object' || !('cause' in current)) break;
+    const next = (current as { cause?: unknown }).cause;
+    if (!next || next === current) break;
+    current = next;
+  }
+  return false;
+}
+
 export function worktreeEligibilityFromError(error: unknown): NewSessionWorktreeEligibility {
   if (isWorktreeChannelNotAllowedError(error)) return { status: 'unsupported' };
   // DEVICE_UNRESPONSIVE 是本机熔断器为了阻止原地重试风暴而产出的快速失败，
   // 对页面生命周期仍是可恢复状态：Context 的代表性探测会自动关熔断，本页定时
   // 重探即可，不能把它固化成“目录环境错误”。
-  if (remoteErrorText(error).includes('DEVICE_UNRESPONSIVE')) return { status: 'recovering' };
-  if (isTransientRemoteError(error)) return { status: 'recovering' };
+  if (isRecoverableWorktreeRemoteError(error)) return { status: 'recovering' };
   return { status: 'detect-failed' };
 }
 
@@ -506,6 +549,8 @@ export function shouldBlockNewSessionCreateForWorktree(input: {
   enabled: boolean;
   eligibility: NewSessionWorktreeEligibility;
   preferenceSaving: boolean;
+  /** Durable outbox creation allows deferring worktree creation while probing/recovering offline. */
+  allowDeferred?: boolean;
 }): boolean {
   // 对话工作区 / 尚未选目录时 worktree 控件本就隐藏，工作端记忆不能反向卡住
   // 普通会话创建；切回具体项目后再按该项目资格决定是否阻止。
@@ -514,8 +559,15 @@ export function shouldBlockNewSessionCreateForWorktree(input: {
   // 创建(2026-08-07 裁决);仅 eligible/probing/detect-failed/unsupported 需要等。
   if (input.eligibility.status === 'ineligible') return false;
   if (input.preferenceSaving) return true;
-  return input.enabled
-    && input.eligibility.status !== 'eligible';
+  if (!input.enabled) return false;
+  if (input.eligibility.status === 'eligible') return false;
+  if (
+    input.allowDeferred === true
+    && (input.eligibility.status === 'probing' || input.eligibility.status === 'recovering')
+  ) {
+    return false;
+  }
+  return true;
 }
 
 /** 资格未通过时的 caption 文案 key(session.json);eligible 无 caption。 */

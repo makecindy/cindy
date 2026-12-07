@@ -6,10 +6,10 @@ import { newSessionAttachment, newSessionDraft } from './fixtures/newSession';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { getMobileAuthOwner, setMobileAuthOwner } from '../auth/authOwnerGeneration';
 import type { MobileMakerTransport, MobileWorktreeCreateResult } from '../device-link/mobileMakerTransport';
-import { needsHostCreation, type DurableOutboxRecord } from '../session/durableOutbox';
+import { isDurableCreationDraft, isInterruptedCreationDraft, needsHostCreation, type DurableOutboxRecord } from '../session/durableOutbox';
 import type { MobileLocalAttachmentUploadCandidate } from '../session/mobileLocalAttachmentUpload';
 import { retainOutboxFile, durableOutboxUploadUri, removeRetainedOutboxFiles } from '../session/durableOutboxFiles';
-import { cancelledCreationDraft, outboxCreationRetryIdentity } from '../session/cancelledCreationDraft';
+import { cancelledCreationDraft, deletedSessionCreationDraft, outboxCreationRetryIdentity } from '../session/cancelledCreationDraft';
 import { buildOutboxItem } from '../session/sessionOutbox';
 import { persistNewSessionCreationDraft, persistNewSessionDraftEdit } from '../session/persistNewSessionCreationDraft';
 import { returnNewSessionToEdit } from '../session/returnNewSessionToEdit';
@@ -160,6 +160,31 @@ it('persists the validated dialogue and its original IDs before the live creatio
       item: expect.objectContaining({ sessionId: prepared!.sessionId, clientId: prepared!.firstMessageClientId, text: draft.firstMessage }),
     })]);
     expect(getCurrentMobileOutboxRecords()[0]?.clearBoundaryMs).toBeUndefined();
+  } finally {
+    for (const release of releases) release();
+  }
+});
+
+it.each([true, false])('reserves deferred route input as a draft (custom route: %s)', async explicit => {
+  const { bindings } = harness();
+  const draft = { ...bindings.effectiveDraft, workspaceKind: 'dialogue' as const,
+    ...(explicit ? { modelGroup: { id: 'daily' } } : {}) };
+  const releases: Array<() => void> = [];
+  try {
+    const prepared = await reserveNewSessionCreation({
+      ...bindings, effectiveDraft: draft, requiresModelRouteResolution: !explicit,
+      creatingWorktree: false, allowDialogueRecovery: true, sendAttachments: [],
+      onHoldDurableCreation: done => releases.push(done), onHoldPrecreatedRegistration: vi.fn(),
+    }, { ...newSessionCreationPreparationServices, ...bindings });
+    expect(prepared?.sessionId).toBe('session-1');
+    expect(prepared?.persistSubmittedDialogue).toBeUndefined();
+    await mobileDurableOutbox.activate('');
+    await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
+    const [saved] = getCurrentMobileOutboxRecords();
+    expect(isDurableCreationDraft(saved)).toBe(true);
+    expect(needsHostCreation(saved)).toBe(false);
+    expect(isInterruptedCreationDraft(saved)).toBe(false);
+    expect(saved.creation?.draft).toEqual(draft);
   } finally {
     for (const release of releases) release();
   }
@@ -736,6 +761,48 @@ it.each(['active', 'archived'] as const)('resumes the restored draft only when t
     creation: { editReady: undefined }, item: saved.item });
 });
 
+it('resubmits or removes a deleted-session draft without leaving stale worktree ownership', async () => {
+  const first = await saveDraftFixture();
+  const started = await mobileDurableOutbox.update(first, {
+    state: 'failed',
+    creation: {
+      ...first.creation!,
+      needsHostCreation: true,
+      hostCreateStarted: true,
+      failureKind: 'worktree',
+      draft: { ...first.creation!.draft, workingDir: '/repo/.cindy-worktrees/wt-1' },
+      worktree: {
+        workingDir: '/repo',
+        recoveryKey: 'rk-deleted-2',
+        worktreeAccountId: getMobileAuthOwner().accountKey,
+        createStarted: true,
+        createdPath: '/repo/.cindy-worktrees/wt-1',
+      },
+    },
+  });
+  const retired = await mobileDurableOutbox.update(started, deletedSessionCreationDraft(started));
+  const { bindings } = harness(retired);
+  vi.mocked(bindings.maker.getSession).mockResolvedValueOnce({ id: retired.item.sessionId, status: 'deleted' } as never);
+  const reserved = await reserveNewSessionCreation({
+    ...bindings,
+    onHoldDurableCreation: vi.fn(),
+    onHoldPrecreatedRegistration: vi.fn(),
+  });
+  expect(reserved?.sessionId).toBeTruthy();
+  expect(reserved?.sessionId).not.toBe(retired.item.sessionId);
+  const [resubmitted] = getCurrentMobileOutboxRecords();
+  expect(resubmitted?.item.sessionId).toBe(reserved?.sessionId);
+  expect(resubmitted?.storageSessionId).toBe(retired.item.sessionId);
+  expect(resubmitted?.uploads).toHaveLength(1);
+
+  // Removing a retired deleted-session draft must also succeed without worktreeCleanupPending.
+  const second = await mobileDurableOutbox.update(resubmitted!, deletedSessionCreationDraft(resubmitted!));
+  const remove = vi.fn(async () => undefined);
+  await withNewSessionCreationRemoval(second.item.sessionId, 'pc', 'deleted', remove);
+  expect(remove).not.toHaveBeenCalled();
+  expect(getCurrentMobileOutboxRecords()).toHaveLength(0);
+});
+
 // Unit: archiving before the runner starts must retire automatic delivery,
 // while keeping the input attached to the real task for manual recovery.
 it('stops a queued first message after archive without discarding it', async () => {
@@ -1230,6 +1297,8 @@ it('restores both images for editing and retries only the missing slot', async (
   const { bindings } = harness();
   const input = {
     ...bindings, sendAttachments: [], attachmentEntry: { sessionId: 'local-task', clientId: 'first', startedAt: 100 },
+    effectiveDraft: { ...bindings.effectiveDraft, firstMessage: 'compare cindy://session/source' },
+    sessionRefs: [{ sessionId: 'source', deviceId: 'dev-source' }],
     pendingSources: ['one', 'two'].map(name => ({ localId: name, source: {
       kind: 'image' as const, uri: `file:///${name}.png`, name: `${name}.png`, size: 3,
     } })),
@@ -1241,6 +1310,7 @@ it('restores both images for editing and retries only the missing slot', async (
     const reserved = await reserveNewSessionCreation(input, { ...newSessionCreationPreparationServices, ...bindings });
     expect(reserved).toMatchObject({ sessionId: 'local-task', firstMessageClientId: 'first' });
     const first = () => getCurrentMobileOutboxRecords()[0]!;
+    expect(first().item.sessionRefs).toEqual(input.sessionRefs);
     const uploaded: string[] = [];
     let fail = true;
     const deps = {

@@ -12,7 +12,7 @@ export default {
   stubs: {
     ...stubs,
     'src/renderer/components/chat/GhostToolCard':
-      'export const GhostToolCard=()=>{throw new Error("No plugin cards in this fixture")};',
+      'export const CARD_EXPAND_TOGGLE_EVENT="xdt-card-expand-toggle"; export const MailCardEditor=()=>null; export const GhostToolCard=()=>{throw new Error("No plugin cards in this fixture")};',
 
     'src/renderer/features/cc-agent/CCAgentSessionView':
       'export const CCAgentSessionView=()=>{throw new Error("No ready runtime in this fixture")};',

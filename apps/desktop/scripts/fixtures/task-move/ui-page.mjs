@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict';
+export default {
+  name: 'task-move',
+  entry: './fixture.tsx',
+  viewport: { width: 760, height: 720 },
+  real: 'Continue-on-another-computer dialog, the source task banner states and the move dividers',
+  notCovered: 'Actual device transport, packing and the target computer. Uses fixture devices and move states.',
+  stubs: {
+    'src/renderer/features/bots/useRemoteBots': 'export const useRemoteBots = () => [];',
+    'src/renderer/features/bots/BotCollaborationCard': 'export const BotTaskCard = () => null; export const BotSessionTaskCard = () => null; export const BotSessionTaskMessageTrace = () => null;',
+    'src/renderer/features/learn/LearnStatusCard': 'export const LearnStatusCard = () => null;',
+  },
+  cases: {
+    default: { about: 'Dialog for a running task: one computer can take it, the others say why not, bindings listed' },
+    idle: { about: 'Dialog for an idle task: no wait/stop choice', data: { running: false } },
+    changes: { about: 'Dialog for a Git project: only the code changes go, into the same repository there', data: { running: false, changesOnly: true }, viewport: { width: 760, height: 1000 } },
+    banners: { about: 'Waiting, moving with progress, moved with paused bindings, failed with size detail, and both dividers', data: { view: 'banners' } },
+    narrow: { about: 'Banners and dividers at 320px', data: { view: 'banners' }, viewport: { width: 320, height: 900 } },
+    'narrow-dialog': { about: 'Dialog at 320px', viewport: { width: 320, height: 720 } },
+    menu: { about: 'Move submenu: projects on this computer, then the other computers (offline one disabled)', data: { view: 'menu' } },
+    picked: { about: 'Dialog opened from the Move menu for a computer that cannot take the task: it stays chosen with its reason', data: { picked: 'old' } },
+  },
+  async ready(page) {
+    // ready() gets no case data: the fixture marks the menu and picked views.
+    const view = await page.evaluate(() => document.querySelector('[data-fixture-view]')?.getAttribute('data-fixture-view'));
+    if (view === 'menu') {
+      const move = page.locator('[role="menuitem"][aria-haspopup]').first();
+      await move.hover();
+      await move.press('ArrowRight');
+      await page.getByRole('menuitem', { name: /Studio/ }).waitFor();
+      return;
+    }
+    if (view === 'picked') {
+      // Studio answered (enabled) and the picked computer stays chosen without a check mark.
+      await page.locator('[role="radio"]:not([disabled])').first().waitFor();
+      return;
+    }
+    // Banners settle on the failed one last; the dialog once a computer is chosen.
+    await page.locator('[data-task-move-banner="failed"], [role="radio"][aria-checked="true"]').first().waitFor();
+  },
+  async check(page, ui) {
+    if (ui.data.view === 'menu') {
+      await page.getByText(await ui.t('taskMove.otherComputers'), { exact: true }).waitFor();
+      const item = async (name) => page.getByRole('menuitem', { name: await ui.t('taskMove.toComputer', { name }) });
+      assert.equal(await (await item('Studio')).isEnabled(), true);
+      assert.equal(await (await item('Mac mini')).getAttribute('aria-disabled'), 'true');
+      // Not this computer (the task is here) and never a phone.
+      assert.equal(await (await item('MacBook Pro')).count(), 0);
+      assert.equal(await (await item('iPhone')).count(), 0);
+      return;
+    }
+    if (ui.data.picked) {
+      const dialog = page.getByRole('dialog');
+      const computers = dialog.getByRole('radiogroup', { name: await ui.t('taskMove.dialog.device') });
+      // Old MacBook stays the choice with its reason; Studio is not chosen in its place.
+      await computers.getByText(await ui.t('taskMove.dialog.unavailable.upgrade')).waitFor();
+      assert.equal(await computers.getByRole('radio', { checked: true }).count(), 0);
+      const start = dialog.getByRole('button', { name: await ui.t('taskMove.dialog.start', { name: await ui.t('taskMigration.selectedComputer') }) });
+      assert.equal(await start.isEnabled(), false);
+      return;
+    }
+    if (ui.data.view === 'banners') {
+      for (const kind of ['waiting', 'moving', 'moved', 'failed'])
+        assert.equal(await page.locator(`[data-task-move-banner="${kind}"]`).count(), 1, kind);
+      const moved = page.locator('[data-task-move-banner="moved"]');
+      assert.match(await moved.innerText(), /Group report/);
+      assert.ok(!(await moved.innerText()).includes(await ui.t('taskMove.bindingReasons.failed')));
+      assert.equal(await page.getByRole('progressbar').getAttribute('aria-valuenow'), '42');
+      assert.equal(await page.getByRole('separator').count(), 2);
+      return;
+    }
+    const dialog = page.getByRole('dialog');
+    const offline = await ui.t('taskMove.dialog.unavailable.offline');
+    await dialog.getByText(offline, { exact: true }).waitFor();
+    assert.equal(await dialog.getByRole('radio', { name: /iPhone/ }).count(), 0);
+    const wait = await ui.t('taskMove.dialog.whenRunning.wait');
+    assert.equal(await dialog.getByRole('radio', { name: wait }).count(), ui.data.running === false ? 0 : 1);
+    await dialog.getByText(await ui.t('taskMove.bindings.scheduleNamed', { name: 'Nightly' }), { exact: true }).waitFor();
+    await dialog.getByText(await ui.t('taskMove.bindings.scheduleNamed', { name: 'Group report' }), { exact: true }).waitFor();
+    const start = dialog.getByRole('button', { name: await ui.t('taskMove.dialog.start', { name: 'Studio' }) });
+    assert.equal(await start.isEnabled(), true);
+    if (ui.data.changesOnly) {
+      await dialog.getByText(await ui.t('taskMigration.sameRepository'), { exact: true }).waitFor();
+      await dialog.getByText(await ui.t('taskMigration.sameRepositoryHint'), { exact: true }).waitFor();
+      const summary = (await ui.t('taskMigration.changesSummary', { count: 5, size: '\u0000' })).split('\u0000')[0];
+      await dialog.getByText(summary, { exact: false }).waitFor();
+    }
+  },
+};

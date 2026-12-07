@@ -1039,7 +1039,7 @@ describe('buildGroupContextPrefix', () => {
 describe('共享 Bot 群上下文身份标注与降噪', () => {
   it('区分自己的 Cindy 与其他成员的 Cindy，剥离 bot 末尾署名噪音并附共享 Bot 提示语', async () => {
     const now = Date.now();
-    // 1) 新服务端仅用 author.name 标明主人 + 正文末尾带系统署名
+    // 1) 新服务端仅用 author.name 标明用户 + 正文末尾带系统署名
     await recordGroupMessage(
       frame({
         messageId: 'bot-dash',
@@ -1123,7 +1123,7 @@ describe('共享 Bot 群上下文身份标注与降噪', () => {
     expect(footer).toContain(SHARED_BOT_GROUP_IDENTITY_NOTE);
   });
 
-  it('resolveOfficialOwnerDisplayName 仅在已确认且主体匹配该 lane 时返回主人名', () => {
+  it('resolveOfficialOwnerDisplayName 仅在已确认且主体匹配该 lane 时返回所属用户名', () => {
     const snapshot = {
       telegram: {
         binding: { state: 'confirmed', principalId: '9', principalName: '@Dash' },

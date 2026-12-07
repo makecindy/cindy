@@ -1,6 +1,6 @@
 import { ghostDeclaresHiddenTasks, type InstalledGhost } from '../../shared/ghost.js';
 import type { PluginTaskRequest, PluginTaskResult } from '../../shared/pluginTasks.js';
-import { isPluginTaskPermissionMode, isPluginTeamPlanWithinBudget, PLUGIN_IM_CONVERSATION_LABEL_MAX_CHARS } from '../../shared/pluginTasks.js';
+import { isPluginTaskPermissionMode, isPluginTeamPlanWithinBudget, isPluginTeamWorkerPermissionMode, PLUGIN_IM_CONVERSATION_LABEL_MAX_CHARS } from '../../shared/pluginTasks.js';
 import { hasPluginTaskApproval, hasPluginTargetApproval } from './taskCapability.js';
 import {
   PLUGIN_ATTACHMENT_KINDS,
@@ -79,7 +79,7 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
     list: ['after', 'limit'],
     get: ['taskId'],
     requestWriteAccess: ['taskId', 'mode'],
-    startTeam: ['taskId'],
+    startTeam: ['taskId', 'workerPermissionMode'],
     getTeam: ['taskId'],
     setTeamPlan: ['taskId', 'plan'],
     releaseWorker: ['taskId', 'workerId', 'completedAt'],
@@ -96,7 +96,8 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
   if (value.mobilePageId !== undefined && (typeof value.mobilePageId !== 'string' || !/^[a-f0-9-]{36}$/.test(value.mobilePageId))) return false;
   if (Object.keys(value).some((key) => !['type', 'kind', 'mobilePageId', ...allowed[kind]].includes(key)))
     return false;
-  if (kind === 'requestWriteAccess' && value.mode !== undefined && !['acceptEdits', 'auto'].includes(String(value.mode))) return false;
+  if (kind === 'startTeam' && value.workerPermissionMode !== undefined && !isPluginTeamWorkerPermissionMode(value.workerPermissionMode)) return false;
+  if (kind === 'requestWriteAccess' && value.mode !== undefined && value.mode !== 'acceptEdits' && !isPluginTeamWorkerPermissionMode(value.mode)) return false;
   const requires = (key: string) => text(value[key], 128);
   if (value.imProject !== undefined && (!text(value.imProject, 4096) || (value.imProject as string).includes('\0'))) return false;
   if (kind === 'create' && value.imProject !== undefined &&
@@ -263,6 +264,11 @@ export async function handlePluginTaskRequest(
         messageRelay: true,
         autoTitle: true,
         createPermissionMode: true,
+        // startTeam admits Auto or Full access coordinators and an optional team-only
+        // workerPermissionMode; getTeam reports each Worker's permissionMode.
+        teamWorkerPermissions: true,
+        // requestWriteAccess also accepts mode 'bypassPermissions' (separate Full access confirmation).
+        fullAccessWriteRequest: true,
         // getRun returns optional preview.text while the run's own execution is streaming.
         runPreview: true,
         runProgress: true,

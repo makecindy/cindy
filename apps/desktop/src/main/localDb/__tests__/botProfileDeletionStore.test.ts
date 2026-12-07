@@ -42,7 +42,8 @@ describe('Bot profile deletion transaction', () => {
         id TEXT PRIMARY KEY,
         source TEXT NOT NULL,
         status TEXT NOT NULL,
-        updated_at INTEGER NOT NULL
+        updated_at INTEGER NOT NULL,
+        user_send_at INTEGER
       );
       CREATE TABLE bot_session_links (
         bot_id TEXT NOT NULL REFERENCES bot_profiles(id) ON DELETE CASCADE,
@@ -79,9 +80,9 @@ describe('Bot profile deletion transaction', () => {
       CREATE TABLE media_refs (id TEXT PRIMARY KEY, ref_kind TEXT NOT NULL, ref_id TEXT NOT NULL);
       INSERT INTO bot_profiles VALUES ('bot-1', 'archived'), ('bot-2', 'active'), ('bot-3', 'active');
       INSERT INTO sessions VALUES
-        ('canonical', 'bot', 'archived', 1),
-        ('route', 'bot', 'archived', 1),
-        ('ordinary', 'desktop', 'active', 1);
+        ('canonical', 'bot', 'archived', 1, NULL),
+        ('route', 'bot', 'archived', 1, NULL),
+        ('ordinary', 'desktop', 'active', 1, NULL);
       INSERT INTO messages VALUES ('message-1', 'canonical', 'Retained transcript');
       INSERT INTO bot_session_links VALUES
         ('bot-1', 'canonical'),
@@ -101,13 +102,13 @@ describe('Bot profile deletion transaction', () => {
     const deletion = { botId: 'bot-1', sessionIds: [], keepTaskHistory: false };
     const tx = vi.fn(h.tx!);
     h.tx = tx;
-    let attempt!: Promise<unknown>;
+    let rejection!: Promise<void>;
     // Hold the real lock so the account switch occurs before deletion can write.
     await withDefaultBotProvisioningLock(path.join(h.root, 'owner-a'), () => {}, async () => {
-      attempt = commitBotProfileDeletion(deletion);
+      rejection = expect(commitBotProfileDeletion(deletion)).rejects.toThrow('Account changed');
       h.owner = 'owner-b';
     });
-    await expect(attempt).rejects.toThrow('Account changed');
+    await rejection;
     expect(tx).not.toHaveBeenCalled();
     for (const owner of ['owner-a', 'owner-b']) {
       await expect(fs.access(path.join(h.root, owner, 'bots', '.initial-companion'))).rejects.toThrow();
@@ -228,7 +229,7 @@ describe('Bot profile deletion transaction', () => {
   });
 
   it('atomically detaches kept transcripts and removes the Profile', async () => {
-    await commitBotProfileDeletion({
+    const result = await commitBotProfileDeletion({
       botId: 'bot-1',
       sessionIds: ['canonical', 'route', 'canonical'],
       keepTaskHistory: true,
@@ -240,8 +241,14 @@ describe('Bot profile deletion transaction', () => {
       .toEqual({ id: 'other-ref' });
     expect(sqlite.prepare("SELECT source, status FROM sessions WHERE id = 'canonical'").get())
       .toEqual({ source: 'desktop', status: 'archived' });
+    // #16278 / #10688: never-used bot sessions stay source='bot' and are
+    // soft-deleted instead of becoming archived desktop tasks.
     expect(sqlite.prepare("SELECT source, status FROM sessions WHERE id = 'route'").get())
-      .toEqual({ source: 'desktop', status: 'archived' });
+      .toEqual({ source: 'bot', status: 'deleted' });
+    expect(result.sessionStates).toEqual([
+      { id: 'canonical', status: 'archived', source: 'desktop' },
+      { id: 'route', status: 'deleted', source: 'bot' },
+    ]);
     expect(sqlite.prepare('SELECT * FROM messages').all()).toEqual([
       { id: 'message-1', session_id: 'canonical', content: 'Retained transcript' },
     ]);
@@ -266,7 +273,7 @@ describe('Bot profile deletion transaction', () => {
   // Tier: behavior. Deleting a teammate left the tasks in its project (automation runs, tasks it opened
   // there) in the task list under a project that no longer exists (2026-11-10).
   it.each([true, false])('applies the keep-or-delete choice to the teammate project tasks (keep=%s)', async (keepTaskHistory) => {
-    sqlite.exec(`INSERT INTO sessions VALUES ('project-run', 'scheduler', 'active', 1), ('project-gone', 'desktop', 'deleted', 1)`);
+    sqlite.exec(`INSERT INTO sessions VALUES ('project-run', 'scheduler', 'active', 1, NULL), ('project-gone', 'desktop', 'deleted', 1, NULL)`);
     // DB behavior: profile deletion must remove drafts only for tasks it deletes,
     // including hidden group lanes even when ordinary history is kept.
     sqlite.exec("ALTER TABLE bot_session_links ADD COLUMN role TEXT; UPDATE bot_session_links SET role='group' WHERE session_id='route'");
@@ -275,12 +282,17 @@ describe('Bot profile deletion transaction', () => {
       sqlite.prepare('INSERT INTO mcp_app_view_states VALUES (?, ?, ?, ?, NULL, ?, ?)')
         .run('card-' + sessionId, sessionId, 'fixture', 'revision', '{"draft":"saved"}', 17);
     }
-    await commitBotProfileDeletion({
+    const result = await commitBotProfileDeletion({
       botId: 'bot-1', sessionIds: ['canonical', 'route'], keepTaskHistory, projectSessionIds: ['project-run', 'project-gone', 'canonical'],
     });
     expect(sqlite.prepare('SELECT session_id FROM mcp_app_view_states ORDER BY session_id').pluck().all())
       .toEqual(keepTaskHistory ? ['canonical', 'ordinary', 'project-run'] : ['ordinary']);
     const status = keepTaskHistory ? 'archived' : 'deleted';
+    expect(result.sessionStates).toEqual([
+      { id: 'canonical', status, source: 'desktop' },
+      { id: 'route', status: 'deleted', source: 'bot' },
+      { id: 'project-run', status, source: 'scheduler' },
+    ]);
     expect(sqlite.prepare("SELECT id, source, status FROM sessions WHERE id IN ('project-run', 'project-gone', 'ordinary') ORDER BY id").all())
       .toEqual([
         { id: 'ordinary', source: 'desktop', status: 'active' },

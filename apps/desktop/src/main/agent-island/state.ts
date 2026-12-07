@@ -9,10 +9,17 @@ import {
   type WorkingPhase,
 } from '@cindy/maker-shared';
 import {
+  isTerminalAgentErrorEvent,
+  parseOverloadError,
+  parseOverloadRetryProgress,
   parseReconnectAttemptMessage,
+  parseTerminalRateLimitRetryProgress,
+  TERMINAL_RATE_LIMIT_RETRY_REASON,
+  UPSTREAM_OVERLOAD_REASON,
   type AgentEvent,
   type InteractionRequest,
 } from '@cindy/maker-core';
+import { formatModelRecoveryAction, modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { DEFAULT_TOOL_ROW_WORDING, type ToolRowWording } from '@cindy/maker-shared/message-presentation';
 import { isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
@@ -130,6 +137,20 @@ interface ApplyAgentIslandEventOptions {
   /** Snapshot that permits this terminal error's paired completion event. */
   allowCompletionAfterTerminalError?: boolean;
 }
+
+interface AgentIslandRetryStrings {
+  retrying: string;
+  overload: string;
+  overloadWithoutCount: string;
+  rateLimit: string;
+}
+
+const DEFAULT_RETRY_STRINGS: AgentIslandRetryStrings = {
+  retrying: 'Retrying automatically',
+  overload: 'Model busy — retrying ({{attempt}}/{{maxAttempts}})…',
+  overloadWithoutCount: 'Model busy — retrying automatically…',
+  rateLimit: 'Rate limited — retrying ({{attempt}}/{{maxAttempts}})…',
+};
 
 interface AgentIslandSessionState {
   groupChat?: {
@@ -279,6 +300,7 @@ export interface AgentIslandState {
   compactCurrentSessionId: string | null;
   compactCurrentUntil: number | null;
   strings: AgentIslandStrings;
+  retryStrings: AgentIslandRetryStrings;
   /** 工具状态文案的措辞实现:默认共享包中文表,service 注入本地化版(lazy t())。 */
   toolWording: ToolRowWording;
   /**
@@ -361,6 +383,7 @@ export function createAgentIslandState(): AgentIslandState {
     compactCurrentSessionId: null,
     compactCurrentUntil: null,
     strings: { ...DEFAULT_AGENT_ISLAND_STRINGS },
+    retryStrings: DEFAULT_RETRY_STRINGS,
     toolWording: DEFAULT_TOOL_ROW_WORDING,
     remoteUnreadTerminals: new Map(),
     turnInboxPolicies: new Map(),
@@ -407,8 +430,9 @@ export function resetAgentIslandState(state: AgentIslandState): void {
   // toolWording 是注入的配置(非会话状态),reset 时保留,避免退回默认中文表。
 }
 
-export function setAgentIslandStrings(state: AgentIslandState, strings: AgentIslandStrings): void {
+export function setAgentIslandStrings(state: AgentIslandState, strings: AgentIslandStrings, retryStrings?: AgentIslandRetryStrings): void {
   state.strings = { ...strings };
+  if (retryStrings) state.retryStrings = retryStrings;
 }
 
 export function setAgentIslandToolWording(state: AgentIslandState, wording: ToolRowWording): void {
@@ -698,6 +722,10 @@ export function applyAgentIslandEvent(
   const parentToolUseId = asRecord(event.data)?.parentToolUseId;
   const foreground = event.turnScope !== 'background' && !(typeof parentToolUseId === 'string' && isSubagentParentToolUseId(parentToolUseId));
   if (event.type === 'thinking' && !foreground) return false;
+  const isRetryNotice = event.type === 'error' && !isTerminalAgentErrorEvent(event);
+  // A notice describes work owned by an active turn. It cannot start a turn
+  // or replace the generation used by an in-flight attention clear.
+  if (isRetryNotice && (!foreground || !state.sessions.get(meta.sessionId)?.running)) return false;
   const assistantText = event.type === 'text' ? assistantTextFromEvent(event) : null;
   if (event.type === 'text' && !assistantText) return false;
   // A plugin engine's work after its turn shows only while the background-work signal holds
@@ -710,6 +738,7 @@ export function applyAgentIslandEvent(
   applyMeta(session, meta);
   if (event.type === 'compact_boundary') {
     if (!foreground || !session.running || session.workingPhase !== 'compacting') return false;
+    session.reconnectStatus = null;
     session.workingPhase = 'thinking';
     touchSessionActivity(session, now);
     return true;
@@ -717,12 +746,16 @@ export function applyAgentIslandEvent(
   if (event.type === 'thinking') {
     // Observe only the event kind. Repeated reasoning deltas neither change
     // public status nor wake the roster/resource subscribers.
-    if (!session.running || session.workingPhase === 'thinking' || session.workingPhase?.startsWith('reviewing-')) return false;
+    if (!session.running || session.workingPhase?.startsWith('reviewing-')) return false;
+    const recovered = session.reconnectStatus !== null && Boolean(assistantTextFromEvent(event)?.trim());
+    if (session.workingPhase === 'thinking' && !recovered) return false;
+    if (recovered) session.reconnectStatus = null;
     session.workingPhase = 'thinking';
     touchSessionActivity(session, now);
     return true;
   }
-  if (event.type !== 'error') {
+  if (foreground && event.type !== 'error'
+    && (event.type !== 'status' || asRecord(event.data)?.isRunning === false)) {
     session.reconnectStatus = null;
   }
   touchSessionActivity(session, now);
@@ -799,9 +832,8 @@ export function applyAgentIslandEvent(
       ? formatIslandToolDetail(toolName, toolInput, { wording: state.toolWording }, data ?? undefined)
       : firstNonEmptyString(data?.description, data?.toolDescription);
     markSessionRunning(state, session, now);
-    if (toolUseId) {
-      dismissPendingInteraction(state, session, toolUseId, now, { requirePending: true });
-    }
+    // Claude Code may report the assistant's tool_use after canUseTool has
+    // requested confirmation for the same ID. Only dismissal/result settles it.
     if (session.pendingInteractionIds.size > 0) {
       session.currentToolUseId = null;
       session.toolDetailUntil = null;
@@ -888,21 +920,8 @@ export function applyAgentIslandEvent(
 
   if (event.type === 'error') {
     const data = asRecord(event.data);
-    const isTerminal = typeof data?.isTerminal === 'boolean'
-      ? data.isTerminal
-      : typeof data?.willRetry === 'boolean'
-        ? !data.willRetry
-        : true;
-    if (!isTerminal) {
-      const message = typeof data?.message === 'string' ? data.message : '';
-      const reconnectAttempt = parseReconnectAttemptMessage(message);
-      session.reconnectStatus = reconnectAttempt
-        ? formatReconnectStatus(
-            state.strings.networkReconnecting,
-            reconnectAttempt.attempt,
-            reconnectAttempt.maxAttempts,
-          )
-        : null;
+    if (isRetryNotice) {
+      session.reconnectStatus = formatIslandRetryStatus(state, data);
       return true;
     }
     session.reconnectStatus = null;
@@ -3589,6 +3608,33 @@ function formatReconnectStatus(template: string, attempt: number, maxAttempts: n
   return template
     .replaceAll('{{attempt}}', String(attempt))
     .replaceAll('{{maxAttempts}}', String(maxAttempts));
+}
+
+function formatIslandRetryStatus(state: AgentIslandState, data: ReturnType<typeof asRecord>): string | null {
+  const message = typeof data?.message === 'string' ? data.message : '';
+  // The active-turn guard already admitted this non-terminal event. Keep
+  // the explicit transport marker even if its last diagnostic was a 401.
+  const reconnect = parseReconnectAttemptMessage(message);
+  if (reconnect) {
+    return formatReconnectStatus(state.strings.networkReconnecting, reconnect.attempt, reconnect.maxAttempts);
+  }
+  const reason = typeof data?.reason === 'string' ? data.reason : undefined;
+  const retry = readModelRequestRetry(data);
+  if (!retry && data?.willRetry === true) return null;
+  const counts = modelRetryCounts(retry?.attempt, retry?.maxAttempts);
+  const rateLimit = parseTerminalRateLimitRetryProgress(message, reason)
+    ?? (reason === TERMINAL_RATE_LIMIT_RETRY_REASON ? counts : null);
+  if (rateLimit) return formatReconnectStatus(state.retryStrings.rateLimit, rateLimit.attempt, rateLimit.maxAttempts);
+  const status = typeof data?.errorStatus === 'number' ? data.errorStatus : undefined;
+  const codexErrorInfo = typeof data?.codexErrorInfo === 'string' ? data.codexErrorInfo : undefined;
+  const overload = parseOverloadRetryProgress(message);
+  if (overload || (retry && (reason === UPSTREAM_OVERLOAD_REASON || parseOverloadError(message, status, codexErrorInfo)))) {
+    const progress = overload ?? counts;
+    return progress
+      ? formatReconnectStatus(state.retryStrings.overload, progress.attempt, progress.maxAttempts)
+      : state.retryStrings.overloadWithoutCount;
+  }
+  return retry ? formatModelRecoveryAction({ recoveryAction: 'retry', ...retry }, true, () => state.retryStrings.retrying) : null;
 }
 
 function truncateInlineText(text: string, maxLength: number): string {

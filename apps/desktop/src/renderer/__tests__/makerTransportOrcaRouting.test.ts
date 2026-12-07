@@ -72,6 +72,8 @@ describe('orcaWorkflowsFor 路由', () => {
     await orca.endTeam('lead');
     await orca.getCollaborationSettings();
     await orca.listExecutionDevices();
+    await orca.projectContext('lead');
+    await orca.projectContext('lead', '/other');
 
     expect(invoke).toHaveBeenCalledWith('dev-1', 'local-db:orca-workflows:list-workers-by-lead', ['lead']);
     expect(invoke).toHaveBeenCalledWith('dev-1', 'local-db:orca-workflows:get-by-lead', ['lead']);
@@ -84,6 +86,8 @@ describe('orcaWorkflowsFor 路由', () => {
     expect(invoke).toHaveBeenCalledWith('dev-1', 'maker:team:end', ['lead']);
     expect(invoke).toHaveBeenCalledWith('dev-1', 'maker:collaboration-settings:get', []);
     expect(invoke).toHaveBeenCalledWith('dev-1', 'maker:orca:execution-devices', []);
+    expect(invoke).toHaveBeenCalledWith('dev-1', 'maker:worker:project-context', ['lead']);
+    expect(invoke).toHaveBeenCalledWith('dev-1', 'maker:worker:project-context', ['lead', '/other']);
     // 注:setCollaborationSetting / create / addWorker / updateWorkerStatus 刻意不在远程可路由集
     // (channel 不在 allowlist、无远程调用方);本机走 window.electronAPI.localDb.orcaWorkflows。
   });

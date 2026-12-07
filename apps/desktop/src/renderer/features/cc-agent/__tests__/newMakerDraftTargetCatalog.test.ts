@@ -32,7 +32,7 @@ import {
 } from '../deviceLinkDraftDefaults';
 import { isSameNewMakerDevice } from '../lib/newMakerRouteState';
 import { isCloudDeviceId } from '@cindy/device-link';
-import { rememberRemoteDraftDefaults } from '../remoteDraftDefaultsCache';
+import { getRemoteDraftEngineConfirmation, rememberRemoteDraftDefaults } from '../remoteDraftDefaultsCache';
 
 // Run the real async project-selection and target-transition callbacks. Only their
 // React setters and IPC are replaced; catalog parsing and effort resolution stay real.
@@ -180,7 +180,7 @@ function harness(options: {
     agentCatalogProviders: [provider('source', ['low'])],
     isSameNewMakerDevice, normalizeDbAgentKind, resolveDeviceLinkDraftDefaults,
     parseDeviceProvidersPayload, extractIpcError, patchDraft, setRemoteDraftState,
-    rememberRemoteDraftDefaults, wtPreferenceTransactionRef: { current: null },
+    getRemoteDraftEngineConfirmation, rememberRemoteDraftDefaults, wtPreferenceTransactionRef: { current: null },
     window: { electronAPI: { deviceLink: { invoke } } },
     setDlSel: (next: DeviceLinkDraftSelection | null | ((prev: DeviceLinkDraftSelection | null) => DeviceLinkDraftSelection | null)) => {
       current = typeof next === 'function' ? next(current) : next;
@@ -204,7 +204,8 @@ function harness(options: {
     setWtBaseRepo: vi.fn(), setWtSourceBranch: vi.fn(), setWtSupportsRecoveryKeyDiscard: vi.fn(),
     setWtConfirmedIneligible: vi.fn(), setWtPreferenceSaving: vi.fn(),
     setWtOneOff: vi.fn(), setWtExistingWorktree: vi.fn(), setWtUseMainOnce: vi.fn(),
-    setRemoteDraftPluginEngine: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+    setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+    confirmedEngineRef: { current: null }, setConfirmedEngine: vi.fn(),
     prepareLocalWorkdirModelRestore: () => ({ draftFields: {} }),
   };
   const applyDraftTarget = callback<(request: unknown) => void>('applyDraftTarget', bindings);
@@ -476,10 +477,10 @@ describe('Agent location chosen on a controlled new-task draft', () => {
     const select = callback<(selection: unknown) => void>('handleUnifiedDraftSelect', {
       localModelIssue: null, localAlternate: null, setAlternateModel: vi.fn(), usesDeviceCatalog: true,
       setDraftFavoriteAnchor: vi.fn(), getDraft: () => ({}), switchVendor: vi.fn(), setDlSel: vi.fn(),
-      setRemoteDraftPluginEngine: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+      setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
       clearPendingLocalWorkdirModelRestore: vi.fn(), rememberLocalWorkdirModelChoice: vi.fn(),
       normalizeDbAgentKind, dbToMakerAgentKind, modelCatalogKey, patchDraft,
-      effectiveAgentDeviceId: undefined, isDeviceLinkDraft: true, deviceLinkInitial: null,
+      effectiveAgentDeviceId: undefined, effectiveDeviceLinkDeviceId: 'task-device', isDeviceLinkDraft: true, deviceLinkInitial: null,
       controlledModelRoute: { catalogHostDeviceId: 'task-device' },
       dlRuntimeTouchedRef, dlExplicitChoiceRef: { current: false },
       dlSeedKeyRef, dlSeedCapabilitiesRef: { current: null },
@@ -1602,7 +1603,7 @@ describe('the remote draft holder follows the displayed model', () => {
     const select = callback<(selection: unknown) => void>('handleUnifiedDraftSelect', {
       ...bindings, localModelIssue: null, localAlternate: null, setAlternateModel: vi.fn(),
       setDraftFavoriteAnchor: vi.fn(), getDraft: () => ({}), switchVendor: vi.fn(),
-      setRemoteDraftPluginEngine: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+      setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
       clearPendingLocalWorkdirModelRestore: vi.fn(), rememberLocalWorkdirModelChoice: vi.fn(),
       normalizeDbAgentKind, dbToMakerAgentKind, setDlSel: vi.fn(), patchDraft: vi.fn(),
       catalogDeviceId: 'target-device', usesDeviceCatalog: true,
@@ -1616,7 +1617,7 @@ describe('the remote draft holder follows the displayed model', () => {
     });
     expect(bindings.invoke).toHaveBeenCalledWith('target-device', 'maker:apply-new-maker-draft-pref', [{
       agent: 'codex', providerId: 'new-source', modelId: 'new-model', active: true, fast: false,
-      markModelChoice: explicit, ...(explicit ? { selectDraftAgent: true } : {}),
+      markModelChoice: explicit, ...(explicit ? { selectDraftAgent: true, modelGroup: null } : {}),
     }]);
   });
 
@@ -1642,11 +1643,11 @@ describe('the remote draft holder follows the displayed model', () => {
           hasFastMode: false, effortLevels: [], permissionModes: [],
         } satisfies AgentCapabilities,
         deviceDraftDefaults: null, capabilityAgentKind: 'pi', agentCatalogProviders: [],
-        catalogDeviceId: deviceId, effectiveDeviceLinkDeviceId: deviceId,
+        isDeviceLinkDraft: true, catalogDeviceId: deviceId, effectiveDeviceLinkDeviceId: deviceId,
         resolveDeviceLinkDraftDefaults, setDlSel: vi.fn(), pushActiveDraftPref,
         dlSel: staleHolder, deviceLinkInitial: staleHolder, isCloudDeviceId,
         markDefaultTupleCustomized: vi.fn(), patchActiveTuplePrefs: vi.fn(),
-        setRemoteDraftPluginEngine: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+        setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
       clearPendingLocalWorkdirModelRestore: vi.fn(), rememberLocalWorkdirModelChoice: vi.fn(), localAlternate: null,
       });
     handleModelDidChange('shared-model');
@@ -1764,7 +1765,9 @@ describe('the seeded source is pinned only by an explicit model or source choice
       pushActiveDraftPref: vi.fn(),
       activePluginEngine: null,
       dlPluginEngine: null,
-      setRemoteDraftPluginEngine: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+      isDeviceLinkDraft: false,
+      effectiveDeviceLinkDeviceId: undefined,
+      setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
       clearPendingLocalWorkdirModelRestore: vi.fn(), rememberLocalWorkdirModelChoice: vi.fn(),
     };
     // 显式来源(用户为这个目标**明确选过**的那家)。没有显式选择时是 null。

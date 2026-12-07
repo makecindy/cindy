@@ -1,6 +1,6 @@
 import type { DownloadProgress } from './downloadProgress';
 import type { GhostManifest, InstalledGhost } from './ghost';
-import type { GhostReadmeContent, PluginCatalogCounts, PluginDownloadStatistics, PluginIconMetadata, PluginUsageStatistics, PluginRatingStatistics } from '@cindy/plugin-protocol';
+import type { GhostReadmeContent, PluginCatalogCounts, PluginDownloadStatistics, PluginIconMetadata, PluginUsageStatistics, PluginRatingStatistics, PluginInstallSource } from '@cindy/plugin-protocol';
 import { hasUserVisibleText } from './visibleText.js';
 
 
@@ -40,6 +40,7 @@ export interface PluginMarketItem {
   description: string | null;
   author: string | null;
   /** Display identity from verified public publishing; never grants runtime trust. */
+  marketCategory?: string;
   publisherKind?: 'official' | 'personal' | null;
   /** Main verified a public installation's market origin; attribution spans versions. */
   installedAuthor?: string | null;
@@ -95,6 +96,8 @@ export interface PluginMarketItem {
    * 不能据此推断可以静默更新。
    */
   updateRequiresConsent?: true;
+  /** 用户已选择「任务结束后更新」，当前等待该插件运行中的引擎任务回合归零后自动落位。 */
+  updateScheduled?: true;
 }
 /** 市场快照。服务不可用时 renderer 保留本地插件并只展示非阻断提示。 */
 export interface PluginMarketSnapshot {
@@ -266,6 +269,20 @@ export type PluginMarketLocalIconResult =
   | (PluginMarketLocalIconRequest & { status: 'loaded'; dataUrl: string })
   | (PluginMarketLocalIconRequest & { status: 'missing' | 'retryable' });
 
+const PLUGIN_MARKET_INSTALL_ENTRIES = [
+  'market_home_recommendation', 'market_list', 'market_search', 'market_detail_related',
+  'market_detail', 'task_scene_recommendation', 'composer_plugin_suggestion', 'composer_skill_setup',
+  'official_model_setup', 'gemini_subscription_setup', 'computer_use_guide', 'live_screen_guide',
+  'schedule_recovery_guide', 'retired_feature_replacement', 'market_share',
+] as const satisfies readonly PluginInstallSource[];
+
+/** Clicked surface only. The executing Host classifies updates, reinstallation and distribution. */
+export type PluginMarketInstallEntry = (typeof PLUGIN_MARKET_INSTALL_ENTRIES)[number];
+
+export function isPluginMarketInstallEntry(value: unknown): value is PluginMarketInstallEntry {
+  return typeof value === 'string' && (PLUGIN_MARKET_INSTALL_ENTRIES as readonly string[]).includes(value);
+}
+
 export interface PluginMarketInstallOptions {
   /** 用户点击时看到的目标 release；Main 会在下载前重新核对。 */
   expectedReleaseId: string;
@@ -277,11 +294,13 @@ export interface PluginMarketInstallOptions {
   expectedInstalledApproval?: string;
   /** 仅详情页上用户明确点击“替换”时为 true；更新和批量更新不得切换来源。 */
   allowSourceReplacement?: boolean;
+  installSource?: PluginMarketInstallEntry;
 }
 
-/** 市场安装成功后返回已落位插件。 */
+/** 市场安装成功后返回已落位插件；deferred 表示已安排在运行中的引擎任务结束后自动更新。 */
 export interface PluginMarketInstallResult {
   ghost: InstalledGhost;
+  deferred?: true;
 }
 
 /**
@@ -294,6 +313,8 @@ export interface PluginMarketInstallProgress {
   download: DownloadProgress;
   /** The verified package is waiting for the user to confirm its permissions. */
   awaitingConsent?: true;
+  /** A scheduled update failed after the initial install request had already returned. */
+  deferredFailurePluginName?: string;
 }
 
 /* ------------------------------------------------------------------------ */

@@ -830,7 +830,7 @@ export interface BotsCreateChannelLaneArgs {
 }
 
 /**
- * 主人私聊里的话题(`role = 'thread'`)。根消息必须是这位伙伴当前主任务里可见的
+ * 本人私聊里的话题(`role = 'thread'`)。根消息必须是这位伙伴当前主任务里可见的
  * user / assistant 消息;`routeKey` 由调用方按 `botDmThreadRouteKey` 生成。
  */
 export interface BotsCreateThreadLaneArgs {
@@ -1464,6 +1464,18 @@ export type DbTxArgsByName = {
   'session.importShare': SessionImportShareArgs;
 };
 
+export type BotProfileDeletionSessionState = {
+  id: string;
+  status: 'archived' | 'deleted';
+  source: string;
+};
+
+export type BotsDeleteProfileResult = {
+  sessionIds: string[];
+  status: 'archived' | 'deleted';
+  sessionStates: BotProfileDeletionSessionState[];
+};
+
 export type DbTxResultByName = {
   'pluginTasks.createPage': void;
   'pluginTasks.updatePage': ReturnType<typeof import('../../worker/opHandlers/pluginPageRegistration.js').updatePluginPage>;
@@ -1530,7 +1542,7 @@ export type DbTxResultByName = {
   'bots.resumeLifecycle': undefined;
   'bots.archiveLifecycle': { sessions: number };
   'bots.retireCloudCopy': { changed: boolean };
-  'bots.deleteProfile': { sessionIds: string[]; status: 'archived' | 'deleted' };
+  'bots.deleteProfile': BotsDeleteProfileResult;
   'bots.prepareProfileDeletion': undefined;
   'bots.reconcileLanePermission': { mode: string | null; changed: boolean; canonicalSessionId?: string };
   'bots.persistSessionPermission': { updated: boolean };

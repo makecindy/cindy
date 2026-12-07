@@ -170,6 +170,25 @@ test('a model response that arrives during a desktop hold leaves the pricing fil
   assert.equal((await usagePricing.getGatewayModelPricing())?.xd?.['claude-sonnet-4']?.inputPerMtok, 6);
 });
 
+// Rule: while a desktop holds the profile, an account boundary may drop the previous account's
+// prices from memory but must not rewrite the price snapshot (a settings GET can reach it).
+// Minimal input: one priced round, then replaceGatewayModelPricing([], owner, { persist: false }).
+// Tier: unit through the Host pricing instance with a temporary profile.
+test('a memory-only boundary reset clears the prices without rewriting the snapshot', async t => {
+  const env = setup(t, 'pricing-owner-memory-reset');
+  const usagePricing = env.pricing();
+  env.rounds.push(PRICED);
+  await env.list(env.catalog(usagePricing));
+  await env.settle();
+  assert.ok((await usagePricing.getGatewayModelPricing())?.xd, 'the account starts with its prices');
+  const written = fs.readFileSync(env.cacheFile, 'utf8');
+
+  usagePricing.replaceGatewayModelPricing([], 'pricing-owner-memory-reset', { persist: false });
+  assert.deepEqual(await usagePricing.getGatewayModelPricing(), {}, 'the previous prices no longer answer');
+  await env.settle();
+  assert.equal(fs.readFileSync(env.cacheFile, 'utf8'), written, 'the profile snapshot is untouched');
+});
+
 test('a fresh Host process restores the price snapshot from its profile before any round', async t => {
   const env = setup(t, 'pricing-owner-restart');
   const before = env.pricing();
@@ -223,7 +242,7 @@ for (const state of ['failed', 'disabled']) {
       request: async () => respond(),
       // As main.ts: the status the Host publishes also goes to the catalog.
       publish: status => listProviders.noteCredentialStatus(status),
-      onKeyChanged: () => {},
+      onKeyChanged: () => {}, isProfileHeld: () => false, profileHoldGeneration: () => 0,
     });
     t.after(() => access.close());
     assert.equal((await access.start()).state, 'ok');

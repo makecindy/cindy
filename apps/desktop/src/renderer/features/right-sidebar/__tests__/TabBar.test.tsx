@@ -234,6 +234,48 @@ describe('TabStrip 中键关闭 tab', () => {
 });
 
 describe('TabStrip 拖拽重排', () => {
+  // The actual SortableJS gesture path must let a slightly unsteady click reach
+  // the topic button, while still claiming a deliberate drag from that button.
+  it('activates a group topic after slight pointer movement but not after a drag', () => {
+    vi.useFakeTimers();
+    try {
+      const onActivate = vi.fn();
+      const topic = { id: 'topic', kind: 'group-thread', state: null } as const;
+      render(
+        <StripWithMenu
+          tabs={[...TABS, topic]}
+          activeTabId={null}
+          onActivate={onActivate}
+          onClose={vi.fn()}
+          onReorder={vi.fn()}
+        />,
+      );
+      const button = screen.getByRole('button', { name: 'bots.groupChat.server.topic' });
+      const sortable = Sortable.get(button.closest('[data-sortable-id]')!.parentElement!);
+      const pointer = (type: string, clientX: number, buttons: number) => {
+        const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, buttons });
+        Object.defineProperty(event, 'pointerType', { value: 'mouse' });
+        fireEvent(button, event);
+      };
+      const gesture = (movement: number) => {
+        pointer('pointerdown', 100, 1);
+        pointer('pointermove', 100 + movement, 1);
+        act(() => vi.advanceTimersByTime(1));
+        const dragging = Sortable.active === sortable;
+        pointer('pointerup', 100 + movement, 0);
+        fireEvent.click(button);
+        return dragging;
+      };
+
+      expect(gesture(5)).toBe(false);
+      expect(onActivate).toHaveBeenCalledExactlyOnceWith('topic');
+      expect(gesture(12)).toBe(true);
+      expect(onActivate).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('drop 后按新顺序上报全部 tab id,并让 React 保持 DOM 唯一写入者', () => {
     const { onReorder } = renderStrip();
     const firstRow = document.querySelector<HTMLElement>('[data-sortable-id="tab-file"]');

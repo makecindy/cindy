@@ -275,6 +275,7 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
         }
         if (remote?.ticket && submittedDraft && entry.remoteDraft === submittedDraft) {
           entry.remoteDraft = undefined;
+          entry.pendingSubmittedHandoff = undefined;
         }
         const slot = slotRef.current;
         if (isRemote) {

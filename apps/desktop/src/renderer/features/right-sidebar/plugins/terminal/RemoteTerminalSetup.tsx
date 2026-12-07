@@ -34,13 +34,16 @@ export function RemoteTerminalSetup(props: TabKindBodyProps<TerminalState>) {
   }), [ctx.sessionId, ctx.deviceLinkDeviceId]);
   const [setup, setSetup] = useState<
     | { phase: 'terminal'; ticket?: string; userInitiated?: boolean }
-    | { phase: 'prepare'; connection?: RemoteTerminalConnection; editing?: boolean; userInitiated?: boolean }
+    | { phase: 'prepare'; connection?: RemoteTerminalConnection; editing?: boolean; userInitiated?: boolean; restoringSubmission?: boolean }
     | { phase: 'handoff' }
     | { phase: 'form'; description: RemoteTerminalDescription }
     | { phase: 'error'; connection?: RemoteTerminalConnection; editing?: boolean; userInitiated?: boolean; handoff?: boolean }
   >(() => {
     const preparation = prepareState();
-    return preparation.editing || (preparation.connection && !getXtermExit(ctx.tabId)) ? preparation : { phase: 'terminal' };
+    if (preparation.editing) return preparation;
+    if (preparation.connection && entry.pendingSubmittedHandoff) return preparation;
+    if (preparation.connection && !getXtermExit(ctx.tabId)) return { ...preparation, restoringSubmission: true };
+    return { phase: 'terminal' };
   });
 
   useLayoutEffect(() => onTerminalDraftHandoff(ctx.tabId, draft => {
@@ -62,7 +65,6 @@ export function RemoteTerminalSetup(props: TabKindBodyProps<TerminalState>) {
     const preparingEntry = getOrCreateXterm(ctx.tabId);
     const releaseEntry = retainXtermEntry(ctx.tabId, preparingEntry);
     const revision = preparingEntry.ptyAttachmentRevision;
-    const previousExit = getXtermExit(ctx.tabId);
     let cancelled = false;
     const retryAfterClose = () => {
       // Invalidate the old request synchronously, before React runs cleanup.
@@ -73,11 +75,8 @@ export function RemoteTerminalSetup(props: TabKindBodyProps<TerminalState>) {
     preparingEntry.closeCancelledListeners.add(retryAfterClose);
     const isCurrent = () => !cancelled && !preparingEntry.closing && getXterm(ctx.tabId) === preparingEntry
       && (setup.phase === 'handoff' || preparingEntry.ptyAttachmentRevision === revision);
-    const didExitWhileRestoring = () => {
-      if (setup.phase !== 'prepare' || !setup.connection || setup.userInitiated) return false;
-      const exit = getXtermExit(ctx.tabId);
-      return exit !== null && exit !== previousExit;
-    };
+    const didExitWhileRestoring = () => setup.phase === 'prepare' && setup.restoringSubmission
+      && !preparingEntry.pendingSubmittedHandoff && getXtermExit(ctx.tabId) !== null;
     const prepare = async () => {
       if (setup.phase === 'handoff') {
         await releaseXtermConnection(ctx.tabId, () => undefined);
@@ -117,6 +116,7 @@ export function RemoteTerminalSetup(props: TabKindBodyProps<TerminalState>) {
   const connectionDisposed = useCallback(() => {
     if (getXterm(ctx.tabId) !== entry || entry.closing) return;
     entry.remoteDraft = { contextKey: draftKey, submitted: false };
+    entry.pendingSubmittedHandoff = undefined;
   }, [ctx.tabId, entry, draftKey]);
   const editConnection = useCallback(() => {
     setSetup({ phase: 'prepare', editing: true });
@@ -149,6 +149,7 @@ export function RemoteTerminalSetup(props: TabKindBodyProps<TerminalState>) {
       </div>}
       {setup.phase === 'form' && <ConnectionForm description={setup.description} initialConnection={entry.remoteDraft?.contextKey === draftKey ? entry.remoteDraft.connection : undefined} entry={entry} draftKey={draftKey} onConnect={(connection) => {
         entry.remoteDraft = { contextKey: draftKey, connection, submitted: true };
+        entry.pendingSubmittedHandoff = undefined;
         setSetup({ phase: 'prepare', connection, userInitiated: true });
       }} />}
     </div>

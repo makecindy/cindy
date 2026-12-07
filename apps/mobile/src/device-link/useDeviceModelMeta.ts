@@ -8,27 +8,45 @@
  */
 import { useEffect, useState } from 'react';
 
+import { useDeviceLink } from './DeviceLinkContext';
 import type { MobileModelPricingMap } from './mobileMakerTransport';
 import {
   fetchDeviceApiKeyStatus,
   fetchDeviceModelPricing,
   getCachedDeviceApiKeyStatus,
   getCachedDeviceModelPricing,
+  subscribeDeviceApiKeyStatus,
+  subscribeDeviceModelPricing,
   type DeviceApiKeyStatus,
 } from './deviceModelMetaCache';
+import { revokedDevicesStore, useRevokedDevices } from './revokedDevicesStore';
 import { useMobileMakerTransport } from './useMobileMakerTransport';
 
 export type { DeviceApiKeyStatus } from './deviceModelMetaCache';
 
-/** 被控端视角的模型单价表;null = 还没拿到 / 拉不到(消费方隐藏价格)。 */
-export function useDeviceModelPricing(deviceId?: string): MobileModelPricingMap | null {
+/** 被控端视角的模型单价表;null = 还没拿到 / 拉不到(消费方隐藏价格)。enabled=false 时不发 RPC(命中缓存仍返回缓存)。 */
+export function useDeviceModelPricing(deviceId?: string, enabled = true): MobileModelPricingMap | null {
   const maker = useMobileMakerTransport(deviceId ?? '');
+  const { status, connectionEpoch } = useDeviceLink(deviceId);
+  const revokedDevices = useRevokedDevices();
+  const revoked = !!deviceId && revokedDevices.has(deviceId);
+  const [evictRevision, setEvictRevision] = useState(0);
   const [pricing, setPricing] = useState<MobileModelPricingMap | null>(
-    deviceId ? getCachedDeviceModelPricing(deviceId) ?? null : null,
+    deviceId && !revoked ? getCachedDeviceModelPricing(deviceId) ?? null : null,
   );
 
   useEffect(() => {
-    if (!deviceId) {
+    if (!deviceId) return;
+    return subscribeDeviceModelPricing(deviceId, (reason) => {
+      setPricing(getCachedDeviceModelPricing(deviceId) ?? null);
+      if (reason === 'evict' && !revokedDevicesStore.has(deviceId)) {
+        setEvictRevision((rev) => rev + 1);
+      }
+    });
+  }, [deviceId]);
+
+  useEffect(() => {
+    if (!deviceId || revoked) {
       setPricing(null);
       return;
     }
@@ -37,28 +55,43 @@ export function useDeviceModelPricing(deviceId?: string): MobileModelPricingMap 
       setPricing(cached);
       return;
     }
-    let cancelled = false;
     setPricing(null);
+    if (!enabled || status !== 'online') return;
+    let cancelled = false;
     void fetchDeviceModelPricing(deviceId, () => maker.getModelPricing()).then((res) => {
-      if (!cancelled) setPricing(res ?? null);
+      if (!cancelled && res !== undefined) setPricing(res);
     });
     return () => {
       cancelled = true;
     };
-  }, [deviceId, maker]);
+  }, [deviceId, enabled, maker, status, connectionEpoch, evictRevision, revoked]);
 
   return pricing;
 }
 
-/** 被控端网关 API key presence;'unknown' = 还没拿到 / 拉不到(消费方不置灰折扣版)。 */
-export function useDeviceApiKeyStatus(deviceId?: string): DeviceApiKeyStatus {
+/** 被控端网关 API key presence;'unknown' = 还没拿到 / 拉不到(消费方不置灰折扣版)。enabled=false 时不发 RPC(命中缓存仍返回缓存)。 */
+export function useDeviceApiKeyStatus(deviceId?: string, enabled = true): DeviceApiKeyStatus {
   const maker = useMobileMakerTransport(deviceId ?? '');
+  const { status: linkStatus, connectionEpoch } = useDeviceLink(deviceId);
+  const revokedDevices = useRevokedDevices();
+  const revoked = !!deviceId && revokedDevices.has(deviceId);
+  const [evictRevision, setEvictRevision] = useState(0);
   const [status, setStatus] = useState<DeviceApiKeyStatus>(
-    deviceId ? getCachedDeviceApiKeyStatus(deviceId) ?? 'unknown' : 'unknown',
+    deviceId && !revoked ? getCachedDeviceApiKeyStatus(deviceId) ?? 'unknown' : 'unknown',
   );
 
   useEffect(() => {
-    if (!deviceId) {
+    if (!deviceId) return;
+    return subscribeDeviceApiKeyStatus(deviceId, (reason) => {
+      setStatus(getCachedDeviceApiKeyStatus(deviceId) ?? 'unknown');
+      if (reason === 'evict' && !revokedDevicesStore.has(deviceId)) {
+        setEvictRevision((rev) => rev + 1);
+      }
+    });
+  }, [deviceId]);
+
+  useEffect(() => {
+    if (!deviceId || revoked) {
       setStatus('unknown');
       return;
     }
@@ -67,15 +100,16 @@ export function useDeviceApiKeyStatus(deviceId?: string): DeviceApiKeyStatus {
       setStatus(cached);
       return;
     }
-    let cancelled = false;
     setStatus('unknown');
+    if (!enabled || linkStatus !== 'online') return;
+    let cancelled = false;
     void fetchDeviceApiKeyStatus(deviceId, () => maker.getApiKeyPresent()).then((res) => {
-      if (!cancelled) setStatus(res ?? 'unknown');
+      if (!cancelled && res !== undefined) setStatus(res);
     });
     return () => {
       cancelled = true;
     };
-  }, [deviceId, maker]);
+  }, [deviceId, enabled, maker, linkStatus, connectionEpoch, evictRevision, revoked]);
 
   return status;
 }

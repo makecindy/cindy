@@ -142,13 +142,18 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(mobileUi.runner_full, false);
 
 	// Mobile -> Desktop cross-app paths trigger Desktop full while keeping Host skipped.
-	const mobileCross = classifyCiChanges(["apps/mobile/src/plugins/pluginOauthCrypto.ts"]);
-	assert.equal(mobileCross.client, true);
-	assert.equal(mobileCross.mobile_unit, true);
-	assert.equal(mobileCross.desktop_unit_mode, "full");
-	assert.equal(mobileCross.desktop_main_typecheck, true);
-	assert.equal(mobileCross.desktop_renderer_typecheck, true);
-	assert.equal(mobileCross.host, false);
+	for (const file of [
+		"apps/mobile/src/plugins/pluginOauthCrypto.ts",
+		"apps/mobile/src/session/sessionRightStatus.ts",
+	]) {
+		const mobileCross = classifyCiChanges([file]);
+		assert.equal(mobileCross.client, true, file);
+		assert.equal(mobileCross.mobile_unit, true, file);
+		assert.equal(mobileCross.desktop_unit_mode, "full", file);
+		assert.equal(mobileCross.desktop_main_typecheck, true, file);
+		assert.equal(mobileCross.desktop_renderer_typecheck, true, file);
+		assert.equal(mobileCross.host, false, file);
+	}
 
 	const mobileDeviceLink = classifyCiChanges(["apps/mobile/src/device-link/rehydrate.ts"]);
 	assert.equal(mobileDeviceLink.desktop_unit_mode, "full");

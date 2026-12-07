@@ -2,12 +2,20 @@ import { copilotModelsUrl, PROVIDER_MODEL_CATALOG, type RoutingDescriptor } from
 import type { RequestTransformCtx, RoutingDecision } from '@cindy/anthropic-compat-proxy';
 
 // These public client defaults belong to the Copilot connection across inference APIs.
-const copilotInferenceHeaders = PROVIDER_MODEL_CATALOG.providers['github-copilot']
-  ?.find(row => row.execution.pi.headers && Object.keys(row.execution.pi.headers).length)?.execution.pi.headers;
+let cachedCopilotInferenceHeaders: Record<string, string> | undefined | null = null;
+function getCopilotInferenceHeaders(): Record<string, string> | undefined {
+  if (cachedCopilotInferenceHeaders === null) {
+    cachedCopilotInferenceHeaders = PROVIDER_MODEL_CATALOG.providers['github-copilot']
+      ?.find(row => row.execution.pi.headers && Object.keys(row.execution.pi.headers).length)?.execution.pi.headers;
+  }
+  return cachedCopilotInferenceHeaders;
+}
 
 /** Fill only missing inference headers on the official account API. */
 export function withCopilotInferenceHeaders(upstream: string, headers: Record<string, string> = {}): Record<string, string> {
-  if (!copilotModelsUrl(upstream) || !copilotInferenceHeaders) return headers;
+  if (!copilotModelsUrl(upstream)) return headers;
+  const copilotInferenceHeaders = getCopilotInferenceHeaders();
+  if (!copilotInferenceHeaders) return headers;
   const existing = new Set(Object.keys(headers).map(name => name.toLowerCase()));
   return {
     ...headers,
@@ -22,7 +30,9 @@ export function withCopilotForwardHeaders(
   ctx: RequestTransformCtx,
 ): RoutingDecision | null {
   if (!eligible || ctx.method !== 'POST' || !decision?.upstreamOverride || decision.localHandler) return decision;
-  if (!copilotModelsUrl(decision.upstreamOverride) || !copilotInferenceHeaders) return decision;
+  if (!copilotModelsUrl(decision.upstreamOverride)) return decision;
+  const copilotInferenceHeaders = getCopilotInferenceHeaders();
+  if (!copilotInferenceHeaders) return decision;
   const existing = new Set([
     ...Object.keys(ctx.headers), ...Object.keys(decision.headerOverride ?? {}), ...(decision.headerDelete ?? []),
   ].map(name => name.toLowerCase()));

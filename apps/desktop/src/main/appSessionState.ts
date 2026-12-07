@@ -100,6 +100,7 @@ export interface AppSessionInvalidation {
   generationReason?: 'projection-repair';
 }
 const sessionInvalidationListeners = new Set<(change: AppSessionInvalidation) => void>();
+const stableSessionListeners = new Set<() => void>();
 
 /** Cancel owner-bound requests before teardown or a new generation becomes visible. */
 export function onAppSessionInvalidated(listener: (change: AppSessionInvalidation) => void): () => void {
@@ -109,6 +110,17 @@ export function onAppSessionInvalidated(listener: (change: AppSessionInvalidatio
 
 function invalidateSessionRequests(change: AppSessionInvalidation): void {
   for (const listener of sessionInvalidationListeners) listener(change);
+}
+
+/** Observe the committed owner once process-local session transitions have released. */
+export function onAppSessionStable(listener: () => void): () => void {
+  stableSessionListeners.add(listener);
+  return () => { stableSessionListeners.delete(listener); };
+}
+
+function notifyStableSession(): void {
+  if (boundaryDepth !== 0) return;
+  for (const listener of stableSessionListeners) listener();
 }
 
 /**
@@ -201,6 +213,7 @@ export function beginAppSessionBoundary(): () => void {
     if (released) return;
     released = true;
     boundaryDepth = Math.max(0, boundaryDepth - 1);
+    notifyStableSession();
   };
 }
 
@@ -252,6 +265,7 @@ export function commitActiveAppSession(
     dataOwnerId,
     generation: active.generation,
   });
+  notifyStableSession();
   return { ...active };
 }
 
@@ -288,6 +302,7 @@ export function commitVolatileAppSession(
     dataOwnerId,
     generation: active.generation,
   });
+  notifyStableSession();
   return { ...active };
 }
 

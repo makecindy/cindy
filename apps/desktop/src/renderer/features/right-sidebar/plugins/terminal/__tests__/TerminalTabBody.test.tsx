@@ -34,6 +34,7 @@ const entry = {
   closeCancelledListeners: new Set<() => void>(),
   remoteContext: undefined as import('../../../../../../shared/terminal-bridge').RemoteTerminalContext | undefined,
   remoteDraft: undefined as { contextKey: string; connection?: import('../../../../../../shared/terminal-bridge').RemoteTerminalConnection; submitted: boolean } | undefined,
+  pendingSubmittedHandoff: undefined as XtermEntry['pendingSubmittedHandoff'],
 };
 
 vi.mock('react-i18next', () => ({
@@ -146,6 +147,7 @@ beforeEach(() => {
   entry.pendingTransitions = 0;
   entry.closeCancelledListeners.clear();
   entry.remoteDraft = undefined;
+  entry.pendingSubmittedHandoff = undefined;
   entry.remoteContext = undefined;
   TestResizeObserver.callback = null;
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800);
@@ -1448,13 +1450,16 @@ describe('TerminalTabBody remote ownership', () => {
     expect(entry.ptyAttached).toBe(false);
   });
 
-  it.each([false, true])('applies a late submitted connection after receiving an SSH tab (attach pending=%s)', async (pending) => {
+  it.each(['attached', 'attaching', 'old-exit'] as const)('applies a late submitted connection after receiving an SSH tab (%s)', async (previous) => {
     const api = window.electronAPI.terminal;
+    const pending = previous === 'attaching';
     const ctx = makeContext({ deviceLinkDeviceId: 'device-1' });
     const state = { created: true, exited: null, title: '', shellId: 'sh', shellDisplayName: 'SSH · old-host' };
     const oldResult = { shellId: 'sh' as const, shellDisplayName: 'SSH · old-host', pid: 42 };
     const newResult = { ...oldResult, shellDisplayName: 'SSH · new-host', pid: 43 };
     let finishAttach!: (result: typeof oldResult) => void;
+    let finishPreparation!: (result: Awaited<ReturnType<typeof api.describeRemote>>) => void;
+    vi.mocked(api.describeRemote).mockImplementationOnce(() => new Promise(resolve => { finishPreparation = resolve; }));
     vi.mocked(api.create).mockReturnValueOnce(pending
       ? new Promise(resolve => { finishAttach = resolve; }) : Promise.resolve(oldResult))
       .mockResolvedValueOnce(newResult);
@@ -1470,6 +1475,14 @@ describe('TerminalTabBody remote ownership', () => {
         connection, submitted: true,
       } }],
     }));
+    await waitFor(() => expect(api.describeRemote).toHaveBeenCalledOnce());
+    if (previous === 'old-exit') {
+      const pool = await vi.importActual<typeof import('../lib/xtermPool')>('../lib/xtermPool');
+      const exit = { code: 255, signal: null };
+      act(() => pool.setXtermExit(ctx.tabId, exit));
+      vi.mocked(getXtermExit).mockReturnValue(exit);
+    }
+    await act(async () => finishPreparation({ context: { sessionId: ctx.sessionId }, target: { key: 'target', label: 'Host', cwd: '/remote' }, connection, candidates: [], ticket: 'prepared-ticket' }));
     await waitFor(() => expect(ctx.patchState).toHaveBeenCalledWith(expect.objectContaining({ shellDisplayName: 'SSH · new-host' })));
     if (pending) await act(async () => finishAttach(oldResult));
     expect(api.describeRemote).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: ctx.tabId, connection }));
@@ -1477,6 +1490,7 @@ describe('TerminalTabBody remote ownership', () => {
     expect(api.create).toHaveBeenLastCalledWith(expect.objectContaining({ remote: expect.objectContaining({ ticket: 'prepared-ticket' }) }));
     expect(api.dispose).not.toHaveBeenCalled();
     expect(entry.remoteDraft).toBeUndefined();
+    expect(entry.pendingSubmittedHandoff).toBeUndefined();
     expect(entry.ptyAttached).toBe(true);
   });
 

@@ -81,6 +81,10 @@ export interface BeginDesktopDevInstanceOptions {
 }
 
 let trackedInstance: { filePath: string; record: DesktopDevInstanceRecord } | null = null;
+export function registeredDesktopClientId(): string | undefined {
+  return trackedInstance?.record.runtime === 'client' ? trackedInstance.record.instanceId : undefined;
+}
+
 let mainWindowReady = false;
 let applicationReady = false;
 let startupSettled = false;

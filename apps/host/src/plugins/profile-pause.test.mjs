@@ -15,6 +15,11 @@ import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-b
 import { GhostInstallReceiptStore } from '../../../desktop/src/main/cindy-brain/ghostInstallReceipt.ts';
 import { installedGhostPhysicalRelId } from '../../../desktop/src/shared/pluginIdentity.ts';
 import { GhostRuntime } from '../../../desktop/src/main/cindy-brain/runtime/GhostRuntime.ts';
+import { loadGhostRecentIds, markGhostRecentlyUsed } from '../../../desktop/src/main/cindy-brain/ghostRecentUsageStore.ts';
+import { markGhostRecommendationInstalled, readGhostRecommendationEntries } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.ts';
+import { markGhostUnread, readGhostUnread } from '../../../desktop/src/main/cindy-brain/ghostUnreadStore.ts';
+import { LibraryVault, libraryOrphanStateFile, readLibraryOverviewCold } from '../../../desktop/src/main/cindy-brain/libraryVault.ts';
+import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.ts';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { createHostToolService } from '../agent/host-tools.ts';
@@ -86,7 +91,7 @@ const nodeWorker = String.raw`
   });
 `;
 
-async function fixture(t, { executable, resident = true, node = false, services = false, restartWithJournal = false, retainedBuiltin = false, onCleaned } = {}) {
+async function fixture(t, { executable, resident = true, node = false, services = false, restartWithJournal = false, retainedBuiltin = false, badge = false, onCleaned } = {}) {
   const cleanup = lifoCleanup(t);
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-plugin-pause-'));
   cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
@@ -118,6 +123,7 @@ async function fixture(t, { executable, resident = true, node = false, services 
     ...(services ? { agent: { hostTools: ['terminal'] } } : {}),
     network: { hosts: ['example.invalid'], ...(services ? { secrets: [{ key: 'fixture', label: 'Fixture',
       inject: { header: 'Authorization', format: 'Bearer {value}' } }] } : {}) }, library: true, notify: true,
+    ...(badge ? { badge: true, panel: { html: 'panel.html' } } : {}),
     ...(node ? { node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'resident' } } : {}),
   }));
   zip.file('main.js', logic);
@@ -190,7 +196,8 @@ async function fixture(t, { executable, resident = true, node = false, services 
     { engine: 'pi', phase: 'call', sessionId: 'task', toolName: 'read', toolCallId: 'tool', input: {} },
     { pluginId: id, onFailure: 'block' });
   return { root, manager, runtime, id, archive, retiredPlugin, installed: installed.ghost, cleaned, gateway, call, control, pushes, warnings, terminalCleanup,
-    desktopExited: () => { desktopPresent = false; }, hold: () => runtime.pauseForDesktop(holdMessage) };
+    desktopEntered: () => { desktopPresent = true; }, desktopExited: () => { desktopPresent = false; },
+    hold: () => runtime.pauseForDesktop(holdMessage) };
 }
 
 function installBrowserSubstitute(t, { beforePage, beforeBinding, beforeToolAnswer } = {}) {
@@ -861,4 +868,502 @@ test('a resident whose approval was revoked during the hold stays off', realPage
   assert.equal(spawn.mock.callCount(), 0);
   assert.equal(f.runtime.node.stateOf(f.id), 'off');
   assert.equal((await f.call()).ok, false);
+});
+
+// ── 预审返修 #2/#3/#10 的生产入口回归 ───────────────────────────────────
+// 全部走 createHostPluginRuntime 的真实装配（真实 manager、临时 profile、
+// 真实持久化文件），只把浏览器换成替身，不启动 Chromium、不碰真实钥匙串。
+
+// Integration (#2): reload 在 spawn 之后必须复核 owner/hold，并按真实运行态结算。
+// 旧实现只查 owner，然后把 spawn 当时的 state 原样返回——hold 在启动期间到达时
+// 会回报 running，而沙箱其实已被暂停。
+test('reload refuses when a hold lands during startup instead of reporting a stale running state', async t => {
+  installBrowserSubstitute(t);
+  const f = await fixture(t, { resident: false });
+  await f.runtime.reconcile();
+  assert.deepEqual(await f.runtime.reload(f.id), { state: 'running' });
+
+  const realSpawn = GhostRuntime.prototype.spawn;
+  t.mock.method(GhostRuntime.prototype, 'spawn', async function (ghost) {
+    const result = await realSpawn.call(this, ghost);
+    // The desktop takes the profile after the sandbox started but before reload settles.
+    f.hold();
+    return result;
+  });
+  const refusal = await f.runtime.reload(f.id).then(() => null, (error) => error);
+  assert.equal(refusal?.code, 'PRECONDITION_FAILED');
+  assert.notEqual(f.runtime.runtimeStates().states[f.id], 'running');
+});
+
+test('recommendations cannot write during either a profile lease hold or a runtime hold', async t => {
+  const browser = installBrowserSubstitute(t);
+  const f = await fixture(t, { resident: false });
+  await f.runtime.reconcile();
+  assert.deepEqual(await f.runtime.reload(f.id), { state: 'running' });
+  const items = [{ id: 'fixture', label: 'Fixture', prompt: 'Fixture prompt' }];
+  const send = (items) => browser.pages[0].send('send', { type: 'recommendations-update', items });
+  assert.deepEqual(await send(items), { ok: true });
+  f.desktopEntered();
+  assert.deepEqual(await send([]), { ok: false, errorCode: 'PRECONDITION_FAILED' });
+  f.desktopExited();
+  f.hold();
+  await assert.rejects(send([]));
+  assert.deepEqual(readGhostRecommendationEntries().find(entry => entry.id === f.id)?.items, items);
+  assert.equal(f.pushes.filter(push => push.channel === 'ghosts:recommendations-changed').length, 1);
+});
+
+// Integration (#3): 卸载已提交后若 profile 被桌面接管，派生视图清理必须按原账号
+// 暂停并在同一账号 resume 后继续；旧实现直接 return，重启前那条清理就丢了。
+for (const leaseOnly of [false, true]) test(
+  `uninstall defers post-commit cleanup during a ${leaseOnly ? 'lease-only hold' : 'runtime hold'} and finishes after resume`, async t => {
+  installBrowserSubstitute(t);
+  const f = await fixture(t, { resident: false });
+  await f.runtime.reconcile();
+  markGhostRecentlyUsed(f.id);
+  markGhostUnread(f.id, 'summary', 1);
+  assert.equal(loadGhostRecentIds().includes(f.id), true);
+
+  // The uninstall path also settles plugin task ownership; a minimal drizzle stub
+  // keeps this test inside the real runtime without a database.
+  const db = { drizzle: {
+    select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }) }) }),
+    update: () => ({ set: () => ({ where: async () => undefined }) }),
+  } };
+  setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
+  t.after(() => clearCurrentDbClient(db));
+
+  // The uninstall commits inside runExclusiveMutation; hold right after it returns,
+  // i.e. after the package row is gone but before the derived-view cleanup.
+  const realRunExclusive = f.manager.runExclusiveMutation.bind(f.manager);
+  t.mock.method(f.manager, 'runExclusiveMutation', async (...args) => {
+    const result = await realRunExclusive(...args);
+    if (leaseOnly) f.desktopEntered();
+    else f.hold();
+    return result;
+  });
+  f.pushes.length = 0;
+  await f.runtime.uninstall(f.id, ghostInstallApprovalToken(f.installed.approval), () => {});
+
+  // Committed, but nothing was written under the hold.
+  assert.equal(f.manager.findInstalledInstance(f.id) ?? null, null);
+  assert.equal(loadGhostRecentIds().includes(f.id), true);
+  assert.equal(readGhostUnread(f.id)?.at, 1);
+  assert.deepEqual(f.pushes.filter((push) =>
+    push.channel === 'ghosts:recent-usage-changed' || push.channel === 'ghosts:badge'), []);
+  assert.equal(f.runtime.pluginPauseFailure()?.errorCode, 'PRECONDITION_FAILED');
+
+  f.desktopExited();
+  assert.equal(await f.runtime.resumeAfterDesktop(), true);
+  assert.equal(loadGhostRecentIds().includes(f.id), false);
+  assert.equal(readGhostUnread(f.id), null);
+  assert.ok(f.pushes.some((push) => push.channel === 'ghosts:recent-usage-changed'));
+  assert.ok(f.pushes.some((push) => push.channel === 'ghosts:badge' &&
+    push.payload.ghostId === f.id && push.payload.unread === false));
+});
+
+// Integration (#10): 启用插件时重发历史 badge 前要看当前权威声明。清单已不带
+// badge 的插件不得把旧账本里的点重新点亮，且应顺手清掉失效记录。
+test('enabling a plugin replays only badges its current manifest still declares', async t => {
+  installBrowserSubstitute(t);
+  const f = await fixture(t, { resident: false });
+  await f.runtime.reconcile();
+  await f.runtime.setEnabled(f.id, false);
+  // Seed a stale unread record right before enabling (e.g. written before badge was revoked).
+  markGhostUnread(f.id, 'summary', 1);
+  f.pushes.length = 0;
+  await f.runtime.setEnabled(f.id, true);
+  assert.equal(readGhostUnread(f.id), null);
+  assert.equal(f.pushes.some((push) => push.channel === 'ghosts:badge' && push.payload.unread === true), false);
+  assert.ok(f.pushes.some((push) => push.channel === 'ghosts:badge' &&
+    push.payload.ghostId === f.id && push.payload.unread === false));
+});
+
+test('enable preserves revoked unread when the profile lease is taken immediately after commit', async t => {
+  installBrowserSubstitute(t);
+  const f = await fixture(t, { resident: false });
+  await f.runtime.reconcile();
+  await f.runtime.setEnabled(f.id, false);
+  markGhostUnread(f.id, 'summary', 1);
+  f.pushes.length = 0;
+  const persist = f.manager.setEnabled.bind(f.manager);
+  t.mock.method(f.manager, 'setEnabled', async (...args) => {
+    const result = await persist(...args);
+    f.desktopEntered();
+    return result;
+  });
+  assert.deepEqual(await f.runtime.setEnabled(f.id, true), { ok: true });
+  assert.equal(readGhostUnread(f.id)?.at, 1);
+  assert.equal(f.pushes.some(push => push.channel === 'ghosts:badge'), false);
+  assert.equal(f.runtime.pluginPauseFailure()?.errorCode, 'PRECONDITION_FAILED');
+  f.desktopExited();
+  assert.equal(await f.runtime.resumeAfterDesktop(), true);
+  assert.equal(readGhostUnread(f.id), null);
+  assert.deepEqual(f.pushes.filter(push => push.channel === 'ghosts:badge').map(push => push.payload), [
+    { ghostId: f.id, unread: false },
+  ]);
+});
+
+test('enabling a plugin that still declares badge replays the retained unread state', async t => {
+  installBrowserSubstitute(t);
+  const f = await fixture(t, { resident: false, badge: true });
+  await f.runtime.reconcile();
+  markGhostUnread(f.id, 'summary', 1);
+  await f.runtime.setEnabled(f.id, false);
+  f.pushes.length = 0;
+  await f.runtime.setEnabled(f.id, true);
+  assert.equal(readGhostUnread(f.id)?.at, 1);
+  assert.ok(f.pushes.some((push) => push.channel === 'ghosts:badge' &&
+    push.payload.ghostId === f.id && push.payload.unread === true));
+});
+
+// Integration (P1-3): same-account hold->resume must invalidate an in-flight reload
+// instead of letting it borrow a fresh post-resume runtime under the same key.
+test('same-account hold->resume invalidates an in-flight reload', async t => {
+  installBrowserSubstitute(t);
+  const f = await fixture(t, { resident: false });
+  await f.runtime.reconcile();
+
+  const realSpawn = GhostRuntime.prototype.spawn;
+  const spawnEntered = Promise.withResolvers();
+  const finishStaleSpawn = Promise.withResolvers();
+  let firstCall = true;
+  t.mock.method(GhostRuntime.prototype, 'spawn', async function (ghost) {
+    if (!firstCall) return realSpawn.call(this, ghost);
+    firstCall = false;
+    spawnEntered.resolve();
+    await finishStaleSpawn.promise;
+    return { ok: true, state: 'running' };
+  });
+  const reloading = f.runtime.reload(f.id);
+  await spawnEntered.promise;
+  f.hold();
+  assert.equal(await f.runtime.resumeAfterDesktop(), true);
+  // Start a fresh runtime under the same key in the new delivery generation.
+  assert.deepEqual(await f.runtime.reload(f.id), { state: 'running' });
+  finishStaleSpawn.resolve();
+  const reloadRefusal = await reloading.then(() => null, (error) => error);
+  assert.equal(reloadRefusal?.code, 'PRECONDITION_FAILED');
+});
+
+// Integration (P1-4): uninstall library-orphan must never synthesize an empty vault
+// on absent libraries or write while held, and must only settle once an existing
+// vault's meta.json is actually marked after resume.
+test('uninstall library-orphan skips empty vaults and defers existing vault marking across hold', async t => {
+  installBrowserSubstitute(t);
+  const f = await fixture(t, { resident: false });
+  await f.runtime.reconcile();
+
+  const db = { drizzle: {
+    select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }) }) }),
+    update: () => ({ set: () => ({ where: async () => undefined }) }),
+  } };
+  setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
+  t.after(() => clearCurrentDbClient(db));
+
+  // Existing library with real meta.json: hold lands during readFile inside markExistingOrphaned.
+  const libRoot = f.root('libraries', f.id);
+  const metaPath = path.join(libRoot, '.cindy-library', 'meta.json');
+  const seedVault = new LibraryVault({ rootDir: () => libRoot, ghostId: f.id });
+  await seedVault.open();
+  const beforeMeta = await fs.readFile(metaPath, 'utf8');
+
+  // markExistingOrphaned 经 O_NOFOLLOW 句柄只读校验 meta.json，在打开句柄后置 hold。
+  const realOpen = fs.open;
+  let tripped = false;
+  const openMock = t.mock.method(fs, 'open', async (...args) => {
+    const handle = await realOpen(...args);
+    if (!tripped && String(args[0]) === metaPath) {
+      tripped = true;
+      f.hold();
+    }
+    return handle;
+  });
+
+  try {
+    await f.runtime.uninstall(f.id, ghostInstallApprovalToken(f.installed.approval), () => {});
+  } finally {
+    openMock.mock.restore();
+  }
+  assert.equal(tripped, true);
+  assert.equal(await fs.readFile(metaPath, 'utf8'), beforeMeta, 'held uninstall must not rewrite meta.json');
+
+  assert.equal(await f.runtime.resumeAfterDesktop(), true);
+  // 代次隔离状态布局：meta.json 一字不动，orphaned 落在本代次的 orphan-<hash>.json。
+  assert.equal(await fs.readFile(metaPath, 'utf8'), beforeMeta, 'orphan marker must not overwrite meta.json');
+  const markerPath = libraryOrphanStateFile(
+    path.join(libRoot, '.cindy-library'), f.id, JSON.parse(beforeMeta).createdAt,
+  );
+  const marker = JSON.parse(await fs.readFile(markerPath, 'utf8'));
+  assert.equal(marker.version, 1);
+  assert.equal(marker.ghostId, f.id);
+  assert.equal(marker.state, 'orphaned');
+  assert.equal(marker.metaCreatedAt, JSON.parse(beforeMeta).createdAt);
+  assert.equal(marker.name, f.installed.manifest.name);
+  assert.equal((await readLibraryOverviewCold(libRoot, f.id)).orphaned, true);
+});
+
+for (const { recovering, leaseStaysHeld } of [
+  { recovering: false, leaseStaysHeld: false },
+  { recovering: false, leaseStaysHeld: true },
+  { recovering: true, leaseStaysHeld: false },
+  { recovering: true, leaseStaysHeld: true },
+]) test(`orphan marking during ${recovering ? 'recovery' : 'initial cleanup'} handles a ${leaseStaysHeld ? 'persistent' : 'released'} lease`, async t => {
+  installBrowserSubstitute(t);
+  const f = await fixture(t, { resident: false });
+  await f.runtime.reconcile();
+  const db = { drizzle: {
+    select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }) }) }),
+    update: () => ({ set: () => ({ where: () => undefined }) }),
+  } };
+  setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
+  t.after(() => clearCurrentDbClient(db));
+  const libRoot = f.root('libraries', f.id);
+  const metaPath = path.join(libRoot, '.cindy-library', 'meta.json');
+  await new LibraryVault({ rootDir: () => libRoot, ghostId: f.id }).open();
+  markGhostRecentlyUsed(f.id);
+  markGhostUnread(f.id, 'summary', 1);
+  const uninstall = () => f.runtime.uninstall(f.id, ghostInstallApprovalToken(f.installed.approval), () => {});
+  if (recovering) {
+    const runMutation = f.manager.runExclusiveMutation.bind(f.manager);
+    t.mock.method(f.manager, 'runExclusiveMutation', async (...args) => {
+      const result = await runMutation(...args);
+      f.hold();
+      return result;
+    });
+    await uninstall();
+  }
+  f.pushes.length = 0;
+  const open = fs.open;
+  let leaseReacquired = false;
+  t.mock.method(fs, 'open', async (...args) => {
+    const handle = await open(...args);
+    if (!leaseReacquired && String(args[0]) === metaPath) {
+      leaseReacquired = true;
+      f.desktopEntered();
+    }
+    return handle;
+  });
+  const markOrphan = LibraryVault.prototype.markExistingOrphaned;
+  let pauseDuringUnwind;
+  t.mock.method(LibraryVault.prototype, 'markExistingOrphaned', async function (...args) {
+    try { return await markOrphan.apply(this, args); }
+    catch (error) {
+      pauseDuringUnwind = f.runtime.pluginPauseFailure();
+      if (!leaseStaysHeld) f.desktopExited();
+      throw error;
+    }
+  });
+  if (recovering) assert.equal(await f.runtime.resumeAfterDesktop(), !leaseStaysHeld);
+  else await uninstall();
+  assert.equal(leaseReacquired, true);
+  assert.deepEqual(pauseDuringUnwind, recovering ? held : null);
+  assert.equal((await readLibraryOverviewCold(libRoot, f.id)).orphaned, !leaseStaysHeld);
+  assert.equal(loadGhostRecentIds().includes(f.id), false);
+  assert.equal(readGhostUnread(f.id), null);
+  const cleanupPushes = () => f.pushes.map(push => push.channel).filter(channel =>
+    ['ghosts:recent-usage-changed', 'ghosts:recommendations-changed', 'ghosts:badge'].includes(channel));
+  if (leaseStaysHeld) {
+    assert.equal(f.runtime.pluginPauseFailure()?.errorCode, 'PRECONDITION_FAILED');
+    if (recovering) assert.deepEqual(cleanupPushes(), []);
+    assert.equal(await f.runtime.resumeAfterDesktop(), false);
+    f.desktopExited();
+    assert.equal(await f.runtime.resumeAfterDesktop(), true);
+  }
+  assert.equal((await readLibraryOverviewCold(libRoot, f.id)).orphaned, true);
+  assert.equal(f.runtime.pluginPauseFailure(), null);
+  assert.deepEqual(cleanupPushes(), ['ghosts:recent-usage-changed', 'ghosts:recommendations-changed', 'ghosts:badge']);
+});
+
+// Integration (P1-5): if the same plugin is reinstalled while deferred uninstall cleanup
+// is mid-flight during resume, remaining derived-view steps must abort without wiping
+// the freshly reinstalled plugin's recent usage, recommendations, unread or library.
+test('deferred uninstall cleanup aborts immediately when the same plugin is reinstalled mid-flush', async t => {
+  installBrowserSubstitute(t);
+  const f = await fixture(t, { resident: false, badge: true });
+  await f.runtime.reconcile();
+
+  // Pause flush inside real ledger.removeRefs (db.delete(...).where(...).run()),
+  // reinstall the same plugin and seed fresh derived state before letting it settle.
+  const ledgerEntered = Promise.withResolvers();
+  const releaseLedger = Promise.withResolvers();
+  let stallDelete = false;
+  const db = { drizzle: {
+    select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }) }) }),
+    update: () => ({ set: () => ({ where: async () => undefined }) }),
+    delete: () => ({ where: () => ({ run: async () => {
+      if (stallDelete) {
+        ledgerEntered.resolve();
+        await releaseLedger.promise;
+      }
+      return { changes: 0 };
+    } }) }),
+  } };
+  setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
+  t.after(() => clearCurrentDbClient(db));
+
+  // Defer the entire post-uninstall cleanup by holding right after commit.
+  const realRunExclusive = f.manager.runExclusiveMutation.bind(f.manager);
+  const runExclusiveMock = t.mock.method(f.manager, 'runExclusiveMutation', async (...args) => {
+    const result = await realRunExclusive(...args);
+    f.hold();
+    return result;
+  });
+  await f.runtime.uninstall(f.id, ghostInstallApprovalToken(f.installed.approval), () => {});
+  runExclusiveMock.mock.restore();
+
+  stallDelete = true;
+  const libRoot = f.root('libraries', f.id);
+  const metaPath = path.join(libRoot, '.cindy-library', 'meta.json');
+  const resuming = f.runtime.resumeAfterDesktop();
+  await ledgerEntered.promise;
+  try {
+    const reinstalled = await f.manager.install(f.archive, { namespace: null, uiCapabilityApproved: true });
+    assert.ok(reinstalled.ghost);
+    markGhostRecentlyUsed(f.id);
+    markGhostRecommendationInstalled(f.id);
+    markGhostUnread(f.id, 'fresh unread', 99);
+    const freshVault = new LibraryVault({ rootDir: () => libRoot, ghostId: f.id });
+    await freshVault.open();
+  } finally {
+    releaseLedger.resolve();
+  }
+  assert.equal(await resuming, true);
+
+  assert.equal(loadGhostRecentIds().includes(f.id), true, 'fresh recent usage must survive');
+  assert.equal(readGhostRecommendationEntries().some((entry) => entry.id === f.id), true, 'fresh recommendations must survive');
+  assert.equal(readGhostUnread(f.id)?.at, 99, 'fresh unread must survive');
+  const freshMeta = JSON.parse(await fs.readFile(metaPath, 'utf8'));
+  assert.equal(freshMeta.orphaned, undefined, 'fresh library must not be marked orphaned');
+});
+
+// Integration (P2): authoritative reconcile sweeps persisted unread for plugins without
+// badge declaration, preserves disabled badge-declaring plugins, and never writes while held.
+test('reconcile sweeps persisted unread for plugins without badge while preserving disabled badge plugins', async t => {
+  installBrowserSubstitute(t);
+  const f = await fixture(t, { resident: false, badge: true });
+  // Install a second plugin without badge declaration into the same owner.
+  const zip = new JSZip();
+  zip.file('ghost.json', JSON.stringify({
+    schemaVersion: 3, minCindyVersion: '0.1.61', id: 'no-badge-plugin',
+    name: 'No Badge', kind: 'chip', version: '1.0.0', entry: 'main.js',
+  }));
+  zip.file('main.js', logic);
+  const noBadgeArchive = path.join(path.dirname(f.archive), 'no-badge.cindy');
+  await fs.writeFile(noBadgeArchive, await zip.generateAsync({ type: 'nodebuffer' }));
+  const installedNoBadge = await f.manager.install(noBadgeArchive, { namespace: null, uiCapabilityApproved: true });
+  assert.ok(installedNoBadge.ghost);
+  const noBadgeId = installedGhostStoragePart(installedNoBadge.ghost);
+
+  await f.runtime.reconcile();
+  // Disable the badge-declaring plugin: its unread must remain persisted across reconcile.
+  await f.runtime.setEnabled(f.id, false);
+  markGhostUnread(f.id, 'disabled-but-badged', 10);
+  markGhostUnread(noBadgeId, 'revoked-badge', 20);
+  f.pushes.length = 0;
+
+  await f.runtime.reconcile();
+  assert.equal(readGhostUnread(noBadgeId), null, 'reconcile must clear unread for non-badge plugin');
+  assert.equal(readGhostUnread(f.id)?.at, 10, 'reconcile must preserve unread for disabled badge plugin');
+  assert.ok(f.pushes.some((push) => push.channel === 'ghosts:badge' &&
+    push.payload.ghostId === noBadgeId && push.payload.unread === false));
+
+  // While held, reconcile must perform zero unread writes; resume sweeps authoritatively.
+  f.hold();
+  markGhostUnread(noBadgeId, 'held-stale', 30);
+  await f.runtime.reconcile();
+  assert.equal(readGhostUnread(noBadgeId)?.at, 30, 'held reconcile must not write unread store');
+  assert.equal(await f.runtime.resumeAfterDesktop(), true);
+  assert.equal(readGhostUnread(noBadgeId), null, 'authoritative resume must sweep stale unread');
+  assert.equal(readGhostUnread(f.id)?.at, 10, 'disabled badge plugin unread remains intact after resume');
+});
+
+// Integration (复审 P2-B): 旧卸载在 hold 前已提交、清理卡在 ledger.removeRefs 上；本轮恢复解除
+// hold 后它才继续并把剩余步骤登记成待办。旧实现在排空空的待办表之后才放行它，于是本轮
+// resumeAfterDesktop 返回 true 但派生视图仍是脏的，要等第二次 hold→resume。这里让旧的卸载链
+// 恰在恢复收尾时才继续，断言本轮就清净。
+test('resume finishes post-uninstall cleanup registered by an in-flight uninstall during the same resume', async t => {
+  installBrowserSubstitute(t);
+  const f = await fixture(t, { resident: false, badge: true });
+  await f.runtime.reconcile();
+  markGhostRecentlyUsed(f.id);
+  markGhostRecommendationInstalled(f.id);
+  markGhostUnread(f.id, 'stale before uninstall', 7);
+
+  const ledgerEntered = Promise.withResolvers();
+  const releaseLedger = Promise.withResolvers();
+  const db = { drizzle: {
+    select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }) }) }),
+    update: () => ({ set: () => ({ where: async () => undefined }) }),
+    delete: () => ({ where: () => ({ run: async () => {
+      ledgerEntered.resolve();
+      await releaseLedger.promise;
+      return { changes: 0 };
+    } }) }),
+  } };
+  setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
+  t.after(() => clearCurrentDbClient(db));
+
+  // Old uninstall commits, then its post-commit cleanup blocks on the deposit ledger.
+  const uninstalling = f.runtime.uninstall(f.id, ghostInstallApprovalToken(f.installed.approval), () => {});
+  await ledgerEntered.promise;
+
+  // The desktop takes the profile while that cleanup is still mid-flight.
+  f.hold();
+
+  // Let the old uninstall continue only once resume is in its tail: the pre-fix code has already
+  // drained the (empty) deferred map and sits on its final listAsync. The fixed code waits for the
+  // in-flight installation chain before flushing, so a bounded event-loop drain releases it there.
+  let resumeStarted = false;
+  let listCalls = 0;
+  let released = false;
+  const release = () => { released = true; releaseLedger.resolve(); };
+  const deferredLogged = async () => {
+    for (let turn = 0; turn < 400; turn += 1) {
+      if (f.warnings.includes('plugin post-uninstall cleanup deferred until resume')) return true;
+      await nextTurn();
+    }
+    return false;
+  };
+  // 旧实现会走到 flush 之后的最后一次 listAsync；修复后 resume 先等在途卸载链，永远不会到这里。
+  // 后者用有界的事件循环轮次放行（不是 sleep）：在途卸载要等 ledger 释放才会登记晚到待办。
+  const releaseWhenResumeParks = () => {
+    void (async () => {
+      for (let turn = 0; turn < 200 && !released; turn += 1) {
+        await nextTurn();
+        if (listCalls >= 2) return;
+      }
+      release();
+    })();
+  };
+  const realListAsync = f.manager.listAsync.bind(f.manager);
+  t.mock.method(f.manager, 'listAsync', async (...args) => {
+    const ghosts = await realListAsync(...args);
+    if (resumeStarted) {
+      listCalls += 1;
+      if (listCalls >= 2) {
+        // 把 resume 卡在它的最后一次 listAsync 里，直到旧卸载登记待办：这正是旧实现漏掉的窗口。
+        release();
+        await deferredLogged();
+      } else {
+        releaseWhenResumeParks();
+      }
+    }
+    return ghosts;
+  });
+  t.after(() => release());
+
+  f.desktopExited();
+  resumeStarted = true;
+  const resumed = await f.runtime.resumeAfterDesktop();
+  release();
+  await uninstalling.catch(() => {});
+
+  assert.equal(resumed, true);
+  assert.equal(loadGhostRecentIds().includes(f.id), false, 'recent usage must be cleared in this resume');
+  assert.equal(readGhostRecommendationEntries().some((entry) => entry.id === f.id), false,
+    'recommendations must be cleared in this resume');
+  assert.equal(readGhostUnread(f.id), null, 'unread must be cleared in this resume');
+  assert.ok(f.pushes.some((push) => push.channel === 'ghosts:recent-usage-changed'));
+  assert.ok(f.pushes.some((push) => push.channel === 'ghosts:badge' &&
+    push.payload.ghostId === f.id && push.payload.unread === false));
 });

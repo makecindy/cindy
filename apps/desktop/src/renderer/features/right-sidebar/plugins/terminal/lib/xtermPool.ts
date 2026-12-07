@@ -109,6 +109,7 @@ export function getOrCreateXterm(tabId: string): XtermEntry {
     entry.closeCancelledListeners = snapshot.closeCancelledListeners;
     entry.remoteContext = snapshot.remoteContext;
     entry.remoteDraft = snapshot.remoteDraft;
+    entry.pendingSubmittedHandoff = snapshot.pendingSubmittedHandoff;
     entry.lastSize = snapshot.lastSize;
     entry.ptyAttached = snapshot.ptyAttached;
     terminal.resize(snapshot.lastSize.cols, snapshot.lastSize.rows);
@@ -282,6 +283,7 @@ export function suspendExitedXterm(tabId: string): Promise<boolean> {
           viewportY: entry.terminal.buffer.active.viewportY,
           remoteContext: entry.remoteContext,
           remoteDraft: entry.remoteDraft,
+          pendingSubmittedHandoff: entry.pendingSubmittedHandoff,
           closing: false,
           closeCancelledListeners: new Set(),
         });

@@ -590,6 +590,10 @@ export class Session {
   getPluginEngineCommandNames(): readonly string[] {
     return this.handle.getPluginEngineCommandNames?.() ?? [];
   }
+  /** ACP-only: whether the live plugin session accepted the named MCP server. */
+  hasAcceptedMcpServer(name: string): boolean | undefined {
+    return this.handle.hasAcceptedMcpServer?.(name);
+  }
   /** 见 SessionOptions.remoteHostId。 */
   readonly remoteHostId: string | null;
   /** 见 SessionOptions.agentDeviceId。 */
@@ -1758,6 +1762,18 @@ export class Session {
   }
 
   /**
+   * 后台任务的输出文件:运行中或本会话最近结束的任务。agent 不提供时回退到运行中快照。
+   * 已关闭会话 → undefined(与 listBackgroundTasks 同口径)。
+   */
+  findBackgroundTaskOutputFile(taskId: string): string | undefined {
+    if (this.status === 'closed' || this.status === 'error') return undefined;
+    if (this.handle.findBackgroundTaskOutputFile) {
+      return this.handle.findBackgroundTaskOutputFile(taskId);
+    }
+    return this.listBackgroundTasks().find((task) => task.taskId === taskId)?.outputFile;
+  }
+
+  /**
    * 宿主发起的独占 RPC 操作(手动压缩 / rewind / 切模等)在途。这类操作不预约
    * turn,关闭会把它们拦腰截断；空闲回收据此拒绝关闭。会话已关闭 → false。
    */
@@ -2118,6 +2134,10 @@ export class Session {
 
   retryFailedRuntimeCapabilityCapture(): void {
     this.handle.retryFailedRuntimeCapabilityCapture?.();
+  }
+
+  guardRemoteRunForArchive(runId: string, phase: 'check' | 'seal'): boolean {
+    return this.handle.guardRemoteRunForArchive?.(runId, phase) === true;
   }
 
   /** Return the current per-session Pi runtime capability snapshot, if exposed. */

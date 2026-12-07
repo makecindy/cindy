@@ -15,17 +15,17 @@ it('restores the row style and ordered fields of each sidebar mode across edits 
   }));
   const row = renderHook(() => ({ style: useSidebarMainViewMode(), info: useTaskInfoFields() }));
   const shown = () => [row.result.current.style.mode, row.result.current.info.fields];
-  expect(shown()).toEqual(['text', ['cost', 'time', 'project']]);
+  expect(shown()).toEqual(['text', ['cost', 'time']]);
 
   act(() => menu.result.current.list.setMode('inbox'));
-  expect(shown()).toEqual(['list', ['time', 'project']]);
+  expect(shown()).toEqual(['list', ['time']]);
   act(() => {
     menu.result.current.info.toggleField('time');
     menu.result.current.info.toggleField('pr');
     menu.result.current.style.setMode('text');
   });
   act(() => menu.result.current.list.setMode('tasks'));
-  expect(shown()).toEqual(['text', ['cost', 'time', 'project']]);
+  expect(shown()).toEqual(['text', ['cost', 'time']]);
   act(() => {
     menu.result.current.style.setMode('list');
     menu.result.current.info.toggleField('worktree');
@@ -33,13 +33,13 @@ it('restores the row style and ordered fields of each sidebar mode across edits 
     menu.result.current.info.toggleField('time');
   });
   act(() => menu.result.current.list.setMode('inbox'));
-  expect(shown()).toEqual(['text', ['project', 'pr']]);
+  expect(shown()).toEqual(['text', ['pr']]);
   menu.unmount();
   row.unmount();
 
   // Read from durable storage, bypassing both hooks' in-memory snapshots.
   expect(loadSidebarMainViewMode('tasks')).toBe('list');
-  expect(loadTaskInfoFields('tasks')).toEqual(['project', 'worktree']);
+  expect(loadTaskInfoFields('tasks')).toEqual(['worktree']);
   expect(loadSidebarMainViewMode('inbox')).toBe('text');
-  expect(loadTaskInfoFields('inbox')).toEqual(['project', 'pr']);
+  expect(loadTaskInfoFields('inbox')).toEqual(['pr']);
 });

@@ -107,6 +107,11 @@ import {
 
 import { prepareShareAvailability } from '../providerShareAvailability';
 import {
+  resetAllStandbySyncBackoff,
+  standbyCatalogBackoff,
+  standbyCatalogBackoffGeneration,
+} from '../providerShareAvailabilityBackoff';
+import {
   applyLocalMemberChange,
   clearProviderShareRequestQuiet,
   ensureProviderSharePeerKnown,
@@ -116,6 +121,7 @@ import {
   getProviderShareHostSnapshot,
   getProviderShareQuietRequestIds,
   getProviderShareWatchedRequests,
+  markProviderShareHostActive,
   PROVIDER_SHARE_REMOTE_LINK_WINDOW_MS,
   providerShareGuestAccess,
   ownedProviderShareGuestAccess,
@@ -135,6 +141,8 @@ import {
   isProviderShareRefusal,
   leaveProviderShare,
   noteProviderShareAccessFailure,
+  notifyReceivedShareCatalogChanged,
+  onReceivedShareCatalogChanged,
   parseProviderShareAgentDeviceId,
   providerShareAgentDeviceId,
   resolveRemoteAgentTarget,
@@ -2145,4 +2153,131 @@ it('skips standby prepare on the share owner device or when remote control is of
     providerShareGuestPeer('other-share', 'm2', 'laptop'),
     { opportunistic: true, forLinkOpen: true },
   );
+});
+
+// 依据：PR #16077 Greptile/Codex P1（同区 maker:provider:changed 经 index.ts 直接调用
+// notifyReceivedShareCatalogChanged，不经过 providerShareRuntime.catalogChanged）。
+// 覆盖缺口：此前清退避只挂在跨区 catalogChanged 回调，同区目录推送不会解除退避。
+// 最小失败输入（unit）：真实 notifyReceivedShareCatalogChanged 对 share-1 触发通知时，
+// 必须在 listener 运行前清 share-1 退避并推进重置代次，同时保留 share-2 退避。
+it('clears standby catalog backoff and bumps reset generation in shared notifyReceivedShareCatalogChanged before listeners run', () => {
+  resetAllStandbySyncBackoff();
+  const key1 = JSON.stringify(['owner-a', 'owner-a', 'https://api.example.test', 'share-1', 0]);
+  const key2 = JSON.stringify(['owner-a', 'owner-a', 'https://api.example.test', 'share-2', 0]);
+  standbyCatalogBackoff.fail(key1, 'not_found');
+  standbyCatalogBackoff.fail(key2, 'not_found');
+  const genBefore = standbyCatalogBackoffGeneration('share-1');
+  let remainingDuringListener: number | undefined;
+  let generationDuringListener: number | undefined;
+  const off = onReceivedShareCatalogChanged(() => {
+    remainingDuringListener = standbyCatalogBackoff.remaining(key1);
+    generationDuringListener = standbyCatalogBackoffGeneration('share-1');
+  });
+  try {
+    // Non-share device IDs must not disturb share backoff.
+    notifyReceivedShareCatalogChanged('plain-device');
+    expect(standbyCatalogBackoff.remaining(key1)).toBeGreaterThan(0);
+    expect(standbyCatalogBackoff.remaining(key2)).toBeGreaterThan(0);
+
+    // Same-region / cross-region shared notification clears only share-1 before listeners run.
+    notifyReceivedShareCatalogChanged('share:share-1');
+    expect(remainingDuringListener).toBe(0);
+    expect(generationDuringListener).toBeGreaterThan(genBefore);
+    expect(standbyCatalogBackoff.remaining(key1)).toBe(0);
+    expect(standbyCatalogBackoff.remaining(key2)).toBeGreaterThan(0);
+  } finally {
+    off();
+    resetAllStandbySyncBackoff();
+  }
+});
+
+// 依据：线上远程管理页 / 远程审批监听每 5s 触发 markProviderShareHostActive(60_000)，
+// 旧 schedule(rt) 无条件 clearTimeout 重排 5s 定时，导致健康 Host 超过 120s 不拉取名单并触发 authority grace expired。
+// 最小失败输入（unit）：真实 Host 轮询 + 120s 租约，每 4.5s 调用一次 markProviderShareHostActive 持续 >120s。
+it('does not starve Host polling or expire the 120s authority lease during repeated markProviderShareHostActive calls', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const row = share([member('m1')]);
+  const list = vi.spyOn(providerShareApi, 'listOwned').mockImplementation(async () => Object.assign([row], {
+    shareBudgets: [{ shareId: row.shareId, remainingMs: 120_000 }],
+    authoritySource: () => 'fixture',
+  }));
+  const ev = events();
+  try {
+    startProviderShareHost(ev);
+    await refreshProviderShareHost('start');
+    expect(providerShareGuestAccess(guest('m1'))).not.toBeNull();
+    list.mockClear();
+    ev.revoked.mockClear();
+
+    for (let i = 0; i < 30; i += 1) {
+      markProviderShareHostActive(60_000);
+      await vi.advanceTimersByTimeAsync(4_500);
+    }
+
+    expect(list.mock.calls.length).toBeGreaterThanOrEqual(20);
+    expect(ev.revoked).not.toHaveBeenCalled();
+    expect(providerShareGuestAccess(guest('m1'))).not.toBeNull();
+    expect(ownedProviderShareGuestDenial(guest('m1'))).toBeNull();
+  } finally {
+    stopProviderShareHost();
+    list.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+// 覆盖缺口：禁止 schedule(rt) 推迟已有定时后，仍须保留从 60s 慢轮询切到 5s 快轮询的立即加速语义。
+it('accelerates a pending slow Host poll when markProviderShareHostActive is called', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const row = share([member('m1')]);
+  const list = vi.spyOn(providerShareApi, 'listOwned').mockImplementation(async () => Object.assign([row], {
+    shareBudgets: [{ shareId: row.shareId, remainingMs: 120_000 }],
+    authoritySource: () => 'fixture',
+  }));
+  try {
+    startProviderShareHost(events());
+    await refreshProviderShareHost('start');
+    list.mockClear();
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(list).not.toHaveBeenCalled();
+
+    markProviderShareHostActive(60_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(list).toHaveBeenCalledTimes(1);
+  } finally {
+    stopProviderShareHost();
+    list.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+// 覆盖缺口：上游瞬态故障进入 retryAfterMs 退避（如 20s）期间，高频 markProviderShareHostActive 不得推迟也不得打穿退避。
+it('does not postpone Host failure retry backoff during repeated markProviderShareHostActive calls', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const row = share([member('m1')]);
+  const list = vi.spyOn(providerShareApi, 'listOwned').mockImplementation(async () => Object.assign([row], {
+    authorityIncomplete: true as const,
+    retainedShareIds: [row.shareId],
+    shareBudgets: [{ shareId: row.shareId, remainingMs: 120_000 }],
+    retryAfterMs: 20_000,
+    authoritySource: () => 'fixture',
+  }));
+  try {
+    startProviderShareHost(events());
+    await refreshProviderShareHost('start');
+    list.mockClear();
+
+    for (let i = 0; i < 4; i += 1) {
+      markProviderShareHostActive(60_000);
+      await vi.advanceTimersByTimeAsync(4_500);
+    }
+    expect(list).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(list).toHaveBeenCalledTimes(1);
+  } finally {
+    stopProviderShareHost();
+    list.mockRestore();
+    vi.useRealTimers();
+  }
 });

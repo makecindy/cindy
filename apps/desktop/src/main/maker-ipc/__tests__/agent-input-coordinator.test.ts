@@ -1,5 +1,6 @@
 import { QUEUED_TURN_BATCH, queuedSendClientIds, retainQueuedBatchCallbacks } from '../queuedTurnBatch.js';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
+import { SHADOWED_COMPANION_INPUT_MESSAGE } from '../../../shared/companionCloud.js';
 import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
 import { BotRouteWaitingForIdleError } from '../modelSelectionBusyError.js';
 import { BackgroundWakeDeferral, canStartBackgroundWake } from '../../remote-agent/controller/backgroundJobWakeup.js';
@@ -18,8 +19,8 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
 import { saveAgentInputQueueSnapshot, awaitAgentInputQueueSnapshotPersistence, readInputDeliveryReceipts, loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotCounts, saveCancelledInputDelivery } from '../../localDb/agentInputQueueSnapshots.js';
-import { createInputEnqueueHarness, createInputRetryHarness, createInputStopHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
-import { runSessionExecutionAction } from '../sessionExecutionActions.js';
+import { createInputEnqueueHarness, createInputResumeHarness, createInputRetryHarness, createInputStopHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
+import { applySessionExecutionPause, runSessionExecutionAction } from '../sessionExecutionActions.js';
 import { createSharedPermission } from '../sharedPermission.js';
 import type { AgentSessionHandle, InteractionDecision, SessionSendOptions } from '@cindy/maker-core';
 import { ACP_IMAGE_PROMPT_TOO_LARGE, TurnDispatchRejectedError } from '@cindy/maker-core';
@@ -103,7 +104,7 @@ import type {
   AgentInputProjection,
   AgentInputQueuedMessage,
 } from '../../../shared/agentInputQueue.js';
-import { HOST_ONLY_AGENT_PREFIX, USAGE_LIMIT_RESET_AUTO_RESUME_REASON, isAutomaticInputOriginKind } from '../../../shared/agentInputQueue.js';
+import { HOST_ONLY_AGENT_PREFIX, USAGE_LIMIT_RESET_AUTO_RESUME_REASON, isAutomaticInputOriginKind, sanitizeSessionRefDevices } from '../../../shared/agentInputQueue.js';
 import { buildRemoteWorkerQueuedMessage, createOrcaRemoteWorkerRuntime, type RemoteWorkerTurnEnd } from '../orcaRemoteWorkerRuntime.js';
 import { stampMobileClientOrigin } from '../mobileClientPromptNote.js';
 import {
@@ -1302,7 +1303,6 @@ describe('queued welcome dispatch receipts', () => {
       recordTurnAttempt: async () => ({ anchor, attemptId: `attempt-${++snapshotAttempt}` }),
       createShadowSavepoint: createSavepoint,
       createShadowMarker: async () => 'marker',
-      oneShot: async () => 'label',
       logger: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
     });
     // #10021, unit: the real snapshot FIFO must be settled between attempts,
@@ -1746,6 +1746,84 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
     expect(h.sendToAgent.mock.calls[0]?.[1]).toMatchObject({ content: 'first' });
+  });
+
+  it('requires explicit owner intent to clear execution-pause through queue resume IPC', async () => {
+    const h = createHarness();
+    const sid = 'queue-resume-owner-intent';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.setExecutionPaused(sid, true);
+    h.coordinator.enqueue(sid, makeItem('queued-1', 'queued'));
+    const resume = createInputResumeHarness(h.coordinator);
+
+    expect((await resume(sid, { resumeExecution: false })).queueInteractionLocks).toContain('execution-pause');
+    expect((await resume(sid)).queueInteractionLocks).toContain('execution-pause');
+    const sharedResume = createInputResumeHarness(h.coordinator, true);
+    expect((await sharedResume(sid, { resumeExecution: true })).queueInteractionLocks).toContain('execution-pause');
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+
+    expect((await resume(sid, { resumeExecution: true })).queueInteractionLocks).not.toContain('execution-pause');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+  });
+
+  // Unit: getQueuePausedIfRestored must reflect execution-pause like isQueuePaused,
+  // and applySessionExecutionPause lifts owner pause + deferred interactions while
+  // still yielding to an active input-write pause holder (#15052).
+  it('exposes execution-pause via getQueuePausedIfRestored and lifts owner pause with applySessionExecutionPause', async () => {
+    const h = createHarness();
+    const sid = 'paused-task-resume-helper';
+    await h.coordinator.ensureQueueRestored(sid);
+    expect(h.coordinator.getQueuePausedIfRestored(sid)).toBe(false);
+
+    const resolve = vi.fn();
+    const resumeTimeout = vi.fn();
+    const decision = { kind: 'permission', behavior: 'allow' } as unknown as InteractionDecision;
+    const pending = new Map<string, {
+      sessionId: string;
+      deferredDecision?: InteractionDecision;
+      timeoutId?: ReturnType<typeof setTimeout>;
+      timeoutDeadlineAt?: number;
+      timeoutRemainingMs?: number;
+    }>([
+      ['req-deferred', { sessionId: sid, deferredDecision: decision }],
+      ['req-timeout', { sessionId: sid }],
+    ]);
+
+    applySessionExecutionPause(sid, true, {
+      coordinator: h.coordinator,
+      interactions: { pending, resolve, resumeTimeout },
+    });
+    h.coordinator.enqueue(sid, makeItem('queued-1', 'queued'));
+    expect(h.coordinator.getQueuePausedIfRestored(sid)).toBe(true);
+
+    // While a queue write guard is active, lifting owner pause must neither clear
+    // isExecutionPaused nor prematurely deliver deferred interactions.
+    h.coordinator.setInputWritePause(sid, true);
+    applySessionExecutionPause(sid, false, {
+      coordinator: h.coordinator,
+      interactions: { pending, resolve, resumeTimeout },
+    });
+    expect(h.coordinator.isExecutionPaused(sid)).toBe(true);
+    expect(h.coordinator.getQueuePausedIfRestored(sid)).toBe(true);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(resumeTimeout).not.toHaveBeenCalled();
+
+    // Once the write guard releases and owner resumes cleanly, deferred interactions
+    // resolve and the queued item drains.
+    h.coordinator.setInputWritePause(sid, false);
+    applySessionExecutionPause(sid, false, {
+      coordinator: h.coordinator,
+      interactions: { pending, resolve, resumeTimeout },
+    });
+    h.coordinator.resume(sid);
+    await flush();
+    expect(h.coordinator.isExecutionPaused(sid)).toBe(false);
+    expect(h.coordinator.getQueuePausedIfRestored(sid)).toBe(false);
+    expect(resolve).toHaveBeenCalledWith('req-deferred', decision);
+    expect(resumeTimeout).toHaveBeenCalledWith('req-timeout');
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(h.sendToAgent.mock.calls[0]?.[1]).toMatchObject({ content: 'queued' });
   });
 
   // 2026-11-10: a Lead acted on a Worker report while three later reports from the same Worker,
@@ -2749,6 +2827,7 @@ function createHarness(opts?: {
   sendToSessionHint?: AgentInputCoordinatorDeps['sendToSessionHint'];
   supportsSameTurnSteer?: AgentInputCoordinatorDeps['supportsSameTurnSteer'];
   remoteStartupRecovery?: AgentInputCoordinatorDeps['remoteStartupRecovery'];
+  onPersistedSendRejected?: AgentInputCoordinatorDeps['onPersistedSendRejected'];
 }) {
   let running = false;
   let liveRunningOverride: boolean | null | 'unknown' = null;
@@ -2916,6 +2995,7 @@ function createHarness(opts?: {
     onRejectedUserTurn,
     onQueueEmptied,
     persistTerminalSendError,
+    onPersistedSendRejected: opts?.onPersistedSendRejected,
     onUnconfirmedAutoResumeTurn,
     supersedeRetriedUserTurn,
     isTurnRunning: () => running,
@@ -3687,14 +3767,14 @@ describe('AgentInputCoordinator trusted session reference snapshots', () => {
     const h = createHarness();
     h.setScreenUserMessage(async () => ({
       action: 'rewrite',
-      text: 'compare cindy://session/replacement',
+      text: 'compare cindy://session/replacement?message=m-2',
       ghostId: 'ghost-1',
       ghostName: 'rewrite-test',
     }));
     h.coordinator.enqueue(
       'target-session',
-      makeItem('quoted-4', 'compare cindy://session/source-session', {
-        sessionRefs: [{ sessionId: 'source-session', deviceId: 'source-device' }],
+      makeItem('quoted-4', 'compare cindy://session/source-session?message=m-1', {
+        sessionRefs: [{ sessionId: 'source-session', deviceId: 'source-device', messageClientId: 'm-1' }],
         trustedSessionReferenceContexts: [trustedContext],
         sessionReferencesRequireTrustedSnapshot: true,
       }),
@@ -7833,6 +7913,29 @@ describe('AgentInputCoordinator send transaction', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // #16039: a local queue survives a home change after enqueue. Explicit retry
+  // uses the identical input and persists it only once after admission succeeds.
+  it('retains a home-rejected input until its original clientId can be retried', async () => {
+    const h = createHarness();
+    const sid = 'macbook-old-conversation';
+    h.sendToAgent.mockRejectedValueOnce(new Error(`[PRECONDITION_FAILED] ${SHADOWED_COMPANION_INPUT_MESSAGE}`));
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('original-client', 'Message for my companion'));
+    await flush();
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      pendingQueue: [{ clientId: 'original-client' }],
+      error: expect.stringContaining(SHADOWED_COMPANION_INPUT_MESSAGE),
+      recovery: { kind: 'queue-head', clientId: 'original-client' },
+    });
+    expect(mocks.createMessage).not.toHaveBeenCalled();
+    h.coordinator.retryLastError(sid);
+    await flush();
+    expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId))
+      .toEqual(['original-client', 'original-client']);
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect(mocks.createMessage).toHaveBeenCalledOnce();
   });
 
   it('rolls back every pre-accept send failure to the queue head and retries by typed recovery', async () => {
@@ -11989,6 +12092,7 @@ describe('AgentInputCoordinator steer transaction', () => {
     const service = createSessionControlService({
       sessionExists: async () => true, isPluginEngineTask: async () => false, getLiveSession: () => live,
       getSessionActivitySnapshot: vi.fn(), getSessionRuntimeDetails: vi.fn(), setSessionRuntime: vi.fn(),
+      detachSessionModelGroup: async () => false, readSessionContextWindow: async () => null, commitSessionContextWindowBudget: async () => undefined,
       assertExternalInputAllowed: async () => undefined,
       createQueuedMessage: async ({ queuedMessageId, message, callerSessionId }) => makeItem(queuedMessageId, message, {
         ...(callerSessionId ? { origin: { kind: 'session' as const, senderSessionId: callerSessionId, displayText: message } } : {}),
@@ -12064,6 +12168,7 @@ describe('AgentInputCoordinator steer transaction', () => {
     const service = createSessionControlService({
       sessionExists: async () => true, isPluginEngineTask: async () => false, getLiveSession: () => live,
       getSessionActivitySnapshot: vi.fn(), getSessionRuntimeDetails: vi.fn(), setSessionRuntime: vi.fn(),
+      detachSessionModelGroup: async () => false, readSessionContextWindow: async () => null, commitSessionContextWindowBudget: async () => undefined,
       assertExternalInputAllowed: async () => undefined,
       createQueuedMessage: async ({ queuedMessageId, message, callerSessionId }) => makeItem(queuedMessageId, message, {
         ...(callerSessionId ? { origin: { kind: 'session' as const, senderSessionId: callerSessionId, displayText: message } } : {}),
@@ -16227,6 +16332,22 @@ describe('AgentInputCoordinator scheduler 排队心跳(撞忙排队桥)', () => 
     expect(bySchedule('sch-C')).toBe(false);
   });
 
+  it('reports the move fence that rejected a scheduled prompt before acceptance, without requeueing the prompt', async () => {
+    const onPersistedSendRejected = vi.fn();
+    const harness = createHarness({ onPersistedSendRejected });
+    const sessionId = 'moving-schedule-target';
+    const item = makeItem('scheduled-input', 'reminder', { origin: schedulerOrigin('reminder-schedule') });
+    harness.sendToAgent.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] TASK_MOVING: please wait'));
+
+    harness.coordinator.enqueue(sessionId, item);
+    await flush();
+
+    expect(onPersistedSendRejected).toHaveBeenCalledExactlyOnceWith(sessionId, 'TASK_MOVING: please wait',
+      expect.objectContaining({ clientId: item.clientId, origin: item.origin }), false);
+    expect(harness.coordinator.hasQueuedItemWhere(sessionId, (queued) => queued.clientId === item.clientId,
+      { includeRecovery: true })).toBe(false);
+  });
+
   it('drain 派发把自动来源写入持久化 metadata,仅 scheduler 进入 turn origin', async () => {
     const h = createHarness();
     h.coordinator.enqueue('s-sched', makeItem('c1', 'hb', { origin: schedulerOrigin('sch-1') }));
@@ -19225,10 +19346,10 @@ describe('Orca report durable recovery', () => {
     const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
     const start = source.indexOf('  const requireQueuedMessage = (');
     const end = source.indexOf('  ipcMain.handle(DL_SESSION_REFERENCE_CAPABILITY_CHANNEL', start);
-    const parse = new Function('throwIpcError', 'requireSessionRefs', 'isDeviceLinkInvoke', 'sanitizeSourceMessageClientId', transpileModule(
+    const parse = new Function('throwIpcError', 'requireSessionRefs', 'sanitizeSessionRefDevices', 'isDeviceLinkInvoke', 'sanitizeSourceMessageClientId', transpileModule(
       `${source.slice(start, end)}\nreturn requireQueuedMessage;`,
       { compilerOptions: { target: ScriptTarget.ES2022 } },
-    ).outputText)((code: string) => { throw new Error(code); }, () => [], () => false, sanitizeSourceMessageClientId);
+    ).outputText)((code: string) => { throw new Error(code); }, () => [], sanitizeSessionRefDevices, () => false, sanitizeSourceMessageClientId);
     const h = createHarness({ canRestoreOrcaReport: async () => true });
     const parsed = parse(Object.assign(report(), { orcaReportDeliveryFence: true }));
     expect(parsed).not.toHaveProperty('orcaReportDeliveryFence');
@@ -22906,9 +23027,9 @@ describe('provider group computer switch hold', () => {
   // - 生产入口与可观察结果：AgentInputCoordinator.retryLastError / ownsCompanionProviderGroupInput +
   //   createAutomaticContinueEligibility + createProviderGroupService + runSessionExecutionAction；
   //   验证伙伴会话(source='bot')中跨任务转发输入(origin.kind='session' + 非字符串 autoReviewUserText)
-  //   撞 usage-limit 后，无人操作仍拒绝换机；主人手动点重试保留原 origin/autoReviewUserText 与
+  //   撞 usage-limit 后，无人操作仍拒绝换机；用户手动点重试保留原 origin/autoReviewUserText 与
   //   directSessionRecovery 边界，并在 before-send 与 failure(共享组 guestFailover / 自有组 / 多跳)
-  //   触发换机；新到达的无人跨任务输入、非主人重试与 stop/clearError/模型保存均不继承。
+  //   触发换机；新到达的无人跨任务输入、非本人重试与 stop/clearError/模型保存均不继承。
   // - Bug／规则依据：docs/product-rules/provider-groups.md §6.1「伙伴主聊天与话题的故障换机」及现场反馈。
   // - 现有覆盖缺口：相邻 `companion group recovery: another task` 仅覆盖无人跨任务输入被拒绝，
   //   未覆盖手动重试（active-turn 零产出/有产出、directSessionRecovery、queue-head、多跳与失效边界）。

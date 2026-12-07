@@ -34,6 +34,14 @@ describe('getCollaborationStartErrorMessage', () => {
     ).toBe('newChat.collaboration.errors.NO_PROVIDER_FOR_AGENT_CONTINUE');
   });
 
+  it('explains revoked access and tells the user when their draft continues alone', () => {
+    const failure = new Error('[DEVICE_LINK_ACCESS_REVOKED] denied');
+    expect(getCollaborationStartErrorMessage(failure, t, { remoteDevice: true }))
+      .toBe('settings.remoteControl.accessRevokedByPeer');
+    expect(getCollaborationStartErrorMessage(failure, t, { continueAsSingleSession: true }))
+      .toBe('settings.remoteControl.accessRevokedByPeernewChat.collaboration.remoteContinueNotice');
+  });
+
   it('falls back to the generic collaboration error for unknown failures', () => {
     expect(getCollaborationStartErrorMessage(new Error('boom'), t)).toBe(
       'newChat.collaboration.startFailed',

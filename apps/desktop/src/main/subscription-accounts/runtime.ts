@@ -132,7 +132,7 @@ import {
   shouldRefreshAdaptiveQuota,
 } from '../usage/adaptiveQuotaRefresh.js';
 import { subscriptionUsageView, SUBSCRIPTION_USAGE_TTL_MS } from './usageView.js';
-import { apiKeyMemberForConnection, apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers } from './apiKeyMembers.js';
+import { apiKeyMemberForConnection, apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, apiKeySessionAccountNumber, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers } from './apiKeyMembers.js';
 import { hasOpenAiGroupApiModel, isLocalOpenAiGroupAccountUsable, isOpenAiGroupAccountUnavailable, openAiGroupAccountResult } from '../provider-group/localOpenAiAccounts.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { getProviderRouteCredentialRevision, hasCustomProviderKey } from '../maker-host/provider-route.js';
@@ -192,6 +192,8 @@ type Usage = {
   claudeUsage?: ReturnType<typeof parseClaudeSdkRateLimitInfo>;
   codexUsage?: ReturnType<typeof providerGroupCodexUsageFromReads>;
   codexCredits?: NonNullable<SubscriptionAccountUsage['codex']>['credits'];
+  /** Expiry times (ms) of this account's banked Codex reset credits; ranking only, never shared or persisted. */
+  codexResetCreditExpiries?: readonly number[];
   codexPlan?: string;
 };
 interface AccountSnapshot {
@@ -2686,7 +2688,7 @@ export async function readSubscriptionSessionAccount(
       return { providerId: provider, state: 'unavailable' };
     return { providerId: provider, state: 'bound', ...routeEcho,
       ...(switchAvailable && sameAccountAlias && api.providerId !== requestedRoute ? { replacementProviderId: api.providerId } : {}),
-      account: { kind: 'apiKey', isDefault: false, number: members.length + apiKeyPoolMembers(api.providerId).findIndex(member => member.id === api.id) + 1,
+      account: { kind: 'apiKey', isDefault: false, number: apiKeySessionAccountNumber(api.id, members.length, apiKeyPoolMembers(api.providerId)),
         paused: api.paused, status: blocked ? 'unavailable' : 'ready',
         ...(blocked ? { blocked: true, switchAvailable } : api.paused ? { switchAvailable } : {}) } };
   }
@@ -3066,8 +3068,8 @@ async function readSubscriptionPoolView(
         ...(!preview && !disconnectedFor(pool, provider, account.id) && info.auth.authenticated && info.usage
           ? (() => {
               const capacity = provider === 'anthropic'
-                ? readClaudeCapacityEstimates(account.id, info.usage.claudeUsage)
-                : readCodexCapacityEstimates(account.id, info.usage.codexUsage);
+                ? readClaudeCapacityEstimates(account.id, info.usage.claudeUsage, undefined, undefined, { includeShort: true })
+                : readCodexCapacityEstimates(account.id, info.usage.codexUsage, undefined, undefined, { includeShort: true });
               return capacity.length > 0 ? { capacity } : {};
             })()
           : {}),
@@ -3951,6 +3953,7 @@ export async function acquireSubscriptionAccount(
     },
     ...(api ? { apiConnectionId: api.connectionId } : { account: {
       id: `${accountOwnerPrefix()}:${provider}:${selected}`,
+      ...(provider === 'anthropic' ? { contextProviderId: ref.providerId } : {}),
       configDir: directoryFor(provider, selected),
       defaultProfile: selected === 'default',
       assertCurrent,

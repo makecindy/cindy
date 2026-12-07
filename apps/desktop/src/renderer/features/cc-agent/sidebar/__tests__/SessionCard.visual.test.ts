@@ -34,6 +34,7 @@ import { TASK_INFO_KEY, type TaskInfoField } from '../../hooks/helpers/sidebarFi
 import { SessionCard } from '../SessionCard';
 import type { Session } from '@/lib/ccAgent.types';
 import { SessionItem } from '../SessionItem';
+import { useMarkActiveTaskUnpinned } from '../../lib/scrollIntoNearestView';
 import { sessionCardVisualCases } from '../__fixtures__/sessionCardVisualCases';
 import { SPLIT_GROUP_SESSION_MIME } from '../../splitGroupDnd';
 import { sharedTaskHostPeer } from '@cindy/device-link';
@@ -256,7 +257,7 @@ function renderCase(caseId: string, overrides: Record<string, unknown> = {}) {
 function withTaskInfoFields(fields: readonly TaskInfoField[], fn: () => void): void {
   const previous = localStorage.getItem(TASK_INFO_KEY);
   try {
-    localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 3, fields }));
+    localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 4, fields }));
     act(() => window.dispatchEvent(new StorageEvent('storage', { key: TASK_INFO_KEY })));
     fn();
   } finally {
@@ -404,6 +405,58 @@ describe('SessionCard visual cases', () => {
     view.rerender(createElement(SessionItem, { ...props, session: updatedSession, isActive: true }));
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
     view.rerender(createElement(SessionItem, { ...props, session: updatedSession, isActive: false }));
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the sidebar still when the open task is unpinned, but reveals it when pinned', async () => {
+    const props = {
+      session: sessionCardVisualCases[0].session,
+      isActive: true,
+      isRunning: false,
+      hasAttentionNotification: false,
+      onClick: vi.fn(),
+      onAction: vi.fn(),
+      onRename: vi.fn(),
+      onTogglePin: vi.fn(),
+    };
+    // The pinned rows and the main list are different parents, so a move between them remounts the
+    // row. 'pinnedProject' is the task under its pinned project; 'none' is a collapsed section.
+    type Place = 'pinned' | 'pinnedProject' | 'main' | 'none';
+    function Sidebar({ pinned, place }: { pinned: boolean; place: Place }) {
+      useMarkActiveTaskUnpinned(props.session.id, pinned);
+      const row = (at: Place) => (place === at ? createElement(SessionItem, props) : null);
+      return createElement(
+        'div',
+        null,
+        createElement('div', { 'data-sortable-scope': 'pinned' }, row('pinned'), createElement('div', null, row('pinnedProject'))),
+        createElement('div', null, row('main')),
+      );
+    }
+    const sidebar = (pinned: boolean, place: Place) => createElement(Sidebar, { pinned, place });
+    const scrollIntoView = vi.mocked(HTMLElement.prototype.scrollIntoView);
+    const view = render(sidebar(true, 'pinned'));
+    await Promise.resolve();
+    scrollIntoView.mockClear();
+
+    view.rerender(sidebar(false, 'main'));
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    view.rerender(sidebar(true, 'pinned'));
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+    // Unpinned into its pinned project's list, still inside the pinned section.
+    scrollIntoView.mockClear();
+    view.rerender(sidebar(false, 'pinnedProject'));
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    // Pinned while the pinned section is collapsed, then unpinned: there was no row to unmount.
+    view.rerender(sidebar(true, 'none'));
+    view.rerender(sidebar(false, 'main'));
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    // A later mount in the main list (e.g. its project expanding) still reveals the open task.
+    view.rerender(sidebar(false, 'none'));
+    view.rerender(sidebar(false, 'main'));
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
   });
 
@@ -1672,15 +1725,15 @@ describe('SessionCard visual cases', () => {
       );
 
     it.each(['text', 'list', 'card'] as const)(
-      '%s: 沿用收件箱显示（项目图标、无项目名与自动化标识）且不显示稍后处理／完成按钮',
+      '%s: 沿用收件箱显示（默认无项目图标、无项目名与自动化标识）且不显示稍后处理／完成按钮',
       (variant) => {
         mocks.boundSchedulesBySession.set(pinnedProjectTask.id, [
           scheduleForCase(pinnedProjectTask.id, 'active'),
         ]);
         const { container } = renderVariant(variant, { inboxMode: true, hideInboxActions: true });
 
-        // 行首 / 卡片底栏显示项目图标，不显示内联项目名与自动化标识。
-        expect(container.querySelector('[data-project-monogram]')).not.toBeNull();
+        // 默认不显示项目图标（同项目任务行图标相同，无区分作用），也不显示内联项目名与自动化标识。
+        expect(container.querySelector('[data-project-monogram]')).toBeNull();
         expect(container.querySelector('[data-project-source]')).toBeNull();
         expect(container.querySelector('.lucide-timer')).toBeNull();
         expect(screen.queryByRole('button', { name: '查看自动化任务' })).toBeNull();
@@ -1703,6 +1756,18 @@ describe('SessionCard visual cases', () => {
         const menu = screen.getByRole('menu');
         expect(within(menu).getByRole('menuitem', { name: '取消置顶' })).toBeTruthy();
         expect(within(menu).queryByText('ccAgent.sidebar.inbox.snooze')).toBeNull();
+      },
+    );
+
+    it.each(['text', 'list', 'card'] as const)(
+      '%s: 在「任务标识」里勾选项目图标后，收件箱置顶项行首 / 卡片底栏显示项目图标',
+      (variant) => {
+        withTaskInfoFields(['time', 'project'], () => {
+          const { container, unmount } = renderVariant(variant, { inboxMode: true, hideInboxActions: true });
+          expect(container.querySelector('[data-project-monogram]')).not.toBeNull();
+          expect(container.querySelector('[data-project-source]')).toBeNull();
+          unmount();
+        });
       },
     );
 
@@ -1853,26 +1918,26 @@ describe('SessionCard visual cases', () => {
           source: 'desktop',
           orcaRole: 'lead',
         };
-        // 默认仅开启项目图标、关闭 Harness 图标：即使在项目分组内（不传 sourceLabel），协同任务也显示项目图标、不显示协同图标。
+        // 默认项目图标与 Harness 图标均关闭：协同图标与项目图标均隐藏。
         const { container, unmount } = renderVariant(variant, {
           session: orcaProjectTask,
           sourceLabel: undefined,
           inboxMode: false,
         });
-        expect(container.querySelector('[data-project-monogram]')).not.toBeNull();
+        expect(container.querySelector('[data-project-monogram]')).toBeNull();
         expect(container.querySelector('.lucide-users-round')).toBeNull();
         unmount();
 
-        // 同时关闭项目图标与 Harness 图标：协同图标与项目图标均隐藏。
-        withTaskInfoFields(['time'], () => {
-          const hiddenView = renderVariant(variant, {
+        // 勾选项目图标、不开 Harness 图标：即使在项目分组内（不传 sourceLabel），协同任务也显示项目图标、不显示协同图标。
+        withTaskInfoFields(['time', 'project'], () => {
+          const projectView = renderVariant(variant, {
             session: orcaProjectTask,
             sourceLabel: undefined,
             inboxMode: false,
           });
-          expect(hiddenView.container.querySelector('[data-project-monogram]')).toBeNull();
-          expect(hiddenView.container.querySelector('.lucide-users-round')).toBeNull();
-          hiddenView.unmount();
+          expect(projectView.container.querySelector('[data-project-monogram]')).not.toBeNull();
+          expect(projectView.container.querySelector('.lucide-users-round')).toBeNull();
+          projectView.unmount();
         });
 
         // 显式开启 Harness 图标：协同任务显示 UsersRound 图标。
@@ -1891,46 +1956,59 @@ describe('SessionCard visual cases', () => {
     it.each(['text', 'list', 'card'] as const)(
       '%s: 显示项目图标时，任务运行中直接在项目图标外呈现素雅细环，卡片模式不再并排重复转圈',
       (variant) => {
-        const runningView = renderVariant(variant, {
+        // 默认不显示项目图标：运行中只由右侧状态槽呈现，不出现项目细环。
+        const defaultRunningView = renderVariant(variant, {
           session: pinnedProjectTask,
           sourceLabel: 'Cindy',
           inboxMode: false,
           isRunning: true,
         });
-        const ring = runningView.container.querySelector('[data-project-icon-running="true"]');
-        expect(ring).not.toBeNull();
-        expect(ring?.getAttribute('data-size')).toBe(variant === 'card' ? 'sm' : null);
-        expect(runningView.container.querySelectorAll('[data-sidebar-right-status="running"]')).toHaveLength(1);
-        if (variant === 'card') {
-          expect(runningView.container.querySelector('.lucide-loader-circle')).toBeNull();
-        }
-        runningView.unmount();
+        expect(defaultRunningView.container.querySelector('[data-project-icon-running="true"]')).toBeNull();
+        expect(defaultRunningView.container.querySelectorAll('[data-sidebar-right-status="running"]')).toHaveLength(1);
+        defaultRunningView.unmount();
 
-        const idleView = renderVariant(variant, {
-          session: pinnedProjectTask,
-          sourceLabel: 'Cindy',
-          inboxMode: false,
-          isRunning: false,
-        });
-        expect(idleView.container.querySelector('[data-project-icon-running="true"]')).toBeNull();
-        idleView.unmount();
+        withTaskInfoFields(['time', 'project'], () => {
+          const runningView = renderVariant(variant, {
+            session: pinnedProjectTask,
+            sourceLabel: 'Cindy',
+            inboxMode: false,
+            isRunning: true,
+          });
+          const ring = runningView.container.querySelector('[data-project-icon-running="true"]');
+          expect(ring).not.toBeNull();
+          expect(ring?.getAttribute('data-size')).toBe(variant === 'card' ? 'sm' : null);
+          expect(runningView.container.querySelectorAll('[data-sidebar-right-status="running"]')).toHaveLength(1);
+          if (variant === 'card') {
+            expect(runningView.container.querySelector('.lucide-loader-circle')).toBeNull();
+          }
+          runningView.unmount();
 
-        // 对话型任务显示左侧对话图标时，运行中走常规 Thinking Orange 呼吸态，不套项目细环。
-        const dialogueTask: Session = {
-          ...pinnedProjectTask,
-          id: 'pinned-dialogue-running',
-          workspaceKind: 'dialogue',
-          workingDir: '',
-        };
-        const dialogueView = renderVariant(variant, {
-          session: dialogueTask,
-          sourceLabel: undefined,
-          inboxMode: true,
-          isRunning: true,
+          const idleView = renderVariant(variant, {
+            session: pinnedProjectTask,
+            sourceLabel: 'Cindy',
+            inboxMode: false,
+            isRunning: false,
+          });
+          expect(idleView.container.querySelector('[data-project-icon-running="true"]')).toBeNull();
+          idleView.unmount();
+
+          // 对话型任务显示左侧对话图标时，运行中走常规 Thinking Orange 呼吸态，不套项目细环。
+          const dialogueTask: Session = {
+            ...pinnedProjectTask,
+            id: 'pinned-dialogue-running',
+            workspaceKind: 'dialogue',
+            workingDir: '',
+          };
+          const dialogueView = renderVariant(variant, {
+            session: dialogueTask,
+            sourceLabel: undefined,
+            inboxMode: true,
+            isRunning: true,
+          });
+          expect(dialogueView.container.querySelector('[data-project-icon-running="true"]')).toBeNull();
+          expect(dialogueView.container.querySelector('.session-status-breathing')).not.toBeNull();
+          dialogueView.unmount();
         });
-        expect(dialogueView.container.querySelector('[data-project-icon-running="true"]')).toBeNull();
-        expect(dialogueView.container.querySelector('.session-status-breathing')).not.toBeNull();
-        dialogueView.unmount();
       },
     );
   });

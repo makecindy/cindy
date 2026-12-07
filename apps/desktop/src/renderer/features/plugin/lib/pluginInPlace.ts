@@ -6,7 +6,8 @@ import {
   installedGhostStoragePart,
   resolvePluginInstanceQuery,
 } from '../../../../shared/pluginIdentity';
-import { uniquePluginInstallCandidate } from '../../../../shared/pluginMarket';
+import { uniquePluginInstallCandidate, type PluginMarketInstallEntry } from '../../../../shared/pluginMarket';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { ghostInstallErrorKey } from '@/cindy-brain/installErrorKey';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
@@ -21,6 +22,7 @@ import {
 /** The plugin a prompt asks for. */
 export interface PluginInPlaceTarget {
   ghostId: string;
+  installSource?: PluginMarketInstallEntry;
   /** Required source; null is the root source. Omitted: any single source. */
   namespace?: string | null;
   /** Market listing the prompt already knows about. */
@@ -105,12 +107,7 @@ export async function makePluginUsableInPlace(target: PluginInPlaceTarget): Prom
           !marketItemMatchesInstalledGhost(detail, ghost) ||
           detail.manifest.taskView?.remote !== true
         )) return { status: 'unavailable' };
-        ghost = (await window.electronAPI.pluginMarket.install(detail.pluginId, {
-          expectedReleaseId: detail.releaseId,
-          expectedManifest: detail.manifest,
-          expectedInstalledApproval: ghostInstallApprovalToken(ghost.approval),
-          allowSourceReplacement: false,
-        })).ghost;
+        ghost = (await installReviewedMarketRelease(detail, target.installSource, ghostInstallApprovalToken(ghost.approval))).ghost;
         changed = 'updated';
       } catch (error) {
         return failure(error, true);
@@ -147,7 +144,7 @@ export async function makePluginUsableInPlace(target: PluginInPlaceTarget): Prom
     if (detail.ghostId !== candidate.ghostId || detail.namespace !== candidate.namespace ||
         (target.requireRemoteTaskView && detail.manifest.taskView?.remote !== true)) return { status: 'unavailable' };
     if (detail.installState !== 'not-installed') return { status: 'page', route: marketRoute(detail.pluginId) };
-    const { ghost } = await installReviewedMarketRelease(detail);
+    const { ghost } = await installReviewedMarketRelease(detail, target.installSource);
     await turnOnInProject(ghost, target.workingDir);
     return { status: 'ready', ghost, changed: 'installed' };
   } catch (error) {
@@ -194,6 +191,7 @@ export function usePluginInPlace() {
       if (inFlight.has(key)) return null;
       inFlight.add(key);
       setBusy(key);
+      const owner = getDataOwnerGeneration();
       try {
         const result = await makePluginUsableInPlace(target);
         if (!mounted.current) return result;
@@ -210,9 +208,17 @@ export function usePluginInPlace() {
             if (current) await options.onReady?.(result.ghost);
             break;
           case 'page':
-            if (!current) break;
+            if (!current || !isDataOwnerGenerationCurrent(owner)) break;
             if (options.onPage) options.onPage(result.route);
-            else navigate(result.route);
+            else {
+              const pluginId = new URLSearchParams(result.route.split('?')[1]).get('market');
+              if (target.installSource && (pluginId || result.route === '/plugins')) {
+                navigate(result.route, {
+                  state: { pluginInstallEntry: { pluginId, ghostId: target.ghostId, namespace: target.namespace, source: target.installSource,
+                    dataOwnerId: owner.dataOwnerId, dataOwnerGeneration: owner.generation } },
+                });
+              } else navigate(result.route);
+            }
             break;
           case 'unavailable':
             toast.info(t(options.unavailableMessageKey ?? 'newChat.pluginSuggestions.unavailable'));

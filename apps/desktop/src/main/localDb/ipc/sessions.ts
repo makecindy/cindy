@@ -1114,6 +1114,18 @@ export function setStartupAutoResumeSummaryReader(reader: StartupAutoResumeSumma
   startupAutoResumeSummaryReader = reader;
 }
 
+type StartupAutoResumeCoveredReader = (sessionIds: readonly string[]) => Promise<ReadonlySet<string>>;
+let startupAutoResumeCoveredReader: StartupAutoResumeCoveredReader | null = null;
+
+/**
+ * Inject the main-process lookup of interrupted tasks that startup auto-resume already continues.
+ * The batch resume dialog offers every other interrupted task (Orca Workers, remote Leads, tasks
+ * auto-resume skipped or failed), so the regression from #15316 does not leave them unattended.
+ */
+export function setStartupAutoResumeCoveredReader(reader: StartupAutoResumeCoveredReader | null): void {
+  startupAutoResumeCoveredReader = reader;
+}
+
 export function setOnUserSessionTitleWritten(fn: UserTitleListener | null): void {
   _onUserTitleWritten = fn;
 }
@@ -1497,13 +1509,21 @@ export function registerSessionIpc(
   // 正在跑的 turn 算进来。只服务本机顶层 renderer,不进 device-link allowlist。
   ipcMain.handle('local-db:sessions:interrupted-resume-candidates', async (event) => {
     assertTrustedAppRendererEvent(event);
-    const rows = await listInterruptedResumeCandidateRows(
+    const listCandidates = () => listInterruptedResumeCandidateRows(
       ({ botId, role, profileStatus }) =>
         botSessionInputBlockReason({ source: 'bot', role, profileStatus }) === null
         && !isShadowedCompanionSession({ role, botId }, isCompanionShadowed),
     );
+    let rows = await listCandidates();
+    let covered: ReadonlySet<string> | null = null;
+    if (rows.length > 0 && startupAutoResumeCoveredReader) {
+      covered = await startupAutoResumeCoveredReader(rows.map((row) => row.sessionId));
+      // The coverage wait can last up to the stagger window; tasks resumed meanwhile (e.g. a Worker
+      // re-dispatched by its auto-resumed Lead) are no longer interrupted, so re-read before offering.
+      rows = await listCandidates();
+    }
     const wording = createLocalizedToolRowWording();
-    return rows.map(({ sessionId, interruptedAt, lastToolUse }) => ({
+    return rows.filter((row) => !covered?.has(row.sessionId)).map(({ sessionId, interruptedAt, lastToolUse }) => ({
       sessionId,
       interruptedAt,
       activity: lastToolUse
@@ -2158,18 +2178,14 @@ export async function updateSessionInDb(
       // sidebar-card-mode(codex review):summary 是基于 clear 前内容生成的,clear 后
       // 已过时;置顶卡片优先用 summary 而非 preview,不清就会继续显示旧任务摘要。
       // 与 clearedAt 同一句 UPDATE 置空，避免崩溃后非 NULL 缓存绕过 clear 边界。
+      if (isOwnerScopeCurrent(ownerScope)) {
+        broadcastSessionPatched(sid, { summary: null, preview: null }, ownerScope);
+      }
       void recomputePrRefsForSession(sid).catch(() => undefined);
     }
     const row = await selectSessionWithCount(db, sid);
     moveGuard?.assertCurrent();
     if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
-    if (p.clearedAt !== undefined && isOwnerScopeCurrent(ownerScope)) {
-      broadcastSessionPatched(sid, {
-        summary: null,
-        preview: null,
-        lastUserTurnFromAutomation: Boolean(row.lastUserTurnFromAutomation),
-      }, ownerScope);
-    }
     // 取消置顶后摘要不再有展示面,立刻清掉,避免列表/再次置顶前继续吃旧句。
     if (p.pinnedAt !== undefined && row.pinnedAt == null) {
       await db.update(sessions).set({ summary: null }).where(eq(sessions.id, sid));
@@ -2989,6 +3005,9 @@ export async function deleteBotProfileAndDetachSessionsInDb(
   const committed = committedResult;
   const status = committed.status;
   const committedSessionIds = [...new Set(committed.sessionIds)];
+  const finalStates = new Map(
+    committed.sessionStates.map((row) => [row.id, { status: row.status, source: row.source }]),
+  );
 
   for (const closure of prepared) await finalizeSharedTaskClosure(dbClient, closure);
 
@@ -3002,14 +3021,21 @@ export async function deleteBotProfileAndDetachSessionsInDb(
   }
 
   for (const id of committedSessionIds) {
-    if (status === 'deleted' && isOwnerScopeCurrent(ownerScope)) {
+    // Each session in a profile deletion may commit to a different terminal
+    // status/source (e.g. blank canonical tasks and group/channel lanes stay
+    // source='bot' and become 'deleted' while interacted tasks become
+    // 'archived' desktop history). Always clean up and broadcast per-session.
+    const final = finalStates.get(id);
+    const sessionStatus = final?.status ?? status;
+    const sessionSource = final?.source ?? 'desktop';
+    if (sessionStatus === 'deleted' && isOwnerScopeCurrent(ownerScope)) {
       clearSessionAttention(id, 'explicit');
     }
-    notifyAgentIslandSessionPatch(id, { status });
-    broadcastSessionPatched(id, { status, source: 'desktop' }, ownerScope);
-    notifyGhostSessionStatusChange(id, status, null);
-    removeHookAttachmentDir(id, status);
-    if (status === 'deleted') {
+    notifyAgentIslandSessionPatch(id, { status: sessionStatus });
+    broadcastSessionPatched(id, { status: sessionStatus, source: sessionSource }, ownerScope);
+    notifyGhostSessionStatusChange(id, sessionStatus, null);
+    removeHookAttachmentDir(id, sessionStatus);
+    if (sessionStatus === 'deleted') {
       void imageCacheStore.removeSession(id).catch((error) => {
         log.warn('Bot task image cleanup failed', { sessionId: id, error: String(error) });
       });

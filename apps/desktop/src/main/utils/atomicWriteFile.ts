@@ -16,16 +16,32 @@ function sleepSync(ms: number): void {
 }
 
 /** rename 遇瞬时锁短退避重试;EPERM/EEXIST 与其余错误立即上抛。 */
-function renameSyncWithRetry(from: string, to: string): void {
+export function renameSyncWithRetry(from: string, to: string, retryWindowsPermission = false): void {
   for (let attempt = 0; ; attempt += 1) {
     try {
       fs.renameSync(from, to);
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
-      if (attempt >= 3 || !code || !TRANSIENT_RENAME_CODES.has(code)) throw error;
+      const windowsPermission = retryWindowsPermission && process.platform === 'win32' && code === 'EPERM';
+      if (attempt >= 3 || !code || (!windowsPermission && !TRANSIENT_RENAME_CODES.has(code))) throw error;
       sleepSync(20 * (attempt + 1));
     }
+  }
+}
+
+/** The caller owns the returned staging path, which was exclusively created beside the destination. */
+export function stageExclusiveFileSync(file: string, content: string, mode: number, suffix = '.tmp'): string {
+  const temporary = path.join(path.dirname(file), '.cindy-' + crypto.randomUUID() + suffix);
+  const fd = fs.openSync(temporary, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL
+    | (fs.constants.O_NOFOLLOW ?? 0), mode);
+  try {
+    try { fs.writeFileSync(fd, content, 'utf8'); fs.fsyncSync(fd); }
+    finally { fs.closeSync(fd); }
+    return temporary;
+  } catch (error) {
+    rmSyncQuiet(temporary);
+    throw error;
   }
 }
 
@@ -138,7 +154,7 @@ export function readAtomicFileSync(filePath: string, { repair = true }: { repair
 export function atomicWriteFileSync(
   filePath: string,
   contents: string,
-  { preserveExistingBackup = false }: { preserveExistingBackup?: boolean } = {},
+  { preserveExistingBackup = false, durable = false }: { preserveExistingBackup?: boolean; durable?: boolean } = {},
 ): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tempPath = `${filePath}.${crypto.randomUUID()}.tmp`;
@@ -153,8 +169,17 @@ export function atomicWriteFileSync(
   } else if (restoreBackupIfMainMissing(filePath) === 'not-needed') {
     rmSyncQuiet(backupPath);
   }
+  let created = false;
   try {
-    fs.writeFileSync(tempPath, contents, { mode: 0o600, flag: 'wx' });
+    const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0);
+    const fd = fs.openSync(tempPath, flags, 0o600);
+    created = true;
+    try {
+      fs.writeFileSync(fd, contents);
+      if (durable) fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
     try {
       // 主路径:rename 覆盖已存在目标(Windows/POSIX 均原子替换),瞬时锁重试。
       renameSyncWithRetry(tempPath, filePath);
@@ -192,6 +217,6 @@ export function atomicWriteFileSync(
       rmSyncQuiet(backupPath);
     }
   } finally {
-    rmSyncQuiet(tempPath);
+    if (created) rmSyncQuiet(tempPath);
   }
 }

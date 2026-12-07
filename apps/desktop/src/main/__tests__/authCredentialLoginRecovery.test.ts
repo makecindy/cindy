@@ -191,6 +191,7 @@ describe('credential failure during fresh sign-in', () => {
       .mockResolvedValue({ step: 'identifier', providers: {} });
     const deps = {
       loadLoginProviders,
+      coldStartAuthInFlight: null,
       mapLoginProvidersLoadFailure,
       isOwnerChangeShellPending: () => false,
       log: { warn: vi.fn() },

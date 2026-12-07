@@ -63,33 +63,40 @@ export const BRAND_USER_DATA_DIR_NAME = 'Cindy';
 function desktopEnvSpec() {
   return [{ key: 'VITE_CINDY_AUTH_REGION', value: 'global', force: false }];
 }
-const closeDarwinTerminalTtyScript = Object.freeze([
+const closeMatchingDarwinTerminalTab = Object.freeze([
   'on closeMatchingTerminalTab(targetTty)',
+  'if application "Terminal" is not running then return "missing"',
   'tell application "Terminal"',
-  'repeat with terminalWindow in windows',
-  'repeat with terminalTab in tabs of terminalWindow',
+  'repeat with windowRef in (get windows)',
+  'set terminalWindow to contents of windowRef',
+  'try',
+  'set terminalTabs to get tabs of terminalWindow',
+  'repeat with tabRef in terminalTabs',
+  'set terminalTab to contents of tabRef',
   'if (tty of terminalTab) is targetTty then',
-  'try',
-  'if busy of terminalTab is false then do script "exit" in terminalTab',
-  'end try',
-  'delay 1',
-  'try',
-  'if not (exists terminalWindow) then return',
-  'if not (exists terminalTab) then return',
+  'if busy of terminalTab then return "busy"',
+  'if (tty of terminalTab) is not targetTty then return "missing"',
   'if (count of tabs of terminalWindow) is 1 then',
   'close terminalWindow',
-  'else',
-  'close terminalTab',
+  'return "closed"',
   'end if',
-  'end try',
-  'return',
+  'if (count of processes of terminalTab) is 0 then return "exited"',
+  'do script "exit 0" in terminalTab',
+  'return "exited"',
   'end if',
   'end repeat',
+  'on error errorMessage number errorNumber',
+  'if errorNumber is not -1728 then error errorMessage number errorNumber',
+  'end try',
   'end repeat',
   'end tell',
+  'return "missing"',
   'end closeMatchingTerminalTab',
+]);
+const closeDarwinTerminalTtyScript = Object.freeze([
+  ...closeMatchingDarwinTerminalTab,
   'on run argv',
-  'my closeMatchingTerminalTab(item 1 of argv)',
+  'return my closeMatchingTerminalTab(item 1 of argv)',
   'end run',
 ]);
 const closeDarwinGhosttyTtyScript = Object.freeze([
@@ -116,25 +123,36 @@ const launchDarwinTerminalScript = Object.freeze([
   'set devCommand to item 1 of argv',
   'tell application "Terminal"',
   'set targetTab to do script devCommand',
-  'set targetWindow to front window',
+  'try',
   'activate',
+  'end try',
+  'repeat 5 times',
+  'try',
+  'set targetTty to tty of targetTab',
+  'if targetTty starts with "/dev/tty" then return "created " & targetTty',
+  'end try',
+  'delay 0.1',
+  'end repeat',
   'end tell',
+  'return "created"',
+  'end run',
+]);
+const watchDarwinTerminalTabScript = Object.freeze([
+  ...closeMatchingDarwinTerminalTab,
+  'on run argv',
+  'set targetTty to item 1 of argv',
+  'set missedScans to 0',
   'repeat',
   'delay 1',
-  'tell application "Terminal"',
-  'if not (exists targetWindow) then return',
-  'if not (exists targetTab) then return',
-  'if busy of targetTab is false then',
-  'try',
-  'if (count of tabs of targetWindow) is 1 then',
-  'close targetWindow',
+  'if application "Terminal" is not running then return',
+  'set closeResult to my closeMatchingTerminalTab(targetTty)',
+  'if closeResult is "closed" or closeResult is "exited" then return',
+  'if closeResult is "busy" then',
+  'set missedScans to 0',
   'else',
-  'close targetTab',
+  'set missedScans to missedScans + 1',
+  'if missedScans is 3 then return',
   'end if',
-  'end try',
-  'return',
-  'end if',
-  'end tell',
   'end repeat',
   'end run',
 ]);
@@ -781,16 +799,29 @@ export function hasInteractiveTty({
   return true;
 }
 
+export const DEV_TERMINAL_DETACH_ENV = 'CINDY_DEV_TERMINAL_DETACH';
+export const DEV_TERMINAL_SPAWNED_ENV = 'CINDY_DEV_TERMINAL_SPAWNED';
+export const DETACH_TERMINAL_ARG = '--detach-terminal';
+
+export function hasDetachTerminalEnv(env = process.env) {
+  if (isTruthyEnvFlag(readEnvIgnoreCase(env, DEV_TERMINAL_SPAWNED_ENV))) {
+    return false;
+  }
+  return isTruthyEnvFlag(readEnvIgnoreCase(env, DEV_TERMINAL_DETACH_ENV));
+}
+
 export function shouldLaunchInSystemTerminal({
   reuseTerminal = false,
+  detachTerminal = false,
   platform = process.platform,
   stdinIsTTY = process.stdin.isTTY,
   stdoutIsTTY = process.stdout.isTTY,
   env = process.env,
 } = {}) {
-  return !reuseTerminal
-    && !hasInteractiveTty({ stdinIsTTY, stdoutIsTTY, env })
-    && (platform === 'win32' || platform === 'darwin');
+  if (reuseTerminal) return false;
+  if (platform !== 'win32' && platform !== 'darwin') return false;
+  if (detachTerminal || hasDetachTerminalEnv(env)) return true;
+  return !hasInteractiveTty({ stdinIsTTY, stdoutIsTTY, env });
 }
 
 /** 清理不该透传给独立系统终端与 Electron 开发进程的 Agent 环境标记及旧 cli-proxy-bridge 代理。 */
@@ -799,10 +830,16 @@ export function stripNonInteractiveAgentEnv(env = process.env) {
   for (const [key, value] of Object.entries(withoutInheritedCliProxyBridgeEnv(env))) {
     const upper = key.toUpperCase();
     if (NON_INTERACTIVE_AGENT_ENV_KEY_SET.has(upper)) continue;
+    if (upper === DEV_TERMINAL_DETACH_ENV || upper === DEV_TERMINAL_SPAWNED_ENV) continue;
     if (upper === 'TERM' && typeof value === 'string' && value.trim().toLowerCase() === 'dumb') continue;
     cleaned[key] = value;
   }
   return cleaned;
+}
+
+/** macOS 独立终端标签页防递归前缀：在 /bin/zsh -li 加载 ~/.zshrc 之后清除脱钩开关并写入已派生标记。 */
+export function darwinDetachedTerminalGuardPrefix() {
+  return `unset ${DEV_TERMINAL_DETACH_ENV}; export ${DEV_TERMINAL_SPAWNED_ENV}=1; `;
 }
 
 // A supervised personal launch has a live input terminal, but redirects the
@@ -845,14 +882,14 @@ function cmdDoubleQuote(value) {
   return `"${value.replaceAll('"', '""')}"`;
 }
 
-function shellSingleQuote(value) {
+export function shellSingleQuote(value) {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 // Terminal 的 `do script` 把命令当键盘输入送进新标签页的 tty;新窗口的 shell 还没接管
 // 输入时 tty 处于 canonical 模式,单行超过 MAX_CANON(1024 字节)会被截断,整条命令
 // 静默不执行(worktree 路径长、需清除的环境变量多时实测 ~1600 字节)。完整命令先写进
-// 临时脚本,Terminal 只收一条短的 source 命令;脚本第一行删掉自身,不留残留文件。
+// 临时脚本,Terminal 只收一条短的 zsh 命令;启动和等待回车都在同一个前台子进程里。
 export function writeDarwinTerminalLaunchScript(command, dir = os.tmpdir()) {
   const scriptPath = path.join(dir, `cindy-desktop-dev-${randomBytes(6).toString('hex')}.sh`);
   fs.writeFileSync(scriptPath, `rm -f -- ${shellSingleQuote(scriptPath)}\n${command}\n`, {
@@ -861,15 +898,15 @@ export function writeDarwinTerminalLaunchScript(command, dir = os.tmpdir()) {
   return scriptPath;
 }
 
-export function darwinTerminalSourceCommand(scriptPath) {
-  return `. ${shellSingleQuote(scriptPath)}`;
+export function darwinTerminalLaunchCommand(scriptPath) {
+  return `/bin/zsh -f ${shellSingleQuote(scriptPath)}`;
 }
 
 export function prepareDarwinTerminalLaunch(command, dir = os.tmpdir()) {
   const scriptPath = writeDarwinTerminalLaunchScript(command, dir);
   return {
     scriptPath,
-    args: osascriptLaunchDarwinTerminalArgs(darwinTerminalSourceCommand(scriptPath)),
+    args: osascriptLaunchDarwinTerminalArgs(darwinTerminalLaunchCommand(scriptPath)),
   };
 }
 
@@ -922,7 +959,7 @@ export function readDesktopDevLogTail(logPath, maxLines = 40) {
 }
 
 export const DARWIN_TERMINAL_BACKEND_ENV = 'CINDY_DEV_TERMINAL';
-const GHOSTTY_LAUNCH_TIMEOUT_MS = 10_000;
+const DARWIN_TERMINAL_APPLESCRIPT_TIMEOUT_MS = 10_000;
 
 export function defaultDarwinGhosttyAppPaths(homeDir = os.homedir()) {
   return [
@@ -1064,7 +1101,7 @@ export function closeDarwinTerminalTtys(ttys, {
     let closed = false;
     if (runningBackends.has('ghostty')) {
       const result = runCommand('osascript', osascriptCloseDarwinGhosttyTtyArgs(ttyPath), {
-        timeout: GHOSTTY_LAUNCH_TIMEOUT_MS,
+        timeout: DARWIN_TERMINAL_APPLESCRIPT_TIMEOUT_MS,
       });
       if (!result.error && result.status === 0 && String(result.stdout ?? '').trim() === 'closed') {
         closed = true;
@@ -1417,9 +1454,9 @@ function packageManagerCommand(mode, startupArgs = []) {
   return `${shellSingleQuote(process.execPath)} ${shellSingleQuote(runnerPath)} ${shellSingleQuote(mode)}${startupArgs.map((arg) => ` ${shellSingleQuote(arg)}`).join('')}`;
 }
 
-function darwinEnvPrefix() {
+export function darwinEnvPrefix(env = process.env) {
   const corepackShimDir = path.resolve(path.dirname(process.execPath), '..', 'lib', 'node_modules', 'corepack', 'shims');
-  const pnpmExecPath = process.env.npm_execpath;
+  const pnpmExecPath = env?.npm_execpath;
   const preferredPathParts = [
     pnpmExecPath ? path.dirname(pnpmExecPath) : null,
     path.dirname(process.execPath),
@@ -1568,6 +1605,8 @@ export function launchDarwinDevTerminal(command, {
   mode = 'remote',
   rootDir: targetRoot = rootDir,
   env = process.env,
+  tabTitle: explicitTabTitle,
+  label = `desktop ${mode} dev`,
   dir = os.tmpdir(),
   existsSync = fs.existsSync,
   appPaths = defaultDarwinGhosttyAppPaths(),
@@ -1577,8 +1616,8 @@ export function launchDarwinDevTerminal(command, {
 } = {}) {
   const { backend, explicit } = resolveDarwinTerminalBackend({ env, existsSync, appPaths });
   const scriptPath = writeDarwinTerminalLaunchScript(command, dir);
-  const sourceCommand = darwinTerminalSourceCommand(scriptPath);
-  // osascript 在命令真正被终端读取之前失败（自动化权限被拒、脚本错误）时临时脚本不会被 source，
+  const launchCommand = darwinTerminalLaunchCommand(scriptPath);
+  // osascript 在命令真正被终端读取之前失败（自动化权限被拒、脚本错误）时临时脚本不会被执行，
   // 首行自删不会发生；按失败退出尽力删除，避免留下含开发环境变量的文件。
   const removeScript = () => {
     try {
@@ -1589,28 +1628,42 @@ export function launchDarwinDevTerminal(command, {
   };
 
   const launchTerminalApp = () => {
-    const child = spawnCommand('osascript', osascriptLaunchDarwinTerminalArgs(sourceCommand), {
-      detached: true,
-      stdio: 'ignore',
+    const result = runCommand('osascript', osascriptLaunchDarwinTerminalArgs(launchCommand), {
+      timeout: DARWIN_TERMINAL_APPLESCRIPT_TIMEOUT_MS,
     });
-    child.on('error', removeScript);
-    child.on('exit', (code) => {
-      if (code !== 0) removeScript();
-    });
-    child.unref();
-    if (child.pid === undefined) {
+    const receipt = /^created(?: (\/dev\/tty[a-z0-9]+))?$/.exec(String(result.stdout ?? '').trim());
+    if (!receipt) {
       removeScript();
-      throw new Error('Failed to open Terminal.app');
+      const detail = String(result.stderr ?? '').trim() || result.error?.message || 'no Terminal.app tab returned';
+      throw new Error(`Failed to open Terminal.app (${detail})`);
     }
-    logger.log(`==> Opened desktop ${mode} dev in a new Terminal window.`);
+    if (result.error || result.status !== 0) {
+      const detail = String(result.stderr ?? '').trim() || result.error?.message || `exit ${result.status ?? 1}`;
+      logger.warn(`==> Terminal.app tab opened, but osascript exited abnormally: ${detail}`);
+    }
+    if (receipt[1]) {
+      const watchArgs = watchDarwinTerminalTabScript.flatMap((line) => ['-e', line]).concat(receipt[1]);
+      const child = spawnCommand('osascript', watchArgs, {
+        detached: true,
+        stdio: 'ignore',
+      });
+      child.on('error', (error) => logger.warn(`==> Failed to watch Terminal.app tab: ${error.message}`));
+      child.unref();
+    } else {
+      logger.warn('==> Terminal.app tab opened without a TTY; automatic tab cleanup is unavailable.');
+    }
+    logger.log(`==> Opened ${label} in a new Terminal window.`);
   };
 
   if (backend === 'ghostty') {
-    const tabTitle = formatDarwinTerminalTabTitle({ rootDir: targetRoot, mode, env });
+    const sanitizedExplicitTitle = typeof explicitTabTitle === 'string'
+      ? explicitTabTitle.replace(/[\r\n\t]+/g, ' ').trim()
+      : '';
+    const tabTitle = sanitizedExplicitTitle || formatDarwinTerminalTabTitle({ rootDir: targetRoot, mode, env });
     const result = runCommand(
       'osascript',
       osascriptLaunchDarwinGhosttyArgs(scriptPath, tabTitle),
-      { timeout: GHOSTTY_LAUNCH_TIMEOUT_MS },
+      { timeout: DARWIN_TERMINAL_APPLESCRIPT_TIMEOUT_MS },
     );
     // AppleScript 只在标签页创建成功后返回 created；创建之后再失败不能回退，否则会重复开一个终端。
     const tabCreated = String(result.stdout ?? '').trim() === 'created';
@@ -1619,7 +1672,7 @@ export function launchDarwinDevTerminal(command, {
       if (result.error || result.status !== 0) {
         logger.warn(`==> Ghostty tab opened, but osascript exited abnormally: ${detail}`);
       }
-      logger.log(`==> Opened desktop ${mode} dev in a Ghostty tab (${tabTitle}).`);
+      logger.log(`==> Opened ${label} in a Ghostty tab (${tabTitle}).`);
       return { backend: 'ghostty', fallback: false, scriptPath, tabTitle };
     }
     if (explicit) {
@@ -1637,7 +1690,7 @@ export function launchDarwinDevTerminal(command, {
 
 function launchInSystemTerminal(mode, startupArgs) {
   if (process.platform === 'win32') {
-    const command = `cd /d ${cmdDoubleQuote(rootDir)} && ${devEnvPrefix()}${packageManagerCommand(mode, startupArgs)}`;
+    const command = `set "${DEV_TERMINAL_SPAWNED_ENV}=1" && cd /d ${cmdDoubleQuote(rootDir)} && ${devEnvPrefix()}${packageManagerCommand(mode, startupArgs)}`;
     const script = [
       "Start-Process -FilePath 'cmd.exe'",
       `-ArgumentList @('/c', ${psSingleQuote(command)})`,
@@ -1660,7 +1713,7 @@ function launchInSystemTerminal(mode, startupArgs) {
     fs.mkdirSync(path.dirname(logPath), { recursive: true });
     fs.rmSync(logPath, { force: true });
     fs.rmSync(`${logPath}.fifo`, { force: true });
-    const command = `${darwinEnvPrefix()}${darwinStaleDevEnvUnset()}${darwinStaleCliProxyBridgeUnset()}cd ${shellSingleQuote(rootDir)} && ${darwinTerminalLoggedCommand(packageManagerCommand(mode, startupArgs), logPath, { envPrefix: devEnvPrefix() })}; exitCode=$?; exit $exitCode`;
+    const command = `${darwinEnvPrefix()}${darwinDetachedTerminalGuardPrefix()}${darwinStaleDevEnvUnset()}${darwinStaleCliProxyBridgeUnset()}cd ${shellSingleQuote(rootDir)} && ${darwinTerminalLoggedCommand(packageManagerCommand(mode, startupArgs), logPath, { envPrefix: devEnvPrefix() })}; exitCode=$?; exit $exitCode`;
     launchDarwinDevTerminal(command, { mode });
     console.log(`==> Dev terminal output is also written to ${logPath}`);
     return logPath;
@@ -1671,10 +1724,10 @@ function launchInSystemTerminal(mode, startupArgs) {
   return null;
 }
 
-function startDesktopDev(mode, reuseTerminal = false, startupArgs = [], handoffLogPath) {
+function startDesktopDev(mode, reuseTerminal = false, startupArgs = [], handoffLogPath, detachTerminal = false) {
   console.log(`==> Starting desktop ${mode} dev...`);
 
-  if (shouldLaunchInSystemTerminal({ reuseTerminal })) {
+  if (shouldLaunchInSystemTerminal({ reuseTerminal, detachTerminal })) {
     return launchInSystemTerminal(mode, startupArgs) ?? null;
   }
 
@@ -1857,7 +1910,11 @@ async function main() {
     console.log(`==> Isolated sandbox from worktree: ${parseIsolationName(isolatedArg)}`);
   }
   const waitReady = argv.includes('--wait-ready');
+  const detachTerminal = argv.includes(DETACH_TERMINAL_ARG);
   const { reuseTerminal, coldBuildTimeoutMs } = resolveDesktopLaunchPolicy(argv);
+  if (detachTerminal && reuseTerminal) {
+    throw new Error('--detach-terminal cannot be combined with --reuse-terminal');
+  }
   // Fail before the stop stage if the requested terminal has disappeared.
   if (reuseTerminal) currentDarwinTerminal();
   const preserveRunning = argv.includes('--preserve-running');
@@ -2270,8 +2327,13 @@ async function main() {
     ? [`--endpoints-file=${path.resolve(rootDir, startupConfig.endpointManifestFile)}`]
     : [];
   if (handoffProfile) startupArgs.push(...handoffElectronArgs(handoffProfile, handoffId));
-  const terminalLogPath = startDesktopDev(mode, reuseTerminal, startupArgs,
-    handoffProfile ? path.join(handoffProfile, 'dev-terminal-' + handoffId + '.log') : undefined);
+  const terminalLogPath = startDesktopDev(
+    mode,
+    reuseTerminal,
+    startupArgs,
+    handoffProfile ? path.join(handoffProfile, 'dev-terminal-' + handoffId + '.log') : undefined,
+    detachTerminal,
+  );
   // 所有非 ready 的结论（启动失败、超时、ready 后进程退出导致的 WHOAMI_MISMATCH）
   // 都先打印终端日志末尾，并在 verdict 里带上 log=。
   const printFailedVerdict = (verdict) => {

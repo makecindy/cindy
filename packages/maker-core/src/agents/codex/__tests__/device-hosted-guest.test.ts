@@ -232,10 +232,6 @@ async function startHosted(fixture: Fixture) {
     recordCodexThreadLocation,
   };
   const agent = new CodexAgent(deps);
-  // 斜杠技能解析走工具宿主的技能清单；测试里直接给出同一份清单。
-  Object.defineProperty(agent, 'listSkillsForCwd', {
-    value: async () => ({ skills: skillList(), errors: [] }),
-  });
   agents.push(agent);
 
   function skillList() {
@@ -371,7 +367,7 @@ async function startHosted(fixture: Fixture) {
   };
   const started = agent.startSession({
     sessionId: 'hosted-session',
-    model: 'gpt-5.5',
+    model: fixture.guestProvider?.modelIds[0] ?? 'gpt-5.5',
     ...(fixture.guest ? { providerId: fixture.providerId ?? SHARED_PROVIDER.providerId } : {}),
     workingDir,
     permissionMode: fixture.permissionMode ?? 'acceptEdits',
@@ -1064,17 +1060,25 @@ describe('Codex device-hosted guest sessions', () => {
   });
 
   it.each([
-    ['guest', true, 'private', false],
-    ['guest', true, 'guest', true],
-    ['same-account', false, 'private', true],
-  ] as const)('resolves a leading slash Skill for a %s session only from allowed Skills (/%s)', async (_label, guest, name, resolved) => {
-    const fixture = await startHosted({ guest, guestHome: guest });
+    ['guest', 'private', true, false, undefined],
+    ['guest', 'guest', true, true, undefined],
+    ['custom-provider guest', 'private', true, false, 'xai'],
+    ['custom-provider guest', 'guest', true, true, 'xai'],
+    ['same-account', 'private', false, true, undefined],
+  ] as const)('resolves a leading slash Skill for a %s session only from allowed Skills (/%s)', async (_label, name, guest, resolved, providerId) => {
+    const fixture = await startHosted({
+      guest,
+      ...(providerId ? { providerId, guestProvider: { ...SHARED_PROVIDER, providerId, modelIds: ['xai/grok-4.3'] } } : {}),
+    });
     const handle = await fixture.started;
     await handle.send({ type: 'user', content: `/${name} go` });
     const turn = threadParams(fixture.request, Method.TurnStart);
     const skillInputs = (turn.input as Array<{ type: string; path?: string }>).filter((item) => item.type === 'skill');
     const expectedPath = name === 'guest' ? fixture.guestSkill : fixture.hostSkill;
     expect(skillInputs.map((item) => item.path)).toEqual(resolved ? [expectedPath] : []);
+    if (guest) {
+      expect(fixture.getHost).not.toHaveBeenCalledWith(undefined, 'provider-oauth', expect.objectContaining({ hostPurpose: 'control-plane' }));
+    }
     await handle.close();
   });
 

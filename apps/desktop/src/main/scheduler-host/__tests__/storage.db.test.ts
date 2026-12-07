@@ -24,7 +24,12 @@ import type { DbClient } from '../../localDb/client/DbClient';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
 import { applyAgentSwitchToSessionRowWithPorts } from '../../localDb/agentSwitchRows';
 import { recordScheduleRunCostDirect, applyScheduleRunCostMetaChange } from '../runCostLedger';
-import { DrizzleScheduleStorage as CoreDrizzleScheduleStorage, type ScheduleSidebarIndexRun } from '../storage';
+import {
+  COMPACT_SIDEBAR_INDEX_ERROR_MSG_MAX_CHARS,
+  COMPACT_SIDEBAR_INDEX_RECENT_ARCHIVED_LIMIT,
+  DrizzleScheduleStorage as CoreDrizzleScheduleStorage,
+  type ScheduleSidebarIndexRun,
+} from '../storage';
 import { DrizzleScheduleStorage, type SchedulerDrizzleDb } from '../storage.desktop';
 import { scheduleUnreadSessionStatus } from '../scheduleUnread.js';
 
@@ -188,6 +193,7 @@ const SCHEDULER_DDL = [
       notify_desktop INTEGER NOT NULL DEFAULT 1,
       notify_feishu INTEGER NOT NULL DEFAULT 0,
       notify_wecom_group INTEGER NOT NULL DEFAULT 0,
+      group_delivery TEXT,
       status TEXT NOT NULL DEFAULT 'active',
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
@@ -3257,5 +3263,347 @@ it('tracks transient precheck outage duration in SQLite, skips session bump for 
         lastEscalatedFiredAt: null,
       });
     }
+
+    // 7) PR checks downgraded to wire kind='unknown' for TCP/route outages still track as transient
+    //    outages in SQL, while unknown permanent errors and auth errors with network stderr do not.
+    const routeOutageAt = escalatedAt + 60_000;
+    await storage.insertRun({
+      id: 'pr-unknown-no-route',
+      scheduleId: 'sch-1',
+      firedAt: routeOutageAt,
+      finishedAt: routeOutageAt + 500,
+      readAt: routeOutageAt + 500,
+      status: 'failed',
+      errorMsg: 'pre-run hook failed with exit code 1: [pr-heartbeat-gate] Network error reaching GitHub: dial tcp 4.237.22.34:443: connect: no route to host',
+      preRunHookResult: {
+        status: 'failed',
+        decision: 'block',
+        exitCode: 1,
+        durationMs: 30,
+        stdout: '',
+        stderr: '[pr-heartbeat-gate] Network error reaching GitHub: dial tcp 4.237.22.34:443: connect: no route to host; PR snapshot failed 3 consecutive rounds.',
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        timedOut: false,
+        aborted: false,
+        transientQuiet: true,
+        prCheckDiagnosis: { kind: 'unknown' as const, device: 'Dash的MacBook Pro', failures: 3, retryAt: routeOutageAt + 1_800_000 },
+      },
+    });
+    expect(await storage.getTransientPrecheckOutageState('sch-1', 'pr-unknown-next')).toEqual({
+      firstUnrecoveredFiredAt: routeOutageAt,
+      lastEscalatedFiredAt: null,
+    });
+    await storage.insertRun({
+      id: 'skip-ok-3',
+      scheduleId: 'sch-1',
+      firedAt: routeOutageAt + 5_000,
+      status: 'skipped',
+      readAt: routeOutageAt + 5_000,
+      preRunHookResult: { ...rateLimitHook, status: 'skipped', decision: 'skip', exitCode: 2, checkSucceeded: true },
+    });
+    for (const [id, diagnosisKind, stderr, offset] of [
+      ['pr-unknown-404', 'unknown', '[pr-heartbeat-gate] HTTP 404 Not Found', 10_000],
+      ['pr-auth-with-route-stderr', 'auth', 'dial tcp 4.237.22.34:443: connect: no route to host', 20_000],
+    ] as const) {
+      await storage.insertRun({
+        id,
+        scheduleId: 'sch-1',
+        firedAt: routeOutageAt + offset,
+        finishedAt: routeOutageAt + offset + 500,
+        status: 'failed',
+        errorMsg: 'pre-run hook failed',
+        preRunHookResult: {
+          status: 'failed',
+          decision: 'block',
+          exitCode: 1,
+          durationMs: 10,
+          stdout: '',
+          stderr,
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+          prCheckDiagnosis: { kind: diagnosisKind, device: 'Dash的MacBook Pro', failures: 1, retryAt: routeOutageAt + offset + 1_800_000 },
+        },
+      });
+      expect(await storage.getTransientPrecheckOutageState('sch-1', 'next-run')).toEqual({
+        firstUnrecoveredFiredAt: null,
+        lastEscalatedFiredAt: null,
+      });
+    }
   } finally { h.close(); }
+});
+
+it('round-trips schedule groupDelivery through SQLite and clears it on update', async () => {
+  const h = createStorageHarness();
+  try {
+    const storage = h.storage;
+    const roomA = '20000000-0000-4000-8000-000000000001';
+    const roomB = '20000000-0000-4000-8000-000000000002';
+    const threadRoot = '30000000-0000-4000-8000-000000000001';
+    const created = baseSchedule({
+      id: 'sch-group-1',
+      groupDelivery: {
+        groupId: roomA,
+        threadRootId: threadRoot,
+        sender: 'bot',
+        botId: 'bot-1',
+        groupName: 'Feedback',
+      },
+    });
+    await storage.insert(created);
+    expect((await storage.get('sch-group-1'))?.groupDelivery).toEqual(created.groupDelivery);
+
+    await storage.update('sch-group-1', {
+      groupDelivery: { groupId: roomB, sender: 'assistant' },
+    });
+    expect((await storage.get('sch-group-1'))?.groupDelivery).toEqual({
+      groupId: roomB,
+      sender: 'assistant',
+    });
+
+    await storage.update('sch-group-1', { groupDelivery: undefined });
+    expect((await storage.get('sch-group-1'))?.groupDelivery).toBeUndefined();
+  } finally {
+    h.close();
+  }
+});
+
+it('rechecks compact legacy bindings after restore, archive and deletion without a schedule write', async () => {
+  const harness = createStorageHarness();
+  try {
+    const schedule = baseSchedule({ id: 'legacy-compact', name: 'Legacy', workingDir: '/repo' });
+    await harness.storage.insert(schedule);
+    enableLegacySessionFallback(harness, schedule.id);
+    harness.db.run(sql`
+      INSERT INTO sessions (id, title, source, status, workspace_kind, working_dir, created_at, updated_at)
+      VALUES ('legacy-task', '[Schedule] Legacy', 'scheduler', 'archived', 'project', '/repo', 1, 2)
+    `);
+    const load = () => harness.storage.listSidebarIndexRuns({ compact: true });
+    expect(await load()).toEqual([]);
+
+    harness.db.run(sql`UPDATE sessions SET status = 'active' WHERE id = 'legacy-task'`);
+    const restored = await load();
+    expect(restored).toEqual([expect.objectContaining({ sessionId: 'legacy-task', scheduleId: schedule.id })]);
+    expect(await load()).toBe(restored);
+
+    harness.db.run(sql`UPDATE sessions SET status = 'archived' WHERE id = 'legacy-task'`);
+    expect(await load()).toEqual([]);
+    harness.db.run(sql`UPDATE sessions SET status = 'active' WHERE id = 'legacy-task'`);
+    expect(await load()).toEqual(restored);
+    harness.db.run(sql`DELETE FROM sessions WHERE id = 'legacy-task'`);
+    expect(await load()).toEqual([]);
+  } finally {
+    harness.close();
+  }
+});
+
+// 测试价值
+// - 生产入口与可观察结果：DrizzleScheduleStorage.listSidebarIndexRuns({ compact: true }) 与无参全量读取。
+//   验证紧凑模式在保留全部活跃会话（含 running / 未读 / 未恢复失败 / 诊断信息）和有界近期已归档会话的同时，
+//   剔除海量历史归档与已删除会话、未绑定/中止/已恢复噪声、截断超长 errorMsg 并感知会话归档/恢复导致的缓存失效。
+// - Bug／规则依据：航班弱网实测单次索引 1.5–2 MiB（历史归档与冗长诊断主导）；protocol-compatibility.md。
+// - 现有覆盖缺口：既有 storage.db.test.ts 仅覆盖默认全量 listSidebarIndexRuns()，未测 compact 裁剪、体积收益与归档状态翻代。
+// - 最小失败输入：120 条已归档 + 5 条已删除 + 4 条活跃（running/未读/超长错误失败/已恢复失败）+ 未绑定中止行。
+// - tier：db（真实 better-sqlite3 + 完整 schema 触发器）。
+it('slims listSidebarIndexRuns({ compact: true }) while preserving active badges, failure notices, and archive-driven cache invalidation', async () => {
+  const harness = createStorageHarness();
+  try {
+    const activeSchedule = baseSchedule({
+      id: 'sch-compact-active',
+      name: 'PR Watch',
+      status: 'active',
+      nextFireAt: 9_999_000,
+      workingDir: '/Users/dev/workspace/really/long/monorepo/path',
+      projectConfigId: 'cfg-compact',
+    });
+    const botSchedule = baseSchedule({ id: 'sch-compact-bot', name: 'Routine', source: 'bot' });
+    await harness.storage.insert(activeSchedule);
+    await harness.storage.insert(botSchedule);
+
+    const insertSession = harness.sqlite.prepare(
+      `INSERT INTO sessions (id, title, source, status, workspace_kind, working_dir, created_at, updated_at)
+       VALUES (?, ?, 'scheduler', ?, 'project', '/Users/dev/workspace/really/long/monorepo/path', ?, ?)`,
+    );
+    harness.sqlite.transaction(() => {
+      insertSession.run('sess-active-running', 'Active running', 'active', 100, 100);
+      insertSession.run('sess-active-unread', 'Active unread', 'active', 101, 101);
+      insertSession.run('sess-active-failed', 'Active failed', 'active', 102, 102);
+      insertSession.run('sess-active-recovered', 'Active recovered', 'active', 103, 103);
+      insertSession.run('sess-bot', 'Active bot', 'active', 104, 104);
+      for (let i = 0; i < 120; i += 1) {
+        insertSession.run(`sess-archived-${String(i).padStart(3, '0')}`, `Archived ${i}`, 'archived', 1000 + i, 2000 + i);
+      }
+      for (let i = 0; i < 5; i += 1) {
+        insertSession.run(`sess-deleted-${i}`, `Deleted ${i}`, 'deleted', 500 + i, 500 + i);
+      }
+    })();
+
+    const longError = 'X'.repeat(COMPACT_SIDEBAR_INDEX_ERROR_MSG_MAX_CHARS + 1500);
+    await harness.storage.insertRun({
+      id: 'run-active-running',
+      scheduleId: activeSchedule.id,
+      sessionId: 'sess-active-running',
+      status: 'running',
+      firedAt: 9_000,
+    });
+    await harness.storage.insertRun({
+      id: 'run-active-unread-1',
+      scheduleId: activeSchedule.id,
+      sessionId: 'sess-active-unread',
+      status: 'success',
+      firedAt: 8_000,
+      finishedAt: 8_010,
+    });
+    await harness.storage.insertRun({
+      id: 'run-active-unread-2',
+      scheduleId: activeSchedule.id,
+      sessionId: 'sess-active-unread',
+      status: 'success',
+      firedAt: 8_100,
+      finishedAt: 8_110,
+      readAt: 8_120,
+    });
+    await harness.storage.insertRun({
+      id: 'run-active-failed',
+      scheduleId: activeSchedule.id,
+      sessionId: 'sess-active-failed',
+      status: 'failed',
+      firedAt: 8_600,
+      finishedAt: 8_610,
+      errorMsg: longError,
+      preRunHookResult: {
+        status: 'failed',
+        decision: 'block',
+        exitCode: 1,
+        durationMs: 12,
+        stdout: '',
+        stderr: 'dns lookup failed',
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        timedOut: false,
+        aborted: false,
+        prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 3, retryAt: 9_500_000 },
+        missingPlugin: { ghostId: 'cindy-github', name: 'GitHub' },
+      },
+    });
+    await harness.storage.insertRun({
+      id: 'run-active-recovered-fail',
+      scheduleId: activeSchedule.id,
+      sessionId: 'sess-active-recovered',
+      status: 'failed',
+      firedAt: 7_000,
+      finishedAt: 7_010,
+      errorMsg: longError,
+    });
+    await harness.storage.insertRun({
+      id: 'run-active-recovered-ok',
+      scheduleId: activeSchedule.id,
+      sessionId: 'sess-active-recovered',
+      status: 'success',
+      firedAt: 8_300,
+      finishedAt: 8_310,
+      readAt: 8_320,
+    });
+    // Unbound aborted + bot routine runs: noise that compact mode must skip.
+    await harness.storage.insertRun({
+      id: 'run-unbound-aborted',
+      scheduleId: activeSchedule.id,
+      status: 'aborted',
+      firedAt: 8_400,
+      finishedAt: 8_405,
+    });
+    await harness.storage.insertRun({
+      id: 'run-bot',
+      scheduleId: botSchedule.id,
+      sessionId: 'sess-bot',
+      status: 'success',
+      firedAt: 8_500,
+      finishedAt: 8_505,
+    });
+
+    const insertRunStmt = harness.sqlite.prepare(
+      `INSERT INTO schedule_runs (id, schedule_id, session_id, fired_at, finished_at, status, read_at, error_msg)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    harness.sqlite.transaction(() => {
+      for (let i = 0; i < 120; i += 1) {
+        const sid = `sess-archived-${String(i).padStart(3, '0')}`;
+        insertRunStmt.run(`run-arch-unread-${i}`, activeSchedule.id, sid, 1000 + i, 1001 + i, 'failed', null, longError);
+        insertRunStmt.run(`run-arch-latest-${i}`, activeSchedule.id, sid, 2000 + i, 2001 + i, 'success', 2002 + i, null);
+      }
+      for (let i = 0; i < 5; i += 1) {
+        insertRunStmt.run(`run-del-${i}`, activeSchedule.id, `sess-deleted-${i}`, 3000 + i, 3001 + i, 'failed', null, longError);
+      }
+    })();
+
+    const fullRuns = await harness.storage.listSidebarIndexRuns();
+    const compactRuns = await harness.storage.listSidebarIndexRuns({ compact: true });
+    // Full and compact caches are isolated: calling compact does not alter full cache.
+    expect(await harness.storage.listSidebarIndexRuns()).toBe(fullRuns);
+    expect(await harness.storage.listSidebarIndexRuns({ compact: true })).toBe(compactRuns);
+
+    // Compact shrinks wire JSON significantly compared to full index.
+    const fullBytes = Buffer.byteLength(JSON.stringify(fullRuns));
+    const compactBytes = Buffer.byteLength(JSON.stringify(compactRuns));
+    expect(compactBytes).toBeLessThan(fullBytes * 0.25);
+
+    const byRunId = new Map(compactRuns.map((run) => [run.runId, run]));
+    // All active sessions' running, unread, latest, and unrecovered failure rows are preserved.
+    expect(byRunId.has('run-active-running')).toBe(true);
+    expect(byRunId.has('run-active-unread-1')).toBe(true);
+    expect(byRunId.has('run-active-unread-2')).toBe(true);
+    expect(byRunId.has('run-active-recovered-ok')).toBe(true);
+    // Recovered historical failure & unbound aborted & bot & deleted rows are excluded.
+    expect(byRunId.has('run-active-recovered-fail')).toBe(false);
+    expect(byRunId.has('run-unbound-aborted')).toBe(false);
+    expect(byRunId.has('run-bot')).toBe(false);
+    expect(compactRuns.some((run) => run.sessionId?.startsWith('sess-deleted-'))).toBe(false);
+
+    // Unrecovered failure keeps diagnosis, plugin info, preRunBlocked, and truncated errorMsg;
+    // drops sidebar-unused fields (workingDir, projectConfigId, scheduleSource, costAttribution, canSwitchPluginEngine).
+    const failedRow = byRunId.get('run-active-failed')!;
+    expect(failedRow).toMatchObject({
+      runId: 'run-active-failed',
+      scheduleId: activeSchedule.id,
+      scheduleName: 'PR Watch',
+      scheduleStatus: 'active',
+      nextFireAt: 9_999_000,
+      sessionId: 'sess-active-failed',
+      status: 'failed',
+      failureKind: 'precheck',
+      preRunBlocked: true,
+      errorMsg: 'X'.repeat(COMPACT_SIDEBAR_INDEX_ERROR_MSG_MAX_CHARS),
+      prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 3, retryAt: 9_500_000 },
+      missingPlugin: { ghostId: 'cindy-github', name: 'GitHub' },
+    });
+    expect(failedRow).not.toHaveProperty('workingDir');
+    expect(failedRow).not.toHaveProperty('projectConfigId');
+    expect(failedRow).not.toHaveProperty('scheduleSource');
+    expect(failedRow).not.toHaveProperty('costAttribution');
+    expect(failedRow).not.toHaveProperty('canSwitchPluginEngine');
+    expect(failedRow).not.toHaveProperty('failureRecovered');
+
+    // Archived sessions are capped to the 50 most recent latest rows (no archived unread/failed extras).
+    const archivedRows = compactRuns.filter((run) => run.sessionId?.startsWith('sess-archived-'));
+    expect(archivedRows).toHaveLength(COMPACT_SIDEBAR_INDEX_RECENT_ARCHIVED_LIMIT);
+    expect(archivedRows.every((run) => run.runId.startsWith('run-arch-latest-'))).toBe(true);
+    expect(archivedRows.some((run) => run.sessionId === 'sess-archived-119')).toBe(true);
+    expect(archivedRows.some((run) => run.sessionId === 'sess-archived-000')).toBe(false);
+
+    // Archiving an active session invalidates compact cache via revision check even without schedule writes.
+    harness.sqlite.prepare("UPDATE sessions SET status = 'archived', updated_at = 99999 WHERE id = 'sess-active-failed'").run();
+    const afterArchive = await harness.storage.listSidebarIndexRuns({ compact: true });
+    expect(afterArchive).not.toBe(compactRuns);
+    expect(afterArchive.find((run) => run.runId === 'run-active-failed')).not.toHaveProperty('errorMsg');
+
+    // Unarchiving restores full active failure details immediately.
+    harness.sqlite.prepare("UPDATE sessions SET status = 'active', updated_at = 100000 WHERE id = 'sess-active-failed'").run();
+    const afterRestore = await harness.storage.listSidebarIndexRuns({ compact: true });
+    expect(afterRestore.find((run) => run.runId === 'run-active-failed')?.errorMsg)
+      .toBe('X'.repeat(COMPACT_SIDEBAR_INDEX_ERROR_MSG_MAX_CHARS));
+  } finally {
+    harness.close();
+  }
 });

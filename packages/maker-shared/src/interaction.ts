@@ -1248,7 +1248,7 @@ function argsPreview(args: Record<string, unknown>): string {
 }
 
 /** `mcp__server__tool` or `mcp:server:tool`; plain string scan, no backtracking on model-controlled names. */
-function parseMcpToolName(toolName: string): { server: string; tool: string } | null {
+export function parseMcpToolName(toolName: string): { server: string; tool: string } | null {
   const rest = toolName.startsWith('mcp__') ? toolName.slice(5) : toolName.startsWith('mcp:') ? toolName.slice(4) : null;
   if (!rest) return null;
   const underscore = rest.indexOf('__');
@@ -1655,11 +1655,13 @@ export function isAskUserDecisionCancelled(decision: Record<string, unknown>): b
 export function parseAskAnswerItems(answer: string, question?: AskQuestion): string[] {
   const trimmed = answer.trim();
   if (!trimmed) return [];
+  if (!trimmed.startsWith('[')) return [answer];
+  const options = question && !question.multiSelect ? askQuestionOptions(question) : undefined;
+  if (options?.length === 0) return [answer];
   try {
     const parsed: unknown = JSON.parse(trimmed);
     if (Array.isArray(parsed)) {
-      const options = question?.options;
-      if (!question?.multiSelect && options?.length) {
+      if (options) {
         // A single choice (or a typed answer) can itself be JSON. Only the
         // structured [selected option, additional text] form represents two items.
         const offered = (value: unknown) => options.some(({ label }) => label === value);

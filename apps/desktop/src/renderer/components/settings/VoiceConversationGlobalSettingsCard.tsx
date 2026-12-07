@@ -684,6 +684,7 @@ export function VoiceConversationGlobalSettingsCard() {
                 placeholder={t('bots.voiceMode.noModels')}
                 disabled={loading || saving || visibleRealtimeModels.length === 0}
                 width="full"
+                className="shrink"
                 truncateOptions
                 onValueChange={(value) => {
                   if (value === TIER_STANDARD_VALUE) {
@@ -734,6 +735,7 @@ export function VoiceConversationGlobalSettingsCard() {
                 placeholder={t('bots.voiceMode.noModels')}
                 disabled={loading || saving || visibleRealtimeModels.length === 0}
                 width="full"
+                className="shrink"
                 truncateOptions
                 onValueChange={(key) => {
                   const model = realtimeModels.find((m) => voiceModelKey(m) === key);
@@ -921,6 +923,7 @@ export function VoiceConversationGlobalSettingsCard() {
               placeholder={t('bots.voiceMode.noModels')}
               disabled={loading || saving || pickerSpeechModels.length === 0}
               width="full"
+              className="shrink"
               truncateOptions
               onValueChange={(key) => {
                 const model = speechModels.find((item) => voiceModelKey(item) === key);

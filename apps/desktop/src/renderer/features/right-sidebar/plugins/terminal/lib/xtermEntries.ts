@@ -32,6 +32,7 @@ export interface XtermEntry {
   remoteContext?: RemoteTerminalContext;
   /** SSH form values and submission intent live only as long as this pooled tab. */
   remoteDraft?: { contextKey: string; connection?: RemoteTerminalConnection; submitted: boolean };
+  pendingSubmittedHandoff?: boolean;
   /** Keep entry identity while a prepare/attach/restart/edit operation is pending. */
   pendingTransitions?: number;
   /** A handoff invalidates even a native attachment whose reply is still pending. */
@@ -56,7 +57,7 @@ export function onTerminalDraftHandoff(tabId: string, listener: (draft: RemoteTe
 }
 
 /** Compact output for an exited hidden tab; no xterm runtime import here. */
-export const xtermSnapshots = new Map<string, Pick<XtermEntry, 'remoteContext' | 'remoteDraft' | 'closing' | 'closeCancelledListeners'> & {
+export const xtermSnapshots = new Map<string, Pick<XtermEntry, 'remoteContext' | 'remoteDraft' | 'pendingSubmittedHandoff' | 'closing' | 'closeCancelledListeners'> & {
   data: Uint8Array;
   lastSize: XtermEntry['lastSize'];
   ptyAttached: boolean;
@@ -76,9 +77,10 @@ export function importTerminalDraft(tabId: string, raw: unknown): void {
   if (entry) {
     // The returning host owns the latest intent, including a cleared draft.
     entry.remoteDraft = remoteDraft;
+    entry.pendingSubmittedHandoff = remoteDraft?.submitted;
   } else if (remoteDraft) {
     xtermSnapshots.set(tabId, {
-      remoteDraft, data: new Uint8Array(), lastSize: { cols: 80, rows: 24 },
+      remoteDraft, pendingSubmittedHandoff: remoteDraft.submitted, data: new Uint8Array(), lastSize: { cols: 80, rows: 24 },
       ptyAttached: false, viewportY: 0, closing: false, closeCancelledListeners: new Set(),
     });
   }
