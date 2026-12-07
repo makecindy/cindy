@@ -519,6 +519,37 @@ describe('one Cindy entry across devices', () => {
     else expect(persisted.folders.find((folder: { id: string }) => folder.id === 'moving').parentId).toBe('nested');
   });
 
+  it.each(['buddy', 'folder'] as const)('distinguishes a real group from the virtual destination when moving a %s', async kind => {
+    const label = kind === 'buddy' ? 'bots.folders.ungrouped' : 'bots.folders.root';
+    const key = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
+    localStorage.setItem(key, JSON.stringify({
+      folders: [{ id: 'named', name: label, parentId: null, collapsed: false },
+        { id: 'moving', name: 'Moving', parentId: null, collapsed: false }],
+      membership: {}, pins: [], legacyUnpinned: [],
+    }));
+    mocks.profiles = [bot({ id: 'writer', name: 'Writer' })];
+    await renderSidebar();
+    if (kind === 'buddy') {
+      fireEvent.keyDown(screen.getByText('Writer').closest('button')!, { key: 'F10', shiftKey: true });
+    } else {
+      fireEvent.keyDown(screen.getByRole('button', { name: /bots.folders.actions.*Moving/ }), { key: 'Enter' });
+    }
+    fireEvent.click(await screen.findByRole('menuitem', { name: kind === 'buddy' ? 'bots.folders.moveBuddy' : 'bots.folders.move' }));
+    const destination = screen.getByRole('combobox', { name: 'bots.folders.destination' });
+    fireEvent.keyDown(destination, { key: 'Enter' });
+    expect.soft((await screen.findAllByRole('option', { name: label })).map(option => option.getAttribute('title'))).toEqual([label]);
+    const real = screen.getByRole('option', { name: JSON.stringify(label) });
+    expect(real.getAttribute('title')).toBe(JSON.stringify(label));
+    real.focus();
+    fireEvent.keyDown(real, { key: 'Enter' });
+    expect(destination.getAttribute('title')).toBe(JSON.stringify(label));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.folders.save' }));
+    const saved = JSON.parse(localStorage.getItem(key)!);
+    expect(saved.folders[0].name).toBe(label);
+    if (kind === 'buddy') expect(saved.membership).toEqual({ '[null,"writer"]': 'named' });
+    else expect(saved.folders[1].parentId).toBe('named');
+  });
+
   it('moves a folder back to its original parent after another window moves it', async () => {
     const storageKey = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
     const saved = {
