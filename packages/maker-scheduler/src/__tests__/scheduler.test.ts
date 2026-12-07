@@ -686,6 +686,7 @@ function makeHarness(opts?: {
   runnerOverride?: ScheduleRunner & { fire: (s: Schedule, ctx: FireContext) => Promise<FireResult> };
   ensureResidentExecutor?: (input: ResidentExecutorEnsureInput) => Promise<void>;
   releaseResidentExecutor?: (input: ResidentExecutorReleaseInput) => Promise<void>;
+  refreshResidentSchedule?: (schedule: Schedule) => void;
   captureFireContext?: () => () => void;
   isManagedWorkspaceDir?: (dir: string) => boolean;
   validateModelSelection?: (schedule: Schedule, previous?: Schedule) => Promise<void>;
@@ -722,6 +723,7 @@ function makeHarness(opts?: {
     }),
     ...(opts?.ensureResidentExecutor ? { ensureResidentExecutor: opts.ensureResidentExecutor } : {}),
     ...(opts?.releaseResidentExecutor ? { releaseResidentExecutor: opts.releaseResidentExecutor } : {}),
+    ...(opts?.refreshResidentSchedule ? { refreshResidentSchedule: opts.refreshResidentSchedule } : {}),
   };
   const scheduler = new Scheduler({
     storage,
@@ -9842,6 +9844,46 @@ describe('resident lifecycle (持续运行)', () => {
     const updated = await h.scheduler.update(s.id, { targetSessionId: 'sess-b' });
     expect(updated.targetSessionId).toBe('sess-b');
     expect(order).toEqual(['release', 'ensure']);
+  });
+
+  it('重命名时只刷新监督器元数据，不重启执行体', async () => {
+    const clock = new FakeClock();
+    const order: string[] = [];
+    const refreshed: string[] = [];
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => { order.push('ensure'); },
+      releaseResidentExecutor: async () => { order.push('release'); },
+      refreshResidentSchedule: schedule => { refreshed.push(schedule.name); },
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    order.length = 0;
+    refreshed.length = 0;
+    await h.scheduler.update(s.id, { name: 'renamed watch' });
+    expect(order).toEqual([]);
+    expect(refreshed).toEqual(['renamed watch']);
+  });
+
+  it('常驻任务只改名称之外的字段时只刷新元数据、不重启执行体', async () => {
+    const clock = new FakeClock();
+    const order: string[] = [];
+    const refreshed: string[] = [];
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => { order.push('ensure'); },
+      releaseResidentExecutor: async () => { order.push('release'); },
+      refreshResidentSchedule: schedule => { refreshed.push(schedule.cronExpr); },
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    order.length = 0;
+    refreshed.length = 0;
+    await h.scheduler.update(s.id, { cronExpr: '0 10 * * *' });
+    expect(order).toEqual([]);
+    expect(refreshed).toEqual(['0 10 * * *']);
   });
 
   it('改回一次性后放掉执行体且不再触碰', async () => {

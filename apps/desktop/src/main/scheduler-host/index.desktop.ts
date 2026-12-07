@@ -243,6 +243,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
   isPassive: () => !app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1',
   ensureResidentExecutor: input => residentSupervisor!.ensure(input),
   releaseResidentExecutor: input => residentSupervisor!.release(input),
+  refreshResidentSchedule: schedule => residentSupervisor?.refreshSchedule(schedule),
   dialogueWorkspaceRoots: () => dialogueWorkspaceRoots(),
   beforeAutomaticTimers: (active, deps) => warnMissingHookNode(active, deps.getMainWindow(), companionHomes.snapshot().demotedBotIds),
   onStarted(scheduler, deps, passive) {

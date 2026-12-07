@@ -127,6 +127,38 @@ rl.on('line', line => {
 });
 `;
 
+const stopOrphanFixture = (pidFile: string) => `
+const fs = require('node:fs');
+const { spawn } = require('node:child_process');
+const readline = require('node:readline');
+const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000); setTimeout(() => process.exit(0), 15000);'], { stdio: 'ignore', detached: process.platform === 'win32' });
+fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', line => {
+  const frame = JSON.parse(line);
+  if (frame.type === 'start') process.stdout.write(JSON.stringify({ protocol: 'cindy-script/1', type: 'ready', lifecycle: 'resident', heartbeatIntervalMs: frame.heartbeatIntervalMs }) + '\\n');
+  if (frame.type === 'stop') process.exit(0);
+});
+`;
+
+const lateCallFixture = (resultFile: string) => `
+const fs = require('node:fs');
+const readline = require('node:readline');
+const rl = readline.createInterface({ input: process.stdin });
+const emit = frame => process.stdout.write(JSON.stringify(frame) + '\\n');
+rl.on('line', line => {
+  const frame = JSON.parse(line);
+  if (frame.type === 'start') {
+    emit({ protocol: 'cindy-script/1', type: 'ready', lifecycle: 'resident', heartbeatIntervalMs: frame.heartbeatIntervalMs });
+  } else if (frame.type === 'cancel') {
+    emit({ protocol: 'cindy-script/1', type: 'call', id: 'late', method: 'notify', params: { title: '迟到调用' } });
+  } else if (frame.type === 'call_result' && frame.id === 'late') {
+    fs.writeFileSync(${JSON.stringify(resultFile)}, JSON.stringify(frame));
+  }
+});
+rl.on('close', () => process.exit(0));
+`;
+
 const children: ResidentScriptExecutor[] = [];
 const dirs: string[] = [];
 
@@ -259,6 +291,47 @@ describe('ResidentScriptExecutor (real child process)', () => {
       }
       expect(alive).toBe(false);
     }, { timeout: 5_000 });
+  });
+
+  it('kills descendants left behind by a graceful stop as well', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'cindy-resident-stop-orphan-'));
+    dirs.push(dir);
+    const pidFile = join(dir, 'grandchild.pid');
+    const { instance, onExit } = executor(await fixtureCommand(stopOrphanFixture(pidFile)));
+    instance.start();
+    await instance.waitForReady(5_000);
+    await vi.waitFor(async () => {
+      await expect(readFile(pidFile, 'utf8')).resolves.toMatch(/^\d+$/);
+    }, { timeout: 5_000 });
+    const pid = Number((await readFile(pidFile, 'utf8')).trim());
+    instance.sendStop('release');
+    await vi.waitFor(() => expect(onExit).toHaveBeenCalled(), { timeout: 10_000 });
+    await vi.waitFor(() => {
+      let alive = true;
+      try {
+        process.kill(pid, 0);
+      } catch {
+        alive = false;
+      }
+      expect(alive).toBe(false);
+    }, { timeout: 5_000 });
+  });
+
+  it('rejects capability calls a cancelled handler emits after the event was abandoned', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'cindy-resident-late-call-'));
+    dirs.push(dir);
+    const resultFile = join(dir, 'late-call.json');
+    const handleCall = vi.fn(async () => ({}));
+    const { instance } = executor(await fixtureCommand(lateCallFixture(resultFile)), { handleCall });
+    instance.start();
+    await instance.waitForReady(5_000);
+    const pending = instance.sendEvent(1, { trigger: 'manual' }, Date.now(), 'run-1');
+    pending.catch(() => {});
+    instance.abandonEvent(1);
+    instance.sendCancel(1, 'paused');
+    const reply = await vi.waitFor(async () => JSON.parse(await readFile(resultFile, 'utf8')) as { ok: boolean; error?: { code: string } }, { timeout: 10_000 });
+    expect(reply).toMatchObject({ ok: false, error: { code: 'EVENT_FINISHED' } });
+    expect(handleCall).not.toHaveBeenCalled();
   });
 
   it('keeps only the newest stderr lines and records restart markers', async () => {

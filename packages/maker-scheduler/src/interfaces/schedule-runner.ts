@@ -72,4 +72,5 @@ export interface ScheduleRunner {
   fire(schedule: Schedule, ctx: FireContext): Promise<FireResult>;
   ensureResidentExecutor?(input: ResidentExecutorEnsureInput): Promise<void>;
   releaseResidentExecutor?(input: ResidentExecutorReleaseInput): Promise<void>;
+  refreshResidentSchedule?(schedule: Schedule): void;
 }

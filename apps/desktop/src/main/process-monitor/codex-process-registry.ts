@@ -72,6 +72,12 @@ export function resolveAgentProcessRegistration(pid: number): AgentProcessRegist
   };
 }
 
+export function updateAgentProcessLabel(pid: number, label: string | null | undefined): void {
+  const registration = registrations.get(pid);
+  if (!registration) return;
+  registration.label = normalizeProcessLabel(label);
+}
+
 export function listCodexProcessPids(): number[] {
   const pids: number[] = [];
   for (const [pid, registration] of registrations) {

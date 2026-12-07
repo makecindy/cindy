@@ -102,6 +102,7 @@ function makeFake(events: FakeOptions = {}) {
     stderrTail: '',
     stderrDroppedCount: events.dropped ?? 0,
     appendRestartMarker: () => {},
+    updateScheduleName: () => {},
     start: () => {
       if (events.exitOnStart) {
         queueMicrotask(() => {
@@ -432,6 +433,50 @@ describe('ResidentSupervisor lifecycle', () => {
       signal: signal(),
     })).resolves.toMatchObject({ resultText: 'ok' });
     expect(finalize).not.toHaveBeenCalled();
+  });
+
+  it('rejects capability calls from a cancelled event until the next event starts', async () => {
+    const { supervisor, fakes } = harness({
+      fake: { ready: true, sendEvent: () => new Promise(() => {}) },
+    });
+    const input = schedule();
+    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+    const options = (fakes[0]!.executor as unknown as { options: ResidentExecutorOptions }).options;
+    await expect(options.handleCall('notify', { title: 'idle' })).resolves.toBeNull();
+
+    const controller = new AbortController();
+    const pending = supervisor.deliver(input, {
+      runId: 'run-cancelled',
+      firedAt: Date.now(),
+      timed: true,
+      signal: controller.signal,
+    });
+    const assertion = expect(pending).rejects.toThrow(/aborted/);
+    await vi.advanceTimersByTimeAsync(0);
+    controller.abort();
+    await assertion;
+    await expect(options.handleCall('notify', { title: 'late' })).rejects.toThrow(/事件已取消或结束/);
+  });
+
+  it('refreshes schedule metadata for capability calls without restarting', async () => {
+    const names: string[] = [];
+    const { supervisor, fakes } = harness({
+      fake: { ready: true },
+      supervisor: {
+        callCapability: async current => {
+          names.push(current.schedule.name);
+          return null;
+        },
+      },
+    });
+    const input = schedule();
+    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+    const options = (fakes[0]!.executor as unknown as { options: ResidentExecutorOptions }).options;
+    await options.handleCall('notify', {});
+    supervisor.refreshSchedule({ ...input, name: '改名后' });
+    await options.handleCall('notify', {});
+    expect(names).toEqual(['demo', '改名后']);
+    expect(fakes).toHaveLength(1);
   });
 
   it('keeps a long event alive while heartbeats keep arriving', async () => {

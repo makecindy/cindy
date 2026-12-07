@@ -122,7 +122,8 @@ function assertPublicScheduleSource(input: unknown, updating: boolean) {
 
 function scheduleUnavailableMessage(schedule: Pick<CreateScheduleInput, 'agentDeviceId' | 'modelAgentDeviceId' |
   'agentKind' | 'modelAgentKind' | 'targetSessionId' | 'persistentSession' | 'scriptConfig' |
-  'preRunPlugin' | 'primaryHostKey' | 'prTrigger' | 'webhookTrigger' | 'notify'> & Pick<Schedule, 'source'>, supportsAgentLocation: boolean): string | undefined {
+  'preRunPlugin' | 'primaryHostKey' | 'prTrigger' | 'webhookTrigger' | 'notify' | 'lifecycle'> & Pick<Schedule, 'source'>, supportsAgentLocation: boolean): string | undefined {
+  if (schedule.lifecycle === 'resident') return unsupportedScheduleMessage('resident automations');
   if ((schedule.agentDeviceId || schedule.modelAgentDeviceId) && (!supportsAgentLocation || (schedule.source ?? 'user') !== 'user'))
     return formatScheduleUnsupportedMessage('agent-location');
   if (schedule.agentKind === 'acp' || schedule.modelAgentKind === 'acp') return unsupportedScheduleMessage('plugin engines');

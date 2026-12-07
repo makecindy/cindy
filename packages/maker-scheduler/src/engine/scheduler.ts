@@ -2757,6 +2757,7 @@ export class Scheduler extends EventEmitter {
     } finally {
       this.exitResidentTeardownFence(id);
     }
+    if (updated.lifecycle === 'resident') this.runner.refreshResidentSchedule?.(updated);
     if (
       updated.status === 'active' && updated.lifecycle === 'resident' &&
       this.canManageAutomaticSchedule?.(updated) !== false &&

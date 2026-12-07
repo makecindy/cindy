@@ -935,6 +935,30 @@ test('maker-schedule: a hold that lands during the pre-write SELECT still keeps 
   assert.deepEqual(runRow(), { status: 'failed', readAt: null }, 'deleteRun must not delete after the hold landed');
 });
 
+test('maker-schedule: the Host rejects resident automations instead of storing rows it cannot run', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const production = await createProductionSchedulerHarness(t);
+  const operations = production.runtime.localWriteOperations;
+  const base = {
+    name: 'Resident report', prompt: 'Test only', kind: 'cron', cronExpr: '0 9 * * *', timezone: 'UTC',
+    recurring: true, manual: true, agentKind: 'claude-code', workingDir: production.profileDir,
+    useWorktree: false, notify: { desktop: false, feishu: false },
+    executionMode: 'script', scriptConfig: { command: 'node -e 0', capabilities: [] },
+  };
+  await assert.rejects(
+    () => operations['maker:schedule:create']({ ...base, lifecycle: 'resident', residentConfig: {} }),
+    error => error.code === 'INVALID_PARAMS' && /resident automations/i.test(error.message),
+  );
+  assert.equal(production.countSchedules(), 0);
+
+  const created = await operations['maker:schedule:create'](base);
+  await assert.rejects(
+    () => production.runtime.localWriteOperations['maker:schedule:update'](created.id, { lifecycle: 'resident', residentConfig: {} }),
+    error => error.code === 'INVALID_PARAMS' && /resident automations/i.test(error.message),
+  );
+  const stored = await production.runtime.localWriteOperations['maker:schedule:get'](created.id);
+  assert.equal(stored.lifecycle, 'oneshot');
+});
+
 test('maker-schedule: run-now keeps finishing its background run after the client disconnects', { timeout: TEST_TIMEOUT_MS }, async t => {
   const production = await createProductionSchedulerHarness(t);
   const operations = production.runtime.localWriteOperations;

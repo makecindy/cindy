@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 
-import { registerAgentProcess } from '../process-monitor/codex-process-registry.js';
+import { registerAgentProcess, updateAgentProcessLabel } from '../process-monitor/codex-process-registry.js';
 import { collectDescendantPids, scanOsProcesses } from '../process-monitor/agent-scan.js';
 import { buildScriptEnv } from './script-runner.js';
 import { killProcessTree } from './proc-util.js';
@@ -92,6 +92,7 @@ export class ResidentScriptExecutor {
   private peerProtocol: 'cindy-script/1' | 'xdt-maker-script/1' | null = null;
   private readonly session = createScriptFrameSession({ mode: 'resident' });
   private eventWaiter: { seq: number; resolve: (frame: EventResultFrame) => void; reject: (error: Error) => void } | null = null;
+  private abandonedSeq: number | null = null;
   private readonly inflightCalls = new Set<Promise<void>>();
   private lastActivityAt = Date.now();
   private readonly exitPromise: Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error }>;
@@ -133,6 +134,12 @@ export class ResidentScriptExecutor {
 
   appendRestartMarker(label: string): void {
     this.pushStderrLine(`--- ${label} ---`, true);
+  }
+
+  updateScheduleName(name: string): void {
+    const pid = this.child?.pid;
+    if (pid == null) return;
+    updateAgentProcessLabel(pid, name);
   }
 
   waitForReady(timeoutMs: number): Promise<ReadyFrame> {
@@ -229,7 +236,14 @@ export class ResidentScriptExecutor {
   }
 
   abandonEvent(seq: number): void {
-    if (this.eventWaiter?.seq === seq) this.eventWaiter = null;
+    if (this.eventWaiter?.seq === seq) {
+      this.eventWaiter = null;
+      this.abandonedSeq = seq;
+    }
+  }
+
+  hasAbandonedEvent(): boolean {
+    return this.abandonedSeq !== null;
   }
 
   sendStop(reason: string): void {
@@ -365,6 +379,10 @@ export class ResidentScriptExecutor {
         this.options.onHeartbeat(frame);
         return;
       case 'event_result':
+        if (this.abandonedSeq !== null && frame.seq === this.abandonedSeq) {
+          this.abandonedSeq = null;
+          return;
+        }
         if (this.eventWaiter && this.eventWaiter.seq === frame.seq) {
           const waiter = this.eventWaiter;
           this.eventWaiter = null;
@@ -383,6 +401,15 @@ export class ResidentScriptExecutor {
   }
 
   private handleCall(id: string, method: string, params: Record<string, unknown>): void {
+    if (this.abandonedSeq !== null) {
+      this.writeFrame({
+        type: 'call_result',
+        id,
+        ok: false,
+        error: { code: 'EVENT_FINISHED', message: '事件已取消或结束，能力调用已拒绝' },
+      });
+      return;
+    }
     if (this.inflightCalls.size >= SCRIPT_MAX_INFLIGHT_CALLS) {
       this.writeFrame({
         type: 'call_result',
@@ -518,7 +545,7 @@ export class ResidentScriptExecutor {
 
   private async finalizeExit(code: number | null, signal: NodeJS.Signals | null, error?: Error): Promise<void> {
     try {
-      if (!this.hostTerminating && !this.exitRequested) await this.killLeftoverDescendants();
+      if (!this.hostTerminating) await this.killLeftoverDescendants();
     } finally {
       this.exitInfo = { code, signal, ...(error ? { error } : {}) };
       this.unregisterProcess?.();

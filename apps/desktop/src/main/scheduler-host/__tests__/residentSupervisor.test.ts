@@ -84,6 +84,7 @@ function fakeExecutor(events: {
     lastActiveAtValue: Date.now(),
     stderrTail: '',
     appendRestartMarker: () => {},
+    updateScheduleName: () => {},
     start: () => {
       options = (executor as unknown as { options: ResidentExecutorOptions }).options;
       queueMicrotask(() => options.onReady({ type: 'ready', protocol: 'cindy-script/1', lifecycle: 'resident', heartbeatIntervalMs: 1_000 }));

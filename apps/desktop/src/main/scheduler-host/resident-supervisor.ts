@@ -84,6 +84,7 @@ interface Instance {
   desired: boolean;
   stopping: boolean;
   panelStopped: boolean;
+  eventCancelled: boolean;
   executor: ResidentScriptExecutor | null;
   pid: number | null;
   startedAt: number | null;
@@ -200,6 +201,7 @@ export class ResidentSupervisor {
     const executor = inst.executor;
     if (!executor || executor.hasExited) throw new Error('执行体未就绪');
 
+    inst.eventCancelled = false;
     const seq = ++inst.nextSeq;
     const event = this.eventFor(ctx);
     inst.state = 'busy';
@@ -244,6 +246,7 @@ export class ResidentSupervisor {
         };
       }
       if (outcome.kind === 'aborted') {
+        inst.eventCancelled = true;
         inst.pendingEvent = null;
         this.finalizeCapabilityCalls(residentRunId(inst));
         executor.sendCancel(seq, 'aborted');
@@ -254,6 +257,7 @@ export class ResidentSupervisor {
         throw abortError();
       }
       if (outcome.kind === 'timeout') {
+        inst.eventCancelled = true;
         this.finalizeCapabilityCalls(residentRunId(inst));
         executor.sendCancel(seq, 'event hard cap exceeded');
         const grace = await Promise.race([
@@ -276,6 +280,13 @@ export class ResidentSupervisor {
       if (timeoutHandle) clearTimeout(timeoutHandle);
       if (abortHandler) ctx.signal.removeEventListener('abort', abortHandler);
     }
+  }
+
+  refreshSchedule(schedule: Schedule): void {
+    const inst = this.instances.get(schedule.id);
+    if (!inst) return;
+    inst.schedule = schedule;
+    inst.executor?.updateScheduleName(schedule.name);
   }
 
   async restart(schedule: Schedule): Promise<void> {
@@ -436,6 +447,7 @@ export class ResidentSupervisor {
       desired: false,
       stopping: false,
       panelStopped: false,
+      eventCancelled: false,
       executor: null,
       pid: null,
       startedAt: null,
@@ -597,6 +609,9 @@ export class ResidentSupervisor {
         heartbeatIntervalMs: inst.config.heartbeatIntervalMs,
         handleCall: (method, params) => {
           if (!stillCurrent()) return Promise.reject(codeError('STALE_GENERATION', '执行体代次已失效'));
+          if (inst.eventCancelled) {
+            return Promise.reject(codeError('EVENT_FINISHED', '事件已取消或结束，不能继续调用能力'));
+          }
           inst.lastActivityAt = this.now();
           return this.deps.callCapability({
             schedule: inst.schedule,
