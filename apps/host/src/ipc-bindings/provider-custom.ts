@@ -45,14 +45,13 @@ import {
 import type { HostIpcBinding, HostIpcHandlerContext } from './index.js';
 
 export interface ProviderCustomDeps {
-  providerCustom: Omit<HostProviderAdminDeps, 'enqueueDisableWrite' | 'listProviderViews'
+  providerCustom: Omit<HostProviderAdminDeps, 'enqueueDisableWrite'
     | 'withAvailabilityPolicyMutation' | 'broadcastProviderChanged' | 'broadcastReferenceModelPricingChanged'> & {
     /** The current owner's provider config; null until the owner runtime is ready. */
     getConfig(): ProviderWriteAdmission['config'] | null;
     /** Subscribes to the profile becoming writable (released by the desktop, or the owner runtime started). */
     onProfileWritable?(listener: () => Promise<void> | void): void;
   };
-  listProviderViews: HostProviderAdminDeps['listProviderViews'];
   withAvailabilityPolicyMutation: HostProviderAdminDeps['withAvailabilityPolicyMutation'];
   broadcastProviderChanged(): void;
   broadcastReferenceModelPricingChanged(): void;
@@ -88,7 +87,6 @@ export function providerCustomIpcBindings(
   const { providerCustom } = deps;
   const admin = createHostProviderAdmin({
     ...providerCustom,
-    listProviderViews: () => deps.listProviderViews(),
     enqueueDisableWrite: run => queues.enqueueDisableWrite(run),
     withAvailabilityPolicyMutation: (providerId, run) => deps.withAvailabilityPolicyMutation(providerId, run),
     broadcastProviderChanged: () => deps.broadcastProviderChanged(),

@@ -192,7 +192,6 @@ async function createFixture(t: TestContext) {
         groupBindings.pruneProviderGroupBindings(providerId, null, undefined, { assertWritable: guard }),
       onProfileWritable: (listener: () => unknown) => { state.writable.push(listener); },
     },
-    listProviderViews: () => config.publicViews(false),
     withAvailabilityPolicyMutation: async <T>(_providerId: string, run: () => T | Promise<T>) => {
       if (state.gate) { state.onGate?.(); await state.gate; }
       return run();
@@ -963,6 +962,25 @@ test('20. stale cancellation cannot release another Codex change guard', async (
   assert.deepEqual(released, []);
   second.cancel();
   assert.deepEqual(released, [2]);
+});
+
+test('21. a stale speech reference lookup cannot migrate another connection’s legacy headers', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const fixture = await createFixture(t);
+  await fixture.invoke('maker:provider:custom:create', connection(), { codex: KEY_1 });
+  const legacyBefore = await seedLegacy(fixture);
+  const rowsBefore = fixture.rows();
+  const pause = fixture.holdAtGate();
+  const result = captureErrors(fixture.invoke('maker:provider:custom:update', connection({ name: 'Renamed' }), {}, {
+    speechReferenceRefreshAgents: ['codex'],
+  }));
+  await pause.reached;
+  fixture.hold();
+  await fixture.release();
+  pause.release();
+
+  assert.equal((await result).code, 'PRECONDITION_FAILED');
+  assert.deepEqual(fixture.stored('fx-legacy'), legacyBefore);
+  assert.equal(fixture.rows(), rowsBefore);
 });
 
 test('17. a Gemini image binding paused at its lock across a whole hold cycle is refused, and its refresh migrates no legacy header', { timeout: TEST_TIMEOUT_MS }, async t => {

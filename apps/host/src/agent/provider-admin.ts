@@ -33,7 +33,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-import { isOrganizationManagedProvider, runtimeCustomProviderId, storedCustomProviderId, type ProviderView } from '@cindy/model-providers';
+import { isOrganizationManagedProvider, runtimeCustomProviderId, storedCustomProviderId } from '@cindy/model-providers';
 
 import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
 import {
@@ -73,7 +73,7 @@ type HostProviderConfig = ReturnType<typeof createHostProviderConfig>;
 
 /** What one call may write to: its provider config and its write admission. */
 export interface ProviderWriteAdmission {
-  config: Pick<HostProviderConfig, 'list' | 'oauth' | 'codexAccounts' | 'mutationSecrets' | 'customProviderHeaders'>;
+  config: Pick<HostProviderConfig, 'list' | 'publicViewsReadOnly' | 'oauth' | 'codexAccounts' | 'mutationSecrets' | 'customProviderHeaders'>;
   /** Throws unless the call's owner, database and hold cycle are still current and the profile is writable. */
   admitWrite(): void;
 }
@@ -89,7 +89,6 @@ export interface HostCodexCustomProviderHostChange {
 }
 
 export interface HostProviderAdminDeps {
-  listProviderViews(): Promise<ProviderView[]>;
   /** The settings-wide queue the model settings family uses for disable, order and presentation writes. */
   enqueueDisableWrite<T>(run: () => T | Promise<T>): Promise<T>;
   withAvailabilityPolicyMutation<T>(providerId: string, run: () => Promise<T>): Promise<T>;
@@ -154,7 +153,7 @@ export function createHostProviderAdmin(deps: HostProviderAdminDeps): HostProvid
   };
 
   const core = createProviderMutationCore({
-    listProviders: () => deps.listProviderViews(),
+    listProviders: () => current().config.publicViewsReadOnly(),
     isOrganizationManagedProviderId: providerId => getActiveCatalog().providers.some(
       provider => provider.id === providerId && isOrganizationManagedProvider(provider)),
     refreshCatalog: async (options) => {
