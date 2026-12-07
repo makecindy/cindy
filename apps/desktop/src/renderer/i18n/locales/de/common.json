@@ -7176,7 +7176,7 @@
           "RELAY_UNAVAILABLE": "„{{device}}“ verwendet dieses Relay nicht mehr.",
           "ACCOUNT_DIRECTORY_UNAVAILABLE": "Der Cindy-Kontodienst ist gerade nicht erreichbar, daher lassen sich die Relays deines Kontos nicht laden. Lass dir stattdessen einen Freigabelink schicken.",
           "SHARE_UNSUPPORTED": "Dieses Relay gehört einem anderen Konto und kann noch nicht mit anderen Konten geteilt werden. Bitte die Person, Agent-Net zu aktivieren (ein Relay auf ihrem Server braucht die neueste Version) und es erneut zu teilen.",
-          "SETUP_TOKEN_INVALID": "Das einmalige Setup-Token stimmt nicht. Prüfe SETUP_TOKEN in der Container-Umgebung oder im Startprotokoll.",
+          "SETUP_TOKEN_INVALID": "Das einmalige Setup-Token stimmt nicht. Prüfe SETUP_TOKEN oder SETUP_TOKEN_FILE im Container.",
           "ALREADY_INITIALIZED": "Dieses Docker-Relay ist bereits initialisiert. Leere das Daten-Volume und starte den Container neu, um es neu einzurichten."
         },
         "deploy": {
@@ -7347,7 +7347,7 @@
           "title": "Docker-Relay verbinden",
           "hint": "Starte den offiziellen Container auf deinem Server oder in 1Panel hinter einem HTTPS-Reverse-Proxy und gib hier Domain und Setup-Token ein. Private Schlüssel bleiben auf diesem Computer.",
           "composeToggle": "Minimales docker-compose.yml anzeigen",
-          "composeHint": "Ohne SETUP_TOKEN erzeugt der Container beim ersten Start ein zufälliges Token im Protokoll. Leite HTTPS an 127.0.0.1:18080 weiter und gib den UDP-Port frei.",
+          "composeHint": "Setze ein zufälliges SETUP_TOKEN mit mindestens 16 Zeichen (oder binde SETUP_TOKEN_FILE ein). Leite HTTPS an 127.0.0.1:18080 weiter und gib den UDP-Port frei.",
           "copyCompose": "Compose kopieren",
           "copied": "Kopiert",
           "address": "HTTPS-Domain",
@@ -7355,7 +7355,7 @@
           "addressHint": "Domain oder öffentliche IP über deinen HTTPS-Reverse-Proxy.",
           "token": "Einmaliges Setup-Token",
           "tokenPlaceholder": "SETUP_TOKEN eingeben",
-          "tokenHint": "Aus der Umgebungsvariable SETUP_TOKEN oder dem ersten Startprotokoll. Wird nach der Initialisierung deaktiviert.",
+          "tokenHint": "Entspricht SETUP_TOKEN oder SETUP_TOKEN_FILE im Container (mindestens 16 Zeichen). Wird nach der Initialisierung deaktiviert.",
           "defaultName": "Docker-Relay",
           "submit": "Verbinden und initialisieren",
           "done": "Docker-Relay initialisiert. Wähle es unter Verbindungsroute aus.",

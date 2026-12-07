@@ -92,6 +92,7 @@ jobs:
           grep -q '"waiting-for-claim"' /tmp/relay-health.json
           status=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/)
           test "$status" = "404"
+          ! docker logs "$cid" 2>&1 | grep -Fq 'ci-smoke-token-123456'
 
       - name: Push image to GHCR
         if: >-

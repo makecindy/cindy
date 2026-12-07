@@ -7114,7 +7114,7 @@
           "RELAY_UNAVAILABLE": "「{{device}}」已不用此中繼。",
           "ACCOUNT_DIRECTORY_UNAVAILABLE": "暫連不上 Cindy 帳號之服務，不得讀君帳號下之中繼。可請對方分享連結予君。",
           "SHARE_UNSUPPORTED": "此中繼屬他帳號，尚不能分享於他帳號。請對方啟 Agent-Net（伺服器上之中繼須升至最新版）後重新分享。",
-          "SETUP_TOKEN_INVALID": "初啟符契不合。請察容器之 SETUP_TOKEN 或初啟錄。",
+          "SETUP_TOKEN_INVALID": "初啟符契不合。請察容器所設 SETUP_TOKEN 或 SETUP_TOKEN_FILE。",
           "ALREADY_INITIALIZED": "此 Docker 中轉既立，不可復認。欲重立者，先淨其卷而後重啟。"
         },
         "deploy": {
@@ -7285,7 +7285,7 @@
           "title": "接 Docker 中轉",
           "hint": "先以官鏡啟容器於器或 1Panel，並備 HTTPS 反向 Proxy，復於此書域與初啟符契。私鑰唯存本機。",
           "composeToggle": "觀簡略 docker-compose.yml 範式",
-          "composeHint": "虛 SETUP_TOKEN，則初啟自生符契並載於錄。反向 Proxy 導至 127.0.0.1:18080，並通對應 UDP 埠。",
+          "composeHint": "須自定十六字以上隨機 SETUP_TOKEN（或掛 SETUP_TOKEN_FILE），容器不載於錄。反向 Proxy 導至 127.0.0.1:18080，並通對應 UDP 埠。",
           "copyCompose": "錄其文",
           "copied": "已錄",
           "address": "HTTPS 域址",
@@ -7293,7 +7293,7 @@
           "addressHint": "他器所通之域址或公網 IP，須先備 HTTPS 反向 Proxy。",
           "token": "初啟符契",
           "tokenPlaceholder": "書 SETUP_TOKEN",
-          "tokenHint": "取自容器 SETUP_TOKEN 或初啟錄，既成即廢。",
+          "tokenHint": "取自容器所設 SETUP_TOKEN 或 SETUP_TOKEN_FILE（至少十六字），既成即廢。",
           "defaultName": "Docker 中轉",
           "submit": "接而立之",
           "done": "Docker 中轉既立，於「連線路徑」擇之即用。",

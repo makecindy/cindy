@@ -44,7 +44,7 @@ describe('claimDockerRelay', () => {
       const url = String(input);
       if (url === `https://relay.example.com${DOCKER_SETUP_PATH}`) {
         expect(init?.method).toBe('POST');
-        expect((init?.headers as Record<string, string>).authorization).toBe('Bearer setup-token-1234');
+        expect((init?.headers as Record<string, string>).authorization).toBe('Bearer setup-token-12345678');
         const sent = JSON.parse(String(init?.body)) as { init: DockerRelayInitArgs; publicUrl: string };
         expect(sent.init.relayId).toBe(RELAY_ID);
         expect(sent.publicUrl).toBe('https://relay.example.com');
@@ -53,7 +53,7 @@ describe('claimDockerRelay', () => {
       if (url === 'https://relay.example.com/api/device-link/relay/info') {
         infoCalls += 1;
         if (infoCalls === 1) return jsonResponse(502, {});
-        return jsonResponse(200, { relayId: RELAY_ID, relayVersion: '0.6.0' });
+        return jsonResponse(200, { relayId: RELAY_ID, relayVersion: '0.6.0', ownerPublicKey: PUB_KEY });
       }
       throw new Error(`unexpected url ${url}`);
     });
@@ -61,7 +61,7 @@ describe('claimDockerRelay', () => {
 
     const result = await claimDockerRelay({
       baseUrl: 'https://relay.example.com/',
-      setupToken: 'setup-token-1234',
+      setupToken: 'setup-token-12345678',
       init: SAMPLE_INIT,
       agentNetBootstrap: SAMPLE_BOOTSTRAP,
       verifyAgentNet,
@@ -84,7 +84,7 @@ describe('claimDockerRelay', () => {
     await expect(
       claimDockerRelay({
         baseUrl: 'https://relay.example.com',
-        setupToken: 'setup-token-1234',
+        setupToken: 'setup-token-12345678',
         init: SAMPLE_INIT,
         agentNetBootstrap: SAMPLE_BOOTSTRAP,
         verifyAgentNet: async () => undefined,
@@ -94,12 +94,60 @@ describe('claimDockerRelay', () => {
     ).rejects.toMatchObject({ name: 'DockerRelayClaimError', code: expectedCode });
   });
 
+  it('recovers an already-claimed container on retry when /relay/info matches local identity', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url === 'https://relay.example.com/api/device-link/relay/info') {
+        return jsonResponse(200, { relayId: RELAY_ID, relayVersion: '0.6.1', ownerPublicKey: PUB_KEY });
+      }
+      throw new Error(`should not call ${url}`);
+    });
+    const verifyAgentNet = vi.fn(async () => undefined);
+
+    const result = await claimDockerRelay({
+      baseUrl: 'https://relay.example.com',
+      setupToken: 'setup-token-12345678',
+      init: SAMPLE_INIT,
+      agentNetBootstrap: SAMPLE_BOOTSTRAP,
+      tryVerifyExisting: true,
+      verifyAgentNet,
+      fetchImpl: fetchMock,
+      retryDelayMs: 0,
+    });
+
+    expect(result.relayVersion).toBe('0.6.1');
+    expect(verifyAgentNet).toHaveBeenCalledWith('https://relay.example.com');
+  });
+
+  it('rejects recovery with ALREADY_INITIALIZED when /relay/info belongs to another relay', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url === 'https://relay.example.com/api/device-link/relay/info') {
+        return jsonResponse(200, { relayId: '99999999-2222-4333-8444-555555555555', ownerPublicKey: 'B'.repeat(43) });
+      }
+      return jsonResponse(404, { error: { code: 'NOT_FOUND' } });
+    });
+
+    await expect(
+      claimDockerRelay({
+        baseUrl: 'https://relay.example.com',
+        setupToken: 'setup-token-12345678',
+        init: SAMPLE_INIT,
+        agentNetBootstrap: SAMPLE_BOOTSTRAP,
+        tryVerifyExisting: true,
+        verifyAgentNet: async () => undefined,
+        fetchImpl: fetchMock,
+        retryDelayMs: 0,
+      }),
+    ).rejects.toMatchObject({ name: 'DockerRelayClaimError', code: 'ALREADY_INITIALIZED' });
+  });
+
   it('rejects plain http non-loopback target URLs before sending token', async () => {
     const fetchMock = vi.fn<typeof fetch>();
     await expect(
       claimDockerRelay({
         baseUrl: 'http://relay.example.com',
-        setupToken: 'setup-token-1234',
+        setupToken: 'setup-token-12345678',
         init: SAMPLE_INIT,
         agentNetBootstrap: SAMPLE_BOOTSTRAP,
         verifyAgentNet: async () => undefined,
@@ -112,7 +160,7 @@ describe('claimDockerRelay', () => {
 });
 
 describe('claim-docker command parsing', () => {
-  it('normalizes domain or https URL and rejects http URLs or short tokens', () => {
+  it('normalizes domain or https URL and rejects http URLs or short tokens (< 16 chars)', () => {
     expect(normalizeDockerRelayAddress('https://Relay.Example.com/')).toBe('relay.example.com');
     expect(normalizeDockerRelayAddress('http://relay.example.com')).toBeNull();
 
@@ -121,13 +169,13 @@ describe('claim-docker command parsing', () => {
         type: 'claim-docker',
         address: 'https://relay.example.com/',
         name: 'My Docker Relay',
-        setupToken: '  token-12345678  ',
+        setupToken: '  token-1234567890ab  ',
       }),
     ).toEqual({
       type: 'claim-docker',
       address: 'relay.example.com',
       name: 'My Docker Relay',
-      setupToken: 'token-12345678',
+      setupToken: 'token-1234567890ab',
     });
 
     expect(
@@ -135,7 +183,7 @@ describe('claim-docker command parsing', () => {
         type: 'claim-docker',
         address: 'relay.example.com',
         name: 'My Docker Relay',
-        setupToken: 'short',
+        setupToken: 'short-token-12',
       }),
     ).toBeNull();
   });

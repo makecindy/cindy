@@ -442,7 +442,8 @@ const DOCKER_COMPOSE_SNIPPET = `services:
     restart: unless-stopped
     environment:
       PUBLIC_URL: https://relay.example.com
-      SETUP_TOKEN: ""
+      SETUP_TOKEN: "replace-with-random-token-16-chars"
+      TRUSTED_PROXIES: "127.0.0.0/8,::1,172.16.0.0/12,192.168.0.0/16,10.0.0.0/8"
       UDP_PORT: "3479"
     volumes:
       - cindy-relay-data:/var/lib/cindy-relay
@@ -456,15 +457,17 @@ volumes:
 /** 连接并认领用户以 Docker / 1Panel 启动的自建中转容器(只上传公开材料,私钥留在本地钥匙串)。 */
 function DockerForm({
   controller,
+  initial,
   onClose,
 }: {
   controller: SelfHostedRelayController;
+  initial: { address: string; name: string } | null;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
   const dk = 'settings.remoteControl.relay.docker';
-  const [address, setAddress] = useState('');
-  const [name, setName] = useState(() => t(`${dk}.defaultName`));
+  const [address, setAddress] = useState(initial?.address ?? '');
+  const [name, setName] = useState(() => initial?.name || t(`${dk}.defaultName`));
   const [setupToken, setSetupToken] = useState('');
   const [copied, setCopied] = useState(false);
 
@@ -1741,6 +1744,7 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
   const confirmDialog = useOptionalConfirmDialog();
   const confirm = useConfirm();
   const [form, setForm] = useState<'none' | 'host' | 'join' | 'docker'>('none');
+  const [dockerInitial, setDockerInitial] = useState<{ address: string; name: string } | null>(null);
   const [deployOpen, setDeployOpen] = useState(false);
   const [deployInitial, setDeployInitial] = useState<DeployTarget | null>(null);
   const [deployInForm, setDeployInForm] = useState(false);
@@ -1847,10 +1851,17 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
   };
   const openForm = (next: 'host' | 'join' | 'docker') => {
     controller.clearError();
+    if (next !== 'docker') setDockerInitial(null);
     setForm(next);
+  };
+  const openDockerForm = (initial: { address: string; name: string } | null) => {
+    controller.clearError();
+    setDockerInitial(initial);
+    setForm('docker');
   };
   const closeForm = () => {
     controller.clearError();
+    setDockerInitial(null);
     setForm('none');
   };
   const openRename = (deployment: SelfHostedRelayDeploymentView) => {
@@ -1941,7 +1952,7 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
         data-settings-search-action="Resume incomplete server or Docker relay deployment"
         onClick={() =>
           isDocker
-            ? openForm('docker')
+            ? openDockerForm({ address: deployment.address, name: deployment.name })
             : rowJob?.action === 'deploy'
               ? openDeploy(null, false)
               : openDeploy({ sshHostId: deployment.sshHostId, address: deployment.address, name: deployment.name, relayId: deployment.relayId }, true)
@@ -2134,7 +2145,7 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
                 compact
                 disabled={busy}
                 data-settings-search-action="Open dialog to deploy and claim a Docker self-hosted relay"
-                onClick={() => openForm('docker')}
+                onClick={() => openDockerForm(null)}
               >
                 <Box aria-hidden size={13} />
                 {t(`${k}.actions.docker`)}
@@ -2188,7 +2199,7 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
         <JoinForm state={state} controller={controller} onClose={closeJoin} />
       </FormDialog>
       <FormDialog open={form === 'docker'} onClose={closeForm} title={t(`${k}.docker.title`)} description={t(`${k}.docker.hint`)}>
-        <DockerForm controller={controller} onClose={closeForm} />
+        <DockerForm key={dockerInitial?.address ?? 'new'} controller={controller} initial={dockerInitial} onClose={closeForm} />
       </FormDialog>
       {sharing && relay && relay.role === 'owner' ? (
         <RelayShareDialog relayName={relay.name} onClose={() => setSharing(false)} />
@@ -2208,7 +2219,7 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
         onUse={switchToDeploymentById}
         onOpenDocker={() => {
           setDeployOpen(false);
-          openForm('docker');
+          openDockerForm(null);
         }}
       />
     </div>

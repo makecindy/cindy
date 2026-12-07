@@ -2,18 +2,20 @@
  * Single-container entrypoint for Cindy self-hosted relay (device-link + private Agent-Net).
  *
  * Lifecycle:
- * - Uninitialized data directory: listens on HTTP_HOST:HTTP_PORT with a one-time, token-protected
- *   POST setup endpoint (no web UI; GET requests return 404 except /health). Once claimed by
- *   Cindy Desktop, it runs `relay.mjs init`, writes `agent-net-bootstrap.json` and `docker-config.json`,
- *   closes the setup server permanently, and starts both relay processes.
+ * - Uninitialized data directory: requires SETUP_TOKEN or SETUP_TOKEN_FILE (never prints tokens
+ *   to logs), listens on HTTP_HOST:HTTP_PORT with a one-time, token-protected POST setup endpoint
+ *   (no web UI; GET requests return 404 except /health). Once claimed by Cindy Desktop, it runs
+ *   `relay.mjs init`, writes `agent-net-bootstrap.json` and `docker-config.json`, closes the setup
+ *   server permanently, and starts both relay processes.
  * - Initialized data directory (restarts / image upgrades): starts `relay.mjs` and `agent-net.mjs`
  *   directly (the Agent-Net plain-HTTP gateway multiplexes /api/agent-net/* and /api/device-link/*
  *   on HTTP_HOST:HTTP_PORT while preserving trusted reverse-proxy headers).
  */
 import { execFile, spawn } from 'node:child_process';
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { BlockList, isIP } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -21,9 +23,13 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 
 export const SETUP_PATH = '/api/device-link/relay/docker-setup';
+export const MIN_SETUP_TOKEN_LENGTH = 16;
+const MAX_SETUP_TOKEN_LENGTH = 256;
 const MAX_SETUP_BODY_BYTES = 64 * 1024;
 const RATE_WINDOW_MS = 5 * 60 * 1000;
 const MAX_FAILED_ATTEMPTS = 10;
+const MAX_RATE_BUCKETS = 10_000;
+const MAX_FORWARDED_HOPS = 8;
 const RELAY_READY_TIMEOUT_MS = 15_000;
 const SHUTDOWN_GRACE_MS = 10_000;
 
@@ -50,6 +56,74 @@ function parsePort(raw, fallback, name) {
     throw new Error(`INVALID_${name}`);
   }
   return parsed;
+}
+
+function plainAddress(address) {
+  return /^::ffff:\d{1,3}(?:\.\d{1,3}){3}$/i.test(address) ? address.slice(7) : address;
+}
+
+/** Build a trusted-proxy matcher (loopback is always trusted, plus configured IPs/CIDRs). */
+export function createTrustedProxyMatcher(entries = []) {
+  const list = new BlockList();
+  list.addSubnet('127.0.0.0', 8, 'ipv4');
+  list.addAddress('::1', 'ipv6');
+  for (const raw of entries) {
+    const entry = raw.trim();
+    if (!entry) continue;
+    const [address, prefix, extra] = entry.split('/');
+    const family = isIP(address ?? '');
+    const bits = prefix === undefined ? undefined : /^\d{1,3}$/.test(prefix) ? Number(prefix) : NaN;
+    if (!family || extra !== undefined || Number.isNaN(bits) || (bits !== undefined && bits > (family === 4 ? 32 : 128))) {
+      throw new Error('INVALID_TRUSTED_PROXY');
+    }
+    const type = family === 4 ? 'ipv4' : 'ipv6';
+    if (bits === undefined) list.addAddress(address, type);
+    else list.addSubnet(address, bits, type);
+  }
+  return (address) => {
+    const family = isIP(address);
+    return family !== 0 && list.check(address, family === 4 ? 'ipv4' : 'ipv6');
+  };
+}
+
+/** Resolve the real client IP for rate limiting, trusting X-Forwarded-For only from trusted proxies. */
+export function resolveClientIp(req, isTrustedProxy) {
+  const direct = plainAddress(req.socket?.remoteAddress ?? 'unknown');
+  if (!isTrustedProxy(direct)) return direct;
+  const forwarded = req.headers?.['x-forwarded-for'];
+  const header = Array.isArray(forwarded) ? forwarded.join(',') : forwarded;
+  if (typeof header !== 'string' || !header.trim()) return direct;
+  let client = direct;
+  for (const hop of header.split(',').slice(-MAX_FORWARDED_HOPS).reverse()) {
+    const address = plainAddress(hop.trim());
+    if (!isIP(address)) return client;
+    client = address;
+    if (!isTrustedProxy(address)) return client;
+  }
+  return client;
+}
+
+/**
+ * Load the operator-provisioned setup token from SETUP_TOKEN_FILE or SETUP_TOKEN.
+ * Tokens are never generated into container logs.
+ */
+export async function resolveSetupToken(env = process.env) {
+  const tokenFile = env.SETUP_TOKEN_FILE?.trim();
+  if (tokenFile) {
+    const raw = (await readFile(tokenFile, 'utf8')).trim();
+    if (raw.length < MIN_SETUP_TOKEN_LENGTH || raw.length > MAX_SETUP_TOKEN_LENGTH) {
+      throw new Error('INVALID_SETUP_TOKEN');
+    }
+    return { token: raw, source: 'file' };
+  }
+  const envToken = env.SETUP_TOKEN?.trim() ?? '';
+  if (!envToken) {
+    throw new Error('SETUP_TOKEN_REQUIRED');
+  }
+  if (envToken.length < MIN_SETUP_TOKEN_LENGTH || envToken.length > MAX_SETUP_TOKEN_LENGTH) {
+    throw new Error('INVALID_SETUP_TOKEN');
+  }
+  return { token: envToken, source: 'env' };
 }
 
 function tokenEquals(expected, provided) {
@@ -271,17 +345,20 @@ export async function applyClaim(options, payload) {
 
 /**
  * Start the one-time setup HTTP server (no web UI).
- * Resolves `claimed` with the validated payload once a claim succeeds and the HTTP response finishes.
+ * Rate-limits invalid token attempts per verified client IP (resolving X-Forwarded-For from
+ * trusted proxies) without a shared global bucket so third-party probes cannot block the real claim.
  */
 export async function startSetupServer(options) {
   const {
     host = '0.0.0.0',
     port = 8080,
     setupToken,
+    trustedProxies = [],
     onClaim,
     now = Date.now,
   } = options;
 
+  const isTrustedProxy = createTrustedProxyMatcher(trustedProxies);
   let claiming = false;
   let completed = false;
   const failures = new Map();
@@ -289,6 +366,12 @@ export async function startSetupServer(options) {
   const claimed = new Promise((resolve) => {
     resolveClaimed = resolve;
   });
+
+  function sweepExpired(at) {
+    for (const [key, bucket] of failures) {
+      if (at - bucket.at >= RATE_WINDOW_MS) failures.delete(key);
+    }
+  }
 
   function checkRateLimit(key) {
     const at = now();
@@ -304,6 +387,13 @@ export async function startSetupServer(options) {
     const at = now();
     const bucket = failures.get(key);
     if (!bucket || at - bucket.at >= RATE_WINDOW_MS) {
+      if (!bucket && failures.size >= MAX_RATE_BUCKETS) {
+        sweepExpired(at);
+        if (failures.size >= MAX_RATE_BUCKETS) {
+          const oldest = failures.keys().next().value;
+          if (oldest !== undefined) failures.delete(oldest);
+        }
+      }
       failures.set(key, { at, count: 1 });
     } else {
       bucket.count += 1;
@@ -335,8 +425,8 @@ export async function startSetupServer(options) {
       return;
     }
 
-    const clientKey = req.socket.remoteAddress ?? 'unknown';
-    const retryAfter = Math.max(checkRateLimit(clientKey), checkRateLimit('__global__'));
+    const clientKey = resolveClientIp(req, isTrustedProxy);
+    const retryAfter = checkRateLimit(clientKey);
     if (retryAfter > 0) {
       sendJson(res, 429, { error: { code: 'RATE_LIMITED', message: 'too many failed setup attempts' } }, {
         'retry-after': String(retryAfter),
@@ -348,7 +438,6 @@ export async function startSetupServer(options) {
     const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     if (!tokenEquals(setupToken, bearer)) {
       recordFailure(clientKey);
-      recordFailure('__global__');
       sendJson(res, 401, { error: { code: 'SETUP_TOKEN_INVALID', message: 'invalid setup token' } });
       return;
     }
@@ -528,7 +617,8 @@ async function runEntrypoint() {
   const udpPort = parsePort(process.env.UDP_PORT, 3479, 'UDP_PORT');
   const legacyPort = parsePort(process.env.LEGACY_PORT, 47820, 'LEGACY_PORT');
   const agentNetPort = parsePort(process.env.AGENT_NET_PORT, 3348, 'AGENT_NET_PORT');
-  const trustedProxies = process.env.TRUSTED_PROXIES?.trim() || undefined;
+  const trustedProxiesRaw = process.env.TRUSTED_PROXIES?.trim() || undefined;
+  const trustedProxyList = trustedProxiesRaw?.split(',').map((entry) => entry.trim()).filter(Boolean) ?? [];
   const stunHost = process.env.STUN_HOST?.trim() || undefined;
 
   await mkdir(dataDir, { recursive: true, mode: 0o700 });
@@ -540,19 +630,15 @@ async function runEntrypoint() {
   let shuttingDown = false;
 
   if (!initialized) {
-    const envToken = process.env.SETUP_TOKEN?.trim() ?? '';
-    const setupToken = envToken || randomBytes(24).toString('base64url');
+    const { token: setupToken, source: tokenSource } = await resolveSetupToken(process.env);
     const setupServer = await startSetupServer({
       host: httpHost,
       port: httpPort,
       setupToken,
+      trustedProxies: trustedProxyList,
       onClaim: (payload) => applyClaim({ dataDir, relayBundle }, payload),
     });
-    if (envToken) {
-      log('info', { event: 'setup-ready', tokenSource: 'env', listen: `${httpHost}:${setupServer.port}` });
-    } else {
-      log('info', { event: 'setup-ready', tokenSource: 'generated', setupToken, listen: `${httpHost}:${setupServer.port}` });
-    }
+    log('info', { event: 'setup-ready', tokenSource, listen: `${httpHost}:${setupServer.port}` });
     const stopWaiting = () => {
       shuttingDown = true;
       void setupServer.close().then(() => process.exit(0));
@@ -594,7 +680,7 @@ async function runEntrypoint() {
     udpPort,
     legacyPort,
     agentNetPort,
-    trustedProxies,
+    trustedProxies: trustedProxiesRaw,
     publicUrl,
     stunHost,
     auth,

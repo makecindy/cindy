@@ -25,7 +25,8 @@ services:
     restart: unless-stopped
     environment:
       PUBLIC_URL: ${PUBLIC_URL:?set PUBLIC_URL, e.g. https://relay.example.com}
-      SETUP_TOKEN: ${SETUP_TOKEN:-}
+      SETUP_TOKEN: ${SETUP_TOKEN:?set a random SETUP_TOKEN (>= 16 chars)}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.0/8,::1,172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}
       UDP_PORT: ${UDP_PORT:-3479}
     volumes:
       - cindy-relay-data:/var/lib/cindy-relay
@@ -38,7 +39,8 @@ volumes:
 ```
 
 - `PUBLIC_URL`：对外访问的 HTTPS 域名（如 `https://relay.example.com`）。
-- `SETUP_TOKEN`：一次性认领码。留空时，容器首次启动会随机生成高熵随机值并输出到容器日志（`event: "setup-ready"` 的 `setupToken` 字段）；若自行填写，容器不会将其打印到日志。
+- `SETUP_TOKEN` / `SETUP_TOKEN_FILE`：首次初始化必须提供的一次性认领码（至少 16 个字符，例如用 `openssl rand -base64 24` 生成；也可以挂载密钥文件并设置 `SETUP_TOKEN_FILE`）。容器**绝不会**将认领码输出到日志；认领成功后可从环境变量中移除。
+- `TRUSTED_PROXIES`：可信反向 Proxy IP/CIDR 列表（容器内仅信任回环地址与此处配置的网段，用于在反代后准确区分客户端 IP 限流）。
 - `UDP_PORT`：**宿主机映射端口必须与环境变量 `UDP_PORT` 一致**，因为 Agent-Net 会把该端口通过 `/api/agent-net/info` 告知客户端。
 - 宿主机防火墙与云安全组需放行对应的 UDP 端口（默认 `3479/udp`）。
 
@@ -123,13 +125,14 @@ docker build -f deploy/self-hosted-relay/Dockerfile -t cindy-relay:local .
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `PUBLIC_URL` | （认领时回填） | 对外 HTTPS 地址，如 `https://relay.example.com` |
-| `SETUP_TOKEN` | （留空自动生成） | 首次初始化用的一次性认领码 |
+| `SETUP_TOKEN` | （首次启动必填，或用 `SETUP_TOKEN_FILE`） | 首次初始化用的一次性认领码（至少 16 个字符，绝不写入日志） |
+| `SETUP_TOKEN_FILE` | （可选） | 包含一次性认领码的密钥文件路径（优先于 `SETUP_TOKEN`） |
 | `DATA_DIR` | `/var/lib/cindy-relay` | 持久化数据目录 |
 | `HTTP_HOST` | `0.0.0.0` | 容器内合流网关监听地址 |
 | `HTTP_PORT` | `8080` | 容器内合流网关监听端口（非特权端口） |
 | `UDP_HOST` | `0.0.0.0` | Agent-Net UDP 监听地址 |
 | `UDP_PORT` | `3479` | Agent-Net UDP 端口（须与宿主机映射端口一致） |
 | `STUN_HOST` | （可选） | 当 UDP 与 HTTPS 域名分离时指定的公网主机名或 IP |
-| `TRUSTED_PROXIES` | `127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | 可信反向 Proxy IP/CIDR 列表 |
+| `TRUSTED_PROXIES` | （默认仅回环，`docker-compose.yml` 预设私网段） | 可信反向 Proxy IP/CIDR 列表（用于解析 `X-Forwarded-For`） |
 
 > TURN（`eturnal`）是独立原生程序，不在本镜像范围内。

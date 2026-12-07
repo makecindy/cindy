@@ -7257,7 +7257,7 @@
           "RELAY_UNAVAILABLE": "« {{device}} » n’utilise plus ce relais.",
           "ACCOUNT_DIRECTORY_UNAVAILABLE": "Le service de compte Cindy est injoignable : impossible de charger les relais de votre compte. Vous pouvez demander un lien de partage.",
           "SHARE_UNSUPPORTED": "Ce relais appartient à un autre compte et ne peut pas encore être partagé avec d’autres comptes. Demandez à la personne d’activer Agent-Net (un relais sur son serveur doit aussi passer à la dernière version), puis de le partager à nouveau.",
-          "SETUP_TOKEN_INVALID": "Le jeton d’initialisation ne correspond pas. Vérifiez SETUP_TOKEN dans l’environnement ou les journaux de démarrage du conteneur.",
+          "SETUP_TOKEN_INVALID": "Le jeton d’initialisation ne correspond pas. Vérifiez SETUP_TOKEN ou SETUP_TOKEN_FILE sur le conteneur.",
           "ALREADY_INITIALIZED": "Ce relais Docker est déjà initialisé. Videz son volume de données et redémarrez le conteneur pour recommencer."
         },
         "deploy": {
@@ -7431,7 +7431,7 @@
           "title": "Connecter un relais Docker",
           "hint": "Démarrez le conteneur officiel sur votre serveur ou 1Panel derrière un proxy inverse HTTPS, puis saisissez le domaine et le jeton unique ici. Les clés privées restent sur cet ordinateur.",
           "composeToggle": "Voir un exemple minimal de docker-compose.yml",
-          "composeHint": "Si SETUP_TOKEN est vide, le conteneur en génère un dans les journaux au premier démarrage. Transférez HTTPS vers 127.0.0.1:18080 et ouvrez le port UDP.",
+          "composeHint": "Définissez un SETUP_TOKEN aléatoire d’au moins 16 caractères (ou montez SETUP_TOKEN_FILE). Transférez HTTPS vers 127.0.0.1:18080 et ouvrez le port UDP.",
           "copyCompose": "Copier Compose",
           "copied": "Copié",
           "address": "Domaine HTTPS",
@@ -7439,7 +7439,7 @@
           "addressHint": "Domaine ou IP publique accessible via votre proxy inverse HTTPS.",
           "token": "Jeton d’initialisation unique",
           "tokenPlaceholder": "Saisir SETUP_TOKEN",
-          "tokenHint": "Issu de SETUP_TOKEN ou des journaux du premier démarrage. Désactivé aussitôt après.",
+          "tokenHint": "Correspond à SETUP_TOKEN ou SETUP_TOKEN_FILE du conteneur (16 caractères minimum). Désactivé aussitôt après.",
           "defaultName": "Relais Docker",
           "submit": "Connecter et initialiser",
           "done": "Relais Docker initialisé. Sélectionnez-le dans Itinéraire de connexion.",

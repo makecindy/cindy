@@ -7114,7 +7114,7 @@
           "RELAY_UNAVAILABLE": "「{{device}}」はこのリレーをもう使っていません。",
           "ACCOUNT_DIRECTORY_UNAVAILABLE": "Cindy のアカウントサービスに接続できないため、アカウントのリレーを読み込めません。代わりに共有リンクを送ってもらってください。",
           "SHARE_UNSUPPORTED": "このリレーはほかのアカウントのもので、まだほかのアカウントとは共有できません。相手に Agent-Net をオンにして（サーバー上のリレーは最新版に更新して）から、もう一度共有してもらってください。",
-          "SETUP_TOKEN_INVALID": "ワンタイム設定トークンが一致しません。コンテナの SETUP_TOKEN または初回起動ログを確認してください。",
+          "SETUP_TOKEN_INVALID": "ワンタイム設定トークンが一致しません。コンテナの SETUP_TOKEN または SETUP_TOKEN_FILE を確認してください。",
           "ALREADY_INITIALIZED": "この Docker リレーは初期化済みです。再初期化するにはデータボリュームを空にしてコンテナを再起動してください。"
         },
         "deploy": {
@@ -7285,7 +7285,7 @@
           "title": "Docker リレーを接続",
           "hint": "サーバーや 1Panel で公式コンテナを起動して HTTPS リバースプロキシを設定し、ドメインとワンタイム設定トークンを入力します。秘密鍵はこのコンピュータにのみ保存されます。",
           "composeToggle": "最小の docker-compose.yml 例を表示",
-          "composeHint": "SETUP_TOKEN を空にすると初回起動ログにランダムなトークンが出力されます。HTTPS を 127.0.0.1:18080 へ転送し、対応する UDP ポートを開放してください。",
+          "composeHint": "16文字以上のランダムな SETUP_TOKEN を設定してください（または SETUP_TOKEN_FILE をマウント）。HTTPS を 127.0.0.1:18080 へ転送し、対応する UDP ポートを開放してください。",
           "copyCompose": "Compose をコピー",
           "copied": "コピー済み",
           "address": "HTTPS ドメイン",
@@ -7293,7 +7293,7 @@
           "addressHint": "HTTPS リバースプロキシ経由で他端末が接続するドメインまたは公開 IP。",
           "token": "ワンタイム設定トークン",
           "tokenPlaceholder": "SETUP_TOKEN を入力",
-          "tokenHint": "コンテナの SETUP_TOKEN 環境変数または初回起動ログに記載。初期化後に無効化されます。",
+          "tokenHint": "コンテナに設定した SETUP_TOKEN または SETUP_TOKEN_FILE の値（16文字以上）。初期化後に無効化されます。",
           "defaultName": "Docker リレー",
           "submit": "接続して初期化",
           "done": "Docker リレーを初期化しました。「接続ルート」で切り替えると利用できます。",

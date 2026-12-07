@@ -68,7 +68,7 @@ try {
     if (legacyUpstream && (material || gatewayPlainHttp)) gateway = await startRelayGateway({
       host: value('--gateway-host') ?? '0.0.0.0',
       port: port('--gateway-port') ?? (material ? 443 : 8080),
-      legacyUrl: legacyUpstream, agentNetUrl: relay.url,
+      legacyUrl: legacyUpstream, agentNetUrl: relay.localUrl ?? relay.url,
       ...(material ? { tls: material } : {}),
       ...(gatewayTrustProxy ? { trustProxy: true, trustedProxies: trustedProxyList } : {}),
       turnSocket: material && args.includes('--paired-turn') ? '/run/cindy-relay-turn.sock' : undefined });
@@ -81,7 +81,7 @@ try {
     }).catch(() => logger.warn({}, 'gateway certificate reload failed')).finally(() => { reloading = false; });
   }, 30_000) : null;
   timer?.unref();
-  logger.info({ port: new URL(relay.url).port, udpPort: relay.udpAddress?.port }, 'agent-net relay ready');
+  logger.info({ port: new URL(relay.localUrl ?? relay.url).port, udpPort: relay.udpAddress?.port }, 'agent-net relay ready');
   let stopping = false;
   const stop = () => { if (stopping) return; stopping = true; if (timer) clearInterval(timer);
     void (async () => { await gateway?.close(); await relay.close(); })().then(() => process.exit(0), () => process.exit(1)); };

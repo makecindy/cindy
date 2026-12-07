@@ -7257,7 +7257,7 @@
           "RELAY_UNAVAILABLE": "«{{device}}» ya no usa este retransmisor.",
           "ACCOUNT_DIRECTORY_UNAVAILABLE": "No se puede conectar con el servicio de cuentas de Cindy, así que no se pueden cargar los retransmisores de tu cuenta. Puedes pedir un enlace para compartir.",
           "SHARE_UNSUPPORTED": "Este retransmisor pertenece a otra cuenta y todavía no se puede compartir con otras cuentas. Pide que activen Agent-Net (un retransmisor en su servidor también necesita la última versión) y lo compartan de nuevo.",
-          "SETUP_TOKEN_INVALID": "El token de configuración no coincide. Revisa SETUP_TOKEN en el entorno o en los registros iniciales del contenedor.",
+          "SETUP_TOKEN_INVALID": "El token de configuración no coincide. Revisa SETUP_TOKEN o SETUP_TOKEN_FILE en el contenedor.",
           "ALREADY_INITIALIZED": "Este relay de Docker ya está inicializado. Limpia su volumen de datos y reinicia el contenedor para empezar de nuevo."
         },
         "deploy": {
@@ -7431,7 +7431,7 @@
           "title": "Conectar relay de Docker",
           "hint": "Inicia el contenedor oficial en tu servidor o en 1Panel detrás de un proxy inverso HTTPS y escribe aquí el dominio y el token de configuración. Las claves privadas permanecen en este equipo.",
           "composeToggle": "Ver ejemplo mínimo de docker-compose.yml",
-          "composeHint": "Si dejas SETUP_TOKEN vacío, el contenedor genera uno en los registros al iniciar por primera vez. Redirige HTTPS a 127.0.0.1:18080 y abre el puerto UDP.",
+          "composeHint": "Configura un SETUP_TOKEN aleatorio de al menos 16 caracteres (o monta SETUP_TOKEN_FILE). Redirige HTTPS a 127.0.0.1:18080 y abre el puerto UDP.",
           "copyCompose": "Copiar Compose",
           "copied": "Copiado",
           "address": "Dominio HTTPS",
@@ -7439,7 +7439,7 @@
           "addressHint": "Dominio o IP pública a través de tu proxy inverso HTTPS.",
           "token": "Token único de configuración",
           "tokenPlaceholder": "Introduce SETUP_TOKEN",
-          "tokenHint": "Desde la variable SETUP_TOKEN o los registros iniciales del contenedor. Se desactiva al terminar.",
+          "tokenHint": "Coincide con SETUP_TOKEN o SETUP_TOKEN_FILE del contenedor (al menos 16 caracteres). Se desactiva al terminar.",
           "defaultName": "Relay Docker",
           "submit": "Conectar e inicializar",
           "done": "Relay de Docker inicializado. Cámbialo en Ruta de conexión para usarlo.",

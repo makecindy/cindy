@@ -7114,7 +7114,7 @@
           "RELAY_UNAVAILABLE": "'{{device}}'은(는) 더 이상 이 중계를 쓰지 않습니다.",
           "ACCOUNT_DIRECTORY_UNAVAILABLE": "Cindy 계정 서비스에 연결할 수 없어 내 계정의 중계를 불러오지 못했습니다. 대신 공유 링크를 받아 주세요.",
           "SHARE_UNSUPPORTED": "이 중계는 다른 계정의 것이며 아직 다른 계정과 공유할 수 없습니다. 상대에게 Agent-Net를 켠 뒤(서버의 중계는 최신 버전으로 업그레이드한 뒤) 다시 공유해 달라고 하세요.",
-          "SETUP_TOKEN_INVALID": "일회용 설정 토큰이 일치하지 않습니다. 컨테이너 환경 변수 SETUP_TOKEN 또는 첫 실행 로그를 확인하세요.",
+          "SETUP_TOKEN_INVALID": "일회용 설정 토큰이 일치하지 않습니다. 컨테이너의 SETUP_TOKEN 또는 SETUP_TOKEN_FILE을 확인하세요.",
           "ALREADY_INITIALIZED": "이 Docker 릴레이는 이미 초기화되었습니다. 다시 설정하려면 데이터 볼륨을 비운 뒤 컨테이너를 재시작하세요."
         },
         "deploy": {
@@ -7285,7 +7285,7 @@
           "title": "Docker 릴레이 연결",
           "hint": "서버나 1Panel에서 공식 컨테이너를 실행하고 HTTPS 리버스 프록시를 설정한 뒤 도메인과 일회용 설정 토큰을 입력하세요. 개인 키는 이 컴퓨터에만 보관됩니다.",
           "composeToggle": "최소 docker-compose.yml 예시 보기",
-          "composeHint": "SETUP_TOKEN을 비워 두면 첫 실행 시 무작위 토큰이 로그에 출력됩니다. HTTPS를 127.0.0.1:18080으로 전달하고 해당 UDP 포트를 열어 두세요.",
+          "composeHint": "16자 이상의 무작위 SETUP_TOKEN을 설정하거나 SETUP_TOKEN_FILE을 마운트하세요. HTTPS를 127.0.0.1:18080으로 전달하고 해당 UDP 포트를 열어 두세요.",
           "copyCompose": "Compose 복사",
           "copied": "복사됨",
           "address": "HTTPS 도메인",
@@ -7293,7 +7293,7 @@
           "addressHint": "다른 기기가 HTTPS 리버스 프록시를 통해 접속할 도메인 또는 공인 IP입니다.",
           "token": "일회용 설정 토큰",
           "tokenPlaceholder": "SETUP_TOKEN 입력",
-          "tokenHint": "컨테이너 SETUP_TOKEN 환경 변수 또는 첫 실행 로그의 값입니다. 초기화 즉시 비활성화됩니다.",
+          "tokenHint": "컨테이너에 설정한 SETUP_TOKEN 또는 SETUP_TOKEN_FILE 값(16자 이상)입니다. 초기화 즉시 비활성화됩니다.",
           "defaultName": "Docker 릴레이",
           "submit": "연결 및 초기화",
           "done": "Docker 릴레이가 초기화되었습니다. 연결 경로에서 전환해 사용할 수 있습니다.",

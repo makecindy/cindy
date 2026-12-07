@@ -5,8 +5,19 @@
  * Minimal failure inputs: mismatched bootstrap identity, bad setup token, repeated bad tokens, GET /.
  */
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
-import { buildChildArgs, SETUP_PATH, startSetupServer, validateClaimPayload } from './entrypoint.mjs';
+import {
+  buildChildArgs,
+  createTrustedProxyMatcher,
+  resolveClientIp,
+  resolveSetupToken,
+  SETUP_PATH,
+  startSetupServer,
+  validateClaimPayload,
+} from './entrypoint.mjs';
 
 function samplePayload(overrides = {}) {
   const relayId = '11111111-2222-4333-8444-555555555555';
@@ -38,6 +49,46 @@ function samplePayload(overrides = {}) {
     ...overrides,
   };
 }
+
+describe('resolveSetupToken', () => {
+  it('requires operator-provisioned SETUP_TOKEN or SETUP_TOKEN_FILE (>= 16 chars)', async () => {
+    await assert.rejects(() => resolveSetupToken({}), /SETUP_TOKEN_REQUIRED/);
+    await assert.rejects(() => resolveSetupToken({ SETUP_TOKEN: 'too-short-123' }), /INVALID_SETUP_TOKEN/);
+
+    const fromEnv = await resolveSetupToken({ SETUP_TOKEN: '  valid-env-setup-token-1234  ' });
+    assert.deepEqual(fromEnv, { token: 'valid-env-setup-token-1234', source: 'env' });
+
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'cindy-relay-token-'));
+    try {
+      const tokenPath = path.join(dir, 'token');
+      await writeFile(tokenPath, 'valid-file-setup-token-5678\n', 'utf8');
+      const fromFile = await resolveSetupToken({ SETUP_TOKEN_FILE: tokenPath, SETUP_TOKEN: 'ignored-env-token-9999' });
+      assert.deepEqual(fromFile, { token: 'valid-file-setup-token-5678', source: 'file' });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('resolveClientIp', () => {
+  it('walks X-Forwarded-For only for trusted proxies and ignores spoofed headers from untrusted peers', () => {
+    const trusted = createTrustedProxyMatcher(['172.18.0.0/16']);
+    assert.equal(
+      resolveClientIp(
+        { socket: { remoteAddress: '::ffff:172.18.0.2' }, headers: { 'x-forwarded-for': '198.51.100.1, 203.0.113.42' } },
+        trusted,
+      ),
+      '203.0.113.42',
+    );
+    assert.equal(
+      resolveClientIp(
+        { socket: { remoteAddress: '198.51.100.9' }, headers: { 'x-forwarded-for': '203.0.113.42' } },
+        trusted,
+      ),
+      '198.51.100.9',
+    );
+  });
+});
 
 describe('validateClaimPayload', () => {
   it('accepts valid public initialization payload and normalizes trailing slashes', () => {
@@ -151,6 +202,46 @@ describe('startSetupServer', () => {
       assert.equal(blocked.status, 429);
       assert.equal((await blocked.json()).error.code, 'RATE_LIMITED');
       assert.ok(Number(blocked.headers.get('retry-after')) > 0);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('rate-limits per verified client IP behind a trusted proxy without blocking other clients', async () => {
+    const server = await startSetupServer({
+      host: '127.0.0.1',
+      port: 0,
+      setupToken: 'valid-token-abcdefgh',
+      onClaim: async () => {},
+    });
+    const base = `http://127.0.0.1:${server.port}`;
+    try {
+      for (let i = 0; i < 10; i++) {
+        const res = await fetch(`${base}${SETUP_PATH}`, {
+          method: 'POST',
+          headers: { authorization: 'Bearer bad', 'x-forwarded-for': '198.51.100.50' },
+          body: '{}',
+        });
+        assert.equal(res.status, 401);
+      }
+      const attackerBlocked = await fetch(`${base}${SETUP_PATH}`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer valid-token-abcdefgh', 'x-forwarded-for': '198.51.100.50' },
+        body: JSON.stringify(samplePayload()),
+      });
+      assert.equal(attackerBlocked.status, 429);
+
+      // Legitimate owner from another IP behind the same reverse proxy can still claim.
+      const ownerOk = await fetch(`${base}${SETUP_PATH}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: 'Bearer valid-token-abcdefgh',
+          'x-forwarded-for': '203.0.113.77',
+        },
+        body: JSON.stringify(samplePayload()),
+      });
+      assert.equal(ownerOk.status, 200);
     } finally {
       await server.close();
     }

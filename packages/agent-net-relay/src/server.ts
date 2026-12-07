@@ -73,7 +73,7 @@ export interface RelayOptions {
   trustedProxies?: readonly string[];
 }
 export interface RelayHandle {
-  url: string; udpAddress: AddressInfo | null;
+  url: string; localUrl: string; udpAddress: AddressInfo | null;
   close(): Promise<void>;
 }
 interface Principal { networkId: string; deviceId: string; certificate?: DeviceCertificate; delegation?: Delegation; }
@@ -1408,6 +1408,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
   let closeOperation: Promise<void> | undefined;
   return {
     url: options.publicUrl ?? listeningUrl,
+    localUrl: listeningUrl,
     udpAddress: udp ? udp.address() as AddressInfo : null,
     close() {
       if (closeOperation) return closeOperation;

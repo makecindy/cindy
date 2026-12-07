@@ -7175,7 +7175,7 @@
           "RELAY_UNAVAILABLE": "“{{device}}” is no longer using this relay.",
           "ACCOUNT_DIRECTORY_UNAVAILABLE": "Can’t reach the Cindy account service right now, so your account’s relays can’t be loaded. You can ask for a share link instead.",
           "SHARE_UNSUPPORTED": "This relay belongs to another account and can’t be shared with other accounts yet. Ask them to turn on Agent-Net (a relay on their server also needs the latest version) and share it again.",
-          "SETUP_TOKEN_INVALID": "The one-time setup token doesn’t match. Check SETUP_TOKEN in the container environment or first-run logs.",
+          "SETUP_TOKEN_INVALID": "The one-time setup token doesn’t match. Check SETUP_TOKEN or SETUP_TOKEN_FILE on the container.",
           "ALREADY_INITIALIZED": "This Docker relay is already initialized and can’t be claimed again. Clear its data volume and restart the container to start fresh."
         },
         "deploy": {
@@ -7346,7 +7346,7 @@
           "title": "Connect a Docker relay",
           "hint": "Start the official container on your server or 1Panel behind an HTTPS reverse proxy, then enter its domain and one-time setup token here. Private keys stay on this computer.",
           "composeToggle": "View minimal docker-compose.yml example",
-          "composeHint": "Leave SETUP_TOKEN empty to generate a random token in the container logs on first start. Proxy HTTPS traffic to 127.0.0.1:18080 and allow the matching UDP port.",
+          "composeHint": "Set a random SETUP_TOKEN of at least 16 characters (or mount SETUP_TOKEN_FILE). Proxy HTTPS traffic to 127.0.0.1:18080 and allow the matching UDP port.",
           "copyCompose": "Copy Compose",
           "copied": "Copied",
           "address": "HTTPS domain",
@@ -7354,7 +7354,7 @@
           "addressHint": "Domain or public IP other devices use to reach the relay through your HTTPS reverse proxy.",
           "token": "One-time setup token",
           "tokenPlaceholder": "Enter SETUP_TOKEN",
-          "tokenHint": "From the container’s SETUP_TOKEN environment variable or first-run logs. Disabled immediately after initialization.",
+          "tokenHint": "Matches SETUP_TOKEN or SETUP_TOKEN_FILE configured on the container (at least 16 characters). Disabled immediately after initialization.",
           "defaultName": "Docker relay",
           "submit": "Connect and Initialize",
           "done": "Docker relay initialized. Switch to it under Connection Route to start using it.",

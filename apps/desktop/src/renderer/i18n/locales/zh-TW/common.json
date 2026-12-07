@@ -7114,7 +7114,7 @@
           "RELAY_UNAVAILABLE": "「{{device}}」已經不在用這個中繼了。",
           "ACCOUNT_DIRECTORY_UNAVAILABLE": "暫時連不上 Cindy 帳號服務，讀不到你帳號下的中繼。可以請對方分享連結給你。",
           "SHARE_UNSUPPORTED": "這個中繼屬於其他帳號，還不能分享給其他帳號使用。請對方開啟 Agent-Net（伺服器上的中繼需升級到最新版本）後重新分享。",
-          "SETUP_TOKEN_INVALID": "一次性認領碼不正確。請核對容器環境變數或首次啟動日誌中的 SETUP_TOKEN。",
+          "SETUP_TOKEN_INVALID": "一次性認領碼不正確。請核對容器設定的 SETUP_TOKEN 或 SETUP_TOKEN_FILE。",
           "ALREADY_INITIALIZED": "這個 Docker 中轉已完成初始化，不能再次認領。若要重新初始化，請先清空資料卷再重啟容器。"
         },
         "deploy": {
@@ -7285,7 +7285,7 @@
           "title": "連接 Docker 中轉",
           "hint": "先在伺服器或 1Panel 以官方映像啟動容器並設定 HTTPS 反向 Proxy，再於此輸入網域與一次性認領碼。私鑰只保存在這台電腦上。",
           "composeToggle": "查看最小 docker-compose.yml 範例",
-          "composeHint": "留空 SETUP_TOKEN 時，容器首次啟動會隨機產生認領碼並輸出至日誌。反向 Proxy 指向 127.0.0.1:18080，並放行對應 UDP 連接埠。",
+          "composeHint": "請設定至少 16 字元的隨機 SETUP_TOKEN（或掛載 SETUP_TOKEN_FILE），容器不會將認領碼輸出至日誌。反向 Proxy 指向 127.0.0.1:18080，並放行對應 UDP 連接埠。",
           "copyCompose": "複製設定",
           "copied": "已複製",
           "address": "HTTPS 網域",
@@ -7293,7 +7293,7 @@
           "addressHint": "其他裝置連接中轉用的網域或公開 IP，需先完成 HTTPS 反向 Proxy 設定。",
           "token": "一次性認領碼",
           "tokenPlaceholder": "輸入 SETUP_TOKEN",
-          "tokenHint": "來自容器環境變數 SETUP_TOKEN 或首次啟動日誌；認領後立即失效。",
+          "tokenHint": "填寫容器設定的 SETUP_TOKEN 或 SETUP_TOKEN_FILE 內容（至少 16 字元）；認領後立即失效。",
           "defaultName": "Docker 中轉",
           "submit": "連接並初始化",
           "done": "Docker 中轉已完成初始化。於「連線路徑」切換至該項即可使用。",

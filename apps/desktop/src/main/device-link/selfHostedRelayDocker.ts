@@ -42,6 +42,8 @@ export interface ClaimDockerRelayParams {
     peerRegion?: 'cn' | 'global';
   };
   verifyAgentNet: (baseUrl: string) => Promise<void>;
+  /** 重试未完成的 Docker 认领时设为 true:容器可能已关闭 /docker-setup,先核对 /relay/info 是否已是本机身份。 */
+  tryVerifyExisting?: boolean;
   /** 仅测试注入;默认使用全局 fetch。 */
   fetchImpl?: typeof fetch;
   /** 仅测试注入;验证重试间隔(毫秒),默认 1500ms。 */
@@ -65,6 +67,67 @@ function isAllowedTarget(baseUrl: string): boolean {
   }
 }
 
+async function probeRelayInfo(
+  fetchFn: typeof fetch,
+  baseUrl: string,
+  init: DockerRelayInitArgs,
+): Promise<{ matched: true; relayVersion: string } | { matched: false; error: string }> {
+  try {
+    const infoRes = await fetchFn(`${baseUrl}/api/device-link/relay/info`, {
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!infoRes.ok) {
+      return { matched: false, error: `unexpected response (${infoRes.status})` };
+    }
+    const info = (await infoRes.json()) as { relayId?: string; relayVersion?: string; ownerPublicKey?: string };
+    if (info.relayId === init.relayId && (!info.ownerPublicKey || info.ownerPublicKey === init.ownerPublicKey)) {
+      return { matched: true, relayVersion: typeof info.relayVersion === 'string' ? info.relayVersion : '' };
+    }
+    return { matched: false, error: 'relay identity mismatch' };
+  } catch (error) {
+    const detail = error instanceof Error ? (error.cause instanceof Error ? error.cause.message : error.message) : 'failed';
+    return { matched: false, error: detail };
+  }
+}
+
+async function waitForRelayInfo(
+  fetchFn: typeof fetch,
+  baseUrl: string,
+  init: DockerRelayInitArgs,
+  delayMs: number,
+  attempts: number,
+): Promise<{ matched: true; relayVersion: string } | { matched: false; error: string }> {
+  let lastError = 'failed';
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (attempt > 0 && delayMs > 0) await defaultSleep(delayMs);
+    const probe = await probeRelayInfo(fetchFn, baseUrl, init);
+    if (probe.matched) return probe;
+    lastError = probe.error;
+  }
+  return { matched: false, error: lastError };
+}
+
+async function verifyAgentNetReady(
+  verifyAgentNet: (baseUrl: string) => Promise<void>,
+  baseUrl: string,
+  delayMs: number,
+): Promise<void> {
+  let lastAgentNetError: unknown = null;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (attempt > 0 && delayMs > 0) await defaultSleep(delayMs);
+    try {
+      await verifyAgentNet(baseUrl);
+      lastAgentNetError = null;
+      break;
+    } catch (error) {
+      lastAgentNetError = error;
+    }
+  }
+  if (lastAgentNetError) {
+    throw new DockerRelayClaimError('AGENT_NET_VERIFY_FAILED');
+  }
+}
+
 /**
  * 向处于等待认领态的 Docker 容器提交公开初始化材料,随后验证 `/api/device-link/relay/info`
  * 与 `/api/agent-net/directory` 均已就绪。
@@ -76,6 +139,15 @@ export async function claimDockerRelay(params: ClaimDockerRelayParams): Promise<
   }
   const fetchFn = params.fetchImpl ?? fetch;
   const delayMs = params.retryDelayMs ?? 1_500;
+
+  // 重试未完成的认领:容器可能已写入本机身份并关闭 /docker-setup,先核对 /relay/info 以免被 404 误拦。
+  if (params.tryVerifyExisting) {
+    const existing = await probeRelayInfo(fetchFn, baseUrl, params.init);
+    if (existing.matched) {
+      await verifyAgentNetReady(params.verifyAgentNet, baseUrl, delayMs);
+      return { relayVersion: existing.relayVersion };
+    }
+  }
 
   let response: Response;
   try {
@@ -110,14 +182,21 @@ export async function claimDockerRelay(params: ClaimDockerRelayParams): Promise<
     if (response.status === 401 || code === 'SETUP_TOKEN_INVALID') {
       throw new DockerRelayClaimError('SETUP_TOKEN_INVALID');
     }
-    if (response.status === 409 || code === 'ALREADY_INITIALIZED') {
-      throw new DockerRelayClaimError('ALREADY_INITIALIZED');
-    }
     if (response.status === 429 || code === 'RATE_LIMITED') {
       throw new DockerRelayClaimError('RATE_LIMITED');
     }
-    if (response.status === 404) {
-      throw new DockerRelayClaimError('ALREADY_INITIALIZED', 'setup endpoint not active');
+    if (response.status === 409 || response.status === 404 || code === 'ALREADY_INITIALIZED') {
+      if (params.tryVerifyExisting) {
+        const recovered = await waitForRelayInfo(fetchFn, baseUrl, params.init, delayMs, 3);
+        if (recovered.matched) {
+          await verifyAgentNetReady(params.verifyAgentNet, baseUrl, delayMs);
+          return { relayVersion: recovered.relayVersion };
+        }
+      }
+      throw new DockerRelayClaimError(
+        'ALREADY_INITIALIZED',
+        response.status === 404 ? 'setup endpoint not active' : undefined,
+      );
     }
     throw new DockerRelayClaimError('DEPLOY_FAILED', body.error?.message?.slice(0, 300) ?? `HTTP ${response.status}`);
   }
@@ -127,47 +206,11 @@ export async function claimDockerRelay(params: ClaimDockerRelayParams): Promise<
   }
 
   // 容器在返回 200 后关闭认领端口并拉起 relay.mjs 与 agent-net.mjs;短时间轮询直到就绪。
-  let relayVersion = '';
-  let lastReachError = '';
-  for (let attempt = 0; attempt < 8; attempt++) {
-    if (attempt > 0 && delayMs > 0) await defaultSleep(delayMs);
-    try {
-      const infoRes = await fetchFn(`${baseUrl}/api/device-link/relay/info`, {
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (infoRes.ok) {
-        const info = (await infoRes.json()) as { relayId?: string; relayVersion?: string };
-        if (info.relayId === params.init.relayId) {
-          relayVersion = typeof info.relayVersion === 'string' ? info.relayVersion : '';
-          lastReachError = '';
-          break;
-        }
-        lastReachError = 'relay identity mismatch';
-      } else {
-        lastReachError = `unexpected response (${infoRes.status})`;
-      }
-    } catch (error) {
-      lastReachError = error instanceof Error ? (error.cause instanceof Error ? error.cause.message : error.message) : 'failed';
-    }
-  }
-  if (lastReachError) {
-    throw new DockerRelayClaimError('NOT_REACHABLE', lastReachError.slice(0, 300));
+  const info = await waitForRelayInfo(fetchFn, baseUrl, params.init, delayMs, 8);
+  if (!info.matched) {
+    throw new DockerRelayClaimError('NOT_REACHABLE', info.error.slice(0, 300));
   }
 
-  let lastAgentNetError: unknown = null;
-  for (let attempt = 0; attempt < 5; attempt++) {
-    if (attempt > 0 && delayMs > 0) await defaultSleep(delayMs);
-    try {
-      await params.verifyAgentNet(baseUrl);
-      lastAgentNetError = null;
-      break;
-    } catch (error) {
-      lastAgentNetError = error;
-    }
-  }
-  if (lastAgentNetError) {
-    throw new DockerRelayClaimError('AGENT_NET_VERIFY_FAILED');
-  }
-
-  return { relayVersion };
+  await verifyAgentNetReady(params.verifyAgentNet, baseUrl, delayMs);
+  return { relayVersion: info.relayVersion };
 }

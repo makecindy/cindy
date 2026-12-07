@@ -276,7 +276,7 @@ export function normalizeDockerRelayAddress(value: string): string | null {
   return normalizeRelayAddress(withoutScheme);
 }
 
-export const DOCKER_SETUP_TOKEN_MIN_LENGTH = 8;
+export const DOCKER_SETUP_TOKEN_MIN_LENGTH = 16;
 export const DOCKER_SETUP_TOKEN_MAX_LENGTH = 256;
 function parsePeerAgentNetRequest(raw: unknown): PeerAgentNetRequest | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;

@@ -191,6 +191,7 @@ let pendingTimer: ReturnType<typeof setInterval> | null = null;
 let join: SelfHostedRelayJoinView = { status: 'idle' };
 let joinAbort: AbortController | null = null;
 let deployJob: SelfHostedRelayDeployJobView | null = null;
+let dockerClaiming = false;
 let ownerEpoch = 0;
 
 let accountOffers: RelayAccountOffer[] = [];
@@ -1590,11 +1591,12 @@ function deploy(input: { sshHostId: string; address: string; name: string; repla
 async function claimDocker(input: { address: string; name: string; setupToken: string }): Promise<CommandResult> {
   const notReady = requireReady();
   if (notReady) return { state: getState(), error: notReady };
-  if (deployJob?.status === 'running') return { state: getState(), error: 'BUSY' };
+  if (deployJob?.status === 'running' || dockerClaiming) return { state: getState(), error: 'BUSY' };
   const assertOwner = captureOwner();
   const baseUrl = relayBaseUrlForAddress(input.address);
   const previous = readRelayConfig().deployments.find((deployment) => deployment.kind === 'docker' && deployment.baseUrl === baseUrl) ?? null;
-  const reuse = previous && !previous.complete ? readRelaySecrets(previous.relayId) : null;
+  if (previous?.complete) return { state: getState(), error: 'ALREADY_INITIALIZED' };
+  const reuse = previous ? readRelaySecrets(previous.relayId) : null;
   const relayId = reuse && previous ? previous.relayId : randomUUID();
   const secrets = reuse ?? generateOwnerSecrets();
   const init = ownerInitArgs(relayId, secrets, input.name);
@@ -1610,19 +1612,21 @@ async function claimDocker(input: { address: string; name: string; setupToken: s
     deployedAt: new Date().toISOString(),
     complete: false,
   };
-  const sharingAuth = await sharingAuthConfig();
-  assertOwner();
-  // 先落盘本机密钥与待确认记录,防止容器初始化成功但回包断连时丢失所有者私钥。
-  const previousConfig = readRelayConfig();
-  if (!reuse) writeRelaySecrets(relayId, secrets);
-  writeRelayConfig({ ...previousConfig, deployments: withDeployment(previousConfig.deployments, record) });
-  const agentNetBootstrap = ensureOwnerAgentNetBootstrap(relayId, input.name);
+  dockerClaiming = true;
   try {
+    const sharingAuth = await sharingAuthConfig();
+    assertOwner();
+    // 先落盘本机密钥与待确认记录,防止容器初始化成功但回包断连时丢失所有者私钥。
+    const previousConfig = readRelayConfig();
+    if (!reuse) writeRelaySecrets(relayId, secrets);
+    writeRelayConfig({ ...previousConfig, deployments: withDeployment(previousConfig.deployments, record) });
+    const agentNetBootstrap = ensureOwnerAgentNetBootstrap(relayId, input.name);
     const { relayVersion } = await claimDockerRelay({
       baseUrl,
       setupToken: input.setupToken,
       init,
       agentNetBootstrap,
+      tryVerifyExisting: Boolean(reuse),
       auth: {
         issuer: sharingAuth.issuer,
         region: sharingAuth.region ?? 'global',
@@ -1669,6 +1673,8 @@ async function claimDocker(input: { address: string; name: string; setupToken: s
     }
     log.warn('docker relay claim failed', { code });
     return { state: getState(), error: code };
+  } finally {
+    dockerClaiming = false;
   }
 }
 
