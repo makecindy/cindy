@@ -1059,6 +1059,32 @@ describe('getHostWebContents', () => {
   });
 });
 
+describe('getReadOnlyHostWebContents', () => {
+  it('detached + hidden ready window → keeps routing read-only list queries to the warm sidebar renderer without showing it', () => {
+    const h = makeHarness({ detached: true });
+    h.controller.prewarm();
+    const win = h.windows[0];
+    // Before renderer-ready, fall back to main window to avoid timing out on an unmounted bridge.
+    expect(h.controller.getReadOnlyHostWebContents()).toBe(h.mainWin.webContents);
+
+    markReady(h.controller, win);
+    h.controller.open();
+    h.controller.close();
+
+    expect(h.controller.getHostWebContents()).toBe(h.mainWin.webContents);
+    expect(h.controller.getReadOnlyHostWebContents()).toBe(win.webContents);
+    expect(win.isVisible()).toBe(false);
+  });
+
+  it('non-detached or destroyed detached window → falls back to main window', () => {
+    const h = makeHarness({ detached: false });
+    expect(h.controller.getReadOnlyHostWebContents()).toBe(h.mainWin.webContents);
+
+    const detached = makeHarness({ detached: true });
+    expect(detached.controller.getReadOnlyHostWebContents()).toBe(detached.mainWin.webContents);
+  });
+});
+
 describe('getVisibleSidebarWebContents', () => {
   it('returns null for a cached hidden window while keeping the IPC sender available', () => {
     const h = makeHarness({ detached: true });

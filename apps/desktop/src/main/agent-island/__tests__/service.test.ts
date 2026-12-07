@@ -2360,7 +2360,7 @@ describe('AgentIslandService native publishing', () => {
     });
   });
 
-  it('does not restore a permission prompt already cleared by tool start', async () => {
+  it('keeps queued permissions until each is dismissed even after matching tool_use', async () => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn((state: AgentIslandDisplayState, frameOrFrames: AgentIslandNativeFrame | AgentIslandNativeFrame[]) => {
       void state;
@@ -2403,9 +2403,15 @@ describe('AgentIslandService native publishing', () => {
 
     expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
       phase: 'needs-interaction',
+      permissionAction: { requestId: 'req-1' },
+    });
+    expect(service.getNotificationRequestIds('s1')).toEqual(['req-1', 'req-2']);
+
+    service.handleInteractionDismissed('s1', 'req-1');
+    expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
+      phase: 'needs-interaction',
       permissionAction: { requestId: 'req-2' },
     });
-
     service.handleInteractionDismissed('s1', 'req-2');
 
     expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
@@ -2414,7 +2420,11 @@ describe('AgentIslandService native publishing', () => {
     });
   });
 
-  it('does not restore a permission prompt cleared by Claude Code id/name tool start', async () => {
+  // Unit regression through the real permission action and activity snapshot:
+  // a matching Claude tool_use can arrive while canUseTool still awaits a decision.
+  // The old service removed both the action routing and mobile notification on
+  // that event, making a still-pending permission impossible to resolve on the island.
+  it.each(['allow', 'deny', 'result'] as const)('keeps a Claude Code permission actionable after tool_use until settled by %s', async (action) => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn((state: AgentIslandDisplayState, frameOrFrames: AgentIslandNativeFrame | AgentIslandNativeFrame[]) => {
       void state;
@@ -2426,7 +2436,10 @@ describe('AgentIslandService native publishing', () => {
       nativeHost: { failed: false, publish },
     });
 
+    const resolver = vi.fn(() => true);
     syncEnabledForTest(service, publish);
+    service.setPermissionResolver(resolver);
+    vi.mocked(retireAnsweredMobileNotifications).mockClear();
     handleInteractionRequestForTest(service,
       { sessionId: 's1', agentKind: 'claude-code' },
       {
@@ -2447,11 +2460,33 @@ describe('AgentIslandService native publishing', () => {
     );
 
     expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
-      phase: 'running',
-      permissionAction: null,
+      phase: 'needs-interaction',
+      permissionAction: { requestId: 'toolu_claude_123' },
     });
+    expect(service.getSessionActivitySnapshot('s1')?.phase).toBe('needs-interaction');
+    expect(retireAnsweredMobileNotifications).not.toHaveBeenCalled();
+    mocks.tapWindowBroadcast.mockClear();
+    service.replaySessionActivity();
+    expect(mocks.tapWindowBroadcast).toHaveBeenCalledWith(
+      SESSION_ACTIVITY_CHANNEL,
+      expect.objectContaining({ sessionId: 's1', phase: 'needs-interaction', interactionKind: 'permission' }),
+    );
 
-    service.handleInteractionDismissed('s1', 'toolu_claude_123');
+    if (action !== 'result') {
+      service.handlePermissionAction({ requestId: 'toolu_claude_123', action });
+      expect(resolver).toHaveBeenCalledWith('toolu_claude_123', expect.objectContaining({
+        kind: 'permission', behavior: action,
+      }));
+      expect(service.getSessionActivitySnapshot('s1')?.phase).toBe('running');
+    }
+    service.handleAgentEvent(
+      { sessionId: 's1', agentKind: 'claude-code' },
+      { type: 'tool_result', source: 'claude-code', data: { toolUseIds: ['toolu_claude_123'] } },
+    );
+    expect(retireAnsweredMobileNotifications).toHaveBeenCalledWith('s1', 'toolu_claude_123');
+    expect(service.getSessionActivitySnapshot('s1')?.phase).toBe('running');
+    expect(service.handleInteractionDismissedByRequestId('toolu_claude_123')).toBe(false);
+    if (action === 'result') expect(resolver).not.toHaveBeenCalled();
 
     expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
       phase: 'running',
@@ -3821,6 +3856,15 @@ describe('AgentIslandService native publishing', () => {
 
     service.handleUserPrompt({ sessionId: 'codex-stop', agentKind: 'codex' }, 'run tests');
     service.handleUserPrompt({ sessionId: 'claude-stop', agentKind: 'claude-code' }, 'run tests');
+    handleInteractionRequestForTest(service,
+      { sessionId: 'claude-stop', agentKind: 'claude-code' },
+      { kind: 'permission', requestId: 'pending-stop', toolName: 'Bash', input: {} },
+    );
+    service.handleAgentEvent(
+      { sessionId: 'claude-stop', agentKind: 'claude-code' },
+      { type: 'tool_use', source: 'claude-code', data: { id: 'pending-stop', name: 'Bash', input: {} } },
+    );
+    expect(service.getSessionActivitySnapshot('claude-stop')?.phase).toBe('needs-interaction');
     playSound.mockClear();
 
     service.handleSessionStopped('codex-stop');

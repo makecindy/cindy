@@ -19,12 +19,20 @@ export type MarketActionErrorKey =
   | 'skillhub.marketErrors.managementApiUnavailable'
   | 'skillhub.marketErrors.invalidVisibility'
   | 'skillhub.marketErrors.unsupportedCapability'
+  | 'skillhub.marketErrors.resultUnknown'
   | 'skillhub.marketErrors.default';
+
+export function isMarketActionResultUnknown(errorCode?: string): boolean {
+  return errorCode === 'REMOTE_RESULT_UNKNOWN' || errorCode === 'RESULT_UNKNOWN';
+}
 
 export function marketActionErrorKey(error?: string, errorCode?: string): MarketActionErrorKey | null {
   const raw = `${errorCode ?? ''} ${error ?? ''}`.toLowerCase();
   if (errorCode === 'INVALID_VISIBILITY') return 'skillhub.marketErrors.invalidVisibility';
   if (errorCode === 'UNSUPPORTED_CAPABILITY') return 'skillhub.marketErrors.unsupportedCapability';
+  if (isMarketActionResultUnknown(errorCode)) {
+    return 'skillhub.marketErrors.resultUnknown';
+  }
   if (raw.includes('403') || raw.includes('forbidden')) return 'skillhub.marketErrors.forbidden';
   if (!raw.includes('hub_404') && (raw.includes('404') || raw.includes('not found'))) return 'skillhub.marketErrors.notFound';
   if (

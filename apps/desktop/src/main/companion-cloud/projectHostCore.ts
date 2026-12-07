@@ -9,6 +9,7 @@ import type { Schedule } from '@cindy/maker-scheduler';
 
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { createSnapshotDetailed } from '../git-snapshot/gitSnapshotService.js';
+import { isBundledMemoryReviewCheckScript, MEMORY_REVIEW_CHECK_FILENAME } from '../maker-ipc/botProjectMemoryReview.js';
 import { botProfileMemoryDir } from '../maker-ipc/botProfileFolder.js';
 import {
   hasTeammateMemoryMoved,
@@ -87,6 +88,16 @@ export function createCompanionProjectIo(ports: {
   return {
     projectDir: async (botId) => (await readTeammateProjectMode(botId)) ? teammateWorkspace(ownerScopedUserDataPath(), botId) : null,
     prepareProject: ports.prepareProject,
+    hasRetiredReviewCheck: async (workingDir) => {
+      const file = path.join(workingDir, '..', MEMORY_REVIEW_CHECK_FILENAME);
+      try {
+        if (!(await fs.lstat(file)).isFile()) return false;
+        return isBundledMemoryReviewCheckScript(await fs.readFile(file, 'utf8'));
+      } catch (error) {
+        if (missing(error)) return true;
+        throw error;
+      }
+    },
     readRules: (workingDir) => fs.readFile(path.join(workingDir, RULES_FILE), 'utf8')
       .catch((error: unknown) => { if (missing(error)) return null; throw error; }),
     writeRules: (workingDir, content) => writeAtomic(path.join(workingDir, RULES_FILE), content),

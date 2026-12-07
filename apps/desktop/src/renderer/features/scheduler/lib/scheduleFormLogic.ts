@@ -627,6 +627,44 @@ export function parsePreRunHookTimeoutMs(sec: string): number | undefined {
   return Math.floor(n * 1000);
 }
 
+/**
+ * 复制任务 / 复用到其他设备时的表单清洗：
+ * - 永远解绑 `targetSessionId`（副本不得抢占原任务会话）并写入新名称；
+ * - 当目标设备与原设备不同（`crossDevice=true`）时，额外清空强绑原机上下文的字段
+ *   （目录、worktree、模型路线、插件钩子与插件事件源），避免离线缓存或跨机复制串机误提交。
+ */
+export function sanitizeDuplicateFormValues(
+  base: ScheduleFormState,
+  copyName: string,
+  crossDevice: boolean,
+): Partial<ScheduleFormState> {
+  if (!crossDevice) {
+    return {
+      ...base,
+      name: copyName,
+      targetSessionId: '',
+    };
+  }
+  const disablePluginWebhook =
+    base.webhookPreset === 'plugin' || base.webhookPreset === 'gitlab-plugin';
+  return {
+    ...base,
+    name: copyName,
+    targetSessionId: '',
+    workingDir: '',
+    useWorktree: false,
+    model: '',
+    providerId: '',
+    effort: '',
+    modelAgentKind: undefined,
+    agentDeviceId: '',
+    modelAgentDeviceId: undefined,
+    modelGroup: undefined,
+    preRunPluginId: '',
+    ...(disablePluginWebhook ? { webhookEnabled: false } : {}),
+  };
+}
+
 export function buildPreRunHook(
   form: Pick<ScheduleFormState, 'preRunHookEnabled' | 'preRunHookCommand' | 'preRunHookTimeoutSec'>
     & Partial<Pick<ScheduleFormState, 'preRunSource' | 'preRunKeepScript'>>,

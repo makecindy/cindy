@@ -27,7 +27,7 @@ import { listProviderManagement } from '../../../desktop/src/main/host-settings/
 import {
   builtinApiKeyHas, builtinApiKeyRemove, builtinApiKeyStore, type BuiltinApiKeyBridgeDeps,
 } from '../../../desktop/src/main/secrets/builtinApiKeyBridge.ts';
-import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.ts';
+import { beginAppSessionBoundary, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.ts';
 import { ownerScopedPath, dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
@@ -39,11 +39,12 @@ import { createCredentialStore, createPreparedLinuxCredentialStore } from '../cr
 import { createEventHub } from '../events.mjs';
 import { createHostServer } from '../server.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
+import { createHostReplyScopes } from '../assembly/manifest.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createWebAuth } from '../web-auth.mjs';
 import {
   BUILTIN_API_KEY_SILENT_CHANNELS, builtinApiKeyIpcBindings, builtinApiKeyWriteBindings,
-  captureBuiltinApiKeyReplyScope,
 } from './builtin-api-key.ts';
 
 const ownerA = 'fixture-a';
@@ -117,7 +118,8 @@ async function fixture(t: TestContext) {
   const token = 'fixture-loopback-token';
   const route = createHostIpcRoute({
     ...admission, instanceId, entries: HOST_IPC_FAMILIES['builtin-api-key'],
-    captureReplyScope: name => captureBuiltinApiKeyReplyScope(name, admission.profileHoldGeneration),
+    // The ctx main.ts builds also forwards the route's hold admission.
+    captureReplyScope: createHostReplyScopes(testAssemblyContext({ assertWritable: admission.assertWritable })),
     bindings: {
       ...builtinApiKeyIpcBindings({ getBuiltinApiKeyPresence: () => config.hasBuiltinApiKey }),
       ...builtinApiKeyWriteBindings({
@@ -264,10 +266,13 @@ test('remove checks owner again after unlink before reporting a change', async t
 });
 
 for (const channel of [store, remove]) {
-  test(`${channel} rejects a committed write when hold changes during the presentation lock`, async t => {
-    const fixtureState = await fixture(t);
-    if (channel === remove) fixtureState.credentials.write(slot(ownerA), synthetic);
-    const presentation = ownerScopedPath(fixtureState.profile, ownerA, 'local-codex-provider-prefs.json');
+  // The credential is committed before the presentation lock: a hold that begins (remove) or runs a
+  // full cycle (store) while that lock waits only skips the best-effort presentation write.
+  // Minimal failure: a hold check after the commit refuses the receipt (409) and drops the refresh.
+  test(`${channel} delivers a committed write when hold changes during the presentation lock`, async t => {
+    const f = await fixture(t);
+    if (channel === remove) f.credentials.write(slot(ownerA), synthetic);
+    const presentation = ownerScopedPath(f.profile, ownerA, 'local-codex-provider-prefs.json');
     const point = pausePoint();
     const open = fsp.open;
     t.mock.method(fsp, 'open', async (...args: Parameters<typeof fsp.open>) => {
@@ -275,40 +280,109 @@ for (const channel of [store, remove]) {
       return open(...args);
     });
     const input = channel === store ? ['gemini', synthetic] : ['gemini'];
-    const result = fixtureState.call(channel, ...input);
-    const rejected = assert.rejects(result, { code: 'PRECONDITION_FAILED' });
+    const settled = f.call(channel, ...input).then(() => 'delivered', error => (error as { code?: string }).code);
     try {
-      await Promise.race([point.reached, rejected.then(() => assert.fail('write rejected before reaching the presentation lock'))]);
-      assert.equal(fixtureState.credentials.read(slot(ownerA)) !== null, channel === store);
-      fixtureState.hold(true);
-      if (channel === store) fixtureState.hold(false);
+      await Promise.race([point.reached, settled.then(() => assert.fail('replied before reaching the presentation lock'))]);
+      assert.equal(f.credentials.read(slot(ownerA)), channel === store ? synthetic : null);
+      f.hold(true);
+      if (channel === store) f.hold(false);
     } finally {
       point.resume();
-      await rejected;
     }
-    assert.deepEqual(fixtureState.events, []);
-    assert.equal(fs.existsSync(presentation), false);
+    assert.equal(await settled, 'delivered');
+    assert.equal(f.replies.at(-1)?.[0], 200);
+    assert.equal(f.credentials.read(slot(ownerA)), channel === store ? synthetic : null);
+    assert.equal(f.events.length, 1, 'the change is published once');
+    assert.equal(fs.existsSync(presentation), false, 'the presentation write keeps its own hold guard');
     assert.equal(fs.existsSync(`${presentation}.lock`), false);
+    assert.deepEqual(f.routeLogs, []);
   });
 
-  test(`${channel} discards confirmation when hold changes before HTTP sends the reply`, async t => {
-    const fixtureState = await fixture(t);
-    if (channel === remove) fixtureState.credentials.write(slot(ownerA), synthetic);
-    const point = fixtureState.pauseNextReply();
-    const input = channel === store ? ['gemini', synthetic] : ['gemini'];
-    const rejected = assert.rejects(fixtureState.call(channel, ...input), { code: 'OWNER_CHANGED' });
-    try {
-      await Promise.race([point.reached, rejected.then(() => assert.fail('write rejected before reaching HTTP reply'))]);
-      assert.equal(fixtureState.credentials.read(slot(ownerA)) !== null, channel === store);
-      fixtureState.hold(true);
-      fixtureState.hold(false);
-    } finally {
-      point.resume();
-      await rejected;
+  // The receipt still checks the owner: a same-owner generation change or a pending account
+  // boundary while the presentation lock waits refuses the receipt and the refresh, though the
+  // credential is already committed. Minimal failure: the receipt keeps only the database check.
+  for (const boundary of ['owner generation', 'account boundary'] as const) {
+    test(`${channel} refuses its receipt when the ${boundary} changes during the presentation lock`, async t => {
+      const f = await fixture(t);
+      if (channel === remove) f.credentials.write(slot(ownerA), synthetic);
+      const presentation = ownerScopedPath(f.profile, ownerA, 'local-codex-provider-prefs.json');
+      const point = pausePoint();
+      const open = fsp.open;
+      t.mock.method(fsp, 'open', async (...args: Parameters<typeof fsp.open>) => {
+        if (args[0] === `${presentation}.lock` && args[1] === 'wx') await point.pause();
+        return open(...args);
+      });
+      const input = channel === store ? ['gemini', synthetic] : ['gemini'];
+      const settled = f.call(channel, ...input).then(() => 'delivered', error => (error as { code?: string }).code);
+      let release: unknown;
+      try {
+        await Promise.race([point.reached, settled.then(() => assert.fail('replied before reaching the presentation lock'))]);
+        release = boundary === 'owner generation'
+          ? configureHostOwner({ userDataDir: f.profile, ownerId: ownerA })
+          : beginAppSessionBoundary();
+      } finally {
+        point.resume();
+      }
+      try {
+        assert.equal(await settled, 'OWNER_CHANGED');
+        assert.equal(f.credentials.read(slot(ownerA)), channel === store ? synthetic : null);
+        assert.deepEqual(f.events, [], 'no refresh for an owner the window no longer has');
+      } finally {
+        if (typeof release === 'function') release();
+      }
+    });
+  }
+
+  // A full hold cycle after the temporary ciphertext is written but before it replaces the file (store),
+  // or before the unlink (remove), still refuses the write: nothing changes and nothing is published.
+  test(`${channel} refuses a hold cycle right before its commit`, async t => {
+    const f = await fixture(t);
+    f.credentials.write(slot(ownerA), 'existing-fixture');
+    const before = fingerprint(f.profile);
+    let cycled = false;
+    const cycle = () => { cycled = true; f.hold(true); f.hold(false); };
+    if (channel === remove) f.beforeRemove(cycle);
+    else {
+      const write = fs.writeFileSync;
+      t.mock.method(fs, 'writeFileSync', (...[file, ...args]: Parameters<typeof fs.writeFileSync>) => {
+        const receipt = write(file, ...args);
+        if (typeof file === 'string' && file.includes('.enc.tmp-')) cycle();
+        return receipt;
+      });
     }
-    assert.equal(fixtureState.replies.at(-1)?.[1].error.code, 'owner_scope_changed');
-    assert.deepEqual(fixtureState.routeLogs, []);
+    const input = channel === store ? ['gemini', synthetic] : ['gemini'];
+    await assert.rejects(f.call(channel, ...input), { code: 'PRECONDITION_FAILED' });
+    assert.equal(cycled, true);
+    assert.deepEqual(fingerprint(f.profile), before);
+    assert.deepEqual(f.events, []);
   });
+
+  // The hold blocks new writes before their commit; it does not take back a committed receipt.
+  // Minimal failure: the reply scope also captures the hold generation (the 409 this replaced).
+  for (const boundary of ['hold', 'hold cycle', 'database'] as const) {
+    test(`${channel} answers a ${boundary} that begins after the commit and before HTTP sends the reply`, async t => {
+      const f = await fixture(t);
+      if (channel === remove) f.credentials.write(slot(ownerA), synthetic);
+      const point = f.pauseNextReply();
+      const input = channel === store ? ['gemini', synthetic] : ['gemini'];
+      const result = f.call(channel, ...input);
+      const settled = result.then(() => 'delivered', error => (error as { code?: string }).code);
+      try {
+        await Promise.race([point.reached, settled.then(() => assert.fail('replied before reaching HTTP'))]);
+        if (boundary === 'database') f.replaceDb(); else f.hold(true);
+        if (boundary === 'hold cycle') f.hold(false);
+      } finally {
+        point.resume();
+      }
+      assert.equal(await settled, boundary === 'database' ? 'OWNER_CHANGED' : 'delivered');
+      assert.equal(f.replies.at(-1)?.[0], boundary === 'database' ? 409 : 200);
+      assert.equal(f.credentials.read(slot(ownerA)), channel === store ? synthetic : null);
+      assert.equal(f.events.length, 1, 'the change is published once, at the commit');
+      if (boundary === 'hold') await assert.rejects(f.call(channel, ...input));
+      assert.equal(f.events.length, 1);
+      assert.deepEqual(f.routeLogs, []);
+    });
+  }
 }
 
 test('credential storage failures never disclose their contents through IPC or route logs', async t => {
@@ -359,7 +433,10 @@ for (const mode of ['client', 'embedded']) {
     if (proxy) {
       const routed = registerHostIpcProxies({
         ipcMain: ipcMain as Parameters<typeof registerHostIpcProxies>[0]['ipcMain'], proxy, entries: HOST_IPC_FAMILIES['builtin-api-key'],
-        admit: { 'trusted-app-renderer': event => assert.equal(event, fromWindow) },
+        admit: {
+          'trusted-app-renderer': event => assert.equal(event, fromWindow),
+          'trusted-main-shell-renderer': () => assert.fail('unexpected main shell IPC'),
+        },
       });
       claimProxiedChannels(ipcMain, () => {}, routed);
     }

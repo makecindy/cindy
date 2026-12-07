@@ -25,6 +25,7 @@ import {
 import { desktopTransferCodec } from '../../main/device-link/transferCodec';
 import type { ControllerProfile } from './profiles';
 import { QUIET_TIMING } from './hostHarness';
+import type { LinkShaper } from './linkShaper';
 import { pmdOption, readHarnessSwitches, stripTransferFields } from './switches';
 import type { WireMeter } from './wireMeter';
 
@@ -54,6 +55,10 @@ export function startBaselineController(options: {
   credential: string;
   hostDeviceId: string;
   meter: WireMeter;
+  /** Optional deterministic weak-network link shaper wrapping the controller socket. */
+  shaper?: LinkShaper;
+  /** Optional DeviceLinkTiming overrides (e.g., scaled retry interval under LinkShaper). */
+  timing?: Partial<DeviceLinkTiming>;
   /** Per-request transfer fields to strip before sending (switches.ts TRANSFER_BASELINE_DROP_TRANSFER). */
   dropTransfer?: readonly string[];
 }): BaselineController {
@@ -63,7 +68,7 @@ export function startBaselineController(options: {
   let networkUp: Promise<void> = Promise.resolve();
   let releaseNetwork: () => void = () => {};
   let networkDown = false;
-  const timing: Partial<DeviceLinkTiming> = { ...profile.timing, ...QUIET_TIMING };
+  const timing: Partial<DeviceLinkTiming> = { ...profile.timing, ...QUIET_TIMING, ...options.timing };
   const client = new DeviceLinkClient({
     getWsUrl: () => options.wsUrl,
     getToken: async () => options.credential,
@@ -86,8 +91,9 @@ export function startBaselineController(options: {
     createWebSocket: async (url, headers) => {
       await networkUp;
       const ws = options.meter.tap(new WebSocket(url, { headers, ...pmdOption(readHarnessSwitches().pmdController) }), 'controller');
+      if (options.shaper) options.shaper.wrap(ws);
       if (dropTransfer.length) {
-        // Rewrite before the meter's send hook, so the meter counts what actually leaves.
+        // Rewrite before the shaper/meter send hook, so both count what actually leaves.
         const send = ws.send.bind(ws) as (data: unknown, ...rest: unknown[]) => void;
         (ws as unknown as { send: (...args: unknown[]) => void }).send = (data: unknown, ...rest: unknown[]) =>
           send(typeof data === 'string' ? stripTransferFields(data, dropTransfer) : data, ...rest);

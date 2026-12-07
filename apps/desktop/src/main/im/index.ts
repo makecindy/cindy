@@ -594,7 +594,7 @@ export function startImOrchestrators(): void {
     // 2. 广播给所有 renderer window — desktop UI 用这个广播实时渲染 mask /
     //    收回按钮。渲染 attach 状态的 renderer 不需要知道 prevValue,
     //    它会按 sessionId 自己重拉 binding:resolve-session。
-    broadcastToAllWindows('binding:changed', {
+    if (!isHostClientMode()) broadcastToAllWindows('binding:changed', {
       sessionId: event.value, // null = detach
       attached: event.value !== null,
       channel,
@@ -606,7 +606,7 @@ export function startImOrchestrators(): void {
   // displayName 直接取 desktop 当前登录用户的姓名 — desktop 跟 feishu 是同一个
   // 人 (owner 模型, /ctr 接管的本质就是"我自己换个端继续操作"), 不需要去飞书
   // 通讯录绕一圈。未登录时 null, mask fallback 到 open_id 末尾。
-  ipcMain.handle('binding:resolve-session', async (_e, sessionId: unknown) => {
+  if (!isHostClientMode()) ipcMain.handle('binding:resolve-session', async (_e, sessionId: unknown) => {
     if (typeof sessionId !== 'string' || !sessionId) {
       return { attached: false };
     }
@@ -618,7 +618,7 @@ export function startImOrchestrators(): void {
 
   // 一次性快照所有被接管的 sessionId — sidebar mount 时用, 之后跟 binding:changed
   // 增量同步。等价于"全量 resolve",但避免对每行 session item 各发一次 IPC。
-  ipcMain.handle('binding:list-attached', async () => {
+  if (!isHostClientMode()) ipcMain.handle('binding:list-attached', async () => {
     return { sessionIds: bindingStore.listAttachedTargets() };
   });
 
@@ -635,7 +635,11 @@ export function startImOrchestrators(): void {
   // 注册 binding:revoke IPC — desktop UI 上"收回"按钮调它结束接管。
   // Reverse-lookup: renderer 只知道 sessionId, 反查 identity 才能 detach +
   // 通知对应的 IM 用户。
-  ipcMain.handle('binding:revoke', async (_e, sessionId: unknown) => {
+  ipcMain.handle('binding:revoke', async (event, sessionId: unknown) => {
+    if (isHostClientMode()) {
+      assertTrustedAppRendererEvent(event);
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'Take-back is unavailable in this window');
+    }
     if (typeof sessionId !== 'string' || !sessionId) {
       throw new Error('sessionId required');
     }

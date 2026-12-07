@@ -251,6 +251,8 @@ describe('openRemoteWorker', () => {
   it.each([
     ['REMOTE_AGENT_SHARE_PAUSED', 'REMOTE_AGENT_SHARE_PAUSED'],
     ['REMOTE_AGENT_SHARE_REMOVED', 'REMOTE_AGENT_SHARE_REMOVED'],
+    ['PROVIDER_ROUTE_UNAVAILABLE', 'PROVIDER_ROUTE_UNAVAILABLE'],
+    ['DEVICE_LINK_ACCESS_REVOKED', 'DEVICE_LINK_ACCESS_REVOKED'],
     ['REMOTE_AGENT_SHARE_UNAVAILABLE', 'REMOTE_AGENT_SHARE_UNAVAILABLE'],
     ['DEVICE_LINK_DEVICE_OFFLINE', 'REMOTE_AGENT_DEVICE_UNREACHABLE'],
     ['REMOTE_AGENT_DEVICE_UNREACHABLE', 'REMOTE_AGENT_DEVICE_UNREACHABLE'],
@@ -262,7 +264,9 @@ describe('openRemoteWorker', () => {
     } });
     try {
       await expect(workers.openRemoteWorker({ ...openInput, agentDeviceId: 'provider-pc' }))
-        .resolves.toMatchObject({ ok: false, errorCode: expected, message: expect.stringContaining(code) });
+        .resolves.toMatchObject({ ok: false, errorCode: expected,
+          message: code === 'DEVICE_LINK_ACCESS_REVOKED'
+            ? 'The model computer has revoked access from the task computer.' : expect.stringContaining(code) });
       expect(remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:orca:remote-worker:open')).toHaveLength(1);
       expect(store.addRemoteWorker).not.toHaveBeenCalled();
       expect(store.removeRemoteWorkerOpen).not.toHaveBeenCalled();

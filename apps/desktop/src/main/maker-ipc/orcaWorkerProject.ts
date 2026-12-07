@@ -106,7 +106,7 @@ type ProjectLead = Parameters<typeof resolveWorkerInheritedDirectory>[0] & {
 };
 interface WorkerProjectContextDependencies {
   inherit(lead: ProjectLead): Promise<WorkerProjectProbe>;
-  recentDirectories(): Promise<string[]>;
+  recentDirectories(globalLimit?: number): Promise<string[]>;
   isDirectory(directory: string): Promise<boolean>;
   realpath(directory: string): Promise<string>;
 }
@@ -117,12 +117,12 @@ const contextDependencies: WorkerProjectContextDependencies = {
       infer: resolveSessionGitDirLive,
       probe: probeWorkerProject,
     }),
-  recentDirectories: async () => {
+  recentDirectories: async (globalLimit) => {
     const snapshot = getCurrentDbClientSnapshot();
     if (!snapshot) throw new Error('DbClient not ready');
     recents.invalidateIfChanged();
     const recent = await listRecentWorkdirs(snapshot.client);
-    return [...(recents.read().byOwner[snapshot.userId] ?? []), ...recent.map((row) => row.path)];
+    return [...(recents.read().byOwner[snapshot.userId] ?? []), ...(globalLimit === undefined ? recent : recent.slice(0, globalLimit)).map((row) => row.path)];
   },
   isDirectory: async (directory) => {
     try {
@@ -137,8 +137,9 @@ const contextDependencies: WorkerProjectContextDependencies = {
 export async function readWorkerProjectContext(
   lead: ProjectLead,
   deps: WorkerProjectContextDependencies = contextDependencies,
+  remote = false,
 ): Promise<WorkerProjectContext> {
-  const [inherited, recent] = await Promise.all([deps.inherit(lead), deps.recentDirectories()]);
+  const [inherited, recent] = await Promise.all([deps.inherit(lead), deps.recentDirectories(remote ? 50 : undefined)]);
   const current = inherited.baseRepo ?? lead.workingDir ?? '';
   const aliases = [
     current,

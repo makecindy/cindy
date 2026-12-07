@@ -12,6 +12,7 @@ import {
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import {
   isPluginMarketCustomIconKey,
+  isPluginMarketInstallEntry,
   type PluginMarketSnapshot,
 } from '../../shared/pluginMarket.js';
 import {
@@ -343,10 +344,6 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
     assertTrustedAppRendererEvent(event);
     return invokePluginMarket(() => service().deleteMyReview(reviewTarget(target)));
   });
-  ipcMain.handle('plugin-market:author-usage', (event, pluginId: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    return invokePluginMarket(() => service().authorUsage(requireString(pluginId, 'pluginId')));
-  });
   ipcMain.handle('plugin-market:prepare-share', (event, pluginId: unknown, options: unknown) => {
     assertTrustedAppRendererEvent(event);
     return preparePluginShare(pluginId, options);
@@ -415,6 +412,7 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
               expectedInstalledApproval?: unknown;
               expectedManifest?: unknown;
               allowSourceReplacement?: unknown;
+              installSource?: unknown;
             })
           : null;
       const expectedReleaseId = requireString(obj?.expectedReleaseId, 'expectedReleaseId');
@@ -452,6 +450,7 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
             expectedReleaseId,
             ...(expectedInstalledApproval !== undefined ? { expectedInstalledApproval } : {}),
             ...(expectedManifest !== undefined ? { expectedManifest } : {}),
+            ...(isPluginMarketInstallEntry(obj?.installSource) ? { installSource: obj.installSource } : {}),
             allowSourceReplacement,
           },
           // 首装与扩权更新的确认框投给发起安装的这个窗口。

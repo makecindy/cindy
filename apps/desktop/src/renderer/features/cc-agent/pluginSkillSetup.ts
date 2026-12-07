@@ -193,6 +193,7 @@ export function usePluginSkillSetup(params: {
         await runPluginInPlace(
           {
             ghostId: setup.ghostId,
+            installSource: 'composer_skill_setup',
             ...(ghost ? { namespace: installedGhostLogicalIdentity(ghost).namespace } : {}),
             workingDir,
           },

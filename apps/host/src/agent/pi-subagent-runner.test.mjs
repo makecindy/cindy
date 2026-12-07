@@ -22,6 +22,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 
 function fixtureRunnerEnv(root) {
   const env = { PATH: process.env.PATH ?? '', HOME: path.join(root, 'home'), USERPROFILE: path.join(root, 'home') };
+  if (process.env.TSX_DISABLE_CACHE !== undefined) env.TSX_DISABLE_CACHE = process.env.TSX_DISABLE_CACHE;
   if (process.platform === 'win32') {
     // Production passes Pi's full spawnEnv as durableSpawnEnv. Windows system
     // programs therefore have these directories; isolate them outside HOME here.
@@ -64,6 +65,7 @@ const fs = require('node:fs');
 fs.writeFileSync(${JSON.stringify(stagedStatus)}, JSON.stringify({
   connected: process.connected, send: typeof process.send, argv: process.argv.slice(1),
   home: process.env.HOME, parentOnly: process.env.CINDY_TEST_PARENT_ONLY ?? null,
+  tsxDisableCache: process.env.TSX_DISABLE_CACHE ?? null,
 }));
 // Publish only complete JSON: the parent waits for status.json to appear.
 fs.renameSync(${JSON.stringify(stagedStatus)}, ${JSON.stringify(status)});
@@ -135,6 +137,7 @@ test('the runner is ready once, loses its IPC channel before loading, and stops 
     // Only the request's environment reaches the child.
     assert.equal(seen.home, request.env.HOME);
     assert.equal(seen.parentOnly, null);
+    assert.equal(seen.tsxDisableCache, process.env.TSX_DISABLE_CACHE ?? null);
     const pid = runner.pid;
     assert.ok(pid && alive(pid));
     const exited = new Promise(resolve => runner.once('exit', (code, signal) => resolve({ code, signal })));

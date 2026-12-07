@@ -18,7 +18,7 @@ import { UI_ACTION_TRIGGER_PREFIX } from '../../../shared/interruptedTurn';
 import { manageSessionPrs } from '../../git-context/manageSessionPrs';
 import { callGithubHelper, handleGithubReadInvoke } from '../../git-context/githubToolRouting';
 import { setGithubReadRuntime } from '../../git-context/githubReadRuntime';
-import { botProfiles, botSessionLinks, messages, migrationMeta, sessionPrRefs, sessions } from '../schema';
+import { botProfiles, botSessionLinks, ghostCards, messages, migrationMeta, sessionPrRefs, sessions } from '../schema';
 import { forgetProvisionalSession, markProvisionalSession } from '../provisionalSessions';
 import {
   listGithubPrSessions,
@@ -42,7 +42,7 @@ vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: 
 const sqlite = new Database(':memory:');
 const db = drizzle(sqlite);
 h.client = { drizzle: db };
-for (const table of [sessions, messages, sessionPrRefs, migrationMeta, botProfiles, botSessionLinks] as SQLiteTable[]) {
+for (const table of [sessions, messages, sessionPrRefs, migrationMeta, botProfiles, botSessionLinks, ghostCards] as SQLiteTable[]) {
   const config = getTableConfig(table);
   sqlite.exec(
     `CREATE TABLE "${config.name}" (${config.columns.map((c) => `"${c.name}" ${c.getSQLType()}${c.primary ? ' PRIMARY KEY' : ''}`).join(', ')})`,

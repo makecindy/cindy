@@ -46,7 +46,7 @@ bindImRuntimeFixture({ readDefaults: readImDefaultSettings });
 let db: ReturnType<typeof drizzle>;
 vi.mock('../../../localDb/client/current', () => ({ getDbClient: () => ({ drizzle: db }) }));
 
-const { encodeFeishuLaneUserId } = await import('@cindy/im');
+const { encodeFeishuLaneUserId, encodeWecomGroupLane } = await import('@cindy/im');
 const { sessions } = await import('../../../localDb/schema');
 const { parseImChatSettingsPatch } = await import('../../../../shared/imChatSettings');
 const { imChatRouteOverride, withImChatOverrides } = await import('../chatOverrides');
@@ -136,6 +136,20 @@ describe('im chat settings service', () => {
     expect(groupsOf(list)[1]!.project).toMatchObject({ available: false, name: 'gone' });
     // 界面拿到的是项目标记与名字, 不是本机路径。
     expect(JSON.stringify(list)).not.toContain(h.root);
+  });
+
+  // 企微回调只给 chatid。任务改名或旧版本保存过任务标题，都不能改变群身份。
+  it('企微列表保留群和设置，仅展示群来源提供的名称', async () => {
+    const chatId = 'wrk-group-1';
+    await db.insert(sessions).values({
+      id: 'wecom_task', title: '向机器人打招呼', source: 'wecom',
+      imBotContextId: 'bot', imUserId: encodeWecomGroupLane(chatId), createdAt: 1, updatedAt: 1,
+    } as typeof sessions.$inferInsert);
+    writeImChatSettings('wecom', 'bot', chatId, { members: true }, '旧任务标题');
+    registerImChatSource('wecom', { botId: () => 'bot', connected: () => true });
+    expect(groupsOf(await listImChatSettingsForUi('wecom'))).toMatchObject([
+      { chatId, name: null, members: true },
+    ]);
   });
 
   it('飞书名单带回群头像(只收 https); 30 秒内复用名单, 点刷新才重新读', async () => {

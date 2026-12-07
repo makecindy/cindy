@@ -2,7 +2,7 @@ import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { ANTIGRAVITY_MARK_DATA_URL, isAntigravityPluginId, isAntigravityPluginName } from '@cindy/maker-shared/branding';
 import { useFirstRunGuideConnectionDialog } from '@/features/first-run-guide/firstRunGuideStore';
 import { isBuiltinApiKeyProviderId } from '../../../shared/providerSecrets';
-import { BUNDLED_CATALOG, openAiSpecializedModelDefaults, providerSetupLink, providerPresetOAuth, providerPresetOAuthRuntimes, buildUserProvider, isMimoTokenPlanPreset } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, openAiSpecializedModelDefaults, providerSetupLink, providerPresetOAuth, providerPresetOAuthRuntimes, buildUserProvider, isMimoTokenPlanPreset, providerOAuthContract, githubCopilotOAuth, githubCopilotEnterpriseRuntimes, normalizeGitHubEnterpriseDomain } from '@cindy/model-providers';
 import { bindProviderPresetRuntime, providerEndpointBindings, bindProviderEndpoint } from '@cindy/model-providers';
 /**
  * AddProviderWizard —— 「添加供应商」三步向导(2026-07 模型供应商重构)。
@@ -20,7 +20,7 @@ import { bindProviderPresetRuntime, providerEndpointBindings, bindProviderEndpoi
  * 上探测式灰态)。
  */
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useDialogExit } from '@/hooks/useDialogExit';
@@ -30,11 +30,12 @@ import { Check, Info } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { SearchInput } from '@/components/ui/search-input';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { Spinner } from '@/components/ui/spinner';
-import { providerViewToCustomProviderConfig, type RuntimeKeys } from '@/lib/customProviders';
+import { customProviderPartialSaveMessage, providerViewToCustomProviderConfig, type RuntimeKeys } from '@/lib/customProviders';
 import { GEMINI_API_PRESET_ID, newGeminiConnectionId } from '../../../shared/geminiApiConnection';
 import { localProviderSetup, useProviderSetupSource } from './providerSetupSource';
 import { isWizardOAuthChoice, isWizardApiKeyChoice, presetChoiceMeta, builtinChoiceMeta, type ProviderSearchTarget } from './providerSearch';
@@ -400,6 +401,15 @@ export function AddProviderWizard({
   );
   const [loggingIn, setLoggingIn] = useState(false);
   const [xaiDeviceLogin, setXaiDeviceLogin] = useState(false);
+  // Copilot sign-in host: github.com, or a company's GitHub Enterprise (`<tenant>.ghe.com`).
+  const [copilotHost, setCopilotHost] = useState<'github' | 'enterprise'>('github');
+  const [copilotEnterpriseInput, setCopilotEnterpriseInput] = useState('');
+  const copilotDomainFieldId = useId();
+  const copilotSetup = sel?.kind === 'oauth' && !!sel.provider.auth.oauth && providerOAuthContract(sel.provider.auth.oauth) === 'copilot'
+    && presets.some(p => p.id === sel.provider.id && providerPresetOAuth(p.id));
+  const copilotEnterpriseDomain = copilotSetup && copilotHost === 'enterprise'
+    ? normalizeGitHubEnterpriseDomain(copilotEnterpriseInput) : undefined;
+  const copilotEnterpriseMissing = copilotSetup && copilotHost === 'enterprise' && !copilotEnterpriseDomain;
   const genericOAuthProviderId =
     sel?.kind === 'oauth' && sel.provider.auth.oauth ? sel.provider.id : null;
   const genericDeviceFlow =
@@ -676,6 +686,8 @@ export function AddProviderWizard({
     fetchSeqRef.current += 1;
     setManualModelIds({});
     setSel({ kind: 'oauth', provider });
+    setCopilotHost('github');
+    setCopilotEnterpriseInput('');
     setApiKey('');
     setStep(2);
   }, [consumePresetEntry]);
@@ -917,9 +929,12 @@ export function AddProviderWizard({
       const attempt = ++oauthAttemptRef.current;
       let id = selected.id;
       const preset = presets.find(p => p.id === id && providerPresetOAuth(p.id));
+      if (copilotEnterpriseMissing) return;
+      const enterpriseDomain = preset ? copilotEnterpriseDomain : undefined;
       clearGenericDeviceCode();
       setLoggingIn(true);
       setXaiDeviceLogin(selected.id === 'xai' && method === 'device');
+      let failureReason: string | undefined;
       try {
         let ok = false;
         if (id === 'openai' || id === 'anthropic' || id === 'xai' || preset) {
@@ -930,8 +945,11 @@ export function AddProviderWizard({
           accountLoginRef.current = login;
           let created = false;
           try {
-            await api.createCustomProvider({ id, name: selected.name, auth: preset ? { method: 'oauth', oauth: providerPresetOAuth(preset.id)! } : { method: 'oauth', native },
-              runtimes: preset ? providerPresetOAuthRuntimes(preset) : brand === 'anthropic'
+            await api.createCustomProvider({ id, name: enterpriseDomain ? `${selected.name} (${enterpriseDomain})` : selected.name,
+              auth: enterpriseDomain ? { method: 'oauth', oauth: githubCopilotOAuth(enterpriseDomain) }
+                : preset ? { method: 'oauth', oauth: providerPresetOAuth(preset.id)! } : { method: 'oauth', native },
+              runtimes: preset ? enterpriseDomain ? githubCopilotEnterpriseRuntimes(providerPresetOAuthRuntimes(preset), enterpriseDomain)
+                : providerPresetOAuthRuntimes(preset) : brand === 'anthropic'
                 ? { 'claude-code': { baseUrl: 'https://api.anthropic.com', wireProtocol: 'anthropic-messages', models: [] } }
                 : { codex: { baseUrl: brand === 'openai' ? 'https://chatgpt.com/backend-api/codex' : 'https://api.x.ai/v1', wireProtocol: 'openai-responses', models: [] } },
             }, {});
@@ -942,6 +960,7 @@ export function AddProviderWizard({
               ...(brand === 'xai' ? { method } : {}),
             });
             if (accountLoginRef.current !== login || result.reason === 'login_cancelled') return;
+            failureReason = result.reason;
             // A late success belongs to a cancelled wizard until ownership is checked.
             // Keep ok false so finally also removes credentials committed before cancellation.
             ok = result.ok;
@@ -1003,7 +1022,9 @@ export function AddProviderWizard({
           );
           onDone(id);
         } else {
-          toast.error(t('settings.providers.wizard.authorizeFailed', { name: selected.name }));
+          toast.error(failureReason === 'copilot_not_entitled'
+            ? t('settings.providers.wizard.copilot.notEntitled')
+            : t('settings.providers.wizard.authorizeFailed', { name: selected.name }));
         }
       } catch {
         if (preset && id !== preset.id && !oauthDraftRef.current) await api.deleteCustomProvider(id).catch(() => undefined);
@@ -1016,7 +1037,7 @@ export function AddProviderWizard({
         }
       }
     },
-    [sel, presets, clearGenericDeviceCode, beginGenericOwnedLogin, onDone, t],
+    [sel, presets, copilotEnterpriseMissing, copilotEnterpriseDomain, clearGenericDeviceCode, beginGenericOwnedLogin, onDone, t],
   );
 
   /**
@@ -1626,9 +1647,9 @@ export function AddProviderWizard({
         }),
       );
       onDone(id);
-    } catch {
+    } catch (error) {
       if (oauthDraft) oauthDraftRef.current = oauthDraft;
-      toast.error(t('settings.providers.wizard.createFailed'));
+      toast.error(customProviderPartialSaveMessage(error, t) ?? t('settings.providers.wizard.createFailed'));
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -2123,6 +2144,45 @@ export function AddProviderWizard({
                   </span>
                 </div>
               </div>
+              {copilotSetup && (
+                <div className="flex flex-col gap-2">
+                  <SegmentedControl
+                    data-settings-search-action="Choose whether GitHub Copilot signs in on GitHub.com or a company GitHub Enterprise"
+                    aria-label={t('settings.providers.wizard.copilot.hostLabel')}
+                    value={copilotHost}
+                    onValueChange={setCopilotHost}
+                    disabled={loggingIn}
+                    options={[
+                      { value: 'github', label: 'GitHub.com' },
+                      { value: 'enterprise', label: 'GitHub Enterprise' },
+                    ]}
+                  />
+                  {copilotHost === 'enterprise' && (
+                    <div className="flex flex-col gap-1.5">
+                      <label htmlFor={copilotDomainFieldId} className="text-12 font-medium" style={{ color: 'var(--text-secondary)' }}>
+                        {t('settings.providers.wizard.copilot.enterpriseDomain')}
+                      </label>
+                      <SettingsTextInput
+                        data-settings-search-action="Enter the company GitHub Enterprise domain for GitHub Copilot sign-in"
+                        id={copilotDomainFieldId}
+                        aria-describedby={`${copilotDomainFieldId}-note`}
+                        value={copilotEnterpriseInput}
+                        onChange={setCopilotEnterpriseInput}
+                        placeholder="company.ghe.com"
+                        size="md"
+                        mono
+                        disabled={loggingIn}
+                        error={!!copilotEnterpriseInput.trim() && !copilotEnterpriseDomain}
+                      />
+                      <span id={`${copilotDomainFieldId}-note`} className="text-12" style={{ color: copilotEnterpriseInput.trim() && !copilotEnterpriseDomain ? 'var(--error-fg)' : 'var(--text-tertiary)' }}>
+                        {copilotEnterpriseInput.trim() && !copilotEnterpriseDomain
+                          ? t('settings.providers.wizard.copilot.enterpriseDomainInvalid')
+                          : t('settings.providers.wizard.copilot.enterpriseDomainHint')}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
               {/* The account picker reads this computer's CLI accounts; a setup source signs in its own. */}
               {isSubscriptionProvider(sel.provider.id) && !setupSource && (
                 <SubscriptionSignInChoices key={sel.provider.id} providerId={sel.provider.id}
@@ -2149,7 +2209,8 @@ export function AddProviderWizard({
                     )}
                     {/* Claude 订阅只能经 Claude Code 自己的登录使用,不提供独立账号。 */}
                     {sel.provider.id !== 'anthropic' && (
-                      <Button variant="secondary" size="lg" type="button" onClick={() => void handleAuthorize()}>
+                      <Button data-settings-search-action="Start signing in to the provider draft in this wizard"
+                        variant="secondary" size="lg" type="button" disabled={copilotEnterpriseMissing} onClick={() => void handleAuthorize()}>
                         {t(
                           ['openai', 'xai'].includes(sel.provider.id)
                               ? 'settings.providers.openai.addIndependentAccount'

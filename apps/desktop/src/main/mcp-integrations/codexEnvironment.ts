@@ -21,6 +21,12 @@ import {
 } from '../../shared/cindyMakeSession.js';
 import type { CodexHttpBridge } from './codexHttpBridge.js';
 import { hasImChannelVendorOptions } from '../../shared/botImConnection.js';
+import {
+  isOrcaWorkerVendorOptions,
+  isSlackSessionEnabled,
+  ORCA_WORKER_BRIDGE_MCP_SERVER_NAME,
+  SLACK_MCP_SERVER_NAME,
+} from './sessionMcpGating.js';
 
 
 
@@ -39,7 +45,7 @@ export interface CodexExtraSpawnConfig {
    */
   buildSessionMcpConfig?: (
     sessionInstanceId: string,
-    session?: { vendorOptions?: Record<string, unknown> },
+    session?: { vendorOptions?: Record<string, unknown>; workingDir?: string },
   ) => Record<string, unknown>;
 }
 
@@ -455,7 +461,7 @@ async function doStart(
       ? {
           buildSessionMcpConfig: (
             sessionInstanceId: string,
-            session?: { vendorOptions?: Record<string, unknown> },
+            session?: { vendorOptions?: Record<string, unknown>; workingDir?: string },
           ) => ({
             ...Object.fromEntries(
               bridgeServerNames.map((name) => [
@@ -481,6 +487,18 @@ async function doStart(
             ...(bridgeServerNames.includes(TELEGRAM_BOT_MCP_SERVER_NAME)
               && !hasImChannelVendorOptions(session?.vendorOptions, 'telegram')
               ? { [`mcp_servers.${TELEGRAM_BOT_MCP_SERVER_NAME}.enabled`]: false }
+              : {}),
+            // orca_worker_bridge 仅供 Orca Worker / 远端 Worker 上报 Lead，普通线程和 Lead
+            // 线程按线程关掉，避免无关线程把 Worker 桥接工具 schema 内联进上下文。
+            ...(bridgeServerNames.includes(ORCA_WORKER_BRIDGE_MCP_SERVER_NAME)
+              && !isOrcaWorkerVendorOptions(session?.vendorOptions)
+              ? { [`mcp_servers.${ORCA_WORKER_BRIDGE_MCP_SERVER_NAME}.enabled`]: false }
+              : {}),
+            // cindy_slack 在共享 bridge 预先注册以便绑定后无需重启 app-server，但未绑定或
+            // 服务端不支持 Slack 工具时按线程隐藏，绑定后的新建/恢复线程立即恢复可见。
+            ...(bridgeServerNames.includes(SLACK_MCP_SERVER_NAME)
+              && !isSlackSessionEnabled(opts.mcpProviders, 'codex', session)
+              ? { [`mcp_servers.${SLACK_MCP_SERVER_NAME}.enabled`]: false }
               : {}),
           }),
         }

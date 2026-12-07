@@ -501,7 +501,9 @@ export function UnifiedModelList({
   compact,
   focusModelId,
   focusAgent,
-  visibilityControls = true,
+  visibilityControls: offersVisibilityControls = true,
+  readOnly = false,
+  modelPanel: offersModelPanel = true,
 }: {
   provider: ProviderView;
   /** 「刷新模型」；内置供应商走各自真源，自定义供应商走 additions-only 发现。 */
@@ -524,8 +526,14 @@ export function UnifiedModelList({
   focusAgent?: AgentKind;
   /** Which models are offered is left to the caller: no count, hint, bulk menu or row switches. */
   visibilityControls?: boolean;
+  /** Shows the models only: no switches, re-enable or delete buttons, and no advanced drawer. */
+  readOnly?: boolean;
+  /** Whether the advanced drawer (context limit, price, image input) can open. */
+  modelPanel?: boolean;
 }) {
   const { t } = useTranslation();
+  const visibilityControls = offersVisibilityControls && !readOnly;
+  const modelPanel = offersModelPanel && !readOnly;
   /** Another device's model settings (cloud instance page); null for this device. */
   const source = useModelSettingsSource();
   const { confirm } = useConfirmDialog();
@@ -1061,7 +1069,7 @@ export function UnifiedModelList({
    * 全部搬进抽屉,一项能力都没减。换掉的理由是那个菜单只有一个真入口值得点开 ——
    * 多一层点击只是把配置藏起来,而抽屉本身就是配置该去的地方。
    */
-  const rowAdvancedButton = (row: UnionModelRow) => (
+  const rowAdvancedButton = (row: UnionModelRow) => !modelPanel ? null : (
     <Tip text={t('settings.providers.models.advanced.open')}>
       <Button
         data-settings-search-action="Open advanced settings for this model"
@@ -1229,7 +1237,7 @@ export function UnifiedModelList({
               data-settings-search-action="Open model capability information"
               type="button"
               aria-label={capNote}
-              onClick={() => openAdvanced(row)}
+              onClick={modelPanel ? () => openAdvanced(row) : undefined}
               className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:bg-[var(--surface-chip)]"
             >
               <Info size={13} />
@@ -1621,7 +1629,7 @@ export function UnifiedModelList({
                           : disabledGroupOverrideCount}
                       </span>
                     </button>
-                    {!hasLockedDisabledRow && (
+                    {!hasLockedDisabledRow && !readOnly && (
                       <Button
                         data-setting-id={providersSettings.providers.id}
                         variant="secondary"
@@ -1674,7 +1682,7 @@ export function UnifiedModelList({
                               )}
                             </Badge>
                           )}
-                          {!paymentRequired && (
+                          {!paymentRequired && !readOnly && (
                             <Button
                               data-setting-id={providersSettings.providers.id}
                               variant="secondary"
@@ -1688,7 +1696,7 @@ export function UnifiedModelList({
                               {t('settings.providers.models.enableModel')}
                             </Button>
                           )}
-                          {localModels && (
+                          {localModels && !readOnly && (
                             <Button
                               data-settings-search-action="Delete the installed local model"
                               variant="secondary"

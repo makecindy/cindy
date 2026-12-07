@@ -9,6 +9,8 @@
  * - 最小失败输入：一条暂停的自动化、一条带检查命令、一条运行位置指向接手电脑；自动化文件读失败。
  * - tier：unit（内存 fake 的文件与调度器，无 Electron）。
  */
+import { botProjectMemoryReview } from '../../maker-ipc/botProjectMode.js';
+import { MEMORY_REVIEW_HOOK_COMMAND } from '../../maker-ipc/botProjectMemoryReview.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -20,6 +22,7 @@ function fakeProject(input: { rules?: string | null; carryover?: string | null; 
   let carryover = input.carryover ?? null;
   const automations = new Map((input.automations ?? []).map(entry => [entry.config.id, structuredClone(entry)]));
   const io = {
+    hasRetiredReviewCheck: vi.fn(async () => true),
     projectDir: vi.fn(async () => (input.isProject === false ? null : '/project')),
     prepareProject: vi.fn(async () => '/project'),
     readRules: vi.fn(async () => rules),
@@ -82,6 +85,42 @@ describe('teammate project setup through the cloud', () => {
     expect(here.io.snapshot).not.toHaveBeenCalled();
     expect(here.io.upsertAutomation).not.toHaveBeenCalled();
     expect(here.io.setAutomationPaused).not.toHaveBeenCalled();
+  });
+
+  // #16234: the startup migration removed the hook. A stale same-device cloud
+  // value must not recreate an active project schedule after that migration.
+  it('keeps the retired review out on repeated arrivals and preserves same-id customizations', async () => {
+    const here = fakeProject();
+    const config = { ...botProjectMemoryReview({ botId: 'bot_mia', displayName: 'Mia',
+      title: '{{name}} · 整理记忆', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+      followTeammateModel: true, preRunHook: { command: MEMORY_REVIEW_HOOK_COMMAND, timeoutMs: 10_000 } };
+    const arrive = (definition = config, paused = false) => applyProjectAutomations({
+      botId: 'bot_mia', io: here.io, selfDeviceId: 'desk', assertCurrent: vi.fn(),
+      rows: [{ id: config.id, value: { config: definition, originDeviceId: 'desk', paused } }],
+    });
+    expect(await arrive()).toEqual(new Map([[config.id, 'retired-review']]));
+    await arrive();
+    expect(here.automations.size).toBe(0);
+    expect(here.io.upsertAutomation).not.toHaveBeenCalled();
+
+    here.automations.set(config.id, { config, paused: false });
+    await arrive();
+    expect(here.automations.get(config.id)?.paused).toBe(true);
+
+    const custom = { ...config, prompt: config.prompt.replace('(teammate id bot_mia)', '(teammate id bot_mia) and prioritize release notes') };
+    await arrive(custom);
+    await arrive();
+    expect(here.automations.get(config.id)).toEqual({ config: custom, paused: false });
+
+    await arrive(config, true);
+    expect(here.automations.get(config.id)).toEqual({ config: custom, paused: true });
+    expect((await readProjectValues('bot_mia', here.io, 'desk'))[0]?.customReview).toBe(true);
+
+    // A same-path script may have been customized outside the project file.
+    here.automations.clear();
+    here.io.hasRetiredReviewCheck.mockResolvedValue(false);
+    await arrive();
+    expect(here.automations.get(config.id)).toEqual({ config, paused: false });
   });
 
   it('removes a deleted automation, keeps ones only this computer has, and skips an invalid definition', async () => {

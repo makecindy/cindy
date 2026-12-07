@@ -94,8 +94,8 @@ export interface DeviceLinkTransferCodec {
 }
 
 /**
- * 内容标签（及 notModified 短路）的门槛：更小的结果不带标签、不进控制端缓存。缓存只有 32 条，
- * 让大量小结果占位会把真正值得短路的大页挤出去，所以这个门槛不随压缩门槛一起下调。
+ * 内容标签（及 notModified 短路）的门槛：更小的结果不带标签、不进控制端缓存。缓存有 128 条上限，
+ * 让大量小结果占位仍会把真正值得短路的大页挤出去，所以这个门槛不随压缩门槛一起下调。
  */
 export const INVOKE_TRANSFER_MIN_CHARS = 4 * 1024;
 /**
@@ -122,7 +122,7 @@ const MAX_RETIRED_REQUEST_IDS = 8;
 const MAX_RETIRED_PEERS = 64;
 /** 缓存键（channel + args）过长说明 args 本身就是大载荷，不值得缓存。 */
 const MAX_CACHE_KEY_CHARS = 4 * 1024;
-const MAX_CACHE_ENTRIES = 32;
+const MAX_CACHE_ENTRIES = 128;
 /** JS 字符串按 UTF-16 计，约 8MB 内存。 */
 const MAX_CACHE_CHARS = INVOKE_TRANSFER_MAX_CHARS;
 const MAX_INBOUND_OPTIONS = 512;
@@ -560,7 +560,10 @@ export class InvokeResultCache {
 }
 
 function invokeRequestKey(payload: InvokePayload): string | null {
-  if (payload.channel === 'local-db:sessions:list') {
+  if (
+    payload.channel === 'local-db:sessions:list'
+    || payload.channel === 'maker:schedule:list-sidebar-index-runs'
+  ) {
     const normalized = normalizeRemoteListingArgsKey(payload.channel, payload.args, {
       preserveWireEncodingFlags: true,
     });

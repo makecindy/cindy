@@ -3,6 +3,29 @@ import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../desktop/
 import { createLogger } from '../../desktop/src/main/logger.js';
 import { hostOutbound } from './outbound.mjs';
 
+/** Bound the decoded upstream body, including chunked responses. */
+export async function limitHostApiResponse(response: Response, maxBytes: number): Promise<Response> {
+  if (!response.body) return response;
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maxBytes) throw new Error('UPSTREAM_RESPONSE_TOO_LARGE');
+      chunks.push(Buffer.from(value));
+    }
+    return new Response(Buffer.concat(chunks, bytes), response);
+  } finally {
+    void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
+export type GithubRotationReceipt = { ok: true; value: unknown } | { ok: false; error: unknown };
+
 /** Use the Desktop error/refresh contract, with the Node network adapter and a
  * captured account boundary covering requests, refresh and returned payloads. */
 export function createHostServerApi(options: {
@@ -12,7 +35,16 @@ export function createHostServerApi(options: {
   locale(): string;
 }) {
   const log = createLogger('serverApiClient');
-  return async function request<T>(path: string, init: ApiFetchOptions): Promise<T> {
+  return async function request<T>(path: string, init: ApiFetchOptions & {
+    maxResponseBytes?: number;
+    settleGithubRotation?: (receipt: GithubRotationReceipt) => void;
+  }): Promise<T> {
+    const settle = init.settleGithubRotation;
+    if (settle && (path !== '/api/v1/github/user-token/refresh' || init.method !== 'POST'
+        || !init.beforeDispatch || !init.skipAutoRefresh || !init.skipSessionInvalidation)) {
+      throw new Error('INVALID_GITHUB_ROTATION_REQUEST');
+    }
+    let dispatched = false;
     const owner = activeOwnerScopeKey();
     const check = () => {
       if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('ACCOUNT_CHANGED');
@@ -23,11 +55,14 @@ export function createHostServerApi(options: {
         check();
         const admit = (request as RequestInit & { beforeDispatch?: () => void }).beforeDispatch;
         const beforeDispatch = admit ? () => {
-          try { admit(); check(); }
+          try { request?.signal?.throwIfAborted(); admit(); check(); dispatched = true; }
           catch (error) { throw new RequestNotSentError(error); }
         } : check;
         const response = await hostOutbound.outboundFetch(url, { ...request, redirect: 'error' }, beforeDispatch);
-        check(); return response;
+        // Only the lock holder can settle this receipt. Ordinary requests keep
+        // the immediate owner check before reading their response bodies.
+        if (!settle || !dispatched) check();
+        return init.maxResponseBytes === undefined ? response : limitHostApiResponse(response, init.maxResponseBytes);
       },
       auth: {
         getAccessToken: () => { check(); return options.token(); },
@@ -36,7 +71,19 @@ export function createHostServerApi(options: {
         invalidateSession: async reason => { check(); await options.invalidate(reason); },
       },
     });
-    const result = await client<T>(path, init);
-    check(); return result;
+    const settleReceipt = (receipt: GithubRotationReceipt) => {
+      if (!settle || !dispatched) return;
+      try { settle(receipt); }
+      finally { check(); }
+    };
+    let result: T;
+    try { result = await client<T>(path, init); }
+    catch (error) {
+      settleReceipt({ ok: false, error });
+      throw error;
+    }
+    settleReceipt({ ok: true, value: result });
+    check();
+    return result;
   };
 }

@@ -48,6 +48,12 @@ import {
   readDisabledBuiltinPluginIds,
 } from './codexBuiltinToolPolicy.js';
 import {
+  isOrcaWorkerVendorOptions,
+  isSlackSessionEnabled,
+  ORCA_WORKER_BRIDGE_MCP_SERVER_NAME,
+  SLACK_MCP_SERVER_NAME,
+} from './sessionMcpGating.js';
+import {
   CINDY_MAKE_MCP_SERVER_NAME,
   isCindyMakeVendorOptions,
 } from '../../shared/cindyMakeSession.js';
@@ -233,6 +239,19 @@ async function getPiExtraSpawnConfig(
         && !hasImChannelVendorOptions(sessionCtx?.vendorOptions, 'telegram')
       ) return false;
       if (server.name === 'cindy_imessage' && !hasImChannelVendorOptions(sessionCtx?.vendorOptions, 'imessage')) return false;
+      // orca_worker_bridge 仅供 Orca Worker / 远端 Worker 上报 Lead，普通会话和 Lead 会话过滤掉。
+      if (
+        server.name === ORCA_WORKER_BRIDGE_MCP_SERVER_NAME
+        && !isOrcaWorkerVendorOptions(sessionCtx?.vendorOptions)
+      ) return false;
+      // cindy_slack 在共享 bridge 预先注册以便绑定后无需重启其他活跃会话，逐会话按实时绑定状态过滤。
+      if (
+        server.name === SLACK_MCP_SERVER_NAME
+        && !isSlackSessionEnabled(providers, 'pi', {
+          workingDir: sessionCtx?.workingDir,
+          vendorOptions: sessionCtx?.vendorOptions,
+        })
+      ) return false;
       if (!isBotMcpServerAllowed(sessionCtx?.botMcpPolicy, server.name)) return false;
       if (!collabEnabled && REMOTE_COLLAB_SERVER_NAMES.has(server.name)) return false;
       // Custom HTTP MCPs are `s.remote` and skip the SSH URL rewriter. Desktop

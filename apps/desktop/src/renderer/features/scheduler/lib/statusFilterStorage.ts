@@ -1,7 +1,7 @@
 /**
  * statusFilterStorage — Automation 列表 status 筛选的持久化(GitHub issue #75)
  * ---------------------------------------------------------------------------
- * 记住用户上次在 TaskListFilterPopover 主动选择的筛选值,SchedulerPage 重新挂载
+ * 记住用户上次在左栏状态筛选栏主动选择的筛选值,SchedulerPage 重新挂载
  * (切去会话再切回自动化管理)时恢复,而非每次重置为初始默认值(尊重用户上次的选择)。
  *
  * 只持久化用户主动切换:?focus=<id> 跳转的自动同步、新建任务后切回 active 这类
