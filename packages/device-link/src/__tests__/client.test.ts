@@ -4086,6 +4086,60 @@ describe('DeviceLinkClient', () => {
     h.client.stop();
   });
 
+  // #16270: a timeout close for the opposite direction crosses our fresh link-accept.
+  // Only confirmation of that accept may reopen delivery; a permanent close still wins.
+  it.each(['confirmed', 'no-ack', 'revoked'] as const)('handles a crossed timeout while awaiting link confirmation (%s)', async outcome => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 600_000 } });
+    const peer = 'dev-b';
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const ws = h.current();
+      ws.ack();
+      const resets = vi.fn();
+      const reads = vi.fn();
+      h.client.onPeerTransportReset(resets);
+      h.client.onFrame(env => {
+        if (env.kind === 'link-open' && env.id) {
+          h.client.sendLinkAccept(peer, env.id, { appVersion: '1', allowlistHash: 'test' });
+        }
+        if (env.kind === 'invoke') reads(env.id);
+      });
+      ws.push({ v: PROTOCOL_VERSION, kind: 'link-open', src: peer, id: 'new-open', payload: {
+        controllerName: 'peer', protocolVersion: 1, appVersion: '1', transportStreamId: 'peer-stream',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DEVICE_LINK_CAPABILITY_RELIABLE_LINK_CONFIRM, DEVICE_LINK_CAPABILITY_TRANSPORT_TIMEOUT_CLOSE],
+      } });
+      await vi.advanceTimersByTimeAsync(1);
+      const accept = ws.sent.find(env => env.kind === 'link-accept')!.payload as LinkAcceptPayload;
+      const confirm = (linkRequestId: string) => ws.push({ v: PROTOCOL_VERSION, kind: 'push', src: peer,
+        payload: { channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL, payload: { streamId: accept.transportStreamId, ackSeq: 0, linkRequestId } } });
+      ws.push({ v: PROTOCOL_VERSION, kind: 'link-close', src: peer, payload: { reason: 'transport-timeout' } });
+      const [read] = encodeReliableFrames({ v: PROTOCOL_VERSION, kind: 'invoke', id: 'history', src: peer,
+        payload: { channel: 'local-db:history:query', args: [] } }, 'peer-stream', 1);
+      confirm('old-open');
+      ws.push(read!);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.client.isLinkReady(peer)).toBe(false);
+      expect(reads).not.toHaveBeenCalled();
+      if (outcome === 'no-ack') {
+        await vi.advanceTimersByTimeAsync(30_001);
+        expect(resets).toHaveBeenCalledTimes(1);
+      } else if (outcome === 'revoked') {
+        ws.push({ v: PROTOCOL_VERSION, kind: 'link-close', src: peer, payload: { reason: 'revoked' } });
+      }
+      confirm('new-open');
+      ws.push(read!);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.client.isLinkReady(peer)).toBe(outcome === 'confirmed');
+      expect(reads.mock.calls).toEqual(outcome === 'confirmed' ? [['history']] : []);
+      expect(h.sockets).toHaveLength(1);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it('transport-timeout 通知首发失败后按退避重发;对端重开后仍同 seq 续传', async () => {
     vi.useFakeTimers();
     const h = makeHarness({

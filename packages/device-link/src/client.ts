@@ -4669,7 +4669,9 @@ export class DeviceLinkClient {
             // requestTimeout 兕底)。帧照常交给 app 层:mobile 据此立即发起 rehydrate,
             // desktop 控制端据此立即重新 openLink(见各自 link-close 处理)。
             const peer = this.getPeerTransport(env.src);
-            this.markPeerLinkDown(peer);
+            // Both directions share this peer. A timeout from the reverse open can
+            // arrive between our accept and its matching confirmation (#16270).
+            this.markPeerLinkDown(peer, isScopedPeer(env.src) ? 'full' : 'crossed-timeout');
             this.retryReadRequestsAfterPeerReset(env.src, 0);
             if (peer.retryTimer) {
               clearInterval(peer.retryTimer);
@@ -7112,7 +7114,7 @@ export class DeviceLinkClient {
     return this.isPeerSendReady(peer) && peer.receiveReady;
   }
 
-  private markPeerLinkDown(peer: PeerTransportState): void {
+  private markPeerLinkDown(peer: PeerTransportState, mode: 'full' | 'crossed-timeout' = 'full'): void {
     if (peer.sendPhase !== 'down') this.cancelStalledPeerTimer(peer);
     let dst: string | undefined;
     for (const [id, state] of this.peerTransport) if (state === peer) {
@@ -7123,18 +7125,22 @@ export class DeviceLinkClient {
       this.providerShareLocalAddresses.delete(id);
       break;
     }
+    const crossedConfirmation = mode === 'crossed-timeout' ? peer.pendingLinkConfirmation : null;
     peer.duplicateOpenRepair = null;
-    peer.acceptedInboundLinkOpen = null;
+    if (!crossedConfirmation) peer.acceptedInboundLinkOpen = null;
     peer.confirmedGapRepair = null;
-    if (peer.pendingLinkConfirmation?.timer) {
+    if (!crossedConfirmation && peer.pendingLinkConfirmation?.timer) {
       clearTimeout(peer.pendingLinkConfirmation.timer);
     }
     if (peer.outboundLinkConfirmationAck?.timer) {
       clearTimeout(peer.outboundLinkConfirmationAck.timer);
     }
-    peer.sendPhase = 'down';
+    // Keep the original deadline. Revoking the inbound direction must no longer
+    // restore a previously ready outbound direction after this reset.
+    if (crossedConfirmation) crossedConfirmation.previousSendPhase = 'down';
+    peer.sendPhase = crossedConfirmation ? 'awaiting-confirm' : 'down';
     peer.receiveReady = false;
-    peer.pendingLinkConfirmation = null;
+    peer.pendingLinkConfirmation = crossedConfirmation;
     peer.outboundLinkConfirmationAck = null;
     peer.directBufferWait = undefined;
     peer.lastInboundPath = 'relay';
@@ -7565,6 +7571,7 @@ export class DeviceLinkClient {
       this.discardOutboundRouteAttemptsBeforeGeneration(src, peer.linkGeneration);
       this.discardOutboundRouteAttemptsForId(src, confirmation.requestId);
       this.clearStalledPeerRecovery(peer);
+      if (!peer.receiveReady) this.commitReliableReceiveReady(src, peer);
       this.commitReliableSendResume(src, peer, confirmation.resume);
     }
     if (!this.isPeerSendReady(peer)) return;
