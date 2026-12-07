@@ -1,13 +1,3 @@
-/**
- * 官方飞书 / Lark 的轮次载体: 个人飞书 bot 的同一份卡片排版, 经 msg.op 交给服务端执行。
- *
- * 规则: docs/dev-rules/im-turn-flow.md 「官方飞书 / Lark」与不变量 13 —— 官方 bot 不另写
- * 排版, 长回复分条完整送达、过程记录折叠, 没有完整确认时交回服务端。
- * 入口: createOfficialFeishuTurnCarrier 的 update / publishFinal; 断言 wire 上发出的
- * msg.op 与返回给 turn.end 的 complete。此前官方飞书只发 turn.progress / turn.end 文本,
- * 没有这条路径。unit tier(假定时器 + 内存里的回执路由)。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MESSAGE_OP_ERROR_PROGRESS_UNAVAILABLE,
@@ -121,9 +111,6 @@ describe('官方飞书 / Lark 轮次载体(msg.op)', () => {
     expect(h.sent).toHaveLength(3);
   });
 
-  // 规则: 回执未知的建卡必须原样重发(同 opId 同内容), 否则服务端按内容指纹拒为
-  // IDEMPOTENCY_CONFLICT(评审 #9746 greptile)。入口: update → msg.op; 官方 Telegram 载体已有同款
-  // 用例, 飞书载体此前没有。最小输入: 首帧回执丢失后再来一帧不同内容; unit, 假定时器。
   it('建卡回执未知后原样重发同一 opId 与卡片, 再补一次更新到最新内容', async () => {
     const h = harness();
     h.carrier.update('进度 A');

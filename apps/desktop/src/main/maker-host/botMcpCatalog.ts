@@ -10,12 +10,7 @@ function isCustomMcpAvailable(input: {
   provider: McpProvider;
   custom?: { transport: McpTransport };
 }): boolean {
-  // The Apps facade is carried by the authenticated Host bridge for every
-  // harness, including SSH. Direct-transport limitations do not apply to it.
   if (input.provider instanceof CustomMcpProvider && input.provider.supportsApps) return true;
-  // SSH Codex receives only REMOTE_ALLOWED_SERVER_NAMES; user configs are not
-  // written into its daemon. Remote Claude serializes http/sse into startParams.
-  // Remote Pi connects to custom HTTP MCPs directly (`s.remote` is not tunneled).
   if (input.agentKind === 'codex') {
     return !input.remoteHostId && input.custom?.transport !== 'sse';
   }
@@ -25,7 +20,6 @@ function isCustomMcpAvailable(input: {
   return true;
 }
 
-/** Freeze only metadata; compatibility is recomputed for each actual start route. */
 export function buildBotMcpCatalog(input: {
   agentKind: McpProviderContext['agentKind'];
   remoteHostId?: string | null;
@@ -38,7 +32,6 @@ export function buildBotMcpCatalog(input: {
   const providers = [...new Map(input.providers.map((provider) => {
     const builtin = builtinNames.has(provider.name) && provider.name !== 'companion_connections';
     const custom = customServers.get(provider.name);
-    // Builtins retain their SDK bridge path and are not instantiated by catalog queries.
     const available = builtin || isCustomMcpAvailable({
       agentKind: input.agentKind,
       remoteHostId: input.remoteHostId,

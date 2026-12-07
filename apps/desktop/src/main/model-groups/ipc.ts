@@ -1,6 +1,3 @@
-/**
- * 模型组的桌面 IPC 薄装配(业务主体在 handlersCore.ts，供 Desktop 与 Node Host 共用)。
- */
 import { and, asc, eq } from 'drizzle-orm';
 import { ipcMain } from 'electron';
 
@@ -34,7 +31,6 @@ type SwitchOfferApplier = (
 ) => Promise<ModelGroupApplySwitchOfferResult>;
 let switchOfferApplier: SwitchOfferApplier | null = null;
 
-/** register.ts 装上自动接替同一条切换(maybeApplySessionRuntimeFallback)；装上之前按没换成处理。 */
 export function registerModelGroupSwitchOfferApplier(applier: SwitchOfferApplier): void {
   switchOfferApplier = applier;
 }
@@ -119,9 +115,7 @@ export const desktopModelGroupHandlers = createModelGroupHandlers({
 });
 
 export function registerModelGroupsIpc(): void {
-  // 启动后先读一次目录：重启前就在用供应商路由的任务，第一条消息之前就要认得它的路由。
   void desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
-  // 后台异步预热近 14 天本机用量画像，不阻塞启动和首次选模型。
   setTimeout(() => warmDesktopAutoUsageProfile(), 1_500).unref();
   ipcMain.handle(MODEL_GROUPS_IPC.GET, (event, rawOptions?: unknown) =>
     desktopModelGroupHandlers.get(rawOptions, () => assertTrustedAppRendererEvent(event)));

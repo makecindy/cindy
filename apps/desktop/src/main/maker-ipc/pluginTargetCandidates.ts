@@ -22,13 +22,11 @@ export async function listPluginTargetCandidates(
       listProjectAliases(snapshot.client).catch(() => []),
     ]);
     const aliases = new Map<string | null, string>();
-    // Rows are newest first. Preserve the newest alias when Windows keys differ only in case.
     for (const row of aliasRows) {
       const key = projectKeyComparisonKey(row.projectKey, process.platform);
       if (key && !aliases.has(key)) aliases.set(key, row.alias);
     }
     result = workdirs
-      // Teammates are offered as their own kind; their project is not a second entry.
       .filter((row) => row.exists && !isTeammateProjectPath(row.path))
       .map((row) => {
         const key = projectKeyComparisonKey(`local:${row.path}`, process.platform);
@@ -63,11 +61,6 @@ export async function listPluginTargetCandidates(
           isNull(botProfiles.hiddenAt),
           eq(sessions.status, 'active'),
           isNull(sessions.remoteHostId),
-          // A companion whose model runs on a shared provider or another computer
-          // (agentDeviceId) still keeps its session, history and files on this
-          // computer, so read-only resolve/list must not exclude it (#13989):
-          // the same boundary the task branch already applies. SSH-hosted sessions
-          // are still excluded via remoteHostId.
         ),
       )
       .orderBy(desc(sessions.userSendAt), desc(sessions.updatedAt));
@@ -75,8 +68,6 @@ export async function listPluginTargetCandidates(
     for (const row of rows) counts.set(row.id, (counts.get(row.id) ?? 0) + 1);
     result = rows.filter((row) => counts.get(row.id) === 1);
   } else {
-    // A task whose Agent runs on another computer or a shared provider (agentDeviceId) still keeps
-    // its record, files and permissions on this computer, so it is a local task here. SSH tasks are not.
     const rows = await db
       .select({ id: sessions.id, label: sessions.title, detail: sessions.workingDir })
       .from(sessions)
@@ -110,7 +101,6 @@ export async function resolvePluginTargetSession(
   return canonical.sessionId;
 }
 
-/** Reverse only the authoritative canonical link; other companion sessions are not targets. */
 export async function resolvePluginSessionTarget(sessionId: string): Promise<PluginTargetRef> {
   const snapshot = getCurrentDbClientSnapshot();
   if (!snapshot) throw new Error('HOST_NOT_READY');

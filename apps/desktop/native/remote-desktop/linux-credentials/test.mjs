@@ -1,4 +1,3 @@
-// Independent JOSE implementation, generated fake identities, no real OS secrets.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';

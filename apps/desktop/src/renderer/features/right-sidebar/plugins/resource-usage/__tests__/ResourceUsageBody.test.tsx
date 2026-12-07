@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TabKindHostContext } from '../../../types';
 
 vi.mock('react-i18next', () => ({
-  // 插值参数拼进返回值,让断言能区分「带了 title」与「裸 key」两种调用。
   useTranslation: () => ({
     t: (key: string, opts?: { title?: string }) =>
       opts?.title != null ? `${key}:${opts.title}` : key,
@@ -254,19 +253,11 @@ describe('ResourceUsageBody local-only gate', () => {
         'rightSidebar.resourceUsage.sessionDetail:修复登录页 · rightSidebar.resourceUsage.processCount',
       ),
     ).toBeTruthy();
-    // 只有带归属的行出现标题槽位（第 12 行无 sessionLabel）。
     expect(
       screen.getAllByText(/^rightSidebar\.resourceUsage\.sessionDetail:/),
     ).toHaveLength(1);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：ResourceUsageBody 对 kind='agent-acp' 渲染插件引擎展示名(label,缺省
-  //   回退 ACP)并归入 Agent Processes 分区,展示任务标题与进程树规模。
-  // - Bug／规则依据：活动监视器新增 agent-acp 展示项,避免 ACP 引擎回退成未知/裸 utility 名。
-  // - 现有覆盖缺口：此前仅测试 agent-pi。
-  // - 最小失败输入：带 label 的 agent-acp 与 label=null 的 agent-acp 条目。
-  // - tier：unit(jsdom 组件单测)。
   it('renders agent-acp entries with plugin engine label or ACP fallback', () => {
     render(
       <ResourceUsageBody

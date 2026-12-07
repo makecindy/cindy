@@ -1,14 +1,3 @@
-/**
- * TaskListPane — 左侧任务列表面板（支持单设备与全部设备聚合两种层级）
- * ---------------------------------------------------------------------------
- * - 单设备模式（本机 / 某台远程设备）：沿用既有 2 层结构（项目分组 → 任务行），零额外缩进。
- * - 全部设备模式（scope === 'all'）：按设备分区（全宽可折叠设备段头 + 0 额外缩进的项目分组），
- *   同名项目在不同设备下自然隔离，且每台远程设备的同步态/离线态/失败重试独立呈现在段头。
- *
- * 宽度：默认 300，由父级通过 useHorizontalResize 控制（拖拽 + 持久化），
- *      sidebar 同款 4px hit-area handle，hover 出 1px 高亮线，双击重置。
- */
-
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import {
   CheckCheck,
@@ -45,7 +34,6 @@ const OTHER_GROUP_KEY = 'other';
 const DIALOGUE_GROUP_KEY = 'dialogue';
 
 export interface TaskListDeviceSection {
-  /** 'local' 或远程 deviceId。 */
   sectionKey: string;
   deviceId: string | null;
   name: string;
@@ -59,17 +47,13 @@ export interface TaskListDeviceSection {
 
 interface Props {
   items: ScopedSchedule[];
-  /** true = 全部设备聚合视图，按 deviceSections 渲染全宽设备段头。 */
   showDeviceHeaders?: boolean;
-  /** showDeviceHeaders=true 时使用的有序设备分区列表（含正在加载/失败/在线的设备）。 */
   deviceSections?: readonly TaskListDeviceSection[];
   selectedKey: string | null;
   unreadRunCounts: ReadonlyMap<string, number>;
   onSelect: (item: ScopedSchedule) => void;
-  /** 当前 status 筛选值。 */
   statusFilter: StatusFilter;
   onStatusFilterChange: (v: StatusFilter) => void;
-  /** 搜索框关键字（空串表示未搜索）。 */
   searchQuery: string;
   onSearchQueryChange: (q: string) => void;
   searchInputRef?: RefObject<HTMLInputElement | null>;
@@ -84,15 +68,12 @@ interface Props {
   onCloneToUser?: (item: ScopedSchedule) => void | Promise<void>;
   onRemoveProjectSchedule?: (item: ScopedSchedule) => void | Promise<void>;
   onRunNow?: (item: ScopedSchedule) => void | Promise<void>;
-  /** 页面级 runNow busy 守卫集合（key 为 scheduleItemKey）。 */
   runNowBusyKeys?: ReadonlySet<string>;
-  /** 各设备运行期快照（key 为 'local' 或 deviceId）。 */
   runtimeSnapshotsByDevice: ReadonlyMap<string, SchedulerRuntimeSnapshot>;
   onOpenProjectConfig: (workingDir: string, deviceId: string | null) => void | Promise<void>;
   onReloadProject: (workingDir: string, deviceId: string | null) => void | Promise<void>;
   onCreateProjectSchedule: (workingDir: string, deviceId: string | null) => void;
   onRetryDevice?: (deviceId: string) => void;
-  /** 单设备远程离线只读快照提示条（由父级在对应状态传入设备名）。 */
   offlineBannerDeviceName?: string | null;
   width: number;
   onResizeStart: (e: React.PointerEvent) => void;
@@ -135,7 +116,6 @@ function buildProjectGroups(
 
   return [...grouped.entries()]
     .map(([key, bucketItems]) => ({
-      // 本机沿用旧 collapseKey（直接 workingDir），远程加 deviceId 前缀避免与本机同名目录冲突。
       collapseKey: deviceId ? `${deviceId}::${key}` : key,
       workingDir: key,
       rawWorkingDir: bucketItems[0]?.schedule.workingDir ?? null,
@@ -161,10 +141,6 @@ function buildProjectGroups(
 
 const IDENTITY_LABEL = (v: string) => v;
 
-/**
- * 与左栏渲染完全同源的「从上到下可视化键顺序」：供键盘 ↑/↓ 导航复用，
- * 保证按键步进永远与屏幕上的设备分区 → 项目分组 → 组内顺序一致。
- */
 export function flattenVisualScheduleKeys(
   items: readonly ScopedSchedule[],
   showDeviceHeaders: boolean,
@@ -250,7 +226,6 @@ export function TaskListPane({
     [items, unreadRunCounts],
   );
 
-  // 当前选中任务若落在已折叠的分组或设备分区内，自动展开该分组并滚入视口。
   useEffect(() => {
     if (!selectedKey) return;
     const selectedItem = items.find((item) => item.key === selectedKey);
@@ -738,7 +713,6 @@ export function TaskListPane({
         )}
       </div>
 
-      {/* Resize handle — 4px hit-area，hover 出 1px Stone 高亮线（与主侧边栏同款）。 */}
       <div
         role="separator"
         aria-orientation="vertical"
@@ -774,7 +748,6 @@ function useCollapsedSet(
         try {
           window.localStorage.setItem(storageKey, JSON.stringify([...next]));
         } catch {
-          /* ignore quota / disabled storage */
         }
         return next;
       });
@@ -790,7 +763,6 @@ function useCollapsedSet(
         try {
           window.localStorage.setItem(storageKey, JSON.stringify([...next]));
         } catch {
-          /* ignore quota / disabled storage */
         }
         return next;
       });
@@ -806,7 +778,6 @@ function normalizeScheduleWorkingDir(
 ): string {
   const normalized = normalizeWorkingDir(workingDir);
   if (!normalized) return OTHER_GROUP_KEY;
-  // 远程设备可能是 POSIX 区分大小写路径，仅本机 win32 按大小写折叠。
   return !deviceId && window.electronAPI.platform === 'win32'
     ? normalized.toLowerCase()
     : normalized;

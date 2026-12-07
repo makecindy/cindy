@@ -86,7 +86,6 @@ describe('multiboxAutoUpdate', () => {
     expect(first).toEqual({ status: 'not-installed' });
     expect(execGit).not.toHaveBeenCalled();
 
-    // Within cooldown: does not even re-probe.
     clock += 60_000;
     const second = await runMultiboxAutoUpdateCheck({
       stateDir,
@@ -141,7 +140,6 @@ describe('multiboxAutoUpdate', () => {
       consecutiveFailures: 0,
     });
 
-    // Next check 1h later is skipped due to 6h cooldown.
     clock += 3600_000;
     expect(
       await runMultiboxAutoUpdateCheck({
@@ -157,7 +155,6 @@ describe('multiboxAutoUpdate', () => {
     ).toEqual({ status: 'skipped-cooldown' });
     expect(execGit).toHaveBeenCalledTimes(1);
 
-    // After 6h, checks again and reports up-to-date.
     clock += 6 * 3600_000;
     execGit.mockResolvedValueOnce({ stdout: 'already on the latest release (v0.1.14)\n', stderr: '' });
     probeVersion.mockResolvedValueOnce({ available: true, version: '0.1.14' });
@@ -197,7 +194,6 @@ describe('multiboxAutoUpdate', () => {
       backoffUntil: clock + 60 * 60_000,
     });
 
-    // Still backed off after 30 minutes even though checkIntervalMs is 1s.
     clock += 30 * 60_000;
     expect(
       await runMultiboxAutoUpdateCheck({
@@ -212,7 +208,6 @@ describe('multiboxAutoUpdate', () => {
       }),
     ).toEqual({ status: 'skipped-cooldown' });
 
-    // After 1h backoff expires, second failure backs off 2h.
     clock += 31 * 60_000;
     const fail2 = await runMultiboxAutoUpdateCheck({
       stateDir,
@@ -229,7 +224,6 @@ describe('multiboxAutoUpdate', () => {
       backoffUntil: clock + 2 * 60 * 60_000,
     });
 
-    // Recovery after 2h resets consecutiveFailures to 0.
     clock += 2 * 60 * 60_000 + 1_000;
     execGit.mockResolvedValueOnce({ stdout: 'already on the latest release (v0.1.13)\n', stderr: '' });
     const recovered = await runMultiboxAutoUpdateCheck({
@@ -250,9 +244,6 @@ describe('multiboxAutoUpdate', () => {
     expect(persisted.backoffUntil).toBeUndefined();
   });
 
-  // Regression (#14454 review): previously startupTimer (45s) and intervalTimer (6h) started
-  // concurrently, so the 6h tick landed 45s before cooldown elapsed and skipped until 12h.
-  // Real entry: startMultiboxAutoUpdate; unit tier with fake timers.
   it('runs the first periodic check on time after the startup check and resumes persisted cooldown accurately', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
     type PassResult = { outcome?: { status: string }; nextDelayMs: number | null };
@@ -294,7 +285,6 @@ describe('multiboxAutoUpdate', () => {
         },
       });
 
-      // Startup pass at t = 45s.
       vi.advanceTimersByTime(45_000);
       expect(await nextPass()).toEqual({
         outcome: { status: 'up-to-date', version: '0.1.14' },
@@ -302,7 +292,6 @@ describe('multiboxAutoUpdate', () => {
       });
       expect(execGit).toHaveBeenCalledTimes(1);
 
-      // Next periodic pass at t = 45s + 6h must execute instead of hitting cooldown.
       vi.advanceTimersByTime(6 * 60 * 60_000);
       expect(await nextPass()).toEqual({
         outcome: { status: 'up-to-date', version: '0.1.14' },
@@ -310,7 +299,6 @@ describe('multiboxAutoUpdate', () => {
       });
       expect(execGit).toHaveBeenCalledTimes(2);
 
-      // Simulate restart 2h later: startup pass sees 4h remaining cooldown and reschedules for 4h.
       stopMultiboxAutoUpdate();
       vi.setSystemTime(Date.now() + 2 * 60 * 60_000);
       startMultiboxAutoUpdate({
@@ -335,7 +323,6 @@ describe('multiboxAutoUpdate', () => {
       });
       expect(execGit).toHaveBeenCalledTimes(2);
 
-      // Advance remaining 4h (minus the 45s startup delay already elapsed) -> third check fires.
       vi.advanceTimersByTime(4 * 60 * 60_000 - 45_000);
       expect(await nextPass()).toEqual({
         outcome: { status: 'up-to-date', version: '0.1.14' },

@@ -1,13 +1,3 @@
-/**
- * recentWorkdirsDelete.test.ts — 最近工作目录 list(exists 探测)/ delete IPC 回归。
- *
- * 覆盖:
- *  - delete 按归一化主键删行(反斜杠 / 尾斜杠形态都能命中同一条)
- *  - delete 幂等:不存在的 path 返回 deleted:false,不抛错
- *  - delete 入参非法(非字符串 / 空白)→ INVALID_PARAMS / no-op
- *  - list 返回 exists 字段:磁盘上真实存在的目录 true,已迁移的死路径 false
- *  - hasRecentWorkdir 只认存储形态的精确路径(给「添加目录」发可写授权用)
- */
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -88,7 +78,6 @@ async function invoke(channel: string, input?: unknown): Promise<unknown> {
   return handler({}, input);
 }
 
-// 存在性探测用的真实临时目录(fs.access 是真探测,不 mock)。
 const existingDir = mkdtempSync(join(tmpdir(), 'recent-workdirs-test-'));
 
 afterAll(() => {
@@ -114,14 +103,12 @@ describe('local-db:recent-workdirs:remove', () => {
 
     expect(res.deleted).toBe(true);
     expect(rows()).toEqual([{ path: '/repo/project-b' }]);
-    // 其它窗口靠这条广播刷新各自的模块级缓存,漏发 = 别的窗口残留可选的已删项目。
     expect(h.webContentsSend).toHaveBeenCalledWith('local-db:recent-workdirs:changed', {
       path: '/repo/project-a',
     });
   });
 
   it('normalizes separators and trailing slashes before deleting', async () => {
-    // 写入侧主键是 posix 归一形态;删除侧必须走同一归一,否则 Windows 路径删不掉。
     seed('E:/foo/bar', 1000);
 
     const res = (await invoke('local-db:recent-workdirs:remove', {
@@ -183,7 +170,6 @@ describe('local-db:recent-workdirs:remove', () => {
   });
 
   it('treats managed-worktree path as no-op (normalize returns null)', async () => {
-    // 这类路径本来进不了表(upsert 同样拒绝),删除侧对齐:归一失败即幂等 no-op。
     seed('/repo/project-a', 1000);
     const res = (await invoke('local-db:recent-workdirs:remove', {
       path: '/repo/.cindy-worktrees/task-x',
@@ -201,7 +187,6 @@ describe('local-db:recent-workdirs:list exists probe', () => {
   });
 
   it('marks live dirs exists:true; vanished paths and plain files exists:false', async () => {
-    // 路径被普通文件顶替时必须判不存在 —— access 探测会误报 true(review 已踩)。
     const filePath = join(existingDir, 'not-a-dir.txt');
     writeFileSync(filePath, 'x');
     seed(existingDir.replace(/\\/g, '/'), 3000);
@@ -215,7 +200,6 @@ describe('local-db:recent-workdirs:list exists probe', () => {
     }>;
 
     expect(list).toHaveLength(3);
-    // 按 lastUsedAt desc:真目录 → 文件 → 不存在路径。
     expect(list[0].exists).toBe(true);
     expect(list[1].exists).toBe(false);
     expect(list[2].exists).toBe(false);
@@ -269,7 +253,6 @@ describe('local-db:recent-workdirs:list exists probe', () => {
   });
 });
 
-// 「添加目录」最近列表的授权依据：变体写法、托管 worktree 与列表外路径都不能借最近项目拿到可写授权。
 describe('hasRecentWorkdir writable-grant membership', () => {
   beforeEach(() => {
     createDb();

@@ -21,8 +21,6 @@ describe('openTerminalExternalLink', () => {
     vi.clearAllMocks();
   });
 
-  // Unit: #9815 discussion_r4528556652. Native restart removes the old PTY
-  // before spawning; a failed spawn must permit a later explicit retry to create it.
   it('recreates a missing PTY on retry after destructive restart failure, retaining output', async () => {
     const params = { id: 'missing', cwd: '/workspace', cols: 100, rows: 30 };
     const result = { shellId: 'zsh' as const, shellDisplayName: 'zsh', pid: 42 };
@@ -62,7 +60,6 @@ describe('openTerminalExternalLink', () => {
     expect(getXtermExit(params.id)).toBeNull();
   });
 
-  // Unit for PR #14291: the old window may receive its native reply after yielding.
   it('keeps the PTY detached when a pre-handoff attach completes late', async () => {
     const params = { id: 'yield-while-attaching', cwd: '/workspace' };
     const result = { shellId: 'zsh' as const, shellDisplayName: 'zsh', pid: 42 };
@@ -178,7 +175,6 @@ describe('openTerminalExternalLink', () => {
     expect(getXtermExit(id)).toEqual(exit);
   });
 
-  // Unit: a Host ring reset can evict the prefix while a tab is detached.
   it('continues from the oldest retained chunk when Host resets the replay cursor', async () => {
     const id = 'reset-replay';
     const create = async () => ({ shellId: 'zsh' as const, shellDisplayName: 'zsh', pid: 42, generation: 'g1' });
@@ -198,7 +194,6 @@ describe('openTerminalExternalLink', () => {
     expect(entry.output?.cursor).toBe(6);
   });
 
-  // Unit: an attached terminal can miss frames when its event stream reconnects.
   it.each(['reconnect', 'data', 'exit'] as const)('adopts a Host reset after %s without writing a foreign event', async trigger => {
     const id = 'replacement-generation';
     const entry = getOrCreateXterm(id);
@@ -280,8 +275,6 @@ describe('openTerminalExternalLink', () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
-  // Unit: the first page is captured before a burst evicts part of the ring
-  // and overflows the live queue. Its last page must trigger a second read.
   it('backfills an overflowed live replay queue from the retained Host ring', async () => {
     const id = 'overflow-replay';
     const create = async () => ({ shellId: 'zsh' as const, shellDisplayName: 'zsh', pid: 42, generation: 'g1' });
@@ -346,8 +339,6 @@ describe('openTerminalExternalLink', () => {
     expect(write.mock.calls.map(call => call[0]).join('')).toBe('ABCD');
   });
 
-  // Unit: the round-three probe holds only the G1 page while production
-  // attach/restart run. A replaced page must never reset output or exit for G2.
   it('keeps the restarted PTY generation when the previous replay returns late', async () => {
     const id = 'restart-during-replay';
     const params = { id, cwd: '/workspace' };
@@ -376,7 +367,6 @@ describe('openTerminalExternalLink', () => {
     setXtermExit(id, exit, 'g1');
 
     const restarting = restartXterm(params);
-    // Let the fulfilled restart reply enter the pool before unblocking G1.
     await new Promise<void>(queueMicrotask);
     oldPage.resolve({ generation: 'g1', chunks: [{ sequence: 1, data: 'A' }], cursor: 1,
       hasMore: false, resetRequired: false, exit });
@@ -408,8 +398,6 @@ describe('openTerminalExternalLink', () => {
     expect(write.mock.calls.map(([data]) => data)).toEqual(['A', 'B']);
   });
 
-  // Unit: #9815 discussion_r4528102349. The old exit must not release a
-  // restarted shell whose IPC reply is still pending after the tab unmounts.
   it.each([
     ['restart', 'success'], ['restart', 'failure'],
     ['attach', 'success'], ['attach', 'failure'],
@@ -432,7 +420,6 @@ describe('openTerminalExternalLink', () => {
     const restarted = operation === 'restart' ? restartXterm({ id: 'restarting', cwd: '/workspace' }) : attachXterm({ id: 'restarting', cwd: '/workspace' });
     detachXterm('restarting');
     expect(disposed).not.toHaveBeenCalled();
-    // A replacement body subscribes while the old native request is pending.
     const notifyReplacement = vi.fn();
     const offReplacement = onXtermExit('restarting', notifyReplacement);
     if (outcome === 'success') {
@@ -455,8 +442,6 @@ describe('openTerminalExternalLink', () => {
     if (outcome === 'success') expect(restored.terminal.buffer.active.getLine(0)?.translateToString(true)).toBe('output before restart reply 中文');
   });
 
-  // Unit: exited tabs previously retained the full xterm buffer. Exercise the
-  // real parser and serializer, including pending writes and ANSI restoration.
   it('releases an exited view after draining output and restores its colored history', async () => {
     const before = getOrCreateXterm('history');
     before.terminal.resize(80, 24);
@@ -484,8 +469,6 @@ describe('openTerminalExternalLink', () => {
     expect(getOrCreateXterm('race')).toBe(entry);
   });
 
-  // Unit: switching tasks unmounts TabBody; the old component-only subscriptions
-  // lost final output/exit. Send the smallest native data + exit after detaching.
   it('captures output and exit while unmounted, releases the view, then restores history', async () => {
     let data!: (event: unknown) => void;
     let exit!: (event: unknown) => void;

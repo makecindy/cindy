@@ -5,7 +5,6 @@ export interface PluginMarketRowsProps {
   onConnectComputer(): void;
 }
 
-/** iOS renders market rows inside the native directory List; other platforms use PluginMarketSection. */
 export function PluginMarketRows(_props: PluginMarketRowsProps) {
   return null;
 }

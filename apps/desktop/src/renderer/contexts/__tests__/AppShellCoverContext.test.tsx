@@ -98,7 +98,6 @@ describe('AppShellCover', () => {
     expect(screen.getByTestId('cover').textContent).toBe('open');
   });
 
-  // unit：真实 provider；裸 gate 状态缺少 owner stamp，换代后会读到上一代 ready/fatal。
   it.each(['ready', 'fatal'] as const)('does not reuse or accept an old generation’s %s', (status) => {
     auth.canEnterApp = true;
     const hook = renderHook(() => useAppShellCover(), { wrapper: AppShellCoverProvider });

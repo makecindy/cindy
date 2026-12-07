@@ -31,8 +31,6 @@ test('createEventHub assigns monotonic sequence IDs and supports getEventsSince'
   assert.equal(sinceFuture.length, 0);
 });
 
-// Production hub + HTTP entry, no real accounts. Regression: an old cursor
-// used to silently lose events after a Host restart/window overflow. Unit tier.
 test('versioned replay distinguishes complete history, restart, overflow and bad cursors', () => {
   const hub = createEventHub();
   const initial = hub.replay({});
@@ -96,11 +94,9 @@ test('/events SSE endpoint streams events with seq and replays on reconnect', as
   t.after(() => server.close());
   const { port } = server.address();
 
-  // 1. Publish two events before client connects
   hub.publish({ type: 'session_changed', sessionId: 's1', patch: { title: 'First Task' }, status: 'active' });
   hub.publish({ type: 'message_created', sessionId: 's1', messageId: 'm1' });
 
-  // 2. Connect to /events with since=1 (simulating reconnect from seq 1)
   const response = await fetch(`http://127.0.0.1:${port}/events?since=1`, {
     headers: { authorization: `Bearer ${TOKEN}` },
   });
@@ -111,7 +107,6 @@ test('/events SSE endpoint streams events with seq and replays on reconnect', as
   const decoder = new TextDecoder();
   let buffer = '';
 
-  // Read the replayed second event
   while (!buffer.includes('message_created')) {
     const { value, done } = await reader.read();
     if (done) break;
@@ -121,7 +116,6 @@ test('/events SSE endpoint streams events with seq and replays on reconnect', as
   assert.match(buffer, /id: 2/);
   assert.match(buffer, /message_created/);
 
-  // 3. Publish a third live event while connected
   hub.publish({ type: 'settings_changed', domain: 'layout', value: { sidebar: true } });
 
   while (!buffer.includes('settings_changed')) {

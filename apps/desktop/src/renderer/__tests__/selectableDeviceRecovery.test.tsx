@@ -17,8 +17,6 @@ function device(overrides: Partial<DeviceLinkDeviceView> = {}): DeviceLinkDevice
   };
 }
 
-// The device directory is one store per renderer, started once and bound to the preload bridge for
-// the renderer's lifetime, so the file installs one bridge and starts the store once.
 function bridge() {
   const statuses = new Set<(payload: { status: LinkStatus }) => void>();
   const presences = new Set<(payload: DeviceLinkPresenceSnapshot) => void>();
@@ -71,8 +69,6 @@ beforeAll(async () => {
   unmount();
 });
 afterAll(() => { vi.unstubAllGlobals(); });
-// Every case starts from a signed-out account (the relay stopped) and then mounts the picker and
-// brings the relay online, as signing in does.
 beforeEach(() => {
   vi.useFakeTimers();
   api.status('stopped');
@@ -179,9 +175,6 @@ describe('new-task device picker recovery', () => {
     const { result } = await mountOnline(useSelectableDevices);
     const rows = result.current.devices;
     expect(result.current.loaded).toBe(true);
-    // A refresh that cannot change the selectable computers (here the phone coming
-    // online) must not look like a reload: consumers probe every row again on a new
-    // array or a loaded=false flip.
     api.controls();
     await flush();
     expect(result.current.loaded).toBe(true);
@@ -203,18 +196,12 @@ describe('new-task device picker recovery', () => {
     expect(result.current.devices[0]?.online).toBe(true);
     await act(async () => { vi.advanceTimersByTime(1500); });
     await flush();
-    // The expired rows stay listed (offline, not selectable) so the switcher, and
-    // with it the way back to this computer, does not disappear; nothing is
-    // authoritative until a read succeeds.
     expect(result.current).toEqual({
       devices: [{ deviceId: 'studio-pc', name: 'Studio PC', platform: 'linux', online: false }],
       loaded: false,
     });
   });
 
-  // 依据：混合目录单边返回(partial: true)或陈旧缓存(stale: true)只证明已有设备，不证明缺失设备已移除；
-  // 此前 useSelectableDevices 把 status === 'ready' 一律当成 loaded: true，导致冷启动恢复远程设备/模型
-  // 在收到局部目录时立刻被误清回本机。
   it.each([
     { label: 'partial', flag: { partial: true } },
     { label: 'stale', flag: { stale: true } },

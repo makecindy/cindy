@@ -1,10 +1,3 @@
-/**
- * Coordinates account-bound Ghost filesystem mutations with session teardown.
- *
- * A mutation lease keeps the active owner stable until all package and host
- * data cleanup has completed. Session teardown waits for the leases before it
- * clears the Ghost root cache and commits a new owner.
- */
 export class GhostMutationCoordinator {
   private active = 0;
   private drainPromise: Promise<void> | null = null;

@@ -23,7 +23,6 @@ function syntaxStyleFor(
   }
 }
 
-/** iOS 可选中代码的子 span 必须同属 UITextView，否则对应字符会消失。 */
 export const HighlightedCodeText = memo(function HighlightedCodeText({
   SpanComponent,
   allowIosUITextView,

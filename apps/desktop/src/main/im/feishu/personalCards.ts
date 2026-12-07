@@ -52,7 +52,6 @@ export function attachPersonalCards(im: FeishuIM, id: string | undefined, bindin
     const valid = (row: CardRecord) => current(row) && row.messageId === event.messageId && row.chatId === event.chatId;
     void receiveTaskCard({ cardId: event.cardId, revision: event.revision, action: event.action, actorOpenId: event.actorOpenId,
       submissionId: event.eventKey, formButton: event.formButton, fields: event.fields }, valid, patch, async (row) => {
-      // Say where the task went, in reply to the card that can no longer reach it.
       const notice = taskMoveImNotice(row.sessionId);
       if (notice) await sendPersonalCardReply(row, notice, 'task-moved-' + row.cardId + '-' + event.eventKey);
     }).catch(retryLater);
@@ -61,7 +60,6 @@ export function attachPersonalCards(im: FeishuIM, id: string | undefined, bindin
   if (im.getStatus().kind === 'connected') recover();
   return () => { connections.delete(im); clearTimeout(retry); status(); handle(); };
 }
-/** Only the personal transport already forwarding this scheduled turn may create its card. */
 export function hasPersonalScheduledTarget(sessionId: string) {
   return [...connections.values()].some(binding => !!binding.scheduledTarget?.(sessionId));
 }
@@ -84,8 +82,6 @@ export function scheduledPersonalChannel(sessionId: string) {
         (generation && bindingId(im, binding.id) !== generation)) throw new Error('CARD_ROUTE_CHANGED');
     if (!binding.connected()) throw new Error('CARD_CONNECTION_UNAVAILABLE');
   };
-  // A read/preview must never create a keychain entry. Initialize a first-generation
-  // binding only when the scheduled card tool actually needs to address CardKit.
   return () => {
     assertCurrent();
     generation ??= bindingId(im, binding.id, true);
@@ -94,14 +90,12 @@ export function scheduledPersonalChannel(sessionId: string) {
       bindingId: generation, conversation, companion, group: conversation !== respondent }, assertCurrent);
   };
 }
-/** Reply to the recorded card message, including after the original lane's live topic anchor is gone. */
 export async function sendPersonalCardReply(row: CardRecord, text: string, clientId: string) {
   const owner = cardOwner();
   const entry = [...connections].find(([, connection]) => connection.current(row));
   if (!entry || !row.messageId) throw new Error('CARD_ROUTE_CHANGED');
   const [im, connection] = entry;
   const thread = Boolean(decodeFeishuLaneUserId(row.route.conversation)?.threadId);
-  // Keep escaped UTF-8 text within the native message budget and preserve surrogate pairs.
   let part = 0;
   for (const [chunk] of text.matchAll(/[\s\S]{1,3000}/gu)) {
     owner.check();

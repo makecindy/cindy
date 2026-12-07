@@ -7,7 +7,6 @@ import type { Schedule } from '@cindy/maker-scheduler';
 
 import { TaskListCell } from '../TaskListCell';
 
-// t 直接回传 key,断言用 i18n key 即可。
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (k: string, options?: { reason?: string; status?: string }) => {
     if (k === 'scheduler.cell.subtitleDeferredForSession') return `${k}:${options?.reason}`;
@@ -51,7 +50,6 @@ describe('TaskListCell 立即运行按钮', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'scheduler.button.runNow' }));
 
-    // 关键:选中动作必须一并触发(此前 stopPropagation 会吞掉它)。
     expect(onSelect).toHaveBeenCalledWith(schedule);
     expect(onRunNow).toHaveBeenCalledWith(schedule);
   });
@@ -72,8 +70,6 @@ describe('TaskListCell 立即运行按钮', () => {
     const btn = screen.getByRole('button', {
       name: 'scheduler.button.runNow',
     }) as HTMLButtonElement;
-    // 真实浏览器 disabled 按钮不产生 click;这里断言 disabled 本身(环境无关),
-    // 并确认按钮自身的 runBusy 守卫不会再触发 runNow。
     expect(btn.disabled).toBe(true);
 
     fireEvent.click(btn);
@@ -102,8 +98,6 @@ describe('TaskListCell 并发等待提示', () => {
         schedule: { ...schedule, nextFireAt: Date.now() - 60_000 },
         selected: false,
         onSelect: vi.fn(),
-        // 引擎会把排队 run 从闸门里摘出去,理论上两者不同时出现;这里同时给，
-        // 断言优先级不会退化成显示"还没抢到槽"。
         waitingForResources: { inFlight: 1, maxConcurrentRuns: 8 },
         queuedForSession: true,
       }),
@@ -113,9 +107,6 @@ describe('TaskListCell 并发等待提示', () => {
     expect(screen.queryByText('scheduler.cell.subtitleWaitingForResources')).toBeNull();
   });
 
-  // 依据：绑定任务因目标任务长时忙碌连续顺延且未占队列/槽位时，列表副标题应可见顺延态而非假装正常等待；
-  // 既有测试只覆盖 queuedForSession 与 waitingForResources；
-  // 最小失败输入：active 调度带 deferredForSession={count:3} 时渲染顺延副标题，paused 或排队时让位。tier: unit。
   it('连续顺延时在活跃态展示顺延副标题，排队或暂停时按优先级让位', () => {
     const { rerender } = render(
       createElement(TaskListCell, {

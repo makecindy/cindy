@@ -40,7 +40,6 @@ function tokenizeConversationSearchQuery(query: string): string[] {
   return parts;
 }
 
-/** Explicit search syntax is carried in query, so every UI uses the same parser. */
 export function parseConversationSearchQuery(query: string) {
   const parts: string[] = tokenizeConversationSearchQuery(query);
   const all = parts.includes('+');
@@ -73,16 +72,6 @@ export function matchExplicitConversationSearchText(
   if (!matched || (parsed.all && matched !== parsed.terms.length)) return null;
   return { score: matched, indices: [...indices].sort((a, b) => a - b) };
 }
-
-/**
- * 任务搜索的跨端契约与纯合并函数。
- *
- * 请求 / 响应形状对齐桌面 `apps/desktop/src/shared/conversationSearch.ts`
- * 与 device-link `local-db:conversations:search` 隧道。合并、打标、目录过滤
- * 对齐桌面 `conversationSearchFanout.ts` 的可移植子集。
- *
- * 不包含桌面本机 SQLite、hybrid / 向量搜索、机器切换栏 origin 解析。
- */
 
 export type ConversationSearchAgentKind = 'cc' | 'codex' | 'pi' | 'acp';
 export type ConversationSearchWorkspaceKind = 'project' | 'dialogue';
@@ -123,7 +112,6 @@ export function conversationSearchPluginSource(
 }
 
 export interface ConversationSearchFilters {
-  /** Optional so older peers continue searching with their existing scope. */
   pluginSource?: ConversationSearchPluginSource;
   status?: ConversationSearchStatusFilter;
   agentKind?: ConversationSearchAgentFilter;
@@ -137,13 +125,11 @@ export type ConversationSearchMatchKind = 'title' | 'content' | 'both';
 
 export interface ConversationSearchSessionSummary {
   pluginSession?: import('./mcpApps.js').PluginSessionSource;
-  /** Optional for search responses from older hosts. */
   tags?: TaskTag[];
   id: string;
   title: string;
   workingDir: string | null;
   projectDir?: string | null;
-  /** Display-only Buddy project membership; execution directories remain unchanged. */
   taskProjectDir?: string;
   workspaceKind: ConversationSearchWorkspaceKind;
   agentKind: ConversationSearchAgentKind;
@@ -151,7 +137,6 @@ export interface ConversationSearchSessionSummary {
   source?: string | null;
   orcaRole?: ConversationSearchOrcaRole | null;
   parentSessionId?: string | null;
-  /** Host-verified personal companion chat; absent for ordinary/background tasks. */
   companion?: {
     id: string;
     name: string;
@@ -193,7 +178,6 @@ export function conversationSearchTitle(title: string, unnamedLabel?: string | n
 }
 
 export interface ConversationSearchResponse {
-  /** Optional acknowledgement; older hosts interpret query as ordinary OR text. */
   querySyntaxVersion?: 1;
   query: string;
   results: ConversationSearchResultItem[];
@@ -203,8 +187,6 @@ export interface ConversationSearchResponse {
   remoteResults?: ConversationSearchResultItem[];
 }
 
-/** A legacy host cannot certify explicit syntax. Keep only independently
- * provable title/message hits and disclose that its limited snippets may omit hits. */
 export function enforceExplicitConversationSearchResponse<Item extends ConversationSearchResultItem>(
   response: Omit<ConversationSearchResponse, 'results' | 'remoteResults'> & { results: Item[]; remoteResults?: Item[] },
   request: Pick<ConversationSearchRequest, 'query' | 'unnamedLabel'>,

@@ -5,7 +5,6 @@ import { StorageDirectoryRow, useOwnerScopedDirectory } from './StorageDirectory
 import { storageManagementCardSettings } from './StorageManagementCard.settings-search';
 import { useSettingDefinition } from './useSettingDefinition';
 
-/** Where Agent task exports are saved without asking. Unset keeps the save dialog. */
 export function TaskExportDirectorySection() {
   const { t } = useTranslation();
   const setting = useSettingDefinition(storageManagementCardSettings.taskExportDirectory);
@@ -15,7 +14,6 @@ export function TaskExportDirectorySection() {
   });
 
   if (!api) return null;
-  // Unreadable or missing folders need attention; exports fail until the owner fixes them.
   const warning = Boolean(state && (state.unreadable || (state.path && !state.exists)));
   const badgeLabel = state
     ? state.unreadable

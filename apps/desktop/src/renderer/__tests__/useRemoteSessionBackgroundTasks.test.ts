@@ -1,10 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * useRemoteSessionBackgroundTasks:远程会话的状态栏后台模式只读被控端快照(不依赖镜像
- * 事件),仅在「在线 + 可见 + 无前台 turn」时读取并定时复查;停止隧道到被控端。
- */
-
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -99,7 +94,6 @@ describe('useRemoteSessionBackgroundTasks', () => {
     expect(mocks.activity).toHaveBeenCalledWith('s1');
     expect(result.current.tasks).toEqual([{ taskId: 'b1' }]);
 
-    // 后台活动在 turn 结束宽限期后才亮:靠复查点亮。
     mocks.activity.mockResolvedValue({ active: true });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15_000);
@@ -107,7 +101,6 @@ describe('useRemoteSessionBackgroundTasks', () => {
     expect(mocks.activity).toHaveBeenCalledTimes(2);
     expect(result.current.active).toBe(true);
 
-    // 任务结束后至多一个周期熄灭。
     mocks.activity.mockResolvedValue({ active: false });
     mocks.list.mockResolvedValue({ tasks: [] });
     await act(async () => {
@@ -165,7 +158,6 @@ describe('useRemoteSessionBackgroundTasks', () => {
 
     mocks.activity.mockResolvedValue({ active: false });
     rerender({ dev: 'dev-2' });
-    // 新设备的读取返回前不沿用旧设备的状态。
     expect(result.current.active).toBe(false);
     await flush();
     expect(mocks.activity.mock.calls.length).toBe(callsBefore + 1);
@@ -221,7 +213,6 @@ describe('useRemoteSessionBackgroundTasks', () => {
     expect(result.current.stopping).toBe(false);
   });
 
-  // Unit: slow device links must not accumulate another request pair every tick.
   it('上一轮仍在途时跳过轮询,返回后恢复复查', async () => {
     let release!: (value: { tasks: [] }) => void;
     mocks.list.mockImplementationOnce(
@@ -257,11 +248,9 @@ describe('useRemoteSessionBackgroundTasks', () => {
       { initialProps: { sid: 's1' } },
     );
     await flush();
-    // 切换会话后立即读新视图,旧视图的慢读取不能阻止或覆盖它。
     rerender({ sid: 's2' });
     await flush();
     expect(result.current.active).toBe(false);
-    // 第一轮(更旧)此时才返回「有活动」,必须被丢弃。
     await act(async () => {
       releaseSlow({ active: true });
       await vi.advanceTimersByTimeAsync(0);

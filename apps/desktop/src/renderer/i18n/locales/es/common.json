@@ -7428,7 +7428,8 @@
         "allowInboundAria": "Activar o desactivar el permiso de {{name}} para controlar este dispositivo",
         "peerControlOff": "El control remoto no está habilitado en ese dispositivo",
         "masterOffHint": "Primero activa el interruptor principal de arriba",
-        "controllingThisMac": "Conectado a Cindy"
+        "controllingThisMac": "Conectado a Cindy",
+        "identityUntrustedHint": "Este dispositivo falló la verificación de identidad de Agent-Net y las conexiones se bloquearon por seguridad. Vuelve a unirte a Agent-Net en Conexión remota en ese dispositivo; si sigue rechazado, elimínalo aquí primero y vuelve a intentarlo."
       },
       "toast": {
         "revoked": "Acceso revocado para este dispositivo",
@@ -7803,7 +7804,8 @@
           "offline": "Sin conexión"
         },
         "attention": {
-          "unresponsive": "Sin respuesta, reintentando"
+          "unresponsive": "Sin respuesta, reintentando",
+          "identityUntrusted": "Error de verificación de Agent-Net"
         },
         "relay": {
           "official": "Relé de Cindy"
@@ -8114,7 +8116,12 @@
           "agentNet": "Ofrece cifrado de extremo a extremo (E2EE) y conexiones directas LAN/P2P con menor latencia, además de topología en vivo, latencia y actividad reciente.",
           "deviceLink": "Envía todo el tráfico mediante el servidor de retransmisión sin cifrado de extremo a extremo. Útil para diagnóstico o dispositivos antiguos; sin vista de topología.",
           "interopNote": "Solo aplica a esta computadora. Si dos dispositivos usan protocolos distintos, negocian automáticamente uno compatible."
-        }
+        },
+        "refused": "Se rechazó la identidad de Agent-Net de este dispositivo y volvió a Device Link. Otros dispositivos que usan Agent-Net no podrán conectarse a él.",
+        "refusedNeedsApproval": "La identidad de Agent-Net de este dispositivo no coincide con el registro en la nube y volvió a Device Link. Intenta volver a unirte abajo, o elimina primero este dispositivo en Mis dispositivos desde otro dispositivo.",
+        "refusedRejoin": "Volver a unir a Agent-Net",
+        "refusedRejoining": "Volviendo a unir…",
+        "refusedRejoinRequiresRemoval": "Aún hay una identidad anterior de Agent-Net activa para este dispositivo. Elimínalo primero en Mis dispositivos desde otro dispositivo y luego selecciona Volver a unir a Agent-Net aquí."
       },
       "sshAccess": {
         "title": "Permitir que mis otros dispositivos se conecten a esta computadora por SSH",
@@ -19809,7 +19816,9 @@
         "version-mismatch": "La versión del protocolo no coincide con la del servidor. Actualiza la aplicación e inténtalo de nuevo",
         "unstable": "Esta computadora pierde y restablece la conexión constantemente, por lo que las acciones remotas pueden seguir agotando el tiempo de espera. Revisa la red o reinicia Cindy e inténtalo de nuevo",
         "agent-net-relay-down": "Esta computadora no puede acceder al relé de Agent-Net y se está reconectando. Las acciones remotas fallan si la otra computadora no está conectada directamente"
-      }
+      },
+      "identityUntrusted": "Este dispositivo falló la verificación de identidad de Agent-Net y la sincronización está en pausa; vuelve a unirte a Agent-Net en ese dispositivo",
+      "openRemoteSettings": "Abrir ajustes"
     },
     "common": {
       "openFolderFailed": "No se pudo abrir la carpeta",
@@ -20004,7 +20013,8 @@
         "menuTrigger": "Alcance de la sesión",
         "selectedCount_one": "{{count}} dispositivo",
         "selectedCount_other": "{{count}} dispositivos",
-        "selectedCount_many": "{{count}} dispositivos"
+        "selectedCount_many": "{{count}} dispositivos",
+        "tasksIdentityUntrusted": "{{device}} falló la verificación de identidad de Agent-Net y se rechazó la conexión. Vuelve a unirte a Agent-Net en Conexión remota en ese dispositivo."
       },
       "pinned": "Fijado",
       "pinnedToggleExpand": "Expandir elementos fijados",

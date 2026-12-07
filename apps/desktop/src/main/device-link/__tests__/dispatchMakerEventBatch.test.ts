@@ -1,14 +1,3 @@
-/**
- * dispatchMakerEventBatch.test.ts — `maker:event` 微批转发的行为契约。
- * ---------------------------------------------------------------------------
- * 微批把「每事件一帧」压成「每窗口一帧」,是这条链路上唯一削减**出站帧数**的
- * 手段(#2167 只改拥塞取舍、#2185 只推迟重连,都不减帧)。四条不变量:
- *  1. 能力协商:只有声明 maker-event-batch-v1 的控制端收批,旧控制端照旧逐帧;
- *  2. 无损与保序:批内事件是原 payload 原样序列,顺序即产生顺序,不跨会话合并;
- *  3. 到量即发:条数上限不等窗口(长思考不把单帧撑大到需要分片);
- *  4. 生命周期:退订该会话 / link-close / 控制端离线都不再投递;背压不丢事件。
- * mock 面与 dispatchSendSafety.test.ts 一致:只 mock electron + settings。
- */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   DeviceLinkError,
@@ -51,10 +40,6 @@ const deviceLinkSettings = vi.hoisted(() => ({
 vi.mock('../settings-store.desktop', () => ({
   readDeviceLinkSettings: () => deviceLinkSettings.value,
 }));
-/**
- * 只替换 createLogger(其余导出保留真实实现):降级路径的「≤64 条 WARN 收敛成一条」
- * 是 review P1 的核心承诺,得能被断言,否则下次有人去掉 quiet 也不会有测试变红。
- */
 const logSpy = vi.hoisted(() => ({ warn: vi.fn(), debug: vi.fn() }));
 vi.mock('../../logger', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../logger')>()),
@@ -77,7 +62,6 @@ import {
 import * as subscriptions from '../subscriptions';
 import { setRemoteBotSessionLookup } from '../remoteBotSessionBoundary';
 
-/** 微批窗口与退避间隔(dispatch 内部常量);推进定时器用。 */
 const WINDOW_MS = 120;
 const MAKER_EVENT_BATCH_RETRY_MS = 250;
 
@@ -104,7 +88,6 @@ function mkClient(over: { sendPush?: ReturnType<typeof vi.fn> } = {}) {
   };
 }
 
-/** 注册一个声明了微批能力的控制端。 */
 function subscribeBatchController(id: string, topics: string[]): void {
   subscriptions.subscribe(id, topics, id, [CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1]);
 }
@@ -143,9 +126,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-// Real transport regression: the previous client stub always reported depth zero,
-// hiding both the 32-vs-16 window mismatch and authorization's async admission gap.
-// Unit tier: no sockets or wall-clock waits; forwardPush drives production dispatch.
 class StatePushSocket implements WsLike {
   sent: Envelope[] = [];
   bufferedAmount = 0;
@@ -236,8 +216,6 @@ it.each([
       expect(resets).toBe(0);
       expect(host.canSendPush('phone')).toBe(false);
       if (kind === 'mixed') {
-        // Replace the subscription after its first queue armed recovery; the
-        // two new queues still belong to this peer, not to the old callback.
         __testing.forwardPush(items.activity.channel, items.activity.payload);
         __testing.handleSubscriptionFrame('phone', { channel: DL_UNSUBSCRIBE_CHANNEL, args: [{ topics: ['sessions'] }] });
         __testing.handleSubscriptionFrame('phone', { channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics: ['sessions'] }] });
@@ -260,7 +238,7 @@ it.each([
           const reopening = open();
           await vi.advanceTimersByTimeAsync(16_000);
           await reopening;
-          expect(resets).toBe(0); // The first confirmation deadline has passed.
+          expect(resets).toBe(0);
         }
       }
       if (mode === 'unsubscribe') __testing.handleSubscriptionFrame('phone', { channel: DL_UNSUBSCRIBE_CHANNEL, args: [{ topics: ['sessions'] }] });
@@ -301,7 +279,6 @@ it.each(['sync', 'async'] as const)('reserves real transport slots for replies d
     await vi.advanceTimersByTimeAsync(0);
     client.sendInvokeResult('phone', 'subscription-response', { ok: true, result: { ok: true } });
     expect(socket.sent.some(frame => frame.id === 'subscription-response')).toBe(true);
-    // Phone stops ACKing; the second peer must still drain, without a relay reset.
     __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId: 's47', phase: 'completed' });
     for (let i = 0; i < 8; i++) {
       socket.acknowledge('desktop');
@@ -337,7 +314,6 @@ it.each([SESSION_ACTIVITY_CHANNEL, 'local-db:sessions:patched'])('rechecks %s ca
     ? { sessionId: 's1', phase: value } : { sessionId: 's1', patch: { title: value } };
   __testing.forwardPush(channel, payload('working'));
   await vi.advanceTimersByTimeAsync(250);
-  // Other traffic consumes capacity while SQLite authorization is in flight.
   h.client.getReliableSendQueueDepth.mockReturnValue(8);
   release();
   await vi.advanceTimersByTimeAsync(0);
@@ -348,9 +324,6 @@ it.each([SESSION_ACTIVITY_CHANNEL, 'local-db:sessions:patched'])('rechecks %s ca
   expect(h.sent.map(push => push.payload)).toEqual([payload('completed')]);
 });
 
-// Review regression (unit): a lifecycle patch can overtake activity still in the
-// stage, including the item awaiting authorization. Existing ordering tests only
-// covered maker-event batches. Observe outgoing pushes through real dispatch.
 it.each(['deleted', 'archived'] as const)('drops older activity before a %s patch across staging boundaries', async (status) => {
   for (const boundary of ['authorizing', 'queued', 'backpressure'] as const) {
     const h = mkClient();
@@ -475,7 +448,6 @@ describe('[1] 能力协商', () => {
     for (let i = 0; i < 5; i++) {
       __testing.forwardPush('maker:event', { sessionId: 's1', event: { i } });
     }
-    // 窗口未到:一帧都还没发(这正是削减帧数的来源)
     expect(h.sent).toHaveLength(0);
 
     vi.advanceTimersByTime(WINDOW_MS);
@@ -497,7 +469,7 @@ describe('[1] 能力协商', () => {
     expect(h.sent).toHaveLength(3);
     expect(h.sent.every((s) => s.channel === 'maker:event')).toBe(true);
     vi.advanceTimersByTime(WINDOW_MS * 3);
-    expect(h.sent).toHaveLength(3); // 没有额外的批帧
+    expect(h.sent).toHaveLength(3);
   });
 
   it('新旧控制端共存:各走各的路径,互不影响', () => {
@@ -508,7 +480,6 @@ describe('[1] 能力协商', () => {
 
     __testing.forwardPush('maker:event', { sessionId: 's1', event: { i: 0 } });
     __testing.forwardPush('maker:event', { sessionId: 's1', event: { i: 1 } });
-    // 旧控制端已收到两帧;新控制端还在攒批
     expect(h.sent.filter((s) => s.dst === 'ctrl-old')).toHaveLength(2);
     expect(h.sent.filter((s) => s.dst === 'ctrl-new')).toHaveLength(0);
 
@@ -550,7 +521,6 @@ describe('[2] 无损与保序', () => {
   });
 
   it('批帧的 topic 路由与逐帧一致(顶层 sessionId → session:<id>)', () => {
-    // 微批刻意复用 topicForPush 的 session-scoped 兜底分支,不改 topics.ts。
     const payload: MakerEventBatchPayload = { sessionId: 's9', events: [{}] };
     expect(topicForPush(MAKER_EVENT_BATCH_CHANNEL, payload)).toBe('session:s9');
     expect(topicForPush('maker:event', { sessionId: 's9' })).toBe('session:s9');
@@ -566,11 +536,9 @@ describe('[3] 到量即发', () => {
     for (let i = 0; i < 64; i++) {
       __testing.forwardPush('maker:event', { sessionId: 's1', event: { i } });
     }
-    // 第 64 条触发上限 flush,定时器还没到点
     expect(batchesIn(h.sent)).toHaveLength(1);
     expect(batchesIn(h.sent)[0]!.events).toHaveLength(64);
 
-    // 后续事件进入新批,按窗口发出
     __testing.forwardPush('maker:event', { sessionId: 's1', event: { i: 64 } });
     vi.advanceTimersByTime(WINDOW_MS);
     expect(batchesIn(h.sent)).toHaveLength(2);
@@ -593,7 +561,7 @@ describe('[4] 生命周期与背压', () => {
     vi.advanceTimersByTime(WINDOW_MS);
 
     const batches = batchesIn(h.sent);
-    expect(batches.map((b) => b.sessionId)).toEqual(['s2']); // s1 已丢弃
+    expect(batches.map((b) => b.sessionId)).toEqual(['s2']);
   });
 
   it('控制端离线:待发批清空,不在恢复后补投陈旧事件', () => {
@@ -608,10 +576,6 @@ describe('[4] 生命周期与背压', () => {
   });
 
   it('批帧被拒即丢这一片:不降级逐帧、不重试、缓冲不跨越失败存在', () => {
-    // 强不变量:flush 返回时缓冲必为空。降级逐帧那条路径已删除(四轮 review 里两位
-    // reviewer 的要求互相抵触,不存在同时满足两侧的取值,推导见 dispatch.ts 的
-    // MakerEventBatchFlushOutcome 注释)——批帧发不出去就丢掉这一片,由控制端 resync
-    // 补偿,与 #2167 对可驱逐档 push 的取舍一致。
     const sendPush = vi.fn((
       _dst: string,
       channel: string,
@@ -631,25 +595,20 @@ describe('[4] 生命周期与背压', () => {
     }
     vi.advanceTimersByTime(WINDOW_MS);
 
-    // 一次批帧尝试,零逐帧尝试:不再重放 ≤64 次 admission / 驱逐判定 / throw
     expect(sendPush.mock.calls.filter((c) => c[1] === MAKER_EVENT_BATCH_CHANNEL)).toHaveLength(1);
     expect(sendPush.mock.calls.filter((c) => c[1] === 'maker:event')).toHaveLength(0);
 
-    // 告警只有聚合的一条(不是每帧一条),且带上丢弃条数
     const warns = logSpy.warn.mock.calls.map((c) => String(c[0]));
     expect(warns.filter((m) => m.includes('maker:event batch flush'))).toHaveLength(1);
     expect(warns.find((m) => m.includes('maker:event batch flush')))
       .toContain('dropped 5 event(s)');
 
-    // 缓冲已空:再推进任何时间都不会有第二次投递
     const before = sendPush.mock.calls.length;
     vi.advanceTimersByTime(10_000);
     expect(sendPush.mock.calls.length).toBe(before);
   });
 
   it('relay 离线:不做逐帧尝试(逐帧同样发不出去),直接丢弃且不滞留', () => {
-    // NOT_CONNECTED 下逐帧只是把同一次失败重放 ≤64 次 —— 纯日志洪峰、零收益。
-    // 与 BACKPRESSURE 的区别:后者「大批被拒 ≠ 小帧被拒」(#2167 可驱逐档),值得试。
     let status = 'online';
     const sendPush = vi.fn();
     const h = mkClient({ sendPush });
@@ -662,9 +621,7 @@ describe('[4] 生命周期与背压', () => {
     status = 'connecting';
     vi.advanceTimersByTime(WINDOW_MS);
 
-    // 一帧都没发:批帧因离线未尝试,逐帧降级也被判据挡掉
     expect(sendPush).not.toHaveBeenCalled();
-    // 缓冲已空,不会在恢复后突然补投陈旧事件
     status = 'online';
     vi.advanceTimersByTime(10_000);
     expect(sendPush).not.toHaveBeenCalled();
@@ -673,11 +630,8 @@ describe('[4] 生命周期与背压', () => {
 
 describe('[5] 与拥塞取舍(#2167)的一致性', () => {
   it('批 channel 与 maker:event 同属可驱逐档:拥塞时不退回 BACKPRESSURE 风暴', () => {
-    // 漏登记会让启用微批的控制端在拥塞时重新遭遇逐帧 BACKPRESSURE——正是微批要
-    // 消除的那一个。直接问判据函数(client.ts 的唯一入口),不耦合源码文本。
     expect(isCoalesciblePushChannel('maker:event')).toBe(true);
     expect(isCoalesciblePushChannel(MAKER_EVENT_BATCH_CHANNEL)).toBe(true);
-    // 反向:不可合并的事件流不得混进该档
     expect(isCoalesciblePushChannel('local-db:messages:created')).toBe(false);
     expect(isCoalesciblePushChannel('maker:interaction-request')).toBe(false);
   });
@@ -711,9 +665,8 @@ describe('[8] 跨 channel 顺序(review 首轮 P2)', () => {
     subscribeBatchController('ctrl-1', ['session:s1']);
 
     __testing.forwardPush('maker:event', { sessionId: 's1', event: { text: 'delta' } });
-    expect(h.sent).toHaveLength(0); // 还在攒批
+    expect(h.sent).toHaveLength(0);
 
-    // 紧跟一条有顺序语义的同会话推送:必须先把批发出去
     __testing.forwardPush('maker:interaction-request', { sessionId: 's1', request: { id: 'r1' } });
     expect(h.sent.map((s) => s.channel)).toEqual([
       MAKER_EVENT_BATCH_CHANNEL,
@@ -728,7 +681,6 @@ describe('[8] 跨 channel 顺序(review 首轮 P2)', () => {
 
     __testing.forwardPush('maker:event', { sessionId: 's1', event: {} });
     __testing.forwardPush('maker:status-changed', { sessionId: 's2', status: 'closed' });
-    // s1 的批未被 s2 的推送带出去
     expect(h.sent.map((s) => s.channel)).toEqual(['maker:status-changed']);
 
     vi.advanceTimersByTime(WINDOW_MS);
@@ -738,8 +690,6 @@ describe('[8] 跨 channel 顺序(review 首轮 P2)', () => {
 
 describe('[10] 收敛检查点:主动发送闸门的全部入口与边界(review 第二轮)', () => {
   it('activity 终态也先收口事件批:收口在所有 session-scoped 分支之前', () => {
-    // 第二轮实测漏洞:activity 分支自带 continue,收口放在它之后就永不生效,
-    // 手机端会先收到 completed(结束流式)再收到之前的文本批。
     const h = mkClient();
     __testing.setActiveClient(h.client as never);
     subscribeBatchController('ctrl-1', ['session:s1', 'sessions']);
@@ -748,7 +698,6 @@ describe('[10] 收敛检查点:主动发送闸门的全部入口与边界(review
     expect(h.sent).toHaveLength(0);
     __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId: 's1', phase: 'completed' });
 
-    // 批必须先于 activity 发出
     expect(h.sent[0]!.channel).toBe(MAKER_EVENT_BATCH_CHANNEL);
     expect(h.sent.some((s) => s.channel === SESSION_ACTIVITY_CHANNEL)).toBe(true);
     expect(h.sent.findIndex((s) => s.channel === MAKER_EVENT_BATCH_CHANNEL))
@@ -756,8 +705,6 @@ describe('[10] 收敛检查点:主动发送闸门的全部入口与边界(review
   });
 
   it('批发送失败后缓冲即空:交错 push 不会与滞留批产生顺序竞争', () => {
-    // 第四轮的根因:只要缓冲能跨越失败存在,大批被拒而小终态帧通过就会乱序。
-    // 现在 flush 返回即空,交错 push 之前不可能存在"待发批"。
     const sendPush = vi.fn((
       _dst: string,
       channel: string,
@@ -773,16 +720,13 @@ describe('[10] 收敛检查点:主动发送闸门的全部入口与边界(review
     subscribeBatchController('ctrl-1', ['session:s1']);
 
     __testing.forwardPush('maker:event', { sessionId: 's1', event: { text: 'delta' } });
-    // 交错帧触发收口:批被拒 → 降级逐帧,缓冲清空
     __testing.forwardPush('maker:status-changed', { sessionId: 's1', status: 'closed' });
 
     const channels = sendPush.mock.calls.map((c) => c[1]);
-    // 顺序:批尝试(被拒 → 整片丢弃,不降级)→ 终态帧
     expect(channels).toEqual([
       MAKER_EVENT_BATCH_CHANNEL,
       'maker:status-changed',
     ]);
-    // 之后不再有任何滞留投递
     const before = sendPush.mock.calls.length;
     vi.advanceTimersByTime(10_000);
     expect(sendPush.mock.calls.length).toBe(before);
@@ -793,7 +737,6 @@ describe('[10] 收敛检查点:主动发送闸门的全部入口与边界(review
     __testing.setActiveClient(h.client as never);
     subscribeBatchController('ctrl-1', ['session:s1']);
 
-    // 200 条:到量 flush 三次(64×3),余 8 条随窗口发出
     for (let i = 0; i < 200; i++) {
       __testing.forwardPush('maker:event', { sessionId: 's1', event: { i } });
     }
@@ -812,7 +755,6 @@ describe('[10] 收敛检查点:主动发送闸门的全部入口与边界(review
     subscribeBatchController('ctrl-1', ['session:s1']);
 
     __testing.forwardPush('maker:event', { sessionId: 's1', event: { i: 0 } });
-    // 单条 ~300KB UTF-8:不入批,先收口批再逐帧发
     __testing.forwardPush('maker:event', { sessionId: 's1', event: { big: 'x'.repeat(300_000) } });
 
     expect(h.sent.map((s) => s.channel)).toEqual([
@@ -823,36 +765,29 @@ describe('[10] 收敛检查点:主动发送闸门的全部入口与边界(review
   });
 
   it('越过字节阈值的事件留作下一批的开头,不再每次越界白送一个 1 条的小尾批', () => {
-    // review P2:挤进本批再被 takeMakerEventBatchSlice 切出来,等于每 8 条多一帧
-    // (30KB 级事件流 100 条 → ~23 帧而不是 ~13 帧),直接削掉大半减帧收益。
     const h = mkClient();
     __testing.setActiveClient(h.client as never);
     subscribeBatchController('ctrl-1', ['session:s1']);
 
-    // 每条 ~30KB:8 条 240KB < 256KB 上限,第 9 条会越界
     const chunk = 'x'.repeat(30_000);
     for (let i = 0; i < 9; i += 1) {
       __testing.forwardPush('maker:event', { sessionId: 's1', event: { i, chunk } });
     }
 
-    // 第 9 条触发收口:发出的**只有一帧**,装着前 8 条(而不是 8 条 + 1 条两帧)
     let frames = batchesIn(h.sent);
     expect(frames).toHaveLength(1);
     expect(frames[0]!.events).toHaveLength(8);
 
-    // 第 9 条成为下一批的开头,等窗口到点才发
     vi.advanceTimersByTime(WINDOW_MS);
     frames = batchesIn(h.sent);
     expect(frames).toHaveLength(2);
     expect(frames[1]!.events).toHaveLength(1);
-    // 无损:9 条事件按序全部送达
     expect(frames.flatMap((f) => f.events.map((e) => (e as { event: { i: number } }).event.i)))
       .toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
   });
 });
 
 describe('[11] 重连恢复的顺序(review 第三轮)', () => {
-  // Unit: buffered maker status must include time spent offline before batch or single delivery.
   it.each([true, false])('includes offline time in the sample age (batch=%s)', (batch) => {
     const h = mkClient();
     __testing.setActiveClient(h.client as never);
@@ -892,24 +827,19 @@ describe('[11] 重连恢复的顺序(review 第三轮)', () => {
   });
 
   it('订阅重放 drain 离线积压之前先排空断线前的事件批', () => {
-    // 断线期间同会话的新事件/终态进 offlinePushQueue,旧批留在内存等重试;
-    // 不先收口就会让新帧先于断线前的文本送达,重现「终态后冒出文本」。
     let status = 'online';
     const h = mkClient();
     h.client.getStatus = vi.fn(() => status) as never;
     __testing.setActiveClient(h.client as never);
     subscribeBatchController('ctrl-1', ['session:s1']);
 
-    // 在线时入批(窗口未到)
     __testing.forwardPush('maker:event', { sessionId: 's1', event: { text: 'before-drop' } });
     expect(h.sent).toHaveLength(0);
 
-    // relay 断线:同会话新事件进离线积压
     status = 'connecting';
     __testing.forwardPush('maker:status-changed', { sessionId: 's1', status: 'closed' });
     expect(h.sent).toHaveLength(0);
 
-    // 重连 + 控制端重新订阅:批必须先于积压投递
     status = 'online';
     __testing.handleSubscriptionFrame('ctrl-1', {
       channel: DL_SUBSCRIBE_CHANNEL,
@@ -924,16 +854,12 @@ describe('[11] 重连恢复的顺序(review 第三轮)', () => {
   });
 
   it('离线积压的 maker:event 在 drain 时也走批:恢复动作不重造洪峰', () => {
-    // review P1(故障半径三问的第 4 问):断线期间事件逐条进 offlinePushQueue,
-    // 重订阅时一次 drain 可能上百条;原先逐条 sendPush 就是同一 tick 内上百帧——
-    // 正是 8/8 招来 relay 1013 的那个形状,而且发生在刚重连、最脆弱的时刻。
     let status = 'online';
     const h = mkClient();
     h.client.getStatus = vi.fn(() => status) as never;
     __testing.setActiveClient(h.client as never);
     subscribeBatchController('ctrl-1', ['session:s1']);
 
-    // 断线:30 条同会话事件进离线积压
     status = 'connecting';
     for (let i = 0; i < 30; i += 1) {
       __testing.forwardPush('maker:event', { sessionId: 's1', event: { i } });
@@ -941,7 +867,6 @@ describe('[11] 重连恢复的顺序(review 第三轮)', () => {
     expect(h.sent).toHaveLength(0);
     expect(__testing.queuedPushesFor('ctrl-1').length).toBe(30);
 
-    // 重连 + 重订阅:30 条积压压成 1 帧批,而不是 30 帧逐帧
     status = 'online';
     __testing.handleSubscriptionFrame('ctrl-1', {
       channel: DL_SUBSCRIBE_CHANNEL,
@@ -952,7 +877,6 @@ describe('[11] 重连恢复的顺序(review 第三轮)', () => {
     const frames = batchesIn(h.sent);
     expect(frames).toHaveLength(1);
     expect(frames[0]!.events).toHaveLength(30);
-    // 无损且保序
     expect(frames[0]!.events.map((e) => (e as { event: { i: number } }).event.i))
       .toEqual(Array.from({ length: 30 }, (_, i) => i));
   });
@@ -976,7 +900,6 @@ describe('[11] 重连恢复的顺序(review 第三轮)', () => {
       args: [{ topics: ['session:s1'], capabilities: [CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1] }],
     });
 
-    // 终态帧前的两条事件先成一帧,终态帧其后,再一帧带最后一条事件
     expect(h.sent.map((x) => x.channel)).toEqual([
       MAKER_EVENT_BATCH_CHANNEL,
       'maker:status-changed',
@@ -992,7 +915,6 @@ describe('[11] 重连恢复的顺序(review 第三轮)', () => {
     __testing.setActiveClient(h.client as never);
     subscribeBatchController('ctrl-1', ['session:s1']);
 
-    // 窗口内(尚未到点)发生重连事件:批应被立即收口
     __testing.forwardPush('maker:event', { sessionId: 's1', event: {} });
     expect(h.sent).toHaveLength(0);
     flushMakerEventBatchesOnReconnect();
@@ -1006,16 +928,12 @@ describe('[9] 字节估算按 UTF-8(review 首轮)', () => {
     __testing.setActiveClient(h.client as never);
     subscribeBatchController('ctrl-1', ['session:s1']);
 
-    // 每条约 30KB UTF-8(中文 3 字节/字);9 条即越过 256KB 字节阈值,
-    // 而按 UTF-16 码元只有约 90K「长度」——旧估算不会触发 flush。
     const text = '中'.repeat(10_000);
     for (let i = 0; i < 9; i++) {
       __testing.forwardPush('maker:event', { sessionId: 's1', event: { text } });
     }
-    // 未到条数上限(64)就已发出:证明字节阈值生效(按 UTF-16 计不会触发)
     const batches = batchesIn(h.sent);
     expect(batches.length).toBeGreaterThan(0);
-    // 且每帧都在字节上限内(切片保证),事件一条不丢
     for (const b of batches) {
       const bytes = Buffer.byteLength(JSON.stringify(b.events), 'utf8');
       expect(bytes).toBeLessThanOrEqual(256 * 1024);
@@ -1075,7 +993,6 @@ describe('running session recovery on slow links', () => {
     const h = mkClient();
     __testing.setActiveClient(h.client as never);
     subscriptions.subscribe('list', ['sessions'], 'list', [...capabilities, CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1]);
-    // Each delta fits the old per-event check, but together they exceed the body limit.
     for (let i = 0; i < 3; i++) __testing.forwardPush('maker:event', delta('中'.repeat(100_000)));
     __testing.forwardPush('maker:event', snapshot);
     __testing.forwardPush('maker:event', { ...snapshot, event: { ...snapshot.event,
@@ -1085,7 +1002,6 @@ describe('running session recovery on slow links', () => {
       message: { id: 'p1', role: 'assistant', content: '中'.repeat(300_000) } });
     await vi.advanceTimersByTimeAsync(2_000);
     expect(h.sent).toEqual([]);
-    // The next bounded message is independent and remains eligible for prefetch.
     const message = { id: 'p2', role: 'assistant', content: 'next complete reply' };
     __testing.forwardPush('local-db:messages:created', { sessionId: 's1', message });
     expect(h.sent).toHaveLength(1);
@@ -1118,8 +1034,6 @@ describe('running session recovery on slow links', () => {
     expect(logSpy.debug.mock.calls.some(([line]) => line.startsWith('session sync repair admitted'))).toBe(false);
 
     blocked = false;
-    // Recovery must not depend on another token arriving: a thinking/tool gap
-    // after the last delta must still reveal the latest accumulated text.
     vi.advanceTimersByTime(250);
     expect(h.sent.map(p => p.channel)).toEqual([SESSION_SYNC_CHANNEL]);
     expect(h.sent[0].payload).toMatchObject({
@@ -1153,8 +1067,6 @@ describe('running session recovery on slow links', () => {
     h.sendPush.mockImplementationOnce(() => { throw new DeviceLinkError('BACKPRESSURE', 'socket bytes full'); });
     h.sendPush.mockImplementationOnce(() => { throw new DeviceLinkError('BACKPRESSURE', 'socket bytes full'); });
     await vi.advanceTimersByTimeAsync(200);
-    // The repair flushes this later batch, which can re-arm the same timer.
-    // A failed admission must still keep the slower pacing in that case.
     __testing.forwardPush('maker:event', delta('later suffix'));
     await vi.advanceTimersByTimeAsync(50);
     expect(readSnapshot).toHaveBeenCalledTimes(1);
@@ -1327,7 +1239,6 @@ describe('running session recovery on slow links', () => {
     }
     expect(h.sent.filter(p => p.dst === 'slow')).toHaveLength(0);
     expect(h.sent.filter(p => p.dst === 'healthy')).toHaveLength(10);
-    // A durable final row can fail admission too; it must leave a repair signal.
     h.sendPush.mockImplementationOnce(() => { throw new DeviceLinkError('BACKPRESSURE', 'full'); });
     __testing.forwardPush('local-db:messages:created', { sessionId: 's1', message: { id: 'final' } });
     setSessionTextSnapshotReader(() => null);
@@ -1438,7 +1349,6 @@ describe('[6] 帧数削减度量', () => {
     expect(h.sent).toHaveLength(2);
     expect(batches[0]!.events).toHaveLength(64);
     expect(batches[1]!.events).toHaveLength(36);
-    // 事件一条不丢
     expect(batches.reduce((n, b) => n + b.events.length, 0)).toBe(100);
   });
 });

@@ -20,8 +20,6 @@ import { resolveModelDefaultContextWindow } from './catalog-to-descriptors.js';
 type Prepare = NonNullable<AgentDeps['prepareCodexExtraSpawnConfig']>;
 type Proxy = ReturnType<typeof createCodexProxyHost>;
 
-/** One spawn policy for both launchers. Platform IO remains at the boundary;
- * routing, guest isolation, compaction and native subagents have one implementation. */
 export function createCodexSpawnConfig(ports: {
   binaryPath: string;
   getCodexHome(): string;
@@ -58,8 +56,6 @@ export function createCodexSpawnConfig(ports: {
         const usesScopedProxy = needsContextScope || !!accountProxyKey;
         const scopedProxyKey = accountProxyKey || customContextHostKey;
         const usesIsolatedProxy = isControlPlane || isReview || usesScopedProxy;
-        // 供应商分享受邀者的任务：独占的 proxy 只登记分享的那个供应商的路由并过受邀者守门，
-        // 不开智能子代理调配。没有独占 proxy 就不能安全地收窄，直接失败。
         const guestProviderId = ctx.deviceHostedGuestProviderId?.trim() || undefined;
         const guestSessionId = ctx.deviceHostedGuestSessionId?.trim() || undefined;
         if (ctx.deviceHostedGuestProviderId !== undefined && (!guestProviderId || !guestSessionId || !usesScopedProxy)) {
@@ -80,10 +76,6 @@ export function createCodexSpawnConfig(ports: {
         let mcpExtraEnv: Record<string, string> = {};
         let buildSessionMcpConfig: Awaited<ReturnType<Prepare>>['buildSessionMcpConfig'];
         let closeHostMcpInstances: (() => void) | undefined;
-        // Guests use only the controller's tunnel, installed by CodexAgent at
-        // thread creation. Injecting this computer's MCPs here makes the earlier
-        // process-level isolation check wait for unrelated local MCP startup.
-        // Keep that check; do not provision the local connections or credentials.
         const [mcpSettled, browserSettled, credentialSettled] = await Promise.allSettled([
           !isReview && !ctx.nativeStorageOnly && !guestProviderId
             ? getCodexExtraSpawnConfig({
@@ -105,8 +97,6 @@ export function createCodexSpawnConfig(ports: {
         if (mcpOutcome) {
           if (mcpOutcome.ok) {
             const cfg = mcpOutcome.cfg;
-            // getCodexExtraSpawnConfig may return a cached array; per-host
-            // Browser overrides must never mutate that shared snapshot.
             mcpExtraArgs = [...cfg.extraArgs];
             mcpExtraEnv = cfg.extraEnv;
             const { bridge, buildSessionMcpConfig: build } = cfg;
@@ -162,16 +152,6 @@ export function createCodexSpawnConfig(ports: {
             });
           }
         }
-        // API 模式: 追加 model_provider override, 让 codex app-server 走 AI Gateway
-        // 而非 OAuth 订阅后端。每次 createHost 都现读 mode, 切模式后重建即生效。
-        // 关掉 API 模式则不带这些 flag —— 天然可逆 (见 codex-gateway-config.ts)。
-        //
-        // proxy 路线: codex 始终经本地 loopback proxy 出口(不分 oauth/api 全局开关),
-        // proxy 按 model + 模式分流。spawn 鉴权优先服从本次 session 的显式来源:
-        //   gateway-key  → env_key(codex 带 gateway key,不触碰 OAuth cloud config)
-        //   oauth-bearer → requires_openai_auth(codex 带 OAuth token,普通模型走 ChatGPT)
-        //   provider-oauth → env_key 占位,proxy 用供应商 OAuth 覆盖 Authorization(如 xAI)
-        // 未显式选择来源时才保留旧 fallback:有 OAuth 用 OAuth,否则用 gateway key。
         if (credentialSettled.status === 'rejected') throw credentialSettled.reason;
         const credentialMode = credentialSettled.value;
         const authInjection =
@@ -192,8 +172,6 @@ export function createCodexSpawnConfig(ports: {
           ? restrictCodexRoutesToGuestProvider(deriveCodexCustomProviderRoutes(getActiveCatalog()), guestProviderId)
           : [];
 
-        // 这个点在 CodexAgent.createHost() 内。返回的 codexProxyActive 会被冻到 AppServerHost 实例上,
-        // 后续 startSession 只读 host 自己的事实,不再 live 读全局 flag。
         if (usesScopedProxy) {
           await ensureCodexCustomContextProxyReady(
             scopedProxyKey,
@@ -202,7 +180,6 @@ export function createCodexSpawnConfig(ports: {
             guestProviderId,
             guestSessionId,
           );
-          // 受邀者不走「proxy 不可用时直连网关」的退路：那条路不经受邀者守门。
           if (guestProviderId && !isCodexCustomContextProxyHandleReady(scopedProxyKey)) {
             await releaseCodexCustomContextProxy(scopedProxyKey);
             const error = new Error('shared-provider Codex host requires the local proxy, but the proxy is not ready');
@@ -227,14 +204,12 @@ export function createCodexSpawnConfig(ports: {
                 ? 'Codex OAuth mode requires the local proxy, but the proxy is not ready'
                 : 'Codex gateway mode requires the local proxy, but the proxy is not ready',
           );
-          // Route materialization must not be swallowed as an optional MCP failure.
           (error as { codexSpawnConfigFatal?: boolean }).codexSpawnConfigFatal = true;
           if (usesScopedProxy) {
             await releaseCodexCustomContextProxy(scopedProxyKey);
           }
           throw error;
         }
-        // Every local host freezes proxy routing, including gateway-key hosts.
         const endpoint = usesScopedProxy
           ? getCodexCustomContextProxyEndpoint(scopedProxyKey)
           : usesIsolatedProxy
@@ -247,8 +222,6 @@ export function createCodexSpawnConfig(ports: {
               ? deriveCodexCustomProviderRoutes(getActiveCatalog())
               : [];
         if (!usesIsolatedProxy) {
-          // The proxy must follow the exact capability/routing snapshot frozen into
-          // this task Host, not the catalog that may already be ahead during a busy restart.
           setCodexAppliedCustomProviderRoutes(codexCustomProviderRoutes);
         }
         const codexCustomProviderSpawn = buildCodexCustomProviderArgs(
@@ -354,8 +327,6 @@ export function createCodexSpawnConfig(ports: {
           ? registerCodexScopedCustomProviderRoutes(scopedProxyKey, codexCustomProviderRoutes)
           : undefined;
         return {
-          // 默认不碰 Codex 原生 Sol/Terra 调配。用户开启智能调配后才为这个本地
-          // app-server 冻结扩展目录与逐模型 Provider 路由。
           extraArgs: [
             ...mcpExtraArgs,
             ...(!isReview && !ctx.remoteHostId
@@ -392,7 +363,6 @@ export function createCodexSpawnConfig(ports: {
             ? { codexCindyRemoteCompactionProviderId: CODEX_CINDY_COMPACT_PROVIDER_ID,
                 codexLocalCompactionProviderId: CODEX_SUMMARY_COMPACT_PROVIDER_ID }
             : {}),
-          // oauth spawn 额外定义订阅直连 identity；Cindy codex/* 使用上面的 HTTP identity。
           ...(useOAuthBearer && ready
             ? { codexRemoteCompactionProviderId: CODEX_OPENAI_COMPACT_PROVIDER_ID }
             : {}),
@@ -409,7 +379,6 @@ export function createCodexSpawnConfig(ports: {
       };
 }
 
-/** Host reuse follows the same frozen smart-subagent catalog as startup. */
 export function createCodexRoutingSignature(listProviders: () => Promise<ProviderView[]>): NonNullable<AgentDeps['resolveCodexSubagentRoutingSignature']> {
   return async (_providers, ctx) => {
     const settings = readSubagentModelSettings();
