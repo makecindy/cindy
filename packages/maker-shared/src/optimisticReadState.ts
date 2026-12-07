@@ -759,6 +759,7 @@ export interface PendingRemoteAttentionReplay {
   intent: RemoteAttentionReadIntent;
   /** Incoming-activity epoch captured when the user marked read; changes supersede replay. */
   incomingEpoch?: number;
+  receiptVersion?: number;
 }
 
 export interface PendingRemoteScheduleReadReplay {
@@ -772,7 +773,7 @@ export interface PendingRemoteScheduleReadReplay {
 
 export interface PendingRemoteReadQueue {
   /** Queues a remote session attention clear for replay on reconnect; merges strongest intent. */
-  enqueueAttention(deviceId: string, sessionId: string, intent: RemoteAttentionReadIntent, incomingEpoch?: number): void;
+  enqueueAttention(deviceId: string, sessionId: string, intent: RemoteAttentionReadIntent, incomingEpoch?: number, receiptVersion?: number): void;
   /** Removes a queued attention clear (e.g., settled, superseded by newer turn, or session deleted). */
   clearAttention(deviceId: string, sessionId: string, receiptId?: number): boolean;
   isCurrentAttention(deviceId: string, sessionId: string, receiptId: number): boolean;
@@ -809,6 +810,7 @@ interface RemoteAttentionQueueItem<Owner> {
   sessionId: string;
   intent: RemoteAttentionReadIntent;
   incomingEpoch?: number;
+  receiptVersion?: number;
   touchedAt: number;
 }
 
@@ -868,6 +870,7 @@ export function createPendingRemoteReadQueue<Owner>(owners: {
     sessionId: string,
     intent: RemoteAttentionReadIntent,
     incomingEpoch?: number,
+    receiptVersion?: number,
   ): void {
     if (!deviceId || !sessionId) return;
     pruneOwners();
@@ -883,6 +886,7 @@ export function createPendingRemoteReadQueue<Owner>(owners: {
       sessionId,
       intent: mergedIntent,
       incomingEpoch: incomingEpoch ?? (sameEpoch ? prev?.incomingEpoch : undefined),
+      receiptVersion,
       touchedAt: ++touchCounter,
     });
     if (attentionQueue.size > MAX_REMOTE_READ_ENTRIES) {
@@ -1032,6 +1036,7 @@ export function createPendingRemoteReadQueue<Owner>(owners: {
           sessionId: item.sessionId,
           intent: item.intent,
           incomingEpoch: item.incomingEpoch,
+          ...(item.receiptVersion !== undefined ? { receiptVersion: item.receiptVersion } : {}),
         });
       }
     }

@@ -553,6 +553,54 @@ describe('clearSystemSessionAttention 的远程路由', () => {
       vi.useRealTimers();
     }
   });
+
+  it('ignores a late permanent rejection after a second clear of the same completion', async () => {
+    seedRemote();
+    const completed = { sessionId: 'rs1', phase: 'completed', attention: true, compactDetail: 'Done', completionToken: 'overlap' };
+    applyRemoteSessionActivity('dev1', completed);
+    let rejectFirst!: (error: Error) => void;
+    let resolveSecond!: () => void;
+    deviceLinkInvokeMock
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectFirst = reject; }))
+      .mockImplementationOnce(() => new Promise(resolve => { resolveSecond = resolve; }));
+    try {
+      clearSystemSessionAttention('rs1', 'explicit');
+      clearSystemSessionAttention('rs1', 'explicit');
+      rejectFirst(new Error('PERMISSION_DENIED'));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(getRemoteSessionActivity('rs1', 'dev1')).toBeUndefined();
+      resolveSecond();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      applyRemoteSessionActivity('dev1', completed);
+      expect(getRemoteSessionActivity('rs1', 'dev1')).toBeUndefined();
+    } finally {
+      resolveSecond?.();
+      removeRemoteSessionActivityEntry('rs1', 'dev1');
+    }
+  });
+
+  it('keeps an admitted passive receipt queued when another passive clear arrives without an origin', async () => {
+    vi.useFakeTimers();
+    try {
+      seedRemote();
+      setRemoteReceiptDisplayReady('rs1', true);
+      deviceLinkInvokeMock.mockRejectedValue(new Error('[DEVICE_OFFLINE] target offline'));
+      clearSystemSessionAttention('rs1');
+      noteRemoteSessionSyncCompleted('rs1', noteRemoteSessionSyncStarted('rs1'));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(deviceLinkInvokeMock).toHaveBeenCalledWith('dev1', 'notification:clear-session-attention', ['rs1', 'passive']);
+      remoteProjectsStore.setDeviceSessions('dev1', 'Dev', []);
+      clearSystemSessionAttention('rs1');
+      setRemoteReceiptDisplayReady('rs1', false);
+      deviceLinkInvokeMock.mockClear();
+      deviceLinkInvokeMock.mockResolvedValue(undefined);
+      seedRemote();
+      flushPendingRemoteReceiptsForDevice('dev1');
+      expect(deviceLinkInvokeMock).toHaveBeenCalledExactlyOnceWith('dev1', 'notification:clear-session-attention', ['rs1', 'passive']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 // 测试价值

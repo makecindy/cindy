@@ -14,6 +14,7 @@ import { isWorktreeChannelNotAllowedError } from '@/session/newSessionWorktree';
 import {
   clearMobileRemoteAttentionReplay,
   enqueueMobileRemoteAttentionReplay,
+  isMobileRemoteAttentionReceiptCurrent,
 } from './remoteReadReplay';
 import { SimpleStackHeader, usesNativeStackHeader } from '@/platform/chrome/SimpleStackHeader';
 import { useGuardedBack } from '@/utils/useGuardedBack';
@@ -103,32 +104,33 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
       const optimistic = remoteSessionStore.acknowledgeSessionAttentionOptimistically?.(targetSessionId, 'passive');
       const hasEpochApi = typeof remoteSessionStore.getSessionActivityIncomingEpoch === 'function';
       const incomingEpoch = optimistic?.incomingEpoch;
-      void withTransientRemoteRetry(() => {
+      const receiptVersion = optimistic?.receiptVersion;
+      const isCurrent = () => {
         const activityUnchanged = hasEpochApi && incomingEpoch !== undefined
-          ? remoteSessionStore.getSessionActivityIncomingEpoch(targetSessionId) === incomingEpoch
+          ? isMobileRemoteAttentionReceiptCurrent(targetSessionId, incomingEpoch, receiptVersion)
           : remoteSessionStore.getSessionLiveActivity(targetSessionId, targetDeviceId) === attention;
-        if (!isMobileAuthOwnerCurrent(owner) || !activityUnchanged)
-          throw new Error('RECEIPT_SUPERSEDED');
+        return isMobileAuthOwnerCurrent(owner) && activityUnchanged;
+      };
+      void withTransientRemoteRetry(() => {
+        if (!isCurrent()) throw new Error('RECEIPT_SUPERSEDED');
         return maker.clearSessionAttention(targetSessionId, 'passive');
       })
         .then(() => {
-          if (!isMobileAuthOwnerCurrent(owner)) return;
-          clearMobileRemoteAttentionReplay(targetDeviceId, targetSessionId, 'passive', incomingEpoch);
-          remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(targetSessionId, incomingEpoch);
+          if (!isCurrent()) return;
+          clearMobileRemoteAttentionReplay(targetDeviceId, targetSessionId, 'passive', incomingEpoch, receiptVersion);
+          remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(targetSessionId, incomingEpoch, receiptVersion);
         })
         .catch((err) => {
-          if (!isMobileAuthOwnerCurrent(owner)) return;
-          if (String(err).includes('RECEIPT_SUPERSEDED')) return;
+          if (!isCurrent()) return;
           if (isTransientRemoteError(err)) {
-            enqueueMobileRemoteAttentionReplay(targetDeviceId, targetSessionId, 'passive', incomingEpoch);
+            enqueueMobileRemoteAttentionReplay(targetDeviceId, targetSessionId, 'passive', incomingEpoch, receiptVersion);
             return;
           }
-          if (incomingEpoch !== undefined && remoteSessionStore.getSessionActivityIncomingEpoch?.(targetSessionId) !== incomingEpoch) return;
           rejectedReceipt.current = { owner, key: receiptKey, epoch: incomingEpoch ?? 0 };
           if (isWorktreeChannelNotAllowedError(err)) {
-            remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(targetSessionId, incomingEpoch);
+            remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(targetSessionId, incomingEpoch, receiptVersion);
           } else if (optimistic?.cleared && incomingEpoch !== undefined) {
-            remoteSessionStore.revertOptimisticSessionAttention?.(targetSessionId, incomingEpoch);
+            remoteSessionStore.revertOptimisticSessionAttention?.(targetSessionId, incomingEpoch, receiptVersion);
           }
         });
     }, 200);

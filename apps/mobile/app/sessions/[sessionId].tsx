@@ -817,6 +817,7 @@ import {
   clearMobileRemoteAttentionReplay,
   confirmMobileScheduleRunRead,
   enqueueMobileRemoteAttentionReplay,
+  isMobileRemoteAttentionReceiptCurrent,
   markMobileScheduleRunsReadOptimistically,
   revertMobileScheduleRunRead,
 } from '@/session/remoteReadReplay';
@@ -2835,48 +2836,38 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (permanent?.key === ackKey && permanent.epoch === incomingEpoch && isMobileAuthOwnerCurrent(permanent.owner)) return undefined;
       const timer = setTimeout(() => {
         if (!isMobileAuthOwnerCurrent(owner)) return;
-        // 门槛代号快照:退避重试期间 liveAttention 上升沿会递增代号——旧回执不得在
-        // 重试成功时清掉重试窗口内新完成 turn 的未读,每次尝试前核对,不一致即中止
-        // (抛非瞬态标记终止退避);中止后不落 ack key,等新一轮门槛 + dwell 重新回执。
         const gateGenAtFire = readAckGateGenRef.current;
         // Record ackKey before optimistic clear flips liveAttention (true→false),
         // preventing useFocusEffect from scheduling a duplicate timer while this RPC is in flight.
         lastAckKeyRef.current = ackKey;
         const optimistic = remoteSessionStore.acknowledgeSessionAttentionOptimistically?.(sessionId, 'explicit')
-          ?? { cleared: false, previous: null, incomingEpoch: remoteSessionStore.getSessionActivityIncomingEpoch?.(sessionId) ?? 0 };
+          ?? { cleared: false, incomingEpoch: remoteSessionStore.getSessionActivityIncomingEpoch?.(sessionId) ?? 0, receiptVersion: undefined };
+        const { incomingEpoch, receiptVersion } = optimistic;
+        const isCurrent = () => isMobileAuthOwnerCurrent(owner)
+          && isMobileRemoteAttentionReceiptCurrent(sessionId, incomingEpoch, receiptVersion);
         void withTransientRemoteRetry(() => {
-          if (!isMobileAuthOwnerCurrent(owner)) {
-            throw new Error('OWNER_CHANGED');
-          }
-          if (readAckGateGenRef.current !== gateGenAtFire
-            || (remoteSessionStore.getSessionActivityIncomingEpoch?.(sessionId) ?? 0) !== optimistic.incomingEpoch) {
-            throw new Error('RECEIPT_SUPERSEDED');
-          }
+          if (!isCurrent()) throw new Error('RECEIPT_SUPERSEDED');
           return maker.clearSessionAttention(sessionId, 'explicit');
         })
           .then(() => {
-            if (!isMobileAuthOwnerCurrent(owner)) return;
-            clearMobileRemoteAttentionReplay(deviceId, sessionId, 'explicit', optimistic.incomingEpoch);
-            remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(sessionId, optimistic.incomingEpoch);
-            if (readAckGateGenRef.current === gateGenAtFire) lastAckKeyRef.current = ackKey;
+            if (!isCurrent()) return;
+            clearMobileRemoteAttentionReplay(deviceId, sessionId, 'explicit', incomingEpoch, receiptVersion);
+            remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(sessionId, incomingEpoch, receiptVersion);
           })
           .catch((err) => {
-            if (!isMobileAuthOwnerCurrent(owner)) return;
-            if (String(err).includes('RECEIPT_SUPERSEDED')) {
-              if (lastAckKeyRef.current === ackKey) lastAckKeyRef.current = null;
-              return;
-            }
+            if (!isCurrent()) return;
             if (isTransientRemoteError(err)) {
-              if (readAckGateGenRef.current === gateGenAtFire) {
-                enqueueMobileRemoteAttentionReplay(deviceId, sessionId, 'explicit', optimistic.incomingEpoch);
-              }
+              enqueueMobileRemoteAttentionReplay(deviceId, sessionId, 'explicit', incomingEpoch, receiptVersion);
               return;
             }
-            permanentReadFailureRef.current = { owner, key: ackKey, epoch: optimistic.incomingEpoch };
-            if (optimistic.cleared && !isWorktreeChannelNotAllowedError(err)) {
-              remoteSessionStore.revertOptimisticSessionAttention?.(sessionId, optimistic.incomingEpoch);
+            if (readAckGateGenRef.current === gateGenAtFire) {
+              permanentReadFailureRef.current = { owner, key: ackKey, epoch: incomingEpoch };
             }
-            lastAckKeyRef.current = ackKey;
+            if (isWorktreeChannelNotAllowedError(err)) {
+              remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(sessionId, incomingEpoch, receiptVersion);
+            } else if (optimistic.cleared) {
+              remoteSessionStore.revertOptimisticSessionAttention?.(sessionId, incomingEpoch, receiptVersion);
+            }
           });
       }, SESSION_READ_ACK_DWELL_MS);
       return () => clearTimeout(timer);

@@ -53,24 +53,31 @@ function isRetryableReadError(error: unknown): boolean {
   return isTransientRemoteError(error) || isOfflineInboxTransientError(error);
 }
 
+export function isMobileRemoteAttentionReceiptCurrent(sessionId: string, incomingEpoch: number, receiptVersion?: number): boolean {
+  return remoteSessionStore.isSessionAttentionReceiptCurrent?.(sessionId, incomingEpoch, receiptVersion)
+    ?? (remoteSessionStore.getSessionActivityIncomingEpoch?.(sessionId) ?? 0) === incomingEpoch;
+}
+
 export function enqueueMobileRemoteAttentionReplay(
   deviceId: string,
   sessionId: string,
   intent: RemoteAttentionReadIntent,
   incomingEpoch?: number,
+  receiptVersion?: number,
 ): void {
   if (!deviceId || !sessionId) return;
   const currentEpoch = remoteSessionStore.getSessionActivityIncomingEpoch?.(sessionId) ?? 0;
-  if (incomingEpoch !== undefined && incomingEpoch !== currentEpoch) return;
+  if (!isMobileRemoteAttentionReceiptCurrent(sessionId, incomingEpoch ?? currentEpoch, receiptVersion)) return;
   trackedDevices.add(deviceId);
   if (activeReplaysByDevice.has(deviceId)) replayNeededByDevice.add(deviceId);
-  remoteReadQueue.enqueueAttention(deviceId, sessionId, intent, currentEpoch);
+  remoteReadQueue.enqueueAttention(deviceId, sessionId, intent, currentEpoch, receiptVersion);
 }
 
-export function clearMobileRemoteAttentionReplay(deviceId: string, sessionId: string, intent: RemoteAttentionReadIntent, incomingEpoch?: number): void {
+export function clearMobileRemoteAttentionReplay(deviceId: string, sessionId: string, intent: RemoteAttentionReadIntent, incomingEpoch?: number, receiptVersion?: number): void {
   if (!deviceId || !sessionId) return;
   const queued = remoteReadQueue.getPendingAttention(deviceId).find(entry => entry.sessionId === sessionId);
-  if (!queued || queued.incomingEpoch !== incomingEpoch || (queued.intent === 'explicit' && intent === 'passive')) return;
+  if (!queued || queued.incomingEpoch !== incomingEpoch || queued.receiptVersion !== receiptVersion
+    || (queued.intent === 'explicit' && intent === 'passive')) return;
   remoteReadQueue.clearAttention(deviceId, sessionId, queued.receiptId);
 }
 
@@ -270,7 +277,9 @@ export function replayMobilePendingRemoteReadsForDevice(params: {
       const settle = () => remoteReadQueue.clearAttention(deviceId, sessionId, receiptId);
       if (!isQueued()) continue;
       const currentEpoch = remoteSessionStore.getSessionActivityIncomingEpoch?.(entry.sessionId) ?? 0;
-      if (entry.incomingEpoch !== undefined && currentEpoch !== entry.incomingEpoch) {
+      const incomingEpoch = entry.incomingEpoch ?? currentEpoch;
+      const isCurrent = () => isMobileRemoteAttentionReceiptCurrent(sessionId, incomingEpoch, entry.receiptVersion);
+      if (!isCurrent()) {
         settle();
         continue;
       }
@@ -282,23 +291,22 @@ export function replayMobilePendingRemoteReadsForDevice(params: {
           {
             preSend: () => {
               if (!valid()) throw new Error('OWNER_CHANGED');
-              const liveEpoch = remoteSessionStore.getSessionActivityIncomingEpoch?.(entry.sessionId) ?? 0;
-              if (!isQueued() || (entry.incomingEpoch !== undefined && liveEpoch !== entry.incomingEpoch)) {
+              if (!isQueued() || !isCurrent()) {
                 throw new Error('RECEIPT_SUPERSEDED');
               }
             },
           },
         );
         if (!valid()) return;
-        if (settle()) remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(sessionId, entry.incomingEpoch);
+        if (settle()) remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(sessionId, incomingEpoch, entry.receiptVersion);
       } catch (error) {
         if (!valid() || (error instanceof Error && error.message === 'OWNER_CHANGED')) return;
         if (String(error).includes('RECEIPT_SUPERSEDED')) {
           settle();
         } else if (isWorktreeChannelNotAllowedError(error)) {
-          if (settle()) remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(sessionId, entry.incomingEpoch);
+          if (settle()) remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(sessionId, incomingEpoch, entry.receiptVersion);
         } else if (!isRetryableReadError(error) && settle()) {
-          remoteSessionStore.revertOptimisticSessionAttention?.(sessionId, entry.incomingEpoch ?? currentEpoch);
+          remoteSessionStore.revertOptimisticSessionAttention?.(sessionId, incomingEpoch, entry.receiptVersion);
         }
       }
     }

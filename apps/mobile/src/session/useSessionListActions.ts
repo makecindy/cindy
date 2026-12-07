@@ -54,6 +54,7 @@ import {
   clearMobileRemoteAttentionReplay,
   confirmMobileScheduleRunRead,
   enqueueMobileRemoteAttentionReplay,
+  isMobileRemoteAttentionReceiptCurrent,
   markMobileScheduleRunsReadOptimistically,
   revertMobileScheduleRunRead,
 } from '@/session/remoteReadReplay';
@@ -792,16 +793,17 @@ export function useSessionListActions(options?: {
     const activityAtSwipe = remoteSessionStore.getSessionLiveActivity(session.id);
     const runAtSwipe = remoteSessionStore.getSessionRunStatus(session.id);
     const optimistic = remoteSessionStore.acknowledgeSessionAttentionOptimistically?.(session.id, 'explicit')
-      ?? { cleared: false, previous: activityAtSwipe, incomingEpoch: remoteSessionStore.getSessionActivityIncomingEpoch?.(session.id) ?? 0 };
-    const incomingEpochAtSwipe = optimistic.incomingEpoch;
+      ?? { cleared: false, incomingEpoch: remoteSessionStore.getSessionActivityIncomingEpoch?.(session.id) ?? 0, receiptVersion: undefined };
+    const { incomingEpoch: incomingEpochAtSwipe, receiptVersion } = optimistic;
     const cachedRunIds = options?.cachedUnreadRunIds ?? [];
     const mayHaveSchedules = sessionMayHaveScheduleRuns(devices.rpcDeviceId, session.id, session.source);
     const superseded = new Error('RECEIPT_SUPERSEDED');
     const isCurrent = () => isMobileAuthOwnerCurrent(owner)
       && (remoteSessionStore.getSessionActivityIncomingEpoch?.(session.id) ?? incomingEpochAtSwipe) === incomingEpochAtSwipe
       && remoteSessionStore.getSessionRunStatus(session.id) === runAtSwipe;
+    const isAttentionCurrent = () => isMobileRemoteAttentionReceiptCurrent(session.id, incomingEpochAtSwipe, receiptVersion);
     if (options?.allowOfflineQueue && isSessionHostOffline(session)) {
-      enqueueMobileRemoteAttentionReplay(devices.rpcDeviceId, session.id, 'explicit', incomingEpochAtSwipe);
+      enqueueMobileRemoteAttentionReplay(devices.rpcDeviceId, session.id, 'explicit', incomingEpochAtSwipe, receiptVersion);
       if (mayHaveSchedules || cachedRunIds.length > 0) {
         markMobileScheduleRunsReadOptimistically(devices.rpcDeviceId, session.id, cachedRunIds, {
           pendingReplay: true,
@@ -830,7 +832,7 @@ export function useSessionListActions(options?: {
             ? {
                 preSend: () => {
                   // Recheck after reconnect/backpressure. A new run invalidates even an identical completion label.
-                  if (!isCurrent()) throw superseded;
+                  if (!isCurrent() || (channel === 'notification:clear-session-attention' && !isAttentionCurrent())) throw superseded;
                 },
                 onRequestWritten: () => {
                   if (!scheduleReadFailed) onDispatched();
@@ -839,7 +841,7 @@ export function useSessionListActions(options?: {
             : {
                 preSend: () => {
                   // Recheck after reconnect/backpressure. A new run invalidates even an identical completion label.
-                  if (!isCurrent()) throw superseded;
+                  if (!isCurrent() || (channel === 'notification:clear-session-attention' && !isAttentionCurrent())) throw superseded;
                 },
               },
         ),
@@ -866,11 +868,15 @@ export function useSessionListActions(options?: {
         if (err === superseded || !isWorktreeChannelNotAllowedError(err)) throw err;
         attentionSucceeded = true;
       });
-    return Promise.all([scheduleRead, attentionRead]).then(
+    return Promise.allSettled([scheduleRead, attentionRead]).then(([schedule, attention]) => {
+      if (attention.status === 'rejected') throw attention.reason;
+      if (schedule.status === 'rejected') throw schedule.reason;
+      return [schedule.value] as const;
+    }).then(
       ([markedRunIds]) => {
         if (!isMobileAuthOwnerCurrent(owner)) return false;
-        clearMobileRemoteAttentionReplay(devices.rpcDeviceId, session.id, 'explicit', incomingEpochAtSwipe);
-        remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(session.id, incomingEpochAtSwipe);
+        clearMobileRemoteAttentionReplay(devices.rpcDeviceId, session.id, 'explicit', incomingEpochAtSwipe, receiptVersion);
+        remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(session.id, incomingEpochAtSwipe, receiptVersion);
         for (const runId of markedRunIds ?? []) {
           confirmMobileScheduleRunRead(devices.rpcDeviceId, runId);
         }
@@ -896,14 +902,14 @@ export function useSessionListActions(options?: {
           return false;
         }
         if (attentionSucceeded) {
-          clearMobileRemoteAttentionReplay(devices.rpcDeviceId, session.id, 'explicit', incomingEpochAtSwipe);
-          remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(session.id, incomingEpochAtSwipe);
+          clearMobileRemoteAttentionReplay(devices.rpcDeviceId, session.id, 'explicit', incomingEpochAtSwipe, receiptVersion);
+          remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(session.id, incomingEpochAtSwipe, receiptVersion);
         }
         if (options?.allowOfflineQueue && (isTransientRemoteError(err) || isOfflineInboxTransientError(err))) {
           // Keep the optimistic local clear and replay only the parts that actually failed transiently.
           if (isCurrent()) {
             if (!attentionSucceeded) {
-              enqueueMobileRemoteAttentionReplay(devices.rpcDeviceId, session.id, 'explicit', incomingEpochAtSwipe);
+              enqueueMobileRemoteAttentionReplay(devices.rpcDeviceId, session.id, 'explicit', incomingEpochAtSwipe, receiptVersion);
             }
             if (!scheduleSucceeded && (scheduleReadFailed || cachedRunIds.length > 0)) {
               markMobileScheduleRunsReadOptimistically(devices.rpcDeviceId, session.id, cachedRunIds, {
@@ -916,7 +922,7 @@ export function useSessionListActions(options?: {
           return true;
         }
         if (optimistic.cleared && !attentionSucceeded) {
-          remoteSessionStore.revertOptimisticSessionAttention?.(session.id, incomingEpochAtSwipe);
+          remoteSessionStore.revertOptimisticSessionAttention?.(session.id, incomingEpochAtSwipe, receiptVersion);
         }
         if (!scheduleSucceeded) {
           for (const runId of cachedRunIds) {

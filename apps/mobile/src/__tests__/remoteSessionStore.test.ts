@@ -7853,7 +7853,7 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
       completionToken: 'tok-2',
     });
     const cleared2 = remoteSessionStore.acknowledgeSessionAttentionOptimistically('s1', 'explicit');
-    remoteSessionStore.confirmOptimisticSessionAttentionCleared('s1', cleared2.incomingEpoch);
+    remoteSessionStore.confirmOptimisticSessionAttentionCleared('s1', cleared2.incomingEpoch, cleared2.receiptVersion);
     // Matching tok-2 session:activity push is still suppressed...
     remoteSessionStore.applySessionActivity('dev-1', {
       sessionId: 's1',
@@ -7870,5 +7870,28 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
       sessions: [{ sessionId: 's1', isTurnRunning: false, activityPhase: 'completed', activityAttention: true }],
     }, resumeEpoch);
     expect(remoteSessionStore.getSessionLiveActivity('s1')).toMatchObject({ phase: 'completed', attention: true });
+  });
+
+  it.each(['accepted', 'rejected'] as const)('settles overlapping receipts for the same completion only once (%s)', outcome => {
+    remoteSessionStore.setDeviceSessions('dev-1', 'Host', [session('s1')]);
+    remoteSessionStore.applySessionActivity('dev-1', {
+      sessionId: 's1', phase: 'completed', attention: true, compactDetail: 'Done', completionToken: 'overlap',
+    });
+    const first = remoteSessionStore.acknowledgeSessionAttentionOptimistically('s1', 'passive');
+    const second = remoteSessionStore.acknowledgeSessionAttentionOptimistically('s1', 'explicit');
+    expect(first.incomingEpoch).toBe(second.incomingEpoch);
+    expect(first.receiptVersion).not.toBe(second.receiptVersion);
+    remoteSessionStore.revertOptimisticSessionAttention('s1', first.incomingEpoch, first.receiptVersion);
+    remoteSessionStore.confirmOptimisticSessionAttentionCleared('s1', first.incomingEpoch, first.receiptVersion);
+    expect(remoteSessionStore.getSessionLiveActivity('s1')).toBeNull();
+    expect(remoteSessionStore.isSessionAttentionReceiptCurrent('s1', second.incomingEpoch, second.receiptVersion)).toBe(true);
+    if (outcome === 'accepted') {
+      remoteSessionStore.confirmOptimisticSessionAttentionCleared('s1', second.incomingEpoch, second.receiptVersion);
+      remoteSessionStore.revertOptimisticSessionAttention('s1', second.incomingEpoch, second.receiptVersion);
+      expect(remoteSessionStore.getSessionLiveActivity('s1')).toBeNull();
+    } else {
+      remoteSessionStore.revertOptimisticSessionAttention('s1', second.incomingEpoch, second.receiptVersion);
+      expect(remoteSessionStore.getSessionLiveActivity('s1')).toMatchObject({ attention: true, completionToken: 'overlap' });
+    }
   });
 });

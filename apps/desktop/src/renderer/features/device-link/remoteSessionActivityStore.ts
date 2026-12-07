@@ -146,7 +146,7 @@ export function acknowledgeRemoteSessionActivity(
     activityByDevice.get(deviceId)!.set(sessionId, { ...current, attention: false });
     emit(deviceId, sessionId);
   }
-  if (!receipt || receipt.confirmed) return undefined;
+  if (!receipt || receipt.confirmed || (receipt.phase === 'error' && intent === 'passive')) return undefined;
   const expected = receipt;
   return accepted => {
     if (suppressedByDevice.get(deviceId)?.get(sessionId) !== expected || expected.confirmed) return;

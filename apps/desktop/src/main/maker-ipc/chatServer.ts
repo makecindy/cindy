@@ -281,15 +281,15 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
    * has one again; a full group read refreshes it for free (bot-group-chat.md「群里显示什么」第 2 条).
    */
   const rowMainChat = new Map<string, { historyGeneration?: string; page: Promise<Message[]> }>();
-  const mainChatForRow = (roomId: string, s: Snapshot, read: () => Promise<Message[]>): Promise<Message[]> => {
+  const mainChatForRow = (roomId: string, s: Snapshot, historyGeneration: string | undefined, read: () => Promise<Message[]>): Promise<Message[]> => {
     if (!s.messages.length || botGroupListMessage(s.messages)) { rowMainChat.delete(roomId); return Promise.resolve([]); }
     let entry = rowMainChat.get(roomId);
-    if (!entry || entry.historyGeneration !== s.cacheGeneration) {
+    if (!entry || entry.historyGeneration !== historyGeneration) {
       const page = read().catch(() => {
         if (rowMainChat.get(roomId)?.page === page) rowMainChat.delete(roomId);
         return [] as Message[];
       });
-      entry = { historyGeneration: s.cacheGeneration, page };
+      entry = { historyGeneration, page };
       rowMainChat.set(roomId, entry);
       if (rowMainChat.size > 64) rowMainChat.delete(rowMainChat.keys().next().value!);
     }
@@ -2633,7 +2633,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       mainChat = fullPage;
     } else if (!direct) {
       const rowQuery = new URLSearchParams({ limit: '20' });
-      mainChat = await mainChatForRow(roomId, s, () => history()?.page<Message>(roomId, rowQuery) ?? readChatMessages(backgroundApi, roomId, rowQuery));
+      mainChat = await mainChatForRow(roomId, s, cacheGeneration, () => history()?.page<Message>(roomId, rowQuery) ?? readChatMessages(backgroundApi, roomId, rowQuery));
     }
     if (cacheGeneration && history()?.generation(roomId) !== cacheGeneration) {
       if (attempt >= 2) throw new Error('CHAT_HISTORY_CHANGED');

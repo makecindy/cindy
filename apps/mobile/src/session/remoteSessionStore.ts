@@ -777,10 +777,12 @@ const sessionLiveActivity = new Map<string, RemoteSessionLiveActivity>();
 /** Optimistic local terminal-attention suppressions so stale host replays cannot resurrect dots. */
 type StoredSessionActivitySuppression = OptimisticRemoteAttentionSuppression & {
   confirmed: boolean;
+  receiptVersion: number;
   previous: RemoteSessionLiveActivity;
   sessionMarker?: string;
 };
 const suppressedSessionActivity = new Map<string, StoredSessionActivitySuppression>();
+let nextSessionAttentionReceiptVersion = 0;
 function readSessionActivityMarker(sessionId: string): string | undefined {
   const deviceId = sessionDeviceIndex.get(sessionId);
   const shard = deviceId ? shards.get(deviceId) : undefined;
@@ -4356,7 +4358,7 @@ export const remoteSessionStore = {
   acknowledgeSessionAttentionOptimistically(
     sessionId: string,
     intent: RemoteAttentionReadIntent,
-  ): { cleared: boolean; previous: RemoteSessionLiveActivity | null; incomingEpoch: number } {
+  ): { cleared: boolean; previous: RemoteSessionLiveActivity | null; incomingEpoch: number; receiptVersion?: number } {
     const incomingEpoch = sessionActivityIncomingEpochs.get(sessionId) ?? 0;
     const previous = sessionLiveActivity.get(sessionId) ?? null;
     const suppression = createRemoteAttentionSuppression(
@@ -4364,13 +4366,21 @@ export const remoteSessionStore = {
       intent,
     );
     if (!suppression || !previous) {
+      const existing = suppressedSessionActivity.get(sessionId);
+      if (existing && !existing.confirmed && (existing.phase !== 'error' || intent === 'explicit')) {
+        const receiptVersion = ++nextSessionAttentionReceiptVersion;
+        suppressedSessionActivity.set(sessionId, { ...existing, receiptVersion });
+        return { cleared: true, previous: existing.previous, incomingEpoch, receiptVersion };
+      }
       return { cleared: false, previous, incomingEpoch };
     }
     // Fence any in-flight `maker:list-active` snapshot started before this local clear.
     markSessionMakerActivity(sessionId);
+    const receiptVersion = ++nextSessionAttentionReceiptVersion;
     suppressedSessionActivity.set(sessionId, {
       ...suppression,
       confirmed: false,
+      receiptVersion,
       previous,
       sessionMarker: readSessionActivityMarker(sessionId),
     });
@@ -4378,17 +4388,24 @@ export const remoteSessionStore = {
       ? writeSessionLiveActivity(sessionId, { ...previous, attention: false })
       : deleteSessionLiveActivity(sessionId);
     if (changed) emit();
-    return { cleared: true, previous, incomingEpoch };
+    return { cleared: true, previous, incomingEpoch, receiptVersion };
+  },
+
+  isSessionAttentionReceiptCurrent(sessionId: string, incomingEpoch: number, receiptVersion?: number): boolean {
+    const suppression = suppressedSessionActivity.get(sessionId);
+    return (sessionActivityIncomingEpochs.get(sessionId) ?? 0) === incomingEpoch
+      && (suppression?.confirmed ? undefined : suppression?.receiptVersion) === receiptVersion;
   },
 
   /** Reverts a prior optimistic attention clear on permanent failure if no newer incoming activity arrived. */
   revertOptimisticSessionAttention(
     sessionId: string,
     expectedIncomingEpoch: number,
+    receiptVersion?: number,
   ): void {
     if ((sessionActivityIncomingEpochs.get(sessionId) ?? 0) !== expectedIncomingEpoch) return;
     const suppression = suppressedSessionActivity.get(sessionId);
-    if (!suppression || suppression.confirmed) return;
+    if (!suppression || suppression.confirmed || suppression.receiptVersion !== receiptVersion) return;
     suppressedSessionActivity.delete(sessionId);
     if (writeSessionLiveActivity(sessionId, suppression.previous)) emit();
   },
@@ -4402,6 +4419,7 @@ export const remoteSessionStore = {
   confirmOptimisticSessionAttentionCleared(
     sessionId: string,
     expectedIncomingEpoch?: number,
+    receiptVersion?: number,
   ): void {
     if (
       expectedIncomingEpoch !== undefined
@@ -4410,7 +4428,7 @@ export const remoteSessionStore = {
       return;
     }
     const existing = suppressedSessionActivity.get(sessionId);
-    if (!existing) return;
+    if (!existing || existing.receiptVersion !== receiptVersion) return;
     if (!existing.completionToken) {
       suppressedSessionActivity.delete(sessionId);
     } else {

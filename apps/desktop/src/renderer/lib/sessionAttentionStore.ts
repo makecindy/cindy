@@ -203,7 +203,12 @@ const remoteReceiptSyncGens = new Map<string, RemoteReceiptSyncGen>();
 // (RECEIPT_SUPERSEDED)——否则重试成功会用旧回执清掉重试期间新产生的未读。
 const pendingActivitySigSeen = new Map<string, string>();
 const attentionEraBySession = new Map<string, number>();
-const inflightReceiptSessions = new Map<string, number>();
+const inflightReceiptSessions = new Map<string, {
+  deviceId: string;
+  era: number;
+  receiptClass: RemoteReceiptClass;
+  ownsSuppression: boolean;
+}>();
 
 const RECEIPT_SUPERSEDED = 'RECEIPT_SUPERSEDED';
 
@@ -349,6 +354,9 @@ function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass):
   const invoke = window.electronAPI?.deviceLink?.invoke;
   if (!invoke) return;
   const owner = getDataOwnerGeneration();
+  const active = inflightReceiptSessions.get(sessionId);
+  if (active?.ownsSuppression && active.deviceId === deviceId && active.era === attentionEraOf(sessionId)
+    && RECEIPT_CLASS_RANK[active.receiptClass] > RECEIPT_CLASS_RANK[receiptClass]) return;
   const wireIntent: AttentionClearIntent = receiptClass === 'passive' ? 'passive' : 'explicit';
   // Optimistically clear the remote terminal dot locally right away (0ms) so the sidebar
   // does not wait for the tunnel round-trip; stale host replays are suppressed by fingerprint
@@ -357,30 +365,31 @@ function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass):
   // 在飞登记 + era 快照:退避重试期间若被控端产生新未读(era 变化),下一次尝试前
   // 中止本回执(旧回执不得清掉重试窗口内新产生的未读),按降级语义重新入队。
   const eraAtSend = attentionEraOf(sessionId);
-  inflightReceiptSessions.set(sessionId, (inflightReceiptSessions.get(sessionId) ?? 0) + 1);
+  const attempt = { deviceId, era: eraAtSend, receiptClass, ownsSuppression: settleActivity !== undefined };
+  inflightReceiptSessions.set(sessionId, attempt);
   pendingActivitySigSeen.set(sessionId, remoteActivitySigOf(sessionId, deviceId));
-  const releaseInflight = (): void => {
-    const count = inflightReceiptSessions.get(sessionId) ?? 0;
-    if (count <= 1) inflightReceiptSessions.delete(sessionId);
-    else inflightReceiptSessions.set(sessionId, count - 1);
+  const isCurrentAttempt = (): boolean => isDataOwnerGenerationCurrent(owner)
+    && inflightReceiptSessions.get(sessionId) === attempt;
+  const releaseInflight = (): boolean => {
+    if (!isCurrentAttempt()) return false;
+    inflightReceiptSessions.delete(sessionId);
+    return true;
   };
   void withTransientRemoteRetry(() => {
     if (!isDataOwnerGenerationCurrent(owner)) {
       throw new Error('OWNER_CHANGED');
     }
-    if (attentionEraOf(sessionId) !== eraAtSend) {
+    if (!isCurrentAttempt() || attentionEraOf(sessionId) !== eraAtSend) {
       throw new Error(RECEIPT_SUPERSEDED);
     }
     return invoke(deviceId, 'notification:clear-session-attention', [sessionId, wireIntent]);
   }).then(
     () => {
-      if (!isDataOwnerGenerationCurrent(owner)) return;
-      releaseInflight();
+      if (!releaseInflight()) return;
       settleActivity?.(true);
     },
     (err) => {
-      if (!isDataOwnerGenerationCurrent(owner)) return;
-      releaseInflight();
+      if (!releaseInflight()) return;
       if (String(err).includes(RECEIPT_SUPERSEDED)) {
         // 新未读中止:降级为 passive 重新入队(与挂起期上升沿同规则),不覆盖期间
         // 已重新入队的更强条目。
@@ -397,16 +406,15 @@ function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass):
         return;
       }
       if (attentionEraOf(sessionId) !== eraAtSend) return;
-      // 恢复入队:不降级期间新入队的更强等级;releaseGen 保留已有值或 0(该回执出队
-      // 前已通过全部门槛,失败只是传输层,不应因恢复而重新抬高新鲜度门槛)。
+      // 同一代活动已通过展示门槛，传输失败不要求再次展示或同步。
       const prev = pendingRemoteReceipts.get(sessionId);
       pendingRemoteReceipts.set(sessionId, {
         receiptClass:
           prev && RECEIPT_CLASS_RANK[prev.receiptClass] > RECEIPT_CLASS_RANK[receiptClass]
             ? prev.receiptClass
             : receiptClass,
-        releaseGen: prev?.releaseGen ?? 0,
-        transportRetry: prev ? prev.transportRetry : true,
+        releaseGen: 0,
+        transportRetry: true,
       });
       // 不立即 flush:失败刚发生,等下一个触发点(重连 / sync 完成 / 新清点)再试。
     },
@@ -456,7 +464,8 @@ export function clearSystemSessionAttention(
       prev && RECEIPT_CLASS_RANK[prev.receiptClass] > RECEIPT_CLASS_RANK[receiptClass]
         ? prev.receiptClass
         : receiptClass,
-    releaseGen: Math.max(prev?.releaseGen ?? 0, releaseGen),
+    releaseGen: prev?.transportRetry ? prev.releaseGen : Math.max(prev?.releaseGen ?? 0, releaseGen),
+    transportRetry: prev?.transportRetry,
   });
   // 活动签名基线:入队时记录当前签名,否则之后的首个变化会被 `?? 当前值` 吞掉,
   // 旧 explicit 漏降级(覆盖「入队时无未读」与「入队时已未读、内容再更新」两类)。
