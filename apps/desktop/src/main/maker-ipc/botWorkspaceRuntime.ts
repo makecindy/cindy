@@ -71,7 +71,7 @@ export async function prepareBotWorkspaceRuntime(
     .where(eq(botSessionLinks.sessionId, sessionId))
     .limit(1);
   const botId = link[0]?.botId;
-  if (!botId) return;
+  if (!botId || link[0]?.role === 'collab') return;
 
   const ownerUserDataPath = deps.ownerUserDataPath ?? ownerScopedUserDataPath;
   const groupRouteKey = link[0]?.role === 'group' ? link[0].routeKey : null;

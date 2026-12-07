@@ -12,6 +12,7 @@ import { getActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import { i18n } from '@/i18n';
 import { knownMobileDeviceName } from './deviceName';
 import { isExpoAndroidDnsFailure } from '@/api/expoAndroidDnsFailure';
+import { isBlockingConnectionIssue } from '@/components/connectionBannerVisibility';
 import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 
 export {
@@ -47,7 +48,7 @@ const CONNECTION_ISSUE_COPY_KEYS: Record<
 };
 
 /**
- * 自建中转下,鉴权失败与 4410 只说明中转凭证失效(被主人移出或中转已停用),与 Cindy 登录无关:
+ * 自建中转下,鉴权失败与 4410 只说明中转凭证失效(被用户移出或中转已停用),与 Cindy 登录无关:
  * 不能沿用「请重新登录」,改为指向设置里的「切回官方中转」。
  */
 function isSelfHostedRelayRemoval(kind: DeviceLinkConnectionIssueKind): boolean {
@@ -65,8 +66,9 @@ export function connectionIssueHint(kind: DeviceLinkConnectionIssueKind): string
   return i18n.t(CONNECTION_ISSUE_COPY_KEYS[kind].hint);
 }
 
-/** Shared by Home and detail banners. Only native evidence blames the phone;
- * only an online service's device verdict blames the computer. */
+/** Shared by Home and detail banners. Phone network drops, transient reconnects,
+ * and unresponsive probes stay optimistic; only blocking connection issues and
+ * confirmed remote computer offline verdicts surface a health banner. */
 export function connectionHealthCopy(input: {
   network: LocalNetworkStatus;
   status: DeviceLinkStatus;
@@ -74,20 +76,15 @@ export function connectionHealthCopy(input: {
   deviceDisconnected?: boolean;
   deviceUnresponsive?: boolean;
 }): { title: string; hint: string } | null {
-  if (input.network === 'unavailable') {
-    return { title: i18n.t('deviceLink.localNetwork.title'), hint: i18n.t('deviceLink.localNetwork.hint') };
-  }
-  if (input.issue && (input.status !== 'online' || input.issue.kind === 'unstable')) {
-    return { title: connectionIssueTitle(input.issue.kind), hint: connectionIssueHint(input.issue.kind) };
-  }
+  if (input.network === 'unavailable') return null;
   if (input.status !== 'online') {
-    return { title: i18n.t('deviceLink.serviceConnection.title'), hint: i18n.t('deviceLink.serviceConnection.hint') };
+    if (isBlockingConnectionIssue(input.issue)) {
+      return { title: connectionIssueTitle(input.issue!.kind), hint: connectionIssueHint(input.issue!.kind) };
+    }
+    return null;
   }
   if (input.deviceDisconnected) {
     return { title: i18n.t('deviceLink.cachedHistory.title'), hint: i18n.t('deviceLink.cachedHistory.hint') };
-  }
-  if (input.deviceUnresponsive) {
-    return { title: i18n.t('deviceLink.deviceUnresponsiveTitle'), hint: i18n.t('deviceLink.deviceUnresponsiveHint') };
   }
   return null;
 }

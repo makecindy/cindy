@@ -23,14 +23,14 @@ import type {
   ScheduleWebhookTriggerInput,
   ScheduleRunTrigger,
 } from '../types.js';
-import { normalizePreRunPlugin, SCRIPT_CAPABILITIES } from '../types.js';
+import { normalizePreRunPlugin, normalizeScheduleGroupDelivery, SCRIPT_CAPABILITIES } from '../types.js';
 import {
   isTransientPrecheckHookFailure,
   shouldEscalateTransientPrecheckFailure,
 } from '../precheck-transient.js';
 import { isLegalPhaseTransition } from './attemptLifecycle.js';
 import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
-import { ScheduleQueueInterruptedError } from '../interfaces/schedule-runner.js';
+import { ScheduleQueueInterruptedError, TASK_MOVING_DEFER_REASON } from '../interfaces/schedule-runner.js';
 import type {
   ChildRunInput,
   FireContext,
@@ -788,7 +788,7 @@ export class Scheduler extends EventEmitter {
    * 用来给「stop 之前发起、stop 之后才回来」的回调划界 —— 典型是存储挂死时那次
    * 永不 settle 的过期写入:它 settle 之后仍会走进迟到收口。stop() 已经清掉了
    * activeSchedules,过期快照检查因此「查无新版」而判定为最新,旧账号的结果会被
-   * 写回缓存并广播 changed —— 切账号(resetScheduler)后新主人会收到上一段生命
+   * 写回缓存并广播 changed —— 切账号(resetScheduler)后新用户会收到上一段生命
    * 周期的时间线(Codex P1 on #11577)。代次变了就说明这份结果属于上一段生命周期,
    * 一律不再改本地状态、不再发事件。
    */
@@ -1230,29 +1230,29 @@ export class Scheduler extends EventEmitter {
     // 会以为「这条任务还有在途过期写入」而永远不再发过期写入。promise 本身取消
     // 不了,但它的迟到结果已被上面的代次挡住。
     this.pendingExpireWrites.clear();
-    // 在途计数同理:上一段生命周期那些挂死的过期写入不再占用新主人的换发额度。
+    // 在途计数同理:上一段生命周期那些挂死的过期写入不再占用新用户的换发额度。
     // 按 token 记的集合整体清掉 —— 那些挂死请求的迟到 settle 会发现自己那条
     // token 已经不在集合里,不会去动新一段生命周期的计数(见 trackOutstandingRequest)。
     this.outstandingRequests.clear();
     // 被探测退役、底层请求仍在途的那些同理:上一段生命周期的退役请求不能占着
-    // 新主人的真实在途额度。
+    // 新用户的真实在途额度。
     this.outstandingOrphans.clear();
-    // 通道回包证据同理:上一段生命周期攒下的「存储是活的」不该给新主人的探测
+    // 通道回包证据同理:上一段生命周期攒下的「存储是活的」不该给新用户的探测
     // 直接开绿灯(它自己先回一次包才算数)。
     this.lastStorageResponseAt = 0;
     // 在途的过期回读同理:挂死的读取消不了,登记也不能跨生命周期留着(否则重启
     // 后的调度器会一直复用上一段生命周期那一份挂死的读)。
     this.pendingExpireReads.clear();
-    // 在途补排同理:上一段生命周期的补排可能永远不 settle,不能让它把新主人的
+    // 在途补排同理:上一段生命周期的补排可能永远不 settle,不能让它把新用户的
     // 补排挡在门外。
     this.inFlightReplans.clear();
     this.replanLatestIssue.clear();
     this.replanWriteReceipts.clear();
-    // 探测节奏同理:上一段生命周期攒下的退避不该让新主人的探测一直等。
+    // 探测节奏同理:上一段生命周期攒下的退避不该让新用户的探测一直等。
     this.outstandingProbes.clear();
-    // 在途清扫同理:挂死的那一份不能把新主人的清扫一直挡在门外。
+    // 在途清扫同理:挂死的那一份不能把新用户的清扫一直挡在门外。
     this.inFlightSweep = undefined;
-    // 在途的守卫回读同理:挂死的读不能跨生命周期留着,否则新主人一直复用上一段
+    // 在途的守卫回读同理:挂死的读不能跨生命周期留着,否则新用户一直复用上一段
     // 生命周期那一份永远不 settle 的读。
     this.inFlightGuardReads.clear();
     this.guardReadIssueTokens.clear();
@@ -1616,7 +1616,7 @@ export class Scheduler extends EventEmitter {
     let updatePromise: Promise<Schedule | null> | undefined;
     let fallbackRead: Promise<Schedule | null> | undefined;
     // 生命周期代次必须在**发起** UPDATE 时取,不能在超时之后才取:等待期间宿主
-    // 可能 stop() 换代(切账号 / 重启),那时取到的已经是新主人的代次,上一段
+    // 可能 stop() 换代(切账号 / 重启),那时取到的已经是新用户的代次,上一段
     // 生命周期发起的写入回来时会通过代次校验,广播上一账号的时间线
     // (Codex P1 on #11577)。
     const generation = this.lifecycleGeneration;
@@ -1628,7 +1628,7 @@ export class Scheduler extends EventEmitter {
       const updated = await withStorageTimeout(updatePromise, budget, 'expireSchedule');
       // 在预算内回来同样要过代次栅栏:等待期间宿主 stop()(切账号 / 重启)会把
       // lifecycleGeneration +1,这次 UPDATE 属于上一段生命周期,它的 CAS 结果不得
-      // 写回缓存、不得广播 changed —— 否则新主人会看到上一个账号的时间线
+      // 写回缓存、不得广播 changed —— 否则新用户会看到上一个账号的时间线
       // (Codex P1 on #11577)。栅栏取在发起时的代次,与迟到收口同一把尺子。
       if (generation !== this.lifecycleGeneration) return true;
       let current: Schedule | null;
@@ -2274,7 +2274,9 @@ export class Scheduler extends EventEmitter {
       const deferral = this.recordDeferral(schedule.id, runId, finishedAt, deferRetryMs ?? 60_000, deferReason);
       const retryAt = finishedAt + deferral.retryMs;
       const updated = await this.updateSchedulingSnapshot(schedule.id, (current) => ({
-        nextFireAt: beforeDeadline(current, retryAt),
+        ...(deferReason !== TASK_MOVING_DEFER_REASON || (plannedFireAt !== undefined &&
+          current.status === 'active' && current.nextFireAt === undefined && current.manual === schedule.manual)
+          ? { nextFireAt: beforeDeadline(current, retryAt) } : {}),
         ...(current.status === 'active' && hasExpired(current, finishedAt) ? { status: 'expired' as const } : {}),
       }));
       if (updated && updated.status === 'active') {
@@ -2808,7 +2810,8 @@ export class Scheduler extends EventEmitter {
       }
       this.silencedRuns.delete(runId);
       this.quietFailedRuns.delete(runId);
-      const deferral = options?.deferToCaller
+      const keepTiming = options?.deferToCaller || deferReason === TASK_MOVING_DEFER_REASON;
+      const deferral = keepTiming
         ? null
         : this.recordDeferral(schedule.id, runId, finishedAt, deferRetryMs ?? 60_000, deferReason);
       const retryAt = finishedAt + (deferral?.retryMs ?? (deferRetryMs ?? 60_000));
@@ -2818,7 +2821,7 @@ export class Scheduler extends EventEmitter {
       // ② 对 recurring=false 的 Once 任务,lastFiredAt 一旦落地,重启时
       // computeNextFireAt 会因 lastFiredAt 已设而返回 undefined → 顺延的重试被吞掉。
       const updated = await this.updateSchedulingSnapshot(schedule.id, (current) => ({
-        nextFireAt: beforeDeadline(current, options?.deferToCaller ? current.nextFireAt : retryAt),
+        ...(keepTiming ? {} : { nextFireAt: beforeDeadline(current, retryAt) }),
         ...(current.status === 'active' && hasExpired(current, finishedAt) ? { status: 'expired' as const } : {}),
         ...(current.lastFiredAt === firedAt ? { lastFiredAt: schedule.lastFiredAt } : {}),
       }));
@@ -2978,6 +2981,28 @@ export class Scheduler extends EventEmitter {
   }
 
   async create(input: CreateScheduleInput): Promise<Schedule> {
+    return this.createSchedule(input);
+  }
+
+  async restoreMovedSchedule(
+    input: CreateScheduleInput,
+    move: { id: string; paused: boolean; pendingFireAt?: number },
+  ): Promise<Schedule> {
+    if (!input.targetSessionId) throw new Error('Invalid moved schedule target');
+    return this.serializeScheduleMutation(move.id, async () => {
+      const existing = await this.storage.get(move.id);
+      if (!existing) return this.createSchedule(input, move);
+      if (existing.targetSessionId !== input.targetSessionId || existing.source === 'bot') {
+        throw new Error('Invalid moved schedule identity');
+      }
+      return existing;
+    });
+  }
+
+  private async createSchedule(
+    input: CreateScheduleInput,
+    move?: Parameters<Scheduler['restoreMovedSchedule']>[1],
+  ): Promise<Schedule> {
     if ((input as Partial<Schedule>).source === 'bot') throw new Error('invalid schedule source');
     if (input.primaryHostKey !== undefined && (typeof input.primaryHostKey !== 'string' ||
         !/^(?:public|local|org\.[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?)\/[a-z0-9][a-z0-9-]{0,31}$/.test(input.primaryHostKey))) {
@@ -2997,7 +3022,7 @@ export class Scheduler extends EventEmitter {
     }
     input = this.normalizeManagedWorkingDir(input);
     const now = this.clock.now();
-    const id = this.generateId();
+    const id = move?.id ?? this.generateId();
     const manual = input.manual ?? false;
     // intervalMs 只决定下一次何时触发，不会让 cronExpr / timezone 变成可跳过的
     // 元数据。否则用户能先持久化一个坏表达式，等未来清掉 intervalMs 时才在调度
@@ -3009,10 +3034,11 @@ export class Scheduler extends EventEmitter {
     //   - 其它 → 第一个壁钟 cron 槽位
     let firstFireAt: number | undefined;
     if (!manual) {
-      firstFireAt =
+      const pendingFireAt = input.recurring ? undefined : move?.pendingFireAt;
+      firstFireAt = pendingFireAt ?? (
         input.intervalMs !== undefined
           ? now + input.intervalMs
-          : nextCronOrMonthlyFire(input.cronExpr, now, input.timezone);
+          : nextCronOrMonthlyFire(input.cronExpr, now, input.timezone));
     }
     // 未显式传 workspaceKind 时按目标推断:非 heartbeat、不开 worktree、也没给
     // workingDir → 视为对话任务(runner 分配 app 管理的工作区,会话归入"对话"分组)。
@@ -3023,9 +3049,10 @@ export class Scheduler extends EventEmitter {
       (!input.targetSessionId && !input.useWorktree && !(input.workingDir ?? '').trim()
         ? 'dialogue'
         : 'project');
+    const status = move?.paused ? 'paused' : hasExpired(input, now) ? 'expired' : 'active';
     const schedule: Schedule = {
-      id,
       ...input,
+      id,
       // Script callers may omit prompt. Agent-mode validation below still requires text.
       prompt: prompt ?? '',
       prTrigger: input.prTrigger ? normalizePrTrigger(input.prTrigger) : input.prTrigger,
@@ -3034,6 +3061,7 @@ export class Scheduler extends EventEmitter {
       // null(JSON 边界的"清空"表达)归一成 undefined,Schedule 内存形态只有两态
       preRunHook: input.preRunHook ?? undefined,
       preRunPlugin: this.resolveNewPreRunPlugin(normalizePreRunPlugin(input.preRunPlugin) ?? undefined),
+      groupDelivery: normalizeScheduleGroupDelivery(input.groupDelivery) ?? undefined,
       agentDeviceId: input.agentDeviceId ?? undefined,
       modelGroup: normalizeScheduleModelGroup(input.modelGroup),
       executionMode: input.executionMode ?? 'agent',
@@ -3044,10 +3072,10 @@ export class Scheduler extends EventEmitter {
       // Only a caller that knows this is a check may opt into quiet reporting.
       silentWhenIdle: input.silentWhenIdle ?? false,
       expireAt: normalizeExpireAt(input.expireAt),
-      status: hasExpired(input, now) ? 'expired' : 'active',
+      status,
       createdAt: now,
       updatedAt: now,
-      nextFireAt: hasExpired(input, now) ? undefined : beforeDeadline(input, firstFireAt),
+      nextFireAt: status === 'active' ? beforeDeadline(input, firstFireAt) : undefined,
     };
     validateScheduleExecutionShape(schedule);
     if (schedule.targetSessionId) {
@@ -3130,6 +3158,9 @@ export class Scheduler extends EventEmitter {
       updates.preRunPlugin = next && next.pluginId !== existing.preRunPlugin?.pluginId
         ? this.resolveNewPreRunPlugin(next)
         : next;
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'groupDelivery')) {
+      updates.groupDelivery = normalizeScheduleGroupDelivery(patch.groupDelivery) ?? undefined;
     }
     assertScheduleMutationGuard(expected, existing);
     // Old clients can rename an automation without losing its route. A model edit,

@@ -622,6 +622,7 @@ export const MAKER_INVOKE = {
    * 但会把该供应商已存 key 发往其官方端点,不进 device-link 白名单（口径同 test-connection）。
    */
   PROVIDER_BAILIAN_QUOTA_CONNECTION: 'maker:provider:bailian-quota-connection',
+  PROVIDER_QIANFAN_QUOTA_CONNECTION: 'maker:provider:qianfan-quota-connection',
   PROVIDER_ACCOUNT_USAGE: 'maker:provider:account-usage',
   /**
    * 供应商「获取模型列表」—— 用表单值（baseUrl / modelsUrl / key / headers 内存透传）GET
@@ -697,6 +698,8 @@ export const MAKER_INVOKE = {
   SCHEDULE_SCRIPT_CAPABILITY_STATUS: 'maker:schedule:script-capability-status',
   SCHEDULE_WEBHOOK_STATUS: 'maker:schedule:webhook-status',
   SCHEDULE_FEISHU_DELIVERY: 'maker:schedule:feishu-delivery',
+  SCHEDULE_GROUP_DELIVERY: 'maker:schedule:group-delivery',
+  SCHEDULE_GROUP_DELIVERY_TARGETS: 'maker:schedule:group-delivery-targets',
   /** 这台电脑现在能不能接收 Webhook：决定是否显示开关。 */
   SCHEDULE_WEBHOOK_RECEIVER: 'maker:schedule:webhook-receiver',
   SCHEDULE_WEBHOOK_SET_SECRET: 'maker:schedule:webhook-set-secret',
@@ -999,9 +1002,10 @@ export const MAKER_PUSH = {
   PI_PACKAGES_CHANGED: 'maker:pi-packages:changed',
   /**
    * 自定义供应商上游错误的结构化广播(payload = ProviderUpstreamErrorEvent:
-   * { agent, providerId, code, retryable, status, detail?, errorType?, reqId? })。
-   * 仅「会话显式路由到 user 供应商」的 status≥400 响应触发,main 侧 30s/(providerId, code) 节流。
-   * renderer 据 code 显示 providerError.* i18n toast + 修复引导;errorType / reqId 供诊断详情。
+   * { agent, providerId, providerName, sessionId?, code, retryable, status, detail?, errorType?, reqId? })。
+   * 仅「会话显式路由到自定义(user/organization)供应商」的 status≥400 响应触发,
+   * main 侧按 (sessionId, providerId, code, 5xx/non5xx) 30s 节流。
+   * renderer 忽略可重试 5xx 与非当前前台可见会话,其余据 code 显示 providerError.* i18n toast。
    */
   PROVIDER_UPSTREAM_ERROR: 'maker:provider:upstream-error',
   /**

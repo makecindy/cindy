@@ -680,6 +680,13 @@ function createGrokAccount(providerId: string) {
     return readBlob() !== null;
   }
 
+  /** Read the connection projection without repairing a missing binding file from `.bak`. */
+  function hasGrokOAuthLoginReadOnly(): boolean {
+    if (!(currentScope() && (providerId !== 'xai' || isNativeProviderAuthBound('xai', { repair: false }))))
+      return false;
+    return readBlob() !== null;
+  }
+
   /** Legacy upgrade probe; only used while claiming the first verified owner. */
   function hasGrokOAuthLoginUnbound(): boolean {
     return readBlob() !== null;
@@ -1165,6 +1172,7 @@ function createGrokAccount(providerId: string) {
     getGrokOAuthCredentialGeneration,
     resetGrokOAuthMemoryCache,
     hasGrokOAuthLogin,
+    hasGrokOAuthLoginReadOnly,
     hasGrokOAuthLoginUnbound,
     logoutGrok,
     runGrokOAuthLogin,
@@ -1197,6 +1205,7 @@ function resetGrokOAuthMemoryCache(providerId?: string): void {
   cancelGrokOAuthLogin();
 }
 const hasGrokOAuthLogin = (providerId = 'xai') => account(providerId).hasGrokOAuthLogin();
+const hasGrokOAuthLoginReadOnly = (providerId = 'xai') => account(providerId).hasGrokOAuthLoginReadOnly();
 const hasGrokOAuthLoginUnbound = () => account().hasGrokOAuthLoginUnbound();
 const logoutGrok = (providerId = 'xai') => {
   cancelGrokOAuthLogin(providerId);
@@ -1212,5 +1221,5 @@ const peekGrokAccessToken = (providerId = 'xai') =>
 const recoverGrokAuthAfterRejection = (token: string, providerId = 'xai') =>
   account(providerId).recoverGrokAuthAfterRejection(token);
 const grokAccountIdentity = (providerId: string) => account(providerId).readBlob()?.identity;
-return { xaiCallbackCorsHeaders, XAI_CALLBACK_PORT_OCCUPIED_MESSAGE, CallbackListener, cancelGrokOAuthLogin, isGrokOAuthLoginInProgress, getGrokOAuthCredentialGeneration, resetGrokOAuthMemoryCache, hasGrokOAuthLogin, hasGrokOAuthLoginUnbound, logoutGrok, runGrokOAuthLogin, getGrokAccessToken, peekGrokAccessToken, recoverGrokAuthAfterRejection, setGrokAuthInvalidatedHandler, grokAccountIdentity };
+return { xaiCallbackCorsHeaders, XAI_CALLBACK_PORT_OCCUPIED_MESSAGE, CallbackListener, cancelGrokOAuthLogin, isGrokOAuthLoginInProgress, getGrokOAuthCredentialGeneration, resetGrokOAuthMemoryCache, hasGrokOAuthLogin, hasGrokOAuthLoginReadOnly, hasGrokOAuthLoginUnbound, logoutGrok, runGrokOAuthLogin, getGrokAccessToken, peekGrokAccessToken, recoverGrokAuthAfterRejection, setGrokAuthInvalidatedHandler, grokAccountIdentity };
 }

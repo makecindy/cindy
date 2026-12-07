@@ -108,6 +108,8 @@ interface SettingsSidebarNavProps {
   activePanelId?: string;
   leadingTab?: SettingsNavExtraTab;
   extraTabs?: readonly SettingsNavExtraTab[];
+  /** `extraTabs` go just before the first listed of these tabs; after every tab when none is listed. */
+  extraTabsBefore?: readonly VisibleSettingsTab[];
   trailingTab?: SettingsNavExtraTab;
   onSelectTab: (tab: SettingsTab) => void;
   onSelectSearchResult?: (result: { tab: SettingsTab; sectionId: string }) => void;
@@ -134,20 +136,27 @@ export function SettingsSidebarNav({
   onSelectPluginPage,
   leadingTab,
   extraTabs,
+  extraTabsBefore,
   trailingTab,
 }: SettingsSidebarNavProps) {
   const { t } = useTranslation();
+  // 「智能路由」(model-groups) 并在模型供应商页里，是可路由的标签但不在左侧单独列出（2026-11-24 用户裁决）。
+  const listed = tabIds.filter((tabId) => tabId !== 'model-groups').map((tabId) => ({
+    id: tabId,
+    label: t(TAB_LABEL_KEY[tabId]),
+    icon: TAB_ICON[tabId],
+    selected: activeTab === tabId && !selectedPluginPage,
+    onSelect: () => onSelectTab(tabId),
+  }));
+  const before = extraTabsBefore
+    ? listed.findIndex((item) => extraTabsBefore.includes(item.id))
+    : -1;
+  const at = before < 0 ? listed.length : before;
   const items = [
     ...(leadingTab ? [leadingTab] : []),
-    // 「智能路由」(model-groups) 并在模型供应商页里，是可路由的标签但不在左侧单独列出（2026-11-24 用户裁决）。
-    ...tabIds.filter((tabId) => tabId !== 'model-groups').map((tabId) => ({
-      id: tabId,
-      label: t(TAB_LABEL_KEY[tabId]),
-      icon: TAB_ICON[tabId],
-      selected: activeTab === tabId && !selectedPluginPage,
-      onSelect: () => onSelectTab(tabId),
-    })),
+    ...listed.slice(0, at),
     ...(extraTabs ?? []),
+    ...listed.slice(at),
     ...(trailingTab ? [trailingTab] : []),
   ];
 

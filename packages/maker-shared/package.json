@@ -8,6 +8,7 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./plugin-market-categories": "./src/pluginMarketCategories.ts",
     "./model-route": "./src/modelRoute.ts",
     "./model-name-cache": "./src/modelNameCache.ts",
     "./minute-clock": "./src/minuteClock.ts",
@@ -50,6 +51,7 @@
     "./file-preview": "./src/filePreview.ts",
     "./fork-request": "./src/forkRequest.ts",
     "./attachment-preview": "./src/attachmentPreview.ts",
+    "./user-image-strip": "./src/userImageStrip.ts",
     "./fixtures": "./src/fixtures.ts",
     "./ui-mock": "./src/uiMock.ts",
     "./ghost-command": "./src/ghostCommand.ts",
@@ -160,6 +162,7 @@
     "./host-event-stream": "./src/hostEventStream.ts",
     "./host-ipc-registry": "./src/hostIpcRegistry.ts",
     "./subscription-selection": "./src/subscriptionSelection.ts",
+    "./host-ssh-window": "./src/hostSshWindow.ts",
     "./host-platform-rpc": "./src/hostPlatformRpc.ts",
     "./settings-tabs": "./src/settingsTabs.ts",
     "./settings-navigation": "./src/settingsNavigation.ts"

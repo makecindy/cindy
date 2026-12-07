@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import { GHOST_MANIFEST_SUMMARY_MAX_CHARS } from "@cindy/plugin-protocol";
 import { z } from "zod";
+import { getSharedMcpJsonSchemaValidator } from "../mcpJsonSchemaValidator.js";
 
 import type {
   CindyEvaluateToolRequest,
@@ -1386,7 +1386,7 @@ export function prepareStartupGhostToolInputSchema(
   if (parameters.type !== "object" || new TextEncoder().encode(serialized).length > 4096 ||
       /"\$(?:ref|id|schema|dynamicRef|recursiveRef)"\s*:/.test(serialized)) return undefined;
   try {
-    const validate = new AjvJsonSchemaValidator().getValidator(parameters);
+    const validate = getSharedMcpJsonSchemaValidator().getValidator(parameters);
     const argsSchema = z.looseObject({}).refine((args) => validate(args).valid, {
       message: "Arguments do not match the plugin tool schema.",
     }).meta(parameters);
@@ -1530,13 +1530,24 @@ export function createCindyGhostsMcpServer(
   const hostConnectionIds: readonly CindyHostConnectionId[] = ["grok", "im-telegram", "im-feishu", "im-wecom", "im-dingtalk", "im-discord", "im-imessage"];
   if (deps.connectAccount) server.tool(
     "connect_account",
-    "Request an account connection for an installed plugin in the current conversation: kind=plugin and its real ghost_id. When a requested task needs missing or expired plugin authorization, call this tool with the discovered plugin identity to show its native connection button instead of sending the user to settings. The Host presents its supported setup card, including protected manual connection forms, without calling a plugin business tool; the user starts authorization with the card button and the connection stays on the task device. Use reauthorize=true when the user asks to reconnect, replace a token, update authorization, or reconfigure an existing connection; saved configuration must not skip that request. Ordinary tasks wait until setup completes or is cancelled; teammate tasks may return a pending card immediately, then the Host resumes them after authorization. Follow the returned status and do not infer provider access from setup readiness. Only if the Host reports no supported setup action, follow the installed plugin's documented login method on the machine running the task. Never request credentials in chat or tool arguments. Built-in Grok login (kind=host, id=grok) remains available only in teammate conversations and does not authorize X or change your model. Teammates connect a messaging platform bot to themselves with kind=host, id=im-telegram, im-feishu, im-wecom, im-dingtalk, im-discord or im-imessage (local BlueBubbles iMessage); the owner types its credentials on the card on the trusted desktop, never in chat. Do not invent connectors, URLs or credentials.",
-    { kind: z.enum(["host", "plugin"]), id: z.string().min(1).max(256), namespace: ghostNamespaceInput, reauthorize: z.boolean().optional().describe("Reopen supported setup for an explicit reconnect, token replacement, authorization update or reconfiguration request, or a known authorization/scope failure") },
-    async ({ kind, id, namespace, reauthorize }, extra) => {
+    "Request an account connection for an installed plugin in the current conversation: kind=plugin and its real ghost_id. When a requested task needs missing or expired plugin authorization, call this tool with the discovered plugin identity to show its native connection button instead of sending the user to settings. The Host presents its supported setup card, including protected manual connection forms, without calling a plugin business tool; the user starts authorization with the card button and the connection stays on the task device. Use reauthorize=true when the user asks to reconnect, replace a token, update authorization, refresh SAML SSO organization access, or reconfigure an existing connection; saved configuration must not skip that request. Pass organization when a specific GitHub organization requires SAML SSO authorization. Ordinary tasks wait until setup completes or is cancelled; teammate tasks may return a pending card immediately, then the Host resumes them after authorization. Follow the returned status and do not infer provider access from setup readiness. Only if the Host reports no supported setup action, follow the installed plugin's documented login method on the machine running the task. Never request credentials in chat or tool arguments. Built-in Grok login (kind=host, id=grok) remains available only in teammate conversations and does not authorize X or change your model. Teammates connect a messaging platform bot to themselves with kind=host, id=im-telegram, im-feishu, im-wecom, im-dingtalk, im-discord or im-imessage (local BlueBubbles iMessage); the user types its credentials on the card on the trusted desktop, never in chat. Do not invent connectors, URLs or credentials.",
+    {
+      kind: z.enum(["host", "plugin"]),
+      id: z.string().min(1).max(256),
+      namespace: ghostNamespaceInput,
+      reauthorize: z.boolean().optional().describe("Reopen supported setup for an explicit reconnect, token replacement, authorization update or reconfiguration request, or a known authorization/scope/SAML SSO failure"),
+      organization: z.string().min(1).max(39).optional().describe("Optional organization login (for example, a GitHub organization enforcing SAML SSO) to highlight during authorization or refresh"),
+    },
+    async ({ kind, id, namespace, reauthorize, organization }, extra) => {
       const hostId = hostConnectionIds.find((candidate) => candidate === id);
-      if (kind === "host" && (!hostId || namespace !== undefined)) return { content: [{ type: "text" as const, text: JSON.stringify({ ok: false, errorCode: "UNSUPPORTED_CONNECTION" }) }], isError: true };
+      if (kind === "host" && (!hostId || namespace !== undefined || organization !== undefined)) return { content: [{ type: "text" as const, text: JSON.stringify({ ok: false, errorCode: "UNSUPPORTED_CONNECTION" }) }], isError: true };
       try {
-        const result = await deps.connectAccount!(kind === "host" ? { kind, id: hostId!, reauthorize } : { kind, id, ...(namespace !== undefined ? { namespace } : {}), reauthorize }, extra.signal);
+        const result = await deps.connectAccount!(
+          kind === "host"
+            ? { kind, id: hostId!, reauthorize }
+            : { kind, id, ...(namespace !== undefined ? { namespace } : {}), reauthorize, ...(organization !== undefined ? { organization } : {}) },
+          extra.signal,
+        );
         return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
       } catch {
         return { content: [{ type: "text" as const, text: JSON.stringify({ ok: false, errorCode: "CONNECTION_UNAVAILABLE" }) }], isError: true };

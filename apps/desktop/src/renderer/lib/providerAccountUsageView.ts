@@ -1,4 +1,7 @@
+import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage';
+import { COPILOT_USAGE_DASHBOARD, isCopilotUsageProvider } from '../../shared/copilotUsage';
 import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage';
+import { isBailianCodingUsageRoute, isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage';
 import { isMimoTokenPlanUsageProviderView } from '../../shared/mimoTokenPlanUsage';
 /**
  * API Key 供应商账户接口的 renderer 侧视图判定（与 main 侧认领规则同口径，见
@@ -16,6 +19,7 @@ export function getProviderAccountUsageDashboardUrlView(
   provider: ProviderView | undefined,
   agent?: AgentKind,
 ): string | undefined {
+  if (isCopilotUsageProvider(provider, agent)) return COPILOT_USAGE_DASHBOARD;
   for (const runtime of agent ? [agent] : PROVIDER_ACCOUNT_USAGE_AGENTS) {
     const url = getProviderAccountUsageDashboardUrl(provider?.routing[runtime]?.upstream ?? '');
     if (url) return url;
@@ -70,6 +74,17 @@ export function isZhipuCodingPlanProviderView(provider: ProviderView | undefined
 export function isBailianPersonalProviderView(provider: ProviderView | undefined | null, agent?: AgentKind): boolean {
   return !!provider && provider.source === 'user' && provider.auth.method === 'apiKey' &&
     (agent ? [provider.routing[agent]] : Object.values(provider.routing)).some(isBailianPersonalUsageRoute);
+}
+
+export function isQianfanPersonalProviderView(provider: ProviderView | undefined | null, agent?: AgentKind): boolean {
+  return !!provider && provider.source === 'user' && provider.auth.method === 'apiKey' &&
+    (agent ? [provider.routing[agent]] : Object.values(provider.routing)).some(isQianfanPersonalUsageRoute);
+}
+
+export function isBailianCodingProviderView(provider: ProviderView | undefined | null, agent?: AgentKind): boolean {
+  return !!provider && provider.source === 'user' && provider.auth.method === 'apiKey' &&
+    isDedicatedBailianCodingUsageConnection(Object.values(provider.routing)) &&
+    (!agent || isBailianCodingUsageRoute(provider.routing[agent]));
 }
 
 /** 是否小米 MiMo Token Plan 官方接入（cn / sgp / ams）；按量付费端点不算。 */

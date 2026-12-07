@@ -111,6 +111,13 @@ export interface PluginHarness {
   hostToolsOnly?: true;
   /** The plugin says this engine can run against Cindy's host model providers via loopback proxy. */
   hostModelRouting?: GhostHarnessHostModelRouting;
+  /**
+   * True when the manifest or availability declared host model routing for this harness, even
+   * while the external CLI is currently unavailable (used to keep pure harnesses out of Model
+   * Providers settings without enabling routing while unavailable).
+   */
+  hostModelRoutingDeclared?: true;
+  standaloneProvider?: true;
   /** `${ghostId}:${harnessId}`,任务记录里的稳定标识。 */
   key: string;
   ghostId: string;
@@ -205,6 +212,8 @@ export interface ReconcilablePluginHarnessRegistry extends PluginHarnessRegistry
    */
   loginAccount(key: string, accountDir: string | undefined, methodId: string, secret?: string): Promise<GhostHarnessAccountLoginResult>;
   cancelAccountLogin(key: string, accountDir: string | undefined): Promise<void>;
+  /** Published engine metadata for the current owner, without reconciling. */
+  readPublished(key: string): PluginHarness | undefined;
   /** 重算列表;内容变化才通知。`ghosts` 缺省时现读 deps.listGhosts()。 */
   reconcile(ghosts?: InstalledGhost[]): void;
   /** 丢弃缓存(不通知);下一次 list 现算。 */
@@ -239,6 +248,12 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
     for (const harness of harnesses) {
       const status = published.find((item) => item.id === harness.id);
       const text = ghostHarnessText(harness, locale);
+      const activeHostModelRouting = status?.available === true
+        ? (status.hostModelRouting ?? harness.hostModelRouting)
+        : undefined;
+      const hostModelRoutingDeclared = Boolean(
+        harness.hostModelRouting?.protocols.length || status?.hostModelRouting?.protocols.length,
+      );
       result.push({
         key: `${ghostId}:${harness.id}`,
         ghostId,
@@ -263,12 +278,14 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
         ...(status?.remoteWorkspace ? { remoteWorkspace: true } : {}),
         ...(status?.remoteWorkspace && status?.guestWorkspace ? { guestWorkspace: true } : {}),
         ...(status?.remoteWorkspace && status?.hostToolsOnly ? { hostToolsOnly: true } : {}),
-        ...(status?.hostModelRouting ? {
+        ...(activeHostModelRouting ? {
           hostModelRouting: {
-            protocols: [...status.hostModelRouting.protocols],
-            ...(status.hostModelRouting.providers ? { providers: [...status.hostModelRouting.providers] } : {}),
+            protocols: [...activeHostModelRouting.protocols],
+            ...(activeHostModelRouting.providers ? { providers: [...activeHostModelRouting.providers] } : {}),
           },
         } : {}),
+        ...(hostModelRoutingDeclared ? { hostModelRoutingDeclared: true as const } : {}),
+        ...(harness.standaloneProvider === true ? { standaloneProvider: true as const } : {}),
         ...(status?.models ? { models: status.models.map((model) => ({ ...model, ...(model.efforts ? { efforts: [...model.efforts] } : {}) })) } : {}),
         ...(status?.modes ? { modes: [...status.modes] } : {}),
         ...(status?.defaultMode ? { defaultMode: status.defaultMode } : {}),
@@ -457,6 +474,10 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
     list() {
       const scope = deps.ownerScopeKey?.() ?? '';
       return snapshot(current === null || scope !== currentOwnerScope ? reconcile() : current);
+    },
+    readPublished(key) {
+      if (currentOwnerScope !== (deps.ownerScopeKey?.() ?? '')) return undefined;
+      return current?.find(item => item.key === key);
     },
     onChange(listener) {
       listeners.add(listener);
@@ -847,6 +868,10 @@ export function loginPluginHarnessAccount(
 
 export function cancelPluginHarnessAccountLogin(key: string, accountDir: string | undefined): Promise<void> {
   return registry.cancelAccountLogin(key, accountDir);
+}
+
+export function readPublishedPluginHarness(key: string): PluginHarness | undefined {
+  return registry.readPublished(key);
 }
 
 export function getPluginHarnessRegistry(): PluginHarnessRegistry {

@@ -323,7 +323,7 @@ export function SessionUsageSummary({
               mixedPool?.hasWeightedCapacity && poolMember && poolMember.sharePercent > 0
                 ? ` · ${t("models.unified.mixed.memberShare", { percent: poolMember.sharePercent })}`
                 : "";
-            const memberCycle = poolMember ? memberRecoveryTargetPercent(poolMember, nowMs) : null;
+            const memberCycle = member.left === 0 && poolMember ? memberRecoveryTargetPercent(poolMember, nowMs) : null;
             return (
               <View key={member.key} style={styles.row}>
                 <Text style={styles.label} numberOfLines={1}>{member.name}{shareText}</Text>

@@ -7,18 +7,19 @@
  * 顺序(同一个 Telegram token 只能被一个进程长轮询, Discord 网关 / 钉钉 Stream / 飞书长连接同理):
  *   1. 先按添加平台的口径检查一遍(伙伴可用、没被另一位伙伴用着), 不合格直接拒绝, 个人 bot 不动;
  *   2. 记下个人 bot 在安全存储里的全部键值;
- *   3. 静默停掉个人 bot 的传输层(凭证保留, 不给主人发「已断开」);
- *   4. 走 addBotImConnection(同一份添加入参, 带上原主人与 Telegram 群参与模式);
- *   5. 成功: 清空个人 bot(只清凭证 / 主人 / 运行期游标, 保留生命周期播报等偏好), 设置页随
+ *   3. 静默停掉个人 bot 的传输层(凭证保留, 不给用户发「已断开」);
+ *   4. 走 addBotImConnection(同一份添加入参, 带上原用户与 Telegram 群参与模式);
+ *   5. 成功: 清空个人 bot(只清凭证 / 用户 / 运行期游标, 保留生命周期播报等偏好), 设置页随
  *      各渠道既有的状态广播显示「未配置」;
  *      失败: 把第 2 步的键值原样写回, 重新起个人 bot, 原错误照抛。
- *   6. 第 5 步前复核账号: 安全存储按「当前」数据主人现取, 等建连期间切了账号的话, 删键 / 写回
+ *   6. 第 5 步前复核账号: 安全存储按「当前」数据所有者现取, 等建连期间切了账号的话, 删键 / 写回
  *      会落到新账号头上 —— 这时不碰凭证与个人 bot, 只记日志(成功分支报 OWNER_SCOPE_CHANGED)。
  *
  * 不共用: 移过去之后个人 bot 是空的, 想再要个人 bot 需要另配一个。
  * 传输层装配由 im/index.ts 注入(configureBotImPersonalAdoption), 这里不 import host.ts。
  */
 
+import { assertDesktopImWritable } from '../clientImControl.js';
 import { ipcMain } from 'electron';
 
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../appSessionState.js';
@@ -52,13 +53,13 @@ export interface PersonalBotTransport {
   identity(): string | null;
   /** 此刻是否还有消息正在回复 / 排队 / 回传(切「谁来回复」时先拦截，避免中途重连打断流式卡片)。 */
   isBusy?(): boolean;
-  /** 静默停掉: 让出轮询 / 长连接, 凭证保留, 不通知主人。 */
+  /** 静默停掉: 让出轮询 / 长连接, 凭证保留, 不通知用户。 */
   stop(): Promise<void>;
   /** 按安全存储里现有的凭证重新起(回滚时恢复原样)。 */
   start(): Promise<void>;
   /**
    * 移交成功、安全存储里的凭证已删之后调用: 让传输层回到未配置, 设置页随各渠道既有的
-   * 状态广播看到「未配置」。不能给主人发「已断开」、不能删平台侧命令菜单 —— 同一个 bot
+   * 状态广播看到「未配置」。不能给用户发「已断开」、不能删平台侧命令菜单 —— 同一个 bot
    * 已经由伙伴接着用。
    */
   clear(): Promise<void>;
@@ -109,7 +110,7 @@ function read(key: string): string {
 
 interface PersonalCredentials {
   input: BotImConnectionAddInput;
-  /** 企业微信 / 钉钉 / 飞书已认定的主人(Telegram / Discord 在 input 里)。 */
+  /** 企业微信 / 钉钉 / 飞书已绑定的用户(Telegram / Discord 在 input 里)。 */
   carriedOwner: string;
   identityValue: string;
   service?: BotImFeishuService;
@@ -222,6 +223,7 @@ export async function switchPersonalBotReplyTarget(
   apply: () => void,
   options?: { allowWhileBusy?: boolean },
 ): Promise<void> {
+  assertDesktopImWritable(channel);
   const current = deps;
   if (!current?.isReady()) throwIpcError('PRECONDITION_FAILED', 'IM_NOT_READY');
   if (inFlight) throwIpcError('PRECONDITION_FAILED', 'ADOPT_IN_PROGRESS');
@@ -257,6 +259,7 @@ export async function switchPersonalBotReplyTarget(
 
 /** 把个人 bot 移给伙伴: 先停个人 bot, 再按添加平台建连; 失败把个人 bot 恢复原样。 */
 export async function adoptPersonalBot(input: BotImAdoptPersonalBotInput): Promise<BotImConnectionAddResult> {
+  assertDesktopImWritable(input.channel);
   const current = deps;
   if (!current?.isReady()) throwIpcError('PRECONDITION_FAILED', 'IM_NOT_READY');
   if (!ownerScopedImSecrets.isAvailable()) throwIpcError('PRECONDITION_FAILED', 'SECRET_STORAGE_UNAVAILABLE');
@@ -264,7 +267,7 @@ export async function adoptPersonalBot(input: BotImAdoptPersonalBotInput): Promi
   const credentials = readPersonalCredentials(input.channel, input.botId);
   if (!credentials) throwIpcError('PRECONDITION_FAILED', 'PERSONAL_BOT_NOT_CONFIGURED');
   inFlight = true;
-  // 安全存储每次读写都按当前数据主人解析; 后面每次动个人 bot 的凭证 / 传输层前复核仍是同一个账号。
+  // 安全存储每次读写都按当前数据所有者解析; 后面每次动个人 bot 的凭证 / 传输层前复核仍是同一个账号。
   const ownerKey = activeOwnerScopeKey();
   const sameOwner = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === ownerKey;
   try {

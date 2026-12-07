@@ -855,8 +855,8 @@ describe('provider management receiver account boundary', () => {
     expect(reply.result).toEqual({ providerId: 'anthropic', config, members: [] });
   });
 
-  // 同账号管理：新增备注与转分享决定共用主人操作入口，受邀者读取仍不在此范围。
-  // PR #7772 的分区摘要同样只允许主人读取；复用真实管理 parser，防止新查询在远程被拒。
+  // 同账号管理：新增备注与转分享决定共用用户操作入口，受邀者读取仍不在此范围。
+  // PR #7772 的分区摘要同样只允许用户读取；复用真实管理 parser，防止新查询在远程被拒。
   it.each([
     { action: 'shared-provider-ids' },
     { action: 'reshare-decide', id: 'rs-pending', decision: 'approve' },

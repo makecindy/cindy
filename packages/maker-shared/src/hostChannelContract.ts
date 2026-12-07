@@ -5,6 +5,7 @@
 
 // SkillHub is native-only. Its generic IPC manifest is separate from the HTTP/Web map below.
 export { SKILLHUB_IPC } from './hostIpcEntries/skillhub.js';
+export const SKILLHUB_PUBLISH_PROGRESS = 'skillhub:publish-progress';
 export const SKILLHUB_LOCAL_STATE_CHANGED = 'skillhub:local-state-changed';
 
 export interface HostChannelDef {
@@ -22,6 +23,11 @@ export interface HostChannelDef {
   readonly map?: (response: unknown) => unknown;
   /** Desktop-only settings: preserve trusted-renderer admission; no web shim. */
   readonly trustedRenderer?: boolean;
+  /**
+   * Carries the authoritative owner id and generation on the request and refuses a reply
+   * that lands after an account switch. Used for account-scoped reads such as the composer list.
+   */
+  readonly ownerBound?: boolean;
 }
 
 export const HOST_BROWSER_SETTINGS_ACTIONS = {
@@ -430,7 +436,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'maker:input:resume',
     webPath: 'maker.input.resume',
     hostPath: '/api/input/resume',
-    body: ([sessionId]) => ({ sessionId }),
+    body: ([sessionId, options]) => ({ sessionId, ...(options === undefined ? {} : { options }) }),
   },
   {
     desktopChannel: 'maker:input:remove',
@@ -739,6 +745,14 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     webPath: 'ghosts.listSync',
     hostPath: '/api/ghosts',
     body: () => null,
+  },
+  {
+    desktopChannel: 'ghosts:composer-list',
+    webPath: 'ghosts.composerList',
+    hostPath: '/api/ghosts/composer-list',
+    body: ([workingDir]) => ({ workingDir }),
+    trustedRenderer: true,
+    ownerBound: true,
   },
   {
     desktopChannel: 'ghosts:runtime-states',

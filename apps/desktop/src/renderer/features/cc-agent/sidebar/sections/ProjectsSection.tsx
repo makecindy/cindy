@@ -881,7 +881,43 @@ export function ProjectsSection({
       return nextSet;
     });
   }, []);
+  // 定位(命令面板回车 / 打开任务、项目链接)的目标在收起的设备段里时,先展开这一段,
+  // 否则项目和任务行都没有渲染,定位方找不到节点。与 revealedProject 同理在渲染期处理:
+  // 定位方在提交后的下一帧就要查节点。每个请求只处理一次,之后用户再收起不会被弹开;
+  // 目标还没加载出来时等它出现再处理。展开照常写入偏好,与定位时展开项目一致。
+  // 这次展开不播高度动画:动画期间段高接近 0,下一帧的滚动会按错误高度算位置。
+  const [deviceRevealNonce, setDeviceRevealNonce] = useState<number | null>(null);
+  const [instantRevealDeviceKey, setInstantRevealDeviceKey] = useState<string | null>(null);
+  if (
+    deviceGroupingActive &&
+    pendingFocus &&
+    pendingFocus.nonce !== deviceRevealNonce &&
+    revealedProject?.nonce === pendingFocus.nonce
+  ) {
+    const { comparisonKey } = revealedProject;
+    const { sessionId } = pendingFocus;
+    const targetSection = deviceSections.find((section) =>
+      section.entries.some((entry) =>
+        entry.kind === 'project'
+          ? projectComparisonKey(entry.project.projectKey) === comparisonKey
+          : sessionId != null && entrySessions(entry).some((session) => session.id === sessionId),
+      ),
+    );
+    if (targetSection) {
+      setDeviceRevealNonce(pendingFocus.nonce);
+      const key = deviceSectionKey(targetSection.deviceId);
+      if (collapsedDevices.has(key)) {
+        setCollapsedDevices((prev) => {
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        });
+        setInstantRevealDeviceKey(key);
+      }
+    }
+  }
   const toggleDeviceSection = useCallback((key: string) => {
+    setInstantRevealDeviceKey(null);
     setCollapsedDevices((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
@@ -974,6 +1010,7 @@ export function ProjectsSection({
       return;
     }
     if (foldState === 'collapse-devices') {
+      setInstantRevealDeviceKey(null);
       setCollapsedDevices(
         new Set(deviceSections.map((section) => deviceSectionKey(section.deviceId))),
       );
@@ -1433,7 +1470,12 @@ export function ProjectsSection({
                         )}
                       </button>
                     </DeviceSectionHeader>
-                    <SectionCollapse collapsed={sectionCollapsed}>
+                    <SectionCollapse
+                      collapsed={sectionCollapsed}
+                      // 定位时自动展开:直接到位,下一帧的滚动才能拿到最终位置(见 deviceRevealNonce)。
+                      className={instantRevealDeviceKey === key ? 'duration-0' : undefined}
+                      innerClassName={instantRevealDeviceKey === key ? 'duration-0' : undefined}
+                    >
                       <div
                         className={cn(
                           'flex flex-col gap-1',

@@ -1,10 +1,39 @@
 {
+  "questions": {
+    "title": "Fragen-Navigation",
+    "current": "Aktuell",
+    "loadEarlier": "Frühere Fragen laden",
+    "loading": "Wird geladen…",
+    "count_one": "{{count}} Frage",
+    "count_other": "{{count}} Fragen",
+    "attachments_one": "{{count}} Anhang",
+    "attachments_other": "{{count}} Anhänge",
+    "all": "Alle",
+    "mine": "Meine",
+    "showAll": "Alle Fragen anzeigen",
+    "onlyMine": "Nur meine Fragen anzeigen"
+  },
   "githubPrs": {
     "status": {
       "open": "Offen",
       "draft": "Entwurf",
       "merged": "Zusammengeführt",
       "closed": "Geschlossen"
+    },
+    "details": {
+      "comments": "Kommentare",
+      "unresolvedCount": "{{count}} ungeklärt",
+      "approvals": "Freigaben",
+      "approved": "Genehmigt",
+      "changesRequested": "Änderungen angefordert",
+      "reviewRequired": "Review erforderlich",
+      "running": "Läuft",
+      "queued": "In der Warteschlange",
+      "openProvider": "In {{provider}} öffnen",
+      "checks": "Prüfungen",
+      "passed": "Bestanden",
+      "failed": "Fehlgeschlagen",
+      "skipped": "Übersprungen oder neutral"
     },
     "statusUnavailable": "Status noch nicht geladen",
     "title": "PR-Links verwalten",
@@ -422,7 +451,9 @@
       "preparing": "Wird vorbereitet…",
       "failed": "Wechsel fehlgeschlagen",
       "usingPrevious": "Diese Nachricht verwendet {{actual}}; {{target}} ist noch nicht bereit."
-    }
+    },
+    "taskMoved": "Diese Aufgabe läuft jetzt auf {{name}} weiter. Diese Kopie ist schreibgeschützt.",
+    "taskMoving": "Wird nach {{name}} verschoben… Bis zum Ende des Verschiebens nimmt sie keine neuen Nachrichten an."
   },
   "shareImage": {
     "title": "Unterhaltung teilen",

@@ -136,7 +136,9 @@ export function readHostModelGroups(deviceId: string, maker: ModelGroupsTranspor
   const run = maker.listModelGroups()
     .then((raw) => {
       if (!isMobileAuthOwnerCurrent(owner) || entry.generation !== generation || cache.get(key) !== entry) return false;
-      entry.payload = raw === null ? null : parseHostModelGroupsPayload(raw) ?? { groups: [], sourceRoutes: [], expandedRoutes: [] };
+      const payload = raw === null ? null : parseHostModelGroupsPayload(raw);
+      if (raw !== null && !payload) return false;
+      entry.payload = payload;
       entry.unsupported = raw === null;
       entry.readAt = Date.now();
       for (const notify of entry.readers.keys()) notify();
@@ -147,6 +149,26 @@ export function readHostModelGroups(deviceId: string, maker: ModelGroupsTranspor
     .finally(() => { entry.pending = undefined; });
   entry.pending = { generation, promise: run };
   return run;
+}
+
+export function watchMissingHostModelGroup(
+  deviceId: string, maker: ModelGroupsTransport, groupId: string, wanted: () => boolean, onMissing: () => void,
+): () => void {
+  const entry = cachedEntry(deviceId);
+  if (!wanted() || !entry?.payload || entry.payload.groups.some(group => group.id === groupId)) return () => {};
+  const current = () => entry.readers.has(notify) && cachedEntry(deviceId) === entry && wanted();
+  const notify = () => {
+    if (!current() || !entry.payload) return;
+    stop();
+    if (!entry.payload.groups.some(group => group.id === groupId)) onMissing();
+  };
+  const stop = () => { entry.readers.delete(notify); };
+  entry.readers.set(notify, maker);
+  markStale(entry);
+  void readHostModelGroups(deviceId, maker, current).then((read) => {
+    if (!read && current()) return readHostModelGroups(deviceId, maker, current);
+  });
+  return stop;
 }
 
 type HostModelGroupsState = Pick<CacheEntry, 'payload' | 'unsupported'>;
@@ -206,20 +228,53 @@ export function cachedHostModelGroups(deviceId: string): HostModelGroup[] | null
 }
 
 /** 旧主机省略路由默认时，与电脑一致：沿用所有启用来源共有的档位，否则用中档。 */
-function hostModelGroupDefaultEffort(group: HostModelGroup): string {
+export function hostModelGroupDefaultEffort(group: HostModelGroup): string {
   return group.routeEffort ?? group.effort ?? 'medium';
 }
 
-export function buildDraftModelGroupQuickEffort(
+export function pendingMergedRouteEffort(
+  supported: readonly string[],
+  defaultEffort: string | null,
+  deferredEffort?: string,
+) {
+  const effort = deferredEffort
+    || (defaultEffort && supported.includes(defaultEffort) ? defaultEffort : supported[0])
+    || null;
+  return {
+    displayEffort: effort,
+    checkedEffort: effort && supported.includes(effort) ? effort : null,
+  };
+}
+
+/** 有来源单独设了别的档：这时「跟随路由」(各来源用自己的档)和「统一用路由默认档」是两回事。 */
+function hostModelGroupHasSourceOverrides(group: HostModelGroup): boolean {
+  const routeDefault = hostModelGroupDefaultEffort(group);
+  return group.candidateEfforts?.some(candidate => candidate.effort !== routeDefault) === true;
+}
+
+/**
+ * 给这个任务定的一档要不要记成任务覆盖：没有来源单独设档时，选回路由默认档就是跟随路由(不记)；
+ * 有来源单独设档时，选路由默认档是「统一用这一档」，要记下(与电脑 #15763 同一口径)。
+ */
+export function modelGroupTaskEffortOverride(group: HostModelGroup, effort: string): string | undefined {
+  return effort === hostModelGroupDefaultEffort(group) && !hostModelGroupHasSourceOverrides(group) ? undefined : effort;
+}
+
+/**
+ * 选中的自定义路由行尾的强度胶囊：始终写一个具体档位(任务覆盖，否则路由默认档)，不写「自定义」。
+ * 有来源单独设档时，菜单多一项「跟随路由」，勾上它 = 不覆盖、各来源用自己的档。
+ */
+export function buildModelGroupTaskQuickEffort(
   group: HostModelGroup,
-  taskEffort: string | null,
+  taskEffort: string | null | undefined,
   t: TFunction,
   setTaskEffort: (effort: string | undefined) => void,
+  hint: string,
 ): UnifiedMobileModelGroupQuickEffort {
   const routeDefault = hostModelGroupDefaultEffort(group);
   const override = MODEL_GROUP_EFFORTS.find(level => level === taskEffort);
   const effort = override ?? routeDefault;
-  const hasSourceOverrides = group.candidateEfforts?.some(candidate => candidate.effort !== routeDefault);
+  const hasSourceOverrides = hostModelGroupHasSourceOverrides(group);
   return {
     efforts: MODEL_GROUP_EFFORTS,
     effort: hasSourceOverrides ? override ?? '' : effort,
@@ -228,8 +283,39 @@ export function buildDraftModelGroupQuickEffort(
     ...(hasSourceOverrides ? {
       customOption: { label: t('models.modelGroups.picker.followRoute'), onSelect: () => setTaskEffort(undefined) },
     } : {}),
-    hint: t('models.modelGroups.picker.draftEffortHint'),
-    onChange: next => setTaskEffort(next === routeDefault && !hasSourceOverrides ? undefined : next),
+    hint,
+    onChange: next => setTaskEffort(modelGroupTaskEffortOverride(group, next)),
+  };
+}
+
+export function buildDraftModelGroupQuickEffort(
+  group: HostModelGroup,
+  taskEffort: string | null,
+  t: TFunction,
+  setTaskEffort: (effort: string | undefined) => void,
+): UnifiedMobileModelGroupQuickEffort {
+  return buildModelGroupTaskQuickEffort(group, taskEffort, t, setTaskEffort, t('models.modelGroups.picker.draftEffortHint'));
+}
+
+/**
+ * 选择器里没选中的那些自定义路由，行尾也有强度胶囊(写路由默认档)。在菜单里挑一档 = 选中这条路由，
+ * 并只给这个任务定这一档；`hint` 写在菜单标题上(「仅本次任务」/「仅当前任务」)。
+ */
+export function hostModelGroupRowEffort(
+  groups: readonly HostModelGroup[] | null,
+  hint: string,
+  pick: (id: string, override: string | undefined) => Promise<boolean> | boolean,
+): NonNullable<UnifiedMobileModelGroupOptions['rowEffort']> {
+  return {
+    efforts: MODEL_GROUP_EFFORTS,
+    hint,
+    onPick: (id, effort) => {
+      const group = groups?.find(item => item.id === id);
+      if (!group) return false;
+      if (effort === null) return pick(id, undefined);
+      if (!MODEL_GROUP_EFFORTS.some(level => level === effort)) return false;
+      return pick(id, modelGroupTaskEffortOverride(group, effort));
+    },
   };
 }
 
@@ -258,13 +344,22 @@ export function useHostModelGroupPickerOptions(
 ): UnifiedMobileModelGroupOptions | undefined {
   return useMemo(() => {
     const hasQuickEffort = Boolean(extra?.quickEffort && extra.quickEffort.efforts.length >= 2);
+    const hasRowEffort = Boolean(extra?.rowEffort && extra.rowEffort.efforts.length >= 2);
     const rows = (groups ?? []).map((group) => {
       const selected = group.id === activeId;
+      const effort = hostModelGroupDefaultEffort(group);
+      // 行尾胶囊已经写了档位，说明行就不再重复写。
+      const chip = selected ? hasQuickEffort : hasRowEffort;
       return {
         id: group.id,
         title: group.name,
-        subtitle: hostModelGroupHint(group, t, { omitEffort: selected && hasQuickEffort }),
+        subtitle: hostModelGroupHint(group, t, { omitEffort: chip }),
         selected,
+        effort,
+        effortLabel: t(`models.options.effortLevels.${effort}`, { defaultValue: effort }),
+        ...(hostModelGroupHasSourceOverrides(group)
+          ? { followRouteLabel: t('models.modelGroups.picker.followRoute') }
+          : {}),
       };
     });
     const hasExtra = Boolean(
@@ -436,12 +531,16 @@ export function parseHostModelGroupSessionBinding(raw: unknown): RemoteSessionMo
   const id = str(selection?.id, 128);
   const routeName = str(value.routeName, 80);
   if (selection?.type !== 'route' || !id || !routeName) return null;
+  const deviceId = str(selection.deviceId, 256);
   const parentId = str(value.parentId, 64);
   const parentName = str(value.parentName, 40);
   const taskEffortLevel = str(value.taskEffortLevel, 32);
   const deferredEffort = str(value.deferredEffort, 32);
+  const deferredFastMode = value.deferredFastMode === true || value.deferredFastMode === 'ultrafast'
+    ? value.deferredFastMode
+    : undefined;
   return {
-    selection: { type: 'route', id },
+    selection: { type: 'route', id, ...(deviceId ? { deviceId } : {}) },
     routeName,
     ...(parentId ? { parentId } : {}),
     ...(parentName ? { parentName } : {}),
@@ -451,6 +550,7 @@ export function parseHostModelGroupSessionBinding(raw: unknown): RemoteSessionMo
     ...(value.taskEffort === true ? { taskEffort: true as const } : {}),
     ...(value.taskEffort === true && taskEffortLevel ? { taskEffortLevel } : {}),
     ...(value.pendingSwitch === true && deferredEffort ? { deferredEffort } : {}),
+    ...(value.pendingSwitch === true && deferredFastMode ? { deferredFastMode } : {}),
   };
 }
 
@@ -699,7 +799,7 @@ export async function stageHostSessionModelGroup(
   maker: Pick<MakerTransport, 'bindModelGroupSession'>,
   sessionId: string,
   groupId: string,
-  options?: { effort?: string; fastMode?: boolean | 'ultrafast'; location?: { agentDeviceId: string | null } },
+  options?: { effort?: string; taskEffort?: true; fastMode?: boolean | 'ultrafast'; location?: { agentDeviceId: string | null } },
 ): Promise<{ staged: true } | { staged: false; error?: unknown }> {
   try {
     const response = await maker.bindModelGroupSession({
@@ -707,6 +807,7 @@ export async function stageHostSessionModelGroup(
       selection: { type: 'route', id: groupId },
       deferSelection: {
         ...(options?.effort ? { effort: options.effort } : {}),
+        ...(options?.taskEffort ? { taskEffort: true as const } : {}),
         ...(options?.fastMode !== undefined ? { fastMode: options.fastMode } : {}),
         ...(options?.location ? { location: { agentDeviceId: options.location.agentDeviceId } } : {}),
       },

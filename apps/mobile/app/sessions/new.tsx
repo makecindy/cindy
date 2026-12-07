@@ -43,6 +43,7 @@ import {
   patchNewSessionDraft,
   restoreNewSessionDraft,
   setNewSessionFirstMessage,
+  type NewSessionModelGroupChoice,
   type NewSessionPluginEngineChoice,
 } from '@/session/newSessionForm';
 import {
@@ -54,8 +55,7 @@ import {
 } from '@/session/useNewSessionWorkspace';
 import { useRemoteProjectAliases } from '@/session/useRemoteProjectAliases';
 import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
-import { ModelSpeedIcon } from '@/session/ModelSpeedIcon';
-import { useNewSessionHostDefaults } from '@/session/useNewSessionHostDefaults';
+import { nextHostModelGroupSyncKey, useNewSessionHostDefaults } from '@/session/useNewSessionHostDefaults';
 import { ErrorNotice } from '@/components/ErrorNotice';
 import { useNewSessionDefaultSelection } from '@/session/useNewSessionDefaultSelection';
 import { parseGoalCommand } from '@cindy/maker-shared/goal-command';
@@ -80,6 +80,7 @@ import { isSharedTaskPeer } from '@cindy/device-link';
 import { takeRefinementContextTail } from '@cindy/voice-input-core';
 import { Stack, useIsFocused, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { NewTaskSelectionSheet } from '@/session/NewTaskSelectionSheet';
+import { isProviderShareAgentDeviceId } from '@/session/providerShareAgentDevice';
 import { resolveWorkspacePickerFrame, type WorkspacePickerFrame } from '@/session/workspacePickerPlacement';
 import { simpleScreenSafeAreaEdges } from '@/platform/chrome/SimpleStackHeader';
 import { NativeChromeBackButton } from '@/platform/chrome/NativeChromeBackButton';
@@ -219,7 +220,7 @@ import type { ComposerPlugin } from '@/session/remoteComposerPlugins';
 import { textComposerDocument, composerDocumentProjectedText } from '@/session/composerDocument';
 import { OrcaWorkerFormView } from '@/session/ContextSheetCollabView';
 import { OrcaWorkerDirectoryPicker } from '@/session/OrcaWorkerDirectoryPicker';
-import { useOrcaWorkerForm } from '@/session/useSessionOrcaCollab';
+import { useOrcaWorkerForm, type OrcaWorkerLeadModelDefault } from '@/session/useSessionOrcaCollab';
 import {
   buildOrcaEnableOptions,
   describeOrcaError,
@@ -289,6 +290,7 @@ import {
   resolveStartedDowngradeOrCommit,
   resolveSubmitGuardCatalog,
   resolveWorkspaceForDeviceSwitch,
+  sanitizeCustomModelGroupId,
   validateNewSessionDraft,
   type SubmitGuardCatalog,
   type NewSessionAgentKind,
@@ -304,6 +306,7 @@ import { newSessionText } from '@/session/newSessionMessages';
 import { i18n } from '@/i18n';
 import {
   getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
   subscribeMobileAuthOwner,
 } from '@/auth/authOwnerGeneration';
 import { useTranslation } from 'react-i18next';
@@ -322,9 +325,11 @@ import {
   recoverPendingPrecreatedWorktrees,
   registerPendingPrecreatedWorktree,
 } from '@/session/precreatedWorktreeRecovery';
-import { prepareMobileQueuedSessionReferences } from '@/session/sessionReferences';
+import { extractMobileSessionReferences, prepareMobileQueuedSessionReferences } from '@/session/sessionReferences';
 import {
+  applyNewSessionModelPreferencePatch,
   saveNewSessionPreferences,
+  type NewSessionPreferencePatch,
 } from '@/session/newSessionPreferenceStore';
 import {
   remoteSessionStore,
@@ -434,27 +439,31 @@ import {
   buildMobileModelSections,
   flattenProviderSections,
   isFastRestorable,
+  isSelectedSourceDisconnected,
   resolveRowSelection,
   type ProviderModelRow,
 } from '@/session/providerModelSections';
 import type { MobileModelConfiguration } from '@/session/unifiedMobileModels';
+import type { AgentKind } from '@cindy/model-providers/types';
 import { ModelPickerSheet } from '@/session/ModelPickerSheet';
+import { MountOnFirstOpen } from '@/session/MountOnFirstOpen';
 import {
   applyHostModelGroupResult,
   applyHostModelGroupRoute,
   buildDraftModelGroupQuickEffort,
   buildHostModelGroupRouteNote,
+  hostModelGroupRowEffort,
+  hostModelGroupUnavailableText,
   resolveHostModelGroup,
   useHostModelGroupPickerOptions,
   useHostModelGroupsState,
+  watchMissingHostModelGroup,
 } from '@/session/hostModelGroups';
 import { implicitMobileSourceRouteSelection } from '@/session/sourceRouteProviders';
 import {
   findPluginEngine,
-  isPluginEngineSelectable,
   pluginEngineModelName,
-  pluginEngineModelRows,
-  pluginEnginePermissionMode,
+  resolveNewSessionPluginEngineSelection,
   resolvePluginEngineEffort,
   useControlledRemotePluginEngines,
   usePluginEngines,
@@ -462,6 +471,8 @@ import {
   type MobilePluginEngineSelection,
 } from '@/session/pluginEngines';
 import { PluginEngineMark } from '@/session/PluginEngineMark';
+import { ComposerModelEffortPill, type ComposerEffortShortcut } from '@/session/ComposerModelEffortPill';
+import { remoteAgentModelMemoryFor } from '@/session/remoteAgentModelMemory';
 import { MobileChoicePickerList } from '@/session/MobileChoicePickerList';
 import { NativePermissionSheet } from '@/session/NativePermissionSheet';
 import { SheetModal } from '@/session/SheetModal';
@@ -867,26 +878,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   );
   const activePluginEngineRaw = useMemo(() => {
     if (!pluginEngineChoice || pluginEngineChoice.controlledDeviceId !== selectedDeviceId) return null;
-    const engine = findPluginEngine(
+    return resolveNewSessionPluginEngineSelection(
       allDraftPluginEnginesRaw,
-      pluginEngineChoice.selection.providerId,
-      pluginEngineChoice.selection.deviceId ?? null,
+      pluginEngineChoice.selection,
+      pluginEngineChoice.permissionMode,
     );
-    if (!engine || !isPluginEngineSelectable(engine)) return null;
-    const requested = pluginEngineChoice.selection.modelId;
-    const modelId = pluginEngineModelRows(engine, requested).some((row) => row.id === requested)
-      ? requested
-      : PLUGIN_ENGINE_DEFAULT_MODEL;
-    return {
-      engine,
-      modelId,
-      effort: resolvePluginEngineEffort(engine, modelId, pluginEngineChoice.selection.effort),
-      permissionMode: pluginEnginePermissionMode(pluginEngineChoice.permissionMode, engine),
-    };
   }, [allDraftPluginEnginesRaw, pluginEngineChoice, selectedDeviceId]);
   const pluginEnginePick = useMemo(() => activePluginEngineRaw
     ? {
-        providerId: activePluginEngineRaw.engine.providerId,
+        providerId: activePluginEngineRaw.providerId,
         model: activePluginEngineRaw.modelId,
         effort: activePluginEngineRaw.effort ?? '',
         permissionMode: activePluginEngineRaw.permissionMode,
@@ -894,9 +894,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       }
     : null, [activePluginEngineRaw]);
   // 模型组(model-groups.md §6.3)：列出被控电脑的模式；选中后发送时由那台按它的规则选来源，草稿里的模型是
-  // 沿用时的原模型。单独存、不进持久草稿；换了电脑或那台删了这个模式就不再生效。与插件引擎、另一台电脑的模型互斥；
-  // 开启协同时同样给新建的 Lead 选路。旧电脑读不到模式时整段不出现。
-  const [modelGroupChoice, setModelGroupChoice] = useState<{ controlledDeviceId: string; id: string; effort?: string } | null>(null);
+  // 沿用时的原模型。按账号与被控电脑记住(仅路由身份与展示名，不含一次性任务强度覆盖)，并与支持同步的主机默认对齐；
+  // 换了电脑或那台删了这个模式就不再生效。与插件引擎、另一台电脑的模型互斥；开启协同时同样给新建的 Lead 选路。
+  const [modelGroupChoice, setModelGroupChoice] = useState<NewSessionModelGroupChoice>(null);
+  const modelGroupChoiceRef = useRef(modelGroupChoice);
+  modelGroupChoiceRef.current = modelGroupChoice;
   const [attachedSourceRouteChoice, setAttachedSourceRouteChoice] = useState<{ controlledDeviceId: string; id: string } | null>(null);
   // 用户在某个供应商自己那一项里选的模型(「只用这一家」，2026-11-30 用户裁决，与 Desktop 草稿的 sourcePinned 同一件事)：
   // 它已并进一条合并的供应商时也不交给那条路由。只管这一次的草稿；没有这个标记的(记住的旧选择)照旧算作交给路由。
@@ -911,7 +913,21 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       : null),
     [modelGroupChoice, hostModelGroups, selectedDeviceId],
   );
-  const modelGroupDraftEffort = activeHostModelGroup && modelGroupChoice?.id === activeHostModelGroup.id
+  // 冷启动 / 列表拉取中：已恢复的自定义路由先保持生效（展示已记名字、不回闪底层模型、快速发送仍走选路），
+  // 待 hostModelGroups 返回后再核对是否仍在列表中或已改名。
+  const pendingModelGroupChoice = useMemo(
+    () => (modelGroupChoice
+      && modelGroupChoice.controlledDeviceId === selectedDeviceId
+      && !activeHostModelGroup
+      && !hostModelGroupsUnsupported
+        ? modelGroupChoice
+        : null),
+    [modelGroupChoice, selectedDeviceId, activeHostModelGroup, hostModelGroupsUnsupported],
+  );
+  const effectiveModelGroupId = activeHostModelGroup?.id ?? pendingModelGroupChoice?.id ?? null;
+  const effectiveModelGroupName =
+    activeHostModelGroup?.name ?? pendingModelGroupChoice?.name ?? pendingModelGroupChoice?.id ?? null;
+  const modelGroupDraftEffort = effectiveModelGroupId && modelGroupChoice?.id === effectiveModelGroupId
     ? (modelGroupChoice.effort ?? null)
     : null;
   const activeAttachedSourceRouteId = useMemo(
@@ -921,7 +937,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     [attachedSourceRouteChoice, hostModelGroupsPayload, selectedDeviceId],
   );
   const activeImplicitSourceRouteId = useMemo(
-    () => (!activeHostModelGroup && !activeAttachedSourceRouteId && !sourcePinned
+    () => (!effectiveModelGroupId && !activeAttachedSourceRouteId && !sourcePinned
       ? implicitMobileSourceRouteSelection(hostModelGroupsPayload, pluginEnginePick
           ? {
               providerId: pluginEnginePick.providerId,
@@ -934,9 +950,54 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               agentDeviceId: remoteAgentPick?.deviceId ?? null,
             })?.id ?? null
       : null),
-    [activeHostModelGroup, activeAttachedSourceRouteId, pluginEnginePick, sourcePinned, hostModelGroupsPayload, remoteAgentPick, draft.providerId, draft.model],
+    [effectiveModelGroupId, activeAttachedSourceRouteId, pluginEnginePick, sourcePinned, hostModelGroupsPayload, remoteAgentPick, draft.providerId, draft.model],
   );
   const activeDraftSourceRouteId = activeAttachedSourceRouteId ?? activeImplicitSourceRouteId;
+  const activeDraftSourceRoute = useMemo(
+    () => (activeDraftSourceRouteId
+      ? hostModelGroupsPayload?.expandedRoutes.find((route) => route.id === activeDraftSourceRouteId) ?? null
+      : null),
+    [activeDraftSourceRouteId, hostModelGroupsPayload],
+  );
+  const collabLeadModel = useMemo<OrcaWorkerLeadModelDefault | null>(() => {
+    if (effectiveModelGroupId) {
+      return {
+        agent: draft.agentKind,
+        model: draft.model,
+        providerId: draft.providerId,
+        effort: draft.effort || null,
+        fast: draft.fastMode,
+        modelGroup: {
+          id: effectiveModelGroupId,
+          name: effectiveModelGroupName ?? effectiveModelGroupId,
+          isSourceRoute: false,
+        },
+      };
+    }
+    if (pluginEnginePick) {
+      return {
+        agent: 'acp',
+        model: pluginEnginePick.model,
+        providerId: pluginEnginePick.providerId,
+        effort: pluginEnginePick.effort || null,
+        ...(activeDraftSourceRouteId
+          ? { modelGroup: { id: activeDraftSourceRouteId, name: activeDraftSourceRoute?.name, isSourceRoute: true } }
+          : {}),
+      };
+    }
+    const source = remoteAgentPick ?? draft;
+    if (!source.model) return null;
+    return {
+      agent: source.agentKind,
+      model: source.model,
+      providerId: source.providerId,
+      effort: source.effort || null,
+      fast: source.fastMode,
+      ...(activeDraftSourceRouteId
+        ? { modelGroup: { id: activeDraftSourceRouteId, name: activeDraftSourceRoute?.name, isSourceRoute: true } }
+        : {}),
+    };
+  }, [activeDraftSourceRoute?.name, activeDraftSourceRouteId, draft, effectiveModelGroupId, effectiveModelGroupName, pluginEnginePick, remoteAgentPick]);
   // 被控电脑支持给协同 Worker 单独选 Agent 所在电脑(远程供应商)时，Worker 与任务一样可以选其他
   // 电脑 / 分享的供应商，协同也不再与「任务的 Agent 在另一台电脑」互斥。
   const workerAgentLocationSupported = !!selectedDeviceId
@@ -952,9 +1013,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     active: contextSheetOpen && contextSheetView === 'collab',
     setSheetOpen: setContextSheetOpen,
     connectionEpoch,
-    // Worker 默认跟任务(Lead)的 Agent 所在电脑。
+    // Worker 默认跟任务(Lead)的 Agent 所在电脑与当前模型。
     leadAgentDeviceId: pluginEnginePick?.agentDeviceId ?? remoteAgentPick?.deviceId ?? null,
     leadPermissionMode: pluginEnginePick?.permissionMode ?? draft.permissionMode,
+    leadModel: collabLeadModel,
     agentLocationSelectable: workerAgentLocationSupported,
     modelGroupSelectable: !!selectedDeviceId && !isSharedTaskPeer(selectedDeviceId) && capabilities?.supportsOrcaWorkerModelGroup === true,
     // 任务还没建：没有可审查、可测试的工作，内置角色不带出自带的首条任务。
@@ -1110,6 +1172,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       {
         setRemoteAgentChoice,
         setPluginEngineChoice,
+        setModelGroupChoice,
+        setAttachedSourceRouteChoice,
+        setPinnedSourceDeviceId,
         userTouchedWorkspaceRef,
         userTouchedRuntimeRef,
         appliedPermissionMemoryRef,
@@ -1350,7 +1415,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   // 默认模型 = 那台电脑上新建任务时用户上次选的模型,不再从任务列表推断「最近使用」。
   // 同账号同设备先用跨页缓存,再后台读齐三个 agent;刷新不阻塞新建或覆盖手动选择。
   // 无缓存时才等待首读;旧被控端或重试后仍失败也算读完,回落目录默认,不无限等待。
-  const { hostDraftDefaults, hostDefaultsSettled, hostRuntimeFor, waitHostDraftDefaults, requestHostChoiceWrite } = useNewSessionHostDefaults({
+  const {
+    hostDraftDefaults,
+    hostDefaultsSettled,
+    hostLiveModelGroup,
+    hostRuntimeFor,
+    waitHostDraftDefaults,
+    requestHostChoiceWrite,
+    writeHostModelGroupChoice,
+  } = useNewSessionHostDefaults({
     selectedDeviceId, deviceLinkStatus, maker, openLink, outboxOwner, remoteAgentChoice, draft
   });
   // selectedDeviceId 的渲染期镜像:异步回调(权限确认 .then)提交前比对触发时捕获的设备,
@@ -1372,12 +1445,30 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     modelSheetOpen,
   );
   // 模型列表元信息(单价 / 折扣版 key presence)+ 草稿 per-(agent,来源,模型) 记忆(对齐桌面)。
-  const deviceModelPricing = useDeviceModelPricing(selectedDeviceId || undefined);
-  const deviceApiKeyStatus = useDeviceApiKeyStatus(selectedDeviceId || undefined);
+  // 仅在模型选择器打开时拉取，避免新建页首屏无条件发 RPC。
+  const deviceModelPricing = useDeviceModelPricing(selectedDeviceId || undefined, modelSheetOpen);
+  const deviceApiKeyStatus = useDeviceApiKeyStatus(selectedDeviceId || undefined, modelSheetOpen);
   const collabWorkerDeviceId = collabForm.form.executionDeviceId ?? selectedDeviceId;
-  const collabDeviceProviders = useDeviceProviders(collabWorkerDeviceId || undefined, collabForm.modelPicker.open);
-  const collabModelPricing = useDeviceModelPricing(collabWorkerDeviceId || undefined);
-  const collabApiKeyStatus = useDeviceApiKeyStatus(collabWorkerDeviceId || undefined);
+  const collabProvidersActive = collabEligible
+    && (collabDraft !== null || (contextSheetOpen && contextSheetView === 'collab') || collabForm.modelPicker.open);
+  const collabDeviceProviders = useDeviceProviders(collabWorkerDeviceId || undefined, collabForm.modelPicker.open, undefined, undefined, collabProvidersActive);
+  const collabModelPricing = useDeviceModelPricing(collabWorkerDeviceId || undefined, collabForm.modelPicker.open);
+  const collabApiKeyStatus = useDeviceApiKeyStatus(collabWorkerDeviceId || undefined, collabForm.modelPicker.open);
+  const newSessionPickerAgents = useMemo(
+    () => availableNewSessionAgentOptions(availableAgentKinds).map((option) => option.kind),
+    [availableAgentKinds],
+  );
+  const closeModelSheet = useCallback(() => setModelSheetOpen(false), []);
+  const loadNewSessionCapabilities = useCallback(async (agent: AgentKind) => {
+    const result = normalizeMobileAgentCapabilities(await maker.getCapabilities(agent));
+    if (!result) throw new Error('Capabilities unavailable');
+    return result;
+  }, [maker]);
+  const loadCollabCapabilities = useCallback(async (agent: AgentKind) => {
+    const result = normalizeMobileAgentCapabilities(await collabForm.maker.getCapabilities(agent));
+    if (!result) throw new Error('Capabilities unavailable');
+    return result;
+  }, [collabForm.maker]);
   const draftMemory = useMemo(() => draftModelMemoryFor(selectedDeviceId), [selectedDeviceId]);
   useEffect(() => {
     void hydrateDraftModelMemory();
@@ -1465,6 +1556,29 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       restored: true,
     });
   }, [draft.permissionMode, newSessionPreferences, newSessionPreferencesLoaded, selectedDeviceId]);
+  // 恢复上次在这台被控电脑上选中的自定义路由（每个被控电脑只试一次，用户改过后不再恢复）。
+  const modelGroupRestoreDeviceRef = useRef<string | null>(null);
+  const hostModelGroupSyncKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!newSessionPreferencesLoaded || !selectedDeviceId || userTouchedRuntimeRef.current) return;
+    if (modelGroupRestoreDeviceRef.current === selectedDeviceId) return;
+    modelGroupRestoreDeviceRef.current = selectedDeviceId;
+    const saved = newSessionPreferences?.modelGroupByDevice?.[selectedDeviceId];
+    if (!saved || isSharedTaskPeer(selectedDeviceId)) return;
+    const targetAgent = newSessionPreferences?.agentKind ?? draft.agentKind;
+    if (
+      newSessionPreferences?.pluginEngineByDevice?.[selectedDeviceId]
+      || newSessionPreferences?.remoteAgentByDevice?.[selectedDeviceId]?.[targetAgent]
+    ) {
+      return;
+    }
+    setModelGroupChoice({
+      controlledDeviceId: selectedDeviceId,
+      id: saved.id,
+      ...(saved.name ? { name: saved.name } : {}),
+      restored: true,
+    });
+  }, [draft.agentKind, newSessionPreferences, newSessionPreferencesLoaded, selectedDeviceId]);
   // 协同首个 Worker 的模型选择器:与任务模型列表同一份远程供应商，只在 Worker 选择器打开时读。
   const workerAgentKeepDeviceIds = useMemo(
     () => [...new Set([remoteAgentPick?.deviceId, collabForm.form.agentDeviceId]
@@ -1530,7 +1644,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   // 选着模式时来源由被控电脑在发送时选(只选已连接的)，不按草稿底层模型提示；模式没选到来源、沿用原模型时，
   // 创建路径再按原模型核对(model-groups.md §6)。
   const agentAuthVerdict = useMemo(
-    () => remoteAgentPick || activePluginEngine || activeHostModelGroup ? ("ready" as const)
+    () => remoteAgentPick || activePluginEngine || effectiveModelGroupId ? ("ready" as const)
         : agentAuthGateVerdict({
       providers: deviceProviders.providers,
       loading: deviceProviders.loading,
@@ -1538,7 +1652,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       agentKind: draft.agentKind,
     }),
     [deviceProviders.providers, deviceProviders.loading, deviceProviders.error, draft.agentKind, remoteAgentPick,
-      activePluginEngine, activeHostModelGroup],
+      activePluginEngine, effectiveModelGroupId],
   );
   // 创建前的 fresh 鉴权确认(绕过缓存现拉):true = 确认无已连接供应商,应拦截。
   // 空目录 / 拉取失败(旧被控端 / 瞬断)与 agentAuthGateVerdict 的 unknown 同语义,
@@ -1554,6 +1668,49 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     () => modelSections.connected.find((p) => p.id === modelSections.activeSourceId) ?? null,
     [modelSections],
   );
+  // 草稿里记住的来源或模型已失效时，在输入框药丸和模型面板顶部显式提示重选（#14216）。
+  const draftModelWarning = useMemo(() => {
+    if (
+      !deviceProviders.ready
+      || remoteAgentPick
+      || pluginEnginePick
+      || effectiveModelGroupId
+      || activeDraftSourceRouteId
+    ) return null;
+    if (isSelectedSourceDisconnected({
+      providers: deviceProviders.providers,
+      providerId: draft.providerId,
+      modelId: draft.model,
+      agentKind: draft.agentKind,
+      loading: deviceProviders.loading,
+      error: deviceProviders.error,
+    })) {
+      return t('models.unified.draftSourceUnavailable');
+    }
+    if (modelNeedsReselection(
+      deviceProviders.modelVisibilityOverrides,
+      draft.agentKind,
+      draft.model,
+      draft.providerId,
+    )) {
+      return t('models.unified.draftModelUnavailable');
+    }
+    return null;
+  }, [
+    activeDraftSourceRouteId,
+    effectiveModelGroupId,
+    deviceProviders.error,
+    deviceProviders.loading,
+    deviceProviders.modelVisibilityOverrides,
+    deviceProviders.providers,
+    deviceProviders.ready,
+    draft.agentKind,
+    draft.model,
+    draft.providerId,
+    pluginEnginePick,
+    remoteAgentPick,
+    t,
+  ]);
   const triggerFastOn =
     draft.fastMode &&
     rowFastEditable({
@@ -1625,7 +1782,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     () => ({ attachmentCount: attachments.length + pendingUploads.length }),
     [attachments.length, pendingUploads.length],
   );
-  const runtimePending = !pluginEnginePick && isNewSessionRuntimePending({
+  const runtimePending = !pluginEnginePick && !effectiveModelGroupId && isNewSessionRuntimePending({
     settled: !!selectedDeviceId && runtimeSettledDeviceId === selectedDeviceId,
     userTouched: userTouchedRuntimeRef.current,
     remoteAgentPicked: !!remoteAgentPick,
@@ -1717,7 +1874,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   }, [activeHostModelGroup, modelGroupDraftEffort, selectedDeviceId, t]);
   const pillModelSummary = activeHostModelGroup && draftModelGroupQuickEffort
     ? `${activeHostModelGroup.name} · ${draftModelGroupQuickEffort.effortLabel}`
-    : basePillModelSummary;
+    : pendingModelGroupChoice
+      ? [
+          pendingModelGroupChoice.name || pendingModelGroupChoice.id,
+          pendingModelGroupChoice.effort
+            ? t(`models.options.effortLevels.${pendingModelGroupChoice.effort}`, { defaultValue: pendingModelGroupChoice.effort })
+            : null,
+        ].filter(Boolean).join(' · ')
+      : basePillModelSummary;
   const pillAccessibilityModel = activePluginEngine
     ? [
         activePluginEngine.engine.name,
@@ -2013,7 +2177,18 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     worktreeBranchPreferenceSyncKey,
     worktreeSourceBranch,
   ]);
-  const selectedDraft = useMemo(() => applyPluginEnginePick(draft, pluginEnginePick), [draft, pluginEnginePick]);
+  const selectedDraft = useMemo(() => {
+    const withPlugin = applyPluginEnginePick(draft, pluginEnginePick);
+    if (!effectiveModelGroupId) return withPlugin;
+    return {
+      ...withPlugin,
+      modelGroup: {
+        id: effectiveModelGroupId,
+        ...(effectiveModelGroupName ? { name: effectiveModelGroupName } : {}),
+        ...(modelGroupDraftEffort ? { effort: modelGroupDraftEffort } : {}),
+      },
+    };
+  }, [draft, pluginEnginePick, effectiveModelGroupId, effectiveModelGroupName, modelGroupDraftEffort]);
   const createValidation = useMemo(() => {
     if (creationPending) return t('session.new.modelLoading');
     return validateNewSessionDraft(selectedDraft, draftContent);
@@ -2114,7 +2289,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     || voiceStartPending
     || voiceIsBusy
     || composerVoiceHoldActive;
-  useComposerCardTransition(composerCardActive, keyboardState);
+  useComposerCardTransition(composerCardActive, keyboardState, modelSheetOpen || permissionSheetOpen);
   // 下拉收起 = 退出聚焦激活态(模型浮窗已是独立 Modal,拖拽手势够不到它,无需在此关闭)。
   // 语音结束 hold 态未聚焦,blur 是 no-op,需显式解除 hold 才能收回简洁态。
   const handleComposerSnapToAuto = useCallback(() => {
@@ -2330,16 +2505,28 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     userTouchedDeviceRef.current = true;
     explicitProviderModelSelectionRef.current = null;
     browseSeqRef.current += 1;
-    // 换了电脑且用户没手动选过模型:丢掉上一台电脑自动选出的模型并重新等待,由新电脑的
-    // 最近任务 / 目录 / 能力表重新落定;都拿不到时留空让用户选,不拿旧电脑的模型去创建。
-    const clearAutoRuntime = option.deviceId !== selectedDeviceIdRef.current && !userTouchedRuntimeRef.current;
-    if (clearAutoRuntime) {
-      autoDefaultDeviceRef.current = null;
-      setRuntimeSettledDeviceId(null);
-    }
     // A share can arrive before the first computer is selected. Its uploads
     // are not tied to a previous host; only a real host switch invalidates them.
     const previousDeviceId = selectedDeviceIdRef.current;
+    const deviceChanged = option.deviceId !== previousDeviceId;
+    // 换了电脑：上一台电脑选的模型 / 来源 / Fast / 插件引擎 / 远程模型 / 模型组都不属于新电脑，
+    // 一律复位运行时与恢复 ref，由新电脑的最近默认 / 偏好 / 目录重新落定；拿不到时留空让用户选。
+    if (deviceChanged) {
+      userTouchedRuntimeRef.current = false;
+      autoDefaultDeviceRef.current = null;
+      pluginEngineRestoreDeviceRef.current = null;
+      remoteAgentRestoreKeyRef.current = null;
+      modelGroupRestoreDeviceRef.current = null;
+      hostModelGroupSyncKeyRef.current = null;
+      runtimeActionSeqRef.current += 1;
+      setRuntimeSettledDeviceId(null);
+      setRemoteAgentChoice(null);
+      setPluginEngineChoice(null);
+      setModelGroupChoice(null);
+      setAttachedSourceRouteChoice(null);
+      setPinnedSourceDeviceId(null);
+      initialWorkspaceKeyRef.current = null;
+    }
     selectedDeviceIdRef.current = option.deviceId;
     setSelectedDeviceId(option.deviceId);
     setSelectedDeviceName(deviceDisplayName(option.deviceId, option.name));
@@ -2367,10 +2554,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setAttachments, setMediaAssetAttachments, setAttachmentPreviews, setAttachmentError,
       forgetAllAnnotations: () => composerAnnotationsRef.current?.forgetAllAttachments(),
     });
-    const deviceChanged = option.deviceId !== previousDeviceId;
-    if (deviceChanged) {
-      initialWorkspaceKeyRef.current = null;
-    }
     setDraft((current) => {
       const nextWorkspace = deviceChanged
         ? resolveWorkspaceForDeviceSwitch({
@@ -2384,7 +2567,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       return {
         ...current,
         ...(nextWorkspace ?? {}),
-        ...(clearAutoRuntime ? { model: '', providerId: null, fastMode: false } : {}),
+        ...(deviceChanged ? { model: '', providerId: null, effort: '', fastMode: false } : {}),
       };
     });
   }, [attachments, auth, cancelVoiceForDeviceSwitch, creating, discardAllPendingUploads, voiceIsProcessing, voiceState]);
@@ -2868,14 +3051,154 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     loadBrowsePath,
   });
 
-  // 选回被控电脑自己的模型:不再在下次打开时恢复这个 agent 选过的其他电脑 / 分享来的模型或插件引擎。
+  // 同步远程模型 / 插件引擎 / 自定义路由偏好到页内快照并落盘，避免同页 A→B→A 切回时从挂载旧快照恢复已取消的选择。
+  const persistModelPreferences = useCallback((patch: NewSessionPreferencePatch) => {
+    if (patch.remoteAgentForDevice || patch.pluginEngineForDevice || patch.modelGroupForDevice) {
+      setNewSessionPreferences((prev) => (prev ? applyNewSessionModelPreferencePatch(prev, patch) : prev));
+    }
+    void saveNewSessionPreferences(patch);
+  }, []);
+
+  // 与支持 selectedModelGroup 的新主机实时对齐自定义路由默认：
+  // 电脑端切到自定义路由时自动采用；电脑端切回普通模型（显式 null）时清掉此前恢复的自定义路由；
+  // 旧主机缺字段（hostLiveModelGroup 为 null）时保留手机本地记忆。
+  useEffect(() => {
+    if (
+      !newSessionPreferencesLoaded
+      || !selectedDeviceId
+      || isSharedTaskPeer(selectedDeviceId)
+    ) {
+      return;
+    }
+    if (!hostLiveModelGroup) return;
+    const previousKey = hostModelGroupSyncKeyRef.current;
+    const syncKey = nextHostModelGroupSyncKey(previousKey, selectedDeviceId, hostLiveModelGroup, userTouchedRuntimeRef.current);
+    hostModelGroupSyncKeyRef.current = syncKey;
+    if (syncKey === null || syncKey === previousKey || hostLiveModelGroup.locallyApplied) return;
+    const liveSelection = hostLiveModelGroup.selection;
+    if (liveSelection) {
+      setPluginEngineChoice((current) => current?.controlledDeviceId === selectedDeviceId ? null : current);
+      setRemoteAgentChoice((current) => current?.controlledDeviceId === selectedDeviceId ? null : current);
+      setAttachedSourceRouteChoice(null);
+      setPinnedSourceDeviceId(null);
+      const matchedGroup = hostModelGroups?.find((group) => group.id === liveSelection.id);
+      const savedName = newSessionPreferences?.modelGroupByDevice?.[selectedDeviceId]?.id === liveSelection.id
+        ? newSessionPreferences.modelGroupByDevice[selectedDeviceId]?.name
+        : undefined;
+      const name = matchedGroup?.name ?? savedName;
+      setModelGroupChoice((current) => {
+        if (
+          current
+          && current.controlledDeviceId === selectedDeviceId
+          && current.id === liveSelection.id
+          && (!name || current.name === name)
+        ) {
+          return current;
+        }
+        return {
+          controlledDeviceId: selectedDeviceId,
+          id: liveSelection.id,
+          ...(name ? { name } : {}),
+          ...(current && current.controlledDeviceId === selectedDeviceId && current.id === liveSelection.id && current.effort
+            ? { effort: current.effort }
+            : {}),
+          restored: true,
+        };
+      });
+      const stored = newSessionPreferences?.modelGroupByDevice?.[selectedDeviceId];
+      const savedPlugin = newSessionPreferences?.pluginEngineByDevice?.[selectedDeviceId];
+      const savedRemote = newSessionPreferences?.remoteAgentByDevice?.[selectedDeviceId];
+      if (!stored || stored.id !== liveSelection.id || (name && stored.name !== name) || savedPlugin || savedRemote) {
+        persistModelPreferences({
+          ...(savedPlugin ? { pluginEngineForDevice: { deviceId: selectedDeviceId, selection: null } } : {}),
+          ...(savedRemote ? { remoteAgentForDevice: { deviceId: selectedDeviceId, agentKind: 'all', pick: null } } : {}),
+          modelGroupForDevice: {
+            deviceId: selectedDeviceId,
+            selection: { id: liveSelection.id, ...(name ? { name } : {}) },
+          },
+        });
+      }
+    } else {
+      setModelGroupChoice((current) => (
+        current && current.controlledDeviceId === selectedDeviceId && (current.restored || hostLiveModelGroup.pushed)
+          ? null
+          : current
+      ));
+      if (newSessionPreferences?.modelGroupByDevice?.[selectedDeviceId]) {
+        persistModelPreferences({
+          modelGroupForDevice: { deviceId: selectedDeviceId, selection: null },
+        });
+      }
+    }
+  }, [
+    hostLiveModelGroup,
+    hostModelGroups,
+    newSessionPreferences,
+    newSessionPreferencesLoaded,
+    persistModelPreferences,
+    selectedDeviceId,
+  ]);
+
+  const possiblyMissingModelGroupId = hostModelGroups !== null ? pendingModelGroupChoice?.id : undefined;
+  useEffect(() => {
+    if (!possiblyMissingModelGroupId || !selectedDeviceId || deviceLinkStatus !== 'online') return;
+    const wanted = () => isMobileAuthOwnerCurrent(outboxOwner)
+      && selectedDeviceRef.current === selectedDeviceId
+      && modelGroupChoiceRef.current?.controlledDeviceId === selectedDeviceId
+      && modelGroupChoiceRef.current.id === possiblyMissingModelGroupId;
+    return watchMissingHostModelGroup(selectedDeviceId, maker, possiblyMissingModelGroupId, wanted, () => {
+      setModelGroupChoice(null);
+      if (newSessionPreferencesRef.current?.modelGroupByDevice?.[selectedDeviceId]?.id === possiblyMissingModelGroupId) {
+        persistModelPreferences({ modelGroupForDevice: { deviceId: selectedDeviceId, selection: null } });
+      }
+    });
+  }, [possiblyMissingModelGroupId, selectedDeviceId, deviceLinkStatus, outboxOwner, maker, persistModelPreferences]);
+
+  // 自定义路由列表返回后同步已恢复/已选路由的展示名；
+  // 旧电脑不支持模型组时仅清内存展示态、保留记忆待升级后恢复。
+  useEffect(() => {
+    if (!modelGroupChoice || modelGroupChoice.controlledDeviceId !== selectedDeviceId) return;
+    if (hostModelGroupsUnsupported) {
+      setModelGroupChoice(null);
+      return;
+    }
+    if (hostModelGroups === null) return;
+    const matched = hostModelGroups.find((group) => group.id === modelGroupChoice.id);
+    if (!matched) return;
+    if (modelGroupChoice.name !== matched.name) {
+      setModelGroupChoice((current) => (
+        current && current.controlledDeviceId === selectedDeviceId && current.id === matched.id
+          ? { ...current, name: matched.name }
+          : current
+      ));
+    }
+    const stored = newSessionPreferences?.modelGroupByDevice?.[selectedDeviceId];
+    if (stored?.id === matched.id && stored.name !== matched.name) {
+      persistModelPreferences({
+        modelGroupForDevice: {
+          deviceId: selectedDeviceId,
+          selection: { id: matched.id, name: matched.name },
+        },
+      });
+    }
+  }, [
+    hostModelGroups,
+    hostModelGroupsUnsupported,
+    modelGroupChoice,
+    newSessionPreferences,
+    persistModelPreferences,
+    selectedDeviceId,
+  ]);
+
+  // 选回被控电脑自己的模型:不再在下次打开时恢复这个 agent 选过的其他电脑 / 分享来的模型、插件引擎或自定义路由。
   const forgetRemoteAgentPick = useCallback((agentKind: NewSessionAgentKind) => {
     if (!selectedDeviceId) return;
-    void saveNewSessionPreferences({
+    persistModelPreferences({
       remoteAgentForDevice: { deviceId: selectedDeviceId, agentKind, pick: null },
       pluginEngineForDevice: { deviceId: selectedDeviceId, selection: null },
+      modelGroupForDevice: { deviceId: selectedDeviceId, selection: null },
     });
-  }, [selectedDeviceId]);
+  }, [persistModelPreferences, selectedDeviceId]);
 
   // 选「供应商 + 模型」(provider-aware):resolveRowSelection 原子落 model + providerId +
   // effort + fast 四件套(effort 优先级与桌面同源:该来源记忆 → 沿用当前档 → 模型默认;
@@ -2921,7 +3244,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     const remoteDeviceId = source?.deviceId ?? null;
     const deviceAtStart = selectedDeviceId;
     const sequence = ++runtimeActionSeqRef.current;
-    const targetCapabilities = normalizeMobileAgentCapabilities(await maker.getCapabilities(config.agent));
+    const capabilitiesMaker = remoteDeviceId && !isProviderShareAgentDeviceId(remoteDeviceId)
+      ? executionMakerForDevice(remoteDeviceId)
+      : maker;
+    const targetCapabilities = normalizeMobileAgentCapabilities(await capabilitiesMaker.getCapabilities(config.agent));
     if (!targetCapabilities) return false;
     const currentEffectivePermission = activePluginEngine?.permissionMode ?? draft.permissionMode;
     const preferredPermission =
@@ -2947,6 +3273,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setModelGroupChoice(null);
     const fastMode = targetCapabilities.hasFastMode === true && config.fast;
     if (remoteDeviceId) {
+      if (!isSharedTaskPeer(deviceAtStart)) writeHostModelGroupChoice(null);
       // 模型与来源属于那台电脑:单独记,草稿只跟着换 Agent 与权限(权限仍在被控电脑上生效)。
       setRemoteAgentChoice({
         controlledDeviceId: deviceAtStart,
@@ -2961,10 +3288,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         providerId: config.providerId, effort: config.effort, fastMode, permissionMode: permission }));
       requestHostChoiceWrite(true);
     }
-    // 选其他电脑 / 分享来的模型就记下(下次打开新建页恢复);选回被控电脑自己的就清掉。
-    void saveNewSessionPreferences({
+    // 选其他电脑 / 分享来的模型就记下(下次打开新建页恢复);选回被控电脑自己的就清掉;两者都清掉自定义路由。
+    persistModelPreferences({
       agentKind: config.agent,
       pluginEngineForDevice: { deviceId: deviceAtStart, selection: null },
+      modelGroupForDevice: { deviceId: deviceAtStart, selection: null },
       remoteAgentForDevice: {
         deviceId: deviceAtStart,
         agentKind: config.agent,
@@ -2975,7 +3303,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       },
     });
     return true;
-  }, [creating, selectedDeviceId, maker, newSessionPreferences, activePluginEngine, draft.agentKind, draft.permissionMode, requestHostChoiceWrite]);
+  }, [creating, selectedDeviceId, maker, executionMakerForDevice, newSessionPreferences, activePluginEngine, draft.agentKind, draft.permissionMode, persistModelPreferences, requestHostChoiceWrite, writeHostModelGroupChoice]);
 
   // 扁平回退(被控端 0 供应商):只落 model、清来源(默认路由),effort 跟随 capabilities reconcile。
   // 选中插件引擎的一行：任务将以该引擎运行（本机或远程/共享电脑）；权限模式沿用新建任务跨引擎统一的权限选择
@@ -2988,6 +3316,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setModelGroupChoice(null);
     setAttachedSourceRouteChoice(null);
     setPinnedSourceDeviceId(selectedDeviceId);
+    if (!isSharedTaskPeer(selectedDeviceId)) writeHostModelGroupChoice(null);
     const carriedPermission = newSessionPreferences?.lastPermissionMode ?? draft.permissionMode;
     setPluginEngineChoice((current) => ({
       controlledDeviceId: selectedDeviceId,
@@ -2996,47 +3325,91 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         (current?.controlledDeviceId === selectedDeviceId ? current.permissionMode : null)
         ?? carriedPermission,
     }));
-    void saveNewSessionPreferences({
+    persistModelPreferences({
       pluginEngineForDevice: { deviceId: selectedDeviceId, selection },
+      remoteAgentForDevice: { deviceId: selectedDeviceId, agentKind: draft.agentKind, pick: null },
+      modelGroupForDevice: { deviceId: selectedDeviceId, selection: null },
     });
     return true;
-  }, [creating, selectedDeviceId, newSessionPreferences?.lastPermissionMode, draft.permissionMode]);
+  }, [creating, selectedDeviceId, newSessionPreferences?.lastPermissionMode, draft.agentKind, draft.permissionMode, persistModelPreferences, writeHostModelGroupChoice]);
   const refreshDraftPluginEngines = useCallback(() => {
     pluginEngines.refresh();
     remotePluginEngines.refresh();
   }, [pluginEngines.refresh, remotePluginEngines.refresh]);
+  const configurePluginEngineForDraft = useCallback((selection: MobilePluginEngineSelection): boolean => {
+    if (creating || !selectedDeviceId) return false;
+    userTouchedRuntimeRef.current = true;
+    runtimeActionSeqRef.current += 1;
+    const carriedPermission = newSessionPreferences?.lastPermissionMode ?? draft.permissionMode;
+    setPluginEngineChoice((current) => ({
+      controlledDeviceId: selectedDeviceId,
+      selection,
+      permissionMode:
+        (current?.controlledDeviceId === selectedDeviceId ? current.permissionMode : null)
+        ?? carriedPermission,
+    }));
+    persistModelPreferences({
+      pluginEngineForDevice: { deviceId: selectedDeviceId, selection },
+    });
+    return true;
+  }, [creating, selectedDeviceId, newSessionPreferences?.lastPermissionMode, draft.permissionMode, persistModelPreferences]);
   const draftPluginEngineOptions = useMemo(() => (
     pluginEngineDraftEligible && allDraftPluginEngines.length
       ? {
           engines: allDraftPluginEngines,
           active: activePluginEngine
             ? {
-                providerId: activePluginEngine.engine.providerId,
+                providerId: activePluginEngine.providerId,
                 modelId: activePluginEngine.modelId,
                 ...(activePluginEngine.effort ? { effort: activePluginEngine.effort } : {}),
                 ...(activePluginEngine.engine.deviceId ? { deviceId: activePluginEngine.engine.deviceId } : {}),
               }
             : null,
           onSelect: selectPluginEngineForDraft,
+          onConfigure: configurePluginEngineForDraft,
           onOpen: refreshDraftPluginEngines,
         }
       : undefined
-  ), [activePluginEngine, allDraftPluginEngines, pluginEngineDraftEligible, refreshDraftPluginEngines, selectPluginEngineForDraft]);
+  ), [activePluginEngine, allDraftPluginEngines, configurePluginEngineForDraft, pluginEngineDraftEligible, refreshDraftPluginEngines, selectPluginEngineForDraft]);
   // 选中一个模式：草稿里的模型不动(那台没有能用的来源时沿用它)；另一台电脑的模型与插件引擎不再生效。
-  const selectModelGroupForDraft = useCallback((id: string): boolean => {
-    if (creating || !selectedDeviceId) return false;
+  // effort：在行尾胶囊里给这次任务定的一档(undefined = 跟随路由)，仅本次任务有效、不写入持久化记忆。
+  const selectModelGroupForDraft = useCallback((id: string, effort?: string): boolean => {
+    if (creating || !selectedDeviceId || isSharedTaskPeer(selectedDeviceId)) return false;
+    const normalizedId = sanitizeCustomModelGroupId(id);
+    if (!normalizedId) return false;
+    const matchedGroup = hostModelGroups?.find((group) => group.id === normalizedId);
+    const name = matchedGroup?.name;
     userTouchedRuntimeRef.current = true;
     runtimeActionSeqRef.current += 1;
-    void saveNewSessionPreferences({
+    persistModelPreferences({
       pluginEngineForDevice: { deviceId: selectedDeviceId, selection: null },
+      remoteAgentForDevice: { deviceId: selectedDeviceId, agentKind: 'all', pick: null },
+      modelGroupForDevice: {
+        deviceId: selectedDeviceId,
+        selection: { id: normalizedId, ...(name ? { name } : {}) },
+      },
     });
+    writeHostModelGroupChoice(normalizedId);
     setRemoteAgentChoice(null);
     setPluginEngineChoice(null);
     setAttachedSourceRouteChoice(null);
     setPinnedSourceDeviceId(null);
-    setModelGroupChoice({ controlledDeviceId: selectedDeviceId, id });
+    setModelGroupChoice({
+      controlledDeviceId: selectedDeviceId,
+      id: normalizedId,
+      ...(name ? { name } : {}),
+      ...(effort ? { effort } : {}),
+    });
     return true;
-  }, [creating, selectedDeviceId]);
+  }, [creating, hostModelGroups, persistModelPreferences, selectedDeviceId, writeHostModelGroupChoice]);
+  const draftModelGroupRowEffort = useMemo(
+    () => hostModelGroupRowEffort(
+      hostModelGroups,
+      t('models.modelGroups.picker.draftEffortHint'),
+      (id, effort) => selectModelGroupForDraft(id, effort),
+    ),
+    [hostModelGroups, selectModelGroupForDraft, t],
+  );
   // 选了合并后的供应商里的一行(routeId)：记下那条路由；选了普通的一行(null)：就是只用这一家。
   const attachSourceRouteForDraft = useCallback((routeId: string | null) => {
     if (!selectedDeviceId) return;
@@ -3045,13 +3418,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   }, [selectedDeviceId]);
   const draftModelGroupExtra = useMemo(() => ({
     quickEffort: draftModelGroupQuickEffort,
+    rowEffort: draftModelGroupRowEffort,
     sourceRoutesPayload: hostModelGroupsPayload,
     unsupported: hostModelGroupsUnsupported,
     activeRouteId: activeDraftSourceRouteId,
+    memberPinned: sourcePinned,
     onAttach: attachSourceRouteForDraft,
-  }), [draftModelGroupQuickEffort, hostModelGroupsPayload, hostModelGroupsUnsupported, activeDraftSourceRouteId, attachSourceRouteForDraft]);
+  }), [draftModelGroupQuickEffort, draftModelGroupRowEffort, hostModelGroupsPayload, hostModelGroupsUnsupported, activeDraftSourceRouteId, sourcePinned, attachSourceRouteForDraft]);
   const draftModelGroupOptions = useHostModelGroupPickerOptions(
-    hostModelGroups, activeHostModelGroup?.id ?? null, selectModelGroupForDraft, t, draftModelGroupExtra,
+    hostModelGroups, effectiveModelGroupId, selectModelGroupForDraft, t, draftModelGroupExtra,
   );
 
   const selectFlatModel = useCallback((option: MobileModelOption) => {
@@ -3074,22 +3449,219 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   // 记忆槽的来源 id:显式选中的来源,未显式选时用当前高亮的默认来源(activeSourceIdRef)。
   const changeSelectedEffort = useCallback((effort: string) => {
     userTouchedRuntimeRef.current = true;
+    if (remoteAgentPick && selectedDeviceId) {
+      const nextPick = { ...remoteAgentPick, effort };
+      setRemoteAgentChoice({ controlledDeviceId: selectedDeviceId, pick: nextPick });
+      if (effort && remoteAgentPick.providerId) {
+        remoteAgentModelMemoryFor(remoteAgentPick.deviceId).setEffort(
+          remoteAgentPick.agentKind,
+          remoteAgentPick.providerId,
+          remoteAgentPick.model,
+          effort,
+        );
+      }
+      persistModelPreferences({
+        remoteAgentForDevice: {
+          deviceId: selectedDeviceId,
+          agentKind: remoteAgentPick.agentKind,
+          pick: nextPick,
+        },
+      });
+      return;
+    }
     setDraft((current) => {
       const pid = current.providerId ?? activeSourceIdRef.current;
       if (effort && pid) draftMemory.setEffort(current.agentKind, pid, current.model, effort);
       return { ...current, effort };
     });
     requestHostChoiceWrite(false);
-  }, [draftMemory, requestHostChoiceWrite]);
-  const changeSelectedFastMode = useCallback((enabled: boolean) => {
+  }, [draftMemory, persistModelPreferences, remoteAgentModelMemoryFor, remoteAgentPick, requestHostChoiceWrite, selectedDeviceId]);
+  const changeSelectedFastMode = useCallback((enabled: boolean | 'ultrafast') => {
     userTouchedRuntimeRef.current = true;
+    if (remoteAgentPick && selectedDeviceId) {
+      const nextPick = { ...remoteAgentPick, fastMode: enabled };
+      setRemoteAgentChoice({ controlledDeviceId: selectedDeviceId, pick: nextPick });
+      if (remoteAgentPick.providerId) {
+        remoteAgentModelMemoryFor(remoteAgentPick.deviceId).setFast(
+          remoteAgentPick.agentKind,
+          remoteAgentPick.providerId,
+          remoteAgentPick.model,
+          enabled,
+        );
+      }
+      persistModelPreferences({
+        remoteAgentForDevice: {
+          deviceId: selectedDeviceId,
+          agentKind: remoteAgentPick.agentKind,
+          pick: nextPick,
+        },
+      });
+      return;
+    }
     setDraft((current) => {
       const pid = current.providerId ?? activeSourceIdRef.current;
       if (pid) draftMemory.setFast(current.agentKind, pid, current.model, enabled);
       return { ...current, fastMode: enabled };
     });
     requestHostChoiceWrite(false);
-  }, [draftMemory, requestHostChoiceWrite]);
+  }, [draftMemory, persistModelPreferences, remoteAgentModelMemoryFor, remoteAgentPick, requestHostChoiceWrite, selectedDeviceId]);
+  const changePluginEngineDraftEffort = useCallback((nextEffort: string) => {
+    if (creating || !selectedDeviceId || !activePluginEngine) return;
+    const validEffort = resolvePluginEngineEffort(activePluginEngine.engine, activePluginEngine.modelId, nextEffort);
+    if (!validEffort) return;
+    userTouchedRuntimeRef.current = true;
+    const selection: MobilePluginEngineSelection = {
+      providerId: activePluginEngine.providerId,
+      modelId: activePluginEngine.modelId,
+      effort: validEffort,
+      ...(activePluginEngine.engine.deviceId ? { deviceId: activePluginEngine.engine.deviceId } : {}),
+    };
+    setPluginEngineChoice((current) => (current ? { ...current, selection } : current));
+    persistModelPreferences({
+      pluginEngineForDevice: { deviceId: selectedDeviceId, selection },
+    });
+  }, [activePluginEngine, creating, persistModelPreferences, selectedDeviceId]);
+  const composerEffortShortcut = useMemo<ComposerEffortShortcut | null>(() => {
+    if (draftModelWarning) return null;
+    const labelOf = (level: string) => t(`models.options.effortLevels.${level}`, { defaultValue: level });
+    const speedLabelOf = (value: boolean | 'ultrafast') =>
+      value === 'ultrafast'
+        ? t('models.options.speed.ultrafast')
+        : value
+          ? t('models.options.speed.fast')
+          : t('models.options.speed.standard');
+    if (activeHostModelGroup && draftModelGroupQuickEffort) {
+      // 胶囊上始终写一个具体档位(给任务定的档，否则路由默认档)，与电脑一致不写「自定义」。
+      return {
+        kind: 'route',
+        label: draftModelGroupQuickEffort.effortLabel,
+        efforts: draftModelGroupQuickEffort.efforts,
+        effort: draftModelGroupQuickEffort.effort || null,
+        recommended: draftModelGroupQuickEffort.recommendedEffort ?? null,
+        recommendedLabel: t('models.modelGroups.picker.routeDefault'),
+        labelOf,
+        onEffortChange: draftModelGroupQuickEffort.onChange,
+        hint: draftModelGroupQuickEffort.hint ?? null,
+        followOption: draftModelGroupQuickEffort.customOption ?? null,
+      };
+    }
+    if (activePluginEngine) {
+      const pluginModel = activePluginEngine.engine.models.find((item) => item.id === activePluginEngine.modelId);
+      const efforts = pluginModel?.efforts ?? [];
+      if (efforts.length < 2) return null;
+      const effort = resolvePluginEngineEffort(activePluginEngine.engine, activePluginEngine.modelId, activePluginEngine.effort)
+        ?? efforts[0]
+        ?? null;
+      return {
+        kind: 'engine',
+        label: effort ? labelOf(effort) : '',
+        efforts,
+        effort,
+        labelOf,
+        onEffortChange: changePluginEngineDraftEffort,
+      };
+    }
+    if (remoteAgentPick) {
+      const remoteModel = remoteAgentPillProvider
+        ? getModel(remoteAgentPillProvider, remoteAgentPick.model, remoteAgentPick.agentKind)
+        : undefined;
+      const efforts = remoteModel?.efforts ?? [];
+      const canFast = remoteModel?.supportsFastMode === true;
+      const canUltrafast = canFast && remoteAgentPick.agentKind === 'codex' && remoteModel?.supportsUltrafastMode === true;
+      if (efforts.length < 2 && !canFast) return null;
+      const updateRemotePick = (patch: Partial<Pick<typeof remoteAgentPick, 'effort' | 'fastMode'>>) => {
+        if (!selectedDeviceId) return;
+        userTouchedRuntimeRef.current = true;
+        const nextPick = { ...remoteAgentPick, ...patch };
+        setRemoteAgentChoice({ controlledDeviceId: selectedDeviceId, pick: nextPick });
+        if (remoteAgentPick.providerId) {
+          const memory = remoteAgentModelMemoryFor(remoteAgentPick.deviceId);
+          if (patch.effort !== undefined) {
+            memory.setEffort(remoteAgentPick.agentKind, remoteAgentPick.providerId, remoteAgentPick.model, patch.effort);
+          }
+          if (patch.fastMode !== undefined) {
+            memory.setFast(remoteAgentPick.agentKind, remoteAgentPick.providerId, remoteAgentPick.model, patch.fastMode);
+          }
+        }
+        persistModelPreferences({
+          remoteAgentForDevice: {
+            deviceId: selectedDeviceId,
+            agentKind: remoteAgentPick.agentKind,
+            pick: nextPick,
+          },
+        });
+      };
+      const resolvedEffort = efforts.length >= 2 ? (remoteAgentPick.effort || efforts[0] || null) : null;
+      return {
+        kind: 'model',
+        label: resolvedEffort ? labelOf(resolvedEffort) : speedLabelOf(remoteAgentPick.fastMode),
+        efforts,
+        effort: resolvedEffort,
+        labelOf,
+        onEffortChange: (next) => updateRemotePick({ effort: next }),
+        speed: canFast
+          ? {
+              value: remoteAgentPick.fastMode,
+              ultrafast: canUltrafast,
+              onChange: (next) => updateRemotePick({ fastMode: next }),
+            }
+          : null,
+      };
+    }
+    if (creationPending || !draft.model.trim()) return null;
+    const efforts = catalogModel?.efforts?.length
+      ? catalogModel.efforts
+      : runtimeOptions.effortOptions.map((item) => item.id);
+    const canFast = rowFastEditable({
+      provider: activeSourceProvider ?? undefined,
+      modelId: draft.model,
+      agentKind: draft.agentKind,
+      hasFastModeCap: capabilities?.hasFastMode === true,
+    });
+    const canUltrafast = canFast && draft.agentKind === 'codex' && catalogModel?.supportsUltrafastMode === true;
+    if (efforts.length < 2 && !canFast) return null;
+    const resolvedEffort = efforts.length >= 2 ? (draft.effort || efforts[0] || null) : null;
+    return {
+      kind: 'model',
+      label: resolvedEffort ? labelOf(resolvedEffort) : speedLabelOf(draft.fastMode),
+      efforts,
+      effort: resolvedEffort,
+      labelOf,
+      onEffortChange: changeSelectedEffort,
+      speed: canFast
+        ? {
+            value: draft.fastMode,
+            ultrafast: canUltrafast,
+            onChange: changeSelectedFastMode,
+          }
+        : null,
+    };
+  }, [
+    activeHostModelGroup,
+    activePluginEngine,
+    activeSourceProvider,
+    capabilities?.hasFastMode,
+    catalogModel?.efforts,
+    catalogModel?.supportsUltrafastMode,
+    catalogModelName,
+    changePluginEngineDraftEffort,
+    changeSelectedEffort,
+    changeSelectedFastMode,
+    creationPending,
+    persistModelPreferences,
+    draft.agentKind,
+    draft.effort,
+    draft.fastMode,
+    draft.model,
+    draftModelGroupQuickEffort,
+    draftModelWarning,
+    remoteAgentModelName,
+    remoteAgentPick,
+    remoteAgentPillProvider,
+    runtimeOptions.effortOptions,
+    selectedDeviceId,
+    t,
+  ]);
 
   const toggleModelPicker = useCallback(() => {
     setWorkspacePickerOpen(false);
@@ -4320,22 +4892,28 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             testID="newSession.collabChip"
           />
         ) : null}
-        <Pressable
-          accessibilityLabel={t('session.new.modelAccessibility', { model: pillAccessibilityModel })}
-          accessibilityRole="button"
-          accessibilityState={{ expanded: modelSheetOpen || undefined }}
-          hitSlop={10}
-          onPress={toggleModelPicker}
-          style={({ pressed }) => [styles.modelPill, pressed && styles.pressed]}
-          testID="newSession.modelIndicator"
-        >
-          {activePluginEngine ? (
+        {(() => {
+          const splitBaseLabel = effectiveModelGroupName
+            ? effectiveModelGroupName
+            : activePluginEngine
+              ? (activePluginEngine.modelId === PLUGIN_ENGINE_DEFAULT_MODEL
+                  ? t('models.pluginEngines.defaultModel')
+                  : composerModelLabel(activePluginEngine.modelId, pluginEngineModelName(activePluginEngine.engine, activePluginEngine.modelId)))
+              : remoteAgentPick
+                ? composerModelLabel(remoteAgentPick.model, remoteAgentModelName)
+                : creationPending
+                  ? t('session.new.modelLoading')
+                  : draft.model.trim()
+                    ? composerModelLabel(draft.model, catalogModelName)
+                    : t('session.new.noModelSelected');
+          const pillLeading = activePluginEngine ? (
             <PluginEngineMark
               iconDataUrl={activePluginEngine.engine.iconDataUrl}
-              remote={!!activePluginEngine.engine.deviceId}
+              remote={!!activePluginEngine.engine.deviceId && !activeDraftSourceRouteId}
+              routed={Boolean(activeDraftSourceRouteId)}
               size={iconSize.sm}
             />
-          ) : activeHostModelGroup ? (
+          ) : effectiveModelGroupId ? (
             // 选着模式：用哪个来源由被控电脑在发送时决定，不画某个来源的标(与电脑上选择器同一个图标)。
             <Sparkles color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
           ) : remoteAgentPick ? (
@@ -4365,14 +4943,24 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               customIcon={activeSourceProvider.customIcon}
               routed={Boolean(activeDraftSourceRouteId)}
             />
-          ) : null}
-          <Text style={styles.modelPillText} numberOfLines={1}>{pillModelSummary}</Text>
-          {!activePluginEngine && !activeHostModelGroup && (remoteAgentPick ? remoteAgentPick.fastMode : triggerFastOn)
-            ? (
-            <ModelSpeedIcon mode={(remoteAgentPick ? remoteAgentPick.fastMode : draft.fastMode) ?? false} color={colors.textTertiary} size={iconSize.sm} />
-          ) : null}
-          <ChevronDown color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-        </Pressable>
+          ) : null;
+          return (
+            <ComposerModelEffortPill
+              accessibilityLabel={t('session.new.modelAccessibility', { model: pillAccessibilityModel })}
+              disabled={creating}
+              effortTestID="newSession.effortIndicator"
+              errorTone={Boolean(draftModelWarning)}
+              fallbackFastOn={!activePluginEngine && !effectiveModelGroupId
+                ? (remoteAgentPick ? remoteAgentPick.fastMode : triggerFastOn)
+                : false}
+              label={composerEffortShortcut ? splitBaseLabel : pillModelSummary}
+              leading={pillLeading}
+              onPress={toggleModelPicker}
+              shortcut={composerEffortShortcut}
+              testID="newSession.modelIndicator"
+            />
+          );
+        })()}
       </ComposerToolbarLeftGroup>
       <ComposerToolbarSpacer />
       {composerVoicePlacement?.inline || composerVoicePlacement?.floating
@@ -4847,7 +5435,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setError(t('session.menu.aiRenameOffline'));
       return;
     }
-    if (!remoteAgentPick && !pluginEnginePick && !activeHostModelGroup && !activeDraftSourceRouteId && deviceProvidersRef.current.ready && modelNeedsReselection(
+    if (!remoteAgentPick && !pluginEnginePick && !effectiveModelGroupId && !activeDraftSourceRouteId && deviceProvidersRef.current.ready && modelNeedsReselection(
       deviceProvidersRef.current.modelVisibilityOverrides, draft.agentKind, draft.model, draft.providerId,
     )) {
       setError(t('session.common.modelHiddenReselect', { model: draft.model }));
@@ -4883,8 +5471,19 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       if (!isCurrentOwner()) return;
       // 选了另一台电脑的模型:模型 / 来源 / 档位与 Agent 所在电脑一起落进要创建的草稿。
       // 选了插件引擎：任务按该引擎在被控电脑本机创建(Agent 不在另一台电脑)。
+      // 选了自定义路由：附带 modelGroup 以便冷启动校验与失败返回编辑恢复(不经 create-session 发送)。
       let effectiveDraft = applyPluginEnginePick(
         applyRemoteAgentPick(draft, remoteAgentPick), pluginEnginePick);
+      if (effectiveModelGroupId) {
+        effectiveDraft = {
+          ...effectiveDraft,
+          modelGroup: {
+            id: effectiveModelGroupId,
+            ...(effectiveModelGroupName ? { name: effectiveModelGroupName } : {}),
+            ...(modelGroupDraftEffort ? { effort: modelGroupDraftEffort } : {}),
+          },
+        };
+      }
       // ㉙ 设备守卫全程化(独立 review P1-1/P1-2):设备快照必须取自**闭包**
       // selectedDeviceId(真正会创建会话的目标设备)——selectedDeviceRef 是渲染后
       // 的最新值,若用户在渲染与点击之间切了设备,ref 已属新设备而闭包 maker/目录
@@ -4960,8 +5559,32 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         if (finishingAttachments) throw new Error(message);
         setError(message);
       };
+      const explicitOrImplicitRouteId =
+        effectiveModelGroupId
+        ?? activeAttachedSourceRouteId
+        ?? (sourcePinned
+          ? null
+          : implicitMobileSourceRouteSelection(
+              hostModelGroupsPayload,
+              effectiveDraft.pluginEngine
+                ? {
+                    providerId: effectiveDraft.pluginEngine.providerId,
+                    model: effectiveDraft.pluginEngine.model,
+                    agentDeviceId: effectiveDraft.pluginEngine.agentDeviceId ?? null,
+                  }
+                : {
+                    providerId: effectiveDraft.providerId,
+                    model: effectiveDraft.model,
+                    agentDeviceId: effectiveDraft.agentDeviceId ?? null,
+                  },
+            )?.id)
+        ?? null;
       const input: NewSessionCreationPreparationInput = {
         effectiveDraft,
+        requiresModelRouteResolution: !!explicitOrImplicitRouteId,
+        sessionRefs: extractMobileSessionReferences(
+          effectiveDraft.firstMessage, remoteSessionStore.getSessionDeviceId, outboxRecoveryRef.current?.item.sessionRefs,
+        ),
         outboxRecoveryRef,
         selectedDeviceId,
         selectedDeviceName,
@@ -5002,28 +5625,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         let effectiveDraft = originalDraft;
         // 模型组与供应商合并路由：建任务前请被控电脑按路由选一个现在能用的来源，只用于这次新建(记住的草稿与偏好不变)；
         // 那台没有能用的来源或路由已删除时沿用原来的模型。
-        const explicitOrImplicitRouteId =
-          activeHostModelGroup?.id
-          ?? activeAttachedSourceRouteId
-          ?? (sourcePinned
-            ? null
-            : implicitMobileSourceRouteSelection(
-                hostModelGroupsPayload,
-                effectiveDraft.pluginEngine
-                  ? {
-                      providerId: effectiveDraft.pluginEngine.providerId,
-                      model: effectiveDraft.pluginEngine.model,
-                      agentDeviceId: effectiveDraft.pluginEngine.agentDeviceId ?? null,
-                    }
-                  : {
-                      providerId: effectiveDraft.providerId,
-                      model: effectiveDraft.model,
-                      agentDeviceId: effectiveDraft.agentDeviceId ?? null,
-                    },
-              )?.id)
-          ?? null;
-        const isSourceRouteAtSend = !activeHostModelGroup && Boolean(explicitOrImplicitRouteId);
-        const customRouteTaskEffortAtSend = activeHostModelGroup && modelGroupDraftEffort ? modelGroupDraftEffort : undefined;
+        const isSourceRouteAtSend = !effectiveModelGroupId && Boolean(explicitOrImplicitRouteId);
+        const customRouteTaskEffortAtSend = effectiveModelGroupId && modelGroupDraftEffort ? modelGroupDraftEffort : undefined;
+        const effectiveModelGroupNameAtSend = effectiveModelGroupName ?? '';
         const keptModelNameAtSend = basePillModelSummary;
         const resolveModelRoute: NewSessionCreationParams['resolveModelRoute'] = explicitOrImplicitRouteId
           ? async (baseDraft) => {
@@ -5034,13 +5638,21 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   ? { effort: customRouteTaskEffortAtSend, taskEffort: true as const }
                   : isSourceRouteAtSend && draftEffortAtSend ? { effort: draftEffortAtSend } : {}),
                 ...(isSourceRouteAtSend && !baseDraft.pluginEngine && baseDraft.fastMode ? { fastMode: baseDraft.fastMode } : {}),
-              });
-              if (!isCurrentOwner() || !ensureDeviceAlive()) return null;
-              // Transport/transient failures return null from resolveHostModelGroup;
-              // return null here so the pipeline does not latch modelRouteResolved=true
-              // and retry can still resolve and bind the model group once the link recovers.
+              }, undefined, undefined, isSourceRouteAtSend ? undefined : { throwOnError: true });
+              if (!isCurrentOwner() || !ensureDeviceAlive()) return 'cancelled';
               if (!modelGroupResult) return null;
               const routedDraft = applyHostModelGroupRoute(baseDraft, modelGroupResult);
+              if (modelGroupResult.outcome !== 'routed' && !routedDraft.pluginEngine && !routedDraft.model.trim()) {
+                throw new Error(
+                  hostModelGroupUnavailableText(
+                    modelGroupResult,
+                    effectiveModelGroupNameAtSend,
+                    t,
+                    (agentDeviceId) => remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
+                      ?? t('models.modelGroups.anotherDevice'),
+                  ),
+                );
+              }
               return {
                 draft: routedDraft,
                 confirmUnauthenticated: routedDraft.agentDeviceId || routedDraft.pluginEngine
@@ -5323,6 +5935,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         ]);
         let pickerAttempt = 0;
         let preview = buildOutboxItem({ sessionId, clientId: firstMessageClientId, text: effectiveDraft.firstMessage,
+          sessionRefs: input.sessionRefs,
           permissionModeAtSend: effectiveDraft.permissionMode, readyAttachments: sendAttachments, attachmentOrder: initialOrder,
           readyPreviews: sendAttachments.map(a => attachmentPreviews[a.id] ?? null), claimedUploads: uploadPreview });
         const originState = navigation.getState();
@@ -5533,7 +6146,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     draft,
     remoteAgentPick,
     pluginEnginePick,
-    activeHostModelGroup,
+    effectiveModelGroupId,
+    effectiveModelGroupName,
     modelGroupDraftEffort,
     activeAttachedSourceRouteId,
     sourcePinned,
@@ -5587,11 +6201,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setGoalError(t('session.new.enterProjectPath'));
       return;
     }
-    if (!(pluginEnginePick?.model ?? draft.model).trim()) {
+    if (!effectiveModelGroupId && !(pluginEnginePick?.model ?? remoteAgentPick?.model ?? draft.model).trim()) {
       setGoalError(t('session.new.enterModel'));
       return;
     }
-    if (!remoteAgentPick && !pluginEnginePick && !activeHostModelGroup && !activeDraftSourceRouteId && deviceProvidersRef.current.ready && modelNeedsReselection(
+    if (!remoteAgentPick && !pluginEnginePick && !effectiveModelGroupId && !activeDraftSourceRouteId && deviceProvidersRef.current.ready && modelNeedsReselection(
       deviceProvidersRef.current.modelVisibilityOverrides, draft.agentKind, draft.model, draft.providerId,
     )) {
       setGoalError(t('session.common.modelHiddenReselect', { model: draft.model }));
@@ -5664,7 +6278,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       // 模型组与供应商合并路由：与普通创建同一流程，先请被控电脑按路由选来源，再按实际要用的来源核对登录；目标文本就是
       // 第一条消息(没有附件)。选到了来源就不按草稿底层模型拦；沿用原模型时照常核对原模型。
       const goalRouteId =
-        activeHostModelGroup?.id
+        effectiveModelGroupId
         ?? activeAttachedSourceRouteId
         ?? (sourcePinned
           ? null
@@ -5683,13 +6297,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   },
             )?.id)
         ?? null;
-      const goalIsSourceRoute = !activeHostModelGroup && Boolean(goalRouteId);
-      const goalCustomRouteTaskEffort = activeHostModelGroup && modelGroupDraftEffort ? modelGroupDraftEffort : undefined;
+      const goalIsSourceRoute = !effectiveModelGroupId && Boolean(goalRouteId);
+      const goalCustomRouteTaskEffort = effectiveModelGroupId && modelGroupDraftEffort ? modelGroupDraftEffort : undefined;
       const goalSourceEffort = pluginEnginePick?.effort || remoteAgentPick?.effort || draft.effort;
       const goalSourceFastMode = pluginEnginePick ? false : (remoteAgentPick?.fastMode ?? draft.fastMode);
       const goalKeptModelName = basePillModelSummary;
-      const goalModelGroupResult = goalRouteId
-        ? await resolveHostModelGroup(maker, goalRouteId, {
+      const resolveGoalModelGroup = (routeId: string) => resolveHostModelGroup(maker, routeId, {
             hasImages: false,
             ...(goalCustomRouteTaskEffort
               ? { effort: goalCustomRouteTaskEffort, taskEffort: true as const }
@@ -5697,10 +6310,34 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 ? { effort: goalSourceEffort }
                 : {}),
             ...(goalIsSourceRoute && goalSourceFastMode ? { fastMode: goalSourceFastMode } : {}),
-          })
-        : null;
+          }, undefined, undefined, goalIsSourceRoute ? undefined : { throwOnError: true });
+      const goalModelGroupResult = !goalRouteId ? null : goalIsSourceRoute
+        ? await resolveGoalModelGroup(goalRouteId)
+        : await withTransientRemoteRetry(async () => {
+          await openLink(deviceAtCreate);
+          if (!isCurrentOwner() || !ensureDeviceAlive()) return null;
+          return resolveGoalModelGroup(goalRouteId);
+        }, { maxAttempts: 2 });
       if (goalRouteId && (!isCurrentOwner() || !ensureDeviceAlive())) return;
+      if (goalRouteId && !goalIsSourceRoute && !goalModelGroupResult) {
+        setGoalError(t('session.screen.createFailedDefault'));
+        return;
+      }
       const goalModeRouted = goalModelGroupResult?.outcome === 'routed';
+      if (!goalModeRouted && !pluginEnginePick && !remoteAgentPick && !draft.model.trim()) {
+        setGoalError(
+          goalRouteId && !goalIsSourceRoute
+            ? hostModelGroupUnavailableText(
+                goalModelGroupResult,
+                effectiveModelGroupName ?? '',
+                t,
+                (agentDeviceId) => remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
+                  ?? t('models.modelGroups.anotherDevice'),
+              )
+            : t('session.new.enterModel'),
+        );
+        return;
+      }
       // 鉴权门禁(review P2:goal 模式与普通创建同屏同 agent,同样要拦):goal.set 会吞掉
       // fireTurn 的鉴权失败,用户会被带进一个永远跑不起来的目标会话——比普通路径更需要
       // 提前拦截。判定与 create() 完全同款:缓存判死先现拉确认;ready/unknown 与建链并行重验。
@@ -6370,7 +7007,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     draft,
     remoteAgentPick,
     pluginEnginePick,
-    activeHostModelGroup,
+    effectiveModelGroupId,
+    effectiveModelGroupName,
     modelGroupDraftEffort,
     activeAttachedSourceRouteId,
     hostModelGroupsPayload,
@@ -7449,18 +8087,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             : undefined
         }
       />
+      <MountOnFirstOpen open={modelSheetOpen}>{() => (
       <ModelPickerSheet
         unified={{
           scope: JSON.stringify([auth.user?.id, selectedDeviceId]),
-          // 对话入口：打开时停在上次停的来源和厂商。
-          rememberView: true,
-          agents: availableNewSessionAgentOptions(availableAgentKinds).map(
-            (option) => option.kind),
-          loadCapabilities: async (agent) => {
-            const result = normalizeMobileAgentCapabilities(await maker.getCapabilities(agent));
-            if (!result) throw new Error('Capabilities unavailable');
-            return result;
-          },
+          catalogDeviceLabel: selectedDeviceId ? selectedDeviceLabel : null,
+          warningNotice: draftModelWarning,
+          agents: newSessionPickerAgents,
+          loadCapabilities: loadNewSessionCapabilities,
           onSelect: selectUnifiedModel,
           ...(draftPluginEngineOptions ? { pluginEngines: draftPluginEngineOptions } : {}),
           ...(draftModelGroupOptions ? { modelGroups: draftModelGroupOptions } : {}),
@@ -7496,7 +8130,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         onChangeSelectedEffort={changeSelectedEffort}
         onChangeSelectedFastMode={changeSelectedFastMode}
         hidePermissionTrigger
-        onClose={() => setModelSheetOpen(false)}
+        onClose={closeModelSheet}
         onSelectFlatModel={selectFlatModel}
         onSelectPermissionMode={selectPermissionMode}
         onSelectProviderRow={selectProviderModelRow}
@@ -7510,7 +8144,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         testID="newSession.modelSheet"
         visible={modelSheetOpen}
       />
-      {collabEligible ? (
+      )}</MountOnFirstOpen>
+      <MountOnFirstOpen open={collabEligible && collabForm.modelPicker.open}>{() => collabEligible ? (
         // 协同首个 Worker 的模型选择:只回写协同表单,不改新任务自己的模型。
         <ModelPickerSheet
           unified={{
@@ -7523,11 +8158,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             } : undefined,
             scope: JSON.stringify([auth.user?.id, collabWorkerDeviceId, 'orca-worker']),
             agents: collabForm.pickerAgents,
-            loadCapabilities: async (agent) => {
-              const result = normalizeMobileAgentCapabilities(await collabForm.maker.getCapabilities(agent));
-              if (!result) throw new Error('Capabilities unavailable');
-              return result;
-            },
+            loadCapabilities: loadCollabCapabilities,
             onSelect: collabForm.modelPicker.select,
             ...(collabForm.modelPicker.pluginEngines
               ? { pluginEngines: collabForm.modelPicker.pluginEngines }
@@ -7575,7 +8206,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           testID="newSession.collabModelSheet"
           visible={collabForm.modelPicker.open}
         />
-      ) : null}
+      ) : null}</MountOnFirstOpen>
       {/* 权限模式独立浮窗:composer 权限药丸点开。两端同一语义:点选先关浮窗,关闭完成后再走
           selectPermissionMode(含 Full access 确认弹层 + per-agent 记忆)。 */}
       <NativePermissionSheet

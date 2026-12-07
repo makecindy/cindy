@@ -248,12 +248,35 @@ function renderComposer(extra: Partial<ComponentProps<typeof ChatInput>> = {}, t
   return { ...view, props };
 }
 
-// #13622 / unit: exercise the real editor, send dispatch and queue serialization.
-// With nine distinct links the old composer reached the enqueue port and briefly
-// cleared the draft. The fake port models the current IPC limit without reading sessions.
-it('warns before enqueue and keeps the draft editable until its task references fit', async () => {
+it('reports a leading slash when pasted over selected draft text', async () => {
+  supplyRangeGeometry();
+  const onComposerTyping = vi.fn();
+  renderComposer({ onComposerTyping });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  await act(async () => {
+    h.editor!.commands.setContent('<p>draft</p>');
+    h.editor!.commands.selectAll();
+  });
+  onComposerTyping.mockClear();
+  fireEvent.paste(h.editor!.view.dom, { clipboardData: {
+    items: [], getData: (format: string) => format === 'text/plain' ? '/help' : '',
+  } });
+  expect(onComposerTyping).toHaveBeenCalledWith(true);
+  expect(h.editor!.getText()).toBe('/help');
+});
+
+// Unit: exercise the real editor, send dispatch and queue serialization.
+// Users can send arbitrarily many task links without hitting a send-time cap:
+// plain session links keep only their URL/session ID (no eager history dump),
+// while raw un-inlined `?message=` links cap side-channel anchor hydration at 8
+// so older wire limits never reject the send.
+it('sends arbitrarily many task links without warning and caps raw message-anchor hydration at 8', async () => {
   const sessionId = 'synthetic-reference-composer';
-  const links = Array.from({ length: 9 }, (_, index) => `cindy://session/synthetic-${index}`);
+  const sessionLinks = Array.from({ length: 10 }, (_, index) => `cindy://session/synthetic-${index}`);
+  const anchorLinks = Array.from(
+    { length: 10 },
+    (_, index) => `cindy://session/synthetic-${index}?message=anchor-${index}`,
+  );
   h.localProviders = [sshProvider('openai', [sshModel('gpt-6.2-sol')], 'codex')];
   const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
   localEnqueue.mockReset().mockImplementation(async (id: string, item: AgentInputQueuedMessage): Promise<AgentInputProjection> => {
@@ -276,7 +299,7 @@ it('warns before enqueue and keeps the draft editable until its task references 
     };
   });
   makerChatStore.setSessionRuntime(sessionId, { agentKind: 'codex', sessionProviderId: 'openai', autoTitleDisabled: true });
-  const { props } = renderComposer({
+  renderComposer({
     sessionId,
     runtimeAgentKind: 'codex',
     vendorKey: 'codex',
@@ -295,36 +318,42 @@ it('warns before enqueue and keeps the draft editable until its task references 
     expect(button.disabled).toBe(false);
     await act(async () => { fireEvent.click(button); });
   };
-  const overLimit = links.join(' ');
-  await enter(overLimit);
-  const draft = h.editor!.getJSON();
-  await send();
-  expect(localEnqueue).not.toHaveBeenCalled();
-  expect(error).toHaveBeenCalledWith('newChat.chatInput.tooManyTaskReferences');
-  expect(h.editor!.getJSON()).toEqual(draft);
-  expect(h.editor!.isEditable).toBe(true);
 
-  const corrected = [...links.slice(0, 8), 'xdt-maker://session/synthetic-0'].join(' ');
-  await enter(corrected);
+  // Plain session links (>8): accepted without error and do not trigger eager history injection.
+  const manySessionLinks = sessionLinks.join(' ');
+  await enter(manySessionLinks);
   await send();
-  expect(localEnqueue).toHaveBeenCalledOnce();
-  const queued = localEnqueue.mock.calls[0][1] as AgentInputQueuedMessage;
-  expect(queued.text).toBe(corrected);
-  expect(queued.sessionRefs?.map(ref => ref.sessionId)).toEqual(
-    links.slice(0, 8).map(link => link.split('/').at(-1)),
+  expect(localEnqueue).toHaveBeenCalledTimes(1);
+  const queuedSessions = localEnqueue.mock.calls[0][1] as AgentInputQueuedMessage;
+  expect(queuedSessions.text).toBe(manySessionLinks);
+  expect(queuedSessions.sessionRefs).toBeUndefined();
+  expect(h.editor!.getText()).toBe('');
+
+  // Raw message-anchor links (>8): accepted without error, text preserved intact, side channel capped at 8.
+  const manyAnchorLinks = anchorLinks.join(' ');
+  await enter(manyAnchorLinks);
+  await send();
+  expect(localEnqueue).toHaveBeenCalledTimes(2);
+  const queuedAnchors = localEnqueue.mock.calls[1][1] as AgentInputQueuedMessage;
+  expect(queuedAnchors.text).toBe(manyAnchorLinks);
+  expect(queuedAnchors.sessionRefs).toEqual(
+    Array.from({ length: 8 }, (_, index) => ({
+      sessionId: `synthetic-${index}`,
+      messageClientId: `anchor-${index}`,
+    })),
   );
   expect(h.editor!.getText()).toBe('');
 
   await enter('Ordinary message');
   await send();
-  expect(localEnqueue).toHaveBeenCalledTimes(2);
-  expect(localEnqueue.mock.calls[1][1]).toMatchObject({ text: 'Ordinary message' });
-  expect(localEnqueue.mock.calls[1][1].sessionRefs).toBeUndefined();
-  expect(error).toHaveBeenCalledTimes(1);
+  expect(localEnqueue).toHaveBeenCalledTimes(3);
+  expect(localEnqueue.mock.calls[2][1]).toMatchObject({ text: 'Ordinary message' });
+  expect(localEnqueue.mock.calls[2][1].sessionRefs).toBeUndefined();
+  expect(error).not.toHaveBeenCalled();
   makerChatStore.purgeSession(sessionId);
 });
 
-it.each(['new task', 'queue edit'])('keeps the %s draft open when its reference count is too high', async (entry) => {
+it.each(['new task', 'queue edit'])('allows more than 8 task links in %s without blocking submission', async (entry) => {
   const editing = entry === 'queue edit';
   const submit = vi.fn().mockResolvedValue(true);
   const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
@@ -338,17 +367,11 @@ it.each(['new task', 'queue edit'])('keeps the %s draft open when its reference 
     ...(editing ? { sessionId: 'synthetic-queue-editor', queueEditingClientId: 'queued-message', onQueueEditSubmit: submit } : { onSend: submit }),
   });
   await waitFor(() => expect(h.editor).not.toBeNull());
-  const links = Array.from({ length: 9 }, (_, index) => `cindy://session/synthetic-${index}`);
+  const links = Array.from({ length: 10 }, (_, index) => `cindy://session/synthetic-${index}`);
   const buttonName = editing ? 'newChat.pendingQueue.editSaveAria' : 'newChat.sendButton.send';
   await act(async () => { h.editor!.commands.setContent(`<p>${links.join(' ')}</p>`); });
-  const draft = h.editor!.getJSON();
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: buttonName })); });
-  expect(error).toHaveBeenCalledWith('newChat.chatInput.tooManyTaskReferences');
-  expect(submit).not.toHaveBeenCalled();
-  expect(h.editor!.getJSON()).toEqual(draft);
-
-  await act(async () => { h.editor!.commands.setContent(`<p>${links.slice(0, 8).join(' ')}</p>`); });
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: buttonName })); });
+  expect(error).not.toHaveBeenCalled();
   expect(submit).toHaveBeenCalledOnce();
 });
 

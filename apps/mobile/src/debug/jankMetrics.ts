@@ -12,6 +12,19 @@
  * Disabled (the default) every record call is a single boolean check.
  */
 
+export type DeviceThermalState = 'nominal' | 'fair' | 'serious' | 'critical' | 'unknown';
+
+export interface JsHeapSnapshot {
+  usedMb: number;
+  heapMb: number;
+  gcCount?: number;
+}
+
+export interface RuntimeHealthMetrics {
+  thermalState?: DeviceThermalState | null;
+  heap?: JsHeapSnapshot | null;
+}
+
 export interface RemoteSessionStoreSizeMetrics {
   /** Sessions holding an in-memory message window. */
   sessionCount: number;
@@ -44,6 +57,7 @@ let invokes = new Map<string, number>();
 type TransferCounters = { sent: number; results: number; payloadBytes: number; notModified: number; gzip: number; delta?: number };
 let transfers = new Map<string, TransferCounters>();
 let storeSizeSource: (() => RemoteSessionStoreSizeMetrics) | null = null;
+let runtimeHealthSource: (() => RuntimeHealthMetrics | null) | null = null;
 
 /** `inflateMs` is wall time, not thread time, when inflated off the JS thread; JSON.parse always blocks it. */
 type DecodeTiming = { count: number; inflateMs: number; parseMs: number };
@@ -182,6 +196,13 @@ export function setRemoteSessionStoreSizeSource(
   storeSizeSource = source;
 }
 
+/** Optional runtime health sampler (thermal state + Hermes JS heap) for `sync work metrics`. */
+export function setRuntimeHealthSource(
+  source: (() => RuntimeHealthMetrics | null) | null,
+): void {
+  runtimeHealthSource = source;
+}
+
 function topChannels<T extends { channel: string }>(
   rows: T[],
   weight: (row: T) => number,
@@ -247,6 +268,12 @@ export function takeJankMetrics(): {
  * already sits close to the writer's 120-value budget.
  */
 export function takeSyncWorkMetrics() {
+  let health: RuntimeHealthMetrics | null = null;
+  try {
+    health = runtimeHealthSource?.() ?? null;
+  } catch {
+    health = null;
+  }
   const snapshot = {
     decodes: topChannels(
       [...decodes].map(([channel, timing]) => ({
@@ -258,6 +285,8 @@ export function takeSyncWorkMetrics() {
     loopLag: { ...loopLag, maxMs: Math.round(loopLag.maxMs) },
     uiThread: { ...uiThread, maxLagMs: Math.round(uiThread.maxLagMs) },
     presenceUpdates,
+    ...(health?.thermalState ? { thermalState: health.thermalState } : {}),
+    ...(health?.heap ? { heap: health.heap } : {}),
   };
   decodes = new Map();
   gunzip = emptyGunzip();

@@ -2,6 +2,7 @@ import { useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpRight, ChevronRight, Info, Laptop, Monitor, Smartphone, Tablet } from 'lucide-react';
 import type { MenubarDevice, MenubarUsageBreakdown, MenubarUsageLens, MenubarView, MenubarUsageScopeData } from '../shared/menubarQuota';
 import { CINDY_MARK_PATH, CINDY_MARK_TRANSFORM } from '@cindy/model-providers/branding';
+import { SparePie } from './quota-tray-tube';
 
 export function text(view: MenubarView, key: string, values: Record<string, string | number> = {}): string {
   const n = values.n;
@@ -151,20 +152,21 @@ export function Manage({ view }: { view: MenubarView }) {
  */
 const RING_START_MS = 250;
 
-export function Detail({ view, id }: { view: MenubarView; id: string }) {
+export function Detail({ view, id, initialGroupId }: { view: MenubarView; id: string; initialGroupId?: string }) {
   const detail = view.details[id];
   const [selectedBySource, setSelectedBySource] = useState<Record<string, string>>({});
   const [expandedFacts, setExpandedFacts] = useState<Record<string, boolean>>({});
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   if (!detail) return null;
   const groups = detail.groups && detail.groups.length >= 2 ? detail.groups : null;
-  const requestedId = selectedBySource[detail.id] ?? detail.defaultGroupId;
+  const selectionKey = `${detail.id}:${initialGroupId ?? ''}`;
+  const requestedId = selectedBySource[selectionKey] ?? initialGroupId ?? detail.defaultGroupId;
   const activeGroup = groups ? (groups.find(group => group.id === requestedId) ?? groups[0]) : null;
   const active = activeGroup ?? detail;
   const ringPadding = Math.min(54, 18 + active.rings.length * 10);
   // Set when this account is one to use freely: the sentence leads with the same pie as the Mac panel.
   const sparePercent = active.expiringPercent;
-  const selectGroup = (groupId: string) => setSelectedBySource(prev => ({ ...prev, [detail.id]: groupId }));
+  const selectGroup = (groupId: string) => setSelectedBySource(prev => ({ ...prev, [selectionKey]: groupId }));
   const onSegmentKeyDown = (index: number, event: KeyboardEvent<HTMLButtonElement>) => {
     if (!groups) return;
     let next: number | null = null;
@@ -198,10 +200,7 @@ export function Detail({ view, id }: { view: MenubarView; id: string }) {
     </div>
     <div className="legend">{active.legend.map((item, i) => <small key={i}><i style={{ background: `var(--${item.color})` }}/>{item.label}</small>)}</div>
     <h2 data-spare={sparePercent === undefined ? undefined : true}>
-      {sparePercent !== undefined && <svg className="spare-pie" viewBox="0 0 10 10" aria-hidden="true">
-        <circle cx="5" cy="5" r="5"/>
-        <circle cx="5" cy="5" r="2.5" pathLength="1" strokeDasharray={`${Math.max(8, Math.min(100, sparePercent)) / 100} 1`} transform="rotate(-90 5 5)"/>
-      </svg>}
+      {sparePercent !== undefined && <SparePie percent={sparePercent} size={10}/>}
       {active.sayPrimary}</h2><p className="secondary">{active.saySecondary}</p>
     <div className="facts">{active.facts.map((fact, i) => {
       const factKey = `${activeGroup?.id ?? 'default'}:${i}:${fact.label}`;

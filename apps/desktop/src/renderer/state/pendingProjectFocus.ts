@@ -66,3 +66,40 @@ function subscribe(cb: () => void): () => void {
 export function usePendingProjectFocus(): PendingFocus | null {
   return useSyncExternalStore(subscribe, getPendingProjectFocus, getPendingProjectFocus);
 }
+
+/*
+ * 定位到项目后，项目标题行用自己的悬停底色亮一下再淡出，让人一眼看到落点。
+ * 与聊天消息跳转定位同款节奏（MessageStream 亮 1200ms）；只换成侧边栏行的悬停色，
+ * 不加描边。打开任务时不亮：当前任务行本身就是落点。
+ */
+const LOCATE_HIGHLIGHT_MS = 1200;
+let locatedProjectKey: string | null = null;
+let locateTimer: ReturnType<typeof setTimeout> | null = null;
+const locateListeners = new Set<() => void>();
+
+function emitLocated(): void {
+  for (const l of locateListeners) l();
+}
+
+/** 侧边栏把项目滚进视野后调用；再次定位会重新计时。 */
+export function markProjectLocated(projectKey: string): void {
+  if (locateTimer !== null) clearTimeout(locateTimer);
+  locatedProjectKey = projectKey;
+  emitLocated();
+  locateTimer = setTimeout(() => {
+    locateTimer = null;
+    locatedProjectKey = null;
+    emitLocated();
+  }, LOCATE_HIGHLIGHT_MS);
+}
+
+function subscribeLocated(cb: () => void): () => void {
+  locateListeners.add(cb);
+  return () => locateListeners.delete(cb);
+}
+
+/** 项目标题行用它判断是否正处在定位高亮中；只有目标行会因此重渲染。 */
+export function useProjectLocated(projectKey: string): boolean {
+  const getSnapshot = () => locatedProjectKey === projectKey;
+  return useSyncExternalStore(subscribeLocated, getSnapshot, getSnapshot);
+}

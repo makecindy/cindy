@@ -94,7 +94,7 @@ import {
   type CodexModelBackfillCoordinator,
 } from './codex-model-backfill.js';
 import { createOrcaWorkerBridgeMcpProvider, type OrcaBridgeMcpDeps } from '@cindy/orca-workflow';
-import { LspServerPool } from '@cindy/mcps';
+import { createWorkerBatchStore, LspServerPool } from '@cindy/mcps';
 import { listCustomMcpRuntimeGenerations } from './custom-mcp-store.desktop.js';
 
 import { createMessage } from '../localDb/ipc/messages.js';
@@ -111,6 +111,7 @@ import { isCindyMakeWorktreePath } from '../cindy-make/taskWorkspace.js';
 import { runSourceGit } from '../cindy-make/sourceGit.js';
 import { createMakeToolchainEnvironment } from '../cindy-make/toolchainEnvironment.js';
 import { getMessagesForHistory } from '../localDb/chatHistoryReader.js';
+import { readCollabLeadSourceExcerpt } from '../maker-ipc/companionCollabContext.js';
 import { getWorkerLink, updateWorkerStatus, getRemoteOrcaSession, listWorkersByLead, getActiveTeamByLead } from '../localDb/orcaTeamStore.js';
 import { createOrcaRemoteWorkerBridge } from '../maker-ipc/orcaRemoteWorkerBridge.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -1116,6 +1117,7 @@ export function getMaker(): Maker {
     });
 
     const makerMemoryProviderDeps = {
+      getWorkerBatchStore: createWorkerBatchStore(() => isAppSessionBoundaryPending() ? null : getCurrentDbClientSnapshot()),
       beginProjectImportWait: (id: string) => _maker?.getSession(id)?.beginProjectImportWait(),
       runtimeCapabilities: async (context: import('@cindy/mcps').LiziMcpSessionContext, query: AgentCapabilityQuery) => {
         const session = context.sessionId ? _maker?.getSession(context.sessionId) : undefined;
@@ -1390,7 +1392,7 @@ export function getMaker(): Maker {
       orcaTeamStore: orcaTeamStoreAdapter,
       forwardRemoteWorkerTool: (ctx, tool, args) => remoteWorkerBridge?.forwardTool(ctx, tool, args) ?? Promise.resolve(null),
       readLeadHistory: async ({ leadSessionId, fromMs, limit, cursor, order }) => {
-        const page = await getMessagesForHistory({
+        let page = await getMessagesForHistory({
           sessionIds: [leadSessionId],
           workdir: null,
           fromMs,
@@ -1402,6 +1404,24 @@ export function getMaker(): Maker {
           cursor,
           order,
         });
+        if (page.items.length === 0 && !cursor && fromMs === null) {
+          const excerpt = await readCollabLeadSourceExcerpt(leadSessionId, limit, order, async (query) => (
+            await getMessagesForHistory({
+              sessionIds: [query.sessionId],
+              workdir: null,
+              fromMs: null,
+              toMs: query.toMs,
+              agentKind: null,
+              roles: ['user', 'assistant'],
+              includeRewound: false,
+              limit: query.limit,
+              cursor: null,
+              order: 'desc',
+            })
+          ).items);
+          // The source is a bounded context excerpt, not a continuation of Lead history.
+          if (excerpt) page = { items: excerpt, nextCursor: null, hasMore: false };
+        }
         return {
           items: page.items.map((item) => ({
             id: item.id,
@@ -2816,15 +2836,24 @@ export function getMaker(): Maker {
           }
           const localAcpDiscovery = isLocalAcpOrcaDiscoveryStartup(opts) &&
             (!opts.resumeSessionId || acpOrcaDiscoveryHandoff.hasPending(sessionId));
-          if (builtinDiscovery || localAcpDiscovery) {
+          const startupToolsEligible =
+            ['claude-code', 'codex', 'pi', 'acp'].includes(opts.agentKind) &&
+            !opts.reviewMode &&
+            !opts.vendorOptions?.orcaRole &&
+            !opts.remoteHostId &&
+            !opts.agentDeviceId &&
+            !opts.deviceHosted;
+          if (builtinDiscovery || localAcpDiscovery || startupToolsEligible) {
             const owner = activeOwnerScopeKey();
             const row = await getSessionRowSnapshotStrict(sessionId).catch(error => {
               desktopMakerLogger.warn('Session startup source lookup failed', { sessionId, error: String(error) });
               return undefined;
             });
             if (owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending()) {
-              appendOrcaDiscoveryPrompt(opts, row, (id, dir) => getPluginRegistry().isEnabled(id, dir), isManagedDialogueWorkspace, sessionId);
-              if (builtinDiscovery && !opts.remoteHostId && !opts.agentDeviceId && row?.source === 'desktop') {
+              if (builtinDiscovery || localAcpDiscovery) {
+                appendOrcaDiscoveryPrompt(opts, row, (id, dir) => getPluginRegistry().isEnabled(id, dir), isManagedDialogueWorkspace, sessionId);
+              }
+              if (startupToolsEligible && row?.source === 'desktop') {
                 opts.vendorOptions = { ...opts.vendorOptions, [STARTUP_GHOST_TOOLS_OWNER_KEY]: owner };
               }
             }

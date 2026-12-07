@@ -90,6 +90,7 @@
         }
       ],
       "./plugins/with-android-release-optimization",
+      "./plugins/with-android-text-bounds",
       [
         "expo-splash-screen",
         {

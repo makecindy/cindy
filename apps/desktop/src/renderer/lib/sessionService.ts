@@ -150,7 +150,11 @@ export async function create(body?: {
 
 const wrappedGetFlights = new WeakMap<Promise<Session>, Promise<Session>>();
 
-export function get(id: string): Promise<Session> {
+export function get(
+  id: string,
+  owner?: import('@/../shared/dataOwnerPush').DataOwnerPushStamp,
+): Promise<Session> {
+  if (owner) return wrap(window.electronAPI.localDb.sessions.get(id, owner));
   const raw = readLocalSessionInFlight(id);
   const existing = wrappedGetFlights.get(raw);
   if (existing) return existing;

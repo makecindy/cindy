@@ -2,10 +2,10 @@
  * 同账号设备之间的中转目录与免链接加入(docs/self-hosted-relay-plan.md §5.4)。
  *
  * 两份记录存在 Chat Server 账号私有的 preferences 里,只有同一账号的设备能读写:
- * - `relay.offers.v1`:每台主人电脑正在用的自有中转——名字、地址、主人公钥,不含任何秘密。
+ * - `relay.offers.v1`:每台所有者电脑正在用的自有中转——名字、地址、所有者公钥,不含任何秘密。
  *   同账号的其他电脑和手机据此在线路列表里列出「我的中转」。
- * - `relay.join.v1`:加入方写申请(设备 ID、设备名、事先生成的签名公钥),主人电脑回写一条
- *   一次性分享链接;之后照常经中转加入,主人电脑只放行申请里那把公钥,不弹配对码。
+ * - `relay.join.v1`:加入方写申请(设备 ID、设备名、事先生成的签名公钥),所有者电脑回写一条
+ *   一次性分享链接;之后照常经中转加入,所有者电脑只放行申请里那把公钥,不弹配对码。
  *
  * 信任来源是官方账号:能写这两份记录的就是同一账号的设备(与官方线路同级)。连不上账号服务时
  * 仍可用分享链接加入。这里只有格式与合并规则,读写由 Desktop / Mobile 各自完成。
@@ -17,10 +17,10 @@ export const RELAY_OFFERS_PREFERENCE = 'relay.offers.v1';
 export const RELAY_JOIN_PREFERENCE = 'relay.join.v1';
 /** 申请与回写的链接都只保留这么久;过期的条目在下次写入时清掉。 */
 export const RELAY_ACCOUNT_JOIN_TTL_MS = 10 * 60 * 1000;
-/** 加入方等主人电脑回写链接的时间;超过就提示对方可能不在线。 */
+/** 加入方等所有者电脑回写链接的时间;超过就提示对方可能不在线。 */
 export const RELAY_ACCOUNT_INVITE_WAIT_MS = 45 * 1000;
 /**
- * 主人电脑一读到申请就先回一声「收到」(`pending`),再去中转要加入码。加入方这么久没等到这一声,
+ * 所有者电脑一读到申请就先回一声「收到」(`pending`),再去中转要加入码。加入方这么久没等到这一声,
  * 就说明那台电脑没开 Cindy 或没联网,直接提示,不必等满 `RELAY_ACCOUNT_INVITE_WAIT_MS`。
  */
 export const RELAY_ACCOUNT_ACK_WAIT_MS = 12 * 1000;
@@ -33,7 +33,7 @@ const MAX_ENTRIES = 32;
 export type RelayAccountOfferKind = 'server' | 'host' | 'shared';
 
 export interface RelayAccountOffer {
-  /** 主人电脑的设备 ID;一台电脑同时只提供它正在用的那一个中转。 */
+  /** 所有者电脑的设备 ID;一台电脑同时只提供它正在用的那一个中转。 */
   ownerDeviceId: string;
   ownerDeviceName: string;
   /** 网络 ID:自有中转是中转 ID,别人分享的是本账号在那台中转上的网络 ID。 */
@@ -41,7 +41,7 @@ export interface RelayAccountOffer {
   name: string;
   /** 其他设备访问这个中转用的地址(与分享链接里的地址相同)。 */
   baseUrl: string;
-  /** 这个网络的根公钥(自有中转是主人公钥,别人分享的是本账号自己的根公钥)。 */
+  /** 这个网络的根公钥(自有中转是所有者公钥,别人分享的是本账号自己的根公钥)。 */
   ownerPublicKey: string;
   kind: RelayAccountOfferKind;
   /** `shared` 时分享者的显示名(可能没有)。 */
@@ -56,7 +56,7 @@ export interface RelayAccountJoinRequest {
   platform: string;
   relayId: string;
   ownerDeviceId: string;
-  /** 加入方事先生成的签名公钥;主人电脑只自动放行这把公钥的申请。 */
+  /** 加入方事先生成的签名公钥;所有者电脑只自动放行这把公钥的申请。 */
   publicKey: string;
   createdAt: number;
 }
@@ -66,10 +66,10 @@ export type RelayAccountInviteError = 'RELAY_UNAVAILABLE';
 export interface RelayAccountJoinInvite {
   requestId: string;
   relayId: string;
-  /** 一次性分享链接;主人电脑没有在用这个中转时改为 `error`。 */
+  /** 一次性分享链接;所有者电脑没有在用这个中转时改为 `error`。 */
   link?: string;
   error?: RelayAccountInviteError;
-  /** 主人电脑已收到申请、正在准备链接(之后同一条会换成 `link` 或 `error`)。 */
+  /** 所有者电脑已收到申请、正在准备链接(之后同一条会换成 `link` 或 `error`)。 */
   pending?: true;
   expiresAt: number;
 }

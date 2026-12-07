@@ -14,6 +14,7 @@
 
 import { isDeviceLinkRemotePushCurrent } from '../lib/remoteDataOwnerPushFence';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '../contexts/dataOwnerGeneration';
+import { isCopilotUsageProvider } from '../../shared/copilotUsage';
 import { isCommandCodeProviderView } from '../../shared/commandCodeUsage';
 import { isKimiCodingProviderView } from '../../shared/kimiCodingUsage';
 import { isStepFunPlanProvider } from '../../shared/stepFunPlanUsage';
@@ -32,6 +33,8 @@ import {
 import {
   hasDeepSeekOfficialRouteView,
   isBailianPersonalProviderView,
+  isQianfanPersonalProviderView,
+  isBailianCodingProviderView,
   isMimoTokenPlanProviderView,
   isZhipuCodingPlanProviderView,
 } from '../lib/providerAccountUsageView';
@@ -128,16 +131,18 @@ export function useProviderAccountUsage(
   const kimi = isKimiCodingProviderView(provider, agent);
   const opencodeGo = isOpenCodeGoProviderView(provider, agent);
   const commandCode = isCommandCodeProviderView(provider, agent);
-  const bailian = !deviceId && !reader && isBailianPersonalProviderView(provider, agent);
+  const qianfan = !deviceId && !reader && isQianfanPersonalProviderView(provider, agent);
+  const bailian = !deviceId && !reader && (isBailianPersonalProviderView(provider, agent) || isBailianCodingProviderView(provider, agent));
   const structuredQuota = kimi || opencodeGo;
   const stepFun = !reader && !deviceId && isStepFunPlanProvider(provider, agent);
   const mimo = !reader && !deviceId && isMimoTokenPlanProviderView(provider, agent);
-  const watchProviderChanges = structuredQuota || stepFun || mimo || bailian || (commandCode && !deviceId);
+  const copilot = !reader && !deviceId && provider?.connected === true && isCopilotUsageProvider(provider, agent);
+  const watchProviderChanges = copilot || structuredQuota || stepFun || mimo || bailian || qianfan || (commandCode && !deviceId);
   const supported =
     !!provider && !provider.removed && !provider.suspended && (!structuredQuota || provider.connected) &&
     (!deviceId?.startsWith('share:')) &&
-    (structuredQuota
-      || (!deviceId && provider.auth?.method !== 'oauth' && (bailian || stepFun || mimo || hasDeepSeekOfficialRouteView(provider) || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
+    (copilot || structuredQuota
+      || (!deviceId && provider.auth?.method !== 'oauth' && (bailian || qianfan || stepFun || mimo || hasDeepSeekOfficialRouteView(provider) || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
   const queryIdentity = JSON.stringify([
     owner,
     deviceId,
@@ -262,8 +267,9 @@ export function useProviderAccountUsage(
     if (deviceId) return observeRemoteUsageInvalidation(deviceId, owner, changed);
     const stop = window.electronAPI?.maker?.onProvidersChanged?.(changed);
     const stopBailian = bailian ? window.electronAPI?.maker?.onBailianQuotaChanged?.(changed) : undefined;
-    return () => { stop?.(); stopBailian?.(); };
-  }, [watchProviderChanges, deviceId, lifecycle, owner, bailian]);
+    const stopQianfan = qianfan ? window.electronAPI?.maker?.onQianfanQuotaChanged?.(changed) : undefined;
+    return () => { stop?.(); stopBailian?.(); stopQianfan?.(); };
+  }, [watchProviderChanges, deviceId, lifecycle, owner, bailian, qianfan]);
 
   useEffect(() => {
     if (!supported || !active) return;

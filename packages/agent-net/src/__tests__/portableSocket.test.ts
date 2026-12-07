@@ -266,6 +266,46 @@ it.each(['initial failure', 'fresh directory', 'channel close'])('redials an onl
 });
 
 /** 测试价值
+ * - 生产入口与可观察结果：`PortableSocket.dial` 拨目录里在线的同账号设备失败时，若当前中继路径正走 Relay UDP
+ *   则调用 `transport.relayStalled()` 触发 UDP 探活/挂起回退 WebSocket，而非只测 WebSocket 的 `probeRelay()`；
+ *   当前走 WebSocket 时仍调用 `uplink.probeRelay()`。
+ * - Bug／规则依据：2026-12-06 iOS Wi-Fi 切 5G 真机日志，后台回前台后全部 8 台电脑首拨在 3s 超时（`DEVICE_OFFLINE`）
+ *   持续 17 秒，首拨失败仅调 `probeRelay()` 无法让黑洞中的 Relay UDP 退回 WebSocket。
+ * - 现有覆盖缺口：上方 `redials an online device` 只覆盖未报 `relayRoute`（默认 WebSocket）路径，没有覆盖 `via: 'udp'` 分支。
+ * - 最小失败输入：目录在线对端首拨失败，分别注入 `relayRoute: () => ({ via: 'udp', rttMs: 25 })` 与 `via: 'websocket'`。
+ * - tier：unit（内存假传输，无真实等待）。
+ */
+it.each([['udp', true, false], ['websocket', false, true]] as const)(
+  'routes initial dial failure health check on %s relay path', async (via, expectRelayStalled, expectProbeRelay) => {
+    const local = generateIdentity('a-local'), remote = generateIdentity('b-remote');
+    const { root, bootstrap } = createPrivateNetwork('Relay UDP dial stall', local);
+    const certificate = issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: remote, role: 'member' });
+    const device: DeviceView = { certificate, name: 'Remote', online: true, remoteControlEnabled: true, capabilities: [] };
+    const uplink = Object.assign(new EventEmitter(), { kind: 'agent-net' as const, devices: [device], delegations: [],
+      probeRelay: vi.fn(), send() {}, presence() {}, onDatagram() {}, close() {} });
+    const relayStalled = vi.fn();
+    const connect = vi.fn(async (): Promise<PeerChannel> => { throw new Error('handshake timed out'); });
+    const socket = await AgentNetSocket.openWithBindings({
+      client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey, certificate: bootstrap.ownerCertificate, identity: local,
+        connect: async () => uplink },
+      userId: bootstrap.ownerCertificate.subject,
+      bindings: { verifyCertificate, createTransport: async () => ({
+        id: 'local', dial: {}, connect, close: async () => undefined,
+        relayRoute: () => ({ via, rttMs: via === 'udp' ? 25 : null }),
+        relayStalled,
+      }) },
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello', payload: { deviceName: 'Local', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false } }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(connect).toHaveBeenCalledOnce();
+      expect(relayStalled).toHaveBeenCalledTimes(expectRelayStalled ? 1 : 0);
+      expect(uplink.probeRelay).toHaveBeenCalledTimes(expectProbeRelay ? 1 : 0);
+    } finally { vi.useRealTimers(); socket.close(); }
+  });
+
+/** 测试价值
  * - 生产入口与可观察结果：PortableSocket.openWithBindings 到业务层第一条 hello（Desktop worker、Node Host 与手机共用）。
  *   刚打开的一方不等任何计时器就拨目录里在线的设备，不论设备号大小；打开时中转连不上的，等第一份实时目录到了再拨；
  *   这一轮拨完以后恢复「设备号小的先拨」。
@@ -2255,3 +2295,127 @@ it.each(['active-drop-redial-fails', 'replaced-draining-drop'] as const)(
     }
   },
 );
+
+/** 测试价值（弱网优化 PR-5：networkChanged 探测活跃中转、高 RTT/重试拨号放宽超时及中转连接诊断回调）
+ * - 生产入口与可观察结果：`AgentNetSocket.openWithBindings`、`networkChanged()`、`replaceRelayConnection()` 与 `dial()`。
+ *   验证：1) `networkChanged()` 在 `uplink` 仍挂载时主动调 `uplink.probeRelay()` 排查半开；
+ *   2) `replaceRelayConnection()` 复位累积的 15s 退避至 500ms；
+ *   3) 中转拨号在重试阶梯或中转 RTT >= 500ms 时逐级传入 `timeoutMs: 6000 / 10000`（正常首拨保持省略）；
+ *   4) `onRelayConnectFailed` / `onRelayConnected` 准确上报脱敏错误码、尝试次数与下次退避时长。
+ * - Bug／规则依据：2026-12-07 航班弱网中转连接失败全程无日志、高 RTT 拨号撞死 3s 超时且 `networkChanged()` 对假活 `uplink` 无操作。
+ * - 现有覆盖缺口：原有 `networkChanged` 与 `dial` 用例未覆盖活跃 `uplink.probeRelay()`、高 RTT 拨号超时阶梯与连接诊断回调。
+ * - 最小失败输入：1) 活跃 `uplink` 调 `networkChanged()`；2) 2 次中转建连超时后成功；3) `relayRoute().rttMs = 950` 下首拨与重试。
+ * - tier：unit（纯假时钟）。
+ */
+it('probes active uplink on networkChanged, adapts relayed dial timeout on retries/high RTT, and reports relay connect lifecycle', async () => {
+  vi.useFakeTimers();
+  const local = generateIdentity('a-phone'), remote = generateIdentity('z-mac');
+  const { root, bootstrap } = createPrivateNetwork('Weak net socket', local);
+  const remoteCert = issueCertificate(root, {
+    networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: remote, role: 'member',
+  });
+  const devices = [
+    { certificate: bootstrap.ownerCertificate, name: 'Phone', online: true, remoteControlEnabled: false, capabilities: [] },
+    { certificate: remoteCert, name: 'Mac', online: true, remoteControlEnabled: true, capabilities: [] },
+  ];
+  const makeUplink = () => Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const,
+    devices,
+    delegations: [],
+    probeRelay: vi.fn(),
+    send() {},
+    presence() {},
+    onDatagram() {},
+    close() {},
+  });
+  let connectAttempt = 0;
+  let activeUplink = makeUplink();
+  const connectRelay = vi.fn(async () => {
+    connectAttempt += 1;
+    if (connectAttempt <= 2) throw new Error('AGENT_NET_HANDSHAKE_TIMEOUT');
+    activeUplink = makeUplink();
+    return activeUplink;
+  });
+  let relayRttMs: number | null = null;
+  let recentUdpRttMs: number | null = null;
+  const dialCalls: Array<{ relayId?: string; timeoutMs?: number }> = [];
+  const connectPeer = vi.fn(async (entry: { dial: unknown }) => {
+    dialCalls.push(entry.dial as { relayId?: string; timeoutMs?: number });
+    throw new Error('handshake timed out');
+  });
+  const failedEvents: Array<{ reason: string; attempt: number; retryMs: number }> = [];
+  const connectedAttempts: number[] = [];
+
+  const socket = await AgentNetSocket.openWithBindings({
+    client: {
+      base: 'https://relay.example.test',
+      rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate,
+      identity: local,
+      connect: connectRelay,
+    },
+    userId: bootstrap.ownerCertificate.subject,
+    cachedDirectory: devices,
+    directoryExpiresAt: Date.now() + 60_000,
+    onRelayConnectFailed: (reason, attempt, retryMs) => failedEvents.push({ reason, attempt, retryMs }),
+    onRelayConnected: (attempt) => connectedAttempts.push(attempt),
+    bindings: {
+      verifyCertificate,
+      createTransport: async () => ({
+        id: 'local',
+        dial: {},
+        connect: connectPeer,
+        relayRoute: () => (relayRttMs === null ? { via: 'websocket', rttMs: null } : { via: 'udp', rttMs: relayRttMs }),
+        relayUdpRttMs: () => recentUdpRttMs,
+        close: async () => undefined,
+      }),
+    },
+  });
+  try {
+    // Attempt 1 failed during openWithBindings with retryMs=500 -> attempt 2 fails at +500ms with retryMs=1000 -> attempt 3 succeeds at +1000ms.
+    expect(failedEvents).toEqual([{ reason: 'AGENT_NET_HANDSHAKE_TIMEOUT', attempt: 1, retryMs: 500 }]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(failedEvents).toEqual([
+      { reason: 'AGENT_NET_HANDSHAKE_TIMEOUT', attempt: 1, retryMs: 500 },
+      { reason: 'AGENT_NET_HANDSHAKE_TIMEOUT', attempt: 2, retryMs: 1_000 },
+    ]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(connectedAttempts).toEqual([3]);
+
+    // With an active uplink, networkChanged() proactively probes the relay WS to catch half-open sockets.
+    socket.networkChanged();
+    expect(activeUplink.probeRelay).toHaveBeenCalledOnce();
+
+    // Relayed dial attempt 0 on normal RTT omits timeoutMs (3s transport default); redials widen to 6s then 10s.
+    await expect(socket.dial(remote.deviceId)).rejects.toThrow('handshake timed out');
+    expect(dialCalls[0]).toEqual({ relayId: remote.deviceId });
+
+    // High relay RTT (>= 500ms) immediately bumps even step 0 to 6s.
+    relayRttMs = 950;
+    await expect(socket.dial(remote.deviceId)).rejects.toThrow('handshake timed out');
+    expect(dialCalls[1]).toEqual({ relayId: remote.deviceId, timeoutMs: 6_000 });
+
+    relayRttMs = null;
+    recentUdpRttMs = 950;
+    expect(socket.relayRoute()).toEqual({ via: 'websocket', rttMs: null });
+    await expect(socket.dial(remote.deviceId)).rejects.toThrow('handshake timed out');
+    expect(dialCalls[2]).toEqual({ relayId: remote.deviceId, timeoutMs: 6_000 });
+
+    // Advance hello so scheduleRedial tracks redial steps -> step 1 with high RTT widens to 10s cap.
+    socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello', payload: {
+      deviceId: local.deviceId, deviceName: 'Phone', platform: 'ios', appVersion: '1.0.0', remoteControlEnabled: false, busy: false,
+    } }));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(dialCalls.slice(3).some((d) => d.timeoutMs === 10_000)).toBe(true);
+
+    // replaceRelayConnection() resets stale backoff to 500ms when the replacement attempt fails.
+    connectRelay.mockRejectedValueOnce(new Error('AGENT_NET_SOCKET_ERROR'));
+    failedEvents.length = 0;
+    socket.replaceRelayConnection();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(failedEvents).toEqual([{ reason: 'AGENT_NET_SOCKET_ERROR', attempt: 1, retryMs: 500 }]);
+  } finally {
+    socket.close();
+    vi.useRealTimers();
+  }
+});
