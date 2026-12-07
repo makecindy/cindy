@@ -2074,6 +2074,16 @@ function installHostClientMode(): boolean {
         forwardSkillhubRefresh(channel, ownerStamp);
         return;
       }
+      if (channel === 'git-context:github-connected') {
+        const current = projectWindowOwnerStamp();
+        if (current.dataOwnerId && matchesHostIpcOwnerStamp(ownerStamp, current)
+          && !isAppSessionBoundaryPending() && !authManager.getAuthState().ownerBoundaryPending) {
+          for (const win of BrowserWindow.getAllWindows()) {
+            if (isTrustedAppRendererWindow(win)) win.webContents.send(channel);
+          }
+        }
+        return;
+      }
       if (channel === SKILLHUB_PUBLISH_PROGRESS) {
         const current = projectWindowOwnerStamp();
         if (!isAppSessionBoundaryPending() && !authManager.getAuthState().ownerBoundaryPending
