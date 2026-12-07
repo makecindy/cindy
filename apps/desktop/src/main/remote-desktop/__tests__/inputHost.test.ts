@@ -673,12 +673,20 @@ describe('代输入 window input', () => {
       // A display the screen does not know is fine: the window, not a display, is the target.
       await host.start('9', { windowId: 4242, pid: 77 });
       expect(spawn).toHaveBeenCalledWith('/test/helper', ['--window', '4242', '77']);
-      host.input([{ kind: 'button', button: 0, down: true, x: 0.25, y: 0.75 }]);
+      let delivered = false;
+      void host
+        .input([{ kind: 'button', button: 0, down: true, x: 0.25, y: 0.75 }])
+        ?.then((value) => (delivered = value));
       await flush();
       expect(c.child.stdin.write).toHaveBeenCalledWith(
         '[{"kind":"button","button":0,"down":true,"x":0.25,"y":0.75}]\n',
         expect.any(Function),
       );
+      // A handoff paste clears the clipboard only after its shortcut has been posted.
+      expect(delivered).toBe(false);
+      c.child.stdout.emit('data', Buffer.from('ok\n'));
+      await flush();
+      expect(delivered).toBe(true);
     } finally {
       host.stop();
       c.exit();
