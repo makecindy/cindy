@@ -2954,7 +2954,8 @@ export function createTurnRunner(
       hostStartupPreferences?: { userPrompt?: string };
       startupUserPromptGeneration?: number;
     } = {};
-    if (row.agentKind !== 'acp' && !row.remoteHostId && !row.agentDeviceId) {
+    if (row.agentKind !== 'acp' && !row.remoteHostId && !row.agentDeviceId
+      && !maker.isIsolatedBotSession?.(row.id)) {
       await whenColdCodexMarkerSweepSettled();
       const applyStartupPromptPatch = async (): Promise<void> => {
         const latestPrompt = await maker.readLatestStartupUserPrompt(readWindowUserPrompt);

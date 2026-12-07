@@ -23,6 +23,7 @@ import {
 } from '../../maker-ipc/makerSendTransaction';
 
 import { createAgentSwitchBoundaryInsert } from '../../maker-ipc/agentSwitchDepsCore';
+import { TaskActionAuthorizationError } from '../../maker-ipc/taskActionAuthorization';
 import { relocateForFreshStart } from '../../maker-ipc/sessionAgentSwitchHandler';
 import { withSharedSessionResumeRecovery } from '../../maker-ipc/sharedSessionResumeRecovery';
 import { isProviderShareAgentDeviceId, providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
@@ -142,6 +143,14 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     beginTurnChangeSetAtDispatch: none, clearPendingTurnChangeSets: noop, gitSnapshotCoordinator: null,
     deferredProductTurnFailureGate: { clearSession: noop }, touchSessionActivityInDb: none, ackSessionTurnEndedDurable: none,
     tagDirectSessionModelGroupInput: none, tagDirectSessionBotFallbackInput: none,
+    TaskActionAuthorizationError,
+    maker: {
+      getSession: () => null,
+      readLocalStartupUserPromptGeneration: () => 0,
+      readLatestStartupUserPrompt: async () => ({ status: 'ok', userPrompt: undefined, generation: 0 }),
+    },
+    whenUserPromptInvalidationSettled: async () => undefined,
+    readWindowUserPrompt: async () => undefined,
     ...ports,
   };
   const directSend = 'sendUserMessageWithAwaitedGitBaseline' in ports ? '' : compiledDirectSend;
@@ -221,6 +230,13 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     wireSessionToIpc: noop,
     markOrcaMcpHydratedIfNeeded: noop,
     worktreeStore: { get: noop },
+    maker: {
+      getSession: () => null,
+      readLocalStartupUserPromptGeneration: () => 0,
+      readLatestStartupUserPrompt: async () => ({ status: 'ok', userPrompt: undefined, generation: 0 }),
+    },
+    whenUserPromptInvalidationSettled: async () => undefined,
+    readWindowUserPrompt: async () => undefined,
     getDbClient: () => ({ drizzle: {
       select: () => readRow,
       update: () => ({ set: (patch: { sdkSessionId: string | null }) => ({
