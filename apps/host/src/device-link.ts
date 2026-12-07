@@ -1,6 +1,7 @@
 import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
-  COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, COMPANION_CLOUD_TARGETS_CHANNEL, companionCloudCapsVersion, companionCloudReceiveVersion, parseCompanionCloudRemoteTargets } from '@cindy/device-link';
-import { registerCompanionCloudControl, type CompanionCloudControl } from '../../desktop/src/main/companion-cloud/control.js';
+  COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, COMPANION_CLOUD_TARGETS_CHANNEL, companionCloudCapsVersion, companionCloudReceiveVersion, isInFlightDeviceLinkError, parseCompanionCloudRemoteActionResult, parseCompanionCloudRemoteTargets } from '@cindy/device-link';
+import { companionFailureCode, registerCompanionCloudControl, type CompanionCloudControl } from '../../desktop/src/main/companion-cloud/control.js';
+import type { CompanionSwitchOptions } from '../../desktop/src/shared/companionCloud.js';
 import type { HostOrca } from './agent/orca.js';
 import { controllerHasTopic, getControllersForTopic } from '../../desktop/src/main/device-link/subscriptions.js';
 import { randomUUID } from 'node:crypto';
@@ -2179,6 +2180,25 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return response.ok ? companionCloudReceiveVersion(response.result) : 0;
     },
     companionHomeLink: {
+      async handOver(peer: string, botId: string, target: string, options: CompanionSwitchOptions | undefined,
+        assertWritable: () => void, trackReply: (check: () => void) => void) {
+        const check = captureSameAccountDeviceAccess(peer, false);
+        trackReply(check);
+        const beforeSend = () => { check(); assertWritable(); };
+        const args = options?.whenBusy ? [botId, target, { whenBusy: options.whenBusy }] : [botId, target];
+        let reply;
+        try {
+          reply = await invokeSameAccountDevice(peer, COMPANION_CLOUD_HAND_OVER_CHANNEL, args, false, beforeSend);
+        } catch (error) {
+          check();
+          if (isInFlightDeviceLinkError(error)) return { ok: false as const, code: 'REMOTE_RESULT_UNKNOWN' as const };
+          throw error;
+        }
+        check();
+        if (!reply.ok) return { ok: false as const, code: 'FAILED' as const };
+        const result = parseCompanionCloudRemoteActionResult(reply.result);
+        return result.ok ? result : { ...result, code: companionFailureCode(result.code) };
+      },
       async version(peer: string) {
         const check = captureSameAccountDeviceAccess(peer, false);
         const reply = await invokeSameAccountDevice(peer, COMPANION_CLOUD_CAPS_CHANNEL, [], false, check);

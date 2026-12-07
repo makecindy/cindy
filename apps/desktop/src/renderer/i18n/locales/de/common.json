@@ -14874,6 +14874,7 @@
       "switchDescription": "Ab jetzt läuft {{name}} auf „{{device}}“ und der Chatverlauf zieht mit um. Arbeitsverzeichnisse, Verbindungen und lokale Dateien bleiben auf ihrem bisherigen Computer.",
       "switchAction": "Auf „{{device}}“ verschieben",
       "switched": "{{name}} läuft jetzt auf „{{device}}“",
+      "operationResultUnknown": "Das Ergebnis konnte nicht bestätigt werden. Aktualisiere den Status des Buddys, bevor du es erneut versuchst.",
       "switchConflict": "Der Hauptcomputer von {{name}} wurde bereits geändert, daher wurde nichts verschoben",
       "switchOffline": "Verbindung fehlgeschlagen. Der Hauptcomputer von {{name}} wurde nicht geändert",
       "switchFailed": "{{name}} konnte nicht auf „{{device}}“ verschoben werden",
@@ -16143,6 +16144,7 @@
         },
         "agent": {
           "completedNoText": "✅ Fertig (der Agent hat in dieser Runde nichts gesagt)",
+          "deliveryUnconfirmed": "Die Zustellung in Feishu konnte nicht bestätigt werden. Das Ergebnis bleibt in dieser Aufgabe. Prüfe vor einem erneuten Senden den ursprünglichen Chat und den Nachrichtenbeleg.",
           "runtimeError": "⚠️ Beim Agent ist etwas schiefgelaufen: {{error}}",
           "sendInternalError": "❌ Interner Fehler: {{error}}",
           "apiKeyMissing": "⚠️ Der Cindy AI Key ist noch nicht eingerichtet~\nVerbinde Cindy AI in der Desktop-App unter Einstellungen → Anbieter und melde dich dann wieder",

@@ -63,8 +63,6 @@ test('the production manifest registers SSH install and prepare replies and trac
 test('every git-github channel is registered with the GitHub family scope', () => {
   const github = HOST_FAMILY_ASSEMBLY.find(entry => entry.family === 'git-github')!;
   assert.deepEqual([...github.replyChannels ?? []].sort(), HOST_IPC_FAMILIES['git-github'].map(entry => entry.channel).sort());
-  assert.deepEqual(HOST_FAMILY_ASSEMBLY.filter(entry => entry.replyChannels).map(entry => entry.family),
-    ['companion-cloud', 'ghosts', 'git-github', 'im-bindings', 'maker-auxiliary-models', 'maker-provider-auth', 'owner-location-resets', 'provider-custom', 'remote-ssh']);
 });
 
 test('each directory write is claimed only by the owner-location-resets family', () => {
@@ -81,16 +79,134 @@ test('each directory write is claimed only by the owner-location-resets family',
   }]), /projects-root:reset has two reply scopes/);
 });
 
-const COMPLETE_REPLY_FAMILIES = ['maker-auxiliary-models', 'maker-provider-auth', 'provider-custom'];
+function assertCompleteReplyFamily(family: string) {
+  const entry = HOST_FAMILY_ASSEMBLY.find(item => item.family === family);
+  assert.deepEqual([...entry?.replyChannels ?? []].sort(), HOST_IPC_FAMILIES[family].map(item => item.channel).sort(), family);
+}
 
-test('the auxiliary-model, Claude sign-in and custom provider families claim every one of their channels; every declared channel is scoped', () => {
+test('auxiliary model replies are scoped for every channel', () => {
+  assertCompleteReplyFamily('maker-auxiliary-models');
+});
+
+test('provider auth replies are scoped for every channel', () => {
+  assertCompleteReplyFamily('maker-provider-auth');
+});
+
+test('custom provider replies are scoped for every channel', () => {
+  assertCompleteReplyFamily('provider-custom');
+});
+
+test('companion cloud replies are scoped for every channel', () => {
+  const family = HOST_FAMILY_ASSEMBLY.find(entry => entry.family === 'companion-cloud');
+  const channels = HOST_IPC_FAMILIES['companion-cloud'].map(entry => entry.channel).sort();
+  assert.deepEqual([...family?.replyChannels ?? []].sort(), channels);
+});
+
+const REQUIRED_REPLY_CHANNELS = {
+  'builtin-api-key': [
+    'builtin-api-key-has',
+    'builtin-api-key-remove',
+    'builtin-api-key-store',
+  ],
+  'companion-cloud': [
+    'maker:companion-cloud:attachment',
+    'maker:companion-cloud:cindy-copies',
+    'maker:companion-cloud:dismiss-notices',
+    'maker:companion-cloud:home-choices',
+    'maker:companion-cloud:repair-profile',
+    'maker:companion-cloud:state',
+    'maker:companion-cloud:switch-home',
+    'maker:companion-cloud:take-over',
+    'maker:companion-cloud:transcript',
+  ],
+  'ghosts': [
+    'ghosts:models:list',
+    'ghosts:session-focused',
+    'ghosts:ui-prompts',
+  ],
+  'git-github': [
+    'git-context:github-app:access',
+    'git-context:github-app:connect',
+    'git-context:github-app:disconnect',
+    'git-context:github-app:install',
+    'git-context:github-app:status',
+    'git-context:github-item:resolve',
+    'git-context:github-read',
+    'git-context:github-setup:cancel',
+    'git-context:github-setup:connection',
+    'git-context:github-setup:start',
+    'git-context:github-setup:status',
+    'git-context:github-star:add',
+    'git-context:github-star:check',
+    'git-context:mr-status',
+    'git-context:pr-refs:manage',
+    'git-context:pr-status',
+    'git-context:unwatch',
+    'git-context:watch',
+  ],
+  'im-bindings': [
+    'binding:list-attached',
+    'binding:resolve-session',
+    'binding:revoke',
+  ],
+  'maker-auxiliary-models': [
+    'maker:auxiliary-model-health:dismiss',
+    'maker:auxiliary-model-health:get',
+    'maker:auxiliary-model-route-health:get',
+    'maker:auxiliary-model-settings:get',
+    'maker:auxiliary-model-settings:set',
+    'maker:auxiliary-model-settings:test',
+  ],
+  'maker-provider-auth': [
+    'maker:claude-oauth:status',
+  ],
+  'owner-location-resets': [
+    'buddy-workspace:choose',
+    'buddy-workspace:reset',
+    'dialogue-workspace:choose',
+    'dialogue-workspace:reset',
+    'projects-root:choose',
+    'projects-root:reset',
+  ],
+  'provider-custom': [
+    'maker:provider:custom:create',
+    'maker:provider:custom:delete',
+    'maker:provider:custom:disconnect',
+    'maker:provider:custom:update',
+  ],
+  'remote-ssh': [
+    'maker:remote-ssh:install-agent',
+    'maker:remote-ssh:prepare-codex-daemon',
+  ],
+  'skillhub': [
+    'skillhub:delete-published',
+    'skillhub:set-published-visibility',
+  ],
+} as const;
+
+test('each production reply claim resolves exactly once in its registry family', () => {
   const scopes = createHostReplyScopes(testAssemblyContext());
-  for (const family of COMPLETE_REPLY_FAMILIES) {
-    const entry = HOST_FAMILY_ASSEMBLY.find(item => item.family === family);
-    assert.deepEqual([...entry?.replyChannels ?? []].sort(), HOST_IPC_FAMILIES[family].map(item => item.channel).sort(), family);
+  const claimed = new Map<string, string>();
+  for (const { family, replyChannels } of [...HOST_FAMILY_ASSEMBLY, ...HOST_INLINE_REPLY_SCOPES]) {
+    for (const channel of replyChannels ?? []) {
+      assert.equal(claimed.has(channel), false, channel);
+      assert.ok(HOST_IPC_FAMILIES[family]?.some(entry => entry.channel === channel), channel);
+      claimed.set(channel, family);
+    }
   }
-  for (const { replyChannels } of HOST_FAMILY_ASSEMBLY.filter(entry => entry.replyChannels)) {
-    for (const channel of replyChannels!) assert.equal(typeof scopes(channel), 'function', channel);
+  const required = new Set<string>();
+  for (const [family, channels] of Object.entries(REQUIRED_REPLY_CHANNELS)) {
+    for (const channel of channels) {
+      assert.equal(claimed.get(channel), family, `missing reply scope claim for ${channel}`);
+      assert.equal(typeof scopes(channel), 'function', channel);
+      required.add(channel);
+    }
+  }
+  assert.deepEqual(new Set(claimed.keys()), required);
+  for (const entries of Object.values(HOST_IPC_FAMILIES)) {
+    for (const { channel } of entries) {
+      if (!required.has(channel)) assert.equal(scopes(channel), undefined, channel);
+    }
   }
 });
 
