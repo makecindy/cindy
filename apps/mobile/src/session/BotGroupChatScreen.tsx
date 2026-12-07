@@ -1,4 +1,5 @@
-import { useWallpaper, wallpaperReadingSurface, wallpaperRaisedFill } from '@/theme/wallpaper';
+import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
+import { useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import type { ResolveChatServerMedia } from '@/chat/chatServerClient';
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
 import { canMentionAllInBotGroup, chatGroupOwnedCompanionLabels, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
@@ -1826,6 +1827,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
 }) {
   const { t, i18n } = useTranslation();
   const styles = useThemedStyles(makeStyles);
+  const readingSurface = useWallpaperReadingSurface(useWallpaper());
   const canonicalIds = useMemo(() => new Set(group.messages.map(message => message.id)), [group.messages]);
   const rowIdentity = useRef({ groupId: group.id, ids: new Map<string, string>() });
   if (rowIdentity.current.groupId !== group.id) rowIdentity.current = { groupId: group.id, ids: new Map() };
@@ -1935,7 +1937,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       now: timelineDay,
     },
   ), [displayMessages, firstNewId, threadRootId, timelineDay]);
-  const listExtraData = useMemo(() => ({ firstNewId, highlightId, expandedJoinedIds, timelineDay }), [firstNewId, highlightId, expandedJoinedIds, timelineDay]);
+  const listExtraData = useMemo(() => ({ firstNewId, highlightId, expandedJoinedIds, timelineDay, readingSurface }), [firstNewId, highlightId, expandedJoinedIds, timelineDay, readingSurface]);
   const threadBoundary = <View style={styles.threadBoundary} testID="botGroup.thread.separator">
     <View style={styles.threadMeta}>
       <Text style={styles.threadCaption}>{root?.replyCount !== undefined ? t('groupChat.thread.replyCount', { count: root.replyCount }) : t('groupChat.thread.replies')}</Text>
@@ -1946,15 +1948,14 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
     {messages.length === (root ? 1 : 0) ? <Text style={styles.threadEmpty} testID="botGroup.thread.empty">{t('groupChat.thread.empty')}</Text> : null}
   </View>;
   const header = <>
-    {threadRootId && !root ? <View testID="botGroup.thread.rootUnavailable">
+    {threadRootId && !root ? <View style={readingSurface} testID="botGroup.thread.rootUnavailable">
       <Text style={styles.threadEmpty}>{t('groupChat.thread.rootUnavailable')}</Text>{threadBoundary}
     </View> : null}
-    {!threadRootId && group.hasMoreBefore && loadOlder ? <MainWindowActionButton action={{ label: t('groupChat.server.loadOlder'), busy: loadingOlder, onPress: loadOlder, testID: 'botGroup.loadOlder' }} /> : !threadRootId && group.hasMoreBefore ? <Text style={styles.olderNote} testID="botGroup.olderOnComputer">{t('groupChat.timeline.olderOnComputer')}</Text> : null}
-    {!threadRootId && messages.length === 0 && !running ? <MainWindowEmptyState centered testID="botGroup.empty"
+    {!threadRootId && group.hasMoreBefore && loadOlder ? <MainWindowActionButton action={{ label: t('groupChat.server.loadOlder'), busy: loadingOlder, onPress: loadOlder, testID: 'botGroup.loadOlder' }} /> : !threadRootId && group.hasMoreBefore ? <Text style={[styles.olderNote, readingSurface]} testID="botGroup.olderOnComputer">{t('groupChat.timeline.olderOnComputer')}</Text> : null}
+    {!threadRootId && messages.length === 0 && !running ? <MainWindowEmptyState style={readingSurface} centered testID="botGroup.empty"
       title={t('groupChat.timeline.emptyTitle')} copy={t('groupChat.timeline.emptyDescription')} /> : null}
   </>;
-  const renderEntry = ({ item: entry, index: timelineIndex }: { item: GroupTimelineEntry; index: number }) => {
-      if (entry.kind === 'work') return <View key={`work:${entry.value.key}`} testID="botGroup.work">{entry.value.node}</View>;
+  const renderMessage = (entry: Extract<GroupTimelineEntry, { kind: 'message' }>, timelineIndex: number) => {
       const message = entry.value;
       const index = entry.index;
       const isRoot = message.id === threadRootId;
@@ -2119,7 +2120,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
         </CompanionEntering>
         {longRoot ? <MainWindowActionButton density="compact" action={{ label: t(expandedRoot ? 'groupChat.thread.collapseRoot' : 'groupChat.thread.expandRoot'), onPress: () => setExpandedRoot(value => !value), testID: 'botGroup.thread.expandRoot' }} /> : null}
       </>;
-      return <View key={key} style={[styles.item, highlightId === message.id && styles.locatedMessage]}>
+      return <>
         {leadingDividers}
         {selectable ? <ShareMessageCheckbox clientId={message.id} disabled={imageShareBusy} fill>
           <View style={styles.flex}>{selectableContent}</View>
@@ -2131,10 +2132,18 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
           {!queued.enqueueStarted && queued.state !== 'sending' ? <MainWindowActionButton density="compact" action={{ label: t('message.queue.cancelSend'), onPress: () => onPendingAction?.(queued.item.clientId, 'cancel') }} /> : null}
         </View> : null}
 
-      </View>;
+      </>;
+  };
+  // Only the entry content paints a surface. Virtual-cell spacing and the leading scroll spacer stay clear.
+  const renderEntry = ({ item, index }: { item: GroupTimelineEntry; index: number }) => {
+    const message = item.kind === 'message';
+    return <View testID={message ? undefined : 'botGroup.work'}
+      style={[readingSurface, message && styles.item, message && item.value.id === highlightId && styles.locatedMessage]}>
+      {message ? renderMessage(item, index) : item.value.node}
+    </View>;
   };
   const footer = <>
-    {!threadRootId && !group.archived && !group.dissolvedAt && openPlan && openPlan.canManage !== false && followUp ? <View style={styles.indented}>
+    {!threadRootId && !group.archived && !group.dissolvedAt && openPlan && openPlan.canManage !== false && followUp ? <View style={[styles.indented, readingSurface]}>
       <BotGroupPlanFollowUpRow plan={openPlan} followUp={followUp} identityFor={identityFor} deviceId={deviceId} online={online}
         pending={pendingFor(openPlan.id)}
         onContinue={() => onPlanAction('continue', openPlan.id, openPlan.revision)}
@@ -2250,7 +2259,6 @@ function BotGroupTimelineItem({
   const { colors: userBubbleColors } = useUserBubbleAppearance();
   const { selected: wallpaper, appearance: paperAppearance } = useWallpaper();
   const { colors, mode } = useTheme();
-  const readingSurface = wallpaperReadingSurface(wallpaper, colors.surface, mode, paperAppearance);
   if (message.kind === 'round-end') {
     return <BotGroupDivider testID="botGroup.roundEnd">
       <Text style={styles.dividerText}>{t('groupChat.timeline.roundEnded')}</Text>
@@ -2332,7 +2340,7 @@ function BotGroupTimelineItem({
     // G3: the 1:1 user bubble, including its compact density for one short line.
     const compact = !quoteDisplay && !shareThreadHeader && content.length <= COMPACT_BUBBLE_MAX_CHARS && !content.includes('\n');
     return <View style={styles.userRow} testID="botGroup.message.user">
-      <View style={[styles.userColumn, readingSurface]}>
+      <View style={styles.userColumn}>
         {headerTime && (inlineDate || !repeatsOwnMinute) ? <Text numberOfLines={1} style={styles.messageTime} testID="botGroup.selfInlineTime">{headerTime}</Text> : null}
         <BotGroupPressableMessage
           variant="bubble"
@@ -2370,7 +2378,7 @@ function BotGroupTimelineItem({
           onStart={() => onPlanAction('start')} onDismiss={() => onPlanAction('dismiss')} onEditStep={onEditStep} onAutoContinueChange={onPlanAutoContinue} /> : null;
   if (message.kind === 'plan' && plan?.kind === 'talk') return <View style={styles.botRow} testID="botGroup.message.plan">
     <View style={styles.avatarSpacer} />
-    <View style={[styles.botColumn, readingSurface]}>
+    <View style={styles.botColumn}>
       {inlineDate && headerTime ? <Text numberOfLines={1} style={styles.messageTime}>{headerTime}</Text> : null}
       {planCard}
     </View>
@@ -2394,7 +2402,7 @@ function BotGroupTimelineItem({
   if (isPlanCard) {
     return <View style={[styles.botRow, continued && styles.botRowContinued]} testID="botGroup.message.plan">
       {authorAvatar}
-      <View style={[styles.botColumn, readingSurface]}>
+      <View style={styles.botColumn}>
         <View style={[styles.authorRow, topic && styles.topicAuthorRow]}>
           <Text numberOfLines={1} style={styles.authorName}>{authorDisplayName || author.name}</Text>
           {headerTime ? <Text numberOfLines={1} style={styles.messageTime}>{headerTime}</Text> : null}
@@ -2410,7 +2418,7 @@ function BotGroupTimelineItem({
   return <View style={[styles.botBlock, continued && styles.botRowContinued]} testID="botGroup.message.bot">
     <View style={styles.botRow}>
       {continued ? <View style={styles.avatarSpacer} /> : authorAvatar}
-      <View style={[styles.botColumn, readingSurface]}>
+      <View style={styles.botColumn}>
         <BotGroupPressableMessage
           variant="row"
           disabled={!onLongPressMessage}

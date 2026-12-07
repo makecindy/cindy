@@ -12,6 +12,7 @@ import { clearDeviceAccessRevoked, markDeviceAccessRevoked } from '@/device-link
 import type { ConversationShareMessage } from '@/session/conversationShareWebViewHtml';
 import { i18n, SUPPORTED_LOCALES } from '@/i18n';
 import { resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
+import { useWallpaper, WallpaperContext, wallpaperReadingFill, type WallpaperId } from '@/theme/wallpaper';
 import { ProcessDisclosureViewport } from '@/session/useProcessDisclosureViewport';
 
 const testThemeContext = createContext('light');
@@ -135,6 +136,7 @@ vi.mock('@legendapp/list/react-native', () => ({ LegendList: ({ ref, data, rende
 vi.mock('react-native', () => {
   const box = (tag: string) => ({ children, testID, accessibilityLabel, style, onLayout, onTouchStart, ref }: any) =>
     el(tag, { 'data-testid': testID, 'aria-label': accessibilityLabel,
+      'data-fill': Object.assign({}, ...[style].flat()).backgroundColor,
       onTouchStart, ref: (node: any) => {
         if (node) { node.nativeLayout = onLayout ? (event: any) => { h.placeCell.get(testID)?.(event.nativeEvent.layout.y); onLayout(event); } : undefined; node.measureInWindow = (callback: any) => callback(0, 62, 402, 812); }
         if (typeof ref === 'function') ref(node); else if (ref) ref.current = node;
@@ -328,6 +330,7 @@ vi.mock('@/session/BotGroupAvatars', () => {
   useBotGroupIdentities: () => identity,
 }; });
 vi.mock('@/session/TeammateProcess', () => ({ useTeammateElapsedTitle: () => 'Working', TeammateWorkSegment: ({ title, children }: any) => el('div', null, title, children), TeammateProcessLink: ({ title, onPress }: any) => el('button', { onClick: onPress }, title), TeammateProcess: ({ title, children }: any) => el('section', null, title, children) }));
+vi.mock('@/session/InteractionPanel', () => ({ InteractionPanel: () => null }));
 vi.mock('@/session/BotGroupSpeakerRow', () => ({
   BotGroupSpeakerRow: ({ identity, activity, sessionId, onStop, stopPending, footer, avatar }: any) => {
     const inspect = useContext(ProcessDisclosureViewport);
@@ -1729,6 +1732,41 @@ describe('group timeline', () => {
     expect(steps[0]?.textContent).toContain('groupChat.plan.stepSkipped');
     expect(steps[0]?.textContent).not.toContain('groupChat.plan.stepSpoken');
     expect(steps[1]?.textContent).toContain('groupChat.plan.stepExecuting');
+  });
+
+  // Both live lanes bypass the message renderer. The backing ends before the cell's scroll spacing.
+  it.each(['dark', 'light'] as const)('backs group timeline content over wallpaper in %s mode', async mode => {
+    const actual = await vi.importActual<typeof import('@/session/BotGroupSpeakerRow')>('@/session/BotGroupSpeakerRow');
+    const speaker = vi.spyOn(await import('@/session/BotGroupSpeakerRow'), 'BotGroupSpeakerRow').mockImplementation(actual.BotGroupSpeakerRow);
+    onTestFinished(() => { speaker.mockRestore(); });
+    h.retainListCells = true;
+    const data = group({ round: { status: 'running', canContinue: false, speakers: [
+      { botId: 'abu', sessionId: null, activity: 'reply', executionStatus: 'needs_input' },
+      { botId: 'mimi', sessionId: null, activity: 'planning' },
+    ] } });
+    h.chat = { ...h.chat, state: { kind: 'ready', group: data } };
+    const appearance = { visibility: 100, blur: 0 };
+    function Chat({ selected }: { selected: WallpaperId }) {
+      const wallpaper = useWallpaper();
+      return el(WallpaperContext.Provider, { value: { ...wallpaper, selected, appearance } },
+        el(BotGroupChatScreen, { deviceId: 'mac', deviceName: 'Mac', groupId: 'g1' }));
+    }
+    const fill = wallpaperReadingFill(palettes[mode].surface, mode, appearance);
+    for (const selected of ['custom', 'none'] as const) {
+      await act(async () => root.render(el(testThemeContext.Provider, { value: mode }, el(Chat, { selected }))));
+      const speakers = all('botGroup.speaking');
+      expect(speakers.map(row => row.textContent).join(' ')).toContain('groupChat.waitingConfirm');
+      expect(speakers.map(row => row.textContent).join(' ')).toContain('groupChat.speaking.planning');
+      for (const row of [...speakers, byId('botGroup.message.bot')!, byId('botGroup.notice')!, byId('botGroup.message.userBubble')!]) {
+        const surface = row.closest(`[data-fill="${fill}"]`);
+        expect(Boolean(surface), row.getAttribute('data-testid') ?? '').toBe(selected !== 'none');
+        if (surface) {
+          expect(surface.parentElement?.closest(`[data-fill="${fill}"]`)).toBeNull();
+          expect(surface.querySelector(`[data-fill="${fill}"]`)).toBeNull();
+          expect(surface.closest('[style*="padding-bottom"]')).not.toBe(surface);
+        }
+      }
+    }
   });
 
   it('shows one row per speaker with its lane session', async () => {

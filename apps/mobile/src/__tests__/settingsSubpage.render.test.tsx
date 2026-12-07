@@ -126,18 +126,18 @@ describe('SettingsSubpage', () => {
     }
   });
 
-  it('sends the slider draft to the picker backdrop and its local header before storage changes', async () => {
+  it.each(['light', 'dark'] as const)('sends the slider draft to the picker backdrop and its local header in %s mode', async mode => {
     const { WallpaperSettings } = await import('@/settings/WallpaperSettings');
     const { wallpaperReadingFill } = await import('@/theme/wallpaper');
     const { palettes } = await import('@/theme/tokens');
-    h.mode = 'dark'; h.selected = 'custom'; h.showAdjustment = true;
+    h.mode = mode; h.selected = 'custom'; h.showAdjustment = true;
     act(() => root.render(<WallpaperSettings />));
     act(() => h.slider!.onLayout({ nativeEvent: { layout: { width: 120 } } }));
     for (const visibility of [0, 50, 100]) {
       act(() => h.slider!.onResponderMove({ nativeEvent: { locationX: 10 + visibility } }));
       expect(byTestID('wallpaper')?.getAttribute('data-visibility')).toBe(String(visibility));
       const local = byTestID('screen.backButton')!.parentElement?.getAttribute('data-fill');
-      expect(local).toBe(visibility ? wallpaperReadingFill(palettes.dark.surface, 'dark', { visibility, blur: 0 }) : null);
+      expect(local).toBe(visibility ? wallpaperReadingFill(palettes[mode].surface, mode, { visibility, blur: 0 }) : null);
     }
   });
 

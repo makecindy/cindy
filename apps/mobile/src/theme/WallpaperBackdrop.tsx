@@ -1,7 +1,16 @@
 import { useRef, useState, type ComponentRef } from 'react';
-import { Image, StyleSheet, View, type ImageSourcePropType } from 'react-native';
+import { Image, Platform, StyleSheet, View, type ImageSourcePropType } from 'react-native';
 import { useTheme } from './ThemeProvider';
-import { defaultWallpaperAppearance, useWallpaper, wallpaperSources, wallpaperVisibility, type WallpaperScope, type WallpaperChoice, type WallpaperAppearance } from './wallpaper';
+import { defaultWallpaperAppearance, useWallpaper, wallpaperSources, wallpaperVisibility, wallpaperReadingFill, type WallpaperScope, type WallpaperChoice, type WallpaperAppearance } from './wallpaper';
+
+function AndroidStatusBarBacking({ fill }: { fill: string }) {
+  // Its native insets describe the overlap of this particular view with the window bars.
+  const { SafeAreaListener } = require('react-native-safe-area-context') as typeof import('react-native-safe-area-context');
+  const [top, setTop] = useState(0);
+  return <SafeAreaListener style={StyleSheet.absoluteFill} onChange={({ insets }) => setTop(insets.top)}>
+    {top > 0 && <View testID="wallpaper.statusBar" style={{ height: top, backgroundColor: fill }} />}
+  </SafeAreaListener>;
+}
 
 function Scene({ image, video, aspect, focus, appearance = defaultWallpaperAppearance }: {
   image: ImageSourcePropType; video?: number | string; aspect: number; focus: number; appearance?: WallpaperAppearance;
@@ -30,6 +39,7 @@ function Scene({ image, video, aspect, focus, appearance = defaultWallpaperAppea
     {appearance.blur > 0 && <BlurView intensity={appearance.blur * 5} blurMethod="dimezisBlurView" blurTarget={blurTarget}
       tint={mode} style={StyleSheet.absoluteFill} />}
     <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.surface, opacity: 1 - wallpaperVisibility(appearance.visibility, mode) / 100 }]} />
+    {Platform.OS === 'android' && <AndroidStatusBarBacking fill={wallpaperReadingFill(colors.surface, mode, appearance)} />}
   </View>;
 }
 

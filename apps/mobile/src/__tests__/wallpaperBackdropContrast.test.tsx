@@ -13,7 +13,7 @@ import { palettes, type ThemeMode } from '@/theme/tokens';
 import { type WallpaperChoice, useWallpaper, WallpaperContext, wallpaperRaisedFill } from '@/theme/wallpaper';
 import { contrastRatio, compositeColor, compositeFill } from './wallpaperContrast';
 
-const theme = vi.hoisted(() => ({ mode: 'dark' as ThemeMode, os: 'android', pressed: false }));
+const theme = vi.hoisted(() => ({ mode: 'dark' as ThemeMode, os: 'android', localTopInset: 0, pressed: false }));
 vi.mock('@/theme/ThemeProvider', () => ({ useTheme: () => ({ mode: theme.mode, colors: palettes[theme.mode] }) }));
 vi.mock('@/theme', async () => ({
   ...await import('@/theme/tokens'),
@@ -47,17 +47,23 @@ vi.mock('react-native', () => ({
   },
   Platform: { get OS() { return theme.os; } },
   StyleSheet: { absoluteFill: {}, create: (styles: object) => styles }, Image: () => <div data-image />,
-  View: ({ style, children, onLayout }: any) => {
+  View: ({ style, children, onLayout, testID }: any) => {
     useEffect(() => { onLayout?.({ nativeEvent: { layout: { width: 390, height: 844 } } }); }, [onLayout]);
     const props = Object.assign({}, ...[style].flat());
-    return <div data-color={props.backgroundColor} data-opacity={props.opacity}>{children}</div>;
+    return <div data-testid={testID} data-height={props.height} data-color={props.backgroundColor} data-opacity={props.opacity}>{children}</div>;
   },
 }));
+
+function MockLocalInsets({ onChange, children }: { onChange: (event: { insets: { top: number } }) => void; children: ReactNode }) {
+  useEffect(() => { onChange({ insets: { top: theme.localTopInset } }); }, [onChange]);
+  return <div>{children}</div>;
+}
 
 // These native components are loaded lazily with CommonJS by Scene.
 const load = Module.prototype.require;
 beforeAll(() => {
   vi.spyOn(Module.prototype, 'require').mockImplementation(function (this: NodeJS.Module, id: string) {
+    if (id === 'react-native-safe-area-context') return { SafeAreaListener: MockLocalInsets };
     if (id === 'expo-blur') return { BlurTargetView: 'div', BlurView: () => <div data-blur /> };
     if (id === './WallpaperMotion') return { WallpaperMotion: () => <div data-video /> };
     return load.call(this, id);
@@ -109,6 +115,42 @@ it.each(['light', 'dark'] as const)('renders the requested artwork contribution 
         view.unmount();
       }
     }
+  }
+});
+
+// Android's native inset event is relative to the media bounds. The same preview
+// can cover the entire status bar, a fraction of it, or sit wholly below it.
+it.each(['dark', 'light'] as const)('protects only the status-bar overlap of the actual backdrop in %s mode', mode => {
+  theme.mode = mode;
+  const surface = palettes[mode].surface;
+  const icon = mode === 'dark' ? '#ffffff' : '#000000';
+  const preview = (visibility: number, selected: WallpaperChoice['selected'] = 'custom') =>
+    <WallpaperBackdrop choice={{ selected, custom: photo, dynamic: false, appearance: { visibility, blur: 0 } }} />;
+  const view = render(preview(0));
+  try {
+    for (const overlap of [28, 12, 0]) {
+      theme.localTopInset = overlap;
+      for (const visibility of [0, 50, 100]) {
+        view.rerender(preview(visibility));
+        const bar = view.queryByTestId('wallpaper.statusBar');
+        const veil = view.container.querySelector<HTMLElement>('[data-opacity]');
+        const open = veil ? compositeColor(surface, icon, Number(veil.dataset.opacity)) : surface;
+        expect(open.toLowerCase()).toBe(compositeColor(icon, surface, visibility / 100));
+        if (overlap > 0 && visibility > 0) {
+          expect(bar?.dataset.height).toBe(String(overlap));
+          expect(veil!.compareDocumentPosition(bar!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+          expect(contrastRatio(icon, compositeFill(bar!.dataset.color, open))).toBeGreaterThanOrEqual(4.5);
+        } else {
+          expect(bar).toBeNull();
+        }
+      }
+    }
+    theme.localTopInset = 28;
+    view.rerender(preview(100, 'none'));
+    expect(view.container.childElementCount).toBe(0);
+  } finally {
+    theme.localTopInset = 0;
+    view.unmount();
   }
 });
 
