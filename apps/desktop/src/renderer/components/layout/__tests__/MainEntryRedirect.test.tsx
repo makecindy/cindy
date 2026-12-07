@@ -7,6 +7,12 @@ import { createMemoryRouter, Outlet, RouterProvider, useLocation } from 'react-r
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MainViewHistoryProvider } from '@/contexts/MainViewHistoryContext';
 import { readMainEntryRoute, rememberMainEntry } from '@/lib/mainEntryPreference';
+import {
+  beginPendingCreatedTaskWorkspace,
+  endPendingCreatedTaskWorkspace,
+  rememberCreatedTaskWorkspace,
+  resetPendingCreatedTaskWorkspacesForTests,
+} from '@/state/lastCreatedTaskWorkspace';
 import { useActiveMainView } from '@/hooks/useActiveMainView';
 import en from '@/i18n/locales/en/common.json';
 import { MainEntryRedirect, useRememberMainEntry } from '../MainEntryRedirect';
@@ -22,7 +28,7 @@ function Layout() {
   useRememberMainEntry();
   const { navigateToView } = useActiveMainView();
   const location = useLocation();
-  return <><button onClick={() => navigateToView('bots')}>Partners</button><button onClick={() => navigateToView('cc-agent')}>Tasks</button><output data-testid="route">{location.pathname}{location.search}</output><Outlet /></>;
+  return <><button onClick={() => navigateToView('bots')}>Partners</button><button onClick={() => navigateToView('cc-agent')}>Tasks</button><output data-testid="route">{location.pathname}{location.search}</output><output data-testid="route-state">{JSON.stringify(location.state ?? null)}</output><Outlet /></>;
 }
 function launch(path = '/') {
   const router = createMemoryRouter([{ element: <Layout />, children: [
@@ -41,9 +47,11 @@ function launch(path = '/') {
 const NativeAbortController = transferableAbortController().constructor;
 beforeEach(() => {
   vi.stubGlobal('AbortController', NativeAbortController);
-  localStorage.clear(); auth.dataOwnerId = 'account-a';
+  localStorage.clear();
+  resetPendingCreatedTaskWorkspacesForTests();
+  auth.dataOwnerId = 'account-a';
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); resetPendingCreatedTaskWorkspacesForTests(); vi.unstubAllGlobals(); });
 
 describe('main entry startup', () => {
   // Unit regression: Settings exits via `/`. Existing area-switch tests bypass
@@ -135,5 +143,42 @@ describe('main entry startup', () => {
     expect(readMainEntryRoute('account-a')).toBe('/cc-agent/new');
     expect(() => rememberMainEntry('account-a', '/bots')).not.toThrow();
     get.mockRestore();
+  });
+
+  // 依据：冷启动 / 重定向到 /cc-agent/new 时必须携带 makeGenericNewMakerRouteState，
+  // 存在已创建或在途创建工作区时设置 restoreLastCreatedWorkspace: true，避免落到陈旧草稿的旧设备/项目。
+  it('passes restoreLastCreatedWorkspace on cold start when a persisted or pending created workspace exists', () => {
+    launch();
+    expect(JSON.parse(screen.getByTestId('route-state').textContent || 'null')).toEqual({
+      workspacePrompt: 'generic',
+    });
+    cleanup();
+
+    rememberCreatedTaskWorkspace('account-a', {
+      deviceId: 'studio-mac',
+      deviceName: 'Studio Mac',
+      remoteHostId: null,
+      workingDir: '/remote/repo',
+    });
+    launch();
+    expect(JSON.parse(screen.getByTestId('route-state').textContent || 'null')).toEqual({
+      workspacePrompt: 'generic',
+      restoreLastCreatedWorkspace: true,
+    });
+    cleanup();
+
+    localStorage.clear();
+    const pending = beginPendingCreatedTaskWorkspace('account-a', {
+      deviceId: null,
+      deviceName: null,
+      remoteHostId: null,
+      workingDir: '/local/inflight-repo',
+    });
+    launch();
+    expect(JSON.parse(screen.getByTestId('route-state').textContent || 'null')).toEqual({
+      workspacePrompt: 'generic',
+      restoreLastCreatedWorkspace: true,
+    });
+    endPendingCreatedTaskWorkspace(pending);
   });
 });

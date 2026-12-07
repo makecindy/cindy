@@ -37,7 +37,7 @@ import { recoverProviderGroupViewShares } from './remoteClient.js';
 import { captureProviderManagementScope } from './managementScope.js';
 import { groupFastPolicyPending, syncGroupFastPolicy } from './fastPolicyRuntime.js';
 import { notifyProviderShareCatalogChanged } from '../device-link/dispatch.desktop.js';
-import { openAiGroupAccountResult, setOpenAiGroupAccountChangedListener, testOpenAiGroupApiAccount } from './localOpenAiAccounts.js';
+import { localOpenAiKeyChecks, openAiGroupAccountResult, setOpenAiGroupAccountChangedListener, testOpenAiGroupApiAccount } from './localOpenAiAccounts.js';
 import { mergeOpenAiPoolConnections, migrateLegacyOpenAiPool } from '../subscription-accounts/openAiPoolMerge.js';
 import { executeProviderGroupCommand, markMembersUnreachableHere, parseProviderGroupCommand, type ProviderGroupCommandDeps } from './ipcCore.js';
 
@@ -121,6 +121,10 @@ export function registerProviderGroupIpc(options: { reshare?: ProviderGroupIpcRe
     if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Provider groups are local only');
     assertTrustedAppRendererEvent(event);
     const command = parseProviderGroupCommand(raw);
+    // Display-only supplement for the trusted local window, never for remote management.
+    if (command.action === 'list' && command.includeKeyChecks) {
+      return { groups: deps.listGroups(), keyChecks: localOpenAiKeyChecks() };
+    }
     if (command.action === 'remote-manage') {
       const assertOwner = captureProviderManagementScope(deps.ownerKey);
       const recoverShares = captureProviderShareGroupRecovery();

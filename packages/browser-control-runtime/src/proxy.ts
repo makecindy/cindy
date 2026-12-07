@@ -379,13 +379,53 @@ export function resetBrowserProxyDnsVerdictCache(): void {
   dnsVerdictCache.clear();
 }
 
+function isSchemeChar(code: number): boolean {
+  return (code >= 97 && code <= 122) || (code >= 65 && code <= 90)
+    || (code >= 48 && code <= 57) || code === 43 || code === 45 || code === 46;
+}
+
+function isAsciiLetter(code: number): boolean {
+  return (code >= 97 && code <= 122) || (code >= 65 && code <= 90);
+}
+
 /** Redact proxy URL credentials in arbitrary error/log text. */
 export function redactBrowserProxyText(value: unknown): string {
   const text = value instanceof Error ? value.message : String(value);
-  return text.replace(/([a-z][a-z0-9+.-]*:\/\/)(\S+)/gi, (match, scheme: string, rest: string) => {
-    // Use the last delimiter so even malformed/unescaped @ in credentials is
-    // fully removed rather than leaving the password suffix visible.
-    const delimiter = rest.lastIndexOf('@');
-    return delimiter < 0 ? match : `${scheme}[REDACTED]@${rest.slice(delimiter + 1)}`;
-  });
+  if (!text.includes('://')) return text;
+  let out = '';
+  let cursor = 0;
+  for (;;) {
+    const sep = text.indexOf('://', cursor);
+    if (sep < 0) return out + text.slice(cursor);
+    let schemeStart = sep;
+    while (schemeStart > cursor && isSchemeChar(text.charCodeAt(schemeStart - 1))) {
+      schemeStart -= 1;
+    }
+    while (schemeStart < sep && !isAsciiLetter(text.charCodeAt(schemeStart))) {
+      schemeStart += 1;
+    }
+    const restStart = sep + 3;
+    if (schemeStart >= sep) {
+      out += text.slice(cursor, restStart);
+      cursor = restStart;
+      continue;
+    }
+    let restEnd = restStart;
+    while (restEnd < text.length && !/\s/.test(text[restEnd]!)) {
+      restEnd += 1;
+    }
+    if (restEnd > restStart) {
+      const scheme = text.slice(schemeStart, restStart);
+      const rest = text.slice(restStart, restEnd);
+      // Use the last delimiter so even malformed/unescaped @ in credentials is
+      // fully removed rather than leaving the password suffix visible.
+      const delimiter = rest.lastIndexOf('@');
+      out += text.slice(cursor, schemeStart);
+      out += delimiter < 0 ? text.slice(schemeStart, restEnd) : `${scheme}[REDACTED]@${rest.slice(delimiter + 1)}`;
+      cursor = restEnd;
+    } else {
+      out += text.slice(cursor, restStart);
+      cursor = restStart;
+    }
+  }
 }

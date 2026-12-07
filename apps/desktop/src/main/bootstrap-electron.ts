@@ -10,7 +10,7 @@ import { findHostIpcEntry, isHostGhostMirrorPush, matchesHostIpcOwnerStamp } fro
 import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrorsHandle } from './host-ghost-mirrors.js';
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
-import { setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
+import { bindPluginUsageForegroundInput, setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
 import { observeDesktopStartupResult } from './devStartupStatus.js';
 import { getClaudeSessionBackgroundActivity } from './maker-host/claude-session-background-activity';
 import { registerRuntimeSettingsSection } from './app-settings/runtime.js';
@@ -562,6 +562,7 @@ import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
 import type { IpcHandlerRegistry } from './maker-ipc/ipcHandlerRegistry.js';
 import { createIpcChannelUsage, registeredIpcChannels, tapIpcChannelUsage } from './ipcChannelUsage';
+import { registerHostTerminalLifecycle, registerHostTerminalClient } from './terminal/hostTerminalClient.js';
 import { hasRecentWorkdir, listRecentWorkdirs } from './localDb/ipc/recentWorkdirs';
 import { getActiveCatalog } from './maker-host/active-catalog';
 import { resolveSessionContextWindow } from '../shared/sessionContextWindow';
@@ -1652,6 +1653,20 @@ function installHostClientMode(): boolean {
       if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, snapshot);
     }
   });
+  const hostTerminalClient = registerHostTerminalClient({
+    client: hostClient,
+    ipcMain,
+    owner: projectWindowOwnerStamp,
+    assertTrusted: assertTrustedAppRendererEvent,
+    isTrustedWindow: sender => isTrustedAppRendererWindow(BrowserWindow.fromWebContents(sender)),
+  });
+  const hostTerminalLifecycle = registerHostTerminalLifecycle({
+    client: hostClient,
+    instanceId: delegation.instanceId,
+    userDataDir: app.getPath('userData'),
+    onDesktopQuit: stop => app.once('before-quit', stop),
+    stopEvents: () => eventBridge(),
+  });
   const pluginConfirmations = new Map<string, { window: BrowserWindow; channel: string }>();
   const confirmationWindows = new WeakSet<BrowserWindow>();
   const dismissAllPluginConfirmations = () => {
@@ -2028,12 +2043,17 @@ function installHostClientMode(): boolean {
           void ghostsSync?.refresh().catch(() => undefined);
           void ghostMirrors?.refresh({ broadcast: true }).catch(() => undefined);
         }
+        await hostTerminalLifecycle.replay(signal);
       }
     },
     onConnectionState: (state) => {
       const wasConnected = hostConnectionState?.status === 'connected';
+      const recovered = state.recovery > (hostConnectionState?.recovery ?? 0);
       hostConnectionState = state;
       sendToAllWindows('host-client:connection', state);
+      if (state.status === 'connected' && recovered && state.reason !== 'initial' && !isAppSessionBoundaryPending()) {
+        hostTerminalClient.recover();
+      }
       if (state.status !== 'connected') {
         if (wasConnected) refreshWindowBindings(true);
         dismissAllPluginConfirmations();
@@ -2123,7 +2143,7 @@ function installHostClientMode(): boolean {
         'ghosts:user-message-blocked', 'ghosts:user-message-rewritten', 'ghosts:hook-fused',
         'local-db:recent-workdirs:changed', 'database-size-warning:changed',
         MAKER_PUSH.PROVIDER_CHANGED, MAKER_PUSH.MCP_CHANGED, MAKER_PUSH.PI_PACKAGES_CHANGED,
-        MAKER_PUSH.BOT_GROUP_CHANGED,
+        MAKER_PUSH.BOT_GROUP_CHANGED, MAKER_PUSH.AUXILIARY_MODEL_HEALTH_CHANGED, APP_SETTINGS_CHANGED,
         MAKER_PUSH.BOT_PROFILE_CHANGED,
         MAKER_PUSH.SESSION_BACKGROUND_ACTIVITY_CHANGED,
         MAKER_PUSH.SESSION_BACKGROUND_WORK_CHANGED, MAKER_PUSH.CLAUDE_SESSION_ROUTE_CHANGED,
@@ -2165,6 +2185,12 @@ function installHostClientMode(): boolean {
             { requestId, confirmed: false }).catch(() => {});
         }
       }
+    },
+    onTerminalData: (payload, ownerStamp) => {
+      if (!isAppSessionBoundaryPending()) hostTerminalClient.forward('terminal:data', payload, ownerStamp);
+    },
+    onTerminalExit: (payload, ownerStamp) => {
+      if (!isAppSessionBoundaryPending()) hostTerminalClient.forward('terminal:exit', payload, ownerStamp);
     },
     onInputProjection: (payload) => sendToAllWindows('maker:input:projection', payload),
     onScheduleEvent: (event, ownerStamp) => {
@@ -2252,7 +2278,6 @@ function installHostClientMode(): boolean {
   ipcMain.on('host-client:retry', (event) => {
     if (isTrustedAppRendererEvent(event)) eventBridge.reconnect();
   });
-  app.once('before-quit', () => eventBridge());
   return true;
 }
 
@@ -5745,6 +5770,7 @@ const createWindow = () => {
     },
   });
   markAppContentWindow(mainWindow);
+  bindPluginUsageForegroundInput(mainWindow);
   if (process.platform === 'win32' && windowTransparent) markWindowsTransparentWindow(mainWindow);
   if (process.platform === 'darwin' && windowTransparent) markMacTransparentWindow(mainWindow);
   installWindowsTransparentTitleBar(mainWindow, () => {
@@ -6575,6 +6601,7 @@ const registerIpcHandlers = () => {
 
   // 「在新窗口打开」会话多开 —— 新建(或复用预热 spare)一个完整窗口定位到该 session, 初始 bounds 取主窗 standalone 尺寸。
   registerSecondaryWindowIpc({
+    bindForegroundInput: bindPluginUsageForegroundInput,
     getMainWindow: () => mainWindowRef,
     getDetachedSidebarForSession: (sid) => rsbWindowController.getHandoffWindowForSession(sid),
     closeDetachedSidebarForSession: (sid) => rsbWindowController.closeIfOpenForSession(sid),
@@ -9245,7 +9272,7 @@ const registerIpcHandlers = () => {
   // 新电脑设置(docs/product-rules/new-device-setup-migration.md)：从同账号另一台电脑读取非秘密配置，
   // 经本机原有安装器与设置存储重建；同时应答另一台电脑的只读快照请求。
   registerSetupMigration({
-    skipMemorySettings: hostClientMode,
+    hostClient: hostClientMode,
     getMaker: getMakerCore,
     getManagedSkillRoots: () => getGhostManager().managedRootDirs(),
     getBuiltInSkills: () => builtInSkillDescriptors(
@@ -12333,7 +12360,7 @@ app.on('ready', async () => {
   //     与内嵌形态"收起侧栏不杀终端"语义一致;主窗重挂终端后会幂等 re-attach 接管。
   //   - 主窗销毁(app 退出)→ fallback 解析不到活 webContents,PtyManager 回落 dispose,
   //     无需在这里手动 wire shutdown 钩子。
-  registerTerminalHandlers({
+  if (!hostClientMode) registerTerminalHandlers({
     getFallbackOwner: () =>
       mainWindowRef && !mainWindowRef.isDestroyed() ? mainWindowRef.webContents : null,
   });
@@ -13144,7 +13171,7 @@ onQuit('pi-usage-recovery', stopPiUsageRecovery, 'sync');
 onQuit('provider-share-usage', flushProviderShareUsageStore, 'post-async');
 onQuit('db-client', async () => {
   await flushPluginTaskLifecycle();
-  await flushPluginUsageLifecycle();
+  await flushPluginUsageLifecycle({ quitting: true });
   await flushSessionPiTurnUsage();
   await lifecycleDbClientManager.dispose('quit');
 }, 'post-async');

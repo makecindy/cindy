@@ -10,7 +10,11 @@
 
 import type { HostGithubAssemblyPorts } from './git-github.js';
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
+import type { HostProviderCustomAssemblyPorts } from './provider-custom.js';
 import type { ImBindingsDeps } from '../ipc-bindings/im-bindings.js';
+import type { RemoteSshDeps } from '../ipc-bindings/remote-ssh.js';
+import type { HostAuxiliaryModelsAssemblyPorts } from './maker-auxiliary-models.js';
+import type { HostClaudeOAuthAssemblyPorts } from './maker-provider-auth.js';
 
 export interface HostAssemblyEvent {
   readonly type: string;
@@ -31,12 +35,20 @@ export interface HostAssemblyContext {
   readonly profileDir: string;
   readonly github: HostGithubAssemblyPorts;
   readonly imBindings: ImBindingsDeps;
+  readonly remoteSsh: RemoteSshDeps;
+  readonly canPublishSkillhub: () => boolean;
   /** The signed-in owner at call time; null before sign-in. */
   readonly ownerId: () => string | null;
   /** Refuses a write while the desktop holds the profile (main.ts assertHostIpcWritable). */
   readonly assertWritable: () => void;
   /** Publishes on the Host event stream (main.ts eventHub). */
   readonly publish: (event: HostAssemblyEvent) => void;
+  /** The custom provider family's ports (assembly/provider-custom.ts). */
+  readonly providerCustom: HostProviderCustomAssemblyPorts;
+  /** The auxiliary-model settings and health handlers (assembly/maker-auxiliary-models.ts). */
+  readonly auxiliaryModels: HostAuxiliaryModelsAssemblyPorts;
+  /** The Claude subscription sign-in ports (assembly/maker-provider-auth.ts). */
+  readonly claudeOAuth: HostClaudeOAuthAssemblyPorts;
 }
 
 /** The main.ts state the context forwards to. */
@@ -44,9 +56,14 @@ export interface HostAssemblySources {
   readonly profileDir: string;
   readonly github: HostGithubAssemblyPorts;
   readonly imBindings?: ImBindingsDeps;
+  readonly remoteSsh?: RemoteSshDeps;
+  readonly canPublishSkillhub?: () => boolean;
   readonly runtime: { readonly owner: string | null };
   readonly eventHub: { publish(event: HostAssemblyEvent): unknown };
   readonly assertWritable: () => void;
+  readonly providerCustom: HostProviderCustomAssemblyPorts;
+  readonly auxiliaryModels: HostAuxiliaryModelsAssemblyPorts;
+  readonly claudeOAuth: HostClaudeOAuthAssemblyPorts;
 }
 
 export function createHostAssemblyContext(sources: HostAssemblySources): HostAssemblyContext {
@@ -54,10 +71,22 @@ export function createHostAssemblyContext(sources: HostAssemblySources): HostAss
     profileDir: sources.profileDir,
     github: sources.github,
     imBindings: { getImBindingReads: () => sources.imBindings?.getImBindingReads?.() },
+    remoteSsh: { getSshRuntime: () => sources.remoteSsh?.getSshRuntime() ?? null },
+    canPublishSkillhub: () => sources.canPublishSkillhub?.() ?? false,
     ownerId: () => sources.runtime.owner ?? null,
     assertWritable: () => sources.assertWritable(),
     publish: (event) => {
       sources.eventHub.publish(event);
+    },
+    // Family port groups: read from the sources when a family binds, not while the context is built.
+    get providerCustom() {
+      return sources.providerCustom;
+    },
+    get auxiliaryModels() {
+      return sources.auxiliaryModels;
+    },
+    get claudeOAuth() {
+      return sources.claudeOAuth;
     },
   };
 }

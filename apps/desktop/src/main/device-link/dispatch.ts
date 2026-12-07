@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isOrcaWorkerActivityPayload } from '../agent-island/sessionActivityRelay.js';
 import {
   orcaWorkerModelSessionIds, readOrcaWorkerModelIdentity,
   parseSessionDeletionStatusRequest, SESSION_DELETE_STATUS_CHANNEL,
@@ -139,6 +140,7 @@ import {
   CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+  CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1,
@@ -550,7 +552,7 @@ interface MakerEventBatchFlushOutcome {
 }
 interface SessionActivityStage {
   /** sessionId → 最新 payload + source owner;Map 插入序即更新序。 */
-  queue: Map<string, { payload: unknown; ownerStamp?: PushOwnerStamp }>;
+  queue: Map<string, { payload: unknown; ownerStamp?: PushOwnerStamp; requiresOrcaWorkerActivity?: true }>;
   retryTimer: ReturnType<typeof setTimeout> | null;
   draining: boolean;
 }
@@ -818,6 +820,7 @@ const MODERN_TOPIC_CONTROLLER_CAPABILITIES: ReadonlySet<string> = new Set([
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
   CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+  CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
 ]);
 
 const MAX_CONTROLLER_CAPABILITIES = 32;
@@ -2689,6 +2692,7 @@ function drainOfflinePushQueueTo(src: string, topics: readonly string[]): void {
     CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   );
   for (const queued of offlinePushQueue.drain(src, topics)) {
+    if (queued.channel === SESSION_ACTIVITY_CHANNEL && !canReceiveSessionActivity(src, queued.payload, queued.requiresOrcaWorkerActivity)) continue;
     const replayPayload = stripGhostGrantPreviewsForPeer(
       src,
       queued.channel,
@@ -2705,7 +2709,9 @@ function drainOfflinePushQueueTo(src: string, topics: readonly string[]): void {
       continue;
     }
     flushMakerEventBatchesForSessionPush(src, queued.channel, replayPayload);
-    sendPushBestEffort(src, queued.channel, replayPayload, queued.ownerStamp);
+    sendPushBestEffort(src, queued.channel, replayPayload, queued.ownerStamp,
+      queued.channel === SESSION_ACTIVITY_CHANNEL && (queued.requiresOrcaWorkerActivity || isOrcaWorkerActivityPayload(queued.payload))
+        ? () => canReceiveSessionActivity(src, queued.payload, queued.requiresOrcaWorkerActivity) : undefined);
   }
   flushMakerEventBatchesFor(src);
 }
@@ -3080,15 +3086,21 @@ function sessionActivityKey(payload: unknown): string | null {
   return typeof sessionId === 'string' && sessionId ? sessionId : null;
 }
 
+function canReceiveSessionActivity(dst: string, payload: unknown, requiresWorker = false): boolean {
+  return !(requiresWorker || isOrcaWorkerActivityPayload(payload))
+    || subscriptions.controllerSupports(dst, CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1);
+}
+
 function stageSessionActivityPush(
   dst: string,
   payload: unknown,
   ownerStamp?: PushOwnerStamp,
+  requiresOrcaWorkerActivity = isOrcaWorkerActivityPayload(payload),
 ): void {
   const key = sessionActivityKey(payload);
   // 无 sessionId 的活动帧无法键控(契约上不存在);丢弃而不是绕行,避免未知
   // 形状绕过整流重新制造窗口竞争。
-  if (!key) return;
+  if (!key || !canReceiveSessionActivity(dst, payload, requiresOrcaWorkerActivity)) return;
   let stage = sessionActivityStages.get(dst);
   if (!stage) {
     stage = { queue: new Map(), retryTimer: null, draining: false };
@@ -3098,7 +3110,10 @@ function stageSessionActivityPush(
     sessionActivityStages.set(dst, stage);
   }
   stage.queue.delete(key);
-  stage.queue.set(key, { payload, ...(ownerStamp ? { ownerStamp } : {}) });
+  stage.queue.set(key, {
+    payload, ...(ownerStamp ? { ownerStamp } : {}),
+    ...(requiresOrcaWorkerActivity ? { requiresOrcaWorkerActivity: true } : {}),
+  });
   while (stage.queue.size > SESSION_ACTIVITY_STAGE_MAX_KEYS) {
     const oldest = stage.queue.keys().next().value as string | undefined;
     if (oldest === undefined) break;
@@ -3131,18 +3146,20 @@ async function drainSessionActivityStage(dst: string, stage: SessionActivityStag
         return;
       }
       const next = stage.queue.entries().next().value as
-        [string, { payload: unknown; ownerStamp?: PushOwnerStamp }]
+        [string, { payload: unknown; ownerStamp?: PushOwnerStamp; requiresOrcaWorkerActivity?: true }]
         | undefined;
       if (!next) return;
       const [key, item] = next;
-      if (isSharedTaskPeer(dst) && !subscriptions.getControllersForTopic(`session:${key}`).includes(dst)) {
+      if (!canReceiveSessionActivity(dst, item.payload, item.requiresOrcaWorkerActivity)
+        || (isSharedTaskPeer(dst) && !subscriptions.getControllersForTopic(`session:${key}`).includes(dst))) {
         stage.queue.delete(key);
         continue;
       }
       try {
         let failure: unknown;
         const pending = sendBotCheckedPush(dst, SESSION_ACTIVITY_CHANNEL, item.payload, (projected) => {
-          if (sessionActivityStages.get(dst) !== stage || stage.queue.get(key) !== item) return;
+          if (sessionActivityStages.get(dst) !== stage || stage.queue.get(key) !== item
+            || !canReceiveSessionActivity(dst, item.payload, item.requiresOrcaWorkerActivity)) return;
           sendSessionState(dst, SESSION_ACTIVITY_CHANNEL, projected, item.ownerStamp);
         }, (error) => { failure = error; });
         // Keep the latest value in the stage while authorization is pending, rather
@@ -3482,7 +3499,12 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     }
     return;
   }
-  remoteExecutionTracker.observeBroadcast(channel, payload);
+  // Preserve the admission fact before any per-peer projection can copy the frame.
+  const requiresOrcaWorkerActivity = channel === SESSION_ACTIVITY_CHANNEL && isOrcaWorkerActivityPayload(payload);
+  // Worker sidebar mirrors must not change the existing execution-owner tracking.
+  if (!requiresOrcaWorkerActivity) {
+    remoteExecutionTracker.observeBroadcast(channel, payload);
+  }
   if (
     channel === PROVIDER_GROUP_CHANGED_CHANNEL
     || (BACKGROUND_CATALOG_CHANNELS.has(channel) && !PLUGIN_CATALOG_INVALIDATION_CHANNELS.has(channel))
@@ -3552,10 +3574,13 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
       const sourceIndex = ordinary.indexOf(catalogSource);
       if (sourceIndex !== -1) ordinary.splice(sourceIndex, 1);
     }
-    if (!sharedTaskTopic) return ordinary;
+    if (!sharedTaskTopic) return channel === SESSION_ACTIVITY_CHANNEL
+      ? ordinary.filter(dst => canReceiveSessionActivity(dst, remotePayload, requiresOrcaWorkerActivity)) : ordinary;
     const shared = lookup(sharedTaskTopic).filter((dst) => isSharedTaskPeer(dst)
       && captureSharedTaskPush(dst, channel, remotePayload)?.() === true);
-    return [...new Set([...ordinary, ...shared])];
+    const targets = [...new Set([...ordinary, ...shared])];
+    return channel === SESSION_ACTIVITY_CHANNEL
+      ? targets.filter(dst => canReceiveSessionActivity(dst, remotePayload, requiresOrcaWorkerActivity)) : targets;
   };
   const dsts = targetsFor(false);
   // Background catalog readers have no sessions subscription and must not
@@ -3686,6 +3711,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
       offlinePushQueue.enqueue(dst, {
         channel,
         payload: payloadFor(dst, true),
+        ...(requiresOrcaWorkerActivity ? { requiresOrcaWorkerActivity: true } : {}),
         topic: sharedMetadata ? sharedTaskTopic : listMessage && receivesListMessages(dst)
           && !subscriptions.controllerHasTopic(dst, `session:${historySessionId}`) ? 'sessions' : topic,
         ...(ownerStamp ? { ownerStamp } : {}),
@@ -3729,7 +3755,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     }
     // 会话活动是高频状态镜像:走 latest-wins 暂存整流,不直接冲可靠传输窗口。
     if (channel === SESSION_ACTIVITY_CHANNEL) {
-      stageSessionActivityPush(dst, targetPayload, ownerStamp);
+      stageSessionActivityPush(dst, targetPayload, ownerStamp, requiresOrcaWorkerActivity);
       continue;
     }
     if (channel === 'local-db:sessions:patched') {
@@ -4785,7 +4811,7 @@ function handleLinkOpen(
     replayedAccept = client.sendLinkAccept(src, requestId, {
       appVersion: app.getVersion(),
       allowlistHash: computeAllowlistHash(),
-      capabilities: ports.sameAccountCapabilities?.() ?? [DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_GITHUB_READ_V1],
+      capabilities: sameAccountCapabilities(),
     });
   } catch (err) {
     // 背压等瞬时失败:短退避重试(见 LINK_ACCEPT_RETRY_DELAYS_MS 注释),
@@ -7038,6 +7064,8 @@ function sameAccountCapabilities(): string[] {
     DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
     DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
     DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,
+    // This host sends Worker activity edges (and completed on replay) to controllers that opt in.
+    CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   ];
 }
 

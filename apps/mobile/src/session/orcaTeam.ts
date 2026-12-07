@@ -331,6 +331,7 @@ export function describeOrcaError(error: unknown, fallbackKey: string | null): s
   if (text.includes('REMOTE_AGENT_DEVICE_UNREACHABLE')) return i18n.t('session.remoteError.REMOTE_AGENT_UNAVAILABLE');
   const shareCode = /REMOTE_AGENT_SHARE_(?:PAUSED|REMOVED|UNAVAILABLE)/.exec(text)?.[0];
   if (shareCode) return i18n.t(`session.remoteError.${shareCode}`);
+  if (text.includes('DEVICE_LINK_ACCESS_REVOKED')) return i18n.t('session.screen.accessRevoked');
   const code = ORCA_ERROR_CODES.find((candidate) => text.includes(candidate));
   if (code) return i18n.t(`session.collab.errors.${code}`);
   const generic = humanizeRemoteError(error);

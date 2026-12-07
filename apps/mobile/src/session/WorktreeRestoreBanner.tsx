@@ -40,12 +40,16 @@ export interface WorktreeRestoreBannerProps {
   hasWorktree: boolean;
   /** Optional callback invoked after worktree is successfully restored. */
   onRestored?: () => void;
+  /** Changes when a send was refused for a missing working directory, so the state is read again. */
+  recheckKey?: string | null;
 }
 
 /**
- * Self-contained banner shown above the session composer when a session's managed
- * worktree was recycled (`missing`) or still has an unapplied change snapshot (`pending`).
- * Matches desktop `WorktreeRestoreBanner` semantics and Cindy mobile `ErrorNotice` grammar.
+ * Self-contained banner shown above the session composer when a session's managed worktree
+ * could not be rebuilt automatically when a message was sent (`missing`), or still has an
+ * unapplied change snapshot (`pending`). A recycled worktree alone is not shown: sending a
+ * message rebuilds it. Matches desktop `WorktreeRestoreBanner` semantics and Cindy mobile
+ * `ErrorNotice` grammar.
  */
 export function WorktreeRestoreBanner({
   deviceId,
@@ -53,6 +57,7 @@ export function WorktreeRestoreBanner({
   online,
   hasWorktree,
   onRestored,
+  recheckKey,
 }: WorktreeRestoreBannerProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -62,6 +67,7 @@ export function WorktreeRestoreBanner({
   const [phase, setPhase] = useState<BannerPhase>('hidden');
   const [variant, setVariant] = useState<WorktreeRestoreBannerVariant>('missing');
   const [worktreePath, setWorktreePath] = useState('');
+  const [autoRestoreFailed, setAutoRestoreFailed] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [feedbackIsError, setFeedbackIsError] = useState(false);
   const generationRef = useRef(0);
@@ -92,10 +98,13 @@ export function WorktreeRestoreBanner({
           return;
         }
         const signature = worktreeRestoreBannerSignature(resolved.variant, resolved.worktreePath);
-        const dismissed = await isWorktreeRestoreBannerDismissed(deviceId, sessionId, signature);
+        // A failed automatic rebuild is new information; an earlier dismissal does not hide it.
+        const dismissed = !resolved.autoRestoreFailed
+          && await isWorktreeRestoreBannerDismissed(deviceId, sessionId, signature);
         if (cancelled || generation !== generationRef.current || dismissed) return;
         setWorktreePath(resolved.worktreePath);
         setVariant(resolved.variant);
+        setAutoRestoreFailed(resolved.autoRestoreFailed);
         setPhase('restorable');
       } catch (error) {
         if (isWorktreeChannelNotAllowedError(error)) return;
@@ -108,7 +117,7 @@ export function WorktreeRestoreBanner({
       generationRef.current += 1;
       restoringRef.current = false;
     };
-  }, [deviceId, hasWorktree, invoke, online, sessionId]);
+  }, [deviceId, hasWorktree, invoke, online, recheckKey, sessionId]);
 
   const handleRestore = useCallback(async () => {
     if (restoringRef.current) return;
@@ -127,6 +136,7 @@ export function WorktreeRestoreBanner({
       if (result?.ok) {
         if (result.snapshotApplied === false) {
           setVariant('pending');
+          setAutoRestoreFailed(false);
           setPhase('restorable');
           setFeedback(t('session.worktreeRestore.restoredNoSnapshot'));
           setFeedbackIsError(false);
@@ -162,14 +172,15 @@ export function WorktreeRestoreBanner({
 
   const handleDismiss = useCallback(() => {
     setPhase('hidden');
-    if (deviceId && sessionId && worktreePath) {
+    // A failed automatic rebuild is only hidden for now; it returns until the worktree is restored.
+    if (deviceId && sessionId && worktreePath && !autoRestoreFailed) {
       void dismissWorktreeRestoreBanner(
         deviceId,
         sessionId,
         worktreeRestoreBannerSignature(variant, worktreePath),
       );
     }
-  }, [deviceId, sessionId, variant, worktreePath]);
+  }, [autoRestoreFailed, deviceId, sessionId, variant, worktreePath]);
 
   if (!online || phase === 'hidden') return null;
 
@@ -196,7 +207,12 @@ export function WorktreeRestoreBanner({
           <Text style={styles.message} testID="session.worktreeRestoreBanner.text">
             {pending
               ? t('session.worktreeRestore.textPendingSnapshot', { name })
-              : t('session.worktreeRestore.text', { name })}
+              : autoRestoreFailed
+                ? t('session.worktreeRestore.textAutoRestoreFailed', {
+                    name,
+                    message: t('session.worktreeRestore.failures.gitError'),
+                  })
+                : t('session.worktreeRestore.text', { name })}
           </Text>
           {feedback ? (
             <Text

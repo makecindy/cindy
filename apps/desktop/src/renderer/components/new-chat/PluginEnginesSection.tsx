@@ -106,6 +106,8 @@ export interface PluginEnginesPickerProps {
   running?: PluginEngineSelection | null;
   /** Existing tasks wait for the host to accept the choice. False leaves the panel open. */
   onSelect(selection: PluginEngineSelection): void | boolean | Promise<boolean>;
+  /** Save a merged model and its source route in one update when the picker owns both fields. */
+  onSelectMerged?(selection: PluginEngineSelection, sourceRouteId: string): void | boolean | Promise<boolean>;
   /**
    * Optional handler for reasoning-level adjustments (the panel stays open).
    * When omitted, falls back to `onSelect` (immediate apply for ordinary drafts/tasks).

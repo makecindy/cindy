@@ -87,7 +87,7 @@ export function ScheduleBindingBadge({
             // 防止冒泡触发 SessionItem 行导航(与 WorktreeBadge 同款处理)
             e.stopPropagation();
             if (deviceLinkDeviceId) {
-              openRemoteScheduleSettings(navigate, deviceLinkDeviceId);
+              openRemoteScheduleSettings(navigate, deviceLinkDeviceId, schedules[0]?.id);
               return;
             }
             navigate(scheduleFocusPath(schedules[0].id));

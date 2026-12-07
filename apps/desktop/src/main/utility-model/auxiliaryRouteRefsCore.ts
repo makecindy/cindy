@@ -51,6 +51,11 @@ function readRoutesSafely(): ModelGroupRoute[] {
 
 export interface AuxiliaryRouteRefsPorts {
   resolveLocalRoute(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult>;
+  /**
+   * Whether the route's current pick may be resolved now. The dry run reads the provider views and the
+   * prices; when it may not, the expansion keeps the last pick it knows, or the route order.
+   */
+  mayResolve?: () => boolean;
   scope?: () => string;
   now?: () => number;
 }
@@ -66,6 +71,7 @@ export function createAuxiliaryRouteRefs(ports: AuxiliaryRouteRefsPorts) {
     const key = `${scope}\u0000${routeId}`;
     const known = preferred.get(key);
     if (refreshing.has(key) || (known && now() - known.at < PREFERRED_TTL_MS)) return;
+    if (ports.mayResolve?.() === false) return;
     refreshing.add(key);
     void ports.resolveLocalRoute({
       selection: { type: 'route', id: routeId },

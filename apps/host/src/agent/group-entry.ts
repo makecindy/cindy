@@ -21,7 +21,7 @@ import { chatWorkBackoffMs } from '../../../desktop/src/main/maker-ipc/chatWorkP
 import type { BotGroupLaneTerminal } from '../../../desktop/src/main/maker-ipc/botGroupChatService.js';
 import type { BotGroupOutboxSendAuthority } from '../../../desktop/src/main/maker-ipc/botGroupOutboxCore.js';
 import { readChatGroupSendReceipt } from '../../../desktop/src/main/maker-ipc/chatGroupSend.js';
-import type { Execution } from '../../../desktop/src/main/maker-ipc/chatExecutionCore.js';
+import type { RoomExecution } from '../../../desktop/src/main/maker-ipc/chatExecutionCore.js';
 import { RequestNotSentError } from '../../../desktop/src/main/serverApiClient.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
@@ -679,7 +679,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
             break;
           case 'cancelAssistantDeviceWait': {
             activeExecution();
-            const rows = await request<Execution[]>(`/conversations/${id}/executions`);
+            const rows = await request<RoomExecution[]>(`/conversations/${id}/executions`);
             const value = rows.find(candidate => candidate.id === action.executionId);
             if (!value || !['queued', 'needs_input'].includes(value.status)) break;
             const person = await identity();

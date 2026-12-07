@@ -117,7 +117,7 @@ export function parseProviderGroupCommand(raw: unknown): ProviderGroupCommand {
     }
     return { action: 'remote-manage', deviceId: value.deviceId, request: value.request };
   }
-  if (value.action === 'list') return { action: 'list' };
+  if (value.action === 'list') return { action: 'list', ...(value.includeKeyChecks === true ? { includeKeyChecks: true } : {}) };
   if (value.action === 'session-group') {
     if (typeof value.sessionId !== 'string' || !SESSION_ID_PATTERN.test(value.sessionId)) {
       throwIpcError('INVALID_PARAMS', 'sessionId required');

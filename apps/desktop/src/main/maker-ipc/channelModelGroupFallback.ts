@@ -17,6 +17,8 @@ export interface ChannelModelGroupOverloadFallbackOptions {
   accountUnavailable?: boolean;
   /** 供应商组整组额度耗尽（REMOTE_AGENT_GROUP_USAGE_LIMIT）时传 true，跳过该组其余电脑成员。 */
   providerGroupExhausted?: boolean;
+  /** 当前远端电脑或分享位置离线/不可达时传 true，跳过该位置下的全部候选。 */
+  locationUnavailable?: boolean;
   /** 切源原因（默认 'overload'，用于归因与状态行展示）。 */
   fallbackReason?: string;
   /** 允许未绑智能路由的伙伴任务回落到伙伴静态备用链。 */
@@ -28,7 +30,7 @@ export interface ChannelModelGroupOverloadFallbackResult {
   sourceSwitch?: { from: string; to: string };
 }
 
-export interface ChannelModelGroupOverloadFallbackPorts<RuntimeSession> {
+export interface ChannelModelGroupOverloadFallbackPorts<RuntimeSession, PreSwitchToken = string | null> {
   canUseModelGroupOverloadFallback(sessionId: string): Promise<boolean>;
   canUseBotFallback?(sessionId: string): Promise<boolean>;
   isSessionBusy(sessionId: string): boolean;
@@ -43,6 +45,19 @@ export interface ChannelModelGroupOverloadFallbackPorts<RuntimeSession> {
     retryClientId?: string,
   ): Promise<RuntimeFallbackResult<RuntimeSession>>;
   pendingSessionRuntimeFallbackRebuilds: { delete(session: RuntimeSession): unknown };
+  /**
+   * Required pre-switch snapshot hook captured immediately before applying fallback so
+   * `onSwitched` can compare-and-set durable markers (such as `pendingBotProfileVersion`
+   * and config-staged switch intents) without clobbering newer concurrent edits.
+   */
+  readPreSwitchToken(sessionId: string): Promise<PreSwitchToken>;
+  /**
+   * Required post-switch handoff called once after a fallback switch commits (`outcome === 'switched'`)
+   * so the host acknowledges the current companion route configuration, CAS-clears any matching
+   * pending profile marker, and clears any stale config-staged switch intent before the immediate
+   * follow-up send guard / lock runs.
+   */
+  onSwitched(sessionId: string, preSwitchToken: PreSwitchToken): Promise<void>;
   log: { warn(message: string, meta?: Record<string, unknown>): void };
   /**
    * 终态 error 事件可能比底层 `Session` 的 drain grace（250ms）早到一步：
@@ -70,8 +85,8 @@ function sleepUnref(ms: number): Promise<void> {
  * 注意：`maybeApplySessionRuntimeFallback` 内部会按需获取 `withSendToSessionLock`，
  * 调用方必须在未持有 send 锁时调用本函数，否则会死锁。
  */
-export function createChannelModelGroupOverloadFallback<RuntimeSession>(
-  ports: ChannelModelGroupOverloadFallbackPorts<RuntimeSession>,
+export function createChannelModelGroupOverloadFallback<RuntimeSession, PreSwitchToken = string | null>(
+  ports: ChannelModelGroupOverloadFallbackPorts<RuntimeSession, PreSwitchToken>,
 ) {
   const settleTimeoutMs = ports.settleTimeoutMs ?? DEFAULT_SETTLE_TIMEOUT_MS;
   const settlePollMs = ports.settlePollMs ?? DEFAULT_SETTLE_POLL_MS;
@@ -109,12 +124,15 @@ export function createChannelModelGroupOverloadFallback<RuntimeSession>(
     const attemptToken = nextFallbackAttemptToken++;
     let fallbackSession: RuntimeSession | null = null;
     try {
-      const groupRecovery: ModelGroupRecovery | undefined = modelGroupEligible
+      const preSwitchToken = await ports.readPreSwitchToken(sessionId);
+      const groupRecovery: ModelGroupRecovery | undefined = modelGroupEligible || options.locationUnavailable
         ? {
             retrySameSource: false,
             accountUnavailable: options.accountUnavailable === true,
             hasImages: options.hasImages,
             ...(options.providerGroupExhausted ? { providerGroupExhausted: true as const } : {}),
+            ...(options.locationUnavailable ? { locationUnavailable: true as const } : {}),
+            ...(!modelGroupEligible ? { botOnly: true as const } : {}),
             ...(options.retryClientId ? { retryClientId: options.retryClientId } : {}),
           }
         : undefined;
@@ -129,6 +147,16 @@ export function createChannelModelGroupOverloadFallback<RuntimeSession>(
         options.retryClientId,
       );
       fallbackSession = fallback.session;
+      if (fallback.outcome === 'switched') {
+        try {
+          await ports.onSwitched(sessionId, preSwitchToken);
+        } catch (onSwitchedError) {
+          ports.log.warn('channel model-group overload fallback onSwitched handoff failed', {
+            sessionId,
+            error: onSwitchedError instanceof Error ? onSwitchedError.message : String(onSwitchedError),
+          });
+        }
+      }
       return {
         outcome: fallback.outcome,
         ...(fallback.sourceSwitch ? { sourceSwitch: fallback.sourceSwitch } : {}),

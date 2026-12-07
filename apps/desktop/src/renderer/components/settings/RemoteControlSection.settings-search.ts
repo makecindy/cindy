@@ -27,8 +27,14 @@ export const remoteControlSettings = defineSettings({
     targetId: 'settings-search-target-remote-devices',
     titleKey: 'settings.remoteControl.sections.myDevices',
     sectionKey: 'settings.sections.remoteControl',
-    // 「重新加入」: a removed computer's own card offers it here, so searching for it lands on this card.
-    keywordKeys: ['settings.devices.delete', 'settings.devices.deleteTitle', 'settings.devices.rejoin.action', 'settings.devices.rejoin.hint'],
+    // Route device removal and identity recovery searches to the existing device panel.
+    keywordKeys: [
+      'settings.devices.delete',
+      'settings.devices.deleteTitle',
+      'settings.devices.rejoin.action',
+      'settings.devices.rejoin.hint',
+      'settings.remoteControl.myDevices.identityUntrustedHint',
+    ],
     aliases: ['device link', 'devices', 'device management', '设备互联', '我的设备', '设备列表', '设备管理'],
   },
   // 「我的设备」里的「云主机」一行:开通、查看进度与管理都在账号中心完成,这里只是入口。

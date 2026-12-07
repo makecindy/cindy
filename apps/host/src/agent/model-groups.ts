@@ -62,6 +62,11 @@ export interface HostModelGroupsPorts {
   readPendingSessionTarget?: ModelGroupHandlersPorts['readPendingSessionTarget'];
   markPendingModelGroupPick?: ModelGroupHandlersPorts['markPendingModelGroupPick'];
   onBindingChanged?(sessionId: string): void;
+  /**
+   * While a Cindy desktop app uses this profile, the expansion of an auxiliary-model route keeps its last
+   * pick: the pick's dry run reads the full provider views, which repair sign-in bindings.
+   */
+  isProfileHeld?(): boolean;
 }
 
 function parseCreatedAtMs(value: unknown): number | null {
@@ -235,6 +240,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
 
   const auxRefs = createAuxiliaryRouteRefs({
     resolveLocalRoute: (request) => runtime.resolver.resolve(request),
+    mayResolve: () => ports.isProfileHeld?.() !== true,
   });
 
   registerModelGroupStartBridge({

@@ -427,7 +427,7 @@ describe('ChatInput model source switching wiring', () => {
     // (后者在加载中恒成立,会让面板每次打开先闪一下旧布局)。
     // 目录所在电脑 = Agent 在另一台电脑运行时的那台,否则远程任务的被控端。
     expect(chatInputSource).toContain(
-      'const unifiedModelPanelEnabled = !catalogDeviceId || !remoteProviders.unsupported;',
+      'const unifiedModelPanelEnabled = !catalogDeviceId || !remoteProviders.unsupported || hasRemoteAgentRail;',
     );
     // #8010：切换意图保留真实来源，但目录必须经任务宿主读取，不能绕回控制端权限。
     expect(chatInputSource).toContain(

@@ -3,11 +3,11 @@
  * 仅用于紧凑展示，绝不作为 wire ID、选路键或主列表全名使用。
  */
 
-const TRAILING_PAREN_TAG = /\s*[（(][^()（）]+[)）]\s*$/;
+const TRAILING_PAREN_TAG = / ?[（(][^()（）]+[)）]$/;
 const LEADING_VENDOR_PREFIX = /^(?:Anthropic|OpenAI|Google|xAI|Moonshot|Zhipu|Alibaba)\s+(?=[A-Za-z\u4e00-\u9fff])/i;
 const LEADING_CLAUDE_PREFIX = /^Claude\s+(?=[A-Za-z])/i;
-const TRAILING_STATUS_WORD = /(?:\s+|[-_])(?:Preview|Latest|Experimental|Beta|Alpha|Thinking)$/i;
-const TRAILING_DATE_STAMP = /(?:\s+|[-_])20\d{6}$|(?:\s+|[-_])20\d{2}-\d{2}-\d{2}$/;
+const TRAILING_STATUS_WORD = /[ _-](?:Preview|Latest|Experimental|Beta|Alpha|Thinking)$/i;
+const TRAILING_DATE_STAMP = /[ _-]20\d{6}$|[ _-]20\d{2}-\d{2}-\d{2}$/;
 
 export function compactModelDisplayName(name: string | null | undefined): string | null {
   if (typeof name !== 'string') return null;

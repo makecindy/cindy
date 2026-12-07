@@ -17,6 +17,7 @@ import {
   type DeviceLinkPeerTransportReset,
   type DeviceLinkReplacedEvent,
   type DeviceLinkStatus,
+  type DeviceLinkTransportAttestationRejected,
   type InboundFrameHandler,
   type OutboundSendGuard,
 } from './client.js';
@@ -473,6 +474,11 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   override onPeerTransportReset(cb: (change: DeviceLinkPeerTransportReset) => void): () => void {
     return this.both(super.onPeerTransportReset(change => { if (this.acceptsScopedEvent(this, change.deviceId)) cb(change); }),
       connection => connection.onPeerTransportReset(change => { if (this.acceptsScopedEvent(connection, change.deviceId)) cb(change); }));
+  }
+
+  override onTransportAttestationRejected(cb: (event: DeviceLinkTransportAttestationRejected) => void): () => void {
+    return this.both(super.onTransportAttestationRejected(event => { if (this.acceptsScopedEvent(this, event.deviceId)) cb(event); }),
+      connection => connection.onTransportAttestationRejected(event => { if (this.acceptsScopedEvent(connection, event.deviceId)) cb(event); }));
   }
 
   override onInboundPeerReleased(cb: (peer: string) => void): () => void {

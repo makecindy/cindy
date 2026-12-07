@@ -13,6 +13,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { toast } from '@/lib/toast';
+import { worktreeRestoreRecheckKey } from '@cindy/maker-shared/agent-input-projection';
 
 const mocks = vi.hoisted(() => ({
   addSessionAttention: vi.fn(),
@@ -45,10 +46,10 @@ import { WorktreeRestoreBanner } from '../WorktreeRestoreBanner';
 const WORKTREE_PATH = '/repo/.cindy-worktrees/bold-hertz';
 const RECYCLED = { state: 'restorable', worktreePath: WORKTREE_PATH, hasSnapshot: false };
 
-function banner(sessionId: string, deviceId?: string, online = true) {
+function banner(sessionId: string, deviceId?: string, online = true, recheckKey?: string | null) {
   return (
     <Tooltip.Provider>
-      <WorktreeRestoreBanner sessionId={sessionId} deviceId={deviceId} online={online} />
+      <WorktreeRestoreBanner sessionId={sessionId} deviceId={deviceId} online={online} recheckKey={recheckKey} />
     </Tooltip.Provider>
   );
 }
@@ -180,5 +181,45 @@ describe('WorktreeRestoreBanner', () => {
     expect(banner.textContent).toContain(
       'chat.worktreeRestoreBanner.textPendingSnapshot|bold-hertz',
     );
+  });
+
+  // 2026-12 用户反馈:旧任务的 worktree 被回收后,只想当新任务继续聊,不想每次看到提示。
+  // 新被控端带 autoRestoreFailed:能在发消息时自动重建就不提示;只有重建失败才提示原因。
+  // 不带该字段的旧被控端仍走上面「目录缺失就提示」的用例。
+  it('stays hidden for a recycled worktree that sending a message can rebuild', async () => {
+    mocks.restoreStatus.mockResolvedValue({ ...RECYCLED, autoRestoreFailed: false });
+    mountBanner();
+    await expectNoBannerAfterStatusCheck(1);
+    expect(mocks.addSessionAttention).not.toHaveBeenCalled();
+  });
+
+  it('rechecks after a refused send and shows why the automatic rebuild failed, despite an old dismissal', async () => {
+    // 旧行为下关过的「目录不存在」提示,不能压住新的失败。
+    const legacy = mountBanner();
+    await screen.findByTestId('worktree-restore-banner');
+    fireEvent.click(screen.getByLabelText('chat.worktreeRestoreBanner.dismissTitle'));
+    legacy.unmount();
+
+    mocks.restoreStatus.mockResolvedValue({ ...RECYCLED, autoRestoreFailed: false });
+    const view = render(banner('s1', undefined, true, null));
+    await expectNoBannerAfterStatusCheck(2);
+
+    mocks.restoreStatus.mockResolvedValue({ ...RECYCLED, autoRestoreFailed: true });
+    const error = 'WORKDIR_MISSING: working directory is missing for session s1';
+    const recovery = { kind: 'queue-head', clientId: 'message', workdirFailureId: 'first' };
+    view.rerender(banner('s1', undefined, true, worktreeRestoreRecheckKey(error, recovery)));
+    const shown = await screen.findByTestId('worktree-restore-banner');
+    expect(shown.textContent).toContain('chat.worktreeRestoreBanner.textAutoRestoreFailed|bold-hertz');
+    expect(screen.getByText('chat.worktreeRestoreBanner.restoreAction')).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText('chat.worktreeRestoreBanner.dismissTitle'));
+    expect(screen.queryByTestId('worktree-restore-banner')).toBeNull();
+    view.rerender(banner('s1', undefined, true, worktreeRestoreRecheckKey(error, { ...recovery })));
+    await expectNoBannerAfterStatusCheck(3);
+    view.rerender(banner('s1', undefined, true, worktreeRestoreRecheckKey(error, { ...recovery, workdirFailureId: 'second' })));
+    expect(await screen.findByTestId('worktree-restore-banner')).toBeTruthy();
+    view.unmount();
+    mountBanner();
+    expect(await screen.findByTestId('worktree-restore-banner')).toBeTruthy();
   });
 });

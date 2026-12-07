@@ -234,3 +234,96 @@ test('persists and clears local custom modelGroup defaults across restarts and r
     /INVALID_PARAMS/,
   );
 });
+
+/*
+ * Test value (engineering-conventions §3.2)
+ * - Production entry and observable result: applyHostNewMakerDraftPref & getHostNewMakerDefaults
+ *   persist and mirror selectedPluginEngine across restarts, enforce mutual exclusion with
+ *   selectedModelGroup and explicit built-in selectDraftAgent writes, and validate ACP inputs.
+ * - Bug/rule basis: architecture-invariants §5 (Desktop and Node Host parity) and
+ *   protocol-compatibility.md (selectedPluginEngine + agent: 'acp' write-through).
+ * - Existing coverage gap: Host draft preferences did not handle agent: 'acp' or selectedPluginEngine.
+ * - Minimal failing input: write agent='acp', restart read-back, then switch to custom modelGroup
+ *   and explicit built-in model; also reject non-acp providerId / invalid effort / inactive acp.
+ * - Tier: unit; temporary profile directory.
+ */
+test('persists selectedPluginEngine across restarts, clears on mutually exclusive choices, and validates ACP writes', async t => {
+  await resetHostDraftPreferencesForTest();
+  t.after(() => resetHostDraftPreferencesForTest());
+
+  await applyHostNewMakerDraftPref({
+    active: true,
+    modelGroup: { type: 'route', id: 'route-fast' },
+  });
+
+  const acpSelected = await applyHostNewMakerDraftPref({
+    agent: 'acp',
+    providerId: 'acp-plugin:agy-plugin:agy',
+    modelId: 'gemini-3-pro',
+    effort: 'high',
+    deviceId: 'studio-mac',
+    active: true,
+  });
+  assert.deepEqual(acpSelected.selectedPluginEngine, {
+    providerId: 'acp-plugin:agy-plugin:agy',
+    modelId: 'gemini-3-pro',
+    effort: 'high',
+    deviceId: 'studio-mac',
+  });
+  assert.equal(acpSelected.selectedModelGroup, null, 'selecting a plugin engine clears selectedModelGroup');
+
+  // Survives process restart across all vendor slots.
+  resetHostDraftPreferencesReadCacheForTest();
+  const reloadedCodex = await getHostNewMakerDefaults('codex');
+  assert.deepEqual(reloadedCodex.selectedPluginEngine, {
+    providerId: 'acp-plugin:agy-plugin:agy',
+    modelId: 'gemini-3-pro',
+    effort: 'high',
+    deviceId: 'studio-mac',
+  });
+
+  // Explicit built-in selectDraftAgent choice clears selectedPluginEngine.
+  const builtIn = await applyHostNewMakerDraftPref({
+    agent: 'claude-code',
+    providerId: 'anthropic',
+    modelId: 'claude-opus-4-6',
+    active: true,
+    markModelChoice: true,
+    selectDraftAgent: true,
+    modelGroup: null,
+  });
+  assert.equal(builtIn.selectedPluginEngine, null);
+  assert.equal(builtIn.model, 'claude-opus-4-6');
+
+  // Re-select ACP, then switch to a custom model group -> clears selectedPluginEngine.
+  await applyHostNewMakerDraftPref({
+    agent: 'acp',
+    providerId: 'acp-plugin:agy-plugin:agy',
+    modelId: 'gemini-3-pro',
+    active: true,
+  });
+  const routeSwitch = await applyHostNewMakerDraftPref({
+    active: true,
+    modelGroup: { type: 'route', id: 'route-fast' },
+  });
+  assert.deepEqual(routeSwitch.selectedModelGroup, { type: 'route', id: 'route-fast' });
+  assert.equal(routeSwitch.selectedPluginEngine, null);
+
+  // Reject malformed ACP payloads.
+  await assert.rejects(
+    applyHostNewMakerDraftPref({ agent: 'acp', providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro', active: false }),
+    /INVALID_PARAMS/,
+  );
+  await assert.rejects(
+    applyHostNewMakerDraftPref({ agent: 'acp', providerId: 'anthropic', modelId: 'gemini-3-pro', active: true }),
+    /INVALID_PARAMS/,
+  );
+  await assert.rejects(
+    applyHostNewMakerDraftPref({ agent: 'acp', providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro', effort: 'bogus', active: true }),
+    /INVALID_PARAMS/,
+  );
+  await assert.rejects(
+    applyHostNewMakerDraftPref({ agent: 'acp', providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro', taskProviderId: 'p1', active: true }),
+    /INVALID_PARAMS/,
+  );
+});

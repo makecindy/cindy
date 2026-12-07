@@ -267,6 +267,30 @@ describe('splitGhostDirective(召唤卡片渲染层解析,与生成端同模板 
     expect(splitGhostDirective(`${expanded}\n\n后面还有话`)).toBeNull();
   });
 
+  it('历史软提示 roster 含大量无效标记时在线性时间内返回(不退化为二次扫描)', () => {
+    const template = mentionDirectiveSegments([{ name: 'X', ghostId: 'Y' }])
+      .map((s) => s.text)
+      .join('');
+    const [prefix, suffix] = template.split('「X」(id: Y)');
+    expect(prefix).toBeTruthy();
+    expect(suffix).toBeTruthy();
+
+    const invalidCommas = `${prefix}「a${'」(id: ,'.repeat(32_000)}${suffix}`;
+    const invalidUnclosed = `${prefix}「a${'」(id: x'.repeat(32_000)}${suffix}`;
+    const start = performance.now();
+    expect(splitGhostDirective(`正文\n\n${invalidCommas}`)).toBeNull();
+    expect(splitGhostDirective(`正文\n\n${invalidUnclosed}`)).toBeNull();
+    expect(performance.now() - start).toBeLessThan(500);
+
+    // 前置无效标记后紧跟有效尾部仍与原正则行为一致
+    const mixed = `${prefix}「a」(id: ,「b」(id: ok,指令 $go)${suffix}`;
+    const split = splitGhostDirective(`正文\n\n${mixed}`);
+    expect(split?.directive).toMatchObject({
+      kind: 'mention',
+      ghosts: [{ name: 'a」(id: ,「b', ghostId: 'ok', command: 'go' }],
+    });
+  });
+
   it('分段单源不变量:segments 拼接 === 消息尾部固化的指令原文', () => {
     const out = expandGhostCommand('$画图 x', [ghost('画图')]);
     const split = splitGhostDirective(out)!;

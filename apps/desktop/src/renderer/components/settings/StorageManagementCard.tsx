@@ -19,9 +19,10 @@ import { storageManagementCardSettings } from './StorageManagementCard.settings-
 
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { RefreshCw } from 'lucide-react';
+import { Folder, RefreshCw } from 'lucide-react';
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
 import { Select } from '@/components/ui/select';
+import { Tip } from '@/components/ui/tooltip';
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
@@ -35,7 +36,7 @@ import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
 import { Switch } from '@/components/ui/switch';
 import { Checkbox } from '@/components/ui/checkbox';
-import { SettingsCard, SettingsField, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
+import { SettingsBlock, SettingsCard, SettingsField, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 import { SettingsTextInput } from './SettingsTextInput';
@@ -60,6 +61,49 @@ type CleanupResult = Awaited<ReturnType<typeof window.electronAPI.cindyMediaStor
 type ReconcileResult = Awaited<ReturnType<typeof window.electronAPI.cindyMediaStorage.reconcile>>;
 
 const GIB_BYTES = 1024 ** 3;
+
+type FixedCacheDirKey = 'legacyImages' | 'chatAttachments';
+
+const FIXED_CACHE_DIRS: readonly {
+  key: FixedCacheDirKey;
+  labelKey: string;
+  descriptionKey: string;
+  openButtonKey: string;
+  clearButtonKey: string;
+  missingKey: string;
+  openFailedKey: string;
+  clearedKey: string;
+  clearFailedKey: string;
+  openMethod: 'openLegacyImagesDir' | 'openChatAttachmentsDir';
+  clearMethod: 'clearLegacyImagesDir' | 'clearChatAttachmentsDir';
+}[] = [
+  {
+    key: 'legacyImages',
+    labelKey: 'settings.about.storage.legacyImagesLabel',
+    descriptionKey: 'settings.about.storage.legacyImagesDescription',
+    openButtonKey: 'settings.about.storage.legacyImagesOpenButton',
+    clearButtonKey: 'settings.about.storage.legacyImagesClearButton',
+    missingKey: 'settings.about.storage.legacyImagesDirectoryMissing',
+    openFailedKey: 'settings.about.storage.legacyImagesOpenFailed',
+    clearedKey: 'settings.about.storage.legacyImagesCleared',
+    clearFailedKey: 'settings.about.storage.legacyImagesClearFailed',
+    openMethod: 'openLegacyImagesDir',
+    clearMethod: 'clearLegacyImagesDir',
+  },
+  {
+    key: 'chatAttachments',
+    labelKey: 'settings.about.storage.chatAttachmentsLabel',
+    descriptionKey: 'settings.about.storage.chatAttachmentsDescription',
+    openButtonKey: 'settings.about.storage.chatAttachmentsOpenButton',
+    clearButtonKey: 'settings.about.storage.chatAttachmentsClearButton',
+    missingKey: 'settings.about.storage.chatAttachmentsDirectoryMissing',
+    openFailedKey: 'settings.about.storage.chatAttachmentsOpenFailed',
+    clearedKey: 'settings.about.storage.chatAttachmentsCleared',
+    clearFailedKey: 'settings.about.storage.chatAttachmentsClearFailed',
+    openMethod: 'openChatAttachmentsDir',
+    clearMethod: 'clearChatAttachmentsDir',
+  },
+];
 
 type CleanPhase =
   | { kind: 'idle' }
@@ -101,87 +145,217 @@ export function StorageOverviewView({
   usageLabel?: string;
 }) {
   const { t } = useTranslation();
+  const [hoveredCategory, setHoveredCategory] = useState<
+    'database' | 'media' | 'images' | 'attachments' | null
+  >(null);
   const fixedCacheBytes = legacyImagesBytes !== null && chatAttachmentsBytes !== null
     ? legacyImagesBytes + chatAttachmentsBytes
     : null;
   const totalBytes = databaseBytes !== null && mediaBytes !== null && fixedCacheBytes !== null
     ? databaseBytes + mediaBytes + fixedCacheBytes
     : null;
-  const overviewPercent = usagePercent !== undefined
-    ? usagePercent
-    : databaseBytes === null || warningThresholdGiB <= 0
+  const rawThresholdPercent =
+    databaseBytes === null || warningThresholdGiB <= 0
       ? null
-      : Math.min(100, (databaseBytes / (warningThresholdGiB * GIB_BYTES)) * 100);
+      : (databaseBytes / (warningThresholdGiB * GIB_BYTES)) * 100;
+  const thresholdDisplayPercent =
+    usagePercent !== undefined ? usagePercent : rawThresholdPercent;
+  const overviewPercent =
+    usagePercent !== undefined
+      ? usagePercent
+      : rawThresholdPercent === null
+        ? null
+        : Math.min(100, rawThresholdPercent);
+
+  const segments = [
+    {
+      key: 'database' as const,
+      label: t(storageManagementCardSettings.aboutStorageDatabaseSectionTitle.titleKey),
+      bytes: databaseBytes,
+      color: 'var(--usage-model-4)',
+    },
+    {
+      key: 'media' as const,
+      label: t(storageManagementCardSettings.aboutStorageMediaSectionTitle.titleKey),
+      bytes: mediaBytes,
+      color: 'var(--usage-model-3)',
+    },
+    {
+      key: 'images' as const,
+      label: t('settings.about.storage.legacyImagesLabel'),
+      bytes: legacyImagesBytes,
+      color: 'var(--usage-model-5)',
+    },
+    {
+      key: 'attachments' as const,
+      label: t('settings.about.storage.chatAttachmentsLabel'),
+      bytes: chatAttachmentsBytes,
+      color: 'var(--usage-model-1)',
+    },
+  ];
+  const activeSegments = segments.filter(
+    (segment): segment is (typeof segments)[number] & { bytes: number } =>
+      segment.bytes !== null && segment.bytes > 0,
+  );
+  const showCompositionBar = usagePercent === undefined && totalBytes !== null && totalBytes > 0;
+  const compositionValueText = showCompositionBar
+    ? `${formatBytes(totalBytes)} (${activeSegments
+        .map((segment) => {
+          const pct = Math.round((segment.bytes / totalBytes) * 100);
+          return `${segment.label} ${formatBytes(segment.bytes)} (${pct}%)`;
+        })
+        .join(', ')})`
+    : undefined;
+
   return (
     <div
       className={cn(
-        'grid gap-4 rounded-xl px-5 py-5 md:grid-cols-[1.15fr_0.85fr] md:items-center',
+        'flex flex-col gap-4 rounded-xl px-5 py-5',
         'bg-[var(--settings-theme-card-bg)]',
         'border border-[var(--settings-theme-card-border)]',
       )}
     >
-      <div>
-        <h3 className="text-13 font-medium text-[var(--settings-section-title)]">
-          {title ?? t('settings.about.storage.overviewTitle')}
-        </h3>
-        <p className="mt-1 text-12 leading-[1.5] text-[var(--settings-section-sublabel)]">
-          {description ?? t('settings.about.storage.overviewDescription')}
-        </p>
-        {children}
-        <div id={storageManagementCardSettings.aboutStorageDatabaseSectionTitle.targetId}
-          role="progressbar"
-          aria-label={usageLabel ?? t(storageManagementCardSettings.aboutStorageDatabaseSectionTitle.titleKey)}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={overviewPercent ?? undefined}
-          className="mt-4 h-2 overflow-hidden rounded-full bg-[var(--settings-theme-card-border)]"
-        >
-          {overviewPercent !== null && (
-            <span
-              className="block h-full rounded-full bg-[var(--accent-cta-bg)] transition-[width]"
-              style={{ width: `${overviewPercent}%` }}
-            />
+      <div className="flex items-end justify-between gap-4">
+        <div className="min-w-0">
+          <h3 className="text-13 font-medium text-[var(--settings-section-title)]">
+            {title ?? t('settings.about.storage.overviewTitle')}
+          </h3>
+          {description !== undefined ? (
+            <p className="mt-1 text-12 leading-[1.5] text-[var(--settings-section-sublabel)]">
+              {description}
+            </p>
+          ) : (
+            thresholdDisplayPercent !== null &&
+            warningThresholdGiB > 0 && (
+              <p className="mt-1 flex items-center gap-1.5 text-12 leading-[1.5] tabular-nums text-[var(--settings-section-sublabel)]">
+                <span
+                  className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--usage-model-4)]"
+                  aria-hidden
+                />
+                <span>
+                  {t('settings.about.storage.databaseThresholdStatus', {
+                    percent: Math.round(thresholdDisplayPercent),
+                    threshold: warningThresholdGiB,
+                  })}
+                </span>
+              </p>
+            )
           )}
+          {children}
         </div>
-      </div>
-      <div className="flex items-end justify-between gap-3 md:flex-col md:items-end">
-        <div className="text-right">
-          <strong className="block text-24 font-medium leading-none tracking-[-0.04em] text-[var(--settings-section-title)]">
+        <div className="flex shrink-0 items-center gap-2">
+          <strong className="text-24 font-medium leading-none tracking-[-0.03em] tabular-nums text-[var(--settings-section-title)]">
             {totalBytes === null ? t('settings.about.storage.unknown') : formatBytes(totalBytes)}
           </strong>
-          <span id={storageManagementCardSettings.aboutStorageMediaSectionTitle.targetId} className="mt-1 block text-11 text-[var(--settings-section-sublabel)]">
-            {t('settings.about.storage.databaseUsage', {
-              size: databaseBytes === null
-                ? t('settings.about.storage.unknown')
-                : formatBytes(databaseBytes),
-            })}{' '}
-            · {t(storageManagementCardSettings.aboutStorageMediaSectionTitle.titleKey)} {mediaBytes === null
-              ? t('settings.about.storage.unknown')
-              : formatBytes(mediaBytes)}{' '}
-            · {t('settings.about.storage.legacyImagesLabel')} {legacyImagesBytes === null
-              ? t('settings.about.storage.unknown')
-              : formatBytes(legacyImagesBytes)}{' '}
-            · {t('settings.about.storage.chatAttachmentsLabel')} {chatAttachmentsBytes === null
-              ? t('settings.about.storage.unknown')
-              : formatBytes(chatAttachmentsBytes)}
-          </span>
-          {statsFailed && (
-            <span className="mt-1 block text-11 text-[var(--warning-fg)]">
-              {t('settings.about.storage.statsFailed')}
-            </span>
-          )}
+          <Tip text={t('settings.about.storage.refreshStatsButton')}>
+            <Button
+              data-setting-id={storageManagementCardSettings.aboutStorageMediaSectionTitle.id}
+              variant="secondary"
+              tone="quiet"
+              size="sm"
+              compact
+              className="w-7 px-0"
+              onClick={onRefresh}
+              disabled={refreshing}
+              loading={refreshing}
+              aria-label={t('settings.about.storage.refreshStatsButton')}
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden />
+            </Button>
+          </Tip>
         </div>
-        <Button data-setting-id={storageManagementCardSettings.aboutStorageMediaSectionTitle.id}
-          variant="secondary"
-          size="md"
-          onClick={onRefresh}
-          disabled={refreshing}
-          loading={refreshing}
-        >
-          <RefreshCw className="h-3.5 w-3.5" aria-hidden />
-          {t('settings.about.storage.refreshStatsButton')}
-        </Button>
       </div>
+
+      <div
+        id={storageManagementCardSettings.aboutStorageDatabaseSectionTitle.targetId}
+        role="progressbar"
+        aria-label={
+          usageLabel ??
+          (showCompositionBar
+            ? typeof title === 'string'
+              ? title
+              : t('settings.about.storage.overviewTitle')
+            : t(storageManagementCardSettings.aboutStorageDatabaseSectionTitle.titleKey))
+        }
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={overviewPercent ?? undefined}
+        aria-valuetext={compositionValueText}
+        className="flex h-2.5 items-stretch gap-0.5 overflow-hidden rounded-full bg-[var(--settings-theme-card-border)] p-px"
+      >
+        {showCompositionBar ? (
+          activeSegments.map((segment, index) => {
+            const pct = totalBytes > 0 ? Math.round((segment.bytes / totalBytes) * 100) : 0;
+            const dimmed = hoveredCategory !== null && hoveredCategory !== segment.key;
+            return (
+              <span
+                key={segment.key}
+                onMouseEnter={() => setHoveredCategory(segment.key)}
+                onMouseLeave={() => setHoveredCategory(null)}
+                title={`${segment.label} · ${formatBytes(segment.bytes)} (${pct}%)`}
+                className={cn(
+                  'block h-full min-w-[6px] transition-opacity duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',
+                  index === 0 && 'rounded-l-full',
+                  index === activeSegments.length - 1 && 'rounded-r-full',
+                  dimmed ? 'opacity-30' : 'opacity-100',
+                )}
+                style={{
+                  flexGrow: segment.bytes,
+                  flexBasis: 0,
+                  backgroundColor: segment.color,
+                }}
+              />
+            );
+          })
+        ) : (
+          overviewPercent !== null && (
+            <span
+              className="block h-full rounded-full bg-[var(--usage-model-4)] transition-[width]"
+              style={{ width: `${overviewPercent}%` }}
+            />
+          )
+        )}
+      </div>
+
+      <div
+        id={storageManagementCardSettings.aboutStorageMediaSectionTitle.targetId}
+        className="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4"
+      >
+        {segments.map((segment) => {
+          const dimmed = hoveredCategory !== null && hoveredCategory !== segment.key;
+          return (
+            <div
+              key={segment.key}
+              onMouseEnter={() => setHoveredCategory(segment.key)}
+              onMouseLeave={() => setHoveredCategory(null)}
+              className={cn(
+                '-mx-1.5 -my-1 flex min-w-0 items-center gap-2 rounded-lg px-1.5 py-1 transition-opacity duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',
+                dimmed ? 'opacity-45' : 'opacity-100',
+              )}
+            >
+              <span
+                className="h-2 w-2 shrink-0 rounded-sm"
+                style={{ backgroundColor: segment.color }}
+                aria-hidden
+              />
+              <div className="flex min-w-0 flex-col">
+                <span className="truncate text-11 leading-[1.3] text-[var(--settings-section-sublabel)]">
+                  {segment.label}
+                </span>
+                <span className="text-12 font-medium leading-[1.35] tabular-nums text-[var(--settings-section-title)]">
+                  {segment.bytes === null ? '—' : formatBytes(segment.bytes)}
+                </span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {statsFailed && (
+        <p className="text-11 text-[var(--warning-fg)]">
+          {t('settings.about.storage.statsFailed')}
+        </p>
+      )}
     </div>
   );
 }
@@ -236,51 +410,25 @@ export function StorageManagementCard() {
     void refreshStats();
   }, []);
 
-  const handleOpenLegacyImagesDir = async () => {
+  const openFixedCacheDir = async (dir: (typeof FIXED_CACHE_DIRS)[number]) => {
     try {
-      const result = await window.electronAPI.cindyMediaStorage.openLegacyImagesDir();
-      if (!result.opened) toast.info(t('settings.about.storage.legacyImagesDirectoryMissing'));
+      const result = await window.electronAPI.cindyMediaStorage[dir.openMethod]();
+      if (!result.opened) toast.info(t(dir.missingKey));
     } catch {
-      toast.error(t('settings.about.storage.legacyImagesOpenFailed'));
+      toast.error(t(dir.openFailedKey));
     }
   };
 
-  const handleClearLegacyImagesDir = async () => {
+  const clearFixedCacheDir = async (dir: (typeof FIXED_CACHE_DIRS)[number]) => {
     if (directoryCleanupBusyRef.current) return;
     directoryCleanupBusyRef.current = true;
     try {
-      const result = await window.electronAPI.cindyMediaStorage.clearLegacyImagesDir();
+      const result = await window.electronAPI.cindyMediaStorage[dir.clearMethod]();
       if (!result.cleared) return;
-      toast.success(t('settings.about.storage.legacyImagesCleared'));
+      toast.success(t(dir.clearedKey));
       void refreshStats();
     } catch {
-      toast.error(t('settings.about.storage.legacyImagesClearFailed'));
-    } finally {
-      directoryCleanupBusyRef.current = false;
-    }
-  };
-
-  const handleOpenChatAttachmentsDir = async () => {
-    try {
-      const result = await window.electronAPI.cindyMediaStorage.openChatAttachmentsDir();
-      if (!result.opened) {
-        toast.info(t('settings.about.storage.chatAttachmentsDirectoryMissing'));
-      }
-    } catch {
-      toast.error(t('settings.about.storage.chatAttachmentsOpenFailed'));
-    }
-  };
-
-  const handleClearChatAttachmentsDir = async () => {
-    if (directoryCleanupBusyRef.current) return;
-    directoryCleanupBusyRef.current = true;
-    try {
-      const result = await window.electronAPI.cindyMediaStorage.clearChatAttachmentsDir();
-      if (!result.cleared) return;
-      toast.success(t('settings.about.storage.chatAttachmentsCleared'));
-      void refreshStats();
-    } catch {
-      toast.error(t('settings.about.storage.chatAttachmentsClearFailed'));
+      toast.error(t(dir.clearFailedKey));
     } finally {
       directoryCleanupBusyRef.current = false;
     }
@@ -390,17 +538,8 @@ export function StorageManagementCard() {
 
   return (
     <StorageSectionFrame>
-      {/* 目录与占用总览同属一组，彼此 14px */}
+      {/* 1. 占用总览置顶：先诊断，后操作 */}
       <SettingsSection>
-        <DialogueDirectorySection />
-
-        <BuddyWorkspaceDirectorySection />
-
-        <ProjectsRootSection />
-
-        <TaskExportDirectorySection />
-
-        {/* 占用总览 */}
         <StorageOverviewView
           databaseBytes={databaseBytes}
           mediaBytes={mediaBytes}
@@ -413,6 +552,7 @@ export function StorageManagementCard() {
         />
       </SettingsSection>
 
+      {/* 2. 媒体与缓存：行内直显容量 + 轻量图标打开目录 */}
       <SettingsSection
         title={t(storageManagementCardSettings.aboutStorageMediaSectionTitle.titleKey)}
         action={
@@ -422,57 +562,102 @@ export function StorageManagementCard() {
         }
       >
         <SettingsCard>
-          <SettingsRow
-            title={t('settings.about.storage.legacyImagesLabel')}
-            hint={t('settings.about.storage.legacyImagesDescription')}
-            trailing={
-              <div className="flex shrink-0 items-center gap-2">
-                <CardButton onClick={handleOpenLegacyImagesDir}>
-                  {t('settings.about.storage.legacyImagesOpenButton')}
-                </CardButton>
-                <CardButton danger onClick={handleClearLegacyImagesDir}>
-                  {t('settings.about.storage.legacyImagesClearButton')}
-                </CardButton>
-              </div>
-            }
-          />
-          <SettingsRow
-            title={t('settings.about.storage.chatAttachmentsLabel')}
-            hint={t('settings.about.storage.chatAttachmentsDescription')}
-            trailing={
-              <div className="flex shrink-0 items-center gap-2">
-                <CardButton onClick={handleOpenChatAttachmentsDir}>
-                  {t('settings.about.storage.chatAttachmentsOpenButton')}
-                </CardButton>
-                <CardButton danger onClick={handleClearChatAttachmentsDir}>
-                  {t('settings.about.storage.chatAttachmentsClearButton')}
-                </CardButton>
-              </div>
-            }
-          />
+          {FIXED_CACHE_DIRS.map((dir) => (
+            <SettingsRow
+              key={dir.key}
+              title={t(dir.labelKey)}
+              hint={t(dir.descriptionKey)}
+              trailing={
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {fixedCaches && (
+                    <span className="mr-1 text-12 font-medium tabular-nums text-[var(--text-secondary)]">
+                      {formatBytes(fixedCaches[dir.key].bytes)}
+                    </span>
+                  )}
+                  <Tip text={t(dir.openButtonKey)}>
+                    <Button
+                      data-settings-search-action="Open this local media cache directory in the file manager"
+                      variant="secondary"
+                      tone="quiet"
+                      size="sm"
+                      compact
+                      className="w-7 px-0"
+                      onClick={() => void openFixedCacheDir(dir)}
+                      aria-label={t(dir.openButtonKey)}
+                    >
+                      <Folder className="h-3.5 w-3.5" aria-hidden />
+                    </Button>
+                  </Tip>
+                  <Button
+                    data-settings-search-action="Clear this local media cache directory"
+                    variant="secondary"
+                    tone="danger"
+                    size="sm"
+                    compact
+                    onClick={() => void clearFixedCacheDir(dir)}
+                  >
+                    {t(dir.clearButtonKey)}
+                  </Button>
+                </div>
+              }
+            />
+          ))}
           <SettingsRow
             title={
-              <>
-                <span id={storageManagementCardSettings.aboutStorageRemoteMediaLabel.targetId}>{t(storageManagementCardSettings.aboutStorageRemoteMediaLabel.titleKey)}</span>
-                {' · '}{stats?.remoteMedia ? formatBytes(stats.remoteMedia.bytes) : t('settings.about.storage.unknown')}
-              </>
+              <span id={storageManagementCardSettings.aboutStorageRemoteMediaLabel.targetId}>
+                {t(storageManagementCardSettings.aboutStorageRemoteMediaLabel.titleKey)}
+              </span>
             }
             hint={t(storageManagementCardSettings.aboutStorageRemoteMediaLabel.descriptionKey)}
             trailing={
-              <CardButton danger onClick={handleClearRemoteMedia}>
-                {t('settings.about.storage.remoteMediaClearButton')}
-              </CardButton>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {stats?.remoteMedia && (
+                  <span className="mr-1 text-12 font-medium tabular-nums text-[var(--text-secondary)]">
+                    {formatBytes(stats.remoteMedia.bytes)}
+                  </span>
+                )}
+                <Button
+                  data-settings-search-action="Clear remote IM media cache files"
+                  variant="secondary"
+                  tone="danger"
+                  size="sm"
+                  compact
+                  onClick={handleClearRemoteMedia}
+                >
+                  {t('settings.about.storage.remoteMediaClearButton')}
+                </Button>
+              </div>
             }
           />
         </SettingsCard>
       </SettingsSection>
 
+      {/* 3. 存储位置：四项合并为同一分组卡，行间缩进分割线 */}
+      <SettingsSection
+        title={t(storageManagementCardSettings.aboutStorageLocationsSectionTitle.titleKey)}
+        titleId={storageManagementCardSettings.aboutStorageLocationsSectionTitle.targetId}
+        action={
+          <span className="text-11 text-[var(--settings-section-sublabel)]">
+            {t(storageManagementCardSettings.aboutStorageLocationsSectionTitle.descriptionKey)}
+          </span>
+        }
+      >
+        <SettingsCard>
+          <DialogueDirectorySection />
+          <BuddyWorkspaceDirectorySection />
+          <ProjectsRootSection />
+          <TaskExportDirectorySection />
+        </SettingsCard>
+      </SettingsSection>
+
+      {/* 4. 自动归档 */}
       <TaskManagementSection />
 
+      {/* 5. 数据库与维护：单层分组卡，消灭卡中卡嵌套 */}
       <SettingsSection
         title={t(storageManagementCardSettings.aboutStorageDatabaseSectionTitle.titleKey)}
         action={
-          <span className="text-11 text-[var(--settings-section-sublabel)]">
+          <span className="text-11 tabular-nums text-[var(--settings-section-sublabel)]">
             {databaseBytes === null
               ? t('settings.about.storage.unknown')
               : t('settings.about.storage.databaseUsage', { size: formatBytes(databaseBytes) })}
@@ -484,29 +669,25 @@ export function StorageManagementCard() {
             warningThresholdGiB={warningThresholdGiB}
             onWarningThresholdChange={setWarningThresholdGiB}
           />
-        </SettingsCard>
 
-        <div className="flex items-start gap-2 rounded-xl bg-[var(--warning-bg-soft)] px-3.5 py-3 text-12 text-[var(--warning-fg)]">
-          <span className="text-14 font-semibold leading-none" aria-hidden>
-            !
-          </span>
-          <span>{t('settings.about.storage.databaseWarningNote')}</span>
-        </div>
-
-        {/* 清理:扫描 → 报数确认 → 执行 → 结果 */}
-        <SettingsCard>
-          {/* 报数与结果同属清理这一项,紧贴在名称下面,不另起分割线 */}
+          {/* 清理:扫描 → 报数确认 → 执行 → 结果 */}
           <SettingsField
             title={<span id={storageManagementCardSettings.aboutStorageCleanupLabel.targetId}>{t(storageManagementCardSettings.aboutStorageCleanupLabel.titleKey)}</span>}
             hint={t(storageManagementCardSettings.aboutStorageCleanupLabel.descriptionKey)}
             action={(
-              <CardButton onClick={handleScan}>
+              <Button
+                data-settings-search-action="Scan reclaimable local storage artifacts"
+                variant="secondary"
+                size="sm"
+                compact
+                onClick={handleScan}
+              >
                 {t('settings.about.storage.scanButton')}
-              </CardButton>
+              </Button>
             )}
           >
             {phase.kind === 'scanned' && (
-              <div className="flex flex-col gap-1.5 rounded-lg border border-[var(--settings-theme-card-border)] px-3 py-2.5">
+              <div className="flex flex-col gap-1.5 rounded-lg bg-[var(--surface-chip-alt)] px-3 py-2.5">
                 {hasCleanable(phase.scan) ? (
                   <>
                     <ReportLine
@@ -549,16 +730,28 @@ export function StorageManagementCard() {
                       })}
                     />
                     <div className="mt-1 flex items-center justify-end gap-2">
-                      <CardButton onClick={() => setPhase({ kind: 'idle' })}>
+                      <Button
+                        data-settings-search-action="Cancel pending storage cleanup scan"
+                        variant="secondary"
+                        size="sm"
+                        compact
+                        onClick={() => setPhase({ kind: 'idle' })}
+                      >
                         {t('settings.about.storage.cancelButton')}
-                      </CardButton>
-                      <CardButton emphasis onClick={() => handleCleanup(phase.scan)}>
+                      </Button>
+                      <Button
+                        data-settings-search-action="Confirm and delete scanned reclaimable storage artifacts"
+                        variant="cta"
+                        size="sm"
+                        compact
+                        onClick={() => handleCleanup(phase.scan)}
+                      >
                         {cleanableBytes(phase.scan) > 0
                           ? t('settings.about.storage.confirmCleanup', {
                               size: formatBytes(cleanableBytes(phase.scan)),
                             })
                           : t('settings.about.storage.confirmCleanupNoSize')}
-                      </CardButton>
+                      </Button>
                     </div>
                   </>
                 ) : (
@@ -581,17 +774,21 @@ export function StorageManagementCard() {
               </p>
             )}
           </SettingsField>
-        </SettingsCard>
 
-        {/* 体检(对账,只报不删) */}
-        <SettingsCard>
+          {/* 体检(对账,只报不删) */}
           <SettingsField
             title={<span id={storageManagementCardSettings.aboutStorageReconcileLabel.targetId}>{t(storageManagementCardSettings.aboutStorageReconcileLabel.titleKey)}</span>}
             hint={t(storageManagementCardSettings.aboutStorageReconcileLabel.descriptionKey)}
             action={(
-              <CardButton onClick={handleReconcile}>
+              <Button
+                data-settings-search-action="Run read-only storage integrity reconciliation"
+                variant="secondary"
+                size="sm"
+                compact
+                onClick={handleReconcile}
+              >
                 {t('settings.about.storage.reconcileButton')}
-              </CardButton>
+              </Button>
             )}
           >
             {reconcile && (
@@ -608,6 +805,13 @@ export function StorageManagementCard() {
             )}
           </SettingsField>
         </SettingsCard>
+
+        <div className="flex items-start gap-2 rounded-xl bg-[var(--warning-bg-soft)] px-3.5 py-2.5 text-12 text-[var(--warning-fg)]">
+          <span className="text-14 font-semibold leading-none" aria-hidden>
+            !
+          </span>
+          <span>{t('settings.about.storage.databaseWarningNote')}</span>
+        </div>
       </SettingsSection>
     </StorageSectionFrame>
   );
@@ -958,165 +1162,186 @@ function DatabaseSlimmingSection({
   );
 
   return (
-    <SettingsField
-      aria-busy={scanLoading}
-      title={<span id={storageManagementCardSettings.aboutStorageDbSlimmingLabel.targetId}>{t(storageManagementCardSettings.aboutStorageDbSlimmingLabel.titleKey)}</span>}
-      hint={t(storageManagementCardSettings.aboutStorageDbSlimmingLabel.descriptionKey)}
-      action={(
-        <Button data-setting-id={storageManagementCardSettings.aboutStorageDbSlimmingLabel.id}
-          variant="cta"
-          size="md"
-          className="gap-1.5"
-          onClick={handleScan}
-          loading={scanLoading}
-        >
-          {t('settings.about.storage.dbSlimmingScanButton')}
-        </Button>
-      )}
-    >
-
-      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 rounded-lg border border-[var(--settings-theme-card-border)] px-3 py-2.5">
-        <label
-          htmlFor="db-slimming-archive-age"
-          className="text-12 text-[var(--settings-section-sublabel)]"
-        >
-          {t('settings.about.storage.dbSlimmingArchiveAgeLabel')}
-        </label>
-        <div className="flex items-center">
-          <Select data-setting-id={storageManagementCardSettings.aboutStorageDbSlimmingLabel.id}
-            id="db-slimming-archive-age"
-            size="compact"
-            width="sm"
-            value={String(archiveAge)}
-            onValueChange={handleArchiveAgeChange}
-            disabled={scanLoading}
-            label={t('settings.about.storage.dbSlimmingArchiveAgeLabel')}
-            options={DB_SLIMMING_ARCHIVE_AGE_OPTIONS.map((age) => ({
-              value: String(age),
-              label: t(
-                age === '7-days'
-                  ? 'settings.about.storage.dbSlimmingArchiveAgeOption7Days'
-                  : `settings.about.storage.dbSlimmingArchiveAgeOption${age}`,
-              ),
-            }))}
-          />
-        </div>
-
-        <label
-          htmlFor="db-slimming-include-active"
-          className="flex min-w-0 cursor-pointer flex-col gap-0.5"
-        >
-          <span className="text-12 text-[var(--settings-section-sublabel)]">
-            {t('settings.about.storage.dbSlimmingIncludeActiveLabel')}
-          </span>
-          <span className="text-11 leading-[1.4] text-[var(--text-secondary)]">
-            {t('settings.about.storage.dbSlimmingIncludeActiveDescription')}
-          </span>
-        </label>
-        <Switch data-setting-id={storageManagementCardSettings.aboutStorageDbSlimmingLabel.id}
-          id="db-slimming-include-active"
-          checked={includeActiveTasks}
-          disabled={scanLoading}
-          onCheckedChange={(checked) => void handleIncludeActiveTasksChange(checked)}
-          aria-label={t('settings.about.storage.dbSlimmingIncludeActiveLabel')}
+    <>
+      <SettingsBlock>
+        <DatabaseWarningSettingsView
+          warningThresholdDraft={warningThresholdDraft}
+          warningThresholdInvalid={warningThresholdInvalid}
+          warningSaving={warningSaving}
+          warningDisabled={warningDisabled}
+          warningCustomized={warningCustomized}
+          saveWarningThreshold={saveWarningThreshold}
+          persistWarningSettings={persistWarningSettings}
+          onThresholdChange={(value) => {
+            warningThresholdDirtyRef.current = true;
+            warningThresholdEditVersionRef.current += 1;
+            setWarningThresholdDraft(value);
+            setWarningThresholdInvalid(false);
+          }}
         />
+      </SettingsBlock>
 
-        <label
-          htmlFor="db-slimming-backup-enabled"
-          className="flex min-w-0 cursor-pointer flex-col gap-0.5"
-        >
-          <span className="text-12 text-[var(--settings-section-sublabel)]">
-            {t('settings.about.storage.dbSlimmingBackupLabel')}
-          </span>
-          <span className="truncate text-11 text-[var(--text-secondary)]">
-            {backupDirectory.selected && backupDirectory.displayPath
-              ? backupDirectory.displayPath
-              : t('settings.about.storage.dbSlimmingBackupDefaultLocation')}
-          </span>
-        </label>
-        {/* Read only when slimming runs: Checkbox, not Switch (DESIGN.md §4 Desktop settings controls). */}
-        <Checkbox data-setting-id={storageManagementCardSettings.aboutStorageDbSlimmingLabel.id}
-          id="db-slimming-backup-enabled"
-          checked={backupEnabled}
-          onChange={(event) => setBackupEnabled(event.currentTarget.checked)}
-          aria-label={t('settings.about.storage.dbSlimmingBackupLabel')}
-        />
-
-        {backupEnabled && (
-          <div className="col-span-2 flex justify-end gap-2">
-            {backupDirectory.selected && (
-              <CardButton
-                onClick={() => setBackupDirectory({ selected: false })}
-              >
-                {t('settings.about.storage.dbSlimmingUseDefaultDirectoryButton')}
-              </CardButton>
-            )}
-            <CardButton onClick={handleChooseBackupDirectory}>
-              {t('settings.about.storage.dbSlimmingChooseDirectoryButton')}
-            </CardButton>
-          </div>
+      <SettingsField
+        aria-busy={scanLoading}
+        title={<span id={storageManagementCardSettings.aboutStorageDbSlimmingLabel.targetId}>{t(storageManagementCardSettings.aboutStorageDbSlimmingLabel.titleKey)}</span>}
+        hint={t(storageManagementCardSettings.aboutStorageDbSlimmingLabel.descriptionKey)}
+        action={(
+          <Button data-setting-id={storageManagementCardSettings.aboutStorageDbSlimmingLabel.id}
+            variant="cta"
+            size="md"
+            className="gap-1.5"
+            onClick={handleScan}
+            loading={scanLoading}
+          >
+            {t('settings.about.storage.dbSlimmingScanButton')}
+          </Button>
         )}
-      </div>
+      >
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2.5 pt-1">
+          <label
+            htmlFor="db-slimming-archive-age"
+            className="text-12 text-[var(--settings-section-sublabel)]"
+          >
+            {t('settings.about.storage.dbSlimmingArchiveAgeLabel')}
+          </label>
+          <div className="flex items-center justify-self-end">
+            <Select data-setting-id={storageManagementCardSettings.aboutStorageDbSlimmingLabel.id}
+              id="db-slimming-archive-age"
+              size="compact"
+              width="sm"
+              value={String(archiveAge)}
+              onValueChange={handleArchiveAgeChange}
+              disabled={scanLoading}
+              label={t('settings.about.storage.dbSlimmingArchiveAgeLabel')}
+              options={DB_SLIMMING_ARCHIVE_AGE_OPTIONS.map((age) => ({
+                value: String(age),
+                label: t(
+                  age === '7-days'
+                    ? 'settings.about.storage.dbSlimmingArchiveAgeOption7Days'
+                    : `settings.about.storage.dbSlimmingArchiveAgeOption${age}`,
+                ),
+              }))}
+            />
+          </div>
 
-      {phase.kind === 'done' && (
-        <div className="flex flex-col gap-1.5 text-12 leading-[1.5] text-[var(--settings-section-sublabel)]">
-          {phase.result.status === 'completed' ? (
-            <>
-              <p>
-                {t('settings.about.storage.dbSlimmingResultCompleted', {
-                  size: formatBytes(phase.result.reclaimedBytes),
-                  messages: phase.result.messageCount,
-                  tasks:
-                    (phase.result.activeTaskCount ?? 0) +
-                    phase.result.deletedTaskCount +
-                    phase.result.archivedTaskCount,
-                })}
-              </p>
-              {phase.result.backupCreated && (
-                <div>
-                  <CardButton onClick={handleOpenBackup}>
-                    {t('settings.about.storage.dbSlimmingOpenBackupButton')}
-                  </CardButton>
-                </div>
+          <label
+            htmlFor="db-slimming-include-active"
+            className="flex min-w-0 cursor-pointer flex-col gap-0.5"
+          >
+            <span className="text-12 text-[var(--settings-section-sublabel)]">
+              {t('settings.about.storage.dbSlimmingIncludeActiveLabel')}
+            </span>
+            <span className="text-11 leading-[1.4] text-[var(--text-secondary)]">
+              {t('settings.about.storage.dbSlimmingIncludeActiveDescription')}
+            </span>
+          </label>
+          <Switch data-setting-id={storageManagementCardSettings.aboutStorageDbSlimmingLabel.id}
+            id="db-slimming-include-active"
+            className="justify-self-end"
+            checked={includeActiveTasks}
+            disabled={scanLoading}
+            onCheckedChange={(checked) => void handleIncludeActiveTasksChange(checked)}
+            aria-label={t('settings.about.storage.dbSlimmingIncludeActiveLabel')}
+          />
+
+          <label
+            htmlFor="db-slimming-backup-enabled"
+            className="flex min-w-0 cursor-pointer flex-col gap-0.5"
+          >
+            <span className="text-12 text-[var(--settings-section-sublabel)]">
+              {t('settings.about.storage.dbSlimmingBackupLabel')}
+            </span>
+            <span className="truncate text-11 text-[var(--text-secondary)]">
+              {backupDirectory.selected && backupDirectory.displayPath
+                ? backupDirectory.displayPath
+                : t('settings.about.storage.dbSlimmingBackupDefaultLocation')}
+            </span>
+          </label>
+          {/* Read only when slimming runs: Checkbox, not Switch (DESIGN.md §4 Desktop settings controls). */}
+          <Checkbox data-setting-id={storageManagementCardSettings.aboutStorageDbSlimmingLabel.id}
+            id="db-slimming-backup-enabled"
+            className="justify-self-end"
+            checked={backupEnabled}
+            onChange={(event) => setBackupEnabled(event.currentTarget.checked)}
+            aria-label={t('settings.about.storage.dbSlimmingBackupLabel')}
+          />
+
+          {backupEnabled && (
+            <div className="col-span-2 flex justify-end gap-2">
+              {backupDirectory.selected && (
+                <Button
+                  data-settings-search-action="Reset database slimming backup directory to default"
+                  variant="secondary"
+                  size="sm"
+                  compact
+                  onClick={() => setBackupDirectory({ selected: false })}
+                >
+                  {t('settings.about.storage.dbSlimmingUseDefaultDirectoryButton')}
+                </Button>
               )}
-            </>
-          ) : (
-            <p>
-              {t(`settings.about.storage.dbSlimmingFailure.${phase.result.reason}`, {
-                defaultValue: t('settings.about.storage.dbSlimmingFailure.unknown'),
-              })}
-            </p>
+              <Button
+                data-settings-search-action="Choose a custom backup directory for database slimming"
+                variant="secondary"
+                size="sm"
+                compact
+                onClick={handleChooseBackupDirectory}
+              >
+                {t('settings.about.storage.dbSlimmingChooseDirectoryButton')}
+              </Button>
+            </div>
           )}
         </div>
-      )}
 
-      <DatabaseCleanupDialog
-        scanLoading={scanLoading}
-        reportOpen={reportOpen}
-        executionLocked={executionLocked}
-        scanned={scanned}
-        insufficientSpace={insufficientSpace}
-        backupEnabled={backupEnabled}
-        onReportOpenChange={handleReportOpenChange}
-        onConfirm={handleSchedule}
-      />
+        {phase.kind === 'done' && (
+          <div className="flex flex-col gap-1.5 text-12 leading-[1.5] text-[var(--settings-section-sublabel)]">
+            {phase.result.status === 'completed' ? (
+              <>
+                <p>
+                  {t('settings.about.storage.dbSlimmingResultCompleted', {
+                    size: formatBytes(phase.result.reclaimedBytes),
+                    messages: phase.result.messageCount,
+                    tasks:
+                      (phase.result.activeTaskCount ?? 0) +
+                      phase.result.deletedTaskCount +
+                      phase.result.archivedTaskCount,
+                  })}
+                </p>
+                {phase.result.backupCreated && (
+                  <div>
+                    <Button
+                      data-settings-search-action="Open the database slimming backup file location"
+                      variant="secondary"
+                      size="sm"
+                      compact
+                      onClick={handleOpenBackup}
+                    >
+                      {t('settings.about.storage.dbSlimmingOpenBackupButton')}
+                    </Button>
+                  </div>
+                )}
+              </>
+            ) : (
+              <p>
+                {t(`settings.about.storage.dbSlimmingFailure.${phase.result.reason}`, {
+                  defaultValue: t('settings.about.storage.dbSlimmingFailure.unknown'),
+                })}
+              </p>
+            )}
+          </div>
+        )}
 
-      <DatabaseWarningSettingsView
-        warningThresholdDraft={warningThresholdDraft}
-        warningThresholdInvalid={warningThresholdInvalid}
-        warningSaving={warningSaving}
-        warningDisabled={warningDisabled}
-        warningCustomized={warningCustomized}
-        saveWarningThreshold={saveWarningThreshold}
-        persistWarningSettings={persistWarningSettings}
-        onThresholdChange={(value) => {
-          warningThresholdDirtyRef.current = true;
-          warningThresholdEditVersionRef.current += 1;
-          setWarningThresholdDraft(value);
-          setWarningThresholdInvalid(false);
-        }}
-      />
-    </SettingsField>
+        <DatabaseCleanupDialog
+          scanLoading={scanLoading}
+          reportOpen={reportOpen}
+          executionLocked={executionLocked}
+          scanned={scanned}
+          insufficientSpace={insufficientSpace}
+          backupEnabled={backupEnabled}
+          onReportOpenChange={handleReportOpenChange}
+          onConfirm={handleSchedule}
+        />
+      </SettingsField>
+    </>
   );
 }
 
@@ -1281,39 +1506,6 @@ function ReportLine({ visible, text }: { visible: boolean; text: string }) {
   return <p className="text-12 leading-[1.5] text-[var(--settings-section-sublabel)]">{text}</p>;
 }
 
-function CardButton({
-  children,
-  onClick,
-  emphasis = false,
-  danger = false,
-  disabled = false,
-  busy = false,
-}: {
-  children: React.ReactNode;
-  onClick: () => void;
-  emphasis?: boolean;
-  /** Irreversible clears use the danger tone (CONTROLS decision 4). */
-  danger?: boolean;
-  disabled?: boolean;
-  busy?: boolean;
-}) {
-  return (
-    <Button data-settings-search-action="Run the labeled storage cleanup or folder action"
-      variant={emphasis ? 'cta' : 'secondary'}
-      tone={danger ? 'danger' : 'default'}
-      size="sm"
-      compact
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      aria-busy={busy || undefined}
-    >
-      {children}
-    </Button>
-  );
-}
-
-
 export function DatabaseWarningSettingsView({
   warningThresholdDraft,
   warningThresholdInvalid,
@@ -1337,7 +1529,7 @@ export function DatabaseWarningSettingsView({
   return (
     <div
       id={storageManagementCardSettings.aboutStorageDbSizeWarningThresholdLabel.targetId}
-      className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 rounded-lg border border-[var(--settings-theme-card-border)] px-3 py-2.5"
+      className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-3"
     >
       <FormField
         id="db-size-warning-threshold"
