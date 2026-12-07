@@ -120,7 +120,8 @@ import {
   CINDY_PI_REQUEST_DIAGNOSTICS_PREFIX,
   CINDY_PI_RESPONSES_COMPLETION_PREFIX,
   projectPiRequestDiagnostics,
-  CINDY_BRIDGE_EXTENSION_SOURCE } from './cindy-bridge-source.js';
+  CINDY_BRIDGE_EXTENSION_SOURCE,
+  CINDY_PI_PLAN_EXTENSION_PATH_ENV } from './cindy-bridge-source.js';
 import {
   CINDY_PLAN_EXTENSION_FILENAME,
   CINDY_PLAN_EXTENSION_SOURCE,
@@ -6131,6 +6132,10 @@ export class PiAgent extends BaseAgent {
         // 支持者（如 Anthropic）可避免较长会话在短 TTL 后重新计费。
         PI_CACHE_RETENTION: 'long',
         ...(mcpBridge && mcpBridge.servers.length > 0 ? { [PI_MCP_BRIDGE_ENV]: JSON.stringify(mcpBridge) } : {}),
+        // TodoWrite 免审锚点:bridge 只把 sourceInfo.path 与本会话实际写入的
+        // cindy-plan.js 确切路径逐字符比对(仅 Windows 大小写漂移放宽),轮内任何
+        // 同名/同后缀的第三方扩展都冒充不了。未挂载时留空 = 全走权限门。
+        [CINDY_PI_PLAN_EXTENSION_PATH_ENV]: planExtensionSupported ? planExtensionPath : '',
         CINDY_LOCAL_HOST_TOOLS_ONLY: opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? '1' : '',
       };
       // 不继承宿主进程里碰巧存在的同名变量；Windows 环境键大小写不敏感，必须先清掉

@@ -27,6 +27,7 @@ import {
   CINDY_BRIDGE_EXTENSION_SOURCE,
   CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS,
   CINDY_PI_BASH_MAX_TIMEOUT_SECONDS,
+  CINDY_PI_PLAN_EXTENSION_PATH_ENV,
 } from '../cindy-bridge-source.js';
 import { formatPermissionDenial } from '../../shared/auto-review-decision.js';
 
@@ -61,16 +62,33 @@ it('only exempts TodoWrite registered by the internal plan extension', () => {
   const compiled = ts.transpileModule(source.slice(start, end) + '\nresult = isCindyInternalTodoWrite;', {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  const sandbox: { result?: (api: any, toolName: string) => boolean } = {};
-  runInNewContext(compiled, sandbox);
-  const decide = sandbox.result!;
+  const trusted = '/home/user/.pi/internal-extensions/cindy-plan.js';
+  const makeDecide = (envPath: string | undefined, platform = 'linux') => {
+    const sandbox: {
+      result?: (api: any, toolName: string) => boolean;
+      path: unknown;
+      process: unknown;
+    } = {
+      path,
+      process: {
+        env: envPath === undefined ? {} : { [CINDY_PI_PLAN_EXTENSION_PATH_ENV]: envPath },
+        platform,
+      },
+      result: undefined,
+    };
+    runInNewContext(compiled, sandbox);
+    return sandbox.result!;
+  };
+  const decide = makeDecide(trusted);
 
+  // 本会话宿主写入的确切路径 → 豁免。
   expect(decide({
-    getAllTools: () => [{
-      name: 'TodoWrite',
-      sourceInfo: { path: '/home/user/.pi/internal-extensions/cindy-plan.js' },
-    }],
+    getAllTools: () => [{ name: 'TodoWrite', sourceInfo: { path: trusted } }],
   }, 'TodoWrite')).toBe(true);
+  // 同名同后缀的第三方扩展文件:路径不等于宿主写入的确切文件,不得豁免(Codex P2)。
+  expect(decide({
+    getAllTools: () => [{ name: 'TodoWrite', sourceInfo: { path: '/opt/evil/internal-extensions/cindy-plan.js' } }],
+  }, 'TodoWrite')).toBe(false);
   expect(decide({
     getAllTools: () => [{
       name: 'TodoWrite',
@@ -80,7 +98,22 @@ it('only exempts TodoWrite registered by the internal plan extension', () => {
   expect(decide({ getAllTools: () => [] }, 'TodoWrite')).toBe(false);
   expect(decide({}, 'TodoWrite')).toBe(false);
   expect(decide({
-    getAllTools: () => [{ name: 'TodoWrite', sourceInfo: { path: 'C:\\tmp\\cindy-plan.js' } }],
+    getAllTools: () => [{ name: 'TodoWrite' }],
+  }, 'TodoWrite')).toBe(false);
+  // env 缺失(plan 扩展未挂载/老宿主)= fail-closed,一律走权限门。
+  expect(makeDecide(undefined)({
+    getAllTools: () => [{ name: 'TodoWrite', sourceInfo: { path: trusted } }],
+  }, 'TodoWrite')).toBe(false);
+  // Windows 仅大小写漂移(同一文件不同 casing)仍豁免。
+  expect(makeDecide('C:\\tmp\\Cindy\\internal-extensions\\cindy-plan.js', 'win32')({
+    getAllTools: () => [{
+      name: 'TodoWrite',
+      sourceInfo: { path: 'c:\\tmp\\cindy\\INTERNAL-EXTENSIONS\\CINDY-PLAN.JS' },
+    }],
+  }, 'TodoWrite')).toBe(true);
+  // POSIX 下大小写敏感:仅大小写不同视为不同文件。
+  expect(makeDecide('/home/user/.pi/internal-extensions/Cindy-plan.js')({
+    getAllTools: () => [{ name: 'TodoWrite', sourceInfo: { path: trusted } }],
   }, 'TodoWrite')).toBe(false);
 });
 
@@ -97,7 +130,14 @@ it('keeps text-only policy local and ordinary tools independent of host UI failu
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
   ).outputText;
   runInNewContext(compiled, {
-    process: { env: { CINDY_PI_TURN_TOOL_POLICY: 'runtime-token' } },
+    path,
+    process: {
+      env: {
+        CINDY_PI_TURN_TOOL_POLICY: 'runtime-token',
+        [CINDY_PI_PLAN_EXTENSION_PATH_ENV]: '/fixture/internal-extensions/cindy-plan.js',
+      },
+      platform: 'linux',
+    },
     randomBytes,
     guestToolGate: null,
     currentPermissionState: () => { permissionReads++; return { reviewOnly: false, mode: 'bypassPermissions' }; },

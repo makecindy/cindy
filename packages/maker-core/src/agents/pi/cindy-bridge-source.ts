@@ -50,7 +50,7 @@ import { projectPiPackageCommandDiagnostic, projectPiManagedCommandFailure } fro
 import { shellInputRedirectionParserSource } from "../shared/shell-input-redirections.js";
 import { PI_SUBAGENT_TOOL_NAME } from "@cindy/maker-shared/agent-task";
 import { CINDY_SUBAGENT_TOOL_NAME } from "./cindy-subagent-source.js";
-import { CINDY_PLAN_EXTENSION_FILENAME, CINDY_TODO_WRITE_TOOL_NAME } from "./cindy-plan-source.js";
+import { CINDY_TODO_WRITE_TOOL_NAME } from "./cindy-plan-source.js";
 import { PI_NATIVE_SUBAGENT_CALL_ENTRY, piRetryActiveBranch } from "./session-tree.js";
 
 const SHELL_INPUT_REDIRECTION_PARSER_SOURCE = shellInputRedirectionParserSource();
@@ -76,6 +76,8 @@ export const CINDY_PI_TEXT_ONLY_READY_PREFIX = 'cindy:text-only-ready:';
 export const CINDY_PI_TEXT_ONLY_CLOSED_PREFIX = 'cindy:text-only-unavailable:';
 export const CINDY_PI_REQUEST_DIAGNOSTICS_PREFIX = 'cindy:provider-request:';
 export const CINDY_PI_RESPONSES_COMPLETION_PREFIX = 'cindy:responses-completed:';
+/** TodoWrite 免审的可信锚点:startSession 注入本会话实际写入的 cindy-plan.js 确切路径。 */
+export const CINDY_PI_PLAN_EXTENSION_PATH_ENV = 'CINDY_PI_PLAN_EXTENSION_PATH';
 
 /** Shared with the generated bridge: only bounded counts and known effort names may enter logs. */
 export function projectPiRequestDiagnostics(value: unknown): Record<string, number | string | null> {
@@ -2141,10 +2143,19 @@ async function runtimeModelControl(ctx: any, input: any): Promise<any> {
 function isCindyInternalTodoWrite(piApi: any, toolName: string): boolean {
   if (toolName !== ${JSON.stringify(CINDY_TODO_WRITE_TOOL_NAME)}) return false;
   try {
+    // 可信锚点在宿主:startSession 把本会话 configHome 下实际写入的 cindy-plan.js
+    // 确切路径放进 spawn env。比对 sourceInfo.path 必须与它逐字符一致(Windows 上
+    // 仅大小写漂移放宽),任何「同目录同名/同后缀」的第三方扩展文件都过不了;
+    // env 缺失(plan 扩展未挂载/老宿主)时整体不豁免,fail-closed。
+    const trustedPath = process.env[${JSON.stringify(CINDY_PI_PLAN_EXTENSION_PATH_ENV)}] || '';
+    if (!trustedPath) return false;
     const tool = piApi.getAllTools?.().find((entry: any) => entry?.name === toolName);
     const sourcePath = tool?.sourceInfo?.path;
-    return typeof sourcePath === 'string'
-      && /(^|[\\/])internal-extensions[\\/]${CINDY_PLAN_EXTENSION_FILENAME.replace('.', '\\.')}$/.test(sourcePath);
+    if (typeof sourcePath !== 'string' || sourcePath.length === 0) return false;
+    const trusted = path.resolve(trustedPath);
+    const loaded = path.resolve(sourcePath);
+    const fold = process.platform === 'win32';
+    return (fold ? trusted.toLowerCase() : trusted) === (fold ? loaded.toLowerCase() : loaded);
   } catch {
     return false;
   }
