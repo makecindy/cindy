@@ -9521,7 +9521,8 @@
         "composer": "Composer & Model",
         "workspace": "Workspace & Panels",
         "document": "Documents & Editing",
-        "browser": "Built-in Browser"
+        "browser": "Built-in Browser",
+        "companions": "Buddies"
       },
       "conflictBar": {
         "message": "“{{combo}}” is already assigned to “{{name}}”.",
@@ -9561,6 +9562,30 @@
           "label": "Message send shortcut",
           "description": "Choose between Enter and Mod+Enter to send messages in General settings"
         }
+      },
+      "cheatsheetButton": "Cheatsheet",
+      "clearBinding": "Clear shortcut",
+      "customizedBadge": "Customized",
+      "recordingHint": "Esc cancel · ⌫ clear",
+      "recordingHintUnset": "Esc cancel",
+      "recordingWaitKey": "Press key…",
+      "emptyFilterReset": "Clear filters",
+      "captureSearch": {
+        "enable": "Filter by pressing a shortcut",
+        "active": "Listening for shortcut (Esc to cancel)",
+        "placeholder": "Press any shortcut to filter (Esc to cancel)…"
+      },
+      "unsetGroup": {
+        "expand": "{{count}} unset commands",
+        "collapse": "Hide unset commands",
+        "hint": "Optional"
+      },
+      "jumpNav": {
+        "aria": "Jump to shortcut group"
+      },
+      "resetAllConfirm": {
+        "title": "Reset all shortcuts to defaults?",
+        "description": "This restores {{count}} customized shortcuts to their default key combinations."
       }
     },
     "ghosts": {

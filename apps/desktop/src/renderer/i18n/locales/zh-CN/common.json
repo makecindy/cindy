@@ -9460,7 +9460,8 @@
         "composer": "输入框与模型",
         "workspace": "工作区与面板",
         "document": "文档与编辑",
-        "browser": "内置浏览器"
+        "browser": "内置浏览器",
+        "companions": "伙伴直达"
       },
       "conflictBar": {
         "message": "「{{combo}}」当前已绑定给「{{name}}」",
@@ -9500,6 +9501,30 @@
           "label": "消息发送快捷键",
           "description": "在通用设置中选择按 Enter 或组合键发送消息"
         }
+      },
+      "cheatsheetButton": "速查表",
+      "clearBinding": "清除绑定",
+      "customizedBadge": "已自定义",
+      "recordingHint": "Esc 取消 · ⌫ 清除",
+      "recordingHintUnset": "Esc 取消",
+      "recordingWaitKey": "继续按键…",
+      "emptyFilterReset": "清除筛选",
+      "captureSearch": {
+        "enable": "按键查键：按下组合键直接筛选",
+        "active": "正在监听按键（按 Esc 退出）",
+        "placeholder": "按下任意组合键直接定位（Esc 退出）…"
+      },
+      "unsetGroup": {
+        "expand": "还有 {{count}} 项未设置命令",
+        "collapse": "收起未设置命令",
+        "hint": "按需配置"
+      },
+      "jumpNav": {
+        "aria": "快速跳转快捷键分组"
+      },
+      "resetAllConfirm": {
+        "title": "恢复全部默认快捷键？",
+        "description": "这会还原已自定义的 {{count}} 项快捷键，恢复为默认组合。"
       }
     },
     "ghosts": {

@@ -9460,7 +9460,8 @@
         "composer": "入力欄とモデル",
         "workspace": "ワークスペースとパネル",
         "document": "ドキュメントと編集",
-        "browser": "内蔵ブラウザ"
+        "browser": "内蔵ブラウザ",
+        "companions": "仲間への直接移動"
       },
       "conflictBar": {
         "message": "「{{combo}}」はすでに「{{name}}」に割り当てられています。",
@@ -9500,6 +9501,30 @@
           "label": "メッセージ送信ショートカット",
           "description": "一般設定で Enter または修飾キー付き Enter による送信を選びます"
         }
+      },
+      "cheatsheetButton": "一覧表",
+      "clearBinding": "割り当てを解除",
+      "customizedBadge": "カスタム済み",
+      "recordingHint": "Esc キャンセル · ⌫ 解除",
+      "recordingHintUnset": "Esc キャンセル",
+      "recordingWaitKey": "キーを入力…",
+      "emptyFilterReset": "フィルターを解除",
+      "captureSearch": {
+        "enable": "キー入力で絞り込み",
+        "active": "キー入力を待機中（Esc で終了）",
+        "placeholder": "ショートカットを押して絞り込み（Esc で終了）…"
+      },
+      "unsetGroup": {
+        "expand": "未設定のコマンド（{{count}}件）を表示",
+        "collapse": "未設定のコマンドを折りたたむ",
+        "hint": "任意"
+      },
+      "jumpNav": {
+        "aria": "ショートカットグループへ移動"
+      },
+      "resetAllConfirm": {
+        "title": "すべてのショートカットをデフォルトに戻しますか？",
+        "description": "カスタマイズした {{count}} 件のショートカットが初期設定に戻ります。"
       }
     },
     "ghosts": {

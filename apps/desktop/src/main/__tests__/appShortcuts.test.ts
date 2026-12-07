@@ -11,14 +11,18 @@ import {
   findYieldedAppShortcutReason,
   formatAppShortcutCombo,
   getAppShortcutDefinition,
+  getAppShortcutSearchText,
   getEffectiveAppShortcuts,
   isAppShortcutAvailableOnPlatform,
   isAppShortcutComboBindable,
+  isAppShortcutModifierCode,
   matchesElectronInput,
   matchesKeyboardEvent,
   normalizeAppShortcutCombo,
   normalizeAppShortcutOverrides,
   SWITCH_SESSION_SHORTCUT_IDS,
+  tokenizeAppShortcutCombo,
+  tokenizeAppShortcutModifiers,
   type AppShortcutCombo,
 } from '../../shared/appShortcuts';
 import { isMacReservedShortcut, isWindowsReservedShortcut } from '../../shared/keyboardReserved';
@@ -548,5 +552,48 @@ describe('expanded desktop shortcuts & backward compatibility', () => {
     const upgraded = getEffectiveAppShortcuts({ 'toggle-sidebar': cmdDot }, 'darwin');
     expect(upgraded.get('toggle-sidebar')).toEqual([cmdDot]);
     expect(upgraded.get('open-model-picker')).toEqual([]);
+  });
+
+  it('tokenizes combos into discrete keycaps and exposes typable search aliases on macOS and Windows', () => {
+    const macDelete = combo('Backspace', { meta: true, shift: true });
+    expect(tokenizeAppShortcutCombo(macDelete, 'darwin')).toEqual([
+      { label: '⇧', isSymbol: true },
+      { label: '⌘', isSymbol: true },
+      { label: '⌫', isSymbol: true },
+    ]);
+    expect(tokenizeAppShortcutCombo(combo('KeyP', { ctrl: true, shift: true }), 'win32')).toEqual([
+      { label: 'Ctrl', isSymbol: false },
+      { label: 'Shift', isSymbol: false },
+      { label: 'P', isSymbol: false },
+    ]);
+
+    const macSearch = getAppShortcutSearchText(combo('KeyK', { meta: true }), 'darwin').toLowerCase();
+    expect(macSearch).toContain('⌘k');
+    expect(macSearch).toContain('cmd');
+    expect(macSearch).toContain('command');
+    expect(macSearch).toContain('k');
+
+    const optUpSearch = getAppShortcutSearchText(combo('ArrowUp', { alt: true }), 'darwin').toLowerCase();
+    expect(optUpSearch).toContain('opt');
+    expect(optUpSearch).toContain('option');
+    expect(optUpSearch).toContain('up');
+
+    expect(
+      tokenizeAppShortcutModifiers({ ctrl: true, alt: false, shift: true, meta: true }, 'darwin'),
+    ).toEqual([
+      { label: '⌃', isSymbol: true },
+      { label: '⇧', isSymbol: true },
+      { label: '⌘', isSymbol: true },
+    ]);
+    expect(getAppShortcutSearchText(combo('Backquote', { ctrl: true }), 'darwin').toLowerCase()).toContain(
+      'backtick',
+    );
+    expect(getAppShortcutSearchText(combo('Home', { ctrl: true }), 'win32').toLowerCase()).toContain(
+      'home',
+    );
+
+    expect(isAppShortcutModifierCode('MetaLeft')).toBe(true);
+    expect(isAppShortcutModifierCode('ShiftRight')).toBe(true);
+    expect(isAppShortcutModifierCode('KeyK')).toBe(false);
   });
 });

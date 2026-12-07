@@ -9460,7 +9460,8 @@
         "composer": "輸入框與模型",
         "workspace": "工作區與面板",
         "document": "文件與編輯",
-        "browser": "內建瀏覽器"
+        "browser": "內建瀏覽器",
+        "companions": "夥伴直達"
       },
       "conflictBar": {
         "message": "「{{combo}}」目前是「{{name}}」的快速鍵",
@@ -9500,6 +9501,30 @@
           "label": "訊息傳送快速鍵",
           "description": "在一般設定中選擇按 Enter 或組合鍵傳送訊息"
         }
+      },
+      "cheatsheetButton": "速查表",
+      "clearBinding": "清除綁定",
+      "customizedBadge": "已自訂",
+      "recordingHint": "Esc 取消 · ⌫ 清除",
+      "recordingHintUnset": "Esc 取消",
+      "recordingWaitKey": "繼續按鍵…",
+      "emptyFilterReset": "清除篩選",
+      "captureSearch": {
+        "enable": "按鍵查鍵：按下組合鍵直接篩選",
+        "active": "正在監聽按鍵（按 Esc 離開）",
+        "placeholder": "按下任意組合鍵直接定位（Esc 離開）…"
+      },
+      "unsetGroup": {
+        "expand": "還有 {{count}} 項未設定命令",
+        "collapse": "收合未設定命令",
+        "hint": "按需設定"
+      },
+      "jumpNav": {
+        "aria": "快速跳轉快速鍵分組"
+      },
+      "resetAllConfirm": {
+        "title": "恢復全部預設快速鍵？",
+        "description": "這會還原已自訂的 {{count}} 項快速鍵，恢復為預設組合。"
       }
     },
     "ghosts": {

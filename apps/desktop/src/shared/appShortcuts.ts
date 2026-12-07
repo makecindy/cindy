@@ -1120,28 +1120,92 @@ const DISPLAY_KEY_LABELS: Record<string, string> = {
   Numpad0: 'Num 0',
 };
 
+export interface ShortcutKeyToken {
+  label: string;
+  isSymbol: boolean;
+}
+
+export type AppShortcutModifiers = Pick<AppShortcutCombo, 'ctrl' | 'alt' | 'shift' | 'meta'>;
+
+const SYMBOL_KEY_LABELS = new Set(['⌃', '⌥', '⇧', '⌘', '⌫', '↑', '↓', '←', '→']);
+
+/** 修饰键逐键拆分: 供完整组合键与录制态实时修饰键回显共享单一事实来源。 */
+export function tokenizeAppShortcutModifiers(
+  modifiers: AppShortcutModifiers,
+  platform: string,
+): ShortcutKeyToken[] {
+  const isMac = platform === 'darwin';
+  const defs: ReadonlyArray<[boolean, string]> = isMac
+    ? [
+        [modifiers.ctrl, '⌃'],
+        [modifiers.alt, '⌥'],
+        [modifiers.shift, '⇧'],
+        [modifiers.meta, '⌘'],
+      ]
+    : [
+        [modifiers.ctrl, 'Ctrl'],
+        [modifiers.alt, 'Alt'],
+        [modifiers.shift, 'Shift'],
+        [modifiers.meta, 'Meta'],
+      ];
+  return defs.filter(([active]) => active).map(([, label]) => ({ label, isSymbol: isMac }));
+}
+
+/** 拆分为逐键渲染单元: 供独立物理键帽组件和纯文本格式化共享单一事实来源。 */
+export function tokenizeAppShortcutCombo(
+  comboValue: AppShortcutCombo,
+  platform: string,
+): ShortcutKeyToken[] {
+  const keyLabel = displayKeyForCode(comboValue.code, comboValue.key, platform);
+  return [
+    ...tokenizeAppShortcutModifiers(comboValue, platform),
+    { label: keyLabel, isSymbol: SYMBOL_KEY_LABELS.has(keyLabel) },
+  ];
+}
+
 /**
  * 跨平台显示格式化: mac 用 ⌃⌥⇧⌘ 无分隔符 (Apple 惯例顺序), 其它平台
  * Ctrl+Alt+Shift+Meta+Key。与 RolePillDropdown 既有的 '⌘N' / 'Ctrl+N' 呈现一致。
  */
 export function formatAppShortcutCombo(comboValue: AppShortcutCombo, platform: string): string {
-  const keyLabel = displayKeyForCode(comboValue.code, comboValue.key, platform);
-  if (platform === 'darwin') {
-    const parts: string[] = [];
-    if (comboValue.ctrl) parts.push('⌃');
-    if (comboValue.alt) parts.push('⌥');
-    if (comboValue.shift) parts.push('⇧');
-    if (comboValue.meta) parts.push('⌘');
-    parts.push(keyLabel);
-    return parts.join('');
-  }
-  const parts: string[] = [];
-  if (comboValue.ctrl) parts.push('Ctrl');
-  if (comboValue.alt) parts.push('Alt');
-  if (comboValue.shift) parts.push('Shift');
-  if (comboValue.meta) parts.push('Meta');
-  parts.push(keyLabel);
-  return parts.join('+');
+  const labels = tokenizeAppShortcutCombo(comboValue, platform).map((token) => token.label);
+  return platform === 'darwin' ? labels.join('') : labels.join('+');
+}
+
+/** 非显式 code 名的额外检索别名（code 本体已由 getAppShortcutSearchText 直接纳入）。 */
+const CODE_SEARCH_ALIASES: Record<string, string> = {
+  Period: 'dot',
+  Backquote: 'backtick',
+  Equal: '+ plus',
+  Enter: 'return',
+  Escape: 'esc',
+  Backspace: 'delete',
+  Delete: 'del',
+  PageUp: 'pgup',
+  PageDown: 'pgdn',
+  NumpadAdd: 'num+ +',
+  NumpadSubtract: 'num- -',
+  Numpad0: 'num0 0',
+};
+
+/**
+ * 生成可检索的快捷键文本: 除平台展示文本外补齐可键盘输入的修饰键与按键别名
+ * (如 macOS 下输入 cmd / command / opt / option / shift / ctrl 均可命中 ⌘/⌥/⇧/⌃)。
+ */
+export function getAppShortcutSearchText(comboValue: AppShortcutCombo, platform: string): string {
+  const parts: string[] = [
+    formatAppShortcutCombo(comboValue, platform),
+    displayKeyForCode(comboValue.code, comboValue.key, platform),
+  ];
+  // KeyX / DigitN 的前缀 "key" 含字母 k，会污染单字母检索（如 "cmd k" 误中 KeyB），仅纳入非前缀键名。
+  if (!/^(?:Key|Digit)/.test(comboValue.code)) parts.push(comboValue.code);
+  if (comboValue.meta) parts.push('cmd command meta super win ⌘');
+  if (comboValue.ctrl) parts.push('ctrl control ⌃');
+  if (comboValue.alt) parts.push('alt opt option ⌥');
+  if (comboValue.shift) parts.push('shift ⇧');
+  const alias = CODE_SEARCH_ALIASES[comboValue.code];
+  if (alias) parts.push(alias);
+  return parts.join(' ');
 }
 
 function displayKeyForCode(code: string, key?: string, platform?: string): string {
@@ -1174,6 +1238,10 @@ const MODIFIER_CODES = new Set([
   'FnLock',
   'CapsLock',
 ]);
+
+export function isAppShortcutModifierCode(code: string): boolean {
+  return MODIFIER_CODES.has(code);
+}
 
 /** 设置页录制用: 纯修饰键事件返回 null (等用户按出主键)。 */
 export function createAppShortcutComboFromEvent(event: {

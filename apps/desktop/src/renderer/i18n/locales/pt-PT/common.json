@@ -9617,7 +9617,8 @@
         "composer": "Caixa de mensagem e modelo",
         "workspace": "Espaço de trabalho e painéis",
         "document": "Documentos e edição",
-        "browser": "Navegador integrado"
+        "browser": "Navegador integrado",
+        "companions": "Amigos"
       },
       "conflictBar": {
         "message": "«{{combo}}» já está atribuído a «{{name}}».",
@@ -9657,6 +9658,30 @@
           "label": "Atalho de envio de mensagem",
           "description": "Escolha entre Enter e Mod+Enter nas definições gerais"
         }
+      },
+      "cheatsheetButton": "Guia rápido",
+      "clearBinding": "Limpar atalho",
+      "customizedBadge": "Personalizado",
+      "recordingHint": "Esc cancelar · ⌫ limpar",
+      "recordingHintUnset": "Esc cancelar",
+      "recordingWaitKey": "Prima a tecla…",
+      "emptyFilterReset": "Limpar filtros",
+      "captureSearch": {
+        "enable": "Filtrar ao premir um atalho",
+        "active": "A aguardar atalho (Esc para cancelar)",
+        "placeholder": "Prima qualquer atalho para filtrar (Esc para cancelar)…"
+      },
+      "unsetGroup": {
+        "expand": "{{count}} comandos por definir",
+        "collapse": "Ocultar comandos por definir",
+        "hint": "Opcional"
+      },
+      "jumpNav": {
+        "aria": "Ir para o grupo de atalhos"
+      },
+      "resetAllConfirm": {
+        "title": "Repor todos os atalhos predefinidos?",
+        "description": "Isto repõe {{count}} atalhos personalizados para a combinação predefinida."
       }
     },
     "ghosts": {

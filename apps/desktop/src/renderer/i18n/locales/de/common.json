@@ -9522,7 +9522,8 @@
         "composer": "Eingabefeld & Modell",
         "workspace": "Arbeitsbereich & Bereiche",
         "document": "Dokumente & Bearbeitung",
-        "browser": "Integrierter Browser"
+        "browser": "Integrierter Browser",
+        "companions": "Freunde"
       },
       "conflictBar": {
         "message": "„{{combo}}“ ist bereits „{{name}}“ zugewiesen.",
@@ -9562,6 +9563,30 @@
           "label": "Tastenkürzel zum Senden",
           "description": "In den allgemeinen Einstellungen zwischen Enter und Mod+Enter wählen"
         }
+      },
+      "cheatsheetButton": "Übersicht",
+      "clearBinding": "Belegung entfernen",
+      "customizedBadge": "Angepasst",
+      "recordingHint": "Esc abbrechen · ⌫ entfernen",
+      "recordingHintUnset": "Esc abbrechen",
+      "recordingWaitKey": "Taste drücken…",
+      "emptyFilterReset": "Filter zurücksetzen",
+      "captureSearch": {
+        "enable": "Per Tastenkombination filtern",
+        "active": "Warte auf Tastenkombination (Esc zum Beenden)",
+        "placeholder": "Tastenkombination zum Filtern drücken (Esc zum Beenden)…"
+      },
+      "unsetGroup": {
+        "expand": "{{count}} nicht belegte Befehle anzeigen",
+        "collapse": "Nicht belegte Befehle ausblenden",
+        "hint": "Optional"
+      },
+      "jumpNav": {
+        "aria": "Zu Tastenkürzel-Gruppe springen"
+      },
+      "resetAllConfirm": {
+        "title": "Alle Tastenkürzel zurücksetzen?",
+        "description": "Dadurch werden {{count}} angepasste Tastenkürzel auf die Standardbelegung zurückgesetzt."
       }
     },
     "ghosts": {
