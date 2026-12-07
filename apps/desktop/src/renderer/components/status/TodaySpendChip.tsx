@@ -2176,6 +2176,7 @@ export function TodaySpendChip({
       className={cn('inline-flex items-center gap-3', collapsed ? 'h-5 min-w-0 max-w-full' : 'min-h-7 min-w-0 max-w-full')}
       onMouseEnter={refreshCodexRateLimits}
       onFocusCapture={(event) => {
+        if (quotaPopoverRestoringFocusRef.current) return;
         if (event.target === quotaPopoverTriggerRef.current) refreshCodexRateLimits();
       }}
     >

@@ -645,6 +645,67 @@ it('restores keyboard focus to the trigger when collapsing', async () => {
   expect(document.activeElement).toBe(trigger);
 });
 
+// #14774 Codex 12:48Z finding / unit: the restoration focus (direct click and the
+// cross-window synchronized collapse alike) dispatches focus through the row's
+// onFocusCapture with target === trigger. Capture runs BEFORE the trigger's bubble
+// guard, so an unguarded capture refresh starts a native quota read for a collapse
+// the user made to see LESS. Smallest failing input: focus on the collapse control
+// (so the restore actually moves focus onto the trigger), collapse — directly and
+// via a storage event — and count the refreshes.
+it('收起归还焦点（直点与同步）不触发额度刷新，真实聚焦仍刷新', async () => {
+  localStorage.setItem('usageChip.collapsed', 'false');
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const trigger = screen.getByTestId('task-usage-trigger');
+  // Direct path: focus sits on the collapse control, clicking collapses and
+  // programmatically hands focus to the trigger.
+  const collapseButton = screen.getByTestId('task-usage-collapse');
+  collapseButton.focus();
+  await act(async () => { fireEvent.click(collapseButton); });
+  expect(document.activeElement).toBe(trigger);
+  expect(mocks.refreshCodexRateLimits).not.toHaveBeenCalled();
+
+  // Synchronized path: a peer window re-expands, this window focuses the fresh
+  // collapse control, then the peer collapses again. Peer writes carry both the
+  // value and a newer revision (bare value events are rejected by the gate), so
+  // replay the same storage-event pair the production flow delivers.
+  const expandRev = `${Date.now() + 10}-peer0001-1`;
+  await act(async () => {
+    localStorage.setItem('usageChip.collapsed', 'false');
+    localStorage.setItem('usageChip.collapsed.rev', expandRev);
+    fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed.rev', newValue: expandRev }));
+  });
+  const resurfacedCollapseButton = screen.getByTestId('task-usage-collapse');
+  const collapseRev = `${Date.now() + 20}-peer0001-2`;
+  await act(async () => {
+    resurfacedCollapseButton.focus();
+    localStorage.setItem('usageChip.collapsed', 'true');
+    localStorage.setItem('usageChip.collapsed.rev', collapseRev);
+    fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed.rev', newValue: collapseRev }));
+  });
+  expect(document.activeElement).toBe(trigger);
+  expect(mocks.refreshCodexRateLimits).not.toHaveBeenCalled();
+
+  // Contrast: a genuine keyboard focus on the trigger still starts the read —
+  // the guard must not mute the real focus path.
+  act(() => { trigger.blur(); });
+  trigger.focus();
+  expect(mocks.refreshCodexRateLimits).toHaveBeenCalledTimes(1);
+});
+
+// Same finding, unsupported quota source: the Claude subscription chip has no Codex
+// quota to refresh (the hook is disabled), so the restoration must not issue the
+// shared read call at all — not even the no-op it would collapse into.
+it('不读 Codex 额度的形态在收起归还焦点时不发起全局额度读取', async () => {
+  localStorage.setItem('usageChip.collapsed', 'false');
+  renderClaudeSubscriptionChip();
+  const collapseButton = screen.getByTestId('task-usage-collapse');
+  collapseButton.focus();
+  await act(async () => { fireEvent.click(collapseButton); });
+  expect(document.activeElement).toBe(screen.getByTestId('task-usage-trigger'));
+  expect(mocks.refreshCodexRateLimits).not.toHaveBeenCalled();
+});
+
 // #14774 Codex follow-up / unit: the synchronized focus transfer has no popover close
 // to consume the focus-ownership flag the way the direct path does (close →
 // restoreQuotaPopoverFocus). Smallest failing sequence: synchronized collapse restores
