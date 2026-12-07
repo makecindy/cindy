@@ -13,7 +13,7 @@ import { isAnnotationBurnInError, materializeAnnotatedAttachmentsForSend } from 
 import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
 import { setBotGroupOutboxAttachmentUrls } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
-import { isExplicitBotGroupOutboxSubmission } from '../../../shared/botGroupOutboxStorage';
+import { isExplicitBotGroupOutboxSubmission, requiresBotGroupOutboxManualRetry } from '../../../shared/botGroupOutboxStorage';
 import type { BotGroupOutboxStoredEntry, BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult, BotGroupOutboxExecution } from '../../../shared/botGroupOutboxStorage';
 import type {
   BotGroupAttachment,
@@ -209,7 +209,8 @@ const pauseAuthControls = (epochs: ReadonlyMap<OutboxAuthControl, number>): bool
 const resumeAuthControls = () => { for (const control of authControls) control.resume(); };
 
 const waitingForSend = (entry: BotGroupOutboxEntry) =>
-  entry.status !== 'sent' && (!hostOwnsOutbox || entry.status === 'sending') && !entry.editHold && !entry.legacyNeedsExplicitSubmit;
+  entry.status !== 'sent' && (!hostOwnsOutbox || entry.status === 'sending') && !entry.editHold && !entry.legacyNeedsExplicitSubmit
+  && !requiresBotGroupOutboxManualRetry(entry);
 
 function applyCoordinatorResult(result: BotGroupOutboxCommandResult, full = false): void {
   if (retiredInstances.has(result.instanceId)) return;
@@ -610,7 +611,7 @@ export function retryBotGroupSend(groupId: string, clientId: string): void {
   }
   if (coordinator()) {
     preparing.delete(entryKey(groupId, clientId));
-    if ((hostOwnsOutbox || entry.retryAt !== undefined) && entry.entryRevision !== undefined) {
+    if ((hostOwnsOutbox || entry.retryAt !== undefined || requiresBotGroupOutboxManualRetry(entry)) && entry.entryRevision !== undefined) {
       void coordinate({ action: 'retry', owner: getDataOwnerGeneration(), groupId, clientId, entryRevision: entry.entryRevision })
         .then(() => { schedule(groupId, clientId); wakeCoordinator(); }).catch(() => undefined);
       return;

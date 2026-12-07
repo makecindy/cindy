@@ -12,6 +12,7 @@ vi.mock('../../../../main/localDb/client/current.js', () => ({ getDbClient: () =
 vi.mock('../../../../main/cindy-media/blobStore.desktop.js', () => ({ parseBlobUrl: () => null }));
 vi.mock('../../../../main/cindy-media/ledger.js', () => ({}));
 import { createBotGroupOutboxStorage } from '../../../../main/maker-ipc/botGroupOutboxStorage';
+import { throwIpcError } from '../../../../main/utils/ipcValidate';
 import * as atomic from '../../../../main/utils/atomicWriteFile';
 
 import type { AttachedFile } from '@/lib/fileTypes';
@@ -1216,6 +1217,52 @@ it('keeps a rejected Host receipt unconfirmed after an older success reply arriv
     await vi.advanceTimersByTimeAsync(5_000);
     expect(getBotGroupOutbox('g1')[0]).toMatchObject(unconfirmed);
     expect(getBotGroupOutboxClaims('g1')).not.toContain('late-receipt');
+  } finally {
+    stop();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each(['rejected receipt', 'unknown outcome'] as const)('does not auto-retry a Host %s in embedded mode', async (kind) => {
+  vi.useFakeTimers();
+  vi.stubGlobal('window', new EventTarget());
+  const home = mkdtempSync(path.join(tmpdir(), 'outbox-unconfirmed-handoff-'));
+  tempRoots.push(home);
+  const owner = { dataOwnerId: 'account-1', generation: 0 };
+  const ports = { currentOwner: () => owner, boundaryPending: () => false, ownerRoot: () => home,
+    retain: async () => async () => {}, release: async () => {} };
+  const host = createBotGroupOutboxStorage({ ...ports, legacyPolicy: 'preserve' });
+  const sender = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+  const { entry } = await host.command(sender, { action: 'enqueue', owner, enqueueOperationId: 'c1',
+    entry: { ...draft(), status: 'sending', attachments: [], createdAt: 1, after: 0 } });
+  const { execution } = await host.command(sender, { action: 'claim', owner, groupId: 'g1', clientId: 'c1' });
+  await expect(host.send(sender, entry!.input, execution, {
+    send: async (_input, authority) => {
+      if (kind === 'unknown outcome') throwIpcError('RESULT_UNKNOWN', 'Delivery result unavailable');
+      authority.acknowledge('rejected-id', () => false);
+      return { ok: true, messageId: 'rejected-id' };
+    },
+  })).rejects.toMatchObject({ code: 'RESULT_UNKNOWN' });
+
+  const embedded = createBotGroupOutboxStorage(ports);
+  mocks.storage = request => embedded.access(request);
+  mocks.command = request => embedded.command(sender, request);
+  mocks.mainSend = (input, exec) => embedded.send(sender, input, exec, mocks.send);
+  mocks.send.mockImplementation(async input => ({ ok: true, messageId: `sent-${input.clientId}` }));
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [] } });
+  const stop = startBotGroupOutbox();
+  try {
+    await vi.waitFor(() => expect(getBotGroupOutbox('g1')).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'failed', retryable: true,
+      errorKey: 'newChat.remoteOutbox.deliveryUnconfirmed' });
+    expect(mocks.send).not.toHaveBeenCalled();
+
+    await enqueueBotGroupSend(draft({ clientId: 'later' }));
+    await vi.waitFor(() => expect(visible('g1', [])).toEqual(['c1:failed', 'later:sent']));
+    retryBotGroupSend('g1', 'c1');
+    await vi.waitFor(() => expect(visible('g1', [])).toEqual(['c1:sent', 'later:sent']));
+    expect(mocks.send.mock.calls.map(([input]) => input.clientId)).toEqual(['later', 'c1']);
   } finally {
     stop();
     vi.unstubAllGlobals();

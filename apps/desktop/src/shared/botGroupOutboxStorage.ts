@@ -28,6 +28,12 @@ export interface BotGroupOutboxStoredEntry {
   enqueueSource?: BotGroupOutboxEditSource;
   [key: string]: unknown;
 }
+
+export const BOT_GROUP_OUTBOX_DELIVERY_UNCONFIRMED = 'newChat.remoteOutbox.deliveryUnconfirmed';
+
+export function requiresBotGroupOutboxManualRetry(row: { status: BotGroupOutboxStoredEntry['status']; errorKey?: unknown }): boolean {
+  return row.status === 'failed' && row.errorKey === BOT_GROUP_OUTBOX_DELIVERY_UNCONFIRMED;
+}
 /** Embedded Desktop could adopt a row on read. Only an enqueue records user submission. */
 export function isExplicitBotGroupOutboxSubmission(row: Pick<BotGroupOutboxStoredEntry, 'coordinated' | 'enqueueOperationId'>): boolean {
   return row.coordinated === true && typeof row.enqueueOperationId === 'string' && row.enqueueOperationId.length > 0;
