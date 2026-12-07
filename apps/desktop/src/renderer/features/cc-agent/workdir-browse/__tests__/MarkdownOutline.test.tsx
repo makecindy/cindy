@@ -15,8 +15,9 @@
 
 import { useEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
+import { useRightSidebarMaximizeEscape } from '@/components/layout/useRightSidebarMaximizeEscape';
 import { FileBodyView } from '../FileBodyView';
 
 const scrollToLineSpy = vi.fn();
@@ -161,7 +162,7 @@ describe('FileBodyView Markdown outline', () => {
     expect(screen.getByTestId('markdown-outline-panel').getAttribute('data-variant')).toBe('rail');
   });
 
-  it('uses popover mode on narrow pane and closes on heading click or Escape', () => {
+  it('uses popover mode on narrow pane and closes on heading click or Escape', async () => {
     mockClientWidth = 480;
     render(
       <FileBodyView
@@ -183,10 +184,21 @@ describe('FileBodyView Markdown outline', () => {
     expect(scrollToLineSpy).toHaveBeenCalledWith(3);
     expect(screen.queryByTestId('markdown-outline-panel')).toBeNull();
 
+    act(() => {
+      toggleBtn.focus();
+    });
     fireEvent.click(toggleBtn);
-    expect(screen.getByTestId('markdown-outline-panel')).toBeTruthy();
-    fireEvent.keyDown(window, { key: 'Escape' });
+    const reopened = screen.getByTestId('markdown-outline-panel');
+    expect(reopened).toBeTruthy();
+    // 打开浮层后焦点自动移入大纲按钮（避免 Tab 落入 CodeMirror 触发 indentWithTab）。
+    expect(reopened.contains(document.activeElement)).toBe(true);
+
+    fireEvent.keyDown(document.activeElement ?? document, { key: 'Escape' });
     expect(screen.queryByTestId('markdown-outline-panel')).toBeNull();
+    // 关闭浮层后焦点回到触发按钮（Radix FocusScope 在卸载后下一 tick 恢复焦点）。
+    await waitFor(() => {
+      expect(document.activeElement).toBe(toggleBtn);
+    });
   });
 
   it('closes popover and releases Escape capture when hidden via keyboard tab switch', () => {
@@ -255,7 +267,7 @@ describe('FileBodyView Markdown outline', () => {
     expect(screen.queryByTestId('markdown-outline-panel')).toBeNull();
   });
 
-  it('yields Escape capture to foreground dialogs while visible and resumes after dialog closes', () => {
+  it('yields Escape to foreground modal dialogs and menus while remaining dismissible over nonmodal find bar', () => {
     mockClientWidth = 480;
     render(
       <FileBodyView
@@ -268,7 +280,7 @@ describe('FileBodyView Markdown outline', () => {
     fireEvent.click(screen.getByTestId('markdown-outline-toggle'));
     expect(screen.getByTestId('markdown-outline-panel')).toBeTruthy();
 
-    // 模拟前景模态弹窗（如 Cmd/Ctrl+K 命令面板）打开且 FileBodyView 仍保持 visible。
+    // 1. 前景模态弹窗（如 Cmd/Ctrl+K 命令面板）打开时，Escape 交由前景处理且不关闭底层大纲。
     const foregroundDialog = document.createElement('div');
     foregroundDialog.setAttribute('role', 'dialog');
     foregroundDialog.setAttribute('aria-modal', 'true');
@@ -277,38 +289,15 @@ describe('FileBodyView Markdown outline', () => {
     const dialogEscapeSpy = vi.fn();
     document.addEventListener('keydown', dialogEscapeSpy);
     try {
-      const escapeEvent = new KeyboardEvent('keydown', {
-        key: 'Escape',
-        bubbles: true,
-        cancelable: true,
-      });
-      foregroundDialog.dispatchEvent(escapeEvent);
-      expect(escapeEvent.defaultPrevented).toBe(false);
+      fireEvent.keyDown(foregroundDialog, { key: 'Escape' });
       expect(dialogEscapeSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('markdown-outline-panel')).toBeTruthy();
     } finally {
       document.removeEventListener('keydown', dialogEscapeSpy);
       foregroundDialog.remove();
     }
 
-    // 前景弹窗关闭后，Escape 恢复关闭大纲浮层。
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(screen.queryByTestId('markdown-outline-panel')).toBeNull();
-  });
-
-  it('yields Escape to foreground menus (e.g. Shift+F10 context menu) and resumes after menu closes', () => {
-    mockClientWidth = 480;
-    render(
-      <FileBodyView
-        workdir="/repo"
-        relPath="docs/guide.md"
-        content={{ kind: 'text', relPath: 'docs/guide.md', content: THREE_HEADINGS_MD, size: 120, mtimeMs: 1, truncated: false }}
-      />,
-    );
-
-    fireEvent.click(screen.getByTestId('markdown-outline-toggle'));
-    expect(screen.getByTestId('markdown-outline-panel')).toBeTruthy();
-
-    // 模拟经 Shift+F10 键盘打开的前景右键菜单（无 pointerdown，大纲浮层仍保持打开）。
+    // 2. Shift+F10 键盘打开的前景菜单（role="menu"）打开时，同样不关闭底层大纲。
     const foregroundMenu = document.createElement('div');
     foregroundMenu.setAttribute('role', 'menu');
     const menuItem = document.createElement('div');
@@ -319,21 +308,50 @@ describe('FileBodyView Markdown outline', () => {
     const menuEscapeSpy = vi.fn();
     document.addEventListener('keydown', menuEscapeSpy);
     try {
-      const escapeEvent = new KeyboardEvent('keydown', {
-        key: 'Escape',
-        bubbles: true,
-        cancelable: true,
-      });
-      menuItem.dispatchEvent(escapeEvent);
-      expect(escapeEvent.defaultPrevented).toBe(false);
+      fireEvent.keyDown(menuItem, { key: 'Escape' });
       expect(menuEscapeSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('markdown-outline-panel')).toBeTruthy();
     } finally {
       document.removeEventListener('keydown', menuEscapeSpy);
       foregroundMenu.remove();
     }
 
-    fireEvent.keyDown(window, { key: 'Escape' });
+    // 3. 非模态 FindInPageBar（role="dialog" 且无 aria-modal="true"）存在时，Escape 仍能关闭大纲浮层。
+    const nonModalFindBar = document.createElement('div');
+    nonModalFindBar.setAttribute('role', 'dialog');
+    document.body.appendChild(nonModalFindBar);
+    try {
+      fireEvent.keyDown(document.activeElement ?? document, { key: 'Escape' });
+      expect(screen.queryByTestId('markdown-outline-panel')).toBeNull();
+    } finally {
+      nonModalFindBar.remove();
+    }
+  });
+
+  it('dismisses outline popover on Escape before restoring a maximized right sidebar', () => {
+    mockClientWidth = 480;
+    const exitMaximizeSpy = vi.fn();
+
+    function MaximizedSidebarHost() {
+      useRightSidebarMaximizeEscape(true, exitMaximizeSpy);
+      return (
+        <FileBodyView
+          workdir="/repo"
+          relPath="docs/guide.md"
+          content={{ kind: 'text', relPath: 'docs/guide.md', content: THREE_HEADINGS_MD, size: 120, mtimeMs: 1, truncated: false }}
+        />
+      );
+    }
+
+    render(<MaximizedSidebarHost />);
+
+    fireEvent.click(screen.getByTestId('markdown-outline-toggle'));
+    const panel = screen.getByTestId('markdown-outline-panel');
+    expect(panel.closest('[data-radix-popper-content-wrapper]')).toBeTruthy();
+
+    fireEvent.keyDown(document.activeElement ?? panel, { key: 'Escape' });
     expect(screen.queryByTestId('markdown-outline-panel')).toBeNull();
+    expect(exitMaximizeSpy).not.toHaveBeenCalled();
   });
 
   it('gates auto-dock on heading count, updates live on debounced edits, and hides for non-markdown', () => {

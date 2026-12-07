@@ -59,6 +59,7 @@ import { fileBrowserApiFor } from '@/lib/fileBrowserTransport';
 import { createFileTransferProgressValues } from '@/lib/fileTransferProgress';
 
 import { Button } from '@/components/ui/button';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
@@ -260,8 +261,6 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   const [outlinePopoverOpen, setOutlinePopoverOpen] = useState(false);
   const [activeHeadingLine, setActiveHeadingLine] = useState<number | null>(null);
   const [bodyWidth, setBodyWidth] = useState(0);
-  const outlinePopoverRef = useRef<HTMLDivElement>(null);
-  const outlineToggleRef = useRef<HTMLSpanElement>(null);
   const headingsRef = useRef<readonly MarkdownHeading[]>([]);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -481,65 +480,6 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       setOutlinePopoverOpen(false);
     }
   }, [visible, isWideForOutline, barVisible, hasOutline]);
-
-  useEffect(() => {
-    if (!showOutlinePopover) return;
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (!target) return;
-      if (outlinePopoverRef.current?.contains(target)) return;
-      if (outlineToggleRef.current?.contains(target)) return;
-      setOutlinePopoverOpen(false);
-    };
-    const hasForegroundLayerAbove = (event: KeyboardEvent) => {
-      const root = bodyRootRef.current;
-      if (hasOpenLightboxLayer(root)) return true;
-      if (
-        event.target instanceof Element &&
-        event.target.closest('[data-radix-popper-content-wrapper]') &&
-        !outlinePopoverRef.current?.contains(event.target)
-      ) {
-        return true;
-      }
-      const overlays = document.querySelectorAll(
-        '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"]',
-      );
-      for (const overlay of overlays) {
-        if (overlay.hasAttribute('hidden') || overlay.getAttribute('aria-hidden') === 'true') continue;
-        if (!root || !overlay.contains(root)) return true;
-      }
-      return false;
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key !== 'Escape' ||
-        event.defaultPrevented ||
-        event.isComposing ||
-        barVisible ||
-        document.body.dataset.mermaidEditorOpen === '1' ||
-        getTextPreviewHost() ||
-        hasForegroundLayerAbove(event)
-      ) {
-        return;
-      }
-      event.preventDefault();
-      setOutlinePopoverOpen(false);
-    };
-    window.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [showOutlinePopover, barVisible]);
-
-  const handleToggleOutline = useCallback(() => {
-    if (isWideForOutline) {
-      setOutlineRailPref(showOutlineRail ? 'closed' : 'open');
-    } else {
-      setOutlinePopoverOpen((open) => !open);
-    }
-  }, [isWideForOutline, showOutlineRail]);
 
   const handleSelectOutlineHeading = useCallback((line: number) => {
     editorRef.current?.scrollToLine(line);
@@ -1238,30 +1178,87 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
         {!barVisible && canEdit && !isMarkdown && (alwaysEdit ? dirty || saving : editMode) && (
           <EditingChip dirty={dirty} compact={alwaysEdit} saving={saving} />
         )}
-        {showOutlineToggle && (
-          <span ref={outlineToggleRef} className="inline-flex">
-            <Tip
-              text={t(
-                showOutlinePopover
-                  ? 'ccAgent.workdirBrowse.fileBody.outline.hideTooltip'
-                  : 'ccAgent.workdirBrowse.fileBody.outline.showTooltip',
-              )}
-            >
+        {showOutlineToggle &&
+          (isWideForOutline ? (
+            <Tip text={t('ccAgent.workdirBrowse.fileBody.outline.showTooltip')}>
               <Button
                 type="button"
-                variant={showOutlinePopover ? 'primary' : 'secondary'}
+                variant="secondary"
                 size="xs"
                 compact
                 aria-label={t('ccAgent.workdirBrowse.fileBody.outline.toggleAria')}
-                aria-expanded={showOutlinePopover}
+                aria-expanded={false}
                 data-testid="markdown-outline-toggle"
-                onClick={handleToggleOutline}
+                onClick={() => setOutlineRailPref('open')}
               >
                 <ListTree className="h-3.5 w-3.5" />
               </Button>
             </Tip>
-          </span>
-        )}
+          ) : (
+            <Popover open={showOutlinePopover} onOpenChange={setOutlinePopoverOpen}>
+              <PopoverTrigger asChild>
+                <Tip
+                  text={t(
+                    showOutlinePopover
+                      ? 'ccAgent.workdirBrowse.fileBody.outline.hideTooltip'
+                      : 'ccAgent.workdirBrowse.fileBody.outline.showTooltip',
+                  )}
+                >
+                  <Button
+                    type="button"
+                    variant={showOutlinePopover ? 'primary' : 'secondary'}
+                    size="xs"
+                    compact
+                    aria-label={t('ccAgent.workdirBrowse.fileBody.outline.toggleAria')}
+                    data-testid="markdown-outline-toggle"
+                  >
+                    <ListTree className="h-3.5 w-3.5" />
+                  </Button>
+                </Tip>
+              </PopoverTrigger>
+              <PopoverContent
+                align="end"
+                side="bottom"
+                sideOffset={6}
+                collisionPadding={8}
+                className="w-60 overflow-hidden border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-0"
+                onOpenAutoFocus={(event) => {
+                  const container = event.currentTarget as HTMLElement | null;
+                  const target =
+                    container?.querySelector<HTMLElement>('nav button[aria-current="location"]') ??
+                    container?.querySelector<HTMLElement>('nav button');
+                  if (!target) return;
+                  event.preventDefault();
+                  target.focus();
+                }}
+                onEscapeKeyDown={(event) => {
+                  const root = bodyRootRef.current;
+                  if (
+                    document.body.dataset.mermaidEditorOpen === '1' ||
+                    getTextPreviewHost() ||
+                    hasOpenLightboxLayer(root)
+                  ) {
+                    event.preventDefault();
+                    return;
+                  }
+                  const blockingOverlay = document.querySelector(
+                    '[role="dialog"][aria-modal="true"]:not([hidden]):not([aria-hidden="true"]), [role="alertdialog"]:not([hidden]):not([aria-hidden="true"]), [role="menu"]:not([hidden]):not([aria-hidden="true"]), [role="listbox"]:not([hidden]):not([aria-hidden="true"])',
+                  );
+                  if (blockingOverlay && (!root || !blockingOverlay.contains(root))) {
+                    event.preventDefault();
+                  }
+                }}
+              >
+                <MarkdownOutlinePanel
+                  headings={markdownHeadings}
+                  activeLine={resolvedActiveHeadingLine}
+                  variant="popover"
+                  onSelectHeading={handleSelectOutlineHeading}
+                  onClose={() => setOutlinePopoverOpen(false)}
+                />
+              </PopoverContent>
+            </Popover>
+          ))}
         {barVisible ? (
           <DocSearchBar
             ref={searchInputRef}
@@ -1478,18 +1475,6 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
           </div>
         }
       </div>
-
-      {showOutlinePopover && (
-        <div ref={outlinePopoverRef}>
-          <MarkdownOutlinePanel
-            headings={markdownHeadings}
-            activeLine={resolvedActiveHeadingLine}
-            variant="popover"
-            onSelectHeading={handleSelectOutlineHeading}
-            onClose={() => setOutlinePopoverOpen(false)}
-          />
-        </div>
-      )}
       </div>
 
       {showOutlineRail && (

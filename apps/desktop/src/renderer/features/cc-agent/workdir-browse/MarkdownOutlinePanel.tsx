@@ -61,11 +61,7 @@ export function MarkdownOutlinePanel({
         'flex min-h-0 flex-col select-none',
         variant === 'rail'
           ? 'h-full w-52 shrink-0 border-l border-[var(--border-default)] bg-[var(--surface)]'
-          : [
-              'absolute right-4 top-12 z-raised max-h-[60%] w-60 overflow-hidden rounded-xl',
-              'border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)]',
-              'shadow-[shadow:var(--shadow-menu)]',
-            ],
+          : 'max-h-[60vh] w-full',
       )}
     >
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] px-3 py-2">
