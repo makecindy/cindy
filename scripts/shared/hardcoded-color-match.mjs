@@ -68,7 +68,9 @@ function markdownLinkLabels(source) {
         contentEnd += 2;
         continue;
       }
-      if (ch === quote || ch === '\n' || ch === '\r') break;
+      // Template literals may contain line breaks; only ordinary quoted
+      // strings terminate at a newline.
+      if (ch === quote || (quote !== '`' && (ch === '\n' || ch === '\r'))) break;
       contentEnd++;
     }
 
