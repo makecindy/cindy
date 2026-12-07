@@ -3418,7 +3418,13 @@
         "busy": "Pembaruan Pi lain sedang berjalan.",
         "installFailed": "Instalasi Pi gagal, versi asli tetap dipakai. Periksa jaringan dan ruang disk lalu coba lagi.",
         "openFailed": "Tidak dapat membuka catatan rilis.",
-        "restartRequired": "Pi {{version}} sudah terpasang, tersedia setelah Cindy dimulai ulang."
+        "restartRequired": "Pi {{version}} sudah terpasang, tersedia setelah Cindy dimulai ulang.",
+        "verifying": "Memeriksa hasil…",
+        "selectedRestart": "{{version}} dipilih. Mulai ulang Cindy untuk memakainya",
+        "notApplied": "Pi {{version}} tidak terpasang, versi asli tetap dipakai. Anda dapat mencoba lagi.",
+        "notNewer": "Versi Pi ini atau yang lebih baru sudah digunakan.",
+        "versionUnknown": "Versi Pi saat ini belum bisa dipastikan. Coba lagi sebentar lagi.",
+        "selectionInvalid": "Versi yang dipilih tidak tersedia. Instal sebuah versi untuk memulihkan."
       },
       "autoUpdateWindowLabel": "Jendela pembaruan otomatis",
       "autoUpdateWindowDescription": "Hanya mulai ulang untuk menerapkan pembaruan selama rentang waktu ini saat komputer diam dan tidak ada tugas berjalan.",
@@ -20776,6 +20782,13 @@
           "truncatedNotice": "Menampilkan {{shownRows}} baris pertama dan {{shownCols}} kolom pertama dari {{totalRows}} baris dan {{totalCols}} kolom",
           "truncatedRowsNotice": "Menampilkan {{shownRows}} pertama dari {{totalRows}} baris",
           "truncatedColsNotice": "Menampilkan {{shownCols}} pertama dari {{totalCols}} kolom"
+        },
+        "outline": {
+          "title": "Kerangka",
+          "ariaLabel": "Kerangka dokumen",
+          "toggleAria": "Alihkan kerangka dokumen",
+          "showTooltip": "Tampilkan kerangka",
+          "hideTooltip": "Sembunyikan kerangka"
         }
       },
       "sessionTabs": {

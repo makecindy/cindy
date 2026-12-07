@@ -1,7 +1,5 @@
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { useAppWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
-import { useOptionalHeaderHeight } from '@/session/useOptionalHeaderHeight';
-import { SessionHeaderNativeBlur } from '@/session/SessionHeaderNativeControls';
 import Constants from 'expo-constants';
 import { Stack, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
@@ -120,8 +118,8 @@ function hasRunningRemoteTasks(): boolean {
 export default function SettingsScreen() {
   const styles = useThemedStyles(makeStyles);
   const { colors, mode, preference: themePreference } = useTheme();
-  const { selected: wallpaper } = useAppWallpaper();
-  const headerHeight = useOptionalHeaderHeight();
+  const appWallpaper = useAppWallpaper();
+  const { selected: wallpaper, appearance } = appWallpaper;
   const router = useRouter();
   const push = useGuardedPush();
   const auth = useAuth();
@@ -499,7 +497,7 @@ export default function SettingsScreen() {
       </>
   );
 
-  const cardFill = wallpaper === 'none' ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode);
+  const cardFill = wallpaper === 'none' ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode, appearance);
   const sheets = (
     <>
       <SheetModal
@@ -595,6 +593,7 @@ export default function SettingsScreen() {
     <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.safeArea} testID="settings.screen">
       <WallpaperBackdrop scope="app" />
       <SimpleStackHeader
+        wallpaper={appWallpaper}
         scrollEdge
         backTestID="settings.backButton"
         onBack={() => goBackGuarded(router)}
@@ -615,7 +614,6 @@ export default function SettingsScreen() {
         {homeContent}
       </ScrollView>
       </SettingsCardFill.Provider>
-      {wallpaper !== 'none' && headerHeight > 0 && <SessionHeaderNativeBlur height={headerHeight} />}
       {sheets}
     </SafeAreaView>
   );

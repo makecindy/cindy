@@ -3469,7 +3469,13 @@
         "busy": "Se está realizando otra actualización de Pi.",
         "installFailed": "No se pudo instalar Pi. La versión anterior sigue seleccionada. Comprueba tu conexión y el espacio disponible en disco, y vuelve a intentarlo.",
         "openFailed": "No se pudieron abrir las notas de la versión.",
-        "restartRequired": "Pi {{version}} está instalado. Reinicia Cindy para habilitar Pi."
+        "restartRequired": "Pi {{version}} está instalado. Reinicia Cindy para habilitar Pi.",
+        "verifying": "Comprobando el resultado…",
+        "selectedRestart": "{{version}} seleccionada. Reinicia Cindy para usarla",
+        "notApplied": "Pi {{version}} no se instaló. La versión anterior sigue seleccionada. Puedes volver a intentarlo.",
+        "notNewer": "Ya se usa esta versión de Pi o una más reciente.",
+        "versionUnknown": "No se pudo confirmar la versión actual de Pi. Vuelve a intentarlo en un momento.",
+        "selectionInvalid": "La versión seleccionada no está disponible. Instala una versión para recuperarla."
       },
       "autoUpdateWindowLabel": "Ventana de actualización automática",
       "autoUpdateWindowDescription": "Solo reinicia para aplicar actualizaciones dentro de esta ventana cuando el equipo esté inactivo y sin tareas activas.",
@@ -21054,6 +21060,13 @@
           "truncatedNotice": "Mostrando las primeras {{shownRows}} filas y {{shownCols}} columnas de {{totalRows}} filas y {{totalCols}} columnas",
           "truncatedRowsNotice": "Mostrando las primeras {{shownRows}} de {{totalRows}} filas",
           "truncatedColsNotice": "Mostrando las primeras {{shownCols}} de {{totalCols}} columnas"
+        },
+        "outline": {
+          "title": "Esquema",
+          "ariaLabel": "Esquema del documento",
+          "toggleAria": "Alternar esquema del documento",
+          "showTooltip": "Mostrar esquema",
+          "hideTooltip": "Ocultar esquema"
         }
       },
       "sessionTabs": {

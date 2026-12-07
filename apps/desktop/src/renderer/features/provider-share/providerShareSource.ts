@@ -9,6 +9,8 @@ import type { ReceivedSnapshot } from './providerShareStore';
 export interface ProviderShareSource {
   received: ReceivedSnapshot;
   command: Window['electronAPI']['providerShare']['command'];
+  /** Shows the shares only: no leaving and no trust changes. */
+  readOnly?: boolean;
 }
 
 export const ProviderShareSourceContext = createContext<ProviderShareSource | null>(null);
