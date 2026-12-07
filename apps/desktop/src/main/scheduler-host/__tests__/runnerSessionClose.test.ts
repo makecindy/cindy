@@ -1,11 +1,3 @@
-/**
- * MakerScheduleRunner ephemeral 会话收尾回归测试。
- *
- * 背景(2026-07-07 凌晨 OOM 事故):runner 对每次 fire 新建的会话从不 closeSession,
- * in-memory 句柄(agent 子进程 + MCP 注册 + 事件 wiring)在 main 进程单调积累,一夜
- * 186 个未关闭会话耗尽 V8 堆。修复:fire 的收尾包装在 run 终态后关闭 ephemeral 会话
- * (非 heartbeat、非持续会话),数据已落库不丢,UI 打开走 lazy resume。
- */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 import type {
@@ -146,7 +138,6 @@ function baseSchedule(overrides: Partial<Schedule> = {}): Schedule {
     recurring: true,
     manual: false,
     agentKind: 'codex',
-    // 留空模型要靠默认解析(本 harness 未接),这里显式给模型。
     model: 'gpt-6-astra',
     workspaceKind: 'dialogue',
     useWorktree: false,
@@ -311,9 +302,6 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
     expect(closeSession).not.toHaveBeenCalled();
   });
 
-  // #10742: existing close tests only model an already-running takeover. Exercise
-  // the accepted queue -> preparing boundary with real Session/Coordinator/Ghost
-  // runners. Provider and DB ports are in-memory; no model, mail or native I/O.
   it.each(['plugin', 'user'] as const)(
     'hands the runtime to accepted %s input before its next turn starts', async source => {
       const deferred = () => {
@@ -434,7 +422,6 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
         await preparing.promise;
         vi.useFakeTimers();
         await fire;
-        // The original turn is settled but the next input is still preparing.
         expect(session.isTurnRunning()).toBe(false);
         expect(closeSession).not.toHaveBeenCalled();
         allowDispatch.resolve();
@@ -443,7 +430,6 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
         expect(coordinator.getProjection(session.id).error).toBeNull();
         expect(discarded).not.toHaveBeenCalled();
         expect(terminalErrors).not.toHaveBeenCalled();
-        // Async questions intentionally outlive done; cleanup must keep them answerable.
         let answerQuestion!: (answer: InteractionDecision) => void;
         session.setInteractionListener(() => new Promise(resolve => { answerQuestion = resolve; }));
         const question = session.askUserQuestionAsync([{ question: 'Which follow-up scope?' }]);
@@ -453,7 +439,6 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
         expect(session.getStatus()).toBe('active');
         expect(session.manageAsyncUserQuestions({ action: 'list' }).questions).toHaveLength(1);
         if (source === 'plugin') {
-          // A late answer must actually reach the provider in a third turn.
           const answer: InteractionDecision = {
             kind: 'ask_user_question', answers: { 'Which follow-up scope?': 'Keep the original scope' },
           };
@@ -623,10 +608,6 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
     );
   });
 
-  // Regression: idle pending async questions in ephemeral scheduler runs previously polled at 1Hz
-  // forever and leaked the CLI subprocess. After a 5s fast grace window, polling must back off to 30s
-  // and release the idle session once the 120m cap elapses (while answer_in_flight stays protected).
-  // Entry: ScheduleRunner.fire -> deferEphemeralClose; tier: unit.
   it('keeps a pending async question after an ephemeral run with no queued input, then releases at the cap', async () => {
     vi.useFakeTimers();
     const h = createSessionHarness();
@@ -659,19 +640,16 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
       expect(closeSession).not.toHaveBeenCalled();
       expect(retire).not.toHaveBeenCalled();
 
-      // First 5s stays responsive, then backs off to 30s intervals instead of 1Hz.
       await vi.advanceTimersByTimeAsync(6_000);
       const callsAfterGrace = manageAsyncUserQuestions.mock.calls.length;
       await vi.advanceTimersByTimeAsync(60_000);
       expect(manageAsyncUserQuestions.mock.calls.length - callsAfterGrace).toBeLessThanOrEqual(4);
       expect(retire).not.toHaveBeenCalled();
 
-      // answer_in_flight resets the idle timer and prevents release.
       questionStatus = 'answer_in_flight';
       await vi.advanceTimersByTimeAsync(30_000);
       expect(retire).not.toHaveBeenCalled();
 
-      // Return to idle pending and advance past the 120m cap -> retires cleanly.
       questionStatus = 'pending';
       await vi.advanceTimersByTimeAsync(119 * 60_000);
       expect(retire).not.toHaveBeenCalled();

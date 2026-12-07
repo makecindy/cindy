@@ -1,18 +1,3 @@
-/**
- * Rewind 窗口期运行时切换（setModel / setEffort / setFastMode / setPermissionMode /
- * setPlanMode）回归测试。
- *
- * 背景（2026-07-07 release 实踩）：commitRewindFiles 会 close 旧 SDK Query 并设
- * pendingRewindTo，新 Query 延迟到下一次 send 才重建。这个窗口里旧实现直接对已
- * close 的 q 发 control request，SDK 抛 "ProcessTransport is not ready for writing"，
- * renderer 端表现为"设置切换失败,未生效" toast——用户 rewind 后切模型/切来源必现。
- *
- * 覆盖:
- *  - rewind 窗口内 setModel / setEffort / setFastMode / setPermissionMode 不碰旧 q、
- *    不抛错，只更新闭包状态
- *  - 下一次 send 重建 Query 时，新 model / permissionMode 自然带上（buildQuery 读闭包最新值）
- *  - rewind 窗口内 setPlanMode 武装计划模式同样不抛，重建后以 plan 档起步
- */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -111,7 +96,6 @@ function createDeps(
   };
 }
 
-/** 可控挂起流：默认不吐消息；测试可按需 emit SDK 消息喂给 forward loop。 */
 function createControlledStream() {
   const items: unknown[] = [];
   let waiter: { resolve: (r: IteratorResult<unknown>) => void; reject: (e: unknown) => void } | null = null;
@@ -166,10 +150,6 @@ function createControlledStream() {
   };
 }
 
-/**
- * 模拟真实 SDK transport 语义的 fake Query：close() 之后任何 control request
- * 都抛 "ProcessTransport is not ready for writing"——这正是线上事故的报错形态。
- */
 function createFakeQuery(stream = createControlledStream()) {
   let closed = false;
   const assertWritable = () => {
@@ -227,7 +207,6 @@ async function startRewindableSession(
 ) {
   const configDir = await makeTempDir();
   process.env.CLAUDE_CONFIG_DIR = configDir;
-  // 默认关掉 upstream-idle watchdog, 避免测试进程挂 30min 定时器; 单个用例可覆盖成短阈值。
   process.env.XDT_CC_SSE_IDLE_TIMEOUT_MS = String(options.idleTimeoutMs ?? 0);
   const workingDir = await makeTempDir();
 
@@ -333,8 +312,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
       vi.unstubAllEnvs();
     }
   });
-  // Unit, #14219: inspect the SDK spawn options from real ClaudeCodeAgent startup.
-  // Existing rewind cases did not cover a resumed task on a route that rejects system turns.
   it.each([undefined, '00000000-0000-4000-8000-000000000001'])(
     'uses the route fallback only for the matching child (resume %s)',
     async (resumeSessionId) => {
@@ -349,7 +326,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
       try {
         const options = sdkMock.query.mock.calls[0][0].options;
         expect(options.resume).toBe(resumeSessionId);
-        // The same process can also make Agent/Task calls through other providers.
         expect(options.env[key]).toBe('deepseek/deepseek-v4.1-flash=-mid_conv_system');
         expect(process.env[key]).toBeUndefined();
         expect(await handle.requiresModelSwitchRebuild?.(handle.model!, { providerId: 'fixture-other' })).toBe(true);
@@ -401,9 +377,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     } finally { finish(); await session.close(); }
   });
 
-  // Idle release must retain the controller's deferred rewind point. Re-enter
-  // the production Session close guard, then verify the next send still forks
-  // at that point on native Claude and a non-Anthropic model route. Unit tier.
   it.each(['claude-opus-4-6', 'gpt-5.6-sol'])(
     'keeps a pending rewind through idle close and applies it on next send (%s)', async (model) => {
       const { agent, handle, firstQuery, workingDir } = await startRewindableSession({
@@ -431,9 +404,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     },
   );
 
-  // Regression: connection metadata reached the catalog, but never the Claude spawn.
-  // Existing window tests do not exercise output limits. Unit SDK-boundary assertions
-  // cover two same-name routes, refresh/removal and the settings-file precedence layer.
   it.each([undefined, 'ssh-test'])('scopes output limits to the current route (%s)', async (remoteHostId) => {
     let limit: number | null = 48_000;
     const { handle, remoteStartParams } = await startRewindableSession({
@@ -467,7 +437,7 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
       needsClaudeMidConversationSystemFallback: () => fallback,
     });
     try {
-      void (async () => { for await (const _event of handle.events()) { /* drain */ } })();
+      void (async () => { for await (const _event of handle.events()) { } })();
       firstQuery.stream.emit({ type: 'system', subtype: 'init', session_id: 'sdk-output-limit' });
       await vi.waitFor(() => expect(handle.id).toBe('sdk-output-limit'));
       await handle.setModel?.('claude-sonnet-5');
@@ -644,9 +614,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     }
   });
 
-  // PR #7460 P1: equal windows do not imply equal native percentage overrides.
-  // Unit: the production rebuild predicate must cover local/SSH and sub-100K scaling;
-  // existing budget tests changed only the window, so missed this same-window switch.
   it.each([
     [undefined, 80_000], ['ssh-test', 80_000],
     [undefined, 200_000], ['ssh-test', 200_000],
@@ -661,7 +628,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     try {
       expect(await handle.requiresModelSwitchRebuild?.('claude-opus-4-6')).toBe(false);
       expect(await handle.requiresModelSwitchRebuild?.('claude-sonnet-5')).toBe(true);
-      // An in-place preference edit needs the same refresh, even without a model change.
       pct = 90;
       expect(await handle.requiresModelSwitchRebuild?.('claude-opus-4-6')).toBe(true);
     } finally { await handle.close(); }
@@ -707,11 +673,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
   });
 
   it('keeps a long Claude model catalog off the Windows command line (#9753)', async () => {
-    // Windows CreateProcess rejects a command line over 32767 characters. The SDK
-    // turns an inline settings object into one `--settings <json>` argument, so a
-    // catalog of ~1000 model ids (measured at ~34000 chars) fails spawn with
-    // ENAMETOOLONG before the session starts. A file path stays well under the cap;
-    // the file must carry the same allowlist the inline object would have.
     const availableModels = Array.from({ length: 1000 }, (_, index) => ({
       id: `vendor/model-${String(index).padStart(4, '0')}-gateway-route`,
       displayName: `Model ${index}`,
@@ -747,9 +708,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
   });
 
   it('removes the long-catalog settings file when the handle dies without close() (#9753)', async () => {
-    // teardownDeadHandle() sets closed = true before close() is ever called, and
-    // close() returns early in that state — so the dead-handle path has to drop the
-    // temp settings file itself, or every crashed run leaves one behind.
     const availableModels = Array.from({ length: 1000 }, (_, index) => ({
       id: `vendor/model-${String(index).padStart(4, '0')}-gateway-route`,
       displayName: `Model ${index}`,
@@ -773,7 +731,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     await vi.waitFor(async () => {
       await expect(fs.stat(settingsPath)).rejects.toMatchObject({ code: 'ENOENT' });
     });
-    // 死亡路径已经删过一次, 宿主后来补的 close() 再删一遍必须是安全的空操作。
     await expect(handle.close()).resolves.toBeUndefined();
   });
 
@@ -848,7 +805,7 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
       ],
     });
     void (async () => {
-      try { for await (const _event of handle.events()) { /* drain */ } } catch { /* ignore */ }
+      try { for await (const _event of handle.events()) { } } catch { }
     })();
     firstQuery.stream.emit({ type: 'system', subtype: 'init', session_id: 'sdk-explore-cap' });
     await vi.waitFor(() => {
@@ -896,7 +853,7 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
       ],
     });
     void (async () => {
-      try { for await (const _event of handle.events()) { /* drain */ } } catch { /* ignore */ }
+      try { for await (const _event of handle.events()) { } } catch { }
     })();
     firstQuery.stream.emit({ type: 'system', subtype: 'init', session_id: 'sdk-explore-cap-gpt' });
     await vi.waitFor(() => {
@@ -922,7 +879,7 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
   it('does not rebuild the Query when a live switch stays on the same Explore inherit-cap policy', async () => {
     const { handle, firstQuery } = await startRewindableSession();
     void (async () => {
-      try { for await (const _event of handle.events()) { /* drain */ } } catch { /* ignore */ }
+      try { for await (const _event of handle.events()) { } } catch { }
     })();
     firstQuery.stream.emit({ type: 'system', subtype: 'init', session_id: 'sdk-explore-cap-same' });
     await vi.waitFor(() => {
@@ -960,7 +917,7 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
       ],
     });
     void (async () => {
-      try { for await (const _event of handle.events()) { /* drain */ } } catch { /* ignore */ }
+      try { for await (const _event of handle.events()) { } } catch { }
     })();
     firstQuery.stream.emit({ type: 'system', subtype: 'init', session_id: 'sdk-remote-explore-cap' });
     await vi.waitFor(() => {
@@ -998,7 +955,7 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
       ],
     });
     void (async () => {
-      try { for await (const _event of handle.events()) { /* drain */ } } catch { /* ignore */ }
+      try { for await (const _event of handle.events()) { } } catch { }
     })();
     firstQuery.stream.emit({ type: 'system', subtype: 'init', session_id: 'sdk-remote-explore-cap-rewind' });
     await vi.waitFor(() => {
@@ -1014,8 +971,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     await handle.close();
   });
 
-  // 宿主在没有可续接回复时只借原生检查点回滚文件,随后自己关闭会话;这里不能 close
-  // Query 或设续接点,否则同一 handle 上的下一次发送会去 resume 一个不存在的时点。
   it('rolls back files only when the host restarts the native session', async () => {
     const { handle, firstQuery } = await startRewindableSession();
 
@@ -1138,14 +1093,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     await handle.close();
   });
 
-  /**
-   * 测试价值
-   * - 生产入口与可观察结果：ClaudeCodeAgent.startSession 的 SDK query options.effort；未声明能力的自定义模型仍把用户选择传给 Claude Code。
-   * - Bug／规则依据：#10621；effortsUnknown=true 时空 efforts 只是能力未知的占位值。
-   * - 现有覆盖缺口：已有用例只覆盖显式声明档位的模型，没有覆盖未知能力的空占位数组。
-   * - 最小失败输入：efforts=[]、effortsUnknown=true、effort=max。
-   * - tier：unit；实测耗时记录在 PR 验证项中。
-   */
   it('passes an explicit effort through when model effort support is unknown', async () => {
     const customModel: ModelDescriptor = {
       id: 'custom/claude-compatible',
@@ -1247,15 +1194,12 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
       availableModels: [...TEST_MODELS, glm],
     });
 
-    // The live Query keeps the sticky xhigh; the switch itself must narrow it.
     await handle.setModel?.(glm.id);
     expect(firstQuery.applyFlagSettings).toHaveBeenLastCalledWith({ effortLevel: 'high' });
 
-    // Switching back restores the selected xhigh for the model that supports it.
     await handle.setModel?.('claude-sonnet-5');
     expect(firstQuery.applyFlagSettings).toHaveBeenLastCalledWith({ effortLevel: 'xhigh' });
 
-    // An effort passed with the switch wins over the previous one.
     await handle.setModel?.(glm.id, { effort: 'max' });
     expect(firstQuery.applyFlagSettings).toHaveBeenLastCalledWith({ effortLevel: 'max' });
     expect(handle.getEffort?.()).toBe('max');
@@ -1275,14 +1219,12 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
       model: 'claude-sonnet-5',
       availableModels: [...TEST_MODELS, glm],
     });
-    // An older runtime rejects max; the live Query actually keeps xhigh while the session keeps max.
     firstQuery.applyFlagSettings
       .mockRejectedValueOnce(new Error('invalid effortLevel: max'))
       .mockResolvedValueOnce(undefined);
     await handle.setEffort?.('max');
     expect(firstQuery.applyFlagSettings).toHaveBeenLastCalledWith({ effortLevel: 'xhigh' });
 
-    // Same selected max on GLM-5.3: the sticky xhigh must still be replaced.
     await handle.setModel?.(glm.id);
     expect(firstQuery.applyFlagSettings).toHaveBeenLastCalledWith({ effortLevel: 'max' });
 
@@ -1306,7 +1248,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
 
     const secondQuery = createFakeQuery();
     sdkMock.query.mockImplementationOnce(() => {
-      // Only the model drifts; the selected effort stays xhigh.
       void handle.setModel?.(glm.id);
       return secondQuery;
     });
@@ -1339,7 +1280,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     expect(resolveModelEfforts).toHaveBeenCalledWith('custom-glm', glm.id);
     expect(firstQuery.applyFlagSettings).toHaveBeenLastCalledWith({ effortLevel: 'low' });
 
-    // An unknown or ambiguous route keeps the selected effort instead of borrowing a descriptor.
     await handle.setModel?.(glm.id, { providerId: 'other' });
     expect(firstQuery.applyFlagSettings).toHaveBeenLastCalledWith({ effortLevel: 'xhigh' });
 
@@ -1361,7 +1301,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     const resolveModelEfforts = (providerId: string | null | undefined) =>
       (providerId ? routes[providerId] : undefined) ?? null;
 
-    // An older runtime rejects max: the retry must come from the custom route, not the first descriptor.
     const live = await startRewindableSession({
       model: glm.id,
       effort: 'high',
@@ -1375,7 +1314,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     expect(live.firstQuery.applyFlagSettings).toHaveBeenLastCalledWith({ effortLevel: 'low' });
     await live.handle.close();
 
-    // Same model ID switched to another provider while the Query is rebuilding.
     sdkMock.query.mockReset();
     const { handle } = await startRewindableSession({
       model: glm.id,
@@ -1395,8 +1333,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     await handle.close();
   });
 
-  // Unit regression for #14827. The hosted confirmation uses the result from
-  // the real adapter's SDK control request, including an explicit max downgrade.
   it.each([false, true])('confirms hosted max only if the SDK applies max=%s', async acceptsMax => {
     const { handle, firstQuery } = await startRewindableSession({ model: 'claude-sonnet-5', effort: 'high' });
     let appliedEffort = 'high';
@@ -1499,32 +1435,25 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     await handle.commitRewindFiles?.('user-uuid-1', 'assistant-uuid-1');
     expect(firstQuery.close).toHaveBeenCalled();
 
-    // 事故形态回归: 修复前这四个调用会打到已 close 的 transport 直接 reject。
     await expect(handle.setModel?.('claude-sonnet-5')).resolves.toBeUndefined();
     await expect(handle.setEffort?.('low')).resolves.toBeUndefined();
     await expect(handle.setFastMode?.(true)).resolves.toBeUndefined();
     await expect(handle.setPermissionMode?.('auto')).resolves.toBeUndefined();
 
-    // 窗口内不许对旧 q 发任何 control request（fake 会抛, 这里再显式钉死语义）。
     expect(firstQuery.setModel).not.toHaveBeenCalled();
     expect(firstQuery.applyFlagSettings).not.toHaveBeenCalled();
-    // startSession 阶段可能推过 permissionMode; commit 后不许再推。
     const permCallsAfterClose = firstQuery.setPermissionMode.mock.invocationCallOrder.filter(
       (order) => order > (firstQuery.close.mock.invocationCallOrder[0] ?? 0),
     );
     expect(permCallsAfterClose).toHaveLength(0);
 
-    // 下一次 send 触发重建: 新 Query 直接带上窗口期改的 model / permissionMode。
     const secondQuery = createFakeQuery();
     sdkMock.query.mockReturnValue(secondQuery);
     await handle.send({ type: 'user', content: 'hello after rewind' });
 
     expect(sdkMock.query).toHaveBeenCalledTimes(2);
     const rebuildArgs = sdkMock.query.mock.calls[1]?.[0] as { options: Record<string, unknown> };
-    // fixture 把 sonnet-5 配成 500K 窗口 → 窗口驱动的 wire 规则不带 [1m](<1M 不带)。
     expect(rebuildArgs.options.model).toBe('claude-sonnet-5');
-    // Cindy 档 'auto'(Auto-review)映射到 SDK 'default' —— 不透传 'auto' 给 CC,改由
-    // canUseTool + Cindy 策略审查(见 toSdkPermissionMode)。
     expect(rebuildArgs.options.permissionMode).toBe('default');
     expect(rebuildArgs.options.forkSession).toBe(true);
     expect(rebuildArgs.options.resumeSessionAt).toBe('assistant-uuid-1');
@@ -1560,21 +1489,14 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
 
     const secondQuery = createFakeQuery();
     sdkMock.query.mockReturnValue(secondQuery);
-    // 不 await: send 同步执行完 rebuild 前置段后挂起在 `await buildQuery` 上,
-    // 此刻 q 仍指向旧 closed query。修复前 pendingRewindTo 在 await 之前就被清掉,
-    // 这里的 setModel 会判定窗口已结束 → 打旧 q → 抛 transport 错误。
     const sendPromise = handle.send({ type: 'user', content: 'hello after rewind' });
     await expect(handle.setModel?.('claude-sonnet-5')).resolves.toBeUndefined();
     expect(firstQuery.setModel).not.toHaveBeenCalled();
 
     await sendPromise;
     expect(sdkMock.query).toHaveBeenCalledTimes(2);
-    // buildQuery 头部在竞态切换之前就快照了旧 model — 重建 options 里是旧值,
-    // 全靠 rebuild 完成后的 diff 重放把新 model 补推到新 q(否则 UI 报成功但
-    // session 实际还在旧模型上跑, Codex review P2)。
     const rebuildArgs = sdkMock.query.mock.calls[1]?.[0] as { options: Record<string, unknown> };
     expect(rebuildArgs.options.model).toBe('claude-opus-4-6[1m]');
-    // sonnet-5 fixture 窗口 500K < 1M → wire 串不带 [1m](窗口驱动规则)。
     expect(secondQuery.applyFlagSettings).toHaveBeenCalledWith({
       availableModels: ['claude-opus-4-6[1m]', 'claude-sonnet-5'],
     });
@@ -1587,14 +1509,12 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
   });
 
   it('setPlanMode arriving after rewind q install but before turn start stays deferred', async () => {
-    // 覆盖 pendingRewindTo 已清、new q 已安装,但 turnInFlight 尚未登记的接受窗口。
-    // 这里的 setPlanMode 只能 arm 下一 turn,不能把当前显式普通 send 升级为 plan turn。
     const { handle } = await startRewindableSession();
     await handle.commitRewindFiles?.('user-uuid-1', 'assistant-uuid-1');
 
     const secondQuery = createFakeQuery();
     sdkMock.query.mockImplementationOnce(() => {
-      void handle.setModel?.('claude-sonnet-5'); // 让 rebuild replay 进入 q.setModel await 窗口
+      void handle.setModel?.('claude-sonnet-5');
       return secondQuery;
     });
     secondQuery.setModel.mockImplementationOnce(async () => {
@@ -1605,7 +1525,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
 
     const rebuildArgs = sdkMock.query.mock.calls[1]?.[0] as { options: Record<string, unknown> };
     expect(rebuildArgs.options.permissionMode).toBe('acceptEdits');
-    // sonnet-5 fixture 窗口 500K < 1M → wire 串不带 [1m](窗口驱动规则)。
     expect(secondQuery.setModel).toHaveBeenCalledWith('claude-sonnet-5');
     const planSwitches = secondQuery.setPermissionMode.mock.calls.filter((c: unknown[]) => c[0] === 'plan');
     expect(planSwitches, 'accepting-window setPlanMode must not upgrade the current normal send').toHaveLength(0);
@@ -1615,12 +1534,10 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
   });
 
   it('setModel crossing compact threshold during accepting window is bridge-counted', async () => {
-    // pendingRewindTo 清掉后、turnInFlight=true 前的 setModel 若直接触发 /compact,
-    // 该 compact 没有 queuedBridgeTurns 标记,done/status 会泄漏成独立 turn。
     const { handle, firstQuery } = await startRewindableSession({ autoCompactThresholdPct: 50 });
     const events: AgentEvent[] = [];
     void (async () => {
-      try { for await (const ev of handle.events()) events.push(ev); } catch { /* ignore */ }
+      try { for await (const ev of handle.events()) events.push(ev); } catch { }
     })();
 
     firstQuery.stream.emit({
@@ -1635,11 +1552,11 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
 
     const secondQuery = createFakeQuery();
     sdkMock.query.mockImplementationOnce(() => {
-      void handle.setEffort?.('low'); // 让 rebuild replay 进入 applyFlagSettings await 窗口
+      void handle.setEffort?.('low');
       return secondQuery;
     });
     secondQuery.applyFlagSettings.mockImplementationOnce(async () => {
-      await handle.setModel?.('claude-sonnet-5'); // 500K 窗口: 400K usage 跨过 50% 阈值
+      await handle.setModel?.('claude-sonnet-5');
     });
 
     await handle.send({ type: 'user', content: 'normal turn after accepting-window model switch' });
@@ -1669,7 +1586,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     const { handle, firstQuery } = await startRewindableSession({ autoCompactThresholdPct: 50 });
     const eventIterator = handle.events()[Symbol.asyncIterator]();
 
-    // 先写入一份旧窗口下未达阈值、切到小窗口后会达阈值的 usage 快照。
     firstQuery.stream.emit({
       type: 'stream_event',
       event: { type: 'message_delta', usage: { input_tokens: 400_000, output_tokens: 0 } },
@@ -1685,7 +1601,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     await expect(handle.setModel?.('claude-sonnet-5')).resolves.toBeUndefined();
 
     expect(handle.getUsageSnapshot().contextWindow).toBe(500_000);
-    // 修复前这里会立即注入 /compact 到即将被重建丢弃的 inputQueue, 并把 turnInFlight 置 true。
     expect(handle.isTurnRunning?.()).toBe(false);
 
     await handle.close();
@@ -1699,10 +1614,8 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     void (async () => {
       try {
         for await (const _event of handle.events()) {
-          /* drain */
         }
       } catch {
-        /* ignore */
       }
     })();
 
@@ -1734,10 +1647,8 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     void (async () => {
       try {
         for await (const _event of handle.events()) {
-          /* drain */
         }
       } catch {
-        /* ignore */
       }
     })();
 
@@ -1768,10 +1679,8 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     void (async () => {
       try {
         for await (const _event of handle.events()) {
-          /* drain */
         }
       } catch {
-        /* ignore */
       }
     })();
 
@@ -1799,10 +1708,8 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     void (async () => {
       try {
         for await (const _event of handle.events()) {
-          /* drain */
         }
       } catch {
-        /* ignore */
       }
     })();
 
@@ -1835,10 +1742,8 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     void (async () => {
       try {
         for await (const _event of handle.events()) {
-          /* drain */
         }
       } catch {
-        /* ignore */
       }
     })();
 
@@ -1867,10 +1772,8 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     void (async () => {
       try {
         for await (const _event of handle.events()) {
-          /* drain */
         }
       } catch {
-        /* ignore */
       }
     })();
 
@@ -1918,10 +1821,8 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     void (async () => {
       try {
         for await (const _event of handle.events()) {
-          /* drain */
         }
       } catch {
-        /* ignore */
       }
     })();
 
@@ -1971,10 +1872,8 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     void (async () => {
       try {
         for await (const _event of handle.events()) {
-          /* drain */
         }
       } catch {
-        /* ignore */
       }
     })();
     await handle.send({ type: 'user', content: 'hi' });
@@ -2101,7 +2000,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     const { handle, firstQuery } = await startRewindableSession({ autoCompactThresholdPct: 50 });
     const eventIterator = handle.events()[Symbol.asyncIterator]();
 
-    // 旧窗口 1M / usage 400K → ratio 40% (未达 50% 阈值)。
     firstQuery.stream.emit({
       type: 'stream_event',
       event: { type: 'message_delta', usage: { input_tokens: 400_000, output_tokens: 0 } },
@@ -2110,16 +2008,12 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     expect(status.value?.type).toBe('status');
 
     await handle.commitRewindFiles?.('user-uuid-1', 'assistant-uuid-1');
-    // 切到 500K 窗口 → ratio 80% (跨过阈值)。窗口期跳过了立即触发,
-    // 补触发要延到 rebuild 完成时。
     await handle.setModel?.('claude-sonnet-5');
 
     const secondQuery = createFakeQuery();
     sdkMock.query.mockReturnValue(secondQuery);
     await handle.send({ type: 'user', content: 'hello after rewind' });
 
-    // 断言新 inputQueue 里 /compact 先于用户消息 — SDK 会先压缩再处理用户消息,
-    // 语义与 idle setModel 触发 /compact 等价, 不会让首轮直接撞小窗上下文上限。
     const rebuildArgs = sdkMock.query.mock.calls[1]?.[0] as {
       prompt: AsyncIterable<{ message?: { content?: unknown } }>;
     };
@@ -2133,14 +2027,10 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
   });
 
   it('late stream_end from the closed rewind query does not tear down the rebuilt bridge turn', async () => {
-    // 反馈原型 (Codex review 3539123827): commitRewindFiles close 的旧 Query
-    // forward loop 可能晚于下一次 send rebuild 才退出。若只看共享 pendingRewindTo,
-    // 新 q 接管后该标记已清,旧 q 的迟到 stream_end 会误进 bridge_stream_closed /
-    // remote_daemon_closed 兜底,把刚重建的首个 post-rewind turn 关掉。
     const { handle, firstQuery } = await startRewindableSession({ autoCompactThresholdPct: 50 });
     const events: AgentEvent[] = [];
     void (async () => {
-      try { for await (const ev of handle.events()) events.push(ev); } catch { /* ignore */ }
+      try { for await (const ev of handle.events()) events.push(ev); } catch { }
     })();
 
     firstQuery.stream.emit({
@@ -2161,7 +2051,7 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     const rebuildArgs = sdkMock.query.mock.calls[1]?.[0] as {
       prompt: AsyncIterable<{ message?: { content?: unknown } }> & { pending: number };
     };
-    expect(rebuildArgs.prompt.pending).toBe(2); // bridge /compact + real user message are still alive.
+    expect(rebuildArgs.prompt.pending).toBe(2);
 
     firstQuery.stream.end();
     await new Promise((r) => setTimeout(r, 20));
@@ -2189,13 +2079,10 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
   });
 
   it('late stream_end from the closed rewind query preserves the rebuilt turn watchdog', async () => {
-    // 反馈原型 (Codex review 3541143604): 旧 rewind Query 可能在新 Query 已接受
-    // 用户输入并 arm upstream-idle watchdog 后才退出。旧 loop 的 shared finally
-    // 不能清掉属于新 turn 的 timer,否则新 turn 在首个 SDK event 前挂死时不会自愈。
     const { handle, firstQuery } = await startRewindableSession({ idleTimeoutMs: 50 });
     const events: AgentEvent[] = [];
     void (async () => {
-      try { for await (const ev of handle.events()) events.push(ev); } catch { /* ignore */ }
+      try { for await (const ev of handle.events()) events.push(ev); } catch { }
     })();
 
     await handle.commitRewindFiles?.('user-uuid-1', 'assistant-uuid-1');
@@ -2226,16 +2113,10 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
   });
 
   it('suppresses middle-turn end-status/done while inputQueue has a queued turn', async () => {
-    // 反馈原型: rebuild 尾部注入 /compact 是 SDK 独立 turn, 处理完发 status(isRunning=false)+done。
-    // 这两个事件到 register.ts 会触发 turn-finalization 副作用 (idle 调度 / turn 结束回写 /
-    // IM handleTurnDoneAsync / snapshot), 让真正的用户回答被当作"第二个 turn"。
-    // forward loop 的事件 sink 在 pending>0 时 suppress 这两类边界事件。
     const { handle, firstQuery } = await startRewindableSession({ autoCompactThresholdPct: 50 });
     const events: AgentEvent[] = [];
-    // fake stream 不响应 abortController, handle.events() iterator 不会自然结束 —
-    // 不 await collected, 用 .catch 消 unhandled rejection, 测试结束时 vitest 自动 gc。
     void (async () => {
-      try { for await (const ev of handle.events()) events.push(ev); } catch { /* ignore */ }
+      try { for await (const ev of handle.events()) events.push(ev); } catch { }
     })();
 
     firstQuery.stream.emit({
@@ -2250,9 +2131,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     sdkMock.query.mockReturnValue(secondQuery);
     await handle.send({ type: 'user', content: 'hello after rewind' });
 
-    // fake 不 drain inputQueue, pending 保持 >0 → middle-turn 判定成立。
-    // 让 SDK "处理完 /compact turn" 发 result — translator 会推出 status(isRunning=false)+done,
-    // forward loop 的 sink 必须把这两条吞掉。
     const beforeCount = events.length;
     secondQuery.stream.emit({
       type: 'result',
@@ -2261,11 +2139,8 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
       usage: { input_tokens: 200_000, output_tokens: 10 },
     });
     await vi.waitFor(() => {
-      // translator handleResult 会同步 push 一些非边界事件 (endTurn 的 log 等), 但边界事件
-      // 应被 suppress; 等 forward loop 消费完这一 rawMsg。
       expect(events.length).toBeGreaterThanOrEqual(beforeCount);
     });
-    // 再等一小段确认后续没有 middle-turn 的 done / end-status 漏出来。
     await new Promise((r) => setTimeout(r, 20));
 
     const middleDone = events.find((e) => e.type === 'done');
@@ -2279,17 +2154,10 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
   });
 
   it('still suppresses middle-turn events after SDK drains inputQueue (bridge counter is source of truth)', async () => {
-    // 反馈原型 (Codex review 3535259132 / 3535293200): 用 inputQueue.pending 判"排队 turn"
-    // 有两个漏窗:
-    //  (a) send 里 push /compact 后到 push user message 之间是 async 空窗
-    //      (toClaudeSdkContent 图片 resize 几百 ms), SDK 可能已 drain /compact → pending 归 0
-    //  (b) SDK prompt 是 AsyncIterable, 可能 eager 消费两条 → pending 归 0 但两 turn 都还在跑
-    // 修复用显式桥接 turn 计数, 与 pending 无关。这条用例模拟"SDK 已 drain inputQueue
-    // → pending=0"但计数仍 >0 的时刻: middle-turn 边界事件必须仍被 suppress。
     const { handle, firstQuery } = await startRewindableSession({ autoCompactThresholdPct: 50 });
     const events: AgentEvent[] = [];
     void (async () => {
-      try { for await (const ev of handle.events()) events.push(ev); } catch { /* ignore */ }
+      try { for await (const ev of handle.events()) events.push(ev); } catch { }
     })();
 
     firstQuery.stream.emit({
@@ -2304,14 +2172,11 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     sdkMock.query.mockReturnValue(secondQuery);
     await handle.send({ type: 'user', content: 'hello after rewind' });
 
-    // 手动 drain 掉 rebuild 里 push 的 /compact + user message, 模拟 SDK 消费完毕 → pending=0。
     const rebuildArgs = sdkMock.query.mock.calls[1]?.[0] as { prompt: AsyncIterable<unknown> };
     const promptIter = rebuildArgs.prompt[Symbol.asyncIterator]();
     await promptIter.next();
     await promptIter.next();
 
-    // pending=0 后 emit /compact turn 的 result: 靠 pending 判定的旧实现会误放行,
-    // 靠 bridge counter 的新实现仍 suppress (计数在 onTurnEnd 里才 -1)。
     const beforeCount = events.length;
     secondQuery.stream.emit({
       type: 'result',
@@ -2334,13 +2199,10 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
   });
 
   it('lets end-status/done through after bridge /compact turn ends (real user turn end)', async () => {
-    // 反向对照: 桥接 turn 消费掉之后 (onTurnEnd 里 counter -1 归 0), 真正用户 turn 结束
-    // 时 translator 的 status(isRunning=false)+done 必须正常放行 — 否则真终态永远
-    // 收不到, register.ts 上层挂死。
     const { handle, firstQuery } = await startRewindableSession({ autoCompactThresholdPct: 50 });
     const events: AgentEvent[] = [];
     void (async () => {
-      try { for await (const ev of handle.events()) events.push(ev); } catch { /* ignore */ }
+      try { for await (const ev of handle.events()) events.push(ev); } catch { }
     })();
 
     firstQuery.stream.emit({
@@ -2355,7 +2217,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     sdkMock.query.mockReturnValue(secondQuery);
     await handle.send({ type: 'user', content: 'hello after rewind' });
 
-    // ① /compact turn 结束 → onTurnEnd 消费一个 bridge turn (counter 1 → 0), 边界事件仍 suppress
     secondQuery.stream.emit({
       type: 'result',
       stop_reason: 'end_turn',
@@ -2363,10 +2224,9 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
       usage: { input_tokens: 210_000, output_tokens: 20 },
     });
     await vi.waitFor(() => {
-      expect(handle.isTurnRunning?.()).toBe(true); // 保持 in-flight (等真正用户 turn)
+      expect(handle.isTurnRunning?.()).toBe(true);
     });
 
-    // ② 真正的用户 turn 结束 → counter=0 → 边界事件放行
     const beforeCount = events.length;
     secondQuery.stream.emit({
       type: 'result',
@@ -2388,9 +2248,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
   });
 
   it('preserves turnInFlight across the /compact → user message queued turn boundary', async () => {
-    // 反馈原型: /compact 是独立 turn, SDK 处理完发 result → translator.onTurnEnd
-    // 清 turnInFlight; 已排队的用户消息之后被消费起新 turn, 但没人把 turnInFlight
-    // 置回 true → isTurnRunning() 返 false, rewind preview 守卫失守。
     const { handle, firstQuery } = await startRewindableSession({ autoCompactThresholdPct: 50 });
     const eventIterator = handle.events()[Symbol.asyncIterator]();
 
@@ -2408,22 +2265,17 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     sdkMock.query.mockReturnValue(secondQuery);
     await handle.send({ type: 'user', content: 'hello after rewind' });
 
-    // send 后应仍处于 in-flight (compact + user 两条已在 inputQueue 排队)。
     expect(handle.isTurnRunning?.()).toBe(true);
 
-    // 让 SDK 消费 /compact 起的 turn, 再吐一个 result 收尾 —— 这一次 onTurnEnd 触发,
-    // 但 inputQueue 还剩用户消息 (pending>0), 修复后仍保持 turnInFlight=true。
     secondQuery.stream.emit({
       type: 'result',
       stop_reason: 'end_turn',
       total_cost_usd: 0,
       usage: { input_tokens: 200_000, output_tokens: 10 },
     });
-    // 等 forward loop 消费掉 result, 走完 translator.onTurnEnd。
     await vi.waitFor(() => {
       expect(sdkMock.query).toHaveBeenCalledTimes(2);
     });
-    // 关键回归断言: 排队 turn 存在时 onTurnEnd 不该清 turnInFlight。
     await vi.waitFor(() => {
       expect(handle.isTurnRunning?.()).toBe(true);
     });
@@ -2432,41 +2284,30 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
   });
 
   it('bridge /compact turn end does not consume the queued plan turn state', async () => {
-    // 反馈原型 (Codex review 3535545475): 用户 arm 了 plan mode 后 send, rewind 尾部又
-    // 注入了 /compact bridge; SDK 消费 /compact 发 result → onTurnEnd。
-    // 若 onTurnEnd 里 plan cleanup 在 bridge 消费之前跑, planTurnActive 会被清、
-    // SDK 权限档会被降回底层 — 真正的用户 plan turn 就变成普通 turn 跑, plan_review 消失。
-    // 修: bridge 消费必须优先, 保留 plan 状态给用户 turn。
     const { handle, firstQuery } = await startRewindableSession({ autoCompactThresholdPct: 50 });
     void (async () => {
-      try { for await (const _event of handle.events()) { void _event; /* discard */ } } catch { /* ignore */ }
+      try { for await (const _event of handle.events()) { void _event; } } catch { }
     })();
 
-    // 写 usage 让 500K 窗口切换后过阈值。
     firstQuery.stream.emit({
       type: 'stream_event',
       event: { type: 'message_delta', usage: { input_tokens: 400_000, output_tokens: 0 } },
     });
 
-    // arm plan mode → 下一次 send 消耗 arm 态启动 plan turn。
     await handle.setPlanMode?.(true);
     expect(handle.getPlanMode?.()).toBe(true);
 
     await handle.commitRewindFiles?.('user-uuid-1', 'assistant-uuid-1');
-    await handle.setModel?.('claude-sonnet-5'); // 500K 窗口 → 触发 auto-compact bridge
+    await handle.setModel?.('claude-sonnet-5');
 
     const secondQuery = createFakeQuery();
     sdkMock.query.mockReturnValue(secondQuery);
-    // send 里消耗 plan arm: planTurnActive=true / mutablePlanMode=false / SDK 起在 plan 档;
-    // rebuild 尾部触发 auto-compact bridge: queuedBridgeTurns=1。
     await handle.send({ type: 'user', content: 'draft me a plan' });
 
-    // 快照 SDK 起 turn 时的 permissionMode / plan 状态: 起在 plan 档。
     const rebuildArgs = sdkMock.query.mock.calls[1]?.[0] as { options: Record<string, unknown> };
     expect(rebuildArgs.options.permissionMode).toBe('plan');
     const permCallsBefore = secondQuery.setPermissionMode.mock.calls.length;
 
-    // 让 SDK "跑完 /compact turn"发 result → 触发 onTurnEnd。
     secondQuery.stream.emit({
       type: 'result',
       stop_reason: 'end_turn',
@@ -2474,11 +2315,7 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
       usage: { input_tokens: 210_000, output_tokens: 10 },
     });
 
-    // 修复前: onTurnEnd 里的 plan cleanup 会 fire, 调 setPermissionMode 把 SDK 从
-    // plan 降到 acceptEdits (mutablePermissionMode) — 用户 plan turn 因此崩;
-    // 修复后: bridge 消费优先, 直接 return, 不动 plan / setPermissionMode。
     await vi.waitFor(() => {
-      // 等 forward loop 消费完 result 后再看 setPermissionMode 调用。
       expect(true).toBe(true);
     });
     await new Promise((r) => setTimeout(r, 20));
@@ -2488,21 +2325,16 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
       permCallsAfter - permCallsBefore,
       'bridge /compact turn must not downgrade SDK permission mode (plan → acceptEdits)',
     ).toBe(0);
-    // handle 端仍视为 in-flight, 准备接用户 plan turn。
     expect(handle.isTurnRunning?.()).toBe(true);
 
     await handle.close();
   });
 
   it('suppresses middle-turn terminal error from a failed bridge /compact turn', async () => {
-    // 反馈原型 (Codex review 3535545481): bridge /compact turn 内部失败 (is_error result)
-    // 会走 translator terminal-error 路径, 事件类型是 error, isTerminal:true。
-    // register.ts 上层拿 isTerminal 做 turn finalization / abort, 泄漏后用户消息又变第二 turn。
-    // 修: filter 也 suppress bridge 期间的 terminal error。
     const { handle, firstQuery } = await startRewindableSession({ autoCompactThresholdPct: 50 });
     const events: AgentEvent[] = [];
     void (async () => {
-      try { for await (const ev of handle.events()) events.push(ev); } catch { /* ignore */ }
+      try { for await (const ev of handle.events()) events.push(ev); } catch { }
     })();
 
     firstQuery.stream.emit({
@@ -2517,8 +2349,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     sdkMock.query.mockReturnValue(secondQuery);
     await handle.send({ type: 'user', content: 'hello after rewind' });
 
-    // 让 SDK 处理 /compact 时**失败**: is_error result → translator 走 terminal-error 路径,
-    // 依次 push error(isTerminal:true) + status(isRunning:false) + done。
     const rebuildArgs = sdkMock.query.mock.calls[1]?.[0] as {
       prompt: AsyncIterable<{ message?: { content?: unknown } }> & { pending: number };
     };
@@ -2542,7 +2372,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     });
     await new Promise((r) => setTimeout(r, 20));
 
-    // 三个边界事件都必须被 suppress: terminal error / end-status / done。
     expect(events.find((e) => e.type === 'error' && (e.data as { isTerminal?: boolean }).isTerminal === true),
       'bridge /compact terminal error must be suppressed to avoid triggering turn finalization',
     ).toBeUndefined();
@@ -2552,11 +2381,8 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
       'bridge /compact end-status must be suppressed',
     ).toBeUndefined();
 
-    // handle 保持 in-flight, 用户 turn 继续走。
     expect(handle.isTurnRunning?.()).toBe(true);
 
-    // /compact 失败未到 compact_boundary,需要重置 auto-compact fired latch。
-    // 用户 turn 结束后如果 usage 仍过阈值,应能再次排队 /compact。
     secondQuery.stream.emit({
       type: 'result',
       stop_reason: 'end_turn',
@@ -2611,17 +2437,13 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
   );
 
   it('upstream-idle watchdog during bridge closes query and rebuilds from rewind point', async () => {
-    // 反馈原型 (Codex review 3535664420 / 3536509277): watchdog 是**直接 push eventQueue**
-    // 绕过 filter;若打在 bridge /compact 上,只清 counter + interrupt 仍无法追回 SDK 已
-    // eager-drain 的真实用户消息。修: watchdog 与手动 Stop 一样 close 当前 Query,保留
-    // rewind resume point,下一次 send 从同一 checkpoint 重建。
     const { handle, firstQuery } = await startRewindableSession({
       autoCompactThresholdPct: 50,
-      idleTimeoutMs: 50, // 快速触发 watchdog
+      idleTimeoutMs: 50,
     });
     const events: AgentEvent[] = [];
     void (async () => {
-      try { for await (const ev of handle.events()) events.push(ev); } catch { /* ignore */ }
+      try { for await (const ev of handle.events()) events.push(ev); } catch { }
     })();
 
     firstQuery.stream.emit({
@@ -2636,7 +2458,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     sdkMock.query.mockReturnValue(secondQuery);
     await handle.send({ type: 'user', content: 'hello after rewind' });
 
-    // 不 emit result — SDK 静默, watchdog 阈值内触发。
     await vi.waitFor(
       () => {
         expect(
@@ -2660,7 +2481,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     expect(secondQuery.close).toHaveBeenCalled();
     expect(handle.isTurnRunning?.()).toBe(false);
 
-    // 旧 Query 迟到 result 必须被丢弃;下一次 send 从同一个 rewind point 重建。
     const doneCountBeforeLateResult = events.filter((e) => e.type === 'done').length;
     secondQuery.stream.emit({
       type: 'result',
@@ -2689,16 +2509,13 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
   });
 
   it('upstream-idle watchdog during bridge closes query and clears queued real user input', async () => {
-    // 反馈原型 (Codex review 3535996876 / 3536509277): watchdog 打在 bridge /compact 上时,
-    // 只清 counter/inputQueue 或只 interrupt 都无法取消 SDK 已 eager-drain 的真实用户消息。
-    // 修: watchdog 与手动 Stop 一样 close 当前 Query,同时清尚未被 SDK 消费的本地 queue。
     const { handle, firstQuery } = await startRewindableSession({
       autoCompactThresholdPct: 50,
       idleTimeoutMs: 50,
     });
     const events: AgentEvent[] = [];
     void (async () => {
-      try { for await (const ev of handle.events()) events.push(ev); } catch { /* ignore */ }
+      try { for await (const ev of handle.events()) events.push(ev); } catch { }
     })();
 
     firstQuery.stream.emit({
@@ -2719,7 +2536,7 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     const rebuildArgs = sdkMock.query.mock.calls[1]?.[0] as {
       prompt: AsyncIterable<{ message?: { content?: unknown } }> & { pending: number };
     };
-    expect(rebuildArgs.prompt.pending).toBe(2); // /compact + 真实用户消息都还没被 SDK 拉取
+    expect(rebuildArgs.prompt.pending).toBe(2);
 
     await vi.waitFor(
       () => {
@@ -2742,13 +2559,10 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
   });
 
   it('send failure after bridge compact injection cancels bridge query and preserves retry point', async () => {
-    // 反馈原型 (Codex review 3535996878 / 3538382993 / 3538551816): rebuild 后先注入
-    // /compact,再 await toClaudeSdkContent。若附件处理/取消在真实用户消息 push 前失败,
-    // 必须取消整条 bridge query,不能让已排队 /compact 作为普通 turn 继续跑并立即重试。
     const { handle, firstQuery } = await startRewindableSession({ autoCompactThresholdPct: 50 });
     const events: AgentEvent[] = [];
     void (async () => {
-      try { for await (const ev of handle.events()) events.push(ev); } catch { /* ignore */ }
+      try { for await (const ev of handle.events()) events.push(ev); } catch { }
     })();
 
     firstQuery.stream.emit({
@@ -2784,7 +2598,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     ).toBe(true);
     const doneCountBeforeLateResult = events.filter((e) => e.type === 'done').length;
 
-    // 旧 query 的迟到 compact failure 不应再驱动事件或立即排队下一次 /compact。
     secondQuery.stream.emit({
       type: 'result',
       stop_reason: null,
@@ -2815,14 +2628,10 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     await handle.close();
   });
   it('send failure after bridge compact has already ended still cancels bridge query', async () => {
-    // 反馈原型 (Codex review 3539298190): /compact result 可能先于图片/文件
-    // content conversion 失败到达,此时 queuedBridgeTurns 已被 onTurnEnd 消费为 0,
-    // 但 activeBridgeRewindResumeAt 仍保留到真实用户 turn 的首条 SDK message。catch
-    // 不能只看 queuedBridgeTurns,否则已 emit isRunning:true 的 send 会卡在 running。
     const { handle, firstQuery } = await startRewindableSession({ autoCompactThresholdPct: 50 });
     const events: AgentEvent[] = [];
     void (async () => {
-      try { for await (const ev of handle.events()) events.push(ev); } catch { /* ignore */ }
+      try { for await (const ev of handle.events()) events.push(ev); } catch { }
     })();
 
     firstQuery.stream.emit({
@@ -2898,9 +2707,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
   });
 
   it('re-arms bridge auto-compact after compact boundary followed by send failure', async () => {
-    // 反馈原型 (Codex review 3539465005): bridge /compact 已成功吐出 compact_boundary 后,
-    // controller 会清 latest + fired。若随后真实用户消息的附件处理失败并回滚到 rewind
-    // point,只调用 onCompactCanceled 已无 snapshot 可重试,下一次 send 会漏掉必需的 /compact。
     const { handle, firstQuery } = await startRewindableSession({ autoCompactThresholdPct: 50 });
 
     firstQuery.stream.emit({
@@ -2972,14 +2778,10 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
   });
 
   it('does not emit bridge_send_abandoned after Stop aborts a bridge send in content conversion', async () => {
-    // 反馈原型 (Codex review 3540961667): rebuild 已注入 /compact,真实用户消息还在
-    // toClaudeSdkContent(image/file) 里时用户点 Stop。abort 已 close query + emit
-    // bridge_aborted;随后 send 观察到 aborted signal 进 catch 时必须 no-op,不能再发
-    // bridge_send_abandoned 第二个终态边界。
     const { handle, firstQuery } = await startRewindableSession({ autoCompactThresholdPct: 50 });
     const events: AgentEvent[] = [];
     void (async () => {
-      try { for await (const ev of handle.events()) events.push(ev); } catch { /* ignore */ }
+      try { for await (const ev of handle.events()) events.push(ev); } catch { }
     })();
 
     firstQuery.stream.emit({
@@ -3045,21 +2847,12 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
   });
 
   it('setPlanMode(true) arriving during rebuild must not upgrade a normal send to plan turn', async () => {
-    // 反馈原型 (Codex review 3535660068): rebuild await 期间到达的 setPlanMode 只翻
-    // mutablePlanMode(arm), replay 若用 effectiveSdkPermissionMode() 会读到 arm 态 →
-    // 判定档位漂移 → 把 SDK 切到 plan, 让本轮"普通 send"意外升级为 plan turn。
-    // 修: rebuild 起档 + replay 都用 currentTurnSdkPermissionMode()(只看 planTurnActive,
-    // 不含 arm),arm 留给下一次 send。
-    //
-    // 复刻思路: mockImplementation 让 sdkMock.query 在返回 secondQuery 前**同步**改 arm 态,
-    // 精确模拟 "buildQuery options 已按本 turn 普通档构造 → mockImpl 里 flip arm=true →
-    // buildQuery return → replay 读 current" 的 timing。
     const { handle } = await startRewindableSession();
     await handle.commitRewindFiles?.('user-uuid-1', 'assistant-uuid-1');
 
     const secondQuery = createFakeQuery();
     sdkMock.query.mockImplementationOnce(() => {
-      void handle.setPlanMode?.(true); // rewindPending() 短路, 只翻 mutablePlanMode arm
+      void handle.setPlanMode?.(true);
       return secondQuery;
     });
 
@@ -3069,21 +2862,16 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     expect(rebuildArgs.options.permissionMode).toBe('acceptEdits');
     const planSwitches = secondQuery.setPermissionMode.mock.calls.filter((c: unknown[]) => c[0] === 'plan');
     expect(planSwitches, 'rebuild replay must not upgrade normal send to plan turn').toHaveLength(0);
-    // arm 态保留: 下一次 send 才该消费。
     expect(handle.getPlanMode?.()).toBe(true);
 
     await handle.close();
   });
 
   it('explicit normal send ignores plan arm already pending during rewind rebuild start', async () => {
-    // 反馈原型 (Codex review 3535801840): plan arm 已在 rewind 窗口里存在时,
-    // 排队/自动化 send 仍可能显式带 planMode:false。send 头部会判定本轮是普通 turn,
-    // 但旧 buildQuery 起档仍读含 arm 态的 effectiveSdkPermissionMode() → 新 Query 从 plan 起,
-    // replay 又用 turn-scoped 档看不到 diff,因此不会 downgrade,普通 turn 被误跑成 plan turn。
     const { handle } = await startRewindableSession();
     await handle.commitRewindFiles?.('user-uuid-1', 'assistant-uuid-1');
 
-    await handle.setPlanMode?.(true); // rewindPending() 短路,只留下 mutablePlanMode arm
+    await handle.setPlanMode?.(true);
     expect(handle.getPlanMode?.()).toBe(true);
 
     const secondQuery = createFakeQuery();
@@ -3094,21 +2882,16 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     expect(rebuildArgs.options.permissionMode).toBe('acceptEdits');
     const planSwitches = secondQuery.setPermissionMode.mock.calls.filter((c: unknown[]) => c[0] === 'plan');
     expect(planSwitches, 'rebuild must not start or replay this explicit normal send as plan').toHaveLength(0);
-    // arm 态仍留给下一条未显式 planMode:false 的 send 消费。
     expect(handle.getPlanMode?.()).toBe(true);
 
     await handle.close();
   });
 
   it('abort during bridge compact closes query so eager-drained user input cannot continue', async () => {
-    // 反馈原型 (Codex review 3536258014): SDK 可能 eager-drain /compact 和真实用户消息。
-    // Stop 只 inputQueue.clear() 时,已被 SDK 拉走的真实消息无法追回,q.interrupt() 也只
-    // 中断 active /compact turn,后续真实消息仍可能继续跑。修:bridge Stop 直接 close 当前
-    // Query,保留 rewind resume point,下一次 send 重新 buildQuery。
     const { handle, firstQuery } = await startRewindableSession({ autoCompactThresholdPct: 50 });
     const events: AgentEvent[] = [];
     void (async () => {
-      try { for await (const ev of handle.events()) events.push(ev); } catch { /* ignore */ }
+      try { for await (const ev of handle.events()) events.push(ev); } catch { }
     })();
 
     firstQuery.stream.emit({
@@ -3146,7 +2929,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     });
     const doneCountBeforeLateResult = events.filter((e) => e.type === 'done').length;
 
-    // 旧 Query 的迟到 result 不应再进入事件流;下一次 send 从同一个 resume point 重建。
     secondQuery.stream.emit({
       type: 'result',
       stop_reason: 'end_turn',
@@ -3174,14 +2956,10 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
   });
 
   it('abort after bridge compact ends but before user turn starts still cancels queued input', async () => {
-    // 反馈原型 (Codex review 3536509265): SDK 跑完 bridge /compact 后,可能尚未开始
-    // 后续真实用户 turn。若 onTurnEnd 在 counter 归零时立刻清 activeBridgeRewindResumeAt,
-    // 这个 gap 里的 Stop 会退化成普通 q.interrupt(),既不清 queued input,也无法下次从
-    // rewind point 重建。修: bridge resume point 保留到下一条 SDK message 到达。
     const { handle, firstQuery } = await startRewindableSession({ autoCompactThresholdPct: 50 });
     const events: AgentEvent[] = [];
     void (async () => {
-      try { for await (const ev of handle.events()) events.push(ev); } catch { /* ignore */ }
+      try { for await (const ev of handle.events()) events.push(ev); } catch { }
     })();
 
     firstQuery.stream.emit({
@@ -3257,15 +3035,10 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
   });
 
   it('abort during bridge compact closes query and clears queued input', async () => {
-    // 反馈原型 (Codex review 3535801846): Stop 发生在 rebuild 注入的 /compact bridge turn
-    // 正在跑时,旧 onTurnEnd 会把 interrupted /compact result 当 bridge result 消费:counter-- 后
-    // return,不清 turnInFlight,也不放行 done/status;同时 inputQueue 里的真实用户消息仍可能继续跑。
-    // 修: abort 先 close 当前 Query 取消 SDK 侧已 drain 的后续输入,并 clear 尚未被 SDK
-    // 消费的本地 queued input。
     const { handle, firstQuery } = await startRewindableSession({ autoCompactThresholdPct: 50 });
     const events: AgentEvent[] = [];
     void (async () => {
-      try { for await (const ev of handle.events()) events.push(ev); } catch { /* ignore */ }
+      try { for await (const ev of handle.events()) events.push(ev); } catch { }
     })();
 
     firstQuery.stream.emit({
@@ -3289,13 +3062,13 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     const promptIter = rebuildArgs.prompt[Symbol.asyncIterator]();
     const compactInput = await promptIter.next();
     expect(compactInput.value?.message?.content).toBe('/compact');
-    expect(rebuildArgs.prompt.pending).toBe(1); // 真实用户消息仍在本地 queue 中等待 SDK 拉取
+    expect(rebuildArgs.prompt.pending).toBe(1);
 
     await handle.abort();
 
     expect(secondQuery.close).toHaveBeenCalled();
     expect(secondQuery.interrupt).not.toHaveBeenCalled();
-    expect(rebuildArgs.prompt.pending).toBe(0); // Stop 丢弃尚未被 SDK 消费的真实用户消息
+    expect(rebuildArgs.prompt.pending).toBe(0);
 
     await vi.waitFor(() => {
       expect(
@@ -3304,7 +3077,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     });
     const doneCountAfterFirstAbort = events.filter((e) => e.type === 'done').length;
 
-    // 重复 / 迟到的 Stop 不能再次进入 bridge-cancel 分支,否则会重复发 turn boundary。
     await handle.abort();
     await new Promise((r) => setTimeout(r, 20));
     expect(secondQuery.close).toHaveBeenCalledTimes(1);
@@ -3328,10 +3100,6 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
   });
 
   it('keeps applying runtime settings while bridge compact is running', async () => {
-    // activeBridgeRewindResumeAt 保留期间有两种状态:
-    //  - Stop/watchdog 已 close 当前 Query → control request 必须跳过, 等下次 rebuild
-    //  - 正常 bridge /compact 正在跑 → 当前 Query 仍可写,运行时设置必须继续打给 SDK
-    // 这条覆盖第二种,避免长 compact 窗口里切模型/权限档只改闭包不改 live q。
     const { handle, firstQuery } = await startRewindableSession({ autoCompactThresholdPct: 50 });
     firstQuery.stream.emit({
       type: 'stream_event',
@@ -3356,20 +3124,16 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     expect(secondQuery.setModel).toHaveBeenCalledWith('claude-opus-4-6[1m]');
     expect(secondQuery.applyFlagSettings).toHaveBeenCalledWith({ effortLevel: 'max' });
     expect(secondQuery.applyFlagSettings).toHaveBeenCalledWith({ fastMode: true });
-    // Cindy 档 'auto' 映射到 SDK 'default'(见 toSdkPermissionMode)。
     expect(secondQuery.setPermissionMode).toHaveBeenCalledWith('default');
 
     await handle.close();
   });
 
   it('cancels a rewind rebuild before bridge compact or turn-start side effects', async () => {
-    // 反馈原型: Session.abort() 可在 await buildQuery 期间取消 sendOpts.signal。
-    // rebuild resolve 后必须立刻检查 signal,否则会继续注入 /compact、emit running status,
-    // 最后才在内容转换处抛取消,留下没有真实用户输入的 in-flight turn。
     const { handle } = await startRewindableSession();
     const events: AgentEvent[] = [];
     void (async () => {
-      try { for await (const ev of handle.events()) events.push(ev); } catch { /* ignore */ }
+      try { for await (const ev of handle.events()) events.push(ev); } catch { }
     })();
 
     await handle.commitRewindFiles?.('user-uuid-1', 'assistant-uuid-1');
@@ -3403,14 +3167,10 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
   });
 
   it('cancels a post-rebuild send if Stop arrives during accept replay', async () => {
-    // 反馈原型 (Codex review 3541310178): rebuild 后 turnInFlight/status 已登记,
-    // acceptingRebuiltSend 的第二轮 runtime drift replay 仍可能 await control request。
-    // 此时 Stop 若让 send 在真实用户输入 push 前 reject,必须补齐 terminal boundary,
-    // 否则 isTurnRunning 会永久停在 true。
     const { handle } = await startRewindableSession();
     const events: AgentEvent[] = [];
     void (async () => {
-      try { for await (const ev of handle.events()) events.push(ev); } catch { /* ignore */ }
+      try { for await (const ev of handle.events()) events.push(ev); } catch { }
     })();
 
     await handle.commitRewindFiles?.('user-uuid-1', 'assistant-uuid-1');
@@ -3472,12 +3232,10 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
   });
 
   it('tears down and emits a terminal boundary if bridge compact stream crashes', async () => {
-    // bridge /compact 的 SDK stream 自发抛错不是主动 Stop/watchdog close,不能按 rewind
-    // transition 静默;否则 queuedBridgeTurns 会残留并吞掉下一次真实用户 turn 的终态。
     const { handle, firstQuery } = await startRewindableSession({ autoCompactThresholdPct: 50 });
     const events: AgentEvent[] = [];
     void (async () => {
-      try { for await (const ev of handle.events()) events.push(ev); } catch { /* ignore */ }
+      try { for await (const ev of handle.events()) events.push(ev); } catch { }
     })();
 
     firstQuery.stream.emit({

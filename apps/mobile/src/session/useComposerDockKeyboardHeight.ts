@@ -17,11 +17,6 @@ import {
   subscribeDockedKeyboardHeights,
 } from "@/session/keyboardOverlap";
 
-/** Keep UI-thread motion, but use the public keyboard frame once it settles.
- * Reanimated 4.5's iOS observer only subscribes to show/hide and can retain an
- * old height when a third-party keyboard resizes without hiding. Its private
- * keyboard-view measurement can also differ from the notification's full frame.
- */
 export function useComposerDockKeyboardHeight() {
   const keyboard = useAnimatedKeyboard();
   const viewport = useWindowDimensions();
@@ -29,7 +24,6 @@ export function useComposerDockKeyboardHeight() {
 
   useLayoutEffect(() => {
     loadDockedKeyboardHeights();
-    // Same judgement as the composer card, including iOS's impossible frames after PiP.
     const overlap = (frame: KeyboardMetrics | undefined) =>
       !frame || frame.screenY === 0 ? 0 : iosKeyboardOverlap(frame, viewport);
     let shown = Keyboard.isVisible();
@@ -58,8 +52,6 @@ export function useComposerDockKeyboardHeight() {
         settle(event);
       }),
       Keyboard.addListener("keyboardDidChangeFrame", (event) => {
-        // iOS may finish hiding with a zero-sized/foreign frame. It must not
-        // enter the PiP fallback and lift a composer whose keyboard is hidden.
         if (shown) settle(event);
       }),
       Keyboard.addListener("keyboardDidHide", () => {
@@ -68,8 +60,6 @@ export function useComposerDockKeyboardHeight() {
         settledHeight.value = 0;
       }),
     ];
-    // Saved heights arrive asynchronously; recompute a settled keyboard that
-    // used the estimate. -1 (moving/not settled) and 0 (hidden) stay as they are.
     const unsubscribe = subscribeDockedKeyboardHeights(() => {
       if (lastFrame && settledHeight.value >= 0) {
         settledHeight.value = overlap(lastFrame);
@@ -82,8 +72,6 @@ export function useComposerDockKeyboardHeight() {
   }, [settledHeight, viewport.width, viewport.height]);
 
   return useDerivedValue(() => {
-    // Interactive dismissal/cancellation must keep following the native frames;
-    // a settled height is not a minimum, or it would pin the composer in place.
     const moving =
       keyboard.state.value === KeyboardState.OPENING ||
       keyboard.state.value === KeyboardState.CLOSING;

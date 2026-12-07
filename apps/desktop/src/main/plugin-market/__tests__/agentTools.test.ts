@@ -180,7 +180,6 @@ describe('Agent plugin discovery and installation', () => {
     expect(h.release).toHaveBeenCalledOnce();
   });
 
-  // A group and its dedicated follow-up can request the same release concurrently.
   it('keeps one live offer and releases it after a declined installation', async () => {
     const h = harness();
     let decline!: () => void;

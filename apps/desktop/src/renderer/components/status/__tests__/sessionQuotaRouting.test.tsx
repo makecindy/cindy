@@ -1244,7 +1244,6 @@ describe('sessionQuotaRouting projections', () => {
       { initialProps },
     );
 
-    // Either side can arrive first. Raw historical values must not replace the corrected overview.
     rerender({ costDetails: rawRows, sessionUsage: null });
     expect(result.current.consumptionSummary).toBeNull();
     rerender({ costDetails: null, sessionUsage });
@@ -1378,7 +1377,6 @@ describe('sessionQuotaRouting projections', () => {
   });
 
   it('reconstructs fallback notice and per-harness consumption from persisted agent_switch boundaries across CC -> ACP -> Pi', () => {
-    // Simulates an app restart where runtimeLastRouteChange is null and legacy ACP turns lack providerId.
     const messages = [
       {
         role: 'assistant',
@@ -1410,7 +1408,6 @@ describe('sessionQuotaRouting projections', () => {
       {
         role: 'assistant',
         turnUsageDetails: {
-          // Legacy pre-upgrade ACP message with no providerId/providerName
           model: 'gemini-3.1-pro',
           inputTokens: 80_000,
           outputTokens: 5_000,
@@ -1520,7 +1517,6 @@ describe('sessionQuotaRouting projections', () => {
     expect(grouped).toHaveLength(1);
     expect(buildProviderConsumptionSummary({ ...inputs, costDetails: grouped })).toEqual(beforeLedger);
 
-    // Keep charges that don't come from assistant receipts in the ledger.
     const media: UsageCostRow = { category: 'additional', model: 'image-model', providerId: currentId, money: usd(2) };
     expect(buildProviderConsumptionSummary({
       ...inputs, costDetails: [...grouped, media], sessionUsage: taskOverview(usd(12)),
@@ -1529,7 +1525,6 @@ describe('sessionQuotaRouting projections', () => {
       { label: 'First account', costText: '$1.00', sharePercent: 8 },
     ]);
 
-    // Incomplete or contradictory receipts cannot change the ledger's attribution.
     for (const outcome of [
       buildProviderConsumptionSummary({ ...inputs, costDetails: grouped, historyComplete: false }),
       buildProviderConsumptionSummary({

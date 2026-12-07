@@ -26,7 +26,6 @@ it('delivers image-only private room input to the canonical session after valida
 
 describe('reading the whole room', () => {
   it('pages through every message and orders by message time, not arrival', async () => {
-    // Seq 101..200 arrived later but are older history (uploaded by a backfill).
     const room = [...Array.from({ length: 100 }, (_, i) => message(i + 1, 10_000 + i)),
       ...Array.from({ length: 100 }, (_, i) => message(i + 101, 1_000 + i, 'bot'))];
     const { api } = fakeApi((route) => {
@@ -44,7 +43,6 @@ describe('reading the whole room', () => {
 
 describe('reading the whole room for a take-over or a merge', () => {
   const pages = (count: number) => fakeApi((route) => {
-    // `count` full pages, newest first; seq counts down from count * 100.
     const before = Number(/before=(\d+)/.exec(route)?.[1] ?? count * 100 + 1);
     const top = before - 1;
     if (top < 1) return [];
@@ -98,7 +96,6 @@ describe('transcript pages', () => {
   });
 
   it('returns the latest page and a cursor for older messages, keeping equal times together', () => {
-    // 102 messages; the 100-message boundary falls between two that share a time: both stay.
     const messages = Array.from({ length: 102 }, (_, i) => at(i === 2 ? 1 : i, i));
     const first = transcriptPageOf(messages);
     expect(first.messages).toHaveLength(101);

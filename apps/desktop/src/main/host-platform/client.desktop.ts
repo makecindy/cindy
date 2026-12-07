@@ -16,8 +16,6 @@ import { createDesktopEmbeddedBackend } from '../mcp-integrations/browser.deskto
 import { pauseDesktopInputForClientUpgrade } from '../remote-desktop/inputOwnership.js';
 import { pauseComputerDriverMaintenanceForClientUpgrade } from './computer-maintenance-lease.js';
 
-/** Only Main owns this socket and its bearer. It delegates to the existing signed
- * input and embedded browser implementations, not a second input coordinator. */
 export function connectHostPlatformClient(config: HostDelegationConfig, getMainWindow?: () => Electron.BrowserWindow | null) {
   if (!config.instanceId) throw Error('PLATFORM_HOST_IDENTITY_REQUIRED');
   const id = randomUUID();
@@ -44,8 +42,6 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
     if (closed || isAppSessionBoundaryPending() || (ownerId && (getAuthState().user?.id !== ownerId || activeOwnerScopeKey() !== ownerScope)))
       throw Error('PLATFORM_OWNER_CHANGED');
   };
-  // Install the webview admission fence before evaluating live state. There is
-  // no await between the scan and freezing: a new guest cannot slip past it.
   const guarded = new Set<Electron.WebContents>();
   const beforeAttach = (event: Electron.Event) => { if (pause) event.preventDefault(); };
   const guard = (contents: Electron.WebContents) => {
@@ -81,10 +77,7 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
       if (op.method === 'freeze') {
         if (pause) return true;
         if (!browser.canReleaseClient()) return false;
-        // Even an unreported guest can carry an in-progress form or page script.
         if (webContents.getAllWebContents().some(contents => !contents.isDestroyed() && contents.getType() === 'webview')) return false;
-        // Window-local CuaDriver installs, updates, and permission guides run in this
-        // Electron process; swapping the window while one is active would interrupt it.
         const nextMaintenancePause = pauseComputerDriverMaintenanceForClientUpgrade(
           () => hasActiveComputerDriverOperations() || isComputerPermissionGuideActive(),
         );
@@ -152,14 +145,12 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
       followRedirects: false, maxPayload: 32 * 1024 * 1024, perMessageDeflate: false,
     });
     const peer = rpc = createHostPlatformRpc(socket, { assertCurrent: check, execute });
-    socket.on('error', () => { /* No payload/header logging. close drives recovery. */ });
+    socket.on('error', () => { });
     socket.once('close', () => {
-      // Cancellation is not completion. Wait for every dispatched operation to
-      // settle locally before admitting this process on a replacement socket.
       void peer.whenDrained().then(() => {
         if (closed) return;
         try { check(); } catch { return; }
-        retryTimer = setTimeout(() => { if (!closed) { try { connect(); } catch { /* owner changed */ } } }, retryMs);
+        retryTimer = setTimeout(() => { if (!closed) { try { connect(); } catch { } } }, retryMs);
         retryMs = Math.min(retryMs * 2, 5000);
       });
     });
@@ -169,8 +160,6 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
     if (closed) return;
     closed = true; clearTimeout(retryTimer); rpc.close(); socket.terminate();
     await rpc.whenDrained();
-    // Drain calls before owner teardown; cleanup must finish before another
-    // account connects. A browser cleanup failure must not leave input frozen.
     const cleanup = await Promise.allSettled([browser.dispose(),
       ...[...computerSessions].map(sessionId => cleanupComputerDriverSession(sessionId))]);
     computerSessions.clear();

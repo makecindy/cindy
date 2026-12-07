@@ -1,19 +1,3 @@
-// 页面生成手册发布脚本（scripts/publish-page-manual.mjs）的单测。
-//
-// 测试价值
-// - 生产入口与可观察结果：调用 CLI 实际使用的 runPublishPageManual(argv, deps)；断言按
-//   「版本号 + sha256」拼出的 OSS key / CDN 地址、跳过与报错语义、注入的 OSS 客户端收到
-//   （或没收到）的写入，以及 --check-cdn 的核对结论。
-// - 规则依据：客户端按 app.getVersion() 与内置手册的 sha256 拼地址，同一 key 只能有一种内容；
-//   版本号、区域、发版提交只取自打包产出的 build-info.json（package-desktop.mjs 注明它是发布侧
-//   唯一输入），版本无关包不发布，版本号不能是 0.0.0 或含路径字符，检出必须是发版提交；
-//   区域不跨区兜底（docs/product-rules/region-and-editions.md §2.2、scripts/shared/oss.mjs）。
-// - 现有覆盖缺口：新脚本；参照的 publish-wallpaper-videos.mjs 与 oss.mjs 均无测试。
-// - 最小失败输入：远端已有同 key 对象；缺少 --build-info 或拼错的模式参数；build-info 的
-//   version 为 null / 0.0.0 / `1.2.3/../x`、commitSha 与检出不一致；CDN 返回 404 或内容不符。
-// - tier：unit。临时目录造 build-info 与手册，git 状态注入，内存 fake OSS 客户端 / fetch，
-//   不连网、不读凭证。
-// - 实测耗时：node --test scripts/__tests__/publish-page-manual.test.mjs 约 0.2 秒。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -44,7 +28,6 @@ function fixture({ withManual = true, endpoint } = {}) {
   return repoRoot;
 }
 
-// 在临时目录写一份 build-info.json，返回对应的 --build-info 参数。
 function buildInfoArg(repoRoot, fields = {}) {
   const file = path.join(repoRoot, `build-info-${fs.readdirSync(repoRoot).length}.json`);
   fs.writeFileSync(file, JSON.stringify({
@@ -75,7 +58,6 @@ function deps(repoRoot, overrides = {}) {
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
-// 内存 OSS：objects 预置远端状态；puts 记录写入；put 遵守 x-oss-forbid-overwrite。
 function fakeOss(objects = new Map(), { raceOn } = {}) {
   const puts = [];
   return {
@@ -104,7 +86,6 @@ function fakeOss(objects = new Map(), { raceOn } = {}) {
   };
 }
 
-// 按 CDN 地址回放 OSS 内容的 fetch；用于发布后的回读校验与 --check-cdn。
 function cdnFetch(objects, cdnBase, prefix) {
   return async (url, init) => {
     assert.equal(init.redirect, 'error');
@@ -147,9 +128,7 @@ test('参数、build-info 或检出不符合发布条件时拒绝执行', async 
     ['版本号带斜杠与 ..', {}, (r) => [buildInfoArg(r, { version: '1.2.3/../x' }), '--dry-run'], /版本号/],
     ['预发布后缀里的 ..', {}, (r) => [buildInfoArg(r, { version: '1.2.3-a..b' }), '--dry-run'], /版本号/],
     ['非法区域', {}, (r) => [buildInfoArg(r, { region: 'eu' }), '--dry-run'], /region/],
-    // 错的检出里没有手册时也必须失败，不能当成「这个包没有手册」跳过。
     ['commitSha 与当前检出不一致', { withManual: false }, (r) => [buildInfoArg(r, { commitSha: 'b'.repeat(40) })], /发版提交上执行/],
-    // 上传的必须是安装包里实际打进去的那份手册（build-info.mcpAppsManual，打包时写入）。
     ['旧打包脚本产出的 build-info 缺少 mcpAppsManual', {}, (r) => [buildInfoArg(r, { mcpAppsManual: undefined }), '--dry-run'], /缺少 mcpAppsManual/],
     ['仓库手册与包内手册的 sha256 不一致', {}, (r) => [buildInfoArg(r, { mcpAppsManual: { sha256: 'e'.repeat(64), size: 9 } }), '--dry-run'], /不一致/],
     ['包内没有手册，检出里却有', {}, (r) => [buildInfoArg(r, { mcpAppsManual: null }), '--dry-run'], /不一致/],
@@ -160,7 +139,6 @@ test('参数、build-info 或检出不符合发布条件时拒绝执行', async 
     const repoRoot = fixture(options);
     await assert.rejects(runPublishPageManual(argv(repoRoot), deps(repoRoot)), error, name);
   }
-  // 本地改过或删掉（未提交）的手册都不是发版提交里的内容；删掉时也不能当成「没有手册」跳过。
   for (const withManual of [true, false]) {
     const repoRoot = fixture({ withManual });
     await assert.rejects(

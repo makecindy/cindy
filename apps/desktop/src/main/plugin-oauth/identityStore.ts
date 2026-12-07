@@ -59,7 +59,6 @@ export function oauthIdentityScopeKey(scope: OauthIdentityScope): string {
     .digest('hex');
 }
 
-/** Separate-purpose keys and pins. Called only by an explicit authorization operation, never at startup. */
 export class OauthIdentityStore {
   constructor(private readonly deps: OauthIdentityStoreDeps) {}
 
@@ -70,7 +69,6 @@ export class OauthIdentityStore {
     }));
   }
 
-  /** First use trusts the authenticated account route; changed keys are never silently replaced. */
   async trustPeer(
     scope: OauthIdentityScope,
     deviceId: string,

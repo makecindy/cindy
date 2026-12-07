@@ -1,14 +1,3 @@
-/**
- * BrowserBackendSubsection —「自动操作浏览器」卡片里的一行,segmented 切换
- * "侧边栏内置浏览器 / 独立外置浏览器"。
- *
- * 纯 UI(dumb component):active kind / pending / onSelect 都从父组件
- * (ComputerUseSection) 拿。父组件根据 `active` 决定整张卡片其它 cell 是否
- * 渲染(外部 backend 才显示 Chrome 探测 + 打开登录入口)。
- *
- * 使用统一的 SegmentedControl 呈现设置单选状态。
- */
-
 import { additionalSettings } from './AdditionalSettings.settings-search';
 import { useSettingDefinition } from './useSettingDefinition';
 import { useTranslation } from 'react-i18next';
@@ -33,17 +22,10 @@ interface BrowserBackendSubsectionProps {
   health: BrowserBackendHealth | null;
   onSelect: (kind: BackendKind) => void;
   onRecover: () => void;
-  /** Optional: a saved override and how to clear it (the cloud page). */
   reset?: DefaultOverrideReset;
-  /**
-   * 推荐的页面控制插件在本机的状态,决定第 1 步写「安装」「启用」还是「更新」:
-   * 只在未声明页面控制能力时提示更新。
-   */
   userBrowserPluginSupportsControl?: boolean;
   userBrowserPluginState?: 'not-installed' | 'disabled' | 'enabled';
-  /** 第 1 步就地安装或启用推荐插件;第 2 步打开插件详情,里面有装浏览器扩展的入口。 */
   onSetUpUserBrowser?: () => void;
-  /** 正在就地安装或启用插件。 */
   userBrowserSetupBusy?: boolean;
 }
 
@@ -106,7 +88,6 @@ export function BrowserBackendSubsection({
   const selectedOption = additionalSettings.browserTarget.options.find(({ value }) => value === active);
   const embeddedHealth =
     active === 'rsb-webview' && health?.active === 'rsb-webview' ? health : null;
-  // 「我的浏览器」只有连接状态可报,没有可恢复的宿主侧控制连接。
   const userBrowserHealth =
     active === 'user-browser' && health?.active === 'user-browser' ? health : null;
   const setupKeys = userBrowserHealth?.reason === 'browser-missing'
@@ -120,12 +101,10 @@ export function BrowserBackendSubsection({
         ? PLUGIN_STEP_KEYS[userBrowserPluginState]
         : { title: `${SETUP_KEY}.connectExtensionTitle`, body: `${SETUP_KEY}.connectionBody`, action: `${SETUP_KEY}.openExtensionStore` };
   return (
-    // 外层只负责和上一行的分割线;里面第一行是选择器,下面的连接状态各占一行。
     <SettingsBlock {...setting.anchorProps} className="p-0">
       <SettingsRow
         className="cindy-segmented-row"
         title={setting.title}
-        // 选中哪个就介绍哪个,切换时一起变。
         hint={<span aria-live="polite">{selectedOption ? t(selectedOption.descriptionKey) : null}</span>}
         trailing={withDefaultOverride(
           <SegmentedControl<BackendKind>
@@ -185,8 +164,6 @@ export function BrowserBackendSubsection({
         userBrowserHealth.reason === 'plugin-selection-required' ||
         userBrowserHealth.reason === 'plugin-missing' ||
         userBrowserHealth.reason === 'extension-disconnected') ? (
-        // 「我的浏览器」还差一步:说清缺的是哪一步,并给出直接去做的按钮;连上后父组件轮询会自动变绿。
-        // 没有 Chrome / Edge 时先装浏览器,装好后轮询会自动进入装插件、装扩展的下一步。
         <SettingsBlock className="flex flex-wrap items-center justify-between gap-3">
           <div
             className="flex min-w-0 flex-1 basis-[280px] items-start gap-2 text-12 leading-[1.5]"

@@ -12,8 +12,6 @@ import { toast } from '@/lib/toast';
 import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { useSettingDefinition } from './useSettingDefinition';
 
-// The follow-up row has no restore control: Queue is the default, so choosing it
-// removes the override (see useComposerFollowUpPreference).
 function ComposerFollowUpRow() {
   const { t } = useTranslation();
   const { preference: sendShortcut } = useComposerSendShortcutPreference();

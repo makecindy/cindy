@@ -126,7 +126,6 @@ function session(id: string, partial: Partial<Session> = {}): Session {
   return { id, ...partial } as Session;
 }
 
-/** 让在途读取越过变化通知的合并上限（2 秒），之后的通知改为取代它。只伪造 Date。 */
 function ageInFlightReads(): void {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(Date.now() + 2_001);
@@ -164,8 +163,6 @@ describe('sessionsStore account boundaries', () => {
     dataOwnerTesting.reset();
   });
 
-  // 新建通知只说明列表有变化：重拉期间已显示的任务仍要查得到，否则正在显示它的对话会被
-  // 卸载（协同侧栏给 Worker 发消息时整块清空再出现）。
   it.each(['bus', 'created push'])('keeps cached tasks visible while a %s refresh is pending', async (source) => {
     setDataOwnerGeneration('owner-a', 1);
     const worker = session('worker', { status: 'active' });
@@ -218,10 +215,6 @@ describe('sessionsStore account boundaries', () => {
       .toEqual([{ isLoading: false, error: currentError }, { isLoading: false, error: currentError }]);
   });
 
-  // TD-2, unit: real bus / preload listener -> store -> useCCSessions. Existing
-  // owner tests do not cover creation during an initial read or refresh. Delay
-  // the old A snapshot, deliver a notification for B, then finish out of order.
-  // The rendered hook must retain A+B without another user refresh.
   it.each([
     { source: 'bus', preloaded: false },
     { source: 'bus', preloaded: true },
@@ -248,14 +241,10 @@ describe('sessionsStore account boundaries', () => {
     expect(view.result.current.sessions.map(({ id }) => id)).toEqual(['a', 'b']);
     expect(view.result.current.isLoading).toBe(false);
     expect(view.result.current.error).toBeNull();
-    // fresh is the existing IPC contract that bypasses Main's old in-flight read.
     expect(mocks.list).toHaveBeenLastCalledWith(1000, 'active', { fresh: true });
     expect(sessionsStore.getByFilter('archived')).toBeNull();
   });
 
-  // PR #7749 review: initial hook -> bus / created push -> hook loading/error.
-  // The successful-response cases above miss replacement failures and stale errors.
-  // Unit: controlled reads settle in either order, including a still-pending old read.
   it.each([true, false])('reports a replacement failure without waiting for the superseded read (oldFirst=%s)', async (oldFirst) => {
     const oldRead = deferred<Session[]>();
     const freshRead = deferred<Session[]>();
@@ -340,10 +329,6 @@ describe('sessionsStore account boundaries', () => {
     expect(mocks.list).toHaveBeenCalledTimes(3);
   });
 
-  // engineering-conventions §8.6：一串变化通知（定时任务、Worker 连续新建任务）在请求进行中
-  // 只记一笔待刷新。旧实现每条通知都丢弃在途请求另起一轮，被丢弃的请求在 main 端照样执行，
-  // 后台任务密集时列表查询叠到每个桶十余个并发。最小失败输入：在途读取期间连发 5 条通知，
-  // 旧实现发出 5 次新读取，现在只补读 1 次且读到最后一次变化。
   it('coalesces a burst of change notifications into one trailing read per bucket', async () => {
     setDataOwnerGeneration('owner-a', 1);
     const a = session('a', { status: 'active' });
@@ -385,8 +370,6 @@ describe('sessionsStore account boundaries', () => {
     const oldRead = deferred<Session[]>();
     mocks.list.mockReset();
     mocks.list.mockReturnValueOnce(oldRead.promise);
-    // A fresh background read retains its cached snapshot, so active is present
-    // in both sets. It must not cause two replacement queries.
     const loading = sessionsStore.ensureByFilter('active', { fresh: true });
     const b = session('b', { status: 'active' });
     mocks.list.mockImplementation(async (_limit, filter) => filter === 'active' ? [a, b] : [z]);
@@ -740,9 +723,6 @@ describe('sessionsStore account boundaries', () => {
     ]);
   });
 
-  // Unit regression: newly created / schedule-bound sessions are never archived, so refetching the
-  // 1000-row 'archived' bucket on every creation caused unnecessary SQLite reads.
-  // Production entries: sessionsPush.onCreated, schedule.onEvent('session-bound'), and emitRefresh().
   it('skips refetching the archived bucket on session creation and schedule bind while preserving full refresh', async () => {
     setDataOwnerGeneration('owner-a', 1);
     const activeRow = session('active-1', { status: 'active' });
@@ -767,16 +747,12 @@ describe('sessionsStore account boundaries', () => {
     await waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(2));
     expect(mocks.list.mock.calls.map(([, filter]) => filter).sort()).toEqual(['active', 'all']);
 
-    // Explicit full refresh (e.g., archive/restore/delete or reconnect) still refreshes archived.
     mocks.list.mockClear();
     emitRefresh();
     await waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(3));
     expect(mocks.list.mock.calls.map(([, filter]) => filter).sort()).toEqual(['active', 'all', 'archived']);
   });
 
-  // Unit regression (PR #14408 / Greptile P2): revealing an archived hidden plugin task emits
-  // sessions:patched { hiddenAt: null, updatedAt } followed by sessions:created { includeArchived: true }
-  // (or an archived session payload from Host). Loaded archived bucket must refresh and surface it.
   it('refreshes the archived bucket when an archived background task is revealed or created with archived status', async () => {
     setDataOwnerGeneration('owner-a', 1);
     const activeRow = session('active-1', { status: 'active' });
@@ -796,7 +772,6 @@ describe('sessionsStore account boundaries', () => {
 
     const ownerStamp = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
     revealed = true;
-    // Exact reveal sequence from setSessionHidden(hidden: false) for an archived background task.
     mocks.emitSessionPatch(
       { sessionId: 'archived-bg', patch: { hiddenAt: null, updatedAt: '2026-12-01T00:01:00.000Z' } },
       ownerStamp,
@@ -809,7 +784,6 @@ describe('sessionsStore account boundaries', () => {
       'archived-1',
     ]);
 
-    // Host bridge carrying a session row with status: 'archived' also refreshes the archived bucket.
     mocks.list.mockClear();
     mocks.emitSessionCreated('archived-host', ownerStamp, { session: { status: 'archived' } });
     await waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(3));

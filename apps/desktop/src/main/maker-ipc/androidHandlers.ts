@@ -1,12 +1,3 @@
-/**
- * Android automation IPC handlers.
- *
- * The status channel intentionally returns a structured status payload even
- * when adb is unavailable. Settings needs the error code and device summary to
- * render actionable state without wrapping every normal adb absence as an IPC
- * exception.
- */
-
 import type { AndroidAdbPreparationState, AndroidMcpErrorCode, AndroidStatusSummary } from '@cindy/mcps';
 
 import type { OverrideSettingsState } from '../maker-host/override-settings-file.js';

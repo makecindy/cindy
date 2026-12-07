@@ -36,8 +36,6 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-// 生产入口：真实 GhostSummonCard。契约 §4.3 的默认零请求、独立展开与多插件隔离。
-// 旧 ghostSummonChip 覆盖调用状态，不覆盖评价。最小输入：停用但仍安装的两个插件；unit。
 it.each([true, false])('opens reviews independently while running=%s, without mount-time requests', async running => {
   render(<GhostFulfillmentContext.Provider value={new Map([['message', { ghostIds: new Set(['_root__one', '_root__two']), pendingGhostIds: new Set(['_root__two']), running }]])}>
     <GhostSummonCard directive={{ kind: 'semantic', ghostIds: ['_root__one'] }} messageClientId="message" running={running} />
@@ -46,7 +44,6 @@ it.each([true, false])('opens reviews independently while running=%s, without mo
   expect(myReview).not.toHaveBeenCalled();
   expect(screen.queryByRole('form')).toBeNull();
   const entrance = screen.getByRole('button', { name: 'settings.ghosts.reviews.open' });
-  // MessageStream's disclosure listener keeps the clicked entrance in place.
   expect(entrance.matches('button[aria-expanded][data-scroll-disclosure-header]')).toBe(true);
   fireEvent.click(entrance);
   await waitFor(() => expect(myReview).toHaveBeenCalledTimes(1));
@@ -64,7 +61,6 @@ it.each([true, false])('opens reviews independently while running=%s, without mo
   expect(screen.getByRole('button', { name: 'settings.ghosts.reviews.open' }).querySelector('svg')?.getAttribute('fill')).toBe('none');
 });
 
-// A remote invocation can share an instance key with a locally installed plugin.
 it.each([
   ['a linked device', { kind: 'device', deviceId: 'review-device' }],
   ['an SSH workspace', { kind: 'ssh', remoteHostId: 'review-host' }],
@@ -86,7 +82,6 @@ it('never offers plugin reviews for Host capabilities', () => {
   expect(reviewTarget).not.toHaveBeenCalled();
 });
 
-// A delayed successful save must ask MessageStream to anchor the same button as a manual toggle.
 it('uses the review entrance as the scroll anchor only after the save resolves', async () => {
   let finishSave!: (value: { review: null }) => void;
   putMyReview.mockImplementationOnce(() => new Promise(resolve => { finishSave = resolve; }));

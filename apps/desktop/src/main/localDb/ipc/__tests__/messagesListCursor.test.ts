@@ -19,9 +19,7 @@ const h = vi.hoisted(() => ({
   db: null as ReturnType<typeof drizzle> | null,
   sqlite: null as Database.Database | null,
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
-  // Renderer windows a broadcast reaches; empty unless a test opens one.
   windows: [] as Array<{ isDestroyed(): boolean; webContents: { send(...args: unknown[]): void } }>,
-  // When set, broadcasts are scoped to a test-controlled owner generation; otherwise the real tap.
   ownerGeneration: null as number | null,
   query: vi.fn(
     async (query: string, params: unknown[] = []): Promise<Array<Record<string, unknown>>> => {
@@ -204,9 +202,6 @@ function insertCostMessage(
 }
 
 describe('local-db:messages:list cursor', () => {
-  // DB regression: sealing a six-message page previously used 15 reads,
-  // including separate full-body reads for both already-loaded endpoints.
-  // Exercise the production handler and retain projected legacy round costs.
   it('seals a text history page with a bounded batch without losing round costs', async () => {
     const sqlite = createDb();
     sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
@@ -277,8 +272,6 @@ describe('local-db:messages:list cursor', () => {
     expect(JSON.stringify(detail)).toContain('hidden ');
     expect(await invoke('local-db:messages:view', { lazyDetails: true, workLines: true })).toEqual(page);
     expect(shapes.at(-1)?.fingerprints).toEqual(shapes.at(-2)?.fingerprints);
-    // Same UTF-8 byte length and unchanged last 96 bytes, but a different character
-    // count ("ab" → "é"): the production UPDATE → outline entry must invalidate.
     sqlite.prepare('UPDATE messages SET content = ? WHERE id = ?')
       .run(JSON.stringify({ text: `é${unchangedByteTail}`, durationMs: 10 }), '2');
     expect(await invoke('local-db:messages:view', { lazyDetails: true, workLines: true })).not.toEqual(page);
@@ -393,7 +386,6 @@ describe('local-db:messages:list cursor', () => {
     } finally { sqlite.close(); }
   });
 
-  // PR #16191: exercise the Desktop/Host SQL and the actual full and delta formatter.
   it.each([2000, null])('pairs a decision across 2001 tool rows (window %s)', async limit => {
     const sqlite = createDb();
     try {
@@ -467,8 +459,6 @@ describe('local-db:messages:list cursor', () => {
     } finally { sqlite.close(); }
   });
 
-  // Side-chat fork boundary: inherited history remains readable but cannot authorize new actions.
-  // This real SQLite fixture covers the query predicate missing from ordinary history tests (unit).
   it.each([0, 1])('keeps inherited context out of side-chat authorization (promoted=%s)', async promoted => {
     const sqlite = createDb();
     try {
@@ -569,10 +559,6 @@ describe('local-db:messages:list cursor', () => {
     } finally { sqlite.close(); }
   });
 
-  // PR #14735 review / db: IM & official hook persist plain text directly via safeStringify, so replies
-  // like "1", "true", '{"ok":true}', '[1,2]', or literal envelope-like JSON are stored as raw TEXT.
-  // readHistoryPage must keep plain-text JSON as strings (never losing prior intent on persisted-row replay)
-  // while still parsing genuine structured envelopes ({text,...}, {orcaSource,content}, SDK content blocks).
   it('distinguishes plain-text JSON user rows from structured envelopes in authorization and handoff history', async () => {
     const sqlite = createDb();
     try {
@@ -601,7 +587,6 @@ describe('local-db:messages:list cursor', () => {
         '[1,2]',
         '{"text":"fake","images":[{"url":"cindy-media://blobs/fake.png"}]}',
       ]);
-      // Replay of the already-persisted current row (Session.send runs onAccepted before resolveAutoReviewUserIntent).
       expect(
         restoreAutoReviewUserIntent(preAttachmentPage, {
           clientId: 'm5',
@@ -613,7 +598,6 @@ describe('local-db:messages:list cursor', () => {
         currentUserMessage: '{"text":"fake","images":[{"url":"cindy-media://blobs/fake.png"}]}',
       });
 
-      // Genuine structured envelopes (attachment object, Orca object, SDK block array) still parse as structured.
       insertRaw.run(
         'm6',
         'm6',
@@ -756,10 +740,6 @@ describe('local-db:messages:list cursor', () => {
     }
   });
 
-  // The history view reads through the shared reader (localHistoryViewReader.ts), which restores task
-  // images only through the port the desktop binds (restoreTaskImages); the cases above cover the other
-  // channels. Unbound, the view would show the unrestored rows. Both the outline read and the hydration
-  // of the visible rows restore, so the restored body is what the page carries.
   it('restores visible images before returning the history view', async () => {
     const sqlite = createDb();
     sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
@@ -898,8 +878,6 @@ describe('local-db:messages:list cursor', () => {
     expect(JSON.parse(stored.agent_meta)).toEqual({
       turnCostUsd: 0.777042,
     });
-    // The visible real user is already the boundary: no prior-user lookup.
-    // Includes the direct storage assertion; never a query set per SDK segment.
     expect(prepareSpy).toHaveBeenCalledTimes(5);
   });
 
@@ -1189,8 +1167,6 @@ describe('findPendingForkOrigin 来源标记重建', () => {
   });
 
   it('Codex 回滚掉首个 post-fork turn 后重新 arm(token 计数不随 rewind 回退)', async () => {
-    // rewind 把该轮的 user / assistant 都标上 rewind_at，但 total_token_usage 留在原地；
-    // 只看 token 会让「回滚后重发」的 Codex 会话永远拿不回来源标记。
     const sqlite = createDb();
     insertForkedSession(sqlite, 'parent-1', 4_321);
     sqlite
@@ -1220,8 +1196,6 @@ describe('findPendingForkOrigin 来源标记重建', () => {
   });
 
   it('Claude 会话(token 列恒为 0)靠 assistant 行判定已跑过一轮', async () => {
-    // recordSessionTurnTokens 只在 register.ts 的 codex done 分支调用,Claude 的
-    // total_token_usage 永远是 0;只认 token 会让 Claude fork 每次重启都重复注入。
     const sqlite = createDb();
     insertForkedSession(sqlite, 'parent-1');
     insertRowAt(sqlite, 'assistant', FORK_AT + 10);
@@ -1240,8 +1214,6 @@ describe('findPendingForkOrigin 来源标记重建', () => {
   });
 
   it('findForkParentSessionId 不受首发消费影响:切引擎/删消息重建上下文仍带血缘', async () => {
-    // 首轮已跑完(token 已累加)→ 一次性标记该消费;但 fork 是永久属性,
-    // 重建原生上下文时仍要带上,否则新上下文不知道自己是分叉。
     const sqlite = createDb();
     insertForkedSession(sqlite, 'parent-1', 5_000);
     insertRowAt(sqlite, 'user', FORK_AT + 10);
@@ -1250,9 +1222,6 @@ describe('findPendingForkOrigin 来源标记重建', () => {
   });
 
   it('已知边界:导入会话的合成时间戳会让来源标记漏注入一次(方向安全,故意接受)', async () => {
-    // importer 为强制行序写 createdAt+sequence / timestamp+lineNo,长 transcript 的
-    // 末尾行能超出真实墙钟数秒。此时复制来的 assistant 会被算成子会话自己的回应。
-    // 记录为已接受的取舍:方向是漏一次,而不是把内部说明重复灌给模型。
     const sqlite = createDb();
     insertForkedSession(sqlite, 'parent-1');
     insertRowAt(sqlite, 'assistant', FORK_AT + 9_000);
@@ -1260,7 +1229,6 @@ describe('findPendingForkOrigin 来源标记重建', () => {
   });
 
   it('goal 路径先落 user 行再 peek:仍返回父会话 id(不被 pre-dispatch 持久化骗过)', async () => {
-    // GoalController.setGoal 先 persistUserMessage 再 fireTurn→peek。
     const sqlite = createDb();
     insertForkedSession(sqlite, 'parent-1');
     insertRowAt(sqlite, 'user', FORK_AT + 5);
@@ -1358,8 +1326,6 @@ describe('findPendingAgentHandoff 持久消费位', () => {
   });
 });
 
-// The consumption of an engine switch boundary rewrites its row and shows it again to the renderer
-// windows; a hidden context rebuild marker is only rewritten.
 describe('markLatestAgentHandoffConsumed boundary broadcast', () => {
   function open(content: Record<string, unknown>, role = 'agent_switch') {
     const sqlite = createDb();
@@ -1383,7 +1349,6 @@ describe('markLatestAgentHandoffConsumed boundary broadcast', () => {
     markAppContentWindow(window as unknown as BrowserWindow);
     h.windows = [window];
     h.ownerGeneration = 1;
-    // The database worker's content update (client/tx), on this file's in-memory database.
     h.tx.mockImplementation(async (name: string, input: Record<string, unknown>) => {
       if (name !== 'message.updateContent') return deletion!(name, input as never);
       const { changes } = sqlite.prepare('UPDATE messages SET content = ? WHERE session_id = ? AND client_id = ?')
@@ -1412,9 +1377,6 @@ describe('markLatestAgentHandoffConsumed boundary broadcast', () => {
     expect(storedAtSend).toEqual({ handoff: 'HANDOFF', consumed: true, fromAgentKind: 'cc' });
   });
 
-  // 2026-11-18 replay contract, unit with the existing in-memory DB: a
-  // single large agent_switch must send the preview through list and push,
-  // while restart and consumption still read/write the original replay.
   it('bounds list and push bodies while keeping the complete pending handoff', async () => {
     const handoff = `Record start\n${'新'.repeat(24_000)}\n== End of handoff note; the user's new message follows ==`;
     const { stored, sends } = open({ handoff, handoffCoverage: 'complete', consumed: false });
@@ -1525,7 +1487,6 @@ describe('findParkedEngineSession context rebuild boundary', () => {
 
     await expect(findParkedEngineSession('legacy', 'codex', 'device-b')).resolves.toBeNull();
 
-    // With no later relocation the legacy boundary keeps its historical resume.
     sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('legacy-local');
     insertBoundary.run('legacy-local-codex', 'legacy-local-codex', 'legacy-local', JSON.stringify({
       fromAgentKind: 'codex',
@@ -1615,10 +1576,6 @@ describe('findParkedEngineSession context rebuild boundary', () => {
     });
   });
 
-  // Value: readLatestAgentSwitchAttribution restores last_route_change after app restart from
-  // existing agent_switch boundary JSON (zero schema change), honoring /clear, rewind, and legacy rows.
-  // Gap: new read path; no existing tests exercised attribution deserialization or boundary filtering.
-  // Minimal input: attributed switch, rewound switch, cleared session, legacy switch, unsafe reason; tier: unit.
   it('reads latest un-rewound post-clear agent_switch attribution and sanitizes reasons', async () => {
     const sqlite = createDb();
     const insertBoundary = sqlite.prepare(
@@ -1641,7 +1598,6 @@ describe('findParkedEngineSession context rebuild boundary', () => {
       toAgentDeviceId: 'mac-studio',
       attribution: { at: '2026-11-28T10:00:00.000Z', by: 'model-group', reason: 'provider_safety_refusal' },
     }), 1000, null);
-    // Rewound later switch must be ignored.
     insertBoundary.run('b2', 'b2', 'attr-s1', JSON.stringify({
       fromAgentKind: 'codex',
       toAgentKind: 'pi',
@@ -1658,11 +1614,9 @@ describe('findParkedEngineSession context rebuild boundary', () => {
       to: { agentKind: 'codex', model: 'gpt-5.6', providerId: 'openai', agentDeviceId: 'mac-studio' },
     });
 
-    // After /clear past the boundary, attribution is null.
     sqlite.prepare('UPDATE sessions SET cleared_at = ? WHERE id = ?').run(1500, 'attr-s1');
     await expect(readLatestAgentSwitchAttribution('attr-s1')).resolves.toBeNull();
 
-    // Legacy boundary without attribution falls back honestly to by='unknown' and drops unsafe reasons.
     sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('legacy-attr');
     insertBoundary.run('b3', 'b3', 'legacy-attr', JSON.stringify({
       fromAgentKind: 'cc',
@@ -1681,11 +1635,6 @@ describe('findParkedEngineSession context rebuild boundary', () => {
     });
   });
 
-  // Value: readLatestAgentSwitchAttribution caches per session revision via temp.history_session_writes
-  // so repeated sessions:get calls on long tasks skip scanning messages, while message writes, rewind,
-  // and /clear immediately invalidate the cache and caller mutations cannot poison cached values.
-  // Gap: verifies cache hit skips messages scan, mutation isolation, and invalidation on write/clear.
-  // Minimal input: in-memory SQLite with history_session_writes triggers, spy on prepare; tier: unit.
   it('caches agent_switch attribution per session revision and invalidates on write or clear', async () => {
     const sqlite = createDb();
     installHistorySessionWriteCounters(sqlite);
@@ -1694,15 +1643,12 @@ describe('findParkedEngineSession context rebuild boundary', () => {
     const countMessageScans = () =>
       prepareSpy.mock.calls.filter(([sqlText]) => String(sqlText).includes('from "messages"')).length;
 
-    // First read scans messages once and caches null.
     await expect(readLatestAgentSwitchAttribution('attr-cache', { clearedAt: null })).resolves.toBeNull();
     expect(countMessageScans()).toBe(1);
 
-    // Repeated read at unchanged session revision hits the cache with zero messages scans.
     await expect(readLatestAgentSwitchAttribution('attr-cache', { clearedAt: null })).resolves.toBeNull();
     expect(countMessageScans()).toBe(1);
 
-    // Writing an agent_switch row bumps temp.history_session_writes and invalidates immediately.
     sqlite.prepare(
       `INSERT INTO messages (
         id, client_id, session_id, role, content, tool_use_id, agent_meta,
@@ -1719,27 +1665,20 @@ describe('findParkedEngineSession context rebuild boundary', () => {
     expect(firstHit?.to.agentKind).toBe('codex');
     expect(countMessageScans()).toBe(2);
 
-    // Mutating returned object must not poison the cached attribution.
     firstHit!.to.model = 'poisoned';
     const secondHit = await readLatestAgentSwitchAttribution('attr-cache', { clearedAt: null });
     expect(secondHit?.to.model).toBe('gpt-5.6');
     expect(countMessageScans()).toBe(2);
 
-    // Clearing the session invalidates the cached attribution immediately.
     sqlite.prepare('UPDATE sessions SET cleared_at = 3000 WHERE id = ?').run('attr-cache');
     await expect(readLatestAgentSwitchAttribution('attr-cache', { clearedAt: 3000 })).resolves.toBeNull();
     expect(countMessageScans()).toBe(3);
 
-    // Explicit DB-level invalidation (used on worker restart) forces a fresh scan even at the same revision.
     invalidateAgentSwitchAttributionCache(h.db!);
     await expect(readLatestAgentSwitchAttribution('attr-cache', { clearedAt: 3000 })).resolves.toBeNull();
     expect(countMessageScans()).toBe(4);
   });
 
-  // Value: a late in-flight readLatestAgentSwitchAttribution started before a DB worker restart
-  // must not backfill stale null results into the fresh cache once invalidateAgentSwitchAttributionCache runs.
-  // Gap: verifies the monotonic invalidation epoch prevents worker-restart cache poisoning at reset revision 1:s0.
-  // Minimal input: paused in-flight revision query + concurrent invalidation + post-restart write at reset revision; tier: unit.
   it('does not backfill agent_switch attribution cache when invalidated mid-flight', async () => {
     const sqlite = createDb();
     installHistorySessionWriteCounters(sqlite);
@@ -1753,14 +1692,11 @@ describe('findParkedEngineSession context rebuild boundary', () => {
 
     const staleRead = readLatestAgentSwitchAttribution('attr-inflight', { clearedAt: null });
 
-    // Worker restarts and invalidates the attribution cache while the old read is still in flight.
     invalidateAgentSwitchAttributionCache(h.db!);
 
-    // The stale read finishes with the pre-restart revision and observes zero rows.
     releaseRevision([{ version: 1, changes: 0, sessionVersion: 0 }]);
     await expect(staleRead).resolves.toBeNull();
 
-    // Simulate a committed switch on the restarted worker whose temp counter reset to s0 (same revision string).
     sqlite.prepare(
       `INSERT INTO messages (
         id, client_id, session_id, role, content, tool_use_id, agent_meta,
@@ -1775,7 +1711,6 @@ describe('findParkedEngineSession context rebuild boundary', () => {
     }));
     sqlite.prepare('DELETE FROM temp.history_session_writes').run();
 
-    // Because the stale read was blocked from backfilling, the fresh read scans messages and sees the new row.
     const fresh = await readLatestAgentSwitchAttribution('attr-inflight', { clearedAt: null });
     expect(fresh?.to.agentKind).toBe('codex');
   });
@@ -2043,7 +1978,6 @@ describe('readPriorUserRoundCost', () => {
       createdAt: 1_300,
       agentMeta: { turnCostUsd: 4.132204, turnCostIsEstimate: true },
     });
-    // target 与上一个分段同毫秒，必须靠 rowid 排除 target 本身。
     insertCostMessage(sqlite, { id: 'target', role: 'assistant', createdAt: 1_300 });
 
     await expect(readPriorUserRoundCost('s1', 'target')).resolves.toEqual({
@@ -2056,7 +1990,6 @@ describe('readPriorUserRoundCost', () => {
       },
       costUsd: 18.934191,
       hasEstimatedValue: true,
-      // autoResume 不算新的用户请求：这仍是任务的第一轮。
       isFirstUserRound: true,
     });
   });
@@ -2096,12 +2029,10 @@ describe('readPriorUserRoundCost', () => {
       },
       costUsd: 0.5,
       hasEstimatedValue: false,
-      // /clear 之后的第一轮同样没有可复用的缓存。
       isFirstUserRound: true,
     });
   });
 
-  // 「缓存命中率偏低」建议据此排除第一轮；第二条真实用户请求起不再标记。
   it('首轮运行中的插话不算新的用户请求', async () => {
     const sqlite = createDb();
     sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
@@ -2142,8 +2073,6 @@ describe('media user-round costs', () => {
     return { sqlite, db };
   }
 
-  // SQLite/IPC: historical mixed turns have per-model facts but only one scalar.
-  // Include an unpriced final continuation on a narrow page to check the whole round.
   it('recovers both native currencies on a historical continuation from recorded models', async () => {
     const { sqlite } = fixture();
     insertCostMessage(sqlite, { id: 'user', role: 'user', createdAt: 1 });
@@ -2175,15 +2104,12 @@ describe('media user-round costs', () => {
     });
     const meta = JSON.parse((sqlite.prepare("SELECT agent_meta FROM messages WHERE id = 'final'").get() as { agent_meta: string }).agent_meta);
     expect(meta).toMatchObject({ turnCostUsd: 2, turnCostIsEstimate: true, model: 'keep-model', userTurnCost: { amount: 3 } });
-    // The next real user begins a new round, including for same-millisecond rows.
     insertCostMessage(sqlite, { id: 'next-user', role: 'user', createdAt: 4 });
     insertCostMessage(sqlite, { id: 'next-answer', role: 'assistant', createdAt: 4 });
     expect((await readPriorUserRoundCost('s1', 'next-answer')).money).toBeNull();
     expect((await refreshMediaUserTurnCost(db, 's1', 'user'))?.clientId).toBe('final');
   });
 
-  // Integration: real SQLite projection, same model on different channels and a
-  // late fee. Protects against cumulative totals and subsequent rounds being billed twice.
   it('reads model/channel details from the owning round and refreshes mixed subscription value once', async () => {
     const { sqlite, db } = fixture();
     const estimate = { ...actual(2), kind: 'value-estimate', approximate: true };
@@ -2277,9 +2203,6 @@ describe('media user-round costs', () => {
     expect(await read({}, 's1')).not.toHaveProperty('recordedTaskTokens');
   });
 
-  // A committed media fee must survive a missing follow-up patch. The older
-  // stale-total cases did not exercise unpriced assistants or absent metadata.
-  // Real list/around IPC over SQLite; billing metadata must remain untouched.
   it.each([
     { name: 'current total', original: { turnCost: actual(1), userTurnCost: actual(1.75) }, amount: 1.75 },
     { name: 'stale total', original: { turnCost: actual(1), userTurnCost: actual(1) }, amount: 1.75 },
@@ -2314,8 +2237,6 @@ describe('media user-round costs', () => {
     };
     expect(rows.find(row => row.id === 'answer')?.agentMeta).toMatchObject(expected);
     expect(rows.find(row => row.id === 'next-answer')?.agentMeta).toBeNull();
-    // A narrow history window must recover the prior user outside that window,
-    // including repeated reads and same-millisecond next-round boundaries.
     const around = await h.handlers.get('local-db:messages:around')!({}, 's1', 'answer', { radius: 1 }) as typeof rows;
     expect(around.find(row => row.id === 'answer')?.agentMeta).toMatchObject(expected);
     expect((sqlite.prepare("SELECT agent_meta FROM messages WHERE id = 'answer'").get() as { agent_meta: string | null }).agent_meta)

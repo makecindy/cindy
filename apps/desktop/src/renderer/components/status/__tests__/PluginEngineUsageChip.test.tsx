@@ -1,17 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Desktop bottom-right PluginEngineUsageChip & QuotaHoverCard parity with built-in TodaySpendChip.
- *
- * 测试价值
- * - 生产入口与可观察结果：真实 PluginEngineUsageChip + pluginEngineUsageAccount + QuotaHoverCard；
- *   用户看到的底部状态栏分段（仅当前模型组、5h 在前周在后、单单位紧凑倒计时、竖线分隔、仅百分比着色、
- *   reset-pending 省略号）与悬停卡片（当前模型组排首、保留 paceWindowMinutes 与各窗口）。
- * - 规则依据：内置 Claude / Codex / Kimi / GLM 底部额度栏展示规范（TodaySpendChip + QuotaHoverCard）。
- * - 现有覆盖缺口：此前仅测试了单窗口缓存共享与余额回退，未覆盖多模型分组过滤（如 Antigravity
- *   v0.5.0 无 models[]）、双窗口排序、单单位倒计时、单数字警戒着色与 reset-pending 态。
- * - 最小失败输入与 tier：unit(jsdom)；Gemini 任务显示 Claude and GPT 组、仅显示单窗口、整段文字被染红、
- *   或 reset-pending 窗口被直接隐藏。
- */
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
@@ -131,7 +118,6 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage } });
     const i18n = await makeI18n('zh-CN');
 
-    // Gemini task: shows ONLY Gemini 5h | weekly in compact single-unit format, never Claude/GPT.
     const geminiView = render(
       <I18nextProvider i18n={i18n}>
         <PluginEngineUsageChip
@@ -149,11 +135,9 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(trigger.textContent).toBe('4小时 剩余 80%7天 剩余 95%');
     expect(trigger.textContent).not.toContain('Claude');
     expect(trigger.textContent).not.toContain('分钟');
-    // Vertical separator matches TodaySpendChip.
     expect(trigger.querySelector('span[aria-hidden="true"]')?.className).toContain('w-px');
     geminiView.unmount();
 
-    // Claude task: selects Claude/GPT group and applies critical color ONLY to the "8%" number, not "剩余".
     render(
       <I18nextProvider i18n={i18n}>
         <PluginEngineUsageChip
@@ -172,7 +156,6 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     const critSpan = claudeTrigger.querySelector('[class*="quota-bar-crit"]');
     expect(critSpan?.textContent).toBe('8%');
 
-    // Hover card model puts the active model's group first, keeps both groups, and sets paceWindowMinutes.
     const account = pluginEngineUsageAccount(agySnapshot, {
       title: 'Antigravity',
       now,

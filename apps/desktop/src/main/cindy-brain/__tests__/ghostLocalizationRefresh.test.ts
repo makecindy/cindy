@@ -11,9 +11,6 @@ import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixtur
 
 const GHOSTS = ['plugin-a', 'plugin-b'];
 
-// Unit: exercise the production refresh routing. The localization helper alone
-// cannot catch a caller accidentally scheduling installation work on every push.
-// Roster changes also rebuild the task-event index; locale-only projection must not.
 const refreshCallbacks = createGhostProductionCallbacks<{
   refreshGhostLocalization(locale: string): void;
   broadcastGhostsChanged(ghosts: InstalledGhost[]): void;
@@ -63,7 +60,6 @@ it('projects a locale change without installation effects, while real roster cha
   const { apps, ...installation } = r.installation;
   expect(apps).toHaveBeenCalledOnce();
   for (const effect of Object.values(installation)) expect(effect).not.toHaveBeenCalled();
-  // Task engine names are chosen by UI language, so a locale change re-projects the engine list.
   expect(r.harnesses).toHaveBeenCalledOnce();
   r.callbacks.broadcastGhostsChanged(r.ghosts);
   expect(apps).toHaveBeenCalledTimes(2);
@@ -72,9 +68,6 @@ it('projects a locale change without installation effects, while real roster cha
   expect(installation.computer).toHaveBeenCalledWith(new Map([['plugin-a', 'approved:fixture']]));
 });
 
-// Unit performance regression: the production roster callback built a computer
-// approval map with no live consumer; existing cases always had one. Zero live
-// connections must skip the new reconciliation without skipping ordinary effects.
 it('skips computer approval reconciliation when no plugin has a live computer runtime', () => {
   const r = routing(false);
   r.callbacks.broadcastGhostsChanged(r.ghosts);
@@ -103,8 +96,6 @@ const promptCallbacks = createGhostProductionCallbacks<{
   functions: ['notifyMobilePluginsChanged'],
 });
 
-// Unit: run the production IPC callback and remote invalidation function. A
-// single local deferral must refresh remote subscribers only in embedded mode.
 it.each([false, true])('routes deferral invalidation for hostClientMode=%s', hostClientMode => {
   const ghost: InstalledGhost = {
     dir: '/fixture/plugin-a', enabled: true, approval: { state: 'approved', revision: 'fixture' },

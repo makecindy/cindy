@@ -13,7 +13,6 @@ describe('task library native read context', () => {
     try {
       const file = path.join(root, 'assets', 'aa', hash, 'blob.png');
       await mkdir(path.dirname(file), { recursive: true });
-      // Synthetic bytes only: this is path wiring evidence, not a vision acceptance.
       await writeFile(file, Buffer.from([137, 80, 78, 71]));
       const context = libraryNativeReadContext(root, ['/user/reference', root], ref);
       const mapping = context.split('\n').filter((line) => line.startsWith('{')).map((line) => JSON.parse(line)).find((value) => value.ref === ref);

@@ -1,4 +1,3 @@
-/** Narrow inline tokenizer for compact model reasoning text. */
 export type ThinkingTextToken =
   | { kind: 'text'; value: string }
   | { kind: 'strong'; value: string }
@@ -54,7 +53,6 @@ function normalizeCodeSpan(value: string): string {
   return singleLine;
 }
 
-/** Parse only paired strong markers and matching backtick runs. */
 export function tokenizeThinkingText(value: string): ThinkingTextToken[] {
   const tokens: ThinkingTextToken[] = [];
   let plainStart = 0;

@@ -1,15 +1,3 @@
-/**
- * Codex 文件系统 customization scanner。
- *
- * 扫描路径:
- *   ~/.agents/skills/{name}/SKILL.md      → kind=skill, scope=user (跨引擎共享)
- *   ~/.codex/skills/{name}/SKILL.md       → kind=skill, scope=user
- *   {workingDir}/.codex/skills/{name}/... → kind=skill, scope=repo
- *
- * 仅用于 SkillHub 管理页面（文件系统发现）。
- * 对话运行时的技能列表仍走 RPC (listAgentSkills)。
- */
-
 import os from 'node:os';
 import path from 'node:path';
 

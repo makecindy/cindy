@@ -1,10 +1,3 @@
-/**
- * transportText.test.ts — 传输层用户可见文案的多语言注入口。
- * 钉死:无 resolver / resolver 不认识 key / resolver 抛错时都落回内置中文(包可独立运行);
- * 装上英文 resolver 后,文案在发送时现取英文并填好 {{变量}};传输层用到的每个 key
- * 都在桌面端词库里(zh-CN + en)。
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,7 +29,6 @@ function lookup(bundle: Record<string, unknown>, key: string): string | null {
   return typeof cur === 'string' ? cur : null;
 }
 
-/** Same contract as the desktop resolver: plural by `count`, fill `{{var}}`, null when missing. */
 function catalogueResolver(locale: string) {
   const bundle = loadCatalogue(locale);
   return (key: string, vars?: TransportTextVars): string | null => {
@@ -102,7 +94,6 @@ describe.skipIf(!hasDesktopLocales)('English resolver', () => {
       '[📎 report.pdf · Preparing to send…]',
     );
 
-    // A language switch takes effect on the very next lookup.
     setTransportTextResolver(null);
     expect(messages.lifecycle.online).toBe('🟢 已上线，可以开聊啦~');
   });
@@ -122,12 +113,10 @@ describe.skipIf(!hasDesktopLocales)('English resolver', () => {
       requested.add(key);
       return null;
     });
-    // Keys built dynamically: every thinking variant.
     for (let i = 0; i < 12; i += 1) {
       vi.spyOn(Math, 'random').mockReturnValueOnce((i + 0.5) / 12);
       messages.streaming.randomThinking();
     }
-    // Keys written literally in the sources.
     const K = 'imBot.text.transport.feishu';
     const literal = /['"`](imBot\.text\.transport\.[\w.]+|\$\{K\}\.[\w.]+)['"`]/g;
     const walk = (dir: string): string[] =>
@@ -138,7 +127,6 @@ describe.skipIf(!hasDesktopLocales)('English resolver', () => {
       });
     for (const file of walk(srcRoot)) {
       for (const match of fs.readFileSync(file, 'utf8').matchAll(literal)) {
-        // `const K = 'imBot.text.transport.feishu'` is a prefix, not a key.
         if (match[1] !== K) requested.add(match[1].replace('${K}', K));
       }
     }

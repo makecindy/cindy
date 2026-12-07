@@ -57,7 +57,6 @@ export async function listProjectAliases(client: DbClient = getDbClient()): Prom
   return rows;
 }
 
-/** Read-only host projection; controller-local overrides never propagate to a third device. */
 export async function readHostProjectAliasesSnapshot(previewName?: unknown): Promise<HostProjectAliasesSnapshot> {
   const scope = captureDataOwnerBroadcastScope();
   const rows = await listProjectAliases().catch((error: unknown) => {

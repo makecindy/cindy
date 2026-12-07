@@ -1,10 +1,3 @@
-/*
- * Production entry: Desktop IPC proxy → Host HTTP → assembled companion reads →
- * shared runtime/mirror and a loopback Chat Server. Regression gap: cold reads
- * can create room state, and an asynchronous successful read can outlive its
- * owner or database. Minimal inputs: two bots, one known room, one cold room.
- * Tier: in-process integration, isolated profile and explicit request latches.
- */
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -87,7 +80,7 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
       status = deviceError ? 401 : 200;
       body = deviceError ? { error: { code: deviceError } } : { devices: [] };
     } else if (req.method === 'POST' && req.url === '/conversations') {
-      for await (const _chunk of req) { /* Drain the request. */ }
+      for await (const _chunk of req) { }
       roomCount++;
       const release = pauseRoomReply;
       pauseRoomReply = undefined;
@@ -470,7 +463,6 @@ test('companion invalidation reaches only a native subscription for the active o
   assert.equal([...log.matchAll(/"type":"host_event_hidden"/g)].length, 2);
 });
 
-// Reproduces the reviewer probes at the production HTTP reply, not a fake return value.
 for (const [channel, ...args] of [
   ['state'], ['home-choices', 'known'], ['cindy-copies'], ['transcript', 'known'], ['attachment', 'known', media],
 ] as const) {

@@ -7,7 +7,6 @@ import type {
   BillingPurchasedGiftCard,
 } from '../../../src/shared/billing';
 
-// The isolated fixture origin lacks secure-context randomUUID; ids only label in-memory orders.
 if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
@@ -63,7 +62,6 @@ function order(status: BillingPaymentOrder['status']): BillingPaymentOrder {
   };
 }
 
-// 服务端新加的卡面（本版本没有内置图）：fixture 用本地画的底图代替服务端图片，不访问网络。
 const snowArt = `data:image/svg+xml,${encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="757" viewBox="0 0 1200 757">'
   + '<rect width="1200" height="757" fill="#1D3557"/>'
@@ -100,7 +98,6 @@ void mountPage({
             code: 'gift_card', name: 'Cindy Gift Card', kind: 'GIFT_CARD', level: null, sortOrder: 2,
             offers: [
               giftOffer('20'), giftOffer('100'), giftOffer('200'),
-              // 买家自填面额：只有范围，没有固定面额。
               { ...giftOffer('20'), code: 'gift_card_custom', amount: null, creditAmount: null, minAmount: '20', maxAmount: '500' },
             ],
           },
@@ -128,7 +125,6 @@ void mountPage({
       listPurchasedGiftCards: async () => ({
         cards: ctx.case === 'server-face' ? [snowCard, ...cards] : cards, nextCursor: null, emailSupported: true,
       }),
-      // 发到邮箱：记在内存列表里，状态刷新读回同一份。
       sendPurchasedGiftCardEmail: async ({ cardId, email }: { cardId: string; email: string }) => {
         const index = cards.findIndex((item) => item.cardId === cardId);
         cards[index] = {

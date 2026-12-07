@@ -25,7 +25,6 @@ const REPLY_ROOM_LIMIT = 1024;
 const REGISTRY_REFRESH_MS = 45_000;
 const REFRESH_TIMEOUT_MS = 30_000;
 const RETIREMENT_RETRY_MS = 60_000;
-// The mobile controller waits 15 seconds for the whole invoke, including the retirement writes.
 const DELETE_CLEANUP_WAIT_MS = 2_000;
 const SOCKET_PING_MS = 30_000;
 const RECONNECT_MIN_MS = 500;
@@ -104,6 +103,7 @@ export function startHostCompanionRuntime(ports: {
   media(api: CompanionApi, current: () => boolean): RoomMedia;
   readDelivery(botId: string, clientId: string): Promise<boolean>;
   changed(): void;
+  accountPreferenceChanged(key: string): void;
   wakeQueued?(): void;
   removeRetired?(botId: string, assertRetired: () => void): Promise<void>;
   log: CompanionLog;
@@ -184,7 +184,6 @@ export function startHostCompanionRuntime(ports: {
       const status = (error as { status?: number } | null)?.status;
       if (status !== 403 && status !== 404) return;
       if (authority.rooms.has(room)) authority.rooms.set(room, {});
-      // This request may report its own denial. Older replies keep the old proof.
       if (guard) guard.isCurrent = captureReplyIdentity(() => authority.rooms.get(room));
     };
   }
@@ -276,15 +275,11 @@ export function startHostCompanionRuntime(ports: {
         candidate.kind === 'bot' && !candidate.disabled && candidate.externalId === botId);
       return actor?.homeDeviceId && actor.homeDeviceId !== ports.selfDeviceId ? 'elsewhere' as const : null;
     } catch {
-      // Registry/verification errors have already passed through the shared
-      // request gate. Leave the schedule pending without authorizing a send.
       return null;
     }
   }
 
   async function captureWorkHome(botId: string) {
-    // A failed recheck pauses the original lease. A fresh snapshot that excludes
-    // this home (or a revoked owner) is a distinct, definitive outcome.
     const proof = await captureHome(botId).catch(error => {
       if (current() && !identityBlocked && (error as { status?: number })?.status === 403)
         throw new WorkRequestDeferred(gate.until);
@@ -325,8 +320,6 @@ export function startHostCompanionRuntime(ports: {
   }
 
   function invalidate() {
-    // Stop new claims and invalidate pre-write proofs until the new homes are
-    // known. The next snapshot decides which outstanding leases to retire.
     revision += 1;
     registry = null;
     ports.entry.invalidate();
@@ -358,8 +351,6 @@ export function startHostCompanionRuntime(ports: {
       if (!snapshot) throw new Error('COMPANION_RETIREMENT_CHANGED');
       snapshot.assertCurrent();
     };
-    // Run outside foreground controller access and do not block registry refresh. Schedule shutdown
-    // can wait for a run that is itself finishing an ownership check through that refresh.
     const cleanup = actionAccess.exit(() => Promise.resolve().then(async () => {
       assertRetired();
       if (!await hasCompanionDeletionMarker(api, actorId)) {
@@ -397,8 +388,6 @@ export function startHostCompanionRuntime(ports: {
         if (!(error instanceof Error) || error.message !== 'COMPANION_RETIREMENT_CHANGED') throw error;
       }
     }
-    // actor.changed can invalidate the proof during retirement or cleanup.
-    // Join the new registry read, with at most one fresh read as a fallback.
     await refreshFlight;
     if (!retiredSnapshot(actor)) {
       if (registry) invalidate();
@@ -522,8 +511,6 @@ export function startHostCompanionRuntime(ports: {
 
   function scheduleRefresh(refreshed: boolean) {
     if (refreshTimer || !current() || identityBlocked) return;
-    // Spread Hosts after a restart. The due time follows the start of the
-    // successful read, so time spent waiting on the server does not add to it.
     const refreshAge = Math.round(REGISTRY_REFRESH_MS * (0.9 + Math.random() * 0.2));
     const age = refreshed ? registry?.ageMs() ?? 0 : 0;
     refreshTimer = setTimeout(() => {
@@ -648,8 +635,6 @@ export function startHostCompanionRuntime(ports: {
             });
             return;
           }
-          // A server can acknowledge first and then repeatedly send malformed data.
-          // Require a valid first batch or a healthy round trip after the acknowledgement.
           if (event.type === 'subscribed') { subscriptionAcknowledged = true; return; }
           if (event.type !== 'changes') return;
           if (typeof event.cursor !== 'string' || !/^\d+$/.test(event.cursor) || !Array.isArray(event.changes)
@@ -663,6 +648,7 @@ export function startHostCompanionRuntime(ports: {
           const actorChanged = event.changes.some((change: { type?: unknown }) => change?.type === 'actor.changed');
           const hints = new Map<string, string>();
           for (const change of event.changes) {
+            if (change?.type === 'preference.changed' && typeof change.entityId === 'string') ports.accountPreferenceChanged(change.entityId);
             if (change?.type !== 'work.available' || !Array.isArray(change.data?.work)) continue;
             for (const hint of change.data.work) if (typeof hint?.conversationId === 'string' && typeof hint?.botId === 'string')
               hints.set(hint.conversationId, hint.botId);
@@ -730,8 +716,6 @@ export function startHostCompanionRuntime(ports: {
         removing.add(botId);
         try {
           const retired = await active.retireHere(botId, actor.id).catch(error => {
-            // The compare-and-set may have committed despite a lost response. The
-            // ordinary registry refresh observes it without replaying the write.
             actionAccess.exit(() => { invalidate(); void refreshAndConnect(); });
             throw error;
           });
@@ -742,8 +726,6 @@ export function startHostCompanionRuntime(ports: {
           throw error;
         }
 
-        // Bound only the reply. Keep the same cleanup and delivery guard alive after
-        // the deadline, under the Host's owner and retirement checks.
         const cleanup = actionAccess.exit(() => cleanConfirmedRetirement(actor))
           .catch(() => false)
           .finally(() => removing.delete(botId));
@@ -757,7 +739,6 @@ export function startHostCompanionRuntime(ports: {
         }
       });
     },
-    /** Keep a read-only projection for this owner's hold. The writer is disposed separately. */
     captureHeldCloudReads(isHeldScopeCurrent: () => boolean): HostCompanionReadSource | null {
       const active = runtime;
       const authority = registry;
@@ -857,7 +838,6 @@ export function startHostCompanionRuntime(ports: {
         runtime?.kickUploads(botId);
       }
     },
-    /** Only advertise take-over once the owner and execution adapter are active. */
     ready: () => current() && registryFresh() && registry?.enabled === true && runtime !== null,
     dispose(keepAttachments = false) {
       shutdown.abort();

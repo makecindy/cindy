@@ -16,7 +16,6 @@ import { remoteSessionStore } from './remoteSessionStore';
 import type { RemoteSession } from './types';
 import { useCachedCompanionSession } from './useCachedCompanionSession';
 
-/** Follow a companion's current host-owned task on focus/reconnect, retaining its permanent identity. */
 export function useRemoteResourceSession(
   deviceId: string, deviceName: string, sessionId: string, canMarkRead: boolean, metadataVerified = false,
   onCanonicalRedirect?: (resource: RemoteResource['ref']) => void,
@@ -49,7 +48,6 @@ export function useRemoteResourceSession(
   const beginDeletion = useCallback(() => {
     const operation = { identity, resourceGone: false };
     deletion.current = operation;
-    // A failed write hands the deferred disappearance back to the ordinary resolver.
     return () => {
       if (deletion.current !== operation) return;
       deletion.current = null;
@@ -64,23 +62,14 @@ export function useRemoteResourceSession(
     ? display.resource.blocks?.find(block => block.id === 'invitation' && block.primitive === 'status')?.data as { stage?: string } | undefined
     : undefined)?.stage;
   const cachedTarget = resource?.links.find(link => link.rel === 'conversation')?.target;
-  // Local editing and durable queuing do not confer permission to dispatch.
   const canCompose = !transcriptEntry && (!threadEntry || verified === binding) && (!required || (!!resource && cachedTarget?.kind === 'session' && (threadEntry || cachedTarget.sessionId === sessionId)
     && (!stage || stage === 'ready') && (!failure || failure.binding !== binding || isAutoRecoveringRemoteError(failure.message))));
-  // `ready` also unlocks queued sends and runtime controls in the session screen.
   const ready = !transcriptEntry && (!threadEntry || (required && verified === binding)) && (!required || (focused && AppState.currentState === 'active' && status === 'online' && verified === binding && metadataVerified));
   const reportedRead = useRef({ binding, at: 0 });
   const markReadThrough = useCallback((at: number) => {
     if (transcriptEntry || current.current !== binding || AppState.currentState !== 'active' || !ready || !canMarkRead
       || resourceKind !== 'bot' || !resource || !Number.isFinite(at) || at <= 0) return;
-    // The synchronized, visible message is the read boundary. The independent
-    // resource lookup can predate it; capping at that snapshot leaves a reply
-    // unread even after the user has reached it in the chat.
-    // A topic has its own position on the computer; it never folds into the main chat's, and this
-    // phone shows no topic unread, so only the main chat keeps a local position here.
     if (!threadEntry) void markRemoteResourceRead(user?.id ?? '', deviceId, resourceId, at);
-    // A computer that publishes its read position keeps one for every device: report the same
-    // boundary so its badge (and other devices') clears too. Once per advance; a failure retries later.
     const hostRead = resource.display.lastReadAt;
     if (reportedRead.current.binding !== binding) reportedRead.current = { binding, at: 0 };
     if (typeof hostRead !== 'number' || at <= reportedRead.current.at || (!threadEntry && at <= hostRead)) return;
@@ -142,7 +131,6 @@ export function useRemoteResourceSession(
           recovery.succeeded();
           return;
         }
-        // Reuse this existing read rather than issuing a second profile request per turn.
         setDisplay({ identity, resource });
         setFailure(null);
         const stage = (resource.blocks?.find(block => block.id === 'invitation' && block.primitive === 'status')?.data as { stage?: string } | undefined)?.stage;
@@ -166,10 +154,8 @@ export function useRemoteResourceSession(
           remoteSessionStore.upsertDeviceSession(deviceId, deviceName, session);
           onCanonicalRedirect?.({ collectionId, kind: resourceKind, id: resourceId });
           router.setParams({ sessionId: session.id });
-          return; // The replacement task must mount and finish its own message sync first.
+          return;
         }
-        // History remains visible during preparation, but must not enable the
-        // composer, realtime controls or queued sends until the invitation is ready.
         setVerified(invitationPending ? null : binding);
         recovery.succeeded();
       } catch (error) {
@@ -183,8 +169,6 @@ export function useRemoteResourceSession(
         const waitForDeleteReceipt = operation?.identity === identity && notFound;
         setFailure({ binding, message: formatRemoteError(error), waitForDeleteReceipt });
         if (waitForDeleteReceipt) {
-          // The invalidation can arrive before the delete acknowledgement. Keep the
-          // settings mounted to finish the write, while verified controls stay locked.
           operation.resourceGone = true;
           return;
         }
@@ -193,13 +177,10 @@ export function useRemoteResourceSession(
         if (denied.includes(String(code)) || denied.some(value => message.includes(`[${value}]`))) {
           setDisplay(null);
           if (user?.id) void forgetRemoteResource(user.id, resourceId);
-          // A removed/hidden resource must leave the cached task view immediately.
-          // The resolver displays the existing unavailable/retry state.
           router.replace({ pathname: '/resources/[collectionId]/[resourceId]', params: {
             collectionId, resourceId, resourceKind, deviceId, deviceName,
           } });
         }
-        // Transient link errors retain the normal task recovery path.
       }
     };
     const coordinator = createRemoteSyncCoordinator(load);

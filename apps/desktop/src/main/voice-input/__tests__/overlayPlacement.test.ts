@@ -12,9 +12,8 @@ import {
   type SavedOverlayPosition,
 } from '../overlayPlacement.js';
 
-// 与 global.ts 保持一致的几何常量(避免 import 触发 electron 依赖)。
-const WIDTH = 600; // OVERLAY_CARD_WIDTH 496 + 52 * 2
-const HEIGHT = 236; // OVERLAY_CARD_ESTIMATED_HEIGHT 132 + 52 * 2
+const WIDTH = 600;
+const HEIGHT = 236;
 const CONTENT_INSET = 52;
 const EDGE_PADDING = 24;
 const SNAP_THRESHOLD_X = 48;
@@ -59,7 +58,6 @@ describe('clampOverlayBoundsToWorkArea', () => {
       workArea: primary.workArea,
       ...geometry,
     });
-    // 窗口左缘允许到 workArea.x + (edgePadding - contentInset) = -28
     expect(clamped.x).toBe(primary.workArea.x + EDGE_PADDING - CONTENT_INSET);
     expect(clamped.y).toBe(primary.workArea.y + EDGE_PADDING - CONTENT_INSET);
     expect(clamped.width).toBe(WIDTH);
@@ -96,7 +94,6 @@ describe('resolveDraggedOverlayBounds', () => {
 
   it('卡片中心进入中线吸附阈值时吸附到水平居中', () => {
     const centeredX = Math.round(primary.workArea.x + (primary.workArea.width - WIDTH) / 2);
-    // 起点在中心右侧 100px,向左拖 60px 后中心距中线 40px < 48px → 吸附
     const result = drag(centeredX + 100, 400, -60, 0);
     expect(result.x).toBe(centeredX);
     expect(result.y).toBe(400);
@@ -104,7 +101,7 @@ describe('resolveDraggedOverlayBounds', () => {
 
   it('超出吸附阈值时不吸附', () => {
     const centeredX = Math.round(primary.workArea.x + (primary.workArea.width - WIDTH) / 2);
-    const result = drag(centeredX + 100, 400, -40, 0); // 中心距中线 60px > 48px
+    const result = drag(centeredX + 100, 400, -40, 0);
     expect(result.x).toBe(centeredX + 60);
   });
 
@@ -115,10 +112,9 @@ describe('resolveDraggedOverlayBounds', () => {
   });
 
   it('跨屏拖动时按目标屏 workArea clamp 与吸附', () => {
-    // 拖到副屏中线附近
     const secondaryCenterX = Math.round(secondary.workArea.x + (secondary.workArea.width - WIDTH) / 2);
     const startX = 1000;
-    const dx = secondaryCenterX + 30 - startX; // 目标中心距副屏中线 30px < 48px
+    const dx = secondaryCenterX + 30 - startX;
     const result = drag(startX, 400, dx, 100, [primary, secondary]);
     expect(result.x).toBe(secondaryCenterX);
   });
@@ -157,7 +153,6 @@ describe('resolveOverlayInitialBounds', () => {
     });
   }
 
-  /** 按 global.ts 落盘时的算法，为一个绝对坐标算出屏内相对比例。 */
   function ratioOf(x: number, y: number, display: OverlayPlacementDisplay) {
     return computeOverlayPositionRatio({ x, y, width: WIDTH, height: HEIGHT }, display.workArea);
   }
@@ -172,13 +167,10 @@ describe('resolveOverlayInitialBounds', () => {
   });
 
   it('保存位置所在屏幕已不存在时回退默认位置', () => {
-    // 中心在已拔掉的副屏，displayId 也找不到对应屏。
     expect(initial({ x: 3000, y: 500, displayId: 2, updatedAt: 1 })).toEqual(fallbackBounds);
   });
 
   it('displayId 记着但那块屏已拔掉时回退默认位置，即使旧坐标现在落进了另一块屏', () => {
-    // 记忆属于副屏（已拔掉），旧坐标现在落在主屏范围内。不能因此把记忆改判给
-    // 主屏并恢复那个陈旧坐标。
     expect(initial({ x: 300, y: 500, displayId: secondary.id, updatedAt: 1 }, {
       displays: [primary],
       activeDisplay: primary,
@@ -199,9 +191,6 @@ describe('resolveOverlayInitialBounds', () => {
   });
 
   it('同屏但分辨率变了时按比例走，不沿用旧的绝对坐标', () => {
-    // 在 1920 宽的屏上水平居中存下；该屏换成 2560 宽后仍应居中，而不是停在
-    // 旧坐标（那会变成偏左）。旧坐标中心仍落在新 workArea 内，所以这条正是
-    // 「坐标看起来还有效但其实已经不对」的场景。
     const savedX = Math.round(primary.workArea.x + (primary.workArea.width - WIDTH) / 2);
     const widerPrimary: OverlayPlacementDisplay = {
       id: primary.id,
@@ -219,8 +208,6 @@ describe('resolveOverlayInitialBounds', () => {
   });
 
   it('旧快照没有比例、坐标又已不在归属屏内时回退默认位置', () => {
-    // 升级前存下的绝对坐标 + 之后的显示器重排：反推不出有意义的比例，夹到 0~1
-    // 只会得到一个贴边的假位置，不如回退默认。
     expect(initial({ x: 3000, y: 500, displayId: primary.id, updatedAt: 1 }, {
       displays: [primary],
       activeDisplay: primary,
@@ -242,8 +229,6 @@ describe('resolveOverlayInitialBounds', () => {
   });
 
   it('旧坐标落进另一块屏时，归属屏认 displayId 而不认坐标落点', () => {
-    // 记忆存的是主屏（displayId 1）+ 比例 (0.25, 0.5)，但显示器重排后旧坐标
-    // 落进了副屏范围。归属屏必须仍是主屏，且按比例还原到焦点屏（主屏）。
     const result = initial({
       x: secondary.workArea.x + 400,
       y: secondary.workArea.y + 400,
@@ -259,7 +244,6 @@ describe('resolveOverlayInitialBounds', () => {
   });
 
   it('同屏但坐标已被重排作废时按保存的比例还原，而不是用失效坐标', () => {
-    // 主屏 workArea 已右移，旧坐标 (100, 200) 不再落在它内部。
     const movedPrimary: OverlayPlacementDisplay = {
       id: primary.id,
       workArea: { x: 2560, y: 0, width: 1920, height: 1055 },
@@ -280,7 +264,6 @@ describe('resolveOverlayInitialBounds', () => {
 
   it('跨屏时保存的比例优先于按坐标反推的比例', () => {
     const result = initial({
-      // 坐标反推会得到 (0.25, 0.5)，但快照里明确记着 (0.8, 0.3)。
       x: Math.round(primary.workArea.x + primary.workArea.width * 0.25 - WIDTH / 2),
       y: Math.round(primary.workArea.y + primary.workArea.height * 0.5 - HEIGHT / 2),
       displayId: primary.id,
@@ -293,7 +276,7 @@ describe('resolveOverlayInitialBounds', () => {
   });
 
   it('保存位置轻微越界时 clamp 回可见区域', () => {
-    const result = initial({ x: -200, y: 950, updatedAt: 1 }); // 中心仍在主屏内
+    const result = initial({ x: -200, y: 950, updatedAt: 1 });
     expect(result.x).toBe(primary.workArea.x + EDGE_PADDING - CONTENT_INSET);
     expect(result.y).toBe(primary.workArea.y + primary.workArea.height - HEIGHT - (EDGE_PADDING - CONTENT_INSET));
   });
@@ -309,7 +292,6 @@ describe('resolveOverlayInitialBounds', () => {
   });
 
   it('焦点屏是另一块屏时，把保存位置按比例迁移过去', () => {
-    // 主屏上卡片中心在 workArea 的 (25%, 50%) 处。
     const centerRatioX = 0.25;
     const centerRatioY = 0.5;
     const saved = {
@@ -319,7 +301,6 @@ describe('resolveOverlayInitialBounds', () => {
       updatedAt: 1,
     };
     const result = initial(saved, { displays: [primary, secondary], activeDisplay: secondary });
-    // 保存位置本身是整数像素，比例换算会带 1px 以内的取整误差。
     const expectedX = secondary.workArea.x + secondary.workArea.width * centerRatioX - WIDTH / 2;
     const expectedY = secondary.workArea.y + secondary.workArea.height * centerRatioY - HEIGHT / 2;
     expect(Math.abs(result.x - expectedX)).toBeLessThanOrEqual(1);
@@ -342,7 +323,6 @@ describe('resolveOverlayInitialBounds', () => {
       id: 3,
       workArea: { x: -1280, y: 0, width: 1280, height: 800 },
     };
-    // 副屏上贴着右下角的记忆，迁到小屏后仍需留出 edgePadding。
     const saved = {
       x: secondary.workArea.x + secondary.workArea.width - WIDTH - (EDGE_PADDING - CONTENT_INSET),
       y: secondary.workArea.y + secondary.workArea.height - HEIGHT - (EDGE_PADDING - CONTENT_INSET),

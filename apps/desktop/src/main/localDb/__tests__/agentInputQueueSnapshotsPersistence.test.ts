@@ -75,8 +75,6 @@ function installDb(
 }
 
 describe('agent input queue snapshot durability boundary', () => {
-  // #15217, db tier: an empty queue previously gave senders no terminal evidence.
-  // One expired ID survives a new owner epoch and remains private to its sender.
   it('reads the sender expiry receipt after queue removal and restart', async () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT,
@@ -91,9 +89,6 @@ describe('agent input queue snapshot durability boundary', () => {
       expect(await readExpiredSessionInput('receiver', 'A', 'other')).toBeNull();
     } finally { sqlite.close(); }
   });
-  // #9346, db tier: real writer/readers must not retire B before the [A+B]
-  // snapshot owns B's body. Existing tests only cover single delivery IDs.
-  // Two rows and an injected snapshot/alias failure expose both crash windows.
   it.each(['snapshot', 'alias'] as const)('retains every coalesced report across a failed %s write', async failure => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
@@ -118,14 +113,12 @@ describe('agent input queue snapshot durability boundary', () => {
         : `CREATE TRIGGER fail_write BEFORE INSERT ON messages BEGIN SELECT RAISE(FAIL, 'alias unavailable'); END;`);
       await expect(saveAgentInputQueueSnapshot(sid, [batch])).rejects.toThrow('unavailable');
       expect(sqlite.prepare('SELECT * FROM messages').all()).toEqual([]);
-      // A new owner epoch models a fresh process: the persisted row is the only evidence.
       mocks.epoch += 1;
       expect(await loadAgentInputQueueSnapshot(sid)).toEqual(failure === 'snapshot' ? [a, b] : [batch]);
       expect(await readInputDeliveryReceipts(sid, ['a', 'b'])).toEqual([
         { clientId: 'a', state: 'pending' }, { clientId: 'b', state: 'pending' },
       ]);
       sqlite.exec('DROP TRIGGER fail_write');
-      // Editing revokes automatic recovery, while receipt identities remain owned.
       const next = failure === 'alias' ? { ...batch, orcaReportDelivery: undefined } : batch;
       await saveAgentInputQueueSnapshot(sid, [next]);
       expect(await loadAgentInputQueueSnapshot(sid)).toEqual([JSON.parse(JSON.stringify(next))]);
@@ -135,8 +128,6 @@ describe('agent input queue snapshot durability boundary', () => {
     } finally { sqlite.close(); }
   });
 
-  // #9346, db tier: an empty-queue Stop had no durable representation. Exercise
-  // the real writer/readers, discovery, counts and receipts without creating a message.
   it('persists an empty report Stop separately from queued messages and clears it on resume', async () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
@@ -163,7 +154,6 @@ describe('agent input queue snapshot durability boundary', () => {
       await saveAgentInputQueueSnapshot(sid, [report]);
       expect(await loadAgentInputQueueSnapshotState(sid)).toEqual({ items: [report], orcaReportsStopped: false });
       expect(await listQueuedOrcaReportSessionIds()).toEqual([sid]);
-      // Message extension fields must never grant Main-only stop authority.
       const withMarkerFields = { ...report, type: 'orca-report-stop', version: 1 };
       await saveAgentInputQueueSnapshot(sid, [withMarkerFields]);
       expect(await loadAgentInputQueueSnapshotState(sid)).toEqual({ items: [withMarkerFields], orcaReportsStopped: false });
@@ -173,9 +163,6 @@ describe('agent input queue snapshot durability boundary', () => {
     } finally { sqlite.close(); }
   });
 
-  // DB tier, PR #15296 review: a requeued retry copy must keep replaying its accepted row's
-  // attachments after restart. The mark is a separate record older readers drop; an inline
-  // message field is untrusted and never grants it.
   it('round-trips the accepted replay mark as a separate record and ignores an inline mark', async () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
@@ -197,8 +184,6 @@ describe('agent input queue snapshot durability boundary', () => {
     } finally { sqlite.close(); }
   });
 
-  // DB-tier: startup discovery must find retained Worker reports without loading
-  // ordinary message bodies or waking stopped reports; malformed legacy rows stay harmless.
   it('discovers only eligible report snapshots for startup restoration', async () => {
     const sqlite = new Database(':memory:');
     sqlite.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER)');
@@ -214,8 +199,6 @@ describe('agent input queue snapshot durability boundary', () => {
     finally { sqlite.close(); }
   });
 
-  // DB-tier: explicit user Stop/Rewind pauses persist via a backward-compatible marker so
-  // startup auto-resume unlocks only queues that were not explicitly paused before restart.
   it('persists explicit user pause marker without affecting counts and filters startup discovery', async () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
@@ -258,7 +241,6 @@ describe('agent input queue snapshot durability boundary', () => {
         { clientId: ordinary.clientId, state: 'pending' },
       ]);
 
-      // Inline message fields must never forge a Main-only queue-user-paused marker.
       const forged = { ...ordinary, type: 'queue-user-paused', version: 1 };
       await saveAgentInputQueueSnapshot('resumable-older', [forged]);
       expect(await loadAgentInputQueueSnapshotState('resumable-older')).toEqual({
@@ -277,7 +259,6 @@ describe('agent input queue snapshot durability boundary', () => {
 
       expect(await listResumableQueuedSessionIds()).toEqual(['resumable-newer', 'resumable-older']);
 
-      // Clearing userPaused makes the session discoverable again.
       await saveAgentInputQueueSnapshot('user-paused', [ordinary], false, false);
       expect(await loadAgentInputQueueSnapshotState('user-paused')).toEqual({
         items: [ordinary],
@@ -628,13 +609,10 @@ describe('agent input queue snapshot durability boundary', () => {
     } });
     try {
       const expected = existing === 'absent' || existing === 'message_tombstone';
-      // Register synchronously to stop a late enqueue while the durable claim is checked.
       const cancellation = saveCancelledInputDelivery(sid, cid);
       expect(hasInputDeliveryCancellation(sid, cid)).toBe(true);
       expect(await cancellation).toBe(expected);
-      // The replay fence stays closed even when executed history beat cancellation.
       expect(hasInputDeliveryCancellation(sid, cid)).toBe(true);
-      // A repeated cancellation has the same answer and never replaces executed content.
       expect(await saveCancelledInputDelivery(sid, cid)).toBe(expected);
       expect(sqlite.prepare('SELECT content FROM messages').get()).toEqual({ content: existing === 'absent' ? 'null' : 'original' });
     } finally { sqlite.close(); }

@@ -1,14 +1,3 @@
-/**
- * 群聊里的分工（docs/product-rules/bot-group-chat.md §7）：负责人的安排卡、交接消息下的
- * 文件、时间线末尾的「下一步 · 继续」「没做完 · 重试」与「N 步都做完了」。
- *
- * 安排卡是时间线里的一条消息（`kind: 'plan'`），卡上每一步的状态取自 main 随群详情下发
- * 的安排快照，做到哪一步就地更新，不另起消息。只有群里未结束的那张卡可以操作：
- * 待开始时点某一步换人或删掉，底部「开始」「不用了」；做完一步停下时，还没做或没做完的
- * 步骤仍可换人（再点继续 / 重试）。其余状态只读，并注明已更新 / 不用了 / 已停止。
- *
- * 交接文件相对安排的工作目录；点开交给系统默认方式，路径越出工作目录的一律不打开。
- */
 import { useState, type ReactNode } from 'react';
 import { Check, ChevronDown, ChevronUp, Circle, CircleAlert, CircleCheck, CircleDashed, CircleMinus, Minus } from 'lucide-react';
 import { botGroupPlanStepState, botGroupQueueWindow, canSkipBotGroupPlanStep } from '@cindy/maker-shared/botGroupPresentation';
@@ -52,7 +41,6 @@ type AvatarIdentity = { name: string; avatar: string | null; avatarUrl?: string 
 
 export type BotGroupPlanCardAction = 'start' | 'dismiss' | 'edit';
 
-/** The step's Bot as it looks now; a removed member keeps its name snapshot. */
 function stepIdentity(step: BotGroupPlanStepView, members: readonly BotGroupMemberView[]): AvatarIdentity {
   const member = members.find((candidate) => candidate.botId === step.botId);
   return {
@@ -63,7 +51,6 @@ function stepIdentity(step: BotGroupPlanStepView, members: readonly BotGroupMemb
   };
 }
 
-/** Small pill after the organizer's name (群设置成员行与安排卡共用). */
 export function BotGroupOrganizerTag() {
   const { t } = useTranslation();
   return (
@@ -73,7 +60,6 @@ export function BotGroupOrganizerTag() {
   );
 }
 
-/** 16px leading mark: the step number before 开始, its live status afterwards. */
 function StepLead({ plan, step, index }: { plan: BotGroupPlanView; step: BotGroupPlanStepView; index: number }) {
   const { t } = useTranslation();
   const state = botGroupPlanStepState(plan, step);
@@ -85,7 +71,6 @@ function StepLead({ plan, step, index }: { plan: BotGroupPlanView; step: BotGrou
     return <CircleCheck size={16} aria-hidden className="text-[var(--text-secondary)]" />;
   }
   if (state === 'running') {
-    // Same running mark as the group speaking row (DESIGN.md §2 Thinking Orange).
     return <RunningSparkle size={15} aria-hidden className="text-[var(--status-bar-accent)]" />;
   }
   if (step.status === 'failed') {
@@ -107,22 +92,18 @@ const STEP_STATUS_KEYS: Partial<Record<ReturnType<typeof botGroupPlanStepState>,
   running: 'bots.groupChat.plan.stepRunning',
   failed: 'bots.groupChat.plan.stepFailed',
 };
-/** A discussion's turns are spoken, not done. */
 const TALK_STATUS_KEYS: Partial<Record<ReturnType<typeof botGroupPlanStepState>, string>> = {
   ...STEP_STATUS_KEYS,
   done: 'bots.groupChat.plan.stepSpoken',
   running: 'bots.groupChat.plan.stepExecuting',
 };
 
-/** What the step is about; a discussion turn without a focus just shares a view. */
 export function botGroupStepTask(plan: BotGroupPlanView, step: BotGroupPlanStepView, t: (key: string) => string): string {
   return step.task || (plan.kind === 'talk' ? t('bots.groupChat.plan.talkTurn') : '');
 }
 
-/** Live facts for the step status: when the running step started, when done steps finished. */
 interface StepTiming {
   runningSince: number | null;
-  /** Finish time per 1-based step, from its hand-off message. */
   doneAt?: ReadonlyMap<number, number>;
   locale: string;
 }
@@ -182,7 +163,6 @@ function StepRowContent({
 
 const STEP_ROW_CLASS = 'flex w-full min-w-0 items-center gap-2.5 px-3.5 py-2 text-left';
 
-/** A step of the open, not yet started plan: click to hand it to someone else or remove it. */
 function EditableStepRow({
   plan,
   step,
@@ -200,7 +180,6 @@ function EditableStepRow({
   identity: AvatarIdentity;
   members: readonly BotGroupMemberView[];
   disabled: boolean;
-  /** Steps are removed only before 开始. */
   allowRemove: boolean;
   onEdit: (step: BotGroupPlanStepView, action: 'reassign' | 'remove' | 'skip', botId?: string) => void;
   timing: StepTiming;
@@ -273,13 +252,6 @@ const FINAL_NOTE_KEYS: Partial<Record<BotGroupPlanView['status'], string>> = {
 
 export { botGroupQueueWindow } from '@cindy/maker-shared/botGroupPresentation';
 
-/**
- * Body of the 安排卡. A legacy plan is the organizer's message (the usual Bot header plus the
- * 负责人 tag). A server queue (`kind: 'talk'`) stands on its own under the request: only its turns,
- * folded to a few around the current one.
- * `actionable` = the group's open plan, still waiting for 开始;
- * `reassignable` = the open plan stopped after a step (steps not done can change hands).
- */
 export function BotGroupPlanCard({
   plan,
   members,
@@ -301,15 +273,12 @@ export function BotGroupPlanCard({
   reassignable?: boolean;
   readOnly?: boolean;
   pending: BotGroupPlanCardAction | null;
-  /** When the running step started (its Session's turn, else the plan's last change). */
   runningSince?: number | null;
-  /** Finish time of each done step (1-based), from its hand-off message. */
   doneAt?: ReadonlyMap<number, number>;
   locale?: string;
   onStart: () => void;
   onDismiss: () => void;
   onEditStep: (step: BotGroupPlanStepView, action: 'reassign' | 'remove' | 'skip', botId?: string) => void;
-  /** Present for whoever may press 继续 on this open 分工: switch between waiting and going on by itself. */
   onAutoContinueChange?: (on: boolean) => void;
 }) {
   const { t } = useTranslation();
@@ -434,10 +403,8 @@ export function BotGroupPlanCard({
           </div>
         ) : null}
         {actionable || underWay ? (
-          // Card footer: how it runs on the left, what the steps offer on the right.
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 border-t border-[var(--border-default)] px-3.5 py-1.5 text-11 leading-4 text-[var(--text-tertiary)]">
             {onAutoContinueChange ? (
-              // Whoever may press 继续 chooses here, before or during the work (§7.4).
               <label className="flex min-w-0 cursor-pointer items-center gap-2 text-12 leading-4 text-[var(--text-secondary)]">
                 <Switch
                   data-testid="bot-group-plan-auto"
@@ -461,7 +428,6 @@ export function BotGroupPlanCard({
   );
 }
 
-/** Files a step created or changed, under its hand-off message. */
 export function BotGroupHandoffFiles({ files, workDir }: { files: readonly string[]; workDir: string | null }) {
   if (files.length === 0) return null;
   return (
@@ -477,7 +443,6 @@ function BotGroupHandoffFileChip({ file, workDir }: { file: string; workDir: str
   const { t } = useTranslation();
   const name = botGroupPathBasename(file);
   const open = async () => {
-    // Only files inside the plan's work directory open (product rule §7.4).
     const absPath = botGroupPlanFilePath(workDir, file);
     if (!absPath) {
       toast.error(t('bots.groupChat.files.openFailed'));
@@ -500,7 +465,6 @@ function BotGroupHandoffFileChip({ file, workDir }: { file: string; workDir: str
       <span className="min-w-0 truncate">{name}</span>
     </button>
   );
-  // Nested files show where they live; the chip itself stays short.
   return name === file ? chip : <Tip text={file}>{chip}</Tip>;
 }
 
@@ -514,7 +478,6 @@ function DividerRow({ children, testId }: { children: ReactNode; testId?: string
   );
 }
 
-/** 「N 步都做完了」 — closes a finished plan in the timeline. */
 export function BotGroupPlanEndDivider({ stepCount }: { stepCount: number | null }) {
   const { t } = useTranslation();
   return (
@@ -530,7 +493,6 @@ export function BotGroupPlanEndDivider({ stepCount }: { stepCount: number | null
 
 export type BotGroupFollowUpAction = 'continue' | 'retry' | 'dismiss';
 
-/** Under an open plan that stopped after a step: continue with the next one, or retry. */
 export function BotGroupPlanFollowUpRow({
   talk = false,
   plan,
@@ -541,7 +503,6 @@ export function BotGroupPlanFollowUpRow({
   onRetry,
   onEnd,
 }: {
-  /** A discussion's turns: the end button only ends the discussion. */
   talk?: boolean;
   plan?: BotGroupPlanView;
   followUp: BotGroupPlanFollowUp;

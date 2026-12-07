@@ -45,8 +45,6 @@ describe('AboutSection legal links', () => {
 
   afterEach(() => cleanup());
 
-  // The old source checks never clicked a link or observed browser failures.
-  // Reuse this component harness to verify the existing social actions.
   it('opens the displayed social destinations in community-first order', async () => {
     render(<AboutSection />);
     const panel = screen.getByRole('heading', { name: 'settings.about.social.title' }).parentElement!;

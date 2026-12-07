@@ -400,8 +400,6 @@ describe('mobileRealtimeAudio', () => {
     expect(shouldShowMobileVoiceUi('android')).toBe(true);
   });
 
-  // #16032: run dictation and full duplex through the same native binding. An
-  // interruption resume is only confirmed by PCM from the resumed capture.
   it('distinguishes call configuration, first PCM, resumed PCM and a denied system resume', async () => {
     const listeners = new Map<string, (event: unknown) => void>();
     const native = {
@@ -452,7 +450,6 @@ describe('mobileRealtimeAudio', () => {
     }
   });
 
-  // Unit: startMobileVoiceCallAudio guards queued starts and scopes allowBackground to CarPlay.
   it('rechecks a queued voice call after prior capture releases and scopes allowBackground', async () => {
     const native = {
       start: vi.fn(async (_options?: unknown) => undefined),

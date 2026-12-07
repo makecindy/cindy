@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-/** Tier 1: the message player now stays inline. Preserve keyboard access and
- * delegate native playback keys without reopening the superseded lightbox.
- * Native decoder/transport behavior is covered by the actual desktop acceptance;
- * this suite covers focus traversal and event ownership through the real view. */
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
@@ -69,7 +65,6 @@ describe('ChatVideoView inline keyboard controls', () => {
 });
 
 describe('ChatVideoView 加载失败', () => {
-  // 与上面一组相同的环境：jsdom 没有 IntersectionObserver，播放器可见性监听需要替身。
   beforeEach(() => {
     vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
     vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
@@ -80,8 +75,6 @@ describe('ChatVideoView 加载失败', () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
-  // 嵌入视频的地址会在挂载后变化(远程改写落地、相对路径解析出任务目录里的真实文件)。
-  // 失败态必须跟着地址走:旧地址失败后换成新地址要重新加载,不能一直停在「视频不可用」。
   it('换成新地址后重新加载，不沿用上一个地址的失败态', () => {
     const video = (src: string) =>
       React.createElement(Tooltip.Provider, null,

@@ -1,14 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * scheduleRunReadSync — 「标记已读动作 → renderer 本地无条件刷新」回归。
- *
- * 覆盖的缺陷(2026-07 双实例红点卡死):main 的 markRunRead / markAllRunsRead
- * 在 DB 已是已读时 no-op 且不广播事件,跨实例过期的未读红点因此永远等不到
- * 'read' 事件、无法自愈。本模块保证动作发起方在 IPC settle 后无条件通知本地
- * 订阅者——即使 main 全程 no-op、甚至 IPC 抛错。
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { refreshRemoteScheduleMirror } from '../../../device-link/refreshRemoteSessions';
 import { remoteProjectsStore } from '../../../device-link/remoteProjectsStore';
@@ -20,6 +11,7 @@ import {
   markAllScheduleRunsReadAndSync,
   markScheduleRunReadAndSync,
   markScheduleRunsReadAndSync,
+  subscribeDeviceScheduleRunReadSync,
   subscribeScheduleRunReadSync,
 } from '../scheduleRunReadSync';
 
@@ -148,9 +140,6 @@ it('routes remote reads and the no-op refresh to the owning device only', async 
   } finally { off(); }
 });
 
-// PR #11796: production read-and-sync entry must report an unsuccessful mirror refresh,
-// even when another device read the run and there is no write to fail. Unit tier;
-// previous remote coverage only exercised successful transport + refresh.
 it.each(['gave-up', 'revoked', 'superseded'] as const)(
   'reports %s refresh failure for no-op and successful remote writes', async result => {
     stubScheduleApi({});
@@ -207,4 +196,30 @@ it('reports a rejected refresh without losing a prior write error', async () => 
   await expect(markScheduleRunsReadAndSync(['remote-run'], 'remote-device')).resolves.toEqual({
     processed: [], failed: ['remote-run'], firstError: 'write failed',
   });
+});
+
+it('notifies device-scoped subscribers with owning deviceId without waking local listeners on remote reads', async () => {
+  stubScheduleApi({});
+  const invoke = vi.fn(async (_device: string, channel: string) =>
+    channel === 'maker:schedule:list' ? [] : { runs: [] },
+  );
+  Object.assign(window.electronAPI, { deviceLink: { invoke } });
+  const localListener = vi.fn();
+  const deviceListener = vi.fn();
+  const offLocal = subscribeScheduleRunReadSync(localListener);
+  const offDevice = subscribeDeviceScheduleRunReadSync(deviceListener);
+  try {
+    await markScheduleRunsReadAndSync(['remote-run'], 'studio');
+    expect(localListener).not.toHaveBeenCalled();
+    expect(deviceListener).toHaveBeenCalledTimes(1);
+    expect(deviceListener).toHaveBeenCalledWith('studio');
+
+    await markScheduleRunsReadAndSync(['local-run']);
+    expect(localListener).toHaveBeenCalledTimes(1);
+    expect(deviceListener).toHaveBeenCalledTimes(2);
+    expect(deviceListener).toHaveBeenLastCalledWith(null);
+  } finally {
+    offLocal();
+    offDevice();
+  }
 });

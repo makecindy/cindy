@@ -1,10 +1,3 @@
-/**
- * PiAgent.listAgentSkills 单测 —— 纯文件系统技能发现(不 spawn pi 二进制)。
- *
- * 验证 pi 的 ChatInput `/` palette agent-skill 类目能扫到项目 .pi/skills 下的
- * SKILL.md,与 CC/Codex 的技能可见性对齐;发现层零基线上下文(仅 name/description)。
- */
-
 import { mkdtempSync, mkdirSync, realpathSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -73,7 +66,6 @@ describe('PiAgent.listAgentSkills (filesystem discovery, no binary spawn)', () =
   it('returns a skills array without throwing when the project has no skill dirs', async () => {
     const agent = new PiAgent(buildDeps());
     const result = await agent.listAgentSkills({ workingDir });
-    // 真实环境可能有用户级 ~/.agents/skills,故只断言"不抛 + 是数组",不断言空。
     expect(Array.isArray(result.skills)).toBe(true);
   });
 

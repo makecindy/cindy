@@ -8,7 +8,6 @@ describe('history delta & message reuse retention across background fence', () =
     const cache = new HistoryViewDeltaCache();
     const request = { channel: 'local-db:messages:view', args: ['s1', { lazyDetails: true }] };
 
-    // Populate initial base token.
     const first = cache.prepare('desktop', request);
     first.decode({
       version: 1,
@@ -18,12 +17,10 @@ describe('history delta & message reuse retention across background fence', () =
       historyDelta: { version: HISTORY_VIEW_DELTA_VERSION, token: 'tok-1' },
     });
 
-    // Start an in-flight read before backgrounding, then fence on temporary stop.
     const inFlight = cache.prepare('desktop', request);
     expect((inFlight.payload.args?.[1] as { historyDelta?: { base?: string } }).historyDelta?.base).toBe('tok-1');
     cache.fence();
 
-    // Late decode from pre-fence read returns complete data but cannot overwrite the cache.
     inFlight.decode({
       version: 1,
       items: [{ type: 'messages', key: 'm2', messages: [{ id: 'm2', content: 'stale-in-flight' }] }],
@@ -32,11 +29,9 @@ describe('history delta & message reuse retention across background fence', () =
       historyDelta: { version: HISTORY_VIEW_DELTA_VERSION, token: 'tok-stale' },
     });
 
-    // After waking up, the preserved base 'tok-1' is still advertised (not 'tok-stale' and not empty).
     const afterWake = cache.prepare('desktop', request);
     expect((afterWake.payload.args?.[1] as { historyDelta?: { base?: string } }).historyDelta?.base).toBe('tok-1');
 
-    // Full clear (sign-out / account switch) removes all retained bases.
     cache.clear();
     const afterClear = cache.prepare('desktop', request);
     expect((afterClear.payload.args?.[1] as { historyDelta?: { base?: string } }).historyDelta?.base).toBeUndefined();
@@ -61,7 +56,6 @@ describe('history delta & message reuse retention across background fence', () =
       value: [{ id: 'm2', role: 'assistant', content: 'stale body', remoteBodyVersion: versionB }],
     });
 
-    // Body m1 survives fence(); pre-fence in-flight body m2 was not remembered.
     const afterWake = reuse.prepare('desktop', request);
     const known = (afterWake.payload.args?.[1] as { messageBodies?: { known?: [string, string][] } }).messageBodies?.known;
     expect(known).toEqual([['m1', versionA]]);

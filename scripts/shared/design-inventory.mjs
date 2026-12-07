@@ -1,16 +1,3 @@
-/**
- * Desktop 生产可达 UI 台账：事实提取 + 混合 markdown 渲染。
- *
- * 生成器只重写 GENERATED 区块；人工区按 surface ID 对齐，生成器不得删除。
- * 事实源三处交叉（DS-2a 计划 §2）：
- *   1. apps/desktop/src/renderer/router.tsx 集中路由表
- *   2. renderer 窗口类型分支（index.tsx / main-entry.tsx）
- *   3. main 侧独立 BrowserWindow
- *
- * 纯 <Navigate> 与运行期 redirect 不算 surface。粒度是用户能一眼指认的一块界面,
- * 不是每个 React 组件。
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -22,11 +9,6 @@ export const GENERATED_END = '<!-- END GENERATED: surface-facts -->';
 export const INVENTORY_REL_PATH = 'docs/design-rules/design-inventory.md';
 export const ROUTER_REL_PATH = 'apps/desktop/src/renderer/router.tsx';
 
-/**
- * 布局壳：有 children 的包裹层，本身不是用户可指认的 surface。
- * 不在此集合、又带 element 的路由一律当生产 surface；漏登记会让 --check 报「未映射」，
- * 逼人做一次决策，而不是被静默丢掉。
- */
 const LAYOUT_ROUTE_COMPONENTS = new Set([
   'GuestRoute',
   'ProtectedRoute',
@@ -37,7 +19,6 @@ const LAYOUT_ROUTE_COMPONENTS = new Set([
   'SkillhubFeatureLayout',
 ]);
 
-/** 运行期跳转组件：与 <Navigate> 同类，不是 surface。 */
 const RUNTIME_REDIRECT_COMPONENTS = new Map([
   ['MainEntryRedirect', '(runtime home entry redirect)'],
   ['CCAgentIndexRedirect', '(runtime session redirect)'],
@@ -54,18 +35,8 @@ const SKIP_DIR_NAMES = new Set([
   'coverage',
 ]);
 
-/**
- * 与 hardcoded-color-audit 并列的粗粒度裸圆角匹配：不另造颜色规则。
- * 覆盖三种声明形态：tailwind `rounded*` class、CSS `border-radius:`、
- * React style 对象的 camelCase `borderRadius:`（LoginCaptchaOverlay 等组件
- * 用内联 style 声明圆角，kebab-case 正则会系统性漏掉它们）。
- */
 export const BARE_RADIUS_RE = /\b(?:rounded(?:-(?:none|sm|md|lg|xl|2xl|3xl|full))?|border-radius\s*:|borderRadius\s*:)/g;
 
-/**
- * 裸圆角匹配（工厂：每次调用返回全新 /g 正则，杜绝共享 lastIndex 状态）。
- * 模式与 BARE_RADIUS_RE 完全一致；BARE_RADIUS_RE 保留导出仅供诊断展示。
- */
 export function createBareRadiusRe() {
   return /\b(?:rounded(?:-(?:none|sm|md|lg|xl|2xl|3xl|full))?|border-radius\s*:|borderRadius\s*:)/g;
 }
@@ -85,11 +56,6 @@ function cell(text) {
     .replace(/\n/g, ' ');
 }
 
-/**
- * 确定性排序比较器：用码点序（< / >），不用 localeCompare——ICU 版本在
- * Windows/Linux/macOS 间对连字符等标点的排序权重不一致，会让 GENERATED
- * 在不同平台渲染出不同字节序，--check 跨平台假红。码点序在任何 Node 上逐字节稳定。
- */
 function byCodepoints(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
@@ -122,8 +88,6 @@ function collectStyleFiles(repoRoot, roots, { missing = [] } = {}) {
   const files = [];
   for (const relRoot of uniqueSorted(roots)) {
     const abs = path.join(repoRoot, ...relRoot.split('/'));
-    // 不存在的 root 记入 missing 交由调用方报错，而不是静默跳过：源码移动/误拼后
-    // 统计只会缩减甚至归零，--check 仍通过，台账会掩盖统计丢失。
     if (!fs.existsSync(abs)) {
       missing.push(posixRel(relRoot));
       continue;
@@ -140,16 +104,10 @@ function collectStyleFiles(repoRoot, roots, { missing = [] } = {}) {
 
 const TOKEN_REF_RE = /(?:hsl\(\s*var\(|var\()(--[a-zA-Z0-9-]+)/g;
 
-/** Compatibility export; classification now belongs entirely to the shared matcher. */
 export function filterInventoryBareColors(hits) {
   return hits;
 }
 
-/**
- * 统计前统一剥注释：CSS 的 `/* ... *​/` 块注释与 TS/TSX 的块/行注释同样不是生产
- * 消费（globals.css 注释里的示例色值曾被计入权威基线）；`//` 行注释对 CSS 无害
- * （CSS 没有该语法）。radius/token 同口径。
- */
 function statsSourceForColorScan(source) {
   return stripJsComments(source);
 }
@@ -169,7 +127,6 @@ function scanStyleStats(repoRoot, styleRoots, { missingRoots = [] } = {}) {
   return { files, bareColors, bareRadii, tokenCount: tokenHits.size };
 }
 
-/** 去掉块注释与整行 // 注释，避免插在 `{` 与 `path` 之间导致漏提取（如 `/issues`）。不碰字符串里的 `https://`。 */
 export function stripJsComments(source) {
   return String(source)
     .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -178,7 +135,6 @@ export function stripJsComments(source) {
 
 const OPEN_TO_CLOSE = { '{': '}', '[': ']' };
 
-/** 返回与 source[open] 配对的闭括号下标；跳过字符串字面量。找不到返回 -1。 */
 function matchingBracket(source, open) {
   const close = OPEN_TO_CLOSE[source[open]];
   if (!close) return -1;
@@ -206,7 +162,6 @@ function matchingBracket(source, open) {
 
 const ROUTE_KEY_RE = /(path|index|element|lazy|children)\s*:/y;
 
-/** 抽出对象字面量体里 depth-0 的路由键，忽略嵌套对象与 JSX 属性里的同名键。 */
 function topLevelRouteKeys(body) {
   const keys = new Map();
   let depth = 0;
@@ -257,7 +212,6 @@ function parseRouteObject(body) {
     if (route.component === 'Navigate') route.to = /\bto="([^"]*)"/.exec(element)?.[1] ?? '';
   }
 
-  // route lazy（按需加载的页面）：组件名取 lazy 函数返回的 `Component: X`。
   const lazyAt = keys.get('lazy');
   if (route.component === undefined && lazyAt !== undefined) {
     route.component = /\bComponent:\s*([A-Z]\w*)/.exec(body.slice(lazyAt))?.[1];
@@ -271,7 +225,6 @@ function parseRouteObject(body) {
   return route;
 }
 
-/** 解析 source[open] 起的路由数组字面量，返回同层路由对象。 */
 function parseRouteArray(source, open) {
   const close = matchingBracket(source, open);
   if (close === -1) return [];
@@ -296,11 +249,6 @@ function joinRoutePath(parentPath, segment) {
   return `${parentPath}/${segment}`;
 }
 
-/**
- * 从 router.tsx 抽出路由事实，按对象树递归、全路径自己拼，不维护第二份路径前缀表。
- * 三类去向：布局壳（有 children 的包裹层）、redirect（<Navigate> 与运行期跳转组件）、
- * 生产 surface。index 路由继承父级全路径，所以 `/login`、`/skillhub/local` 无需特判。
- */
 export function extractRouterFacts(routerSource) {
   const source = stripJsComments(routerSource);
   const open = source.indexOf('[', source.indexOf('createHashRouter'));
@@ -344,23 +292,13 @@ export const VIEW_ENTRY_REL_PATHS = [
 ];
 export const RENDERER_INDEX_REL_PATH = 'apps/desktop/src/renderer/index.tsx';
 
-/**
- * 从 renderer 入口抽出 `?view=` 分支事实：每个 `view === '<name>'` 分支渲染一个
- * 非 router 生产入口。返回「view 名 → 渲染组件」映射——只比 view 名不够：view 名
- * 保留但分支改渲染别的组件（换浮窗实现）时，catalog 的 productionEntry /
- * reachableComponents / styleRoots 仍指向旧组件，--check 却照样通过。
- * 配对方式：`const isX = view === '<name>'` 声明后，`if (isX)` 块内第一个
- * `const { <Component> } = await import(...)` 就是该分支的入口组件。
- */
 export function extractViewEntries(entrySource) {
   const source = stripJsComments(entrySource);
   const mappings = new Map();
-  // view 名 → flag 变量名
   const flagFor = new Map();
   for (const match of source.matchAll(/const (is\w+)\s*=\s*view\s*===\s*'([^']+)'/g)) {
     flagFor.set(match[1], match[2]);
   }
-  // flag 变量 → if 块内解构的组件
   for (const match of source.matchAll(/if \((is\w+)\)[^{]*\{\s*const \{ (\w+) \} = await import\(/g)) {
     const viewName = flagFor.get(match[1]);
     if (viewName) mappings.set(viewName, match[2]);
@@ -368,19 +306,8 @@ export function extractViewEntries(entrySource) {
   return mappings;
 }
 
-/**
- * 从 renderer/index.tsx 抽出模块图分发入口：`urlParams.get('<param>')` 条件决定
- * 加载哪个 entry 模块（resource-usage / sidebar-window / main）。
- * 返回「参数名 → 入口模块」映射——只核参数名不够：参数保留但分支改加载别的入口
- * 时（换窗口实现），catalog 的 productionEntry / styleRoots 仍指向旧窗口，
- * --check 却照样通过。映射核对与路由组件核对同构。
- */
 export function extractRendererEntries(indexSource) {
   const source = stripJsComments(indexSource);
-  // 分发是嵌套三元链：参数条件先集中声明，import 分支按链序展开
-  // `param1 ? import(a) : param2 ? import(b) : ... : import(main)`。
-  // 从后往前配对：非 fallback 的 import 与最近的未消费参数按序对应（链序一致），
-  // 最末的 main 入口是 fallback、无参数，自然不参与映射。
   const params = [...source.matchAll(/urlParams\.get\('([^']+)'\)/g)].map((m) => m[1]);
   const imports = [...source.matchAll(/import\('([^']+)'\)/g)].map((m) => m[1]);
   const mappings = new Map();
@@ -391,10 +318,6 @@ export function extractRendererEntries(indexSource) {
   return mappings;
 }
 
-/**
- * 生产可达 surface 目录。ID 稳定,不随文件移动变化。
- * 路由级 surface 必须覆盖 router.tsx 里除 redirect 外的每条生产路径。
- */
 export function catalogSurfaces() {
   return [
     ...mobileCatalogSurfaces(),
@@ -412,13 +335,10 @@ export function catalogSurfaces() {
         'RightSidebar',
         'WindowControls',
         'ChromeActions',
-        // MainLayout 直接挂载的全局浮层（更新提示/飞书冲突/媒体预览/导入向导），
-        // 触发时都是生产可见 UI——不登记会漏掉它们的样式事实与保护状态。
         'GhostMediaLightboxHost',
         'UpdateNoticeDialog',
         'FeishuConflictDialogHost',
         'SessionShareImportWizard',
-        // RightSidebar 的内容实现:TabBar/下拉/插件体都在 features/right-sidebar。
         'RightSidebarShell',
       ],
       styleRoots: [
@@ -433,9 +353,6 @@ export function catalogSurfaces() {
         'apps/desktop/src/renderer/components/UpdateNoticeDialog.tsx',
         'apps/desktop/src/renderer/components/feishuBot',
         'apps/desktop/src/renderer/components/settings/SessionShareImportWizard.tsx',
-        // main-entry.tsx 无条件导入 globals.css，其中 CINDY 皮肤段直接改写
-        // MainLayout 根容器与侧栏的背景/token/模糊——全局基础样式是主窗口壳的
-        // 实际生效样式源（其它 surface 消费同一文件时同样按各自入口登记）。
         'apps/desktop/src/renderer/styles/globals.css',
         'apps/desktop/src/renderer/styles/generated/tokens.css',
       ],
@@ -463,8 +380,6 @@ export function catalogSurfaces() {
       title: '添加账号',
       productionEntry: 'hash `/add-account`（ProtectedRoute → AddAccountLoginPage）',
       reachableComponents: ['AddAccountLoginPage'],
-      // AddAccountLoginPage 是薄壳,渲染即委托 <LoginPage intent="add-account">;
-      // 样式事实在 LoginPage 一侧,只扫壳会得到全 0 的假统计,故并入登录皮肤同组 roots。
       styleRoots: ['apps/desktop/src/renderer/components/login/AddAccountLoginPage.tsx'],
       extraStyleRoots: ['desktop.auth.login'],
       routerPaths: ['/add-account'],
@@ -518,9 +433,6 @@ export function catalogSurfaces() {
         'apps/desktop/src/renderer/features/cc-agent/OrcaSplitView.tsx',
         'apps/desktop/src/renderer/features/cc-agent/OrcaWorkerPanel.tsx',
       ],
-      // OrcaSplitView / OrcaWorkerPanel 都直接渲染 <CCAgentSessionView compact orcaMode>:
-      // 会话视图本体(chat 组件、composer 等)的样式事实在 desktop.chat.session 一侧,
-      // 只扫三个 Orca 包装文件会把完整聊天界面统计成全 0。
       extraStyleRoots: ['desktop.chat.session'],
       routerPaths: ['/cc-agent/orca/:sessionId'],
       routeEntryComponents: { '/cc-agent/orca/:sessionId': 'OrcaWorkflowRoute' },
@@ -570,7 +482,6 @@ export function catalogSurfaces() {
         'BotCollaborationCard',
       ],
       styleRoots: ['apps/desktop/src/renderer/features/bots'],
-      // 伙伴任务复用简化后的主聊天视图与消息组件；本 surface 只补它自己的覆盖层。
       extraStyleRoots: ['desktop.chat.session'],
       routerPaths: [
         '/bots',
@@ -617,7 +528,6 @@ export function catalogSurfaces() {
       title: 'SkillHub 本地技能',
       productionEntry:
         'hash `/skillhub/local` 及统一详情 `/skillhub/detail`（旧详情链接重定向）',
-      // 包含本机、远程页面及跨 feature 共用的电脑入口和布局。
       reachableComponents: [
         'SkillhubLocalLayout',
         'SkillhubHomeView',
@@ -648,7 +558,6 @@ export function catalogSurfaces() {
         'apps/desktop/src/renderer/features/plugin/PluginDevicePicker.tsx',
       ],
       routerPaths: [
-        // The pathless parent renders the retained catalog itself at /skillhub/local.
         '/skillhub',
         '/skillhub/detail',
         '/skillhub/local/:kind/global/:name',
@@ -662,8 +571,6 @@ export function catalogSurfaces() {
       platform: 'desktop',
       title: 'SkillHub 市场',
       productionEntry: 'hash `/skillhub/market`（SkillhubMarketListView）',
-      // 市场页直接渲染的子组件（MarketCard / InstallTargetPicker / 详情页 / 两个编辑
-      // 弹窗）在 components/ 与同目录下，只扫入口文件会漏掉它们的全部样式事实。
       reachableComponents: [
         'SkillhubMarketListView',
         'MarketCard',
@@ -689,9 +596,6 @@ export function catalogSurfaces() {
       reachableComponents: ['SettingsView'],
       styleRoots: [
         'apps/desktop/src/renderer/components/settings',
-        // providers tab 的拖拽排序行(provider-settings-sortable-row)样式定义在
-        // sortable.css,由 main-entry.tsx 无条件导入;会话队列与侧栏消费同一文件,
-        // 各自 surface 按同样方式登记共享全局样式源。
         'apps/desktop/src/renderer/styles/sortable.css',
       ],
       routerPaths: ['/settings'],
@@ -713,7 +617,6 @@ export function catalogSurfaces() {
       platform: 'desktop',
       title: '已装插件',
       productionEntry: 'hash `/plugins`（GhostPluginPage）',
-      // 覆盖本机、远程管理与页面共用的菜单、详情及动效。
       reachableComponents: [
         'GhostPluginPage',
         'GhostPluginDetailView',
@@ -785,12 +688,8 @@ export function catalogSurfaces() {
       styleRoots: [
         'apps/desktop/src/renderer/sidebar-window-entry.tsx',
         'apps/desktop/src/renderer/components/layout/SidebarWindowLayout.tsx',
-        // SidebarWindowLayout 同样渲染 RightSidebarShell(features/right-sidebar),
-        // 该目录含 TabBar/下拉/插件体与 FileBrowserBody.css 等样式事实。
         'apps/desktop/src/renderer/features/right-sidebar',
         'apps/desktop/src/main/right-sidebar-window',
-        // sidebar-window-entry.tsx 直接导入 globals.css，body/#root 基础样式与
-        // 窗口专用规则在该窗口实际生效——独立窗口与主窗口共享同一全局样式源。
         'apps/desktop/src/renderer/styles/globals.css',
         'apps/desktop/src/renderer/styles/generated/tokens.css',
       ],
@@ -809,7 +708,6 @@ export function catalogSurfaces() {
         'apps/desktop/src/renderer/resource-usage-entry.tsx',
         'apps/desktop/src/renderer/components/resource-usage',
         'apps/desktop/src/main/resource-usage-window',
-        // resource-usage-entry.tsx 直接导入 globals.css（同侧栏窗理由）。
         'apps/desktop/src/renderer/styles/globals.css',
         'apps/desktop/src/renderer/styles/generated/tokens.css',
       ],
@@ -898,7 +796,6 @@ export function catalogSurfaces() {
       title: 'Windows 托盘额度卡片',
       productionEntry: '`?quotaTray=1` → renderer/quota-tray-entry.tsx（不走 router.tsx）',
       reachableComponents: ['QuotaTray'],
-      // 卡片与 macOS 菜单栏面板共用 quotaPanelDesign 的尺寸和颜色，不加载 globals.css。
       styleRoots: [
         'apps/desktop/src/renderer/quota-tray-entry.tsx',
         'apps/desktop/src/renderer/quota-tray-panel.tsx',
@@ -981,9 +878,6 @@ export function catalogSurfaces() {
       platform: 'desktop',
       title: '语音输入浮窗',
       productionEntry: '`?view=voice-input-overlay` → voice-input-overlay-entry.tsx → VoiceInputOverlay',
-      // VoiceInputOverlay 直接渲染 VoiceInputStatusNotice(状态提示条);
-      // voice-input-overlay-entry.tsx 加载 globals.css,其中 data-voice-input-overlay
-      // 透明根节点规则是该浮窗专用。
       reachableComponents: ['VoiceInputOverlay', 'VoiceInputStatusNotice'],
       styleRoots: [
         'apps/desktop/src/renderer/voice-input/VoiceInputOverlay.tsx',
@@ -994,7 +888,6 @@ export function catalogSurfaces() {
       ],
       routerPaths: [],
       viewEntryComponents: { 'voice-input-overlay': 'VoiceInputOverlay' },
-      // Overlay and dictionary toast share the same renderer entry.
       rendererEntryModules: { view: './voice-input-overlay-entry' },
     },
     {
@@ -1020,7 +913,6 @@ export function catalogSurfaces() {
         'apps/desktop/src/main/computer-permission-guide',
       ],
       routerPaths: [],
-      // guide 与 backdrop 两个 view 分支渲染同文件的两个组件，同一 surface 承载。
       viewEntryComponents: {
         'computer-permission-guide': 'ComputerPermissionGuideWindow',
         'computer-permission-backdrop': 'ComputerPermissionBackdrop',
@@ -1113,8 +1005,6 @@ export function catalogSurfaces() {
       productionEntry:
         'App → SplashScreen；同源 gating 下并挂 LoginBrandStage（z-9980 品牌画布，启动期即可见、Splash(z-9999) 之下）',
       reachableComponents: ['SplashScreen', 'LoginBrandStage'],
-      // LoginBrandStage 同时是登录页品牌层（desktop.auth.login 已登记）；此处并挂是
-      // 同一组件的启动期可达事实，样式根共享故统计一致。
       styleRoots: [
         'apps/desktop/src/renderer/components/splash',
         'apps/desktop/src/renderer/components/login/LoginBrandStage.tsx',
@@ -1178,21 +1068,13 @@ export function productionRouterCoverage(routerSource, catalog = catalogSurfaces
   for (const route of production) {
     (covered.has(route.path) ? mapped : missing).push(route);
   }
-  // 反向核对：catalog 里登记的路径必须仍是真实生产路由。route 删除/改名后若只做正向
-  // 检查，重新生成会把它从覆盖表悄悄抹掉，--check 照样通过，台账继续宣称它生产可达。
   const actualPaths = new Set(production.map((route) => route.path));
   const stale = [...covered].filter((routePath) => !actualPaths.has(routePath));
-  // 组件核对：路径保留但 element 换成新组件时，路由覆盖表会显示新组件，而该 surface 的
-  // productionEntry / reachableComponents / styleRoots 仍来自旧 catalog——台账内部自相
-  // 矛盾。routeEntryComponents 是「路径 → 入口组件」映射，逐路径精确比对：
-  // surface 级并集不够——多路由 surface 内部把 A 路径的入口换成同集合内 B 组件时，
-  // 并集检查照样通过，但该路径的生产入口事实已经错误。
   const componentMismatch = production
     .filter((route) => {
       const surface = byPath.get(route.path);
       if (!surface) return false;
       const entryComponents = surface.routeEntryComponents ?? {};
-      // 未登记 routeEntryComponents 的 surface 只按路径映射（历史形态，不强制回填）。
       return Object.keys(entryComponents).length > 0 && entryComponents[route.path] !== route.component;
     })
     .map((route) => {
@@ -1200,8 +1082,6 @@ export function productionRouterCoverage(routerSource, catalog = catalogSurfaces
       return {
         path: route.path,
         actualComponent: route.component,
-        // 统一成数组：消费侧（CLI 报错拼接）按数组处理；登记缺路径时是 undefined，
-        // 兜底成空数组避免 join 前的运行期类型错。
         catalogComponents: [].concat(surface.routeEntryComponents[route.path] ?? []),
         surfaceId: surface.id,
       };
@@ -1212,9 +1092,6 @@ export function productionRouterCoverage(routerSource, catalog = catalogSurfaces
 export function buildGeneratedSurfaces(repoRoot, { catalog = catalogSurfaces() } = {}) {
   const byId = new Map(catalog.map((surface) => [surface.id, surface]));
   const missingStyleRoots = [];
-  // extraStyleRoots 引用必须指向 catalog 里真实存在的 surface ID：被引用 ID 改名/删除/
-  // 误拼时可选链会静默展开为空数组，继承方统计骤减而 --check 照样通过——与文件型
-  // styleRoot 失效同罪，必须报出来。
   const danglingExtraStyleRoots = [];
   const surfaces = catalog
     .map((surface) => {
@@ -1222,8 +1099,6 @@ export function buildGeneratedSurfaces(repoRoot, { catalog = catalogSurfaces() }
       for (const id of extraRefs) {
         if (!byId.has(id)) danglingExtraStyleRoots.push(`${surface.id} → ${id}`);
       }
-      // 渲染即委托的薄壳（如 AddAccountLoginPage → LoginPage）按 extraStyleRoots
-      // 指向被委托 surface 的 styleRoots，统计口径与其保持同一组事实源。
       const roots = [
         ...surface.styleRoots,
         ...extraRefs.flatMap((id) => byId.get(id)?.styleRoots ?? []),
@@ -1254,12 +1129,10 @@ export function buildGeneratedSurfaces(repoRoot, { catalog = catalogSurfaces() }
   };
 }
 
-/** 被排除的 redirect 路由，供 GENERATED 排除表使用。 */
 export function listRedirectExclusions(routerSource) {
   return extractRouterFacts(routerSource).redirects;
 }
 
-/** 被排除的布局壳路由，供测试断言「壳不是 surface」这条判据。 */
 export function listLayoutExclusions(routerSource) {
   return extractRouterFacts(routerSource).layouts;
 }
@@ -1271,7 +1144,6 @@ function mapRouteToSurfaceId(fullPath, surfaces) {
   return 'UNMAPPED';
 }
 
-/** 渲染 markdown 表格；rows 为空时给一行占位，保证表格结构始终合法。 */
 function renderTable(headers, aligns, rows) {
   const body = rows.length > 0 ? rows : [headers.map(() => '—')];
   return [
@@ -1287,11 +1159,6 @@ export const REPORT_COMMAND = 'pnpm design:inventory:report';
 const STATS_METHOD_NOTE =
   '裸颜色匹配与 `scripts/hardcoded-color-audit.mjs` 共用 `scripts/shared/hardcoded-color-match.mjs`（HEX / RGB / HSL / OKLCH 等字面通道），两者在共享 matcher 内统一排除纯语义包装、注释及 PR 编号；数值颜色函数还需位于样式属性、CSS 声明/函数或任意值语境，普通文案字符串里的颜色函数文本不计入；字面 fallback 仍计入——语义 token 消费与注释引用不是迁移债务；裸圆角为粗粒度（`rounded*` class、`border-radius:` 与 React style 对象的 `borderRadius:`）。Token 计数为样式源里 `var(--token)` / `hsl(var(--token)` 的去重 ID 数；Mobile 的 ThemeColors / typeScale 等 RN 属性不计入此列，不能将 0 解释为未使用 Token。Mobile 的可达组件与样式来源取自整个静态 import 闭包，会带入 App 公共外壳，各行数值高度重合，只适合看全局趋势，不代表单个界面。';
 
-/**
- * 台账 GENERATED 区块只放登记事实：surface ID、平台、标题、生产入口与路由覆盖。
- * 这些只在 catalog 或入口改变时变化。可达组件、样式来源与 Token / 裸值统计随任意
- * 样式改动漂移，入库会让碰到同一 surface 的 PR 必然在同一行冲突，见 renderStatsReport。
- */
 export function renderGeneratedBlock(
   surfaces,
   {
@@ -1300,7 +1167,6 @@ export function renderGeneratedBlock(
     mobileCoverage = { mapped: [], exclusions: [] },
   } = {},
 ) {
-  // 先按路径与组件排序，再渲染成单元格：排序键是事实本身，不受反引号等渲染包裹影响。
   const coverageRows = [...routerCoverage.mapped, ...routerCoverage.missing]
     .sort((a, b) => byCodepoints(a.path, b.path) || byCodepoints(a.component, b.component))
     .map((row) => [
@@ -1354,7 +1220,6 @@ export function renderGeneratedBlock(
   ].join('\n')}\n`;
 }
 
-/** 按需统计报告：只写到 gitignore 的 tmp/，不进台账，不参与 --check。 */
 export function renderStatsReport(surfaces) {
   return `${[
     '# Cindy 生产 UI 台账：统计报告',
@@ -1428,11 +1293,6 @@ const SEED_PREFIX = [
   '',
 ].join('\n');
 
-/**
- * 用新的 GENERATED 区块替换旧的，人工区（GENERATED 之后的一切）原样保留。
- * 文件不存在时用 seedHuman 建首版；已有文件但缺标记时把 GENERATED 追加到末尾，
- * 不去猜哪段是人工内容。
- */
 export function mergeInventoryDocument(existingMarkdown, generatedBlock, { seedHuman = '' } = {}) {
   const existing = existingMarkdown ? normalizeDocEol(existingMarkdown) : '';
   if (!existing.trim()) return `${SEED_PREFIX}${generatedBlock}${seedHuman}`;
@@ -1468,10 +1328,6 @@ export function defaultHumanSeed(surfaces) {
   return `${lines.join('\n')}\n`;
 }
 
-/**
- * 首轮 protected 标签：视觉或交互合同被有意保护的 surface（治理合同 §2.1）。
- * 与迁移状态正交，只在这里登记一次；未列出的 surface 无保护标签。
- */
 const PROTECTED_TAGS = {
   'desktop.auth.login': ['DESIGN.md §16 登录链路'],
   'desktop.auth.add-account': ['DESIGN.md §16 登录链路'],
@@ -1544,7 +1400,6 @@ export function ensureHumanRows(existingMarkdown, surfaces) {
 
 function appendRowsToHumanTable(suffix, extraRows) {
   const lines = suffix.split('\n');
-  // 人工表按 surface ID 排序是既有不变量；新行按 ID 插到正确位置，不是无脑追加到表尾。
   const pending = extraRows
     .map((row) => ({ row, id: HUMAN_ID_RE.exec(row)?.[1] ?? '' }))
     .sort((a, b) => byCodepoints(a.id, b.id));
@@ -1584,8 +1439,6 @@ export function compareGenerated(existingMarkdown, nextGeneratedBlock) {
   };
 }
 
-/** Mobile route families share this inventory. Instances and pure layout/redirect
- * files are not surfaces. New route files require an explicit family assignment. */
 export function mobileCatalogSurfaces() {
   const rows = [
     ['home', '主机与资源首页；用量概览', ['index.tsx', 'devices/index.tsx', 'usage.tsx']],
@@ -1648,7 +1501,6 @@ export function mobileRouteCoverage(repoRoot, catalog = mobileCatalogSurfaces())
     const route = file.slice('apps/mobile/app/'.length);
     const source = stripJsComments(fs.readFileSync(path.join(repoRoot, ...file.split('/')), 'utf8'));
     if (excluded.has(route)) {
-      // Keep dev exclusions honest: removing their gate cannot silently hide a screen.
       if (mockPreviews.has(route) && !source.includes('if (!MOBILE_VISUAL_MOCK_ENABLED)')) missing.push(file);
       if (route === 'plugin-management-preview.tsx' &&
         (!source.includes('if (!MOBILE_VISUAL_MOCK_ENABLED && !demosEnabled)') ||
@@ -1667,9 +1519,6 @@ export function mobileRouteCoverage(repoRoot, catalog = mobileCatalogSurfaces())
   return { mapped, exclusions, missing, stale: [...owners.keys()].filter(r => !found.has(r)) };
 }
 
-/** Static local import closure (including reexports/platform variants and embedded
- * HTML). This is reachability evidence, never proof that every branch was rendered.
- * No server payload or native build input is inspected or modified. */
 export function mobileStyleClosure(repoRoot, roots) {
   const seen = new Set(), queue = [...roots];
   const entries = new Map();
@@ -1703,7 +1552,5 @@ export function mobileStyleClosure(repoRoot, roots) {
       }
     }
   }
-  // Logic dependencies are walked to find reexports, but only UI/style-bearing
-  // files enter the displayed source set. Values are still measured, not migrated.
   return uniqueSorted([...seen].filter(f => /\.tsx$|(?:Html|html|tokens|Theme)\.ts$/.test(f)));
 }

@@ -1,6 +1,3 @@
-// 协议契约(unit)：协同角色清单的远程读写。真相在被控端，手机与远程控制的电脑只读写这一份。
-// 依据：2026-11-10 用户裁决「记忆全部以被控端为准」。此前没有这组通道，也就没有覆盖。
-// 最小失败输入：通道未登记、清单里混入未知字段或越界内容、不认识的操作。
 import { expect, it } from "vitest";
 import {
   ORCA_WORKER_ROLES_APPLY,
@@ -73,8 +70,6 @@ it("accepts only the two operations a controller may perform", () => {
   expect(() => parseOrcaWorkerRolesMutation({ kind: "forget" })).toThrow();
 });
 
-// 同一裁决的延伸(2026-11-10)：不分角色的「上次选择」也只存在被控端，随清单读回、随创建写回。
-// 最小失败输入：读回的「上次选择」残缺(不能因此丢掉角色清单)；写入的选择残缺(不能写半截)。
 const agentModel = { model: "gpt-5.5", effort: "high", fast: false, providerId: null };
 const defaults = {
   agent: "codex",
@@ -104,7 +99,6 @@ it("carries the submitted choice on remember and refuses a choice it cannot read
   expect(
     parseOrcaWorkerRolesMutation({ ...remember, choice: { agent: "codex", agentModel, route: null, extra: 1 } }),
   ).toEqual({ ...remember, choice: { agent: "codex", agentModel, route: null } });
-  // route 缺省与 null 含义不同：缺省 = 不动之前记的路线，null = 清掉。
   expect(parseOrcaWorkerRolesMutation({ ...remember, choice: { agent: "pi", route: model } })).toEqual({
     ...remember,
     choice: { agent: "pi", route: model },
@@ -113,7 +107,6 @@ it("carries the submitted choice on remember and refuses a choice it cannot read
   expect(() => parseOrcaWorkerRolesMutation({ ...remember, choice: { agent: "codex", agentModel: { model: "" } } })).toThrow();
 });
 
-// 回归(unit)：插件引擎、自定义智能路由与合并来源路由均通过追加字段跨端同步，坏字段被明确拒收。
 it("round-trips pluginEngine, custom modelGroup, and attached source routes across roles, defaults, and mutations", () => {
   const pluginEngine = {
     providerId: "acp-plugin:demo:engine",
@@ -185,7 +178,6 @@ it("round-trips pluginEngine, custom modelGroup, and attached source routes acro
       choice: { agent: "codex", modelGroup: "   " },
     }),
   ).toThrow();
-  // 同一条目 / choice / defaults 不能同时携带多条非空路线。
   expect(() =>
     parseOrcaWorkerRoles({ roles: [{ role: "reviewer", model, pluginEngine }] }),
   ).toThrow("Conflicting");

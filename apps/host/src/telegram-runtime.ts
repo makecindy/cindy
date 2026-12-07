@@ -33,7 +33,7 @@ import { feishuWorkingDirectory } from '../../desktop/src/main/im/feishu/working
 import { DISCORD_ORCHESTRATOR_CONFIG, wireDiscordOrchestrator } from '../../desktop/src/main/im/discord/index.js';
 import { discordWorkingDirectoryLeaf } from '../../desktop/src/main/im/discord/adapterCore.js';
 import { createDiscordUiText } from '../../desktop/src/main/im/discord/uiTextCore.js';
-import type { ImOrchestrator } from '../../desktop/src/main/im/shared/orchestrator.js';
+import { getImOrchestrator, type ImOrchestrator } from '../../desktop/src/main/im/shared/orchestrator.js';
 import { imText } from '../../desktop/src/main/im/shared/imText.js';
 import '../../desktop/src/main/im/transportText.js';
 import type { CurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.js';
@@ -57,7 +57,7 @@ import type { createHostMessageStore } from './message-store.js';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from './media-store.js';
 import { createHostTelegram, type HostTelegramPorts } from './telegram.js';
 import { createHostFeishu, type HostFeishuPorts } from './feishu.js';
-import { subscribeHostImBindingChanges } from './ipc-bindings/im-bindings.js';
+import { createHostImBindingWrites, subscribeHostImBindingChanges } from './ipc-bindings/im-bindings.js';
 import { createHostDiscord, type HostDiscordPorts } from './discord.js';
 import { createHostOfficialTelegramRuntime } from './official-telegram-runtime.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
@@ -84,7 +84,6 @@ interface HostTelegramRuntimePorts extends Pick<HostTelegramPorts,
   publish(event: Record<string, unknown>): void;
   official?: OfficialTelegramPorts;
   onStatusInvalidated?(provider: 'telegram' | 'feishu' | 'discord'): void;
-  /** Replace FeishuIM in production-entry loopback tests. */
   feishuCompanions?: FeishuCompanionPorts;
   createFeishuIm?: HostFeishuPorts['createIm'];
   discordMakeRequest?: HostDiscordPorts['makeRequest'];
@@ -99,11 +98,6 @@ function safeInitializationFailure(error: unknown): string {
     : error instanceof RangeError ? 'RangeError' : error instanceof Error ? 'Error' : 'Unknown';
 }
 
-/**
- * The model-visibility port the IM runtime hands to both the settings projection and the real
- * default resolution (resolveImSessionDefaults): the Host account's mirror, with the catalog
- * default while the mirror is not ready yet.
- */
 export const hostImModelVisibilityPort = async (
 ): Promise<typeof readHostModelVisibility> => readHostModelVisibility;
 
@@ -184,7 +178,6 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       return writeBehind(id, label, async () => write(scope));
     },
   });
-  await bindingStore.preload();
   assertCurrent();
   const feishuRoutes = ports.feishuCompanions && createHostFeishuCompanionRoutes({
     ...ports.feishuCompanions, owner, root: ports.ownerRoot, maker, check: assertCurrent, created: ports.sessionCreated,
@@ -223,15 +216,12 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       }
     },
     listProviders: allowSideEffects => ports.listProviders(allowSideEffects),
-    // One visibility policy for the settings projection and the actual default resolution: the
-    // Host account's model mirror (before it is ready the catalog default applies, as on the desktop).
     prepareModelVisibility: hostImModelVisibilityPort,
     readDefaults: channel => { assertCurrent(); return defaults.readImDefaultSettings(channel); },
     sessionControl: {
       ...selection.imSessionControl,
       acquirePendingAgentSwitchForDirectSend: id => acquireForSend(id),
       acquirePendingAgentSwitchForImSend: (id, sync) => acquireForSend(id, sync),
-      // Provider pools are refused by the native task start admission.
       canSwitchTaskAccount: async () => false,
       prepareUnhealthySessionForSend: id => input.contextRecoveryRollover()?.prepareUnhealthySession(id) ?? Promise.resolve(false),
       wireSessionToIpcExternal: session => input.wireHostSession(session),
@@ -297,7 +287,13 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       unregister() { orchestrator.unregister(); },
     };
   }
+  const bindingWrites = createHostImBindingWrites({
+    store: bindingStore, owner, isCurrent: ports.isCurrent,
+    canWrite: input.canSettleTurnControls, assertWritable: ports.assertWritable,
+    holdGeneration: input.profileHoldGeneration, warn: message => log.warn(message),
+  });
   const stopIngress = () => {
+    bindingWrites.stop();
     closingGeneration ??= captureImAccountGeneration();
     deactivateImAccountBoundary();
     officialPause ??= official?.pause().catch(() => log.warn('Official Telegram could not drain')) ?? null;
@@ -402,9 +398,11 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
     }
     const bindingChanges = subscribeHostImBindingChanges({
       store: bindingStore, owner: getActiveDataOwnerPushStamp(), isCurrent: ports.isCurrent, publish: ports.publish,
+      cleanup: (identity, previous) => getImOrchestrator(identity.channel)?.detachFromSession(previous),
     });
     return {
       ...telegram,
+      bindingWrites,
       hasFeishuConnection: () => ports.isCurrent() && (feishu?.isConnected() === true || official?.hasFeishuConnection() === true),
       feishuControl(input: Record<string, unknown>, scope?: ImControlScope) {
         if (typeof input.action === 'string' && input.action.startsWith('official-')) {
@@ -443,16 +441,15 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
         return ports.official?.isCurrent() ? official?.status() : undefined;
       },
       start() {
-        // A profile-release callback may run after sign-out begins or the hold returns.
-        if (!ports.isCurrent()) return;
-        try { ports.assertWritable(); } catch { return; }
-        activateImAccountBoundary();
-        telegram.start();
-        feishu?.start();
-        discord?.start();
-        officialPause = null;
-        official?.start();
-        bindingChanges.refresh();
+        return bindingWrites.start(() => {
+          activateImAccountBoundary();
+          telegram.start();
+          feishu?.start();
+          discord?.start();
+          officialPause = null;
+          official?.start();
+          bindingChanges.refresh();
+        });
       },
       stopIngress,
       async pause() {

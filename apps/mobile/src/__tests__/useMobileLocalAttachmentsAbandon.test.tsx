@@ -43,7 +43,6 @@ vi.mock('expo-image-picker', () => ({
 vi.mock('@/session/deferredPhotoLibrary', () => ({ pickDeferredLibraryPhotos: runtime.pickPhotos }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ getAccessToken: async () => 'token' }) }));
 vi.mock('@/session/useContextSheetMediaAssets', () => ({
-  // The photo library hands back a local file that is already optimized.
   resolveContextSheetMediaAssetForUpload: async (asset: { filename: string }) => ({
     uri: `file:///photos/${asset.filename}`, filename: asset.filename, width: 10, height: 10, optimized: true,
   }),
@@ -150,8 +149,6 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     expect(harness.first.hasAttachmentInput()).toBe(false);
   });
 
-  // PR #6291: unit integration through the real selection/upload and expansion
-  // hooks. Count-only tests miss a completion and addition in the same render.
   it('reopens for a new selection during completion but not for paste materialization or retry', async () => {
     const harness = mount('session-a');
     act(() => harness.latest().enqueueUploads([imageCandidate('first.png', vi.fn())], { token: 'token' }));
@@ -170,7 +167,6 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     act(() => harness.latest().beginPastePlaceholders(1));
     expect(harness.expansion().active).toBe(true);
     act(() => harness.expansion().collapse());
-    // Keep this upload at the token boundary, without native file conversion.
     harness.options.getAccessToken = () => new Promise(() => {});
     harness.rerender('session-a');
     await act(async () => { await harness.latest().addPastedImages(['file:///cache/paste.png']); });
@@ -186,7 +182,6 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     expect(harness.expansion().active).toBe(true);
     act(() => harness.latest().failPastePlaceholders());
     act(() => harness.expansion().collapse());
-    // Direct paste (without a loading event) is a new selection as well.
     await act(async () => { await harness.latest().addPastedImages(['file:///cache/direct.png']); });
     expect(harness.expansion().active).toBe(true);
     act(() => harness.latest().discardAllPendingUploads());
@@ -201,8 +196,6 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     expect(harness.expansion().active).toBe(false);
   });
 
-  // PR #6291: the real upload hook must publish the local-id handoff before
-  // reclaiming a pasted source. Tray-only tests cannot prove this ordering.
   it('keeps upload identity resolvable after source cleanup and releases it with the attachment', async () => {
     const harness = mount('session-a');
     runtime.durablePreviewUri = 'file:///durable/pasted.png';
@@ -274,14 +267,11 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     expect(runtime.uploads).toHaveLength(0);
   });
 
-  // unit integration: the real hook must carry library videos into the existing
-  // file queue. Existing picker tests cover only images and document-provider files.
   it.each(['ios', 'android'])('uploads a mixed photo, MOV and MP4 selection through the legacy fallback on %s', async platform => {
     runtime.platform = platform;
     runtime.pickPhotos.mockResolvedValue(null);
     const upload = vi.fn<NonNullable<UseMobileLocalAttachmentsOptions['upload']>>(async (candidate) => ({ ...candidate, id: candidate.name, path: 'peer-ref', category: 'file', ext: '.mov', mimeType: candidate.mimeType ?? 'application/octet-stream' }));
     const harness = mount('session-a', upload);
-    // Unknown picker size must be resolved through the existing file stat path.
     runtime.pickLibrary.mockResolvedValue({ canceled: false, assets: [
       { type: 'video', uri: 'file:///library/clip.mov', fileName: 'original.MOV', mimeType: 'video/quicktime', fileSize: null },
       { type: 'video', uri: 'file:///library/clip.mp4', fileName: null, mimeType: 'video/mp4', fileSize: 2000 },
@@ -372,8 +362,6 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     expect(runtime.uploads).toHaveLength(0);
   });
 
-  // Leaving the new-task page mid-upload used to send the message without its image:
-  // unmount discards the upload, which does not count as a failure.
   it('tells a send waiting on uploads that the composer left', async () => {
     const harness = mount('session-a');
     act(() => harness.first.enqueueUploads([imageCandidate('a.png', vi.fn())], { token: 'token' }));
@@ -389,7 +377,6 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     act(() => harness.first.enqueueUploads([imageCandidate('a.png', abandoned)], { token: 'token' }));
     await act(async () => { await flush(); });
     expect(runtime.uploads.map((u) => u.name)).toEqual(['a.png']);
-    // 作用域换到另一个任务,但旧任务没有被显式丢弃(防御性代际闸路径)。
     harness.rerender('session-b');
     await act(async () => {
       runtime.uploads[0].resolve();
@@ -420,11 +407,6 @@ it('restores share source order when concurrent uploads complete in reverse orde
   expect(attachments.map(item => item.name)).toEqual(['first.pdf', 'second.pdf']);
 });
 
-// PR #10729 review (P1): recent photos picked together and added with the sheet's bottom button
-// upload two at a time, so the tray followed upload completion instead of the picked order.
-// The share case above covers the pipeline with hand-written order; these run what the three
-// composers really enqueue. Minimal failing input: two photos, the second upload finishes first.
-// Unit tier, real upload pipeline with the transport faked.
 describe('recent photos added together', () => {
   const photo = (name: string) => ({ id: name, uri: `ph://${name}`, filename: `${name}.jpg` }) as never;
   const finish = (name: string) => runtime.uploads.find((upload) => upload.name === `${name}.jpg`)!.resolve();
@@ -432,7 +414,6 @@ describe('recent photos added together', () => {
   it('return to the picked order in the task and new-task composers', async () => {
     const harness = mount('session-a');
     let attachments: RemoteSerializedAttachment[] = [];
-    // Both pages keep their list with insertUploadedAttachment.
     vi.mocked(harness.options.onUploaded).mockImplementation((attachment) => {
       attachments = harness.latest().insertUploadedAttachment(attachments, attachment);
     });
@@ -453,7 +434,6 @@ describe('recent photos added together', () => {
       return null;
     }
     act(() => root.render(<Harness />));
-    // A single tap first: a later batch must not be sorted in front of it.
     act(() => tray.toggleMediaAsset(photo('earlier')));
     await act(async () => { await flush(); });
     await act(async () => { finish('earlier'); await tray.waitForPendingUploads(); });
@@ -484,8 +464,6 @@ it('cleans a shared file only after staging takes ownership, retaining failed or
   expect(cleanup).toHaveBeenCalledExactlyOnceWith(['file:///share/report.pdf']);
 });
 
-// 锁屏 / 切走 App / 离开任务会让直连上传以 FILE_PEER_* 内部码失败。界面必须拿到可操作
-// 的一句话,而不是下划线常量;文案 key 由 i18n 目录提供(此文件按惯例把 t mock 成 key)。
 it('reports an interrupted peer upload with user-facing copy instead of the internal code', async () => {
   const harness = mount('session-a', async () => {
     throw new Error('FILE_PEER_CANCELLED');
@@ -494,18 +472,14 @@ it('reports an interrupted peer upload with user-facing copy instead of the inte
     kind: 'file', uri: 'file:///share/report.pdf', name: 'report.pdf', size: 1000,
   }], { token: 'token' }));
   await act(async () => { await harness.latest().waitForPendingUploads(); });
-  // 文案来自 locale 目录(t 在本文件 mock 成 key,但 hook 走 i18n 实例取真值)。
   expect(harness.options.onError).toHaveBeenCalledWith(
     i18n.t('composer.upload.interrupted'), { uploadLocalId: expect.any(String) },
   );
   expect(i18n.t('composer.upload.interrupted')).not.toContain('FILE_PEER');
-  // 失败卡仍留在托盘,重试 / 删除入口不因换文案而消失。
   expect(harness.latest().pendingUploads).toHaveLength(1);
   expect(harness.latest().pendingUploads[0].failed).toBe(true);
 });
 
-// 取不到 token 时上传管线自己已经抛了「登录已过期,请重新登录后再上传附件」。这条文案
-// 必须原样到界面:换成通用的「操作没完成」会让用户以为等等再试就好,而实际需要重新登录。
 it('keeps the pipeline sign-in prompt instead of collapsing it to generic copy', async () => {
   const harness = mount('session-a');
   act(() => harness.latest().enqueueUploads([{
@@ -519,12 +493,6 @@ it('keeps the pipeline sign-in prompt instead of collapsing it to generic copy',
   );
 });
 
-// Regression: addPastedImages reused beginPick/pickerBusyRef, so a slow paste arriving while the
-// photo or document picker modal was open cleared its placeholder, hit pickerBusyRef, and silently
-// deleted the pasted temp file without error.
-// Gap: existing tests never overlapped addPastedImages with an in-flight addImages/addDocument.
-// Minimal failing input: beginPastePlaceholders(1) + open picker + addPastedImages([ownedUri]).
-// Unit tier via the real useMobileLocalAttachments hook.
 describe('pasted images arriving while a picker is open', () => {
   it.each(['library', 'document'] as const)('enqueues slow-pasted images without dropping them or unlocking the open %s picker', async (source) => {
     const harness = mount('session-a');
@@ -549,8 +517,6 @@ describe('pasted images arriving while a picker is open', () => {
     expect(harness.latest().pendingUploads.map((item) => item.name)).toEqual(['pasted-image-1.png']);
     expect(runtime.deleteFile).not.toHaveBeenCalledWith(pastedUri, expect.anything());
 
-    // Even if the pasted image finishes uploading while the picker is still open,
-    // pickerBusyRef must remain locked for re-entry guard and hasAttachmentInput.
     await act(async () => {
       runtime.uploads[0].resolve();
       await harness.latest().waitForPendingUploads();
@@ -587,7 +553,6 @@ describe('pasted images arriving while a picker is open', () => {
     });
     expect(harness.latest().pendingUploads.map((item) => item.name)).toEqual(['pasted-image-1.png']);
 
-    // Partial truncation: 2 slots were free at open, paste took 1, so only 1 of 2 picked photos fits.
     const keptAbandoned = vi.fn();
     const overflowAbandoned = vi.fn();
     await act(async () => {
@@ -601,9 +566,6 @@ describe('pasted images arriving while a picker is open', () => {
   });
 });
 
-// PR #14679 / discussion_r4765090007: native picker copies rejected after a slow paste
-// must not accumulate in cache. Existing overlap tests only checked accepted items.
-// Unit: real addDocument/addImages; one returned cache copy after capacity/scope changes.
 describe('rejected native picker copies', () => {
   it.each(['document', 'library', 'camera'] as const)('cleans %s cache copies when the last slot is filled, but preserves source URIs', async (source) => {
     runtime.platform = 'android';
@@ -703,11 +665,9 @@ it('releases deferred candidate.cleanupLocalUris when preview is dropped or on u
     runtime.uploads[1].resolve();
     await harness.latest().waitForPendingUploads();
   });
-  // Without a durable preview replacement, cleanup waits until releaseUploadedSources or unmount.
   expect(cleanupReleased).not.toHaveBeenCalled();
   expect(cleanupUnmounted).not.toHaveBeenCalled();
 
-  // BotGroup forget / composer remove or send releases the uploaded source before unmount.
   act(() => harness.latest().releaseUploadedSources(['att-dropped.png']));
   expect(cleanupReleased).toHaveBeenCalledExactlyOnceWith(['file:///photos/dropped.png']);
   expect(cleanupUnmounted).not.toHaveBeenCalled();
@@ -715,7 +675,6 @@ it('releases deferred candidate.cleanupLocalUris when preview is dropped or on u
   act(() => root.unmount());
   expect(cleanupReleased).toHaveBeenCalledOnce();
   expect(cleanupUnmounted).toHaveBeenCalledExactlyOnceWith(['file:///photos/original.png']);
-  // Candidate's unowned photo URIs must never be deleted directly via FileSystem.deleteAsync.
   expect(runtime.deleteFile).not.toHaveBeenCalledWith('file:///photos/dropped.png', expect.anything());
   expect(runtime.deleteFile).not.toHaveBeenCalledWith('file:///photos/original.png', expect.anything());
 });
