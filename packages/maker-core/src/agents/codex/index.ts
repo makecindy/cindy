@@ -7981,28 +7981,36 @@ assertRouteCurrent();
       userPrompt: reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt,
     };
     const developerInstructions = buildCodexDeveloperInstructions(developerInstructionParts);
-    this.deps.logger.info('session startup context footprint', {
-      ...buildStartupContextFootprint({
-        engine: 'codex',
-        sessionMode: deriveContextSessionMode({
-          reviewMode,
-          remoteHostId: opts.remoteHostId,
-          isolatedBot: !!isolatedBotProfile(opts.botRuntimeProfile),
-          hostedGuest,
+    const logStartupContextFootprint = (config: ThreadStartParams['config']) => {
+      const mcpServerNames = Object.keys(config ?? {}).flatMap((key) => {
+        const match = /^mcp_servers\.([A-Za-z0-9_-]+)\.(?:url|command)$/.exec(key);
+        if (!match || config?.[`mcp_servers.${match[1]}.enabled`] === false) return [];
+        return [match[1]];
+      });
+      log.info('session startup context footprint', {
+        ...buildStartupContextFootprint({
+          engine: 'codex',
+          sessionMode: deriveContextSessionMode({
+            reviewMode,
+            remoteHostId: opts.remoteHostId,
+            isolatedBot: !!isolatedBotProfile(opts.botRuntimeProfile),
+            hostedGuest,
+          }),
+          mcpServerNames,
+          systemBlocks: {
+            answerDelivery: developerInstructionParts.answerDeliveryPrompt,
+            botProfile: developerInstructionParts.botProfilePrompt,
+            botProfileContext: developerInstructionParts.botProfileContextPrompt,
+            botUserProfile: developerInstructionParts.botUserProfilePrompt,
+            ghostRoster: developerInstructionParts.ghostRosterPrompt,
+            hostSystem: developerInstructionParts.runtimeSystemPrompt,
+            makerMemoryIndex: developerInstructionParts.makerMemoryIndex,
+            makerMemoryRules: developerInstructionParts.makerMemoryRules,
+            userPrompt: developerInstructionParts.userPrompt,
+          },
         }),
-        systemBlocks: {
-          answerDelivery: developerInstructionParts.answerDeliveryPrompt,
-          botProfile: developerInstructionParts.botProfilePrompt,
-          botProfileContext: developerInstructionParts.botProfileContextPrompt,
-          botUserProfile: developerInstructionParts.botUserProfilePrompt,
-          ghostRoster: developerInstructionParts.ghostRosterPrompt,
-          hostSystem: developerInstructionParts.runtimeSystemPrompt,
-          makerMemoryIndex: developerInstructionParts.makerMemoryIndex,
-          makerMemoryRules: developerInstructionParts.makerMemoryRules,
-          userPrompt: developerInstructionParts.userPrompt,
-        },
-      }),
-    });
+        });
+    };
     const useProxyChannel = isCodexProxyChannelReady();
     let threadId!: string;
     let sessionRolloutPath: string | undefined;
@@ -8203,6 +8211,7 @@ assertRouteCurrent();
         mutableCatalogModel = resp.model;
       }
       hostedThreadModelCatalog = params.config?.model_catalog_json;
+      logStartupContextFootprint(params.config);
       await captureHostedStartupSelection(resp);
       await recordNativeThreadLocation(resp.thread);
       codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
@@ -8471,6 +8480,7 @@ assertRouteCurrent();
         }
         threadId = resp.thread.id;
         hostedThreadModelCatalog = params.config?.model_catalog_json;
+        logStartupContextFootprint(params.config);
         await captureHostedStartupSelection(resp);
         await recordNativeThreadLocation(resp.thread);
         codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;

@@ -237,12 +237,6 @@ export interface CindyGhostsHostDeps {
    * 会话不存在或实例不匹配返回 null。
    */
   requestHostPermission?: HostPermissionRequester;
-  /**
-   * 为 true（或按会话语境返回 true）时，宿主已在当前引擎的 system / developer / briefing
-   * 提示词里注入 `<ghost-roster>`，因此 `ghost_list` 工具描述省略重复的花名册副本，
-   * 仅保留简短工具说明与防绕过规则；未注入系统段花名册的引擎/调用方仍保留描述内花名册。
-   */
-  systemPromptHasGhostRoster?: boolean | ((ctx: LiziMcpSessionContext | undefined) => boolean);
 
 }
 export interface GhostGatewayPorts {
@@ -2619,10 +2613,6 @@ function getCindyGhostsMcpDeps(
       const context = resolveSessionContext();
       const workdir = context?.workingDir;
       if (!workdir || readAllowedBuiltinPluginIds(context?.vendorOptions)) return [];
-      const systemHasRoster = typeof hostDeps.systemPromptHasGhostRoster === 'function'
-        ? hostDeps.systemPromptHasGhostRoster(context)
-        : hostDeps.systemPromptHasGhostRoster === true;
-      if (systemHasRoster) return [];
       const visible = startupContext && context?.sessionId === startupContext.sessionId &&
         context.sessionInstanceId === startupContext.instance && workdir === startupContext.workdir
         ? visibleAtStartup ?? visibleChipGhosts(workdir) : visibleChipGhosts(workdir);

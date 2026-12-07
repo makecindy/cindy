@@ -9,7 +9,7 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { piDirectoryGrantsUpdatePrompt, piExtraDirsPrompt } from '../index.js';
+import { piExtraDirsPrompt } from '../index.js';
 
 describe('piExtraDirsPrompt (#8812)', () => {
   it('把用户只读目录与可读写目录的完整路径列入对应段', () => {
@@ -42,14 +42,9 @@ describe('piExtraDirsPrompt (#8812)', () => {
     expect(piExtraDirsPrompt([], ['/out'], null)).not.toContain('<cindy-extra-reference-directories>');
   });
 
-  it('目录清空更新输出显式撤销通知而非空目录标签', () => {
-    const revoked = piDirectoryGrantsUpdatePrompt([], [], null);
-    expect(revoked).toContain('<cindy-directory-grants-update>');
-    expect(revoked).toContain('No extra reference or writable directories are currently listed.');
-    expect(revoked).not.toContain('<cindy-extra-reference-directories>');
-
-    const updated = piDirectoryGrantsUpdatePrompt(['/refs/docs'], [], null);
-    expect(updated).toContain('<cindy-directory-grants-update>');
-    expect(updated).toContain('- /refs/docs');
+  it('保留非空路径中的空格', () => {
+    const prompt = piExtraDirsPrompt(['/refs/docs '], ['/out '], null);
+    expect(prompt).toContain('- /refs/docs \n');
+    expect(prompt).toContain('- /out \n');
   });
 });

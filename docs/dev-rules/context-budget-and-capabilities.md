@@ -24,9 +24,9 @@
 - **变动前缀与单次爆量最伤**：会话中途改变工具列表会让已写入的 Prompt Cache 前缀整段作废；按作用域门控 MCP server 必须在**会话启动 / 线程创建时定死**（如 `codexEnvironment.buildSessionMcpConfig`、`piEnvironment.capabilityGated`），禁止中途反复开关。
 - **静态前缀分引擎看成本**：Codex 默认全量内联工具 schema（`inline-all`）；Claude Code 在 XD / Anthropic 路由支持 `ENABLE_TOOL_SEARCH=true` 按需加载（`deferred-supported`），兼容供应商仍可能全量内联；Pi 走 2-tool 网关（`gateway-2tool`）；ACP 取决于插件引擎能力（`catalog-or-native`）。
 - **带撤销语义的上下文标签**：如目录授权与 `<cindy-library-native-read>`，减少重复下发时必须在**变更、撤销、上下文压缩或换会话**时重发。
-- **`ghost_list` 花名册条件化**：仅对宿主已在系统段 / developer 段 / briefing 注入 `<ghost-roster>` 的引擎省略工具描述中的重复副本；未注入系统段的外部或自定义调用方保留工具描述花名册。
+- **`ghost_list` 花名册条件化**：只有能证明当前会话实际收到了同一份 `<ghost-roster>`，才能省略工具描述里的副本。不能按引擎类型推断；评审、隔离伙伴和共享 bridge 可能没有可证明的系统段副本。
 
 ## 3. 可观测与 CI 预算守门
 
-- **启动字节基线**：Claude Code / Codex / Pi / ACP 均在启动期调用 `buildStartupContextFootprint` 记录纯数值日志 `session startup context footprint`（仅字节数与 server 名称，不含正文、路径或凭证）。
-- **CI 预算断言**：`apps/desktop/src/main/mcp-integrations/__tests__/mcpContextBudget.test.ts` 通过真实 `tools/list` 校验普通任务内置 MCP schema 总字节、`ghost_list` 描述上限，以及 Codex / Pi 对 `orca_worker_bridge` 与未绑定 `cindy_slack` 的会话级门控。
+- **启动字节基线**：Claude Code / Codex / Pi / ACP 均在启动期调用 `buildStartupContextFootprint` 记录结构化日志 `session startup context footprint`（仅字节数与 server 名称，不含正文、路径或凭证）。Codex 的名单仅统计实际提交到线程配置的 MCP transport，不包含仅由 app-server 原生配置继承的服务。
+- **CI 预算断言**：`apps/desktop/src/main/mcp-integrations/__tests__/mcpContextBudget.test.ts` 通过真实 `tools/list` 校验包含代表性插件花名册的普通任务内置 MCP schema 总字节，以及 Codex / Pi 对 `orca_worker_bridge` 与未绑定 `cindy_slack` 的会话级门控。

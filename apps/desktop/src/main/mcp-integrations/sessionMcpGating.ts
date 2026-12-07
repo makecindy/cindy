@@ -13,23 +13,6 @@ import type { McpProvider } from '@cindy/maker-core';
 export const ORCA_WORKER_BRIDGE_MCP_SERVER_NAME = 'orca_worker_bridge';
 export const SLACK_MCP_SERVER_NAME = 'cindy_slack';
 
-/**
- * Engines whose Cindy host injects `<ghost-roster>` into the system / developer /
- * briefing prompt via `getGhostRosterPrompt`. For these engines, repeating the
- * same JSONL roster inside `ghost_list`'s tool description wastes prompt context
- * without adding recall signal; external / non-host-prompted callers keep the
- * tool-description roster fallback.
- */
-export const SYSTEM_PROMPT_GHOST_ROSTER_AGENT_KINDS: ReadonlySet<string> = new Set([
-  'claude-code',
-  'codex',
-  'pi',
-  'acp',
-]);
-
-export function engineInjectsSystemGhostRoster(agentKind?: string): boolean {
-  return typeof agentKind === 'string' && SYSTEM_PROMPT_GHOST_ROSTER_AGENT_KINDS.has(agentKind);
-}
 
 export function isOrcaWorkerVendorOptions(vendorOptions?: Record<string, unknown>): boolean {
   return vendorOptions?.orcaRole === 'worker' || vendorOptions?.orcaRemoteWorker === true;

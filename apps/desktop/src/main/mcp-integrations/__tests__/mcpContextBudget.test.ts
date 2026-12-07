@@ -4,15 +4,12 @@
  * Uses real production server builders (`createLiziMcpProviders`,
  * `createCindyGhostsMcpServer`, `createOrcaWorkerBridgeMcpProvider`) and real
  * `tools/list` wire payloads to assert:
- *   1. `ghost_list` omits the duplicated `<ghost-roster>` for engines whose host
- *      injects `<ghost-roster>` in system/developer/briefing prompts, while
- *      preserving it for external / non-host-prompted callers.
- *   2. Codex & Pi session-level gating keeps `orca_worker_bridge` out of
+ *   1. Codex & Pi session-level gating keeps `orca_worker_bridge` out of
  *      ordinary/Lead sessions and hides unbound `cindy_slack`.
- *   3. Total built-in ordinary-task MCP `tools/list` UTF-8 bytes stay within a
+ *   2. Total built-in ordinary-task MCP `tools/list` UTF-8 bytes stay within a
  *      tracked budget ceiling so future schema additions cannot silently bloat
  *      every session's context window.
- *   4. `CONTEXT_CAPABILITY_MATRIX` stays consistent with `sessionMcpGating`.
+ *   3. `CONTEXT_CAPABILITY_MATRIX` stays consistent with `sessionMcpGating`.
  */
 import { describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -22,15 +19,12 @@ import { createCindyGhostsMcpServer, type CindyGhostsMcpDeps } from 'cindy-tools
 import { createLiziMcpProviders, type OrcaMcpDeps, type SshMcpDeps } from '@cindy/mcps';
 import { createOrcaWorkerBridgeMcpProvider } from '@cindy/orca-workflow';
 import {
-  CONTEXT_CAPABILITY_ENGINES,
   CONTEXT_CAPABILITY_MATRIX,
   lookupContextCapability,
   measureMcpToolListBytes,
-  measureUtf8Bytes,
   type Logger,
 } from '@cindy/maker-core';
 import {
-  engineInjectsSystemGhostRoster,
   isOrcaWorkerVendorOptions,
   isSlackSessionEnabled,
 } from '../sessionMcpGating.js';
@@ -91,41 +85,15 @@ function makeGhostDeps(rosterItems: ReturnType<typeof makeRealisticRoster>): Cin
 
 /**
  * Budget ceiling for core default-mounted built-in MCP servers in an ordinary
- * task (`cindy` without duplicated roster + `cindy_helper` + `cindy_scheduler`
+ * task (`cindy` with a representative plugin roster + `cindy_helper` + `cindy_scheduler`
  * + `cindy_ssh` + `cindy_docs` + `cindy_orca`).
  *
  * Tighten this ceiling downward as Batch 2/3 slims tool descriptions/schemas;
  * do not bump it casually without reviewing the measured per-server breakdown.
  */
 const ORDINARY_TASK_CORE_MCP_TOOLS_MAX_BYTES = 120_000;
-const GHOST_LIST_DESCRIPTION_WITHOUT_ROSTER_MAX_BYTES = 2_200;
 
 describe('MCP context budget & capability matrix guard', () => {
-  it('omits duplicated <ghost-roster> from ghost_list for host-prompted engines and keeps description compact', async () => {
-    const realisticRoster = makeRealisticRoster(15);
-
-    const externalServer = createCindyGhostsMcpServer(makeGhostDeps(realisticRoster));
-    const externalTools = await listServerTools(externalServer);
-    const externalGhostList = externalTools.find((tool) => tool.name === 'ghost_list');
-    expect(externalGhostList?.description).toContain('<ghost-roster>');
-    const withRosterBytes = measureUtf8Bytes(externalGhostList?.description);
-    expect(withRosterBytes).toBeGreaterThan(2_500);
-
-    for (const engine of CONTEXT_CAPABILITY_ENGINES) {
-      expect(engineInjectsSystemGhostRoster(engine)).toBe(true);
-      const conditionedServer = createCindyGhostsMcpServer(
-        makeGhostDeps(engineInjectsSystemGhostRoster(engine) ? [] : realisticRoster),
-      );
-      const conditionedTools = await listServerTools(conditionedServer);
-      const ghostList = conditionedTools.find((tool) => tool.name === 'ghost_list');
-      expect(ghostList?.description).not.toContain('<ghost-roster>');
-      const withoutRosterBytes = measureUtf8Bytes(ghostList?.description);
-      expect(withoutRosterBytes).toBeLessThanOrEqual(GHOST_LIST_DESCRIPTION_WITHOUT_ROSTER_MAX_BYTES);
-      expect(withRosterBytes - withoutRosterBytes).toBeGreaterThan(2_000);
-    }
-    expect(engineInjectsSystemGhostRoster('external-mcp-client')).toBe(false);
-  });
-
   it('keeps ordinary-task core built-in MCP tools/list bytes within CI budget and excludes worker/unbound-slack servers', async () => {
     let slackBound = false;
     const logger = noopLogger();
@@ -203,7 +171,7 @@ describe('MCP context budget & capability matrix guard', () => {
     let totalBytes = 0;
 
     // Include the conditioned `cindy` gateway server (as wired in Desktop/Host).
-    const cindyServer = createCindyGhostsMcpServer(makeGhostDeps([]));
+    const cindyServer = createCindyGhostsMcpServer(makeGhostDeps(makeRealisticRoster(15)));
     const cindyTools = await listServerTools(cindyServer);
     const cindyFootprint = measureMcpToolListBytes(cindyTools);
     breakdown.cindy = { toolCount: cindyFootprint.toolCount, totalBytes: cindyFootprint.totalBytes };
@@ -234,11 +202,8 @@ describe('MCP context budget & capability matrix guard', () => {
     ).toBeLessThanOrEqual(ORDINARY_TASK_CORE_MCP_TOOLS_MAX_BYTES);
   });
 
-  it('aligns CONTEXT_CAPABILITY_MATRIX with runtime host-roster and worker-bridge helpers', () => {
+  it('aligns CONTEXT_CAPABILITY_MATRIX with the Worker bridge role gate', () => {
     for (const row of CONTEXT_CAPABILITY_MATRIX) {
-      if (row.sessionType === 'ordinary' || row.sessionType === 'orca-lead' || row.sessionType === 'orca-worker') {
-        expect(row.systemPromptInjectsGhostRoster).toBe(engineInjectsSystemGhostRoster(row.engine));
-      }
       expect(row.mountsOrcaWorkerBridge).toBe(
         row.sessionType === 'orca-worker' && isOrcaWorkerVendorOptions({ orcaRole: 'worker' }),
       );

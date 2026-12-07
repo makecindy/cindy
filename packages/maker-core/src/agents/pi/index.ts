@@ -1742,7 +1742,7 @@ export function piExtraDirsPrompt(
   libraryRoot?: string | null,
 ): string {
   const sections: string[] = [];
-  const dedupReadOnly = [...new Set(readOnlyDirs.map((dir) => dir.trim()).filter(Boolean))];
+  const dedupReadOnly = [...new Set(readOnlyDirs.filter((dir) => dir.trim()))];
   if (dedupReadOnly.length > 0) {
     // #8812:用户添加的目录恢复列出完整路径(hosted 为供应商端虚拟路径),模型才能定位。
     // 插件 Library 根不进通用目录清单 —— 它的授权映射由每轮 <cindy-library-native-read>
@@ -1757,7 +1757,7 @@ export function piExtraDirsPrompt(
       '</cindy-extra-reference-directories>',
     );
   }
-  const dedupWritable = [...new Set(writableDirs.map((dir) => dir.trim()).filter(Boolean))];
+  const dedupWritable = [...new Set(writableDirs.filter((dir) => dir.trim()))];
   if (dedupWritable.length > 0) {
     sections.push(
       '<cindy-extra-writable-directories>',
@@ -1767,40 +1767,6 @@ export function piExtraDirsPrompt(
     );
   }
   return sections.join('\n');
-}
-
-export function piDirectoryGrantsUpdatePrompt(
-  readOnlyDirs: readonly string[],
-  writableDirs: readonly string[],
-  libraryRoot?: string | null,
-): string {
-  const formatted = piExtraDirsPrompt(readOnlyDirs, writableDirs, libraryRoot);
-  if (!formatted) {
-    return [
-      '<cindy-directory-grants-update>',
-      'Updated task directory grants (replaces earlier extra reference and extra writable directory grants).',
-      'No extra reference or writable directories are currently listed.',
-      '</cindy-directory-grants-update>',
-    ].join('\n');
-  }
-  return [
-    '<cindy-directory-grants-update>',
-    'Updated task directory grants (replaces earlier extra reference and extra writable directory grants).',
-    '</cindy-directory-grants-update>',
-    formatted,
-  ].join('\n');
-}
-
-function serializePiDirectoryGrants(
-  readOnlyDirs: readonly string[],
-  writableDirs: readonly string[],
-  libraryRoot?: string | null,
-): string {
-  return JSON.stringify({
-    readOnly: [...new Set(readOnlyDirs.map((dir) => dir.trim()).filter(Boolean))],
-    writable: [...new Set(writableDirs.map((dir) => dir.trim()).filter(Boolean))],
-    libraryRoot: libraryRoot ?? null,
-  });
 }
 
 interface FailedPiStartupCleanup {
@@ -3663,15 +3629,6 @@ export class PiAgent extends BaseAgent {
     let mutableLibraryRoot: string | null | undefined = opts.remoteHostId || hardReadOnly ? undefined : (opts[LIBRARY_READ_ROOT] ?? undefined);
     let mutableExtraDirs = [...(opts.extraDirs ?? [])];
     let mutableWritableDirs = hardReadOnly ? [] : [...(opts.writableDirs ?? [])];
-    // 启动时初始目录授权已写入 `--append-system-prompt`，常规轮次无需重复前置；
-    // 仅在 setExtraDirs / setWritableDirs 热更新变更（或压缩后与启动快照不一致）时才在下一次普通轮次补发一次。
-    const initialDirectoryGrantsSignature = serializePiDirectoryGrants(
-      mutableExtraDirs,
-      mutableWritableDirs,
-      mutableLibraryRoot,
-    );
-    let deliveredDirectoryGrantsSignature = initialDirectoryGrantsSignature;
-    let directoryGrantsDirty = false;
     let reviewReadGrants: Awaited<ReturnType<typeof buildReviewReadGrants>> = [];
     if (hardReadOnly) {
       try {
@@ -3856,9 +3813,6 @@ export class PiAgent extends BaseAgent {
           mutableExtraDirs = [...snapshot.readOnlyRoots];
           mutableLibraryRoot = snapshot.libraryRoot;
           mutableWritableDirs = [...snapshot.writableRoots];
-          directoryGrantsDirty =
-            serializePiDirectoryGrants(mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot)
-            !== deliveredDirectoryGrantsSignature;
           persistedPermissionSnapshot = {
             mode: snapshot.mode,
             readOnlyRoots: [...snapshot.readOnlyRoots],
@@ -6588,16 +6542,6 @@ export class PiAgent extends BaseAgent {
           translatePiEvent(event, queue, ctx,
             event.type === 'agent_settled' ? readResponsesCompletion() : undefined);
           if (event.type === 'compaction_end') {
-            if (event.aborted !== true && !isFailedOrAbortedPiCompaction(event)) {
-              const currentDirectoryGrantsSignature = serializePiDirectoryGrants(
-                mutableExtraDirs,
-                mutableWritableDirs,
-                mutableLibraryRoot,
-              );
-              if (currentDirectoryGrantsSignature !== initialDirectoryGrantsSignature) {
-                directoryGrantsDirty = true;
-              }
-            }
             const nativeAutomaticFailure =
               event.aborted !== true &&
               (event.reason === 'threshold' || event.reason === 'overflow') &&
@@ -8635,22 +8579,11 @@ export class PiAgent extends BaseAgent {
           if (pinnedSkill) {
             text = preparePinnedPiSkillInvocation(text, pinnedSkill, runtimeCapabilityManifest);
           }
-          // setExtraDirs / setWritableDirs 是热更新；Pi 没有独立的 mid-session system-prompt RPC，
-          // 启动快照已在 `--append-system-prompt` 中送达，仅在热更新变更或压缩后需刷新时附上一次
-          // 目录变更段(且 /skill: 等可执行命令起始时不前置,保留 dirty 待下一普通轮送达)。
-          const pendingDirectoryGrantsSignature = directoryGrantsDirty
-            ? serializePiDirectoryGrants(mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot)
-            : null;
-          const dirGrantsPrefix = pendingDirectoryGrantsSignature !== null
-            ? piDirectoryGrantsUpdatePrompt(mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot)
-            : '';
-          const willPrependDirGrants =
-            pendingDirectoryGrantsSignature !== null
-            && dirGrantsPrefix.length > 0
-            && !isExecutablePiSlashCommand(text, runtimeCapabilityManifest);
+          // setExtraDirs 是热更新；Pi 没有独立的 mid-session system-prompt RPC，所以在
+          // 后续 user turn 前附上短引用目录段(但 /skill: 起始时不前置,见 composePiPromptText)。
           const promptText = composePiPromptText(
             text,
-            [dirGrantsPrefix, libraryNativeReadContext(mutableLibraryRoot, mutableExtraDirs, text)].filter(Boolean).join("\n\n"),
+            [piExtraDirsPrompt(mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot), libraryNativeReadContext(mutableLibraryRoot, mutableExtraDirs, text)].filter(Boolean).join("\n\n"),
             runtimeCapabilityManifest,
           );
           const managedExtensionCommandName = managedExtensionSlashCommandName(
@@ -8775,12 +8708,6 @@ export class PiAgent extends BaseAgent {
               if ((resp.success || managedPackageRoute.accepted) && requestedPlanTurn && armedPlanMode) {
                 armedPlanMode = false;
                 queue.push({ type: 'plan_mode_changed', data: { enabled: false }, source: 'pi' });
-              }
-              if (resp.success && willPrependDirGrants && pendingDirectoryGrantsSignature !== null) {
-                deliveredDirectoryGrantsSignature = pendingDirectoryGrantsSignature;
-                directoryGrantsDirty =
-                  serializePiDirectoryGrants(mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot)
-                  !== deliveredDirectoryGrantsSignature;
               }
               return { resp, pendingTurnStartToken };
             });
@@ -8999,20 +8926,10 @@ export class PiAgent extends BaseAgent {
         if (!managedPackageRoute.accepted) rejectIfCancelled(sendOpts, 'steer');
         await awaitRuntimeCapabilitiesForSlashCommand(text);
         if (!managedPackageRoute.accepted) rejectIfCancelled(sendOpts, 'steer');
-        // /skill: 起始时不前置目录变更段(否则命令退化成文本),与 send 同口径。
-        const pendingSteerDirectoryGrantsSignature = directoryGrantsDirty
-          ? serializePiDirectoryGrants(mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot)
-          : null;
-        const steerDirGrantsPrefix = pendingSteerDirectoryGrantsSignature !== null
-          ? piDirectoryGrantsUpdatePrompt(mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot)
-          : '';
-        const willPrependSteerDirGrants =
-          pendingSteerDirectoryGrantsSignature !== null
-          && steerDirGrantsPrefix.length > 0
-          && !isExecutablePiSlashCommand(text, runtimeCapabilityManifest);
+        // /skill: 起始时不前置 Extra Dir 引用段(否则命令退化成文本),与 send 同口径。
         const promptText = composePiPromptText(
           text,
-          [steerDirGrantsPrefix, libraryNativeReadContext(mutableLibraryRoot, mutableExtraDirs, text)].filter(Boolean).join("\n\n"),
+          [piExtraDirsPrompt(mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot), libraryNativeReadContext(mutableLibraryRoot, mutableExtraDirs, text)].filter(Boolean).join("\n\n"),
           runtimeCapabilityManifest,
         );
         const managedExtensionCommandName = managedExtensionSlashCommandName(
@@ -9065,12 +8982,6 @@ export class PiAgent extends BaseAgent {
             return;
           }
           throw new Error(`pi ${managedExtensionCommand ? 'prompt' : 'steer'} rejected: ${resp.error ?? 'unknown'}`);
-        }
-        if (willPrependSteerDirGrants && pendingSteerDirectoryGrantsSignature !== null) {
-          deliveredDirectoryGrantsSignature = pendingSteerDirectoryGrantsSignature;
-          directoryGrantsDirty =
-            serializePiDirectoryGrants(mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot)
-            !== deliveredDirectoryGrantsSignature;
         }
       },
 

@@ -116,7 +116,6 @@ import {
   type GhostGrantLiveSessionState,
   type CindyGhostsHostDeps,
 } from './ghost.desktop.js';
-import { engineInjectsSystemGhostRoster } from './sessionMcpGating.js';
 import { createGroupHistoryMcpServer } from './groupHistoryMcpServer.js';
 import { compressInlineImage } from './inlineImageCompressor.js';
 import { createTelegramBotMcpServer } from './telegramBotMcpServer.js';
@@ -2756,7 +2755,6 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           requestHostPermission: deps.requestHostPermission,
           createMediaDownloadContext: deps.createMediaDownloadContext,
           isStartupToolSessionCurrent: deps.isStartupToolSessionCurrent,
-          systemPromptHasGhostRoster: (context) => engineInjectsSystemGhostRoster(context?.agentKind),
         }),
       ),
     }),
