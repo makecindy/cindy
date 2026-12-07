@@ -1,3 +1,4 @@
+import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import { isHostFeishuCompanionLane } from '../feishu-companion-routes.js';
 import type WebSocket from 'ws';
 import { eq } from 'drizzle-orm';
@@ -108,6 +109,12 @@ export function createHostCompanionAssembly(ports: {
     runtime: () => bound?.runtime ?? null,
     cloudReads: () => bound?.runtime ?? heldReads,
     readAuthority: () => readAuthority,
+    captureWriteReplyScope() {
+      return captureReplyIdentity(() => readAuthority, () => readAuthority.capabilityRevision, () => {
+        const { owner, realm, device, endpoint, authenticated, authClosed } = ports.facts();
+        return JSON.stringify([owner, realm, device, endpoint, authenticated, authClosed]);
+      });
+    },
     hold() {
       const scope = capture(true);
       const previous = bound;

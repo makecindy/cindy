@@ -2871,6 +2871,7 @@ const canPublishSkillhub = () => account.authenticated && !!accountUser && !!cur
 const companionCloudReads = createHostCompanionCloudReadPort({
   runtime: () => companionAssembly?.cloudReads() ?? null,
   readAuthority: () => companionAssembly?.readAuthority(),
+  captureWriteReplyScope: () => companionAssembly?.captureWriteReplyScope() ?? (() => false),
   assertWritable: assertHostIpcWritable,
   readOwner: () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(),
   holdGeneration: taskWriteAdmission.profileHoldGeneration,

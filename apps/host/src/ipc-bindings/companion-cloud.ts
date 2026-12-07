@@ -18,6 +18,7 @@ export interface CompanionCloudReadDeps {
   runtime(): Active | null;
   readAuthority(): CompanionReadAuthority | undefined;
   assertWritable(): void;
+  captureWriteReplyScope(): () => boolean;
   holdGeneration(): number;
   readDb?(): ReturnType<typeof getCurrentDbClientSnapshot>;
   readOwner(): HostIpcHandlerContext['owner'] | null;
@@ -41,7 +42,7 @@ export function createHostCompanionCloudReadPort(deps: CompanionCloudReadDeps) {
   return {
     captureReplyScope(read: boolean) {
       const capability = () => deps.readAuthority()?.capabilityRevision;
-      return read ? captureReplyIdentity(readDb, deps.readAuthority, capability) : captureReplyIdentity(deps.readAuthority, capability);
+      return read ? captureReplyIdentity(readDb, deps.readAuthority, capability) : deps.captureWriteReplyScope();
     },
     async write<T extends CompanionCloudActionResult | CompanionProfileRepairResult | void>(
       ctx: HostIpcHandlerContext, run: Parameters<NonNullable<Active['runCloudAction']>>[3], readDraft = false,

@@ -27,6 +27,7 @@ import { createHostServer } from '../server.mjs';
 import { createSkillhubHostIpcRoute } from '../skills/skillhub-ipc-route.js';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import { createHostCompanionCloudReadPort } from './companion-cloud.js';
 
 const instanceId = 'companion-read-fixture';
@@ -65,7 +66,8 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
   let db = { client: {} as DbClient, clientEpoch: 1, userId: owner.dataOwnerId };
   let held = false;
   let enabled = true;
-  let other = cold;
+  let proofFresh = true;
+  let actors: Array<typeof remoteActor & { disabled?: boolean }> = [remoteActor, { ...cold }];
   let messageStatus = 200;
   let deviceError: string | undefined;
   let renewals = 0;
@@ -129,16 +131,16 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
   const devices = [{ deviceId: 'remote-home', name: 'Office', online: true, remoteControlEnabled: true }, {
     deviceId: 'local', name: 'Laptop', online: true, remoteControlEnabled: true, isSelf: true,
   }] as DeviceLinkDeviceView[];
-  const authority = createHostCompanionAuthority();
   const access = {
     assertWrite: () => runtime.assertActionAccess(),
     trackReply: (check: () => void) => runtime.trackActionReply(check),
   };
+  const authority = createHostCompanionAuthority();
   const runtime: ReturnType<typeof startHostCompanionRuntime> = startHostCompanionRuntime({
     entry: {
       async readRegistry() {
         return { enabled, companionStore: false, directRoomClaim: false, humanActorId: 'human',
-          registeredActors: enabled && !options.empty ? [remoteActor, other] : [], actors: new Map(), assertCurrent() {}, ageMs: () => 0, isFresh: () => true };
+          registeredActors: enabled && !options.empty ? actors : [], actors: new Map(), assertCurrent() {}, ageMs: () => 0, isFresh: () => proofFresh };
       },
       invalidate() {}, setIdentityBlocked() {},
       collection: { id: 'teammates', resourceKind: 'bot', title: 'Teammates', placement: 'home-scope' },
@@ -229,7 +231,8 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
   let source: import('../agent/companion-runtime.js').HostCompanionReadSource | null = runtime;
   const assertWritable = () => { if (held) throw holdError('Fixture profile held'); };
   const port = createHostCompanionCloudReadPort({
-    runtime: () => source, readAuthority: () => authority, readOwner: () => activeOwner, readDb: () => db, holdGeneration: () => holdGeneration, assertWritable,
+    runtime: () => source, readAuthority: () => authority, captureWriteReplyScope: () => captureReplyIdentity(() => authority.capabilityRevision),
+    readOwner: () => activeOwner, readDb: () => db, holdGeneration: () => holdGeneration, assertWritable,
   });
   const assembly = testAssemblyContext({ profileDir: profile, assertWritable, companionCloudReads: () => port });
   const bindings = assembleHostFamilies(HOST_FAMILY_ASSEMBLY, assembly)['companion-cloud'];
@@ -277,6 +280,16 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
     bytes: () => fs.readFileSync(stateFile, 'utf8'),
     fingerprint: () => fs.readdirSync(profile, { recursive: true, encoding: 'utf8' }).sort().map(file =>
       [file, fs.readFileSync(path.join(profile, file)).toString('base64')]),
+    expireProof() { proofFresh = false; },
+    async changeActor(change: 'disable' | 'replace' | 'remove' | 'unrelated') {
+      switch (change) {
+        case 'disable': actors = [{ ...remoteActor, disabled: true }, { ...cold }]; break;
+        case 'replace': actors = [{ ...remoteActor, id: 'replacement-actor' }, { ...cold }]; break;
+        case 'remove': actors = [{ ...cold }]; break;
+        case 'unrelated': actors = [remoteActor, { ...cold, id: 'new-unrelated-actor' }]; break;
+      }
+      await runtime.refresh();
+    },
     hold() { held = true; holdGeneration++; },
     holdAndDispose() {
       held = true;
@@ -286,7 +299,7 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
     },
     async disableCloud() { enabled = false; await runtime.refresh(); },
     refresh: runtime.refresh,
-    async moveOther() { other = { ...cold, homeDeviceId: 'other-home' }; await runtime.refresh(); },
+    async moveOther() { actors = [remoteActor, { ...cold, homeDeviceId: 'other-home' }]; await runtime.refresh(); },
     setMessageStatus(status: number) { messageStatus = status; },
     setDeviceError(code?: string) { deviceError = code; },
     directoryEffects: () => [renewals, invalidations],
@@ -796,3 +809,49 @@ test('a completed repair draft is delivered through a same-owner hold', { timeou
   assert.equal(f.replies.at(-1), 200);
   assert.equal(f.localRepairWrites(), 0);
 });
+
+
+for (const hold of [false, true]) {
+  test(`committed dismissal keeps its reply after registry expiry (hold=${hold})`, async t => {
+    const f = await fixture(t);
+    const gate = f.beforeFinalReply();
+    const dismissed = f.request('dismiss-notices', 'known');
+    const result = Promise.allSettled([dismissed]);
+    await gate.entered;
+    assert.equal(JSON.parse(f.bytes()).bots.known.arrivalNotices, undefined);
+    f.expireProof();
+    if (hold) f.holdAndDispose();
+    gate.release();
+    const settled = await result;
+    assert.equal(f.replies.at(-1), 200, JSON.stringify(settled));
+    assert.deepEqual(settled, [{ status: 'fulfilled', value: undefined }]);
+  });
+}
+
+for (const change of ['disable', 'replace', 'remove', 'unrelated'] as const) {
+  test(`repair draft is fenced to its target actor at HTTP reply (${change})`, async t => {
+    const f = await fixture(t, {}, 'repair');
+    const bytes = f.fingerprint();
+    const gate = f.beforeFinalReply();
+    const pending = f.request('repair-profile', 'known', { action: 'read' });
+    const result = Promise.allSettled([pending]);
+    await gate.entered;
+    assert.deepEqual(f.fingerprint(), bytes, 'draft generation does not persist data');
+    await f.changeActor(change);
+    const afterRefresh = f.fingerprint();
+    gate.release();
+    const [reply] = await result;
+    if (change === 'unrelated') {
+      assert.equal(f.replies.at(-1), 200);
+      assert.equal(reply?.status, 'fulfilled');
+      assert.ok((reply.value as { ok: boolean }).ok);
+    } else {
+      assert.equal(f.replies.at(-1), 409);
+      assert.equal(reply?.status, 'rejected');
+      assert.match(String(reply.reason), /OWNER_CHANGED/);
+    }
+    assert.deepEqual(f.fingerprint(), afterRefresh, 'finalizing the draft does not persist data');
+    assert.equal(f.localRepairWrites(), 0);
+    assert.ok(f.cloudTraffic.every(call => call.startsWith('GET ')));
+  });
+}

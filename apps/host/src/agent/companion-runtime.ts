@@ -708,12 +708,25 @@ export function startHostCompanionRuntime(ports: {
         throwIpcError('PRECONDITION_FAILED', 'Cloud companions are not ready');
       const assertAuthorized = () => {
         access();
-        if (runtime !== active || authority.capabilityRevision !== authorization)
+        if (runtime !== active || !registry?.isFresh() || authority.capabilityRevision !== authorization)
           throwIpcError('PRECONDITION_FAILED', 'Cloud companion authorization changed');
       };
       return withAccess(assertAuthorized, () => {
         const actions = {
           ...active,
+          async repairProfile(botId: string, request: Parameters<CompanionActions['repairProfile']>[1]) {
+            if (request.action !== 'read') return active.repairProfile(botId, request);
+            const target = authority.actors.get(botId);
+            const targetIsCurrent = captureReplyIdentity(() => authority.actors.get(botId));
+            const result = await active.repairProfile(botId, request);
+            if (result.ok && result.draft) {
+              trackReply(() => {
+                if (!target || !targetIsCurrent())
+                  throwIpcError('PRECONDITION_FAILED', 'Cloud companion changed');
+              });
+            }
+            return result;
+          },
           dismissArrivalNotices(botId: string) {
             active.dismissArrivalNotices(botId);
             publish();
