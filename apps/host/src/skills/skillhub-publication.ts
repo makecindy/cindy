@@ -368,7 +368,11 @@ export function createSkillhubPublication(
     const market = new SkillhubMarketService({ fetch: ownerFetch(ctx) });
     return {
       async info(name: string) {
-        const response = await market.info(name);
+        const response = await market.info(name).catch(error => {
+          if (isSkillNotFound(error)) return { deleted: true as const };
+          throw error;
+        });
+        if ('deleted' in response) return 'deleted' as const;
         const info = 'info' in response ? response.info : undefined;
         return info && (info.isMine || info.canManage) && info.authorId ? { info, authorId: info.authorId } : null;
       },
@@ -379,7 +383,7 @@ export function createSkillhubPublication(
   async function provePublished(ctx: Context, receipt: PendingPublication): Promise<PublicationProof | null> {
     const management = managementReader(ctx);
     const managed = await management.info(receipt.name);
-    if (!managed) return null;
+    if (!managed || managed === 'deleted') return null;
     const mode = publicationProofMode(managed.info, receipt.version);
     if (!mode) return null;
     const response = await management.files(receipt.name, receipt.version);
@@ -397,11 +401,8 @@ export function createSkillhubPublication(
   }
 
   async function proveVisibility(ctx: Context, receipt: PendingVisibility): Promise<VisibilityProof | 'deleted' | null> {
-    const managed = await managementReader(ctx).info(receipt.name).catch(error => {
-      if (isSkillNotFound(error) && ports.owner().authorId === receipt.authorId) return 'deleted' as const;
-      throw error;
-    });
-    if (managed === 'deleted') return managed;
+    const managed = await managementReader(ctx).info(receipt.name);
+    if (managed === 'deleted') return ports.owner().authorId === receipt.authorId ? managed : null;
     if (!managed) return null;
     const review = managed.info.visibilityReview;
     const effective = review?.status === 'pending' ? review.requestedVisibility : managed.info.publishedVisibility;

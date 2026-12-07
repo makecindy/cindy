@@ -189,10 +189,10 @@ export class SkillhubMarketService {
   }
 
   async info(name: string, catalogScope?: SkillhubCatalogScope) {
-    const hub = await this.fetch<HubSkillInfoForDesktop | { deleted: true }>(
+    const hub = await this.fetch<(HubSkillInfoForDesktop & { deleted?: false }) | { deleted: true }>(
       withSkillhubCatalogScope(`/api/skills-hub/skills/${encodeURIComponent(name)}`, catalogScope),
     );
-    if ('deleted' in hub) {
+    if (hub.deleted === true) {
       return { success: true as const, deleted: true as const };
     }
     const info = mapHubSkillInfoToDesktopInfo(hub, { catalogScope });

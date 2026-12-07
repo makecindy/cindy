@@ -59,7 +59,7 @@ function pausePoint(t: TestContext) {
   };
 }
 
-async function fixture(context: TestContext, options: { pendingVisibility?: Visibility } = {}) {
+async function fixture(context: TestContext, options: { pendingVisibility?: Visibility; deletedDetail?: '404' | 'tombstone' } = {}) {
   const t = lifoCleanup(context);
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-skill-management-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -104,6 +104,7 @@ async function fixture(context: TestContext, options: { pendingVisibility?: Visi
       const pause = pauseManagementRead;
       pauseManagementRead = undefined;
       if (pause) await pause();
+      if (deleted && options.deletedDetail === 'tombstone') return reply({ deleted: true });
       if (management404 || deleted) return reply({ error: { code: management404 ?? 'SKILL_NOT_FOUND' } }, 404);
       return reply({ slug: name, version: '1.0.0', visibility: options.pendingVisibility ?? visibility,
         owner: { slug: authorId, name: 'Fixture' }, isMine: true });
@@ -268,8 +269,8 @@ test('delete removes only the remote publication and creates no journal', async 
   assert.equal(fs.existsSync(f.work), false);
 });
 
-test('legacy delete recovery verifies absence after a hold without replaying DELETE', async t => {
-  const f = await fixture(t);
+for (const deletedDetail of ['404', 'tombstone'] as const) test('legacy delete recovery after a hold: ' + deletedDetail, async t => {
+  const f = await fixture(t, { deletedDetail });
   const file = oldVisibilityReceipt(f);
   const other = oldVisibilityReceipt(f, { ownerId: 'other-author', suffix: 'other' });
   const before = fs.readFileSync(file);
