@@ -1484,7 +1484,22 @@
     "lockOnExitHintPrivacy": "退出遠端桌面後蓋上隱私畫面，AI 可以繼續工作；有人碰電腦就會鎖定。",
     "lockedEnablePrivacyHint": "想讓 AI 在你離開時繼續使用這台電腦，可以在它的「設定 → 通用 → 離開電腦時」中開啟隱私畫面。",
     "revealCurrentApp": "在 Finder 中顯示 {{app}}",
-    "openPermissionInNewWindow": "在新視窗開啟"
+    "openPermissionInNewWindow": "在新視窗開啟",
+    "fileTransfer": {
+      "panelTitle": "檔案傳輸",
+      "sendFile": "傳送檔案",
+      "clearFinished": "清除已完成",
+      "emptyHint": "可向這台電腦傳送檔案，或在任一端複製檔案以啟動斷點續傳。",
+      "sending": "傳送中",
+      "receiving": "接收中",
+      "pause": "暫停",
+      "resume": "繼續",
+      "cancel": "取消",
+      "unnamedFile": "未命名檔案",
+      "errorIntegrity": "檔案校驗未通過",
+      "errorDenied": "無權執行此傳輸",
+      "errorFailed": "傳輸失敗"
+    }
   },
   "ipcError": {
     "taskActionSourceControlOff": "發起操作的電腦已關閉遠端控制。請開啟目標任務，直接在該任務中操作。",

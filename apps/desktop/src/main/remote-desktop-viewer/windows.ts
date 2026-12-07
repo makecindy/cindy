@@ -55,7 +55,11 @@ import { readViewerPreferences, writeViewerPreferences } from './preferences.js'
 import { readViewerResolution, writeViewerResolution } from './resolutionMemory.js';
 import { resolveDesktopInputBinary } from '../remote-desktop/inputHost.js';
 import { ClipboardCounter } from '../remote-desktop/clipboardCounter.js';
-import { transferDesktopClipboardContent } from '../remote-desktop/clipboard.js';
+import {
+  readLocalClipboardFilePaths,
+  transferDesktopClipboardContent,
+} from '../remote-desktop/clipboard.js';
+import { desktopResumableFileTransferManager } from '../device-link/resumableFileTransfer.desktop.js';
 
 const log = createLogger('remote-viewer');
 
@@ -216,6 +220,23 @@ export class RemoteDesktopViewerWindows {
     this.locale = locale;
     for (const e of this.entries) e.controller.setLocale(locale);
   }
+  /**
+   * Resolves whether `sender` belongs to a remote desktop viewer window and, if active,
+   * returns the single remote `deviceId` bound to that window so file-transfer IPC cannot
+   * cross device boundaries from a viewer window.
+   */
+  resolveFileTransferSender(
+    sender: WebContents,
+  ): { kind: 'viewer'; deviceId: string } | { kind: 'viewer-unbound' } | { kind: 'other' } {
+    const entry = [...this.entries].find(
+      (e) => e.window && !e.window.isDestroyed() && e.window.webContents === sender,
+    );
+    if (!entry) return { kind: 'other' };
+    if (!entry.connection.active || !entry.connection.target?.deviceId) {
+      return { kind: 'viewer-unbound' };
+    }
+    return { kind: 'viewer', deviceId: entry.connection.target.deviceId };
+  }
   dispose(): void {
     this.disposePowerMonitorListeners?.();
     this.disposePowerMonitorListeners = null;
@@ -286,6 +307,30 @@ export class RemoteDesktopViewerWindows {
       owner: activeOwnerScopeKey,
       readClipboard: () => clipboard.readText(),
       writeClipboard: (value) => clipboard.writeText(value),
+      clipboardFiles: {
+        readLocalFiles: () => readLocalClipboardFilePaths(),
+        receiveRemoteFiles: async (deviceId, files) => {
+          for (const file of files) {
+            void desktopResumableFileTransferManager
+              .receiveFile({
+                peerDeviceId: deviceId,
+                source: { kind: 'clipboard', token: file.token },
+              })
+              .catch(() => {});
+          }
+        },
+        sendLocalFiles: async (deviceId, paths) => {
+          for (const localFilePath of paths) {
+            void desktopResumableFileTransferManager
+              .sendFile({
+                peerDeviceId: deviceId,
+                localFilePath,
+                target: { kind: 'clipboard' },
+              })
+              .catch(() => {});
+          }
+        },
+      },
       preferences: readViewerPreferences,
       savePreferences: writeViewerPreferences,
       resolution: readViewerResolution,

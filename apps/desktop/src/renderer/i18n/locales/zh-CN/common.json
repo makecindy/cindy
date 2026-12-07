@@ -1484,7 +1484,22 @@
     "lockOnExitHintPrivacy": "退出远程桌面后盖上隐私屏，AI 可以继续工作；有人碰电脑就会锁屏。",
     "lockedEnablePrivacyHint": "想让 AI 在你离开时继续用这台电脑，可以在它的「设置 → 通用 → 离开电脑时」里开启隐私屏。",
     "revealCurrentApp": "在访达中显示 {{app}}",
-    "openPermissionInNewWindow": "在新窗口打开"
+    "openPermissionInNewWindow": "在新窗口打开",
+    "fileTransfer": {
+      "panelTitle": "文件传输",
+      "sendFile": "发送文件",
+      "clearFinished": "清除已完成",
+      "emptyHint": "可向这台电脑发送文件，或在任一端复制文件以启动断点续传。",
+      "sending": "发送中",
+      "receiving": "接收中",
+      "pause": "暂停",
+      "resume": "继续",
+      "cancel": "取消",
+      "unnamedFile": "未命名文件",
+      "errorIntegrity": "文件校验未通过",
+      "errorDenied": "无权执行此传输",
+      "errorFailed": "传输失败"
+    }
   },
   "ipcError": {
     "taskActionSourceControlOff": "发起操作的电脑关闭了远程控制。请打开目标任务，直接在任务里操作。",

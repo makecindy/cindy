@@ -27,9 +27,11 @@ import {
   AGENT_NET_SWITCH_CHANNEL,
   DEVICE_REMOTE_SETTINGS_CHANNEL,
   PEER_APP_UPDATE_CHANNEL,
+  RESUMABLE_FILE_TRANSFER_CHANNEL,
   WOL_WAKE_CHANNEL,
   FILE_PEER_CHANNEL,
   isFilePeerStreamTransfer,
+  isResumableFileTransferChunk,
   REMOTE_AGENT_CHANNEL,
   SETUP_SNAPSHOT_CHANNEL,
   SETUP_TRANSFER_CHANNEL,
@@ -363,6 +365,19 @@ export interface DeviceRemoteSettingsRemoteHandler {
     controllerDeviceId: string,
     assertAccessCurrent: () => void,
   ): Promise<unknown>;
+}
+
+/**
+ * 跨设备双向大文件断点续传：只给同账号设备（共享任务访客与供应商分享受邀者一律拒绝）。
+ * Main 或 Node Host 启动时注入，未就绪时明确拒绝。
+ */
+export interface ResumableFileTransferRemoteHandler {
+  handle(
+    raw: unknown,
+    controllerDeviceId: string,
+    assertAccessCurrent: () => void,
+  ): Promise<unknown>;
+  revokePeer?(controllerDeviceId: string): Promise<void> | void;
 }
 
 export interface WolRemoteHandlerContext {
@@ -1083,6 +1098,11 @@ let deviceRemoteSettingsRemoteHandler: DeviceRemoteSettingsRemoteHandler | null 
 
 function setDeviceRemoteSettingsRemoteHandler(handler: DeviceRemoteSettingsRemoteHandler | null): void {
   deviceRemoteSettingsRemoteHandler = handler;
+}
+let resumableFileTransferRemoteHandler: ResumableFileTransferRemoteHandler | null = null;
+
+function setResumableFileTransferRemoteHandler(handler: ResumableFileTransferRemoteHandler | null): void {
+  resumableFileTransferRemoteHandler = handler;
 }
 let wolRemoteHandler: WolRemoteHandler | null = null;
 
@@ -4141,6 +4161,7 @@ function forgetControllerInvokeState(deviceId: string): void {
 /** 显式撤销时清理短时离线队列与 remembered topic，避免恢复后重放撤权期间数据。 */
 function purgeRevokedController(deviceId: string, preservePendingOpen = false): void {
   stopFilePeers?.(deviceId);
+  void resumableFileTransferRemoteHandler?.revokePeer?.(deviceId);
   remoteDesktop?.stop(deviceId, undefined, 'authorization-lost');
   remoteVoiceCall?.()?.controllerGone(deviceId);
   remoteTerminal?.()?.controllerGone(deviceId);
@@ -4713,7 +4734,7 @@ async function handleInvoke(
   }
 
   const interactive = !!payload?.channel && isInteractiveInvoke(payload.channel, payload.args);
-  const fileBlock = !!payload && isFilePeerStreamTransfer(payload);
+  const fileBlock = !!payload && (isFilePeerStreamTransfer(payload) || isResumableFileTransferChunk(payload));
   const controllerAtLimit = (
     controllerAdmission.executions >= REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_LIMIT
       + (interactive ? REMOTE_INVOKE_INTERACTIVE_EXTRA_PER_CONTROLLER : 0)
@@ -5273,6 +5294,7 @@ function sendInvokeResultSafe(
     && channel !== REMOTE_AGENT_CHANNEL
     && channel !== PROVIDER_SHARE_INSIGHTS_CHANNEL
     && !isFilePeerStreamTransfer({ channel, args })
+    && !isResumableFileTransferChunk({ channel, args })
     && !(
       channel === DL_REMOTE_TERMINAL_CHANNEL
       && !attempt.result.ok
@@ -7177,6 +7199,32 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       return { ok: false, error: { code: 'IPC_ERROR', message: `[${code}] peer app update failed` } };
     }
   }
+  if (payload.channel === RESUMABLE_FILE_TRANSFER_CHANNEL) {
+    // 严格同账号：严禁向共享任务访客与供应商分享受邀者开放。
+    if (!isSameAccountController(src)) {
+      return channelNotAllowed(payload.channel);
+    }
+    const handler = resumableFileTransferRemoteHandler;
+    if (!handler) {
+      return { ok: false, error: { code: 'IPC_ERROR', message: '[FILE_TRANSFER_UNAVAILABLE] file transfer service not ready' } };
+    }
+    const assertAccessCurrent = () => {
+      if (!readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) {
+        throw new Error('FILE_TRANSFER_DENIED');
+      }
+    };
+    try {
+      const result = await runDeviceLinkInvokeContext(
+        { controllerDeviceId: src, channel: payload.channel },
+        () => timing.measure('handler', () => handler.handle(payload.args?.[0], src, assertAccessCurrent)),
+      );
+      return { ok: true, result };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      const code = /\bFILE_TRANSFER_[A-Z_]+\b/.exec(message)?.[0] ?? 'FILE_TRANSFER_UNAVAILABLE';
+      return { ok: false, error: { code: 'IPC_ERROR', message: `[${code}] file transfer failed` } };
+    }
+  }
   if (payload.channel === DEVICE_REMOTE_SETTINGS_CHANNEL) {
     // 只给同账号电脑：共享任务访客与供应商分享受邀者无权读写这台电脑的设置。
     if (!isSameAccountController(src)) {
@@ -7897,6 +7945,7 @@ const __testing = {
     providerShareDenialLoggedAt.clear();
     providerGroupRemoteHandler = null;
     deviceRemoteSettingsRemoteHandler = null;
+    resumableFileTransferRemoteHandler = null;
     wolRemoteHandler = null;
     cloudPrivateInvokeHandlers.clear();
     completedRemoteInvokeResultBytes = 0;
@@ -8050,6 +8099,7 @@ return {
   setAgentNetSwitchRemoteHandler,
   setPeerAppUpdateRemoteHandler,
   setDeviceRemoteSettingsRemoteHandler,
+  setResumableFileTransferRemoteHandler,
   setWolRemoteHandler,
   setRemoteTurnChangeAction,
   setRemoteSubscriptionPoolQuotaReader,

@@ -219,5 +219,23 @@
   "keySpace": "空格",
   "lockOnExitHintPrivacy": "退出遠端桌面後覆以隱私畫面，AI 可續作；有人觸機即鎖屏。",
   "lockedEnablePrivacyHint": "欲令 AI 於君離座時續用此機，可於其「規制 → 通則 → 離座之時」中啟隱私畫面。",
-  "protectingOnExit": "方覆隱私畫面…"
+  "protectingOnExit": "方覆隱私畫面…",
+  "fileTransferTitle": "文卷傳驛",
+  "fileTransferSend": "遣送文卷",
+  "fileTransferClear": "滌去已畢",
+  "fileTransferEmpty": "可遣文卷至此機，或於電腦錄卷而傳於掌中。",
+  "fileTransferUnnamed": "無名文卷",
+  "fileTransferPause": "暫止",
+  "fileTransferResume": "續行",
+  "fileTransferCancel": "罷止",
+  "fileTransferShare": "分贈文卷",
+  "fileTransferState": {
+    "pending": "備辦中…",
+    "active": "傳驛中…",
+    "paused": "已暫止",
+    "verifying": "驗核中…",
+    "completed": "已成",
+    "failed": "未成",
+    "cancelled": "已罷"
+  }
 }

@@ -219,5 +219,23 @@
   "keySpace": "空格",
   "lockOnExitHintPrivacy": "退出远程桌面后盖上隐私屏，AI 可以继续工作；有人碰电脑就会锁屏。",
   "lockedEnablePrivacyHint": "想让 AI 在你离开时继续用这台电脑，可以在它的「设置 → 通用 → 离开电脑时」里开启隐私屏。",
-  "protectingOnExit": "正在盖上隐私屏…"
+  "protectingOnExit": "正在盖上隐私屏…",
+  "fileTransferTitle": "文件传输",
+  "fileTransferSend": "发送文件",
+  "fileTransferClear": "清除已完成",
+  "fileTransferEmpty": "可向这台电脑发送文件，或在电脑上复制文件后传到手机。",
+  "fileTransferUnnamed": "未命名文件",
+  "fileTransferPause": "暂停",
+  "fileTransferResume": "继续",
+  "fileTransferCancel": "取消",
+  "fileTransferShare": "分享文件",
+  "fileTransferState": {
+    "pending": "准备中…",
+    "active": "传输中…",
+    "paused": "已暂停",
+    "verifying": "校验中…",
+    "completed": "已完成",
+    "failed": "失败",
+    "cancelled": "已取消"
+  }
 }

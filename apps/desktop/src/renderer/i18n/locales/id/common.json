@@ -1497,7 +1497,22 @@
     "lockOnExitHintPrivacy": "Menutup layar setelah keluar dari desktop jarak jauh, jadi AI bisa tetap bekerja; begitu ada yang menyentuh komputer, layar terkunci.",
     "lockedEnablePrivacyHint": "Agar AI tetap bisa memakai komputer ini saat kamu pergi, aktifkan penutup layar di “Pengaturan → Umum → Saat kamu pergi” miliknya.",
     "revealCurrentApp": "Tampilkan {{app}} di Finder",
-    "openPermissionInNewWindow": "Buka di jendela baru"
+    "openPermissionInNewWindow": "Buka di jendela baru",
+    "fileTransfer": {
+      "panelTitle": "Transfer file",
+      "sendFile": "Kirim file",
+      "clearFinished": "Hapus yang selesai",
+      "emptyHint": "Kirim file ke komputer ini atau salin file di salah satu sisi untuk memulai transfer yang dapat dilanjutkan.",
+      "sending": "Mengirim",
+      "receiving": "Menerima",
+      "pause": "Jeda",
+      "resume": "Lanjutkan",
+      "cancel": "Batal",
+      "unnamedFile": "File tanpa nama",
+      "errorIntegrity": "Pemeriksaan integritas gagal",
+      "errorDenied": "Transfer tidak diizinkan",
+      "errorFailed": "Transfer gagal"
+    }
   },
   "ipcError": {
     "taskActionSourceControlOff": "Kontrol jarak jauh mati di komputer yang memulai aksi ini. Untuk melanjutkan, buka tugas tujuan dan lakukan aksi di sana.",

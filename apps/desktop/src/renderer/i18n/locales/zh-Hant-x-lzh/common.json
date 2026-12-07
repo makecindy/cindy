@@ -1484,7 +1484,22 @@
     "lockOnExitHintPrivacy": "退出遠端桌面後覆以隱私畫面，AI 可續作；有人觸機即鎖屏。",
     "lockedEnablePrivacyHint": "欲令 AI 於君離座時續用此機，可於其「規制 → 通則 → 離座之時」中啟隱私畫面。",
     "revealCurrentApp": "於 Finder 中顯示 {{app}}",
-    "openPermissionInNewWindow": "另啟一窗"
+    "openPermissionInNewWindow": "另啟一窗",
+    "fileTransfer": {
+      "panelTitle": "文卷傳驛",
+      "sendFile": "遣送文卷",
+      "clearFinished": "滌去已畢",
+      "emptyHint": "可遣文卷至此機，或於兩端錄卷以啟續傳。",
+      "sending": "遣送中",
+      "receiving": "受納中",
+      "pause": "暫止",
+      "resume": "續行",
+      "cancel": "罷止",
+      "unnamedFile": "無名文卷",
+      "errorIntegrity": "驗核弗合",
+      "errorDenied": "無權傳驛",
+      "errorFailed": "傳驛未成"
+    }
   },
   "ipcError": {
     "taskActionSourceControlOff": "發起操作之電腦已關閉遠端控制。請開目標差事，於其中直接操作。",

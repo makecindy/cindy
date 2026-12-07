@@ -1497,7 +1497,22 @@
     "lockOnExitHintPrivacy": "Shows the privacy screen when you exit, so AI can keep working; touching the computer locks it.",
     "lockedEnablePrivacyHint": "To let AI keep using this computer while you're away, turn on the privacy screen in its Settings → General → When You're Away.",
     "revealCurrentApp": "Show {{app}} in Finder",
-    "openPermissionInNewWindow": "Open in a new window"
+    "openPermissionInNewWindow": "Open in a new window",
+    "fileTransfer": {
+      "panelTitle": "File transfer",
+      "sendFile": "Send file",
+      "clearFinished": "Clear finished",
+      "emptyHint": "Send files to this computer or copy files on either side to start a resumable transfer.",
+      "sending": "Sending",
+      "receiving": "Receiving",
+      "pause": "Pause",
+      "resume": "Resume",
+      "cancel": "Cancel",
+      "unnamedFile": "Unnamed file",
+      "errorIntegrity": "Integrity check failed",
+      "errorDenied": "Transfer not allowed",
+      "errorFailed": "Transfer failed"
+    }
   },
   "ipcError": {
     "taskActionSourceControlOff": "Remote control is off on the computer that started this action. To continue, open the target task and perform the action there.",

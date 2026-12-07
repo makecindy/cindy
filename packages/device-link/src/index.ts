@@ -42,6 +42,8 @@ export * from "./peerRecoveryScheduler.js";
 export * from "./invokePolicy.js";
 export * from "./listingReadCoalescer.js";
 export * from "./filePeer.js";
+export * from "./resumableFileTransfer.js";
+export * from "./resumableFileTransferClient.js";
 export * from "./peerTransferCooldown.js";
 export * from "./peerInvoke.js";
 export * from "./peerAttachment.js";

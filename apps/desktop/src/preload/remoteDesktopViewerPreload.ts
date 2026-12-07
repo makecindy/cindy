@@ -6,6 +6,10 @@ import type { AppearanceSettings } from '../shared/appearanceSettings';
 import type { LocalThemesResult } from '../shared/local-themes';
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES, type SupportedLocale } from '../shared/locale';
 import { REMOTE_VIEWER, type RemoteDesktopViewerApi } from '../shared/remoteDesktopViewer';
+import {
+  RESUMABLE_FILE_TRANSFER_IPC,
+  type ResumableFileTransferBridge,
+} from '../shared/resumableFileTransfer';
 
 type ApplicationMenuLocale = SupportedLocale;
 
@@ -114,4 +118,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     credential: (generation, action, enabled) =>
       ipcRenderer.invoke(REMOTE_VIEWER.CREDENTIAL, generation, action, enabled),
   } satisfies RemoteDesktopViewerApi,
+  resumableFileTransfer: {
+    list: (peerDeviceId) => ipcRenderer.invoke(RESUMABLE_FILE_TRANSFER_IPC.LIST, peerDeviceId),
+    pickAndSend: (req) => ipcRenderer.invoke(RESUMABLE_FILE_TRANSFER_IPC.PICK_AND_SEND, req),
+    pause: (id) => ipcRenderer.invoke(RESUMABLE_FILE_TRANSFER_IPC.PAUSE, id),
+    resume: (id) => ipcRenderer.invoke(RESUMABLE_FILE_TRANSFER_IPC.RESUME, id),
+    cancel: (id) => ipcRenderer.invoke(RESUMABLE_FILE_TRANSFER_IPC.CANCEL, id),
+    clearFinished: () => ipcRenderer.invoke(RESUMABLE_FILE_TRANSFER_IPC.CLEAR_FINISHED),
+    onChanged: (cb) => onPayload(RESUMABLE_FILE_TRANSFER_IPC.CHANGED, cb),
+  } satisfies ResumableFileTransferBridge,
 });

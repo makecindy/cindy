@@ -1484,7 +1484,22 @@
     "lockOnExitHintPrivacy": "終了時にプライバシースクリーンを表示し、AI は作業を続けられます。パソコンに触れるとロックされます。",
     "lockedEnablePrivacyHint": "離席中もこのパソコンを AI に使わせるには、このパソコンの「設定 → 一般 → 離席中」でプライバシースクリーンをオンにしてください。",
     "revealCurrentApp": "{{app}} を Finder に表示",
-    "openPermissionInNewWindow": "新しいウインドウで開く"
+    "openPermissionInNewWindow": "新しいウインドウで開く",
+    "fileTransfer": {
+      "panelTitle": "ファイル転送",
+      "sendFile": "ファイルを送信",
+      "clearFinished": "完了済みを消去",
+      "emptyHint": "このコンピュータへファイルを送信するか、どちらかでファイルをコピーして再開可能な転送を開始できます。",
+      "sending": "送信中",
+      "receiving": "受信中",
+      "pause": "一時停止",
+      "resume": "再開",
+      "cancel": "キャンセル",
+      "unnamedFile": "名称未設定ファイル",
+      "errorIntegrity": "整合性チェックに失敗しました",
+      "errorDenied": "転送は許可されていません",
+      "errorFailed": "転送に失敗しました"
+    }
   },
   "ipcError": {
     "taskActionSourceControlOff": "この操作を開始したパソコンではリモート操作が無効です。対象のタスクを開き、そこで直接操作してください。",

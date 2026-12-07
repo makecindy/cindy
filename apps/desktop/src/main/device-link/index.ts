@@ -48,6 +48,7 @@ import {
   type DeviceLinkClientOptions,
   DL_REMOTE_TERMINAL_CHANNEL,
   FILE_PEER_CHANNEL,
+  RESUMABLE_FILE_TRANSFER_CHANNEL,
   isProviderSharePeer,
   isScopedPeer,
   parseSharedTaskPeer,
@@ -4015,12 +4016,15 @@ async function remoteInvokeLive(
     return readyClient.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
       { ...options, diagnosticSource: options.diagnosticSource ?? 'main', preSend });
   }
-  // Cleanup is best effort over the existing link. A late file/terminal close must never
-  // reopen the remote session just to dispose its now-unwanted allocation.
-  if (
-    (channel === FILE_PEER_CHANNEL && (args[0] as { action?: unknown } | null)?.action === 'close')
-    || (channel === DL_REMOTE_TERMINAL_CHANNEL && (args[0] as { op?: unknown } | null)?.op === 'close')
-  ) {
+  // Cleanup is best effort over the existing link. A late file/terminal close or
+  // resumable transfer cancel must never reopen a user-closed remote session just
+  // to dispose its remote state.
+  const firstArg = args[0] as { action?: unknown; op?: unknown } | null | undefined;
+  const isExistingLinkCleanup =
+    (channel === FILE_PEER_CHANNEL && firstArg?.action === 'close')
+    || (channel === DL_REMOTE_TERMINAL_CHANNEL && firstArg?.op === 'close')
+    || (channel === RESUMABLE_FILE_TRANSFER_CHANNEL && firstArg?.action === 'cancel');
+  if (isExistingLinkCleanup) {
     preSend();
     if (isDelegatedToLiveDaemon()) {
       if (!daemonOutboundLinks.has(deviceId)) {

@@ -911,12 +911,16 @@ async function maybeAttachHostRemoteDaemon(restartingBridge: AttachedHostRemoteD
     },
     onEdgeStateChanged: (edge) => {
       if (attached && remoteDaemonBridge === attached && deviceLink === activeDeviceLink) {
-        activeDeviceLink.setDaemonEdgeStatus({ connected: edge.connected, issue: edge.issue });
+        activeDeviceLink.setDaemonEdgeStatus({
+          connected: edge.connected,
+          issue: edge.issue,
+          selfDeviceId: edge.selfDeviceId ?? null,
+        });
       }
     },
     onDisconnected: (reason) => {
       if (!attached || remoteDaemonBridge !== attached || deviceLink !== activeDeviceLink) return;
-      activeDeviceLink.setDaemonEdgeStatus({ connected: false, issue: null });
+      activeDeviceLink.setDaemonEdgeStatus({ connected: false, issue: null, selfDeviceId: null });
       if (reason === 'daemon-shutdown') {
         void maybeAttachHostRemoteDaemon(attached);
       } else {
@@ -939,7 +943,13 @@ async function maybeAttachHostRemoteDaemon(restartingBridge: AttachedHostRemoteD
   remoteDaemonBridge = attached;
   const currentBridge = attached;
   const edge = attached.client.currentEdgeState;
-  if (edge) activeDeviceLink.setDaemonEdgeStatus({ connected: edge.connected, issue: edge.issue });
+  if (edge) {
+    activeDeviceLink.setDaemonEdgeStatus({
+      connected: edge.connected,
+      issue: edge.issue,
+      selfDeviceId: edge.selfDeviceId ?? null,
+    });
+  }
   activeDeviceLink.setDelegatedToDaemon(
     true,
     (patch) => currentBridge.syncSettings(patch),

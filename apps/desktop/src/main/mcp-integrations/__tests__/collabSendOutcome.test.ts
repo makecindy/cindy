@@ -1305,6 +1305,142 @@ it('admits only a live owner input targeting its own active private lane', async
   }
 });
 
+// #15382, unit: real Desktop MCP provider wiring (`createDesktopMcpProviders` -> `xdtHelper.fileTransfer.execute`)
+// must fail closed when the `orca_workers` execution-device lookup throws, reject remote-executed worker proxy
+// rows, and allow genuine local tasks when the query succeeds with no worker row.
+it('fails closed on fileTransfer send and receive when orcaWorkers lookup throws through real MCP provider wiring', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mcp-ft-exec-'));
+  const workdir = path.join(root, 'local-project');
+  fs.mkdirSync(workdir, { recursive: true });
+  fs.writeFileSync(path.join(workdir, 'sample.txt'), 'local-file-content');
+
+  const userData = vi.spyOn(userDataPath, 'getUserDataDir').mockReturnValue(root);
+  commitVolatileAppSession('local');
+  const db = await createDbClient({ transport: 'worker-thread', useInlineWorker: true });
+  setCurrentDbClient(db, 'test-owner');
+
+  const transferDesktop = await import('../../device-link/resumableFileTransfer.desktop.js');
+  const sendSpy = vi.spyOn(transferDesktop.desktopResumableFileTransferManager, 'sendFile').mockResolvedValue({
+    id: 'ft-send-1',
+    peerDeviceId: 'peer-2',
+    direction: 'upload',
+    fileName: 'sample.txt',
+    size: 18,
+    sha256: 'a'.repeat(64),
+    transferredBytes: 18,
+    speedBps: 0,
+    etaSeconds: 0,
+    state: 'completed',
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  const recvSpy = vi.spyOn(transferDesktop.desktopResumableFileTransferManager, 'receiveFile').mockResolvedValue({
+    id: 'ft-recv-1',
+    peerDeviceId: 'peer-2',
+    direction: 'download',
+    fileName: 'remote.txt',
+    size: 6,
+    sha256: 'b'.repeat(64),
+    transferredBytes: 6,
+    speedBps: 0,
+    etaSeconds: 0,
+    state: 'completed',
+    savedPath: path.join(workdir, 'remote.txt'),
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  const sessionSnapSpy = vi.spyOn(sessionMeta, 'getSessionRowSnapshot').mockResolvedValue({
+    status: 'active',
+    title: 'Local Task',
+    userSendAt: null,
+    workingDir: workdir,
+    workspaceKind: 'project',
+    providerId: null,
+    remoteHostId: null,
+    agentDeviceId: null,
+  });
+
+  try {
+    createDesktopMcpProviders({
+      botCapabilities,
+      getMakerMemoryManager: vi.fn(),
+      lspPool: {} as never,
+      pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never,
+      invokeRemote: vi.fn(),
+    });
+    const xdtHelper = mockState.capturedProvidersConfig!.xdtHelper as XdtHelperMcpDeps;
+    const caller = { sessionId: 'sess-local-1', workingDir: workdir, agentKind: 'codex' as const };
+
+    // 1) `orca_workers` table missing -> DB query throws -> MUST fail closed for both send and receive.
+    const failedSend = await xdtHelper.fileTransfer!.execute(caller, {
+      action: 'send',
+      deviceId: 'peer-2',
+      localPath: 'sample.txt',
+    });
+    expect(failedSend).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+
+    const failedRecv = await xdtHelper.fileTransfer!.execute(caller, {
+      action: 'receive',
+      deviceId: 'peer-2',
+      remoteWorkdir: '/remote/proj',
+      remoteRelPath: 'remote.txt',
+    });
+    expect(failedRecv).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    expect(sendSpy).not.toHaveBeenCalled();
+    expect(recvSpy).not.toHaveBeenCalled();
+
+    // 2) `orca_workers` table exists with a remote worker row -> rejected as UNSUPPORTED_CAPABILITY.
+    await db.exec('CREATE TABLE orca_workers(session_id TEXT PRIMARY KEY, execution_device_id TEXT)');
+    await db.exec("INSERT INTO orca_workers VALUES ('sess-local-1', 'dev-other-9')");
+
+    const remoteWorkerSend = await xdtHelper.fileTransfer!.execute(caller, {
+      action: 'send',
+      deviceId: 'peer-2',
+      localPath: 'sample.txt',
+    });
+    expect(remoteWorkerSend).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+
+    const remoteWorkerRecv = await xdtHelper.fileTransfer!.execute(caller, {
+      action: 'receive',
+      deviceId: 'peer-2',
+      remoteWorkdir: '/remote/proj',
+      remoteRelPath: 'remote.txt',
+    });
+    expect(remoteWorkerRecv).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(sendSpy).not.toHaveBeenCalled();
+    expect(recvSpy).not.toHaveBeenCalled();
+
+    // 3) Query succeeds and finds NO worker row -> genuine local task proceeds to transfer manager.
+    await db.exec("DELETE FROM orca_workers WHERE session_id = 'sess-local-1'");
+
+    const okSend = await xdtHelper.fileTransfer!.execute(caller, {
+      action: 'send',
+      deviceId: 'peer-2',
+      localPath: 'sample.txt',
+    });
+    expect(okSend.ok).toBe(true);
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+
+    const okRecv = await xdtHelper.fileTransfer!.execute(caller, {
+      action: 'receive',
+      deviceId: 'peer-2',
+      remoteWorkdir: '/remote/proj',
+      remoteRelPath: 'remote.txt',
+    });
+    expect(okRecv.ok).toBe(true);
+    expect(recvSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    sendSpy.mockRestore();
+    recvSpy.mockRestore();
+    sessionSnapSpy.mockRestore();
+    clearCurrentDbClient(db);
+    await db.dispose();
+    commitVolatileAppSession('signed-out');
+    userData.mockRestore();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it('forwards HostKeyAlias from remote SSH pool into isRemoteHostKeyKnown without leaking it in list_machines', async () => {
   const exec = vi.fn(async () => ({
     stdout: 'os=Linux\narch=x86_64\ncores=8\nMemTotal: 2048 kB\nMemAvailable: 1024 kB\nload=0.10\ndisk=200 100\n',

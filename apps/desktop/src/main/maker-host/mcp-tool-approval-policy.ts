@@ -388,6 +388,11 @@ export function getDesktopMcpToolApprovalPolicy(
     )
       return 'prompt-each-time';
     if (
+      action === 'transfer_file_between_devices' &&
+      (!args || !['status', 'list'].includes(String(args.action)))
+    )
+      return 'prompt-each-time';
+    if (
       action &&
       [
         'terminal_start',

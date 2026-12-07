@@ -17,7 +17,11 @@ import { createRecoveryDiagnostics, settleMeasuredSnapshot, type RecoveryPhase }
 import { classifySyncErrorCode } from '@/debug/syncErrorCode';
 import { observedHostModelGroupDeviceIds } from '@/session/hostModelGroups';
 import { confirmTrackedSubscription, releaseTrackedSubscription, SubscriptionAcknowledgements } from './subscriptionAcknowledgements';
-import { TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
+import {
+  RESUMABLE_FILE_TRANSFER_CHANNEL,
+  TASK_ACTIVITY_CAPABILITY,
+  TASK_ACTIVITY_SNAPSHOT,
+} from '@cindy/device-link';
 import { receiveHostTaskActivity } from '../widgets/foregroundTaskActivity';
 import { AppState, Platform } from 'react-native';
 import {
@@ -3064,6 +3068,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           const isBestEffortTeardown =
             (requestChannel === FILE_PEER_CHANNEL && (requestArgs[0] as { action?: unknown } | null)?.action === 'close')
             || (requestChannel === DL_VOICE_CALL_CHANNEL && (requestArgs[0] as { op?: unknown } | null)?.op === 'end')
+            || (requestChannel === RESUMABLE_FILE_TRANSFER_CHANNEL && (requestArgs[0] as { action?: unknown } | null)?.action === 'cancel')
             || (requestChannel === DL_REMOTE_TERMINAL_CHANNEL && (requestArgs[0] as { op?: unknown } | null)?.op === 'close');
           if (isBestEffortTeardown) {
             if (client.needsLinkRecovery(deviceId)) {

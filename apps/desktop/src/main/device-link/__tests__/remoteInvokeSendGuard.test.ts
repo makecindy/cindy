@@ -1,8 +1,10 @@
-import { readFileSync } from 'node:fs';
+import { constants as fsConstants, promises as fs, readFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import { DL_REMOTE_TERMINAL_CHANNEL, DeviceLinkError, FILE_PEER_CHANNEL, ProviderShareScopeChangedError, parseProviderSharePeer, providerShareHostPeer, type DeviceLinkClient } from '@cindy/device-link';
+import { DL_REMOTE_TERMINAL_CHANNEL, DeviceLinkError, FILE_PEER_CHANNEL, RESUMABLE_FILE_TRANSFER_CHANNEL, ProviderShareScopeChangedError, parseProviderSharePeer, providerShareHostPeer, type DeviceLinkClient, type ResumableFileTransferRequest } from '@cindy/device-link';
 import { routeSessionPeers, type AgentNetSessionLinks } from '@cindy/agent-net';
 import { ServerApiError } from '../../serverApiClient';
 import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery } from '../linkRecovery';
@@ -10,6 +12,7 @@ import { RemoteAgentRunClient, RemoteAgentPoller, remoteAgentInvoker } from '../
 import { isTemporaryProviderMetadataFailure } from '../providerMetadataContinuity';
 import { isShareAvailabilityRead, projectShareAvailabilityRead } from '../providerShareAvailabilityModels';
 import { createOrcaCatalogAuthority } from '../orcaCatalogAuthority.js';
+import { createResumableFileTransferHost, createResumableFileTransferManager } from '../resumableFileTransferCore';
 
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://example.invalid' }));
@@ -29,7 +32,7 @@ type PeerInvoke = (peer: string, channel: string, args: unknown[]) => Promise<un
 function loadAdapters(overrides: Record<string, unknown>) {
   const epochs = overrides.openLinkCloseEpochs as Map<string, number> ?? new Map<string, number>();
   const dependencies = {
-    DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+    DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, RESUMABLE_FILE_TRANSFER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
     parseProviderSharePeer, providerShareHostPeer,
     parseProviderShareAgentDeviceId: (id: string) => id.startsWith('share:') ? id.slice(6) : null,
     findReceivedShareForExecution: () => null,
@@ -404,6 +407,440 @@ it.each([false, true])('never reopens a link for late file cleanup (ready=%s)', 
   expect(reopen).not.toHaveBeenCalled();
 });
 
+// Test value (engineering-conventions §3.2)
+// - Basis: PR #15382 review — cancelling or clearing a failed resumable transfer must never reopen a user-closed device link.
+// - Coverage gap: the existing-link cleanup test only exercised FILE_PEER_CHANNEL close in embedded mode, not RESUMABLE_FILE_TRANSFER_CHANNEL cancel across embedded and daemon modes.
+// - Minimal failing input: disconnecting a peer with closeRemoteLink and sending RESUMABLE_FILE_TRANSFER_CHANNEL { action: 'cancel' } previously fell through to openRemoteLink.
+// - Tier: unit (real production remoteInvoke + closeRemoteLink adapter, no IO).
+it.each(['embedded', 'daemon'] as const)(
+  'uses existing link for resumable transfer cancel and never reopens after close (%s mode)',
+  async (mode) => {
+    const online = vi.fn();
+    const reopen = vi.fn();
+    let embeddedReady = mode === 'embedded';
+    const daemonLinks = new Set<string>(mode === 'daemon' ? ['host'] : []);
+    const embeddedInvoke = vi.fn(async () => ({ ok: true, result: { ok: true, state: 'cancelled' } }));
+    const daemonInvoke = vi.fn(async () => ({ ok: true, result: { ok: true, state: 'cancelled' } }));
+    const daemonClose = vi.fn();
+    const { remoteInvoke, closeRemoteLink } = loadAdapters({
+      ensureOnlineForRequest: online,
+      openRemoteLink: reopen,
+      isDelegatedToLiveDaemon: () => mode === 'daemon',
+      daemonOutboundLinks: daemonLinks,
+      invokeOutboundViaRemoteDaemon: daemonInvoke,
+      closeOutboundLinkViaRemoteDaemon: daemonClose,
+      client: {
+        isLinkReady: () => embeddedReady,
+        invoke: embeddedInvoke,
+        closeLink: vi.fn(() => { embeddedReady = false; }),
+      },
+    });
+
+    // Existing link is open: cancel succeeds directly over the existing link without reopening.
+    await expect(
+      remoteInvoke('host', RESUMABLE_FILE_TRANSFER_CHANNEL, [{ action: 'cancel', transferId: 'tx-open' }]),
+    ).resolves.toEqual({ ok: true, result: { ok: true, state: 'cancelled' } });
+    expect(embeddedInvoke).toHaveBeenCalledTimes(mode === 'embedded' ? 1 : 0);
+    expect(daemonInvoke).toHaveBeenCalledTimes(mode === 'daemon' ? 1 : 0);
+    expect(online).not.toHaveBeenCalled();
+    expect(reopen).not.toHaveBeenCalled();
+
+    // User closes the link: subsequent cancel / clearFinished cleanup rejects with LINK_NOT_OPEN and never reopens.
+    closeRemoteLink('host');
+    if (mode === 'daemon') expect(daemonClose).toHaveBeenCalledWith('host', 'user');
+    await expect(
+      remoteInvoke('host', RESUMABLE_FILE_TRANSFER_CHANNEL, [{ action: 'cancel', transferId: 'tx-closed' }]),
+    ).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    expect(embeddedInvoke).toHaveBeenCalledTimes(mode === 'embedded' ? 1 : 0);
+    expect(daemonInvoke).toHaveBeenCalledTimes(mode === 'daemon' ? 1 : 0);
+    expect(online).not.toHaveBeenCalled();
+    expect(reopen).not.toHaveBeenCalled();
+  },
+);
+
+// Test value (engineering-conventions §3.2)
+// - Basis: PR #15382 review — an in-flight Desktop upload or download paused in local chunk I/O must not
+//   send further chunks, resume, or reopen the peer link after explicit closeRemoteLink, while an ordinary
+//   network drop (unchanged close epoch) must still resume automatically.
+// - Coverage gap: prior remoteInvoke tests only checked single-RPC close epochs, not multi-chunk transfer
+//   runs whose next RPC starts after local fs.read / fs.write completes post-closeRemoteLink.
+// - Minimal failing input: pausing upload handle.read or download handle.write, calling closeRemoteLink,
+//   and releasing I/O previously caused the next chunk RPC to snapshot the post-close epoch and call openRemoteLink.
+// - Tier: integration (real transfer manager + real transfer host + real production remoteInvoke/closeRemoteLink, temp files).
+it('stops in-flight Desktop upload and download after closeRemoteLink during local chunk I/O without reopening, while preserving ordinary network-drop resume', async () => {
+  const root = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-close-epoch-transfer-')),
+  );
+  const remoteWorkdir = path.join(root, 'remote-workdir');
+  const remoteStaging = path.join(root, 'remote-staging');
+  const remoteReceive = path.join(root, 'remote-receive');
+  const localStaging = path.join(root, 'local-staging');
+  const localReceive = path.join(root, 'local-receive');
+  const localSrcPath = path.join(root, 'upload-source.bin');
+  const remoteSrcPath = path.join(remoteWorkdir, 'download-source.bin');
+  await Promise.all([
+    fs.mkdir(remoteWorkdir, { recursive: true }),
+    fs.mkdir(remoteStaging, { recursive: true }),
+    fs.mkdir(remoteReceive, { recursive: true }),
+    fs.mkdir(localStaging, { recursive: true }),
+    fs.mkdir(localReceive, { recursive: true }),
+  ]);
+  const chunkSize = 16 * 1024;
+  // 2 chunks for upload (pause on chunk 2 read), 6 chunks for download (batch 1 = 4 chunks, pause on chunk 1 write so batch 2 would follow).
+  const uploadBytes = Buffer.alloc(chunkSize * 2, 0x61);
+  const downloadBytes = Buffer.alloc(chunkSize * 6, 0x62);
+  await fs.writeFile(localSrcPath, uploadBytes);
+  await fs.writeFile(remoteSrcPath, downloadBytes);
+
+  const remoteHost = createResumableFileTransferHost({
+    captureOwner: () => ({
+      ownerKey: 'owner',
+      stagingRoot: remoteStaging,
+      receiveRoot: remoteReceive,
+      current: () => true,
+    }),
+    validateWorkdir: async (dir) => ({ ok: true, canonicalDir: dir }),
+  });
+
+  const makeHarness = () => {
+    const epochs = new Map<string, number>();
+    let linkReady = true;
+    const sentActions: string[] = [];
+    let dropNextChunkOnce = false;
+    const reopen = vi.fn(async () => {
+      linkReady = true;
+    });
+    const clientInvoke = vi.fn(
+      async (
+        _peer: string,
+        payload: { channel: string; args: unknown[] },
+        _timeout: unknown,
+        options?: { preSend?: () => void },
+      ) => {
+        options?.preSend?.();
+        const req = payload.args[0] as ResumableFileTransferRequest;
+        sentActions.push(req.action);
+        if (dropNextChunkOnce && req.action === 'chunk') {
+          dropNextChunkOnce = false;
+          linkReady = false;
+          throw new DeviceLinkError('LINK_NOT_OPEN', 'transient network drop');
+        }
+        const result = await remoteHost.handle('desktop-controller', req);
+        return { ok: true, result };
+      },
+    );
+    const { remoteInvoke, closeRemoteLink } = loadAdapters({
+      openLinkCloseEpochs: epochs,
+      openRemoteLink: reopen,
+      client: {
+        isLinkReady: () => linkReady,
+        needsLinkRecovery: () => !linkReady,
+        invoke: clientInvoke,
+        closeLink: vi.fn(() => {
+          linkReady = false;
+        }),
+      },
+    });
+    const manager = createResumableFileTransferManager({
+      captureOwner: () => ({
+        ownerKey: 'owner',
+        stagingRoot: localStaging,
+        receiveRoot: localReceive,
+        current: () => true,
+      }),
+      getCloseEpoch: (id) => epochs.get(id) ?? 0,
+      invokePeer: async (peerDeviceId, request, options) => {
+        const res = await remoteInvoke(peerDeviceId, RESUMABLE_FILE_TRANSFER_CHANNEL, [request], {
+          preSend: options?.preSend,
+        });
+        if (!res.ok) {
+          throw new Error(res.error?.message || res.error?.code || 'FILE_TRANSFER_UNAVAILABLE');
+        }
+        return res.result;
+      },
+    });
+    return {
+      manager,
+      closeRemoteLink,
+      reopen,
+      sentActions,
+      triggerTransientChunkDrop: () => {
+        dropNextChunkOnce = true;
+      },
+    };
+  };
+
+  try {
+    // 1. Upload paused in local chunk read -> closeRemoteLink -> release read -> no next chunk, resume, or reopen.
+    {
+      const h = makeHarness();
+      let enteredRead!: () => void;
+      const readPaused = new Promise<void>((r) => {
+        enteredRead = r;
+      });
+      let releaseRead!: () => void;
+      const readGate = new Promise<void>((r) => {
+        releaseRead = r;
+      });
+      const realOpen = fs.open.bind(fs);
+      const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+        const handle = await realOpen(...args);
+        if (String(args[0]) === localSrcPath) {
+          const realRead = handle.read.bind(handle);
+          handle.read = (async (buf, offset, length, position) => {
+            if (position === chunkSize) {
+              enteredRead();
+              await readGate;
+            }
+            return realRead(buf as Buffer, offset as number, length as number, position as number);
+          }) as typeof handle.read;
+        }
+        return handle;
+      });
+      try {
+        const uploadPromise = h.manager.sendFile({
+          peerDeviceId: 'host',
+          localFilePath: localSrcPath,
+          target: { kind: 'workdir', workdir: remoteWorkdir },
+          chunkSize,
+        });
+        await readPaused;
+        const actionsBeforeClose = h.sentActions.length;
+        expect(h.sentActions).toEqual(['init', 'chunk']);
+        h.closeRemoteLink('host');
+        releaseRead();
+        await expect(uploadPromise).rejects.toThrow(/FILE_TRANSFER_CANCELLED/);
+        expect(h.sentActions.length).toBe(actionsBeforeClose);
+        expect(h.reopen).not.toHaveBeenCalled();
+      } finally {
+        openSpy.mockRestore();
+      }
+    }
+
+    // 2. Download paused in local chunk write -> closeRemoteLink -> release write -> no next batch chunk, resume, finalize, or reopen.
+    {
+      const h = makeHarness();
+      let enteredWrite!: () => void;
+      const writePaused = new Promise<void>((r) => {
+        enteredWrite = r;
+      });
+      let releaseWrite!: () => void;
+      const writeGate = new Promise<void>((r) => {
+        releaseWrite = r;
+      });
+      let pausedOnce = false;
+      const realOpen = fs.open.bind(fs);
+      const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+        const handle = await realOpen(...args);
+        if (String(args[0]).endsWith('.part') && String(args[0]).startsWith(localStaging)) {
+          const realWrite = handle.write.bind(handle);
+          handle.write = (async (buf, offset, length, position) => {
+            if (!pausedOnce && position === 0) {
+              pausedOnce = true;
+              enteredWrite();
+              await writeGate;
+            }
+            return realWrite(buf as Buffer, offset as number, length as number, position as number);
+          }) as typeof handle.write;
+        }
+        return handle;
+      });
+      try {
+        const downloadPromise = h.manager.receiveFile({
+          peerDeviceId: 'host',
+          source: { kind: 'workdir', workdir: remoteWorkdir, relPath: 'download-source.bin' },
+          localDestDir: localReceive,
+          chunkSize,
+        });
+        await writePaused;
+        const actionsBeforeClose = h.sentActions.length;
+        // Batch 1 issued init + 4 pipelined chunks; batch 2 (chunks 5-6) and finalize must never be sent.
+        expect(actionsBeforeClose).toBe(5);
+        h.closeRemoteLink('host');
+        releaseWrite();
+        await expect(downloadPromise).rejects.toThrow(/FILE_TRANSFER_CANCELLED/);
+        expect(h.sentActions.length).toBe(actionsBeforeClose);
+        expect(h.sentActions).not.toContain('resume');
+        expect(h.sentActions).not.toContain('finalize');
+        expect(h.reopen).not.toHaveBeenCalled();
+      } finally {
+        openSpy.mockRestore();
+      }
+    }
+
+    // 3. Ordinary network drop (without closeRemoteLink) keeps the same close epoch and resumes automatically.
+    {
+      const h = makeHarness();
+      h.triggerTransientChunkDrop();
+      const uploaded = await h.manager.sendFile({
+        peerDeviceId: 'host',
+        localFilePath: localSrcPath,
+        target: { kind: 'workdir', workdir: remoteWorkdir },
+        chunkSize,
+      });
+      expect(uploaded.state).toBe('completed');
+      expect(h.reopen).toHaveBeenCalled();
+
+      h.triggerTransientChunkDrop();
+      const downloaded = await h.manager.receiveFile({
+        peerDeviceId: 'host',
+        source: { kind: 'workdir', workdir: remoteWorkdir, relPath: 'download-source.bin' },
+        localDestDir: localReceive,
+        chunkSize,
+      });
+      expect(downloaded.state).toBe('completed');
+      expect(downloaded.savedPath).toBeTruthy();
+      expect(await fs.readFile(downloaded.savedPath!)).toEqual(downloadBytes);
+    }
+
+    // 4. Upload disconnects during pre-hash (computeFileSha256): rejects cleanly, no pending entry stuck, no RPC/reopen.
+    {
+      const h = makeHarness();
+      let enteredPreHash!: () => void;
+      const preHashPaused = new Promise<void>((r) => {
+        enteredPreHash = r;
+      });
+      let releasePreHash!: () => void;
+      const preHashGate = new Promise<void>((r) => {
+        releasePreHash = r;
+      });
+      let pausedOnce = false;
+      const realOpen = fs.open.bind(fs);
+      const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+        const handle = await realOpen(...args);
+        if (!pausedOnce && String(args[0]) === localSrcPath) {
+          pausedOnce = true;
+          const realRead = handle.read.bind(handle);
+          handle.read = (async (...readArgs: Parameters<typeof handle.read>) => {
+            enteredPreHash();
+            await preHashGate;
+            return realRead(...readArgs);
+          }) as typeof handle.read;
+        }
+        return handle;
+      });
+      try {
+        const uploadPromise = h.manager.sendFile({
+          peerDeviceId: 'host',
+          localFilePath: localSrcPath,
+          target: { kind: 'workdir', workdir: remoteWorkdir },
+          chunkSize,
+        });
+        await preHashPaused;
+        h.closeRemoteLink('host');
+        releasePreHash();
+        await expect(uploadPromise).rejects.toThrow(/FILE_TRANSFER_CANCELLED/);
+        expect(pausedOnce).toBe(true);
+        expect(h.manager.list()).toEqual([]);
+        expect(h.sentActions).toEqual([]);
+        expect(h.reopen).not.toHaveBeenCalled();
+      } finally {
+        openSpy.mockRestore();
+      }
+    }
+
+    // 5. Download disconnects during staging directory preparation: rejects cleanly, no pending entry stuck, no RPC/reopen.
+    {
+      const h = makeHarness();
+      let enteredDirPrep!: () => void;
+      const dirPrepPaused = new Promise<void>((r) => {
+        enteredDirPrep = r;
+      });
+      let releaseDirPrep!: () => void;
+      const dirPrepGate = new Promise<void>((r) => {
+        releaseDirPrep = r;
+      });
+      let pausedOnce = false;
+      const realMkdir = fs.mkdir.bind(fs);
+      const mkdirSpy = vi.spyOn(fs, 'mkdir').mockImplementation(async (...args) => {
+        if (!pausedOnce && String(args[0]) === localStaging) {
+          pausedOnce = true;
+          enteredDirPrep();
+          await dirPrepGate;
+        }
+        return realMkdir(...args);
+      });
+      try {
+        const downloadPromise = h.manager.receiveFile({
+          peerDeviceId: 'host',
+          source: { kind: 'workdir', workdir: remoteWorkdir, relPath: 'download-source.bin' },
+          localDestDir: localReceive,
+          chunkSize,
+        });
+        await dirPrepPaused;
+        h.closeRemoteLink('host');
+        releaseDirPrep();
+        await expect(downloadPromise).rejects.toThrow(/FILE_TRANSFER_CANCELLED/);
+        expect(pausedOnce).toBe(true);
+        expect(h.manager.list()).toEqual([]);
+        expect(h.sentActions).toEqual([]);
+        expect(h.reopen).not.toHaveBeenCalled();
+      } finally {
+        mkdirSpy.mockRestore();
+      }
+    }
+
+    // 6. Download paused during `verifying` (computeFileSha256 on dl-*.part) -> explicit closeRemoteLink ->
+    //    must reject without overwriting existing target file, without marking completed, and without finalize/reopen.
+    {
+      const existingTarget = path.join(localReceive, 'download-source.bin');
+      await fs.writeFile(existingTarget, 'ORIGINAL-BEFORE-VERIFY-CLOSE', 'utf8');
+      const h = makeHarness();
+      let enteredVerifyRead!: () => void;
+      const verifyReadPaused = new Promise<void>((r) => {
+        enteredVerifyRead = r;
+      });
+      let releaseVerifyRead!: () => void;
+      const verifyReadGate = new Promise<void>((r) => {
+        releaseVerifyRead = r;
+      });
+      let verifyReadHits = 0;
+      const realOpen = fs.open.bind(fs);
+      const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+        const handle = await realOpen(...args);
+        const target = String(args[0]);
+        const flags = args[1];
+        const isReadOnlyOpen = typeof flags === 'number' && (flags & fsConstants.O_RDWR) === 0;
+        if (target.startsWith(localStaging) && target.endsWith('.part') && isReadOnlyOpen) {
+          const realRead = handle.read.bind(handle);
+          handle.read = (async (...readArgs: Parameters<typeof handle.read>) => {
+            if (verifyReadHits === 0) {
+              verifyReadHits += 1;
+              enteredVerifyRead();
+              await verifyReadGate;
+            }
+            return realRead(...readArgs);
+          }) as typeof handle.read;
+        }
+        return handle;
+      });
+      try {
+        const downloadPromise = h.manager.receiveFile({
+          peerDeviceId: 'host',
+          source: { kind: 'workdir', workdir: remoteWorkdir, relPath: 'download-source.bin' },
+          localDestDir: localReceive,
+          conflictPolicy: 'overwrite',
+          chunkSize,
+        });
+        await verifyReadPaused;
+        h.closeRemoteLink('host');
+        releaseVerifyRead();
+        await expect(downloadPromise).rejects.toThrow(/FILE_TRANSFER_CANCELLED/);
+        expect(verifyReadHits).toBe(1);
+        expect(await fs.readFile(existingTarget, 'utf8')).toBe('ORIGINAL-BEFORE-VERIFY-CLOSE');
+        expect(h.manager.list()[0]?.state).toBe('failed');
+        expect(h.sentActions).not.toContain('finalize');
+        expect(h.reopen).not.toHaveBeenCalled();
+      } finally {
+        openSpy.mockRestore();
+      }
+    }
+  } finally {
+    await remoteHost.dispose();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 // The direct connection keeps this invoke and calls it later from timers (idle close),
 // where `void invoke(...).catch(() => {})` only absorbs rejections. A synchronous throw
 // there escaped as an uncaughtException and shut the app down.
@@ -562,7 +999,7 @@ it.each([
     const epochs = new Map<string, number>();
     let onlineWaitCount = 0;
     const dependencies = {
-      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, RESUMABLE_FILE_TRANSFER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
       parseProviderSharePeer, providerShareHostPeer,
       parseProviderShareAgentDeviceId: () => null,
       findReceivedShareForExecution: () => null,
@@ -761,7 +1198,7 @@ it.each(['revoked', 'closed', 'valid'] as const)(
     const epochs = new Map<string, number>();
     let authorized = true;
     const dependencies = {
-      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, RESUMABLE_FILE_TRANSFER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
       parseProviderSharePeer, providerShareHostPeer,
       parseProviderShareAgentDeviceId: () => null,
       findReceivedShareForExecution: () => null,
@@ -875,7 +1312,7 @@ it.each(['both-valid', 'first-revoked', 'both-revoked'] as const)(
     const epochs = new Map<string, number>();
     let waitCalls = 0;
     const dependencies = {
-      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, RESUMABLE_FILE_TRANSFER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
       parseProviderSharePeer, providerShareHostPeer,
       parseProviderShareAgentDeviceId: () => null,
       findReceivedShareForExecution: () => null,
@@ -1022,7 +1459,7 @@ it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
 
     const epochs = new Map<string, number>();
     const dependencies = {
-      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, RESUMABLE_FILE_TRANSFER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
       parseProviderSharePeer, providerShareHostPeer,
       parseProviderShareAgentDeviceId: () => null,
       findReceivedShareForExecution: () => null,

@@ -11,6 +11,7 @@ import { formatVideoReceiveQuality } from '@cindy/maker-shared/remote-desktop-qu
 import {
   SlidersHorizontal,
   Clipboard,
+  FolderUp,
   Shield,
   ZoomIn,
   ZoomOut,
@@ -18,6 +19,7 @@ import {
   Monitor,
   createLucideIcon,
 } from 'lucide-react';
+import { FileTransferPanel } from './FileTransferPanel';
 import {
   REMOTE_DESKTOP_CONNECTION_ROUTES,
   REMOTE_DESKTOP_VIDEO_QUALITIES,
@@ -119,7 +121,7 @@ export function RemoteDesktopViewerWindow() {
     controller = useRef<DesktopViewerController | null>(null);
   const [state, setState] = useState<ViewerSnapshot | null>(null);
   const [showConnectionInfo, setShowConnectionInfo] = useState(readShowConnectionInfo);
-  const [settings, setSettings] = useState<'display' | 'clipboard' | 'security' | null>(null),
+  const [settings, setSettings] = useState<'display' | 'clipboard' | 'files' | 'security' | null>(null),
     [selectOpen, setSelectOpen] = useState(false),
     [notice, setNotice] = useState<string | null>(null),
     [closeGeneration, setCloseGeneration] = useState<number | null>(null);
@@ -281,7 +283,7 @@ export function RemoteDesktopViewerWindow() {
         if (owner === generation.current) setModesStatus('failed');
       });
   };
-  const openPanel = (panel: 'display' | 'clipboard' | 'security', open: boolean) => {
+  const openPanel = (panel: 'display' | 'clipboard' | 'files' | 'security', open: boolean) => {
     controller.current?.releaseInput();
     setSettings((current) => (open ? panel : current === panel ? null : current));
     if (open && panel === 'display' && (state?.caps?.displayModes || state?.fittedDisplay))
@@ -855,6 +857,20 @@ export function RemoteDesktopViewerWindow() {
               </>
             )}
             {!handoffView && <p>{t('remoteDesktop.viewer.clipboardShortcutHint')}</p>}
+          </ViewerPanel>
+          <ViewerPanel
+            label={t('remoteDesktop.fileTransfer.panelTitle')}
+            icon={<FolderUp size={16} />}
+            open={settings === 'files'}
+            restoreFocus={() => activePanel.current === null}
+            onOpenChange={(open) => openPanel('files', open)}
+          >
+            {state?.target?.deviceId ? (
+              <FileTransferPanel
+                peerDeviceId={state.target.deviceId}
+                disabled={!state.ready || state.closing}
+              />
+            ) : null}
           </ViewerPanel>
           <ViewerPanel
             label={t('remoteDesktop.viewer.securityPanel')}
