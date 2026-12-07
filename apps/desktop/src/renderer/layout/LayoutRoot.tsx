@@ -37,6 +37,7 @@ import {
   PaneAtWindowLeftProvider,
   PaneAtWindowTopProvider,
   PaneFillProvider,
+  PaneVisibleProvider,
 } from './panePlacement';
 import { PaneWidthProvider, useContentAvailableWidth } from './paneWidths';
 
@@ -63,6 +64,7 @@ const PanelHost = memo(function PanelHost({
   node,
   definition,
   visible,
+  paneVisible = true,
   fill = false,
   atWindowTop = true,
   atWindowLeft = true,
@@ -70,6 +72,7 @@ const PanelHost = memo(function PanelHost({
   node: PaneNode;
   definition: PanelDefinition | null;
   visible: boolean;
+  paneVisible?: boolean;
   fill?: boolean;
   atWindowTop?: boolean;
   atWindowLeft?: boolean;
@@ -80,7 +83,9 @@ const PanelHost = memo(function PanelHost({
     <PaneAtWindowTopProvider value={atWindowTop}>
       <PaneAtWindowLeftProvider value={atWindowLeft}>
         <PaneFillProvider value={fill}>
-          <Component paneId={node.id} />
+          <PaneVisibleProvider value={paneVisible}>
+            <Component paneId={node.id} />
+          </PaneVisibleProvider>
         </PaneFillProvider>
       </PaneAtWindowLeftProvider>
     </PaneAtWindowTopProvider>
@@ -251,6 +256,7 @@ function containsPanelKind(node: LayoutNode, kind: string): boolean {
 
 interface NodeViewProps {
   node: LayoutNode;
+  paneVisible?: boolean;
   fillPane?: boolean;
   atWindowTop?: boolean;
   atWindowLeft?: boolean;
@@ -263,6 +269,7 @@ interface NodeViewProps {
 
 function NodeView({
   node,
+  paneVisible = true,
   fillPane = false,
   atWindowTop = true,
   atWindowLeft = true,
@@ -279,6 +286,7 @@ function NodeView({
         node={node}
         definition={getPanelKind(node.panelKind)}
         visible={isPanelKindMounted(node.panelKind)}
+        paneVisible={paneVisible && isPanelKindVisible(node.panelKind)}
         fill={fillPane}
         atWindowTop={atWindowTop}
         atWindowLeft={atWindowLeft}
@@ -352,6 +360,7 @@ function NodeView({
       >
         <NodeView
           node={entry.node}
+          paneVisible={paneVisible && !collapsed}
           fillPane
           atWindowTop={childAtWindowTop}
           atWindowLeft={childAtWindowLeft}
@@ -1067,6 +1076,7 @@ export function LayoutRoot({
         >
           <NodeView
             node={entry.node}
+            paneVisible={!collapsed}
             fillPane={rootSplit}
             atWindowLeft={!collapsed && (isMaximized || i === leftmostIndex)}
             liveFractions={liveFractions}

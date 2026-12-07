@@ -8,6 +8,7 @@ import { __resetBuiltinPanelsForTest } from '../../panels/builtinPanels';
 import { __resetPanelRegistryForTest, registerPanelKind } from '../../panels/registry';
 import { LayoutRoot } from '../LayoutRoot';
 import { usePanelMaximize } from '../panelMaximize';
+import { usePaneVisible } from '../panePlacement';
 
 vi.mock('../../cindy-brain/ghostPanels', () => ({
   ensureGhostPanelsRegistered: () => undefined,
@@ -19,8 +20,9 @@ const setLayout = vi.fn(async () => undefined);
 let mounts: Record<string, number>;
 function Panel({ id }: { id: string }) {
   const maximize = usePanelMaximize();
+  const visible = usePaneVisible();
   useEffect(() => { mounts[id] = (mounts[id] ?? 0) + 1; }, [id]);
-  return <section data-testid={id}>
+  return <section data-testid={id} data-visible={visible}>
     <textarea aria-label={id} defaultValue={'unsaved-' + id} />
     {id === 'bottom' && <button onClick={() => maximize?.toggle('tab-group:bottom')}>Toggle bottom</button>}
   </section>;
@@ -66,9 +68,12 @@ describe('native pane maximize preserves the mounted tree', () => {
       expect(column.hasAttribute('inert')).toBe(true);
       expect(column.className).toContain('w-0');
       expect(right.className).toContain('flex-1');
+      expect(screen.getByTestId('bottom').dataset.visible).toBe('false');
+      expect(screen.getByTestId('right').dataset.visible).toBe('true');
       expect(screen.queryAllByTestId('layout-divider')).toHaveLength(0);
       view.rerender(<View />);
       expect(column.hasAttribute('inert')).toBe(false);
+      expect(screen.getByTestId('bottom').dataset.visible).toBe('true');
       nodes.forEach((node, i) => {
         expect(screen.getByTestId(node.dataset.testid!)).toBe(node);
         expect(ancestors(node)).toEqual(parents[i]);
@@ -86,9 +91,13 @@ describe('native pane maximize preserves the mounted tree', () => {
     const draft = screen.getByRole('textbox', { name: 'bottom' }) as HTMLTextAreaElement;
     fireEvent.change(draft, { target: { value: 'edited draft' } });
     fireEvent.click(screen.getByRole('button', { name: 'Toggle bottom' }));
+    expect(right.dataset.visible).toBe('false');
+    expect(screen.getByTestId('chat').dataset.visible).toBe('false');
+    expect(screen.getByTestId('bottom').dataset.visible).toBe('true');
     expect(document.querySelector('[data-layout-root-child-id="right"]')?.hasAttribute('inert')).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Toggle bottom' }));
     expect(ancestors(right)).toEqual(parents);
+    expect(right.dataset.visible).toBe('true');
     expect(screen.getByRole('textbox', { name: 'bottom' })).toBe(draft);
     expect(draft.value).toBe('edited draft');
     expect(mounts).toEqual({ chat: 1, right: 1, bottom: 1 });

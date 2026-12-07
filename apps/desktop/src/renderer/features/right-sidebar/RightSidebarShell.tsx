@@ -12,6 +12,7 @@ import {
 import { useTranslation } from 'react-i18next';
 
 import { createLogger } from '@/lib/logger';
+import { usePaneVisible } from '@/layout/panePlacement';
 import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
 import { toast } from '@/lib/toast';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
@@ -127,7 +128,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
   remoteHostId,
   deviceLinkDeviceId,
   subagentsAvailable,
-  shellVisible = true,
+  shellVisible: requestedShellVisible = true,
   showCreationShortcuts,
   isMac,
   unifiedTopbar = false,
@@ -148,6 +149,8 @@ export const RightSidebarShell = memo(function RightSidebarShell({
   reserveLeftChromeActions = false,
   railChromeActionsHitHole = false,
 }: RightSidebarShellProps) {
+  const paneVisible = usePaneVisible();
+  const shellVisible = requestedShellVisible && paneVisible;
   const soloMode = hostedTabIds !== undefined;
   const isPrimaryGroup = groupId === DEFAULT_TAB_GROUP && !soloMode;
   const { isFullscreen } = useMacFullscreen();

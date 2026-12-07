@@ -69,6 +69,13 @@ vi.mock('../lib/rsbBrowserBridge', async () => {
 import { openSubagentsTab } from '../lib/openSubagentsTab';
 import { startSubagentTabDiscovery } from '../../cc-agent/subagentTabDiscovery';
 import { RightSidebarShell } from '../RightSidebarShell';
+import { LayoutRoot } from '@/layout/LayoutRoot';
+import { BuiltinPanelBridgeProvider } from '@/panels/BuiltinPanelBridge';
+import { __resetPanelRegistryForTest, registerPanelKind } from '@/panels/registry';
+import { __resetBuiltinPanelsForTest } from '@/panels/builtinPanels';
+import { createDefaultLayout, ensureTabGroupPane } from '../../../../shared/layoutTree';
+
+vi.mock('@/cindy-brain/ghostPanels', () => ({ ensureGhostPanelsRegistered: () => undefined, useGhostPanelsSync: () => 0 }));
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import '../plugins/plugin-task';
 import { BrowserTabBody } from '../plugins/web-browser/BrowserTabBody';
@@ -97,7 +104,7 @@ import {
   getActiveGlobalTabId,
   requestRevealSessionTab,
 } from '../globalTabs';
-import { __resetTabGroupsForTest, getTabGroup } from '../tabGroups';
+import { __resetTabGroupsForTest, getTabGroup, setTabGroup } from '../tabGroups';
 import { toast } from '@/lib/toast';
 import { writePanelCollapsed } from '@/layout/collapsePrefs';
 import { CHROME_ACTIONS_GEOMETRY } from '@/components/layout/chromeActionsGeometry';
@@ -547,6 +554,60 @@ describe('RightSidebarShell empty state', () => {
     expect(closeOthers.getAttribute('data-disabled')).not.toBeNull();
     left.unmount();
     right.unmount();
+  });
+
+  it.each(['bottom', 'top', 'left'] as const)('releases a maximization-hidden %s preview without remounting it', async (group) => {
+    const report = vi.fn(async () => true);
+    Object.assign(window.electronAPI.rsbBrowserBridge, { reportPreviewOpener: report });
+    registerTabKind({
+      kind: 'file-browser', menu: { kind: 'file-browser', labelKey: 'files', icon: Globe, order: 1, enabled: true },
+      TabPillTitle: () => createElement('span', null, 'files'),
+      TabBody: ({ ctx, active, shellVisible }: TabKindBodyProps) => createElement(InlineHtmlPreview, {
+        sessionId: ctx.sessionId, tabId: ctx.tabId, workdir: ctx.workdir, relPath: 'form.html',
+        active: active === true && shellVisible !== false, deviceId: null,
+      }), defaultState: () => ({}),
+    });
+    tabsIpc.list.mockResolvedValueOnce({ tabs: [{ id: 'form', kind: 'file-browser', state: {} }], activeTabId: 'form' });
+    setTabGroup('form', group);
+    const layout = ensureTabGroupPane(createDefaultLayout(), group).layout;
+    Object.assign(window.electronAPI, { layout: { getStateSync: () => ({ layout }), set: vi.fn(async () => undefined), onChanged: () => () => undefined } });
+    registerPanelKind({ kind: `tab-group:${group}`, collapseMemory: 'none', Component: () => createElement(RightSidebarShell, {
+      groupId: group, sessionId: 's1', workdir: '/docs', remoteHostId: null, isMac: true,
+    }) });
+    for (let i = 0; i < 4; i++) {
+      browserWebviewPool.acquire(`protected-${i}`);
+      browserWebviewPool.setRetained(`protected-${i}`, true);
+    }
+    const tree = (maximized: boolean) => createElement(BuiltinPanelBridgeProvider, {
+      value: { sessionList: null, chatMain: createElement('div'), rightTabs: createElement('div') },
+    }, createElement<NonNullable<Parameters<typeof LayoutRoot>[0]>>(LayoutRoot, { rightTabsMaximized: maximized, sidebarExpansionReady: false }));
+    const view = render(tree(false));
+    try {
+      await waitFor(() => expect(view.container.querySelector('webview')?.getAttribute('src')).toContain('form.html'));
+      const entry = browserWebviewPool.peek('form')!;
+      Object.assign(entry.webview, { getWebContentsId: () => 78 });
+      entry.webview.dataset.unsaved = 'synthetic draft';
+      fireEvent(entry.webview, new Event('did-attach'));
+      expect(browserWebviewPool.canAcquire()).toBe(false);
+      for (let cycle = 0; cycle < 2; cycle++) {
+        view.rerender(tree(true));
+        expect(browserWebviewPool.canAcquire()).toBe(true);
+        expect(report).toHaveBeenLastCalledWith({ sessionId: 's1', tabId: 'form', webContentsId: 78, visible: false });
+        expect(browserWebviewPool.peek('form')).toBe(entry);
+        view.rerender(tree(false));
+        expect(browserWebviewPool.canAcquire()).toBe(false);
+        expect(view.container.querySelector('webview')).toBe(entry.webview);
+        expect(entry.webview.dataset.unsaved).toBe('synthetic draft');
+      }
+      view.rerender(tree(true));
+      act(() => { browserWebviewPool.acquire('new-browser'); });
+      expect(browserWebviewPool.peek('new-browser')).not.toBeNull();
+      expect(browserWebviewPool.peek('form')).toBeNull();
+      for (let i = 0; i < 4; i++) expect(browserWebviewPool.isRetained(`protected-${i}`)).toBe(true);
+    } finally {
+      view.unmount(); browserWebviewPool.releaseAll(); unregisterTabKind('file-browser');
+      __resetPanelRegistryForTest(); __resetBuiltinPanelsForTest();
+    }
   });
 
   it('preserves an interactive file preview across tasks until its guest is evicted', async () => {

@@ -19,6 +19,7 @@ vi.mock('../../cindy-brain/ghostPanels', async (importOriginal) => {
 });
 vi.mock('@/features/right-sidebar/TabGroupPanel', async () => {
   const React = await import('react');
+  const { usePaneVisible } = await import('../panePlacement');
   const cache: Record<string, () => unknown> = {};
   return {
     tabGroupPanelComponent: (groupId: string) => {
@@ -29,7 +30,7 @@ vi.mock('@/features/right-sidebar/TabGroupPanel', async () => {
             probe.unmounts[groupId] = (probe.unmounts[groupId] ?? 0) + 1;
           };
         }, []);
-        return React.createElement('div', { 'data-testid': `tab-body-${groupId}` });
+        return React.createElement('div', { 'data-testid': `tab-body-${groupId}`, 'data-visible': usePaneVisible() });
       };
       return cache[groupId];
     },
@@ -141,6 +142,7 @@ describe('边组 pane 往返不重建(#8081)', () => {
     const { rerender } = render(<Harness onChatRoute />);
     expect(probe.mounts[group]).toBe(1);
     const body = screen.getByTestId(`tab-body-${group}`);
+    expect(body.dataset.visible).toBe('true');
     const treeBefore = JSON.stringify(currentLayout);
     const writesBefore = setLayoutMock.mock.calls.length;
 
@@ -148,7 +150,9 @@ describe('边组 pane 往返不重建(#8081)', () => {
     expect(probe.mounts[group]).toBe(1);
     expect(probe.unmounts[group] ?? 0).toBe(0);
     expect(screen.getByTestId(`tab-body-${group}`)).toBe(body);
+    expect(body.dataset.visible).toBe('false');
     rerender(<Harness onChatRoute />);
+    expect(body.dataset.visible).toBe('true');
 
     expect(probe.mounts[group]).toBe(1);
     expect(probe.unmounts[group] ?? 0).toBe(0);
