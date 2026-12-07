@@ -1,10 +1,26 @@
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const SLOW_FS_MARK = Symbol.for('cindy.testSlowFs');
 export const SLOW_FS_OPS = ['rm', 'rename', 'writeFile', 'unlink', 'copyFile', 'mkdir'] as const;
 
 type AnyFunction = (this: unknown, ...args: unknown[]) => unknown;
+
+const SYNC_WRITES_ONLY = '没有未等待的后台路径，只是同步写累积超时 (no unawaited background path; its synchronous writes add up past its timeout)';
+export const SLOW_FS_EXCLUDED_FILES: Readonly<Record<string, string>> = Object.freeze({
+  'src/ipc-bindings/batch4d3-install.test.mjs': SYNC_WRITES_ONLY,
+  'src/ipc-bindings/batch4d3-uninstall.test.mjs': SYNC_WRITES_ONLY,
+  'src/telegram.test.mjs': SYNC_WRITES_ONLY,
+});
+
+const hostRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const excludedPaths = new Map(Object.entries(SLOW_FS_EXCLUDED_FILES).map(([file, reason]) => [path.join(hostRoot, file), reason]));
+
+export function slowFsExclusion(entry: string | undefined): string | undefined {
+  return entry && path.isAbsolute(entry) ? excludedPaths.get(path.normalize(entry)) : undefined;
+}
 
 export function slowFsDelays(seed: number, min: number, max: number): () => number {
   let state = seed >>> 0;
@@ -80,4 +96,10 @@ function install(): void {
   syncBuiltinESMExports();
 }
 
-if (process.env.CINDY_TEST_SLOW_FS === '1') install();
+if (process.env.CINDY_TEST_SLOW_FS === '1') {
+  const excluded = slowFsExclusion(process.argv[1]);
+  if (excluded) {
+    Object.defineProperty(globalThis, SLOW_FS_MARK, { value: { excluded } });
+    process.stderr.write(`[test-slow-fs] ${process.argv[1]} keeps the real file system: ${excluded}\n`);
+  } else install();
+}

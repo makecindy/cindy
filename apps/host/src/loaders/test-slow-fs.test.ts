@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { SLOW_FS_OPS, slowFsDelays } from './test-slow-fs.ts';
+import { SLOW_FS_EXCLUDED_FILES, SLOW_FS_OPS, slowFsDelays } from './test-slow-fs.ts';
 
 const hostRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const DELAY_MS = 30;
@@ -51,17 +53,19 @@ fs.rmSync(dir, { recursive: true });
 process.stdout.write(JSON.stringify({ ...report, record: record() }));
 `;
 
-function probe(env: Record<string, string | undefined>) {
+function probe(env: Record<string, string | undefined>, entry?: string) {
   const childEnv: NodeJS.ProcessEnv = { ...process.env, ...env };
   for (const [key, value] of Object.entries(env)) if (value === undefined) delete childEnv[key];
-  const out = execFileSync(process.execPath, ['--import', 'tsx', '--import', './src/loaders/test-slow-fs.ts',
-    '--input-type=module', '--eval', PROBE], {
+  const child = spawnSync(process.execPath, ['--import', 'tsx', '--import', './src/loaders/test-slow-fs.ts',
+    '--input-type=module', '--eval', PROBE, ...(entry ? [entry] : [])], {
     cwd: hostRoot, env: childEnv, encoding: 'utf8', timeout: 45_000, killSignal: 'SIGKILL',
   });
-  return JSON.parse(out) as {
+  assert.equal(child.status, 0, child.stderr);
+  return { ...JSON.parse(child.stdout), stderr: child.stderr } as {
+    stderr: string;
     marked: Record<string, boolean>; ms: Record<string, number>; same: boolean;
     results: Record<string, unknown>; errors: Record<string, string>;
-    record: { seed: number; min: number; max: number; first: number[] } | null;
+    record: { seed: number; min: number; max: number; first: number[] } | { excluded: string } | null;
   };
 }
 
@@ -98,7 +102,7 @@ test('with the switch on, every form completes no earlier than the delay and kee
 test('the wrapped calls draw their delays from the seed in call order, 0 to 50ms by default', { timeout: 60_000 }, () => {
   const report = probe({ CINDY_TEST_SLOW_FS: '1', CINDY_TEST_SLOW_FS_SEED: '11',
     CINDY_TEST_SLOW_FS_MIN_MS: undefined, CINDY_TEST_SLOW_FS_MAX_MS: undefined });
-  const record = report.record!;
+  const record = report.record as { seed: number; min: number; max: number; first: number[] };
   assert.deepEqual({ ...record, first: [] }, { seed: 11, min: 0, max: 50, first: [] });
   assert.ok(record.first.length >= 30, String(record.first.length));
   const next = slowFsDelays(11, 0, 50);
@@ -112,4 +116,48 @@ test('without the switch nothing is wrapped', { timeout: 60_000 }, () => {
   assert.ok(Object.values(report.marked).every(marked => marked === false));
   assert.equal(report.errors.syncThrow, 'ERR_INVALID_ARG_TYPE');
   assert.equal(report.results['named:content'], 'named');
+});
+
+test('a listed file keeps the real file system with the switch on; a file off the list does not', { timeout: 60_000 }, () => {
+  const on = { CINDY_TEST_SLOW_FS: '1', CINDY_TEST_SLOW_FS_MIN_MS: String(DELAY_MS), CINDY_TEST_SLOW_FS_MAX_MS: String(DELAY_MS) };
+  const listed = Object.keys(SLOW_FS_EXCLUDED_FILES);
+  assert.deepEqual(listed.sort(), ['src/ipc-bindings/batch4d3-install.test.mjs',
+    'src/ipc-bindings/batch4d3-uninstall.test.mjs', 'src/telegram.test.mjs']);
+  for (const file of listed) {
+    const report = probe(on, path.join(hostRoot, file));
+    assert.deepEqual(report.record, { excluded: SLOW_FS_EXCLUDED_FILES[file] }, file);
+    assert.ok(Object.values(report.marked).every(marked => marked === false), file);
+    assert.match(report.stderr, new RegExp(`^\\[test-slow-fs\\] .*${path.basename(file).replaceAll('.', '\\.')} keeps the real file system: `));
+  }
+  for (const entry of [path.join(hostRoot, 'src/ipc-bindings/batch4d3-install-extra.test.mjs'),
+    path.join(path.dirname(hostRoot), listed[0]), listed[0]]) {
+    const report = probe(on, entry);
+    assert.ok(report.record && 'seed' in report.record, entry);
+    assert.ok(Object.values(report.marked).every(marked => marked === true), entry);
+    assert.equal(report.stderr, '', entry);
+  }
+});
+
+test('under node --test with several files, each child decides on its own file', { timeout: 120_000 }, t => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-slow-fs-runner-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const probeFile = path.join(dir, 'probe.test.mjs');
+  fs.writeFileSync(probeFile, `import fs from 'node:fs';\nimport test from 'node:test';\n`
+    + `test('slow-fs probe', () => { if (!(Symbol.for('cindy.testSlowFs') in fs.rm)) throw new Error('not slowed'); });\n`);
+  const listed = path.join(hostRoot, 'src/ipc-bindings/batch4d3-install.test.mjs');
+  const env: NodeJS.ProcessEnv = { ...process.env, CINDY_TEST_SLOW_FS: '1', CINDY_TEST_SLOW_FS_MIN_MS: '0', CINDY_TEST_SLOW_FS_MAX_MS: '0' };
+  delete env.NODE_TEST_CONTEXT;
+  const result = spawnSync(process.execPath, ['--import', 'tsx', '--import', './src/loaders/test-slow-fs.ts',
+    '--test', '--test-reporter=tap', '--test-name-pattern=^slow-fs probe$', listed, probeFile], {
+    cwd: hostRoot, env,
+    encoding: 'utf8', timeout: 110_000, killSignal: 'SIGKILL',
+  });
+  const output = result.stdout + result.stderr;
+  assert.equal(result.status, 0, output);
+  assert.match(output, /^ok \d+ - slow-fs probe$/m);
+  assert.match(output, /^# fail 0$/m);
+  const notices = output.split('\n').filter(line => line.includes('[test-slow-fs]'));
+  assert.equal(notices.length, 1, output);
+  assert.ok(notices[0].includes(`${listed} keeps the real file system`), notices[0]);
+  assert.ok(!output.includes(`${probeFile} keeps the real file system`));
 });
