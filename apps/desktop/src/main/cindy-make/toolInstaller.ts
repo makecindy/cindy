@@ -1,3 +1,4 @@
+import '../downloader/transport.desktop.js';
 import path from 'node:path';
 import { copyFile } from 'node:fs/promises';
 import { installTool } from '../managed-tools/installer.js';

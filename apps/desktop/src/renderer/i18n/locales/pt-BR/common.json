@@ -5099,6 +5099,13 @@
         "deviceOAuthDesc": "Autorize na página de verificação do provedor com um código de dispositivo de uso único",
         "authorizeInBrowser": "Autorizar no navegador",
         "authorizeWithDeviceCode": "Usar código de dispositivo",
+        "copilot": {
+          "hostLabel": "Tipo de conta do GitHub",
+          "enterpriseDomain": "Domínio do GitHub Enterprise da empresa",
+          "enterpriseDomainHint": "O endereço do GitHub da sua empresa, por exemplo company.ghe.com.",
+          "enterpriseDomainInvalid": "Digite um domínio do GitHub Enterprise, por exemplo company.ghe.com.",
+          "notEntitled": "Esta conta do GitHub não tem o Copilot. Assine o Copilot ou peça à sua organização para atribuir uma licença a você."
+        },
         "preparingDeviceCode": "Preparando um código de dispositivo…",
         "deviceCodePrompt": "Insira este código de dispositivo de uso único na página de verificação:",
         "deviceCodeWaiting": "Mantenha esta janela aberta enquanto conclui a autorização.",
@@ -14322,6 +14329,9 @@
           "indexEmptySearch": "Nenhum tópico correspondente",
           "viewAllThreads": "Ver todos os tópicos",
           "syncingHistory": "Carregando tópicos anteriores…",
+          "loadMore": "Carregar mais tópicos",
+          "loadingMore": "Carregando mais tópicos…",
+          "loadFailed": "Falha ao carregar, tentar novamente",
           "rootKind": {
             "task": "Tarefa",
             "image": "Imagem",
@@ -18980,6 +18990,13 @@
       "locateProject": "Localizar projeto",
       "shiftClick": "Shift+clique"
     },
+    "pluginRecommendation": {
+      "title": "Plugins recomendados",
+      "install": "Instalar {{name}}",
+      "mute": "Não recomendar novamente",
+      "muteNamed": "Não recomendar {{name}} novamente",
+      "installed": "Instalado"
+    },
     "ghostSummon": {
       "directiveLabel": "Diretriz anexada para o modelo",
       "legend": "Em destaque = injetado pelo manifesto do plugin · o restante é o modelo fixo do sistema",
@@ -21036,6 +21053,13 @@
           "truncatedNotice": "Exibindo as primeiras {{shownRows}} linhas e {{shownCols}} colunas de {{totalRows}} linhas e {{totalCols}} colunas",
           "truncatedRowsNotice": "Exibindo as primeiras {{shownRows}} de {{totalRows}} linhas",
           "truncatedColsNotice": "Exibindo as primeiras {{shownCols}} de {{totalCols}} colunas"
+        },
+        "outline": {
+          "title": "Estrutura",
+          "ariaLabel": "Estrutura do documento",
+          "toggleAria": "Alternar estrutura do documento",
+          "showTooltip": "Mostrar estrutura",
+          "hideTooltip": "Ocultar estrutura"
         }
       },
       "sessionTabs": {
@@ -23579,6 +23603,7 @@
       "moreSettings": "Mais configurações",
       "executionDeviceLabel": "Executar em",
       "thisComputer": "Local",
+      "leadComputer": "Computador do Lead",
       "deviceOnline": "Online",
       "deviceNeedsUpdate": "Precisa de atualização",
       "executionDeviceHint": "São listados apenas os computadores desta conta que estão online e com controle remoto ativado.",

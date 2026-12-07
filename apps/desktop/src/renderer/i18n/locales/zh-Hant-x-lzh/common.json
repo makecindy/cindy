@@ -4960,6 +4960,13 @@
         "deviceOAuthDesc": "以一次性裝置碼，於供方驗證頁完成授權",
         "authorizeInBrowser": "於瀏覽器授權",
         "authorizeWithDeviceCode": "用裝置碼",
+        "copilot": {
+          "hostLabel": "GitHub 帳號之類",
+          "enterpriseDomain": "公司 GitHub Enterprise 之域",
+          "enterpriseDomainHint": "公司 GitHub 之址，如 company.ghe.com。",
+          "enterpriseDomainInvalid": "請書 GitHub Enterprise 之域，如 company.ghe.com。",
+          "notEntitled": "此 GitHub 帳號無 Copilot。請先訂 Copilot，或請所屬組織分席。"
+        },
         "preparingDeviceCode": "方生裝置碼…",
         "deviceCodePrompt": "請於驗證頁輸下列一次性裝置碼：",
         "deviceCodeWaiting": "授權未竟之前，請勿闔此視窗。",
@@ -14123,6 +14130,9 @@
           "indexEmptySearch": "無相合之話題",
           "viewAllThreads": "覽全部話題",
           "syncingHistory": "方溯舊話…",
+          "loadMore": "載更多舊話",
+          "loadingMore": "方載舊話…",
+          "loadFailed": "載入未成，重試",
           "rootKind": {
             "task": "差事",
             "image": "圖畫",
@@ -18724,6 +18734,13 @@
       "locateProject": "定位其案",
       "shiftClick": "Shift+點"
     },
+    "pluginRecommendation": {
+      "title": "薦用法器",
+      "install": "置 {{name}}",
+      "mute": "勿復薦",
+      "muteNamed": "勿復薦 {{name}}",
+      "installed": "已置"
+    },
     "ghostSummon": {
       "directiveLabel": "附予模型之令",
       "legend": "高亮 = 法器注入(出自身份卡)· 餘為系統定式",
@@ -20666,6 +20683,13 @@
           "truncatedNotice": "僅呈前 {{shownRows}} 列、前 {{shownCols}} 欄（凡 {{totalRows}} 列、{{totalCols}} 欄）",
           "truncatedRowsNotice": "僅呈前 {{shownRows}} 列（凡 {{totalRows}} 列）",
           "truncatedColsNotice": "僅呈前 {{shownCols}} 欄（凡 {{totalCols}} 欄）"
+        },
+        "outline": {
+          "title": "綱目",
+          "ariaLabel": "文稿綱目",
+          "toggleAria": "啟閉文稿綱目",
+          "showTooltip": "展綱目",
+          "hideTooltip": "斂綱目"
         }
       },
       "sessionTabs": {
@@ -23188,6 +23212,7 @@
       "moreSettings": "其餘規制",
       "executionDeviceLabel": "行於何機",
       "thisComputer": "此機",
+      "leadComputer": "Lead 所在之機",
       "deviceOnline": "在線",
       "deviceNeedsUpdate": "版舊須更",
       "executionDeviceHint": "唯列同名籍、在線且已啟遠端控制之機。",

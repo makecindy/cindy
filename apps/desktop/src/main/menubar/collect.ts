@@ -232,7 +232,7 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
       ? qianfanPersonalSource(provider, await safe(`qianfan-personal:${provider.id}`, () => deps.readQianfanPersonal!(provider.id), null), deps.nowMs)
       : null;
     const withQianfan = (source: MenubarSubscriptionInput | null) =>
-      source && qianfan ? [source, { ...qianfan, id: `qianfan-personal:${provider.id}` }] : source ?? qianfan;
+      source && qianfan ? [source, qianfan] : source ?? qianfan;
     if (displayedPlan?.family === 'stepfun-plan') return withQianfan(displayedPlan);
     if (deps.readBailianCoding && provider.source === 'user' && provider.auth.method === 'apiKey'
       && isDedicatedBailianCodingUsageConnection(Object.values(provider.routing))) {
@@ -1535,8 +1535,10 @@ function qianfanPersonalSource(provider: ProviderView, result: ProviderAccountUs
   if (result?.status !== 'ready' || result.stale || result.snapshot.kind !== 'qianfan-personal-quota') return null;
   const quota = result.snapshot;
   if (quota.expiresAt <= nowMs) return null;
+  // Mixed connections reserve the provider ID for their other quota, even when it is temporarily unreadable.
+  const mixed = Object.values(provider.routing).some(route => route && !route.disabled && !isQianfanPersonalUsageRoute(route));
   return {
-    kind: 'subscription', id: provider.id, providerId: provider.id, family: 'qianfan-personal',
+    kind: 'subscription', id: mixed ? `qianfan-personal:${provider.id}` : provider.id, providerId: provider.id, family: 'qianfan-personal',
     logoSvg: familyLogo('qianfan-personal'), brand: 'Baidu Qianfan Token Plan', account: null, plan: null,
     windows: [{ kind: 'period', label: 'plan_cycle', usedPercent: 100 * (quota.used / quota.total),
       resetsAtMs: null, expiresAtMs: quota.expiresAt, windowMinutes: 0,

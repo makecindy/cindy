@@ -5099,6 +5099,13 @@
         "deviceOAuthDesc": "Autorize na página de verificação do fornecedor com um código de dispositivo de utilização única",
         "authorizeInBrowser": "Autorizar no navegador",
         "authorizeWithDeviceCode": "Usar código de dispositivo",
+        "copilot": {
+          "hostLabel": "Tipo de conta do GitHub",
+          "enterpriseDomain": "Domínio do GitHub Enterprise da empresa",
+          "enterpriseDomainHint": "O endereço do GitHub da sua empresa, por exemplo company.ghe.com.",
+          "enterpriseDomainInvalid": "Introduza um domínio do GitHub Enterprise, por exemplo company.ghe.com.",
+          "notEntitled": "Esta conta do GitHub não tem o Copilot. Subscreva o Copilot ou peça à sua organização para lhe atribuir uma licença."
+        },
         "preparingDeviceCode": "A preparar um código de dispositivo…",
         "deviceCodePrompt": "Introduza este código de dispositivo de utilização única na página de verificação:",
         "deviceCodeWaiting": "Mantenha esta janela aberta enquanto conclui a autorização.",
@@ -14322,6 +14329,9 @@
           "indexEmptySearch": "Sem tópicos correspondentes",
           "viewAllThreads": "Ver todos os tópicos",
           "syncingHistory": "A carregar tópicos anteriores…",
+          "loadMore": "Carregar mais tópicos",
+          "loadingMore": "A carregar mais tópicos…",
+          "loadFailed": "Falha ao carregar, tentar novamente",
           "rootKind": {
             "task": "Tarefa",
             "image": "Imagem",
@@ -18980,6 +18990,13 @@
       "locateProject": "Localizar projeto",
       "shiftClick": "Shift+clique"
     },
+    "pluginRecommendation": {
+      "title": "Plugins recomendados",
+      "install": "Instalar {{name}}",
+      "mute": "Não voltar a recomendar",
+      "muteNamed": "Não voltar a recomendar {{name}}",
+      "installed": "Instalado"
+    },
     "ghostSummon": {
       "directiveLabel": "Diretiva acrescentada para o modelo",
       "legend": "Destacado = injetado a partir do manifesto do plugin · o restante é o modelo fixo do sistema",
@@ -21036,6 +21053,13 @@
           "truncatedNotice": "A mostrar as primeiras {{shownRows}} linhas e {{shownCols}} colunas de {{totalRows}} linhas e {{totalCols}} colunas",
           "truncatedRowsNotice": "A mostrar as primeiras {{shownRows}} de {{totalRows}} linhas",
           "truncatedColsNotice": "A mostrar as primeiras {{shownCols}} de {{totalCols}} colunas"
+        },
+        "outline": {
+          "title": "Estrutura",
+          "ariaLabel": "Estrutura do documento",
+          "toggleAria": "Alternar estrutura do documento",
+          "showTooltip": "Mostrar estrutura",
+          "hideTooltip": "Ocultar estrutura"
         }
       },
       "sessionTabs": {
@@ -23579,6 +23603,7 @@
       "moreSettings": "Mais definições",
       "executionDeviceLabel": "Executar em",
       "thisComputer": "Local",
+      "leadComputer": "Computador do Lead",
       "deviceOnline": "Online",
       "deviceNeedsUpdate": "Precisa de atualização",
       "executionDeviceHint": "Só são apresentados os computadores desta conta que estão online e têm o controlo remoto ativado.",

@@ -905,10 +905,21 @@ for (const [result, remote, recorded] of [
     const liveMd = path.join(f.absolutePath, 'SKILL.md');
     const original = fs.readFileSync(liveMd, 'utf8');
     assert.equal((await f.publish()).success, true);
-    assert.equal(f.stages().length, 1);
+    const stages = f.stages();
+    assert.equal(stages.length, 1);
+
+    // Scan may return while publication recovery is still running.
+    const receiptDir = path.join(f.work, stages[0]);
+    const retired = Promise.withResolvers();
+    const rm = fs.rmSync;
+    t.mock.method(fs, 'rmSync', (target, options) => {
+      rm(target, options);
+      if (target === receiptDir) retired.resolve();
+    });
 
     Object.assign(controls, remote);
     assert.equal((await f.resetRoute()).success, true);
+    await retired.promise;
     assert.deepEqual(f.stages(), []);
     assert.equal(f.requestsOf('GET', '/files?version=1.1.0&includeHashes=1'), 1);
     const installed = await registry.getInstall(f.name, f.absolutePath);

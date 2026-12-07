@@ -5022,6 +5022,13 @@
         "deviceOAuthDesc": "Auf der Verifizierungsseite des Anbieters mit einem einmaligen Gerätecode autorisieren",
         "authorizeInBrowser": "Im Browser autorisieren",
         "authorizeWithDeviceCode": "Gerätecode verwenden",
+        "copilot": {
+          "hostLabel": "GitHub-Kontotyp",
+          "enterpriseDomain": "GitHub-Enterprise-Domain des Unternehmens",
+          "enterpriseDomainHint": "Die GitHub-Adresse deines Unternehmens, z. B. company.ghe.com.",
+          "enterpriseDomainInvalid": "Gib eine GitHub-Enterprise-Domain ein, z. B. company.ghe.com.",
+          "notEntitled": "Dieses GitHub-Konto hat kein Copilot. Abonniere Copilot oder bitte deine Organisation, dir eine Lizenz zuzuweisen."
+        },
         "preparingDeviceCode": "Gerätecode wird vorbereitet…",
         "deviceCodePrompt": "Gib diesen einmaligen Gerätecode auf der Verifizierungsseite ein:",
         "deviceCodeWaiting": "Lass dieses Fenster geöffnet, während du die Autorisierung abschließt.",
@@ -14192,6 +14199,9 @@
           "indexEmptySearch": "Keine passenden Threads",
           "viewAllThreads": "Alle Threads anzeigen",
           "syncingHistory": "Ältere Threads werden geladen…",
+          "loadMore": "Mehr Threads laden",
+          "loadingMore": "Weitere Threads werden geladen…",
+          "loadFailed": "Laden fehlgeschlagen, erneut versuchen",
           "rootKind": {
             "task": "Aufgabe",
             "image": "Bild",
@@ -18790,6 +18800,13 @@
       "locateProject": "Projekt finden",
       "shiftClick": "Umschalt+Klick"
     },
+    "pluginRecommendation": {
+      "title": "Empfohlene Plugins",
+      "install": "{{name}} installieren",
+      "mute": "Nicht mehr empfehlen",
+      "muteNamed": "{{name}} nicht mehr empfehlen",
+      "installed": "Installiert"
+    },
     "ghostSummon": {
       "directiveLabel": "Anweisung für das Modell angehängt",
       "legend": "Hervorgehoben = aus dem Plugin-Manifest eingefügt · der Rest ist die feste Systemvorlage",
@@ -20794,6 +20811,13 @@
           "truncatedNotice": "Es werden die ersten {{shownRows}} Zeilen und {{shownCols}} Spalten von {{totalRows}} Zeilen und {{totalCols}} Spalten angezeigt",
           "truncatedRowsNotice": "Es werden die ersten {{shownRows}} von {{totalRows}} Zeilen angezeigt",
           "truncatedColsNotice": "Es werden die ersten {{shownCols}} von {{totalCols}} Spalten angezeigt"
+        },
+        "outline": {
+          "title": "Gliederung",
+          "ariaLabel": "Dokumentgliederung",
+          "toggleAria": "Dokumentgliederung umschalten",
+          "showTooltip": "Gliederung anzeigen",
+          "hideTooltip": "Gliederung ausblenden"
         }
       },
       "sessionTabs": {
@@ -23318,6 +23342,7 @@
       "moreSettings": "Weitere Einstellungen",
       "executionDeviceLabel": "Ausführen auf",
       "thisComputer": "Lokal",
+      "leadComputer": "Computer des Leads",
       "deviceOnline": "Online",
       "deviceNeedsUpdate": "Update erforderlich",
       "executionDeviceHint": "Es werden nur Computer dieses Kontos angezeigt, die online sind und auf denen die Fernsteuerung aktiviert ist.",

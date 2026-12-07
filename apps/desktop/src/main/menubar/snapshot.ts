@@ -22,7 +22,7 @@ import {
   type PluginQuotaWindow,
 } from '@cindy/maker-shared/plugin-engine-quota';
 import { ANTIGRAVITY_LOGO, MENUBAR_ROUTE_LOGO } from './logos.js';
-import { buildMenubarRouting, type MenubarAlertTube, type MenubarRouteInput, type MenubarRouteModelRef } from './routing.js';
+import { antigravityGeminiModels, buildMenubarRouting, type MenubarAlertTube, type MenubarRouteInput, type MenubarRouteModelRef } from './routing.js';
 import {
   QUOTA_CRIT_REMAINING_PERCENT,
   QUOTA_WARN_REMAINING_PERCENT,
@@ -452,10 +452,14 @@ function windowState(window: MenubarWindowInput, nowMs: number): WindowState {
  * reads the groups of the models it has been spending on, so an idle group's low quota does not
  * stand for the one in use.
  */
-function subscriptionState(source: MenubarSubscriptionInput, nowMs: number): SubscriptionState {
+function subscriptionState(
+  source: MenubarSubscriptionInput,
+  nowMs: number,
+  options?: { skipPluginFocus?: boolean },
+): SubscriptionState {
   const windows = source.windows.filter((window) => isLiveQuotaWindow(window, nowMs)).map((window) => windowState(window, nowMs));
   const limits = windows.filter((state) => state.window.kind !== 'scoped');
-  const focused = focusedPluginLimits(source, limits, nowMs);
+  const focused = options?.skipPluginFocus ? limits : focusedPluginLimits(source, limits, nowMs);
   const tightestOf = (candidates: WindowState[]) =>
     candidates.reduce<WindowState | null>(
       (tightest, state) => (!tightest || state.remaining < tightest.remaining ? state : tightest),
@@ -508,14 +512,17 @@ function subscriptionState(source: MenubarSubscriptionInput, nowMs: number): Sub
   };
 }
 
-/** The windows governing `focusModels`, but only when every model maps to a quota group. */
-function focusedPluginLimits(source: MenubarSubscriptionInput, limits: WindowState[], nowMs: number): WindowState[] {
-  if (source.family !== 'plugin' || !source.focusModels?.length || limits.length < 2) return limits;
+function selectPluginLimitsForModels(
+  limits: WindowState[],
+  models: readonly PluginQuotaModelRef[],
+  nowMs: number,
+  options: { requireAllModels: boolean; knownMultiPool?: boolean },
+): WindowState[] {
   const stateOf = new Map<PluginQuotaWindow, WindowState>();
   const rows = limits.map((state) => {
     const { window } = state;
     const row: PluginQuotaWindow = {
-      label: window.label ?? '',
+      label: window.displayLabel ?? window.label ?? '',
       remainingPercent: state.remaining,
       ...(window.resetsAtMs !== null ? { resetsAt: window.resetsAtMs } : {}),
       ...(window.windowMinutes > 0 ? { windowMinutes: window.windowMinutes } : {}),
@@ -525,15 +532,46 @@ function focusedPluginLimits(source: MenubarSubscriptionInput, limits: WindowSta
     return row;
   });
   const picked = new Set<WindowState>();
-  for (const model of source.focusModels) {
-    const selected = selectPluginWindowsForModel(rows, model, nowMs, { strictModelMatch: true });
-    if (!selected.matchedModel) return limits;
+  for (const model of models) {
+    const selected = selectPluginWindowsForModel(rows, model, nowMs, {
+      strictModelMatch: true,
+      includeExpired: false,
+      ...(options.knownMultiPool ? { knownMultiPool: true } : {}),
+    });
+    if (options.requireAllModels && !selected.matchedModel) return [];
     for (const row of selected.windows) {
       const state = stateOf.get(row);
       if (state) picked.add(state);
     }
   }
-  return picked.size > 0 ? limits.filter((state) => picked.has(state)) : limits;
+  return picked.size > 0 ? limits.filter((state) => picked.has(state)) : [];
+}
+
+/**
+ * The windows governing a plugin account's default reading:
+ * - Antigravity (Google Gemini) defaults to its Gemini Models pool whenever Gemini windows exist
+ *   (aligned with #15939 routing), falling back to `limits` if none exist.
+ * - Other multi-group plugins narrow to `focusModels` only when every model maps to a quota group.
+ */
+function focusedPluginLimits(source: MenubarSubscriptionInput, limits: WindowState[], nowMs: number): WindowState[] {
+  if (limits.length < 2) return limits;
+  const geminiModels = antigravityGeminiModels(source);
+  if (geminiModels) {
+    const gemini = selectPluginLimitsForModels(
+      limits,
+      geminiModels.map((model) => ({ id: model.id, displayName: model.name })),
+      nowMs,
+      { requireAllModels: false, knownMultiPool: true },
+    );
+    return gemini.length > 0 ? gemini : limits;
+  }
+  if (source.family !== 'plugin' || !source.focusModels?.length) return limits;
+  const focused = selectPluginLimitsForModels(limits, source.focusModels, nowMs, { requireAllModels: true });
+  return focused.length > 0 ? focused : limits;
+}
+
+function usesPluginQuotaPools(source: Pick<MenubarSubscriptionInput, 'family' | 'providerId' | 'brand'>): boolean {
+  return source.family === 'plugin' || (source.family === 'shared' && isAntigravityProviderId(source.providerId, source.brand));
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -593,8 +631,8 @@ function periodSortRank(periodRaw: string, window: MenubarWindowInput): number {
   if (window.kind === 'week') return 0;
   if (window.kind === 'session') return 1;
   const lower = periodRaw.trim().toLowerCase();
-  if (/^(weekly|week|7d)$/.test(lower)) return 0;
-  if (/^\d+\s*h(?:ours?)?$/.test(lower)) return 1;
+  if (/^(weekly|week|7d|周限|本周|每周|週限|本週|每週)$/.test(lower)) return 0;
+  if (/^\d+\s*(?:h(?:ours?)?|小时|小時|时|時)$/.test(lower)) return 1;
   if (window.windowMinutes >= 7 * 24 * 60) return 0;
   if (window.windowMinutes > 0 && window.windowMinutes < 24 * 60) return 1;
   return 2;
@@ -611,13 +649,13 @@ function isLiveQuotaWindow(window: MenubarWindowInput, nowMs: number): boolean {
 
 /**
  * Splits multi-pool plugin windows ("Gemini Models · weekly", "Gemini Models · 5h",
- * "Claude and GPT models · weekly", …) into per-pool ring groups once 3+ windows exist.
+ * "Claude and GPT models · weekly", …) into per-pool ring groups whenever 2+ distinct pools exist.
  * Accepts classified plugin windows (`displayLabel` / `family === 'plugin'`) as well as
  * `custom` windows, while leaving built-in harnesses (Claude, Codex, Kimi, …) untouched.
  * Returns null unless every window carries a `<pool> · <period>` label and at least 2 pools appear.
  */
 function groupPoolWindows(family: MenubarFamily, windows: WindowState[]): WindowPoolGroup[] | null {
-  if (windows.length < 3) return null;
+  if (windows.length < 2) return null;
   const groups = new Map<string, WindowPoolGroup>();
   for (const state of windows) {
     const pluginLabeled = family === 'plugin' || state.window.kind === 'custom' || Boolean(state.window.displayLabel?.trim());
@@ -1083,7 +1121,7 @@ class Builder {
    * model picker reads it) rather than the account's own when a promotion meters the model apart.
    */
   private windowsFor(source: MenubarSubscriptionInput, models: readonly MenubarRouteModelRef[]): MenubarWindowInput[] {
-    if (source.family === 'plugin') {
+    if (usesPluginQuotaPools(source)) {
       const rows = new Map<PluginQuotaWindow, MenubarWindowInput>(source.windows.map((window) => [{
         label: window.displayLabel ?? window.label ?? '',
         remainingPercent: 100 - window.usedPercent,
@@ -1125,7 +1163,7 @@ class Builder {
   } {
     if (models.length === 0) return { limit: null, cycleLimit: null, counted: [], windows: [] };
     const windows = this.windowsFor(source, models);
-    const state = subscriptionState({ ...source, focusModels: undefined, windows }, this.input.nowMs);
+    const state = subscriptionState({ ...source, focusModels: undefined, windows }, this.input.nowMs, { skipPluginFocus: true });
     const scoped = state.windows.filter((item) => item.window.kind === 'scoped');
     const pick = (candidates: WindowState[]): WindowState | null => {
       if (candidates.length === 0) return null;
@@ -1163,7 +1201,8 @@ class Builder {
       bucket.windows?.some((window) => liveWindows.includes(window)),
     ).map(([key]) => key);
     const quotaGroupKey = codexScopedQuotaGroupKey(separateBuckets);
-    const pluginGroups = source.family === 'plugin'
+    const hasPluginPools = usesPluginQuotaPools(source);
+    const pluginGroups = hasPluginPools
       ? [...new Set(liveWindows.map((window) => quotaWindowGroupKey(quotaWindowScope(window))).filter(Boolean))]
       : [];
     const capacityGroupOf = (window: MenubarWindowInput | undefined): string | null =>
@@ -1172,11 +1211,11 @@ class Builder {
     // window of the account and not only the ones counted here. An account naming one group at
     // most is one pool; narrowed to a group it reads that group's estimate and no other; read as
     // a whole it reads the group whose cycle governs it when each group is estimated on its own.
-    const accountWindows = source.family === 'plugin'
+    const accountWindows = hasPluginPools
       ? source.windows.filter((window) => isLiveQuotaWindow(window, this.input.nowMs))
       : [];
     const accountGroups = accountWindows.map(capacityGroupOf);
-    const onePluginPool = source.family === 'plugin' && isSinglePluginQuotaPool(accountWindows.map(quotaWindowScope));
+    const onePluginPool = hasPluginPools && isSinglePluginQuotaPool(accountWindows.map(quotaWindowScope));
     const capacityGroups = capacityIsOnePool(accountGroups) ? [] : [...new Set(liveWindows.map(capacityGroupOf).filter(Boolean))];
     const capacityGroupName = capacityGroups.length === 1 ? capacityGroups[0]
       : capacityGroups.length > 1 && capacityIsPerQuotaGroup(accountGroups) ? capacityGroupOf(state.cycleLimit?.window) : null;
@@ -2140,8 +2179,8 @@ class Builder {
 
   private periodLabel(periodRaw: string): string {
     const trimmed = periodRaw.trim();
-    if (/^(weekly|week|7d)$/i.test(trimmed)) return this.t('window.week');
-    const hours = trimmed.match(/^(\d+)\s*h(?:ours?)?$/i);
+    if (/^(weekly|week|7d|周限|本周|每周|週限|本週|每週)$/i.test(trimmed)) return this.t('window.week');
+    const hours = trimmed.match(/^(\d+)\s*(?:h(?:ours?)?|小时|小時|时|時)$/i);
     if (hours) return this.t('window.session', { hours: Number(hours[1]) });
     return trimmed;
   }
@@ -2255,7 +2294,20 @@ class Builder {
     });
 
     const groups = builtGroups.map((item) => item.built);
-    const defaultItem = builtGroups.reduce((tightest, item) =>
+    const preferredItem = isAntigravityProviderId(source.providerId, source.brand)
+      ? (() => {
+          const state = this.state(source);
+          const governing = state.limit?.window ?? state.cycleLimit?.window;
+          if (governing) {
+            const index = poolGroups.findIndex((group) =>
+              group.entries.some((entry) => entry.state.window === governing),
+            );
+            if (index >= 0) return builtGroups[index]!;
+          }
+          return builtGroups.find((item) => /\bgemini\b/i.test(item.built.id) || /\bgemini\b/i.test(item.built.label)) ?? null;
+        })()
+      : null;
+    const defaultItem = preferredItem ?? builtGroups.reduce((tightest, item) =>
       item.remaining < tightest.remaining ? item : tightest,
     );
     const selected = defaultItem.built;
@@ -2353,7 +2405,7 @@ class Builder {
     quotaGroupKey?: string,
   ): MenubarFact | null {
     if (windows.length === 0) return null;
-    const onePluginPool = source.family === 'plugin' && isSinglePluginQuotaPool(windows
+    const onePluginPool = usesPluginQuotaPools(source) && isSinglePluginQuotaPool(windows
       .filter(({ window }) => isLiveQuotaWindow(window, this.input.nowMs))
       .map(({ window }) => quotaWindowScope(window)));
     const pool = computeWeightedQuotaPool(

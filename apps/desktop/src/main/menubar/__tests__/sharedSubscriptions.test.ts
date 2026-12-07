@@ -2,7 +2,13 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { ProviderShareReceived } from '@cindy/device-link';
 import { SharedQuotaReader, sharedSubscription } from '../sharedSubscriptions';
 import type { ProviderShareInsights } from '../../../shared/providerShareInsights';
-import type { MenubarSubscriptionInput } from '../snapshot';
+import { buildMenubarView, type MenubarSubscriptionInput } from '../snapshot';
+import { DEFAULT_MENUBAR_SETTINGS } from '../../../shared/menubarQuota';
+import { mainStringKeysUnder, rawMainString } from '../../i18n.desktop';
+import { MENUBAR_HARNESS_LOGOS } from '../logos';
+import { buildMenubarUiStrings, createMenubarTranslate } from '../strings';
+import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
+import { menubarRouteInputs, type MenubarRouteInput } from '../routing';
 
 // Unit: the new visible-panel consumer must honor provider-sharing §7.5. Existing local
 // collection tests do not exercise share permission, multi-account selection or close/reopen races.
@@ -72,6 +78,352 @@ it('ignores unavailable, expired and balance accounts even when their percentage
   expect(sharedSubscription(share, value, Date.now())?.windows[0]?.usedPercent).toBe(54);
   value.quota.accounts.pop();
   expect(sharedSubscription(share, value, Date.now())).toBeNull();
+});
+
+it('defaults shared Antigravity subscriptions to Gemini weekly quota while preserving both detail groups', () => {
+  const now = Date.UTC(2026, 9, 11, 12, 0, 0);
+  const hour = 3_600_000;
+  const day = 86_400_000;
+  const agyShare: ProviderShareReceived = {
+    ...share,
+    shareId: 'agy-share',
+    providerId: 'acp-plugin:antigravity:agy',
+    providerLabel: 'Google Gemini',
+  };
+  const insights: ProviderShareInsights = {
+    version: 1,
+    capabilities: { quota: true, usage: false },
+    status: { quota: 'ready', usage: 'disabled' },
+    usage: null,
+    quota: {
+      group: false,
+      partial: false,
+      accounts: [{
+        state: 'ready',
+        updatedAt: now - 60_000,
+        balance: null,
+        windows: [
+          { kind: 'session', remainingPercent: 98, resetsAt: now + 4 * hour, windowMinutes: 300, label: 'Gemini Models · 5h' },
+          { kind: 'week', remainingPercent: 95, resetsAt: now + 5 * day + 20 * hour, windowMinutes: 10_080, label: 'Gemini Models · weekly' },
+          { kind: 'session', remainingPercent: 100, resetsAt: null, windowMinutes: 300, label: 'Claude and GPT models · 5h' },
+          { kind: 'week', remainingPercent: 20, resetsAt: now + day + 10 * hour, windowMinutes: 10_080, label: 'Claude and GPT models · weekly' },
+        ],
+      }],
+    },
+  };
+  const source = sharedSubscription(agyShare, insights, now);
+  expect(source).not.toBeNull();
+  const raw = (key: string) => rawMainString(key, 'en');
+  const view = buildMenubarView({
+    nowMs: now,
+    updatedAtMs: now,
+    locale: 'en',
+    moneySymbol: '$',
+    sources: [source!],
+    tasks: [],
+    usage: {
+      days: [],
+      scopes: {
+        local: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] },
+        all: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] },
+      },
+    },
+    settings: DEFAULT_MENUBAR_SETTINGS,
+    harnessLogos: MENUBAR_HARNESS_LOGOS,
+    uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+    t: createMenubarTranslate('en', raw),
+  });
+  expect(view.sources[0]).toMatchObject({ value: '95', fill: 0.95, resetsAtMs: now + 5 * day + 20 * hour });
+  expect(view.routing?.nodes['a:' + source!.id]?.cell).toMatchObject({ value: '95', fill: 0.95, resetsAtMs: now + 5 * day + 20 * hour });
+  expect(buildUsageWidgetSnapshot(view, now, () => null)?.sources[0]).toMatchObject({ value: '95', fill: 0.95, resetsAtMs: now + 5 * day + 20 * hour });
+  expect(view.details[source!.id]?.defaultGroupId).toBe('gemini models');
+  expect(view.details[source!.id]?.groups?.map((g) => [g.label, g.value])).toEqual([
+    ['Gemini', '95%'],
+    ['Claude & GPT', '20%'],
+  ]);
+
+  // A custom route naming both Gemini and Claude rows from the same received Antigravity share
+  // must keep both model pools distinct in pool aggregation regardless of row order (95% + 20% → 58%).
+  const routeRow = (id: string, name: string) => ({
+    model: { id, name },
+    name: 'Google Gemini',
+    logoSvg: '',
+    members: [{ providerId: agyShare.providerId, agentDeviceId: source!.id, name: 'Google Gemini', logoSvg: '', models: [{ id, name }] }],
+  });
+  for (const rowSources of [
+    [routeRow('gemini-4-neon', 'Gemini'), routeRow('claude-4-sonnet', 'Claude')],
+    [routeRow('claude-4-sonnet', 'Claude'), routeRow('gemini-4-neon', 'Gemini')],
+  ]) {
+    const customView = buildMenubarView({
+      nowMs: now,
+      updatedAtMs: now,
+      locale: 'en',
+      moneySymbol: '$',
+      sources: [source!],
+      routes: [{ kind: 'custom', id: 'mix', name: 'Mix', sources: rowSources }],
+      tasks: [],
+      usage: {
+        days: [],
+        scopes: {
+          local: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] },
+          all: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] },
+        },
+      },
+      settings: DEFAULT_MENUBAR_SETTINGS,
+      harnessLogos: MENUBAR_HARNESS_LOGOS,
+      uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+      t: createMenubarTranslate('en', raw),
+    });
+    expect(customView.routing?.nodes['r:mix']?.cell).toMatchObject({ value: '58', fill: 0.58 });
+  }
+
+  // When a shared Antigravity account only has a live Claude & GPT weekly window (Gemini expired),
+  // routing/Providers must keep the fallback Claude reading consistent with flat sources and widgets.
+  const claudeOnlyInsights: ProviderShareInsights = {
+    ...insights,
+    quota: {
+      group: false,
+      partial: false,
+      accounts: [{
+        state: 'ready',
+        updatedAt: now - 60_000,
+        balance: null,
+        windows: [
+          { kind: 'week', remainingPercent: 95, resetsAt: now - 60_000, windowMinutes: 10_080, label: 'Gemini Models · weekly' },
+          { kind: 'week', remainingPercent: 20, resetsAt: now + day + 10 * hour, windowMinutes: 10_080, label: 'Claude and GPT models · weekly' },
+        ],
+      }],
+    },
+  };
+  const claudeOnlySource = sharedSubscription(agyShare, claudeOnlyInsights, now);
+  expect(claudeOnlySource).not.toBeNull();
+  const dummyRoute: MenubarRouteInput = {
+    kind: 'custom',
+    id: 'daily',
+    name: 'Daily',
+    sources: [{ model: { id: 'codex-1', name: 'Codex' }, name: 'Codex', logoSvg: '', members: [{ providerId: 'openai', name: 'Codex', logoSvg: '' }] }],
+  };
+  const fallbackView = buildMenubarView({
+    nowMs: now,
+    updatedAtMs: now,
+    locale: 'en',
+    moneySymbol: '$',
+    sources: [claudeOnlySource!],
+    routes: [dummyRoute],
+    tasks: [],
+    usage: {
+      days: [],
+      scopes: {
+        local: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] },
+        all: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] },
+      },
+    },
+    settings: DEFAULT_MENUBAR_SETTINGS,
+    harnessLogos: MENUBAR_HARNESS_LOGOS,
+    uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+    t: createMenubarTranslate('en', raw),
+  });
+  expect(fallbackView.sources[0]).toMatchObject({ value: '20', fill: 0.2, resetsAtMs: now + day + 10 * hour });
+  expect(fallbackView.routing?.nodes['a:' + claudeOnlySource!.id]?.cell).toMatchObject({ value: '20', fill: 0.2, resetsAtMs: now + day + 10 * hour });
+  expect(buildUsageWidgetSnapshot(fallbackView, now, () => null)?.sources[0]).toMatchObject({ value: '20', fill: 0.2, resetsAtMs: now + day + 10 * hour });
+
+  // Merged auto:antigravity route (local plugin + received shared Antigravity, both with expired
+  // Gemini windows and live Claude & GPT weekly 20%) must match flat sources and widgets instead of
+  // rendering unread "—" cells on the merged leaves.
+  const localClaudeOnlyAgy: MenubarSubscriptionInput = {
+    id: agyShare.providerId,
+    kind: 'subscription',
+    family: 'plugin',
+    providerId: agyShare.providerId,
+    brand: 'Google Gemini',
+    providerName: 'Google Gemini',
+    account: null,
+    plan: null,
+    logoSvg: '',
+    credits: null,
+    creditsUnlimited: false,
+    prepaidUsd: null,
+    windows: [
+      { kind: 'week', label: 'Gemini Models · weekly', displayLabel: 'Gemini Models · weekly', usedPercent: 5, resetsAtMs: now - 60_000, windowMinutes: 10_080 },
+      { kind: 'week', label: 'Claude and GPT models · weekly', displayLabel: 'Claude and GPT models · weekly', usedPercent: 80, resetsAtMs: now + day + 10 * hour, windowMinutes: 10_080 },
+    ],
+    updatedAtMs: now - 60_000,
+  };
+  const mergedAgyRoutes = menubarRouteInputs({
+    sourceRoutes: [{
+      id: 'auto:antigravity',
+      name: 'Google Gemini',
+      strategy: 'expiring',
+      sources: [
+        { providerId: agyShare.providerId },
+        { providerId: agyShare.providerId, agentDeviceId: claudeOnlySource!.id },
+      ],
+    }],
+    routes: [],
+  }, { providers: [], pluginEngines: [], modelName: () => null });
+  const mergedFallbackView = buildMenubarView({
+    nowMs: now,
+    updatedAtMs: now,
+    locale: 'en',
+    moneySymbol: '$',
+    sources: [localClaudeOnlyAgy, claudeOnlySource!],
+    routes: mergedAgyRoutes,
+    tasks: [],
+    usage: {
+      days: [],
+      scopes: {
+        local: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] },
+        all: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] },
+      },
+    },
+    settings: DEFAULT_MENUBAR_SETTINGS,
+    harnessLogos: MENUBAR_HARNESS_LOGOS,
+    uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+    t: createMenubarTranslate('en', raw),
+  });
+  expect(mergedFallbackView.sources.map((item) => ({ value: item.value, fill: item.fill }))).toEqual([
+    { value: '20', fill: 0.2 },
+    { value: '20', fill: 0.2 },
+  ]);
+  expect(buildUsageWidgetSnapshot(mergedFallbackView, now, () => null)?.sources.map((item) => ({
+    value: item.value,
+    fill: item.fill,
+  }))).toEqual([
+    { value: '20', fill: 0.2 },
+    { value: '20', fill: 0.2 },
+  ]);
+  const mergedNode = mergedFallbackView.routing?.nodes['m:auto:antigravity'];
+  expect(mergedNode?.cell).toMatchObject({ value: '20', fill: 0.2, resetsAtMs: now + day + 10 * hour });
+  expect(mergedNode?.childIds.map((id) => ({
+    value: mergedFallbackView.routing?.nodes[id]?.cell.value,
+    fill: mergedFallbackView.routing?.nodes[id]?.cell.fill,
+    resetsAtMs: mergedFallbackView.routing?.nodes[id]?.cell.resetsAtMs,
+  }))).toEqual([
+    { value: '20', fill: 0.2, resetsAtMs: now + day + 10 * hour },
+    { value: '20', fill: 0.2, resetsAtMs: now + day + 10 * hour },
+  ]);
+
+  // Without other routes, an expired-Gemini shared Antigravity source should not spawn an empty routing tree either.
+  const noRoutesFallback = buildMenubarView({
+    nowMs: now,
+    updatedAtMs: now,
+    locale: 'en',
+    moneySymbol: '$',
+    sources: [claudeOnlySource!],
+    tasks: [],
+    usage: {
+      days: [],
+      scopes: {
+        local: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] },
+        all: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] },
+      },
+    },
+    settings: DEFAULT_MENUBAR_SETTINGS,
+    harnessLogos: MENUBAR_HARNESS_LOGOS,
+    uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+    t: createMenubarTranslate('en', raw),
+  });
+  expect(noRoutesFallback.sources[0]).toMatchObject({ value: '20', fill: 0.2, resetsAtMs: now + day + 10 * hour });
+  expect(noRoutesFallback.routing).toBeUndefined();
+
+  // Two live weekly windows (both 5h windows expired) still keep both detail groups and default to Gemini.
+  const twoWeeklyInsights: ProviderShareInsights = {
+    ...insights,
+    quota: {
+      group: false,
+      partial: false,
+      accounts: [{
+        state: 'ready',
+        updatedAt: now - 60_000,
+        balance: null,
+        windows: [
+          { kind: 'session', remainingPercent: 98, resetsAt: now - 60_000, windowMinutes: 300, label: 'Gemini Models · 5h' },
+          { kind: 'week', remainingPercent: 95, resetsAt: now + 5 * day + 20 * hour, windowMinutes: 10_080, label: 'Gemini Models · weekly' },
+          { kind: 'session', remainingPercent: 100, resetsAt: now - 60_000, windowMinutes: 300, label: 'Claude and GPT models · 5h' },
+          { kind: 'week', remainingPercent: 20, resetsAt: now + day + 10 * hour, windowMinutes: 10_080, label: 'Claude and GPT models · weekly' },
+        ],
+      }],
+    },
+  };
+  const twoWeeklySource = sharedSubscription(agyShare, twoWeeklyInsights, now);
+  expect(twoWeeklySource).not.toBeNull();
+  const twoWeeklyView = buildMenubarView({
+    nowMs: now,
+    updatedAtMs: now,
+    locale: 'en',
+    moneySymbol: '$',
+    sources: [twoWeeklySource!],
+    tasks: [],
+    usage: {
+      days: [],
+      scopes: {
+        local: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] },
+        all: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] },
+      },
+    },
+    settings: DEFAULT_MENUBAR_SETTINGS,
+    harnessLogos: MENUBAR_HARNESS_LOGOS,
+    uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+    t: createMenubarTranslate('en', raw),
+  });
+  expect(twoWeeklyView.details[twoWeeklySource!.id]?.defaultGroupId).toBe('gemini models');
+  expect(twoWeeklyView.details[twoWeeklySource!.id]?.groups?.map((g) => [g.label, g.value])).toEqual([
+    ['Gemini', '95%'],
+    ['Claude & GPT', '20%'],
+  ]);
+
+  // Multi-account Antigravity share: prefer an account with a live Gemini weekly window (50%)
+  // over an account whose Gemini week expired and only has a higher Claude/GPT fallback (90%).
+  const mixedAccountsInsights: ProviderShareInsights = {
+    ...insights,
+    quota: {
+      group: true,
+      partial: false,
+      accounts: [
+        {
+          state: 'ready',
+          updatedAt: now - 60_000,
+          balance: null,
+          windows: [
+            { kind: 'week', remainingPercent: 95, resetsAt: now - 60_000, windowMinutes: 10_080, label: 'Gemini Models · weekly' },
+            { kind: 'week', remainingPercent: 90, resetsAt: now + 3 * day, windowMinutes: 10_080, label: 'Claude and GPT models · weekly' },
+          ],
+        },
+        {
+          state: 'ready',
+          updatedAt: now - 30_000,
+          balance: null,
+          windows: [
+            { kind: 'week', remainingPercent: 50, resetsAt: now + 4 * day, windowMinutes: 10_080, label: 'Gemini Models · weekly' },
+            { kind: 'week', remainingPercent: 10, resetsAt: now + 2 * day, windowMinutes: 10_080, label: 'Claude and GPT models · weekly' },
+          ],
+        },
+      ],
+    },
+  };
+  const mixedSource = sharedSubscription(agyShare, mixedAccountsInsights, now);
+  expect(mixedSource).not.toBeNull();
+  const mixedView = buildMenubarView({
+    nowMs: now,
+    updatedAtMs: now,
+    locale: 'en',
+    moneySymbol: '$',
+    sources: [mixedSource!],
+    tasks: [],
+    usage: {
+      days: [],
+      scopes: {
+        local: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] },
+        all: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] },
+      },
+    },
+    settings: DEFAULT_MENUBAR_SETTINGS,
+    harnessLogos: MENUBAR_HARNESS_LOGOS,
+    uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+    t: createMenubarTranslate('en', raw),
+  });
+  expect(mixedView.sources[0]).toMatchObject({ value: '50', fill: 0.5, resetsAtMs: now + 4 * day });
+  expect(buildUsageWidgetSnapshot(mixedView, now, () => null)?.sources[0]).toMatchObject({ value: '50', fill: 0.5, resetsAtMs: now + 4 * day });
 });
 
 function harness() {

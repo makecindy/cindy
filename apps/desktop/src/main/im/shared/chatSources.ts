@@ -6,7 +6,7 @@
  * 企业微信）+ 本机任务记录里机器人用过的群 + 已保存设置的群（由调用方合并）。
  */
 
-import { and, eq, like } from 'drizzle-orm';
+import { and, eq, like, sql } from 'drizzle-orm';
 
 import type { ImChatSettingsChannel } from '../../../shared/imChatSettings.js';
 import { getDbClient } from '../../localDb/client/current.js';
@@ -62,7 +62,8 @@ export async function locallyUsedImChats(channel: ImChatSettingsChannel, botId: 
   const rows = channel === 'feishu'
     ? await db.select({ lane: sessions.feishuOpenId, title: sessions.title }).from(sessions)
       .where(and(eq(sessions.source, 'feishu'), eq(sessions.feishuBotAppId, botId), like(sessions.feishuOpenId, 'g/%')))
-    : await db.select({ lane: sessions.imUserId, title: sessions.title }).from(sessions)
+    // WeCom callbacks identify groups by chatid only. A task title summarizes the task.
+    : await db.select({ lane: sessions.imUserId, title: channel === 'wecom' ? sql<null>`null` : sessions.title }).from(sessions)
       .where(and(eq(sessions.source, channel), eq(sessions.imBotContextId, botId),
         like(sessions.imUserId, channel === 'wecom' ? 'group/%' : 'g/%')));
   const byChat = new Map<string, string | null>();
