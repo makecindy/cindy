@@ -35,6 +35,7 @@ export interface TurnTokenDeltas {
 export interface TurnUsageSegment extends TurnTokenDeltas {
   id?: string;
   model?: string;
+  requestModel?: string;
   modelConfirmed?: boolean;
   priceVariant?: PriceVariant;
   ambiguousPriceVariant?: true;
@@ -70,6 +71,10 @@ export function normalizeTurnUsageSegments(value: unknown): TurnUsageSegment[] {
       continue;
     if (typeof raw.id === 'string' && raw.id) segment.id = raw.id;
     if (typeof raw.model === 'string' && raw.model.trim()) segment.model = raw.model.trim();
+    if (typeof raw.requestModel === 'string') {
+      const requestModel = raw.requestModel.trim();
+      if (requestModel && requestModel.length <= 512) segment.requestModel = requestModel;
+    }
     if (raw.ambiguousPriceVariant === true) segment.ambiguousPriceVariant = true;
     if (typeof raw.modelConfirmed === 'boolean') segment.modelConfirmed = raw.modelConfirmed;
     if (
