@@ -106,6 +106,19 @@ describe('scheduled reply provenance', () => {
     expect(await restarted.read('schedule-B', 'shared-task')).toEqual({ sessionId: 'shared-task', clientId: 'B' });
     await expect(restarted.read('schedule-A', 'different-task')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
   });
+  it('commits a retried editor retarget after an optimistic SQL conflict', async () => {
+    const h = fixture();
+    await withScheduleReplyOrigin({ targetSessionId: 'A', request: { sessionId: 'A', clientId: 'origin-A' } }, async () => {
+      await (await h.store.prepare('schedule', 'A'))();
+    });
+    await h.store.prepare('schedule', 'B');
+    await expect(h.store.read('schedule', 'B')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    const retry = await h.store.prepare('schedule', 'B');
+    await retry();
+    expect(await h.store.read('schedule', 'B')).toBeNull();
+    await expect(h.store.read('schedule', 'A')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+  });
+
   it('blocks an interrupted rebind rather than reusing the old topic', async () => {
     const h = fixture();
     await withScheduleReplyOrigin({ targetSessionId: 'task', request: { sessionId: 'task', clientId: 'A' } }, async () => {

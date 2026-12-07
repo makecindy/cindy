@@ -1918,6 +1918,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         }
         const moved = targetSessionId ? movedTaskRejection(targetSessionId) : null;
         if (moved) {
+          if (filePaths?.length) return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
+            message: 'File handoffs require an existing task on this computer; moved tasks are not supported.' };
           if (!moved.movedTo) return { ok: false, errorCode: moved.errorCode, message: moved.message };
           if (expiresAtMs !== undefined)
             return { ok: false, errorCode: moved.errorCode, message: `${moved.message} expires_at only applies to tasks on this computer.`,

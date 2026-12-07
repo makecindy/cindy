@@ -475,8 +475,9 @@ export interface ImTurnRunner {
   rotateCompanionLane?(
     botContextId: string,
     userId: string,
+    scopeKey?: string,
   ): Promise<'unbound' | 'owner-dm' | 'rotated' | { unavailable: string }>;
-  peekCompanionRouteTarget?(botContextId: string, userId: string): Promise<ImSessionRow | null>;
+  peekCompanionRouteTarget?(botContextId: string, userId: string, scopeKey?: string): Promise<ImSessionRow | null>;
   vendorOptionsForSession(sessionId: string): Record<string, unknown> | undefined;
   getPermissionModes(agentKind: EngineKind, task: {
     sessionId: string;
@@ -757,19 +758,21 @@ export function createTurnRunner(
   async function peekCompanionRouteTarget(
     botContextId: string,
     userId: string,
+    scopeKey?: string,
   ): Promise<ImSessionRow | null> {
-    const target = await resolveCompanionRouteTarget(botContextId, userId, undefined, false);
+    const target = await resolveCompanionRouteTarget(botContextId, userId, scopeKey, false);
     return routeTargetOnly(target)?.row ?? null;
   }
 
   async function rotateCompanionLane(
     botContextId: string,
     userId: string,
+    scopeKey?: string,
   ): Promise<'unbound' | 'owner-dm' | 'rotated' | { unavailable: string }> {
     const companion = deps.companion;
     const botId = companionBotIdFor(botContextId, userId);
     if (!companion || !botId || !adapter.companionLane) return 'unbound';
-    const lane = adapter.companionLane(userId);
+    const lane = adapter.companionLane(userId, scopeKey);
     const settle = (
       target: Awaited<ReturnType<typeof resolveCompanionRouteTarget>>,
       ok: 'owner-dm' | 'rotated',
@@ -780,12 +783,12 @@ export function createTurnRunner(
       return routeTargetOnly(target) ? ok : 'unbound';
     };
     if (lane.kind === 'owner-dm') {
-      return settle(await resolveCompanionRouteTarget(botContextId, userId, undefined, true), 'owner-dm');
+      return settle(await resolveCompanionRouteTarget(botContextId, userId, scopeKey, true), 'owner-dm');
     }
     const routeKey = companionLaneRouteKey(channel, botContextId, lane);
     const archived = channel === 'imessage' ? await companion.archiveLane(routeKey, botId) : await companion.archiveLane(routeKey);
     for (const sessionId of archived) await disposeOneSession(sessionId);
-    return settle(await resolveCompanionRouteTarget(botContextId, userId, undefined, true), 'rotated');
+    return settle(await resolveCompanionRouteTarget(botContextId, userId, scopeKey, true), 'rotated');
   }
 
   function companionUnavailableText(unavailable: CompanionRouteUnavailable): string {
@@ -5693,7 +5696,7 @@ export function createTurnRunner(
         const changesDestination = existing.userId !== userId ||
           ((route?.attached || route?.replyInputBound || route?.nativeChannel) && existing.scopeKey !== route.scopeKey);
         if (changesDestination && (existing.scheduledTranspond || existing.pendingTranspondFinals > 0 ||
-            existing.queue.length > 0 || existing.makerSession.isTurnRunning())) {
+            existing.queue.length > 0 || existing.makerSession.isTurnRunning({ excludePreparingSend: true }))) {
           throw new ChannelReplyUnavailableError();
         }
         existing.replyRequesterIsOwner = undefined;

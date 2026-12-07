@@ -301,7 +301,7 @@ describe('messageHandler !stop routing', () => {
     deliver(makeEvent({ channelName: 'feishu', senderId: 'ou_owner', text,
       replyThread: { rootMessageId: 'om_root', threadId: 'omt_topic' } }));
     await vi.waitFor(() => expect(handleSlashCommand).toHaveBeenCalledTimes(1));
-    expect(handleSlashCommand).toHaveBeenCalledWith(text, expect.anything());
+    expect(handleSlashCommand).toHaveBeenCalledWith(text, expect.objectContaining({ scopeKey: 'om_root' }));
     expect(sendMarkdownText).not.toHaveBeenCalled();
     expect(runAgentTurn).not.toHaveBeenCalled();
   });

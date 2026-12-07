@@ -937,6 +937,19 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     }
   });
 
+  it('excludes only the incoming preparation reservation when switching settled topic routes', () => {
+    const h = makeSessionHarness('reserved-topic-switch');
+    runner.attachSessionOutput(h.session, 'U1', { attached: true, scopeKey: 'topic-A', replyInputBound: true }, 'other-task');
+    vi.mocked(h.session.isTurnRunning).mockImplementation((options) => !options?.excludePreparingSend);
+    expect(() => runner.attachSessionOutput(h.session, 'U1', {
+      attached: true, scopeKey: 'topic-B', replyInputBound: true,
+    }, 'scheduled-followup')).not.toThrow();
+    vi.mocked(h.session.isTurnRunning).mockReturnValue(true);
+    expect(() => runner.attachSessionOutput(h.session, 'U1', {
+      attached: true, scopeKey: 'topic-C', replyInputBound: true,
+    }, 'other-task')).toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+  });
+
   it('rejects topic rebinding while the previous callback output is active', () => {
     const h = makeSessionHarness('two-topics');
     runner.attachSessionOutput(h.session, 'U1', { attached: true, scopeKey: 'topic-A', replyInputBound: true }, 'other-task');

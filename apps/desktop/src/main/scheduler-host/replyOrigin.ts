@@ -39,7 +39,8 @@ export class ScheduleReplyOrigins implements ScheduleReplyOriginPersistence {
         storage.assertCurrent();
         return value;
       });
-      if (raw === null || JSON.parse(raw).targetSessionId === targetSessionId) return async () => {};
+      const current = raw === null ? null : JSON.parse(raw);
+      if (current === null || (current.state === 'active' && current.targetSessionId === targetSessionId)) return async () => {};
     }
     const record = { version: 1, revision: randomUUID(), targetSessionId: targetSessionId ?? null, request: origin?.request ?? null };
     storage.assertCurrent();
