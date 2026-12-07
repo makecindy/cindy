@@ -489,8 +489,8 @@ test('Host bindings mirror the registry families, and the production table binds
     bindings: createHostIpcBindings(STUB_BINDINGS_DEPS, testAssemblyContext()) }));
 });
 
-// Run a probe alongside the production families. Minimal failure: createHostIpcBindings
-// skips the manifest, binds a family with a copy
+// Run a probe family alongside the production manifest through the production
+// factory. Minimal failure: createHostIpcBindings skips the manifest, binds a family with a copy
 // of the ctx main.ts built, or hostIpcResultFields drops or silently overrides manifest fields.
 // Tier: runner, in-process.
 test('createHostIpcBindings serves a manifest family with the ctx main.ts built, and its result fields join the table', { timeout: TEST_TIMEOUT_MS }, async () => {
@@ -505,8 +505,7 @@ test('createHostIpcBindings serves a manifest family with the ctx main.ts built,
       return { 'assembly-probe:get': ([suffix]) => ({ owner: `${given.ownerId()}${suffix}` }) };
     },
   };
-  const manifest = [...HOST_FAMILY_ASSEMBLY, probe];
-  const table = createHostIpcBindings(STUB_BINDINGS_DEPS, ctx, manifest);
+  const table = createHostIpcBindings(STUB_BINDINGS_DEPS, ctx, [...HOST_FAMILY_ASSEMBLY, probe]);
   assert.equal(bound.length, 1);
   assert.equal(bound[0], ctx, 'the family is bound with the very ctx passed in');
   assert.deepEqual(Object.keys(table).sort(),
@@ -514,7 +513,7 @@ test('createHostIpcBindings serves a manifest family with the ctx main.ts built,
   runtime.owner = 'owner-probe-b';
   assert.deepEqual(await table['assembly-probe:get'](['!'], {}), { owner: 'owner-probe-b!' });
 
-  const fields = hostIpcResultFields(manifest);
+  const fields = hostIpcResultFields([...HOST_FAMILY_ASSEMBLY, probe]);
   assert.deepEqual(fields['assembly-probe:get'], probe.resultFields['assembly-probe:get']);
   assert.deepEqual({ ...fields, 'assembly-probe:get': undefined }, { ...HOST_IPC_RESULT_FIELDS, 'assembly-probe:get': undefined });
   const inlineChannel = Object.keys(HOST_IPC_RESULT_FIELDS)[0];

@@ -60,6 +60,10 @@ export interface PortableSocketOptions {
   /** Which directory members to accept from the start (see `AgentNetSocket.restrictPeers`). */
   peerRule?: PeerRule;
   onDirectory?(directory: DeviceView[]): void;
+  /** Fired after the relay WebSocket finishes its authenticated hello handshake (`attempt` starts at 1 since the last connect). */
+  onRelayConnected?(attempt: number): void;
+  /** Fired when a relay WebSocket connection attempt fails (`reason` is a sanitized code, `attempt` starts at 1, `retryMs` is the next retry delay or 0 if not retrying). */
+  onRelayConnectFailed?(reason: string, attempt: number, retryMs: number): void;
   onRelayReplaced?(): void;
   /** The relay connection ended; `serverReason` came from the relay and `localReason` came from this client.
    * Node workers optionally provide the exact connection's credential snapshot for diagnostics, never authorization. */

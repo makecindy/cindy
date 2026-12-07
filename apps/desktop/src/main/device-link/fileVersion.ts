@@ -19,6 +19,17 @@ function fileVersion(absPath: string, stat: Stats, sourceVersion?: string, bytes
     .digest('hex');
 }
 
+export async function readFileBytes(file: FileHandle, size: number): Promise<Buffer> {
+  const bytes = Buffer.alloc(size);
+  let offset = 0;
+  while (offset < bytes.length) {
+    const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
+    if (!bytesRead) throw new Error('FILE_PEER_CHANGED');
+    offset += bytesRead;
+  }
+  return bytes;
+}
+
 /**
  * Small mutable files need content identity: Windows can preserve every stat field
  * across a same-length rewrite, even with bigint timestamps. Keep the work bounded
@@ -30,13 +41,7 @@ export async function readFileVersion(
 ): Promise<{ version: string; bytes?: Buffer }> {
   let bytes: Buffer | undefined;
   if (sourceVersion === undefined && stat.size <= FILE_INLINE_MAX_BYTES) {
-    bytes = Buffer.alloc(stat.size);
-    let offset = 0;
-    while (offset < bytes.length) {
-      const read = await file.read(bytes, offset, bytes.length - offset, offset);
-      if (!read.bytesRead) throw new Error('FILE_PEER_CHANGED');
-      offset += read.bytesRead;
-    }
+    bytes = await readFileBytes(file, stat.size);
     const after = await file.stat();
     if (fileVersion(absPath, stat) !== fileVersion(absPath, after))
       throw new Error('FILE_PEER_CHANGED');

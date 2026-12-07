@@ -532,19 +532,19 @@
 | `git-context:get` | invoke | contract | — | 0 | `git-context/ipc.ts` |
 | `git-context:get-for-session` | invoke | contract | — | 19 | `git-context/ipc.ts` |
 | `git-context:get-for-ssh-draft` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
-| `git-context:github-app:access` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-app:connect` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-app:disconnect` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-app:install` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-app:status` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-app:access` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-app:connect` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-app:disconnect` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-app:install` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-app:status` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
 | `git-context:github-item:resolve` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
 | `git-context:github-read` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
-| `git-context:github-setup:cancel` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-setup:connection` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-setup:start` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-setup:status` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-star:add` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-star:check` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-setup:cancel` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-setup:connection` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-setup:start` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-setup:status` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-star:add` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-star:check` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
 | `git-context:mr-status` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
 | `git-context:pr-refs:list` | invoke | contract | — | 14 | `git-context/ipc.ts` |
 | `git-context:pr-refs:list-all` | invoke | contract | — | 3 | `git-context/ipc.ts` |

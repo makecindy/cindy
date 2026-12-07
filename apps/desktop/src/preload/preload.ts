@@ -746,6 +746,7 @@ const fanOutPluginUpdateConsentHoldsChanged = createIpcFanOut(
   'plugin-market:update-consent-holds-changed',
 );
 const fanOutPluginInstallProgress = createIpcFanOut('plugin-market:install-progress');
+const fanOutPluginSceneRecommendationsChanged = createIpcFanOut('plugin-market:scene-recommendations-changed');
 // #37: release 端检测到 schema drift 时一次性 toast 提示开发者切回 dev 自动修复
 const fanOutSchemaDriftWarning = createIpcFanOut('local-db:schema-drift-warning');
 const fanOutProjectAliasesChanged = createIpcFanOut('local-db:project-aliases:changed');
@@ -2079,6 +2080,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   pluginMarket: {
+    taskRecommendations: (taskId: string): Promise<import('../shared/pluginMarket').TaskPluginRecommendationBatch | null> =>
+      ipcRenderer.invoke('plugin-market:task-recommendations', taskId),
+    muteTaskRecommendation: (taskId: string, pluginId: string): Promise<void> =>
+      ipcRenderer.invoke('plugin-market:mute-task-recommendation', taskId, pluginId),
+    onTaskRecommendationsChanged: (callback: (taskId: unknown, ownerStamp: unknown) => void): (() => void) =>
+      fanOutPluginSceneRecommendationsChanged(payload => {
+        const change = payload as { taskId?: unknown; ownerStamp?: unknown } | null;
+        if (typeof change?.taskId === 'string') callback(change.taskId, change.ownerStamp);
+      }),
     reviewTarget: (request: import('../shared/pluginMarket').PluginReviewTargetRequest): Promise<import('../shared/pluginMarket').PluginReviewTarget> =>
       ipcRenderer.invoke('plugin-market:review-target', request),
     reviews: (target: import('../shared/pluginMarket').PluginReviewTarget, cursor?: string | null): Promise<import('@cindy/plugin-protocol').PluginReviewsPage> =>
@@ -7702,6 +7712,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:chat-server:status'),
       thread: (input: Parameters<import('../shared/botGroupChat').ChatServerApi['thread']>[0]): ReturnType<import('../shared/botGroupChat').ChatServerApi['thread']> =>
         ipcRenderer.invoke('maker:chat-server:thread', input),
+      listThreads: (input: Parameters<NonNullable<import('../shared/botGroupChat').ChatServerApi['listThreads']>>[0]): ReturnType<NonNullable<import('../shared/botGroupChat').ChatServerApi['listThreads']>> =>
+        ipcRenderer.invoke('maker:chat-server:listThreads', input),
       followThread: (input: Parameters<import('../shared/botGroupChat').ChatServerApi['followThread']>[0]): ReturnType<import('../shared/botGroupChat').ChatServerApi['followThread']> =>
         ipcRenderer.invoke('maker:chat-server:followThread', input),
       reply: (input: Parameters<import('../shared/botGroupChat').ChatServerApi['reply']>[0]): ReturnType<import('../shared/botGroupChat').ChatServerApi['reply']> =>

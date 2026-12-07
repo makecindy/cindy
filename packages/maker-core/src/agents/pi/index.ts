@@ -137,6 +137,10 @@ import {
   normalizePiToolForAutoReview,
 } from './auto-review-policy.js';
 import {
+  buildStartupContextFootprint,
+  deriveContextSessionMode,
+} from '../shared/context-footprint.js';
+import {
   controlPiSubagentRuns,
   countPiSubagentRunDirectories,
   isPiSubagentTerminal,
@@ -1738,13 +1742,14 @@ export function piExtraDirsPrompt(
   libraryRoot?: string | null,
 ): string {
   const sections: string[] = [];
-  if (readOnlyDirs.length > 0) {
+  const dedupReadOnly = [...new Set(readOnlyDirs.filter((dir) => dir.trim()))];
+  if (dedupReadOnly.length > 0) {
     // #8812:用户添加的目录恢复列出完整路径(hosted 为供应商端虚拟路径),模型才能定位。
     // 插件 Library 根不进通用目录清单 —— 它的授权映射由每轮 <cindy-library-native-read>
     // 单独下发,维持 #3745 起不把 Library 绝对路径写进本段的约定。
-    const userDirs = [...new Set(
-      typeof libraryRoot === 'string' ? readOnlyDirs.filter((dir) => dir !== libraryRoot) : readOnlyDirs,
-    )];
+    const userDirs = typeof libraryRoot === 'string'
+      ? dedupReadOnly.filter((dir) => dir !== libraryRoot)
+      : dedupReadOnly;
     sections.push(
       '<cindy-extra-reference-directories>',
       'This task can read extra references as read-only. If a plugin library root is authorized as a host-owned extraDir, resolve the latest library:assets/<2>/<hash>/blob.<ext> relative key against that root; do not cache roots across directory changes. Do not modify them.',
@@ -1752,11 +1757,12 @@ export function piExtraDirsPrompt(
       '</cindy-extra-reference-directories>',
     );
   }
-  if (writableDirs.length > 0) {
+  const dedupWritable = [...new Set(writableDirs.filter((dir) => dir.trim()))];
+  if (dedupWritable.length > 0) {
     sections.push(
       '<cindy-extra-writable-directories>',
       'The user explicitly allowed additional writable locations for this task. Stay inside those grants; do not write the plugin library root.',
-      ...writableDirs.map((dir) => `- ${dir}`),
+      ...dedupWritable.map((dir) => `- ${dir}`),
       '</cindy-extra-writable-directories>',
     );
   }
@@ -4055,6 +4061,19 @@ export class PiAgent extends BaseAgent {
       text ? [{ source, text }] : []);
     const appendSections = promptSources.map(({ text }) => text);
     const appendSystemPrompt = appendSections.join('\n\n');
+    this.deps.logger.info('session startup context footprint', {
+      ...buildStartupContextFootprint({
+        engine: 'pi',
+        sessionMode: deriveContextSessionMode({
+          reviewMode,
+          remoteHostId: opts.remoteHostId,
+          isolatedBot: !!isolatedBotProfile(opts.botRuntimeProfile),
+          hostedGuest,
+        }),
+        systemBlocks: promptSourceEntries,
+        mcpServerNames: (mcpBridge?.servers ?? []).map((server) => server.name),
+      }),
+    });
 
     // 远端会话先 resolve 远端 pi 二进制路径(probe;plan-mode 扩展路径 / subagent
     // spawn env 都依赖它)。本地场景即 this.deps.binaryPath,无额外开销。

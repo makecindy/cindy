@@ -5,7 +5,7 @@ import { ghostContentKeys, ghostFallbackDisplayAuthor, ghostPermissionItems, gho
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { resolvePreferredSystemLocale } from '../../shared/locale.js';
 import { RemoteResourceRegistryError, type RemoteResourceProvider } from '../device-link/remoteResourceRegistry.js';
-import { compactIconDataUrlForRemote } from './ghostIconCompaction.js';
+import { compactIconDataUrlForRemote, compactIconDataUrlForRemoteList } from './ghostIconCompaction.js';
 import { mobilePluginConfiguration } from './mobilePluginConfiguration.js';
 import { mobilePluginUsage } from './mobilePluginUsage.js';
 
@@ -103,7 +103,7 @@ export function createPluginResourceProjection(deps: PluginResourceProjection, a
           projectItem(
             g,
             order?.get(installedGhostStoragePart(g)),
-            await compactIconDataUrlForRemote(g.iconDataUrl),
+            await compactIconDataUrlForRemoteList(g.iconDataUrl),
           ),
         ),
       );
