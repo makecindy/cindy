@@ -914,6 +914,22 @@ describe('Cindy 记忆工具:账号级与项目两份之间的路由', () => {
     expect(projectOnly.hits.map((h) => `${h.scope}:${h.filename}`)).toEqual(['project:feedback_repo-alpha.md']);
   });
 
+  it('memory_search preserves the store ranking with and without a scope filter', async () => {
+    await call('memory_write', entry('feedback', 'full', { body: '登录' + '填充内容'.repeat(400) + '缓存' }));
+    await call('memory_write', entry('feedback', 'partial', { title: '登录速查', body: '登录项' }));
+    await call('memory_write', entry('feedback', 'phrase', { scope: 'user', body: '登录 缓存' }));
+
+    const query = '登录 缓存';
+    const scoped = data(await call('memory_search', { query, scope: 'project', limit: 2 })) as unknown as {
+      hits: Array<{ filename: string; score: number }>;
+    };
+    expect(scoped.hits.map((hit) => hit.filename)).toEqual(['feedback_full.md', 'feedback_partial.md']);
+    expect(scoped.hits[0]!.score).toBeGreaterThan(scoped.hits[1]!.score);
+    expect(data(await call('memory_search', { query, limit: 2 }))).toMatchObject({
+      hits: [{ filename: 'feedback_phrase.md' }, { filename: 'feedback_full.md' }],
+    });
+  });
+
   it('冷项目上只读工具与写 user 记忆都不会建空项目目录, 非法文件名仍报 INVALID_PARAMS', async () => {
     const projectDirPath = path.join(root, 'maker-memory', memoryScopeDirName(buildMemoryScopeKey(PROJECT_DIR)));
 

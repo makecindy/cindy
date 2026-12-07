@@ -43,17 +43,30 @@ export function registerMemorySearchTool(registry: MemoryToolRegistry, deps: Mem
         if (type) opts.type = type;
         else opts.excludeTypes = ['digest'];
         if (limit) opts.limit = limit;
-        const all = [];
-        const targetScopes: readonly MemoryScopeName[] = scope
-          ? [scope as MemoryScopeName]
-          : ['project', 'user'];
-        for (const s of targetScopes) {
-          const store = await ctx.open(s, { createIfMissing: false });
-          if (store) for (const hit of await store.search(query, opts)) all.push({ ...hit, scope: s });
-        }
-        // bm25: 越小越相关; 两份各自已排好, 合并后再取前 limit 条。
         const max = limit ?? 10;
-        const hits = all.sort((a, b) => a.score - b.score).slice(0, max);
+        const searchScope = async (target: MemoryScopeName) => {
+          const store = await ctx.open(target, { createIfMissing: false });
+          const results = store ? await store.search(query, opts) : [];
+          return results.map((hit) => ({ ...hit, scope: target }));
+        };
+        const projectHits = scope === 'user' ? [] : await searchScope('project');
+        const userHits = scope === 'project' ? [] : await searchScope('user');
+        const hits: typeof projectHits = [];
+        let projectIndex = 0;
+        let userIndex = 0;
+        while (hits.length < max) {
+          const projectHit = projectHits[projectIndex];
+          const userHit = userHits[userIndex];
+          if (projectHit && (!userHit || projectHit.score <= userHit.score)) {
+            hits.push(projectHit);
+            projectIndex++;
+          } else if (userHit) {
+            hits.push(userHit);
+            userIndex++;
+          } else {
+            break;
+          }
+        }
         let provided: MemoryProviderHit[];
         let truncated = false;
         try {
