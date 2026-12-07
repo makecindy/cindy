@@ -35,6 +35,17 @@ export interface DraftModelPendingInput {
   localWorkdirRestorePending: boolean;
 }
 
+export function shouldApplyControlledDraftMirror<Selection>(
+  deviceId: string | null | undefined,
+  current: { deviceId: string; selection: Selection | null; manual?: boolean } | null,
+  mirrored: Selection | null | undefined,
+): boolean {
+  if (!deviceId || mirrored === undefined) return false;
+  const sameDevice = current?.deviceId === deviceId;
+  if (sameDevice && current.manual) return false;
+  return (sameDevice ? current.selection : null) !== mirrored;
+}
+
 export function resolveDraftModelPending(input: DraftModelPendingInput): boolean {
   if (input.isDeviceLinkDraft) {
     if (input.remoteDraftStatus === 'error' || input.remoteModelListStatus === 'error') {

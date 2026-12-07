@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import { shouldApplyControlledDraftMirror } from '../draftModelPending';
 import { describe, expect, it, vi } from 'vitest';
 import { Schema } from '@tiptap/pm/model';
 import { EditorState } from '@tiptap/pm/state';
@@ -91,8 +92,9 @@ function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && node.initializer && node.name.getText(source) === 'sourcePinnedForRouting') {
     callbacks.sourcePinnedForRouting = node.initializer;
   }
-  if (ts.isVariableDeclaration(node) && node.initializer && node.name.getText(source) === 'controlledPluginMirrorPending') {
-    callbacks.controlledPluginMirrorPending = node.initializer;
+  if (ts.isVariableDeclaration(node) && node.initializer && ts.isIdentifier(node.name)
+    && ['controlledPluginMirrorPending', 'controlledModelGroupMirrorPending'].includes(node.name.text)) {
+    callbacks[node.name.text] = node.initializer;
   }
   if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
     && ['effectiveWtEnabledForDraft', 'wtEffectiveSourceBranch', 'wtSourceReady'].includes(node.name.text)) {
@@ -115,7 +117,7 @@ function visit(node: ts.Node) {
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const name = ts.isIdentifier(node.name) ? node.name.text : '';
-    if (['activePluginEngine', 'handlePermissionModeDidChange', 'handleVendorChange', 'handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareLocalWorkdirModelRestore'].includes(name)) {
+    if (['activePluginEngine', 'handleEffortDidChange', 'handleFastModeChange', 'handlePermissionModeDidChange', 'handleVendorChange', 'handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareLocalWorkdirModelRestore'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
     }
   }
@@ -1066,6 +1068,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
       effectiveDeviceLinkDeviceId: deviceId,
       setRemoteDraftPluginEngine: pluginState,
       setRemoteDraftModelGroup: groupState,
+      shouldApplyControlledDraftMirror,
       dlRuntimeTouchedRef: { current: false },
       mirroredControlledPluginEngine: plugin,
       mirroredControlledModelGroup: group,
@@ -1100,7 +1103,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
     const setRemoteDraftPluginEngine = (update: (previous: MirroredSelection | null) => MirroredSelection | null) => {
       remoteDraftPluginEngine = update(remoteDraftPluginEngine);
     };
-    const bindings = { effectiveDeviceLinkDeviceId: deviceId, dlRuntimeTouchedRef: { current: false }, setRemoteDraftPluginEngine };
+    const bindings = { effectiveDeviceLinkDeviceId: deviceId, dlRuntimeTouchedRef: { current: false }, setRemoteDraftPluginEngine, shouldApplyControlledDraftMirror };
     const applyMirror = (mirroredControlledPluginEngine: PluginEngineSelection) =>
       runInNewContext(executable('mirroredControlledPluginEngine'), { ...bindings, mirroredControlledPluginEngine })();
     const isPending = (mirroredControlledPluginEngine: PluginEngineSelection) =>
@@ -1130,6 +1133,40 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(isPending(refreshed)).toBe(false);
     expect(activeEngine(deviceId)).toMatchObject({ permissionMode: 'bypassPermissions', effort: 'low' });
     expect(activeEngine('other')).toMatchObject({ permissionMode: 'default', effort: 'low' });
+  });
+
+  it.each([
+    ['handleEffortDidChange', 'low'],
+    ['handleFastModeChange', true],
+    ['handlePermissionModeDidChange', 'bypassPermissions'],
+  ] as const)('applies late model defaults after %s without replacing an explicit selection', (handler, value) => {
+    const deviceId = 'host';
+    const bindings = {
+      effectiveDeviceLinkDeviceId: deviceId,
+      isDeviceLinkDraft: true, usesDeviceCatalog: true, sshCodexDraftHostId: null,
+      activePluginEngine: null, localAlternate: null,
+      dlRuntimeTouchedRef: { current: false }, shouldApplyControlledDraftMirror,
+      setDlSel: vi.fn(), pushActiveDraftPref: vi.fn(), setRemoteDraftPermission: vi.fn(),
+    };
+    runInNewContext(executable(handler), bindings)(value);
+    expect(bindings.dlRuntimeTouchedRef.current).toBe(true);
+    for (const [pending, mirror, state, setter, selection] of [
+      ['controlledPluginMirrorPending', 'mirroredControlledPluginEngine', 'remoteDraftPluginEngine', 'setRemoteDraftPluginEngine',
+        { providerId: 'acp-plugin:test:engine', modelId: 'plugin-model' }],
+      ['controlledModelGroupMirrorPending', 'mirroredControlledModelGroup', 'remoteDraftModelGroup', 'setRemoteDraftModelGroup',
+        { type: 'route', id: 'remote-route' }],
+    ] as const) {
+      for (const current of [null, { deviceId, selection: null, manual: true }, { deviceId: 'other', selection: null, manual: true }]) {
+        const explicit = current?.deviceId === deviceId && current.manual;
+        const storeUpdate = vi.fn();
+        const render = { ...bindings, [mirror]: selection, [state]: current, [setter]: storeUpdate };
+        expect(runInNewContext(executable(pending), render)).toBe(!explicit);
+        runInNewContext(executable(mirror), render)();
+        const applied = storeUpdate.mock.lastCall![0](current);
+        expect(applied).toEqual(explicit ? current : { deviceId, selection });
+        expect(runInNewContext(executable(pending), { ...render, [state]: applied })).toBe(false);
+      }
+    }
   });
 
   it('keeps the current page when the user leaves during the remote readiness check', async () => {

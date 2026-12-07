@@ -398,7 +398,7 @@ import {
 import { extractIpcError } from '@/utils/ipcError';
 import { getCachedRemoteSelectedAgentKind, getRemoteDraftEngineConfirmation, rememberRemoteDraftDefaults, forgetRemoteDraftDefaults } from './remoteDraftDefaultsCache';
 import { isRemoteDraftEngineFollowSettled, isRemoteDraftEngineManuallySelected, nextRemoteDraftEngine } from './remoteDraftEngineFollow';
-import { resolveDraftModelPending } from './draftModelPending';
+import { resolveDraftModelPending, shouldApplyControlledDraftMirror } from './draftModelPending';
 import { matchNavigationCommandName, matchWindowSlashCommandName, tryHandleNavigationCommand } from '@/lib/navigationCommands';
 import {
   useAgentCapabilities,
@@ -2763,10 +2763,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
 
   useLayoutEffect(() => {
     const mirrored = mirroredControlledPluginEngine;
-    if (!effectiveDeviceLinkDeviceId || mirrored === undefined || dlRuntimeTouchedRef.current) return;
+    if (!effectiveDeviceLinkDeviceId || mirrored === undefined) return;
     setRemoteDraftPluginEngine((prev) => {
-      if (prev?.deviceId === effectiveDeviceLinkDeviceId && prev.manual) return prev;
-      if ((prev?.deviceId === effectiveDeviceLinkDeviceId ? prev.selection : null) === mirrored) return prev;
+      if (!shouldApplyControlledDraftMirror(effectiveDeviceLinkDeviceId, prev, mirrored)) return prev;
       return mirrored ? { deviceId: effectiveDeviceLinkDeviceId, selection: mirrored } : null;
     });
   }, [effectiveDeviceLinkDeviceId, mirroredControlledPluginEngine]);
@@ -2774,10 +2773,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   // 镜像被控端当前选中的自定义模型组（与本机 draft.modelGroup 隔离，互不覆盖）。
   useLayoutEffect(() => {
     const mirrored = mirroredControlledModelGroup;
-    if (!effectiveDeviceLinkDeviceId || mirrored === undefined || dlRuntimeTouchedRef.current) return;
+    if (!effectiveDeviceLinkDeviceId || mirrored === undefined) return;
     setRemoteDraftModelGroup((prev) => {
-      if (prev?.deviceId === effectiveDeviceLinkDeviceId && prev.manual) return prev;
-      if ((prev?.deviceId === effectiveDeviceLinkDeviceId ? prev.selection : null) === mirrored) return prev;
+      if (!shouldApplyControlledDraftMirror(effectiveDeviceLinkDeviceId, prev, mirrored)) return prev;
       return mirrored ? { deviceId: effectiveDeviceLinkDeviceId, selection: mirrored } : null;
     });
   }, [effectiveDeviceLinkDeviceId, mirroredControlledModelGroup]);
@@ -10256,9 +10254,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     return true;
   })();
 
-  const controlledPluginMirrorPending = !dlRuntimeTouchedRef.current &&
-    !(remoteDraftPluginEngine?.deviceId === effectiveDeviceLinkDeviceId && remoteDraftPluginEngine?.manual) &&
-    mirroredControlledPluginEngine !== undefined && mirroredControlledPluginEngine !== dlPluginEngine;
+  const controlledPluginMirrorPending = shouldApplyControlledDraftMirror(
+    effectiveDeviceLinkDeviceId, remoteDraftPluginEngine, mirroredControlledPluginEngine,
+  );
   const controlledPluginEnginePending = Boolean(
     controlledPluginMirrorPending || (dlPluginEngine &&
       (dlPluginEngine.deviceId
@@ -10270,9 +10268,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         : !controlledPluginCatalogue.settled)),
   );
 
-  const controlledModelGroupMirrorPending = !dlRuntimeTouchedRef.current &&
-    !(remoteDraftModelGroup?.deviceId === effectiveDeviceLinkDeviceId && remoteDraftModelGroup?.manual) &&
-    mirroredControlledModelGroup !== undefined && mirroredControlledModelGroup !== dlModelGroup;
+  const controlledModelGroupMirrorPending = shouldApplyControlledDraftMirror(
+    effectiveDeviceLinkDeviceId, remoteDraftModelGroup, mirroredControlledModelGroup,
+  );
   const controlledModelGroupPending = Boolean(
     modelGroupsBaseAllowed && (controlledModelGroupMirrorPending ||
       (dlModelGroup && !deviceModelGroups.settled && !deviceModelGroups.unsupported)),
