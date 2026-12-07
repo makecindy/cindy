@@ -64,6 +64,7 @@ import type { DeviceProvidersPayload } from '@/device-link/deviceProvidersCache'
 import type { ProviderModelRow } from '@/session/providerModelSections';
 import type { RemoteSession } from '@/session/types';
 import type { NewSessionDraft, SubmitGuardCatalog } from '@/session/newSession';
+import type { RecentWorkspaceOption } from '@/session/newSessionTypes';
 
 const readTextLf = (...args: Parameters<typeof readFileSync>): string =>
   String(readFileSync(...args)).replace(/\r\n/g, '\n');
@@ -1819,6 +1820,22 @@ describe('new session model', () => {
       expect(filterRecentWorkspaceOptions(all, query)).toMatchObject([{ workingDir: '/repo/project-0' }]);
     }
     expect(filterRecentWorkspaceOptions(all, 'missing')).toEqual([]);
+  });
+
+  it('matches saved titles regardless of the locale casing rules', () => {
+    const all: RecentWorkspaceOption[] = [
+      { title: 'ITEM', workingDir: '/repo/portal-app', sessionCount: 1, lastActivityAt: '2026-01-01T00:00:00.000Z' },
+    ];
+    const original = String.prototype.toLocaleLowerCase;
+    String.prototype.toLocaleLowerCase = function toTurkishCasing(this: string) {
+      return this.replaceAll('I', 'ı').toLowerCase();
+    };
+    try {
+      expect(filterRecentWorkspaceOptions(all, 'item')).toHaveLength(1);
+      expect(filterRecentWorkspaceOptions(all, 'ITEM')).toHaveLength(1);
+    } finally {
+      String.prototype.toLocaleLowerCase = original;
+    }
   });
 
   it('matches a Windows host path regardless of the separator the user typed', () => {

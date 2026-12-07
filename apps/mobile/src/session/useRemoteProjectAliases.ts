@@ -62,7 +62,6 @@ export function useRemoteProjectAliasesState(
   }>({ owner: accountGeneration, devices: new Map() });
 
   useEffect(() => {
-    if (status !== 'online') return;
     const ids = JSON.parse(reachableKey) as string[];
     const owner = getMobileAuthOwner();
     let disposed = false;
@@ -176,11 +175,10 @@ export function useRemoteProjectAliasesState(
     }
     const reachable = JSON.parse(reachableKey) as string[];
     const settled =
-      status !== 'online' ||
-      (state.owner === accountGeneration &&
-        reachable.every((id) => state.devices.has(id)));
+      state.owner === accountGeneration &&
+      reachable.every((id) => state.devices.has(id));
     return { aliases, settled };
-  }, [state, accountGeneration, idsKey, reachableKey, status]);
+  }, [state, accountGeneration, idsKey, reachableKey]);
 }
 
 export function useRemoteProjectAliases(

@@ -563,7 +563,7 @@ export function filterRecentWorkspaceOptions(
   const normalized = query.trim();
   const matches = normalized
     ? workspaces.filter((workspace) =>
-        workspace.title.toLocaleLowerCase().includes(normalized.toLocaleLowerCase())
+        workspace.title.toLowerCase().includes(normalized.toLowerCase())
         || workspacePathMatchesQuery(workspace.workingDir, normalized))
     : workspaces;
   return matches.slice(0, limit === undefined ? matches.length : Math.max(0, limit));

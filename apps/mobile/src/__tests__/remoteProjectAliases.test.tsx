@@ -188,17 +188,10 @@ it('reports unsettled until every reachable device has been read once', async ()
   await act(async () => resolve(rows('Portal')));
   expect(settledView).toBe(true);
 });
-it('settles while the link is offline and reads after reconnecting', async () => {
+it('reads aliases over a retained path while the link is globally offline', async () => {
   h.context.status = 'offline';
-  await act(async () => root.render(createElement(SettledProbe)));
-  expect(settledView).toBe(true);
-  expect(h.invoke).not.toHaveBeenCalled();
-  let resolve!: (rows: unknown) => void;
-  h.invoke.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
-  h.context.status = 'online';
-  await act(async () => root.render(createElement(SettledProbe)));
-  expect(settledView).toBe(false);
-  await act(async () => resolve(rows('Portal')));
+  await act(async () => root.render(createElement(SnapshotProbe)));
+  expect(remoteProjectAlias(view, 'a', '/repo/app')).toBe('Portal');
   expect(settledView).toBe(true);
 });
 it('treats an unreachable device as settled instead of blocking the search', async () => {
