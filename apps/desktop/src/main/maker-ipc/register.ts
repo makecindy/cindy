@@ -147,6 +147,7 @@ import { requirePluginSessionView } from '../mcp-apps/pluginSession.js';
 import { markSessionNeedsAttention } from '../appBadgeService.js';
 import { createPluginBackgroundTaskHandlers, revealAllPluginHiddenTasks } from './pluginHiddenTasks.js';
 import { setSessionHidden } from '../localDb/ipc/sessionHidden.js';
+import { findLatestTodoWriteRowForReconcile } from '../localDb/agentHandoffHistory.js';
 import { isSessionHiddenSync, isSessionNotificationsMutedSync } from '../localDb/sessionFlagRegistry.js';
 import { notifyAgentIslandBotGroupChanged } from '../localDb/agentIslandSessionPatch.js';
 import { ghostDeclaresHiddenTasks } from '../../shared/ghost.js';
@@ -23250,13 +23251,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (openSteps.length === 0 && snapshot.state !== 'interrupted') return null;
           return { note: buildPlanReconcileNote({ openSteps, totalSteps: snapshot.plan.length }) };
         }
-        // Pi harness 没有引擎计划快照管道(TodoWrite 不写 codexPlanState),退回
-        // 通用扫描兜底,与 IM/hook runner 同一条 summarizeOpenPlan 路径(maker-shared
-        // 本来就认 TodoWrite)。只服务 pi 会话：claude 引擎自带 TodoWrite 使用间隔
-        // 提醒,不必承担每次发送的扫描成本。扫描与快照读同一个 FIFO key,不会读到
-        // 上一条回复尚未落库的行。
+        // Pi harness 没有引擎计划快照管道(TodoWrite 不写 codexPlanState),直接取
+        // 最新一条 TodoWrite 行做对账,与 IM/hook runner 同一条 summarizeOpenPlan
+        // 路径(maker-shared 本来就认 TodoWrite)。只服务 pi 会话：claude 引擎自带
+        // TodoWrite 使用间隔提醒,不必承担每次发送的查询成本。TodoWrite 每次提交
+        // 完整清单,单行自含计划全貌——不做 1000 行窗口扫描,长会话里较早的建单
+        // 行不会被截掉(未完成计划被静默遗忘的 P2)。查询与快照读同一个 FIFO key,
+        // 不会读到上一条回复尚未落库的行。
         if (row?.agentKind !== 'pi') return null;
-        const summary = summarizeOpenPlan(await listMessagesForAgentHandoff(sessionId, 1000));
+        const planRow = await findLatestTodoWriteRowForReconcile(sessionId);
+        const summary = planRow ? summarizeOpenPlan([planRow]) : null;
         return summary ? { note: buildPlanReconcileNote(summary) } : null;
       }),
     consumeSealedPlanReconcileNote: (sessionId, turnId) =>
