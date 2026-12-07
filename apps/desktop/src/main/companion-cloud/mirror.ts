@@ -196,6 +196,12 @@ export function createCompanionMirror(deps: {
    * the room with it; given the reply's visible text. Absent keeps replies text only.
    */
   replyAttachments?: (botId: string, sessionId: string, row: CompanionMirrorRow, text: string) => Promise<CompanionMirrorAttachment[]>;
+  /**
+   * "Cloud can't read" mode (issue #15885): false stops every syncBot pass — no chat text,
+   * attachments or backfill reaches the room. The cursor stays, so re-enabling catches up.
+   * ensureRoom still works (live direct-room messages and skill files keep using it).
+   */
+  contentSync?: () => boolean;
   log?: CompanionLog;
 }) {
   async function ensureRoom(botId: string, actorId: string, name: string): Promise<string> {
@@ -321,6 +327,7 @@ export function createCompanionMirror(deps: {
 
   /** One bounded pass; `drain` (before a hand-over) keeps paging until the backlog is empty. */
   async function syncBot(botId: string, actorId: string, name: string, options: { drain?: boolean } = {}): Promise<void> {
+    if (deps.contentSync && !deps.contentSync()) return;
     const sessionId = await deps.canonicalSession(botId);
     if (!sessionId) return;
     const roomId = await ensureRoom(botId, actorId, name);

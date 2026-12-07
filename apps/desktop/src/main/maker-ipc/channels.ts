@@ -898,6 +898,9 @@ export const MAKER_INVOKE = {
   /** A file of the companion's room, brought to this computer (works while its home is offline). */
   COMPANION_CLOUD_ATTACHMENT: 'maker:companion-cloud:attachment',
   COMPANION_CLOUD_DISMISS_NOTICES: 'maker:companion-cloud:dismiss-notices',
+  /** "Cloud can't read" mode (issue #15885): read/write whether the mirror uploads chat content. */
+  COMPANION_CLOUD_CONTENT_MIRROR: 'maker:companion-cloud:content-mirror',
+  COMPANION_CLOUD_CONTENT_MIRROR_SET: 'maker:companion-cloud:content-mirror:set',
   /** Local copy of an avatar from another computer or the cloud (looked up first, optionally fetched). */
   COMPANION_AVATAR_RESOLVE: 'maker:companion-avatar:resolve',
 } as const;

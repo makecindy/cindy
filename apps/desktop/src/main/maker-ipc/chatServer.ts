@@ -77,6 +77,7 @@ import { createThreadProjection, isShareableThreadReply, threadPreviewAttachment
 import { companionSnapshot, registerCompanionHomes } from '../companion-cloud/homes.js';
 import { publishCompanionActorProfile, readCompanionActorProfile } from '../companion-cloud/actorProfile.js';
 import { startCompanionCloud, type CompanionCloudRuntime } from '../companion-cloud/runtime.js';
+import { contentMirrorSettingsStore } from '../companion-cloud/contentMirrorSettings.js';
 import { settleBounded, settledValues } from './chatTaskAttachments.js';
 import { createChatHistory, type ChatHistory } from '@cindy/maker-shared/chat-history';
 import { createOthersReadOverlay, isReadByOthers, parseReadReceiptFrame, projectMessageReaders } from '@cindy/maker-shared/chat-read-receipts';
@@ -1223,6 +1224,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     companionSelf = self;
     companion ??= startCompanionCloud({ api, backgroundMirror: { api: backgroundApi, check: backgroundGate.check }, backgroundIdentity: { api: workApi, isDeferred: error => error instanceof WorkRequestDeferred },
       host, endpoint: config.baseUrl, humanActorId: selfId, selfDeviceId: self, current, log: deps.log,
+      // "Cloud can't read" mode (issue #15885): the owner can keep chat text out of the cloud room.
+      contentMirror: () => contentMirrorSettingsStore().read().contentMirrorEnabled,
       transcript: deps.chatHistoryStore ? async (roomId, actorId, refresh) => {
         // Keep message-time ordering for imported history, but reuse covered pages after delta sync.
         const cache = history()!;
