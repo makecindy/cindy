@@ -1,15 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：经真实 createRemoteDesktopThumbnailHandler、encodeThumbnailImage 与
- *   createInboundDispatch 入口，验证缩略帧分辨率/字节上限、未开启/锁屏/防窥遮罩/缺权限零像素泄露、
- *   抓帧中途锁屏 TOCTOU 零像素泄露，以及共享任务访客与供应商分享受邀者均被严格拒绝。
- * - Bug／规则依据：docs/dev-rules/protocol-compatibility/remote-desktop-thumbnail-wall.md 与
- *   同账号隔离红线（严禁向共享访客与供应商分享受邀者开放）。
- * - 现有覆盖缺口：新增宿主缩略图通道处理器与 dispatch 同账号门禁，既有 remote-desktop 单测未覆盖。
- * - 最小失败输入：4K 源图编码超 80 KiB、locked/privacy-covered/disabled 时触发 captureDisplay、
- *   抓帧完成前切锁屏仍返回 dataBase64、sharedTaskPeer 或 providerShareGuestPeer 调用缩略图通道放行。
- * - tier：unit（纯进程内依赖注入，无真实 Electron 窗口或网络）。
- */
 import { describe, expect, it, vi } from 'vitest';
 import {
   DeviceLinkClient,
@@ -214,7 +202,6 @@ describe('createRemoteDesktopThumbnailHandler', () => {
   });
 
   it('fails closed with zero pixels when lock state or screen permission is unknown, or permission/sensitive-handoff changes mid-capture', async () => {
-    // 1) Unknown lock state pre-capture -> unavailable, never captures.
     const captureOnUnknownLock = vi.fn(async () => ({
       image: fakeImage(640, 360, 0.05),
       displayId: '1',
@@ -237,7 +224,6 @@ describe('createRemoteDesktopThumbnailHandler', () => {
     expect('dataBase64' in unknownLockRes).toBe(false);
     expect(captureOnUnknownLock).not.toHaveBeenCalled();
 
-    // 2) Active password handoff pre-capture -> sensitive-handoff, zero pixels.
     const captureOnSensitive = vi.fn(async () => ({
       image: fakeImage(640, 360, 0.05),
       displayId: '1',
@@ -270,7 +256,6 @@ describe('createRemoteDesktopThumbnailHandler', () => {
     });
     expect(captureOnSensitive).not.toHaveBeenCalled();
 
-    // 3) Mid-capture permission revocation & mid-capture sensitive handoff both discard pixels.
     let permission: 'granted' | 'missing' = 'granted';
     let sensitiveNow = false;
     const midCaptureHandler = createRemoteDesktopThumbnailHandler({
@@ -312,7 +297,6 @@ describe('createRemoteDesktopThumbnailHandler', () => {
   });
 
   it('discards captured pixels when privacy cover, sensitive handoff, peer revocation, or lease epoch changes during the final async probe', async () => {
-    // 1) Privacy cover flips on while awaiting the final readScreenPermission() probe after capture.
     let privacyCovered = false;
     let captureDone = false;
     const privacyDuringFinalProbe = createRemoteDesktopThumbnailHandler({
@@ -337,7 +321,6 @@ describe('createRemoteDesktopThumbnailHandler', () => {
     expect(res1.status).toBe('privacy-covered');
     expect('dataBase64' in res1).toBe(false);
 
-    // 2) Sensitive password handoff activates while awaiting the final readLockState() probe after capture.
     let sensitiveActive = false;
     let captureDone2 = false;
     const sensitiveDuringFinalProbe = createRemoteDesktopThumbnailHandler({
@@ -367,7 +350,6 @@ describe('createRemoteDesktopThumbnailHandler', () => {
     expect(res2.status).toBe('sensitive-handoff');
     expect('dataBase64' in res2).toBe(false);
 
-    // 3) Session/capture epoch changes while awaiting the final probe -> discards frame with unavailable.
     let epoch = 'desktop:1:0';
     let captureDone3 = false;
     const epochChangedHandler = createRemoteDesktopThumbnailHandler({
@@ -396,9 +378,6 @@ describe('createRemoteDesktopThumbnailHandler', () => {
     expect(res3.status).toBe('unavailable');
     expect('dataBase64' in res3).toBe(false);
 
-    // 4) Privacy/away cover turns ON and back OFF completely inside await captureDisplay():
-    // instantaneous isPrivacyCovered() is false before & after, yet monotonic cover epoch
-    // advanced so the frame is discarded with zero pixels.
     resetLocalPrivacyScreenPresenceForTests();
     const coverOwner = {};
     try {
@@ -414,7 +393,6 @@ describe('createRemoteDesktopThumbnailHandler', () => {
         readCaptureEpoch: () => `desktop:0:0:${getLocalPrivacyScreenEpoch()}`,
         captureDisplay: async () => {
           const originEpoch = `desktop:0:0:${getLocalPrivacyScreenEpoch()}`;
-          // Cover turns on AND turns back off while native capture is in flight.
           setLocalPrivacyScreenActive(coverOwner, true);
           setLocalPrivacyScreenActive(coverOwner, false);
           expect(isLocalPrivacyScreenActive()).toBe(false);
@@ -621,12 +599,9 @@ describe('dispatch same-account gate for thumbnail channel', () => {
     };
     const unwire = dispatch.wireInboundDispatch(client as never);
     try {
-      // Establish peer link first so inbound invoke is accepted.
       onFrame({ kind: 'link-open', src: 'own-laptop-1', id: 'lo-1', payload: { protocolVersion: 1 } });
       await flushAsync();
 
-      // Attempt 1: host is unlocked -> captures ok+pixels, but transport throws BACKPRESSURE.
-      // Pixel response must NOT enter outbox or dedup cache.
       onFrame({
         kind: 'invoke',
         src: 'own-laptop-1',
@@ -637,15 +612,12 @@ describe('dispatch same-account gate for thumbnail channel', () => {
       expect(requestRemoteDesktopThumbnail).toHaveBeenCalledTimes(1);
       expect(delivered).toHaveLength(0);
 
-      // Host now locks and backpressure clears. Flushing the outbox must NOT replay the old pixels.
       locked = true;
       simulateBackpressure = false;
       dispatch.flushRemoteInvokeResultOutboxOnReconnect();
       await flushAsync();
       expect(delivered).toHaveLength(0);
 
-      // Attempt 2: controller retries the EXACT SAME requestId after host locked.
-      // Must re-invoke host gate (not serve dedup cache) and return locked with ZERO pixels.
       onFrame({
         kind: 'invoke',
         src: 'own-laptop-1',
@@ -689,7 +661,6 @@ describe('dispatch same-account gate for thumbnail channel', () => {
       now: () => Date.UTC(2026, 11, 3, 10, 0, 0),
     });
 
-    // Unregistered `ok` pixel objects fail closed; non-`ok` metadata passes.
     expect(authorizeRemoteDesktopThumbnailSend({ status: 'ok', dataBase64: 'forged' })).toBe(false);
     expect(authorizeRemoteDesktopThumbnailSend({ status: 'locked' })).toBe(true);
 
@@ -793,7 +764,6 @@ describe('dispatch same-account gate for thumbnail channel', () => {
       });
       await vi.advanceTimersByTimeAsync(0);
 
-      // Establish reliable link from own-laptop-1.
       pushInbound({
         v: PROTOCOL_VERSION,
         kind: 'link-open',
@@ -833,7 +803,6 @@ describe('dispatch same-account gate for thumbnail channel', () => {
       await vi.advanceTimersByTimeAsync(0);
       sent.length = 0;
 
-      // Live invoke over the reliable stream: pixel reply leaves the wire once; controller drops it (no ACK).
       for (const frame of encodeReliableFrames(
         {
           v: PROTOCOL_VERSION,
@@ -856,13 +825,11 @@ describe('dispatch same-account gate for thumbnail channel', () => {
       expect(firstSent).toHaveLength(1);
       expect(JSON.stringify(firstSent[0])).toContain('dataBase64');
 
-      // Flip privacy cover ON and advance capture epoch before retry fires.
       privacyCovered = true;
       captureEpoch = 'desktop:0:0:1';
       sent.length = 0;
       await vi.advanceTimersByTimeAsync(1_500);
 
-      // Reliable queue MUST NOT retransmit pixel frames — only payload-free transport-skip.
       expect(sent.some((e) => JSON.stringify(e).includes('dataBase64'))).toBe(false);
       expect(
         sent.some((e) => {

@@ -1,20 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：验证独立守护进程的 DeviceLinkEdge 通过真实 WebSocket 连接
- *   Device Link relay 时的握手上线、link-open 鉴权（放行 / toggle-off / revoked）、
- *   REMOTE_INVOKE_ALLOWLIST 校验（白名单路由到 Cindy 上游、非白名单报 CHANNEL_NOT_ALLOWED、
- *   禁用/撤销报 REMOTE_DISABLED/ACCESS_REVOKED）、远程桌面通道本地执行（即使上游 Cindy 升级断连），
- *   以及 transport-timeout / relay 短暂断连不踢掉活跃远程桌面会话（signalingContinuity），
- *   并行 Agent-Net + 旧版 relay 兼容双通道与加密隔离，动态上游能力协商与断连复核，
- *   以及经守护进程桥接的出站链路/RPC/推送与 presence 转发。
- * - Bug／规则依据：docs/remote-daemon-architecture.md & packages/device-link/src/allowlist.ts。
- * - 现有覆盖缺口：DeviceLinkEdge 的真实 relay 协议帧路由、双通道兼容、上游能力协商、
- *   以及出站双向转发此前缺少独立单测。
- * - 最小失败输入：relay 下发非白名单 channel 或 revoked 控制端发 invoke 若未拦截即越权；
- *   Agent-Net 模式下旧版对端或出站控制若被截断/错路由、或能力在无升级断桥后未重置即破坏接管契约。
- *   大于旧版传输单帧预算的业务结果必须返回小型错误，不能让控制端等到超时。
- * - tier：unit（本地 loopback 0 端口 WS relay + 内存假适配器，无 sleep，运行 < 1s）。
- */
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -245,8 +228,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       getToken: async () => 'test-relay-token',
       deviceName: 'MacBook-Pro',
     });
-    // A single relay WebSocket keeps connection-wide timeout recovery; only
-    // Agent-Net's independently reliable peer streams opt into peer isolation.
     const relayUnderlay = (edge.client as unknown as {
       opts?: { reliablePeerTransport?: () => boolean };
     }).opts?.reliablePeerTransport;
@@ -257,7 +238,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     const hello = await helloPromise;
     expect((hello.payload as { deviceName?: string }).deviceName).toBe('MacBook-Pro');
 
-    // Wait for hello-ack processing via status callback.
     await new Promise<void>((resolve) => {
       if (daemon!.getStatus().deviceLinkConnected) return resolve();
       const off = edge!.client.onStatusChange((s) => {
@@ -270,7 +250,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     expect(daemon.getStatus().deviceLinkConnected).toBe(true);
     expect(daemon.getStatus().selfDeviceId).toBe('daemon-dev-1');
 
-    // 1. Authorized link-open -> link-accept.
     const acceptPromise = relay.nextFrame((e) => e.kind === 'link-accept');
     relay.sendToDaemon({
       v: PROTOCOL_VERSION,
@@ -288,7 +267,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     const accept = await acceptPromise;
     expect(accept.dst).toBe('viewer-iphone');
 
-    // 2. Disallowed channel -> CHANNEL_NOT_ALLOWED.
     const blockedPromise = relay.nextFrame((e) => e.kind === 'invoke-result' && e.id === 'inv-bad');
     relay.sendToDaemon({
       v: PROTOCOL_VERSION,
@@ -302,7 +280,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     expect((blocked.payload as { ok: boolean; error?: { code: string } }).ok).toBe(false);
     expect((blocked.payload as { error?: { code: string } }).error?.code).toBe('CHANNEL_NOT_ALLOWED');
 
-    // 3. Allowlisted business channel -> routed to attached Cindy Desktop upstream.
     const bizPromise = relay.nextFrame((e) => e.kind === 'invoke-result' && e.id === 'inv-biz');
     relay.sendToDaemon({
       v: PROTOCOL_VERSION,
@@ -318,7 +295,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       result: { ok: true, from: 'desktop-upstream', channel: MACHINE_STATUS_CHANNEL },
     });
 
-    // 4. Remote desktop start -> handled locally in daemon and survives Desktop disconnect!
     const rdStartPromise = relay.nextFrame((e) => e.kind === 'invoke-result' && e.id === 'inv-rd-start');
     relay.sendToDaemon({
       v: PROTOCOL_VERSION,
@@ -340,7 +316,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     desktop.disconnect();
     await new Promise((r) => setImmediate(r));
 
-    // Heartbeat over relay still succeeds while Desktop is completely disconnected!
     const rdHbPromise = relay.nextFrame((e) => e.kind === 'invoke-result' && e.id === 'inv-rd-hb');
     relay.sendToDaemon({
       v: PROTOCOL_VERSION,
@@ -354,7 +329,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     expect(rdHb.ok).toBe(true);
     expect(rdHb.result.controlling).toBe(true);
 
-    // 5. transport-timeout link-close must NOT terminate the active remote desktop lease!
     relay.sendToDaemon({
       v: PROTOCOL_VERSION,
       kind: 'link-close',
@@ -365,7 +339,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     await new Promise((r) => setImmediate(r));
     expect(daemon.remoteDesktop.hasActiveSession()).toBe(true);
 
-    // 6. Revoked peer is denied on link-open (link-close: revoked) and on invoke (ACCESS_REVOKED)!
     await daemon.updateSettings({ revokedControllers: ['bad-peer'] });
     const revokedOpenClose = relay.nextFrame(
       (e) => e.kind === 'link-close' && e.dst === 'bad-peer',
@@ -406,7 +379,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     expect(revokedRes.error?.code).toBe('ACCESS_REVOKED');
     await daemon.updateSettings({ revokedControllers: ['bad-peer'] });
 
-    // 7. Explicit peer link-close ends the remote desktop session cleanly.
     relay.sendToDaemon({
       v: PROTOCOL_VERSION,
       kind: 'link-close',
@@ -414,7 +386,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       dst: 'daemon-dev-1',
       payload: { reason: 'user-closed' },
     });
-    // Allow event loop microtask turn to process frame.
     await new Promise((r) => setImmediate(r));
     expect(daemon.remoteDesktop.hasActiveSession()).toBe(false);
   });
@@ -528,7 +499,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       expect(edge!.getLegacyConnection()?.getStatus()).toBe('online');
     });
 
-    // 1. Agent-Net peer opens and invokes on primary transport.
     const anAccept = agentNetSock.nextSent((e) => e.kind === 'link-accept' && e.dst === 'agentnet-peer');
     agentNetSock.deliver({
       v: PROTOCOL_VERSION,
@@ -556,7 +526,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       result: { servedFor: 'agentnet-peer', channel: MACHINE_STATUS_CHANNEL },
     });
 
-    // 2. Simultaneously, non-Agent-Net legacy phone opens, invokes, and receives push over legacy WS relay!
     const legAccept = relay.nextFrame((e) => e.kind === 'link-accept' && e.dst === 'legacy-phone');
     relay.sendToDaemon({
       v: PROTOCOL_VERSION,
@@ -586,8 +555,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     edge.sendPush('legacy-phone', 'sessions:changed', { count: 1 });
     expect((await legPush).payload).toEqual({ channel: 'sessions:changed', payload: { count: 1 } });
 
-    // Phone notifications ride the relay connection (one transport, no duplicates),
-    // even while Agent-Net is the primary.
     const notifyFrame = relay.nextFrame((e) => e.kind === 'notify');
     expect(edge.sendNotify({
       notificationId: 'notify-dual',
@@ -599,7 +566,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     expect((await notifyFrame).payload).toMatchObject({ notificationId: 'notify-dual' });
     expect(agentNetSock.sent.some((e) => e.kind === 'notify')).toBe(false);
 
-    // 3. Agent-Net-capable peer attempting business invoke on legacy WS is rejected (Encrypted transport required).
     const probeAccept = relay.nextFrame((e) => e.kind === 'link-accept' && e.dst === 'an-over-legacy');
     relay.sendToDaemon({
       v: PROTOCOL_VERSION,
@@ -632,7 +598,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
 
     edge.stop();
 
-    // 4. Encrypted-only mode (`fallbackToRelayWs: false`) must never open a legacy WS socket.
     const legacyWsSpy = vi.fn();
     const encSock = new DualFakeAgentNetSocket();
     edge = new DeviceLinkEdge({
@@ -658,14 +623,11 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
     expect(edge.getLegacyConnection()).toBeNull();
     expect(legacyWsSpy).not.toHaveBeenCalled();
-    // Agent-Net-only still multiplexes per-peer reliable streams: retry
-    // exhaustion must reset the stalled peer, not close the whole node.
     const agentNetUnderlay = (edge.client as unknown as {
       opts?: { reliablePeerTransport?: () => boolean };
     }).opts?.reliablePeerTransport;
     expect(agentNetUnderlay?.()).toBe(true);
 
-    // With no relay connection, notifications use the Agent-Net primary.
     expect(edge.sendNotify({
       notificationId: 'notify-enc',
       category: 'session-done',
@@ -743,7 +705,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       });
       expect(((await rdStart).payload as { ok: boolean }).ok).toBe(true);
 
-      // During an app upgrade, existing links stay open while a new link-open advertises [].
       desktop.prepareForAppUpgrade('2.1.0');
       await new Promise((r) => setImmediate(r));
       desktop.disconnect();
@@ -752,8 +713,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       const upgradeAccept = await openPeer('during-upgrade-peer', 'open-during-upgrade');
       expect(upgradeAccept.capabilities).toEqual([]);
 
-      // Reattach with reduced capabilities (without history-view-v1): biz-peer is reset with transport-timeout,
-      // while rd-peer (holding an active remote desktop session) is preserved!
       const bizReset = relay.nextFrame(
         (e) => e.kind === 'link-close' && e.dst === 'biz-peer',
       );
@@ -813,7 +772,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
 
     try {
-      // 1. Outbound openLink -> relay receives link-open, responds link-accept.
       const outOpenFrame = relay.nextFrame((e) => e.kind === 'link-open' && e.dst === 'remote-mac');
       const openPromise = desktop.openOutboundLink('remote-mac', {
         controllerName: 'Controller-Mac',
@@ -833,7 +791,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       const accepted = await openPromise;
       expect(accepted.capabilities).toEqual([DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1]);
 
-      // 2. Outbound allowlisted invoke -> relay receives invoke, responds invoke-result.
       const outInvFrame = relay.nextFrame((e) => e.kind === 'invoke' && e.dst === 'remote-mac');
       const invPromise = desktop.invokeOutbound('remote-mac', { channel: MACHINE_STATUS_CHANNEL, args: [] });
       const sentInv = await outInvFrame;
@@ -847,12 +804,10 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       });
       expect(await invPromise).toEqual({ ok: true, result: { cpu: 12 } });
 
-      // 3. Outbound disallowed channel -> rejected locally with CHANNEL_NOT_ALLOWED.
       await expect(
         desktop.invokeOutbound('remote-mac', { channel: 'shell:open-path', args: ['/etc/passwd'] }),
       ).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
 
-      // 4. Incoming presence, push, and link-close frames propagate to Desktop callbacks.
       relay.sendToDaemon({
         v: PROTOCOL_VERSION,
         kind: 'presence-changed',
@@ -883,7 +838,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
         expect(closes).toEqual([{ srcDeviceId: 'remote-mac', reason: 'user' }]);
       });
 
-      // 4b. Phone notifications forwarded over the bridge reach the daemon edge and relay.
       const notifyFrame = relay.nextFrame((e) => e.kind === 'notify');
       expect(desktop.sendNotify({
         notificationId: 'notify-bridge',
@@ -894,12 +848,10 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       })).toBe(true);
       expect((await notifyFrame).payload).toMatchObject({ notificationId: 'notify-bridge' });
 
-      // 5. Outbound closeLink -> relay receives link-close.
       const outCloseFrame = relay.nextFrame((e) => e.kind === 'link-close' && e.dst === 'remote-mac');
       desktop.closeOutboundLink('remote-mac', 'user');
       expect((await outCloseFrame).payload).toEqual({ reason: 'user' });
 
-      // 6. Bridge disconnect rejects in-flight outbound requests immediately with NOT_CONNECTED.
       const pending = desktop.openOutboundLink('slow-peer', {
         controllerName: 'Controller-Mac',
         protocolVersion: PROTOCOL_VERSION,
@@ -913,15 +865,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：经真实 `DeviceLinkEdge` + `RemoteDaemonServer` + `RemoteDaemonBridgeClient` 委托链路，
-  //   在上游 `onInvoke` 返回合成 JPEG 像素的夹具下，验证同账号缩略图请求在正常、撤权、访客、发送背压与断链重连后
-  //   均不会触发抓屏、不会让任何合成像素进入桥接/中继/可靠 pending 队列，且回包均为无像素 `unavailable` 或明确错误码；
-  //   同时验证即便直接调用 `bridgeClient.handleInvoke` 返回合成像素，跨进程桥接层也会在发送前剥离为无像素 `unavailable`。
-  // - Bug／规则依据：PR #15383 合入 #15119 后复审指出，独立守护进程委托路径经异步桥接与普通可靠队列发包，无法在最终写帧前同步复核隐私授权。
-  // - 现有覆盖缺口：此前无测试覆盖 `DeviceLinkEdge` / `RemoteDaemonServer` / `RemoteDaemonBridgeClient` 对 `REMOTE_DESKTOP_THUMBNAIL_CHANNEL` 的 fail-closed 边界。
-  // - 最小失败输入：向 `DeviceLinkEdge` 发 `REMOTE_DESKTOP_THUMBNAIL_CHANNEL` 请求且上游 `onInvoke` 返回合成 JPEG 帧。
-  // - tier：unit（本地 loopback WS relay + 内存假适配器）。
   it('fails closed without queueing or leaking thumbnail pixels across daemon edge, revocation, backpressure, reconnect, and bridge handoff', async () => {
     const SYNTHETIC_JPEG = 'SYNTHETIC_DAEMON_EDGE_THUMBNAIL_JPEG_BASE64';
     const syntheticPixelReply = {
@@ -967,7 +910,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     await transport.nextFrame((env) => env.kind === 'hello');
     await waitOnline();
 
-    // 1. Authorized same-account controller -> pixel-free unavailable, zero upstream invoke.
     const openReliableLink = async (requestId: string): Promise<string> => {
       const acceptPromise = transport.nextFrame((env) => env.kind === 'link-accept' && env.dst === 'ctrl-thumb');
       transport.sendToDaemon({
@@ -1030,14 +972,12 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     expect(JSON.stringify(reply1)).not.toContain(SYNTHETIC_JPEG);
     expect(onInvoke).not.toHaveBeenCalled();
 
-    // 2. Scoped guest peer -> CHANNEL_NOT_ALLOWED, zero pixels, zero upstream invoke.
     const guestId = sharedTaskGuestPeer('task-1', 'member-1', 'guest-1');
     await expect(
       server.routeInboundInvoke(guestId, REMOTE_DESKTOP_THUMBNAIL_CHANNEL, thumbReq),
     ).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
     expect(onInvoke).not.toHaveBeenCalled();
 
-    // 3. Revoked controller -> ACCESS_REVOKED, zero pixels, zero upstream invoke.
     await server.updateSettings({ revokedControllers: ['ctrl-thumb'] });
     const revokedReplyPromise = transport.nextFrame((env) => env.kind === 'invoke-result' && env.id === 'thumb-revoked');
     for (const frame of encodeReliableFrames(
@@ -1058,8 +998,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     expect(revokedReply).toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
     expect(JSON.stringify(revokedReply)).not.toContain(SYNTHETIC_JPEG);
 
-    // 4a. Real freshly-full reliable queue BACKPRESSURE -> deferred fallback is retained and the ORIGINAL
-    // requestId (`thumb-bp`) is delivered once an ACK frees queue capacity, with zero pixels anywhere.
     await server.updateSettings({ revokedControllers: [] });
     const peerTransport = (running.client as unknown as {
       peerTransport: Map<string, {
@@ -1090,7 +1028,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     expect(JSON.stringify(Array.from(peerTransport.pending.values()))).not.toContain(SYNTHETIC_JPEG);
     expect(JSON.stringify(Array.from(peerTransport.deferredEphemeralFallbacks!.values()))).not.toContain(SYNTHETIC_JPEG);
 
-    // Controller ACKs the saturated queue -> ORIGINAL `thumb-bp` pixel-free unavailable is emitted on wire.
     const bpReplyPromise = transport.nextFrame((env) => env.kind === 'invoke-result' && env.id === 'thumb-bp');
     transport.sendToDaemon({
       v: PROTOCOL_VERSION,
@@ -1110,8 +1047,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     expect(JSON.stringify(bpReply)).not.toContain(SYNTHETIC_JPEG);
     expect(peerTransport.deferredEphemeralFallbacks?.size ?? 0).toBe(0);
 
-    // 4b. Un-ACKed discardable push + shared socket BACKPRESSURE + relay disconnect & reconnect ->
-    // replayPending drops stale push and delivers the ORIGINAL deferred `thumb-bp-reconnect` unavailable without any new ACK or pixels.
     transport.sendToDaemon({
       v: PROTOCOL_VERSION,
       kind: 'push',
@@ -1176,7 +1111,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     expect(peerTransport.deferredEphemeralFallbacks?.size ?? 0).toBe(0);
     expect(onInvoke).not.toHaveBeenCalled();
 
-    // 5. Defense-in-depth: even direct bridgeClient.handleInvoke strips synthetic pixels before crossing IPC.
     const bridgeSent: unknown[] = [];
     const bridgeInternal = desktop as unknown as {
       send: (msg: unknown) => void;
@@ -1198,16 +1132,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     expect(JSON.stringify(bridgeSent)).not.toContain(SYNTHETIC_JPEG);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：真实 RemoteDaemonServer + RemoteDaemonBridgeClient + DeviceLinkEdge + MockRelay，
-  //   直调生产 openOutboundLink / invokeOutbound，观测到达 relay 的真实远端帧。
-  // - 规则/Bug 依据：Review #14634 (6193109919) P2：启用独立守护进程后，队列等待发送槽位或冷链路建链期间插件被撤权，
-  //   守护进程必须在出队派发前向桌面复验调用授权（无法复验时 fail-closed 拒绝），不得再发出远端目录或建链帧。
-  // - 现有覆盖缺口：此前 deviceLinkEdge.test.ts 与 remoteInvokeSendGuard.test.ts 仅覆盖普通透传或内嵌 client 路径，
-  //   未覆盖独立守护进程队列等待撤权、冷链路建链撤权及旧守护进程缺少复验能力时的 fail-closed。
-  // - 最小失败输入：12 个并发 maker:provider:list 占满远端发送槽位后，第 13 个带 preSend 的目录请求入队期间撤权；
-  //   旧实现在出队时不会复验 preSend，会向 relay 发出第 13 个 invoke 帧。
-  // - tier：integration（真实本地 loopback WS 守护进程桥接 + 真实 DeviceLinkClient 调度器 + 模拟 relay）。
   it('re-verifies outbound preSend on daemon dequeue/openLink and fails closed when daemon lacks capability', async () => {
     relay = await createLoopbackRelay();
     const daemonRoot = path.join(tmpRoot, 'outbound-presend');
@@ -1238,7 +1162,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
 
     try {
-      // 1. Cold-link openOutboundLink revoked before daemon dispatch -> rejected with zero link-open frames on relay.
       let openChecks = 0;
       let coldAuthorized = true;
       const coldOpenFrames: Envelope[] = [];
@@ -1259,7 +1182,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
             preSend: () => {
               openChecks += 1;
               if (openChecks === 1) {
-                // Passes desktop handoff, then revokes before daemon pre-send verification runs.
                 coldAuthorized = false;
                 return;
               }
@@ -1271,8 +1193,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       expect(openChecks).toBe(2);
       expect(coldOpenFrames).toHaveLength(0);
 
-      // 2. Establish link to remote-mac, fill all 4 background invokeScheduler slots (`MAX_BACKGROUND_ACTIVE = 4`),
-      //    then enqueue a 5th `maker:provider:list` read with `preSend` and revoke authorization before a slot frees up.
       const outOpenFrame = relay.nextFrame((e) => e.kind === 'link-open' && e.dst === 'remote-mac');
       const openPromise = desktop.openOutboundLink('remote-mac', {
         controllerName: 'Controller-Mac',
@@ -1317,7 +1237,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       await fillSlotsDone;
       expect(sentInvokes).toHaveLength(4);
 
-      // Enqueue the 5th request with preSend; it passes desktop handoff and parks in daemon's InvokeScheduler.
       let queuedAuthorized = true;
       let queuedChecks = 0;
       const extraFrame = relay.nextFrame((e) => e.kind === 'invoke' && e.dst === 'remote-mac');
@@ -1337,12 +1256,10 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
         },
       );
 
-      // Wait until the daemon has actually received and enqueued the 5th request in InvokeScheduler.
       await vi.waitFor(() => expect(invokeSpy).toHaveBeenCalledTimes(1));
       expect(queuedChecks).toBe(1);
       expect(leakedExtraFrame).toBe(false);
 
-      // Revoke plugin authorization while queued, then finish the 4 occupying requests so the 5th dequeues.
       queuedAuthorized = false;
       for (const frame of sentInvokes) {
         relay.sendToDaemon({
@@ -1360,7 +1277,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       expect(queuedChecks).toBe(2);
       expect(leakedExtraFrame).toBe(false);
 
-      // 3. Fail closed when connected to an older daemon that does not advertise outboundPreSendCheck.
       const legacyTmp = path.join(tmpRoot, 'legacy-daemon-presend');
       await fs.mkdir(legacyTmp, { recursive: true });
       const { WebSocketServer } = await import('ws');
@@ -1449,15 +1365,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：真实 RemoteDaemonServer + RemoteDaemonBridgeClient + DeviceLinkEdge（带签名中继 peerChallenge）+ loopback relay，
-  //   直调生产 openOutboundLink，验证签名认证延迟发送（flushRelayChallenge）与 LINK_OPEN_LOST 补发前均重新向桌面核对插件授权。
-  // - 规则/Bug 依据：Review #14634 (6193563105) P2：此前 openLink 首次异步校验后只存同步 WS 连接检查，延迟发送或补发建链帧时
-  //   桌面仍在线但插件已撤权会被漏放行。
-  // - 现有覆盖缺口：此前守护进程集成测试仅覆盖普通中继冷建链与调度队列，未覆盖签名中继延迟发送与 LINK_OPEN_LOST 补发边界。
-  // - 最小失败输入：1) peerChallenge='needed' 期间撤权再完成挑战；2) 首次 link-open 发出后撤权再触发 LINK_OPEN_LOST；
-  //   旧代码会在两处继续向 relay 发出 link-open。
-  // - tier：integration（真实 loopback WS 桥接 + 真实 DeviceLinkClient 签名认证队列与重发状态机）。
   it('re-verifies desktop preSend before signed-relay deferred link-open flush and LINK_OPEN_LOST resend', async () => {
     relay = await createLoopbackRelay();
     const daemonRoot = path.join(tmpRoot, 'outbound-presend-deferred');
@@ -1501,7 +1408,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     });
     await desktop.connect();
 
-    // 1. Signed-relay challenge defers link-open; plugin is revoked while Desktop WS stays online before challenge completes.
     peerStates.set('signed-peer', 'needed');
     const signedOpenFrames: Envelope[] = [];
     void relay.nextFrame((e) => e.kind === 'link-open' && e.dst === 'signed-peer')
@@ -1525,12 +1431,10 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
         },
       },
     );
-    // Wait until link-open passed initial desktop + daemon checks and parked in relayChallenges (probe emitted).
     await challengeProbe;
     expect(signedChecks).toBe(2);
     expect(signedOpenFrames).toHaveLength(0);
 
-    // Revoke plugin while Desktop stays connected, then complete peer challenge to trigger flushRelayChallenge.
     signedAuthorized = false;
     peerStates.set('signed-peer', 'ready');
     relay.sendToDaemon({
@@ -1546,7 +1450,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     expect(signedChecks).toBe(3);
     expect(signedOpenFrames).toHaveLength(0);
 
-    // 2. LINK_OPEN_LOST resend: initial link-open sent, plugin revoked before resend -> cancelled with zero resent frames.
     peerStates.set('lost-peer', 'ready');
     const firstLostOpen = relay.nextFrame((e) => e.kind === 'link-open' && e.dst === 'lost-peer');
     let lostAuthorized = true;
@@ -1582,7 +1485,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     expect(lostChecks).toBe(3);
     expect(resentFrames).toHaveLength(0);
 
-    // 3. Control: when authorization stays valid on LINK_OPEN_LOST, resend re-checks and succeeds on link-accept.
     peerStates.set('ok-resend-peer', 'ready');
     const firstOkOpen = relay.nextFrame((e) => e.kind === 'link-open' && e.dst === 'ok-resend-peer');
     let okChecks = 0;
@@ -1616,17 +1518,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     await expect(okPending).resolves.toMatchObject({ appVersion: '2.0.0' });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：真实 RemoteDaemonServer + RemoteDaemonBridgeClient + DeviceLinkEdge（带签名中继 peerChallenge）
-  //   与已协商 reliable-transport-v1 的对端链路，直调生产 invokeOutbound 发送 maker:provider:list：
-  //   验证入队在可靠待发队列等待签名挑战的目录 invoke 在首次物理写出前会复核桌面 preSendAsync：
-  //   若等待期间撤权，请求以 PLUGIN_REVOKED 失败、不发任何业务帧、且该 seq 以 transport-skip 退休不卡后续流；
-  //   若仍获授权，则在同条可靠流上按序发出业务帧并收到可靠 invoke-result。
-  // - 规则/Bug 依据：Review #14634 (6193809984) P1：此前 reliable 队列的 retryPending/sendReliableFrames 仅检查签名会话与过期，
-  //   未在未写出可靠请求首次物理写出前复核 preSend/preSendAsync。
-  // - 现有覆盖缺口：此前守护进程集成测试仅覆盖未协商可靠传输的认证队列建链帧，未覆盖可靠传输队列里等待 peerChallenge 的目录 invoke。
-  // - 最小失败输入：可靠链路就绪后将 peerChallenge 切回 needed，目录 invoke 入 reliable pending 期间撤权，完成挑战后旧代码会直接写出业务帧。
-  // - tier：integration（真实 loopback WS 桥接 + 真实可靠传输与签名认证状态机）。
   it('re-verifies desktop preSend before first wire write of reliable-transport queued directory invokes', async () => {
     relay = await createLoopbackRelay();
     const daemonRoot = path.join(tmpRoot, 'outbound-presend-reliable');
@@ -1670,7 +1561,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     });
     await desktop.connect();
 
-    // 1. Negotiate a real reliable-transport-v1 outbound link with 'reliable-peer'.
     const openFramePromise = relay.nextFrame((e) => e.kind === 'link-open' && e.dst === 'reliable-peer');
     const opening = desktop.openOutboundLink(
       'reliable-peer',
@@ -1698,7 +1588,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     });
     await expect(opening).resolves.toMatchObject({ transportStreamId: 'stream-reliable-presend-1' });
 
-    // 2. Peer challenge reverts to 'needed': directory invoke queues unsent in reliable peer.pending.
     peerStates.set('reliable-peer', 'needed');
     const firstProbe = relay.nextFrame(
       (e) => e.kind === 'push' && e.dst === 'reliable-peer'
@@ -1729,7 +1618,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     expect(revokedChecks).toBe(2);
     expect(seq1Frames).toHaveLength(0);
 
-    // Revoke plugin while Desktop WS stays connected, then complete peer challenge.
     revokedAuthorized = false;
     peerStates.set('reliable-peer', 'ready');
     relay.sendToDaemon({
@@ -1744,7 +1632,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     await expect(revokedInvoke).rejects.toThrow('PLUGIN_REVOKED');
     expect(revokedChecks).toBe(3);
 
-    // Reliable seq=1 must have been retired with a transport-skip placeholder, never a business invoke.
     const seq1Wire = await seq1SkipPromise;
     const seq1Parsed = parseTransportPayload(seq1Wire.payload);
     expect(seq1Parsed).not.toBeNull();
@@ -1752,8 +1639,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     expect(isTransportSkipPayload(seq1Inner)).toBe(true);
     expect(seq1Frames).toHaveLength(1);
 
-    // 3. Control: while still authorized on the SAME reliable stream, a queued directory invoke
-    //    re-verifies desktop preSend, sends seq=2 business invoke, and resolves cleanly.
     peerStates.set('reliable-peer', 'needed');
     const secondProbe = relay.nextFrame(
       (e) => e.kind === 'push' && e.dst === 'reliable-peer'
@@ -1792,7 +1677,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     const seq2Inner = decodeTransportJson(seq2Parsed!.data, seq2Parsed!.meta.segment?.totalBytes) as { channel?: string };
     expect(seq2Inner.channel).toBe('maker:provider:list');
 
-    // Answer with a reliable invoke-result on the peer's stream.
     const replyFrames = encodeReliableFrames(
       {
         v: PROTOCOL_VERSION,

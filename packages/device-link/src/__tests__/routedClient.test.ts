@@ -1,13 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果:`RoutedDeviceLinkClient` —— Desktop 与 Mobile 唯一的连接入口,断言每帧实际写进哪条
- *   socket、host 收到哪些帧、两条连接断开时对方的状态。
- * - Bug/规则依据:docs/self-hosted-relay-plan.md §7(跨账号帧走官方中转、同账号帧不能借这条连接绕过自建中转)、
- *   docs/dev-rules/remote-and-mobile-adaptation.md 故障半径三问。
- * - 现有覆盖缺口:新增路由层;client.test.ts 只覆盖单连接。
- * - 最小失败输入:见各用例(官方线路误开第二条连接、同账号 invoke 进入业务层、中转移除设备连带停掉官方连接)。
- * - tier:unit,fake WebSocket,无真实等待。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeviceLinkClient, type DeviceLinkClientOptions, type WsLike } from '../client.js';
 import { RoutedDeviceLinkClient } from '../routedClient.js';
@@ -96,11 +86,6 @@ async function onlineSelfHosted() {
 describe('RoutedDeviceLinkClient', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
-  // PR #9937: Host history bases subscribe to the routed facade, not its inner
-  // clients. Existing routing tests did not observe inbound release events.
-  // Minimal regression: kick an old controller on the compatibility connection.
-  // Unit, fake sockets; also cover primary, cross-account, late resource pins,
-  // timeout retention and observer disposal without touching another peer.
   it('forwards inbound releases from every connection and disposes late subscriptions', async () => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
@@ -130,9 +115,6 @@ describe('RoutedDeviceLinkClient', () => {
     expect(released).toEqual(peers);
     retire(); client.stop();
   });
-  // Official V2 must not open two V1 sockets with the same physical identity:
-  // they would continuously evict each other. Existing tests use distinct origins.
-  // Unit, fake socket; observable routing includes old and new scoped resources.
   it('shares the official compatibility socket between legacy devices and old scoped resources', async () => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({ getWsUrl: () => url, getToken: async () => 'unit-token',
@@ -150,7 +132,6 @@ describe('RoutedDeviceLinkClient', () => {
     client.registerScopedConnection({ kind: 'shared-task', resourceId: 'new-task' }, 'primary');
     expect(client.connectionFor(sharedTaskHostPeer('new-task', 'host-device'))).toBe(client);
     expect(client.connectionFor(SHARED_PEER)).toBe(compatibility);
-    // Releasing a mistaken primary pin restores compatibility routing instead of retiring the resource.
     const mistaken = { kind: 'provider-share' as const, resourceId: 'legacy-v1' };
     const guestPeer = providerShareGuestPeer('legacy-v1', 'm1', 'guest');
     const received: Envelope[] = [];
@@ -171,10 +152,6 @@ describe('RoutedDeviceLinkClient', () => {
     expect(received).toHaveLength(1);
     client.stop();
   });
-  // V2 self-hosted parity: a resource pin overrides the official V1 route.
-  // Existing tests only know static account-wide routes. Minimal failure: two
-  // tasks with separate relays, registered after observers/start; a retired pin
-  // must fail closed. Unit tier, fake sockets, no real waits.
   it('pins scoped resources independently, joins late events and never falls back after retirement', async () => {
     const h = await onlineSelfHosted();
     const received: Envelope[] = [];
@@ -206,11 +183,10 @@ describe('RoutedDeviceLinkClient', () => {
     expect(received.filter(frame => frame.kind === 'push')).toHaveLength(1);
     h.socketTo(RELAY).close(4410); h.socketTo(OFFICIAL).close(4410); await h.tick();
     expect(h.client.getStatus()).toBe('stopped');
-    expect(h.client.hasOnlineConnection()).toBe(true); // Private task B still supports foreground recovery.
+    expect(h.client.hasOnlineConnection()).toBe(true);
     retireB(); expect(h.client.hasOnlineConnection()).toBe(false);
     h.client.stop();
   });
-  // A directory outage is not permission to send business data in cleartext; only an authenticated peer handshake can select V1.
   it.each([false, true])('probes only the link handshake and chooses the peer\'s confirmed transport (V2=%s)', async (newer) => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
@@ -243,8 +219,6 @@ describe('RoutedDeviceLinkClient', () => {
     expect(legacy.sent.some((f) => f.kind === 'invoke')).toBe(!newer);
     client.stop();
   });
-  // #15726: a mixed-version peer advertised V2 before first enrollment, then restarted with V2 off.
-  // The controller stays running. Its next business read needs a fresh handshake with that peer.
   it.each(['inbound', 'outbound'])('renegotiates an unsigned %s V2 hint after the peer returns to Device Link', async (direction) => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
@@ -298,8 +272,6 @@ describe('RoutedDeviceLinkClient', () => {
       await expect(read).resolves.toMatchObject({ ok: true, result: ['session'] });
     } finally { client.stop(); }
   });
-  // 2026-11-17: a peer probed during its restart attests the newer transport before it is reachable there; the host opens the link
-  // on its own channel to that peer (Agent-Net sessions) instead of queueing a link-open frame on the main connection.
   it('lets the host re-open a peer that prefers the main connection on its own channel, or fall back to the main connection', async () => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
@@ -340,8 +312,6 @@ describe('RoutedDeviceLinkClient', () => {
     expect(seen).toEqual(['restarting-peer', 'other-peer']);
     client.stop();
   });
-  // 2026-11-17 audit: presence arriving on the compatibility socket never reached the host, so phones without the newer
-  // transport and older Desktops no longer updated online/allow-control live while it was on.
   it('marks a legacy-only phone offline when its connection drops and leaves primary presence alone', async () => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
@@ -362,7 +332,6 @@ describe('RoutedDeviceLinkClient', () => {
     const presence = (socket: FakeWs, deviceId: string, online: boolean, busy = false) => socket.push({ v: PROTOCOL_VERSION,
       kind: 'presence-changed', payload: { deviceId, online, busy, deviceName: deviceId, platform: 'test', appVersion: '1', lastSeenAt: 1,
         remoteControlEnabled: true } });
-    // A phone only the compatibility socket knows.
     presence(legacy, 'phone', true);
     presence(primary, 'desktop', true, true);
     presence(legacy, 'desktop', false);
@@ -370,7 +339,6 @@ describe('RoutedDeviceLinkClient', () => {
     legacy.close(1006); await vi.advanceTimersByTimeAsync(1);
     expect(seen).toEqual(['phone:true:false', 'desktop:true:true', 'phone:false:false']);
     client.stop();
-    // Compatibility connection not running (the newer transport off): exactly the main connection's presence.
     compatibility = false; sockets.length = 0; seen.length = 0;
     client.start(); await vi.advanceTimersByTimeAsync(1);
     const mainOnly = sockets.find((s) => s.url === 'ws://v2-node')!;
@@ -380,8 +348,6 @@ describe('RoutedDeviceLinkClient', () => {
     expect(seen).toEqual(['desktop:false:false', 'desktop:true:true']);
     client.stop();
   });
-  // 2026-11-20 真机：手机换网时连 Agent-Net 主连接一起重建，所有会话被关掉、从头再连，约 12 秒才恢复（Device Link 1.8 秒）。
-  // 失效后果：keepPrimary 不生效时主连接被换掉（第二条 v2 socket）；兼容连接不重建时它停在已失效的线路上。
   it.each([true, false])('restarts the compatibility connection after a network change and the main one only without keepPrimary (%s)', async (keepPrimary) => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
@@ -402,7 +368,6 @@ describe('RoutedDeviceLinkClient', () => {
     expect(client.getStatus()).toBe(keepPrimary ? 'online' : 'connecting');
     client.stop();
   });
-  // 2026-11-17：Node Host 没有单独的跨账号连接，兼容连接的 401 没人听，令牌一直不刷新、手机一直连不上它，状态里也看不到原因。
   it('reports a problem of the compatibility connection on its own, and leaves the main connection clear', async () => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
@@ -451,13 +416,6 @@ describe('RoutedDeviceLinkClient', () => {
     client.stop();
   });
 
-  // 2026-11-17: a Desktop slept overnight; after wake a peer carried by the
-  // compatibility connection stayed "offline" in the UI for 40+ minutes while its
-  // invokes succeeded. Only the primary's presence reached the host, so the
-  // compatibility relay's real online presence for that peer was dropped and the
-  // host had to rely on a directory REST read that failed at wake. Presence must
-  // come from the connection that actually carries the peer; the primary's view of
-  // such a peer is not authoritative, and peers on the primary are unaffected.
   it('reports each peer\'s presence from the connection that carries it', async () => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
@@ -477,10 +435,10 @@ describe('RoutedDeviceLinkClient', () => {
       kind: 'presence-changed', payload: { deviceId, deviceName: deviceId, online, remoteControlEnabled: online,
         platform: 'darwin', appVersion: '1', busy: false, lastSeenAt: 1 } });
 
-    presence(primary, 'old-device', false); // the primary has no route to it: not authoritative
+    presence(primary, 'old-device', false);
     presence(legacy, 'old-device', true);
     presence(primary, 'new-device', true);
-    presence(legacy, 'new-device', false); // carried by the primary: the compatibility view is ignored
+    presence(legacy, 'new-device', false);
     expect(seen).toEqual(['old-device:true', 'new-device:true']);
 
     off();
@@ -489,10 +447,6 @@ describe('RoutedDeviceLinkClient', () => {
     client.stop();
   });
 
-  // PR #11052 review: the compatibility relay can report a peer online before the
-  // route to it is known (the Agent-Net roster arrives later). That presence must be
-  // handed over once the route is decided, and again after the primary reconnects,
-  // because the host clears its presence view on every primary disconnect.
   it('hands over presence that arrived before the peer\'s route was known', async () => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
@@ -556,8 +510,6 @@ describe('RoutedDeviceLinkClient', () => {
     h.client.stop();
   });
 
-  // New read channel must negotiate support, stay on the selected self-hosted route,
-  // and return the host result without exposing it to the official connection.
   it('negotiates GitHub reads and completes them on the self-hosted relay', async () => {
     const h = await onlineSelfHosted();
     const peer = 'same-account-device';
@@ -570,7 +522,6 @@ describe('RoutedDeviceLinkClient', () => {
     socket.push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: request.id, src: peer,
       payload: { appVersion: '1', allowlistHash: 'hash', capabilities: ['github-read-v1'] } });
     await opening;
-    // 远程连接拓扑:路由客户端的快照经基类读自建中转那条连接;这里的对端没声明可靠传输,是 legacy 链路,不算拓扑里的链路。
     expect(h.client.getPeerLinkSnapshots()).toEqual([]);
     expect(h.client.getRelayRttMs()).toBeNull();
     const result = h.client.invoke(peer, payload);
@@ -754,7 +705,6 @@ describe('RoutedDeviceLinkClient', () => {
     });
     await vi.advanceTimersByTimeAsync(1);
 
-    // Probed legacy link must be closed immediately so its direct-link negotiator stops.
     expect(legacy.sent.some((frame) => frame.kind === 'link-close' && frame.dst === 'mac-1')).toBe(true);
     const primaryOpen = primary.sent.find((frame) => frame.kind === 'link-open' && frame.dst === 'mac-1')!;
     expect(primaryOpen).toBeDefined();
@@ -770,14 +720,6 @@ describe('RoutedDeviceLinkClient', () => {
     client.stop();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：生产 `RoutedDeviceLinkClient` 处理瞬态像素回复（`ephemeral: true` + `authorizeSend` + `fallbackPayload`），
-  //   断言底层 socket 实际写出的线缆帧与连接打开记录。
-  // - Bug／规则依据：PR #15383 评审指出，当主连接底层为异步排队型 socket（`asyncQueuedSend: true`，如 AgentNetWorkerSocket）时，
-  //   必须在入队前就返回无像素 `unavailable`，同时保留「仅使用 Agent-Net」的传输策略；受支持的同步直写连接则在授权时出图、等待期间撤权时零像素。
-  // - 现有覆盖缺口：已有 routedClient 测试未覆盖 `asyncQueuedSend` 能力门控与 `ephemeral` 像素回包在同步/异步连接下的行为差异。
-  // - 最小失败输入：向主连接（`asyncQueuedSend: true`）与兼容直写连接分别投递合成 JPEG 缩略图回复，并覆盖等待期撤权与仅 Agent-Net 策略。
-  // - tier：unit（fake WebSocket + fake timers，无真实网络等待）。
   it('enforces ephemeral pixel send capability across RoutedDeviceLinkClient primary async-queued and supported direct sockets', async () => {
     const SYNTHETIC_JPEG = 'SYNTHETIC_JPEG_PIXELS_ROUTED_BASE64';
     const pixelPayload = {
@@ -789,7 +731,6 @@ describe('RoutedDeviceLinkClient', () => {
       result: { version: 1, status: 'unavailable', capturedAt: '2026-12-03T00:00:00.000Z' },
     };
 
-    // 1) "Agent-Net only" policy: primary is async-queued (`asyncQueuedSend: true`), legacy disabled.
     const onlyEncryptedSockets: FakeWs[] = [];
     let legacyCreateCalls = 0;
     const onlyEncryptedClient = new RoutedDeviceLinkClient(
@@ -836,8 +777,6 @@ describe('RoutedDeviceLinkClient', () => {
     expect(asyncFallback?.payload).toEqual(fallbackPayload);
     onlyEncryptedClient.stop();
 
-    // 2) Supported synchronous direct socket (legacy compatibility connection):
-    //    authorized sends synthetic JPEG; revoking before or while waiting emits ZERO pixels.
     const hybridSockets: FakeWs[] = [];
     const hybridClient = new RoutedDeviceLinkClient(
       {
@@ -877,7 +816,6 @@ describe('RoutedDeviceLinkClient', () => {
     await vi.advanceTimersByTimeAsync(1);
     legacyDirect.sent.length = 0;
 
-    // 2a) Authorized reply on supported legacy direct socket emits synthetic JPEG.
     legacyDirect.push({ v: PROTOCOL_VERSION, kind: 'invoke', id: 'req-direct-ok', src: 'legacy-peer', dst: 'dev-self', payload: { channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL, args: [] } });
     expect(inboundRequests.some((f) => f.id === 'req-direct-ok')).toBe(true);
     hybridClient.sendInvokeResult('legacy-peer', 'req-direct-ok', pixelPayload, {
@@ -888,7 +826,6 @@ describe('RoutedDeviceLinkClient', () => {
     const okFrame = legacyDirect.sent.find((frame) => frame.kind === 'invoke-result' && frame.id === 'req-direct-ok');
     expect(okFrame?.payload).toEqual(pixelPayload);
 
-    // 2b) Revoked before send (e.g. privacy cover / OS lock during capture) emits ZERO pixels and pixel-free unavailable.
     legacyDirect.sent.length = 0;
     legacyDirect.push({ v: PROTOCOL_VERSION, kind: 'invoke', id: 'req-direct-revoked', src: 'legacy-peer', dst: 'dev-self', payload: { channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL, args: [] } });
     let authorized = true;
@@ -902,8 +839,6 @@ describe('RoutedDeviceLinkClient', () => {
     const revokedFrame = legacyDirect.sent.find((frame) => frame.kind === 'invoke-result' && frame.id === 'req-direct-revoked');
     expect(revokedFrame?.payload).toEqual(fallbackPayload);
 
-    // 2c) Waiting on an unready reliable link on the direct socket: ephemeral pixels are never queued
-    //     for delayed release; revoking while waiting emits ZERO pixels after link recovery.
     const legacyConn = hybridClient.legacyConnection()!;
     const legacyPeerMap = (legacyConn as unknown as {
       peerTransport: Map<string, { reliable: boolean; sendPhase: string; streamId: string; nextSeq: number; pending: Map<number, { envelope: Envelope }> }>;
@@ -941,7 +876,6 @@ describe('RoutedDeviceLinkClient', () => {
     expect(
       Array.from(legacyPeerState.pending.values()).some((entry) => JSON.stringify(entry.envelope).includes(SYNTHETIC_JPEG)),
     ).toBe(false);
-    // Revoke authorization while the link is waiting and verify zero pixels leave the wire.
     waitAuthorized = false;
     expect(legacyDirect.sent.some((frame) => JSON.stringify(frame).includes(SYNTHETIC_JPEG))).toBe(false);
     const waitFallback = legacyDirect.sent.find((frame) => frame.kind === 'invoke-result' && frame.id === 'req-direct-wait');
@@ -950,9 +884,6 @@ describe('RoutedDeviceLinkClient', () => {
     hybridClient.stop();
   });
 
-  // 依据：PR #14634 第九轮复审回归（兼容路由探测等待旧连接应答期间若调用授权失效，切回主连接前须关闭临时探测链路并阻止主连接或 openOnPrimary 握手）。
-  // 覆盖缺口：此前 RoutedDeviceLinkClient.openLink 不接受 preSend，旧连接应答 prefersPrimary 后无条件发起主连接重开。
-  // 最小失败输入（unit）：在 legacy link-open 应答前撤销 preSend，断言 legacy 已发 link-close、openOnPrimary 与 primary link-open 均为 0。
   it('aborts primary reopen without sending a primary link-open when preSend is revoked during legacy probe', async () => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
@@ -990,7 +921,6 @@ describe('RoutedDeviceLinkClient', () => {
     const legacyOpen = legacy.sent.find((frame) => frame.kind === 'link-open' && frame.dst === 'mac-1')!;
     expect(legacyOpen).toBeDefined();
 
-    // Caller loses authorization while waiting for the compatibility probe answer.
     authorized = false;
     legacy.push({
       v: PROTOCOL_VERSION,
@@ -1008,9 +938,6 @@ describe('RoutedDeviceLinkClient', () => {
     client.stop();
   });
 
-  // 依据：PR #14634 第十轮复审回归（自建中转/兼容连接启用 peerChallenge 认证队列时，等待对端认证期间若调用方授权失效，队列放行前必须复验并取消待发建链帧）。
-  // 覆盖缺口：此前 DeviceLinkClient.openLink 仅在入口复验 preSend，flushRelayChallenge 放行建链帧时未复验。
-  // 最小失败输入（unit）：peerChallenge 初始 needed，openLink 入队后撤销 preSend，认证 ready 后断言拒绝且 socket 未写出 link-open。
   it.each([true, false])(
     'rechecks openLink preSend when draining the relay peerChallenge auth queue (revoked=%s)',
     async (revoked) => {
@@ -1074,9 +1001,6 @@ describe('RoutedDeviceLinkClient', () => {
     },
   );
 
-  // 依据：PR #14634 第十轮复审回归（自建中转签名恢复重发 recoverRelayLinkOpen 也必须复验 preSend，撤权后取消待发请求且不再重发 link-open）。
-  // 覆盖缺口：此前 recoverRelayLinkOpen 直接把旧 link-open 重新送进认证队列，未检查调用方是否仍获授权。
-  // 最小失败输入（unit）：首次 link-open 已写出后对端发起认证挑战恢复，分别在恢复前/放行前撤权，断言 link-open 仍仅为首次 1 帧。
   it.each(['revoked-before-recover', 'revoked-before-recovery-flush', 'still-valid'] as const)(
     'rechecks openLink preSend during relay signature recovery resend (%s)',
     async (mode) => {
@@ -1111,7 +1035,6 @@ describe('RoutedDeviceLinkClient', () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(ws.sent.filter((frame) => frame.kind === 'link-open')).toHaveLength(1);
 
-      // Peer restarts / resets challenge and asks for relay auth; triggers recoverRelayLinkOpen.
       ready = false;
       if (mode === 'revoked-before-recover') authorized = false;
       ws.push({
@@ -1155,9 +1078,6 @@ describe('RoutedDeviceLinkClient', () => {
     },
   );
 
-  // 依据：PR #14634 第十一轮复审 P2 回归（接收端冷启动证书未就绪触发的独立认证探测须保留原有重试预算，即使共用队列中最后一条待发 link-open 已撤权）。
-  // 覆盖缺口：此前 pruneRelayChallengeQueue 在 frames 为空时无条件清掉队列，导致独立探测在首次重试即终止。
-  // 最小失败输入（unit）：冷启动验签失败且证书延迟就绪、无其他流量时，验证独立探测在定时重试后恢复认证，且已撤权 link-open 仍不写出。
   it.each(['standalone-cold-start', 'shared-with-revoked-openLink', 'frames-only-revoked'] as const)(
     'retains standalone relay auth probe retries across delayed cert readiness while still blocking revoked openLink (%s)',
     async (mode) => {
@@ -1207,7 +1127,6 @@ describe('RoutedDeviceLinkClient', () => {
         await vi.advanceTimersByTimeAsync(1);
       }
       if (mode !== 'frames-only-revoked') {
-        // Inbound frame arrives before peer certificate is ready -> rejected verify triggers standalone probe.
         ws.push({
           v: PROTOCOL_VERSION,
           kind: 'link-open',
@@ -1223,7 +1142,6 @@ describe('RoutedDeviceLinkClient', () => {
         authorized = false;
       }
 
-      // Advance past the first retry timer (~1000ms) while cert is still not ready and no other traffic arrives.
       await vi.advanceTimersByTimeAsync(1_100);
       if (openingOutcome) {
         expect(await openingOutcome).toMatchObject({ ok: false, error: expect.objectContaining({ message: 'PLUGIN_REVOKED' }) });
@@ -1234,13 +1152,11 @@ describe('RoutedDeviceLinkClient', () => {
         await vi.advanceTimersByTimeAsync(2_000);
         expect(authProbes().length).toBe(initialProbeCount);
       } else {
-        // Standalone probe must continue retrying across timer ticks even with 0 queued frames.
         expect(authProbes().length).toBeGreaterThan(initialProbeCount);
         const afterFirstRetry = authProbes().length;
         await vi.advanceTimersByTimeAsync(1_100);
         expect(authProbes().length).toBeGreaterThan(afterFirstRetry);
 
-        // Delayed certificate becomes ready and peer answers the retried probe -> auth recovers cleanly.
         certReady = true;
         ready = true;
         ws.push({
@@ -1255,22 +1171,11 @@ describe('RoutedDeviceLinkClient', () => {
         expect(authProbes().length).toBe(settledProbeCount);
       }
 
-      // Revoked outbound openLink was never written to the socket.
       expect(ws.sent.filter((frame) => frame.kind === 'link-open' && frame.dst === 'peer-cold')).toHaveLength(0);
       client.stop();
     },
   );
 
-  // 测试价值
-  // - 生产入口与可观察结果：通过 DeviceLinkClient.openLink（带 preSendAsync）与带 peerChallenge 的自建中转连接，
-  //   验证认证刚就绪时若共享 socket 处于瞬时 BACKPRESSURE，请求保持在有界认证队列中继续等待并保留容量计数，
-  //   恢复可写时再次复核 preSendAsync：仍获授权则完成建链，背压等待期间被撤权则取消且不发出 link-open。
-  // - 规则/Bug 依据：PR #14634 复审（6193809984 P2）：此前 flushRelayChallenge 在 await preSendAsync 前就从队列移除帧，
-  //   导致 sendEnvelope 抛出 BACKPRESSURE 时直接 reject 合法请求，未沿用既有队列重试与容量计数。
-  // - 现有覆盖缺口：此前单测仅覆盖同步 preSend 路径，未覆盖 preSendAsync + 认证就绪后瞬时 BACKPRESSURE 恢复/撤权分支。
-  // - 最小失败输入（unit）：peerChallenge ready 瞬间设置 ws.bufferedAmount >= 硬上限触发 BACKPRESSURE，随后释放缓冲；
-  //   旧代码会在 BACKPRESSURE 当场 reject 合法请求。
-  // - tier：unit（FakeWs + vitest fake timers，无真实等待）。
   it.each(['still-authorized', 'revoked-during-backpressure'] as const)(
     'retains queued preSendAsync openLink across transient BACKPRESSURE after relay auth (%s)',
     async (mode) => {
@@ -1321,7 +1226,6 @@ describe('RoutedDeviceLinkClient', () => {
       expect(accounting.relayChallengeFrames).toBe(1);
       expect(accounting.relayChallengeBytes).toBeGreaterThan(0);
 
-      // Transient socket backpressure right as peer challenge completes.
       ws.bufferedAmount = MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES;
       ready = true;
       ws.push({
@@ -1333,7 +1237,6 @@ describe('RoutedDeviceLinkClient', () => {
       });
       await vi.advanceTimersByTimeAsync(1);
 
-      // Must stay queued (not rejected), keep capacity accounting, and emit zero link-open frames.
       expect(asyncChecks).toBe(2);
       expect(settled).toBeNull();
       expect(ws.sent.filter((frame) => frame.kind === 'link-open')).toHaveLength(0);
@@ -1345,7 +1248,6 @@ describe('RoutedDeviceLinkClient', () => {
       }
       ws.bufferedAmount = 0;
 
-      // Advance past ready-drain cadence (25ms) so queue timer retries flush and re-verifies preSendAsync.
       await vi.advanceTimersByTimeAsync(30);
 
       if (mode === 'revoked-during-backpressure') {
@@ -1373,16 +1275,6 @@ describe('RoutedDeviceLinkClient', () => {
     },
   );
 
-  // 测试价值
-  // - 生产入口与可观察结果：通过 DeviceLinkClient.openLink（带异步 preSendAsync）加入已运行 29 秒的共享签名认证队列，
-  //   验证认证在 29.95 秒就绪后、异步复验在 30.02 秒（跨过原队列 30 秒创建时间）返回时，不会因原队列创建时间被误报
-  //   relay authentication timed out before socket write；仍获授权则完成建链，撤权或签名会话变更仍可靠拒绝且清零计数。
-  // - 规则/Bug 依据：PR #14634 复审（6194125552 P2）：此前 ensureRelayChallenge 定时器先用 queue.startedAt 判超时再检查
-  //   peerChallenge 是否已 ready，导致晚加入的合法建链请求在等待桌面复验跨越原队列期限时被提前取消。
-  // - 现有覆盖缺口：此前背压测试在队列创建时间 1ms 内完成认证与复验，未覆盖晚加入条目跨越原队列 requestTimeoutMs 的边界。
-  // - 最小失败输入（unit）：t=0 创建共享认证队列，t=29s 加入 30s 期限的 openLink，t=29.95s 认证 ready，t=30.02s 桌面返回允许；
-  //   旧代码在 t=30s 触发 clearRelayChallenge 取消请求且写出 0 帧 link-open。
-  // - tier：unit（FakeWs + vitest fake timers，无真实等待）。
   it.each(['allowed', 'revoked', 'session-changed'] as const)(
     'bounds post-auth preSendAsync wait by the entry own deadline after crossing original queue age (%s)',
     async (mode) => {
@@ -1412,7 +1304,6 @@ describe('RoutedDeviceLinkClient', () => {
       ws.ack();
       await vi.advanceTimersByTimeAsync(1);
 
-      // t=0s: unverified inbound frame opens a shared standalone probe queue for 'late-peer'.
       ws.push({
         v: PROTOCOL_VERSION,
         kind: 'link-open',
@@ -1423,10 +1314,8 @@ describe('RoutedDeviceLinkClient', () => {
       const accounting = client as unknown as { relayChallengeFrames: number; relayChallengeBytes: number };
       expect(accounting.relayChallengeFrames).toBe(0);
 
-      // Advance 29s into the original 30s queue lifetime while peerChallenge stays 'needed'.
       await vi.advanceTimersByTimeAsync(29_000);
 
-      // t=29s: late openLink with its own 30s deadline joins the shared auth queue.
       let asyncChecks = 0;
       let resolveSecondCheck: (() => void) | null = null;
       let rejectSecondCheck: ((err: Error) => void) | null = null;
@@ -1453,7 +1342,6 @@ describe('RoutedDeviceLinkClient', () => {
       expect(accounting.relayChallengeFrames).toBe(1);
       expect(accounting.relayChallengeBytes).toBeGreaterThan(0);
 
-      // t=29.95s: peerChallenge becomes ready; flushRelayChallenge starts async check #2.
       await vi.advanceTimersByTimeAsync(949);
       verifyOk = true;
       ready = true;
@@ -1469,7 +1357,6 @@ describe('RoutedDeviceLinkClient', () => {
       expect(resolveSecondCheck).not.toBeNull();
       expect(ws.sent.filter((frame) => frame.kind === 'link-open' && frame.dst === 'late-peer')).toHaveLength(0);
 
-      // Cross t=30.00s (original queue creation age >= requestTimeoutMs) while desktop check #2 is still in flight.
       await vi.advanceTimersByTimeAsync(69);
       expect(settled).toBeNull();
       expect(accounting.relayChallengeFrames).toBe(1);
@@ -1508,16 +1395,6 @@ describe('RoutedDeviceLinkClient', () => {
     },
   );
 
-  // 测试价值
-  // - 生产入口与可观察结果：通过 DeviceLinkClient.closeLink 向共享签名认证队列排入无 PendingRequest 的单向 link-close 帧，
-  //   在认证就绪遇到背压、恢复可写后且单向帧已超过自身入队期限时，由对端认证响应抢在下一次定时清理前触发 flushRelayChallenge，
-  //   验证过期单向帧不会被写出（0 条 link-close）且队列帧数与字节数清零。
-  // - 规则/Bug 依据：PR #14634 复审（6194309466 P2）：此前仅在定时清理 pruneRelayChallengeQueue 检查无 pending 单向帧的入队期限，
-  //   收到认证响应直进 flushRelayChallenge 会绕过期限检查发出过期断链通知。
-  // - 现有覆盖缺口：此前用例未覆盖无 PendingRequest 单向帧在背压后过期、且认证响应早于下一次定时清理触发排空的路径。
-  // - 最小失败输入（unit）：t=29s 排入 link-close，t=29.953s 认证 ready 但 socket 背压，t=59.001s 解除背压并收到认证响应；
-  //   旧代码会写出 1 条过期 link-close。
-  // - tier：unit（FakeWs + vitest fake timers，无真实等待）。
   it('drops an expired one-way link-close when an auth response triggers flushRelayChallenge before timer prune', async () => {
     const sockets: FakeWs[] = [];
     let ready = false;
@@ -1545,7 +1422,6 @@ describe('RoutedDeviceLinkClient', () => {
     ws.ack();
     await vi.advanceTimersByTimeAsync(1);
 
-    // t=0s: open a shared standalone probe queue for 'close-peer'.
     ws.push({
       v: PROTOCOL_VERSION,
       kind: 'link-open',
@@ -1555,14 +1431,12 @@ describe('RoutedDeviceLinkClient', () => {
     });
     const accounting = client as unknown as { relayChallengeFrames: number; relayChallengeBytes: number };
 
-    // t=29s: enqueue one-way link-close (no PendingRequest) while peerChallenge is still 'needed'.
     await vi.advanceTimersByTimeAsync(29_000);
     client.closeLink('close-peer', 'user');
     expect(accounting.relayChallengeFrames).toBe(1);
     expect(accounting.relayChallengeBytes).toBeGreaterThan(0);
     expect(ws.sent.filter((frame) => frame.kind === 'link-close' && frame.dst === 'close-peer')).toHaveLength(0);
 
-    // t=29.953s: auth becomes ready while socket is under backpressure.
     await vi.advanceTimersByTimeAsync(953);
     ws.bufferedAmount = MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES;
     verifyOk = true;
@@ -1578,11 +1452,9 @@ describe('RoutedDeviceLinkClient', () => {
     expect(accounting.relayChallengeFrames).toBe(1);
     expect(accounting.relayChallengeBytes).toBeGreaterThan(0);
 
-    // Advance to t=59.001s (29_048ms later; 1ms past link-close's 30s enqueue deadline, BEFORE the next 25ms timer tick at 59.003s).
     await vi.advanceTimersByTimeAsync(29_048);
     expect(accounting.relayChallengeFrames).toBe(1);
 
-    // Socket becomes writable and another auth response arrives before the next scheduled timer prune.
     ws.bufferedAmount = 0;
     ws.push({
       v: PROTOCOL_VERSION,
@@ -1598,9 +1470,6 @@ describe('RoutedDeviceLinkClient', () => {
     client.stop();
   });
 
-  // 依据：issue #16270 回归 —— 已知 Agent-Net 对端在旧版兼容连接上发送缺失/无效的 transportAttestation 时，
-  // link-open 仍须丢弃、link-accept 仍须以 CHANNEL_NOT_ALLOWED / Untrusted transport mode 拒绝（不削弱防降级），
-  // 同时须产出限频 warn 日志并通过 RoutedDeviceLinkClient.onTransportAttestationRejected 通知宿主展示明确原因。
   it('logs rate-limited warnings and emits onTransportAttestationRejected across legacy connection without weakening refusal', async () => {
     const sockets = new Map<string, FakeWs>();
     const warnings: Array<{ message: string; data: unknown }> = [];
@@ -1651,7 +1520,6 @@ describe('RoutedDeviceLinkClient', () => {
     legacyWs.ack();
     await vi.advanceTimersByTimeAsync(1);
 
-    // 1. Outbound openLink receives unattested link-accept on legacy connection -> rejected + logged + notified.
     const opening = client.openLink('mac-peer', { controllerName: 'win', protocolVersion: 1, appVersion: '1' }, 5_000);
     await vi.advanceTimersByTimeAsync(1);
     const openFrame = legacyWs.sent.find((f) => f.kind === 'link-open' && f.dst === 'mac-peer')!;
@@ -1665,7 +1533,6 @@ describe('RoutedDeviceLinkClient', () => {
     });
     await expect(opening).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED', message: 'Untrusted transport mode' });
 
-    // 1b. Unsolicited link-accept (no matching pending open) must be ignored without emitting a rejection event.
     legacyWs.push({
       v: PROTOCOL_VERSION,
       kind: 'link-accept',
@@ -1675,7 +1542,6 @@ describe('RoutedDeviceLinkClient', () => {
     });
     expect(rejections).toHaveLength(1);
 
-    // 2. Inbound unattested link-open on legacy connection -> silently dropped + logged + notified.
     const frames: Envelope[] = [];
     client.onFrame((env) => frames.push(env));
     legacyWs.push({
@@ -1687,7 +1553,6 @@ describe('RoutedDeviceLinkClient', () => {
     });
     expect(frames.filter((f) => f.kind === 'link-open' && f.src === 'mac-peer')).toHaveLength(0);
 
-    // 3. Repeated link-open within 30s throttle window notifies handler but suppresses duplicate warn log.
     legacyWs.push({
       v: PROTOCOL_VERSION,
       kind: 'link-open',
@@ -1701,13 +1566,12 @@ describe('RoutedDeviceLinkClient', () => {
       { deviceId: 'mac-peer', kind: 'link-open', hasProof: false, proofEnabled: null },
     ]);
     const attestationWarns = warnings.filter((w) => w.message.startsWith('device-link transport attestation rejected '));
-    expect(attestationWarns).toHaveLength(2); // link-accept + first link-open
+    expect(attestationWarns).toHaveLength(2);
     expect(attestationWarns[0]!.message).toContain('kind=link-accept');
     expect(attestationWarns[0]!.message).toContain('hasProof=false');
     expect(attestationWarns[0]!.message).toContain('proofEnabled=none');
     expect(attestationWarns[1]!.message).toContain('kind=link-open');
 
-    // 4. After 30s window, next failure logs with suppressed=1.
     await vi.advanceTimersByTimeAsync(31_000);
     legacyWs.push({
       v: PROTOCOL_VERSION,
@@ -1721,7 +1585,6 @@ describe('RoutedDeviceLinkClient', () => {
     expect(afterWindowWarns[2]!.message).toContain('kind=link-open');
     expect(afterWindowWarns[2]!.message).toContain('suppressed=1');
 
-    // 5. Once peer recovers attestation, link-open is delivered normally.
     allowAttestation = true;
     legacyWs.push({
       v: PROTOCOL_VERSION,

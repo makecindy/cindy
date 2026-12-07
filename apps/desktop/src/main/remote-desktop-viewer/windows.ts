@@ -67,11 +67,6 @@ import { transferDesktopClipboardContent } from '../remote-desktop/clipboard.js'
 
 const log = createLogger('remote-viewer');
 
-/**
- * Closed bound viewer windows stay warm briefly so immediate re-opens reuse the
- * same window, then get disposed so old devices do not accumulate hidden
- * Chromium renderer processes alongside the single unbound prewarmed spare.
- */
 export const DEFAULT_INACTIVE_BOUND_VIEWER_IDLE_MS = 5 * 60_000;
 
 async function requestRemote<T>(device: string, request: unknown, check: () => void): Promise<T> {
@@ -111,7 +106,6 @@ async function requestRemote<T>(device: string, request: unknown, check: () => v
         inFlight: error instanceof DeviceLinkError ? (error.inFlight ?? null) : null,
       });
     } catch {
-      /* Diagnostics must preserve the original request failure. */
     }
     if (error instanceof DeviceLinkError) throw new Error(error.code);
     const parsed = extractIpcError(error);
@@ -130,18 +124,13 @@ type Entry = {
   window: BrowserWindow | null;
   controller: ResourceUsageWindowController;
   connection: RemoteViewerConnection;
-  /** The remote keyboard surface owns shortcuts, including Cmd/Ctrl+W. */
   inputCaptured: boolean;
   idleDisposeTimer: ReturnType<typeof setTimeout> | null;
 };
 
-/** Reuses the existing auxiliary-window lifecycle. One window per remote computer plus
- * one unbound prewarmed shell; no capture, link or input during prewarming.
- */
 export class RemoteDesktopViewerWindows {
   private entries = new Set<Entry>();
   private pluginViews: PluginLiveScreenViews | null = null;
-  /** Device screens shown inside app windows; same authority, no window of their own. */
   private embedded = new EmbeddedLiveScreens({
     owner: activeOwnerScopeKey,
     available: () => getAppCapabilities().canUseDeviceLink && !isAppSessionBoundaryPending(),
@@ -158,9 +147,6 @@ export class RemoteDesktopViewerWindows {
     private readonly enableSpareReplenish = true,
   ) {}
   prewarm(): void {
-    // Remote desktop needs a Cindy account, so local and signed-out profiles
-    // never keep a spare shell. A persisted cloud intent still prewarms while
-    // auth is verifying at startup; a later sign-in opens the first viewer cold.
     if (isAppSessionBoundaryPending()) return;
     if (!getAppCapabilities().canUseDeviceLink && getPersistedAppSessionMode() !== 'cloud') return;
     if (![...this.entries].some((e) => e.connection.target === null))
@@ -226,9 +212,6 @@ export class RemoteDesktopViewerWindows {
       ...(nextSessionId ? { sessionId: nextSessionId } : {}),
       ...(nextSessionTitle ? { sessionTitle: nextSessionTitle } : {}),
     };
-    // Plugin live-screen windows stay isolated by full viewer scope (device + screen/pluginIdentity)
-    // so Task B never reuses Task A's plugin screen or whole-desktop viewer. Whole-desktop and
-    // handoff views share one viewer window per controlled computer.
     let entry = normalizedScreen
       ? [...this.entries].find(
           (e) => e.connection.target !== null && sameViewerScope(e.connection.target, normalized),
@@ -253,10 +236,8 @@ export class RemoteDesktopViewerWindows {
       entry.connection.rebindSession(nextSessionId, nextSessionTitle);
     }
     entry.controller.open(sender);
-    // Only replenish a spare shell when enabled; Desktop low-memory mode keeps zero idle viewers.
     if (this.enableSpareReplenish) this.prewarm();
   }
-  /** Read-only snapshot of the primary active whole-desktop viewer target (for post-upgrade resume). */
   getPrimaryActiveTarget(): { deviceId: string; deviceName?: string } | null {
     for (const entry of this.entries) {
       const target = entry.connection.target;
@@ -304,8 +285,6 @@ export class RemoteDesktopViewerWindows {
         return;
       }
       if (entry.window && !entry.window.isDestroyed() && entry.window.isVisible()) {
-        // macOS fullscreen close leaves fullscreen asynchronously before hiding;
-        // reschedule instead of permanently abandoning idle disposal.
         this.scheduleIdleDispose(entry);
         return;
       }
@@ -352,8 +331,6 @@ export class RemoteDesktopViewerWindows {
       },
       focused: () => entry.window?.isFocused() === true,
       clipboard: {
-        // The plain counter: a multi-item local clipboard (several files) is
-        // reported by the content read and skipped, without failing the pass.
         version: (current) => {
           if (!current()) return Promise.reject(new Error('DESKTOP_STOPPED'));
           return counter.read();
@@ -389,10 +366,7 @@ export class RemoteDesktopViewerWindows {
     };
     entry.controller = new ResourceUsageWindowController({
       isOpenSender: this.isOpenSender,
-      // Independent top-level windows do not follow main-window minimize/hide.
       prewarmWork: false,
-      // A live session survives minimize, Space switches and fullscreen transitions;
-      // only closing the viewer disconnects.
       pauseWhenHidden: false,
       activityChannel: REMOTE_VIEWER.ACTIVE,
       activityPayload: () => connection.snapshot(),
@@ -427,7 +401,6 @@ export class RemoteDesktopViewerWindows {
           void connection.focusChanged();
         });
         win.on('focus', () => void connection.focusChanged());
-        // The session survives hiding; the page pauses the host's video instead.
         const hidden = (value: boolean) => () => {
           if (!win.isDestroyed() && !win.webContents.isDestroyed())
             win.webContents.send(REMOTE_VIEWER.HIDDEN, value);
@@ -436,8 +409,6 @@ export class RemoteDesktopViewerWindows {
         win.on('minimize', hidden(true));
         win.on('show', hidden(false));
         win.on('restore', hidden(false));
-        // Local navigation/reloads/crashes immediately retire authority, including in-flight starts.
-        // A retired renderer can no longer report focus loss, so its shortcut capture ends too.
         const retire = () => {
           this.clearIdleDisposeTimer(entry);
           this.setInputCaptured(entry, false);
@@ -482,21 +453,14 @@ export class RemoteDesktopViewerWindows {
     for (const entry of this.entries) {
       if (!entry.connection.active) continue;
       try {
-        // Disconnect now; the remote computer is protected as the viewer's exit setting says.
         entry.connection.close(entry.connection.generation);
       } catch {
-        // An account change can retire the owner between the power event and
-        // its handler. Revoke locally without acting as the previous owner.
         entry.connection.deactivate();
       }
       const win = entry.window;
       if (win && !win.isDestroyed()) entry.controller.close(win.webContents);
     }
   };
-  /**
-   * `pluginViews` serves plugins that draw their own device screens: the app
-   * window that registers here holds those connections and relays the picture.
-   */
   register(pluginViews?: PluginLiveScreenViews): void {
     this.pluginViews = pluginViews ?? null;
     if (pluginViews) {
@@ -506,8 +470,6 @@ export class RemoteDesktopViewerWindows {
       });
       ipcMain.handle(LIVE_SCREEN_RELAY.HOST, (event) => {
         assertTrustedAppRendererEvent(event);
-        // Secondary task windows mount the same relay bridge. Only the
-        // designated main window may own it, including after a reload.
         if (this.isRelayHost(event.sender)) pluginViews.setHost(event.sender);
       });
       ipcMain.on(LIVE_SCREEN_RELAY.STATE, (event, relayId, state) =>
@@ -575,7 +537,6 @@ export class RemoteDesktopViewerWindows {
     ipcMain.handle(REMOTE_VIEWER.RESOLUTION, async (event, generation, displayId, value) => {
       const entry = this.entry(event);
       try {
-        // An omitted value reads; an explicit null forgets.
         return await entry.connection.resolution(generation, displayId, value);
       } catch {
         throwIpcError('PRECONDITION_FAILED', 'DESKTOP_SETTINGS_FAILED');
@@ -613,7 +574,6 @@ export class RemoteDesktopViewerWindows {
     ipcMain.handle(REMOTE_VIEWER.CLIPBOARD, async (event, generation, action) => {
       const result = await this.entry(event).connection.clipboard(generation, action);
       if (!result.ok) {
-        // Code only: clipboard contents never reach logs.
         log.warn('clipboard transfer failed', {
           action: action === 'copy' || action === 'paste' ? action : 'invalid',
           code: result.code,
@@ -638,7 +598,6 @@ export class RemoteDesktopViewerWindows {
       entry.connection.check(generation);
       const target = entry.connection.target;
       if (!target) throwIpcError('PRECONDITION_FAILED', 'DESKTOP_STOPPED');
-      // 严禁在敏感 input-handoff 密码输入态下启用抓帧，守住 input-handoff.md 不留痕红线。
       if (target.handoff) {
         throwIpcError('PERMISSION_DENIED', 'HANDOFF_SENSITIVE_BLOCKED');
       }
@@ -672,17 +631,12 @@ export class RemoteDesktopViewerWindows {
         displayId = opts.displayId.trim();
       }
       if (target.screen || opts.screen !== undefined) {
-        // Plugin live screens do not carry verifiable producer capture epochs; block export
-        // explicitly rather than falling back to the host computer's desktop.
         throwIpcError('PRECONDITION_FAILED', 'FRAME_CAPTURE_UNSUPPORTED');
       }
       const originBindingGen = entry.connection.sessionBindingGen;
       const originSessionId = target.sessionId;
       const originDeviceName = target.name;
 
-      // Single atomic host authorization + capture operation: fail closed on any probe
-      // failure, timeout, unparseable payload, lock, privacy cover, disabled state, or
-      // active sensitive password handoff — never fall back to viewer-cached pixels.
       let probe: Awaited<ReturnType<typeof remoteInvoke>>;
       try {
         probe = await remoteInvoke(target.deviceId, REMOTE_DESKTOP_THUMBNAIL_CHANNEL, [
@@ -709,7 +663,6 @@ export class RemoteDesktopViewerWindows {
       if (parsed.status !== 'ok') {
         throwIpcError('PRECONDITION_FAILED', `FRAME_CAPTURE_${parsed.status.toUpperCase().replace(/-/g, '_')}`);
       }
-      // Re-verify connection & task binding after async capture before writing any media.
       entry.connection.check(generation);
       if (
         entry.connection.sessionBindingGen !== originBindingGen ||

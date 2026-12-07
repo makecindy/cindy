@@ -1,10 +1,3 @@
-/**
- * RemoteDesktopAiActionBar —— Mobile 远程桌面视图的「AI 快捷介入动作条」（纯 JS/TS，零冷更）。
- *
- * 1. 「截当前画面发给当前任务」：通过同账号 thumbnail 通道抓当前帧，复用 composerAttachmentInbox
- *    标注/图片通路交接给关联任务。严禁在敏感 input-handoff 密码输入态下启用抓帧，守住不留痕红线。
- * 2. 「人工操作完成，交还给 Agent」：一键向关联任务投递明确的继续信号并回到任务页。
- */
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -37,13 +30,9 @@ export interface MobileRemoteDesktopAiActionBarProps {
   sessionId: string;
   accountKey: string;
   ready: boolean;
-  /** True while this viewer screen is currently focused/foreground. Leaving discards late captures. */
   active?: boolean;
-  /** Active display ID currently viewed on the host; forwarded so multi-monitor captures match what the user sees. */
   displayId?: string;
-  /** False for plugin live screens whose external stream lacks verifiable capture boundaries. */
   frameCaptureSupported?: boolean;
-  /** True when opened from a sensitive input-handoff request or host reports active password handoff. */
   sensitiveHandoffActive: boolean;
   invoke: (deviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
   onReturnToTask: () => void;
@@ -140,7 +129,6 @@ export function RemoteDesktopAiActionBar({
           ...(originDisplayId ? { displayId: originDisplayId } : {}),
         },
       ]);
-      // Discard late results if the user switched account, changed task, or left the viewer.
       if (!isStillCurrent(originGen, originAccountKey, originSessionId, originDeviceId)) {
         return;
       }

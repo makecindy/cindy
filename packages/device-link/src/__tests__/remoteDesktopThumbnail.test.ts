@@ -1,16 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：通过 parseRemoteDesktopThumbnailRequest、
- *   parseRemoteDesktopThumbnailResponse、REMOTE_INVOKE_ALLOWLIST、isBackgroundInvoke 与
- *   RemoteDesktopThumbnailWallController 真实公开入口，验证缩略帧字节/尺寸上限、非 ok 状态零像素校验、
- *   前台低频受限并发轮询、切后台/切账号立即停轮并清空内存快照，以及旧宿主 CHANNEL_NOT_ALLOWED 单卡降级。
- * - Bug／规则依据：docs/dev-rules/protocol-compatibility/remote-desktop-thumbnail-wall.md 与
- *   docs/dev-rules/engineering-conventions.md §8（客户端轮询与并发预算）。
- * - 现有覆盖缺口：新增远程桌面缩略通道与监工墙调度器，现有 remoteDesktop.test.ts 未覆盖该协议与状态机。
- * - 最小失败输入：超 80 KiB / 超 640px 响应、blocked 状态携带 dataBase64、5 台设备并发超 4、
- *   visible 置 false 或切换 accountKey 后仍保留像素或继续发请求、单台旧宿主返回 CHANNEL_NOT_ALLOWED 拖垮其他设备。
- * - tier：unit（纯进程内 fake invoke + 托管假时钟，无真实网络/文件系统）。
- */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   PUSH_FORWARD_ALLOWLIST,
@@ -79,7 +66,6 @@ describe("remote desktop thumbnail protocol", () => {
       attention: { pendingHandoffCount: 1, activeHandoffPassword: true },
     });
 
-    // Oversized width (> 640px) or height (> 480px) rejected.
     expect(
       parseRemoteDesktopThumbnailResponse({
         version: 1,
@@ -103,7 +89,6 @@ describe("remote desktop thumbnail protocol", () => {
       }),
     ).toBeNull();
 
-    // Oversized payload (> 80 KiB raw bytes) rejected.
     const oversized = Buffer.alloc(REMOTE_DESKTOP_THUMBNAIL_MAX_BYTES + 1, 0xab).toString("base64");
     expect(
       parseRemoteDesktopThumbnailResponse({
@@ -117,7 +102,6 @@ describe("remote desktop thumbnail protocol", () => {
       }),
     ).toBeNull();
 
-    // Blocked states (locked / disabled / privacy-covered / permission-required) with leaked pixels must be rejected.
     for (const status of ["locked", "disabled", "privacy-covered", "permission-required"] as const) {
       expect(
         parseRemoteDesktopThumbnailResponse({
@@ -178,11 +162,9 @@ describe("RemoteDesktopThumbnailWallController", () => {
     const devices = ["d1", "d2", "d3", "d4", "d5", "d6"];
     controller.setContext({ visible: true, accountKey: "acct-a", deviceIds: devices });
 
-    // First 4 devices start concurrently; remaining 2 wait.
     expect(maxInFlight).toBe(REMOTE_DESKTOP_THUMBNAIL_MAX_CONCURRENCY);
     expect(invoke).toHaveBeenCalledTimes(4);
 
-    // Drain wave 1 completely.
     while (resolvers.length > 0) {
       resolvers.shift()!();
       await Promise.resolve();
@@ -192,13 +174,11 @@ describe("RemoteDesktopThumbnailWallController", () => {
     expect(maxInFlight).toBe(4);
     expect(controller.getSnapshot().d1?.image?.dataBase64).toBe(SMALL_JPEG_B64);
 
-    // Backgrounding immediately clears all cached snapshots and cancels polling.
     controller.setContext({ visible: false, accountKey: "acct-a", deviceIds: devices });
     expect(controller.getSnapshot()).toEqual({});
     await vi.advanceTimersByTimeAsync(30_000);
     expect(invoke).toHaveBeenCalledTimes(6);
 
-    // Foregrounding under a new account starts fresh and wipes on subsequent account switch even while visible.
     controller.setContext({ visible: true, accountKey: "acct-b", deviceIds: ["d1"] });
     expect(invoke).toHaveBeenCalledTimes(7);
     resolvers.shift()!();
@@ -206,14 +186,12 @@ describe("RemoteDesktopThumbnailWallController", () => {
     await Promise.resolve();
     expect(controller.getSnapshot().d1?.status).toBe("ok");
 
-    // Switching account immediately wipes previous account's snapshot before new wave resolves.
     controller.setContext({ visible: true, accountKey: "acct-c", deviceIds: ["d1"] });
     expect(controller.getSnapshot().d1?.image).toBeNull();
     expect(controller.getSnapshot().d1?.status).toBe("loading");
 
     controller.dispose();
     expect(controller.getSnapshot()).toEqual({});
-    // Settle remaining test invokes so the shared concurrency pool slots are released cleanly.
     while (resolvers.length > 0) resolvers.shift()!();
     for (let i = 0; i < 4; i++) await Promise.resolve();
   });
@@ -257,7 +235,6 @@ describe("RemoteDesktopThumbnailWallController", () => {
     expect(controller.getSnapshot()["modern-mac"]?.status).toBe("ok");
     expect(controller.getSnapshot()["modern-mac"]?.image?.dataBase64).toBe(SMALL_JPEG_B64);
 
-    // Next polling wave skips the unsupported legacy host while continuing to refresh modern-mac.
     await vi.advanceTimersByTimeAsync(6_000);
     const legacyCalls = invoke.mock.calls.filter(([id]) => id === "legacy-mac");
     const modernCalls = invoke.mock.calls.filter(([id]) => id === "modern-mac");
@@ -302,14 +279,12 @@ describe("RemoteDesktopThumbnailWallController", () => {
     expect(active).toBe(4);
     expect(peak).toBe(4);
 
-    // Repeated manual refreshes while wave 1 is running must NOT spawn overlapping parallel requests.
     const r1 = controller.refreshNow();
     const r2 = controller.refreshNow();
     expect(active).toBe(4);
     expect(peak).toBe(4);
     expect(invoke).toHaveBeenCalledTimes(4);
 
-    // Drain wave 1 + the single coalesced follow-up wave (5 + 5 = 10 total, peak strictly <= 4).
     const flush = async () => {
       for (let i = 0; i < 6; i++) await Promise.resolve();
     };
@@ -389,8 +364,6 @@ describe("RemoteDesktopThumbnailWallController", () => {
     expect(active).toBe(4);
     expect(peak).toBe(4);
 
-    // Hide and immediately re-show while all 4 requests are still unsettled:
-    // snapshots wipe immediately, and the new wave waits for old slots to free so peak stays <= 4 (never 8).
     controller.setContext({ visible: false, accountKey: "acct-a", deviceIds: devices });
     expect(controller.getSnapshot()).toEqual({});
     controller.setContext({ visible: true, accountKey: "acct-a", deviceIds: devices });
@@ -399,7 +372,6 @@ describe("RemoteDesktopThumbnailWallController", () => {
     expect(peak).toBe(4);
     expect(invoke).toHaveBeenCalledTimes(4);
 
-    // As each old request settles, the new wave acquires the freed slot one by one (peak strictly <= 4).
     while (resolvers.length > 0) {
       resolvers.shift()!();
       for (let i = 0; i < 6; i++) await Promise.resolve();

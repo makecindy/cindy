@@ -23,8 +23,6 @@ vi.mock('../../remote-desktop/captureWindow', () => ({ DesktopCaptureWindow: cla
 } }));
 import { desktopAgentNetRtcRuntime, desktopDirectRuntime } from '../directLink';
 
-// Native startup and sender/lifetime boundary cannot be exercised by the browser-only
-// transport tests. No real windows, sockets, credentials or module resets in unit tier.
 afterEach(() => { desktopDirectRuntime.suspend?.(); fake.commands = []; fake.ready = undefined; vi.useRealTimers(); });
 const events = (): DirectRuntimeEvents => ({ open: vi.fn(), closed: vi.fn(), message: vi.fn(), drained: vi.fn() });
 
@@ -58,9 +56,6 @@ it('does not create a late session after the authenticated owner was suspended d
   expect(fake.commands).toHaveLength(0);
 });
 
-// Capacity regression, unit tier: the lazy Desktop adapter must expose one shared
-// pool and claim a released slot synchronously when an admission callback runs.
-// The shared-package bridge tests cannot catch a wrapper dropping those hooks.
 it('uses the desktop budget and synchronously claims a released native slot', async () => {
   const before = fake.starts, sessions = [];
   let replacement: ReturnType<typeof desktopDirectRuntime.create> | undefined;
@@ -84,9 +79,6 @@ it('uses the desktop budget and synchronously claims a released native slot', as
   } finally { cancel?.(); replacement?.close(); sessions.forEach(session => session.close()); }
 });
 
-// Regression: two transient renderer failures must not disable every peer's direct
-// path until the app restarts. The bridge tests do not cover this native startup
-// gate. Fake time covers cooldown, shared startup and healthy recovery in unit tier.
 it('bounds crash-loop restarts but lets authorized demand recover after a cooldown', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'performance'] });
   const observer = events(), session = desktopDirectRuntime.create('one', observer);
@@ -100,18 +92,17 @@ it('bounds crash-loop restarts but lets authorized demand recover after a cooldo
   cancelled.close();
   desktopDirectRuntime.suspend?.();
   await expect(desktopDirectRuntime.create('three', events()).offer()).rejects.toThrow('UNAVAILABLE');
-  vi.setSystemTime(Date.now() - 60 * 60_000); // Clock correction cannot prolong an elapsed cooldown.
+  vi.setSystemTime(Date.now() - 60 * 60_000);
   await vi.advanceTimersByTimeAsync(60_000);
   await expect(stale.offer()).rejects.toThrow('CLOSED');
   await expect(cancelled.offer()).rejects.toThrow('CLOSED');
-  expect(fake.starts).toBe(before); // Cooling down never launches a process by itself.
+  expect(fake.starts).toBe(before);
   await Promise.all([
     desktopDirectRuntime.create('recovered-a', events()).offer(),
     desktopDirectRuntime.create('recovered-b', events()).offer(),
   ]);
   expect(fake.starts).toBe(before + 1);
 
-  // A third rapid crash extends the shared cooldown instead of starting a loop.
   fake.failed!();
   await vi.advanceTimersByTimeAsync(60_000);
   await expect(desktopDirectRuntime.create('still-cooling', events()).offer()).rejects.toThrow('UNAVAILABLE');
@@ -120,7 +111,6 @@ it('bounds crash-loop restarts but lets authorized demand recover after a cooldo
   await desktopDirectRuntime.create('stable', events()).offer();
   expect(fake.starts).toBe(before + 2);
 
-  // Continued failures back off to a bounded five minutes, not permanent denial.
   for (const cooldownMs of [240_000, 300_000, 300_000]) {
     fake.failed!();
     const attempts = fake.starts;
@@ -132,7 +122,6 @@ it('bounds crash-loop restarts but lets authorized demand recover after a cooldo
     expect(fake.starts).toBe(attempts + 1);
   }
 
-  // A healthy process clears old failures; a later isolated crash gets its retry.
   const stableStarts = fake.starts;
   await vi.advanceTimersByTimeAsync(60_000);
   fake.failed!();
@@ -160,19 +149,6 @@ it('routes Agent-Net WebRTC datagrams on the shared isolated capture process and
   expect(fake.commands.at(-1)).toMatchObject({ action: 'send', connection: 'rtc-1' });
 });
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：真实 `desktopDirectRuntime`（`createDirectRuntimeBridge` IPC 命令通道）挂载到生产
- *   `RoutedDeviceLinkClient` 的兼容连接，并接入真实 `createDirectRuntimeHost` 排空待处理 IPC 命令到 RTC 会话，
- *   验证瞬态缩略图像素回复绝不进入异步 IPC 直连桥：兼容连接同步中继 `ws` 在线且授权时走同步 `ws` 出图，
- *   撤权后排空全部挂起 IPC 命令向 RTC 写出零旧像素；当不存在同步中继路径时在进入 IPC 前回退无像素 `unavailable`，
- *   同时保留「仅使用 Agent-Net」策略。
- * - Bug／规则依据：PR #15383 复审指出，兼容连接上的 WebRTC 直连经 `webContents.send` 跨进程排入渲染进程，
- *   主进程校验后、渲染进程写 RTC 前若发生锁屏或开启防窥，待发像素无门禁。
- * - 现有覆盖缺口：已有 `FakeWs` 用例未接入 `desktopDirectRuntime` 与 `createDirectRuntimeHost` IPC 桥。
- * - 最小失败输入：为已建好可靠链路与 `desktopDirectRuntime` 直连的对端发送合成 JPEG 缩略图，并在撤权后排空 IPC 命令队列。
- * - tier：unit（模拟 Electron `ipcMain` / `DesktopCaptureWindow`，运行真实 `desktopDirectRuntime` + `createDirectRuntimeHost` + `RoutedDeviceLinkClient`）。
- */
 it('never queues ephemeral thumbnail pixels into desktopDirectRuntime IPC and writes zero pixels when draining after revoke', async () => {
   const {
     createDirectRuntimeHost,
@@ -267,7 +243,6 @@ it('never queues ephemeral thumbnail pixels into desktopDirectRuntime IPC and wr
     legacyWs.ack();
     await vi.advanceTimersByTimeAsync(1);
 
-    // Establish a reliable link with DIRECT_LINK_CAPABILITY on the compatibility connection.
     legacyWs.push({
       v: PROTOCOL_VERSION,
       kind: 'link-open',
@@ -292,7 +267,6 @@ it('never queues ephemeral thumbnail pixels into desktopDirectRuntime IPC and wr
       peerTransport: Map<string, { streamId: string }>;
     }).peerTransport.get('ctrl-a')!.streamId;
 
-    // Bring up the real desktopDirectRuntime WebRTC channel via direct-signal offer -> open.
     legacyWs.push({
       v: PROTOCOL_VERSION,
       kind: 'push',
@@ -315,7 +289,6 @@ it('never queues ephemeral thumbnail pixels into desktopDirectRuntime IPC and wr
     fake.handlers.get('direct-link:host:event')!({ trusted: true }, { type: 'open', connection: 'conn-direct-1' });
     await vi.advanceTimersByTimeAsync(1);
 
-    // 1) Confirm normal (non-ephemeral) traffic genuinely uses desktopDirectRuntime IPC.
     fake.commands.length = 0;
     legacyWs.sent.length = 0;
     legacyWs.push({
@@ -330,8 +303,6 @@ it('never queues ephemeral thumbnail pixels into desktopDirectRuntime IPC and wr
     client.sendInvokeResult('ctrl-a', 'req-normal-1', { ok: true, result: { marker: NORMAL_MARKER } });
     expect(fake.commands.some((cmd) => cmd.action === 'send' && cmd.text.includes(NORMAL_MARKER))).toBe(true);
 
-    // 2) Ephemeral thumbnail reply: MUST bypass async desktopDirectRuntime IPC completely
-    //    and travel only over the verified synchronous relay ws when authorized.
     const pixelPayload = {
       ok: true as const,
       result: {
@@ -368,8 +339,6 @@ it('never queues ephemeral thumbnail pixels into desktopDirectRuntime IPC and wr
     expect(fake.commands.some((cmd) => cmd.action === 'send' && cmd.text.includes(SYNTHETIC_JPEG))).toBe(false);
     expect(legacyWs.sent.some((frame) => JSON.stringify(frame).includes(SYNTHETIC_JPEG))).toBe(true);
 
-    // 3) Revoke authorization (lock screen / privacy cover) and also send another thumbnail reply:
-    //    zero pixels on IPC bridge AND zero pixels on relay ws, pixel-free fallback delivered.
     authorized = false;
     legacyWs.sent.length = 0;
     legacyWs.push({
@@ -388,7 +357,6 @@ it('never queues ephemeral thumbnail pixels into desktopDirectRuntime IPC and wr
     });
     expect(fake.commands.some((cmd) => cmd.action === 'send' && cmd.text.includes(SYNTHETIC_JPEG))).toBe(false);
     expect(legacyWs.sent.some((frame) => JSON.stringify(frame).includes(SYNTHETIC_JPEG))).toBe(false);
-    // Non-ephemeral pixel-free fallback can traverse either live channel (direct IPC or ws).
     const allRevokedOut = [
       ...fake.commands.filter((cmd) => cmd.action === 'send').map((cmd) => cmd.text),
       ...legacyWs.sent.map((frame) => JSON.stringify(frame)),
@@ -398,8 +366,6 @@ it('never queues ephemeral thumbnail pixels into desktopDirectRuntime IPC and wr
       .find((item) => item?.id === 'req-thumb-direct-revoked');
     expect(revokedDecoded?.payload).toEqual(fallbackPayload);
 
-    // 4) Drain every queued IPC command through the real renderer-side createDirectRuntimeHost
-    //    AFTER revocation: RTC receives normal traffic and fallback, NEVER stale JPEG pixels.
     const rtcSent: string[] = [];
     const hostBridge = createDirectRuntimeHost(
       {
@@ -422,8 +388,6 @@ it('never queues ephemeral thumbnail pixels into desktopDirectRuntime IPC and wr
     expect(rtcSent.some((text) => text.includes(SYNTHETIC_JPEG))).toBe(false);
     hostBridge.dispose();
 
-    // 5) When no synchronous relay socket is available (only async IPC direct channel active),
-    //    fail closed before IPC with pixel-free unavailable.
     authorized = true;
     legacyWs.asyncQueuedSend = true;
     fake.commands.length = 0;

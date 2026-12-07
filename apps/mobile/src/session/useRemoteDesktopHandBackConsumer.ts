@@ -17,30 +17,12 @@ export interface UseRemoteDesktopHandBackConsumerParams {
   sending: boolean;
   messageEditSubmitting: boolean;
   modelSheetOpen?: boolean;
-  /**
-   * Target session's send pipeline entry.
-   * Receives the stable idempotent `clientId` bound to this signal, invokes `onEntered`
-   * only after passing pre-send busy/hydration guards, and invokes `onAccepted` (or
-   * resolves `true`) only after the message is durably accepted by the send pipeline.
-   */
   sendHandBack: (
     text: string,
     callbacks: { clientId: string; onEntered: () => void; onAccepted: () => void },
   ) => Promise<boolean | undefined>;
 }
 
-/**
- * Consumes a pending remote-desktop hand-back signal for the focused session once
- * draft hydration, message-edit submission, and any concurrent send have settled.
- *
- * Cross-remount guarantees:
- *  - Claim / release state lives in the shared inbox (`composerAttachmentInbox`), so
- *    unmounting and remounting `[sessionId].tsx` while an earlier instance is awaiting
- *    `mobileDurableOutbox.add()` cannot claim or duplicate-send the same signal.
- *  - Every queued signal carries a stable idempotent `clientId` reused across retries.
- *  - If an unmounted instance fails before durable commit, releasing its claim wakes
- *    any mounted replacement instance to deliver the signal once.
- */
 export function useRemoteDesktopHandBackConsumer(
   params: UseRemoteDesktopHandBackConsumerParams,
 ): void {

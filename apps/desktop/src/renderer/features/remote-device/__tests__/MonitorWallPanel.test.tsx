@@ -106,7 +106,6 @@ describe('MonitorWallPanel', () => {
       await vi.advanceTimersByTimeAsync(0);
     });
 
-    // Ok card renders image and pending handoff badge.
     const okCard = screen.getByTestId('monitor-wall-card-mac-ok');
     expect(okCard.querySelector('img')?.getAttribute('src')).toBe(
       `data:image/jpeg;base64,${SMALL_JPEG_B64}`,
@@ -115,17 +114,14 @@ describe('MonitorWallPanel', () => {
       'remoteDesktop.monitorWall.badge.pendingHandoff',
     );
 
-    // Locked card renders locked status and zero images.
     const lockedCard = screen.getByTestId('monitor-wall-card-mac-locked');
     expect(lockedCard.querySelector('img')).toBeNull();
     expect(lockedCard.textContent).toContain('remoteDesktop.monitorWall.status.locked');
 
-    // Old host returning CHANNEL_NOT_ALLOWED shows gentle upgrade hint without breaking others.
     const legacyCard = screen.getByTestId('monitor-wall-card-mac-legacy');
     expect(legacyCard.querySelector('img')).toBeNull();
     expect(legacyCard.textContent).toContain('remoteDesktop.monitorWall.status.upgradeRequired');
 
-    // Clicking card opens that computer's remote desktop directly.
     fireEvent.click(okCard);
     expect(openRemoteDesktop).toHaveBeenCalledWith({
       deviceId: 'mac-ok',
@@ -134,7 +130,6 @@ describe('MonitorWallPanel', () => {
 
     const callsBeforeHide = invoke.mock.calls.length;
 
-    // Leaving tab (active=false) immediately wipes in-memory images, disables desktop entry, and stops polling.
     view.rerender(<MonitorWallPanel active={false} accountKey="acct-1" devices={devices} />);
     const hiddenOkCard = screen.getByTestId('monitor-wall-card-mac-ok') as HTMLButtonElement;
     expect(hiddenOkCard.querySelector('img')).toBeNull();
@@ -190,13 +185,11 @@ describe('MonitorWallPanel', () => {
     expect(active).toBe(4);
     expect(peak).toBe(4);
 
-    // Switching tabs unmounts MonitorWallPanel; immediately switching back mounts a fresh instance.
     first.unmount();
     const second = render(<MonitorWallPanel active accountKey="acct-1" devices={devices} />);
     await act(async () => {
       for (let i = 0; i < 4; i++) await Promise.resolve();
     });
-    // Must wait for unsettled slots from the previous mounted instance (peak strictly <= 4, never 8).
     expect(active).toBe(4);
     expect(peak).toBe(4);
     expect(invoke).toHaveBeenCalledTimes(4);

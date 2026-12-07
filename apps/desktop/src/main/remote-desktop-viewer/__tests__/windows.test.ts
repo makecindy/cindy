@@ -13,7 +13,6 @@ const fixture = vi.hoisted(() => ({
   thumbnailResponder: null as null | ((...args: any[]) => Promise<any>),
   handOffFrame: vi.fn<(...args: any[]) => Promise<void>>(async () => {}),
   handBackToAgent: vi.fn<(...args: any[]) => void>(),
-  /** The viewer's 「断开后保护这台电脑」 choice. */
   lockOnExit: false,
 }));
 vi.mock('electron', () => ({
@@ -386,9 +385,6 @@ it('prewarms without network or focus, reuses the target window and cleans only 
   expect(fixture.calls.filter((c) => c[2][0].op === 'stop').map((c) => c[0])).toEqual(['a']);
   expect(a.isDestroyed()).toBe(false);
 });
-// A spare shell costs a hidden renderer for the whole run, so profiles that can
-// never use remote desktop skip it; a saved cloud session still prewarms while
-// auth verifies the account at startup, before canUseDeviceLink turns true.
 it.each([
   [false, 'local', 0],
   [false, 'signed-out', 0],
@@ -483,11 +479,9 @@ it('keeps the session through native hide/minimize, forwards visibility, and end
   call(REMOTE_VIEWER.PRESENTED, win);
   const state = call(REMOTE_VIEWER.STATE, win);
   await call(REMOTE_VIEWER.REQUEST, win, state.generation, { op: 'start', displayId: 'screen' });
-  // macOS reports Space switches and native fullscreen transitions as hide/show.
   win.webContents.send.mockClear();
   for (const name of ['hide', 'show', 'minimize', 'restore']) win.emit(name);
   await Promise.resolve();
-  // The page pauses the host's video instead; the lease is untouched.
   expect(
     win.webContents.send.mock.calls.filter(
       ([channel]: [string]) => channel === REMOTE_VIEWER.HIDDEN,
@@ -509,11 +503,6 @@ it('keeps the session through native hide/minimize, forwards visibility, and end
   expect(fixture.calls.filter((c) => c[2][0].op === 'stop')).toHaveLength(1);
 });
 
-// Unit: physical controller lock/sleep must retire viewer authority before async stop.
-// User decision 2026-12-05: this computer locking or sleeping is not someone at the
-// controlled one leaving its privacy screen. The stop asks for protection only when the
-// viewer chose it (the host then covers, never forcibly locks); turned off, the other
-// computer is left as chosen.
 it.each([
   ['lock-screen', true],
   ['suspend', true],
@@ -543,8 +532,6 @@ it.each([
   expect(call(REMOTE_VIEWER.STATE, win).active).toBe(false);
 });
 
-// Unit integration: power/account boundaries must cancel opens before an embedded
-// connection exists. Real PluginLiveScreenViews, deferred remote list, no timer sleeps.
 it.each(['lock-screen', 'suspend', 'reset'])(
   'revokes pending plugin opens on %s before a late list arrives',
   async (signal) => {
@@ -593,10 +580,6 @@ it.each(['lock-screen', 'suspend', 'reset'])(
   },
 );
 
-// Regression #9950/r4550280442: HOST IPC previously let any trusted secondary
-// replace the relay. Existing boundary tests called setHost directly and missed
-// window registration. Unit integration: real service + two app-window senders;
-// main keeps both pending and live opens when a secondary registers/closes.
 it.each(['pending', 'live'] as const)(
   'keeps the designated relay host when a secondary registers during %s open',
   async (phase) => {
@@ -641,9 +624,6 @@ it.each(['pending', 'live'] as const)(
   },
 );
 
-// 测试价值：经真实 RemoteDesktopViewerWindows.register() 的 SEND_FRAME_TO_TASK IPC 入口，
-// 验证敏感 input-handoff 窗口视图下主进程硬拒绝抓帧（PERMISSION_DENIED: HANDOFF_SENSITIVE_BLOCKED），
-// 且宿主超时、回包不可解析或返回 locked/privacy-covered/disabled/sensitive-handoff 时均 fail-closed、零媒体写入。
 it('rejects SEND_FRAME_TO_TASK with zero media writes on sensitive handoff, probe failure, unparseable payload, or blocked host status', async () => {
   const opener = { id: 1 } as never;
   manager = new RemoteDesktopViewerWindows((value) => value === opener);
@@ -660,7 +640,6 @@ it('rejects SEND_FRAME_TO_TASK with zero media writes on sensitive handoff, prob
   ).rejects.toThrow(/HANDOFF_SENSITIVE_BLOCKED/);
   expect(fixture.handOffFrame).not.toHaveBeenCalled();
 
-  // Normal full-desktop viewer on the same computer reuses the single window and switches out of handoff.
   manager.open(opener, { deviceId: 'remote-mac', name: 'Studio', sessionId: 'sess-1' });
   const win = handoffWin;
   const state = call(REMOTE_VIEWER.STATE, win);
@@ -714,7 +693,6 @@ it('rejects SEND_FRAME_TO_TASK with zero media writes on sensitive handoff, prob
   }
   expect(fixture.handOffFrame).not.toHaveBeenCalled();
 
-  // Only an explicit host-authorized status=ok writes the host-delivered frame to media.
   fixture.thumbnailResponder = async () => ({
     ok: true,
     result: {
@@ -739,8 +717,6 @@ it('rejects SEND_FRAME_TO_TASK with zero media writes on sensitive handoff, prob
   });
 });
 
-// 测试价值：经真实 RemoteDesktopViewerWindows.open() 复用同一设备已激活窗口，
-// 验证从任务 B 打开后立即重绑 sessionId 并递增 sessionBindingGen，使旧任务 A 的同步与在途动作均失效。
 it('rebinds linked task session when reusing an active viewer window and invalidates stale task actions', async () => {
   const opener = { id: 1 } as never;
   manager = new RemoteDesktopViewerWindows((value) => value === opener);
@@ -752,7 +728,6 @@ it('rebinds linked task session when reusing an active viewer window and invalid
   const stateA = call(REMOTE_VIEWER.STATE, win);
   expect(stateA.target?.sessionId).toBe('task-A');
 
-  // Start an in-flight capture under Task A, then open the same device from Task B before it resolves.
   let resolveFrame!: (value: any) => void;
   fixture.thumbnailResponder = () =>
     new Promise((resolve) => {
@@ -775,7 +750,6 @@ it('rebinds linked task session when reusing an active viewer window and invalid
     }),
   );
 
-  // Resolving Task A's in-flight capture after rebind must fail with zero media writes.
   resolveFrame({
     ok: true,
     result: {
@@ -791,7 +765,6 @@ it('rebinds linked task session when reusing an active viewer window and invalid
   await expect(inFlightTaskA).rejects.toThrow(/TASK_BINDING_CHANGED/);
   expect(fixture.handOffFrame).not.toHaveBeenCalled();
 
-  // Stale Task A hand-back is rejected; Task B hand-back routes cleanly to Task B.
   await expect(
     call(REMOTE_VIEWER.HAND_BACK_TO_AGENT, win, stateA.generation, stateA.sessionBindingGen),
   ).rejects.toThrow(/TASK_BINDING_CHANGED/);
@@ -804,16 +777,11 @@ it('rebinds linked task session when reusing an active viewer window and invalid
   });
 });
 
-// 测试价值：经真实 RemoteDesktopViewerWindows.open() 与 SEND_FRAME_TO_TASK 入口，
-// 验证复用窗口纳入 plugin screen 与 pluginIdentity 作用域（不同插件画面与全桌面互不复用），
-// 且插件实时画面窗口显式拒绝 SEND_FRAME_TO_TASK（FRAME_CAPTURE_UNSUPPORTED，零网络抓帧、零媒体写入、不回退宿主桌面），
-// 仅全桌面窗口携带精确 displayId 触发宿主授权抓帧。
 it('scopes viewer window reuse by plugin screen and blocks plugin live-screen frame export without falling back to host desktop', async () => {
   const opener = { id: 1 } as never;
   manager = new RemoteDesktopViewerWindows((value) => value === opener);
   manager.register();
 
-  // Task A opens plugin screen phone-a on remote-mac.
   manager.open(opener, {
     deviceId: 'remote-mac',
     name: 'Studio',
@@ -824,7 +792,6 @@ it('scopes viewer window reuse by plugin screen and blocks plugin live-screen fr
   call(REMOTE_VIEWER.READY, winA);
   call(REMOTE_VIEWER.PRESENTED, winA);
 
-  // Task B opens a different plugin screen (phone-b) on the same device -> must open a distinct window.
   manager.open(opener, {
     deviceId: 'remote-mac',
     name: 'Studio',
@@ -838,7 +805,6 @@ it('scopes viewer window reuse by plugin screen and blocks plugin live-screen fr
   call(REMOTE_VIEWER.READY, winB);
   call(REMOTE_VIEWER.PRESENTED, winB);
 
-  // Task C opens the whole desktop (no screen) on the same device -> must NOT reuse phone-a or phone-b.
   manager.open(opener, {
     deviceId: 'remote-mac',
     name: 'Studio',
@@ -872,7 +838,6 @@ it('scopes viewer window reuse by plugin screen and blocks plugin live-screen fr
     };
   };
 
-  // Plugin live-screen viewer must fail closed without invoking host thumbnail capture or falling back to host desktop.
   const stateB = call(REMOTE_VIEWER.STATE, winB);
   await expect(
     call(REMOTE_VIEWER.SEND_FRAME_TO_TASK, winB, stateB.generation, {
@@ -911,7 +876,6 @@ it('disposes closed bound viewer windows after the idle window while preserving 
     call(REMOTE_VIEWER.PRESENTED, a);
     const { generation } = call(REMOTE_VIEWER.STATE, a);
 
-    // Closing starts the idle disposal timer, but reopening before it expires cancels disposal and reuses `a`.
     call(REMOTE_VIEWER.CLOSE, a, generation);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(a.isDestroyed()).toBe(false);
@@ -920,8 +884,6 @@ it('disposes closed bound viewer windows after the idle window while preserving 
     expect(a.isDestroyed()).toBe(false);
     expect(a.isVisible()).toBe(true);
 
-    // Closing again and letting the full idle window elapse disposes the inactive bound window `a`,
-    // leaving the single unbound prewarmed spare shell intact.
     const nextGen = call(REMOTE_VIEWER.STATE, a).generation;
     call(REMOTE_VIEWER.CLOSE, a, nextGen);
     expect(a.isDestroyed()).toBe(false);
@@ -929,11 +891,9 @@ it('disposes closed bound viewer windows after the idle window while preserving 
     expect(a.isDestroyed()).toBe(true);
     expect(spare.isDestroyed()).toBe(false);
 
-    // Reopening `a` later binds the warm spare shell and prewarms one fresh spare.
     manager.open(sender, { deviceId: 'a', name: 'A' });
     expect(fixture.windows).toHaveLength(3);
 
-    // reset() must not re-arm idle disposal timers via controller.dispose().
     manager.reset();
     expect(vi.getTimerCount()).toBe(0);
   } finally {
@@ -961,8 +921,6 @@ it('keeps one viewer window per computer across reopen, handoff clicks, rename a
   win.restore.mockClear();
   win.moveTop.mockClear();
   win.focus.mockClear();
-  // Clicking remote desktop again (even from a 代输入 handoff or with whitespace/new name)
-  // jumps straight to the existing whole-desktop window without dropping its session.
   manager.open(sender, { deviceId: ' a ', name: 'Studio Pro', handoff: 'req-1' });
   expect(fixture.windows).toHaveLength(size);
   expect(win.restore).toHaveBeenCalledOnce();
@@ -992,14 +950,12 @@ it('reuses the same window when switching a handoff view to another handoff or w
     displayId: 'screen',
     handoff: 'req-1',
   });
-  // Clicking the same handoff again keeps the active session and focuses the same window.
   win.focus.mockClear();
   manager.open(sender, { deviceId: 'a', name: 'Studio', handoff: 'req-1' });
   expect(fixture.windows).toHaveLength(size);
   expect(win.focus).toHaveBeenCalledOnce();
   expect(call(REMOTE_VIEWER.STATE, win).generation).toBe(first.generation);
 
-  // Clicking a different handoff on the same computer switches inside that same window.
   manager.open(sender, { deviceId: 'a', name: 'Studio', handoff: 'req-2' });
   expect(fixture.windows).toHaveLength(size);
   const switched = call(REMOTE_VIEWER.STATE, win);
@@ -1028,7 +984,6 @@ it('reuses the same window when switching a handoff view to another handoff or w
     });
   });
 
-  // Clicking whole-desktop on the same computer reuses the single window instead of opening a second one.
   manager.open(sender, { deviceId: 'a', name: 'Studio' });
   expect(fixture.windows).toHaveLength(size);
   expect(win.webContents.setIgnoreMenuShortcuts).toHaveBeenLastCalledWith(false);
@@ -1046,15 +1001,12 @@ it('reuses the same window when switching a handoff view to another handoff or w
     displayId: 'screen',
   });
   await Promise.resolve();
-  // The next start for the same computer waits until the prior handoff stop settles.
   expect(fixture.calls.filter((c) => c[2][0].op === 'start')).toHaveLength(2);
   releaseStop();
   await expect(nextStart).resolves.toEqual({ lease: 'lease-a' });
   expect(fixture.calls.filter((c) => c[2][0].op === 'start')).toHaveLength(3);
 });
 
-// Unit (§3.2): REMOTE_VIEWER.ICE with direct=true registers beginMedia and authorizes offers
-// without fetching TURN config from the server, while rejecting non-boolean direct flags.
 it('registers direct media attempts via REMOTE_VIEWER.ICE without loading TURN config', async () => {
   const sender: any = { id: 100 };
   manager = new RemoteDesktopViewerWindows((value) => value === sender);

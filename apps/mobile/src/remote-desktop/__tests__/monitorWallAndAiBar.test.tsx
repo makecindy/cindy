@@ -1,17 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：经真实 MobileMonitorWall 与 RemoteDesktopAiActionBar 组件及
- *   composerAttachmentInbox 入口，验证手机端多机缩略墙在前台拉取、展示待代输入角标、
- *   锁屏/旧宿主 CHANNEL_NOT_ALLOWED 降级、点击卡片进远控、退后台/切账号停轮并清空像素快照；
- *   并验证远控 AI 快捷介入动作条在敏感 input-handoff 态禁用抓帧，非敏感态抓帧入箱、交还信号按账号隔离投递。
- * - Bug／规则依据：docs/dev-rules/protocol-compatibility/remote-desktop-thumbnail-wall.md、
- *   docs/product-rules/input-handoff.md 与 Mobile 零冷更边界（纯 JS/TS）。
- * - 现有覆盖缺口：新增手机端监工墙与 AI 快捷介入动作条组件，现有 screen.test.tsx / host.test.tsx 未覆盖。
- * - 最小失败输入：AppState 切 background 后仍保留缩略图或继续拉取；敏感 handoff 态下点击抓帧仍调用 invoke；
- *   跨账号读取到旧账号的 hand-back 信号。
- * - tier：unit（jsdom + 假 react-native 宿主组件 + 托管假时钟）。
- */
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -280,7 +267,6 @@ describe('MobileMonitorWall & RemoteDesktopAiActionBar', () => {
     const onReturnToTask = vi.fn();
     const onNotice = vi.fn();
 
-    // 1) Sensitive handoff active -> capture button disabled and invoke never called.
     await act(async () => {
       root.render(
         createElement(RemoteDesktopAiActionBar, {
@@ -302,7 +288,6 @@ describe('MobileMonitorWall & RemoteDesktopAiActionBar', () => {
     });
     expect(invoke).not.toHaveBeenCalled();
 
-    // 2) Normal mode -> forwards active displayId, tags accountKey, and drops cross-account drains.
     await act(async () => {
       root.render(
         createElement(RemoteDesktopAiActionBar, {
@@ -326,10 +311,8 @@ describe('MobileMonitorWall & RemoteDesktopAiActionBar', () => {
       { version: 1, maxWidth: 640, format: 'jpeg', displayId: 'display-2' },
     ]);
     expect(onReturnToTask).toHaveBeenCalledTimes(1);
-    // Cross-account drain must discard account-scoped frame.
     expect(drainComposerAnnotationSubmissions('sess-1', 'user-b:2')).toEqual([]);
 
-    // Re-capture and verify same-account drain receives the frame.
     await act(async () => {
       sendBtn.click();
     });
@@ -338,7 +321,6 @@ describe('MobileMonitorWall & RemoteDesktopAiActionBar', () => {
     expect(submissions[0]?.displayUri).toBe(`data:image/jpeg;base64,${SMALL_JPEG_B64}`);
     expect(submissions[0]?.accountKey).toBe('user-a:1');
 
-    // 3) Plugin live screen hides frame capture (never falls back to host desktop) while keeping hand-back actionable.
     invoke.mockClear();
     onReturnToTask.mockClear();
     await act(async () => {
@@ -364,7 +346,6 @@ describe('MobileMonitorWall & RemoteDesktopAiActionBar', () => {
     expect(onReturnToTask).toHaveBeenCalledTimes(1);
     drainRemoteDesktopHandBack('sess-1', 'user-a:1');
 
-    // 4) Switching account or leaving viewer while capture is in flight discards the late result (no inbox write, no navigation).
     let resolveLate!: (value: unknown) => void;
     const slowInvoke = vi.fn(
       () =>
@@ -391,7 +372,6 @@ describe('MobileMonitorWall & RemoteDesktopAiActionBar', () => {
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="remoteDesktop.aiSendFrame"]')!.click();
     });
-    // Account changes before host responds.
     await act(async () => {
       root.render(
         createElement(RemoteDesktopAiActionBar, {
@@ -428,7 +408,6 @@ describe('MobileMonitorWall & RemoteDesktopAiActionBar', () => {
       handBackBtn.click();
     });
     expect(onReturnToTask).toHaveBeenCalledTimes(1);
-    // Wrong account must not receive the signal.
     expect(drainRemoteDesktopHandBack('sess-1', 'user-a:1')).toBeNull();
   });
 
@@ -468,7 +447,6 @@ describe('MobileMonitorWall & RemoteDesktopAiActionBar', () => {
     expect(active).toBe(4);
     expect(peak).toBe(4);
 
-    // Switching back to device list unmounts MobileMonitorWall; immediately toggling back mounts a new instance.
     await act(async () => {
       root.render(null);
     });

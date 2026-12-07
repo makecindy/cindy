@@ -1,36 +1,16 @@
-/**
- * Lightweight same-account remote desktop thumbnail protocol for the multi-device
- * monitor wall and mobile frame handoff.
- *
- * Security & privacy contract:
- *  - Same-account only: never exposed to shared-task guests or provider-share invitees.
- *  - Zero pixel leakage: when remote desktop is disabled, host screen is locked,
- *    privacy screen / away cover is up, or screen recording permission is missing,
- *    the host never captures pixels and returns a structured status without dataBase64.
- *  - Bounded payload: max 640px wide, max 480px tall, max 80 KiB raw bytes, so one
- *    reply stays comfortably within a single Device Link / Agent-Net reliable chunk.
- *  - Graceful downgrade: older hosts that do not recognize this channel return
- *    CHANNEL_NOT_ALLOWED; viewers show an upgrade hint on that device card only.
- */
-
 export const REMOTE_DESKTOP_THUMBNAIL_CHANNEL =
   "device-link:remote-desktop:thumbnail:v1";
 
 export const REMOTE_DESKTOP_THUMBNAIL_MAX_WIDTH = 640;
 export const REMOTE_DESKTOP_THUMBNAIL_MIN_WIDTH = 160;
 export const REMOTE_DESKTOP_THUMBNAIL_MAX_HEIGHT = 480;
-/** Max raw encoded image size in bytes (80 KiB). */
 export const REMOTE_DESKTOP_THUMBNAIL_MAX_BYTES = 80 * 1024;
-/** Max base64 characters corresponding to 80 KiB raw bytes. */
 export const REMOTE_DESKTOP_THUMBNAIL_MAX_BASE64_CHARS =
   Math.ceil(REMOTE_DESKTOP_THUMBNAIL_MAX_BYTES / 3) * 4;
-/** Fast-fail invoke timeout for thumbnail probes. */
 export const REMOTE_DESKTOP_THUMBNAIL_TIMEOUT_MS = 10_000;
-/** Default foreground monitor-wall polling cadence (within 6-10s budget). */
 export const REMOTE_DESKTOP_THUMBNAIL_DEFAULT_INTERVAL_MS = 8_000;
 export const REMOTE_DESKTOP_THUMBNAIL_MIN_INTERVAL_MS = 6_000;
 export const REMOTE_DESKTOP_THUMBNAIL_MAX_INTERVAL_MS = 10_000;
-/** Max parallel thumbnail requests across online devices. */
 export const REMOTE_DESKTOP_THUMBNAIL_MAX_CONCURRENCY = 4;
 
 export type RemoteDesktopThumbnailFormat = "jpeg" | "webp";
@@ -51,11 +31,9 @@ export interface RemoteDesktopThumbnailRequest {
   displayId?: string;
 }
 
-/** Safe, secret-free attention counts surfaced alongside a device thumbnail. */
 export interface RemoteDesktopThumbnailAttention {
   pendingHandoffCount: number;
   pendingInteractionCount?: number;
-  /** True when the host currently has a password/OTP input-handoff waiting for the owner. */
   activeHandoffPassword?: boolean;
 }
 
@@ -104,10 +82,6 @@ export function decodedBase64ByteLength(base64: string): number {
   return (len / 4) * 3 - padding;
 }
 
-/**
- * Normalizes and validates an incoming thumbnail request on the host.
- * Always clamps maxWidth into [160, 640] so no viewer can request oversized frames.
- */
 export function parseRemoteDesktopThumbnailRequest(
   value: unknown,
 ): RemoteDesktopThumbnailRequest {
@@ -158,8 +132,6 @@ export function parseRemoteDesktopThumbnailRequest(
     displayId = raw.displayId.trim();
   }
   if (raw.screen !== undefined) {
-    // Plugin live screens do not carry verifiable capture epochs; fail closed instead of
-    // silently falling back to the host computer's desktop.
     throw new Error("INVALID_REQUEST");
   }
   return {
@@ -202,10 +174,6 @@ function parseAttention(
   };
 }
 
-/**
- * Validates a thumbnail response on the viewer side.
- * Enforces resolution & byte-size ceilings and strips/rejects pixel data on non-ok states.
- */
 export function parseRemoteDesktopThumbnailResponse(
   value: unknown,
 ): RemoteDesktopThumbnailResponse | null {
@@ -215,7 +183,6 @@ export function parseRemoteDesktopThumbnailResponse(
   const attention = parseAttention(raw.attention);
 
   if (typeof raw.status === "string" && BLOCKED_STATUSES.has(raw.status)) {
-    // Non-ok responses must never carry image pixels.
     if (raw.dataBase64 !== undefined) return null;
     return {
       version: 1,

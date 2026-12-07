@@ -7,7 +7,6 @@ import {
   type RemoteDesktopThumbnailResponse,
 } from '@cindy/device-link';
 
-/** Structural subset of Electron NativeImage so host encoding is unit-testable without Electron. */
 export interface ThumbnailImageLike {
   isEmpty(): boolean;
   getSize(): { width: number; height: number };
@@ -73,7 +72,6 @@ export interface ThumbnailCaptureResult {
   image: ThumbnailImageLike;
   displayId?: string;
   displayCount?: number;
-  /** Optional lease/frame generation associated with the captured image. */
   captureEpoch?: string | number;
 }
 
@@ -87,11 +85,6 @@ export interface RemoteDesktopThumbnailDeps {
   readLockState(): Promise<'locked' | 'unlocked' | 'unavailable'>;
   readScreenPermission(): Promise<'granted' | 'missing' | 'notRequired' | 'unknown'>;
   readAttention?(): RemoteDesktopThumbnailAttention | undefined;
-  /**
-   * Optional synchronous epoch/generation reader for the current capture source
-   * (e.g. OS session transition and sensitive-handoff epoch). If the epoch changes between
-   * capture and delivery, the captured pixels are discarded.
-   */
   readCaptureEpoch?(): string | number | null;
   captureDisplay(
     displayId: string | undefined,
@@ -107,14 +100,6 @@ interface InFlightResult {
 
 const thumbnailSendAuthorizers = new WeakMap<object, () => boolean>();
 
-/**
- * Transport-layer send gate for thumbnail pixel replies.
- *
- * Fail-closed: non-`ok` status responses (zero pixels) are always allowed; `ok` pixel
- * payloads MUST carry a live registered authorizer whose synchronous check (control
- * authorization, remote desktop enablement, privacy/away cover, sensitive handoff,
- * OS lock / capture epoch) still passes at the exact wire-write moment.
- */
 export function authorizeRemoteDesktopThumbnailSend(result: unknown): boolean {
   if (!result || typeof result !== 'object') return false;
   const status = (result as { status?: unknown }).status;
@@ -128,20 +113,6 @@ export function authorizeRemoteDesktopThumbnailSend(result: unknown): boolean {
   }
 }
 
-/**
- * Host-side handler for `device-link:remote-desktop:thumbnail:v1`.
- *
- * Fail-closed guarantees:
- *  - Checks authorization, remoteDesktopEnabled, privacy/away cover, sensitive input-handoff,
- *    OS lock state (only explicit 'unlocked' passes), and screen recording permission
- *    (only explicit 'granted' / 'notRequired' passes) BEFORE capturing any pixels.
- *  - Re-checks ALL of those guards AFTER async capture AND synchronously AFTER the final
- *    async probe (with zero awaits remaining before return) to close TOCTOU windows so zero
- *    pixels leak if privacy cover, sensitive handoff, control authorization, or lease/frame
- *    epoch changes while awaiting lock/permission probes.
- *  - Coalesces concurrent same-parameter captures while still verifying each caller's live
- *    authorization and privacy state right before returning pixels.
- */
 export function createRemoteDesktopThumbnailHandler(deps: RemoteDesktopThumbnailDeps) {
   const inFlight = new Map<string, Promise<InFlightResult>>();
   const now = deps.now ?? Date.now;
@@ -195,7 +166,6 @@ export function createRemoteDesktopThumbnailHandler(deps: RemoteDesktopThumbnail
     blocked: RemoteDesktopThumbnailResponse | null;
     attention: RemoteDesktopThumbnailAttention | undefined;
   }> => {
-    // Fast-fail synchronously before any async probes.
     const settings = deps.readSettings();
     if (!settings.remoteControlEnabled || settings.revokedControllers.includes(peer)) {
       throw new Error('DESKTOP_UNAVAILABLE');
@@ -241,10 +211,6 @@ export function createRemoteDesktopThumbnailHandler(deps: RemoteDesktopThumbnail
       return { blocked: makeBlocked('unavailable', latest), attention: latest };
     }
 
-    // Final synchronous guard AFTER all async probes (lock + permission): zero awaits
-    // remain between this check and returning pixels, so toggling privacy cover,
-    // sensitive handoff, control authorization, or session epoch during async probes
-    // immediately discards any captured pixels.
     return checkSyncGuards(peer, expectedEpoch);
   };
 
@@ -268,8 +234,6 @@ export function createRemoteDesktopThumbnailHandler(deps: RemoteDesktopThumbnail
         const captured = await deps.captureDisplay(request.displayId, request.maxWidth);
         const expectedEpoch =
           captured?.captureEpoch !== undefined ? captured.captureEpoch : epochBefore;
-        // Re-verify lock, permission, privacy cover, sensitive handoff, authorization,
-        // and capture epoch after async capture before emitting any pixels.
         const after = await checkBlocked(peer, expectedEpoch);
         if (after.blocked) {
           return { response: after.blocked, captureEpoch: expectedEpoch ?? null };
@@ -294,7 +258,6 @@ export function createRemoteDesktopThumbnailHandler(deps: RemoteDesktopThumbnail
           };
         }
 
-        // Synchronous check immediately prior to building the pixel response.
         const finalGuard = checkSyncGuards(peer, expectedEpoch);
         if (finalGuard.blocked) {
           return { response: finalGuard.blocked, captureEpoch: expectedEpoch ?? null };
@@ -323,8 +286,6 @@ export function createRemoteDesktopThumbnailHandler(deps: RemoteDesktopThumbnail
     }
 
     const settled = await task;
-    // Per-caller final synchronous authorization & privacy check (also protects peers
-    // that joined a coalesced in-flight capture).
     const expectedEpoch =
       settled.response.status === 'ok' && deps.readCaptureEpoch ? settled.captureEpoch : undefined;
     const callerGuard = checkSyncGuards(peer, expectedEpoch);

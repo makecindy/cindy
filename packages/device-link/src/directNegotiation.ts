@@ -17,17 +17,12 @@ export {
   DIRECT_LINK_SHARE_STANDBY_IDLE_MS,
 } from './directCapacity.js';
 
-/** Optional, end-to-end capability. Signaling always stays on the authenticated relay. */
 export const DIRECT_LINK_CAPABILITY = 'direct-link-v1';
-/** Provider-share peers require both this capability and the ordinary direct-link capability. */
 export const PROVIDER_SHARE_DIRECT_CAPABILITY = 'provider-share-direct-v1';
 export const DIRECT_LINK_SIGNAL = 'device-link:direct-signal';
 export const DIRECT_LINK_TIMEOUT_MS = 15_000;
-/** Initial exponential ceiling (5s -> 10s -> 20s -> 40s -> 60s) for transient failures. */
 export const DIRECT_LINK_RETRY_BASE_MS = 5_000;
 export const DIRECT_LINK_RETRY_MAX_MS = 60_000;
-/** Sustained failure ceiling (e.g. cellular symmetric NAT): back off up to 10 minutes
- * while preserving immediate reset on local network transitions. */
 export const DIRECT_LINK_RETRY_EXTENDED_MAX_MS = 600_000;
 export const DIRECT_LINK_EXTENDED_BACKOFF_AFTER = 5;
 export const DIRECT_LINK_MAX_SDP = 128 * 1024;
@@ -57,16 +52,12 @@ export interface DirectRuntimeSession {
   answer(sdp: string): Promise<void>;
   send(text: string): void;
   readonly bufferedAmount: number;
-  /** True when `send()` crosses an async IPC/WebView bridge before reaching RTC. */
   readonly asyncQueuedSend?: boolean;
   close(): void;
 }
-/** Browser WebRTC is injected by each host; no Electron/React dependency here. */
 export interface DirectRuntime {
   create(id: string, events: DirectRuntimeEvents, options?: { kind: DirectPeerKind }): DirectRuntimeSession;
-  /** One shared admission pool per native process, not one pool per relay client. */
   capacity?: DirectCapacityPool;
-  /** Release the platform process when the authenticated relay generation ends. */
   suspend?(): void;
 }
 export type DirectSignal = {
@@ -106,14 +97,12 @@ interface Peer {
   retry?: ReturnType<typeof setTimeout>;
   failures: number;
   touched: number;
-  /** True once direct-worthy business traffic (or busy host work) has been observed. */
   hasWorkload: boolean;
   offerExpiresAt?: number;
   waiting?: { cancel(): void; timer: ReturnType<typeof setTimeout>; offer?: DirectSignal };
   diagnostics?: Partial<Record<DirectDiagnosticReason, number>>;
 }
 
-/** One bounded negotiation per authorized peer; failures never delay ordinary relay traffic. */
 export class DirectLinkNegotiator {
   private readonly peers = new Map<string, Peer>();
   private readonly recentWorkload = new Map<string, number>();
@@ -123,14 +112,10 @@ export class DirectLinkNegotiator {
   constructor(private readonly deps: {
     runtime: DirectRuntime;
     identity(): string | null;
-    /** Physical identity for scoped peer keys; the scoped key itself is never an ordering identity. */
     peerDeviceId?(peer: string): string | null;
-    /** Signaling needs the relay even when an established data channel remains usable. */
     canSignal?(peer: string): boolean;
     kind?(peer: string): DirectPeerKind;
-    /** Outstanding requests, executing handlers or unacknowledged reliable data. */
     isBusy?(peer: string): boolean;
-    /** When true, share peers refresh `touched` only via explicit `activity()` calls rather than raw wire frames. */
     shareActivityTracked?: boolean;
     diagnostic?(peer: string, event: DirectDiagnostic): void;
     streams(peer: string): { local: string; remote: string } | null;
@@ -141,8 +126,6 @@ export class DirectLinkNegotiator {
 
   ready(peerId: string): void {
     if (!this.deps.streams(peerId) || this.deps.canSignal?.(peerId) === false) return;
-    // Both endpoints run this, including a Mobile which only initiated a control link.
-    // Exactly one creates offers, so mutual control cannot create glare or two channels.
     const self = this.deps.identity();
     const physicalPeer = this.deps.peerDeviceId ? this.deps.peerDeviceId(peerId) : peerId;
     if (!self || !physicalPeer || self >= physicalPeer) return;
@@ -158,7 +141,6 @@ export class DirectLinkNegotiator {
     this.start(peerId, peer);
   }
 
-  /** Business traffic wakes a retired path; negotiation/retry alone is not activity. */
   activity(peerId: string): void {
     const now = Date.now();
     this.rememberWorkload(peerId, now);
@@ -201,8 +183,6 @@ export class DirectLinkNegotiator {
       const now = Date.now();
       const hasWorkload = this.hasRecentWorkload(peerId, now) || this.deps.isBusy?.(peerId) === true;
       if (!peer) {
-        // An idle older guest retries offers after our idle-retired close; ignore those
-        // offers while share capacity is full unless workload resumed, avoiding churn loops.
         if (this.kind(peerId) === 'share' && !hasWorkload && this.isRecentlyRetiredShare(peerId, now)
           && !this.capacity.hasAvailable('share')) return;
         if (!this.makeRoom()) { this.rejected(peerId); return; }
@@ -214,7 +194,6 @@ export class DirectLinkNegotiator {
         peer.hasWorkload = true;
       }
       if (peer.attempt?.id === signal.id) return;
-      // A live session is not displaced by a duplicate/late offer. A retry first closes it.
       if (peer.attempt) return;
       if (peer.waiting) return;
       peer.offerExpiresAt = now + DIRECT_LINK_TIMEOUT_MS;
@@ -256,7 +235,6 @@ export class DirectLinkNegotiator {
     this.unregisterReclaimer = undefined;
   }
 
-  /** The local network changed, so a path that kept failing may work now: retry from the first step. */
   networkChanged(): void {
     for (const [peerId, peer] of this.peers) {
       if (!peer.retry) continue;
@@ -350,7 +328,7 @@ export class DirectLinkNegotiator {
     this.diagnose(peerId, peer, 'idle-retired');
     if (this.kind(peerId) === 'share') this.rememberRetiredShare(peerId, Date.now());
     this.forget(peerId);
-    try { this.send(peerId, attempt, 'close'); } catch { /* Relay may be offline. */ }
+    try { this.send(peerId, attempt, 'close'); } catch { }
   }
   private diagnose(peerId: string, peer: Peer, reason: DirectDiagnosticReason): void {
     const now = Date.now();
@@ -358,14 +336,13 @@ export class DirectLinkNegotiator {
     if (previous !== undefined && now - previous < 60_000) return;
     (peer.diagnostics ??= {})[reason] = now;
     try { this.deps.diagnostic?.(peerId, { reason, kind: this.kind(peerId), ...this.capacity.snapshot() }); }
-    catch { /* Diagnostics cannot interrupt relay fallback or capacity release. */ }
+    catch { }
   }
   private rejected(peerId: string): void {
     this.diagnose(peerId, { failures: 0, touched: Date.now(), hasWorkload: false }, 'queue-full');
   }
   private makeRoom(): boolean {
     if (this.peers.size < 256) return true;
-    // Never evict a live channel to admit a new peer. Stale failure state has no slot.
     for (const [id, peer] of this.peers) if (!peer.attempt && Date.now() - peer.touched >= this.idleMs(id, peer)) {
       this.forget(id); return true;
     }
@@ -379,7 +356,6 @@ export class DirectLinkNegotiator {
         if (this.peers.get(peerId) !== peer) return;
         clearTimeout(peer.waiting?.timer);
         peer.waiting = undefined;
-        // Recheck authorization and both stream generations before reusing an offer.
         const streams = this.deps.streams(peerId);
         if (offer && (Date.now() >= offerExpiresAt || streams?.local !== offer.targetStream || streams.remote !== offer.stream)) {
           this.forget(peerId); return;
@@ -498,10 +474,9 @@ export class DirectLinkNegotiator {
     clearTimeout(attempt.idleTimer);
     attempt.release?.();
     this.diagnose(peerId, peer, reason);
-    // Clear the registration first: closing the channel can synchronously call us again.
     attempt.handle?.closed();
     attempt.session.close();
-    if (notify) { try { this.send(peerId, attempt, 'close'); } catch { /* Relay may be offline. */ } }
+    if (notify) { try { this.send(peerId, attempt, 'close'); } catch { } }
     this.retry(peerId, peer);
   }
   private retry(peerId: string, peer: Peer): void {
@@ -516,7 +491,6 @@ export class DirectLinkNegotiator {
       ? DIRECT_LINK_RETRY_EXTENDED_MAX_MS
       : DIRECT_LINK_RETRY_MAX_MS;
     const backoff = Math.min(ceiling, DIRECT_LINK_RETRY_BASE_MS * 2 ** Math.min(attemptIndex, 7));
-    // Spread simultaneous peer failures even at the cap, without exceeding the retry ceiling.
     const delay = Math.floor(backoff * (0.8 + Math.random() * 0.2));
     peer.retry = setTimeout(() => {
       peer.retry = undefined;

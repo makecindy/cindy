@@ -206,7 +206,6 @@ function DeviceManagementContent() {
       if (result.ok) {
         setUpdateTarget(null);
       } else if (isStalePeerUpdateTarget(result)) {
-        // 确认框里的版本已过期,原样重试必然再失败:关掉它,让用户点新版本胶囊重新确认。
         setUpdateTarget(null);
         setBackgroundNotice(peerUpdateErrorMessage(result, target.deviceName, t));
       } else {
@@ -217,7 +216,6 @@ function DeviceManagementContent() {
     }
   }, [monitoring, t, updateSubmitting, updateTarget]);
 
-  // 首次加载才显示整页转圈;已有列表时刷新由下拉控件自己表示。
   const initialLoading = manager.loading && rows.length === 0;
   return (
     <SafeAreaView
@@ -409,7 +407,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     lineHeight: lineHeight.bodySmall,
   },
   errorBlock: { marginHorizontal: spacing.lg, marginBottom: spacing.md },
-  // 报错说明:13/18 errorText(黑白系)。
   errorText: { color: colors.errorText, fontSize: typeScale.footnote, fontWeight: fontWeight.regular, lineHeight: lineHeight.caption },
   retryButton: { alignSelf: 'flex-start' },
   loading: { paddingVertical: spacing.lg },

@@ -1,11 +1,3 @@
-/**
- * MobileMonitorWall —— 移动端多机低帧率省流「监工缩略墙」（100% 纯 JS/TS，零冷更）。
- *
- * 复用 @cindy/device-link 的 RemoteDesktopThumbnailWallController：
- *  - 仅在页面前台聚焦且用户停留在监工墙视图时按 8s 低频、<=4 并发拉取；
- *  - 切回列表、离开页面、App 退后台或切换账号立刻停止并清空内存快照；
- *  - 点击在线设备卡直接进入该电脑的远程桌面，并显示待处理代输入/确认角标与旧宿主升级提示。
- */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
@@ -57,7 +49,6 @@ import {
 
 export interface MobileMonitorWallProps {
   rows: readonly DeviceListItem<DeviceView>[];
-  /** True only when the devices screen is focused AND the monitor-wall view is active. */
   active: boolean;
   onOpenDesktop: (deviceId: string, deviceName: string) => void;
   onRefreshList?: () => Promise<void>;

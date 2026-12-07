@@ -1,12 +1,3 @@
-/**
- * RemoteDesktopAiActionBar —— Desktop 远程桌面视图中的「AI 快捷介入动作条」。
- * ---------------------------------------------------------------------------
- * 提供两个轻量协作动作：
- *  1. 「截当前画面发给当前任务」：抓当前显示帧附到关联/当前任务上下文（复用截图交接通路）。
- *     严禁在敏感 input-handoff 密码输入态（handoff 窗口视图或宿主敏感代输入态）下启用抓帧，
- *     守住 docs/product-rules/input-handoff.md 不留痕红线。
- *  2. 「人工操作完成，交还给 Agent」：一键向关联/当前任务发出明确的交还信号，让 Agent 接手检查。
- */
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Camera, CheckCircle2, Lock } from 'lucide-react';
@@ -16,9 +7,7 @@ import { Tip } from '@/components/ui/tooltip';
 export interface RemoteDesktopAiActionBarProps {
   ready: boolean;
   closing: boolean;
-  /** True when this viewer is a sensitive input-handoff view or host is in password handoff mode. */
   sensitiveHandoffActive: boolean;
-  /** False for plugin live screens whose external stream lacks verifiable capture boundaries. */
   frameCaptureSupported?: boolean;
   onSendFrameToTask: () => Promise<void>;
   onHandBackToAgent: () => Promise<void>;

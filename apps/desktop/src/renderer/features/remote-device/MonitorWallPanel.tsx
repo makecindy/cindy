@@ -1,10 +1,3 @@
-/**
- * MonitorWallPanel —— 多机低帧率省流「监工缩略墙」（Desktop 端）。
- * ---------------------------------------------------------------------------
- * 仅在前台可见（弹窗打开且停留在「监工墙」页签且 document.visibilityState === 'visible'）
- * 时按低频间隔（8s）与受限并发（<=4）向同账号在线电脑拉取单帧缩略图（<=640px、<=80 KiB）。
- * 切页签、关闭弹窗、窗口退后台或切换账号立刻停轮并清空内存快照，严禁后台无界轮询。
- */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -32,9 +25,7 @@ import { deviceDisplayName } from '@/lib/deviceName';
 import { PlatformGlyph } from '@/features/remote-connection-v2/PlatformGlyph';
 
 export interface MonitorWallPanelProps {
-  /** True only when DeviceStatusModal is open on the monitor-wall tab and in cloud mode. */
   active: boolean;
-  /** Signed-in account identifier; changing it immediately wipes all in-memory snapshots. */
   accountKey: string | null;
   devices: readonly DeviceLinkDeviceView[];
   onOpenRemoteDesktop?: (deviceId: string, name: string) => Promise<void> | void;
@@ -200,7 +191,6 @@ export function MonitorWallPanel({
       accountKey,
       deviceIds: onlineDesktopIds,
     });
-    // onlineKey captures onlineDesktopIds content stably to avoid redundant waves.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [controller, effectiveVisible, accountKey, onlineKey]);
 

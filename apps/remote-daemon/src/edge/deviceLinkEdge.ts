@@ -55,19 +55,8 @@ function sanitizeCapabilities(raw: unknown): string[] {
 }
 
 export interface AgentNetEdgeConfig {
-  /**
-   * Custom `@cindy/agent-net` socket factory (e.g., `AgentNetWorkerSocket.open(...)`
-   * or a pre-configured `AgentNetSocket.open(...)`). When omitted and `socketOptions`
-   * is supplied, `AgentNetSocket.open(socketOptions)` is invoked directly.
-   */
   openSocket?: () => Promise<AgentNetAppSocket | null>;
-  /** Direct options passed to `AgentNetSocket.open(...)` when `openSocket` is omitted. */
   socketOptions?: AgentNetSocketOptions;
-  /**
-   * Whether to keep a parallel legacy WebSocket compatibility connection alongside
-   * Agent-Net for controllers that have not enabled Agent-Net. Defaults to `true`;
-   * set to `false` under encrypted-only policy so no unencrypted relay socket opens.
-   */
   fallbackToRelayWs?: boolean;
 }
 
@@ -75,27 +64,14 @@ export interface DeviceLinkEdgeOptions {
   daemon: RemoteDaemonServer;
   getWsUrl: () => string;
   getToken: () => Promise<string | null>;
-  /** Optional token provider for the parallel legacy compatibility connection when Agent-Net is active. */
   getLegacyToken?: () => Promise<string | null>;
   deviceName?: string;
   authorizationScheme?: DeviceLinkClientOptions['authorizationScheme'];
   frameAuth?: DeviceLinkClientOptions['frameAuth'];
   createWebSocket?: DeviceLinkClientOptions['createWebSocket'];
-  /**
-   * Optional `@cindy/agent-net` LAN direct + UDP/QUIC transport layer.
-   * When configured, the independent daemon inherits LAN direct signaling and
-   * direct-path re-verification (PR #15013 + PR #15049), including before
-   * first auto-unlock.
-   */
   agentNet?: AgentNetEdgeConfig;
-  /**
-   * Continue the daemon-lifetime connection epoch when a rebuilt edge replaces the
-   * previous one, so guards captured from the old upstream bridge never outlive it.
-   */
   initialConnectionEpoch?: number;
-  /** Optional connection issue listener (e.g. `device-removed`, `auth-failed`). */
   onConnectionIssue?: (issue: { kind: string; detail?: string } | null) => void;
-  /** Optional connection issue listener for the parallel legacy compatibility connection. */
   onLegacyConnectionIssue?: (issue: { kind: string; detail?: string } | null) => void;
 }
 
@@ -104,20 +80,6 @@ interface InboundLinkEntry extends DaemonInboundLinkSnapshot {
   negotiatedUpstreamCapabilities: string[];
 }
 
-/**
- * Connects the independent Cindy Remote Daemon to the Device Link network:
- * - Prefers `@cindy/agent-net` (LAN direct + UDP/QUIC + relay fallback) when
- *   configured, inheriting PR #15013 & #15049 direct-path stability.
- * - Keeps a parallel legacy compatibility connection via `RoutedDeviceLinkClient`
- *   when legacy controllers are allowed (matching Desktop and Host), while
- *   strictly disabling legacy transport under encrypted-only policy.
- * - Handles `device-link:remote-desktop:v1` (including `op: 'credential'`
- *   auto-unlock handshakes) locally inside the daemon.
- * - Routes all other allowlisted business channels and outbound controller
- *   operations through the authenticated Cindy Desktop / cindy-host upstream bridge.
- * - Preserves live remote desktop WebRTC leases across transient relay drops
- *   and `transport-timeout` resets via `signalingContinuity`.
- */
 export class DeviceLinkEdge {
   readonly client: DeviceLinkClient;
   private readonly routedClient: RoutedDeviceLinkClient | null;
@@ -222,9 +184,6 @@ export class DeviceLinkEdge {
         frameAuth: (socket) => (socket && relaySockets.has(socket) ? options.frameAuth?.(socket) ?? null : null),
         getHello,
         createWebSocket: options.agentNet ? openAgentNetOnlySocket : createRelayWebSocket,
-        // Agent-Net's socket multiplexes independently reliable peer streams. A
-        // stalled peer must reset only itself; without this flag retry exhaustion
-        // reconnects the whole node and interrupts every healthy controller.
         ...(options.agentNet ? { reliablePeerTransport: () => true } : {}),
       });
     }
@@ -298,7 +257,6 @@ export class DeviceLinkEdge {
     if (lostAll) {
       this.presenceSnapshots.clear();
       this.dropAllInboundLinks('edge-disconnected');
-      // Preserve active media-channel leases via signalingContinuity!
       this.daemon.remoteDesktop.signalingLost();
     }
   }
@@ -406,12 +364,6 @@ export class DeviceLinkEdge {
     }
   }
 
-  /**
-   * Phone system notifications are a server-side delivery: prefer the Device
-   * Link relay connection when it exists (it serves every phone registered for
-   * the account, and using a single transport avoids duplicate alerts), then
-   * fall back to the primary Agent-Net connection.
-   */
   sendNotify(payload: NotifyPayload): boolean {
     const legacy = this.getLegacyConnection();
     if (legacy && legacy.getStatus() === 'online' && legacy.sendNotify(payload)) return true;
@@ -446,7 +398,6 @@ export class DeviceLinkEdge {
     try {
       this.client.closeLink(targetDeviceId, reason, 'outbound');
     } catch {
-      /* best-effort outbound link close */
     }
   }
 
@@ -470,12 +421,6 @@ export class DeviceLinkEdge {
     return [...this.presenceSnapshots.values()];
   }
 
-  /**
-   * Re-check active inbound links when the attached upstream changes or detaches
-   * outside an app upgrade. Non-remote-desktop peers that previously negotiated
-   * capabilities no longer backed by the current upstream are reset with
-   * `transport-timeout` so they re-open and negotiate accurate capabilities.
-   */
   reconcileUpstreamCapabilities(nextCapabilities: readonly string[]): void {
     const nextSet = new Set(nextCapabilities);
     const activeDesktopPeer = this.daemon.remoteDesktop.getActiveSummary()?.peer ?? null;
@@ -488,7 +433,6 @@ export class DeviceLinkEdge {
       try {
         this.client.closeLink(peer, 'transport-timeout', 'inbound');
       } catch {
-        /* best-effort link reset */
       }
     }
   }
@@ -500,7 +444,6 @@ export class DeviceLinkEdge {
       try {
         this.client.closeLink(deviceId, reason, 'inbound');
       } catch {
-        /* best-effort link close */
       }
     }
   }
@@ -517,13 +460,11 @@ export class DeviceLinkEdge {
     return this.routedClient?.legacyConnection() ?? null;
   }
 
-  /** Query the current `@cindy/agent-net` route (`direct` / `relay` / `unknown`) to a peer. */
   getPeerPath(deviceId: string): string | null {
     if (!this.activeAgentNetSocket) return null;
     return this.activeAgentNetSocket.pathTo(deviceId) ?? null;
   }
 
-  /** Trigger immediate LAN / direct path re-verification on OS network or wake change. */
   notifyNetworkChanged(): void {
     this.activeAgentNetSocket?.networkChanged?.();
     this.routedClient?.legacyConnection()?.notifyNetworkChanged?.();
@@ -637,8 +578,6 @@ export class DeviceLinkEdge {
         return;
       }
       if (payload.channel === REMOTE_DESKTOP_THUMBNAIL_CHANNEL) {
-        // 独立守护进程委托模式下无法在最终写帧前同步复核宿主锁屏/防窥/撤权代次，也严禁瞬态像素进入普通可靠队列；
-        // 在转发上游或抓屏前直接 fail-closed：访客拒访，同账号控制端返回协议无像素 unavailable。
         if (isScopedPeer(src)) {
           this.sendInvokeResult(src, env.id, {
             ok: false,
@@ -657,9 +596,6 @@ export class DeviceLinkEdge {
             capturedAt: new Date().toISOString(),
           },
         };
-        // 复用 DeviceLinkClient 的有界无像素暂存补发（deferredEphemeralFallbacks）：
-        // 若可靠队列刚满或共享 socket 暂时背压，在原请求期限内等 ACK 腾位或排水恢复后补发原 requestId，
-        // 避免丢包把控制端监工墙槽位拖到超时，且全程零像素。
         this.sendInvokeResult(src, env.id, fallbackReply, {
           ephemeral: true,
           authorizeSend: () => false,

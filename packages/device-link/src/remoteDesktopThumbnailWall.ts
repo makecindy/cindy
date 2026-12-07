@@ -37,11 +37,8 @@ export interface MonitorWallCardEntry {
 }
 
 export interface MonitorWallContext {
-  /** True only when the monitor wall screen/tab is mounted AND foreground visible. */
   visible: boolean;
-  /** Signed-in account boundary; changing it wipes all cached snapshots immediately. */
   accountKey: string | null;
-  /** Online desktop device IDs eligible for thumbnail polling. */
   deviceIds: readonly string[];
 }
 
@@ -53,27 +50,14 @@ export type MonitorWallInvoke = (
 
 export interface MonitorWallControllerOptions {
   invoke: MonitorWallInvoke;
-  /** Polling cadence while visible; clamped to >= 6s (default 8s). */
   intervalMs?: number;
-  /** Max concurrent thumbnail invokes; clamped to [1, 4] (default 4). */
   maxConcurrency?: number;
-  /** Requested thumbnail width; clamped on host to <= 640px (default 640). */
   maxWidth?: number;
   format?: RemoteDesktopThumbnailFormat;
   now?: () => number;
-  /**
-   * Optional shared live concurrency slot pool. Defaults to the module-scoped shared pool
-   * so unmounting and remounting monitor wall views (tab/page switches) never exceed the
-   * global concurrency cap while prior requests are still unsettled on the wire.
-   */
   concurrencyPool?: MonitorWallConcurrencyPool;
 }
 
-/**
- * Process-scoped live in-flight concurrency slot pool for monitor wall thumbnail requests.
- * Survives individual UI view unmounts (Desktop tab switches, Mobile list/wall toggles)
- * so remounting before previous network requests settle never breaks the <=4 concurrency cap.
- */
 export class MonitorWallConcurrencyPool {
   private inFlight = 0;
   private waiters: Array<() => void> = [];
@@ -133,17 +117,6 @@ function isChannelNotAllowedError(error: unknown): boolean {
   );
 }
 
-/**
- * Shared foreground-only thumbnail wall scheduler used by Desktop and Mobile.
- *
- * Guarantees (per engineering-conventions.md §8):
- *  - Zero background polling: leaving the page, switching tabs, backgrounding the app,
- *    or signing out immediately cancels pending timers, invalidates in-flight waves,
- *    and wipes all in-memory snapshot pixels.
- *  - Bounded concurrency (<= 4) and non-overlapping low-frequency waves (6-10s).
- *  - Old hosts returning CHANNEL_NOT_ALLOWED downgrade gracefully to `upgrade-required`
- *    without blocking or spamming other devices.
- */
 export class RemoteDesktopThumbnailWallController {
   private readonly invoke: MonitorWallInvoke;
   private readonly intervalMs: number;
@@ -164,7 +137,6 @@ export class RemoteDesktopThumbnailWallController {
   private disposed = false;
 
   private entries = new Map<string, MonitorWallCardEntry>();
-  /** Devices known to reject the thumbnail channel during the active visible session. */
   private unsupportedDevices = new Set<string>();
   private snapshot: Readonly<Record<string, MonitorWallCardEntry>> = {};
   private listeners = new Set<() => void>();
@@ -228,7 +200,6 @@ export class RemoteDesktopThumbnailWallController {
     this.accountKey = next.accountKey;
     this.deviceIds = normalizedDevices;
 
-    // Prune entries for devices no longer in the online list.
     const activeSet = new Set(normalizedDevices);
     let mutated = false;
     for (const id of [...this.entries.keys()]) {
@@ -250,11 +221,6 @@ export class RemoteDesktopThumbnailWallController {
     }
   }
 
-  /**
-   * Explicit user-triggered refresh while visible.
-   * Never spawns an overlapping wave on top of in-flight requests: if a wave is already
-   * running, queues at most one coalesced follow-up wave so live concurrency stays <= maxConcurrency.
-   */
   async refreshNow(): Promise<void> {
     if (this.disposed || !this.visible || !this.accountKey) return;
     this.unsupportedDevices.clear();
@@ -267,7 +233,6 @@ export class RemoteDesktopThumbnailWallController {
     await this.runWave();
   }
 
-  /** Cancels timers, invalidates in-flight results, and clears all snapshots from memory. */
   dispose(): void {
     this.disposed = true;
     this.visible = false;
@@ -284,8 +249,6 @@ export class RemoteDesktopThumbnailWallController {
     this.currentWave = null;
     this.queuedManualRefresh = false;
     this.unsupportedDevices.clear();
-    // Wake any workers waiting for a slot so superseded generations exit immediately,
-    // while keeping shared pool active count accurate for requests still on the wire.
     this.pool.wakeAll();
     if (this.entries.size > 0) {
       this.entries.clear();
@@ -410,7 +373,6 @@ export class RemoteDesktopThumbnailWallController {
       ]);
       if (this.disposed || !this.visible || generation !== this.generation) return;
 
-      // Support both direct results and InvokeResultPayload envelopes ({ ok, result } | { ok: false, error }).
       let payload = raw;
       if (
         raw &&
@@ -461,8 +423,6 @@ export class RemoteDesktopThumbnailWallController {
         return;
       }
 
-      // Blocked states (locked / disabled / privacy-covered / permission-required / unavailable)
-      // must clear any previously shown pixel snapshot immediately.
       this.setEntry(deviceId, {
         deviceId,
         status: parsed.status,

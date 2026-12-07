@@ -38,9 +38,7 @@ export interface RemoteDaemonBridgeClientOptions {
   rootDir: string;
   kind: 'desktop' | 'host';
   appVersion: string;
-  /** Same-account business capabilities supported by this attached upstream. */
   capabilities?: string[];
-  /** Dispatches non-remote-desktop remote RPCs forwarded by the Remote Daemon. */
   onInvoke: (srcDeviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
   loadDesktopVideoIce?: (peerDeviceId: string) => Promise<DesktopVideoIceConfig>;
   onInboundLinkAccepted?: (link: DaemonInboundLinkSnapshot) => void;
@@ -109,14 +107,6 @@ export async function waitForBridgeConnect<Bridge>(connect: () => Promise<Bridge
   return null;
 }
 
-/**
- * Pure-Node upstream bridge client shared by Cindy Desktop and cindy-host.
- *
- * Connects to the independent Cindy Remote Daemon over authenticated loopback
- * HTTP/WebSocket, handles forwarded business RPCs, signals `prepare-app-upgrade`
- * right before Cindy exits to upgrade (so remote desktop NEVER disconnects),
- * and stages newer daemon releases (which wait until zero viewers are connected).
- */
 export class RemoteDaemonBridgeClient {
   private readonly options: RemoteDaemonBridgeClientOptions;
   private endpoint: DaemonEndpointRecord | null = null;
@@ -421,7 +411,6 @@ export class RemoteDaemonBridgeClient {
       const rawResult = channel === REMOTE_DAEMON_LOAD_VIDEO_ICE
         ? await this.options.loadDesktopVideoIce?.(srcDeviceId)
         : await this.options.onInvoke(srcDeviceId, channel, args);
-      // 跨进程异步桥接无法在守护进程最终写帧前同步复核宿主隐私授权，严禁瞬态缩略图像素跨越桥接边界。
       const result = channel === REMOTE_DESKTOP_THUMBNAIL_CHANNEL
         && rawResult !== null
         && typeof rawResult === 'object'
@@ -562,10 +551,6 @@ export class RemoteDaemonBridgeClient {
     this.send({ type: 'settings-sync', settings });
   }
 
-  /**
-   * Push revocable, remote-connection-only edge authorization to the daemon.
-   * Also supports synchronous HTTP confirmation via `configureEdge()`.
-   */
   syncEdgeConfig(config: RemoteDaemonEdgeConfig): void {
     this.send({ type: 'edge-config-sync', config });
   }
@@ -622,9 +607,6 @@ export class RemoteDaemonBridgeClient {
     ownerStamp?: PushOwnerStamp,
   ): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    // Reject frames the daemon's Device Link edge would refuse before they cross
-    // the bridge: the producer's existing compaction/recovery path runs on this
-    // synchronous throw, and a best-effort push can never crash the daemon.
     const message: UpstreamToDaemonMessage = {
       type: 'push',
       targetDeviceId,
@@ -645,7 +627,6 @@ export class RemoteDaemonBridgeClient {
     this.ws.send(text);
   }
 
-  /** Phone system notification forwarded to the daemon-owned edge. */
   sendNotify(payload: NotifyPayload): boolean {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     this.send({ type: 'notify', payload });
@@ -656,10 +637,6 @@ export class RemoteDaemonBridgeClient {
     this.send({ type: 'network-changed' });
   }
 
-  /**
-   * Notify the Remote Daemon that Cindy Desktop / cindy-host is about to exit
-   * for an upgrade. The daemon keeps all remote desktop sessions 100% live!
-   */
   prepareForAppUpgrade(targetAppVersion: string): void {
     this.send({ type: 'prepare-app-upgrade', targetAppVersion });
   }
