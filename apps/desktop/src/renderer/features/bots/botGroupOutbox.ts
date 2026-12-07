@@ -199,9 +199,9 @@ async function coordinate(request: BotGroupOutboxCommandRequest): Promise<BotGro
   return result;
 }
 
-async function refreshCoordinator(): Promise<void> {
+async function refreshCoordinator(force = false): Promise<void> {
   await coordinate({ action: 'snapshot', owner: getDataOwnerGeneration(),
-    ...(coordinatorInstance ? { known: { instanceId: coordinatorInstance, revision: coordinatorRevision } } : {}) });
+    ...(!force && coordinatorInstance ? { known: { instanceId: coordinatorInstance, revision: coordinatorRevision } } : {}) });
 }
 
 function persist(entry: BotGroupOutboxEntry): Promise<unknown> {
@@ -467,6 +467,7 @@ export async function enqueueBotGroupSend(draft: BotGroupOutboxDraft): Promise<v
     createdAt: Date.now(),
     after: group.latestSequence,
   };
+  const previous = group.entries.find((existing) => existing.input.clientId === clientId);
   group.entries = [...group.entries.filter((existing) => existing.input.clientId !== clientId), entry];
   preparing.delete(entryKey(groupId, clientId));
   emit();
@@ -480,9 +481,11 @@ export async function enqueueBotGroupSend(draft: BotGroupOutboxDraft): Promise<v
       if (result.accepted !== true) throw new Error('OUTBOX_ENQUEUE_NOT_ACCEPTED');
     } catch (error) {
       if (isDataOwnerGenerationCurrent(owner)) {
-        group.entries = group.entries.filter(row => row !== entry);
+        group.entries = previous
+          ? group.entries.map(row => (row === entry ? previous : row))
+          : group.entries.filter(row => row !== entry);
         emit();
-        void refreshCoordinator().catch(() => undefined);
+        void refreshCoordinator(true).catch(() => undefined);
       }
       throw error;
     } finally { enqueuing.delete(key); }
