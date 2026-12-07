@@ -71,3 +71,16 @@ it('completes a local clone into a Unicode directory containing spaces', async (
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it('reports a confirmed Git failure when the local clone source is absent', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cindy missing clone '));
+  try {
+    await expect(runGit(['clone', '--', path.join(root, 'missing'), path.join(root, 'destination')], {
+      killProcessGroup: true, cloneIdleTimeoutMs: 30_000,
+    })).rejects.toMatchObject({
+      name: 'GitRunError', exitCode: process.platform === 'win32' ? 1 : 128, cloneCleanupUnconfirmed: undefined,
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

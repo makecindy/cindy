@@ -31,20 +31,24 @@ exit $git.ExitCode
 
 // Reserved protocol statuses. A clean Git exit is mapped to either success or failure.
 export const WINDOWS_CLONE_CANCELLED = 220;
-export const WINDOWS_CLONE_EXIT_UNCONFIRMED = 221;
 const superviseClone = encodedCommand(`
 $ErrorActionPreference = 'Stop'
-Add-Type -TypeDefinition @'
+$child = $null
+$released = $false
+try {
+  Add-Type -TypeDefinition @'
 ${WINDOWS_PROCESS_JOB_SOURCE}
 '@
-$info = New-Object System.Diagnostics.ProcessStartInfo
-$info.FileName = [IO.Path]::Combine($PSHOME, 'powershell.exe')
-$info.Arguments = '-NoProfile -NonInteractive -EncodedCommand ${startGit}'
-$info.UseShellExecute = $false
-$info.CreateNoWindow = $true
-$info.RedirectStandardInput = $true
-$child = [Diagnostics.Process]::Start($info)
-try {
+  $info = New-Object System.Diagnostics.ProcessStartInfo
+  $info.FileName = [IO.Path]::Combine($PSHOME, 'powershell.exe')
+  $info.Arguments = '-NoProfile -NonInteractive -EncodedCommand ${startGit}'
+  $info.UseShellExecute = $false
+  $info.CreateNoWindow = $true
+  $info.RedirectStandardInput = $true
+  $info.RedirectStandardOutput = $true
+  $child = [Diagnostics.Process]::Start($info)
+  # Reserve the supervisor stdout for the one-byte completion receipt.
+  $drain = $child.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
   [CindyWindowsProcessJob]::Attach($child.Handle)
   $released = $true
   $child.StandardInput.WriteLine('start')
@@ -54,15 +58,20 @@ try {
   while (!$child.WaitForExit(100) -and !$cancel.IsCompleted) {}
   [CindyWindowsProcessJob]::TerminateAndWait()
   $child.WaitForExit()
-  if ($cancel.IsCompleted) { exit ${WINDOWS_CLONE_CANCELLED} }
-  if ($child.ExitCode -ne 0) { exit 1 }
-  exit 0
+  $status = 0
+  if ($cancel.IsCompleted) { $status = ${WINDOWS_CLONE_CANCELLED} }
+  elseif ($child.ExitCode -ne 0) { $status = 1 }
 } catch {
-  if ($released) { exit ${WINDOWS_CLONE_EXIT_UNCONFIRMED} }
-  exit 1
+  if ($released) { exit 1 }
+  # The gate never received permission to launch Git.
+  $status = 1
 } finally {
-  $child.Dispose()
+  if ($null -ne $child) { $child.Dispose() }
 }
+$receipt = [Console]::OpenStandardOutput()
+$receipt.WriteByte($status)
+$receipt.Flush()
+exit $status
 `);
 
 export function windowsCloneCommand(args: readonly string[]) {

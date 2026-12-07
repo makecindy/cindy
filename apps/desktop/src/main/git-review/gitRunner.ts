@@ -5,7 +5,7 @@
  * non-zero exit codes, and explicit stdout guards for large diff reads.
  */
 
-import { WINDOWS_CLONE_CANCELLED, WINDOWS_CLONE_EXIT_UNCONFIRMED, windowsCloneCommand } from './windowsCloneJob.js';
+import { WINDOWS_CLONE_CANCELLED, windowsCloneCommand } from './windowsCloneJob.js';
 import { observeCloneProgress } from './cloneProgress.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -213,7 +213,13 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions = {})
 
     opts.signal?.addEventListener('abort', abort, { once: true });
 
+    let jobReceipt: number | undefined;
     child.stdout.on('data', (chunk: Buffer) => {
+      if (job) {
+        // More than one byte, including multiple writes, invalidates the receipt.
+        jobReceipt = jobReceipt === undefined && chunk.length === 1 ? chunk[0] : -1;
+        return;
+      }
       if (settled || readProgress) return; // Clone results only need the exit status.
       stdoutBytes += chunk.length;
       if (opts.maxStdoutBytes !== undefined && stdoutBytes > opts.maxStdoutBytes) {
@@ -242,13 +248,16 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions = {})
             stdout: Buffer.concat(stdoutChunks).toString('utf8'),
             stderr: Buffer.concat(stderrChunks).toString('utf8'),
             cause: err,
+            cloneCleanupUnconfirmed: Boolean(job && child.pid !== undefined),
           }),
         );
       });
     });
     child.on('close', (code) => {
+      const verified = jobReceipt === code && (code === 0 || code === 1 || code === WINDOWS_CLONE_CANCELLED);
+      const cloneCleanupUnconfirmed = Boolean(job) && !verified;
       if (stopping) {
-        rejectStopped(Boolean(job) && code !== WINDOWS_CLONE_CANCELLED && code !== 0);
+        rejectStopped(cloneCleanupUnconfirmed);
         return;
       }
       finish(() => {
@@ -267,8 +276,8 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions = {})
           );
           return;
         }
-        if (readProgress && (code === null || (job && code === WINDOWS_CLONE_EXIT_UNCONFIRMED))) {
-          reject(new GitRunError({ args, cwd: opts.cwd, exitCode: code, stdout, stderr, cloneCleanupUnconfirmed: Boolean(job) }));
+        if (cloneCleanupUnconfirmed || (readProgress && code === null)) {
+          reject(new GitRunError({ args, cwd: opts.cwd, exitCode: code, stdout, stderr, cloneCleanupUnconfirmed }));
           return;
         }
         const exitCode = code ?? 0;

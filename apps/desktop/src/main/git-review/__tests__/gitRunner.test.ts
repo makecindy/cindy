@@ -150,13 +150,41 @@ describe('git-review gitRunner', () => {
       await vi.advanceTimersByTimeAsync(300_000);
       expect(child.stdin.end).toHaveBeenCalledOnce();
       expect(child.kill).not.toHaveBeenCalled();
-      if (outcome === 'acknowledged') child.emit('close', WINDOWS_CLONE_CANCELLED);
-      else await vi.advanceTimersByTimeAsync(5000);
+      if (outcome === 'acknowledged') {
+        child.stdout.emit('data', Buffer.from([WINDOWS_CLONE_CANCELLED]));
+        child.emit('close', WINDOWS_CLONE_CANCELLED);
+      } else await vi.advanceTimersByTimeAsync(5000);
       await expected;
       expect(child.kill).toHaveBeenCalledTimes(outcome === 'unresponsive' ? 1 : 0);
     } finally {
       vi.unstubAllGlobals();
       vi.useRealTimers();
+    }
+  });
+
+  // A supervisor crash can return any numeric exit code, including the normal Git failure code.
+  it.each([
+    [137, [], true], [1, [], true], [0, [], true], [1, [0], true],
+    [1, [1, 1], true], [137, [137], true], [1, [1], false],
+  ] as const)('checks the Windows supervisor exit %s against receipt %j', async (code, receipt, unconfirmed) => {
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
+    try {
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new EventEmitter(), stderr: new EventEmitter(), stdin: { end: vi.fn() }, kill: vi.fn(),
+      });
+      vi.mocked(spawn).mockImplementationOnce(() => {
+        queueMicrotask(() => {
+          for (const byte of receipt) child.stdout.emit('data', Buffer.from([byte]));
+          child.emit('close', code);
+        });
+        return child as never;
+      });
+      const result = runGit(['clone'], { killProcessGroup: true, cloneIdleTimeoutMs: 300_000 });
+      await expect(result).rejects.toMatchObject({
+        exitCode: code, cloneCleanupUnconfirmed: unconfirmed || undefined,
+      });
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 
