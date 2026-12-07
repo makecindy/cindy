@@ -8,7 +8,7 @@ import path from 'node:path';
 import { isAuthorized } from './api-token.mjs';
 import { clientErrorMessage } from './client-error.mjs';
 import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
-import { HOST_IM_STATUS_INVALIDATED, IM_BINDING_REVOKE, isNativeImBindingChannel } from '../../desktop/src/shared/imClientControl.ts';
+import { HOST_IM_STATUS_INVALIDATED, isNativeImBindingChannel } from '../../desktop/src/shared/imClientControl.ts';
 import { createLogger } from '../../desktop/src/main/logger.ts';
 import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
 import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
@@ -358,7 +358,7 @@ export function createHostServer(input) {
             const routed = await deps.ipcRoute.handle({
               channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body,
               signal: controller.signal, trustedNativeClient,
-              ...(imBindingCall && channel !== IM_BINDING_REVOKE && trustedNativeClient && {
+              ...(imBindingCall && trustedNativeClient && {
                 ownerRuntimeIsCurrent: () => ingressOwnerDrain === ownerDrainGeneration && !ownerRequestUnavailable(),
               }),
             });

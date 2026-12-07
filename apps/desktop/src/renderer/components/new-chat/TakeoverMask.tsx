@@ -12,6 +12,8 @@ interface TakeoverMaskProps {
   channel: string;
   userId: string | null;
   displayName?: string | null;
+  unavailable?: boolean;
+  onAlreadyDetached?(): void;
 }
 
 function maskUserId(userId: string | null, fallback: string): string {
@@ -20,7 +22,7 @@ function maskUserId(userId: string | null, fallback: string): string {
   return `…${userId.slice(-6)}`;
 }
 
-export function TakeoverMask({ sessionId, channel, userId, displayName, unavailable }: TakeoverMaskProps & { unavailable?: boolean }) {
+export function TakeoverMask({ sessionId, channel, userId, displayName, unavailable, onAlreadyDetached }: TakeoverMaskProps) {
   const { t } = useTranslation();
   const [revoking, setRevoking] = useState(false);
   const [revokeUnavailable, setRevokeUnavailable] = useState(false);
@@ -37,7 +39,8 @@ export function TakeoverMask({ sessionId, channel, userId, displayName, unavaila
     setRevokeUnavailable(false);
     setRevoking(true);
     try {
-      await window.electronAPI.binding.revoke(sessionId);
+      const result = await window.electronAPI.binding.revoke(sessionId);
+      if (result.alreadyDetached) onAlreadyDetached?.();
     } catch {
       if (clientMode) setRevokeUnavailable(true);
     } finally {

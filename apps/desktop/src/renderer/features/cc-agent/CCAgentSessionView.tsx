@@ -6891,6 +6891,7 @@ function CCAgentSessionContent({
                   userId={sessionBinding.identity?.userId ?? null}
                   displayName={sessionBinding.displayName}
                   unavailable={sessionBinding.unavailable}
+                  onAlreadyDetached={sessionBinding.refresh}
                 />
               ) : remoteMakeCards.blocked ? (
                 <SessionResourceCards state={remoteMakeCards} />

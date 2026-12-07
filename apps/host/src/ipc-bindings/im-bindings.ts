@@ -1,5 +1,6 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { and, eq, sql } from 'drizzle-orm';
 import { captureReplyIdentity } from '../assembly/reply-scope.js';
-import { and, eq } from 'drizzle-orm';
 import type { IdentityKey } from '@cindy/im';
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { selectBindingWinners } from '../../../desktop/src/main/im/bindingSnapshot.js';
@@ -68,6 +69,11 @@ export function createHostImBindingReads(ports: {
   };
 }
 
+function isSqliteLockError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error &&
+    typeof error.code === 'string' && /^SQLITE_(BUSY|LOCKED)(?:_|$)/.test(error.code);
+}
+
 export function createHostImBindingWrites(ports: {
   store: SqliteBindingStore;
   owner: NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>;
@@ -76,11 +82,15 @@ export function createHostImBindingWrites(ports: {
   assertWritable(): void;
   holdGeneration(): number;
   warn(message: string): void;
+  waitForReloadRetry?(delayMs: number, signal: AbortSignal): Promise<void>;
   getOrchestrator?(channel: string): { adapter: NoticeAdapter } | undefined;
 }) {
   const { store } = ports;
   const db = ports.owner.client.drizzle;
   const getOrchestrator = ports.getOrchestrator ?? getImOrchestrator;
+  const waitForReloadRetry = ports.waitForReloadRetry ??
+    ((delayMs: number, signal: AbortSignal) => delay(delayMs, undefined, { signal, ref: false }));
+  let opening: AbortController | undefined;
   let accepting = false;
   let ingressGeneration = 0;
 
@@ -94,41 +104,84 @@ export function createHostImBindingWrites(ports: {
 
   return {
     async start(openIngress: () => void): Promise<void> {
-      if (accepting || !ports.isCurrent() || !ports.canWrite()) return;
+      if (accepting || opening || !ports.isCurrent() || !ports.canWrite()) return;
+      const controller = new AbortController();
+      opening = controller;
       const hold = ports.holdGeneration();
       const ingress = ingressGeneration;
-      const check = () => assertScope(hold, ingress);
-      try {
-        await store.reloadFromSnapshot(() => {
-          check();
-          const projection = selectBindingWinners(db.select().from(imBindings).all());
-          if (projection.staleIdentities.length > 0) db.transaction(tx => {
-            for (const id of projection.staleIdentities) {
-              const remove = tx.delete(imBindings).where(and(
-                eq(imBindings.channel, id.channel), eq(imBindings.botContextId, id.botContextId),
-                eq(imBindings.userId, id.userId), eq(imBindings.scopeKey, id.scopeKey ?? ''),
-              ));
-              check();
-              remove.run();
-            }
+      const current = () => !controller.signal.aborted && ports.isCurrent() && ports.canWrite() &&
+        hold === ports.holdGeneration() && ingress === ingressGeneration;
+      const check = () => {
+        controller.signal.throwIfAborted();
+        assertScope(hold, ingress);
+      };
+
+      const reload = async () => {
+        try {
+          await store.reloadFromSnapshot(() => {
             check();
+            const timeout = db.get<{ timeout: number }>(sql`PRAGMA busy_timeout`)?.timeout;
+            if (timeout === undefined || !Number.isSafeInteger(timeout)) {
+              throw new Error('Unable to read SQLite busy timeout');
+            }
+            db.run(sql`PRAGMA busy_timeout = 0`);
+            try {
+              const projection = selectBindingWinners(db.select().from(imBindings).all());
+              if (projection.staleIdentities.length > 0) db.transaction(tx => {
+                for (const id of projection.staleIdentities) {
+                  const remove = tx.delete(imBindings).where(and(
+                    eq(imBindings.channel, id.channel), eq(imBindings.botContextId, id.botContextId),
+                    eq(imBindings.userId, id.userId), eq(imBindings.scopeKey, id.scopeKey ?? ''),
+                  ));
+                  check();
+                  remove.run();
+                }
+                check();
+              });
+              check();
+              return projection;
+            } finally {
+              db.run(sql.raw(`PRAGMA busy_timeout = ${timeout}`));
+            }
           });
           check();
-          return projection;
-        });
-        check();
-      } catch {
-        if (ports.isCurrent() && ingress === ingressGeneration) ports.warn('IM binding reload did not complete');
-        return;
-      }
-      if (accepting) return;
-      accepting = true;
-      openIngress();
+        } catch (error) {
+          if (!current()) return false;
+          if (isSqliteLockError(error)) return true;
+          ports.warn('IM binding reload did not complete');
+          return false;
+        }
+        accepting = true;
+        openIngress();
+        return false;
+      };
+
+      const firstAttempt = Promise.withResolvers<void>();
+      const openWhenReady = async () => {
+        try {
+          for (let backoff = 100; current(); backoff = Math.min(backoff * 2, 5000)) {
+            const locked = await reload();
+            firstAttempt.resolve();
+            if (!locked || !current()) return;
+            if (backoff === 100) ports.warn('IM binding reload is waiting for a SQLite lock');
+            await waitForReloadRetry(backoff, controller.signal);
+          }
+        } catch {
+          if (current()) ports.warn('IM binding startup did not complete');
+        } finally {
+          if (opening === controller) opening = undefined;
+          firstAttempt.resolve();
+        }
+      };
+      void openWhenReady();
+      await firstAttempt.promise;
     },
 
     stop(): void {
       accepting = false;
       ingressGeneration += 1;
+      opening?.abort();
+      opening = undefined;
     },
 
     async revoke(sessionId: string, { signal, owner }: HostIpcHandlerContext): Promise<Revoked> {
@@ -158,8 +211,10 @@ export function createHostImBindingWrites(ports: {
         if (!remove.run().changes) throwIpcError('PRECONDITION_FAILED', 'IM binding changed');
         return target;
       });
-      check();
-      if (!identity) return { ok: true, alreadyDetached: true };
+      if (!identity) {
+        check();
+        return { ok: true, alreadyDetached: true };
+      }
       try {
         const adapter = getOrchestrator(identity.channel)?.adapter;
         const status = adapter?.im.getStatus();
@@ -174,7 +229,6 @@ export function createHostImBindingWrites(ports: {
       } catch {
         ports.warn('IM revoke notification did not complete');
       }
-      check();
       return { ok: true, alreadyDetached: false };
     },
   };

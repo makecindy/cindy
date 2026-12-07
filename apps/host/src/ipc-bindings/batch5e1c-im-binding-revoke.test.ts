@@ -15,6 +15,8 @@ import { activateImAccountBoundary, deactivateImAccountBoundary } from '../../..
 import { SqliteBindingStore } from '../../../desktop/src/main/im/binding.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { imBindings } from '../../../desktop/src/main/localDb/schema.js';
 import { IM_BINDING_CHANGED, IM_BINDING_LIST, IM_BINDING_RESOLVE, IM_BINDING_REVOKE } from '../../../desktop/src/shared/imClientControl.js';
 import { holdError } from '../agent/profile-hold.js';
@@ -35,18 +37,27 @@ const row = {
   targetSessionId: 'task', scopeKey: 'fixture-thread', attachedAt: 2,
 };
 
-async function fixture(context: TestContext) {
+type RetryWait = (delayMs: number, signal: AbortSignal) => Promise<void>;
+
+async function fixture(context: TestContext, waitForReloadRetry?: RetryWait, useOwnerDatabase = false) {
   const t: TestContext = lifoCleanup(context);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-im-revoke-fixture-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const sqlite = new Database(path.join(root, 'owner.sqlite'));
+  const opened = useOwnerDatabase ? await openOwnerDatabase({
+    userDataDir: root, ownerId: owner.dataOwnerId, isPackaged: false,
+    drizzleDir: hostRuntimeLayout().drizzleDir, sqliteVecExtPath: hostRuntimeLayout().sqliteVecPath,
+  }) : null;
+  const sqlite = opened?.db ?? new Database(path.join(root, 'owner.sqlite'));
   t.after(() => sqlite.close());
-  sqlite.exec(`CREATE TABLE im_bindings (
+  if (!opened) sqlite.exec(`CREATE TABLE im_bindings (
     channel TEXT NOT NULL, bot_context_id TEXT NOT NULL, user_id TEXT NOT NULL, scope_key TEXT NOT NULL,
     target_session_id TEXT NOT NULL, attached_at INTEGER NOT NULL, attached_via_card_message_id TEXT,
     PRIMARY KEY (channel, bot_context_id, user_id, scope_key)
   )`);
-  const sqliteDrizzle = drizzle(sqlite, { schema });
+  const sqliteDrizzle = opened?.drizzle ?? drizzle(sqlite, { schema });
+  if (opened) sqliteDrizzle.insert(schema.sessions).values({
+    id: row.targetSessionId, createdAt: 1, updatedAt: 1,
+  }).run();
   sqliteDrizzle.insert(imBindings).values(row).run();
   const client = createDbClientForHandle({ db: sqlite, drizzle: sqliteDrizzle });
   const db = { client, userId: owner.dataOwnerId, clientEpoch: 1 };
@@ -77,7 +88,7 @@ async function fixture(context: TestContext) {
   const writes = createHostImBindingWrites({
     store, owner: db, isCurrent, assertWritable,
     canWrite: () => !held, holdGeneration: () => holdGeneration,
-    warn: message => warnings.push(message),
+    warn: message => warnings.push(message), waitForReloadRetry,
     getOrchestrator: channel => {
       if (channel !== 'discord') return;
       return { adapter: {
@@ -148,6 +159,7 @@ async function fixture(context: TestContext) {
     baseUrl, token, instanceId,
     readOwner: () => ({ ...owner, canEnterApp: true }), applyAuthState() {},
   });
+  t.after(writes.stop);
   const start = () => writes.start(() => { activateImAccountBoundary(); change.refresh(); });
   await start();
   order.length = 0;
@@ -169,6 +181,7 @@ async function fixture(context: TestContext) {
     fingerprint: () => fs.readdirSync(root).sort().map(name => [name, createHash('sha256').update(fs.readFileSync(path.join(root, name))).digest('hex')]),
     beforeCommit: (fn: () => void) => { beforeCommit = fn; },
     entered: (fn: typeof entered) => { entered = fn; },
+    freeze: () => server.freezeOwnerRequests(),
     replaceDb: () => { currentDb = { ...db, clientEpoch: db.clientEpoch + 1 }; },
     switchOwner: () => { currentOwner = { ...owner, ownerGeneration: owner.ownerGeneration + 1 }; },
     rehold: () => { holdGeneration += 2; },
@@ -311,4 +324,170 @@ test('a replacement bot never receives the original thread notification', { time
   assert.deepEqual(f.rows(), []);
   assert.deepEqual(f.notices, []);
   assert.deepEqual(f.order, ['cleanup', 'invalidate']);
+});
+
+test('the IM family claims the revoke reply scope exactly once', () => {
+  const claims = HOST_FAMILY_ASSEMBLY.filter(family => family.replyChannels?.includes(IM_BINDING_REVOKE));
+  assert.deepEqual(claims.map(claim => claim.family), ['im-bindings']);
+  const scope = createHostReplyScopes(testAssemblyContext());
+  assert.equal(typeof scope(IM_BINDING_REVOKE), 'function');
+});
+
+for (const transition of ['hold', 'switchOwner', 'replaceDb'] as const) {
+  test(`the registered scope finalizes a committed IM revoke after ${transition}`, { timeout: 8000 }, async t => {
+    const f = await fixture(t);
+    const reply = f.post(true);
+    await Promise.race([f.posted, reply.then(res => assert.fail('reply escaped notification latch: ' + res.status))]);
+    assert.deepEqual(f.rows(), []);
+    f[transition]();
+    f.finishNotice();
+    const response = await reply;
+    const envelope = await response.json();
+    if (transition === 'hold') {
+      assert.equal(response.status, 200);
+      assert.deepEqual(envelope, { ok: true, result: { ok: true, alreadyDetached: false } });
+    } else {
+      assert.equal(response.status, 409);
+      assert.equal(envelope.error.code, 'owner_scope_changed');
+    }
+    assert.deepEqual(f.rows(), []);
+    assert.equal(f.notices.length, 1);
+  });
+}
+
+test('HTTP drain retires a revoke reply while the original notification is in flight', { timeout: 8000 }, async t => {
+  const f = await fixture(t);
+  const reply = f.post(true);
+  await Promise.race([f.posted, reply.then(res => assert.fail('reply escaped latch: ' + res.status))]);
+  f.freeze();
+  assert.equal((await f.post(true)).status, 409);
+  f.finishNotice();
+  const response = await reply;
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), {
+    ok: false, error: { code: 'owner_runtime_unavailable', message: 'The Host account is not ready' },
+  });
+  assert.deepEqual(f.rows(), []);
+  assert.deepEqual(f.order, ['cleanup', 'invalidate', 'notify']);
+});
+
+test('hold handoff retries a locked WAL repair and opens ingress only after it succeeds', { timeout: 8000 }, async t => {
+  const retry = [Promise.withResolvers<{ signal: AbortSignal; delayMs: number }>(),
+    Promise.withResolvers<{ signal: AbortSignal; delayMs: number }>()];
+  const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  gates.forEach(gate => t.after(() => gate.resolve()));
+  let waits = 0;
+  const f = await fixture(t, (delayMs, signal) => {
+    const index = waits++;
+    assert.ok(retry[index], 'two backoffs are sufficient');
+    retry[index].resolve({ signal, delayMs });
+    return gates[index].promise;
+  });
+  f.hold();
+  f.sqlite.pragma('journal_mode = WAL');
+  f.sqlite.pragma('busy_timeout = 0');
+  f.insert({ ...row, userId: 'held-desktop-user', attachedAt: 3 });
+  const competing = new Database(f.sqlite.name, { timeout: 0 });
+  f.t.after(() => competing.close());
+  competing.exec('BEGIN IMMEDIATE');
+  const before = f.events.currentSeq();
+  const queued = Promise.withResolvers<void>();
+  f.t.after(f.events.subscribe((event: { channel?: string }) => {
+    if (event.channel === IM_BINDING_CHANGED) queued.resolve();
+  }));
+
+  await f.release();
+  assert.equal(waits, 1, 'the failed release schedules a retry');
+  const first = await retry[0].promise;
+  assert.equal(first.signal.aborted, false);
+  assert.equal((await f.post(true)).status, 409);
+  assert.equal(f.rows().length, 2);
+  assert.equal(f.store.findByTarget('task')?.userId, row.userId);
+  assert.equal(f.events.currentSeq(), before);
+
+  gates[0].resolve();
+  const second = await retry[1].promise;
+  assert.ok(second.delayMs > first.delayMs);
+  assert.equal(f.events.currentSeq(), before);
+  competing.exec('ROLLBACK');
+  gates[1].resolve();
+  await queued.promise;
+
+  assert.equal(f.store.findByTarget('task')?.userId, 'held-desktop-user');
+  assert.deepEqual(f.rows().map(binding => binding.userId), ['held-desktop-user']);
+  f.setBot(null);
+  assert.deepEqual(await f.revoke(), { ok: true, alreadyDetached: false });
+  assert.deepEqual(f.rows(), []);
+});
+
+test('a new hold cancels a queued WAL reload before it can repair or open ingress', { timeout: 8000 }, async t => {
+  const entered = Promise.withResolvers<AbortSignal>();
+  const release = Promise.withResolvers<void>();
+  t.after(() => release.resolve());
+  const wait = t.mock.fn((_delayMs: number, signal: AbortSignal) => {
+    entered.resolve(signal);
+    return release.promise;
+  });
+  const f = await fixture(t, wait);
+  f.hold();
+  f.sqlite.pragma('journal_mode = WAL');
+  f.sqlite.pragma('busy_timeout = 0');
+  f.insert({ ...row, userId: 'held-desktop-user', attachedAt: 3 });
+  const competing = new Database(f.sqlite.name, { timeout: 0 });
+  f.t.after(() => competing.close());
+  competing.exec('BEGIN IMMEDIATE');
+  await f.release();
+  assert.equal(wait.mock.callCount(), 1);
+  const signal = await entered.promise;
+
+  f.hold();
+  assert.equal(signal.aborted, true);
+  competing.exec('ROLLBACK');
+  release.resolve();
+  assert.equal((await f.post(true)).status, 409);
+  assert.equal(f.rows().length, 2);
+  assert.deepEqual(f.order, []);
+  assert.equal(wait.mock.callCount(), 1);
+});
+
+test('owner database WAL repair leaves HTTP and cancellation responsive under its production busy timeout', { timeout: 16000 }, async t => {
+  const attempts = [Promise.withResolvers<AbortSignal>(), Promise.withResolvers<AbortSignal>()];
+  const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  gates.forEach(gate => t.after(() => gate.resolve()));
+  let waits = 0;
+  const f = await fixture(t, (_delay, signal) => {
+    const index = waits++;
+    assert.ok(attempts[index], 'only two repair attempts are expected');
+    attempts[index].resolve(signal);
+    return gates[index].promise;
+  }, true);
+  f.hold();
+  const busyTimeout = () => f.sqlite.pragma('busy_timeout', { simple: true });
+  assert.equal(busyTimeout(), 5000);
+  f.insert({ ...row, userId: 'held-desktop-user', attachedAt: 3 });
+  const competing = new Database(f.sqlite.name, { timeout: 0 });
+  f.t.after(() => competing.close());
+  competing.exec('BEGIN IMMEDIATE');
+
+  const firstStarted = performance.now();
+  const starting = f.release();
+  const firstRequest = f.post(true);
+  await starting;
+  await attempts[0].promise;
+  assert.equal((await firstRequest).status, 409);
+  assert.ok(performance.now() - firstStarted < 2500, 'HTTP must run before the SQLite busy timeout');
+  assert.equal(busyTimeout(), 5000);
+
+  const retryStarted = performance.now();
+  gates[0].resolve();
+  const retryRequest = f.post(true);
+  const retrySignal = await attempts[1].promise;
+  const cancelled = once(retrySignal, 'abort');
+  f.hold();
+  await cancelled;
+  assert.equal((await retryRequest).status, 409);
+  assert.ok(performance.now() - retryStarted < 2500, 'retry must not block cancellation for the SQLite busy timeout');
+  assert.equal(busyTimeout(), 5000);
+  assert.equal(f.rows().length, 2);
+  assert.deepEqual(f.order, []);
 });
