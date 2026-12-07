@@ -92,11 +92,23 @@ describe('rebuildSessionPlanStateFromLedger', () => {
       );
   }
 
-  function snapshotOf(sessionId: string): { turnId: string; plan: Array<{ step: string; status: string }> } | null {
+  type Snapshot = { turnId: string; plan: Array<{ step: string; status: string }>; state: string };
+
+  function snapshotOf(sessionId: string): Snapshot | null {
     const raw = sqlite
       .prepare('SELECT codex_plan_json AS v FROM sessions WHERE id = ?')
       .get(sessionId) as { v: string | null } | undefined;
-    return raw?.v ? (JSON.parse(raw.v) as { turnId: string; plan: Array<{ step: string; status: string }> }) : null;
+    return raw?.v ? (JSON.parse(raw.v) as Snapshot) : null;
+  }
+
+  function insertPlainRow(input: { sessionId: string; role: 'assistant' | 'error'; createdAt: number }) {
+    seq += 1;
+    sqlite
+      .prepare(
+        `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+         VALUES (?, ?, ?, ?, '{}', ?)`,
+      )
+      .run(`m-${seq}`, `c-${seq}`, input.sessionId, input.role, input.createdAt);
   }
 
   function rewindByToolUseId(toolUseId: string, at: number) {
@@ -139,6 +151,55 @@ describe('rebuildSessionPlanStateFromLedger', () => {
     await rebuildSessionPlanStateFromLedger('s4');
     expect(snapshotOf('s4')?.turnId).toBe('todo-main');
     expect(snapshotOf('s4')?.plan).toEqual([{ step: '主线程', status: 'in_progress' }]);
+  });
+
+  it('计划行后仅有 error 行:全部完成也恢复 interrupted(Greptile P1:失败轮的收口提醒不丢)', async () => {
+    const sessionId = 's-error-tail';
+    insertSession(sessionId);
+    insertPlanRow({
+      sessionId,
+      toolUseId: 'todo-done',
+      toolName: 'TodoWrite',
+      steps: [
+        { step: '打包', status: 'completed' },
+        { step: '验证', status: 'completed' },
+      ],
+      createdAt: 1_000,
+    });
+    insertPlainRow({ sessionId, role: 'error', createdAt: 1_100 });
+    await rebuildSessionPlanStateFromLedger(sessionId);
+    const snapshot = snapshotOf(sessionId);
+    expect(snapshot?.state).toBe('interrupted');
+    expect(snapshot?.plan.every((entry) => entry.status === 'completed')).toBe(true);
+  });
+
+  it('计划行后有普通后续行且无 error:恢复 sealed', async () => {
+    const sessionId = 's-sealed-tail';
+    insertSession(sessionId);
+    insertPlanRow({
+      sessionId,
+      toolUseId: 'todo-2',
+      toolName: 'TodoWrite',
+      steps: [{ step: '编译', status: 'completed' }],
+      createdAt: 1_000,
+    });
+    insertPlainRow({ sessionId, role: 'assistant', createdAt: 1_100 });
+    await rebuildSessionPlanStateFromLedger(sessionId);
+    expect(snapshotOf(sessionId)?.state).toBe('sealed');
+  });
+
+  it('计划行是最后存活行(轮尾被挖):按 interrupted 兜底,宁可多提醒', async () => {
+    const sessionId = 's-no-tail';
+    insertSession(sessionId);
+    insertPlanRow({
+      sessionId,
+      toolUseId: 'todo-3',
+      toolName: 'TodoWrite',
+      steps: [{ step: '收尾', status: 'pending' }],
+      createdAt: 1_000,
+    });
+    await rebuildSessionPlanStateFromLedger(sessionId);
+    expect(snapshotOf(sessionId)?.state).toBe('interrupted');
   });
 
   it('codex update_plan 行与 TodoWrite 同构写入,turnId 取 plan: 前缀后的部分', async () => {

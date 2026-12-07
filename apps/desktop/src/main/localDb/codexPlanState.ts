@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, or, sql } from 'drizzle-orm';
 
 import { getDbClient } from './client/current.js';
 import { messages, sessions } from './schema.js';
@@ -110,6 +110,7 @@ export function parseSessionPlanUpdate(
 export async function writeCodexPlanUpdate(
   sessionId: string,
   update: { turnId: string; plan: CodexPlanEntry[] },
+  lifecycle: CodexPlanLifecycle = 'active',
 ): Promise<void> {
   const db = getDbClient().drizzle;
   if (update.plan.length === 0) {
@@ -121,7 +122,7 @@ export async function writeCodexPlanUpdate(
   }
   await db
     .update(sessions)
-    .set({ codexPlanJson: snapshotJson({ turnId: update.turnId, plan: update.plan, state: 'active' }) })
+    .set({ codexPlanJson: snapshotJson({ turnId: update.turnId, plan: update.plan, state: lifecycle }) })
     .where(eq(sessions.id, sessionId));
 }
 
@@ -221,6 +222,13 @@ export async function readCodexPlanState(
  * 仍然有效的计划清掉提醒。从 messages 里按时间倒序找最新的存活主线程计划行
  * (rewind 排除、/clear 边界排除、子代理行经 parseSessionPlanUpdate 拒绝),
  * 重放 writeCodexPlanUpdate;没有任何存活计划行则清空快照。
+ *
+ * 生命周期随行恢复:快照不只是步骤,还有 active/interrupted/sealed——全部步骤
+ * 已完成但轮次以失败结束(turnCompleted=false,账本里的 role='error' 行)的计划,
+ * 读侧仍要在下轮提醒确认收口;重放若一律写回 active,这份提醒会永久丢失。
+ * 可证信号矩阵:计划行之后存有 role='error' → interrupted;有后续行但无 error
+ * → 轮次推进且未报错 = sealed;无任何后续行(轮尾被挖) → interrupted,宁可多
+ * 提醒也不静默丢收口。
  */
 export async function rebuildSessionPlanStateFromLedger(sessionId: string): Promise<void> {
   const db = getDbClient().drizzle;
@@ -236,6 +244,8 @@ export async function rebuildSessionPlanStateFromLedger(sessionId: string): Prom
     .select({
       content: messages.content,
       agentMeta: messages.agentMeta,
+      createdAt: messages.createdAt,
+      rowid: sql<number>`rowid`,
     })
     .from(messages)
     .where(
@@ -271,11 +281,38 @@ export async function rebuildSessionPlanStateFromLedger(sessionId: string): Prom
     }
     const update = parseSessionPlanUpdate(data, meta);
     if (!update) continue;
-    if (current?.turnId === update.turnId) return; // 快照仍来自这行,保持生命周期状态不动
-    await writeCodexPlanUpdate(sessionId, update);
+    // 快照已来自这行且带真实轮终事件写的终态(interrupted/sealed)时,那比任何
+    // 账本推断都权威,保持不动;只在 active(写入后轮终未落/上次重建)时按标记重推。
+    if (current?.turnId === update.turnId && current.state !== 'active') return;
+    await writeCodexPlanUpdate(sessionId, update, await derivePlanLifecycle(db, sessionId, row, clearedAt));
     return;
   }
   if (current) await writeCodexPlanUpdate(sessionId, { turnId: '', plan: [] });
+}
+
+/** 按上文矩阵从计划行之后的存活行推导生命周期(见 rebuild 函数注释)。 */
+async function derivePlanLifecycle(
+  db: ReturnType<typeof getDbClient>['drizzle'],
+  sessionId: string,
+  planRow: { createdAt: number; rowid: number },
+  clearedAt: number | null,
+): Promise<CodexPlanLifecycle> {
+  const afterCondition = and(
+    eq(messages.sessionId, sessionId),
+    isNull(messages.rewindAt),
+    or(
+      gt(messages.createdAt, planRow.createdAt),
+      and(eq(messages.createdAt, planRow.createdAt), sql`rowid > ${planRow.rowid}`),
+    ),
+    ...(clearedAt !== null ? [gt(messages.createdAt, clearedAt)] : []),
+  );
+  const afterRows = await db
+    .select({ role: messages.role })
+    .from(messages)
+    .where(afterCondition)
+    .limit(200);
+  if (afterRows.length === 0) return 'interrupted';
+  return afterRows.some((entry) => entry.role === 'error') ? 'interrupted' : 'sealed';
 }
 
 export async function clearSealedCodexPlanState(
