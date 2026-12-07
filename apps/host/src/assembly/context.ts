@@ -15,6 +15,8 @@ import type { HostProviderCatalogAssemblyPorts } from './provider-catalog.js';
 
 export type HostOwnerIngressPorts = AgentResourceSettingsIpcDeps['agentResourceSettings'];
 
+import type { CompanionCloudReadPort } from '../ipc-bindings/companion-cloud.js';
+
 export interface HostAssemblyEvent {
   readonly type: string;
   readonly [key: string]: unknown;
@@ -29,6 +31,7 @@ export interface HostAssemblyContext {
   readonly canPublishSkillhub: () => boolean;
   readonly ownerLocationResets?: () => OwnerLocationResetPorts;
   readonly ownerId: () => string | null;
+  readonly companionCloudReads: () => CompanionCloudReadPort | undefined;
   readonly assertWritable: () => void;
   readonly publish: (event: HostAssemblyEvent) => void;
   readonly providerCustom: HostProviderCustomAssemblyPorts;
@@ -51,6 +54,7 @@ export interface HostAssemblySources {
   readonly canPublishSkillhub?: () => boolean;
   readonly ownerLocationResets?: () => OwnerLocationResetPorts;
   readonly runtime: { readonly owner: string | null };
+  readonly companionCloudReads?: () => CompanionCloudReadPort | undefined;
   readonly eventHub: { publish(event: HostAssemblyEvent): unknown };
   readonly assertWritable: () => void;
   readonly providerCustom: HostProviderCustomAssemblyPorts;
@@ -74,6 +78,7 @@ export function createHostAssemblyContext(sources: HostAssemblySources): HostAss
     canPublishSkillhub: () => sources.canPublishSkillhub?.() ?? false,
     ownerLocationResets: sources.ownerLocationResets,
     ownerId: () => sources.runtime.owner ?? null,
+    companionCloudReads: () => sources.companionCloudReads?.(),
     assertWritable: () => sources.assertWritable(),
     profileHoldGeneration: () => sources.profileHoldGeneration(),
     publish: (event) => {

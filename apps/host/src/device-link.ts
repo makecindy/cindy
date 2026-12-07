@@ -1,5 +1,5 @@
 import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
-  COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, companionCloudReceiveVersion } from '@cindy/device-link';
+  COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, COMPANION_CLOUD_TARGETS_CHANNEL, companionCloudCapsVersion, companionCloudReceiveVersion, parseCompanionCloudRemoteTargets } from '@cindy/device-link';
 import { registerCompanionCloudControl, type CompanionCloudControl } from '../../desktop/src/main/companion-cloud/control.js';
 import type { HostOrca } from './agent/orca.js';
 import { controllerHasTopic, getControllersForTopic } from '../../desktop/src/main/device-link/subscriptions.js';
@@ -2142,6 +2142,21 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         resolveRemoteInvokeTimeoutMs(COMPANION_CLOUD_CAPS_CHANNEL, [], 'desktop'), { preSend: check, background: true });
       check();
       return response.ok ? companionCloudReceiveVersion(response.result) : 0;
+    },
+    companionHomeLink: {
+      async version(peer: string) {
+        const check = captureSameAccountDeviceAccess(peer, false);
+        const reply = await invokeSameAccountDevice(peer, COMPANION_CLOUD_CAPS_CHANNEL, [], false, check);
+        check();
+        return reply.ok ? companionCloudCapsVersion(reply.result) : 0;
+      },
+      async targets(peer: string, botId?: string) {
+        const check = captureSameAccountDeviceAccess(peer, false);
+        const reply = await invokeSameAccountDevice(peer, COMPANION_CLOUD_TARGETS_CHANNEL, botId === undefined ? [] : [botId], false, check);
+        check();
+        if (!reply.ok) throwIpcError('PRECONDITION_FAILED', 'Companion home targets are unavailable');
+        return parseCompanionCloudRemoteTargets(reply.result);
+      },
     },
     captureOrcaCatalogAuthority: orcaCatalogAuthority.capture,
     getSelfDeviceId: () => client.getSelfDeviceId(),
