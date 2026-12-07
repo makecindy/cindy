@@ -277,8 +277,13 @@ describe('piEnvironment per-session identity', () => {
       callTool: async () => ({ ok: true as const, result: { bound } }),
     }) } });
     const peer = await getPiExtraSpawnConfig(providers, noopLogger(), { sessionId: 'busy-peer', workingDir: '/workspace' });
+    // Unbound session hides cindy_slack while keeping the shared bridge registered.
+    expect(peer!.mcpBridge!.servers.map((entry) => entry.name)).not.toContain('cindy_slack');
+
+    bound = true;
     const config = await getPiExtraSpawnConfig(providers, noopLogger(), { sessionId: 'slack-session', workingDir: '/workspace' });
     const server = config!.mcpBridge!.servers.find((entry) => entry.name === 'cindy_slack')!;
+    expect(server).toBeDefined();
     const client = new Client({ name: 'slack-recovery', version: '1' });
     await client.connect(new StreamableHTTPClientTransport(new URL(server.url), {
       requestInit: { headers: { Authorization: `Bearer ${config!.mcpBridge!.token}` } },
@@ -721,7 +726,8 @@ describe('piEnvironment per-session identity', () => {
         workingDir: '/repo',
         vendorOptions: { orcaRole: 'lead', orcaWorkflowId: 'team-1', orcaLeadSessionId: 'pi-4734-lead' },
       });
-      expect(collabNames(lead)).toEqual(['cindy_orca', 'orca_worker_bridge']);
+      // Lead 只需要 cindy_orca，不挂载仅供 Worker 上报的 orca_worker_bridge。
+      expect(collabNames(lead)).toEqual(['cindy_orca']);
       lead?.disposeSessionCtx?.();
 
       // 项目级 / 冻结伙伴的显式停用仍优先于 active Team 豁免
@@ -1546,6 +1552,23 @@ describe('piEnvironment per-session identity', () => {
     });
 
     expect(config?.mcpBridge?.servers.map((server) => server.name)).toContain('orca_worker_bridge');
+    config?.disposeSessionCtx?.();
+
+    const ordinary = await getPiExtraSpawnConfig([makeProvider('cindy_orca'), provider], logger, {
+      sessionId: 'pi-ordinary-1',
+      workingDir: '/repo',
+      vendorOptions: {},
+    });
+    expect(ordinary?.mcpBridge?.servers.map((server) => server.name)).not.toContain('orca_worker_bridge');
+    ordinary?.disposeSessionCtx?.();
+
+    const remoteWorker = await getPiExtraSpawnConfig([provider], logger, {
+      sessionId: 'pi-remote-worker-1',
+      workingDir: '/repo',
+      vendorOptions: { orcaRemoteWorker: true },
+    });
+    expect(remoteWorker?.mcpBridge?.servers.map((server) => server.name)).toContain('orca_worker_bridge');
+    remoteWorker?.disposeSessionCtx?.();
   });
 
   // ── 轮 40-w4 HIGH 回归保护:ensureBridge 成功路径的 30s 超时 timer 必须取消 ──

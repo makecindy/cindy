@@ -25,9 +25,11 @@
  */
 
 import { isProfileReleaseFailure } from '../shared/ipc-errors.js';
+import { readGhostDisplayLocale, usesGhostDisplayLocale } from '../shared/ghostDisplayLocale.js';
+import type { SupportedLocale } from '../shared/locale.js';
 import { createMainI18n } from './i18n.js';
 import { randomUUID } from 'node:crypto';
-import type { IpcMainInvokeEvent } from 'electron';
+import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
 import {
   HOST_INSTANCE_HEADER,
   HOST_IPC_CONTRACT_HEADER,
@@ -43,6 +45,7 @@ import {
   hostIpcAccessForArgs,
   hostIpcFingerprint,
   hostIpcPath,
+  matchesHostIpcOwnerStamp,
   type HostIpcEntry,
   type HostIpcSchema,
   type HostIpcSenderKind,
@@ -64,6 +67,7 @@ export interface HostIpcProxyDeps {
   readonly fetch?: typeof fetch;
   /** Host auth state as the windows currently show it. */
   readonly readOwner: () => HostIpcOwnerView;
+  readonly readUiLocale?: () => SupportedLocale;
   readonly preconditionMessage?: () => string;
   /** Apply a freshly read Host auth state, so windows and proxy move together. */
   readonly applyAuthState: (state: unknown) => void;
@@ -75,6 +79,8 @@ interface CallerDocument extends CallerScope { readonly id: string }
 
 export interface HostIpcProxy {
   invoke(entry: HostIpcEntry, args: readonly unknown[], document?: CallerScope): Promise<unknown>;
+  /** Queue a one-way renderer event behind earlier events and drop it if the owner or connection moved. */
+  captureEvent(entry: HostIpcEntry, args: readonly unknown[], document?: CallerDocument): () => Promise<void>;
   /** Forget the negotiated manifest; the next call negotiates again (e.g. after the event stream reconnects). */
   invalidate(): void;
 }
@@ -105,6 +111,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   const doFetch = deps.fetch ?? fetch;
   const pinned = deps.instanceId ?? null;
   let instanceId: string | null = pinned;
+  let connectionGeneration = 0;
   let manifest: { instanceId: string; load: Promise<Map<string, string>> } | null = null;
   const mismatched = new Set<string>();
   let attaching: Promise<string | null> | null = null;
@@ -115,6 +122,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
 
   async function post(path: string, body: unknown, options: {
     timeoutMs: number; instance?: string | null; contract?: string; document?: CallerScope;
+    uiLocale?: SupportedLocale;
     /** The handler may keep working after it accepts the request (run-now). */
     acceptedWork?: boolean;
   }): Promise<Reply> {
@@ -135,6 +143,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         headers: {
           'content-type': 'application/json',
           authorization: `Bearer ${deps.token}`,
+          ...(options.uiLocale ? { 'accept-language': options.uiLocale } : {}),
           ...(options.instance ? { [HOST_INSTANCE_HEADER]: options.instance } : {}),
           ...(document?.id !== undefined ? { [HOST_IPC_CALLER_DOCUMENT_HEADER]: document.id } : {}),
           ...(options.contract ? { [HOST_IPC_CONTRACT_HEADER]: options.contract } : {}),
@@ -268,6 +277,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   /** Shared by every call that hit an instance change or a lost connection. */
   function reattach(): Promise<string | null> {
     reattaching ??= (async () => {
+      connectionGeneration += 1;
       manifest = null;
       mismatched.clear();
       const attached = await attach();
@@ -369,6 +379,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     owner: HostIpcOwnerView,
     document?: CallerScope,
     explicitInstance?: string,
+    isCurrent?: (instance: string) => boolean,
   ): Promise<unknown> {
     const instance = explicitInstance ?? instanceId ?? (await attach());
     if (!instance) throw createIpcError('CONNECTION_FAILED', 'Host is not reachable');
@@ -398,6 +409,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const schema = entry.params[index];
       return schema ? encodeNullableUndefined(schema, value) : value;
     });
+    if (isCurrent && !isCurrent(instance)) return;
     const reply = await post(hostIpcPath(entry.channel), {
       args: wireArgs, owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration },
     }, {
@@ -406,6 +418,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       instance,
       contract: fingerprint,
       document,
+      uiLocale: usesGhostDisplayLocale(entry.channel) ? readGhostDisplayLocale(deps.readUiLocale?.()) : undefined,
     });
     if (document?.signal.aborted) {
       // The reply belongs to a document that was replaced while it was in flight.
@@ -418,6 +431,19 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     return interpret(entry, reply, instance);
   }
 
+  function forgetFailedWrite(error: ReattachNeeded): void {
+    // Never replay a write automatically, and only clear cached attachment
+    // state if it still belongs to the failed instance so concurrent calls
+    // that already moved to a newer Host are never clobbered.
+    if (!error.instance) return;
+    if (manifest?.instanceId === error.instance) manifest = null;
+    if (instanceId === error.instance) {
+      connectionGeneration += 1;
+      mismatched.clear();
+      if (!pinned) instanceId = null;
+    }
+  }
+
   return {
     async invoke(entry, args, document) {
       document?.signal.throwIfAborted();
@@ -428,16 +454,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       } catch (error) {
         if (!(error instanceof ReattachNeeded)) throw error;
         if (access !== 'read') {
-          // Never replay a write automatically, and only clear cached attachment
-          // state if it still belongs to the failed instance so concurrent calls
-          // that already moved to a newer Host are never clobbered.
-          if (error.instance) {
-            if (manifest?.instanceId === error.instance) manifest = null;
-            if (instanceId === error.instance) {
-              mismatched.clear();
-              if (!pinned) instanceId = null;
-            }
-          }
+          forgetFailedWrite(error);
           throw createIpcError('CONNECTION_FAILED', 'Lost the connection to the Host; try again');
         }
         const attached = await reattach();
@@ -463,7 +480,28 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         }
       }
     },
+    captureEvent(entry, args, document) {
+      const owner = { ...deps.readOwner() };
+      const connection = connectionGeneration;
+      const instance = instanceId;
+      const isCurrent = () => {
+        const current = deps.readOwner();
+        return connection === connectionGeneration && (instance === null || instance === instanceId)
+          && owner.canEnterApp && current.canEnterApp && matchesHostIpcOwnerStamp(owner, current);
+      };
+      return async () => {
+        if (!isCurrent()) return;
+        try {
+          await attempt(entry, args, owner, document, instance ?? undefined,
+            attemptedInstance => attemptedInstance === instanceId && isCurrent());
+        } catch (error) {
+          if (error instanceof ReattachNeeded && connection === connectionGeneration) forgetFailedWrite(error);
+          throw error;
+        }
+      };
+    },
     invalidate() {
+      connectionGeneration += 1;
       manifest = null;
       mismatched.clear();
       // The window moved to another owner or Host: stop waiting for answers to
@@ -475,16 +513,23 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
 }
 
 type RawHandle = (channel: string, listener: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => void;
+type RawOn = (channel: string, listener: (event: IpcMainEvent, ...args: unknown[]) => void) => void;
 
 /**
  * Register a proxy for every registry entry. Call in client mode only; the
  * embedded handlers are never registered there.
  */
 export function registerHostIpcProxies(input: {
-  readonly ipcMain: { removeHandler(channel: string): void; handle: RawHandle };
+  readonly ipcMain: {
+    removeHandler(channel: string): void;
+    handle: RawHandle;
+    on?: RawOn;
+    removeAllListeners?: (channel: string) => void;
+  };
   readonly proxy: HostIpcProxy;
-  readonly admit: Readonly<Record<HostIpcSenderKind, (event: IpcMainInvokeEvent) => void>>;
+  readonly admit: Readonly<Record<HostIpcSenderKind, (event: IpcMainInvokeEvent | IpcMainEvent) => void>>;
   readonly entries?: readonly HostIpcEntry[];
+  readonly observeEvent?: (channel: string, event: IpcMainEvent, args: readonly unknown[]) => void;
   readonly invoke?: (event: IpcMainInvokeEvent, entry: HostIpcEntry, args: readonly unknown[], document: CallerDocument) => Promise<unknown>;
   readonly trackWebContents?: (track: (sender: IpcMainInvokeEvent['sender']) => void) => void;
 }): string[] {
@@ -528,10 +573,33 @@ export function registerHostIpcProxies(input: {
   }
   for (const entry of entries) {
     if (typeof input.admit[entry.sender] !== 'function') throw new Error(`No sender admission for ${entry.sender}`);
+    if (entry.ipcKind === 'event' && typeof input.ipcMain.on !== 'function') {
+      throw new Error(`ipcMain.on is required for event entry ${entry.channel}`);
+    }
   }
   input.trackWebContents?.(currentDocument);
+  const registered: string[] = [];
   for (const entry of entries) {
     const admit = input.admit[entry.sender];
+    if (entry.ipcKind === 'event') {
+      input.ipcMain.removeAllListeners?.(entry.channel);
+      let chain = Promise.resolve();
+      input.ipcMain.on!(entry.channel, (event, ...args) => {
+        try {
+          admit(event);
+        } catch {
+          return;
+        }
+        input.observeEvent?.(entry.channel, event, args);
+        // Serialize one-way events per channel so rapid transitions (e.g. session focus)
+        // reach the Host in sender order without unhandled rejections.
+        const { id, abort } = currentDocument(event.sender);
+        const send = input.proxy.captureEvent(entry, args, { id, signal: abort.signal });
+        chain = chain.then(send).catch(() => undefined);
+      });
+      registered.push(entry.channel);
+      continue;
+    }
     input.ipcMain.removeHandler(entry.channel);
     rawHandle(entry.channel, async (event, ...args) => {
       admit(event);
@@ -543,6 +611,7 @@ export function registerHostIpcProxies(input: {
       const document = { id: current.id, signal: current.abort.signal };
       return input.invoke ? input.invoke(event, entry, args, document) : input.proxy.invoke(entry, args, document);
     });
+    registered.push(entry.channel);
   }
-  return entries.map((entry) => entry.channel);
+  return registered;
 }

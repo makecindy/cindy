@@ -4,6 +4,7 @@ import {
   getRemoteNewMakerDefaults,
   getRemoteNewMakerDefaultsByVendor,
   getNewTaskDraftSelection,
+  sanitizeRemoteSelectedPluginEngine,
   setNewMakerDraftCache,
   setProviderModelMemoryCache,
   type NewMakerDraftSnapshot,
@@ -11,6 +12,7 @@ import {
 } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { normalizeBotModelChain } from '../../../desktop/src/shared/botModelChain.js';
 import { sanitizeLocalCustomModelGroupSelection } from '../../../desktop/src/shared/modelGroups.js';
+import { isPluginEngineEffort, pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
 import { ownerScopedPath, isOwnerBoundaryPending } from '../../../desktop/src/main/ownerContext.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { createAsyncJsonSettings } from './async-json-settings.js';
@@ -78,9 +80,11 @@ function normalizeSnapshot(raw: unknown): NewMakerDraftSnapshot {
   }
   const selectedRoute = normalizeBuiltInRoute(raw.selectedRoute);
   const selectedModelGroup = sanitizeLocalCustomModelGroupSelection(raw.selectedModelGroup);
+  const selectedPluginEngine = sanitizeRemoteSelectedPluginEngine(raw.selectedPluginEngine);
   return {
     ...(selectedRoute ? { selectedRoute } : {}),
     ...(selectedModelGroup ? { selectedModelGroup } : {}),
+    ...(selectedPluginEngine ? { selectedPluginEngine } : {}),
     lastByVendor,
     ...(isBooleanRecord(raw.modelChosenByVendor) ? { modelChosenByVendor: raw.modelChosenByVendor } : {}),
     fastModeByModel: isFastRecord(raw.fastModeByModel) ? raw.fastModeByModel : {},
@@ -187,7 +191,53 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
   if (pref.agent === undefined && pref.modelId === undefined && hasModelGroup) {
     await mutate(next => {
       if (modelGroup === null) delete next.selectedModelGroup;
-      else next.selectedModelGroup = modelGroup;
+      else {
+        next.selectedModelGroup = modelGroup;
+        delete next.selectedPluginEngine;
+      }
+    });
+    return getHostNewMakerDefaults('claude-code');
+  }
+  if (pref.agent === 'acp') {
+    if (pref.active !== true || pref.taskProviderId !== undefined) {
+      throwIpcError('INVALID_PARAMS', 'acp requires active draft without taskProviderId');
+    }
+    const providerId = requireString(pref.providerId, 'providerId').trim();
+    if (!pluginEngineKeyFromProviderId(providerId)) {
+      throwIpcError('INVALID_PARAMS', 'acp requires a valid plugin engine providerId');
+    }
+    const modelId = requireString(pref.modelId, 'modelId').trim();
+    if (!modelId) throwIpcError('INVALID_PARAMS', 'modelId required');
+    let effort: string | undefined;
+    if (pref.effort !== undefined) {
+      const rawEffort = requireString(pref.effort, 'effort');
+      if (!isPluginEngineEffort(rawEffort)) {
+        throwIpcError('INVALID_PARAMS', 'effort must be a valid plugin engine effort');
+      }
+      effort = rawEffort;
+    }
+    let deviceId: string | undefined;
+    if (pref.deviceId !== undefined) {
+      const rawDeviceId = requireString(pref.deviceId, 'deviceId').trim();
+      if (!rawDeviceId || rawDeviceId.length > 256) {
+        throwIpcError('INVALID_PARAMS', 'deviceId must be a non-empty string of at most 256 chars');
+      }
+      deviceId = rawDeviceId;
+    }
+    await mutate(next => {
+      const previous = next.selectedPluginEngine;
+      const sameEngineModel =
+        previous?.providerId === providerId &&
+        previous.modelId === modelId &&
+        (previous.deviceId ?? undefined) === deviceId;
+      const resolvedEffort = effort ?? (sameEngineModel ? previous?.effort : undefined);
+      next.selectedPluginEngine = {
+        providerId,
+        modelId,
+        ...(isPluginEngineEffort(resolvedEffort) ? { effort: resolvedEffort } : {}),
+        ...(deviceId ? { deviceId } : {}),
+      };
+      delete next.selectedModelGroup;
     });
     return getHostNewMakerDefaults('claude-code');
   }
@@ -266,6 +316,7 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
         effort,
         fastMode: pref.fast,
       });
+      delete next.selectedPluginEngine;
     }
     if (hasModelGroup) {
       if (modelGroup === null) delete next.selectedModelGroup;

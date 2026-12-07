@@ -25,11 +25,12 @@ describe('mobile optimistic composer while session is not ready', () => {
   it('uses the shared unsent proof to cancel locally before requiring a remote receipt', () => {
     const source = readSource('src/session/usePendingSendActions.ts');
     const remove = source.slice(source.indexOf('const removeOutboxItem ='), source.indexOf('return { findDurableOutboxRecord'));
-    expect(remove).toContain('if (isDurableOutboxUnsent(record))');
+    expect(remove).toContain('const latest = findDurableOutboxRecord(clientId)');
+    expect(remove).toContain('if (isDurableOutboxUnsent(latest))');
     expect(remove).toContain("cleanupOutcome: 'cancelled'");
     expect(remove).toContain('if (unconfirmed) {');
-    expect(remove).toContain('await mobileDurableOutbox.discardUnconfirmed(record)');
-    expect(remove).toContain("await mobileDurableOutbox.update(record, { cancelRequested: true, state: 'confirming' })");
+    expect(remove).toContain('await mobileDurableOutbox.discardUnconfirmed(latest)');
+    expect(remove).toContain("await mobileDurableOutbox.update(latest, { cancelRequested: true, state: 'confirming' })");
   });
 
   it('waits for committed draft ownership recovery before submitting the visible draft', () => {
@@ -137,7 +138,7 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(bridge).toContain('readSession: (record) => maker(record).getSession(record.item.sessionId)');
     expect(bridge).toContain('const session = prefetchedSession ?? await readSessionOnce(r)');
     expect(bridge).toContain('if (!session?.workingDir)');
-    expect(bridge).toContain('}, [link.status, link.connectionEpoch, link.getConnectionState])');
+    expect(bridge).toContain('}, [link.status, link.connectionEpoch, link.presenceVersion, link.getConnectionState])');
   });
 
   it('latches every connection recovery edge until authoritative sync succeeds', () => {

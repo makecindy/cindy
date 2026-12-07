@@ -86,6 +86,30 @@ describe('the read check', () => {
     await waitFor(() => expect(check().getAttribute('aria-label')).toBe('readersView'));
   });
 
+  // Merged thread block regression, unit tier:
+  // Minimal failing input: a ChatReadReceipt whose messageId advances from m1 to m2 while read stays true.
+  // Guards against retaining m1's cached reader list or label under m2.
+  it('resets or reloads readers when the target messageId changes', async () => {
+    mocks.readers.mockResolvedValueOnce({ ok: true, readers: list(['a'], 0) });
+    const view = mount({ read: true });
+    fireEvent.click(check());
+    expect(await screen.findByText('Ada')).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    // Target advances while closed: stale m1 label clears, next open queries m2.
+    view.rerender(<Tooltip.Provider><div className="relative"><ChatReadReceipt groupId="room" messageId="m2" read members={members} interactive /></div></Tooltip.Provider>);
+    await waitFor(() => expect(check().getAttribute('aria-label')).toBe('readersView'));
+    mocks.readers.mockResolvedValueOnce({ ok: true, readers: { ...list(['b'], 0), messageId: 'm2' } });
+    fireEvent.click(check());
+    expect(await screen.findByText('Bo')).toBeTruthy();
+    expect(mocks.readers).toHaveBeenLastCalledWith({ groupId: 'room', messageId: 'm2' });
+    // Target advances while open: re-queries m3 immediately.
+    mocks.readers.mockResolvedValueOnce({ ok: true, readers: { ...list(['c'], 0), messageId: 'm3' } });
+    view.rerender(<Tooltip.Provider><div className="relative"><ChatReadReceipt groupId="room" messageId="m3" read members={members} interactive /></div></Tooltip.Provider>);
+    expect(await screen.findByText('Cy')).toBeTruthy();
+    expect(mocks.readers).toHaveBeenLastCalledWith({ groupId: 'room', messageId: 'm3' });
+  });
+
   it('closes with Esc and gives focus back to the check', async () => {
     mocks.readers.mockResolvedValue({ ok: true, readers: list(['a']) });
     mount();

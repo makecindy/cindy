@@ -394,6 +394,27 @@ describe('the host computer\'s model groups over device-link', () => {
     });
     expect(maker.writeModelGroupRouteNote).not.toHaveBeenCalled();
   });
+
+  it('propagates matching transient errors when throwOnError is supplied and swallows deterministic errors', async () => {
+    const transient = Object.assign(new Error('queue busy'), { retryable: true });
+    const maker = {
+      commitModelGroupDecision: vi.fn(async () => undefined),
+      bindModelGroupSession: vi.fn(async () => { throw transient; }),
+      writeModelGroupRouteNote: vi.fn(async () => undefined),
+    };
+    await expect(
+      applyHostModelGroupResult(maker, 's1', 'daily', parseHostModelGroupResult(routed), null, {
+        throwOnError: (err) => (err as { retryable?: boolean })?.retryable === true,
+      }),
+    ).rejects.toThrow('queue busy');
+
+    maker.bindModelGroupSession.mockRejectedValueOnce(new Error('CHANNEL_NOT_ALLOWED'));
+    await expect(
+      applyHostModelGroupResult(maker, 's1', 'daily', parseHostModelGroupResult(routed), null, {
+        throwOnError: (err) => (err as { retryable?: boolean })?.retryable === true,
+      }),
+    ).resolves.toBeUndefined();
+  });
 });
 
 describe('host model group strategies', () => {

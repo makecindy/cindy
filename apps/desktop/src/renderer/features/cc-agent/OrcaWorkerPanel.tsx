@@ -504,7 +504,8 @@ export function OrcaWorkerPanel({
         deviceId={deviceId ?? undefined}
         sshRemote={sshRemote}
         // 工作电脑与 Lead 的 Agent 位置独立；SSH 沿用原限制。
-        executionDevicesEnabled={deviceId === null && !sshRemote}
+        executionDevicesEnabled={deviceId !== undefined && !sshRemote && !isSharedTaskPeer(deviceId ?? '')}
+        projectSelectionEnabled={deviceId !== undefined}
         // Worker 的模型目录默认跟 Lead 的 Agent 所在电脑；远控时由任务所在电脑代读。
         leadAgentDeviceId={workerAgentDevices.leadAgentDeviceId}
         actualLeadAgentDeviceId={agentDeviceId === undefined ? 'unknown' : agentDeviceId}

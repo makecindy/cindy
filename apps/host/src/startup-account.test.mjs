@@ -31,6 +31,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { retainDbClient, waitForRetainedDbClient } from '../../desktop/src/main/localDb/client/pendingOperations.ts';
+import { isPluginTaskAgentDeviceId } from '../../desktop/src/shared/pluginTasks.ts';
+import { assertSavedRemotePluginTaskRouteUnchanged } from './agent/plugin-task-route.ts';
 
 // Unit regression: run the real startup/auth functions with in-memory network,
 // credentials and storage. A valid login for B must never open A's database.
@@ -64,6 +66,8 @@ const functions = [];
 function visit(node) {
   if (ts.isFunctionDeclaration(node) && ['ensureRuntime', 'resolveAccountUser'].includes(node.name?.text)) {
     functions.push(node.getText(source).replaceAll('import.meta.url', "'file:///test/main.ts'"));
+  } else if (ts.isPropertyAssignment(node) && node.name.getText(source) === 'validateTaskConfig') {
+    functions.push(`const validatePluginTaskConfig = ${node.initializer.getText(source)};`);
   } else ts.forEachChild(node, visit);
 }
 visit(source);
@@ -73,7 +77,7 @@ let closeStorage = null, sessionStorage = null;
 let account = { authenticated: false, realm: 'global' };
 const runtime = { owner: null };
 ${functions.join('\n')}
-return { start: ensureRuntime, resolve: resolveAccountUser, token: () => currentSessionToken, account: () => account, runtime, lease: () => runtimeLease, close: () => closeStorage() };
+return { start: ensureRuntime, resolve: resolveAccountUser, token: () => currentSessionToken, account: () => account, runtime, lease: () => runtimeLease, close: () => closeStorage(), validatePluginTaskConfig };
 `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
 function setup(overrides = {}) {
@@ -110,6 +114,50 @@ function setup(overrides = {}) {
   const code = compiled.replaceAll('import.meta.url', "'file:///test/main.ts'");
   return { ...new Function(...Object.keys(deps), code)(...Object.values(deps)), opens, steps };
 }
+
+test('plugin task preference validation keeps legacy partial routes without reading the catalog', async () => {
+  const { validatePluginTaskConfig } = setup({
+    isPluginTaskAgentDeviceId,
+    currentGateway: () => null,
+    listProviders: () => assert.fail('a partial model preference must not query providers'),
+    getPluginHarnessRegistry: () => assert.fail('a partial ACP preference must not query engines'),
+  });
+  for (const legacy of [
+    { effort: 'low' },
+    { fastMode: false },
+    { agentKind: 'codex', providerId: 'openai' },
+    { model: 'gpt-5', providerId: 'openai' },
+    { agentKind: 'acp', model: 'saved-model' },
+  ]) {
+    const updated = { ...legacy, permissionMode: 'auto', workingDir: '/workspace' };
+    await validatePluginTaskConfig(updated);
+    assert.deepEqual(updated, { ...legacy, permissionMode: 'auto', workingDir: '/workspace' });
+  }
+});
+
+test('plugin task preference validation still admits explicit local choices and guards saved remote routes', async () => {
+  const { validatePluginTaskConfig } = setup({
+    isPluginTaskAgentDeviceId,
+    assertSavedRemotePluginTaskRouteUnchanged,
+    currentGateway: () => null,
+    listProviders: async () => ({ providers: [] }),
+    agentGraph: null,
+    buildLocalProviderRoutingContext: () => ({}),
+    resolveSessionExecutionSelection: () => { throw new Error('local model unavailable'); },
+    getPluginHarnessRegistry: () => ({ list: () => [] }),
+    pluginEngineModelsOf: () => [],
+    pluginEngineSettingsOf: () => ({}),
+    readModelDisableOverrides: () => ({}),
+    admitPluginEngineSession: () => { throw new Error('plugin engine unavailable'); },
+  });
+  const local = { agentKind: 'codex', model: 'gpt-5' };
+  await assert.rejects(validatePluginTaskConfig(local), /local model unavailable/);
+  await assert.rejects(validatePluginTaskConfig({ agentKind: 'acp', providerId: 'acp-plugin:engine' }), /plugin engine unavailable/);
+  const savedRemote = { ...local, providerId: 'openai', agentDeviceId: 'device-b' };
+  await validatePluginTaskConfig({ ...savedRemote, permissionMode: 'auto' }, savedRemote);
+  await assert.rejects(validatePluginTaskConfig(savedRemote), /远程运行位置校验暂不可用/);
+  await assert.rejects(validatePluginTaskConfig({ ...savedRemote, model: 'other-model' }, savedRemote), /远程运行位置校验暂不可用/);
+});
 
 test('startup rejects a different signed-in owner before opening storage', async () => {
   const h = setup();

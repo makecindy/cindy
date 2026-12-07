@@ -6,7 +6,13 @@ export type WorktreeRestoreFailureReason = 'gone' | 'no-worktree' | 'git-error' 
 export type MobileWorktreeRestoreStatus =
   | { state: 'present'; worktreePath: string; hasSnapshot?: boolean }
   | { state: 'no-worktree' }
-  | { state: 'restorable'; worktreePath: string; hasSnapshot: boolean }
+  | {
+      state: 'restorable';
+      worktreePath: string;
+      hasSnapshot: boolean;
+      /** The computer's send-time automatic rebuild failed. Older computers omit it. */
+      autoRestoreFailed?: boolean;
+    }
   | { state: 'gone'; worktreePath: string };
 
 export interface MobileWorktreeRestoreResult {
@@ -31,12 +37,22 @@ export function worktreeRestoreBannerSignature(
   return `${variant}:${worktreePath}`;
 }
 
+/**
+ * A missing worktree alone needs no prompt on current computers: sending a message rebuilds it.
+ * Only a failed automatic rebuild is shown. Computers without `autoRestoreFailed` keep the
+ * older behaviour of prompting whenever the directory is missing.
+ */
 export function resolveWorktreeRestoreBannerVariant(
   status: MobileWorktreeRestoreStatus | null | undefined,
-): { variant: WorktreeRestoreBannerVariant; worktreePath: string } | null {
+): { variant: WorktreeRestoreBannerVariant; worktreePath: string; autoRestoreFailed: boolean } | null {
   if (!status || typeof status !== 'object') return null;
   if (status.state === 'restorable' && typeof status.worktreePath === 'string' && status.worktreePath) {
-    return { variant: 'missing', worktreePath: status.worktreePath };
+    if (status.autoRestoreFailed === false) return null;
+    return {
+      variant: 'missing',
+      worktreePath: status.worktreePath,
+      autoRestoreFailed: status.autoRestoreFailed === true,
+    };
   }
   if (
     status.state === 'present'
@@ -44,7 +60,7 @@ export function resolveWorktreeRestoreBannerVariant(
     && typeof status.worktreePath === 'string'
     && status.worktreePath
   ) {
-    return { variant: 'pending', worktreePath: status.worktreePath };
+    return { variant: 'pending', worktreePath: status.worktreePath, autoRestoreFailed: false };
   }
   return null;
 }

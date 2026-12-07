@@ -737,7 +737,8 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     isOpenAiSubscriptionProviderId: id => config.codexAccounts.isOpenAiSubscriptionProviderId(id),
     desktopCodexAuthAdapter: codexAuth,
     hasGrokOAuthLogin: config.grok.hasGrokOAuthLogin,
-    listCustomProvidersWithSecureHeaders: config.list,
+    // A plain read: only a provider call a hold stopped asks the list for a pure projection.
+    listCustomProvidersWithSecureHeaders: () => config.list(),
     readCustomProviderKey: config.readKey,
     readCachedGenericOAuthAccessToken: config.oauth.readCachedGenericOAuthAccessToken,
     readClaudeApiKey: () => options.gateway?.credential ?? null,
@@ -1319,6 +1320,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   };
   return { maker, agent, codex, pi, gatewayRestart, deferredCodexRestart: codexDeferred.service, refreshNativeMemoryAfterHold,
     applyCodexSpawnConfigChangeWithRestart: codexDeferred.applyCodexSpawnConfigChangeWithRestart,
+    codexCustomProviderHostChange: codexDeferred.customProviderHostChange,
     refreshCodexMcpEnvironment: codexDeferred.refreshMcpEnvironment,
     capabilitiesByAgent, instances: agents, autoReview, piPackages, piKernel,
     contextRecovery, modelContext, modelWindow, disposePluginEngines, hasEngine,

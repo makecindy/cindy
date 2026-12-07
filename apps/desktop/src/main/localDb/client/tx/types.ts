@@ -1464,6 +1464,18 @@ export type DbTxArgsByName = {
   'session.importShare': SessionImportShareArgs;
 };
 
+export type BotProfileDeletionSessionState = {
+  id: string;
+  status: 'archived' | 'deleted';
+  source: string;
+};
+
+export type BotsDeleteProfileResult = {
+  sessionIds: string[];
+  status: 'archived' | 'deleted';
+  sessionStates: BotProfileDeletionSessionState[];
+};
+
 export type DbTxResultByName = {
   'pluginTasks.createPage': void;
   'pluginTasks.updatePage': ReturnType<typeof import('../../worker/opHandlers/pluginPageRegistration.js').updatePluginPage>;
@@ -1530,7 +1542,7 @@ export type DbTxResultByName = {
   'bots.resumeLifecycle': undefined;
   'bots.archiveLifecycle': { sessions: number };
   'bots.retireCloudCopy': { changed: boolean };
-  'bots.deleteProfile': { sessionIds: string[]; status: 'archived' | 'deleted' };
+  'bots.deleteProfile': BotsDeleteProfileResult;
   'bots.prepareProfileDeletion': undefined;
   'bots.reconcileLanePermission': { mode: string | null; changed: boolean; canonicalSessionId?: string };
   'bots.persistSessionPermission': { updated: boolean };

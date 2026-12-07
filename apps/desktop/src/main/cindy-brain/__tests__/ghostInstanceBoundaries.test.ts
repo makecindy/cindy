@@ -32,7 +32,15 @@ function harness() {
   let storedId = 'helper';
   const send = vi.fn(() => true);
   const recordAcceptedPluginUsage = vi.fn();
-  const setEnabled = vi.fn(async () => ({}));
+  const reportOperation = vi.fn();
+  let receiptEnabled = true;
+  const setEnabled = vi.fn(async (_id: string, enabled: boolean, _approval: string, guard: () => void, committed: () => Promise<void>) => {
+    guard();
+    organization.enabled = enabled;
+    receiptEnabled = enabled;
+    if (!enabled) await committed();
+    return { ok: true };
+  });
   const stop = vi.fn();
   const cancelModelPicker = vi.fn();
   const ghostCanRead = vi.fn(async () => true);
@@ -42,7 +50,8 @@ function harness() {
   const api = load({ availableGhosts: () => ghosts, findInstalledGhostByInstanceId, resolveInstalledGhost,
     installedGhostPhysicalKeys,
     modelPickerSingleton: { cancel: cancelModelPicker },
-    requireGhostAvailableForActiveSession: vi.fn(), getGhostManager: () => ({ setEnabled,
+    requireGhostAvailableForActiveSession: vi.fn(), getGhostManager: () => ({
+      setEnabled, readApprovedInstallReceipt: () => ({ enabled: receiptEnabled }),
       findInstalledInstance: (key: string) => ghosts.find((ghost) => installedGhostStoragePart(ghost) === key) }),
     beginGhostMutation: () => vi.fn(), captureGhostMutationOwner: vi.fn(),
     pluginDeviceSync: { beginMutation: vi.fn(() => vi.fn()) },
@@ -51,6 +60,7 @@ function harness() {
     getGhostLibrarySlot: () => ({ disposeGhost: vi.fn() }),
     suspendGhostUnreadProjection: vi.fn(), refreshMivoLibraryExtraDirGrant: async () => {},
     broadcastGhostsChanged: vi.fn(),
+    captureManagedPluginOperation: () => reportOperation,
     throwIpcError: (code: string) => { throw new Error(code); },
     installedGhostLogicalIdentity, installedGhostStoragePart, pluginStoragePart, parsePluginStoragePart,
     resolveGhostWebviewPartitionClaim, ownerScopedGhostPartitionForInstalledGhost, ghostWebviewEntryPaths,
@@ -66,7 +76,7 @@ function harness() {
     getGhostPreviewGate: () => preview, prepareMailAttachmentUpload, isPluginModelRouteAvailableNow: async () => false,
   });
   return { ...api, root, organization, ghosts, send, setEnabled, stop, cancelModelPicker, ghostCanRead,
-    recordAcceptedPluginUsage, setStoredId: (id: string) => { storedId = id; } };
+    reportOperation, recordAcceptedPluginUsage, setStoredId: (id: string) => { storedId = id; } };
 }
 
 describe('production plugin instance boundaries', () => {
@@ -83,13 +93,13 @@ describe('production plugin instance boundaries', () => {
     expect(fixture.cancelModelPicker).not.toHaveBeenCalled();
     const currentApproval = ghostInstallApprovalToken(fixture.organization.approval);
     await fixture.setGhostEnabledForUser('helper', false, currentApproval);
-    expect(fixture.setEnabled).toHaveBeenCalledExactlyOnceWith('helper', false, currentApproval, undefined, expect.any(Function));
+    expect(fixture.setEnabled).toHaveBeenCalledExactlyOnceWith('helper', false, currentApproval, expect.any(Function), expect.any(Function));
     expect(fixture.cancelModelPicker).toHaveBeenCalledExactlyOnceWith(installedGhostStoragePart(fixture.organization));
   });
   it('does not disable a logical twin after the original physical target disappears', async () => {
     const fixture = harness();
     await fixture.setGhostEnabledForUser('helper', false);
-    expect(fixture.setEnabled).toHaveBeenCalledWith('helper', false, ghostInstallApprovalToken(fixture.organization.approval), undefined, expect.any(Function));
+    expect(fixture.setEnabled).toHaveBeenCalledWith('helper', false, ghostInstallApprovalToken(fixture.organization.approval), expect.any(Function), expect.any(Function));
     expect(fixture.cancelModelPicker).toHaveBeenCalledExactlyOnceWith(installedGhostStoragePart(fixture.organization));
     fixture.setEnabled.mockClear();
     fixture.stop.mockClear();
@@ -99,6 +109,12 @@ describe('production plugin instance boundaries', () => {
     expect(fixture.setEnabled).not.toHaveBeenCalled();
     expect(fixture.stop).not.toHaveBeenCalled();
     expect(fixture.cancelModelPicker).not.toHaveBeenCalled();
+  });
+  it('records the durable true-to-false transition once across repeated disables', async () => {
+    const fixture = harness();
+    await fixture.setGhostEnabledForUser('helper', false);
+    await fixture.setGhostEnabledForUser('helper', false);
+    expect(fixture.reportOperation).toHaveBeenCalledExactlyOnceWith({ kind: 'disable' });
   });
   it.each(['root', 'in-place', 'organization'])('opens Mobile media with the protocol host and %s physical authority', async (layout) => {
     const fixture = harness();

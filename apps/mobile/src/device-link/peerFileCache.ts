@@ -5,7 +5,12 @@ import {
   digestStringAsync,
   randomUUID,
 } from "expo-crypto";
-import { FILE_INLINE_MAX_BYTES, validFileVersion, type DeviceFileResult } from "@cindy/device-link";
+import {
+  FILE_INLINE_MAX_BYTES,
+  validFileVersion,
+  type DeviceFileResult,
+  type NormalizedFilePeerPreview,
+} from "@cindy/device-link";
 import { createRemoteMediaDiskCache } from "@/session/remoteMediaDiskCache";
 import { createExpoRemoteMediaDiskCacheIO, downloadRemoteMediaShareTemp, withDownloadedRemoteMediaFile } from "@/session/remoteMediaDiskCacheExpo";
 import {
@@ -17,6 +22,14 @@ import {
 } from "./peerFileRegistry";
 
 type Metadata = Pick<DeviceFileResult, "size" | "mimeType" | "version">;
+/** Preview renditions stay under a distinct namespace so full-original reads/saves can never hit them. */
+function imagePreviewCacheKey(
+  device: string,
+  url: string,
+  preview: NormalizedFilePeerPreview,
+): string {
+  return `file-preview:${JSON.stringify([device, url, preview.format, preview.maxWidth])}`;
+}
 /** Reuses the existing disk cache. Stable realm/account identity survives restarts;
  * auth generations belong to the caller's cancellation guard, never the disk key. */
 const caches = new Map<string, ReturnType<typeof openPeerFileCache>>();
@@ -108,6 +121,76 @@ async function openPeerFileCache(owner: string) {
       cache.store(`html-preview:${identity}`, uri, mime, size),
     invalidate: (device: string, url: string) =>
       cache.remove(JSON.stringify([device, url])),
+    invalidateImagePreview: (
+      device: string,
+      url: string,
+      preview: NormalizedFilePeerPreview,
+    ) => cache.remove(imagePreviewCacheKey(device, url, preview)),
+    async readImagePreview(
+      device: string,
+      url: string,
+      preview: NormalizedFilePeerPreview,
+      metadata: Metadata | undefined,
+      active: () => boolean,
+    ) {
+      if (!metadata || !validFileVersion(metadata.version)) return null;
+      const source = imagePreviewCacheKey(device, url, preview);
+      const hit = await cache.lookup(source, metadata.version);
+      if (!active() || !hit) return null;
+      if (!(await cache.prune(hit.size, source)) || !active()) return null;
+      const directory = new Directory(
+        Paths.cache,
+        "remote-media-share",
+        "file-peer",
+      );
+      directory.create({ intermediates: true, idempotent: true });
+      const copy = new File(directory, randomUUID());
+      const dispose = () => {
+        if (copy.exists) copy.delete();
+      };
+      try {
+        await new File(hit.uri).copy(copy);
+        if (!active() || copy.size !== hit.size) {
+          dispose();
+          return null;
+        }
+        const result: LocalPeerMedia = {
+          ossKey: "",
+          size: hit.size,
+          mimeType: hit.mimeType,
+          preview: true,
+        };
+        if (recordPeerMedia(result, copy.uri, dispose)) return result;
+      } catch {
+        /* A missing or evicted cache file is a miss. */
+      }
+      dispose();
+      return null;
+    },
+    async storeImagePreview(
+      device: string,
+      url: string,
+      preview: NormalizedFilePeerPreview,
+      metadata: Metadata | undefined,
+      result: LocalPeerMedia,
+    ) {
+      if (
+        !metadata ||
+        !validFileVersion(metadata.version) ||
+        result.preview !== true
+      )
+        return;
+      const uri = peerMediaUri(result);
+      const source = imagePreviewCacheKey(device, url, preview);
+      if (!uri || !(await cache.prune(2 * result.size, source))) return;
+      await cache.store(
+        source,
+        uri,
+        result.mimeType,
+        result.size,
+        metadata.version,
+      );
+    },
     async read(
       device: string,
       url: string,
@@ -153,6 +236,7 @@ async function openPeerFileCache(owner: string) {
     ) {
       if (
         !metadata ||
+        result.preview === true ||
         !validFileVersion(metadata.version) ||
         result.version !== metadata.version ||
         result.size !== metadata.size

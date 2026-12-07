@@ -50,7 +50,9 @@ export function makerMemorySettingsIpcBindings({ memorySettings: deps }: MakerMe
   const read = (ctx: HostIpcHandlerContext) => {
     ctx.signal.throwIfAborted();
     const { ownerRoot, ownerId } = capture(ctx);
-    return requireHostMemorySettings(ownerRoot, ownerId);
+    // `makerSaved` is an in-process decision detail; the wire contract carries only the values.
+    const { makerSaved: _makerSaved, ...settings } = requireHostMemorySettings(ownerRoot, ownerId);
+    return settings;
   };
 
   function write(ctx: HostIpcHandlerContext, change: Parameters<typeof commitHostMemorySettings>[0]['change']) {

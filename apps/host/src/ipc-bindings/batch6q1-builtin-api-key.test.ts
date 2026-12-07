@@ -34,10 +34,12 @@ import { createPreparedLinuxCredentialStore } from '../credentials/store.mjs';
 import { createEventHub } from '../events.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
+import { createHostReplyScopes } from '../assembly/manifest.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createWebAuth } from '../web-auth.mjs';
 import {
-  BUILTIN_API_KEY_SILENT_CHANNELS, builtinApiKeyIpcBindings, captureBuiltinApiKeyReplyScope,
+  BUILTIN_API_KEY_SILENT_CHANNELS, builtinApiKeyIpcBindings,
 } from './builtin-api-key.ts';
 
 const channel = 'builtin-api-key-has';
@@ -74,7 +76,6 @@ async function fixture(context: TestContext) {
   credentials.write(physicalKey('openai-images', 'synthetic-owner-b'), syntheticSecret);
   const reads: string[] = [];
   let onRead: (() => void) | undefined;
-  let holdGeneration = 1;
   let routeOwnerId: string | undefined;
   let pauseReply: (() => Promise<void>) | undefined;
   const readOwnerStamp = () => {
@@ -103,7 +104,7 @@ async function fixture(context: TestContext) {
   const logs: unknown[] = [];
   const route = createHostIpcRoute({
     instanceId, entries: [entry], silentChannels: BUILTIN_API_KEY_SILENT_CHANNELS,
-    captureReplyScope: name => captureBuiltinApiKeyReplyScope(name, () => holdGeneration),
+    captureReplyScope: createHostReplyScopes(testAssemblyContext()),
     bindings: builtinApiKeyIpcBindings({ getBuiltinApiKeyPresence: () => config.hasBuiltinApiKey }),
     assertWritable: () => { throw holdError('Fixture profile is held'); },
     readOwnerStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
@@ -150,7 +151,6 @@ async function fixture(context: TestContext) {
       return { reached: reached.promise, resume: () => resume.resolve() };
     },
     changeRouteOwner: () => { routeOwnerId = 'synthetic-owner-b'; },
-    changeHoldGeneration: () => { holdGeneration += 2; },
   };
 }
 
@@ -200,7 +200,6 @@ const replyBoundaries: Record<string, (f: Awaited<ReturnType<typeof fixture>>) =
   'owner generation only': (f) => configureHostOwner({ userDataDir: f.profile, ownerId: owner }),
   'pending account boundary': () => beginAppSessionBoundary(),
   'same-owner DB swap': (f) => setCurrentDbClient(f.client, owner),
-  'completed hold cycle': (f) => f.changeHoldGeneration(),
 };
 
 for (const [boundary, change] of Object.entries(replyBoundaries)) {
@@ -257,7 +256,10 @@ test('client window and authorized management both read Host credentials with no
   let localReads = 0;
   registerHostIpcProxies({
     ipcMain: ipcMain as Parameters<typeof registerHostIpcProxies>[0]['ipcMain'], proxy: f.proxy, entries: [f.entry],
-    admit: { 'trusted-app-renderer': event => assert.equal(event, fromWindow) },
+    admit: {
+      'trusted-app-renderer': event => assert.equal(event, fromWindow),
+      'trusted-main-shell-renderer': () => assert.fail('unexpected main shell IPC'),
+    },
   });
   registerBuiltinApiKeyCall(ipcMain, channel, () => { localReads++; return false; }, f.proxy);
   const management = managementExecution();

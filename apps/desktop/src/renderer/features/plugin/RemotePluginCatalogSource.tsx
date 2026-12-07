@@ -38,7 +38,7 @@ import type {
   PluginManagementProjectState,
   RemotePluginPublicationStatus,
 } from '../../../shared/pluginManagement';
-import type { PluginMarketDetail, PluginMarketItem } from '../../../shared/pluginMarket';
+import type { PluginMarketDetail, PluginMarketInstallEntry, PluginMarketItem } from '../../../shared/pluginMarket';
 import { GhostPluginCard, MarketPluginCard } from './GhostPluginPage';
 import { PLUGIN_PAGE_SIZE } from './PluginCatalogBrowser';
 import { usePluginListScrollRestoration } from './lib/usePluginListScrollRestoration';
@@ -114,8 +114,10 @@ export function RemotePluginCatalogSource({
   const [selected, setSelected] = useState<string | null>(null);
   const ghost = snapshot?.ghosts.find((g) => installedGhostStoragePart(g) === selected);
   const [marketDetail, setMarketDetail] = useState<PluginMarketDetail | null>(null);
-  const relatedMarketTrail = useRef<PluginMarketDetail[]>([]);
+  const marketEntry = useRef<PluginMarketInstallEntry>('market_detail');
+  const relatedMarketTrail = useRef<Array<{ detail: PluginMarketDetail; source: PluginMarketInstallEntry }>>([]);
   const [query, setQuery] = usePluginCatalogState(catalogMemory, 'query');
+  const catalogEntry = query.trim() ? 'market_search' : 'market_list';
   const [catalogTab, setCatalogTab] = usePluginCatalogState(catalogMemory, 'catalogTab');
   const [catalogPaging, setCatalogPaging] = usePluginCatalogState(catalogMemory, 'catalogPaging');
   const [todayPool, setTodayPool] = usePluginCatalogState(catalogMemory, 'todayPool');
@@ -486,6 +488,7 @@ export function RemotePluginCatalogSource({
       ghost?: InstalledGhost,
       item?: PluginMarketDetail,
       attachment?: string,
+      installSource?: PluginMarketInstallEntry,
     ) => {
       if (!writable() || operation.current || unsupported) return;
       if (['approve-ui', 'defer-ui'].includes(kind) && snapshot?.uiCapabilityApproval !== true) return;
@@ -519,6 +522,7 @@ export function RemotePluginCatalogSource({
               }
             : {}),
           ...(attachment ? { attachment } : {}),
+          ...(kind === 'install' && snapshot?.installSource === true && installSource ? { installSource } : {}),
           ...(scopedToggle
             ? { projectId: project.id, expectedProjectRevision: projectState!.revision }
             : {}),
@@ -558,9 +562,10 @@ export function RemotePluginCatalogSource({
       projectState,
       projectReadStatus,
       snapshot?.uiCapabilityApproval,
+      snapshot?.installSource,
     ],
   );
-  const selectMarket = async (item: PluginMarketItem, previous?: PluginMarketDetail) => {
+  const selectMarket = async (item: PluginMarketItem, source: PluginMarketInstallEntry, previous?: PluginMarketDetail) => {
     if (!previous) {
       relatedMarketTrail.current.length = 0;
       captureCatalogScroll();
@@ -571,7 +576,8 @@ export function RemotePluginCatalogSource({
         await invoke('market-detail', { pluginId: item.pluginId }),
       );
       if (writable() && revision === detailRevision.current) {
-        if (previous) relatedMarketTrail.current.push(previous);
+        if (previous) relatedMarketTrail.current.push({ detail: previous, source: marketEntry.current });
+        marketEntry.current = source;
         setSelected(null);
         setMarketDetail(detail);
       }
@@ -579,7 +585,7 @@ export function RemotePluginCatalogSource({
       if (writable() && revision === detailRevision.current) setStatus('readFailed');
     }
   };
-  const install = async (item: PluginMarketItem) => {
+  const install = async (item: PluginMarketItem, installSource?: PluginMarketInstallEntry) => {
     if (!writable() || operation.current || preparing.current) return;
     preparing.current = true;
     setPreparingUi(true);
@@ -592,7 +598,7 @@ export function RemotePluginCatalogSource({
         return;
       }
       const ghost = snapshot?.ghosts.find((g) => marketItemMatchesInstalledGhost(detail, g));
-      await begin('install', ghost, detail);
+      await begin('install', ghost, detail, undefined, installSource);
     } catch {
       if (current()) setStatus('readFailed');
     } finally {
@@ -985,12 +991,13 @@ export function RemotePluginCatalogSource({
         ++detailRevision.current;
         const previous = relatedMarketTrail.current.pop();
         if (!previous) restoreCatalogScroll();
-        setMarketDetail(previous ?? null);
+        marketEntry.current = previous?.source ?? 'market_detail';
+        setMarketDetail(previous?.detail ?? null);
       },
       relatedCatalog: { cache: browserCache, ownerKey: catalogOwnerKey, catalogKey: i18n.language,
         loadPage: readMarketPage, liveItems: snapshot?.market.items, installedGhosts: snapshot?.ghosts, online },
-      onOpenRelated: item => { if (!busy) void selectMarket(item, marketDetail); },
-      onInstall: marketDetail.installState === 'conflict' ? undefined : () => void install(marketDetail),
+      onOpenRelated: item => { if (!busy) void selectMarket(item, 'market_detail_related', marketDetail); },
+      onInstall: marketDetail.installState === 'conflict' ? undefined : () => void install(marketDetail, marketEntry.current),
       onIconLoadError: () => {},
     } }} />
   );
@@ -1104,8 +1111,8 @@ export function RemotePluginCatalogSource({
           active,
           busy,
           renderItem: (item, featured, deck) => <MarketPluginCard compact featured={featured} item={item}
-            recommendationDeck={deck} busy={busy} onSelect={() => void selectMarket(item)}
-            onInstall={() => void install(item)} onIconLoadError={() => {}} />,
+            recommendationDeck={deck} busy={busy} onSelect={() => void selectMarket(item, 'market_home_recommendation')}
+            onInstall={() => void install(item, 'market_home_recommendation')} onIconLoadError={() => {}} />,
         } : undefined,
         market: unsupported ? undefined : {
           cacheRef: browserCache,
@@ -1124,11 +1131,11 @@ export function RemotePluginCatalogSource({
           loadPage: readMarketPage,
           online,
           onCounts: counts => { if (!query.trim()) setMarketTotal(counts?.all ?? null); },
-          renderRevision: busy,
+          renderRevision: JSON.stringify([busy, catalogEntry, snapshot?.installSource]),
           total: marketTotal,
           renderItem: (item, metric) => <MarketPluginCard key={item.pluginId} item={item} metric={metric} busy={busy}
-            onSelect={() => void selectMarket(item)}
-            onInstall={item.installState === 'installed' || item.installState === 'update-available' ? undefined : () => void install(item)}
+            onSelect={() => void selectMarket(item, catalogEntry)}
+            onInstall={item.installState === 'installed' || item.installState === 'update-available' ? undefined : () => void install(item, catalogEntry)}
             onIconLoadError={() => {}} />,
         },
       }}

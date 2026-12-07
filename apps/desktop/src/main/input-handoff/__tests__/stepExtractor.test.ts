@@ -92,6 +92,88 @@ describe('extractStep', () => {
     expect(step.source.warning).toBe(warning);
   });
 
+  // 2026-12-07 owner decision: the card asks for what the window shows. A field scrolled out of view next to a shown
+  // one is the rest of that form; a box of another form out of view (a footer newsletter) is not asked for.
+  it('asks for the fields in view and the rest of their form, not another form out of view', () => {
+    const page = (fields: NativeAxNode[]) => extractStep(snapshot([
+      node('0', 'AXWebArea', { url: 'https://example.test/signin', frame: [0, 60, 1200, 840] }),
+      ...fields,
+    ]));
+    const step = page([
+      node('0.1', 'AXTextField', { title: 'Email', frame: [100, 200, 300, 30] }),
+      node('0.2', 'AXTextField', { title: 'Password', secure: true, frame: [100, 900, 300, 0] }),
+      node('0.3', 'AXButton', { title: 'Sign in', frame: [100, 900, 120, 0] }),
+      node('0.4', 'AXLink', { title: 'Privacy', frame: [100, 900, 120, 0] }),
+      node('0.5', 'AXTextField', { title: 'Newsletter', frame: [100, 900, 300, 0] }),
+      node('0.6', 'AXButton', { title: 'Send', frame: [420, 900, 80, 0] }),
+    ]);
+    expect(step.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Email', 'Password']);
+    expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Sign in']);
+    // Still bound, so a re-read before typing compares the whole page.
+    expect([...step.bindings.values()].filter((b) => b.kind === 'text')).toHaveLength(3);
+    // Nothing in view (the page scrolled past the form): the whole form is asked for.
+    const scrolled = page([node('0.1', 'AXTextField', { title: 'Email', frame: [100, 900, 300, 0] })]);
+    expect(scrolled.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Email']);
+  });
+
+  it('keeps scrolled form fields across recovery links and options, even with only a header search visible', () => {
+    const base = [
+      node('0', 'AXWebArea', { url: 'https://example.test/signin', frame: [0, 60, 1200, 840] }),
+      node('0.0', 'AXSearchField', { title: 'Search', frame: [100, 70, 200, 30] }),
+      node('0.1', 'AXLink', { title: 'Home' }),
+      node('0.2', 'AXTextField', { title: 'Username', frame: [100, 200, 300, 30] }),
+      node('0.3', 'AXLink', { title: 'Forgot username?' }),
+      node('0.4', 'AXTextField', { title: 'Password', secure: true, frame: [100, 900, 300, 0] }),
+      node('0.5', 'AXCheckBox', { title: 'Remember me' }),
+      node('0.6', 'AXTextField', { title: 'Company code', frame: [100, 900, 300, 0] }),
+      node('0.7', 'AXButton', { title: 'Sign in' }),
+    ];
+    for (const nodes of [base, base.map((n) => n.ref === '0.2' ? { ...n, frame: [100, 900, 300, 0] } : n)]) {
+      const step = extractStep(snapshot(nodes));
+      expect(step.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Username', 'Password', 'Company code']);
+      expect(step.controls.flatMap((c) => c.kind === 'button' && c.primary ? [c.label] : [])).toEqual(['Sign in']);
+    }
+  });
+
+  it('selects the final action after trailing form options, not an intermediate send-code action', () => {
+    const base = [
+      node('0', 'AXWebArea', { url: 'https://example.test/signin', frame: [0, 60, 1200, 840] }),
+      node('0.1', 'AXTextField', { title: 'Phone' }),
+      node('0.2', 'AXTextField', { title: 'Verification code' }),
+      node('0.3', 'AXButton', { title: 'Send code' }),
+      node('0.4', 'AXCheckBox', { title: 'Remember me' }),
+      node('0.5', 'AXPopUpButton', { title: 'Region', options: ['China', 'US'], value: 'China' }),
+      node('0.6', 'AXButton', { title: 'Sign in' }),
+      node('0.7', 'AXCheckBox', { title: 'Newsletter preference', frame: [100, 900, 200, 0] }),
+      node('0.8', 'AXTextField', { title: 'Newsletter', frame: [100, 900, 300, 0] }),
+      node('0.9', 'AXButton', { title: 'Send', frame: [100, 900, 100, 0] }),
+    ];
+    const primary = (step: ReturnType<typeof extractStep>) =>
+      step.controls.flatMap((c) => c.kind === 'button' && c.primary ? [c.label] : []);
+    const step = extractStep(snapshot(base));
+    expect(step.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Phone', 'Verification code']);
+    expect(primary(step)).toEqual(['Sign in']);
+    // A step whose only action sends a code must still be able to advance.
+    expect(primary(extractStep(snapshot([base[0], base[1], base[3]])))).toEqual(['Send code']);
+  });
+
+  it.each(['Verify phone number', 'Verify', 'Continue', 'Next', 'Send code'])(
+    'keeps offscreen fields across the intermediate action %s',
+    (action) => {
+      const step = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/signin', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: 'Phone', frame: [100, 200, 300, 30] }),
+        node('0.2', 'AXButton', { title: action }),
+        node('0.3', 'AXTextField', { title: 'Password', secure: true, frame: [100, 900, 300, 0] }),
+        node('0.4', 'AXButton', { title: 'Sign in', frame: [100, 900, 100, 0] }),
+        node('0.5', 'AXTextField', { title: 'Newsletter', frame: [100, 900, 300, 0] }),
+        node('0.6', 'AXButton', { title: 'Send', frame: [100, 900, 100, 0] }),
+      ]));
+      expect(step.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Phone', 'Password']);
+      expect(step.controls.flatMap((c) => c.kind === 'button' && c.primary ? [c.label] : [])).toEqual(['Sign in']);
+    },
+  );
+
   it('never exposes a silently truncated form as a complete step', () => {
     const nodes = Array.from({ length: 41 }, (_, i) => node(String(i), 'AXTextField', { title: `Key ${i}` }));
     for (const input of [snapshot(nodes, { bundleId: 'x' }), snapshot(nodes.slice(0, 2), { bundleId: 'x', truncated: true })]) {
@@ -334,5 +416,102 @@ describe('logical field plans', () => {
     const step = extractStep(snapshot([node('0', 'AXTextField', { title: 'Password', secure: true })], { bundleId: 'com.example.native' }));
     expect(applyFieldPlan(step, [{ label: '系统密码', contentType: 'text', targets: [{ label: 'Password' }] }])).toBe(true);
     expect(step.shown[0]).toMatchObject({ contentType: 'password' });
+  });
+
+  // 2026-12-07 real run: a registrar's sign-in page also lays out a site search and, at the bottom, a newsletter
+  // box, and accessibility names its fields by their titles ("Your username") where the agent's browser read them by
+  // placeholder ("Username"). The username-and-password plan matched neither, and the owner on another computer got
+  // a screenshot instead of the two fields.
+  describe('on a page with other forms', () => {
+    const page = (extra: NativeAxNode[] = []) => extractStep(snapshot([
+      node('0', 'AXWebArea', { url: 'https://www.registrar.example/myaccount/login/', frame: [0, 60, 1200, 840] }),
+      node('0.0', 'AXTextField', { subrole: 'AXSearchField', desc: 'Search the site', frame: [700, 70, 300, 30] }),
+      node('0.1', 'AXLink', { title: 'Sign In', frame: [1050, 70, 80, 30] }),
+      node('0.2', 'AXHeading', { title: 'Sign in to your account', frame: [100, 200, 400, 40] }),
+      node('0.3', 'AXTextField', { title: 'Your username', desc: 'Your username', placeholder: 'Username', fp: 'user', frame: [100, 260, 300, 30] }),
+      node('0.4', 'AXTextField', { title: 'Your password', desc: 'Your password', placeholder: 'Password', fp: 'pass', secure: true, frame: [100, 300, 300, 30] }),
+      ...extra,
+      node('0.6', 'AXLink', { title: 'Forgot password?', frame: [100, 340, 200, 20] }),
+      node('0.7', 'AXButton', { title: 'Sign in', frame: [100, 380, 120, 36] }),
+      node('0.8', 'AXHeading', { title: 'Newsletter', frame: [100, 1500, 300, 30] }),
+      node('0.9', 'AXTextField', { placeholder: 'you@yours.com', fp: 'news', frame: [100, 1540, 300, 30] }),
+      node('0.10', 'AXButton', { title: 'Send', frame: [420, 1540, 80, 30] }),
+    ]));
+    const plan = [
+      { label: 'Account username', contentType: 'username' as const, targets: [{ label: 'Username' }] },
+      { label: 'Account password', contentType: 'password' as const, targets: [{ label: 'Password' }] },
+    ];
+
+    it('asks only for the planned fields and confirms with that form\'s own button', () => {
+      const step = page();
+      // The newsletter box is out of view and belongs to another form: never asked for.
+      expect(step.shown.map((c) => c.kind === 'text' && c.contentType)).toEqual(['username', 'password']);
+      expect(applyFieldPlan(step, plan)).toBe(true);
+      expect(step.shown).toMatchObject([
+        { kind: 'text', label: 'Account username', contentType: 'username' },
+        { kind: 'text', label: 'Account password', contentType: 'password' },
+      ]);
+      expect(step.signIn).toBe(true);
+      // The newsletter's Send is not this form's button.
+      expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Sign in']);
+      // Left out of the card, the newsletter box stays bound, so a re-read still compares the whole page.
+      expect([...step.bindings.values()].filter((b) => b.kind === 'text')).toHaveLength(4);
+    });
+
+    it('matches labels that differ only in case or spacing, never two fields', () => {
+      const step = page();
+      // Accessibility's own name, in another case and spacing.
+      expect(applyFieldPlan(step, [
+        { ...plan[0], targets: [{ label: ' your USERNAME ' }] }, { ...plan[1], targets: [{ label: 'Your password' }] },
+      ])).toBe(true);
+      expect(step.shown).toHaveLength(2);
+      const twice = page([node('0.5', 'AXTextField', { desc: 'Backup', placeholder: 'username', fp: 'user2', frame: [100, 330, 300, 30] })]);
+      expect(applyFieldPlan(twice, [{ ...plan[0], targets: [{ label: 'Username' }] }])).toBe(false);
+    });
+
+    it('keeps all discovered fields when a plan omits one across a recovery link or a toggle', () => {
+      const step = page([
+        node('0.4.1', 'AXCheckBox', { title: 'Remember me' }),
+        node('0.5', 'AXTextField', { title: 'Company code', fp: 'company', frame: [100, 340, 300, 30] }),
+      ]);
+      expect(applyFieldPlan(step, plan)).toBe(false);
+      expect(step.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Your username', 'Your password', 'Company code']);
+      const recovery = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/signin', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: 'Username' }),
+        node('0.2', 'AXLink', { title: 'Forgot username?' }),
+        node('0.3', 'AXTextField', { title: 'Password', secure: true }),
+        node('0.4', 'AXButton', { title: 'Sign in' }),
+      ]));
+      expect(applyFieldPlan(recovery, [plan[1]])).toBe(false);
+      expect(recovery.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Username', 'Password']);
+    });
+
+    it('selects the submit action after the original last field, not the send-code button', () => {
+      const step = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/signin', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: 'Phone' }),
+        node('0.2', 'AXButton', { title: 'Send code' }),
+        node('0.3', 'AXTextField', { title: 'Verification code', frame: [100, 900, 300, 0] }),
+        node('0.4', 'AXButton', { title: 'Sign in', frame: [100, 900, 100, 0] }),
+        node('0.5', 'AXTextField', { title: 'Newsletter', frame: [100, 900, 300, 0] }),
+        node('0.6', 'AXButton', { title: 'Send', frame: [100, 900, 100, 0] }),
+      ]));
+      expect(applyFieldPlan(step, [
+        { label: 'Phone number', contentType: 'text', targets: [{ label: 'Phone' }] },
+        { label: 'Code', contentType: 'one-time-code', targets: [{ label: 'Verification code' }] },
+      ])).toBe(true);
+      expect(step.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Phone number', 'Code']);
+      expect(step.controls.flatMap((c) => c.kind === 'button' && c.primary ? [c.label] : [])).toEqual(['Sign in']);
+    });
+
+    it('rejects a plan that leaves out a field of the same form, or a secret anywhere', () => {
+      const sameForm = page([node('0.5', 'AXTextField', { desc: 'Company', fp: 'company', frame: [100, 340, 300, 30] })]);
+      const before = JSON.stringify(sameForm.shown);
+      expect(applyFieldPlan(sameForm, plan)).toBe(false);
+      expect(JSON.stringify(sameForm.shown)).toBe(before);
+      const secret = page();
+      expect(applyFieldPlan(secret, [plan[0]])).toBe(false);
+    });
   });
 });

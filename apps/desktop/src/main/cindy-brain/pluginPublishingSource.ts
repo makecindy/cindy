@@ -50,3 +50,14 @@ export function projectPluginInstallationSource(
   return record.namespace === null && market.scope === 'public' && market.organizationId === null && record.pluginId === market.pluginId
     ? { kind: 'market' } : unknown;
 }
+
+/** Host-only placement policy; source provenance and current account opt-out both apply. */
+export function projectPluginDefaultSidebarPlacement(
+  record: PluginInstanceRecord, receipt: PluginInstanceReceiptFact | null | undefined,
+  lookup: PluginMarketAuthorizationLookup, isSuppressed: (pluginId: string) => boolean,
+): InstalledGhost['defaultSidebarPlacement'] {
+  if (projectPluginInstallationSource(record, receipt, lookup).kind !== 'organization' ||
+      lookup.kind !== 'found' || lookup.record.defaultInstall !== true ||
+      isSuppressed(lookup.record.pluginId)) return undefined;
+  return 'top';
+}
