@@ -1740,17 +1740,22 @@ describe('remote agent round trip', () => {
 
   // #15984: the saved budget reaches the agent computer's built-in engine, and a model switch's
   // budget is settled against that computer's route before the engine sees it.
-  it('settles the task budget against the agent computer\'s route when the model switches', async () => {
+  it.each(['claude-code', 'codex', 'pi'] as const)('uses the bound %s route and saved budget for a model switch', async (agentKind) => {
     const modelCalls: unknown[][] = [];
-    const settle = vi.fn((_kind: string, _providerId: string | null, model: string, budget: number): number | null =>
-      model === 'small-window' ? Math.min(budget, 200_000) : budget);
+    const nativeSwitch = vi.fn(async () => ({ model: 'small-window', effort: null, fastMode: false as const }));
+    const settle = vi.fn((_kind: string, providerId: string | null, model: string, budget: number): number | null =>
+      providerId === 'bound-route' ? Math.min(budget, model === 'small-window' ? 200_000 : 800_000) : null);
     const host = createRemoteAgentHost({
       readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS, isAgentAvailable: () => true,
       startHosted: async (input) => {
         hostInputs.push(input);
-        return { ...fakeHostedAgent(input), async setModel(...args: unknown[]) { modelCalls.push(args); } };
+        return { ...fakeHostedAgent(input), async setModel(...args: unknown[]) { modelCalls.push(args); },
+          async requiresModelSwitchRebuild() { return false; }, applyHostedRuntimeSelection: nativeSwitch };
       },
       settleContextWindowBudget: settle,
+      readHostedSessionProvider: () => 'bound-route',
+      providerAccess: { resolve: async (_kind, _model, providerId) => providerId ?? 'open-route', isAllowed: () => true },
+      runtimeSelectionDeviceId: () => 'agent-computer',
       isControllerAuthorized: () => authorized, captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot: hostRoot,
     });
     const log = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
@@ -1759,20 +1764,41 @@ describe('remote agent round trip', () => {
       rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge: async () => null, makerMemory: () => undefined,
       ghostRosterPrompt: () => '', captureKnownFileBefore: async () => {}, noteOpaqueTurnChange: () => {}, logger: log,
     });
-    const handle = await start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
+    const handle = await start({ agentKind, deviceId: 'agent-computer', options: {
       sessionId: 'budget-switch', workingDir: project, model: 'm', contextWindowBudget: 1_000_000,
     } });
     try {
-      expect(hostInputs.at(-1)!.options.contextWindowBudget).toBe(1_000_000);
-      await handle.setModel!('small-window', { contextWindowBudget: 1_000_000 });
-      expect(settle).toHaveBeenLastCalledWith('claude-code', null, 'small-window', 1_000_000);
-      expect(modelCalls.at(-1)).toEqual(['small-window', { contextWindowBudget: 200_000 }]);
-      // A switch without a budget is forwarded untouched.
+      expect(hostInputs.at(-1)!.options.contextWindowBudget).toBe(800_000);
       await handle.setModel!('m', { effort: 'high' });
-      expect(modelCalls.at(-1)).toEqual(['m', { effort: 'high' }]);
-      settle.mockReturnValueOnce(null);
-      await handle.setModel!('m', { contextWindowBudget: 500_000 });
-      expect(modelCalls.at(-1)).toEqual(['m', { contextWindowBudget: null }]);
+      expect(modelCalls.at(-1)).toEqual(['m', { effort: 'high', contextWindowBudget: 800_000 }]);
+      expect(await handle.requiresModelSwitchRebuild!('small-window')).toBe(true);
+      const selection = { providerId: 'bound-route', remoteRuntimeAxes: { effort: null, fastMode: false } };
+      expect(await handle.requiresModelSwitchRebuild!('small-window', selection)).toBe(true);
+      expect(settle).toHaveBeenLastCalledWith(agentKind, 'bound-route', 'small-window', 1_000_000);
+      if (agentKind !== 'pi') {
+        await expect(handle.setModel!('small-window', selection)).rejects.toThrow('requires restarting');
+        expect(nativeSwitch).not.toHaveBeenCalled();
+        expect(modelCalls).toHaveLength(1);
+        await expect(handle.setModel!('m', { contextWindowBudget: null })).rejects.toThrow('requires restarting');
+        expect(await handle.requiresModelSwitchRebuild!('m')).toBe(false);
+        await handle.close({ reason: 'navigation' });
+        const reopened = await start({ agentKind, deviceId: 'agent-computer', options: {
+          sessionId: 'budget-switch', workingDir: project, model: 'small-window', contextWindowBudget: 1_000_000,
+        } });
+        try {
+          expect(hostInputs.at(-1)!.options.contextWindowBudget).toBe(200_000);
+          expect(await reopened.requiresModelSwitchRebuild!('m')).toBe(true);
+        } finally {
+          await reopened.close({ reason: 'navigation' });
+        }
+      } else {
+        await handle.setModel!('small-window', { contextWindowBudget: 500_000 });
+        expect(modelCalls.at(-1)).toEqual(['small-window', { contextWindowBudget: 200_000 }]);
+        await handle.setModel!('m');
+        expect(modelCalls.at(-1)).toEqual(['m', { contextWindowBudget: 500_000 }]);
+        await handle.setModel!('m', { contextWindowBudget: null });
+        expect(modelCalls.at(-1)).toEqual(['m', { contextWindowBudget: null }]);
+      }
     } finally {
       await handle.close({ reason: 'navigation' });
       await host.dispose();

@@ -25,7 +25,7 @@ import {
   isPluginEngineOfferedToGuests,
 } from '../../maker-host/pluginEngineRemoteUse.js';
 import type { Maker } from '@cindy/maker-core';
-import { hostedContextWindowBudget, hostedStartOptions, type HostedContextWindowBudgetResolver } from './hostedStartOptions.js';
+import { hostedStartOptions, type HostedContextWindowBudgetResolver } from './hostedStartOptions.js';
 export { hostedStartOptions } from './hostedStartOptions.js';
 
 import { getDeviceId } from '../../authManager.js';
@@ -1126,14 +1126,13 @@ export function installRemoteAgentHost(options: {
       if (input.groupProviderId) await bindLocalHostedGroupFastPolicy(input.groupProviderId, input.hostSessionId);
       return options.getMaker().startHostedAgentSession(input.kind, {
         ...hostedStartOptions(input),
-        ...hostedContextWindowBudget(input.options, input.kind,
-          getSessionProvider(input.hostSessionId) ?? input.guestProvider?.providerId ?? input.options.providerId ?? null,
-          options.settleContextWindowBudget),
+        ...(input.options.contextWindowBudget !== undefined ? { contextWindowBudget: input.options.contextWindowBudget } : {}),
         fastModePolicy: createSubscriptionFastPolicy(input.hostSessionId,
           () => getSessionProvider(input.hostSessionId) ?? input.options.providerId, input.requireGroupFastPolicy),
       });
     },
     settleContextWindowBudget: options.settleContextWindowBudget,
+    readHostedSessionProvider: getSessionProvider,
     forkHosted: (kind, opts) => options.getMaker().forkSdkSession(kind, opts),
     bindOwnerProviderRoute: bindHostedSessionProvider,
     ownerModelAllowed: (hostSessionId, providerId, kind, model) => hasHostedSessionModelAccess(hostSessionId)
