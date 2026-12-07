@@ -13,79 +13,31 @@ import { AGENT_NET_SESSION_V2, DRAIN_LOW_WATER_BYTES, MAX_CHANNEL_PENDING_BYTES,
 import { SessionPeer, type SessionConfig, type SessionRole } from './session/peer.js';
 export type { SessionHandlers } from './session/peer.js';
 
-/**
- * `since`: monotonic time this connection was adopted; `connection`: its number among this socket's adopted connections.
- * `presenceWait`: our presence is held back until the peer declares (or not) session support; `presenceFrames`: this peer
- * gets presence as Device Link frames (it did not read it on a session).
- */
 interface Peer { deviceId: string; key: string; channel: PeerChannel; outbound: boolean; since: number; connection: number; info?: PresenceSnapshot;
   presenceWait?: ReturnType<typeof setTimeout>; presenceFrames?: boolean; }
 
-/** Simultaneous dials settle within the transport's 3s handshake budget; a redial after this is a new peer endpoint. */
 const REDIAL_TAKEOVER_MS = 10_000;
-/**
- * A connection to a device of this account ended while the directory still has it online (path lost, NAT rebinding): the
- * dialing side (the lower id, as on a directory update) dials it again after this long, doubling per failed try up to
- * REDIAL_MAX_MS while it stays online. Before (2026-11-17 review) only the next call or directory update dialed: the peer
- * showed offline meanwhile, and with 「仅使用 Agent-Net」 an idle account could stay so.
- */
 const REDIAL_FIRST_MS = 1_000;
 const REDIAL_MAX_MS = 30_000;
-/**
- * A relay connection that lasted this long starts the reconnect backoff over (0.5 s); one that ends sooner keeps doubling it
- * up to 15 s. Before 2026-11-25 every accepted connection started it over, so a relay connection ended right after it opened
- * (a frame this side refuses, a relay that drops it at once) would come back every half second for as long as that lasts.
- */
 const RELAY_STABLE_MS = 10_000;
-/**
- * The side that does not dial from the directory (the higher id) dials after all when the other side's dial has not
- * arrived this long after it was due, doubling like the redial. The other side dials within a moment of seeing this device
- * online, unless it still holds its end of a connection this device no longer has: this device was killed or restarted
- * without its close reaching the peer, the peer believes it is connected, and a core older than 2026-11-21 never declares
- * an idle connection dead (a newer one does after 30 s of unanswered probes). It then never dials, and neither did this side. The dial from here is what tells it: it takes the new connection over once
- * its own is older than REDIAL_TAKEOVER_MS (`adopt`), and until then drops it, which schedules the next try here.
- * 2026-11-21, a phone killed and started again: the relay-only computer with the lower id stayed offline on the phone for
- * 20 seconds to 15 minutes; the computers with higher ids, which the phone dials, were back at once.
- * A socket that has only just opened does not wait at all: see `arriving`.
- */
 const LATE_DIAL_MS = 1_000;
-/**
- * Datagrams kept from before the transport existed (`receive`). A dial is a few packets; anything beyond this is traffic of a
- * connection the previous process had, which the new transport would drop anyway.
- */
 const EARLY_DATAGRAMS = 32;
-/**
- * Budget for dialing a direct UDP address remembered from the previous socket before falling back to the relay. A live LAN
- * peer answers in a few ms (or ~220 ms if the first packet drops); a restarted peer whose port changed falls back quickly
- * instead of waiting out the full 3 s handshake deadline.
- */
 const REMEMBERED_CANDIDATE_DIAL_MS = 350;
-/** Declared with session support between devices of one account: presence travels on the session (`presence` message). */
+const RELAY_DIAL_TIMEOUT_LADDER_MS = [3_000, 6_000, 10_000] as const;
+const RELAY_DIAL_HIGH_RTT_MS = 500;
 const SESSION_PRESENCE_FEATURE = 'presence-v1';
-/**
- * How long a new connection's first presence waits for the peer to declare session support (one round trip, usually far less).
- * A peer that never declares (an older node) then gets the Device Link frame; until then it sees this node as connecting.
- */
 const PRESENCE_DECLARATION_WAIT_MS = 1500;
-/**
- * Phone pushes waiting while one is being delivered (one recipient at a time). Beyond this the newest is refused BACKPRESSURE.
- * 2026-11-17 review: with no queue a second push made during the first one's HTTP round trips was refused and nobody retried
- * it (the Desktop's dedupe had already counted it as sent); Device Link takes both.
- */
 const NOTIFY_QUEUE_LIMIT = 32;
 
-/** Only string device ids count; anything else in a rule from the host is ignored. */
 function peerRuleOf(rule: PeerRule): { allowed: Set<string> | null; refused: Set<string> } {
   const ids = (list: readonly unknown[]) => new Set(list.filter((id): id is string => typeof id === 'string'));
   return { allowed: Array.isArray(rule.allowed) ? ids(rule.allowed) : null, refused: Array.isArray(rule.refused) ? ids(rule.refused) : new Set() };
 }
 
-/** Node timers can release the event loop; React Native timers are numeric ids. */
 function unrefTimer(timer: number | { unref?: () => void }): void {
   if (typeof timer !== 'number') timer.unref?.();
 }
 
-/** A bounded length-prefixed stream parser. A malformed peer closes only its own channel. */
 class Frames {
   private chunks: Uint8Array[] = [];
   private bytes = 0;
@@ -147,14 +99,12 @@ function createChannelSendGuard(guard: WsWireGuard, replacement: Uint8Array | nu
   };
 }
 
-/** Existing DeviceLinkClient business protocol over authenticated, encrypted Rust streams. */
 export class AgentNetSocket extends SocketEvents implements WsLike {
   private transport!: Transport;
   private uplink: SocketUplink | null = null;
   private receiveDatagram: ((id: string, data: Uint8Array) => void) | null = null;
   private early: { id: string; data: Uint8Array }[] | null = [];
   private roster = new Map<string, DeviceView>();
-  /** Which members of this account's directory this node accepts (restrictPeers); null: all of them. */
   private peerRule: { allowed: Set<string> | null; refused: Set<string> } = { allowed: null, refused: new Set() };
   private delegations = new Map<string, Delegation>();
   private ownDelegation: Delegation | null = null;
@@ -166,29 +116,19 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private readonly redialSteps = new Map<string, number>();
   private readonly pendingRedialAttempts = new Map<string, number>();
   private readonly pendingRecoveryPeers = new Set<string>();
-  /** Frames waiting for a connection; `resend`: a link-open Device Link wrote again (see write). */
   private pending = new Map<string, { frame: Envelope; bytes: number; resend?: boolean; wireGuard?: WsWireGuard; handoffOnClose?: boolean }[]>();
   private pendingBytes = 0;
   private sentRequests = new Map<string, { peer: string; at: number; frame: Envelope }>();
-  /** Per peer, the newest unscoped link-open and the connection it was last written to (reportLostLinkOpen). */
   private lastLinkOpens = new Map<string, { id: string; via?: number }>();
   private connections = 0;
   private closed = false;
   private ready = false;
-  /**
-   * From opening until this socket has dialed from its first live directory. A socket that has just opened is the one side
-   * that knows there is no connection: the process started, or the phone came back and opened a new socket. The devices
-   * already there may still hold their end of the connection the previous socket had (LATE_DIAL_MS) and then do not dial,
-   * so this side dials every device the directory has online, whatever the ids, and waits for nobody. 2026-11-21, a phone
-   * whose id is higher than every computer's: not one of seven computers dialed it within the 0.8 to 1.2 seconds it then
-   * waited, on any cold start or return to the foreground; the same phone with a lower id was connected 0.9 seconds sooner.
-   * A device that is dialing this one at the same moment ends up on one connection as any simultaneous dial does (`adopt`).
-   */
   private arriving = true;
   private localHello: HelloPayload | null = null;
   private reconnect: ReturnType<typeof setTimeout> | null = null;
   private generation = 0;
   private retryMs = 500;
+  private relayConnectAttempts = 0;
   private duplicateIdentityCooldown = false;
   private replacementStreak = 0;
   private replacedReconnectUntil = 0;
@@ -216,8 +156,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         if (pref === 'direct' || pref === 'relay') socket.peerPathPreferences.set(id, pref);
       }
     }
-    // A cached online bit is not current liveness. Wait for authenticated
-    // discovery instead of occupying the first cold-start dial with a dead relay.
     socket.updateDirectory((options.cachedDirectory ?? []).map(view => ({ ...view, online: false })), false);
     for (const [id, address] of options.initialCandidates ?? []) {
       if (socket.authorized(id)) {
@@ -309,43 +247,18 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     for (const peer of this.peers.values()) bytes += peer.channel.bufferedAmount ?? 0;
     return bytes;
   }
-  /**
-   * `bufferedAmount` fell back to {@link DRAIN_LOW_WATER_BYTES} or below after having been above it: an upper layer that
-   * stops writing above a watermark can resume right away instead of polling. Once per crossing, not per core write:
-   * per-write events cost the shared Main thread more than they saved (2026-11-14 bench, downloads 2.6x slower).
-   */
   onDrain(listener: () => void): void { this.on('drain', listener); }
   private drainArmed = false;
-  /**
-   * Agent-Net sessions (docs/agent-net-session-plan.md §10.1), the independent upper layer that replaces Device Link
-   * frames between two new nodes. Off until `useSessions` is called. A session exists while the peer's encrypted
-   * connection does and the peer declared support. Between devices of one account it is keyed by the device; inside a
-   * delegation (a guest admitted to a shared task or provider share) by the scoped peer the delegation names, and one-way
-   * (`sessionScope`). Every message in either direction re-checks that the peer is still authorized for that same scope.
-   * Device Link frames on this socket are unaffected either way.
-   */
   private sessionConfig: SessionConfig | null = null;
-  /** By session key (see `SessionConfig.handlers`); `deviceId` is the connection it runs on. */
   private readonly sessions = new Map<string, { peer: Peer; session: SessionPeer; deviceId: string }>();
-  /** Connection (directory or delegation id) → the key of the session on it. */
   private readonly sessionKeys = new Map<string, string>();
   useSessions(config: SessionConfig): void {
     this.sessionConfig = config;
     for (const [deviceId, peer] of this.peers) this.attachSession(deviceId, peer);
   }
-  /** The live session for this key, if both sides support sessions and the connection is up. */
   session(key: string): SessionPeer | null { return this.sessions.get(key)?.session ?? null; }
-  /** The connection a session key's live session runs on. */
   sessionDevice(key: string): string | null { return this.sessions.get(key)?.deviceId ?? null; }
   onSession(listener: (key: string, session: SessionPeer, deviceId: string) => void): void { this.on('session', listener); }
-  /**
-   * Connects to the peer a session key names, for a caller that wants its session before the first message: a guest dials
-   * the resource's computer on demand; a device of this account is dialed when the directory says it is online now (only
-   * one side of a pair dials from the directory by itself, and a message to an unconnected peer would otherwise go out as a
-   * Device Link frame before the session exists). Resolves true once the connection is up (its session follows if the peer
-   * supports sessions), false if there is no such peer to dial from here, it is not online, or the dial failed. The
-   * resource's side never dials a guest.
-   */
   async connectSession(key: string): Promise<boolean> {
     if (this.closed || !this.sessionConfig) return false;
     if (!this.options.client.delegation && this.roster.has(key) && this.sessionScope(key)
@@ -367,12 +280,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     }
     return this.peers.has(deviceId);
   }
-  /**
-   * Whom a session on this connection is for, and which end of the control link this side may be. Between devices of one
-   * account: the device, both ends. Inside a delegation: the scoped peer it names (`delegatedPeerKey`); the guest only
-   * calls, the resource's computers only serve, as with scoped Device Link frames. Null: no session here (a delegation
-   * without a member scope, or `delegatedOnly` and not a delegation).
-   */
   private sessionScope(deviceId: string): { key: string; role: SessionRole } | null {
     if (this.options.client.delegation) {
       const own = this.ownDelegation;
@@ -390,8 +297,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private attachSession(deviceId: string, peer: Peer): void {
     const scope = this.sessionConfig ? this.sessionScope(deviceId) : null;
     if (!scope) return;
-    // Between devices of one account presence travels on the session too, so nothing on the connection is a Device Link frame.
-    // Session v2 (large messages on body streams of their own) whenever this channel reads body streams.
     peer.channel.declareSessions?.([...(scope.role === 'both' ? [SESSION_PRESENCE_FEATURE] : []), ...(peer.channel.sessionBodies ? [AGENT_NET_SESSION_V2] : [])]);
     peer.channel.onSessionCapable?.(() => {
       const config = this.sessionConfig, wire = peer.channel.sessionWire?.();
@@ -399,8 +304,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         || this.sessionScope(deviceId)?.key !== scope.key) return;
       const handlers = config.handlers(scope.key);
       let session: SessionPeer;
-      // Still authorized, on this connection, for the same resource and member: what `route` and `fromPeer` check for
-      // every Device Link frame. A revoked, expired or changed delegation ends the session at its next message.
       const current = () => this.authorized(deviceId) && this.peers.get(deviceId) === peer && this.sessionScope(deviceId)?.key === scope.key;
       const guard = <A extends unknown[]>(handler: ((...args: A) => void | Promise<void>) | undefined) => handler && ((...args: A) => {
         if (!current()) { session.dispose('UNAUTHORIZED'); return; }
@@ -428,7 +331,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         ...(wire.onBody ? { onBody: (handler: Parameters<NonNullable<SessionWire['onBody']>>[0]) => wire.onBody!(handler) } : {}),
         ...(wire.onDrain ? { onDrain: (handler: () => void) => wire.onDrain!(handler) } : {}),
       };
-      // Session v2 only when both ends declared it: an older node closes the connection on a body stream.
       const bodies = !!wire.openBody && peer.channel.sessionBodies === true
         && peer.channel.sessionFeatures?.().includes(AGENT_NET_SESSION_V2) === true;
       session = new SessionPeer({
@@ -436,7 +338,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         onOpen: guard(handlers.onOpen), onClose: guard(handlers.onClose), onRequest: guard(handlers.onRequest),
         onPush: guard(handlers.onPush),
         onDrain: guard(handlers.onDrain),
-        // This socket keeps presence for its Device Link client: a peer's session presence becomes the same local event as its frame.
         onPresence: scope.role === 'both' ? guard((payload: unknown) => this.peerPresence(peer, payload)) : guard(handlers.onPresence),
         onBroken: (code) => {
           if (this.sessions.get(scope.key)?.session === session) this.sessions.delete(scope.key);
@@ -448,7 +349,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.sessions.set(scope.key, { peer, session, deviceId });
       this.sessionKeys.set(deviceId, scope.key);
       this.emit('session', scope.key, session, deviceId);
-      // Presence held back for this peer's declaration goes now: on the session, or as a frame if the peer does not read it there.
       if (scope.role === 'both' && peer.presenceWait) {
         clearTimeout(peer.presenceWait); peer.presenceWait = undefined;
         this.sendPresence(peer);
@@ -456,7 +356,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     });
   }
   get deviceId(): string { return this.options.client.identity.deviceId; }
-  /** A REST response cannot overwrite a newer WebSocket directory event. */
   async refreshDirectory(): Promise<void> {
     const client = this.options.client, revision = this.directoryRevision, generation = this.generation;
     if (this.closed || !this.uplink || this.refreshingDirectory || (!client.directorySnapshot && !client.directory)) return;
@@ -471,7 +370,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       }
     } finally { this.refreshingDirectory = false; }
   }
-  /** Renew only the relay credential; existing authenticated direct streams keep running. */
   async replaceClient(next: SocketClient): Promise<void> {
     const previous = this.options.client;
     if (this.closed || next.base !== previous.base || next.rootPublicKey !== previous.rootPublicKey
@@ -487,18 +385,12 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   supports(deviceId: string): boolean {
     return this.authorized(deviceId) && (this.peers.has(deviceId) || this.roster.get(deviceId)?.online === true);
   }
-  /** True while `connectSession` has an active or pending V2 path to try (connected, online, dialing/LAN candidate, or relay handshake in flight). */
   canConnectSession(deviceId: string): boolean {
     return this.supports(deviceId) || (this.authorized(deviceId)
       && (this.dialing.has(deviceId) || this.lanCandidates.has(deviceId)
         || ((this.openingRelay !== null || this.connectingRelay !== null) && this.roster.has(deviceId))));
   }
-  /** A previously certified V2 peer must not silently downgrade when its relay session disappears. */
   knowsPeer(deviceId: string): boolean { return this.knownV2.has(deviceId); }
-  /**
-   * Every device `knowsPeer` is true for. The worker mirrors it to the thread that asks (`worker.ts` `snapshot`): a device
-   * left out of the directory for sharing a transport key (`supersedes`) reaches that thread in no directory or path event.
-   */
   knownPeers(): string[] { return [...this.knownV2]; }
   certificateFor(deviceId: string) { return this.roster.get(deviceId)?.certificate; }
   scopedPeerTarget(peer: string): ScopedPeerTarget | null {
@@ -512,13 +404,10 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     }
     return null;
   }
-  /** `deviceId`: a device, or a session key (its session's connection). */
   pathTo(deviceId: string): 'direct' | 'relay' | null { return this.peers.get(this.sessionDevice(deviceId) ?? deviceId)?.channel.path?.() ?? null; }
-  /** A local dial can be in progress even when the cached directory marks the peer offline. */
   isDialing(deviceId: string): boolean { return this.dialing.has(deviceId) && this.authorized(deviceId); }
   peerSnapshot(deviceId: string, mode?: 'passive'): {
     path: 'direct' | 'relay'; rttMs: number | null; directRttMs?: number | null; relayRttMs?: number | null; pathPreference?: PathPreference;
-    /** How the peer's datagrams reach the relay, as it said (pathRouter.ts `relayVia`), or `'webrtc'` for TURN; null until known. */
     peerRelayVia?: 'udp' | 'websocket' | 'webrtc' | null;
     directTransport?: 'udp' | 'webrtc';
     usesSharedRelay?: boolean;
@@ -550,6 +439,13 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     else this.peerPathPreferences.set(deviceId, preference);
     this.peers.get(deviceId)?.channel.setPathPreference?.(preference);
   }
+  private relayDialTimeoutMs(deviceId: string): number | undefined {
+    const step = this.redialSteps.get(deviceId) ?? 0;
+    const rtt = this.transport?.relayUdpRttMs?.() ?? this.transport?.relayRoute?.()?.rttMs;
+    const highRtt = typeof rtt === 'number' && rtt >= RELAY_DIAL_HIGH_RTT_MS;
+    const tier = Math.min(RELAY_DIAL_TIMEOUT_LADDER_MS.length - 1, step + (highRtt ? 1 : 0));
+    return tier === 0 ? undefined : RELAY_DIAL_TIMEOUT_LADDER_MS[tier];
+  }
   async dial(deviceId: string): Promise<void> {
     if (this.closed || this.peers.has(deviceId)) return;
     const existing = this.dialing.get(deviceId); if (existing) return existing;
@@ -560,8 +456,11 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     }
     const lan = this.lanCandidates.get(deviceId);
     const remembered = lan !== undefined && this.rememberedCandidates.has(deviceId);
+    const relayTimeoutMs = this.relayDialTimeoutMs(deviceId);
     const entry: RosterEntry = { id: keyHex(key), dial: { relayId: deviceId,
-      ...(lan ? { udp: lan, preferUdp: true, ...(remembered ? { timeoutMs: REMEMBERED_CANDIDATE_DIAL_MS } : {}) } : {}) } };
+      ...(lan
+        ? { udp: lan, preferUdp: true, ...(remembered ? { timeoutMs: REMEMBERED_CANDIDATE_DIAL_MS } : {}) }
+        : (relayTimeoutMs !== undefined ? { timeoutMs: relayTimeoutMs } : {})) } };
     const connect = async () => {
       try { return await this.transport.connect(entry); }
       catch (error) {
@@ -571,9 +470,8 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         }
         if (lan && !this.uplink && this.openingRelay) await this.openingRelay;
         if (!lan || !this.uplink || !this.authorized(deviceId) || keyHex(this.transportKey(deviceId)!) !== entry.id) throw error;
-        // A remembered LAN address may belong to the previous network. Retire
-        // only that candidate and retry this peer through its authenticated relay.
-        return this.transport.connect({ id: entry.id, dial: { relayId: deviceId } });
+        return this.transport.connect({ id: entry.id, dial: { relayId: deviceId,
+          ...(relayTimeoutMs !== undefined ? { timeoutMs: relayTimeoutMs } : {}) } });
       }
     };
     const uplink = this.uplink;
@@ -581,18 +479,14 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       .then(
         (channel) => this.adopt(channel, true),
         (error) => {
-          // A lost relay may prevent even the first session. Only test the original
-          // socket, once per probe window; an offline peer alone cannot close it.
           if (!this.closed && uplink === this.uplink && this.roster.get(deviceId)?.online && !this.peers.has(deviceId)) {
-            uplink?.probeRelay?.();
+            if (this.transport?.relayRoute?.()?.via === 'udp') this.transport.relayStalled?.();
+            else uplink?.probeRelay?.();
           }
           throw error;
         },
       )
       .catch((error) => {
-        // The dial itself is the single owner for settling pending frames (whether started by
-        // LAN auto-dial, route(), onStreamReset, or scheduleRedial) — including when connect()
-        // resolves with a channel that closed before admission (`adopt()` throws CONNECTION_CLOSED).
         if (!this.closed && !this.peers.has(deviceId) && this.pending.has(deviceId)) {
           if (this.pendingRecoveryPeers.has(deviceId)) this.onPendingDialFailure(deviceId);
           else this.failPending(deviceId);
@@ -628,10 +522,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.failPending(deviceId);
     this.scheduleRedial(deviceId);
   }
-  /**
-   * See REDIAL_FIRST_MS and LATE_DIAL_MS: the dialing side (the lower id) dials again, the other side dials when that dial
-   * does not come. Only devices of this account the directory has online; delegations dial on demand.
-   */
   private scheduleRedial(deviceId: string): void {
     if (this.closed || this.redials.has(deviceId) || this.isSelfPeer(deviceId)) return;
     if (!this.roster.get(deviceId)?.online || !this.authorized(deviceId)) return;
@@ -660,7 +550,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
 
     const endpoint = delegationEndpointCertificate(grant, deviceId);
     const identity = this.options.client.identity;
-    // Windows can give the guest and an authorized owner or executor the same ID.
     return !endpoint || endpoint.signingKey === identity.signingKey || endpoint.transportKey === identity.transportKey;
   }
   private authorized(deviceId: string): boolean {
@@ -676,12 +565,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       && (!endpoint || endpoint.signingKey === c.signingKey && endpoint.transportKey === c.transportKey)
       && c.networkId === this.options.client.certificate.networkId && c.subject === this.options.client.certificate.subject;
   }
-  /**
-   * Signature checks are cached per certificate / delegation object. `authorized` runs for every datagram and every chunk
-   * read (one Ed25519 verify is ~50–100 µs, which capped loopback throughput); roster and grant objects are only replaced
-   * on directory updates, and a verified object stays valid until its own expiry, after which it is checked again.
-   * Only successes are cached, so a not-yet-valid certificate is re-checked.
-   */
   private readonly verified = new WeakMap<object, { notBefore: number; expiresAt: number }>();
   private verifiedWindow(value: object, check: () => boolean, window: () => { notBefore: number; expiresAt: number }): boolean {
     const cached = this.verified.get(value), now = Date.now();
@@ -700,13 +583,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         expiresAt: Math.min(d.expiresAt, d.issuerCertificate.expiresAt),
       }));
   }
-  /**
-   * Transport key (hex) → the ids carrying it, in `peerIds` order, and each id's key. The phone's engine asks for every
-   * connection on every poll and once per admitted peer: going through the directory and converting every key each time
-   * was O(N²) per poll, most of a poll's cost with a few dozen devices (2026-11-20 on a phone, polls every 8 ms took
-   * 55–60% of the JS thread before, 22–33% after). Rebuilt whenever the directory changes; who is authorized is still
-   * checked on every lookup.
-   */
   private keyIndex: { roster: Map<string, DeviceView>; delegations: number; byKey: Map<string, string[]>; byId: Map<string, string> } | null = null;
   private keys(): NonNullable<AgentNetSocket['keyIndex']> {
     const cached = this.keyIndex;
@@ -726,7 +602,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     for (const id of this.keys().byKey.get(hex) ?? []) if (this.authorized(id)) return id;
     return undefined;
   }
-  /** This peer's transport key in hex (see `keys`). */
   private transportKeyHex(id: string): string | undefined { return this.keys().byId.get(id); }
   private peerIds(): string[] { return [...this.roster.keys(), ...this.delegations.keys()]; }
   private transportKey(id: string): string | undefined {
@@ -744,17 +619,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       next.set(c.deviceId, view);
       this.knownV2.add(c.deviceId);
     }
-    // One transport key is one device. A device that enrolled again under another device id keeps its key, and its earlier
-    // certificate stays in the directory: the same device twice. Only the certificate that supersedes the others is this
-    // account's device; the rest are left out here, as a device no longer listed is: not admitted, not dialed, shown
-    // offline. They stay in `knownV2` like any device this socket has seen on Agent-Net, so being left out opens no way
-    // around it over Device Link; `worker.ts` and `AgentNetWorkerSocket` keep their own add-only copy of that set, filled
-    // from the directory they are handed, so the worker also copies this one over (`knownPeers`; 2026-11-21 reviews).
-    // Kept in the directory, a connection made with that key was filed under whichever id came first, and
-    // the phone's engine, which admits by key, refused the whole list (DUPLICATE_PEER): on 2026-11-21 one such pair in
-    // an account of 26 devices kept every phone of the account from opening Agent-Net at all.
-    // This device's own key under another device id is this device as it was: never a peer. (The key of `identity`: a
-    // guest's `certificate` is the one of the computer it was let in to.)
     const holders = new Map<string, DeviceView>(), ownKey = this.options.client.identity.transportKey;
     for (const view of next.values()) {
       const held = holders.get(view.certificate.transportKey);
@@ -776,8 +640,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
           && delegationVisibleTo(d, this.options.client.identity)
           && this.delegationValid(d)) this.delegations.set('guest:' + d.id, d);
       }
-      // Resource channels must have distinct transport keys. Ambiguity cannot
-      // turn one resource's Noise connection into another resource or a member.
       const keys = new Map<string, string[]>();
       for (const id of this.peerIds()) { const k = this.transportKey(id)!; keys.set(k, [...(keys.get(k) ?? []), id]); }
       for (const ids of keys.values()) if (ids.length > 1) for (const id of ids) this.delegations.delete(id);
@@ -802,7 +664,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (live) this.options.onDirectory?.([...next.values()]);
     this.dialRoster();
   }
-  /** Of two certificates of this account with one transport key: this device's own, else the one issued later (then the higher device id, so every device picks the same one). */
   private supersedes(a: DeviceView['certificate'], b: DeviceView['certificate']): boolean {
     if (a.deviceId === this.deviceId || b.deviceId === this.deviceId) return a.deviceId === this.deviceId;
     return a.issuedAt !== b.issuedAt ? a.issuedAt > b.issuedAt : a.deviceId > b.deviceId;
@@ -815,8 +676,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     for (const [id, peer] of this.peers) if (!this.authorized(id) || keyHex(this.transportKey(id)!) !== peer.key) {
       this.peers.delete(id); peer.channel.close({ drain: false }); this.presence(id, false);
     }
-    // Frames still waiting for a dial to a member no longer accepted fail now, as a send to it would; kept, they were sent
-    // once it was let back in, long after the caller had given up on them (2026-11-17 review).
     for (const [id, queue] of [...this.pending]) if (!this.authorized(id)) {
       this.pending.delete(id);
       this.pendingRedialAttempts.delete(id);
@@ -834,23 +693,13 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     }
     this.arrived();
   }
-  /**
-   * A device the directory has online and this side is not connected to: the lower id dials now, the other side if that
-   * dial does not come (LATE_DIAL_MS). A socket that has just opened dials now whatever the ids (`arriving`).
-   */
   private dialOnline(id: string, view: DeviceView): void {
     if (!view.online || this.isSelfPeer(id) || !this.memberAccepted(id)) return;
     const offlineIfUnconnected = () => { if (!this.peers.has(id)) this.presence(id, false); };
     if (this.deviceId < id || this.arriving) void this.dial(id).catch(() => { offlineIfUnconnected(); this.scheduleRedial(id); });
     else this.scheduleRedial(id);
   }
-  /** The directory just dialed from was the relay's, not the cached one a socket opens with while the relay is unreachable. */
   private arrived(): void { if (this.uplink) this.arriving = false; }
-  /**
-   * A datagram from the relay. The relay announces this device to the others as soon as its connection is up, which is
-   * before the transport exists (about 50 ms on a phone): a device that dials on that announcement has its first handshake
-   * packet here by then. Dropped, as before 2026-11-21, its dial waited for the core to send the packet again (200 ms).
-   */
   private receive(id: string, data: Uint8Array): void {
     if (this.receiveDatagram) this.receiveDatagram(id, data);
     else if (this.early && this.early.length < EARLY_DATAGRAMS) this.early.push({ id, data });
@@ -858,23 +707,16 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private memberAccepted(deviceId: string): boolean {
     return !this.peerRule.refused.has(deviceId) && (this.peerRule.allowed === null || this.peerRule.allowed.has(deviceId));
   }
-  /**
-   * See Transport.networkChanged (the Desktop's network watcher, through the worker; the phone's network events). Without a
-   * relay connection, the reconnect may be waiting out a backoff that grew while the old network went away (0.5 s doubling
-   * to 15 s): it starts now, as Device Link's client does on a network hint, and an attempt already in flight is kept.
-   * Once the relay is back the transport is told again, so what it sent while the relay was down goes out at once.
-   */
   networkChanged(): void {
     if (this.closed) return;
     this.transport?.networkChanged?.();
     if (!this.uplink) this.reconnectRelayNow(false);
+    else this.uplink.probeRelay?.();
   }
-  /** Updates the STUN server list (e.g. peer official region STUN discovered asynchronously). */
   setStunServers(servers: readonly string[]): void {
     if (this.closed) return;
     this.transport?.setStunServers?.(servers);
   }
-  /** Session requests to a relayed peer timed out (see Transport.relayStalled). */
   relayStalled(deviceId?: string): void {
     if (this.closed) return;
     if (deviceId) {
@@ -885,14 +727,9 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.transport?.relayStalled?.();
     if (this.transport?.relayRoute?.()?.via !== 'udp') this.uplink?.probeRelay?.();
   }
-  /**
-   * This device's own route changed (the phone: Wi-Fi ↔ cellular, lost and back). Besides `networkChanged`, the relay
-   * connection is replaced: it may sit half-open on the old route without ever erroring (React Native's WebSocket cannot
-   * ping, and this socket answers Device Link's pings itself), while the encrypted connections and their sessions move by
-   * themselves and stay. Device Link replaces its own connections on the same evidence. An attempt in flight is kept.
-   */
   replaceRelayConnection(): void {
     if (this.closed) return;
+    this.retryMs = 500;
     this.transport?.networkChanged?.();
     const old = this.uplink;
     if (old) {
@@ -902,22 +739,14 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.reconnectRelayNow(!!old);
   }
   private resendWhenRelayBack = false;
-  /** Connects the relay now instead of after the backoff; without `force` an attempt already in flight is kept. */
   private reconnectRelayNow(force: boolean): void {
     this.resendWhenRelayBack = true;
     if (Date.now() < this.replacedReconnectUntil) return;
     if (!force && !this.reconnect) return;
     if (this.reconnect) { clearTimeout(this.reconnect); this.reconnect = null; }
     const attempt = this.connectRelay(), generation = this.generation;
-    // A newer attempt (another network change) takes over from this one, failures included.
     void attempt.catch(() => { if (generation === this.generation && !this.uplink) this.scheduleReconnect(); });
   }
-  /**
-   * The host holds no relay connection for this socket and has seen no attempt to make one for a long time (the Desktop's
-   * watchdog, AGENT_NET_RELAY_STUCK_MS): whatever this socket still takes for its relay connection is dropped, an attempt
-   * that never settled no longer counts, and a new one is scheduled. Peer connections stay. 2026-11-25: an uplink ended
-   * without its close arriving here; this socket kept it as its relay connection and never reconnected until a restart.
-   */
   restartRelay(): void {
     if (this.closed) return;
     const old = this.uplink;
@@ -927,9 +756,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.resendWhenRelayBack = true;
     this.scheduleReconnect();
   }
-  /** See Transport.relayRoute (the worker reports it to the Desktop with each status snapshot). */
   relayRoute(): RelayRoute | null { return this.closed ? null : this.transport?.relayRoute?.() ?? null; }
-  /** Whether the relay WebSocket is currently up; false while offline or after an upgrade rejection fell back to cached directory. */
   relayConnected(): boolean { return !this.closed && this.uplink !== null; }
   setDuplicateIdentityCooldown(active: boolean): void {
     this.duplicateIdentityCooldown = active;
@@ -938,30 +765,27 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.replacedReconnectUntil = 0;
     }
   }
-  /** Resolves once the background initial relay connection attempt (`deferRelay`) finishes. */
   whenInitialRelaySettled(): Promise<void> { return this.openingRelay ?? Promise.resolve(); }
-  /**
-   * Which members of this account's directory to accept although their certificates are valid: the host's own membership
-   * rule on top of the relay's (the Desktop accepts only devices in the account's Device Link device list, so a device
-   * removed there is refused until it signs in again). `allowed` null accepts every member except `refused`. The rule
-   * applies as each directory arrives, so a refused device is never dialed or accepted, not even briefly; connections open
-   * now that it refuses are closed, and members let back in are dialed again if they are online. Delegated (cross-account)
-   * peers are not affected.
-   */
   restrictPeers(rule: PeerRule): void {
     const next = peerRuleOf(rule);
     const same = (a: Set<string> | null, b: Set<string> | null) => a === b || (!!a && !!b && a.size === b.size && [...a].every((id) => b.has(id)));
     if (same(next.allowed, this.peerRule.allowed) && same(next.refused, this.peerRule.refused)) return;
     this.peerRule = next;
-    // Admission changed: the transport forgets handshakes it refused under the old rule (admissionVersion), so a member
-    // let back in connects now instead of after the remembered refusal expires.
     this.directoryRevision++;
     this.transport?.admissionChanged?.();
     this.dropUnauthorizedPeers();
     this.dialRoster();
   }
+  private sanitizeRelayError(error: unknown): string {
+    const code = (error as { code?: unknown } | null)?.code;
+    if (typeof code === 'string' && /^[A-Z0-9_]{1,80}$/.test(code)) return code;
+    const message = error instanceof Error ? error.message : '';
+    if (/^[A-Z][A-Z0-9_]{2,80}$/.test(message)) return message;
+    return 'RELAY_CONNECT_FAILED';
+  }
   private async connectRelay(): Promise<void> {
     const generation = ++this.generation;
+    const attempt = ++this.relayConnectAttempts;
     let finishConnecting!: () => void;
     const pending = new Promise<void>((resolve) => { finishConnecting = resolve; });
     this.connectingRelay = pending;
@@ -971,14 +795,22 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       catch (error) {
         if (this.closed || generation !== this.generation) return;
         const message = error instanceof Error ? error.message : '';
-        if (/^AGENT_NET_UPGRADE_(401|403)$/.test(message)) this.closeOnIdentityRefusal(message);
+        if (/^AGENT_NET_UPGRADE_(401|403)$/.test(message)) {
+          this.options.onRelayConnectFailed?.(message, attempt, 0);
+          this.closeOnIdentityRefusal(message);
+        } else {
+          const nextRetryMs = this.roster.size > 0 ? Math.max(this.retryMs, this.replacedReconnectUntil - Date.now()) : 0;
+          this.options.onRelayConnectFailed?.(this.sanitizeRelayError(error), attempt, nextRetryMs);
+        }
         throw error;
       }
       if (this.closed || generation !== this.generation) { uplink.close(); return; }
       this.openingRelay = null;
       this.uplink = uplink;
+      this.relayConnectAttempts = 0;
       this.replacedReconnectUntil = 0;
       const connectedAt = Date.now();
+      this.options.onRelayConnected?.(attempt);
       if (this.resendWhenRelayBack) { this.resendWhenRelayBack = false; this.transport?.networkChanged?.(); }
       this.updateDirectory(uplink.devices, true, uplink.delegations ?? []);
       this.options.onDelegationRequests?.(uplink.delegationRequests ?? []);
@@ -1001,11 +833,8 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
             this.replacedReconnectUntil = Date.now() + Math.round(floor * (0.7 + Math.random() * 0.3));
           }
         }
-        // Unexpected 1006 closure (not ended by this side) commonly accompanies a transparent proxy / VPN toggle or route
-        // drop: notify the transport once the relay reconnects so it can rebind a stale UDP socket and re-probe direct/UDP.
         if (code === 1006 && !localReason) this.resendWhenRelayBack = true;
         this.acknowledgeHello();
-        // Existing direct connections remain alive; loss of one relay does not tear down the app socket.
         this.scheduleReconnect();
       });
       if (this.localHello && !this.options.client.delegation) uplink.presence(this.localHello.remoteControlEnabled, this.localHello.capabilities ?? [], this.localHello);
@@ -1015,8 +844,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       finishConnecting();
     }
   }
-  /** DeviceLinkClient accepts repeated acknowledgements to update capabilities
-   * on the same application socket, without resetting authenticated peers. */
   private acknowledgeHello(): void {
     this.deliver({ v: PROTOCOL_VERSION, kind: 'hello-ack', payload: {
       serverProtocolVersion: PROTOCOL_VERSION, deviceId: this.deviceId, userId: this.options.userId,
@@ -1030,7 +857,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (this.closed || this.reconnect || this.uplink) return;
     this.reconnect = setTimeout(() => {
       this.reconnect = null;
-      // Another attempt (a network change) may have connected meanwhile.
       if (this.uplink) return;
       void this.connectRelay().catch(() => this.scheduleReconnect());
     }, Math.max(this.retryMs, this.replacedReconnectUntil - Date.now()));
@@ -1058,7 +884,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
               i += 1;
               continue;
             } catch {
-              // Drop malformed replacement fail-closed.
             }
           }
           queue.splice(i, 1);
@@ -1122,7 +947,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (!ROUTED_KINDS.has(frame.kind)) return;
     this.route(frame, wireGuard, handoffOnClose);
   }
-  /** Delivers queued pushes in order, one at a time (the relay's push pool is shared by every account). */
   private async drainNotifications(): Promise<void> {
     this.notifying = true;
     try {
@@ -1138,7 +962,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         || typeof payload.collapseId !== 'string') throw new Error('INVALID_NOTIFICATION');
       const recipients = [...this.roster.values()].filter(v => v.notificationKey && this.authorized(v.certificate.deviceId)
         && (!payload.targetDeviceId || v.certificate.deviceId === payload.targetDeviceId));
-      // Bound work and use sequential delivery; one account cannot monopolize the relay's push pool.
       let failed = false;
       for (const recipient of recipients.slice(0, 256)) {
         this.options.assertCurrent?.();
@@ -1172,7 +995,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       id = match[0]; frame = projected;
     }
     if (!id || !this.authorized(id)) { this.reject(frame, 'DEVICE_OFFLINE'); return; }
-    // Device Link writing a link-open again with its id (after reportLostLinkOpen): a failed copy leaves the request waiting.
     const resend = frame.kind === 'link-open' && !!frame.id && this.sentRequests.has(frame.id);
     if (frame.id && ['invoke', 'link-open'].includes(frame.kind)) {
       for (const [request, item] of this.sentRequests) if (performance.now() - item.at > 15 * 60_000) this.sentRequests.delete(request);
@@ -1189,8 +1011,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     const queue = this.pending.get(id) ?? [];
     if (queue.length >= 64 || this.bufferedAmount + bytes > MAX_CHANNEL_PENDING_BYTES) { if (!resend) this.reject(frame, 'BACKPRESSURE'); return; }
     queue.push({ frame, bytes, resend, ...(wireGuard ? { wireGuard } : {}), ...(handoffOnClose ? { handoffOnClose: true } : {}) }); this.pending.set(id, queue); this.pendingBytes += bytes;
-    // A running dial already owns failure settlement for this peer's pending queue; during recovery
-    // backoff only enqueue and let the scheduled retry drive the next dial.
     if (this.dialing.has(id) || (this.pendingRecoveryPeers.has(id) && this.redials.has(id))) return;
     void this.dial(id).catch(() => undefined);
   }
@@ -1211,8 +1031,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (this.closed || !deviceId) { channel.close(); return; }
     const previous = this.peers.get(deviceId);
     const preferredOutbound = this.deviceId < deviceId;
-    // While opposite-direction dials are settling, both peers must choose the same channel.
-    // A later inbound redial indicates the remote no longer holds its end of the previous channel.
     const now = performance.now();
     const peerRedialed = previous && !outbound && now - previous.since >= REDIAL_TAKEOVER_MS;
     const retired = previous && previous.outbound !== outbound && outbound !== preferredOutbound && !peerRedialed;
@@ -1234,14 +1052,12 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
             ...(item.handoffOnClose ? { handoffOnClose: true } : {}),
           });
         } catch {
-          // Malformed framed item cannot be recovered; drop fail-closed.
         }
       }
       if (this.peers.get(deviceId) === peer) {
         this.peers.delete(deviceId);
         this.presence(deviceId, false);
         this.options.onPathChanged?.(deviceId, null);
-        // A connection that lasted starts the backoff over; one that keeps dropping right away does not.
         if (performance.now() - peer.since >= REDIAL_MAX_MS) this.redialSteps.delete(deviceId);
         this.pendingRedialAttempts.delete(deviceId);
         if (recovered.length > 0) {
@@ -1310,21 +1126,15 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     });
     channel.onClose(() => {
       closed = true;
-      // Track ANY closing channel (both replacement-closed and self-closed on peer DATA FIN) that
-      // still buffers unnegotiated guarded frames so proactive `scrubUnauthorizedPending()` reaches it.
       this.trackDrainingChannel(channel);
       const key = this.sessionKeys.get(deviceId), attached = key === undefined ? undefined : this.sessions.get(key);
       const replaced = this.peers.get(deviceId) !== undefined && this.peers.get(deviceId) !== peer;
       if (attached?.peer === peer) attached.session.dispose(replaced ? 'SESSION_REPLACED' : 'DEVICE_OFFLINE');
       if (this.peers.get(deviceId) !== peer) return;
       this.peers.delete(deviceId); this.presence(deviceId, false); this.options.onPathChanged?.(deviceId, null);
-      // A connection that lasted starts the backoff over; one that keeps dropping right away does not.
       if (performance.now() - peer.since >= REDIAL_MAX_MS) this.redialSteps.delete(deviceId);
       this.scheduleRedial(deviceId);
     });
-    // A completed asynchronous dial can close before its result is admitted.
-    // Do not replace a live peer or flush pending RPCs into its silent send().
-    // It may still hold authenticated bytes that can reply on the live peer.
     if (!retired && !closed) {
       this.peers.set(deviceId, peer);
       if (previous) {
@@ -1337,10 +1147,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     }
     const framesByStream = new Map<number, Frames>();
     channel.onData((bytes, streamId = 0) => {
-      // The replaced, authenticated channel still drains already-written RPCs.
-      // Dropping its first link-open strands the caller without a link-accept.
-      // Recheck the current key/authorization; retired channels cannot refresh
-      // presence or revive a revoked/rotated identity.
       const current = this.peers.get(deviceId);
       if (!current || !this.authorized(deviceId)
         || current !== peer && this.deviceForKey(peer.key) !== deviceId) { channel.close(); return; }
@@ -1359,16 +1165,10 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       }); } catch { channel.close(); }
     });
     if (closed) {
-      // Preserve an existing live route, but do not report a dead first dial as
-      // successful: route() must reject and clear its still-unsent requests.
       if (outbound && !this.peers.has(deviceId)) throw new Error('CONNECTION_CLOSED');
       return;
     }
     if (retired) {
-      // The preferred handshake can finish before this other one. Its peer
-      // may already have written link-open here: read those authenticated bytes
-      // and drain the channel, just as for a channel replaced above. Replies use
-      // the selected connection; this one never publishes presence or sessions.
       channel.close();
       return;
     }
@@ -1379,7 +1179,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     });
     this.pendingRedialAttempts.delete(deviceId);
     this.pendingRecoveryPeers.delete(deviceId);
-    // A replaced connection took its session with it (its onClose); this one gets a fresh session once the peer declares support.
     this.attachSession(deviceId, peer);
     this.sendPresence(peer);
     for (const item of this.pending.get(deviceId) ?? []) {
@@ -1388,13 +1187,9 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.write(peer, item.frame, item.resend, item.wireGuard, item.handoffOnClose);
     }
     this.pending.delete(deviceId);
-    // The peer dialed again, after the simultaneous-dial window or to replace its own earlier dial: it no longer holds the
-    // connection this one replaced.
     if (previous && !outbound && (peerRedialed || !previous.outbound)) {
       this.reportLostLinkOpen(deviceId, (connection) => connection === previous.connection);
     } else if (!previous) {
-      // No connection to replace: the one the last link-open was written to has already closed (its onClose reported the
-      // peer offline before this redial, in either direction). A link-open queued meanwhile was just written here, not lost.
       this.reportLostLinkOpen(deviceId, (connection) => connection !== peer.connection);
     }
     const direct = channel.directAddress?.();
@@ -1407,11 +1202,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.options.onPathChanged?.(deviceId, path);
     });
   }
-  /**
-   * Where this node's presence goes to a peer: on its session when both declared `SESSION_PRESENCE_FEATURE` (then nothing
-   * on this connection is a Device Link frame), otherwise as the Device Link `presence-changed` frame. A peer that may still
-   * declare sessions is waited for (`wait`) instead of being sent the frame first.
-   */
   private presenceRoute(peer: Peer): 'session' | 'frame' | 'wait' {
     if (peer.presenceFrames || !this.sessionConfig || !peer.channel.declareSessions || this.sessionScope(peer.deviceId)?.role !== 'both') return 'frame';
     const key = this.sessionKeys.get(peer.deviceId), attached = key === undefined ? undefined : this.sessions.get(key);
@@ -1422,7 +1212,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     const route = this.presenceRoute(peer);
     if (route === 'wait') {
       if (peer.presenceWait) return;
-      // An older peer never declares sessions: after the wait it gets the frame, and every later update too.
       peer.presenceWait = setTimeout(() => {
         peer.presenceWait = undefined;
         if (this.closed || this.peers.get(peer.deviceId) !== peer) return;
@@ -1434,12 +1223,11 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     }
     if (route === 'session') {
       try { this.sessions.get(this.sessionKeys.get(peer.deviceId)!)!.session.presence(this.info()); }
-      catch { /* The session is closing; its connection goes with it. */ }
+      catch { }
       return;
     }
     this.write(peer, { v: PROTOCOL_VERSION, kind: 'presence-changed', payload: this.info() });
   }
-  /** A peer's own presence, from its Device Link frame or its session; names come from the signed directory. */
   private peerPresence(peer: Peer, value: unknown): void {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return;
     const reported = value as PresenceSnapshot, view = this.roster.get(peer.deviceId);
@@ -1447,7 +1235,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       deviceId: peer.deviceId, online: true, lastSeenAt: Date.now() };
     this.deliver({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: peer.info });
   }
-  /** `resend`: a copy of a request already written; failing to write it leaves the request to its caller. */
   private write(peer: Peer, frame: Envelope, resend = false, wireGuard?: WsWireGuard, handoffOnClose = false): void {
     if (wireGuard && !isWsWireGuardAuthorized(wireGuard)) {
       if (wireGuard.replacement === null) return;
@@ -1507,15 +1294,6 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.reject(frame, 'BACKPRESSURE');
     }
   }
-  /**
-   * The peer no longer holds the connection `lost`: a link-open written there and not yet answered was lost with it, and
-   * nothing else sends it again (Device Link resends only reliable frames). 2026-12-01: a phone back from suspension wrote
-   * its link-open to the connection its computer had dropped; the computer dialed again and then dropped every reliable
-   * frame as arriving before the link, until the request timed out 30 s later. Tell Device Link (LINK_OPEN_LOST), which
-   * knows whether its caller still waits and writes the link-open again with its id. Invokes are not reported: they may
-   * have run. 2026-12-02 (Nara iOS resume): the same loss when that connection closed first and the peer dialed again
-   * afterwards; `lost` says which earlier connections count.
-   */
   private reportLostLinkOpen(deviceId: string, lost: (connection: number) => boolean): void {
     const last = this.lastLinkOpens.get(deviceId);
     if (!last || last.via === undefined || !lost(last.via) || !this.sentRequests.has(last.id)) return;
@@ -1592,10 +1370,9 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.lan?.close(); this.lan = null; this.lanCandidates.clear(); this.rememberedCandidates.clear(); this.openingRelay = null; this.connectingRelay = null;
     if (this.directoryRefresh) clearInterval(this.directoryRefresh); this.directoryRefresh = undefined;
     if (this.reconnect) clearTimeout(this.reconnect);
-    this.reconnect = null; this.uplink?.close(); this.uplink = null;
+    this.reconnect = null; this.relayConnectAttempts = 0; this.uplink?.close(); this.uplink = null;
     for (const peer of this.peers.values()) { if (peer.presenceWait) clearTimeout(peer.presenceWait); peer.channel.close(); }
     this.peers.clear(); this.drainingChannels.clear(); this.pending.clear(); this.pendingRedialAttempts.clear(); this.pendingRecoveryPeers.clear(); this.pendingBytes = 0; this.sentRequests.clear();
-    // 关闭包发出去以后才报告关闭：worker 里的连接收到关闭事件后线程就会被结束，早了包就发不出去，直连的对端要等约 30 秒才知道。
     const transportClosed = this.transport?.close().catch(() => undefined) ?? Promise.resolve();
     void transportClosed.then(() => this.emit('close', code, ''));
   }

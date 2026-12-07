@@ -1,10 +1,41 @@
 {
+  "questions": {
+    "title": "Navegação de perguntas",
+    "current": "Em leitura",
+    "loadEarlier": "Carregar perguntas anteriores",
+    "loading": "Carregando…",
+    "count_one": "{{count}} pergunta",
+    "count_other": "{{count}} perguntas",
+    "attachments_one": "{{count}} anexo",
+    "attachments_other": "{{count}} anexos",
+    "count_many": "{{count}} perguntas",
+    "attachments_many": "{{count}} anexos",
+    "all": "Todas",
+    "mine": "Minhas",
+    "showAll": "Mostrar todas as perguntas",
+    "onlyMine": "Mostrar apenas minhas perguntas"
+  },
   "githubPrs": {
     "status": {
       "open": "Aberto",
       "draft": "Rascunho",
       "merged": "Mesclado",
       "closed": "Fechado"
+    },
+    "details": {
+      "comments": "Comentários",
+      "unresolvedCount": "{{count}} sem resolução",
+      "approvals": "Aprovações",
+      "approved": "Aprovado",
+      "changesRequested": "Alterações solicitadas",
+      "reviewRequired": "Revisão necessária",
+      "running": "Em execução",
+      "queued": "Na fila",
+      "openProvider": "Abrir no {{provider}}",
+      "checks": "Verificações",
+      "passed": "Aprovadas",
+      "failed": "Falhas",
+      "skipped": "Ignoradas ou neutras"
     },
     "statusUnavailable": "Status ainda não carregado",
     "title": "Gerenciar links de PRs",
@@ -316,6 +347,8 @@
     }
   },
   "screen": {
+    "taskMoved": "Esta tarefa agora continua em {{name}}. Esta cópia é somente leitura.",
+    "taskMoving": "Movendo para {{name}}… Ela não aceita novas mensagens até a mudança terminar.",
     "thinking": "Raciocinando…",
     "replyStreaming": "Gerando…",
     "tokenCount": "{{tokens}} tok",
@@ -344,6 +377,8 @@
     "createFailedNotice": "Falha ao criar sessão: {{message}}",
     "backToEdit": "Voltar à edição",
     "retry": "Tentar novamente",
+    "changeModel": "Trocar modelo",
+    "useProjectFolder": "Usar pasta do projeto",
     "firstMessageNotSent": "A primeira mensagem não foi enviada; seu conteúdo foi restaurado na caixa de texto.",
     "attachmentsNotCarriedBack": "Não foi possível recuperar {{count}} anexo(s) — adicione-os novamente.",
     "pendingAttachmentsNotCarriedBack": "Não foi possível recuperar os anexos que ainda estavam sendo selecionados ou enviados. Adicione-os novamente.",
@@ -765,7 +800,7 @@
     "MODEL_SELECTION_UNAVAILABLE": "O modelo selecionado não está mais disponível no provedor. Verifique a conexão em Configurações ou escolha outro modelo disponível.",
     "MODEL_CATALOG_UNCONFIRMED": "Não foi possível confirmar a lista de modelos. O modelo selecionado foi mantido. Atualize a lista de modelos e tente novamente.",
     "SNAPSHOT_DISPATCH_INTENT_TIMEOUT": "Mensagem não enviada. O Cindy não conseguiu confirmar o registro de segurança a tempo.",
-    "HARNESS_SWITCH_NOT_READY": "A troca de Harness não está pronta. Verifique os detalhes do erro e tente novamente quando o Harness estiver pronto.",
+    "HARNESS_SWITCH_NOT_READY": "A troca de Harness ainda não está pronta. Tente novamente em instantes.",
     "REMOTE_AGENT_GROUP_USAGE_LIMIT": "As contas disponíveis para este modelo atingiram o limite de uso. Troque de modelo ou continue quando a cota for renovada.",
     "REMOTE_AGENT_GROUP_UNAVAILABLE": "Nenhum computador no grupo do provedor pode executar esta tarefa agora. Eles podem estar offline, pausados, em espera ou sem este modelo. Verifique o grupo na página Acesso remoto e compartilhamento deste provedor no computador.",
     "REMOTE_DAEMON_CLOSED": "A conexão remota caiu, possivelmente durante uma atualização. Este turno foi encerrado. Envie a mensagem novamente.",
@@ -1042,6 +1077,7 @@
   },
   "worktreeRestore": {
     "text": "O worktree “{{name}}” desta sessão foi removido (diretório ausente).",
+    "textAutoRestoreFailed": "Não foi possível restaurar automaticamente o worktree “{{name}}” ao enviar a mensagem: {{message}}.",
     "textPendingSnapshot": "O worktree “{{name}}” desta sessão tem um snapshot de alterações não aplicado.",
     "restoreAction": "Restaurar worktree",
     "applySnapshotAction": "Aplicar alterações",

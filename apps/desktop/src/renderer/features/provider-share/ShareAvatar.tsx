@@ -1,6 +1,3 @@
-/**
- * 分享双方的头像：只用对方账号的头像与昵称(产品规则 §6)。头像缺失或加载失败时显示昵称首字。
- */
 import { useEffect, useState } from 'react';
 
 import { cn } from '@/lib/utils';
@@ -41,7 +38,6 @@ export function ShareAvatar({
       />
     );
   }
-  // 有的主题里 chip 色与卡片底几乎一样(cindy-dark 甚至更暗)，细边保证首字头像在任何底色上都是一个圆。
   return (
     <span
       aria-hidden="true"

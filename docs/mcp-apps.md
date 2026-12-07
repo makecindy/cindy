@@ -140,7 +140,7 @@ CSP 域名不得超出 `network.hosts`。旧 Host 保留 v3 顶层未知 `mcpApp
 | App 调工具                | 只连接产生该卡片的 MCP server；复用任务权限卡；发起审批前、审批后与结果返回前再次核对归属、清空与配置                                              | 可见性 / owner / 撤销 / IPC 回归 |
 | MCP 资源与通知            | 转发 resources/read/list/templates、工具列表、prompts/list 与 list_changed；不开放任意 server 或 endpoint                                          | 官方 SDK、连接和操作测试         |
 | `ui/open-link`            | 仅 http/https，无内嵌凭证；在当前查看设备的系统浏览器打开，失败返回 RPC 错误                                                                       | controller / Host / URL 单测     |
-| `ui/message`              | 支持 text、resourceLink；原生命令转为普通文字，历史保留原文；保留 user role 和真实 App 来源，不作为主人授权；入队及最终派发前重新核验卡片和 View   | 官方 SDK 互操作、来源与发送回归  |
+| `ui/message`              | 支持 text、resourceLink；原生命令转为普通文字，历史保留原文；保留 user role 和真实 App 来源，不作为用户授权；入队及最终派发前重新核验卡片和 View   | 官方 SDK 互操作、来源与发送回归  |
 | `ui/update-model-context` | 支持 text、structuredContent；按 View 替换最新值，不启动模型；下次发送或插话附加外部应用上下文，接受后消费这份快照，失败保留；不进入 system prompt | 官方 SDK、发送链回归             |
 | 显示模式 / 尺寸           | Desktop inline+fullscreen，Mobile inline；返回实际模式；size-changed 调整高度；Host context 同步模式变化                                           | 互操作、controller 生命周期      |
 | 主题 / 环境               | Light/Dark、CSS variables、locale、时区、尺寸和设备能力通过 Host context 传递                                                                      | Electron 中主题切换、类型检查    |
@@ -258,7 +258,7 @@ SSH 远端使用既有认证桥和 Session instance 路由；只暴露实际配�
 仍拒绝无关的本机 MCP。伙伴的自定义 server 还需出现在冻结的工具装配名单里。
 设备互联和手机端只负责显示与转发，不下放凭证。远程调用授权已做 loopback 回归；
 尚未验证真实 SSH 主机与真机 Mobile 的端到端行为。
-共享任务访客在 Desktop 和 Mobile 只显示卡片名称、已保存结果中的 text 块和主人专属
+共享任务访客在 Desktop 和 Mobile 只显示卡片名称、已保存结果中的 text 块和任务发起人专属
 操作说明，不挂载交互 View、不请求 MCP Apps channel；没有文字结果时仍保留名称与说明。
 历史、增量推送和离线队列在 Host 的共享访客 wire 边界统一投影为仅含版本、名称和公开
 文本的 `mcpAppHistory`；不下发调用参数、服务器身份、schema、structuredContent、
@@ -294,7 +294,7 @@ Host 最多保留 256 份待发送上下文；达到条数上限或任务聚合�
 回归见 `contextBudget.test.ts`。发送与插话在实际派发前重新核验快照对应的卡片、账号与
 MCP 配置；普通发送在 metadata、附件及视觉准备后再次复核，插话也覆盖视觉准备后的
 边界。复核不消费上下文，派发失败保留仍合法的更新，接受后只消费本次捕获值。
-只复核 App 上下文时保留原有主人意图，不把外部 App 文本提升为授权；宿主明确返回的
+只复核 App 上下文时保留原有用户意图，不把外部 App 文本提升为授权；宿主明确返回的
 空意图仍会清除旧授权。回归见 `makerSendTransaction.test.ts`、
 `pluginTaskAuthorshipWiring.test.ts` 与 `packages/maker-core/src/session.origin.test.ts`。
 Host 资源加载最多 90 秒，远程打开
@@ -422,6 +422,6 @@ EmbeddedResource 或本卡授权文件，一次最多 16 件，每件系统另�
 得到标准不支持错误。没有新增跨端协议、数据库状态或非标准 View 方法。
 
 `ui/message` 中获本卡授权的本插件媒体图片走正常消息附件链（含排队和历史恢复），
-保留外部应用来源，不转成主人授权；其它链接保持现状，模型上下文更新不接收图片。
+保留外部应用来源，不转成用户授权；其它链接保持现状，模型上下文更新不接收图片。
 验证覆盖官方 App SDK 和直接 JSON-RPC；file input 用独立 Electron/CDP 验证，拖放
 验证到 DOM 事件。系统选择/另存为对话框仅测试进程替换，原生点击与 OS 拖放未验证。

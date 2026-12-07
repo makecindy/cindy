@@ -1,9 +1,3 @@
-/**
- * Desktop host wiring for member plugin publishing.
- *
- * Identity is the current org membership. Audience is Host-minted
- * `<orgSlug>:cindy-publisher` and never goes through the plugin resolver.
- */
 import { app, type WebContents } from 'electron';
 
 import { getActiveDataOwnerPushStamp } from '../appSessionState.js';
@@ -16,7 +10,7 @@ import {
 import { isReservedConnectionPluginSlug } from '../cindy-brain/connectionAudienceResolver.js';
 import { createLogger } from '../logger.js';
 import { onQuit } from '../lifecycle.js';
-import { PluginMarketApi } from '../plugin-market/api.js';
+import { createDesktopPluginMarketApi } from '../plugin-market/api.desktop.js';
 import { createPluginAuthorApi } from '../plugin-author/host.js';
 import type { PublisherAudienceHint } from '../../shared/pluginPublisher.js';
 import { PluginPublisherApi } from './api.js';
@@ -76,13 +70,6 @@ export function currentPublisherIdentity(): PluginPublisherIdentity | null {
   };
 }
 
-/**
- * Publish targets the current login allows (#1541), for the Agent's tool results. Only an
- * authenticated personal identity is public-only. A normal organization identity has both targets;
- * signed out, an organization identity whose namespace cannot be trusted, or an unknown membership
- * kind is null ("unknown"), never public-only — the Agent then asks instead of submitting an
- * organization member's plugin to the public market (MagicLizi review on #12495).
- */
 export function currentPublishTargets(): Array<'organization' | 'public'> | null {
   const state = getAuthState();
   const user = state.isAuthenticated ? state.user : null;
@@ -104,7 +91,7 @@ async function resolvePublisherIdentity(): Promise<PluginPublisherIdentity | nul
   if (!refreshed || refreshed.membershipId !== identity.membershipId) return null;
   if (refreshed.orgSlug !== null) return refreshed;
   try {
-    const { currentOrganization } = await new PluginMarketApi(undefined, () => app.getVersion()).catalog({ scope: 'public', limit: 1, counts: false });
+    const { currentOrganization } = await createDesktopPluginMarketApi().catalog({ scope: 'public', limit: 1, counts: false });
     if (publisherIdentityContextKey() !== contextKey) return null;
     const current = currentPublisherIdentity();
     if (!current || current.membershipId !== identity.membershipId) return null;
@@ -271,11 +258,6 @@ export function startPluginPublish(
   });
 }
 
-/**
- * UI publishing to the organization from an installed local plugin (#1541). The renderer names
- * an installation; Main resolves and snapshots the exact approved installation itself (the same
- * primitive as public contributions) and never accepts a file path from the renderer.
- */
 export async function startInstalledPluginPublish(
   instanceId: string,
   expected: ContributionInstallationBinding | undefined,
@@ -289,8 +271,6 @@ export async function startInstalledPluginPublish(
   const prepared = await prepareInstalledContribution(instanceId, 'manual', expected);
   try {
     const entry = getPreparedContribution(prepared.preparedId);
-    // The transfer owns these bytes until it terminates (orchestrator `run` → `onTerminal`); a
-    // transfer that never starts releases them here.
     entry.pinned = true;
     return startPluginPublish(entry.filePath, requester, {
       manifestId: prepared.ghostId,

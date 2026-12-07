@@ -8,8 +8,6 @@ import { countMediaInvocations, createMediaInvocation, getMediaInvocation, prune
 vi.mock('../../localDb/client/current.js', () => ({ getDbClient: vi.fn() }));
 
 describe('saved generation responses', () => {
-  // Unit, #4577782309: the existing capacity query must include saved pending
-  // rows when admitting a receipt copy; ordinary generation keeps its old slots.
   it.each([
     ['legacy result', '{"image":"saved"}', 0],
     ['result receipt', '{"__cindyMediaReceipt":"result","result":{"movie":"saved"}}', 0],
@@ -100,8 +98,6 @@ describe('saved generation responses', () => {
         });
         expect(raw.prepare('SELECT guide_json FROM media_invocations WHERE id = ?').get(id)).toEqual({ guide_json: json });
       }
-      // Preparing against a paid receipt must persist pending atomically, so a
-      // later request cannot claim it as a new paid generation after a restart.
       const guide = (await getMediaInvocation('paid-1', 'owner', db))!.guide;
       await createMediaInvocation({ id: 'continued', owner: 'owner', guide, createdAt: 2,
         receipt: { taskId: 'original-task', responseJson: '{"job":"original-task"}' } }, db);

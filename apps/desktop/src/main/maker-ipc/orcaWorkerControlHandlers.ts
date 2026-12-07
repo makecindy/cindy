@@ -20,7 +20,6 @@ export interface OrcaWorkerControlHandlerDeps {
   logInfo(message: string, fields?: Record<string, unknown>): void;
 }
 
-/** WORKER_IDLE / WORKER_ARCHIVE 只做 IPC 参数校验和错误码翻译，业务归属检查留在 OrcaTeamService。 */
 export function registerOrcaWorkerControlHandlers(
   registry: IpcHandlerRegistry,
   deps: OrcaWorkerControlHandlerDeps,
@@ -44,8 +43,6 @@ export function registerOrcaWorkerControlHandlers(
   };
 
   registry.handle(MAKER_INVOKE.WORKER_IDLE, async (_e, body: unknown) => handleIdle(body));
-  // This separate channel is the compatibility gate for automatic done acks:
-  // pre-feature remote peers reject it instead of silently taking the old idle path.
   registry.handle(MAKER_INVOKE.WORKER_ACKNOWLEDGE_DONE, async (_e, body: unknown) =>
     handleIdle(body, 'done'));
 

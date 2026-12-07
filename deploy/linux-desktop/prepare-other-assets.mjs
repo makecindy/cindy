@@ -4,7 +4,6 @@ import { execFileSync } from 'node:child_process';
 import { extractArchive, flattenExtractedDir, ensurePiThemeAssets } from '/workspace/source/tools/pi/update.mjs';
 import { writeDirDistManifest, verifyDirDistManifest } from '/workspace/source/tools/shared/dir-dist-manifest.mjs';
 const sha=p=>createHash('sha256').update(fs.readFileSync(p)).digest('hex');
-// Pi follows the application's own pin, the same one download-build-assets.mjs fetched.
 const piPin=JSON.parse(fs.readFileSync('/workspace/source/tools/pi/latest.json','utf8'));
 const pi='/workspace/pi-linux-x64.tar.gz', pd=piPin.runtimeAssets['linux-x64'].sha256, piVersion=piPin.version;
 if(!/^[0-9a-f]{64}$/.test(pd)||!/^\d+\.\d+\.\d+$/.test(piVersion))throw Error('invalid Pi pin');

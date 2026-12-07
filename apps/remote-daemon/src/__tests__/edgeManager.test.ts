@@ -1,17 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：验证独立守护进程的 `RemoteDaemonEdgeManager` 与生产 CLI `start` 入口：
- *   (1) 严格执行方案 B-精简：拒绝任何含 `refreshToken`/`accountRefreshToken` 的配置（`DAEMON_REFRESH_TOKEN_FORBIDDEN`）；
- *       `delegated-relay` 仅存内存、永不落盘，支持在途无断连刷新短效 token，过期后拒绝重连；
- *   (2) 支持可撤销设备凭据（`self-hosted-relay` 帧签名认证 + `agent-net` 真实 Ed25519/X25519 设备证书验签与过期拦截），
- *       且在收到 `edge-revoke`（退出登录）或 relay `4410`（设备已移除）时立即停连、清存储并终止远桌会话；
- *   (3) 生产入口 `dist/daemon.mjs start` 启动即自动挂载 `RemoteDaemonEdgeManager`，收到桥接配置后主动连上 relay，
- *       且在上游退出升级期间持续本地响应远程桌面。
- * - Bug／规则依据：PR #15119 review thread `PRRT_kwDOTgdRUs6_A6-F` & docs/dev-rules/credentials-and-local-storage.md。
- * - 现有覆盖缺口：此前缺少 `RemoteDaemonEdgeManager` 与生产 CLI 入口拉起网络边缘的端到端回归测试。
- * - 最小失败输入：传入含 `refreshToken` 的配置若未抛出，或 `4410`/`edge-revoke` 未停远桌与清凭据即违反安全边界。
- * - tier：unit（本地 loopback 0 端口 WS relay + 内存凭据存储 + 真实生产 bundle 子进程，无固定 sleep，运行 < 3s）。
- */
 import crypto from 'node:crypto';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
@@ -265,9 +251,6 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     const first = await bridge.connect();
     expect(first.connectionEpoch).toBe(1);
 
-    // A different device name replaces the whole edge; its epoch must continue
-    // instead of restarting at 1, otherwise the still-attached bridge keeps the
-    // larger old epoch and daemon push guards never match the new links.
     const helloSecond = relay.nextFrame((e) => e.kind === 'hello');
     await edgeManager.applyConfig(config('Daemon-Mac-2'));
     await helloSecond;
@@ -294,7 +277,6 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     daemon.attachEdgeManager(edgeManager);
     await daemon.start();
 
-    // 1. Refresh token must NEVER be accepted anywhere in edge config.
     await expect(
       edgeManager.applyConfig({
         mode: 'delegated-relay',
@@ -315,7 +297,6 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
       }),
     ).rejects.toThrow('DELEGATED_TOKEN_EXPIRED');
 
-    // 2. Apply delegated-relay: connects to relay, NEVER writes to credentialStore.
     const hello1 = relay.nextFrame((e) => e.kind === 'hello');
     await edgeManager.applyConfig({
       mode: 'delegated-relay',
@@ -331,7 +312,6 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     expect(relay.connections).toBe(1);
     expect(relay.authHeaders[0]).toBe('Bearer short-jwt-v1');
 
-    // Start an active remote desktop session over relay.
     const rdStartPromise = relay.nextFrame((e) => e.kind === 'invoke-result' && e.id === 'rd-1');
     relay.send({
       v: PROTOCOL_VERSION,
@@ -345,7 +325,6 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     expect(rdStart.ok).toBe(true);
     expect(daemon.remoteDesktop.hasActiveSession()).toBe(true);
 
-    // 3. Refresh short-lived access token in-place: MUST NOT tear down active connection or session!
     await edgeManager.applyConfig({
       mode: 'delegated-relay',
       deviceName: 'Mac-Studio',
@@ -357,7 +336,6 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     expect(daemon.remoteDesktop.hasActiveSession()).toBe(true);
     expect(credStore.writes).toBe(0);
 
-    // 4. Settings sync revoking active controller immediately stops remote desktop and closes inbound link.
     const linkCloseRevoked = relay.nextFrame(
       (e) => e.kind === 'link-close' && e.dst === 'viewer-iphone',
     );
@@ -380,13 +358,11 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     expect((closed.payload as { reason?: string }).reason).toBe('revoked');
     expect(daemon.remoteDesktop.hasActiveSession()).toBe(false);
 
-    // 5. Explicit logout revocation stops edge immediately and clears credentialStore.
     await edgeManager.revoke('logout');
     expect(daemon.getStatus().deviceLinkConnected).toBe(false);
     expect(edgeManager.authMode).toBeNull();
     expect(credStore.clears).toBeGreaterThanOrEqual(1);
 
-    // 6. Relay close 4410 (device-removed) auto-revokes edge, stops remote desktop, and clears store!
     await daemon.updateSettings({ revokedControllers: [] });
     const hello2 = relay.nextFrame((e) => e.kind === 'hello');
     await edgeManager.applyConfig({
@@ -480,7 +456,6 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     daemon.attachEdgeManager(edgeManager);
     await daemon.start();
 
-    // 1. Self-hosted relay config persists into OS credentialStore and connects with CindyRelay scheme.
     const selfHostedHello = relay.nextFrame((e) => e.kind === 'hello');
     const seed = crypto.randomBytes(32).toString('base64');
     const selfHostedConfig = {
@@ -524,7 +499,6 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     expect(relay.authHeaders.at(-1)).toBe('CindyRelay rotated-device-credential');
     expect(credStore.stored).toMatchObject({ credential: 'rotated-device-credential' });
 
-    // Restart edgeManager from store without Desktop online.
     edgeManager.dispose();
     edgeManager = new RemoteDaemonEdgeManager({ daemon, credentialStore: credStore.store });
     daemon.attachEdgeManager(edgeManager);
@@ -534,7 +508,6 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     await restoredHello;
     await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
 
-    // 2. Tampered or expired Agent-Net DeviceCertificate must fail closed.
     const tampered = createSignedAgentNetConfig({ relayUrl: relay.httpBase, tamperSignature: true });
     await expect(edgeManager.applyConfig(tampered)).rejects.toThrow('AGENT_NET_IDENTITY_INVALID');
     expect(daemon.getStatus().deviceLinkConnected).toBe(false);
@@ -544,7 +517,6 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     const expired = createSignedAgentNetConfig({ relayUrl: relay.httpBase, expiresInMs: -5_000 });
     await expect(edgeManager.applyConfig(expired)).rejects.toThrow('AGENT_NET_CERTIFICATE_EXPIRED');
 
-    // 3. Valid Agent-Net DeviceCertificate passes cryptographic verification and persists without fallback token.
     const validCert = createSignedAgentNetConfig({ relayUrl: relay.httpBase });
     await edgeManager.applyConfig({
       ...validCert,
@@ -562,7 +534,6 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     expect(edgeManager.edge).not.toBe(legacyEdge);
     expect(credStore.stored).not.toHaveProperty('fallbackWsUrl');
 
-    // Revoking clears stored Agent-Net device certificate.
     await edgeManager.revoke('logout');
     expect(credStore.stored).toBeNull();
   });
@@ -638,7 +609,6 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     const startedEvent = JSON.parse(startedLine) as { event: string };
     expect(startedEvent.event).toBe('started');
 
-    // Attach bridge client, push delegated-relay config over bridge, verify CLI daemon connects to relay!
     const edgeStates: string[] = [];
     bridge = new RemoteDaemonBridgeClient({
       rootDir: daemonRoot,
@@ -690,7 +660,6 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     });
     expect((await denied).payload).toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
 
-    // Start remote desktop over relay, disconnect bridge (simulating Desktop upgrade), verify heartbeat succeeds!
     const startResPromise = relay.nextFrame((e) => e.kind === 'invoke-result' && e.id === 'cli-rd-1');
     relay.send({
       v: PROTOCOL_VERSION,

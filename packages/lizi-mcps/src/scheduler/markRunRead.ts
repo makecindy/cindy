@@ -1,11 +1,3 @@
-/**
- * scheduler/markRunRead.ts — schedule_mark_run_read tool
- *
- * 本机走 Scheduler.markRunRead（与 maker:schedule:mark-run-read 同一条存储规则）。
- * 其它电脑直接调用已经存在的 maker:schedule:mark-run-read。该通道成功时不说明
- * 记录是否存在，所以跨电脑回执只表示对方接受了请求。
- */
-
 import { z } from 'zod';
 
 import { runOnDevice, writeDeviceShape } from './_devices.js';

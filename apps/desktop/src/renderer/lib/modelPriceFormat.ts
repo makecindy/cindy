@@ -14,7 +14,6 @@ interface CompleteEffectiveModelCost {
   cacheWrite: number | undefined;
 }
 
-// 各价格维度的缩放比例小于这个阈值时视为浮点噪声,按标准价展示。
 const MIN_EFFECTIVE_PRICE_GAP = 0.0005;
 
 export type ModelPricePresentation =
@@ -57,12 +56,6 @@ function isNonNegativeFinite(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
-/**
- * effectiveCost 能否直接当展示价,以及折价幅度是多少:要求已展示的 input / output /
- * 缓存价格相对标准价都是同一个缩放比例。标准价中的非零缓存维度必须有实际价对应,
- * 避免在同一张明细表中混用实际价与标准价。比例不一致时返回 undefined —— 展示层
- * 退回标准价,不挂折价徽标也不做原价对比。
- */
 function inferDiscount(
   quote: ModelPriceQuote,
   cost: CompleteEffectiveModelCost,
@@ -90,11 +83,6 @@ function inferDiscount(
   return gaps.every((gap) => Math.abs(gap - gaps[0]) < 1e-9) ? gaps[0] : undefined;
 }
 
-/**
- * 构建模型选择器的展示价格。quote 继续保留用量估算所需的标准价；
- * CatalogModel.cost 承载 XD 模型的折后展示价，比例一致时覆盖 input / output /
- * 缓存价，并把标准价留在 original 供原价对比与折价徽标使用。
- */
 export function modelPricePresentation(
   quote: ModelPriceQuote | null | undefined,
   effectiveCost: EffectiveModelCost | null | undefined,
@@ -150,7 +138,6 @@ export function modelPriceDetailRows(
   value: string;
   originalValue?: string;
 }> {
-  // 折后价与标准价相同的维度(例如两边都是 0)不划线,避免出现「¥0 划掉 ¥0」。
   const originalOf = (value: string, original: number | undefined) => {
     if (!originalQuote || original === undefined) return {};
     const originalValue = formatModelPriceAmount(original, originalQuote.currency);

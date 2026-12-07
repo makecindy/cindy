@@ -5,7 +5,6 @@ import {
 } from '../../../shared/appShortcuts';
 import { defineSettings, type SettingsSearchContext, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const keyboardShortcutsSettings = defineSettings({
   shortcuts: {
     id: 'shortcuts',
@@ -41,6 +40,16 @@ export const keyboardShortcutsSettings = defineSettings({
     titleKey: 'settings.shortcuts.compatibility.terminalPreferCtrl.label',
     sectionKey: 'settings.shortcuts.compatibility.title',
     descriptionKey: 'settings.shortcuts.compatibility.terminalPreferCtrl.description',
+  },
+  vimMode: {
+    id: 'settings.shortcuts.compatibility.vimMode',
+    fallbackTargetId: 'settings-panel-shortcuts',
+    tab: 'shortcuts',
+    targetId: 'settings-shortcut-vim-mode',
+    titleKey: 'settings.shortcuts.compatibility.vimMode.label',
+    sectionKey: 'settings.shortcuts.compatibility.title',
+    descriptionKey: 'settings.shortcuts.compatibility.vimMode.description',
+    aliases: ['vim', 'vimium', 'normal mode', 'hint'],
   },
   relatedVoiceInputShortcut: {
     id: 'settings.shortcuts.compatibility.voiceInput',

@@ -14,7 +14,6 @@ const undiciState = vi.hoisted(() => ({
   actualFetch: null as ((...args: unknown[]) => Promise<unknown>) | null,
 }));
 
-/** 造一个 3xx 响应桩(带可取消的 body,验证我们会归还连接)。 */
 function redirectResponse(status: number, location: string): {
   status: number;
   headers: Headers;
@@ -48,7 +47,6 @@ vi.mock('../outbound-proxy-resolver.js', () => ({
   resolveDesktopOutboundProxy: (url: string) => resolverState.resolve(url),
 }));
 
-// 只替换 fetch:ProxyAgent / Agent 用真实类,断言才能验证选型。
 vi.mock('undici', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   undiciState.actualFetch = actual.fetch as (...args: unknown[]) => Promise<unknown>;
@@ -67,7 +65,6 @@ import {
   resolveOutboundDispatcher,
 } from '../outbound-fetch.desktop.js';
 
-/** 取包装 dispatcher 对某个目标 URL 实际选中的底层 dispatcher(重定向选路即走这条)。 */
 function pick(dispatcher: unknown, url: string): unknown {
   return (dispatcher as { pickForUrlForTest(u: string): unknown }).pickForUrlForTest(url);
 }
@@ -106,24 +103,20 @@ describe('resolveOutboundDispatcher', () => {
     resolverState.resolve.mockResolvedValue('http://127.0.0.1:7890');
     const dispatcher = await resolveOutboundDispatcher('https://platform.claude.com/v1/oauth/token?x=1');
     expect(pick(dispatcher, 'https://platform.claude.com/v1/oauth/token')).toBeInstanceOf(ProxyAgent);
-    // PAC 的 FindProxyForURL 可以按路径判定 → 必须把 path 带上;query 可能含令牌,剥掉。
     expect(resolverState.resolve).toHaveBeenCalledWith('https://platform.claude.com/v1/oauth/token');
   });
 
   it('keeps per-path PAC decisions apart on the same origin', async () => {
-    // 「/internal 直连、其余走代理」这类 PAC 配置必须逐路径生效。
     resolverState.resolve.mockImplementation(async (target: string) =>
       new URL(target).pathname === '/internal' ? null : 'http://127.0.0.1:7890',
     );
     const proxied = await resolveOutboundDispatcher('https://api.example.com/public');
     expect(proxied).toBeDefined();
     await expect(resolveOutboundDispatcher('https://api.example.com/internal')).resolves.toBeUndefined();
-    // 重定向选路也查同一份「origin + path」快照,不会把 /internal 拖进代理。
     expect(pick(proxied, 'https://api.example.com/internal')).not.toBeInstanceOf(ProxyAgent);
   });
 
   it('lets caller connect tuning win over the built-in default', async () => {
-    // 合并规则(纯函数):默认值只补缺,调用方给的值优先,自定义 connector 原样保留。
     expect(resolveConnectOptions(undefined)).toEqual({ autoSelectFamilyAttemptTimeout: 2500 });
     expect(
       resolveConnectOptions({ connect: { autoSelectFamilyAttemptTimeout: 9999 } }),
@@ -135,7 +128,6 @@ describe('resolveOutboundDispatcher', () => {
     const connector = (): void => {};
     expect(resolveConnectOptions({ connect: connector as never })).toBe(connector);
 
-    // 端到端:带自定义 connect 调优时仍建得出 ProxyAgent。
     resolverState.resolve.mockResolvedValue('http://127.0.0.1:7890');
     const dispatcher = await resolveOutboundDispatcher('https://chatgpt.com/backend-api/codex', {
       agentOptions: { connect: { autoSelectFamilyAttemptTimeout: 9999 } },
@@ -161,7 +153,6 @@ describe('resolveOutboundDispatcher', () => {
     });
     expect(tuned).not.toBe(a);
     expect(pick(tuned, 'https://chatgpt.com/backend-api/codex')).toBeInstanceOf(ProxyAgent);
-    // 不同调优 = 不同底层池,不能共享连接。
     expect(pick(tuned, 'https://chatgpt.com/backend-api/codex')).not.toBe(
       pick(a, 'https://chatgpt.com/backend-api/codex'),
     );
@@ -175,7 +166,6 @@ describe('resolveOutboundDispatcher', () => {
     const a = await resolveOutboundDispatcher(url, { agentOptions: { connect: connectA } });
     const b = await resolveOutboundDispatcher(url, { agentOptions: { connect: connectB } });
     const aAgain = await resolveOutboundDispatcher(url, { agentOptions: { connect: connectA } });
-    // 不同 connector → 不同底层池;同一 connector → 复用同一个。
     expect(pick(b, url)).not.toBe(pick(a, url));
     expect(pick(aAgain, url)).toBe(pick(a, url));
   });
@@ -193,19 +183,15 @@ describe('resolveOutboundDispatcher', () => {
     const proxied = pick(dispatcher, 'https://platform.claude.com/v1/oauth/token');
     expect(proxied).toBeInstanceOf(ProxyAgent);
 
-    // loopback 同步可判:重定向到本机一律直连,「loopback 恒直连」在跳转后依然成立。
     const loopback = pick(dispatcher, 'http://127.0.0.1:51730/v1/messages');
     expect(loopback).not.toBe(proxied);
     expect(loopback).not.toBeInstanceOf(ProxyAgent);
-    // 同一个直连池复用,不会每跳新建。
     expect(pick(dispatcher, 'http://localhost:51730/v1/messages')).toBe(loopback);
 
-    // 快照里记着「该 origin 直连」(NO_PROXY 命中等)→ 也走直连池。
     resolverState.resolve.mockResolvedValue(null);
     await resolveOutboundDispatcher('https://intranet.example.com/x');
     expect(pick(dispatcher, 'https://intranet.example.com/x')).toBe(loopback);
 
-    // 从没解析过的 origin:同步拿不到结论,本跳沿用首跳出口(不阻塞热路径)。
     expect(pick(dispatcher, 'https://unknown.example.org/x')).toBe(proxied);
   });
 
@@ -214,34 +200,28 @@ describe('resolveOutboundDispatcher', () => {
     const wrapper = await resolveOutboundDispatcher('https://a0.example.com/x');
     const before = pick(wrapper, 'https://a0.example.com/x');
 
-    // 把底层池顶过上限,逼出 a0 那一项(wrapper 仍在 routingPool 里被复用)。
     for (let i = 1; i <= 8; i += 1) {
       await resolveOutboundDispatcher('https://a0.example.com/x', {
         agentOptions: { keepAliveTimeout: 2000 + i },
       });
     }
     const again = await resolveOutboundDispatcher('https://a0.example.com/x');
-    expect(again).toBe(wrapper); // 同一个 wrapper 实例
+    expect(again).toBe(wrapper);
     const after = pick(wrapper, 'https://a0.example.com/x');
-    // 但它派发到的底层已经是重建后的新实例,不是那个被安排关闭的旧实例。
     expect(after).not.toBe(before);
     expect(after).toBeInstanceOf(ProxyAgent);
   });
 
   it('backfills the snapshot under the path-bearing key so the next hop stops missing', async () => {
-    // wrapper 兜底路径(voice 客户端把它直接交给 undici):未命中时后台补解析,
-    // 必须按「origin + path」写快照,否则查的键永远 miss、永远沿用首跳代理。
     resolverState.resolve.mockImplementation(async (target: string) =>
       new URL(target).pathname === '/direct' ? null : 'http://127.0.0.1:7890',
     );
     const wrapper = await resolveOutboundDispatcher('https://api.example.com/first');
     const proxied = pick(wrapper, 'https://api.example.com/first');
 
-    // 第一次访问 /direct:快照还没有 → 本跳沿用首跳出口,并触发后台解析。
     expect(pick(wrapper, 'https://api.example.com/direct')).toBe(proxied);
     expect(resolverState.resolve).toHaveBeenCalledWith('https://api.example.com/direct');
     await vi.waitFor(() => {
-      // 后台解析落盘后,同一路径不再 miss —— 走直连池。
       expect(pick(wrapper, 'https://api.example.com/direct')).not.toBe(proxied);
     });
     expect(pick(wrapper, 'https://api.example.com/direct')).not.toBeInstanceOf(ProxyAgent);
@@ -255,7 +235,6 @@ describe('resolveOutboundDispatcher', () => {
       const evictable = pick(first, 'https://a0.example.com/x') as { close: () => Promise<void> };
       const closeSpy = vi.spyOn(evictable, 'close').mockResolvedValue(undefined);
 
-      // 用不同的池调优把底层池顶过上限(8),逼出最旧的那一项。
       for (let i = 1; i <= 8; i += 1) {
         await resolveOutboundDispatcher('https://a0.example.com/x', {
           agentOptions: { keepAliveTimeout: 1000 + i },
@@ -442,6 +421,38 @@ describe('outboundFetch', () => {
     }
   });
 
+  it('runs the dispatch gate before failing over to the next pinned proxy target', async () => {
+    const dispatchSpy = vi.spyOn(ProxyAgent.prototype, 'dispatch');
+    const controller = {} as Dispatcher.DispatchController;
+    const responseError = vi.fn();
+    let admitted = true;
+    try {
+      dispatchSpy.mockImplementationOnce((_options, handler) => {
+        handler.onResponseError?.(controller, new Error('first address unreachable'));
+        return true;
+      });
+      const dispatcher = createPinnedProxyDispatcher(
+        { kind: 'http', url: 'http://127.0.0.1:7890', hostname: '127.0.0.1', port: 7890 },
+        new URL('https://api.example.com/data'),
+        ['203.0.113.10', '203.0.113.11'],
+        () => { queueMicrotask(() => { admitted = false; }); },
+        undefined,
+        () => { if (!admitted) throw new Error('admission lost'); },
+      );
+      dispatcher.dispatch(
+        { origin: 'https://api.example.com', path: '/data', method: 'PUT', body: 'payload' },
+        { onResponseError: responseError },
+      );
+      await vi.waitFor(() =>
+        expect(responseError).toHaveBeenCalledWith(controller, expect.objectContaining({ message: 'admission lost' })),
+      );
+      expect(dispatchSpy).toHaveBeenCalledTimes(1);
+      await dispatcher.close();
+    } finally {
+      dispatchSpy.mockRestore();
+    }
+  });
+
   it('does not try another proxy target when retry authorization has expired', async () => {
     const dispatchSpy = vi.spyOn(ProxyAgent.prototype, 'dispatch');
     const controller = {} as Dispatcher.DispatchController;
@@ -517,8 +528,6 @@ describe('outboundFetch', () => {
     );
   });
 
-  // #9208 unit: benchmark-only approval must retain exact URL and HTTPS checks.
-  // Existing private-network approval coverage cannot detect broad fake-IP grants.
   it('binds the benchmark-only exception to one HTTPS target', async () => {
     const url = 'https://198.18.0.73/data';
     const approval = { targetUrl: url, allowBenchmarkFakeIp: true };
@@ -535,9 +544,6 @@ describe('outboundFetch', () => {
 
   it('allows only the explicitly approved network target and keeps manual redirects', async () => {
     const requests: Array<{ path?: string; method?: string; authorization?: string }> = [];
-    // Use a server owned by this test. With pnpm hoisting, the shared runtime can
-    // resolve the same undici module as this file and get the fetch mock above, so
-    // let that mock reach the network here.
     undiciState.fetch.mockImplementation(
       async (...args: unknown[]) => (await undiciState.actualFetch!(...args)) as never,
     );
@@ -578,7 +584,6 @@ describe('outboundFetch', () => {
   });
 
   it('delegates to globalThis.fetch verbatim when the upstream is direct', async () => {
-    // 直连必须与改造前逐字节一致 —— 包括「宿主/单测替换了全局 fetch」这件事继续生效。
     const globalFetch = vi.fn(async () => new Response('ok'));
     const original = globalThis.fetch;
     globalThis.fetch = globalFetch as unknown as typeof globalThis.fetch;
@@ -600,8 +605,6 @@ describe('outboundFetch', () => {
   });
 
   it('normalizes global FormData bodies for the npm-undici proxy path', async () => {
-    // 全局 FormData 来自 Node 内置 undici;npm undici 的 instanceof 认不出来,不归一化
-    // 就会被序列化成 [object FormData](review 2026-07-27 P1)。
     resolverState.resolve.mockResolvedValue('http://127.0.0.1:7890');
     const form = new FormData();
     form.set('model', 'elevenlabs/scribe_v2');
@@ -620,15 +623,11 @@ describe('outboundFetch', () => {
     expect(Buffer.isBuffer(init.body)).toBe(true);
     expect((init.body as Buffer).includes('elevenlabs/scribe_v2')).toBe(true);
     const headers = new Map(init.headers.map(([k, v]) => [k.toLowerCase(), v]));
-    // boundary 由全局 Request 生成,必须随字节一起传下去,否则服务端解不出 multipart。
     expect(headers.get('content-type')).toMatch(/^multipart\/form-data; boundary=/);
     expect(headers.get('authorization')).toBe('Bearer k');
   });
 
   it('follows redirects itself, re-resolving the proxy for every hop', async () => {
-    // 首跳走代理;第二跳的目标 host 在快照里是「直连」→ 不能再被塞进代理隧道。
-    // 用 URL.origin 精确比较,不做前缀匹配(前缀匹配会把 oauth.example.com.evil.test
-    // 也算命中,CodeQL 的 incomplete-url-substring-sanitization 正是这个)。
     resolverState.resolve.mockImplementation(async (target: string) =>
       new URL(target).origin === 'https://oauth.example.com' ? 'http://127.0.0.1:7890' : null,
     );
@@ -648,12 +647,10 @@ describe('outboundFetch', () => {
       { method: string; dispatcher?: unknown },
     ];
     expect(firstUrl).toBe('https://oauth.example.com/token');
-    // 自己跟随 → 每跳都用 manual 拿 Location,不把选路交给 undici 内部。
     expect(firstInit.redirect).toBe('manual');
     expect(firstInit.dispatcher).toBeDefined();
     expect(secondUrl).toBe('https://cdn.example.net/final');
-    // 第二跳解析为直连 → 不带 dispatcher(走 undici 自己的全局池)。
-    expect(secondInit.dispatcher).toBeUndefined();
+    expect(secondInit.dispatcher).toBeInstanceOf(UndiciAgent);
     expect(resolverState.resolve).toHaveBeenCalledWith('https://cdn.example.net/final');
   });
 
@@ -682,7 +679,6 @@ describe('outboundFetch', () => {
 
   it('only rewrites POST on 301/302 and never rewrites HEAD on 303', async () => {
     resolverState.resolve.mockResolvedValue('http://127.0.0.1:7890');
-    // 301 + PUT:fetch 规范只把 POST 转 GET,PUT 必须带着方法和 body 继续。
     undiciState.fetch
       .mockResolvedValueOnce(redirectResponse(301, 'https://api.example.com/moved') as never)
       .mockResolvedValueOnce({ ok: true, status: 200, headers: new Headers(), body: null } as never);
@@ -694,7 +690,6 @@ describe('outboundFetch', () => {
     expect(put.method).toBe('PUT');
     expect(put.body?.toString()).toBe('payload');
 
-    // 303 + HEAD:探测请求不该变成 GET。
     undiciState.fetch.mockReset();
     undiciState.fetch
       .mockResolvedValueOnce(redirectResponse(303, 'https://api.example.com/probe2') as never)
@@ -706,7 +701,6 @@ describe('outboundFetch', () => {
 
   it('does not follow non-redirect 3xx statuses that happen to carry Location', async () => {
     resolverState.resolve.mockResolvedValue('http://127.0.0.1:7890');
-    // 304 / 300 在直连路径(globalThis.fetch)是原样返回的;开代理不该把它们吞掉。
     for (const status of [300, 304]) {
       undiciState.fetch.mockReset();
       undiciState.fetch.mockResolvedValue(
@@ -736,8 +730,6 @@ describe('outboundFetch', () => {
     expect(second.body?.toString()).toBe('payload');
   });
 
-  // #11948 / unit: an image account revoked while PAC resolves must never hand its
-  // credentialed POST to either native fetch. Existing tests only covered cancellation.
   it.each([null, 'http://127.0.0.1:7890'])('checks dispatch permission after proxy lookup (%s)', async proxy => {
     const directFetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response());
     let allowed = true;
@@ -804,7 +796,6 @@ describe('outboundFetch', () => {
     ];
     expect(init.body.toString()).toBe('{"grant_type":"authorization_code"}');
     expect(init.signal).toBeInstanceOf(AbortSignal);
-    // 调用方要的是默认 follow,由我们逐跳跟随实现 → 每跳对 undici 用 manual。
     expect(init.redirect).toBe('manual');
   });
 
@@ -814,7 +805,6 @@ describe('outboundFetch', () => {
       redirectResponse(302, 'https://elsewhere.example.com/x') as never,
     );
     await outboundFetch('https://api.example.com/x', { redirect: 'manual' });
-    // 显式 manual:只发一次,3xx 原样回给调用方(它要自己逐跳校验白名单)。
     expect(undiciState.fetch).toHaveBeenCalledTimes(1);
     const [, init] = undiciState.fetch.mock.calls[0] as unknown as [string, { redirect: string }];
     expect(init.redirect).toBe('manual');
@@ -836,9 +826,19 @@ describe('outboundUndiciFetch', () => {
   it('keeps using undici on both paths (callers consume undici Response)', async () => {
     await outboundUndiciFetch('https://api.openai.com/v1/models');
     expect(undiciState.fetch).toHaveBeenCalledTimes(1);
+    const [, directInit] = undiciState.fetch.mock.calls[0] as unknown as [unknown, Record<string, unknown>];
+    expect(directInit.dispatcher).toBeInstanceOf(UndiciAgent);
+    const customDispatcher = new UndiciAgent({ allowH2: false });
+    try {
+      await outboundUndiciFetch('https://api.openai.com/v1/models', { dispatcher: customDispatcher });
+      const [, customInit] = undiciState.fetch.mock.calls[1] as unknown as [unknown, Record<string, unknown>];
+      expect(customInit.dispatcher).toBe(customDispatcher);
+    } finally {
+      await customDispatcher.close();
+    }
     resolverState.resolve.mockResolvedValue('http://127.0.0.1:7890');
     await outboundUndiciFetch('https://api.openai.com/v1/models');
-    const [, init] = undiciState.fetch.mock.calls[1] as unknown as [unknown, Record<string, unknown>];
+    const [, init] = undiciState.fetch.mock.calls[2] as unknown as [unknown, Record<string, unknown>];
     expect(pick(init.dispatcher, 'https://api.openai.com/v1/models')).toBeInstanceOf(ProxyAgent);
   });
 });

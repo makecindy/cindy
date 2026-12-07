@@ -1,10 +1,3 @@
-/**
- * scheduler/deleteRun.ts — schedule_delete_run tool
- *
- * 只删一条运行记录。整条自动化仍用 schedule_delete。
- * 本机走 Scheduler.deleteRun，也就是 maker:schedule:delete-run 的同一入口。
- */
-
 import { summarizeRun } from '@cindy/maker-shared';
 import type { Scheduler } from '@cindy/maker-scheduler';
 import { z } from 'zod';
@@ -13,7 +6,6 @@ import { runOnDevice, writeDeviceShape } from './_devices.js';
 import type { SchedulerMcpDeps } from '../types.js';
 import type { SchedulerToolRegistry } from '../cindy_schedulerToolRegistry.js';
 
-/** 与界面删除按钮同一判断：running 和 legacy session run 不能删。 */
 export async function deleteScheduleRunIfAllowed(scheduler: Scheduler, runId: string): Promise<{ deleted: string }> {
   const run = await scheduler.getRun(runId);
   if (!run) throw new Error(`Schedule run not found: ${runId}`);

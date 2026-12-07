@@ -5,7 +5,6 @@ export const GROUP_READING_PAGE_SIZE = 50;
 export interface GroupReadingPage {
   messages: BotGroupMessageView[];
   plans: BotGroupPlanView[];
-  /** Exclusive raw server cursor, including rows hidden by the presentation layer. */
   next: string | null;
 }
 type WindowState = GroupReadingPage & { failed: boolean; loaded: boolean; before?: string | null; loadingBefore?: boolean };
@@ -47,7 +46,6 @@ export function mergeReadingMessages(older: BotGroupMessageView[], newer: BotGro
   });
 }
 
-/** A visit owns its forward pages. The normal room subscription continues to own the latest page. */
 export class BotGroupUnreadWindow {
   private entry: string | null | undefined;
   private tailFloor: bigint | null = null;
@@ -68,12 +66,14 @@ export class BotGroupUnreadWindow {
   private listeners = new Set<() => void>();
   private pending = false;
   private firstRequest?: { after: string; page: Promise<GroupReadingPage> };
-  /** Warm the entry page alongside the latest-page verification. The verified cursor decides whether to use it. */
   prefetch(after: string, fetch: (cursor: string) => Promise<GroupReadingPage>) {
     if (this.closed || this.firstRequest?.after === after) return;
     const page = fetch(after);
-    void page.catch(() => undefined);
-    this.firstRequest = { after, page };
+    const request = { after, page };
+    this.firstRequest = request;
+    void page.catch(() => {
+      if (this.firstRequest === request) this.firstRequest = undefined;
+    });
   }
   private closed = false;
   getSnapshot = () => this.state;
@@ -97,7 +97,17 @@ export class BotGroupUnreadWindow {
     try {
       const request = this.firstRequest;
       this.firstRequest = undefined;
-      const page = await (request?.after === after ? request.page : fetch(after));
+      let page: GroupReadingPage;
+      if (request?.after === after) {
+        try {
+          page = await request.page;
+        } catch {
+          if (this.closed) return;
+          page = await fetch(after);
+        }
+      } else {
+        page = await fetch(after);
+      }
       if (this.closed) return;
       if (page.next !== null && BigInt(page.next) <= BigInt(after)) throw new Error('INVALID_PAGE_CURSOR');
       const plans = new Map([...this.state.plans, ...page.plans].map(plan => [plan.id, plan]));

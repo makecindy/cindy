@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactNode } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { REMOTE_RESOURCE_CHANGED_CHANNEL, parseRemoteResourceChangedPayload } from '@cindy/device-link';
@@ -16,7 +16,7 @@ import { BotPronounProvider } from './botPronounContext';
 import { BotSettings } from './BotsHomeView';
 import { BotSettingsTargetContext } from './botSettingsTarget';
 import { RemoteBotSettings } from './RemoteBotSettings';
-import { BotWallpaperSettings } from './BotWallpaperSettings';
+import { loadBotWallpaperSettings, preloadBotWallpaperSettings } from './botRoutePreload';
 import { botSettingsIcons } from './botSettingsIcons';
 import { useCompanionCloud } from './companionCloudStore';
 import { companionWallpaperKey } from './companionWallpaperKey';
@@ -28,7 +28,6 @@ import type { BotProfile } from './botStore';
 
 interface Props {
   bot: RemoteBot;
-  /** The home is online but cannot be controlled; this never makes it callable. */
   controlOff?: boolean;
   initialPage?: 'home' | 'memory' | 'capabilities' | 'model' | 'voice' | 'channels' | 'wallpaper';
   beforeCloseRef: MutableRefObject<(() => Promise<boolean>) | null>;
@@ -43,14 +42,10 @@ type Support =
   | { state: 'failed' }
   | { state: 'ready'; ops: ReadonlySet<BotSettingsOp> };
 
-/** Re-read trailing edge: a chat full of replies changes the teammate row constantly. */
 const REFRESH_DELAY_MS = 400;
 
-/**
- * Teammate settings for a teammate on another computer. The pages are the local ones (`BotSettings`);
- * their reads and writes run on the teammate's computer. A computer that predates the settings host
- * keeps the generic form page.
- */
+const LazyBotWallpaperSettings = lazy(loadBotWallpaperSettings);
+
 export function RemoteTeammateSettings(props: Props) {
   const owner = getDataOwnerGeneration();
   return <RemoteTeammateSettingsContent key={`${owner.dataOwnerId}:${owner.generation}:${props.bot.deviceId}:${props.bot.id}`} {...props} />;
@@ -70,7 +65,6 @@ function RemoteTeammateSettingsContent(props: Props) {
   });
   const [support, setSupport] = useState<Support>({ state: 'checking' });
   const [attempt, setAttempt] = useState(0);
-  // Probe while the computer is reachable; going offline keeps what was already learned.
   useEffect(() => {
     if (!bot.online || showWallpaper) return;
     let cancelled = false;
@@ -78,15 +72,12 @@ function RemoteTeammateSettingsContent(props: Props) {
       try {
         if (!(await hostDeclaresBotSettings(bot.deviceId))) return !cancelled && setSupport({ state: 'unsupported' });
         const caps = await readBotSettingsCaps(bot.deviceId);
-        // Reconnecting re-probes; an unchanged answer keeps the open pages (and their drafts) as they are.
         if (!cancelled)
           setSupport((previous) =>
             previous.state === 'ready' && previous.ops.size === caps.ops.length && caps.ops.every((op) => previous.ops.has(op))
               ? previous
               : { state: 'ready', ops: new Set(caps.ops) });
       } catch (error) {
-        // An older host rejects the unknown action; anything else is a failed read the person can retry.
-        // Pages that are already open are never taken away by a failed re-probe.
         if (!cancelled)
           setSupport((previous) =>
             previous.state === 'ready'
@@ -117,12 +108,24 @@ function RemoteTeammateSettingsContent(props: Props) {
           backLabel={t('bots.settingsBack')}
           backProps={{ autoFocus: true }}
         />
-        <BotWallpaperSettings companionKey={wallpaperKey} />
+        <Suspense
+          fallback={
+            <div className="flex items-center justify-center py-8">
+              <Spinner
+                size={18}
+                className="text-[var(--text-tertiary)]"
+                role="status"
+                aria-label={t('ccAgent.common.loading')}
+              />
+            </div>
+          }
+        >
+          <LazyBotWallpaperSettings companionKey={wallpaperKey} />
+        </Suspense>
       </div>
     );
   }
 
-  // This entry is usable before the host advertises capabilities or returns a profile.
   const WallpaperIcon = botSettingsIcons.wallpaper;
   const wallpaperEntry = wallpaperKey ? (
     <SettingsDrawerScope>
@@ -135,7 +138,11 @@ function RemoteTeammateSettingsContent(props: Props) {
             : undefined}
           chevron
           autoFocus={restoreWallpaperFocus.current}
-          onFocus={() => { restoreWallpaperFocus.current = false; }}
+          onMouseEnter={preloadBotWallpaperSettings}
+          onFocus={() => {
+            restoreWallpaperFocus.current = false;
+            preloadBotWallpaperSettings();
+          }}
           onClick={() => setWallpaperOpen(true)}
         />
       </SettingsCard>
@@ -189,17 +196,14 @@ function RemoteSettingsPages({
   online.current = bot.online;
   const handle = useMemo<RemoteBotSettingsHandle>(
     () => createRemoteBotSettingsTarget({ deviceId: bot.deviceId, deviceName: bot.deviceName, botId: bot.id, ops, online: () => online.current }),
-    // The computer's display name is not identity: renaming it must not reload the open pages.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [bot.deviceId, bot.id, ops],
   );
   const profile = useSyncExternalStore(handle.profiles.subscribe, handle.profiles.get);
-  // A page this computer cannot serve falls back to the settings home.
   const initialPage = requestedPage === 'home' || handle.target.pages.has(requestedPage) ? requestedPage : 'home';
   const [status, setStatus] = useState<'loading' | 'ready' | 'failed' | 'gone'>('loading');
   const load = useCallback(() => {
     setStatus('loading');
-    // A profile already on screen is re-read (and yields to a write in flight), never replaced blindly.
     void (handle.profiles.get() ? handle.profiles.refresh() : handle.profiles.load()).then(
       () => setStatus('ready'),
       (error) => setStatus(extractIpcError(error)?.code === 'NOT_FOUND' ? 'gone' : 'failed'),
@@ -207,7 +211,6 @@ function RemoteSettingsPages({
   }, [handle]);
   useEffect(() => {
     if (bot.online) load();
-    // Reload on (re)connect; a profile that was already read stays on screen while offline.
   }, [handle, bot.online, load]);
 
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -257,7 +260,6 @@ function RemoteSettingsPages({
   return (
     <BotSettingsTargetContext.Provider value={handle.target}>
       <BotPronounProvider bot={profile as BotProfile}>
-        {/* The pages sit exactly where the local ones do; the offline note floats over their bottom edge so neither its appearance nor its absence moves anything. */}
         <div className="relative flex min-h-0 flex-1 flex-col">
           {!bot.online ? (
             <p role="status" className="absolute inset-x-0 bottom-0 z-raised border-t border-[var(--border-default)] bg-[var(--surface-elevated)] px-5 py-2 text-12 leading-5 text-[var(--text-secondary)]">

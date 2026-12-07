@@ -1,10 +1,3 @@
-/**
- * 端到端 RPC 测试:server(runFileService)与 client(FileServiceClient)
- * 经内存 PassThrough 管道直连,fs 操作落在 mkdtemp fixture 上——不 spawn
- * 进程、不走 SSH,但除传输外整条链路(codec / 分发 / scanner 安全层 /
- * 错误映射)与生产完全一致。
- */
-
 import { promises as fs } from 'node:fs';
 import { PassThrough } from 'node:stream';
 import { mkdtemp, mkdir, realpath, rm, symlink, writeFile as fsWriteFile, readFile as fsReadFile } from 'node:fs/promises';
@@ -18,7 +11,6 @@ import { runFileService } from '../server.js';
 import { FileServiceClient, type FileServiceStream } from '../client.js';
 import { FILE_SERVICE_SCHEMA_VERSION } from '../protocol.js';
 
-/** 把两条 PassThrough 包装成 client 侧的 FileServiceStream。 */
 function memoryStream(toServer: PassThrough, fromServer: PassThrough): FileServiceStream {
   return {
     write: (data) => void toServer.write(data),
@@ -71,9 +63,6 @@ describe('remote-file-service RPC end-to-end', () => {
     await rm(workdir, { recursive: true, force: true });
   });
 
-  // Unit: the SSH file owner uploads raw bytes. Existing chunk-read cases only
-  // cover transfers to a controller; a replaced or out-of-root source must
-  // not reach the presigned URL after an authorization delay.
   it('posts a pinned remote file directly to Slack and rejects a changed file or destination', async () => {
     const fetcher = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null));
     try {
@@ -103,10 +92,7 @@ describe('remote-file-service RPC end-to-end', () => {
     const names = entries.map((e) => e.name);
     expect(names).toContain('src');
     expect(names).toContain('README.md');
-    // 文件树不吃 VCS ignore(honorVcsIgnore: false):真实存在的目录要可见。
     expect(names).toContain('ignored-dir');
-    // 内置大目录默认隐藏(hideMetaFiles 与 showIgnoredDirs 是两个独立开关,
-    // 后者默认关 = 保持历史行为)。
     expect(names).not.toContain('node_modules');
     expect(entries[0]?.type).toBe('directory');
   });
@@ -124,11 +110,6 @@ describe('remote-file-service RPC end-to-end', () => {
     await expect(client.request('listDir', { workdir, includeIgnored: true, maxEntries: 1 })).rejects.toThrow('DIRECTORY_TOO_LARGE');
   });
 
-  // #10863: the RPC must preserve presentation versus transfer enumeration,
-  // including alias-relative paths. Unit tier; one real internal junction is
-  // the smallest input absent from existing list/read RPC coverage.
-  // #10882, unit RPC contract: optional target identity must reach the actual
-  // writer; direct scanner coverage alone cannot detect a dropped wire field.
   it('rejects stale link targets through RPC while accepting a fresh read target', async () => {
     await client.connect();
     const data = await client.request('readFile', { workdir, relPath: 'src/a.ts' });
@@ -209,14 +190,12 @@ describe('remote-file-service RPC end-to-end', () => {
 
   it('no rgPath: listAllFiles falls back to JS walk; search fails with RG_UNAVAILABLE', async () => {
     await client.connect();
-    // 文件名清单不依赖 rg:纯 JS 遍历 fallback,与文件树同一套 ignore 过滤。
     await fsWriteFile(path.join(workdir, 'ignored-dir', 'hidden.txt'), 'x\n', 'utf8');
     const listed = await client.request('listAllFiles', { workdir });
     expect(listed.truncated).toBe(false);
     expect(listed.files).toContain('README.md');
     expect(listed.files).toContain('src/a.ts');
     expect(listed.files.some((f) => f.startsWith('ignored-dir/'))).toBe(false);
-    // 内容搜索仍 rg-only:专属码(不与 BAD_REQUEST 混桶),renderer 映射友好文案。
     await expect(
       client.request('searchStart', { workdir, query: 'x', caseSensitive: false, maxMatches: 10 }),
     ).rejects.toMatchObject({ code: 'RG_UNAVAILABLE' });
@@ -224,7 +203,6 @@ describe('remote-file-service RPC end-to-end', () => {
 
   it('readFileChunk round-trips arbitrary (binary) files byte-exactly', async () => {
     await client.connect();
-    // 3MB 含 NUL 的模式数据:分片读不做二进制拦截、不做 2MiB 截断。
     const big = Buffer.alloc(3_000_000);
     for (let i = 0; i < big.length; i++) big[i] = i % 251;
     await fsWriteFile(path.join(workdir, 'big.bin'), big);
@@ -255,7 +233,6 @@ describe('remote-file-service RPC end-to-end', () => {
       }
     });
     await client.request('watchStart', { workdir });
-    // fs.watch 就绪与事件推送都是异步的;写文件后轮询等 coalesce 窗口飞完。
     await new Promise((r) => setTimeout(r, 100));
     await fsWriteFile(path.join(workdir, 'src', 'watched.ts'), 'x\n', 'utf8');
     await vi.waitFor(
@@ -267,7 +244,6 @@ describe('remote-file-service RPC end-to-end', () => {
     const evt = events.find((e) => e.relPath === 'src/watched.ts');
     expect(evt?.workdir).toBe(workdir);
     expect(['add', 'change']).toContain(evt?.type);
-    // 文件树不吃 VCS ignore:往 ignored-dir 写要有事件(目录可见,变化要能刷新)。
     events.length = 0;
     await fsWriteFile(path.join(workdir, 'ignored-dir', 'x.txt'), 'y\n', 'utf8');
     await vi.waitFor(
@@ -276,7 +252,6 @@ describe('remote-file-service RPC end-to-end', () => {
       },
       { timeout: 3000, interval: 50 },
     );
-    // 内置大目录屏蔽不受开关影响:往 node_modules 写不该有事件。
     events.length = 0;
     await fsWriteFile(path.join(workdir, 'node_modules', 'x.txt'), 'y\n', 'utf8');
     await new Promise((r) => setTimeout(r, 250));
@@ -298,10 +273,6 @@ describe('remote-file-service RPC end-to-end', () => {
   });
 });
 
-// Unit RPC contract for read-only outside-workdir access (statAbs / readFileChunkAbs):
-// exercises real PassThrough framing + absFile policy on mkdtemp fixtures, covering
-// ~ expansion, sensitive blocklist (literal + symlink escape), baseDir containment,
-// maxBytes enforcement, and regular-file-only reads.
 describe('remote-file-service statAbs & readFileChunkAbs (outside-workdir read-only)', () => {
   const supportsVerifiedRead = process.platform === 'linux' || process.platform === 'darwin';
   let rootDir: string;
@@ -325,7 +296,6 @@ describe('remote-file-service statAbs & readFileChunkAbs (outside-workdir read-o
     await fsWriteFile(path.join(outsideDir, 'report.txt'), 'outside content!', 'utf8');
     await fsWriteFile(path.join(outsideDir, 'sub', 'style.css'), 'body{}', 'utf8');
     await fsWriteFile(path.join(secretDir, 'id_ed25519'), 'PRIVATE KEY', 'utf8');
-    // Directory junctions work without elevated privileges on Windows as well as POSIX.
     await symlink(secretDir, path.join(outsideDir, 'sneaky-dir'), 'junction');
     await symlink(path.join(fakeHome, 'docs'), path.join(outsideDir, 'escape-dir'), 'junction');
 
@@ -462,14 +432,12 @@ describe('remote-file-service statAbs & readFileChunkAbs (outside-workdir read-o
       await expect(reading).rejects.toMatchObject({ code: 'FORBIDDEN' });
     }
 
-    // Sibling path outside baseDir
     await expect(
       client.request('statAbs', {
         absPath: path.join(fakeHome, 'docs', 'note.md'),
         baseDir: outsideDir,
       }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    // Symlink inside baseDir pointing outside baseDir
     await expect(
       client.request('statAbs', {
         absPath: path.join(outsideDir, 'escape-dir', 'note.md'),

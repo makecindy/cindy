@@ -1,0 +1,339 @@
+diff --git a/React/Base/RCTUtils.mm b/React/Base/RCTUtils.mm
+index 04f4e4ed391128bd47c61840caa65d46098117b4..55a008b60ab3447116b89ad53d20e456d4d81dec 100644
+--- a/React/Base/RCTUtils.mm
++++ b/React/Base/RCTUtils.mm
+@@ -1415,5 +1415,27 @@ RCT_EXTERN BOOL RCTValidateTypeOfViewCommandArgument(
+ 
+ BOOL RCTIsAppActive(void)
+ {
+-  return [RCTSharedApplication() applicationState] == UIApplicationStateActive;
++  if (RCTRunningInAppExtension()) {
++    return NO;
++  }
++  UIApplication *application = RCTSharedApplication();
++#if TARGET_OS_IOS
++  if (RCTIsSceneDelegateApp()) {
++    BOOL hasApplicationWindowScene = NO;
++    for (UIScene *scene in application.connectedScenes) {
++      if (![scene isKindOfClass:[UIWindowScene class]] ||
++          ![scene.session.role isEqualToString:UIWindowSceneSessionRoleApplication]) {
++        continue;
++      }
++      hasApplicationWindowScene = YES;
++      if (scene.activationState == UISceneActivationStateForegroundActive) {
++        return YES;
++      }
++    }
++    if (hasApplicationWindowScene) {
++      return NO;
++    }
++  }
++#endif
++  return [application applicationState] == UIApplicationStateActive;
+ }
+diff --git a/React/CoreModules/RCTAppState.mm b/React/CoreModules/RCTAppState.mm
+index 7ca35bfefefddea86f67ebc8b324550414118340..6e9a532d644618e0aa4f37bace668e5a152077f3 100644
+--- a/React/CoreModules/RCTAppState.mm
++++ b/React/CoreModules/RCTAppState.mm
+@@ -16,6 +16,61 @@
+ 
+ #import "CoreModulesPlugins.h"
+ 
++#if TARGET_OS_IOS
++static BOOL RCTIsApplicationWindowScene(id object)
++{
++  if (![object isKindOfClass:[UIWindowScene class]]) {
++    return NO;
++  }
++  UIWindowScene *windowScene = (UIWindowScene *)object;
++  return [windowScene.session.role isEqualToString:UIWindowSceneSessionRoleApplication];
++}
++
++static BOOL RCTHasOtherForegroundActiveApplicationScene(id excludedScene)
++{
++  for (UIScene *scene in RCTSharedApplication().connectedScenes) {
++    if (scene == excludedScene || !RCTIsApplicationWindowScene(scene)) {
++      continue;
++    }
++    if (scene.activationState == UISceneActivationStateForegroundActive) {
++      return YES;
++    }
++  }
++  return NO;
++}
++
++static BOOL RCTHasNonBackgroundApplicationWindowScene(void)
++{
++  for (UIScene *scene in RCTSharedApplication().connectedScenes) {
++    if (!RCTIsApplicationWindowScene(scene)) {
++      continue;
++    }
++    if (scene.activationState == UISceneActivationStateForegroundActive ||
++        scene.activationState == UISceneActivationStateForegroundInactive) {
++      return YES;
++    }
++  }
++  return NO;
++}
++
++static NSString *RCTAppStateForRemainingApplicationScenes(id backgroundedScene)
++{
++  BOOL hasForegroundInactive = NO;
++  for (UIScene *scene in RCTSharedApplication().connectedScenes) {
++    if (scene == backgroundedScene || !RCTIsApplicationWindowScene(scene)) {
++      continue;
++    }
++    if (scene.activationState == UISceneActivationStateForegroundActive) {
++      return @"active";
++    }
++    if (scene.activationState == UISceneActivationStateForegroundInactive) {
++      hasForegroundInactive = YES;
++    }
++  }
++  return hasForegroundInactive ? @"inactive" : @"background";
++}
++#endif
++
+ static NSString *RCTCurrentAppState()
+ {
+   static NSDictionary *states;
+@@ -32,6 +87,28 @@
+     return @"extension";
+   }
+ 
++#if TARGET_OS_IOS
++  if (RCTIsSceneDelegateApp()) {
++    BOOL hasApplicationWindowScene = NO;
++    BOOL hasForegroundInactive = NO;
++    for (UIScene *scene in RCTSharedApplication().connectedScenes) {
++      if (!RCTIsApplicationWindowScene(scene)) {
++        continue;
++      }
++      hasApplicationWindowScene = YES;
++      if (scene.activationState == UISceneActivationStateForegroundActive) {
++        return @"active";
++      }
++      if (scene.activationState == UISceneActivationStateForegroundInactive) {
++        hasForegroundInactive = YES;
++      }
++    }
++    if (hasApplicationWindowScene) {
++      return hasForegroundInactive ? @"inactive" : @"background";
++    }
++  }
++#endif
++
+   return states[@(RCTSharedApplication().applicationState)] ?: @"unknown";
+ }
+ 
+@@ -57,8 +134,10 @@ - (dispatch_queue_t)methodQueue
+ 
+ - (void)initialize
+ {
++  NSString *initialAppState = RCTCurrentAppState();
++  _lastKnownState = initialAppState;
+   _constants = facebook::react::typedConstants<JS::NativeAppState::Constants>({
+-      .initialAppState = RCTCurrentAppState(),
++      .initialAppState = initialAppState,
+   });
+ }
+ 
+@@ -81,13 +160,24 @@ - (void)initialize
+ 
+ - (void)startObserving
+ {
+-  for (NSString *name in @[
+-         UIApplicationDidBecomeActiveNotification,
+-         UIApplicationDidEnterBackgroundNotification,
+-         UIApplicationDidFinishLaunchingNotification,
+-         UIApplicationWillResignActiveNotification,
+-         UIApplicationWillEnterForegroundNotification
+-       ]) {
++  NSMutableArray<NSString *> *notifications = [@[
++    UIApplicationDidBecomeActiveNotification,
++    UIApplicationDidEnterBackgroundNotification,
++    UIApplicationDidFinishLaunchingNotification,
++    UIApplicationWillResignActiveNotification,
++    UIApplicationWillEnterForegroundNotification
++  ] mutableCopy];
++#if TARGET_OS_IOS
++  if (RCTIsSceneDelegateApp()) {
++    [notifications addObjectsFromArray:@[
++      UISceneDidActivateNotification,
++      UISceneWillDeactivateNotification,
++      UISceneDidEnterBackgroundNotification,
++      UISceneWillEnterForegroundNotification
++    ]];
++  }
++#endif
++  for (NSString *name in notifications) {
+     [[NSNotificationCenter defaultCenter] addObserver:self
+                                              selector:@selector(handleAppStateDidChange:)
+                                                  name:name
+@@ -114,13 +204,42 @@ - (void)handleMemoryWarning
+ 
+ - (void)handleAppStateDidChange:(NSNotification *)notification
+ {
++  NSString *name = notification.name;
++#if TARGET_OS_IOS
++  if ([name isEqualToString:UISceneDidActivateNotification] ||
++      [name isEqualToString:UISceneWillDeactivateNotification] ||
++      [name isEqualToString:UISceneDidEnterBackgroundNotification] ||
++      [name isEqualToString:UISceneWillEnterForegroundNotification]) {
++    if (!RCTIsApplicationWindowScene(notification.object)) {
++      return;
++    }
++  }
++#endif
++
+   NSString *newState;
+ 
+-  if ([notification.name isEqualToString:UIApplicationWillResignActiveNotification]) {
++  if ([name isEqualToString:UIApplicationWillResignActiveNotification]) {
+     newState = @"inactive";
+-  } else if ([notification.name isEqualToString:UIApplicationWillEnterForegroundNotification]) {
+-    newState = @"background";
+-  } else {
++  } else if ([name isEqualToString:UIApplicationWillEnterForegroundNotification]) {
++    newState = [RCTCurrentAppState() isEqualToString:@"active"] ? @"active" : @"background";
++  }
++#if TARGET_OS_IOS
++  else if ([name isEqualToString:UISceneWillDeactivateNotification]) {
++    newState = RCTHasOtherForegroundActiveApplicationScene(notification.object) ? @"active" : @"inactive";
++  } else if ([name isEqualToString:UISceneWillEnterForegroundNotification]) {
++    newState = [RCTCurrentAppState() isEqualToString:@"active"] ? @"active" : @"background";
++  } else if ([name isEqualToString:UISceneDidActivateNotification]) {
++    newState = RCTRunningInAppExtension() ? @"extension" : @"active";
++  } else if ([name isEqualToString:UISceneDidEnterBackgroundNotification]) {
++    newState = RCTAppStateForRemainingApplicationScenes(notification.object);
++  } else if ([name isEqualToString:UIApplicationDidBecomeActiveNotification]) {
++    newState = (!RCTRunningInAppExtension() &&
++                (!RCTIsSceneDelegateApp() || RCTHasNonBackgroundApplicationWindowScene()))
++        ? @"active"
++        : RCTCurrentAppState();
++  }
++#endif
++  else {
+     newState = RCTCurrentAppState();
+   }
+ 
+@@ -137,7 +256,9 @@ - (void)handleAppStateDidChange:(NSNotification *)notification
+  */
+ - (void)getCurrentAppState:(RCTResponseSenderBlock)callback error:(__unused RCTResponseSenderBlock)error
+ {
+-  callback(@[ @{@"app_state" : RCTCurrentAppState()} ]);
++  NSString *currentState = RCTCurrentAppState();
++  _lastKnownState = currentState;
++  callback(@[ @{@"app_state" : currentState} ]);
+ }
+ 
+ - (std::shared_ptr<facebook::react::TurboModule>)getTurboModule:
+diff --git a/React/CoreModules/RCTDeviceInfo.mm b/React/CoreModules/RCTDeviceInfo.mm
+index 1761214fc3bd7a85165bdc0118ce458a3023a7fb..b394352f0868fabb8ad4c84e936bcd02009a3edf 100644
+--- a/React/CoreModules/RCTDeviceInfo.mm
++++ b/React/CoreModules/RCTDeviceInfo.mm
+@@ -60,6 +60,52 @@ - (instancetype)initWithDimensionsProvider:(NSDictionary * (^)(void))dimensionsP
+   return self;
+ }
+ 
++- (void)_attachApplicationWindowObserverIfNeeded
++{
++  RCTAssertMainQueue();
++  UIWindow *window = RCTKeyWindow();
++  if (window == nil || window == _applicationWindow) {
++    return;
++  }
++  [_applicationWindow removeObserver:self forKeyPath:kFrameKeyPath];
++  _applicationWindow = window;
++  [_applicationWindow addObserver:self forKeyPath:kFrameKeyPath options:NSKeyValueObservingOptionNew context:nil];
++}
++
++#if TARGET_OS_IOS
++- (void)handleSceneOrWindowActivation:(NSNotification *)notification
++{
++  if ([notification.name isEqualToString:UISceneDidActivateNotification]) {
++    if (![notification.object isKindOfClass:[UIWindowScene class]]) {
++      return;
++    }
++    UIWindowScene *windowScene = (UIWindowScene *)notification.object;
++    if (![windowScene.session.role isEqualToString:UIWindowSceneSessionRoleApplication]) {
++      return;
++    }
++  } else if ([notification.name isEqualToString:UIWindowDidBecomeKeyNotification]) {
++    if (![notification.object isKindOfClass:[UIWindow class]]) {
++      return;
++    }
++    UIWindow *window = (UIWindow *)notification.object;
++    if (window.windowScene != nil &&
++        ![window.windowScene.session.role isEqualToString:UIWindowSceneSessionRoleApplication]) {
++      return;
++    }
++  }
++  __weak __typeof(self) weakSelf = self;
++  RCTExecuteOnMainQueue(^{
++    RCTDeviceInfo *strongSelf = weakSelf;
++    if (strongSelf == nil || strongSelf->_invalidated) {
++      return;
++    }
++    [strongSelf _attachApplicationWindowObserverIfNeeded];
++    [strongSelf interfaceOrientationDidChange];
++    [strongSelf _interfaceFrameDidChange];
++  });
++}
++#endif
++
+ - (void)observeValueForKeyPath:(NSString *)keyPath
+                       ofObject:(id)object
+                         change:(NSDictionary *)change
+@@ -114,6 +160,16 @@ - (void)initialize
+                                            selector:@selector(interfaceFrameDidChange)
+                                                name:UIDeviceOrientationDidChangeNotification
+                                              object:nil];
++
++  [[NSNotificationCenter defaultCenter] addObserver:self
++                                           selector:@selector(handleSceneOrWindowActivation:)
++                                               name:UISceneDidActivateNotification
++                                             object:nil];
++
++  [[NSNotificationCenter defaultCenter] addObserver:self
++                                           selector:@selector(handleSceneOrWindowActivation:)
++                                               name:UIWindowDidBecomeKeyNotification
++                                             object:nil];
+ #endif
+ 
+   // TODO T175901725 - Registering the RCTDeviceInfo module to the notification is a short-term fix to unblock 0.73
+@@ -163,9 +219,12 @@ - (void)_cleanupObservers
+   [[NSNotificationCenter defaultCenter] removeObserver:self name:RCTBridgeWillInvalidateModulesNotification object:nil];
+ 
+   [_applicationWindow removeObserver:self forKeyPath:kFrameKeyPath];
++  _applicationWindow = nil;
+ 
+ #if TARGET_OS_IOS
+   [[NSNotificationCenter defaultCenter] removeObserver:self name:UIDeviceOrientationDidChangeNotification object:nil];
++  [[NSNotificationCenter defaultCenter] removeObserver:self name:UISceneDidActivateNotification object:nil];
++  [[NSNotificationCenter defaultCenter] removeObserver:self name:UIWindowDidBecomeKeyNotification object:nil];
+ #endif
+ }
+ 
+@@ -269,6 +328,10 @@ - (void)didReceiveNewContentSizeMultiplier
+ 
+ - (void)interfaceOrientationDidChange
+ {
++  if (_invalidated) {
++    return;
++  }
++  [self _attachApplicationWindowObserverIfNeeded];
+   [self invalidateCachedConstants];
+ 
+ #if TARGET_OS_IOS && !TARGET_OS_MACCATALYST
+@@ -314,6 +377,10 @@ - (void)interfaceFrameDidChange
+ 
+ - (void)_interfaceFrameDidChange
+ {
++  if (_invalidated) {
++    return;
++  }
++  [self _attachApplicationWindowObserverIfNeeded];
+   [self invalidateCachedConstants];
+   NSDictionary *nextInterfaceDimensions = _constants[@"Dimensions"];
+ 

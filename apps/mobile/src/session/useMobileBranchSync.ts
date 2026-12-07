@@ -55,29 +55,20 @@ export interface MobileBranchSyncState {
   busy: boolean;
   unsupported: boolean;
   disabled: boolean;
-  /** Compact status line shown under branch name (ahead/behind/dirty). */
   details: string;
-  /** Action hint or live result/error message. */
   hint: string;
-  /** Non-empty when last sync produced an error or blocked notice. */
   error?: string;
-  /** Non-empty briefly after a successful sync. */
   resultNotice?: string;
   refresh: () => Promise<void>;
   sync: () => Promise<void>;
 }
 
-/**
- * Mobile branch sync hook (`worktree:branch-sync-status` + `worktree:sync-branch`),
- * matching desktop's bounded waitForResult + operationId continuation contract.
- */
 export function useMobileBranchSync(input: {
   invoke: DeviceInvoke;
   deviceId: string;
   baseRepo: string | null;
   branch: string;
   enabled: boolean;
-  /** Reconnect/presence generation token; changing it allows re-probing a host that previously rejected branch-sync channels. */
   connectionEpoch?: string | number;
 }): MobileBranchSyncState {
   const { invoke, deviceId, baseRepo, branch, enabled, connectionEpoch } = input;

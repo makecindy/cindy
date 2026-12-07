@@ -1,6 +1,5 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 
-/** Receipts deliberately retain no settings values or confirmation contents. */
 export interface SettingsOperationReceipt {
   operationId: string;
   domain: string;
@@ -26,11 +25,6 @@ interface Entry {
   receipt?: SettingsOperationReceipt;
 }
 
-/**
- * Process-local, bounded operation journal. IDs are issued by a read, not invented
- * by the model: absent/expired/restarted IDs can never accidentally replay a write.
- * These IDs are correlation only, NEVER evidence of human consent.
- */
 export class SettingsOperationJournal {
   private readonly entries = new Map<string, Entry>();
   private readonly key = randomBytes(32);
@@ -39,7 +33,6 @@ export class SettingsOperationJournal {
   issue(owner: string, caller: string, domain: string, revision: string): string {
     this.prune();
     if (this.entries.size >= this.capacity) {
-      // Never evict an in-flight write; callers can recover its real receipt.
       const removable = [...this.entries].find(([, entry]) => !entry.promise || entry.receipt);
       if (!removable) throw new HostSettingsError('BUSY');
       this.entries.delete(removable[0]);
@@ -67,8 +60,6 @@ export class SettingsOperationJournal {
     if (entry.receipt) return { ...entry.receipt };
     if (entry.promise) return entry.promise;
     entry.digest = digest;
-    // The first await happens after the promise has been registered, making
-    // concurrent same-ID calls converge on one confirmation and one write.
     entry.promise = Promise.resolve().then(args.perform).then((receipt) => {
       entry.receipt = { ...receipt };
       return { ...receipt };

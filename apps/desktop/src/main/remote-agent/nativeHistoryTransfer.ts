@@ -1,5 +1,3 @@
-/** Native history transport. Only the authenticated same-account host may call this API.
- * Copies are streamed in bounded chunks; source records are never modified or removed. */
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream, promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -118,7 +116,6 @@ export async function nativeHistoryDigest(file: string, range?: { start?: number
   return hash.digest('hex');
 }
 
-/** Reject a live Pi file which has already started recording a subsequent turn. */
 async function validatePiCheckpoint(file: string, assistantSha256: string): Promise<void> {
   const stream = createReadStream(file, { encoding: 'utf8' });
   const lines = createInterface({ input: stream, crlfDelay: Infinity });
@@ -150,7 +147,6 @@ export interface NativeHistoryStorage {
   restore(file: string, manifest: NativeHistoryManifest, workingDir: string, assertCurrent: () => void): Promise<string>;
 }
 
-/** Transfer handles are bound to the owner generation, device and task by the caller. */
 export function createNativeHistoryTransfer(root: string, storage: NativeHistoryStorage) {
   let creating = 0;
   const transfers = new Map<string, {
@@ -225,7 +221,6 @@ export function createNativeHistoryTransfer(root: string, storage: NativeHistory
           await fs.writeFile(file, '', { flag: 'wx', mode: 0o600 });
         }
         const prefix = checkpoint?.prefix;
-        // Only negotiate a tail when the source actually contains the exact saved prefix.
         const offset = prefix && prefix.bytes <= manifest.bytes
           && (prefix.bytes === manifest.bytes ? manifest.sha256 : await nativeHistoryDigest(file, { end: prefix.bytes - 1 })) === prefix.sha256
           ? prefix.bytes : 0;

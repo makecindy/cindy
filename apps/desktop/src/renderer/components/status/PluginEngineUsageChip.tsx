@@ -9,11 +9,18 @@ import {
   type PluginQuotaModelRef,
 } from '@cindy/maker-shared/plugin-engine-quota';
 import { quotaLevelFromRemaining, type QuotaLevel } from '@cindy/maker-shared/quota-level';
+import { computeWeightedQuotaPool, type WeightedQuotaPoolResult } from '@cindy/maker-shared/quota-pool-math';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
 import { formatCompactTimeUntilReset } from '@/lib/compactQuotaCountdown';
 import { attachCapacityNotesToCard, useSubscriptionCapacity } from '@/hooks/useSubscriptionCapacity';
+import { useSessionUsageMoney } from '@/hooks/useSessionUsageMoney';
+import { useSessionTokens } from '@/hooks/useSessionTokens';
+import { useUsageCostDetails } from '@/hooks/useUsageCostDetails';
+import { formatCompactTokens, formatTurnCostMoney } from '@/lib/usageFormat';
 import { handOffTabFromCard } from '@/lib/focusTraversal';
+import type { RegionalMoney } from '../../../shared/regionalMoney';
+import { pluginEngineProviderId } from '../../../shared/pluginEngines';
 import {
   registerStatusBarCard,
   STATUS_CARD_HOVER_CLOSE_GRACE_MS,
@@ -25,7 +32,12 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { QUOTA_TEXT_COLOR_CLASSES } from './QuotaBar';
 import { MixedBalanceHeader, mixedBalanceSections, mixedBalanceSegments } from './MixedBalanceCard';
 import type { RouteBalance } from '@/features/model-groups/relationGraph';
-import { QuotaHoverCard } from './QuotaHoverCard';
+import { QuotaHoverCard, type QuotaHoverCardSessionUsage } from './QuotaHoverCard';
+import {
+  CollapsibleUsageCostDetails,
+  useSessionQuotaInsights,
+  type SessionQuotaRoutingContext,
+} from './useSessionQuotaInsights';
 import { QuotaResetConfetti } from './QuotaResetConfetti';
 import { quotaFullCelebrations } from './quotaFullCelebrations';
 import {
@@ -79,38 +91,42 @@ function renderSegmentedLabel(segments: React.ReactNode[]): React.ReactNode {
   ));
 }
 
-/**
- * Task status-bar quota chip for plugin engines, visually and behaviorally aligned with
- * `TodaySpendChip` (compact countdown + "剩余 XX%", vertical dividers, per-percent alert tint,
- * minute/second boundary ticks, reset-pending ellipsis, reset rollup/confetti, and shared
- * status-bar hover card exclusivity).
- *
- * Mounted only for the visible task. Its React key includes the account device and engine.
- */
 export function PluginEngineUsageChip({
   engineKey,
+  providerId,
   name,
   deviceId,
   running,
   sessionId,
+  taskSessionId,
   hosted = false,
+  hostedForDeviceId,
   modelId,
   modelName,
   mixedBalance = null,
+  sessionInitialMoney = null,
+  sessionInitialCostUsd = null,
+  sessionInitialUsdApproximate = false,
+  sessionInitialTokens = null,
+  routingContext = null,
 }: {
-  /** 任务绑着路由、或这个引擎在本机有几个账号时，它成员的混合余额(任务视图读好交进来)：给了就写平均余额。 */
   mixedBalance?: RouteBalance | null;
   engineKey: string;
+  providerId?: string | null;
   name?: string;
   deviceId: string | null;
   running: boolean;
-  /** Original task id. A borrowed engine namespaces it by the calling computer. */
   sessionId?: string;
+  taskSessionId?: string;
   hosted?: boolean;
-  /** Active (or next-message) model id, used to pick the matching quota window group. */
+  hostedForDeviceId?: string;
   modelId?: string | null;
-  /** Display name of `modelId`, used when the plugin did not attach `models[]` to windows. */
   modelName?: string | null;
+  sessionInitialMoney?: RegionalMoney | null;
+  sessionInitialCostUsd?: number | null;
+  sessionInitialUsdApproximate?: boolean;
+  sessionInitialTokens?: number | null;
+  routingContext?: SessionQuotaRoutingContext | null;
 }) {
   const { t, i18n } = useTranslation();
   const mixed = mixedBalance && mixedBalance.left != null ? mixedBalance : null;
@@ -122,6 +138,7 @@ export function PluginEngineUsageChip({
     const owner = getDataOwnerGeneration();
     let active = true;
     let pending = false;
+    let retriedMissingUsage = false;
     let nextRead = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const check = async () => {
@@ -133,14 +150,23 @@ export function PluginEngineUsageChip({
         return;
       }
       pending = true;
-      const read = readPluginEngineUsage(owner, deviceId, engineKey, sessionId, hosted);
+      const task = sessionId ? {
+        sessionId,
+        ...(hosted ? { hosted: true as const, ...(!deviceId && hostedForDeviceId ? { hostedForDeviceId } : {}) } : {}),
+      } : undefined;
+      const read = readPluginEngineUsage(owner, deviceId, engineKey, task);
       const snapshot = await read.result;
       nextRead = read.freshUntil;
       pending = false;
       if (!active || !isDataOwnerGenerationCurrent(owner)) return;
       setNow(Date.now());
       setUsage(snapshot);
-      // One read after the nearest reset. An already elapsed window waits for a new user event.
+      if (deviceId && !snapshot && !retriedMissingUsage) {
+        retriedMissingUsage = true;
+        timer = setTimeout(check, Math.max(0, nextRead - Date.now()) + 1);
+        return;
+      }
+      if (snapshot) retriedMissingUsage = false;
       const resets =
         snapshot?.windows?.flatMap((row) =>
           row.resetsAt && row.resetsAt > Date.now() ? [row.resetsAt] : [],
@@ -163,7 +189,7 @@ export function PluginEngineUsageChip({
       window.removeEventListener('focus', check);
       document.removeEventListener('visibilitychange', check);
     };
-  }, [engineKey, deviceId, sessionId, hosted]);
+  }, [engineKey, deviceId, sessionId, hosted, hostedForDeviceId]);
 
   const wasRunning = useRef(running);
   useEffect(() => {
@@ -176,8 +202,6 @@ export function PluginEngineUsageChip({
     [modelId, modelName],
   );
 
-  // Align with TodaySpendChip: select this model's applicable windows in shortest-to-longest order
-  // (e.g. 5h | weekly), retaining windows inside the reset-pending grace period.
   const chipWindows = useMemo<PluginChipWindowSegment[]>(() => {
     if (!usage?.windows?.length) return [];
     const selected = selectPluginWindowsForModel(usage.windows, modelRef, now, {
@@ -219,7 +243,6 @@ export function PluginEngineUsageChip({
   const rollupB = useQuotaResetRollup(windowSlotB);
   const rollupC = useQuotaResetRollup(windowSlotC);
 
-  // Popover state & status-bar exclusivity, matching TodaySpendChip verbatim.
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [popoverPortalHost, setPopoverPortalHost] = useState<HTMLDivElement | null>(null);
   const openTimerRef = useRef<number | null>(null);
@@ -333,8 +356,11 @@ export function PluginEngineUsageChip({
     [clearCloseTimer, clearOpenTimer],
   );
 
-  // Minute / final-minute second tick cadence aligned with TodaySpendChip.
-  const resetsAtSignature = chipWindows.map((window) => window.resetsAtMs ?? 'na').join(',');
+  const mixedRecoveryAtMs = mixed?.pool?.recovery.nextWave?.atMs ?? null;
+  const resetsAtSignature = [
+    ...chipWindows.map((window) => window.resetsAtMs ?? 'na'),
+    ...(mixedRecoveryAtMs !== null ? [mixedRecoveryAtMs] : []),
+  ].join(',');
   const chipResetsAtMsList = useMemo(
     () =>
       resetsAtSignature === ''
@@ -351,20 +377,67 @@ export function PluginEngineUsageChip({
     return () => window.clearTimeout(timer);
   }, [chipResetsAtMsList, popoverOpen, now]);
 
-  // Nudge refresh while any window is inside the reset-pending window.
   const hasPendingResetWindow = chipWindows.some((window) => window.resetPending);
   useEffect(() => {
     if (!hasPendingResetWindow) return;
     refresh.current();
   }, [hasPendingResetWindow, now]);
 
+  const quotaProviderId = pluginEngineProviderId(engineKey);
   const capacityEstimates = useSubscriptionCapacity({
-    providerId: `acp-plugin:${engineKey}`,
+    providerId: quotaProviderId,
     sessionId,
     enabled: popoverOpen && !deviceId && !hosted && !mixed,
   });
 
-  // Confetti burst on full recovery, matching TodaySpendChip.
+  const visibleTaskSessionId = popoverOpen ? taskSessionId : undefined;
+  const sessionUsage = useSessionUsageMoney(
+    visibleTaskSessionId,
+    sessionInitialMoney,
+    sessionInitialCostUsd,
+    sessionInitialUsdApproximate,
+  );
+  const sessionTokens = useSessionTokens(visibleTaskSessionId, sessionInitialTokens);
+  const usageDetails = useUsageCostDetails(taskSessionId, popoverOpen);
+  const costDetails = usageDetails?.rows;
+  const { routingInfo, switchNotice, consumptionSummary, sessionTokenTotal, latestTurnUsage } = useSessionQuotaInsights({
+    sessionId: taskSessionId,
+    enabled: popoverOpen,
+    routingContext,
+    currentProviderId: providerId ?? quotaProviderId,
+    currentProviderName: name || null,
+    currentModelId: modelId,
+    currentModelName: modelName,
+    costDetails,
+    recordedTaskTokens: usageDetails?.recordedTaskTokens,
+    sessionUsage: taskSessionId ? sessionUsage : null,
+    sessionTokens: taskSessionId ? sessionTokens : null,
+  });
+  const quotaCardSessionUsage = useMemo<QuotaHoverCardSessionUsage | null>(() => {
+    if (!taskSessionId) return null;
+    const { actualMoney, estimatedValueMoney, totalMoney, actualAmounts, estimatedAmounts } = sessionUsage;
+    const positiveTokens =
+      typeof sessionTokenTotal === 'number' && Number.isFinite(sessionTokenTotal) && sessionTokenTotal > 0
+        ? Math.floor(sessionTokenTotal)
+        : null;
+    if (!actualMoney?.amount && !estimatedValueMoney?.amount && positiveTokens === null) {
+      return null;
+    }
+    const formatAmounts = (amounts: RegionalMoney[] | undefined, fallback: RegionalMoney) =>
+      (amounts?.length ? amounts : [fallback]).map((money) => formatTurnCostMoney(money)).join(' + ');
+    return {
+      costText: totalMoney?.amount ? formatTurnCostMoney(totalMoney) : null,
+      tokensText: positiveTokens !== null ? formatCompactTokens(positiveTokens) : null,
+      costIsEstimate:
+        totalMoney?.kind === 'value-estimate' ||
+        Boolean(!actualMoney?.amount && estimatedValueMoney?.amount),
+      ...(actualMoney?.amount ? { actualCostText: formatAmounts(actualAmounts, actualMoney) } : {}),
+      ...(estimatedValueMoney?.amount
+        ? { estimatedValueText: formatAmounts(estimatedAmounts, estimatedValueMoney) }
+        : {}),
+    };
+  }, [taskSessionId, sessionUsage, sessionTokenTotal]);
+
   const chipRef = useRef<HTMLDivElement | null>(null);
   const segmentElsRef = useRef<Record<string, HTMLSpanElement | null>>({});
   const celebrationProvider = JSON.stringify([deviceId ?? 'local', engineKey]);
@@ -442,9 +515,8 @@ export function PluginEngineUsageChip({
           </span>,
         ]
       : [];
-  // 路由或有几个账号的引擎：只写成员的平均余额，这一个账号各窗口的数不写(哪个快用完由路由去换)。
   const chipSegments = mixed
-    ? mixedBalanceSegments(mixed, t)
+    ? mixedBalanceSegments(mixed, t, now)
     : windowSegments.length > 0
       ? windowSegments
       : balanceSegments.length > 0
@@ -452,7 +524,6 @@ export function PluginEngineUsageChip({
         : [t('quotaCard.resetPending')];
 
   const title = name || t('quotaCard.usageTitle');
-  // 混合余额时卡片最上面是路由一共剩多少，下面仍是正在用的这个引擎账号各窗口的余额。
   const baseAccount = pluginEngineUsageAccount(usage, {
     title: mixed ? t('modelGroups.balance.current') : title,
     now,
@@ -464,6 +535,29 @@ export function PluginEngineUsageChip({
   const account = !deviceId && !hosted && !mixed
     ? attachCapacityNotesToCard(baseAccount, capacityEstimates, i18n.language, t)
     : baseAccount;
+
+  let singleAccountPool: WeightedQuotaPoolResult | null = null;
+  if (!mixed && usage.windows?.length) {
+    const computed = computeWeightedQuotaPool(
+      [
+        {
+          id: engineKey,
+          name: title,
+          family: `acp-plugin:${engineKey}`,
+          capacity: capacityEstimates,
+          usage: { plugin: usage },
+          model: modelRef ?? { id: null },
+        },
+      ],
+      now,
+    );
+    if (
+      computed.shortThrottled
+      || (computed.usableNowPercent !== null && computed.usableNowPercent <= 50 && computed.recovery.waves.length > 0)
+    ) {
+      singleAccountPool = computed;
+    }
+  }
 
   const buttonClass = cn(
     'inline-flex h-5 shrink-0 items-center',
@@ -573,9 +667,32 @@ export function PluginEngineUsageChip({
           }}
           className="w-auto max-w-[calc(100vw-16px)] border-0 bg-transparent p-0 shadow-none"
         >
-          <QuotaHoverCard account={account} nowMs={now}
-            header={mixed ? <MixedBalanceHeader balance={mixed} t={t} nowMs={now} /> : undefined}
-            sections={mixed ? mixedBalanceSections(mixed, t) : undefined} />
+          <QuotaHoverCard
+            account={account}
+            pool={singleAccountPool}
+            nowMs={now}
+            routingInfo={routingInfo}
+            switchNotice={switchNotice}
+            consumptionSummary={consumptionSummary}
+            sessionUsage={quotaCardSessionUsage}
+            turnUsage={taskSessionId ? latestTurnUsage : null}
+            header={
+              mixed ? (
+                <MixedBalanceHeader
+                  balance={mixed}
+                  t={t}
+                  nowMs={now}
+                  isSmartRoute={Boolean(routingInfo)}
+                  strategyLabel={routingInfo?.strategyLabel ?? null}
+                />
+              ) : undefined
+            }
+            sections={mixed ? mixedBalanceSections(mixed, t) : undefined}
+          >
+            {taskSessionId && costDetails?.length ? (
+              <CollapsibleUsageCostDetails rows={costDetails} />
+            ) : null}
+          </QuotaHoverCard>
         </PopoverContent>
       </Popover>
       {confettiBurst && (

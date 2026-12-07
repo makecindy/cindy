@@ -33,7 +33,6 @@ export default {
       await page.getByRole('dialog').waitFor();
       target = page.getByRole('dialog').getByRole('checkbox').first();
     }
-    // 用键盘 Tab 聚焦,才会命中 :focus-visible。
     for (let i = 0; i < 12 && !(await target.evaluate((el) => el === document.activeElement)); i += 1) {
       await page.keyboard.press('Tab');
     }
@@ -41,7 +40,6 @@ export default {
     const result = await target.evaluate((el) => {
       const computed = getComputedStyle(el);
       const rect = el.getBoundingClientRect();
-      // 外侧焦点圈向外扩 2px;inset 焦点圈画在元素内部。
       const spread = computed.boxShadow.includes('inset') ? 0 : 2;
       const ring = { left: rect.left - spread, top: rect.top - spread, right: rect.right + spread, bottom: rect.bottom + spread };
       const clippedBy = [];
@@ -58,10 +56,8 @@ export default {
       return { outline: computed.outlineStyle, shadow: computed.boxShadow, focusVisible: el.matches(':focus-visible'), clippedBy };
     });
     assert.equal(result.focusVisible, true);
-    // globals.css 压掉 outline;焦点只能由 box-shadow 焦点圈画出来(DESIGN.md §14.2)。
     assert.equal(result.outline, 'none');
     assert.notEqual(result.shadow, 'none', 'keyboard focus draws a ring');
-    // 焦点圈要完整可见:不被任何 overflow 祖先裁掉。
     assert.deepEqual(result.clippedBy, [], 'focus ring is not clipped by an overflow ancestor');
   },
 };
