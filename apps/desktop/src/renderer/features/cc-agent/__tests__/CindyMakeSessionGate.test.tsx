@@ -35,7 +35,10 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   getDeviceSessions: () => state.remote,
   getDeviceName: () => 'Host',
   addSessionDetail: (_device: string, row: (typeof state.remote)[number]) => { state.remote = [row]; },
-  captureSessionRead: () => Object.assign(() => state.readCurrent, { mergeActivity: (value: unknown) => value }),
+  readSessionDetail: async (_device: string, _id: string, load: () => Promise<unknown>) => ({
+    value: await load(),
+    isCurrent: Object.assign(() => state.readCurrent, { mergeActivity: (value: unknown) => value }),
+  }),
 } }));
 vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: {
   subscribe: (listener: () => void) => {

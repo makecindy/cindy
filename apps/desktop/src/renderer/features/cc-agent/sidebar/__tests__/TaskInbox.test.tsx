@@ -7,7 +7,7 @@ vi.mock('react-i18next', async (original) => ({
   ...await original<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (s: string) => s, i18n: { language: 'en' } }),
 }));
-import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { remoteProjectAliases } from '@/features/device-link/remoteProjectAliases';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
@@ -1130,27 +1130,80 @@ describe('clearing Pending', () => {
   );
 
   it.each([
-    ['before', 'before'], ['before', 'after'], ['during', 'before'], ['during', 'after'],
-  ] as const)('fences a detail started %s the write and returned %s its receipt', async (start, finish) => {
-    const row = task('worker', { snoozedUntil: null, snoozedAt: null });
+    ['before', 'before', 'old detail'], ['before', 'after', 'old detail'],
+    ['during', 'before', 'old detail'], ['during', 'after', 'old detail'],
+    ['during', 'before', 'wake'], ['during', 'after', 'wake'],
+    ['during', 'after', 'matching'], ['during', 'after', 'archived'],
+    ['during', 'after', 'not found'], ['during', 'after', 'failed read'],
+    ['during', 'after', 'reconnect'], ['during', 'after', 'newer push'], ['during', 'after', 'account change'],
+  ] as const)('reconciles a detail started %s the write and returned %s its receipt (%s)', async (start, finish, outcome) => {
+    const awake = { snoozedUntil: null, snoozedAt: null };
+    const row = task('worker', awake);
     const saved = { snoozedUntil: '2026-12-06T10:00:00.000Z', snoozedAt: '2026-12-06T09:00:00.000Z' };
     remoteProjectsStore.setDeviceSessions('studio', 'Studio', [row]);
-    const read = () => remoteProjectsStore.captureSessionRead('studio', row.id);
-    const older = start === 'before' ? read() : null;
-    const reply = Promise.withResolvers<typeof saved>();
-    patchMeta.mockImplementationOnce(() => reply.promise);
-    const { result } = renderHook(() => useSessionSnooze(remoteProjectsStore.getDeviceSessions('studio')[0]));
-    let write!: Promise<void>;
-    act(() => { write = result.current.snooze(saved.snoozedUntil); });
-    const detail = older ?? read();
-    const publishDetail = () => {
-      if (detail()) remoteProjectsStore.mergeDeviceSessions('studio', 'Studio', [detail.mergeActivity(row)]);
-    };
-    if (finish === 'before') act(publishDetail);
-    await act(async () => { reply.resolve(saved); await write; });
-    if (finish === 'after') act(publishDetail);
-    expect(remoteProjectsStore.getDeviceSessions('studio')[0]).toMatchObject(saved);
-    expect(read()()).toBe(true);
+    const mirror = () => remoteProjectsStore.getDeviceSessions('studio')[0];
+    const detail = Promise.withResolvers<Session>();
+    const confirmation = Promise.withResolvers<Session>();
+    const invoke = vi.fn<() => Promise<Session>>()
+      .mockReturnValueOnce(detail.promise).mockReturnValueOnce(confirmation.promise);
+    const { dataOwnerId, generation } = getDataOwnerGeneration();
+    vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+    try {
+      const read = () => remoteProjectsStore.readSessionDetail('studio', row.id);
+      const older = start === 'before' ? read() : null;
+      const reply = Promise.withResolvers<typeof saved>();
+      patchMeta.mockImplementationOnce(() => reply.promise);
+      const { result } = renderHook(() => useSessionSnooze(mirror()));
+      let write!: Promise<void>;
+      act(() => { write = result.current.snooze(saved.snoozedUntil); });
+      const reading = older ?? read();
+      const finishRead = () => act(async () => {
+        if (outcome === 'failed read' || outcome === 'not found') {
+          const error = outcome === 'not found' ? '[NOT_FOUND] Task not found' : '[NOT_CONNECTED] Unavailable';
+          detail.reject(new Error(error));
+          await expect(reading).rejects.toThrow(error);
+          return;
+        }
+        detail.resolve({
+          ...row, ...(outcome === 'matching' ? saved : awake),
+          status: outcome === 'archived' ? 'archived' : 'active', title: 'overlapping detail title',
+        });
+        const { isCurrent } = await reading;
+        expect(isCurrent()).toBe(false);
+      });
+      if (finish === 'before') {
+        await finishRead();
+        expect(invoke).toHaveBeenCalledTimes(1);
+      }
+      await act(async () => { reply.resolve(saved); await write; });
+      expect(mirror()).toMatchObject(saved);
+      if (outcome === 'reconnect') {
+        remoteProjectsStore.markDeviceDisconnected('studio');
+        remoteProjectsStore.setDeviceSessions('studio', 'Studio', [row]);
+      }
+      if (outcome === 'newer push') remoteProjectsStore.applyPatch('studio', row.id, awake);
+      if (outcome === 'account change') setDataOwnerGeneration('another-owner');
+      if (finish === 'after') await finishRead();
+      const conflict = ['old detail', 'wake', 'archived', 'not found'].includes(outcome);
+      expect(invoke).toHaveBeenCalledTimes(conflict ? 2 : 1);
+      if (conflict) {
+        expect(mirror()).toMatchObject({ ...saved, title: row.title, status: 'active' });
+        await act(async () => {
+          if (outcome === 'not found') confirmation.reject(new Error('[NOT_FOUND] Task not found'));
+          else confirmation.resolve({ ...row, ...(outcome === 'old detail' ? saved : awake),
+            status: outcome === 'archived' ? 'archived' : 'active' });
+        });
+      }
+      if (outcome === 'not found') expect(mirror()).toBeUndefined();
+      else expect(mirror()).toMatchObject({
+        ...(['wake', 'archived', 'reconnect', 'newer push'].includes(outcome) ? awake : saved),
+        title: row.title, status: outcome === 'archived' ? 'archived' : 'active',
+      });
+      expect(remoteProjectsStore.captureSessionRead('studio', row.id)()).toBe(true);
+    } finally {
+      if (outcome === 'account change') setDataOwnerGeneration(dataOwnerId, generation);
+      vi.unstubAllGlobals();
+    }
   });
 
   it.each([

@@ -10,7 +10,6 @@ import {
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
-import type { Session } from '@/lib/ccAgent.types';
 import type { ConversationSearchJump } from '../../../shared/conversationSearchJump';
 
 import { CCAgentSessionView } from './CCAgentSessionView';
@@ -65,10 +64,8 @@ export function RemoteWorkerSessionPane({
         setState('failed');
         return;
       }
-      const isReadCurrent = remoteProjectsStore.captureSessionRead(deviceId, remoteSessionId);
-      const value = (await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:sessions:get', [
-        remoteSessionId,
-      ])) as Session | null;
+      const { value, isCurrent: isReadCurrent } =
+        await remoteProjectsStore.readSessionDetail(deviceId, remoteSessionId);
       if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
       if (!value || value.id !== remoteSessionId) throw new Error('Remote worker task not found');
       if (isReadCurrent()) {

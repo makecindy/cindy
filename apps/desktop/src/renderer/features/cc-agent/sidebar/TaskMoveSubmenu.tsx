@@ -49,10 +49,8 @@ async function performRemoteTaskProjectMove(session: Session, workingDir: string
     });
   if (!isDataOwnerGenerationCurrent(owner)) return;
   if (result.projectMove?.sessionId !== session.id) throw new Error('MIGRATION_FAILED');
-  const valid = remoteProjectsStore.captureSessionRead(device, session.id);
-  const row = (await window.electronAPI.deviceLink.invoke(device, 'local-db:sessions:get', [
-    session.id,
-  ])) as Session;
+  const { value: row, isCurrent: valid } =
+    await remoteProjectsStore.readSessionDetail(device, session.id);
   if (!isDataOwnerGenerationCurrent(owner) || !valid()) return;
   if (row?.id !== session.id) throw new Error('MIGRATION_FAILED');
   remoteProjectsStore.mergeDeviceSessions(

@@ -12,9 +12,10 @@ const mocks = vi.hoisted(() => ({
   store: {
     getSessionDeviceId: vi.fn<(id: string) => string | undefined>(() => undefined),
     pinSessionOrigin: vi.fn(),
-    captureSessionRead: vi.fn(() =>
-      Object.assign(() => true, { mergeActivity: (session: unknown) => session }),
-    ),
+    readSessionDetail: vi.fn(async (device: string, id: string) => ({
+      value: await mocks.invoke(device, 'local-db:sessions:get', [id]),
+      isCurrent: Object.assign(() => true, { mergeActivity: (session: unknown) => session }),
+    })),
     getDeviceSessions: vi.fn<() => Array<{ id: string }>>(() => []),
     getDeviceName: vi.fn(() => 'Mac mini'),
     mergeDeviceSessions: vi.fn(),

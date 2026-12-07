@@ -25,8 +25,8 @@ export async function confirmSessionOrigin(sessionId: string, deviceId: string, 
   if (existing) return remember(existing);
 
   const needsLocalCheck = !getStickySessionDeviceId(sessionId);
-  const current = remoteProjectsStore.captureSessionRead(deviceId, sessionId);
-  const row = await getSessionOnDevice(sessionId, deviceId);
+  const { value: row, isCurrent: current } = await remoteProjectsStore.readSessionDetail(
+    deviceId, sessionId, () => getSessionOnDevice(sessionId, deviceId));
   check();
   if (row?.id === sessionId && needsLocalCheck) {
     const [local] = await resolveReferences([sessionId]);

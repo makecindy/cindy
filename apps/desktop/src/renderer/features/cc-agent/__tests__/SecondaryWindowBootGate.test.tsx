@@ -61,7 +61,10 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   remoteProjectsStore: {
     getDeviceList: () => [{ deviceId: 'device-remote', deviceName: 'Remote Mac' }],
     getDeviceName: () => 'Host',
-    captureSessionRead: () => Object.assign(() => true, { mergeActivity: (row: unknown) => row }),
+    readSessionDetail: async (_device: string, _id: string, load: () => Promise<unknown>) => ({
+      value: await load(),
+      isCurrent: Object.assign(() => true, { mergeActivity: (row: unknown) => row }),
+    }),
     getDeviceSessions: mocks.getVisibleMergedRemoteSessions,
     getVisibleMergedRemoteSessions: mocks.getVisibleMergedRemoteSessions,
     pinSessionOrigin: vi.fn(),
