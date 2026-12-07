@@ -301,8 +301,9 @@ function OrcaDispatchLine({ tasks, hostSessionId, messageClientId }: {
   const targets = resolveOrcaDispatchTargets(tasks, workers);
   const named = targets.flatMap(target => target.title ? [{ ...target, title: target.title }] : []);
   const unnamed = targets.length - named.length;
-  const canExpand = targets.length > ORCA_DISPATCH_NAME_LIMIT;
+  const canExpand = named.length > ORCA_DISPATCH_NAME_LIMIT;
   const visible = expanded ? named : named.slice(0, ORCA_DISPATCH_NAME_LIMIT);
+  const showUnnamed = unnamed > 0 && (!canExpand || expanded);
   const buttonLabel = expanded ? t('chat.botStartedTasks.orcaCollapse') : t('chat.botStartedTasks.orcaMore', { count: targets.length });
   return (
     <div className="flex min-w-0 items-baseline gap-1.5 text-13 leading-5 text-[var(--text-secondary)]" data-testid="orca-dispatch-line">
@@ -312,8 +313,7 @@ function OrcaDispatchLine({ tasks, hostSessionId, messageClientId }: {
         <span id={id}>
           {visible.map(({ key, title, sessionId }, index) => {
             const canOpen = hostSessionId && sessionId && navigationMode !== 'sidebar-embedded';
-            return <span key={key}>
-              {index > 0 && t('chat.botStartedTasks.orcaSeparator')}
+            return <span key={key} className="inline-block whitespace-nowrap">
               {canOpen ? <button type="button" data-split-pane-route-action=""
                 className={cn('font-medium text-[var(--text-primary)] hover:underline', CHAT_FOCUS_CLASS)}
                 title={title} aria-label={t('chat.botStartedTasks.open', { title })}
@@ -322,9 +322,10 @@ function OrcaDispatchLine({ tasks, hostSessionId, messageClientId }: {
               </button> : <span title={title} className="font-medium text-[var(--text-primary)]">
                 {truncateOrcaDispatchName(title)}
               </span>}
+              {index < visible.length - 1 && t('chat.botStartedTasks.orcaSeparator')}
             </span>;
           })}
-          {unnamed > 0 && <>{visible.length > 0 && t('chat.botStartedTasks.orcaAnd')}{t('chat.botStartedTasks.orcaUnnamed', { count: unnamed })}</>}
+          {showUnnamed && <>{visible.length > 0 && t('chat.botStartedTasks.orcaAnd')}{t('chat.botStartedTasks.orcaUnnamed', { count: unnamed })}</>}
         </span>
         {canExpand && <> <button type="button" aria-expanded={expanded} aria-controls={id} aria-label={buttonLabel}
           onClick={() => setExpanded(value => !value)}
@@ -337,10 +338,6 @@ function OrcaDispatchLine({ tasks, hostSessionId, messageClientId }: {
   );
 }
 
-/**
- * Foot of the reply bubble that started the tasks: one line per task, "↳ Started <task> ›", read as
- * the reply's last sentence rather than a separate card (owner's pick, 2026-11-10).
- */
 export function BotStartedTasksFooter({ tasks, hostSessionId, messageClientId }: { tasks: readonly BotStartedTask[]; hostSessionId?: string; messageClientId?: string }) {
   if (tasks.length === 0 || isSharedTaskPeer(getStickySessionDeviceId(hostSessionId) ?? '')) return null;
   const workers = tasks.filter(task => task.orcaDispatch);

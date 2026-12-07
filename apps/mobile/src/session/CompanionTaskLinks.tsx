@@ -90,6 +90,7 @@ type TaskNavigation = {
   orcaWorkers?: readonly OrcaDispatchWorkerRef[];
   hostDeviceId?: string;
   onOpenSession?: (id: string) => void;
+  onOpenOrcaWorker?: (sessionId: string) => void;
   onOpenSessionLink?: (url: string) => void;
 };
 
@@ -142,7 +143,7 @@ function StartedTaskRow({ task, standalone, hostDeviceId, onOpenSession, onOpenS
   );
 }
 
-function OrcaDispatchLine({ tasks, orcaWorkers, hostDeviceId, messageKey, onOpenSession, onOpenSessionLink }: TaskNavigation & {
+function OrcaDispatchLine({ tasks, orcaWorkers, hostDeviceId, messageKey, onOpenSession, onOpenOrcaWorker, onOpenSessionLink }: TaskNavigation & {
   tasks: readonly MobileBotStartedTask[]; messageKey?: string;
 }) {
   const { t } = useTranslation();
@@ -155,7 +156,9 @@ function OrcaDispatchLine({ tasks, orcaWorkers, hostDeviceId, messageKey, onOpen
   const targets = resolveOrcaDispatchTargets(tasks, orcaWorkers ?? []);
   const named = targets.flatMap(target => target.title ? [{ ...target, title: target.title }] : []);
   const unnamed = targets.length - named.length;
+  const canExpand = named.length > ORCA_DISPATCH_NAME_LIMIT;
   const visible = expanded ? named : named.slice(0, ORCA_DISPATCH_NAME_LIMIT);
+  const showUnnamed = unnamed > 0 && (!canExpand || expanded);
   const buttonLabel = expanded ? t('message.botStartedTasks.orcaCollapse') : t('message.botStartedTasks.orcaMore', { count: targets.length });
   return (
     <View testID="companion.orcaDispatchLine" style={styles.orcaLine}>
@@ -163,20 +166,21 @@ function OrcaDispatchLine({ tasks, orcaWorkers, hostDeviceId, messageKey, onOpen
       <Text style={styles.orcaSentence}>
         {t('message.botStartedTasks.orcaHandedTo')}{' '}
         {visible.map(({ key, title, sessionId }, index) => {
-          const open = sessionId && (parseSessionDeepLinkUrl(sessionId) ? onOpenSessionLink : onOpenSession);
+          const open = sessionId && (parseSessionDeepLinkUrl(sessionId) ? onOpenSessionLink
+            : (orcaWorkers?.some(worker => worker.sessionId === sessionId) ? onOpenOrcaWorker ?? onOpenSession : onOpenSession));
           return <Text key={key}>
-            {index > 0 && t('message.botStartedTasks.orcaSeparator')}
             <Text style={styles.orcaWorkerName}
               accessibilityRole={open ? 'link' : undefined}
               accessibilityLabel={open ? t('message.botStartedTasks.open', { title }) : title}
               onPress={open && sessionId ? () => open(sessionId) : undefined}>
               {truncateOrcaDispatchName(title)}
             </Text>
+            {index < visible.length - 1 && ('\u2060' + t('message.botStartedTasks.orcaSeparator'))}
           </Text>;
         })}
-        {unnamed > 0 && <>{visible.length > 0 && t('message.botStartedTasks.orcaAnd')}{t('message.botStartedTasks.orcaUnnamed', { count: unnamed })}</>}
-        {targets.length > ORCA_DISPATCH_NAME_LIMIT && <> <Text accessibilityRole="button" accessibilityLabel={buttonLabel}
-          accessibilityState={{ expanded }} onPress={toggleExpanded}>
+        {showUnnamed && <>{visible.length > 0 && t('message.botStartedTasks.orcaAnd')}{t('message.botStartedTasks.orcaUnnamed', { count: unnamed })}</>}
+        {canExpand && <> <Text accessibilityRole="button" accessibilityLabel={buttonLabel}
+          accessibilityState={{ expanded }} aria-expanded={expanded} onPress={toggleExpanded}>
           {buttonLabel}{!expanded && ' ›'}
         </Text></>}
       </Text>

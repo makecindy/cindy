@@ -456,7 +456,6 @@ export interface OrcaDispatchTask {
   title: string | null;
   created: boolean;
   orcaDispatch: true;
-  /** send/interrupt echo the argument, which may be a Worker ID instead of a session ID. */
   orcaWorkerRef?: true;
 }
 
@@ -477,7 +476,6 @@ function confirmedBatchTasks(values: unknown, single = false): OrcaDispatchTask[
   });
 }
 
-/** Exact paired result only. A batch error can still contain successful individual handoffs. */
 export function projectOrcaDispatchReceipt(call: { tool: OrcaDispatchTool; input: unknown }, content: unknown): OrcaDispatchEvidence | undefined {
   const receipt = unwrapOrcaReceipt(content);
   if (!receipt) return;
@@ -501,7 +499,6 @@ export function projectOrcaDispatchReceipt(call: { tool: OrcaDispatchTool; input
   }] };
 }
 
-/** Consume in call order; a lookup can only complete a batch started earlier in this turn. */
 export function collectOrcaDispatchEvidence(
   evidence: OrcaDispatchEvidence | undefined, pending: Set<string>,
 ): readonly OrcaDispatchTask[] {

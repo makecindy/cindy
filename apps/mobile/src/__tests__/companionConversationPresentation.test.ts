@@ -373,8 +373,6 @@ it('attaches send_to_session receipts directly on ordinary task timelines and pr
   ]);
 });
 
-// Unit regression: use the same durable rows as the ordinary session timeline.
-// A missing ID match must not use the adjacent tool preview as a receipt.
 it('keeps dispatch input cards separate from confirmed Orca receipts', () => {
   const call = (i: number, toolName: string, input = {}, mcpToolName?: string) =>
     row(`t${i}`, 'tool_use', { toolName, input, toolUseId: `call-${i}`, mcpToolName });
@@ -414,7 +412,6 @@ it('keeps dispatch input cards separate from confirmed Orca receipts', () => {
 });
 
 
-// Unit: a trusted nested MCP error and an in-turn wait can both yield confirmed workers.
 it('adds known successes from a batch error and its same-turn wait, never from a later turn', () => {
   const call = (n: number, name: string, input = {}) =>
     row(`t${n}`, 'tool_use', { toolName: `mcp:cindy_orca:${name}`, input, toolUseId: `t${n}` });

@@ -890,8 +890,6 @@ describe('buildRenderItems — key stability', () => {
       .filter((item) => item.type === 'bot_started_tasks')).toHaveLength(1);
   });
 
-  // Unit regression: a reply can claim a dispatch, but only a paired Orca tool
-  // receipt belongs in its footer. A mixed batch must not hide the successful item.
   it('attaches only proven Orca dispatches to the reply for their own turn', () => {
     const ok = (id: string) => JSON.stringify({ ok: true, target_session_id: id, target_title: 'Worker · ' + id });
     const messages = [
@@ -930,7 +928,6 @@ describe('buildRenderItems — key stability', () => {
     expect(dispatches(true)).toEqual([]);
   });
 
-  // Unit: drive the timeline with the actual host batch error/lookup shapes.
   it('keeps confirmed batch items from errors and matches late items only in the same turn', () => {
     const item = (id: string, initial_task_state = 'queued') => ({
       status: 'created', worker_session_id: id, initial_task_state,

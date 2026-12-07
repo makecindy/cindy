@@ -364,7 +364,6 @@ export function normalizeRemoteMessages(
       const orcaDispatchEvidence = dispatchTool && identity.toolUseId
         ? projectOrcaDispatchReceipt(dispatchTool, toolResultPairing.rawResultsByToolUseId?.get(identity.toolUseId))
         : undefined;
-      // The collapsed card shows the requested task, not evidence of delivery.
       const dispatchCard = buildOrcaDispatchCard(dispatchTool?.tool ?? tool.toolName, dispatchTool?.input ?? tool.input);
       if (dispatchCard) {
         result.push({

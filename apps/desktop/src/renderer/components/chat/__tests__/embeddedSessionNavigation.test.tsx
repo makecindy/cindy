@@ -205,8 +205,6 @@ describe('sidebar-embedded session navigation boundary', () => {
     }
   });
 
-  // Unit: the production footer collapses by message, opens the Lead's Worker route,
-  // and does not read historical identifiers out as names.
   it('renders a compact Orca sentence and expands to the remaining names', () => {
     workerProjection.workers = [{ workerId: 'worker-id', sessionId: 'worker-session', role: 'test', label: 'tester' }];
     const long = 'a-very-long-developer-name-that-should-be-shortened';
@@ -231,15 +229,20 @@ describe('sidebar-embedded session navigation boundary', () => {
       expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/receipt-lead?worker=worker-session');
       expect(screen.queryByTestId('bot-started-task-status')).toBeNull();
 
+      view.rerender(<BotStartedTasksFooter tasks={[...named, extra[1]]} hostSessionId="receipt-lead" messageClientId="receipt-message" />);
+      expect(line.textContent).toContain('chat.botStartedTasks.orcaUnnamed');
+      expect(line.querySelector('[aria-expanded]')).toBeNull();
+
       view.rerender(footer(true));
       expect(line.textContent).not.toContain('private-unresolved-id');
-      expect(line.textContent).toContain('chat.botStartedTasks.orcaUnnamed');
+      expect(line.textContent).not.toContain('chat.botStartedTasks.orcaUnnamed');
       const toggle = line.querySelector<HTMLButtonElement>('[aria-expanded]')!;
       expect(toggle.getAttribute('aria-expanded')).toBe('false');
       expect(screen.queryByText('designer')).toBeNull();
       fireEvent.click(toggle);
       expect(toggle.getAttribute('aria-expanded')).toBe('true');
       expect(screen.getByText('designer')).toBeTruthy();
+      expect(line.textContent).toContain('chat.botStartedTasks.orcaUnnamed');
       fireEvent.click(toggle);
       expect(toggle.getAttribute('aria-expanded')).toBe('false');
       expect(screen.queryByText('designer')).toBeNull();
@@ -248,8 +251,6 @@ describe('sidebar-embedded session navigation boundary', () => {
     }
   });
 
-  // Review of d7d084eac8: the standalone chip is one button whose aria-label names the action,
-  // which hides the state inside it from screen readers. The state must describe the button.
   it('describes a started-task chip button with its live state for screen readers', () => {
     const sessionId = `chip-status-${Math.random().toString(36).slice(2, 8)}`;
     try {
