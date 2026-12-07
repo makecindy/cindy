@@ -169,7 +169,7 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
       return fetch(cloudBase + '/signed-file', init);
     }, attachmentStage),
     deliverClaimed: async () => assert.fail('read claimed room work'), readDelivery: async () => false,
-    changed() {}, log: { warn() {} },
+    changed() {}, accountPreferenceChanged() {}, log: { warn() {} },
   });
   t.after(() => runtime.dispose(true));
   await runtime.refresh();
