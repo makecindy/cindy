@@ -44,6 +44,7 @@ import {
 } from '@cindy/maker-shared';
 
 import { createId } from '@paralleldrive/cuid2';
+import { isSuccessfulClaudeDoneEventData as sharedIsSuccessfulClaudeDoneEventData } from '@cindy/maker-shared/agent-done-status';
 import type {
   assistantSamplingSettlements,
   PendingSamplingSettlement,
@@ -737,10 +738,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
    * 半截工作当成已收口。
    */
   function isSuccessfulClaudeDoneEventData(data: unknown): boolean {
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
-    const done = data as { silentStop?: unknown; is_error?: unknown };
-    if (done.silentStop === true) return false;
-    return done.is_error !== true;
+    return sharedIsSuccessfulClaudeDoneEventData(data);
   }
 
   /**

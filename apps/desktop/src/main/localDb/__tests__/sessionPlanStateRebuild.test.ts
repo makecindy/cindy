@@ -92,7 +92,7 @@ describe('rebuildSessionPlanStateFromLedger', () => {
       );
   }
 
-  type Snapshot = { turnId: string; plan: Array<{ step: string; status: string }>; state: string };
+  type Snapshot = { turnId: string; plan: Array<{ step: string; status: string }>; state: string; consumed?: boolean };
 
   function snapshotOf(sessionId: string): Snapshot | null {
     const raw = sqlite
@@ -282,5 +282,24 @@ describe('rebuildSessionPlanStateFromLedger', () => {
     const snapshot = snapshotOf(sessionId);
     expect(snapshot?.turnId).toBe('todo-done');
     expect(snapshot?.state).toBe('interrupted');
+  });
+
+  it('已消费的 sealed 快照不被重建复活,新计划照常覆盖', async () => {
+    insertSession('s1');
+    insertPlanRow({ sessionId: 's1', toolUseId: 'todo-1', toolName: 'TodoWrite', steps: [{ step: '已完成项', status: 'completed' }], createdAt: 100 });
+    await rebuildSessionPlanStateFromLedger('s1');
+    // 模拟 accept 后消费:sealed 快照转消费印记(空计划、保留 turnId)
+    sqlite
+      .prepare("UPDATE sessions SET codex_plan_json = ? WHERE id = 's1'")
+      .run(JSON.stringify({ turnId: 'todo-1', plan: [], state: 'sealed', consumed: true }));
+    await rebuildSessionPlanStateFromLedger('s1');
+    const consumed = snapshotOf('s1');
+    expect(consumed?.consumed).toBe(true);
+    expect(consumed?.plan).toEqual([]);
+    // 新计划(新 turnId)照常覆盖消费印记
+    insertPlanRow({ sessionId: 's1', toolUseId: 'todo-2', toolName: 'TodoWrite', steps: [{ step: '新任务', status: 'pending' }], createdAt: 200 });
+    await rebuildSessionPlanStateFromLedger('s1');
+    expect(snapshotOf('s1')?.turnId).toBe('todo-2');
+    expect(snapshotOf('s1')?.consumed).toBeUndefined();
   });
 });

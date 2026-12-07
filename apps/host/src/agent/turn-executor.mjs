@@ -40,6 +40,7 @@ import { eq } from 'drizzle-orm';
 import { isPiPromptRpcTimeoutError } from '../../../desktop/src/shared/inputError.ts';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { isTerminalTurnErrorEvent } from '../../../desktop/src/main/maker-ipc/sessionTurnActivityTracker.ts';
+import { isSuccessfulClaudeDoneEventData } from '@cindy/maker-shared/agent-done-status';
 import { noteClaudeSessionTurnState } from '../../../desktop/src/main/maker-host/claude-session-background-activity.ts';
 import { syncBackgroundCommandWork } from '../../../desktop/src/main/maker-host/claude-background-command-work-sync.ts';
 import { clearPendingTurnChangeSets, finalizeTurnChangeSet, noteTurnDiffEvent } from '../../../desktop/src/main/turn-change-set/store.ts';
@@ -309,8 +310,21 @@ export function createTurnExecutor(deps) {
         if (event && isTerminalTurnErrorEvent(event)) autoResumeStepDeps()?.autoResumeBookkeeping.discardReplacementProvenByProviderEvent(sessionId);
       }
     }
-    if (error) history.persistCodexPlanOnTerminalError(sessionId);
-    else if (event) history.persistCodexPlanOnDone(sessionId, event.data);
+    if (error) {
+      history.persistCodexPlanOnTerminalError(sessionId);
+      // codex 快照之外的会话级计划快照同语义:失败轮把 interrupted 印上去,
+      // 全部完成的收口提醒不丢(desktop sessionEventTerminal 同款分支)。
+      if (turn.dbKind === 'pi') history.persistSessionPlanOnTerminalError(sessionId);
+      else if (turn.dbKind === 'cc') history.persistSessionPlanOnTurnEnd(sessionId, false);
+    } else if (event) {
+      history.persistCodexPlanOnDone(sessionId, event.data);
+      if (event.type === 'done') {
+        if (turn.dbKind === 'pi') history.persistSessionPlanOnDone(sessionId, event.data);
+        else if (turn.dbKind === 'cc') {
+          history.persistSessionPlanOnTurnEnd(sessionId, isSuccessfulClaudeDoneEventData(event.data));
+        }
+      }
+    }
     history.preserveTurnPersistStateForBackground(sessionId);
     history.resetTurnPersistState(sessionId);
     turn.settlement = history.drain().then(async () => {
@@ -1203,7 +1217,11 @@ export function createTurnExecutor(deps) {
       if (!shouldReconcileSessionPlan(row?.agentKind ?? null, isCindyTodoWriteEnabled())) return null;
       const snapshot = await behindDurableWrites(id, `plan-reconcile-read:${id}`, () => readCodexPlanState(id));
       if (!snapshot) return null;
-      if (snapshot.state === 'sealed') return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };
+      if (snapshot.state === 'sealed') {
+        // 已被接受的派发消费过的完成提醒不再重复(review P2)。
+        if (snapshot.consumed) return null;
+        return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };
+      }
       const openSteps = snapshot.plan.filter(item => item.status !== 'completed').map(item => item.step);
       if (openSteps.length === 0 && snapshot.state !== 'interrupted') return null;
       return { note: buildPlanReconcileNote({ openSteps, totalSteps: snapshot.plan.length }) };

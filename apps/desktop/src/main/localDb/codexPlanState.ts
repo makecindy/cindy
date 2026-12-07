@@ -16,6 +16,12 @@ export interface CodexPlanStateSnapshot {
   turnId: string;
   plan: CodexPlanEntry[];
   state: CodexPlanLifecycle;
+  /**
+   * 完成提醒章已被接受的派发消费过。保留内容而非清空快照,是为了让账本重建的
+   * 同行守卫(state !== 'active')能识别「这一行的提醒已经给过」,删除/rewind
+   * 重放时不再复活重复提醒;新计划(新 turnId)照常覆盖。
+   */
+  consumed?: boolean;
 }
 
 function snapshotJson(snapshot: CodexPlanStateSnapshot): string {
@@ -397,14 +403,38 @@ export async function clearSealedCodexPlanState(
   turnId: string,
 ): Promise<void> {
   const db = getDbClient().drizzle;
+  // 消费不置空:置空会让删除/rewind 触发的账本重建把这份完成计划重放回快照,
+  // 已给过的提醒反复复活。写成 consumed 标记,重建守卫(同 turnId 且非 active)
+  // 命中后原样保留;读侧看到 consumed 的 sealed 直接跳过。
+  const [snapshot] = await db
+    .select({ planJson: sessions.codexPlanJson })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+  if (typeof snapshot?.planJson !== 'string') return;
+  let parsed: CodexPlanStateSnapshot;
+  try {
+    const candidate = JSON.parse(snapshot.planJson) as Partial<CodexPlanStateSnapshot>;
+    if (
+      candidate.turnId !== turnId ||
+      candidate.state !== 'sealed' ||
+      !Array.isArray(candidate.plan)
+    ) {
+      return;
+    }
+    parsed = { turnId: candidate.turnId, plan: candidate.plan as CodexPlanEntry[], state: 'sealed', consumed: true };
+  } catch {
+    return;
+  }
   await db
     .update(sessions)
-    .set({ codexPlanJson: null })
+    .set({ codexPlanJson: snapshotJson(parsed) })
     .where(
       and(
         eq(sessions.id, sessionId),
         samePlanTurn(turnId),
         sql`json_extract(${sessions.codexPlanJson}, '$.state') = 'sealed'`,
+        sql`json_extract(${sessions.codexPlanJson}, '$.consumed') IS NOT 1`,
       ),
     );
 }

@@ -15,6 +15,7 @@
     "./app-icons": "./src/appIcons.ts",
     "./agent-input-projection": "./src/agentInputProjection.ts",
     "./auto-review-intent": "./src/autoReviewIntent.ts",
+    "./agent-done-status": "./src/agentDoneStatus.ts",
     "./agent-task": "./src/agentTask.ts",
     "./bot-template-preset": "./src/botTemplatePreset.ts",
     "./branding": "./src/branding.ts",

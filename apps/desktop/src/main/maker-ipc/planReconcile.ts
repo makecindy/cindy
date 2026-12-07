@@ -203,6 +203,8 @@ export async function resolveSessionPlanReconcileDecision(
   const snapshot = await readCodexPlanState(sessionId);
   if (snapshot) {
     if (snapshot.state === 'sealed') {
+      // 已被接受的派发消费过的完成提醒不再重复(review P2)。
+      if (snapshot.consumed) return null;
       return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };
     }
     const openSteps = snapshot.plan

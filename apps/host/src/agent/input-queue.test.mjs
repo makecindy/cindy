@@ -2428,7 +2428,7 @@ test('restart restores a paused durable queue and deduplicates accepted input', 
       PRIMARY KEY(session_id, client_id));
       CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots(session_id TEXT PRIMARY KEY,
       payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER,
+      CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER, codex_plan_json TEXT,
       provider_id TEXT);
       INSERT OR IGNORE INTO sessions(id) VALUES ('durable')`);
     setCurrentDbClient({ drizzle: drizzle(sqlite) }, 'isolated-test');
@@ -2509,7 +2509,7 @@ test('startup auto-resume unlocks unpaused pre-restart queue on Host while prese
       PRIMARY KEY(session_id, client_id));
       CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots(session_id TEXT PRIMARY KEY,
       payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER,
+      CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER, codex_plan_json TEXT,
       provider_id TEXT);
       INSERT OR IGNORE INTO sessions(id) VALUES ('unpaused'), ('user-stopped')`);
     setCurrentDbClient({ drizzle: drizzle(sqlite) }, 'isolated-test');
@@ -8781,7 +8781,7 @@ function durableHold(t) {
   const sqlite = new Database(path.join(root, 'queue.sqlite'));
   sqlite.exec(`CREATE TABLE IF NOT EXISTS messages(client_id TEXT, session_id TEXT, PRIMARY KEY(session_id, client_id));
     CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots(session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER, provider_id TEXT);
+    CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER, codex_plan_json TEXT, provider_id TEXT);
     INSERT OR IGNORE INTO sessions(id) VALUES ('held')`);
   setCurrentDbClient({ drizzle: drizzle(sqlite) }, 'isolated-test');
   t.after(() => { clearCurrentDbClient(); sqlite.close(); rmSync(root, { recursive: true, force: true }); });
