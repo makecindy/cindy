@@ -6,21 +6,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { Tooltip } from '@/components/ui/tooltip';
 import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { CompanionCloudSnapshot, CompanionTransferTarget } from '../../../../shared/companionCloud';
 
 const h = vi.hoisted(() => ({
-  owner: { dataOwnerId: 'test-owner', generation: 0 },
   navigate: vi.fn(),
   toast: vi.fn(),
   realAttachments: false,
   ensureLoaded: vi.fn(async (): Promise<Array<{ id: string; status: string }>> => []),
   profiles: [] as Array<{ id: string; status: string; sessions?: Array<{ id: string; role: string }> }>,
   devices: [{ deviceId: 'tablet', name: 'Tablet', isSelf: false }],
-}));
-vi.mock('@/contexts/dataOwnerGeneration', () => ({
-  getDataOwnerGeneration: () => h.owner,
-  isDataOwnerGenerationCurrent: (owner: unknown) => owner === h.owner,
-  isDataOwnerPushCurrent: () => true,
 }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => h.navigate }));
 vi.mock('react-i18next', async original => ({
@@ -69,7 +64,7 @@ const snapshot = (home: string | null, enabled = true): CompanionCloudSnapshot =
 
 beforeEach(() => {
   h.realAttachments = false;
-  h.owner = { dataOwnerId: 'test-owner', generation: h.owner.generation + 1 };
+  setDataOwnerGeneration('test-owner');
   for (const fn of Object.values(maker)) fn.mockReset();
   maker.chatDisplayCache.mockResolvedValue(null);
   maker.onCompanionCloudChanged.mockImplementation(() => () => undefined);
@@ -233,7 +228,7 @@ describe('CloudCompanionOfflineView', () => {
     let resolve!: (value: unknown) => void;
     maker.repairCompanionProfile.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
     fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.repair.reload' }));
-    h.owner = { dataOwnerId: 'other', generation: h.owner.generation + 1 };
+    setDataOwnerGeneration('other');
     await act(async () => resolve({ ok: true, draft: { token: 'obsolete', fields: [{ field: 'identitySource', source: 'private old account text', maxLength: 12000 }] } }));
     expect(screen.queryByDisplayValue('private old account text')).toBeNull();
     expect(h.navigate).not.toHaveBeenCalled();
@@ -342,7 +337,7 @@ describe('CloudCompanionOfflineView', () => {
       expect(statPath).toHaveBeenCalledExactlyOnceWith(filePath);
       expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(2);
       await fs.unlink(reopened);
-      h.owner = { ...h.owner, generation: h.owner.generation + 1 };
+      setDataOwnerGeneration(getDataOwnerGeneration().dataOwnerId);
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'report.html' })); });
       expect(openFileInBrowser).toHaveBeenCalledTimes(1);
       expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(2);
@@ -470,6 +465,80 @@ describe('CloudCompanionOfflineView', () => {
     } finally {
       cleanup();
       await Promise.allSettled([...maker.getCompanionAttachment.mock.results, ...action.mock.results].map(result => result.value));
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each(([
+    ['chat.media.copyImage', 'copyMediaToClipboard'],
+    ['chat.media.revealImage', 'showItemInFolder'],
+    ['chat.media.saveAs', 'saveMediaAs'],
+  ] as const).flatMap(([label, method]) => [
+    [label, 'current', method],
+    [label, 'changed', method],
+  ] as const))('resolves the paged companion image for %s under a %s owner generation', async (label, owner, method) => {
+    h.realAttachments = true;
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-companion-gallery-'));
+    const firstPath = path.join(directory, 'cat.png');
+    const secondPath = path.join(directory, 'dog.png');
+    const freshPath = path.join(directory, 'restaged.png');
+    const url = (filePath: string) => 'xdt-file://local/?path=' + encodeURIComponent(filePath);
+    const first = { ...imageAttachment, url: url(firstPath) };
+    const second = { ...imageAttachment, id: 'media-2', name: 'dog.png', url: url(secondPath) };
+    const statPath = vi.fn(async (filePath: string) => ({ kind: await fs.stat(filePath).then(() => 'file', () => 'missing') }));
+    const action = vi.fn(async (_params: { url?: string; filePath?: string }) => ({ success: true, canceled: true }));
+    Object.assign(window.electronAPI, { fsBrowse: { statPath }, [method]: action });
+    maker.getCompanionTranscript.mockResolvedValue({ messages: [{
+      id: 'gallery', seq: '1', role: 'user', text: '', createdAt: 1,
+      attachments: [first, second].map(({ id, name }) => ({ mediaId: id, name })),
+    }] });
+    maker.getCompanionAttachment.mockImplementation(async (_bot: string, mediaId: string) => mediaId === first.id ? first : second);
+    const previewImage = (src: string) => waitFor(() => {
+      const image = document.querySelector<HTMLImageElement>('[data-lightbox-layer] img');
+      expect(image?.getAttribute('src')).toContain(src);
+      return image!;
+    });
+    try {
+      await Promise.all([fs.writeFile(firstPath, 'cat'), fs.writeFile(secondPath, 'dog')]);
+      renderView();
+      const thumbnail = await screen.findByAltText(first.name);
+      await screen.findByAltText(second.name);
+      fireEvent.load(thumbnail);
+      fireEvent.click(thumbnail);
+      fireEvent.load(await previewImage(first.url));
+      fireEvent.keyDown(document, { key: 'ArrowRight' });
+      const preview = await previewImage(second.url);
+      fireEvent.load(preview);
+      expect(statPath).toHaveBeenCalledExactlyOnceWith(firstPath);
+      expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(2);
+      statPath.mockClear();
+      maker.getCompanionAttachment.mockClear();
+      await fs.unlink(secondPath);
+      maker.getCompanionAttachment.mockImplementation(async (_bot: string, mediaId: string) => {
+        if (mediaId !== second.id) throw new Error('Wrong gallery attachment');
+        await fs.writeFile(freshPath, 'restaged dog');
+        return { ...second, url: url(freshPath) };
+      });
+
+      if (owner === 'changed') setDataOwnerGeneration(getDataOwnerGeneration().dataOwnerId);
+      expect(preview.isConnected).toBe(true);
+      fireEvent.contextMenu(preview, { clientX: 23, clientY: 25 });
+      const item = await screen.findByRole('menuitem', { name: label });
+      await act(async () => { fireEvent.click(item); });
+      if (owner === 'changed') {
+        expect(action).not.toHaveBeenCalled();
+        expect(statPath).not.toHaveBeenCalled();
+        expect(maker.getCompanionAttachment).not.toHaveBeenCalled();
+      } else {
+        await waitFor(() => expect(action).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(
+          method === 'saveMediaAs' ? { url: url(freshPath) } : { filePath: freshPath },
+        )));
+        expect(statPath).toHaveBeenCalledExactlyOnceWith(secondPath);
+        expect(maker.getCompanionAttachment).toHaveBeenCalledExactlyOnceWith('mia', second.id);
+      }
+    } finally {
+      cleanup();
+      await Promise.allSettled([...statPath.mock.results, ...maker.getCompanionAttachment.mock.results, ...action.mock.results].map(result => result.value));
       await fs.rm(directory, { recursive: true, force: true });
     }
   });
@@ -618,7 +687,7 @@ describe('CloudCompanionOfflineView', () => {
     fireEvent.click(screen.getByText('bots.cloud.continueHere'));
     fireEvent.click(await screen.findByRole('button', { name: 'bots.cloud.localCindyConflictAction' }));
     if (boundary === 'unmount') view.unmount();
-    else h.owner = { dataOwnerId: 'next-owner', generation: h.owner.generation + 1 };
+    else setDataOwnerGeneration('next-owner');
     await act(async () => finish([{ id: 'local-orphan', status: 'active' }]));
     expect(h.navigate).not.toHaveBeenCalled();
   });

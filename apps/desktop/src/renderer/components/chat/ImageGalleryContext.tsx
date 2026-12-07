@@ -12,6 +12,7 @@ import { previewSourceName } from '@cindy/maker-shared/attachment-preview';
 /** 会话画廊里的一张图:src 为渲染所用 URL(标注图 = 烧录图)。 */
 export interface GalleryImage {
   src: string;
+  resolveActionSource?: (src: string) => Promise<string>;
   /**
    * Optional stable identity for images rendered outside the host DOM, such as
    * plugin card iframe images. It disambiguates repeated URLs when opening the

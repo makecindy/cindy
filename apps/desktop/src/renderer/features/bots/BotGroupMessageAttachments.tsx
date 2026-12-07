@@ -3,7 +3,7 @@ import {
   type AttachmentCollectionItem,
 } from '@/components/chat/AttachmentCollection';
 import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
-import { ImageGalleryContext } from '@/components/chat/ImageGalleryContext';
+import { ImageGalleryContext, type GalleryImage } from '@/components/chat/ImageGalleryContext';
 /**
  * 群聊消息的附件（docs/product-rules/bot-group-chat.md §3.1），主群时间线与 Thread 共用。
  *
@@ -100,9 +100,11 @@ export function BotGroupMessageAttachments({
   };
   const gallery = rows
     .flatMap((row) => (row.kind === 'picture' ? [row.slot] : row.slots))
-    .flatMap((slot) =>
-      slot.kind === 'image' ? [{ src: slot.url, galleryId: slot.attachment.id }] : [],
-    );
+    .flatMap((slot): GalleryImage[] => slot.kind === 'image' ? [{
+      src: slot.url,
+      galleryId: slot.attachment.id,
+      resolveActionSource: resolveAttachmentImage && ((src) => resolveAttachmentImage(slot.attachment, src)),
+    }] : []);
   const collection: AttachmentCollectionItem[] = rows
     .flatMap((row) => (row.kind === 'picture' ? [row.slot] : row.slots))
     .flatMap((slot): AttachmentCollectionItem[] =>

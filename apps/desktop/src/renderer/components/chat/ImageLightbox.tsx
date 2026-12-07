@@ -1230,11 +1230,13 @@ function ImageLightboxContent({
   }
 
   const actionCancelled = () => !mountedRef.current || isClosingRef.current;
-  const resolveActionSrc = resolveOpeningSource && index === gallery.start && currentSrc === src
+  const resolveSource = currentItem.resolveActionSource
+    ?? (index === gallery.start && currentSrc === src ? resolveOpeningSource : undefined);
+  const resolveActionSrc = resolveSource
     ? async () => {
         if (actionCancelled()) return undefined;
         try {
-          const resolved = await resolveOpeningSource();
+          const resolved = await resolveSource(currentSrc);
           return actionCancelled() ? undefined : resolved;
         } catch (error) {
           if (!actionCancelled()) throw error;
