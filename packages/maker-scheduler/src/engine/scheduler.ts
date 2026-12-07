@@ -666,14 +666,6 @@ export class Scheduler extends EventEmitter {
     void release.then(forget, forget);
   }
 
-  private async awaitPendingResidentReleases(scheduleId: string): Promise<void> {
-    for (;;) {
-      const pending = this.residentReleasePending.get(scheduleId);
-      if (!pending || pending.size === 0) return;
-      await Promise.all([...pending].map((release) => release.catch(() => undefined)));
-    }
-  }
-
   private async ensureResidentExecutorForFire(
     schedule: Schedule,
     outerSignal: AbortSignal,
@@ -685,7 +677,11 @@ export class Scheduler extends EventEmitter {
     if (this.stopRequested) {
       throw new Error('Resident executor ensure rejected: scheduler stop has begun');
     }
-    await this.awaitPendingResidentReleases(schedule.id);
+    for (;;) {
+      const pendingReleases = this.residentReleasePending.get(schedule.id);
+      if (!pendingReleases || pendingReleases.size === 0) break;
+      await Promise.all([...pendingReleases].map((release) => release.catch(() => undefined)));
+    }
     if (this.stopRequested) {
       throw new Error('Resident executor ensure rejected: scheduler stop has begun');
     }

@@ -12972,6 +12972,37 @@ describe('resident lifecycle (持续运行)', () => {
     await h.scheduler.stop();
   });
 
+  it('r39 守卫：没有待决释放时，执行体准入必须在同一同步回合内调用钩子', async () => {
+    const clock = new FakeClock();
+    let hookCalls = 0;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        hookCalls += 1;
+      },
+      releaseResidentExecutor: async () => {},
+      runnerImpl: async () => ({ sessionId: 'sess-r39' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create({
+      ...residentInput,
+      recurring: true,
+      expireAt: clock.now() + 10_000,
+    });
+    expect(hookCalls).toBeGreaterThanOrEqual(0);
+    const baseline = hookCalls;
+    const admission = (
+      h.scheduler as unknown as {
+        ensureResidentExecutorQuiet: (target: typeof s, options?: { budgetMs?: number }) => Promise<void>;
+      }
+    ).ensureResidentExecutorQuiet(s, { budgetMs: 5_000 });
+    const callsInSameTurn = hookCalls - baseline;
+    await admission;
+    expect(callsInSameTurn).toBe(1);
+    expect(hookCalls - baseline).toBe(1);
+    await h.scheduler.stop();
+  });
+
   it('r32 守卫：过期收口不得抢走手动强投正在使用的执行体', async () => {
     const clock = new FakeClock();
     const order: string[] = [];
