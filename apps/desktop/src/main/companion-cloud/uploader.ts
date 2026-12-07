@@ -236,7 +236,7 @@ export function createCompanionUploader(deps: {
     const customReview = blocked.has(reviewKey) ? localValues.find(row => row.key === reviewKey && row.customReview) : undefined;
     const reason = entry?.automationRestoreIssues?.[reviewKey];
     const reviewSource = customReview && (reason === 'retired-review' || reason === 'configuration')
-      ? await readCompanionRestoreSnapshot(deps.api, deps.store, actorId, reviewKey) : undefined;
+      ? await readCompanionRestoreSnapshot(deps.api, deps.store, actorId, reviewKey, options.requireAll === true) : undefined;
     const sourceConfig = (reviewSource?.source?.value as { config?: { id: string } } | null)?.config;
     const alreadyUploaded = customReview && reviewSource?.source
       && valueHash(reviewSource.source.value) === valueHash(customReview.value);
@@ -300,12 +300,29 @@ export function createCompanionUploader(deps: {
         skipped += 1;
         continue;
       }
+      // Both upload paths charge only accepted writes. A permanent refusal protects
+      // this value until it changes; switching the store off only pauses its use.
+      async function writeStoreValue(target: CompanionStore, raw: unknown, revision: number, prefRevision: number) {
+        try {
+          return await target.write(actorId, key, raw, revision, prefRevision);
+        } catch (error) {
+          if (target.active() && !STORE_REFUSALS.has(errorCode(error))) throw error;
+          if (!inPreferences) {
+            if (target.active()) refused.set(`${actorId}\n${key}`, hash);
+            deps.log?.warn('Companion value too large to upload; skipped', {
+              actorId, keyKind: key.split(':')[0], bytes: Buffer.byteLength(json), code: errorCode(error),
+            });
+            skipped++;
+          }
+          return undefined;
+        }
+      }
       if (key === reviewKey && reviewSource) {
         // A later revision from the former home is not permission to replace it.
         // Leave both the ownership ledger and the block intact on a failed CAS.
         // Validation, seeding and sibling uploads may have awaited other writers.
         // Each backend has its own CAS; the service has no cross-backend transaction.
-        const live = await readCompanionRestoreSnapshot(deps.api, deps.store, actorId, key);
+        const live = await readCompanionRestoreSnapshot(deps.api, deps.store, actorId, key, options.requireAll === true);
         if (live.prefRevision !== reviewSource.prefRevision || live.storeRevision !== reviewSource.storeRevision) continue;
         let saved = live.source;
         if (!alreadyUploaded) {
@@ -313,10 +330,10 @@ export function createCompanionUploader(deps: {
           if (inPreferences) {
             await write(actorId, key, value, json, reviewSource.prefRevision);
           } else {
-            await store!.write(actorId, key, value, reviewSource.storeRevision, reviewSource.prefRevision);
+            if (await writeStoreValue(store!, value, reviewSource.storeRevision, reviewSource.prefRevision) === undefined) continue;
           }
           writes++;
-          saved = (await readCompanionRestoreSnapshot(deps.api, deps.store, actorId, key)).source;
+          saved = (await readCompanionRestoreSnapshot(deps.api, deps.store, actorId, key, options.requireAll === true)).source;
         }
         if (saved && valueHash(saved.value) === hash) {
           deps.state.update(botId, actorId, state => {
@@ -371,7 +388,6 @@ export function createCompanionUploader(deps: {
         continue;
       }
       if (writes >= budget) break;
-      writes += 1;
       if (storeValue !== null) {
         // The preference row may have moved since the seed (a late upload of the previous home):
         // the store copy must supersede the row as it is now.
@@ -387,22 +403,15 @@ export function createCompanionUploader(deps: {
       }
       let revision: number;
       try {
-        revision = await store.write(actorId, key, storeValue, priorStored?.revision ?? 0, prefRevision);
+        const accepted = await writeStoreValue(store, storeValue, priorStored?.revision ?? 0, prefRevision);
+        if (accepted === undefined) continue;
+        writes++;
+        revision = accepted;
       } catch (error) {
-        // Switched off meanwhile, or a value the store can never take (no bucket, over its
-        // limits): skipped as before, so a hand-over still refuses to leave it behind.
-        if (!store.active() || STORE_REFUSALS.has(errorCode(error))) {
-          // Nothing was written: a pass with only refused store writes counts as settled.
-          writes -= 1;
-          if (inPreferences) continue;
-          if (store.active()) refused.set(`${actorId}\n${key}`, hash);
-          deps.log?.warn('Companion value too large to upload; skipped', { actorId, keyKind: key.split(':')[0], bytes: Buffer.byteLength(json), code: errorCode(error) });
-          skipped += 1;
-          continue;
-        }
         const conflict = chatRejection(error, 409, 'REVISION_CONFLICT');
         if (!conflict) throw error;
         const resolved = await resolveStoreConflict(botId, actorId, store, key, storeValue, inPreferences ? TOMBSTONE_HASH : hash);
+        writes++;
         if (resolved === null) continue;
         revision = resolved;
       }

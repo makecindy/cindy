@@ -281,7 +281,7 @@ describe('skill files', () => {
 
 describe('companion store', () => {
   /** Preferences and the companion store of one actor, with the store's change cursor and private bucket. */
-  function storeSetup(options: { off?: boolean; noBucket?: boolean; beforeWrite?: () => void } = {}) {
+  function storeSetup(options: { off?: boolean; noBucket?: boolean; beforeWrite?: () => void; beforeStoreWrite?: () => void } = {}) {
     const prefs = new Map<string, { key: string; value: unknown; revision: number }>();
     const entries = new Map<string, { key: string; revision: number; seq: number; hash: string; size: number; deleted: boolean; value?: unknown; blob?: Buffer }>();
     const bucket = new Map<string, Buffer>();
@@ -316,6 +316,7 @@ describe('companion store', () => {
         return entry ? { ...entry, blob: entry.blob ? true : undefined } : { key: query.get('key'), revision: 0, deleted: true };
       }
       if (route === '/companion-store/entry') {
+        options.beforeStoreWrite?.();
         options.beforeWrite?.();
         const json = canonicalJson(body.value);
         return put(body.key, body.expectedRevision, { value: body.value, hash: canonicalHash(body.value), size: json.length });
@@ -387,6 +388,41 @@ describe('companion store', () => {
     t.prefs.set(key, { key, revision: 3, value: value(config.prompt) });
     expect(await t.uploader.syncBot('bot', 'actor')).toBe(1);
     expect((await readCompanionRows(t.api, t.store, 'actor')).find(row => row.key === key)?.value).toEqual(local);
+    expect(t.state.bot('bot')?.restoreBlockedKeys ?? []).not.toContain(key);
+  });
+
+  // #16234: refusal of the guarded store write must leave its sibling a write slot.
+  it.each(['COMPANION_STORE_QUOTA', 'COMPANION_STORE_DISABLED'])('continues past a guarded review rejected with %s', async code => {
+    const config = botProjectMemoryReview({ botId: 'bot', displayName: 'Mia', title: '{{name}} · Review memory',
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+    const key = `companion.automation.v1:${config.id}`;
+    const fail = vi.fn((): void => { throw rejection(code === 'COMPANION_STORE_DISABLED' ? 404 : 413, code); });
+    const t = storeSetup({ beforeStoreWrite: fail });
+    const source = { config, paused: false };
+    t.prefs.set(key, { key, value: source, revision: 1 });
+    t.state.update('bot', 'actor', state => {
+      state.restoreBlockedKeys = [key];
+      state.automationRestoreIssues = { [key]: 'retired-review' };
+    });
+    const value = { config: { ...config, prompt: 'a'.repeat(COMPANION_VALUE_MAX_BYTES) }, paused: false };
+    t.setValues([{ key, value, customReview: true }, profile('next')]);
+    // A temporary service failure still aborts this pass and retries the same value.
+    fail.mockImplementationOnce(() => { throw rejection(503, 'UNAVAILABLE'); });
+    await expect(t.uploader.syncBot('bot', 'actor', 1)).rejects.toThrow('UNAVAILABLE');
+    expect(t.state.bot('bot')?.restoreBlockedKeys).toContain(key);
+    expect(t.prefs.has(profile('next').key)).toBe(false);
+    expect(await t.uploader.syncBot('bot', 'actor', 1)).toBe(1);
+    expect(t.prefs.get(profile('next').key)?.value).toEqual(profile('next').value);
+    expect(await t.uploader.syncBot('bot', 'actor')).toBe(0);
+    await expect(t.uploader.syncBot('bot', 'actor', Infinity, { requireAll: true })).rejects.toThrow('COMPANION_VALUE_TOO_LARGE');
+    expect(fail).toHaveBeenCalledTimes(code === 'COMPANION_STORE_QUOTA' ? 2 : 3);
+    expect(t.prefs.get(key)?.value).toEqual(source);
+    expect(t.state.bot('bot')?.restoreBlockedKeys).toContain(key);
+    fail.mockImplementation(() => undefined);
+    const edited = { ...value, config: { ...value.config, prompt: value.config.prompt + ' edited' } };
+    t.setValues([{ key, value: edited, customReview: true }, profile('next')]);
+    expect(await t.uploader.syncBot('bot', 'actor', Infinity, { requireAll: true })).toBe(1);
+    expect((await readCompanionRows(t.api, t.store, 'actor')).find(row => row.key === key)?.value).toEqual(edited);
     expect(t.state.bot('bot')?.restoreBlockedKeys ?? []).not.toContain(key);
   });
 

@@ -193,8 +193,8 @@ export async function readCompanionRestoreValue(api: CompanionApi, store: Compan
 }
 
 /** Keep the revisions from the same reads that selected the authoritative value. */
-export async function readCompanionRestoreSnapshot(api: CompanionApi, store: CompanionStore | undefined, actorId: string, key: string) {
-  store?.retryNow();
+export async function readCompanionRestoreSnapshot(api: CompanionApi, store: CompanionStore | undefined, actorId: string, key: string, probe = true) {
+  if (probe) store?.retryNow();
   let stored: CompanionRow | undefined;
   if (store?.active()) {
     try { stored = await store.valueOf(actorId, key, true); }
