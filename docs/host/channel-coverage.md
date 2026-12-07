@@ -204,10 +204,12 @@
 | `away-guard:set-enabled` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop/awayGuardService.ts` |
 | `billing:cancel-current-subscription` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:cancel-plan-change` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
+| `billing:cancel-refund-request` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:cancel-tax-invoice` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:cancel-topup` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:confirm-plan-change` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:create-gift-card-order` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
+| `billing:create-refund-request` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:create-subscription` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:create-tax-invoice` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:create-topup` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
@@ -234,7 +236,7 @@
 | `billing:send-purchased-gift-card-email` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `binding:list-attached` | invoke | contract | — | 4 | `im/index.ts` |
 | `binding:resolve-session` | invoke | contract | — | 15 | `im/index.ts` |
-| `binding:revoke` | invoke | A（伙伴与 IM） | — | 0 | `im/index.ts` |
+| `binding:revoke` | invoke | contract | — | 0 | `im/index.ts` |
 | `botImConnection:add` | invoke | A（伙伴与 IM） | — | 0 | `im/shared/botImConnectionRuntime.ts` |
 | `botImConnection:adopt` | invoke | A（伙伴与 IM） | — | 0 | `im/shared/botImPersonalAdoption.ts` |
 | `botImConnection:archive-lane` | invoke | A（伙伴与 IM） | — | 0 | `im/shared/botImConnectionRuntime.ts` |
@@ -261,10 +263,10 @@
 | `browser-backend:reset` | invoke | contract | — | 0 | `mcp-integrations/browser.desktop.ts` |
 | `browser-backend:set-kind` | invoke | contract | — | 0 | `mcp-integrations/browser.desktop.ts` |
 | `browser-backend:set-use-real-profile` | invoke | contract | — | 0 | `mcp-integrations/browser.desktop.ts` |
-| `buddy-workspace:choose` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
+| `buddy-workspace:choose` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `buddy-workspace:get` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `buddy-workspace:open` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
-| `buddy-workspace:reset` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
+| `buddy-workspace:reset` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `builtin-api-key-has` | invoke | contract | — | 0 | `host-settings/managementCalls.ts` |
 | `builtin-api-key-remove` | invoke | contract | — | 0 | `host-settings/managementCalls.ts` |
 | `builtin-api-key-store` | invoke | contract | — | 0 | `host-settings/managementCalls.ts` |
@@ -399,10 +401,10 @@
 | `dialog:show-open-directory` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `dialog:show-open-file` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `dialog:show-open-resource` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
-| `dialogue-workspace:choose` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
+| `dialogue-workspace:choose` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `dialogue-workspace:get` | invoke | contract | — | 1 | `bootstrap-electron.ts` |
 | `dialogue-workspace:open` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
-| `dialogue-workspace:reset` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
+| `dialogue-workspace:reset` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `dingtalkBot:clear` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/dingtalk/index.ts` |
 | `dingtalkBot:get-state` | invoke | A（伙伴与 IM） | — | 1 | `packages/lizi-im/src/dingtalk/index.ts` |
 | `dingtalkBot:reconnect` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/dingtalk/index.ts` |
@@ -806,6 +808,7 @@
 | `maker:chat-server:acceptInvite` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:createInvite` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:followThread` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
+| `maker:chat-server:listThreads` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:manage` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:mask` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:mentions` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
@@ -1343,7 +1346,6 @@
 | `plugin-contributions:submission` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-contributions/registerIpc.ts` |
 | `plugin-contributions:submit` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-contributions/registerIpc.ts` |
 | `plugin-market:add-source` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
-| `plugin-market:author-usage` | invoke | contract | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:cached-server-icon` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:cancel-official-model-plugins` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:consume-removal-notice` | invoke | A（插件、技能与 MCP） | — | 1 | `plugin-market/registerIpc.ts` |
@@ -1388,9 +1390,9 @@
 | `profile:choose-avatar` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
 | `profile:get-state` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `profile:update` | invoke | A（设置与偏好） | — | 0 | `bootstrap-electron.ts` |
-| `projects-root:choose` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
+| `projects-root:choose` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `projects-root:get` | invoke | contract | — | 1 | `bootstrap-electron.ts` |
-| `projects-root:reset` | invoke | A（设置与偏好） | — | 0 | `bootstrap-electron.ts` |
+| `projects-root:reset` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `provider-group:command` | invoke | A（供应商与模型） | — | 16 | `provider-group/ipc.ts` |
 | `provider-share:command` | invoke | A（供应商与模型） | — | 4 | `device-link/providerShareRuntime.ts` |
 | `provider-share:export-roster` | invoke | C-两段式（窗口做界面动作，数据调 Host）（供应商与模型，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `device-link/providerShareRuntime.ts` |

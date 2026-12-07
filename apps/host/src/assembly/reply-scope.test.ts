@@ -64,7 +64,21 @@ test('every git-github channel is registered with the GitHub family scope', () =
   const github = HOST_FAMILY_ASSEMBLY.find(entry => entry.family === 'git-github')!;
   assert.deepEqual([...github.replyChannels ?? []].sort(), HOST_IPC_FAMILIES['git-github'].map(entry => entry.channel).sort());
   assert.deepEqual(HOST_FAMILY_ASSEMBLY.filter(entry => entry.replyChannels).map(entry => entry.family),
-    ['ghosts', 'git-github', 'im-bindings', 'maker-auxiliary-models', 'maker-provider-auth', 'provider-custom', 'remote-ssh']);
+    ['ghosts', 'git-github', 'im-bindings', 'maker-auxiliary-models', 'maker-provider-auth', 'owner-location-resets', 'provider-custom', 'remote-ssh']);
+});
+
+test('each directory write is claimed only by the owner-location-resets family', () => {
+  const family = 'owner-location-resets';
+  const claims = [...HOST_FAMILY_ASSEMBLY, ...HOST_INLINE_REPLY_SCOPES];
+  const channels = HOST_IPC_FAMILIES[family].map(entry => entry.channel).sort();
+  assert.equal(channels.length, 6);
+  assert.deepEqual([...(claims.find(entry => entry.family === family)?.replyChannels ?? [])].sort(), channels);
+  for (const channel of channels) {
+    assert.deepEqual(claims.filter(claim => claim.replyChannels?.includes(channel)).map(claim => claim.family), [family]);
+  }
+  assert.throws(() => createHostReplyScopes(testAssemblyContext(), HOST_FAMILY_ASSEMBLY, [{
+    family: 'git-github', replyChannels: ['projects-root:reset'], replyScope: () => () => true,
+  }]), /projects-root:reset has two reply scopes/);
 });
 
 const COMPLETE_REPLY_FAMILIES = ['maker-auxiliary-models', 'maker-provider-auth', 'provider-custom'];

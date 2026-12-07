@@ -1,5 +1,6 @@
 import type { HostGithubAssemblyPorts } from './git-github.js';
 import type { HostGhostsIpcService } from '../plugins/ghosts-ipc-service.js';
+import type { OwnerLocationResetPorts } from './owner-location-resets.js';
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
 import type { HostProviderCustomAssemblyPorts } from './provider-custom.js';
 import type { HostImBindingAssemblyPorts } from './im-bindings.js';
@@ -7,6 +8,13 @@ import type { MakerGoalDeps } from '../ipc-bindings/maker-goal.js';
 import type { RemoteSshDeps } from '../ipc-bindings/remote-ssh.js';
 import type { HostAuxiliaryModelsAssemblyPorts } from './maker-auxiliary-models.js';
 import type { HostClaudeOAuthAssemblyPorts } from './maker-provider-auth.js';
+import type { AgentResourceSettingsIpcDeps } from '../ipc-bindings/agent-resource-settings.js';
+import type { HostAgentBinariesAssemblyPorts } from './maker-agent-binaries.js';
+import type { HostSubscriptionPoolQuotaAssemblyPorts } from './maker-subscription-pool.js';
+import type { HostPluginAuthorAssemblyPorts } from './plugin-author.js';
+import type { HostProviderCatalogAssemblyPorts } from './provider-catalog.js';
+
+export type HostOwnerIngressPorts = AgentResourceSettingsIpcDeps['agentResourceSettings'];
 
 export interface HostAssemblyEvent {
   readonly type: string;
@@ -20,6 +28,7 @@ export interface HostAssemblyContext {
   readonly imBindings: HostImBindingAssemblyPorts | undefined;
   readonly remoteSsh: RemoteSshDeps;
   readonly canPublishSkillhub: () => boolean;
+  readonly ownerLocationResets?: () => OwnerLocationResetPorts;
   readonly ownerId: () => string | null;
   readonly assertWritable: () => void;
   readonly getGhostsIpcService: () => HostGhostsIpcService | null;
@@ -27,6 +36,12 @@ export interface HostAssemblyContext {
   readonly providerCustom: HostProviderCustomAssemblyPorts;
   readonly auxiliaryModels: HostAuxiliaryModelsAssemblyPorts;
   readonly claudeOAuth: HostClaudeOAuthAssemblyPorts;
+  readonly profileHoldGeneration: () => number;
+  readonly ownerIngress: HostOwnerIngressPorts;
+  readonly providerCatalog: HostProviderCatalogAssemblyPorts;
+  readonly subscriptionPoolQuota: HostSubscriptionPoolQuotaAssemblyPorts;
+  readonly pluginAuthor: HostPluginAuthorAssemblyPorts;
+  readonly agentBinaries: HostAgentBinariesAssemblyPorts;
 }
 
 export interface HostAssemblySources {
@@ -36,12 +51,19 @@ export interface HostAssemblySources {
   readonly imBindings?: HostImBindingAssemblyPorts;
   readonly remoteSsh?: RemoteSshDeps;
   readonly canPublishSkillhub?: () => boolean;
+  readonly ownerLocationResets?: () => OwnerLocationResetPorts;
   readonly runtime: { readonly owner: string | null };
   readonly eventHub: { publish(event: HostAssemblyEvent): unknown };
   readonly assertWritable: () => void;
   readonly providerCustom: HostProviderCustomAssemblyPorts;
   readonly auxiliaryModels: HostAuxiliaryModelsAssemblyPorts;
   readonly claudeOAuth: HostClaudeOAuthAssemblyPorts;
+  readonly profileHoldGeneration: () => number;
+  readonly ownerIngress: HostOwnerIngressPorts;
+  readonly providerCatalog: HostProviderCatalogAssemblyPorts;
+  readonly subscriptionPoolQuota: HostSubscriptionPoolQuotaAssemblyPorts;
+  readonly pluginAuthor: HostPluginAuthorAssemblyPorts;
+  readonly agentBinaries: HostAgentBinariesAssemblyPorts;
   readonly getGhostsIpcService: () => HostGhostsIpcService | null;
 }
 
@@ -53,8 +75,10 @@ export function createHostAssemblyContext(sources: HostAssemblySources): HostAss
     imBindings: sources.imBindings,
     remoteSsh: { getSshRuntime: () => sources.remoteSsh?.getSshRuntime() ?? null },
     canPublishSkillhub: () => sources.canPublishSkillhub?.() ?? false,
+    ownerLocationResets: sources.ownerLocationResets,
     ownerId: () => sources.runtime.owner ?? null,
     assertWritable: () => sources.assertWritable(),
+    profileHoldGeneration: () => sources.profileHoldGeneration(),
     getGhostsIpcService: () => sources.getGhostsIpcService(),
     publish: (event) => {
       sources.eventHub.publish(event);
@@ -67,6 +91,21 @@ export function createHostAssemblyContext(sources: HostAssemblySources): HostAss
     },
     get claudeOAuth() {
       return sources.claudeOAuth;
+    },
+    get ownerIngress() {
+      return sources.ownerIngress;
+    },
+    get providerCatalog() {
+      return sources.providerCatalog;
+    },
+    get subscriptionPoolQuota() {
+      return sources.subscriptionPoolQuota;
+    },
+    get pluginAuthor() {
+      return sources.pluginAuthor;
+    },
+    get agentBinaries() {
+      return sources.agentBinaries;
     },
   };
 }
