@@ -43,14 +43,26 @@ export const PROPOSAL_NOISE_ENTRIES: ReadonlySet<string> = new Set([
  * 输入即扫描器产出的文件清单(路径排序，按原始字节及 owner 执行位比对)。
  */
 export function computeProposalFingerprint(files: ProposalFile[]): string {
+  return `v2:${hashProposal(files, false)}`;
+}
+
+export function computeLegacyProposalFingerprint(files: ProposalFile[]): string {
+  return hashProposal(files, true);
+}
+
+function hashProposal(files: ProposalFile[], legacy: boolean): string {
   const h = createHash('sha256');
   for (const f of [...files].sort((a, b) => a.relPath.localeCompare(b.relPath))) {
     h.update(f.relPath);
     h.update('\0');
     h.update(String(f.size));
     h.update('\0');
-    h.update(f.contentHash ?? f.text ?? '<unhashed>');
-    h.update(f.executable ? '\0x' : '\0-');
+    if (legacy) {
+      h.update(f.text ?? `binary:${f.contentHash ?? '<unhashed>'}`);
+    } else {
+      h.update(f.contentHash ?? f.text ?? '<unhashed>');
+      h.update(f.executable ? '\0x' : '\0-');
+    }
     h.update('\0');
   }
   return h.digest('hex');

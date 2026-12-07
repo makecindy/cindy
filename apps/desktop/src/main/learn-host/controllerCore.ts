@@ -46,6 +46,7 @@ import type { ProposalFile } from './stagingValidation.pure';
 import {
   MAX_PROPOSAL_TOTAL_BYTES,
   computeProposalFingerprint,
+  computeLegacyProposalFingerprint,
   isExcludedProposalPath,
   validateProposal,
 } from './stagingValidation.pure';
@@ -962,6 +963,8 @@ export class LearnController {
     if (!proposalDir || !(await this.deps.dirExists(proposalDir))) {
       throw new LearnError('LEARN_INVALID_STATE', 'proposal directory is gone');
     }
+    const legacy = /^[0-9a-f]{64}$/.test(run.proposalFingerprint ?? '');
+    const upgraded = legacy ? await this.verifyLegacyReview(run, proposalDir) : undefined;
     const installedDir = await this.findInstalledSkillDir(run.skillName);
     const targetExists = installedDir != null;
     const targetFingerprint = await this.computeCombinedTargetFingerprint(run.skillName);
@@ -1003,11 +1006,26 @@ export class LearnController {
     // 静默登记(不 bump updatedAt、不广播):update 的广播会让打开着的面板按
     // updatedAt 重拉 diff → 又触发登记 → 自触发循环,每圈都重 hash 提案与目标
     // (Codex review ×2)。审查登记是纯 bookkeeping,不是用户可见的状态变化。
-    await this.updateSilent(run.runId, {
-      reviewedProposalFingerprint: run.proposalFingerprint,
+    if (upgraded && upgraded !== await this.verifyLegacyReview(run, proposalDir)) {
+      throw new LearnError('LEARN_INVALID_STATE', 'proposal changed while opening the review — reopen the proposal');
+    }
+    await this.updateSilent(run, {
+      ...(upgraded ? { proposalFingerprint: upgraded } : {}),
+      reviewedProposalFingerprint: upgraded ?? run.proposalFingerprint,
       reviewTargetFingerprint: targetFingerprint,
     });
     return { targetExists, ...(installedDir ? { targetPath: installedDir } : {}), changes };
+  }
+
+  // Verify the old baseline before accepting a new one. Repeat after building
+  // the diff so a change during that read cannot silently enter the v2 review.
+  private async verifyLegacyReview(run: LearnRunPublic, directory: string): Promise<string> {
+    const collected = await this.deps.staging.collectProposal(directory);
+    this.assertNotDisposedForReview(run.runId);
+    if (collected.violations.length || computeLegacyProposalFingerprint(collected.files) !== run.proposalFingerprint) {
+      throw new LearnError('LEARN_INVALID_STATE', 'proposal changed since the last scan — revise it before reviewing');
+    }
+    return computeProposalFingerprint(collected.files);
   }
 
   async apply(runId: string): Promise<ApplyProposalResult> {
@@ -1338,11 +1356,15 @@ export class LearnController {
    *  广播会让面板的 updatedAt 依赖自触发重拉,见 getProposalDiff)。终态
    *  run 不写(与 update 的终态保护同界)。 */
   private async updateSilent(
-    runId: string,
-    patch: Partial<Pick<LearnRunPublic, 'reviewedProposalFingerprint' | 'reviewTargetFingerprint'>>,
+    reviewed: LearnRunPublic,
+    patch: Partial<Pick<LearnRunPublic, 'proposalFingerprint' | 'reviewedProposalFingerprint' | 'reviewTargetFingerprint'>>,
   ): Promise<void> {
-    const current = this.deps.store.get(runId);
+    const current = this.deps.store.get(reviewed.runId);
     if (!current || LEARN_TERMINAL_STATUSES.includes(current.status)) return;
+    if (patch.proposalFingerprint && current.proposalFingerprint !== reviewed.proposalFingerprint
+      && current.proposalFingerprint !== patch.proposalFingerprint) {
+      throw new LearnError('LEARN_INVALID_STATE', 'proposal changed while opening the review — reopen the proposal');
+    }
     await this.deps.store.put({ ...current, ...patch });
   }
 }

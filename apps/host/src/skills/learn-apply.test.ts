@@ -3,16 +3,19 @@
  * registry under a disposable HOME. Tier: Host regression.
  */
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import type { LearnApplyContext } from '../../../desktop/src/main/learn-host/controllerCore.js';
+import { LearnController, type LearnApplyContext } from '../../../desktop/src/main/learn-host/controllerCore.js';
 import { collectLearnProposalFiles } from '../../../desktop/src/main/learn-host/stagingCore.js';
 import { computeProposalFingerprint } from '../../../desktop/src/main/learn-host/stagingValidation.pure.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { acquireSharedSkillMutationLease } from '../../../desktop/src/main/skillhub/sharedMutationLease.js';
+import { computeTwoDirDiff } from '../../../desktop/src/main/skillhub/snapshot.js';
+import { getSkillInstallLockOwner, tryAcquireSkillInstallLock } from '../../../desktop/src/main/skillhub/installLock.js';
 import { registryService } from '../../../desktop/src/main/skillhub/registry/index.js';
 import type { CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { recoverSkillInstalls } from '../../../desktop/src/main/skillhub/installTransaction.js';
@@ -81,7 +84,7 @@ async function fixture(t: TestContext, setup = true, prepare?: (proposal: string
   });
   const apply = createHostLearnApply(scope, 'local-author');
   return {
-    home, profile, proposal, installed,
+    home, profile, proposal, installed, scope, apply,
     async install(recheckTarget: LearnApplyContext['recheckTarget'] = async () => {}) {
       const lease = await acquireSharedSkillMutationLease([SKILL], undefined, { beforeAttempt: scope.assertWrite });
       assert.ok(lease);
@@ -230,4 +233,86 @@ test('Learn rejects a byte change hidden by replacement characters in the text p
     after.files.find(file => file.relPath === 'notes.txt')?.text);
   assert.notEqual(computeProposalFingerprint(before.files), computeProposalFingerprint(after.files));
   await assert.rejects(f.install(), { code: 'LEARN_INVALID_STATE' });
+});
+
+async function upgradedReview(t: TestContext) {
+  const binary = Buffer.from([0, 1, 2, 3]);
+  const f = await fixture(t, false, dir => fs.writeFileSync(path.join(dir, 'example.bin'), binary));
+  const stage = f.scope.staging.stagingDirForRun(RUN);
+  fs.renameSync(path.dirname(f.proposal), stage);
+  const proposal = path.join(stage, SKILL);
+  const history = path.join(f.scope.root, 'runs.json');
+  // Previous releases hashed decoded text and used the raw digest for binary files.
+  const binaryHash = createHash('sha256').update(binary).digest('hex');
+  const legacy = createHash('sha256')
+    .update(`example.bin\0${binary.length}\0binary:${binaryHash}\0SKILL.md\0${Buffer.byteLength(MATERIAL)}\0${MATERIAL}\0`)
+    .digest('hex');
+  const updatedAt = Date.now();
+  fs.writeFileSync(history, JSON.stringify({ schemaVersion: 1, runs: [{
+    runId: RUN, status: 'awaiting-review', sourceKind: 'session', input: '', dataOwnerId: OWNER,
+    skillName: SKILL, usedSessionEvidence: true, createdAt: updatedAt, updatedAt,
+    proposalFingerprint: legacy, reviewedProposalFingerprint: legacy, reviewTargetFingerprint: null,
+  }] }));
+  const forbidden = async () => assert.fail('review recovery must not start a Learn turn');
+  const staging = f.scope.staging;
+  const broadcasts: unknown[] = [];
+  const controller = new LearnController({
+    createSession: forbidden, isTerminalErrorEvent: () => false, search: forbidden, store: f.scope.store,
+    broadcast: event => broadcasts.push(event),
+    staging: {
+      create: staging.createStagingDir, scan: staging.scanStaging, cleanup: staging.cleanupStaging,
+      renameProposalDir: staging.renameProposalDir, freezeProposal: staging.freezeProposal,
+      collectProposal: staging.collectProposalFiles, unfreezeProposal: staging.unfreezeProposal,
+      dirForRun: staging.stagingDirForRun, writeReferenceFiles: staging.writeReferenceFiles,
+    },
+    applyProposal: f.apply, computeDiff: computeTwoDirDiff, computeTargetFingerprint: async () => 'fixture-target',
+    resolveInstalledSkillDir: () => f.installed[0],
+    dirExists: async dir => fs.existsSync(dir), readFileText: forbidden, persistUserMessage: forbidden,
+    backfillSessionMeta: forbidden, getAppLocale: () => 'zh-CN', getCurrentDataOwnerId: () => OWNER,
+    collectProfile: forbidden, getSessionWorkdir: forbidden, getConversationBlock: forbidden,
+    getInstalledSkillsIndex: forbidden, logger: { info() {}, warn() {}, error() {} },
+  }, {
+    tryAcquire: name => tryAcquireSkillInstallLock(name, 'learn-apply'),
+    getOwner: getSkillInstallLockOwner,
+    acquireShared: name => acquireSharedSkillMutationLease([name], undefined, { beforeAttempt: f.scope.assertWrite }),
+  }, null);
+  assert.deepEqual(await controller.resume(), new Set([RUN]));
+  assert.equal(f.scope.store.get(RUN)?.proposalFingerprint, legacy);
+  return { ...f, controller, proposal, history, legacy, updatedAt, broadcasts };
+}
+
+test('reopening one stored pre-upgrade Learn proposal upgrades its review and applies it', async t => {
+  const f = await upgradedReview(t);
+  await assert.rejects(f.controller.apply(RUN), { code: 'LEARN_INVALID_STATE' });
+  assert.equal(f.scope.store.get(RUN)?.proposalFingerprint, f.legacy);
+  const diff = await f.controller.getProposalDiff(RUN);
+  assert.deepEqual(diff.changes.map(file => file.path).sort(), ['SKILL.md', 'example.bin']);
+  const reviewed = JSON.parse(fs.readFileSync(f.history, 'utf8')).runs[0];
+  assert.equal(reviewed.proposalFingerprint, reviewed.reviewedProposalFingerprint);
+  assert.match(reviewed.proposalFingerprint, /^v2:[0-9a-f]{64}$/);
+  assert.equal(reviewed.updatedAt, f.updatedAt);
+  assert.deepEqual(f.broadcasts, []);
+  const installed = await f.controller.apply(RUN);
+  assert.equal(skillContents(installed.absolutePath), MATERIAL);
+  assert.equal(f.scope.store.get(RUN)?.status, 'applied');
+});
+
+test('reopening a stored pre-upgrade Learn proposal rejects a same-size binary change', async t => {
+  const f = await upgradedReview(t);
+  const before = fs.readFileSync(f.history);
+  fs.writeFileSync(path.join(f.proposal, 'example.bin'), Buffer.from([0, 1, 2, 4]));
+  await assert.rejects(f.controller.getProposalDiff(RUN), { code: 'LEARN_INVALID_STATE' });
+  assert.deepEqual(fs.readFileSync(f.history), before);
+  assert.equal(fs.existsSync(f.installed[0]), false);
+});
+
+test('an upgraded Learn review rejects an execution-bit change before applying', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const f = await upgradedReview(t);
+  await f.controller.getProposalDiff(RUN);
+  fs.chmodSync(path.join(f.proposal, 'example.bin'), 0o700);
+  await assert.rejects(f.controller.apply(RUN), { code: 'LEARN_INVALID_STATE' });
+  assert.equal(f.scope.store.get(RUN)?.status, 'awaiting-review');
+  assert.equal(fs.existsSync(f.installed[0]), false);
 });
