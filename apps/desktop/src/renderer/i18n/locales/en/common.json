@@ -3421,7 +3421,13 @@
         "busy": "Another Pi update is in progress.",
         "installFailed": "Pi installation failed. The previous version is still selected. Check your connection and available disk space, then retry.",
         "openFailed": "Could not open the release notes.",
-        "restartRequired": "Pi {{version}} is installed. Restart Cindy to enable Pi."
+        "restartRequired": "Pi {{version}} is installed. Restart Cindy to enable Pi.",
+        "verifying": "Confirming the result…",
+        "selectedRestart": "{{version}} selected. Restart Cindy to use it",
+        "notApplied": "Pi {{version}} was not installed. The previous version is still selected. You can retry.",
+        "notNewer": "This Pi version or a newer one is already in use.",
+        "versionUnknown": "Couldn’t confirm the current Pi version right now. Try again in a moment.",
+        "selectionInvalid": "Selected version unavailable. Install a version to recover."
       },
       "autoUpdateWindowLabel": "Auto-update window",
       "autoUpdateWindowDescription": "Only relaunch to apply updates during this window when the computer is idle and no tasks are running.",
@@ -5020,6 +5026,13 @@
         "deviceOAuthDesc": "Authorize on the provider's verification page with a one-time device code",
         "authorizeInBrowser": "Authorize in browser",
         "authorizeWithDeviceCode": "Use device code",
+        "copilot": {
+          "hostLabel": "GitHub account type",
+          "enterpriseDomain": "Company GitHub Enterprise domain",
+          "enterpriseDomainHint": "Your company's GitHub address, such as company.ghe.com.",
+          "enterpriseDomainInvalid": "Enter a GitHub Enterprise domain such as company.ghe.com.",
+          "notEntitled": "This GitHub account doesn't have Copilot. Subscribe to Copilot, or ask your organization to assign you a seat."
+        },
         "preparingDeviceCode": "Preparing a device code…",
         "deviceCodePrompt": "Enter this one-time device code on the verification page:",
         "deviceCodeWaiting": "Keep this window open while you complete authorization.",
@@ -14189,6 +14202,9 @@
           "indexEmptySearch": "No matching threads",
           "viewAllThreads": "View all threads",
           "syncingHistory": "Loading earlier threads…",
+          "loadMore": "Load more threads",
+          "loadingMore": "Loading more threads…",
+          "loadFailed": "Failed to load, retry",
           "rootKind": {
             "task": "Task",
             "image": "Image",
@@ -20797,6 +20813,13 @@
           "truncatedNotice": "Showing first {{shownRows}} rows and {{shownCols}} columns of {{totalRows}} rows and {{totalCols}} columns",
           "truncatedRowsNotice": "Showing first {{shownRows}} of {{totalRows}} rows",
           "truncatedColsNotice": "Showing first {{shownCols}} of {{totalCols}} columns"
+        },
+        "outline": {
+          "title": "Outline",
+          "ariaLabel": "Document outline",
+          "toggleAria": "Toggle document outline",
+          "showTooltip": "Show outline",
+          "hideTooltip": "Hide outline"
         }
       },
       "sessionTabs": {
@@ -23426,7 +23449,10 @@
       "emptyRepo": "This repository has no commits yet, so a worktree cannot be created. The Worker will work in {{directory}}.",
       "detachedHead": "Detached HEAD · {{sha}}",
       "directDetached": "Changes will be made directly in {{project}} at {{branch}}",
-      "loadFailed": "Could not read the project directory."
+      "loadFailed": "Could not read the project directory.",
+      "remoteUnsupported": "Could not confirm Worker project support on the remote computer. No Worker was created.",
+      "fallbackDefault": "You can still create the Worker in the Lead’s default directory.",
+      "useDefault": "Use Lead’s default directory"
     },
     "editWorker": {
       "title": "Edit worker",

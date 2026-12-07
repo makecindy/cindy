@@ -3469,7 +3469,13 @@
         "busy": "Une autre mise à jour de Pi est en cours.",
         "installFailed": "Échec de l'installation de Pi. La version précédente reste sélectionnée. Vérifiez votre connexion et l'espace disque disponible, puis réessayez.",
         "openFailed": "Impossible d'ouvrir les notes de version.",
-        "restartRequired": "Pi {{version}} est installé. Redémarrez Cindy pour activer Pi."
+        "restartRequired": "Pi {{version}} est installé. Redémarrez Cindy pour activer Pi.",
+        "verifying": "Vérification du résultat…",
+        "selectedRestart": "{{version}} sélectionnée. Redémarrez Cindy pour l'utiliser",
+        "notApplied": "Pi {{version}} n'a pas été installé. La version précédente reste sélectionnée. Vous pouvez réessayer.",
+        "notNewer": "Cette version de Pi ou une plus récente est déjà utilisée.",
+        "versionUnknown": "Impossible de confirmer la version actuelle de Pi pour le moment. Réessayez dans un instant.",
+        "selectionInvalid": "La version sélectionnée est indisponible. Installez une version pour récupérer."
       },
       "autoUpdateWindowLabel": "Plage de mise à jour automatique",
       "autoUpdateWindowDescription": "Redémarre pour appliquer les mises à jour uniquement pendant cette plage lorsque l'ordinateur est inactif et sans tâche en cours.",
@@ -5097,6 +5103,13 @@
         "deviceOAuthDesc": "Autorisez l'accès sur la page de vérification du fournisseur avec un code d'appareil à usage unique",
         "authorizeInBrowser": "Autoriser dans le navigateur",
         "authorizeWithDeviceCode": "Utiliser un code d'appareil",
+        "copilot": {
+          "hostLabel": "Type de compte GitHub",
+          "enterpriseDomain": "Domaine GitHub Enterprise de l’entreprise",
+          "enterpriseDomainHint": "L’adresse GitHub de votre entreprise, par exemple company.ghe.com.",
+          "enterpriseDomainInvalid": "Saisissez un domaine GitHub Enterprise, par exemple company.ghe.com.",
+          "notEntitled": "Ce compte GitHub n’a pas Copilot. Abonnez-vous à Copilot ou demandez à votre organisation de vous attribuer une licence."
+        },
         "preparingDeviceCode": "Préparation d'un code d'appareil…",
         "deviceCodePrompt": "Saisissez ce code d'appareil à usage unique sur la page de vérification :",
         "deviceCodeWaiting": "Gardez cette fenêtre ouverte pendant que vous terminez l'autorisation.",
@@ -14320,6 +14333,9 @@
           "indexEmptySearch": "Aucun fil correspondant",
           "viewAllThreads": "Voir tous les fils",
           "syncingHistory": "Chargement des fils précédents…",
+          "loadMore": "Charger plus de fils",
+          "loadingMore": "Chargement d’autres fils…",
+          "loadFailed": "Échec du chargement, réessayer",
           "rootKind": {
             "task": "Tâche",
             "image": "Image",
@@ -21041,6 +21057,13 @@
           "truncatedNotice": "Affichage des {{shownRows}} premières lignes et {{shownCols}} premières colonnes sur {{totalRows}} lignes et {{totalCols}} colonnes",
           "truncatedRowsNotice": "Affichage des {{shownRows}} premières lignes sur {{totalRows}}",
           "truncatedColsNotice": "Affichage des {{shownCols}} premières colonnes sur {{totalCols}}"
+        },
+        "outline": {
+          "title": "Plan",
+          "ariaLabel": "Plan du document",
+          "toggleAria": "Afficher ou masquer le plan du document",
+          "showTooltip": "Afficher le plan",
+          "hideTooltip": "Masquer le plan"
         }
       },
       "sessionTabs": {
@@ -23690,7 +23713,10 @@
       "emptyRepo": "Ce dépôt n'a encore aucun commit, il est donc impossible de créer un worktree. Le Worker travaillera dans {{directory}}.",
       "detachedHead": "HEAD détachée · {{sha}}",
       "directDetached": "Les modifications seront apportées directement dans {{project}} à {{branch}}",
-      "loadFailed": "Impossible de lire le répertoire du projet."
+      "loadFailed": "Impossible de lire le répertoire du projet.",
+      "remoteUnsupported": "Impossible de confirmer la prise en charge des projets Worker sur l’ordinateur distant. Aucun Worker n’a été créé.",
+      "fallbackDefault": "Vous pouvez toujours créer le Worker dans le dossier par défaut du Lead.",
+      "useDefault": "Utiliser le dossier par défaut du Lead"
     },
     "editWorker": {
       "title": "Modifier le Worker",

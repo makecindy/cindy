@@ -3383,7 +3383,13 @@
         "busy": "已有 Pi 更新方行。",
         "installFailed": "Pi 安裝未成，仍用原版。請察網路與磁碟空間後再試。",
         "openFailed": "未能啟更新說明。",
-        "restartRequired": "Pi {{version}} 已裝，重啟 Cindy 後可用。"
+        "restartRequired": "Pi {{version}} 已裝，重啟 Cindy 後可用。",
+        "verifying": "正核安裝之果…",
+        "selectedRestart": "已擇 {{version}}，重啟 Cindy 乃行",
+        "notApplied": "Pi {{version}} 未裝，仍用原版，可再試。",
+        "notNewer": "已用此版或更新之 Pi，毋庸升級。",
+        "versionUnknown": "今未能明 Pi 之版，少頃再試。",
+        "selectionInvalid": "所選 Pi 版本不可用，請安裝一版以復原。"
       },
       "autoUpdateWindowLabel": "自動更新之時辰",
       "autoUpdateWindowDescription": "唯於所定時段內，且機閒無方行差事時，方自重啟更新。",
@@ -4958,6 +4964,13 @@
         "deviceOAuthDesc": "以一次性裝置碼，於供方驗證頁完成授權",
         "authorizeInBrowser": "於瀏覽器授權",
         "authorizeWithDeviceCode": "用裝置碼",
+        "copilot": {
+          "hostLabel": "GitHub 帳號之類",
+          "enterpriseDomain": "公司 GitHub Enterprise 之域",
+          "enterpriseDomainHint": "公司 GitHub 之址，如 company.ghe.com。",
+          "enterpriseDomainInvalid": "請書 GitHub Enterprise 之域，如 company.ghe.com。",
+          "notEntitled": "此 GitHub 帳號無 Copilot。請先訂 Copilot，或請所屬組織分席。"
+        },
         "preparingDeviceCode": "方生裝置碼…",
         "deviceCodePrompt": "請於驗證頁輸下列一次性裝置碼：",
         "deviceCodeWaiting": "授權未竟之前，請勿闔此視窗。",
@@ -14121,6 +14134,9 @@
           "indexEmptySearch": "無相合之話題",
           "viewAllThreads": "覽全部話題",
           "syncingHistory": "方溯舊話…",
+          "loadMore": "載更多舊話",
+          "loadingMore": "方載舊話…",
+          "loadFailed": "載入未成，重試",
           "rootKind": {
             "task": "差事",
             "image": "圖畫",
@@ -20671,6 +20687,13 @@
           "truncatedNotice": "僅呈前 {{shownRows}} 列、前 {{shownCols}} 欄（凡 {{totalRows}} 列、{{totalCols}} 欄）",
           "truncatedRowsNotice": "僅呈前 {{shownRows}} 列（凡 {{totalRows}} 列）",
           "truncatedColsNotice": "僅呈前 {{shownCols}} 欄（凡 {{totalCols}} 欄）"
+        },
+        "outline": {
+          "title": "綱目",
+          "ariaLabel": "文稿綱目",
+          "toggleAria": "啟閉文稿綱目",
+          "showTooltip": "展綱目",
+          "hideTooltip": "斂綱目"
         }
       },
       "sessionTabs": {
@@ -23297,7 +23320,10 @@
       "emptyRepo": "儲存庫尚無任何提交，無從新立 worktree。Worker 將於 {{directory}} 作業。",
       "detachedHead": "分離 HEAD · {{sha}}",
       "directDetached": "將逕於 {{project}} 之 {{branch}} 修之",
-      "loadFailed": "無從讀案之目錄。"
+      "loadFailed": "無從讀案之目錄。",
+      "remoteUnsupported": "未能核實遠機支持 Worker 項目之設，未建 Worker。",
+      "fallbackDefault": "仍可於 Lead 默認目錄建 Worker。",
+      "useDefault": "改用 Lead 默認目錄"
     },
     "editWorker": {
       "title": "修 Worker",

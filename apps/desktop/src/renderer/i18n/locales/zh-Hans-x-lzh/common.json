@@ -3383,7 +3383,13 @@
         "busy": "已有 Pi 更新方行。",
         "installFailed": "Pi 安装未成，仍用原版。请察网络与磁盘空间后再试。",
         "openFailed": "未能启更新说明。",
-        "restartRequired": "Pi {{version}} 已装，重启 Cindy 后可用。"
+        "restartRequired": "Pi {{version}} 已装，重启 Cindy 后可用。",
+        "verifying": "正核安装之果…",
+        "selectedRestart": "已择 {{version}}，重启 Cindy 乃行",
+        "notApplied": "Pi {{version}} 未装，仍用原版，可再试。",
+        "notNewer": "已用此版或更新之 Pi，毋庸升级。",
+        "versionUnknown": "今未能明 Pi 之版，少顷再试。",
+        "selectionInvalid": "所选 Pi 版本不可用，请安装一版以恢复。"
       },
       "autoUpdateWindowLabel": "自动更新之时辰",
       "autoUpdateWindowDescription": "唯于所定时段内，且机闲无方行差事时，方自重启更新。",
@@ -4958,6 +4964,13 @@
         "deviceOAuthDesc": "以一次性设备码，于供方验证页完成授权",
         "authorizeInBrowser": "于浏览器授权",
         "authorizeWithDeviceCode": "用设备码",
+        "copilot": {
+          "hostLabel": "GitHub 账号之类",
+          "enterpriseDomain": "公司 GitHub Enterprise 之域",
+          "enterpriseDomainHint": "公司 GitHub 之址，如 company.ghe.com。",
+          "enterpriseDomainInvalid": "请书 GitHub Enterprise 之域，如 company.ghe.com。",
+          "notEntitled": "此 GitHub 账号无 Copilot。请先订 Copilot，或请所属组织分席。"
+        },
         "preparingDeviceCode": "方生设备码…",
         "deviceCodePrompt": "请于验证页输下列一次性设备码：",
         "deviceCodeWaiting": "授权未竟之前，请勿阖此窗口。",
@@ -14121,6 +14134,9 @@
           "indexEmptySearch": "无相合之话题",
           "viewAllThreads": "览全部话题",
           "syncingHistory": "方溯旧话…",
+          "loadMore": "载更多旧话",
+          "loadingMore": "方载旧话…",
+          "loadFailed": "载入未成，重试",
           "rootKind": {
             "task": "差事",
             "image": "图画",
@@ -20671,6 +20687,13 @@
           "truncatedNotice": "仅呈前 {{shownRows}} 行、前 {{shownCols}} 列（凡 {{totalRows}} 行、{{totalCols}} 列）",
           "truncatedRowsNotice": "仅呈前 {{shownRows}} 行（凡 {{totalRows}} 行）",
           "truncatedColsNotice": "仅呈前 {{shownCols}} 列（凡 {{totalCols}} 列）"
+        },
+        "outline": {
+          "title": "纲目",
+          "ariaLabel": "文稿纲目",
+          "toggleAria": "启闭文稿纲目",
+          "showTooltip": "展纲目",
+          "hideTooltip": "敛纲目"
         }
       },
       "sessionTabs": {
@@ -23297,7 +23320,10 @@
       "emptyRepo": "仓库尚无任何提交，无从新立 worktree。Worker 将于 {{directory}} 作业。",
       "detachedHead": "分离 HEAD · {{sha}}",
       "directDetached": "将径于 {{project}} 之 {{branch}} 修之",
-      "loadFailed": "无从读案之目录。"
+      "loadFailed": "无从读案之目录。",
+      "remoteUnsupported": "未能核实远机支持 Worker 项目之设，未建 Worker。",
+      "fallbackDefault": "仍可于 Lead 默认目录建 Worker。",
+      "useDefault": "改用 Lead 默认目录"
     },
     "editWorker": {
       "title": "修 Worker",

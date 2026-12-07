@@ -3469,7 +3469,13 @@
         "busy": "Está em curso outra atualização do Pi.",
         "installFailed": "A instalação do Pi falhou. A versão anterior continua selecionada. Verifique a ligação e o espaço disponível em disco e tente novamente.",
         "openFailed": "Não foi possível abrir as notas de lançamento.",
-        "restartRequired": "O Pi {{version}} está instalado. Reinicie o Cindy para ativar o Pi."
+        "restartRequired": "O Pi {{version}} está instalado. Reinicie o Cindy para ativar o Pi.",
+        "verifying": "A verificar o resultado…",
+        "selectedRestart": "{{version}} selecionada. Reinicie o Cindy para a utilizar",
+        "notApplied": "O Pi {{version}} não foi instalado. A versão anterior continua selecionada. Pode tentar novamente.",
+        "notNewer": "Esta versão do Pi ou uma mais recente já está em uso.",
+        "versionUnknown": "Não foi possível confirmar a versão atual do Pi neste momento. Tente novamente daqui a pouco.",
+        "selectionInvalid": "A versão selecionada não está disponível. Instale uma versão para recuperar."
       },
       "autoUpdateWindowLabel": "Janela de atualização automática",
       "autoUpdateWindowDescription": "Reinicia para aplicar atualizações apenas nesta janela quando o computador estiver inativo e sem tarefas em execução.",
@@ -5097,6 +5103,13 @@
         "deviceOAuthDesc": "Autorize na página de verificação do fornecedor com um código de dispositivo de utilização única",
         "authorizeInBrowser": "Autorizar no navegador",
         "authorizeWithDeviceCode": "Usar código de dispositivo",
+        "copilot": {
+          "hostLabel": "Tipo de conta do GitHub",
+          "enterpriseDomain": "Domínio do GitHub Enterprise da empresa",
+          "enterpriseDomainHint": "O endereço do GitHub da sua empresa, por exemplo company.ghe.com.",
+          "enterpriseDomainInvalid": "Introduza um domínio do GitHub Enterprise, por exemplo company.ghe.com.",
+          "notEntitled": "Esta conta do GitHub não tem o Copilot. Subscreva o Copilot ou peça à sua organização para lhe atribuir uma licença."
+        },
         "preparingDeviceCode": "A preparar um código de dispositivo…",
         "deviceCodePrompt": "Introduza este código de dispositivo de utilização única na página de verificação:",
         "deviceCodeWaiting": "Mantenha esta janela aberta enquanto conclui a autorização.",
@@ -14320,6 +14333,9 @@
           "indexEmptySearch": "Sem tópicos correspondentes",
           "viewAllThreads": "Ver todos os tópicos",
           "syncingHistory": "A carregar tópicos anteriores…",
+          "loadMore": "Carregar mais tópicos",
+          "loadingMore": "A carregar mais tópicos…",
+          "loadFailed": "Falha ao carregar, tentar novamente",
           "rootKind": {
             "task": "Tarefa",
             "image": "Imagem",
@@ -21041,6 +21057,13 @@
           "truncatedNotice": "A mostrar as primeiras {{shownRows}} linhas e {{shownCols}} colunas de {{totalRows}} linhas e {{totalCols}} colunas",
           "truncatedRowsNotice": "A mostrar as primeiras {{shownRows}} de {{totalRows}} linhas",
           "truncatedColsNotice": "A mostrar as primeiras {{shownCols}} de {{totalCols}} colunas"
+        },
+        "outline": {
+          "title": "Estrutura",
+          "ariaLabel": "Estrutura do documento",
+          "toggleAria": "Alternar estrutura do documento",
+          "showTooltip": "Mostrar estrutura",
+          "hideTooltip": "Ocultar estrutura"
         }
       },
       "sessionTabs": {
@@ -23690,7 +23713,10 @@
       "emptyRepo": "Este repositório ainda não tem commits, pelo que não é possível criar uma worktree. O Worker trabalhará em {{directory}}.",
       "detachedHead": "HEAD destacado · {{sha}}",
       "directDetached": "As alterações serão feitas diretamente em {{project}} em {{branch}}",
-      "loadFailed": "Não foi possível ler o diretório do projeto."
+      "loadFailed": "Não foi possível ler o diretório do projeto.",
+      "remoteUnsupported": "Não foi possível confirmar o suporte a projetos de Worker no computador remoto. Não foi criado nenhum Worker.",
+      "fallbackDefault": "Ainda pode criar o Worker na pasta predefinida do Lead.",
+      "useDefault": "Usar a pasta predefinida do Lead"
     },
     "editWorker": {
       "title": "Editar Worker",
