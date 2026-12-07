@@ -20,7 +20,7 @@ function unavailableRequest(reason?: string): InteractionRequest {
     description: `来源：Telegram · 工程组\n\n${AUTO_REVIEW_UNAVAILABLE_PROMPT_TEXT}${reason ? ` ${reason}` : ''}`,
     metadata: {
       autoReviewUnavailable: true,
-      ...(reason ? { autoReviewReason: reason } : {}),
+      ...(reason ? { autoReviewReason: reason, autoReviewUnavailableReason: 'quota_exhausted' } : {}),
     },
   } as InteractionRequest;
 }
