@@ -972,6 +972,62 @@ describe('a task running on a plugin engine', () => {
     }
   });
 
+  it.each([false, true])('retries a returning source after an evicted read times out (cached: %s)', async (cached) => {
+    setMobileAuthOwner('acct-catalog-eviction');
+    try {
+      const offeredReply = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+      const catalogMock = vi.fn().mockResolvedValue(offeredReply);
+      const catalogInvoke = catalogMock as unknown as RemoteInvoke;
+      const locations = [{ agentDeviceId: 'studio', name: 'Studio Mac' }];
+      const locationsInvoke = vi.fn()
+        .mockResolvedValueOnce({ locations })
+        .mockResolvedValueOnce({ locations: [] })
+        .mockResolvedValueOnce({ locations }) as unknown as RemoteInvoke;
+      await loadControlledPluginEngineLocations('host-a', locationsInvoke, true);
+      if (cached) await loadControlledPluginEngines('host-a', 'studio', catalogInvoke);
+
+      let rejectStale!: (reason: unknown) => void;
+      catalogMock.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectStale = reject; }));
+      const staleRead = loadControlledPluginEngines('host-a', 'studio', catalogInvoke, { force: true });
+      await loadControlledPluginEngineLocations('host-a', locationsInvoke, true);
+      expect(getCachedControlledPluginEngines('host-a', 'studio')).toEqual([]);
+      await loadControlledPluginEngineLocations('host-a', locationsInvoke, true);
+      rejectStale(Object.assign(new Error('slow'), { code: 'DEVICE_LINK_TIMEOUT' }));
+      await staleRead;
+
+      await loadControlledPluginEngines('host-a', 'studio', catalogInvoke);
+      expect(getCachedControlledPluginEngines('host-a', 'studio')).toHaveLength(1);
+    } finally {
+      setMobileAuthOwner(null);
+    }
+  });
+
+  it('ignores a late successful catalog read after the source disappears and returns', async () => {
+    setMobileAuthOwner('acct-catalog-eviction');
+    try {
+      const offeredReply = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+      const locations = [{ agentDeviceId: 'studio', name: 'Studio Mac' }];
+      const locationsInvoke = vi.fn()
+        .mockResolvedValueOnce({ locations: [] })
+        .mockResolvedValueOnce({ locations }) as unknown as RemoteInvoke;
+      let resolveStale!: (reply: unknown) => void;
+      const catalogInvoke = vi.fn()
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveStale = resolve; }))
+        .mockResolvedValueOnce(offeredReply) as unknown as RemoteInvoke;
+
+      const staleRead = loadControlledPluginEngines('host-a', 'studio', catalogInvoke, { deviceName: 'Old name' });
+      await loadControlledPluginEngineLocations('host-a', locationsInvoke, true);
+      await loadControlledPluginEngineLocations('host-a', locationsInvoke, true);
+      const freshRead = loadControlledPluginEngines('host-a', 'studio', catalogInvoke, { deviceName: 'Studio Mac' });
+      resolveStale(offeredReply);
+      await Promise.all([staleRead, freshRead]);
+
+      expect(getCachedControlledPluginEngines('host-a', 'studio')).toMatchObject([{ deviceName: 'Studio Mac' }]);
+    } finally {
+      setMobileAuthOwner(null);
+    }
+  });
+
   // 测试价值
   // - 生产入口与可观察结果：loadControlledPluginEngines / prefetchControlledPluginEngineIcons /
   //   loadControlledPluginEngineLocations / resetControlledPluginEnginesBackoff / invalidateControlledPluginEnginesCache；

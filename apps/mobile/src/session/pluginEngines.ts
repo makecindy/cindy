@@ -1482,7 +1482,12 @@ function evictMissingControlledCatalogs(
   allowedAgentDeviceIds: ReadonlySet<string>,
 ): boolean {
   let evicted = false;
-  for (const [key, entry] of [...controlledCache.entries()]) {
+  const keys = new Set([
+    ...controlledCache.keys(),
+    ...controlledInFlight.keys(),
+    ...controlledFailureBackoff.keys(),
+  ]);
+  for (const key of keys) {
     let pair: unknown;
     try {
       pair = JSON.parse(key);
@@ -1492,10 +1497,13 @@ function evictMissingControlledCatalogs(
     if (!Array.isArray(pair) || pair.length !== 2 || pair[0] !== controlledDeviceId) continue;
     const agentDeviceId = typeof pair[1] === 'string' ? pair[1] : '';
     if (allowedAgentDeviceIds.has(agentDeviceId)) continue;
+    const entry = controlledCache.get(key);
     controlledCache.delete(key);
     controlledLastReadAt.delete(key);
     controlledFailureBackoff.delete(key);
-    if (entry.engines.length > 0 || entry.supported) evicted = true;
+    controlledInFlight.delete(key);
+    controlledRereadAfterInFlight.delete(key);
+    if (entry && (entry.engines.length > 0 || entry.supported)) evicted = true;
   }
   return evicted;
 }
@@ -1538,7 +1546,7 @@ export function loadControlledPluginEngines(
     args: [],
   }])
     .then((raw) => {
-      if (!isMobileAuthOwnerCurrent(owner)) return;
+      if (!isMobileAuthOwnerCurrent(owner) || controlledInFlight.get(key) !== run) return;
       controlledFailureBackoff.delete(key);
       const currentGen = controlledReadGen(controlledDeviceId, agentDeviceId);
       controlledSourceLoadedGen.set(key, Math.max(controlledSourceLoadedGen.get(key) ?? 0, startGen));
@@ -1551,7 +1559,7 @@ export function loadControlledPluginEngines(
       setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, offered, true);
     })
     .catch((error: unknown) => {
-      if (!isMobileAuthOwnerCurrent(owner)) return;
+      if (!isMobileAuthOwnerCurrent(owner) || controlledInFlight.get(key) !== run) return;
       if (shouldEvictControlledCatalogError(error)) {
         controlledFailureBackoff.delete(key);
         if (controlledReadGen(controlledDeviceId, agentDeviceId) === startGen) {
