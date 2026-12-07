@@ -15325,6 +15325,7 @@
       "cancel": "취소",
       "loadFailed": "동반자 그룹을 불러오지 못했습니다",
       "saveFailed": "동반자 그룹 변경 내용이 저장되지 않았습니다",
+      "limitReached": "동반자 그룹 개수 제한에 도달했습니다",
       "retry": "다시 시도",
       "retrySave": "저장 다시 시도",
       "collapse": "동반자 그룹 접기",

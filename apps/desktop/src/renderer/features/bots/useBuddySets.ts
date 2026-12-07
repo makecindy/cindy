@@ -16,7 +16,7 @@ export type BuddySetsStatus = BuddySetsReadResult['status'];
 export type BuddySetsChange = ((current: BuddySetsState) => BuddySetsState) & {
   requestId?: string;
 };
-export type BuddySetsUpdate = (change: BuddySetsChange) => boolean;
+export type BuddySetsUpdate = (change: BuddySetsChange) => BuddySetsState | null;
 export type BuddySetsCancel = (requestId: string) => void;
 export type BuddySetsHookResult = [
   BuddySetsState,
@@ -83,8 +83,8 @@ export function useBuddySets(): BuddySetsHookResult {
   const [snapshot, setSnapshot] = useState<Snapshot>(() => readSnapshot(dataOwnerId));
   const pendingSave = useRef<PendingSave | null>(null);
 
-  const attemptSave = useCallback((ownerId: string | null, change: BuddySetsChange, replay = false): boolean => {
-    if (!ownerId) return false;
+  const attemptSave = useCallback((ownerId: string | null, change: BuddySetsChange, replay = false): BuddySetsState | null => {
+    if (!ownerId) return null;
     const prior = pendingSave.current?.ownerId === ownerId ? pendingSave.current : null;
     const pending = replay
       ? prior ?? { ownerId, intents: [{ change, requestId: change.requestId }] }
@@ -94,17 +94,18 @@ export function useBuddySets(): BuddySetsHookResult {
     if (stored.status !== 'ready') {
       pendingSave.current = pending;
       setSnapshot({ state: emptyBuddySets(), status: stored.status, saveFailed: true });
-      return false;
+      return null;
     }
-    const next = normalizeBuddySets(composite(stored.state));
-    if (writeBuddySets(ownerId, next)) {
+    const changed = composite(stored.state);
+    const next = changed === stored.state ? stored.state : normalizeBuddySets(changed);
+    if (next === stored.state || writeBuddySets(ownerId, next)) {
       pendingSave.current = null;
       setSnapshot({ state: next, status: 'ready', saveFailed: false });
-      return true;
+      return next;
     }
     pendingSave.current = pending;
     setSnapshot({ state: stored.state, status: 'ready', saveFailed: true });
-    return false;
+    return null;
   }, []);
 
   const refresh = useCallback((preservePending = true) => {

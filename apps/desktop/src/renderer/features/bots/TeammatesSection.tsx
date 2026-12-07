@@ -196,6 +196,10 @@ export function TeammatesSection() {
       ? { message: buddySetText.saveFailed, retryLabel: buddySetText.retrySave }
       : null;
   const [buddySetNameRequest, setBuddySetNameRequest] = useState<BuddySetNameRequest | null>(null);
+  const buddySetNameAtLimit = buddySetNameRequest?.kind === 'new'
+    && buddySetsStatus === 'ready'
+    && buddySets.sets.length >= BUDDY_SET_LIMIT
+    && !buddySets.sets.some((set) => set.buddySetId === buddySetNameRequest.buddySetId);
   const submitBuddySetName = (name: string) => {
     const request = buddySetNameRequest;
     if (!request) return;
@@ -207,7 +211,9 @@ export function TeammatesSection() {
     };
     change.requestId = request.buddySetId;
     const saved = updateBuddySets(change);
-    if (saved !== false) setBuddySetNameRequest(null);
+    if (saved?.sets.some((set) => set.buddySetId === request.buddySetId && set.name === name)) {
+      setBuddySetNameRequest(null);
+    }
   };
   const [hiddenRemoteState, setHiddenRemoteState] = useState<{ ownerId: string | null; keys: string[] }>(() => ({
     ownerId: dataOwnerId,
@@ -1542,6 +1548,7 @@ export function TeammatesSection() {
         open={buddySetNameRequest !== null}
         initialName={buddySetNameRequest?.kind === 'rename' ? buddySetNameRequest.name : ''}
         failure={buddySetNameRequest ? buddySetNameFailure : null}
+        atLimit={buddySetNameAtLimit}
         onOpenChange={(open) => {
           if (open) return;
           if (buddySetNameRequest) cancelBuddySetChange(buddySetNameRequest.buddySetId);

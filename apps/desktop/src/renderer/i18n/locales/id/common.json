@@ -15379,6 +15379,7 @@
       "cancel": "Batal",
       "loadFailed": "Daftar grup Rekan tidak dapat dimuat",
       "saveFailed": "Perubahan grup Rekan tidak tersimpan",
+      "limitReached": "Batas jumlah grup Rekan tercapai",
       "retry": "Coba lagi",
       "retrySave": "Coba simpan lagi",
       "collapse": "Ciutkan grup Rekan",

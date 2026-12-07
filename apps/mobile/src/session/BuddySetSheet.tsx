@@ -22,7 +22,7 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, candidates, onCh
   buddySetId: string | null;
   buddySets: BuddySetsState;
   candidates: readonly BuddySetCandidate[];
-  onChange: (next: BuddySetsState | ((current: BuddySetsState) => BuddySetsState)) => void;
+  onChange: (next: BuddySetsState | ((current: BuddySetsState) => BuddySetsState)) => BuddySetsState | null;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -50,12 +50,17 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, candidates, onCh
     const newId = `buddy-set-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const targetId = buddySetId ?? newId;
     const candidateIds = candidates.map((candidate) => candidate.id);
-    onChange((state) => {
+    const updated = onChange((state) => {
       const next = buddySetId
         ? renameBuddySet(state, buddySetId, trimmed)
         : createBuddySet(state, newId, trimmed);
+      if (!buddySetId && next === state) return state;
       return reconcileBuddySetMembers(next, targetId, candidateIds, selected);
     });
+    if (!updated?.sets.some((set) => set.buddySetId === targetId && set.name === trimmed)) {
+      submitted.current = false;
+      return;
+    }
     onClose();
   };
 

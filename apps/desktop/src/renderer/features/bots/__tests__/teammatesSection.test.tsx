@@ -7,7 +7,7 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { emptyBuddySets, type BuddySetsState } from '@cindy/maker-shared/buddy-sets';
+import { BUDDY_SET_LIMIT, emptyBuddySets, type BuddySetsState } from '@cindy/maker-shared/buddy-sets';
 
 vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: {
@@ -188,6 +188,7 @@ beforeEach(() => {
   mocks.toastError.mockReset();
   mocks.logToMain.mockReset();
   mocks.updateBuddySets.mockReset();
+  mocks.updateBuddySets.mockImplementation((change: (state: BuddySetsState) => BuddySetsState) => change(mocks.buddySets));
   mocks.retryBuddySets.mockReset();
   mocks.retrySaveBuddySets.mockReset();
   mocks.cancelBuddySetChange.mockReset();
@@ -1437,7 +1438,7 @@ describe('buddy-set persistence feedback', () => {
   });
 
   it('keeps the name draft open when the local save fails', async () => {
-    mocks.updateBuddySets.mockReturnValueOnce(false);
+    mocks.updateBuddySets.mockReturnValueOnce(null);
     await renderSidebar();
     fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
     fireEvent.click(await screen.findByRole('menuitem', { name: /bots\.buddySets\.new/ }));
@@ -1449,8 +1450,24 @@ describe('buddy-set persistence feedback', () => {
     expect((screen.getByRole('textbox', { name: /bots\.buddySets\.nameLabel/ }) as HTMLInputElement).value).toBe('Writers');
   });
 
+  it('keeps the name draft when another window fills the set limit before submit', async () => {
+    const full: BuddySetsState = { version: 1, sets: Array.from({ length: BUDDY_SET_LIMIT }, (_, index) => ({
+      buddySetId: `existing-${index}`, name: `Existing ${index}`, buddyIds: [],
+    })) };
+    mocks.updateBuddySets.mockImplementationOnce((change: (state: BuddySetsState) => BuddySetsState) => change(full));
+    await renderSidebar();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /bots\.buddySets\.new/ }));
+    const input = await screen.findByRole('textbox', { name: /bots\.buddySets\.nameLabel/ }) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'Writers' } });
+    const submit = screen.getByRole('button', { name: /bots\.buddySets\.createAction/ });
+    fireEvent.click(submit);
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(input.value).toBe('Writers');
+  });
+
   it('keeps one create identity across resubmissions of the same failed draft', async () => {
-    mocks.updateBuddySets.mockReturnValue(false);
+    mocks.updateBuddySets.mockReturnValue(null);
     await renderSidebar();
     fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
     fireEvent.click(await screen.findByRole('menuitem', { name: /bots\.buddySets\.new/ }));
@@ -1469,7 +1486,7 @@ describe('buddy-set persistence feedback', () => {
   });
 
   it('preserves the revised name when retrying an edited failed create draft', async () => {
-    mocks.updateBuddySets.mockReturnValue(false);
+    mocks.updateBuddySets.mockReturnValue(null);
     await renderSidebar();
     fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
     fireEvent.click(await screen.findByRole('menuitem', { name: /bots\.buddySets\.new/ }));
@@ -1490,7 +1507,7 @@ describe('buddy-set persistence feedback', () => {
   });
 
   it('applies the latest draft name after another window replayed the create', async () => {
-    mocks.updateBuddySets.mockReturnValueOnce(false).mockReturnValueOnce(true);
+    mocks.updateBuddySets.mockReturnValueOnce(null);
     const view = await renderSidebar();
     fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
     fireEvent.click(await screen.findByRole('menuitem', { name: /bots\.buddySets\.new/ }));
@@ -1517,7 +1534,7 @@ describe('buddy-set persistence feedback', () => {
   });
 
   it.each(['cancel', 'escape'] as const)('drops the pending naming intent on %s', async (mode) => {
-    mocks.updateBuddySets.mockReturnValue(false);
+    mocks.updateBuddySets.mockReturnValue(null);
     await renderSidebar();
     fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
     fireEvent.click(await screen.findByRole('menuitem', { name: /bots\.buddySets\.new/ }));
@@ -1546,7 +1563,7 @@ describe('buddy-set persistence feedback', () => {
   ])('shows an actionable $mode failure inside the name dialog', async ({ status, saveFailed, message, retry }) => {
     mocks.buddySetsStatus = status;
     mocks.buddySetsSaveFailed = saveFailed;
-    mocks.updateBuddySets.mockReturnValue(false);
+    mocks.updateBuddySets.mockReturnValue(null);
     await renderSidebar();
     fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
     fireEvent.click(await screen.findByRole('menuitem', { name: /bots\.buddySets\.new/ }));

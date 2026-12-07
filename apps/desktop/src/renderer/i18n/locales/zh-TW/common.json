@@ -15325,6 +15325,7 @@
       "cancel": "取消",
       "loadFailed": "夥伴集載入失敗",
       "saveFailed": "夥伴集變更未儲存",
+      "limitReached": "夥伴集數量已達上限",
       "retry": "重試",
       "retrySave": "重試儲存",
       "collapse": "收起夥伴集",

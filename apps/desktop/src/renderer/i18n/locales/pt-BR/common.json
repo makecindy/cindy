@@ -15530,6 +15530,7 @@
       "cancel": "Cancelar",
       "loadFailed": "Não foi possível carregar os grupos de amigos",
       "saveFailed": "As alterações do grupo de amigos não foram salvas",
+      "limitReached": "Limite de grupos de amigos atingido",
       "retry": "Tentar novamente",
       "retrySave": "Tentar salvar novamente",
       "collapse": "Recolher grupo de amigos",

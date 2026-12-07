@@ -15325,6 +15325,7 @@
       "cancel": "罷",
       "loadFailed": "同伴之集未能載入",
       "saveFailed": "同伴之集之更未存",
+      "limitReached": "同伴之集之數已盈",
       "retry": "再試",
       "retrySave": "再試存",
       "collapse": "斂同伴之集",

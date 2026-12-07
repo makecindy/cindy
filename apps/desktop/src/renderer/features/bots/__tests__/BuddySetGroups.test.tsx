@@ -151,6 +151,27 @@ it.each([
   view.unmount();
 });
 
+it('shows the set cap without resetting the draft and allows saving when space opens', () => {
+  const onSubmit = vi.fn();
+  const onOpenChange = vi.fn();
+  const view = render(<BuddySetNameDialog open initialName="" onOpenChange={onOpenChange} onSubmit={onSubmit} />);
+  const input = screen.getByRole('textbox', { name: /bots\.buddySets\.nameLabel/ }) as HTMLInputElement;
+  const submit = screen.getByRole('button', { name: /bots\.buddySets\.createAction/ }) as HTMLButtonElement;
+  fireEvent.change(input, { target: { value: 'Writers' } });
+
+  view.rerender(<BuddySetNameDialog open initialName="" atLimit onOpenChange={onOpenChange} onSubmit={onSubmit} />);
+  expect(screen.getByTestId('buddy-set-name-error').textContent).toBe('bots.buddySets.limitReached');
+  expect(input.value).toBe('Writers');
+  expect(submit.disabled).toBe(true);
+  fireEvent.submit(input.closest('form')!);
+  expect(onSubmit).not.toHaveBeenCalled();
+
+  view.rerender(<BuddySetNameDialog open initialName="" onOpenChange={onOpenChange} onSubmit={onSubmit} />);
+  expect(screen.queryByTestId('buddy-set-name-error')).toBeNull();
+  fireEvent.click(submit);
+  expect(onSubmit).toHaveBeenCalledWith('Writers');
+});
+
 it.each(['create', 'rename'] as const)('restores focus to the opener after every %s close path', async (kind) => {
   for (const mode of ['cancel', 'escape', 'submit'] as const) {
     const view = render(<NameDialogHarness initialName={kind === 'rename' ? 'Trio' : ''} />);

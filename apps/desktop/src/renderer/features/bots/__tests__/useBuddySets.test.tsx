@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, renderHook, act } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { assignBuddyToSet, createBuddySet, emptyBuddySets, serializeBuddySets, setBuddySetCollapsed, type BuddySetsState } from '@cindy/maker-shared/buddy-sets';
+import { assignBuddyToSet, BUDDY_SET_LIMIT, createBuddySet, emptyBuddySets, serializeBuddySets, setBuddySetCollapsed, type BuddySetsState } from '@cindy/maker-shared/buddy-sets';
 import { __testing } from '@/lib/sidebarOwnerStorage';
 import { buddySetsStorageKey, readBuddySets } from '../buddySetsPrefs';
 
@@ -69,6 +69,26 @@ describe('desktop buddy-set hook', () => {
     act(() => tuple(second.result)[1]((current) => createBuddySet(current, 'set-b', 'B')));
     expect(readBuddySets('owner-a').sets.map((set) => set.buddySetId)).toEqual(['set-a', 'set-b']);
     expect(tuple(second.result)[0].sets.map((set) => set.buddySetId)).toEqual(['set-a', 'set-b']);
+  });
+
+  it('returns the latest set list without rewriting storage when creation hits the cap', () => {
+    const key = buddySetsStorageKey('owner-a');
+    const full: BuddySetsState = { version: 1, sets: Array.from({ length: BUDDY_SET_LIMIT }, (_, index) => ({
+      buddySetId: `existing-${index}`, name: `Existing ${index}`, buddyIds: [],
+    })) };
+    localStorage.setItem(key, serializeBuddySets({ ...full, sets: full.sets.slice(0, -1) }));
+    const stale = renderHook(() => useBuddySets());
+    localStorage.setItem(key, serializeBuddySets(full));
+    const write = vi.spyOn(Storage.prototype, 'setItem');
+    try {
+      act(() => {
+        expect(stale.result.current[1]((current) => createBuddySet(current, 'overflow', 'Overflow'))).toEqual(full);
+      });
+      expect(stale.result.current[0]).toEqual(full);
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      write.mockRestore();
+    }
   });
 
   it('refreshes another mounted window from its storage event', () => {

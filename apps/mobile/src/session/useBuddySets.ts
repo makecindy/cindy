@@ -45,7 +45,7 @@ function persist(session: HomeViewSession, owner: string, state: BuddySetsState)
 
 export function useBuddySets(owner: string): [
   BuddySetsState,
-  (next: BuddySetsState | ((current: BuddySetsState) => BuddySetsState)) => void,
+  (next: BuddySetsState | ((current: BuddySetsState) => BuddySetsState)) => BuddySetsState | null,
   BuddySetsStatus,
   () => void,
   boolean,
@@ -116,9 +116,14 @@ export function useBuddySets(owner: string): [
   }, [owner, generation, statusKey]);
 
   const update = useCallback((input: BuddySetsState | ((current: BuddySetsState) => BuddySetsState)) => {
-    if (statusRef.current !== 'ready') return;
-    setState((current) => normalizeBuddySets(typeof input === 'function' ? input(current) : input));
-  }, [setState]);
+    if (getHomeViewSession() !== session || statusRef.current !== 'ready') return null;
+    const current = session.read('buddySets', emptyBuddySets);
+    const changed = typeof input === 'function' ? input(current) : input;
+    if (changed === current) return current;
+    const next = normalizeBuddySets(changed);
+    setState(next);
+    return next;
+  }, [session, setState]);
 
   const retry = useCallback(() => {
     const active = getHomeViewSession();

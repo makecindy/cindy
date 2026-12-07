@@ -15395,6 +15395,7 @@
       "cancel": "Abbrechen",
       "loadFailed": "Freundesgruppen konnten nicht geladen werden",
       "saveFailed": "Änderungen an der Freundesgruppe wurden nicht gespeichert",
+      "limitReached": "Maximale Anzahl an Freundesgruppen erreicht",
       "retry": "Erneut versuchen",
       "retrySave": "Speichern erneut versuchen",
       "collapse": "Freundesgruppe einklappen",

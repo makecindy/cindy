@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
-import { act, createElement as el, useState, type FunctionComponent } from 'react';
+import { act, createElement as el, useRef, useState, type FunctionComponent } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { emptyBuddySets, type BuddySetsState } from '@cindy/maker-shared/buddy-sets';
+import { BUDDY_SET_LIMIT, emptyBuddySets, type BuddySetsState } from '@cindy/maker-shared/buddy-sets';
 
 const h = vi.hoisted(() => ({
   form: null as any,
   input: null as any,
   changes: [] as Array<BuddySetsState | ((current: BuddySetsState) => BuddySetsState)>,
+  setLiveState: (_state: BuddySetsState) => {},
 }));
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -69,6 +70,8 @@ afterEach(async () => { await act(async () => root?.unmount()); root = undefined
 const Harness: FunctionComponent<{ candidates?: any[] }> = ({ candidates = [] }) => {
   const [visible, setVisible] = useState(true);
   const [state, setState] = useState<BuddySetsState>(emptyBuddySets());
+  const live = useRef(state);
+  h.setLiveState = (next) => { live.current = next; };
   return el(BuddySetSheet, {
     visible,
     buddySetId: null,
@@ -76,7 +79,10 @@ const Harness: FunctionComponent<{ candidates?: any[] }> = ({ candidates = [] })
     candidates,
     onChange: (change: BuddySetsState | ((current: BuddySetsState) => BuddySetsState)) => {
       h.changes.push(change);
-      setState((current) => typeof change === 'function' ? change(current) : change);
+      const next = typeof change === 'function' ? change(live.current) : change;
+      live.current = next;
+      setState(next);
+      return next;
     },
     onClose: () => setVisible(false),
   });
@@ -98,6 +104,21 @@ it('fences Save against a second activation while the sheet is closing', async (
   const persisted = typeof change === 'function' ? change(emptyBuddySets()) : change;
   expect(persisted.sets).toHaveLength(1);
   expect(persisted.sets[0]?.name).toBe('Writers');
+});
+
+it('keeps the draft when the live session reaches the cap before the sheet updates', async () => {
+  await act(async () => root!.render(el(Harness)));
+  await act(async () => h.input.onChangeText('Writers'));
+  expect(h.form.trailingAction.disabled).toBe(false);
+  h.setLiveState({ version: 1, sets: Array.from({ length: BUDDY_SET_LIMIT }, (_, index) => ({
+    buddySetId: `existing-${index}`, name: `Existing ${index}`, buddyIds: [],
+  })) });
+
+  await act(async () => h.form.trailingAction.onPress());
+  expect(h.form.visible).toBe(true);
+  expect(h.input.value).toBe('Writers');
+  expect(h.form.trailingAction.disabled).toBe(true);
+  expect(node.textContent).toContain('devices.companions.buddySets.limitReached');
 });
 
 it('keeps same-name buddy candidates distinguishable by device in visible and accessible labels', async () => {

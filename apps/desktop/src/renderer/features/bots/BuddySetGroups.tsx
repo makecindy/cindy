@@ -97,6 +97,7 @@ export function buddySetCopy(t: TFunction) {
     cancel: t('bots.buddySets.cancel'),
     loadFailed: t('bots.buddySets.loadFailed'),
     saveFailed: t('bots.buddySets.saveFailed'),
+    limitReached: t('bots.buddySets.limitReached'),
     retry: t('bots.buddySets.retry'),
     retrySave: t('bots.buddySets.retrySave'),
     collapse: t('bots.buddySets.collapse'),
@@ -229,10 +230,11 @@ export interface BuddySetNameDialogFailure {
   retryLabel: string;
 }
 
-export function BuddySetNameDialog({ open, initialName, failure, onOpenChange, onSubmit, onCloseAutoFocus }: {
+export function BuddySetNameDialog({ open, initialName, failure, atLimit = false, onOpenChange, onSubmit, onCloseAutoFocus }: {
   open: boolean;
   initialName: string;
   failure?: BuddySetNameDialogFailure | null;
+  atLimit?: boolean;
   onOpenChange: (open: boolean) => void;
   onSubmit: (name: string) => boolean | void;
   onCloseAutoFocus?: (event: Event) => void;
@@ -241,9 +243,10 @@ export function BuddySetNameDialog({ open, initialName, failure, onOpenChange, o
   const copy = buddySetCopy(t);
   const [name, setName] = useState(initialName);
   useEffect(() => { if (open) setName(initialName); }, [open, initialName]);
+  const error = atLimit ? copy.limitReached : failure?.message;
+  const canSave = !atLimit && name.trim().length > 0;
   const save = () => {
-    const trimmed = name.trim();
-    if (trimmed) onSubmit(trimmed);
+    if (canSave) onSubmit(name.trim());
   };
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -264,8 +267,8 @@ export function BuddySetNameDialog({ open, initialName, failure, onOpenChange, o
             className="flex flex-col gap-3"
             onSubmit={(event) => { event.preventDefault(); save(); }}
           >
-            <FormField label={copy.nameLabel} required error={failure ? (
-              <span role="alert" data-testid="buddy-set-name-error">{failure.message}</span>
+            <FormField label={copy.nameLabel} required error={error ? (
+              <span role="alert" data-testid="buddy-set-name-error">{error}</span>
             ) : undefined}>
               {(control) => (
                 <Input
@@ -281,11 +284,11 @@ export function BuddySetNameDialog({ open, initialName, failure, onOpenChange, o
               <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
                 {copy.cancel}
               </Button>
-              {failure ? <Button type="button" size="sm" compact variant="secondary"
-                disabled={!name.trim()} data-testid="buddy-set-name-retry" onClick={save}>
+              {failure && !atLimit ? <Button type="button" size="sm" compact variant="secondary"
+                disabled={!canSave} data-testid="buddy-set-name-retry" onClick={save}>
                 {failure.retryLabel}
               </Button> : null}
-              <Button type="submit" disabled={!name.trim()}>
+              <Button type="submit" disabled={!canSave}>
                 {initialName ? copy.saveAction : copy.createAction}
               </Button>
             </div>

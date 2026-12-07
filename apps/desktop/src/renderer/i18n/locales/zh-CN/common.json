@@ -15325,6 +15325,7 @@
       "cancel": "取消",
       "loadFailed": "伙伴集加载失败",
       "saveFailed": "伙伴集更改未保存",
+      "limitReached": "伙伴集数量已达上限",
       "retry": "重试",
       "retrySave": "重试保存",
       "collapse": "收起伙伴集",

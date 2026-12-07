@@ -15530,6 +15530,7 @@
       "cancel": "Annuler",
       "loadFailed": "Les groupes d’amis n’ont pas pu être chargés",
       "saveFailed": "Les modifications du groupe d’amis n’ont pas été enregistrées",
+      "limitReached": "Limite de groupes d’amis atteinte",
       "retry": "Réessayer",
       "retrySave": "Réessayer l’enregistrement",
       "collapse": "Réduire le groupe d’amis",

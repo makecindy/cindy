@@ -15394,6 +15394,7 @@
       "cancel": "Cancel",
       "loadFailed": "Buddy sets could not be loaded",
       "saveFailed": "Buddy set changes were not saved",
+      "limitReached": "Buddy set limit reached",
       "retry": "Try again",
       "retrySave": "Try saving again",
       "collapse": "Collapse buddy set",
